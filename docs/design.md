@@ -33,8 +33,17 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
 | `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
 
-A point select is one key read. Key columns are limited to integers for now:
-MySQL compares text by collation, which needs collation weights in keys.
+A point select is one key read. A range on the primary key is one range read.
+Key columns are limited to integers for now: MySQL compares text by collation,
+which needs collation weights in keys.
+
+## Sorting and text
+
+FunDB sorts and removes duplicates in memory, on the rows the `WHERE` clause
+selects. `ORDER BY` on the primary key needs no sort. Text supports one
+character set and collation, utf8mb4 with `utf8mb4_0900_ai_ci`, using the
+weight tables from [Vitess](https://github.com/vitessio/vitess), which are
+MySQL's own. `test/mysql_test.go` compares results with a MySQL server.
 
 ## Transactions
 

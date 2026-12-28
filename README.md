@@ -8,30 +8,32 @@ FunDB servers keep no data of their own, so you can run several against one clus
 FoundationDB is used as is: it is a submodule pinned to a commit of its `main`
 branch (9.0.0, `f47553d`), built from unmodified source.
 
-> **Status: first version, not for production.** Its goal is to run sysbench's
-> primary key benchmark. The code, tests and measurements were produced with an
+> **Status: early version, not for production.** Its goal so far is to run
+> sysbench's OLTP tests. The code, tests and measurements were produced with an
 > AI assistant and have not been reviewed in detail by a person, so they may
 > contain mistakes. Please report what you find.
 
 ## What works
 
-* sysbench 1.0 `prepare` with secondary indexes, `oltp_point_select`,
-  `oltp_update_non_index`, `oltp_update_index`, `oltp_insert`,
-  `oltp_write_only` and `cleanup`
-* `SELECT` of columns or `COUNT(*)`, `INSERT`, `UPDATE` and `DELETE` on one
-  table. `WHERE` takes comparisons on integer columns joined by `AND`;
-  conditions on the primary key decide which rows are read.
+* The sysbench 1.0 OLTP tests: `prepare` with secondary indexes,
+  `oltp_point_select`, `oltp_read_only`, `oltp_read_write`, `oltp_write_only`,
+  `oltp_update_index`, `oltp_update_non_index`, `oltp_insert`, `cleanup`
+* `SELECT` on one table with `ORDER BY`, `DISTINCT` and `LIMIT`, or with
+  `COUNT`, `SUM`, `MIN` and `MAX` over the whole result
+* `INSERT`, `UPDATE` and `DELETE` on one table
+* `WHERE` with comparisons on integer columns joined by `AND`; conditions on
+  the primary key decide which rows are read
 * Transactions (`REPEATABLE READ` and `SERIALIZABLE`), `AUTO_INCREMENT`,
   unique and non-unique secondary indexes, and index creation while the table
   is being written
-* Integer types, `CHAR` and `VARCHAR` in utf8mb4, with strict SQL mode checks
+* Integer types, `CHAR` and `VARCHAR`, with strict SQL mode checks. Text is
+  Unicode only (utf8mb4) and is sorted and compared exactly as MySQL's default
+  collation, `utf8mb4_0900_ai_ci`, does.
 * Text protocol and prepared statements
 
-Not yet: joins, `ORDER BY`, `GROUP BY`, `DISTINCT`, aggregates other than
-`COUNT(*)`, `IN`/`OR`, conditions or keys on text, other data types,
-`ALTER TABLE`, use of secondary indexes for reads, privileges beyond one user.
-So `oltp_read_only` and `oltp_read_write` do not run unless their range queries
-are off (`--range_selects=off`). Anything unsupported returns an error rather
+Not yet: joins, `GROUP BY`, `AVG`, `IN`/`OR`, conditions or keys on text, other
+data types, `ALTER TABLE`, use of secondary indexes for reads, privileges
+beyond one user. Anything unsupported returns an error rather
 than a wrong result.
 
 FoundationDB resolves conflicts at commit instead of waiting for locks:
@@ -49,7 +51,9 @@ job; set `JOBS` to limit them.
 git clone https://github.com/Percona-Lab/FunDB && cd FunDB
 make fdb       # FoundationDB, in its official build image
 make build     # bin/fundb
-make test      # starts a temporary cluster by itself
+make test      # starts a temporary FoundationDB cluster by itself
+               # MYSQL_DSN='user:password@tcp(host:3306)/' also compares query
+               # results with that MySQL server, in a temporary database
 
 scripts/cluster.sh start /tmp/fundb-data     # a local FoundationDB cluster
 bin/fundb -cluster-file /tmp/fundb-data/fdb.cluster
@@ -76,7 +80,11 @@ Results of `oltp_point_select` on 2026-12-28, 30 seconds per line, no errors:
 | 64 | 23,798 | 5.77 | 39,270 | 4.74 |
 | 256 | 29,590 | 10.46 | 64,105 | 9.06 |
 
-Read them as a first baseline, not as FoundationDB's limits. One virtual
+In a [comparison with Percona Server 9.7](bench/README.md) on one machine and a
+table of 1M rows, FunDB reached about a third of its throughput in
+`oltp_read_write` and between 1/19 and 1/5 in `oltp_point_select`.
+
+Read the table as a first baseline, not as FoundationDB's limits. One virtual
 machine (16 dedicated AMD EPYC Milan vCPUs, 64 GB) ran sysbench 1.0.20, FunDB
 and FoundationDB together. The cluster had 9 processes (1 log, 4 storage,
 4 stateless), one copy of the data and the `ssd-2` engine, as
