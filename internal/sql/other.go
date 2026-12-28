@@ -2,8 +2,8 @@ package sql
 
 import (
 	"errors"
+	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -17,33 +17,38 @@ import (
 // MySQL version to decide which protocol features they can rely on.
 const Version = "8.4.0-FunDB-0.1.0"
 
-// numberParams numbers the parameter markers from left to right.
-func numberParams(n ast.Node) int {
-	c := &paramCollector{}
+// inspect numbers the parameter markers from left to right and reports
+// whether the statement names a table.
+func inspect(n ast.Node) (params int, tables bool) {
+	c := &collector{}
 	n.Accept(c)
-	slices.SortFunc(c.found, func(a, b *driver.ParamMarkerExpr) int { return a.Offset - b.Offset })
-	for i, p := range c.found {
+	slices.SortFunc(c.params, func(a, b *driver.ParamMarkerExpr) int { return a.Offset - b.Offset })
+	for i, p := range c.params {
 		p.Order = i
 	}
-	return len(c.found)
+	return len(c.params), c.tables
 }
 
-type paramCollector struct{ found []*driver.ParamMarkerExpr }
+type collector struct {
+	params []*driver.ParamMarkerExpr
+	tables bool
+}
 
-func (c *paramCollector) Enter(n ast.Node) (ast.Node, bool) {
-	if p, isParam := n.(*driver.ParamMarkerExpr); isParam {
-		c.found = append(c.found, p)
+func (c *collector) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *driver.ParamMarkerExpr:
+		c.params = append(c.params, x)
+	case *ast.TableName:
+		c.tables = true
 	}
 	return n, false
 }
 
-func (c *paramCollector) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+func (c *collector) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 // other executes everything that is not DML on a table.
 func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 	switch x := n.(type) {
-	case *ast.SelectStmt:
-		return s.selectValues(x, binary)
 	case *ast.UseStmt:
 		return ok(0, 0), s.UseDB(x.DBName)
 	case *ast.SetStmt:
@@ -83,7 +88,7 @@ func (s *Session) variables() map[string]store.Value {
 		autocommit = 1
 	}
 	str, num := store.StringValue, store.IntValue
-	return map[string]store.Value{
+	vars := map[string]store.Value{
 		"version": str(Version), "version_comment": str("FunDB, a MySQL-compatible layer on FoundationDB"),
 		"autocommit": num(autocommit), "transaction_isolation": str(isolation), "tx_isolation": str(isolation),
 		"transaction_read_only": num(0), "tx_read_only": num(0),
@@ -100,83 +105,32 @@ func (s *Session) variables() map[string]store.Value {
 		"time_zone": str("SYSTEM"), "system_time_zone": str("UTC"),
 		"init_connect": str(""), "license": str("Apache-2.0"), "default_storage_engine": str("FoundationDB"),
 	}
+	vars[bulkLoad] = num(0)
+	if s.bulkLoad {
+		vars[bulkLoad] = num(1)
+	}
+	for name, v := range s.switches {
+		vars[name] = num(v)
+	}
+	return vars
 }
+
+// bulkLoad is the setting that lets FunDB commit a transaction in parts when it
+// gets near FoundationDB's limits, for loading data with programs that use few
+// large transactions. ROLLBACK then undoes only the last part.
+const bulkLoad = "fundb_bulk_load"
 
 // MaxAllowedPacket is the largest statement a client may send.
 const MaxAllowedPacket = 64 << 20
 
-// selectValues executes a SELECT without a table.
-func (s *Session) selectValues(x *ast.SelectStmt, binary bool) (*mysql.Result, error) {
-	if x.Where != nil || x.GroupBy != nil || x.Having != nil || x.OrderBy != nil || x.Kind != ast.SelectStmtKindSelect {
-		return nil, unsupported("this form of SELECT")
+// evaluate computes an expression outside a DML statement.
+func (s *Session) evaluate(n ast.ExprNode) (store.Value, error) {
+	c := &scope{planner: &planner{session: s, catalog: &store.Catalog{}, schema: s.schema}, block: &block{}, clause: "field list"}
+	e, err := c.compile(n)
+	if err != nil {
+		return store.Value{}, err
 	}
-	b := &resultBuilder{binary: binary}
-	var vals []store.Value
-	for _, f := range x.Fields.Fields {
-		if f.WildCard != nil {
-			return nil, mysql.NewDefaultError(mysql.ER_NO_TABLES_USED)
-		}
-		v, err := s.value(f.Expr)
-		if err != nil {
-			return nil, err
-		}
-		vals = append(vals, v)
-		b.fields = append(b.fields, valueField(fieldName(f), v))
-	}
-	limit := uint64(1)
-	if x.Limit != nil {
-		n, err := constant(x.Limit.Count)
-		if err != nil {
-			return nil, err
-		}
-		if n.param >= 0 || x.Limit.Offset != nil {
-			return nil, unsupported("this LIMIT without a table")
-		}
-		if limit, err = rowCount(&n, nil, 1); err != nil {
-			return nil, err
-		}
-	}
-	if limit > 0 {
-		b.add(func(i int) store.Value { return vals[i] })
-	}
-	return b.result(), nil
-}
-
-func (s *Session) value(e ast.ExprNode) (store.Value, error) {
-	switch x := e.(type) {
-	case *ast.VariableExpr:
-		if !x.IsSystem {
-			return store.Value{}, unsupported("user variables")
-		}
-		if v, known := s.variables()[strings.ToLower(x.Name)]; known {
-			return v, nil
-		}
-		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, x.Name)
-	case *ast.FuncCallExpr:
-		if len(x.Args) == 0 {
-			switch x.FnName.L {
-			case "version":
-				return store.StringValue(Version), nil
-			case "database", "schema":
-				if s.schema == "" {
-					return store.Value{}, nil
-				}
-				return store.StringValue(s.schema), nil
-			case "user", "current_user", "session_user", "system_user":
-				return store.StringValue(s.conn.GetUser() + "@%"), nil
-			case "connection_id":
-				return store.UintValue(uint64(s.conn.ConnectionID())), nil
-			case "last_insert_id":
-				return store.UintValue(s.lastInsertID), nil
-			}
-		}
-		return store.Value{}, unsupported("the function " + x.FnName.O + "()")
-	}
-	c, err := constant(e)
-	if err == nil && c.param >= 0 {
-		err = unsupported("parameters in the select list")
-	}
-	return c.val, err
+	return e.eval(&env{execution: s.execution(nil, nil)})
 }
 
 func (s *Session) set(x *ast.SetStmt) error {
@@ -194,14 +148,27 @@ func (s *Session) set(x *ast.SetStmt) error {
 			return unsupported("the character set " + charset)
 		}
 		if !v.IsSystem {
-			return unsupported("user variables")
-		}
-		if v.IsGlobal || v.IsInstance {
-			return unsupported("changing global variables")
+			val, err := s.evaluate(v.Value)
+			if err != nil {
+				return err
+			}
+			s.userVars[name] = val
+			continue
 		}
 		val, err := s.setting(v.Value)
 		if err != nil {
 			return err
+		}
+		if v.IsGlobal || v.IsInstance {
+			if name != bulkLoad {
+				return unsupported("changing the global variable " + name)
+			}
+			on, err := parseSwitch(name, val)
+			if err != nil {
+				return err
+			}
+			s.global.BulkLoad.Store(on)
+			continue
 		}
 		if err := s.setVariable(name, val); err != nil {
 			return err
@@ -218,8 +185,18 @@ func (s *Session) setting(e ast.ExprNode) (string, error) {
 	case *ast.DefaultExpr:
 		return "DEFAULT", nil
 	}
-	v, err := s.value(e)
+	v, err := s.evaluate(e)
 	return v.String(), err
+}
+
+func parseSwitch(name, val string) (bool, error) {
+	switch strings.ToUpper(val) {
+	case "1", "ON", "TRUE":
+		return true, nil
+	case "0", "OFF", "FALSE":
+		return false, nil
+	}
+	return false, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val)
 }
 
 func (s *Session) setVariable(name, val string) error {
@@ -261,6 +238,18 @@ func (s *Session) setVariable(name, val string) error {
 		}
 		return nil
 	}
+	if _, known := s.switches[name]; known {
+		on, err := parseSwitch(name, val)
+		if s.switches[name] = 0; on || strings.EqualFold(val, "DEFAULT") {
+			s.switches[name], err = 1, nil
+		}
+		return err
+	}
+	if name == bulkLoad {
+		on, err := parseSwitch(name, val)
+		s.bulkLoad = on
+		return err
+	}
 	cur, known := s.variables()[name]
 	if !known {
 		return mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
@@ -286,11 +275,11 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	}
 	match := func(string) bool { return true }
 	if x.Pattern != nil {
-		p, err := constant(x.Pattern.Pattern)
+		p, err := s.evaluate(x.Pattern.Pattern)
 		if err != nil {
 			return nil, err
 		}
-		match = func(name string) bool { return like(strings.ToLower(p.val.S), strings.ToLower(name)) }
+		match = func(name string) bool { return like(strings.ToLower(p.String()), strings.ToLower(name)) }
 	}
 	switch x.Tp {
 	case ast.ShowWarnings, ast.ShowErrors:
@@ -398,27 +387,39 @@ func createTableText(t *store.Table) string {
 		return "(" + strings.Join(q, ",") + ")"
 	}
 	for _, c := range t.Columns {
+		if c.Hidden {
+			continue
+		}
 		l := "  " + quoteName(c.Name) + " " + string(c.Type)
-		if !c.Type.IsInteger() {
-			l += "(" + strconv.Itoa(c.Length) + ")"
+		switch {
+		case c.Type == store.DecimalType:
+			l += fmt.Sprintf("(%d,%d)", c.Length, c.Scale)
+		case c.Type == store.Char || c.Type == store.Varchar:
+			l += fmt.Sprintf("(%d)", c.Length)
+		case c.Type.IsTime() && c.Scale > 0:
+			l += fmt.Sprintf("(%d)", c.Scale)
 		}
 		if c.Unsigned {
 			l += " unsigned"
 		}
 		if c.NotNull {
 			l += " NOT NULL"
+		} else if c.Type == store.TimestampType {
+			l += " NULL"
 		}
 		switch {
 		case c.AutoInc:
 			l += " AUTO_INCREMENT"
 		case c.Default != nil && !c.Default.IsNull():
 			l += " DEFAULT " + quoteText(c.Default.String())
-		case !c.NotNull:
+		case !c.NotNull && c.Type != store.Text:
 			l += " DEFAULT NULL"
 		}
 		lines = append(lines, l)
 	}
-	lines = append(lines, "  PRIMARY KEY "+names(t.PrimaryKey))
+	if !t.Columns[t.PrimaryKey[0]].Hidden {
+		lines = append(lines, "  PRIMARY KEY "+names(t.PrimaryKey))
+	}
 	for _, ix := range t.Indexes {
 		l := "  KEY "
 		if ix.Unique {

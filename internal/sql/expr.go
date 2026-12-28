@@ -1,0 +1,857 @@
+package sql
+
+import (
+	"math"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// execution is the state of one run of a statement.
+type execution struct {
+	session *Session
+	tx      *store.Txn
+	args    []store.Value
+	now     time.Time
+	locking bool // SERIALIZABLE: every read conflicts with concurrent writes
+	// subqueries holds the results of subqueries that do not depend on the
+	// row being processed.
+	subqueries map[*block]*onceResult
+	mu         sync.Mutex // guards subqueries
+}
+
+type onceResult struct {
+	sync.Once
+	rows  [][]store.Value
+	byKey map[string][]store.Value // of an unnested subquery
+	err   error
+}
+
+// env is what expressions are evaluated against: the current row of each
+// source of a query block, and the enclosing block's env.
+type env struct {
+	*execution
+	rows  []store.Row // nil: no row yet, or the missing side of a LEFT JOIN
+	aggs  []store.Value
+	outer *env
+}
+
+// expr is a compiled expression.
+type expr struct {
+	typ
+	eval func(*env) (store.Value, error)
+	deps uint64 // sources of its query block that it reads, as a bit set
+	src  int    // for a plain column of its block: the source, else -1
+	col  int
+}
+
+// perRow is set in expr.deps if the expression contains a subquery that has to
+// run again for every row, outerRef if it reads a column of an enclosing block.
+// The other bits stand for sources.
+const (
+	perRow     = 1 << 63
+	outerRef   = 1 << 62
+	maxSources = 61
+)
+
+// sourcesOnly drops the flag that does not matter for the order of a block's
+// own sources.
+func sourcesOnly(deps uint64) uint64 { return deps &^ outerRef }
+
+func constant(v store.Value) *expr {
+	return &expr{typ: typeOf(v), src: -1, eval: func(*env) (store.Value, error) { return v, nil }}
+}
+
+// planner turns a parsed statement into a plan for one catalog version and
+// set of parameter types.
+type planner struct {
+	session *Session
+	catalog *store.Catalog
+	schema  string // current database
+	params  []typ  // empty while a statement is being prepared
+}
+
+// scope resolves the names in one query block.
+type scope struct {
+	*planner
+	block  *block
+	outer  *scope
+	clause string // for error messages
+
+	aliases    []*output // select list, visible in HAVING, ORDER BY, GROUP BY
+	aliasFirst bool
+	aggregates bool // whether aggregate functions may appear here
+	inside     bool // compiling an aggregate's argument
+	loose      []looseColumn
+}
+
+// looseColumn is a column used outside aggregate functions.
+type looseColumn struct {
+	src, col int
+	name     string
+}
+
+func (s *scope) unknown(name string) error {
+	return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, name, s.clause)
+}
+
+func (s *scope) alias(name string) (*expr, error) {
+	var found *expr
+	for _, o := range s.aliases {
+		if !strings.EqualFold(o.name, name) {
+			continue
+		}
+		if found != nil && (found.src != o.src || found.col != o.col || o.src < 0) {
+			return nil, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, name, s.clause)
+		}
+		found = o.expr
+	}
+	return found, nil
+}
+
+func (s *scope) column(n *ast.ColumnName) (*expr, error) {
+	bare := n.Table.O == ""
+	if bare && s.aliasFirst {
+		if e, err := s.alias(n.Name.O); e != nil || err != nil {
+			return e, err
+		}
+	}
+	for at, depth := s, 0; at != nil; at, depth = at.outer, depth+1 {
+		src, col, err := at.find(n)
+		if err != nil {
+			return nil, err
+		}
+		if src < 0 {
+			continue
+		}
+		at.block.sources[src].used[col] = true
+		t := at.block.sources[src].cols[col].typ
+		if at.block.sources[src].left {
+			t.notNull = false
+		}
+		if depth > 0 {
+			for in := s; in != at; in = in.outer {
+				in.block.correlated = true
+				if in.outer == at {
+					in.block.outerDeps |= 1 << src
+				} else {
+					in.block.outerDeps |= outerRef // seen from in.outer
+				}
+			}
+			return &expr{typ: t, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
+				for range depth {
+					e = e.outer
+				}
+				if r := e.rows[src]; r != nil {
+					return r[col], nil
+				}
+				return store.Value{}, nil
+			}}, nil
+		}
+		if !s.inside {
+			s.loose = append(s.loose, looseColumn{src, col, n.OrigColName()})
+		}
+		return &expr{typ: t, deps: 1 << src, src: src, col: col, eval: func(e *env) (store.Value, error) {
+			if r := e.rows[src]; r != nil {
+				return r[col], nil
+			}
+			return store.Value{}, nil
+		}}, nil
+	}
+	if bare && !s.aliasFirst {
+		if e, err := s.alias(n.Name.O); e != nil || err != nil {
+			return e, err
+		}
+	}
+	return nil, s.unknown(n.OrigColName())
+}
+
+// find looks a column up in this block only; src is -1 if it is not there.
+func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
+	src = -1
+	for i, from := range s.block.sources {
+		if n.Table.O != "" && n.Table.O != from.alias || n.Schema.O != "" && n.Schema.O != from.schema {
+			continue
+		}
+		c := from.column(n.Name.O)
+		if c < 0 {
+			continue
+		}
+		if src >= 0 {
+			return -1, -1, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n.OrigColName(), s.clause)
+		}
+		src, col = i, c
+	}
+	return src, col, nil
+}
+
+func (s *scope) compileAll(list []ast.ExprNode) ([]*expr, error) {
+	out := make([]*expr, len(list))
+	for i, x := range list {
+		var err error
+		if out[i], err = s.compile(x); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *scope) compile(n ast.ExprNode) (*expr, error) {
+	switch x := n.(type) {
+	case *ast.ParenthesesExpr:
+		return s.compile(x.Expr)
+	case *ast.ColumnNameExpr:
+		return s.column(x.Name)
+	case *driver.ParamMarkerExpr:
+		e := &expr{src: -1, eval: func(e *env) (store.Value, error) { return e.args[x.Order], nil }}
+		if x.Order < len(s.params) {
+			e.typ = s.params[x.Order]
+		}
+		return e, nil
+	case *driver.ValueExpr:
+		v, err := literal(x)
+		return constant(v), err
+	case *ast.VariableExpr:
+		return s.variable(x)
+	case *ast.UnaryOperationExpr:
+		return s.unary(x)
+	case *ast.BinaryOperationExpr:
+		return s.binary(x)
+	case *ast.BetweenExpr:
+		v, err := s.compileAll([]ast.ExprNode{x.Expr, x.Left, x.Right})
+		if err != nil {
+			return nil, err
+		}
+		e := and(comparison(opcode.GE, v[0], v[1]), comparison(opcode.LE, v[0], v[2]))
+		if x.Not {
+			e = not(e)
+		}
+		return e, nil
+	case *ast.IsNullExpr:
+		v, err := s.compile(x.Expr)
+		if err != nil {
+			return nil, err
+		}
+		return predicate([]*expr{v}, true, func(a []store.Value) (store.Value, error) {
+			return boolean(a[0].IsNull() != x.Not), nil
+		}), nil
+	case *ast.IsTruthExpr:
+		v, err := s.compile(x.Expr)
+		if err != nil {
+			return nil, err
+		}
+		return predicate([]*expr{v}, true, func(a []store.Value) (store.Value, error) {
+			is := !a[0].IsNull() && truth(a[0]) == (x.True != 0)
+			return boolean(is != x.Not), nil
+		}), nil
+	case *ast.PatternInExpr:
+		return s.in(x)
+	case *ast.ExistsSubqueryExpr:
+		return s.exists(x)
+	case *ast.SubqueryExpr:
+		return s.scalarSubquery(x)
+	case *ast.CaseExpr:
+		return s.caseExpr(x)
+	case *ast.AggregateFuncExpr:
+		return s.aggregate(x)
+	case *ast.FuncCallExpr:
+		return s.function(x)
+	case *ast.RowExpr:
+		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+	}
+	return nil, unsupported("this expression")
+}
+
+func literal(x *driver.ValueExpr) (store.Value, error) {
+	switch x.Kind() {
+	case driver.KindNull:
+		return store.Value{}, nil
+	case driver.KindInt64:
+		return store.IntValue(x.GetInt64()), nil
+	case driver.KindUint64:
+		return store.UintValue(x.GetUint64()), nil
+	case driver.KindString:
+		return store.StringValue(x.GetString()), nil
+	case driver.KindFloat64:
+		return store.FloatValue(x.GetFloat64()), nil
+	case driver.KindMysqlDecimal:
+		if d, ok := store.ParseDecimal(x.GetMysqlDecimal().String()); ok && d.Digits() <= store.MaxDecimalDigits {
+			return d, nil
+		}
+	}
+	return store.Value{}, unsupported("this kind of literal")
+}
+
+func depsOf(args []*expr) (d uint64) {
+	for _, a := range args {
+		d |= a.deps
+	}
+	return d
+}
+
+// apply returns an expression that evaluates args and passes them to f. With
+// strict set, any NULL argument makes the result NULL.
+func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value, error)) *expr {
+	return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
+		var fixed [4]store.Value
+		vals := fixed[:0]
+		for _, a := range args {
+			v, err := a.eval(e)
+			if err != nil || strict && v.IsNull() {
+				return store.Value{}, err
+			}
+			vals = append(vals, v)
+		}
+		return f(vals)
+	}}
+}
+
+var intType = typ{kind: store.Int, notNull: true}
+
+// predicate is a function returning 1, 0 or, unless never is set, NULL.
+func predicate(args []*expr, never bool, f func([]store.Value) (store.Value, error)) *expr {
+	t := intType
+	for _, a := range args {
+		t.notNull = t.notNull && (never || a.notNull)
+	}
+	return apply(t, !never, args, f)
+}
+
+func holds(op opcode.Op, c int) bool {
+	switch op {
+	case opcode.EQ, opcode.NullEQ:
+		return c == 0
+	case opcode.NE:
+		return c != 0
+	case opcode.LT:
+		return c < 0
+	case opcode.LE:
+		return c <= 0
+	case opcode.GT:
+		return c > 0
+	}
+	return c >= 0
+}
+
+func comparison(op opcode.Op, l, r *expr) *expr {
+	if op == opcode.NullEQ {
+		return predicate([]*expr{l, r}, true, func(a []store.Value) (store.Value, error) {
+			if a[0].IsNull() || a[1].IsNull() {
+				return boolean(a[0].IsNull() && a[1].IsNull()), nil
+			}
+			c, err := compare(a[0], a[1])
+			return boolean(c == 0), err
+		})
+	}
+	return predicate([]*expr{l, r}, false, func(a []store.Value) (store.Value, error) {
+		c, err := compare(a[0], a[1])
+		return boolean(holds(op, c)), err
+	})
+}
+
+func and(l, r *expr) *expr { return logic(l, r, false) }
+func or(l, r *expr) *expr  { return logic(l, r, true) }
+
+// logic is OR if short is true and AND otherwise: short is the value of an
+// operand that decides the result alone.
+func logic(l, r *expr, short bool) *expr {
+	t := intType
+	t.notNull = l.notNull && r.notNull
+	return &expr{typ: t, src: -1, deps: l.deps | r.deps, eval: func(e *env) (store.Value, error) {
+		null := false
+		for _, x := range [2]*expr{l, r} {
+			v, err := x.eval(e)
+			if err != nil {
+				return v, err
+			}
+			if v.IsNull() {
+				null = true
+			} else if truth(v) == short {
+				return boolean(short), nil
+			}
+		}
+		if null {
+			return store.Value{}, nil
+		}
+		return boolean(!short), nil
+	}}
+}
+
+func not(x *expr) *expr {
+	return predicate([]*expr{x}, false, func(a []store.Value) (store.Value, error) { return boolean(!truth(a[0])), nil })
+}
+
+func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
+	v, err := s.compile(x.V)
+	if err != nil {
+		return nil, err
+	}
+	switch x.Op {
+	case opcode.Not, opcode.Not2:
+		return not(v), nil
+	case opcode.Plus:
+		return v, nil
+	case opcode.Minus:
+		if lit, isLiteral := x.V.(*driver.ValueExpr); isLiteral {
+			if n, err := literal(lit); err == nil && n.K == store.Uint && n.N == 1<<63 {
+				return constant(store.IntValue(math.MinInt64)), nil
+			}
+		}
+		t := v.typ
+		if t.kind == store.Uint {
+			t.kind = store.Int
+		} else {
+			t = arithmeticType('-', typ{kind: store.Int, notNull: true}, v.typ)
+		}
+		return apply(t, true, []*expr{v}, func(a []store.Value) (store.Value, error) {
+			if a[0].K == store.Uint {
+				if a[0].N > 1<<63 {
+					return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "BIGINT", "expression")
+				}
+				return store.IntValue(-int64(a[0].N)), nil
+			}
+			return arithmetic('-', store.IntValue(0), a[0])
+		}), nil
+	}
+	return nil, unsupported("this operator")
+}
+
+var arithmeticOps = map[opcode.Op]byte{
+	opcode.Plus: '+', opcode.Minus: '-', opcode.Mul: '*', opcode.Div: '/', opcode.Mod: '%',
+}
+
+func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
+	if l, isRow := x.L.(*ast.RowExpr); isRow {
+		r, both := x.R.(*ast.RowExpr)
+		if !both || len(l.Values) != len(r.Values) {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(l.Values))
+		}
+		if x.Op != opcode.EQ {
+			return nil, unsupported("comparing rows by order")
+		}
+		lv, err := s.compileAll(l.Values)
+		if err != nil {
+			return nil, err
+		}
+		rv, err := s.compileAll(r.Values)
+		if err != nil {
+			return nil, err
+		}
+		return equalRows(lv, rv), nil
+	}
+	v, err := s.compileAll([]ast.ExprNode{x.L, x.R})
+	if err != nil {
+		return nil, err
+	}
+	switch x.Op {
+	case opcode.LogicAnd:
+		return and(v[0], v[1]), nil
+	case opcode.LogicOr:
+		return or(v[0], v[1]), nil
+	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
+		return comparison(x.Op, v[0], v[1]), nil
+	}
+	if op, known := arithmeticOps[x.Op]; known {
+		return binaryArithmetic(op, v[0], v[1]), nil
+	}
+	return nil, unsupported("the operator " + x.Op.String())
+}
+
+func binaryArithmetic(op byte, l, r *expr) *expr {
+	return apply(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(a []store.Value) (store.Value, error) {
+		return arithmetic(op, a[0], a[1])
+	})
+}
+
+func equalRows(l, r []*expr) *expr {
+	e := comparison(opcode.EQ, l[0], r[0])
+	for i := range l[1:] {
+		e = and(e, comparison(opcode.EQ, l[i+1], r[i+1]))
+	}
+	return e
+}
+
+// rowOf returns the members of a row, or the single expression n.
+func rowOf(n ast.ExprNode) []ast.ExprNode {
+	switch x := n.(type) {
+	case *ast.RowExpr:
+		return x.Values
+	case *ast.ParenthesesExpr:
+		return rowOf(x.Expr)
+	}
+	return []ast.ExprNode{n}
+}
+
+// inList compiles the operands of IN (list).
+func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err error) {
+	if left, err = s.compileAll(rowOf(x.Expr)); err != nil {
+		return nil, nil, err
+	}
+	for _, item := range x.List {
+		r, err := s.compileAll(rowOf(item))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(r) != len(left) {
+			return nil, nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(left))
+		}
+		list = append(list, r)
+	}
+	return left, list, nil
+}
+
+func inExpr(left []*expr, list [][]*expr, negate bool) *expr {
+	any := &expr{typ: intType, src: -1}
+	tests := make([]*expr, len(list))
+	for i, r := range list {
+		tests[i] = equalRows(left, r)
+		any.deps |= tests[i].deps
+		any.notNull = any.notNull && tests[i].notNull
+	}
+	any.eval = func(e *env) (store.Value, error) {
+		null := false
+		for _, t := range tests {
+			v, err := t.eval(e)
+			switch {
+			case err != nil:
+				return v, err
+			case v.IsNull():
+				null = true
+			case v.N != 0:
+				return boolean(!negate), nil
+			}
+		}
+		if null {
+			return store.Value{}, nil
+		}
+		return boolean(negate), nil
+	}
+	return any
+}
+
+func (s *scope) in(x *ast.PatternInExpr) (*expr, error) {
+	if x.Sel != nil {
+		return s.inSubquery(x)
+	}
+	left, list, err := s.inList(x)
+	if err != nil {
+		return nil, err
+	}
+	return inExpr(left, list, x.Not), nil
+}
+
+func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
+	var value *expr
+	var err error
+	if x.Value != nil {
+		if value, err = s.compile(x.Value); err != nil {
+			return nil, err
+		}
+	}
+	otherwise := constant(store.Value{})
+	if x.ElseClause != nil {
+		if otherwise, err = s.compile(x.ElseClause); err != nil {
+			return nil, err
+		}
+	}
+	type arm struct{ when, then *expr }
+	var arms []arm
+	r := &expr{typ: otherwise.typ, src: -1, deps: otherwise.deps}
+	for _, w := range x.WhenClauses {
+		v, err := s.compileAll([]ast.ExprNode{w.Expr, w.Result})
+		if err != nil {
+			return nil, err
+		}
+		if value != nil {
+			v[0] = comparison(opcode.EQ, value, v[0])
+		}
+		arms = append(arms, arm{v[0], v[1]})
+		r.typ = merge(v[1].typ, r.typ)
+		r.deps |= depsOf(v)
+	}
+	r.eval = func(e *env) (store.Value, error) {
+		pick := otherwise
+		for _, a := range arms {
+			v, err := a.when.eval(e)
+			if err != nil {
+				return v, err
+			}
+			if !v.IsNull() && truth(v) {
+				pick = a.then
+				break
+			}
+		}
+		v, err := pick.eval(e)
+		return r.coerce(v), err
+	}
+	return r, nil
+}
+
+// variable reads @@system and @user variables at execution time.
+func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
+	read := func(on *Session) (store.Value, error) {
+		if !x.IsSystem {
+			return on.userVars[strings.ToLower(x.Name)], nil
+		}
+		if v, known := on.variables()[strings.ToLower(x.Name)]; known {
+			return v, nil
+		}
+		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, x.Name)
+	}
+	if x.Value != nil {
+		return nil, unsupported("assigning variables in expressions")
+	}
+	now, err := read(s.session)
+	if err != nil {
+		return nil, err
+	}
+	t := typeOf(now)
+	t.notNull = t.notNull && x.IsSystem
+	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return read(e.session) }}, nil
+}
+
+func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
+	name := x.FnName.L
+	args, err := s.compileAll(x.Args)
+	if err != nil {
+		return nil, err
+	}
+	count := func(low, high int) error {
+		if len(args) < low || len(args) > high {
+			return mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+		}
+		return nil
+	}
+	// digits returns the value of an optional literal argument.
+	digits := func(i int) (int, error) {
+		if len(args) <= i {
+			return 0, nil
+		}
+		v, isValue := x.Args[i].(*driver.ValueExpr)
+		if !isValue || v.Kind() != driver.KindInt64 {
+			return 0, unsupported("this argument of " + x.FnName.O + "()")
+		}
+		return int(v.GetInt64()), nil
+	}
+	info := func(t typ, f func(*Session) store.Value) (*expr, error) {
+		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return f(e.session), nil }}, count(0, 0)
+	}
+	textType := typ{kind: store.String, length: 64, notNull: true}
+	switch name {
+	case "version":
+		return info(textType, func(*Session) store.Value { return store.StringValue(Version) })
+	case "database", "schema":
+		t := textType
+		t.notNull = false
+		return info(t, func(s *Session) store.Value {
+			if s.schema == "" {
+				return store.Value{}
+			}
+			return store.StringValue(s.schema)
+		})
+	case "user", "current_user", "session_user", "system_user":
+		return info(textType, func(s *Session) store.Value { return store.StringValue(s.conn.GetUser() + "@%") })
+	case "connection_id":
+		return info(typ{kind: store.Uint, notNull: true}, func(s *Session) store.Value {
+			return store.UintValue(uint64(s.conn.ConnectionID()))
+		})
+	case "last_insert_id":
+		return info(typ{kind: store.Uint, notNull: true}, func(s *Session) store.Value { return store.UintValue(s.lastInsertID) })
+
+	case "now", "current_timestamp", "localtime", "localtimestamp", "utc_timestamp":
+		scale, err := digits(0)
+		if err != nil || scale < 0 || scale > 6 || len(args) > 1 {
+			return nil, unsupported("these arguments of " + x.FnName.O + "()")
+		}
+		return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
+			return store.DatetimeValue(e.now, scale), nil
+		}}, nil
+
+	case "coalesce", "ifnull":
+		low, high := 1, math.MaxInt
+		if name == "ifnull" {
+			low, high = 2, 2
+		}
+		if err := count(low, high); err != nil {
+			return nil, err
+		}
+		r := &expr{src: -1, deps: depsOf(args), typ: args[0].typ}
+		notNull := false
+		for _, a := range args {
+			r.typ = merge(r.typ, a.typ)
+			notNull = notNull || a.notNull
+		}
+		r.notNull = notNull
+		r.eval = func(e *env) (store.Value, error) {
+			for _, a := range args {
+				if v, err := a.eval(e); err != nil || !v.IsNull() {
+					return r.coerce(v), err
+				}
+			}
+			return store.Value{}, nil
+		}
+		return r, nil
+	case "if":
+		if err := count(3, 3); err != nil {
+			return nil, err
+		}
+		t := merge(args[1].typ, args[2].typ)
+		return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
+			v, err := args[0].eval(e)
+			if err != nil {
+				return v, err
+			}
+			pick := args[2]
+			if !v.IsNull() && truth(v) {
+				pick = args[1]
+			}
+			v, err = pick.eval(e)
+			return t.coerce(v), err
+		}}, nil
+	case "nullif":
+		if err := count(2, 2); err != nil {
+			return nil, err
+		}
+		t := args[0].typ
+		t.notNull = false
+		return apply(t, false, args, func(a []store.Value) (store.Value, error) {
+			if a[0].IsNull() || a[1].IsNull() {
+				return a[0], nil
+			}
+			if c, err := compare(a[0], a[1]); err != nil || c == 0 {
+				return store.Value{}, err
+			}
+			return a[0], nil
+		}), nil
+
+	case "abs":
+		if err := count(1, 1); err != nil {
+			return nil, err
+		}
+		t := args[0].typ
+		if t.kind == store.String || t.kind == store.Null {
+			t.kind = store.Float
+		}
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+			v := toNumber(a[0])
+			if v.Float() >= 0 {
+				return v, nil
+			}
+			return arithmetic('-', store.IntValue(0), v)
+		}), nil
+	case "pow", "power":
+		if err := count(2, 2); err != nil {
+			return nil, err
+		}
+		return apply(typ{kind: store.Float}, true, args, func(a []store.Value) (store.Value, error) {
+			f := math.Pow(a[0].Float(), a[1].Float())
+			if math.IsInf(f, 0) || math.IsNaN(f) {
+				return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "DOUBLE", "pow()")
+			}
+			return store.FloatValue(f), nil
+		}), nil
+	case "mod":
+		if err := count(2, 2); err != nil {
+			return nil, err
+		}
+		return binaryArithmetic('%', args[0], args[1]), nil
+	case "round", "floor", "ceil", "ceiling":
+		high := 1
+		if name == "round" {
+			high = 2
+		}
+		if err := count(1, high); err != nil {
+			return nil, err
+		}
+		places, err := digits(1)
+		if err != nil {
+			return nil, err
+		}
+		return rounding(name, args[0], places)
+
+	case "concat":
+		if err := count(1, math.MaxInt); err != nil {
+			return nil, err
+		}
+		t := typ{kind: store.String, notNull: true}
+		for _, a := range args {
+			t.length += max(a.length, 20)
+			t.notNull = t.notNull && a.notNull
+		}
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+			var b strings.Builder
+			for _, v := range a {
+				b.WriteString(v.String())
+			}
+			return store.StringValue(b.String()), nil
+		}), nil
+	case "length", "octet_length", "char_length", "character_length":
+		if err := count(1, 1); err != nil {
+			return nil, err
+		}
+		return predicate(args, false, func(a []store.Value) (store.Value, error) {
+			if strings.HasPrefix(name, "char") {
+				return store.IntValue(int64(utf8.RuneCountInString(a[0].String()))), nil
+			}
+			return store.IntValue(int64(len(a[0].String()))), nil
+		}), nil
+	}
+	return nil, unsupported("the function " + x.FnName.O + "()")
+}
+
+func rounding(name string, x *expr, places int) (*expr, error) {
+	t := x.typ
+	if t.kind == store.String || t.kind == store.Null {
+		t.kind = store.Float
+	}
+	if places < 0 || places > store.MaxDecimalScale {
+		return nil, unsupported("ROUND to this number of digits")
+	}
+	if t.kind == store.Decimal {
+		if name == "round" {
+			t.scale = min(t.scale, places)
+		} else {
+			t = typ{kind: store.Int, notNull: t.notNull}
+			if x.length-x.scale > 17 {
+				t = typ{kind: store.Decimal, length: x.length, notNull: t.notNull}
+			}
+		}
+	}
+	return apply(t, true, []*expr{x}, func(a []store.Value) (store.Value, error) {
+		v := toNumber(a[0])
+		switch {
+		case v.IsInteger():
+		case v.K == store.Float:
+			f := v.Float()
+			switch name {
+			case "floor":
+				f = math.Floor(f)
+			case "round":
+				unit := math.Pow(10, float64(places))
+				if r := math.RoundToEven(f*unit) / unit; !math.IsInf(r, 0) && !math.IsNaN(r) {
+					f = r
+				}
+			default:
+				f = math.Ceil(f)
+			}
+			v = store.FloatValue(f)
+		case name == "round":
+			v = v.Rescale(min(int(v.Scale), places))
+		default:
+			whole, exact := floorDecimal(v, 0)
+			if !exact && name != "floor" {
+				whole = store.AddDecimal(whole, store.Value{K: store.Decimal, N: 1}, false)
+			}
+			v = whole
+		}
+		return t.coerce(v), nil
+	}), nil
+}

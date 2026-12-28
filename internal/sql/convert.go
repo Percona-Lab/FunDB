@@ -1,9 +1,12 @@
 package sql
 
 import (
+	"encoding/binary"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -33,14 +36,22 @@ func fromArg(a any) (store.Value, error) {
 	case uint64:
 		return store.UintValue(x), nil
 	case float32:
-		return fromFloat(float64(x))
+		return store.FloatValue(float64(x)), nil
 	case float64:
-		return fromFloat(x)
+		return store.FloatValue(x), nil
 	case mysql.TypedBytes:
 		switch x.Type {
 		case mysql.MYSQL_TYPE_VARCHAR, mysql.MYSQL_TYPE_VAR_STRING, mysql.MYSQL_TYPE_STRING,
 			mysql.MYSQL_TYPE_TINY_BLOB, mysql.MYSQL_TYPE_MEDIUM_BLOB, mysql.MYSQL_TYPE_LONG_BLOB, mysql.MYSQL_TYPE_BLOB:
 			return store.StringValue(string(x.Bytes)), nil
+		case mysql.MYSQL_TYPE_NEWDECIMAL:
+			if d, ok := store.ParseDecimal(string(x.Bytes)); ok {
+				return d, nil
+			}
+		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP, mysql.MYSQL_TYPE_DATE:
+			if t, ok := binaryTime(x.Bytes); ok {
+				return store.DatetimeValue(t, 6), nil
+			}
 		}
 		return store.Value{}, unsupported("this parameter type")
 	case []byte:
@@ -51,23 +62,14 @@ func fromArg(a any) (store.Value, error) {
 	return store.Value{}, unsupported("this parameter type")
 }
 
-func fromFloat(f float64) (store.Value, error) {
-	if f != math.Trunc(f) || math.Abs(f) > 1<<53 {
-		return store.Value{}, unsupported("fractional numbers")
+func binaryTime(b []byte) (t time.Time, ok bool) {
+	if len(b) != 4 && len(b) != 7 && len(b) != 11 {
+		return t, false
 	}
-	return store.IntValue(int64(f)), nil
-}
-
-// parseInteger converts text that is exactly one integer.
-func parseInteger(s string) (store.Value, bool) {
-	s = strings.TrimSpace(s)
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return store.IntValue(i), true
-	}
-	if u, err := strconv.ParseUint(s, 10, 64); err == nil {
-		return store.UintValue(u), true
-	}
-	return store.Value{}, false
+	b = append(slices.Clone(b), make([]byte, 11-len(b))...)
+	t = time.Date(int(binary.LittleEndian.Uint16(b)), time.Month(b[2]), int(b[3]), int(b[4]), int(b[5]), int(b[6]),
+		int(binary.LittleEndian.Uint32(b[7:]))*1000, time.UTC)
+	return t, t.Month() == time.Month(b[2]) && t.Day() == int(b[3])
 }
 
 var intBits = map[store.ColumnType]uint{
@@ -92,16 +94,27 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		}
 		return v, nil
 	}
-	if !c.Type.IsInteger() {
+	switch {
+	case c.Type.IsText():
 		return assignString(c, v.String(), row)
+	case c.Type == store.DecimalType:
+		return assignDecimal(c, v, row)
+	case c.Type.IsTime():
+		return assignTime(c, v, row)
 	}
-	if v.K == store.String {
-		i, ok := parseInteger(v.S)
+	if !v.IsInteger() {
+		d, ok := exactNumber(v)
 		if !ok {
-			return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-				"Incorrect integer value: '"+printable(v.S)+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+			return v, incorrect("integer", c, v, row)
 		}
-		v = i
+		switch n := d.Rescale(0).Unscaled(); { // fractions are rounded
+		case n.IsInt64():
+			v = store.IntValue(n.Int64())
+		case n.IsUint64():
+			v = store.UintValue(n.Uint64())
+		default:
+			return v, outOfRange(c, row)
+		}
 	}
 	limit := maxInteger(c)
 	if v.K == store.Int && v.Int() < 0 {
@@ -123,6 +136,53 @@ func outOfRange(c *store.Column, row int) error {
 	return mysql.NewDefaultError(mysql.ER_WARN_DATA_OUT_OF_RANGE, c.Name, row)
 }
 
+func incorrect(what string, c *store.Column, v store.Value, row int) error {
+	return mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
+		"Incorrect "+what+" value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+}
+
+// exactNumber converts numbers, and text that is entirely a number.
+func exactNumber(v store.Value) (store.Value, bool) {
+	if v.K == store.String {
+		if d, ok := store.ParseDecimal(v.S); ok {
+			return d, true
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(v.S), 64)
+		if err != nil {
+			return v, false
+		}
+		v = store.FloatValue(f)
+	}
+	return v.ToDecimal() // fails for Datetime
+}
+
+func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error) {
+	d, ok := exactNumber(v)
+	if !ok {
+		return v, incorrect("decimal", c, v, row)
+	}
+	if d = d.Rescale(c.Scale); d.Digits() > c.Length {
+		return v, outOfRange(c, row)
+	}
+	return d, nil
+}
+
+func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
+	d, ok := v, v.K == store.Datetime
+	if v.K == store.String || ok && int(v.Scale) > c.Scale {
+		d, ok = store.ParseDatetime(v.String(), c.Scale)
+	}
+	if ok && c.Type == store.TimestampType {
+		s := d.Time().Unix()
+		ok = s > 0 && s <= math.MaxInt32
+	}
+	if !ok {
+		return v, incorrect("datetime", c, v, row)
+	}
+	d.Scale = uint8(c.Scale)
+	return d, nil
+}
+
 func assignString(c *store.Column, s string, row int) (store.Value, error) {
 	if !utf8.ValidString(s) {
 		return store.Value{}, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
@@ -130,6 +190,12 @@ func assignString(c *store.Column, s string, row int) (store.Value, error) {
 	}
 	if c.Type == store.Char {
 		s = strings.TrimRight(s, " ") // CHAR never returns trailing spaces
+	}
+	if c.Type == store.Text {
+		if len(s) > c.Length {
+			return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
+		}
+		return store.StringValue(s), nil
 	}
 	if len(s) > c.Length {
 		if n := utf8.RuneCountInString(s); n > c.Length {

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -20,6 +21,10 @@ const (
 	tagInt
 	tagUint
 	tagString
+	tagDecimal    // scale, varint
+	tagBigDecimal // scale, length, digits
+	tagFloat      // 8 bytes
+	tagDatetime   // scale, uvarint
 )
 
 var errCorruptRow = errors.New("corrupt row encoding")
@@ -27,23 +32,33 @@ var errCorruptRow = errors.New("corrupt row encoding")
 func packValues(prefix []byte, row Row, cols []int) []byte {
 	tup := make(tuple.Tuple, len(cols))
 	for i, c := range cols {
-		tup[i] = row[c].tupleElement()
+		tup[i] = row[c].keyElement()
 	}
 	return appendKey(prefix, tup.Pack()...)
 }
 
-// PrimaryKey returns the key under which row is stored.
+// RowKey returns the key under which row is stored.
 func (t *Table) RowKey(row Row) fdb.Key { return packValues(t.rowPrefix, row, t.PrimaryKey) }
 
-// PointKey returns the row key for complete primary key values.
-func (t *Table) PointKey(pk []Value) fdb.Key { return t.keyFor(pk) }
+// KeyColumns lists the columns that order the entries of ix, or of the table
+// itself if ix is nil.
+func (t *Table) KeyColumns(ix *Index) []int {
+	if ix == nil {
+		return t.PrimaryKey
+	}
+	return append(slices.Clone(ix.Columns), t.PrimaryKey...)
+}
 
-func (t *Table) keyFor(vals []Value) fdb.Key {
+func (t *Table) keyFor(ix *Index, vals []Value) fdb.Key {
+	prefix := t.rowPrefix
+	if ix != nil {
+		prefix = ix.prefix
+	}
 	tup := make(tuple.Tuple, len(vals))
 	for i, v := range vals {
-		tup[i] = v.tupleElement()
+		tup[i] = v.keyElement()
 	}
-	return appendKey(t.rowPrefix, tup.Pack()...)
+	return appendKey(prefix, tup.Pack()...)
 }
 
 // Bound limits a scan on one side.
@@ -52,15 +67,16 @@ type Bound struct {
 	Inclusive bool
 }
 
-// ScanRange returns the keys of the rows whose leading primary key columns
+// ScanRange returns the keys of ix (nil: the table) whose leading columns
 // equal prefix and whose next column lies within lo and hi (nil: unbounded).
-func (t *Table) ScanRange(prefix []Value, lo, hi *Bound) fdb.KeyRange {
-	base := t.keyFor(prefix)
+// The values must be in the domain of their columns, see sql.toKey.
+func (t *Table) ScanRange(ix *Index, prefix []Value, lo, hi *Bound) fdb.KeyRange {
+	base := t.keyFor(ix, prefix)
 	r := prefixRange(base)
 	with := func(b *Bound) []byte {
-		return appendKey(base, tuple.Tuple{b.Value.tupleElement()}.Pack()...)
+		return appendKey(base, tuple.Tuple{b.Value.keyElement()}.Pack()...)
 	}
-	// An encoded integer is followed by nothing (last column) or by another
+	// An encoded value is followed by nothing (last column) or by another
 	// element, whose type code is always below 0xff.
 	if lo != nil {
 		if lo.Inclusive {
@@ -68,6 +84,8 @@ func (t *Table) ScanRange(prefix []Value, lo, hi *Bound) fdb.KeyRange {
 		} else {
 			r.Begin = appendKey(with(lo), 0xff)
 		}
+	} else if hi != nil {
+		r.Begin = appendKey(base, 0x01) // skips NULL, which no comparison matches
 	}
 	if hi != nil {
 		if hi.Inclusive {
@@ -76,10 +94,13 @@ func (t *Table) ScanRange(prefix []Value, lo, hi *Bound) fdb.KeyRange {
 			r.End = fdb.Key(with(hi))
 		}
 	}
+	if len(prefix) > 0 && lo == nil && hi == nil {
+		r.Begin = base // a complete key has no further elements
+	}
 	return r
 }
 
-// EncodeRow encodes the columns that are not part of the primary key.
+// EncodeRow encodes the columns that the row key does not hold.
 //
 //	format byte, count, then per column: column id, tag, payload
 func (t *Table) EncodeRow(row Row) []byte {
@@ -89,9 +110,9 @@ func (t *Table) EncodeRow(row Row) []byte {
 	}
 	b := make([]byte, 0, size)
 	b = append(b, rowFormat)
-	b = binary.AppendUvarint(b, uint64(len(row)-len(t.PrimaryKey)))
+	b = binary.AppendUvarint(b, uint64(t.stored))
 	for i, v := range row {
-		if t.inPK[i] {
+		if t.keyOnly[i] {
 			continue
 		}
 		b = binary.AppendUvarint(b, uint64(t.Columns[i].ID))
@@ -108,6 +129,21 @@ func (t *Table) EncodeRow(row Row) []byte {
 			b = append(b, tagString)
 			b = binary.AppendUvarint(b, uint64(len(v.S)))
 			b = append(b, v.S...)
+		case Decimal:
+			if v.S != "" {
+				b = append(b, tagBigDecimal, v.Scale)
+				b = binary.AppendUvarint(b, uint64(len(v.S)))
+				b = append(b, v.S...)
+			} else {
+				b = append(b, tagDecimal, v.Scale)
+				b = binary.AppendVarint(b, int64(v.N))
+			}
+		case Float:
+			b = append(b, tagFloat)
+			b = binary.BigEndian.AppendUint64(b, v.N)
+		case Datetime:
+			b = append(b, tagDatetime, v.Scale)
+			b = binary.AppendUvarint(b, v.N)
 		}
 	}
 	return b
@@ -120,17 +156,8 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 	if len(key) < len(t.rowPrefix) {
 		return nil, errCorruptRow
 	}
-	pk, err := tuple.Unpack(key[len(t.rowPrefix):])
-	if err != nil {
-		return nil, fmt.Errorf("corrupt row key: %w", err)
-	}
-	if len(pk) != len(t.PrimaryKey) {
-		return nil, errCorruptRow
-	}
-	for i, c := range t.PrimaryKey {
-		if row[c], err = valueFromTuple(pk[i], t.Columns[c].Unsigned); err != nil {
-			return nil, err
-		}
+	if err := t.decodeKey(row, key[len(t.rowPrefix):], t.PrimaryKey); err != nil {
+		return nil, err
 	}
 	if len(val) == 0 || val[0] != rowFormat {
 		return nil, errCorruptRow
@@ -143,6 +170,18 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 		}
 		b = b[n:]
 		return u, true
+	}
+	text := func() (string, bool) {
+		l, ok := uvarint()
+		if !ok || l > uint64(len(b)) {
+			return "", false
+		}
+		if l == 0 {
+			return "", true
+		}
+		s := unsafe.String(&b[0], l)
+		b = b[l:]
+		return s, true
 	}
 	n, ok := uvarint()
 	if !ok {
@@ -172,16 +211,42 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 			}
 			v = UintValue(u)
 		case tagString:
-			l, ok := uvarint()
-			if !ok || l > uint64(len(b)) {
+			s, ok := text()
+			if !ok {
 				return nil, errCorruptRow
 			}
-			if l > 0 {
-				v = StringValue(unsafe.String(&b[0], l))
-			} else {
-				v = StringValue("")
+			v = StringValue(s)
+		case tagDecimal, tagBigDecimal, tagDatetime:
+			if len(b) == 0 {
+				return nil, errCorruptRow
 			}
-			b = b[l:]
+			v.Scale = b[0]
+			b = b[1:]
+			ok := true
+			switch tag {
+			case tagDecimal:
+				i, m := binary.Varint(b)
+				if m <= 0 {
+					return nil, errCorruptRow
+				}
+				b = b[m:]
+				v.K, v.N = Decimal, uint64(i)
+			case tagBigDecimal:
+				v.K = Decimal
+				v.S, ok = text()
+			default:
+				v.K = Datetime
+				v.N, ok = uvarint()
+			}
+			if !ok {
+				return nil, errCorruptRow
+			}
+		case tagFloat:
+			if len(b) < 8 {
+				return nil, errCorruptRow
+			}
+			v = Value{K: Float, N: binary.BigEndian.Uint64(b)}
+			b = b[8:]
 		default:
 			return nil, errCorruptRow
 		}
@@ -190,6 +255,50 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 		}
 	}
 	return row, nil
+}
+
+// decodeKey fills row with the key columns that keys can give back.
+func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
+	tup, err := tuple.Unpack(key)
+	if err != nil {
+		return fmt.Errorf("corrupt key: %w", err)
+	}
+	if len(tup) != len(cols) {
+		return errCorruptRow
+	}
+	for i, c := range cols {
+		if col := t.Columns[c]; !col.Type.IsText() {
+			if row[c], err = valueFromKey(tup[i], col); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// decodeIndexEntry returns the row's key and those columns that the index
+// entry holds; text columns are left NULL.
+func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.Key, Row, error) {
+	entry := kv.Key[len(ix.prefix):]
+	if len(kv.Value) > 0 { // unique: columns -> primary key
+		if !columns {
+			return appendKey(t.rowPrefix, kv.Value...), nil, nil
+		}
+		row := make(Row, len(t.Columns))
+		if err := t.decodeKey(row, entry, ix.Columns); err != nil {
+			return nil, nil, err
+		}
+		return nil, row, t.decodeKey(row, kv.Value, t.PrimaryKey)
+	}
+	if columns {
+		row := make(Row, len(t.Columns))
+		return nil, row, t.decodeKey(row, entry, t.KeyColumns(ix))
+	}
+	tup, err := tuple.Unpack(entry)
+	if err != nil || len(tup) != len(ix.Columns)+len(t.PrimaryKey) {
+		return nil, nil, errCorruptRow
+	}
+	return appendKey(t.rowPrefix, tup[len(ix.Columns):].Pack()...), nil, nil
 }
 
 // indexEntry returns the key and value of row's entry in ix. unique is true

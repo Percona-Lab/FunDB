@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -31,13 +33,26 @@ type Session struct {
 	serializable bool
 	lastInsertID uint64
 	txn          *store.Txn // open explicit transaction
+	userVars     map[string]store.Value
+	// switches are settings that are kept but change nothing here.
+	switches map[string]int64
+	global   *Settings
+	bulkLoad bool
 
 	prepared map[*stmt.PreparedStmt]*statement
 }
 
+// Settings are shared by all sessions of a server.
+type Settings struct {
+	// BulkLoad is the initial value of fundb_bulk_load in new sessions.
+	BulkLoad atomic.Bool
+}
+
 // NewSession returns a session with MySQL's default settings.
-func NewSession(db *store.DB) *Session {
-	return &Session{db: db, parser: parser.New(), autocommit: true, prepared: map[*stmt.PreparedStmt]*statement{}}
+func NewSession(db *store.DB, global *Settings) *Session {
+	return &Session{db: db, global: global, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
+		prepared: map[*stmt.PreparedStmt]*statement{}, userVars: map[string]store.Value{},
+		switches: map[string]int64{"foreign_key_checks": 1, "unique_checks": 1, "sql_notes": 1}}
 }
 
 // Attach gives the session its connection once the client is authenticated.
@@ -53,11 +68,14 @@ func (s *Session) Close() {
 
 // statement is a parsed statement and, for DML, its cached plan.
 type statement struct {
-	node    ast.StmtNode
-	params  int
-	schema  string
-	catalog *store.Catalog
-	plan    any
+	node   ast.StmtNode
+	params int
+	tables bool // it reads or changes tables
+	schema string
+
+	catalog *store.Catalog // what the plan was made for
+	types   []typ
+	plan    plan
 }
 
 func (s *Session) parse(query string) (*statement, error) {
@@ -73,36 +91,41 @@ func (s *Session) parse(query string) (*statement, error) {
 		return nil, unsupported("several statements in one query")
 	}
 	st := &statement{node: nodes[0], schema: s.schema}
-	st.params = numberParams(st.node)
+	st.params, st.tables = inspect(st.node)
 	return st, nil
 }
 
-// planFor returns the statement's plan for catalog c.
-func (st *statement) planFor(c *store.Catalog) (any, error) {
-	if st.plan != nil && st.catalog == c {
+// planFor returns the statement's plan for catalog c and parameters args,
+// which are nil while the statement is being prepared.
+func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (plan, error) {
+	current := st.plan != nil && st.catalog == c && len(st.types) == len(args)
+	for i, a := range args {
+		current = current && (a.IsNull() || a.K == st.types[i].kind && int(a.Scale) == st.types[i].scale)
+	}
+	if current {
 		return st.plan, nil
 	}
-	p, err := (&planner{catalog: c, schema: st.schema}).plan(st.node)
+	types := make([]typ, len(args))
+	for i, a := range args {
+		if types[i] = typeOf(a); a.IsNull() && len(st.types) == len(args) {
+			types[i] = st.types[i] // a NULL fits whatever was there before
+		}
+		types[i].notNull = false
+	}
+	p, err := (&planner{session: s, catalog: c, schema: st.schema, params: types}).plan(st.node)
 	if err != nil {
 		return nil, err
 	}
-	st.plan, st.catalog = p, c
+	st.plan, st.catalog, st.types = p, c, types
 	return p, nil
 }
 
 func isDML(n ast.StmtNode) bool {
-	switch x := n.(type) {
-	case *ast.SelectStmt:
-		return x.From != nil
-	case *ast.InsertStmt, *ast.UpdateStmt, *ast.DeleteStmt:
+	switch n.(type) {
+	case *ast.SelectStmt, *ast.InsertStmt, *ast.UpdateStmt, *ast.DeleteStmt:
 		return true
 	}
 	return false
-}
-
-func isRead(n ast.StmtNode) bool {
-	_, read := n.(*ast.SelectStmt)
-	return read
 }
 
 func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *mysql.Result, err error) {
@@ -126,16 +149,30 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 // retried when it conflicts with others.
 func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	var ids autoIDs
+	if !st.tables { // such as SELECT @@version
+		p, err := s.planFor(st, &store.Catalog{}, args)
+		if err != nil {
+			return nil, err
+		}
+		res, _, err := p.run(s.execution(nil, args), &ids, binary)
+		return res, toMySQL(err)
+	}
 	if s.txn == nil && !s.autocommit {
 		if err := s.begin(); err != nil {
 			return nil, err
 		}
 	}
 	if s.txn != nil {
+		if err := s.splitBulkLoad(); err != nil {
+			return nil, err
+		}
 		res, err := s.runDML(s.txn, st, args, &ids, binary)
 		var fe fdb.Error
 		if errors.As(err, &fe) {
 			s.endTxn(false) // the FoundationDB transaction is unusable now
+		}
+		if err == nil {
+			err = s.splitBulkLoad()
 		}
 		return s.finish(res, &ids, err)
 	}
@@ -143,6 +180,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	if err != nil {
 		return nil, toMySQL(err)
 	}
+	defer tx.Close()
 	for try := 1; ; try++ {
 		res, err := s.runDML(tx, st, args, &ids, binary)
 		if err == nil {
@@ -160,72 +198,74 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	}
 }
 
+// splitBulkLoad continues in a new transaction if the session is loading data
+// and the current one is getting too large or too old.
+func (s *Session) splitBulkLoad() error {
+	if !s.bulkLoad || !s.txn.Spent() {
+		return nil
+	}
+	if err := s.endTxn(true); err != nil {
+		return err
+	}
+	return s.begin()
+}
+
 func (s *Session) finish(res *mysql.Result, ids *autoIDs, err error) (*mysql.Result, error) {
 	if err != nil {
 		return nil, toMySQL(err)
 	}
-	if ids.allocated {
+	if ids.count > 0 && !ids.hidden {
 		s.lastInsertID = ids.first
 	}
 	return res, nil
 }
 
-func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary bool) (*mysql.Result, error) {
-	// Send a primary key read right away, planned with the catalog of earlier
-	// statements, and use it if that turns out to be current. This saves
-	// waiting for the read version before sending the read.
-	if c := s.db.CachedCatalog(); c != nil && isRead(st.node) {
-		if p, err := st.planFor(c); err == nil {
-			if sel := p.(*selectPlan); sel.direct() {
-				if pk, err := sel.pointKey(args); err == nil && pk != nil {
-					return s.pointSelect(tx, st, sel, c, pk, args, binary)
-				}
-			}
-		}
-	}
-	c, err := tx.Catalog()
-	if err != nil {
-		return nil, err
-	}
-	p, err := st.planFor(c)
-	if err != nil {
-		return nil, err
-	}
-	switch p := p.(type) {
-	case *selectPlan:
-		return p.run(tx, args, s.serializable, binary)
-	case *insertPlan:
-		return p.run(s.db, tx, args, ids)
-	case *updatePlan:
-		return p.run(tx, args)
-	default:
-		return p.(*deletePlan).run(tx, args)
-	}
+func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
+	return &execution{session: s, tx: tx, args: args, now: time.Now().UTC(), locking: s.serializable}
 }
 
-func (s *Session) pointSelect(tx *store.Txn, st *statement, p *selectPlan, planned *store.Catalog, pk, args []store.Value, binary bool) (*mysql.Result, error) {
-	read := tx.GetRow(p.table, pk, p.locking || s.serializable)
-	c, err := tx.Catalog()
-	if err != nil {
-		return nil, err
-	}
-	if c != planned {
-		read.Cancel()
-		fresh, err := st.planFor(c)
-		if err != nil {
+// runDML runs a statement in tx. It starts with the catalog of earlier
+// statements, whose check arrives along with the first data that is read, and
+// starts over in the rare case that a DDL statement has changed the catalog.
+func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary bool) (*mysql.Result, error) {
+	c := s.db.CachedCatalog()
+	if _, inserts := st.node.(*ast.InsertStmt); inserts || c == nil {
+		// Allocating ids is a write of its own and needs the right table.
+		var err error
+		if c, err = tx.Catalog(); err != nil {
 			return nil, err
 		}
-		return fresh.(*selectPlan).run(tx, args, s.serializable, binary)
 	}
-	row, err := read.Wait()
-	if err != nil {
-		return nil, err
+	for {
+		var res *mysql.Result
+		var writes *store.Batch
+		p, err := s.planFor(st, c, args)
+		if err == nil {
+			res, writes, err = p.run(s.execution(tx, args), ids, binary)
+		}
+		if errors.Is(err, store.ErrStale) {
+			if err = tx.Refresh(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		current, checkErr := tx.Catalog()
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if current != c {
+			c = current
+			tx.ForgetReads()
+			continue
+		}
+		if err := tx.KeepReads(); err != nil {
+			return nil, err
+		}
+		if err == nil && writes != nil {
+			writes.Apply()
+		}
+		return res, err
 	}
-	b := &resultBuilder{fields: p.fields, binary: binary}
-	if row != nil {
-		b.add(func(i int) store.Value { return row[p.columns[i]] })
-	}
-	return b.result(), nil
 }
 
 func (s *Session) begin() error {
@@ -233,6 +273,7 @@ func (s *Session) begin() error {
 	if err != nil {
 		return toMySQL(err)
 	}
+	tx.Several()
 	s.txn = tx
 	s.conn.SetInTransaction()
 	return nil
@@ -246,6 +287,7 @@ func (s *Session) endTxn(commit bool) error {
 	}
 	s.txn = nil
 	s.conn.ClearInTransaction()
+	defer tx.Close()
 	if !commit {
 		tx.Rollback()
 		return nil
@@ -294,30 +336,26 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	h := &stmt.PreparedStmt{Params: st.params}
 	var fields []*mysql.Field
 	if isDML(st.node) {
-		tx := s.txn
-		if tx == nil {
-			if tx, err = s.db.Begin(); err != nil {
+		c := &store.Catalog{}
+		if st.tables {
+			tx := s.txn
+			if tx == nil {
+				if tx, err = s.db.Begin(); err != nil {
+					return 0, 0, nil, toMySQL(err)
+				}
+				defer tx.Rollback()
+			}
+			if c, err = tx.Catalog(); err != nil {
 				return 0, 0, nil, toMySQL(err)
 			}
-			defer tx.Rollback()
 		}
-		c, err := tx.Catalog()
-		if err != nil {
-			return 0, 0, nil, toMySQL(err)
-		}
-		p, err := st.planFor(c)
+		p, err := s.planFor(st, c, nil)
 		if err != nil {
 			return 0, 0, nil, err
 		}
 		if sel, isSelect := p.(*selectPlan); isSelect {
 			fields = sel.fields
 		}
-	} else if sel, isSelect := st.node.(*ast.SelectStmt); isSelect {
-		r, err := s.selectValues(sel, true)
-		if err != nil {
-			return 0, 0, nil, err
-		}
-		fields = r.Fields
 	}
 	for _, f := range fields {
 		h.RawColumnFields = append(h.RawColumnFields, f.Data)

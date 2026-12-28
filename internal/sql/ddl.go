@@ -3,11 +3,13 @@ package sql
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -101,7 +103,8 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 var columnTypes = map[byte]store.ColumnType{
 	pmysql.TypeTiny: store.TinyInt, pmysql.TypeShort: store.SmallInt, pmysql.TypeInt24: store.MediumInt,
 	pmysql.TypeLong: store.IntType, pmysql.TypeLonglong: store.BigInt,
-	pmysql.TypeString: store.Char, pmysql.TypeVarchar: store.Varchar,
+	pmysql.TypeString: store.Char, pmysql.TypeVarchar: store.Varchar, pmysql.TypeBlob: store.Text,
+	pmysql.TypeNewDecimal: store.DecimalType, pmysql.TypeDatetime: store.DatetimeType, pmysql.TypeTimestamp: store.TimestampType,
 }
 
 func isUTF8MB4(charsetOrCollation string) bool {
@@ -161,7 +164,7 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 			return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, d.Name.Name.O)
 		}
 		seen[lower] = i
-		c, isPrimary, isUnique, err := columnDef(d)
+		c, isPrimary, isUnique, err := s.columnDef(d)
 		if err != nil {
 			return nil, err
 		}
@@ -188,6 +191,8 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 			keys = append(keys, key{k.Name, false, cols})
 		case ast.ConstraintUniq, ast.ConstraintUniqKey, ast.ConstraintUniqIndex:
 			keys = append(keys, key{k.Name, true, cols})
+		case ast.ConstraintForeignKey:
+			err = unsupported("foreign keys")
 		default:
 			err = unsupported("this kind of constraint")
 		}
@@ -196,7 +201,14 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 		}
 	}
 	if primary == nil {
-		return nil, mysql.NewDefaultError(mysql.ER_REQUIRES_PRIMARY_KEY)
+		// Rows are found by primary key, so a table without one gets a
+		// generated key that clients do not see.
+		if slices.ContainsFunc(def.Columns, func(c *store.Column) bool { return c.AutoInc }) {
+			return nil, unsupported("AUTO_INCREMENT in a table without a primary key")
+		}
+		primary = []string{hiddenKey}
+		def.Columns = append(def.Columns, &store.Column{ID: len(def.Columns) + 1, Name: hiddenKey, Type: store.BigInt,
+			Unsigned: true, NotNull: true, AutoInc: true, Hidden: true})
 	}
 	if def.PrimaryKey, err = positions(&def, primary); err != nil {
 		return nil, err
@@ -238,6 +250,8 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	return ok(0, 0), nil
 }
 
+const hiddenKey = "(row id)"
+
 func checkIndexName(def *store.Table, name string) error {
 	if strings.EqualFold(name, "PRIMARY") {
 		return mysql.NewDefaultError(mysql.ER_WRONG_NAME_FOR_INDEX, name)
@@ -270,23 +284,45 @@ func checkAutoIncrement(def *store.Table) error {
 	return mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
 }
 
-func columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique bool, err error) {
+func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique bool, err error) {
 	c = &store.Column{Name: d.Name.Name.O}
-	typ, known := columnTypes[d.Tp.GetType()]
-	if !known || pmysql.HasZerofillFlag(d.Tp.GetFlag()) || strings.EqualFold(d.Tp.GetCharset(), "binary") && !typ.IsInteger() {
+	t := d.Tp
+	typ, known := columnTypes[t.GetType()]
+	if !known || pmysql.HasZerofillFlag(t.GetFlag()) || typ.IsText() && strings.EqualFold(t.GetCharset(), "binary") ||
+		!typ.IsInteger() && pmysql.HasUnsignedFlag(t.GetFlag()) {
 		return nil, false, false, unsupported("the type of column '" + c.Name + "'")
 	}
 	c.Type = typ
-	if typ.IsInteger() {
-		c.Unsigned = pmysql.HasUnsignedFlag(d.Tp.GetFlag())
-	} else {
-		if !isUTF8MB4(d.Tp.GetCharset()) || !isUTF8MB4(d.Tp.GetCollate()) {
+	switch {
+	case typ.IsInteger():
+		c.Unsigned = pmysql.HasUnsignedFlag(t.GetFlag())
+	case typ == store.DecimalType:
+		if c.Length, c.Scale = t.GetFlen(), max(t.GetDecimal(), 0); c.Length <= 0 {
+			c.Length = 10
+		}
+		switch {
+		case c.Length > store.MaxDecimalDigits:
+			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Length, c.Name, store.MaxDecimalDigits)
+		case c.Scale > store.MaxDecimalScale:
+			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_SCALE, c.Scale, c.Name, store.MaxDecimalScale)
+		case c.Scale > c.Length:
+			return nil, false, false, mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name)
+		}
+	case typ.IsTime():
+		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
+			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6)
+		}
+	default:
+		if !isUTF8MB4(t.GetCharset()) || !isUTF8MB4(t.GetCollate()) {
 			return nil, false, false, unsupported("the character set of column '" + c.Name + "'")
 		}
-		c.Length = d.Tp.GetFlen()
+		c.Length = t.GetFlen()
 		limit := 255
 		if typ == store.Varchar {
 			limit = 16383
+		}
+		if typ == store.Text {
+			c.Length, limit = 65535, 65535
 		}
 		if c.Length < 0 {
 			c.Length = 1 // CHAR means CHAR(1)
@@ -313,11 +349,19 @@ func columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique bool, err err
 				return nil, false, false, unsupported("the collation " + o.StrValue)
 			}
 		case ast.ColumnOptionDefaultValue:
-			v, err := constant(o.Expr)
-			if err != nil || v.param >= 0 {
-				return nil, false, false, unsupported("DEFAULT values other than constants")
+			var v store.Value
+			switch x := o.Expr.(type) {
+			case *driver.ValueExpr:
+				v, err = literal(x)
+			case *ast.UnaryOperationExpr:
+				v, err = s.evaluate(x)
+			default:
+				err = unsupported("DEFAULT values other than constants")
 			}
-			c.Default = &v.val
+			if err != nil {
+				return nil, false, false, err
+			}
+			c.Default = &v
 		default:
 			return nil, false, false, unsupported("an option of column '" + c.Name + "'")
 		}
@@ -343,23 +387,34 @@ func keyColumns(parts []*ast.IndexPartSpecification) ([]string, error) {
 	return cols, nil
 }
 
-// positions resolves key columns, which must be integers for now: ordering
-// text needs collation support in keys.
+// maxKeyBytes is MySQL's limit for the size of an index entry.
+const maxKeyBytes = 3072
+
+// positions resolves the columns of a key.
 func positions(def *store.Table, names []string) ([]int, error) {
 	var out []int
+	size := 0
 next:
 	for _, n := range names {
 		for i, c := range def.Columns {
 			if !strings.EqualFold(c.Name, n) {
 				continue
 			}
-			for _, o := range out {
-				if o == i {
-					return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, n)
-				}
+			if slices.Contains(out, i) {
+				return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, n)
 			}
-			if !c.Type.IsInteger() {
-				return nil, unsupported("keys on string columns")
+			switch {
+			case c.Type == store.Text:
+				return nil, mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, n)
+			case c.Type == store.DecimalType && c.Length > 18:
+				return nil, unsupported("keys on DECIMAL columns with more than 18 digits")
+			case c.Type.IsText():
+				size += c.Length * 4
+			default:
+				size += 8
+			}
+			if size > maxKeyBytes {
+				return nil, mysql.NewDefaultError(mysql.ER_TOO_LONG_KEY, maxKeyBytes)
 			}
 			out = append(out, i)
 			continue next

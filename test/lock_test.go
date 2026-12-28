@@ -1,0 +1,353 @@
+package test
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// step is one statement of a scenario with several sessions. A statement that
+// waits is given the time to do so; its result is recorded by "done".
+type step struct {
+	session string
+	query   string
+	waits   bool
+}
+
+const done = "done"
+
+var lockScenarios = map[string][]step{
+	"queue": {
+		{"a", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", true},
+		{"a", "COMMIT", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"a", "SELECT * FROM t ORDER BY id", false},
+	},
+	"queue after a rollback": {
+		{"a", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"b", "UPDATE t SET v=v*2 WHERE id=1", true},
+		{"a", "ROLLBACK", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"a", "SELECT * FROM t ORDER BY id", false},
+	},
+	"snapshot and own changes": {
+		{"b", "SELECT * FROM t ORDER BY id", false},
+		{"a", "UPDATE t SET v=v+100, w=5 WHERE id IN (1,2)", false},
+		{"a", "INSERT INTO t VALUES (7,70,7)", false},
+		{"a", "DELETE FROM t WHERE id=3", false},
+		{"a", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+		{"b", "SELECT * FROM t WHERE id=1 FOR UPDATE", false},
+		{"b", "SELECT * FROM t WHERE id=1", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+		{"b", "SELECT id, v FROM t WHERE v > 5 ORDER BY v", false},
+		{"b", "SELECT v FROM t WHERE v BETWEEN 10 AND 200 ORDER BY v DESC", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id>5", false},
+		{"b", "SELECT id, v FROM t ORDER BY v", false},
+		{"b", "DELETE FROM t WHERE id=1", false},
+		{"b", "SELECT id, v FROM t ORDER BY v", false},
+		{"b", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"insert after an insert": {
+		{"a", "INSERT INTO t VALUES (9,9,9)", false},
+		{"b", "INSERT INTO t VALUES (9,8,8)", true},
+		{"a", "COMMIT", false},
+		{"b", done, false}, // duplicate
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"insert after an undone insert": {
+		{"a", "INSERT INTO t VALUES (9,9,9)", false},
+		{"b", "INSERT INTO t VALUES (9,8,8)", true},
+		{"a", "ROLLBACK", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"work queue": {
+		{"a", "SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE", false},
+		{"b", "SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE", true},
+		{"a", "DELETE FROM t WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"b", done, false},
+		{"b", "DELETE FROM t WHERE id=2", false},
+		{"b", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"changed since the first lock": {
+		{"a", "SELECT v FROM t WHERE id=1 FOR UPDATE", false},
+		{"a", "UPDATE t SET v=v+5 WHERE id=4", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=2", false},
+		{"b", "COMMIT", false},
+		{"a", "UPDATE t SET v=v+1 WHERE id=2", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=3", false},
+		{"b", "COMMIT", false},
+		{"a", "SELECT * FROM t WHERE id<4 FOR UPDATE", false},
+		{"a", "COMMIT", false},
+		{"a", "SELECT * FROM t ORDER BY id", false},
+	},
+	"no longer a match": {
+		{"a", "UPDATE t SET w=9 WHERE id=2", false},
+		{"b", "UPDATE t SET w=0 WHERE id IN (2,3) AND w=2", true},
+		{"a", "COMMIT", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"nowait": {
+		{"a", "SELECT v FROM t WHERE id=1 FOR UPDATE", false},
+		{"b", "SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT", false},
+		{"b", "SELECT v FROM t WHERE id=2 FOR UPDATE NOWAIT", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"b", "SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT", false},
+	},
+}
+
+func fillLocks(t *testing.T, c *sql.DB) {
+	exec(t, c, "DROP TABLE IF EXISTS t")
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL, w INT, KEY (v), KEY (w, v))")
+	exec(t, c, "INSERT INTO t VALUES (1,10,1),(2,20,2),(3,30,2),(4,40,3)")
+}
+
+// play runs a scenario and returns what each statement returned.
+func play(t *testing.T, c *sql.DB, steps []step) (log []string) {
+	type session struct {
+		*sql.Conn
+		result chan string
+	}
+	sessions := map[string]*session{}
+	for _, s := range steps {
+		x := sessions[s.session]
+		if x == nil {
+			conn, err := c.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { // do not reuse the connection and its settings
+				conn.ExecContext(context.Background(), "ROLLBACK")
+				conn.Raw(func(any) error { return driver.ErrBadConn })
+			}()
+			x = &session{conn, make(chan string, 1)}
+			sessions[s.session] = x
+			if _, err := conn.ExecContext(context.Background(), "SET autocommit=0"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s.query != done {
+			go func() { x.result <- outcome(x.Conn, s.query) }()
+		}
+		if s.waits {
+			select {
+			case r := <-x.result:
+				t.Errorf("%s: %s did not wait: %s", s.session, s.query, r)
+				x.result <- r
+			case <-time.After(300 * time.Millisecond):
+			}
+			continue
+		}
+		select {
+		case r := <-x.result:
+			log = append(log, s.session+": "+s.query+": "+r)
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: %s hangs", s.session, s.query)
+		}
+	}
+	return log
+}
+
+func outcome(c *sql.Conn, query string) string {
+	ctx := context.Background()
+	if !strings.HasPrefix(query, "SELECT") {
+		res, err := c.ExecContext(ctx, query)
+		if err != nil {
+			return err.Error()
+		}
+		n, _ := res.RowsAffected()
+		return fmt.Sprint(n, " rows")
+	}
+	r, err := c.QueryContext(ctx, query)
+	if err != nil {
+		return err.Error()
+	}
+	defer r.Close()
+	cols, _ := r.Columns()
+	var out []string
+	for r.Next() {
+		vals, ptrs := make([]sql.NullString, len(cols)), make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := r.Scan(ptrs...); err != nil {
+			return err.Error()
+		}
+		out = append(out, fmt.Sprint(vals))
+	}
+	if r.Err() != nil {
+		return r.Err().Error()
+	}
+	return strings.Join(out, " ")
+}
+
+// Not parallel: DDL of other tests would abort its transactions.
+func TestLocksAgainstMySQL(t *testing.T) {
+	if os.Getenv("MYSQL_DSN") == "" {
+		t.Skip("MYSQL_DSN is not set")
+	}
+	c, m := open(t, false), mysqlForTest(t, "fundb_locks")
+	for name, steps := range lockScenarios {
+		t.Run(name, func(t *testing.T) {
+			fillLocks(t, c)
+			fillLocks(t, m)
+			got, expected := play(t, c, steps), play(t, m, steps)
+			for i := range got {
+				if got[i] != expected[i] {
+					t.Errorf("FunDB %s\nMySQL %s", got[i], expected[i])
+				}
+			}
+		})
+	}
+}
+
+// Not parallel: DDL of other tests would abort its transactions.
+func TestDeadlock(t *testing.T) {
+	c := open(t, false)
+	fillLocks(t, c)
+	log := play(t, c, []step{
+		{"a", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=2", false},
+		{"a", "UPDATE t SET v=v+1 WHERE id=2", true},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", false}, // rolled back
+		{"a", done, false},
+		{"a", "COMMIT", false},
+	})
+	if !strings.Contains(log[2], "1213") {
+		t.Errorf("no deadlock: %q", log)
+	}
+	want(t, c, []string{"11", "21", "30", "40"}, "SELECT v FROM t ORDER BY id")
+
+	// What was read with a lock must not change, not even by rows appearing.
+	log = play(t, c, []step{
+		{"a", "SELECT COUNT(*) FROM t FOR UPDATE", false},
+		{"a", "UPDATE t SET v=1 WHERE id=1", false},
+		{"b", "INSERT INTO t VALUES (8,8,8)", false},
+		{"b", "COMMIT", false},
+		{"a", "COMMIT", false},
+	})
+	if !strings.Contains(log[4], "1213") {
+		t.Errorf("phantom: %q", log)
+	}
+}
+
+// TestTransfers moves money between a few accounts in many sessions. Every
+// snapshot must show the same total.
+//
+// Not parallel: DDL of other tests would abort its transactions.
+func TestTransfers(t *testing.T) {
+	t.Run("FunDB", func(t *testing.T) { transfers(t, open(t, false)) })
+	t.Run("MySQL", func(t *testing.T) { transfers(t, mysqlForTest(t, "fundb_transfers")) })
+}
+
+func transfers(t *testing.T, c *sql.DB) {
+	const accounts, sessions, total = 6, 12, 6000
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL, KEY (v))")
+	for i := range accounts {
+		exec(t, c, "INSERT INTO t VALUES (?,?)", i, total/accounts)
+	}
+	exec(t, c, "CREATE TABLE log (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	retries := 0
+	ctx := context.Background()
+	transfer := func(r *rand.Rand) error {
+		tx, err := c.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		check := func() error {
+			q := []string{"SELECT SUM(v), COUNT(*) FROM t", "SELECT SUM(v), COUNT(*) FROM t WHERE v > -1000000"}[r.IntN(2)]
+			var sum, n int
+			if err := tx.QueryRowContext(ctx, q).Scan(&sum, &n); err != nil {
+				return err
+			}
+			if sum != total || n != accounts {
+				t.Errorf("snapshot with a total of %d in %d accounts", sum, n)
+			}
+			return nil
+		}
+		early := r.IntN(2) == 0
+		if early {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		ids := r.Perm(accounts)[:2]
+		if r.IntN(4) > 0 {
+			slices.Sort(ids) // no deadlocks
+		}
+		var v int
+		amount := r.IntN(50)
+		if r.IntN(2) == 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT v FROM t WHERE id=? FOR UPDATE", ids[0]).Scan(&v); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE t SET v=? WHERE id=?", v-amount, ids[0]); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, "UPDATE t SET v=v-? WHERE id=?", amount, ids[0]); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE t SET v=v+? WHERE id=?", amount, ids[1]); err != nil {
+			return err
+		}
+		// With an earlier snapshot, only the rows changed here are current.
+		if !early {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO log (v) VALUES (1)"); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	for i := range sessions {
+		wg.Go(func() {
+			r := rand.New(rand.NewPCG(uint64(i), 1))
+			for range 40 {
+				for {
+					err := transfer(r)
+					if err == nil {
+						break
+					}
+					if !hasCode(err, 1213) {
+						t.Error(err)
+						return
+					}
+					mu.Lock()
+					retries++
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	want(t, c, []string{"6000|6|480"}, "SELECT SUM(v), COUNT(*), (SELECT COUNT(*) FROM log) FROM t")
+	t.Logf("%d retries", retries)
+	if retries > 480 {
+		t.Errorf("%d retries of 480 transactions", retries)
+	}
+}

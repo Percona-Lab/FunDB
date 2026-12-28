@@ -1,0 +1,561 @@
+package sql
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// errStop ends a read early without being an error.
+var errStop = errors.New("stop")
+
+// running is one execution of a block.
+type running struct {
+	*block
+	env     *env
+	locking bool
+	partial bool // the reader may stop early
+	limit   int  // rows needed from the first source if all of them qualify, or 0
+	reverse bool
+	once    []*onceRows   // per source
+	full    bool          // the first source's path was followed completely
+	vals    []store.Value // select list of the current row, if already computed
+}
+
+// onceRows are the rows of a source that is read a single time.
+type onceRows struct {
+	reader *reader
+	loaded bool
+	rows   []store.Row
+	byKey  map[string][]store.Row
+}
+
+func rowCount(e *expr, env *env, dflt uint64) (uint64, error) {
+	if e == nil {
+		return dflt, nil
+	}
+	v, err := e.eval(env)
+	if err != nil {
+		return 0, err
+	}
+	if !v.IsInteger() || v.K == store.Int && v.Int() < 0 {
+		return 0, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "LIMIT")
+	}
+	return v.N, nil
+}
+
+func (c *cond) holds(e *env) (bool, error) {
+	v, err := c.eval(e)
+	return err == nil && !v.IsNull() && truth(v), err
+}
+
+func allHold(conds []*cond, e *env) (bool, error) {
+	for _, c := range conds {
+		if ok, err := c.holds(e); !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// run executes the block and passes each result row to emit, which may keep
+// neither the env nor the values. outer is the enclosing block's env.
+func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) error) error {
+	r := &running{block: b, locking: b.locking || x.locking,
+		env: &env{execution: x, rows: make([]store.Row, len(b.sources)), outer: outer}}
+	limit, err := rowCount(b.limit, r.env, math.MaxUint64)
+	if err != nil {
+		return err
+	}
+	offset, err := rowCount(b.offset, r.env, 0)
+	if err != nil || limit == 0 {
+		return err
+	}
+	r.reverse = b.reverse && (b.sorted || b.extreme)
+	if !b.grouped && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
+		r.partial = true
+		if len(b.sources) == 1 && b.having == nil && len(b.late) == 0 {
+			r.limit = int(limit + offset)
+		}
+	}
+	if b.extreme {
+		r.partial, r.limit = true, 1
+	}
+	out := &sink{running: r, limit: limit, offset: offset, emit: emit, vals: make([]store.Value, len(b.out))}
+	possible, err := allHold(b.always, r.env)
+	if err != nil {
+		return err
+	}
+	if b.grouped {
+		err = r.groups(possible, out)
+	} else if possible {
+		err = r.scan(out.add)
+	}
+	if err == nil {
+		err = out.finish()
+	}
+	if err == errStop {
+		return nil
+	}
+	return err
+}
+
+// scan calls fn for every row that qualifies, which it leaves in r.env.rows.
+func (r *running) scan(fn func() error) error {
+	if len(r.late) == 0 && !r.nested {
+		return r.joined(fn)
+	}
+	size := 512
+	if r.partial {
+		size = 32
+	}
+	var window [][]store.Row
+	err := r.joined(func() error {
+		if window = append(window, slices.Clone(r.env.rows)); len(window) < size {
+			return nil
+		}
+		full := window
+		window = nil
+		return r.evaluate(full, fn)
+	})
+	if err != nil {
+		return err
+	}
+	return r.evaluate(window, fn)
+}
+
+// evaluate runs the subqueries that depend on the row for many rows at a time,
+// as each of them waits for reads. It then calls fn for the rows in order.
+func (r *running) evaluate(window [][]store.Row, fn func() error) error {
+	type result struct {
+		ok   bool
+		vals []store.Value
+		err  error
+	}
+	results := make([]result, len(window))
+	one := func(i int) (res result) {
+		e := &env{execution: r.env.execution, rows: window[i], outer: r.env.outer}
+		if res.ok, res.err = allHold(r.late, e); res.ok && r.nested {
+			res.vals = make([]store.Value, len(r.out))
+			res.err = r.outputs(e, res.vals)
+		}
+		return res
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	var crash atomic.Value
+	for range min(len(window), 128) {
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					crash.Store(fmt.Sprintf("%v\n%s", p, debug.Stack()))
+				}
+			}()
+			for i := int(next.Add(1)) - 1; i < len(window); i = int(next.Add(1)) - 1 {
+				results[i] = one(i)
+			}
+		})
+	}
+	wg.Wait()
+	if p := crash.Load(); p != nil {
+		panic(p)
+	}
+	for i, res := range results {
+		if res.err != nil {
+			return res.err
+		}
+		if res.ok {
+			r.env.rows, r.vals = window[i], res.vals
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (b *block) outputs(e *env, vals []store.Value) error {
+	for i, o := range b.out {
+		v, err := o.eval(e)
+		if err != nil {
+			return err
+		}
+		vals[i] = o.coerce(v)
+	}
+	return nil
+}
+
+// joined calls fn for every joined row, which it leaves in r.env.rows.
+func (r *running) joined(fn func() error) error {
+	r.full = true
+	if len(r.sources) == 0 {
+		return fn()
+	}
+	r.once = make([]*onceRows, len(r.sources))
+	for _, n := range r.order[1:] {
+		if src := r.sources[n]; src.once {
+			r.once[n] = &onceRows{}
+			if src.table != nil { // request the rows now, use them later
+				rd, _, err := src.open(r.env, r, false, false, 0)
+				if err != nil {
+					return err
+				}
+				r.once[n].reader = rd
+			}
+		}
+	}
+	if len(r.sources) == 1 {
+		return r.single(fn)
+	}
+	size := 128
+	if r.partial {
+		size = 4
+	}
+	return r.join(0, [][]store.Row{r.env.rows}, size, fn)
+}
+
+// single reads a block with one source.
+func (r *running) single(fn func() error) error {
+	rd, err := r.open(0, 0)
+	if err != nil {
+		return err
+	}
+	where := r.sources[0].where
+	for {
+		row, err := rd.next()
+		if row == nil || err != nil {
+			return err
+		}
+		r.env.rows[0] = row
+		if ok, err := allHold(where, r.env); err != nil {
+			return err
+		} else if ok {
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// open starts reading source n for the current row of the sources before it.
+func (r *running) open(level, n int) (*reader, error) {
+	src := r.sources[n]
+	if once := r.once[n]; once != nil {
+		return once.match(r, src)
+	}
+	if src.table == nil {
+		rows, err := r.derive(src)
+		return &reader{rows: rows}, err
+	}
+	if level > 0 {
+		rd, _, err := src.open(r.env, r, r.partial, false, 0)
+		return rd, err
+	}
+	rd, full, err := src.open(r.env, r, r.partial, r.reverse, r.limit)
+	r.full = full
+	return rd, err
+}
+
+// derive computes a derived table.
+func (r *running) derive(src *source) (rows []store.Row, err error) {
+	err = src.derived.run(r.env.execution, nil, func(_ *env, vals []store.Value) error {
+		rows = append(rows, slices.Clone(vals))
+		return nil
+	})
+	return rows, err
+}
+
+// match returns those rows of a source read once that can join the current
+// row of the sources before it.
+func (o *onceRows) match(r *running, src *source) (*reader, error) {
+	if !o.loaded {
+		var err error
+		if src.table == nil {
+			o.rows, err = r.derive(src)
+		}
+		for o.reader != nil && err == nil {
+			var row store.Row
+			if row, err = o.reader.next(); row == nil {
+				break
+			}
+			o.rows = append(o.rows, row)
+		}
+		if err != nil {
+			return nil, err
+		}
+		o.loaded, o.reader = true, nil
+		if len(src.hash) > 0 {
+			o.byKey = make(map[string][]store.Row, len(o.rows))
+			var key []byte
+		row:
+			for _, row := range o.rows {
+				key = key[:0]
+				for _, h := range src.hash {
+					v := row[h.inner.col]
+					if v.IsNull() {
+						continue row
+					}
+					key = appendHashKey(key, v)
+				}
+				o.byKey[string(key)] = append(o.byKey[string(key)], row)
+			}
+		}
+	}
+	if o.byKey == nil {
+		return &reader{rows: o.rows}, nil
+	}
+	var key []byte
+	for _, h := range src.hash {
+		v, err := h.outer.eval(r.env)
+		if err != nil || v.IsNull() {
+			return &reader{}, err
+		}
+		key = appendHashKey(key, v)
+	}
+	return &reader{rows: o.byKey[string(key)]}, nil
+}
+
+// appendHashKey encodes equal numbers equally, whatever their exact type.
+func appendHashKey(b []byte, v store.Value) []byte {
+	if v.IsInteger() {
+		v, _ = v.ToDecimal()
+	}
+	return appendWeight(b, v, false)
+}
+
+// join extends each partial row in batch by the source at the given level.
+// It works on batches so that the reads for many rows are under way at once.
+func (r *running) join(level int, batch [][]store.Row, size int, fn func() error) error {
+	n := r.order[level]
+	src := r.sources[n]
+	last := level == len(r.order)-1
+	readers := make([]*reader, len(batch))
+	for i, rows := range batch {
+		r.env.rows = rows
+		var err error
+		if readers[i], err = r.open(level, n); err != nil {
+			return err
+		}
+	}
+	var next [][]store.Row
+	push := func(rows []store.Row) error {
+		if last {
+			return fn()
+		}
+		next = append(next, slices.Clone(rows))
+		if len(next) < size {
+			return nil
+		}
+		full := next
+		next = nil
+		size = min(size*2, 128)
+		return r.join(level+1, full, size, fn)
+	}
+	matching := src.matching()
+	for i, rows := range batch {
+		matched := false
+		for {
+			row, err := readers[i].next()
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				break
+			}
+			rows[n] = row
+			r.env.rows = rows
+			ok, err := allHold(matching, r.env)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			matched = true
+			if src.left {
+				if ok, err = allHold(src.where, r.env); err != nil {
+					return err
+				}
+			}
+			if ok {
+				if err := push(rows); err != nil {
+					return err
+				}
+			}
+		}
+		if src.left && !matched {
+			rows[n], r.env.rows = nil, rows
+			ok, err := allHold(src.where, r.env)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if err := push(rows); err != nil {
+					return err
+				}
+			}
+		}
+		readers[i] = nil
+	}
+	if len(next) > 0 {
+		return r.join(level+1, next, size, fn)
+	}
+	return nil
+}
+
+// sink applies HAVING, DISTINCT, ORDER BY and LIMIT.
+type sink struct {
+	*running
+	limit, offset uint64
+	emit          func(*env, []store.Value) error
+	vals          []store.Value
+	seen          map[string]struct{}
+	scratch       []byte
+	kept          []keptRow
+}
+
+type keptRow struct {
+	key  []byte
+	rows []store.Row
+	vals []store.Value
+}
+
+func (s *sink) add() error {
+	if s.having != nil {
+		v, err := s.having.eval(s.env)
+		if err != nil || v.IsNull() || !truth(v) {
+			return err
+		}
+	}
+	if s.nested && s.running.vals != nil {
+		s.vals = s.running.vals
+	} else if err := s.outputs(s.env, s.vals); err != nil {
+		return err
+	}
+	if s.distinct {
+		if s.seen == nil {
+			s.seen = map[string]struct{}{}
+		}
+		s.scratch = s.scratch[:0]
+		for _, v := range s.vals {
+			s.scratch = appendWeight(s.scratch, v, false)
+		}
+		if _, dup := s.seen[string(s.scratch)]; dup {
+			return nil
+		}
+		s.seen[string(s.scratch)] = struct{}{}
+	}
+	// The path to the rows was planned to give ORDER BY's order, but cannot
+	// do so if an index condition turned out not to fit the index.
+	if s.orderBy != nil && !(s.sorted && s.full) {
+		var key []byte
+		for _, k := range s.orderBy {
+			v, err := k.eval(s.env)
+			if err != nil {
+				return err
+			}
+			key = appendWeight(key, k.coerce(v), k.desc)
+		}
+		s.kept = append(s.kept, keptRow{key, slices.Clone(s.env.rows), slices.Clone(s.vals)})
+		return nil
+	}
+	return s.pass()
+}
+
+func (s *sink) pass() error {
+	if s.offset > 0 {
+		s.offset--
+		return nil
+	}
+	if err := s.emit(s.env, s.vals); err != nil {
+		return err
+	}
+	if s.limit--; s.limit == 0 {
+		return errStop
+	}
+	return nil
+}
+
+func (s *sink) finish() error {
+	slices.SortStableFunc(s.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
+	for _, k := range s.kept {
+		s.env.rows, s.vals = k.rows, k.vals
+		if err := s.pass(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type group struct {
+	rows   []store.Row // its first row, for columns that are the same in all
+	totals []total
+}
+
+// groups scans, aggregates and passes one row per group on.
+func (r *running) groups(possible bool, out *sink) error {
+	var order []*group
+	byKey := map[string]*group{}
+	add := func(rows []store.Row) *group {
+		g := &group{rows: rows, totals: make([]total, len(r.aggs))}
+		order = append(order, g)
+		return g
+	}
+	var only *group
+	if r.group == nil {
+		only = add(nil)
+	}
+	var key []byte
+	if possible {
+		err := r.scan(func() error {
+			g := only
+			if g == nil {
+				key = key[:0]
+				for _, x := range r.group {
+					v, err := x.eval(r.env)
+					if err != nil {
+						return err
+					}
+					key = appendWeight(key, x.coerce(v), false)
+				}
+				if g = byKey[string(key)]; g == nil {
+					g = add(slices.Clone(r.env.rows))
+					byKey[string(key)] = g
+				}
+			} else if g.rows == nil {
+				g.rows = slices.Clone(r.env.rows)
+			}
+			for i, a := range r.aggs {
+				if err := g.totals[i].add(a, r.env); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	r.env.aggs = make([]store.Value, len(r.aggs))
+	for _, g := range order {
+		if r.env.rows = g.rows; g.rows == nil {
+			r.env.rows = make([]store.Row, len(r.sources))
+		}
+		for i, a := range r.aggs {
+			r.env.aggs[i] = g.totals[i].value(a)
+		}
+		if err := out.add(); err != nil {
+			return err
+		}
+	}
+	return nil
+}

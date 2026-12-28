@@ -122,10 +122,14 @@ func fails(t *testing.T, q querier, code uint16, query string, args ...any) {
 	wantCode(t, err, code, query)
 }
 
+func hasCode(err error, code uint16) bool {
+	var my *mysql.MySQLError
+	return errors.As(err, &my) && my.Number == code
+}
+
 func wantCode(t *testing.T, err error, code uint16, what string) {
 	t.Helper()
-	var my *mysql.MySQLError
-	if !errors.As(err, &my) || my.Number != code {
+	if !hasCode(err, code) {
 		t.Errorf("%s: got %v, want error %d", what, err, code)
 	}
 }
@@ -311,26 +315,6 @@ func TestTransactions(t *testing.T) {
 		t.Errorf("read-only commit: %v", err)
 	}
 
-	// Of two transactions changing one row, the second to commit fails.
-	a, b := begin(), begin()
-	exec(t, a, "UPDATE t SET v=v+1 WHERE id=1")
-	exec(t, b, "UPDATE t SET v=v+1 WHERE id=1")
-	if err := a.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	wantCode(t, b.Commit(), 1213, "conflicting commit")
-	want(t, c, []string{"13"}, "SELECT v FROM t WHERE id=1")
-
-	// FOR UPDATE protects a row that is only read.
-	a, b = begin(), begin()
-	want(t, a, []string{"20"}, "SELECT v FROM t WHERE id=2 FOR UPDATE")
-	exec(t, a, "UPDATE t SET v=1 WHERE id=1")
-	exec(t, b, "UPDATE t SET v=21 WHERE id=2")
-	if err := b.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	wantCode(t, a.Commit(), 1213, "commit after a locked row changed")
-
 	// DDL invalidates transactions that write under the old schema.
 	tx = begin()
 	exec(t, tx, "INSERT INTO t VALUES (9,9)")
@@ -457,13 +441,12 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"SELECT AVG(v) FROM t", "SELECT v, COUNT(*) FROM t GROUP BY v", "SELECT SUM(s) FROM t",
-		"SELECT COUNT(DISTINCT v) FROM t", "SELECT v+1 FROM t", "SELECT * FROM t ORDER BY v+1", "SELECT id, SUM(v) FROM t",
-		"SELECT * FROM t WHERE s='a'", "SELECT * FROM t WHERE id=1 OR id=2", "SELECT * FROM t WHERE id IN (1,2)",
-		"SELECT * FROM t a, t b", "REPLACE INTO t VALUES (1,1,'')", "INSERT IGNORE INTO t VALUES (1,1,'')",
-		"INSERT INTO t VALUES (1,1,'') ON DUPLICATE KEY UPDATE v=1", "UPDATE t SET id=2 WHERE id=1",
-		"INSERT INTO t VALUES (1,1.5,'')", "SELECT * FROM t FOR UPDATE SKIP LOCKED",
-		"CREATE TABLE x (id INT PRIMARY KEY, d DATETIME)", "CREATE TABLE x (id CHAR(5) PRIMARY KEY)",
+		"REPLACE INTO t VALUES (1,1,'')", "INSERT IGNORE INTO t VALUES (1,1,'')", "SELECT 1 UNION SELECT 2",
+		"INSERT INTO t VALUES (1,1,'') ON DUPLICATE KEY UPDATE v=1", "SELECT * FROM t FOR UPDATE SKIP LOCKED",
+		"SELECT * FROM t WHERE s LIKE 'a%'", "SELECT ROW_NUMBER() OVER () FROM t", "SELECT * FROM t NATURAL JOIN t b",
+		"SELECT GROUP_CONCAT(v) FROM t", "SELECT v FROM t GROUP BY v WITH ROLLUP", "SELECT MD5(s) FROM t",
+		"CREATE TABLE x (id INT PRIMARY KEY, d DATE)", "CREATE TABLE x (id INT PRIMARY KEY, j JSON)",
+		"CREATE TABLE x (id INT PRIMARY KEY, v INT, FOREIGN KEY (v) REFERENCES t(id))",
 		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1", "ALTER TABLE t ADD COLUMN z INT",
 		"SET sql_mode=''", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", "TRUNCATE TABLE t",
 		"SELECT 1; SELECT 2", "SAVEPOINT a",
@@ -471,7 +454,13 @@ func TestUnsupported(t *testing.T) {
 		fails(t, c, 1235, q)
 	}
 	fails(t, c, 1064, "SELEC 1")
-	fails(t, c, 1173, "CREATE TABLE x (v INT)")
+	fails(t, c, 1170, "CREATE TABLE x (s TEXT, PRIMARY KEY (s))")
+	fails(t, c, 1071, "CREATE TABLE x (s VARCHAR(1000) PRIMARY KEY)")
+	fails(t, c, 1140, "SELECT id, SUM(v) FROM t")
+	fails(t, c, 1055, "SELECT id, v FROM t GROUP BY v")
+	fails(t, c, 1111, "SELECT id FROM t WHERE SUM(v) > 1")
+	fails(t, c, 1052, "SELECT id FROM t a, t b")
+	fails(t, c, 1066, "SELECT 1 FROM t, t")
 	fails(t, c, 1054, "SELECT nope FROM t")
 	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM t")
 }

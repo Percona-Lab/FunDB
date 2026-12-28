@@ -18,6 +18,8 @@ type Server struct {
 	DB       *store.DB
 	Protocol *server.Server
 	Auth     server.AuthenticationHandler
+
+	settings sql.Settings
 }
 
 // Serve accepts connections until the listener is closed.
@@ -45,7 +47,7 @@ func (s *Server) handle(nc net.Conn) {
 			slog.Error("panic while serving a connection", "remote", nc.RemoteAddr().String(), "panic", r)
 		}
 	}()
-	session := sql.NewSession(s.DB)
+	session := sql.NewSession(s.DB, &s.settings)
 	defer session.Close()
 	conn, err := s.Protocol.NewCustomizedConn(nc, s.Auth, session)
 	if err != nil {

@@ -5,28 +5,34 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 )
 
 // Kind is the runtime type of a Value.
 type Kind uint8
 
 const (
-	Null   Kind = iota
-	Int         // signed 64-bit integer
-	Uint        // unsigned 64-bit integer
-	String      // UTF-8 text
+	Null     Kind = iota
+	Int           // signed 64-bit integer
+	Uint          // unsigned 64-bit integer
+	String        // UTF-8 text
+	Decimal       // exact number, see decimal.go
+	Float         // 64-bit floating point
+	Datetime      // date and time, see datetime.go
 )
 
-// Value is a single SQL value.
+// Value is a single SQL value. Equal values of one column compare equal with ==.
 type Value struct {
-	K Kind   `json:"k"`
-	N uint64 `json:"n,omitempty"` // Int (two's complement) or Uint
-	S string `json:"s,omitempty"`
+	K     Kind   `json:"k"`
+	Scale uint8  `json:"d,omitempty"` // Decimal: digits after the point; Datetime: of the seconds
+	N     uint64 `json:"n,omitempty"` // Int, Decimal (two's complement), Uint, Float (bits), Datetime (packed)
+	S     string `json:"s,omitempty"` // String; Decimal: unscaled digits if they do not fit N
 }
 
 func IntValue(i int64) Value     { return Value{K: Int, N: uint64(i)} }
 func UintValue(u uint64) Value   { return Value{K: Uint, N: u} }
 func StringValue(s string) Value { return Value{K: String, S: s} }
+func FloatValue(f float64) Value { return Value{K: Float, N: math.Float64bits(f)} }
 
 func (v Value) IsNull() bool    { return v.K == Null }
 func (v Value) IsInteger() bool { return v.K == Int || v.K == Uint }
@@ -40,6 +46,12 @@ func (v Value) String() string {
 		return strconv.FormatUint(v.N, 10)
 	case String:
 		return v.S
+	case Decimal:
+		return v.decimalText()
+	case Float:
+		return formatFloat(math.Float64frombits(v.N))
+	case Datetime:
+		return v.datetimeText()
 	}
 	return "NULL"
 }
@@ -59,43 +71,103 @@ func CompareInt(a, b Value) int {
 	return cmp.Compare(a.N, b.N)
 }
 
-// tupleElement converts v for the FoundationDB tuple layer, which orders
-// integers numerically regardless of signedness and sorts NULL first.
-func (v Value) tupleElement() any {
+// Float returns a number as a floating point value; text counts as its longest
+// numeric prefix, as in MySQL.
+func (v Value) Float() float64 {
 	switch v.K {
 	case Int:
-		return int64(v.N)
+		return float64(int64(v.N))
 	case Uint:
+		return float64(v.N)
+	case Float:
+		return math.Float64frombits(v.N)
+	case Decimal:
+		f, _ := strconv.ParseFloat(v.decimalText(), 64)
+		return f
+	case String:
+		return numericPrefix(v.S)
+	}
+	return 0
+}
+
+func numericPrefix(s string) float64 {
+	s = strings.TrimLeft(s, " \t\r\n")
+	end, digits, point := 0, false, false
+scan:
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= '0' && c <= '9':
+			digits, end = true, i+1
+		case (c == '+' || c == '-') && i == 0:
+		case c == '.' && !point:
+			point = true
+		case (c == 'e' || c == 'E') && digits:
+			j := i + 1
+			if j < len(s) && (s[j] == '+' || s[j] == '-') {
+				j++
+			}
+			for ; j < len(s) && s[j] >= '0' && s[j] <= '9'; j++ {
+				end = j + 1
+			}
+			break scan
+		default:
+			break scan
+		}
+	}
+	f, _ := strconv.ParseFloat(s[:end], 64)
+	return f
+}
+
+func formatFloat(f float64) string {
+	if a := math.Abs(f); a != 0 && (a < 1e-15 || a >= 1e15) {
+		s := strconv.FormatFloat(f, 'e', -1, 64) // 1e+20 and 1e-07 are 1e20 and 1e-7 in MySQL
+		s = strings.Replace(s, "e+", "e", 1)
+		return strings.Replace(s, "e-0", "e-", 1)
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
+// keyElement converts v for the FoundationDB tuple layer, whose encoding sorts
+// as MySQL sorts the column: NULL first, numbers and times by value, text by
+// collation weight.
+func (v Value) keyElement() any {
+	switch v.K {
+	case Int, Decimal: // decimals in keys always fit N and have the column's scale
+		return int64(v.N)
+	case Uint, Datetime:
 		return v.N
 	case String:
-		return v.S
+		return AppendWeight(nil, v.S)
 	}
 	return nil
 }
 
-// valueFromTuple reverses tupleElement for a column's declared signedness.
-func valueFromTuple(e any, unsigned bool) (Value, error) {
+// valueFromKey reverses keyElement for column c. Text cannot be recovered.
+func valueFromKey(e any, c *Column) (Value, error) {
+	var n uint64
 	switch x := e.(type) {
 	case nil:
 		return Value{}, nil
 	case int64:
-		if unsigned {
-			if x < 0 {
-				return Value{}, fmt.Errorf("negative key %d in unsigned column", x)
-			}
-			return UintValue(uint64(x)), nil
+		n = uint64(x)
+		if x < 0 && (c.Unsigned || c.Type.IsTime()) {
+			return Value{}, fmt.Errorf("negative key %d in column %s", x, c.Name)
 		}
-		return IntValue(x), nil
 	case uint64:
-		if !unsigned && x > math.MaxInt64 {
-			return Value{}, fmt.Errorf("key %d overflows signed column", x)
+		n = x
+		if !c.Unsigned && x > math.MaxInt64 {
+			return Value{}, fmt.Errorf("key %d overflows column %s", x, c.Name)
 		}
-		if unsigned {
-			return UintValue(x), nil
-		}
-		return IntValue(int64(x)), nil
-	case string:
-		return StringValue(x), nil
+	default:
+		return Value{}, fmt.Errorf("unexpected key element %T", e)
 	}
-	return Value{}, fmt.Errorf("unexpected key element %T", e)
+	switch {
+	case c.Type == DecimalType:
+		return Value{K: Decimal, Scale: uint8(c.Scale), N: n}, nil
+	case c.Type.IsTime():
+		return Value{K: Datetime, Scale: uint8(c.Scale), N: n}, nil
+	case c.Unsigned:
+		return UintValue(n), nil
+	}
+	return Value{K: Int, N: n}, nil
 }

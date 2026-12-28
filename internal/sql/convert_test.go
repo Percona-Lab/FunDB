@@ -1,6 +1,8 @@
 package sql
 
 import (
+	"bytes"
+	"cmp"
 	"strings"
 	"testing"
 
@@ -14,7 +16,10 @@ func TestAssign(t *testing.T) {
 	ubig := &store.Column{Name: "c", Type: store.BigInt, Unsigned: true}
 	char := &store.Column{Name: "c", Type: store.Char, Length: 3}
 	vchar := &store.Column{Name: "c", Type: store.Varchar, Length: 3}
-	str, num := store.StringValue, store.IntValue
+	dec := &store.Column{Name: "c", Type: store.DecimalType, Length: 4, Scale: 2}
+	when := &store.Column{Name: "c", Type: store.DatetimeType}
+	stamp := &store.Column{Name: "c", Type: store.TimestampType}
+	str, num, float := store.StringValue, store.IntValue, store.FloatValue
 	for _, c := range []struct {
 		col  *store.Column
 		in   store.Value
@@ -26,12 +31,42 @@ func TestAssign(t *testing.T) {
 		{big, num(-1 << 63), "-9223372036854775808"}, {big, store.UintValue(1 << 63), "!"},
 		{ubig, store.UintValue(1<<64 - 1), "18446744073709551615"},
 		{char, str("ab  "), "ab"}, {char, str("abcd"), "!"}, {char, str("äöü"), "äöü"}, {char, num(42), "42"},
+		{i8, float(2.5), "3"}, {i8, str("-2.5"), "-3"}, {i8, str("1e2"), "100"}, {i8, float(1e30), "!"},
+		{dec, float(12.345), "12.35"}, {dec, str("-99.994"), "-99.99"}, {dec, str("99.995"), "!"}, {dec, num(7), "7.00"},
+		{dec, str("x"), "!"}, {dec, num(100), "!"}, {dec, str("1e1"), "10.00"},
+		{when, str("2026-12-28 10:00:00.5"), "2026-12-28 10:00:01"}, {when, str("2026-13-01"), "!"}, {when, num(5), "!"},
+		{stamp, str("1969-01-01"), "!"}, {stamp, str("2030-01-01"), "2030-01-01 00:00:00"},
 		{vchar, str("ab "), "ab "}, {vchar, str("abc   "), "abc"}, {vchar, str("\xff"), "!"},
 	} {
 		got, err := assign(c.col, c.in, 1)
 		if (err != nil) != (c.want == "!") || err == nil && got.String() != c.want {
 			t.Errorf("assign(%s, %v) = %v, %v; want %s", c.col.Type, c.in, got, err, c.want)
 		}
+	}
+}
+
+// TestWeights checks that sort keys agree with comparison.
+func TestWeights(t *testing.T) {
+	var decimals, floats []store.Value
+	for _, s := range []string{"-100.5", "-100", "-9.99", "-9.9", "-0.01", "-0.001", "0", "0.001", "0.01", "0.1", "0.11", "1", "9.99", "10", "10.01",
+		"123456789012345678901234567890"} {
+		d, _ := store.ParseDecimal(s)
+		decimals = append(decimals, d)
+		floats = append(floats, store.FloatValue(d.Float()))
+	}
+	for _, list := range [][]store.Value{decimals, floats} {
+		for i, a := range list {
+			for j, b := range list {
+				up, down := bytes.Compare(appendWeight(nil, a, false), appendWeight(nil, b, false)), bytes.Compare(appendWeight(nil, a, true), appendWeight(nil, b, true))
+				if c := cmp.Compare(i, j); up != c || down != -c {
+					t.Errorf("%s and %s: %d up, %d down, want %d", a, b, up, down, c)
+				}
+			}
+		}
+	}
+	a, _ := store.ParseDecimal("1.5")
+	if !bytes.Equal(appendWeight(nil, a, false), appendWeight(nil, a.Rescale(4), false)) {
+		t.Error("1.5 and 1.5000 differ")
 	}
 }
 

@@ -3,6 +3,7 @@ package sql
 import (
 	"encoding/binary"
 	"strconv"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -24,8 +25,14 @@ var wireTypes = map[store.ColumnType]struct {
 	store.MediumInt: {mysql.MYSQL_TYPE_INT24, 9},
 	store.IntType:   {mysql.MYSQL_TYPE_LONG, 11},
 	store.BigInt:    {mysql.MYSQL_TYPE_LONGLONG, 20},
-	store.Char:      {mysql.MYSQL_TYPE_STRING, 0},
-	store.Varchar:   {mysql.MYSQL_TYPE_VAR_STRING, 0},
+
+	store.DecimalType:   {mysql.MYSQL_TYPE_NEWDECIMAL, 0},
+	store.DatetimeType:  {mysql.MYSQL_TYPE_DATETIME, 19},
+	store.TimestampType: {mysql.MYSQL_TYPE_TIMESTAMP, 19},
+
+	store.Char:    {mysql.MYSQL_TYPE_STRING, 0},
+	store.Varchar: {mysql.MYSQL_TYPE_VAR_STRING, 0},
+	store.Text:    {mysql.MYSQL_TYPE_BLOB, 0},
 }
 
 func seal(f *mysql.Field) *mysql.Field {
@@ -33,21 +40,26 @@ func seal(f *mysql.Field) *mysql.Field {
 	return f
 }
 
-// columnField describes a table column in a result set.
-func columnField(t *store.Table, pos int, alias string) *mysql.Field {
+// columnField describes a table column in a result set; vt is its type there.
+func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 	c := t.Columns[pos]
 	w := wireTypes[c.Type]
 	f := &mysql.Field{
 		Schema: []byte(t.Schema), Table: []byte(t.Name), OrgTable: []byte(t.Name),
 		Name: []byte(alias), OrgName: []byte(c.Name),
-		Charset: collationBinary, ColumnLength: w.length, Type: w.typ,
+		Charset: collationBinary, ColumnLength: w.length, Type: w.typ, Flag: mysql.BINARY_FLAG,
 	}
-	if c.Type.IsInteger() {
-		f.Flag |= mysql.BINARY_FLAG
-	} else {
-		f.Charset, f.ColumnLength = collationUTF8MB4, uint32(c.Length)*4
+	switch {
+	case c.Type == store.Text:
+		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(c.Length)*4, mysql.BLOB_FLAG
+	case c.Type.IsText():
+		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(c.Length)*4, 0
+	case c.Type == store.DecimalType:
+		f.ColumnLength, f.Decimal = decimalWidth(c.Length, c.Scale), uint8(c.Scale)
+	case c.Type.IsTime() && c.Scale > 0:
+		f.ColumnLength, f.Decimal = w.length+1+uint32(c.Scale), uint8(c.Scale)
 	}
-	if c.NotNull {
+	if vt.notNull {
 		f.Flag |= mysql.NOT_NULL_FLAG
 	}
 	if c.Unsigned {
@@ -72,20 +84,42 @@ func columnField(t *store.Table, pos int, alias string) *mysql.Field {
 	return seal(f)
 }
 
-// valueField describes a computed column holding values like v.
-func valueField(name string, v store.Value) *mysql.Field {
-	f := &mysql.Field{Name: []byte(name)}
-	switch v.K {
+// decimalWidth counts the digits, a sign and a decimal point.
+func decimalWidth(digits, scale int) uint32 {
+	if scale > 0 {
+		digits++
+	}
+	return uint32(digits) + 1
+}
+
+// typeField describes a computed column.
+func typeField(name string, t typ) *mysql.Field {
+	f := &mysql.Field{Name: []byte(name), Charset: collationBinary, Flag: mysql.BINARY_FLAG}
+	switch t.kind {
 	case store.Int, store.Uint:
-		f.Type, f.ColumnLength, f.Charset = mysql.MYSQL_TYPE_LONGLONG, 21, collationBinary
-		f.Flag = mysql.BINARY_FLAG | mysql.NOT_NULL_FLAG
-		if v.K == store.Uint {
+		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_LONGLONG, 21
+		if t.width != "" {
+			f.Type, f.ColumnLength = wireTypes[t.width].typ, wireTypes[t.width].length
+		}
+		if t.kind == store.Uint {
 			f.Flag |= mysql.UNSIGNED_FLAG
 		}
+	case store.Decimal:
+		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_NEWDECIMAL, decimalWidth(max(t.length, t.scale+1), t.scale), uint8(t.scale)
+	case store.Float:
+		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_DOUBLE, 23, 31
+	case store.Datetime:
+		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_DATETIME, 19, uint8(t.scale)
+		if t.scale > 0 {
+			f.ColumnLength += 1 + uint32(t.scale)
+		}
 	case store.String:
-		f.Type, f.ColumnLength, f.Charset = mysql.MYSQL_TYPE_VAR_STRING, uint32(max(len(v.S), 64)*4), collationUTF8MB4
+		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(max(t.length, 1)*4), collationUTF8MB4, 0
 	default:
-		f.Type, f.Charset, f.Flag = mysql.MYSQL_TYPE_NULL, collationBinary, mysql.BINARY_FLAG
+		f.Type = mysql.MYSQL_TYPE_NULL
+	}
+	if t.notNull {
+		f.Flag |= mysql.NOT_NULL_FLAG
 	}
 	return seal(f)
 }
@@ -97,56 +131,78 @@ type resultBuilder struct {
 	rows   []mysql.RowData
 }
 
-func (b *resultBuilder) add(get func(i int) store.Value) {
-	size := 1 + (len(b.fields)+9)/8
-	for i := range b.fields {
-		size += 9 + max(len(get(i).S), 11)
+func (b *resultBuilder) add(vals []store.Value) {
+	size := 1 + (len(vals)+9)/8
+	for _, v := range vals {
+		size += 9 + max(len(v.S), 19)
 	}
 	row := make([]byte, 0, size)
 	if !b.binary {
 		var num [20]byte
-		for i := range b.fields {
-			v := get(i)
+		for _, v := range vals {
 			switch v.K {
 			case store.Null:
 				row = append(row, 0xfb)
-			case store.String:
-				row = appendLenEnc(row, uint64(len(v.S)))
-				row = append(row, v.S...)
 			case store.Int:
 				n := strconv.AppendInt(num[:0], v.Int(), 10)
 				row = append(append(row, byte(len(n))), n...)
 			case store.Uint:
 				n := strconv.AppendUint(num[:0], v.N, 10)
 				row = append(append(row, byte(len(n))), n...)
+			default:
+				s := v.String()
+				row = append(appendLenEnc(row, uint64(len(s))), s...)
 			}
 		}
 		b.rows = append(b.rows, row)
 		return
 	}
-	bitmap := (len(b.fields) + 9) / 8
+	bitmap := (len(vals) + 9) / 8
 	row = row[:1+bitmap] // header 0x00 and an all-clear NULL bitmap
-	for i, f := range b.fields {
-		v := get(i)
+	for i, v := range vals {
 		if v.IsNull() {
 			row[1+(i+2)/8] |= 1 << ((i + 2) % 8)
 			continue
 		}
-		switch f.Type {
+		switch b.fields[i].Type {
 		case mysql.MYSQL_TYPE_TINY:
 			row = append(row, byte(v.N))
 		case mysql.MYSQL_TYPE_SHORT:
 			row = binary.LittleEndian.AppendUint16(row, uint16(v.N))
 		case mysql.MYSQL_TYPE_INT24, mysql.MYSQL_TYPE_LONG:
 			row = binary.LittleEndian.AppendUint32(row, uint32(v.N))
-		case mysql.MYSQL_TYPE_LONGLONG:
+		case mysql.MYSQL_TYPE_LONGLONG, mysql.MYSQL_TYPE_DOUBLE:
 			row = binary.LittleEndian.AppendUint64(row, v.N)
+		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP:
+			row = appendBinaryTime(row, v.Time())
 		default:
-			row = appendLenEnc(row, uint64(len(v.S)))
-			row = append(row, v.S...)
+			s := v.String()
+			row = append(appendLenEnc(row, uint64(len(s))), s...)
 		}
 	}
 	b.rows = append(b.rows, row)
+}
+
+// appendBinaryTime leaves out fields that are zero at the end, as MySQL does.
+func appendBinaryTime(b []byte, t time.Time) []byte {
+	us := t.Nanosecond() / 1000
+	size := 11
+	switch {
+	case us > 0:
+	case t.Hour() > 0 || t.Minute() > 0 || t.Second() > 0:
+		size = 7
+	default:
+		size = 4
+	}
+	b = binary.LittleEndian.AppendUint16(append(b, byte(size)), uint16(t.Year()))
+	b = append(b, byte(t.Month()), byte(t.Day()))
+	if size > 4 {
+		b = append(b, byte(t.Hour()), byte(t.Minute()), byte(t.Second()))
+	}
+	if size > 7 {
+		b = binary.LittleEndian.AppendUint32(b, uint32(us))
+	}
+	return b
 }
 
 func (b *resultBuilder) result() *mysql.Result {
@@ -165,20 +221,22 @@ func appendLenEnc(b []byte, n uint64) []byte {
 	return binary.LittleEndian.AppendUint64(append(b, 0xfe), n)
 }
 
-// table builds a result of strings, as SHOW statements return.
+// stringResult builds a result of strings, as SHOW statements return.
 func stringResult(binary bool, names []string, rows ...[]string) *mysql.Result {
 	b := &resultBuilder{binary: binary}
 	for i, n := range names {
-		longest := ""
+		length := 64
 		for _, r := range rows {
-			if len(r[i]) > len(longest) {
-				longest = r[i]
-			}
+			length = max(length, len(r[i]))
 		}
-		b.fields = append(b.fields, valueField(n, store.StringValue(longest)))
+		b.fields = append(b.fields, typeField(n, typ{kind: store.String, length: length}))
 	}
 	for _, r := range rows {
-		b.add(func(i int) store.Value { return store.StringValue(r[i]) })
+		vals := make([]store.Value, len(r))
+		for i, s := range r {
+			vals[i] = store.StringValue(s)
+		}
+		b.add(vals)
 	}
 	return b.result()
 }

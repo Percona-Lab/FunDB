@@ -28,6 +28,9 @@ func retryable(e fdb.Error) bool {
 	return true // fdb_transaction_on_error makes the final decision
 }
 
+// erLockNowait is ER_LOCK_NOWAIT, which the protocol library does not define.
+const erLockNowait = 3572
+
 // toMySQL maps storage errors to the MySQL errors applications know.
 func toMySQL(err error) error {
 	var my *mysql.MyError
@@ -37,6 +40,12 @@ func toMySQL(err error) error {
 	var dup *store.DuplicateKeyError
 	if errors.As(err, &dup) {
 		return mysql.NewError(mysql.ER_DUP_ENTRY, dup.Error())
+	}
+	switch {
+	case errors.Is(err, store.ErrLockTimeout):
+		return mysql.NewDefaultError(mysql.ER_LOCK_WAIT_TIMEOUT)
+	case errors.Is(err, store.ErrLockNoWait):
+		return mysql.NewError(erLockNowait, "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.")
 	}
 	var fe fdb.Error
 	if !errors.As(err, &fe) {

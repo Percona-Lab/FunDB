@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -54,6 +55,8 @@ type DB struct {
 	ks      keyspace
 	catalog atomic.Pointer[Catalog]
 
+	locks *lockTable
+
 	autoMu sync.Mutex
 	auto   map[int64]*allocator
 }
@@ -79,7 +82,7 @@ func Open(o Options) (*DB, error) {
 			}
 		}
 	}
-	d := &DB{ks: keyspace(o.Keyspace), auto: map[int64]*allocator{}}
+	d := &DB{ks: keyspace(o.Keyspace), auto: map[int64]*allocator{}, locks: newLockTable()}
 	for i := range threads {
 		h, err := openHandle(o.ClusterFile, i)
 		if err != nil {
@@ -127,6 +130,31 @@ type Txn struct {
 	version fdb.FutureByteSlice
 	catalog *Catalog
 	dirty   bool
+	written int // bytes of keys and values
+	started time.Time
+	readAt  int64 // read version, 0 if not known yet
+
+	handle  fdb.Database
+	locks   []string // keys of locked rows
+	waiting *rowLock // guarded by the lock table
+	victim  bool     // of a deadlock
+
+	spansMu sync.Mutex
+	spans   []*span // relied on by the current statement
+
+	// For Refresh. log and reads are kept only if the transaction can have
+	// several statements.
+	keep     bool
+	log      []write
+	reads    []*span
+	expected *Catalog // the catalog that must still be valid
+
+	// snap is where reads that are not locking go after Refresh (split).
+	snapMu sync.Mutex
+	plain  bool // there were such reads
+	split  bool
+	snap   fdb.Transaction
+	behind []rowChange // not applied to snap yet
 }
 
 // Begin starts a transaction.
@@ -139,15 +167,19 @@ func (d *DB) Begin() (*Txn, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Txn{db: d, tr: tr}
+	t := &Txn{db: d, tr: tr, handle: h}
 	t.start()
 	return t, nil
 }
 
+// Several tells that the transaction will run more than one statement.
+func (t *Txn) Several() { t.keep = true }
+
 // start requests the metadata version. The read is not a snapshot read: it
 // makes any transaction that writes conflict with concurrent DDL.
 func (t *Txn) start() {
-	t.catalog, t.dirty = nil, false
+	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
+	t.readAt, t.spans, t.plain = 0, nil, false
 	t.version = t.tr.Get(metadataVersionKey)
 }
 
@@ -160,6 +192,9 @@ func (t *Txn) Catalog() (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+	if t.expected != nil && !bytes.Equal(t.expected.version, v) {
+		return nil, fdb.Error{Code: ErrNotCommitted}
+	}
 	c := t.db.catalog.Load()
 	if c == nil || !bytes.Equal(c.version, v) {
 		if c, err = t.db.loadCatalog(t.tr, v); err != nil {
@@ -171,20 +206,50 @@ func (t *Txn) Catalog() (*Catalog, error) {
 	return c, nil
 }
 
-// Commit commits the transaction's writes, if it has any.
+// Commit commits the transaction's writes, if it has any. After an error the
+// transaction can only be retried or rolled back.
 func (t *Txn) Commit() error {
-	if !t.dirty {
-		return nil
+	version := int64(0)
+	if t.dirty {
+		if err := t.tr.Commit().Get(); err != nil {
+			return err
+		}
+		if len(t.locks) > 0 {
+			var err error
+			if version, err = t.tr.GetCommittedVersion(); err != nil {
+				return err
+			}
+		}
 	}
-	return t.tr.Commit().Get()
+	t.db.locks.release(t, version)
+	return nil
 }
 
+// Spent reports whether the transaction is well on its way to FoundationDB's
+// limits of 10 MB and 5 seconds.
+func (t *Txn) Spent() bool { return t.written > 1<<20 || time.Since(t.started) > time.Second }
+
 // Rollback abandons the transaction.
-func (t *Txn) Rollback() { t.tr.Cancel() }
+func (t *Txn) Rollback() {
+	t.tr.Cancel()
+	t.Close()
+}
+
+// Close gives up what an ended transaction still holds.
+func (t *Txn) Close() {
+	if t.split {
+		t.snap.Cancel()
+	}
+	t.db.locks.release(t, 0)
+}
 
 // Retry waits as FoundationDB advises after err and restarts the transaction.
 // It returns an error if err is not retryable.
 func (t *Txn) Retry(err fdb.Error) error {
+	if t.victim {
+		t.db.locks.release(t, 0)
+		t.victim = false
+	}
 	if e := t.tr.OnError(err).Get(); e != nil {
 		return e
 	}

@@ -11,17 +11,30 @@ import (
 type ColumnType string
 
 const (
-	TinyInt   ColumnType = "tinyint"
-	SmallInt  ColumnType = "smallint"
-	MediumInt ColumnType = "mediumint"
-	IntType   ColumnType = "int"
-	BigInt    ColumnType = "bigint"
-	Char      ColumnType = "char"
-	Varchar   ColumnType = "varchar"
+	TinyInt       ColumnType = "tinyint"
+	SmallInt      ColumnType = "smallint"
+	MediumInt     ColumnType = "mediumint"
+	IntType       ColumnType = "int"
+	BigInt        ColumnType = "bigint"
+	DecimalType   ColumnType = "decimal"
+	DatetimeType  ColumnType = "datetime"
+	Char          ColumnType = "char"
+	Varchar       ColumnType = "varchar"
+	TimestampType ColumnType = "timestamp"
+	Text          ColumnType = "text"
 )
 
+// IsText reports whether the type is one of the text types.
+func (t ColumnType) IsText() bool { return t == Char || t == Varchar || t == Text }
+
+// IsTime reports whether the type is DATETIME or TIMESTAMP, which differ only in
+// range because the session time zone is always UTC.
+func (t ColumnType) IsTime() bool { return t == DatetimeType || t == TimestampType }
+
 // IsInteger reports whether the type is one of the integer types.
-func (t ColumnType) IsInteger() bool { return t != Char && t != Varchar }
+func (t ColumnType) IsInteger() bool {
+	return !t.IsText() && t != DecimalType && !t.IsTime()
+}
 
 // Column describes one table column. ID is stable for the life of the table
 // and is what stored rows refer to.
@@ -30,10 +43,13 @@ type Column struct {
 	Name     string     `json:"name"`
 	Type     ColumnType `json:"type"`
 	Unsigned bool       `json:"unsigned,omitempty"`
-	Length   int        `json:"length,omitempty"` // CHAR/VARCHAR length in characters
+	Length   int        `json:"length,omitempty"` // CHAR, VARCHAR: characters; TEXT: bytes; DECIMAL: digits
+	Scale    int        `json:"scale,omitempty"`  // DECIMAL, DATETIME: digits after the point
 	NotNull  bool       `json:"not_null,omitempty"`
 	AutoInc  bool       `json:"auto_increment,omitempty"`
 	Default  *Value     `json:"default,omitempty"` // nil: no default was declared
+	// Hidden marks the generated key of a table declared without PRIMARY KEY.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // IndexState tells which statements may rely on an index.
@@ -73,12 +89,14 @@ type Table struct {
 	byName    map[string]int
 	byID      map[int]int
 	inPK      []bool
+	keyOnly   []bool // stored in the row key alone
+	stored    int    // columns stored in the row value
 	autoCol   int
 }
 
 // Column returns the position of a column by case-insensitive name, or -1.
 func (t *Table) Column(name string) int {
-	if i, ok := t.byName[strings.ToLower(name)]; ok {
+	if i, ok := t.byName[strings.ToLower(name)]; ok && !t.Columns[i].Hidden {
 		return i
 	}
 	return -1
@@ -94,7 +112,8 @@ func (t *Table) Index(name string) *Index {
 	return nil
 }
 
-// AutoIncrement returns the position of the AUTO_INCREMENT column, or -1.
+// AutoIncrement returns the position of the AUTO_INCREMENT column or of the
+// hidden key, or -1.
 func (t *Table) AutoIncrement() int { return t.autoCol }
 
 // InPrimaryKey reports whether column i is part of the primary key.
@@ -118,6 +137,14 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	}
 	for _, i := range t.PrimaryKey {
 		t.inPK[i] = true
+	}
+	// Keys hold collation weights of text, so text is stored in the value too.
+	t.keyOnly = make([]bool, len(t.Columns))
+	t.stored = 0
+	for i, c := range t.Columns {
+		if t.keyOnly[i] = t.inPK[i] && !c.Type.IsText(); !t.keyOnly[i] {
+			t.stored++
+		}
 	}
 	for _, ix := range t.Indexes {
 		ix.prefix = ks.index(t.ID, ix.ID)
@@ -167,6 +194,7 @@ func (k keyspace) schema(s string) fdb.Key        { return k.key("m", "s", s) }
 func (k keyspace) tables() fdb.Key                { return k.key("m", "t") }
 func (k keyspace) table(s, t string) fdb.Key      { return k.key("m", "t", s, t) }
 func (k keyspace) autoIncrement(id int64) fdb.Key { return k.key("a", id) }
+func (k keyspace) nothing() fdb.Key               { return k.key("n") } // never read or set
 func (k keyspace) rows(id int64) []byte           { return k.key("r", id) }
 func (k keyspace) index(id, ix int64) []byte      { return k.key("i", id, ix) }
 func (k keyspace) indexes(id int64) []byte        { return k.key("i", id) }

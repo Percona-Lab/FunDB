@@ -37,11 +37,13 @@ func (t *Table) duplicate(ix *Index, row Row) error {
 
 func (t *Txn) set(k fdb.Key, v []byte) {
 	t.dirty = true
+	t.written += len(k) + len(v)
 	t.tr.Set(k, v)
 }
 
 func (t *Txn) clear(k fdb.Key) {
 	t.dirty = true
+	t.written += len(k)
 	t.tr.Clear(k)
 }
 
@@ -50,67 +52,196 @@ func (t *Txn) clearRange(r fdb.KeyRange) {
 	t.tr.ClearRange(r)
 }
 
-// PendingRow is a row read that has been sent but not awaited.
-type PendingRow struct {
-	table *Table
+// ScanOptions controls a scan.
+type ScanOptions struct {
+	// Locking makes the transaction conflict with concurrent writers of what
+	// it reads; otherwise it reads the transaction's snapshot.
+	Locking bool
+	// Lock also locks the rows, waiting for their owners unless NoWait is set.
+	Lock    bool
+	NoWait  bool
+	Reverse bool
+	// Limit is the most entries to read, 0 for all.
+	Limit int
+	// Partial tells that the caller may stop early, so that FoundationDB
+	// starts with small batches.
+	Partial bool
+	// KeysOnly returns only the columns an index entry holds and does not
+	// read the rows.
+	KeysOnly bool
+}
+
+// readAhead is how many rows an index scan requests at once.
+const readAhead = 128
+
+// Rows is a running read. Its first request is already on its way when it is
+// created, so several reads can be started before any is awaited.
+type Rows struct {
+	table   *Table
+	index   *Index
+	get     func(fdb.KeyConvertible) fdb.FutureByteSlice
+	it      *fdb.RangeIterator // nil for a point read
+	opts    ScanOptions
+	pending []pendingRow
+	drained bool
+
+	tx   *Txn
+	err  error
+	r    fdb.KeyRange
+	span *span // the part of r consumed so far, for locking reads
+	seen int
+}
+
+type pendingRow struct {
+	entry fdb.Key // in the index
 	key   fdb.Key
 	val   fdb.FutureByteSlice
 }
 
-// GetRow starts reading one row by its complete primary key. A locking read
-// makes the transaction conflict with concurrent writers of the row; a plain
-// one reads the transaction's snapshot.
-func (t *Txn) GetRow(tab *Table, pk []Value, locking bool) PendingRow {
-	k := tab.PointKey(pk)
+// view returns where to read. Locking reads are snapshot reads for
+// FoundationDB too, because KeepReads adds what they consumed.
+func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
 	if locking {
-		return PendingRow{tab, k, t.tr.Get(k)}
+		return t.tr.Snapshot(), nil
 	}
-	return PendingRow{tab, k, t.tr.Snapshot().Get(k)}
+	return t.snapshot()
 }
 
-// Wait returns the row, or nil if it does not exist.
-func (p PendingRow) Wait() (Row, error) {
+// Point starts reading the row with the given complete primary key.
+func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
+	k := tab.keyFor(nil, pk)
+	rows := &Rows{table: tab, drained: true, tx: t}
+	if o.Lock {
+		if rows.err = t.lockRow(k, !o.NoWait); rows.err != nil {
+			return rows
+		}
+	}
+	view, err := t.view(o.Locking)
+	if rows.err = err; err != nil {
+		return rows
+	}
+	if o.Locking {
+		t.relyOn(&span{k, after(k)})
+	}
+	rows.pending = []pendingRow{{nil, k, view.Get(k)}}
+	return rows
+}
+
+// Scan starts reading a range of tab, or of its index ix, in key order.
+func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
+	rows := &Rows{table: tab, index: ix, opts: o, tx: t, r: r}
+	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
+		rows.drained = true
+		return rows
+	}
+	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Reverse: o.Reverse, Limit: o.Limit}
+	if o.Partial {
+		opts.Mode = fdb.StreamingModeIterator
+	}
+	view, err := t.view(o.Locking)
+	if rows.err = err; err != nil {
+		return rows
+	}
+	if o.Locking {
+		rows.span = &span{}
+		t.relyOn(rows.span)
+	}
+	rows.get = view.Get
+	rows.it = view.GetRange(r, opts).Iterator()
+	return rows
+}
+
+// consumed notes that the caller has seen the scan up to key k, or up to its
+// end if k is nil.
+func (r *Rows) consumed(k fdb.Key) {
+	if r.span == nil {
+		return
+	}
+	if k != nil {
+		r.seen++
+	} else if r.opts.Limit > 0 && r.seen >= r.opts.Limit {
+		return // the scan did not look further than its last key
+	}
+	begin, end := r.r.Begin.FDBKey(), r.r.End.FDBKey()
+	if k != nil && r.opts.Reverse {
+		begin = k
+	} else if k != nil {
+		end = after(k)
+	}
+	r.span.begin, r.span.end = begin, end
+}
+
+// Next returns the next row, or nil after the last one.
+func (r *Rows) Next() (Row, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	for !r.drained && (r.index == nil || r.opts.KeysOnly || len(r.pending) == 0) {
+		if !r.it.Advance() {
+			r.drained = true
+			break
+		}
+		kv, err := r.it.Get()
+		if err != nil {
+			return nil, err
+		}
+		if r.index == nil {
+			r.consumed(kv.Key)
+			if r.opts.Lock {
+				if err := r.tx.lockRow(kv.Key, !r.opts.NoWait); err != nil {
+					return nil, err
+				}
+			}
+			return r.table.DecodeRow(kv.Key, kv.Value)
+		}
+		key, row, err := r.table.decodeIndexEntry(r.index, kv, r.opts.KeysOnly)
+		if err != nil || row != nil {
+			r.consumed(kv.Key)
+			return row, err
+		}
+		r.pending = append(r.pending, pendingRow{kv.Key, key, r.get(key)})
+		ahead := readAhead
+		if r.opts.Partial {
+			ahead = 8
+		}
+		for len(r.pending) < ahead && r.it.Advance() {
+			if kv, err = r.it.Get(); err != nil {
+				return nil, err
+			}
+			if key, _, err = r.table.decodeIndexEntry(r.index, kv, false); err != nil {
+				return nil, err
+			}
+			r.pending = append(r.pending, pendingRow{kv.Key, key, r.get(key)})
+		}
+	}
+	if len(r.pending) == 0 {
+		if r.it != nil {
+			r.consumed(nil)
+		}
+		return nil, nil
+	}
+	p := r.pending[0]
+	r.pending = r.pending[1:]
+	if r.span != nil {
+		r.consumed(p.entry)
+		r.tx.relyOn(&span{p.key, after(p.key)})
+		if r.opts.Lock {
+			if err := r.tx.lockRow(p.key, !r.opts.NoWait); err != nil {
+				return nil, err
+			}
+		}
+	}
 	v, err := p.val.Get()
-	if err != nil || v == nil {
+	if err != nil {
 		return nil, err
 	}
-	return p.table.DecodeRow(p.key, v)
-}
-
-// Cancel abandons the read.
-func (p PendingRow) Cancel() { p.val.Cancel() }
-
-// Scan calls fn for each row in r, in primary key order, until it returns
-// false. whole tells that the caller expects to read all of r, which lets
-// FoundationDB send large batches from the start.
-func (t *Txn) Scan(tab *Table, r fdb.KeyRange, locking, whole bool, fn func(Row) (bool, error)) error {
-	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
-		return nil
-	}
-	opts := fdb.RangeOptions{Mode: fdb.StreamingModeIterator}
-	if whole {
-		opts.Mode = fdb.StreamingModeWantAll
-	}
-	var it *fdb.RangeIterator
-	if locking {
-		it = t.tr.GetRange(r, opts).Iterator()
-	} else {
-		it = t.tr.Snapshot().GetRange(r, opts).Iterator()
-	}
-	for it.Advance() {
-		kv, err := it.Get()
-		if err != nil {
-			return err
+	if v == nil {
+		if r.index != nil {
+			return nil, fmt.Errorf("index %s of table %s refers to a missing row", r.index.Name, r.table.Name)
 		}
-		row, err := tab.DecodeRow(kv.Key, kv.Value)
-		if err != nil {
-			return err
-		}
-		if more, err := fn(row); err != nil || !more {
-			return err
-		}
+		return nil, nil
 	}
-	return nil
+	return r.table.DecodeRow(p.key, v)
 }
 
 // Batch collects the writes of one statement. Nothing reaches the FoundationDB
@@ -119,6 +250,7 @@ type Batch struct {
 	tx      *Txn
 	overlay map[string][]byte // nil value: cleared
 	order   []string
+	changes []rowChange
 }
 
 // NewBatch returns an empty batch for one statement.
@@ -149,7 +281,8 @@ type uniqueCheck struct {
 }
 
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
-	return uniqueCheck{ix, k, b.tx.tr.Get(k)}
+	b.tx.relyOn(&span{k, after(k)})
+	return uniqueCheck{ix, k, b.tx.tr.Snapshot().Get(k)}
 }
 
 // Insert adds rows, failing on the first duplicate key.
@@ -157,7 +290,16 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 	// Send all uniqueness reads first so that they run in parallel.
 	checks := make([][]uniqueCheck, len(rows))
 	for i, row := range rows {
-		checks[i] = append(checks[i], b.check(nil, tab.RowKey(row)))
+		k := tab.RowKey(row)
+		// Whoever has just written this row decides whether it is a duplicate.
+		if waited, err := b.tx.db.locks.acquire(b.tx, string(k), true); err != nil {
+			return err
+		} else if waited {
+			if err := b.tx.checkStale(k); err != nil {
+				return err
+			}
+		}
+		checks[i] = append(checks[i], b.check(nil, k))
 		for _, ix := range tab.Indexes {
 			if k, _, unique := tab.indexEntry(ix, row); unique {
 				checks[i] = append(checks[i], b.check(ix, k))
@@ -173,6 +315,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 			}
 		}
 		b.put(checks[i][0].key, tab.EncodeRow(row))
+		b.changes = append(b.changes, rowChange{tab, checks[i][0].key, row})
 		for _, ix := range tab.Indexes {
 			k, v, _ := tab.indexEntry(ix, row)
 			b.putIndex(k, v)
@@ -188,32 +331,49 @@ func (b *Batch) putIndex(k fdb.Key, v []byte) {
 	b.put(k, v)
 }
 
-// Update replaces old by row. The primary key must be the same.
+// Update replaces old by row.
 func (b *Batch) Update(tab *Table, old, row Row) error {
+	replace := func(ix *Index, ok, nk fdb.Key, nv []byte, unique bool) error {
+		if !bytes.Equal(ok, nk) {
+			if unique {
+				c := b.check(ix, nk)
+				if dup, err := b.taken(c.key, c.val); err != nil {
+					return err
+				} else if dup {
+					return tab.duplicate(ix, row)
+				}
+			}
+			b.put(ok, nil)
+		}
+		b.putIndex(nk, nv)
+		return nil
+	}
+	ok, nk := tab.RowKey(old), tab.RowKey(row)
+	if err := replace(nil, ok, nk, tab.EncodeRow(row), true); err != nil {
+		return err
+	}
+	if !bytes.Equal(ok, nk) {
+		b.changes = append(b.changes, rowChange{tab, ok, nil})
+	}
+	b.changes = append(b.changes, rowChange{tab, nk, row})
 	for _, ix := range tab.Indexes {
-		ok, _, _ := tab.indexEntry(ix, old)
+		ok, ov, _ := tab.indexEntry(ix, old)
 		nk, nv, unique := tab.indexEntry(ix, row)
-		if bytes.Equal(ok, nk) {
+		if bytes.Equal(ok, nk) && bytes.Equal(ov, nv) {
 			continue
 		}
-		if unique {
-			c := b.check(ix, nk)
-			if dup, err := b.taken(c.key, c.val); err != nil {
-				return err
-			} else if dup {
-				return tab.duplicate(ix, row)
-			}
+		if err := replace(ix, ok, nk, nv, unique); err != nil {
+			return err
 		}
-		b.put(ok, nil)
-		b.putIndex(nk, nv)
 	}
-	b.put(tab.RowKey(row), tab.EncodeRow(row))
 	return nil
 }
 
 // Delete removes a row and its index entries.
 func (b *Batch) Delete(tab *Table, row Row) {
-	b.put(tab.RowKey(row), nil)
+	k := tab.RowKey(row)
+	b.put(k, nil)
+	b.changes = append(b.changes, rowChange{tab, k, nil})
 	for _, ix := range tab.Indexes {
 		k, _, _ := tab.indexEntry(ix, row)
 		b.put(k, nil)
@@ -222,7 +382,13 @@ func (b *Batch) Delete(tab *Table, row Row) {
 
 // Apply moves the collected writes into the transaction.
 func (b *Batch) Apply() {
+	if b.tx.split {
+		b.tx.behind = append(b.tx.behind, b.changes...)
+	}
 	for _, k := range b.order {
+		if b.tx.keep {
+			b.tx.log = append(b.tx.log, write{fdb.Key(k), b.overlay[k]})
+		}
 		if v := b.overlay[k]; v == nil {
 			b.tx.clear(fdb.Key(k))
 		} else {
@@ -248,16 +414,20 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 			return errors.New("no such table")
 		}
 		want := map[string][]byte{}
-		err = tx.Scan(tab, tab.ScanRange(nil, nil, nil), false, true, func(r Row) (bool, error) {
+		scan := tx.Scan(tab, nil, tab.ScanRange(nil, nil, nil, nil), ScanOptions{})
+		for {
+			r, err := scan.Next()
+			if err != nil {
+				return err
+			}
+			if r == nil {
+				break
+			}
 			rows++
 			for _, ix := range tab.Indexes {
 				k, v, _ := tab.indexEntry(ix, r)
 				want[string(k)] = v
 			}
-			return true, nil
-		})
-		if err != nil {
-			return err
 		}
 		kvs, err := tx.tr.Snapshot().GetRange(prefixRange(d.ks.indexes(tab.ID)),
 			fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
