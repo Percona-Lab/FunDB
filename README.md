@@ -9,9 +9,9 @@ FoundationDB is used as is: it is a submodule pinned to a commit of its `main`
 branch (9.0.0, `f47553d`), built from unmodified source.
 
 > **Status: early version, not for production.** Its goal so far is to run
-> sysbench's OLTP tests and TPC-C. The code, tests and measurements were produced with an
-> AI assistant and have not been reviewed in detail by a person, so they may
-> contain mistakes. Please report what you find.
+> sysbench's OLTP tests, TPC-C and WordPress. The code, tests and measurements were
+> produced with an AI assistant and have not been reviewed in detail by a person,
+> so they may contain mistakes. Please report what you find.
 
 ## What works
 
@@ -20,27 +20,41 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `oltp_update_index`, `oltp_update_non_index`, `oltp_insert`, `cleanup`
 * TPC-C without stored procedures, [in three implementations](#tpc-c), including
   their consistency checks
+* [WordPress 7.2](#wordpress): installation, admin pages, block editor, search
+  and media
 * `SELECT` with inner, left and right joins, `GROUP BY`, `HAVING`, `DISTINCT`,
   `ORDER BY`, `LIMIT`, aggregate functions, derived tables, and scalar, `IN` and
-  `EXISTS` subqueries, using primary and secondary indexes
-* `INSERT ... VALUES`, `INSERT ... SELECT`, and `UPDATE` and `DELETE` on one table
+  `EXISTS` subqueries, using primary and secondary indexes; `UNION`, `LIKE`,
+  `REGEXP`
+* `INSERT` with `IGNORE`, `ON DUPLICATE KEY UPDATE` and `SELECT`, `REPLACE`, and
+  `UPDATE` and `DELETE` on one or several tables
+* `ALTER TABLE`, `RENAME TABLE`, `TRUNCATE`, temporary tables, `SHOW` and the main
+  `information_schema` tables
 * Transactions (`REPEATABLE READ` and `SERIALIZABLE`) with row locks,
   `SELECT ... FOR UPDATE [NOWAIT]` and deadlock detection
 * `AUTO_INCREMENT`, unique and non-unique secondary indexes, and index creation
   while the table is being written
-* Integers, `DECIMAL`, `CHAR`, `VARCHAR`, `TEXT`, `DATETIME` and `TIMESTAMP`, with
-  strict SQL mode checks. Text is Unicode only (utf8mb4) and is sorted and
-  compared exactly as MySQL's default collation, `utf8mb4_0900_ai_ci`, does.
+* Integers, `DECIMAL`, `FLOAT`, `DOUBLE`, `DATE`, `DATETIME`, `TIMESTAMP`, and the
+  `CHAR`, `TEXT`, `BINARY` and `BLOB` families. `sql_mode` works, strict or not.
+  Text is Unicode only (utf8mb4) and is sorted and compared exactly as MySQL's
+  default collation, `utf8mb4_0900_ai_ci`, does.
 * Text protocol and prepared statements
 
-Not yet: foreign keys, `ALTER TABLE`, `REPLACE`, `INSERT IGNORE`,
-`ON DUPLICATE KEY UPDATE`, `UNION`, `LIKE`, window functions, savepoints,
-`READ COMMITTED`, `SKIP LOCKED`, other data types and collations, privileges
-beyond one user. Anything unsupported returns an error rather than a wrong
-result.
+Not yet: foreign keys, views, stored procedures, window functions, `WITH`,
+savepoints, `EXPLAIN`, `READ COMMITTED`, `SKIP LOCKED`, other data types such as
+`JSON`, `ENUM` and `TIME`, other character sets, privileges beyond one user.
+Unsupported statements return an error rather than a wrong result; the few that
+are accepted without full effect are listed here.
 
 Differences that applications notice:
 
+* Other Unicode collations that ignore case and accents, such as
+  `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
+  `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
+* `FULLTEXT` keys are remembered but not built, and `MATCH` is not supported.
+* `SHOW WARNINGS` is always empty, also after a value was adjusted.
+* `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
+  rewrites them in one transaction, which works for up to 8 MB of rows.
 * A transaction can last 5 seconds and write 10 MB at most, which are
   FoundationDB's limits. A single long query is bound by the 5 seconds too.
 * `SET fundb_bulk_load = ON` lets a session load more than that in one
@@ -114,7 +128,50 @@ bench/tpcc.sh run 16 60        # threads, seconds
 bench/tpcc.sh check            # TPC-C's consistency conditions
 ```
 
-@@TPCC@@
+It also runs go-tpc and [tpcc-mysql](https://github.com/Percona-Lab/tpcc-mysql).
+tpcc-mysql needs a fix of its own: it writes 25 bytes into a client buffer of 24
+(set `MAX_ITEM_LEN` in `tpc.h` to 25).
+
+In a [comparison](bench/README.md#tpc-c) with 10 warehouses on one machine, FunDB
+completed about a third as many transactions per second as Percona Server 9.7.
+
+## WordPress
+
+Use FunDB as the database server in `wp-config.php`; nothing else changes:
+
+```php
+define( 'DB_HOST', '127.0.0.1:3306' );
+define( 'DB_CHARSET', 'utf8mb4' );
+define( 'DB_COLLATE', '' );
+```
+
+The installer, the admin pages, posts with revisions, media uploads, comments,
+search and feeds work. WordPress' own PHPUnit tests, about 30,000, ran against
+FunDB and MySQL 8.4 for comparison. The groups `ajax`, `ms-files`, `ms-required`
+and `external-http` were left out, and so were tests that end PHP. All but 37
+had the same outcome on both; several hundred fail on both in this test setup.
+
+The 37 fail only on FunDB. They test character sets and collations that FunDB
+does not have (35), spatial columns (1) and stored procedures (1). Plugins may use SQL
+that FunDB lacks; it then returns an error that names what is missing.
+
+On a small machine with about 50 posts, pages took 1.3 to 2.5 times as long as with
+MySQL: 118 ms instead of 93 ms for the front page, 140 ms instead of 80 ms for the
+list of posts in the admin area.
+
+To back up a site or move it, dump it with these options of MySQL's `mysqldump`,
+because FunDB has neither `LOCK TABLES` nor histograms:
+
+```bash
+mysqldump --skip-lock-tables --skip-add-locks --no-tablespaces --column-statistics=0 \
+  -h127.0.0.1 -uroot -p wordpress > wordpress.sql
+```
+
+Each table is read separately, so nothing should change the site meanwhile.
+Dumps of FunDB name `ENGINE=FoundationDB`; replace that with `InnoDB` to load one
+into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` is
+the option that matters. With a password, MySQL's command-line clients also need
+`--get-server-public-key`, or TLS.
 
 ## License
 
