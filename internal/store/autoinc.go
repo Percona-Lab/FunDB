@@ -95,3 +95,18 @@ func (d *DB) reserveIDs(t *Table, atLeast, size, whole uint64) (first, end uint6
 	})
 	return first, end, err
 }
+
+// NextID returns the value that an insert through this server would get next.
+func (t *Txn) NextID(tab *Table) (uint64, error) {
+	a := t.db.allocator(tab.ID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.next < a.end {
+		return a.next, nil
+	}
+	b, err := t.tr.Snapshot().Get(tab.autoKey).Get()
+	if err != nil || len(b) != 8 {
+		return 1, err
+	}
+	return binary.BigEndian.Uint64(b), nil
+}

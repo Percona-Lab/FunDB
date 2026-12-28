@@ -25,11 +25,17 @@ func columnType(c *store.Column) typ {
 	t := typ{kind: store.Int, length: c.Length, scale: c.Scale, notNull: c.NotNull}
 	switch {
 	case c.Type.IsText():
-		t.kind = store.String
+		if t.kind = store.String; c.Binary {
+			t.kind = store.Bytes
+		}
 	case c.Type == store.DecimalType:
 		t.kind = store.Decimal
+	case c.Type == store.DateType:
+		t.kind = store.Date
 	case c.Type.IsTime():
 		t.kind = store.Datetime
+	case c.Type.IsFloat():
+		t.kind = store.Float
 	case c.Unsigned:
 		t.kind = store.Uint
 	}
@@ -42,13 +48,17 @@ func columnType(c *store.Column) typ {
 func typeOf(v store.Value) typ {
 	t := typ{kind: v.K, scale: int(v.Scale), notNull: !v.IsNull()}
 	switch v.K {
-	case store.String:
+	case store.String, store.Bytes:
 		t.length = len(v.S)
 	case store.Decimal:
 		t.length = v.Digits()
 	}
 	return t
 }
+
+func (t typ) isTime() bool { return t.kind == store.Datetime || t.kind == store.Date }
+
+func (t typ) isText() bool { return t.kind == store.String || t.kind == store.Bytes }
 
 func (t typ) isInteger() bool { return t.kind == store.Int || t.kind == store.Uint }
 
@@ -68,7 +78,11 @@ func merge(a, b typ) typ {
 	case a.kind == b.kind:
 	case a.isInteger() && b.isInteger():
 		r.kind = store.Decimal // holds both signed and unsigned values
-	case a.kind == store.String || b.kind == store.String || a.kind == store.Datetime || b.kind == store.Datetime:
+	case a.isTime() && b.isTime():
+		r.kind = store.Datetime
+	case a.kind == store.Bytes || b.kind == store.Bytes:
+		r.kind, r.length = store.Bytes, max(a.length, b.length, 32)
+	case a.kind == store.String || b.kind == store.String || a.isTime() || b.isTime():
 		r.kind, r.length = store.String, max(a.length, b.length, 32)
 	case a.kind == store.Float || b.kind == store.Float:
 		r.kind = store.Float
@@ -92,8 +106,14 @@ func (t typ) coerce(v store.Value) store.Value {
 		}
 	case store.Float:
 		return store.FloatValue(v.Float())
+	case store.Datetime:
+		if v.K == store.Date {
+			v.K = store.Datetime
+		}
 	case store.String:
 		return store.StringValue(v.String())
+	case store.Bytes:
+		return store.BytesValue(v.String())
 	case store.Int, store.Uint:
 		if d, ok := toNumber(v).ToDecimal(); ok {
 			n := d.Rescale(0).Unscaled()
@@ -111,15 +131,20 @@ func (t typ) coerce(v store.Value) store.Value {
 // toNumber turns text into a number, exact if it has no exponent.
 func toNumber(v store.Value) store.Value {
 	switch v.K {
-	case store.String:
+	case store.String, store.Bytes:
 		if d, ok := store.ParseDecimal(v.S); ok {
 			return d
 		}
 		return store.FloatValue(v.Float())
-	case store.Datetime: // 20261228170500
-		t := v.Time()
-		return store.IntValue(((((int64(t.Year())*100+int64(t.Month()))*100+int64(t.Day()))*100+
-			int64(t.Hour()))*100+int64(t.Minute()))*100 + int64(t.Second()))
+	case store.Date, store.Datetime: // 20261228 or 20261228170500
+		n, f := int64(0), v.Fields()
+		for _, x := range f[:6] {
+			n = n*100 + int64(x)
+		}
+		if v.K == store.Date {
+			n /= 1000000
+		}
+		return store.IntValue(n)
 	}
 	return v
 }
@@ -131,9 +156,11 @@ func compare(a, b store.Value) (int, error) {
 		return store.CompareInt(a, b), nil
 	case a.K == store.String && b.K == store.String:
 		return store.CompareText(a.S, b.S), nil
-	case a.K == store.Datetime || b.K == store.Datetime:
+	case a.IsText() && b.IsText():
+		return cmp.Compare(a.S, b.S), nil
+	case a.IsTime() || b.IsTime():
 		for _, v := range []*store.Value{&a, &b} {
-			if v.K == store.String {
+			if v.IsText() {
 				d, ok := store.ParseDatetime(v.S, 6)
 				if !ok {
 					return 0, mysql.NewError(mysql.ER_WRONG_VALUE, "Incorrect DATETIME value: '"+printable(v.S)+"'")
@@ -141,7 +168,7 @@ func compare(a, b store.Value) (int, error) {
 				*v = d
 			}
 		}
-		if a.K == b.K {
+		if a.IsTime() && b.IsTime() {
 			return cmp.Compare(a.N, b.N), nil
 		}
 	}
@@ -175,9 +202,9 @@ func arithmeticType(op byte, a, b typ) typ {
 	r := typ{notNull: !null}
 	for _, t := range []*typ{&a, &b} {
 		switch t.kind {
-		case store.Datetime:
+		case store.Datetime, store.Date:
 			*t = typ{kind: store.Int}
-		case store.String:
+		case store.String, store.Bytes:
 			t.kind = store.Float
 		}
 	}
@@ -221,10 +248,10 @@ func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 	if a.IsNull() || b.IsNull() {
 		return null, nil
 	}
-	if a.K == store.String {
+	if a.IsText() {
 		a = store.FloatValue(a.Float())
 	}
-	if b.K == store.String {
+	if b.IsText() {
 		b = store.FloatValue(b.Float())
 	}
 	a, b = toNumber(a), toNumber(b)
@@ -278,6 +305,24 @@ func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 		return null, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "DECIMAL", "expression")
 	}
 	return d, nil
+}
+
+// integerDivision computes a DIV b.
+func integerDivision(a, b store.Value) (store.Value, error) {
+	x, ok1 := toNumber(a).ToDecimal()
+	y, ok2 := toNumber(b).ToDecimal()
+	if !ok1 || !ok2 || y.Unscaled().Sign() == 0 {
+		return store.Value{}, nil
+	}
+	s := int(max(x.Scale, y.Scale))
+	q := new(big.Int).Quo(x.Rescale(s).Unscaled(), y.Rescale(s).Unscaled())
+	switch {
+	case (a.K == store.Uint || b.K == store.Uint) && q.IsUint64():
+		return store.UintValue(q.Uint64()), nil
+	case a.K != store.Uint && b.K != store.Uint && q.IsInt64():
+		return store.IntValue(q.Int64()), nil
+	}
+	return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "BIGINT", "expression")
 }
 
 func integerArithmetic(op byte, a, b store.Value) (store.Value, error) {
@@ -339,6 +384,14 @@ func appendWeight(b []byte, v store.Value, desc bool) []byte {
 		// Weights are 16 bits and never zero, so a zero weight ends the text.
 		if (len(b)-text)%2 != 0 {
 			panic("odd collation weight")
+		}
+		b = append(b, 0, 0)
+	case store.Bytes:
+		b = append(b, 1)
+		for i := range len(v.S) {
+			if b = append(b, v.S[i]); v.S[i] == 0 {
+				b = append(b, 0xff)
+			}
 		}
 		b = append(b, 0, 0)
 	case store.Decimal:
@@ -403,6 +456,24 @@ func appendDecimalWeight(b []byte, v store.Value) []byte {
 		}
 	}
 	return b
+}
+
+// roundDecimal cuts d to the given digits after the point, or before it if
+// places is negative, and rounds the last one if round is set.
+func roundDecimal(d store.Value, places int, round bool) store.Value {
+	drop := int(d.Scale) - places
+	if drop <= 0 {
+		return d
+	}
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(drop)), nil)
+	q, r := new(big.Int).QuoRem(d.Unscaled(), unit, new(big.Int))
+	if round && r.Lsh(r, 1).CmpAbs(unit) >= 0 {
+		q.Add(q, big.NewInt(int64(r.Sign())))
+	}
+	if places < 0 {
+		q.Mul(q, new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(-places)), nil))
+	}
+	return store.DecimalValue(q, max(places, 0))
 }
 
 // floorDecimal returns the largest multiple of

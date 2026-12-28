@@ -2,8 +2,8 @@ package sql
 
 import (
 	"encoding/binary"
+	"math"
 	"strconv"
-	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -29,6 +29,9 @@ var wireTypes = map[store.ColumnType]struct {
 	store.DecimalType:   {mysql.MYSQL_TYPE_NEWDECIMAL, 0},
 	store.DatetimeType:  {mysql.MYSQL_TYPE_DATETIME, 19},
 	store.TimestampType: {mysql.MYSQL_TYPE_TIMESTAMP, 19},
+	store.DateType:      {mysql.MYSQL_TYPE_DATE, 10},
+	store.FloatType:     {mysql.MYSQL_TYPE_FLOAT, 12},
+	store.DoubleType:    {mysql.MYSQL_TYPE_DOUBLE, 22},
 
 	store.Char:    {mysql.MYSQL_TYPE_STRING, 0},
 	store.Varchar: {mysql.MYSQL_TYPE_VAR_STRING, 0},
@@ -50,12 +53,19 @@ func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 		Charset: collationBinary, ColumnLength: w.length, Type: w.typ, Flag: mysql.BINARY_FLAG,
 	}
 	switch {
+	case c.Binary:
+		f.ColumnLength = uint32(min(c.Length, math.MaxUint32))
+		if c.Type == store.Text {
+			f.Flag |= mysql.BLOB_FLAG
+		}
 	case c.Type == store.Text:
-		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(c.Length)*4, mysql.BLOB_FLAG
+		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(min(c.Length*4, math.MaxUint32)), mysql.BLOB_FLAG
 	case c.Type.IsText():
 		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(c.Length)*4, 0
 	case c.Type == store.DecimalType:
 		f.ColumnLength, f.Decimal = decimalWidth(c.Length, c.Scale), uint8(c.Scale)
+	case c.Type.IsFloat():
+		f.Decimal = 31
 	case c.Type.IsTime() && c.Scale > 0:
 		f.ColumnLength, f.Decimal = w.length+1+uint32(c.Scale), uint8(c.Scale)
 	}
@@ -113,8 +123,12 @@ func typeField(name string, t typ) *mysql.Field {
 		if t.scale > 0 {
 			f.ColumnLength += 1 + uint32(t.scale)
 		}
+	case store.Date:
+		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_DATE, 10
 	case store.String:
-		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(max(t.length, 1)*4), collationUTF8MB4, 0
+		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1)*4, math.MaxUint32)), collationUTF8MB4, 0
+	case store.Bytes:
+		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1), math.MaxUint32))
 	default:
 		f.Type = mysql.MYSQL_TYPE_NULL
 	}
@@ -171,10 +185,12 @@ func (b *resultBuilder) add(vals []store.Value) {
 			row = binary.LittleEndian.AppendUint16(row, uint16(v.N))
 		case mysql.MYSQL_TYPE_INT24, mysql.MYSQL_TYPE_LONG:
 			row = binary.LittleEndian.AppendUint32(row, uint32(v.N))
+		case mysql.MYSQL_TYPE_FLOAT:
+			row = binary.LittleEndian.AppendUint32(row, math.Float32bits(float32(v.Float())))
 		case mysql.MYSQL_TYPE_LONGLONG, mysql.MYSQL_TYPE_DOUBLE:
 			row = binary.LittleEndian.AppendUint64(row, v.N)
-		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP:
-			row = appendBinaryTime(row, v.Time())
+		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP, mysql.MYSQL_TYPE_DATE:
+			row = appendBinaryTime(row, v.Fields())
 		default:
 			s := v.String()
 			row = append(appendLenEnc(row, uint64(len(s))), s...)
@@ -184,23 +200,24 @@ func (b *resultBuilder) add(vals []store.Value) {
 }
 
 // appendBinaryTime leaves out fields that are zero at the end, as MySQL does.
-func appendBinaryTime(b []byte, t time.Time) []byte {
-	us := t.Nanosecond() / 1000
+func appendBinaryTime(b []byte, f [7]int) []byte {
 	size := 11
 	switch {
-	case us > 0:
-	case t.Hour() > 0 || t.Minute() > 0 || t.Second() > 0:
+	case f[6] > 0:
+	case f[3] > 0 || f[4] > 0 || f[5] > 0:
 		size = 7
-	default:
+	case f[0] > 0 || f[1] > 0 || f[2] > 0:
 		size = 4
+	default:
+		return append(b, 0) // the zero date
 	}
-	b = binary.LittleEndian.AppendUint16(append(b, byte(size)), uint16(t.Year()))
-	b = append(b, byte(t.Month()), byte(t.Day()))
+	b = binary.LittleEndian.AppendUint16(append(b, byte(size)), uint16(f[0]))
+	b = append(b, byte(f[1]), byte(f[2]))
 	if size > 4 {
-		b = append(b, byte(t.Hour()), byte(t.Minute()), byte(t.Second()))
+		b = append(b, byte(f[3]), byte(f[4]), byte(f[5]))
 	}
 	if size > 7 {
-		b = binary.LittleEndian.AppendUint32(b, uint32(us))
+		b = binary.LittleEndian.AppendUint32(b, uint32(f[6]))
 	}
 	return b
 }

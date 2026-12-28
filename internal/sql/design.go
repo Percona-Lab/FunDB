@@ -1,0 +1,299 @@
+package sql
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// design is a table definition being put together. Keys refer to columns rather
+// than to positions, so that columns can move.
+type design struct {
+	columns    []*store.Column
+	primary    []*store.Column
+	indexes    []*indexDesign
+	fullText   []*indexDesign
+	nextColumn int
+	nextIndex  int64
+}
+
+type indexDesign struct {
+	store.Index
+	columns []*store.Column
+}
+
+// keyPart is a column of a key as it is written in a statement.
+type keyPart struct {
+	name   string
+	length int // of the prefix in characters, or 0
+}
+
+// keyDef is a key as it is written in a statement.
+type keyDef struct {
+	name   string
+	unique bool
+	parts  []keyPart
+	// fullText keys are only remembered: they speed up nothing here.
+	fullText bool
+}
+
+// hiddenKey is the generated primary key of a table declared without one.
+const hiddenKey = "(row id)"
+
+// maxKeyBytes is MySQL's limit for the size of an index entry.
+const maxKeyBytes = 3072
+
+func designOf(t *store.Table) *design {
+	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID}
+	for _, c := range t.Columns {
+		own := *c
+		d.columns = append(d.columns, &own)
+		d.nextColumn = max(d.nextColumn, c.ID+1)
+	}
+	at := func(positions []int) (out []*store.Column) {
+		for _, i := range positions {
+			out = append(out, d.columns[i])
+		}
+		return out
+	}
+	d.primary = at(t.PrimaryKey)
+	for _, ix := range t.Indexes {
+		d.indexes = append(d.indexes, &indexDesign{*ix, at(ix.Columns)})
+	}
+	for _, ix := range t.FullText {
+		d.fullText = append(d.fullText, &indexDesign{*ix, at(ix.Columns)})
+	}
+	return d
+}
+
+func (d *design) find(name string) *store.Column {
+	for _, c := range d.columns {
+		if !c.Hidden && strings.EqualFold(c.Name, name) {
+			return c
+		}
+	}
+	return nil
+}
+
+func (d *design) index(name string) *indexDesign {
+	for _, list := range [][]*indexDesign{d.indexes, d.fullText} {
+		for _, ix := range list {
+			if strings.EqualFold(ix.Name, name) {
+				return ix
+			}
+		}
+	}
+	return nil
+}
+
+// place puts c where pos says, at the end by default.
+func (d *design) place(c *store.Column, pos *ast.ColumnPosition) error {
+	at := len(d.columns)
+	if pos != nil {
+		switch pos.Tp {
+		case ast.ColumnPositionFirst:
+			at = 0
+		case ast.ColumnPositionAfter:
+			i := slices.Index(d.columns, d.find(pos.RelativeColumn.Name.O))
+			if i < 0 {
+				return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, pos.RelativeColumn.Name.O, "table definition")
+			}
+			at = i + 1
+		}
+	}
+	d.columns = slices.Insert(d.columns, at, c)
+	return nil
+}
+
+func (d *design) add(c *store.Column, pos *ast.ColumnPosition) error {
+	if d.find(c.Name) != nil {
+		return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, c.Name)
+	}
+	d.nextColumn = max(d.nextColumn, 1)
+	c.ID = d.nextColumn
+	d.nextColumn++
+	return d.place(c, pos)
+}
+
+func (d *design) setPrimary(parts []keyPart) error {
+	if d.primary != nil {
+		return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
+	}
+	cols, prefixes, err := d.keyColumns(parts)
+	if err != nil {
+		return err
+	}
+	if prefixes != nil {
+		return unsupported("prefixes in a primary key")
+	}
+	for _, c := range cols {
+		c.NotNull = true
+	}
+	d.primary = cols
+	return nil
+}
+
+// hide gives a table without a primary key a generated one: rows are found by
+// primary key.
+func (d *design) hide() error {
+	if slices.ContainsFunc(d.columns, func(c *store.Column) bool { return c.AutoInc }) {
+		return unsupported("AUTO_INCREMENT in a table without a primary key")
+	}
+	c := &store.Column{Name: hiddenKey, Type: store.BigInt, Unsigned: true, NotNull: true, AutoInc: true, Hidden: true}
+	if err := d.add(c, nil); err != nil {
+		return err
+	}
+	d.primary = []*store.Column{c}
+	return nil
+}
+
+// addIndex appends the index k, giving it a name if it has none.
+func (d *design) addIndex(k keyDef) error {
+	var cols []*store.Column
+	var prefixes []int
+	var err error
+	if k.fullText {
+		for _, p := range k.parts {
+			c := d.find(p.name)
+			if c == nil {
+				return mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, p.name)
+			}
+			if !c.Type.IsText() || c.Binary {
+				return mysql.NewDefaultError(mysql.ER_BAD_FT_COLUMN, p.name)
+			}
+			cols = append(cols, c)
+		}
+	} else if cols, prefixes, err = d.keyColumns(k.parts); err != nil {
+		return err
+	}
+	name := k.name
+	for n := 1; name == ""; n++ { // named after the first column, then _2, _3, ...
+		name = cols[0].Name
+		if n > 1 {
+			name = fmt.Sprintf("%s_%d", name, n)
+		}
+		if d.index(name) != nil {
+			name = ""
+		}
+	}
+	if strings.EqualFold(name, "PRIMARY") {
+		return mysql.NewDefaultError(mysql.ER_WRONG_NAME_FOR_INDEX, name)
+	}
+	if d.index(name) != nil {
+		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
+	}
+	d.nextIndex = max(d.nextIndex, 1)
+	ix := store.Index{ID: d.nextIndex, Name: name, Unique: k.unique, Prefixes: prefixes, State: store.IndexPublic}
+	d.nextIndex++
+	if k.fullText {
+		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+	} else {
+		d.indexes = append(d.indexes, &indexDesign{ix, cols})
+	}
+	return nil
+}
+
+// keyColumns resolves the columns of a key. prefixes is nil if all are complete.
+func (d *design) keyColumns(parts []keyPart) (cols []*store.Column, prefixes []int, err error) {
+	prefixes = make([]int, len(parts))
+	cut := false
+	for i, p := range parts {
+		c := d.find(p.name)
+		if c == nil {
+			return nil, nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, p.name)
+		}
+		if slices.Contains(cols, c) {
+			return nil, nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, p.name)
+		}
+		if p.length > 0 {
+			if !c.Type.IsText() || c.Type != store.Text && p.length > c.Length {
+				return nil, nil, mysql.NewDefaultError(mysql.ER_WRONG_SUB_KEY)
+			}
+			if c.Type == store.Text || p.length < c.Length {
+				prefixes[i], cut = p.length, true
+			}
+		}
+		cols = append(cols, c)
+	}
+	if !cut {
+		prefixes = nil
+	}
+	return cols, prefixes, checkKey(cols, prefixes)
+}
+
+func checkKey(cols []*store.Column, prefixes []int) error {
+	size := 0
+	for i, c := range cols {
+		switch {
+		case prefixes != nil && prefixes[i] > 0:
+			size += prefixes[i] * charSize(c)
+		case c.Type == store.Text:
+			return mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, c.Name)
+		case c.Type == store.DecimalType && c.Length > 18:
+			return unsupported("keys on DECIMAL columns with more than 18 digits")
+		case c.Type.IsText():
+			size += c.Length * charSize(c)
+		default:
+			size += 8
+		}
+	}
+	if size > maxKeyBytes {
+		return mysql.NewDefaultError(mysql.ER_TOO_LONG_KEY, maxKeyBytes)
+	}
+	return nil
+}
+
+func charSize(c *store.Column) int {
+	if c.Binary {
+		return 1
+	}
+	return 4
+}
+
+// table returns the finished definition.
+func (d *design) table() (*store.Table, error) {
+	t := &store.Table{Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
+	at := func(cols []*store.Column) (out []int) {
+		for _, c := range cols {
+			out = append(out, slices.Index(d.columns, c))
+		}
+		return out
+	}
+	if err := checkKey(d.primary, nil); err != nil {
+		return nil, err
+	}
+	t.PrimaryKey = at(d.primary)
+	for _, ix := range d.indexes {
+		if err := checkKey(ix.columns, ix.Prefixes); err != nil {
+			return nil, err
+		}
+		def := ix.Index
+		def.Columns = at(ix.columns)
+		t.Indexes = append(t.Indexes, &def)
+	}
+	for _, ix := range d.fullText {
+		def := ix.Index
+		def.Columns = at(ix.columns)
+		t.FullText = append(t.FullText, &def)
+	}
+	auto := (*store.Column)(nil)
+	for _, c := range d.columns {
+		if !c.AutoInc {
+			continue
+		}
+		if auto != nil || !c.Type.IsInteger() || c.Default != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
+		}
+		auto = c
+	}
+	if auto != nil && d.primary[0] != auto &&
+		!slices.ContainsFunc(d.indexes, func(ix *indexDesign) bool { return ix.columns[0] == auto }) {
+		return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
+	}
+	return t, nil
+}

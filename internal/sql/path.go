@@ -59,14 +59,20 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 		p.columns, unique = ix.Columns, true
 		p.total = !slices.ContainsFunc(ix.Columns, func(c int) bool { return !t.Columns[c].NotNull })
 	}
+	// complete tells whether the index holds all of its columns' values that k
+	// compares, so that the condition needs no further check.
+	complete := func(k keyCond) bool {
+		return !slices.ContainsFunc(k.cols, func(c int) bool { return ix.Prefix(slices.Index(p.columns, c)) > 0 })
+	}
 	usable := func(k keyCond) bool {
 		if k.src != n || k.deps&^bound != 0 {
 			return false
 		}
 		for i, c := range k.cols {
 			for _, v := range k.vals {
-				if t.Columns[c].Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null {
-					return false // text is compared as a number here
+				if t.Columns[c].Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null &&
+					!(t.Columns[c].Binary && v[i].kind == store.Bytes) {
+					return false // compared as numbers, or text by bytes
 				}
 			}
 		}
@@ -93,7 +99,7 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 		if found == nil {
 			break
 		}
-		used[from] = true
+		used[from] = complete(*found)
 		p.eq = append(p.eq, *found)
 		p.eqCols += len(found.cols)
 		p.deps |= found.deps
@@ -115,7 +121,7 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 					if len(p.limits) == 0 {
 						p.score += 5
 					}
-					used[c] = true
+					used[c] = complete(k)
 					p.limits = append(p.limits, k)
 					p.deps |= k.deps
 				}
@@ -166,28 +172,37 @@ func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op
 	case v.IsNull():
 		return v, op, keyNever // no comparison with NULL is true
 	case c.Type.IsText():
-		if v.K != store.String {
+		if v.K != store.String && !(c.Binary && v.K == store.Bytes) {
 			return v, op, keyFails
+		}
+		if c.Binary {
+			v.K = store.Bytes
 		}
 		return v, op, keyFits
 	case c.Type.IsTime():
-		if v.K == store.String {
+		if v.IsText() {
 			d, ok := store.ParseDatetime(v.S, 6)
 			if !ok {
 				return v, op, keyFails
 			}
 			v = d
 		}
-		if v.K != store.Datetime {
+		if !v.IsTime() {
+			return v, op, keyFails
+		}
+		if c.Type == store.DateType && v.N != v.ToDate().N {
 			return v, op, keyFails
 		}
 		return v, op, keyFits
 	case v.IsInteger() && c.Type.IsInteger():
 		return v, op, keyFits
-	case v.K == store.Datetime:
+	case v.IsTime():
 		return v, op, keyFails
 	}
 	v = toNumber(v)
+	if c.Type.IsFloat() {
+		return store.FloatValue(v.Float() + 0), op, keyFits
+	}
 	if v.K == store.Float && (c.Type == store.DecimalType || math.Abs(v.Float()) > 1<<53) {
 		return v, op, keyFails
 	}

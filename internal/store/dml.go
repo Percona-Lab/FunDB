@@ -2,8 +2,10 @@ package store
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -79,7 +81,7 @@ const readAhead = 128
 type Rows struct {
 	table   *Table
 	index   *Index
-	get     func(fdb.KeyConvertible) fdb.FutureByteSlice
+	view    fdb.Snapshot
 	it      *fdb.RangeIterator // nil for a point read
 	opts    ScanOptions
 	pending []pendingRow
@@ -110,7 +112,7 @@ func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
 // Point starts reading the row with the given complete primary key.
 func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 	k := tab.keyFor(nil, pk)
-	rows := &Rows{table: tab, drained: true, tx: t}
+	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
 	if o.Lock {
 		if rows.err = t.lockRow(k, !o.NoWait); rows.err != nil {
 			return rows
@@ -123,6 +125,7 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 	if o.Locking {
 		t.relyOn(&span{k, after(k)})
 	}
+	rows.view = view
 	rows.pending = []pendingRow{{nil, k, view.Get(k)}}
 	return rows
 }
@@ -146,7 +149,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 		rows.span = &span{}
 		t.relyOn(rows.span)
 	}
-	rows.get = view.Get
+	rows.view = view
 	rows.it = view.GetRange(r, opts).Iterator()
 	return rows
 }
@@ -192,26 +195,30 @@ func (r *Rows) Next() (Row, error) {
 					return nil, err
 				}
 			}
-			return r.table.DecodeRow(kv.Key, kv.Value)
+			return r.decode(kv.Key, kv.Value)
 		}
 		key, row, err := r.table.decodeIndexEntry(r.index, kv, r.opts.KeysOnly)
 		if err != nil || row != nil {
 			r.consumed(kv.Key)
 			return row, err
 		}
-		r.pending = append(r.pending, pendingRow{kv.Key, key, r.get(key)})
+		r.pending = append(r.pending, pendingRow{kv.Key, key, r.view.Get(key)})
 		ahead := readAhead
 		if r.opts.Partial {
 			ahead = 8
 		}
-		for len(r.pending) < ahead && r.it.Advance() {
+		for len(r.pending) < ahead {
+			// An iterator must not be asked again after it has ended.
+			if r.drained = !r.it.Advance(); r.drained {
+				break
+			}
 			if kv, err = r.it.Get(); err != nil {
 				return nil, err
 			}
 			if key, _, err = r.table.decodeIndexEntry(r.index, kv, false); err != nil {
 				return nil, err
 			}
-			r.pending = append(r.pending, pendingRow{kv.Key, key, r.get(key)})
+			r.pending = append(r.pending, pendingRow{kv.Key, key, r.view.Get(key)})
 		}
 	}
 	if len(r.pending) == 0 {
@@ -241,7 +248,15 @@ func (r *Rows) Next() (Row, error) {
 		}
 		return nil, nil
 	}
-	return r.table.DecodeRow(p.key, v)
+	return r.decode(p.key, v)
+}
+
+func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
+	val, err := r.table.complete(r.view, key, val)
+	if err != nil {
+		return nil, err
+	}
+	return r.table.DecodeRow(key, val)
 }
 
 // Batch collects the writes of one statement. Nothing reaches the FoundationDB
@@ -262,6 +277,26 @@ func (b *Batch) put(k fdb.Key, v []byte) {
 		b.order = append(b.order, s)
 	}
 	b.overlay[s] = v
+}
+
+// putRow stores row under key k, or deletes it if row is nil. old is what was
+// stored there, nil if nothing was.
+func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
+	var val []byte
+	var parts [][]byte
+	if row != nil {
+		val, parts = storedRow(tab.EncodeRow(row))
+	}
+	b.put(k, val)
+	for i, p := range parts {
+		b.put(tab.partKey(k, i), p)
+	}
+	if old != nil {
+		for i := len(parts); i < tab.parts(old); i++ {
+			b.put(tab.partKey(k, i), nil)
+		}
+	}
+	b.changes = append(b.changes, rowChange{tab, k, row})
 }
 
 // taken reports whether key k exists, given the pending read of its stored
@@ -314,8 +349,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 				return tab.duplicate(c.index, row)
 			}
 		}
-		b.put(checks[i][0].key, tab.EncodeRow(row))
-		b.changes = append(b.changes, rowChange{tab, checks[i][0].key, row})
+		b.putRow(tab, checks[i][0].key, nil, row)
 		for _, ix := range tab.Indexes {
 			k, v, _ := tab.indexEntry(ix, row)
 			b.putIndex(k, v)
@@ -333,51 +367,107 @@ func (b *Batch) putIndex(k fdb.Key, v []byte) {
 
 // Update replaces old by row.
 func (b *Batch) Update(tab *Table, old, row Row) error {
-	replace := func(ix *Index, ok, nk fdb.Key, nv []byte, unique bool) error {
-		if !bytes.Equal(ok, nk) {
-			if unique {
-				c := b.check(ix, nk)
-				if dup, err := b.taken(c.key, c.val); err != nil {
-					return err
-				} else if dup {
-					return tab.duplicate(ix, row)
-				}
-			}
-			b.put(ok, nil)
+	unused := func(ix *Index, k fdb.Key) error {
+		c := b.check(ix, k)
+		dup, err := b.taken(c.key, c.val)
+		if err == nil && dup {
+			err = tab.duplicate(ix, row)
 		}
-		b.putIndex(nk, nv)
-		return nil
-	}
-	ok, nk := tab.RowKey(old), tab.RowKey(row)
-	if err := replace(nil, ok, nk, tab.EncodeRow(row), true); err != nil {
 		return err
 	}
-	if !bytes.Equal(ok, nk) {
-		b.changes = append(b.changes, rowChange{tab, ok, nil})
+	ok, nk := tab.RowKey(old), tab.RowKey(row)
+	if bytes.Equal(ok, nk) {
+		b.putRow(tab, ok, old, row)
+	} else {
+		if err := unused(nil, nk); err != nil {
+			return err
+		}
+		b.putRow(tab, ok, old, nil)
+		b.putRow(tab, nk, nil, row)
 	}
-	b.changes = append(b.changes, rowChange{tab, nk, row})
 	for _, ix := range tab.Indexes {
 		ok, ov, _ := tab.indexEntry(ix, old)
 		nk, nv, unique := tab.indexEntry(ix, row)
 		if bytes.Equal(ok, nk) && bytes.Equal(ov, nv) {
 			continue
 		}
-		if err := replace(ix, ok, nk, nv, unique); err != nil {
-			return err
+		if !bytes.Equal(ok, nk) {
+			if unique {
+				if err := unused(ix, nk); err != nil {
+					return err
+				}
+			}
+			b.put(ok, nil)
 		}
+		b.putIndex(nk, nv)
 	}
 	return nil
 }
 
 // Delete removes a row and its index entries.
 func (b *Batch) Delete(tab *Table, row Row) {
-	k := tab.RowKey(row)
-	b.put(k, nil)
-	b.changes = append(b.changes, rowChange{tab, k, nil})
+	b.putRow(tab, tab.RowKey(row), row, nil)
 	for _, ix := range tab.Indexes {
 		k, _, _ := tab.indexEntry(ix, row)
 		b.put(k, nil)
 	}
+}
+
+// Conflicts returns the rows that keep row from being inserted because they have
+// the same primary or unique key, in the order of the keys. They are locked.
+func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
+	view := b.tx.tr.Snapshot()
+	read := func(k fdb.Key) ([]byte, error) {
+		if v, ok := b.overlay[string(k)]; ok {
+			return v, nil
+		}
+		b.tx.relyOn(&span{k, after(k)})
+		return view.Get(k).Get()
+	}
+	keys := []fdb.Key{tab.RowKey(row)}
+	for _, ix := range tab.Indexes {
+		if k, _, unique := tab.indexEntry(ix, row); unique {
+			pk, err := read(k)
+			if err != nil {
+				return nil, err
+			}
+			if pk != nil {
+				keys = append(keys, appendKey(tab.rowPrefix, pk...))
+			}
+		}
+	}
+	for i, k := range keys {
+		if slices.ContainsFunc(keys[:i], func(o fdb.Key) bool { return bytes.Equal(o, k) }) {
+			continue
+		}
+		if err := b.tx.lockRow(k, true); err != nil {
+			return nil, err
+		}
+		v, err := read(k)
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			continue
+		}
+		if v[0] == bigFormat {
+			if _, own := b.overlay[string(k)]; own {
+				size, _ := binary.Uvarint(v[1:])
+				v = nil
+				for n := 0; uint64(len(v)) < size; n++ {
+					v = append(v, b.overlay[string(tab.partKey(k, n))]...)
+				}
+			} else if v, err = tab.complete(view, k, v); err != nil {
+				return nil, err
+			}
+		}
+		old, err := tab.DecodeRow(k, v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, old)
+	}
+	return out, nil
 }
 
 // Apply moves the collected writes into the transaction.
@@ -454,4 +544,41 @@ func describe(k fdb.Key) string {
 		return t.String()
 	}
 	return k.String()
+}
+
+// Orphans counts the keys of rows and indexes that belong to no table. They
+// remain if a server stops while sessions have temporary tables. Like
+// CheckTable it is meant for tests.
+func (d *DB) Orphans() (n int, err error) {
+	err = d.update(func(tx *Txn) error {
+		n = 0
+		c, err := tx.Catalog()
+		if err != nil {
+			return err
+		}
+		known := map[int64]bool{}
+		for _, s := range c.Schemas {
+			for _, t := range s.Tables {
+				known[t.ID] = true
+			}
+		}
+		for _, kind := range []string{"r", "b", "i"} {
+			prefix := d.ks.key(kind)
+			kvs, err := tx.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+			if err != nil {
+				return err
+			}
+			for _, kv := range kvs {
+				t, err := tuple.Unpack(kv.Key[len(prefix):])
+				if err != nil {
+					return err
+				}
+				if id, ok := t[0].(int64); !ok || !known[id] {
+					n++
+				}
+			}
+		}
+		return nil
+	})
+	return n, err
 }

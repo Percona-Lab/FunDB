@@ -2,6 +2,7 @@ package sql
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,11 @@ type execution struct {
 	tx      *store.Txn
 	args    []store.Value
 	now     time.Time
-	locking bool // SERIALIZABLE: every read conflicts with concurrent writes
+	// newInsertID is what LAST_INSERT_ID(x) was called with.
+	newInsertID uint64
+	random      map[*expr]*[2]uint64 // states of RAND(seed)
+	found       uint64               // for FOUND_ROWS()
+	locking     bool                 // SERIALIZABLE: every read conflicts with concurrent writes
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.
 	subqueries map[*block]*onceResult
@@ -182,7 +187,7 @@ func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
 			continue
 		}
 		c := from.column(n.Name.O)
-		if c < 0 {
+		if c < 0 || n.Table.O == "" && (from.qualified || slices.Contains(from.merged, n.Name.L)) {
 			continue
 		}
 		if src >= 0 {
@@ -264,6 +269,16 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		return s.aggregate(x)
 	case *ast.FuncCallExpr:
 		return s.function(x)
+	case *ast.PatternLikeOrIlikeExpr:
+		return s.like(x)
+	case *ast.PatternRegexpExpr:
+		return s.regexp(x)
+	case *ast.FuncCastExpr:
+		return s.cast(x)
+	case *ast.SetCollationExpr:
+		return s.collate(x)
+	case *ast.ValuesExpr:
+		return s.newValue(x)
 	case *ast.RowExpr:
 		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
 	}
@@ -280,6 +295,8 @@ func literal(x *driver.ValueExpr) (store.Value, error) {
 		return store.UintValue(x.GetUint64()), nil
 	case driver.KindString:
 		return store.StringValue(x.GetString()), nil
+	case driver.KindBinaryLiteral:
+		return store.BytesValue(string(x.GetBinaryLiteral())), nil
 	case driver.KindFloat64:
 		return store.FloatValue(x.GetFloat64()), nil
 	case driver.KindMysqlDecimal:
@@ -399,6 +416,10 @@ func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
 		return not(v), nil
 	case opcode.Plus:
 		return v, nil
+	case opcode.BitNeg:
+		return apply(typ{kind: store.Uint, notNull: v.notNull}, true, []*expr{v}, func(a []store.Value) (store.Value, error) {
+			return store.UintValue(^bits(a[0])), nil
+		}), nil
 	case opcode.Minus:
 		if lit, isLiteral := x.V.(*driver.ValueExpr); isLiteral {
 			if n, err := literal(lit); err == nil && n.K == store.Uint && n.N == 1<<63 {
@@ -458,6 +479,18 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		return or(v[0], v[1]), nil
 	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
 		return comparison(x.Op, v[0], v[1]), nil
+	case opcode.LogicXor:
+		return predicate(v, false, func(a []store.Value) (store.Value, error) {
+			return boolean(truth(a[0]) != truth(a[1])), nil
+		}), nil
+	case opcode.And, opcode.Or, opcode.Xor, opcode.LeftShift, opcode.RightShift:
+		return bitOperation(x.Op, v), nil
+	case opcode.IntDiv:
+		t := typ{kind: store.Int}
+		if v[0].kind == store.Uint || v[1].kind == store.Uint {
+			t.kind = store.Uint
+		}
+		return apply(t, true, v, func(a []store.Value) (store.Value, error) { return integerDivision(a[0], a[1]) }), nil
 	}
 	if op, known := arithmeticOps[x.Op]; known {
 		return binaryArithmetic(op, v[0], v[1]), nil
@@ -620,6 +653,9 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if e, known, err := s.special(name, x); known {
+		return e, err
+	}
 	args, err := s.compileAll(x.Args)
 	if err != nil {
 		return nil, err
@@ -635,11 +671,15 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if len(args) <= i {
 			return 0, nil
 		}
-		v, isValue := x.Args[i].(*driver.ValueExpr)
+		arg, sign := x.Args[i], 1
+		if u, isUnary := arg.(*ast.UnaryOperationExpr); isUnary && u.Op == opcode.Minus {
+			arg, sign = u.V, -1
+		}
+		v, isValue := arg.(*driver.ValueExpr)
 		if !isValue || v.Kind() != driver.KindInt64 {
 			return 0, unsupported("this argument of " + x.FnName.O + "()")
 		}
-		return int(v.GetInt64()), nil
+		return int(v.GetInt64()) * sign, nil
 	}
 	info := func(t typ, f func(*Session) store.Value) (*expr, error) {
 		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return f(e.session), nil }}, count(0, 0)
@@ -664,16 +704,28 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return store.UintValue(uint64(s.conn.ConnectionID()))
 		})
 	case "last_insert_id":
+		if len(args) == 1 { // LAST_INSERT_ID(x) remembers x
+			return &expr{typ: typ{kind: store.Uint}, src: -1, deps: args[0].deps, eval: func(e *env) (store.Value, error) {
+				v, err := args[0].eval(e)
+				if err == nil && !v.IsNull() {
+					v = store.UintValue(bits(v))
+					e.session.lastInsertID, e.newInsertID = v.N, v.N
+				}
+				return v, err
+			}}, nil
+		}
 		return info(typ{kind: store.Uint, notNull: true}, func(s *Session) store.Value { return store.UintValue(s.lastInsertID) })
+	case "found_rows":
+		return info(typ{kind: store.Int, notNull: true}, func(s *Session) store.Value { return store.IntValue(int64(s.foundRows)) })
+	case "row_count":
+		return info(typ{kind: store.Int, notNull: true}, func(s *Session) store.Value { return store.IntValue(s.rowCount) })
 
 	case "now", "current_timestamp", "localtime", "localtimestamp", "utc_timestamp":
 		scale, err := digits(0)
 		if err != nil || scale < 0 || scale > 6 || len(args) > 1 {
 			return nil, unsupported("these arguments of " + x.FnName.O + "()")
 		}
-		return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
-			return store.DatetimeValue(e.now, scale), nil
-		}}, nil
+		return currentTimestamp(scale), nil
 
 	case "coalesce", "ifnull":
 		low, high := 1, math.MaxInt
@@ -737,7 +789,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := args[0].typ
-		if t.kind == store.String || t.kind == store.Null {
+		if t.isText() || t.kind == store.Null {
 			t.kind = store.Float
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
@@ -763,12 +815,15 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		return binaryArithmetic('%', args[0], args[1]), nil
-	case "round", "floor", "ceil", "ceiling":
-		high := 1
-		if name == "round" {
+	case "round", "truncate", "floor", "ceil", "ceiling":
+		low, high := 1, 1
+		switch name {
+		case "round":
 			high = 2
+		case "truncate":
+			low, high = 2, 2
 		}
-		if err := count(1, high); err != nil {
+		if err := count(low, high); err != nil {
 			return nil, err
 		}
 		places, err := digits(1)
@@ -804,20 +859,24 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return store.IntValue(int64(len(a[0].String()))), nil
 		}), nil
 	}
+	if f, known := functions[name]; known {
+		if err := count(f.low, f.high); err != nil {
+			return nil, err
+		}
+		return f.compile(args), nil
+	}
 	return nil, unsupported("the function " + x.FnName.O + "()")
 }
 
 func rounding(name string, x *expr, places int) (*expr, error) {
 	t := x.typ
-	if t.kind == store.String || t.kind == store.Null {
+	if t.isText() || t.kind == store.Null {
 		t.kind = store.Float
 	}
-	if places < 0 || places > store.MaxDecimalScale {
-		return nil, unsupported("ROUND to this number of digits")
-	}
+	places = max(min(places, store.MaxDecimalScale), -store.MaxDecimalDigits)
 	if t.kind == store.Decimal {
-		if name == "round" {
-			t.scale = min(t.scale, places)
+		if name == "round" || name == "truncate" {
+			t.scale = min(t.scale, max(places, 0))
 		} else {
 			t = typ{kind: store.Int, notNull: t.notNull}
 			if x.length-x.scale > 17 {
@@ -828,7 +887,7 @@ func rounding(name string, x *expr, places int) (*expr, error) {
 	return apply(t, true, []*expr{x}, func(a []store.Value) (store.Value, error) {
 		v := toNumber(a[0])
 		switch {
-		case v.IsInteger():
+		case v.IsInteger() && places >= 0:
 		case v.K == store.Float:
 			f := v.Float()
 			switch name {
@@ -839,12 +898,18 @@ func rounding(name string, x *expr, places int) (*expr, error) {
 				if r := math.RoundToEven(f*unit) / unit; !math.IsInf(r, 0) && !math.IsNaN(r) {
 					f = r
 				}
+			case "truncate":
+				unit := math.Pow(10, float64(places))
+				if r := math.Trunc(f*unit) / unit; !math.IsInf(r, 0) && !math.IsNaN(r) {
+					f = r
+				}
 			default:
 				f = math.Ceil(f)
 			}
 			v = store.FloatValue(f)
-		case name == "round":
-			v = v.Rescale(min(int(v.Scale), places))
+		case name == "round" || name == "truncate":
+			d, _ := v.ToDecimal()
+			v = roundDecimal(d, places, name == "round")
 		default:
 			whole, exact := floorDecimal(v, 0)
 			if !exact && name != "floor" {

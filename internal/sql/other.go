@@ -67,13 +67,33 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		return ok(0, 0), s.endTxn(false)
 	case *ast.ShowStmt:
 		return s.show(x, binary)
+	case *ast.ExplainStmt:
+		if describe, isShow := x.Stmt.(*ast.ShowStmt); isShow { // DESCRIBE table
+			return s.show(describe, binary)
+		}
+		return nil, unsupported("EXPLAIN")
 	case ast.DDLNode:
+		if temporary(n) {
+			return s.ddl(x)
+		}
 		if err := s.endTxn(true); err != nil { // DDL commits implicitly
 			return nil, err
 		}
 		return s.ddl(x)
 	}
 	return nil, unsupported("this statement")
+}
+
+// temporary reports whether n creates or drops temporary tables only, which
+// does not end the transaction.
+func temporary(n ast.StmtNode) bool {
+	switch x := n.(type) {
+	case *ast.CreateTableStmt:
+		return x.TemporaryKeyword != ast.TemporaryNone
+	case *ast.DropTableStmt:
+		return x.TemporaryKeyword != ast.TemporaryNone
+	}
+	return false
 }
 
 // variables are the system variables clients commonly read. FunDB has no
@@ -95,15 +115,15 @@ func (s *Session) variables() map[string]store.Value {
 		"character_set_client": str("utf8mb4"), "character_set_connection": str("utf8mb4"),
 		"character_set_results": str("utf8mb4"), "character_set_server": str("utf8mb4"),
 		"character_set_database": str("utf8mb4"), "character_set_system": str("utf8mb3"),
-		"collation_connection": str("utf8mb4_0900_ai_ci"), "collation_server": str("utf8mb4_0900_ai_ci"),
+		"collation_connection": str(s.collation), "collation_server": str("utf8mb4_0900_ai_ci"),
 		"collation_database": str("utf8mb4_0900_ai_ci"),
-		"sql_mode":           str("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"),
+		"sql_mode":           str(s.modes.text), "group_concat_max_len": num(maxGroupConcat),
 		"max_allowed_packet": num(MaxAllowedPacket), "lower_case_table_names": num(0),
 		"wait_timeout": num(28800), "interactive_timeout": num(28800),
 		"net_write_timeout": num(60), "net_read_timeout": num(30), "net_buffer_length": num(16384),
 		"auto_increment_increment": num(1), "auto_increment_offset": num(1),
 		"time_zone": str("SYSTEM"), "system_time_zone": str("UTC"),
-		"init_connect": str(""), "license": str("Apache-2.0"), "default_storage_engine": str("FoundationDB"),
+		"init_connect": str(""), "license": str("Apache-2.0"), "default_storage_engine": str(engineName), "default_tmp_storage_engine": str(engineName),
 	}
 	vars[bulkLoad] = num(0)
 	if s.bulkLoad {
@@ -141,11 +161,16 @@ func (s *Session) set(x *ast.SetStmt) error {
 			if c, isValue := v.Value.(*driver.ValueExpr); isValue {
 				charset = strings.ToLower(c.GetString())
 			}
-			switch charset {
-			case "utf8mb4", "utf8", "utf8mb3", "":
-				continue
+			if !accepted(charset) {
+				return unsupported("the character set " + charset)
 			}
-			return unsupported("the character set " + charset)
+			if v.ExtendValue != nil && !accepted(v.ExtendValue.GetString()) {
+				return unsupported("the collation " + v.ExtendValue.GetString())
+			}
+			if s.collation = collationName; v.ExtendValue != nil {
+				s.collation = strings.ToLower(v.ExtendValue.GetString())
+			}
+			continue
 		}
 		if !v.IsSystem {
 			val, err := s.evaluate(v.Value)
@@ -202,6 +227,8 @@ func parseSwitch(name, val string) (bool, error) {
 func (s *Session) setVariable(name, val string) error {
 	bad := mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val)
 	switch name {
+	case "sql_mode":
+		return s.setModes(val)
 	case "autocommit":
 		switch strings.ToUpper(val) {
 		case "1", "ON", "TRUE", "DEFAULT":
@@ -263,112 +290,12 @@ func (s *Session) setVariable(name, val string) error {
 		if strings.HasPrefix(strings.ToLower(val), "utf8") || val == "NULL" {
 			return nil
 		}
+	case "default_storage_engine", "default_tmp_storage_engine":
+		return nil // there is only one, whatever CREATE TABLE says
 	case "wait_timeout", "interactive_timeout", "net_write_timeout", "net_read_timeout":
 		return nil // connections do not time out
 	}
 	return unsupported("changing the variable " + name)
-}
-
-func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
-	if x.Where != nil {
-		return nil, unsupported("SHOW ... WHERE")
-	}
-	match := func(string) bool { return true }
-	if x.Pattern != nil {
-		p, err := s.evaluate(x.Pattern.Pattern)
-		if err != nil {
-			return nil, err
-		}
-		match = func(name string) bool { return like(strings.ToLower(p.String()), strings.ToLower(name)) }
-	}
-	switch x.Tp {
-	case ast.ShowWarnings, ast.ShowErrors:
-		return stringResult(binary, []string{"Level", "Code", "Message"}), nil
-	case ast.ShowVariables:
-		var rows [][]string
-		for name, v := range s.variables() {
-			if match(name) {
-				rows = append(rows, []string{name, v.String()})
-			}
-		}
-		slices.SortFunc(rows, func(a, b []string) int { return strings.Compare(a[0], b[0]) })
-		return stringResult(binary, []string{"Variable_name", "Value"}, rows...), nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, toMySQL(err)
-	}
-	defer tx.Rollback()
-	c, err := tx.Catalog()
-	if err != nil {
-		return nil, toMySQL(err)
-	}
-	var rows [][]string
-	switch x.Tp {
-	case ast.ShowDatabases:
-		for name := range c.Schemas {
-			if match(name) {
-				rows = append(rows, []string{name})
-			}
-		}
-		slices.SortFunc(rows, slices.Compare)
-		return stringResult(binary, []string{"Database"}, rows...), nil
-	case ast.ShowTables:
-		if x.Full {
-			return nil, unsupported("SHOW FULL TABLES")
-		}
-		schema := x.DBName
-		if schema == "" {
-			schema = s.schema
-		}
-		if schema == "" {
-			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
-		}
-		if c.Schemas[schema] == nil {
-			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
-		}
-		for name := range c.Schemas[schema].Tables {
-			if match(name) {
-				rows = append(rows, []string{name})
-			}
-		}
-		slices.SortFunc(rows, slices.Compare)
-		return stringResult(binary, []string{"Tables_in_" + schema}, rows...), nil
-	case ast.ShowCreateTable:
-		t, err := (&planner{catalog: c, schema: s.schema}).resolve(x.Table)
-		if err != nil {
-			return nil, err
-		}
-		return stringResult(binary, []string{"Table", "Create Table"}, []string{t.Name, createTableText(t)}), nil
-	}
-	return nil, unsupported("this SHOW statement")
-}
-
-// like matches a LIKE pattern with % and _ wildcards and \ escapes.
-func like(p, s string) bool {
-	for len(p) > 0 {
-		switch {
-		case p[0] == '%':
-			for i := 0; i <= len(s); i++ {
-				if like(p[1:], s[i:]) {
-					return true
-				}
-			}
-			return false
-		case s == "":
-			return false
-		case p[0] == '\\' && len(p) > 1:
-			p = p[1:]
-			if p[0] != s[0] {
-				return false
-			}
-		case p[0] != '_' && p[0] != s[0]:
-			return false
-		}
-		p, s = p[1:], s[1:]
-	}
-	return s == ""
 }
 
 func quoteName(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
@@ -379,10 +306,14 @@ func quoteText(s string) string {
 
 func createTableText(t *store.Table) string {
 	var lines []string
-	names := func(cols []int) string {
+	names := func(ix *store.Index, cols []int) string {
 		var q []string
-		for _, c := range cols {
-			q = append(q, quoteName(t.Columns[c].Name))
+		for i, c := range cols {
+			name := quoteName(t.Columns[c].Name)
+			if n := ix.Prefix(i); n > 0 {
+				name += fmt.Sprintf("(%d)", n)
+			}
+			q = append(q, name)
 		}
 		return "(" + strings.Join(q, ",") + ")"
 	}
@@ -390,18 +321,7 @@ func createTableText(t *store.Table) string {
 		if c.Hidden {
 			continue
 		}
-		l := "  " + quoteName(c.Name) + " " + string(c.Type)
-		switch {
-		case c.Type == store.DecimalType:
-			l += fmt.Sprintf("(%d,%d)", c.Length, c.Scale)
-		case c.Type == store.Char || c.Type == store.Varchar:
-			l += fmt.Sprintf("(%d)", c.Length)
-		case c.Type.IsTime() && c.Scale > 0:
-			l += fmt.Sprintf("(%d)", c.Scale)
-		}
-		if c.Unsigned {
-			l += " unsigned"
-		}
+		l := "  " + quoteName(c.Name) + " " + columnTypeName(c)
 		if c.NotNull {
 			l += " NOT NULL"
 		} else if c.Type == store.TimestampType {
@@ -410,29 +330,41 @@ func createTableText(t *store.Table) string {
 		switch {
 		case c.AutoInc:
 			l += " AUTO_INCREMENT"
+		case c.DefaultNow:
+			l += " DEFAULT " + currentTimestampText(c)
 		case c.Default != nil && !c.Default.IsNull():
 			l += " DEFAULT " + quoteText(c.Default.String())
 		case !c.NotNull && c.Type != store.Text:
 			l += " DEFAULT NULL"
 		}
+		if c.UpdateNow {
+			l += " ON UPDATE " + currentTimestampText(c)
+		}
 		lines = append(lines, l)
 	}
 	if !t.Columns[t.PrimaryKey[0]].Hidden {
-		lines = append(lines, "  PRIMARY KEY "+names(t.PrimaryKey))
+		lines = append(lines, "  PRIMARY KEY "+names(nil, t.PrimaryKey))
 	}
 	for _, ix := range t.Indexes {
 		l := "  KEY "
 		if ix.Unique {
 			l = "  UNIQUE KEY "
 		}
-		l += quoteName(ix.Name) + " " + names(ix.Columns)
+		l += quoteName(ix.Name) + " " + names(ix, ix.Columns)
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
 		}
 		lines = append(lines, l)
 	}
-	return "CREATE TABLE " + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=FoundationDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+	for _, ix := range t.FullText {
+		lines = append(lines, "  FULLTEXT KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns))
+	}
+	kind := "TABLE "
+	if t.Temporary {
+		kind = "TEMPORARY TABLE "
+	}
+	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
+		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + collationName
 }
 
 // ddlError maps storage DDL errors to MySQL ones.
@@ -448,6 +380,8 @@ func ddlError(err error, schema, name string) error {
 		return mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
 	case errors.Is(err, store.ErrIndexExists):
 		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
+	case errors.Is(err, store.ErrTableTooBig):
+		return unsupported("this change of a table with more than a few megabytes of data")
 	case errors.Is(err, store.ErrNoIndex):
 		return mysql.NewDefaultError(mysql.ER_CANT_DROP_FIELD_OR_KEY, name)
 	}

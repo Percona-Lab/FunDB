@@ -19,20 +19,28 @@ const (
 	aggAvg
 	aggMin
 	aggMax
+	aggConcat
 )
 
 var aggregateKinds = map[string]aggregateKind{
 	"count": aggCount, "sum": aggSum, "avg": aggAvg, "min": aggMin, "max": aggMax,
+	"group_concat": aggConcat,
 }
 
 type aggregate struct {
 	kind     aggregateKind
 	arg      *expr
 	distinct bool
+	// for GROUP_CONCAT
+	separator string
+	order     []orderKey
 }
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	kind, known := aggregateKinds[strings.ToLower(x.F)]
+	if known && kind == aggConcat {
+		return s.groupConcat(x)
+	}
 	if !known || len(x.Args) != 1 {
 		return nil, unsupported("the aggregate function " + strings.ToUpper(x.F) + " with these arguments")
 	}
@@ -45,7 +53,7 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &aggregate{kind, arg, x.Distinct && kind != aggMin && kind != aggMax}
+	a := &aggregate{kind: kind, arg: arg, distinct: x.Distinct && kind != aggMin && kind != aggMax}
 	t := arg.typ
 	t.notNull = false
 	switch kind {
@@ -64,9 +72,56 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 			t.scale = min(t.scale+4, store.MaxDecimalScale)
 		}
 	}
+	return s.addAggregate(a, t), nil
+}
+
+func (s *scope) addAggregate(a *aggregate, t typ) *expr {
 	n := len(s.block.aggs)
 	s.block.aggs = append(s.block.aggs, a)
-	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.aggs[n], nil }}, nil
+	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.aggs[n], nil }}
+}
+
+// maxGroupConcat is MySQL's default for group_concat_max_len.
+const maxGroupConcat = 1024
+
+func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
+	if !s.aggregates || s.inside {
+		return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
+	}
+	s.inside = true
+	defer func() { s.inside = false }()
+	args, err := s.compileAll(x.Args)
+	if err != nil {
+		return nil, err
+	}
+	separator, err := args[len(args)-1].eval(&env{})
+	if err != nil {
+		return nil, err
+	}
+	arg := args[0]
+	if args = args[:len(args)-1]; len(args) > 1 || arg.kind != store.String {
+		arg = apply(typ{kind: store.String, length: maxGroupConcat}, true, args, func(a []store.Value) (store.Value, error) {
+			var b strings.Builder
+			for _, v := range a {
+				b.WriteString(v.String())
+			}
+			return store.StringValue(b.String()), nil
+		})
+	}
+	a := &aggregate{kind: aggConcat, arg: arg, distinct: x.Distinct, separator: separator.String()}
+	if x.Order != nil {
+		for _, item := range x.Order.Items {
+			if _, isPosition := item.Expr.(*ast.PositionExpr); isPosition {
+				return nil, unsupported("positions in the order of GROUP_CONCAT")
+			}
+			e, err := s.compile(item.Expr)
+			if err != nil {
+				return nil, err
+			}
+			a.order = append(a.order, orderKey{e, item.Desc})
+		}
+	}
+	return s.addAggregate(a, typ{kind: store.String, length: maxGroupConcat}), nil
 }
 
 // total accumulates one aggregate over one group.
@@ -75,7 +130,10 @@ type total struct {
 	sum   store.Value
 	best  store.Value
 	seen  map[string]struct{} // DISTINCT
+	parts []part              // GROUP_CONCAT
 }
+
+type part struct{ key, text string }
 
 func (t *total) add(a *aggregate, e *env) error {
 	v, err := a.arg.eval(e)
@@ -96,7 +154,7 @@ func (t *total) add(a *aggregate, e *env) error {
 	t.count++
 	switch a.kind {
 	case aggSum, aggAvg:
-		if v.K == store.String {
+		if v.IsText() {
 			v = store.FloatValue(v.Float())
 		}
 		if v = toNumber(v); v.IsInteger() {
@@ -107,6 +165,16 @@ func (t *total) add(a *aggregate, e *env) error {
 			return nil
 		}
 		t.sum, err = arithmetic('+', t.sum, v)
+	case aggConcat:
+		var key []byte
+		for _, o := range a.order {
+			k, err := o.eval(e)
+			if err != nil {
+				return err
+			}
+			key = appendWeight(key, o.coerce(k), o.desc)
+		}
+		t.parts = append(t.parts, part{string(key), v.String()})
 	case aggMin, aggMax:
 		op := opcode.LT
 		if a.kind == aggMax {
@@ -131,6 +199,18 @@ func (t *total) value(a *aggregate) store.Value {
 		return store.Value{}
 	case a.kind == aggSum:
 		return t.sum
+	case a.kind == aggConcat:
+		slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
+		var b strings.Builder
+		for i, p := range t.parts {
+			if i > 0 {
+				b.WriteString(a.separator)
+			}
+			if b.WriteString(p.text); b.Len() > maxGroupConcat {
+				return store.StringValue(strings.ToValidUTF8(b.String()[:maxGroupConcat], ""))
+			}
+		}
+		return store.StringValue(b.String())
 	case a.kind == aggAvg:
 		v, _ := arithmetic('/', t.sum, store.IntValue(t.count))
 		return v
@@ -146,7 +226,8 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 	}
 	x, isSelect := q.Query.(*ast.SelectStmt)
 	if !isSelect {
-		return nil, 0, unsupported("UNION")
+		b, err := s.query(q.Query, s)
+		return b, 0, err
 	}
 	aliases := s.aliases // not visible inside
 	s.aliases = nil

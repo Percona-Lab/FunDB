@@ -49,6 +49,9 @@ func fromArg(a any) (store.Value, error) {
 				return d, nil
 			}
 		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP, mysql.MYSQL_TYPE_DATE:
+			if len(x.Bytes) == 0 {
+				return store.Value{K: store.Datetime}, nil
+			}
 			if t, ok := binaryTime(x.Bytes); ok {
 				return store.DatetimeValue(t, 6), nil
 			}
@@ -101,6 +104,8 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return assignDecimal(c, v, row)
 	case c.Type.IsTime():
 		return assignTime(c, v, row)
+	case c.Type.IsFloat():
+		return assignFloat(c, v, row)
 	}
 	if !v.IsInteger() {
 		d, ok := exactNumber(v)
@@ -143,7 +148,7 @@ func incorrect(what string, c *store.Column, v store.Value, row int) error {
 
 // exactNumber converts numbers, and text that is entirely a number.
 func exactNumber(v store.Value) (store.Value, bool) {
-	if v.K == store.String {
+	if v.IsText() {
 		if d, ok := store.ParseDecimal(v.S); ok {
 			return d, true
 		}
@@ -154,6 +159,21 @@ func exactNumber(v store.Value) (store.Value, bool) {
 		v = store.FloatValue(f)
 	}
 	return v.ToDecimal() // fails for Datetime
+}
+
+func assignFloat(c *store.Column, v store.Value, row int) (store.Value, error) {
+	f := toNumber(v).Float()
+	if v.IsText() {
+		var err error
+		if f, err = strconv.ParseFloat(strings.TrimSpace(v.S), 64); err != nil && !math.IsInf(f, 0) {
+			return v, mysql.NewError(mysql.WARN_DATA_TRUNCATED, "Data truncated for column '"+c.Name+"' at row "+strconv.Itoa(row))
+		}
+	}
+	d := c.FloatValue(f)
+	if math.IsInf(d.Float(), 0) || c.Unsigned && f < 0 {
+		return v, outOfRange(c, row)
+	}
+	return d, nil
 }
 
 func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error) {
@@ -168,22 +188,38 @@ func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error)
 }
 
 func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
-	d, ok := v, v.K == store.Datetime
-	if v.K == store.String || ok && int(v.Scale) > c.Scale {
-		d, ok = store.ParseDatetime(v.String(), c.Scale)
+	d, ok := v, v.IsTime()
+	if !ok || int(v.Scale) > c.Scale {
+		d, ok = store.ParseDatetime(v.String(), c.Scale) // of text or a number like 20261228
 	}
-	if ok && c.Type == store.TimestampType {
+	if ok && c.Type == store.DateType {
+		return d.ToDate(), nil
+	}
+	if ok && c.Type == store.TimestampType && !d.IsZeroDate() {
 		s := d.Time().Unix()
 		ok = s > 0 && s <= math.MaxInt32
 	}
 	if !ok {
-		return v, incorrect("datetime", c, v, row)
+		what := "datetime"
+		if c.Type == store.DateType {
+			what = "date"
+		}
+		return v, incorrect(what, c, v, row)
 	}
-	d.Scale = uint8(c.Scale)
+	d.K, d.Scale = store.Datetime, uint8(c.Scale)
 	return d, nil
 }
 
 func assignString(c *store.Column, s string, row int) (store.Value, error) {
+	if c.Binary {
+		if c.Type == store.Char && len(s) < c.Length { // BINARY is padded with zero bytes
+			s += strings.Repeat("\x00", c.Length-len(s))
+		}
+		if len(s) > c.Length {
+			return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
+		}
+		return store.BytesValue(s), nil
+	}
 	if !utf8.ValidString(s) {
 		return store.Value{}, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
 			"Incorrect string value: '"+printable(s)+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))

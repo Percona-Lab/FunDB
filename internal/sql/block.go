@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ type block struct {
 	orderBy  []orderKey
 	limit    *expr
 	offset   *expr
+	calc     bool // SQL_CALC_FOUND_ROWS: count the rows that LIMIT leaves out
 	locking  bool // conflict with concurrent writers of what is read
 	lock     bool // and make them wait
 	nowait   bool // do not wait for others
@@ -76,6 +78,9 @@ type source struct {
 	alias, schema string
 	table         *store.Table // nil: derived
 	derived       *block
+	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
+	merged        []string                                      // columns that USING equates with those of an earlier source
+	qualified     bool                                          // columns are found only by "alias.name"
 	cols          []sourceColumn
 	used          []bool
 
@@ -130,8 +135,8 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	if schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
-	if len(n.PartitionNames) > 0 || n.TableSample != nil || n.AsOf != nil || len(n.IndexHints) > 0 {
-		return nil, unsupported("table modifiers and index hints")
+	if len(n.PartitionNames) > 0 || n.TableSample != nil || n.AsOf != nil {
+		return nil, unsupported("table modifiers")
 	}
 	if t := p.catalog.Table(schema, n.Name.O); t != nil {
 		return t, nil
@@ -143,6 +148,15 @@ func (s *scope) addSource(n *ast.TableSource) error {
 	src := &source{alias: n.AsName.O}
 	switch x := n.Source.(type) {
 	case *ast.TableName:
+		if schema := cmp.Or(x.Schema.O, s.schema); strings.EqualFold(schema, "information_schema") {
+			v, err := s.informationSchema(x.Name.O)
+			if err != nil {
+				return err
+			}
+			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
+			src.alias = cmp.Or(src.alias, x.Name.O)
+			break
+		}
 		t, err := s.resolve(x)
 		if err != nil {
 			return err
@@ -154,11 +168,11 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		for _, c := range t.Columns {
 			src.cols = append(src.cols, sourceColumn{columnType(c), c.Name, c.Hidden})
 		}
-	case *ast.SelectStmt:
+	case *ast.SelectStmt, *ast.SetOprStmt:
 		if n.Lateral || len(n.ColumnNames) > 0 {
 			return unsupported("LATERAL and column lists of derived tables")
 		}
-		d, err := s.selectBlock(x, nil)
+		d, err := s.query(x, nil)
 		if err != nil {
 			return err
 		}
@@ -198,12 +212,30 @@ func (s *scope) from(n ast.ResultSetNode) (conds []*cond, fixed bool, err error)
 		return nil, false, unsupported("this kind of table")
 	case j.Right == nil:
 		return s.from(j.Left)
-	case j.NaturalJoin || len(j.Using) > 0:
-		return nil, false, unsupported("NATURAL JOIN and USING")
+	case j.NaturalJoin || len(j.Using) > 0 && j.Tp == ast.RightJoin:
+		return nil, false, unsupported("NATURAL JOIN, and RIGHT JOIN with USING")
 	}
 	conds, fixed, err = s.from(j.Left)
 	if err != nil {
 		return nil, false, err
+	}
+	if len(j.Using) > 0 {
+		right, single := j.Right.(*ast.TableSource)
+		if !single {
+			return nil, false, unsupported("USING with several tables on the right side")
+		}
+		on, columns, err := s.using(j.Using, right)
+		if err != nil {
+			return nil, false, err
+		}
+		joined := *j
+		joined.On, joined.Using, joined.Left = &ast.OnCondition{Expr: on}, nil, nil
+		j = &joined
+		defer func() {
+			if err == nil {
+				s.block.sources[len(s.block.sources)-1].merged = columns
+			}
+		}()
 	}
 	if j.Tp == ast.CrossJoin || j.StraightJoin {
 		c, f, err := s.from(j.Right)
@@ -235,6 +267,34 @@ func (s *scope) from(n ast.ResultSetNode) (conds []*cond, fixed bool, err error)
 	optional.on, err = s.conjuncts(nil, j.On.Expr)
 	optional.left = true
 	return conds, true, err
+}
+
+// using turns USING into a condition. merged are the columns that the result of
+// the join has only once.
+func (s *scope) using(cols []*ast.ColumnName, right *ast.TableSource) (on ast.ExprNode, merged []string, err error) {
+	alias := right.AsName
+	if n, isTable := right.Source.(*ast.TableName); isTable && alias.O == "" {
+		alias = n.Name
+	}
+	s.clause = "from clause"
+	for _, c := range cols {
+		src, _, err := s.find(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		if src < 0 {
+			return nil, nil, s.unknown(c.OrigColName())
+		}
+		eq := &ast.BinaryOperationExpr{Op: opcode.EQ,
+			L: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(s.block.sources[src].alias), Name: c.Name}},
+			R: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: alias, Name: c.Name}}}
+		if merged = append(merged, c.Name.L); on == nil {
+			on = eq
+		} else {
+			on = &ast.BinaryOperationExpr{Op: opcode.LogicAnd, L: on, R: eq}
+		}
+	}
+	return on, merged, nil
 }
 
 // conjuncts splits a condition at its ANDs and appends the parts to list.
@@ -343,20 +403,20 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 			if err != nil {
 				return err
 			}
-			b.out = append(b.out, &output{expr: e, name: fieldName(f), text: normalized(f.Expr), loose: s.loose})
+			name := fieldName(f)
+			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" {
+				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
+			}
+			b.out = append(b.out, &output{expr: e, name: name, text: normalized(f.Expr), loose: s.loose})
 			continue
 		}
 		if len(b.sources) == 0 {
 			return mysql.NewDefaultError(mysql.ER_NO_TABLES_USED)
 		}
 		found := false
-		for i, src := range b.sources {
-			if q := f.WildCard.Table.O; q != "" && q != src.alias || f.WildCard.Schema.O != "" && f.WildCard.Schema.O != src.schema {
-				continue
-			}
-			found = true
+		expand := func(i int, src *source, wanted func(name string) bool) {
 			for c, col := range src.cols {
-				if col.hidden {
+				if col.hidden || !wanted(strings.ToLower(col.name)) {
 					continue
 				}
 				t := col.typ
@@ -370,6 +430,24 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 						return store.Value{}, nil
 					}}})
 			}
+		}
+		var merged []string // columns named in USING come first, and once
+		if f.WildCard.Table.O == "" {
+			for _, src := range b.sources {
+				merged = append(merged, src.merged...)
+			}
+		}
+		if len(merged) > 0 {
+			expand(0, b.sources[0], func(name string) bool { return slices.Contains(merged, name) })
+		}
+		for i, src := range b.sources {
+			if q := f.WildCard.Table.O; q != "" && q != src.alias || f.WildCard.Schema.O != "" && f.WildCard.Schema.O != src.schema {
+				continue
+			}
+			found = true
+			expand(i, src, func(name string) bool {
+				return !slices.Contains(src.merged, name) && !(i == 0 && slices.Contains(merged, name))
+			})
 		}
 		if !found {
 			return mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, f.WildCard.Table.O)
@@ -426,6 +504,17 @@ func (p *planner) selectBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 	return b, err
 }
 
+// query plans a SELECT or a UNION.
+func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
+	switch x := n.(type) {
+	case *ast.SelectStmt:
+		return p.selectBlock(x, outer)
+	case *ast.SetOprStmt:
+		return p.unionBlock(x)
+	}
+	return nil, unsupported("this kind of query")
+}
+
 // buildBlock plans a SELECT. With unnest set, the plan covers all rows of the
 // enclosing block at once: conditions "column = outer value" are left out, the
 // result is grouped by those columns, and keys returns the outer values to look
@@ -437,7 +526,8 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	case len(x.WindowSpecs) > 0:
 		return nil, nil, unsupported("window functions")
 	}
-	b := &block{distinct: x.Distinct}
+	b := &block{distinct: x.Distinct, calc: x.SelectStmtOpts != nil && x.SelectStmtOpts.CalcFoundRows}
+	fullGroupBy := p.session.modes.fullGroupBy
 	s := &scope{planner: p, block: b, outer: outer}
 	if x.LockInfo != nil {
 		switch x.LockInfo.LockType {
@@ -515,7 +605,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 				return nil, nil, err
 			}
 			b.orderBy = append(b.orderBy, orderKey{e, item.Desc})
-			if b.distinct && !slices.ContainsFunc(b.out, func(o *output) bool {
+			if b.distinct && fullGroupBy && !slices.ContainsFunc(b.out, func(o *output) bool {
 				return o.expr == e || e.src >= 0 && o.src == e.src && o.col == e.col
 			}) {
 				return nil, nil, unsupported("ORDER BY columns that SELECT DISTINCT does not return")
@@ -535,8 +625,10 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 				loose = append(loose, o.loose...)
 			}
 		}
-		if err := b.checkGrouping(loose, conds); err != nil {
-			return nil, nil, err
+		if fullGroupBy {
+			if err := b.checkGrouping(loose, conds); err != nil {
+				return nil, nil, err
+			}
 		}
 		if oneRow {
 			b.orderBy, b.distinct = nil, false
@@ -633,7 +725,7 @@ func (s *source) uniqueKeys() [][]int {
 		return keys
 	}
 	d := s.derived
-	if !d.grouped {
+	if d == nil || !d.grouped {
 		return nil
 	}
 	key := []int{}
@@ -740,7 +832,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 // hashable reports whether equal values of the two types have equal hash keys.
 func hashable(a, b typ) bool {
 	exact := func(t typ) bool { return t.isInteger() || t.kind == store.Decimal }
-	return exact(a) && exact(b) || a.kind == b.kind && (a.kind == store.String || a.kind == store.Datetime)
+	return exact(a) && exact(b) || a.kind == b.kind && (a.isText() || a.isTime())
 }
 
 // pathOrder reports whether reading the first source along p yields the order
@@ -765,7 +857,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 		if at == len(p.columns) {
 			return p.total, reverse // no two rows are equal so far
 		}
-		if p.columns[at] != k.col || directed && k.desc != reverse {
+		if p.index.Prefix(at) > 0 || p.columns[at] != k.col || directed && k.desc != reverse {
 			return false, false
 		}
 		directed, reverse = true, k.desc
@@ -778,7 +870,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.lists || !p.exact || p.eqCols == len(p.columns) {
+	if p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

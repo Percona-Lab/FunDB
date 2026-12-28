@@ -19,24 +19,43 @@ const (
 	Decimal       // exact number, see decimal.go
 	Float         // 64-bit floating point
 	Datetime      // date and time, see datetime.go
+	Date          // date, in the format of Datetime
+	Bytes         // binary string, compared byte by byte
 )
 
 // Value is a single SQL value. Equal values of one column compare equal with ==.
 type Value struct {
 	K     Kind   `json:"k"`
-	Scale uint8  `json:"d,omitempty"` // Decimal: digits after the point; Datetime: of the seconds
+	Scale uint8  `json:"d,omitempty"` // Decimal: digits after the point; Datetime: of the seconds; Float: 1 if of a FLOAT column
 	N     uint64 `json:"n,omitempty"` // Int, Decimal (two's complement), Uint, Float (bits), Datetime (packed)
-	S     string `json:"s,omitempty"` // String; Decimal: unscaled digits if they do not fit N
+	S     string `json:"s,omitempty"` // String, Bytes; Decimal: unscaled digits if they do not fit N
 }
 
 func IntValue(i int64) Value     { return Value{K: Int, N: uint64(i)} }
 func UintValue(u uint64) Value   { return Value{K: Uint, N: u} }
+func BytesValue(s string) Value  { return Value{K: Bytes, S: s} }
 func StringValue(s string) Value { return Value{K: String, S: s} }
 func FloatValue(f float64) Value { return Value{K: Float, N: math.Float64bits(f)} }
 
+// FloatValue returns f as column c, a FLOAT or DOUBLE, holds it.
+func (c *Column) FloatValue(f float64) Value {
+	if c.Type == FloatType {
+		f = float64(float32(f))
+	}
+	v := FloatValue(f + 0) // no negative zero
+	if c.Type == FloatType {
+		v.Scale = 1
+	}
+	return v
+}
+
 func (v Value) IsNull() bool    { return v.K == Null }
 func (v Value) IsInteger() bool { return v.K == Int || v.K == Uint }
-func (v Value) Int() int64      { return int64(v.N) }
+
+// IsText reports whether v is a string of characters or of bytes.
+func (v Value) IsText() bool { return v.K == String || v.K == Bytes }
+func (v Value) IsTime() bool { return v.K == Datetime || v.K == Date }
+func (v Value) Int() int64   { return int64(v.N) }
 
 func (v Value) String() string {
 	switch v.K {
@@ -44,13 +63,17 @@ func (v Value) String() string {
 		return strconv.FormatInt(int64(v.N), 10)
 	case Uint:
 		return strconv.FormatUint(v.N, 10)
-	case String:
+	case String, Bytes:
 		return v.S
 	case Decimal:
 		return v.decimalText()
 	case Float:
-		return formatFloat(math.Float64frombits(v.N))
-	case Datetime:
+		f := math.Float64frombits(v.N)
+		if v.Scale == 1 { // six digits, as MySQL shows a FLOAT
+			f, _ = strconv.ParseFloat(strconv.FormatFloat(f, 'g', 6, 64), 64)
+		}
+		return formatFloat(f)
+	case Datetime, Date:
 		return v.datetimeText()
 	}
 	return "NULL"
@@ -84,7 +107,7 @@ func (v Value) Float() float64 {
 	case Decimal:
 		f, _ := strconv.ParseFloat(v.decimalText(), 64)
 		return f
-	case String:
+	case String, Bytes:
 		return numericPrefix(v.S)
 	}
 	return 0
@@ -134,10 +157,14 @@ func (v Value) keyElement() any {
 	switch v.K {
 	case Int, Decimal: // decimals in keys always fit N and have the column's scale
 		return int64(v.N)
-	case Uint, Datetime:
+	case Uint, Datetime, Date:
 		return v.N
+	case Float:
+		return math.Float64frombits(v.N)
 	case String:
 		return AppendWeight(nil, v.S)
+	case Bytes:
+		return []byte(v.S)
 	}
 	return nil
 }
@@ -148,6 +175,11 @@ func valueFromKey(e any, c *Column) (Value, error) {
 	switch x := e.(type) {
 	case nil:
 		return Value{}, nil
+	case float64:
+		if !c.Type.IsFloat() {
+			return Value{}, fmt.Errorf("unexpected floating point key in column %s", c.Name)
+		}
+		return c.FloatValue(x), nil
 	case int64:
 		n = uint64(x)
 		if x < 0 && (c.Unsigned || c.Type.IsTime()) {
@@ -164,6 +196,8 @@ func valueFromKey(e any, c *Column) (Value, error) {
 	switch {
 	case c.Type == DecimalType:
 		return Value{K: Decimal, Scale: uint8(c.Scale), N: n}, nil
+	case c.Type == DateType:
+		return Value{K: Date, N: n}, nil
 	case c.Type.IsTime():
 		return Value{K: Datetime, Scale: uint8(c.Scale), N: n}, nil
 	case c.Unsigned:

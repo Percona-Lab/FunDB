@@ -77,11 +77,11 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		return err
 	}
 	offset, err := rowCount(b.offset, r.env, 0)
-	if err != nil || limit == 0 {
+	if err != nil || limit == 0 && !b.calc {
 		return err
 	}
 	r.reverse = b.reverse && (b.sorted || b.extreme)
-	if !b.grouped && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
+	if !b.calc && !b.grouped && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
 		r.partial = true
 		if len(b.sources) == 1 && b.having == nil && len(b.late) == 0 {
 			r.limit = int(limit + offset)
@@ -104,7 +104,10 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		err = out.finish()
 	}
 	if err == errStop {
-		return nil
+		err = nil
+	}
+	if outer == nil {
+		x.found = out.found
 	}
 	return err
 }
@@ -267,6 +270,9 @@ func (r *running) open(level, n int) (*reader, error) {
 
 // derive computes a derived table.
 func (r *running) derive(src *source) (rows []store.Row, err error) {
+	if src.virtual != nil {
+		return src.virtual(r.env.execution, src.used)
+	}
 	err = src.derived.run(r.env.execution, nil, func(_ *env, vals []store.Value) error {
 		rows = append(rows, slices.Clone(vals))
 		return nil
@@ -416,6 +422,7 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 type sink struct {
 	*running
 	limit, offset uint64
+	found         uint64 // rows passed on or, with calc, all
 	emit          func(*env, []store.Value) error
 	vals          []store.Value
 	seen          map[string]struct{}
@@ -472,10 +479,18 @@ func (s *sink) add() error {
 }
 
 func (s *sink) pass() error {
+	if s.calc {
+		if s.found++; s.found > s.offset && s.limit > 0 {
+			s.limit--
+			return s.emit(s.env, s.vals)
+		}
+		return nil
+	}
 	if s.offset > 0 {
 		s.offset--
 		return nil
 	}
+	s.found++
 	if err := s.emit(s.env, s.vals); err != nil {
 		return err
 	}

@@ -1,0 +1,557 @@
+package sql
+
+import (
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+	"hash/crc32"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// function is one that needs only its arguments' values.
+type function struct {
+	low, high int // number of arguments
+	compile   func(args []*expr) *expr
+}
+
+type values = []store.Value
+
+// textFunction returns text, or NULL if an argument is NULL.
+func textFunction(low, high int, f func(a []store.Value) string) function {
+	return function{low, high, func(args []*expr) *expr {
+		t := typ{kind: store.String, notNull: true}
+		for _, a := range args {
+			t.length += max(a.length, 20)
+			t.notNull = t.notNull && a.notNull
+		}
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return store.StringValue(f(a)), nil })
+	}}
+}
+
+// nullable is for functions with a result of type t that may be NULL.
+func nullable(low, high int, t typ, f func(a []store.Value) store.Value) function {
+	return function{low, high, func(args []*expr) *expr {
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return f(a), nil })
+	}}
+}
+
+func number(low, high int, f func(a []store.Value) int64) function {
+	return nullable(low, high, typ{kind: store.Int}, func(a []store.Value) store.Value { return store.IntValue(f(a)) })
+}
+
+func float(low, high int, f func(a []store.Value) float64) function {
+	return nullable(low, high, typ{kind: store.Float}, func(a []store.Value) store.Value {
+		if x := f(a); !math.IsNaN(x) && !math.IsInf(x, 0) {
+			return store.FloatValue(x)
+		}
+		return store.Value{}
+	})
+}
+
+const many = math.MaxInt
+
+var functions map[string]function
+
+func init() { // the table refers to functions that refer to it
+	functions = map[string]function{
+		"lower": textFunction(1, 1, func(a values) string { return strings.ToLower(a[0].String()) }),
+		"upper": textFunction(1, 1, func(a values) string { return strings.ToUpper(a[0].String()) }),
+		"ltrim": textFunction(1, 1, func(a values) string { return strings.TrimLeft(a[0].String(), " ") }),
+		"rtrim": textFunction(1, 1, func(a values) string { return strings.TrimRight(a[0].String(), " ") }),
+		"trim":  textFunction(1, 2, func(a values) string { return trim(a, ast.TrimBoth) }),
+		"left":  textFunction(2, 2, func(a values) string { return substring(a[0].String(), 1, whole(a[1])) }),
+		"right": textFunction(2, 2, func(a values) string {
+			s, n := a[0].String(), whole(a[1])
+			if n >= int64(utf8.RuneCountInString(s)) {
+				return s
+			}
+			return substring(s, -n, n)
+		}),
+		"substring": textFunction(2, 3, func(a values) string {
+			n := int64(math.MaxInt64)
+			if len(a) == 3 {
+				n = whole(a[2])
+			}
+			return substring(a[0].String(), whole(a[1]), n)
+		}),
+		"substring_index": textFunction(3, 3, func(a values) string {
+			return substringIndex(a[0].String(), a[1].String(), whole(a[2]))
+		}),
+		"replace": textFunction(3, 3, func(a values) string {
+			if a[1].String() == "" {
+				return a[0].String()
+			}
+			return strings.ReplaceAll(a[0].String(), a[1].String(), a[2].String())
+		}),
+		"reverse": textFunction(1, 1, func(a values) string {
+			r := []rune(a[0].String())
+			slices.Reverse(r)
+			return string(r)
+		}),
+		"repeat": nullable(2, 2, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value {
+			s, n := a[0].String(), max(whole(a[1]), 0)
+			if n > MaxAllowedPacket || int64(len(s))*n > MaxAllowedPacket {
+				return store.Value{}
+			}
+			return store.StringValue(strings.Repeat(s, int(n)))
+		}),
+		"lpad": nullable(3, 3, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value { return pad(a, true) }),
+		"rpad": nullable(3, 3, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value { return pad(a, false) }),
+		"md5": textFunction(1, 1, func(a values) string {
+			h := md5.Sum([]byte(a[0].String()))
+			return hex.EncodeToString(h[:])
+		}),
+		"sha1": textFunction(1, 1, func(a values) string {
+			h := sha1.Sum([]byte(a[0].String()))
+			return hex.EncodeToString(h[:])
+		}),
+		"sha2": nullable(2, 2, typ{kind: store.String, length: 128}, sha2),
+		"hex": textFunction(1, 1, func(a values) string {
+			if a[0].IsText() || a[0].IsTime() {
+				return strings.ToUpper(hex.EncodeToString([]byte(a[0].String())))
+			}
+			return strings.ToUpper(strconv.FormatUint(bits(a[0]), 16))
+		}),
+		"format": textFunction(2, 2, func(a values) string { return formatNumber(a[0], whole(a[1])) }),
+
+		"crc32": number(1, 1, func(a values) int64 { return int64(crc32.ChecksumIEEE([]byte(a[0].String()))) }),
+		"ascii": number(1, 1, func(a values) int64 {
+			if s := a[0].String(); s != "" {
+				return int64(s[0])
+			}
+			return 0
+		}),
+		"sign": number(1, 1, func(a values) int64 {
+			switch f := toNumber(a[0]).Float(); {
+			case f > 0:
+				return 1
+			case f < 0:
+				return -1
+			}
+			return 0
+		}),
+		"instr": number(2, 2, func(a values) int64 { return locate(a[0].String(), a[1].String(), 1) }),
+		"locate": number(2, 3, func(a values) int64 {
+			from := int64(1)
+			if len(a) == 3 {
+				from = whole(a[2])
+			}
+			return locate(a[1].String(), a[0].String(), from)
+		}),
+		"find_in_set": number(2, 2, func(a values) int64 {
+			if a[1].String() == "" {
+				return 0
+			}
+			for i, s := range strings.Split(a[1].String(), ",") {
+				if store.CompareText(s, a[0].String()) == 0 {
+					return int64(i + 1)
+				}
+			}
+			return 0
+		}),
+		"strcmp": number(2, 2, func(a values) int64 { return int64(store.CompareText(a[0].String(), a[1].String())) }),
+
+		"sqrt": float(1, 1, func(a values) float64 { return math.Sqrt(a[0].Float()) }),
+		"exp":  float(1, 1, func(a values) float64 { return math.Exp(a[0].Float()) }),
+		"ln":   float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) }),
+		"log": float(1, 2, func(a values) float64 {
+			if len(a) == 2 {
+				return positiveLog(a[1].Float()) / positiveLog(a[0].Float())
+			}
+			return positiveLog(a[0].Float())
+		}),
+		"log2":    float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) / math.Ln2 }),
+		"log10":   float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) / math.Ln10 }),
+		"radians": float(1, 1, func(a values) float64 { return a[0].Float() * math.Pi / 180 }),
+		"degrees": float(1, 1, func(a values) float64 { return a[0].Float() * 180 / math.Pi }),
+		"sin":     float(1, 1, func(a values) float64 { return math.Sin(a[0].Float()) }),
+		"cos":     float(1, 1, func(a values) float64 { return math.Cos(a[0].Float()) }),
+		"acos":    float(1, 1, func(a values) float64 { return math.Acos(a[0].Float()) }),
+		"asin":    float(1, 1, func(a values) float64 { return math.Asin(a[0].Float()) }),
+		"pi":      float(0, 0, func(values) float64 { return math.Pi }),
+
+		"isnull": {1, 1, func(args []*expr) *expr {
+			return predicate(args, true, func(a []store.Value) (store.Value, error) { return boolean(a[0].IsNull()), nil })
+		}},
+		"concat_ws": {2, many, concatWS},
+		"field":     {2, many, field},
+		"elt":       {2, many, elt},
+		"unhex": nullable(1, 1, typ{kind: store.Bytes, length: 64}, func(a values) store.Value {
+			s := a[0].String()
+			if len(s)%2 != 0 {
+				s = "0" + s
+			}
+			if b, err := hex.DecodeString(s); err == nil {
+				return store.BytesValue(string(b))
+			}
+			return store.Value{}
+		}),
+		"greatest": {2, many, func(args []*expr) *expr { return extreme(args, opcode.GT) }},
+		"least":    {2, many, func(args []*expr) *expr { return extreme(args, opcode.LT) }},
+		// The text already is utf8mb4.
+		"convert": {2, 2, func(args []*expr) *expr { return asText(args[0]) }},
+	}
+	for name, f := range timeFunctions {
+		functions[name] = f
+	}
+	for alias, name := range map[string]string{"lcase": "lower", "ucase": "upper", "substr": "substring", "mid": "substring",
+		"sha": "sha1", "position": "locate", "day": "dayofmonth"} {
+		functions[alias] = functions[name]
+	}
+}
+
+// elt returns the argument that the first one tells.
+func elt(args []*expr) *expr {
+	t := typ{kind: store.String}
+	for _, a := range args[1:] {
+		t.length = max(t.length, a.length, 20)
+	}
+	return apply(t, false, args, func(a []store.Value) (store.Value, error) {
+		if a[0].IsNull() {
+			return a[0], nil
+		}
+		n := whole(a[0])
+		if n < 1 || n >= int64(len(a)) || a[n].IsNull() {
+			return store.Value{}, nil
+		}
+		return store.StringValue(a[n].String()), nil
+	})
+}
+
+func positiveLog(f float64) float64 {
+	if f <= 0 {
+		return math.NaN()
+	}
+	return math.Log(f)
+}
+
+// bits returns v rounded to a 64-bit integer, negative ones in two's complement.
+func bits(v store.Value) uint64 {
+	if v.IsInteger() {
+		return v.N
+	}
+	d, ok := toNumber(v).ToDecimal()
+	if !ok {
+		return 0
+	}
+	n := d.Rescale(0).Unscaled()
+	switch {
+	case n.IsInt64():
+		return uint64(n.Int64())
+	case n.IsUint64():
+		return n.Uint64()
+	case n.Sign() < 0:
+		return 1 << 63
+	}
+	return math.MaxUint64
+}
+
+// whole returns v as a signed integer.
+func whole(v store.Value) int64 {
+	n := bits(v)
+	if v.K == store.Uint && n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
+}
+
+func bitOperation(op opcode.Op, v []*expr) *expr {
+	t := typ{kind: store.Uint, notNull: v[0].notNull && v[1].notNull}
+	return apply(t, true, v, func(a []store.Value) (store.Value, error) {
+		x, y := bits(a[0]), bits(a[1])
+		switch op {
+		case opcode.And:
+			x &= y
+		case opcode.Or:
+			x |= y
+		case opcode.Xor:
+			x ^= y
+		case opcode.LeftShift:
+			x <<= y
+		default:
+			x >>= y
+		}
+		return store.UintValue(x), nil
+	})
+}
+
+func trim(a []store.Value, where ast.TrimDirectionType) string {
+	s, cut := a[0].String(), " "
+	if len(a) > 1 {
+		cut = a[1].String()
+	}
+	if cut == "" {
+		return s
+	}
+	for where != ast.TrimTrailing && strings.HasPrefix(s, cut) {
+		s = s[len(cut):]
+	}
+	for where != ast.TrimLeading && strings.HasSuffix(s, cut) {
+		s = s[:len(s)-len(cut)]
+	}
+	return s
+}
+
+// substring returns up to n characters from position pos, which counts from 1,
+// or from the end if it is negative.
+func substring(s string, pos, n int64) string {
+	r := []rune(s)
+	size := int64(len(r))
+	if pos < 0 {
+		pos += size + 1
+	}
+	if pos < 1 || pos > size || n < 1 {
+		return ""
+	}
+	return string(r[pos-1 : pos-1+min(n, size-pos+1)])
+}
+
+func substringIndex(s, delim string, n int64) string {
+	if delim == "" || n == 0 {
+		return ""
+	}
+	parts := strings.Split(s, delim)
+	switch size := int64(len(parts)); {
+	case n > 0 && n < size:
+		parts = parts[:n]
+	case n < 0 && -n < size:
+		parts = parts[size+n:]
+	}
+	return strings.Join(parts, delim)
+}
+
+func pad(a []store.Value, left bool) store.Value {
+	s, n, fill := []rune(a[0].String()), whole(a[1]), []rune(a[2].String())
+	if n < 0 || n > MaxAllowedPacket || len(fill) == 0 && n > int64(len(s)) {
+		return store.Value{}
+	}
+	if n <= int64(len(s)) {
+		return store.StringValue(string(s[:n]))
+	}
+	var more []rune
+	for i := range int(n) - len(s) {
+		more = append(more, fill[i%len(fill)])
+	}
+	if left {
+		return store.StringValue(string(more) + string(s))
+	}
+	return store.StringValue(string(s) + string(more))
+}
+
+func sha2(a []store.Value) store.Value {
+	text := []byte(a[0].String())
+	var sum []byte
+	switch whole(a[1]) {
+	case 224:
+		h := sha256.Sum224(text)
+		sum = h[:]
+	case 0, 256:
+		h := sha256.Sum256(text)
+		sum = h[:]
+	case 384:
+		h := sha512.Sum384(text)
+		sum = h[:]
+	case 512:
+		h := sha512.Sum512(text)
+		sum = h[:]
+	default:
+		return store.Value{}
+	}
+	return store.StringValue(hex.EncodeToString(sum))
+}
+
+func formatNumber(v store.Value, places int64) string {
+	places = min(max(places, 0), store.MaxDecimalScale)
+	d, ok := toNumber(v).ToDecimal()
+	if !ok {
+		return v.String()
+	}
+	text := d.Rescale(int(places)).String()
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign, text = "-", text[1:]
+	}
+	digits, fraction, _ := strings.Cut(text, ".")
+	for at := len(digits) - 3; at > 0; at -= 3 {
+		digits = digits[:at] + "," + digits[at:]
+	}
+	if fraction != "" {
+		digits += "." + fraction
+	}
+	return sign + digits
+}
+
+// locate returns the position of the first sub in s from position from on, or 0.
+func locate(s, sub string, from int64) int64 {
+	r, want := []rune(s), []rune(sub)
+	if from < 1 || from > int64(len(r))+1 {
+		return 0
+	}
+	for i := int(from) - 1; i+len(want) <= len(r); i++ {
+		if len(want) == 0 || store.CompareText(string(r[i:i+len(want)]), sub) == 0 {
+			return int64(i) + 1
+		}
+	}
+	return 0
+}
+
+func concatWS(args []*expr) *expr {
+	t := typ{kind: store.String, notNull: args[0].notNull}
+	for _, a := range args {
+		t.length += max(a.length, 20) + args[0].length
+	}
+	return apply(t, false, args, func(a []store.Value) (store.Value, error) {
+		if a[0].IsNull() {
+			return a[0], nil
+		}
+		var parts []string
+		for _, v := range a[1:] {
+			if !v.IsNull() {
+				parts = append(parts, v.String())
+			}
+		}
+		return store.StringValue(strings.Join(parts, a[0].String())), nil
+	})
+}
+
+// field returns the position of its first argument among the others.
+func field(args []*expr) *expr {
+	text := !slices.ContainsFunc(args, func(e *expr) bool { return !e.isText() })
+	return apply(intType, false, args, func(a []store.Value) (store.Value, error) {
+		for i, v := range a[1:] {
+			if a[0].IsNull() || v.IsNull() {
+				continue
+			}
+			x, y := a[0], v
+			if !text {
+				x, y = toNumber(x), toNumber(y)
+			}
+			if c, err := compare(x, y); err != nil || c == 0 {
+				return store.IntValue(int64(i + 1)), err
+			}
+		}
+		return store.IntValue(0), nil
+	})
+}
+
+func extreme(args []*expr, op opcode.Op) *expr {
+	t := args[0].typ
+	for _, a := range args[1:] {
+		t = merge(t, a.typ)
+	}
+	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		best := t.coerce(a[0])
+		for _, v := range a[1:] {
+			v = t.coerce(v)
+			if c, err := compare(v, best); err != nil {
+				return v, err
+			} else if holds(op, c) {
+				best = v
+			}
+		}
+		return best, nil
+	})
+}
+
+// special compiles functions whose arguments are not all expressions, or that
+// have state.
+func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
+	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+	switch name {
+	case "trim":
+		if len(x.Args) != 3 {
+			return nil, false, nil
+		}
+		where := x.Args[2].(*ast.TrimDirectionExpr).Direction
+		args, err := s.compileAll(x.Args[:2])
+		if err != nil {
+			return nil, true, err
+		}
+		return textFunction(2, 2, func(a values) string { return trim(a, where) }).compile(args), true, nil
+	case "rand":
+		if len(x.Args) > 1 {
+			return nil, true, wrong
+		}
+		e = &expr{typ: typ{kind: store.Float, notNull: true}, src: -1}
+		if s.clause == "where clause" || s.clause == "on clause" {
+			e.deps = perRow // not the same for all rows
+		}
+		if len(x.Args) == 0 {
+			e.eval = func(*env) (store.Value, error) { return store.FloatValue(rand.Float64()), nil }
+			return e, true, nil
+		}
+		seed, err := s.compile(x.Args[0])
+		if err != nil {
+			return nil, true, err
+		}
+		if e.deps != 0 || seed.deps != 0 {
+			return nil, true, unsupported("RAND(seed) in conditions or with a seed that varies")
+		}
+		e.eval = func(env *env) (store.Value, error) {
+			state := env.random[e]
+			if state == nil {
+				v, err := seed.eval(env)
+				if err != nil {
+					return v, err
+				}
+				n := uint32(bits(v)) // as in MySQL, so that results are the same
+				state = &[2]uint64{uint64(n*0x10001+55555555) % randRange, uint64(n*0x10000001) % randRange}
+				if env.random == nil {
+					env.random = map[*expr]*[2]uint64{}
+				}
+				env.random[e] = state
+			}
+			state[0] = (state[0]*3 + state[1]) % randRange
+			state[1] = (state[0] + state[1] + 33) % randRange
+			return store.FloatValue(float64(state[0]) / randRange), nil
+		}
+		return e, true, nil
+	case "uuid":
+		if len(x.Args) > 0 {
+			return nil, true, wrong
+		}
+		e = &expr{typ: typ{kind: store.String, length: 36, notNull: true}, src: -1, eval: func(*env) (store.Value, error) {
+			a, b := rand.Uint64(), rand.Uint64()
+			a, b = a&^0xf000|0x4000, b&^(3<<62)|1<<63 // version 4: random
+			return store.StringValue(fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", a>>32, a>>16&0xffff, a&0xffff, b>>48, b&(1<<48-1))), nil
+		}}
+		if s.clause == "where clause" || s.clause == "on clause" {
+			e.deps = perRow
+		}
+		return e, true, nil
+	case "date_add", "date_sub", "adddate", "subdate", "timestampadd", "timestampdiff", "extract":
+		if e, err = s.interval(name, x); err == nil && e == nil {
+			err = wrong
+		}
+		return e, true, err
+	case "unix_timestamp":
+		if len(x.Args) > 0 {
+			return nil, false, nil
+		}
+		return &expr{typ: intType, src: -1, eval: func(e *env) (store.Value, error) { return store.IntValue(e.now.Unix()), nil }}, true, nil
+	case "curdate", "current_date", "utc_date":
+		if len(x.Args) > 0 {
+			return nil, true, wrong
+		}
+		return &expr{typ: typ{kind: store.Date, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
+			return store.DatetimeValue(e.now, 0).ToDate(), nil
+		}}, true, nil
+	}
+	return nil, false, nil
+}
+
+const randRange = 0x3FFFFFFF

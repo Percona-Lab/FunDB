@@ -14,7 +14,13 @@ import (
 // Row holds one value per table column, in column order.
 type Row []Value
 
-const rowFormat = 1
+const (
+	rowFormat = 1
+	bigFormat = 2 // the row's length; its parts are stored under other keys
+
+	// FoundationDB limits a value to 100,000 bytes.
+	partSize = 90000
+)
 
 const (
 	tagNull = iota
@@ -25,16 +31,84 @@ const (
 	tagBigDecimal // scale, length, digits
 	tagFloat      // 8 bytes
 	tagDatetime   // scale, uvarint
+	tagDate       // uvarint
+	tagBytes      // like tagString
+	tagSingle     // like tagFloat, of a FLOAT column
 )
 
 var errCorruptRow = errors.New("corrupt row encoding")
 
-func packValues(prefix []byte, row Row, cols []int) []byte {
+func packValues(prefix []byte, row Row, cols []int) []byte { return packIndex(prefix, row, cols, nil) }
+
+func packIndex(prefix []byte, row Row, cols []int, ix *Index) []byte {
 	tup := make(tuple.Tuple, len(cols))
 	for i, c := range cols {
-		tup[i] = row[c].keyElement()
+		tup[i] = row[c].keyPrefix(ix.Prefix(i))
 	}
 	return appendKey(prefix, tup.Pack()...)
+}
+
+// keyPrefix is keyElement cut to n collation weights of text or n bytes, or
+// whole if n is 0. Cutting weights rather than characters keeps equal text equal.
+func (v Value) keyPrefix(n int) any {
+	e := v.keyElement()
+	if v.K == String {
+		n *= 2
+	}
+	if b, isText := e.([]byte); isText && n > 0 && len(b) > n {
+		return b[:n]
+	}
+	return e
+}
+
+// storedRow splits an encoded row into the value of its row key and further
+// parts if it is too large for one value.
+func storedRow(enc []byte) (val []byte, parts [][]byte) {
+	if len(enc) <= partSize {
+		return enc, nil
+	}
+	return binary.AppendUvarint([]byte{bigFormat}, uint64(len(enc))), slices.Collect(slices.Chunk(enc, partSize))
+}
+
+func (t *Table) partKey(rowKey fdb.Key, n int) fdb.Key {
+	return appendKey(appendKey(t.bigPrefix, rowKey[len(t.rowPrefix):]...), tuple.Tuple{n}.Pack()...)
+}
+
+// parts returns how many parts row is stored in besides its row key.
+func (t *Table) parts(row Row) int {
+	size := 0
+	for _, v := range row {
+		size += 24 + len(v.S)
+	}
+	if size <= partSize {
+		return 0
+	}
+	_, parts := storedRow(t.EncodeRow(row))
+	return len(parts)
+}
+
+// complete returns the encoded row for the value of its row key.
+func (t *Table) complete(view fdb.Snapshot, key fdb.Key, val []byte) ([]byte, error) {
+	if len(val) == 0 || val[0] != bigFormat {
+		return val, nil
+	}
+	size, n := binary.Uvarint(val[1:])
+	if n <= 0 {
+		return nil, errCorruptRow
+	}
+	kvs, err := view.GetRange(fdb.KeyRange{Begin: t.partKey(key, 0), End: t.partKey(key, int((size+partSize-1)/partSize))},
+		fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+	if err != nil {
+		return nil, err
+	}
+	enc := make([]byte, 0, size)
+	for _, kv := range kvs {
+		enc = append(enc, kv.Value...)
+	}
+	if uint64(len(enc)) != size {
+		return nil, errCorruptRow
+	}
+	return enc, nil
 }
 
 // RowKey returns the key under which row is stored.
@@ -56,7 +130,7 @@ func (t *Table) keyFor(ix *Index, vals []Value) fdb.Key {
 	}
 	tup := make(tuple.Tuple, len(vals))
 	for i, v := range vals {
-		tup[i] = v.keyElement()
+		tup[i] = v.keyPrefix(ix.Prefix(i))
 	}
 	return appendKey(prefix, tup.Pack()...)
 }
@@ -73,13 +147,14 @@ type Bound struct {
 func (t *Table) ScanRange(ix *Index, prefix []Value, lo, hi *Bound) fdb.KeyRange {
 	base := t.keyFor(ix, prefix)
 	r := prefixRange(base)
+	cut := ix.Prefix(len(prefix))
 	with := func(b *Bound) []byte {
-		return appendKey(base, tuple.Tuple{b.Value.keyElement()}.Pack()...)
+		return appendKey(base, tuple.Tuple{b.Value.keyPrefix(cut)}.Pack()...)
 	}
 	// An encoded value is followed by nothing (last column) or by another
 	// element, whose type code is always below 0xff.
 	if lo != nil {
-		if lo.Inclusive {
+		if lo.Inclusive || cut > 0 {
 			r.Begin = fdb.Key(with(lo))
 		} else {
 			r.Begin = appendKey(with(lo), 0xff)
@@ -88,7 +163,7 @@ func (t *Table) ScanRange(ix *Index, prefix []Value, lo, hi *Bound) fdb.KeyRange
 		r.Begin = appendKey(base, 0x01) // skips NULL, which no comparison matches
 	}
 	if hi != nil {
-		if hi.Inclusive {
+		if hi.Inclusive || cut > 0 {
 			r.End = appendKey(with(hi), 0xff)
 		} else {
 			r.End = fdb.Key(with(hi))
@@ -125,8 +200,12 @@ func (t *Table) EncodeRow(row Row) []byte {
 		case Uint:
 			b = append(b, tagUint)
 			b = binary.AppendUvarint(b, v.N)
-		case String:
-			b = append(b, tagString)
+		case String, Bytes:
+			if v.K == Bytes {
+				b = append(b, tagBytes)
+			} else {
+				b = append(b, tagString)
+			}
 			b = binary.AppendUvarint(b, uint64(len(v.S)))
 			b = append(b, v.S...)
 		case Decimal:
@@ -140,9 +219,15 @@ func (t *Table) EncodeRow(row Row) []byte {
 			}
 		case Float:
 			b = append(b, tagFloat)
+			if v.Scale == 1 {
+				b[len(b)-1] = tagSingle
+			}
 			b = binary.BigEndian.AppendUint64(b, v.N)
 		case Datetime:
 			b = append(b, tagDatetime, v.Scale)
+			b = binary.AppendUvarint(b, v.N)
+		case Date:
+			b = append(b, tagDate)
 			b = binary.AppendUvarint(b, v.N)
 		}
 	}
@@ -153,6 +238,7 @@ func (t *Table) EncodeRow(row Row) []byte {
 // val's memory, so val must not be modified afterwards.
 func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 	row := make(Row, len(t.Columns))
+	copy(row, t.initial)
 	if len(key) < len(t.rowPrefix) {
 		return nil, errCorruptRow
 	}
@@ -210,12 +296,20 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 				return nil, errCorruptRow
 			}
 			v = UintValue(u)
-		case tagString:
+		case tagDate:
+			u, ok := uvarint()
+			if !ok {
+				return nil, errCorruptRow
+			}
+			v = Value{K: Date, N: u}
+		case tagString, tagBytes:
 			s, ok := text()
 			if !ok {
 				return nil, errCorruptRow
 			}
-			v = StringValue(s)
+			if v = StringValue(s); tag == tagBytes {
+				v.K = Bytes
+			}
 		case tagDecimal, tagBigDecimal, tagDatetime:
 			if len(b) == 0 {
 				return nil, errCorruptRow
@@ -241,11 +335,13 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 			if !ok {
 				return nil, errCorruptRow
 			}
-		case tagFloat:
+		case tagFloat, tagSingle:
 			if len(b) < 8 {
 				return nil, errCorruptRow
 			}
-			v = Value{K: Float, N: binary.BigEndian.Uint64(b)}
+			if v = (Value{K: Float, N: binary.BigEndian.Uint64(b)}); tag == tagSingle {
+				v.Scale = 1
+			}
 			b = b[8:]
 		default:
 			return nil, errCorruptRow
@@ -309,8 +405,8 @@ func (t *Table) indexEntry(ix *Index, row Row) (key fdb.Key, val []byte, unique 
 		unique = unique && !row[c].IsNull()
 	}
 	if unique {
-		return packValues(ix.prefix, row, ix.Columns), packValues(nil, row, t.PrimaryKey), true
+		return packIndex(ix.prefix, row, ix.Columns, ix), packValues(nil, row, t.PrimaryKey), true
 	}
 	cols := append(append(make([]int, 0, len(ix.Columns)+len(t.PrimaryKey)), ix.Columns...), t.PrimaryKey...)
-	return packValues(ix.prefix, row, cols), nil, false
+	return packIndex(ix.prefix, row, cols, ix), nil, false
 }

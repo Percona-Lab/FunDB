@@ -302,6 +302,9 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 				return fdb.Snapshot{}, err
 			}
 			if v != nil {
+				if v, err = c.table.complete(t.snap.Snapshot(), c.key, v); err != nil {
+					return fdb.Snapshot{}, err
+				}
 				row, err := c.table.DecodeRow(c.key, v)
 				if err != nil {
 					return fdb.Snapshot{}, err
@@ -323,7 +326,11 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 			t.snap.Clear(c.key)
 			continue
 		}
-		t.snap.Set(c.key, c.table.EncodeRow(c.row))
+		val, parts := storedRow(c.table.EncodeRow(c.row))
+		t.snap.Set(c.key, val)
+		for i, p := range parts {
+			t.snap.Set(c.table.partKey(c.key, i), p)
+		}
 		for _, ix := range c.table.Indexes {
 			e, v, _ := c.table.indexEntry(ix, c.row)
 			t.snap.Set(e, v)

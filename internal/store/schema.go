@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -21,19 +22,25 @@ const (
 	Char          ColumnType = "char"
 	Varchar       ColumnType = "varchar"
 	TimestampType ColumnType = "timestamp"
-	Text          ColumnType = "text"
+	Text          ColumnType = "text" // of any size, see Column.Length
+	DateType      ColumnType = "date"
+	FloatType     ColumnType = "float" // stored with 32 bits of precision
+	DoubleType    ColumnType = "double"
 )
 
 // IsText reports whether the type is one of the text types.
 func (t ColumnType) IsText() bool { return t == Char || t == Varchar || t == Text }
 
-// IsTime reports whether the type is DATETIME or TIMESTAMP, which differ only in
-// range because the session time zone is always UTC.
-func (t ColumnType) IsTime() bool { return t == DatetimeType || t == TimestampType }
+// IsTime reports whether the type is DATE, DATETIME or TIMESTAMP. The latter two
+// differ only in range because the session time zone is always UTC.
+func (t ColumnType) IsTime() bool { return t == DatetimeType || t == TimestampType || t == DateType }
+
+// IsFloat reports whether the type is FLOAT or DOUBLE.
+func (t ColumnType) IsFloat() bool { return t == FloatType || t == DoubleType }
 
 // IsInteger reports whether the type is one of the integer types.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime()
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat()
 }
 
 // Column describes one table column. ID is stable for the life of the table
@@ -45,11 +52,17 @@ type Column struct {
 	Unsigned bool       `json:"unsigned,omitempty"`
 	Length   int        `json:"length,omitempty"` // CHAR, VARCHAR: characters; TEXT: bytes; DECIMAL: digits
 	Scale    int        `json:"scale,omitempty"`  // DECIMAL, DATETIME: digits after the point
+	Binary   bool       `json:"binary,omitempty"` // text types: BINARY, VARBINARY, BLOB; Length is in bytes
 	NotNull  bool       `json:"not_null,omitempty"`
 	AutoInc  bool       `json:"auto_increment,omitempty"`
 	Default  *Value     `json:"default,omitempty"` // nil: no default was declared
 	// Hidden marks the generated key of a table declared without PRIMARY KEY.
 	Hidden bool `json:"hidden,omitempty"`
+	// DefaultNow and UpdateNow stand for DEFAULT and ON UPDATE CURRENT_TIMESTAMP.
+	DefaultNow bool `json:"default_now,omitempty"`
+	UpdateNow  bool `json:"update_now,omitempty"`
+	// Initial is the value of rows stored before the column was added.
+	Initial *Value `json:"initial,omitempty"`
 }
 
 // IndexState tells which statements may rely on an index.
@@ -64,13 +77,25 @@ const (
 
 // Index is a secondary index. Columns holds positions in Table.Columns.
 type Index struct {
-	ID      int64      `json:"id"`
-	Name    string     `json:"name"`
-	Unique  bool       `json:"unique,omitempty"`
-	Columns []int      `json:"columns"`
-	State   IndexState `json:"state"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Unique  bool   `json:"unique,omitempty"`
+	Columns []int  `json:"columns"`
+	// Prefixes tells, per column, how many collation weights the index holds,
+	// 0 for all. It is empty if all columns are complete.
+	Prefixes []int      `json:"prefixes,omitempty"`
+	State    IndexState `json:"state"`
 
 	prefix []byte
+}
+
+// Prefix returns how many weights of its i-th key column the index holds, or 0
+// if it holds the whole value.
+func (ix *Index) Prefix(i int) int {
+	if ix == nil || i >= len(ix.Prefixes) {
+		return 0
+	}
+	return ix.Prefixes[i]
 }
 
 // Table is an immutable table definition. DDL replaces it, never edits it.
@@ -80,17 +105,26 @@ type Table struct {
 	PrimaryKey  []int     `json:"primary_key"` // positions in Columns
 	Indexes     []*Index  `json:"indexes,omitempty"`
 	NextIndexID int64     `json:"next_index_id"`
+	// FullText are FULLTEXT indexes, which are remembered but not built.
+	FullText []*Index `json:"fulltext,omitempty"`
+	// NextColumnID is above every column id used so far, 0 if no column was
+	// ever dropped or added.
+	NextColumnID int       `json:"next_column_id,omitempty"`
+	Created      time.Time `json:"created,omitzero"`
 
-	Schema string `json:"-"`
-	Name   string `json:"-"`
+	Schema    string `json:"-"`
+	Name      string `json:"-"`
+	Temporary bool   `json:"-"`
 
 	rowPrefix []byte
+	bigPrefix []byte // parts of rows too large for one value
 	autoKey   fdb.Key
 	byName    map[string]int
 	byID      map[int]int
 	inPK      []bool
 	keyOnly   []bool // stored in the row key alone
 	stored    int    // columns stored in the row value
+	initial   Row    // columns' values in rows that lack them, nil if all are NULL
 	autoCol   int
 }
 
@@ -104,9 +138,11 @@ func (t *Table) Column(name string) int {
 
 // Index returns the named index, or nil.
 func (t *Table) Index(name string) *Index {
-	for _, ix := range t.Indexes {
-		if strings.EqualFold(ix.Name, name) {
-			return ix
+	for _, list := range [][]*Index{t.Indexes, t.FullText} {
+		for _, ix := range list {
+			if strings.EqualFold(ix.Name, name) {
+				return ix
+			}
 		}
 	}
 	return nil
@@ -123,6 +159,7 @@ func (t *Table) InPrimaryKey(i int) bool { return t.inPK[i] }
 func (t *Table) bind(ks keyspace, schema, name string) {
 	t.Schema, t.Name = schema, name
 	t.rowPrefix = ks.rows(t.ID)
+	t.bigPrefix = ks.big(t.ID)
 	t.autoKey = ks.autoIncrement(t.ID)
 	t.byName = make(map[string]int, len(t.Columns))
 	t.byID = make(map[int]int, len(t.Columns))
@@ -133,6 +170,12 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 		t.byID[c.ID] = i
 		if c.AutoInc {
 			t.autoCol = i
+		}
+		if c.Initial != nil {
+			if t.initial == nil {
+				t.initial = make(Row, len(t.Columns))
+			}
+			t.initial[i] = *c.Initial
 		}
 	}
 	for _, i := range t.PrimaryKey {
@@ -162,6 +205,15 @@ type Schema struct {
 type Catalog struct {
 	version []byte
 	Schemas map[string]*Schema
+	shared  *Catalog // see Shared
+}
+
+// Shared returns the catalog without the session's temporary tables.
+func (c *Catalog) Shared() *Catalog {
+	if c.shared != nil {
+		return c.shared
+	}
+	return c
 }
 
 // Table looks up a table; both results are nil-safe.
@@ -180,6 +232,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
 //	(ks, "r", tableID, pk...)               row
+//	(ks, "b", tableID, pk..., n)            n-th part of a large row
 //	(ks, "i", tableID, indexID, cols..., pk...)  non-unique index entry
 //	(ks, "i", tableID, indexID, cols...)         unique index entry -> pk
 type keyspace string
@@ -196,6 +249,7 @@ func (k keyspace) table(s, t string) fdb.Key      { return k.key("m", "t", s, t)
 func (k keyspace) autoIncrement(id int64) fdb.Key { return k.key("a", id) }
 func (k keyspace) nothing() fdb.Key               { return k.key("n") } // never read or set
 func (k keyspace) rows(id int64) []byte           { return k.key("r", id) }
+func (k keyspace) big(id int64) []byte            { return k.key("b", id) }
 func (k keyspace) index(id, ix int64) []byte      { return k.key("i", id, ix) }
 func (k keyspace) indexes(id int64) []byte        { return k.key("i", id) }
 

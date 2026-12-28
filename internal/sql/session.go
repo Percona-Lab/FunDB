@@ -33,11 +33,17 @@ type Session struct {
 	serializable bool
 	lastInsertID uint64
 	txn          *store.Txn // open explicit transaction
+	temps        *store.Temporaries
 	userVars     map[string]store.Value
 	// switches are settings that are kept but change nothing here.
-	switches map[string]int64
-	global   *Settings
-	bulkLoad bool
+	switches  map[string]int64
+	global    *Settings
+	bulkLoad  bool
+	modes     *modes
+	collation string // as SET NAMES gave it, for collation_connection only
+
+	foundRows uint64 // for FOUND_ROWS()
+	rowCount  int64  // for ROW_COUNT()
 
 	prepared map[*stmt.PreparedStmt]*statement
 }
@@ -50,7 +56,11 @@ type Settings struct {
 
 // NewSession returns a session with MySQL's default settings.
 func NewSession(db *store.DB, global *Settings) *Session {
-	return &Session{db: db, global: global, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
+	modes, err := parseModes(DefaultMode)
+	if err != nil {
+		panic(err)
+	}
+	return &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
 		prepared: map[*stmt.PreparedStmt]*statement{}, userVars: map[string]store.Value{},
 		switches: map[string]int64{"foreign_key_checks": 1, "unique_checks": 1, "sql_notes": 1}}
 }
@@ -63,6 +73,9 @@ func (s *Session) Close() {
 	if s.txn != nil {
 		s.txn.Rollback()
 		s.txn = nil
+	}
+	if err := s.temps.Close(); err != nil {
+		slog.Warn("temporary tables were not removed", "error", err)
 	}
 }
 
@@ -122,7 +135,7 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 
 func isDML(n ast.StmtNode) bool {
 	switch n.(type) {
-	case *ast.SelectStmt, *ast.InsertStmt, *ast.UpdateStmt, *ast.DeleteStmt:
+	case *ast.SelectStmt, *ast.SetOprStmt, *ast.InsertStmt, *ast.UpdateStmt, *ast.DeleteStmt:
 		return true
 	}
 	return false
@@ -134,6 +147,11 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 			slog.Error("panic while executing a statement", "panic", r, "stack", string(debug.Stack()))
 			s.endTxn(false)
 			res, err = nil, mysql.NewError(mysql.ER_UNKNOWN_ERROR, "Internal error; see the server log")
+		}
+	}()
+	defer func() {
+		if s.rowCount = -1; err == nil && res != nil && (res.Resultset == nil || len(res.Fields) == 0) {
+			s.rowCount = int64(res.AffectedRows)
 		}
 	}()
 	if isDML(st.node) {
@@ -154,7 +172,11 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		if err != nil {
 			return nil, err
 		}
-		res, _, err := p.run(s.execution(nil, args), &ids, binary)
+		x := s.execution(nil, args)
+		res, _, err := p.run(x, &ids, binary)
+		if err == nil {
+			s.foundRows = x.found
+		}
 		return res, toMySQL(err)
 	}
 	if s.txn == nil && !s.autocommit {
@@ -214,7 +236,7 @@ func (s *Session) finish(res *mysql.Result, ids *autoIDs, err error) (*mysql.Res
 	if err != nil {
 		return nil, toMySQL(err)
 	}
-	if ids.count > 0 && !ids.hidden {
+	if ids.count > 0 && !ids.hidden && !ids.unused {
 		s.lastInsertID = ids.first
 	}
 	return res, nil
@@ -228,20 +250,24 @@ func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
 // statements, whose check arrives along with the first data that is read, and
 // starts over in the rare case that a DDL statement has changed the catalog.
 func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary bool) (*mysql.Result, error) {
-	c := s.db.CachedCatalog()
+	c := s.temps.View(s.db.CachedCatalog())
 	if _, inserts := st.node.(*ast.InsertStmt); inserts || c == nil {
 		// Allocating ids is a write of its own and needs the right table.
 		var err error
 		if c, err = tx.Catalog(); err != nil {
 			return nil, err
 		}
+		c = s.temps.View(c)
 	}
 	for {
 		var res *mysql.Result
 		var writes *store.Batch
 		p, err := s.planFor(st, c, args)
 		if err == nil {
-			res, writes, err = p.run(s.execution(tx, args), ids, binary)
+			x := s.execution(tx, args)
+			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
+				s.foundRows = x.found
+			}
 		}
 		if errors.Is(err, store.ErrStale) {
 			if err = tx.Refresh(); err != nil {
@@ -253,7 +279,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if checkErr != nil {
 			return nil, checkErr
 		}
-		if current != c {
+		if current = s.temps.View(current); current != c {
 			c = current
 			tx.ForgetReads()
 			continue
@@ -290,9 +316,12 @@ func (s *Session) endTxn(commit bool) error {
 	defer tx.Close()
 	if !commit {
 		tx.Rollback()
-		return nil
+		return toMySQL(s.temps.Clean())
 	}
-	return toMySQL(tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return toMySQL(err)
+	}
+	return toMySQL(s.temps.Clean())
 }
 
 // UseDB implements server.Handler.
@@ -348,6 +377,7 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 			if c, err = tx.Catalog(); err != nil {
 				return 0, 0, nil, toMySQL(err)
 			}
+			c = s.temps.View(c)
 		}
 		p, err := s.planFor(st, c, nil)
 		if err != nil {

@@ -2,9 +2,8 @@ package sql
 
 import (
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -29,8 +28,8 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	switch x := n.(type) {
 	case *ast.CreateDatabaseStmt:
 		for _, o := range x.Options {
-			if !strings.HasPrefix(strings.ToLower(o.Value), "utf8mb4") {
-				return nil, unsupported("database options other than utf8mb4 character sets")
+			if !accepted(o.Value) {
+				return nil, unsupported("the character set or collation " + o.Value)
 			}
 		}
 		err := s.db.CreateSchema(x.Name.O)
@@ -59,18 +58,32 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	case *ast.CreateTableStmt:
 		return s.createTable(x)
 	case *ast.DropTableStmt:
-		if x.IsView || x.TemporaryKeyword != ast.TemporaryNone {
-			return nil, unsupported("views and temporary tables")
+		if x.IsView {
+			return nil, unsupported("views")
 		}
+		temporaryOnly := x.TemporaryKeyword != ast.TemporaryNone
 		var names [][2]string
 		for _, t := range x.Tables {
 			schema, name, err := s.tableName(t)
 			if err != nil {
 				return nil, err
 			}
-			names = append(names, [2]string{schema, name})
+			if !s.temps.Drop(schema, name) {
+				names = append(names, [2]string{schema, name})
+			}
 		}
-		missing, err := s.db.DropTables(names, x.IfExists)
+		if s.txn == nil {
+			if err := s.temps.Clean(); err != nil {
+				return nil, toMySQL(err)
+			}
+		}
+		if len(names) == 0 || temporaryOnly && x.IfExists {
+			return ok(0, 0), nil
+		}
+		missing, err := names, store.ErrNoTable
+		if !temporaryOnly {
+			missing, err = s.db.DropTables(names, x.IfExists)
+		}
 		if errors.Is(err, store.ErrNoTable) {
 			var q []string
 			for _, m := range missing {
@@ -89,6 +102,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		if err != nil {
 			return nil, err
 		}
+		if s.temps.Table(schema, name) != nil {
+			return s.alterTable(&ast.AlterTableStmt{Table: x.Table, Specs: []*ast.AlterTableSpec{{Tp: ast.AlterTableDropIndex, Name: x.IndexName}}})
+		}
 		if err := s.db.DropIndex(schema, name, x.IndexName); err != nil {
 			if errors.Is(err, store.ErrNoIndex) {
 				return nil, ddlError(err, schema, x.IndexName)
@@ -96,27 +112,122 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			return nil, ddlError(err, schema, name)
 		}
 		return ok(0, 0), nil
+	case *ast.AlterDatabaseStmt: // only the character set can change, and it does not
+		for _, o := range x.Options {
+			if !accepted(o.Value) {
+				return nil, unsupported("the character set or collation " + o.Value)
+			}
+		}
+		return ok(1, 0), nil
+	case *ast.AlterTableStmt:
+		return s.alterTable(x)
+	case *ast.TruncateTableStmt:
+		schema, name, err := s.tableName(x.Table)
+		if err != nil {
+			return nil, err
+		}
+		if s.temps.Table(schema, name) != nil {
+			if err = s.temps.Truncate(schema, name); err == nil {
+				err = s.temps.Clean()
+			}
+		} else {
+			err = s.db.TruncateTable(schema, name)
+		}
+		if err != nil {
+			return nil, ddlError(err, schema, name)
+		}
+		return ok(0, 0), nil
+	case *ast.RenameTableStmt:
+		var renames [][4]string
+		for _, r := range x.TableToTables {
+			if err := s.rename(&renames, r.OldTable, r.NewTable); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.db.RenameTables(renames); err != nil {
+			return nil, renameError(err, renames)
+		}
+		return ok(0, 0), nil
 	}
 	return nil, unsupported("this DDL statement")
+}
+
+func (s *Session) rename(list *[][4]string, from, to *ast.TableName) error {
+	schema, name, err := s.tableName(from)
+	if err != nil {
+		return err
+	}
+	newSchema, newName, err := s.tableName(to)
+	*list = append(*list, [4]string{schema, name, newSchema, newName})
+	return err
+}
+
+func renameError(err error, renames [][4]string) error {
+	r := renames[0]
+	if errors.Is(err, store.ErrTableExists) {
+		return ddlError(err, r[2], r[3])
+	}
+	return ddlError(err, r[0], r[1])
 }
 
 var columnTypes = map[byte]store.ColumnType{
 	pmysql.TypeTiny: store.TinyInt, pmysql.TypeShort: store.SmallInt, pmysql.TypeInt24: store.MediumInt,
 	pmysql.TypeLong: store.IntType, pmysql.TypeLonglong: store.BigInt,
-	pmysql.TypeString: store.Char, pmysql.TypeVarchar: store.Varchar, pmysql.TypeBlob: store.Text,
+	pmysql.TypeString: store.Char, pmysql.TypeVarchar: store.Varchar,
+	pmysql.TypeTinyBlob: store.Text, pmysql.TypeBlob: store.Text, pmysql.TypeMediumBlob: store.Text, pmysql.TypeLongBlob: store.Text,
 	pmysql.TypeNewDecimal: store.DecimalType, pmysql.TypeDatetime: store.DatetimeType, pmysql.TypeTimestamp: store.TimestampType,
+	pmysql.TypeDate: store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
 }
 
-func isUTF8MB4(charsetOrCollation string) bool {
-	return charsetOrCollation == "" || strings.HasPrefix(strings.ToLower(charsetOrCollation), "utf8mb4")
+// textSizes are the lengths of the TEXT types in bytes.
+var textSizes = []struct {
+	typ  byte
+	name string
+	size int
+}{
+	{pmysql.TypeTinyBlob, "tinytext", 1<<8 - 1}, {pmysql.TypeBlob, "text", 1<<16 - 1},
+	{pmysql.TypeMediumBlob, "mediumtext", 1<<24 - 1}, {pmysql.TypeLongBlob, "longtext", 1<<32 - 1},
+}
+
+// accepted reports whether a character set or collation may be named in a
+// statement. There is only one collation, utf8mb4_0900_ai_ci, which stands in
+// for others that ignore case and accents too.
+func accepted(charsetOrCollation string) bool {
+	switch strings.ToLower(charsetOrCollation) {
+	case "", "utf8mb4", "utf8mb4_0900_ai_ci", "utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci", "utf8mb4_general_ci",
+		"utf8", "utf8_unicode_520_ci", "utf8_unicode_ci", "utf8_general_ci",
+		"utf8mb3", "utf8mb3_unicode_520_ci", "utf8mb3_unicode_ci", "utf8mb3_general_ci":
+		return true
+	}
+	return false
+}
+
+// tableOptions checks the options of a table and returns the AUTO_INCREMENT
+// value to start from, or 0.
+func tableOptions(options []*ast.TableOption) (autoStart uint64, err error) {
+	for _, o := range options {
+		switch o.Tp {
+		case ast.TableOptionEngine, ast.TableOptionComment, ast.TableOptionRowFormat,
+			ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
+			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows:
+			// Hints for other storage engines; there is only one here.
+		case ast.TableOptionCharset, ast.TableOptionCollate:
+			if !accepted(o.StrValue) {
+				return 0, unsupported("the character set or collation " + o.StrValue)
+			}
+		case ast.TableOptionAutoIncrement:
+			autoStart = o.UintValue
+		default:
+			return 0, unsupported("this table option")
+		}
+	}
+	return autoStart, nil
 }
 
 func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	switch {
-	case x.TemporaryKeyword != ast.TemporaryNone:
-		return nil, unsupported("temporary tables")
-	case x.ReferTable != nil || x.Select != nil:
-		return nil, unsupported("CREATE TABLE ... LIKE and CREATE TABLE ... SELECT")
+	case x.Select != nil:
+		return nil, unsupported("CREATE TABLE ... SELECT")
 	case x.Partition != nil:
 		return nil, unsupported("partitioning")
 	}
@@ -124,123 +235,24 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	def := store.Table{NextIndexID: 1}
-	autoStart := uint64(0)
-	for _, o := range x.Options {
-		switch o.Tp {
-		case ast.TableOptionEngine, ast.TableOptionComment, ast.TableOptionRowFormat,
-			ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
-			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows:
-			// Hints for other storage engines; there is only one here.
-		case ast.TableOptionCharset, ast.TableOptionCollate:
-			if !isUTF8MB4(o.StrValue) {
-				return nil, unsupported("the character set or collation " + o.StrValue)
-			}
-		case ast.TableOptionAutoIncrement:
-			autoStart = o.UintValue
-		default:
-			return nil, unsupported("this table option")
-		}
-	}
-
-	primary := []string(nil)
-	type key struct {
-		name   string
-		unique bool
-		cols   []string
-	}
-	var keys []key
-	addPrimary := func(cols []string) error {
-		if primary != nil {
-			return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
-		}
-		primary = cols
-		return nil
-	}
-	seen := map[string]int{}
-	for i, d := range x.Cols {
-		lower := strings.ToLower(d.Name.Name.O)
-		if _, dup := seen[lower]; dup {
-			return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, d.Name.Name.O)
-		}
-		seen[lower] = i
-		c, isPrimary, isUnique, err := s.columnDef(d)
-		if err != nil {
-			return nil, err
-		}
-		c.ID = i + 1
-		def.Columns = append(def.Columns, c)
-		if isPrimary {
-			if err := addPrimary([]string{c.Name}); err != nil {
-				return nil, err
-			}
-		}
-		if isUnique {
-			keys = append(keys, key{unique: true, cols: []string{c.Name}})
-		}
-	}
-	for _, k := range x.Constraints {
-		cols, err := keyColumns(k.Keys)
-		if err != nil {
-			return nil, err
-		}
-		switch k.Tp {
-		case ast.ConstraintPrimaryKey:
-			err = addPrimary(cols)
-		case ast.ConstraintKey, ast.ConstraintIndex:
-			keys = append(keys, key{k.Name, false, cols})
-		case ast.ConstraintUniq, ast.ConstraintUniqKey, ast.ConstraintUniqIndex:
-			keys = append(keys, key{k.Name, true, cols})
-		case ast.ConstraintForeignKey:
-			err = unsupported("foreign keys")
-		default:
-			err = unsupported("this kind of constraint")
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	if primary == nil {
-		// Rows are found by primary key, so a table without one gets a
-		// generated key that clients do not see.
-		if slices.ContainsFunc(def.Columns, func(c *store.Column) bool { return c.AutoInc }) {
-			return nil, unsupported("AUTO_INCREMENT in a table without a primary key")
-		}
-		primary = []string{hiddenKey}
-		def.Columns = append(def.Columns, &store.Column{ID: len(def.Columns) + 1, Name: hiddenKey, Type: store.BigInt,
-			Unsigned: true, NotNull: true, AutoInc: true, Hidden: true})
-	}
-	if def.PrimaryKey, err = positions(&def, primary); err != nil {
+	autoStart, err := tableOptions(x.Options)
+	if err != nil {
 		return nil, err
 	}
-	for _, i := range def.PrimaryKey {
-		def.Columns[i].NotNull = true
+	var def *store.Table
+	if x.ReferTable != nil {
+		def, err = s.copyOf(x.ReferTable)
+	} else {
+		def, err = s.newTable(x)
 	}
-	for _, k := range keys {
-		ix := &store.Index{ID: def.NextIndexID, Unique: k.unique, State: store.IndexPublic}
-		def.NextIndexID++
-		if ix.Columns, err = positions(&def, k.cols); err != nil {
-			return nil, err
-		}
-		ix.Name = k.name
-		for n := 1; ix.Name == ""; n++ { // named after the first column, then _2, _3, ...
-			ix.Name = def.Columns[ix.Columns[0]].Name
-			if n > 1 {
-				ix.Name = fmt.Sprintf("%s_%d", ix.Name, n)
-			}
-			if def.Index(ix.Name) != nil {
-				ix.Name = ""
-			}
-		}
-		if err := checkIndexName(&def, ix.Name); err != nil {
-			return nil, err
-		}
-		def.Indexes = append(def.Indexes, ix)
-	}
-	if err := checkAutoIncrement(&def); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	err = s.db.CreateTable(schema, name, def, autoStart)
+	create := s.db.CreateTable
+	if x.TemporaryKeyword != ast.TemporaryNone {
+		create = s.temps.Create
+	}
+	err = create(schema, name, *def, autoStart)
 	if errors.Is(err, store.ErrTableExists) && x.IfNotExists {
 		return ok(0, 0), nil
 	}
@@ -250,51 +262,120 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	return ok(0, 0), nil
 }
 
-const hiddenKey = "(row id)"
-
-func checkIndexName(def *store.Table, name string) error {
-	if strings.EqualFold(name, "PRIMARY") {
-		return mysql.NewDefaultError(mysql.ER_WRONG_NAME_FOR_INDEX, name)
+func (s *Session) newTable(x *ast.CreateTableStmt) (*store.Table, error) {
+	d := &design{}
+	var primary []keyPart
+	var keys []keyDef
+	for _, col := range x.Cols {
+		c, isPrimary, isUnique, err := s.columnDef(col)
+		if err != nil {
+			return nil, err
+		}
+		if err := d.add(c, nil); err != nil {
+			return nil, err
+		}
+		if isPrimary {
+			if primary != nil {
+				return nil, mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
+			}
+			primary = []keyPart{{name: c.Name}}
+		}
+		if isUnique {
+			keys = append(keys, keyDef{unique: true, parts: []keyPart{{name: c.Name}}})
+		}
 	}
-	if def.Index(name) != nil {
-		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
+	for _, k := range x.Constraints {
+		key, isPrimary, err := constraint(k)
+		switch {
+		case err != nil:
+			return nil, err
+		case !isPrimary:
+			keys = append(keys, key)
+		case primary != nil:
+			return nil, mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
+		default:
+			primary = key.parts
+		}
 	}
-	return nil
+	var err error
+	if primary != nil {
+		err = d.setPrimary(primary)
+	} else {
+		err = d.hide()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		if err := d.addIndex(k); err != nil {
+			return nil, err
+		}
+	}
+	return d.table()
 }
 
-func checkAutoIncrement(def *store.Table) error {
-	auto := -1
-	for i, c := range def.Columns {
-		if !c.AutoInc {
-			continue
-		}
-		if auto >= 0 || !c.Type.IsInteger() || c.Default != nil {
-			return mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
-		}
-		auto = i
+func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
+	switch k.Tp {
+	case ast.ConstraintPrimaryKey:
+		primary = true
+	case ast.ConstraintKey, ast.ConstraintIndex:
+	case ast.ConstraintUniq, ast.ConstraintUniqKey, ast.ConstraintUniqIndex:
+		key.unique = true
+	case ast.ConstraintFulltext:
+		key.fullText = true
+	case ast.ConstraintForeignKey:
+		return key, false, unsupported("foreign keys")
+	default:
+		return key, false, unsupported("this kind of constraint")
 	}
-	if auto < 0 || def.PrimaryKey[0] == auto {
-		return nil
+	key.name = k.Name
+	key.parts, err = keyParts(k.Keys)
+	return key, primary, err
+}
+
+// catalog reads the current definitions of all tables.
+func (s *Session) catalog() (*store.Catalog, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, toMySQL(err)
 	}
-	for _, ix := range def.Indexes {
-		if ix.Columns[0] == auto {
-			return nil
-		}
+	defer tx.Rollback()
+	c, err := tx.Catalog()
+	return s.temps.View(c), toMySQL(err)
+}
+
+// copyOf returns a new definition like that of an existing table.
+func (s *Session) copyOf(n *ast.TableName) (*store.Table, error) {
+	c, err := s.catalog()
+	if err != nil {
+		return nil, err
 	}
-	return mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
+	t, err := (&planner{catalog: c, schema: s.schema}).resolve(n)
+	if err != nil {
+		return nil, err
+	}
+	d := designOf(t)
+	for _, c := range d.columns {
+		c.Initial = nil
+	}
+	for _, ix := range d.indexes {
+		ix.State = store.IndexPublic // there is nothing to build
+	}
+	return d.table()
 }
 
 func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique bool, err error) {
 	c = &store.Column{Name: d.Name.Name.O}
+	fail := func(err error) (*store.Column, bool, bool, error) { return nil, false, false, err }
 	t := d.Tp
 	typ, known := columnTypes[t.GetType()]
-	if !known || pmysql.HasZerofillFlag(t.GetFlag()) || typ.IsText() && strings.EqualFold(t.GetCharset(), "binary") ||
-		!typ.IsInteger() && pmysql.HasUnsignedFlag(t.GetFlag()) {
-		return nil, false, false, unsupported("the type of column '" + c.Name + "'")
+	if !known || pmysql.HasZerofillFlag(t.GetFlag()) || typ.IsFloat() && t.GetDecimal() >= 0 ||
+		!typ.IsInteger() && !typ.IsFloat() && pmysql.HasUnsignedFlag(t.GetFlag()) {
+		return fail(unsupported("the type of column '" + c.Name + "'"))
 	}
 	c.Type = typ
 	switch {
-	case typ.IsInteger():
+	case typ.IsInteger(), typ.IsFloat(): // a display width means nothing
 		c.Unsigned = pmysql.HasUnsignedFlag(t.GetFlag())
 	case typ == store.DecimalType:
 		if c.Length, c.Scale = t.GetFlen(), max(t.GetDecimal(), 0); c.Length <= 0 {
@@ -302,33 +383,44 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 		}
 		switch {
 		case c.Length > store.MaxDecimalDigits:
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Length, c.Name, store.MaxDecimalDigits)
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Length, c.Name, store.MaxDecimalDigits))
 		case c.Scale > store.MaxDecimalScale:
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_SCALE, c.Scale, c.Name, store.MaxDecimalScale)
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_SCALE, c.Scale, c.Name, store.MaxDecimalScale))
 		case c.Scale > c.Length:
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name)
+			return fail(mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name))
 		}
+	case typ == store.DateType:
 	case typ.IsTime():
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6)
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6))
 		}
 	default:
-		if !isUTF8MB4(t.GetCharset()) || !isUTF8MB4(t.GetCollate()) {
-			return nil, false, false, unsupported("the character set of column '" + c.Name + "'")
+		c.Binary = strings.EqualFold(t.GetCharset(), "binary")
+		if !c.Binary && (!accepted(t.GetCharset()) || !accepted(t.GetCollate())) {
+			return fail(unsupported("the character set or collation of column '" + c.Name + "'"))
 		}
 		c.Length = t.GetFlen()
+		if typ == store.Text {
+			for _, size := range textSizes { // TEXT(n) is the smallest type that holds n characters
+				if t.GetType() == size.typ && (size.typ != pmysql.TypeBlob || c.Length <= 0) ||
+					t.GetType() == pmysql.TypeBlob && c.Length > 0 && (c.Length*4 <= size.size || c.Binary && c.Length <= size.size) {
+					c.Length = size.size
+					break
+				}
+			}
+			break
+		}
 		limit := 255
 		if typ == store.Varchar {
-			limit = 16383
-		}
-		if typ == store.Text {
-			c.Length, limit = 65535, 65535
+			if limit = 16383; c.Binary {
+				limit = 65535
+			}
 		}
 		if c.Length < 0 {
 			c.Length = 1 // CHAR means CHAR(1)
 		}
 		if c.Length > limit {
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_TOO_BIG_FIELDLENGTH, c.Name, limit)
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_FIELDLENGTH, c.Name, limit))
 		}
 	}
 	for _, o := range d.Options {
@@ -345,124 +437,130 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 			c.AutoInc, c.NotNull = true, true
 		case ast.ColumnOptionComment:
 		case ast.ColumnOptionCollate:
-			if !isUTF8MB4(o.StrValue) {
-				return nil, false, false, unsupported("the collation " + o.StrValue)
+			if !accepted(o.StrValue) {
+				return fail(unsupported("the collation " + o.StrValue))
 			}
 		case ast.ColumnOptionDefaultValue:
-			var v store.Value
-			switch x := o.Expr.(type) {
-			case *driver.ValueExpr:
-				v, err = literal(x)
-			case *ast.UnaryOperationExpr:
-				v, err = s.evaluate(x)
-			default:
-				err = unsupported("DEFAULT values other than constants")
+			if err := s.setDefault(c, o.Expr); err != nil {
+				return fail(err)
 			}
-			if err != nil {
-				return nil, false, false, err
+		case ast.ColumnOptionOnUpdate:
+			if !currentTime(o.Expr) || !c.Type.IsTime() || c.Type == store.DateType {
+				return fail(mysql.NewDefaultError(mysql.ER_INVALID_ON_UPDATE, c.Name))
 			}
-			c.Default = &v
+			c.UpdateNow = true
 		default:
-			return nil, false, false, unsupported("an option of column '" + c.Name + "'")
+			return fail(unsupported("an option of column '" + c.Name + "'"))
 		}
 	}
-	if c.Default != nil {
-		v, err := assign(c, *c.Default, 1)
-		if err != nil {
-			return nil, false, false, mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
+	if c.Default != nil && c.Default.IsNull() {
+		if c.NotNull {
+			return fail(mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name))
 		}
-		c.Default = &v
+		c.Default = nil // the same as no default
 	}
 	return c, primary, unique, nil
 }
 
-func keyColumns(parts []*ast.IndexPartSpecification) ([]string, error) {
-	var cols []string
-	for _, p := range parts {
-		if p.Expr != nil || p.Column == nil || p.Desc || p.Length > 0 {
-			return nil, unsupported("expression, prefix and descending index columns")
-		}
-		cols = append(cols, p.Column.Name.O)
-	}
-	return cols, nil
+func currentTime(e ast.ExprNode) bool {
+	f, isCall := e.(*ast.FuncCallExpr)
+	return isCall && (f.FnName.L == "current_timestamp" || f.FnName.L == "now")
 }
 
-// maxKeyBytes is MySQL's limit for the size of an index entry.
-const maxKeyBytes = 3072
-
-// positions resolves the columns of a key.
-func positions(def *store.Table, names []string) ([]int, error) {
-	var out []int
-	size := 0
-next:
-	for _, n := range names {
-		for i, c := range def.Columns {
-			if !strings.EqualFold(c.Name, n) {
-				continue
-			}
-			if slices.Contains(out, i) {
-				return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, n)
-			}
-			switch {
-			case c.Type == store.Text:
-				return nil, mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, n)
-			case c.Type == store.DecimalType && c.Length > 18:
-				return nil, unsupported("keys on DECIMAL columns with more than 18 digits")
-			case c.Type.IsText():
-				size += c.Length * 4
-			default:
-				size += 8
-			}
-			if size > maxKeyBytes {
-				return nil, mysql.NewDefaultError(mysql.ER_TOO_LONG_KEY, maxKeyBytes)
-			}
-			out = append(out, i)
-			continue next
+// setDefault gives c a default value.
+func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
+	c.Default, c.DefaultNow = nil, false
+	var v store.Value
+	var err error
+	switch x := e.(type) {
+	case *driver.ValueExpr:
+		v, err = literal(x)
+	case *ast.UnaryOperationExpr:
+		v, err = s.evaluate(x)
+	default:
+		if currentTime(e) && c.Type.IsTime() && c.Type != store.DateType {
+			c.DefaultNow = true
+			return nil
 		}
-		return nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, n)
+		err = unsupported("DEFAULT values other than constants and CURRENT_TIMESTAMP")
 	}
-	return out, nil
+	if err != nil {
+		return err
+	}
+	if !v.IsNull() {
+		if c.Type == store.Text {
+			if s.modes.strict || v.String() != "" {
+				return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
+			}
+			return nil
+		}
+		// Constants must fit in any mode; only the zero date depends on it.
+		zero := v.K == store.String && c.Type.IsTime()
+		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
+			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
+		}
+	}
+	c.Default = &v
+	return nil
+}
+
+func keyParts(list []*ast.IndexPartSpecification) (parts []keyPart, err error) {
+	for _, p := range list {
+		if p.Expr != nil || p.Column == nil || p.Desc {
+			return nil, unsupported("expression and descending index columns")
+		}
+		parts = append(parts, keyPart{p.Column.Name.O, max(p.Length, 0)})
+	}
+	return parts, nil
 }
 
 func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 	if x.KeyType != ast.IndexKeyTypeNone && x.KeyType != ast.IndexKeyTypeUnique {
-		return nil, unsupported("this kind of index")
+		return nil, unsupported("this kind of index in CREATE INDEX")
 	}
 	schema, name, err := s.tableName(x.Table)
 	if err != nil {
 		return nil, err
 	}
-	cols, err := keyColumns(x.IndexPartSpecifications)
+	parts, err := keyParts(x.IndexPartSpecifications)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, toMySQL(err)
+	err = s.buildIndex(schema, name, keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts}, x.IfNotExists)
+	return ok(0, 0), err
+}
+
+// buildIndex adds an index to a table that may be in use.
+func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) error {
+	if s.temps.Table(schema, name) != nil {
+		return s.temps.Alter(schema, name, func(t *store.Table) (*store.Change, error) {
+			a := &alteration{design: designOf(t), session: s, old: t, rewrite: true, keys: []keyDef{k}}
+			if ifNotExists && a.index(k.name) != nil {
+				a.rewrite, a.keys = false, nil
+			}
+			return a.finish()
+		})
 	}
-	defer tx.Rollback()
-	c, err := tx.Catalog()
-	if err != nil {
-		return nil, toMySQL(err)
-	}
-	t := c.Table(schema, name)
-	if t == nil {
-		return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
-	}
-	if err := checkIndexName(t, x.IndexName); err != nil {
-		if x.IfNotExists && t.Index(x.IndexName) != nil {
-			return ok(0, 0), nil
+	exists := false
+	err := s.db.CreateIndex(schema, name, func(t *store.Table) (store.Index, error) {
+		if exists = ifNotExists && t.Index(k.name) != nil; exists {
+			return store.Index{}, store.ErrIndexExists
 		}
-		return nil, err
+		d := designOf(t)
+		if err := d.addIndex(k); err != nil {
+			return store.Index{}, err
+		}
+		def, err := d.table()
+		if err != nil {
+			return store.Index{}, err
+		}
+		return *def.Indexes[len(def.Indexes)-1], nil
+	})
+	if exists {
+		return nil
 	}
-	ix := store.Index{Name: x.IndexName, Unique: x.KeyType == ast.IndexKeyTypeUnique}
-	if ix.Columns, err = positions(t, cols); err != nil {
-		return nil, err
+	if errors.Is(err, store.ErrIndexExists) {
+		return ddlError(err, schema, k.name)
 	}
-	// Column positions stay valid: no statement changes a table's columns, and
-	// CreateIndex fails if another table takes this one's name.
-	if err := s.db.CreateIndex(schema, name, t.ID, ix); err != nil {
-		return nil, ddlError(err, schema, x.IndexName)
-	}
-	return ok(0, 0), nil
+	return ddlError(err, schema, name)
 }

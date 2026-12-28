@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	mrand "math/rand/v2"
@@ -445,15 +446,13 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"REPLACE INTO t VALUES (1,1,'')", "INSERT IGNORE INTO t VALUES (1,1,'')", "SELECT 1 UNION SELECT 2",
-		"INSERT INTO t VALUES (1,1,'') ON DUPLICATE KEY UPDATE v=1", "SELECT * FROM t FOR UPDATE SKIP LOCKED",
-		"SELECT * FROM t WHERE s LIKE 'a%'", "SELECT ROW_NUMBER() OVER () FROM t", "SELECT * FROM t NATURAL JOIN t b",
-		"SELECT GROUP_CONCAT(v) FROM t", "SELECT v FROM t GROUP BY v WITH ROLLUP", "SELECT MD5(s) FROM t",
-		"CREATE TABLE x (id INT PRIMARY KEY, d DATE)", "CREATE TABLE x (id INT PRIMARY KEY, j JSON)",
+		"SELECT * FROM t FOR UPDATE SKIP LOCKED", "SELECT ROW_NUMBER() OVER () FROM t", "SELECT * FROM t NATURAL JOIN t b",
+		"SELECT v FROM t GROUP BY v WITH ROLLUP", "SELECT 1 INTERSECT SELECT 1", "WITH x AS (SELECT 1) SELECT * FROM x",
+		"CREATE TABLE x (id INT PRIMARY KEY, j JSON)", "CREATE TABLE x (id INT PRIMARY KEY, e ENUM('a'))",
 		"CREATE TABLE x (id INT PRIMARY KEY, v INT, FOREIGN KEY (v) REFERENCES t(id))",
-		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1", "ALTER TABLE t ADD COLUMN z INT",
-		"SET sql_mode=''", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", "TRUNCATE TABLE t",
-		"SELECT 1; SELECT 2", "SAVEPOINT a",
+		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1", "CREATE TABLE x (s VARCHAR(9) COLLATE utf8mb4_bin PRIMARY KEY)",
+		"CREATE TABLE x SELECT * FROM t", "CREATE VIEW x AS SELECT 1", "CREATE PROCEDURE x() SELECT 1", "LOCK TABLES t READ",
+		"SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", "SELECT 1; SELECT 2", "SAVEPOINT a", "EXPLAIN SELECT 1",
 	} {
 		fails(t, c, 1235, q)
 	}
@@ -478,5 +477,118 @@ func TestAuthentication(t *testing.T) {
 		}
 		wantCode(t, c.Ping(), 1045, "login as "+who)
 		c.Close()
+	}
+}
+
+// TestOwnWrites reads through every kind of path what the same transaction has
+// written and not committed yet.
+func TestOwnWrites(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, g INT, s VARCHAR(20), KEY g (g), UNIQUE KEY s (s))")
+	exec(t, c, "INSERT INTO t VALUES (1,1,'s1'),(2,2,'s2'),(3,3,'s3')")
+	r := mrand.New(mrand.NewPCG(1, 2))
+	for range 20 {
+		tx, err := c.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := map[int]int{1: 1, 2: 2, 3: 3} // id to g
+		for range 30 {
+			id, g := 1+r.IntN(40), r.IntN(4)
+			if _, there := has[id]; there {
+				if g == 0 {
+					exec(t, tx, fmt.Sprintf("DELETE FROM t WHERE id=%d", id))
+					delete(has, id)
+				} else {
+					exec(t, tx, fmt.Sprintf("UPDATE t SET g=%d WHERE id=%d", g, id))
+					has[id] = g
+				}
+			} else {
+				exec(t, tx, fmt.Sprintf("INSERT INTO t VALUES (%d,%d,'s%d')", id, g, id))
+				has[id] = g
+			}
+			g = r.IntN(4)
+			of, all := []string{}, []string{}
+			for i := range 41 {
+				if x, there := has[i]; there {
+					if all = append(all, fmt.Sprint(i)); x == g {
+						of = append(of, fmt.Sprint(i))
+					}
+				}
+			}
+			want(t, tx, of, fmt.Sprintf("SELECT id FROM t WHERE g=%d", g))
+			want(t, tx, of, fmt.Sprintf("SELECT b.id FROM t a JOIN t b ON a.s=b.s WHERE a.g=%d ORDER BY b.id", g))
+			want(t, tx, all, "SELECT id FROM t WHERE s>'s' ORDER BY id")
+			want(t, tx, all, "SELECT id FROM t")
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(t, c, []string{"1", "2", "3"}, "SELECT id FROM t")
+}
+
+// TestLargeValues stores rows that take several FoundationDB values.
+func TestLargeValues(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, body LONGTEXT, raw LONGBLOB, KEY body (body(20)))")
+	for i, size := range []int{89_000, 90_000, 91_000, 400_000, 2_000_000} {
+		exec(t, c, "INSERT INTO t VALUES (?, REPEAT('x', ?), REPEAT('y', 10))", i, size)
+		want(t, c, []string{fmt.Sprint(size)}, "SELECT LENGTH(body) FROM t WHERE id=?", i)
+	}
+	want(t, c, []string{"5"}, "SELECT COUNT(*) FROM t WHERE body LIKE 'xxx%'")
+	exec(t, c, "UPDATE t SET body='short' WHERE id=3")
+	exec(t, c, "UPDATE t SET body=CONCAT(body, REPEAT('z', 100000)) WHERE id=0")
+	want(t, c, []string{"0|189000|zz", "3|5|rt"}, "SELECT id, LENGTH(body), RIGHT(body, 2) FROM t WHERE id IN (0, 3)")
+	exec(t, c, "DELETE FROM t WHERE id=4")
+	exec(t, c, "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 4 FIRST")
+	want(t, c, []string{"4|400|xx", "4|0|zz"}, "SELECT n, IF(id=0, 400, 0), IF(id=0, 'xx', RIGHT(body, 2)) FROM t WHERE id IN (0) UNION ALL SELECT n, 0, 'zz' FROM t WHERE id=1")
+
+	// ALTER TABLE rewrites at most a few megabytes, and says so.
+	for i := range 6 {
+		exec(t, c, "INSERT INTO t VALUES (1, ?, REPEAT('x', 1600000), '')", 10+i)
+	}
+	fails(t, c, 1235, "ALTER TABLE t MODIFY n VARCHAR(10)")
+	exec(t, c, "ALTER TABLE t MODIFY n BIGINT") // needs no rewriting
+	want(t, c, []string{"10"}, "SELECT COUNT(*) FROM t")
+}
+
+// TestTemporaryTableIsPrivate checks that other sessions see nothing of a
+// temporary table, and that nothing remains of it.
+func TestTemporaryTableIsPrivate(t *testing.T) {
+	c := open(t, true)
+	c.SetMaxOpenConns(2)
+	ctx := context.Background()
+	a, err := c.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, s := range []*sql.Conn{a, b} {
+		exec(t, s, "CREATE TEMPORARY TABLE x (id INT AUTO_INCREMENT PRIMARY KEY, v INT, KEY v (v))")
+	}
+	exec(t, a, "INSERT INTO x (v) VALUES (1),(2)")
+	exec(t, b, "INSERT INTO x (v) VALUES (3)")
+	want(t, a, []string{"1|1", "2|2"}, "SELECT * FROM x")
+	want(t, b, []string{"1|3"}, "SELECT * FROM x")
+	exec(t, b, "DROP TABLE x")
+	fails(t, b, 1146, "SELECT * FROM x")
+	a.Raw(func(any) error { return driver.ErrBadConn }) // closes the connection
+	for try := 0; ; try++ {
+		n, err := db.Orphans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		if try == 50 {
+			t.Fatalf("%d keys remain", n)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

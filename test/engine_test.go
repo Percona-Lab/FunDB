@@ -312,8 +312,9 @@ func typeNames(t *testing.T, d *sql.DB, q string) (out []string) {
 
 // TestBulkLoad checks that large transactions fail unless the client asked for
 // them to be split.
+//
+// Not parallel: DDL of other tests would abort its transactions.
 func TestBulkLoad(t *testing.T) {
-	t.Parallel()
 	c := open(t, false)
 	c.SetMaxOpenConns(1)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(10000))")

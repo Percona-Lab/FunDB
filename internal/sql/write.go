@@ -26,28 +26,33 @@ type insertPlan struct {
 	cols  []int     // target columns
 	rows  [][]*expr // nil: DEFAULT
 	from  *block    // INSERT ... SELECT
+
+	ignore  bool // INSERT IGNORE: leave out rows that cannot be stored
+	replace bool // REPLACE: delete the rows in the way
+	// update holds the assignments of ON DUPLICATE KEY UPDATE, for which source
+	// 0 is the existing row and source 1 the new one.
+	update []assignment
 }
 
 type assignment struct {
-	col int
+	src, col int
 	*expr
 }
 
 type updatePlan struct {
 	*block
-	table *store.Table
-	set   []assignment
+	set []assignment
 }
 
 type deletePlan struct {
 	*block
-	table *store.Table
+	from []int // sources to delete from
 }
 
 func (p *planner) plan(n ast.StmtNode) (plan, error) {
 	switch s := n.(type) {
-	case *ast.SelectStmt:
-		b, err := p.selectBlock(s, nil)
+	case *ast.SelectStmt, *ast.SetOprStmt:
+		b, err := p.query(s, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -75,23 +80,21 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 	return b.result(), nil, err
 }
 
-// target starts a block that reads the single table a statement changes.
-func (p *planner) target(refs *ast.TableRefsClause) (*scope, *store.Table, error) {
-	s := &scope{planner: p, block: &block{locking: true, lock: true}, clause: "field list"}
-	if _, _, err := s.from(refs.TableRefs); err != nil {
-		return nil, nil, err
-	}
-	if len(s.block.sources) != 1 || s.block.sources[0].table == nil {
-		return nil, nil, unsupported("changing several tables or derived tables")
-	}
-	return s, s.block.sources[0].table, nil
+// target starts a block that reads the tables a statement changes. fill adds
+// the conditions once the select list, if any, is compiled.
+func (p *planner) target(refs *ast.TableRefsClause) (s *scope, fill func(ast.ExprNode, *ast.OrderByClause, *ast.Limit) error, err error) {
+	s = &scope{planner: p, block: &block{locking: true, lock: true}, clause: "field list"}
+	conds, fixed, err := s.from(refs.TableRefs)
+	s.clause = "field list"
+	return s, func(where ast.ExprNode, order *ast.OrderByClause, limit *ast.Limit) error {
+		return s.rowsToChange(conds, fixed || len(s.block.sources) == 1, where, order, limit)
+	}, err
 }
 
-func (s *scope) rowsToChange(where ast.ExprNode, order *ast.OrderByClause, limit *ast.Limit) (err error) {
-	var conds []*cond
+func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, order *ast.OrderByClause, limit *ast.Limit) (err error) {
 	if where != nil {
 		s.clause = "where clause"
-		if conds, err = s.conjuncts(nil, where); err != nil {
+		if conds, err = s.conjuncts(conds, where); err != nil {
 			return err
 		}
 	}
@@ -106,27 +109,36 @@ func (s *scope) rowsToChange(where ast.ExprNode, order *ast.OrderByClause, limit
 		}
 	}
 	if err = s.limits(limit); err == nil {
-		s.block.join(conds, true)
+		s.block.join(conds, fixed)
 	}
 	return err
 }
 
 func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
-	switch {
-	case x.IsReplace:
-		return nil, unsupported("REPLACE")
-	case x.IgnoreErr:
-		return nil, unsupported("INSERT IGNORE")
-	case len(x.OnDuplicate) > 0:
-		return nil, unsupported("ON DUPLICATE KEY UPDATE")
-	case len(x.Returning) > 0 || len(x.PartitionNames) > 0 || x.RowAlias.O != "":
+	if len(x.Returning) > 0 || len(x.PartitionNames) > 0 || len(x.ColumnAliases) > 0 {
 		return nil, unsupported("this form of INSERT")
 	}
-	s, t, err := p.target(x.Table)
+	s, _, err := p.target(x.Table)
 	if err != nil {
 		return nil, err
 	}
-	pl := &insertPlan{table: t}
+	t := s.block.sources[0].table
+	if t == nil {
+		return nil, unsupported("inserting into this kind of table")
+	}
+	pl := &insertPlan{table: t, ignore: x.IgnoreErr, replace: x.IsReplace}
+	if x.OnDuplicate != nil {
+		added := *s.block.sources[0]
+		added.alias, added.qualified = x.RowAlias.O, true
+		s.block.sources = append(s.block.sources, &added)
+		if pl.update, err = s.assignments(x.OnDuplicate); err != nil {
+			return nil, err
+		}
+		s.block.sources = s.block.sources[:1]
+		if pl.replace || slices.ContainsFunc(pl.update, func(a assignment) bool { return a.src != 0 }) {
+			return nil, unsupported("this form of INSERT")
+		}
+	}
 	for _, n := range x.Columns {
 		_, c, err := s.find(n)
 		if err != nil {
@@ -148,11 +160,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		}
 	}
 	if x.Select != nil {
-		q, isSelect := x.Select.(*ast.SelectStmt)
-		if !isSelect {
-			return nil, unsupported("INSERT from anything but a simple SELECT")
-		}
-		if pl.from, err = p.selectBlock(q, nil); err != nil {
+		if pl.from, err = p.query(x.Select, nil); err != nil {
 			return nil, err
 		}
 		if len(pl.from.out) != len(pl.cols) {
@@ -179,57 +187,106 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	return pl, nil
 }
 
-func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
-	if x.MultipleTable || x.IgnoreErr || x.With != nil || len(x.Returning) > 0 {
-		return nil, unsupported("this form of UPDATE")
-	}
-	s, t, err := p.target(x.TableRefs)
-	if err != nil {
-		return nil, err
-	}
-	pl := &updatePlan{block: s.block, table: t}
-	for _, as := range x.List {
-		_, c, err := s.find(as.Column)
+// assignments compiles a SET clause.
+func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error) {
+	for _, as := range list {
+		src, c, err := s.find(as.Column)
 		if err != nil {
 			return nil, err
 		}
-		if c < 0 {
+		if src < 0 {
 			return nil, s.unknown(as.Column.OrigColName())
 		}
-		a := assignment{col: c}
+		t := s.block.sources[src].table
+		if t == nil {
+			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[src].alias, "UPDATE")
+		}
+		a := assignment{src: src, col: c}
 		if d, isDefault := as.Expr.(*ast.DefaultExpr); isDefault && d.Name == nil {
-			v, err := defaultOf(t.Columns[c])
-			if err != nil {
+			if a.expr, err = s.defaultOf(t.Columns[c]); err != nil {
 				return nil, err
 			}
-			a.expr = constant(v)
 		} else if a.expr, err = s.compile(as.Expr); err != nil {
 			return nil, err
 		}
-		pl.set = append(pl.set, a)
+		out = append(out, a)
 	}
-	return pl, s.rowsToChange(x.Where, x.Order, x.Limit)
+	for i, src := range s.block.sources { // ON UPDATE CURRENT_TIMESTAMP
+		if src.table == nil || !slices.ContainsFunc(out, func(a assignment) bool { return a.src == i }) {
+			continue
+		}
+		for c, col := range src.table.Columns {
+			if col.UpdateNow && !slices.ContainsFunc(out, func(a assignment) bool { return a.src == i && a.col == c }) {
+				out = append(out, assignment{src: i, col: c})
+			}
+		}
+	}
+	return out, nil
 }
 
-func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
-	if x.IsMultiTable || x.IgnoreErr || x.With != nil || len(x.Returning) > 0 {
-		return nil, unsupported("this form of DELETE")
+func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
+	if x.IgnoreErr || x.With != nil || len(x.Returning) > 0 {
+		return nil, unsupported("this form of UPDATE")
 	}
-	s, t, err := p.target(x.TableRefs)
+	s, fill, err := p.target(x.TableRefs)
 	if err != nil {
 		return nil, err
 	}
-	return &deletePlan{s.block, t}, s.rowsToChange(x.Where, x.Order, x.Limit)
+	pl := &updatePlan{block: s.block}
+	if pl.set, err = s.assignments(x.List); err != nil {
+		return nil, err
+	}
+	return pl, fill(x.Where, x.Order, x.Limit)
 }
 
-func defaultOf(c *store.Column) (store.Value, error) {
-	switch {
-	case c.Default != nil:
-		return *c.Default, nil
-	case c.NotNull:
-		return store.Value{}, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
+	if x.With != nil || len(x.Returning) > 0 {
+		return nil, unsupported("this form of DELETE")
 	}
-	return store.Value{}, nil
+	s, fill, err := p.target(x.TableRefs)
+	if err != nil {
+		return nil, err
+	}
+	pl := &deletePlan{block: s.block, from: []int{0}}
+	if x.IsMultiTable {
+		pl.from = nil
+		for _, n := range x.Tables.Tables {
+			i := slices.IndexFunc(s.block.sources, func(src *source) bool {
+				return src.alias == n.Name.O && (n.Schema.O == "" || n.Schema.O == src.schema)
+			})
+			if i < 0 {
+				return nil, mysql.NewDefaultError(mysql.ER_UNKNOWN_TABLE, n.Name.O, "MULTI DELETE")
+			}
+			pl.from = append(pl.from, i)
+		}
+	}
+	for _, i := range pl.from {
+		if s.block.sources[i].table == nil {
+			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[i].alias, "DELETE")
+		}
+	}
+	return pl, fill(x.Where, x.Order, x.Limit)
+}
+
+func currentTimestamp(scale int) *expr {
+	return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
+		return store.DatetimeValue(e.now, scale), nil
+	}}
+}
+
+// defaultOf returns the DEFAULT of a column.
+func (p *planner) defaultOf(c *store.Column) (*expr, error) {
+	switch {
+	case c.DefaultNow:
+		return currentTimestamp(c.Scale), nil
+	case c.Default != nil:
+		return constant(*c.Default), nil
+	case c.NotNull && p.session.modes.strict:
+		return nil, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+	case c.NotNull:
+		return constant(implicitDefault(c)), nil
+	}
+	return constant(store.Value{}), nil
 }
 
 // autoIDs keeps the ids allocated for a statement, so that running it again
@@ -237,6 +294,7 @@ func defaultOf(c *store.Column) (store.Value, error) {
 type autoIDs struct {
 	first, count uint64
 	hidden       bool // the ids are not visible to the client
+	unused       bool // no row got them
 }
 
 // insertion turns the values of one statement into rows.
@@ -248,6 +306,8 @@ type insertion struct {
 	largest  uint64      // largest explicit id
 	explicit bool
 	rows     []store.Row
+	modes    *modes
+	adjust   bool // store the nearest valid value instead of failing
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
@@ -260,24 +320,29 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 			continue
 		}
 		if c == n.auto {
-			if v.K == store.String {
+			if v.IsText() {
 				if d, ok := exactNumber(v); ok {
 					v = d
 				}
 			}
-			if v.IsNull() || v.K != store.String && v.Float() == 0 {
+			if v.IsNull() || !v.IsText() && v.Float() == 0 && !n.modes.zeroID {
 				continue // NULL and 0 both ask for the next id
 			}
 			auto = false
 		}
+		// MySQL never replaces the NULL of a single row.
+		adjust := n.adjust && !(v.IsNull() && len(n.insertPlan.rows) == 1 && !n.ignore)
 		var err error
-		if row[c], err = assign(t.Columns[c], v, number); err != nil {
+		if row[c], err = assignIn(n.modes, t.Columns[c], v, number, adjust); err != nil {
 			return err
 		}
 	}
 	for i, c := range t.Columns {
 		if row[i].IsNull() && c.NotNull && i != n.auto { // neither a value nor a default
-			return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+			if !n.adjust {
+				return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+			}
+			row[i] = implicitDefault(c)
 		}
 	}
 	if auto {
@@ -293,9 +358,12 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 
 func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *store.Batch, error) {
 	t := p.table
-	n := &insertion{insertPlan: p, auto: t.AutoIncrement(), defaults: make(store.Row, len(t.Columns))}
+	n := &insertion{insertPlan: p, auto: t.AutoIncrement(), defaults: make(store.Row, len(t.Columns)),
+		modes: x.session.modes, adjust: p.ignore || !x.session.modes.strict}
 	for i, c := range t.Columns {
-		if c.Default != nil {
+		if c.DefaultNow {
+			n.defaults[i] = store.DatetimeValue(x.now, c.Scale)
+		} else if c.Default != nil {
 			n.defaults[i] = *c.Default
 		}
 	}
@@ -329,14 +397,106 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 		}
 	}
 	b := x.tx.NewBatch()
-	if err := b.Insert(t, n.rows); err != nil {
-		return nil, nil, err
+	affected := uint64(len(n.rows))
+	last := store.Row(nil) // the last row stored
+	if !p.ignore && !p.replace && p.update == nil {
+		if err := b.Insert(t, n.rows); err != nil {
+			return nil, nil, err
+		}
+		if len(n.rows) > 0 {
+			last = n.rows[len(n.rows)-1]
+		}
+	} else {
+		affected = 0
+		for _, row := range n.rows {
+			stored, count, err := p.store(x, b, row)
+			if err != nil {
+				return nil, nil, err
+			}
+			if affected += count; stored != nil {
+				last = stored
+			}
+		}
 	}
+	// The id reported is the first generated one, else that of the last row.
 	id := ids.first
-	if ids.hidden {
+	switch {
+	case n.auto < 0 || t.Columns[n.auto].Hidden:
+		id = 0
+	case x.newInsertID != 0:
+		id = x.newInsertID
+	case last != nil && (len(n.missing) == 0 || affected == 0 || p.update != nil && len(n.rows) == 1):
+		id = last[n.auto].N
+	case last == nil:
 		id = 0
 	}
-	return ok(uint64(len(n.rows)), id), b, nil
+	if last == nil || p.update != nil && len(n.rows) == 1 && ids.count > 0 && last[max(n.auto, 0)].N != ids.first {
+		ids.unused = true
+	}
+	return ok(affected, id), b, nil
+}
+
+// store inserts a row that may be in conflict with others. It returns the row
+// that is in the table afterwards, unless nothing changed, and the number of
+// affected rows as MySQL counts them.
+func (p *insertPlan) store(x *execution, b *store.Batch, row store.Row) (store.Row, uint64, error) {
+	t := p.table
+	conflicts, err := b.Conflicts(t, row)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(conflicts) == 0 {
+		return row, 1, b.Insert(t, []store.Row{row})
+	}
+	switch {
+	case p.replace:
+		for _, old := range conflicts {
+			b.Delete(t, old)
+		}
+		return row, uint64(len(conflicts)) + 1, b.Insert(t, []store.Row{row})
+	case p.update == nil:
+		return nil, 0, nil
+	}
+	e := &env{execution: x, rows: []store.Row{conflicts[0], row}}
+	updated, changed, err := change(e, t, 0, p.update, p.ignore, 1)
+	if err != nil || !changed {
+		return nil, 0, err
+	}
+	if err := b.Update(t, conflicts[0], updated); err != nil {
+		return nil, 0, err
+	}
+	return updated, 2, nil
+}
+
+// change applies those assignments in set that are for source src, whose
+// current row is in e.
+func change(e *env, t *store.Table, src int, set []assignment, ignore bool, number int) (row store.Row, changed bool, err error) {
+	old := e.rows[src]
+	row = slices.Clone(old)
+	e.rows[src] = row // SET clauses see the effect of those before them
+	defer func() { e.rows[src] = old }()
+	m := e.session.modes
+	for _, a := range set {
+		if a.src != src || a.expr == nil {
+			continue
+		}
+		v, err := a.eval(e)
+		if err != nil {
+			return nil, false, err
+		}
+		if row[a.col], err = assignIn(m, t.Columns[a.col], v, number, ignore || !m.strict); err != nil {
+			return nil, false, err
+		}
+	}
+	if slices.Equal(row, old) {
+		return row, false, nil // MySQL does not count or write unchanged rows
+	}
+	for _, a := range set {
+		if a.src == src && a.expr == nil {
+			row[a.col] = store.DatetimeValue(e.now, t.Columns[a.col].Scale)
+		}
+	}
+	return row, true, nil
 }
 
 func (p *insertPlan) collect(x *execution, n *insertion) error {
@@ -369,43 +529,101 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 	x.locking = true // in subqueries too
 	b := x.tx.NewBatch()
 	matched, changed := 0, uint64(0)
+	var targets []int
+	for _, a := range p.set {
+		if !slices.Contains(targets, a.src) {
+			targets = append(targets, a.src)
+		}
+	}
+	once := newRowSet(p.block)
 	err := p.block.run(x, nil, func(e *env, _ []store.Value) error {
-		matched++
-		old := e.rows[0]
-		row := slices.Clone(old)
-		e.rows[0] = row // SET clauses see the effect of those before them
-		for _, a := range p.set {
-			v, err := a.eval(e)
+		for _, src := range targets {
+			if !once.add(e, src) {
+				continue
+			}
+			matched++
+			t := p.sources[src].table
+			row, isChanged, err := change(e, t, src, p.set, false, matched)
 			if err != nil {
 				return err
 			}
-			if row[a.col], err = assign(p.table.Columns[a.col], v, matched); err != nil {
-				return err
+			if isChanged {
+				changed++
+				if err := b.Update(t, e.rows[src], row); err != nil {
+					return err
+				}
 			}
 		}
-		if slices.Equal(row, old) {
-			return nil // MySQL does not count or write unchanged rows
-		}
-		changed++
-		return b.Update(p.table, old, row)
+		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	return ok(changed, 0), b, nil
+	return ok(changed, x.newInsertID), b, nil
 }
 
 func (p *deletePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *store.Batch, error) {
 	x.locking = true // in subqueries too
 	b := x.tx.NewBatch()
 	n := uint64(0)
+	once := newRowSet(p.block)
 	err := p.block.run(x, nil, func(e *env, _ []store.Value) error {
-		b.Delete(p.table, e.rows[0])
-		n++
+		for _, src := range p.from {
+			if once.add(e, src) {
+				b.Delete(p.sources[src].table, e.rows[src])
+				n++
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return ok(n, 0), b, nil
+}
+
+// rowSet tells which rows a statement on several tables has already changed,
+// since a join can return a row more than once.
+type rowSet struct {
+	*block
+	seen map[string]bool // nil: rows cannot repeat
+}
+
+func newRowSet(b *block) *rowSet {
+	s := &rowSet{block: b}
+	if len(b.sources) > 1 {
+		s.seen = map[string]bool{}
+	}
+	return s
+}
+
+// add notes the current row of source src and reports whether it is new.
+func (s *rowSet) add(e *env, src int) bool {
+	if e.rows[src] == nil {
+		return false // of an outer join
+	}
+	if s.seen == nil {
+		return true
+	}
+	k := string(s.sources[src].table.RowKey(e.rows[src]))
+	if s.seen[k] {
+		return false
+	}
+	s.seen[k] = true
+	return true
+}
+
+// newValue compiles VALUES(column) in ON DUPLICATE KEY UPDATE.
+func (s *scope) newValue(x *ast.ValuesExpr) (*expr, error) {
+	if len(s.block.sources) != 2 || !s.block.sources[1].qualified {
+		return nil, unsupported("VALUES() outside of ON DUPLICATE KEY UPDATE")
+	}
+	src := s.block.sources[1]
+	c := src.column(x.Column.Name.Name.O)
+	if c < 0 {
+		return nil, s.unknown(x.Column.Name.OrigColName())
+	}
+	return &expr{typ: src.cols[c].typ, deps: 1 << 1, src: 1, col: c, eval: func(e *env) (store.Value, error) {
+		return e.rows[1][c], nil
+	}}, nil
 }

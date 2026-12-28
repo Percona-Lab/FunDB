@@ -78,7 +78,7 @@ func TestLike(t *testing.T) {
 		{"a%", "abc", true}, {"%c", "abc", true}, {"a_c", "abc", true}, {"a_", "abc", false},
 		{"", "", true}, {"", "a", false}, {"%", "", true}, {`a\_c`, "abc", false}, {`a\_c`, "a_c", true},
 	} {
-		if like(c.p, c.s) != c.want {
+		if store.LikePattern(c.p, '\\', false)(c.s) != c.want {
 			t.Errorf("like(%q, %q) != %v", c.p, c.s, c.want)
 		}
 	}

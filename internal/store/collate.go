@@ -21,3 +21,17 @@ func CompareText(a, b string) int {
 	}
 	return collation.Collate([]byte(a), []byte(b), false)
 }
+
+// binaryCollation is utf8mb4_0900_bin.
+var binaryCollation = colldata.Lookup(309)
+
+// LikePattern compiles a LIKE pattern for text compared by collation, or byte by
+// byte if binary is set.
+func LikePattern(p string, escape rune, binary bool) func(string) bool {
+	c := collation
+	if binary {
+		c = binaryCollation
+	}
+	w := c.Wildcard([]byte(p), '_', '%', escape)
+	return func(s string) bool { return w.Match([]byte(s)) }
+}

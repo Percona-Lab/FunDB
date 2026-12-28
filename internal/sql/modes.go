@@ -1,0 +1,202 @@
+package sql
+
+import (
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// modes is a value of sql_mode.
+type modes struct {
+	text        string
+	parser      pmysql.SQLMode
+	strict      bool
+	fullGroupBy bool
+	noZeroDate  bool
+	zeroID      bool // NO_AUTO_VALUE_ON_ZERO
+}
+
+// DefaultMode is MySQL's default sql_mode.
+const DefaultMode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
+// modeNames are the supported modes in the order in which MySQL lists them.
+// Those without a parser flag make no difference here or are looked at below.
+var modeNames = []struct {
+	name string
+	flag pmysql.SQLMode
+}{
+	{"PIPES_AS_CONCAT", pmysql.ModePipesAsConcat}, {"ANSI_QUOTES", pmysql.ModeANSIQuotes}, {"IGNORE_SPACE", pmysql.ModeIgnoreSpace},
+	{"ONLY_FULL_GROUP_BY", 0}, {"NO_DIR_IN_CREATE", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
+	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
+	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
+	{"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0},
+}
+
+const traditional = "TRADITIONAL,STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
+func parseModes(text string) (*modes, error) {
+	if strings.EqualFold(text, "DEFAULT") {
+		text = DefaultMode
+	}
+	text = strings.ToUpper(strings.ReplaceAll(text, " ", ""))
+	set := map[string]bool{}
+	for _, name := range strings.Split(text, ",") {
+		switch name {
+		case "":
+		case "TRADITIONAL":
+			for _, n := range strings.Split(traditional, ",") {
+				set[n] = true
+			}
+		case "ANSI", "REAL_AS_FLOAT", "NO_UNSIGNED_SUBTRACTION", "ALLOW_INVALID_DATES", "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL":
+			return nil, unsupported("the SQL mode " + name)
+		default:
+			set[name] = true
+		}
+	}
+	m := &modes{strict: set["STRICT_TRANS_TABLES"] || set["STRICT_ALL_TABLES"], fullGroupBy: set["ONLY_FULL_GROUP_BY"],
+		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"]}
+	var names []string
+	for _, n := range modeNames {
+		if set[n.name] {
+			names, m.parser = append(names, n.name), m.parser|n.flag
+			delete(set, n.name)
+		}
+	}
+	for name := range set {
+		return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, "sql_mode", name)
+	}
+	m.text = strings.Join(names, ",")
+	return m, nil
+}
+
+func (s *Session) setModes(text string) error {
+	m, err := parseModes(text)
+	if err != nil {
+		return err
+	}
+	s.modes = m
+	s.parser.SetSQLMode(m.parser)
+	if s.conn != nil {
+		if m.parser.HasNoBackslashEscapesMode() { // clients need it to quote text
+			s.conn.SetStatus(mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
+		} else {
+			s.conn.UnsetStatus(mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
+		}
+	}
+	return nil
+}
+
+// assign converts v for storage in column c by the rules of the SQL mode.
+func (s *Session) assign(c *store.Column, v store.Value, row int) (store.Value, error) {
+	return assignIn(s.modes, c, v, row, !s.modes.strict)
+}
+
+// assignIn converts v for column c. If adjust is set, it stores the nearest
+// valid value instead of failing.
+func assignIn(m *modes, c *store.Column, v store.Value, row int, adjust bool) (store.Value, error) {
+	out, err := assign(c, v, row)
+	switch {
+	case err == nil && out.IsZeroDate() && m.noZeroDate && !adjust:
+		return out, incorrect(string(c.Type), c, v, row)
+	case err == nil || !adjust:
+		return out, err
+	}
+	return nearest(c, v), nil
+}
+
+// nearest is what MySQL stores in place of a value that does not fit c.
+func nearest(c *store.Column, v store.Value) store.Value {
+	switch {
+	case v.IsNull(), c.Type.IsTime():
+		return implicitDefault(c)
+	case c.Type.IsText():
+		s := v.String()
+		if c.Binary {
+			return store.BytesValue(s[:min(len(s), c.Length)])
+		}
+		if valid := strings.ToValidUTF8(s, "\x00"); valid != s { // cut at the first invalid byte
+			s, _, _ = strings.Cut(valid, "\x00")
+		}
+		if c.Type == store.Text {
+			for len(s) > c.Length || !validEnd(s) {
+				s = s[:min(len(s)-1, c.Length)]
+			}
+		} else if r := []rune(s); len(r) > c.Length {
+			s = string(r[:c.Length])
+		}
+		if c.Type == store.Char {
+			s = strings.TrimRight(s, " ")
+		}
+		return store.StringValue(s)
+	}
+	if c.Type.IsFloat() {
+		f := toNumber(v).Float()
+		if c.Unsigned {
+			f = max(f, 0)
+		}
+		limit := math.MaxFloat64
+		if c.Type == store.FloatType {
+			limit = math.MaxFloat32
+		}
+		return c.FloatValue(min(max(f, -limit), limit))
+	}
+	n, isExact := exactNumber(v)
+	if !isExact {
+		n, isExact = exactNumber(numberIn(v))
+	}
+	if c.Type == store.DecimalType {
+		if isExact {
+			if n = n.Rescale(c.Scale); n.Digits() <= c.Length {
+				return n
+			}
+		}
+		text := strings.Repeat("9", c.Length-c.Scale) + "." + strings.Repeat("9", c.Scale)
+		if v.Float() < 0 {
+			text = "-" + text
+		}
+		d, _ := store.ParseDecimal(strings.TrimSuffix(text, "."))
+		return d.Rescale(c.Scale)
+	}
+	if isExact {
+		if fit, err := assign(c, n, 0); err == nil {
+			return fit
+		}
+	}
+	limit := maxInteger(c)
+	switch {
+	case v.Float() >= 0 && c.Unsigned:
+		return store.UintValue(limit)
+	case v.Float() >= 0:
+		return store.IntValue(int64(limit))
+	case c.Unsigned:
+		return store.UintValue(0)
+	}
+	return store.IntValue(-int64(limit) - 1)
+}
+
+// numberIn returns the number at the start of a text, exactly if it is short
+// enough, and 0 if there is none.
+func numberIn(v store.Value) store.Value {
+	s := strings.TrimLeft(v.String(), " \t\r\n")
+	end := 0
+	for end < len(s) && (s[end] >= '0' && s[end] <= '9' || s[end] == '.' || end == 0 && (s[end] == '-' || s[end] == '+')) {
+		end++
+	}
+	for ; end > 0; end-- {
+		if d, ok := store.ParseDecimal(s[:end]); ok {
+			return d
+		}
+	}
+	return store.IntValue(0)
+}
+
+func validEnd(s string) bool {
+	return s == "" || slices.ContainsFunc([]int{1, 2, 3, 4}, func(n int) bool {
+		return n <= len(s) && strings.ToValidUTF8(s[len(s)-n:], "") == s[len(s)-n:]
+	})
+}
