@@ -609,11 +609,12 @@ func TestUniqueIndexUnderLoad(t *testing.T) {
 			q += fmt.Sprintf(",(%d,%d)", i*2, i)
 		}
 		exec(t, c, q)
+		delay := took * time.Duration(round) / rounds
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			// This row comes first in the table, and its key last. So it may
 			// arrive after the build has passed its place.
-			time.Sleep(took * time.Duration(round) / rounds)
+			time.Sleep(delay)
 			if _, err := c.Exec("INSERT INTO t VALUES (1,?)", n-1); err != nil && !hasCode(err, 1062) {
 				t.Error(err)
 			}

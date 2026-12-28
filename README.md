@@ -112,8 +112,9 @@ table of 1M rows, FunDB reached about a third of its throughput in
 Read the table as a first baseline, not as FoundationDB's limits. One virtual
 machine (16 dedicated AMD EPYC Milan vCPUs, 64 GB) ran sysbench 1.0.20, FunDB
 and FoundationDB together. The cluster had 9 processes (1 log, 4 storage,
-4 stateless), one copy of the data and the `ssd-2` engine, as
-`scripts/cluster.sh` sets up. The data (4 tables of 1M rows, uniform access)
+4 stateless), one copy of the data and the `ssd-2` engine;
+`scripts/cluster.sh` sets up the same with `ssd-redwood-1`, which was
+[faster in most tests](bench/README.md#foundationdb-storage-engines). The data (4 tables of 1M rows, uniform access)
 fits in memory. The right-hand columns add only
 `-fdb-client-threads 6 -fdb-client-library build/fdb/dist/lib/libfdb_c.so`.
 

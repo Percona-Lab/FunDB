@@ -32,8 +32,16 @@ number is the average of two 20-second runs; QPS of the two differed by at most
 4%. "Hot rows" is sysbench's default distribution, which sends most
 queries to 1% of the rows; the other lines spread them evenly.
 
+FunDB has since got row locks and much more SQL, which costs a little speed: at
+commit `eceb319`, single 12-second runs with 64 threads gave 40,866, 56,461 and
+42,123 QPS in the three tests, 2 to 9% less than above.
+
 ## Where the time goes
 
+* **Starting a transaction costs more than a read.** A point select is a
+  transaction of its own: it needs a read version and then the row. The queries of
+  `oltp_read_only` share one read version, which is why FunDB runs more of them per
+  second although they do more work.
 * **Every read crosses processes.** InnoDB reads a cached row in its own
   memory. FunDB asks FoundationDB for a read version, then a storage process
   for the row. With one client a point select takes 0.61 ms instead of 0.05 ms.
@@ -90,6 +98,38 @@ all orders with all order lines. It takes FunDB about 2 seconds with 10
 warehouses, so it will hit FoundationDB's limit of 5 seconds per transaction with
 more data.
 
+## FoundationDB storage engines
+
+FunDB's data is stored by FoundationDB, which offers several engines. `ssd-2` is
+based on SQLite's B-tree, `ssd-redwood-1` is FoundationDB's newer one. Averages of
+two 30-second runs, all through FunDB:
+
+| Test | Client threads | `ssd-2` QPS | `ssd-redwood-1` QPS | Difference | `ssd-2` p99 ms | `ssd-redwood-1` p99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 1M rows, `oltp_point_select` | 64 | 40,614 | 39,869 | -2% | 4.4 | 4.5 |
+| 1M rows, `oltp_read_only` | 64 | 56,080 | 57,863 | +3% | 25.1 | 24.2 |
+| 1M rows, `oltp_read_write` | 64 | 43,287 | 44,664 | +3% | 44.2 | 38.9 |
+| TPC-C, 10 warehouses | 16 | 22,892 | 25,552 | +12% | 63.3 | 57.9 |
+| TPC-C, 10 warehouses | 64 | 31,726 | 34,198 | +8% | 279.8 | 242.2 |
+| 48M rows, `oltp_point_select` | 64 | 34,634 | 37,013 | +7% | 4.6 | 4.3 |
+| 48M rows, `oltp_read_only` | 64 | 42,934 | 48,418 | +13% | 38.6 | 34.4 |
+| 48M rows, `oltp_read_write` | 64 | 31,505 | 37,437 | +19% | 73.2 | 60.5 |
+
+| Loading | `ssd-2` seconds | `ssd-redwood-1` seconds | `ssd-2` GB written | `ssd-redwood-1` GB written | `ssd-2` GB on disk | `ssd-redwood-1` GB on disk |
+|---|---:|---:|---:|---:|---:|---:|
+| 1M rows | 32 | 31 | 5.4 | 1.7 | 1.3 | 1.8 |
+| TPC-C, 10 warehouses | 98 | 76 | 16.7 | 6.0 | 2.5 | 5.2 |
+| 48M rows | 1,722 | 802 | 473 | 276 | 19.0 | 21.2 |
+
+`ssd-redwood-1` was faster in every test but one, where the difference is within
+the 6% between its two runs. It took more disk space. The table of 48 million rows
+is larger than FoundationDB's cache of 2 GB per storage process. FoundationDB calls
+the engine production-ready since version 7.1 and says that it needs a maintainer.
+It is now the default of `scripts/cluster.sh` for new clusters; the comparisons with Percona Server
+above used `ssd-2`. `engines.sh` runs this comparison, with FunDB at commit
+`746eb82`; every run is in
+[results/2026-12-28-engines.tsv](results/2026-12-28-engines.tsv).
+
 ## Setup
 
 * One virtual machine with 16 dedicated AMD EPYC Milan vCPUs and 64 GB of
@@ -98,8 +138,8 @@ more data.
 * Percona Server 9.7.4-4 with InnoDB. `percona-server.cnf` lists every changed
   setting: 16 GB buffer pool, 8 GB redo log, 1,000 connections, TLS and the X
   plugin off. Everything else is at its default.
-* FunDB at commit `dad62b4` (TPC-C: `746eb82`), FoundationDB 9.0.0 (`f47553d`) with one copy of the
-  data, the `ssd-2` engine and 9 processes: 1 log, 4 storage, 4 stateless. The
+* FunDB at commit `dad62b4` (TPC-C: `746eb82`), FoundationDB 9.0.0 (`f47553d`)
+  with one copy of the data, the `ssd-2` engine and 9 processes: 1 log, 4 storage, 4 stateless. The
   only changed FunDB settings are 4 FoundationDB client threads
   (`-fdb-client-threads 4 -fdb-client-library ...`); 8 and 12 were slower.
 * Loading the 1 million rows took 10 seconds in Percona Server and 28 in FunDB.

@@ -5,7 +5,7 @@
 #   scripts/cluster.sh stop DIR
 #
 # One process per role class, one copy of the data (redundancy "single"), and
-# the ssd-2 storage engine unless FDB_ENGINE says otherwise.
+# the ssd-redwood-1 storage engine unless FDB_ENGINE says otherwise.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$ROOT/build/fdb/dist/bin
@@ -39,5 +39,5 @@ launch() { # class
 for _ in $(seq "$TLOGS"); do launch log; done
 for _ in $(seq "$STORAGE"); do launch storage; done
 for _ in $(seq "$STATELESS"); do launch stateless; done
-[ -z "$NEW" ] || cli "configure new single ${FDB_ENGINE:-ssd-2} logs=$TLOGS"
+[ -z "$NEW" ] || cli "configure new single ${FDB_ENGINE:-ssd-redwood-1} logs=$TLOGS"
 cli "status"

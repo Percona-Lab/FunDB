@@ -1,0 +1,38 @@
+load	ssd-2	small	32	1.3	0	5580
+load	ssd-2	tpcc	98	2.5	0	17100
+load	ssd-2	big	1722	19.0	17977	484842
+load	ssd-redwood-1	small	31	1.8	0	1754
+load	ssd-redwood-1	tpcc	76	5.2	0	6147
+load	ssd-redwood-1	big	802	21.2	9854	282375
+1	ssd-2	small_oltp_point_select	64	40619	40619	1.57	4.41	0	67	109	51
+1	ssd-2	small_oltp_read_only	64	3505	56078	18.25	25.28	0	83	95	59
+1	ssd-2	small_oltp_read_write	64	2153	43051	29.72	44.98	0	80	146	2887
+1	ssd-2	tpcc	16	809	22913	19.77	64.47	105	59	413	3603
+1	ssd-2	tpcc	64	1106	31465	57.76	272.27	149	74	177	4231
+1	ssd-2	big_oltp_point_select	64	34470	34470	1.86	4.74	0	69	1696	62
+1	ssd-2	big_oltp_read_only	64	2703	43254	23.65	38.25	0	81	4495	52
+1	ssd-2	big_oltp_read_write	64	1600	31992	39.96	70.55	0	75	3465	2377
+1	ssd-redwood-1	small_oltp_point_select	64	38661	38661	1.65	4.57	0	63	0	737
+1	ssd-redwood-1	small_oltp_read_only	64	3627	58038	17.63	23.95	0	83	0	8
+1	ssd-redwood-1	small_oltp_read_write	64	2233	44660	28.65	38.94	0	81	20	2492
+1	ssd-redwood-1	tpcc	16	896	25441	17.84	57.87	119	63	153	3069
+1	ssd-redwood-1	tpcc	64	1184	33958	53.95	244.38	160	77	29	3626
+1	ssd-redwood-1	big_oltp_point_select	64	36769	36769	1.74	4.33	0	68	1204	19
+1	ssd-redwood-1	big_oltp_read_only	64	2925	46795	21.86	36.24	0	81	2648	145
+1	ssd-redwood-1	big_oltp_read_write	64	1838	36770	34.77	61.08	0	81	2897	3031
+2	ssd-redwood-1	small_oltp_point_select	64	41078	41078	1.56	4.33	0	66	0	8
+2	ssd-redwood-1	small_oltp_read_only	64	3606	57689	17.74	24.38	0	83	0	8
+2	ssd-redwood-1	small_oltp_read_write	64	2233	44668	28.64	38.94	0	82	58	2528
+2	ssd-redwood-1	tpcc	16	899	25663	17.78	57.87	134	64	202	3177
+2	ssd-redwood-1	tpcc	64	1215	34438	52.51	240.02	152	78	131	3840
+2	ssd-redwood-1	big_oltp_point_select	64	37257	37257	1.72	4.18	0	69	1202	8
+2	ssd-redwood-1	big_oltp_read_only	64	3128	50041	20.44	32.53	0	83	2441	14
+2	ssd-redwood-1	big_oltp_read_write	64	1905	38105	33.56	59.99	0	81	2909	3041
+2	ssd-2	small_oltp_point_select	64	40610	40610	1.57	4.41	0	67	17	60
+2	ssd-2	small_oltp_read_only	64	3505	56082	18.25	24.83	0	83	11	39
+2	ssd-2	small_oltp_read_write	64	2176	43523	29.40	43.39	0	81	38	2969
+2	ssd-2	tpcc	16	811	22871	19.72	62.19	92	60	310	3942
+2	ssd-2	tpcc	64	1133	31987	56.31	287.38	136	75	95	4499
+2	ssd-2	big_oltp_point_select	64	34798	34798	1.84	4.49	0	70	1659	78
+2	ssd-2	big_oltp_read_only	64	2663	42615	24.01	38.94	0	81	4334	60
+2	ssd-2	big_oltp_read_write	64	1551	31018	41.22	75.82	0	74	3297	2473
