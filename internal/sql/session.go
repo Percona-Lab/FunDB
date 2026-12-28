@@ -176,7 +176,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 	// waiting for the read version before sending the read.
 	if c := s.db.CachedCatalog(); c != nil && isRead(st.node) {
 		if p, err := st.planFor(c); err == nil {
-			if sel := p.(*selectPlan); sel.point != nil && sel.limit == nil && !sel.count && len(sel.preds) == len(sel.point) {
+			if sel := p.(*selectPlan); sel.direct() {
 				if pk, err := sel.pointKey(args); err == nil && pk != nil {
 					return s.pointSelect(tx, st, sel, c, pk, args, binary)
 				}
@@ -221,9 +221,9 @@ func (s *Session) pointSelect(tx *store.Txn, st *statement, p *selectPlan, plann
 	if err != nil {
 		return nil, err
 	}
-	b := p.builder(binary)
+	b := &resultBuilder{fields: p.fields, binary: binary}
 	if row != nil {
-		p.emit(b, row)
+		b.add(func(i int) store.Value { return row[p.columns[i]] })
 	}
 	return b.result(), nil
 }

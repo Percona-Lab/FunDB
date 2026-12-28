@@ -80,12 +80,17 @@ func (p PendingRow) Wait() (Row, error) {
 // Cancel abandons the read.
 func (p PendingRow) Cancel() { p.val.Cancel() }
 
-// Scan calls fn for each row in r, in primary key order, until it returns false.
-func (t *Txn) Scan(tab *Table, r fdb.KeyRange, locking bool, fn func(Row) (bool, error)) error {
+// Scan calls fn for each row in r, in primary key order, until it returns
+// false. whole tells that the caller expects to read all of r, which lets
+// FoundationDB send large batches from the start.
+func (t *Txn) Scan(tab *Table, r fdb.KeyRange, locking, whole bool, fn func(Row) (bool, error)) error {
 	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
 		return nil
 	}
 	opts := fdb.RangeOptions{Mode: fdb.StreamingModeIterator}
+	if whole {
+		opts.Mode = fdb.StreamingModeWantAll
+	}
 	var it *fdb.RangeIterator
 	if locking {
 		it = t.tr.GetRange(r, opts).Iterator()
@@ -243,7 +248,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 			return errors.New("no such table")
 		}
 		want := map[string][]byte{}
-		err = tx.Scan(tab, tab.ScanRange(nil, nil, nil), false, func(r Row) (bool, error) {
+		err = tx.Scan(tab, tab.ScanRange(nil, nil, nil), false, true, func(r Row) (bool, error) {
 			rows++
 			for _, ix := range tab.Indexes {
 				k, v, _ := tab.indexEntry(ix, r)

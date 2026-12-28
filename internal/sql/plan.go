@@ -50,14 +50,6 @@ type assignment struct {
 	dflt bool // SET col = DEFAULT
 }
 
-type selectPlan struct {
-	access
-	columns []int
-	count   bool // SELECT COUNT(*)
-	locking bool
-	fields  []*mysql.Field
-}
-
 type insertPlan struct {
 	table *store.Table
 	rows  [][]assignment // one entry per table column
@@ -269,76 +261,6 @@ func (a *access) compare(l ast.ExprNode, op opcode.Op, r ast.ExprNode, alias str
 	}
 	a.preds = append(a.preds, predicate{c, op, arg})
 	return nil
-}
-
-func (p *planner) selectStmt(s *ast.SelectStmt) (*selectPlan, error) {
-	switch {
-	case s.Kind != ast.SelectStmtKindSelect || s.With != nil || s.SelectIntoOpt != nil:
-		return nil, unsupported("this form of SELECT")
-	case s.Distinct:
-		return nil, unsupported("SELECT DISTINCT")
-	case s.GroupBy != nil || s.Having != nil || len(s.WindowSpecs) > 0:
-		return nil, unsupported("GROUP BY, HAVING and window functions")
-	}
-	t, alias, err := p.singleTable(s.From)
-	if err != nil {
-		return nil, err
-	}
-	pl := &selectPlan{}
-	if s.LockInfo != nil {
-		switch s.LockInfo.LockType {
-		case ast.SelectLockNone:
-		case ast.SelectLockForUpdateSkipLocked, ast.SelectLockForShareSkipLocked:
-			return nil, unsupported("SKIP LOCKED")
-		default:
-			pl.locking = true
-		}
-	}
-	for _, f := range s.Fields.Fields {
-		if f.WildCard != nil {
-			if q := f.WildCard.Table.O; q != "" && q != alias {
-				return nil, mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, q)
-			}
-			for i, c := range t.Columns {
-				pl.columns = append(pl.columns, i)
-				pl.fields = append(pl.fields, columnField(t, i, c.Name))
-			}
-			continue
-		}
-		switch x := f.Expr.(type) {
-		case *ast.ColumnNameExpr:
-			c, err := column(t, alias, x.Name, "field list")
-			if err != nil {
-				return nil, err
-			}
-			name := f.AsName.O
-			if name == "" {
-				name = x.Name.Name.O
-			}
-			pl.columns = append(pl.columns, c)
-			pl.fields = append(pl.fields, columnField(t, c, name))
-		case *ast.AggregateFuncExpr:
-			if !isCountStar(x) || len(s.Fields.Fields) > 1 {
-				return nil, unsupported("aggregates other than a single COUNT(*)")
-			}
-			pl.count = true
-			pl.fields = []*mysql.Field{valueField(fieldName(f), store.IntValue(0))}
-		default:
-			return nil, unsupported("expressions in the select list")
-		}
-	}
-	if pl.access, err = p.access(t, alias, s.Where, s.OrderBy, s.Limit); err != nil {
-		return nil, err
-	}
-	return pl, nil
-}
-
-func isCountStar(x *ast.AggregateFuncExpr) bool {
-	if !strings.EqualFold(x.F, "count") || x.Distinct || len(x.Args) != 1 {
-		return false
-	}
-	v, isValue := x.Args[0].(*driver.ValueExpr) // the parser turns * into 1
-	return isValue && v.Kind() != driver.KindNull
 }
 
 func fieldName(f *ast.SelectField) string {

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"unsafe"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -112,7 +113,8 @@ func (t *Table) EncodeRow(row Row) []byte {
 	return b
 }
 
-// DecodeRow rebuilds a row from its key and value.
+// DecodeRow rebuilds a row from its key and value. The row's strings share
+// val's memory, so val must not be modified afterwards.
 func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 	row := make(Row, len(t.Columns))
 	if len(key) < len(t.rowPrefix) {
@@ -174,7 +176,11 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 			if !ok || l > uint64(len(b)) {
 				return nil, errCorruptRow
 			}
-			v = StringValue(string(b[:l]))
+			if l > 0 {
+				v = StringValue(unsafe.String(&b[0], l))
+			} else {
+				v = StringValue("")
+			}
 			b = b[l:]
 		default:
 			return nil, errCorruptRow

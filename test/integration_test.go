@@ -457,7 +457,8 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"SELECT * FROM t ORDER BY v", "SELECT DISTINCT v FROM t", "SELECT SUM(v) FROM t",
+		"SELECT AVG(v) FROM t", "SELECT v, COUNT(*) FROM t GROUP BY v", "SELECT SUM(s) FROM t",
+		"SELECT COUNT(DISTINCT v) FROM t", "SELECT v+1 FROM t", "SELECT * FROM t ORDER BY v+1", "SELECT id, SUM(v) FROM t",
 		"SELECT * FROM t WHERE s='a'", "SELECT * FROM t WHERE id=1 OR id=2", "SELECT * FROM t WHERE id IN (1,2)",
 		"SELECT * FROM t a, t b", "REPLACE INTO t VALUES (1,1,'')", "INSERT IGNORE INTO t VALUES (1,1,'')",
 		"INSERT INTO t VALUES (1,1,'') ON DUPLICATE KEY UPDATE v=1", "UPDATE t SET id=2 WHERE id=1",

@@ -106,7 +106,7 @@ func (a *access) each(tx *store.Txn, args []store.Value, locking bool, fn func(s
 		_, err = visit(row)
 		return err
 	}
-	return tx.Scan(a.table, a.scanRange(filters), locking, visit)
+	return tx.Scan(a.table, a.scanRange(filters), locking, a.limit == nil, visit)
 }
 
 // pointKey returns the primary key values, or nil if one of them is NULL.
@@ -161,46 +161,6 @@ func (a *access) scanRange(filters []filter) fdb.KeyRange {
 func tighter(b, than *store.Bound, sign int) bool {
 	c := store.CompareInt(b.Value, than.Value) * sign
 	return c > 0 || c == 0 && !b.Inclusive
-}
-
-func (p *selectPlan) builder(binary bool) *resultBuilder {
-	return &resultBuilder{fields: p.fields, binary: binary}
-}
-
-func (p *selectPlan) emit(b *resultBuilder, row store.Row) {
-	b.add(func(i int) store.Value { return row[p.columns[i]] })
-}
-
-func (p *selectPlan) run(tx *store.Txn, args []store.Value, serializable, binary bool) (*mysql.Result, error) {
-	b := p.builder(binary)
-	n := int64(0)
-	a := p.access
-	if p.count {
-		a.limit, a.skip = nil, nil // LIMIT applies to the single result row
-	}
-	err := a.each(tx, args, p.locking || serializable, func(row store.Row) error {
-		if n++; !p.count {
-			p.emit(b, row)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if p.count {
-		limit, err := rowCount(p.limit, args, 1)
-		if err != nil {
-			return nil, err
-		}
-		skip, err := rowCount(p.skip, args, 0)
-		if err != nil {
-			return nil, err
-		}
-		if limit > 0 && skip == 0 {
-			b.add(func(int) store.Value { return store.IntValue(n) })
-		}
-	}
-	return b.result(), nil
 }
 
 // autoIDs keeps the ids allocated for a statement, so that running it again

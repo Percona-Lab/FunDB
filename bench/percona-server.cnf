@@ -1,0 +1,12 @@
+# Percona Server settings for the comparison in bench/README.md; everything
+# else is at its default, including full durability
+# (innodb_flush_log_at_trx_commit=1, sync_binlog=1, binary log on).
+[mysqld]
+port                      = 3307
+mysqlx                    = OFF
+bind_address              = 127.0.0.1
+innodb_buffer_pool_size   = 16G
+innodb_redo_log_capacity  = 8G
+max_connections           = 1000
+# sysbench would otherwise encrypt its connections, which FunDB does not do here.
+tls_version               =
