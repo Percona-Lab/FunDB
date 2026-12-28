@@ -42,7 +42,7 @@ A transaction can last 5 seconds and write 10 MB at most. See
 ## Build and run
 
 You need Linux x86-64, Docker, a C compiler and Go 1.27. Building FoundationDB
-took about 18 minutes on 16 cores and needs about 2 GB of memory per parallel
+took about 13 minutes on 16 cores and needs about 2 GB of memory per parallel
 job; set `JOBS` to limit them.
 
 ```bash
