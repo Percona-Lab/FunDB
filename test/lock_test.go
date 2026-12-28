@@ -257,11 +257,22 @@ func TestDeadlock(t *testing.T) {
 // Not parallel: DDL of other tests would abort its transactions.
 func TestTransfers(t *testing.T) {
 	t.Run("FunDB", func(t *testing.T) { transfers(t, open(t, false)) })
+	t.Run("two servers", func(t *testing.T) {
+		c := open(t, false)
+		c2, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/TestTransfers_two_servers", addr2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c2.Close()
+		transfers(t, c, c2)
+	})
 	t.Run("MySQL", func(t *testing.T) { transfers(t, mysqlForTest(t, "fundb_transfers")) })
 }
 
-func transfers(t *testing.T, c *sql.DB) {
+func transfers(t *testing.T, servers ...*sql.DB) {
+	c := servers[0]
 	const accounts, sessions, total = 6, 12, 6000
+	exec(t, c, "DROP TABLE IF EXISTS t, log")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL, KEY (v))")
 	for i := range accounts {
 		exec(t, c, "INSERT INTO t VALUES (?,?)", i, total/accounts)
@@ -271,7 +282,7 @@ func transfers(t *testing.T, c *sql.DB) {
 	var mu sync.Mutex
 	retries := 0
 	ctx := context.Background()
-	transfer := func(r *rand.Rand) error {
+	transfer := func(c *sql.DB, r *rand.Rand) error {
 		tx, err := c.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -329,7 +340,7 @@ func transfers(t *testing.T, c *sql.DB) {
 			r := rand.New(rand.NewPCG(uint64(i), 1))
 			for range 40 {
 				for {
-					err := transfer(r)
+					err := transfer(servers[i%len(servers)], r)
 					if err == nil {
 						break
 					}
@@ -347,7 +358,7 @@ func transfers(t *testing.T, c *sql.DB) {
 	wg.Wait()
 	want(t, c, []string{"6000|6|480"}, "SELECT SUM(v), COUNT(*), (SELECT COUNT(*) FROM log) FROM t")
 	t.Logf("%d retries", retries)
-	if retries > 480 {
+	if retries > 480 && len(servers) == 1 {
 		t.Errorf("%d retries of 480 transactions", retries)
 	}
 }

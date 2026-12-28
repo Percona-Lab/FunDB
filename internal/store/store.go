@@ -120,6 +120,12 @@ func openHandle(clusterFile string, i int) (fdb.Database, error) {
 	return fdb.Database{}, fmt.Errorf("no connection string in %s", clusterFile)
 }
 
+// Peer returns another DB for the same keyspace that shares nothing else with
+// d, like that of another server. It is meant for tests.
+func (d *DB) Peer() *DB {
+	return &DB{handles: d.handles, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}
+}
+
 // CachedCatalog returns the last catalog seen, which may be stale or nil.
 func (d *DB) CachedCatalog() *Catalog { return d.catalog.Load() }
 

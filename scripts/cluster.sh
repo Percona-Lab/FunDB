@@ -18,6 +18,15 @@ fi
 [ "$1" = start ] || { sed -n '2,9p' "$0"; exit 2; }
 STORAGE=${3:-4} STATELESS=${4:-4} TLOGS=${5:-1} PORT=4500
 mkdir -p "$DIR/logs"
+cli() { "$BIN/fdbcli" -C "$DIR/fdb.cluster" --timeout 60 --exec "$1"; }
+if [ -s "$DIR/pids" ] && xargs kill -0 < "$DIR/pids" 2> /dev/null; then
+  cli "status" # already running
+  exit
+fi
+if (exec 3<> "/dev/tcp/127.0.0.1/$PORT") 2> /dev/null; then
+  echo "port $PORT is in use, perhaps by another cluster" >&2
+  exit 1
+fi
 [ -f "$DIR/fdb.cluster" ] && NEW= || { NEW=1; echo "fundb:bench@127.0.0.1:$PORT" > "$DIR/fdb.cluster"; }
 : > "$DIR/pids"
 launch() { # class
@@ -30,6 +39,5 @@ launch() { # class
 for _ in $(seq "$TLOGS"); do launch log; done
 for _ in $(seq "$STORAGE"); do launch storage; done
 for _ in $(seq "$STATELESS"); do launch stateless; done
-cli() { "$BIN/fdbcli" -C "$DIR/fdb.cluster" --timeout 60 --exec "$1"; }
 [ -z "$NEW" ] || cli "configure new single ${FDB_ENGINE:-ssd-2} logs=$TLOGS"
 cli "status"

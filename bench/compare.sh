@@ -6,6 +6,8 @@
 #
 # SYSTEMS may also name percona-nobinlog, which turns the binary log off.
 #
+# TESTS=tpcc compares TPC-C instead, loaded by bench/tpcc.sh prepare.
+#
 # Expects both loaded by bench/sysbench.sh prepare with TABLES=1, Percona
 # Server set up with bench/percona-server.cnf and a user bench/bench, and a
 # FoundationDB cluster made by scripts/cluster.sh in CLUSTER.
@@ -34,7 +36,9 @@ start() {
     FUNDB=$! ;;
   esac
   sleep 3
-  DIST=uniform bench/sysbench.sh run oltp_read_only 64 15 > /dev/null # warm up
+  if [ "$TESTS" = tpcc ]; then bench/tpcc.sh run 64 15; else
+    DIST=uniform bench/sysbench.sh run oltp_read_only 64 15
+  fi > /dev/null # warm up
 }
 stop() {
   case $1 in
@@ -46,7 +50,11 @@ stop() {
 cpu() { awk '/^cpu / {t=0; for (i=2; i<=9; i++) t+=$i; print t, $5+$6}' /proc/stat; }
 measure() { # round system test distribution threads
   local a b out
-  a=$(cpu); out=$(DIST=$4 bench/sysbench.sh run "$3" "$5" "$SECS"); b=$(cpu)
+  a=$(cpu)
+  if [ "$3" = tpcc ]; then out=$(bench/tpcc.sh run "$5" "$SECS"); else
+    out=$(DIST=$4 bench/sysbench.sh run "$3" "$5" "$SECS")
+  fi
+  b=$(cpu)
   awk -v key="$1 $2 $3 $4 $5" -v cpu="$a $b" '
     /transactions:/ {gsub(/[(]/,""); t=$3} /queries:/ {gsub(/[(]/,""); q=$3}
     /avg:/ {l=$2} /99th percentile:/ {p=$3} /ignored errors:/ {e=$3}
@@ -61,7 +69,7 @@ for r in $(seq "$ROUNDS"); do
       for n in $THREADS; do measure "$r" $s $t uniform "$n"; done
     done
     # sysbench's default distribution sends most queries to 1% of the rows.
-    measure "$r" $s oltp_read_write special 64
+    [ "$TESTS" = tpcc ] || measure "$r" $s oltp_read_write special 64
     stop $s
   done
 done

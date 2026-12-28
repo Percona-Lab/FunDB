@@ -34,34 +34,85 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
 
 A point select is one key read. A range on the primary key is one range read.
-Key columns are limited to integers for now: MySQL compares text by collation,
-which needs collation weights in keys.
+Text appears in keys as its collation weights, so that equal text has equal keys
+and keys sort as MySQL sorts; the row keeps the text itself. `DECIMAL` keys hold
+up to 18 digits. A table without a primary key gets a hidden numeric one.
 
-## Sorting and text
+## Queries
 
-FunDB sorts and removes duplicates in memory, on the rows the `WHERE` clause
-selects. `ORDER BY` on the primary key needs no sort. Text supports one
-character set and collation, utf8mb4 with `utf8mb4_0900_ai_ci`, using the
-weight tables from [Vitess](https://github.com/vitessio/vitess), which are
-MySQL's own. `test/mysql_test.go` compares results with a MySQL server.
+Expressions are type-checked and compiled to Go closures. A `SELECT` becomes a
+query block: its tables in the order they are read, a primary key or index range
+for each, and every condition attached to the first point where it can be checked.
+
+* The planner has rules, not statistics. It prefers the table and index with the
+  most columns fixed by equality; `STRAIGHT_JOIN` fixes the order.
+* Joins are nested loops, with the reads for 128 rows of the outer table in
+  flight at once. A table that no earlier table narrows down is read once and
+  joined by hash.
+* A subquery that refers to the outer query runs for up to 128 outer rows in
+  parallel. If no index covers its condition, FunDB instead computes it for all
+  values at once, grouped by the columns compared with the outer query.
+* `ORDER BY`, `LIMIT`, `MIN` and `MAX` use the order of an index where they can.
+  Otherwise sorting, grouping and `DISTINCT` happen in memory.
+* A plan is made with the cached catalog. The catalog version arrives with the
+  first data, and the statement starts over if it does not match.
+
+Text supports one character set and collation, utf8mb4 with
+`utf8mb4_0900_ai_ci`, using the weight tables from
+[Vitess](https://github.com/vitessio/vitess), which are MySQL's own.
+
+`test/engine_test.go` and `test/mysql_test.go` run the same random statements on
+FunDB and a MySQL server and compare rows, column types and final table contents.
 
 ## Transactions
 
-* An autocommit statement runs in its own transaction and is retried on
-  conflict. An explicit transaction is one FoundationDB transaction.
-* **REPEATABLE READ** (default) reads from the snapshot at the transaction's
-  start. Rows that are changed, or read `FOR UPDATE`, are checked at commit.
-  **SERIALIZABLE** checks every read. Lower levels are rejected.
-* Nothing waits for row locks. When two transactions change the same row, the
-  second to commit gets error 1213, which applications already handle as a
-  deadlock. `FOR UPDATE` does not block others; it makes the commit fail if the
-  row changed.
+An explicit transaction is one FoundationDB transaction, unless it has to move
+to a newer read version (below). An autocommit statement runs in its own
+transaction and is retried on conflict.
+
+* **REPEATABLE READ** (default) reads from the snapshot at the start of
+  the transaction (InnoDB takes it at the first read). As in
+  InnoDB, `UPDATE`, `DELETE`, `INSERT` and `SELECT ... FOR UPDATE` work on the
+  latest committed rows instead. **SERIALIZABLE** also checks every plain read at
+  commit. Lower levels are rejected.
 * A statement's writes are collected first and applied only if all of it
   succeeds, so a failed statement leaves its transaction usable, as in MySQL.
 * If contact is lost during a commit, FoundationDB cannot say whether it took
   effect. FunDB returns error 1180 rather than risk applying a statement twice.
 
 FoundationDB's limits apply: 5 seconds and 10 MB per transaction, 100 kB per row.
+
+### Row locks
+
+FoundationDB never waits: of two transactions that change a row, the second to
+commit fails. In TPC-C, where every order updates one of ten district rows, that
+failed about a third of all transactions. So each FunDB server keeps row locks in
+memory. Statements that change rows, or read them `FOR UPDATE`, lock them until
+the transaction ends, and others wait.
+
+The locks only avoid pointless conflicts. FoundationDB still checks everything
+such statements have read, including ranges, so results are also correct when
+several FunDB servers change the same rows; those conflicts surface as error 1213.
+
+A transaction that has waited holds a read version from before the other's
+commit, and could no longer commit itself. It therefore moves on:
+
+1. What it has read so far for writing is checked by a FoundationDB transaction
+   that has the same read conflicts and no data. If that commits, the reads are
+   still valid at its commit version.
+2. A new FoundationDB transaction starts at that version, with the earlier writes
+   and read conflicts, and the waiting statement runs again there.
+3. Plain `SELECT`s stay in the old transaction, which also receives later writes,
+   so they see the original snapshot plus the transaction's own changes.
+
+The same happens without waiting if a row was changed since the transaction
+began. A server knows this from the commit versions of its own recent writes.
+
+A wait that would close a circle ends at once with error 1213. Other waits end
+after 50 seconds with error 1205, MySQL's default. There are no gap locks: rows
+appearing in a range that was read for writing cause error 1213 at commit.
+`test/lock_test.go` plays scenarios with several sessions on FunDB and MySQL and
+compares every result.
 
 ## Catalog and DDL
 

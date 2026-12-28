@@ -28,8 +28,9 @@ import (
 )
 
 var (
-	addr string
-	db   *store.DB
+	addr  string
+	addr2 string // another server for the same data
+	db    *store.DB
 )
 
 func TestMain(m *testing.M) {
@@ -49,11 +50,14 @@ func TestMain(m *testing.M) {
 	must(err)
 	auth := proto.NewInMemoryAuthenticationHandler("caching_sha2_password")
 	must(auth.AddUser("root", "secret"))
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	must(err)
-	addr = l.Addr().String()
-	go (&server.Server{DB: db, Auth: auth,
-		Protocol: proto.NewServer(fsql.Version, 255, "caching_sha2_password", rsaKey, nil)}).Serve(l)
+	serve := func(db *store.DB) string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		must(err)
+		go (&server.Server{DB: db, Auth: auth,
+			Protocol: proto.NewServer(fsql.Version, 255, "caching_sha2_password", rsaKey, nil)}).Serve(l)
+		return l.Addr().String()
+	}
+	addr, addr2 = serve(db), serve(db.Peer())
 	os.Exit(m.Run())
 }
 

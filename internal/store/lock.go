@@ -198,7 +198,9 @@ func (t *Txn) Refresh() error {
 	at := int64(0)
 	if len(t.reads) > 0 {
 		// Let FoundationDB check the reads by committing them without any
-		// write. They are then valid at the version of that commit.
+		// write. They are then valid just before the version of that commit.
+		// Other transactions can commit at the very same version, after the
+		// check, so continuing at that version would miss their writes.
 		v, err := t.readVersion()
 		if err != nil {
 			return err
@@ -223,6 +225,7 @@ func (t *Txn) Refresh() error {
 		if at, err = check.GetCommittedVersion(); err != nil {
 			return err
 		}
+		at--
 	}
 	tr, err := t.handle.CreateTransaction()
 	if err != nil {
