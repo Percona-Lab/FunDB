@@ -57,13 +57,17 @@ func (d *DB) update(fn func(*Txn) error) error {
 	}
 }
 
-// ddl runs fn in a transaction that also changes the metadata version. Every
-// other transaction reads that version, so writers that started under the old
-// schema cannot commit after the change.
+// ddl runs fn in a transaction that also changes the metadata version, so that
+// every transaction started afterwards sees the change. Those that have used the
+// old definition of a table and write cannot commit any more. DDL statements
+// exclude each other.
 func (d *DB) ddl(fn func(*Txn, *Catalog) error) error {
 	return d.update(func(t *Txn) error {
 		c, err := t.Catalog()
 		if err != nil {
+			return err
+		}
+		if err := t.tr.AddReadConflictKey(metadataVersionKey); err != nil {
 			return err
 		}
 		if err := fn(t, c); err != nil {
@@ -502,6 +506,10 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64) error {
 					return tab.duplicate(ix, rows[i])
 				}
 				b.putIndex(c.key, pk)
+			}
+			t.use(tab)
+			if err := t.KeepReads(); err != nil {
+				return err
 			}
 			b.Apply()
 			last, done = nil, len(kvs) < limit

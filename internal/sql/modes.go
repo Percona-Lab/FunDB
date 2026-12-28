@@ -112,7 +112,14 @@ func assignIn(m *modes, c *store.Column, v store.Value, row int, adjust bool) (s
 // nearest is what MySQL stores in place of a value that does not fit c.
 func nearest(c *store.Column, v store.Value) store.Value {
 	switch {
-	case v.IsNull(), c.Type.IsTime():
+	case v.IsNull():
+		return implicitDefault(c)
+	case c.Type.IsTime():
+		if d, ok := store.ParseDatetime(v.String(), c.Scale); ok {
+			if fit, err := assignTime(c, d, 0); err == nil {
+				return fit
+			}
+		}
 		return implicitDefault(c)
 	case c.Type.IsText():
 		s := v.String()

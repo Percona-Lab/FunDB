@@ -142,8 +142,11 @@ func outOfRange(c *store.Column, row int) error {
 }
 
 func incorrect(what string, c *store.Column, v store.Value, row int) error {
-	return mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-		"Incorrect "+what+" value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+	code := uint16(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)
+	if c.Type.IsTime() {
+		code = mysql.ER_TRUNCATED_WRONG_VALUE
+	}
+	return mysql.NewError(code, "Incorrect "+what+" value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
 }
 
 // exactNumber converts numbers, and text that is entirely a number.
@@ -190,7 +193,7 @@ func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error)
 func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	d, ok := v, v.IsTime()
 	if !ok || int(v.Scale) > c.Scale {
-		d, ok = store.ParseDatetime(v.String(), c.Scale) // of text or a number like 20261228
+		d, ok = store.ParseExactDatetime(v.String(), c.Scale) // of text or a number like 20261228
 	}
 	if ok && c.Type == store.DateType {
 		return d.ToDate(), nil

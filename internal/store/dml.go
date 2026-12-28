@@ -111,6 +111,7 @@ func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
 
 // Point starts reading the row with the given complete primary key.
 func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
+	t.use(tab)
 	k := tab.keyFor(nil, pk)
 	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
 	if o.Lock {
@@ -132,6 +133,7 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 
 // Scan starts reading a range of tab, or of its index ix, in key order.
 func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
+	t.use(tab)
 	rows := &Rows{table: tab, index: ix, opts: o, tx: t, r: r}
 	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
 		rows.drained = true
@@ -282,6 +284,7 @@ func (b *Batch) put(k fdb.Key, v []byte) {
 // putRow stores row under key k, or deletes it if row is nil. old is what was
 // stored there, nil if nothing was.
 func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
+	b.tx.use(tab)
 	var val []byte
 	var parts [][]byte
 	if row != nil {

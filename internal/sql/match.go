@@ -149,6 +149,13 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 				return store.UintValue(bits(v)), nil
 			}
 		}
+		if v.IsText() && c.Type.IsTime() {
+			d, ok := store.ParseDatetime(v.S, c.Scale)
+			if !ok {
+				return store.Value{}, nil
+			}
+			v = d
+		}
 		if out, err := assign(c, v, 1); err == nil {
 			return out, nil
 		}

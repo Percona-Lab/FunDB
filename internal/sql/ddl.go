@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
@@ -335,13 +336,32 @@ func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
 
 // catalog reads the current definitions of all tables.
 func (s *Session) catalog() (*store.Catalog, error) {
+	tx, c, err := s.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	tx.Rollback()
+	return s.temps.View(c), nil
+}
+
+// snapshot begins a transaction for reading and returns the current catalog
+// with it. It waits for storage servers that are catching up.
+func (s *Session) snapshot() (*store.Txn, *store.Catalog, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, toMySQL(err)
+		return nil, nil, toMySQL(err)
 	}
-	defer tx.Rollback()
-	c, err := tx.Catalog()
-	return s.temps.View(c), toMySQL(err)
+	for try := 1; ; try++ {
+		c, err := tx.Catalog()
+		if err == nil {
+			return tx, c, nil
+		}
+		var fe fdb.Error
+		if !errors.As(err, &fe) || !retryable(fe) || try == maxStatementRetries || tx.Retry(fe) != nil {
+			tx.Rollback()
+			return nil, nil, toMySQL(err)
+		}
+	}
 }
 
 // copyOf returns a new definition like that of an existing table.

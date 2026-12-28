@@ -98,7 +98,10 @@ func (s *Session) parse(query string) (*statement, error) {
 	}
 	switch len(nodes) {
 	case 0:
-		return nil, mysql.NewDefaultError(mysql.ER_EMPTY_QUERY)
+		if strings.Trim(query, " \t\r\n;") == "" {
+			return nil, mysql.NewDefaultError(mysql.ER_EMPTY_QUERY)
+		}
+		nodes = []ast.StmtNode{&ast.SetStmt{}} // nothing but a comment does nothing
 	case 1:
 	default:
 		return nil, unsupported("several statements in one query")
@@ -326,14 +329,9 @@ func (s *Session) endTxn(commit bool) error {
 
 // UseDB implements server.Handler.
 func (s *Session) UseDB(name string) error {
-	tx, err := s.db.Begin()
+	c, err := s.catalog()
 	if err != nil {
-		return toMySQL(err)
-	}
-	defer tx.Rollback()
-	c, err := tx.Catalog()
-	if err != nil {
-		return toMySQL(err)
+		return err
 	}
 	if c.Schemas[name] == nil && !strings.EqualFold(name, "information_schema") {
 		return mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, name)
@@ -367,17 +365,14 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	if isDML(st.node) {
 		c := &store.Catalog{}
 		if st.tables {
-			tx := s.txn
-			if tx == nil {
-				if tx, err = s.db.Begin(); err != nil {
-					return 0, 0, nil, toMySQL(err)
-				}
-				defer tx.Rollback()
+			if s.txn == nil {
+				c, err = s.catalog()
+			} else if c, err = s.txn.Catalog(); err == nil {
+				c = s.temps.View(c)
 			}
-			if c, err = tx.Catalog(); err != nil {
+			if err != nil {
 				return 0, 0, nil, toMySQL(err)
 			}
-			c = s.temps.View(c)
 		}
 		p, err := s.planFor(st, c, nil)
 		if err != nil {

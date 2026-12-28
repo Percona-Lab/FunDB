@@ -146,14 +146,15 @@ type Txn struct {
 	victim  bool     // of a deadlock
 
 	spansMu sync.Mutex
-	spans   []*span // relied on by the current statement
+	spans   []*span  // relied on by the current statement
+	using   []*Table // by the current statement
+	used    []*Table // by earlier ones; their definitions must not change
 
 	// For Refresh. log and reads are kept only if the transaction can have
 	// several statements.
-	keep     bool
-	log      []write
-	reads    []*span
-	expected *Catalog // the catalog that must still be valid
+	keep  bool
+	log   []write
+	reads []*span
 
 	// snap is where reads that are not locking go after Refresh (split).
 	snapMu sync.Mutex
@@ -181,12 +182,13 @@ func (d *DB) Begin() (*Txn, error) {
 // Several tells that the transaction will run more than one statement.
 func (t *Txn) Several() { t.keep = true }
 
-// start requests the metadata version. The read is not a snapshot read: it
-// makes any transaction that writes conflict with concurrent DDL.
+// start requests the metadata version. It is a snapshot read, so that DDL does
+// not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
 	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
 	t.readAt, t.spans, t.plain = 0, nil, false
-	t.version = t.tr.Get(metadataVersionKey)
+	t.using, t.used = nil, nil
+	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
 // Catalog returns the catalog as of the transaction's read version.
@@ -198,15 +200,18 @@ func (t *Txn) Catalog() (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t.expected != nil && !bytes.Equal(t.expected.version, v) {
-		return nil, fdb.Error{Code: ErrNotCommitted}
-	}
 	c := t.db.catalog.Load()
 	if c == nil || !bytes.Equal(c.version, v) {
 		if c, err = t.db.loadCatalog(t.tr, v); err != nil {
 			return nil, err
 		}
 		t.db.catalog.Store(c)
+	}
+	// After Refresh the catalog may be newer than what was used so far.
+	for _, tab := range t.used {
+		if now := c.Table(tab.Schema, tab.Name); !tab.Temporary && now != tab && (now == nil || !bytes.Equal(now.encoded, tab.encoded)) {
+			return nil, fdb.Error{Code: ErrNotCommitted}
+		}
 	}
 	t.catalog = c
 	return c, nil
@@ -217,6 +222,15 @@ func (t *Txn) Catalog() (*Catalog, error) {
 func (t *Txn) Commit() error {
 	version := int64(0)
 	if t.dirty {
+		// Whoever changes the definition of a table that was used wins.
+		for _, tab := range t.used {
+			if tab.Temporary {
+				continue
+			}
+			if err := t.tr.AddReadConflictKey(t.db.ks.table(tab.Schema, tab.Name)); err != nil {
+				return err
+			}
+		}
 		if err := t.tr.Commit().Get(); err != nil {
 			return err
 		}
@@ -293,6 +307,7 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 		if err := json.Unmarshal(kv.Value, def); err != nil {
 			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
 		}
+		def.encoded = kv.Value
 		def.bind(d.ks, schema, name)
 		s := c.Schemas[schema]
 		if s == nil {

@@ -23,7 +23,12 @@ start() {
   bin/fundb -cluster-file "$DIR/$1/fdb.cluster" -fdb-client-threads 4 \
     -fdb-client-library "$PWD/build/fdb/dist/lib/libfdb_c.so" 2>> fundb.log &
   FUNDB=$!
-  sleep 5
+  # After a restart, storage processes first catch up with the log.
+  until sleep 5; build/fdb/dist/bin/fdbcli -C "$DIR/$1/fdb.cluster" --exec "status json" | python3 -c '
+import json, sys
+lags = [r["data_lag"]["seconds"] for p in json.load(sys.stdin)["cluster"]["processes"].values()
+        for r in p["roles"] if r["role"] == "storage"]
+sys.exit(not lags or max(lags) > 2)' 2> /dev/null; do :; done
 }
 stop() { kill "$FUNDB"; wait "$FUNDB" || true; scripts/cluster.sh stop "$DIR/$1"; sleep 5; }
 small() { DB=sbtest TABLES=1 SIZE=1000000 bench/sysbench.sh "$@"; }

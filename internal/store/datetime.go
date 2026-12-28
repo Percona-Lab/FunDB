@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -63,34 +62,112 @@ func (v Value) datetimeText() string {
 	return s
 }
 
-// ParseDatetime converts text like 2026-12-28 17:05:00.25, 2026-12-28 or
-// 20261228170500, rounded to scale digits of a second.
+// ParseDatetime converts text like 2026-12-28 17:05:00.25, 2026-12-28T17:05Z or
+// 20261228170500, rounded to scale digits of a second. Like MySQL it takes any
+// punctuation between numbers and ignores what follows the last one. A time zone
+// offset such as +02:00 is applied, as the session time zone is always UTC.
 func ParseDatetime(s string, scale int) (Value, bool) {
+	v, _, ok := parseTime(s, scale)
+	return v, ok
+}
+
+// ParseExactDatetime is ParseDatetime for text without anything after the last
+// number.
+func ParseExactDatetime(s string, scale int) (Value, bool) {
+	v, rest, ok := parseTime(s, scale)
+	return v, ok && strings.TrimSpace(rest) == ""
+}
+
+func parseTime(s string, scale int) (v Value, rest string, ok bool) {
+	isDigit := func(i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
 	s = strings.TrimSpace(s)
-	if len(s) == 8 || len(s) == 14 {
-		if _, err := strconv.ParseUint(s, 10, 64); err == nil {
-			d := s[:4] + "-" + s[4:6] + "-" + s[6:8]
-			if len(s) == 14 {
-				d += " " + s[8:10] + ":" + s[10:12] + ":" + s[12:]
+	run := 0
+	for isDigit(run) || run < len(s) && s[run] == 'T' {
+		run++
+	}
+	// Without separators every number has a fixed width.
+	compact := run == len(s) || s[run] == '.'
+	width := 2
+	if compact && (run == 4 || run == 8 || run >= 14) {
+		width = 4
+	}
+	var f [6]int
+	us, fields, yearDigits, end := 0, 0, 0, 0 // end: of what is understood
+	at := 0
+	for ; fields < 6 && isDigit(at); fields++ {
+		from := at
+		for isDigit(at) && (!compact || at-from < width) {
+			if f[fields] = f[fields]*10 + int(s[at]-'0'); f[fields] > 999999 {
+				return v, "", false
 			}
-			s = d
+			at++
 		}
-	}
-	if strings.HasPrefix(s, "0000-00-00") && strings.Trim(s[10:], " T0:.") == "" {
-		return Value{K: Datetime, Scale: uint8(scale)}, true
-	}
-	s = strings.Replace(s, "T", " ", 1)
-	for _, layout := range []string{"2006-1-2 15:4:5", "2006-1-2 15:4", "2006-1-2"} { // fractions are accepted implicitly
-		t, err := time.Parse(layout, s)
-		if err != nil {
+		if fields == 0 {
+			yearDigits = at - from
+		}
+		width, end = 2, at
+		if fields == 2 && at < len(s) && s[at] == 'T' {
+			at++
 			continue
 		}
-		unit := time.Second
-		for range scale {
-			unit /= 10
+		if fields == 5 {
+			continue
 		}
-		t = t.Round(unit)
-		return DatetimeValue(t, scale), t.Year() <= 9999
+		for at < len(s) && (s[at] == ' ' || s[at] > ' ' && s[at] < 127 && !isDigit(at) && (s[at]|0x20 < 'a' || s[at]|0x20 > 'z')) {
+			if s[at] == ' ' && fields != 2 {
+				return v, "", false
+			}
+			at++
+		}
+		end = at
 	}
-	return Value{}, false
+	if fields == 6 {
+		if end < len(s) && s[end] == '.' {
+			end++
+			for n := 0; isDigit(end); n++ {
+				switch d := int(s[end] - '0'); {
+				case n < 6:
+					us = us*10 + d
+				case n == 6 && d >= 5:
+					us++
+				}
+				end++
+				if !isDigit(end) {
+					for n++; n < 6; n++ {
+						us *= 10
+					}
+					break
+				}
+			}
+		}
+	}
+	if yearDigits == 2 && f != [6]int{} {
+		if f[0] += 1900; f[0] < 1970 {
+			f[0] += 100
+		}
+	}
+	if rest = s[end:]; fields < 3 || f[1] > 12 || f[2] > 31 || f[3] > 23 || f[4] > 59 || f[5] > 59 || f[0] > 9999 {
+		return v, rest, false
+	}
+	if f == [6]int{} {
+		return Value{K: Datetime, Scale: uint8(scale)}, rest, true
+	}
+	t := time.Date(f[0], time.Month(f[1]), f[2], f[3], f[4], f[5], us*1000, time.UTC)
+	if f[1] == 0 || f[2] == 0 || us < 1e6 && t.Day() != f[2] {
+		return v, rest, false // such as 2026-02-30
+	}
+	if fields == 6 && rest != "" && (rest[0] == '+' || rest[0] == '-') {
+		zone, err := time.Parse("-07:00", rest)
+		if err != nil {
+			return v, rest, false
+		}
+		_, offset := zone.Zone()
+		t, rest = t.Add(-time.Duration(offset)*time.Second), ""
+	}
+	unit := time.Second
+	for range scale {
+		unit /= 10
+	}
+	t = t.Round(unit)
+	return DatetimeValue(t, scale), rest, t.Year() <= 9999
 }

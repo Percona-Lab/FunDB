@@ -1,0 +1,12 @@
+1	percona	tpcc	uniform	1	316	9046	3.16	9.73	34	6
+1	percona	tpcc	uniform	16	2869	81762	5.57	19.65	365	64
+1	percona	tpcc	uniform	64	4227	120103	15.13	87.56	525	83
+1	fundb	tpcc	uniform	1	98	2777	10.19	24.83	9	8
+1	fundb	tpcc	uniform	16	913	25933	17.51	54.83	125	65
+1	fundb	tpcc	uniform	64	1206	34218	52.98	257.95	164	79
+2	fundb	tpcc	uniform	1	99	2864	10.08	25.28	11	8
+2	fundb	tpcc	uniform	16	903	25767	17.71	54.83	111	64
+2	fundb	tpcc	uniform	64	1188	33766	53.73	253.35	163	77
+2	percona	tpcc	uniform	1	310	8840	3.22	9.73	33	6
+2	percona	tpcc	uniform	16	2781	79055	5.75	20.74	375	63
+2	percona	tpcc	uniform	64	4101	116916	15.59	89.16	582	82

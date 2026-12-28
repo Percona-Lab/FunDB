@@ -137,15 +137,11 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection", nil), x, nil, binary)
 	}
 
-	tx, err := s.db.Begin()
+	tx, c, err := s.snapshot()
 	if err != nil {
-		return nil, toMySQL(err)
+		return nil, err
 	}
 	defer tx.Rollback()
-	c, err := tx.Catalog()
-	if err != nil {
-		return nil, toMySQL(err)
-	}
 	schema := cmp.Or(x.DBName, s.schema)
 	switch x.Tp {
 	case ast.ShowDatabases:

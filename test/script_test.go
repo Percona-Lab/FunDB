@@ -55,8 +55,13 @@ func TestScripts(t *testing.T) {
 				t.Fatalf("%d results, %d expected", len(g), len(w))
 			}
 			for i := range g {
-				if g[i] != w[i] {
-					t.Errorf("FunDB:\n> %s\nMySQL:\n> %s", g[i], w[i])
+				a, b := strings.Split(g[i], "\n"), strings.Split(w[i], "\n")
+				for n := range max(len(a), len(b)) {
+					a, b := strings.Join(a[min(n, len(a)):min(n+1, len(a))], ""), strings.Join(b[min(n, len(b)):min(n+1, len(b))], "")
+					if a != b {
+						t.Errorf("%s\nFunDB line %d: %s\nMySQL line %d: %s", w[i], n, a, n, b)
+						break
+					}
 				}
 			}
 		})

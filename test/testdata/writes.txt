@@ -118,3 +118,13 @@ error 1048
   "a!"
 > SET SESSION sql_mode = 'NO_SUCH_MODE'
 error 1231
+> /* another */
+> SET SESSION sql_mode = DEFAULT
+> /*!40101 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */
+> /*!80000 SET SESSION information_schema_stats_expiry=0 */
+> SET SQL_QUOTE_SHOW_CREATE=1
+> SET SESSION character_set_results = 'binary'
+> SELECT name FROM o WHERE name = 'a'
+  name
+  "a"
+> SET SESSION character_set_results = 'utf8mb4'

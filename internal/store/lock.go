@@ -172,10 +172,25 @@ func after(k fdb.Key) fdb.Key { return append(k[:len(k):len(k)], 0) }
 
 // ForgetReads drops what the current statement has read so far, because it
 // will run again.
-func (t *Txn) ForgetReads() { t.spans = nil }
+func (t *Txn) ForgetReads() { t.spans, t.using = nil, nil }
+
+// use notes that the current statement depends on the definition of tab.
+func (t *Txn) use(tab *Table) {
+	t.spansMu.Lock()
+	if !slices.Contains(t.using, tab) {
+		t.using = append(t.using, tab)
+	}
+	t.spansMu.Unlock()
+}
 
 // KeepReads makes the transaction depend on what the statement has read.
 func (t *Txn) KeepReads() error {
+	for _, tab := range t.using {
+		if !slices.Contains(t.used, tab) {
+			t.used = append(t.used, tab)
+		}
+	}
+	t.using = nil
 	for _, s := range t.spans {
 		if s.begin == nil {
 			continue // nothing consumed
@@ -240,10 +255,7 @@ func (t *Txn) Refresh() error {
 		tr.SetReadVersion(at)
 	}
 	t.tr, t.readAt = tr, at
-	t.version = tr.Get(metadataVersionKey)
-	if t.catalog != nil && (t.dirty || len(t.reads) > 0 || t.split) {
-		t.expected = t.catalog
-	}
+	t.version = tr.Snapshot().Get(metadataVersionKey)
 	t.catalog = nil
 	for _, s := range t.reads {
 		if err := tr.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {

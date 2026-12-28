@@ -41,3 +41,12 @@ SELECT name, val FROM o WHERE val < 13 OR val > 1000 ORDER BY name;
 SET SESSION sql_mode = 'ANSI_QUOTES,PIPES_AS_CONCAT';
 SELECT "name" || '!' FROM "o" WHERE "name" = 'a';
 SET SESSION sql_mode = 'NO_SUCH_MODE';
+-- comments and the settings of mysqldump
+/* another */;
+SET SESSION sql_mode = DEFAULT;
+/*!40101 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
+/*!80000 SET SESSION information_schema_stats_expiry=0 */;
+SET SQL_QUOTE_SHOW_CREATE=1;
+SET SESSION character_set_results = 'binary';
+SELECT name FROM o WHERE name = 'a';
+SET SESSION character_set_results = 'utf8mb4';

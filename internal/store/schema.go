@@ -116,6 +116,7 @@ type Table struct {
 	Name      string `json:"-"`
 	Temporary bool   `json:"-"`
 
+	encoded   []byte // the definition as it is stored
 	rowPrefix []byte
 	bigPrefix []byte // parts of rows too large for one value
 	autoKey   fdb.Key

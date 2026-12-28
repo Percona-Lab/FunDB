@@ -592,3 +592,91 @@ func TestTemporaryTableIsPrivate(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestUniqueIndexUnderLoad builds a unique index while others insert rows with
+// the same keys. Either the build or the inserts must fail.
+func TestUniqueIndexUnderLoad(t *testing.T) {
+	c := open(t, false)
+	const rounds = 60
+	var took time.Duration
+	built := 0
+	for round := range rounds {
+		exec(t, c, "DROP TABLE IF EXISTS t")
+		exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, u INT)")
+		const n = 2100 // more than are indexed at once
+		q := "INSERT INTO t VALUES (0,0)"
+		for i := 1; i < n; i++ {
+			q += fmt.Sprintf(",(%d,%d)", i*2, i)
+		}
+		exec(t, c, q)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			// This row comes first in the table, and its key last. So it may
+			// arrive after the build has passed its place.
+			time.Sleep(took * time.Duration(round) / rounds)
+			if _, err := c.Exec("INSERT INTO t VALUES (1,?)", n-1); err != nil && !hasCode(err, 1062) {
+				t.Error(err)
+			}
+		})
+		start := time.Now()
+		_, err := c.Exec("CREATE UNIQUE INDEX u ON t(u)")
+		took = max(took, time.Since(start))
+		wg.Wait()
+		if err == nil {
+			built++
+			want(t, c, []string{}, "SELECT u FROM t IGNORE INDEX (u) GROUP BY u HAVING COUNT(*) > 1")
+		} else if !hasCode(err, 1062) {
+			t.Error(err)
+		}
+		if rows, bad, err := db.CheckTable(t.Name(), "t"); err != nil || len(bad) > 0 {
+			t.Fatalf("round %d, %d rows: %v %v", round, rows, err, bad)
+		}
+	}
+	if built == 0 || built == rounds {
+		t.Errorf("%d of %d indexes built", built, rounds)
+	}
+}
+
+// TestDDLAndTransactions checks that DDL aborts the transactions that have used
+// the same table, and no others.
+func TestDDLAndTransactions(t *testing.T) {
+	c := open(t, true)
+	for _, n := range []string{"a", "b"} {
+		exec(t, c, "CREATE TABLE "+n+" (id INT PRIMARY KEY, v INT)")
+		exec(t, c, "INSERT INTO "+n+" VALUES (1,1),(2,2)")
+	}
+	begin := func() *sql.Tx {
+		tx, err := c.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	tx := begin()
+	exec(t, tx, "UPDATE a SET v=10 WHERE id=1")
+	exec(t, c, "ALTER TABLE b ADD COLUMN w INT")
+	exec(t, c, "CREATE TABLE other (id INT)")
+	want(t, tx, []string{"1|10"}, "SELECT * FROM a WHERE id=1")
+	// This statement starts from the old catalog and moves to a new version.
+	exec(t, c, "UPDATE a SET v=20 WHERE id=2")
+	exec(t, tx, "UPDATE a SET v=v+1")
+	if err := tx.Commit(); err != nil {
+		t.Errorf("DDL on another table: %v", err)
+	}
+	want(t, c, []string{"1|11", "2|21"}, "SELECT * FROM a")
+
+	for _, ddl := range []string{"ALTER TABLE a ADD COLUMN w INT", "RENAME TABLE a TO c, b TO a", "TRUNCATE TABLE a", "DROP TABLE a"} {
+		tx = begin()
+		exec(t, tx, "INSERT INTO a (id) VALUES (3)")
+		exec(t, c, ddl)
+		wantCode(t, tx.Commit(), 1213, "commit after "+ddl)
+	}
+	tx = begin()
+	want(t, tx, []string{"1|11|NULL", "2|21|NULL"}, "SELECT * FROM c")
+	exec(t, c, "TRUNCATE TABLE c")
+	exec(t, c, "INSERT INTO c VALUES (5,5,5)")
+	exec(t, tx, "INSERT INTO other VALUES (1)")
+	wantCode(t, tx.Commit(), 1213, "commit after reading what was truncated")
+	want(t, c, []string{"5|5|5"}, "SELECT * FROM c")
+	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM other")
+}
