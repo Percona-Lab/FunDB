@@ -1,0 +1,182 @@
+package store
+
+import (
+	"strings"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+)
+
+// ColumnType is the storage type of a column.
+type ColumnType string
+
+const (
+	TinyInt   ColumnType = "tinyint"
+	SmallInt  ColumnType = "smallint"
+	MediumInt ColumnType = "mediumint"
+	IntType   ColumnType = "int"
+	BigInt    ColumnType = "bigint"
+	Char      ColumnType = "char"
+	Varchar   ColumnType = "varchar"
+)
+
+// IsInteger reports whether the type is one of the integer types.
+func (t ColumnType) IsInteger() bool { return t != Char && t != Varchar }
+
+// Column describes one table column. ID is stable for the life of the table
+// and is what stored rows refer to.
+type Column struct {
+	ID       int        `json:"id"`
+	Name     string     `json:"name"`
+	Type     ColumnType `json:"type"`
+	Unsigned bool       `json:"unsigned,omitempty"`
+	Length   int        `json:"length,omitempty"` // CHAR/VARCHAR length in characters
+	NotNull  bool       `json:"not_null,omitempty"`
+	AutoInc  bool       `json:"auto_increment,omitempty"`
+	Default  *Value     `json:"default,omitempty"` // nil: no default was declared
+}
+
+// IndexState tells which statements may rely on an index.
+type IndexState string
+
+const (
+	// IndexBuilding indexes are maintained by writers while existing rows are
+	// still being backfilled.
+	IndexBuilding IndexState = "building"
+	IndexPublic   IndexState = "public"
+)
+
+// Index is a secondary index. Columns holds positions in Table.Columns.
+type Index struct {
+	ID      int64      `json:"id"`
+	Name    string     `json:"name"`
+	Unique  bool       `json:"unique,omitempty"`
+	Columns []int      `json:"columns"`
+	State   IndexState `json:"state"`
+
+	prefix []byte
+}
+
+// Table is an immutable table definition. DDL replaces it, never edits it.
+type Table struct {
+	ID          int64     `json:"id"`
+	Columns     []*Column `json:"columns"`
+	PrimaryKey  []int     `json:"primary_key"` // positions in Columns
+	Indexes     []*Index  `json:"indexes,omitempty"`
+	NextIndexID int64     `json:"next_index_id"`
+
+	Schema string `json:"-"`
+	Name   string `json:"-"`
+
+	rowPrefix []byte
+	autoKey   fdb.Key
+	byName    map[string]int
+	byID      map[int]int
+	inPK      []bool
+	autoCol   int
+}
+
+// Column returns the position of a column by case-insensitive name, or -1.
+func (t *Table) Column(name string) int {
+	if i, ok := t.byName[strings.ToLower(name)]; ok {
+		return i
+	}
+	return -1
+}
+
+// Index returns the named index, or nil.
+func (t *Table) Index(name string) *Index {
+	for _, ix := range t.Indexes {
+		if strings.EqualFold(ix.Name, name) {
+			return ix
+		}
+	}
+	return nil
+}
+
+// AutoIncrement returns the position of the AUTO_INCREMENT column, or -1.
+func (t *Table) AutoIncrement() int { return t.autoCol }
+
+// InPrimaryKey reports whether column i is part of the primary key.
+func (t *Table) InPrimaryKey(i int) bool { return t.inPK[i] }
+
+// bind fills in the derived fields after the definition is decoded.
+func (t *Table) bind(ks keyspace, schema, name string) {
+	t.Schema, t.Name = schema, name
+	t.rowPrefix = ks.rows(t.ID)
+	t.autoKey = ks.autoIncrement(t.ID)
+	t.byName = make(map[string]int, len(t.Columns))
+	t.byID = make(map[int]int, len(t.Columns))
+	t.inPK = make([]bool, len(t.Columns))
+	t.autoCol = -1
+	for i, c := range t.Columns {
+		t.byName[strings.ToLower(c.Name)] = i
+		t.byID[c.ID] = i
+		if c.AutoInc {
+			t.autoCol = i
+		}
+	}
+	for _, i := range t.PrimaryKey {
+		t.inPK[i] = true
+	}
+	for _, ix := range t.Indexes {
+		ix.prefix = ks.index(t.ID, ix.ID)
+	}
+}
+
+// Schema is a MySQL database.
+type Schema struct {
+	Name   string
+	Tables map[string]*Table
+}
+
+// Catalog is an immutable snapshot of every schema, valid as long as the
+// cluster's metadata version equals the one it was loaded at.
+type Catalog struct {
+	version []byte
+	Schemas map[string]*Schema
+}
+
+// Table looks up a table; both results are nil-safe.
+func (c *Catalog) Table(schema, name string) *Table {
+	if s := c.Schemas[schema]; s != nil {
+		return s.Tables[name]
+	}
+	return nil
+}
+
+// keyspace builds FunDB keys. Everything lives under one tuple-encoded prefix
+// so that several FunDB instances, or other layers, can share a cluster.
+//
+//	(ks, "m", "id")                         next object id
+//	(ks, "m", "s", schema)                  schema marker
+//	(ks, "m", "t", schema, table)           table definition (JSON)
+//	(ks, "a", tableID)                      next AUTO_INCREMENT value
+//	(ks, "r", tableID, pk...)               row
+//	(ks, "i", tableID, indexID, cols..., pk...)  non-unique index entry
+//	(ks, "i", tableID, indexID, cols...)         unique index entry -> pk
+type keyspace string
+
+func (k keyspace) key(e ...tuple.TupleElement) fdb.Key {
+	return append(tuple.Tuple{string(k)}.Pack(), tuple.Tuple(e).Pack()...)
+}
+
+func (k keyspace) nextID() fdb.Key                { return k.key("m", "id") }
+func (k keyspace) schemas() fdb.Key               { return k.key("m", "s") }
+func (k keyspace) schema(s string) fdb.Key        { return k.key("m", "s", s) }
+func (k keyspace) tables() fdb.Key                { return k.key("m", "t") }
+func (k keyspace) table(s, t string) fdb.Key      { return k.key("m", "t", s, t) }
+func (k keyspace) autoIncrement(id int64) fdb.Key { return k.key("a", id) }
+func (k keyspace) rows(id int64) []byte           { return k.key("r", id) }
+func (k keyspace) index(id, ix int64) []byte      { return k.key("i", id, ix) }
+func (k keyspace) indexes(id int64) []byte        { return k.key("i", id) }
+
+// prefixRange covers every key that extends prefix with tuple elements.
+func prefixRange(prefix []byte) fdb.KeyRange {
+	return fdb.KeyRange{Begin: appendKey(prefix, 0x00), End: appendKey(prefix, 0xff)}
+}
+
+func appendKey(prefix []byte, suffix ...byte) fdb.Key {
+	k := make([]byte, 0, len(prefix)+len(suffix))
+	return append(append(k, prefix...), suffix...)
+}

@@ -1,0 +1,233 @@
+// Package store maps SQL tables onto FoundationDB keys and transactions.
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+)
+
+// APIVersion is the FoundationDB API version FunDB is written against.
+const APIVersion = 900
+
+// FoundationDB error codes FunDB treats specially.
+const (
+	ErrTransactionTooOld     = 1007
+	ErrFutureVersion         = 1009
+	ErrNotCommitted          = 1020
+	ErrCommitUnknownResult   = 1021
+	ErrTransactionCancelled  = 1025
+	ErrTransactionTimedOut   = 1031
+	ErrProcessBehind         = 1037
+	ErrTransactionTooLarge   = 2101
+	ErrKeyTooLarge           = 2102
+	ErrValueTooLarge         = 2103
+	transactionTimeoutMillis = 30000
+)
+
+// metadataVersionKey changes with every DDL statement. FoundationDB sends its
+// value along with each read version, so checking it costs no extra round trip.
+var metadataVersionKey = fdb.Key("\xff/metadataVersion")
+
+// Options configures Open.
+type Options struct {
+	ClusterFile string
+	Keyspace    string
+	// ClientLibrary and ClientThreads run several FoundationDB client network
+	// threads, each on its own copy of libfdb_c. Threads <= 1 uses the linked library.
+	ClientLibrary string
+	ClientThreads int
+}
+
+// DB is a FunDB keyspace in a FoundationDB cluster.
+type DB struct {
+	handles []fdb.Database
+	next    atomic.Uint64
+	ks      keyspace
+	catalog atomic.Pointer[Catalog]
+
+	autoMu sync.Mutex
+	auto   map[int64]*allocator
+}
+
+// Open connects to FoundationDB. It may be called once per process.
+func Open(o Options) (*DB, error) {
+	if err := fdb.APIVersion(APIVersion); err != nil {
+		return nil, err
+	}
+	threads := max(o.ClientThreads, 1)
+	if threads > 1 {
+		if o.ClientLibrary == "" {
+			return nil, errors.New("several FoundationDB client threads need the path of libfdb_c")
+		}
+		n := fdb.Options()
+		for _, err := range []error{
+			n.SetExternalClientLibrary(o.ClientLibrary),
+			n.SetClientThreadsPerVersion(int64(threads)),
+			n.SetDisableLocalClient(),
+		} {
+			if err != nil {
+				return nil, fmt.Errorf("configure FoundationDB client threads: %w", err)
+			}
+		}
+	}
+	d := &DB{ks: keyspace(o.Keyspace), auto: map[int64]*allocator{}}
+	for i := range threads {
+		h, err := openHandle(o.ClusterFile, i)
+		if err != nil {
+			return nil, fmt.Errorf("open FoundationDB cluster: %w", err)
+		}
+		if err := h.Options().SetTransactionTimeout(transactionTimeoutMillis); err != nil {
+			return nil, err
+		}
+		d.handles = append(d.handles, h)
+	}
+	return d, nil
+}
+
+// openHandle opens the i-th database handle. The client library binds each
+// handle to one network thread, but the Go binding returns the same handle for
+// the same cluster file, so further handles use the file's connection string.
+func openHandle(clusterFile string, i int) (fdb.Database, error) {
+	if i == 0 {
+		return fdb.OpenDatabase(clusterFile)
+	}
+	if clusterFile == "" {
+		if clusterFile = os.Getenv("FDB_CLUSTER_FILE"); clusterFile == "" {
+			clusterFile = "/etc/foundationdb/fdb.cluster"
+		}
+	}
+	b, err := os.ReadFile(clusterFile)
+	if err != nil {
+		return fdb.Database{}, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
+			return fdb.OpenWithConnectionString(line)
+		}
+	}
+	return fdb.Database{}, fmt.Errorf("no connection string in %s", clusterFile)
+}
+
+// CachedCatalog returns the last catalog seen, which may be stale or nil.
+func (d *DB) CachedCatalog() *Catalog { return d.catalog.Load() }
+
+// Txn is one FoundationDB transaction plus the catalog it runs against.
+type Txn struct {
+	db      *DB
+	tr      fdb.Transaction
+	version fdb.FutureByteSlice
+	catalog *Catalog
+	dirty   bool
+}
+
+// Begin starts a transaction.
+func (d *DB) Begin() (*Txn, error) {
+	h := d.handles[0]
+	if len(d.handles) > 1 {
+		h = d.handles[d.next.Add(1)%uint64(len(d.handles))]
+	}
+	tr, err := h.CreateTransaction()
+	if err != nil {
+		return nil, err
+	}
+	t := &Txn{db: d, tr: tr}
+	t.start()
+	return t, nil
+}
+
+// start requests the metadata version. The read is not a snapshot read: it
+// makes any transaction that writes conflict with concurrent DDL.
+func (t *Txn) start() {
+	t.catalog, t.dirty = nil, false
+	t.version = t.tr.Get(metadataVersionKey)
+}
+
+// Catalog returns the catalog as of the transaction's read version.
+func (t *Txn) Catalog() (*Catalog, error) {
+	if t.catalog != nil {
+		return t.catalog, nil
+	}
+	v, err := t.version.Get()
+	if err != nil {
+		return nil, err
+	}
+	c := t.db.catalog.Load()
+	if c == nil || !bytes.Equal(c.version, v) {
+		if c, err = t.db.loadCatalog(t.tr, v); err != nil {
+			return nil, err
+		}
+		t.db.catalog.Store(c)
+	}
+	t.catalog = c
+	return c, nil
+}
+
+// Commit commits the transaction's writes, if it has any.
+func (t *Txn) Commit() error {
+	if !t.dirty {
+		return nil
+	}
+	return t.tr.Commit().Get()
+}
+
+// Rollback abandons the transaction.
+func (t *Txn) Rollback() { t.tr.Cancel() }
+
+// Retry waits as FoundationDB advises after err and restarts the transaction.
+// It returns an error if err is not retryable.
+func (t *Txn) Retry(err fdb.Error) error {
+	if e := t.tr.OnError(err).Get(); e != nil {
+		return e
+	}
+	t.start()
+	return nil
+}
+
+func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
+	c := &Catalog{version: version, Schemas: map[string]*Schema{}}
+	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}
+	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)
+	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
+	kvs, err := schemas.GetSliceWithError()
+	if err != nil {
+		return nil, err
+	}
+	for _, kv := range kvs {
+		t, err := tuple.Unpack(kv.Key[len(d.ks.schemas()):])
+		if err != nil {
+			return nil, err
+		}
+		name := t[0].(string)
+		c.Schemas[name] = &Schema{Name: name, Tables: map[string]*Table{}}
+	}
+	if kvs, err = tables.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	for _, kv := range kvs {
+		t, err := tuple.Unpack(kv.Key[len(d.ks.tables()):])
+		if err != nil {
+			return nil, err
+		}
+		schema, name := t[0].(string), t[1].(string)
+		def := &Table{}
+		if err := json.Unmarshal(kv.Value, def); err != nil {
+			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
+		}
+		def.bind(d.ks, schema, name)
+		s := c.Schemas[schema]
+		if s == nil {
+			return nil, fmt.Errorf("table %s.%s has no schema", schema, name)
+		}
+		s.Tables[name] = def
+	}
+	return c, nil
+}

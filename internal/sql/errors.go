@@ -1,0 +1,65 @@
+package sql
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/go-mysql-org/go-mysql/mysql"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+func unsupported(what string) error {
+	return mysql.NewError(mysql.ER_NOT_SUPPORTED_YET, "This version of FunDB doesn't yet support "+what)
+}
+
+// retryable reports whether an autocommit statement that failed with e may be
+// run again. A commit with an unknown result may have taken effect, so running
+// the statement again could apply it twice.
+func retryable(e fdb.Error) bool {
+	switch e.Code {
+	case store.ErrNotCommitted, store.ErrTransactionTooOld, store.ErrFutureVersion, store.ErrProcessBehind:
+		return true
+	case store.ErrCommitUnknownResult, store.ErrTransactionTimedOut, store.ErrTransactionTooLarge,
+		store.ErrKeyTooLarge, store.ErrValueTooLarge, store.ErrTransactionCancelled:
+		return false
+	}
+	return true // fdb_transaction_on_error makes the final decision
+}
+
+// toMySQL maps storage errors to the MySQL errors applications know.
+func toMySQL(err error) error {
+	var my *mysql.MyError
+	if err == nil || errors.As(err, &my) {
+		return err
+	}
+	var dup *store.DuplicateKeyError
+	if errors.As(err, &dup) {
+		return mysql.NewError(mysql.ER_DUP_ENTRY, dup.Error())
+	}
+	var fe fdb.Error
+	if !errors.As(err, &fe) {
+		return mysql.NewError(mysql.ER_UNKNOWN_ERROR, err.Error())
+	}
+	detail := fmt.Sprintf(" (FoundationDB error %d: %s)", fe.Code, fe.Error())
+	switch fe.Code {
+	case store.ErrNotCommitted:
+		return mysql.NewDefaultError(mysql.ER_LOCK_DEADLOCK)
+	case store.ErrTransactionTooOld:
+		return mysql.NewError(mysql.ER_LOCK_DEADLOCK,
+			"Transaction exceeded FoundationDB's 5 second limit and was rolled back; try restarting transaction")
+	case store.ErrFutureVersion, store.ErrProcessBehind:
+		return mysql.NewError(mysql.ER_LOCK_DEADLOCK, "Transaction rolled back; try restarting transaction"+detail)
+	case store.ErrTransactionTimedOut:
+		return mysql.NewError(mysql.ER_LOCK_WAIT_TIMEOUT, "Transaction timed out and was rolled back"+detail)
+	case store.ErrCommitUnknownResult:
+		return mysql.NewError(mysql.ER_ERROR_DURING_COMMIT,
+			"Lost contact during COMMIT; the transaction may or may not have been applied"+detail)
+	case store.ErrTransactionTooLarge:
+		return mysql.NewError(mysql.ER_TRANS_CACHE_FULL, "Transaction exceeds FoundationDB's 10 MB limit and was rolled back")
+	case store.ErrValueTooLarge:
+		return mysql.NewError(mysql.ER_TOO_BIG_ROWSIZE, "Row exceeds FoundationDB's 100 kB value limit")
+	}
+	return mysql.NewError(mysql.ER_UNKNOWN_ERROR, "Storage error"+detail)
+}

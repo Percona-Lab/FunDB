@@ -1,0 +1,97 @@
+package store
+
+import (
+	"encoding/binary"
+	"math"
+	"sync"
+)
+
+// autoIncrementBlock is how many ids a server reserves at a time. Ids left in
+// a block when the server stops are lost, as MySQL also allows.
+const autoIncrementBlock = 1000
+
+// allocator hands out AUTO_INCREMENT values of one table from the block
+// [next, end) that this server has reserved in FoundationDB.
+type allocator struct {
+	mu        sync.Mutex
+	next, end uint64
+}
+
+func (d *DB) allocator(tableID int64) *allocator {
+	d.autoMu.Lock()
+	defer d.autoMu.Unlock()
+	a := d.auto[tableID]
+	if a == nil {
+		a = &allocator{}
+		d.auto[tableID] = a
+	}
+	return a
+}
+
+// AllocateIDs reserves n consecutive AUTO_INCREMENT values and returns the
+// first. Reservations are not undone when the statement fails.
+func (d *DB) AllocateIDs(t *Table, n uint64) (uint64, error) {
+	a := d.allocator(t.ID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.end-a.next < n {
+		first, end, err := d.reserveIDs(t, 0, max(n-(a.end-a.next), autoIncrementBlock), n)
+		if err != nil {
+			return 0, err
+		}
+		// Keep the rest of the old block only if the new one continues it.
+		if first != a.end || a.end == 0 {
+			a.next = first
+		}
+		a.end = end
+	}
+	first := a.next
+	a.next += n
+	return first, nil
+}
+
+// NoteID makes later automatic values larger than an explicitly inserted one.
+func (d *DB) NoteID(t *Table, id uint64) error {
+	a := d.allocator(t.ID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case id < a.next:
+		return nil
+	case id < a.end:
+		a.next = id + 1
+		return nil
+	case id == math.MaxUint64:
+		return nil // no larger value exists; allocation reports exhaustion
+	}
+	next, end, err := d.reserveIDs(t, id+1, autoIncrementBlock, 0)
+	if err != nil {
+		return err
+	}
+	a.next, a.end = next, end
+	return nil
+}
+
+// reserveIDs moves the table's stored counter past a block starting at or
+// after atLeast. If the block may not adjoin the caller's, whole is the
+// smallest block that serves the caller on its own.
+func (d *DB) reserveIDs(t *Table, atLeast, size, whole uint64) (first, end uint64, err error) {
+	size = max(size, whole)
+	err = d.update(func(tx *Txn) error {
+		b, err := tx.tr.Get(t.autoKey).Get()
+		if err != nil {
+			return err
+		}
+		first = 1
+		if len(b) == 8 {
+			first = binary.BigEndian.Uint64(b)
+		}
+		first = max(first, atLeast, 1)
+		if end = first + size; end < first {
+			end = math.MaxUint64
+		}
+		tx.set(t.autoKey, binary.BigEndian.AppendUint64(nil, end))
+		return nil
+	})
+	return first, end, err
+}

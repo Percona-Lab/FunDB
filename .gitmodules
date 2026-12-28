@@ -1,0 +1,4 @@
+[submodule "third_party/foundationdb"]
+	path = third_party/foundationdb
+	url = https://github.com/apple/foundationdb.git
+	branch = main
