@@ -56,6 +56,8 @@ type block struct {
 	texts           []string // of group, for GROUPING()
 	// pending plans the joins. It waits for conditions of the enclosing block.
 	pending func(more []*cond)
+	scope   *scope   // in which conds were compiled
+	conds   []*cond  // of WHERE and inner joins
 	subs    []*block // subqueries, for EXPLAIN
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
@@ -142,6 +144,7 @@ func (s *source) matching() []*cond {
 // cond is one conjunct of WHERE or ON.
 type cond struct {
 	*expr
+	node ast.ExprNode
 	keys []keyCond // equivalent or implied conditions an index can use
 }
 
@@ -177,6 +180,17 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 
 // conjuncts splits a condition at its ANDs and appends the parts to list.
 func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
+	before := len(list)
+	list, err := s.split(list, n)
+	for i := before; i < len(list); i++ {
+		if list[i].node == nil {
+			list[i].node = n
+		}
+	}
+	return list, err
+}
+
+func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	add := func(op opcode.Op, l, r *expr) error {
 		c, err := equality(op, l, r)
 		if err == nil {
@@ -502,6 +516,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, nil
 		}
 	}
+	b.scope, b.conds = s, conds
 	s.aggregates, s.windows = true, true
 	fields := []*ast.SelectField{{WildCard: &ast.WildCardField{}}} // TABLE t
 	if x.Fields != nil {
@@ -548,11 +563,11 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, err
 		}
 	}
+	having := s.loose
 	implied := b.group == nil && len(b.aggs) == 0 // aggregate functions only in ORDER BY, if any
 	var orderLoose [][]looseColumn
 	if x.OrderBy != nil {
 		s.clause = "order clause"
-		having := s.loose
 		s.windows = true
 		for _, item := range x.OrderBy.Items {
 			before := len(s.loose)
@@ -563,9 +578,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			b.orderBy = append(b.orderBy, orderKey{e, item.Desc})
 			orderLoose = append(orderLoose, slices.Clone(s.loose[before:]))
 		}
-		if s.windows = false; b.group == nil && len(b.aggs) > 0 {
-			s.loose = having // the order does not matter then
-		}
+		s.windows = false
 	}
 	for _, check := range s.groupings {
 		if err := check(); err != nil {
@@ -581,21 +594,33 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 		for i, loose := range orderLoose {
 			for _, l := range loose {
 				if !slices.ContainsFunc(b.out, func(o *output) bool { return o.src == l.src && o.col == l.col }) {
-					return nil, nil, mysql.NewError(3065, "Expression #"+itoa(i+1)+" of ORDER BY clause is not in SELECT list, references column '"+l.name+
+					return nil, nil, mysql.NewError(3065, "Expression #"+itoa(i+1)+" of ORDER BY clause is not in SELECT list, references column '"+b.fullName(l)+
 						"' which is not in SELECT list; this is incompatible with DISTINCT")
 				}
 			}
 		}
 	}
 	if b.grouped {
-		loose := s.loose
-		for _, o := range b.out {
-			if !slices.Contains(b.group, o.expr) {
-				loose = append(loose, o.loose...)
-			}
-		}
 		if fullGroupBy {
-			if err := b.checkGrouping(loose, conds); err != nil {
+			var loose []looseColumn
+			add := func(list []looseColumn, clause string) {
+				for _, l := range list {
+					l.clause = clause
+					loose = append(loose, l)
+				}
+			}
+			for i, o := range b.out {
+				if !slices.Contains(b.group, o.expr) {
+					add(o.loose, "#"+itoa(i+1)+" of SELECT list")
+				}
+			}
+			add(having, "having clause")
+			if b.group != nil || len(b.aggs) == 0 { // the order of one row does not matter
+				for i, list := range orderLoose {
+					add(list, "#"+itoa(i+1)+" of ORDER BY clause")
+				}
+			}
+			if err := b.checkGrouping(loose); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -653,120 +678,6 @@ func (b *block) fieldOf(o *output) *mysql.Field {
 		return columnField(b.sources[o.src].table, o.col, o.name, o.typ)
 	}
 	return typeField(o.name, o.typ)
-}
-
-// checkGrouping rejects columns outside aggregate functions that may differ
-// within a group, as ONLY_FULL_GROUP_BY does.
-func (b *block) checkGrouping(loose []looseColumn, conds []*cond) error {
-	type column struct{ src, col int }
-	fixed := map[column]bool{}
-	for _, g := range b.group {
-		if g.src >= 0 {
-			fixed[column{g.src, g.col}] = true
-		}
-	}
-	var keys []keyCond
-	for _, c := range conds {
-		keys = append(keys, c.keys...)
-	}
-	for i, s := range b.sources { // ON says nothing about the mandatory side
-		for _, c := range s.on {
-			for _, k := range c.keys {
-				if k.src == i {
-					keys = append(keys, k)
-				}
-			}
-		}
-	}
-	var equals [][]*expr
-	for _, c := range conds {
-		if c.expr != nil && c.equal != nil {
-			equals = append(equals, c.equal, []*expr{c.equal[1], c.equal[0]})
-		}
-	}
-	known := func(e *expr) bool { return sourcesOnly(e.deps) == 0 || e.src >= 0 && fixed[column{e.src, e.col}] }
-	for changed := true; changed; {
-		before := len(fixed)
-		for _, k := range keys { // a column equal to a fixed value is fixed
-			if k.op == opcode.EQ && len(k.cols) == 1 && len(k.vals) == 1 && known(k.vals[0][0]) {
-				fixed[column{k.src, k.cols[0]}] = true
-			}
-		}
-		for _, e := range equals {
-			if fixed[column{e[0].src, e[0].col}] {
-				fixed[column{e[1].src, e[1].col}] = true
-			}
-		}
-		for i, s := range b.sources { // so is every column of a row with a fixed key
-			for _, key := range s.uniqueKeys() {
-				if slices.ContainsFunc(key, func(c int) bool { return !fixed[column{i, c}] }) {
-					continue
-				}
-				for c := range s.cols {
-					fixed[column{i, c}] = true
-				}
-			}
-		}
-		changed = len(fixed) > before
-	}
-	for _, l := range loose {
-		if fixed[column{l.src, l.col}] {
-			continue
-		}
-		if b.group == nil {
-			return mysql.NewError(mysql.ER_MIX_OF_GROUP_FUNC_AND_FIELDS, "In aggregated query without GROUP BY, expression contains nonaggregated column '"+
-				l.name+"'; this is incompatible with sql_mode=only_full_group_by")
-		}
-		return mysql.NewError(mysql.ER_WRONG_FIELD_WITH_GROUP, "Expression contains nonaggregated column '"+l.name+
-			"' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by")
-	}
-	return nil
-}
-
-// uniqueKeys lists column sets that identify a row of s.
-func (s *source) uniqueKeys() [][]int {
-	if s.table != nil {
-		keys := [][]int{s.table.PrimaryKey}
-		for _, ix := range s.table.Indexes {
-			if ix.Unique && ix.State == store.IndexPublic &&
-				!slices.ContainsFunc(ix.Columns, func(c int) bool { return !s.table.Columns[c].NotNull }) {
-				keys = append(keys, ix.Columns)
-			}
-		}
-		return keys
-	}
-	d := s.derived
-	if d == nil {
-		return nil
-	}
-	if !d.grouped && len(d.sources) == 1 && len(d.windows) == 0 {
-		var keys [][]int
-	key:
-		for _, k := range d.sources[0].uniqueKeys() {
-			var out []int
-			for _, c := range k {
-				i := slices.IndexFunc(d.out, func(o *output) bool { return o.src == 0 && o.col == c })
-				if i < 0 {
-					continue key
-				}
-				out = append(out, i)
-			}
-			keys = append(keys, out)
-		}
-		return keys
-	}
-	if !d.grouped || d.rollup {
-		return nil
-	}
-	key := []int{}
-	for _, g := range d.group {
-		i := slices.IndexFunc(d.out, func(o *output) bool { return o.expr == g || g.src >= 0 && o.src == g.src && o.col == g.col })
-		if i < 0 {
-			return nil
-		}
-		key = append(key, i)
-	}
-	return [][]int{key}
 }
 
 // join chooses the order of the sources and how each is read, and assigns

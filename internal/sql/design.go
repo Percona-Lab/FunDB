@@ -170,6 +170,50 @@ func (d *design) setPrimary(parts []keyPart) error {
 
 // hide gives a table without a primary key a generated one: rows are found by
 // primary key.
+const generatedKey = "my_row_id"
+
+// generateKey adds the primary key of sql_generate_invisible_primary_key.
+func (d *design) generateKey() error {
+	if d.find(generatedKey) != nil {
+		return mysql.NewError(4108, "Failed to generate invisible primary key. Column '"+generatedKey+"' already exists.")
+	}
+	if slices.ContainsFunc(d.columns, func(c *store.Column) bool { return c.AutoInc }) {
+		return mysql.NewError(4109, "Failed to generate invisible primary key. Auto-increment column already exists.")
+	}
+	c := &store.Column{Name: generatedKey, Type: store.BigInt, Unsigned: true, NotNull: true, AutoInc: true, Invisible: true}
+	if err := d.add(c, &ast.ColumnPosition{Tp: ast.ColumnPositionFirst}); err != nil {
+		return err
+	}
+	d.primary = []*store.Column{c}
+	return nil
+}
+
+// isGenerated tells if c is a column that generateKey added.
+func (d *design) isGenerated(c *store.Column) bool {
+	return len(d.primary) == 1 && d.primary[0] == c && c.Name == generatedKey && c.Invisible && c.AutoInc
+}
+
+// isGeneratedKey tells if the primary key of t is the column of generateKey.
+func isGeneratedKey(t *store.Table) bool {
+	if len(t.PrimaryKey) != 1 {
+		return false
+	}
+	c := t.Columns[t.PrimaryKey[0]]
+	return c.Name == generatedKey && c.Invisible && c.AutoInc
+}
+
+// withoutGenerated returns t as if the column of generateKey was a hidden key.
+func withoutGenerated(t *store.Table) *store.Table {
+	if !isGeneratedKey(t) {
+		return t
+	}
+	out, hidden := *t, *t.Columns[t.PrimaryKey[0]]
+	hidden.Hidden = true
+	out.Columns = slices.Clone(t.Columns)
+	out.Columns[t.PrimaryKey[0]] = &hidden
+	return &out
+}
+
 func (d *design) hide() error {
 	c := &store.Column{Name: hiddenKey, Type: store.BigInt, Unsigned: true, NotNull: true, AutoInc: true, Hidden: true}
 	if err := d.add(c, nil); err != nil {

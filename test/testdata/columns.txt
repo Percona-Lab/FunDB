@@ -79,6 +79,14 @@ error 3750
 > show create table t2
   Table | Create Table
   "t2" | "CREATE TABLE `t2` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  `c` int NOT NULL,\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `bc` (`b`,`c`),\n  KEY `ab` (`a`,`b`),\n  KEY `z` (`c`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> show index from t2
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+  "t2" | "0" | "c" | "1" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
+  "t2" | "0" | "bc" | "1" | "b" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "YES" | NULL
+  "t2" | "0" | "bc" | "2" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
+  "t2" | "1" | "ab" | "1" | "a" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "YES" | NULL
+  "t2" | "1" | "ab" | "2" | "b" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "YES" | NULL
+  "t2" | "1" | "z" | "1" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
 > alter table t2 add unique q(a), add key b(b)
 > show create table t2
   Table | Create Table
@@ -336,4 +344,126 @@ error 1525
   "3.14152" | "3.14152" | "3.14152"
 > drop view if exists v2, v3
 > drop table if exists a1, a2, a3, au, au2, d, dt, f, p1, p2, y
+> set sql_mode=default
+> set sql_generate_invisible_primary_key=1
+> create table t1(f1 int, f2 int)
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `my_row_id` bigint unsigned NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */,\n  `f1` int DEFAULT NULL,\n  `f2` int DEFAULT NULL,\n  PRIMARY KEY (`my_row_id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "my_row_id" | "bigint unsigned" | "NO" | "PRI" | NULL | "auto_increment INVISIBLE"
+  "f1" | "int" | "YES" | "" | NULL | ""
+  "f2" | "int" | "YES" | "" | NULL | ""
+> show keys from t1
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+  "t1" | "0" | "PRIMARY" | "1" | "my_row_id" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
+> insert into t1 values(1,2),(3,4)
+> select * from t1
+  f1 | f2
+  "1" | "2"
+  "3" | "4"
+> select my_row_id,f1 from t1
+  my_row_id | f1
+  "1" | "1"
+  "2" | "3"
+> create table t2(my_row_id int, a int)
+error 4108
+> create table t2(a int unique not null, b int auto_increment, key(b))
+error 4109
+> create table t2(a int, b int auto_increment, key(b))
+error 4109
+> create table t3 as select f1 from t1
+> select my_row_id,f1 from t3
+  my_row_id | f1
+  "1" | "1"
+  "2" | "3"
+> create table t4 like t1
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `my_row_id` bigint unsigned NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */,\n  `f1` int DEFAULT NULL,\n  `f2` int DEFAULT NULL,\n  PRIMARY KEY (`my_row_id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> set show_gipk_in_create_table_and_information_schema=0
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `f1` int DEFAULT NULL,\n  `f2` int DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "f1" | "int" | "YES" | "" | NULL | ""
+  "f2" | "int" | "YES" | "" | NULL | ""
+> show keys from t1
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+> select column_name from information_schema.columns where table_name='t1'
+  COLUMN_NAME
+  "f1"
+  "f2"
+> set show_gipk_in_create_table_and_information_schema=default
+> alter table t1 drop primary key
+error 1235
+> alter table t1 drop column my_row_id
+error 1235
+> alter table t1 drop column my_row_id, drop primary key
+error 1235
+> alter table t3 alter my_row_id set visible
+> select * from t3
+  my_row_id | f1
+  "1" | "1"
+  "2" | "3"
+> alter table t4 modify my_row_id int
+error 4110
+> alter table t4 rename column my_row_id to x
+error 4110
+> alter table t4 add primary key(f1)
+error 1068
+> alter table t4 drop primary key, drop my_row_id, add primary key(f1)
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `f1` int NOT NULL,\n  `f2` int DEFAULT NULL,\n  PRIMARY KEY (`f1`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create temporary table tt(a int)
+> show create table tt
+  Table | Create Table
+  "tt" | "CREATE TEMPORARY TABLE `tt` (\n  `my_row_id` bigint unsigned NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */,\n  `a` int DEFAULT NULL,\n  PRIMARY KEY (`my_row_id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t5(a int primary key)
+> show create table t5
+  Table | Create Table
+  "t5" | "CREATE TABLE `t5` (\n  `a` int NOT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t6(a int) partition by hash(a)
+error 1235
+> update t3 set my_row_id=9 where f1=1
+> insert into t3(my_row_id,f1) values(7,7)
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> create table gg(a int)
+> show keys from gg
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+  "gg" | "0" | "PRIMARY" | "1" | "my_row_id" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
+> alter table gg drop primary key, add primary key (a)
+error 4111
+> drop index `primary` on gg
+error 1235
+> alter table gg drop primary key
+error 1235
+> set sql_generate_invisible_primary_key=off
+> alter table gg drop primary key, add primary key (a)
+error 4111
+> drop index `primary` on gg
+error 4111
+> alter table gg drop primary key
+error 4111
+> alter table gg drop column my_row_id
+> show create table gg
+  Table | Create Table
+  "gg" | "CREATE TABLE `gg` (\n  `a` int DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table gh(a int primary key, b int, unique(b,a), key(a,b))
+> drop index `primary` on gh
+> show create table gh
+  Table | Create Table
+  "gh" | "CREATE TABLE `gh` (\n  `a` int NOT NULL,\n  `b` int DEFAULT NULL,\n  UNIQUE KEY `b` (`b`,`a`),\n  KEY `a` (`a`,`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select index_name, column_name, cardinality from information_schema.statistics where table_name='gh' order by 1,2
+  INDEX_NAME | COLUMN_NAME | CARDINALITY
+  "a" | "a" | "0"
+  "a" | "b" | "0"
+  "b" | "a" | "0"
+  "b" | "b" | "0"
+> drop table if exists gg, gh, t1, t2, t3, t4, t5, t6, tt
 > set sql_mode=default

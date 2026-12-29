@@ -105,7 +105,14 @@ func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	}
 	before := *s.block
 	loose := s.loose
+	var outer [][]looseColumn
+	for o := s.outer; o != nil; o = o.outer {
+		outer = append(outer, o.loose)
+	}
 	_, err := s.arguments(x)
+	for o := s.outer; o != nil; o = o.outer {
+		o.loose, outer = outer[0], outer[1:]
+	}
 	depth := s.found
 	if err != nil || depth == 0 {
 		s.loose = loose
@@ -134,9 +141,6 @@ func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	if !at.aggregates {
 		s.loose = loose
 		return nil, nil
-	}
-	if s.inside && (s.nearest < 0 || depth < s.nearest) {
-		s.nearest = depth
 	}
 	in, err := at.aggregate(x)
 	if err != nil {

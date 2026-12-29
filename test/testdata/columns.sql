@@ -40,6 +40,7 @@ drop table if exists e, np, np2, np3, t1, t2
 set sql_mode=default
 create table t2(a int, b int, c int not null, key ab(a,b), unique bc(b,c), unique c(c), key z(c))
 show create table t2
+show index from t2
 alter table t2 add unique q(a), add key b(b)
 show create table t2
 create table t3(a int, b int, c int not null)
@@ -163,4 +164,60 @@ set sql_mode=''
 select a, b, c from f group by a order by b
 drop view if exists v2, v3
 drop table if exists a1, a2, a3, au, au2, d, dt, f, p1, p2, y
+set sql_mode=default
+set sql_generate_invisible_primary_key=1
+create table t1(f1 int, f2 int)
+show create table t1
+show columns from t1
+show keys from t1
+insert into t1 values(1,2),(3,4)
+select * from t1
+select my_row_id,f1 from t1
+create table t2(my_row_id int, a int)
+create table t2(a int unique not null, b int auto_increment, key(b))
+create table t2(a int, b int auto_increment, key(b))
+create table t3 as select f1 from t1
+select my_row_id,f1 from t3
+create table t4 like t1
+show create table t4
+set show_gipk_in_create_table_and_information_schema=0
+show create table t1
+show columns from t1
+show keys from t1
+select column_name from information_schema.columns where table_name='t1'
+set show_gipk_in_create_table_and_information_schema=default
+alter table t1 drop primary key
+alter table t1 drop column my_row_id
+alter table t1 drop column my_row_id, drop primary key
+alter table t3 alter my_row_id set visible
+select * from t3
+alter table t4 modify my_row_id int
+alter table t4 rename column my_row_id to x
+alter table t4 add primary key(f1)
+alter table t4 drop primary key, drop my_row_id, add primary key(f1)
+show create table t4
+create temporary table tt(a int)
+show create table tt
+create table t5(a int primary key)
+show create table t5
+create table t6(a int) partition by hash(a)
+update t3 set my_row_id=9 where f1=1
+insert into t3(my_row_id,f1) values(7,7)
+select last_insert_id()
+create table gg(a int)
+show keys from gg
+alter table gg drop primary key, add primary key (a)
+drop index `primary` on gg
+alter table gg drop primary key
+set sql_generate_invisible_primary_key=off
+alter table gg drop primary key, add primary key (a)
+drop index `primary` on gg
+alter table gg drop primary key
+alter table gg drop column my_row_id
+show create table gg
+create table gh(a int primary key, b int, unique(b,a), key(a,b))
+drop index `primary` on gh
+show create table gh
+select index_name, column_name, cardinality from information_schema.statistics where table_name='gh' order by 1,2
+drop table if exists gg, gh, t1, t2, t3, t4, t5, t6, tt
 set sql_mode=default

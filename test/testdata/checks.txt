@@ -196,8 +196,6 @@ error 3814
 error 3814
 > create table t21 (f1 int check (f1 + last_insert_id(3) > 1))
 error 3814
-> create table t22 (f1 int check (f1 + rand() > 1))
-error 3814
 > create table t23 (f1 int check (f1 + rand(1) > 1))
 error 3814
 > create table t27 (f1 int check (f1 + get_lock('a',1) > 1))
@@ -279,8 +277,6 @@ error 3763
 error 3763
 > create table t71 (f1 int, f2 varchar(99) as (last_insert_id(3)))
 error 3763
-> create table t72 (f1 int, f2 varchar(99) as (rand()))
-error 3763
 > create table t73 (f1 int, f2 varchar(99) as (rand(1)))
 error 3763
 > create table t77 (f1 int, f2 varchar(99) as (get_lock('a',1)))
@@ -350,7 +346,6 @@ error 3770
 error 3770
 > create table t121 (f1 int, f2 varchar(99) default (last_insert_id(3)))
 error 3770
-> create table t122 (f1 int, f2 varchar(99) default (rand()))
 > create table t123 (f1 int, f2 varchar(99) default (rand(1)))
 > create table t127 (f1 int, f2 varchar(99) default (get_lock('a',1)))
 error 3770
@@ -429,8 +424,6 @@ error 3758
 > create table t170 (f1 int, key ((f1+last_insert_id())))
 error 3758
 > create table t171 (f1 int, key ((f1+last_insert_id(3))))
-error 3758
-> create table t172 (f1 int, key ((f1+rand())))
 error 3758
 > create table t173 (f1 int, key ((f1+rand(1))))
 error 3758

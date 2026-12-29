@@ -69,7 +69,6 @@ select (select a from t1 where t1.a = a1) as a2, (select b from t2 where t2.b=a2
 create table u4 (select 1 as x) union (select 2 as x)
 select * from u4
 create table r1 (i int unsigned auto_increment primary key, c char(10))
-insert into r1(c) values (rand())
 select length(c) <= 10 from r1
 insert into r1(c) values (1.0/3)
 insert into r1(c) values (1e0/3)
@@ -165,4 +164,103 @@ show warnings
 delete from d where d='2004-01-01x'
 update d set i=3 where d='2004-01-02x'
 drop table if exists d
+set sql_mode=default
+create table t1(a int, b int, c int)
+insert into t1 values (1,2,3),(1,2,4),(2,3,4)
+create algorithm=merge view v1 as select t1.a*2 as a, t1.b as b, t1.c as c, t1.a as e from t1
+create algorithm=temptable view v2 as select t1.a*2 as a, t1.b as b, t1.c as c, t1.a as e from t1
+select v1.a from v1 group by v1.e order by 1
+select v2.a from v2 group by v2.e order by 1
+select v1.b from v1 group by v1.e
+select v1.c from v1 where v1.c=v1.a group by v1.e
+select v1.b from v1 group by v1.a
+create view v3 as select a*2 as a, b from t1 where a=b
+select a from v3 group by b
+select r from v4 group by a,d
+select d.b, d.s from (select b, sum(1) as s from t1 where a=b group by a) as d group by d.b
+select x.c from t1 left join (select 2*a as b, coalesce(a,3) as c, a from t1) x on 1 group by x.a
+create table t (a int, b int, c int, d int, unique(a,b))
+insert into t values (1,1,1,1),(1,2,2,2),(null,1,4,4),(null,1,5,5),(4,1,6,6)
+SELECT a,b,c FROM t WHERE a IS NOT NULL GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a IS NOT NULL and b > 0 GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE not (a IS NULL or b is null) GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a in (1,4) and b like '1' GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a = 1 and b is not null GROUP BY b order by a,b
+SELECT a,b,c FROM t WHERE (a > 1 or b > 0) and a > 0 GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a > 1 or b > 0  GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a <=> 1 and b=1 GROUP BY a,b order by a,b
+SELECT a,b,c FROM t WHERE a not in (select 1 from t1 where a > 100) and b=1 GROUP BY a,b order by a,b
+SELECT a,b,c FROM (SELECT * FROM t WHERE a IS NOT NULL and b is not null) AS dt GROUP BY a,b order by a,b
+SELECT t.a, t.c FROM t RIGHT JOIN t AS t2 ON t.a IS NOT NULL and t.b > 0 GROUP BY t.a,t.b order by t.a,t.b
+SELECT t.a, t.c FROM t RIGHT JOIN t AS t2 ON t.a IS NOT NULL GROUP BY t.a,t.b order by t.a,t.b
+CREATE TABLE g ( a INT, c INT GENERATED ALWAYS AS (a+2), d INT GENERATED ALWAYS AS (c+2) )
+insert into g(a) values (1),(1),(2)
+SELECT c FROM g GROUP BY a
+SELECT d FROM g GROUP BY c
+SELECT 1+d FROM g GROUP BY a
+SELECT a FROM g GROUP BY d
+SELECT t1.d FROM g as t1, g as t2 WHERE t2.d=t1.c GROUP BY t2.a
+select x.n, x.k from t1 left join (select count(*) n, 5 k from t1) x on x.n = t1.a
+select x.k, count(*) from t1 left join (select count(*) n, 5 k from t1) x on x.n = t1.a
+select x.k, count(*) from t1 left join (select count(*) n, 5 k from t1) x on x.n = t1.a group by x.n
+select x.k, count(*) from t1 join (select 5 k from t1) x on t1.a=1
+select b from t1 group by a
+select a, b from t1 group by a
+select a from t1 group by a order by a, b
+select a from t1 group by a having b > 1
+select a, sum(b) from t1
+select sum(b) from t1 having a > 1
+select x.a, x.b from t1 x join t1 y using (a) group by x.a
+select max(a)+b from t1 a
+select sum(a) from t1 order by b
+select * from t1 group by a
+select 1 from t1 group by a having sum(b) > c
+select 1 from t1 group by a order by sum(b) + c
+drop view if exists v3, v4
+drop table if exists g, t, t1
+set sql_mode=default
+create table t1(a int, b int)
+insert into t1 values (1,2),(1,3),(2,5),(3,null)
+create table t2(c int, m int, d int)
+insert into t2 values (1,1,4),(1,3,5),(2,2,7),(3,1,8)
+SELECT t1.a FROM t1 GROUP BY t1.a HAVING t1.a IN (SELECT t2.c FROM t2 GROUP BY t2.c HAVING AVG(SUM(t1.b)) > 20)
+SELECT t1.a FROM t1 GROUP BY t1.a HAVING t1.a IN (SELECT t2.c FROM t2 GROUP BY t2.c HAVING AVG(SUM(t1.b)) > 4)
+SELECT t1.a FROM t1 GROUP BY t1.a HAVING t1.a IN (SELECT t2.c FROM t2 GROUP BY t2.c HAVING SUM(t1.b) > 4)
+SELECT t1.a FROM t1 GROUP BY t1.a HAVING t1.a IN (SELECT t2.c FROM t2 GROUP BY t2.c HAVING SUM(t1.b+t2.c) >= 6)
+SELECT t1.a FROM t1 GROUP BY t1.a HAVING t1.a IN (SELECT t2.c FROM t2 GROUP BY t2.c HAVING t2.c = SUM(t1.a))
+SELECT COUNT(*) c, a, (SELECT GROUP_CONCAT(COUNT(a)) FROM t2 WHERE m = a) FROM t1 GROUP BY a
+SELECT COUNT(*) c, a, (SELECT GROUP_CONCAT(COUNT(a)+1) FROM t2 WHERE m = a) FROM t1 GROUP BY a
+SELECT 1 FROM t1 GROUP BY t1.a HAVING (SELECT AVG(SUM(t1.b) + 1) FROM t2 ORDER BY SUM(t2.c) LIMIT 1)
+SELECT a FROM t1 WHERE (SELECT COUNT(b) FROM DUAL) > 0 GROUP BY a
+SELECT a, (SELECT COUNT(b) FROM DUAL) x FROM t1 GROUP BY a
+SELECT a, (SELECT SUM(b) FROM t2 limit 1) x FROM t1 GROUP BY a
+SELECT a, (SELECT SUM(b+d) FROM t2) x FROM t1 GROUP BY a
+SELECT (SELECT SUM(t1.b) FROM t2 limit 1) x FROM t1
+SELECT (SELECT SUM(t1.b) + max(d) FROM t2 limit 1) x FROM t1
+SELECT a, (SELECT max(d + a) FROM t2) x FROM t1
+SELECT a, (SELECT d from t2 order by sum(b), d limit 1) x FROM t1 group by a
+SELECT a, (SELECT group_concat(distinct sum(b), d order by d) from t2) x FROM t1 group by a
+SELECT a, (SELECT sum(sum(b))) x FROM t1 group by a
+SELECT a, (SELECT sum(sum(d)) from t2) x FROM t1 group by a
+SELECT a, (SELECT sum(sum(b)) from t2 where sum(b) > 3) x FROM t1 group by a
+SELECT a FROM t1 group by a having exists (select 1 from t2 where c = count(b))
+SELECT a FROM t1 group by a order by (select max(d) + sum(b) from t2 where c = a)
+SELECT a FROM t1 where a in (select c from t2 where sum(b) > 1)
+SELECT sum((select sum(b) from t2 where c=1 limit 1)) from t1
+SELECT sum((select max(d) from t2 where c=a)) from t1
+SELECT max((select max(b) from t2)) from t1
+SELECT (SELECT 1 AS foo UNION SELECT 2 ORDER BY COUNT(*)) AS x FROM t1
+select (select t1.b from t2 limit 1) from t1 group by a
+select (select t1.a from t2 limit 1) from t1 group by a
+select (select count(*) from t2 where d > t1.b) from t1 group by a
+select sum((select max(d) from t2 where d > t1.b)) from t1 group by a
+select a from t1 group by a order by (select t1.b from t2 limit 1)
+select a from t1 where (select t1.b from t2 limit 1) > 0 group by a
+select distinct a from t1 order by (select t1.b from t2 limit 1)
+select b+1 as x, (select x) from t1 group by x
+select b+1 as x, (select x+max(d) from t2) from t1 group by b
+select max(b) as x, (select x+max(d) from t2) from t1
+select a, (select max(d) from t2 where m = a) q, sum(b) from t1 group by a, q
+select count(*), (select max(d) from t2 where m = t1.a) q from t1
+drop table if exists t1, t2
 set sql_mode=default

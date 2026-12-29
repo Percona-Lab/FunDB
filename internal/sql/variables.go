@@ -103,7 +103,7 @@ func init() {
 		windowing_use_high_precision explicit_defaults_for_timestamp sql_log_bin restrict_fk_on_non_standard_key`)
 	flag(0, `transaction_read_only tx_read_only big_tables sql_buffer_result sql_warnings end_markers_in_json old_alter_table
 		keep_files_on_create sql_auto_is_null low_priority_updates sql_safe_updates new print_identified_with_as_hex
-		show_create_table_skip_secondary_engine show_create_table_verbosity sql_require_primary_key profiling`)
+		show_create_table_skip_secondary_engine show_create_table_verbosity sql_require_primary_key sql_generate_invisible_primary_key profiling`)
 	count("sort_buffer_size", 262144, 32768, math.MaxUint64)
 	count("join_buffer_size", 262144, 128, math.MaxUint64)
 	count("read_buffer_size", 131072, 8192, 2147479552)
@@ -169,8 +169,6 @@ func init() {
 	count("connection_memory_chunk_size", 8192, 0, 536870912)
 	count("parser_max_mem_size", math.MaxUint64, 10000000, math.MaxUint64)
 	fixed("thread_handling", str("one-thread-per-connection"))
-	fixed("sql_generate_invisible_primary_key", store.IntValue(0))
-	sysVars["sql_generate_invisible_primary_key"].kind = 'b'
 	fixed("tmpdir", str("/tmp"))
 	fixed("disabled_storage_engines", str(""))
 	fixed("innodb_page_size", store.IntValue(16384))

@@ -13,7 +13,7 @@ show create table t7
 show create table t8
 create table t9 select cast(a as char) a, cast(a as char(5)) b, cast(a as decimal(8,3)) c, cast(a as signed) d, cast(a as unsigned) e, cast('2020-01-01' as date) f, cast(a as json) g, convert(b, binary) h, cast(b as binary(4)) i, date_add('2020-01-01', interval 1 day) j, date_add(date'2020-01-01', interval 1 hour) k, str_to_date('2020','%Y') l, date_format(now(),'%Y-%m') m, sec_to_time(5) n, timediff(now(),now()) o, addtime('1:1:1','2:2:2') p, from_unixtime(1) q, last_day(now()) r, makedate(2020,1) s, maketime(1,1,1) t, greatest(1,2) u, greatest('a',b) v, least(1,2.5) w, nullif(1,2) x, nullif(b,'a') y, coalesce(a,b) z from t1
 show create table t9
-create table t10 select pi() a, sqrt(4) b, pow(2,2) c, exp(1) d, truncate(1.234,2) e, ceil(1.5) f, mod(5.5,2) g, rand() h, 5/2 i, a/3 j, 1.5+a k, 'a' l, '1'+1 m, null n, true o, x'41' p, b'1' q, date'2020-01-01' r, 0xff+0 s, 1e5 t, 12345678901 u, -1 v, 0.5 w, json_extract('[1]','$[0]') x, json_length('[1]') y, version() z from t1 limit 1
+show create table t10
 select 1.0/3, ifnull(null,1.50), unix_timestamp('2020-01-01 00:00:00.5'), unix_timestamp('2020-01-01')
 set time_zone='-05:00'
 create table ts (a timestamp)

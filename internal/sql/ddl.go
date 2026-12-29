@@ -181,8 +181,12 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.temps.Table(schema, name) != nil {
-			return s.alterTable(&ast.AlterTableStmt{Table: x.Table, Specs: []*ast.AlterTableSpec{{Tp: ast.AlterTableDropIndex, Name: x.IndexName}}})
+		if primary := strings.EqualFold(x.IndexName, "PRIMARY"); primary || s.temps.Table(schema, name) != nil {
+			spec := &ast.AlterTableSpec{Tp: ast.AlterTableDropIndex, Name: x.IndexName}
+			if primary {
+				spec.Tp = ast.AlterTableDropPrimaryKey
+			}
+			return s.alterTable(&ast.AlterTableStmt{Table: x.Table, Specs: []*ast.AlterTableSpec{spec}})
 		}
 		if c, err := s.catalog(); err != nil {
 			return nil, err
@@ -655,6 +659,9 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	var err error
 	if primary != nil {
 		err = d.setPrimary(primary)
+	}
+	if err == nil && d.primary == nil && d.index("PRIMARY") == nil && s.isOn("sql_generate_invisible_primary_key") {
+		err = d.generateKey()
 	}
 	if err == nil && d.primary == nil {
 		err = d.hide()

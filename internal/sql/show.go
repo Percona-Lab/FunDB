@@ -219,6 +219,9 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		if err != nil {
 			return nil, err
 		}
+		if t.View == nil && !s.isOn("show_gipk_in_create_table_and_information_schema") {
+			t = withoutGenerated(t)
+		}
 		switch x.Tp {
 		case ast.ShowCreateTable, ast.ShowCreateView:
 			if t.View != nil {
@@ -240,6 +243,19 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 func (l *listing) rename(i int, name string) *listing {
 	l.cols[i].name = name
 	return l
+}
+
+// tablesShown lists all tables as information_schema shows them.
+func (s *Session) tablesShown(c *store.Catalog) []*store.Table {
+	out := tablesOf(c, "")
+	if !s.isOn("show_gipk_in_create_table_and_information_schema") {
+		for i, t := range out {
+			if t.View == nil {
+				out[i] = withoutGenerated(t)
+			}
+		}
+	}
+	return out
 }
 
 func tablesOf(c *store.Catalog, schema string) (out []*store.Table) {
@@ -468,7 +484,40 @@ func showIndexes(t *store.Table) *listing {
 		}
 		rows = append(rows, listed(t.Name, nonUnique, ix.Name, seq, partName(c), directionOf(kind, ix, seq), nil, prefix, nil, null, kind, "", ix.Comment, yesNo(!ix.Invisible), partExpr(c)))
 	})
-	return fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Visible Expression", rows)
+	l := fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Visible Expression", rows)
+	return withCardinality(l, 1, 3, 6, map[string]*store.Table{t.Name: t}, func(r store.Row) string { return r[0].S })
+}
+
+// withCardinality fills in the estimated number of different values where the
+// size of the table tells it: for unique keys and empty tables.
+func withCardinality(l *listing, unique, seq, col int, tables map[string]*store.Table, name func(store.Row) string) *listing {
+	all := l.rows
+	l.rows = func(x *execution, used []bool) ([]store.Row, error) {
+		rows, err := all(x, used)
+		if err != nil || !used[col] {
+			return rows, err
+		}
+		size := map[string]int64{}
+		var out []store.Row
+		for i, r := range rows {
+			at := name(r)
+			n, known := size[at]
+			if !known {
+				if n, _, _, err = x.tx.Stats(tables[at]); err != nil {
+					return nil, err
+				}
+				size[at] = n
+			}
+			last := i+1 == len(rows) || name(rows[i+1]) != at || rows[i+1][seq].N <= r[seq].N
+			r = slices.Clone(r)
+			if r[col] = (store.Value{}); n == 0 || last && r[unique].N == 0 {
+				r[col] = store.IntValue(n)
+			}
+			out = append(out, r)
+		}
+		return out, nil
+	}
+	return l
 }
 
 // tableStatus lists tables with estimates of their size, which take a few reads
@@ -527,7 +576,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return fixed("CATALOG_NAME SCHEMA_NAME DEFAULT_CHARACTER_SET_NAME DEFAULT_COLLATION_NAME SQL_PATH DEFAULT_ENCRYPTION", rows), nil
 	case "VIEWS":
 		var rows []store.Row
-		for _, t := range tablesOf(c, "") {
+		for _, t := range s.session.tablesShown(c) {
 			if v := t.View; v != nil {
 				changeable := "NO"
 				if s.updatable(t) {
@@ -543,7 +592,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
 	case "TABLES":
-		tables := tablesOf(c, "")
+		tables := s.session.tablesShown(c)
 		status := tableStatus(tables)
 		l := &listing{cols: append(columnsNamed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME TABLE_TYPE"), status.cols[1:]...)}
 		for i, name := range strings.Fields("ENGINE VERSION ROW_FORMAT TABLE_ROWS AVG_ROW_LENGTH DATA_LENGTH MAX_DATA_LENGTH INDEX_LENGTH " +
@@ -564,7 +613,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return l, nil
 	case "COLUMNS":
 		var rows []store.Row
-		for _, t := range tablesOf(c, "") {
+		for _, t := range s.session.tablesShown(c) {
 			position := 0
 			for i, col := range t.Columns {
 				if col.Hidden {
@@ -580,7 +629,9 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			"COLLATION_NAME COLUMN_TYPE COLUMN_KEY EXTRA PRIVILEGES COLUMN_COMMENT GENERATION_EXPRESSION", rows), nil
 	case "STATISTICS":
 		var rows []store.Row
-		for _, t := range tablesOf(c, "") {
+		tables := map[string]*store.Table{}
+		for _, t := range s.session.tablesShown(c) {
+			tables[t.Schema+"."+t.Name] = t
 			indexParts(t, func(kind string, ix *store.Index, seq int, col *store.Column, prefix any) {
 				nonUnique, null := 1, ""
 				if ix.Unique {
@@ -593,8 +644,9 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 					kind, "", ix.Comment, yesNo(!ix.Invisible), partExpr(col)))
 			})
 		}
-		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
-			"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IS_VISIBLE EXPRESSION", rows), nil
+		l := fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
+			"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IS_VISIBLE EXPRESSION", rows)
+		return withCardinality(l, 3, 6, 9, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
 	}
 	if l := s.moreInformation(strings.ToUpper(name), c); l != nil {
 		return l, nil
@@ -659,7 +711,7 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed("COLLATION_NAME CHARACTER_SET_NAME", rows)
 	case "TABLE_CONSTRAINTS", "KEY_COLUMN_USAGE", "CHECK_CONSTRAINTS":
 		var constraints, columns, checks []store.Row
-		for _, t := range tablesOf(c, "") {
+		for _, t := range s.session.tablesShown(c) {
 			indexParts(t, func(_ string, ix *store.Index, seq int, col *store.Column, _ any) {
 				if !ix.Unique {
 					return
@@ -696,7 +748,7 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed(emptyInformation[name], referentialConstraints(c, catalog))
 	case "TRIGGERS":
 		var rows []store.Row
-		for _, t := range tablesOf(c, "") {
+		for _, t := range s.session.tablesShown(c) {
 			for _, g := range sortedTriggers(t) {
 				rows = append(rows, listed(catalog, t.Schema, g.Name, g.Event, catalog, t.Schema, t.Name, orderOf(t, g), nil, g.Body, "ROW", g.Timing, nil, nil, "OLD", "NEW",
 					clockText(g.Created), g.Mode, g.Definer, charsetName, cmp.Or(g.Collation, collationName), collationName))

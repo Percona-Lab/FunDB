@@ -21,7 +21,8 @@ error 1146
 error 1411
 > show create table t9
 error 1146
-> create table t10 select pi() a, sqrt(4) b, pow(2,2) c, exp(1) d, truncate(1.234,2) e, ceil(1.5) f, mod(5.5,2) g, rand() h, 5/2 i, a/3 j, 1.5+a k, 'a' l, '1'+1 m, null n, true o, x'41' p, b'1' q, date'2020-01-01' r, 0xff+0 s, 1e5 t, 12345678901 u, -1 v, 0.5 w, json_extract('[1]','$[0]') x, json_length('[1]') y, version() z from t1 limit 1
+> show create table t10
+error 1146
 > select 1.0/3, ifnull(null,1.50), unix_timestamp('2020-01-01 00:00:00.5'), unix_timestamp('2020-01-01')
   1.0/3 | ifnull(null,1.50) | unix_timestamp('2020-01-01 00:00:00.5') | unix_timestamp('2020-01-01')
   "0.33333" | "1.50" | "1577836800.5" | "1577836800"

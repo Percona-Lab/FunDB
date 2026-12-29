@@ -92,6 +92,9 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 		}
 		return rows, nil
 	}, order, limit)
+	if my, isMySQL := err.(*mysql.MyError); isMySQL && my.Code == mysql.ER_INVALID_GROUP_FUNC_USE && len(members) > 1 {
+		return nil, mysql.NewError(3028, "Expression #1 of ORDER BY contains aggregate function and applies to a UNION, EXCEPT or INTERSECT")
+	}
 	if err != nil {
 		return nil, err
 	}

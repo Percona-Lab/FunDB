@@ -13,14 +13,16 @@ import (
 // alteration is an ALTER TABLE statement being applied to a definition.
 type alteration struct {
 	*design
-	session *Session
-	old     *store.Table
-	rewrite bool     // stored rows do not fit the new definition
-	keys    []keyDef // indexes to add
-	largest uint64   // AUTO_INCREMENT value given to old rows
-	catalog *store.Catalog
-	renamed map[string]string
-	dropped []string // columns
+	session  *Session
+	old      *store.Table
+	rewrite  bool     // stored rows do not fit the new definition
+	keys     []keyDef // indexes to add
+	largest  uint64   // AUTO_INCREMENT value given to old rows
+	catalog  *store.Catalog
+	renamed  map[string]string
+	dropped  []string // columns
+	dropsKey bool     // DROP PRIMARY KEY
+	lostKey  bool     // all columns of the primary key are dropped
 	// replaced are dropped columns that a later part of the statement adds again,
 	// which keep their places in keys. added tells which those are.
 	replaced map[string]*store.Column
@@ -312,7 +314,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		}
 		if i := slices.Index(a.primary, c); i >= 0 {
 			if a.primary, a.rewrite = slices.Delete(a.primary, i, i+1), true; len(a.primary) == 0 {
-				a.primary = nil
+				a.primary, a.lostKey = nil, true
 			}
 		}
 		a.checks = slices.DeleteFunc(a.checks, func(x *store.Check) bool {
@@ -344,6 +346,9 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			name = spec.OldColumnName.Name.O
 		}
 		c := a.find(name)
+		if a.isGenerated(c) {
+			return generatedKeyFixed()
+		}
 		if c == nil {
 			if spec.IfExists {
 				return nil
@@ -355,6 +360,9 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		c := a.find(spec.OldColumnName.Name.O)
 		if c == nil {
 			return unknown(spec.OldColumnName.Name.O)
+		}
+		if a.isGenerated(c) {
+			return generatedKeyFixed()
 		}
 		if other := a.find(spec.NewColumnName.Name.O); other != nil && other != c {
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, spec.NewColumnName.Name.O)
@@ -400,8 +408,13 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		a.foreign = slices.DeleteFunc(a.foreign, func(k *foreignDesign) bool { return strings.EqualFold(k.Name, spec.Name) })
 		return nil
 	case ast.AlterTableDropPrimaryKey:
+		a.dropsKey = true
 		if a.index("PRIMARY") != nil {
 			a.indexes = slices.DeleteFunc(a.indexes, func(ix *indexDesign) bool { return ix.Name == "PRIMARY" })
+			return nil
+		}
+		if a.lostKey {
+			a.lostKey = false
 			return nil
 		}
 		if a.primary == nil || a.primary[0].Hidden {
@@ -563,6 +576,10 @@ func (a *alteration) replace(old, c *store.Column) {
 	}
 }
 
+func generatedKeyFixed() error {
+	return mysql.NewError(4110, "Altering generated invisible primary key column '"+generatedKey+"' is not allowed.")
+}
+
 func (a *alteration) checked() (*store.Change, error) {
 	c, err := a.finish()
 	if err == nil {
@@ -572,6 +589,13 @@ func (a *alteration) checked() (*store.Change, error) {
 }
 
 func (a *alteration) finish() (*store.Change, error) {
+	if a.primary == nil && a.index("PRIMARY") == nil && a.session.isOn("sql_generate_invisible_primary_key") {
+		return nil, mysql.NewError(1235, "This version of MySQL doesn't yet support 'existing primary key drop without adding a new primary key. "+
+			"In @@sql_generate_invisible_primary_key=ON mode table should have a primary key. Please add a new primary key to be able to drop existing primary key.'")
+	}
+	if a.dropsKey && a.find(generatedKey) != nil && isGeneratedKey(a.old) {
+		return nil, mysql.NewError(4111, "Please drop primary key column to be able to drop generated invisible primary key.")
+	}
 	if a.primary == nil {
 		if err := a.hide(); err != nil {
 			return nil, err

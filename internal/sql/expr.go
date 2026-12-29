@@ -148,6 +148,8 @@ type scope struct {
 type looseColumn struct {
 	src, col int
 	name     string
+	clause   string // where it is, for messages
+	nested   bool   // in a subquery
 }
 
 // outerAlias looks up a name in the select list of an enclosing block, which a
@@ -303,6 +305,9 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 					in.block.outerDeps |= outerRef // seen from in.outer
 				}
 			}
+			if !at.inside {
+				at.loose = append(at.loose, looseColumn{src: src, col: col, name: n.OrigColName(), nested: true})
+			}
 			return &expr{typ: e.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
 				for range depth {
 					e = e.outer
@@ -314,7 +319,7 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 			}}, nil
 		}
 		if !s.inside {
-			s.loose = append(s.loose, looseColumn{src, col, n.OrigColName()})
+			s.loose = append(s.loose, looseColumn{src: src, col: col, name: n.OrigColName()})
 		}
 		return e, nil
 	}

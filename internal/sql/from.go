@@ -517,7 +517,7 @@ func (s *scope) star(w *ast.WildCardField) error {
 		if col.hidden || col.invisible {
 			return
 		}
-		b.out = append(b.out, &output{star: true, name: col.name, loose: []looseColumn{{p.src, p.col, cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
+		b.out = append(b.out, &output{star: true, name: col.name, loose: []looseColumn{{src: p.src, col: p.col, name: cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
 	}
 	if w.Table.O == "" {
 		if s.visible == nil {

@@ -37,6 +37,7 @@ prepare s from 'select get_lock(?,?)'
 set @a='x',@b=0
 execute s using @a,@b
 execute s using @a,@b
+select release_all_locks()
 drop table if exists t, u, v
 set sql_mode=default
 create table t (a int)
