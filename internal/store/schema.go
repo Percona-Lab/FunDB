@@ -323,6 +323,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "s", schema)                  schema marker
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
+//	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
 //	(ks, "r", tableID, pk...)               row
 //	(ks, "b", tableID, pk..., n)            n-th part of a large row
@@ -340,6 +341,7 @@ func (k keyspace) schema(s string) fdb.Key        { return k.key("m", "s", s) }
 func (k keyspace) tables() fdb.Key                { return k.key("m", "t") }
 func (k keyspace) table(s, t string) fdb.Key      { return k.key("m", "t", s, t) }
 func (k keyspace) autoIncrement(id int64) fdb.Key { return k.key("a", id) }
+func (k keyspace) name(n string) fdb.Key          { return k.key("l", n) }
 func (k keyspace) nothing() fdb.Key               { return k.key("n") } // never read or set
 func (k keyspace) rows(id int64) []byte           { return k.key("r", id) }
 func (k keyspace) big(id int64) []byte            { return k.key("b", id) }

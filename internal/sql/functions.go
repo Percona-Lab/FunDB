@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -145,7 +146,15 @@ var functions map[string]function
 var otherFunctions = strings.Fields("version database schema user current_user session_user system_user connection_id last_insert_id found_rows row_count " +
 	"now current_timestamp localtime localtimestamp utc_timestamp coalesce ifnull if nullif abs pow power mod round truncate floor ceil ceiling concat " +
 	"length octet_length char_length character_length trim rand uuid date_add date_sub adddate subdate timestampadd timestampdiff extract unix_timestamp " +
-	"curtime current_time utc_time sysdate char_func grouping curdate current_date utc_date")
+	"curtime current_time utc_time uuid_short current_role sysdate char_func grouping curdate current_date utc_date")
+
+// shortID is the last result of UUID_SHORT(): a random number for the server,
+// when it started and a counter, as in MySQL.
+var shortID atomic.Uint64
+
+func init() {
+	shortID.Store(rand.Uint64N(256)<<56 | uint64(time.Now().Unix())&(1<<32-1)<<24)
+}
 
 // isFunction reports whether FunDB has a built-in function of that name.
 func isFunction(name string) bool {
@@ -300,7 +309,7 @@ func init() { // the table refers to functions that refer to it
 	}
 	defineClockFunctions()
 	defineTextFunctions()
-	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions} {
+	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions, nameLockFunctions} {
 		for name, f := range table {
 			functions[name] = f
 		}
@@ -632,6 +641,19 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			return store.FloatValue(float64(state[0]) / randRange), nil
 		}
 		return e, true, nil
+	case "uuid_short":
+		if len(x.Args) > 0 {
+			return nil, true, wrong
+		}
+		t := typ{kind: store.Uint, notNull: true}
+		return &expr{typ: t, src: -1, deps: perRow, eval: func(*env) (store.Value, error) {
+			return store.UintValue(shortID.Add(1)), nil
+		}}, true, nil
+	case "current_role":
+		if len(x.Args) > 0 {
+			return nil, true, wrong
+		}
+		return constant(store.StringValue("NONE")), true, nil
 	case "uuid":
 		if len(x.Args) > 0 {
 			return nil, true, wrong
@@ -794,8 +816,8 @@ func native(name string) bool {
 			return true
 		}
 	}
-	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length get_lock release_lock release_all_locks is_free_lock "+
-		"is_used_lock load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format format_bytes format_pico_time point linestring polygon "+
+	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length "+
+		"load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format format_bytes format_pico_time point linestring polygon "+
 		"multipoint multilinestring multipolygon geometrycollection geomcollection name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
 }
 

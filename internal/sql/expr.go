@@ -1343,6 +1343,9 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return store.IntValue(int64(len(a[0].String()))), nil
 		})), nil
 	}
+	if _, locks := nameLockFunctions[name]; locks {
+		s.calls = true // one after the other
+	}
 	if f, known := functions[name]; known {
 		if err := count(f.low, f.high); err != nil {
 			return nil, err

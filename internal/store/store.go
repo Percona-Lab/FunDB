@@ -57,6 +57,8 @@ type DB struct {
 
 	locks *lockTable
 
+	nameLocks nameLocks
+
 	autoMu sync.Mutex
 	auto   map[int64]*allocator
 }

@@ -84,6 +84,8 @@ type Session struct {
 	Gone        func() bool // reports whether the client has closed it
 	activity    atomic.Pointer[activity]
 	interrupt   atomic.Pointer[interrupt]
+	owner       store.NameOwner // of names
+	lockedNames map[string]int  // locked with GET_LOCK, how often
 	killed      atomic.Bool
 	shownSchema atomic.Pointer[string]
 }
@@ -208,6 +210,9 @@ func (s *Session) Close() {
 		s.txn = nil
 	}
 	s.unlockTables()
+	if _, err := s.unlockNames(); err != nil {
+		slog.Warn("locks on names were not released", "error", err)
+	}
 	if err := s.temps.Close(); err != nil {
 		slog.Warn("temporary tables were not removed", "error", err)
 	}
