@@ -59,7 +59,8 @@ Differences that applications notice:
   `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
 * `FULLTEXT` keys are remembered but not built, and `MATCH` is not supported.
-* `EXPLAIN` shows FunDB's own plan, with rough row counts. `ALGORITHM` and `LOCK` in
+* `EXPLAIN` shows FunDB's own plan, with the row counts that the planner estimated.
+  "Using parallel workers" means that the query uses all cores. `ALGORITHM` and `LOCK` in
   DDL statements have no effect.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   rewrites them in one transaction, which works for up to 8 MB of rows.

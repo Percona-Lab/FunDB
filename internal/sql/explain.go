@@ -192,6 +192,9 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			if !known {
 				number = e.next + 1 // of a block still to come; corrected below
 			}
+			if n := d.expected(); n > 0 {
+				rows = int64(math.Ceil(n))
+			}
 			row := len(e.rows)
 			name = "<derived" + itoa(number) + ">"
 			if !known {
@@ -230,7 +233,8 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			possible = append(possible, indexName(ix))
 		}
 	}
-	rows := e.stats(t)
+	total := e.stats(t)
+	rows := total
 	access, usesKey := "ALL", p.eqCols > 0 || len(p.limits) > 0 || p.index != nil || at == 0 && b.orderBy != nil && b.sorted || b.extreme
 	whole := p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique)
 	switch {
@@ -273,7 +277,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 				for i := range k.cols {
 					v := k.vals[0][i]
 					switch {
-					case v.src >= 0 && v.src < len(b.sources) && v.deps != 0:
+					case v.src >= 0 && v.src < len(b.sources) && v.deps != 0 && b.sources[v.src].cols[v.col].name != "":
 						from := b.sources[v.src]
 						refs = append(refs, strings.TrimPrefix(from.schema+"."+from.alias+"."+from.cols[v.col].name, "."))
 					case v.deps != 0:
@@ -304,11 +308,19 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	if len(p.limits) > 0 || p.lists {
 		where = true
 	}
+	if known := b.planned; known != nil && known.statsOf(n) != nil && !src.left { // what the planner went by
+		if access == "ref" || access == "range" {
+			read, _ := known.reads(n, p)
+			rows = min(total, max(1, int64(math.Round(read))))
+		}
+		filtered = 100 * known.share(n, func(c *cond) bool { return !p.used[c] })
+	}
 	note(where, "Using where")
 	note(p.keyOnly, "Using index")
 	note(temporary, "Using temporary")
 	note(sorted, "Using filesort")
 	note(join != "", join)
+	note(at == 0 && b.parallel && b.cost >= ParallelCost && !b.correlated && !b.reverse && !b.locking, "Using parallel workers")
 	var candidates any
 	if possible != nil {
 		candidates = strings.Join(possible, ",")

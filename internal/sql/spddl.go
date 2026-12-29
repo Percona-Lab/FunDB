@@ -324,6 +324,9 @@ func (p *spParser) maintenance(what string) *custom {
 				rows = append(rows, listed(full, what, "note", "The storage engine for the table doesn't support repair"))
 				continue
 			}
+			if what != "check" && t.View == nil {
+				s.db.ForgetStatistics(t)
+			}
 			rows = append(rows, listed(full, what, "status", "OK"))
 		}
 		return s.list(fixed("Table Op Msg_type Msg_text", rows), &ast.ShowStmt{}, nil, binary)
