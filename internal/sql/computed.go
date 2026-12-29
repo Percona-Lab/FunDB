@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -182,8 +183,6 @@ func rowBlock(name string, columns []*store.Column) *block {
 	return &block{sources: []*source{src}}
 }
 
-// columnFor returns the definition of a column that holds values of type t, as
-// CREATE TABLE ... SELECT makes it.
 // withDefault gives a column for an expression that is not NULL the default MySQL
 // chooses.
 func withDefault(m *modes, c *store.Column) *store.Column {
@@ -201,7 +200,8 @@ func withDefault(m *modes, c *store.Column) *store.Column {
 	return c
 }
 
-// columnFor returns a column for the values of an expression.
+// columnFor returns the definition of a column that holds values of type t, as
+// CREATE TABLE ... SELECT makes it.
 func columnFor(name string, t typ) *store.Column {
 	c := &store.Column{Name: name, NotNull: t.notNull}
 	switch t.kind {
@@ -220,6 +220,9 @@ func columnFor(name string, t typ) *store.Column {
 		c.Type = store.DoubleType
 		if t.short {
 			c.Type = store.FloatType
+		}
+		if t.scale > 0 { // FLOAT(7,2)
+			c.Length, c.Scale = cmp.Or(t.length, 17+t.scale), t.scale
 		}
 	case store.Datetime:
 		c.Type, c.Scale = store.DatetimeType, t.scale

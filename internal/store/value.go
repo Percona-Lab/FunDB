@@ -105,6 +105,20 @@ func CompareInt(a, b Value) int {
 	return cmp.Compare(a.N, b.N)
 }
 
+// FloatText returns the text of a Float with as many digits as fit into width
+// characters.
+func (v Value) FloatText(width int) string {
+	s := v.String()
+	f, _ := strconv.ParseFloat(s, 64)
+	for digits := 17; len(s) > width && digits > 0; digits-- {
+		g, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'e', digits-1, 64), 64)
+		if t := formatFloat(g); len(t) <= width || digits == 1 {
+			return t
+		}
+	}
+	return s
+}
+
 // Float returns a number as a floating point value; text counts as its longest
 // numeric prefix, as in MySQL.
 func (v Value) Float() float64 {

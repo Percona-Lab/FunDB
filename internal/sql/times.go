@@ -116,6 +116,15 @@ var timeFunctions = map[string]function{
 		t := typ{kind: store.Int}
 		if args[0].kind == store.Datetime && args[0].scale > 0 {
 			t = typ{kind: store.Decimal, length: 12 + args[0].scale, scale: args[0].scale}
+		} else if args[0].isText() {
+			scale := 6
+			if known := args[0].known; known != nil {
+				_, fraction, _ := strings.Cut(known.S, ".")
+				scale = min(len(fraction), 6)
+			}
+			if scale > 0 {
+				t = typ{kind: store.Decimal, length: 12 + scale, scale: scale}
+			}
 		}
 		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
 			v, ok := asTime(a[0])
@@ -123,7 +132,7 @@ var timeFunctions = map[string]function{
 				v = e.session.utc(v)
 			}
 			if !ok || !v.IsRealDate() || v.Time().Unix() < 0 || v.Time().Year() > 3000 {
-				return store.IntValue(0), nil
+				return t.whole(0), nil
 			}
 			if t.scale > 0 {
 				d, _ := store.IntValue(v.Time().UnixMicro()).ToDecimal()
@@ -418,8 +427,8 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 		t.kind = store.Date
 	case args[0].kind == store.Time && !day:
 		t.kind = store.Time
-		if u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText()) {
-			t.scale = 6
+		if u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText() || args[1].kind == store.Float) {
+			t.scale = secondsScale(u.us, args)
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 			f := toNumber(a[1])
@@ -454,8 +463,8 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 			}
 			return store.DatetimeValue(at, t.scale), nil
 		}), nil
-	case args[0].isTime() && u.us > 0 && (u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText())):
-		t.scale = 6
+	case args[0].isTime() && u.us > 0 && (u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText() || args[1].kind == store.Float)):
+		t.scale = secondsScale(u.us, args)
 	case !args[0].isTime():
 		t = typ{kind: store.String, length: 26}
 	}
@@ -592,4 +601,13 @@ func timeBetween(from, to time.Time, months, us int64) int64 {
 		n--
 	}
 	return n / months
+}
+
+// secondsScale returns the number of decimals of a time to which seconds or
+// microseconds are added.
+func secondsScale(unit int64, args []*expr) int {
+	if unit == 1 || args[1].kind != store.Decimal {
+		return 6
+	}
+	return min(max(args[0].scale, args[1].scale), 6)
 }

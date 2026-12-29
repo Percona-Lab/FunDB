@@ -513,6 +513,11 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 	for i, o := range b.out {
 		fill.Columns = append(fill.Columns, &ast.ColumnName{Name: ast.NewCIStr(o.name)})
 		col := columnFor(o.name, o.typ)
+		if col.Type == store.Varchar && col.Length > 512 {
+			col.Type, col.Length = store.Text, textSizes[1].size // unless it is the column of a table
+		} else if col.Type == store.Text && col.Length == textSizes[2].size {
+			col.Length = textSizes[3].size
+		}
 		if o.src >= 0 && b.sources[o.src].table != nil {
 			from := b.sources[o.src].table.Columns[o.col]
 			col.Type, col.Length, col.Unsigned, col.Members, col.Comment = from.Type, from.Length, from.Unsigned, from.Members, from.Comment

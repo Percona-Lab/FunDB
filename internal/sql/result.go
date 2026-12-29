@@ -149,6 +149,9 @@ func typeField(name string, t typ) *mysql.Field {
 		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_NEWDECIMAL, decimalWidth(max(t.length, t.scale+1), t.scale), uint8(t.scale)
 	case store.Float:
 		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_DOUBLE, 23, 31
+		if t.scale > 0 {
+			f.Decimal = uint8(t.scale)
+		}
 	case store.Datetime:
 		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_DATETIME, 19, uint8(t.scale)
 		if t.scale > 0 {
@@ -183,6 +186,7 @@ type resultBuilder struct {
 	rows   []mysql.RowData
 	// special tells for which fields the number is not simply written out.
 	special []func(uint64) string
+	scales  []int // of floating point numbers with a fixed number of decimals
 	checked bool
 }
 
@@ -192,11 +196,19 @@ func (b *resultBuilder) check() {
 	for i, f := range b.fields {
 		var show func(uint64) string
 		switch {
+		case (f.Type == mysql.MYSQL_TYPE_DOUBLE || f.Type == mysql.MYSQL_TYPE_FLOAT) && f.Decimal > 0 && f.Decimal < 31 && !b.binary:
+			if b.scales == nil {
+				b.scales = make([]int, len(b.fields))
+			}
+			b.scales[i] = int(f.Decimal)
+			continue
 		case f.Type == mysql.MYSQL_TYPE_BIT:
 			size := (int(f.ColumnLength) + 7) / 8
 			show = func(n uint64) string {
 				return string(binary.BigEndian.AppendUint64(nil, n)[8-min(max(size, 1), 8):])
 			}
+		case f.Type == mysql.MYSQL_TYPE_YEAR && f.Flag&mysql.ZEROFILL_FLAG == 0 && len(f.OrgTable) == 0: // YEAR()
+			continue
 		case f.Type == mysql.MYSQL_TYPE_YEAR:
 			show = func(n uint64) string { return fmt.Sprintf("%04d", n) }
 		case f.Flag&mysql.ZEROFILL_FLAG != 0 && !b.binary:
@@ -214,6 +226,14 @@ func (b *resultBuilder) check() {
 func (b *resultBuilder) add(vals []store.Value) {
 	if !b.checked {
 		b.check()
+	}
+	if b.scales != nil {
+		vals = slices.Clone(vals)
+		for i, scale := range b.scales {
+			if scale > 0 && vals[i].K == store.Float && math.Abs(vals[i].Float()) < 1e15 {
+				vals[i] = store.BytesValue(strconv.FormatFloat(vals[i].Float(), 'f', scale, 64))
+			}
+		}
 	}
 	if b.special != nil {
 		vals = slices.Clone(vals)

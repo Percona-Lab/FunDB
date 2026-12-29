@@ -145,6 +145,16 @@ func rewrite(query string) (string, error) {
 			cuts = append(cuts, cut{from, to, " "})
 		}
 	}
+	for i := range toks {
+		switch {
+		case at(i, "AS", "DOUBLE", "PRECISION", ")"):
+			cuts = append(cuts, cut{toks[i+2].at, end(i + 3), ""})
+		case at(i, "SOUNDS", "LIKE") && i > 0 && i+2 < len(toks):
+			cuts = append(cuts, cut{toks[i-1].at, toks[i-1].at, "SOUNDEX("}, cut{toks[i].at, toks[i+2].at, ") = SOUNDEX("}, cut{end(i + 3), end(i + 3), ") "})
+		case at(i, "AS", "REAL", ")"):
+			cuts = append(cuts, cut{toks[i+1].at, end(i + 2), "DOUBLE"})
+		}
+	}
 	if at(0, "CREATE") || at(0, "ALTER") {
 		for i := range toks {
 			if !at(i, "INVISIBLE") && !at(i, "VISIBLE") || !ofColumn(toks, i) {

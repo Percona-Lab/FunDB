@@ -62,13 +62,35 @@ func nullableText(low, high int, f func(a []store.Value) store.Value) function {
 // collating is for functions that compare texts by the collation of their
 // arguments.
 func collating(low, high int, f func(a []store.Value, c store.Collation) int64) function {
+	return searching(low, high, 0, f)
+}
+
+// searching is collating for functions that look for other texts in argument
+// number main, whose kind and collation count then.
+func searching(low, high, main int, f func(a []store.Value, c store.Collation) int64) function {
 	return function{low, high, func(args []*expr) *expr {
+		args = textual(args, main)
 		t := textOf(args)
 		if t.kind == store.Bytes {
 			t.coll = store.Binary
 		}
 		return counting(args, func(a []store.Value) (store.Value, error) { return store.IntValue(f(a, t.coll)), nil })
 	}}
+}
+
+// textual replaces byte strings among args that are constants with texts if
+// argument number main is one.
+func textual(args []*expr, main int) []*expr {
+	if args[main].kind != store.String {
+		return args
+	}
+	args = slices.Clone(args)
+	for i, a := range args {
+		if a.kind == store.Bytes && a.known != nil && utf8.ValidString(a.known.S) {
+			args[i] = constant(store.StringValue(a.known.S).Collated(args[main].coll))
+		}
+	}
+	return args
 }
 
 // nullable is for functions with a result of type t that may be NULL.
@@ -83,12 +105,36 @@ func number(low, high int, f func(a []store.Value) int64) function {
 }
 
 func float(low, high int, f func(a []store.Value) float64) function {
-	return nullable(low, high, typ{kind: store.Float}, func(a []store.Value) store.Value {
-		if x := f(a); !math.IsNaN(x) && !math.IsInf(x, 0) {
-			return store.FloatValue(x)
-		}
-		return store.Value{}
-	})
+	return function{low, high, func(args []*expr) *expr {
+		return apply(typ{kind: store.Float}, true, args, func(a []store.Value) (store.Value, error) {
+			x := f(a)
+			if math.IsInf(x, 0) {
+				return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "DOUBLE", "expression")
+			}
+			if math.IsNaN(x) {
+				return store.Value{}, nil
+			}
+			return store.FloatValue(x), nil
+		})
+	}}
+}
+
+// logarithm is for functions that are not defined for numbers up to zero.
+func logarithm(high int, f func(a []store.Value) float64) function {
+	return function{1, high, func(args []*expr) *expr {
+		return applyIn(typ{kind: store.Float}, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			for _, v := range a {
+				if v.Float() <= 0 {
+					return store.Value{}, e.undefined(errLogarithm)
+				}
+			}
+			x := f(a)
+			if math.IsInf(x, 0) || math.IsNaN(x) {
+				return store.Value{}, nil
+			}
+			return store.FloatValue(x), nil
+		})
+	}}
 }
 
 const many = math.MaxInt
@@ -186,7 +232,7 @@ func init() { // the table refers to functions that refer to it
 			return 0
 		}),
 		"instr": collating(2, 2, func(a values, c store.Collation) int64 { return locate(a[0].String(), a[1].String(), 1, c) }),
-		"locate": collating(2, 3, func(a values, c store.Collation) int64 {
+		"locate": searching(2, 3, 1, func(a values, c store.Collation) int64 {
 			from := int64(1)
 			if len(a) == 3 {
 				from = whole(a[2])
@@ -210,22 +256,26 @@ func init() { // the table refers to functions that refer to it
 
 		"sqrt": float(1, 1, func(a values) float64 { return math.Sqrt(a[0].Float()) }),
 		"exp":  float(1, 1, func(a values) float64 { return math.Exp(a[0].Float()) }),
-		"ln":   float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) }),
-		"log": float(1, 2, func(a values) float64 {
+		"ln":   logarithm(1, func(a values) float64 { return ln(a[0].Float()).hi }),
+		"log": logarithm(2, func(a values) float64 {
 			if len(a) == 2 {
-				return positiveLog(a[1].Float()) / positiveLog(a[0].Float())
+				return ln(a[1].Float()).hi / ln(a[0].Float()).hi
 			}
-			return positiveLog(a[0].Float())
+			return ln(a[0].Float()).hi
 		}),
-		"log2":    float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) / math.Ln2 }),
-		"log10":   float(1, 1, func(a values) float64 { return positiveLog(a[0].Float()) / math.Ln10 }),
+		"log2": logarithm(1, func(a values) float64 {
+			return ln(a[0].Float()).times(wide{1.4426950408889634, 2.0355273740931033e-17}).hi
+		}),
+		"log10": logarithm(1, func(a values) float64 {
+			return ln(a[0].Float()).times(wide{0.4342944819032518, 1.098319650216765e-17}).hi
+		}),
 		"radians": float(1, 1, func(a values) float64 { return a[0].Float() * math.Pi / 180 }),
 		"degrees": float(1, 1, func(a values) float64 { return a[0].Float() * 180 / math.Pi }),
 		"sin":     float(1, 1, func(a values) float64 { return math.Sin(a[0].Float()) }),
 		"cos":     float(1, 1, func(a values) float64 { return math.Cos(a[0].Float()) }),
 		"acos":    float(1, 1, func(a values) float64 { return math.Acos(a[0].Float()) }),
 		"asin":    float(1, 1, func(a values) float64 { return math.Asin(a[0].Float()) }),
-		"pi":      float(0, 0, func(values) float64 { return math.Pi }),
+		"pi":      nullable(0, 0, typ{kind: store.Float, length: 8, scale: 6, notNull: true}, func(values) store.Value { return store.FloatValue(math.Pi) }),
 
 		"isnull": {1, 1, func(args []*expr) *expr {
 			return predicate(args, true, func(a []store.Value) (store.Value, error) { return boolean(a[0].IsNull()), nil })
@@ -285,13 +335,6 @@ func elt(args []*expr) *expr {
 		}
 		return store.StringValue(a[n].String()), nil
 	})
-}
-
-func positiveLog(f float64) float64 {
-	if f <= 0 {
-		return math.NaN()
-	}
-	return math.Log(f)
 }
 
 // bits returns v rounded to a 64-bit integer, negative ones in two's complement.
@@ -486,6 +529,7 @@ func concatWS(args []*expr) *expr {
 
 // field returns the position of its first argument among the others.
 func field(args []*expr) *expr {
+	args = textual(args, 0)
 	text := !slices.ContainsFunc(args, func(e *expr) bool { return !e.isText() && !e.isList() })
 	return apply(intType, false, args, func(a []store.Value) (store.Value, error) {
 		for i, v := range a[1:] {
@@ -741,4 +785,82 @@ func native(name string) bool {
 	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length get_lock release_lock release_all_locks is_free_lock "+
 		"is_used_lock load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format format_bytes format_pico_time point linestring polygon "+
 		"multipoint multilinestring multipolygon geometrycollection geomcollection name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
+}
+
+// intFunctions return numbers that fit into an INT, which CREATE TABLE ... SELECT
+// makes of them.
+var intFunctions = strings.Fields("length octet_length char_length character_length bit_length ascii ord month dayofyear dayofmonth day dayofweek week " +
+	"weekofyear yearweek hour minute second time_to_sec to_days datediff quarter weekday locate instr position strcmp field interval " +
+	"find_in_set uncompressed_length extract")
+
+// narrowed gives the result of a function the type that MySQL declares for it,
+// which the size of the arguments and constants among them determine.
+func narrowed(name string, args []*expr, e *expr) *expr {
+	t := e.typ
+	if args == nil && !t.isInteger() {
+		return e
+	}
+	// number returns the value of a constant argument.
+	number := func(i int) (int, bool) {
+		if i >= len(args) || args[i].known == nil || !args[i].isInteger() {
+			return 0, false
+		}
+		return int(min(max(whole(*args[i].known), 0), math.MaxInt32)), true
+	}
+	switch name {
+	case "year":
+		if t.isInteger() {
+			t.width = store.YearType
+		}
+	case "left", "right":
+		t.length = args[0].chars()
+		if n, ok := number(1); ok {
+			t.length = min(t.length, n)
+		}
+	case "substring", "substr", "mid":
+		t.length = args[0].chars()
+		if n, ok := number(1); ok && n > 0 {
+			t.length = max(t.length-n+1, 0)
+		}
+		if n, ok := number(2); ok {
+			t.length = min(t.length, n)
+		}
+	case "repeat":
+		if n, ok := number(1); ok {
+			t.length = min(args[0].chars()*n, math.MaxInt32)
+		}
+	case "lpad", "rpad", "space":
+		if n, ok := number(len(args) / 2); ok {
+			t.length = n
+		}
+	case "insert_func":
+		t.length = args[0].chars() + args[3].chars()
+	case "substring_index", "trim", "ltrim", "rtrim":
+		t.length = args[0].chars()
+	case "conv", "bin", "oct":
+		t.length = 65
+	case "elt":
+		t.length = 0
+		for _, a := range args[1:] {
+			t.length = max(t.length, a.chars())
+		}
+	case "quote":
+		t.notNull = false
+	case "concat_ws":
+		t.notNull = false
+		t.length = args[0].chars() * max(len(args)-2, 0)
+		for _, a := range args[1:] {
+			t.length += a.chars()
+		}
+	default:
+		if t.isInteger() && t.width == "" && slices.Contains(intFunctions, name) {
+			t.length = 10
+		}
+	}
+	if t == e.typ {
+		return e
+	}
+	out := *e
+	out.typ = t
+	return &out
 }

@@ -3,6 +3,7 @@ package sql
 import (
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,11 +127,13 @@ type scope struct {
 	bottom     int     // the first source of the view that is being taken apart
 	windows    bool    // whether window functions may appear here
 	named      []ast.WindowSpec
-	changing   string         // the statement if its target tables are being resolved
-	viewConds  []*cond        // of the views among them
-	groupings  []func() error // checks of GROUPING() once GROUP BY is known
-	found      int            // what nearest was for the aggregate function compiled last
-	nearest    int            // the number of blocks between an aggregate function and the closest column in its argument, or -1
+	global     bool               // of a UNION, whose ORDER BY cannot name tables
+	fields     []*ast.SelectField // of the select list
+	changing   string             // the statement if its target tables are being resolved
+	viewConds  []*cond            // of the views among them
+	groupings  []func() error     // checks of GROUPING() once GROUP BY is known
+	found      int                // what nearest was for the aggregate function compiled last
+	nearest    int                // the number of blocks between an aggregate function and the closest column in its argument, or -1
 }
 
 // looseColumn is a column used outside aggregate functions.
@@ -166,6 +169,15 @@ func (s *scope) outerAlias(n *ast.ColumnName, depth int) (*expr, error) {
 }
 
 func (s *scope) unknown(name string) error {
+	table, _, qualified := strings.Cut(name, ".")
+	if s.global && qualified {
+		return mysql.NewError(1250, "Table '"+table+"' from one of the SELECTs cannot be used in global ORDER clause")
+	}
+	for out := s.outer; out != nil && !qualified; out = out.outer {
+		if slices.ContainsFunc(out.fields, func(f *ast.SelectField) bool { return strings.EqualFold(f.AsName.O, name) }) {
+			return mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference '"+name+"' not supported (forward reference in item list)")
+		}
+	}
 	return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, name, s.clause)
 }
 
@@ -439,7 +451,7 @@ func literal(x *driver.ValueExpr) (store.Value, error) {
 	case driver.KindFloat64:
 		return store.FloatValue(x.GetFloat64()), nil
 	case driver.KindMysqlDecimal:
-		if d, ok := store.ParseDecimal(x.GetMysqlDecimal().String()); ok && d.Digits() <= store.MaxDecimalDigits {
+		if d, ok := store.ParseDecimal(x.GetMysqlDecimal().String()); ok {
 			return d, nil
 		}
 	}
@@ -495,14 +507,19 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 var errDivision = mysql.NewError(1365, "Division by 0")
 
 // byZero is called for divisions by zero, whose result is NULL.
-func (x *execution) byZero() error {
+func (x *execution) byZero() error { return x.undefined(errDivision) }
+
+var errLogarithm = mysql.NewError(3020, "Invalid argument for logarithm")
+
+// undefined reports why the result of an operation is NULL.
+func (x *execution) undefined(why *mysql.MyError) error {
 	if x == nil || !x.session.modes.divide {
 		return nil
 	}
 	if x.changing && x.session.modes.strict {
-		return errDivision
+		return why
 	}
-	x.warn("Warning", 1365, errDivision.Message)
+	x.warn("Warning", why.Code, why.Message)
 	return nil
 }
 
@@ -780,9 +797,29 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 				return store.IntValue(d.Int64()), nil
 			}), nil
 		}
-		return binaryArithmetic(op, v[0], v[1]), nil
+		return s.precise(op, binaryArithmetic(op, v[0], v[1])), nil
 	}
 	return nil, unsupported("the operator " + x.Op.String())
+}
+
+// precise gives a quotient as many more digits as div_precision_increment asks for.
+func (s *scope) precise(op byte, e *expr) *expr {
+	if more := s.increment() - 4; op == '/' && more != 0 && (e.kind == store.Decimal || e.scale > 0) {
+		out := *e
+		out.scale = min(e.scale+more, store.MaxDecimalScale)
+		out.length = min(e.length+out.scale-e.scale, store.MaxDecimalDigits)
+		return &out
+	}
+	return e
+}
+
+// increment returns the value of div_precision_increment.
+func (p *planner) increment() int {
+	n, _ := p.session.number("div_precision_increment")
+	if n != 4 {
+		p.volatile = true
+	}
+	return int(n)
 }
 
 func binaryArithmetic(op byte, l, r *expr) *expr {
@@ -1034,6 +1071,9 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 	}
 	if e, known, err := s.special(name, x); known {
+		if err == nil {
+			e = narrowed(name, nil, e)
+		}
 		return e, err
 	}
 	args, err := s.compileAll(x.Args)
@@ -1055,11 +1095,12 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if u, isUnary := arg.(*ast.UnaryOperationExpr); isUnary && u.Op == opcode.Minus {
 			arg, sign = u.V, -1
 		}
-		v, isValue := arg.(*driver.ValueExpr)
-		if !isValue || v.Kind() != driver.KindInt64 {
-			return 0, unsupported("this argument of " + x.FnName.O + "()")
+		if v, isValue := arg.(*driver.ValueExpr); isValue && v.Kind() == driver.KindInt64 {
+			return int(min(v.GetInt64(), 1000)) * sign, nil
+		} else if isValue && v.Kind() == driver.KindUint64 {
+			return 1000 * sign, nil
 		}
-		return int(v.GetInt64()) * sign, nil
+		return 0, errNotConstant
 	}
 	info := func(t typ, f func(*Session) store.Value) (*expr, error) {
 		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return f(e.session), nil }}, count(0, 0)
@@ -1225,9 +1266,9 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 		places, err := digits(1)
 		if err != nil {
-			return nil, err
+			return rounding(name, args[0], 0, args[1])
 		}
-		return rounding(name, args[0], places)
+		return rounding(name, args[0], places, nil)
 
 	case "concat":
 		if err := count(1, math.MaxInt); err != nil {
@@ -1239,6 +1280,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			t.length += a.chars()
 			t.notNull = t.notNull && a.notNull
 		}
+		t = s.connected(&expr{typ: t}, args).typ
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 			var b strings.Builder
 			for _, v := range a {
@@ -1250,18 +1292,18 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if err := count(1, 1); err != nil {
 			return nil, err
 		}
-		return counting(args, func(a []store.Value) (store.Value, error) {
+		return narrowed(name, args, counting(args, func(a []store.Value) (store.Value, error) {
 			if strings.HasPrefix(name, "char") && a[0].K != store.Bytes {
 				return store.IntValue(int64(utf8.RuneCountInString(a[0].String()))), nil
 			}
 			return store.IntValue(int64(len(a[0].String()))), nil
-		}), nil
+		})), nil
 	}
 	if f, known := functions[name]; known {
 		if err := count(f.low, f.high); err != nil {
 			return nil, err
 		}
-		return f.compile(args), nil
+		return s.connected(narrowed(name, args, f.compile(args)), args), nil
 	}
 	if native(name) {
 		return nil, unsupported("the function " + x.FnName.O + "()")
@@ -1275,14 +1317,22 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Function, s.schema+"."+x.FnName.O)
 }
 
-func rounding(name string, x *expr, places int) (*expr, error) {
+var errNotConstant = errors.New("not a constant")
+
+// rounding compiles ROUND, TRUNCATE, FLOOR and CEILING. digits is set if the
+// number of places is not a constant.
+func rounding(name string, x *expr, places int, digits *expr) (*expr, error) {
 	t := x.typ
 	if t.truth, t.fill = false, 0; !t.isInteger() && t.kind != store.Decimal && t.kind != store.Float {
 		t = arithmeticType('+', t, typ{kind: store.Int, notNull: true})
 	}
+	if t.isInteger() && t.width != "" {
+		t.width = store.BigInt
+	}
 	places = max(min(places, store.MaxDecimalScale), -store.MaxDecimalDigits)
 	if t.kind == store.Decimal {
-		if name == "round" || name == "truncate" {
+		if digits != nil {
+		} else if name == "round" || name == "truncate" {
 			if scale := min(t.scale, max(places, 0)); scale < t.scale {
 				if t.length -= t.scale - scale; name == "round" {
 					t.length++
@@ -1296,8 +1346,29 @@ func rounding(name string, x *expr, places int) (*expr, error) {
 			}
 		}
 	}
-	return apply(t, true, []*expr{x}, func(a []store.Value) (store.Value, error) {
+	if t.kind == store.Float && digits == nil && (name == "round" || name == "truncate") {
+		if t.scale = 0; x.kind == store.Float {
+			t.scale = min(max(places, 0), x.scale)
+		}
+	}
+	args := []*expr{x}
+	if digits != nil {
+		args = append(args, digits)
+	}
+	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 		v := toNumber(a[0])
+		places := places
+		if digits != nil {
+			if n := toNumber(a[1]); n.K == store.Uint && n.N > 1000 {
+				places = store.MaxDecimalScale
+			} else {
+				places = int(max(min(whole(n), store.MaxDecimalScale), -store.MaxDecimalDigits))
+			}
+			if t.kind == store.Decimal {
+				d, _ := v.ToDecimal()
+				return roundDecimal(d, places, name == "round").Rescale(t.scale), nil
+			}
+		}
 		switch {
 		case v.IsInteger() && places >= 0:
 		case v.K == store.Float:
@@ -1331,4 +1402,13 @@ func rounding(name string, x *expr, places int) (*expr, error) {
 		}
 		return t.coerce(v), nil
 	}), nil
+}
+
+// connected gives a text that is made of anything but texts the collation of
+// the connection.
+func (s *scope) connected(e *expr, args []*expr) *expr {
+	if e.kind != store.String || e.firm != pliable || e.coll == s.session.text || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
+		return e
+	}
+	return recollated(e, s.session.text)
 }

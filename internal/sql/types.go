@@ -72,7 +72,9 @@ func columnType(c *store.Column) typ {
 	if c.Type.IsInteger() {
 		t.width = c.Type
 	}
-	if c.ZeroFill {
+	if c.Type == store.YearType {
+		t.fill = 4
+	} else if c.ZeroFill {
 		t.fill = c.Display
 	}
 	return t
@@ -201,6 +203,10 @@ func merge(a, b typ) typ {
 	} else if a.kind == b.kind && a.isInteger() && (a.width != "" && b.width != "" || a.width == store.BigInt || b.width == store.BigInt) && a.width != store.BitType && b.width != store.BitType {
 		order := []store.ColumnType{store.YearType, store.TinyInt, store.SmallInt, store.MediumInt, store.IntType, store.BigInt}
 		r.width = order[max(slices.Index(order, a.integerWidth()), slices.Index(order, b.integerWidth()), 0)]
+	}
+	r.short = a.short && b.short
+	if a.kind == store.Float || b.kind == store.Float {
+		r.scale = fixedScale(a, b)
 	}
 	if a.isInteger() && b.isInteger() {
 		r.length = max(a.digits(), b.digits())
@@ -493,6 +499,9 @@ func arithmeticType(op byte, a, b typ) typ {
 	switch {
 	case a.kind == store.Null, b.kind == store.Null, a.kind == store.Float, b.kind == store.Float:
 		r.kind = store.Float
+		if r.scale = fixedScale(a, b); op == '/' && r.scale > 0 {
+			r.scale = min(r.scale+4, store.MaxDecimalScale)
+		}
 	case a.isInteger() && b.isInteger() && op != '/':
 		r.kind = store.Int
 		if op == '%' {
@@ -793,4 +802,26 @@ func floorDecimal(d store.Value, scale int) (store.Value, bool) {
 	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(int(d.Scale)-scale)), nil)
 	q, m := new(big.Int).DivMod(d.Unscaled(), unit, new(big.Int))
 	return store.DecimalValue(q, scale), m.Sign() == 0
+}
+
+// whole returns the integer n as a value of the numeric type t.
+func (t typ) whole(n int64) store.Value {
+	v := store.IntValue(n)
+	if t.kind == store.Decimal {
+		d, _ := v.ToDecimal()
+		return d.Rescale(t.scale)
+	}
+	return v
+}
+
+// fixedScale returns how many decimals a FLOAT or DOUBLE computed from a and b
+// always has. That is only the case for columns with a fixed number of decimals,
+// like FLOAT(7,2), and what is computed from them.
+func fixedScale(a, b typ) int {
+	for _, t := range []typ{a, b} {
+		if !t.isInteger() && t.kind != store.Decimal && (t.kind != store.Float || t.scale == 0) {
+			return 0
+		}
+	}
+	return max(a.scale, b.scale)
 }

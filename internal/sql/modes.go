@@ -117,7 +117,9 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	}
 	out, err := assign(c, v, row)
 	if err == nil && c.Type == store.TimestampType {
-		out = x.session.utc(out)
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > math.MaxInt32) {
+			err = incorrect("datetime", c, v, row)
+		}
 	}
 	if err == nil && out.IsZeroDate() && x.session.modes.noZeroDate {
 		err = incorrect(string(c.Type), c, v, row)
@@ -135,7 +137,13 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 		}
 		x.adjusted(c, v, row, my)
 	}
-	return nearest(c, v), nil
+	out = nearest(c, v)
+	if c.Type == store.TimestampType {
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > math.MaxInt32) {
+			out = implicitDefault(c)
+		}
+	}
+	return out, nil
 }
 
 // adjusted warns about a value that was replaced with the nearest one for c.

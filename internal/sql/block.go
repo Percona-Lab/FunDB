@@ -326,7 +326,7 @@ func fieldName(f *ast.SelectField) string {
 
 func (s *scope) selectList(fields []*ast.SelectField) error {
 	b := s.block
-	s.clause = "field list"
+	s.clause, s.fields = "field list", fields
 	for _, f := range fields {
 		if f.WildCard == nil {
 			s.loose = nil
@@ -545,7 +545,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if oneRow && implied && fullGroupBy {
 		return nil, nil, mysql.NewError(3029, "Expression #1 of ORDER BY contains aggregate function and applies to the result of a non-aggregated query")
 	}
-	if b.distinct && fullGroupBy && !oneRow {
+	if b.distinct && fullGroupBy && !oneRow && (outer == nil || x.Limit != nil) {
 		for i, loose := range orderLoose {
 			for _, l := range loose {
 				if !slices.ContainsFunc(b.out, func(o *output) bool { return o.src == l.src && o.col == l.col }) {

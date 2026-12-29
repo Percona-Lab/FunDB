@@ -583,7 +583,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		cfg.MultiStatements, cfg.InterpolateParams, cfg.Logger = false, false, &mysql.NopLogger{}
+		cfg.MultiStatements, cfg.InterpolateParams, cfg.Logger, cfg.Collation = false, false, &mysql.NopLogger{}, "utf8mb4_0900_ai_ci"
 		c, _ := mysql.NewConnector(cfg)
 		return &server{db: sql.OpenDB(c), conns: map[string]*sql.Conn{}, name: name}
 	}

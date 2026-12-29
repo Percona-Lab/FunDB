@@ -100,7 +100,7 @@ func soundex(s string) string {
 		} else if c != '0' && c != last {
 			out = append(out, c)
 		}
-		if c != '0' || r != 'H' && r != 'W' {
+		if c != '0' {
 			last = c
 		}
 	}

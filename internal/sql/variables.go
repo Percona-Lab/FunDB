@@ -92,7 +92,6 @@ func init() {
 	fixed("auto_increment_increment", store.IntValue(1))
 	fixed("auto_increment_offset", store.IntValue(1))
 	fixed("lc_time_names", str("en_US"))
-	fixed("div_precision_increment", store.IntValue(4))
 	fixed("block_encryption_mode", str("aes-128-ecb"))
 	fixed("have_ssl", str("DISABLED"))
 	for _, n := range []string{"version", "version_comment", "version_compile_os", "version_compile_machine", "protocol_version",
@@ -115,6 +114,7 @@ func init() {
 	count("set_operations_buffer_size", 262144, 16384, 1073741824)
 	count("group_concat_max_len", 1024, 4, math.MaxUint64)
 	count("sql_select_limit", math.MaxUint64, 0, math.MaxUint64)
+	count("div_precision_increment", 4, 0, 30)
 	count("cte_max_recursion_depth", maxRecursion, 0, math.MaxUint32)
 	count("max_sp_recursion_depth", 0, 0, 255)
 	count("max_sort_length", 1024, 4, 8388608)

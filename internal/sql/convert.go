@@ -117,6 +117,9 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	switch {
 	case c.Type.IsText():
+		if v.K == store.Float {
+			return assignString(c, v.FloatText(c.Length), row)
+		}
 		return assignString(c, v.String(), row)
 	case c.Type == store.DecimalType:
 		return assignDecimal(c, v, row)
@@ -148,6 +151,15 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 }
 
 func assignInteger(c *store.Column, v store.Value, row int) (store.Value, error) {
+	if v.Scale > 0 && v.K == store.Time { // round to seconds first
+		half := int64(500000)
+		if v.Int() < 0 {
+			half = -half
+		}
+		v = store.TimeValue(v.Int()+half, 0)
+	} else if v.Scale > 0 && v.K == store.Datetime {
+		v, _ = store.ParseExactDatetime(v.String(), 0)
+	}
 	if v.K >= store.Bytes {
 		if v = toNumber(v); v.K == store.Decimal && v.Scale > 0 {
 			v = v.Rescale(0)
@@ -263,6 +275,8 @@ func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error)
 	return d, nil
 }
 
+const day = 24 * 3600
+
 func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.K == store.Time { // of today
 		t := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Duration(v.Int()) * time.Microsecond)
@@ -277,7 +291,7 @@ func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	if ok && c.Type == store.TimestampType && !d.IsZeroDate() {
 		s := d.Time().Unix()
-		ok = d.IsRealDate() && s > 0 && s <= math.MaxInt32
+		ok = d.IsRealDate() && s > -day && s <= math.MaxInt32+day // see assignIn
 	}
 	if !ok {
 		what := "datetime"

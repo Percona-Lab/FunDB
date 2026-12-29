@@ -68,7 +68,19 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.addAggregate(a, t), nil
+	return s.addAggregate(a, s.average(a, t)), nil
+}
+
+// average gives AVG the digits that div_precision_increment asks for.
+func (p *planner) average(a *aggregate, t typ) typ {
+	if a.kind == aggAvg && t.scale > 0 {
+		more := min(t.scale+p.increment()-4, store.MaxDecimalScale) - t.scale
+		t.scale += more
+		if t.kind == store.Decimal {
+			t.length = min(t.length+more, store.MaxDecimalDigits)
+		}
+	}
+	return t
 }
 
 func (s *scope) arguments(x *ast.AggregateFuncExpr) ([]*expr, error) {
@@ -169,6 +181,10 @@ func aggregateOf(name string, args []*expr, distinct bool) (*aggregate, typ, err
 				t.length -= 18
 			}
 			t.length = min(t.length, store.MaxDecimalDigits)
+		case t.kind == store.Float && t.scale > 0:
+			if t = (typ{kind: store.Float, scale: t.scale}); kind == aggAvg {
+				t.scale = min(t.scale+4, store.MaxDecimalScale)
+			}
 		default:
 			t = typ{kind: store.Float}
 		}
@@ -310,6 +326,8 @@ func (t *total) add(a *aggregate, e *env) error {
 		}
 		if v = toNumber(v); v.IsInteger() {
 			v, _ = v.ToDecimal()
+		} else if v.K == store.Float {
+			v = store.FloatValue(v.Float())
 		}
 		if t.count == 1 {
 			t.sum = v

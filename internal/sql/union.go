@@ -96,8 +96,15 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 }
 
 func unionColumns(members []member) (cols []sourceColumn, err error) {
+	// Integers that are not from a column count as BIGINT here.
+	wide := func(t typ) typ {
+		if len(members) > 1 && t.isInteger() && t.width == "" {
+			t.width, t.truth = store.BigInt, false
+		}
+		return t
+	}
 	for i, o := range members[0].out {
-		t := o.typ
+		t := wide(o.typ)
 		for _, m := range members[1:] {
 			if len(m.out) != len(members[0].out) {
 				return nil, mysql.NewDefaultError(mysql.ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT)
@@ -105,7 +112,7 @@ func unionColumns(members []member) (cols []sourceColumn, err error) {
 			if t.comparesAsText() && m.out[i].comparesAsText() && t.firm > pliable && m.out[i].firm == t.firm && t.coll != m.out[i].coll {
 				return nil, mysql.NewError(mysql.ER_CANT_AGGREGATE_NCOLLATIONS, "Illegal mix of collations for operation 'UNION'")
 			}
-			t = merge(t, m.out[i].typ)
+			t = merge(t, wide(m.out[i].typ))
 		}
 		cols = append(cols, sourceColumn{typ: t, name: o.name, generated: o.generated})
 	}
@@ -175,7 +182,7 @@ func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]s
 		return nil, err
 	}
 	if order != nil {
-		s.clause = "order clause"
+		s.clause, s.global = "order clause", true
 		for _, item := range order.Items {
 			e, err := s.byItem(item.Expr)
 			if err != nil {
@@ -217,6 +224,9 @@ func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, e
 		}
 		if err != nil {
 			return nil, err
+		}
+		if len(list.Selects) > 1 && b.limit == nil {
+			b.orderBy = nil // has no effect
 		}
 		m := member{b, ast.UnionAll}
 		if op != nil {
