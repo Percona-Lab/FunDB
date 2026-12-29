@@ -1,0 +1,120 @@
+> create sequence s1
+> select nextval(s1), nextval(s1), next value for s1
+  nextval(s1) | nextval(s1) | next value for s1
+  "1" | "2" | "3"
+> select lastval(s1), previous value for s1
+  lastval(s1) | previous value for s1
+  "3" | "3"
+> select setval(s1, 100)
+  setval(s1, 100)
+  "100"
+> select nextval(s1)
+  nextval(s1)
+  "101"
+> select setval(s1, 50)
+  setval(s1, 50)
+  NULL
+> select setval(s1, 200, 0)
+  setval(s1, 200, 0)
+  "200"
+> select nextval(s1)
+  nextval(s1)
+  "200"
+> show create sequence s1
+  Table | Create Table
+  "s1" | "CREATE SEQUENCE `s1` start with 1 minvalue 1 maxvalue 9223372036854775806 increment by 1 cache 1000 nocycle ENGINE=..."
+> create sequence s2 start with 10 increment by -2 minvalue 5 maxvalue 10 cycle nocache
+> select nextval(s2), nextval(s2), nextval(s2), nextval(s2), nextval(s2)
+  nextval(s2) | nextval(s2) | nextval(s2) | nextval(s2) | nextval(s2)
+  "10" | "8" | "6" | "10" | "8"
+> create sequence s3 maxvalue 2
+> select nextval(s3), nextval(s3)
+  nextval(s3) | nextval(s3)
+  "1" | "2"
+> select nextval(s3)
+error 4084
+> alter sequence s3 maxvalue 5
+> select nextval(s3)
+  nextval(s3)
+  "3"
+> alter sequence s3 restart 2
+> select nextval(s3)
+  nextval(s3)
+  "2"
+> create sequence s4 minvalue 10 maxvalue 5
+error 4085
+> create sequence if not exists s1
+> create sequence s1
+error 1050
+> create or replace sequence s1 start with 7
+> select nextval(s1)
+  nextval(s1)
+  "7"
+> drop sequence nosuch
+error 4091
+> drop sequence if exists nosuch, s2
+> select nextval(nosuch)
+error 4091
+> create table t1 (id int primary key default nextval(s1), a int)
+> insert into t1 (a) values (1),(2),(3)
+> select * from t1 order by id
+  id | a
+  "8" | "1"
+  "9" | "2"
+  "10" | "3"
+> select nextval(t1)
+error 4089
+> start transaction
+> select nextval(s1)
+  nextval(s1)
+  "11"
+> rollback
+> select nextval(s1)
+  nextval(s1)
+  "12"
+> insert into t1 select nextval(s1), a*10 from t1 order by a
+> select * from t1 order by id
+  id | a
+  "8" | "1"
+  "9" | "2"
+  "10" | "3"
+  "13" | "10"
+  "14" | "20"
+  "15" | "30"
+> create sequence s6
+> rename table s6 to s5
+> select nextval(s5)
+  nextval(s5)
+  "1"
+> select seq from seq_1_to_5
+  seq
+  "1"
+  "2"
+  "3"
+  "4"
+  "5"
+> select seq from seq_10_to_1_step_4
+  seq
+  "9"
+  "5"
+  "1"
+> select sum(seq), count(*) from seq_1_to_100000
+  sum(seq) | count(*)
+  "5000050000" | "100000"
+> select a.seq, b.seq from seq_1_to_3 a join seq_2_to_4 b on a.seq = b.seq
+  seq | seq
+  "2" | "2"
+  "3" | "3"
+> insert into t1 select seq, seq*2 from seq_100_to_103
+> select * from t1 order by id
+  id | a
+  "8" | "1"
+  "9" | "2"
+  "10" | "3"
+  "13" | "10"
+  "14" | "20"
+  "15" | "30"
+  "100" | "200"
+  "101" | "202"
+  "102" | "204"
+  "103" | "206"

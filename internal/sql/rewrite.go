@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
 )
 
 // ownErrors are errors that the parser finds but which MySQL reports with their
@@ -61,7 +62,7 @@ func misplacedInto(query string) bool {
 
 // rewrite changes what the parser does not know into something it does. It
 // returns the text as it is if there is nothing to change.
-func rewrite(query string) (string, error) {
+func rewrite(query string) (string, []cut, error) {
 	var toks []token
 	l := &lexer{text: query}
 	for t := l.next(); t.kind != 0; t = l.next() {
@@ -81,11 +82,7 @@ func rewrite(query string) (string, error) {
 		}
 		return len(query)
 	}
-	type cut struct {
-		from, to int
-		text     string
-	}
-	var cuts []cut
+	cuts := mariaCuts(tokens{toks, query})
 	switch {
 	case at(0, "START", "TRANSACTION"):
 		only, write := false, false
@@ -98,22 +95,22 @@ func rewrite(query string) (string, error) {
 			case at(i, "WITH", "CONSISTENT", "SNAPSHOT"):
 				i += 3
 			default:
-				return query, nil
+				return query, nil, nil
 			}
 			if i == len(toks) || at(i, ";") {
 				break
 			}
 			if !at(i, ",") || only && write {
-				return query, nil
+				return query, nil, nil
 			}
 		}
 		if only && write {
-			return query, nil
+			return query, nil, nil
 		}
 		if only {
-			return "START TRANSACTION READ ONLY", nil
+			return "START TRANSACTION READ ONLY", nil, nil
 		}
-		return "START TRANSACTION", nil
+		return "START TRANSACTION", nil, nil
 	case at(0, "SHOW", "STORAGE", "ENGINES"):
 		cuts = append(cuts, cut{toks[1].at, toks[2].at, ""})
 	case at(0, "SHOW", "LOCAL"):
@@ -141,7 +138,7 @@ func rewrite(query string) (string, error) {
 				continue
 			}
 			if at(i, "ENGINE_ATTRIBUTE") && len(toks[j].text) > 2 {
-				return query, mysql.NewError(3981, "Storage engine 'InnoDB' does not support ENGINE_ATTRIBUTE.")
+				return query, nil, mysql.NewError(3981, "Storage engine 'InnoDB' does not support ENGINE_ATTRIBUTE.")
 			}
 			from, to := toks[i].at, end(j+1)
 			if i > 0 && at(i-1, ",") { // an item of ALTER TABLE
@@ -262,14 +259,14 @@ func rewrite(query string) (string, error) {
 			continue
 		}
 		if j == len(toks) || !at(j, "AS") && toks[j].kind != 'q' && (toks[j].kind != 'w' || slices.Contains(afterTable, strings.ToUpper(toks[j].text))) {
-			return query, mysql.NewError(erTableFunctionAlias, "Every table function must have an alias")
+			return query, nil, mysql.NewError(erTableFunctionAlias, "Every table function must have an alias")
 		}
 		name := j
 		if at(j, "AS") {
 			name++
 		}
 		if at(name+1, "(") {
-			return query, syntaxError(query[toks[name+1].at:])
+			return query, nil, syntaxError(query[toks[name+1].at:])
 		}
 		spec := query[toks[comma+1].at:toks[j-1].at]
 		cuts = append(cuts, cut{toks[i].at, toks[i+1].at, "LATERAL (SELECT " + jsonTableName},
@@ -279,7 +276,7 @@ func rewrite(query string) (string, error) {
 	for _, c := range slices.Backward(cuts) {
 		query = query[:c.from] + c.text + query[c.to:]
 	}
-	return query, nil
+	return query, cuts, nil
 }
 
 // visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a
@@ -325,3 +322,40 @@ func ofColumn(toks []token, i int) bool {
 	}
 	return len(item) > 0 && !item[0].isOne("INDEX", "KEY", "UNIQUE", "PRIMARY", "FULLTEXT", "SPATIAL", "CONSTRAINT", "FOREIGN", "CHECK")
 }
+
+// oldNames gives the fields of a changed query the text that they had, which
+// names the columns of the result.
+type oldNames struct {
+	query string
+	cuts  []cut
+}
+
+func (o oldNames) Enter(n ast.Node) (ast.Node, bool) {
+	f, isField := n.(*ast.SelectField)
+	if !isField || f.Expr == nil {
+		return n, false
+	}
+	text := f.OriginalText()
+	from, to, moved, touched := f.Offset, f.Offset+len(text), 0, false
+	at := func(i int, c cut) bool { return i >= c.from+moved+len(c.text) }
+	start, end := from, to
+	for _, c := range o.cuts {
+		if from < c.from+moved+len(c.text) && to > c.from+moved {
+			touched = true
+		}
+		longer := len(c.text) - (c.to - c.from)
+		if at(from, c) {
+			start -= longer
+		}
+		if at(to, c) {
+			end -= longer
+		}
+		moved += longer
+	}
+	if touched && start >= 0 && start < end && end <= len(o.query) {
+		f.SetText(nil, o.query[start:end])
+	}
+	return n, false
+}
+
+func (oldNames) Leave(n ast.Node) (ast.Node, bool) { return n, true }

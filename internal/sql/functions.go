@@ -818,6 +818,9 @@ func numeric(e *expr) *expr {
 // have state.
 func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
 	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+	if fromMariaDB[name] {
+		return s.another(name, x)
+	}
 	switch name {
 	case "aes_encrypt", "aes_decrypt":
 		e, err := s.aesFunction(name, x)

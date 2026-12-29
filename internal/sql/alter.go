@@ -16,9 +16,11 @@ type alteration struct {
 	*design
 	session  *Session
 	old      *store.Table
-	rewrite  bool     // stored rows do not fit the new definition
-	keys     []keyDef // indexes to add
-	largest  uint64   // AUTO_INCREMENT value given to old rows
+	rewrite  bool                         // stored rows do not fit the new definition
+	keys     []keyDef                     // indexes to add
+	optional map[*ast.AlterTableSpec]bool // with IF [NOT] EXISTS
+	notes    []error                      // what these left out
+	largest  uint64                       // AUTO_INCREMENT value given to old rows
 	catalog  *store.Catalog
 	renamed  map[string]string
 	dropped  []string // columns
@@ -37,7 +39,7 @@ type alteration struct {
 // the same for the parser.
 func (a *alteration) dropsConstraint(spec *ast.AlterTableSpec) bool {
 	return spec.Tp == ast.AlterTableDropCheck &&
-		regexp.MustCompile("(?i)drop\\s+constraint\\s+[`\"]?"+regexp.QuoteMeta(spec.Constraint.Name)+"\\b").MatchString(a.text)
+		regexp.MustCompile("(?i)drop\\s+constraint\\s+[`\"]?"+optionalMark+"?"+regexp.QuoteMeta(spec.Constraint.Name)+"\\b").MatchString(a.text)
 }
 
 func (a *alteration) dropsForeign(spec *ast.AlterTableSpec) bool {
@@ -104,6 +106,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			specs = append(specs, spec)
 		}
 	}
+	specs, marked := optional(specs)
 	temporary := s.temps.Table(schema, name) != nil
 	alter := s.db.AlterTable
 	if temporary {
@@ -122,7 +125,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if t.View != nil {
 			return nil, mysql.NewError(1347, "'"+schema+"."+name+"' is not BASE TABLE")
 		}
-		a := &alteration{design: designOf(t), session: s, old: t, catalog: c, text: x.OriginalText()}
+		a := &alteration{design: designOf(t), session: s, old: t, catalog: c, text: x.OriginalText(), optional: marked}
 		settings.apply(a.design)
 		a.start = max(settings.autoStart, 1) - 1
 		if settings.convert {
@@ -207,6 +210,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, ddlError(err, schema, name)
 	}
+	for _, why := range done.notes {
+		s.noteError("Note", why)
+	}
 	if done.largest > 0 {
 		settings.autoStart = max(settings.autoStart, done.largest+1)
 	}
@@ -286,10 +292,17 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 	unknown := func(name string) error {
 		return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, name, a.old.Name)
 	}
+	if a.optional[spec] {
+		if why := a.skips(spec); why != nil {
+			a.notes = append(a.notes, why)
+			return nil
+		}
+	}
 	switch spec.Tp {
 	case ast.AlterTableAddColumns:
 		for _, col := range spec.NewColumns {
 			if spec.IfNotExists && a.find(col.Name.Name.O) != nil {
+				a.notes = append(a.notes, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, col.Name.Name.O))
 				continue
 			}
 			c, primary, unique, err := a.session.columnDef(col, a.design)
@@ -357,6 +370,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		c := a.find(spec.OldColumnName.Name.O)
 		if c == nil {
 			if spec.IfExists {
+				a.notes = append(a.notes, missing(spec.OldColumnName.Name.O))
 				return nil
 			}
 			return missing(spec.OldColumnName.Name.O)
@@ -414,6 +428,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		}
 		if c == nil {
 			if spec.IfExists {
+				a.notes = append(a.notes, unknown(name))
 				return nil
 			}
 			return unknown(name)
@@ -454,6 +469,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		ix := a.index(spec.Name)
 		if ix == nil {
 			if spec.IfExists {
+				a.notes = append(a.notes, missing(spec.Name))
 				return nil
 			}
 			return missing(spec.Name)

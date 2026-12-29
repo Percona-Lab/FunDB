@@ -1,0 +1,12 @@
+select nvl(null, 3), nvl(1, 2), nvl2(null, 1, 2), nvl2(5, 1, 2), chr(65), add_months('2024-01-31', 1), lengthb('é');
+select json_exists('{"a":1}', '$.a'), json_exists('{"a":1}', '$.b'), json_compact('{ "a": 1, "b": [1, 2] }'), json_loose('{"a":1,"b":[1,2]}');
+select json_equals('{"a":1,"b":2}', '{"b":2,"a":1}'), json_equals('[1]', '[2]'), json_query('{"a":[1]}', '$.a'), json_query('{"a":1}', '$.a');
+select crc32c('MariaDB'), crc32c(null), crc32c('Maria'), crc32c('x', 'y');
+select to_char(timestamp'2024-03-05 14:07:09'), to_char(timestamp'2024-03-05 14:07:09', 'YYYY/MM/DD HH12:MI:SS AM'), to_char(date'2024-03-05', 'DD MON YY, DAY');
+select length(uuid_v7()), length(uuid_v4()), uuid_v7() < uuid_v7(), substr(uuid_v7(), 15, 1), substr(uuid_v4(), 15, 1);
+select v from (select 'a10' v union select 'a9' union select 'a1' union select 'b') x order by natural_sort_key(v);
+create table t (id char(36) primary key default uuid_v7(), a int, v int as (nvl(a, 0)) stored);
+insert into t (a) values (null), (3);
+select length(id), a, v from t order by a;
+create function nvl_test(a int) returns int deterministic return nvl(a, 9);
+select nvl_test(null);

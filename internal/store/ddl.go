@@ -141,13 +141,29 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 // CreateTable stores def, assigning its id. autoStart > 1 sets the first
 // AUTO_INCREMENT value.
 func (d *DB) CreateTable(schema, name string, def Table, autoStart uint64) error {
+	return d.createTable(schema, name, def, autoStart, false)
+}
+
+// CreateOrReplaceTable drops the table that has the name, if any, in the same
+// step.
+func (d *DB) CreateOrReplaceTable(schema, name string, def Table, autoStart uint64) error {
+	return d.createTable(schema, name, def, autoStart, true)
+}
+
+func (d *DB) createTable(schema, name string, def Table, autoStart uint64, replace bool) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
 		s := c.Schemas[schema]
 		if s == nil {
 			return ErrNoSchema
 		}
-		if s.Tables[name] != nil {
-			return ErrTableExists
+		if old := s.Tables[name]; old != nil {
+			if !replace || old.View != nil {
+				return ErrTableExists
+			}
+			t.dropTable(old)
+			if err := freeChecks(c, schema, name, def.Checks, map[[2]string]*Table{{schema, name}: nil}); err != nil {
+				return err
+			}
 		}
 		if err := t.newTableID(&def); err != nil {
 			return err
@@ -556,7 +572,7 @@ func (d *DB) alter(schema, name string, id int64, fn func(*Txn, *Table) error) e
 		if id != 0 && cur.ID != id {
 			return ErrTableChanged
 		}
-		if cur.View != nil {
+		if cur.View != nil || cur.Sequence != nil {
 			return ErrNotView
 		}
 		def := *cur

@@ -205,7 +205,7 @@ type restrictions struct {
 // use most of them.
 var (
 	unstable = strings.Fields("now curdate curtime unix_timestamp utc_date utc_time utc_timestamp connection_id current_user user " +
-		"rand uuid uuid_short database current_role")
+		"rand uuid uuid_v4 uuid_v7 uuid_short database current_role")
 	neverStored = strings.Fields("version found_rows row_count last_insert_id sleep get_lock is_free_lock is_used_lock release_lock release_all_locks " +
 		"load_file benchmark values source_pos_wait")
 	otherNames = map[string]string{"current_timestamp": "now", "localtime": "now", "localtimestamp": "now", "current_date": "curdate", "current_time": "curtime",
@@ -222,6 +222,9 @@ func (r *restrictions) Enter(n ast.Node) (ast.Node, bool) {
 		r.function = cmp.Or(r.function, "values")
 	case *ast.FuncCallExpr:
 		name := x.FnName.L
+		if name == "nextval" && r.of == 'd' {
+			return n, true
+		}
 		name = cmp.Or(otherNames[name], name)
 		switch {
 		case name == "name_const":

@@ -18,14 +18,17 @@ var record = flag.Bool("record", false, "rewrite the expected results of TestScr
 
 // TestScripts runs the statements of testdata/*.sql, one per line, in one
 // session per file. The expected outcome in the .txt file next to it is what
-// MySQL 8.4 answered.
+// MySQL 8.4 answered, in testdata/mariadb what MariaDB 12.3 did, and in
+// testdata/fundb what FunDB did for features that neither of them has.
 func TestScripts(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.sql")
+	others, _ := filepath.Glob("testdata/*/*.sql")
+	files = append(files, others...)
 	if err != nil || len(files) == 0 {
 		t.Fatal("no scripts", err)
 	}
 	for _, file := range files {
-		name := strings.TrimSuffix(filepath.Base(file), ".sql")
+		name := strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".sql")
 		t.Run(name, func(t *testing.T) {
 			script, err := os.ReadFile(file)
 			if err != nil {

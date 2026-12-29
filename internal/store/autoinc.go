@@ -17,6 +17,13 @@ type allocator struct {
 	next, end uint64
 }
 
+func (t *Table) idBlock() uint64 {
+	if t.Sequence != nil {
+		return uint64(max(t.Sequence.Cache, 1))
+	}
+	return autoIncrementBlock
+}
+
 func (d *DB) allocator(tableID int64) *allocator {
 	d.autoMu.Lock()
 	defer d.autoMu.Unlock()
@@ -35,7 +42,7 @@ func (d *DB) AllocateIDs(t *Table, n uint64) (uint64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.end-a.next < n {
-		first, end, err := d.reserveIDs(t, 0, max(n-(a.end-a.next), autoIncrementBlock), n)
+		first, end, err := d.reserveIDs(t, 0, max(n-(a.end-a.next), t.idBlock()), n)
 		if err != nil {
 			return 0, err
 		}
@@ -64,7 +71,7 @@ func (d *DB) NoteID(t *Table, id uint64) error {
 	case id == math.MaxUint64:
 		return nil // no larger value exists; allocation reports exhaustion
 	}
-	next, end, err := d.reserveIDs(t, id+1, autoIncrementBlock, 0)
+	next, end, err := d.reserveIDs(t, id+1, t.idBlock(), 0)
 	if err != nil {
 		return err
 	}

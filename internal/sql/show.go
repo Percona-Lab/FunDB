@@ -208,6 +208,8 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 				kind := "BASE TABLE"
 				if t.View != nil {
 					kind = "VIEW"
+				} else if t.Sequence != nil {
+					kind = "SEQUENCE"
 				}
 				rows[len(rows)-1] = listed(t.Name, kind)
 			}
@@ -230,7 +232,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		}
 		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, "CREATE DATABASE "+quoteName(x.DBName)+
 			" /*!40100 DEFAULT CHARACTER SET "+charsetName+" COLLATE "+c.Schemas[x.DBName].Collation.String()+" */ /*!80016 DEFAULT ENCRYPTION='N' */")}).rename(1, "Create Database"), x, tx, binary)
-	case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowColumns, ast.ShowIndex:
+	case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowCreateSequence, ast.ShowColumns, ast.ShowIndex:
 		name := *x.Table
 		if name.Schema.O == "" {
 			name.Schema = ast.NewCIStr(schema)
@@ -260,10 +262,16 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			t = withoutGenerated(t)
 		}
 		switch x.Tp {
-		case ast.ShowCreateTable, ast.ShowCreateView:
+		case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowCreateSequence:
 			if t.View != nil {
 				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, s.viewText(t), charsetName, cmp.Or(t.View.Collation, collationName))})
 				return s.list(l.rename(1, "Create View"), x, tx, binary)
+			}
+			if t.Sequence != nil {
+				return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.sequenceText(t))}).rename(1, "Create Table"), x, tx, binary)
+			}
+			if x.Tp == ast.ShowCreateSequence {
+				return nil, mysql.NewError(4089, "'"+t.Schema+"."+t.Name+"' is not a SEQUENCE")
 			}
 			if x.Tp == ast.ShowCreateView {
 				return nil, mysql.NewError(mysql.ER_WRONG_OBJECT, "'"+t.Schema+"."+t.Name+"' is not VIEW")
@@ -645,6 +653,8 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				kind := "BASE TABLE"
 				if tables[i].View != nil {
 					kind = "VIEW"
+				} else if tables[i].Sequence != nil {
+					kind = "SEQUENCE"
 				}
 				rows[i] = append(listed(catalog, tables[i].Schema, tables[i].Name, kind), rows[i][1:]...)
 			}

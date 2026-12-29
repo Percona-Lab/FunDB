@@ -386,6 +386,12 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		}
 		reads := s.changing == "" || s.outer != nil
 		t, err := s.resolve(x)
+		if err != nil && reads {
+			if rows, cols := numberTable(x.Name.O); rows != nil {
+				src.schema, src.virtual, src.cols = cmp.Or(x.Schema.O, s.schema), rows, cols
+				break
+			}
+		}
 		if err != nil {
 			want := store.Select
 			if !reads {
@@ -433,6 +439,14 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				}
 				return err
 			}
+			src.protect(g)
+			break
+		}
+		if t.Sequence != nil {
+			if !reads {
+				return mysql.NewError(1031, "Storage engine SEQUENCE of the table `"+t.Schema+"`.`"+t.Name+"` doesn't have this option")
+			}
+			src.virtual, src.cols = sequenceRow(t), tableColumns(t)
 			src.protect(g)
 			break
 		}

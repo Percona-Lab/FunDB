@@ -178,6 +178,12 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		return ok(0, 0), nil
 	case *ast.CreateViewStmt:
 		return s.createView(x)
+	case *ast.CreateSequenceStmt:
+		return s.createSequence(x)
+	case *ast.AlterSequenceStmt:
+		return s.alterSequence(x)
+	case *ast.DropSequenceStmt:
+		return s.dropSequences(x)
 	case *ast.CreateIndexStmt:
 		return s.createIndex(x)
 	case *ast.DropIndexStmt:
@@ -186,7 +192,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			return nil, err
 		}
 		if primary := strings.EqualFold(x.IndexName, "PRIMARY"); primary || s.temps.Table(schema, name) != nil {
-			spec := &ast.AlterTableSpec{Tp: ast.AlterTableDropIndex, Name: x.IndexName}
+			spec := &ast.AlterTableSpec{Tp: ast.AlterTableDropIndex, Name: x.IndexName, IfExists: x.IfExists}
 			if primary {
 				spec.Tp = ast.AlterTableDropPrimaryKey
 			}
@@ -204,7 +210,11 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		if err := s.db.DropIndex(schema, name, x.IndexName); err != nil {
 			if errors.Is(err, store.ErrNoIndex) {
-				return nil, ddlError(err, schema, x.IndexName)
+				if err = ddlError(err, schema, x.IndexName); x.IfExists {
+					s.noteError("Note", err)
+					return ok(0, 0), nil
+				}
+				return nil, err
 			}
 			return nil, ddlError(err, schema, name)
 		}
@@ -501,6 +511,15 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 			return ok(0, 0), nil
 		}
 	}
+	if s.replacing {
+		if x.TemporaryKeyword != ast.TemporaryNone {
+			s.temps.Drop(schema, name)
+		} else if err := s.mayReplace(schema, name); err != nil {
+			return nil, err
+		} else if x.Select != nil {
+			return s.replaceFrom(x, schema, name)
+		}
+	}
 	settings := tableSettings{schema: schema}
 	s.substitution(&settings, x.Table.Name.O)
 	if err := settings.read(x.Options); err != nil {
@@ -539,6 +558,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 		}
 	}
 	create := s.db.CreateTable
+	if s.replacing {
+		create = s.db.CreateOrReplaceTable
+	}
 	if x.TemporaryKeyword != ast.TemporaryNone {
 		create = s.temps.Create
 		if c, err := s.catalog(); err == nil && c.Schemas[schema] == nil {
@@ -1077,6 +1099,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			if err := storable('d', c.Name, n); err != nil {
 				return err
 			}
+			n.Accept(inSequences{s.schema})
 			c.DefaultExpr = expressionText(n)
 			return nil
 		}
@@ -1103,12 +1126,14 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		if err := storable('d', c.Name, e); err != nil {
 			return err
 		}
+		e.Accept(inSequences{s.schema})
 		c.DefaultExpr = expressionText(e)
 		return nil
 	case *ast.ParenthesesExpr, *ast.BinaryOperationExpr, *ast.FuncCastExpr, *ast.ColumnNameExpr, *ast.CaseExpr:
 		if err := storable('d', c.Name, e); err != nil {
 			return err
 		}
+		e.Accept(inSequences{s.schema})
 		c.DefaultExpr = expressionText(e)
 		return nil
 	default:

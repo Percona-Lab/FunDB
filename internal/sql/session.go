@@ -59,6 +59,8 @@ type Session struct {
 	clock        time.Time              // what SET timestamp made it, or zero
 	global       *Settings
 	bulkLoad     bool
+	replacing    bool            // CREATE OR REPLACE is running
+	lastValues   map[int64]int64 // of sequences, by the table's id
 	modes        *modes
 	collation    string          // as SET NAMES gave it
 	text         store.Collation // the one that is used for it
@@ -302,12 +304,17 @@ func (s *Session) parse(query string) (*statement, error) {
 	nodes, err := s.parseSQL(query)
 	var into func([][]store.Value) error
 	if err != nil {
-		changed, rewriteErr := rewrite(query)
+		changed, cuts, rewriteErr := rewrite(query)
 		if rewriteErr != nil {
 			return nil, rewriteErr
 		}
 		if changed != query {
 			if n, again := s.parseSQL(changed); again == nil {
+				nodes, err = n, nil
+				for _, x := range n {
+					x.Accept(oldNames{query, cuts})
+				}
+			} else if n := s.parseReturning(changed); n != nil {
 				nodes, err = n, nil
 			}
 		}
@@ -502,8 +509,9 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return nil, err
 	}
 	if isDML(st.node) {
-		if _, isInsert := st.node.(*ast.InsertStmt); !isInsert && !st.changes() && s.inner == nil {
-			defer s.limited()()
+		if s.inner == nil {
+			_, isInsert := st.node.(*ast.InsertStmt)
+			defer s.limited(!isInsert && !st.changes())()
 		}
 		res, err := s.dml(st, args, binary)
 		if err == nil && st.into != nil && res.Resultset != nil {

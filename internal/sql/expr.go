@@ -1244,7 +1244,10 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	if name == "old_value" && s.returns == "UPDATE" && x.Schema.O == "" {
 		return s.oldValue(x)
 	}
-	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name)) {
+	if x.Schema.O == "" && len(x.Args) > 0 && (name == "nextval" || name == "lastval" || name == "setval" || name == setValue) {
+		return s.sequenceCall(name, x)
+	}
+	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name]) {
 		if e, err := s.storedFunction(x); e != nil || err != nil {
 			return e, err
 		}

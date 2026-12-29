@@ -151,6 +151,7 @@ func init() {
 		sysVars[n].scope = 'g'
 	}
 	sysVars["long_query_time"] = &sysVar{value: store.FloatValue(10), kind: 'f', high: 31536000}
+	sysVars["max_statement_time"] = &sysVar{value: store.FloatValue(0), kind: 'f', high: 31536000} // from MariaDB
 	sysVars["timestamp"] = &sysVar{scope: 's', kind: 'f', high: math.MaxInt32}
 	for _, n := range []string{"last_insert_id", "identity"} {
 		sysVars[n] = &sysVar{value: store.IntValue(0), scope: 's', kind: 'n', high: math.MaxUint64}

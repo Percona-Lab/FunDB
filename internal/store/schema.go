@@ -192,6 +192,7 @@ type Table struct {
 	Comment      string        `json:"comment,omitempty"`
 	Checks       []*Check      `json:"checks,omitempty"`
 	View         *View         `json:"view,omitempty"` // nil: a table
+	Sequence     *Sequence     `json:"sequence,omitempty"`
 	ForeignKeys  []*ForeignKey `json:"foreign_keys,omitempty"`
 	// Triggers with the same time and event run in this order.
 	Triggers []*Trigger `json:"triggers,omitempty"`

@@ -48,6 +48,9 @@ type aggregate struct {
 	distinct bool
 	// for GROUP_CONCAT
 	separator string
+	limited   bool // to count values after the first offset ones
+	offset    uint64
+	count     uint64
 	order     []orderKey
 }
 
@@ -254,6 +257,7 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 		})
 	}
 	a := &aggregate{kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: separator.String()}
+	a.offset, a.count, a.separator, a.limited = limitOf(a.separator)
 	if x.Order != nil {
 		for _, item := range x.Order.Items {
 			if p, isPosition := item.Expr.(*ast.PositionExpr); isPosition {
@@ -497,6 +501,10 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 			slices.Reverse(t.parts) // MySQL lists equal ones in this order
 		}
 		slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
+		if a.limited {
+			t.parts = t.parts[min(a.offset, uint64(len(t.parts))):]
+			t.parts = t.parts[:min(a.count, uint64(len(t.parts)))]
+		}
 		var b strings.Builder
 		for i, p := range t.parts {
 			if i > 0 {

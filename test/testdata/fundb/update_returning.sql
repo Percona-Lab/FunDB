@@ -1,0 +1,25 @@
+-- MariaDB has these since version 13.0; they were not compared with it.
+create table t(id int primary key, a int, b varchar(10), c int as (a*2));
+insert into t(id,a,b) values(1,1,'x'),(2,2,'y'),(3,3,'z');
+update t set a=a+1 returning id, old_value(a) as old, a as new, c, old_value(c) oc;
+update t set a=5 where id=2 returning a;
+update t set a=5 where id=2 returning a;
+update t set a=5 where id=99 returning a;
+update t x set x.a=7 where x.id=1 returning x.a+1;
+update t join (select 1 id, 9 v) j on j.id=t.id set t.a=j.v returning t.id, t.a, j.v, old_value(t.a);
+update t set a=1 where id=1 returning a into @z;
+select @z;
+update t set a=1 returning a into @z;
+delete from t where id=3 returning a into @z;
+select @z;
+insert into t(id,a) values(4,8) returning a+1, c into @x, @y;
+select @x, @y;
+create procedure p() begin declare x,y int; update t set a=a+10 where id=1 returning a-1, c into x, y; select x,y; end;
+call p();
+create function f() returns int deterministic begin declare x int; update t set a=100 where id=1 returning a into x; return x; end;
+select f();
+prepare s from 'update t set a=? where id=? returning a, ?+1';
+set @a=3,@i=1;
+execute s using @a,@i,@a;
+delete from t where id=1 returning old_value(a);
+select id, a from t order by id;

@@ -1,0 +1,77 @@
+> create table t(id int primary key, a int, b varchar(10) default 'x', c int as (a*2), unique(a))
+> insert into t(id,a) values(1,1),(2,2) returning id, a, b, a+1 as c1, upper(b)
+  id | a | b | c1 | upper(b)
+  "1" | "1" | "x" | "2" | "X"
+  "2" | "2" | "x" | "3" | "X"
+> select row_count()
+  row_count()
+  "-1"
+> insert ignore into t(id,a) values(1,1),(3,3) returning *
+  id | a | b | c
+  "3" | "3" | "x" | "6"
+> insert into t(id,a) values(1,1),(4,4) on duplicate key update b='upd' returning *
+  id | a | b | c
+  "1" | "1" | "upd" | "2"
+  "4" | "4" | "x" | "8"
+> insert into t(id,a) values(1,5) on duplicate key update b=value(b) returning *
+  id | a | b | c
+  "1" | "1" | "x" | "2"
+> replace into t(id,a) values(1,6) returning *
+  id | a | b | c
+  "1" | "6" | "x" | "12"
+> insert into t(id,a) select id+10, a+10 from t order by id returning id, a
+  id | a
+  "11" | "16"
+  "12" | "12"
+  "13" | "13"
+  "14" | "14"
+> insert into t(id,a) values(51,51) returning (select 7), a
+  (select 7) | a
+  "7" | "51"
+> insert into t(id,a) values(53,53) returning nosuch
+error 1054
+> delete from t where a>10 order by a desc limit 2 returning *
+  id | a | b | c
+  "51" | "51" | "x" | "102"
+  "11" | "16" | "x" | "32"
+> delete from t where a>1000 returning *
+  id | a | b | c
+> prepare s from 'insert into t(id,a) values(?,?) returning id, a, ?'
+> set @a=70,@b=5
+> execute s using @a,@a,@b
+  id | a | ?
+  "70" | "70" | "5"
+> delete from t where id=70 returning a x, t.*
+  x | id | a | b | c
+  "70" | "70" | "70" | "x" | "140"
+> create table l(m varchar(50))
+> create trigger tb before insert on t for each row set new.b=concat('t',new.id)
+> create trigger ta after delete on t for each row insert into l values(concat('gone ',old.id))
+> insert into t(id,a) values(30,30),(31,31) returning *
+  id | a | b | c
+  "30" | "30" | "t30" | "60"
+  "31" | "31" | "t31" | "62"
+> delete from t where id>=30 returning id
+  id
+  "30"
+  "31"
+> select * from l
+  m
+  "gone 30"
+  "gone 31"
+> create procedure p(i int) begin insert into t(id,a) values(i,i) returning id,a; end
+> call p(40)
+  id | a
+  "40" | "40"
+> create function f(i int) returns int deterministic begin insert into t(id,a) values(i,i) returning a; return 1; end
+error 1415
+> select id, a from t order by id
+  id | a
+  "1" | "6"
+  "2" | "2"
+  "3" | "3"
+  "4" | "4"
+  "12" | "12"
+  "13" | "13"
+  "14" | "14"
+  "40" | "40"

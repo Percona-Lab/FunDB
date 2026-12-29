@@ -99,14 +99,25 @@ func (s *Session) Busy() time.Duration {
 	return 0
 }
 
-// limited stops a SELECT after max_execution_time.
-func (s *Session) limited() (cancel func()) {
-	ms, err := s.number("max_execution_time")
-	if err != nil || ms == 0 {
+// limited stops a SELECT after max_execution_time, and any statement after
+// max_statement_time.
+func (s *Session) limited(isSelect bool) (cancel func()) {
+	var limit time.Duration
+	if isSelect {
+		if ms, err := s.number("max_execution_time"); err == nil {
+			limit = time.Duration(ms) * time.Millisecond
+		}
+	}
+	if v, err := s.systemVar("max_statement_time", false); err == nil && v.Float() > 0 {
+		if d := time.Duration(v.Float() * float64(time.Second)); limit == 0 || d < limit {
+			limit = d
+		}
+	}
+	if limit == 0 {
 		return func() {}
 	}
 	i := s.interrupt.Load()
-	t := time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
+	t := time.AfterFunc(limit, func() {
 		i.stop(errTimeUp)
 	})
 	return func() { t.Stop() }

@@ -510,6 +510,17 @@ func (s *Session) authorize(n ast.StmtNode) error {
 		return a.needSchema(store.Create, x.Name.O)
 	case *ast.DropDatabaseStmt:
 		return a.needSchema(store.Drop, x.Name.O)
+	case *ast.CreateSequenceStmt:
+		return table(x.Name, store.Create)
+	case *ast.AlterSequenceStmt:
+		return table(x.Name, store.Alter)
+	case *ast.DropSequenceStmt:
+		for _, t := range x.Sequences {
+			if err := table(t, store.Drop); err != nil {
+				return err
+			}
+		}
+		return nil
 	case *ast.AlterDatabaseStmt:
 		if x.AlterDefaultDatabase {
 			return a.needSchema(store.Alter, s.schema)

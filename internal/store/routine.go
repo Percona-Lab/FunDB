@@ -119,15 +119,16 @@ func (d *DB) loadRoutines(c *Catalog, kvs []fdb.KeyValue) error {
 
 // PutRoutine creates a routine, or changes one if alter is set. The account of
 // whoever creates one may use and change it.
-func (d *DB) PutRoutine(r Routine, alter bool, creator AccountName) error {
+// With replace set, there may or may not be an old one.
+func (d *DB) PutRoutine(r Routine, alter, replace bool, creator AccountName) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
 		if c.Schemas[r.Schema] == nil {
 			return ErrNoSchema
 		}
 		switch old := c.Routine(r.Schema, r.Kind, r.Name); {
-		case old == nil && alter:
+		case old == nil && alter && !replace:
 			return ErrNoRoutine
-		case old != nil && !alter:
+		case old != nil && !alter && !replace:
 			return ErrRoutineExists
 		}
 		b, err := json.Marshal(r)
@@ -158,10 +159,14 @@ func (d *DB) DropRoutine(schema, kind, name string) error {
 
 // CreateTrigger adds a trigger to a table. at gives its position among the
 // others of the table, given their names.
-func (d *DB) CreateTrigger(schema, table string, g Trigger, at func([]*Trigger) (int, error)) error {
+// With replace set, it takes the place of one with the same name.
+func (d *DB) CreateTrigger(schema, table string, g Trigger, replace bool, at func([]*Trigger) (int, error)) error {
 	return d.changeTriggers(schema, table, func(c *Catalog, def *Table) error {
-		if _, old := c.Trigger(schema, g.Name); old != nil {
-			return ErrTriggerExists
+		if tab, old := c.Trigger(schema, g.Name); old != nil {
+			if !replace || tab.Name != table {
+				return ErrTriggerExists
+			}
+			def.Triggers = slices.DeleteFunc(slices.Clone(def.Triggers), func(o *Trigger) bool { return o.Name == old.Name })
 		}
 		i, err := at(def.Triggers)
 		if err != nil {

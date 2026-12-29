@@ -36,7 +36,7 @@ func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
 // is none, and else how much of the text the statement takes.
 func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET") {
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL") {
 		return nil, 0, nil
 	}
 	p := newSpParser(s, text)
@@ -53,6 +53,9 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 func (p *spParser) custom() *custom {
 	start := p.i
 	t := p.next()
+	if c := p.fromMariaDB(t); c != nil {
+		return c
+	}
 	if c := p.accounts(t); c != nil {
 		return c
 	}
@@ -132,7 +135,7 @@ func (p *spParser) custom() *custom {
 					def.Security = given.Security
 				}
 			}
-			return ok(0, 0), toMySQL(s.db.PutRoutine(def, true, s.acting.name))
+			return ok(0, 0), toMySQL(s.db.PutRoutine(def, true, false, s.acting.name))
 		})
 		c.kind, c.ddl = kind, true
 		return c
@@ -420,7 +423,7 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 		def.Mode = s.modeText()
 		def.Created = s.now().UTC().Truncate(time.Second)
 		def.Altered = def.Created
-		err = s.db.PutRoutine(def, false, s.acting.name)
+		err = s.db.PutRoutine(def, false, s.replacing, s.acting.name)
 		switch {
 		case errors.Is(err, store.ErrRoutineExists):
 			exists := mysql.NewDefaultError(mysql.ER_SP_ALREADY_EXISTS, kind, name)
@@ -502,7 +505,7 @@ func (p *spParser) createTrigger(definer string, quiet bool) *custom {
 	p.checkRows(from)
 	st := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
 		g.Mode, g.Collation, g.Created = s.modeText(), s.collation, s.now().UTC()
-		err := s.db.CreateTrigger(schema, table, g, func(all []*store.Trigger) (int, error) {
+		err := s.db.CreateTrigger(schema, table, g, s.replacing, func(all []*store.Trigger) (int, error) {
 			if relative == "" {
 				return len(all), nil
 			}
