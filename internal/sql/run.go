@@ -301,7 +301,7 @@ func (r *running) single(fn func() error) error {
 	if err != nil {
 		return err
 	}
-	where := r.sources[0].where
+	where := rd.remaining(r.sources[0].where, r.sources[0].path)
 	for {
 		row, err := rd.next()
 		if row == nil || err != nil {
@@ -431,7 +431,12 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 		return r.join(level+1, full, size, fn)
 	}
 	matching := src.matching()
+	conds, covered := matching, false
 	for i, rows := range batch {
+		if readers[i].covered != covered {
+			covered = readers[i].covered
+			matching = readers[i].remaining(conds, src.path)
+		}
 		matched := false
 		for {
 			row, err := readers[i].next()

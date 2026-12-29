@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"unsafe"
 
@@ -409,6 +411,9 @@ func (c *Column) restore(tag byte, v Value) Value {
 
 // decodeKey fills row with the key columns that keys can give back.
 func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
+	if t.decodeSimpleKey(row, key, cols) {
+		return nil
+	}
 	tup, err := tuple.Unpack(key)
 	if err != nil {
 		return fmt.Errorf("corrupt key: %w", err)
@@ -424,6 +429,61 @@ func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
 		}
 	}
 	return nil
+}
+
+// decodeSimpleKey is decodeKey for keys of integers, dates and text. It returns
+// false for others.
+func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
+	for _, c := range cols {
+		if len(key) == 0 {
+			return false
+		}
+		col, code := t.Columns[c], key[0]
+		key = key[1:]
+		switch {
+		case code == 0: // NULL
+			if !col.Type.IsText() {
+				row[c] = Value{}
+			}
+		case (code == 1 || code == 2) && col.Type.IsText():
+			for { // to a 0 without 0xFF after it
+				i := bytes.IndexByte(key, 0)
+				if i < 0 {
+					return false
+				}
+				key = key[i+1:]
+				if len(key) == 0 || key[0] != 0xff {
+					break
+				}
+				key = key[1:]
+			}
+		case code > 0x0c && code <= 0x1c && !col.Type.IsText() && !col.Type.IsFloat() && !col.Type.IsList() && col.Type != DecimalType:
+			size := int(code) - 0x14
+			negative := size < 0
+			if negative {
+				size = -size
+			}
+			if len(key) < size {
+				return false
+			}
+			n := uint64(0)
+			for _, b := range key[:size] {
+				n = n<<8 | uint64(b)
+			}
+			key = key[size:]
+			if negative {
+				if n -= 1<<(8*size) - 1; col.Unsigned || col.Type.IsTime() {
+					return false
+				}
+			} else if !col.Unsigned && n > math.MaxInt64 {
+				return false
+			}
+			row[c] = integerFromKey(n, col)
+		default:
+			return false
+		}
+	}
+	return len(key) == 0
 }
 
 // decodeIndexEntry returns the row's key and those columns that the index

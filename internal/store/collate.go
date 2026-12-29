@@ -1,6 +1,8 @@
 package store
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 
 	"vitess.io/vitess/go/mysql/collations"
@@ -33,6 +35,13 @@ func init() {
 	for i := range collationData {
 		c := &collationData[i]
 		c.Collation = colldata.Lookup(collations.ID(c.id))
+	}
+	for i := range asciiWeights {
+		if w := collationData[IgnoreCase].WeightString(nil, []byte{byte(i)}, 0); len(w) == 2 {
+			asciiWeights[i] = uint16(w[0])<<8 | uint16(w[1])
+		} else if len(w) != 0 {
+			panic("an ASCII character with more than one weight")
+		}
 	}
 }
 
@@ -71,7 +80,47 @@ func AppendWeight(b []byte, s string, c Collation) []byte {
 	case Binary:
 		return append(b, s...)
 	}
+	if c == IgnoreCase && isASCII(s) {
+		b = slices.Grow(b, 2*len(s)+2)
+		for i := range len(s) {
+			if w := asciiWeights[s[i]]; w != 0 {
+				b = append(b, byte(w>>8), byte(w))
+			}
+		}
+		return b
+	}
 	return collationData[c].WeightString(b, []byte(s), 0)
+}
+
+// asciiWeights has the weights of the ASCII characters in utf8mb4_0900_ai_ci,
+// which do not depend on the characters next to them. 0 is for those that do
+// not count.
+var asciiWeights [128]uint16
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func compareASCII(a, b string) int {
+	for i, j := 0, 0; ; i, j = i+1, j+1 {
+		for i < len(a) && asciiWeights[a[i]] == 0 {
+			i++
+		}
+		for j < len(b) && asciiWeights[b[j]] == 0 {
+			j++
+		}
+		if i >= len(a) || j >= len(b) {
+			return cmp.Compare(max(len(a)-i, 0), max(len(b)-j, 0))
+		}
+		if x, y := asciiWeights[a[i]], asciiWeights[b[j]]; x != y {
+			return cmp.Compare(x, y)
+		}
+	}
 }
 
 // CompareText orders two texts by collation.
@@ -84,6 +133,10 @@ func CompareText(a, b string, c Collation) int {
 		return strings.Compare(strings.TrimRight(a, " "), strings.TrimRight(b, " "))
 	case Binary:
 		return strings.Compare(a, b)
+	case IgnoreCase:
+		if isASCII(a) && isASCII(b) {
+			return compareASCII(a, b)
+		}
 	}
 	return collationData[c].Collate([]byte(a), []byte(b), false)
 }

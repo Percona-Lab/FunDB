@@ -75,6 +75,9 @@ type env struct {
 	level int // of a row with totals: the number of group columns it has, plus one
 	outer *env
 	old   []store.Row // of UPDATE ... RETURNING: the rows before
+	// stack has the arguments of the functions being evaluated, one after the
+	// other, so that these do not need memory for every row.
+	stack []store.Value
 }
 
 // expr is a compiled expression.
@@ -535,7 +538,7 @@ func depsOf(args []*expr) (d uint64) {
 }
 
 // apply returns an expression that evaluates args and passes them to f. With
-// strict set, any NULL argument makes the result NULL.
+// strict set, any NULL argument makes the result NULL. f must not keep the slice.
 func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value, error)) *expr {
 	return applyIn(t, strict, args, func(_ *env, a []store.Value) (store.Value, error) { return f(a) })
 }
@@ -546,19 +549,23 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 	// are shown.
 	round := t.kind == store.String || t.kind == store.Bytes || t.kind == store.JSON
 	return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
-		var fixed [4]store.Value
-		vals := fixed[:0]
+		if e == nil {
+			e = &env{}
+		}
+		base := len(e.stack)
 		for _, a := range args {
 			v, err := a.eval(e)
 			if err != nil || strict && v.IsNull() {
+				e.stack = e.stack[:base]
 				return store.Value{}, err
 			}
 			if round && v.K == store.Decimal && a.kind == store.Decimal && int(v.Scale) > a.scale {
 				v = v.Rescale(a.scale)
 			}
-			vals = append(vals, v)
+			e.stack = append(e.stack, v)
 		}
-		v, err := f(e, vals)
+		v, err := f(e, e.stack[base:len(e.stack):len(e.stack)])
+		e.stack = e.stack[:base]
 		if err == errDivision {
 			return store.Value{}, e.byZero()
 		}

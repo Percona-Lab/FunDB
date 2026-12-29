@@ -250,19 +250,24 @@ func valueFromKey(e any, c *Column) (Value, error) {
 	default:
 		return Value{}, fmt.Errorf("unexpected key element %T", e)
 	}
+	return integerFromKey(n, c), nil
+}
+
+// integerFromKey returns the value that n stands for in the key of column c.
+func integerFromKey(n uint64, c *Column) Value {
 	switch {
 	case c.Type.IsList():
-		return c.Member(n), nil
+		return c.Member(n)
 	case c.Type == TimeType:
-		return Value{K: Time, Scale: uint8(c.Scale), N: n}, nil
+		return Value{K: Time, Scale: uint8(c.Scale), N: n}
 	case c.Type == DecimalType:
-		return Value{K: Decimal, Scale: uint8(c.Scale), N: n}, nil
+		return Value{K: Decimal, Scale: uint8(c.Scale), N: n}
 	case c.Type == DateType:
-		return Value{K: Date, N: n}, nil
+		return Value{K: Date, N: n}
 	case c.Type.IsTime():
-		return Value{K: Datetime, Scale: uint8(c.Scale), N: n}, nil
+		return Value{K: Datetime, Scale: uint8(c.Scale), N: n}
 	case c.Unsigned:
-		return UintValue(n), nil
+		return UintValue(n)
 	}
-	return Value{K: Int, N: n}, nil
+	return Value{K: Int, N: n}
 }

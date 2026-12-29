@@ -414,6 +414,21 @@ type reader struct {
 	running []*store.Rows
 	window  int
 	rows    []store.Row // rows already in memory, returned instead
+	covered bool        // all rows fulfil the conditions that the path used
+}
+
+// remaining returns those of conds that a row from r still has to fulfil.
+func (r *reader) remaining(conds []*cond, p *path) []*cond {
+	if !r.covered || !slices.ContainsFunc(conds, func(c *cond) bool { return p.used[c] }) {
+		return conds
+	}
+	var out []*cond
+	for _, c := range conds {
+		if !p.used[c] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (r *reader) start() {
@@ -468,6 +483,7 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 		return nil, false, err
 	}
 	r = src.reader(by, p, ranges, points, partial, reverse)
+	r.covered = full && !by.locking // otherwise rows can change until they are locked
 	if full && p.exact && len(ranges) == 1 {
 		if r.opts.Limit = limit; limit > 0 && by.skip { // some do not count
 			r.opts.Limit, r.opts.Partial = 0, true
