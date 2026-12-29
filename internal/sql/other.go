@@ -313,7 +313,7 @@ func createTableText(t *store.Table) string {
 	for _, k := range t.ForeignKeys {
 		lines = append(lines, "  "+foreignKeyText(k, t.Columns, t.Schema))
 	}
-	for _, c := range t.Checks {
+	for _, c := range sortedChecks(t) {
 		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + c.Expr + ")"
 		if c.NotEnforced {
 			l += " /*!80016 NOT ENFORCED */"

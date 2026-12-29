@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -266,7 +267,21 @@ func (s *Session) rename(list *[][4]string, from, to *ast.TableName) error {
 	return err
 }
 
+func checkNameError(err error) error {
+	var bad *store.CheckNameError
+	if !errors.As(err, &bad) {
+		return err
+	}
+	if bad.Long {
+		return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, bad.Name)
+	}
+	return mysql.NewError(erCheckDuplicate, "Duplicate check constraint name '"+bad.Name+"'.")
+}
+
 func renameError(err error, renames [][4]string) error {
+	if own := checkNameError(err); own != err {
+		return own
+	}
 	r := renames[0]
 	if errors.Is(err, store.ErrTableExists) {
 		return ddlError(err, r[2], r[3])
@@ -458,6 +473,11 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err := checkNames(def); err != nil {
 		return nil, err
 	}
+	if c, err := s.catalog(); err == nil && x.TemporaryKeyword == ast.TemporaryNone && c.Table(schema, name) == nil {
+		if err := c.FreeChecks(schema, name, def.Checks); err != nil {
+			return nil, checkNameError(err)
+		}
+	}
 	create := s.db.CreateTable
 	if x.TemporaryKeyword != ast.TemporaryNone {
 		create = s.temps.Create
@@ -576,7 +596,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	}
 	for _, k := range x.Constraints {
 		if k.Tp == ast.ConstraintCheck {
-			if err := d.addCheck(k.Name, k.Expr, k.Enforced); err != nil {
+			if err := d.addCheck(k.Name, k.Expr, k.Enforced, ""); err != nil {
 				return nil, err
 			}
 			continue
@@ -597,10 +617,14 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			primary = key.parts
 		}
 	}
+	if len(d.checks) > 1 {
+		d.orderChecks(x.Text())
+	}
 	var err error
 	if primary != nil {
 		err = d.setPrimary(primary)
-	} else {
+	}
+	if err == nil && d.primary == nil {
 		err = d.hide()
 	}
 	if err != nil {
@@ -755,6 +779,12 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			c.Display = 1
 		}
 	case typ.IsFloat():
+		if t.GetDecimal() < 0 && t.GetFlen() > 53 {
+			return fail(mysql.NewDefaultError(mysql.ER_WRONG_FIELD_SPEC, c.Name))
+		}
+		if t.GetDecimal() > 0 && t.GetFlen() == 0 {
+			return fail(mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name))
+		}
 		if t.GetDecimal() >= 0 && t.GetFlen() > 0 {
 			switch c.Length, c.Scale = t.GetFlen(), t.GetDecimal(); {
 			case c.Scale > store.MaxDecimalScale:
@@ -790,7 +820,9 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			}
 		}
 	case typ == store.DecimalType:
-		if c.Length, c.Scale = t.GetFlen(), max(t.GetDecimal(), 0); c.Length <= 0 {
+		if c.Length, c.Scale = t.GetFlen(), max(t.GetDecimal(), 0); c.Length == 0 && c.Scale > 0 {
+			return fail(mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name))
+		} else if c.Length <= 0 {
 			c.Length = 10
 		}
 		switch {
@@ -922,7 +954,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		}
 	}
 	for _, o := range checks {
-		if err := of.addCheck(o.ConstraintName, o.Expr, o.Enforced); err != nil {
+		if err := of.addCheck(o.ConstraintName, o.Expr, o.Enforced, c.Name); err != nil {
 			return fail(err)
 		}
 	}
@@ -943,6 +975,17 @@ func currentTime(e ast.ExprNode) bool {
 // setDefault gives c a default value.
 func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 	c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
+	if v, isValue := e.(*driver.ValueExpr); isValue && v.Kind() == driver.KindString {
+		if text, isMark := strings.CutPrefix(v.GetString(), expressionMark); isMark {
+			b, _ := hex.DecodeString(text)
+			n, err := parseExpression(string(b))
+			if err != nil {
+				return syntaxError(string(b))
+			}
+			c.DefaultExpr = expressionText(n)
+			return nil
+		}
+	}
 	var v store.Value
 	var err error
 	switch x := e.(type) {

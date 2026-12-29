@@ -122,6 +122,7 @@ func (x *Temporaries) Rename(r [4]string) error {
 		return ErrTableExists
 	}
 	def := *x.Table(r[0], r[1])
+	def.Checks = RenamedChecks(def.Checks, r[1], r[3])
 	x.put(r[0], r[1], nil)
 	x.put(r[2], r[3], &def)
 	return nil

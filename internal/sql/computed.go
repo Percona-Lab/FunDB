@@ -11,6 +11,9 @@ import (
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/format"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -27,16 +30,16 @@ const (
 // which it is stored: without the names of tables.
 func expressionText(n ast.ExprNode) string {
 	n.Accept(unqualify{})
+	var joins []*ast.Join
+	whole, _ := n.Accept(parentheses{&joins})
+	n = whole.(ast.ExprNode)
 	var b strings.Builder
 	flags := format.RestoreStringSingleQuotes | format.RestoreStringEscapeBackslash | format.RestoreKeyWordLowercase |
-		format.RestoreNameBackQuotes | format.RestoreSpacesAroundBinaryOperation | format.RestoreStringWithoutDefaultCharset
+		format.RestoreNameBackQuotes | format.RestoreSpacesAroundBinaryOperation
 	if err := n.Restore(format.NewRestoreCtx(flags, &b)); err != nil {
 		panic(err)
 	}
-	if _, isBinary := n.(*ast.BinaryOperationExpr); isBinary {
-		return "(" + b.String() + ")"
-	}
-	return b.String()
+	return polished(b.String())
 }
 
 type unqualify struct{}
@@ -80,25 +83,13 @@ func columnsIn(text string) []string {
 	return c.names
 }
 
-type renamer struct{ from, to string }
-
-func (r renamer) Enter(n ast.Node) (ast.Node, bool) {
-	if x, isColumn := n.(*ast.ColumnName); isColumn && strings.EqualFold(x.Name.O, r.from) {
-		x.Name = ast.NewCIStr(r.to)
-	}
-	return n, false
-}
-
-func (renamer) Leave(n ast.Node) (ast.Node, bool) { return n, true }
-
 func (a *alteration) renameColumn(c *store.Column, name string) error {
 	if by := a.dependent(c); by != "" {
 		return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
 	}
 	for _, x := range a.checks {
-		if n, err := parseExpression(x.Expr); err == nil {
-			n.Accept(renamer{c.Name, name})
-			x.Expr = expressionText(n)
+		if usesColumn(x.Expr, c.Name) {
+			return mysql.NewError(3959, "Check constraint '"+x.Name+"' uses column '"+c.Name+"', hence column cannot be dropped or renamed.")
 		}
 	}
 	if a.renamed == nil {
@@ -119,7 +110,8 @@ func (d *design) dependent(c *store.Column) string {
 	return ""
 }
 
-func (d *design) addCheck(name string, n ast.ExprNode, enforced bool) error {
+func (d *design) addCheck(name string, n ast.ExprNode, enforced bool, column string) error {
+	named := name != ""
 	if name == "" {
 		for i := 1; name == "" || d.hasCheck(name); i++ {
 			name = d.name + "_chk_" + strconv.Itoa(i)
@@ -128,12 +120,135 @@ func (d *design) addCheck(name string, n ast.ExprNode, enforced bool) error {
 	if d.hasCheck(name) {
 		return mysql.NewError(erCheckDuplicate, "Duplicate check constraint name '"+name+"'.")
 	}
-	d.checks = append(d.checks, &store.Check{Name: name, Expr: expressionText(n), NotEnforced: !enforced})
+	text := expressionText(n)
+	for _, c := range columnsIn(text) {
+		switch {
+		case column != "" && !strings.EqualFold(c, column):
+			return mysql.NewError(3813, "Column check constraint '"+name+"' references other column.")
+		case column == "" && d.find(c) == nil:
+			return mysql.NewError(3820, "Check constraint '"+name+"' refers to non-existing column '"+c+"'.")
+		}
+	}
+	if err := checkable(name, n); err != nil {
+		return err
+	}
+	k := &store.Check{Name: name, Expr: text, NotEnforced: !enforced}
+	if !named {
+		d.unnamed = append(d.unnamed, k)
+	}
+	d.checks = append(d.checks, k)
+	return nil
+}
+
+func usesColumn(text, name string) bool {
+	return slices.ContainsFunc(columnsIn(text), func(n string) bool { return strings.EqualFold(n, name) })
+}
+
+// sortedChecks returns the constraints in the order in which MySQL shows them.
+func sortedChecks(t *store.Table) []*store.Check {
+	return slices.SortedStableFunc(slices.Values(t.Checks), func(a, b *store.Check) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+}
+
+// checkable checks what a CHECK constraint says.
+func checkable(name string, n ast.ExprNode) error {
+	inner := n
+	for {
+		p, isParentheses := inner.(*ast.ParenthesesExpr)
+		if !isParentheses {
+			break
+		}
+		inner = p.Expr
+	}
+	switch x := inner.(type) {
+	case *ast.ColumnNameExpr:
+	case *driver.ValueExpr:
+		if pmysql.HasIsBooleanFlag(x.GetType().GetFlag()) {
+			return nil
+		}
+	case *ast.BinaryOperationExpr:
+		if _, isArithmetic := arithmeticOps[x.Op]; !isArithmetic && !slices.Contains([]opcode.Op{opcode.And, opcode.Or, opcode.Xor, opcode.LeftShift, opcode.RightShift, opcode.IntDiv}, x.Op) {
+			inner = nil
+		}
+	default:
+		inner = nil
+	}
+	if inner != nil {
+		return mysql.NewError(3812, "An expression of non-boolean type specified to a check constraint '"+name+"'.")
+	}
 	return nil
 }
 
 func (d *design) hasCheck(name string) bool {
 	return slices.ContainsFunc(d.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) })
+}
+
+// orderChecks puts the constraints in the order in which the statement has them,
+// of columns and of the table. of the table is what the parser lists last.
+func (d *design) orderChecks(statement string) {
+	var ofColumns, ofTable []*store.Check
+	places := checkPlaces(statement)
+	columns := 0
+	for _, isTable := range places {
+		if !isTable {
+			columns++
+		}
+	}
+	if len(places) != len(d.checks) {
+		return
+	}
+	ofColumns, ofTable = d.checks[:columns], d.checks[columns:]
+	var all []*store.Check
+	for _, isTable := range places {
+		if isTable {
+			all, ofTable = append(all, ofTable[0]), ofTable[1:]
+		} else {
+			all, ofColumns = append(all, ofColumns[0]), ofColumns[1:]
+		}
+	}
+	d.checks = all
+	for _, k := range d.unnamed {
+		k.Name = ""
+	}
+	for _, k := range all {
+		for i := 1; k.Name == ""; i++ {
+			if n := d.name + "_chk_" + strconv.Itoa(i); !d.hasCheck(n) {
+				k.Name = n
+			}
+		}
+	}
+}
+
+// checkPlaces tells for every CHECK in CREATE TABLE whether it is one of the
+// table rather than part of a column definition.
+func checkPlaces(statement string) (ofTable []bool) {
+	l := &lexer{text: statement}
+	depth, start := 0, false
+	table := false
+	for t := l.next(); t.kind != 0; t = l.next() {
+		switch {
+		case t.kind == 'c' && t.text == "(":
+			depth++
+			start = depth == 1
+			continue
+		case t.kind == 'c' && t.text == ")":
+			depth--
+		case t.kind == 'c' && t.text == "," && depth == 1:
+			start = true
+			continue
+		case depth != 1:
+		case start && t.is("CONSTRAINT"):
+			table, start = true, false
+			continue
+		case t.is("CHECK"):
+			ofTable = append(ofTable, start || table)
+		case start:
+			table = false
+		}
+		start = false
+	}
+	return ofTable
 }
 
 // renameChecks gives the constraints names after another table.

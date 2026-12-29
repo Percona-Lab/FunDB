@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -71,6 +72,8 @@ type expr struct {
 	col  int
 	// known is the value of a constant.
 	known *store.Value
+	// equal are two columns that are the same if the expression is true.
+	equal []*expr
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -143,8 +146,8 @@ type looseColumn struct {
 }
 
 // outerAlias looks up a name in the select list of an enclosing block, which a
-// subquery there may use.
-func (s *scope) outerAlias(n *ast.ColumnName, depth int) (*expr, error) {
+// subquery there may use. inner is the clause of the subquery.
+func (s *scope) outerAlias(n *ast.ColumnName, depth int, inner string) (*expr, error) {
 	if n.Table.O != "" || s.clause == "where clause" || s.clause == "on clause" {
 		return nil, nil
 	}
@@ -155,7 +158,7 @@ func (s *scope) outerAlias(n *ast.ColumnName, depth int) (*expr, error) {
 		if o.window {
 			return nil, mysql.NewError(3594, "You cannot use the alias '"+o.name+"' of an expression containing a window function in this context.'")
 		}
-		if o.aggregates && s.clause == "field list" {
+		if o.aggregates && inner != "having clause" {
 			return nil, mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference '"+o.name+"' not supported (reference to group function)")
 		}
 		return &expr{typ: o.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
@@ -261,8 +264,13 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 			}
 			return nil, err
 		}
+		if src < 0 && bare && at == s && s.clause == "group statement" {
+			if e, err := s.alias(n.Name.O); e != nil || err != nil {
+				return e, err
+			}
+		}
 		if src < 0 {
-			if e, err := at.outerAlias(n, depth); depth > 0 && (e != nil || err != nil) {
+			if e, err := at.outerAlias(n, depth, s.clause); depth > 0 && (e != nil || err != nil) {
 				for in := s; in != at; in = in.outer {
 					in.block.correlated = true
 					in.block.outerDeps |= outerRef
@@ -363,6 +371,7 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		betweenTimes(v)
 		low, err := comparison(opcode.GE, v[0], v[1])
 		if err != nil {
 			return nil, err
@@ -384,8 +393,10 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		// MySQL finds zero dates this way, for ODBC programs.
+		zeros := v.src >= 0 && v.isTime() && v.notNull && !x.Not && (s.clause == "where clause" || s.clause == "on clause")
 		return predicate([]*expr{v}, true, func(a []store.Value) (store.Value, error) {
-			return boolean(a[0].IsNull() != x.Not), nil
+			return boolean((a[0].IsNull() || zeros && a[0].IsZeroDate()) != x.Not), nil
 		}), nil
 	case *ast.IsTruthExpr:
 		v, err := s.compile(x.Expr)
@@ -571,6 +582,15 @@ func comparison(op opcode.Op, l, r *expr) (*expr, error) {
 
 // compared compares two operands of the same collation.
 func compared(op opcode.Op, l, r *expr) *expr {
+	if op == opcode.EQ && l.src >= 0 && r.src >= 0 {
+		e := compares(op, l, r)
+		e.equal = []*expr{l, r}
+		return e
+	}
+	return compares(op, l, r)
+}
+
+func compares(op opcode.Op, l, r *expr) *expr {
 	l, r = timed(l, r), timed(r, l)
 	l, r = numbered(l, r), numbered(r, l)
 	if op == opcode.NullEQ {
@@ -588,8 +608,32 @@ func compared(op opcode.Op, l, r *expr) *expr {
 	})
 }
 
+// betweenTimes converts texts of x BETWEEN y AND z if one of them is a date but
+// x is not.
+func betweenTimes(v []*expr) {
+	i := slices.IndexFunc(v, func(e *expr) bool { return e.isTime() })
+	if i <= 0 || !v[0].isText() {
+		return
+	}
+	when := v[i]
+	for i := range v {
+		v[i] = timed(v[i], when)
+	}
+}
+
 // timed converts a text that is compared with a date.
 func timed(e, other *expr) *expr {
+	if other.isTime() && e.isInteger() && e.width == store.YearType { // 2026 is 2026-00-00
+		return apply(typ{kind: store.Datetime}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+			d, _, _ := store.ParseLooseDatetime(fmt.Sprintf("%04d-00-00", a[0].N), 0, true)
+			return d, nil
+		})
+	}
+	if other.isTime() && other.src >= 0 && e.known != nil && (e.isInteger() || e.kind == store.Decimal) { // like 20261228
+		if d, ok := store.ParseExactDatetime(dateDigits(*e.known), 6); ok && !d.IsZeroDate() {
+			return constant(d)
+		}
+	}
 	if other.kind != store.Date && other.kind != store.Datetime || e.kind != store.String && e.kind != store.Bytes {
 		return e
 	}

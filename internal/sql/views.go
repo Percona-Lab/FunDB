@@ -34,7 +34,37 @@ func restored(n ast.Node) (string, error) {
 	flags := format.RestoreStringSingleQuotes | format.RestoreStringEscapeBackslash | format.RestoreKeyWordLowercase |
 		format.RestoreNameBackQuotes | format.RestoreSpacesAroundBinaryOperation | format.RestoreStringWithoutDefaultCharset
 	err := n.Restore(format.NewRestoreCtx(flags, &b))
-	return b.String(), err
+	return polished(b.String()), err
+}
+
+// polished replaces what the parser's package writes in another way than MySQL.
+func polished(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '\'' || c == '`':
+			end := i + 1
+			for ; end < len(text) && text[end] != c; end++ {
+				if c == '\'' && text[end] == '\\' {
+					end++
+				}
+			}
+			b.WriteString(text[i:min(end+1, len(text))])
+			i = end
+		case strings.HasPrefix(text[i:], " != "):
+			b.WriteString(" <> ")
+			i += 3
+		case strings.HasPrefix(text[i:], ", "):
+			b.WriteByte(',')
+			i++
+		case strings.HasPrefix(text[i:], "_UTF8MB4'"):
+			b.WriteString("_utf8mb4")
+			i += 7
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
@@ -211,6 +241,17 @@ func (p parentheses) Leave(n ast.Node) (ast.Node, bool) {
 	case *ast.UnaryOperationExpr:
 		if _, isColumn := x.V.(*ast.ColumnNameExpr); isColumn && x.Op == opcode.Minus {
 			x.V = &ast.ParenthesesExpr{Expr: x.V}
+		}
+		if x.Op == opcode.Not || x.Op == opcode.Not2 {
+			inner := x.V
+			if p, isParentheses := inner.(*ast.ParenthesesExpr); isParentheses {
+				inner = p.Expr
+			}
+			switch inner.(type) {
+			case *ast.ColumnNameExpr:
+				return &ast.ParenthesesExpr{Expr: &ast.BinaryOperationExpr{Op: opcode.EQ, L: ast.NewValueExpr(0, "", ""), R: inner}}, true
+			}
+			return &ast.ParenthesesExpr{Expr: x}, true
 		}
 	case *ast.AggregateFuncExpr:
 		if v, isValue := x.Args[0].(ast.ValueExpr); isValue && strings.EqualFold(x.F, "count") && len(x.Args) == 1 && v.GetValue() != nil {

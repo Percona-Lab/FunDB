@@ -112,7 +112,11 @@ func (v Value) FloatText(width int) string {
 	f, _ := strconv.ParseFloat(s, 64)
 	for digits := 17; len(s) > width && digits > 0; digits-- {
 		g, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'e', digits-1, 64), 64)
-		if t := formatFloat(g); len(t) <= width || digits == 1 {
+		if t := formatFloat(g); len(t) <= width {
+			return t
+		}
+		t := strings.Replace(strings.Replace(strconv.FormatFloat(g, 'e', -1, 64), "e+0", "e", 1), "e-0", "e-", 1)
+		if t = strings.Replace(t, "e+", "e", 1); len(t) <= width {
 			return t
 		}
 	}

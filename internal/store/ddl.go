@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -214,6 +215,9 @@ func (d *DB) RenameTables(renames [][4]string) error {
 			}
 			now[[2]string{r[0], r[1]}], now[[2]string{r[2], r[3]}] = nil, tab
 			followRenames(c, renames[i:i+1], now)
+			if err := freeChecks(c, r[2], r[3], now[[2]string{r[2], r[3]}].Checks, now); err != nil {
+				return err
+			}
 		}
 		for n, tab := range now {
 			if tab == nil {
@@ -224,6 +228,63 @@ func (d *DB) RenameTables(renames [][4]string) error {
 		}
 		return nil
 	})
+}
+
+// A CheckNameError reports a check constraint that cannot have its name.
+type CheckNameError struct {
+	Name string
+	Long bool // rather than taken
+}
+
+func (e *CheckNameError) Error() string { return "bad name of a check constraint: " + e.Name }
+
+// RenamedChecks returns copies of checks with the names that they get when
+// their table is renamed.
+func RenamedChecks(checks []*Check, from, to string) (out []*Check) {
+	for _, k := range checks {
+		own := *k
+		if n, generated := strings.CutPrefix(k.Name, from+"_chk_"); generated {
+			own.Name = to + "_chk_" + n
+		}
+		out = append(out, &own)
+	}
+	return out
+}
+
+// FreeChecks returns a *CheckNameError if a table cannot have constraints with
+// the names of checks: they are unique within a schema.
+func (c *Catalog) FreeChecks(schema, name string, checks []*Check) error {
+	return freeChecks(c, schema, name, checks, nil)
+}
+
+func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]string]*Table) error {
+	if len(checks) == 0 || c.Schemas[schema] == nil {
+		return nil
+	}
+	taken := map[string]bool{}
+	add := func(at [2]string, t *Table) {
+		if t != nil && at[0] == schema && at[1] != name {
+			for _, k := range t.Checks {
+				taken[strings.ToLower(k.Name)] = true
+			}
+		}
+	}
+	for _, t := range c.Schemas[schema].Tables {
+		if at := [2]string{t.Schema, t.Name}; now[at] == nil {
+			if _, moved := now[at]; !moved {
+				add(at, t)
+			}
+		}
+	}
+	for at, t := range now {
+		add(at, t)
+	}
+	for _, k := range checks {
+		if long := utf8.RuneCountInString(k.Name) > 64; long || taken[strings.ToLower(k.Name)] {
+			return &CheckNameError{k.Name, long}
+		}
+	}
+	return nil
 }
 
 // renamedKeys returns copies of keys, with fn applied to those that refer to a
@@ -251,6 +312,7 @@ func followRenames(c *Catalog, renames [][4]string, now map[[2]string]*Table) {
 				k.Name = r[3] + "_ibfk_" + n
 			}
 		}
+		moved.Checks = RenamedChecks(moved.Checks, r[1], r[3])
 		now[to] = &moved
 		for _, s := range c.Schemas {
 			for _, t := range s.Tables {

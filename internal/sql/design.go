@@ -24,6 +24,7 @@ type design struct {
 	collation  store.Collation
 	comment    string
 	checks     []*store.Check
+	unnamed    []*store.Check // those whose name was made up
 	foreign    []*foreignDesign
 	triggers   []*store.Trigger
 }

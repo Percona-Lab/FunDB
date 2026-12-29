@@ -650,6 +650,18 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			err = wrong
 		}
 		return e, true, err
+	case "any_value":
+		if len(x.Args) != 1 {
+			return nil, true, wrong
+		}
+		before := s.loose
+		e, err := s.compile(x.Args[0])
+		if s.loose = before; err != nil {
+			return nil, true, err
+		}
+		out := *e
+		out.src = -1
+		return &out, true, nil
 	case "unix_timestamp":
 		if len(x.Args) > 0 {
 			return nil, false, nil

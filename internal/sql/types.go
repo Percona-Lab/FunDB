@@ -541,6 +541,9 @@ func arithmeticType(op byte, a, b typ) typ {
 	return r
 }
 
+// maxComputedDigits is how many digits a DECIMAL may have before it is stored.
+const maxComputedDigits = 81
+
 // arithmetic computes a op b.
 func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 	null := store.Value{}
@@ -600,13 +603,13 @@ func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 		m := x.Rescale(s).Unscaled()
 		d = store.DecimalValue(m.Rem(m, y.Rescale(s).Unscaled()), s)
 	}
-	if d.S != "" && d.Digits() > store.MaxDecimalDigits {
+	if d.S != "" && d.Digits() > maxComputedDigits {
 		// Digits beyond those that count do not matter.
 		if d.Scale > store.MaxDecimalScale {
 			d = d.Rescale(store.MaxDecimalScale)
 		}
 	}
-	if d.S != "" && d.Digits() > store.MaxDecimalDigits {
+	if d.S != "" && d.Digits() > maxComputedDigits {
 		return null, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "DECIMAL", "expression")
 	}
 	return d, nil

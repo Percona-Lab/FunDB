@@ -3,6 +3,7 @@ package sql
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -209,6 +210,10 @@ func (s *scope) addAggregate(a *aggregate, t typ) *expr {
 	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) {
 		if n >= len(e.aggs) { // a subquery in GROUP BY refers to it by its alias
 			return store.Value{}, mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference to a group function is not supported here")
+		}
+		if v := e.aggs[n]; v.K == store.Float && t.kind == store.Float && t.scale > 0 {
+			f, _ := strconv.ParseFloat(strconv.FormatFloat(v.Float(), 'f', t.scale, 64), 64)
+			return store.FloatValue(f), nil
 		}
 		return e.aggs[n], nil
 	}}

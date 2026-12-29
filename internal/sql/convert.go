@@ -277,6 +277,22 @@ func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error)
 
 const day = 24 * 3600
 
+// dateDigits returns the text of a value to read as a date. Numbers may lack
+// zeros at the start: 10101 is 2001-01-01.
+func dateDigits(v store.Value) string {
+	s := v.String()
+	if !v.IsInteger() && v.K != store.Decimal {
+		return s
+	}
+	whole, _, _ := strings.Cut(s, ".")
+	for _, n := range []int{6, 8, 12, 14} {
+		if len(whole) <= n && len(whole) > 2 {
+			return strings.Repeat("0", n-len(whole)) + s
+		}
+	}
+	return s
+}
+
 func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.K == store.Time { // of today
 		t := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Duration(v.Int()) * time.Microsecond)
@@ -284,7 +300,7 @@ func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	d, ok := v, v.IsTime()
 	if !ok || int(v.Scale) > c.Scale {
-		d, ok = store.ParseExactDatetime(v.String(), c.Scale) // of text or a number like 20261228
+		d, ok = store.ParseExactDatetime(dateDigits(v), c.Scale) // of text or a number like 20261228
 	}
 	if ok && c.Type == store.DateType {
 		return d.ToDate(), nil

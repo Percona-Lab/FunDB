@@ -185,14 +185,14 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		}
 		pl.cols = append(pl.cols, c)
 	}
-	if columns := s.block.sources[0].columns; x.Columns == nil && columns != nil {
+	if columns := s.block.sources[0].columns; len(x.Columns) == 0 && columns != nil {
 		for _, c := range columns {
 			if col := s.block.sources[0].cols[c]; col.computed != nil {
 				return nil, notUpdatable(col.name)
 			}
 		}
 		pl.cols = columns
-	} else if x.Columns == nil {
+	} else if len(x.Columns) == 0 {
 		for i, c := range t.Columns {
 			if !c.Hidden && !c.Invisible {
 				pl.cols = append(pl.cols, i)
@@ -215,7 +215,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	}
 	values := &scope{planner: p, block: &block{sources: s.block.sources[:1:1]}, clause: "field list"}
 	for r, list := range x.Lists {
-		if len(list) != len(pl.cols) && (len(list) > 0 || x.Columns != nil && len(pl.cols) > 0) {
+		if len(list) != len(pl.cols) && (len(list) > 0 || len(x.Columns) > 0 && len(pl.cols) > 0) {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_COUNT_ON_ROW, r+1)
 		}
 		row := make([]*expr, len(list))

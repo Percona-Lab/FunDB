@@ -679,9 +679,9 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 					columns = append(columns, listed(catalog, t.Schema, k.Name, catalog, t.Schema, t.Name, t.Columns[col].Name, i+1, i+1, k.Schema, k.Table, k.Parent[i]))
 				}
 			}
-			for _, k := range t.Checks {
+			for _, k := range sortedChecks(t) {
 				constraints = append(constraints, listed(catalog, t.Schema, k.Name, t.Schema, t.Name, "CHECK", yesNo(!k.NotEnforced)))
-				checks = append(checks, listed(catalog, t.Schema, k.Name, "("+k.Expr+")"))
+				checks = append(checks, listed(catalog, t.Schema, k.Name, k.Expr))
 			}
 		}
 		switch name {

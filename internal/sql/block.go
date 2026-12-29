@@ -222,6 +222,7 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if err != nil {
 			return nil, err
 		}
+		betweenTimes(v)
 		if err := add(opcode.GE, v[0], v[1]); err != nil {
 			return nil, err
 		}
@@ -496,6 +497,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 		b.rollup = x.GroupBy.Rollup
 		s.clause, s.aggregates = "group statement", false
 		for _, item := range x.GroupBy.Items {
+			if item.Desc || !item.NullOrder {
+				return nil, nil, syntaxError("ASC or DESC in GROUP BY")
+			}
 			e, err := s.byItem(item.Expr)
 			if err != nil {
 				return nil, nil, err
@@ -646,12 +650,23 @@ func (b *block) checkGrouping(loose []looseColumn, conds []*cond) error {
 			}
 		}
 	}
+	var equals [][]*expr
+	for _, c := range conds {
+		if c.expr != nil && c.equal != nil {
+			equals = append(equals, c.equal, []*expr{c.equal[1], c.equal[0]})
+		}
+	}
 	known := func(e *expr) bool { return sourcesOnly(e.deps) == 0 || e.src >= 0 && fixed[column{e.src, e.col}] }
 	for changed := true; changed; {
 		before := len(fixed)
 		for _, k := range keys { // a column equal to a fixed value is fixed
 			if k.op == opcode.EQ && len(k.cols) == 1 && len(k.vals) == 1 && known(k.vals[0][0]) {
 				fixed[column{k.src, k.cols[0]}] = true
+			}
+		}
+		for _, e := range equals {
+			if fixed[column{e[0].src, e[0].col}] {
+				fixed[column{e[1].src, e[1].col}] = true
 			}
 		}
 		for i, s := range b.sources { // so is every column of a row with a fixed key

@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"encoding/hex"
 	"regexp"
 	"slices"
 	"strconv"
@@ -156,6 +157,26 @@ func rewrite(query string) (string, error) {
 		}
 	}
 	if at(0, "CREATE") || at(0, "ALTER") {
+		for i := 1; i < len(toks); i++ { // the parser knows only some expressions here
+			if !at(i, "DEFAULT", "(") {
+				continue
+			}
+			depth, j := 0, i+1
+			for ; j < len(toks); j++ {
+				if at(j, "(") {
+					depth++
+				} else if at(j, ")") {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
+			if j < len(toks) {
+				text := query[toks[i+1].at : toks[j].at+1]
+				cuts = append(cuts, cut{toks[i+1].at, toks[j].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
+				i = j
+			}
+		}
 		for i := range toks {
 			if !at(i, "INVISIBLE") && !at(i, "VISIBLE") || !ofColumn(toks, i) {
 				continue
@@ -178,6 +199,10 @@ func rewrite(query string) (string, error) {
 // visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a
 // column, which the parser does not know.
 const visibilityMark = "\x01"
+
+// expressionMark begins a text that stands for DEFAULT (expression), which it
+// holds in hexadecimal digits.
+const expressionMark = "\x02"
 
 // ofColumn reports whether VISIBLE or INVISIBLE at token i is about a column,
 // not an index.

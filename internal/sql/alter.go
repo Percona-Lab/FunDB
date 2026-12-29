@@ -87,6 +87,23 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if err := a.checkAdded(change.Def); err != nil {
 			return nil, err
 		}
+		if !temporary {
+			at, checks := [2]string{schema, name}, change.Def.Checks
+			for _, r := range renames {
+				at, checks = [2]string{r[2], r[3]}, store.RenamedChecks(checks, r[1], r[3])
+			}
+			if at == [2]string{schema, name} || c.Table(at[0], at[1]) == nil {
+				var others []*store.Check // not those of the table under its old name
+				for _, k := range checks {
+					if at[0] != schema || !slices.ContainsFunc(t.Checks, func(o *store.Check) bool { return strings.EqualFold(o.Name, k.Name) }) {
+						others = append(others, k)
+					}
+				}
+				if err := c.FreeChecks(at[0], at[1], others); err != nil {
+					return nil, checkNameError(err)
+				}
+			}
+		}
 		table, done = change.Def, a
 		if later = a.keys; change.Convert != nil {
 			later = nil
@@ -361,7 +378,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 func (a *alteration) addKey(k *ast.Constraint) error {
 	if k.Tp == ast.ConstraintCheck {
 		a.rewrite = a.rewrite || k.Enforced // checks the rows
-		return a.addCheck(k.Name, k.Expr, k.Enforced)
+		return a.addCheck(k.Name, k.Expr, k.Enforced, "")
 	}
 	if k.Tp == ast.ConstraintForeignKey {
 		if a.old.Temporary {
