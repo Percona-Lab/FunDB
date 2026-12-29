@@ -74,13 +74,16 @@ func (s *scope) addCTE(src *source, c *cte) error {
 type tableFinder struct {
 	name  string
 	found bool
+	all   bool // count all of them
+	count int
 }
 
 func (f *tableFinder) Enter(n ast.Node) (ast.Node, bool) {
 	if t, isTable := n.(*ast.TableName); isTable && t.Schema.O == "" && strings.EqualFold(t.Name.O, f.name) {
 		f.found = true
+		f.count++
 	}
-	return n, f.found
+	return n, f.found && !f.all
 }
 
 func (f *tableFinder) Leave(n ast.Node) (ast.Node, bool) { return n, true }
@@ -133,6 +136,49 @@ func (p *planner) define(c *cte, outer *scope, recursive bool) (err error) {
 	return err
 }
 
+// alone returns a SELECT without the parentheses around it.
+func alone(n ast.Node) ast.Node {
+	if l, isList := n.(*ast.SetOprSelectList); isList && len(l.Selects) == 1 && l.With == nil && l.Limit == nil && l.OrderBy == nil {
+		return alone(l.Selects[0])
+	}
+	return n
+}
+
+// named counts how often a FROM clause names the table, not in subqueries, and
+// tells whether it is where another table has to be read before it.
+func (c *cte) named(n ast.ResultSetNode, right, straight bool) (count int, second bool) {
+	switch x := n.(type) {
+	case *ast.Join:
+		if x.Right == nil {
+			return c.named(x.Left, right, straight)
+		}
+		l, l2 := c.named(x.Left, right || x.Tp == ast.RightJoin, straight)
+		r, r2 := c.named(x.Right, right || x.Tp == ast.LeftJoin || x.StraightJoin, straight)
+		return l + r, l2 || r2
+	case *ast.TableSource:
+		if t, isTable := x.Source.(*ast.TableName); isTable && t.Schema.L == "" && strings.EqualFold(t.Name.O, c.name) {
+			return 1, right
+		}
+		if j, isJoin := x.Source.(*ast.Join); isJoin {
+			return c.named(j, right, straight)
+		}
+	}
+	return 0, false
+}
+
+// first reports whether the FROM clause begins with the table.
+func (c *cte) first(n ast.ResultSetNode) bool {
+	for {
+		j, isJoin := n.(*ast.Join)
+		if !isJoin {
+			break
+		}
+		n = j.Left
+	}
+	count, _ := c.named(n, false, false)
+	return count == 1
+}
+
 func cteError(code uint16, name, text string) error {
 	return mysql.NewError(code, "Recursive Common Table Expression '"+name+"' "+text)
 }
@@ -180,12 +226,30 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 	defer func() { c.open, p.ctes = false, p.ctes[:len(p.ctes)-1] }()
 	var steps []member
 	for _, n := range selects[split:] {
+		n = alone(n)
 		if sel, isSelect := n.(*ast.SelectStmt); isSelect {
 			if !mentions(n, c.name) {
 				return cteError(3574, c.name, "should have one or more non-recursive query blocks followed by one or more recursive ones")
 			}
 			if sel.OrderBy != nil || sel.Limit != nil || sel.Distinct {
 				return mysql.NewError(1235, "This version of MySQL doesn't yet support 'ORDER BY / LIMIT / SELECT DISTINCT in recursive query block of Common Table Expression'")
+			}
+		}
+		if sel, isSelect := n.(*ast.SelectStmt); isSelect {
+			if sel.GroupBy != nil {
+				return cteError(3575, c.name, "can contain neither aggregation nor window functions in recursive query block")
+			}
+			direct, second := 0, false
+			if sel.From != nil {
+				direct, second = c.named(sel.From.TableRefs, false, false)
+			}
+			f := &tableFinder{name: c.name, all: true}
+			n.Accept(f)
+			if direct != 1 || f.count != 1 {
+				return mysql.NewError(3577, "In recursive query block of Recursive Common Table Expression '"+c.name+"', the recursive table must be referenced only once, and not in any subquery")
+			}
+			if second || sel.SelectStmtOpts != nil && sel.SelectStmtOpts.StraightJoin && !c.first(sel.From.TableRefs) {
+				return mysql.NewError(3576, "In recursive query block of Recursive Common Table Expression '"+c.name+"', the recursive table must neither be in the right argument of a LEFT JOIN, nor be forced to be non-first with join order hints")
 			}
 		}
 		c.refs = 0

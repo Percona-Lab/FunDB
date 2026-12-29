@@ -64,8 +64,11 @@ type output struct {
 	*expr
 	name  string
 	field *mysql.Field
-	text  string        // of the expression, unless it is a plain column
-	loose []looseColumn // columns used outside aggregate functions
+	star  bool // stands for a column of *
+	// generated tells that name is the text of the expression.
+	generated bool
+	text      string        // of the expression, unless it is a plain column
+	loose     []looseColumn // columns used outside aggregate functions
 	// window and aggregates tell what the expression contains.
 	window, aggregates bool
 }
@@ -80,7 +83,9 @@ type sourceColumn struct {
 	name          string
 	hidden        bool
 	invisible     bool   // not part of *
+	generated     bool   // the name is the text of an expression
 	alias, schema string // of its table, if the source is joined
+	computed      *expr  // of a view that is being changed
 }
 
 // source is a table or derived table in FROM.
@@ -93,6 +98,7 @@ type source struct {
 	joined        bool                                          // derived from a join; its columns belong to different tables
 	shared        bool                                          // derived is used in several places and has to run once only
 	columns       []int                                         // of a view that is being changed: its columns in the table
+	twice         bool                                          // the view has columns twice or subqueries, which rules out INSERT
 	checks        []*expr                                       // WITH CHECK OPTION
 	view          *store.Table                                  // what derived comes from
 	// isLateral tells that derived reads the sources in lateral, which are
@@ -216,7 +222,15 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if err := add(opcode.GE, v[0], v[1]); err != nil {
 			return nil, err
 		}
-		return list, add(opcode.LE, v[0], v[2])
+		if err := add(opcode.LE, v[0], v[2]); err != nil {
+			return nil, err
+		}
+		if v[0].isTime() {
+			for _, c := range list[len(list)-2:] {
+				c.expr = lenient(c.expr)
+			}
+		}
+		return list, nil
 	case *ast.PatternInExpr:
 		if x.Not || x.Sel != nil {
 			break
@@ -322,7 +336,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
-			b.out = append(b.out, &output{expr: e, name: name, text: normalized(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
+			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: normalized(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
 			continue
 		}
 		if err := s.star(f.WildCard); err != nil {

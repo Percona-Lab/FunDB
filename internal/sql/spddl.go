@@ -214,7 +214,8 @@ func (s *Session) evaluateText(text string) (store.Value, error) {
 func (p *spParser) alterView() *custom {
 	start, from := p.i, p.peek().at
 	for !p.accept("VIEW") {
-		if t := p.peek(); t.kind == 0 || !t.isOne("ALGORITHM", "DEFINER", "SQL", "=", "@") && !p.at(-1).isOne("=", "SQL", "SECURITY", "@", "UNDEFINED", "MERGE", "TEMPTABLE", "DEFINER", "INVOKER") && t.kind != 'v' {
+		if t := p.peek(); t.kind == 0 || !t.isOne("ALGORITHM", "DEFINER", "SQL") && t.text != "=" && t.text != "@" && p.at(-1).text != "=" && p.at(-1).text != "@" &&
+			!p.at(-1).isOne("SQL", "SECURITY") && t.kind != 'v' {
 			p.i = start
 			return nil
 		}

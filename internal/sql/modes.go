@@ -3,6 +3,7 @@ package sql
 import (
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -132,9 +133,42 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 		if my.Code == erInvalidJSON || my.Code == erInvalidJSONCharset {
 			return out, err
 		}
-		x.warn("Warning", my.Code, my.Message)
+		x.adjusted(c, v, row, my)
 	}
 	return nearest(c, v), nil
+}
+
+// adjusted warns about a value that was replaced with the nearest one for c.
+func (x *execution) adjusted(c *store.Column, v store.Value, row int, my *mysql.MyError) {
+	level, code := "Warning", my.Code
+	text := strings.TrimSpace(v.String())
+	switch {
+	case v.IsNull():
+	case x.session.modes.strict: // IGNORE only makes the error a warning
+	case c.Type == store.TimestampType || c.Type.IsTime():
+		if code = mysql.WARN_DATA_TRUNCATED; v.IsText() {
+			if d, rest, ok := store.ParseLooseDatetime(v.S, c.Scale, true); ok && strings.TrimSpace(rest) == "" && !d.IsZeroDate() {
+				code = mysql.ER_WARN_DATA_OUT_OF_RANGE
+			}
+		}
+	case c.Type == store.TimeType:
+		if code = mysql.WARN_DATA_TRUNCATED; largeMinutes.MatchString(text) {
+			code = mysql.ER_WARN_DATA_OUT_OF_RANGE
+		}
+	case c.Type == store.DecimalType && code == mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD && startsNumber(text):
+		level, code = "Note", mysql.WARN_DATA_TRUNCATED
+	}
+	if code != my.Code {
+		my = mysql.NewDefaultError(code, c.Name, row)
+	}
+	x.warn(level, my.Code, my.Message)
+}
+
+var largeMinutes = regexp.MustCompile(`^-?[0-9]+(:[0-9]+){1,2}$`)
+
+func startsNumber(s string) bool {
+	s = strings.TrimLeft(s, "+-. \t")
+	return s != "" && s[0] >= '0' && s[0] <= '9'
 }
 
 // nearest is what MySQL stores in place of a value that does not fit c.
@@ -159,6 +193,11 @@ func nearest(c *store.Column, v store.Value) store.Value {
 	case c.Type == store.EnumType:
 		return c.Member(0)
 	case c.Type == store.YearType:
+		if startsNumber(v.String()) {
+			if y, err := assignYear(c, numberIn(v), 0); err == nil {
+				return y
+			}
+		}
 		return store.UintValue(0)
 	case c.Type == store.SetType:
 		if v.IsText() {
@@ -209,7 +248,7 @@ func nearest(c *store.Column, v store.Value) store.Value {
 		return c.FloatValue(min(max(f, -limit), limit))
 	}
 	n, isExact := exactNumber(v)
-	if !isExact {
+	if !isExact && v.K != store.Float {
 		n, isExact = exactNumber(numberIn(v))
 	}
 	if c.Type == store.DecimalType {

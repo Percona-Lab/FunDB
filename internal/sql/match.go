@@ -3,6 +3,7 @@ package sql
 import (
 	"errors"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -130,7 +131,7 @@ func asBinary(e *expr) *expr {
 	if e.kind == store.Bytes {
 		return e
 	}
-	t := typ{kind: store.Bytes, length: max(e.length, 32), notNull: e.notNull}
+	t := typ{kind: store.Bytes, length: e.chars(), notNull: e.notNull}
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
 }
 
@@ -194,13 +195,19 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			}
 			out = applyIn(typ{kind: store.String, length: n, notNull: e.notNull && n <= MaxAllowedPacket}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
 				if s := a[0].String(); binary {
+					if len(s) > n {
+						return store.StringValue(s[:n]), e.truncated("BINARY("+itoa(n)+")", a[0])
+					}
 					if n > MaxAllowedPacket {
 						return e.tooLong("cast_as_binary"), nil
 					}
 					return store.StringValue(s[:min(n, len(s))] + strings.Repeat("\x00", max(n-len(s), 0))), nil
 				}
 				r := []rune(a[0].String())
-				return store.StringValue(string(r[:min(n, len(r))])), nil
+				if len(r) > n {
+					return store.StringValue(string(r[:n])), e.truncated("CHAR("+itoa(n)+")", store.StringValue(string(r)))
+				}
+				return a[0], nil
 			})
 		}
 		if strings.EqualFold(t.GetCharset(), charset.CharsetBin) {
@@ -260,6 +267,36 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			return store.Value{}, nil
 		}
 		if c.Type == store.BigInt {
+			if v.K == store.Bytes && v.Scale == 1 { // a hexadecimal number
+				v = store.UintValue(v.Number())
+			}
+			if v.K == store.Uint && !c.Unsigned {
+				return store.IntValue(int64(v.N)), nil
+			}
+			if v.IsText() && digitsOnly.MatchString(v.S) {
+				d, _ := store.ParseDecimal(strings.TrimSpace(v.S))
+				n, exact := d.Unscaled(), true
+				switch {
+				case n.Sign() >= 0 && !n.IsUint64():
+					n, exact = new(big.Int).SetUint64(math.MaxUint64), false
+				case n.Sign() < 0 && !n.IsInt64():
+					n, exact = big.NewInt(math.MinInt64), false
+				}
+				if !exact {
+					if err := x.truncated("INTEGER", v); err != nil {
+						return v, err
+					}
+				}
+				if n.Sign() < 0 {
+					v = store.IntValue(n.Int64())
+				} else {
+					v = store.UintValue(n.Uint64())
+				}
+				if c.Unsigned {
+					return store.UintValue(v.N), nil
+				}
+				return store.IntValue(int64(v.N)), nil
+			}
 			if v.IsText() { // only the digits at the start count
 				text := v
 				v, _ = floorTowardsZero(numberIn(v))
@@ -295,6 +332,8 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	}), nil
 }
 
+var digitsOnly = regexp.MustCompile(`^\s*[-+]?[0-9]+\s*$`)
+
 // entire reports whether all of a text is a number, or an integer.
 func entire(s string, fraction bool) bool {
 	s = strings.TrimSpace(s)
@@ -324,7 +363,7 @@ func asText(e *expr) *expr {
 	if e.kind == store.String {
 		return e
 	}
-	t := typ{kind: store.String, length: max(e.length, 64), notNull: e.notNull}
+	t := typ{kind: store.String, length: e.chars(), notNull: e.notNull}
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
 }
 

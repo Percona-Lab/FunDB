@@ -364,7 +364,7 @@ func (p *spParser) typed(name string) *store.Column {
 func (s *Session) columnOfType(name, text string) (*store.Column, error) {
 	n, err := s.parser.ParseOneStmt("CREATE TABLE t ("+quoteName(name)+" "+text+")", "", "")
 	if err != nil {
-		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+err.Error())
+		return nil, parseError(text, err)
 	}
 	x, isCreate := n.(*ast.CreateTableStmt)
 	if !isCreate || len(x.Cols) != 1 {

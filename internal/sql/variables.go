@@ -104,7 +104,7 @@ func init() {
 		windowing_use_high_precision explicit_defaults_for_timestamp sql_log_bin restrict_fk_on_non_standard_key`)
 	flag(0, `transaction_read_only tx_read_only big_tables sql_buffer_result sql_warnings end_markers_in_json old_alter_table
 		keep_files_on_create sql_auto_is_null low_priority_updates sql_safe_updates new print_identified_with_as_hex
-		show_create_table_skip_secondary_engine updatable_views_with_limit profiling`)
+		show_create_table_skip_secondary_engine profiling`)
 	count("sort_buffer_size", 262144, 32768, math.MaxUint64)
 	count("join_buffer_size", 262144, 128, math.MaxUint64)
 	count("read_buffer_size", 131072, 8192, 2147479552)
@@ -153,6 +153,37 @@ func init() {
 		sysVars[n] = &sysVar{scope: 's', kind: 'n', fixed: true}
 	}
 	sysVars[bulkLoad] = &sysVar{value: store.IntValue(0), kind: 'b'}
+
+	flag(0, `session_track_state_change xa_detach_on_prepare global_connection_memory_tracking
+		general_log slow_query_log log_bin_trust_function_creators innodb_strict_mode offline_mode read_only super_read_only`)
+	flag(1, "session_track_schema show_gipk_in_create_table_and_information_schema innodb_table_locks")
+	text("session_track_system_variables", "time_zone,autocommit,character_set_client,character_set_results,character_set_connection")
+	text("session_track_transaction_info", "OFF")
+	count("default_week_format", 0, 0, 7)
+	count("max_prepared_stmt_count", 16382, 0, 4194304)
+	count("host_cache_size", 279, 0, 65536)
+	count("server_id", 1, 0, math.MaxUint32)
+	count("thread_cache_size", 9, 0, 16384)
+	count("max_connections", 151, 1, 100000)
+	count("connection_memory_limit", math.MaxUint64, 2097152, math.MaxUint64)
+	count("connection_memory_chunk_size", 8192, 0, 536870912)
+	count("parser_max_mem_size", math.MaxUint64, 10000000, math.MaxUint64)
+	fixed("thread_handling", str("one-thread-per-connection"))
+	fixed("sql_generate_invisible_primary_key", store.IntValue(0))
+	sysVars["sql_generate_invisible_primary_key"].kind = 'b'
+	fixed("tmpdir", str("/tmp"))
+	fixed("disabled_storage_engines", str(""))
+	fixed("innodb_page_size", store.IntValue(16384))
+	fixed("innodb_version", str(strings.SplitN(Version, "-", 2)[0]))
+	fixed("innodb_read_only", store.IntValue(0))
+	sysVars["innodb_read_only"].kind = 'b'
+	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
+		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
+		sysVars[n].scope = 'g'
+	}
+	text("updatable_views_with_limit", "YES")
+	sysVars["pseudo_thread_id"] = &sysVar{value: store.IntValue(0), scope: 's', kind: 'n', high: math.MaxUint32}
+	sysVars["insert_id"] = &sysVar{value: store.IntValue(0), scope: 's', kind: 'n', high: math.MaxUint64}
 
 	text("sql_mode", DefaultMode)
 	text("transaction_isolation", "REPEATABLE-READ")

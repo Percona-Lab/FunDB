@@ -27,13 +27,14 @@ func (s *scope) timeLiteral(name string, x *ast.FuncCallExpr) (*expr, error) {
 	}
 	switch {
 	case strings.Contains(name, "timestamp") || strings.Contains(name, "datetime"):
-		if v, ok := store.ParseExactDatetime(text, fraction); ok && strings.ContainsAny(strings.TrimSpace(text), ": T") {
+		digits := len(strings.TrimLeft(strings.TrimSpace(text), "0123456789"))
+		if v, ok := s.looseTime(text, fraction); ok && (strings.ContainsAny(strings.TrimSpace(text), ": T") || len(strings.TrimSpace(text))-digits >= 8) {
 			v.K = store.Datetime
 			return constant(v), nil
 		}
 		return nil, wrongTime("DATETIME", text)
 	case strings.Contains(name, "date"):
-		if v, ok := store.ParseExactDatetime(text, 0); ok && !strings.Contains(text, ":") {
+		if v, ok := s.looseTime(text, 0); ok && !strings.Contains(text, ":") {
 			return constant(v.ToDate()), nil
 		}
 		return nil, wrongTime("DATE", text)
@@ -42,6 +43,13 @@ func (s *scope) timeLiteral(name string, x *ast.FuncCallExpr) (*expr, error) {
 		return constant(v), nil
 	}
 	return nil, wrongTime("TIME", text)
+}
+
+// looseTime parses a literal, in which some modes allow a month or day of 0.
+func (s *scope) looseTime(text string, scale int) (store.Value, bool) {
+	m := s.session.modes
+	v, rest, ok := store.ParseLooseDatetime(text, scale, m.invalid)
+	return v, ok && strings.TrimSpace(rest) == "" && (m.invalid || !m.noZeroIn || v.IsRealDate() || v.IsZeroDate())
 }
 
 func wrongTime(kind, text string) error {
@@ -86,6 +94,15 @@ func fractionOf(t typ) int {
 	return 0
 }
 
+// fractionIn is fractionOf for an argument, which may be a literal.
+func fractionIn(e *expr) int {
+	if e.known != nil && e.known.IsText() {
+		_, digits, _ := strings.Cut(e.known.S, ".")
+		return min(len(digits)-len(strings.TrimLeft(digits, "0123456789")), 6)
+	}
+	return fractionOf(e.typ)
+}
+
 // shortened leaves out the fraction of a text if it is zero.
 func shortened(v store.Value) string { return strings.TrimSuffix(v.String(), ".000000") }
 
@@ -96,7 +113,7 @@ func isDateTimeText(s string) bool {
 // addClock is ADDTIME and, with sign -1, SUBTIME.
 func addClock(sign int64) function {
 	return function{2, 2, func(args []*expr) *expr {
-		scale := max(fractionOf(args[0].typ), fractionOf(args[1].typ))
+		scale := max(fractionIn(args[0]), fractionIn(args[1]))
 		t := typ{kind: store.String, length: 26}
 		switch args[0].kind {
 		case store.Datetime, store.Date:
@@ -180,7 +197,7 @@ func defineClockFunctions() {
 		"second":      clockPart(func(us int64) int64 { return us / 1e6 % 60 }),
 		"microsecond": clockPart(func(us int64) int64 { return us % 1e6 }),
 		"time": {1, 1, func(args []*expr) *expr {
-			t := typ{kind: store.Time, scale: fractionOf(args[0].typ)}
+			t := typ{kind: store.Time, scale: fractionIn(args[0])}
 			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 				v, ok := asClock(a[0])
 				if !ok {
@@ -190,9 +207,9 @@ func defineClockFunctions() {
 			})
 		}},
 		"timestamp": {1, 2, func(args []*expr) *expr {
-			t := typ{kind: store.Datetime, scale: fractionOf(args[0].typ)}
+			t := typ{kind: store.Datetime, scale: fractionIn(args[0])}
 			if len(args) == 2 {
-				t.scale = max(t.scale, fractionOf(args[1].typ))
+				t.scale = max(t.scale, fractionIn(args[1]))
 			}
 			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 				v, ok := asTime(a[0])
@@ -216,14 +233,14 @@ func defineClockFunctions() {
 		}},
 		"time_to_sec": number(1, 1, nil),
 		"sec_to_time": {1, 1, func(args []*expr) *expr {
-			t := typ{kind: store.Time, scale: fractionOf(args[0].typ)}
+			t := typ{kind: store.Time, scale: fractionIn(args[0])}
 			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 				f := toNumber(a[0]).Float()
 				return store.TimeValue(int64(math.Round(min(max(f, -4e6), 4e6)*1e6)), t.scale), nil
 			})
 		}},
 		"maketime": {3, 3, func(args []*expr) *expr {
-			t := typ{kind: store.Time, scale: fractionOf(args[2].typ)}
+			t := typ{kind: store.Time, scale: fractionIn(args[2])}
 			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 				h, m, s := whole(a[0]), whole(a[1]), toNumber(a[2]).Float()
 				if m < 0 || m > 59 || s < 0 || s >= 60 {
@@ -254,7 +271,7 @@ func defineClockFunctions() {
 			return store.DatetimeValue(t, 0).ToDate()
 		}),
 		"timediff": {2, 2, func(args []*expr) *expr {
-			t := typ{kind: store.Time, scale: max(fractionOf(args[0].typ), fractionOf(args[1].typ))}
+			t := typ{kind: store.Time, scale: max(fractionIn(args[0]), fractionIn(args[1]))}
 			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 				dated := func(v store.Value) bool { return v.IsTime() || v.IsText() && isDateTimeText(v.S) }
 				if dated(a[0]) != dated(a[1]) {

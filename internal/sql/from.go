@@ -206,6 +206,11 @@ func (s *scope) using(x *ast.Join, op *operand, left, right []place) (on []*cond
 // use returns a column of this block.
 func (s *scope) use(p place) *expr {
 	src := s.block.sources[p.src]
+	if e := src.cols[p.col].computed; e != nil {
+		own := *e
+		own.src = -1
+		return &own
+	}
 	src.used[p.col] = true
 	t := src.cols[p.col].typ
 	t.notNull = t.notNull && !src.left
@@ -308,9 +313,13 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		src.schema = t.Schema
 		if t.View != nil && s.changing != "" && s.outer == nil {
 			conds, err := s.base(src, t, 0)
-			if err == nil {
+			if err == nil && (s.changing != "INSERT" || !src.twice) {
 				s.viewConds = append(s.viewConds, conds...)
 				break
+			}
+			var my *mysql.MyError
+			if asMySQL(err, &my) && my.Code == mysql.ER_VIEW_INVALID {
+				return err
 			}
 			if s.changing == "INSERT" {
 				return mysql.NewError(1471, "The target table "+src.alias+" of the INSERT is not insertable-into")
@@ -394,7 +403,8 @@ func (s *scope) view(t *store.Table) (*block, error) {
 		return nil, err
 	}
 	p := *s.planner
-	p.schema, p.ctes, p.deferJoin, p.names = t.View.Schema, nil, true, nil
+	p.schema, p.ctes, p.deferJoin, p.names, p.origin = t.View.Schema, nil, true, nil, nil
+	p.catalog = p.catalog.Shared()
 	p.viewDepth++
 	d, err := p.query(n, nil)
 	s.uses, s.calls = p.uses, s.calls || p.calls
@@ -475,7 +485,7 @@ func (s *scope) star(w *ast.WildCardField) error {
 		if col.hidden || col.invisible {
 			return
 		}
-		b.out = append(b.out, &output{name: col.name, loose: []looseColumn{{p.src, p.col, cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
+		b.out = append(b.out, &output{star: true, name: col.name, loose: []looseColumn{{p.src, p.col, cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
 	}
 	if w.Table.O == "" {
 		if s.visible == nil {

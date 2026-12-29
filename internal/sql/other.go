@@ -291,7 +291,11 @@ func createTableText(t *store.Table) string {
 		if ix.Unique {
 			l = "  UNIQUE KEY "
 		}
-		l += quoteName(ix.Name) + " " + names(ix, ix.Columns)
+		if ix.Name == "PRIMARY" {
+			l = "  PRIMARY KEY " + names(ix, ix.Columns)
+		} else {
+			l += quoteName(ix.Name) + " " + names(ix, ix.Columns)
+		}
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
 		}

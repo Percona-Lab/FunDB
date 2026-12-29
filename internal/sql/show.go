@@ -390,6 +390,9 @@ func columnKey(t *store.Table, i int) string {
 		if ix.Columns[0] != i {
 			continue
 		}
+		if ix.Name == "PRIMARY" {
+			return "PRI"
+		}
 		if ix.Unique && len(ix.Columns) == 1 {
 			return "UNI"
 		}
@@ -526,7 +529,11 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		var rows []store.Row
 		for _, t := range tablesOf(c, "") {
 			if v := t.View; v != nil {
-				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), "YES", v.Definer, v.Security, charsetName, cmp.Or(v.Collation, collationName)))
+				changeable := "NO"
+				if s.updatable(t) {
+					changeable = "YES"
+				}
+				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), changeable, v.Definer, v.Security, charsetName, cmp.Or(v.Collation, collationName)))
 			}
 		}
 		return fixed(emptyInformation["VIEWS"], rows), nil

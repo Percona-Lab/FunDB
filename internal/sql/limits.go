@@ -158,6 +158,31 @@ func (x *execution) keepJoined(rows []store.Row) error {
 // check is for loops that may go on for long.
 func (x *execution) check() error { return x.session.interrupted() }
 
+// first tells whether it is called for e the first time.
+func (x *execution) first(e *expr) bool {
+	if x == nil {
+		return true
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.warned[e] {
+		return false
+	}
+	if x.warned == nil {
+		x.warned = map[*expr]bool{}
+	}
+	x.warned[e] = true
+	return true
+}
+
+// numeric reports a text that is used as a number but is none.
+func (x *execution) numeric(v store.Value) error {
+	if !v.IsText() || v.K == store.Bytes && v.Scale == 1 || entire(v.S, true) {
+		return nil
+	}
+	return x.truncated("DOUBLE", v)
+}
+
 // tooLong returns NULL with a warning for texts a client could not get.
 func (x *execution) tooLong(function string) store.Value {
 	x.warn("Warning", mysql.ER_WARN_ALLOWED_PACKET_OVERFLOWED, "Result of "+function+"() was larger than max_allowed_packet ("+itoa(MaxAllowedPacket)+") - truncated")

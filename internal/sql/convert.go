@@ -195,6 +195,9 @@ func incorrect(what string, c *store.Column, v store.Value, row int) error {
 	if c.Type.IsTime() {
 		code = mysql.ER_TRUNCATED_WRONG_VALUE
 	}
+	if what == "integer" && startsNumber(v.String()) {
+		return mysql.NewDefaultError(mysql.WARN_DATA_TRUNCATED, c.Name, row)
+	}
 	return mysql.NewError(code, "Incorrect "+what+" value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
 }
 
@@ -330,7 +333,7 @@ func assignYear(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	d, ok := exactNumber(v)
 	if !ok {
-		return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, "Incorrect integer value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+		return v, incorrect("integer", c, v, row)
 	}
 	n := d.Rescale(0).Unscaled()
 	if !n.IsInt64() {

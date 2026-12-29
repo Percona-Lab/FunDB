@@ -48,7 +48,7 @@ func modeOf(a []store.Value) int {
 var dateType = typ{kind: store.Date}
 
 var timeFunctions = map[string]function{
-	"year": fieldOf(0), "month": fieldOf(1), "dayofmonth": fieldOf(2), "hour": fieldOf(3), "minute": fieldOf(4),
+	"year": timePart(false, 1, func(v store.Value, _ []store.Value) int64 { return int64(v.Fields()[0]) }), "month": fieldOf(1), "dayofmonth": fieldOf(2), "hour": fieldOf(3), "minute": fieldOf(4),
 	"second": fieldOf(5), "microsecond": fieldOf(6),
 	"quarter":    timePart(false, 1, func(v store.Value, _ []store.Value) int64 { return int64(v.Fields()[1]+2) / 3 }),
 	"dayofweek":  timePart(true, 1, func(v store.Value, _ []store.Value) int64 { return int64(v.Time().Weekday()) + 1 }),

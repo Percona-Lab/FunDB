@@ -26,6 +26,7 @@ type insertPlan struct {
 	table *store.Table
 	cols  []int     // target columns
 	rows  [][]*expr // nil: DEFAULT
+	reads bool      // rows refer to columns
 	from  *block    // INSERT ... SELECT
 
 	ignore  bool // INSERT IGNORE: leave out rows that cannot be stored
@@ -171,12 +172,20 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		if c < 0 {
 			return nil, s.unknown(n.OrigColName())
 		}
+		if s.block.sources[0].cols[c].computed != nil {
+			return nil, notUpdatable(n.Name.O)
+		}
 		if slices.Contains(pl.cols, c) {
 			return nil, mysql.NewDefaultError(mysql.ER_FIELD_SPECIFIED_TWICE, n.Name.O)
 		}
 		pl.cols = append(pl.cols, c)
 	}
 	if columns := s.block.sources[0].columns; x.Columns == nil && columns != nil {
+		for _, c := range columns {
+			if col := s.block.sources[0].cols[c]; col.computed != nil {
+				return nil, notUpdatable(col.name)
+			}
+		}
 		pl.cols = columns
 	} else if x.Columns == nil {
 		for i, c := range t.Columns {
@@ -194,7 +203,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		}
 		return pl, nil
 	}
-	values := &scope{planner: p, block: &block{}, clause: "field list"}
+	values := &scope{planner: p, block: &block{sources: s.block.sources[:1:1]}, clause: "field list"}
 	for r, list := range x.Lists {
 		if len(list) != len(pl.cols) && (len(list) > 0 || x.Columns != nil && len(pl.cols) > 0) {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_COUNT_ON_ROW, r+1)
@@ -210,6 +219,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 			if row[i], err = values.compile(e); err != nil {
 				return nil, err
 			}
+			pl.reads = pl.reads || row[i].deps != 0
 		}
 		pl.rows = append(pl.rows, row)
 	}
@@ -229,6 +239,9 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 		t := s.block.sources[src].table
 		if t == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[src].alias, "UPDATE")
+		}
+		if s.block.sources[src].cols[c].computed != nil {
+			return nil, notUpdatable(as.Column.Name.O)
 		}
 		if t.Columns[c].Generated != "" {
 			if d, isDefault := as.Expr.(*ast.DefaultExpr); isDefault && d.Name == nil {
@@ -325,6 +338,10 @@ func currentTimestamp(scale int) *expr {
 	return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
 		return store.DatetimeValue(e.clock(), scale), nil
 	}}
+}
+
+func notUpdatable(column string) error {
+	return mysql.NewDefaultError(mysql.ER_NONUPDATEABLE_COLUMN, column)
 }
 
 func givenGenerated(c *store.Column, t *store.Table) error {
@@ -734,7 +751,18 @@ func (p *insertPlan) collect(x *execution, n *insertion) error {
 		})
 	}
 	e := &env{execution: x}
-	for _, exprs := range p.rows {
+	for number, exprs := range p.rows {
+		if p.reads { // expressions see the columns set before, and the defaults of others
+			row := make(store.Row, len(p.table.Columns))
+			for i, c := range p.table.Columns {
+				if c.Default != nil {
+					row[i] = *c.Default
+				} else if c.NotNull {
+					row[i] = implicitDefault(c)
+				}
+			}
+			e.rows = []store.Row{row}
+		}
 		vals := make([]store.Value, len(exprs))
 		for i, v := range exprs {
 			if v == nil {
@@ -743,6 +771,13 @@ func (p *insertPlan) collect(x *execution, n *insertion) error {
 			var err error
 			if vals[i], err = v.eval(e); err != nil {
 				return err
+			}
+			if p.reads {
+				c, before := p.cols[i], x.session.diag
+				if e.rows[0][c], err = assignIn(x, p.table.Columns[c], vals[i], number+1, true); err != nil {
+					return err
+				}
+				x.session.diag = before
 			}
 		}
 		if err := n.add(vals, func(i int) bool { return exprs[i] != nil }); err != nil {

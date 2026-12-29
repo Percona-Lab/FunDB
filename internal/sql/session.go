@@ -264,6 +264,17 @@ func (s *Session) parse(query string) (*statement, error) {
 	nodes, err := s.parseSQL(query)
 	var into func([][]store.Value) error
 	if err != nil {
+		changed, rewriteErr := rewrite(query)
+		if rewriteErr != nil {
+			return nil, rewriteErr
+		}
+		if changed != query {
+			if n, again := s.parseSQL(changed); again == nil {
+				nodes, err = n, nil
+			}
+		}
+	}
+	if err != nil {
 		if rest, targets, found := splitInto(query); found {
 			if nodes, err = s.parseSQL(rest); err == nil {
 				if into, err = s.storeInto(targets); err != nil {
@@ -273,7 +284,7 @@ func (s *Session) parse(query string) (*statement, error) {
 		}
 	}
 	if err != nil {
-		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+err.Error())
+		return nil, parseError(query, err)
 	}
 	switch len(nodes) {
 	case 0:

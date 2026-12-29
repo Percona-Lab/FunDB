@@ -105,14 +105,14 @@ func unionColumns(members []member) (cols []sourceColumn, err error) {
 			}
 			t = merge(t, m.out[i].typ)
 		}
-		cols = append(cols, sourceColumn{typ: t, name: o.name})
+		cols = append(cols, sourceColumn{typ: t, name: o.name, generated: o.generated})
 	}
 	return cols, nil
 }
 
 func outputsOf(cols []sourceColumn) (out []*output) {
 	for _, c := range cols {
-		out = append(out, &output{expr: &expr{typ: c.typ, src: -1}, name: c.name})
+		out = append(out, &output{expr: &expr{typ: c.typ, src: -1}, name: c.name, generated: c.generated})
 	}
 	return out
 }
@@ -278,7 +278,7 @@ func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 func parseOne(text string) (ast.Node, error) {
 	n, err := newParser().ParseOneStmt(strings.TrimSpace(text), "", "")
 	if err != nil {
-		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+err.Error())
+		return nil, parseError(text, err)
 	}
 	return n, nil
 }

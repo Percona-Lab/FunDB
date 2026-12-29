@@ -38,7 +38,7 @@ func textFunction(low, high int, f func(a []store.Value) string) function {
 		t := textOf(args)
 		t.notNull = true
 		for _, a := range args {
-			t.length += max(a.length, 20)
+			t.length += a.chars()
 			t.notNull = t.notNull && a.notNull
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return store.StringValue(f(a)), nil })
@@ -468,7 +468,7 @@ func concatWS(args []*expr) *expr {
 	t := textOf(args)
 	t.notNull = args[0].notNull
 	for _, a := range args {
-		t.length += max(a.length, 20) + args[0].length
+		t.length += a.chars() + args[0].length
 	}
 	return apply(t, false, args, func(a []store.Value) (store.Value, error) {
 		if a[0].IsNull() {
@@ -510,9 +510,9 @@ func extreme(args []*expr, op opcode.Op) *expr {
 		t = merge(t, a.typ)
 	}
 	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
-		best := t.coerce(a[0])
+		best := t.pass(a[0])
 		for _, v := range a[1:] {
-			v = t.coerce(v)
+			v = t.pass(v)
 			if c, err := compare(v, best); err != nil {
 				return v, err
 			} else if holds(op, c) {

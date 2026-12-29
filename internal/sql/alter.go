@@ -326,6 +326,10 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		a.foreign = slices.DeleteFunc(a.foreign, func(k *foreignDesign) bool { return strings.EqualFold(k.Name, spec.Name) })
 		return nil
 	case ast.AlterTableDropPrimaryKey:
+		if a.index("PRIMARY") != nil {
+			a.indexes = slices.DeleteFunc(a.indexes, func(ix *indexDesign) bool { return ix.Name == "PRIMARY" })
+			return nil
+		}
 		if a.primary == nil || a.primary[0].Hidden {
 			return missing("PRIMARY")
 		}

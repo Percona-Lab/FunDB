@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type execution struct {
 	uses       []*store.Table       // by the statement and those that called it
 	serial     bool                 // expressions must not be evaluated at the same time
 	changing   bool                 // the statement stores what it computes
+	warned     map[*expr]bool       // constants that were reported, see first
 	kept       atomic.Int64         // bytes since the last look at the heap, see grow
 	mu         sync.Mutex           // guards the maps, and the session's diagnostics
 }
@@ -66,6 +68,8 @@ type expr struct {
 	deps uint64 // sources of its query block that it reads, as a bit set
 	src  int    // for a plain column of its block: the source, else -1
 	col  int
+	// known is the value of a constant.
+	known *store.Value
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -82,7 +86,7 @@ const (
 func sourcesOnly(deps uint64) uint64 { return deps &^ outerRef }
 
 func constant(v store.Value) *expr {
-	return &expr{typ: typeOf(v), src: -1, eval: func(*env) (store.Value, error) { return v, nil }}
+	return &expr{typ: typeOf(v), src: -1, known: &v, eval: func(*env) (store.Value, error) { return v, nil }}
 }
 
 // planner turns a parsed statement into a plan for one catalog version and
@@ -101,6 +105,8 @@ type planner struct {
 	uses      []*store.Table // all that were resolved
 	calls     bool           // stored functions are called
 	deferJoin bool           // the next SELECT gets more conditions, see block.pending
+	// origin collects what the column names of a view's query stand for.
+	origin map[*ast.ColumnName]sourceColumn
 }
 
 // scope resolves the names in one query block.
@@ -249,6 +255,9 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 		if s.inside && (s.nearest < 0 || depth < s.nearest) {
 			s.nearest = depth
 		}
+		if s.origin != nil && !at.block.sources[src].joined {
+			s.origin[n] = sourceColumn{name: at.block.sources[src].cols[col].name, alias: at.block.sources[src].alias}
+		}
 		e := at.use(place{src, col})
 		if depth > 0 {
 			for in := s; in != at; in = in.outer {
@@ -342,6 +351,9 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		high, err := comparison(opcode.LE, v[0], v[2])
 		if err != nil {
 			return nil, err
+		}
+		if v[0].isTime() {
+			low, high = lenient(low), lenient(high)
 		}
 		e := and(low, high)
 		if x.Not {
@@ -440,6 +452,9 @@ func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value,
 
 // applyIn is apply for functions that depend on the session.
 func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (store.Value, error)) *expr {
+	// Quotients have more digits than their type tells, which count until they
+	// are shown.
+	round := t.kind == store.String || t.kind == store.Bytes || t.kind == store.JSON
 	return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 		var fixed [4]store.Value
 		vals := fixed[:0]
@@ -447,6 +462,9 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 			v, err := a.eval(e)
 			if err != nil || strict && v.IsNull() {
 				return store.Value{}, err
+			}
+			if round && v.K == store.Decimal && a.kind == store.Decimal && int(v.Scale) > a.scale {
+				v = v.Rescale(a.scale)
 			}
 			vals = append(vals, v)
 		}
@@ -527,6 +545,8 @@ func comparison(op opcode.Op, l, r *expr) (*expr, error) {
 
 // compared compares two operands of the same collation.
 func compared(op opcode.Op, l, r *expr) *expr {
+	l, r = timed(l, r), timed(r, l)
+	l, r = numbered(l, r), numbered(r, l)
 	if op == opcode.NullEQ {
 		return predicate([]*expr{l, r}, true, func(a []store.Value) (store.Value, error) {
 			if a[0].IsNull() || a[1].IsNull() {
@@ -542,6 +562,56 @@ func compared(op opcode.Op, l, r *expr) *expr {
 	})
 }
 
+// timed converts a text that is compared with a date.
+func timed(e, other *expr) *expr {
+	if other.kind != store.Date && other.kind != store.Datetime || e.kind != store.String && e.kind != store.Bytes {
+		return e
+	}
+	kind := strings.ToUpper(kindName(other.kind))
+	return &expr{typ: typ{kind: store.Datetime, scale: 6}, src: -1, deps: e.deps, eval: func(x *env) (store.Value, error) {
+		v, err := e.eval(x)
+		if err != nil || !v.IsText() {
+			return v, err
+		}
+		m := x.session.modes
+		t, rest, ok := store.ParseLooseDatetime(v.S, 6, m.invalid)
+		if ok && !m.invalid && !t.IsRealDate() && !t.IsZeroDate() && m.noZeroIn {
+			ok = false
+		}
+		switch {
+		case !ok && e.deps == 0:
+			return t, wrongTime(kind, v.S)
+		case strings.TrimSpace(rest) == "" && ok:
+			return t, nil
+		case e.deps == 0 && !x.first(e):
+		case !ok:
+			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect datetime value: '"+printable(v.S)+"'")
+			return store.Value{K: store.Datetime}, nil
+		default:
+			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Truncated incorrect "+strings.ToLower(kind)+" value: '"+printable(v.S)+"'")
+		}
+		return t, nil
+	}}
+}
+
+// numbered warns about a text that is compared with a number but is none.
+func numbered(e, other *expr) *expr {
+	if other.kind != store.Int && other.kind != store.Uint && other.kind != store.Decimal && other.kind != store.Float || !e.isText() || e.kind == store.Bytes && e.known != nil ||
+		e.known != nil && entire(e.known.S, true) {
+		return e
+	}
+	out := *e
+	out.known = nil
+	out.eval = func(x *env) (store.Value, error) {
+		v, err := e.eval(x)
+		if err != nil || !v.IsText() || e.deps == 0 && !x.first(e) {
+			return v, err
+		}
+		return v, x.numeric(v)
+	}
+	return &out
+}
+
 func and(l, r *expr) *expr { return logic(l, r, false) }
 func or(l, r *expr) *expr  { return logic(l, r, true) }
 
@@ -550,6 +620,7 @@ func or(l, r *expr) *expr  { return logic(l, r, true) }
 func logic(l, r *expr, short bool) *expr {
 	t := truthType
 	t.notNull = l.notNull && r.notNull
+	l, r = condition(l), condition(r)
 	return &expr{typ: t, src: -1, deps: l.deps | r.deps, eval: func(e *env) (store.Value, error) {
 		null := false
 		for _, x := range [2]*expr{l, r} {
@@ -571,7 +642,30 @@ func logic(l, r *expr, short bool) *expr {
 }
 
 func not(x *expr) *expr {
+	x = condition(x)
 	return predicate([]*expr{x}, false, func(a []store.Value) (store.Value, error) { return boolean(!truth(a[0])), nil })
+}
+
+// condition warns if a text is used as a condition and is no number.
+func condition(e *expr) *expr {
+	if !e.isText() {
+		return e
+	}
+	return numbered(e, &expr{typ: typ{kind: store.Int}})
+}
+
+// lenient treats an invalid date in a comparison as one that is different.
+func lenient(e *expr) *expr {
+	out := *e
+	out.eval = func(x *env) (store.Value, error) {
+		v, err := e.eval(x)
+		var my *mysql.MyError
+		if errors.As(err, &my) && my.Code == mysql.ER_WRONG_VALUE {
+			return boolean(false), nil
+		}
+		return v, err
+	}
+	return &out
 }
 
 func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
@@ -592,12 +686,15 @@ func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
 		if lit, isLiteral := x.V.(*driver.ValueExpr); isLiteral {
 			if n, err := literal(lit); err == nil && n.K == store.Uint && n.N == 1<<63 {
 				return constant(store.IntValue(math.MinInt64)), nil
+			} else if err == nil && n.K == store.Uint && n.N > 1<<63 {
+				d := n.Unscaled()
+				return constant(store.DecimalValue(d.Neg(d), 0)), nil
 			}
 		}
 		t := v.typ
-		if t.kind == store.Uint {
-			t.kind = store.Int
-		} else {
+		if t.isInteger() {
+			t = typ{kind: store.Int, length: t.digits(), notNull: t.notNull}
+		} else if t.kind != store.Decimal {
 			t = arithmeticType('-', typ{kind: store.Int, notNull: true}, v.typ)
 		}
 		return apply(t, true, []*expr{v}, func(a []store.Value) (store.Value, error) {
@@ -650,6 +747,9 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		return bitOperation(x.Op, v), nil
 	case opcode.IntDiv:
 		t := typ{kind: store.Int}
+		if v[0].isInteger() {
+			t.length = v[0].digits()
+		}
 		if v[0].kind == store.Uint || v[1].kind == store.Uint {
 			t.kind = store.Uint
 		}
@@ -677,7 +777,14 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 }
 
 func binaryArithmetic(op byte, l, r *expr) *expr {
-	return apply(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(a []store.Value) (store.Value, error) {
+	return applyIn(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(e *env, a []store.Value) (store.Value, error) {
+		if e != nil && (l.isText() || r.isText()) {
+			for _, x := range a {
+				if err := e.numeric(x); err != nil {
+					return store.Value{}, err
+				}
+			}
+		}
 		v, err := arithmetic(op, a[0], a[1])
 		if err == nil && v.IsNull() && (op == '/' || op == '%') {
 			err = errDivision
@@ -768,6 +875,9 @@ func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 		if tests[i], err = equalRows(left, r); err != nil {
 			return nil, err
 		}
+		if left[0].isTime() {
+			tests[i] = lenient(tests[i])
+		}
 		any.deps |= tests[i].deps
 		any.notNull = any.notNull && tests[i].notNull
 	}
@@ -847,7 +957,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			}
 		}
 		v, err := pick.eval(e)
-		return r.coerce(v), err
+		return r.pass(v), err
 	}
 	return r, nil
 }
@@ -983,11 +1093,13 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			r.typ = merge(r.typ, a.typ)
 			notNull = notNull || a.notNull
 		}
-		r.notNull = notNull
+		if r.notNull = notNull; name == "ifnull" && r.isInteger() && r.width == "" {
+			r.width = store.BigInt
+		}
 		r.eval = func(e *env) (store.Value, error) {
 			for _, a := range args {
 				if v, err := a.eval(e); err != nil || !v.IsNull() {
-					return r.coerce(v), err
+					return r.pass(v), err
 				}
 			}
 			return store.Value{}, nil
@@ -998,6 +1110,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := merge(args[1].typ, args[2].typ)
+		args[0] = condition(args[0])
 		return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 			v, err := args[0].eval(e)
 			if err != nil {
@@ -1008,7 +1121,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 				pick = args[1]
 			}
 			v, err = pick.eval(e)
-			return t.coerce(v), err
+			return t.pass(v), err
 		}}, nil
 	case "nullif":
 		if err := count(2, 2); err != nil {
@@ -1090,7 +1203,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		t := textOf(args)
 		t.notNull = true
 		for _, a := range args {
-			t.length += max(a.length, 20)
+			t.length += a.chars()
 			t.notNull = t.notNull && a.notNull
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
@@ -1137,7 +1250,12 @@ func rounding(name string, x *expr, places int) (*expr, error) {
 	places = max(min(places, store.MaxDecimalScale), -store.MaxDecimalDigits)
 	if t.kind == store.Decimal {
 		if name == "round" || name == "truncate" {
-			t.scale = min(t.scale, max(places, 0))
+			if scale := min(t.scale, max(places, 0)); scale < t.scale {
+				if t.length -= t.scale - scale; name == "round" {
+					t.length++
+				}
+				t.scale = scale
+			}
 		} else {
 			t = typ{kind: store.Int, notNull: t.notNull}
 			if x.length-x.scale > 17 {

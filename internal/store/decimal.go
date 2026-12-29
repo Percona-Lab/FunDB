@@ -178,10 +178,13 @@ func MulDecimal(a, b Value) Value {
 // DivDecimal returns a / b with four digits more than a, as MySQL does. b must
 // not be zero.
 func DivDecimal(a, b Value) Value {
-	s := min(int(a.Scale)+4, MaxDecimalScale)
-	x := a.Unscaled()
-	x.Mul(x, bigPower(s-int(a.Scale)+int(b.Scale)))
-	return DecimalValue(roundedQuotient(x, b.Unscaled()), s)
+	words := func(digits int) int { return (digits + 8) / 9 * 9 }
+	x, y := words(int(a.Scale)), words(int(b.Scale))
+	more := max(4-(x-int(a.Scale)+y-int(b.Scale)), 0)
+	s := min(words(x+y+more), 72)
+	n := a.Unscaled()
+	n.Mul(n, bigPower(s-int(a.Scale)+int(b.Scale)))
+	return DecimalValue(n.Quo(n, b.Unscaled()), s)
 }
 
 // Digits returns the number of significant digits of a Decimal.

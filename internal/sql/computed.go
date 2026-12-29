@@ -184,14 +184,30 @@ func rowBlock(name string, columns []*store.Column) *block {
 
 // columnFor returns the definition of a column that holds values of type t, as
 // CREATE TABLE ... SELECT makes it.
+// withDefault gives a column for an expression that is not NULL the default MySQL
+// chooses.
+func withDefault(m *modes, c *store.Column) *store.Column {
+	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text {
+		return c
+	}
+	zero := implicitDefault(c)
+	if c.Type == store.DateType || c.Type.IsTime() {
+		if m.noZeroDate {
+			return c
+		}
+		zero = store.Value{K: zero.K, Scale: zero.Scale}
+	}
+	c.Default = &zero
+	return c
+}
+
+// columnFor returns a column for the values of an expression.
 func columnFor(name string, t typ) *store.Column {
 	c := &store.Column{Name: name, NotNull: t.notNull}
 	switch t.kind {
 	case store.Int, store.Uint:
 		c.Type, c.Unsigned = store.BigInt, t.kind == store.Uint
-		if t.width != "" {
-			c.Type = t.width
-		} else if t.truth || t.length > 0 && t.length < 10 {
+		if c.Type = t.integerWidth(); t.truth {
 			c.Type = store.IntType
 		}
 		if c.Type == store.BitType {

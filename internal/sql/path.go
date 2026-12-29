@@ -336,8 +336,9 @@ eq:
 			}
 			if *at != nil {
 				c, err := compare(v, (*at).Value)
-				if err != nil {
-					return nil, nil, false, err
+				if err != nil { // the condition itself tells what to do
+					full = false
+					continue
 				}
 				if c *= sign; c < 0 || c == 0 && b.Inclusive {
 					continue

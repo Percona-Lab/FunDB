@@ -10,6 +10,7 @@ import (
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/format"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -56,7 +57,7 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	if c.Schemas[schema] == nil {
 		return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
 	}
-	p := &planner{session: s, catalog: c.Shared(), schema: s.schema}
+	p := &planner{session: s, catalog: c.Shared(), schema: s.schema, origin: map[*ast.ColumnName]sourceColumn{}}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		var my *mysql.MyError
@@ -72,9 +73,6 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	if strings.Contains(strings.ToUpper(x.Text()), "CHECK OPTION") {
 		def.View.Check = strings.ToUpper(x.CheckOption.String())
 	}
-	if def.View.Query, err = restored(x.Select); err != nil {
-		return nil, err
-	}
 	for _, n := range x.Cols {
 		def.View.Columns = append(def.View.Columns, n.O)
 	}
@@ -87,13 +85,16 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 			return nil, err
 		}
 	}
+	if def.View.Query, err = spelled(x.Select, b, p.origin); err != nil {
+		return nil, err
+	}
 	def.View.Columns = nil
 	for i, col := range src.cols {
 		if len([]rune(col.name)) > 64 {
 			col.name = "Name_exp_" + itoa(i+1)
 			def.View.Listed = true
 		}
-		d := columnFor(col.name, col.typ)
+		d := withDefault(s.modes, columnFor(col.name, col.typ))
 		if o := b.out[i]; o.src >= 0 && b.sources[o.src].table != nil {
 			plain := *b.sources[o.src].table.Columns[o.col]
 			d = &plain
@@ -101,6 +102,13 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 		}
 		def.View.Columns = append(def.View.Columns, col.name)
 		def.Columns = append(def.Columns, d)
+	}
+	if def.View.Check != "" {
+		probe := def
+		probe.Schema, probe.Name = schema, name
+		if !p.updatable(&probe) {
+			return nil, mysql.NewError(1368, "CHECK OPTION on non-updatable view '"+schema+"."+name+"'")
+		}
 	}
 	err = s.db.PutView(schema, name, def, x.OrReplace)
 	if errors.Is(err, store.ErrNotView) {
@@ -116,6 +124,14 @@ func nameApart(b *block, src *source) error {
 	seen := map[string]bool{}
 	src.cols = nil
 	for _, o := range b.out {
+		if !o.generated && (o.name == "" || strings.HasSuffix(o.name, " ")) {
+			return mysql.NewDefaultError(mysql.ER_WRONG_COLUMN_NAME, o.name)
+		}
+		for n, base := 0, o.name; o.generated && seen[strings.ToLower(o.name)]; n++ {
+			if o.name = "Name_exp_" + base; n > 0 {
+				o.name = "Name_exp_" + itoa(n) + "_" + base
+			}
+		}
 		if seen[strings.ToLower(o.name)] {
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, o.name)
 		}
@@ -123,6 +139,163 @@ func nameApart(b *block, src *source) error {
 		src.cols = append(src.cols, sourceColumn{typ: o.typ, name: o.name})
 	}
 	return nil
+}
+
+// spelled makes the query of a view as explicit as MySQL stores it: with the
+// table of every column, a name for each result and all parentheses. The plan b
+// tells what the names stand for.
+func spelled(n ast.Node, b *block, origin map[*ast.ColumnName]sourceColumn) (string, error) {
+	for col, is := range origin {
+		if is.alias != "" {
+			col.Table, col.Schema, col.Name = ast.NewCIStr(is.alias), ast.CIStr{}, ast.NewCIStr(is.name)
+		}
+	}
+	first := n
+	for {
+		if set, isSet := first.(*ast.SetOprStmt); isSet && len(set.SelectList.Selects) > 0 {
+			first = set.SelectList.Selects[0]
+		} else if list, isList := first.(*ast.SetOprSelectList); isList && len(list.Selects) > 0 {
+			first = list.Selects[0]
+		} else {
+			break
+		}
+	}
+	if x, isSelect := first.(*ast.SelectStmt); isSelect && x.Fields != nil && x.Kind == ast.SelectStmtKindSelect {
+		var fields []*ast.SelectField
+		at := 0
+		for _, f := range x.Fields.Fields {
+			if f.WildCard == nil {
+				if at < len(b.out) && !b.out[at].star {
+					f.AsName = ast.NewCIStr(b.out[at].name)
+				}
+				at++
+				fields = append(fields, f)
+				continue
+			}
+			for ; at < len(b.out) && b.out[at].star; at++ {
+				o := b.out[at]
+				if o.src < 0 || b.sources[o.src].joined {
+					fields = append(fields, f)
+					for ; at < len(b.out) && b.out[at].star; at++ {
+					}
+					break
+				}
+				src := b.sources[o.src]
+				fields = append(fields, &ast.SelectField{AsName: ast.NewCIStr(o.name),
+					Expr: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(src.alias), Name: ast.NewCIStr(src.cols[o.col].name)}}})
+			}
+		}
+		x.Fields.Fields = fields
+	}
+	var joins []*ast.Join
+	n.Accept(parentheses{&joins})
+	return restoredView(n, joins)
+}
+
+// parentheses puts them around all operators, and marks the names that AS
+// gives with a character that restoredView replaces.
+type parentheses struct{ joins *[]*ast.Join }
+
+const asMark, joinMark = "\x01", "\x02"
+
+func (p parentheses) Enter(n ast.Node) (ast.Node, bool) { return n, false }
+
+func (p parentheses) Leave(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.BinaryOperationExpr, *ast.BetweenExpr, *ast.PatternLikeOrIlikeExpr, *ast.PatternRegexpExpr, *ast.IsNullExpr, *ast.IsTruthExpr, *ast.CaseExpr:
+		return &ast.ParenthesesExpr{Expr: x.(ast.ExprNode)}, true
+	case *ast.PatternInExpr:
+		if x.Sel == nil {
+			return &ast.ParenthesesExpr{Expr: x}, true
+		}
+	case *ast.UnaryOperationExpr:
+		if _, isColumn := x.V.(*ast.ColumnNameExpr); isColumn && x.Op == opcode.Minus {
+			x.V = &ast.ParenthesesExpr{Expr: x.V}
+		}
+	case *ast.AggregateFuncExpr:
+		if v, isValue := x.Args[0].(ast.ValueExpr); isValue && strings.EqualFold(x.F, "count") && len(x.Args) == 1 && v.GetValue() != nil {
+			x.Args[0] = ast.NewValueExpr(0, "", "")
+		}
+	case *ast.ParenthesesExpr:
+		if inner, isDouble := x.Expr.(*ast.ParenthesesExpr); isDouble {
+			return inner, true
+		}
+	case *ast.SelectField:
+		if x.AsName.O != "" {
+			x.AsName = ast.NewCIStr(asMark + x.AsName.O)
+		}
+	case *ast.TableSource:
+		if x.AsName.O != "" {
+			x.AsName = ast.NewCIStr(joinMark + x.AsName.O)
+		}
+	case *ast.TableRefsClause:
+		if j := x.TableRefs; j != nil && j.Right != nil && plainJoin(j) {
+			*p.joins = append(*p.joins, j)
+			x.TableRefs = &ast.Join{Left: &ast.TableSource{Source: &ast.TableName{Name: ast.NewCIStr(joinMark + itoa(len(*p.joins)-1))}}}
+		}
+	}
+	return n, true
+}
+
+func plainJoin(j *ast.Join) bool {
+	if j.NaturalJoin || len(j.Using) > 0 {
+		return false
+	}
+	for _, side := range []ast.ResultSetNode{j.Left, j.Right} {
+		if in, isJoin := side.(*ast.Join); isJoin && !plainJoin(in) {
+			return false
+		}
+	}
+	return true
+}
+
+// restoredView returns the query of a view as MySQL writes it.
+func restoredView(n ast.Node, joins []*ast.Join) (string, error) {
+	text, err := restored(n)
+	if err != nil {
+		return "", err
+	}
+	for i := len(joins) - 1; i >= 0; i-- {
+		j, err := joinText(joins[i])
+		if err != nil {
+			return "", err
+		}
+		text = strings.Replace(text, "`"+joinMark+itoa(i)+"`", j, 1)
+	}
+	return strings.NewReplacer("exists (select", "exists(select", " as `"+asMark, " AS `", " as `"+joinMark, " `").Replace(text), nil
+}
+
+func joinText(n ast.ResultSetNode) (string, error) {
+	j, isJoin := n.(*ast.Join)
+	if !isJoin {
+		return restored(n)
+	}
+	left, err := joinText(j.Left)
+	if err != nil || j.Right == nil {
+		return left, err
+	}
+	right, err := joinText(j.Right)
+	if err != nil {
+		return "", err
+	}
+	word := " join "
+	switch {
+	case j.Tp == ast.LeftJoin:
+		word = " left join "
+	case j.Tp == ast.RightJoin:
+		left, right, word = right, left, " left join "
+	case j.StraightJoin:
+		word = " straight_join "
+	}
+	text := left + word + right
+	if j.On != nil {
+		on, err := restored(j.On.Expr)
+		if err != nil {
+			return "", err
+		}
+		text += " on(" + on + ")"
+	}
+	return "(" + text + ")", nil
 }
 
 type variableFinder struct{ found bool }
@@ -235,7 +408,8 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 		return nil, fixed()
 	}
 	p := *s.planner
-	p.schema, p.ctes, p.names = view.View.Schema, nil, nil
+	p.schema, p.ctes, p.names, p.origin = view.View.Schema, nil, nil, nil
+	p.catalog = p.catalog.Shared()
 	t, err := p.resolve(name)
 	if err != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, view.Schema, view.Name)
@@ -254,6 +428,9 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 	}
 	in := &scope{planner: &p, block: &block{}, clause: "where clause", low: at}
 	in.block.sources = append(slices.Clone(s.block.sources), inner)
+	if hasSubquery(x) {
+		src.twice = true
+	}
 	if x.Where != nil {
 		more, err := in.conjuncts(nil, x.Where)
 		if err != nil {
@@ -284,6 +461,8 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 		if number < len(view.View.Columns) && src.cols[col].hidden {
 			src.cols[col].hidden, src.cols[col].name = false, view.View.Columns[number]
 			src.columns = append(src.columns, col)
+		} else {
+			src.twice = true
 		}
 		number++
 	}
@@ -301,7 +480,15 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 			if hasAggregate(f.Expr) {
 				return nil, fixed()
 			}
-			number++ // cannot be changed or, for now, read here
+			e, err := in.compile(f.Expr)
+			if err != nil {
+				return nil, err
+			}
+			if number < len(view.View.Columns) {
+				src.columns = append(src.columns, len(src.cols))
+				src.cols = append(src.cols, sourceColumn{typ: e.typ, name: view.View.Columns[number], computed: e})
+			}
+			number++
 			continue
 		}
 		_, col, err := in.find(c.Name)
@@ -325,6 +512,34 @@ func tableColumns(t *store.Table) (cols []sourceColumn) {
 		cols = append(cols, sourceColumn{typ: columnType(c), name: c.Name, hidden: c.Hidden, invisible: c.Invisible})
 	}
 	return cols
+}
+
+// updatable reports whether the rows that a view shows can be changed.
+func (p *planner) updatable(view *store.Table) bool {
+	own := *p
+	s := &scope{planner: &own, block: &block{}, changing: "UPDATE"}
+	src := &source{alias: view.Name}
+	if _, err := s.base(src, view, 0); err != nil {
+		return false
+	}
+	return slices.ContainsFunc(src.cols, func(c sourceColumn) bool { return !c.hidden && c.computed == nil })
+}
+
+type subqueryFinder struct{ found bool }
+
+func (f *subqueryFinder) Enter(n ast.Node) (ast.Node, bool) {
+	if _, is := n.(*ast.SubqueryExpr); is {
+		f.found = true
+	}
+	return n, f.found
+}
+
+func (f *subqueryFinder) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+func hasSubquery(n ast.Node) bool {
+	f := &subqueryFinder{}
+	n.Accept(f)
+	return f.found
 }
 
 type aggregateFinder struct{ found bool }

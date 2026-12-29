@@ -144,18 +144,21 @@ func (d *design) add(c *store.Column, pos *ast.ColumnPosition) error {
 }
 
 func (d *design) setPrimary(parts []keyPart) error {
-	if d.primary != nil {
+	if d.primary != nil || d.index("PRIMARY") != nil {
 		return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
 	}
 	cols, prefixes, err := d.keyColumns(parts)
 	if err != nil {
 		return err
 	}
-	if prefixes != nil {
-		return unsupported("prefixes in a primary key")
-	}
 	for _, c := range cols {
 		c.NotNull = true
+	}
+	if prefixes != nil { // rows are found by a hidden key, as the prefixes do not tell all of it
+		ix := &indexDesign{store.Index{ID: max(d.nextIndex, 1), Name: "PRIMARY", Unique: true, Prefixes: prefixes, State: store.IndexPublic}, cols}
+		d.nextIndex = ix.ID + 1
+		d.indexes = slices.Insert(d.indexes, 0, ix)
+		return nil
 	}
 	d.primary = cols
 	return nil

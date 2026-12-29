@@ -241,6 +241,13 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 				return nil, err
 			}
 		}
+		if c, err := s.catalog(); err == nil {
+			for _, r := range renames {
+				if t := c.Table(r[0], r[1]); t != nil && t.View != nil && r[0] != r[2] {
+					return nil, mysql.NewError(1450, "Changing schema from '"+r[0]+"' to '"+r[2]+"' is not allowed.")
+				}
+			}
+		}
 		if err := s.db.RenameTables(renames); err != nil {
 			return nil, renameError(err, renames)
 		}
@@ -344,8 +351,12 @@ func (o *tableSettings) read(options []*ast.TableOption) error {
 			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows, ast.TableOptionCheckSum,
 			ast.TableOptionPackKeys, ast.TableOptionDelayKeyWrite, ast.TableOptionKeyBlockSize, ast.TableOptionStatsSamplePages,
 			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull,
-			ast.TableOptionEngineAttribute, ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize:
+			ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize:
 			// Hints for other storage engines; there is only one here.
+		case ast.TableOptionEngineAttribute:
+			if x.StrValue != "" {
+				return mysql.NewError(3981, "Storage engine 'InnoDB' does not support ENGINE_ATTRIBUTE.")
+			}
 		case ast.TableOptionComment:
 			if len(x.StrValue) > 2048 {
 				return mysql.NewError(1628, "Comment for table is too long (max = 2048)")
@@ -475,12 +486,8 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 			if !col.NotNull && from.NotNull && col.Default != nil { // of an outer join
 				col.Default = nil
 			}
-		} else if col.NotNull && col.Type != store.JSONType && (col.Type != store.Text) {
-			zero := implicitDefault(col)
-			if col.Type == store.DateType || col.Type.IsTime() {
-				zero = store.Value{K: zero.K, Scale: zero.Scale}
-			}
-			col.Default = &zero
+		} else {
+			withDefault(s.modes, col)
 		}
 		if col.Type.IsText() && !col.Binary && settings.collation != nil && o.firm == pliable {
 			col.Collation = o.coll

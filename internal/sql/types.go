@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -85,9 +86,84 @@ func typeOf(v store.Value) typ {
 	case store.Bytes:
 		t.length, t.scale = len(v.S), 0
 	case store.Decimal:
-		t.length = v.Digits()
+		t.length = max(v.Digits(), t.scale)
+	case store.Int, store.Uint:
+		t.length = len(strings.TrimLeft(v.String(), "-"))
+		if t.length >= 10 {
+			t.width = store.BigInt
+		}
 	}
 	return t
+}
+
+// digits returns how many an integer may have.
+func (t typ) digits() int {
+	if t.length > 0 && t.width != store.BitType {
+		return min(t.length, 20)
+	}
+	switch t.width {
+	case store.TinyInt, store.YearType:
+		return 3
+	case store.SmallInt:
+		return 5
+	case store.MediumInt:
+		return 8
+	case store.IntType:
+		return 10
+	case store.BigInt:
+		if t.kind == store.Int {
+			return 19
+		}
+		return 20
+	}
+	if t.truth {
+		return 1
+	}
+	return 20
+}
+
+// chars returns how long the text of a value may be.
+func (t typ) chars() int {
+	n := t.length
+	switch t.kind {
+	case store.Int:
+		n = t.digits() + 1
+		if t.truth {
+			n = 1
+		}
+	case store.Uint:
+		n = t.digits()
+	case store.Decimal:
+		if n++; t.scale > 0 {
+			n++
+		}
+	case store.Float:
+		n = 23
+	case store.Datetime:
+		if n = 19; t.scale > 0 {
+			n += 1 + t.scale
+		}
+	case store.Date:
+		n = 10
+	case store.Time:
+		if n = 10; t.scale > 0 {
+			n += 1 + t.scale
+		}
+	case store.JSON:
+		n = math.MaxUint32 / 4
+	}
+	return n
+}
+
+// integerWidth returns the type of a column for an integer.
+func (t typ) integerWidth() store.ColumnType {
+	if t.width != "" {
+		return t.width
+	}
+	if n := t.digits(); n <= 10 || n == 11 && t.kind == store.Uint {
+		return store.IntType
+	}
+	return store.BigInt
 }
 
 func (t typ) isTime() bool { return t.kind == store.Datetime || t.kind == store.Date }
@@ -122,6 +198,12 @@ func merge(a, b typ) typ {
 	r.coll, r.firm, _ = mixed(a, b)
 	if a.width == b.width {
 		r.width = a.width
+	} else if a.kind == b.kind && a.isInteger() && (a.width != "" && b.width != "" || a.width == store.BigInt || b.width == store.BigInt) && a.width != store.BitType && b.width != store.BitType {
+		order := []store.ColumnType{store.YearType, store.TinyInt, store.SmallInt, store.MediumInt, store.IntType, store.BigInt}
+		r.width = order[max(slices.Index(order, a.integerWidth()), slices.Index(order, b.integerWidth()), 0)]
+	}
+	if a.isInteger() && b.isInteger() {
+		r.length = max(a.digits(), b.digits())
 	}
 	switch {
 	case a.kind == b.kind:
@@ -132,9 +214,9 @@ func merge(a, b typ) typ {
 	case a.isTime() && b.isTime():
 		r.kind = store.Datetime
 	case a.kind == store.Bytes || b.kind == store.Bytes:
-		r.kind, r.length = store.Bytes, max(a.length, b.length, 32)
+		r.kind, r.length = store.Bytes, max(a.chars(), b.chars())
 	case a.kind == store.String || b.kind == store.String || a.isTime() || b.isTime() || a.kind == store.Time || b.kind == store.Time:
-		r.kind, r.length = store.String, max(a.length, b.length, 32)
+		r.kind, r.length = store.String, max(a.chars(), b.chars())
 	case a.kind == store.Float || b.kind == store.Float:
 		r.kind = store.Float
 	default:
@@ -242,6 +324,15 @@ func (t typ) coerce(v store.Value) store.Value {
 	return v
 }
 
+// pass is coerce for values that go on into other functions, for which the
+// digits that a quotient has beyond its type still count.
+func (t typ) pass(v store.Value) store.Value {
+	if v.K == store.Decimal && t.kind == store.Decimal {
+		return v
+	}
+	return t.coerce(v)
+}
+
 // toNumber turns text into a number, exact if it has no exponent.
 func toNumber(v store.Value) store.Value {
 	switch v.K {
@@ -272,7 +363,8 @@ func toNumber(v store.Value) store.Value {
 			n = n*100 + int64(x)
 		}
 		if v.K == store.Datetime && v.Scale > 0 {
-			return store.Value{K: store.Decimal, Scale: 6, N: uint64(n*1e6 + int64(f[6]))}.Rescale(int(v.Scale))
+			d := new(big.Int).Mul(big.NewInt(n), big.NewInt(1e6))
+			return store.DecimalValue(d.Add(d, big.NewInt(int64(f[6]))), 6).Rescale(int(v.Scale))
 		}
 		if v.K == store.Date {
 			n /= 1000000
@@ -408,14 +500,22 @@ func arithmeticType(op byte, a, b typ) typ {
 		} else if a.kind == store.Uint || b.kind == store.Uint {
 			r.kind = store.Uint
 		}
+		switch x, y := a.digits(), b.digits(); op {
+		case '*':
+			r.length = min(x+y, 20)
+		case '%':
+			r.length = max(x, y)
+		default:
+			r.length = min(max(x, y)+1, 20)
+		}
 	default:
 		r.kind = store.Decimal
 		x, y := a.length, b.length
 		if a.isInteger() {
-			x, a.scale = 20, 0
+			x, a.scale = a.digits(), 0
 		}
 		if b.isInteger() {
-			y, b.scale = 20, 0
+			y, b.scale = b.digits(), 0
 		}
 		switch op {
 		case '*':
@@ -490,6 +590,12 @@ func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 		s := int(max(x.Scale, y.Scale))
 		m := x.Rescale(s).Unscaled()
 		d = store.DecimalValue(m.Rem(m, y.Rescale(s).Unscaled()), s)
+	}
+	if d.S != "" && d.Digits() > store.MaxDecimalDigits {
+		// Digits beyond those that count do not matter.
+		if d.Scale > store.MaxDecimalScale {
+			d = d.Rescale(store.MaxDecimalScale)
+		}
 	}
 	if d.S != "" && d.Digits() > store.MaxDecimalDigits {
 		return null, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "DECIMAL", "expression")

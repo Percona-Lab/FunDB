@@ -139,12 +139,18 @@ func aggregateOf(name string, args []*expr, distinct bool) (*aggregate, typ, err
 	case aggSum, aggAvg:
 		switch {
 		case t.isInteger() || t.isTime() || t.kind == store.Time:
-			t = typ{kind: store.Decimal, length: 42, scale: t.scale}
+			t = typ{kind: store.Decimal, length: 20, scale: t.scale}
 			if args[0].isInteger() {
-				t.scale = 0
+				t.length, t.scale = args[0].digits(), 0
+			}
+			if t.length += 22; kind == aggAvg {
+				t.length -= 18
 			}
 		case t.kind == store.Decimal:
-			t.length = min(t.length+22, store.MaxDecimalDigits)
+			if t.length += 22; kind == aggAvg {
+				t.length -= 18
+			}
+			t.length = min(t.length, store.MaxDecimalDigits)
 		default:
 			t = typ{kind: store.Float}
 		}
@@ -252,9 +258,14 @@ func (t *total) add(a *aggregate, e *env) error {
 	if v.IsNull() {
 		return nil
 	}
-	v = a.arg.coerce(v)
+	if (a.kind == aggSum || a.kind == aggAvg) && v.IsText() {
+		if err := e.numeric(v); err != nil {
+			return err
+		}
+	}
+	v = a.arg.pass(v)
 	if a.distinct {
-		key := appendWeight(nil, v, false)
+		key := appendWeight(nil, a.arg.coerce(v), false)
 		for _, more := range a.args[1:] {
 			m, err := more.eval(e)
 			if err != nil || m.IsNull() {
