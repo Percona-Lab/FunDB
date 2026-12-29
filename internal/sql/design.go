@@ -325,6 +325,7 @@ func (d *design) table() (*store.Table, error) {
 		def.Columns = at(ix.columns)
 		t.Indexes = append(t.Indexes, &def)
 	}
+	t.SortIndexes()
 	for _, k := range d.foreign {
 		def := k.ForeignKey
 		def.Columns = at(k.columns)

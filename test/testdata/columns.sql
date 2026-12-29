@@ -1,4 +1,64 @@
 set names utf8mb4 collate utf8mb4_0900_ai_ci
+create table t1 (i int unsigned not null auto_increment primary key)
+insert into t1 values (null),(null),(null),(null)
+alter table t1 drop i, add i int unsigned not null auto_increment
+select * from t1
+alter table t1 drop i,add i int unsigned not null auto_increment, drop primary key, add primary key (i)
+select * from t1
+alter table t1 drop i, add i int unsigned not null auto_increment, auto_increment=10
+select * from t1
+create table t2(a int, b int, c int, key ab(a,b), unique bc(b,c))
+insert into t2 values (3,2,1),(1,2,3)
+alter table t2 drop b, add b int default 5
+show create table t2
+select * from t2 order by a
+alter table t2 order by a desc, b
+alter table t2 add column z int, order by c
+alter table t2 add column d datetime not null
+alter table t2 add dd date not null
+alter table t2 add tm time not null
+create table e(a int)
+alter table e add d datetime not null
+show create table e
+alter table t2 drop c, add c int not null
+show create table t2
+alter table t2 drop a, drop b
+show create table t2
+create table if not exists t2(q int, w int) select a,a from t1
+show warnings
+create table if not exists e(x int, x int)
+set sql_require_primary_key=1
+create table np(a int)
+create table np(a int primary key)
+alter table np drop primary key
+create table np2 as select 1 x
+create table np2 (y int primary key) as select 1 x
+create temporary table np3(a int)
+alter table e add g int
+set sql_require_primary_key=0
+drop table if exists e, np, np2, np3, t1, t2
+set sql_mode=default
+create table t2(a int, b int, c int not null, key ab(a,b), unique bc(b,c), unique c(c), key z(c))
+show create table t2
+alter table t2 add unique q(a), add key b(b)
+show create table t2
+create table t3(a int, b int, c int not null)
+create index a on t3(a)
+create unique index b on t3(b)
+create unique index c on t3(c)
+show create table t3
+alter table t3 modify b int not null
+show create table t3
+alter table t3 drop b, add primary key(a)
+show create table t3
+drop table if exists t2, t3
+set sql_mode=default
+create table t(a int, b varchar(20), c int not null, d varchar(20) not null, key a(a), key p(b(3)), unique up(b(3)), unique dp(d(2)), unique ab(a,b), fulltext f(b), key q(c), unique c(c), key fn((a+1)), unique ufn((c+1)), unique d(d), key z(a))
+insert into t values(1,'x',1,'x'),(2,'y',2,'y')
+update t set c=1,a=1,b='x',d='x' where a=2
+insert into t(a,b,c,d) values (1,'x',5,'x')
+drop table if exists t
+set sql_mode=default
 CREATE TABLE t1(a INTEGER, b BLOB(1), c BLOB(1), PRIMARY KEY(a,b(1)), UNIQUE KEY (a,c(1)))
 INSERT INTO t1 VALUES(1,2,1)
 INSERT INTO t1 VALUES (2,4,1)

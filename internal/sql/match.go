@@ -248,6 +248,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	return applyIn(to, true, []*expr{e}, func(e2 *env, a []store.Value) (store.Value, error) {
 		v := a[0]
 		x := e2.execution
+		if c.Type == store.TimeType || c.Type == store.DatetimeType {
+			v = e2.cutSeconds(v, c.Scale)
+		}
 		switch c.Type {
 		case store.JSONType:
 			if e.truth {

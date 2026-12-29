@@ -162,21 +162,37 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 }
 
 func nameApart(b *block, src *source) error {
-	seen := map[string]bool{}
 	src.cols = nil
-	for _, o := range b.out {
+	at := func(name string, below int) int {
+		return slices.IndexFunc(b.out[:below], func(o *output) bool { return strings.EqualFold(o.name, name) })
+	}
+	rename := func(o *output) {
+		for n, base := 0, o.name; ; n++ {
+			name := "Name_exp_" + base
+			if n > 0 {
+				name = "Name_exp_" + itoa(n) + "_" + base
+			}
+			if at(name, len(b.out)) < 0 {
+				o.name = name
+				return
+			}
+		}
+	}
+	for i, o := range b.out {
 		if !o.generated && (o.name == "" || strings.HasSuffix(o.name, " ")) {
 			return mysql.NewDefaultError(mysql.ER_WRONG_COLUMN_NAME, o.name)
 		}
-		for n, base := 0, o.name; o.generated && seen[strings.ToLower(o.name)]; n++ {
-			if o.name = "Name_exp_" + base; n > 0 {
-				o.name = "Name_exp_" + itoa(n) + "_" + base
-			}
-		}
-		if seen[strings.ToLower(o.name)] {
+		switch before := at(o.name, i); {
+		case before < 0:
+		case o.generated:
+			rename(o)
+		case b.out[before].generated:
+			rename(b.out[before])
+		default:
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, o.name)
 		}
-		seen[strings.ToLower(o.name)] = true
+	}
+	for _, o := range b.out {
 		src.cols = append(src.cols, sourceColumn{typ: o.typ, name: o.name})
 	}
 	return nil
@@ -578,7 +594,7 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 	}
 	in := &scope{planner: &p, block: &block{}, clause: "where clause", low: at}
 	in.block.sources = append(slices.Clone(s.block.sources), inner)
-	if hasSubquery(x) {
+	if slices.ContainsFunc(x.Fields.Fields, func(f *ast.SelectField) bool { return f.Expr != nil && hasSubquery(f.Expr) }) {
 		src.twice = true
 	}
 	if x.Where != nil {
@@ -710,6 +726,10 @@ func (s *scope) joinView(alias string, view *store.Table) (*operand, error) {
 		return nil, nil
 	}
 	in.visible, in.low = op.cols, at
+	checks := slices.Clone(op.conds) // of ON
+	if view.View.Check == "CASCADED" {
+		checks = append(checks, in.viewConds...)
+	}
 	op.conds = append(op.conds, in.viewConds...)
 	if x.Where != nil {
 		in.clause = "where clause"
@@ -717,14 +737,15 @@ func (s *scope) joinView(alias string, view *store.Table) (*operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		op.conds = append(op.conds, conds...)
-		if view.View.Check != "" {
-			for _, c := range conds {
-				for i, src := range b.sources[at:] {
-					if c.deps == 1<<(at+i) {
-						src.checks = append(src.checks, c.expr)
-					}
-				}
+		op.conds, checks = append(op.conds, conds...), append(checks, conds...)
+	}
+	for i, src := range b.sources[at:] {
+		if src.number = at + i; view.View.Check == "" {
+			continue
+		}
+		for _, c := range checks {
+			if c.deps&(1<<src.number) != 0 {
+				src.checks = append(src.checks, c.expr)
 			}
 		}
 	}

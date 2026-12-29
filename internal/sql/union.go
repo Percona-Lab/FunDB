@@ -31,6 +31,17 @@ func (p *planner) unionBlock(x *ast.SetOprStmt, outer *scope) (*block, error) {
 		}
 		defer forget()
 	}
+	if len(x.SelectList.Selects) == 1 && (x.OrderBy != nil || x.Limit != nil) {
+		// (SELECT ..) ORDER BY .. sorts by any column of the tables.
+		if q, isSelect := x.SelectList.Selects[0].(*ast.SelectStmt); isSelect && q.Limit == nil && (q.OrderBy == nil || x.OrderBy != nil) && q.SelectIntoOpt == nil && p.blocks == nil {
+			own := *q
+			own.Limit = x.Limit
+			if x.OrderBy != nil {
+				own.OrderBy = x.OrderBy
+			}
+			return p.selectBlock(&own, outer)
+		}
+	}
 	members, err := p.members(x.SelectList, outer)
 	if err != nil {
 		return nil, err

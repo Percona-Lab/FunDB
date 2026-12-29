@@ -2,6 +2,7 @@ set names utf8mb4 collate utf8mb4_0900_ai_ci
 create table t1 (a int, b varchar(10))
 insert into t1 values (1,'a'),(2,'b'),(null,'c')
 create table t2 select ifnull(a,0) x, a+0 y, b, concat(b,1) z, 1=1 t, length(b) l, count(*) n, if(a,a,5) i, case when a then a else 0 end c from t1 group by a,b
+show create table t2
 create table t3 select curtime()-curtime() a, now()+0 b, now(6)+0 c, 1+1 d, 1.5*2 e, a div 2 f, a % 2 g, -a h, abs(a) i, round(a) j, floor(1.5) k, sign(a) m, ascii(b) n, bit_count(a) o, a&1 p, not a q, a is null r from t1
 create table t4 select sum(a) a, avg(a) b, min(b) c, group_concat(b) d, max(a) e, std(a) f, bit_or(a) g, count(distinct a) h from t1
 show create table t4
@@ -68,6 +69,47 @@ set div_precision_increment=0
 set div_precision_increment=4
 select log(1,9), log(2,8), log(10,1000), log2(8), log10(1000), ln(2), log(0.1)
 drop table if exists t1, t2, t3, t4
+set sql_mode=default
+create table t(id int, a varbinary(32), b varbinary(32), c varchar(10), d int)
+insert into t values (1,x'59',x'6a','3',5),(2,x'5939a998',x'6ac35d2a','12',9),(3,x'5939',null,'7',1),(4,'','','',0)
+select id, hex(a&b),hex(a|b),hex(a^b),hex(~a),hex(a<<3),hex(b>>3),hex(a<<9),hex(b>>12),hex(a<<100),bit_count(a) from t
+select hex(a & x'0f') from t where id=1
+select hex(a & 15), hex(a & d), a | null, null ^ a, hex(a << null), c & d, ~c from t
+select hex(a & b) from t where id=3
+select hex(_binary'ab' & 'cd'), hex(_binary'ab' & _binary'cd'), hex(x'41' | x'42'), hex(x'41' | _binary'b'), ~x'41', x'41' << 1, hex(binary 'ab' << 4)
+select hex(a & x'0f0f') from t where id=1
+select hex(a ^ b'1') from t where id=1
+select 'b%a' like '%%a' escape '%', '%a' like '%%a' escape '%', 'b_a' like '__a' escape '_', '_a' like '__a' escape '_', 'xa' like '_a%' escape '%', 'a%' like 'a%' escape '%', 'a\\' like '_\\' escape '_', 'a\\b' like 'a\\b' escape '%', '%%' like '%%%%' escape '%'
+create table m (a time(2), b datetime(3), c timestamp, d date, e time)
+insert into m values ('10:10:10.999','2001-01-01 10:10:10.999999','2001-01-01 23:59:59.9999','2001-01-01 23:59:59.99','-10:10:59.9999'),(101010.999,20010101101010.9999,20010101101010.9999,20010101101010.9999,time'10:10:10.999999')
+select * from m
+insert into m(a,e) values (timestamp'2001-01-01 10:10:10.999999',timestamp'2001-01-01 10:10:10.999999')
+insert into m(b,c) select b,b from m
+update m set e=a
+select * from m
+select cast('10:10:10.999999' as time(2)), cast(20010101101010.9999 as datetime), maketime(1,2,3.9999999), timestamp'2001-01-01 10:10:10.9999999', cast(time'10:10:10.999' as time), sec_to_time(3.9999999)
+set sql_mode=default
+create table t5 (d date)
+insert into t5 values ('2001-01-01'),('2001-01-02'),('0001-01-01')
+select d=20010101, d=20010101000000 from t5
+set @iv=20010101
+prepare s from 'select d=? a from t5'
+execute s using @iv
+set @i2=20010102
+execute s using @i2
+set @tn=20010101000000
+execute s using @tn
+set @dv=20010101.0
+execute s using @dv
+create table tt(f1 time)
+insert into tt values('23:38:57')
+select timestamp(f1,'1') > 0 from tt
+select time('10000090000:10:10'), time('-10000090000:10:10'), time('839:00:00'), least(time'00:00:00.1', time'00:00:00.12') a, greatest(time'00:00:00.1', time'00:00:00.12') , least(timestamp'2001-01-01 00:00:00.1', timestamp'2002-01-01 00:00:00')
+select unix_timestamp('a'), unix_timestamp('2001-01-01'), unix_timestamp('2001-01-01 00:00:00.5'), timestampadd(year,1.2e308,'1995-01-05 06:32:20.859724'), timestampadd(minute,1e19,'1995-01-05')
+create table g(a int, a1 varchar(10))
+insert into g values (0,'a'),(0,'b'),(1,'c')
+select group_concat(a1 order by (a)), group_concat(a1 order by a), group_concat(a1 order by a desc), group_concat(a1 order by (a in (1,2,3))) from g
+drop table if exists g, m, t, t5, tt, u
 set sql_mode=default
 drop table if exists t1,r
 create table t1(t tinyint, s smallint, i int, b bigint, u int unsigned)

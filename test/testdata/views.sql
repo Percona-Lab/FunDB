@@ -1,4 +1,67 @@
 set names utf8mb4 collate utf8mb4_0900_ai_ci
+create table t (a int, b int, primary key(a), key b(b))
+select * from t use index (zz)
+select * from t force index (primary,b) where b=1
+select * from t x ignore key(zz)
+select * from t use index ()
+update t use index(zz) set a=1
+delete from t using t use index(zz)
+create view v as select * from t
+select * from v use index(b)
+select * from t use index (`Primary`), t y force index for order by (nn)
+CREATE TABLE t1 (a1 INT, c INT DEFAULT 0)
+CREATE TABLE t2 (a2 INT)
+INSERT INTO t1 (a1) VALUES (1),(2)
+INSERT INTO t2 (a2) VALUES (1),(2)
+CREATE VIEW v1 AS SELECT t1.a1, t1.c FROM t1 JOIN t2 ON t1.a1=t2.a2 AND t1.c < 3 WITH CHECK OPTION
+UPDATE v1 SET c=3
+INSERT INTO v1(a1, c) VALUES (3, 3)
+UPDATE v1 SET c=1 WHERE a1=1
+update v1 set a1=7 where a1=1
+SELECT * FROM v1
+update v1 set a1=2 where a1=1
+update v1 set a1=a1
+select * from t1
+insert into v1(a1,c) values (2,1)
+create table s1 (s1 int)
+create table s2 (s1 int)
+create view w2 as select * from s2 where s1 in (select s1 from s1)
+insert into w2 values (5)
+insert into s1 values (5)
+update w2 set s1=0
+select * from s2
+alter view w2 as select * from s2 where s1 in (select s1 from s1) with check option
+insert into w2 values (5)
+insert into w2 values (6)
+update w2 set s1=1
+insert ignore into w2 values (6),(5)
+select * from s2
+create view n1 as select 'a', a from t
+show columns from n1
+create view n2 as select 'a','a',1 as a
+show columns from n2
+create view n3 as select 'a',a,1 as Name_exp_a from t
+show columns from n3
+create view n4 as select 1 as Name_exp_a, 'a', a from t
+show columns from n4
+create view n5 as select a a, b a from t
+create table nn(a int not null, b int not null)
+create view nv as select a x from nn
+insert into nv values (1)
+insert ignore into nv values (2)
+create view jv as select t.a from t, t x
+replace into jv(a) select 1
+alter table v1
+alter table nosuch
+alter table v1 add column z int
+create view ov as select * from t where a<2 with check option
+insert into ov(a) values (1) on duplicate key update a=2
+insert into ov(a) values (1) on duplicate key update a=2
+insert ignore into ov(a) values (1) on duplicate key update a=2
+select * from t
+drop view if exists jv, n1, n2, n3, n4, n5, nv, ov, v, v1, w2
+drop table if exists nn, s1, s2, t, t1, t2
+set sql_mode=default
 drop table if exists t1
 drop view if exists v1,v2,v3
 create table t1(a int, b int)
@@ -40,6 +103,7 @@ select * from v3
 select * from v4
 select * from v5
 alter algorithm=merge view v1 as select * from t1 with check option
+show create view v1
 alter algorithm=undefined definer=root@localhost sql security invoker view v1 as select b,a from t1
 create view v6 as select distinct a from t1 with check option
 create view v6 as select * from v1 union select 1,2
@@ -121,7 +185,9 @@ insert into n(i) values ('1.7')
 insert into n(i) values ('1.7e1x')
 set sql_mode=''
 insert into n(i) values ('1a')
+show warnings
 insert into n(i) values ('a')
+show warnings
 insert into n(i) values ('')
 show warnings
 insert into n(f) values ('1a')

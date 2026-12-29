@@ -93,6 +93,20 @@ func LikePattern(p string, escape rune, c Collation) func(string) bool {
 	if c == BinaryPad {
 		c = Binary // LIKE compares character by character
 	}
+	if escape == '%' || escape == '_' { // which then are no wildcards
+		var b strings.Builder
+		text := []rune(p)
+		for i := 0; i < len(text); i++ {
+			if text[i] == escape && i+1 < len(text) {
+				i++
+				b.WriteRune('\\')
+			} else if text[i] == escape || text[i] == '\\' {
+				b.WriteRune('\\')
+			}
+			b.WriteRune(text[i])
+		}
+		p, escape = b.String(), '\\'
+	}
 	w := collationData[c].Wildcard([]byte(p), '_', '%', escape)
 	return func(s string) bool { return w.Match([]byte(s)) }
 }

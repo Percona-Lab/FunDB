@@ -71,6 +71,9 @@ type expr struct {
 	src  int    // for a plain column of its block: the source, else -1
 	col  int
 	name string // of that column
+	// param is set for a parameter, whose value need not have the type it had
+	// when the statement was planned.
+	param bool
 	// known is the value of a constant.
 	known *store.Value
 	// equal are two columns that are the same if the expression is true.
@@ -341,7 +344,7 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	case *ast.ColumnNameExpr:
 		return s.column(x.Name)
 	case *driver.ParamMarkerExpr:
-		e := &expr{src: -1, eval: func(e *env) (store.Value, error) {
+		e := &expr{src: -1, param: true, eval: func(e *env) (store.Value, error) {
 			if len(e.args) == 0 {
 				return e.session.bound[x.Order], nil
 			}
@@ -639,6 +642,17 @@ func timed(e, other *expr) *expr {
 			return constant(d)
 		}
 	}
+	if other.isTime() && other.src >= 0 && e.param && (e.isInteger() || e.kind == store.Decimal) {
+		return &expr{typ: typ{kind: store.Datetime, scale: 6}, src: -1, deps: e.deps, eval: func(x *env) (store.Value, error) {
+			v, err := e.eval(x)
+			if err == nil && (v.IsInteger() || v.K == store.Decimal) {
+				if d, ok := store.ParseExactDatetime(dateDigits(v), 6); ok && !d.IsZeroDate() {
+					return d, nil
+				}
+			}
+			return v, err
+		}}
+	}
 	if other.kind != store.Date && other.kind != store.Datetime || e.kind != store.String && e.kind != store.Bytes {
 		return e
 	}
@@ -763,6 +777,15 @@ func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
 	case opcode.Plus:
 		return v, nil
 	case opcode.BitNeg:
+		if isBinary(v) {
+			return apply(v.typ, true, []*expr{v}, func(a []store.Value) (store.Value, error) {
+				out := []byte(a[0].S)
+				for i := range out {
+					out[i] = ^out[i]
+				}
+				return store.BytesValue(string(out)), nil
+			}), nil
+		}
 		return apply(typ{kind: store.Uint, notNull: v.notNull}, true, []*expr{v}, func(a []store.Value) (store.Value, error) {
 			return store.UintValue(^bits(a[0])), nil
 		}), nil

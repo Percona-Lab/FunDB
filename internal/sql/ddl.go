@@ -75,6 +75,9 @@ func checkNames(t *store.Table) error {
 func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	switch x := n.(type) {
 	case *ast.CreateDatabaseStmt:
+		if err := checkTableName(x.Name.O, "-"); err != nil {
+			return nil, err
+		}
 		coll, err := databaseCollation(x.Options)
 		if err != nil {
 			return nil, err
@@ -89,6 +92,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		return ok(1, 0), nil
 	case *ast.DropDatabaseStmt:
+		if err := checkTableName(x.Name.O, "-"); err != nil {
+			return nil, err
+		}
 		c, err := s.catalog()
 		if err != nil {
 			return nil, err
@@ -438,6 +444,16 @@ func (o *tableSettings) apply(d *design) {
 	}
 }
 
+// keyRequired returns an error if t needs a primary key but has none.
+func (s *Session) keyRequired(t *store.Table) error {
+	if s.isOn("sql_require_primary_key") && t.Columns[t.PrimaryKey[0]].Hidden {
+		return mysql.NewError(3750, "Unable to create or change a table without a primary key, when the system variable 'sql_require_primary_key' is set. "+
+			"Add a primary key to the table or unset this variable to avoid this message. Note that tables without a primary key can cause performance problems "+
+			"in row-based replication, so please consult your DBA before changing this setting.")
+	}
+	return nil
+}
+
 func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	switch {
 	case x.Partition != nil:
@@ -446,6 +462,16 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	schema, name, err := s.tableName(x.Table)
 	if err != nil {
 		return nil, err
+	}
+	if x.IfNotExists {
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		if x.TemporaryKeyword == ast.TemporaryNone && c.Table(schema, name) != nil || x.TemporaryKeyword != ast.TemporaryNone && s.temps.Table(schema, name) != nil {
+			s.note("Note", mysql.ER_TABLE_EXISTS_ERROR, "Table '"+name+"' already exists")
+			return ok(0, 0), nil
+		}
 	}
 	settings := tableSettings{schema: schema}
 	s.substitution(&settings, x.Table.Name.O)
@@ -474,6 +500,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 		return nil, err
 	}
 	if err := checkNames(def); err != nil {
+		return nil, err
+	}
+	if err := s.keyRequired(def); err != nil {
 		return nil, err
 	}
 	if c, err := s.catalog(); err == nil && x.TemporaryKeyword == ast.TemporaryNone && c.Table(schema, name) == nil {
@@ -1111,7 +1140,7 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 		if err != nil {
 			return store.Index{}, err
 		}
-		return *def.Indexes[len(def.Indexes)-1], nil
+		return *def.Index(d.indexes[len(d.indexes)-1].Name), nil
 	})
 	if exists {
 		return nil

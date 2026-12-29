@@ -120,7 +120,11 @@ var timeFunctions = map[string]function{
 			scale := 6
 			if known := args[0].known; known != nil {
 				_, fraction, _ := strings.Cut(known.S, ".")
-				scale = min(len(fraction), 6)
+				if scale = min(len(fraction), 6); !known.IsNull() {
+					if _, ok := asTime(*known); !ok {
+						scale = 6
+					}
+				}
 			}
 			if scale > 0 {
 				t = typ{kind: store.Decimal, length: 12 + scale, scale: scale}

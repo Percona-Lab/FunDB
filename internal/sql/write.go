@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -27,6 +28,8 @@ type insertPlan struct {
 	table *store.Table
 	cols  []int     // target columns
 	rows  [][]*expr // nil: DEFAULT
+	view  string    // through which it inserts
+	extra int       // columns that from adds for update
 	reads bool      // rows refer to columns
 	from  *block    // INSERT ... SELECT
 
@@ -145,6 +148,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return nil, err
 	}
 	if v := s.block.sources[0].joinView; v != nil {
+		if x.IsReplace {
+			return nil, mysql.NewDefaultError(mysql.ER_VIEW_DELETE_MERGE_VIEW, v.Schema, v.Name)
+		}
 		if err := s.insertInto(v, x.Columns); err != nil {
 			return nil, err
 		}
@@ -158,10 +164,24 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return nil, err
 	}
 	pl.program.checkView(s.block.sources[0], 0)
+	pl.program.checks = slices.DeleteFunc(pl.program.checks, func(c checked) bool { // what depends on other tables of a view
+		return c.view != "" && sourcesOnly(c.deps)&^perRow&^(1<<c.src) != 0
+	})
+	if src := s.block.sources[0]; src.columns != nil || src.joinView != nil {
+		pl.view = src.schema + "." + src.alias
+	}
 	if x.OnDuplicate != nil {
 		added := *s.block.sources[0]
 		added.alias, added.qualified = x.RowAlias.O, true
 		s.block.sources = append(s.block.sources, &added)
+		if q, isSelect := x.Select.(*ast.SelectStmt); isSelect && q.Kind == ast.SelectStmtKindSelect && q.GroupBy == nil &&
+			!slices.ContainsFunc(q.Fields.Fields, func(f *ast.SelectField) bool { return f.Expr != nil && hasAggregate(f.Expr) }) {
+			seen, err := p.insertFrom(pl, q, s, x.OnDuplicate)
+			if err != nil {
+				return nil, err
+			}
+			s.block.sources = append(s.block.sources, seen)
+		}
 		if pl.update, err = s.assignments(x.OnDuplicate); err != nil {
 			return nil, err
 		}
@@ -206,10 +226,12 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return nil, notInsertable(s.block.sources[0].alias)
 	}
 	if x.Select != nil {
-		if pl.from, err = p.query(x.Select, nil); err != nil {
-			return nil, err
+		if pl.from == nil {
+			if pl.from, err = p.query(x.Select, nil); err != nil {
+				return nil, err
+			}
 		}
-		if len(pl.from.out) != len(pl.cols) {
+		if len(pl.from.out)-pl.extra != len(pl.cols) {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_COUNT_ON_ROW, 1)
 		}
 		return pl, nil
@@ -237,6 +259,79 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	return pl, nil
 }
 
+// insertFrom plans q, whose rows are inserted, with the columns of its tables
+// that ON DUPLICATE KEY UPDATE reads. It returns them as a source for s.
+func (p *planner) insertFrom(pl *insertPlan, q *ast.SelectStmt, s *scope, set []*ast.Assignment) (*source, error) {
+	own := *q
+	own.Fields = &ast.FieldList{Fields: slices.Clone(q.Fields.Fields)}
+	seen := &source{joined: true}
+	var targets []*ast.ColumnName
+	for _, as := range set {
+		for _, n := range columnsRead(as.Expr) {
+			src, _, err := s.find(n)
+			switch {
+			case err != nil:
+				return nil, err
+			case src >= 0:
+				targets = append(targets, n)
+				continue
+			case slices.ContainsFunc(seen.cols, func(c sourceColumn) bool {
+				return strings.EqualFold(c.name, n.Name.O) && c.alias == n.Table.O && c.schema == n.Schema.O
+			}):
+				continue
+			}
+			copied := *n
+			own.Fields.Fields = append(own.Fields.Fields, &ast.SelectField{Expr: &ast.ColumnNameExpr{Name: &copied}})
+			seen.cols = append(seen.cols, sourceColumn{name: n.Name.O, alias: n.Table.O, schema: n.Schema.O})
+		}
+	}
+	var err error
+	if pl.from, err = p.query(&own, nil); err != nil {
+		return nil, err
+	}
+	in := &scope{planner: p, block: pl.from, clause: "field list"}
+	for _, n := range targets {
+		if src, _, err := in.find(n); err != nil || src >= 0 {
+			return nil, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n.OrigColName(), "field list")
+		}
+	}
+	pl.extra = len(seen.cols)
+	for i := range seen.cols {
+		c, o := &seen.cols[i], pl.from.out[len(pl.from.out)-pl.extra+i]
+		if c.typ = o.typ; o.src < 0 {
+			continue
+		}
+		from := pl.from.sources[o.src] // named as there, and only once
+		if c.alias, c.schema = from.alias, from.schema; from.joined {
+			c.alias, c.schema = from.cols[o.col].alias, from.cols[o.col].schema
+		}
+		c.hidden = slices.ContainsFunc(pl.from.out[len(pl.from.out)-pl.extra:][:i], func(b *output) bool { return b.src == o.src && b.col == o.col })
+	}
+	seen.used = make([]bool, pl.extra)
+	return seen, nil
+}
+
+type columnFinder struct{ names []*ast.ColumnName }
+
+func (f *columnFinder) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.ValuesExpr, *ast.SubqueryExpr:
+		return n, true
+	case *ast.ColumnNameExpr:
+		f.names = append(f.names, x.Name)
+	}
+	return n, false
+}
+
+func (f *columnFinder) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+// columnsRead lists the columns in an expression, without those in subqueries.
+func columnsRead(n ast.Node) []*ast.ColumnName {
+	f := &columnFinder{}
+	n.Accept(f)
+	return f.names
+}
+
 // insertInto leaves only the table of a join view to which all columns belong.
 func (s *scope) insertInto(view *store.Table, columns []*ast.ColumnName) error {
 	name := "'" + view.Schema + "." + view.Name + "'"
@@ -257,9 +352,6 @@ func (s *scope) insertInto(view *store.Table, columns []*ast.ColumnName) error {
 			return severalTables(view)
 		}
 		target = src
-	}
-	if target > 0 && s.block.sources[target].checks != nil {
-		return unsupported("inserting into this kind of view")
 	}
 	if slices.ContainsFunc(s.block.sources, func(src *source) bool {
 		return slices.ContainsFunc(src.cols, func(c sourceColumn) bool { return c.computed != nil && !c.hidden })
@@ -480,9 +572,11 @@ type insertion struct {
 	rows      []store.Row
 	x         *execution
 	modes     *modes
-	adjust    bool // store the nearest valid value instead of failing
-	defers    bool // NULLs are checked after the triggers
-	given     [][]bool
+	// extras are the columns for ON DUPLICATE KEY UPDATE, by the first value of the row.
+	extras map[*store.Value]store.Row
+	adjust bool // store the nearest valid value instead of failing
+	defers bool // NULLs are checked after the triggers
+	given  [][]bool
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
@@ -532,10 +626,17 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 			}
 		}
 		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" && !n.defers { // neither a value nor a default
+			if !n.adjust && n.view != "" {
+				return mysql.NewError(1423, "Field of view '"+n.view+"' underlying table doesn't have a default value")
+			}
 			if !n.adjust {
 				return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
 			}
-			n.x.warn("Warning", mysql.ER_NO_DEFAULT_FOR_FIELD, "Field '"+c.Name+"' doesn't have a default value")
+			if n.view != "" {
+				n.x.warn("Warning", 1423, "Field of view '"+n.view+"' underlying table doesn't have a default value")
+			} else {
+				n.x.warn("Warning", mysql.ER_NO_DEFAULT_FOR_FIELD, "Field '"+c.Name+"' doesn't have a default value")
+			}
 			row[i] = implicitDefault(c)
 		}
 	}
@@ -635,8 +736,8 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 	} else {
 		affected = 0
 		for _, row := range n.rows {
-			stored, count, err := p.store(x, w, row)
-			if err != nil {
+			stored, count, err := p.store(x, w, row, n.extras[&row[0]])
+			if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
 				return nil, nil, err
 			}
 			if affected += count; stored != nil {
@@ -684,7 +785,7 @@ func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) 
 		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
 			return err
 		}
-		stored, count, err := p.store(x, w, row)
+		stored, count, err := p.store(x, w, row, n.extras[&n.rows[i][0]])
 		if affected += count; stored != nil {
 			last = stored
 		}
@@ -722,7 +823,7 @@ func (n *insertion) finished(ids *autoIDs, affected uint64, last store.Row) *mys
 // store inserts a row that may be in conflict with others. It returns the row
 // that is in the table afterwards, unless nothing changed, and the number of
 // affected rows as MySQL counts them.
-func (p *insertPlan) store(x *execution, w *changer, row store.Row) (store.Row, uint64, error) {
+func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row) (store.Row, uint64, error) {
 	t, b := p.table, w.b
 	if w.active && !p.ignore && !p.replace && p.update == nil {
 		return row, 1, w.insert(row)
@@ -746,7 +847,7 @@ func (p *insertPlan) store(x *execution, w *changer, row store.Row) (store.Row, 
 		x.warnError(toMySQL(t.Duplicate(conflicts[0], row)))
 		return nil, 0, nil
 	}
-	e := &env{execution: x, rows: []store.Row{conflicts[0], row}}
+	e := &env{execution: x, rows: []store.Row{conflicts[0], row, extra}}
 	updated, changed, err := change(e, w, 0, p.update, p.program, p.ignore, 1)
 	if err != nil {
 		return nil, 0, err
@@ -803,13 +904,25 @@ func change(e *env, w *changer, src int, set []assignment, computed *program, ig
 			row[a.col] = e.current(t.Columns[a.col])
 		}
 	}
-	return row, true, computed.finish(e.execution, row, number, ignore || !m.strict)
+	return row, true, computed.finish(e.execution, row, number, ignore || !m.strict, e.rows...)
 }
 
 func (p *insertPlan) collect(x *execution, n *insertion) error {
 	if p.from != nil {
 		x.locking = true // the rows copied must still be there at commit
 		return p.from.run(x, nil, func(_ *env, vals []store.Value) error {
+			if p.extra > 0 {
+				own := len(vals) - p.extra
+				extra := slices.Clone(vals[own:])
+				if err := n.add(vals[:own], func(int) bool { return true }); err != nil {
+					return err
+				}
+				if n.extras == nil {
+					n.extras = map[*store.Value]store.Row{}
+				}
+				n.extras[&n.rows[len(n.rows)-1][0]] = extra
+				return x.keep(vals[own:])
+			}
 			return n.add(vals, func(int) bool { return true })
 		})
 	}
@@ -1008,7 +1121,7 @@ func (s *rowSet) add(e *env, src int) bool {
 // newValue compiles VALUES(column) in ON DUPLICATE KEY UPDATE. It is NULL
 // anywhere else.
 func (s *scope) newValue(x *ast.ValuesExpr) (*expr, error) {
-	if len(s.block.sources) != 2 || !s.block.sources[1].qualified {
+	if len(s.block.sources) < 2 || !s.block.sources[1].qualified {
 		src, _, err := s.find(x.Column.Name)
 		if err == nil && src < 0 {
 			err = s.unknown(x.Column.Name.OrigColName())

@@ -476,6 +476,9 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 		return jsonValue(t.json)
 	case aggConcat:
 		limit := x.session.concatLimit()
+		if len(a.order) > 0 {
+			slices.Reverse(t.parts) // MySQL lists equal ones in this order
+		}
 		slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
 		var b strings.Builder
 		for i, p := range t.parts {

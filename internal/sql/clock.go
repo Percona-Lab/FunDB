@@ -56,6 +56,14 @@ func wrongTime(kind, text string) error {
 	return mysql.NewError(mysql.ER_WRONG_VALUE, "Incorrect "+kind+" value: '"+printable(text)+"'")
 }
 
+// cutSeconds is cutFraction if the SQL mode asks for it.
+func (e *env) cutSeconds(v store.Value, scale int) store.Value {
+	if e.execution != nil && e.session.modes.truncate {
+		return cutFraction(v, scale)
+	}
+	return v
+}
+
 // asClock converts v to a TIME.
 func asClock(v store.Value) (store.Value, bool) {
 	switch {
@@ -211,7 +219,11 @@ func defineClockFunctions() {
 			if len(args) == 2 {
 				t.scale = max(t.scale, fractionIn(args[1]))
 			}
-			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+			return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+				if a[0].K == store.Time {
+					y, m, d := e.clock().Date()
+					a[0] = store.DatetimeValue(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Add(time.Duration(a[0].Int())*time.Microsecond), t.scale)
+				}
 				v, ok := asTime(a[0])
 				if !ok {
 					return store.Value{}, nil
@@ -234,15 +246,15 @@ func defineClockFunctions() {
 		"time_to_sec": number(1, 1, nil),
 		"sec_to_time": {1, 1, func(args []*expr) *expr {
 			t := typ{kind: store.Time, scale: fractionIn(args[0])}
-			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
-				f := toNumber(a[0]).Float()
+			return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+				f := e.cutSeconds(toNumber(a[0]), t.scale).Float()
 				return store.TimeValue(int64(math.Round(min(max(f, -4e6), 4e6)*1e6)), t.scale), nil
 			})
 		}},
 		"maketime": {3, 3, func(args []*expr) *expr {
 			t := typ{kind: store.Time, scale: fractionIn(args[2])}
-			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
-				h, m, s := whole(a[0]), whole(a[1]), toNumber(a[2]).Float()
+			return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+				h, m, s := whole(a[0]), whole(a[1]), e.cutSeconds(toNumber(a[2]), t.scale).Float()
 				if m < 0 || m > 59 || s < 0 || s >= 60 {
 					return store.Value{}, nil
 				}

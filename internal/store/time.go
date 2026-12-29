@@ -85,13 +85,14 @@ func ParseTime(s string, scale int) (v Value, exact, ok bool) {
 	if digits == 0 && (at >= len(body) || body[at] != '.') {
 		return v, false, false
 	}
-	days := int64(0)
+	days, large := int64(0), false
 	colon := func() bool { return at+1 < len(body) && body[at] == ':' && body[at+1] >= '0' && body[at+1] <= '9' }
 	if at+1 < len(body) && body[at] == ' ' && body[at+1] >= '0' && body[at+1] <= '9' {
 		at++
 		days = first
 		first, _ = number()
 		h = first
+		large = days > math.MaxUint32
 		if colon() {
 			at++
 			m, _ = number()
@@ -103,6 +104,7 @@ func ParseTime(s string, scale int) (v Value, exact, ok bool) {
 	} else if colon() {
 		at++
 		h = first
+		large = h > math.MaxUint32
 		m, _ = number()
 		if colon() {
 			at++
@@ -128,7 +130,7 @@ func ParseTime(s string, scale int) (v Value, exact, ok bool) {
 		}
 	}
 	exact = strings.TrimSpace(body[at:]) == ""
-	if m > 59 || sec > 59 {
+	if m > 59 || sec > 59 || large {
 		return v, false, false
 	}
 	total := MaxTime + int64(1)

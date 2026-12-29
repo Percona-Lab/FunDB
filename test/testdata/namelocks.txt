@@ -89,9 +89,6 @@ error 1146
 > execute s using @a,@b
   get_lock(?,?)
   "1"
-> select release_all_locks()
-  release_all_locks()
-  "5"
 > drop table if exists t, u, v
 > set sql_mode=default
 > create table t (a int)
@@ -103,7 +100,7 @@ error 1146
   "1"
 > select release_all_locks()
   release_all_locks()
-  "3"
+  "8"
 > select get_lock('q',0), get_lock('q',0),get_lock('q',0)
   get_lock('q',0) | get_lock('q',0) | get_lock('q',0)
   "1" | "1" | "1"

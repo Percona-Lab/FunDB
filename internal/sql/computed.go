@@ -3,6 +3,7 @@ package sql
 import (
 	"cmp"
 	"fmt"
+	mathbits "math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -537,6 +538,7 @@ type checked struct {
 
 // checkView adds the conditions of the view src that rows must not violate.
 func (p *program) checkView(src *source, number int) {
+	number = max(number, src.number)
 	for _, c := range src.checks {
 		p.checks = append(p.checks, checked{view: src.schema + "." + src.alias, src: number, expr: c})
 	}
@@ -587,7 +589,9 @@ func (s *Session) programFor(t *store.Table) (*program, error) {
 }
 
 // finish computes the generated columns of row and checks its constraints.
-func (p *program) finish(x *execution, row store.Row, number int, ignore bool) error {
+// joined are the rows that the statement joins with it, for the conditions of
+// views.
+func (p *program) finish(x *execution, row store.Row, number int, ignore bool, joined ...store.Row) error {
 	if len(p.generated)+len(p.checks) == 0 {
 		return nil
 	}
@@ -603,10 +607,11 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool) e
 		}
 	}
 	for _, c := range p.checks {
-		if len(e.rows) <= c.src {
-			e.rows = make([]store.Row, c.src+1)
+		if c.view != "" {
+			e.rows = make([]store.Row, max(len(joined), c.src+1, mathbits.Len64(sourcesOnly(c.deps)&^perRow)))
+			copy(e.rows, joined)
+			e.rows[c.src] = row
 		}
-		e.rows[c.src] = row
 		v, err := c.eval(e)
 		if err != nil {
 			return err

@@ -352,7 +352,11 @@ func bits(v store.Value) uint64 {
 		return v.N
 	}
 	d, ok := toNumber(v).ToDecimal()
-	if !ok {
+	if f := toNumber(v).Float(); !ok && f > 0 {
+		return math.MaxUint64
+	} else if !ok && f < 0 {
+		return 1 << 63
+	} else if !ok {
 		return 0
 	}
 	n := d.Rescale(0).Unscaled()
@@ -370,13 +374,71 @@ func bits(v store.Value) uint64 {
 // whole returns v as a signed integer.
 func whole(v store.Value) int64 {
 	n := bits(v)
-	if v.K == store.Uint && n > math.MaxInt64 {
+	if n > math.MaxInt64 && (v.K == store.Uint || v.K != store.Int && toNumber(v).Float() > 0) {
 		return math.MaxInt64
 	}
 	return int64(n)
 }
 
+// isBinary tells if bit operations on e work on its bytes. Literals like x'41'
+// are numbers for them.
+func isBinary(e *expr) bool {
+	return e.kind == store.Bytes && !(e.known != nil && e.known.Scale == 1)
+}
+
+// bitsOfBytes is bitOperation for binary strings.
+func bitsOfBytes(op opcode.Op, v []*expr) *expr {
+	t := v[0].typ
+	t.length, t.notNull = max(v[0].length, v[1].length), v[0].notNull && v[1].notNull
+	if op == opcode.LeftShift || op == opcode.RightShift {
+		t.length = v[0].length
+		return apply(t, true, v, func(a []store.Value) (store.Value, error) {
+			in, by := []byte(a[0].S), bits(a[1])
+			out := make([]byte, len(in))
+			if by >= uint64(len(in))*8 {
+				return store.BytesValue(string(out)), nil
+			}
+			whole, rest := int(by/8), by%8
+			for i := range out {
+				if from := i + whole; op == opcode.LeftShift && from < len(in) {
+					out[i] = in[from] << rest
+					if from+1 < len(in) {
+						out[i] |= byte(uint16(in[from+1]) >> (8 - rest))
+					}
+				} else if from := i - whole; op == opcode.RightShift && from >= 0 {
+					out[i] = in[from] >> rest
+					if from > 0 {
+						out[i] |= byte(uint16(in[from-1]) << (8 - rest))
+					}
+				}
+			}
+			return store.BytesValue(string(out)), nil
+		})
+	}
+	return apply(t, true, v, func(a []store.Value) (store.Value, error) {
+		if len(a[0].S) != len(a[1].S) {
+			return store.Value{}, mysql.NewError(3513, "Binary operands of bitwise operators must be of equal length")
+		}
+		out := []byte(a[0].S)
+		for i, y := range []byte(a[1].S) {
+			switch op {
+			case opcode.And:
+				out[i] &= y
+			case opcode.Or:
+				out[i] |= y
+			default:
+				out[i] ^= y
+			}
+		}
+		return store.BytesValue(string(out)), nil
+	})
+}
+
 func bitOperation(op opcode.Op, v []*expr) *expr {
+	isBytes := func(e *expr) bool { return e.kind == store.Bytes || e.known != nil && e.known.IsNull() }
+	if shift := op == opcode.LeftShift || op == opcode.RightShift; shift && isBinary(v[0]) || !shift && isBytes(v[0]) && isBytes(v[1]) && (isBinary(v[0]) || isBinary(v[1])) {
+		return bitsOfBytes(op, v)
+	}
 	t := typ{kind: store.Uint, notNull: v[0].notNull && v[1].notNull}
 	return apply(t, true, v, func(a []store.Value) (store.Value, error) {
 		x, y := bits(a[0]), bits(a[1])
@@ -571,6 +633,9 @@ func extreme(args []*expr, op opcode.Op) *expr {
 			} else if holds(op, c) {
 				best = v
 			}
+		}
+		if best.K == t.kind && (t.kind == store.Time || t.kind == store.Datetime) {
+			best.Scale = uint8(t.scale)
 		}
 		return best, nil
 	})

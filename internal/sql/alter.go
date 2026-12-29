@@ -21,6 +21,12 @@ type alteration struct {
 	catalog *store.Catalog
 	renamed map[string]string
 	dropped []string // columns
+	// replaced are dropped columns that a later part of the statement adds again,
+	// which keep their places in keys. added tells which those are.
+	replaced map[string]*store.Column
+	added    map[string]bool
+	start    uint64 // of the ids for old rows, less one
+	zeroDate error  // for old rows, which cannot get a value for a new column
 }
 
 func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
@@ -48,7 +54,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			if err := settings.read(spec.Options); err != nil {
 				return nil, err
 			}
-		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableForce, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys:
+		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableForce, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys, ast.AlterTableOrderByColumns:
 		default:
 			specs = append(specs, spec)
 		}
@@ -68,13 +74,23 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	// Runs again if other DDL statements interfere. Without changes it still
 	// checks that the table exists.
 	err = alter(schema, name, func(t *store.Table) (*store.Change, error) {
+		if t.View != nil {
+			return nil, mysql.NewError(1347, "'"+schema+"."+name+"' is not BASE TABLE")
+		}
 		a := &alteration{design: designOf(t), session: s, old: t, catalog: c}
 		settings.apply(a.design)
+		a.start = max(settings.autoStart, 1) - 1
 		if settings.convert {
 			for _, c := range a.columns {
 				if (c.Type.IsText() && !c.Binary || c.Type.IsList()) && c.Collation != a.collation {
 					c.Collation, a.rewrite = a.collation, true
 				}
+			}
+		}
+		a.added, a.replaced = map[string]bool{}, map[string]*store.Column{}
+		for _, spec := range specs {
+			for _, c := range spec.NewColumns {
+				a.added[c.Name.Name.L] = spec.Tp == ast.AlterTableAddColumns
 			}
 		}
 		for _, spec := range specs {
@@ -98,6 +114,11 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			return nil, err
 		}
 		change.Renamed = a.renamed
+		if len(specs) > 0 {
+			if err := s.keyRequired(change.Def); err != nil {
+				return nil, err
+			}
+		}
 		if err := a.checkAdded(change.Def); err != nil {
 			return nil, err
 		}
@@ -216,6 +237,16 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			if err := a.add(c, spec.Position); err != nil {
 				return err
 			}
+			if old := a.replaced[strings.ToLower(c.Name)]; old != nil {
+				a.replace(old, c)
+			}
+			if m := a.session.modes; c.Type.IsTime() && c.NotNull && c.Default == nil && c.DefaultExpr == "" && !c.DefaultNow && c.Generated == "" && m.strict && m.noZeroDate {
+				text := "datetime value: '0000-00-00 00:00:00'"
+				if c.Type == store.DateType {
+					text = "date value: '0000-00-00'"
+				}
+				a.rewrite, a.zeroDate = true, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect "+text+" for column '"+c.Name+"' at row 1")
+			}
 			if c.AutoInc || c.Generated != "" || c.DefaultExpr != "" {
 				a.rewrite = true
 			}
@@ -274,6 +305,11 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			return err
 		}
 		a.dropped = append(a.dropped, c.Name)
+		if name := strings.ToLower(c.Name); a.added[name] {
+			a.replaced[name], a.rewrite = c, true
+			a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
+			return nil
+		}
 		if i := slices.Index(a.primary, c); i >= 0 {
 			if a.primary, a.rewrite = slices.Delete(a.primary, i, i+1), true; len(a.primary) == 0 {
 				a.primary = nil
@@ -512,6 +548,21 @@ func fits(a, b *store.Column) bool {
 	return a.Type == b.Type && a.Unsigned == b.Unsigned && a.Scale == b.Scale && a.Length <= b.Length
 }
 
+// replace puts c in the keys that contained old, a dropped column of the same name.
+func (a *alteration) replace(old, c *store.Column) {
+	swap := func(columns []*store.Column) {
+		for i := range columns {
+			if columns[i] == old {
+				columns[i] = c
+			}
+		}
+	}
+	swap(a.primary)
+	for _, ix := range slices.Concat(a.indexes, a.fullText) {
+		swap(ix.columns)
+	}
+}
+
 func (a *alteration) checked() (*store.Change, error) {
 	c, err := a.finish()
 	if err == nil {
@@ -572,9 +623,11 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 		c.Initial = nil
 	}
-	number, largest := 0, uint64(0)
+	number, largest := 0, a.start
 	return &store.Change{Def: def, Convert: func(old store.Row) (store.Row, error) {
-		number++
+		if number++; a.zeroDate != nil {
+			return nil, a.zeroDate
+		}
 		row := slices.Clone(added)
 		for i, c := range def.Columns {
 			if c.Generated != "" {

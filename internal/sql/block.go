@@ -102,6 +102,7 @@ type source struct {
 	columns       []int                                         // of a view that is being changed: its columns in the table
 	twice         bool                                          // the view has columns twice or subqueries, which rules out INSERT
 	checks        []*expr                                       // WITH CHECK OPTION
+	number        int                                           // in its block, for a part of a join view
 	view          *store.Table                                  // what derived comes from
 	joinView      *store.Table                                  // the join view that is being changed and that the table is a part of
 	parts         []member                                      // of a UNION or the like, for EXPLAIN
@@ -317,9 +318,32 @@ func fieldName(f *ast.SelectField) string {
 	if c, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn {
 		return c.Name.Name.O
 	}
-	text := strings.TrimSpace(f.Text())
-	if v, isValue := f.Expr.(*driver.ValueExpr); isValue && v.Kind() == driver.KindString && text != "" && (text[0] == '\'' || text[0] == '"') {
-		if t := (&lexer{text: text}).next(); t.kind != 0 { // 'a' 'b' is called a
+	text := withoutLastComment(strings.TrimSpace(f.Text()))
+	n := f.Expr
+	for { // literals keep their names in parentheses and after +
+		if p, is := n.(*ast.ParenthesesExpr); is && strings.HasPrefix(text, "(") && strings.HasSuffix(text, ")") {
+			if _, isValue := p.Expr.(*driver.ValueExpr); !isValue {
+				if _, isNested := p.Expr.(*ast.ParenthesesExpr); !isNested {
+					break
+				}
+			}
+			n, text = p.Expr, strings.TrimSpace(text[1:len(text)-1])
+		} else if u, is := n.(*ast.UnaryOperationExpr); is && u.Op == opcode.Plus && strings.HasPrefix(text, "+") {
+			n, text = u.V, strings.TrimSpace(text[1:])
+		} else {
+			break
+		}
+	}
+	if v, isValue := n.(*driver.ValueExpr); isValue && v.Kind() == driver.KindNull {
+		return "NULL"
+	} else if isValue && v.Kind() == driver.KindString && text != "" {
+		x := &lexer{text: text}
+		t := x.next()
+		if first := strings.ToLower(t.text); first == "n" || strings.HasPrefix(first, "_") { // N'a', _utf8mb4'a'
+			text = strings.TrimSpace(text[len(t.text):])
+			t = (&lexer{text: text}).next()
+		}
+		if t.kind != 0 && text != "" && (text[0] == '\'' || text[0] == '"') { // 'a' 'b' is called a
 			return unquote(text[:len(t.text)])
 		}
 	}
@@ -905,4 +929,16 @@ func unquote(lit string) string {
 		return body
 	}
 	return strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\0`, "\x00", `\\`, `\`, `\`+quote, quote, `\'`, "'", `\"`, `"`, `\`, "").Replace(body)
+}
+
+// withoutLastComment removes the comments at the end of an expression.
+func withoutLastComment(text string) string {
+	if !strings.HasSuffix(text, "*/") && !strings.ContainsAny(text, "#") && !strings.Contains(text, "--") {
+		return text
+	}
+	end := 0
+	for l := (&lexer{text: text}); l.next().kind != 0; {
+		end = l.at
+	}
+	return text[:end]
 }

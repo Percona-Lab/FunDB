@@ -2,6 +2,9 @@
 > create table t1 (a int, b varchar(10))
 > insert into t1 values (1,'a'),(2,'b'),(null,'c')
 > create table t2 select ifnull(a,0) x, a+0 y, b, concat(b,1) z, 1=1 t, length(b) l, count(*) n, if(a,a,5) i, case when a then a else 0 end c from t1 group by a,b
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `x` bigint NOT NULL DEFAULT '0',\n  `y` bigint DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL,\n  `z` varchar(12) DEFAULT NULL,\n  `t` int NOT NULL DEFAULT '0',\n  `l` int DEFAULT NULL,\n  `n` bigint NOT NULL DEFAULT '0',\n  `i` int DEFAULT NULL,\n  `c` int DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 > create table t3 select curtime()-curtime() a, now()+0 b, now(6)+0 c, 1+1 d, 1.5*2 e, a div 2 f, a % 2 g, -a h, abs(a) i, round(a) j, floor(1.5) k, sign(a) m, ascii(b) n, bit_count(a) o, a&1 p, not a q, a is null r from t1
 > create table t4 select sum(a) a, avg(a) b, min(b) c, group_concat(b) d, max(a) e, std(a) f, bit_or(a) g, count(distinct a) h from t1
 > show create table t4
@@ -130,6 +133,108 @@ error 1690
   log(1,9) | log(2,8) | log(10,1000) | log2(8) | log10(1000) | ln(2) | log(0.1)
   NULL | "3" | "2.9999999999999996" | "3" | "3" | "0.6931471805599453" | "-2.3025850929940455"
 > drop table if exists t1, t2, t3, t4
+> set sql_mode=default
+> create table t(id int, a varbinary(32), b varbinary(32), c varchar(10), d int)
+> insert into t values (1,x'59',x'6a','3',5),(2,x'5939a998',x'6ac35d2a','12',9),(3,x'5939',null,'7',1),(4,'','','',0)
+> select id, hex(a&b),hex(a|b),hex(a^b),hex(~a),hex(a<<3),hex(b>>3),hex(a<<9),hex(b>>12),hex(a<<100),bit_count(a) from t
+  id | hex(a&b) | hex(a|b) | hex(a^b) | hex(~a) | hex(a<<3) | hex(b>>3) | hex(a<<9) | hex(b>>12) | hex(a<<100) | bit_count(a)
+  "1" | "48" | "7B" | "33" | "A6" | "C8" | "0D" | "00" | "00" | "00" | "4"
+  "2" | "48010908" | "7BFBFDBA" | "33FAF4B2" | "A6C65667" | "C9CD4CC0" | "0D586BA5" | "73533000" | "0006AC35" | "00000000" | "15"
+  "3" | NULL | NULL | NULL | "A6C6" | "C9C8" | NULL | "7200" | NULL | "0000" | "8"
+  "4" | "" | "" | "" | "" | "" | "" | "" | "" | "" | "0"
+> select hex(a & x'0f') from t where id=1
+  hex(a & x'0f')
+  "09"
+> select hex(a & 15), hex(a & d), a | null, null ^ a, hex(a << null), c & d, ~c from t
+  hex(a & 15) | hex(a & d) | a | null | null ^ a | hex(a << null) | c & d | ~c
+  "0" | "0" | NULL | NULL | NULL | "1" | "18446744073709551612"
+  "0" | "0" | NULL | NULL | NULL | "8" | "18446744073709551603"
+  "0" | "0" | NULL | NULL | NULL | "1" | "18446744073709551608"
+  "0" | "0" | NULL | NULL | NULL | "0" | "18446744073709551615"
+> select hex(a & b) from t where id=3
+  hex(a & b)
+  NULL
+> select hex(_binary'ab' & 'cd'), hex(_binary'ab' & _binary'cd'), hex(x'41' | x'42'), hex(x'41' | _binary'b'), ~x'41', x'41' << 1, hex(binary 'ab' << 4)
+  hex(_binary'ab' & 'cd') | hex(_binary'ab' & _binary'cd') | hex(x'41' | x'42') | hex(x'41' | _binary'b') | ~x'41' | x'41' << 1 | hex(binary 'ab' << 4)
+  "0" | "6160" | "43" | "63" | "18446744073709551550" | "130" | "1620"
+> select hex(a & x'0f0f') from t where id=1
+error 3513
+> select hex(a ^ b'1') from t where id=1
+  hex(a ^ b'1')
+  "58"
+> select 'b%a' like '%%a' escape '%', '%a' like '%%a' escape '%', 'b_a' like '__a' escape '_', '_a' like '__a' escape '_', 'xa' like '_a%' escape '%', 'a%' like 'a%' escape '%', 'a\\' like '_\\' escape '_', 'a\\b' like 'a\\b' escape '%', '%%' like '%%%%' escape '%'
+  'b%a' like '%%a' escape '%' | '%a' like '%%a' escape '%' | 'b_a' like '__a' escape '_' | '_a' like '__a' escape '_' | 'xa' like '_a%' escape '%' | 'a%' like 'a%' escape '%' | 'a\\' like '_\\' escape '_' | 'a\\b' like 'a\\b' escape '%' | '%%' like '%%%%' escape '%'
+  "0" | "1" | "0" | "1" | "0" | "1" | "0" | "1" | "1"
+> create table m (a time(2), b datetime(3), c timestamp, d date, e time)
+> insert into m values ('10:10:10.999','2001-01-01 10:10:10.999999','2001-01-01 23:59:59.9999','2001-01-01 23:59:59.99','-10:10:59.9999'),(101010.999,20010101101010.9999,20010101101010.9999,20010101101010.9999,time'10:10:10.999999')
+> select * from m
+  a | b | c | d | e
+  "10:10:11.00" | "2001-01-01 10:10:11.000" | "2001-01-02 00:00:00" | "2001-01-02" | "-10:11:00"
+  "10:10:11.00" | "2001-01-01 10:10:11.000" | "2001-01-01 10:10:11" | "2001-01-01" | "10:10:11"
+> insert into m(a,e) values (timestamp'2001-01-01 10:10:10.999999',timestamp'2001-01-01 10:10:10.999999')
+> insert into m(b,c) select b,b from m
+> update m set e=a
+> select * from m
+  a | b | c | d | e
+  "10:10:11.00" | "2001-01-01 10:10:11.000" | "2001-01-02 00:00:00" | "2001-01-02" | "10:10:11"
+  "10:10:11.00" | "2001-01-01 10:10:11.000" | "2001-01-01 10:10:11" | "2001-01-01" | "10:10:11"
+  "10:10:11.00" | NULL | NULL | NULL | "10:10:11"
+  NULL | "2001-01-01 10:10:11.000" | "2001-01-01 10:10:11" | NULL | NULL
+  NULL | "2001-01-01 10:10:11.000" | "2001-01-01 10:10:11" | NULL | NULL
+  NULL | NULL | NULL | NULL | NULL
+> select cast('10:10:10.999999' as time(2)), cast(20010101101010.9999 as datetime), maketime(1,2,3.9999999), timestamp'2001-01-01 10:10:10.9999999', cast(time'10:10:10.999' as time), sec_to_time(3.9999999)
+  cast('10:10:10.999999' as time(2)) | cast(20010101101010.9999 as datetime) | maketime(1,2,3.9999999) | timestamp'2001-01-01 10:10:10.9999999' | cast(time'10:10:10.999' as time) | sec_to_time(3.9999999)
+  "10:10:11.00" | "2001-01-01 10:10:11" | "01:02:04.000000" | "2001-01-01 10:10:11.000000" | "10:10:11" | "00:00:04.000000"
+> set sql_mode=default
+> create table t5 (d date)
+> insert into t5 values ('2001-01-01'),('2001-01-02'),('0001-01-01')
+> select d=20010101, d=20010101000000 from t5
+  d=20010101 | d=20010101000000
+  "1" | "1"
+  "0" | "0"
+  "0" | "0"
+> set @iv=20010101
+> prepare s from 'select d=? a from t5'
+> execute s using @iv
+  a
+  "1"
+  "0"
+  "0"
+> set @i2=20010102
+> execute s using @i2
+  a
+  "0"
+  "1"
+  "0"
+> set @tn=20010101000000
+> execute s using @tn
+  a
+  "1"
+  "0"
+  "0"
+> set @dv=20010101.0
+> execute s using @dv
+  a
+  "1"
+  "0"
+  "0"
+> create table tt(f1 time)
+> insert into tt values('23:38:57')
+> select timestamp(f1,'1') > 0 from tt
+  timestamp(f1,'1') > 0
+  "1"
+> select time('10000090000:10:10'), time('-10000090000:10:10'), time('839:00:00'), least(time'00:00:00.1', time'00:00:00.12') a, greatest(time'00:00:00.1', time'00:00:00.12') , least(timestamp'2001-01-01 00:00:00.1', timestamp'2002-01-01 00:00:00')
+  time('10000090000:10:10') | time('-10000090000:10:10') | time('839:00:00') | a | greatest(time'00:00:00.1', time'00:00:00.12') | least(timestamp'2001-01-01 00:00:00.1', timestamp'2002-01-01 00:00:00')
+  NULL | NULL | "838:59:59" | "00:00:00.10" | "00:00:00.12" | "2001-01-01 00:00:00.1"
+> select unix_timestamp('a'), unix_timestamp('2001-01-01'), unix_timestamp('2001-01-01 00:00:00.5'), timestampadd(year,1.2e308,'1995-01-05 06:32:20.859724'), timestampadd(minute,1e19,'1995-01-05')
+  unix_timestamp('a') | unix_timestamp('2001-01-01') | unix_timestamp('2001-01-01 00:00:00.5') | timestampadd(year,1.2e308,'1995-01-05 06:32:20.859724') | timestampadd(minute,1e19,'1995-01-05')
+  "0.000000" | "978325200" | "978325200.5" | NULL | NULL
+> create table g(a int, a1 varchar(10))
+> insert into g values (0,'a'),(0,'b'),(1,'c')
+> select group_concat(a1 order by (a)), group_concat(a1 order by a), group_concat(a1 order by a desc), group_concat(a1 order by (a in (1,2,3))) from g
+  group_concat(a1 order by (a)) | group_concat(a1 order by a) | group_concat(a1 order by a desc) | group_concat(a1 order by (a in (1,2,3)))
+  "b,a,c" | "b,a,c" | "c,b,a" | "b,a,c"
+> drop table if exists g, m, t, t5, tt, u
 > set sql_mode=default
 > drop table if exists t1,r
 > create table t1(t tinyint, s smallint, i int, b bigint, u int unsigned)

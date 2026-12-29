@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -134,6 +135,28 @@ type Index struct {
 	State     IndexState `json:"state"`
 
 	prefix []byte
+}
+
+// SortIndexes puts the indexes in the order that MySQL gives them: unique ones
+// without NULL, other unique ones, the rest, in each case those on expressions
+// last. This is also the order in which it looks for duplicates.
+func (t *Table) SortIndexes() {
+	rank := func(ix *Index) int {
+		partial, nullable, computed := false, false, false
+		for i, c := range ix.Columns {
+			partial = partial || ix.Prefix(i) > 0
+			nullable = nullable || !t.Columns[c].NotNull
+			computed = computed || t.Columns[c].Hidden
+		}
+		rank := 0
+		for _, later := range []bool{!ix.Unique, nullable && ix.Unique, partial && ix.Unique, computed} {
+			if rank *= 2; later {
+				rank++
+			}
+		}
+		return rank
+	}
+	slices.SortStableFunc(t.Indexes, func(a, b *Index) int { return rank(a) - rank(b) })
 }
 
 // Prefix returns how many weights of its i-th key column the index holds, or 0

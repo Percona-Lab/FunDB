@@ -586,6 +586,7 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 		def.NextIndexID++
 		added := ix
 		def.Indexes = append(def.Indexes, &added)
+		def.SortIndexes()
 		return nil
 	})
 	if err != nil {

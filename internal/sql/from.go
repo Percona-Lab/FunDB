@@ -304,6 +304,21 @@ func (s *scope) append(src *source) error {
 	return nil
 }
 
+// checkHints returns an error if a table lacks an index that USE INDEX and the
+// like name. MySQL accepts the beginning of a name too.
+func checkHints(hints []*ast.IndexHint, t *store.Table, alias string) error {
+	for _, h := range hints {
+		for _, name := range h.IndexNames {
+			begins := func(index string) bool { return strings.HasPrefix(strings.ToLower(index), name.L) }
+			if t.View != nil || !(begins("PRIMARY") && !t.Columns[t.PrimaryKey[0]].Hidden) &&
+				!slices.ContainsFunc(slices.Concat(t.Indexes, t.FullText), func(i *store.Index) bool { return begins(i.Name) }) {
+				return mysql.NewDefaultError(mysql.ER_KEY_DOES_NOT_EXITS, name.O, alias)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *scope) addSource(n *ast.TableSource) error {
 	src := &source{alias: n.AsName.O}
 	switch x := n.Source.(type) {
@@ -325,6 +340,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 			return err
 		}
 		src.schema = t.Schema
+		if err := checkHints(x.IndexHints, t, src.alias); err != nil {
+			return err
+		}
 		if t.View != nil && s.changing != "" && s.outer == nil {
 			conds, err := s.base(src, t, 0)
 			if err == nil && (s.changing != "INSERT" || !src.twice) {
@@ -560,12 +578,16 @@ func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
 		if n.Table.O == "" && from.qualified {
 			continue
 		}
-		if !from.joined && n.Table.O != "" && !from.names(sourceColumn{}, n.Table.O, n.Schema.O) {
+		schema := n.Schema.O
+		if from.table == nil && from.schema == "" && schema == s.schema {
+			schema = "" // tables without a database seem to belong to the current one
+		}
+		if !from.joined && n.Table.O != "" && !from.names(sourceColumn{}, n.Table.O, schema) {
 			continue
 		}
 		for c := range from.cols {
 			x := &from.cols[c]
-			if x.hidden || !strings.EqualFold(x.name, n.Name.O) || n.Table.O != "" && !from.names(*x, n.Table.O, n.Schema.O) {
+			if x.hidden || !strings.EqualFold(x.name, n.Name.O) || n.Table.O != "" && !from.names(*x, n.Table.O, schema) {
 				continue
 			}
 			if src >= 0 {

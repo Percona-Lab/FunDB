@@ -1,4 +1,47 @@
 set names utf8mb4 collate utf8mb4_0900_ai_ci
+select regexp_like('abc','abc') /* Result: y */
+select 1 /* a */ + /* b */ 2 /* c */ , 3 -- x
+select 1 /* a */ x /* b */
+select 0,256,00000000000000065536,2147483647,-2147483648,2147483648,+4294967296
+select N'abc', _utf8mb4'abc', _binary'abc', x'41', 0x41, b'1'
+select 'a\\b', 'a\\\"b', 'a''\\b'
+select 1   +   1, a.b from (select 1 b) a
+select "" , '', "a" "b", 'a' 'b'
+select (1), ((2)), - 1, -1, +1, !0, not 1
+create table t1(a int, b int, c int default 3, primary key(a))
+create table t2(a int, b int)
+insert into t1 values (1,1,1)
+insert into t2 values(1,5),(2,6)
+insert into t1 select a from t2
+insert into t1(a) select a from t2 on duplicate key update a= t1.a + t2.b
+select * from t1
+insert into t1(a,b) select a,b x from t2 on duplicate key update c=t2.b+t1.b
+insert into t1(a,b) select a,b x from t2 on duplicate key update c=x
+insert into t1(a,b) select t2.a, t3.b from t2 join t2 t3 using(a) on duplicate key update c=t3.b*10, b=values(b)
+select * from t1
+insert into t1 select 1, a, 7 from t2 on duplicate key update c=a
+insert into t1 select 1, t2.a, 7 from t2 on duplicate key update c=t2.a
+select * from t1
+insert into t1 select 1, sum(t2.a), 7 from t2 on duplicate key update c=t2.a
+insert into t1 select 1, t2.a, 7 from t2 group by t2.a on duplicate key update c=t2.a
+insert into t1 select distinct 1, t2.a, 7 from t2 on duplicate key update c=t2.b
+insert into t1 select 1, a, 7 from (select * from t2) d on duplicate key update c=d.b
+insert into t1 select 1, 2,3 union select 1,3,4 on duplicate key update c=c+1
+select * from t1
+select (1+1), (('a')), +'a', +a from t1
+insert into t1 select 1, t2.a, 7 from t2 group by t2.a on duplicate key update c=7
+(select a from t1 order by a desc) order by a
+(select a from t1 order by a limit 2) order by a desc
+(select a from t1) limit 1
+((select a from t1 order by a desc)) limit 1
+(select b from t1 order by a) limit 1,1
+(select a from t1 limit 3) limit 1
+create view vo as (select a,b from t1) order by b+1 desc
+select * from vo
+select * from ((select a, b from t1) order by b desc limit 1) z
+drop view if exists vo
+drop table if exists t1, t2
+set sql_mode=default
 create table t1 (a int)
 create table t2 (a int, b int)
 create table t3 (a int)
@@ -72,6 +115,7 @@ create table t5(a int) engine=foo
 set default_storage_engine=foo
 set sql_mode=''
 create table t5(a int, e enum('a','a')) engine=foo
+show warnings
 create table t6(`primary` int, key(`primary`))
 show create table t6
 create table t7(a int, index `` (a))
@@ -89,12 +133,19 @@ set sql_mode=default
 create table d(d date, dt datetime, t time, i int)
 insert into d values ('2004-01-01','2004-01-01 00:00:00','10:00:00',1),('2004-01-02','2004-01-02 00:00:00','11:00:00',2)
 select i from d where d='2004-01-01x'
+show warnings
 select i from d where d>'2004-01-01x'
+show warnings
 select i from d where '2004-01-01x'=d
+show warnings
 select i from d where dt='2004-01-01x'
+show warnings
 select i from d where dt<='2004-01-01 00:00:00x'
+show warnings
 select i, d='2004-01-01x' from d
+show warnings
 select i from d where d in ('2004-01-01x','2004-01-02')
+show warnings
 select i from d where d between '2004-01-01x' and '2004-01-02'
 select i from d where date(dt)='2004-01-01x'
 show warnings
