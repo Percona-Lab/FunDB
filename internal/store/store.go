@@ -265,7 +265,7 @@ func (t *Txn) Catalog() (*Catalog, error) {
 	}
 	c := t.db.catalog.Load()
 	if c == nil || !bytes.Equal(c.version, v) {
-		if c, err = t.db.loadCatalog(t.tr, v); err != nil {
+		if c, err = t.db.loadCatalog(t.tr.Snapshot(), v); err != nil {
 			return nil, err
 		}
 		t.db.catalog.Store(c)
@@ -347,7 +347,9 @@ func (t *Txn) Retry(err fdb.Error) error {
 	return nil
 }
 
-func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
+// loadCatalog reads all definitions. It must not make the transaction conflict
+// with every change of any of them: Commit adds the tables that matter.
+func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	c := &Catalog{version: version, Schemas: map[string]*Schema{}}
 	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}
 	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)

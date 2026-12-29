@@ -183,7 +183,9 @@ integration	TestCRUD	1	1
 integration	TestCRUD/text=false	1	1
 integration	TestCRUD/text=true	1	1
 integration	TestChangeUser	1	1
+integration	TestCountSnapshot	1	1
 integration	TestCounter	1	1
+integration	TestCounts	1	1
 integration	TestCreateIndexUnderLoad	1	1
 integration	TestDDLAndTransactions	1	1
 integration	TestDeadlock	1	1
@@ -191,8 +193,10 @@ integration	TestEngine	1	1
 integration	TestEngine/text=false	1	1
 integration	TestEngine/text=true	1	1
 integration	TestEngineAgainstMySQL	1	1
+integration	TestGTIDFunctions	1	1
 integration	TestJobQueue	1	1
 integration	TestLargeValues	1	1
+integration	TestLatin1	1	1
 integration	TestLocksAgainstMySQL	1	1
 integration	TestLocksAgainstMySQL/changed_since_the_first_lock	1	1
 integration	TestLocksAgainstMySQL/insert_after_an_insert	1	1
@@ -216,12 +220,22 @@ integration	TestPrivileges	1	1
 integration	TestQueries	1	1
 integration	TestQueries/text=false	1	1
 integration	TestQueries/text=true	1	1
+integration	TestReplicaOfFunDB	1	1
+integration	TestReplicaOfMySQL	1	1
+integration	TestReplicaOfMySQL/gtid=false	1	1
 integration	TestScripts	1	1
 integration	TestScripts/checks	1	1
 integration	TestScripts/columns	1	1
+integration	TestScripts/counts	1	1
 integration	TestScripts/dates	1	1
+integration	TestScripts/exists	1	1
 integration	TestScripts/functions	1	1
+integration	TestScripts/fundb/update_returning	1	1
 integration	TestScripts/jsontable	1	1
+integration	TestScripts/mariadb/functions	1	1
+integration	TestScripts/mariadb/returning	1	1
+integration	TestScripts/mariadb/sequences	1	1
+integration	TestScripts/mariadb/statements	1	1
 integration	TestScripts/namelocks	1	1
 integration	TestScripts/programs	1	1
 integration	TestScripts/queries	1	1
@@ -231,6 +245,7 @@ integration	TestScripts/types	1	1
 integration	TestScripts/views	1	1
 integration	TestScripts/writes	1	1
 integration	TestSession	1	1
+integration	TestStatus	1	1
 integration	TestSubqueriesAgainstMySQL	1	1
 integration	TestTemporaryTableIsPrivate	1	1
 integration	TestTransactions	1	1
@@ -290,9 +305,9 @@ mtr	bug46760_myisam	2	4
 mtr	bug58669	10	10
 mtr	bulk_replace	5	5
 mtr	case	121	126
-mtr	cast	364	386
+mtr	cast	365	386
 mtr	change_user	131	132
-mtr	character_set_deprecation	270316	270331
+mtr	character_set_deprecation	259412	259427
 mtr	character_set_server	12018	12018
 mtr	charset	36	54
 mtr	check	3005	3005
@@ -313,7 +328,7 @@ mtr	commit	262	302
 mtr	commit_1innodb	351	358
 mtr	comp_err	1	1
 mtr	compare	62	65
-mtr	compress	2761	2834
+mtr	compress	2757	2834
 mtr	compression	36	36
 mtr	concurrent_innodb_safelog	18	18
 mtr	concurrent_innodb_unsafelog	18	18
@@ -349,10 +364,10 @@ mtr	delete_myisam	14	14
 mtr	deprecate_eof	44	48
 mtr	deprecate_user_defined_collations	7	7
 mtr	deprecated_features	48	73
-mtr	derived	3658	3667
+mtr	derived	3659	3667
 mtr	derived_ci	6	10
 mtr	derived_condition_pushdown	272	284
-mtr	derived_correlated	239	246
+mtr	derived_correlated	242	246
 mtr	derived_correlated_hypergraph	6	6
 mtr	derived_cs	6	10
 mtr	derived_limit	32	32
@@ -377,7 +392,7 @@ mtr	eq_range_idx_stat	823	823
 mtr	error_simulation	29	29
 mtr	errors	97	100
 mtr	examined_rows	20	22
-mtr	execution_constants	1447	1447
+mtr	execution_constants	1415	1415
 mtr	explain	147	158
 mtr	explain_dml	9	9
 mtr	explain_for_connection_crash	6	6
@@ -466,7 +481,7 @@ mtr	func_str_debug	3	3
 mtr	func_str_myisam	38	38
 mtr	func_str_no_ps	11	11
 mtr	func_system	36	37
-mtr	func_test	168	190
+mtr	func_test	169	190
 mtr	func_time	549	573
 mtr	func_timestamp	6	6
 mtr	func_unixtime	79	96
@@ -477,7 +492,7 @@ mtr	function_defaults_myisam	1	1
 mtr	functional_index	190	212
 mtr	functional_index_debug	63	72
 mtr	gcc296	8	8
-mtr	generated_invisible_primary_key	19727	21292
+mtr	generated_invisible_primary_key	18370	19827
 mtr	get_diagnostics	190	216
 mtr	get_diagnostics_debug	14	14
 mtr	get_table_share	7	7
@@ -523,7 +538,7 @@ mtr	handler_non_debug	9	13
 mtr	handler_read_last	8	8
 mtr	hash_join	790	803
 mtr	hash_join_hypergraph	805	818
-mtr	having	306	321
+mtr	having	308	321
 mtr	having_myisam	18	18
 mtr	heap	1350	1351
 mtr	heap_auto_increment	18	21
@@ -586,7 +601,7 @@ mtr	invisible_indexes_myisam	96	129
 mtr	ipv4_as_ipv6	294	294
 mtr	ipv6	179	179
 mtr	is_lock_table	37	46
-mtr	join	637	645
+mtr	join	638	645
 mtr	join_cache_bka	558	561
 mtr	join_cache_bka_nobnl	558	561
 mtr	join_cache_bnl	558	561
@@ -641,7 +656,7 @@ mtr	mem_cnt_common	36	42
 mtr	mem_cnt_sql_keys	273	277
 mtr	mem_cnt_temptable_keys	25	25
 mtr	memory_skip_lock_nowait	6	6
-mtr	metadata	85	86
+mtr	metadata	86	86
 mtr	metadata_myisam	13	13
 mtr	mix2_myisam	3248	3280
 mtr	mix2_myisam_ucs2	104	104
@@ -652,7 +667,7 @@ mtr	multi_update	11864	11868
 mtr	multi_update_innodb	52	62
 mtr	multi_update_myisam	116	119
 mtr	multi_update_tiny_hash	22	22
-mtr	multiaddress_bind	270286	270286
+mtr	multiaddress_bind	268603	268603
 mtr	mysql	142	142
 mtr	mysql-bug41486	6	6
 mtr	mysql-bug45236	5	5
@@ -663,7 +678,7 @@ mtr	negation_elimination	40	40
 mtr	no-login-paths	2	2
 mtr	no-threads	2	3
 mtr	no_engine_substitution	75	80
-mtr	non_table_atomic_ddl	1150	1150
+mtr	non_table_atomic_ddl	1145	1150
 mtr	nth	79	81
 mtr	nth_explain	4	4
 mtr	null	112	118
@@ -710,7 +725,7 @@ mtr	populate_collations_read_only	54056	54056
 mtr	preload	36	36
 mtr	print_stacktrace	1	1
 mtr	profiling	102	117
-mtr	ps	1265	1517
+mtr	ps	1271	1517
 mtr	ps_10nestset	50	50
 mtr	ps_11bugs	158	167
 mtr	ps_1general	2336	2361
@@ -722,7 +737,7 @@ mtr	ps_ddl	1119	1183
 mtr	ps_ddl_myisam	24	39
 mtr	ps_grant	50	53
 mtr	ps_not_windows	0	9
-mtr	ps_type_deduction	776	829
+mtr	ps_type_deduction	780	829
 mtr	ps_w_max_indexes_64	1690	1707
 mtr	ps_w_max_indexes_64_myisam	1659	1674
 mtr	qualify	3	4
@@ -782,18 +797,18 @@ mtr	schema_read_only_cs	48193	48371
 mtr	sdi_tablespace	46	46
 mtr	sdi_utf8	2	2
 mtr	secure_file_priv_win	3	3
-mtr	select_all	2293	2346
+mtr	select_all	2295	2346
 mtr	select_all_bka	2293	2346
-mtr	select_all_bka_nobnl	2294	2346
+mtr	select_all_bka_nobnl	2293	2346
 mtr	select_count	51	51
 mtr	select_distinct_debug	10	10
 mtr	select_for_update	4	4
 mtr	select_found	302	302
-mtr	select_icp_mrr	2294	2346
-mtr	select_icp_mrr_bka	2293	2346
+mtr	select_icp_mrr	2293	2346
+mtr	select_icp_mrr_bka	2294	2346
 mtr	select_icp_mrr_bka_nobnl	2293	2346
 mtr	select_none	2293	2346
-mtr	select_none_bka	2293	2346
+mtr	select_none_bka	2294	2346
 mtr	select_none_bka_nobnl	2293	2346
 mtr	select_safe	121	149
 mtr	sensitive_variables_permission	30	30
@@ -814,7 +829,7 @@ mtr	signal_sqlmode	19	19
 mtr	sigusr1	21057	21057
 mtr	single_delete_update	139	139
 mtr	sort_buffer_size_functionality	38	38
-mtr	sp	2792	2864
+mtr	sp	2791	2864
 mtr	sp-big	33	33
 mtr	sp-bugs	185	200
 mtr	sp-code	138	168
@@ -862,7 +877,7 @@ mtr	subquery_nomat_nosj_bka_nobnl	2360	2404
 mtr	subquery_none	2360	2404
 mtr	subquery_none_bka	2360	2404
 mtr	subquery_none_bka_nobnl	2360	2404
-mtr	subquery_scalar_to_derived	1366	1371
+mtr	subquery_scalar_to_derived	1368	1371
 mtr	subquery_scalar_to_derived_correlated	239	240
 mtr	subquery_sj_all	1940	1966
 mtr	subquery_sj_all_bka	1940	1966
@@ -929,8 +944,8 @@ mtr	timestamps_in_priv_tables	24	26
 mtr	tmpdir	12020	12021
 mtr	trans_read_only	9	11
 mtr	transactional_acl_tables	4	4
-mtr	trigger	378	392
-mtr	trigger-compat-debug	56	57
+mtr	trigger	381	392
+mtr	trigger-compat-debug	54	57
 mtr	trigger-single-table	11	11
 mtr	trigger-trans	60	61
 mtr	trigger-trans_myisam	7	7
@@ -1044,7 +1059,9 @@ parallel	TestCRUD	1	1
 parallel	TestCRUD/text=false	1	1
 parallel	TestCRUD/text=true	1	1
 parallel	TestChangeUser	1	1
+parallel	TestCountSnapshot	1	1
 parallel	TestCounter	1	1
+parallel	TestCounts	1	1
 parallel	TestCreateIndexUnderLoad	1	1
 parallel	TestDDLAndTransactions	1	1
 parallel	TestDeadlock	1	1
@@ -1052,8 +1069,10 @@ parallel	TestEngine	1	1
 parallel	TestEngine/text=false	1	1
 parallel	TestEngine/text=true	1	1
 parallel	TestEngineAgainstMySQL	1	1
+parallel	TestGTIDFunctions	1	1
 parallel	TestJobQueue	1	1
 parallel	TestLargeValues	1	1
+parallel	TestLatin1	1	1
 parallel	TestLocksAgainstMySQL	1	1
 parallel	TestLocksAgainstMySQL/changed_since_the_first_lock	1	1
 parallel	TestLocksAgainstMySQL/insert_after_an_insert	1	1
@@ -1077,12 +1096,22 @@ parallel	TestPrivileges	1	1
 parallel	TestQueries	1	1
 parallel	TestQueries/text=false	1	1
 parallel	TestQueries/text=true	1	1
+parallel	TestReplicaOfFunDB	1	1
+parallel	TestReplicaOfMySQL	1	1
+parallel	TestReplicaOfMySQL/gtid=false	1	1
 parallel	TestScripts	1	1
 parallel	TestScripts/checks	1	1
 parallel	TestScripts/columns	1	1
+parallel	TestScripts/counts	1	1
 parallel	TestScripts/dates	1	1
+parallel	TestScripts/exists	1	1
 parallel	TestScripts/functions	1	1
+parallel	TestScripts/fundb/update_returning	1	1
 parallel	TestScripts/jsontable	1	1
+parallel	TestScripts/mariadb/functions	1	1
+parallel	TestScripts/mariadb/returning	1	1
+parallel	TestScripts/mariadb/sequences	1	1
+parallel	TestScripts/mariadb/statements	1	1
 parallel	TestScripts/namelocks	1	1
 parallel	TestScripts/programs	1	1
 parallel	TestScripts/queries	1	1
@@ -1092,7 +1121,8 @@ parallel	TestScripts/types	1	1
 parallel	TestScripts/views	1	1
 parallel	TestScripts/writes	1	1
 parallel	TestSession	1	1
-parallel	TestSubqueriesAgainstMySQL	0	1
+parallel	TestStatus	1	1
+parallel	TestSubqueriesAgainstMySQL	1	1
 parallel	TestTemporaryTableIsPrivate	1	1
 parallel	TestTransactions	1	1
 parallel	TestTransfers	1	1
@@ -1105,7 +1135,7 @@ parallel	TestTypes/text=true	1	1
 parallel	TestUniqueIndex	1	1
 parallel	TestUniqueIndexUnderLoad	1	1
 parallel	TestUnsupported	1	1
-parallel	completed	0	1
+parallel	completed	1	1
 server	no panics	1	1
 server	still runs	1	1
 ssb	Star Schema Benchmark	1	1
@@ -1135,11 +1165,13 @@ sysbench	sysbench select_random_ranges	1	1	4575.08 QPS
 tpcc	sysbench-tpcc check	1	1
 tpcc	sysbench-tpcc prepare	1	1	1 warehouse
 tpcc	sysbench-tpcc run	1	1	237.93 TPS
+unit	TestASCIIWeights	1	1
 unit	TestAssign	1	1
 unit	TestCompareInt	1	1
 unit	TestCorruptRowsAreErrors	1	1
 unit	TestDatetime	1	1
 unit	TestDecimal	1	1
+unit	TestDecodeSimpleKey	1	1
 unit	TestHostFits	1	1
 unit	TestIndexEntries	1	1
 unit	TestKeysSortLikeIntegers	1	1
@@ -1153,7 +1185,7 @@ unit	TestTextKeyAndOtherTypes	1	1
 unit	TestUnsupportedMessage	1	1
 unit	TestWeights	1	1
 unit	completed	1	1
-wordpress	db	2474	2510
+wordpress	db	2476	2510
 wordpress	posts	3427	3431
 wordpress	rest	3373	3374
 wordpress	terms	3245	3245

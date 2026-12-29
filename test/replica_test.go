@@ -299,6 +299,10 @@ func TestReplicaOfMySQL(t *testing.T) {
 			}
 			// Stopping, starting, an error and how to skip it.
 			exec(t, fun, "STOP REPLICA")
+			exec(t, my, "CREATE DATABASE "+schema+"_else")
+			t.Cleanup(func() { my.Exec("DROP DATABASE " + schema + "_else") })
+			exec(t, my, "CREATE TABLE "+schema+"_else.t (id INT AUTO_INCREMENT PRIMARY KEY)")
+			exec(t, my, "INSERT INTO "+schema+"_else.t VALUES ()") // sql_replica_skip_counter does not count this
 			exec(t, my, "INSERT INTO parent VALUES (77)")
 			exec(t, fun, "INSERT INTO "+schema+".parent VALUES (77)")
 			exec(t, fun, "START REPLICA")

@@ -667,6 +667,22 @@ func TestDDLAndTransactions(t *testing.T) {
 	}
 	want(t, c, []string{"1|11", "2|21"}, "SELECT * FROM a")
 
+	// A transaction that has to load the catalog first.
+	d, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/TestDDLAndTransactions", addr2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	exec(t, d, "CREATE TABLE new1 (id INT)")
+	tx = begin()
+	exec(t, tx, "UPDATE a SET v=v+0, id=id")
+	exec(t, tx, "INSERT INTO a VALUES (3,3)")
+	exec(t, d, "CREATE TABLE new2 (id INT)")
+	if err := tx.Commit(); err != nil {
+		t.Errorf("DDL on another table after one the server had not seen: %v", err)
+	}
+	exec(t, c, "DELETE FROM a WHERE id=3")
+
 	for _, ddl := range []string{"ALTER TABLE a ADD COLUMN w INT", "RENAME TABLE a TO c, b TO a", "TRUNCATE TABLE a", "DROP TABLE a"} {
 		tx = begin()
 		exec(t, tx, "INSERT INTO a (id) VALUES (3)")

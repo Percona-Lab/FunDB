@@ -70,7 +70,7 @@ applied in parts, so for a moment readers can see some of it.
 Statements about accounts are not applied, nor are changes in the system databases.
 
 If a change cannot be applied, replication stops and `SHOW REPLICA STATUS` has the error. Repair the row and run `START REPLICA`, or skip
-the transaction with `SET GLOBAL sql_replica_skip_counter=1`, or with an empty transaction after `SET gtid_next='...'`.
+the transaction with `SET GLOBAL sql_replica_skip_counter=1` (transactions that the filter excludes do not count), or with an empty transaction after `SET gtid_next='...'`.
 
 `WAIT_FOR_EXECUTED_GTID_SET()` lets an application that has just written to MySQL read the same from FunDB.
 

@@ -212,6 +212,12 @@ func (s *scope) outerAlias(n *ast.ColumnName, depth int, inner string) (*expr, e
 	return nil, nil
 }
 
+// shows reports whether a column is in the select list or in GROUP BY.
+func (s *scope) shows(src, col int) bool {
+	is := func(e *expr) bool { return e.src == src && e.col == col }
+	return slices.ContainsFunc(s.block.group, is) || slices.ContainsFunc(s.block.out, func(o *output) bool { return is(o.expr) })
+}
+
 func (s *scope) unknown(name string) error {
 	table, _, qualified := strings.Cut(name, ".")
 	if s.global && qualified {
@@ -307,6 +313,9 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 				}
 			}
 			return nil, err
+		}
+		if src >= 0 && at == s && s.clause == "having clause" && !s.inside && !s.shows(src, col) {
+			src = -1 // MySQL looks in the select list, GROUP BY and enclosing blocks only
 		}
 		if src < 0 && bare && at == s && s.clause == "group statement" {
 			if e, err := s.alias(n.Name.O); e != nil || err != nil {

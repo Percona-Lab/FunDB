@@ -333,7 +333,7 @@ func TestReplicaOfFunDB(t *testing.T) {
 	host, port, _ := net.SplitHostPort(from.addrs[0])
 	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
 	exec(t, b, "START REPLICA")
-	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100"} {
+	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4"} {
 		exec(t, conn, q)
 	}
 	for one(t, a, "SELECT @@fundb_binlog") != "ON" {

@@ -43,7 +43,8 @@ type applier struct {
 	gtid   string // "" if it has none
 	inside bool   // it has begun
 	skip   int    // changes that were applied already
-	drop   bool   // sql_replica_skip_counter covers it
+	drop   bool   // sql_replica_skip_counter covers it, or it comes from here
+	missed bool   // something was not applied because of drop
 	own    bool   // it is one of FunDB that the source has replicated
 	origin *store.Origin
 	seen   int // changes so far
@@ -146,7 +147,7 @@ func (a *applier) follow() error {
 	}
 	a.channel.Position = pos
 	a.group, a.ends, a.size = nil, nil, 0
-	a.gtid, a.inside, a.seen, a.skip, a.drop = "", false, 0, pos.Rows, false
+	a.gtid, a.inside, a.seen, a.skip, a.drop, a.missed = "", false, 0, pos.Rows, false, false
 	a.file = pos.File
 
 	c, config, password, err := a.connect()
@@ -349,7 +350,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 
 // begin starts another transaction of the source.
 func (a *applier) begin() {
-	a.gtid, a.seen, a.drop, a.own, a.origin = "", 0, false, false, nil
+	a.gtid, a.seen, a.drop, a.missed, a.own, a.origin = "", 0, false, false, false, nil
 	if a.position().Skip > 0 {
 		a.drop = true
 	}
@@ -366,7 +367,8 @@ func (a *applier) position() *store.ReplicaPosition {
 // end notes the end of the transaction that is being read.
 func (a *applier) end(h *replication.EventHeader) {
 	next := *a.position()
-	if next.Rows, next.Pending = 0, false; next.Skip > 0 {
+	next.Rows, next.Pending = 0, false
+	if next.Skip > 0 && a.missed && !a.own { // others, such as those of other schemas, do not count
 		next.Skip--
 	}
 	next.File = a.file
@@ -378,12 +380,16 @@ func (a *applier) end(h *replication.EventHeader) {
 	}
 	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin})
 	a.inside, a.skip = false, 0
-	a.gtid, a.seen, a.drop, a.own, a.origin = "", 0, false, false, nil
+	a.gtid, a.seen, a.drop, a.missed, a.own, a.origin = "", 0, false, false, false, nil
 }
 
 func (a *applier) rows(e *replication.RowsEvent) error {
 	table := string(e.Table.Table)
-	if a.drop || !a.wants(string(e.Table.Schema), table) {
+	if !a.wants(string(e.Table.Schema), table) {
+		return nil
+	}
+	if a.drop {
+		a.missed = true
 		return nil
 	}
 	add := func(r rowEvent) {
@@ -460,8 +466,8 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 		}
 		return applyError{fmt.Errorf("the source logs statements inside transactions, which FunDB cannot replicate; it needs binlog_format=ROW: %s", printable(text))}
 	}
-	if a.drop || notReplicated.MatchString(text) || !a.wantsStatement(schema, text) {
-		if !a.drop {
+	if ignored := notReplicated.MatchString(text) || !a.wantsStatement(schema, text); a.drop || ignored {
+		if a.missed = !ignored; ignored && !a.own {
 			slog.Info("not replicated", "channel", a.channel.Name, "statement", withoutPasswords(text))
 		}
 		a.end(h)

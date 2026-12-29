@@ -79,6 +79,8 @@ type block struct {
 	extreme bool
 	// counted tells that the number of rows of the only table is all it takes.
 	counted bool
+	// anyRow tells that a single group also shows columns of some row in it.
+	anyRow bool
 }
 
 type output struct {
@@ -819,6 +821,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			}
 		}
 		if oneRow {
+			b.anyRow = len(having) > 0 || slices.ContainsFunc(b.out, func(o *output) bool { return len(o.loose) > 0 })
 			b.orderBy, b.distinct = nil, false
 		}
 	}
@@ -954,7 +957,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 	}
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
 	b.counted = len(b.sources) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && first.table.Counting == store.Counted &&
-		!b.locking && len(first.where) == 0 && !slices.ContainsFunc(b.aggs, func(a *aggregate) bool { return !a.countsAll() })
+		!b.anyRow && !b.locking && len(first.where) == 0 && !slices.ContainsFunc(b.aggs, func(a *aggregate) bool { return !a.countsAll() })
 }
 
 // expected returns how many rows the block should return. For a table that is

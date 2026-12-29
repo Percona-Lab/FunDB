@@ -184,3 +184,29 @@ error 1062
 > SELECT (SELECT COUNT(*) FROM p) p, (SELECT COUNT(*) FROM k) k
   p | k
   "3" | "3"
+> CREATE TABLE bare (id INT PRIMARY KEY, c INT, d VARCHAR(9))
+> SET sql_mode=''
+> SELECT COUNT(*), c, d FROM bare
+  COUNT(*) | c | d
+  "0" | NULL | NULL
+> SELECT c FROM bare HAVING COUNT(*)=0
+  c
+  NULL
+> INSERT INTO bare VALUES (1,5,'x'),(2,5,'x')
+> SELECT COUNT(*), c, UPPER(d) FROM bare
+  COUNT(*) | c | UPPER(d)
+  "2" | "5" | "X"
+> SELECT c FROM bare HAVING COUNT(*)>1
+  c
+  "5"
+> SELECT COUNT(*) FROM bare HAVING c>4
+error 1054
+> SELECT 1 AS c, (SELECT COUNT(*) FROM bare HAVING c>4) AS n FROM DUAL
+  c | n
+  "1" | NULL
+> SELECT COUNT(*), (SELECT MAX(t.v) FROM t WHERE t.v<bare.c) FROM bare
+  COUNT(*) | (SELECT MAX(t.v) FROM t WHERE t.v<bare.c)
+  "2" | "3"
+> SELECT 9 AS q, (SELECT COUNT(*) FROM bare HAVING q>4) AS n
+  q | n
+  "9" | "2"
