@@ -6,6 +6,8 @@
 #
 # One process per role class, one copy of the data (redundancy "single"), and
 # the ssd-redwood-1 storage engine unless FDB_ENGINE says otherwise.
+# STORAGE_CACHE is the cache of each storage process in GiB (FoundationDB's
+# default is 2).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$ROOT/build/fdb/dist/bin
@@ -15,7 +17,7 @@ if [ "$1" = stop ]; then
   rm -f "$DIR/pids"
   exit
 fi
-[ "$1" = start ] || { sed -n '2,9p' "$0"; exit 2; }
+[ "$1" = start ] || { sed -n '2,11p' "$0"; exit 2; }
 STORAGE=${3:-4} STATELESS=${4:-4} TLOGS=${5:-1} PORT=4500
 mkdir -p "$DIR/logs"
 cli() { "$BIN/fdbcli" -C "$DIR/fdb.cluster" --timeout 60 --exec "$1"; }
@@ -30,9 +32,12 @@ fi
 [ -f "$DIR/fdb.cluster" ] && NEW= || { NEW=1; echo "fundb:bench@127.0.0.1:$PORT" > "$DIR/fdb.cluster"; }
 : > "$DIR/pids"
 launch() { # class
+  local more=()
+  [ "$1" = storage ] && [ -n "${STORAGE_CACHE:-}" ] &&
+    more=(--cache-memory "${STORAGE_CACHE}GiB" --memory "$((STORAGE_CACHE + 6))GiB")
   mkdir -p "$DIR/data/$PORT"
   setsid nohup "$BIN/fdbserver" -p "127.0.0.1:$PORT" -C "$DIR/fdb.cluster" -d "$DIR/data/$PORT" \
-    -L "$DIR/logs" --class "$1" >> "$DIR/logs/$PORT.out" 2>&1 < /dev/null &
+    -L "$DIR/logs" --class "$1" "${more[@]}" >> "$DIR/logs/$PORT.out" 2>&1 < /dev/null &
   echo $! >> "$DIR/pids"
   PORT=$((PORT + 1))
 }

@@ -85,6 +85,9 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 			return nil, false, nil
 		}
 	}
+	if err := x.session.queue(r.wall(r.cost, scanSpeedup)); err != nil {
+		return nil, false, err
+	}
 	if r.readers, err = x.tx.Readers(workers()); err != nil {
 		return nil, false, err
 	}
@@ -214,16 +217,16 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 	}
 	s := x.session
 	s.large.Store(true)
-	// Work that a piece waits for is part of it: the other pieces wait as well.
-	gated := x.inPieces.Add(1) == 1
-	defer x.inPieces.Add(-1)
+	// Pieces that wait for this work, if it is for a subquery, keep no core busy.
+	waiting := x.inPieces.Load()
 	done := func() bool { return stopped.Load() || int(next.Load()) >= n }
 	for w := range min(n, workers()) {
 		wg.Go(func() {
 			for {
-				if gated && w > 0 && !s.global.enter(done) {
+				if w > 0 && !s.enter(waiting, done) {
 					return
 				}
+				x.inPieces.Add(1)
 				slots <- struct{}{}
 				i := int(next.Add(1)) - 1
 				more := i < n && !stopped.Load()
@@ -232,7 +235,7 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 				} else {
 					<-slots
 				}
-				if gated && w > 0 {
+				if x.inPieces.Add(-1); w > 0 {
 					s.global.leave()
 				}
 				if !more {

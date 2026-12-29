@@ -65,6 +65,9 @@ type Session struct {
 	diag         []diagnostic
 	counts       []int64     // for SHOW STATUS, like counterNames
 	large        atomic.Bool // the statement uses several cores, see gate
+	canQueue     bool        // it can start over, so it may have to wait for others
+	turn         bool        // it is its turn to be one of the largest queries
+	hurry        atomic.Bool // it was too slow for the 5 second limit already
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
@@ -561,10 +564,22 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return nil, toMySQL(err)
 	}
 	defer tx.Close()
+	s.canQueue = !st.changes()
+	defer s.endTurn()
 	for try := 1; ; try++ {
 		res, err := s.runDML(tx, st, args, &ids, binary)
 		if err == nil {
 			err = tx.Commit()
+		}
+		if errors.Is(err, errQueue) {
+			if err = s.waitTurn(); err == nil {
+				err = tx.Refresh() // the 5 seconds start now
+			}
+			if err != nil {
+				return nil, toMySQL(err)
+			}
+			try--
+			continue
 		}
 		var fe fdb.Error
 		if err == nil || !errors.As(err, &fe) || !retryable(fe) || try == maxStatementRetries ||
@@ -572,6 +587,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			fe.Code == store.ErrTransactionTooOld && try >= 3 {
 			return s.finish(res, &ids, err)
 		}
+		s.hurry.Store(fe.Code == store.ErrTransactionTooOld)
 		s.count(countRetries)
 		if tx.Retry(fe) != nil {
 			return nil, toMySQL(err)
