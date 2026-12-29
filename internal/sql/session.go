@@ -63,7 +63,8 @@ type Session struct {
 	collation    string          // as SET NAMES gave it
 	text         store.Collation // the one that is used for it
 	diag         []diagnostic
-	counts       []int64 // for SHOW STATUS, like counterNames
+	counts       []int64     // for SHOW STATUS, like counterNames
+	large        atomic.Bool // the statement uses several cores, see gate
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()

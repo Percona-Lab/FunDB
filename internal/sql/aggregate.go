@@ -670,13 +670,56 @@ func (u *unnested) lookup(e *env) ([]store.Value, error) {
 	return vals, u.outputs(inner, vals)
 }
 
+// onlyExtreme reduces an unnested EXISTS whose rows have to be below or above a
+// value of the outer row, such as "inner.date >= outer.date", to the largest or
+// smallest value for each key. All cores can find those, and they take less
+// memory than the rows.
+func (b *block) onlyExtreme(s *scope) {
+	if len(b.residual) != 1 || len(b.match) == 0 || b.group != nil || len(b.aggs) > 0 || b.windows != nil {
+		return
+	}
+	c := b.residual[0]
+	if x, isBinary := c.node.(*ast.BinaryOperationExpr); !isBinary || !isColumn(x.L) && !isColumn(x.R) || len(c.keys) != 1 {
+		return
+	}
+	k := &c.keys[0]
+	kind := aggMax
+	switch k.op {
+	case opcode.GT, opcode.GE:
+	case opcode.LT, opcode.LE:
+		kind = aggMin
+	default:
+		return
+	}
+	if len(k.cols) != 1 || len(k.vals) != 1 || len(k.vals[0]) != 1 || k.vals[0][0].deps != outerRef || c.deps != outerRef|1<<k.src || b.sources[k.src].left {
+		return
+	}
+	src, col := k.src, k.cols[0]
+	inner := &expr{typ: b.sources[src].cols[col].typ, deps: 1 << src, src: src, col: col,
+		eval: func(e *env) (store.Value, error) { return e.rows[src][col], nil }}
+	value := s.addAggregate(&aggregate{kind: kind, arg: inner, args: []*expr{inner}}, inner.typ)
+	b.grouped, b.group, b.bound = true, b.match, k
+	b.out = []*output{{expr: value}}
+}
+
+func isColumn(n ast.ExprNode) bool {
+	for {
+		p, inParentheses := n.(*ast.ParenthesesExpr)
+		if !inParentheses {
+			_, ok := n.(*ast.ColumnNameExpr)
+			return ok
+		}
+		n = p.Expr
+	}
+}
+
 // exists reports whether the subquery has a row for the outer row in e.
 func (u *unnested) exists(e *env) (bool, error) {
 	r := e.once(u.block)
 	r.Do(func() {
 		r.matches = map[string][][]store.Row{}
 		var key []byte
-		r.err = u.run(e.execution, nil, func(g *env, _ []store.Value) error {
+		r.err = u.run(e.execution, nil, func(g *env, vals []store.Value) error {
 			key = key[:0]
 			for _, x := range u.match {
 				v, err := x.eval(g)
@@ -690,6 +733,14 @@ func (u *unnested) exists(e *env) (bool, error) {
 			}
 			list, known := r.matches[string(key)]
 			if known && len(u.residual) == 0 {
+				return nil
+			}
+			if k := u.bound; k != nil { // the only row with this key
+				row := make(store.Row, len(u.sources[k.src].cols))
+				row[k.cols[0]] = vals[0]
+				rows := make([]store.Row, len(u.sources))
+				rows[k.src] = row
+				r.matches[string(key)] = [][]store.Row{rows}
 				return nil
 			}
 			rows := slices.Clone(g.rows)

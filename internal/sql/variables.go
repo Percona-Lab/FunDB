@@ -29,6 +29,7 @@ type Settings struct {
 	Memory     int64
 	sessions   sessions
 	counters   *status // see status
+	gate       gate
 	statusOnce sync.Once
 	// AuthPlugin is how new accounts log in unless they say it.
 	AuthPlugin string
@@ -145,7 +146,8 @@ func init() {
 	count("min_examined_row_limit", 0, 0, math.MaxUint64)
 	count("table_open_cache", 4000, 1, 524288)
 	count("connect_timeout", 10, 2, 31536000)
-	for _, n := range []string{"table_open_cache", "connect_timeout"} {
+	count(parallelWorkers, 0, 0, 1024)
+	for _, n := range []string{"table_open_cache", "connect_timeout", parallelWorkers} {
 		sysVars[n].scope = 'g'
 	}
 	sysVars["long_query_time"] = &sysVar{value: store.FloatValue(10), kind: 'f', high: 31536000}

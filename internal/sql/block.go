@@ -53,7 +53,8 @@ type block struct {
 	// residual conditions of an unnested EXISTS compare its rows with the outer
 	// one, other than by an equality.
 	residual []*cond
-	match    []*expr // its columns in those equalities
+	match    []*expr  // its columns in those equalities
+	bound    *keyCond // see onlyExtreme
 
 	// sorted tells that rows arrive in ORDER BY's order, or reversed.
 	sorted, reverse bool
@@ -828,6 +829,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		}
 		b.match = append(compared, b.match...)
 		b.out, b.orderBy, b.distinct = nil, nil, false
+		b.onlyExtreme(s)
 	}
 	if unnest != nested && (!b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
 		return nil, nil, nil

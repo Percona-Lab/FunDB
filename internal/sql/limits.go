@@ -50,12 +50,16 @@ func (s *Session) working(query string) func() {
 		}
 	default:
 	}
-	s.activity.Store(&activity{query, time.Now()})
+	begin := time.Now()
+	s.activity.Store(&activity{query, begin})
 	running := &s.global.status().running
 	running.Add(1)
 	return func() {
 		s.activity.Store(nil)
 		running.Add(-1)
+		if !s.large.Swap(false) {
+			s.global.gate.small.Add(int64(time.Since(begin)))
+		}
 	}
 }
 

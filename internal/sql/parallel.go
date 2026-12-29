@@ -190,7 +190,7 @@ func (r *running) check() error {
 
 // each runs work for n pieces on all cores and passes the results to merge in
 // the order of the pieces. It does not run far ahead of merge.
-func each[T any](n int, stopped *atomic.Bool, work func(i int) (T, error), merge func(int, T) error) (err error) {
+func each[T any](s *Session, n int, stopped *atomic.Bool, work func(i int) (T, error), merge func(int, T) error) (err error) {
 	type result struct {
 		val   T
 		err   error
@@ -212,16 +212,28 @@ func each[T any](n int, stopped *atomic.Bool, work func(i int) (T, error), merge
 		res.val, res.err = work(i)
 		return res
 	}
-	for range min(n, workers()) {
+	s.large.Store(true)
+	done := func() bool { return stopped.Load() || int(next.Load()) >= n }
+	for w := range min(n, workers()) {
 		wg.Go(func() {
 			for {
-				slots <- struct{}{}
-				i := int(next.Add(1)) - 1
-				if i >= n || stopped.Load() {
-					<-slots
+				if w > 0 && !s.global.enter(done) {
 					return
 				}
-				results[i] <- one(i)
+				slots <- struct{}{}
+				i := int(next.Add(1)) - 1
+				more := i < n && !stopped.Load()
+				if more {
+					results[i] <- one(i)
+				} else {
+					<-slots
+				}
+				if w > 0 {
+					s.global.leave()
+				}
+				if !more {
+					return
+				}
 			}
 		})
 	}
@@ -253,7 +265,7 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 	if ordered && !r.calc && !r.distinct && r.windows == nil && out.limit < 1<<20 && out.offset < 1<<20 {
 		most = int(out.limit + out.offset)
 	}
-	return each(len(pieces), r.stopped, func(i int) ([]keptRow, error) {
+	return each(r.env.session, len(pieces), r.stopped, func(i int) ([]keptRow, error) {
 		c := r.fork(&pieces[i], i)
 		mine := &sink{running: c}
 		sorted := func() []keptRow {
@@ -313,7 +325,7 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 // groupsAtOnce aggregates each piece and then puts the groups together.
 func (r *running) groupsAtOnce(pieces []piece, all *grouping) error {
 	r.stopped = &atomic.Bool{}
-	return each(len(pieces), r.stopped, func(i int) (*grouping, error) {
+	return each(r.env.session, len(pieces), r.stopped, func(i int) (*grouping, error) {
 		c := r.fork(&pieces[i], i)
 		g := newGrouping(c)
 		return g, c.scan(g.add)
@@ -495,7 +507,7 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 		}
 	}
 	if len(o.parts) > 1 {
-		return each(len(o.parts), &atomic.Bool{}, func(i int) (list []hashedRow, err error) {
+		return each(r.env.session, len(o.parts), &atomic.Bool{}, func(i int) (list []hashedRow, err error) {
 			c := r.fork(nil, i)
 			err = read(src.reader(c, o.path, o.parts[i], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
 			return list, err
