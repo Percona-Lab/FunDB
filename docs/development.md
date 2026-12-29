@@ -231,7 +231,7 @@ What the integration tests in `test` do:
 
 | File | Method |
 |---|---|
-| `script_test.go` | runs `testdata/*.sql`, one statement per line, and compares with what MySQL answered |
+| `script_test.go` | runs `testdata/*.sql`, one statement per line, and compares with what MySQL answered; `testdata/mariadb/` has the answers of MariaDB, for [what comes from there](mariadb.md) |
 | `engine_test.go`, `mysql_test.go` | the same random statements on FunDB and MySQL; rows, types and tables must be equal |
 | `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |

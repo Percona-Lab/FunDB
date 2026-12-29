@@ -290,6 +290,30 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 	return nodes, err
 }
 
+// parseMore parses what the parser knows, and more after changing the text. err is
+// the error of the parser, wrong one that says exactly what is wrong.
+func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
+	if nodes, err = s.parseSQL(query); err == nil {
+		return nodes, nil, nil
+	}
+	changed, cuts, wrong := rewrite(query)
+	if wrong != nil {
+		return nil, nil, wrong
+	}
+	if changed != query {
+		if nodes, again := s.parseSQL(changed); again == nil {
+			for _, x := range nodes {
+				x.Accept(oldNames{query, cuts})
+			}
+			return nodes, nil, nil
+		}
+	}
+	if nodes := s.parseReturning(changed); nodes != nil {
+		return nodes, nil, nil
+	}
+	return nil, err, nil
+}
+
 func (s *Session) parse(query string) (*statement, error) {
 	if c, end, err := s.parseCustom(query); err != nil {
 		return nil, err
@@ -301,35 +325,15 @@ func (s *Session) parse(query string) (*statement, error) {
 		}
 		return &statement{node: c, schema: s.schema, names: s.names}, nil
 	}
-	nodes, err := s.parseSQL(query)
+	nodes, err, wrong := s.parseMore(query)
+	if wrong != nil {
+		return nil, wrong
+	}
 	var into func([][]store.Value) error
 	if err != nil {
-		changed, cuts, rewriteErr := rewrite(query)
-		if rewriteErr != nil {
-			return nil, rewriteErr
-		}
-		if changed != query {
-			if n, again := s.parseSQL(changed); again == nil {
-				nodes, err = n, nil
-				for _, x := range n {
-					x.Accept(oldNames{query, cuts})
-				}
-			} else if n := s.parseReturning(changed); n != nil {
-				nodes, err = n, nil
-			}
-		}
-	}
-	if err != nil {
-		if n := s.parseReturning(query); n != nil {
-			nodes, err = n, nil
-		}
-	}
-	if err != nil {
 		if rest, targets, found := splitInto(query); found {
-			if nodes, err = s.parseSQL(rest); err != nil {
-				if n := s.parseReturning(rest); n != nil {
-					nodes, err = n, nil
-				}
+			if nodes, err, wrong = s.parseMore(rest); wrong != nil {
+				return nil, wrong
 			}
 			if err == nil {
 				if into, err = s.storeInto(targets); err != nil {

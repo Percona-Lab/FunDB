@@ -41,6 +41,9 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * Transactions with row locks at all four isolation levels, savepoints, `SELECT ...
   FOR UPDATE [NOWAIT | SKIP LOCKED]`, deadlock detection, `LOCK TABLES` and
   `GET_LOCK()`
+* [Additions from MariaDB](docs/mariadb.md) that MySQL lacks: `INSERT`, `UPDATE` and `DELETE` with `RETURNING`,
+  sequences, tables like `seq_1_to_100`, `CREATE OR REPLACE` and `IF EXISTS` nearly everywhere, `EXECUTE IMMEDIATE`,
+  `BEGIN NOT ATOMIC`, `UUID_v7()` and more. They do not change what MySQL statements do.
 * All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
