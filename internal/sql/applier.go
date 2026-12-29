@@ -37,13 +37,16 @@ type applier struct {
 	flavor   string
 	executed mysql.GTIDSet // as the stored position has it
 	file     string
+	number   uint32 // the server_id of FunDB
 
 	// Of the transaction that is being read.
 	gtid   string // "" if it has none
 	inside bool   // it has begun
 	skip   int    // changes that were applied already
 	drop   bool   // sql_replica_skip_counter covers it
-	seen   int    // changes so far
+	own    bool   // it is one of FunDB that the source has replicated
+	origin *store.Origin
+	seen   int // changes so far
 
 	// The group are changes that will be applied next, and where they lead.
 	group []rowEvent
@@ -58,7 +61,8 @@ type groupEnd struct {
 	changes  int
 	position store.ReplicaPosition // but for the GTIDs
 	gtid     string
-	at       time.Time // when the source committed it
+	at       time.Time     // when the source committed it
+	origin   *store.Origin // for replicas of FunDB, nil if it has no GTID of MySQL
 }
 
 // rowEvent is a changed row.
@@ -182,6 +186,13 @@ func (a *applier) follow() error {
 			start, pos.GTIDs = other, other
 		}
 	}
+	if a.flavor == mysql.MySQLFlavor { // the source may have them from here
+		own, err := a.session.binlog().Executed()
+		if err != nil {
+			return err
+		}
+		start = joinGTIDs(start, own.String())
+	}
 	known, err := mysql.ParseGTIDSet(a.flavor, start)
 	if err != nil {
 		return applyError{err}
@@ -199,6 +210,7 @@ func (a *applier) follow() error {
 	if err != nil {
 		return err
 	}
+	a.number = own
 	s := replication.NewBinlogSyncer(replication.BinlogSyncerConfig{
 		ServerID: own, Flavor: a.flavor, Host: src.Host, Port: uint16(src.Port), User: src.User, Password: password,
 		TLSConfig: config, DisableRetrySync: true, HeartbeatPeriod: heartbeat, ReadTimeout: 3*heartbeat + 5*time.Second,
@@ -277,8 +289,17 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 			return applyError{errors.New("a transaction of the source begins before the last one has ended")}
 		}
 		a.begin()
+		if a.own = h.ServerID == a.number; a.own {
+			a.drop = true
+		}
 		if h.EventType == replication.ANONYMOUS_GTID_EVENT {
 			return nil
+		}
+		if g, ok := x.(*replication.GTIDEvent); ok && !a.own {
+			a.origin = &store.Origin{Source: [16]byte(g.SID), Number: g.GNO, Server: h.ServerID, Time: int64(g.OriginalCommitTimestamp)}
+			if a.origin.Time == 0 {
+				a.origin.Time = int64(h.Timestamp) * 1e6
+			}
 		}
 		next, err := x.(interface {
 			GTIDNext() (mysql.GTIDSet, error)
@@ -328,7 +349,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 
 // begin starts another transaction of the source.
 func (a *applier) begin() {
-	a.gtid, a.seen, a.drop = "", 0, false
+	a.gtid, a.seen, a.drop, a.own, a.origin = "", 0, false, false, nil
 	if a.position().Skip > 0 {
 		a.drop = true
 	}
@@ -355,8 +376,9 @@ func (a *applier) end(h *replication.EventHeader) {
 	if len(a.ends) == 0 && len(a.group) == 0 {
 		a.since = time.Now()
 	}
-	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0)})
-	a.inside, a.gtid, a.skip, a.seen, a.drop = false, "", 0, 0, false
+	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin})
+	a.inside, a.skip = false, 0
+	a.gtid, a.seen, a.drop, a.own, a.origin = "", 0, false, false, nil
 }
 
 func (a *applier) rows(e *replication.RowsEvent) error {
@@ -421,6 +443,9 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 			gtid := a.gtid
 			a.begin()
 			a.gtid = gtid
+			if a.own = h.ServerID == a.number; a.own {
+				a.drop = true
+			}
 		}
 		a.inside = true
 		return nil
@@ -709,7 +734,7 @@ func (a *applier) apply(idle bool) error {
 				}
 			}
 			to.GTIDs = executed.String()
-			err := a.commit(to, func(t *store.Txn) error { return a.change(t, a.group[:n]) })
+			err := a.commit(to, func(t *store.Txn) error { return a.change(t, a.group[:n], a.ends) })
 			var fe fdb.Error
 			if errors.As(err, &fe) && n > 1 {
 				n /= 2
@@ -790,14 +815,18 @@ func (a *applier) wait() error {
 	}
 }
 
-// change applies changed rows in t.
-func (a *applier) change(t *store.Txn, list []rowEvent) error {
-	if len(list) == 0 {
-		return nil
-	}
+// change applies changed rows in t. ends are where transactions of the source end,
+// which matters for the binary log.
+func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 	c, err := t.Catalog()
 	if err != nil {
 		return err
+	}
+	if !c.Binlog.On {
+		ends = nil
+	}
+	if len(list) == 0 && len(ends) == 0 {
+		return nil
 	}
 	x := a.session.execution(t, nil)
 	t.Several()
@@ -855,13 +884,19 @@ func (a *applier) change(t *store.Txn, list []rowEvent) error {
 		}
 	}
 	now := map[string]store.Row{} // rows that were changed before in this transaction
+	end := func(n int) {
+		for ; len(ends) > 0 && ends[0].changes <= n; ends = ends[1:] {
+			b.End(ends[0].origin)
+		}
+	}
 	for i := 0; i < len(list); i++ {
+		end(i)
 		s, r := &steps[i], list[i]
 		if r.before == nil {
 			// Rows of one table are inserted together, as each needs reads.
 			n := i
 			var rows []store.Row
-			for ; n < len(list) && list[n].before == nil && steps[n].table == s.table && (!one || n == i); n++ {
+			for ; n < len(list) && list[n].before == nil && steps[n].table == s.table && (!one || n == i) && (n == i || len(ends) == 0 || ends[0].changes > n); n++ {
 				row, err := s.complete(x, steps[n].new, steps[n].missing(list[n].withoutAfter))
 				if err != nil {
 					return err
@@ -948,6 +983,7 @@ func (a *applier) change(t *store.Txn, list []rowEvent) error {
 			now[s.at(row)] = row
 		}
 	}
+	end(len(list))
 	b.Flush()
 	return nil
 }

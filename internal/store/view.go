@@ -35,6 +35,10 @@ func (d *DB) PutView(schema, name string, def Table, replace bool) error {
 		if err := t.newTableID(&def); err != nil {
 			return err
 		}
+		if c.Binlog.Copying {
+			def.LogCopy = LogWaiting // it may need tables that are not there yet
+		}
+		t.define(Definition{Kind: ViewCreated, Schema: schema, Name: name, New: def.Bound(schema, name)})
 		return t.putTable(schema, name, &def)
 	})
 }
@@ -57,10 +61,15 @@ func (d *DB) DropViews(names [][2]string, ifExists bool) (missing [][2]string, e
 		if len(missing) > 0 && !ifExists {
 			return ErrNoTable
 		}
+		var gone [][2]string
 		for _, n := range names {
 			if tab := c.Table(n[0], n[1]); tab != nil {
 				t.dropTable(tab)
+				gone = append(gone, n)
 			}
+		}
+		if len(gone) > 0 {
+			t.define(Definition{Kind: ViewsDropped, Names: gone})
 		}
 		return nil
 	})

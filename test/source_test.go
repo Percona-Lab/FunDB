@@ -1,0 +1,290 @@
+package test
+
+import (
+	"database/sql"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+// replicaServers returns empty MySQL servers that can reach the test's servers.
+// The test wipes them.
+func replicaServers(t *testing.T) (list []*sql.DB) {
+	t.Helper()
+	all := os.Getenv("REPLICA_DSN")
+	if all == "" {
+		t.Skip("REPLICA_DSN names no MySQL servers to use as replicas")
+	}
+	for _, dsn := range strings.Split(all, ",") {
+		if _, err := mysql.ParseDSN(dsn); err != nil {
+			t.Fatal(err)
+		}
+		c, err := sql.Open("mysql", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list = append(list, c)
+	}
+	return list
+}
+
+// follow makes an emptied MySQL server a replica of a FunDB server.
+func follow(t *testing.T, my *sql.DB, address, how string) {
+	t.Helper()
+	exec(t, my, "STOP REPLICA")
+	exec(t, my, "RESET REPLICA ALL")
+	for _, n := range rows(t, my, "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','performance_schema','information_schema')") {
+		exec(t, my, "DROP DATABASE "+name(n))
+	}
+	exec(t, my, "RESET BINARY LOGS AND GTIDS")
+	host, port, _ := net.SplitHostPort(address)
+	exec(t, my, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_HEARTBEAT_PERIOD=1, GET_SOURCE_PUBLIC_KEY=1, SOURCE_SSL=0, %s", host, port, how))
+	exec(t, my, "START REPLICA")
+}
+
+// upToDate waits until a MySQL server has everything that FunDB has logged.
+func upToDate(t *testing.T, fun, my *sql.DB) {
+	t.Helper()
+	set := one(t, fun, "SELECT @@global.gtid_executed")
+	for until := time.Now().Add(40 * time.Second); time.Now().Before(until); {
+		if one(t, my, "SELECT WAIT_FOR_EXECUTED_GTID_SET('"+set+"', 0.2)") == "0" {
+			return
+		}
+		if e := statusOf(t, my, "Last_SQL_Error"); e != "" {
+			more := rows(t, my, "SELECT last_error_message FROM performance_schema.replication_applier_status_by_worker WHERE last_error_message<>''")
+			t.Fatal(e, more)
+		}
+		if e := statusOf(t, my, "Last_IO_Error"); e != "" && !strings.Contains(e, "retry") && !strings.Contains(e, "reconnect") {
+			t.Fatal(e)
+		}
+	}
+	t.Fatalf("not replicated in time: has %s of %s: %s", one(t, my, "SELECT @@global.gtid_executed"), set, statusOf(t, my, "Replica_IO_State"))
+}
+
+func name(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
+
+var ownWords = regexp.MustCompile(`ENGINE=\w+| AUTO_INCREMENT=\d+|    READS SQL DATA\n`)
+
+// sameDefinitions compares what SHOW CREATE says.
+func sameDefinitions(t *testing.T, a, b *sql.DB, schema string) {
+	t.Helper()
+	for _, x := range []struct{ kind, list string }{
+		{"TABLE", "SELECT table_name FROM information_schema.tables WHERE table_type='BASE TABLE' AND table_schema=? ORDER BY 1"},
+		{"VIEW", "SELECT table_name FROM information_schema.views WHERE table_schema=? ORDER BY 1"},
+		{"TRIGGER", "SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=? ORDER BY event_object_table, action_timing, event_manipulation, action_order"},
+		{"FUNCTION", "SELECT routine_name FROM information_schema.routines WHERE routine_type='FUNCTION' AND routine_schema=? ORDER BY 1"},
+		{"PROCEDURE", "SELECT routine_name FROM information_schema.routines WHERE routine_type='PROCEDURE' AND routine_schema=? ORDER BY 1"},
+	} {
+		p, q := rows(t, a, x.list, schema), rows(t, b, x.list, schema)
+		if !slices.Equal(p, q) {
+			t.Errorf("%s: %q and %q", x.kind, p, q)
+			continue
+		}
+		for _, n := range p {
+			show := func(c *sql.DB) string {
+				s := one(t, c, "SHOW CREATE "+x.kind+" "+name(schema)+"."+name(n))
+				if x.kind == "TRIGGER" { // without the time
+					s = s[:strings.LastIndex(s, "|")]
+				}
+				if x.kind == "VIEW" {
+					s = strings.ReplaceAll(s, name(schema)+".", "")
+				}
+				s = strings.NewReplacer(`\'`, "''", " CHARACTER SET utf8mb4", "", `"`, "`").Replace(s) // different ways to say the same
+				return ownWords.ReplaceAllString(s, "")
+			}
+			if g, w := show(a), show(b); g != w {
+				t.Errorf("%s %s\n%s\n%s", x.kind, n, g, w)
+			}
+		}
+	}
+}
+
+func TestSourceOfMySQL(t *testing.T) {
+	servers := replicaServers(t)
+	for i, my := range servers {
+		t.Run(strings.SplitN(one(t, my, "SELECT version()"), "-", 2)[0], func(t *testing.T) { t.Parallel(); testSource(t, my, i == 0) })
+	}
+}
+
+func testSource(t *testing.T, my *sql.DB, long bool) {
+	c := newCluster(t, 2)
+	fun := c.conns[0]
+	exec(t, fun, "CREATE USER repl IDENTIFIED BY 'repl-secret'")
+	exec(t, fun, "GRANT REPLICATION SLAVE ON *.* TO repl")
+	exec(t, fun, "CREATE DATABASE d")
+	exec(t, fun, "CREATE DATABASE `odd ``name` COLLATE utf8mb4_bin")
+	one1, err := fun.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one1.Close()
+	exec(t, one1, "USE d")
+	run := func(list ...string) {
+		t.Helper()
+		for _, q := range list {
+			exec(t, one1, q)
+		}
+	}
+	// What is there before the log is on.
+	run(replicaTypes(t, fun)...)
+	run("SET cte_max_recursion_depth=100000", "SET fundb_bulk_load=1",
+		"CREATE TABLE big (id INT AUTO_INCREMENT PRIMARY KEY, n INT, v VARCHAR(500), KEY(n))",
+		"INSERT INTO big (n,v) WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<10000) SELECT i, REPEAT(CHAR(65+i%26),300) FROM n",
+		"INSERT INTO big (n,v) SELECT n+10000,v FROM big", "SET fundb_bulk_load=0",
+		"CREATE TABLE `odd ``name`.`t ``x` (`a ``b` INT, UNIQUE KEY `k ``y` (`a ``b`)) COMMENT='it''s, (\\n'", "INSERT INTO `odd ``name`.`t ``x` VALUES (1),(NULL),(NULL)",
+		"CREATE VIEW z AS SELECT n, COUNT(*) c FROM big GROUP BY n", "CREATE VIEW a AS SELECT * FROM z WHERE n<10",
+		"CREATE TABLE audit (id INT AUTO_INCREMENT PRIMARY KEY, what VARCHAR(50))",
+		"CREATE TRIGGER t2 AFTER INSERT ON types FOR EACH ROW INSERT INTO audit (what) VALUES (CONCAT('t2 ',NEW.id))",
+		"CREATE TRIGGER t1 AFTER INSERT ON types FOR EACH ROW FOLLOWS t2 INSERT INTO audit (what) VALUES (CONCAT('t1 ',NEW.id))",
+		"CREATE FUNCTION f(x INT) RETURNS INT RETURN x+1", "CREATE PROCEDURE p(OUT x INT) COMMENT 'a ''b''' BEGIN SELECT COUNT(*) INTO x FROM audit; END",
+		"CREATE TABLE parent (id INT PRIMARY KEY)", "CREATE TABLE child (id INT PRIMARY KEY, p INT, CONSTRAINT fk FOREIGN KEY (p) REFERENCES parent(id) ON DELETE CASCADE)",
+		"INSERT INTO parent VALUES (1),(2)", "INSERT INTO child VALUES (1,1),(2,1),(3,2)", "CREATE SEQUENCE sq")
+	want(t, fun, []string{"OFF|0"}, "SELECT @@fundb_binlog, @@log_bin")
+	exec(t, fun, "SET GLOBAL fundb_binlog=COPY")
+	follow(t, my, c.addrs[0], "SOURCE_AUTO_POSITION=1")
+
+	// Changes while the data is being copied.
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for w := range 4 {
+		wg.Go(func() {
+			db := c.conns[w%2]
+			for i := 0; ; i++ {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				for _, q := range []string{
+					fmt.Sprintf("UPDATE d.big SET v=CONCAT('w%d-%d',id) WHERE id=%d", w, i, (i*7919+w)%20000+1),
+					fmt.Sprintf("DELETE FROM d.big WHERE id=%d", (i*104729+w)%20000+1),
+					fmt.Sprintf("INSERT INTO d.big (n,v) VALUES (%d,'new')", i),
+					fmt.Sprintf("UPDATE d.big SET id=id+100000 WHERE id=%d", (i*31+w)%20000+1),
+				} {
+					if _, err := db.Exec(q); err != nil && !strings.Contains(err.Error(), "1213") && !strings.Contains(err.Error(), "1062") {
+						t.Errorf("%s: %v", q, err)
+						return
+					}
+				}
+			}
+		})
+	}
+	begin := time.Now()
+	run("CREATE TABLE while_copying (id INT PRIMARY KEY)", "INSERT INTO while_copying VALUES (1)", "CREATE DATABASE later", "CREATE TABLE later.x (id INT PRIMARY KEY)")
+	for one(t, fun, "SELECT @@fundb_binlog") != "ON" {
+		if time.Since(begin) > 30*time.Second {
+			t.Fatal("not copied in time")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Log("copied after", time.Since(begin))
+	time.Sleep(300 * time.Millisecond)
+	close(done)
+	wg.Wait()
+	upToDate(t, fun, my)
+	t.Log("up to date after", time.Since(begin))
+	same := func() {
+		t.Helper()
+		upToDate(t, fun, my)
+		for _, s := range []string{"d", "later", "odd `name"} {
+			sameDefinitions(t, fun, my, s)
+			sameTables(t, fun, my, s)
+		}
+	}
+	run("DROP SEQUENCE sq")
+	same()
+	run("INSERT INTO types (id) VALUES (500)", "UPDATE types SET id=id+1000 WHERE id<5", "DELETE FROM types WHERE id=1003",
+		"DELETE FROM parent WHERE id=1", "UPDATE parent SET id=3 WHERE id=2 AND NOT EXISTS (SELECT 1 FROM child WHERE p=2)",
+		"BEGIN", "INSERT INTO while_copying VALUES (2),(3)", "SAVEPOINT s", "INSERT INTO while_copying VALUES (4)", "ROLLBACK TO s", "UPDATE while_copying SET id=5 WHERE id=3", "COMMIT",
+		"BEGIN", "INSERT INTO while_copying VALUES (6)", "ROLLBACK",
+		"CREATE TABLE a1 (id INT PRIMARY KEY AUTO_INCREMENT, u INT UNIQUE, v VARCHAR(20) NOT NULL DEFAULT 'it''s, `x`', g INT AS (u*2) VIRTUAL, s INT AS (u+1) STORED, KEY kg (g), KEY fx ((u+5)), CONSTRAINT c1 CHECK (u<1000)) AUTO_INCREMENT=50",
+		"INSERT INTO a1 (u) VALUES (1),(2),(3)", "INSERT INTO a1 (u,v) VALUES (1,'x') ON DUPLICATE KEY UPDATE v='dup'", "REPLACE INTO a1 (u,v) VALUES (2,'rep')",
+		"INSERT INTO a1 (u) VALUES (4),(5) RETURNING id",
+		"ALTER TABLE a1 ADD COLUMN n1 INT NOT NULL DEFAULT 3 AFTER id, ADD COLUMN n2 DATETIME(3) NULL COMMENT 'a, b', RENAME COLUMN v TO w",
+		"ALTER TABLE a1 MODIFY n2 DATETIME(3) FIRST, DROP COLUMN s, ADD KEY kw (w(5), n1 DESC), ALTER INDEX kg INVISIBLE",
+		"ALTER TABLE a1 RENAME INDEX kw TO kw2, DROP KEY fx, DROP CHECK c1, ADD CONSTRAINT c2 CHECK (u<2000) NOT ENFORCED, COMMENT='new', MODIFY w VARCHAR(30) DEFAULT 'q'",
+		"ALTER TABLE a1 RENAME COLUMN n1 TO n2x, RENAME COLUMN n2 TO n1", "ALTER TABLE a1 ALTER CHECK c2 ENFORCED", "ALTER TABLE a1 ADD FULLTEXT KEY ft (w)",
+		"INSERT INTO a1 (u,w) VALUES (9,'full text')", "ALTER TABLE a1 DROP KEY ft, CHANGE n1 z DATE", "ALTER TABLE a1 CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+		"ALTER TABLE a1 MODIFY id BIGINT NOT NULL, DROP PRIMARY KEY, ADD PRIMARY KEY (u, id)", "ALTER TABLE a1 RENAME TO a2, ADD COLUMN last INT",
+		"CREATE INDEX i1 ON a2 (z)", "DROP INDEX i1 ON a2", "ALTER TABLE child DROP FOREIGN KEY fk", "ALTER TABLE child ADD CONSTRAINT fk2 FOREIGN KEY (p) REFERENCES parent(id) ON UPDATE SET NULL",
+		"RENAME TABLE while_copying TO later.moved, a2 TO a1, audit TO audit2", "CREATE OR REPLACE TABLE a1 (x INT)", "INSERT INTO a1 VALUES (1),(1),(2)", "DELETE FROM a1 WHERE x=1 LIMIT 1", "ALTER TABLE a1 ADD PRIMARY KEY (x)", "ALTER TABLE a1 DROP PRIMARY KEY",
+		"CREATE TABLE cs AS SELECT id, n FROM big WHERE id<50", "CREATE TABLE lk LIKE types", "INSERT INTO lk SELECT * FROM types", "TRUNCATE TABLE cs",
+		"CREATE OR REPLACE VIEW a AS SELECT 1 one", "ALTER VIEW a AS SELECT 'x\\'y' AS `two ``2`", "DROP VIEW z", "DROP TRIGGER t2", "DROP FUNCTION f", "CREATE FUNCTION f(x VARCHAR(10)) RETURNS VARCHAR(20) DETERMINISTIC RETURN CONCAT(x,'\\n')",
+		"CREATE TRIGGER t0 BEFORE INSERT ON types FOR EACH ROW SET NEW.c0=1", "CREATE TRIGGER t00 BEFORE INSERT ON types FOR EACH ROW PRECEDES t0 SET NEW.c0=2",
+		"DROP TRIGGER t1", "ALTER DATABASE later COLLATE utf8mb4_bin", "CREATE TABLE later.y (v VARCHAR(10))", "INSERT INTO types (id) VALUES (600)",
+		"SET sql_mode='ANSI_QUOTES,NO_BACKSLASH_ESCAPES,PIPES_AS_CONCAT'", `CREATE TABLE "q" ("x y" VARCHAR(10) DEFAULT 'a\b' COMMENT 'c\')`, `CREATE PROCEDURE "p2"() SELECT "x y" || 'a\' FROM "q"`, `CREATE VIEW "v2" AS SELECT "x y" || '\' AS c FROM "q"`, "SET sql_mode=DEFAULT",
+		"CREATE TEMPORARY TABLE tmp (id INT)", "INSERT INTO tmp VALUES (1)", "INSERT INTO a1 SELECT id+10 FROM tmp", "DROP TEMPORARY TABLE tmp",
+		"SET timestamp=1700000000", "CREATE TABLE ts (id INT PRIMARY KEY, t TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6))", "INSERT INTO ts (id) VALUES (1)", "SET timestamp=DEFAULT", "UPDATE ts SET id=2",
+		"CREATE TABLE gone (id INT)", "DROP TABLE gone, lk", "CREATE DATABASE gone", "DROP DATABASE gone",
+	)
+	same()
+	if t.Failed() {
+		return
+	}
+
+	// Without the log, and the errors of a replica that lacks something.
+	run("SET sql_log_bin=0", "CREATE TABLE secret (id INT)", "INSERT INTO a1 VALUES (99)", "DROP TABLE secret", "DELETE FROM a1 WHERE x=99", "SET sql_log_bin=1")
+	same()
+
+	// The other server goes on when the first one stops.
+	if h := one(t, fun, "SHOW REPLICAS"); !strings.Contains(h, one(t, my, "SELECT @@server_uuid")) {
+		t.Error(h)
+	}
+	exec(t, my, "STOP REPLICA")
+	host, port, _ := net.SplitHostPort(c.addrs[1])
+	exec(t, my, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s", host, port))
+	exec(t, my, "START REPLICA")
+	c.stops[0]()
+	one1.Close()
+	fun = c.conns[1]
+	exec(t, fun, "INSERT INTO d.a1 VALUES (1234)")
+	same()
+
+	if long {
+		// More than fits into one entry of FoundationDB, and new files.
+		exec(t, fun, "CREATE TABLE d.wide (id INT PRIMARY KEY, b LONGTEXT)")
+		for i := range 5 {
+			exec(t, fun, fmt.Sprintf("INSERT INTO d.wide VALUES (%d, REPEAT('%d', 900000))", i, i))
+		}
+		same()
+	}
+	at := strings.Split(one(t, fun, "SHOW BINARY LOG STATUS"), "|")
+	if files := rows(t, fun, "SHOW BINARY LOGS"); files[len(files)-1] != at[0]+"|"+at[1]+"|No" {
+		t.Error(files, at)
+	}
+	// By position
+	follow(t, my, c.addrs[1], fmt.Sprintf("SOURCE_AUTO_POSITION=0, SOURCE_LOG_FILE='%s', SOURCE_LOG_POS=%s", at[0], at[1]))
+	exec(t, fun, "CREATE DATABASE bypos")
+	exec(t, fun, "CREATE TABLE bypos.x (id INT PRIMARY KEY)")
+	exec(t, fun, "INSERT INTO bypos.x VALUES (3)")
+	for i := 0; ; i++ {
+		var n int
+		if my.QueryRow("SELECT id FROM bypos.x").Scan(&n) == nil && n == 3 {
+			break
+		}
+		if i > 200 {
+			t.Fatal("not replicated by position: ", statusOf(t, my, "Last_IO_Error"), statusOf(t, my, "Last_SQL_Error"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// A log that begins anew does not have what an empty replica needs.
+	exec(t, fun, "SET GLOBAL fundb_binlog=OFF")
+	exec(t, fun, "INSERT INTO bypos.x VALUES (4)")
+	exec(t, fun, "SET GLOBAL fundb_binlog=ON")
+	follow(t, my, c.addrs[1], "SOURCE_AUTO_POSITION=1")
+	for i := 0; statusOf(t, my, "Last_IO_Errno") != "13114" && statusOf(t, my, "Last_IO_Errno") != "1236"; i++ {
+		if i > 200 {
+			t.Fatal("no error: ", statusOf(t, my, "Last_IO_Error"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	exec(t, my, "STOP REPLICA")
+}

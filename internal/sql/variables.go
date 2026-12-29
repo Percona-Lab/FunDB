@@ -14,6 +14,7 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
+	"github.com/Percona-Lab/FunDB/internal/binlog"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -36,6 +37,9 @@ type Settings struct {
 	AuthPlugin string
 	// Secret is the key for passwords of other servers, nil if there is none.
 	Secret []byte
+
+	log      *binlog.Log // see binlog
+	replicas sync.Map    // *Session to replicaHost
 }
 
 // Sessions returns the sessions with a connection.
@@ -184,6 +188,21 @@ func init() {
 	fixed("gtid_mode", str("ON"))
 	fixed("enforce_gtid_consistency", str("ON"))
 	flag(1, "sql_log_bin")
+	text(binlogMode, "OFF")
+	count("binlog_expire_logs_seconds", store.DefaultLogExpire, 0, math.MaxUint32)
+	fixed("log_bin", store.IntValue(0))
+	fixed("binlog_checksum", str("CRC32"))
+	fixed("binlog_row_metadata", str("FULL"))
+	fixed("binlog_row_image", str("FULL"))
+	fixed("binlog_row_value_options", str(""))
+	fixed("binlog_transaction_compression", store.IntValue(0))
+	fixed("log_bin_basename", str("binlog"))
+	fixed("max_binlog_size", store.IntValue(binlog.FileSize))
+	fixed("log_replica_updates", store.IntValue(1))
+	fixed("log_slave_updates", store.IntValue(1))
+	for _, n := range []string{"log_bin", "binlog_transaction_compression", "log_replica_updates", "log_slave_updates"} {
+		sysVars[n].kind = 'b'
+	}
 	sysVars["sql_log_bin"].scope = 's'
 	count("thread_cache_size", 9, 0, 16384)
 	count("max_connections", 151, 1, 100000)
@@ -199,6 +218,7 @@ func init() {
 	sysVars["innodb_read_only"].kind = 'b'
 	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
 		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_slave_pos gtid_executed server_uuid gtid_mode enforce_gtid_consistency
+		fundb_binlog binlog_expire_logs_seconds log_bin binlog_checksum binlog_row_metadata log_bin_basename max_binlog_size log_replica_updates log_slave_updates
 		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
 		sysVars[n].scope = 'g'
 	}
@@ -238,9 +258,14 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	}
 	switch name {
-	case "gtid_executed", "gtid_purged":
+	case "gtid_executed":
 		text, err := s.executedGTIDs()
 		return store.StringValue(text), err
+	case "gtid_purged":
+		text, err := s.purgedGTIDs()
+		return store.StringValue(text), err
+	case binlogMode, "log_bin", "binlog_expire_logs_seconds":
+		return s.binlogSetting(name)
 	case "gtid_slave_pos":
 		text, err := s.mariaPosition()
 		return store.StringValue(text), err
@@ -551,6 +576,13 @@ var completionTypes = []string{"NO_CHAIN", "CHAIN", "RELEASE"}
 
 func (s *Session) setGlobal(name string, val store.Value) error {
 	switch name {
+	case binlogMode:
+		return s.switchBinlog(strings.ToUpper(val.String()))
+	case "binlog_expire_logs_seconds":
+		return toMySQL(s.db.ChangeBinlog(func(b *store.Binlog) (*store.LogMark, bool, error) {
+			b.Expire = int64(val.N)
+			return nil, b.Copying, nil
+		}))
 	case bulkLoad:
 		s.global.BulkLoad.Store(val.N != 0)
 		return nil
@@ -627,6 +659,16 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		return nil
 	case bulkLoad:
 		s.bulkLoad = val.N != 0
+		return nil
+	case "sql_log_bin":
+		if s.txn != nil {
+			return mysql.NewError(1694, "Cannot modify @@session.sql_log_bin inside a transaction")
+		}
+		if !s.mayConfigure() {
+			return mysql.NewDefaultError(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR, "SUPER or SYSTEM_VARIABLES_ADMIN")
+		}
+		s.unlogged = val.N == 0
+		s.settings[name] = val
 		return nil
 	case "transaction_read_only", "tx_read_only":
 		s.readOnly = val.N != 0

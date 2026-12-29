@@ -137,7 +137,7 @@ func (r *returned) result(res *mysql.Result) (*mysql.Result, error) {
 // REPLACE, and that after a SELECT, whose last table seems to have an alias. It
 // returns nil if query is something else.
 func (s *Session) parseReturning(query string) []ast.StmtNode {
-	l := &lexer{text: query}
+	l := &lexer{text: query, mode: s.modes.parser}
 	first := l.next()
 	replaces := first.is("REPLACE")
 	if !replaces && !first.is("INSERT") {

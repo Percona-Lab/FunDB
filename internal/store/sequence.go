@@ -163,7 +163,9 @@ func (d *DB) ReplaceTable(schema, from, to string) error {
 				return ErrTableExists
 			}
 			t.dropTable(old)
+			t.define(Definition{Kind: TablesDropped, Names: [][2]string{{schema, to}}})
 		}
+		t.define(Definition{Kind: TablesRenamed, Renames: [][4]string{{schema, from, schema, to}}})
 		for n, tab := range now {
 			if tab == nil {
 				t.clear(d.ks.table(n[0], n[1]))

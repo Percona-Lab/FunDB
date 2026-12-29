@@ -299,6 +299,7 @@ type rowChange struct {
 	table *Table
 	key   fdb.Key
 	row   Row
+	old   Row  // what the transaction found there, nil if nothing; not set in behind
 	added int8 // to the number of rows
 }
 

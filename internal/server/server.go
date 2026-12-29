@@ -67,6 +67,7 @@ func (s *Server) Serve(l net.Listener) error {
 	s.protocol.MaxAllowedPacket = sql.MaxAllowedPacket
 	s.settings.Memory = s.Memory
 	s.settings.Start()
+	s.settings.OpenLog(s.DB)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	defer func() { close(done); wg.Wait() }()
@@ -74,6 +75,7 @@ func (s *Server) Serve(l net.Listener) error {
 	if s.Secret != nil {
 		s.settings.Secret = sql.SecretKey(s.Secret)
 	}
+	wg.Go(func() { s.settings.MaintainLog(done) })
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	for {
 		c, err := l.Accept()

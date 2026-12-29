@@ -28,9 +28,11 @@ const maxStatementRetries = 30
 // Session is one client connection. It implements server.Handler; the
 // protocol library calls it from a single goroutine.
 type Session struct {
-	db     *store.DB
-	conn   *server.Conn // nil during the handshake
-	parser *parser.Parser
+	db *store.DB
+	// unlogged is SET sql_log_bin = 0.
+	unlogged bool
+	conn     *server.Conn // nil during the handshake
+	parser   *parser.Parser
 
 	login      Login
 	acting     identity // whose rights count: those of the account or of a definer
@@ -191,6 +193,7 @@ func NewSession(db *store.DB, global *Settings) *Session {
 	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
 		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
 		settings: map[string]store.Value{}}
+	s.db = db.Logged(s.logged)
 	s.parser.SetSQLMode(modes.parser)
 	s.interrupt.Store(newInterrupt())
 	s.isolation = global.value("transaction_isolation").String()
@@ -238,6 +241,7 @@ var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8m
 func (s *Session) Close() {
 	if s.conn != nil {
 		s.global.sessions.remove(s)
+		s.global.replicas.Delete(s)
 	}
 	if s.txn != nil {
 		s.txn.Rollback()
@@ -297,7 +301,7 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 	if nodes, err = s.parseSQL(query); err == nil {
 		return nodes, nil, nil
 	}
-	changed, cuts, wrong := rewrite(query)
+	changed, cuts, wrong := rewrite(query, s.modes.parser)
 	if wrong != nil {
 		return nil, nil, wrong
 	}
@@ -319,7 +323,7 @@ func (s *Session) parse(query string) (*statement, error) {
 	if c, end, err := s.parseCustom(query); err != nil {
 		return nil, err
 	} else if c != nil {
-		if l := (&lexer{text: query, at: end}); l.next().kind != 0 {
+		if l := (&lexer{text: query, at: end, mode: s.modes.parser}); l.next().kind != 0 {
 			if t := l.next(); t.kind != 0 {
 				return nil, syntaxError(query[t.at:])
 			}
@@ -587,6 +591,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return nil, toMySQL(err)
 	}
 	defer tx.Close()
+	tx.Unlogged = s.unlogged
 	s.canQueue = !st.changes()
 	defer s.endTurn()
 	for try := 1; ; try++ {
@@ -725,6 +730,7 @@ func (s *Session) begin() error {
 		return toMySQL(err)
 	}
 	tx.Several()
+	tx.Unlogged = s.unlogged
 	s.txn = tx
 	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
 	s.nextReadOnly = false
@@ -827,12 +833,12 @@ func (s *Session) HandleMultiQuery(query string, more func(*mysql.Result) error)
 func (s *Session) split(query string) (list []string) {
 	for strings.Contains(query, ";") {
 		_, end, _ := s.parseCustom(query)
-		l := &lexer{text: query, at: end}
+		l := &lexer{text: query, at: end, mode: s.modes.parser}
 		t := l.next()
 		for t.kind != 0 && (t.kind != 'c' || t.text != ";") {
 			t = l.next()
 		}
-		if t.kind == 0 || (&lexer{text: query, at: l.at}).next().kind == 0 {
+		if t.kind == 0 || (&lexer{text: query, at: l.at, mode: s.modes.parser}).next().kind == 0 {
 			break
 		}
 		list = append(list, query[:t.at])
@@ -914,12 +920,4 @@ func (s *Session) HandleStmtClose(context any) error {
 // HandleFieldList implements server.Handler.
 func (s *Session) HandleFieldList(string, string) ([]*mysql.Field, error) {
 	return nil, unsupported("COM_FIELD_LIST")
-}
-
-// HandleOtherCommand implements server.Handler.
-func (s *Session) HandleOtherCommand(cmd byte, _ []byte) error {
-	if cmd == mysql.COM_SET_OPTION {
-		return unsupported("multiple statements")
-	}
-	return mysql.NewDefaultError(mysql.ER_UNKNOWN_COM_ERROR)
 }

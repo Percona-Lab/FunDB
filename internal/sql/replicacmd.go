@@ -43,7 +43,13 @@ func (p *spParser) replication(t token) *custom {
 		name, named := p.channel()
 		p.end()
 		return replicationStatement("REPLICATION_SLAVE_ADMIN", func(s *Session) error { return s.runChannels(name, named, t.is("START")) })
+	case t.is("PURGE"):
+		return p.purgeLogs()
 	case t.is("RESET"):
+		if p.accept("MASTER") || p.accept("BINARY", "LOGS", "AND", "GTIDS") {
+			p.end()
+			return replicationStatement("BINLOG_ADMIN", (*Session).resetBinlog)
+		}
 		if replica() {
 			all := p.accept("ALL")
 			name, named := p.channel()
@@ -51,6 +57,9 @@ func (p *spParser) replication(t token) *custom {
 			return replicationStatement("REPLICATION_SLAVE_ADMIN", func(s *Session) error { return s.resetChannels(name, named, all) })
 		}
 	case t.is("SHOW"):
+		if c := p.showLog(); c != nil {
+			return c
+		}
 		if replica() && p.accept("STATUS") {
 			name, named := p.channel()
 			p.end()
@@ -459,7 +468,7 @@ func yn01(b bool) int {
 }
 
 // executedGTIDs is the value of gtid_executed: the transactions that arrived
-// through any channel.
+// through any channel, and those of the binary log.
 func (s *Session) executedGTIDs() (string, error) {
 	list, all, err := s.db.Replication()
 	if err != nil {
@@ -468,6 +477,11 @@ func (s *Session) executedGTIDs() (string, error) {
 	if ofMariaDB(all) {
 		all = ""
 	}
+	own, err := s.binlog().Executed()
+	if err != nil {
+		return "", toMySQL(err)
+	}
+	all = joinGTIDs(all, own.String())
 	for _, c := range list {
 		if strings.Contains(c.Position.GTIDs, ":") {
 			all = joinGTIDs(all, c.Position.GTIDs)

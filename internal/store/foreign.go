@@ -72,23 +72,3 @@ func (t *Txn) touch(c *Catalog, keys []*ForeignKey) error {
 	}
 	return nil
 }
-
-// AlterForeignKeys changes the foreign keys of a table.
-func (d *DB) AlterForeignKeys(schema, name string, fn func(*Txn, *Catalog, *Table) ([]*ForeignKey, error)) error {
-	return d.ddl(func(t *Txn, c *Catalog) error {
-		tab := c.Table(schema, name)
-		if tab == nil {
-			return ErrNoTable
-		}
-		keys, err := fn(t, c, tab)
-		if err != nil {
-			return err
-		}
-		def := *tab
-		def.ForeignKeys = keys
-		if err := t.touch(c, keys); err != nil {
-			return err
-		}
-		return t.putTable(schema, name, &def)
-	})
-}

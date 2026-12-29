@@ -136,6 +136,7 @@ func (d *DB) PutRoutine(r Routine, alter, replace bool, creator AccountName) err
 			return err
 		}
 		t.set(d.ks.routine(r.Schema, r.Kind, r.Name), b)
+		t.define(Definition{Kind: RoutineCreated, Schema: r.Schema, Name: r.Name, Routine: &r, Replace: c.Routine(r.Schema, r.Kind, r.Name) != nil})
 		if by := c.Account(creator); alter || by == nil || (by.Global|by.OnSchema(r.Schema))&RoutinePrivileges == RoutinePrivileges {
 			return nil
 		}
@@ -149,9 +150,11 @@ func (d *DB) PutRoutine(r Routine, alter, replace bool, creator AccountName) err
 // DropRoutine removes a routine.
 func (d *DB) DropRoutine(schema, kind, name string) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
-		if c.Routine(schema, kind, name) == nil {
+		r := c.Routine(schema, kind, name)
+		if r == nil {
 			return ErrNoRoutine
 		}
+		t.define(Definition{Kind: RoutineDropped, Schema: schema, Name: name, Routine: r})
 		t.clear(d.ks.routine(schema, kind, name))
 		return t.forgetRoutines(c, schema, routineKey(kind, name))
 	})
@@ -161,18 +164,21 @@ func (d *DB) DropRoutine(schema, kind, name string) error {
 // others of the table, given their names.
 // With replace set, it takes the place of one with the same name.
 func (d *DB) CreateTrigger(schema, table string, g Trigger, replace bool, at func([]*Trigger) (int, error)) error {
-	return d.changeTriggers(schema, table, func(c *Catalog, def *Table) error {
+	return d.changeTriggers(schema, table, func(t *Txn, c *Catalog, def *Table) error {
+		replaced := false
 		if tab, old := c.Trigger(schema, g.Name); old != nil {
 			if !replace || tab.Name != table {
 				return ErrTriggerExists
 			}
 			def.Triggers = slices.DeleteFunc(slices.Clone(def.Triggers), func(o *Trigger) bool { return o.Name == old.Name })
+			replaced = true
 		}
 		i, err := at(def.Triggers)
 		if err != nil {
 			return err
 		}
 		def.Triggers = slices.Insert(slices.Clone(def.Triggers), i, &g)
+		t.define(Definition{Kind: TriggerCreated, Schema: schema, Name: g.Name, Old: def, Trigger: &g, Replace: replaced})
 		return nil
 	})
 }
@@ -186,11 +192,12 @@ func (d *DB) DropTrigger(schema, name string) error {
 		}
 		def := *tab
 		def.Triggers = slices.DeleteFunc(slices.Clone(tab.Triggers), func(o *Trigger) bool { return o == g })
+		t.define(Definition{Kind: TriggerDropped, Schema: schema, Name: name, Old: tab, Trigger: g})
 		return t.putTable(schema, tab.Name, &def)
 	})
 }
 
-func (d *DB) changeTriggers(schema, table string, fn func(*Catalog, *Table) error) error {
+func (d *DB) changeTriggers(schema, table string, fn func(*Txn, *Catalog, *Table) error) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
 		tab := c.Table(schema, table)
 		switch {
@@ -200,7 +207,7 @@ func (d *DB) changeTriggers(schema, table string, fn func(*Catalog, *Table) erro
 			return ErrNotView
 		}
 		def := *tab
-		if err := fn(c, &def); err != nil {
+		if err := fn(t, c, &def); err != nil {
 			return err
 		}
 		return t.putTable(schema, table, &def)

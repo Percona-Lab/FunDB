@@ -121,7 +121,7 @@ func sameTables(t *testing.T, a, b *sql.DB, schema string) {
 		t.Fatalf("tables %q and %q", x, y)
 	}
 	for _, n := range x {
-		q := "SELECT * FROM `" + schema + "`.`" + n + "`"
+		q := "SELECT * FROM " + name(schema) + "." + name(n)
 		p, r := rows(t, a, q), rows(t, b, q)
 		slices.Sort(p)
 		slices.Sort(r)

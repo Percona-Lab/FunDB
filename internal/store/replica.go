@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"hash/crc32"
@@ -291,27 +292,28 @@ func (d *DB) Update(fn func(*Txn) error) error { return d.update(fn) }
 // Identity returns what tells this keyspace from others in replication, as
 // server_uuid and server_id. All servers of a keyspace have the same.
 func (d *DB) Identity() (id string, number uint32, err error) {
-	if x := d.identity.Load(); x != nil {
-		return x.uuid, x.number, nil
-	}
-	key := d.ks.key("m", "uuid")
-	err = d.update(func(t *Txn) error {
-		b, err := t.tr.Get(key).Get()
+	x := d.identity.Load()
+	if x == nil {
+		key := d.ks.key("m", "uuid")
+		err = d.update(func(t *Txn) error {
+			b, err := t.tr.Get(key).Get()
+			if err != nil {
+				return err
+			}
+			if id = string(b); b == nil {
+				id = uuid.NewString()
+				t.set(key, []byte(id))
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			return "", 0, err
 		}
-		if id = string(b); b == nil {
-			id = uuid.NewString()
-			t.set(key, []byte(id))
-		}
-		return nil
-	})
-	if err != nil {
-		return "", 0, err
+		x = &identity{id, crc32.ChecksumIEEE([]byte(id))>>1 | 1<<30} // unlike the small ones that people choose
+		d.identity.Store(x)
 	}
-	number = crc32.ChecksumIEEE([]byte(id))>>1 | 1<<30 // unlike the small ones that people choose
-	d.identity.Store(&identity{id, number})
-	return id, number, nil
+	s, err := d.Binlog()
+	return cmp.Or(s.UUID, x.uuid), x.number, err
 }
 
 type identity struct {

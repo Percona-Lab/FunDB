@@ -215,7 +215,7 @@ func temporary(n ast.StmtNode) bool {
 func quoteName(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
 
 func quoteText(s string) string {
-	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`, "\n", `\n`, "\r", `\r`, "\x00", `\0`).Replace(s) + "'"
 }
 
 func (s *Session) createTableText(t *store.Table) string {
@@ -352,6 +352,8 @@ func ddlError(err error, schema, name string) error {
 		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
 	case errors.Is(err, store.ErrTableTooBig):
 		return unsupported("this change of a table with more than a few megabytes of data")
+	case errors.Is(err, store.ErrLogCopying):
+		return mysql.NewError(mysql.ER_LOCK_WAIT_TIMEOUT, "Table '"+name+"' is being copied to the binary log; try again when @@fundb_binlog is ON")
 	case errors.Is(err, store.ErrNoIndex):
 		return mysql.NewDefaultError(mysql.ER_CANT_DROP_FIELD_OR_KEY, name)
 	}

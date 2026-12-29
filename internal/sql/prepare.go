@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -151,6 +152,7 @@ func (t token) is(word string) bool { return t.kind == 'w' && strings.EqualFold(
 type lexer struct {
 	text string
 	at   int
+	mode pmysql.SQLMode // for quotes
 }
 
 func isWord(c byte) bool {
@@ -160,7 +162,7 @@ func isWord(c byte) bool {
 func (l *lexer) quoted(q byte) {
 	for l.at++; l.at < len(l.text); l.at++ {
 		switch c := l.text[l.at]; {
-		case c == '\\' && q != '`':
+		case c == '\\' && q != '`' && !l.mode.HasNoBackslashEscapesMode() && !(q == '"' && l.mode.HasANSIQuotesMode()):
 			l.at++
 		case c == q:
 			if l.at+1 < len(l.text) && l.text[l.at+1] == q {
@@ -200,7 +202,7 @@ func (l *lexer) next() token {
 			} else {
 				l.at = len(s)
 			}
-		case c == '`':
+		case c == '`', c == '"' && l.mode.HasANSIQuotesMode():
 			l.quoted(c)
 			return token{'q', s[start:l.at], start}
 		case c == '\'' || c == '"':

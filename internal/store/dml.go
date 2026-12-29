@@ -325,6 +325,7 @@ type Batch struct {
 	overlay map[string][]byte // nil value: cleared
 	order   []string
 	changes []rowChange
+	ends    []originMark
 }
 
 // NewBatch returns an empty batch for one statement.
@@ -356,7 +357,7 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 			b.put(tab.partKey(k, i), nil)
 		}
 	}
-	b.changes = append(b.changes, rowChange{tab, k, row, added(old, row)})
+	b.changes = append(b.changes, rowChange{tab, k, row, old, added(old, row)})
 }
 
 // taken reports whether key k exists, given the pending read of its stored
@@ -556,7 +557,10 @@ func (b *Batch) Apply() {
 	if b.tx.split {
 		b.tx.behind = append(b.tx.behind, b.changes...)
 	}
-	if b.tx.keep {
+	for _, e := range b.ends {
+		b.tx.origins = append(b.tx.origins, originMark{len(b.tx.changes) + e.changes, e.origin})
+	}
+	if b.tx.keep || b.tx.catalog == nil || b.tx.logs() {
 		b.tx.changes = append(b.tx.changes, b.changes...)
 	}
 	for _, k := range b.order {

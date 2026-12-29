@@ -53,11 +53,13 @@ type DB struct {
 	*engine
 	// guard, if not nil, runs in every transaction that changes definitions.
 	guard func(*Txn) error
+	// describe, if not nil, tells what the binary log says about them.
+	describe Describe
 }
 
 // Guarded returns the same database for somebody whose DDL statements are only
 // allowed while guard has no objections.
-func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard} }
+func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard, d.describe} }
 
 type engine struct {
 	handles []fdb.Database
@@ -205,6 +207,12 @@ type Txn struct {
 	changes []rowChange
 	tallies []tally // for Commit
 
+	// For the binary log, along with changes.
+	Unlogged   bool // replicas are not to know what the transaction does
+	statements []Statement
+	origins    []originMark
+	ready      []LogItem
+
 	// readers read at the same version through other client threads.
 	readers []fdb.Transaction
 
@@ -241,6 +249,8 @@ func (t *Txn) start() {
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
 	t.using, t.used, t.tallies = nil, nil, nil
+	t.log, t.reads, t.changes = nil, nil, nil
+	t.statements, t.origins, t.ready = nil, nil, nil
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
@@ -285,6 +295,9 @@ func (t *Txn) Commit() error {
 			}
 		}
 		if err := t.addTallies(); err != nil {
+			return err
+		}
+		if err := t.appendLog(); err != nil {
 			return err
 		}
 		if err := t.tr.Commit().Get(); err != nil {
@@ -341,6 +354,8 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
+	binlog := tr.Get(d.ks.binlog())
+	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
 		return nil, err
@@ -379,6 +394,11 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 			return nil, fmt.Errorf("table %s.%s has no schema", schema, name)
 		}
 		s.Tables[name] = def
+	}
+	if b, err := binlog.Get(); err != nil {
+		return nil, err
+	} else if c.Binlog, err = decodeBinlog(b); err != nil {
+		return nil, err
 	}
 	if kvs, err = routines.GetSliceWithError(); err != nil {
 		return nil, err

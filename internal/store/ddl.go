@@ -103,6 +103,7 @@ func (d *DB) CreateSchema(name string, coll Collation) error {
 		if c.Schemas[name] != nil {
 			return ErrSchemaExists
 		}
+		t.define(Definition{Kind: SchemaCreated, Schema: name, Collation: coll})
 		return t.putSchema(name, Schema{Collation: coll})
 	})
 }
@@ -113,6 +114,7 @@ func (d *DB) AlterSchema(name string, coll Collation) error {
 		if c.Schemas[name] == nil {
 			return ErrNoSchema
 		}
+		t.define(Definition{Kind: SchemaAltered, Schema: name, Collation: coll})
 		return t.putSchema(name, Schema{Collation: coll})
 	})
 }
@@ -138,6 +140,7 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 		}
 		t.clearRange(prefixRange(d.ks.key("m", "p", name)))
 		t.clear(d.ks.schema(name))
+		t.define(Definition{Kind: SchemaDropped, Schema: name})
 		return t.forgetRoutines(c, name, "")
 	})
 	return n, err
@@ -173,6 +176,9 @@ func (d *DB) createTable(schema, name string, def Table, autoStart uint64, repla
 		if err := t.newTableID(&def); err != nil {
 			return err
 		}
+		def.LogCopy = LogComplete
+		bound := def.Bound(schema, name)
+		t.define(Definition{Kind: TableCreated, Schema: schema, Name: name, New: bound, Start: autoStart, Replace: replace})
 		if autoStart > 1 {
 			t.set(d.ks.autoIncrement(def.ID), binary.BigEndian.AppendUint64(nil, autoStart))
 		}
@@ -212,6 +218,10 @@ func (d *DB) TruncateTable(schema, name string) error {
 		if err := t.newTableID(&def); err != nil {
 			return err
 		}
+		if def.LogCopy == LogCopying {
+			def.LogCopy = LogComplete
+		}
+		t.define(Definition{Kind: TableTruncated, Schema: schema, Name: name})
 		return t.putTable(schema, name, &def)
 	})
 }
@@ -252,6 +262,7 @@ func (d *DB) RenameTables(renames [][4]string) error {
 				return err
 			}
 		}
+		t.define(Definition{Kind: TablesRenamed, Renames: renames})
 		return nil
 	})
 }
@@ -394,6 +405,10 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		if err != nil {
 			return err
 		}
+		if cur.LogCopy == LogCopying && ch.Convert != nil {
+			return ErrLogCopying // the keys may change, and with them what has been copied
+		}
+		ch.Def.LogCopy = cur.LogCopy
 		if err := t.change(cur, ch); err != nil {
 			return err
 		}
@@ -422,6 +437,7 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 				return err
 			}
 		}
+		t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: cur, New: ch.Def.Bound(schema, name)})
 		return t.putTable(schema, name, ch.Def)
 	})
 }
@@ -566,8 +582,15 @@ func (d *DB) DropTables(names [][2]string, ifExists bool) (missing [][2]string, 
 		if len(missing) > 0 && !ifExists {
 			return ErrNoTable
 		}
+		var gone [][2]string
 		for _, tab := range found {
 			t.dropTable(tab)
+			if tab.Sequence == nil {
+				gone = append(gone, [2]string{tab.Schema, tab.Name})
+			}
+		}
+		if len(gone) > 0 {
+			t.define(Definition{Kind: TablesDropped, Names: gone})
 		}
 		return nil
 	})
@@ -608,7 +631,7 @@ func (d *DB) alter(schema, name string, id int64, fn func(*Txn, *Table) error) e
 func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error)) error {
 	var ix Index
 	var tableID int64
-	err := d.alter(schema, name, 0, func(t *Txn, def *Table) (err error) {
+	err := d.quiet().alter(schema, name, 0, func(t *Txn, def *Table) (err error) {
 		if ix, err = build(def); err != nil {
 			return err
 		}
@@ -631,6 +654,9 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			for _, x := range def.Indexes {
 				if x.ID == ix.ID {
 					x.State = IndexPublic
+					before := *def
+					before.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), func(o *Index) bool { return o == x })
+					t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before.Bound(schema, name), New: def.Bound(schema, name)})
 					return nil
 				}
 			}
@@ -638,7 +664,7 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 		})
 	}
 	if err != nil {
-		if e := d.dropIndex(schema, name, tableID, ix.Name); e != nil && !errors.Is(e, ErrNoTable) &&
+		if e := d.quiet().dropIndex(schema, name, tableID, ix.Name); e != nil && !errors.Is(e, ErrNoTable) &&
 			!errors.Is(e, ErrNoIndex) && !errors.Is(e, ErrTableChanged) {
 			err = fmt.Errorf("%w (and index %s could not be removed: %v)", err, ix.Name, e)
 		}
@@ -748,10 +774,12 @@ func (d *DB) dropIndex(schema, name string, tableID int64, index string) error {
 		if ix == nil {
 			return ErrNoIndex
 		}
+		before := def.Bound(schema, name)
 		same := func(x *Index) bool { return x == ix }
-		def.Indexes = slices.DeleteFunc(def.Indexes, same)
+		def.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), same)
 		def.FullText = slices.DeleteFunc(slices.Clone(def.FullText), same)
 		t.clearRange(prefixRange(d.ks.index(def.ID, ix.ID)))
+		t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before, New: def.Bound(schema, name)})
 		return nil
 	})
 }

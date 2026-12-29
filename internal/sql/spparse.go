@@ -165,7 +165,7 @@ type spError struct{ error }
 
 func newSpParser(s *Session, text string) *spParser {
 	p := &spParser{s: s, text: text}
-	l := &lexer{text: text}
+	l := &lexer{text: text, mode: s.modes.parser}
 	for {
 		t := l.next()
 		p.toks = append(p.toks, t)
@@ -239,7 +239,7 @@ func (p *spParser) expect(words ...string) {
 
 func (t token) name() string {
 	if t.kind == 'q' {
-		return strings.ReplaceAll(t.text[1:len(t.text)-1], "``", "`")
+		return strings.ReplaceAll(t.text[1:len(t.text)-1], t.text[:1]+t.text[:1], t.text[:1])
 	}
 	return t.text
 }
@@ -932,7 +932,7 @@ func (p *spParser) statementText() string {
 }
 
 func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
-	l := &lexer{text: text}
+	l := &lexer{text: text, mode: p.s.modes.parser}
 	first, second := l.next(), l.next()
 	inner := p.prog.kind != store.Procedure && p.prog.kind != ""
 	commits := func() { p.failWith(1422, "Explicit or implicit commit is not allowed in stored function or trigger.") }

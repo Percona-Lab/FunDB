@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 )
 
 // ownErrors are errors that the parser finds but which MySQL reports with their
@@ -62,9 +63,9 @@ func misplacedInto(query string) bool {
 
 // rewrite changes what the parser does not know into something it does. It
 // returns the text as it is if there is nothing to change.
-func rewrite(query string) (string, []cut, error) {
+func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 	var toks []token
-	l := &lexer{text: query}
+	l := &lexer{text: query, mode: mode}
 	for t := l.next(); t.kind != 0; t = l.next() {
 		toks = append(toks, t)
 	}

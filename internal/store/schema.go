@@ -183,6 +183,7 @@ type Table struct {
 	Indexes     []*Index  `json:"indexes,omitempty"`
 	NextIndexID int64     `json:"next_index_id"`
 	Counting    Counting  `json:"counting,omitempty"`
+	LogCopy     LogCopy   `json:"log_copy,omitempty"`
 	// FullText are FULLTEXT indexes, which are remembered but not built.
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was
@@ -321,6 +322,7 @@ type Catalog struct {
 	Schemas map[string]*Schema
 	// Accounts are in the order in which they apply to clients.
 	Accounts []*Account
+	Binlog   Binlog
 	shared   *Catalog // see Shared
 
 	childOnce sync.Once
@@ -352,6 +354,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
 //	(ks, "m", "u", user, host)              account with its privileges (JSON)
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
+//	(ks, "o", ...)                          binary log, see binlog.go
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
 //	(ks, "r", tableID, pk...)               row
 //	(ks, "b", tableID, pk..., n)            n-th part of a large row
