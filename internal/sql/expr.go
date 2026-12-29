@@ -108,8 +108,9 @@ func constant(v store.Value) *expr {
 type planner struct {
 	session *Session
 	catalog *store.Catalog
-	schema  string // current database
-	params  []typ  // empty while a statement is being prepared
+	access  *rights // whose rights count; nil if no tables can be named
+	schema  string  // current database
+	params  []typ   // empty while a statement is being prepared
 	// volatile tells that the plan depends on variables, so that it cannot be
 	// used again.
 	volatile  bool
@@ -300,6 +301,9 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 				return e, err
 			}
 			continue
+		}
+		if err := at.block.sources[src].cols[col].secret; err != nil {
+			return nil, err
 		}
 		if s.inside && (s.nearest < 0 || depth < s.nearest) {
 			s.nearest = depth
@@ -1266,8 +1270,16 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			}
 			return store.StringValue(s.schema)
 		})
-	case "user", "current_user", "session_user", "system_user":
-		return info(textType, func(s *Session) store.Value { return store.StringValue(s.conn.GetUser() + "@%") })
+	case "user", "session_user", "system_user":
+		return info(textType, func(s *Session) store.Value { return store.StringValue(s.login.User + "@" + s.login.Host) })
+	case "current_user":
+		name := func(s *Session) store.AccountName { return s.acting.name }
+		if s.access != nil { // of the definer of a view
+			name = func(*Session) store.AccountName { return s.access.name }
+		}
+		return info(textType, func(s *Session) store.Value { return store.StringValue(name(s).String()) })
+	case "current_role":
+		return info(textType, func(s *Session) store.Value { return store.StringValue(s.currentRoles()) })
 	case "connection_id":
 		return info(typ{kind: store.Uint, notNull: true}, func(s *Session) store.Value {
 			return store.UintValue(uint64(s.conn.ConnectionID()))

@@ -41,16 +41,18 @@ var (
 // What FunDB does not aim for: server administration, replication, storage
 // engine internals and character sets other than Unicode.
 var (
-	skipTest = regexp.MustCompile(`^(ctype_|rpl_|binlog|mysqld|mysqldump|mysqlbinlog|mysqladmin|mysqlcheck|mysqlpump|mysqlslap|mysqlshow|mysql_|audit|plugin|ssl|tls|openssl|innodb|ndb|perfschema|events|grant|roles?_|role|shutdown|upgrade|dd_|component|keyring|secondary_engine|xa|partition|persist|resource_group|histogram|opt_hints|optimizer_trace|opt_trace|myisam|merge|archive|csv|blackhole|federated|validate_password|connection_control|firewall|windows|lowercase|lock_backup|log_|slow_log|general_log|query_cache|unsafe_binlog|invisible_pk|clone|restart|dedicated|caching_sha2|sha256|user_|gis|spatial|st_|geometry|srs|fulltext|repair|warnings_engine|ps_ddl1|read_only|super_read|status|key_cache|error_log|named_pipe|shm|skip_|varia|system_mysql|information_schema_(routines|keywords)|foreign_key_debug|debug|no_binlog|bootstrap|connect|init_|loaddata|outfile|join_outer_innodb_debug|server_|hypergraph_|sys_|tablespace|encryption|ds_mrr|table_definition|temptable|acl_|proxy|locale|signal_handling|parser_stack|file_contents|feature|mtr_)`)
-	skipStmt = regexp.MustCompile(`(?is)^\s*(shutdown|restart|kill|install|uninstall|reset|purge|change|start\s+(replica|slave|group)|stop|flush|grant|revoke|(create|drop|alter|rename)\s+(user|role|server|event|tablespace|undo|logfile|resource|spatial|library)|set\s+(persist|password|default|role|resource|(session\s+)?(debug|optimizer_trace|sql_log_bin|binlog|gtid|pseudo|innodb))|(set\s+(@@)?global)|clone|cache|load|lock\s+instance|unlock\s+instance|binlog|xa|show\s+(binary|binlog|master|replica|slave|engine|plugins|privileges|grants|profile|events|relaylog|global|status|session\s+status|open|processlist|full\s+processlist|parse_tree)|explain|desc(ribe)?\s+(select|update|delete|insert|format|extended|analyze)|import|alter\s+instance|check|repair|optimize|checksum|analyze|help)`)
+	skipTest = regexp.MustCompile(`^(ctype_|rpl_|binlog|mysqld|mysqldump|mysqlbinlog|mysqladmin|mysqlcheck|mysqlpump|mysqlslap|mysqlshow|mysql_|audit|plugin|ssl|tls|openssl|innodb|ndb|perfschema|events|shutdown|upgrade|dd_|component|keyring|secondary_engine|xa|partition|persist|resource_group|histogram|opt_hints|optimizer_trace|opt_trace|myisam|merge|archive|csv|blackhole|federated|validate_password|connection_control|firewall|windows|lowercase|lock_backup|log_|slow_log|general_log|query_cache|unsafe_binlog|invisible_pk|clone|restart|dedicated|caching_sha2|sha256|user_limits|user_if_exists|gis|spatial|st_|geometry|srs|fulltext|repair|warnings_engine|ps_ddl1|read_only|super_read|status|key_cache|error_log|named_pipe|shm|skip_|varia|system_mysql|information_schema_(routines|keywords)|foreign_key_debug|debug|no_binlog|bootstrap|connect|init_|loaddata|outfile|join_outer_innodb_debug|server_|hypergraph_|sys_|tablespace|encryption|ds_mrr|table_definition|temptable|proxy|locale|signal_handling|parser_stack|file_contents|feature|mtr_)`)
+	skipStmt = regexp.MustCompile(`(?is)^\s*(shutdown|restart|kill|install|uninstall|reset|purge|change|start\s+(replica|slave|group)|stop|flush|(drop|alter|rename)\s+user.*\broot\b|set\s+password(\s+for\s+root.*)?\s*=|(create|drop|alter|rename)\s+(server|event|tablespace|undo|logfile|resource|spatial|library)|set\s+(persist|resource|(session\s+)?(debug|optimizer_trace|sql_log_bin|binlog|gtid|pseudo|innodb))|(set\s+(@@)?global)|clone|cache|load|lock\s+instance|unlock\s+instance|binlog|xa|show\s+(binary|binlog|master|replica|slave|engine|plugins|profile|events|relaylog|global|status|session\s+status|open|processlist|full\s+processlist|parse_tree)|explain|desc(ribe)?\s+(select|update|delete|insert|format|extended|analyze)|import|alter\s+instance|check|repair|optimize|checksum|analyze|help)`)
 	skipText = regexp.MustCompile(`(?is)(debug_sync|performance_schema|mysql\.|mtr\.|sys\.|into\s+(outfile|dumpfile)|load_file|@@global|global\s+\w+\s*=|sleep\s*\(|benchmark\s*\(|get_lock|charset|character\s+set|_latin1|_ucs2|_utf16|_koi8|_cp|_sjis|_big5|_gb|latin1|cp1251|\bstatus\b|partition\s+by|engine\s*=?\s*(ndb|csv|blackhole|archive|merge|mrg|federated)|optimizer_|geometry|st_\w+\(|point\s*\()`)
 	collate  = regexp.MustCompile(`(?i)collate\s*=?\s*\w+`)
 )
 
 type server struct {
-	db    *sql.DB
-	conns map[string]*sql.Conn
-	name  string
+	cfg    *mysql.Config
+	others []*sql.DB // of connect
+	db     *sql.DB
+	conns  map[string]*sql.Conn
+	name   string
 }
 
 func (s *server) conn(name string) (*sql.Conn, error) {
@@ -68,6 +70,12 @@ func (s *server) conn(name string) (*sql.Conn, error) {
 }
 
 func (s *server) closeAll() {
+	defer func() {
+		for _, db := range s.others {
+			db.Close()
+		}
+		s.others = nil
+	}()
 	for n, c := range s.conns {
 		c.Raw(func(any) error { return errBad }) // do not reuse the session
 		c.Close()
@@ -132,6 +140,35 @@ func (s *server) run(conn, query string) result {
 		} else {
 			delete(s.conns, conn) // the driver closed it
 		}
+	}
+	return r
+}
+
+// login is what a connect command says.
+type login struct{ user, password, schema string }
+
+// connect opens a connection as somebody else.
+func (s *server) connect(name string, l login) result {
+	cfg := s.cfg.Clone()
+	cfg.User, cfg.Passwd, cfg.DBName, cfg.AllowNativePasswords = l.user, l.password, l.schema, true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return result{code: 1, msg: err.Error()}
+	}
+	db := sql.OpenDB(connector)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := db.Conn(ctx)
+	if err == nil {
+		s.conns[name] = c
+		s.others = append(s.others, db)
+		return result{}
+	}
+	db.Close()
+	r := result{code: 1, msg: err.Error()}
+	var my *mysql.MySQLError
+	if errors.As(err, &my) {
+		r.code, r.msg = my.Number, my.Message
 	}
 	return r
 }
@@ -431,7 +468,30 @@ func (t *tester) command(l line, dashed bool) bool {
 		return true
 	}
 	if a, ok := cutWord(w, "connect"); ok {
-		t.conn = strings.TrimSpace(strings.Split(strings.Trim(a, "() ;"), ",")[0])
+		args := strings.Split(strings.Trim(t.expand(a), "() ;"), ",")
+		for i := range args {
+			args[i] = strings.Trim(args[i], " \"'`")
+		}
+		who := login{user: "root", schema: "test"}
+		for i, to := range []*string{&who.user, &who.password, &who.schema} {
+			if len(args) > i+2 && (i > 0 || args[i+2] != "") {
+				*to = args[i+2]
+			}
+		}
+		if who.schema == "" {
+			who.schema = "test"
+		} else if who.schema == "*NO-ONE*" {
+			who.schema = ""
+		}
+		m, f := t.m.connect(args[0], who), t.f.connect(args[0], who)
+		if m.code == 1044 && f.code == 1044 && len(args) < 5 { // MySQL's own runner lets everybody use test
+			who.schema = ""
+			m, f = t.m.connect(args[0], who), t.f.connect(args[0], who)
+		}
+		if m.code == 0 {
+			t.conn = args[0]
+		}
+		t.compare(l.no, "connect "+who.user, m, f)
 		return true
 	}
 	if a, ok := cutWord(w, "connection"); ok {
@@ -484,6 +544,10 @@ func (t *tester) statement(no int, q string) {
 	}
 	m := t.m.run(t.conn, q)
 	f := t.f.run(t.conn, q)
+	t.compare(no, q, m, f)
+}
+
+func (t *tester) compare(no int, q string, m, f result) {
 	for i := range f.rows { // the engine's name is not a difference
 		f.rows[i] = strings.ReplaceAll(f.rows[i], "FoundationDB", "InnoDB")
 	}
@@ -585,7 +649,7 @@ func main() {
 		}
 		cfg.MultiStatements, cfg.InterpolateParams, cfg.Logger, cfg.Collation = false, false, &mysql.NopLogger{}, "utf8mb4_0900_ai_ci"
 		c, _ := mysql.NewConnector(cfg)
-		return &server{db: sql.OpenDB(c), conns: map[string]*sql.Conn{}, name: name}
+		return &server{cfg: cfg, db: sql.OpenDB(c), conns: map[string]*sql.Conn{}, name: name}
 	}
 	f, m := open(*fundbDSN, "FunDB"), open(*mysqlDSN, "MySQL")
 	ran, same, complete := 0, 0, 0
@@ -649,5 +713,23 @@ func reset(s *server) {
 		c.ExecContext(ctx, "DROP DATABASE `"+strings.ReplaceAll(d, "`", "``")+"`")
 	}
 	c.ExecContext(ctx, "CREATE DATABASE test")
+	// The same accounts as in a new server.
+	rows, err = c.QueryContext(ctx, "SELECT user, host FROM mysql.user WHERE user NOT IN ('root','mysql.sys','mysql.session','mysql.infoschema') OR user='root' AND host NOT IN ('%','localhost')")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, s.name, err)
+		os.Exit(1)
+	}
+	var drop []string
+	for rows.Next() {
+		var u, h string
+		rows.Scan(&u, &h)
+		drop = append(drop, "`"+strings.ReplaceAll(u, "`", "``")+"`@`"+h+"`")
+	}
+	rows.Close()
+	for _, a := range drop {
+		c.ExecContext(ctx, "DROP USER "+a)
+	}
+	c.ExecContext(ctx, "CREATE USER IF NOT EXISTS root@localhost")
+	c.ExecContext(ctx, "GRANT ALL ON *.* TO root@localhost WITH GRANT OPTION")
 	c.Raw(func(any) error { return errBad })
 }

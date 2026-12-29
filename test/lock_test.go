@@ -303,7 +303,7 @@ func TestLocksAgainstMySQL(t *testing.T) {
 	if os.Getenv("MYSQL_DSN") == "" {
 		t.Skip("MYSQL_DSN is not set")
 	}
-	c, m := open(t, false), mysqlForTest(t, "fundb_locks")
+	c, m := open(t, false), mysqlForTest(t, scratch("fundb_locks"))
 	for name, steps := range lockScenarios {
 		t.Run(name, func(t *testing.T) {
 			fillLocks(t, c)

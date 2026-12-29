@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/auth"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -20,7 +21,10 @@ type custom struct {
 	create bool
 	keep   bool // it reads the diagnostics, which it therefore keeps
 	ddl    bool
-	run    func(s *Session, binary bool) (*mysql.Result, error)
+	// password tells that it sets the password of whoever runs it, which is
+	// possible when that has expired.
+	password bool
+	run      func(s *Session, binary bool) (*mysql.Result, error)
 }
 
 func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
@@ -31,7 +35,7 @@ func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
 // is none, and else how much of the text the statement takes.
 func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR") {
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET") {
 		return nil, 0, nil
 	}
 	p := newSpParser(s, text)
@@ -43,23 +47,20 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 
 func (p *spParser) custom() *custom {
 	start := p.i
-	switch t := p.next(); {
+	t := p.next()
+	if c := p.accounts(t); c != nil {
+		return c
+	}
+	switch {
 	case t.is("CREATE"):
-		definer := p.s.user() + "@%"
+		definer := p.s.acting.name.String()
 		if p.accept("DEFINER", "=") {
 			if p.accept("CURRENT_USER") {
 				if p.accept("(") {
 					p.expect(")")
 				}
 			} else {
-				name := p.next()
-				definer = userName(name.text)
-				if host := p.peek(); host.kind == 'v' {
-					definer += "@" + userName(host.text)
-					p.i++
-				} else {
-					definer += "@%"
-				}
+				definer = p.accountName().String()
 			}
 		}
 		kind := strings.ToUpper(p.next().text)
@@ -106,6 +107,9 @@ func (p *spParser) custom() *custom {
 			if err != nil {
 				return nil, err
 			}
+			if err := s.accessIn(c).needRoutine(store.AlterRoutine, schema, kind, name); err != nil {
+				return nil, err
+			}
 			old := c.Routine(schema, kind, name)
 			if old == nil {
 				return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, schema+"."+name)
@@ -123,7 +127,7 @@ func (p *spParser) custom() *custom {
 					def.Security = given.Security
 				}
 			}
-			return ok(0, 0), toMySQL(s.db.PutRoutine(def, true))
+			return ok(0, 0), toMySQL(s.db.PutRoutine(def, true, s.acting.name))
 		})
 		c.kind, c.ddl = kind, true
 		return c
@@ -156,13 +160,6 @@ func (p *spParser) end() {
 	if t := p.peek(); t.kind != 0 && t.text != ";" {
 		p.syntax()
 	}
-}
-
-func (s *Session) user() string {
-	if s.conn == nil {
-		return "root"
-	}
-	return s.conn.GetUser()
 }
 
 // characteristics reads what stands between the parameters and the body.
@@ -223,6 +220,8 @@ func (p *spParser) alterView() *custom {
 		}
 		p.i++
 	}
+	options := p.text[from:p.peek().at]
+	says := func(word string) bool { return strings.Contains(strings.ToUpper(options), word) }
 	schema, name := p.qualified()
 	st, err := p.s.parse("CREATE OR REPLACE " + p.text[from:])
 	if err != nil {
@@ -234,13 +233,29 @@ func (p *spParser) alterView() *custom {
 		if err != nil {
 			return nil, err
 		}
-		switch t := c.Table(schema, name); {
-		case t == nil:
+		if err := s.accessIn(c).needTable(store.CreateView|store.Drop, schema, name); err != nil {
+			return nil, err
+		}
+		t := c.Table(schema, name)
+		if t == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
-		case t.View == nil:
+		} else if t.View == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_OBJECT, schema, name, "VIEW")
 		}
-		return s.createView(view)
+		view := *view // what is not said stays as it is
+		if d := view.Definer; d == nil || d.CurrentUser && !says("DEFINER") {
+			n := store.ParseAccountName(t.View.Definer)
+			view.Definer = &auth.UserIdentity{Username: n.User, Hostname: n.Host}
+		}
+		if t.View.Security == "INVOKER" && !says("SECURITY") {
+			view.Security = ast.SecurityInvoker
+		}
+		if t.View.Algorithm == "MERGE" && !says("ALGORITHM") {
+			view.Algorithm = ast.AlgorithmMerge
+		} else if t.View.Algorithm == "TEMPTABLE" && !says("ALGORITHM") {
+			view.Algorithm = ast.AlgorithmTemptable
+		}
+		return s.createView(&view)
 	})
 	for p.peek().kind != 0 && p.peek().text != ";" {
 		p.i++
@@ -277,6 +292,20 @@ func (p *spParser) maintenance(what string) *custom {
 		c, err := s.catalog()
 		if err != nil {
 			return nil, err
+		}
+		a := s.accessIn(c)
+		for _, n := range names {
+			var err error
+			if t := c.Table(n[0], n[1]); t != nil && t.Temporary {
+				continue
+			} else if what == "check" {
+				err = a.guard(n[0], n[1], t).need(store.Select)
+			} else {
+				err = a.needTable(store.Select|store.Insert, n[0], n[1])
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 		var rows []store.Row
 		for _, n := range names {
@@ -373,10 +402,17 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 	p.characteristics(&def)
 	def.Body = p.body()
 	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		a, err := s.rights()
+		if err == nil {
+			err = cmp.Or(a.needSchema(store.CreateRoutine, schema), s.mayDefine(definer))
+		}
+		if err != nil {
+			return nil, err
+		}
 		def.Mode = s.modeText()
 		def.Created = s.now().UTC().Truncate(time.Second)
 		def.Altered = def.Created
-		err := s.db.PutRoutine(def, false)
+		err = s.db.PutRoutine(def, false, s.acting.name)
 		switch {
 		case errors.Is(err, store.ErrRoutineExists):
 			exists := mysql.NewDefaultError(mysql.ER_SP_ALREADY_EXISTS, kind, name)
@@ -440,6 +476,9 @@ func (p *spParser) createTrigger(definer string, quiet bool) *custom {
 		p.fail(mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema))
 	}
 	t := c.Table(schema, table)
+	if err := cmp.Or(p.s.accessIn(c).needTable(store.TriggerPrivilege, schema, table), p.s.mayDefine(definer)); err != nil {
+		p.fail(err)
+	}
 	switch {
 	case t == nil:
 		// The body is parsed later, when the statement fails anyway.
@@ -502,12 +541,26 @@ func (p *spParser) checkRows(from int) {
 }
 
 func (s *Session) dropProgram(kind, schema, name string, quiet bool) (*mysql.Result, error) {
-	var err error
+	c, err := s.catalog()
+	if err != nil {
+		return nil, err
+	}
+	a := s.accessIn(c)
 	missing := mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, schema+"."+name)
 	if kind == "TRIGGER" {
+		if t, g := c.Trigger(schema, name); g != nil {
+			if err := a.needTable(store.TriggerPrivilege, schema, t.Name); err != nil {
+				return nil, err
+			}
+		} else if err := a.needSchema(store.TriggerPrivilege, schema); err != nil {
+			return nil, err
+		}
 		err = s.db.DropTrigger(schema, name)
 		missing = mysql.NewDefaultError(mysql.ER_TRG_DOES_NOT_EXIST)
 	} else {
+		if err := a.needRoutine(store.AlterRoutine, schema, kind, name); err != nil {
+			return nil, err
+		}
 		err = s.db.DropRoutine(schema, kind, name)
 	}
 	if errors.Is(err, store.ErrNoRoutine) || errors.Is(err, store.ErrNoTrigger) {
@@ -521,8 +574,7 @@ func (s *Session) dropProgram(kind, schema, name string, quiet bool) (*mysql.Res
 }
 
 func definerText(definer string) string {
-	name, host, _ := strings.Cut(definer, "@")
-	return "DEFINER=" + quoteName(name) + "@" + quoteName(host)
+	return "DEFINER=" + quotedName(store.ParseAccountName(definer))
 }
 
 func routineText(r *store.Routine) string {
@@ -555,23 +607,31 @@ func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Re
 	if err != nil {
 		return nil, err
 	}
+	a := s.accessIn(c)
 	x := &ast.ShowStmt{}
 	if kind == "TRIGGER" {
 		t, g := c.Trigger(schema, name)
 		if g == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_TRG_DOES_NOT_EXIST)
 		}
+		if a.needTable(store.TriggerPrivilege, schema, t.Name) != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR, "TRIGGER")
+		}
 		l := fixed("Trigger sql_mode SQL character_set_client collation_connection Database Created", []store.Row{
 			listed(g.Name, g.Mode, triggerText(t, g), charsetName, cmp.Or(g.Collation, collationName), collationName, clockText(g.Created))})
 		return s.list(l.rename(2, "SQL Original Statement").rename(5, "Database Collation"), x, nil, binary)
 	}
-	r := c.Routine(schema, kind, name)
+	r := a.visible(c).Routine(schema, kind, name)
 	if r == nil {
 		return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, name)
 	}
+	text := any(nil)
+	if !r.Closed {
+		text = routineText(r)
+	}
 	title := kind[:1] + strings.ToLower(kind[1:])
 	l := fixed(title+" sql_mode Create character_set_client collation_connection Database", []store.Row{
-		listed(r.Name, r.Mode, routineText(r), charsetName, cmp.Or(r.Collation, collationName), collationName)})
+		listed(r.Name, r.Mode, text, charsetName, cmp.Or(r.Collation, collationName), collationName)})
 	return s.list(l.rename(2, "Create "+title).rename(5, "Database Collation"), x, nil, binary)
 }
 
@@ -683,7 +743,7 @@ func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Ro
 			}
 		}
 		row := append([]any{r.Name, catalog, r.Schema, r.Name, r.Kind}, returns...)
-		row = append(row, full, "SQL", r.Body, nil, "SQL", "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
+		row = append(row, full, "SQL", routineBody(r), nil, "SQL", "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
 			r.Mode, r.Comment, r.Definer, charsetName, cmp.Or(r.Collation, collationName), collationName)
 		rows = append(rows, listed(row...))
 	}

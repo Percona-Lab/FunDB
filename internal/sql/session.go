@@ -32,6 +32,11 @@ type Session struct {
 	conn   *server.Conn // nil during the handshake
 	parser *parser.Parser
 
+	login     Login
+	acting    identity // whose rights count: those of the account or of a definer
+	accesses  map[identity]*rights
+	accessFor *store.Catalog // that accesses are for
+
 	schema       string
 	autocommit   bool
 	isolation    string         // level of new transactions
@@ -229,6 +234,7 @@ type statement struct {
 	names  *spScope                    // of the stored program it is in
 
 	catalog *store.Catalog // what the plan was made for
+	access  *rights        // and for whom
 	types   []typ
 	plan    plan
 	uses    []*store.Table
@@ -311,7 +317,8 @@ func (s *Session) parse(query string) (*statement, error) {
 // planFor returns the statement's plan for catalog c and parameters args,
 // which are nil while the statement is being prepared.
 func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (plan, error) {
-	current := st.plan != nil && st.catalog == c && len(st.types) == len(args) && !slices.ContainsFunc(st.stats, (*store.Statistics).Stale)
+	rights := s.accessIn(c)
+	current := st.plan != nil && st.catalog == c && st.access == rights && len(st.types) == len(args) && !slices.ContainsFunc(st.stats, (*store.Statistics).Stale)
 	for i, a := range args {
 		if !current {
 			break
@@ -329,7 +336,7 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		}
 		types[i].notNull = false
 	}
-	pl := &planner{session: s, catalog: c, schema: st.schema, params: types, args: args, names: st.names}
+	pl := &planner{session: s, catalog: c, access: rights, schema: st.schema, params: types, args: args, names: st.names}
 	p, err := pl.plan(st.node)
 	if err != nil {
 		return nil, err
@@ -339,7 +346,7 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		st.plan = nil
 		return p, nil
 	}
-	st.plan, st.catalog, st.types = p, c, types
+	st.plan, st.catalog, st.access, st.types = p, c, rights, types
 	st.stats = nil
 	for _, s := range pl.stats {
 		if s != nil {
@@ -403,6 +410,11 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 // step runs a statement of the client or of a stored program and keeps its
 // diagnostics.
 func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
+	if s.login.Expired {
+		if c, isCustom := st.node.(*custom); !isCustom || !c.password {
+			return nil, mysql.NewError(erMustChange, "You must reset your password using ALTER USER statement before executing this statement.")
+		}
+	}
 	if !readsDiagnostics(st.node) {
 		s.diag = nil
 	}
@@ -689,7 +701,10 @@ func (s *Session) UseDB(name string) error {
 	if err != nil {
 		return err
 	}
-	if c.Schemas[name] == nil && !strings.EqualFold(name, "information_schema") {
+	if err := s.accessIn(c).needAny(name); err != nil {
+		return err
+	}
+	if c.Schemas[name] == nil && !strings.EqualFold(name, "information_schema") && name != "mysql" {
 		return mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, name)
 	}
 	s.useSchema(name)

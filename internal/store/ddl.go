@@ -133,7 +133,7 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 		}
 		t.clearRange(prefixRange(d.ks.key("m", "p", name)))
 		t.clear(d.ks.schema(name))
-		return nil
+		return t.forgetRoutines(c, name, "")
 	})
 	return n, err
 }

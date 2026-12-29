@@ -318,6 +318,7 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
+	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
 		return nil, err
@@ -360,5 +361,11 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 	if kvs, err = routines.GetSliceWithError(); err != nil {
 		return nil, err
 	}
-	return c, d.loadRoutines(c, kvs)
+	if err := d.loadRoutines(c, kvs); err != nil {
+		return nil, err
+	}
+	if kvs, err = accounts.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	return c, d.loadAccounts(c, kvs)
 }

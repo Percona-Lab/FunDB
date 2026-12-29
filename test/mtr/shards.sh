@@ -23,10 +23,10 @@ stop() {
 }
 trap stop EXIT
 for i in $(seq 0 $((N - 1))); do
-  D=$OUT/s$i; rm -rf "$D"; mkdir -p "$D/data" "$D/logs"
+  D=$OUT/s$i; rm -rf "$D"; mkdir -p "$D/data" "$D/logs" "$D/run"; chmod 777 "$D/run"
   docker rm -f "fundb-mtr-$i" > /dev/null 2>&1
-  docker run -d --name "fundb-mtr-$i" --network host --tmpfs /var/lib/mysql -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:8.4}" \
-    --port=$((13400 + i)) --mysqlx=OFF --skip-log-bin --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF --secure-file-priv= --innodb-buffer-pool-size=128M > /dev/null || exit 1
+  docker run -d --name "fundb-mtr-$i" --network host --tmpfs /var/lib/mysql -v "$(realpath "$D")/run:/var/run/mysqld" -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:8.4}" \
+    --port=$((13400 + i)) --mysqlx=OFF --mysql-native-password=ON --skip-log-bin --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF --secure-file-priv= --innodb-buffer-pool-size=128M > /dev/null || exit 1
   echo "m$i:m$i@127.0.0.1:$((14800 + i))" > "$D/fdb.cluster"
   "$FDB/fdbserver" -p "127.0.0.1:$((14800 + i))" -C "$D/fdb.cluster" -d "$D/data" -L "$D/logs" --memory 2GiB --cache-memory 200MiB > /dev/null 2>&1 &
   PIDS+=($!)
@@ -42,7 +42,7 @@ for i in $(seq 0 $((N - 1))); do
 done
 RUNS=()
 for i in $(seq 0 $((N - 1))); do
-  "$OUT/mtr" -fundb "root@tcp(127.0.0.1:$((13500 + i)))/" -mysql "root@tcp(127.0.0.1:$((13400 + i)))/" -suite "$TESTS" -shard "$i/$N" -o "$OUT/s$i/d.tsv" "$@" > "$OUT/s$i/run.log" 2>&1 &
+  "$OUT/mtr" -fundb "root@tcp(127.0.0.1:$((13500 + i)))/" -mysql "root@unix($(realpath "$OUT")/s$i/run/mysqld.sock)/" -suite "$TESTS" -shard "$i/$N" -o "$OUT/s$i/d.tsv" "$@" > "$OUT/s$i/run.log" 2>&1 &
   RUNS+=($!)
 done
 wait "${RUNS[@]}"

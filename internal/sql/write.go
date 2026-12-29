@@ -159,7 +159,21 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 			return nil, err
 		}
 	}
-	t := s.block.sources[0].table
+	into := s.block.sources[0]
+	if err := into.need(store.Insert); err != nil {
+		return nil, err
+	}
+	if x.IsReplace {
+		if err := into.need(store.Delete); err != nil {
+			return nil, err
+		}
+	}
+	if len(x.OnDuplicate) > 0 {
+		if err := into.need(store.Update); err != nil {
+			return nil, err
+		}
+	}
+	t := into.table
 	if t == nil {
 		return nil, unsupported("inserting into this kind of table")
 	}
@@ -235,6 +249,14 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return slices.ContainsFunc(src.cols, func(c sourceColumn) bool { return c.computed != nil && !c.hidden })
 	}) {
 		return nil, notInsertable(s.block.sources[0].alias)
+	}
+	for _, c := range pl.cols {
+		if err := into.needColumn(store.Insert, c); err != nil {
+			if len(x.Columns) == 0 {
+				err = into.guards[0].error(into.guards[0].deniedTable("INSERT", into.guards[0].name))
+			}
+			return nil, err
+		}
 	}
 	lists := x.Lists
 	if q, isSelect := x.Select.(*ast.SelectStmt); isSelect && q.Kind == ast.SelectStmtKindValues && q.OrderBy == nil && q.Limit == nil && q.With == nil && pl.from == nil {
@@ -410,6 +432,9 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 			}
 			return nil, givenGenerated(t.Columns[c], t)
 		}
+		if err := s.block.sources[src].needColumn(store.Update, c); err != nil {
+			return nil, err
+		}
 		a := assignment{src: src, col: c}
 		if d, isDefault := as.Expr.(*ast.DefaultExpr); isDefault && d.Name == nil {
 			if a.expr, err = s.defaultOf(t, c); err != nil {
@@ -447,8 +472,20 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 		return nil, err
 	}
 	pl := &updatePlan{block: s.block, ignore: x.IgnoreErr, programs: map[int]*program{}}
+	if len(s.block.sources) == 1 {
+		if err := s.block.sources[0].need(store.Update); err != nil {
+			return nil, err
+		}
+	}
 	if pl.set, err = s.assignments(x.List); err != nil {
 		return nil, err
+	}
+	for i, src := range s.block.sources {
+		if !slices.ContainsFunc(pl.set, func(a assignment) bool { return a.src == i }) {
+			if err := src.need(store.Select); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, a := range pl.set {
 		if v := s.block.sources[a.src].joinView; v != nil {
@@ -532,6 +569,15 @@ func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
 				return nil, mysql.NewDefaultError(mysql.ER_UNKNOWN_TABLE, n.Name.O, "MULTI DELETE")
 			}
 			pl.from = append(pl.from, i)
+		}
+	}
+	for i, src := range s.block.sources {
+		want := store.Select
+		if slices.Contains(pl.from, i) {
+			want = store.Delete
+		}
+		if err := src.need(want); err != nil {
+			return nil, err
 		}
 	}
 	for _, i := range pl.from {

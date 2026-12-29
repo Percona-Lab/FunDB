@@ -98,6 +98,7 @@ type sourceColumn struct {
 	generated     bool   // the name is the text of an expression
 	alias, schema string // of its table, if the source is joined
 	computed      *expr  // of a view that is being changed
+	secret        error  // for reading it, which is not allowed
 }
 
 // source is a table or derived table in FROM.
@@ -116,6 +117,7 @@ type source struct {
 	checks        []*expr                                       // WITH CHECK OPTION
 	number        int                                           // in its block, for a part of a join view
 	view          *store.Table                                  // what derived comes from
+	guards        []*guard                                      // of the table, preceded by those of the views that it is part of
 	joinView      *store.Table                                  // the join view that is being changed and that the table is a part of
 	parts         []member                                      // of a UNION or the like, for EXPLAIN
 	// isLateral tells that derived reads the sources in lateral, which are

@@ -46,6 +46,8 @@ type Routine struct {
 	Collation       string    `json:"collation,omitempty"` // of the connection that created it
 	Created         time.Time `json:"created"`
 	Altered         time.Time `json:"altered"`
+
+	Closed bool `json:"-"` // the reader may know that it exists, but not its body
 }
 
 // Trigger is run for each row that a statement changes.
@@ -115,8 +117,9 @@ func (d *DB) loadRoutines(c *Catalog, kvs []fdb.KeyValue) error {
 	return nil
 }
 
-// PutRoutine creates a routine, or changes one if alter is set.
-func (d *DB) PutRoutine(r Routine, alter bool) error {
+// PutRoutine creates a routine, or changes one if alter is set. The account of
+// whoever creates one may use and change it.
+func (d *DB) PutRoutine(r Routine, alter bool, creator AccountName) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
 		if c.Schemas[r.Schema] == nil {
 			return ErrNoSchema
@@ -132,7 +135,13 @@ func (d *DB) PutRoutine(r Routine, alter bool) error {
 			return err
 		}
 		t.set(d.ks.routine(r.Schema, r.Kind, r.Name), b)
-		return nil
+		if by := c.Account(creator); alter || by == nil || (by.Global|by.OnSchema(r.Schema))&RoutinePrivileges == RoutinePrivileges {
+			return nil
+		}
+		return t.changeAccounts(c, func(_ *Catalog, a *Accounts) error {
+			a.Edit(creator).GrantRoutine(r.Schema, r.Kind, r.Name, RoutinePrivileges)
+			return nil
+		})
 	})
 }
 
@@ -143,7 +152,7 @@ func (d *DB) DropRoutine(schema, kind, name string) error {
 			return ErrNoRoutine
 		}
 		t.clear(d.ks.routine(schema, kind, name))
-		return nil
+		return t.forgetRoutines(c, schema, routineKey(kind, name))
 	})
 }
 

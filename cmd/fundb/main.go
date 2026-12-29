@@ -3,8 +3,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -18,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-
-	"github.com/go-mysql-org/go-mysql/server"
 
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/sql"
@@ -38,15 +34,16 @@ func run() error {
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
 	cluster := flag.String("cluster-file", "", "FoundationDB cluster file (default: FoundationDB's own search path)")
 	keyspace := flag.String("keyspace", "fundb", "name that separates this instance's data in the cluster")
-	user := flag.String("user", "root", "user name clients log in with")
-	authPlugin := flag.String("auth-plugin", "caching_sha2_password", "caching_sha2_password or mysql_native_password")
+	user := flag.String("user", "root", "administrator that is created when there are no accounts yet")
+	reset := flag.Bool("reset-password", false, "give -user the password in FUNDB_PASSWORD and all it takes to log in")
+	authPlugin := flag.String("auth-plugin", "caching_sha2_password", "how new accounts log in: caching_sha2_password or mysql_native_password")
 	cert := flag.String("tls-cert", "", "PEM certificate; enables TLS")
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
 	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe password of -user is taken from the environment variable FUNDB_PASSWORD.\n\n")
+		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -71,9 +68,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if ip := net.ParseIP(host); password == "" && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("refusing to listen on %s without a password; set FUNDB_PASSWORD", *listen)
-	}
+	ip := net.ParseIP(host)
+	public := host != "localhost" && (ip == nil || !ip.IsLoopback())
 	var tlsConfig *tls.Config
 	if *cert != "" {
 		c, err := tls.LoadX509KeyPair(*cert, *key)
@@ -82,20 +78,30 @@ func run() error {
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{c}, MinVersion: tls.VersionTLS12}
 	}
-	// Protects caching_sha2_password logins on connections without TLS.
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return err
-	}
-	auth := server.NewInMemoryAuthenticationHandler(*authPlugin)
-	if err := auth.AddUser(*user, password); err != nil {
-		return err
-	}
 	db, err := store.Open(store.Options{
 		ClusterFile: *cluster, Keyspace: *keyspace, ClientThreads: *threads, ClientLibrary: *library,
 	})
 	if err != nil {
 		return err
+	}
+	s, err := fundb.New(db, *authPlugin, tlsConfig)
+	if err != nil {
+		return err
+	}
+	s.Memory = *memory
+	c, err := db.Current()
+	if err != nil {
+		return err
+	}
+	if len(c.Accounts) == 0 && public && password == "" {
+		return fmt.Errorf("refusing to listen on %s without a password; set FUNDB_PASSWORD", *listen)
+	}
+	admin, err := fundb.Prepare(db, *user, password, *authPlugin, *reset)
+	if err != nil {
+		return err
+	}
+	if admin != nil && len(admin.Hash) == 0 && public {
+		return fmt.Errorf("refusing to listen on %s while %s has no password; set FUNDB_PASSWORD and use -reset-password", *listen, admin.Name)
 	}
 	if *debugListen != "" {
 		go func() { slog.Error("debug listener", "error", http.ListenAndServe(*debugListen, nil).Error()) }()
@@ -111,12 +117,6 @@ func run() error {
 		l.Close()
 	}()
 	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", sql.Version)
-	s := &fundb.Server{
-		DB:       db,
-		Protocol: server.NewServer(sql.Version, 255, *authPlugin, rsaKey, tlsConfig),
-		Auth:     auth,
-		Memory:   *memory,
-	}
 	return s.Serve(l)
 }
 

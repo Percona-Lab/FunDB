@@ -2,9 +2,14 @@
 package server
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,23 +22,46 @@ import (
 
 // Server serves one FunDB keyspace.
 type Server struct {
-	DB       *store.DB
-	Protocol *server.Server
-	Auth     server.AuthenticationHandler
+	DB *store.DB
 
 	// Memory is how large the heap may grow before statements that need more
 	// fail, 0 for any size.
 	Memory int64
 
-	settings sql.Settings
+	protocol  *server.Server
+	logins    sync.Map // net.Conn to *login
+	passwords sync.Map // store.AccountName to remembered
+	settings  sql.Settings
 }
+
+// New returns a server whose accounts log in with plugin unless they say
+// something else. tlsConfig may be nil.
+func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
+	if !slices.Contains(sql.AuthPlugins, plugin) {
+		return nil, errors.New("unknown authentication plugin " + plugin)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{DB: db}
+	s.settings.AuthPlugin = plugin
+	p, err := newProvider(s, key)
+	if err != nil {
+		return nil, err
+	}
+	s.protocol = server.NewServerWithAuth(sql.Version, 255, plugin, key, tlsConfig, p)
+	return s, nil
+}
+
+func (s *Server) plugin() string { return s.settings.AuthPlugin }
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
-	if err := s.Protocol.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
+	if err := s.protocol.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
 		return err
 	}
-	s.Protocol.MaxAllowedPacket = sql.MaxAllowedPacket
+	s.protocol.MaxAllowedPacket = sql.MaxAllowedPacket
 	s.settings.Memory = s.Memory
 	done := make(chan struct{})
 	defer close(done)
@@ -61,7 +89,10 @@ func (s *Server) handle(nc net.Conn) {
 	session.Hangup = func() { nc.Close() }
 	session.Gone = func() bool { return gone(nc) }
 	defer session.Close()
-	conn, err := s.Protocol.NewCustomizedConn(nc, s.Auth, session)
+	l := s.newLogin(nc, session)
+	s.logins.Store(nc, l)
+	defer s.logins.Delete(nc)
+	conn, err := s.protocol.NewCustomizedConn(nc, l, session)
 	if err != nil {
 		slog.Info("connection rejected", "remote", nc.RemoteAddr().String(), "error", err.Error())
 		return

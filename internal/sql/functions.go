@@ -197,7 +197,7 @@ var functions map[string]function
 var otherFunctions = strings.Fields("version database schema user current_user session_user system_user connection_id last_insert_id found_rows row_count " +
 	"now current_timestamp localtime localtimestamp utc_timestamp coalesce ifnull if nullif abs pow power mod round truncate floor ceil ceiling concat " +
 	"length octet_length char_length character_length trim rand uuid date_add date_sub adddate subdate timestampadd timestampdiff extract unix_timestamp " +
-	"curtime current_time utc_time uuid_short current_role sysdate char_func grouping curdate current_date utc_date")
+	"curtime current_time utc_time uuid_short sysdate char_func grouping curdate current_date utc_date")
 
 // shortID is the last result of UUID_SHORT(): a random number for the server,
 // when it started and a counter, as in MySQL.
@@ -890,11 +890,6 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		return &expr{typ: t, src: -1, deps: perRow, eval: func(*env) (store.Value, error) {
 			return store.UintValue(shortID.Add(1)), nil
 		}}, true, nil
-	case "current_role":
-		if len(x.Args) > 0 {
-			return nil, true, wrong
-		}
-		return constant(store.StringValue("NONE")), true, nil
 	case "uuid":
 		if len(x.Args) > 0 {
 			return nil, true, wrong

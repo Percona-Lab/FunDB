@@ -317,7 +317,9 @@ type Schema struct {
 type Catalog struct {
 	version []byte
 	Schemas map[string]*Schema
-	shared  *Catalog // see Shared
+	// Accounts are in the order in which they apply to clients.
+	Accounts []*Account
+	shared   *Catalog // see Shared
 
 	childOnce sync.Once
 	children  map[[2]string][]Child
@@ -346,6 +348,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "s", schema)                  schema marker
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
+//	(ks, "m", "u", user, host)              account with its privileges (JSON)
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
 //	(ks, "r", tableID, pk...)               row

@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"net"
 	"runtime"
 	"runtime/metrics"
 	"slices"
@@ -232,6 +233,11 @@ func (s *Session) kill(x *ast.KillStmt) (*mysql.Result, error) {
 	}
 	for _, o := range s.global.sessions.list() {
 		if uint64(o.conn.ConnectionID()) == id {
+			if a, err := s.rights(); err != nil {
+				return nil, err
+			} else if o.login.Account != s.login.Account && a.needGlobal("", store.Super, "CONNECTION_ADMIN") != nil {
+				return nil, mysql.NewError(mysql.ER_KILL_DENIED_ERROR, "You are not owner of thread "+itoa(int(id)))
+			}
 			o.Kill(!x.Query)
 			if err := s.interrupted(); err != nil {
 				return nil, err
@@ -244,7 +250,12 @@ func (s *Session) kill(x *ast.KillStmt) (*mysql.Result, error) {
 
 // processes lists the connections to this server.
 func (s *Session) processes(full bool) (rows []store.Row) {
+	a, err := s.rights()
+	all := err == nil && a.global()&store.Process != 0
 	for _, o := range s.global.sessions.list() {
+		if !all && o.login.Account != s.login.Account {
+			continue
+		}
 		var schema, info any
 		if n := o.shownSchema.Load(); n != nil && *n != "" {
 			schema = *n
@@ -252,13 +263,19 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 		command, state, seconds := "Sleep", "", 0
 		if a := o.activity.Load(); a != nil {
 			command, state, seconds = "Query", "executing", int(time.Since(a.since).Seconds())
-			q := a.query
+			q := withoutPasswords(a.query)
 			if r := []rune(q); !full && len(r) > 100 {
 				q = string(r[:100])
 			}
 			info = strings.TrimSpace(q)
 		}
-		rows = append(rows, listed(int(o.conn.ConnectionID()), o.conn.GetUser(), o.conn.RemoteAddr().String(), schema, command, seconds, state, info))
+		rows = append(rows, listed(int(o.conn.ConnectionID()), o.login.User, o.address(), schema, command, seconds, state, info))
 	}
 	return rows
+}
+
+// address is where the client comes from, as SHOW PROCESSLIST tells it.
+func (s *Session) address() string {
+	_, port, _ := net.SplitHostPort(s.conn.RemoteAddr().String())
+	return s.login.Host + ":" + port
 }

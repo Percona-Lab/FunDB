@@ -602,8 +602,8 @@ func (n *spDiagnostics) run(r *spRun) (spFlow, error) {
 }
 
 // within prepares the session for running a stored program and returns a
-// function that restores it.
-func (s *Session) within(f *spFrame, schema, mode string) (func(), error) {
+// function that restores it. The rights are those of definer, if there is one.
+func (s *Session) within(f *spFrame, schema, mode, definer string) (func(), error) {
 	before := struct {
 		frame    *spFrame
 		schema   string
@@ -613,7 +613,22 @@ func (s *Session) within(f *spFrame, schema, mode string) (func(), error) {
 		found    uint64
 		rowCount int64
 		points   []savepoint
-	}{s.frame, s.schema, s.modes, s.diag, s.lastInsertID, s.foundRows, s.rowCount, s.savepoints}
+		acting   identity
+	}{s.frame, s.schema, s.modes, s.diag, s.lastInsertID, s.foundRows, s.rowCount, s.savepoints, s.acting}
+	if definer != "" {
+		c := s.db.CachedCatalog() // which the caller has just read
+		if s.inner != nil {
+			var err error
+			if c, err = s.inner.tx.Catalog(); err != nil {
+				return nil, err
+			}
+		}
+		a, err := s.definer(c, definer)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { s.acting = a.identity }()
+	}
 	if s.inner != nil {
 		s.savepoints = nil
 	}
@@ -637,7 +652,7 @@ func (s *Session) within(f *spFrame, schema, mode string) (func(), error) {
 	s.calls = append(s.calls, f.kind+" "+strings.ToLower(f.name))
 	return func() {
 		s.schemas = s.schemas[:len(s.schemas)-1]
-		s.frame, s.schema, s.modes = before.frame, before.schema, before.modes
+		s.frame, s.schema, s.modes, s.acting = before.frame, before.schema, before.modes, before.acting
 		s.parser.SetSQLMode(s.modes.parser)
 		s.calls = s.calls[:len(s.calls)-1]
 		if s.inner != nil {
@@ -730,6 +745,15 @@ func wrongCount(kind, name string, want, got int) error {
 	return mysql.NewDefaultError(mysql.ER_SP_WRONG_NO_OF_ARGS, kind, name, want, got)
 }
 
+// definerOf returns with whose rights a routine runs, or nothing if they are
+// those of its caller.
+func definerOf(r *store.Routine) string {
+	if r.Security == "INVOKER" {
+		return ""
+	}
+	return r.Definer
+}
+
 // call runs a stored procedure.
 func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 	schema, name := x.Procedure.Schema.O, x.Procedure.FnName.O
@@ -741,6 +765,9 @@ func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 	}
 	c, err := s.current()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.accessIn(c).needRoutine(store.Execute, schema, store.Procedure, name); err != nil {
 		return nil, err
 	}
 	def := c.Routine(schema, store.Procedure, name)
@@ -808,7 +835,7 @@ func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 			return nil, err
 		}
 	}
-	leave, err := s.within(f, schema, def.Mode)
+	leave, err := s.within(f, schema, def.Mode, definerOf(def))
 	if err != nil {
 		return nil, err
 	}
@@ -937,6 +964,11 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 		schema = s.schema
 	}
 	def := s.catalog.Routine(schema, store.Function, x.FnName.O)
+	if s.access != nil && (def != nil || x.Schema.O != "") {
+		if err := s.access.needRoutine(store.Execute, schema, store.Function, x.FnName.O); err != nil {
+			return nil, err
+		}
+	}
 	if def == nil {
 		if x.Schema.O != "" {
 			return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Function, schema+"."+x.FnName.O)
@@ -987,7 +1019,7 @@ func (x *execution) function(def *store.Routine, p *spProgram, args []store.Valu
 			return store.Value{}, err
 		}
 	}
-	flow, err := x.program(f, def.Schema, def.Mode)
+	flow, err := x.program(f, def.Schema, def.Mode, definerOf(def))
 	if err == nil && flow.kind != 'r' {
 		err = mysql.NewError(1321, "FUNCTION "+def.Name+" ended without RETURN")
 	}
@@ -995,12 +1027,12 @@ func (x *execution) function(def *store.Routine, p *spProgram, args []store.Valu
 }
 
 // program runs a function or trigger within the statement.
-func (x *execution) program(f *spFrame, schema, mode string) (spFlow, error) {
+func (x *execution) program(f *spFrame, schema, mode, definer string) (spFlow, error) {
 	s := x.session
 	outer := s.inner
 	s.inner = &caller{x, f.kind}
 	defer func() { s.inner = outer }()
-	leave, err := s.within(f, schema, mode)
+	leave, err := s.within(f, schema, mode, definer)
 	if err != nil {
 		return spFlow{}, err
 	}

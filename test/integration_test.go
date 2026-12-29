@@ -4,8 +4,6 @@ package test
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -20,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/go-mysql-org/go-mysql/server"
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/Percona-Lab/FunDB/internal/server"
@@ -50,15 +47,15 @@ func TestMain(m *testing.M) {
 	var err error
 	db, err = store.Open(store.Options{Keyspace: fmt.Sprintf("test-%d", time.Now().UnixNano())})
 	must(err)
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	const plugin = "caching_sha2_password"
+	_, err = server.Prepare(db, "root", "secret", plugin, false)
 	must(err)
-	auth := proto.NewInMemoryAuthenticationHandler("caching_sha2_password")
-	must(auth.AddUser("root", "secret"))
 	serve := func(db *store.DB) string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		must(err)
-		go (&server.Server{DB: db, Auth: auth,
-			Protocol: proto.NewServer(fsql.Version, 255, "caching_sha2_password", rsaKey, nil)}).Serve(l)
+		s, err := server.New(db, plugin, nil)
+		must(err)
+		go s.Serve(l)
 		return l.Addr().String()
 	}
 	addr, addr2 = serve(db), serve(db.Peer())

@@ -163,6 +163,16 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	}
 	defer tx.Rollback()
 	schema := cmp.Or(x.DBName, s.schema)
+	a, whole := s.accessIn(c), c
+	c = a.visible(c.Shared())
+	switch x.Tp {
+	case ast.ShowTriggers, ast.ShowTables, ast.ShowTableStatus, ast.ShowCreateDatabase:
+		if schema != "" {
+			if err := a.needAny(schema); err != nil {
+				return nil, err
+			}
+		}
+	}
 	switch x.Tp {
 	case ast.ShowTriggers:
 		if schema == "" {
@@ -225,9 +235,26 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		if name.Schema.O == "" {
 			name.Schema = ast.NewCIStr(schema)
 		}
-		t, err := (&planner{catalog: s.temps.View(c), schema: s.schema}).resolve(&name)
+		t, err := (&planner{catalog: s.temps.View(whole.Shared()), schema: s.schema}).resolve(&name)
 		if err != nil {
-			return nil, err
+			if x.Tp == ast.ShowCreateTable || x.Tp == ast.ShowCreateView {
+				if have, _ := a.table(name.Schema.O, name.Name.O); have&store.TablePrivileges == 0 {
+					return nil, a.deniedTable("SHOW", name.Name.O)
+				}
+			}
+			return nil, cmp.Or(a.guard(name.Schema.O, name.Name.O, nil).need(store.Select), err)
+		}
+		if g := a.guard(t.Schema, t.Name, t); g != nil {
+			full := g.all&store.TablePrivileges != 0
+			isCreate := x.Tp == ast.ShowCreateTable || x.Tp == ast.ShowCreateView
+			switch t = a.shownTable(t); {
+			case isCreate && !full:
+				return nil, a.deniedTable("SHOW", name.Name.O)
+			case t == nil:
+				return nil, a.deniedTable("SELECT", name.Name.O)
+			case isCreate && t.View != nil && g.all&(store.ShowView|store.Select) != store.ShowView|store.Select:
+				return nil, a.deniedTable(((store.ShowView | store.Select) &^ g.all).String(), name.Name.O)
+			}
 		}
 		if t.View == nil && !s.isOn("show_gipk_in_create_table_and_information_schema") {
 			t = withoutGenerated(t)
@@ -245,7 +272,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		case ast.ShowIndex:
 			return s.list(showIndexes(t), x, tx, binary)
 		}
-		return s.list(s.showColumns(t, x), x, tx, binary)
+		return s.list(s.showColumns(t, x, a), x, tx, binary)
 	}
 	return nil, unsupported("this SHOW statement")
 }
@@ -438,10 +465,9 @@ func yesNo(b bool) string {
 	return "NO"
 }
 
-const privileges = "select,insert,update,references"
-
-func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt) *listing {
+func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listing {
 	var rows []store.Row
+	allowed := a.columnPrivileges(t)
 	for i, c := range t.Columns {
 		if c.Hidden || x.Column != nil && !strings.EqualFold(x.Column.Name.O, c.Name) {
 			continue
@@ -455,7 +481,7 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			collation = c.Collation.String()
 		}
-		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, s.columnDefault(c), columnExtra(c), privileges, c.Comment))
+		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, s.columnDefault(c), columnExtra(c), allowed(c.Name), c.Comment))
 	}
 	if x.Full {
 		return fixed("Field Type Collation Null Key Default Extra Privileges Comment", rows)
@@ -579,7 +605,7 @@ func tableStatus(tables []*store.Table) *listing {
 // informationSchema returns a table of information_schema.
 func (s *scope) informationSchema(name string) (*listing, error) {
 	const catalog = "def"
-	c := s.catalog.Shared()
+	c := s.access.visible(s.catalog.Shared())
 	switch strings.ToUpper(name) {
 	case "SCHEMATA":
 		rows := []store.Row{listed(catalog, "information_schema", charsetName, collationName, nil, "NO")}
@@ -628,14 +654,14 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 	case "COLUMNS":
 		var rows []store.Row
 		for _, t := range s.session.tablesShown(c) {
-			position := 0
+			position, allowed := 0, s.access.columnPrivileges(t)
 			for i, col := range t.Columns {
 				if col.Hidden {
 					continue
 				}
 				position++
 				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.columnDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
-					columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, col.Comment, col.Generated)...))
+					columnTypeName(col), columnKey(t, i), columnExtra(col), allowed(col.Name), col.Comment, col.Generated)...))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
@@ -662,7 +688,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IS_VISIBLE EXPRESSION", rows)
 		return withCardinality(l, 3, 6, 9, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
 	}
-	if l := s.moreInformation(strings.ToUpper(name), c); l != nil {
+	if l := cmp.Or(s.moreInformation(strings.ToUpper(name), c), s.privilegeInformation(strings.ToUpper(name))); l != nil {
 		return l, nil
 	}
 	return nil, mysql.NewDefaultError(mysql.ER_UNKNOWN_TABLE, strings.ToUpper(name), "information_schema")

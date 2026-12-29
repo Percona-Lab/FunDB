@@ -558,7 +558,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &planner{session: s, catalog: c, schema: s.schema, names: s.names}
+	p := &planner{session: s, catalog: c, access: s.accessIn(c), schema: s.schema, names: s.names}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		return nil, nil, err

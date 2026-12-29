@@ -88,19 +88,26 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	if c.Schemas[schema] == nil {
 		return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
 	}
-	p := &planner{session: s, catalog: c.Shared(), schema: s.schema, origin: map[*ast.ColumnName]sourceColumn{}, blocks: map[*ast.SelectStmt]*block{}}
+	p := &planner{session: s, catalog: c.Shared(), access: s.accessIn(c), schema: s.schema, origin: map[*ast.ColumnName]sourceColumn{}, blocks: map[*ast.SelectStmt]*block{}}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		var my *mysql.MyError
 		if asMySQL(err, &my) && my.Code == mysql.ER_NO_SUCH_TABLE {
-			if _, onlyTemporary := (&planner{session: s, catalog: c, schema: s.schema}).query(x.Select, nil); onlyTemporary == nil {
+			if _, onlyTemporary := (&planner{session: s, catalog: c, access: s.accessIn(c), schema: s.schema}).query(x.Select, nil); onlyTemporary == nil {
 				return nil, mysql.NewError(1352, "View's SELECT refers to a temporary table")
 			}
 		}
 		return nil, err
 	}
+	definer := s.acting.name.String()
+	if d := x.Definer; d != nil && !d.CurrentUser {
+		definer = d.Username + "@" + d.Hostname
+	}
+	if err := s.mayDefine(definer); err != nil {
+		return nil, err
+	}
 	def := store.Table{Collation: store.IgnoreCase, View: &store.View{Schema: s.schema, Algorithm: strings.ToUpper(x.Algorithm.String()),
-		Security: strings.ToUpper(x.Security.String()), Definer: s.conn.GetUser() + "@%", Collation: s.collation, Listed: len(x.Cols) > 0}}
+		Security: strings.ToUpper(x.Security.String()), Definer: definer, Collation: s.collation, Listed: len(x.Cols) > 0}}
 	if strings.Contains(strings.ToUpper(x.Text()), "CHECK OPTION") {
 		def.View.Check = strings.ToUpper(x.CheckOption.String())
 	}
@@ -553,8 +560,7 @@ func namedColumns(query string) string {
 
 func (s *Session) viewText(t *store.Table) string {
 	v := t.View
-	name, host, _ := strings.Cut(v.Definer, "@")
-	text := "CREATE ALGORITHM=" + v.Algorithm + " DEFINER=" + quoteName(name) + "@" + quoteName(host) + " SQL SECURITY " + v.Security + " VIEW " + quoteName(t.Name)
+	text := "CREATE ALGORITHM=" + v.Algorithm + " " + definerText(v.Definer) + " SQL SECURITY " + v.Security + " VIEW " + quoteName(t.Name)
 	if v.Listed {
 		var names []string
 		for _, n := range v.Columns {
@@ -623,17 +629,26 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 	if err != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, view.Schema, view.Name)
 	}
+	own := s.access.guard(view.Schema, view.Name, nil)
+	if p.access, err = s.accessWithin(view); err != nil {
+		return nil, err
+	}
 	s.uses = append(s.uses, t)
 	inner := &source{alias: cmpOr(from.AsName.O, name.Name.O), schema: t.Schema}
 	at := len(s.block.sources)
 	if t.View != nil {
-		if conds, err = s.base(inner, t, depth+1); err != nil {
+		if conds, err = (&scope{planner: &p, block: s.block, clause: s.clause, changing: s.changing}).base(inner, t, depth+1); err != nil {
 			return nil, err
 		}
+		s.uses = p.uses
 	} else {
 		inner.table = t
 		inner.cols = tableColumns(t)
 		inner.used = make([]bool, len(t.Columns))
+		if g := p.access.guard(t.Schema, t.Name, t); g != nil {
+			g.within = view
+			inner.protect(g)
+		}
 	}
 	in := &scope{planner: &p, block: &block{}, clause: "where clause", low: at}
 	in.block.sources = append(slices.Clone(s.block.sources), inner)
@@ -706,6 +721,8 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 		}
 		show(col)
 	}
+	src.guards = inner.guards
+	src.protect(own)
 	return conds, nil
 }
 
@@ -759,6 +776,10 @@ func (s *scope) joinView(alias string, view *store.Table) (*operand, error) {
 	p := *s.planner
 	p.schema, p.ctes, p.names, p.origin = view.View.Schema, nil, nil, nil
 	p.catalog = p.catalog.Shared()
+	own := s.access.guard(view.Schema, view.Name, nil)
+	if p.access, err = s.accessWithin(view); err != nil {
+		return nil, err
+	}
 	in := &scope{planner: &p, block: b, changing: s.changing, low: at, bottom: at, clause: "field list"}
 	op, err := in.operand(x.From.TableRefs)
 	if err != nil {
@@ -863,6 +884,15 @@ func (s *scope) joinView(alias string, view *store.Table) (*operand, error) {
 			c.hidden, c.name = false, view.View.Columns[i]
 		}
 		op.cols = append(op.cols, at)
+	}
+	for _, src := range b.sources[at:] {
+		for _, g := range src.guards {
+			g.within = view
+		}
+		if own != nil {
+			g := *own
+			src.protect(&g)
+		}
 	}
 	return op, nil
 }

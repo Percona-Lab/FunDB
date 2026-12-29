@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -101,6 +102,11 @@ func (s *Session) lockTables(list []lockedTable) error {
 		}
 		aliases[l.alias] = true
 		t := c.Table(l.schema, l.name)
+		if a := s.accessIn(c); t == nil || !t.Temporary {
+			if err := cmp.Or(a.needSchema(store.LockTables, l.schema), a.needTable(store.Select, l.schema, l.name)); err != nil {
+				return err
+			}
+		}
 		if t == nil {
 			return mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, l.schema, l.name)
 		}

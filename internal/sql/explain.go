@@ -34,9 +34,18 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 		return nil, err
 	}
 	defer tx.Rollback()
-	p, err := (&planner{session: s, catalog: s.temps.View(c), schema: s.schema, names: s.names}).plan(x.Stmt)
+	pl := &planner{session: s, catalog: s.temps.View(c), access: s.accessIn(c), schema: s.schema, names: s.names}
+	p, err := pl.plan(x.Stmt)
 	if err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(pl.uses, func(t *store.Table) bool { return t.View != nil }) { // the plan tells what is in it
+		for _, t := range pl.uses {
+			g := pl.access.guard(t.Schema, t.Name, t)
+			if g != nil && (!g.some(store.Select) || t.View != nil && g.all&store.ShowView == 0) {
+				return nil, mysql.NewError(1345, "EXPLAIN/SHOW can not be issued; lacking privileges for underlying table")
+			}
+		}
 	}
 	known := map[*store.Table]int64{}
 	e := &explainer{seen: map[*block]int{}, stats: func(t *store.Table) int64 {

@@ -31,6 +31,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `REPLACE`, `UPDATE` and `DELETE` on one or several tables or through views
 * Stored procedures and functions, triggers, views, prepared statements, user
   variables
+* [Accounts, roles and privileges](#accounts) down to single columns and routines
+* `JSON_TABLE` and the other JSON functions
 * Tables: primary, unique, secondary, prefix, descending and functional indexes,
   foreign keys with their actions, `CHECK` constraints, generated and invisible
   columns, default expressions, temporary tables, `AUTO_INCREMENT`;
@@ -46,8 +48,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `SHOW` and the main `information_schema` tables
 
 Not supported: other character sets, spatial types, full-text search,
-partitioning, `JSON_TABLE`, events, XA transactions, `HANDLER`, `LOAD DATA`,
-`INTO OUTFILE`, replication, and accounts and privileges beyond one user.
+partitioning, events, XA transactions, `HANDLER`, `LOAD DATA`, `INTO OUTFILE`,
+`FULL OUTER JOIN` (which MySQL does not have either) and replication.
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
 
@@ -92,8 +94,41 @@ bin/fundb -cluster-file /tmp/fundb-data/fdb.cluster
 mysql -h127.0.0.1 -uroot
 ```
 
-FunDB listens on 127.0.0.1:3306 with user `root` and no password. To listen on
-other addresses, set `FUNDB_PASSWORD`. `bin/fundb -h` lists all options.
+The first server that uses a cluster creates the account `root`@`%`, with the
+password in the environment variable `FUNDB_PASSWORD` or without one. FunDB listens on
+127.0.0.1:3306, and on other addresses only if that account has a password.
+`bin/fundb -h` lists all options.
+
+## Accounts
+
+Accounts work as in MySQL and are shared by all FunDB servers of a cluster:
+
+```sql
+CREATE USER app@'10.0.%' IDENTIFIED BY '...';
+GRANT SELECT, INSERT, UPDATE (note) ON shop.orders TO app@'10.0.%';
+CREATE ROLE reports;  GRANT SELECT ON shop.* TO reports;  GRANT reports TO app@'10.0.%';
+```
+
+* Privileges on everything, databases (also with patterns), tables, columns and
+  routines; dynamic privileges; roles with default roles; `SQL SECURITY DEFINER`
+  and `INVOKER` for views, routines and triggers; `SHOW GRANTS`, the tables in
+  `mysql` that list accounts, and the views of `information_schema`, which show each
+  user only what they may see.
+* Logins with `caching_sha2_password` (the default) or `mysql_native_password`, on
+  connections with or without TLS. Password hashes from MySQL can be used as they are, with
+  `CREATE USER ... IDENTIFIED WITH ... AS`.
+* Locked accounts, expired passwords, `RETAIN CURRENT PASSWORD` and `REQUIRE SSL`.
+* A change counts from the next statement on every server, also for sessions that are
+  open. `FLUSH PRIVILEGES` has nothing to do.
+
+Forgotten the password? Start a server with `-reset-password` and the new one in
+`FUNDB_PASSWORD`.
+
+Not supported: proxy users, `REQUIRE X509` and other checks of certificates, limits per
+account, locking after failed logins, password history, and accounts at host names other
+than `localhost`, because FunDB does not look up names. `CREATE VIEW` needs `SELECT` on the
+columns, where MySQL is content with any privilege on them. `ANALYZE TABLE` needs
+`SELECT` and `INSERT` on the whole table.
 
 ## sysbench
 
@@ -196,7 +231,7 @@ On 2026-12-29, 741 tests ran. 336 of them had no difference at all, and in an av
 began, 272 instead of 100 have no difference now, and the average rose from 62.4% to 91.8%.
 
 Tests of areas FunDB does not aim at are left out: other character sets,
-replication, administration, accounts, storage engines, spatial types, full-text search and
+replication, administration, storage engines, spatial types, full-text search and
 partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
 to run it and what still differs.
 

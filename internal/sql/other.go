@@ -57,6 +57,9 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 	if err := s.forbidden(n); err != nil {
 		return nil, err
 	}
+	if err := s.authorize(n); err != nil {
+		return nil, err
+	}
 	switch x := n.(type) {
 	case *custom:
 		if err := s.lockedOut(x); err != nil {

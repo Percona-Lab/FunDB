@@ -91,6 +91,9 @@ func (s *scope) one(n ast.ResultSetNode) (*operand, error) {
 
 func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 	b := s.block
+	if x.Tp == ast.FullJoin {
+		return nil, syntaxError("FULL OUTER JOIN, which MySQL does not have")
+	}
 	if x.Tp == ast.RightJoin {
 		if t, isSource := x.Left.(*ast.TableSource); isSource {
 			if _, _, isTable := jsonTableCall(t.Source); isTable { // it may read what is on the right
@@ -210,6 +213,11 @@ func (s *scope) using(x *ast.Join, op *operand, left, right []place) (on []*cond
 			return nil, err
 		}
 		r := right[i]
+		for _, p := range []place{l, r} {
+			if err := b.sources[p.src].cols[p.col].secret; err != nil {
+				return nil, err
+			}
+		}
 		c, err := equality(opcode.EQ, s.use(l), s.use(r))
 		if err != nil {
 			return nil, err
@@ -340,6 +348,9 @@ func checkHints(hints []*ast.IndexHint, t *store.Table, alias string) error {
 	return nil
 }
 
+// changeRights are the privileges for tables that a statement changes.
+var changeRights = map[string]store.Privilege{"INSERT": store.Insert, "UPDATE": store.Update, "DELETE": store.Delete}
+
 func (s *scope) addSource(n *ast.TableSource) error {
 	src := &source{alias: n.AsName.O}
 	switch x := n.Source.(type) {
@@ -353,12 +364,34 @@ func (s *scope) addSource(n *ast.TableSource) error {
 			if err != nil {
 				return err
 			}
+			if s.changing != "" && s.outer == nil {
+				return s.access.deniedSchema("information_schema")
+			}
 			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
 			break
+		} else if v := s.accountTable(schema, x.Name.O); v != nil {
+			g := s.access.guard("mysql", strings.ToLower(x.Name.O), nil)
+			if err := g.need(store.Select); err != nil {
+				return err
+			}
+			src.schema, src.virtual, src.cols = "mysql", v.rows, v.cols
+			src.protect(g)
+			break
 		}
+		reads := s.changing == "" || s.outer != nil
 		t, err := s.resolve(x)
 		if err != nil {
-			return err
+			want := store.Select
+			if !reads {
+				want = changeRights[s.changing]
+			}
+			return cmp.Or(s.may(x, want), err)
+		}
+		g := s.access.guard(t.Schema, t.Name, t)
+		if reads {
+			if err := g.need(store.Select); err != nil {
+				return err
+			}
 		}
 		src.schema = t.Schema
 		if err := checkHints(x.IndexHints, t, src.alias); err != nil {
@@ -378,6 +411,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				return mysql.NewError(1471, "The target table "+src.alias+" of the INSERT is not insertable-into")
 			}
 			src = &source{alias: src.alias, schema: t.Schema}
+			if err := g.need(store.Select); err != nil {
+				return err
+			}
 		}
 		if t.View != nil {
 			d, err := s.view(t)
@@ -391,10 +427,12 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				}
 				return err
 			}
+			src.protect(g)
 			break
 		}
 		src.table = t
 		src.cols = tableColumns(t)
+		src.protect(g)
 	case *ast.SelectStmt, *ast.SetOprStmt:
 		if doc, spec, ok := jsonTableCall(x); ok {
 			if err := s.jsonTable(src, x.(*ast.SelectStmt), doc, spec); err != nil {
@@ -452,6 +490,14 @@ func (src *source) columnsOf(d *block, names []string) error {
 	return nil
 }
 
+// accessWithin returns whose rights count within a view.
+func (p *planner) accessWithin(view *store.Table) (*rights, error) {
+	if view.View.Security == "INVOKER" {
+		return p.access, nil
+	}
+	return p.session.definer(p.catalog, view.View.Definer)
+}
+
 // view plans the query of a view.
 func (s *scope) view(t *store.Table) (*block, error) {
 	if s.viewDepth > 32 {
@@ -465,13 +511,17 @@ func (s *scope) view(t *store.Table) (*block, error) {
 	p.schema, p.ctes, p.deferJoin, p.names, p.origin, p.blocks = t.View.Schema, nil, true, nil, nil, nil
 	p.catalog = p.catalog.Shared()
 	p.viewDepth++
+	if p.access, err = s.accessWithin(t); err != nil {
+		return nil, err
+	}
 	d, err := p.query(n, nil)
 	s.uses, s.calls = p.uses, s.calls || p.calls
 	if s.volatile = s.volatile || p.volatile; err != nil {
 		var my *mysql.MyError
 		if asMySQL(err, &my) {
 			switch my.Code {
-			case mysql.ER_NO_SUCH_TABLE, mysql.ER_BAD_FIELD_ERROR, mysql.ER_BAD_DB_ERROR, mysql.ER_SP_DOES_NOT_EXIST:
+			case mysql.ER_NO_SUCH_TABLE, mysql.ER_BAD_FIELD_ERROR, mysql.ER_BAD_DB_ERROR, mysql.ER_SP_DOES_NOT_EXIST,
+				mysql.ER_TABLEACCESS_DENIED_ERROR, mysql.ER_COLUMNACCESS_DENIED_ERROR, mysql.ER_PROCACCESS_DENIED_ERROR:
 				return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, t.Schema, t.Name)
 			}
 		}
@@ -538,11 +588,19 @@ func (s *scope) star(w *ast.WildCardField) error {
 	if len(b.sources) == 0 {
 		return mysql.NewDefaultError(mysql.ER_NO_TABLES_USED)
 	}
+	var denied error
 	add := func(p place) {
 		src := b.sources[p.src]
 		col := src.cols[p.col]
 		if col.hidden || col.invisible {
 			return
+		}
+		if col.secret != nil {
+			denied = col.secret
+			if src.guards != nil {
+				g := src.guards[0]
+				denied = g.error(g.deniedTable("SELECT", g.name))
+			}
 		}
 		b.out = append(b.out, &output{star: true, name: col.name, loose: []looseColumn{{src: p.src, col: p.col, name: cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
 	}
@@ -557,7 +615,7 @@ func (s *scope) star(w *ast.WildCardField) error {
 		for _, p := range s.visible {
 			add(p)
 		}
-		return nil
+		return denied
 	}
 	found := false
 	for i, src := range b.sources {
@@ -571,7 +629,7 @@ func (s *scope) star(w *ast.WildCardField) error {
 	if !found {
 		return mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, w.Table.O)
 	}
-	return nil
+	return denied
 }
 
 // names reports whether "schema.table." stands for the table of col.

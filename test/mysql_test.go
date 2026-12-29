@@ -97,9 +97,9 @@ func TestAgainstMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	exec(t, admin, "CREATE DATABASE IF NOT EXISTS fundb_compare")
-	defer admin.Exec("DROP DATABASE fundb_compare")
-	my, err := sql.Open("mysql", dsn+"fundb_compare")
+	exec(t, admin, "CREATE DATABASE IF NOT EXISTS "+scratch("fundb_compare"))
+	defer admin.Exec("DROP DATABASE " + scratch("fundb_compare"))
+	my, err := sql.Open("mysql", dsn+scratch("fundb_compare"))
 	if err != nil {
 		t.Fatal(err)
 	}

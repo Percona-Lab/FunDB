@@ -55,14 +55,29 @@ Expressions are type-checked and compiled to Go closures. A `SELECT` becomes a
 query block: its tables in the order they are read, a primary key or index range
 for each, and every condition attached to the first point where it can be checked.
 
-* The planner has rules, not statistics. It prefers the table and index with the
-  most columns fixed by equality; `STRAIGHT_JOIN` fixes the order.
-* Joins are nested loops, with the reads for 128 rows of the outer table in
-  flight at once. A table that no earlier table narrows down is read once and
-  joined by hash.
-* A subquery that refers to the outer query runs for up to 128 outer rows in
-  parallel. If no index covers its condition, FunDB instead computes it for all
-  values at once, grouped by the columns compared with the outer query.
+* **Statistics** are a random sample of each table's rows, which a server reads in
+  a few milliseconds when it first needs it and again when the table has changed.
+  The planner evaluates the conditions of the query on the sampled rows,
+  so conditions that depend on each other, `LIKE` and expressions are estimated as well as
+  simple ones. Row counts come from FoundationDB. Nobody has to run `ANALYZE`.
+* **The join order** is found by dynamic programming over sets of tables, keeping the
+  best 128 plans of each size. Costs are microseconds, measured on
+  FoundationDB: what counts there is how many requests wait for one another and how many
+  single rows are fetched, not pages. Conditions that follow from others
+  (`a = b AND b = c`) are added first. `STRAIGHT_JOIN` fixes the order.
+* **Joins** look rows up through an index, with the reads for 128 rows in flight
+  at once, or read a table once and join it by hash.
+* **Plans change while they run.** If a join has looked up so many rows that reading the
+  whole table would have cost no more, it reads the table and goes on with a
+  hash join. So a wrong estimate costs at most about twice the time. A subquery
+  that refers to the outer query changes in the same way from running per row
+  to computing the result for all values at once.
+* **All cores work on one query** if it costs more than a few milliseconds. The first
+  table is cut into pieces of about the same size at keys that FoundationDB names, and
+  many are read at once, so all storage servers work at the same time. Workers read the same version of the data,
+  join, filter and aggregate their piece, and share hash tables. The results are put
+  together in the order of the pieces, so they are the same as with one worker.
+  This happens within one FunDB server; several servers do not work on one query.
 * `ORDER BY`, `LIMIT`, `MIN` and `MAX` use the order of an index where they can.
   Otherwise sorting, grouping and `DISTINCT` happen in memory.
 * A plan is made with the cached catalog. The catalog version arrives with the
@@ -163,6 +178,26 @@ they work across servers and end if a server dies.
 `test/lock_test.go` plays scenarios with several sessions on FunDB and MySQL and
 compares every result.
 
+## Accounts and privileges
+
+Accounts and their privileges are part of the catalog, one FoundationDB key each. That
+has two effects. Checks are free: they are made when a statement is planned, a plan is
+kept together with the rights it was made for, and a change of either makes
+a new plan. And changes count at once on all servers, because each transaction
+notices that the catalog has changed, see [below](#catalog-and-ddl).
+
+Every table a query names carries a guard, which knows what the account may do with
+the table and each column. A view adds a guard for the view itself, and what is in it is
+checked with the rights of its definer or invoker. A column nobody may read is
+an error where it is used, not where it is listed. `SHOW` and `information_schema` work on
+a copy of the catalog without what the account may not see.
+
+FunDB stores password hashes in MySQL's formats and never passwords. It checks
+logins itself rather than with the protocol library. For `caching_sha2_password`, a server
+remembers in memory a double SHA-256 of the password after the first login, as MySQL
+does, so that later logins need not compute the slow hash. Users that do not
+exist go through the same exchange as others. `SHOW PROCESSLIST` hides passwords.
+
 ## Catalog and DDL
 
 Each server caches the catalog. Every transaction reads FoundationDB's
@@ -212,6 +247,18 @@ tell it from `CAST(x AS BINARY)`.
 Each server reserves ids in blocks of 1,000. With one server ids are
 consecutive, which sysbench relies on. With several servers, or after a
 restart, there are gaps, and ids do not follow insertion order across servers.
+
+## What the optimizer is built on
+
+* A sample instead of histograms: Leis et al.,
+  [Cardinality Estimation Done Right](https://www.cidrdb.org/cidr2017/papers/p9-leis-cidr17.pdf), CIDR 2017
+* Queries cut along the key space, batches of lookups for joins, and starting over
+  invisibly: [Spanner: Becoming a SQL System](https://research.google/pubs/spanner-becoming-a-sql-system/), SIGMOD 2017
+* Costs that include where data is:
+  [CockroachDB](https://www.cockroachlabs.com/docs/v24.1/cost-based-optimizer) and
+  [YugabyteDB](https://www.yugabyte.com/blog/yugabytedb-cost-based-optimizer/), whose batched nested loops are
+  close to FunDB's lookups
+* Two-phase aggregation: [TiDB's MPP mode](https://docs.pingcap.com/tidb/dev/explain-mpp/)
 
 ## Performance notes
 

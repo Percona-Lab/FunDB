@@ -51,9 +51,18 @@ func (c *changer) fire(timing, event string, old, new store.Row) error {
 		if err != nil {
 			return err
 		}
+		known, err := c.x.tx.Catalog()
+		if err != nil {
+			return err
+		}
+		if by, err := s.definer(known, g.Definer); err != nil {
+			return err
+		} else if err := by.needTable(store.TriggerPrivilege, c.t.Schema, c.t.Name); err != nil {
+			return err
+		}
 		f := &spFrame{spProgram: p, old: old, new: new}
 		f.start()
-		if _, err := c.x.program(f, c.t.Schema, g.Mode); err != nil {
+		if _, err := c.x.program(f, c.t.Schema, g.Mode, g.Definer); err != nil {
 			return err
 		}
 	}

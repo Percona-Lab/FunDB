@@ -28,6 +28,8 @@ type Settings struct {
 	// fail, 0 for any size.
 	Memory   int64
 	sessions sessions
+	// AuthPlugin is how new accounts log in unless they say it.
+	AuthPlugin string
 }
 
 // Sessions returns the sessions with a connection.
@@ -416,6 +418,12 @@ func (v *sysVar) convert(s *Session, name string, val store.Value) (store.Value,
 	return val, nil
 }
 
+// mayConfigure reports whether the session can change global variables.
+func (s *Session) mayConfigure() bool {
+	a, err := s.rights()
+	return err == nil && a.needGlobal("", store.Super, "SYSTEM_VARIABLES_ADMIN") == nil
+}
+
 func (s *Session) setSystem(name string, val store.Value, dflt, global bool) error {
 	v := sysVars[name]
 	switch {
@@ -433,6 +441,8 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		return nil
 	case v == nil:
 		return mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
+	case global && !s.mayConfigure():
+		return mysql.NewDefaultError(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR, "SUPER or SYSTEM_VARIABLES_ADMIN")
 	case global && v.scope == 's':
 		return mysql.NewError(mysql.ER_LOCAL_VARIABLE, "Variable '"+name+"' is a SESSION variable and can't be used with SET GLOBAL")
 	case !global && v.scope == 'g' && !v.fixed:

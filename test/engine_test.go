@@ -198,6 +198,10 @@ func fillEngine(t *testing.T, r *rand.Rand, dbs ...*sql.DB) {
 	}
 }
 
+// scratch makes the name of a database on the MySQL server unique, because
+// several parts of the tests may run at the same time.
+func scratch(schema string) string { return fmt.Sprintf("%s_%d", schema, os.Getpid()) }
+
 func mysqlForTest(t *testing.T, schema string) *sql.DB {
 	dsn := os.Getenv("MYSQL_DSN")
 	if dsn == "" {
@@ -224,7 +228,7 @@ func mysqlForTest(t *testing.T, schema string) *sql.DB {
 // TestEngineAgainstMySQL runs queries and writes on both servers and compares
 // all results, column types and, after the writes, tables.
 func TestEngineAgainstMySQL(t *testing.T) {
-	my := mysqlForTest(t, "fundb_engine")
+	my := mysqlForTest(t, scratch("fundb_engine"))
 	fun := open(t, true)
 	for _, c := range engineTables {
 		exec(t, my, c)
