@@ -102,7 +102,8 @@ and load over many machines, which this test does not show.
 ## Durability and the binary log
 
 Both systems sync every commit to disk. Percona Server also writes a binary log
-by default, which FunDB has no counterpart for. Without it, Percona Server's
+by default. FunDB has one too, off by default; [what it costs](../docs/replication.md#what-it-costs)
+is measured separately. Without the binary log, Percona Server's
 `oltp_read_write` changes as follows:
 
 | Client threads | QPS, binary log on | QPS, binary log off | p99 ms, off |
@@ -136,6 +137,22 @@ in FunDB after a run through two FunDB servers at once. One condition compares
 all orders with all order lines. It takes FunDB about 2 seconds with 10
 warehouses, so it will hit FoundationDB's limit of 5 seconds per transaction with
 more data.
+
+### What counters without conflicts would gain
+
+Every payment adds to the totals of its warehouse and district, so payments of one warehouse wait for each other. FoundationDB
+can add to a number without a conflict, and FunDB could use that for columns that are declared as counters. To see
+what it could gain at most, the two updates were replaced by reads of the same rows. TPS, medians of three runs of 15 seconds with
+64 clients on 2026-12-29:
+
+| | As it is | Without the two updates | Failed transactions, as it is | Without the two updates |
+|---|---:|---:|---:|---:|
+| One FunDB server | 866 | 909 | 59 | 63 |
+| Two FunDB servers, 32 clients each | 777 | 824 | 4,272 | 953 |
+
+The gain is 5 to 6%, no more than the runs differ among themselves: these took 852 to 901 and 890 to 1,112 TPS with one server. The order numbers of
+the districts remain as places where transactions meet, and those have to be read. What does change
+is the number of conflicts between servers, which is 4 times lower.
 
 ## Analytical queries
 
