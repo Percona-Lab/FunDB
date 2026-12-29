@@ -32,14 +32,14 @@ import (
 // AuthenticationHandler.
 type login struct {
 	server  *Server
-	session *sql.Session
+	session *handler
 	host    string   // for messages and USER()
 	hosts   []string // all that accounts may name
 	user    string
 	account *store.Account // nil: there is none
 }
 
-func (s *Server) newLogin(c net.Conn, session *sql.Session) *login {
+func (s *Server) newLogin(c net.Conn, session *handler) *login {
 	l := &login{server: s, session: session}
 	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
 	if err != nil {

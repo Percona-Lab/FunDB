@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+
+	"github.com/go-mysql-org/go-mysql/client"
 )
 
 // as connects as another user, with one connection.
@@ -153,4 +155,51 @@ func TestAccounts(t *testing.T) {
 	login("acc2", "x", 1045)
 	exec(t, c, "DROP USER acc2")
 	login("acc2", "", 1045)
+}
+
+// TestChangeUser uses one connection for several users, as pools do.
+func TestChangeUser(t *testing.T) {
+	t.Parallel()
+	c := open(t, true)
+	exec(t, c, "CREATE USER cu1 IDENTIFIED BY 'a', cu2 IDENTIFIED BY 'b'")
+	exec(t, c, "GRANT SELECT ON TestChangeUser.* TO cu2")
+	t.Cleanup(func() { exec(t, c, "DROP USER cu1, cu2") })
+	p, err := client.Connect(addr, "cu1", "a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	one := func(q string) string {
+		t.Helper()
+		r, err := p.Execute(q)
+		if err != nil {
+			return err.Error()
+		}
+		s, _ := r.GetString(0, 0)
+		return s
+	}
+	is := func(q, want string) {
+		t.Helper()
+		if got := one(q); got != want {
+			t.Errorf("%s: got %q, want %q", q, got, want)
+		}
+	}
+	one("SET @x = 5, autocommit = 0, sql_mode = ''")
+	is("SELECT CONCAT(@x, @@autocommit)", "50")
+	p.ResetSequence()
+	if err := p.WritePacket([]byte{0, 0, 0, 0, 31}); err != nil { // COM_RESET_CONNECTION
+		t.Fatal(err)
+	}
+	if _, err := p.ReadOKPacket(); err != nil {
+		t.Fatal(err)
+	}
+	is("SELECT CONCAT(IFNULL(@x, '-'), @@autocommit, ' ', CURRENT_USER())", "-1 cu1@%")
+	one("SET @x = 5")
+	if err := p.ChangeUser("cu2", "b", "TestChangeUser"); err != nil {
+		t.Fatal(err)
+	}
+	is("SELECT CONCAT(IFNULL(@x, '-'), ' ', CURRENT_USER(), ' ', DATABASE())", "- cu2@% TestChangeUser")
+	if err := p.ChangeUser("cu1", "b", ""); err == nil {
+		t.Error("a wrong password was accepted")
+	}
 }

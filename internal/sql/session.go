@@ -202,6 +202,20 @@ func (s *Session) Attach(c *server.Conn) {
 	}
 }
 
+// Renew ends the session and returns a new one for the same connection and
+// account, as after COM_RESET_CONNECTION.
+func (s *Session) Renew() *Session {
+	s.Close()
+	n := NewSession(s.db, s.global)
+	n.Hangup, n.Gone, n.schema = s.Hangup, s.Gone, s.schema
+	n.SignIn(s.login)
+	n.Attach(s.conn)
+	return n
+}
+
+// LeaveDB leaves the session without a current database.
+func (s *Session) LeaveDB() { s.useSchema("") }
+
 // handshakeCollations are the Unicode collations by the numbers that clients
 // use for them.
 var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8mb4_bin", 224: "utf8mb4_unicode_ci", 246: "utf8mb4_unicode_520_ci"}

@@ -85,27 +85,57 @@ func (s *Server) handle(nc net.Conn) {
 			slog.Error("panic while serving a connection", "remote", nc.RemoteAddr().String(), "panic", r)
 		}
 	}()
-	session := sql.NewSession(s.DB, &s.settings)
-	session.Hangup = func() { nc.Close() }
-	session.Gone = func() bool { return gone(nc) }
-	defer session.Close()
-	l := s.newLogin(nc, session)
+	h := &handler{Session: sql.NewSession(s.DB, &s.settings)}
+	h.Hangup = func() { nc.Close() }
+	h.Gone = func() bool { return gone(nc) }
+	defer func() { h.Close() }()
+	l := s.newLogin(nc, h)
 	s.logins.Store(nc, l)
 	defer s.logins.Delete(nc)
-	conn, err := s.protocol.NewCustomizedConn(nc, l, session)
+	conn, err := s.protocol.NewCustomizedConn(nc, l, h)
 	if err != nil {
 		slog.Info("connection rejected", "remote", nc.RemoteAddr().String(), "error", err.Error())
 		return
 	}
-	session.Attach(conn)
+	h.conn = conn
+	h.Attach(conn)
 	for !conn.Closed() {
 		if err := conn.HandleCommand(); err != nil {
 			return // the client went away
 		}
-		if session.Killed() {
+		if h.Killed() {
 			return
 		}
 	}
+}
+
+// handler passes the commands of a connection to its session, which clients can
+// exchange for a new one.
+type handler struct {
+	*sql.Session
+	conn *server.Conn
+}
+
+// HandleOtherCommand implements server.Handler.
+func (h *handler) HandleOtherCommand(cmd byte, data []byte) error {
+	if cmd != mysql.COM_RESET_CONNECTION {
+		return h.Session.HandleOtherCommand(cmd, data)
+	}
+	if err := h.conn.ResetStmts(); err != nil {
+		return err
+	}
+	h.Session = h.Renew()
+	return nil
+}
+
+// HandleChangeUser implements server.ChangeUserHandler. The new user has been
+// authenticated and signed in.
+func (h *handler) HandleChangeUser(_, schema string) error {
+	if h.Session = h.Renew(); schema == "" {
+		h.LeaveDB()
+		return nil
+	}
+	return h.UseDB(schema)
 }
 
 // watch ends statements whose client has gone.
