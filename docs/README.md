@@ -6,6 +6,7 @@
 | [Architecture](architecture.md) | those who judge or change the design | How a statement travels, how data is stored, how transactions, locks, the optimizer and parallel queries work |
 | [Developer guide](development.md) | those who change the code | How to build, where things are, rules and recipes, tests, debugging |
 | [Operations guide](operations.md) | those who run it | Installing, options, sizing, availability, monitoring, backup, upgrades, security, troubleshooting |
+| [Replication](replication.md) | those who run it with MySQL | FunDB as a replica of MySQL or MariaDB, MySQL as a replica of FunDB, failover |
 | [Additions from MariaDB](mariadb.md) | those who write applications | `RETURNING`, sequences, `CREATE OR REPLACE` and more that MySQL lacks |
 | [Benchmarks](../bench/README.md) and [cluster comparison](../bench/cluster/README.md) | those who compare | Measurements, how they were made, what limits speed |
 | [Regression suite](../test/regression/README.md), [MySQL's test suite](../test/mtr/README.md) | those who test | What is tested, how to run it, what still differs |

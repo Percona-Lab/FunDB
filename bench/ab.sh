@@ -5,7 +5,8 @@
 #
 # Prints the median QPS of ROUNDS runs. 256 threads matter: there the machine has no
 # idle CPU left, so what a statement costs shows, which 64 threads can hide.
-# Settings: ROUNDS SECS THREADS TESTS SIZE CLIENT_THREADS
+# Settings: ROUNDS SECS THREADS TESTS SIZE CLIENT_THREADS, OLD_SQL and NEW_SQL (to
+# run after preparing the data)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 old=${1:?commit} dir=${2:-/tmp/fundb-ab}
@@ -27,7 +28,10 @@ start() {
   pid=$!
   for _ in $(seq 30); do sleep 1; (exec 3<> "/dev/tcp/127.0.0.1/3306") 2> /dev/null && return; done
 }
-for v in old new; do start $v; bench/sysbench.sh prepare > /dev/null; done
+for v in old new; do
+  start $v; bench/sysbench.sh prepare > /dev/null
+  q=${v^^}_SQL; [ -z "${!q:-}" ] || mysql -h127.0.0.1 -uroot -e "${!q}"
+done
 sleep 15
 for _ in $(seq "${ROUNDS:-3}"); do
   for v in old new; do

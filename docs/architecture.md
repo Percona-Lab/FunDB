@@ -157,6 +157,9 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "u", user, host)` | account with its privileges, JSON |
 | `(ks, "m", "id")` | next id for tables and other objects |
 | `(ks, "a", table id)` | next AUTO_INCREMENT value |
+| `(ks, "c", table id, n)` | n-th of 16 numbers whose sum is the number of rows, see [below](#row-counts) |
+| `(ks, "x", ...)` | channels that replicate from other servers, with their positions |
+| `(ks, "o", ...)` | the [binary log](#from-fundb-to-mysql), if it is on |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
@@ -579,6 +582,104 @@ them in the result.
 `TIMESTAMP` values and defaults are stored in UTC and shown in the session's
 `time_zone`.
 
+## Row counts
+
+Each table knows how many rows it has, so `SELECT COUNT(*) FROM t` does not read them. A transaction adds the
+difference when it commits, with an operation of FoundationDB that does not conflict with others. It picks one of 16 keys, so
+that they do not all write to one place. Tables from before there were counts get them with `ANALYZE TABLE`, while they stay in use.
+
+## Replication
+
+FunDB speaks MySQL's replication protocol on both sides. The [replication guide](replication.md) tells how to use it, this section how it
+works. The aim of the design: FunDB servers keep nothing of their own, so losing one must neither lose a change nor apply it
+twice, in either direction.
+
+```
+ MySQL, MariaDB ── binary log ──▶ one FunDB server ──▶ rows + position ─┐
+                                  (others watch it)                     │ one transaction
+                                                                        ▼
+                                                                  FoundationDB
+                                                                        ▲
+ clients ─────────────────────────▶ any FunDB server ──▶ rows + log ────┘ one transaction
+                                                                        │
+ MySQL replicas ◀── binary log ─── any FunDB server ◀──── log entries ──┘
+```
+
+### From MySQL to FunDB
+
+**Four records per channel** hold everything about it:
+
+| Record | Written by | Content |
+|---|---|---|
+| source | `CHANGE REPLICATION SOURCE`, `START REPLICA`, `STOP REPLICA` | address, account, filters, whether it is to run |
+| position | the server that applies, with each group of changes | GTIDs or file and position, rows of an unfinished transaction, the last error |
+| claim | whoever takes the channel | the server's random name and an epoch that grows with every claim |
+| status | the server that applies, every second | a beat, state, delay |
+
+**Taking over.** Every server looks at all channels once a second. A channel without a claim is taken at once. One with a claim is taken if its
+beat has not changed for 6 seconds *by the watcher's own clock*, so the clocks of the servers need not agree. Claiming is a transaction, so
+only one of several servers succeeds.
+
+**A server that only seemed dead** is the difficult case: it was suspended, or cut off, and goes on later. Each transaction that
+applies something reads the claim and writes the position. If another server has claimed the channel since, FoundationDB rejects the commit.
+
+**Exactly once.** Rows and position commit together, so after a crash the next server reads the position and goes on behind it. If a commit ends without
+an answer (FoundationDB's error 1021), the server reads the position again: it contains a counter that shows whether the commit took place.
+
+**DDL** cannot be in the transaction that stores the position. So the position first notes that a statement has begun. A server that finds this note runs the
+statement again and accepts errors such as "table exists" as proof that it was done before.
+
+**Speed.** One worker applies all changes of a channel in order. It puts transactions that arrive together into one, up to 1 MB or 200 ms, requests all old rows at
+once and commits them together. Transactions above 3 MB are applied in parts, and the position counts the rows that are done.
+
+### From FunDB to MySQL
+
+**The log is data in FoundationDB**, written by each transaction itself:
+
+| Key | Value |
+|---|---|
+| `(ks, "o", "s")` | settings: on or off, epoch, how long to keep it. They are part of the catalog, so every transaction knows them |
+| `(ks, "o", "e", epoch, "l")` lane, versionstamp, part | what one transaction did, as events of MySQL's binary log without their headers; parts of 90 kB |
+| `(ks, "o", "e", epoch, "k", file, position)` | a mark: the result of counting up to there |
+| `(ks, "o", "e", epoch, "f")` | up to where the log was purged |
+| `(ks, "o", "e", epoch, "c", table id)` | up to which row a table has been copied to the log |
+
+**The order comes from FoundationDB.** It assigns every commit a versionstamp that grows, and puts it into the key. No server has to
+coordinate commits, and no transaction waits for another because of the log. As keys that only grow would all go to one storage server, each transaction
+picks one of 16 lanes at random. A reader reads all lanes up to one read version and merges them; nothing can appear before that later.
+
+**Files, positions and GTIDs are computed, not stored.** Which transaction gets number 1,000, and at which byte of which file it is, follows from the
+entries before it. Everyone who counts comes to the same result, and the rules, such as a new file after 256 MB or an hour, use only what is in the
+entries. That is why a replica can change from one server to another in the middle. Marks, saved every 16 MB or 10 seconds, spare a server from
+counting from the beginning.
+
+**Turning it on without a gap.** Some transactions run while the log is turned on. Each transaction checks at commit that the definitions of its tables have not
+changed, and turning the log on counts as a change of all of them. So a transaction either commits before the log begins, or fails with a
+conflict and is in the log when it is repeated.
+
+**Copying existing data** (`fundb_binlog = COPY`). In one transaction the log begins with all databases and routines, and every table is marked as waiting. Then one server
+copies table by table, in the order of the keys and in transactions of about 1 MB. Each moves the boundary of its table. A change of a row before the boundary is logged; one behind it
+is not, because the copy will get there. Both read what the other writes, so neither can slip through. Views follow after the tables, triggers after
+the rows of their table. If the copying server is silent for 6 seconds, another goes on at the boundary.
+
+**Statements are generated.** For DDL, FunDB compares the definitions before and after and writes the `ALTER TABLE` that leads from one to the other in
+MySQL's language (`internal/sql/logtext.go`). The text that the client sent could contain what MySQL does not know, or have had no effect.
+
+**Parallel replicas.** Entries contain hashes of the keys that a transaction has changed, primary and unique ones. The server that sends the log
+derives from them which transactions are independent (`last_committed`), like MySQL's `WRITESET`. Transactions on tables with foreign keys or without a primary key, and
+DDL, run alone.
+
+**Transactions from elsewhere** keep the GTID, server id and time of their source.
+
+| Part | Where |
+|---|---|
+| Channels, claims, positions | `internal/store/replica.go` |
+| Watching channels, taking over | `internal/sql/replicator.go` |
+| Applying events | `internal/sql/applier.go` |
+| Writing the log | `internal/store/binlog.go`, `rowevent.go` (rows as events), `logcopy.go` (existing data) |
+| Files, positions, GTIDs, sending | `internal/binlog` |
+| Statements about replication | `internal/sql/replicacmd.go`, `logcmd.go` |
+
 ## Several servers
 
 Any number of FunDB servers can work on one keyspace. They do not know of each other and exchange
@@ -588,6 +689,7 @@ everything through FoundationDB:
 |---|---|
 | Rows | each transaction reads the latest version |
 | Tables, views, routines, accounts | metadata version, in every transaction |
+| Replication channels | records that each server reads every second |
 | `GET_LOCK()` | keys with a lease of 10 seconds, renewed every 2 |
 | Conflicts between transactions | FoundationDB, at commit: error 1213 |
 

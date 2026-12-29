@@ -167,6 +167,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-auth-plugin` | `caching_sha2_password` | for new accounts; or `mysql_native_password` for old clients |
 | `-user` | `root` | administrator that is created when there are no accounts yet |
 | `-reset-password` | | gives `-user` the password in `FUNDB_PASSWORD` and all it takes to log in |
+| `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
 
 | Environment | Meaning |
@@ -187,6 +188,10 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `innodb_lock_wait_timeout` | seconds to wait for a row lock, 50 by default |
 | `max_execution_time` | milliseconds until a `SELECT` is ended |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
+| `max_statement_time` | the same in seconds, for all statements |
+| `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
+| `fundb_binlog`, `binlog_expire_logs_seconds` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
+| `sql_log_bin` | `0`: replicas do not get what the session does |
 | `sql_mode`, `time_zone`, `foreign_key_checks`, `group_concat_max_len`, `cte_max_recursion_depth`, `sql_select_limit`, `div_precision_increment`, `sql_generate_invisible_primary_key` and other settings of the language | as in MySQL |
 
 Those about buffers, caches, the optimizer and logs keep what you set and change nothing. **This includes `max_connections` and
@@ -207,6 +212,14 @@ fails with error 3170, and the server goes on.
 
 **Cores.** Large queries use all cores of one FunDB server. For long queries, one large server is better than several small ones; for many
 small transactions, several servers work as well.
+
+**Transactions and large queries together.** One query can take all cores, so transactions get slower while it runs. Run
+the large queries through a FunDB server of their own, on another machine or at least with `nice`: it sees the same data, at once. If they
+have to share a server, `SET GLOBAL fundb_parallel_workers = 4` keeps cores free, and `max_statement_time` ends what takes
+too long. When there is much to do, large queries take turns by themselves. [CH-benCHmark](../bench/README.md#ch-benchmark) shows what to expect.
+
+**Cache.** FoundationDB's storage processes keep recently used data in memory, 2 GiB each by default. Give them more with `cache-memory`, together with a higher `memory`, if the
+machine has it. For test clusters of `scripts/cluster.sh` that is `STORAGE_CACHE=4`.
 
 **FoundationDB processes.** Each uses one core at most. `fdbcli --exec 'status details'` shows the CPU of all; a class whose processes are
 above 80% needs more of them. Add `storage` for reads and data, `transaction` for commits, `stateless` for the number of transactions, then set
@@ -245,7 +258,7 @@ A cluster also needs more than half of its coordinators. In a test with `double`
 inserted without pause, one machine was killed: inserts paused once for 1.1 seconds, and none failed.
 
 **Two sites.** FoundationDB can work across data centers (`three_datacenter`, or regions) or copy one cluster to another with `fdbdr`. We have not
-tested FunDB with either. FunDB has no replication of its own, and there is no binary log to feed MySQL replicas.
+tested FunDB with either. FunDB can also [replicate](replication.md) to a FunDB in another cluster, or to a MySQL server.
 
 ## Changing the cluster
 
@@ -278,6 +291,8 @@ Three are FunDB's own: `Fundb_conflicts` (statements that failed with error 1213
 | Backup | `fdbbackup status` | not running, or "restorable" is too old |
 | FunDB | port 3306 with the health check above; memory and threads of the process | |
 | Errors | FunDB's log: `panic`; FoundationDB's: `Severity="40"` | any |
+| Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
+| Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -289,6 +304,9 @@ Lines in FunDB's log:
 |---|---|
 | `ready for connections` | started; the line has address, keyspace and version |
 | `connection rejected` | failed login or handshake, with the client's address |
+| `replicating` | this server has taken a channel; the line has its name and source |
+| `replication is interrupted`, `replication stopped` | the connection failed, FunDB tries again; or an error that somebody has to look at |
+| `copying the existing data to the binary log`, `the binary log has all data` | begin and end of `fundb_binlog = COPY` |
 | `panic while executing a statement` | a bug. The statement failed, the server goes on. Please report it with the stack |
 | `temporary tables were not removed`, `locks on names were not released` | FoundationDB was not available when a session ended |
 | `fundb stopped` | with the reason |
@@ -351,6 +369,11 @@ fdbcli -C /etc/foundationdb/fdb.cluster --exec 'writemode on; clearrange "" \xff
 In the test, a table was backed up, some rows were deleted and its database dropped; the restore brought back all 32,001 rows, and
 the index and `AUTO_INCREMENT` worked.
 
+### A MySQL server as a backup
+
+A [MySQL replica of FunDB](replication.md#mysql-as-a-replica-of-fundb) has all data within moments, in another system with its own tools, such as Percona XtraBackup.
+It also follows every mistake, so it does not replace a backup of an earlier state.
+
 ### Logical dumps
 
 `mysqldump` works for small databases and to move data to or from MySQL. The options are in the
@@ -360,6 +383,68 @@ tables fail; and the dump is consistent only if nobody writes. For a consistent 
 ### Test it
 
 A backup that was never restored is a hope. Restore into another cluster regularly, start a FunDB there, and compare row counts.
+
+## Replication
+
+[Replication](replication.md) has the statements to set it up. This is about running it.
+
+### Before you start
+
+| | MySQL to FunDB | FunDB to MySQL |
+|---|---|---|
+| Network | **every** FunDB server must reach the source, as any of them may take over | the replica must reach every FunDB server, or a proxy in front |
+| Versions tested | MySQL 8.4 and 9.7, MariaDB 12.3 | MySQL 8.4 and 9.7; MariaDB 12.3 by position |
+| Source | `binlog_format=ROW`, `gtid_mode=ON` recommended. Keep its log for longer than your longest outage (`binlog_expire_logs_seconds`) | `SET GLOBAL fundb_binlog = COPY` |
+| Replica | all FunDB servers with the same `-secret-file` | empty, `gtid_mode=ON`, and room for all data |
+| Encryption | `SOURCE_SSL=1`; `SOURCE_SSL_CA` is read once and stored, so only the server you are connected to needs the file | FunDB with `-tls-cert`, `SOURCE_SSL=1` |
+| Space | nothing extra | the log, for `binlog_expire_logs_seconds` (3 days), times the number of copies |
+
+Two FunDB servers are enough for either direction to survive the loss of one.
+
+### Daily work
+
+| Task | How |
+|---|---|
+| Is the replica up to date? | `SHOW REPLICA STATUS` on it: both threads `Yes`, `Seconds_Behind_Source` small |
+| Which FunDB server replicates? | `Replicating_Server` in the same output, the same on all servers |
+| Move that work elsewhere | stop that server with `SIGTERM`; another takes over within about a second |
+| Restart or upgrade FunDB servers | one after the other; nothing to do for replication |
+| How large is the log? | add up `SHOW BINARY LOGS` |
+| Free its space | `PURGE BINARY LOGS TO 'binlog.000123'`, after a look at `Source_Log_File` on **all** replicas |
+| Pause a replica | `STOP REPLICA`, `START REPLICA`. For longer than the log is kept, it has to be created anew |
+| Add a replica later | from an existing replica, with its tools. Or `fundb_binlog = OFF`, then `COPY`: that ends all existing replicas |
+| Check that data is equal | stop writing for a moment, wait until the replica is up to date, compare `COUNT(*)` and checksums of ranges of the primary key |
+
+### When something fails
+
+| What you see | Reason | What to do |
+|---|---|---|
+| **FunDB as the replica** | | |
+| `Replica_IO_Running: Connecting` | the source cannot be reached, or rejects the login; `Last_IO_Error` says why | repair it. FunDB tries again every `SOURCE_CONNECT_RETRY` seconds |
+| `Waiting for a server to take over` | the server that did it is gone | wait 6 seconds. If it stays, no FunDB server is running with a connection to FoundationDB |
+| `Last_SQL_Errno` 1062 or 1032 | the row exists already, or is missing: somebody wrote to FunDB directly | repair the row, then `START REPLICA` |
+| error 1236 | the source has purged what FunDB needs | load the data again |
+| an error about a type or statement | FunDB lacks it | change it on the source, or leave the table out with `CHANGE REPLICATION FILTER`, or skip the transaction |
+| the password cannot be read | this server has another `-secret-file` | give all servers the same one |
+| **MySQL as the replica** | | |
+| error 1236, "purged required binary logs" | it was away for too long, or the log was turned off in between | create the replica again |
+| error 1236, "more GTIDs than the source" | `RESET BINARY LOGS AND GTIDS`, or another FunDB | create the replica again |
+| "SSL is required but the server doesn't support it" | FunDB has no certificate | `-tls-cert`, or `SOURCE_SSL=0` in a trusted network |
+| it stops at a `CREATE VIEW`, `TRIGGER`, `PROCEDURE` or `FUNCTION` | the text uses something only FunDB or MariaDB knows | on the replica skip it: `SET gtid_next='<the GTID>'; BEGIN; COMMIT; SET gtid_next=AUTOMATIC; START REPLICA` |
+| duplicate or missing rows | somebody wrote to the replica | set `super_read_only=ON` there; create it again |
+| it falls behind | it applies less than FunDB writes | more `replica_parallel_workers`; `innodb_flush_log_at_trx_commit=2` and `sync_binlog=0` if it may lose the last second when it crashes |
+| `@@fundb_binlog` stays `COPY` | see the servers' logs for "copying" | it goes on by itself on another server |
+
+A restored FoundationDB backup is older than its MySQL replicas. Turn the log off and create the replicas again.
+
+### Switching over
+
+**From MySQL to FunDB:** stop writing to MySQL (`SET GLOBAL super_read_only=ON`), take `@@gtid_executed` there, run
+`SELECT WAIT_FOR_EXECUTED_GTID_SET('...', 60)` in FunDB until it returns 0, then `STOP REPLICA; RESET REPLICA ALL`, and point the applications to FunDB. To
+keep a way back, turn on `fundb_binlog = COPY` before and let an empty MySQL server follow.
+
+**From FunDB to MySQL:** see [Moving back](replication.md#moving-back-to-mysql). If FunDB is lost at once, the replica has everything up to its
+last `Executed_Gtid_Set`; replication is asynchronous, so the last moments can be missing.
 
 ## Loading data
 
@@ -440,6 +525,7 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, or `fundb_bulk_load` for loading |
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
+| 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |
 | "Internal error; see the server log" | a bug | report it with the stack in the log |
 
 ### Symptoms

@@ -450,6 +450,9 @@ func (s *stream) open(pos uint32, whole bool) error {
 	}
 	s.stamp = uint32(s.st.Time / 1e6)
 	format := formatBody(s.version)
+	if !s.Checksum {
+		format[len(format)-1] = 0
+	}
 	at := uint32(0)
 	if whole {
 		at = firstPos + headerSize + uint32(len(format)) + checksumSize
@@ -495,7 +498,7 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 	}
 	saved := savedMark{time.Now(), s.st.File, s.st.Pos}
 	quiet := time.Now()
-	wait := time.Millisecond
+	wait, idle := time.Millisecond, time.Duration(0)
 	for {
 		list, to, err := l.db.ReadLog(s.epoch, s.st.Stamp)
 		switch {
@@ -531,7 +534,7 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 			if err := flush(); err != nil {
 				return err
 			}
-			quiet, wait = time.Now(), time.Millisecond
+			quiet, wait, idle = time.Now(), time.Millisecond, 0
 			continue
 		}
 		if !r.Wait {
@@ -551,7 +554,11 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(wait):
-			wait = min(wait*2, 16*time.Millisecond)
+			most := 16 * time.Millisecond
+			if idle += wait; idle > time.Second {
+				most = 64 * time.Millisecond
+			}
+			wait = min(wait*2, most)
 		}
 	}
 }

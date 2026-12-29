@@ -214,6 +214,51 @@ Settings: the machine described under [Setup](#setup). FoundationDB with 6 stora
 log process, `ssd-redwood-1`, one copy; FunDB with `-fdb-client-threads 4`. MySQL 8.4 with
 `innodb_buffer_pool_size=16G`, `innodb_redo_log_capacity=4G` and without a binary log.
 
+## CH-benCHmark
+
+It runs TPC-C's transactions and 22 analytical queries on the same tables at the same time. Measured on 2026-12-29 with go-tpc:
+10 warehouses, 16 clients for the transactions, and 0, 1 or 4 streams that run the queries one after the other, for 60 seconds.
+FunDB began each setup with the same fresh data.
+
+| | Query streams | tpmC | Queries completed |
+|---|---:|---:|---:|
+| One FunDB server | 1 | 22,497 | 36 |
+| One FunDB server | 4 | 13,061 | 35 |
+| Two FunDB servers, one for the queries | 1 | 21,282 | 47 |
+| Two FunDB servers, one for the queries | 4 | 17,527 | 30 |
+| Percona Server | 0 | 90,987 | |
+| Percona Server | 1 | 92,953 | |
+| Percona Server | 4 | 82,637 | |
+
+* **FunDB alone reaches 35,000 to 41,000 tpmC**, so one stream takes about 40% of it. One query of FunDB uses all cores of the machine, which FoundationDB
+  and the transactions need too. One of Percona Server uses one core.
+* **A second FunDB server for the queries helps** when there are several of them. Both servers were on the same machine here, with the second at
+  `nice 10`; on a machine of its own it would take nothing away from the first but FoundationDB's time.
+* Each stream had at most one query that did not complete: the one it was running at the end.
+
+Single runs of 60 seconds each. Settings: those under [Setup](#setup), with the `ssd-redwood-1` engine and `STORAGE_CACHE=4`, which gives each FoundationDB
+storage process 4 GiB of cache. `bench/ch.sh` runs it.
+
+## HammerDB
+
+HammerDB 6 runs its transactions as stored procedures in the database. TPROC-C with 50 warehouses, 1 minute to warm up and 2 minutes measured, on 2026-12-29, in
+new orders per minute (NOPM):
+
+| Virtual users | FunDB, driver `mysql` | FunDB, driver `maria` | Percona Server, driver `mysql` |
+|---:|---:|---:|---:|
+| 1 | 2,848 | 4,297 | 17,232 |
+| 16 | 25,884 | 38,343 | 158,190 |
+| 64 | 35,762 | 54,530 | 182,776 |
+
+* The driver `maria` uses `UPDATE ... RETURNING` and passes whole orders as JSON, which saves reads. FunDB knows [both](../docs/mariadb.md#hammerdb).
+* The two columns of FunDB are also two versions: in between, FunDB got the fix for ranges described [above](#fundb-compared-with-percona-server). So not all of the difference is
+  the driver's.
+
+TPROC-H, 22 queries at scale 1 with one virtual user, two runs: FunDB 23 and 25 seconds, Percona Server 29 and 29 seconds. FunDB used many
+cores for a query, Percona Server one.
+
+Settings: as for CH-benCHmark. FunDB loads the data with `fundb_bulk_load=ON`. `bench/hammerdb/hammerdb.sh` runs it.
+
 ## FoundationDB storage engines
 
 FunDB's data is stored by FoundationDB, which offers several engines. `ssd-2` is
