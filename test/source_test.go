@@ -37,7 +37,7 @@ func replicaServers(t *testing.T) (list []*sql.DB) {
 }
 
 // follow makes an emptied MySQL server a replica of a FunDB server.
-func follow(t *testing.T, my *sql.DB, address, how string) {
+func follow(t *testing.T, my *sql.DB, address, how string, inherited ...string) {
 	t.Helper()
 	exec(t, my, "STOP REPLICA")
 	exec(t, my, "RESET REPLICA ALL")
@@ -45,6 +45,9 @@ func follow(t *testing.T, my *sql.DB, address, how string) {
 		exec(t, my, "DROP DATABASE "+name(n))
 	}
 	exec(t, my, "RESET BINARY LOGS AND GTIDS")
+	for _, set := range inherited {
+		exec(t, my, "SET GLOBAL gtid_purged='"+set+"'")
+	}
 	host, port, _ := net.SplitHostPort(address)
 	exec(t, my, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_HEARTBEAT_PERIOD=1, GET_SOURCE_PUBLIC_KEY=1, SOURCE_SSL=0, %s", host, port, how))
 	exec(t, my, "START REPLICA")
@@ -147,9 +150,16 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"CREATE FUNCTION f(x INT) RETURNS INT RETURN x+1", "CREATE PROCEDURE p(OUT x INT) COMMENT 'a ''b''' BEGIN SELECT COUNT(*) INTO x FROM audit; END",
 		"CREATE TABLE parent (id INT PRIMARY KEY)", "CREATE TABLE child (id INT PRIMARY KEY, p INT, CONSTRAINT fk FOREIGN KEY (p) REFERENCES parent(id) ON DELETE CASCADE)",
 		"INSERT INTO parent VALUES (1),(2)", "INSERT INTO child VALUES (1,1),(2,1),(3,2)", "CREATE SEQUENCE sq")
+	for i := range 8 {
+		run(fmt.Sprintf("CREATE TABLE c%d (id INT PRIMARY KEY, v VARCHAR(300))", i), fmt.Sprintf("INSERT INTO c%d SELECT id, v FROM big WHERE id<=2000", i))
+	}
 	want(t, fun, []string{"OFF|0"}, "SELECT @@fundb_binlog, @@log_bin")
+	// FunDB got its data from another server, and the replica learns that it has these transactions.
+	const inherited = "5f0c8e2a-0000-11f0-8000-000000000001:1-500"
+	exec(t, fun, "SET GLOBAL gtid_purged='"+inherited+"'")
 	exec(t, fun, "SET GLOBAL fundb_binlog=COPY")
-	follow(t, my, c.addrs[0], "SOURCE_AUTO_POSITION=1")
+	want(t, fun, []string{inherited}, "SELECT @@global.gtid_purged")
+	follow(t, my, c.addrs[0], "SOURCE_AUTO_POSITION=1", inherited)
 
 	// Changes while the data is being copied.
 	var wg sync.WaitGroup
@@ -179,6 +189,20 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 	}
 	begin := time.Now()
 	run("CREATE TABLE while_copying (id INT PRIMARY KEY)", "INSERT INTO while_copying VALUES (1)", "CREATE DATABASE later", "CREATE TABLE later.x (id INT PRIMARY KEY)")
+	for i := range 8 { // in each state of being copied
+		at := func(q string) string { return strings.ReplaceAll(q, "#", fmt.Sprint(i)) }
+		switch i % 4 {
+		case 0:
+			run(at("RENAME TABLE c# TO d#"), at("UPDATE d# SET v='renamed' WHERE id%7=0"))
+		case 1:
+			run(at("TRUNCATE TABLE c#"), at("INSERT INTO c# VALUES (5,'after')"))
+		case 2:
+			run(at("ALTER TABLE c# ADD COLUMN n INT DEFAULT 6, ADD KEY (v(10))"), at("UPDATE c# SET n=7 WHERE id%5=0"), at("CREATE TRIGGER g# BEFORE INSERT ON c# FOR EACH ROW SET NEW.n=1"))
+		case 3:
+			run(at("DROP TABLE c#"), at("CREATE TABLE c# (a INT PRIMARY KEY)"), at("INSERT INTO c# VALUES (1)"))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	for one(t, fun, "SELECT @@fundb_binlog") != "ON" {
 		if time.Since(begin) > 30*time.Second {
 			t.Fatal("not copied in time")
@@ -287,4 +311,40 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	exec(t, my, "STOP REPLICA")
+}
+
+func TestReplicaOfFunDB(t *testing.T) {
+	from, to := newCluster(t, 1), newCluster(t, 2)
+	a, b := from.conns[0], to.conns[0]
+	exec(t, a, "CREATE USER repl IDENTIFIED BY 'repl-secret'")
+	exec(t, a, "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO repl")
+	exec(t, a, "CREATE DATABASE d")
+	conn, err := a.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exec(t, conn, "USE d")
+	for _, q := range replicaTypes(t, a) {
+		exec(t, conn, q)
+	}
+	exec(t, a, "SET GLOBAL fundb_binlog=COPY")
+	exec(t, b, "SET GLOBAL fundb_binlog=ON")
+	host, port, _ := net.SplitHostPort(from.addrs[0])
+	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
+	exec(t, b, "START REPLICA")
+	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100"} {
+		exec(t, conn, q)
+	}
+	for one(t, a, "SELECT @@fundb_binlog") != "ON" {
+		time.Sleep(50 * time.Millisecond)
+	}
+	caughtUp(t, a, b, "d")
+	sameDefinitions(t, a, b, "d")
+	sameTables(t, a, b, "d")
+	// Its own log has the transactions with their original numbers.
+	if set := one(t, a, "SELECT @@gtid_executed"); one(t, b, "SELECT GTID_SUBSET('"+set+"', @@gtid_executed)") != "1" {
+		t.Error(set, one(t, b, "SELECT @@gtid_executed"))
+	}
+	exec(t, b, "STOP REPLICA")
 }

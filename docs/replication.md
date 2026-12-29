@@ -94,6 +94,13 @@ CHANGE REPLICATION SOURCE TO SOURCE_HOST='fundb1', SOURCE_USER='repl', SOURCE_PA
 START REPLICA;
 ```
 
+If FunDB itself got its data from a MySQL server with GTIDs, `SELECT @@gtid_purged` in FunDB is not empty. Then tell the new
+server, before `START REPLICA`, that it will have these transactions too. Otherwise `WAIT_FOR_EXECUTED_GTID_SET` would wait for them forever:
+
+```sql
+SET GLOBAL gtid_purged='<@@gtid_purged of FunDB>';
+```
+
 That is all. There is no dump to take or load: `COPY` makes the binary log begin with everything FunDB has, as if it had
 just been created. FunDB stays in use meanwhile. Do this for further replicas while the log still has its beginning, or seed them
 from the first one, with its own tools, such as Percona XtraBackup or the clone plugin.
@@ -184,9 +191,23 @@ An update costs the most, as the log holds the row before and after the change. 
 
 The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it.
 
+### How fast it is
+
+FunDB, FoundationDB and MySQL on one machine, `sysbench oltp_write_only`, four tables with 100,000 rows each:
+
+| Direction | Clients | Transactions per second | Behind when the load ended |
+|---|---:|---:|---:|
+| MySQL to FunDB | 16 | 6,841 | 0.08 s |
+| FunDB to MySQL | 16 | 2,609 | 0.03 s |
+| FunDB to MySQL | 64 | 4,663 | 0.03 s |
+
+When FunDB has to catch up, it applies about 5,500 of these transactions per second: 215,887 of them, and the 400,000 rows loaded before,
+took 39 seconds. A MySQL server that writes more than that for long leaves it behind. Single runs of 20 seconds. MySQL as the source ran with
+`sync_binlog=0` and `innodb_flush_log_at_trx_commit=2`, as the replica with `replica_parallel_workers=16`.
+
 ### Moving back to MySQL
 
-1. Stop writing to FunDB, and take `SELECT @@gtid_executed` there.
+1. Stop writing to FunDB, and take `SELECT GTID_SUBTRACT(@@gtid_executed, @@gtid_purged)` there: all that the log has.
 2. On MySQL: `SELECT WAIT_FOR_EXECUTED_GTID_SET('...')`, then `STOP REPLICA; RESET REPLICA ALL; SET GLOBAL read_only=OFF`.
 3. Create the accounts there and point the applications to it.
 
