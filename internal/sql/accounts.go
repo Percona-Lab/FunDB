@@ -71,12 +71,12 @@ func Administrator(name store.AccountName, plugin string, hash []byte) *store.Ac
 }
 
 // passwords are the places where statements have passwords or their hashes.
-var passwords = regexp.MustCompile(`(?is)(\bby\s+|\bas\s+|\breplace\s+|\bpassword\b[^=']*('[^']*'(@'[^']*')?\s*)?=\s*)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
+var passwords = regexp.MustCompile(`(?is)(\bby\s+|\bas\s+|\breplace\s+|\b(?:source_|master_)?password\b[^=']*('[^']*'(@'[^']*')?\s*)?=\s*)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
 
 // withoutPasswords is the text of a statement as others may see it.
 func withoutPasswords(text string) string {
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "ALTER", "SET", "GRANT") {
+	if !first.isOne("CREATE", "ALTER", "SET", "GRANT", "CHANGE") {
 		return text
 	}
 	if lower := strings.ToLower(text); !strings.Contains(lower, "identified") && !strings.Contains(lower, "password") {

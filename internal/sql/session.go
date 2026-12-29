@@ -52,6 +52,7 @@ type Session struct {
 	savepoints   []savepoint
 	locked       map[[2]string]bool // by LOCK TABLES; true for writing
 	lastInsertID uint64
+	gtidNext     string     // of SET gtid_next, unless it is AUTOMATIC
 	txn          *store.Txn // open explicit transaction
 	temps        *store.Temporaries
 	userVars     map[string]store.Value
@@ -727,7 +728,9 @@ func (s *Session) begin() error {
 	s.txn = tx
 	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
 	s.nextReadOnly = false
-	s.conn.SetInTransaction()
+	if s.conn != nil {
+		s.conn.SetInTransaction()
+	}
 	return nil
 }
 
@@ -738,13 +741,18 @@ func (s *Session) endTxn(commit bool) error {
 		return nil
 	}
 	s.txn, s.savepoints = nil, nil
-	s.conn.ClearInTransaction()
+	if s.conn != nil {
+		s.conn.ClearInTransaction()
+	}
 	defer tx.Close()
 	if !commit {
 		tx.Rollback()
 		return s.cleanTemporaries()
 	}
 	if err := tx.Commit(); err != nil {
+		return toMySQL(err)
+	}
+	if err := s.useGTIDNext(); err != nil {
 		return toMySQL(err)
 	}
 	return s.cleanTemporaries()

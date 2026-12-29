@@ -28,6 +28,9 @@ type Server struct {
 	// fail, 0 for any size.
 	Memory int64
 
+	// Secret encrypts the stored passwords of replication sources, if it is set.
+	Secret []byte
+
 	protocol  *server.Server
 	logins    sync.Map // net.Conn to *login
 	passwords sync.Map // store.AccountName to remembered
@@ -65,8 +68,13 @@ func (s *Server) Serve(l net.Listener) error {
 	s.settings.Memory = s.Memory
 	s.settings.Start()
 	done := make(chan struct{})
-	defer close(done)
+	var wg sync.WaitGroup
+	defer func() { close(done); wg.Wait() }()
 	go s.watch(done)
+	if s.Secret != nil {
+		s.settings.Secret = sql.SecretKey(s.Secret)
+	}
+	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	for {
 		c, err := l.Accept()
 		if errors.Is(err, net.ErrClosed) {

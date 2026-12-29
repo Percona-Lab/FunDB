@@ -50,13 +50,24 @@ type Options struct {
 
 // DB is a FunDB keyspace in a FoundationDB cluster.
 type DB struct {
+	*engine
+	// guard, if not nil, runs in every transaction that changes definitions.
+	guard func(*Txn) error
+}
+
+// Guarded returns the same database for somebody whose DDL statements are only
+// allowed while guard has no objections.
+func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard} }
+
+type engine struct {
 	handles []fdb.Database
 	ready   []atomic.Bool // which of them are connected
 	next    atomic.Uint64
 	ks      keyspace
 	catalog atomic.Pointer[Catalog]
 
-	locks *lockTable
+	locks    *lockTable
+	identity atomic.Pointer[identity]
 
 	nameLocks nameLocks
 
@@ -87,7 +98,7 @@ func Open(o Options) (*DB, error) {
 			}
 		}
 	}
-	d := &DB{ks: keyspace(o.Keyspace), auto: map[int64]*allocator{}, locks: newLockTable()}
+	d := &DB{engine: &engine{ks: keyspace(o.Keyspace), auto: map[int64]*allocator{}, locks: newLockTable()}}
 	for i := range threads {
 		h, err := openHandle(o.ClusterFile, i)
 		if err != nil {
@@ -146,7 +157,14 @@ func openHandle(clusterFile string, i int) (fdb.Database, error) {
 // Peer returns another DB for the same keyspace that shares nothing else with
 // d, like that of another server. It is meant for tests.
 func (d *DB) Peer() *DB {
-	return &DB{handles: d.handles, ready: d.ready, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}
+	return &DB{engine: &engine{handles: d.handles, ready: d.ready, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}}
+}
+
+// Within returns a DB for another keyspace of the same cluster, for tests.
+func (d *DB) Within(name string) *DB {
+	p := d.Peer()
+	p.ks = keyspace(name)
+	return p
 }
 
 // CachedCatalog returns the last catalog seen, which may be stale or nil.

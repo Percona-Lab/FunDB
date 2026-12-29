@@ -25,7 +25,7 @@ start() {
   "$dir/fundb-$1" -cluster-file "$dir/cluster/fdb.cluster" -keyspace "ab$1" -fdb-client-threads "${CLIENT_THREADS:-4}" \
     -fdb-client-library "$lib" 2>> "$dir/fundb-$1.log" &
   pid=$!
-  sleep 2
+  for _ in $(seq 30); do sleep 1; (exec 3<> "/dev/tcp/127.0.0.1/3306") 2> /dev/null && return; done
 }
 for v in old new; do start $v; bench/sysbench.sh prepare > /dev/null; done
 sleep 15

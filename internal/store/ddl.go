@@ -72,6 +72,11 @@ func (d *DB) ddl(fn func(*Txn, *Catalog) error) error {
 		if err := t.tr.AddReadConflictKey(metadataVersionKey); err != nil {
 			return err
 		}
+		if d.guard != nil {
+			if err := d.guard(t); err != nil {
+				return err
+			}
+		}
 		if err := fn(t, c); err != nil {
 			return err
 		}

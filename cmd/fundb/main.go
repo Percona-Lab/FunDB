@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -42,6 +43,7 @@ func run() error {
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
 	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
+	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
@@ -89,6 +91,16 @@ func run() error {
 		return err
 	}
 	s.Memory = *memory
+	if *secret != "" {
+		b, err := os.ReadFile(*secret)
+		if err != nil {
+			return err
+		}
+		if len(b) < 16 {
+			return errors.New("-secret-file needs at least 16 bytes")
+		}
+		s.Secret = b
+	}
 	c, err := db.Current()
 	if err != nil {
 		return err

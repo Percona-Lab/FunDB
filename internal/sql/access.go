@@ -24,6 +24,8 @@ type identity struct {
 	// programs have their default roles.
 	roles string
 	own   bool // roles is set
+	// system is FunDB itself, which may do everything.
+	system bool
 }
 
 // Login is who has connected.
@@ -81,6 +83,10 @@ func (s *Session) definer(c *store.Catalog, name string) (*rights, error) {
 
 func newAccess(c *store.Catalog, who identity, from string) *rights {
 	a := &rights{identity: who, from: from}
+	if who.system {
+		a.parts, a.all = []*store.Account{Administrator(who.name, "", nil)}, true
+		return a
+	}
 	own := c.Account(who.name)
 	if own == nil {
 		return a

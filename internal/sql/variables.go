@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strconv"
@@ -33,6 +34,8 @@ type Settings struct {
 	statusOnce sync.Once
 	// AuthPlugin is how new accounts log in unless they say it.
 	AuthPlugin string
+	// Secret is the key for passwords of other servers, nil if there is none.
+	Secret []byte
 }
 
 // Sessions returns the sessions with a connection.
@@ -169,7 +172,18 @@ func init() {
 	count("default_week_format", 0, 0, 7)
 	count("max_prepared_stmt_count", 16382, 0, 4194304)
 	count("host_cache_size", 279, 0, 65536)
-	count("server_id", 1, 0, math.MaxUint32)
+	count("server_id", 0, 0, math.MaxUint32) // 0: that of the keyspace
+	count("sql_replica_skip_counter", 0, 0, math.MaxUint32)
+	count("sql_slave_skip_counter", 0, 0, math.MaxUint32)
+	text("gtid_purged", "")
+	fixed("gtid_executed", str(""))
+	fixed("server_uuid", str(""))
+	text("gtid_next", "AUTOMATIC")
+	sysVars["gtid_next"].scope = 's'
+	fixed("gtid_mode", str("ON"))
+	fixed("enforce_gtid_consistency", str("ON"))
+	flag(1, "sql_log_bin")
+	sysVars["sql_log_bin"].scope = 's'
 	count("thread_cache_size", 9, 0, 16384)
 	count("max_connections", 151, 1, 100000)
 	count("connection_memory_limit", math.MaxUint64, 2097152, math.MaxUint64)
@@ -183,6 +197,7 @@ func init() {
 	fixed("innodb_read_only", store.IntValue(0))
 	sysVars["innodb_read_only"].kind = 'b'
 	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
+		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_executed server_uuid gtid_mode enforce_gtid_consistency
 		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
 		sysVars[n].scope = 'g'
 	}
@@ -220,6 +235,22 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	v := sysVars[name]
 	if v == nil {
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
+	}
+	switch name {
+	case "gtid_executed", "gtid_purged":
+		text, err := s.executedGTIDs()
+		return store.StringValue(text), err
+	case "server_uuid", "server_id":
+		id, number, err := s.db.Identity()
+		if name == "server_uuid" || err != nil {
+			return store.StringValue(id), toMySQL(err)
+		}
+		if n := s.global.value(name); n.N != 0 {
+			return n, nil
+		}
+		return store.IntValue(int64(number)), nil
+	case "gtid_next":
+		return store.StringValue(cmp.Or(s.gtidNext, "AUTOMATIC")), nil
 	}
 	if global {
 		if v.scope == 's' {
@@ -485,6 +516,14 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
 		}
 		val = store.StringValue(blockModes[i])
+	}
+	switch name {
+	case "gtid_purged":
+		return s.purge(val.String())
+	case "sql_replica_skip_counter", "sql_slave_skip_counter":
+		return s.skipNext(int(min(val.N, 1<<30)))
+	case "gtid_next":
+		return s.setGTIDNext(val.String())
 	}
 	if v.fixed {
 		if strings.EqualFold(v.value.String(), val.String()) {
