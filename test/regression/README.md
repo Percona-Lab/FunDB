@@ -6,7 +6,7 @@ statements of MySQL's own suite with the same outcome. It ends with exit code 1 
 anything got worse or is missing, and lists what got better.
 
 ```bash
-test/regression/run.sh                    # everything, about 40 minutes on 16 cores
+test/regression/run.sh                    # everything, about 15 minutes on 16 cores
 test/regression/run.sh unit integration   # some parts
 test/regression/run.sh -accept h ch       # these results are the expected ones from now on
 ```

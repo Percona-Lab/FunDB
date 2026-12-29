@@ -109,6 +109,83 @@ all orders with all order lines. It takes FunDB about 2 seconds with 10
 warehouses, so it will hit FoundationDB's limit of 5 seconds per transaction with
 more data.
 
+## Analytical queries
+
+Measured on 2026-12-29 with `bench/queries`: median of 3 runs of each query, one at a time,
+data in memory, tables with secondary indexes on the columns that joins use. The largest table has
+6 million rows (scale 1).
+
+```bash
+bench/small.sh h ch ssb ds                       # small data, all suites
+go build -o bin/queries ./bench/queries
+bin/queries -suite ssb -db ssb -load -scale 1 -mysql 'root@tcp(127.0.0.1:3307)/'
+```
+
+The queries and data are like those of TPC-H and the Star Schema Benchmark, but made by this
+program, so the numbers are not official results and cannot be compared with any. FunDB
+used many cores for a query and MySQL, as always, one.
+
+TPC-H-like:
+
+| Query | FunDB ms | MySQL ms |
+|---|---:|---:|
+| `h1` | 1,170 | 6,967 |
+| `h2` | 72 | 62 |
+| `h3` | 804 | 1,148 |
+| `h4` | 953 | 281 |
+| `h5` | 605 | 905 |
+| `h6` | 1,029 | 2,034 |
+| `h7` | 649 | 1,831 |
+| `h8` | 815 | 1,193 |
+| `h9` | 2,658 | 1,923 |
+| `h10` | 698 | 793 |
+| `h11` | 232 | 100 |
+| `h12` | 1,337 | 1,374 |
+| `h13` | 823 | 2,994 |
+| `h14` | 879 | 300 |
+| `h15` | 955 | 593 |
+| `h16` | 421 | 182 |
+| `h17` | 785 | 1,330 |
+| `h18` | 3,838 | 1,476 |
+| `h19` | 96 | 82 |
+| `h20` | 1,524 | 217 |
+| `h21` | 2,416 | 1,089 |
+| `h22` | 333 | 95 |
+| **Total** | **23,091** | **26,968** |
+
+Star Schema Benchmark:
+
+| Query | FunDB ms | MySQL ms |
+|---|---:|---:|
+| `q1.1` | 1,086 | 1,145 |
+| `q1.2` | 896 | 98 |
+| `q1.3` | 186 | 18 |
+| `q2.1` | 1,229 | 5,271 |
+| `q2.2` | 262 | 5,681 |
+| `q2.3` | 66 | 5,066 |
+| `q3.1` | 1,293 | 5,204 |
+| `q3.2` | 1,126 | 874 |
+| `q3.3` | 223 | 10,918 |
+| `q3.4` | 248 | 155 |
+| `q4.1` | 1,314 | 5,244 |
+| `q4.2` | 1,327 | 4,151 |
+| `q4.3` | 1,199 | 786 |
+| **Total** | **10,454** | **44,611** |
+
+* **Cores decide what fits into 5 seconds.** An earlier version finished 21 of the 22
+  TPC-H-like queries at this size with 16 cores and 11 with one (`GOMAXPROCS=1`).
+* **MySQL is faster where a few rows are enough** (`h4`, `h14`, `h20`, `q1.2`): it finds
+  them in its own memory, FunDB asks another process.
+* **`h18` is close to the limit.** It groups all 6 million rows and joins them again. With many more
+  rows it would not finish on this machine.
+* With a tenth of the data FunDB took 2.5 s for the 22 queries and MySQL 2.1 s; 1.1 s and 2.1 s for
+  the Star Schema Benchmark. All numbers are in
+  [results/2026-12-29-analytical.tsv](results/2026-12-29-analytical.tsv).
+
+Settings: the machine described under [Setup](#setup). FoundationDB with 6 storage, 4 stateless and 1
+log process, `ssd-redwood-1`, one copy; FunDB with `-fdb-client-threads 4`. MySQL 8.4 with
+`innodb_buffer_pool_size=16G`, `innodb_redo_log_capacity=4G` and without a binary log.
+
 ## FoundationDB storage engines
 
 FunDB's data is stored by FoundationDB, which offers several engines. `ssd-2` is

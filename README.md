@@ -183,6 +183,28 @@ completed about a third as many transactions per second as Percona Server 9.7.
 faster than Vitess (by 6 to 20%) and TiDB (by 31 to 60%). One Percona Server with as
 many vCPUs as the 4 nodes together was faster than all three.
 
+## Analytical queries
+
+FunDB runs a large query on all cores of its server and reads from all storage servers at
+once. This is how more queries finish within FoundationDB's 5 seconds. With queries like
+those of TPC-H and the Star Schema Benchmark, on one machine with 16 cores and 6 million
+rows in the largest table:
+
+| | FunDB, sum of all queries | MySQL 8.4 | Slowest on FunDB |
+|---|---:|---:|---:|
+| TPC-H-like, 22 queries | 23.1 s | 27.0 s | 3.8 s |
+| Star Schema Benchmark, 13 queries | 10.5 s | 44.6 s | 1.3 s |
+
+All answers were the same as MySQL's. MySQL uses one core per query, so this compares how long
+a user waits, not efficiency. [Details](bench/README.md#analytical-queries), single
+queries and how to run them.
+
+The 103 queries of TPC-DS, counting variants, were tried on a small data set:
+99 give MySQL's answer, 2 finish only on FunDB within 10 seconds, and 2 use `FULL OUTER JOIN`.
+
+[test/regression](test/regression/README.md) runs all of this, WordPress' tests, sysbench,
+TPC-C and MySQL's test suite with one command and shows what got better or worse.
+
 ## WordPress
 
 Use FunDB as the database server in `wp-config.php`; nothing else changes:

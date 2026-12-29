@@ -39,9 +39,13 @@ const (
 	guessRows = 1000.0
 
 	// How much faster 16 cores do the work of one, at most, in large queries.
-	// Looking up single rows keeps FoundationDB's client busy instead.
+	// Looking up single rows keeps FoundationDB's client busy instead. Work up
+	// to costLarge is in between: scans are not cut into so many pieces and the
+	// client can take more lookups.
 	scanSpeedup   = 8.0
 	lookupSpeedup = 2.0
+	smallSpeedup  = 4.0
+	costLarge     = 150_000.0
 
 	guessRange = 1.0 / 3
 )
@@ -94,7 +98,9 @@ func (b *block) wall(cost, speedup float64) float64 {
 	if cost <= ParallelCost || !b.spread() {
 		return cost
 	}
-	return ParallelCost + (cost-ParallelCost)/min(speedup, float64(runtime.GOMAXPROCS(0)))
+	cores := float64(runtime.GOMAXPROCS(0))
+	small := min(cost, costLarge) - ParallelCost
+	return ParallelCost + small/min(smallSpeedup, cores) + (cost-ParallelCost-small)/min(speedup, cores)
 }
 
 // wallOf is wall for reading source n along p.

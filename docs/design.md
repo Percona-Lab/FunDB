@@ -65,6 +65,11 @@ for each, and every condition attached to the first point where it can be checke
   FoundationDB: what counts there is how many requests wait for one another and how many
   single rows are fetched, not pages. Conditions that follow from others
   (`a = b AND b = c`) are added first. `STRAIGHT_JOIN` fixes the order.
+* **Costs are times on all cores.** Large scans get about 8 times faster with 16 cores,
+  single lookups only about twice, because they keep FoundationDB's client busy. So
+  large joins scan and hash where a single core would have used an index.
+* **Results of subqueries are remembered** for the outer values they were computed for,
+  as PostgreSQL's Memoize does for joins, unless values hardly ever repeat.
 * **Joins** look rows up through an index, with the reads for 128 rows in flight
   at once, or read a table once and join it by hash.
 * **`IN` and `EXISTS` can be joins.** The planner may compute the different values
