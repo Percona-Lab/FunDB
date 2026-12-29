@@ -340,8 +340,7 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 	c.block.sources[0].parts = append(seed, steps...)
 	for _, m := range append(seed, steps...) {
 		if m.correlated {
-			c.block.correlated = true
-			c.block.outerDeps |= m.outerDeps
+			c.block.inherit(m.block)
 		}
 	}
 	return err

@@ -133,7 +133,7 @@ func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 			return nil, nil
 		}
 	}
-	before.outerDeps, before.correlated = s.block.outerDeps, true
+	before.outerDeps, before.correlated, before.deep = s.block.outerDeps, true, true
 	*s.block = before
 	at := s
 	for range depth {
@@ -148,7 +148,7 @@ func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 		return nil, err
 	}
 	for b := s; b != at; b = b.outer {
-		b.block.correlated = true
+		b.block.correlated, b.block.deep = true, true
 		b.block.outerDeps |= outerRef
 	}
 	return &expr{typ: in.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
@@ -725,12 +725,11 @@ func (u *unnested) exists(e *env) (bool, error) {
 func (u *unnested) pays(b *block, e *env) bool {
 	runs := e.once(u.block).runs.Add(1)
 	cost := u.cost
-	if u.parallel && cost > ParallelCost {
-		cost /= float64(min(runtime.GOMAXPROCS(0), 8))
+	each := max(b.cost-costTrip, costRange) // many rows wait for their round trips together
+	if u.parallel && cost > ParallelCost && runtime.GOMAXPROCS(0) > 1 {
+		each /= lookupSpeedup
 	}
-	cost += u.estimate * costGroup
-	// Many rows wait for their round trips together.
-	return float64(runs)*max(b.cost-costTrip, costRange) > cost
+	return float64(runs)*each > cost+u.estimate*costGroup
 }
 
 // once returns the place for the result of a subquery that runs only once.
@@ -751,16 +750,63 @@ func (x *execution) once(b *block) *onceResult {
 // results returns the subquery's rows. They are kept if they cannot change
 // while the statement runs. Reading stops after max rows, 0 for all.
 func (b *block) results(e *env, max int) ([][]store.Value, error) {
-	if u := b.unnested; u != nil && u.pays(b, e) {
-		vals, err := u.lookup(e)
-		return [][]store.Value{vals}, err
-	}
 	if b.correlated {
-		return b.collect(e, max)
+		r, known, err := b.recall(e, true)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil {
+			r = &onceResult{} // not kept
+		}
+		if u := b.unnested; !known && u != nil && u.pays(b, e) {
+			r.Do(func() {
+				var vals []store.Value
+				vals, r.err = u.lookup(e)
+				r.rows = [][]store.Value{vals}
+			})
+		} else {
+			r.Do(func() { r.rows, r.err = b.collect(e, max) })
+		}
+		return r.rows, r.err
 	}
 	r := e.once(b)
 	r.Do(func() { r.rows, r.err = b.collect(e, max) })
 	return r.rows, r.err
+}
+
+// recall returns the place for the result with the values that the outer row in e
+// has, and whether an earlier row had the same. There is none if the subquery
+// cannot be repeated or if values repeat too seldom, or if there was no such row
+// and add is not set.
+func (b *block) recall(e *env, add bool) (r *onceResult, known bool, err error) {
+	if b.deep || len(b.refs) == 0 || len(b.refs) > len(outerValues{}) || !b.parallel || b.locking {
+		return nil, false, nil
+	}
+	var vals outerValues
+	for i, x := range b.refs {
+		if vals[i], err = x.eval(e); err != nil {
+			return nil, false, err
+		}
+	}
+	all := e.once(b)
+	all.mu.Lock()
+	defer all.mu.Unlock()
+	if r = all.known[vals]; r != nil {
+		all.found++
+		return r, true, nil
+	}
+	if !add {
+		return nil, false, nil
+	}
+	if all.asked++; all.asked > 2000 && all.found < all.asked/10 || len(all.known) >= 200000 {
+		return nil, false, nil
+	}
+	if all.known == nil {
+		all.known = map[outerValues]*onceResult{}
+	}
+	r = &onceResult{}
+	all.known[vals] = r
+	return r, false, e.grow(200)
 }
 
 func (b *block) collect(e *env, max int) (rows [][]store.Value, err error) {
@@ -867,7 +913,14 @@ func compareIn(c store.Collation, a, b store.Value) (int, error) {
 }
 
 func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
+	only := false
+	if sub, ok := x.Sel.(*ast.SubqueryExpr); ok {
+		q, isSelect := sub.Query.(*ast.SelectStmt)
+		only = isSelect && q.With == nil && q.Kind == ast.SelectStmtKindSelect
+	}
+	s.existence = only
 	b, deps, err := s.subselect(x.Sel)
+	s.existence = false
 	if err != nil {
 		return nil, err
 	}
@@ -878,7 +931,9 @@ func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
 		rows, err := b.results(e, 1)
 		return boolean(len(rows) > 0), err
 	}
+	s.existence = only
 	sm, err := s.allMatches(x.Sel, b, nil, single)
+	s.existence = false
 	if err != nil {
 		return nil, err
 	}

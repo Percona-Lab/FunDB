@@ -54,8 +54,15 @@ type onceResult struct {
 	set     map[string]bool          // the rows as hash keys, for IN
 	nulls   bool                     // there are NULLs in rows
 	runs    atomic.Int64             // for single rows, before that
+	mu      sync.Mutex
+	known   map[outerValues]*onceResult // of a correlated subquery, by the values it was run with
+	asked   int
+	found   int
 	err     error
 }
+
+// outerValues are the values that a correlated subquery reads outside.
+type outerValues [3]store.Value
 
 // env is what expressions are evaluated against: the current row of each
 // source of a query block, and the enclosing block's env.
@@ -129,6 +136,7 @@ type planner struct {
 	blind     bool           // do without statistics
 	stats     map[*store.Table]*store.Statistics
 	deferJoin bool // the next SELECT gets more conditions, see block.pending
+	existence bool // the next SELECT only has to tell whether there are rows
 	// origin collects what the column names of a view's query stand for.
 	origin map[*ast.ColumnName]sourceColumn
 	blocks map[*ast.SelectStmt]*block // the plans of its parts
@@ -302,7 +310,7 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 		if src < 0 {
 			if e, err := at.outerAlias(n, depth, s.clause); depth > 0 && (e != nil || err != nil) {
 				for in := s; in != at; in = in.outer {
-					in.block.correlated = true
+					in.block.correlated, in.block.deep = true, true
 					in.block.outerDeps |= outerRef
 				}
 				return e, err
@@ -324,7 +332,9 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 				in.block.correlated = true
 				if in.outer == at {
 					in.block.outerDeps |= 1 << src
+					in.block.refs = append(in.block.refs, e)
 				} else {
+					in.block.deep = true
 					in.block.outerDeps |= outerRef // seen from in.outer
 				}
 			}

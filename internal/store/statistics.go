@@ -231,8 +231,8 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		if complete = len(kvs) < 1<<16; complete {
 			s.Rows = float64(len(kvs))
 			s.RowBytes = bytesOf(kvs) / max(s.Rows, 1)
-			for step, i := max(1, len(kvs)/sampleRows), 0; i < len(kvs) && len(s.Sample) < sampleRows; i += step {
-				row, err := decode(kvs[i])
+			for i, n := 0, min(len(kvs), sampleRows); i < n; i++ {
+				row, err := decode(kvs[i*len(kvs)/n])
 				if err != nil {
 					return nil, err
 				}
@@ -287,8 +287,36 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 				before = now
 			}
 		}
+		// If neighbours hardly ever differ, ask how much there is of the values met.
+		perValue := 0.0
+		if differ[0] < 8 && pairs > sampleRows/2 && !complete {
+			var sizes []fdb.FutureInt64
+			read, n := 0.0, 0.0
+			for _, run := range runs {
+				if len(run) == 0 {
+					continue
+				}
+				key, err := tuple.Unpack(run[0].Key[prefix:])
+				if err != nil {
+					return nil, errCorruptRow
+				}
+				first := prefix + len(tuple.Tuple{key[0]}.Pack())
+				sizes = append(sizes, view.GetEstimatedRangeSizeBytes(prefixRange(run[0].Key[:first])))
+				read, n = read+bytesOf(run), n+float64(len(run))
+			}
+			for _, size := range sizes {
+				bytes, err := size.Get()
+				if err != nil {
+					return nil, err
+				}
+				perValue += float64(bytes) / (read / n) / float64(len(sizes))
+			}
+		}
 		for i := range differ {
 			differ[i] = min(max(1, s.Rows*(differ[i]+1)/(pairs+1)), max(s.Rows, 1))
+			if i == 0 && perValue > sampleRows/sampleRuns {
+				differ[i] = max(1, s.Rows/perValue)
+			}
 			if i > 0 {
 				differ[i] = max(differ[i], differ[i-1])
 			}

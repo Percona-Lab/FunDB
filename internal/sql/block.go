@@ -43,6 +43,10 @@ type block struct {
 	// the sources they read of the directly enclosing one.
 	correlated bool
 	outerDeps  uint64
+	// refs are those columns, unless deep tells that the block reads something
+	// else from outside.
+	refs []*expr
+	deep bool
 	// unnested computes a correlated subquery for all outer rows at once, which
 	// is better if there are many.
 	unnested *unnested
@@ -641,6 +645,8 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	}
 	deferJoin := p.deferJoin
 	p.deferJoin = false
+	existence := p.existence
+	p.existence = false
 	b := &block{distinct: x.Distinct, calc: x.SelectStmtOpts != nil && x.SelectStmtOpts.CalcFoundRows}
 	if p.blocks != nil {
 		p.blocks[x] = b
@@ -696,8 +702,17 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			s.groupTexts = append(s.groupTexts, s.canonical(item.Expr))
 		}
 	}
+	var used [][]bool
+	if existence && len(fields) == 1 && fields[0].WildCard != nil && x.GroupBy == nil && x.Having == nil {
+		for _, src := range b.sources {
+			used = append(used, slices.Clone(src.used))
+		}
+	}
 	if err := s.selectList(fields); err != nil {
 		return nil, nil, err
+	}
+	for i := range used { // EXISTS (SELECT * ...) needs no column for that
+		b.sources[i].used = used[i]
 	}
 	s.windows = false
 	for i := range x.WindowSpecs { // even if no function uses it
@@ -820,11 +835,11 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	for _, o := range b.out {
 		o.field = b.fieldOf(o)
 	}
+	b.parallel = steady(x)
 	b.pending = func(more []*cond) { b.join(append(conds, more...), fixed) }
 	if !deferJoin {
 		b.plan()
 	}
-	b.parallel = steady(x)
 	return b, keys, nil
 }
 
@@ -957,6 +972,9 @@ func (b *block) follow(e *estimator, p *partial) {
 				continue
 			}
 			src.whole, src.each, src.setup = a.whole.path, a.each, a.whole.setup
+			if e.spread() && src.setup > ParallelCost {
+				src.each /= lookupSpeedup
+			}
 		}
 		list := e.conds
 		if src.left {

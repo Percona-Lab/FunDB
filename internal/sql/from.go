@@ -308,11 +308,17 @@ func (s *scope) nested(n ast.ResultSetNode) (*operand, error) {
 	return op, s.append(src)
 }
 
+// inherit notes that b reads the same enclosing blocks as from, a part of it.
+func (b *block) inherit(from *block) {
+	b.correlated, b.deep = true, b.deep || from.deep
+	b.outerDeps |= from.outerDeps
+	b.refs = append(b.refs, from.refs...)
+}
+
 // contains notes that b, a part of FROM, may read enclosing blocks.
 func (s *scope) contains(b *block) {
 	if b.correlated {
-		s.block.correlated = true
-		s.block.outerDeps |= b.outerDeps
+		s.block.inherit(b)
 	}
 }
 

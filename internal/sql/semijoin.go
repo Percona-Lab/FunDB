@@ -77,7 +77,9 @@ func (s *scope) allMatches(n ast.ExprNode, b *block, left []*expr, single func(*
 		sm.joins = sm.joins && k.up != nil
 	}
 	sm.truth = &expr{typ: truthType, src: -1, deps: b.dependence() | depsOf(left), eval: func(e *env) (store.Value, error) {
-		if all.pays(b, e) {
+		if _, known, err := b.recall(e, false); err != nil {
+			return store.Value{}, err
+		} else if !known && all.pays(b, e) {
 			found, err := all.exists(e)
 			return boolean(found), err
 		}
@@ -123,7 +125,7 @@ func (b *block) joinSubqueries(conds []*cond, fixed bool, wanted float64) []*con
 			if sm.inner == nil {
 				return once
 			}
-			return min(rows*max(sm.inner.cost-costTrip, costRange), once)
+			return min(b.wall(rows*max(sm.inner.cost-costTrip, costRange), lookupSpeedup), once)
 		}
 		limit := cost + check(rows/c.share)
 		b.sources, b.order = joinedSources, joinedOrder

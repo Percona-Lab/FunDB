@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	mathbits "math/bits"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -21,21 +22,27 @@ import (
 // through a secondary index is a request of its own, which costs as much as
 // scanning a dozen rows.
 const (
-	costTrip   = 300.0 // a round trip that everything after it waits for
-	costRange  = 18.0  // one more range read that is under way with others
-	costPoint  = 11.0  // one more read of a row by its key
-	costRow    = 0.8   // a row that a range read returns
-	costByte   = 0.005 // each of its bytes
-	costEntry  = 1.0   // an index entry
-	costIndex  = 5.0   // an index instead of the primary key
-	costLock   = 200.0 // a row that is locked, for those who wait
-	costGroup  = 2.0   // putting a row of one of many workers into the result
-	costBuild  = 0.5   // a row put into a hash table
-	costProbe  = 0.4   // a lookup there
-	costCheck  = 0.2   // checking the conditions on a joined row
-	costSort   = 1.0   // sorting a row
-	costWidth  = 24    // bytes of an unknown column
-	guessRows  = 1000.0
+	costTrip  = 300.0 // a round trip that everything after it waits for
+	costRange = 18.0  // one more range read that is under way with others
+	costPoint = 11.0  // one more read of a row by its key
+	costRow   = 0.8   // a row that a range read returns
+	costByte  = 0.005 // each of its bytes
+	costEntry = 1.0   // an index entry
+	costIndex = 5.0   // an index instead of the primary key
+	costLock  = 200.0 // a row that is locked, for those who wait
+	costGroup = 2.0   // putting a row of one of many workers into the result
+	costBuild = 0.5   // a row put into a hash table
+	costProbe = 0.4   // a lookup there
+	costCheck = 0.2   // checking the conditions on a joined row
+	costSort  = 1.0   // sorting a row
+	costWidth = 24    // bytes of an unknown column
+	guessRows = 1000.0
+
+	// How much faster 16 cores do the work of one, at most, in large queries.
+	// Looking up single rows keeps FoundationDB's client busy instead.
+	scanSpeedup   = 8.0
+	lookupSpeedup = 2.0
+
 	guessRange = 1.0 / 3
 )
 
@@ -75,6 +82,27 @@ type access struct {
 	read   float64 // rows read per row before it, or by the only read
 	lookup *access // the alternative that looks rows up
 	whole  *access // the alternative to a lookup that reads all at once and hashes it
+}
+
+// spread reports whether several cores can work on the block.
+func (b *block) spread() bool {
+	return b.parallel && !b.locking && !b.correlated && runtime.GOMAXPROCS(0) > 1
+}
+
+// wall turns a cost into the time it takes on all cores.
+func (b *block) wall(cost, speedup float64) float64 {
+	if cost <= ParallelCost || !b.spread() {
+		return cost
+	}
+	return ParallelCost + (cost-ParallelCost)/min(speedup, float64(runtime.GOMAXPROCS(0)))
+}
+
+// wallOf is wall for reading source n along p.
+func (e *estimator) wallOf(n int, p *path, cost float64) float64 {
+	if p.index != nil && !e.covers(p, n) {
+		return e.wall(cost, lookupSpeedup)
+	}
+	return e.wall(cost, scanSpeedup)
 }
 
 func (b *block) estimator(conds []*cond) *estimator {
@@ -195,7 +223,11 @@ func (e *estimator) share(n int, wanted func(*cond) bool) float64 {
 	guess, least := 1.0, 1.0
 	var mask []uint64
 	for i, c := range e.conds {
-		if c.deps != 1<<n || wanted != nil && !wanted(c) {
+		if c.deps&^outerRef != 1<<n || wanted != nil && !wanted(c) {
+			continue
+		}
+		if c.deps&outerRef != 0 {
+			guess *= e.guess(n, c)
 			continue
 		}
 		m := e.test(i, n)
@@ -458,7 +490,7 @@ func (e *estimator) match(n int, bound uint64) float64 {
 	seen := map[int]bool{}
 	cols := map[int]float64{} // of n, with the other side's number of values
 	for i, c := range list {
-		if c.deps&(1<<n) == 0 || c.deps == 1<<n && !src.left || sourcesOnly(c.deps)&^(bound|1<<n|perRow) != 0 {
+		if c.deps&(1<<n) == 0 || c.deps&^outerRef == 1<<n && !src.left || sourcesOnly(c.deps)&^(bound|1<<n|perRow) != 0 {
 			continue
 		}
 		if c.deps == 1<<n {
@@ -681,7 +713,7 @@ func (e *estimator) ways(n int, bound uint64, first bool) *access {
 		}
 		a.setup += costTrip
 		if a.hashed {
-			a.setup += rows * costBuild
+			a.setup += rows * costBuild // one worker does it
 			a.each = costProbe + a.fanout*costCheck
 		} else {
 			a.each = rows * costCheck
@@ -703,7 +735,7 @@ func (e *estimator) ways(n int, bound uint64, first bool) *access {
 	}
 	for _, p := range e.paths(n, 0) {
 		cost, rows := e.scanCost(n, p)
-		if cost < best.setup {
+		if cost = e.wallOf(n, p, cost); cost < best.setup {
 			best.path, best.setup, best.read = p, cost, rows
 		}
 	}
@@ -746,11 +778,14 @@ func (p *partial) cost(part float64) float64 { return p.setup + p.run*part }
 // extend joins source n to p.
 func (e *estimator) extend(p *partial, n int, part float64) *partial {
 	a := e.ways(n, p.bound, false)
-	if l := a.lookup; l != nil && l.setup+l.each*p.rows*part < a.setup+a.each*p.rows*part {
-		a = l
+	each := e.wall(a.each*p.rows, scanSpeedup)
+	if l := a.lookup; l != nil {
+		if one := e.wall(l.each*p.rows, lookupSpeedup); l.setup+one*part < a.setup+each*part {
+			a, each = l, one
+		}
 	}
 	rows := max(p.rows*a.fanout, 0.01)
-	return &partial{bound: p.bound | 1<<n, setup: p.setup + a.setup, run: p.run + a.each*p.rows + rows*costCheck, rows: rows, last: n, access: a, before: p, sorted: p.sorted}
+	return &partial{bound: p.bound | 1<<n, setup: p.setup + a.setup, run: p.run + each + e.wall(rows*costCheck, scanSpeedup), rows: rows, last: n, access: a, before: p, sorted: p.sorted}
 }
 
 // starts returns the plans for one source.

@@ -113,8 +113,7 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 	}
 	for _, m := range members {
 		if m.correlated {
-			b.correlated = true
-			b.outerDeps |= m.outerDeps
+			b.inherit(m.block)
 		}
 	}
 	return b, nil
@@ -325,7 +324,7 @@ func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 		return rows, nil
 	}, x.OrderBy, x.Limit)
 	if err == nil && s.block.correlated {
-		b.correlated, b.outerDeps = true, s.block.outerDeps
+		b.inherit(s.block)
 	}
 	return b, err
 }
