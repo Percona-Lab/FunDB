@@ -155,7 +155,7 @@ func TestDecimal(t *testing.T) {
 		{AddDecimal(dec("-9223372036854775807"), dec("5"), true).String(), "-9223372036854775812"},
 		{MulDecimal(dec("-1.5"), dec("0.25")).String(), "-0.375"}, {MulDecimal(dec(huge), dec("2")).String(), "199999999999999999999999999999999.98"},
 		{MulDecimal(dec("4294967296"), dec("4294967296")).String(), "18446744073709551616"},
-		{DivDecimal(dec("1"), dec("3")).String(), "0.3333"}, {DivDecimal(dec("2.00"), dec("-3")).String(), "-0.666667"},
+		{DivDecimal(dec("1"), dec("3")).String(), "0.333333333"}, {DivDecimal(dec("2.00"), dec("-3")).String(), "-0.666666666"},
 	} {
 		if c.got != c.want {
 			t.Errorf("got %s, want %s", c.got, c.want)

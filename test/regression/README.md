@@ -1,0 +1,42 @@
+# Regression suite
+
+`run.sh` runs everything that has been tested on FunDB so far and compares the results
+with the ones in `expected.tsv`: tests that pass, queries with the same answer as MySQL,
+statements of MySQL's own suite with the same outcome. It ends with exit code 1 if
+anything got worse or is missing, and lists what got better.
+
+```bash
+test/regression/run.sh                    # everything, about 40 minutes on 16 cores
+test/regression/run.sh unit integration   # some parts
+test/regression/run.sh -accept h ch       # these results are the expected ones from now on
+```
+
+| Part | What it checks | Compared with |
+|---|---|---|
+| `unit` | tests of single packages, with the race detector | fixed results |
+| `integration` | statements, protocol, locks, accounts, two servers on one cluster | MySQL 8.4 and fixed results |
+| `parallel` | the same with every query on several cores, with the race detector | the same |
+| `sysbench` | all OLTP tests | no errors |
+| `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |
+| `h`, `ch`, `ssb`, `ds` | queries like those of TPC-H, CH-benCHmark, Star Schema Benchmark and TPC-DS | MySQL's answers |
+| `wordpress` | the parts of WordPress' own test suite that use the database | the same tests on MySQL |
+| `mtr` | MySQL's own test suite, see [test/mtr](../mtr) | MySQL's answers |
+
+Data sets are small, so this shows whether something works. Speeds are recorded and
+large changes are listed, but do not fail the run: they depend on the machine.
+For measurements see [bench](../../bench).
+
+## Needs
+
+* Linux with docker (for MySQL 8.4 and PHP), Go, Python 3, `sysbench` and a `mysql` client
+* FoundationDB in `build/fdb`, as in the main README
+* `SYSBENCH_TPCC`: a checkout of sysbench-tpcc; `GO_TPC`: the go-tpc program
+* network access the first time: the tests of MySQL and WordPress are GPL-licensed, and
+  the TPC-DS data and queries have a licence of their own, so all of them are
+  downloaded and none is in this repository
+
+`WORK` (`build/regression`) keeps the downloads; logs and details of each part are in
+`$WORK/out`. `PORT` (3316) and `MYSQL_PORT` (3317) are used on 127.0.0.1, and so are
+13400 and up by `mtr`.
+
+`expected.tsv` has one line per check: part, name, how much was right, out of how much, speed.

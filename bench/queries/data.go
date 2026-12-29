@@ -25,7 +25,9 @@ var (
 	modes   = strings.Fields("REG_AIR AIR RAIL SHIP TRUCK MAIL FOB")
 )
 
-var tables = []struct{ name, columns, keys string }{
+type table struct{ name, columns, keys string }
+
+var hTables = []table{
 	{"region", "r_regionkey INT NOT NULL PRIMARY KEY, r_name CHAR(25) NOT NULL, r_comment VARCHAR(152)", ""},
 	{"nation", "n_nationkey INT NOT NULL PRIMARY KEY, n_name CHAR(25) NOT NULL, n_regionkey INT NOT NULL, n_comment VARCHAR(152)", "KEY (n_regionkey)"},
 	{"supplier", "s_suppkey INT NOT NULL PRIMARY KEY, s_name CHAR(25) NOT NULL, s_address VARCHAR(40) NOT NULL, s_nationkey INT NOT NULL, s_phone CHAR(15) NOT NULL, s_acctbal DECIMAL(15,2) NOT NULL, s_comment VARCHAR(101) NOT NULL", "KEY (s_nationkey)"},
@@ -79,6 +81,10 @@ func (g *generator) count(base int) int { return max(1, int(float64(base)*g.scal
 // supplierOf returns the i-th of the four suppliers of a part.
 func supplierOf(part, i, suppliers int) int {
 	return (part+i*(suppliers/4+(part-1)/suppliers))%suppliers + 1
+}
+
+func newGenerator(scale float64, emit func(table, row string) error) *generator {
+	return &generator{Rand: rand.New(rand.NewPCG(1, 2)), scale: scale, emit: emit}
 }
 
 func (g *generator) all() error {
@@ -169,7 +175,7 @@ func (g *generator) all() error {
 }
 
 // load creates the tables in a new database and fills them.
-func load(db *sql.DB, name string, scale float64, indexes bool) error {
+func load(db *sql.DB, name string, tables []table, indexes bool, rows func(emit func(table, row string) error) error) error {
 	for _, q := range []string{"DROP DATABASE IF EXISTS " + name, "CREATE DATABASE " + name, "USE " + name} {
 		if _, err := db.Exec(q); err != nil {
 			return err
@@ -193,13 +199,13 @@ func load(db *sql.DB, name string, scale float64, indexes bool) error {
 		waiting[table] = waiting[table][:0]
 		return err
 	}
-	g := &generator{Rand: rand.New(rand.NewPCG(1, 2)), scale: scale, emit: func(table, row string) error {
+	err := rows(func(table, row string) error {
 		if waiting[table] = append(waiting[table], row); len(waiting[table]) < 500 {
 			return nil
 		}
 		return flush(table)
-	}}
-	if err := g.all(); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	for _, t := range tables {

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Run everything that has ever been tested on FunDB and compare the results with
+# what they were before (expected.tsv). It exits with 1 if anything got worse.
+#
+#   test/regression/run.sh [-accept] [part...]
+#
+#   unit         tests of single packages, with the race detector
+#   integration  statements compared with MySQL, two servers, locks, protocol
+#   parallel     the same with every query on several cores and the race detector
+#   sysbench     all OLTP tests of sysbench
+#   tpcc         TPC-C with sysbench-tpcc, including its consistency checks
+#   gotpcc       TPC-C with go-tpc, including its consistency checks
+#   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
+#                Star Schema Benchmark, TPC-DS
+#   wordpress    WordPress' own tests that use the database
+#   mtr          MySQL's own test suite, about 10 minutes
+#
+# With no parts it runs all of them. -accept makes the new results the expected
+# ones. It needs docker, sysbench and a mysql client; test/regression/README.md
+# has the details and the variables that can be set.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+WORK=$(realpath -m "${WORK:-build/regression}") ACCEPT=
+[ "${1:-}" = -accept ] && { ACCEPT=1; shift; }
+[ $# -gt 0 ] || set -- unit integration parallel sysbench tpcc gotpcc h ch ssb ds wordpress mtr
+FDB=$ROOT/build/fdb/dist
+export CGO_CFLAGS="-I$FDB/include" CGO_LDFLAGS="-L$FDB/lib -lfdb_c -Wl,-rpath,$FDB/lib" GOFLAGS=-buildvcs=false
+PORT=${PORT:-3316} MYSQL_PORT=${MYSQL_PORT:-3317} MYSQL_NAME=fundb-regression-mysql
+OUT=$WORK/out
+rm -rf "$OUT"; mkdir -p "$OUT"
+RESULTS=$OUT/results.tsv; : > "$RESULTS"
+wants() { local p; for p in "${PARTS[@]}"; do [[ " $1 " = *" $p "* ]] && return 0; done; return 1; }
+PARTS=("$@")
+FUNDB_PID=
+stop() {
+  [ -z "$FUNDB_PID" ] || kill "$FUNDB_PID" 2> /dev/null
+  docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
+  [ -z "${CLUSTER:-}" ] || { scripts/cluster.sh stop "$CLUSTER"; sleep 1; rm -rf "$CLUSTER"; }
+}
+trap stop EXIT
+say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
+
+# MySQL to compare with, and FunDB on a cluster of several processes.
+export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/"
+if wants "integration parallel h ch ssb ds wordpress"; then
+  docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
+  docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:8.4}" \
+    --port="$MYSQL_PORT" --mysqlx=OFF --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
+  for _ in $(seq 60); do docker exec "$MYSQL_NAME" mysqladmin -h127.0.0.1 -P"$MYSQL_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
+fi
+
+tested() { # part, log of go test -v: one check per test
+  awk -v part="$1" '/^ *--- (PASS|FAIL|SKIP): / {if ($2 != "SKIP:") print part "\t" $3 "\t" ($2 == "PASS:") "\t1"}' "$2" >> "$RESULTS"
+  if ! grep -qE '^(ok|PASS)' "$2" || grep -qE '^(FAIL|panic:|WARNING: DATA RACE)' "$2"; then printf '%s\tcompleted\t0\t1\n' "$1"; else printf '%s\tcompleted\t1\t1\n' "$1"; fi >> "$RESULTS"
+}
+if wants "unit integration parallel"; then
+  say "unit and integration tests"
+  JOBS=()
+  if wants unit; then go test -race -v ./internal/... > "$OUT/unit.log" 2>&1 & JOBS+=($!); fi
+  A='TestEngineAgainstMySQL|TestAgainstMySQL' B=TestLocksAgainstMySQL
+  suite() { # name, first port, binary, FUNDB_TEST_PARALLEL
+    local i=0 args
+    for args in "-test.run $A" "-test.run $B" "-test.skip $A|$B"; do
+      (cd test && FUNDB_TEST_PARALLEL=$4 FDB_TEST_PORT=$(($2 + 10 * i)) ../scripts/with-cluster.sh "$3" -test.v -test.timeout 300s $args) > "$OUT/$1.$i.log" 2>&1 & JOBS+=($!)
+      i=$((i + 1))
+    done
+  }
+  if wants integration; then go test -c -o "$OUT/plain" ./test && suite integration 15600 "$OUT/plain" ""; fi
+  if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1; fi
+  wait "${JOBS[@]}"
+  if wants unit; then tested unit "$OUT/unit.log"; fi
+  for p in integration parallel; do
+    if wants $p; then cat "$OUT/$p".?.log > "$OUT/$p.log"; tested $p "$OUT/$p.log"; fi
+  done
+fi
+
+if wants "sysbench tpcc gotpcc h ch ssb ds wordpress"; then
+  CLUSTER=$WORK/cluster
+  scripts/cluster.sh stop "$CLUSTER"; rm -rf "$CLUSTER"; scripts/cluster.sh start "$CLUSTER" > "$OUT/cluster.log" 2>&1 || { cat "$OUT/cluster.log"; exit 1; }
+  go build -o "$OUT/fundb" ./cmd/fundb || exit 1
+  "$OUT/fundb" -listen "127.0.0.1:$PORT" -cluster-file "$CLUSTER/fdb.cluster" -fdb-client-threads 4 -fdb-client-library "$FDB/lib/libfdb_c.so" > "$OUT/fundb.log" 2>&1 & FUNDB_PID=$!
+  sleep 3
+  BENCH=()
+  for p in sysbench tpcc gotpcc h ch ssb ds; do if wants $p; then BENCH+=($p); fi; done
+  if wants wordpress; then # not during a benchmark, whose speed counts
+    say "WordPress"
+    FUNDB=127.0.0.1:$PORT MYSQL=127.0.0.1:$MYSQL_PORT test/wordpress/run.sh "$WORK/wordpress" "$OUT/wordpress" 2> "$OUT/wordpress.log" | sed 's/^/wordpress\t/' >> "$RESULTS"
+  fi
+  # ch uses the tables of gotpcc
+  if [[ " ${BENCH[*]} " = *" ch "* && " ${BENCH[*]} " != *" gotpcc "* ]]; then BENCH=(gotpcc "${BENCH[@]}"); fi
+  for p in "${BENCH[@]}"; do
+    say "$p"
+    PORT=$PORT TPCDS=$WORK/tpcds bench/small.sh "$p" > "$OUT/$p.log" 2>&1
+    python3 -I test/regression/compare.py parse "$p" "$OUT/$p.log" >> "$RESULTS"
+  done
+  kill -0 $FUNDB_PID 2> /dev/null; printf 'server\tstill runs\t%d\t1\n' $((1 - $?)) >> "$RESULTS"
+  printf 'server\tno panics\t%d\t1\n' "$(grep -c 'panic' "$OUT/fundb.log" | awk '{print $1 == 0}')" >> "$RESULTS"
+fi
+
+if wants mtr; then
+  say "MySQL's test suite"
+  [ -d "$WORK/mysql/mysql-test" ] || test/mtr/fetch.sh "$WORK/mysql" > /dev/null || exit 1
+  test/mtr/shards.sh "$WORK/mysql/mysql-test" "$OUT/mtr" -time "${MTR_TIME:-60s}" > "$OUT/mtr.log" 2>&1
+  tail -1 "$OUT/mtr.log" >&2
+  awk '$4 > 0 {print "mtr\t" $1 "\t" $2 "\t" $4}' "$OUT/mtr/result.log" >> "$RESULTS"
+fi
+
+python3 -I test/regression/compare.py compare ${ACCEPT:+-accept} test/regression/expected.tsv "$RESULTS" "$(IFS=,; echo "${PARTS[*]}")"

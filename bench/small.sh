@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Run every benchmark on small data against a FunDB server that is listening, to
-# see that all of them work. It takes about two minutes.
+# see that all of them work. It takes about four minutes.
 #
-#   bench/small.sh [sysbench] [tpcc] [gotpcc] [h] [ch]     (default: all)
+#   bench/small.sh [sysbench] [tpcc] [gotpcc] [h] [ch] [ssb] [ds]
+#     
 #
 # HOST PORT USER_NAME PASSWORD say where FunDB is and MYSQL_DSN, if set, names a
 # MySQL server whose answers to the analytical queries have to be the same, e.g.
-# "root@tcp(127.0.0.1:3307)/". It gets databases of its own: small_h, small_hn
-# and small_ch. SYSBENCH_TPCC is a checkout of sysbench-tpcc; go-tpc has to be in
-# PATH or in GO_TPC. SECS is the time per test (3).
+# "root@tcp(127.0.0.1:3307)/". It gets databases of its own: small_h, small_hn,
+# small_ch, small_ssb and small_ds. TPCDS is where bench/tpcds.sh puts its files.
+# SYSBENCH_TPCC is a checkout of sysbench-tpcc; go-tpc has to be in PATH or in
+# GO_TPC. SECS is the time per test (3).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export HOST=${HOST:-127.0.0.1} PORT=${PORT:-3306} USER_NAME=${USER_NAME:-root} PASSWORD=${PASSWORD:-}
@@ -54,7 +56,7 @@ queries() { # name, options
   local name=$1; shift
   ./bin/queries -fundb "$USER_NAME:$PASSWORD@tcp($HOST:$PORT)/" -mysql "${MYSQL_DSN:-}" "$@" > "$LOG/$name" 2>&1
   local code=$?
-  grep -E '^(h|c)[0-9]|^total' "$LOG/$name"
+  grep -E '^(h|c|q|ds)[0-9]|^total' "$LOG/$name"
   report "$name" $code "$(grep -c same "$LOG/$name") results as in MySQL"
 }
 h_all() {
@@ -67,7 +69,17 @@ ch_all() {
   gotpc ch prepare > "$LOG/ch" 2>&1; report "go-tpc ch prepare" $? "1 warehouse"
   queries "CH-benCHmark queries" -db small_ch -suite ch ${MYSQL_DSN:+-copy}
 }
-[ $# -gt 0 ] || set -- sysbench tpcc gotpcc h ch
+ssb_all() {
+  CGO_ENABLED=0 go build -o bin/queries ./bench/queries || exit 1
+  queries "Star Schema Benchmark" -suite ssb -db small_ssb -load -scale "${SCALE_H:-0.01}"
+}
+ds_all() {
+  CGO_ENABLED=0 go build -o bin/queries ./bench/queries || exit 1
+  local dir=${TPCDS:-$PWD/build/tpcds}
+  [ -e "$dir/schema.sql" ] || bench/tpcds.sh "$dir" > "$LOG/fetch" 2>&1 || { report "TPC-DS files" 1; return; }
+  queries "TPC-DS queries" -suite ds -dir "$dir" -db small_ds -load -limit 10s -n "${TIMES:-1}"
+}
+[ $# -gt 0 ] || set -- sysbench tpcc gotpcc h ch ssb ds
 for what in "$@"; do ${what}_all; done
 [ $bad = 0 ] && rm -rf "$LOG"
 exit $bad
