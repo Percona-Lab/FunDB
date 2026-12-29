@@ -379,7 +379,7 @@ func init() { // the table refers to functions that refer to it
 	}
 	defineClockFunctions()
 	defineTextFunctions()
-	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions, nameLockFunctions} {
+	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions, nameLockFunctions, gtidFunctions} {
 		for name, f := range table {
 			functions[name] = f
 		}
