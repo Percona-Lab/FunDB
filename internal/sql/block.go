@@ -46,6 +46,10 @@ type block struct {
 	// unnested computes a correlated subquery for all outer rows at once, which
 	// is better if there are many.
 	unnested *unnested
+	// residual conditions of an unnested EXISTS compare its rows with the outer
+	// one, other than by an equality.
+	residual []*cond
+	match    []*expr // its columns in those equalities
 
 	// sorted tells that rows arrive in ORDER BY's order, or reversed.
 	sorted, reverse bool
@@ -133,9 +137,10 @@ type source struct {
 	// are read a single time and matched by hash, if there is an equality.
 	once bool
 	hash []hashKey
-	// lookup is the other way to read the source, which costs each for every
-	// row before it, against setup for reading it once.
-	lookup      *path
+	// whole is the other way to read a source of which path looks rows up: all
+	// of it at once, matched by hash. That costs setup, against each for every
+	// row before the source.
+	whole       *path
 	each, setup float64
 	expected    float64 // rows after joining the source, for EXPLAIN
 	perLoop     float64 // rows read each time
@@ -602,7 +607,7 @@ func (p *planner) selectBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 		p.deferJoin = false
 		return p.valuesBlock(x, outer)
 	}
-	b, _, err := p.buildBlock(x, outer, false)
+	b, _, err := p.buildBlock(x, outer, nested)
 	return b, err
 }
 
@@ -622,7 +627,7 @@ func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
 // enclosing block at once: conditions "column = outer value" are left out, the
 // result is grouped by those columns, and keys returns the outer values to look
 // it up with. It is nil if the statement does not allow that.
-func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *block, keys []*expr, err error) {
+func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) (_ *block, keys []*expr, err error) {
 	if x.SelectIntoOpt != nil {
 		return nil, nil, unsupported("SELECT ... INTO OUTFILE")
 	}
@@ -666,8 +671,8 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, err
 		}
 	}
-	if unnest {
-		if conds, keys = b.unnestConds(conds); keys == nil {
+	if unnest != nested {
+		if conds, keys = b.unnestConds(conds, unnest); keys == nil {
 			return nil, nil, nil
 		}
 	}
@@ -792,7 +797,10 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if err := s.limits(x.Limit); err != nil {
 		return nil, nil, err
 	}
-	if unnest && !b.selfContained() {
+	if unnest == matches { // the rows themselves count
+		b.out, b.orderBy, b.distinct = nil, nil, false
+	}
+	if unnest != nested && !b.selfContained() {
 		return nil, nil, nil
 	}
 	for _, o := range b.out {
@@ -887,8 +895,8 @@ func (b *block) join(conds []*cond, fixed bool) {
 	for i, src := range b.sources {
 		if src.table != nil && src.path != nil {
 			src.path.finish(src, i, b.locking)
-			if src.lookup != nil {
-				src.lookup.finish(src, i, b.locking)
+			if src.whole != nil {
+				src.whole.finish(src, i, b.locking)
 			}
 		}
 	}
@@ -912,7 +920,10 @@ func (b *block) follow(e *estimator, p *partial) {
 			src.path = a.path
 		}
 		if src.once = at.before != nil && a.once; !src.once || at.before == nil {
-			continue
+			if at.before == nil || a.whole == nil {
+				continue
+			}
+			src.whole, src.each, src.setup = a.whole.path, a.each, a.whole.setup
 		}
 		list := e.conds
 		if src.left {
@@ -922,9 +933,6 @@ func (b *block) follow(e *estimator, p *partial) {
 			if inner, outer, ok := c.ends(at.last, at.before.bound); ok {
 				src.hash = append(src.hash, hashKey{inner, outer})
 			}
-		}
-		if a.lookup != nil {
-			src.lookup, src.each, src.setup = a.lookup.path, a.lookup.each, a.setup
 		}
 	}
 	slices.Reverse(order)

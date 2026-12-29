@@ -2,6 +2,7 @@ package sql
 
 import (
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -535,12 +536,12 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 	}
 	s.block.subs = append(s.block.subs, b)
 	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.correlated && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
-		all, keys, err := s.buildBlock(x, s, true)
+		all, keys, err := s.buildBlock(x, s, groups)
 		if err != nil {
 			return nil, 0, err
 		}
 		if all != nil {
-			b.unnested = &unnested{all, keys}
+			b.unnested = &unnested{block: all, keys: keys}
 		}
 	}
 	return b, b.dependence(), nil
@@ -556,6 +557,14 @@ func (b *block) dependence() uint64 {
 
 // unnested computes an aggregating subquery for all values of the enclosing
 // block's columns in one pass.
+type unnesting int
+
+const (
+	nested  unnesting = iota // no
+	groups                   // aggregates, grouped by the keys
+	matches                  // EXISTS, all rows
+)
+
 type unnested struct {
 	*block
 	keys []*expr // which of the groups the current outer row needs
@@ -564,26 +573,34 @@ type unnested struct {
 // unnestConds removes conditions of the form "column = outer value" and groups
 // by their columns instead. No keys are returned if others refer to an
 // enclosing block.
-func (b *block) unnestConds(conds []*cond) (rest []*cond, keys []*expr) {
+func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []*expr) {
 	for _, c := range conds {
 		if c.deps&outerRef == 0 {
 			rest = append(rest, c)
 			continue
 		}
-		if len(c.keys) != 1 || c.deps&perRow != 0 {
+		if c.deps&perRow != 0 {
 			return nil, nil
+		}
+		if len(c.keys) != 1 || c.keys[0].op != opcode.EQ || len(c.keys[0].cols) != 1 || len(c.keys[0].vals) != 1 || c.keys[0].deps != 0 {
+			if how == groups {
+				return nil, nil
+			}
+			b.residual = append(b.residual, c)
+			continue
 		}
 		k := c.keys[0]
-		if k.op != opcode.EQ || len(k.cols) != 1 || len(k.vals) != 1 || k.deps != 0 {
-			return nil, nil
-		}
 		src, col := k.src, k.cols[0]
 		inner := &expr{typ: b.sources[src].cols[col].typ, deps: 1 << src, src: src, col: col,
 			eval: func(e *env) (store.Value, error) { return e.rows[src][col], nil }}
 		if b.sources[src].left || !hashable(inner.typ, k.vals[0][0].typ) {
 			return nil, nil
 		}
-		b.group = append(b.group, inner)
+		if how == groups {
+			b.group = append(b.group, inner)
+		} else {
+			b.match = append(b.match, inner)
+		}
 		keys = append(keys, k.vals[0][0])
 	}
 	return rest, keys
@@ -651,6 +668,69 @@ func (u *unnested) lookup(e *env) ([]store.Value, error) {
 	return vals, u.outputs(inner, vals)
 }
 
+// exists reports whether the subquery has a row for the outer row in e.
+func (u *unnested) exists(e *env) (bool, error) {
+	r := e.once(u.block)
+	r.Do(func() {
+		r.matches = map[string][][]store.Row{}
+		var key []byte
+		r.err = u.run(e.execution, nil, func(g *env, _ []store.Value) error {
+			key = key[:0]
+			for _, x := range u.match {
+				v, err := x.eval(g)
+				if err != nil {
+					return err
+				}
+				if v.IsNull() {
+					return nil // equal to nothing
+				}
+				key = appendHashKey(key, v)
+			}
+			list, known := r.matches[string(key)]
+			if known && len(u.residual) == 0 {
+				return nil
+			}
+			rows := slices.Clone(g.rows)
+			r.matches[string(key)] = append(list, rows)
+			return g.keepJoined(rows)
+		})
+	})
+	if r.err != nil {
+		return false, r.err
+	}
+	inner := &env{execution: e.execution, rows: make([]store.Row, len(u.sources)), outer: e}
+	var key []byte
+	for _, x := range u.keys {
+		v, err := x.eval(inner)
+		if err != nil || v.IsNull() {
+			return false, err
+		}
+		key = appendHashKey(key, v)
+	}
+	for _, rows := range r.matches[string(key)] {
+		inner.rows = rows
+		if ok, err := allHold(u.residual, inner); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// pays reports whether it is time to compute u instead of running b for one
+// more row. That is when running b for single rows has cost as much as one run
+// for all of them would, so the total is never much worse than if the number of
+// rows had been known in advance.
+func (u *unnested) pays(b *block, e *env) bool {
+	runs := e.once(u.block).runs.Add(1)
+	cost := u.cost
+	if u.parallel && cost > ParallelCost {
+		cost /= float64(min(runtime.GOMAXPROCS(0), 8))
+	}
+	cost += u.estimate * costGroup
+	// Many rows wait for their round trips together.
+	return float64(runs)*max(b.cost-costTrip, costRange) > cost
+}
+
 // once returns the place for the result of a subquery that runs only once.
 func (x *execution) once(b *block) *onceResult {
 	x.mu.Lock()
@@ -669,10 +749,7 @@ func (x *execution) once(b *block) *onceResult {
 // results returns the subquery's rows. They are kept if they cannot change
 // while the statement runs. Reading stops after max rows, 0 for all.
 func (b *block) results(e *env, max int) ([][]store.Value, error) {
-	if u := b.unnested; u != nil && float64(e.once(u.block).runs.Add(1))*b.cost > u.cost {
-		// Running it for single rows has cost as much as one run for all of them.
-		// Changing over at this point is never much worse than knowing the number
-		// of rows in advance.
+	if u := b.unnested; u != nil && u.pays(b, e) {
 		vals, err := u.lookup(e)
 		return [][]store.Value{vals}, err
 	}
@@ -795,7 +872,22 @@ func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
 	if b.limit == nil && !b.grouped {
 		b.limit = constant(store.IntValue(1))
 	}
+	var all *unnested
+	if q, isSelect := x.Sel.(*ast.SubqueryExpr).Query.(*ast.SelectStmt); isSelect && b.correlated && !b.grouped && b.windows == nil &&
+		q.With == nil && q.Kind == ast.SelectStmtKindSelect && q.Limit == nil && q.LockInfo == nil {
+		m, keys, err := s.buildBlock(q, s, matches)
+		if err != nil {
+			return nil, err
+		}
+		if m != nil {
+			all = &unnested{block: m, keys: keys}
+		}
+	}
 	return &expr{typ: truthType, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
+		if all != nil && all.pays(b, e) {
+			found, err := all.exists(e)
+			return boolean(found != x.Not), err
+		}
 		rows, err := b.results(e, 1)
 		return boolean(len(rows) > 0 != x.Not), err
 	}}, nil

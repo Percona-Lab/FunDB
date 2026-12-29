@@ -41,7 +41,11 @@ type running struct {
 
 // onceRows are the rows of a source that is read a single time.
 type onceRows struct {
-	reader  *reader
+	path   *path
+	reader *reader
+	// later tells that rows are looked up one by one first. probes counts them.
+	later   bool
+	probes  atomic.Int64
 	parts   [][]fdb.KeyRange // instead, for several workers
 	loading sync.Once
 	err     error
@@ -260,16 +264,19 @@ func (r *running) prepare() error {
 	for _, n := range r.order[1:] {
 		src := r.sources[n]
 		if !src.once {
+			if src.whole != nil && !r.partial && !r.locking {
+				r.once[n] = &onceRows{path: src.whole, later: true}
+			}
 			continue
 		}
-		o := &onceRows{}
+		o := &onceRows{path: src.path}
 		r.once[n] = o
 		if src.table == nil {
 			continue
 		}
 		var err error
 		if r.spread {
-			if o.parts, _, err = r.parts(src, piecesPerCore*workers()); err != nil {
+			if o.parts, _, err = r.parts(src, src.path, piecesPerCore*workers()); err != nil {
 				return err
 			}
 			if len(o.parts) > 1 {
@@ -312,7 +319,7 @@ func (r *running) single(fn func() error) error {
 // open starts reading source n for the current row of the sources before it.
 func (r *running) open(level, n int) (*reader, error) {
 	src := r.sources[n]
-	if once := r.once[n]; once != nil {
+	if once := r.once[n]; once != nil && (!once.later || once.pays(src)) {
 		return once.match(r, src)
 	}
 	if level == 0 && r.piece != nil {

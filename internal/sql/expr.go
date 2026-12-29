@@ -48,10 +48,11 @@ type execution struct {
 
 type onceResult struct {
 	sync.Once
-	rows  [][]store.Value
-	byKey map[string][]store.Value // of an unnested subquery
-	runs  atomic.Int64             // for single rows, before that
-	err   error
+	rows    [][]store.Value
+	byKey   map[string][]store.Value // of an unnested subquery
+	matches map[string][][]store.Row // of an unnested EXISTS
+	runs    atomic.Int64             // for single rows, before that
+	err     error
 }
 
 // env is what expressions are evaluated against: the current row of each

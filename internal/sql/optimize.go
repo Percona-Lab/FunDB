@@ -29,6 +29,7 @@ const (
 	costEntry  = 1.0   // an index entry
 	costIndex  = 5.0   // an index instead of the primary key
 	costLock   = 200.0 // a row that is locked, for those who wait
+	costGroup  = 2.0   // putting a row of one of many workers into the result
 	costBuild  = 0.5   // a row put into a hash table
 	costProbe  = 0.4   // a lookup there
 	costCheck  = 0.2   // checking the conditions on a joined row
@@ -73,6 +74,7 @@ type access struct {
 	fanout float64 // rows that join each of them
 	read   float64 // rows read per row before it, or by the only read
 	lookup *access // the alternative that looks rows up
+	whole  *access // the alternative to a lookup that reads all at once and hashes it
 }
 
 func (b *block) estimator(conds []*cond) *estimator {
@@ -715,7 +717,9 @@ func (e *estimator) ways(n int, bound uint64, first bool) *access {
 			}
 		}
 		if other != nil {
-			best.lookup = other
+			if best.lookup = other; best.hashed && !src.left {
+				other.whole = best
+			}
 		}
 	}
 	e.access[key] = best
@@ -914,11 +918,11 @@ func (e *estimator) simple(fixed bool) *partial {
 				}
 			}
 		}
-		return &partial{bound: 1 << n, run: costPoint, rows: a.read, last: n, access: a}
+		return &partial{bound: 1 << n, setup: costTrip, run: costPoint, rows: a.read, last: n, access: a}
 	}
 	for _, p := range list[1:] {
 		if whole(p) && !p.lists {
-			return &partial{bound: 1 << n, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
+			return &partial{bound: 1 << n, setup: costTrip, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
 		}
 	}
 	return nil

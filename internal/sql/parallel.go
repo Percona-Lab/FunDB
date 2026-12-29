@@ -95,7 +95,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	most := piecesPerCore * runtime.GOMAXPROCS(0)
 	first := r.sources[r.order[0]]
 	if first.table != nil {
-		parts, full, err := r.parts(first, most)
+		parts, full, err := r.parts(first, first.path, most)
 		if err != nil {
 			return nil, false, err
 		}
@@ -135,17 +135,17 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	return pieces, true, nil
 }
 
-// parts divides what src's path reads into at most n parts.
-func (r *running) parts(src *source, n int) (parts [][]fdb.KeyRange, full bool, err error) {
+// parts divides what a path reads into at most n parts.
+func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, full bool, err error) {
 	stats := r.planner.statistics(src.table)
-	if stats == nil || src.path == nil {
+	if stats == nil || p == nil {
 		return nil, false, nil
 	}
-	ranges, points, full, err := src.path.ranges(r.env, src.table)
+	ranges, points, full, err := p.ranges(r.env, src.table)
 	if err != nil || points != nil {
 		return nil, false, err
 	}
-	return stats.Split(src.path.index, ranges, n), full, nil
+	return stats.Split(p.index, ranges, n), full, nil
 }
 
 // batches joins the sources from level on to the rows in batch.
@@ -411,6 +411,13 @@ func (o *onceRows) load(r *running, src *source) error {
 	return o.err
 }
 
+// pays reports whether so many rows have been looked up that reading the whole
+// source would have cost no more, which the planner did not expect. From then on
+// that is what happens, so a wrong estimate costs at most twice the time.
+func (o *onceRows) pays(src *source) bool {
+	return float64(o.probes.Add(1))*src.each > src.setup
+}
+
 type hashedRow struct {
 	key string
 	row store.Row
@@ -473,10 +480,24 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			}
 		}
 	}
+	if o.later {
+		if r.spread {
+			if o.parts, _, err = r.parts(src, o.path, piecesPerCore*workers()); err != nil {
+				return err
+			}
+		}
+		if len(o.parts) < 2 {
+			ranges, points, _, err := o.path.ranges(r.env, src.table)
+			if err != nil {
+				return err
+			}
+			o.reader = src.reader(r, o.path, ranges, points, false, false)
+		}
+	}
 	if len(o.parts) > 1 {
 		return each(len(o.parts), &atomic.Bool{}, func(i int) (list []hashedRow, err error) {
 			c := r.fork(nil, i)
-			err = read(src.reader(c, src.path, o.parts[i], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
+			err = read(src.reader(c, o.path, o.parts[i], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
 			return list, err
 		}, func(_ int, list []hashedRow) error {
 			for _, h := range list {
