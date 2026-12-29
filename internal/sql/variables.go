@@ -588,6 +588,9 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		s.settings[name] = val
 		return nil
 	case "default_storage_engine", "default_tmp_storage_engine":
+		if !knownEngine(text) {
+			return mysql.NewDefaultError(mysql.ER_UNKNOWN_STORAGE_ENGINE, text)
+		}
 		return nil // there is only one, whatever CREATE TABLE says
 	case "sql_quote_show_create", "sql_safe_updates", "sql_auto_is_null", "sql_big_selects":
 		if val.N != sysVars[name].value.N {

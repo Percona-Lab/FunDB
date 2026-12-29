@@ -122,7 +122,7 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		if describe, isShow := x.Stmt.(*ast.ShowStmt); isShow { // DESCRIBE table
 			return s.show(describe, binary)
 		}
-		return nil, unsupported("EXPLAIN")
+		return s.explain(x, binary)
 	case ast.DDLNode:
 		if err := s.lockedOut(n); err != nil {
 			return nil, err
@@ -160,7 +160,7 @@ func (s *Session) forbidden(n ast.StmtNode) error {
 	_, isDDL := n.(ast.DDLNode)
 	c, isCustom := n.(*custom)
 	isDDL = isDDL || isCustom && c.ddl
-	if isDDL && s.txn != nil && s.noWrites {
+	if isDDL && (s.txn != nil && s.noWrites || s.txn == nil && (s.readOnly || s.nextReadOnly)) {
 		return mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
 	}
 	if s.inner == nil {
@@ -275,11 +275,11 @@ func createTableText(t *store.Table) string {
 		if c.UpdateNow {
 			l += " ON UPDATE " + currentTimestampText(c)
 		}
-		if c.Comment != "" {
-			l += " COMMENT " + quoteText(c.Comment)
-		}
 		if c.Invisible {
 			l += " /*!80023 INVISIBLE */"
+		}
+		if c.Comment != "" {
+			l += " COMMENT " + quoteText(c.Comment)
 		}
 		lines = append(lines, l)
 	}

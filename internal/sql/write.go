@@ -143,6 +143,11 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v := s.block.sources[0].joinView; v != nil {
+		if err := s.insertInto(v, x.Columns); err != nil {
+			return nil, err
+		}
+	}
 	t := s.block.sources[0].table
 	if t == nil {
 		return nil, unsupported("inserting into this kind of table")
@@ -194,6 +199,11 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 			}
 		}
 	}
+	if slices.ContainsFunc(s.block.sources, func(src *source) bool {
+		return slices.ContainsFunc(src.cols, func(c sourceColumn) bool { return c.computed != nil && !c.hidden })
+	}) {
+		return nil, notInsertable(s.block.sources[0].alias)
+	}
 	if x.Select != nil {
 		if pl.from, err = p.query(x.Select, nil); err != nil {
 			return nil, err
@@ -226,6 +236,48 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	return pl, nil
 }
 
+// insertInto leaves only the table of a join view to which all columns belong.
+func (s *scope) insertInto(view *store.Table, columns []*ast.ColumnName) error {
+	name := "'" + view.Schema + "." + view.Name + "'"
+	if len(columns) == 0 {
+		return mysql.NewError(1394, "Can not insert into join view "+name+" without fields list")
+	}
+	target := -1
+	for _, n := range columns {
+		src, c, err := s.find(n)
+		switch {
+		case err != nil:
+			return err
+		case src < 0:
+			return s.unknown(n.OrigColName())
+		case s.block.sources[src].cols[c].computed != nil:
+			return notUpdatable(n.Name.O)
+		case target >= 0 && src != target:
+			return severalTables(view)
+		}
+		target = src
+	}
+	if target > 0 && s.block.sources[target].checks != nil {
+		return unsupported("inserting into this kind of view")
+	}
+	if slices.ContainsFunc(s.block.sources, func(src *source) bool {
+		return slices.ContainsFunc(src.cols, func(c sourceColumn) bool { return c.computed != nil && !c.hidden })
+	}) {
+		return notInsertable(view.Name)
+	}
+	s.block.sources, s.block.order = s.block.sources[target:target+1:target+1], []int{0}
+	s.visible, s.low = nil, 0
+	return nil
+}
+
+func notInsertable(name string) error {
+	return mysql.NewError(1471, "The target table "+name+" of the INSERT is not insertable-into")
+}
+
+func severalTables(view *store.Table) error {
+	return mysql.NewError(1393, "Can not modify more than one base table through a join view '"+view.Schema+"."+view.Name+"'")
+}
+
 // assignments compiles a SET clause.
 func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error) {
 	for _, as := range list {
@@ -237,7 +289,7 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 			return nil, s.unknown(as.Column.OrigColName())
 		}
 		t := s.block.sources[src].table
-		if t == nil {
+		if from := s.block.sources[src]; t == nil || from.joinView != nil && from.left {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[src].alias, "UPDATE")
 		}
 		if s.block.sources[src].cols[c].computed != nil {
@@ -290,6 +342,13 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 		return nil, err
 	}
 	for _, a := range pl.set {
+		if v := s.block.sources[a.src].joinView; v != nil {
+			for _, o := range pl.set {
+				if o.src != a.src && s.block.sources[o.src].joinView == v && s.block.sources[o.src].alias == s.block.sources[a.src].alias {
+					return nil, severalTables(v)
+				}
+			}
+		}
 		if pl.programs[a.src] == nil {
 			if pl.programs[a.src], err = p.program(s.block.sources[a.src].table); err != nil {
 				return nil, err
@@ -327,6 +386,9 @@ func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
 		}
 	}
 	for _, i := range pl.from {
+		if v := s.block.sources[i].joinView; v != nil {
+			return nil, mysql.NewError(1395, "Can not delete from join view '"+v.Schema+"."+v.Name+"'")
+		}
 		if s.block.sources[i].table == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[i].alias, "DELETE")
 		}

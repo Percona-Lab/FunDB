@@ -84,6 +84,8 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 	if err != nil {
 		return nil, err
 	}
+	b.calc = members[0].calc
+	b.sources[0].parts = members
 	for _, m := range members {
 		if m.correlated {
 			b.correlated = true
@@ -196,13 +198,16 @@ func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]s
 // members plans the SELECTs of a list. INTERSECT binds stronger than the others.
 func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, error) {
 	var out []member
-	for _, n := range list.Selects {
+	for i, n := range list.Selects {
 		var op *ast.SetOprType
 		var b *block
 		var err error
 		switch x := n.(type) {
 		case *ast.SelectStmt:
 			op = x.AfterSetOperator
+			if !x.IsInBraces && (x.OrderBy != nil || x.Limit != nil) && i < len(list.Selects)-1 {
+				return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; ORDER BY and LIMIT before "+strings.ToUpper(followed(list.Selects[i+1]))+" need parentheses around their SELECT")
+			}
 			b, err = p.selectBlock(x, outer)
 		case *ast.SetOprSelectList: // in parentheses
 			op = x.AfterSetOperator
@@ -227,6 +232,21 @@ func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, e
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// followed returns the set operator before n.
+func followed(n ast.Node) string {
+	switch x := n.(type) {
+	case *ast.SelectStmt:
+		if x.AfterSetOperator != nil {
+			return x.AfterSetOperator.String()
+		}
+	case *ast.SetOprSelectList:
+		if x.AfterSetOperator != nil {
+			return x.AfterSetOperator.String()
+		}
+	}
+	return "UNION"
 }
 
 // valuesBlock plans VALUES ROW(...), ROW(...).

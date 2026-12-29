@@ -3,6 +3,7 @@ package sql
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,13 +26,32 @@ func asTime(v store.Value) (t store.Value, ok bool) {
 // timePart is a function from a date to a number. The zero date has parts but
 // is no day on the calendar.
 func timePart(calendar bool, high int, f func(v store.Value, a []store.Value) int64) function {
-	return nullable(1, high, typ{kind: store.Int}, func(a values) store.Value {
+	return dated(1, high, typ{kind: store.Int}, func(a values) store.Value {
 		v, ok := asTime(a[0])
 		if !ok || calendar && !v.IsRealDate() {
 			return store.Value{}
 		}
 		return store.IntValue(f(v, a))
 	})
+}
+
+// dated is nullable for functions of a date, for which a text with the zero
+// date is wrong if the SQL mode says so.
+func dated(low, high int, t typ, f func(a []store.Value) store.Value) function {
+	return function{low, high, func(args []*expr) *expr {
+		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			if a[0].IsText() && e.execution != nil && e.session != nil && e.session.modes.noZeroDate {
+				if v, ok := asTime(a[0]); ok && (v.IsZeroDate() || t.kind == store.Date && !v.IsRealDate()) {
+					return store.Value{}, nil
+				}
+			}
+			if a[0].K == store.Time && e.execution != nil {
+				a = slices.Clone(a)
+				a[0] = store.DatetimeValue(e.clock(), 0) // the time is one of today
+			}
+			return f(a), nil
+		})
+	}}
 }
 
 func fieldOf(i int) function {
@@ -64,7 +84,7 @@ var timeFunctions = map[string]function{
 		y, w := weekOf(v.Time(), modeOf(a)|2)
 		return int64(y*100 + w)
 	}),
-	"date": nullable(1, 1, dateType, func(a values) store.Value {
+	"date": dated(1, 1, dateType, func(a values) store.Value {
 		if v, ok := asTime(a[0]); ok {
 			return v.ToDate()
 		}
@@ -215,7 +235,7 @@ func formatTime(v store.Value, format string) store.Value {
 		}
 		i++
 		c := format[i]
-		if v.IsZeroDate() && strings.IndexByte("abMWjUuVvXxw", c) >= 0 {
+		if (v.IsZeroDate() || f[1] == 0 || f[0] == 0 && c != 'b' && c != 'M') && strings.IndexByte("abMWjUuVvXxw", c) >= 0 {
 			return store.Value{} // there is no such day
 		}
 		switch c {
@@ -341,6 +361,8 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	fields := compoundUnits[unit.Unit]
 	switch {
 	case known:
+	case name == "extract" && len(args) == 1:
+		return extractParts(args[0], fields), nil
 	case fields == nil || len(args) != 2 || strings.HasPrefix(name, "timestamp"):
 		return nil, unsupported("the unit " + unit.Unit.String() + " here")
 	default:
@@ -360,7 +382,16 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 		if part == "day" {
 			part = "dayofmonth"
 		}
-		return functions[part].compile(args), nil
+		e := functions[part].compile(args)
+		if part != "hour" && part != "minute" && part != "second" && part != "microsecond" || args[0].isTime() {
+			return e, nil
+		}
+		return apply(e.typ, true, []*expr{e, args[0]}, func(a []store.Value) (store.Value, error) {
+			if t, ok := asClock(a[1]); ok && t.Int() < 0 {
+				return store.IntValue(-a[0].Int()), nil
+			}
+			return a[0], nil
+		}), nil
 	}
 	if len(args) != 2 {
 		return nil, nil
@@ -385,6 +416,44 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	switch {
 	case args[0].kind == store.Date && day:
 		t.kind = store.Date
+	case args[0].kind == store.Time && !day:
+		t.kind = store.Time
+		if u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText()) {
+			t.scale = 6
+		}
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+			f := toNumber(a[1])
+			n := f.Float()
+			if u.us != 1e6 {
+				n = float64(whole(f))
+			}
+			if negative {
+				n = -n
+			}
+			us := float64(a[0].Int()) + n*float64(u.us)
+			if math.Abs(us) >= 839*3600e6 {
+				return store.Value{}, nil
+			}
+			return store.TimeValue(int64(math.Round(us)), t.scale), nil
+		}), nil
+	case args[0].kind == store.Time:
+		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			n := whole(a[1])
+			if negative {
+				n = -n
+			}
+			today := e.clock()
+			at := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).Add(time.Duration(a[0].Int()) * time.Microsecond)
+			if u.months > 0 {
+				at = addMonths(at, n*u.months)
+			} else {
+				at = at.AddDate(0, 0, int(n*u.us/86400e6))
+			}
+			if n > 4e6 || n < -4e6 || at.Year() < 1 || at.Year() > 9999 {
+				return store.Value{}, nil
+			}
+			return store.DatetimeValue(at, t.scale), nil
+		}), nil
 	case args[0].isTime() && u.us > 0 && (u.us == 1 && (fields == nil || fields[len(fields)-1] == ast.TimeUnitMicrosecond) || u.us == 1e6 && (args[1].scale > 0 || args[1].isText())):
 		t.scale = 6
 	case !args[0].isTime():
@@ -425,7 +494,8 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 		}
 		if t.kind == store.String {
 			out := store.DatetimeValue(at, 6)
-			if day && !strings.Contains(strings.TrimSpace(a[0].String()), ":") {
+			digits := strings.TrimSpace(a[0].String())
+			if day && !strings.Contains(digits, ":") && (len(digits) < 12 || strings.Trim(digits, "0123456789") != "") {
 				return store.StringValue(out.ToDate().String()), nil
 			}
 			return store.StringValue(strings.TrimSuffix(out.String(), ".000000")), nil
@@ -436,6 +506,66 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 		}
 		return out, nil
 	}), nil
+}
+
+// extractParts implements EXTRACT with a unit of several fields, which stand
+// side by side in the result.
+func extractParts(e *expr, fields []ast.TimeUnitType) *expr {
+	return applyIn(typ{kind: store.Int}, true, []*expr{e}, func(x *env, a []store.Value) (store.Value, error) {
+		v := a[0]
+		if fields[0] == ast.TimeUnitYear {
+			if v.K == store.Time && x.execution != nil {
+				v = store.DatetimeValue(x.clock(), 0)
+			}
+			t, ok := asTime(v)
+			if !ok {
+				return store.Value{}, nil
+			}
+			f := t.Fields()
+			return store.IntValue(int64(f[0]*100 + f[1])), nil
+		}
+		var part [5]int64
+		negative := false
+		if v.IsText() {
+			if t, rest, ok := store.ParseLooseDatetime(v.S, 6, false); ok && rest == "" && t.IsRealDate() && strings.Count(v.S, "-") == 2 {
+				v = t
+			}
+		}
+		if v.K == store.Date {
+			return store.IntValue(0), nil // midnight
+		}
+		if v.IsTime() {
+			f := v.Fields()
+			if !a[0].IsText() {
+				f[2] = 0 // taken as a time of day
+			}
+			part = [5]int64{int64(f[2]), int64(f[3]), int64(f[4]), int64(f[5]), int64(f[6])}
+		} else {
+			t, ok := asClock(v)
+			if !ok {
+				return store.Value{}, nil
+			}
+			us := t.Int()
+			if negative = us < 0; negative {
+				us = -us
+			}
+			part = [5]int64{0, us / 3600e6, us / 60e6 % 60, us / 1e6 % 60, us % 1e6}
+		}
+		n := int64(0)
+		for i, unit := range timeFields {
+			if !slices.Contains(fields, unit) {
+				continue
+			}
+			if unit == ast.TimeUnitMicrosecond {
+				n *= 10000
+			}
+			n = n*100 + part[i]
+		}
+		if negative {
+			n = -n
+		}
+		return store.IntValue(n), nil
+	})
 }
 
 // addMonths keeps the day of the month if the new month has it, else takes its

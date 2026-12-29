@@ -407,7 +407,7 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 // Stats estimates the number of rows of a table and the bytes that its rows and
 // its indexes take.
 func (t *Txn) Stats(tab *Table) (rows, data, indexes int64, err error) {
-	const sample = 200
+	const sample = 1000
 	view := t.tr.Snapshot()
 	r := prefixRange(tab.rowPrefix)
 	first := view.GetRange(r, fdb.RangeOptions{Limit: sample, Mode: fdb.StreamingModeWantAll})

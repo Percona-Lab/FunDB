@@ -123,11 +123,13 @@ type scope struct {
 	loose      []looseColumn
 	visible    []place // where names without a table are found; nil: everywhere
 	low        int     // the first source that can be seen
+	bottom     int     // the first source of the view that is being taken apart
 	windows    bool    // whether window functions may appear here
 	named      []ast.WindowSpec
 	changing   string         // the statement if its target tables are being resolved
 	viewConds  []*cond        // of the views among them
 	groupings  []func() error // checks of GROUPING() once GROUP BY is known
+	found      int            // what nearest was for the aggregate function compiled last
 	nearest    int            // the number of blocks between an aggregate function and the closest column in its argument, or -1
 }
 
@@ -240,6 +242,11 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 	for at, depth := s, 0; at != nil; at, depth = at.outer, depth+1 {
 		src, col, err := at.find(n)
 		if err != nil {
+			if bare && at == s && s.clause == "group statement" {
+				if e, aliasErr := s.alias(n.Name.O); e != nil && aliasErr == nil {
+					return e, nil
+				}
+			}
 			return nil, err
 		}
 		if src < 0 {
@@ -385,6 +392,8 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		return s.scalarSubquery(x)
 	case *ast.CaseExpr:
 		return s.caseExpr(x)
+	case *ast.GetFormatSelectorExpr:
+		return constant(store.StringValue(x.Selector.String())), nil
 	case *ast.AggregateFuncExpr:
 		return s.aggregate(x)
 	case *ast.WindowFuncExpr:
@@ -902,7 +911,26 @@ func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 	return any, nil
 }
 
+// unwrapped makes IN ((SELECT ...)) the same as IN (SELECT ...).
+func unwrapped(x *ast.PatternInExpr) {
+	if x.Sel != nil || len(x.List) != 1 {
+		return
+	}
+	n := x.List[0]
+	for {
+		switch in := n.(type) {
+		case *ast.ParenthesesExpr:
+			n = in.Expr
+			continue
+		case *ast.SubqueryExpr:
+			x.Sel, x.List = in, nil
+		}
+		return
+	}
+}
+
 func (s *scope) in(x *ast.PatternInExpr) (*expr, error) {
+	unwrapped(x)
 	if x.Sel != nil {
 		return s.inSubquery(x)
 	}
@@ -1076,6 +1104,11 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		scale, err := digits(0)
 		if err != nil || scale < 0 || scale > 6 || len(args) > 1 {
 			return nil, unsupported("these arguments of " + x.FnName.O + "()")
+		}
+		if name == "utc_timestamp" {
+			return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
+				return store.DatetimeValue(e.now.UTC(), scale), nil
+			}}, nil
 		}
 		return currentTimestamp(scale), nil
 

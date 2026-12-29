@@ -334,6 +334,28 @@ func accepted(charsetOrCollation string) bool {
 	return false
 }
 
+// knownEngine reports whether name is a storage engine that MySQL or one of its
+// relatives has. FunDB stores all tables itself.
+func knownEngine(name string) bool {
+	switch strings.ToLower(name) {
+	case "", "default", "innodb", "myisam", "memory", "heap", "merge", "mrg_myisam", "csv", "archive", "blackhole", "federated", "performance_schema",
+		"ndb", "ndbcluster", "rocksdb", "tokudb", "aria", "xtradb", strings.ToLower(engineName):
+		return true
+	}
+	return false
+}
+
+// substitution lets settings accept unknown storage engines if the SQL mode
+// allows that.
+func (s *Session) substitution(o *tableSettings, table string) {
+	if !strings.Contains(s.modes.text, "NO_ENGINE_SUBSTITUTION") {
+		o.substitute = func(engine string) {
+			s.note("Warning", mysql.ER_UNKNOWN_STORAGE_ENGINE, "Unknown storage engine '"+engine+"'")
+			s.note("Warning", 1266, "Using storage engine InnoDB for table '"+table+"'")
+		}
+	}
+}
+
 // tableSettings are what the options of a table say.
 type tableSettings struct {
 	schema    string           // of the table
@@ -342,12 +364,21 @@ type tableSettings struct {
 	comment   *string
 	convert   bool            // CONVERT TO CHARACTER SET
 	extra     []*store.Column // of CREATE TABLE ... SELECT
+	// substitute notes that a storage engine is unknown; nil: that is an error.
+	substitute func(engine string)
 }
 
 func (o *tableSettings) read(options []*ast.TableOption) error {
 	for _, x := range options {
 		switch x.Tp {
-		case ast.TableOptionEngine, ast.TableOptionRowFormat, ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
+		case ast.TableOptionEngine:
+			if !knownEngine(x.StrValue) {
+				if o.substitute == nil {
+					return mysql.NewDefaultError(mysql.ER_UNKNOWN_STORAGE_ENGINE, x.StrValue)
+				}
+				o.substitute(x.StrValue)
+			}
+		case ast.TableOptionRowFormat, ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
 			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows, ast.TableOptionCheckSum,
 			ast.TableOptionPackKeys, ast.TableOptionDelayKeyWrite, ast.TableOptionKeyBlockSize, ast.TableOptionStatsSamplePages,
 			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull,
@@ -399,6 +430,7 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 		return nil, err
 	}
 	settings := tableSettings{schema: schema}
+	s.substitution(&settings, x.Table.Name.O)
 	if err := settings.read(x.Options); err != nil {
 		return nil, err
 	}
@@ -429,6 +461,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	create := s.db.CreateTable
 	if x.TemporaryKeyword != ast.TemporaryNone {
 		create = s.temps.Create
+		if c, err := s.catalog(); err == nil && c.Schemas[schema] == nil {
+			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
+		}
 	}
 	err = create(schema, name, *def, settings.autoStart)
 	if errors.Is(err, store.ErrTableExists) && x.IfNotExists {
@@ -617,6 +652,9 @@ func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
 		return key, false, unsupported("foreign keys")
 	default:
 		return key, false, unsupported("this kind of constraint")
+	}
+	if k.IsEmptyIndex {
+		return key, false, mysql.NewDefaultError(mysql.ER_WRONG_NAME_FOR_INDEX, "")
 	}
 	key.name = k.Name
 	key.options(k.Option)
@@ -826,6 +864,9 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			checks = append(checks, o)
 		case ast.ColumnOptionReference: // MySQL parses and ignores it too
 		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
+			if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
+				c.Invisible = what == "INVISIBLE"
+			}
 		case ast.ColumnOptionOnUpdate:
 			if !currentTime(o.Expr) || !c.Type.IsTime() || c.Type == store.DateType {
 				return fail(mysql.NewDefaultError(mysql.ER_INVALID_ON_UPDATE, c.Name))
@@ -860,7 +901,11 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	}
 	for i, m := range c.Members {
 		if slices.ContainsFunc(c.Members[:i], func(o string) bool { return store.CompareText(o, m, c.Collation) == 0 }) {
-			return fail(mysql.NewError(1291, "Column '"+c.Name+"' has duplicated value '"+m+"' in "+strings.ToUpper(string(typ))))
+			text := "Column '" + c.Name + "' has duplicated value '" + m + "' in " + strings.ToUpper(string(typ))
+			if s.modes.strict {
+				return fail(mysql.NewError(1291, text))
+			}
+			s.note("Note", 1291, text)
 		}
 	}
 	if value != nil {

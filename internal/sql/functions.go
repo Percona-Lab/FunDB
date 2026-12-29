@@ -622,6 +622,11 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		if len(x.Args) > 1 || scale < 0 || scale > 6 {
 			return nil, true, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(scale)+" specified for '"+name+"'. Maximum is 6.")
 		}
+		if name == "utc_time" {
+			return &expr{typ: typ{kind: store.Time, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
+				return store.DatetimeValue(e.now.UTC(), scale).TimeOfDay(), nil
+			}}, true, nil
+		}
 		if name != "sysdate" {
 			return nowPart(store.Time, scale), true, nil
 		}
@@ -667,7 +672,10 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			return nil, true, wrong
 		}
 		return &expr{typ: typ{kind: store.Date, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
-			return store.DatetimeValue(e.now, 0).ToDate(), nil
+			if name == "utc_date" {
+				return store.DatetimeValue(e.now.UTC(), 0).ToDate(), nil
+			}
+			return store.DatetimeValue(e.clock(), 0).ToDate(), nil
 		}}, true, nil
 	}
 	return nil, false, nil

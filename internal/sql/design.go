@@ -207,7 +207,7 @@ func (d *design) addIndex(k keyDef) error {
 		if n > 1 {
 			name = fmt.Sprintf("%s_%d", name, n)
 		}
-		if d.index(name) != nil {
+		if d.index(name) != nil || strings.EqualFold(name, "PRIMARY") {
 			name = ""
 		}
 	}
@@ -277,6 +277,8 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 			return mysql.NewError(3152, "JSON column '"+c.Name+"' supports indexing only via generated columns on a specified JSON path.")
 		case c.Type == store.Text:
 			return mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, c.Name)
+		case c.Type.IsText() && c.Length == 0:
+			return mysql.NewError(1167, "The used storage engine can't index column '"+c.Name+"'")
 		case c.Type.IsText():
 			size += c.Length * charSize(c)
 		default:
@@ -304,6 +306,9 @@ func (d *design) table() (*store.Table, error) {
 			out = append(out, slices.Index(d.columns, c))
 		}
 		return out
+	}
+	if !slices.ContainsFunc(d.columns, func(c *store.Column) bool { return !c.Hidden && !c.Invisible }) {
+		return nil, mysql.NewError(4028, "A table must have at least one visible column.")
 	}
 	if err := checkKey(d.primary, nil); err != nil {
 		return nil, err

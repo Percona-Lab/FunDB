@@ -56,6 +56,7 @@ type block struct {
 	texts           []string // of group, for GROUPING()
 	// pending plans the joins. It waits for conditions of the enclosing block.
 	pending func(more []*cond)
+	subs    []*block // subqueries, for EXPLAIN
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 }
@@ -101,6 +102,8 @@ type source struct {
 	twice         bool                                          // the view has columns twice or subqueries, which rules out INSERT
 	checks        []*expr                                       // WITH CHECK OPTION
 	view          *store.Table                                  // what derived comes from
+	joinView      *store.Table                                  // the join view that is being changed and that the table is a part of
+	parts         []member                                      // of a UNION or the like, for EXPLAIN
 	// isLateral tells that derived reads the sources in lateral, which are
 	// before it in FROM.
 	isLateral bool
@@ -232,7 +235,7 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		}
 		return list, nil
 	case *ast.PatternInExpr:
-		if x.Not || x.Sel != nil {
+		if unwrapped(x); x.Not || x.Sel != nil {
 			break
 		}
 		left, vals, err := s.inList(x)

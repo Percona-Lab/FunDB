@@ -40,6 +40,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 				return nil, err
 			}
 		case ast.AlterTableOption:
+			s.substitution(&settings, name)
 			if err := settings.read(spec.Options); err != nil {
 				return nil, err
 			}
@@ -299,6 +300,14 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		c := a.find(col.Name.Name.O)
 		if c == nil {
 			return unknown(col.Name.Name.O)
+		}
+		if len(col.Options) > 0 {
+			if v, isValue := col.Options[0].Expr.(ast.ValueExpr); isValue {
+				if what, isMark := strings.CutPrefix(v.GetString(), visibilityMark); isMark {
+					c.Invisible = what == "INVISIBLE"
+					return nil
+				}
+			}
 		}
 		c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
 		if len(col.Options) > 0 {

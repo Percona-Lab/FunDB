@@ -57,6 +57,13 @@ func (s *scope) operand(n ast.ResultSetNode) (*operand, error) {
 		if inner, isJoin := x.Source.(*ast.Join); isJoin {
 			return s.operand(inner)
 		}
+		if name, isName := x.Source.(*ast.TableName); isName && s.changing != "" && s.outer == nil && s.cte(name) == nil {
+			if t, err := s.resolve(name); err == nil && s.joinsTables(t, 0) {
+				if op, err := s.joinView(cmp.Or(x.AsName.O, name.Name.O), t); op != nil || err != nil {
+					return op, err
+				}
+			}
+		}
 		op := &operand{low: len(b.sources)}
 		if err := s.addSource(x); err != nil {
 			return nil, err
@@ -194,6 +201,9 @@ func (s *scope) using(x *ast.Join, op *operand, left, right []place) (on []*cond
 			common = append(common, l)
 		}
 	}
+	if x.Tp == ast.RightJoin { // which is a left join the other way round
+		op.cols = append(slices.Clone(right), left...)
+	}
 	for _, p := range op.cols {
 		if !taken[p] {
 			rest = append(rest, p)
@@ -274,7 +284,7 @@ func (s *scope) contains(b *block) {
 }
 
 func (s *scope) append(src *source) error {
-	for _, o := range s.block.sources {
+	for _, o := range s.block.sources[s.bottom:] {
 		if !src.joined && !o.joined && o.alias == src.alias && o.schema == src.schema {
 			return mysql.NewDefaultError(mysql.ER_NONUNIQ_TABLE, src.alias)
 		}

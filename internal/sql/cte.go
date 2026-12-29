@@ -334,7 +334,10 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 		}
 		return rows, nil
 	}
-	c.block, err = p.computed(cols, rows, nil, x.Limit)
+	if c.block, err = p.computed(cols, rows, nil, x.Limit); err != nil {
+		return err
+	}
+	c.block.sources[0].parts = append(seed, steps...)
 	for _, m := range append(seed, steps...) {
 		if m.correlated {
 			c.block.correlated = true

@@ -51,17 +51,14 @@ type aggregate struct {
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	name := strings.ToLower(x.F)
-	if name == "group_concat" {
-		return s.groupConcat(x)
-	}
-	if s.inside {
-		return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
-	}
 	if e, err := s.outerAggregate(x); e != nil || err != nil {
 		return e, err
 	}
-	if !s.aggregates {
+	if s.inside || !s.aggregates {
 		return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
+	}
+	if name == "group_concat" {
+		return s.groupConcat(x)
 	}
 	args, err := s.arguments(x)
 	if err != nil {
@@ -75,10 +72,16 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 }
 
 func (s *scope) arguments(x *ast.AggregateFuncExpr) ([]*expr, error) {
-	windows := s.windows
+	inside, windows, nearest := s.inside, s.windows, s.nearest
 	s.inside, s.windows, s.nearest = true, false, -1
-	defer func() { s.inside, s.windows = false, windows }()
-	return s.compileAll(x.Args)
+	defer func() {
+		if s.inside, s.windows = inside, windows; inside {
+			s.nearest = nearest // of the function around this one
+		}
+	}()
+	args, err := s.compileAll(x.Args)
+	s.found = s.nearest
+	return args, err
 }
 
 // outerAggregate compiles an aggregate function in a subquery that belongs to an
@@ -90,23 +93,38 @@ func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	before := *s.block
 	loose := s.loose
 	_, err := s.arguments(x)
-	if err != nil || s.nearest <= 0 {
+	depth := s.found
+	if err != nil || depth == 0 {
 		s.loose = loose
 		return nil, err
+	}
+	if depth < 0 { // no columns: the closest block that allows it
+		if s.aggregates && !s.inside {
+			s.loose = loose
+			return nil, nil
+		}
+		at := s
+		for depth = 0; at != nil && !at.aggregates; depth++ {
+			at = at.outer
+		}
+		if at == nil || depth == 0 {
+			s.loose = loose
+			return nil, nil
+		}
 	}
 	before.outerDeps, before.correlated = s.block.outerDeps, true
 	*s.block = before
 	at := s
-	for range s.nearest {
+	for range depth {
 		at = at.outer
 	}
 	if !at.aggregates {
-		if s.aggregates && at.clause == "where clause" {
-			return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
-		}
+		s.loose = loose
 		return nil, nil
 	}
-	depth := s.nearest
+	if s.inside && (s.nearest < 0 || depth < s.nearest) {
+		s.nearest = depth
+	}
 	in, err := at.aggregate(x)
 	if err != nil {
 		return nil, err
@@ -463,12 +481,14 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 	x, isSelect := q.Query.(*ast.SelectStmt)
 	if !isSelect {
 		b, err := s.query(q.Query, s)
+		s.block.subs = append(s.block.subs, b)
 		return b, 0, err
 	}
 	b, err := s.selectBlock(x, s)
 	if err != nil {
 		return nil, 0, err
 	}
+	s.block.subs = append(s.block.subs, b)
 	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.keyless && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
 		all, keys, err := s.buildBlock(x, s, true)
 		if err != nil {

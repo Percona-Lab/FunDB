@@ -41,7 +41,7 @@ func (b *block) bestPath(n int, conds []*cond, bound uint64, first bool) *path {
 	}
 	best := b.pathOn(nil, n, conds, bound, first)
 	for _, ix := range src.table.Indexes {
-		if ix.State == store.IndexPublic {
+		if ix.State == store.IndexPublic && !ix.Invisible {
 			if p := b.pathOn(ix, n, conds, bound, first); p.score > best.score {
 				best = p
 			}

@@ -188,8 +188,10 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		c.Type = store.DatetimeType
 	case pmysql.TypeVarString, pmysql.TypeString:
 		out := e
+		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n).
+		byCode := t.GetType() == pmysql.TypeVarString && pmysql.HasBinaryFlag(t.GetFlag())
+		binary := strings.EqualFold(t.GetCharset(), charset.CharsetBin) && !byCode
 		if n := t.GetFlen(); n >= 0 {
-			binary := strings.EqualFold(t.GetCharset(), charset.CharsetBin)
 			if n > math.MaxInt32*2+1 {
 				return nil, mysql.NewError(mysql.ER_TOO_BIG_DISPLAYWIDTH, "Display width out of range for column '"+normalized(x.Expr)+"' (max = 4294967295)")
 			}
@@ -210,8 +212,11 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 				return a[0], nil
 			})
 		}
-		if strings.EqualFold(t.GetCharset(), charset.CharsetBin) {
+		if binary {
 			return asBinary(out), nil
+		}
+		if byCode {
+			return recollated(asText(out), store.BinaryPad), nil
 		}
 		if !accepted(t.GetCharset()) {
 			return nil, unsupported("the character set " + t.GetCharset())
@@ -261,10 +266,27 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 				return t, nil
 			}
 		case store.YearType:
+			whole := v
+			if v.IsText() {
+				s := strings.TrimSpace(v.S)
+				if s = s[:len(s)-len(strings.TrimLeft(s, "0123456789"))]; s == "" {
+					return store.Value{}, x.truncated("YEAR", whole)
+				}
+				if v = store.StringValue(s); len(s) != len(strings.TrimSpace(whole.S)) {
+					if err := x.truncated("YEAR", whole); err != nil {
+						return v, err
+					}
+				}
+			} else if v.IsTime() {
+				v = store.IntValue(int64(v.Fields()[0]))
+				if v.N > 0 && v.N < 1901 {
+					return store.Value{}, x.truncated("YEAR", whole)
+				}
+			}
 			if out, err := assign(c, v, 1); err == nil {
 				return out, nil
 			}
-			return store.Value{}, nil
+			return store.Value{}, x.truncated("YEAR", whole)
 		}
 		if c.Type == store.BigInt {
 			if v.K == store.Bytes && v.Scale == 1 { // a hexadecimal number
@@ -311,11 +333,23 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			}
 		}
 		if v.IsText() && c.Type.IsTime() {
-			d, ok := store.ParseDatetime(v.S, c.Scale)
-			if !ok {
+			m := &modes{}
+			if x != nil && x.session != nil {
+				m = x.session.modes
+			}
+			d, rest, ok := store.ParseLooseDatetime(v.S, c.Scale, m.invalid)
+			if !ok || m.noZeroDate && d.IsZeroDate() || m.noZeroIn && !d.IsZeroDate() && !m.invalid && !d.IsRealDate() {
 				return store.Value{}, x.conversion("Incorrect datetime value: '" + printable(v.S) + "'")
 			}
-			v = d
+			if strings.TrimSpace(rest) != "" {
+				if err := x.truncated(strings.ToLower(kindName(to.kind)), v); err != nil {
+					return v, err
+				}
+			}
+			if c.Type == store.DateType {
+				d = d.ToDate()
+			}
+			return d, nil
 		}
 		if v.IsText() && c.Type == store.DecimalType && !entire(v.S, true) {
 			if err := x.truncated("DECIMAL", v); err != nil {

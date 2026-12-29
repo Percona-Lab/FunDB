@@ -114,6 +114,16 @@ func rewrite(query string) (string, error) {
 	case at(0, "SHOW", "LOCAL"):
 		cuts = append(cuts, cut{toks[1].at, end(2), "SESSION "})
 	case at(0, "CREATE"), at(0, "ALTER"):
+		for i := 2; at(0, "CREATE") && i < len(toks); i++ {
+			if at(i, "(") { // CREATE TABLE t (SELECT ...) UNION ... needs AS
+				for j := i; j < len(toks) && at(j, "("); j++ {
+					if at(j+1, "SELECT") {
+						cuts = append(cuts, cut{toks[i].at, toks[i].at, " AS "})
+					}
+				}
+				break
+			}
+		}
 		for i := range toks {
 			if !at(i, "ENGINE_ATTRIBUTE") && !at(i, "SECONDARY_ENGINE_ATTRIBUTE") {
 				continue
@@ -135,8 +145,56 @@ func rewrite(query string) (string, error) {
 			cuts = append(cuts, cut{from, to, " "})
 		}
 	}
+	if at(0, "CREATE") || at(0, "ALTER") {
+		for i := range toks {
+			if !at(i, "INVISIBLE") && !at(i, "VISIBLE") || !ofColumn(toks, i) {
+				continue
+			}
+			mark := visibilityMark + strings.ToUpper(toks[i].text)
+			if at(i-1, "SET") {
+				cuts = append(cuts, cut{toks[i].at, toks[i].at + len(toks[i].text), "DEFAULT '" + mark + "'"})
+			} else {
+				cuts = append(cuts, cut{toks[i].at, toks[i].at + len(toks[i].text), "SECONDARY_ENGINE_ATTRIBUTE '" + mark + "'"})
+			}
+		}
+	}
+	slices.SortStableFunc(cuts, func(a, b cut) int { return a.from - b.from })
 	for _, c := range slices.Backward(cuts) {
 		query = query[:c.from] + c.text + query[c.to:]
 	}
 	return query, nil
+}
+
+// visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a
+// column, which the parser does not know.
+const visibilityMark = "\x01"
+
+// ofColumn reports whether VISIBLE or INVISIBLE at token i is about a column,
+// not an index.
+func ofColumn(toks []token, i int) bool {
+	depth := 0
+	first := i
+	for first > 0 {
+		t := toks[first-1]
+		if t.kind == 'c' && t.text == ")" {
+			depth++
+		} else if t.kind == 'c' && (t.text == "(" || t.text == ",") && depth == 0 {
+			break
+		} else if t.kind == 'c' && t.text == "(" {
+			depth--
+		}
+		first--
+	}
+	item := toks[first:i]
+	if first == 0 { // ALTER TABLE t ...
+		at := slices.IndexFunc(item[1:], func(t token) bool { return t.isOne("ADD", "MODIFY", "CHANGE", "ALTER") })
+		if at < 0 || !toks[1].is("TABLE") {
+			return false
+		}
+		item = item[at+1:]
+	}
+	if len(item) > 0 && item[0].isOne("ADD", "ALTER") {
+		item = item[1:]
+	}
+	return len(item) > 0 && !item[0].isOne("INDEX", "KEY", "UNIQUE", "PRIMARY", "FULLTEXT", "SPATIAL", "CONSTRAINT", "FOREIGN", "CHECK")
 }

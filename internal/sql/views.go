@@ -500,6 +500,159 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 	return conds, nil
 }
 
+// joinsTables reports whether view reads more than one table, maybe through
+// another view.
+func (p *planner) joinsTables(view *store.Table, depth int) bool {
+	if view.View == nil || depth > 32 {
+		return false
+	}
+	n, err := parseQuery(view.View.Query)
+	if err != nil {
+		return false
+	}
+	x, isSelect := n.(*ast.SelectStmt)
+	if !isSelect || x.From == nil {
+		return false
+	}
+	if tables(x.From.TableRefs) > 1 {
+		return true
+	}
+	from, isTable := x.From.TableRefs.Left.(*ast.TableSource)
+	if !isTable {
+		return false
+	}
+	name, isName := from.Source.(*ast.TableName)
+	if !isName {
+		return false
+	}
+	own := *p
+	own.schema = view.View.Schema
+	t, err := own.resolve(name)
+	return err == nil && own.joinsTables(t, depth+1)
+}
+
+// joinView adds the tables of a view that joins them, so that they can be
+// changed: they get the view's name and only the columns that it shows. It
+// returns nil if the view does not allow that.
+func (s *scope) joinView(alias string, view *store.Table) (*operand, error) {
+	n, err := parseQuery(view.View.Query)
+	if err != nil {
+		return nil, err
+	}
+	x, isSelect := n.(*ast.SelectStmt)
+	if !isSelect || x.With != nil || x.Distinct || x.GroupBy != nil || x.Having != nil || x.Limit != nil || view.View.Algorithm == "TEMPTABLE" ||
+		x.Kind != ast.SelectStmtKindSelect || slices.ContainsFunc(x.Fields.Fields, func(f *ast.SelectField) bool { return f.WildCard == nil && hasAggregate(f.Expr) }) {
+		return nil, nil
+	}
+	b := s.block
+	at := len(b.sources)
+	before := *b
+	p := *s.planner
+	p.schema, p.ctes, p.names, p.origin = view.View.Schema, nil, nil, nil
+	p.catalog = p.catalog.Shared()
+	in := &scope{planner: &p, block: b, changing: s.changing, low: at, bottom: at, clause: "field list"}
+	op, err := in.operand(x.From.TableRefs)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(b.sources[at:], func(src *source) bool { return src.view != nil }) { // one that cannot be changed
+		*b = before
+		return nil, nil
+	}
+	in.visible, in.low = op.cols, at
+	op.conds = append(op.conds, in.viewConds...)
+	if x.Where != nil {
+		in.clause = "where clause"
+		conds, err := in.conjuncts(nil, x.Where)
+		if err != nil {
+			return nil, err
+		}
+		op.conds = append(op.conds, conds...)
+		if view.View.Check != "" {
+			for _, c := range conds {
+				for i, src := range b.sources[at:] {
+					if c.deps == 1<<(at+i) {
+						src.checks = append(src.checks, c.expr)
+					}
+				}
+			}
+		}
+	}
+	s.uses, s.volatile, s.calls = p.uses, s.volatile || p.volatile, s.calls || p.calls
+	var shown []sourceColumn // computed ones as they are, others in places
+	places := map[int]place{}
+	show := func(at place) {
+		places[len(shown)] = at
+		shown = append(shown, sourceColumn{})
+	}
+	in.clause = "field list"
+	for _, f := range x.Fields.Fields {
+		switch c, isColumn := f.Expr.(*ast.ColumnNameExpr); {
+		case f.WildCard != nil:
+			for _, at := range op.cols {
+				src := b.sources[at.src]
+				if col := src.cols[at.col]; !col.hidden && !col.invisible && (f.WildCard.Table.O == "" || src.names(col, f.WildCard.Table.O, f.WildCard.Schema.O)) {
+					show(at)
+				}
+			}
+		case isColumn:
+			src, col, err := in.find(c.Name)
+			if err != nil {
+				return nil, err
+			}
+			if src < 0 {
+				return nil, in.unknown(c.Name.OrigColName())
+			}
+			show(place{src, col})
+		default:
+			e, err := in.compile(f.Expr)
+			if err != nil {
+				return nil, err
+			}
+			shown = append(shown, sourceColumn{typ: e.typ, computed: e})
+		}
+	}
+	seen := map[place]bool{}
+	for i := range shown {
+		if at, plain := places[i]; plain && seen[at] {
+			e := in.use(at)
+			shown[i] = sourceColumn{typ: e.typ, computed: e}
+			delete(places, i)
+		} else if plain {
+			seen[at] = true
+		}
+	}
+	for _, src := range b.sources[at:] {
+		src.alias, src.schema, src.joinView = alias, view.Schema, view
+		for i := range src.cols {
+			src.cols[i].hidden = true
+			if src.joined {
+				src.cols[i].alias, src.cols[i].schema = alias, view.Schema
+			}
+		}
+	}
+	op.cols = nil
+	for i, col := range shown {
+		if i >= len(view.View.Columns) {
+			break
+		}
+		at, plain := places[i]
+		if !plain {
+			src := b.sources[op.low]
+			at = place{op.low, len(src.cols)}
+			if col.name = view.View.Columns[i]; src.joined {
+				col.alias, col.schema = alias, view.Schema
+			}
+			src.cols = append(src.cols, col)
+		} else {
+			c := &b.sources[at.src].cols[at.col]
+			c.hidden, c.name = false, view.View.Columns[i]
+		}
+		op.cols = append(op.cols, at)
+	}
+	return op, nil
+}
+
 func cmpError(a, b error) error {
 	if a != nil {
 		return a
@@ -518,6 +671,10 @@ func tableColumns(t *store.Table) (cols []sourceColumn) {
 func (p *planner) updatable(view *store.Table) bool {
 	own := *p
 	s := &scope{planner: &own, block: &block{}, changing: "UPDATE"}
+	if s.joinsTables(view, 0) {
+		op, err := s.joinView(view.Name, view)
+		return op != nil && err == nil && !slices.ContainsFunc(s.block.sources, func(src *source) bool { return src.left })
+	}
 	src := &source{alias: view.Name}
 	if _, err := s.base(src, view, 0); err != nil {
 		return false
