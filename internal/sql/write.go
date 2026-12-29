@@ -3,6 +3,7 @@ package sql
 import (
 	"bytes"
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -51,12 +52,14 @@ type updatePlan struct {
 	set      []assignment
 	programs map[int]*program // by source
 	ignore   bool
+	unsafe   bool // reads all rows of a table that it changes
 }
 
 type deletePlan struct {
 	*block
 	from   []int // sources to delete from
 	ignore bool
+	unsafe bool // reads all rows of one of them
 }
 
 func (p *planner) plan(n ast.StmtNode) (plan, error) {
@@ -134,6 +137,7 @@ func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, orde
 		}
 	}
 	if err = s.limits(limit); err == nil {
+		s.block.conds = conds
 		s.block.join(conds, fixed)
 	}
 	return err
@@ -449,7 +453,42 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 			pl.programs[a.src].checkView(s.block.sources[a.src], a.src)
 		}
 	}
-	return pl, fill(x.Where, x.Order, x.Limit)
+	err = fill(x.Where, x.Order, x.Limit)
+	pl.unsafe = err == nil && s.block.readsAll(slices.Collect(maps.Keys(pl.programs)))
+	return pl, err
+}
+
+// readsAll reports whether the block has to read a whole table among targets,
+// which sql_safe_updates does not allow.
+func (b *block) readsAll(targets []int) bool {
+	if b.limit != nil {
+		return false
+	}
+	conds := slices.Clone(b.conds)
+	for _, src := range b.sources {
+		conds = append(conds, src.on...)
+	}
+	return slices.ContainsFunc(targets, func(i int) bool {
+		p := b.sources[i].path
+		if p != nil && len(b.sources) > 1 && p.eqCols == 0 && len(p.limits) == 0 {
+			p = b.bestPath(i, conds, (1<<len(b.sources)-1)&^(1<<i), false) // a key that joins it
+		}
+		return p == nil || p.eqCols == 0 && len(p.limits) == 0
+	})
+}
+
+func (x *execution) allow(b *block, unsafe bool) error {
+	if !unsafe || !x.session.isOn("sql_safe_updates") {
+		return nil
+	}
+	for _, c := range b.always {
+		if c.deps == 0 {
+			if v, err := c.eval(&env{execution: x}); err != nil || !truth(v) {
+				return err // there are no rows
+			}
+		}
+	}
+	return mysql.NewError(1175, "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. ")
 }
 
 func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
@@ -486,7 +525,9 @@ func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[i].alias, "DELETE")
 		}
 	}
-	return pl, fill(x.Where, x.Order, x.Limit)
+	err = fill(x.Where, x.Order, x.Limit)
+	pl.unsafe = err == nil && s.block.readsAll(pl.from)
+	return pl, err
 }
 
 func currentTimestamp(scale int) *expr {
@@ -964,6 +1005,9 @@ func (p *insertPlan) collect(x *execution, n *insertion) error {
 }
 
 func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *store.Batch, error) {
+	if err := x.allow(p.block, p.unsafe); err != nil {
+		return nil, nil, err
+	}
 	x.locking = true // in subqueries too
 	b := x.tx.NewBatch()
 	matched, changed := 0, uint64(0)
@@ -1032,6 +1076,9 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 }
 
 func (p *deletePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *store.Batch, error) {
+	if err := x.allow(p.block, p.unsafe); err != nil {
+		return nil, nil, err
+	}
 	x.locking = true // in subqueries too
 	b := x.tx.NewBatch()
 	n := uint64(0)

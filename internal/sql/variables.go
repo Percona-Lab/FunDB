@@ -92,7 +92,7 @@ func init() {
 	fixed("auto_increment_increment", store.IntValue(1))
 	fixed("auto_increment_offset", store.IntValue(1))
 	fixed("lc_time_names", str("en_US"))
-	fixed("block_encryption_mode", str("aes-128-ecb"))
+	sysVars["block_encryption_mode"] = &sysVar{value: str("aes-128-ecb")}
 	fixed("have_ssl", str("DISABLED"))
 	for _, n := range []string{"version", "version_comment", "version_compile_os", "version_compile_machine", "protocol_version",
 		"lower_case_table_names", "system_time_zone", "license", "character_set_system", "have_ssl"} {
@@ -454,6 +454,16 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		}
 		val = store.StringValue(completionTypes[i])
 	}
+	if name == "block_encryption_mode" {
+		i := slices.Index(blockModes, strings.ToLower(val.String()))
+		if val.IsInteger() && val.N < uint64(len(blockModes)) {
+			i = int(val.N)
+		}
+		if i < 0 {
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+		}
+		val = store.StringValue(blockModes[i])
+	}
 	if v.fixed {
 		if strings.EqualFold(v.value.String(), val.String()) {
 			return nil // clients often set what is already the case
@@ -588,7 +598,7 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 			return mysql.NewDefaultError(mysql.ER_UNKNOWN_STORAGE_ENGINE, text)
 		}
 		return nil // there is only one, whatever CREATE TABLE says
-	case "sql_quote_show_create", "sql_safe_updates", "sql_auto_is_null", "sql_big_selects":
+	case "sql_quote_show_create", "sql_auto_is_null", "sql_big_selects":
 		if val.N != sysVars[name].value.N {
 			return unsupported("changing the variable " + name)
 		}

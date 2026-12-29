@@ -646,6 +646,9 @@ func extreme(args []*expr, op opcode.Op) *expr {
 func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
 	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
 	switch name {
+	case "aes_encrypt", "aes_decrypt":
+		e, err := s.aesFunction(name, x)
+		return e, true, err
 	case "trim":
 		if len(x.Args) != 3 {
 			return nil, false, nil

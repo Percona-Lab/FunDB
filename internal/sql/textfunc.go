@@ -3,7 +3,6 @@ package sql
 import (
 	"bytes"
 	"compress/zlib"
-	"crypto/aes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -114,40 +113,6 @@ func soundex(s string) string {
 }
 
 // aesKey folds a key of any length to 128 bits, as MySQL does.
-func aesKey(s string) []byte {
-	k := make([]byte, 16)
-	for i := range len(s) {
-		k[i%16] ^= s[i]
-	}
-	return k
-}
-
-func encrypt(text, key string) string {
-	c, _ := aes.NewCipher(aesKey(key))
-	n := 16 - len(text)%16
-	b := append([]byte(text), bytes.Repeat([]byte{byte(n)}, n)...)
-	for i := 0; i < len(b); i += 16 {
-		c.Encrypt(b[i:], b[i:])
-	}
-	return string(b)
-}
-
-func decrypt(text, key string) (string, bool) {
-	if len(text) == 0 || len(text)%16 != 0 {
-		return "", false
-	}
-	c, _ := aes.NewCipher(aesKey(key))
-	b := []byte(text)
-	for i := 0; i < len(b); i += 16 {
-		c.Decrypt(b[i:], b[i:])
-	}
-	n := int(b[len(b)-1])
-	if n < 1 || n > 16 {
-		return "", false
-	}
-	return string(b[:len(b)-n]), true
-}
-
 func quoted(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\x00", `\0`, "\x1a", `\Z`).Replace(s) + "'"
 }
@@ -325,8 +290,6 @@ func defineTextFunctions() {
 			b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(a[0].String()), ""))
 			return string(b), err == nil
 		}),
-		"aes_encrypt": bytesFunction(2, 6, func(a values) (string, bool) { return encrypt(a[0].String(), a[1].String()), true }),
-		"aes_decrypt": bytesFunction(2, 6, func(a values) (string, bool) { return decrypt(a[0].String(), a[1].String()) }),
 		"random_bytes": failing(1, 1, typ{kind: store.Bytes, length: 1024}, func(a []store.Value) (store.Value, error) {
 			n := whole(a[0])
 			if n < 1 || n > 1024 {
