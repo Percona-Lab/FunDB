@@ -115,7 +115,7 @@ func rewrite(query string) (string, error) {
 	case at(0, "SHOW", "LOCAL"):
 		cuts = append(cuts, cut{toks[1].at, end(2), "SESSION "})
 	case at(0, "CREATE"), at(0, "ALTER"):
-		for i := 2; at(0, "CREATE") && i < len(toks); i++ {
+		for i := 2; at(0, "CREATE") && (at(1, "TABLE") || at(1, "TEMPORARY")) && i < len(toks); i++ {
 			if at(i, "(") { // CREATE TABLE t (SELECT ...) UNION ... needs AS
 				for j := i; j < len(toks) && at(j, "("); j++ {
 					if at(j+1, "SELECT") {
@@ -188,6 +188,36 @@ func rewrite(query string) (string, error) {
 				cuts = append(cuts, cut{toks[i].at, toks[i].at + len(toks[i].text), "SECONDARY_ENGINE_ATTRIBUTE '" + mark + "'"})
 			}
 		}
+	}
+	for i := 1; i < len(toks); i++ { // (SELECT ...) AS t (a, b)
+		if !at(i, "(") || !slices.ContainsFunc([]string{"FROM", "JOIN", "STRAIGHT_JOIN", "LATERAL", ",", "("}, func(w string) bool { return at(i-1, w) }) ||
+			!slices.ContainsFunc([]string{"SELECT", "VALUES", "WITH", "TABLE", "("}, func(w string) bool { return at(i+1, w) }) {
+			continue
+		}
+		j, depth := i+1, 1
+		for ; j < len(toks) && depth > 0; j++ {
+			if at(j, "(") {
+				depth++
+			} else if at(j, ")") {
+				depth--
+			}
+		}
+		k := j
+		if at(k, "AS") {
+			k++
+		}
+		if depth > 0 || k+1 >= len(toks) || toks[k].kind != 'w' && toks[k].kind != 'q' || !at(k+1, "(") {
+			continue
+		}
+		last := k + 2
+		for last < len(toks) && (toks[last].kind == 'w' || toks[last].kind == 'q') && at(last+1, ",") {
+			last += 2
+		}
+		if !at(last+1, ")") {
+			continue
+		}
+		cuts = append(cuts, cut{toks[i+1].at, toks[i+1].at, "WITH `columns named` " + query[toks[k+1].at:toks[last+1].at+1] + " AS ("},
+			cut{toks[j-1].at, toks[j-1].at, ") SELECT * FROM `columns named`"}, cut{toks[k+1].at, toks[last+1].at + 1, ""})
 	}
 	slices.SortStableFunc(cuts, func(a, b cut) int { return a.from - b.from })
 	for _, c := range slices.Backward(cuts) {

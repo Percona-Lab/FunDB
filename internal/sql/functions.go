@@ -46,6 +46,56 @@ func textFunction(low, high int, f func(a []store.Value) string) function {
 	}}
 }
 
+// caseFunction leaves binary strings as they are.
+func caseFunction(change func(string) string) function {
+	f := textFunction(1, 1, func(a []store.Value) string { return change(a[0].String()) })
+	return function{1, 1, func(args []*expr) *expr {
+		if args[0].kind == store.Bytes {
+			return textFunction(1, 1, func(a []store.Value) string { return a[0].S }).compile(args)
+		}
+		return f.compile(args)
+	}}
+}
+
+// byByte makes a function of characters one of bytes if a text argument is a
+// binary string: every byte becomes a character for a while.
+func byByte(f function) function {
+	return function{f.low, f.high, func(args []*expr) *expr {
+		if args = textual(args, 0); !slices.ContainsFunc(args, isBytes) {
+			return f.compile(args)
+		}
+		wide := make([]*expr, len(args))
+		for i, a := range args {
+			if wide[i] = a; a.isText() {
+				t := a.typ
+				t.kind = store.String
+				wide[i] = apply(t, true, []*expr{a}, func(v []store.Value) (store.Value, error) {
+					r := make([]rune, 0, len(v[0].S))
+					for _, b := range []byte(v[0].String()) {
+						r = append(r, rune(b))
+					}
+					return store.StringValue(string(r)).Collated(store.Binary), nil
+				})
+			}
+		}
+		out := f.compile(wide)
+		if out.kind != store.String {
+			return out
+		}
+		t := out.typ
+		t.kind = store.Bytes
+		return apply(t, true, []*expr{out}, func(v []store.Value) (store.Value, error) {
+			var b []byte
+			for _, r := range v[0].S {
+				b = append(b, byte(r))
+			}
+			return store.BytesValue(string(b)), nil
+		})
+	}}
+}
+
+func isBytes(e *expr) bool { return e.kind == store.Bytes }
+
 // asciiFunction returns text that does not consist of its arguments' texts.
 func asciiFunction(low, high, length int, f func(a []store.Value) string) function {
 	return nullable(low, high, typ{kind: store.String, length: length}, func(a []store.Value) store.Value { return store.StringValue(f(a)) })
@@ -164,8 +214,8 @@ func isFunction(name string) bool {
 
 func init() { // the table refers to functions that refer to it
 	functions = map[string]function{
-		"lower": textFunction(1, 1, func(a values) string { return strings.ToLower(a[0].String()) }),
-		"upper": textFunction(1, 1, func(a values) string { return strings.ToUpper(a[0].String()) }),
+		"lower": caseFunction(strings.ToLower),
+		"upper": caseFunction(strings.ToUpper),
 		"ltrim": textFunction(1, 1, func(a values) string { return strings.TrimLeft(a[0].String(), " ") }),
 		"rtrim": textFunction(1, 1, func(a values) string { return strings.TrimRight(a[0].String(), " ") }),
 		"trim":  textFunction(1, 2, func(a values) string { return trim(a, ast.TrimBoth) }),
@@ -313,6 +363,9 @@ func init() { // the table refers to functions that refer to it
 		for name, f := range table {
 			functions[name] = f
 		}
+	}
+	for _, name := range []string{"left", "right", "substring", "reverse", "lpad", "rpad", "instr", "locate"} {
+		functions[name] = byByte(functions[name])
 	}
 	for alias, name := range map[string]string{"lcase": "lower", "ucase": "upper", "substr": "substring", "mid": "substring",
 		"sha": "sha1", "position": "locate", "day": "dayofmonth"} {

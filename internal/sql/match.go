@@ -188,8 +188,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		c.Type = store.DatetimeType
 	case pmysql.TypeVarString, pmysql.TypeString:
 		out := e
-		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n).
-		byCode := t.GetType() == pmysql.TypeVarString && pmysql.HasBinaryFlag(t.GetFlag())
+		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n). The
+		// parser cannot tell CHAR BINARY from BINARY, which is far more common.
+		byCode := t.GetType() == pmysql.TypeVarString && pmysql.HasBinaryFlag(t.GetFlag()) && t.GetFlen() >= 0
 		binary := strings.EqualFold(t.GetCharset(), charset.CharsetBin) && !byCode
 		if n := t.GetFlen(); n >= 0 {
 			if n > math.MaxInt32*2+1 {

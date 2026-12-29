@@ -175,6 +175,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		pl.view = src.schema + "." + src.alias
 	}
 	if x.OnDuplicate != nil {
+		own := s.visible
 		added := *s.block.sources[0]
 		added.alias, added.qualified = x.RowAlias.O, true
 		s.block.sources = append(s.block.sources, &added)
@@ -184,12 +185,18 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 			if err != nil {
 				return nil, err
 			}
+			at := len(s.block.sources)
 			s.block.sources = append(s.block.sources, seen)
+			for i, c := range seen.cols {
+				if s.visible != nil && s.block.sources[0].column(c.name) < 0 {
+					s.visible = append(slices.Clip(s.visible), place{at, i})
+				}
+			}
 		}
 		if pl.update, err = s.assignments(x.OnDuplicate); err != nil {
 			return nil, err
 		}
-		s.block.sources = s.block.sources[:1]
+		s.block.sources, s.visible = s.block.sources[:1], own
 		if pl.replace || slices.ContainsFunc(pl.update, func(a assignment) bool { return a.src != 0 }) {
 			return nil, unsupported("this form of INSERT")
 		}
@@ -229,7 +236,12 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	}) {
 		return nil, notInsertable(s.block.sources[0].alias)
 	}
-	if x.Select != nil {
+	lists := x.Lists
+	if q, isSelect := x.Select.(*ast.SelectStmt); isSelect && q.Kind == ast.SelectStmtKindValues && q.OrderBy == nil && q.Limit == nil && q.With == nil && pl.from == nil {
+		for _, r := range q.Lists { // VALUES ROW(...), where DEFAULT is possible
+			lists = append(lists, r.Values)
+		}
+	} else if x.Select != nil {
 		if pl.from == nil {
 			if pl.from, err = p.query(x.Select, nil); err != nil {
 				return nil, err
@@ -241,7 +253,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return pl, nil
 	}
 	values := &scope{planner: p, block: &block{sources: s.block.sources[:1:1]}, clause: "field list"}
-	for r, list := range x.Lists {
+	for r, list := range lists {
 		if len(list) != len(pl.cols) && (len(list) > 0 || len(x.Columns) > 0 && len(pl.cols) > 0) {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_COUNT_ON_ROW, r+1)
 		}

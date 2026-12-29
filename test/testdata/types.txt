@@ -342,3 +342,173 @@ error 1292
 > select cast(1 as char(2) binary) select cast(1 as char(2)) select cast(1 as binary(2)) select cast(1 as char(2) character set binary) select cast(1 as char(2) character set utf8mb4 binary)
 error 1064
 > set sql_mode=default
+> select upper(binary 'a'), lower(cast('A' as binary)), hex(left(x'c3a9',1)), hex(right(x'c3a9',1)), hex(substring(x'c3a9c3a9',2,2)), hex(reverse(x'c3a9')), hex(lpad(x'c3a9',3,'a')), hex(rpad(x'c3a9',3,'a')), char_length(x'c3a9')
+  upper(binary 'a') | lower(cast('A' as binary)) | hex(left(x'c3a9',1)) | hex(right(x'c3a9',1)) | hex(substring(x'c3a9c3a9',2,2)) | hex(reverse(x'c3a9')) | hex(lpad(x'c3a9',3,'a')) | hex(rpad(x'c3a9',3,'a')) | char_length(x'c3a9')
+  "a" | "A" | "C3" | "A9" | "A9C3" | "A9C3" | "61C3A9" | "C3A961" | "2"
+> select hex(insert(x'c3a9',1,1,'z')), locate(x'a9',x'c3a9'), instr(x'c3a9',x'a9'), hex(replace(x'c3a9',x'a9','b')), hex(substring_index(x'c3a9a9',x'a9',1)), hex(repeat(x'c3',2)), hex(trim(x'20c320')), hex(quote(x'c3a9'))
+  hex(insert(x'c3a9',1,1,'z')) | locate(x'a9',x'c3a9') | instr(x'c3a9',x'a9') | hex(replace(x'c3a9',x'a9','b')) | hex(substring_index(x'c3a9a9',x'a9',1)) | hex(repeat(x'c3',2)) | hex(trim(x'20c320')) | hex(quote(x'c3a9'))
+  "7AA9" | "2" | "2" | "C362" | "C3" | "C3C3" | "C3" | "27C3A927"
+> create table b(v varbinary(10), c char(5))
+> insert into b values (x'c3a9c3a9','é')
+> select hex(left(v,1)), hex(substring(v,2)), char_length(v), char_length(c), hex(left(concat(v,c),3)), hex(upper(v)), v=c, v like 'é%', hex(mid(v,2,1)) from b
+  hex(left(v,1)) | hex(substring(v,2)) | char_length(v) | char_length(c) | hex(left(concat(v,c),3)) | hex(upper(v)) | v=c | v like 'é%' | hex(mid(v,2,1))
+  "C3" | "A9C3A9" | "4" | "1" | "C3A9C3" | "C3A9C3A9" | "0" | "1" | "A9"
+> select ascii(right(v,1)), ord(right(v,1)), ord(c), hex(c), hex(v) from b
+  ascii(right(v,1)) | ord(right(v,1)) | ord(c) | hex(c) | hex(v)
+  "169" | "169" | "50089" | "C3A9" | "C3A9C3A9"
+> select hex(max(v)), hex(group_concat(v)) from b
+  hex(max(v)) | hex(group_concat(v))
+  "C3A9C3A9" | "C3A9C3A9"
+> create view w1 as select * from (select 1,2) dt(foo,bar) join (select m from (select k+2 as l from (select 1) as dt(k)) as dt2(m)) as x(n)
+> select * from w1
+  foo | bar | n
+  "1" | "2" | "3"
+> show create view w1
+  View | Create View | character_set_client | collation_connection
+  "w1" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w1` AS select `dt`.`foo` AS `foo`,`dt`.`bar` AS `bar`,`x`.`n` AS `n` from ((select 1 AS `1`,2 AS `2`) `dt` (`foo`,`bar`) join (select `dt2`.`m` AS `m` from (select (`dt`.`k` + 2) AS `l` from (select 1 AS `1`) `dt` (`k`)) `dt2` (`m`)) `x` (`n`))" | "utf8mb4" | "utf8mb4_general_ci"
+> create view w2 as select d.q from (values row(1),row(2)) d(q) where q in (select x from (select 1) t(x))
+> select * from w2
+  q
+  "1"
+> select collation(left(x'41',1)), collation(upper(binary 'a')), locate('B','abc'), locate(x'42','abc'), locate(binary 'B','abc'), instr('abc',x'42'), locate(x'62',binary 'abc',1), left('é',1), lpad('é',3,x'41'), reverse(null), left(x'41',null)
+  collation(left(x'41',1)) | collation(upper(binary 'a')) | locate('B','abc') | locate(x'42','abc') | locate(binary 'B','abc') | instr('abc',x'42') | locate(x'62',binary 'abc',1) | left('é',1) | lpad('é',3,x'41') | reverse(null) | left(x'41',null)
+  "binary" | "binary" | "2" | "2" | "2" | "2" | "2" | "é" | "AAé" | NULL | NULL
+> select lower(cast("A" as binary)), lower(binary "A"), lower(convert("A",binary)),lower(v) from (select x'41' v) t
+  lower(cast("A" as binary)) | lower(binary "A") | lower(convert("A",binary)) | lower(v)
+  "A" | "A" | "A" | "A"
+> create table bb as select left(v,2) a, substring(v,1,3) b, lpad(v,12,'x') c, reverse(v) d, upper(v) e from b
+> show create table bb
+  Table | Create Table
+  "bb" | "CREATE TABLE `bb` (\n  `a` varbinary(2) DEFAULT NULL,\n  `b` varbinary(3) DEFAULT NULL,\n  `c` varbinary(12) DEFAULT NULL,\n  `d` varbinary(10) DEFAULT NULL,\n  `e` varbinary(10) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop view if exists w1, w2
+> drop table if exists b, bb
+> set sql_mode=default
+> select aes_encrypt('my_text','k','','invalid')
+error 3235
+> select aes_encrypt('my_text','k','','pbkdf2_hmac','salt','100')
+error 3236
+> select aes_encrypt('my_text','k','','pbkdf2_hmac','salt','65536')
+error 3236
+> select aes_encrypt('my_text','k','','pbkdf2_hmac','salt','aa')
+error 3236
+> select aes_encrypt('my_text','k',null,repeat('1',300))
+error 3238
+> select aes_encrypt('my_text','k',null,'pbkdf2_hmac',repeat('1',300))
+error 3238
+> select hex(aes_encrypt('my_text','k',''))
+  hex(aes_encrypt('my_text','k',''))
+  "A47F8F44018CDEA951C56C915543E9AD"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1618" | "<IV> option ignored"
+> select hex(aes_encrypt('my_text','k',null))
+  hex(aes_encrypt('my_text','k',null))
+  "A47F8F44018CDEA951C56C915543E9AD"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1618" | "<IV> option ignored"
+> select hex(aes_encrypt('my_text','k','','pbkdf2_hmac'))
+  hex(aes_encrypt('my_text','k','','pbkdf2_hmac'))
+  "018670336FFBA24FCB5B1835108D11F0"
+> show warnings
+  Level | Code | Message
+> select hex(aes_encrypt('my_text','k','','pbkdf2_hmac','salt'))
+  hex(aes_encrypt('my_text','k','','pbkdf2_hmac','salt'))
+  "1156FCA95B58968B2F67D972C247053B"
+> select hex(aes_encrypt('my_text','k','','pbkdf2_hmac',null))
+error 3238
+> select hex(aes_encrypt('my_text','k','','pbkdf2_hmac','salt',10001))
+  hex(aes_encrypt('my_text','k','','pbkdf2_hmac','salt',10001))
+  "C4403B6BC8B5A57714455D92658A665F"
+> select hex(aes_encrypt('my_text','k','','pbkdf2_hmac','salt',null))
+error 3238
+> select hex(aes_encrypt('my_text','k','','hkdf'))
+  hex(aes_encrypt('my_text','k','','hkdf'))
+  "69637AD57BA29D5928976ADE8D195511"
+> select hex(aes_encrypt('my_text','k','','hkdf','salt'))
+  hex(aes_encrypt('my_text','k','','hkdf','salt'))
+  "F8C095966E6E8B4F18998D85156F5D68"
+> select hex(aes_encrypt('my_text','k','','hkdf','salt','info'))
+  hex(aes_encrypt('my_text','k','','hkdf','salt','info'))
+  "98E8E1BDC0FCD263668B56B5EA547D3F"
+> select hex(aes_encrypt('my_text','k','',null))
+error 3238
+> select aes_decrypt(aes_encrypt('my_text','k','','hkdf','salt','info'),'k','','hkdf','salt','info')
+  aes_decrypt(aes_encrypt('my_text','k','','hkdf','salt','info'),'k','','hkdf','salt','info')
+  "my_text"
+> select aes_decrypt(aes_encrypt('my_text','k','','hkdf','salt','info'),'k','','hkdf','salt','inf')
+  aes_decrypt(aes_encrypt('my_text','k','','hkdf','salt','info'),'k','','hkdf','salt','inf')
+  NULL
+> set @t='The quick brown fox jumps over the lazy dog', @k='0123456789abcdefghijklmnopqrstuvwxyz', @iv='ABCDEFGHIJKLMNOPQRS'
+> set block_encryption_mode='aes-192-ecb'
+> select hex(aes_encrypt(@t,@k)), aes_decrypt(aes_encrypt(@t,@k),@k)
+  hex(aes_encrypt(@t,@k)) | aes_decrypt(aes_encrypt(@t,@k),@k)
+  "230B6131CB765E0410060BF118841B1839DD7DAA5D0E13586819A7B6202ED049AFC832B6165D02D2ABCE49D551C2EFC3" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='aes-256-ecb'
+> select hex(aes_encrypt(@t,@k)), aes_decrypt(aes_encrypt(@t,@k),@k)
+  hex(aes_encrypt(@t,@k)) | aes_decrypt(aes_encrypt(@t,@k),@k)
+  "BA1945EF7A409FF54DDD4A5F105F67C6679EE03E4DFC5A2F86CA3A4060B63766A06A11B8B58488196EFCC758A17FE117" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='aes-128-cbc'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "E3D435421E26664494B5E1FCCC0A9C021CFCC5B23D4C6F119A9619008C670114F89D5EEE1F98673E43EEABDB13F2BFF0" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='aes-256-cbc'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "B5543C5C6D0064EFDD85B5E3F7DD537F26C0A2C73DEC014DF9E767150D2DE3EC9E6523178813A8FB892E645054548101" | "The quick brown fox jumps over the lazy dog"
+> select aes_encrypt(@t,@k)
+error 1582
+> select aes_encrypt(@t,@k,'short')
+error 1882
+> select aes_encrypt(@t,@k,null)
+error 1882
+> select aes_decrypt('abc',@k,@iv)
+  aes_decrypt('abc',@k,@iv)
+  NULL
+> select hex(aes_encrypt(null,@k,@iv))
+  hex(aes_encrypt(null,@k,@iv))
+  NULL
+> select aes_decrypt(aes_encrypt(@t,@k,@iv),'other',@iv)
+  aes_decrypt(aes_encrypt(@t,@k,@iv),'other',@iv)
+  NULL
+> set block_encryption_mode='aes-128-ofb'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "1E08602E4E2A17AF8CB035685E40666816D5DBDC181AAC1128808D4DF3C95551EDF2259651EE2C039441DC" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='aes-192-cfb1'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "568CB2F7BEDBB63BF0EE935C17A01EC95075FF808EC26F57B709BEBFFCD5FF9907CFBBA3CEC59CE831854C" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='aes-256-cfb8'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "A74A677E1E586B92F680DB4E605CA106F5CA941B4B89291719EF83ED921C494F9FD64A14418A641D440A57" | "The quick brown fox jumps over the lazy dog"
+> set block_encryption_mode='AES-256-CFB128'
+> select hex(aes_encrypt(@t,@k,@iv)), aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  hex(aes_encrypt(@t,@k,@iv)) | aes_decrypt(aes_encrypt(@t,@k,@iv),@k,@iv)
+  "A788C60D9B734C4C59DBD6A299C624527A8AF910AAC0D66CABFF0DF5C6BFCF6B7FCBDD882FF78F733142D6" | "The quick brown fox jumps over the lazy dog"
+> select @@block_encryption_mode, @@global.block_encryption_mode
+  @@block_encryption_mode | @@global.block_encryption_mode
+  "aes-256-cfb128" | "aes-128-ecb"
+> select hex(aes_encrypt('',@k,@iv)), hex(aes_encrypt(@t,@k,@iv,'hkdf'))
+  hex(aes_encrypt('',@k,@iv)) | hex(aes_encrypt(@t,@k,@iv,'hkdf'))
+  "" | "418D1C90400F5CF366B8FDBA86C18FFE1D82A2380C81C82C0DF059C576F5945D68E3AD44D74418D0CB7BD9"
+> set block_encryption_mode='aes-512-cbc'
+error 1231
+> set block_encryption_mode=2
+> select @@block_encryption_mode
+  @@block_encryption_mode
+  "aes-256-ecb"
+> set block_encryption_mode=default
+> select @@block_encryption_mode
+  @@block_encryption_mode
+  "aes-128-ecb"
+> prepare s from 'select hex(aes_encrypt(?,?,?))'
+> execute s using @t,@k,@iv
+  hex(aes_encrypt(?,?,?))
+  "24C96BE18E190C049F77B7A0697140239A4F3A199E7C04BAFBACAE9F6CD3DCE5E3362001E5BF4913BBF0EB8943A05DC9"
+> set block_encryption_mode='aes-128-cbc'
+> execute s using @t,@k,@iv
+  hex(aes_encrypt(?,?,?))
+  "E3D435421E26664494B5E1FCCC0A9C021CFCC5B23D4C6F119A9619008C670114F89D5EEE1F98673E43EEABDB13F2BFF0"
+> set sql_mode=default

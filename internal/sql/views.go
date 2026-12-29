@@ -508,6 +508,46 @@ func unknownTables(names [][2]string) error {
 }
 
 // viewText is the statement that creates a view.
+// namedColumns shows what rewrite made of (SELECT ...) AS t (a, b) that way
+// again.
+func namedColumns(query string) string {
+	const begin = "(with `columns named` ("
+	for {
+		i := strings.LastIndex(query, begin) // the innermost
+		if i < 0 {
+			return query
+		}
+		var toks []token
+		l := &lexer{text: query, at: i}
+		for t := l.next(); t.kind != 0; t = l.next() {
+			toks = append(toks, t)
+		}
+		closing := func(at int) int {
+			for depth := 0; at < len(toks); at++ {
+				if toks[at].text == "(" {
+					depth++
+				} else if toks[at].text == ")" {
+					if depth--; depth == 0 {
+						return at
+					}
+				}
+			}
+			return -1
+		}
+		names := closing(3)
+		if names < 0 {
+			return query
+		}
+		inner, end := closing(names+2), closing(0)
+		if inner < 0 || end < 0 || end+1 >= len(toks) {
+			return query
+		}
+		alias := toks[end+1]
+		after := alias.at + len(alias.text)
+		query = query[:i] + query[toks[names+2].at:toks[inner].at+1] + " " + alias.text + " " + query[toks[3].at:toks[names].at+1] + query[after:]
+	}
+}
+
 func viewText(t *store.Table) string {
 	v := t.View
 	name, host, _ := strings.Cut(v.Definer, "@")
@@ -519,7 +559,7 @@ func viewText(t *store.Table) string {
 		}
 		text += " (" + strings.Join(names, ",") + ")"
 	}
-	text += " AS " + v.Query
+	text += " AS " + namedColumns(v.Query)
 	if v.Check != "" {
 		text += " WITH " + v.Check + " CHECK OPTION"
 	}

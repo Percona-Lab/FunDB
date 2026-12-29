@@ -74,6 +74,8 @@ type expr struct {
 	// param is set for a parameter, whose value need not have the type it had
 	// when the statement was planned.
 	param bool
+	// variable is set for a user variable.
+	variable bool
 	// known is the value of a constant.
 	known *store.Value
 	// equal are two columns that are the same if the expression is true.
@@ -364,7 +366,9 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	case *driver.ValueExpr:
 		v, err := literal(x)
 		if v.K == store.String {
-			v = v.Collated(s.session.text)
+			if v = v.Collated(s.session.text); s.session.collation == binaryName {
+				v = store.BytesValue(v.S)
+			}
 		}
 		e := constant(v)
 		e.truth = pmysql.HasIsBooleanFlag(x.GetType().GetFlag())
@@ -673,7 +677,15 @@ func timed(e, other *expr) *expr {
 			ok = false
 		}
 		switch {
-		case !ok && e.deps == 0:
+		case !ok && e.param && !x.changing:
+			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect datetime value: '"+printable(v.S)+"'")
+			return store.Value{}, nil
+		case (e.param || e.variable) && (!ok || strings.TrimSpace(rest) != "") && other.name != "":
+			if !ok {
+				t = store.Value{K: store.Datetime}
+			}
+			return t, x.conversion(wrongFor(kind, v.S, other.name))
+		case !ok && e.deps == 0 && !e.variable:
 			if other.name != "" {
 				x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, wrongFor(kind, v.S, other.name))
 			}
@@ -1146,7 +1158,7 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 			t.kind, t.length = store.String, 64
 		}
 	}
-	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return read(e.session) }}, nil
+	return &expr{typ: t, src: -1, variable: !x.IsSystem, eval: func(e *env) (store.Value, error) { return read(e.session) }}, nil
 }
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {

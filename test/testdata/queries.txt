@@ -66,6 +66,11 @@ error 1054
   "1" | "5" | "8"
   "2" | "6" | "60"
   "6" | "1" | "1"
+> (SELECT a, b AS c FROM t1) ORDER BY b+1
+  a | c
+  "6" | "1"
+  "1" | "5"
+  "2" | "6"
 > select (1+1), (('a')), +'a', +a from t1
   (1+1) | a | a | a
   "2" | "a" | "a" | "1"
@@ -648,5 +653,380 @@ error 1247
   "3" | "5" | NULL
 > select count(*), (select max(d) from t2 where m = t1.a) q from t1
 error 1140
+> drop table if exists t1, t2
+> set sql_mode=default
+> create table t1(a int, b int)
+> insert into t1 values (1,5),(2,4),(3,3),(4,4)
+> create table t0(k int primary key, m int)
+> insert into t0 values (1,1),(5,1)
+> (SELECT a, b AS c FROM t1) ORDER BY b+1
+  a | c
+  "3" | "3"
+  "2" | "4"
+  "4" | "4"
+  "1" | "5"
+> (SELECT a, b AS c FROM t1) ORDER BY b+1 limit 1
+  a | c
+  "3" | "3"
+> INSERT INTO t0 SELECT a,1 FROM (SELECT DISTINCT a FROM t1) AS dt ON DUPLICATE KEY UPDATE k= a + 10
+> select * from t0
+  k | m
+  "2" | "1"
+  "3" | "1"
+  "4" | "1"
+  "5" | "1"
+  "11" | "1"
+> INSERT INTO t0 SELECT a,1 FROM (SELECT a FROM t1 union select 7) AS dt ON DUPLICATE KEY UPDATE m= a + 10
+> select * from t0
+  k | m
+  "1" | "1"
+  "2" | "12"
+  "3" | "13"
+  "4" | "14"
+  "5" | "1"
+  "7" | "1"
+  "11" | "1"
+> INSERT INTO t0 SELECT a,count(*) FROM t1 group by a ON DUPLICATE KEY UPDATE m= t0.m + 10
+> select * from t0
+  k | m
+  "1" | "11"
+  "2" | "22"
+  "3" | "23"
+  "4" | "24"
+  "5" | "1"
+  "7" | "1"
+  "11" | "1"
+> INSERT INTO t0(k) SELECT a FROM t1 ON DUPLICATE KEY UPDATE m= b
+> select * from t0
+  k | m
+  "1" | "5"
+  "2" | "4"
+  "3" | "3"
+  "4" | "4"
+  "5" | "1"
+  "7" | "1"
+  "11" | "1"
+> INSERT INTO t0(k) SELECT distinct a FROM t1 ON DUPLICATE KEY UPDATE m= b
+> create table dt(f1 date)
+> insert into dt values ('2005-05-05'),('2006-01-01')
+> select if(@b = f1, '', @b:=f1) from dt
+  if(@b = f1, '', @b:=f1)
+  "2005-05-05"
+  "2006-01-01"
+> set @b='2005-05-05'
+> select if(@b = f1, '', @b:=f1) from dt
+  if(@b = f1, '', @b:=f1)
+  ""
+  "2006-01-01"
+> select '' = f1 from dt
+error 1525
+> select f1 from dt where f1=@undefd
+  f1
+> select f1 from dt where f1=''
+error 1525
+> select f1 from dt where f1 = concat('')
+error 1525
+> set @e=''
+> select f1 = @e from dt
+  f1 = @e
+  "0"
+  "0"
+> create view v1 as select t1.a c1, t1.b c2, t1.a+t1.b c3 from t1
+error 1050
+> select x.c3 from v1 x join v1 y on x.c1 < y.c1 where x.c3 between 2 and 6 or (x.c3 in (4) and x.c3 <> 2) or x.c2 >= 8
+error 1356
+> create table d1(a int, b int, key(a desc, b desc))
+> insert into d1 values (1,2),(2,3),(1,1)
+> show create table d1
+  Table | Create Table
+  "d1" | "CREATE TABLE `d1` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  KEY `a` (`a` DESC,`b` DESC)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> insert into t1 values ()
+> insert into t1 values row(7,8), row(9,10)
+> insert into t1 values row(default, 1)
+> insert into t1 () values (),()
+> select * from t1
+  a | b
+  "1" | "5"
+  "2" | "4"
+  "3" | "3"
+  "4" | "4"
+  NULL | NULL
+  "7" | "8"
+  "9" | "10"
+  NULL | "1"
+  NULL | NULL
+  NULL | NULL
+> select * from (values row(1,2),row(3,4)) as t(x,y) where x>1
+  x | y
+  "3" | "4"
+> create view vv(q,r) as values row(1,2)
+> select * from vv
+  q | r
+  "1" | "2"
+> create view v9 as select * from (values row(1,2)) as t(x,y)
+> select * from v9
+  x | y
+  "1" | "2"
+> create table ch(c char(5), v varchar(5))
+> insert into ch values ('ab ','ab ')
+> set sql_mode=default
+> set names binary
+> select 'a'='A', collation('a'), charset('a')
+  'a'='A' | collation('a') | charset('a')
+  "0" | "binary" | "binary"
+> set names utf8mb4
+> select 5/2, 7/3
+  5/2 | 7/3
+  "2.5000" | "2.3333"
+> set div_precision_increment=0
+> set div_precision_increment=default
+> select {d '2020-01-01'}, {t '10:00:00'}, {ts '2020-01-01 10:00:00'}
+  {d '2020-01-01'} | {t '10:00:00'} | {ts '2020-01-01 10:00:00'}
+  "2020-01-01" | "10:00:00" | "2020-01-01 10:00:00"
+> select date '2020-01-01'
+  date '2020-01-01'
+  "2020-01-01"
+> select 'a' like 'a' escape '**'
+error 1210
+> select 'a' like 'a' escape ''
+  'a' like 'a' escape ''
+  "1"
+> select 'a|%' like 'a||%' escape '|'
+  'a|%' like 'a||%' escape '|'
+  "1"
+> select * from (select a,b from t1) dt(foo,bar) where foo=1
+  foo | bar
+  "1" | "5"
+> select * from (select a,b from t1) dt(foo)
+error 1353
+> select t1.a, d.q from t1, lateral (select t1.b+1) d(q) order by 1,2
+  a | q
+  NULL | NULL
+  NULL | NULL
+  NULL | NULL
+  NULL | "2"
+  "1" | "6"
+  "2" | "5"
+  "3" | "4"
+  "4" | "5"
+  "7" | "9"
+  "9" | "11"
+> select * from (select 1) a(x) join (select 2 union select 3) `b`(`y`) on x<y, (select 4) c(z)
+  x | y | z
+  "1" | "2" | "4"
+  "1" | "3" | "4"
+> select * from (select m from (select k+2 as l from (select a from t1) as dt(k)) as dt2(m)) as x(n)
+  n
+  "3"
+  "4"
+  "5"
+  "6"
+  NULL
+  "9"
+  "11"
+  NULL
+  NULL
+  NULL
+> insert into t0 values row(100,1),row(101,default)
+> insert into t0(k) values row(102) on duplicate key update m=1
+> select * from t0 where k>=100
+  k | m
+  "100" | "1"
+  "101" | NULL
+  "102" | NULL
+> insert into t0 values row(1)
+error 1136
+> insert into t0 values row(1,2,3)
+error 1136
+> insert into t0 values row()
+error 1364
+> insert into t0 values row(103,1) limit 0
+> insert into t0 values row(105,1),row(104,2) order by column_0 limit 1
+> create view w1 as select * from (select 1,2) dt(foo,bar)
+> select * from w1
+  foo | bar
+  "1" | "2"
+> show columns from w1
+  Field | Type | Null | Key | Default | Extra
+  "foo" | "int" | "NO" | "" | "0" | ""
+  "bar" | "int" | "NO" | "" | "0" | ""
+> set names binary
+> select concat('a','b')='AB', hex('é'), length('é')
+  concat('a','b')='AB' | hex('é') | length('é')
+  "0" | "C3A9" | "2"
+> create table nb as select 'a' x, concat('a',1) y
+> insert into nb values ('é','ü')
+error 1406
+> insert into ch values ('é',1)
+> select * from ch where c='é'
+  c | v
+  "é" | "1"
+> select * from ch where v='1'
+  c | v
+  "é" | "1"
+> select upper('a'), 'a' like 'A'
+  upper('a') | 'a' like 'A'
+  "a" | "0"
+> set names utf8mb4
+> drop view if exists v1, v9, vv, w1
+> drop table if exists ch, d1, dt, nb, t0, t1
+> set sql_mode=default
+> create table t1(a int, b int)
+> insert into t1 values (1,5),(2,4),(3,3),(4,4)
+> SELECT a, b AS c FROM t1 ORDER BY b+1
+  a | c
+  "3" | "3"
+  "2" | "4"
+  "4" | "4"
+  "1" | "5"
+> (SELECT a, b AS c FROM t1) ORDER BY b
+  a | c
+  "3" | "3"
+  "2" | "4"
+  "4" | "4"
+  "1" | "5"
+> (SELECT a, b AS c FROM t1) ORDER BY b+1
+  a | c
+  "3" | "3"
+  "2" | "4"
+  "4" | "4"
+  "1" | "5"
+> (SELECT a, b AS c FROM t1) ORDER BY -b
+  a | c
+  "1" | "5"
+  "2" | "4"
+  "4" | "4"
+  "3" | "3"
+> drop table if exists t1
+> set sql_mode=default
+> create table dt(f1 date, f2 datetime)
+> insert into dt values ('2005-05-05','2005-05-05 01:02:03'),('2006-01-01','2006-01-01 00:00:00')
+> set @e='', @x='abc', @g='2005-05-05', @t='2005-05-05x'
+> select f1=@e, f2=@e from dt
+  f1=@e | f2=@e
+  "0" | "0"
+  "0" | "0"
+> select f1=@x, f2=@x from dt
+  f1=@x | f2=@x
+  "0" | "0"
+  "0" | "0"
+> select f1=@g, f2=@g from dt
+  f1=@g | f2=@g
+  "1" | "0"
+  "0" | "0"
+> show warnings
+  Level | Code | Message
+> select f1=@t, f2=@t from dt
+  f1=@t | f2=@t
+  "1" | "0"
+  "0" | "0"
+> select f1 from dt where f1>@x
+  f1
+  "2005-05-05"
+  "2006-01-01"
+> select f1 from dt where f1 in (@x,@g)
+  f1
+  "2005-05-05"
+> select f1 from dt where f1 between @x and '2010-01-01'
+  f1
+  "2005-05-05"
+  "2006-01-01"
+> prepare s from 'select f1=? from dt'
+> execute s using @x
+  f1=?
+  NULL
+  NULL
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+> execute s using @g
+  f1=?
+  "1"
+  "0"
+> execute s using @e
+  f1=?
+  NULL
+  NULL
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect datetime value: ''"
+  "Warning" | "1292" | "Incorrect datetime value: ''"
+> prepare s from 'select f1 from dt where f1=?'
+> execute s using @x
+  f1
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+> prepare s from 'select f1 from dt where f1<?'
+> execute s using @x
+  f1
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+> execute s using @t
+  f1
+> select f1 = concat('a','b') from dt
+error 1525
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect date value: 'ab' for column 'f1' at row 1"
+  "Error" | "1525" | "Incorrect DATE value: 'ab'"
+> select f1 from dt where f1=concat('2005-05-','05')
+  f1
+  "2005-05-05"
+> update dt set f2=now() where f1=@x
+error 1292
+> delete from dt where f1=@x
+error 1292
+> drop table if exists dt
+> set sql_mode=default
+> create table t1(a int primary key, b int, c int, key(b))
+> insert into t1 values (1,1,1),(2,2,2),(3,3,3)
+> create table t2(a int, d int)
+> insert into t2 values (1,1),(2,2)
+> set sql_safe_updates=1
+> select @@sql_safe_updates
+  @@sql_safe_updates
+  "1"
+> update t1 set c=5
+error 1175
+> update t1 set c=5 where c=1
+error 1175
+> update t1 set c=5 where b=1
+> update t1 set c=5 where a>2
+> update t1 set c=6 limit 1
+> update t1 set c=6 where c=3 limit 1
+> update t1 set c=6 where 1=0
+> delete from t1
+error 1175
+> delete from t1 where c=1
+error 1175
+> delete from t1 where a=1
+> delete from t1 where b between 2 and 2
+> delete from t1 where a+1=4
+error 1175
+> delete from t1 where 1
+error 1175
+> delete from t2 where a=1
+error 1175
+> delete from t2 limit 1
+> update t1,t2 set t1.c=t2.d where t1.a=t2.a
+> update t1,t2 set t2.d=t1.c where t1.a=t2.a
+error 1175
+> update t1 join t2 using(a) set t1.c=1
+> delete t1 from t1,t2 where t1.a=t2.a
+> prepare s from 'update t1 set c=9'
+> execute s
+error 1175
+> set sql_safe_updates=0
+> execute s
+> set sql_safe_updates=1
+> execute s
+error 1175
+> set sql_safe_updates=default
+> delete from t1
 > drop table if exists t1, t2
 > set sql_mode=default

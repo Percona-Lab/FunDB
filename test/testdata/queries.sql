@@ -28,6 +28,7 @@ insert into t1 select distinct 1, t2.a, 7 from t2 on duplicate key update c=t2.b
 insert into t1 select 1, a, 7 from (select * from t2) d on duplicate key update c=d.b
 insert into t1 select 1, 2,3 union select 1,3,4 on duplicate key update c=c+1
 select * from t1
+(SELECT a, b AS c FROM t1) ORDER BY b+1
 select (1+1), (('a')), +'a', +a from t1
 insert into t1 select 1, t2.a, 7 from t2 group by t2.a on duplicate key update c=7
 (select a from t1 order by a desc) order by a
@@ -262,5 +263,162 @@ select b+1 as x, (select x+max(d) from t2) from t1 group by b
 select max(b) as x, (select x+max(d) from t2) from t1
 select a, (select max(d) from t2 where m = a) q, sum(b) from t1 group by a, q
 select count(*), (select max(d) from t2 where m = t1.a) q from t1
+drop table if exists t1, t2
+set sql_mode=default
+create table t1(a int, b int)
+insert into t1 values (1,5),(2,4),(3,3),(4,4)
+create table t0(k int primary key, m int)
+insert into t0 values (1,1),(5,1)
+(SELECT a, b AS c FROM t1) ORDER BY b+1
+(SELECT a, b AS c FROM t1) ORDER BY b+1 limit 1
+INSERT INTO t0 SELECT a,1 FROM (SELECT DISTINCT a FROM t1) AS dt ON DUPLICATE KEY UPDATE k= a + 10
+select * from t0
+INSERT INTO t0 SELECT a,1 FROM (SELECT a FROM t1 union select 7) AS dt ON DUPLICATE KEY UPDATE m= a + 10
+select * from t0
+INSERT INTO t0 SELECT a,count(*) FROM t1 group by a ON DUPLICATE KEY UPDATE m= t0.m + 10
+select * from t0
+INSERT INTO t0(k) SELECT a FROM t1 ON DUPLICATE KEY UPDATE m= b
+select * from t0
+INSERT INTO t0(k) SELECT distinct a FROM t1 ON DUPLICATE KEY UPDATE m= b
+create table dt(f1 date)
+insert into dt values ('2005-05-05'),('2006-01-01')
+select if(@b = f1, '', @b:=f1) from dt
+set @b='2005-05-05'
+select if(@b = f1, '', @b:=f1) from dt
+select '' = f1 from dt
+select f1 from dt where f1=@undefd
+select f1 from dt where f1=''
+select f1 from dt where f1 = concat('')
+set @e=''
+select f1 = @e from dt
+create view v1 as select t1.a c1, t1.b c2, t1.a+t1.b c3 from t1
+select x.c3 from v1 x join v1 y on x.c1 < y.c1 where x.c3 between 2 and 6 or (x.c3 in (4) and x.c3 <> 2) or x.c2 >= 8
+create table d1(a int, b int, key(a desc, b desc))
+insert into d1 values (1,2),(2,3),(1,1)
+show create table d1
+insert into t1 values ()
+insert into t1 values row(7,8), row(9,10)
+insert into t1 values row(default, 1)
+insert into t1 () values (),()
+select * from t1
+select * from (values row(1,2),row(3,4)) as t(x,y) where x>1
+create view vv(q,r) as values row(1,2)
+select * from vv
+create view v9 as select * from (values row(1,2)) as t(x,y)
+select * from v9
+create table ch(c char(5), v varchar(5))
+insert into ch values ('ab ','ab ')
+set sql_mode=default
+set names binary
+select 'a'='A', collation('a'), charset('a')
+set names utf8mb4
+select 5/2, 7/3
+set div_precision_increment=0
+set div_precision_increment=default
+select {d '2020-01-01'}, {t '10:00:00'}, {ts '2020-01-01 10:00:00'}
+select date '2020-01-01'
+select 'a' like 'a' escape '**'
+select 'a' like 'a' escape ''
+select 'a|%' like 'a||%' escape '|'
+select * from (select a,b from t1) dt(foo,bar) where foo=1
+select * from (select a,b from t1) dt(foo)
+select t1.a, d.q from t1, lateral (select t1.b+1) d(q) order by 1,2
+select * from (select 1) a(x) join (select 2 union select 3) `b`(`y`) on x<y, (select 4) c(z)
+select * from (select m from (select k+2 as l from (select a from t1) as dt(k)) as dt2(m)) as x(n)
+insert into t0 values row(100,1),row(101,default)
+insert into t0(k) values row(102) on duplicate key update m=1
+select * from t0 where k>=100
+insert into t0 values row(1)
+insert into t0 values row(1,2,3)
+insert into t0 values row()
+insert into t0 values row(103,1) limit 0
+insert into t0 values row(105,1),row(104,2) order by column_0 limit 1
+create view w1 as select * from (select 1,2) dt(foo,bar)
+select * from w1
+show columns from w1
+set names binary
+select concat('a','b')='AB', hex('é'), length('é')
+create table nb as select 'a' x, concat('a',1) y
+insert into nb values ('é','ü')
+insert into ch values ('é',1)
+select * from ch where c='é'
+select * from ch where v='1'
+select upper('a'), 'a' like 'A'
+set names utf8mb4
+drop view if exists v1, v9, vv, w1
+drop table if exists ch, d1, dt, nb, t0, t1
+set sql_mode=default
+create table t1(a int, b int)
+insert into t1 values (1,5),(2,4),(3,3),(4,4)
+SELECT a, b AS c FROM t1 ORDER BY b+1
+(SELECT a, b AS c FROM t1) ORDER BY b
+(SELECT a, b AS c FROM t1) ORDER BY b+1
+(SELECT a, b AS c FROM t1) ORDER BY -b
+drop table if exists t1
+set sql_mode=default
+create table dt(f1 date, f2 datetime)
+insert into dt values ('2005-05-05','2005-05-05 01:02:03'),('2006-01-01','2006-01-01 00:00:00')
+set @e='', @x='abc', @g='2005-05-05', @t='2005-05-05x'
+select f1=@e, f2=@e from dt
+select f1=@x, f2=@x from dt
+select f1=@g, f2=@g from dt
+show warnings
+select f1=@t, f2=@t from dt
+select f1 from dt where f1>@x
+select f1 from dt where f1 in (@x,@g)
+select f1 from dt where f1 between @x and '2010-01-01'
+prepare s from 'select f1=? from dt'
+execute s using @x
+show warnings
+execute s using @g
+execute s using @e
+show warnings
+prepare s from 'select f1 from dt where f1=?'
+execute s using @x
+show warnings
+prepare s from 'select f1 from dt where f1<?'
+execute s using @x
+show warnings
+execute s using @t
+select f1 = concat('a','b') from dt
+show warnings
+select f1 from dt where f1=concat('2005-05-','05')
+update dt set f2=now() where f1=@x
+delete from dt where f1=@x
+drop table if exists dt
+set sql_mode=default
+create table t1(a int primary key, b int, c int, key(b))
+insert into t1 values (1,1,1),(2,2,2),(3,3,3)
+create table t2(a int, d int)
+insert into t2 values (1,1),(2,2)
+set sql_safe_updates=1
+select @@sql_safe_updates
+update t1 set c=5
+update t1 set c=5 where c=1
+update t1 set c=5 where b=1
+update t1 set c=5 where a>2
+update t1 set c=6 limit 1
+update t1 set c=6 where c=3 limit 1
+update t1 set c=6 where 1=0
+delete from t1
+delete from t1 where c=1
+delete from t1 where a=1
+delete from t1 where b between 2 and 2
+delete from t1 where a+1=4
+delete from t1 where 1
+delete from t2 where a=1
+delete from t2 limit 1
+update t1,t2 set t1.c=t2.d where t1.a=t2.a
+update t1,t2 set t2.d=t1.c where t1.a=t2.a
+update t1 join t2 using(a) set t1.c=1
+delete t1 from t1,t2 where t1.a=t2.a
+prepare s from 'update t1 set c=9'
+execute s
+set sql_safe_updates=0
+execute s
+set sql_safe_updates=1
+execute s
+set sql_safe_updates=default
+delete from t1
 drop table if exists t1, t2
 set sql_mode=default

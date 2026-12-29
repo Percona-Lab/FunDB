@@ -313,6 +313,9 @@ func (s *Session) evaluate(n ast.ExprNode) (store.Value, error) {
 	return out, err
 }
 
+// binaryName is the character set and collation that makes literals byte strings.
+const binaryName = "binary"
+
 func (s *Session) set(x *ast.SetStmt) error {
 	for _, v := range x.Variables {
 		name := strings.ToLower(v.Name)
@@ -320,6 +323,10 @@ func (s *Session) set(x *ast.SetStmt) error {
 			charset := ""
 			if c, isValue := v.Value.(*driver.ValueExpr); isValue {
 				charset = strings.ToLower(c.GetString())
+			}
+			if charset == binaryName && (v.ExtendValue == nil || strings.EqualFold(v.ExtendValue.GetString(), binaryName)) {
+				s.collation, s.text = binaryName, store.IgnoreCase
+				continue
 			}
 			if !accepted(charset) && charset != "default" && charset != "" {
 				return unsupported("the character set " + charset)
