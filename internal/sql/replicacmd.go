@@ -113,6 +113,12 @@ func (p *spParser) changeSource() *custom {
 			p.fail(unsupported("the option " + name))
 		}
 		v := p.optionValue()
+		if name == "SOURCE_USE_GTID" { // MariaDB's name of SOURCE_AUTO_POSITION
+			name, v = "SOURCE_AUTO_POSITION", map[string]string{"slave_pos": "1", "current_pos": "1", "no": "0"}[strings.ToLower(v)]
+			if v == "" {
+				p.fail(syntaxError(p.text[at.at:]))
+			}
+		}
 		switch name {
 		case "SOURCE_HOST", "SOURCE_USER", "SOURCE_PASSWORD", "SOURCE_LOG_FILE", "SOURCE_SSL_CA", "SOURCE_SSL_CERT", "SOURCE_SSL_KEY",
 			"SOURCE_PORT", "SOURCE_LOG_POS", "SOURCE_CONNECT_RETRY", "SOURCE_DELAY", "SOURCE_HEARTBEAT_PERIOD",
@@ -428,7 +434,7 @@ func (s *Session) replicaStatus(name string, named, binary bool) (*mysql.Result,
 		}
 		f := func(n string) string { return strings.Join(x.Filters[n], ",") }
 		executedHere := executed
-		if strings.Contains(pos.GTIDs, "-") && !strings.Contains(pos.GTIDs, ":") { // MariaDB's
+		if ofMariaDB(pos.GTIDs) {
 			executedHere = pos.GTIDs
 		}
 		rows = append(rows, listed(st.State, x.Host, x.User, x.Port, x.Retry, cmp.Or(st.File, pos.File), int(max(st.Pos, pos.Pos)), "", 0, pos.File, io, yes(x.Running),
@@ -459,6 +465,9 @@ func (s *Session) executedGTIDs() (string, error) {
 	if err != nil {
 		return "", toMySQL(err)
 	}
+	if ofMariaDB(all) {
+		all = ""
+	}
 	for _, c := range list {
 		if strings.Contains(c.Position.GTIDs, ":") {
 			all = joinGTIDs(all, c.Position.GTIDs)
@@ -485,6 +494,58 @@ func (s *Session) purge(text string) error {
 		}
 	}
 	return toMySQL(s.db.AddExecuted(func(old string) string { return joinGTIDs(old, set.String()) }))
+}
+
+// mariaPosition is the value of gtid_slave_pos: how far replication from MariaDB is.
+func (s *Session) mariaPosition() (string, error) {
+	list, set, err := s.db.Replication()
+	if err != nil {
+		return "", toMySQL(err)
+	}
+	all := []string{}
+	for _, c := range list {
+		if ofMariaDB(c.Position.GTIDs) {
+			all = append(all, c.Position.GTIDs)
+		}
+	}
+	if len(all) == 0 && ofMariaDB(set) {
+		return set, nil
+	}
+	return strings.Join(all, ","), nil
+}
+
+// setMariaPosition is SET GLOBAL gtid_slave_pos.
+func (s *Session) setMariaPosition(text string) error {
+	set, err := mysql.ParseMariadbGTIDSet(strings.Join(strings.Fields(text), ""))
+	if err != nil {
+		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, "gtid_slave_pos", text)
+	}
+	list, _, err := s.db.Replication()
+	if err != nil {
+		return toMySQL(err)
+	}
+	if len(list) > 0 {
+		err := s.eachChannel("", false, func(c *store.Channel, _ *string) (*store.Channel, error) {
+			if c.Source.Running {
+				return nil, mysql.NewError(1198, "This operation cannot be performed as you have a running replica; run STOP REPLICA first")
+			}
+			if ofMariaDB(c.Position.GTIDs) {
+				c.Position.GTIDs, c.Position.Rows, c.Position.Pending = "", 0, false
+			}
+			return c, nil
+		})
+		if err != nil {
+			return toMySQL(err)
+		}
+	}
+	return toMySQL(s.db.AddExecuted(func(string) string {
+		return set.String()
+	}))
+}
+
+// ofMariaDB reports whether these are GTIDs of MariaDB, like 0-1-100.
+func ofMariaDB(gtids string) bool {
+	return gtids != "" && !strings.Contains(gtids, ":")
 }
 
 // skipNext is SET GLOBAL sql_replica_skip_counter.

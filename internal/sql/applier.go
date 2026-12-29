@@ -175,8 +175,12 @@ func (a *applier) follow() error {
 	start := pos.GTIDs
 	if _, other, err := a.r.db.Replication(); err != nil {
 		return err
-	} else if other != "" && a.flavor == mysql.MySQLFlavor {
-		start = joinGTIDs(start, other)
+	} else if other != "" && ofMariaDB(other) == (a.flavor == mysql.MariaDBFlavor) {
+		if a.flavor == mysql.MySQLFlavor {
+			start = joinGTIDs(start, other)
+		} else if start == "" {
+			start, pos.GTIDs = other, other
+		}
 	}
 	known, err := mysql.ParseGTIDSet(a.flavor, start)
 	if err != nil {

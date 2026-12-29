@@ -176,6 +176,7 @@ func init() {
 	count("sql_replica_skip_counter", 0, 0, math.MaxUint32)
 	count("sql_slave_skip_counter", 0, 0, math.MaxUint32)
 	text("gtid_purged", "")
+	text("gtid_slave_pos", "")
 	fixed("gtid_executed", str(""))
 	fixed("server_uuid", str(""))
 	text("gtid_next", "AUTOMATIC")
@@ -197,7 +198,7 @@ func init() {
 	fixed("innodb_read_only", store.IntValue(0))
 	sysVars["innodb_read_only"].kind = 'b'
 	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
-		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_executed server_uuid gtid_mode enforce_gtid_consistency
+		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_slave_pos gtid_executed server_uuid gtid_mode enforce_gtid_consistency
 		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
 		sysVars[n].scope = 'g'
 	}
@@ -239,6 +240,9 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	switch name {
 	case "gtid_executed", "gtid_purged":
 		text, err := s.executedGTIDs()
+		return store.StringValue(text), err
+	case "gtid_slave_pos":
+		text, err := s.mariaPosition()
 		return store.StringValue(text), err
 	case "server_uuid", "server_id":
 		id, number, err := s.db.Identity()
@@ -520,6 +524,8 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 	switch name {
 	case "gtid_purged":
 		return s.purge(val.String())
+	case "gtid_slave_pos":
+		return s.setMariaPosition(val.String())
 	case "sql_replica_skip_counter", "sql_slave_skip_counter":
 		return s.skipNext(int(min(val.N, 1<<30)))
 	case "gtid_next":
