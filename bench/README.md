@@ -1,41 +1,46 @@
 # FunDB compared with Percona Server
 
-Measured on 2026-12-28 with sysbench 1.0.20: its OLTP tests on one table of 1
+Measured on 2026-12-28 and 29 with sysbench 1.0.20: its OLTP tests on one table of 1
 million rows, and [TPC-C](#tpc-c). There is also a
 [comparison with Vitess and TiDB on a cluster](cluster/README.md).
 
 > The tests, measurements and this text were produced with an AI assistant and
 > only spot-checked by a person. They may contain mistakes.
 
-FunDB reaches between 1/19 and 1/3 of Percona Server's throughput on one
+FunDB reaches between 1/18 and 2/5 of Percona Server's throughput on one
 machine. Point selects show the largest gap, read-write transactions the
 smallest, and the gap narrows as connections are added.
 
 | Test | Client threads | Percona Server QPS | FunDB QPS | Ratio | Percona Server p99 ms | FunDB p99 ms |
 |---|---:|---:|---:|---:|---:|---:|
-| `oltp_point_select` | 1 | 21,210 | 1,614 | 13.1 | 0.08 | 0.82 |
-| | 16 | 368,562 | 19,789 | 18.6 | 0.07 | 2.52 |
-| | 64 | 360,380 | 41,618 | 8.7 | 0.42 | 4.37 |
-| | 256 | 340,684 | 64,068 | 5.3 | 2.33 | 7.99 |
-| `oltp_read_only` | 1 | 15,380 | 3,602 | 4.3 | 1.31 | 7.30 |
-| | 16 | 271,416 | 38,270 | 7.1 | 1.19 | 8.90 |
-| | 64 | 264,400 | 59,896 | 4.4 | 6.04 | 22.48 |
-| | 256 | 244,108 | 80,834 | 3.0 | 26.68 | 70.56 |
-| `oltp_read_write` | 1 | 9,484 | 2,744 | 3.5 | 2.71 | 10.18 |
-| | 16 | 91,896 | 28,673 | 3.2 | 4.29 | 17.02 |
-| | 64 | 139,360 | 46,370 | 3.0 | 37.91 | 39.31 |
-| | 256 | 164,851 | 61,611 | 2.7 | 110.94 | 131.31 |
-| `oltp_read_write`, hot rows | 64 | 140,969 | 40,642 | 3.5 | 31.38 | 68.06 |
+| `oltp_point_select` | 1 | 21,109 | 1,582 | 13.3 | 0.07 | 0.84 |
+| | 16 | 357,284 | 19,512 | 18.3 | 0.07 | 2.54 |
+| | 64 | 346,568 | 41,086 | 8.4 | 0.53 | 4.57 |
+| | 256 | 328,600 | 63,942 | 5.1 | 2.83 | 8.82 |
+| `oltp_read_only` | 1 | 15,412 | 3,574 | 4.3 | 1.22 | 7.37 |
+| | 16 | 267,784 | 39,389 | 6.8 | 1.19 | 9.48 |
+| | 64 | 256,046 | 61,331 | 4.2 | 6.85 | 23.52 |
+| | 256 | 236,528 | 81,530 | 2.9 | 30.26 | 70.55 |
+| `oltp_read_write` | 1 | 9,400 | 2,672 | 3.5 | 2.67 | 13.89 |
+| | 16 | 93,704 | 27,137 | 3.5 | 4.29 | 42.23 |
+| | 64 | 140,006 | 45,060 | 3.1 | 25.74 | 60.14 |
+| | 256 | 162,002 | 61,196 | 2.6 | 117.97 | 136.17 |
+| `oltp_read_write`, hot rows | 64 | 140,377 | 44,653 | 3.1 | 21.30 | 49.66 |
 
 QPS counts statements; latency is per transaction, which is 1 statement in
 `oltp_point_select`, 16 in `oltp_read_only` and 20 in `oltp_read_write`. Each
-number is the average of two 20-second runs; QPS of the two differed by at most
-4%. "Hot rows" is sysbench's default distribution, which sends most
+number is the average of two 20-second runs on 2026-12-29; QPS of the two differed by at most
+5%, and by 8% for FunDB's `oltp_read_only` with one client. "Hot rows" is sysbench's default distribution, which sends most
 queries to 1% of the rows; the other lines spread them evenly.
 
-FunDB has since got row locks and much more SQL, which costs a little speed: at
+### FunDB from day to day
+
+FunDB is as fast as in the [first comparison](results/2026-12-28-percona-server.tsv) on 2026-12-28, within 6% in each line, although it has got row
+locks and much more SQL since. On hot rows it is 10% faster. The p99 latency of
+`oltp_read_write` with even access is worse: 42 instead of 17 ms with 16 clients, 60 instead of 39 with 64. The storage engine is another one now
+(see [Setup](#setup)), as well as FunDB itself; which of the two causes it was not tested. On the way there FunDB was slower at times. At
 commit `eceb319`, single 12-second runs with 64 threads gave 40,866, 56,461 and
-42,123 QPS in the three tests, 2 to 9% less than above.
+42,123 QPS in the three tests, 2 to 9% less than in the first comparison.
 
 The work on MySQL's test suite cost little: on 2026-12-29 that commit and commit
 `5083002` ran in turn three times on the same cluster, with 64 threads. Medians:
@@ -104,7 +109,7 @@ and load over many machines, which this test does not show.
 Both systems sync every commit to disk. Percona Server also writes a binary log
 by default. FunDB has one too, off by default; [what it costs](../docs/replication.md#what-it-costs)
 is measured separately. Without the binary log, Percona Server's
-`oltp_read_write` changes as follows:
+`oltp_read_write` changes as follows (measured on 2026-12-28):
 
 | Client threads | QPS, binary log on | QPS, binary log off | p99 ms, off |
 |---:|---:|---:|---:|
@@ -316,13 +321,14 @@ above used `ssd-2`. `engines.sh` runs this comparison, with FunDB at commit
 * Percona Server 9.7.4-4 with InnoDB. `percona-server.cnf` lists every changed
   setting: 16 GB buffer pool, 8 GB redo log, 1,000 connections, TLS and the X
   plugin off. Everything else is at its default.
-* FunDB at commit `dad62b4` (TPC-C: `746eb82`), FoundationDB 9.0.0 (`f47553d`)
-  with one copy of the data, the `ssd-2` engine and 9 processes: 1 log, 4 storage, 4 stateless. The
+* FunDB at commit `4c2b2c8` (TPC-C: `746eb82`), FoundationDB 9.0.0 (`f47553d`)
+  with one copy of the data and 9 processes: 1 log, 4 storage, 4 stateless. The engine is `ssd-redwood-1` with 4 GiB of cache for each
+  storage process (`STORAGE_CACHE=4`); on 2026-12-28, including TPC-C, it was `ssd-2` with 2 GiB. The
   only changed FunDB settings are 4 FoundationDB client threads
   (`-fdb-client-threads 4 -fdb-client-library ...`); 8 and 12 were slower.
 * Loading the 1 million rows took 10 seconds in Percona Server and 28 in FunDB.
 
 `compare.sh` runs the comparison.
-[results/2026-12-28-percona-server.tsv](results/2026-12-28-percona-server.tsv)
+[results/2026-12-29-percona-server.tsv](results/2026-12-29-percona-server.tsv)
 and [results/2026-12-28-tpcc.tsv](results/2026-12-28-tpcc.tsv) have every run,
 with CPU use and retries.

@@ -159,7 +159,7 @@ Results of `oltp_point_select` on 2026-12-28, 30 seconds per line, no errors:
 
 In a [comparison with Percona Server 9.7](bench/README.md) on one machine and a
 table of 1M rows, FunDB reached about a third of its throughput in
-`oltp_read_write` and between 1/19 and 1/5 in `oltp_point_select`.
+`oltp_read_write` and between 1/18 and 1/5 in `oltp_point_select`.
 
 Read the table as a first baseline, not as FoundationDB's limits. One virtual
 machine (16 dedicated AMD EPYC Milan vCPUs, 64 GB) ran sysbench 1.0.20, FunDB
