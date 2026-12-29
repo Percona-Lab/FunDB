@@ -102,11 +102,15 @@ func splitInto(query string) (rest string, targets []string, found bool) {
 	for first.text == "(" {
 		first = l.next()
 	}
-	if !first.is("SELECT") && !first.is("WITH") && !first.is("TABLE") && !first.is("VALUES") {
+	changes := first.isOne("INSERT", "REPLACE", "UPDATE", "DELETE") // these have INTO only after RETURNING
+	if !changes && !first.isOne("SELECT", "WITH", "TABLE", "VALUES") {
 		return query, nil, false
 	}
 	for t := l.next(); t.kind != 0; t = l.next() {
 		switch {
+		case t.is("RETURNING") && depth <= 0:
+			changes = false
+		case changes:
 		case t.text == "(":
 			depth++
 		case t.text == ")":

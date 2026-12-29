@@ -74,6 +74,7 @@ type env struct {
 	wins  []store.Value
 	level int // of a row with totals: the number of group columns it has, plus one
 	outer *env
+	old   []store.Row // of UPDATE ... RETURNING: the rows before
 }
 
 // expr is a compiled expression.
@@ -165,6 +166,7 @@ type scope struct {
 	global     bool               // of a UNION, whose ORDER BY cannot name tables
 	fields     []*ast.SelectField // of the select list
 	changing   string             // the statement if its target tables are being resolved
+	returns    string             // the statement if this is its RETURNING clause
 	viewConds  []*cond            // of the views among them
 	groupTexts []string           // of the expressions in GROUP BY
 	groupings  []func() error     // checks of GROUPING() once GROUP BY is known
@@ -1239,6 +1241,9 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if name == "old_value" && s.returns == "UPDATE" && x.Schema.O == "" {
+		return s.oldValue(x)
+	}
 	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name)) {
 		if e, err := s.storedFunction(x); e != nil || err != nil {
 			return e, err

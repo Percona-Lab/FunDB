@@ -313,8 +313,18 @@ func (s *Session) parse(query string) (*statement, error) {
 		}
 	}
 	if err != nil {
+		if n := s.parseReturning(query); n != nil {
+			nodes, err = n, nil
+		}
+	}
+	if err != nil {
 		if rest, targets, found := splitInto(query); found {
-			if nodes, err = s.parseSQL(rest); err == nil {
+			if nodes, err = s.parseSQL(rest); err != nil {
+				if n := s.parseReturning(rest); n != nil {
+					nodes, err = n, nil
+				}
+			}
+			if err == nil {
 				if into, err = s.storeInto(targets); err != nil {
 					return nil, err
 				}
@@ -827,8 +837,8 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 		if err != nil {
 			return 0, 0, nil, err
 		}
-		if sel, isSelect := p.(*selectPlan); isSelect {
-			fields = sel.fields
+		if st.into == nil {
+			fields = resultFields(p)
 		}
 	}
 	for _, f := range fields {

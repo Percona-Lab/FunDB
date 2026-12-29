@@ -524,7 +524,9 @@ func fieldName(f *ast.SelectField) string {
 
 func (s *scope) selectList(fields []*ast.SelectField) error {
 	b := s.block
-	s.clause, s.fields = "field list", fields
+	if s.clause, s.fields = "field list", fields; s.returns != "" {
+		s.clause = "RETURNING"
+	}
 	for _, f := range fields {
 		if f.WildCard == nil {
 			s.loose = nil
