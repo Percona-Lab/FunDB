@@ -160,11 +160,12 @@ define( 'DB_COLLATE', '' );
 The installer, the admin pages, posts with revisions, media uploads, comments,
 search and feeds work. WordPress' own PHPUnit tests, about 30,000, ran against
 FunDB and MySQL 8.4 for comparison. The groups `ajax`, `ms-files`, `ms-required`
-and `external-http` were left out, and so were tests that end PHP. All but 37
+and `external-http` were left out, and so were tests that end PHP. All but 34
 had the same outcome on both; several hundred fail on both in this test setup.
 
-The 37 fail only on FunDB. They test character sets and collations that FunDB
-does not have (35), spatial columns (1) and stored procedures (1). Plugins may use SQL
+The 34 fail only on FunDB. They test character sets and collations that FunDB
+does not have (33) and spatial columns (1). (The whole run was on 2026-12-28. The groups for
+the database, queries, terms, comments, users and options ran again on 2026-12-29.) Plugins may use SQL
 that FunDB lacks; it then returns an error that names what is missing.
 
 On a small machine with about 50 posts, pages took 1.3 to 2.5 times as long as with
@@ -191,7 +192,8 @@ the option that matters. With a password, MySQL's command-line clients also need
 on FunDB and on MySQL side by side and compares every result, error and column name.
 
 On 2026-12-29, 741 tests ran. 336 of them had no difference at all, and in an average test
-91.7% of the statements had the same outcome.
+91.7% of the statements had the same outcome. Of the 600 tests that also ran before this work
+began, 272 instead of 100 have no difference now, and the average rose from 62.4% to 91.8%.
 
 Tests of areas FunDB does not aim at are left out: other character sets,
 replication, administration, accounts, storage engines, spatial types, full-text search and

@@ -37,6 +37,16 @@ FunDB has since got row locks and much more SQL, which costs a little speed: at
 commit `eceb319`, single 12-second runs with 64 threads gave 40,866, 56,461 and
 42,123 QPS in the three tests, 2 to 9% less than above.
 
+The work on MySQL's test suite cost little: on 2026-12-29 that commit and commit
+`5083002` ran in turn three times on the same cluster, with 64 threads. Medians:
+
+| Test | `eceb319` | `5083002` | Change |
+|---|---:|---:|---:|
+| `oltp_point_select`, QPS | 42,353 | 41,721 | -1% |
+| `oltp_read_only`, QPS | 56,550 | 54,486 | -4% |
+| `oltp_read_write`, QPS | 45,993 | 44,349 | -4% |
+| TPC-C, 10 warehouses, TPS | 1,195 | 1,165 | -2% |
+
 ## Where the time goes
 
 * **Starting a transaction costs more than a read.** A point select is a

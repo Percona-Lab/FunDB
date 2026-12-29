@@ -22,12 +22,15 @@ repository.
 
 On 2026-12-29, MySQL 8.4 with its 8.4.6 tests, 60 seconds per test:
 
-| | First full run | 2026-12-29 |
+| | Before work on the suite | 2026-12-29 |
 |---|---:|---:|
-| Tests that ran | 740 | 741 |
-| Tests without any difference | 145 | 336 |
-| Statements with the same outcome, average per test | 67.1% | 91.7% |
-| Statements with the same outcome, all 1.9 million | 94.5% | 99.4% |
+| Tests that ran | 606 | 741 |
+| Tests without any difference | 100 | 336 |
+| Statements with the same outcome, average per test | 61.8% | 91.7% |
+| Statements with the same outcome, of all | 93.0% | 99.4% |
+
+Of the 600 tests that ran both times, 100 had no difference before and 272 have none now; the
+average rose from 62.4% to 91.8%.
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
