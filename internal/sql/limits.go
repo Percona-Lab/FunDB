@@ -51,7 +51,12 @@ func (s *Session) working(query string) func() {
 	default:
 	}
 	s.activity.Store(&activity{query, time.Now()})
-	return func() { s.activity.Store(nil) }
+	running := &s.global.status().running
+	running.Add(1)
+	return func() {
+		s.activity.Store(nil)
+		running.Add(-1)
+	}
 }
 
 // interrupted returns the error for a statement that has to end early.
@@ -196,13 +201,21 @@ type sessions struct {
 	byID map[uint32]*Session
 }
 
-func (l *sessions) add(s *Session) {
+// add returns how many sessions there are now.
+func (l *sessions) add(s *Session) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.byID == nil {
 		l.byID = map[uint32]*Session{}
 	}
 	l.byID[s.conn.ConnectionID()] = s
+	return len(l.byID)
+}
+
+func (l *sessions) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.byID)
 }
 
 func (l *sessions) remove(s *Session) {

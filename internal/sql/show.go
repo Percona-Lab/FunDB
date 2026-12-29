@@ -134,7 +134,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
 		return s.list(fixed("Variable_name Value", rows), x, nil, binary)
 	case ast.ShowStatus:
-		return s.list(fixed("Variable_name Value", nil), x, nil, binary)
+		return s.list(fixed("Variable_name Value", s.statusRows(x.GlobalScope)), x, nil, binary)
 	case ast.ShowProcessList:
 		return s.list(fixed("Id# User Host db Command Time# State Info", s.processes(x.Full)), x, nil, binary)
 	case ast.ShowEngines:

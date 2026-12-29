@@ -568,7 +568,8 @@ Text has one character set, utf8mb4, and five collations: `utf8mb4_0900_ai_ci`
 (default), `utf8mb4_0900_as_ci`, `utf8mb4_0900_as_cs`, `utf8mb4_0900_bin` and
 `utf8mb4_bin`. The weight tables come from
 [Vitess](https://github.com/vitessio/vitess) and are MySQL's own. Names of similar
-Unicode collations are accepted and mean the closest of these. `BINARY`, `VARBINARY`
+Unicode collations are accepted and mean the closest of these. New databases, tables and columns in `latin1` or `ascii`
+become utf8mb4 with a warning (`storedAs` in `ddl.go`). `BINARY`, `VARBINARY`
 and `BLOB` columns hold bytes and are compared as such.
 
 Each value in memory is a `store.Value`: a kind, a number and a string. Expressions are compiled to Go closures

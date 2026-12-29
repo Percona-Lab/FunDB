@@ -63,6 +63,7 @@ func (s *Server) Serve(l net.Listener) error {
 	}
 	s.protocol.MaxAllowedPacket = sql.MaxAllowedPacket
 	s.settings.Memory = s.Memory
+	s.settings.Start()
 	done := make(chan struct{})
 	defer close(done)
 	go s.watch(done)
@@ -92,6 +93,7 @@ func (s *Server) handle(nc net.Conn) {
 	l := s.newLogin(nc, h)
 	s.logins.Store(nc, l)
 	defer s.logins.Delete(nc)
+	h.CountConnection()
 	conn, err := s.protocol.NewCustomizedConn(nc, l, h)
 	if err != nil {
 		slog.Info("connection rejected", "remote", nc.RemoteAddr().String(), "error", err.Error())

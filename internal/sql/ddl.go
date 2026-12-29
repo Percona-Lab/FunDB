@@ -79,7 +79,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		if err := checkTableName(x.Name.O, "-"); err != nil {
 			return nil, err
 		}
-		coll, err := databaseCollation(x.Options)
+		coll, err := s.databaseCollation(x.Options)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +210,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		return ok(0, 0), nil
 	case *ast.AlterDatabaseStmt:
-		coll, err := databaseCollation(x.Options)
+		coll, err := s.databaseCollation(x.Options)
 		if err != nil {
 			return nil, err
 		}
@@ -340,12 +340,30 @@ func collationFor(name string) (store.Collation, bool) {
 	return store.CollationNamed(name)
 }
 
-func databaseCollation(options []*ast.DatabaseOption) (coll store.Collation, err error) {
+// storedAs is collationFor for new databases, tables and columns. All that
+// latin1 and ascii have fits into utf8mb4, which stands in for them there.
+func (s *Session) storedAs(name string) (store.Collation, bool) {
+	if c, known := collationFor(name); known {
+		return c, true
+	}
+	c, instead := store.IgnoreCase, collationName
+	switch strings.ToLower(name) {
+	case "latin1", "latin1_swedish_ci", "latin1_general_ci", "ascii", "ascii_general_ci":
+	case "latin1_bin", "ascii_bin":
+		c, instead = store.BinaryPad, "utf8mb4_bin"
+	default:
+		return 0, false
+	}
+	s.note("Warning", mysql.ER_UNKNOWN_ERROR, "FunDB uses "+instead+" instead of "+name)
+	return c, true
+}
+
+func (s *Session) databaseCollation(options []*ast.DatabaseOption) (coll store.Collation, err error) {
 	for _, o := range options {
 		if o.Tp != ast.DatabaseOptionCharset && o.Tp != ast.DatabaseOptionCollate {
 			continue // encryption and the like
 		}
-		c, known := collationFor(o.Value)
+		c, known := s.storedAs(o.Value)
 		if !known {
 			return 0, unsupported("the character set or collation " + o.Value)
 		}
@@ -380,6 +398,7 @@ func knownEngine(name string) bool {
 // substitution lets settings accept unknown storage engines if the SQL mode
 // allows that.
 func (s *Session) substitution(o *tableSettings, table string) {
+	o.session = s
 	if !strings.Contains(s.modes.text, "NO_ENGINE_SUBSTITUTION") {
 		o.substitute = func(engine string) {
 			s.note("Warning", mysql.ER_UNKNOWN_STORAGE_ENGINE, "Unknown storage engine '"+engine+"'")
@@ -390,6 +409,7 @@ func (s *Session) substitution(o *tableSettings, table string) {
 
 // tableSettings are what the options of a table say.
 type tableSettings struct {
+	session   *Session
 	schema    string           // of the table
 	autoStart uint64           // for AUTO_INCREMENT, or 0
 	collation *store.Collation // nil: not given
@@ -426,7 +446,7 @@ func (o *tableSettings) read(options []*ast.TableOption) error {
 			}
 			o.comment = &x.StrValue
 		case ast.TableOptionCharset, ast.TableOptionCollate:
-			c, known := collationFor(x.StrValue)
+			c, known := o.session.storedAs(x.StrValue)
 			if !known {
 				return unsupported("the character set or collation " + x.StrValue)
 			}
@@ -976,7 +996,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 				c.Binary, c.Collation = true, 0
 				break
 			}
-			coll, known := collationFor(name)
+			coll, known := s.storedAs(name)
 			if !known {
 				return fail(unsupported("the character set or collation of column '" + c.Name + "'"))
 			}

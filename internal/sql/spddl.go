@@ -18,6 +18,7 @@ import (
 type custom struct {
 	*ast.DoStmt
 	kind   string // PROCEDURE, FUNCTION, TRIGGER or nothing
+	name   string // see statementKind
 	create bool
 	keep   bool // it reads the diagnostics, which it therefore keeps
 	ddl    bool
@@ -41,7 +42,11 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 	p := newSpParser(s, text)
 	p.prog = &spProgram{}
 	p.push()
+	verb, object := p.at(0).text, p.at(1).text
 	err = p.parse(func() { st = p.custom() })
+	if st != nil {
+		st.name = customKind(verb, cmp.Or(st.kind, object))
+	}
 	return st, p.peek().at, err
 }
 

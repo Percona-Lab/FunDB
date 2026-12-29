@@ -44,6 +44,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
+* `SHOW STATUS` with counters of statements, connections and conflicts
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 
@@ -55,6 +56,8 @@ are accepted without full effect are listed here.
 
 Differences that applications notice:
 
+* `latin1` and `ascii` databases, tables and columns are created as `utf8mb4`, with a
+  warning. They hold any character, sort like `utf8mb4_0900_ai_ci` (or `utf8mb4_bin`), and `é` takes 2 bytes.
 * Other Unicode collations that ignore case and accents, such as
   `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.

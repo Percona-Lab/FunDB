@@ -26,8 +26,10 @@ type Settings struct {
 	locks  tableLocks
 	// Memory is how large the heap may be before statements that need more
 	// fail, 0 for any size.
-	Memory   int64
-	sessions sessions
+	Memory     int64
+	sessions   sessions
+	counters   *status // see status
+	statusOnce sync.Once
 	// AuthPlugin is how new accounts log in unless they say it.
 	AuthPlugin string
 }

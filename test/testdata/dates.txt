@@ -125,3 +125,9 @@ error 1292
   "1999-01-01 00:00:00"
   "2016-01-15 06:32:03"
   "2016-01-15 01:02:03"
+> select str_to_date('1996-JAN-02','%Y-%M-%d'), str_to_date('1996-Ju-02','%Y-%M-%d'), str_to_date('1996-F-02','%Y-%M-%d'), str_to_date('1996-Janx-02','%Y-%M-%d'), str_to_date('1996-January-02','%Y-%b-%d'), str_to_date('1996-f-02','%Y-%b-%d')
+  str_to_date('1996-JAN-02','%Y-%M-%d') | str_to_date('1996-Ju-02','%Y-%M-%d') | str_to_date('1996-F-02','%Y-%M-%d') | str_to_date('1996-Janx-02','%Y-%M-%d') | str_to_date('1996-January-02','%Y-%b-%d') | str_to_date('1996-f-02','%Y-%b-%d')
+  "1996-01-02" | NULL | "1996-02-02" | NULL | NULL | "1996-02-02"
+> select str_to_date('Fri 2020-01-03','%W %Y-%m-%d'), str_to_date('Friday 2020-01-03','%a %Y-%m-%d'), str_to_date('T 2020-01-03','%W %Y-%m-%d'), str_to_date('2020 10 mon','%X %V %W'), str_to_date('Septem1996-3','%M%Y-%d')
+  str_to_date('Fri 2020-01-03','%W %Y-%m-%d') | str_to_date('Friday 2020-01-03','%a %Y-%m-%d') | str_to_date('T 2020-01-03','%W %Y-%m-%d') | str_to_date('2020 10 mon','%X %V %W') | str_to_date('Septem1996-3','%M%Y-%d')
+  "2020-01-03" | NULL | NULL | "2020-03-09" | "1996-09-03"

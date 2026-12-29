@@ -42,3 +42,5 @@ INSERT INTO d (d) VALUES ('2016-01-15 01:02:03+0200');
 INSERT INTO d (d) VALUES ('2016-01-15T');
 INSERT INTO d (d) VALUES ('2016-01-15 01-02-03');
 SELECT d FROM d ORDER BY id;
+select str_to_date('1996-JAN-02','%Y-%M-%d'), str_to_date('1996-Ju-02','%Y-%M-%d'), str_to_date('1996-F-02','%Y-%M-%d'), str_to_date('1996-Janx-02','%Y-%M-%d'), str_to_date('1996-January-02','%Y-%b-%d'), str_to_date('1996-f-02','%Y-%b-%d')
+select str_to_date('Fri 2020-01-03','%W %Y-%m-%d'), str_to_date('Friday 2020-01-03','%a %Y-%m-%d'), str_to_date('T 2020-01-03','%W %Y-%m-%d'), str_to_date('2020 10 mon','%X %V %W'), str_to_date('Septem1996-3','%M%Y-%d')

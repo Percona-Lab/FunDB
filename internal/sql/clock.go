@@ -536,25 +536,32 @@ func parseWithFormat(s, format string, t typ) store.Value {
 		}
 		return match(s[from:at])
 	}
-	month := func(short bool) func(string) (int64, bool) {
-		return func(w string) (int64, bool) {
-			for m := time.January; m <= time.December; m++ {
-				if name := m.String(); strings.EqualFold(name, w) && !short || strings.EqualFold(name[:3], w) && short {
-					return int64(m), true
+	// named finds the only name, or its short form, that begins with a word.
+	named := func(first, last int64, name func(int64) string, short bool) func(string) (int64, bool) {
+		return func(w string) (found int64, ok bool) {
+			for m := first; m <= last; m++ {
+				full := name(m)
+				if short {
+					full = full[:3]
+				}
+				if strings.EqualFold(full, w) {
+					return m, true
+				}
+				if w != "" && len(w) < len(full) && strings.EqualFold(full[:len(w)], w) {
+					if ok {
+						return 0, false
+					}
+					found, ok = m, true
 				}
 			}
-			return 0, false
+			return found, ok
 		}
 	}
+	month := func(short bool) func(string) (int64, bool) {
+		return named(1, 12, func(m int64) string { return time.Month(m).String() }, short)
+	}
 	day := func(short bool) func(string) (int64, bool) {
-		return func(w string) (int64, bool) {
-			for m := time.Sunday; m <= time.Saturday; m++ {
-				if name := m.String(); strings.EqualFold(name, w) && !short || strings.EqualFold(name[:3], w) && short {
-					return int64(m), true
-				}
-			}
-			return 0, false
-		}
+		return named(0, 6, func(d int64) string { return time.Weekday(d).String() }, short)
 	}
 	format = strings.NewReplacer("%T", "%H:%i:%S", "%r", "%h:%i:%S %p").Replace(format)
 	for i := 0; i < len(format); i++ {

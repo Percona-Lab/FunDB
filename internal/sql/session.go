@@ -63,6 +63,7 @@ type Session struct {
 	collation    string          // as SET NAMES gave it
 	text         store.Collation // the one that is used for it
 	diag         []diagnostic
+	counts       []int64 // for SHOW STATUS, like counterNames
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
@@ -195,7 +196,12 @@ func NewSession(db *store.DB, global *Settings) *Session {
 // Attach gives the session its connection once the client is authenticated.
 func (s *Session) Attach(c *server.Conn) {
 	s.conn = c
-	s.global.sessions.add(s)
+	most := &s.global.status().most
+	for n := int64(s.global.sessions.add(s)); ; {
+		if old := most.Load(); n <= old || most.CompareAndSwap(old, n) {
+			break
+		}
+	}
 	if name := handshakeCollations[c.CollationID()]; name != "" {
 		if coll, known := collationFor(name); known {
 			s.collation, s.text = name, coll
@@ -411,6 +417,7 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 			res, err = nil, mysql.NewError(mysql.ER_UNKNOWN_ERROR, "Internal error; see the server log")
 		}
 	}()
+	s.count(countQuestions)
 	res, err = s.step(st, args, binary)
 	count := uint16(len(s.diag))
 	if s.conn != nil {
@@ -442,6 +449,12 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 	}
 	var my *mysql.MyError
 	if errors.As(err, &my) {
+		switch my.Code {
+		case mysql.ER_LOCK_DEADLOCK:
+			s.count(countConflicts)
+		case mysql.ER_LOCK_WAIT_TIMEOUT:
+			s.count(countLockTimeouts)
+		}
 		if n := len(s.diag); n == 0 || s.diag[n-1].code != my.Code || s.diag[n-1].message != my.Message {
 			s.note("Error", my.Code, my.Message)
 			if n := len(s.diag); n > 0 {
@@ -470,6 +483,7 @@ func (s *Session) send(res *mysql.Result) error {
 }
 
 func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
+	s.countStatement(st.node)
 	if err := s.interrupted(); err != nil {
 		return nil, err
 	}
@@ -557,6 +571,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			fe.Code == store.ErrTransactionTooOld && try >= 3 {
 			return s.finish(res, &ids, err)
 		}
+		s.count(countRetries)
 		if tx.Retry(fe) != nil {
 			return nil, toMySQL(err)
 		}
@@ -787,6 +802,7 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	if err != nil {
 		return 0, 0, nil, err
 	}
+	s.count(countPrepare)
 	h := &stmt.PreparedStmt{Params: st.params}
 	var fields []*mysql.Field
 	if isDML(st.node) {
@@ -836,6 +852,7 @@ func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql
 		}
 		args[i] = v
 	}
+	s.count(countExecute)
 	return s.execute(st, args, true)
 }
 

@@ -262,7 +262,11 @@ All of this works while FunDB runs. Move coordinators away from a machine before
 
 ## Monitoring
 
-FunDB has no metrics of its own yet: `SHOW STATUS` is empty, and there is no slow query log. What to watch instead:
+`SHOW GLOBAL STATUS` counts since the start of the server it runs on; add up those of all servers. `Com_select`, `Com_commit` and
+the like, `Questions`, `Connections`, `Threads_connected`, `Threads_running` and `Uptime` mean what they do in MySQL.
+Three are FunDB's own: `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
+(error 1205) and `Fundb_retries` (statements that ran again by themselves after a conflict). There is no slow query log and no
+`performance_schema`. What else to watch:
 
 | What | Where | Alarm |
 |---|---|---|
