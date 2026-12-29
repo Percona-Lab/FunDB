@@ -297,6 +297,27 @@ func (d *design) checkReferences() error {
 			}
 		}
 	}
+	for _, f := range d.foreign {
+		action := f.OnUpdate == "CASCADE" || f.OnUpdate == "SET NULL" || f.OnDelete == "SET NULL"
+		for _, c := range f.columns {
+			switch {
+			case c.Generated != "" && !c.Stored:
+				return mysql.NewError(3733, "Foreign key '"+f.Name+"' uses virtual column '"+c.Name+"' which is not supported.")
+			case c.Generated != "" && action:
+				clause := "ON UPDATE CASCADE"
+				if f.OnDelete == "SET NULL" {
+					clause = "ON DELETE SET NULL"
+				} else if f.OnUpdate == "SET NULL" {
+					clause = "ON UPDATE SET NULL"
+				}
+				return mysql.NewError(3104, "Cannot define foreign key with "+clause+" clause on a generated column.")
+			case (action || f.OnDelete == "CASCADE") && slices.ContainsFunc(d.columns, func(g *store.Column) bool {
+				return g.Stored && slices.ContainsFunc(columnsIn(g.Generated), func(n string) bool { return strings.EqualFold(n, c.Name) })
+			}):
+				return mysql.NewDefaultError(mysql.ER_CANNOT_ADD_FOREIGN)
+			}
+		}
+	}
 	for _, k := range d.checks {
 		for _, n := range columnsIn(k.Expr) {
 			c := d.find(n)

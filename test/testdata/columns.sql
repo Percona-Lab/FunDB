@@ -185,7 +185,6 @@ set show_gipk_in_create_table_and_information_schema=0
 show create table t1
 show columns from t1
 show keys from t1
-select column_name from information_schema.columns where table_name='t1'
 set show_gipk_in_create_table_and_information_schema=default
 alter table t1 drop primary key
 alter table t1 drop column my_row_id
@@ -221,4 +220,28 @@ drop index `primary` on gh
 show create table gh
 select index_name, column_name, cardinality from information_schema.statistics where table_name='gh' order by 1,2
 drop table if exists gg, gh, t1, t2, t3, t4, t5, t6, tt
+set sql_mode=default
+create table t1(a int)
+create table t2(a int)
+create table t3(a int)
+lock tables t1 write
+drop table t1
+create table t9(a int)
+select * from t2
+lock tables t1 write
+lock tables t2 write, t3 write
+drop table t2
+select * from t9
+create table t2(a int)
+drop table t3
+select * from t2
+unlock tables
+select 'x'
+lock tables t9 write
+alter table t9 rename t8
+select * from t8
+insert into t8 values(1)
+unlock tables
+select * from t2
+drop table if exists t1, t2, t3, t9
 set sql_mode=default

@@ -214,7 +214,9 @@ func (d *DB) RenameTables(renames [][4]string) error {
 				return ErrTableExists
 			}
 			now[[2]string{r[0], r[1]}], now[[2]string{r[2], r[3]}] = nil, tab
-			followRenames(c, renames[i:i+1], now)
+			if err := followRenames(c, renames[i:i+1], now); err != nil {
+				return err
+			}
 			if err := freeChecks(c, r[2], r[3], now[[2]string{r[2], r[3]}].Checks, now); err != nil {
 				return err
 			}
@@ -230,13 +232,13 @@ func (d *DB) RenameTables(renames [][4]string) error {
 	})
 }
 
-// A CheckNameError reports a check constraint that cannot have its name.
+// A CheckNameError reports a constraint that cannot have its name.
 type CheckNameError struct {
 	Name string
 	Long bool // rather than taken
 }
 
-func (e *CheckNameError) Error() string { return "bad name of a check constraint: " + e.Name }
+func (e *CheckNameError) Error() string { return "bad name of a constraint: " + e.Name }
 
 // RenamedChecks returns copies of checks with the names that they get when
 // their table is renamed.
@@ -302,14 +304,16 @@ func renamedKeys(keys []*ForeignKey, to [2]string, fn func(*ForeignKey)) (out []
 }
 
 // followRenames makes foreign keys refer to the new names of tables.
-func followRenames(c *Catalog, renames [][4]string, now map[[2]string]*Table) {
+func followRenames(c *Catalog, renames [][4]string, now map[[2]string]*Table) error {
 	for _, r := range renames {
 		to := [2]string{r[2], r[3]}
 		moved := *now[to]
 		moved.ForeignKeys = renamedKeys(moved.ForeignKeys, to, func(*ForeignKey) {})
 		for _, k := range moved.ForeignKeys {
 			if n, generated := strings.CutPrefix(k.Name, r[1]+"_ibfk_"); generated {
-				k.Name = r[3] + "_ibfk_" + n
+				if k.Name = r[3] + "_ibfk_" + n; utf8.RuneCountInString(k.Name) > 64 {
+					return &CheckNameError{k.Name, true}
+				}
 			}
 		}
 		moved.Checks = RenamedChecks(moved.Checks, r[1], r[3])
@@ -331,6 +335,7 @@ func followRenames(c *Catalog, renames [][4]string, now map[[2]string]*Table) {
 			}
 		}
 	}
+	return nil
 }
 
 func followRename(t *Table, at [2]string, r [4]string, now map[[2]string]*Table) {

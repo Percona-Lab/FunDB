@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -33,6 +34,13 @@ func (d *design) addForeign(k *ast.Constraint, schema string) error {
 	if f.Schema == "" {
 		f.Schema = schema
 	}
+	const longest = 64
+	switch {
+	case utf8.RuneCountInString(f.Schema) > longest:
+		return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, f.Schema)
+	case utf8.RuneCountInString(f.Table) > longest:
+		return mysql.NewDefaultError(mysql.ER_WRONG_TABLE_NAME, f.Table)
+	}
 	if f.Name == "" {
 		last := 0
 		for _, o := range d.foreign {
@@ -43,6 +51,9 @@ func (d *design) addForeign(k *ast.Constraint, schema string) error {
 			}
 		}
 		f.Name = d.name + "_ibfk_" + strconv.Itoa(last+1)
+	}
+	if utf8.RuneCountInString(f.Name) > longest {
+		return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, f.Name)
 	}
 	if d.hasForeign(f.Name) {
 		return mysql.NewError(1826, "Duplicate foreign key constraint name '"+f.Name+"'")
@@ -59,6 +70,9 @@ func (d *design) addForeign(k *ast.Constraint, schema string) error {
 		return err
 	}
 	for _, p := range refs {
+		if utf8.RuneCountInString(p.name) > longest {
+			return mysql.NewDefaultError(mysql.ER_WRONG_COLUMN_NAME, p.name)
+		}
 		f.Parent = append(f.Parent, p.name)
 	}
 	if len(f.Parent) != len(f.columns) {
@@ -134,6 +148,9 @@ func (s *Session) checkForeign(c *store.Catalog, t *store.Table, schema, name st
 				return mysql.NewError(3734, "Failed to add the foreign key constraint. Missing column '"+k.Parent[i]+"' for constraint '"+k.Name+"' in the referenced table '"+k.Table+"'")
 			}
 			a, b := t.Columns[k.Columns[i]], p.Columns[col]
+			if b.Generated != "" && !b.Stored {
+				return mysql.NewError(3733, "Foreign key '"+k.Name+"' uses virtual column '"+b.Name+"' which is not supported.")
+			}
 			if a.Type.IsText() && b.Type.IsText() && a.Binary == b.Binary && a.Collation == b.Collation {
 				continue
 			}

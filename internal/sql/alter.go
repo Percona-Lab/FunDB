@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -28,7 +29,49 @@ type alteration struct {
 	replaced map[string]*store.Column
 	added    map[string]bool
 	start    uint64 // of the ids for old rows, less one
+	text     string // of the statement
 	zeroDate error  // for old rows, which cannot get a value for a new column
+}
+
+// dropsConstraint tells DROP CONSTRAINT, for any kind, from DROP CHECK, which are
+// the same for the parser.
+func (a *alteration) dropsConstraint(spec *ast.AlterTableSpec) bool {
+	return spec.Tp == ast.AlterTableDropCheck &&
+		regexp.MustCompile("(?i)drop\\s+constraint\\s+[`\"]?"+regexp.QuoteMeta(spec.Constraint.Name)+"\\b").MatchString(a.text)
+}
+
+func (a *alteration) dropsForeign(spec *ast.AlterTableSpec) bool {
+	return a.dropsConstraint(spec) && a.hasForeign(spec.Constraint.Name)
+}
+
+// dropConstraint is DROP CONSTRAINT, for a key or a check.
+func (a *alteration) dropConstraint(name string) error {
+	var found []*ast.AlterTableSpec
+	add := func(kind ast.AlterTableType) {
+		found = append(found, &ast.AlterTableSpec{Tp: kind, Name: name, Constraint: &ast.Constraint{Name: name}})
+	}
+	if ix := a.index(name); strings.EqualFold(name, "PRIMARY") && (ix != nil || a.primary != nil && !a.primary[0].Hidden) {
+		add(ast.AlterTableDropPrimaryKey)
+	} else if ix != nil && ix.Unique {
+		add(ast.AlterTableDropIndex)
+	}
+	if a.hasForeign(name) {
+		add(ast.AlterTableDropForeignKey)
+	}
+	if i := slices.IndexFunc(a.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) }); i >= 0 {
+		if len(found) == 0 {
+			a.checks = slices.Delete(a.checks, i, i+1)
+			return nil
+		}
+		add(ast.AlterTableDropCheck)
+	}
+	switch len(found) {
+	case 0:
+		return mysql.NewError(3940, "Constraint '"+name+"' does not exist.")
+	case 1:
+		return a.apply(found[0])
+	}
+	return mysql.NewError(3939, "Table has multiple constraints with the name '"+name+"'. Please use constraint specific 'DROP' clause.")
 }
 
 func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
@@ -79,7 +122,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if t.View != nil {
 			return nil, mysql.NewError(1347, "'"+schema+"."+name+"' is not BASE TABLE")
 		}
-		a := &alteration{design: designOf(t), session: s, old: t, catalog: c}
+		a := &alteration{design: designOf(t), session: s, old: t, catalog: c, text: x.OriginalText()}
 		settings.apply(a.design)
 		a.start = max(settings.autoStart, 1) - 1
 		if settings.convert {
@@ -95,7 +138,21 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 				a.added[c.Name.Name.L] = spec.Tp == ast.AlterTableAddColumns
 			}
 		}
-		for _, spec := range specs {
+		// Foreign keys go first, so that the keys they need can go too.
+		rest := slices.Clone(specs)
+		for i, spec := range specs {
+			if spec.Tp != ast.AlterTableDropForeignKey && !a.dropsForeign(spec) {
+				continue
+			}
+			if err := a.apply(spec); err != nil {
+				return nil, err
+			}
+			rest[i] = nil
+		}
+		for _, spec := range rest {
+			if spec == nil {
+				continue
+			}
 			if err := a.apply(spec); err != nil {
 				return nil, err
 			}
@@ -172,6 +229,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	} else if renames != nil {
 		if err := s.db.RenameTables(renames); err != nil {
 			return nil, renameError(err, renames)
+		}
+		for _, r := range renames {
+			s.renameLock([2]string{r[0], r[1]}, [2]string{r[2], r[3]})
 		}
 	}
 	return ok(0, 0), nil
@@ -270,6 +330,9 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		return nil
 	case ast.AlterTableDropCheck, ast.AlterTableAlterCheck:
 		name := spec.Constraint.Name
+		if a.dropsConstraint(spec) {
+			return a.dropConstraint(name)
+		}
 		i := slices.IndexFunc(a.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) })
 		if i < 0 {
 			return mysql.NewError(3821, "Check constraint '"+name+"' is not found in the table.")

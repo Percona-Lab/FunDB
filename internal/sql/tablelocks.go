@@ -1,6 +1,8 @@
 package sql
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,13 +138,22 @@ func (s *Session) lockTables(list []lockedTable) error {
 }
 
 func (s *Session) unlockTables() {
-	if s.locked == nil {
-		return
+	if s.locked != nil {
+		s.unlock(slices.Collect(maps.Keys(s.locked)))
 	}
+}
+
+// unlock takes tables, such as dropped ones, off the list of LOCK TABLES. Without
+// the last one the session is as after UNLOCK TABLES.
+func (s *Session) unlock(tables [][2]string) {
 	l := &s.global.locks
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for t := range s.locked {
+	for _, t := range tables {
+		if _, held := s.locked[t]; !held {
+			continue
+		}
+		delete(s.locked, t)
 		h := l.held[t]
 		if delete(h.readers, s); h.writer == s {
 			h.writer = nil
@@ -151,8 +162,27 @@ func (s *Session) unlockTables() {
 			delete(l.held, t)
 		}
 	}
-	l.count.Add(-1)
-	s.locked = nil
+	if len(s.locked) == 0 {
+		l.count.Add(-1)
+		s.locked = nil
+	}
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
+}
+
+// renameLock keeps a table on the list of LOCK TABLES under its new name.
+func (s *Session) renameLock(from, to [2]string) {
+	if _, held := s.locked[from]; !held || from == to {
+		return
+	}
+	l := &s.global.locks
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.locked[to], l.held[to] = s.locked[from], l.held[from]
+	delete(s.locked, from)
+	delete(l.held, from)
 	if l.changed != nil {
 		close(l.changed)
 		l.changed = nil

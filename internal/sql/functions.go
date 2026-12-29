@@ -732,7 +732,7 @@ func extreme(args []*expr, op opcode.Op) *expr {
 		t = merge(t, a.typ)
 	}
 	is := func(f func(typ) bool) bool { return slices.ContainsFunc(args, func(a *expr) bool { return f(a.typ) }) }
-	if is(typ.isTime) && !t.isTime() && !is(func(t typ) bool { return t.kind == store.Time || t.kind == store.JSON }) {
+	if is(typ.isTime) && !t.isTime() && !is(func(t typ) bool { return t.kind == store.Time || t.kind == store.JSON || t.width == store.YearType }) {
 		return extremeDate(t, args, op, is(func(t typ) bool { return t.kind == store.Datetime }))
 	}
 	return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {

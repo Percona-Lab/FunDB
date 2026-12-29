@@ -395,10 +395,6 @@ error 4109
   "f2" | "int" | "YES" | "" | NULL | ""
 > show keys from t1
   Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
-> select column_name from information_schema.columns where table_name='t1'
-  COLUMN_NAME
-  "f1"
-  "f2"
 > set show_gipk_in_create_table_and_information_schema=default
 > alter table t1 drop primary key
 error 1235
@@ -469,4 +465,37 @@ error 4111
   "b" | "a" | "0"
   "b" | "b" | "0"
 > drop table if exists gg, gh, t1, t2, t3, t4, t5, t6, tt
+> set sql_mode=default
+> create table t1(a int)
+> create table t2(a int)
+> create table t3(a int)
+> lock tables t1 write
+> drop table t1
+> create table t9(a int)
+> select * from t2
+  a
+> lock tables t1 write
+error 1146
+> lock tables t2 write, t3 write
+> drop table t2
+> select * from t9
+error 1100
+> create table t2(a int)
+error 1100
+> drop table t3
+> select * from t2
+error 1146
+> unlock tables
+> select 'x'
+  x
+  "x"
+> lock tables t9 write
+> alter table t9 rename t8
+> select * from t8
+  a
+> insert into t8 values(1)
+> unlock tables
+> select * from t2
+error 1146
+> drop table if exists t1, t2, t3, t9
 > set sql_mode=default

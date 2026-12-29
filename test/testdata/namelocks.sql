@@ -1,28 +1,27 @@
 set names utf8mb4 collate utf8mb4_0900_ai_ci
-select get_lock(null,0)
-select get_lock('',0)
-select get_lock(repeat('a',65),0)
-select get_lock(repeat('a',64),0)
-select is_free_lock(null)
-select is_free_lock('')
-select release_lock(null)
-select release_lock('')
-select get_lock('a',null)
-select get_lock('a',-1)
-select get_lock('a','0')
-select get_lock('A ',0.4)
-select release_all_locks()
-select get_lock('É',0), is_free_lock('e'), is_free_lock('é')
-select release_lock('É'), release_lock('é')
-show create table t
-select get_lock('a')
-select get_lock('a',0,1)
-select get_lock('a',0) from t where get_lock('b',0)
-select release_all_locks()
-do get_lock('x',0)
-select is_free_lock('x')
-do release_lock('x')
-drop table if exists t
+create table t1(a int)
+create table t2(a int)
+create table t3(a int)
+lock tables t1 write
+drop table t1
+create table t9(a int)
+select * from t2
+lock tables t1 write
+lock tables t2 write, t3 write
+drop table t2
+select * from t9
+create table t2(a int)
+drop table t3
+select * from t2
+unlock tables
+select 'x'
+lock tables t9 write
+alter table t9 rename t8
+select * from t8
+insert into t8 values(1)
+unlock tables
+select * from t2
+drop table if exists t1, t2, t3, t9
 set sql_mode=default
 create table t (a int)
 insert into t values(1),(2),(3)

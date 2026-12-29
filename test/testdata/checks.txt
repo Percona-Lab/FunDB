@@ -508,3 +508,97 @@ error 3818
 > drop table if exists t1, t10, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t11, t110, t111, t112, t113, t114, t115, t116, t117, t118, t119, t12, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t13, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t14, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t15, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t16, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t17, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t18, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t19, t190, t191, t192, t193, t194, t195, t196, t197, t198, t199, t2, t20, t200, t21, t22, t23, t24, t25, t26, t27, t28, t29, t2x, t3, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39, t4, t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t5, t50, t51, t52, t53, t54, t55, t56, t57, t58, t59, t6, t60, t61, t62, t63, t64, t65, t66, t67, t68, t69, t7, t70, t71, t72, t73, t74, t75, t76, t77, t78, t79, t8, t80, t81, t82, t83, t84, t85, t86, t87, t88, t89, t9, t90, t91, t92, t93, t94, t95, t96, t97, t98, t99, u1, u2, u3, u4, u5, u6, u7, u8, v1, v2, v3, v4, w1, w2
 > drop function if exists func
 > set sql_mode=default
+> create table t1(a int primary key, v int as (a+1) virtual unique, s int as (a+2) stored unique)
+> create table t2(a int, foreign key(a) references t1(v))
+error 3733
+> create table t2(a int, foreign key(a) references t1(s))
+> create table t3(a int, b int as (a+1) virtual, foreign key(b) references t1(a))
+error 3733
+> create table t3(a int, b int as (a+1) stored, foreign key(b) references t1(a) on update cascade)
+error 3104
+> create table t3(a int, b int as (a+1) stored, foreign key(b) references t1(a) on delete set null)
+error 3104
+> create table t3(a int, b int as (a+1) stored, foreign key(b) references t1(a) on update set null)
+error 3104
+> create table t3(a int, b int as (a+1) stored, foreign key(b) references t1(a) on delete cascade)
+> drop table if exists t3
+> create table t3(a int, b int as (a+1) stored, foreign key(a) references t1(a) on delete cascade)
+error 1215
+> drop table if exists t3
+> create table t3(a int, b int as (a+1) stored, foreign key(a) references t1(a) on update cascade)
+error 1215
+> create table t3(a int, b int as (a+1) stored, foreign key(a) references t1(a) on delete set null)
+error 1215
+> create table t3(a int, b int as (a+1) virtual, foreign key(a) references t1(a) on update cascade)
+> alter table t3 add column c int as (a+1) stored
+error 1215
+> create table t4(a int, b int as (a+1) stored)
+> alter table t4 add foreign key(a) references t1(a) on update set null
+error 1215
+> create table t5 (a int, foreign key (a) references t1(a))
+> rename table t5 to t123456789012345678901234567890123456789012345678901234567
+error 1059
+> rename table t5 to t12345678901234567890123456789012345678901234567890123456
+> create table t6(a int primary key, b int, foreign key(b) references name5678901234567890123456789012345678901234567890123456789012345.t2(a))
+error 1059
+> create table t6(a int primary key, b int, foreign key(b) references name5678901234567890123456789012345678901234567890123456789012345(a))
+error 1103
+> create table t6(a int primary key, b int, foreign key(b) references t2(name5678901234567890123456789012345678901234567890123456789012345))
+error 1166
+> create table t7(a int, foreign key(a) references t1(a))
+> alter table t7 change a a2 int
+> show create table t7
+  Table | Create Table
+  "t7" | "CREATE TABLE `t7` (\n  `a2` int DEFAULT NULL,\n  KEY `a` (`a2`),\n  CONSTRAINT `t7_ibfk_1` FOREIGN KEY (`a2`) REFERENCES `t1` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table name5678901234567890123456789012345678901234567890123456789012345(a int)
+error 1059
+> alter table t7 rename to name5678901234567890123456789012345678901234567890123456789012345
+error 1059
+> create table t8(name5678901234567890123456789012345678901234567890123456789012345 int)
+error 1059
+> create table t8(a int, key name5678901234567890123456789012345678901234567890123456789012345(a))
+error 1059
+> drop table if exists name5678901234567890123456789012345678901234567890123456789012345, t1, t2, t3, t4, t5, t6, t7, t8
+error 1059
+> set sql_mode=default
+> create table t2(f1 int primary key)
+error 1050
+> alter table t1 drop constraint unknown
+error 3940
+> alter table t1 drop constraint fk
+error 3940
+> alter table t1 drop constraint u
+error 3940
+> alter table t1 drop constraint c
+error 3940
+> alter table t1 drop constraint `primary`, drop constraint u, drop constraint fk, drop constraint c
+error 3940
+> alter table t1 drop constraint x
+error 3940
+> alter table t1 add index ii(f2)
+error 1072
+> alter table t1 drop constraint ii
+error 3940
+> create table a(id int, c int default null)
+> create table b(id int, c int)
+> insert into a values(1,1),(2,2)
+> insert into b values(1,3),(3,3)
+> create view v1 as select a.c as c from a,b where a.id=b.id and 1 in (select id from a) with check option
+> create view v2(a,b) as select b.id, b.c as c from a,b where a.id=b.id and 1 in (select id from a) with check option
+> insert into v2(a,b) values(2,2)
+> create table c1(a int, b int, unique k(a), constraint f foreign key(a) references t2(f1))
+error 3734
+> alter table c1 drop index k, drop constraint f
+error 1146
+> show create table c1
+error 1146
+> create table c2(a int, b int, key k(a), constraint f2 foreign key(a) references t2(f1))
+error 3734
+> alter table c2 drop index k, drop foreign key f2
+error 1146
+> show create table c2
+error 1146
+> drop view if exists v1, v2
+> drop table if exists a, b, c1, c2, t1, t2
+error 3730
+> set sql_mode=default

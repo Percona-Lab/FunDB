@@ -172,6 +172,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		for _, n := range missing {
 			s.note("Note", mysql.ER_BAD_TABLE_ERROR, "Unknown table '"+n[0]+"."+n[1]+"'")
 		}
+		if s.locked != nil {
+			s.unlock(names)
+		}
 		return ok(0, 0), nil
 	case *ast.CreateViewStmt:
 		return s.createView(x)
