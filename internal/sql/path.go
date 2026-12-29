@@ -20,43 +20,21 @@ type path struct {
 	total   bool         // no two rows agree in all key columns
 	eq      []keyCond    // conditions fixing the first eqCols columns, in key order
 	eqCols  int
-	lists   bool      // some condition in eq has several alternatives
-	limits  []keyCond // <, <=, >, >= on the next column
-	exact   bool      // the path implies all conditions on the table
-	keyOnly bool      // the index entry holds every column needed
-	deps    uint64    // other sources it depends on
-	score   int
+	lists   bool           // some condition in eq has several alternatives
+	limits  []keyCond      // <, <=, >, >= on the next column
+	exact   bool           // the path implies all conditions on the table
+	keyOnly bool           // the index entry holds every column needed
+	deps    uint64         // other sources it depends on
 	used    map[*cond]bool // conditions it takes into account
+	either  *cond          // several ranges of the next column
 }
 
-// bestPath picks the most selective path to source n when the sources in
-// bound already have a row. There are no statistics: more fixed columns win.
-func (b *block) bestPath(n int, conds []*cond, bound uint64, first bool) *path {
-	src := b.sources[n]
-	if src.left {
-		conds = src.on
-	}
-	if src.table == nil {
-		return &path{score: 3} // often small, so a good start
-	}
-	best := b.pathOn(nil, n, conds, bound, first)
-	for _, ix := range src.table.Indexes {
-		if ix.State == store.IndexPublic && !ix.Invisible {
-			if p := b.pathOn(ix, n, conds, bound, first); p.score > best.score {
-				best = p
-			}
-		}
-	}
-	return best
-}
-
-func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, first bool) *path {
+func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
 	t := b.sources[n].table
 	p := &path{index: ix, columns: t.KeyColumns(ix), total: true}
-	unique := ix == nil
 	if ix != nil && ix.Unique {
 		// Only entries with a NULL contain the primary key.
-		p.columns, unique = ix.Columns, true
+		p.columns = ix.Columns
 		p.total = !slices.ContainsFunc(ix.Columns, func(c int) bool { return !t.Columns[c].NotNull })
 	}
 	// complete tells whether the index holds all of its columns' values that k
@@ -109,22 +87,12 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 		p.deps |= found.deps
 		if len(found.vals) > 1 {
 			p.lists = true
-			p.score += 8 * len(found.cols)
-		} else {
-			p.score += 10 * len(found.cols)
 		}
 	}
-	if p.eqCols == len(p.columns) {
-		if unique {
-			p.score += 1000
-		}
-	} else {
+	if p.eqCols < len(p.columns) {
 		for _, c := range conds {
 			for _, k := range c.keys {
 				if k.op != opcode.EQ && k.cols[0] == p.columns[p.eqCols] && usable(k) {
-					if len(p.limits) == 0 {
-						p.score += 5
-					}
 					used[c] = complete(k)
 					p.limits = append(p.limits, k)
 					p.deps |= k.deps
@@ -132,17 +100,26 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 			}
 		}
 	}
+	if p.eqCols < len(p.columns) && p.limits == nil {
+		for _, c := range conds {
+			if c.either == nil || c.col != (place{n, p.columns[p.eqCols]}) {
+				continue
+			}
+			ok := true
+			for _, part := range c.either {
+				for _, k := range part {
+					ok = ok && usable(k)
+				}
+			}
+			if ok {
+				p.either = c
+				break
+			}
+		}
+	}
 	p.exact = true
 	for _, c := range conds {
 		p.exact = p.exact && (used[c] || c.deps&(1<<n) == 0)
-	}
-	if ix == nil {
-		p.score += 2
-	}
-	if first && !b.grouped && b.orderBy != nil && b.limit != nil {
-		if sorted, _ := b.pathOrder(p, n); sorted {
-			p.score += 4
-		}
 	}
 	return p
 }
@@ -314,9 +291,8 @@ eq:
 		prefixes = next
 		done += n
 	}
-	var lo, hi *store.Bound
-	if full {
-		for _, k := range p.limits {
+	bounds := func(limits []keyCond) (lo, hi *store.Bound, never bool, err error) {
+		for _, k := range limits {
 			v, err := k.vals[0][0].eval(e)
 			if err != nil {
 				return nil, nil, false, err
@@ -327,6 +303,10 @@ eq:
 			}
 			if use == keyFails {
 				full = false
+				continue
+			}
+			if op == opcode.EQ { // of an OR
+				lo, hi = &store.Bound{Value: v, Inclusive: true}, &store.Bound{Value: v, Inclusive: true}
 				continue
 			}
 			b := &store.Bound{Value: v, Inclusive: op == opcode.GE || op == opcode.LE}
@@ -345,6 +325,18 @@ eq:
 				}
 			}
 			*at = b
+		}
+		return lo, hi, false, nil
+	}
+	if full && p.either != nil {
+		merged, err := p.union(t, prefixes, bounds)
+		return merged, nil, false, err
+	}
+	var lo, hi *store.Bound
+	if full {
+		never := false
+		if lo, hi, never, err = bounds(p.limits); err != nil || never {
+			return nil, nil, true, err
 		}
 	}
 	if p.index == nil && done == len(p.columns) && len(prefixes) <= 1 {
@@ -374,6 +366,36 @@ eq:
 		}
 	}
 	return out, points, full, nil
+}
+
+// union returns the ranges of an OR in the order of their keys, without overlaps.
+func (p *path) union(t *store.Table, prefixes [][]store.Value, bounds func([]keyCond) (lo, hi *store.Bound, never bool, err error)) (out []fdb.KeyRange, err error) {
+	for _, part := range p.either.either {
+		lo, hi, never, err := bounds(part)
+		if err != nil {
+			return nil, err
+		}
+		if never {
+			continue
+		}
+		for _, prefix := range prefixes {
+			if r := t.ScanRange(p.index, prefix, lo, hi); bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) < 0 {
+				out = append(out, r)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b fdb.KeyRange) int { return bytes.Compare(a.Begin.FDBKey(), b.Begin.FDBKey()) })
+	merged := out[:0]
+	for _, r := range out {
+		if n := len(merged); n > 0 && bytes.Compare(r.Begin.FDBKey(), merged[n-1].End.FDBKey()) <= 0 {
+			if bytes.Compare(r.End.FDBKey(), merged[n-1].End.FDBKey()) > 0 {
+				merged[n-1].End = r.End
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged, nil
 }
 
 // reader returns the rows of one table from several ranges, a window of which

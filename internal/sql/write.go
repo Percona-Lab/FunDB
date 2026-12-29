@@ -137,7 +137,7 @@ func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, orde
 		}
 	}
 	if err = s.limits(limit); err == nil {
-		s.block.conds = conds
+		s.block.conds, s.block.planner = conds, s.planner
 		s.block.join(conds, fixed)
 	}
 	return err
@@ -482,8 +482,13 @@ func (b *block) readsAll(targets []int) bool {
 	}
 	return slices.ContainsFunc(targets, func(i int) bool {
 		p := b.sources[i].path
-		if p != nil && len(b.sources) > 1 && p.eqCols == 0 && len(p.limits) == 0 {
-			p = b.bestPath(i, conds, (1<<len(b.sources)-1)&^(1<<i), false) // a key that joins it
+		if p != nil && p.eqCols == 0 && len(p.limits) == 0 {
+			e := b.estimator(conds) // is there a key that joins it?
+			for _, q := range e.paths(i, (1<<len(b.sources)-1)&^(1<<i)) {
+				if q.eqCols > 0 || len(q.limits) > 0 {
+					p = q
+				}
+			}
 		}
 		return p == nil || p.eqCols == 0 && len(p.limits) == 0
 	})

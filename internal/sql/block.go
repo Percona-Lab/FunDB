@@ -43,10 +43,8 @@ type block struct {
 	// the sources they read of the directly enclosing one.
 	correlated bool
 	outerDeps  uint64
-	// keyless tells that a condition on a column of an enclosing block has no
-	// index to use, so that each run reads many rows in vain. unnested is then
-	// another plan with the same result, if there is one.
-	keyless  bool
+	// unnested computes a correlated subquery for all outer rows at once, which
+	// is better if there are many.
 	unnested *unnested
 
 	// sorted tells that rows arrive in ORDER BY's order, or reversed.
@@ -59,6 +57,11 @@ type block struct {
 	scope   *scope   // in which conds were compiled
 	conds   []*cond  // of WHERE and inner joins
 	subs    []*block // subqueries, for EXPLAIN
+	planner *planner // for statistics
+	planned *estimator
+	// estimate is the expected number of rows of the result, cost that of
+	// computing it in microseconds.
+	estimate, cost float64
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 }
@@ -128,6 +131,12 @@ type source struct {
 	// are read a single time and matched by hash, if there is an equality.
 	once bool
 	hash []hashKey
+	// lookup is the other way to read the source, which costs each for every
+	// row before it, against setup for reading it once.
+	lookup      *path
+	each, setup float64
+	expected    float64 // rows after joining the source, for EXPLAIN
+	perLoop     float64 // rows read each time
 }
 
 func (s *source) column(name string) int {
@@ -147,6 +156,15 @@ type cond struct {
 	*expr
 	node ast.ExprNode
 	keys []keyCond // equivalent or implied conditions an index can use
+	// sides are the two operands of an equality.
+	sides [2]*expr
+	// derived conditions follow from others and need not be checked.
+	derived bool
+	unsafe  bool // to evaluate while planning
+	// either has, for an OR, what each part says about one column: all of one
+	// element of the list have to be true.
+	either [][]keyCond
+	col    place // that column
 }
 
 // keyCond compares columns of one source with values that do not depend on
@@ -278,7 +296,123 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		return append(list, c), nil
 	}
 	e, err := s.compile(n)
-	return append(list, &cond{expr: e}), err
+	if err != nil {
+		return nil, err
+	}
+	c := &cond{expr: e}
+	return append(append(list, c), s.alternatives(c, n)...), nil
+}
+
+// alternatives finds what an OR implies: a condition that is in all of its parts,
+// conditions on single tables, and ranges of one column.
+func (s *scope) alternatives(c *cond, n ast.ExprNode) (more []*cond) {
+	x, isBinary := n.(*ast.BinaryOperationExpr)
+	if !isBinary || x.Op != opcode.LogicOr || s.implying || !harmless(n) {
+		return nil
+	}
+	s.implying = true
+	defer func() { s.implying = false }()
+	var parts [][]*cond
+	var walk func(ast.ExprNode) bool
+	walk = func(n ast.ExprNode) bool {
+		n = unparenthesized(n)
+		if x, isBinary := n.(*ast.BinaryOperationExpr); isBinary && x.Op == opcode.LogicOr {
+			return walk(x.L) && walk(x.R)
+		}
+		list, err := s.conjuncts(nil, n)
+		parts = append(parts, list)
+		return err == nil && len(parts) < 500
+	}
+	loose := s.loose
+	complete := walk(x)
+	if s.loose = loose; !complete {
+		return nil
+	}
+	// The same condition in every part.
+	for _, first := range parts[0] {
+		text := s.canonical(first.node)
+		if text == "" || len(first.keys) == 0 && first.sides[0] == nil {
+			continue
+		}
+		everywhere := true
+		for _, part := range parts[1:] {
+			everywhere = everywhere && slices.ContainsFunc(part, func(c *cond) bool { return c.node != nil && s.canonical(c.node) == text })
+		}
+		if everywhere {
+			more = append(more, first)
+		}
+	}
+	// What the parts say about each table alone.
+	for src := range s.block.sources {
+		bit := uint64(1) << src
+		if c.deps&^outerRef == bit {
+			break // it is about one table anyway
+		}
+		var own [][]*cond
+		for _, part := range parts {
+			var mine []*cond
+			for _, c := range part {
+				if c.deps == bit {
+					mine = append(mine, c)
+				}
+			}
+			if mine == nil {
+				own = nil
+				break
+			}
+			own = append(own, mine)
+		}
+		if own == nil {
+			continue
+		}
+		narrow := &cond{derived: true, expr: &expr{typ: truthType, src: -1, deps: bit, eval: func(e *env) (store.Value, error) {
+			for _, part := range own {
+				if ok, err := allHold(part, e); ok || err != nil {
+					return boolean(ok), err
+				}
+			}
+			return boolean(false), nil
+		}}}
+		narrow.ranges(own)
+		more = append(more, narrow)
+	}
+	c.ranges(parts)
+	return more
+}
+
+func unparenthesized(n ast.ExprNode) ast.ExprNode {
+	for {
+		p, is := n.(*ast.ParenthesesExpr)
+		if !is {
+			return n
+		}
+		n = p.Expr
+	}
+}
+
+// ranges notes a column that every part limits.
+func (c *cond) ranges(parts [][]*cond) {
+	for _, first := range parts[0] {
+		for _, k := range first.keys {
+			if len(k.cols) != 1 || k.deps != 0 {
+				continue
+			}
+			list := make([][]keyCond, len(parts))
+			for i, part := range parts {
+				for _, p := range part {
+					for _, q := range p.keys {
+						if q.src == k.src && len(q.cols) == 1 && q.cols[0] == k.cols[0] && q.deps == 0 && (q.op != opcode.EQ || len(q.vals) == 1) {
+							list[i] = append(list[i], q)
+						}
+					}
+				}
+			}
+			if !slices.ContainsFunc(list, func(l []keyCond) bool { return l == nil }) {
+				c.either, c.col = list, place{k.src, k.cols[0]}
+				return
+			}
+		}
+	}
 }
 
 // equality returns a comparison that an index may help with.
@@ -288,6 +422,9 @@ func equality(op opcode.Op, l, r *expr) (*cond, error) {
 		return nil, err
 	}
 	c := &cond{expr: compared(op, l, r)}
+	if op == opcode.EQ {
+		c.sides = [2]*expr{l, r}
+	}
 	if flipped, isKey := mirrored[op]; isKey {
 		c.key(op, []*expr{l}, [][]*expr{{r}})
 		c.key(flipped, []*expr{r}, [][]*expr{{l}})
@@ -532,7 +669,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, nil
 		}
 	}
-	b.scope, b.conds = s, conds
+	b.scope, b.conds, b.planner = s, conds, p
 	s.aggregates, s.windows = true, true
 	fields := []*ast.SelectField{{WildCard: &ast.WildCardField{}}} // TABLE t
 	if x.Fields != nil {
@@ -707,94 +844,123 @@ func (b *block) join(conds []*cond, fixed bool) {
 	for i := range b.sources {
 		b.push(i, conds)
 	}
-	all := conds
-	bound := uint64(0)
-	order := make([]int, 0, len(b.sources))
-	remaining := slices.Clone(b.order)
-	for len(remaining) > 0 {
-		best := 0
-		var chosen *path
-		for i, n := range remaining {
-			if b.sources[n].lateral&^bound != 0 {
-				continue
-			}
-			p := b.bestPath(n, conds, bound, len(order) == 0)
-			if chosen == nil || p.score > chosen.score {
-				best, chosen = i, p
-			}
-			if fixed {
-				break
-			}
+	conds = b.infer(conds)
+	e := b.estimator(conds)
+	b.planned = e
+	wanted := 0.0
+	if b.limit != nil {
+		wanted = 1000 // unless it is a constant
+		if b.limit.known != nil && b.limit.known.IsInteger() {
+			wanted = float64(b.limit.known.N)
 		}
-		n := remaining[best]
-		src := b.sources[n]
-		if src.table != nil {
-			src.path = chosen
+		if b.offset != nil && b.offset.known != nil && b.offset.known.IsInteger() {
+			wanted += float64(b.offset.known.N)
 		}
-		src.once = len(order) > 0 && (src.table == nil && !src.isLateral || src.table != nil && chosen.deps == 0)
-		order = append(order, n)
-		remaining = slices.Delete(remaining, best, best+1)
-		if src.once {
-			from := conds
-			if src.left {
-				from = src.on
-			}
-			for _, c := range from {
-				for _, k := range c.keys {
-					if k.src == n && k.op == opcode.EQ && len(k.cols) == 1 && len(k.vals) == 1 && k.deps != 0 && k.deps&^bound == 0 {
-						outer := k.vals[0][0]
-						inner := src.cols[k.cols[0]]
-						if hashable(inner.typ, outer.typ) {
-							src.hash = append(src.hash, hashKey{&expr{col: k.cols[0]}, outer})
-						}
-					}
-				}
-			}
-		}
-		bound |= 1 << n
+		wanted = max(wanted, 1)
 	}
-	b.order = order
-	for _, c := range conds {
-		at := -1
-		for _, n := range order {
-			if c.deps&(1<<n) != 0 {
-				at = n
-			}
+	b.estimate, b.cost = 1, 1
+	if len(b.order) > 0 {
+		plan := e.simple(fixed)
+		if plan == nil {
+			plan = e.search(fixed, wanted)
 		}
-		if c.deps&perRow != 0 {
-			b.late = append(b.late, c)
-		} else if at < 0 {
-			b.always = append(b.always, c)
-		} else {
-			b.sources[at].where = append(b.sources[at].where, c)
+		if plan == nil { // no order lets every source see what it needs
+			plan = e.search(true, wanted)
 		}
+		b.follow(e, plan)
+		b.estimate, b.cost = e.result(plan.rows, wanted), plan.cost(1)
 	}
+	b.assign(conds, e.classes)
 	if !b.grouped && b.windows == nil {
 		for _, o := range b.out {
 			b.nested = b.nested || o.deps&perRow != 0
 		}
 	}
 	b.sorted = b.orderBy == nil
-	if len(order) == 0 {
+	if len(b.order) == 0 {
 		return
 	}
-	first := b.sources[order[0]]
+	first := b.sources[b.order[0]]
 	for i, src := range b.sources {
-		if src.table != nil {
-			for _, c := range all {
-				b.keyless = b.keyless || !src.left && c.deps&outerRef != 0 && c.deps&(1<<i) != 0 &&
-					!src.path.used[c] && src.path.eqCols < len(src.path.columns)
-			}
+		if src.table != nil && src.path != nil {
 			src.path.finish(src, i, b.locking)
+			if src.lookup != nil {
+				src.lookup.finish(src, i, b.locking)
+			}
 		}
 	}
 	if first.table == nil {
 		return
 	}
 	if !b.grouped && b.windows == nil && b.orderBy != nil {
-		b.sorted, b.reverse = b.pathOrder(first.path, order[0])
+		b.sorted, b.reverse = b.pathOrder(first.path, b.order[0])
 	}
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
+}
+
+// follow makes p the plan of the block.
+func (b *block) follow(e *estimator, p *partial) {
+	order := make([]int, 0, len(b.order))
+	for at := p; at != nil; at = at.before {
+		order = append(order, at.last)
+		src, a := b.sources[at.last], at.access
+		src.expected, src.perLoop = at.rows, a.read
+		if src.table != nil {
+			src.path = a.path
+		}
+		if src.once = at.before != nil && a.once; !src.once || at.before == nil {
+			continue
+		}
+		list := e.conds
+		if src.left {
+			list = src.on
+		}
+		for _, c := range list {
+			if inner, outer, ok := c.ends(at.last, at.before.bound); ok {
+				src.hash = append(src.hash, hashKey{inner, outer})
+			}
+		}
+		if a.lookup != nil {
+			src.lookup, src.each, src.setup = a.lookup.path, a.lookup.each, a.setup
+		}
+	}
+	slices.Reverse(order)
+	b.order = order
+}
+
+// assign has every condition checked at the first point where that is possible.
+// Of columns that are all equal, it is enough to compare one with another.
+func (b *block) assign(conds []*cond, classes []int) {
+	at := make([]int, len(conds)) // position in the order
+	type pair struct{ class, at int }
+	done := map[pair]bool{}
+	for i, c := range conds {
+		at[i] = -1
+		for pos, n := range b.order {
+			if c.deps&(1<<n) != 0 {
+				at[i] = pos
+			}
+		}
+	}
+	for i, c := range conds {
+		switch {
+		case c.expr == nil:
+		case c.deps&perRow != 0:
+			b.late = append(b.late, c)
+		case at[i] < 0:
+			b.always = append(b.always, c)
+		default:
+			if classes[i] > 0 {
+				p := pair{classes[i], at[i]}
+				if done[p] {
+					continue
+				}
+				done[p] = true
+			}
+			src := b.sources[b.order[at[i]]]
+			src.where = append(src.where, c)
+		}
+	}
 }
 
 // hashable reports whether equal values of the two types have equal hash keys.

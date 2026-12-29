@@ -510,6 +510,12 @@ func (t *Table) Duplicate(old, row Row) error {
 
 // Apply moves the collected writes into the transaction.
 func (b *Batch) Apply() {
+	for i := 0; i < len(b.changes); {
+		from := i
+		for i++; i < len(b.changes) && b.changes[i].table == b.changes[from].table; i++ {
+		}
+		b.tx.db.noteChanges(b.changes[from].table, i-from)
+	}
 	if b.tx.split {
 		b.tx.behind = append(b.tx.behind, b.changes...)
 	}

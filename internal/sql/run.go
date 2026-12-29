@@ -340,11 +340,16 @@ func (o *onceRows) match(r *running, src *source) (*reader, error) {
 		if len(src.hash) > 0 {
 			o.byKey = make(map[string][]store.Row, len(o.rows))
 			var key []byte
+			e := &env{execution: r.env.execution, rows: make([]store.Row, len(r.sources)), outer: r.env.outer}
+			at := slices.Index(r.sources, src)
 		row:
 			for _, row := range o.rows {
-				key = key[:0]
+				key, e.rows[at] = key[:0], row
 				for _, h := range src.hash {
-					v := row[h.inner.col]
+					v, err := h.inner.eval(e)
+					if err != nil {
+						return nil, err
+					}
 					if v.IsNull() {
 						continue row
 					}

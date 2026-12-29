@@ -232,7 +232,8 @@ type statement struct {
 	types   []typ
 	plan    plan
 	uses    []*store.Table
-	serial  bool // it calls stored functions
+	stats   []*store.Statistics // that the plan relies on
+	serial  bool                // it calls stored functions
 }
 
 // parseWithin parses a statement of a stored program.
@@ -310,7 +311,7 @@ func (s *Session) parse(query string) (*statement, error) {
 // planFor returns the statement's plan for catalog c and parameters args,
 // which are nil while the statement is being prepared.
 func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (plan, error) {
-	current := st.plan != nil && st.catalog == c && len(st.types) == len(args)
+	current := st.plan != nil && st.catalog == c && len(st.types) == len(args) && !slices.ContainsFunc(st.stats, (*store.Statistics).Stale)
 	for i, a := range args {
 		if !current {
 			break
@@ -328,7 +329,7 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		}
 		types[i].notNull = false
 	}
-	pl := &planner{session: s, catalog: c, schema: st.schema, params: types, names: st.names}
+	pl := &planner{session: s, catalog: c, schema: st.schema, params: types, args: args, names: st.names}
 	p, err := pl.plan(st.node)
 	if err != nil {
 		return nil, err
@@ -339,6 +340,12 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		return p, nil
 	}
 	st.plan, st.catalog, st.types = p, c, types
+	st.stats = nil
+	for _, s := range pl.stats {
+		if s != nil {
+			st.stats = append(st.stats, s)
+		}
+	}
 	return p, nil
 }
 

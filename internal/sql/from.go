@@ -155,7 +155,7 @@ func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 		op.conds = append(op.conds, on...)
 		return op, nil
 	}
-	optional.left, optional.on, op.fixed = true, on, true
+	optional.left, optional.on = true, on
 	return op, nil
 }
 
@@ -290,6 +290,7 @@ func (s *scope) nested(n ast.ResultSetNode) (*operand, error) {
 			src.cols = append(src.cols, col)
 		}
 	}
+	b.planner = s.planner
 	b.pending = func(more []*cond) { b.join(append(inner.conds, more...), inner.fixed) }
 	op := &operand{low: len(s.block.sources)}
 	for _, p := range inner.cols {

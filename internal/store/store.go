@@ -59,6 +59,8 @@ type DB struct {
 
 	nameLocks nameLocks
 
+	statistics sync.Map // table ID -> *statisticsEntry
+
 	autoMu sync.Mutex
 	auto   map[int64]*allocator
 }

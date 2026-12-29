@@ -522,7 +522,7 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 		return nil, 0, err
 	}
 	s.block.subs = append(s.block.subs, b)
-	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.keyless && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
+	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.correlated && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
 		all, keys, err := s.buildBlock(x, s, true)
 		if err != nil {
 			return nil, 0, err
@@ -657,8 +657,11 @@ func (x *execution) once(b *block) *onceResult {
 // results returns the subquery's rows. They are kept if they cannot change
 // while the statement runs. Reading stops after max rows, 0 for all.
 func (b *block) results(e *env, max int) ([][]store.Value, error) {
-	if b.unnested != nil {
-		vals, err := b.unnested.lookup(e)
+	if u := b.unnested; u != nil && float64(e.once(u.block).runs.Add(1))*b.cost > u.cost {
+		// Running it for single rows has cost as much as one run for all of them.
+		// Changing over at this point is never much worse than knowing the number
+		// of rows in advance.
+		vals, err := u.lookup(e)
 		return [][]store.Value{vals}, err
 	}
 	if b.correlated {

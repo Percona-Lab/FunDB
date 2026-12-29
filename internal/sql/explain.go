@@ -217,7 +217,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		if ix != nil && (ix.State != store.IndexPublic || ix.Invisible) || ix == nil && t.Columns[t.PrimaryKey[0]].Hidden {
 			continue
 		}
-		if q := b.pathOn(ix, n, conds, bound, at == 0); q.eqCols > 0 || len(q.limits) > 0 {
+		if q := b.pathOn(ix, n, conds, bound); q.eqCols > 0 || len(q.limits) > 0 {
 			possible = append(possible, indexName(ix))
 		}
 	}

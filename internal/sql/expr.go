@@ -40,6 +40,7 @@ type execution struct {
 	uses       []*store.Table       // by the statement and those that called it
 	serial     bool                 // expressions must not be evaluated at the same time
 	changing   bool                 // the statement stores what it computes
+	trial      bool                 // conditions are tried on a sample
 	warned     map[*expr]bool       // constants that were reported, see first
 	kept       atomic.Int64         // bytes since the last look at the heap, see grow
 	mu         sync.Mutex           // guards the maps, and the session's diagnostics
@@ -49,6 +50,7 @@ type onceResult struct {
 	sync.Once
 	rows  [][]store.Value
 	byKey map[string][]store.Value // of an unnested subquery
+	runs  atomic.Int64             // for single rows, before that
 	err   error
 }
 
@@ -115,7 +117,10 @@ type planner struct {
 	names     *spScope       // of a stored program
 	uses      []*store.Table // all that were resolved
 	calls     bool           // stored functions are called
-	deferJoin bool           // the next SELECT gets more conditions, see block.pending
+	args      []store.Value  // the parameters' values, for estimates
+	blind     bool           // do without statistics
+	stats     map[*store.Table]*store.Statistics
+	deferJoin bool // the next SELECT gets more conditions, see block.pending
 	// origin collects what the column names of a view's query stand for.
 	origin map[*ast.ColumnName]sourceColumn
 	blocks map[*ast.SelectStmt]*block // the plans of its parts
@@ -124,9 +129,11 @@ type planner struct {
 // scope resolves the names in one query block.
 type scope struct {
 	*planner
-	block  *block
-	outer  *scope
-	clause string // for error messages
+	block *block
+	outer *scope
+	// implying is set while conditions are compiled a second time.
+	implying bool
+	clause   string // for error messages
 
 	aliases    []*output // select list, visible in HAVING, ORDER BY, GROUP BY
 	aliasFirst bool
@@ -355,6 +362,9 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	case *driver.ParamMarkerExpr:
 		e := &expr{src: -1, param: true, eval: func(e *env) (store.Value, error) {
 			if len(e.args) == 0 {
+				if x.Order >= len(e.session.bound) { // while planning PREPARE
+					return store.Value{}, errUnknown
+				}
 				return e.session.bound[x.Order], nil
 			}
 			return e.args[x.Order], nil
@@ -1044,6 +1054,15 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 	any := &expr{typ: truthType, src: -1}
 	tests := make([]*expr, len(list))
+	if len(list) > 1 { // MySQL takes 20 for 2020 only in a list of one
+		left = slices.Clone(left)
+		for i, l := range left {
+			if l.width == store.YearType && l.src >= 0 {
+				number := *l
+				number.src, left[i] = -1, &number
+			}
+		}
+	}
 	for i, r := range list {
 		var err error
 		if tests[i], err = equalRows(left, r); err != nil {
