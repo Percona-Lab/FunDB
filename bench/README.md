@@ -47,6 +47,17 @@ The work on MySQL's test suite cost little: on 2026-12-29 that commit and commit
 | `oltp_read_write`, QPS | 45,993 | 44,349 | -4% |
 | TPC-C, 10 warehouses, TPS | 1,195 | 1,165 | -2% |
 
+Accounts, the optimizer and parallel queries came next. Commits `5083002` and `5c9658a`, compared in the same way:
+
+| Test | `5083002` | `5c9658a` | Change |
+|---|---:|---:|---:|
+| `oltp_point_select`, QPS | 40,945 | 40,804 | 0% |
+| `oltp_read_only`, QPS | 53,416 | 53,989 | +1% |
+| `oltp_read_write`, QPS | 44,671 | 43,941 | -2% |
+| TPC-C, 10 warehouses, TPS | 1,139 | 1,125 | -1% |
+
+These differences are within what the runs of one version differ among themselves.
+
 ## Where the time goes
 
 * **Starting a transaction costs more than a read.** A point select is a
@@ -129,48 +140,48 @@ TPC-H-like:
 
 | Query | FunDB ms | MySQL ms |
 |---|---:|---:|
-| `h1` | 1,170 | 6,967 |
-| `h2` | 72 | 62 |
-| `h3` | 804 | 1,148 |
-| `h4` | 953 | 281 |
-| `h5` | 605 | 905 |
-| `h6` | 1,029 | 2,034 |
-| `h7` | 649 | 1,831 |
-| `h8` | 815 | 1,193 |
-| `h9` | 2,658 | 1,923 |
-| `h10` | 698 | 793 |
-| `h11` | 232 | 100 |
-| `h12` | 1,337 | 1,374 |
-| `h13` | 823 | 2,994 |
-| `h14` | 879 | 300 |
-| `h15` | 955 | 593 |
-| `h16` | 421 | 182 |
-| `h17` | 785 | 1,330 |
-| `h18` | 3,838 | 1,476 |
-| `h19` | 96 | 82 |
-| `h20` | 1,524 | 217 |
-| `h21` | 2,416 | 1,089 |
-| `h22` | 333 | 95 |
-| **Total** | **23,091** | **26,968** |
+| `h1` | 1,143 | 7,072 |
+| `h2` | 64 | 65 |
+| `h3` | 781 | 1,129 |
+| `h4` | 906 | 281 |
+| `h5` | 576 | 893 |
+| `h6` | 1,015 | 2,007 |
+| `h7` | 655 | 1,826 |
+| `h8` | 796 | 1,182 |
+| `h9` | 2,914 | 1,942 |
+| `h10` | 652 | 852 |
+| `h11` | 208 | 102 |
+| `h12` | 1,248 | 1,433 |
+| `h13` | 752 | 2,927 |
+| `h14` | 834 | 299 |
+| `h15` | 940 | 602 |
+| `h16` | 401 | 184 |
+| `h17` | 812 | 1,354 |
+| `h18` | 3,953 | 1,483 |
+| `h19` | 95 | 84 |
+| `h20` | 1,434 | 213 |
+| `h21` | 2,495 | 1,076 |
+| `h22` | 329 | 96 |
+| **Total** | **23,005** | **27,104** |
 
 Star Schema Benchmark:
 
 | Query | FunDB ms | MySQL ms |
 |---|---:|---:|
-| `q1.1` | 1,086 | 1,145 |
-| `q1.2` | 896 | 98 |
-| `q1.3` | 186 | 18 |
-| `q2.1` | 1,229 | 5,271 |
-| `q2.2` | 262 | 5,681 |
-| `q2.3` | 66 | 5,066 |
-| `q3.1` | 1,293 | 5,204 |
-| `q3.2` | 1,126 | 874 |
-| `q3.3` | 223 | 10,918 |
-| `q3.4` | 248 | 155 |
-| `q4.1` | 1,314 | 5,244 |
-| `q4.2` | 1,327 | 4,151 |
-| `q4.3` | 1,199 | 786 |
-| **Total** | **10,454** | **44,611** |
+| `q1.1` | 998 | 1,142 |
+| `q1.2` | 862 | 100 |
+| `q1.3` | 180 | 19 |
+| `q2.1` | 1,163 | 5,122 |
+| `q2.2` | 245 | 5,598 |
+| `q2.3` | 62 | 5,001 |
+| `q3.1` | 1,249 | 5,122 |
+| `q3.2` | 1,088 | 857 |
+| `q3.3` | 221 | 10,755 |
+| `q3.4` | 228 | 153 |
+| `q4.1` | 1,318 | 5,272 |
+| `q4.2` | 1,324 | 4,080 |
+| `q4.3` | 1,182 | 761 |
+| **Total** | **10,118** | **43,982** |
 
 * **Cores decide what fits into 5 seconds.** An earlier version finished 21 of the 22
   TPC-H-like queries at this size with 16 cores and 11 with one (`GOMAXPROCS=1`).
@@ -178,7 +189,7 @@ Star Schema Benchmark:
   them in its own memory, FunDB asks another process.
 * **`h18` is close to the limit.** It groups all 6 million rows and joins them again. With many more
   rows it would not finish on this machine.
-* With a tenth of the data FunDB took 2.5 s for the 22 queries and MySQL 2.1 s; 1.1 s and 2.1 s for
+* With a tenth of the data FunDB took 2.4 s for the 22 queries and MySQL 2.1 s; 1.1 s and 2.1 s for
   the Star Schema Benchmark. All numbers are in
   [results/2026-12-29-analytical.tsv](results/2026-12-29-analytical.tsv).
 

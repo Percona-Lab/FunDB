@@ -193,8 +193,8 @@ rows in the largest table:
 
 | | FunDB, sum of all queries | MySQL 8.4 | Slowest on FunDB |
 |---|---:|---:|---:|
-| TPC-H-like, 22 queries | 23.1 s | 27.0 s | 3.8 s |
-| Star Schema Benchmark, 13 queries | 10.5 s | 44.6 s | 1.3 s |
+| TPC-H-like, 22 queries | 23.0 s | 27.1 s | 4.0 s |
+| Star Schema Benchmark, 13 queries | 10.1 s | 44.0 s | 1.3 s |
 
 All answers were the same as MySQL's. MySQL uses one core per query, so this compares how long
 a user waits, not efficiency. [Details](bench/README.md#analytical-queries), single
