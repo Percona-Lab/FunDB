@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -272,7 +273,26 @@ func init() { // the table refers to functions that refer to it
 			}
 			return strings.ToUpper(strconv.FormatUint(bits(a[0]), 16))
 		}),
-		"format": asciiFunction(2, 3, 64, func(a values) string { return formatNumber(a[0], whole(a[1])) }),
+		"format": {2, 3, func(args []*expr) *expr {
+			t := typ{kind: store.String, length: 64}
+			return applyIn(t, false, args, func(e *env, a values) (store.Value, error) {
+				if a[0].IsNull() || a[1].IsNull() {
+					return store.Value{}, nil
+				}
+				var style numberStyle
+				if len(a) > 2 {
+					var known bool
+					if style, known = styleOf(a[2].String()); (!known || a[2].IsNull()) && e.execution != nil {
+						name := a[2].String()
+						if a[2].IsNull() {
+							name = "NULL"
+						}
+						e.warn("Warning", 1649, "Unknown locale: '"+name+"'")
+					}
+				}
+				return store.StringValue(style.format(a[0], whole(a[1]))), nil
+			})
+		}},
 
 		"crc32": number(1, 1, func(a values) int64 { return int64(crc32.ChecksumIEEE([]byte(a[0].String()))) }),
 		"ascii": number(1, 1, func(a values) int64 {
@@ -596,7 +616,37 @@ func sha2(a []store.Value) store.Value {
 	return store.StringValue(hex.EncodeToString(sum))
 }
 
-func formatNumber(v store.Value, places int64) string {
+// numberStyle is how a locale writes numbers. The zero value is that of en_US.
+type numberStyle struct {
+	point, group string
+	pairs        bool // of digits, but for the last three
+	plain        bool // no groups
+}
+
+// numberStyles has the locales of MySQL that differ from en_US.
+var numberStyles = map[numberStyle]string{
+	{point: ",", group: "."}:    "be_by da_dk de_be de_de de_lu es_ar es_bo es_cl es_co es_ec es_es es_py es_uy es_ve fo_fo hu_hu id_id is_is lt_lt mn_mn nb_no no_no ro_ro ru_ua sq_al tr_tr uk_ua vi_vn",
+	{point: ",", plain: true}:   "ca_es de_at el_gr eu_es fr_be fr_ca fr_ch fr_fr fr_lu gl_es hr_hr it_it nl_be nl_nl pl_pl pt_br pt_pt sl_si",
+	{point: ",", group: " "}:    "cs_cz es_cr et_ee fi_fi lv_lv mk_mk ru_ru sk_sk sv_fi sv_se",
+	{point: ",", group: "'"}:    "it_ch rm_ch",
+	{point: ",", group: "\x00"}: "bg_bg",
+	{group: "'"}:                "de_ch",
+	{plain: true}:               "ar_sa sr_rs",
+	{pairs: true}:               "en_in ta_in te_in",
+	{}: "ar_ae ar_bh ar_dz ar_eg ar_in ar_iq ar_jo ar_kw ar_lb ar_ly ar_ma ar_om ar_qa ar_sd ar_sy ar_tn ar_ye en_au en_ca en_gb en_nz en_ph en_us en_za en_zw " +
+		"es_do es_gt es_hn es_mx es_ni es_pa es_pe es_pr es_sv es_us gu_in he_il hi_in ja_jp ko_kr ms_my th_th ur_pk zh_cn zh_hk zh_tw",
+}
+
+func styleOf(locale string) (numberStyle, bool) {
+	for style, names := range numberStyles {
+		if slices.Contains(strings.Fields(names), strings.ToLower(locale)) {
+			return style, true
+		}
+	}
+	return numberStyle{}, false
+}
+
+func (s numberStyle) format(v store.Value, places int64) string {
 	places = min(max(places, 0), store.MaxDecimalScale)
 	d, ok := toNumber(v).ToDecimal()
 	if !ok {
@@ -608,11 +658,15 @@ func formatNumber(v store.Value, places int64) string {
 		sign, text = "-", text[1:]
 	}
 	digits, fraction, _ := strings.Cut(text, ".")
-	for at := len(digits) - 3; at > 0; at -= 3 {
-		digits = digits[:at] + "," + digits[at:]
+	step := 3
+	if s.pairs {
+		step = 2
+	}
+	for at := len(digits) - 3; at > 0 && !s.plain; at -= step {
+		digits = digits[:at] + cmp.Or(s.group, ",") + digits[at:]
 	}
 	if fraction != "" {
-		digits += "." + fraction
+		digits += cmp.Or(s.point, ".") + fraction
 	}
 	return sign + digits
 }

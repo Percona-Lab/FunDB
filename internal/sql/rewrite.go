@@ -14,6 +14,8 @@ import (
 // own code, not as an error in the syntax.
 var ownErrors = []uint16{mysql.ER_TOO_BIG_PRECISION, 1367, mysql.ER_WRONG_ARGUMENTS, mysql.ER_WRONG_USAGE, mysql.ER_TOO_BIG_SCALE, 1427, 1439, 1800, 1801, 1059, 1103, 1102}
 
+var hexadecimal = regexp.MustCompile(`^0x[0-9a-fA-F]+$`)
+
 var coded = regexp.MustCompile(`^\[[a-z]+:(\d+)\]`)
 
 func parseError(query string, err error) error {
@@ -112,6 +114,8 @@ func rewrite(query string) (string, error) {
 			return "START TRANSACTION READ ONLY", nil
 		}
 		return "START TRANSACTION", nil
+	case at(0, "SHOW", "STORAGE", "ENGINES"):
+		cuts = append(cuts, cut{toks[1].at, toks[2].at, ""})
 	case at(0, "SHOW", "LOCAL"):
 		cuts = append(cuts, cut{toks[1].at, end(2), "SESSION "})
 	case at(0, "CREATE"), at(0, "ALTER"):
@@ -187,6 +191,20 @@ func rewrite(query string) (string, error) {
 			} else {
 				cuts = append(cuts, cut{toks[i].at, toks[i].at + len(toks[i].text), "SECONDARY_ENGINE_ATTRIBUTE '" + mark + "'"})
 			}
+		}
+	}
+	for i := 0; i+1 < len(toks); i++ { // LIKE '...' ESCAPE 0x21 or CHAR(33)
+		if !at(i, "ESCAPE") {
+			continue
+		}
+		code, last := "", i+1
+		if hexadecimal.MatchString(toks[i+1].text) {
+			code = toks[i+1].text[2:]
+		} else if at(i+1, "x") && i+2 < len(toks) && toks[i+2].kind == 's' {
+			code, last = strings.Trim(toks[i+2].text, `'"`), i+2
+		}
+		if b, err := hex.DecodeString(code); err == nil && len(b) == 1 && b[0] < 0x80 {
+			cuts = append(cuts, cut{toks[i+1].at, toks[last].at + len(toks[last].text), quoted(string(b))})
 		}
 	}
 	for i := 1; i < len(toks); i++ { // (SELECT ...) AS t (a, b)

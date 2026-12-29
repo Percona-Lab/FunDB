@@ -179,7 +179,7 @@ func nameApart(b *block, src *source) error {
 		}
 	}
 	for i, o := range b.out {
-		if !o.generated && (o.name == "" || strings.HasSuffix(o.name, " ")) {
+		if o.name == "" || !o.generated && (o.name == "" || strings.HasSuffix(o.name, " ")) {
 			return mysql.NewDefaultError(mysql.ER_WRONG_COLUMN_NAME, o.name)
 		}
 		switch before := at(o.name, i); {

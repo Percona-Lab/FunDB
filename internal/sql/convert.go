@@ -336,9 +336,6 @@ func assignClock(c *store.Column, v store.Value, row int) (store.Value, error) {
 		}
 		t, exact, ok := store.ParseTime(s, c.Scale)
 		if !ok || !exact {
-			if ok && v.IsInteger() || ok && v.K == store.Decimal || ok && strings.ContainsAny(s, ":") && t.Int()%store.MaxTime == 0 {
-				return v, outOfRange(c, row)
-			}
 			return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect time value: '"+printable(s)+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
 		}
 		return t, nil

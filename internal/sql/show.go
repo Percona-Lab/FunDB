@@ -140,6 +140,16 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	case ast.ShowEngines:
 		return s.list(fixed("Engine Support Comment Transactions XA Savepoints", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), x, nil, binary)
+	case ast.ShowOpenTables:
+		return s.list(fixed("Database Table In_use# Name_locked#", nil), x, nil, binary)
+	case ast.ShowPlugins:
+		return s.list(fixed("Name Status Type Library License", nil), x, nil, binary)
+	case ast.ShowEvents:
+		if x.DBName == "" && s.schema == "" {
+			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
+		}
+		return s.list(fixed("Db Name Definer Time_zone Type Execute_at Interval_value Interval_field Starts Ends Status Originator# character_set_client collation_connection Database_Collation", nil).
+			rename(3, "Time zone").rename(5, "Execute at").rename(6, "Interval value").rename(7, "Interval field").rename(14, "Database Collation"), x, nil, binary)
 	case ast.ShowCharset:
 		return s.list(fixed("Charset Description Default_collation Maxlen#", []store.Row{
 			listed(charsetName, "UTF-8 Unicode", collationName, 4)}).rename(2, "Default collation"), x, nil, binary)

@@ -184,6 +184,8 @@ func (x *execution) adjusted(c *store.Column, v store.Value, row int, my *mysql.
 	text := strings.TrimSpace(v.String())
 	switch {
 	case v.IsNull():
+	case c.Type == store.TimeType && (largeMinutes.MatchString(text) || v.IsInteger() || v.K == store.Decimal):
+		code = mysql.ER_WARN_DATA_OUT_OF_RANGE
 	case x.session.modes.strict: // IGNORE only makes the error a warning
 	case c.Type == store.TimestampType || c.Type.IsTime():
 		if code = mysql.WARN_DATA_TRUNCATED; v.IsText() {
@@ -192,9 +194,7 @@ func (x *execution) adjusted(c *store.Column, v store.Value, row int, my *mysql.
 			}
 		}
 	case c.Type == store.TimeType:
-		if code = mysql.WARN_DATA_TRUNCATED; largeMinutes.MatchString(text) {
-			code = mysql.ER_WARN_DATA_OUT_OF_RANGE
-		}
+		code = mysql.WARN_DATA_TRUNCATED
 	case c.Type == store.DecimalType && code == mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD && startsNumber(text):
 		level, code = "Note", mysql.WARN_DATA_TRUNCATED
 	}

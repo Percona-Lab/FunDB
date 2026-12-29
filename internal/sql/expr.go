@@ -590,7 +590,7 @@ func holds(op opcode.Op, c int) bool {
 
 func comparison(op opcode.Op, l, r *expr) (*expr, error) {
 	name := map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}[op]
-	l, r, err := aligned(name, l, r)
+	l, r, err := aligned(name, asYear(l, r), asYear(r, l))
 	if err != nil {
 		return nil, err
 	}
@@ -636,6 +636,33 @@ func betweenTimes(v []*expr) {
 	for i := range v {
 		v[i] = timed(v[i], when)
 	}
+}
+
+// asYear converts a number like 20 that is compared with a YEAR column to 2020.
+func asYear(e, other *expr) *expr {
+	if other.width != store.YearType || other.src < 0 || e.known == nil && !e.param && !e.variable {
+		return e
+	}
+	out := *e
+	convert := func(v store.Value) store.Value {
+		if n := toNumber(v); !v.IsNull() && n.Float() == math.Trunc(n.Float()) {
+			switch f := n.Float(); {
+			case f > 0 && f < 70:
+				return store.IntValue(int64(f) + 2000)
+			case f >= 70 && f < 100:
+				return store.IntValue(int64(f) + 1900)
+			}
+		}
+		return v
+	}
+	if e.known != nil {
+		return constant(convert(*e.known))
+	}
+	out.eval = func(x *env) (store.Value, error) {
+		v, err := e.eval(x)
+		return convert(v), err
+	}
+	return &out
 }
 
 // timed converts a text that is compared with a date.

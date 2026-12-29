@@ -770,6 +770,9 @@ func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
 	if err != nil {
 		return nil, err
 	}
+	if t.View != nil {
+		return nil, mysql.NewDefaultError(mysql.ER_WRONG_OBJECT, t.Schema, t.Name, "BASE TABLE")
+	}
 	d := designOf(t)
 	for _, c := range d.columns {
 		c.Initial = nil

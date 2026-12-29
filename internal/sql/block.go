@@ -225,7 +225,7 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			return nil, err
 		}
 		for i := range lv {
-			if err := add(x.Op, lv[i], rv[i]); err != nil {
+			if err := add(x.Op, asYear(lv[i], rv[i]), asYear(rv[i], lv[i])); err != nil {
 				return nil, err
 			}
 		}
