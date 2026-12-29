@@ -436,6 +436,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	deferJoin := p.deferJoin
 	p.deferJoin = false
 	b := &block{distinct: x.Distinct, calc: x.SelectStmtOpts != nil && x.SelectStmtOpts.CalcFoundRows}
+	if p.blocks != nil {
+		p.blocks[x] = b
+	}
 	fullGroupBy := p.session.modes.fullGroupBy
 	s := &scope{planner: p, block: b, outer: outer, named: x.WindowSpecs}
 	if x.LockInfo != nil {

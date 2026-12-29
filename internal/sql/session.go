@@ -84,6 +84,7 @@ type Session struct {
 	Gone        func() bool // reports whether the client has closed it
 	activity    atomic.Pointer[activity]
 	interrupt   atomic.Pointer[interrupt]
+	schemas     []*string       // to which the programs that run return
 	owner       store.NameOwner // of names
 	lockedNames map[string]int  // locked with GET_LOCK, how often
 	killed      atomic.Bool
@@ -402,6 +403,9 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 	s.names, s.binary = st.names, binary
 	res, err := s.run(st, args, binary)
 	s.names = before
+	if e := s.cleanTemporaries(); e != nil { // of functions
+		slog.Warn("temporary tables were not removed", "error", e)
+	}
 	var my *mysql.MyError
 	if errors.As(err, &my) {
 		if n := len(s.diag); n == 0 || s.diag[n-1].code != my.Code || s.diag[n-1].message != my.Message {
@@ -650,10 +654,19 @@ func (s *Session) endTxn(commit bool) error {
 	defer tx.Close()
 	if !commit {
 		tx.Rollback()
-		return toMySQL(s.temps.Clean())
+		return s.cleanTemporaries()
 	}
 	if err := tx.Commit(); err != nil {
 		return toMySQL(err)
+	}
+	return s.cleanTemporaries()
+}
+
+// cleanTemporaries removes the rows of dropped temporary tables unless a
+// transaction can still depend on them.
+func (s *Session) cleanTemporaries() error {
+	if s.txn != nil || s.inner != nil {
+		return nil
 	}
 	return toMySQL(s.temps.Clean())
 }

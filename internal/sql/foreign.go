@@ -164,7 +164,7 @@ func (s *Session) checkOrphans(schema, name string, t *store.Table, k *store.For
 		return err
 	}
 	bad := false
-	if err := s.computeWith(st, func(v []store.Value) { bad = v[0].N != 0 }); err != nil {
+	if err := s.computeWith(st, nil, func(v []store.Value) { bad = v[0].N != 0 }); err != nil {
 		return err
 	}
 	if bad {

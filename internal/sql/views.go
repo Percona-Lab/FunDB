@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,7 +88,7 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	if c.Schemas[schema] == nil {
 		return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
 	}
-	p := &planner{session: s, catalog: c.Shared(), schema: s.schema, origin: map[*ast.ColumnName]sourceColumn{}}
+	p := &planner{session: s, catalog: c.Shared(), schema: s.schema, origin: map[*ast.ColumnName]sourceColumn{}, blocks: map[*ast.SelectStmt]*block{}}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		var my *mysql.MyError
@@ -110,12 +111,18 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	if err := src.columnsOf(b, def.View.Columns); err != nil {
 		if x.Cols == nil { // MySQL makes such names unique
 			err = nameApart(b, src)
+			for first := b; err == nil && len(first.sources) == 1 && first.sources[0].parts != nil; { // a UNION
+				first = first.sources[0].parts[0].block
+				for i, o := range first.out {
+					o.name = b.out[i].name
+				}
+			}
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	if def.View.Query, err = spelled(x.Select, b, p.origin); err != nil {
+	if def.View.Query, err = spelled(x.Select, p.blocks, p.origin); err != nil {
 		return nil, err
 	}
 	def.View.Columns = nil
@@ -132,6 +139,10 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 		}
 		def.View.Columns = append(def.View.Columns, col.name)
 		def.Columns = append(def.Columns, d)
+	}
+	if mergeable := len(b.sources) > 0 && b.sources[0].parts == nil && !b.grouped && !b.distinct && b.limit == nil && b.windows == nil; def.View.Algorithm == "MERGE" && !mergeable {
+		def.View.Algorithm = "UNDEFINED"
+		s.note("Warning", 1354, "View merge algorithm can't be used here for now (assumed undefined algorithm)")
 	}
 	if def.View.Check != "" {
 		probe := def
@@ -171,52 +182,83 @@ func nameApart(b *block, src *source) error {
 	return nil
 }
 
+// spelling names the results of the queries that rows come from, not those of
+// subqueries in expressions.
+type spelling struct {
+	blocks map[*ast.SelectStmt]*block
+	with   *ast.SubqueryExpr
+}
+
+func (v *spelling) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.CommonTableExpression:
+		v.with = x.Query
+	case *ast.SubqueryExpr:
+		return n, x != v.with
+	case *ast.SelectStmt:
+		if b := v.blocks[x]; b != nil && x.Fields != nil && x.Kind == ast.SelectStmtKindSelect {
+			nameFields(x, b)
+		}
+	}
+	return n, false
+}
+
+// Leave replaces positions in ORDER BY of a UNION by names.
+func (v *spelling) Leave(n ast.Node) (ast.Node, bool) {
+	x, isUnion := n.(*ast.SetOprStmt)
+	if !isUnion || x.OrderBy == nil {
+		return n, true
+	}
+	first, isSelect := x.SelectList.Selects[0].(*ast.SelectStmt)
+	for _, item := range x.OrderBy.Items {
+		at, isPosition := item.Expr.(*ast.PositionExpr)
+		if isPosition && isSelect && first.Fields != nil && at.N > 0 && at.N <= len(first.Fields.Fields) {
+			if name := first.Fields.Fields[at.N-1].AsName; name.O != "" {
+				item.Expr = &ast.ColumnNameExpr{Name: &ast.ColumnName{Name: name}}
+			}
+		}
+	}
+	return n, true
+}
+
+func nameFields(x *ast.SelectStmt, b *block) {
+	var fields []*ast.SelectField
+	at := 0
+	for _, f := range x.Fields.Fields {
+		if f.WildCard == nil {
+			if at < len(b.out) && !b.out[at].star {
+				f.AsName = ast.NewCIStr(b.out[at].name)
+			}
+			at++
+			fields = append(fields, f)
+			continue
+		}
+		for ; at < len(b.out) && b.out[at].star; at++ {
+			o := b.out[at]
+			if o.src < 0 || b.sources[o.src].joined {
+				fields = append(fields, f)
+				for ; at < len(b.out) && b.out[at].star; at++ {
+				}
+				break
+			}
+			src := b.sources[o.src]
+			fields = append(fields, &ast.SelectField{AsName: ast.NewCIStr(o.name),
+				Expr: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(src.alias), Name: ast.NewCIStr(src.cols[o.col].name)}}})
+		}
+	}
+	x.Fields.Fields = fields
+}
+
 // spelled makes the query of a view as explicit as MySQL stores it: with the
-// table of every column, a name for each result and all parentheses. The plan b
-// tells what the names stand for.
-func spelled(n ast.Node, b *block, origin map[*ast.ColumnName]sourceColumn) (string, error) {
+// table of every column, a name for each result and all parentheses. The plans in
+// blocks tell what the names stand for.
+func spelled(n ast.Node, blocks map[*ast.SelectStmt]*block, origin map[*ast.ColumnName]sourceColumn) (string, error) {
 	for col, is := range origin {
 		if is.alias != "" {
 			col.Table, col.Schema, col.Name = ast.NewCIStr(is.alias), ast.CIStr{}, ast.NewCIStr(is.name)
 		}
 	}
-	first := n
-	for {
-		if set, isSet := first.(*ast.SetOprStmt); isSet && len(set.SelectList.Selects) > 0 {
-			first = set.SelectList.Selects[0]
-		} else if list, isList := first.(*ast.SetOprSelectList); isList && len(list.Selects) > 0 {
-			first = list.Selects[0]
-		} else {
-			break
-		}
-	}
-	if x, isSelect := first.(*ast.SelectStmt); isSelect && x.Fields != nil && x.Kind == ast.SelectStmtKindSelect {
-		var fields []*ast.SelectField
-		at := 0
-		for _, f := range x.Fields.Fields {
-			if f.WildCard == nil {
-				if at < len(b.out) && !b.out[at].star {
-					f.AsName = ast.NewCIStr(b.out[at].name)
-				}
-				at++
-				fields = append(fields, f)
-				continue
-			}
-			for ; at < len(b.out) && b.out[at].star; at++ {
-				o := b.out[at]
-				if o.src < 0 || b.sources[o.src].joined {
-					fields = append(fields, f)
-					for ; at < len(b.out) && b.out[at].star; at++ {
-					}
-					break
-				}
-				src := b.sources[o.src]
-				fields = append(fields, &ast.SelectField{AsName: ast.NewCIStr(o.name),
-					Expr: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(src.alias), Name: ast.NewCIStr(src.cols[o.col].name)}}})
-			}
-		}
-		x.Fields.Fields = fields
-	}
+	n.Accept(&spelling{blocks: blocks})
 	var joins []*ast.Join
 	n.Accept(parentheses{&joins})
 	return restoredView(n, joins)
@@ -257,6 +299,12 @@ func (p parentheses) Leave(n ast.Node) (ast.Node, bool) {
 		if v, isValue := x.Args[0].(ast.ValueExpr); isValue && strings.EqualFold(x.F, "count") && len(x.Args) == 1 && v.GetValue() != nil {
 			x.Args[0] = ast.NewValueExpr(0, "", "")
 		}
+	case *ast.WindowFuncExpr:
+		if len(x.Args) == 1 && strings.EqualFold(x.Name, "count") {
+			if v, isValue := x.Args[0].(ast.ValueExpr); isValue && v.GetValue() != nil {
+				x.Args[0] = ast.NewValueExpr(0, "", "")
+			}
+		}
 	case *ast.ParenthesesExpr:
 		if inner, isDouble := x.Expr.(*ast.ParenthesesExpr); isDouble {
 			return inner, true
@@ -290,6 +338,66 @@ func plainJoin(j *ast.Join) bool {
 	return true
 }
 
+var (
+	nextCTE       = regexp.MustCompile("\\),(`[^`]*`) as \\(")
+	windowClauses = regexp.MustCompile("partition by|order by|rows|range|unbounded|preceding|following|between|\\band\\b|current row|interval")
+)
+
+// windowsAsMySQL writes OVER (..) with the capitals and spaces of MySQL.
+func windowsAsMySQL(text string) string {
+	const over = " over ("
+	if !strings.Contains(text, over) {
+		return text
+	}
+	var b strings.Builder
+	depth, clauses := 0, "" // within a window, whose keywords clauses collects
+	for len(text) > 0 {
+		if c := text[0]; c == '\'' || c == '"' || c == '`' {
+			end := strings.IndexByte(text[1:], c) + 2
+			if end < 2 {
+				end = len(text)
+			}
+			b.WriteString(text[:end])
+			text = text[end:]
+			continue
+		}
+		if depth == 0 && strings.HasPrefix(text, over) {
+			b.WriteString(" OVER (")
+			text, depth, clauses = text[len(over):], 1, ""
+			continue
+		}
+		end := strings.IndexAny(text[1:], "'\"`() ") + 1
+		if end < 1 {
+			end = len(text)
+		}
+		if depth == 1 && text[0] != '(' && text[0] != ')' {
+			if end = strings.IndexAny(text[1:], "'\"`()") + 1; end < 1 {
+				end = len(text)
+			}
+			words := windowClauses.ReplaceAllStringFunc(text[:end], strings.ToUpper)
+			b.WriteString(words)
+			clauses += words
+			text = text[end:]
+			continue
+		}
+		if depth > 0 && text[0] == '(' {
+			depth++
+		} else if depth > 0 && text[0] == ')' {
+			if depth--; depth == 0 {
+				if clauses != "" && !strings.Contains(clauses, "ROWS") && !strings.Contains(clauses, "RANGE") {
+					b.WriteByte(' ')
+				}
+				b.WriteString(") ")
+				text = text[1:]
+				continue
+			}
+		}
+		b.WriteString(text[:end])
+		text = text[end:]
+	}
+	return b.String()
+}
+
 // restoredView returns the query of a view as MySQL writes it.
 func restoredView(n ast.Node, joins []*ast.Join) (string, error) {
 	text, err := restored(n)
@@ -303,6 +411,7 @@ func restoredView(n ast.Node, joins []*ast.Join) (string, error) {
 		}
 		text = strings.Replace(text, "`"+joinMark+itoa(i)+"`", j, 1)
 	}
+	text = nextCTE.ReplaceAllString(windowsAsMySQL(text), "), $1 as (")
 	return strings.NewReplacer("exists (select", "exists(select", " as `"+asMark, " AS `", " as `"+joinMark, " `").Replace(text), nil
 }
 

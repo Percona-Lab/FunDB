@@ -1,0 +1,238 @@
+> set names utf8mb4 collate utf8mb4_0900_ai_ci
+> create table t1 (a int, b varchar(10))
+> insert into t1 values (1,'a'),(2,'b'),(null,'c')
+> create table t2 select ifnull(a,0) x, a+0 y, b, concat(b,1) z, 1=1 t, length(b) l, count(*) n, if(a,a,5) i, case when a then a else 0 end c from t1 group by a,b
+> create table t3 select curtime()-curtime() a, now()+0 b, now(6)+0 c, 1+1 d, 1.5*2 e, a div 2 f, a % 2 g, -a h, abs(a) i, round(a) j, floor(1.5) k, sign(a) m, ascii(b) n, bit_count(a) o, a&1 p, not a q, a is null r from t1
+> create table t4 select sum(a) a, avg(a) b, min(b) c, group_concat(b) d, max(a) e, std(a) f, bit_or(a) g, count(distinct a) h from t1
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `a` decimal(32,0) DEFAULT NULL,\n  `b` decimal(14,4) DEFAULT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` text,\n  `e` int DEFAULT NULL,\n  `f` double DEFAULT NULL,\n  `g` bigint unsigned NOT NULL DEFAULT '0',\n  `h` bigint NOT NULL DEFAULT '0'\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t5 (intg int)
+> insert into t5 values (null),(1)
+> create table t6 select intg, (select max(intg) from t5) s, (select 1) o from t5
+> show create table t7
+error 1146
+> show create table t8
+error 1146
+> create table t9 select cast(a as char) a, cast(a as char(5)) b, cast(a as decimal(8,3)) c, cast(a as signed) d, cast(a as unsigned) e, cast('2020-01-01' as date) f, cast(a as json) g, convert(b, binary) h, cast(b as binary(4)) i, date_add('2020-01-01', interval 1 day) j, date_add(date'2020-01-01', interval 1 hour) k, str_to_date('2020','%Y') l, date_format(now(),'%Y-%m') m, sec_to_time(5) n, timediff(now(),now()) o, addtime('1:1:1','2:2:2') p, from_unixtime(1) q, last_day(now()) r, makedate(2020,1) s, maketime(1,1,1) t, greatest(1,2) u, greatest('a',b) v, least(1,2.5) w, nullif(1,2) x, nullif(b,'a') y, coalesce(a,b) z from t1
+error 1411
+> show create table t9
+error 1146
+> create table t10 select pi() a, sqrt(4) b, pow(2,2) c, exp(1) d, truncate(1.234,2) e, ceil(1.5) f, mod(5.5,2) g, rand() h, 5/2 i, a/3 j, 1.5+a k, 'a' l, '1'+1 m, null n, true o, x'41' p, b'1' q, date'2020-01-01' r, 0xff+0 s, 1e5 t, 12345678901 u, -1 v, 0.5 w, json_extract('[1]','$[0]') x, json_length('[1]') y, version() z from t1 limit 1
+> select 1.0/3, ifnull(null,1.50), unix_timestamp('2020-01-01 00:00:00.5'), unix_timestamp('2020-01-01')
+  1.0/3 | ifnull(null,1.50) | unix_timestamp('2020-01-01 00:00:00.5') | unix_timestamp('2020-01-01')
+  "0.33333" | "1.50" | "1577836800.5" | "1577836800"
+> set time_zone='-05:00'
+> create table ts (a timestamp)
+> insert into ts values (19691231190001),('2038-01-18 22:14:07')
+> select * from ts
+  a
+  "1969-12-31 19:00:01"
+  "2038-01-18 22:14:07"
+> insert into ts values ('1969-12-31 19:00:00')
+error 1292
+> insert into ts values ('2038-01-18 22:14:08')
+error 1292
+> drop table if exists t1, t10, t2, t3, t4, t5, t6, t7, t8, t9, ts
+> set sql_mode=default
+> create table t1 (a int, b varchar(600), c varchar(300), v varbinary(600))
+> insert into t1 values (1,'a','b','c')
+> create table t2 select concat(b,'x') a, concat(c,'x') b, concat(c,c) c, upper(b) d, b e, concat(v,'x') f, repeat('a',500) g, repeat('a',513) h, repeat('a',20000) i, concat(b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b,b) j, repeat(b,a) k, year(now()) l, extract(year from now()) m, extract(day from now()) n, extract(day_hour from now()) o, substr(b,5,2) p, substring(b,a) q, lpad(b,a,'x') r, coalesce(b,'x') s, ifnull(b,'') t, case when a then b end u, max(b) v from t1 group by b,a,c,v
+> create table t3 select a, b from t1 union select b, c from t1
+> show create table t3
+  Table | Create Table
+  "t3" | "CREATE TABLE `t3` (\n  `a` text,\n  `b` text\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t4 select distinct b, concat(b,'') c from t1
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `b` varchar(600) DEFAULT NULL,\n  `c` text\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select year('0000-01-01'), year(now())-year(now()), concat(year('0000-01-01'))
+  year('0000-01-01') | year(now())-year(now()) | concat(year('0000-01-01'))
+  "0" | "0" | "0"
+> create table t5 select b from (select concat(b,'') b from t1) x
+> show create table t5
+  Table | Create Table
+  "t5" | "CREATE TABLE `t5` (\n  `b` text\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop table if exists t1, t2, t3, t4, t5
+> set sql_mode=default
+> select 999999999999999999999999999999999999999999999999999999999999999999999999999999999
+  999999999999999999999999999999999999999999999999999999999999999999999999999999999
+  "999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+> select 123456789012345678901234567890123456789012345678901234567890123456789 % 10, 1e65+0.0
+  123456789012345678901234567890123456789012345678901234567890123456789 % 10 | 1e65+0.0
+  "9" | "1e+65"
+> create table t1 (d decimal(65,0))
+> insert into t1 values (999999999999999999999999999999999999999999999999999999999999999999999999)
+error 1264
+> select cast('999999999999999999999999999999999999999999999999999999999999999999999999' as decimal(65)), cast('999999999999999999999999999999999999999999999999999999999999999999999999' as decimal(65))=1
+  cast('999999999999999999999999999999999999999999999999999999999999999999999999' as decimal(65)) | cast('999999999999999999999999999999999999999999999999999999999999999999999999' as decimal(65))=1
+  "99999999999999999999999999999999999999999999999999999999999999999" | "0"
+> set @a=999999999999999999999999999999999999999999999999999999999999999999999999999999999
+> select @a, @a=99999999999999999999999999999999999999999999999999999999999999999
+  @a | @a=99999999999999999999999999999999999999999999999999999999999999999
+  "999999999999999999999999999999999999999999999999999999999999999999999999999999999" | "0"
+> select @a+@a
+error 1690
+> select log(3,9), log10(18), pi(), pi()+0, exp(750)
+error 1690
+> select cot(0)
+error 1690
+> select degrees(1e307)
+error 1690
+> select ln(0), log2(-1)
+  ln(0) | log2(-1)
+  NULL | NULL
+> show warnings
+  Level | Code | Message
+  "Warning" | "3020" | "Invalid argument for logarithm"
+  "Warning" | "3020" | "Invalid argument for logarithm"
+> create table t2 (f float(7,2), g double(8,3), h float)
+> insert into t2 values (45.63,1.5,1.1),(147.58,2,2.2)
+> select sum(f), avg(f), min(f), f+1, sum(g), avg(g), max(g), g*2, f+g, sum(h), ifnull(f,1), coalesce(g,1), concat(f), round(f,1), abs(f), -f, h+0 from t2 group by f,g,h
+  sum(f) | avg(f) | min(f) | f+1 | sum(g) | avg(g) | max(g) | g*2 | f+g | sum(h) | ifnull(f,1) | coalesce(g,1) | concat(f) | round(f,1) | abs(f) | -f | h+0
+  "45.63" | "45.630001" | "45.63" | "46.63" | "1.5" | "1.5" | "1.5" | "3" | "47.13" | "1.100000023841858" | "45.63" | "1.5" | "45.63" | "45.6" | "45.63" | "-45.63" | "1.100000023841858"
+  "147.58" | "147.580002" | "147.58" | "148.58" | "2" | "2" | "2" | "4" | "149.58" | "2.200000047683716" | "147.58" | "2" | "147.58" | "147.6" | "147.58" | "-147.58" | "2.200000047683716"
+> select sum(f),avg(f),sum(g),avg(g),sum(h) from t2
+  sum(f) | avg(f) | sum(g) | avg(g) | sum(h)
+  "193.21" | "96.605001" | "3.5" | "1.75" | "3.3000000715255737"
+> select round(4, cast(-2 as unsigned)), round(4, 18446744073709551614), round(4, -2), round(1.5, -9223372036854775808), round(1.5, 9223372036854775808), truncate(.1, null), round(1.234, null)
+  round(4, cast(-2 as unsigned)) | round(4, 18446744073709551614) | round(4, -2) | round(1.5, -9223372036854775808) | round(1.5, 9223372036854775808) | truncate(.1, null) | round(1.234, null)
+  "4" | "4" | "0" | "0" | "1.5" | NULL | NULL
+> create table t3 (f1 decimal(3,1))
+> insert into t3 values (0),(1)
+> select round(f1,f1), truncate(f1,1-f1), round(123.456e0,f1) from t3
+  round(f1,f1) | truncate(f1,1-f1) | round(123.456e0,f1)
+  "0.0" | "0.0" | "123"
+  "1.0" | "1.0" | "123.5"
+> select cast(time'-10:10:59.5' as signed), time'10:10:59.5'+0, cast(timestamp'2020-01-01 23:59:59.5' as signed)
+  cast(time'-10:10:59.5' as signed) | time'10:10:59.5'+0 | cast(timestamp'2020-01-01 23:59:59.5' as signed)
+  "-101100" | "101059.5" | "20200102000000"
+> create table t4 (i int, b bigint)
+> insert into t4 values (time'01:59:59.5', timestamp'2020-01-01 23:59:59.5')
+> select * from t4
+  i | b
+  "20000" | "20200102000000"
+> select date_add(time'00:00:00.0', interval 10.1 second), time'10:00:00' + interval 1.1 second, date_add('2020-01-01', interval 1.1 second), timestamp'2020-01-01 00:00:00'+interval 1.25 second
+  date_add(time'00:00:00.0', interval 10.1 second) | time'10:00:00' + interval 1.1 second | date_add('2020-01-01', interval 1.1 second) | timestamp'2020-01-01 00:00:00'+interval 1.25 second
+  "00:00:10.1" | "10:00:01.1" | "2020-01-01 00:00:01.100000" | "2020-01-01 00:00:01.25"
+> set names utf8mb4 collate utf8mb4_general_ci
+> set div_precision_increment=6
+> select 1/3, 5.55/2, avg(1), avg(1.5), 1e0/3
+  1/3 | 5.55/2 | avg(1) | avg(1.5) | 1e0/3
+  "0.333333" | "2.77500000" | "1.000000" | "1.5000000" | "0.3333333333333333"
+> select avg(f), f/3 from t2 group by f
+  avg(f) | f/3
+  "45.63000107" | "15.21000036"
+  "147.58000183" | "49.19333394"
+> set div_precision_increment=0
+> set div_precision_increment=4
+> select log(1,9), log(2,8), log(10,1000), log2(8), log10(1000), ln(2), log(0.1)
+  log(1,9) | log(2,8) | log(10,1000) | log2(8) | log10(1000) | ln(2) | log(0.1)
+  NULL | "3" | "2.9999999999999996" | "3" | "3" | "0.6931471805599453" | "-2.3025850929940455"
+> drop table if exists t1, t2, t3, t4
+> set sql_mode=default
+> drop table if exists t1,r
+> create table t1(t tinyint, s smallint, i int, b bigint, u int unsigned)
+> insert into t1 values(1,2,3,4,5)
+> create table r as select coalesce(t,1) a1, coalesce(i,0) a2, ifnull(i,1) a3, if(i>1,i,0) a4, case when i then i else 0 end a5, greatest(i,1) a6, coalesce(i,s) a7, coalesce(t,s) a8, if(1,t,s) a9, coalesce(i,100000000000) a11, if(t,1,2) a12, coalesce(1,2) a13, nullif(i,1) a14, ifnull(1,i) a15, coalesce(u,1) a16, coalesce(i,length('a')) a17, if(t,t,1) a18, case t when 1 then t else 1000 end a19, greatest(t,1) a20, coalesce(i+1,1) a21, coalesce((select max(i) from t1),0) a22, if(t,'a',i) a23 from t1
+> drop table if exists r, t1
+> set sql_mode=default
+> drop table if exists b,x1,x2,x3,x4,x5
+> drop view if exists w1
+> create table b(t tinyint, s smallint not null, m mediumint, i int, l bigint, u int unsigned, d decimal(10,3), c char(5) not null, dt datetime)
+> insert into b values (1,2,3,4,5,6,7.5,'x','2004-01-01')
+> create table x1 as select 1 a, -5 b, 12345678901 c, 'x' d, 1.5 e, 1e3 f, now() g, curdate() h, true i, null j, 1=1 k, concat('a',1) l
+> create table x2 as select t+1, s+1, m*2, i+1, l+1, u+1, d+1, d*2, d/3, t/3, i/i, -i, -t, s, c, concat(c,i), i=1, u-1 , i%3, i div 2, abs(i), d*d from b
+> show create table x2
+  Table | Create Table
+  "x2" | "CREATE TABLE `x2` (\n  `t+1` int DEFAULT NULL,\n  `s+1` int NOT NULL DEFAULT '0',\n  `m*2` int DEFAULT NULL,\n  `i+1` bigint DEFAULT NULL,\n  `l+1` bigint DEFAULT NULL,\n  `u+1` int unsigned DEFAULT NULL,\n  `d+1` decimal(11,3) DEFAULT NULL,\n  `d*2` decimal(11,3) DEFAULT NULL,\n  `d/3` decimal(14,7) DEFAULT NULL,\n  `t/3` decimal(7,4) DEFAULT NULL,\n  `i/i` decimal(14,4) DEFAULT NULL,\n  `-i` int DEFAULT NULL,\n  `-t` int DEFAULT NULL,\n  `s` smallint NOT NULL,\n  `c` char(5) NOT NULL,\n  `concat(c,i)` varchar(16) DEFAULT NULL,\n  `i=1` int DEFAULT NULL,\n  `u-1` int unsigned DEFAULT NULL,\n  `i%3` int DEFAULT NULL,\n  `i div 2` int DEFAULT NULL,\n  `abs(i)` int DEFAULT NULL,\n  `d*d` decimal(20,6) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> set sql_mode='NO_ZERO_DATE'
+> create table x3 as select ifnull(t,1), ifnull(s,i), coalesce(i,l), if(1,t,s), case when 1 then 1 else 2 end, greatest(t,s), least(1,2), count(*), sum(i), avg(i), sum(d), avg(d), max(c), min(i), sum(1.5e0), length(c), year(dt), round(d,1), floor(d), ceil(1.5), mod(i,2), nullif(i,1), ifnull(d,1) from b
+> create table x4 as select 1 union select 200000000000
+> show create table x4
+  Table | Create Table
+  "x4" | "CREATE TABLE `x4` (\n  `1` bigint NOT NULL DEFAULT '0'\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table x5 as select 1 a union select 'abc' union select 1.5
+> set sql_mode=default
+> create view w1 as select 1 a,'x' b,1.5 c, count(*) d from b
+> desc w1
+  Field | Type | Null | Key | Default | Extra
+  "a" | "int" | "NO" | "" | "0" | ""
+  "b" | "varchar(1)" | "NO" | "" | "" | ""
+  "c" | "decimal(2,1)" | "NO" | "" | "0.0" | ""
+  "d" | "bigint" | "NO" | "" | "0" | ""
+> create table n2(i int, d date)
+> insert into n2 values (1,'2004-01-01'),(2,'2004-01-02')
+> select * from n2 where i='1x'
+  i | d
+  "1" | "2004-01-01"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> select * from n2 where i='x'
+  i | d
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'x'"
+> select i+'1x' from n2
+  i+'1x'
+  "2"
+  "3"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> select 'a'+1, 'b'='b', '5 '=5
+  'a'+1 | 'b'='b' | '5 '=5
+  "1" | "1" | "1"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+> update n2 set i=5 where i='x'
+error 1292
+> update n2 set i='5'+'x'
+error 1292
+> select sum('a') from n2
+  sum('a')
+  "0"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+> select * from n2 where d='2004-01-01x'
+  i | d
+  "1" | "2004-01-01"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Incorrect date value: '2004-01-01x' for column 'd' at row 1"
+> select * from n2 where d in ('2004-01-01','19772-07-29')
+  i | d
+  "1" | "2004-01-01"
+> select * from n2 where d > 5
+  i | d
+  "1" | "2004-01-01"
+  "2" | "2004-01-02"
+> select * from n2 where d between '2004-01-01' and 'x'
+  i | d
+> select * from n2 where i in ('1','2x')
+  i | d
+  "1" | "2004-01-01"
+  "2" | "2004-01-02"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '2x'"
+> select if('a',1,2), not 'a', 'a' and 1
+  if('a',1,2) | not 'a' | 'a' and 1
+  "2" | "1" | "0"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: 'a'"
+> drop table n2
+> drop view if exists w1
+> drop table if exists b, n2, x1, x2, x3, x4, x5
+> set sql_mode=default
+> select cast(1 as char(2) binary) select cast(1 as char(2)) select cast(1 as binary(2)) select cast(1 as char(2) character set binary) select cast(1 as char(2) character set utf8mb4 binary)
+error 1064
+> set sql_mode=default

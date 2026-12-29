@@ -534,7 +534,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		tab := c.Table(schema, name)
 		if tab == nil {
-			return errors.New("no such table")
+			return ErrNoTable
 		}
 		want := map[string][]byte{}
 		scan := tx.Scan(tab, nil, tab.ScanRange(nil, nil, nil, nil), ScanOptions{})

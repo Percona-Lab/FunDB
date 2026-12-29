@@ -86,6 +86,9 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 	}
 	b.calc = members[0].calc
 	b.sources[0].parts = members
+	for i, o := range b.out {
+		o.generated = members[0].out[i].generated
+	}
 	for _, m := range members {
 		if m.correlated {
 			b.correlated = true

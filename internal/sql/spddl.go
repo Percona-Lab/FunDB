@@ -171,7 +171,9 @@ func (p *spParser) characteristics(r *store.Routine) {
 	for {
 		switch {
 		case p.accept("COMMENT"):
-			r.Comment = p.quoted()
+			if r.Comment = p.quoted(); len(r.Comment) > 1<<16-1 {
+				p.failWith(3511, "Comment for routine '"+r.Comment+"' is too long (max = 65535)")
+			}
 		case p.accept("LANGUAGE"):
 			p.expect("SQL")
 		case p.accept("NOT", "DETERMINISTIC"):
@@ -360,9 +362,13 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 	def.Params = p.parameters()
 	if kind == store.Function {
 		p.expect("RETURNS")
-		start := p.peek().at
 		p.prog.returns = p.typed(name)
-		def.Returns = strings.TrimSpace(p.text[start:p.peek().at])
+		def.Returns = columnTypeName(p.prog.returns)
+		if c := p.prog.returns; (c.Type.IsText() || c.Type.IsList()) && !c.Binary {
+			if def.Returns += " CHARSET " + charsetName; c.Collation != store.IgnoreCase {
+				def.Returns += " COLLATE " + c.Collation.String()
+			}
+		}
 	}
 	p.characteristics(&def)
 	def.Body = p.body()

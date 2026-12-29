@@ -224,8 +224,12 @@ func (s *scope) use(p place) *expr {
 	src.used[p.col] = true
 	t := src.cols[p.col].typ
 	t.notNull = t.notNull && !src.left
+	name := ""
+	if src.table != nil {
+		name = src.table.Columns[p.col].Name
+	}
 	if src.table != nil && src.table.Columns[p.col].Type == store.TimestampType {
-		return &expr{typ: t, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
+		return &expr{typ: t, name: name, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
 			if r := e.rows[p.src]; r != nil {
 				if e.execution == nil {
 					return r[p.col], nil
@@ -235,7 +239,7 @@ func (s *scope) use(p place) *expr {
 			return store.Value{}, nil
 		}}
 	}
-	return &expr{typ: t, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
+	return &expr{typ: t, name: name, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
 		if r := e.rows[p.src]; r != nil {
 			return r[p.col], nil
 		}
@@ -413,7 +417,7 @@ func (s *scope) view(t *store.Table) (*block, error) {
 		return nil, err
 	}
 	p := *s.planner
-	p.schema, p.ctes, p.deferJoin, p.names, p.origin = t.View.Schema, nil, true, nil, nil
+	p.schema, p.ctes, p.deferJoin, p.names, p.origin, p.blocks = t.View.Schema, nil, true, nil, nil, nil
 	p.catalog = p.catalog.Shared()
 	p.viewDepth++
 	d, err := p.query(n, nil)

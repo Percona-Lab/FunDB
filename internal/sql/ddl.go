@@ -111,6 +111,11 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		if err != nil {
 			return nil, ddlError(err, x.Name.O, x.Name.O)
 		}
+		for _, outer := range s.schemas {
+			if *outer == x.Name.O {
+				*outer = ""
+			}
+		}
 		if s.schema == x.Name.O {
 			s.useSchema("")
 		}
@@ -135,10 +140,8 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 				names = append(names, [2]string{schema, name})
 			}
 		}
-		if s.txn == nil {
-			if err := s.temps.Clean(); err != nil {
-				return nil, toMySQL(err)
-			}
+		if err := s.cleanTemporaries(); err != nil {
+			return nil, err
 		}
 		if len(names) == 0 || temporaryOnly && x.IfExists {
 			for _, n := range names {
@@ -217,7 +220,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		if s.temps.Table(schema, name) != nil {
 			if err = s.temps.Truncate(schema, name); err == nil {
-				err = s.temps.Clean()
+				err = s.cleanTemporaries()
 			}
 		} else {
 			c, err2 := s.catalog()

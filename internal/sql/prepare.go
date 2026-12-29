@@ -17,26 +17,32 @@ func (s *Session) compute(list []ast.ExprNode, fn func([]store.Value)) error {
 	}
 	st := &statement{node: x, schema: s.schema, names: s.names}
 	_, st.tables = inspect(x)
-	return s.computeWith(st, fn)
+	return s.computeWith(st, nil, fn)
+}
+
+// withoutSelectLimit turns sql_select_limit off until the function it returns is
+// called.
+func (s *Session) withoutSelectLimit() func() {
+	limit, limited := s.settings["sql_select_limit"]
+	delete(s.settings, "sql_select_limit")
+	return func() {
+		if limited {
+			s.settings["sql_select_limit"] = limit
+		}
+	}
 }
 
 // computeWith does the same for a SELECT without tables.
-func (s *Session) computeWith(st *statement, fn func([]store.Value)) error {
+func (s *Session) computeWith(st *statement, args []store.Value, fn func([]store.Value)) error {
 	st.into = func(rows [][]store.Value) error {
 		if len(rows) > 0 {
 			fn(rows[0])
 		}
 		return nil
 	}
-	limit, limited := s.settings["sql_select_limit"]
-	delete(s.settings, "sql_select_limit")
-	defer func() {
-		if limited {
-			s.settings["sql_select_limit"] = limit
-		}
-	}()
+	defer s.withoutSelectLimit()()
 	found := s.foundRows
-	_, err := s.dml(st, nil, false)
+	_, err := s.dml(st, args, false)
 	s.foundRows = found
 	return err
 }

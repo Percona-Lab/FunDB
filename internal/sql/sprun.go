@@ -289,14 +289,21 @@ func (r *spRun) assign(slot int, v store.Value) error {
 
 func (e *spExpr) statement(s *Session) (*statement, error) {
 	if e.st == nil {
-		st, err := s.parseWithin(e.names, "SELECT "+e.text)
+		text, limits, err := e.names.limitVariables("SELECT " + e.text)
+		if err != nil {
+			return nil, err
+		}
+		st, err := s.parseWithin(e.names, text)
 		if err != nil {
 			return nil, err
 		}
 		if x, isSelect := st.node.(*ast.SelectStmt); !isSelect || len(x.Fields.Fields) != 1 || x.From != nil || x.Fields.Fields[0].WildCard != nil {
 			return nil, syntaxError(e.text)
 		}
-		e.st = st
+		if st.params != len(limits) {
+			return nil, syntaxError("?")
+		}
+		e.st, e.limits = st, limits
 	}
 	return e.st, nil
 }
@@ -309,14 +316,17 @@ func (r *spRun) eval(e *spExpr) (v store.Value, err error) {
 	before := r.s.assigning
 	r.s.assigning = true
 	defer func() { r.s.assigning = before }()
-	err = r.s.computeWith(st, func(vals []store.Value) { v = vals[0] })
+	err = r.s.computeWith(st, r.limitValues(e.limits), func(vals []store.Value) { v = vals[0] })
 	return v, err
 }
 
 func (n *spSQL) statement(s *Session) (*statement, error) {
 	if n.st == nil {
-		text := n.text
-		text, n.limits = n.names.limitVariables(text)
+		text, limits, err := n.names.limitVariables(n.text)
+		if err != nil {
+			return nil, err
+		}
+		n.limits = limits
 		st, err := s.parseWithin(n.names, text)
 		if err != nil {
 			return nil, err
@@ -331,25 +341,69 @@ func (n *spSQL) statement(s *Session) (*statement, error) {
 
 // limitVariables replaces variables after LIMIT, which the parser library
 // does not expect there, by parameters.
-func (n *spScope) limitVariables(text string) (string, []int) {
+func (n *spScope) limitVariables(text string) (string, []int, error) {
 	if !strings.Contains(strings.ToLower(text), "limit") {
-		return text, nil
+		return text, nil, nil
 	}
 	var out strings.Builder
 	var slots []int
-	l, copied, after := &lexer{text: text}, 0, false
-	for t := l.next(); t.kind != 0; t = l.next() {
-		if after && (t.kind == 'w' || t.kind == 'q') {
-			if slot, found := n.slot(t.name()); found {
-				out.WriteString(text[copied:t.at] + "?")
-				copied = l.at
-				slots = append(slots, slot)
+	l, copied := &lexer{text: text}, 0
+	number := func(t token) (ok bool, err error) { // or a variable
+		if t.kind == 'w' && t.text[0] >= '0' && t.text[0] <= '9' || t.text == "?" {
+			return true, nil
+		}
+		if t.kind != 'w' && t.kind != 'q' || t.isOne("ALL") {
+			return false, nil
+		}
+		slot, found := n.slot(t.name())
+		if !found {
+			return false, mysql.NewError(1327, "Undeclared variable: "+t.name())
+		}
+		if !n.vars[slot].Type.IsInteger() {
+			return false, mysql.NewError(mysql.ER_PARSE_ERROR, "The variable \""+t.name()+"\" has a non-integer based type near '"+text[t.at:]+"' at line 1")
+		}
+		out.WriteString(text[copied:t.at] + "?")
+		copied = l.at
+		slots = append(slots, slot)
+		return true, nil
+	}
+	previous := token{}
+	for t := l.next(); t.kind != 0; {
+		if !t.isOne("LIMIT", "OFFSET") || previous.text == "." || previous.isOne("AS") {
+			previous = t
+			t = l.next()
+			continue
+		}
+		previous = t
+		if t = l.next(); t.kind == 0 {
+			break
+		}
+		ok, err := number(t)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
+			continue
+		}
+		if t = l.next(); t.text == "," && previous.is("LIMIT") {
+			t = l.next()
+			if _, err := number(t); err != nil {
+				return "", nil, err
 			}
 		}
-		after = t.isOne("LIMIT", "OFFSET") || after && t.text == "," || after && t.kind == 'w' && l.text[l.at:] != "" && strings.HasPrefix(strings.TrimSpace(l.text[l.at:]), ",")
 	}
 	out.WriteString(text[copied:])
-	return out.String(), slots
+	return out.String(), slots, nil
+}
+
+// limitValues returns the values of variables after LIMIT: no rows for NULL,
+// all of them for negative numbers.
+func (r *spRun) limitValues(slots []int) []store.Value {
+	args := make([]store.Value, len(slots))
+	for i, slot := range slots {
+		args[i] = store.UintValue(r.f.vals[slot].N)
+	}
+	return args
 }
 
 func (n *spSQL) run(r *spRun) (spFlow, error) {
@@ -357,11 +411,7 @@ func (n *spSQL) run(r *spRun) (spFlow, error) {
 	if err != nil {
 		return spFlow{}, err
 	}
-	args := make([]store.Value, len(n.limits))
-	for i, slot := range n.limits {
-		args[i] = r.f.vals[slot]
-	}
-	res, err := r.s.step(st, args, r.s.binary)
+	res, err := r.s.step(st, r.limitValues(n.limits), r.s.binary)
 	if err != nil || res == nil || res.Resultset == nil || len(res.Fields) == 0 || st.into != nil {
 		return spFlow{}, err
 	}
@@ -379,13 +429,10 @@ func (n *spOpen) run(r *spRun) (spFlow, error) {
 	if err != nil {
 		return spFlow{}, err
 	}
-	args := make([]store.Value, len(n.cursor.sql.limits))
-	for i, slot := range n.cursor.sql.limits {
-		args[i] = r.f.vals[slot]
-	}
 	c := &spRows{}
 	st.into = func(rows [][]store.Value) error { c.rows = rows; return nil }
-	if _, err := r.s.step(st, args, false); err != nil {
+	defer r.s.withoutSelectLimit()()
+	if _, err := r.s.step(st, r.limitValues(n.cursor.sql.limits), false); err != nil {
 		return spFlow{}, err
 	}
 	if r.f.open == nil {
@@ -584,10 +631,12 @@ func (s *Session) within(f *spFrame, schema, mode string) (func(), error) {
 	if len(s.calls) >= 64 {
 		return nil, mysql.NewError(mysql.ER_STACK_OVERRUN_NEED_MORE, "Thread stack overrun: too many nested stored programs")
 	}
+	s.schemas = append(s.schemas, &before.schema)
 	s.frame, s.schema, s.modes = f, schema, m
 	s.parser.SetSQLMode(m.parser)
 	s.calls = append(s.calls, f.kind+" "+strings.ToLower(f.name))
 	return func() {
+		s.schemas = s.schemas[:len(s.schemas)-1]
 		s.frame, s.schema, s.modes = before.frame, before.schema, before.modes
 		s.parser.SetSQLMode(s.modes.parser)
 		s.calls = s.calls[:len(s.calls)-1]
@@ -666,9 +715,11 @@ func (s *Session) under(schema, mode string, fn func() error) error {
 		return err
 	}
 	before, own := s.schema, s.modes
+	s.schemas = append(s.schemas, &before)
 	s.schema, s.modes = schema, m
 	s.parser.SetSQLMode(m.parser)
 	defer func() {
+		s.schemas = s.schemas[:len(s.schemas)-1]
 		s.schema, s.modes = before, own
 		s.parser.SetSQLMode(own.parser)
 	}()

@@ -40,6 +40,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			if err := s.rename(&renames, x.Table, spec.NewTable); err != nil {
 				return nil, err
 			}
+			if r := renames[len(renames)-1]; r[0] == r[2] && r[1] == r[3] {
+				renames = renames[:len(renames)-1]
+			}
 		case ast.AlterTableOption:
 			s.substitution(&settings, name)
 			if err := settings.read(spec.Options); err != nil {
@@ -78,6 +81,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			if err := a.apply(spec); err != nil {
 				return nil, err
 			}
+		}
+		if len(a.dropped) > 0 && !slices.ContainsFunc(a.columns, func(c *store.Column) bool { return !c.Hidden }) {
+			return nil, mysql.NewDefaultError(mysql.ER_CANT_REMOVE_ALL_FIELDS)
 		}
 		for _, k := range a.checks {
 			for _, n := range a.dropped {
@@ -278,9 +284,6 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			return len(names) == 1 && strings.EqualFold(names[0], c.Name)
 		})
 		a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
-		if !slices.ContainsFunc(a.columns, func(c *store.Column) bool { return !c.Hidden }) {
-			return mysql.NewDefaultError(mysql.ER_CANT_REMOVE_ALL_FIELDS)
-		}
 		for _, ix := range a.fullText {
 			ix.columns = slices.DeleteFunc(ix.columns, func(x *store.Column) bool { return x == c })
 		}

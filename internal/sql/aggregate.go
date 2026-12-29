@@ -504,8 +504,11 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 	x, isSelect := q.Query.(*ast.SelectStmt)
 	if !isSelect {
 		b, err := s.query(q.Query, s)
+		if err != nil {
+			return nil, 0, err
+		}
 		s.block.subs = append(s.block.subs, b)
-		return b, 0, err
+		return b, b.dependence(), nil
 	}
 	b, err := s.selectBlock(x, s)
 	if err != nil {
@@ -521,11 +524,15 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 			b.unnested = &unnested{all, keys}
 		}
 	}
-	deps := b.outerDeps
+	return b, b.dependence(), nil
+}
+
+// dependence tells what a subquery reads of the enclosing block.
+func (b *block) dependence() uint64 {
 	if b.correlated {
-		deps |= perRow
+		return b.outerDeps | perRow
 	}
-	return b, deps, nil
+	return b.outerDeps
 }
 
 // unnested computes an aggregating subquery for all values of the enclosing

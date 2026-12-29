@@ -155,6 +155,9 @@ func usesColumn(text, name string) bool {
 
 // sortedChecks returns the constraints in the order in which MySQL shows them.
 func sortedChecks(t *store.Table) []*store.Check {
+	if t.Temporary {
+		return t.Checks
+	}
 	return slices.SortedStableFunc(slices.Values(t.Checks), func(a, b *store.Check) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})

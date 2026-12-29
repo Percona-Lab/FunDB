@@ -70,6 +70,7 @@ type expr struct {
 	deps uint64 // sources of its query block that it reads, as a bit set
 	src  int    // for a plain column of its block: the source, else -1
 	col  int
+	name string // of that column
 	// known is the value of a constant.
 	known *store.Value
 	// equal are two columns that are the same if the expression is true.
@@ -111,6 +112,7 @@ type planner struct {
 	deferJoin bool           // the next SELECT gets more conditions, see block.pending
 	// origin collects what the column names of a view's query stand for.
 	origin map[*ast.ColumnName]sourceColumn
+	blocks map[*ast.SelectStmt]*block // the plans of its parts
 }
 
 // scope resolves the names in one query block.
@@ -217,6 +219,9 @@ func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 		}
 		t := columnType(s.names.vars[slot])
 		t.notNull = false
+		if t.kind == store.Int || t.kind == store.Uint {
+			t.width = store.BigInt // which the variables of MySQL are inside
+		}
 		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.frame.vals[slot], nil }}, nil
 	}
 	isNew := strings.EqualFold(n.Table.O, "NEW")
@@ -650,10 +655,15 @@ func timed(e, other *expr) *expr {
 		}
 		switch {
 		case !ok && e.deps == 0:
+			if other.name != "" {
+				x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, wrongFor(kind, v.S, other.name))
+			}
 			return t, wrongTime(kind, v.S)
 		case strings.TrimSpace(rest) == "" && ok:
 			return t, nil
 		case e.deps == 0 && !x.first(e):
+		case ok && e.deps == 0 && other.name != "":
+			return t, x.conversion(wrongFor(kind, v.S, other.name))
 		case !ok:
 			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect datetime value: '"+printable(v.S)+"'")
 			return store.Value{K: store.Datetime}, nil
@@ -662,6 +672,10 @@ func timed(e, other *expr) *expr {
 		}
 		return t, nil
 	}}
+}
+
+func wrongFor(kind, text, column string) string {
+	return "Incorrect " + strings.ToLower(kind) + " value: '" + printable(text) + "' for column '" + column + "' at row 1"
 }
 
 // numbered warns about a text that is compared with a number but is none.

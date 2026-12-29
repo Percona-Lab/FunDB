@@ -94,7 +94,11 @@ func check(t *testing.T, schema string) {
 		return
 	}
 	for table := range c.Schemas[schema].Tables {
-		if _, bad, err := db.CheckTable(schema, table); err != nil || len(bad) > 0 {
+		_, bad, err := db.CheckTable(schema, table)
+		if errors.Is(err, store.ErrNoTable) { // dropped; the cache learns of it later
+			continue
+		}
+		if err != nil || len(bad) > 0 {
 			t.Errorf("table %s: %v %v", table, err, bad[:min(len(bad), 5)])
 		}
 	}

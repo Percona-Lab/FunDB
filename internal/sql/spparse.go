@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,9 +98,10 @@ type (
 		st     *statement
 	}
 	spExpr struct {
-		text  string
-		names *spScope
-		st    *statement
+		text   string
+		names  *spScope
+		limits []int
+		st     *statement
 	}
 	spSet struct {
 		slot   int // or
@@ -251,11 +253,19 @@ func (p *spParser) name() string {
 	return t.name()
 }
 
+func (p *spParser) shortName() string {
+	name := p.name()
+	if tooLong(name) {
+		p.fail(mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, name))
+	}
+	return name
+}
+
 // qualified reads [schema.]name.
 func (p *spParser) qualified() (schema, name string) {
-	name = p.name()
+	name = p.shortName()
 	if p.accept(".") {
-		return name, p.name()
+		return name, p.shortName()
 	}
 	if schema = p.s.schema; schema == "" {
 		p.fail(mysql.NewDefaultError(mysql.ER_NO_DB_ERROR))
@@ -403,7 +413,7 @@ func (p *spParser) parameters() string {
 			mode = strings.ToUpper(t.text)
 			p.i++
 		}
-		name := p.name()
+		name := p.shortName()
 		c := p.typed(name)
 		if _, twice := p.names.slots[strings.ToLower(name)]; twice {
 			p.failWith(1330, "Duplicate parameter: "+name)
@@ -682,12 +692,16 @@ func (p *spParser) block(label *spLabel) *spBlock {
 			if n.cursors[key] != nil {
 				p.failWith(1333, "Duplicate cursor: "+names[0])
 			}
-			q := p.sql()
+			at := p.i
+			q := p.sqlText(p.statementText(), true)
 			if q.st.into != nil {
 				p.failWith(1323, "Cursor SELECT must not have INTO")
 			}
-			if !isDML(q.st.node) {
-				p.failWith(1322, "Cursor statement must be a SELECT")
+			switch q.st.node.(type) {
+			case *ast.SelectStmt, *ast.SetOprStmt:
+			default:
+				p.i = at
+				p.syntax()
 			}
 			c := &spCursor{names[0], q}
 			n.cursors[key] = c
@@ -699,8 +713,12 @@ func (p *spParser) block(label *spLabel) *spBlock {
 			order(0)
 			c := p.typed(names[0])
 			var value *spExpr
-			if p.accept("DEFAULT") {
+			if p.accept("DEFAULT") { // which does not see the variables themselves
+				names, without := p.names, *p.names
+				without.slots = maps.Clone(names.slots)
+				p.names = &without
 				value = p.expr(";")
+				p.names = names
 			}
 			for _, name := range names {
 				own := *c
@@ -725,7 +743,7 @@ func (p *spParser) condition(named bool) *spCondition {
 		p.i++
 		p.accept("VALUE")
 		state := p.quoted()
-		if len(state) != 5 || strings.HasPrefix(state, "00") {
+		if len(state) != 5 || strings.Trim(state, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" || strings.HasPrefix(state, "00") {
 			p.failWith(1407, "Bad SQLSTATE: '"+state+"'")
 		}
 		return &spCondition{state: state}
@@ -735,7 +753,7 @@ func (p *spParser) condition(named bool) *spCondition {
 			p.syntax()
 		}
 		if n == 0 {
-			p.failWith(1597, "Incorrect CONDITION value: '0'")
+			p.failWith(1525, "Incorrect CONDITION value: '0'")
 		}
 		p.i++
 		return &spCondition{code: uint16(n)}
@@ -889,7 +907,7 @@ func (p *spParser) set() spNode {
 				continue
 			}
 		}
-		out = append(out, p.sqlText("SET "+p.until(",", ";")))
+		out = append(out, p.sqlText("SET "+p.until(",", ";"), false))
 		if !p.accept(",") {
 			return out
 		}
@@ -902,16 +920,18 @@ func (p *spParser) assign() {
 }
 
 // sql reads a statement that is executed as it is.
-func (p *spParser) sql() *spSQL {
+func (p *spParser) sql() *spSQL { return p.sqlText(p.statementText(), false) }
+
+func (p *spParser) statementText() string {
 	t := p.peek()
 	start := t.at
 	for p.peek().kind != 0 && p.peek().text != ";" {
 		p.i++
 	}
-	return p.sqlText(strings.TrimSpace(p.text[start:p.peek().at]))
+	return strings.TrimSpace(p.text[start:p.peek().at])
 }
 
-func (p *spParser) sqlText(text string) *spSQL {
+func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	l := &lexer{text: text}
 	first, second := l.next(), l.next()
 	inner := p.prog.kind != store.Procedure && p.prog.kind != ""
@@ -981,7 +1001,7 @@ func (p *spParser) sqlText(text string) *spSQL {
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
 		p.failWith(1336, "Dynamic SQL is not allowed in stored function or trigger")
 	case *ast.SelectStmt, *ast.SetOprStmt:
-		if st.into == nil {
+		if st.into == nil && !ofCursor {
 			p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
 		}
 	case *ast.ShowStmt, *ast.ExplainStmt:

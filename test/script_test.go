@@ -59,7 +59,7 @@ func TestScripts(t *testing.T) {
 				for n := range max(len(a), len(b)) {
 					a, b := strings.Join(a[min(n, len(a)):min(n+1, len(a))], ""), strings.Join(b[min(n, len(b)):min(n+1, len(b))], "")
 					if a != b {
-						t.Errorf("%s\nFunDB line %d: %s\nMySQL line %d: %s", w[i], n, a, n, b)
+						t.Errorf("statement %d: %s\nFunDB line %d: %s\nMySQL line %d: %s", i+1, w[i], n, a, n, b)
 						break
 					}
 				}
@@ -94,6 +94,7 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		start := len(out)
 		if len(cols) > 0 {
 			out = append(out, "  "+strings.ReplaceAll(strings.Join(cols, " | "), schema, "test"))
 		}
@@ -107,14 +108,19 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			}
 			line := make([]string, len(vals))
 			for i, v := range vals {
-				if line[i] = fmt.Sprintf("%q", v.String); !v.Valid {
+				text := strings.NewReplacer("ENGINE=InnoDB", "ENGINE=...", "ENGINE=FoundationDB", "ENGINE=...", "@`localhost`", "@`%`").Replace(v.String)
+				if line[i] = fmt.Sprintf("%q", text); !v.Valid {
 					line[i] = "NULL"
 				}
 			}
 			out = append(out, "  "+strings.Join(line, " | "))
 		}
 		if err := r.Err(); err != nil {
-			t.Fatalf("%s: %v", q, err)
+			var e *mysql.MySQLError
+			if !errors.As(err, &e) {
+				t.Fatalf("%s: %v", q, err)
+			}
+			out = append(out[:start], fmt.Sprintf("error %d", e.Number)) // MySQL can find it after some rows
 		}
 		r.Close()
 	}
