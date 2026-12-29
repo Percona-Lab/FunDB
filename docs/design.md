@@ -67,6 +67,10 @@ for each, and every condition attached to the first point where it can be checke
   (`a = b AND b = c`) are added first. `STRAIGHT_JOIN` fixes the order.
 * **Joins** look rows up through an index, with the reads for 128 rows in flight
   at once, or read a table once and join it by hash.
+* **`IN` and `EXISTS` can be joins.** The planner may compute the different values
+  that the subquery finds and join them like a table, at any place in the order. A
+  `DELETE ... WHERE id IN (SELECT ...)` then reads and locks only the rows it needs.
+  The other ways, a hash table or a subquery per row, stay in use where they cost less.
 * **Plans change while they run.** If a join has looked up so many rows that reading the
   whole table would have cost no more, it reads the table and goes on with a
   hash join. So a wrong estimate costs at most about twice the time. A subquery

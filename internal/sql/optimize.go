@@ -125,8 +125,8 @@ func (e *estimator) rows(n int) float64 {
 		}
 		return guessRows
 	}
-	if src.derived != nil && src.derived.estimate > 0 {
-		return src.derived.estimate
+	if src.derived != nil && src.derived.expected() > 0 {
+		return src.derived.expected()
 	}
 	if src.function != "" {
 		return 10
@@ -145,9 +145,9 @@ func (e *estimator) different(n, col int) float64 {
 	}
 	if d := src.derived; d != nil && col < len(d.out) {
 		if o := d.out[col]; len(d.group) == 1 && o.expr == d.group[0] || d.distinct && len(d.out) == 1 {
-			return max(d.estimate, 1)
+			return max(d.expected(), 1)
 		} else if o.src >= 0 && !d.sources[o.src].joined && d.planned != nil {
-			return max(min(d.planned.different(o.src, o.col), d.estimate), 1)
+			return max(min(d.planned.different(o.src, o.col), d.expected()), 1)
 		}
 	}
 	return max(e.rows(n)/3, 1)
@@ -234,6 +234,9 @@ func (e *estimator) share(n int, wanted func(*cond) bool) float64 {
 
 // guess is for conditions whose values are not known.
 func (e *estimator) guess(n int, c *cond) float64 {
+	if c.share > 0 {
+		return c.share
+	}
 	for _, k := range c.keys {
 		if k.src != n {
 			continue

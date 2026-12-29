@@ -115,7 +115,7 @@ func (p *planner) target(what string, refs *ast.TableRefsClause) (s *scope, fill
 	conds, s.changing = append(conds, s.viewConds...), ""
 	s.clause = "field list"
 	return s, func(where ast.ExprNode, order *ast.OrderByClause, limit *ast.Limit) error {
-		return s.rowsToChange(conds, fixed || len(s.block.sources) == 1, where, order, limit)
+		return s.rowsToChange(conds, fixed, where, order, limit)
 	}, err
 }
 

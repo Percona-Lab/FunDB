@@ -47,7 +47,7 @@ type rights struct {
 
 // SignIn sets who the session belongs to.
 func (s *Session) SignIn(l Login) {
-	s.login, s.acting, s.accesses = l, identity{name: l.Account}, nil
+	s.login, s.acting, s.accesses, s.lastAccess = l, identity{name: l.Account}, nil, nil
 }
 
 // accessIn returns the rights of whoever runs the current statement.
@@ -56,13 +56,17 @@ func (s *Session) accessIn(c *store.Catalog) *rights { return s.accessOf(c, s.ac
 func (s *Session) accessOf(c *store.Catalog, who identity) *rights {
 	c = c.Shared()
 	if s.accessFor != c || s.accesses == nil {
-		s.accessFor, s.accesses = c, map[identity]*rights{}
+		s.accessFor, s.accesses, s.lastAccess = c, map[identity]*rights{}, nil
+	}
+	if a := s.lastAccess; a != nil && a.identity == who {
+		return a
 	}
 	a := s.accesses[who]
 	if a == nil {
 		a = newAccess(c, who, s.login.Host)
 		s.accesses[who] = a
 	}
+	s.lastAccess = a
 	return a
 }
 

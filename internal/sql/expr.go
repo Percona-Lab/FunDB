@@ -51,6 +51,8 @@ type onceResult struct {
 	rows    [][]store.Value
 	byKey   map[string][]store.Value // of an unnested subquery
 	matches map[string][][]store.Row // of an unnested EXISTS
+	set     map[string]bool          // the rows as hash keys, for IN
+	nulls   bool                     // there are NULLs in rows
 	runs    atomic.Int64             // for single rows, before that
 	err     error
 }
@@ -84,6 +86,10 @@ type expr struct {
 	number *expr // the same as a date, for calculations
 	// equal are two columns that are the same if the expression is true.
 	equal []*expr
+	// up is, for a column of the enclosing block, what it is there.
+	up *expr
+	// semi is set for a subquery that can become a join.
+	semi *semi
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -154,6 +160,7 @@ type scope struct {
 	groupTexts []string           // of the expressions in GROUP BY
 	groupings  []func() error     // checks of GROUPING() once GROUP BY is known
 	found      int                // what nearest was for the aggregate function compiled last
+	members    int                // of the select list that an IN compares, while its subquery is compiled as matches
 	nearest    int                // the number of blocks between an aggregate function and the closest column in its argument, or -1
 }
 
@@ -324,7 +331,11 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 			if !at.inside {
 				at.loose = append(at.loose, looseColumn{src: src, col: col, name: n.OrigColName(), nested: true})
 			}
-			return &expr{typ: e.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
+			var up *expr
+			if depth == 1 {
+				up = e
+			}
+			return &expr{typ: e.typ, src: -1, deps: outerRef, up: up, eval: func(e *env) (store.Value, error) {
 				for range depth {
 					e = e.outer
 				}

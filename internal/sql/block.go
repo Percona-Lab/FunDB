@@ -66,6 +66,8 @@ type block struct {
 	// estimate is the expected number of rows of the result, cost that of
 	// computing it in microseconds.
 	estimate, cost float64
+	// rough tells that estimate does not take all conditions into account yet.
+	rough bool
 	// parallel tells that rows may be computed in any order and at once.
 	parallel bool
 	// extreme tells that the first row read answers MIN or MAX.
@@ -174,6 +176,8 @@ type cond struct {
 	// element of the list have to be true.
 	either [][]keyCond
 	col    place // that column
+	// share is the expected part of the rows it is true for, if known.
+	share float64
 }
 
 // keyCond compares columns of one source with values that do not depend on
@@ -674,7 +678,8 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		}
 	}
 	if unnest != nested {
-		if conds, keys = b.unnestConds(conds, unnest); keys == nil {
+		ok := false
+		if conds, keys, ok = b.unnestConds(conds, unnest); !ok || keys == nil && outer.members == 0 {
 			return nil, nil, nil
 		}
 	}
@@ -800,9 +805,14 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		return nil, nil, err
 	}
 	if unnest == matches { // the rows themselves count
+		var compared []*expr
+		for _, o := range b.out[:outer.members] {
+			compared = append(compared, o.expr)
+		}
+		b.match = append(compared, b.match...)
 		b.out, b.orderBy, b.distinct = nil, nil, false
 	}
-	if unnest != nested && !b.selfContained() {
+	if unnest != nested && (!b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
 		return nil, nil, nil
 	}
 	for _, o := range b.out {
@@ -857,9 +867,6 @@ func (b *block) join(conds []*cond, fixed bool) {
 	for i := range b.sources {
 		b.push(i, conds)
 	}
-	conds = b.infer(conds)
-	e := b.estimator(conds)
-	b.planned = e
 	wanted := 0.0
 	if b.limit != nil {
 		wanted = 1000 // unless it is a constant
@@ -871,9 +878,13 @@ func (b *block) join(conds []*cond, fixed bool) {
 		}
 		wanted = max(wanted, 1)
 	}
+	conds = b.infer(b.joinSubqueries(conds, fixed, wanted))
+	e := b.estimator(conds)
+	b.planned = e
 	b.estimate, b.cost = 1, 1
 	if len(b.order) > 0 {
 		plan := e.simple(fixed)
+		b.rough = plan != nil && plan.rows > 1
 		if plan == nil {
 			plan = e.search(fixed, wanted)
 		}
@@ -909,6 +920,17 @@ func (b *block) join(conds []*cond, fixed bool) {
 		b.sorted, b.reverse = b.pathOrder(first.path, b.order[0])
 	}
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
+}
+
+// expected returns how many rows the block should return. For a table that is
+// read alone this takes its conditions into account only now, because most such
+// statements do not need to know.
+func (b *block) expected() float64 {
+	if b.rough {
+		b.rough = false
+		b.estimate = min(b.estimate, b.planned.result(b.planned.size(b.order[0]), 0))
+	}
+	return b.estimate
 }
 
 // follow makes p the plan of the block.

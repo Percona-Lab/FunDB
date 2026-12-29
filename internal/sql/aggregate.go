@@ -571,20 +571,19 @@ type unnested struct {
 }
 
 // unnestConds removes conditions of the form "column = outer value" and groups
-// by their columns instead. No keys are returned if others refer to an
-// enclosing block.
-func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []*expr) {
+// by their columns instead. It fails if others refer to an enclosing block.
+func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []*expr, ok bool) {
 	for _, c := range conds {
 		if c.deps&outerRef == 0 {
 			rest = append(rest, c)
 			continue
 		}
 		if c.deps&perRow != 0 {
-			return nil, nil
+			return nil, nil, false
 		}
 		if len(c.keys) != 1 || c.keys[0].op != opcode.EQ || len(c.keys[0].cols) != 1 || len(c.keys[0].vals) != 1 || c.keys[0].deps != 0 {
 			if how == groups {
-				return nil, nil
+				return nil, nil, false
 			}
 			b.residual = append(b.residual, c)
 			continue
@@ -594,7 +593,7 @@ func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []
 		inner := &expr{typ: b.sources[src].cols[col].typ, deps: 1 << src, src: src, col: col,
 			eval: func(e *env) (store.Value, error) { return e.rows[src][col], nil }}
 		if b.sources[src].left || !hashable(inner.typ, k.vals[0][0].typ) {
-			return nil, nil
+			return nil, nil, false
 		}
 		if how == groups {
 			b.group = append(b.group, inner)
@@ -603,7 +602,7 @@ func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []
 		}
 		keys = append(keys, k.vals[0][0])
 	}
-	return rest, keys
+	return rest, keys, true
 }
 
 // selfContained reports whether the select list and ON conditions stay within
@@ -872,25 +871,27 @@ func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
 	if b.limit == nil && !b.grouped {
 		b.limit = constant(store.IntValue(1))
 	}
-	var all *unnested
-	if q, isSelect := x.Sel.(*ast.SubqueryExpr).Query.(*ast.SelectStmt); isSelect && b.correlated && !b.grouped && b.windows == nil &&
-		q.With == nil && q.Kind == ast.SelectStmtKindSelect && q.Limit == nil && q.LockInfo == nil {
-		m, keys, err := s.buildBlock(q, s, matches)
-		if err != nil {
-			return nil, err
-		}
-		if m != nil {
-			all = &unnested{block: m, keys: keys}
-		}
-	}
-	return &expr{typ: truthType, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
-		if all != nil && all.pays(b, e) {
-			found, err := all.exists(e)
-			return boolean(found != x.Not), err
-		}
+	single := func(e *env) (store.Value, error) {
 		rows, err := b.results(e, 1)
-		return boolean(len(rows) > 0 != x.Not), err
-	}}, nil
+		return boolean(len(rows) > 0), err
+	}
+	sm, err := s.allMatches(x.Sel, b, nil, single)
+	if err != nil {
+		return nil, err
+	}
+	r := &expr{typ: truthType, src: -1, deps: deps, eval: single}
+	if sm != nil {
+		r.eval = sm.truth.eval
+	}
+	if eval := r.eval; x.Not {
+		r.eval = func(e *env) (store.Value, error) {
+			v, err := eval(e)
+			return boolean(!truth(v)), err
+		}
+	} else {
+		r.semi = sm
+	}
+	return r, nil
 }
 
 func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
@@ -912,7 +913,11 @@ func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
 		}
 		colls[i], _, _ = mixed(l.typ, b.out[i].typ)
 	}
-	return &expr{typ: typ{kind: store.Int, truth: true, length: 1}, src: -1, deps: deps | depsOf(left), eval: func(e *env) (store.Value, error) {
+	simple := !b.correlated
+	for i, l := range left {
+		simple = simple && hashable(l.typ, b.out[i].typ)
+	}
+	r := &expr{typ: typ{kind: store.Int, truth: true, length: 1}, src: -1, deps: deps | depsOf(left), eval: func(e *env) (store.Value, error) {
 		vals := make([]store.Value, len(left))
 		for i, l := range left {
 			v, err := l.eval(e)
@@ -920,6 +925,12 @@ func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
 				return v, err
 			}
 			vals[i] = v
+		}
+		if simple {
+			found, done, err := b.contains(e, vals)
+			if done || err != nil {
+				return boolean(found != x.Not), err
+			}
 		}
 		rows, err := b.results(e, 0)
 		if err != nil {
@@ -949,5 +960,49 @@ func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
 			return store.Value{}, nil
 		}
 		return boolean(x.Not), nil
-	}}, nil
+	}}
+	switch {
+	case x.Not:
+	case b.correlated:
+		if r.semi, err = s.allMatches(x.Sel, b, left, r.eval); err != nil {
+			return nil, err
+		}
+	case simple && plainSelect(x.Sel) != nil && depsOf(left)&perRow == 0:
+		r.semi = &semi{block: b, keys: left, joins: true, exact: true}
+	}
+	return r, nil
+}
+
+// contains looks vals up in the result of an uncorrelated subquery. It is not
+// done if NULLs make the answer more difficult.
+func (b *block) contains(e *env, vals []store.Value) (found, done bool, err error) {
+	rows, err := b.results(e, 0)
+	if err != nil || len(rows) == 0 {
+		return false, true, err
+	}
+	key := func(vals []store.Value) (string, bool) {
+		var k []byte
+		for _, v := range vals {
+			if v.IsNull() {
+				return "", false
+			}
+			k = appendHashKey(k, v)
+		}
+		return string(k), true
+	}
+	x, r := e.execution, e.once(b)
+	x.mu.Lock()
+	if r.set == nil {
+		r.set = make(map[string]bool, len(rows))
+		for _, row := range rows {
+			if k, ok := key(row); ok {
+				r.set[k] = true
+			} else {
+				r.nulls = true
+			}
+		}
+	}
+	x.mu.Unlock()
+	k, ok := key(vals)
+	return ok && r.set[k], ok && (r.set[k] || !r.nulls), nil
 }

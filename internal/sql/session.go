@@ -32,10 +32,11 @@ type Session struct {
 	conn   *server.Conn // nil during the handshake
 	parser *parser.Parser
 
-	login     Login
-	acting    identity // whose rights count: those of the account or of a definer
-	accesses  map[identity]*rights
-	accessFor *store.Catalog // that accesses are for
+	login      Login
+	acting     identity // whose rights count: those of the account or of a definer
+	accesses   map[identity]*rights
+	accessFor  *store.Catalog // that accesses are for
+	lastAccess *rights        // the one used last
 
 	schema       string
 	autocommit   bool
