@@ -1,0 +1,19 @@
+# TiDB 8.5.8: PD and tidb-server on the router box, one TiKV per data node, one copy of the data
+global: {user: tidb, ssh_port: 22, deploy_dir: /tidb-deploy, data_dir: /tidb-data}
+server_configs:
+  tidb:
+    log.level: warn
+  tikv:
+    log.level: warn
+  pd:
+    replication.max-replicas: 1
+pd_servers:
+  - host: 10.77.0.10
+tidb_servers:
+  - host: 10.77.0.10
+    port: 4000
+tikv_servers:
+  - host: 10.77.0.11
+  - host: 10.77.0.12
+  - host: 10.77.0.13
+  - host: 10.77.0.14

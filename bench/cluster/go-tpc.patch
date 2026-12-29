@@ -1,0 +1,149 @@
+diff --git a/pkg/workload/base.go b/pkg/workload/base.go
+index 9f9eabf..15b89e7 100644
+--- a/pkg/workload/base.go
++++ b/pkg/workload/base.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"database/sql"
+ 	"math/rand"
++	"os"
+ 	"time"
+ 
+ 	"github.com/pingcap/go-tpc/pkg/util"
+@@ -28,6 +29,16 @@ func (t *TpcState) RefreshConn(ctx context.Context) error {
+ 		return err
+ 	}
+ 	t.Conn = conn
++	return initConn(ctx, conn)
++}
++
++// initConn runs GOTPC_INIT_SQL (if set) on a new worker connection, e.g. to
++// set a session parameter that a sharding proxy only accepts via SET.
++func initConn(ctx context.Context, conn *sql.Conn) error {
++	if q := os.Getenv("GOTPC_INIT_SQL"); q != "" && conn != nil {
++		_, err := conn.ExecContext(ctx, q)
++		return err
++	}
+ 	return nil
+ }
+ 
+@@ -40,6 +51,9 @@ func NewTpcState(ctx context.Context, db *sql.DB) *TpcState {
+ 		if err != nil {
+ 			panic(err.Error())
+ 		}
++		if err = initConn(ctx, conn); err != nil {
++			panic(err.Error())
++		}
+ 	}
+ 
+ 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
+diff --git a/tpcc/prepare.go b/tpcc/prepare.go
+index add8f80..d525c83 100644
+--- a/tpcc/prepare.go
++++ b/tpcc/prepare.go
+@@ -3,6 +3,8 @@ package tpcc
+ import (
+ 	"context"
+ 	"fmt"
++	"os"
++	"strconv"
+ )
+ 
+ type tpccLoader interface {
+@@ -17,6 +19,19 @@ type tpccLoader interface {
+ 	loadOrderLine(ctx context.Context, warehouse int, district int, olCnts []int) error
+ }
+ 
++// whRange limits loading to warehouses GOTPC_WH_LO..GOTPC_WH_HI (inclusive) so
++// each shard can be loaded directly with its own slice of a larger database.
++func whRange(warehouses int) (int, int) {
++	lo, hi := 1, warehouses
++	if v, err := strconv.Atoi(os.Getenv("GOTPC_WH_LO")); err == nil {
++		lo = v
++	}
++	if v, err := strconv.Atoi(os.Getenv("GOTPC_WH_HI")); err == nil {
++		hi = v
++	}
++	return lo, hi
++}
++
+ func prepareWorkload(ctx context.Context, w tpccLoader, threads, warehouses, threadID int) error {
+ 	// - 100,1000 rows in the ITEM table
+ 	// - 1 row in the WAREHOUSE table for each configured warehouse
+@@ -35,7 +50,8 @@ func prepareWorkload(ctx context.Context, w tpccLoader, threads, warehouses, thr
+ 	//  	* 900 rows in the NEW-ORDER table corresponding to the last 900 rows
+ 	//		  in the ORDER table for that district
+ 
+-	if threadID == 0 {
++	lo, hi := whRange(warehouses)
++	if threadID == 0 && os.Getenv("GOTPC_SKIP_ITEM") == "" {
+ 		// load items
+ 		if err := w.loadItem(ctx); err != nil {
+ 			return fmt.Errorf("load item faield %v", err)
+@@ -44,6 +60,9 @@ func prepareWorkload(ctx context.Context, w tpccLoader, threads, warehouses, thr
+ 
+ 	for i := threadID % threads; i < warehouses; i += threads {
+ 		warehouse := i%warehouses + 1
++		if warehouse < lo || warehouse > hi {
++			continue
++		}
+ 
+ 		// load warehouse
+ 		if err := w.loadWarehouse(ctx, warehouse); err != nil {
+@@ -65,6 +84,9 @@ func prepareWorkload(ctx context.Context, w tpccLoader, threads, warehouses, thr
+ 	for i := threadID % threads; i < districts; i += threads {
+ 		warehouse := (i/districtPerWarehouse)%warehouses + 1
+ 		district := i%districtPerWarehouse + 1
++		if warehouse < lo || warehouse > hi {
++			continue
++		}
+ 
+ 		// load customer
+ 		if err = w.loadCustomer(ctx, warehouse, district); err != nil {
+diff --git a/tpcc/workload.go b/tpcc/workload.go
+index 6c1983f..e800f3c 100644
+--- a/tpcc/workload.go
++++ b/tpcc/workload.go
+@@ -6,6 +6,8 @@ import (
+ 	"fmt"
+ 	"math"
+ 	"math/rand"
++	"os"
++	"regexp"
+ 	"sort"
+ 	"strings"
+ 	"sync"
+@@ -504,8 +506,32 @@ func prepareStmts(driver string, ctx context.Context, conn *sql.Conn, queries []
+ 	return stmts
+ }
+ 
++var rowInRe = regexp.MustCompile(`\(([a-z_]+(?:,\s*[a-z_]+)+)\)\s+IN\s+\(\s*((?:\(\?(?:,\?)*\),?\s*)+)\)`)
++
++// rewriteRowIn turns "(a, b) IN ((?,?),(?,?))" into "((a = ? AND b = ?) OR (a = ? AND b = ?))"
++// (same parameter order) for routers that reject row constructors; enabled by GOTPC_NO_ROW_IN.
++func rewriteRowIn(query string) string {
++	if os.Getenv("GOTPC_NO_ROW_IN") == "" {
++		return query
++	}
++	return rowInRe.ReplaceAllStringFunc(query, func(m string) string {
++		sub := rowInRe.FindStringSubmatch(m)
++		cols := strings.Split(sub[1], ",")
++		for i := range cols {
++			cols[i] = strings.TrimSpace(cols[i]) + " = ?"
++		}
++		one := "(" + strings.Join(cols, " AND ") + ")"
++		n := strings.Count(sub[2], "(")
++		parts := make([]string, n)
++		for i := range parts {
++			parts[i] = one
++		}
++		return "(" + strings.Join(parts, " OR ") + ")"
++	})
++}
++
+ func prepareStmt(driver string, ctx context.Context, conn *sql.Conn, query string) *sql.Stmt {
+-	stmt, err := conn.PrepareContext(ctx, convertToPQ(query, driver))
++	stmt, err := conn.PrepareContext(ctx, convertToPQ(rewriteRowIn(query), driver))
+ 	if err != nil {
+ 		fmt.Println(fmt.Sprintf("prepare statement error: %s", query))
+ 		panic(err)

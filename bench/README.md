@@ -1,7 +1,8 @@
 # FunDB compared with Percona Server
 
 Measured on 2026-12-28 with sysbench 1.0.20: its OLTP tests on one table of 1
-million rows, and [TPC-C](#tpc-c).
+million rows, and [TPC-C](#tpc-c). There is also a
+[comparison with Vitess and TiDB on a cluster](cluster/README.md).
 
 > The tests, measurements and this text were produced with an AI assistant and
 > only spot-checked by a person. They may contain mistakes.

@@ -136,6 +136,10 @@ tpcc-mysql needs a fix of its own: it writes 25 bytes into a client buffer of 24
 In a [comparison](bench/README.md#tpc-c) with 10 warehouses on one machine, FunDB
 completed about a third as many transactions per second as Percona Server 9.7.
 
+[On a cluster of 4 data nodes](bench/cluster/README.md) with 200 warehouses it was
+faster than Vitess (by 6 to 20%) and TiDB (by 31 to 60%). One Percona Server with as
+many vCPUs as the 4 nodes together was faster than all three.
+
 ## WordPress
 
 Use FunDB as the database server in `wp-config.php`; nothing else changes:

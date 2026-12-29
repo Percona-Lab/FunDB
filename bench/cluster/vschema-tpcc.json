@@ -1,0 +1,86 @@
+{
+ "sharded": true,
+ "vindexes": {
+  "num": {
+   "type": "numeric"
+  }
+ },
+ "tables": {
+  "warehouse": {
+   "column_vindexes": [
+    {
+     "column": "w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "district": {
+   "column_vindexes": [
+    {
+     "column": "d_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "customer": {
+   "column_vindexes": [
+    {
+     "column": "c_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "history": {
+   "column_vindexes": [
+    {
+     "column": "h_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "new_order": {
+   "column_vindexes": [
+    {
+     "column": "no_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "orders": {
+   "column_vindexes": [
+    {
+     "column": "o_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "order_line": {
+   "column_vindexes": [
+    {
+     "column": "ol_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "stock": {
+   "column_vindexes": [
+    {
+     "column": "s_w_id",
+     "name": "num"
+    }
+   ]
+  },
+  "item": {
+   "type": "reference"
+  },
+  "nation": {
+   "type": "reference"
+  },
+  "region": {
+   "type": "reference"
+  },
+  "supplier": {
+   "type": "reference"
+  }
+ }
+}
