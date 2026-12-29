@@ -284,7 +284,7 @@ func (s *scope) nested(n ast.ResultSetNode) (*operand, error) {
 		return nil, err
 	}
 	b := in.block
-	src := &source{joined: true, derived: b}
+	src := &source{joined: true, derived: b, outside: b.correlated}
 	at := map[place]int{}
 	for i, from := range b.sources {
 		for c, col := range from.cols {
@@ -456,7 +456,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		if n.Lateral {
 			src.lateral = sourcesOnly(d.outerDeps)
 			src.isLateral = d.correlated
+			src.outside = d.outerDeps&outerRef != 0
 		} else {
+			src.outside = d.correlated
 			s.contains(d)
 		}
 		var names []string

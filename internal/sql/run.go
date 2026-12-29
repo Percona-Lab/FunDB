@@ -126,8 +126,10 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	if err == errStop {
 		err = nil
 	}
-	if outer == nil {
+	if outer == nil { // subqueries may set it too, but the statement itself ends last
+		x.mu.Lock()
 		x.found = out.found
+		x.mu.Unlock()
 	}
 	return err
 }

@@ -126,6 +126,7 @@ type source struct {
 	// before it in FROM.
 	isLateral bool
 	lateral   uint64
+	outside   bool // derived reads enclosing blocks
 	qualified bool // columns are found only by "alias.name"
 	cols      []sourceColumn
 	used      []bool
@@ -172,6 +173,7 @@ type cond struct {
 	// derived conditions follow from others and need not be checked.
 	derived bool
 	unsafe  bool // to evaluate while planning
+	early   bool // may be checked for rows that will not be joined; set for hash joins
 	// either has, for an OR, what each part says about one column: all of one
 	// element of the list have to be true.
 	either [][]keyCond
@@ -895,6 +897,13 @@ func (b *block) join(conds []*cond, fixed bool) {
 		b.estimate, b.cost = e.result(plan.rows, wanted), plan.cost(1)
 	}
 	b.assign(conds, e.classes)
+	for _, src := range b.sources {
+		if src.once || src.whole != nil {
+			for _, c := range src.matching() {
+				c.early = !c.unsafe && (c.node == nil || harmless(c.node))
+			}
+		}
+	}
 	if !b.grouped && b.windows == nil {
 		for _, o := range b.out {
 			b.nested = b.nested || o.deps&perRow != 0

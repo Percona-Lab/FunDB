@@ -64,6 +64,12 @@ func TestSubqueriesAgainstMySQL(t *testing.T) {
 		}
 		not := pick("", "", "", "NOT ")
 		col := pick("a", "b", "d", "s", "id")
+		if r.IntN(8) == 0 { // the outer row is used inside FROM
+			from := fmt.Sprintf(pick("(SELECT k.a, k.b FROM t1 k WHERE k.b>%[2]s.b) %[1]s", "(SELECT %[2]s.a, k.b FROM t2 k) %[1]s",
+				"t2 k LEFT JOIN (SELECT a, b FROM t1 WHERE a>%[2]s.b) %[1]s ON %[1]s.b=k.b", "t2 k JOIN LATERAL (SELECT a, b FROM t1 WHERE a>%[2]s.b AND b>k.b) %[1]s"), in, outer)
+			return fmt.Sprintf(pick("%[1]s.a %[2]sIN (SELECT %[3]s.a FROM %[4]s)", "%[2]sEXISTS (SELECT 1 FROM %[4]s WHERE %[3]s.a=%[1]s.a)",
+				"%[2]s%[1]s.b<(SELECT MAX(%[3]s.b) FROM %[4]s WHERE %[3]s.a=%[1]s.a)"), outer, not, in, from)
+		}
 		switch r.IntN(6) {
 		case 0, 1:
 			return fmt.Sprintf("%sEXISTS (SELECT 1 FROM %s WHERE %s.%s=%s.%s AND %s)", not, table, in, col, outer, col, where)

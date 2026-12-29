@@ -64,7 +64,7 @@ func (s *scope) addCTE(src *source, c *cte) error {
 		if err := p.define(again, s.outer, c.recursive()); err != nil {
 			return err
 		}
-		src.derived, src.shared = again.block, false
+		src.derived, src.shared, src.outside = again.block, false, true
 		s.contains(again.block)
 	}
 	src.cols = slices.Clone(c.cols)

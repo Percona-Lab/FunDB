@@ -431,7 +431,7 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 	// Rows that fail the source's own conditions cannot match.
 	var own []*cond
 	for _, c := range src.matching() {
-		if c.deps == 1<<at && !c.unsafe && (c.node == nil || harmless(c.node)) {
+		if c.deps == 1<<at && c.early {
 			own = append(own, c)
 		}
 	}

@@ -101,7 +101,7 @@ func (s *scope) jsonTable(src *source, n *ast.SelectStmt, doc ast.ExprNode, spec
 	case t.kind != store.JSON && t.kind != store.Null && !t.isText():
 		return wrongJSONTableArgument()
 	}
-	src.lateral, src.isLateral = sourcesOnly(b.outerDeps), b.correlated
+	src.lateral, src.isLateral, src.outside = sourcesOnly(b.outerDeps), b.correlated, b.outerDeps&outerRef != 0
 	for _, c := range columns {
 		if src.column(c.Name) >= 0 {
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, c.Name)

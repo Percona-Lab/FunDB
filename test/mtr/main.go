@@ -50,6 +50,7 @@ var (
 type server struct {
 	cfg    *mysql.Config
 	others []*sql.DB // of connect
+	admin  *sql.DB   // to restore accounts
 	db     *sql.DB
 	conns  map[string]*sql.Conn
 	name   string
@@ -688,6 +689,34 @@ func needsTime(file string) bool {
 func reset(s *server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if s.admin == nil { // tests can lock root out
+		c, err := s.db.Conn(ctx)
+		if err == nil {
+			for _, q := range []string{"CREATE USER IF NOT EXISTS mtr_admin@localhost IDENTIFIED BY 'mtr'", "CREATE USER IF NOT EXISTS mtr_admin@'%' IDENTIFIED BY 'mtr'",
+				"GRANT ALL ON *.* TO mtr_admin@localhost, mtr_admin@'%' WITH GRANT OPTION"} {
+				if _, err = c.ExecContext(ctx, q); err != nil {
+					break
+				}
+			}
+			c.Close()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, s.name, err)
+			os.Exit(1)
+		}
+		cfg := s.cfg.Clone()
+		cfg.User, cfg.Passwd, cfg.DBName = "mtr_admin", "mtr", ""
+		connector, err := mysql.NewConnector(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, s.name, err)
+			os.Exit(1)
+		}
+		s.admin = sql.OpenDB(connector)
+	}
+	for _, q := range []string{"CREATE USER IF NOT EXISTS root@localhost", "ALTER USER root@localhost IDENTIFIED BY '' ACCOUNT UNLOCK",
+		"GRANT ALL ON *.* TO root@localhost WITH GRANT OPTION"} {
+		s.admin.ExecContext(ctx, q)
+	}
 	c, err := s.db.Conn(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, s.name, err)
@@ -714,7 +743,7 @@ func reset(s *server) {
 	}
 	c.ExecContext(ctx, "CREATE DATABASE test")
 	// The same accounts as in a new server.
-	rows, err = c.QueryContext(ctx, "SELECT user, host FROM mysql.user WHERE user NOT IN ('root','mysql.sys','mysql.session','mysql.infoschema') OR user='root' AND host NOT IN ('%','localhost')")
+	rows, err = c.QueryContext(ctx, "SELECT user, host FROM mysql.user WHERE user NOT IN ('root','mtr_admin','mysql.sys','mysql.session','mysql.infoschema') OR user='root' AND host NOT IN ('%','localhost')")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, s.name, err)
 		os.Exit(1)
@@ -729,7 +758,5 @@ func reset(s *server) {
 	for _, a := range drop {
 		c.ExecContext(ctx, "DROP USER "+a)
 	}
-	c.ExecContext(ctx, "CREATE USER IF NOT EXISTS root@localhost")
-	c.ExecContext(ctx, "GRANT ALL ON *.* TO root@localhost WITH GRANT OPTION")
 	c.Raw(func(any) error { return errBad })
 }

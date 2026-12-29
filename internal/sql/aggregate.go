@@ -605,8 +605,8 @@ func (b *block) unnestConds(conds []*cond, how unnesting) (rest []*cond, keys []
 	return rest, keys, true
 }
 
-// selfContained reports whether the select list and ON conditions stay within
-// the block.
+// selfContained reports whether FROM, the select list and ON conditions stay
+// within the block.
 func (b *block) selfContained() bool {
 	deps := uint64(0)
 	for _, o := range b.out {
@@ -618,6 +618,9 @@ func (b *block) selfContained() bool {
 	for _, s := range b.sources {
 		for _, c := range s.on {
 			deps |= c.deps
+		}
+		if s.outside {
+			return false
 		}
 	}
 	return deps&(outerRef|perRow) == 0
