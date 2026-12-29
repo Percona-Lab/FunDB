@@ -61,4 +61,4 @@ Most tests with many differences use something FunDB does not have: `HANDLER`,
 `EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, spatial columns, MyISAM's
 own behaviour, or transactions above 10 MB. A missing `CREATE TABLE` then makes every later
 statement on that table differ too. Others are a matter of how strict FunDB is; the
-[design document](../../docs/design.md#where-fundb-is-more-lenient-than-mysql) lists those cases.
+[architecture document](../../docs/architecture.md#where-fundb-is-more-lenient-than-mysql) lists those cases.

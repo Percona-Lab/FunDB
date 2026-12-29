@@ -1,0 +1,653 @@
+# FunDB architecture
+
+This document explains how FunDB is built and why: how a statement travels through the
+server, how tables become keys, how transactions and locks work on a store that never
+waits, and how the optimizer and parallel queries fit a query into FoundationDB's 5 seconds.
+
+It is meant for people who want to judge the design, change the code or understand what they
+see in production. For daily work see the [operations guide](operations.md), for changing the code the
+[developer guide](development.md).
+
+> This text, like FunDB's code, was written with an AI assistant and only spot-checked by a
+> person. It may contain mistakes; the code decides.
+
+**Contents:**
+[Overview](#overview) ·
+[Life of a statement](#life-of-a-statement) ·
+[Keys](#keys) ·
+[Sharding](#sharding) ·
+[Catalog and DDL](#catalog-and-ddl) ·
+[Transactions](#transactions) ·
+[Queries](#queries) ·
+[The optimizer](#the-optimizer) ·
+[Parallel execution](#parallel-execution) ·
+[Stored programs](#stored-programs) ·
+[Accounts and privileges](#accounts-and-privileges) ·
+[Types and text](#types-and-text) ·
+[Several servers](#several-servers) ·
+[Limits](#limits-and-where-they-come-from) ·
+[Differences from MySQL](#where-fundb-is-more-lenient-than-mysql)
+
+## Overview
+
+FunDB is a SQL layer: a stateless server that speaks the MySQL protocol and
+turns each statement into operations of one FoundationDB transaction.
+FoundationDB does storage, replication, sharding, recovery and concurrency
+control. It is a pinned git submodule, built from source and not modified.
+
+```mermaid
+flowchart LR
+  subgraph clients [Applications]
+    A1[MySQL client]
+    A2[MySQL client]
+  end
+  subgraph fundb [FunDB servers, any number, no state on disk]
+    F1["fundb<br/>protocol, SQL, row locks"]
+    F2["fundb"]
+  end
+  subgraph fdb [FoundationDB cluster]
+    P["Proxies and resolvers<br/>versions, conflict checks"]
+    T["Transaction logs<br/>durability"]
+    S1[(Storage server)]
+    S2[(Storage server)]
+    S3[(Storage server)]
+  end
+  A1 -- MySQL protocol --> F1
+  A2 -- MySQL protocol --> F2
+  F1 -- read version, commit --> P
+  F2 -- read version, commit --> P
+  P --> T
+  T --> S1 & S2 & S3
+  F1 -- reads --> S1 & S2 & S3
+  F2 -- reads --> S1 & S2 & S3
+```
+
+Three layers of Go code, each of which knows only the one below it:
+
+| Layer | Package | Does | Builds on |
+|---|---|---|---|
+| Server | `internal/server` | connections, logins, TLS | [go-mysql](https://github.com/go-mysql-org/go-mysql) for the protocol |
+| SQL | `internal/sql` | sessions, parsing, planning, execution, privileges, stored programs | [TiDB's MySQL parser](https://github.com/pingcap/tidb/tree/master/pkg/parser), [Vitess](https://github.com/vitessio/vitess) for collations |
+| Store | `internal/store` | keys, rows, catalog, DDL, transactions, row locks, statistics | FoundationDB's Go binding from the submodule |
+
+Go was chosen because FoundationDB ships a binding for it and because a
+complete MySQL grammar exists for it under a compatible license.
+
+### What FoundationDB gives, and what it does not
+
+| FoundationDB provides | FunDB adds |
+|---|---|
+| An ordered map from keys to values, up to 100 kB each | Tables, rows, indexes, types, constraints |
+| Strictly serializable transactions, checked at commit | MySQL's isolation levels, row locks that wait, savepoints |
+| Data split into shards, which it moves and replicates by itself | A key layout in which tables and indexes are contiguous ranges |
+| Snapshots that can be read for about 5 seconds | Plans and parallel reads that finish in that time |
+| One value, the metadata version, that comes with every read version | A catalog cache that is always checked and costs no round trip |
+
+It has no query language, no secondary indexes, no users and no waiting for locks.
+The rest of this document is about those.
+
+### What a server keeps in memory
+
+All of it can be lost at any time, and a new server starts empty:
+
+* the catalog, checked in every transaction
+* samples of tables, for the optimizer
+* row locks, `LOCK TABLES` and the list of connections
+* blocks of reserved `AUTO_INCREMENT` ids
+* session state: variables, prepared statements, definitions of temporary tables, the open transaction
+* a hash of each password that has logged in, so that later logins are fast
+
+## Life of a statement
+
+```mermaid
+flowchart TD
+  Q["Text or prepared statement<br/>Session.HandleQuery"] --> P["Parse<br/>own parser for stored programs, accounts and more,<br/>else TiDB's, with rewrite.go for what it lacks"]
+  P --> K{"SELECT, INSERT,<br/>UPDATE, DELETE?"}
+  K -- no --> O["Session.other<br/>SET, SHOW, DDL, transactions, ..."]
+  K -- yes --> C["Catalog of the last statement<br/>its check is already on its way"]
+  C --> L["Plan, or reuse the plan<br/>Session.planFor"]
+  L --> R["Run: read, join, group, sort<br/>writes go to a batch"]
+  R --> S{"A row changed after<br/>the read version?"}
+  S -- "yes: move to a newer version" --> C
+  S -- no --> V{"Catalog still<br/>the same?"}
+  V -- "no: start over" --> C
+  V -- yes --> W["Apply the batch to the transaction"]
+  W --> M["Autocommit: commit, or run again after a conflict"]
+  M --> E["Result to the client"]
+```
+
+1. **Connection.** Each connection has a goroutine and a `Session`. Another goroutine looks once a
+   second for clients that have gone while a statement runs, and ends that statement.
+2. **Parsing.** Some statements are parsed by FunDB itself (`spparse.go`, `spddl.go`,
+   `grants.go`): stored programs, accounts, `LOCK TABLES` and others. All others go to TiDB's parser. If that
+   fails, `rewrite.go` changes the text into an equivalent that it knows, such as for column lists of
+   derived tables.
+3. **Planning.** `planFor` keeps the plan with the statement. A plan is used again while the
+   catalog, the account's rights, the types of the parameters and the samples it was based on are the same.
+   Prepared statements and statements in stored programs profit from that.
+4. **Running.** Reads are sent as early as possible: the first data and the check of the catalog
+   arrive together, so using the catalog costs no round trip.
+5. **Writing.** A statement collects its writes in a `Batch`. They reach the transaction only if the
+   whole statement succeeds, so a failed one leaves its transaction usable, as in MySQL.
+6. **Retrying.** An autocommit statement that conflicts runs again, up to 30 times. One in an explicit
+   transaction reports error 1213, because only the application can repeat what came before.
+
+### Round trips
+
+The time of small statements is the time spent waiting for FoundationDB, so the number of
+waits in a row is what the code tries to keep low:
+
+| Statement | Waits, one after another |
+|---|---|
+| Point select, plan known | read version; row |
+| Select through a secondary index | read version; index entries; rows, all at once |
+| Autocommit `UPDATE` by primary key | read version; row; commit |
+| `INSERT` | as above; all checks for duplicates are sent at once. One more each 1,000 ids |
+| Join by index | one more per joined table and 128 rows, not per row |
+
+## Keys
+
+Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
+
+| Key | Value |
+|---|---|
+| `(ks, "m", "s", schema)` | marks a database |
+| `(ks, "m", "t", schema, table)` | definition of a table with its triggers, or of a view, JSON |
+| `(ks, "m", "p", schema, routine)` | stored procedure or function, JSON |
+| `(ks, "m", "u", user, host)` | account with its privileges, JSON |
+| `(ks, "m", "id")` | next id for tables and other objects |
+| `(ks, "a", table id)` | next AUTO_INCREMENT value |
+| `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
+| `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
+| `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
+| `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
+| `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
+
+A point select is one key read. A range on the primary key is one range read.
+Text appears in keys as its collation weights, so that equal text has equal keys
+and keys sort as MySQL sorts; the row keeps the text itself. `DECIMAL` keys hold
+up to 18 digits. A table without a primary key gets a hidden numeric one, or a real
+invisible one if `sql_generate_invisible_primary_key` is on. An index on an
+expression is an index on a hidden generated column. A definition, such as the text
+of a procedure, must fit into one value of 100 kB.
+
+A FoundationDB value holds 100 kB. A longer row is stored in parts, and its row
+key then holds only the length. An index on a column prefix, such as `name(10)`,
+holds the first 10 collation weights rather than characters, so that texts that
+are equal still share an entry; the condition is checked again on the row.
+
+### An example
+
+```sql
+CREATE TABLE users (id INT PRIMARY KEY, email VARCHAR(100), city VARCHAR(50),
+                    UNIQUE KEY (email), KEY (city));
+INSERT INTO users VALUES (7, 'ann@example.com', 'Oslo');
+```
+
+If the table got id 42, the row is stored as three pairs, written in one transaction:
+
+| Key | Value |
+|---|---|
+| `("fundb", "r", 42, 7)` | the version of the format, then column id, type and value of `email` and `city` |
+| `("fundb", "i", 42, 1, weights of "ann@example.com")` | the encoded primary key, 7 |
+| `("fundb", "i", 42, 2, weights of "Oslo", 7)` | empty |
+
+Some consequences:
+
+* An index holds weights, not text. A query that needs the text of an indexed column still reads the row;
+  one that needs only numbers, dates or the primary key can be answered from the index alone.
+* A unique index allows several NULLs, as in MySQL, so entries with a NULL have the primary key in the key.
+* Every row names its columns by id. This is why adding, dropping and renaming columns leaves rows alone.
+* Rows of a table are neighbours, sorted by primary key, as in InnoDB. Reading a range is one request that
+  returns many rows.
+
+## Sharding
+
+Nobody configures it. FoundationDB cuts the key space into shards of roughly 10 to 500 MB, depending
+on how large the database is, splits those that grow or are written to a lot, and moves them so that all
+storage servers have about as much data and load. Tables, indexes and shards are independent of each other: a small table
+shares a shard with others, a large one has many.
+
+What an application can influence is which keys are hot:
+
+* **Growing keys.** Rows with an `AUTO_INCREMENT` key are all inserted at the end of the table, so one
+  shard, and the few servers that hold it, get all inserts into it. A primary key that starts with something else, such as
+  a customer, spreads them. The same is true of an index on the time of insertion.
+* **Hot rows.** A row that every transaction updates lets only one of them commit at a time.
+  Sharding does not help, but row locks make the transactions wait instead of failing.
+
+## Catalog and DDL
+
+Each server caches the catalog. Every transaction reads FoundationDB's
+metadata version, which arrives with the read version at no extra cost, and
+reloads the catalog if it changed. DDL changes that key and the
+definitions of the tables concerned. A transaction that writes also checks, when
+it commits, that the definitions of the tables it used are still the same.
+So DDL aborts write transactions that used the same table and no others, and
+autocommit statements then retry on their own.
+
+`CREATE INDEX` does not block writes. Writers maintain the new index from the
+first step, existing rows are indexed in small transactions that shrink when
+they conflict with writers, and then the index becomes public. If the server
+dies in between, `SHOW CREATE TABLE` shows the index as being built; drop it
+and create it again.
+
+`ALTER TABLE` changes only the definition if every stored row is valid under the
+new one: columns have ids, so adding, dropping, moving and renaming them leaves
+rows alone, and a row without a column yields the default from the time it was
+added. New indexes are then built as above. Other changes rewrite the table in the
+same transaction, which limits them to 8 MB of rows.
+
+**Temporary tables** have their definition in the session's memory and their rows
+in FoundationDB. The session sees the catalog with its own tables laid over it.
+Rows are removed when the table is dropped or the connection ends. If a server
+stops abruptly, the rows of its temporary tables stay behind unused.
+
+This is how `CREATE INDEX` runs:
+
+```mermaid
+sequenceDiagram
+  participant D as CREATE INDEX
+  participant F as FoundationDB
+  participant W as Writers, on any server
+  D->>F: definition with the index in state "building"
+  Note over W: the next transaction sees the new catalog
+  W->>F: rows, and entries of the new index
+  loop up to 2,000 rows per transaction
+    D->>F: read rows, write their entries
+    Note over D,W: if both touched a row, one of them runs again
+  end
+  D->>F: state "public"
+  Note over W: queries use the index
+```
+
+## AUTO_INCREMENT
+
+Each server reserves ids in blocks of 1,000. With one server ids are
+consecutive, which sysbench relies on. With several servers, or after a
+restart, there are gaps, and ids do not follow insertion order across servers.
+
+## Transactions
+
+An explicit transaction is one FoundationDB transaction, unless it has to move
+to a newer read version (below). An autocommit statement runs in its own
+transaction and is retried on conflict.
+
+* **REPEATABLE READ** (default) reads from the snapshot at the start of
+  the transaction (InnoDB takes it at the first read). As in
+  InnoDB, `UPDATE`, `DELETE`, `INSERT` and `SELECT ... FOR UPDATE` work on the
+  latest committed rows instead. **SERIALIZABLE** also checks every plain read at
+  commit. **READ COMMITTED** starts every statement from a new snapshot, and
+  **READ UNCOMMITTED** means the same.
+* A savepoint is a position in the transaction's list of writes. `ROLLBACK TO`
+  undoes the later ones. Locks taken since then stay until the transaction ends.
+* A statement's writes are collected first and applied only if all of it
+  succeeds, so a failed statement leaves its transaction usable, as in MySQL.
+* If contact is lost during a commit, FoundationDB cannot say whether it took
+  effect. FunDB returns error 1180 rather than risk applying a statement twice.
+
+FoundationDB's limits apply: 5 seconds and 10 MB per transaction.
+
+| Isolation level | Plain `SELECT` | Statements that write or lock |
+|---|---|---|
+| `REPEATABLE READ` | snapshot from the start of the transaction, plus its own changes | latest committed rows |
+| `READ COMMITTED`, `READ UNCOMMITTED` | new snapshot for every statement | latest committed rows |
+| `SERIALIZABLE` | as `REPEATABLE READ`, and checked at commit | latest committed rows |
+
+### Row locks
+
+FoundationDB never waits: of two transactions that change a row, the second to
+commit fails. In TPC-C, where every order updates one of ten district rows, that
+failed about a third of all transactions. So each FunDB server keeps row locks in
+memory. Statements that change rows, or read them `FOR UPDATE`, lock them until
+the transaction ends, and others wait.
+
+The locks only avoid pointless conflicts. FoundationDB still checks everything
+such statements have read, including ranges, so results are also correct when
+several FunDB servers change the same rows; those conflicts surface as error 1213.
+
+A transaction that has waited holds a read version from before the other's
+commit, and could no longer commit itself. It therefore moves on:
+
+1. What it has read so far for writing is checked by a FoundationDB transaction
+   that has the same read conflicts and no data. If that commits, the reads are
+   still valid at its commit version.
+2. A new FoundationDB transaction starts just before that version, with the earlier writes
+   and read conflicts, and the waiting statement runs again there.
+3. Plain `SELECT`s stay in the old transaction, which also receives later writes,
+   so they see the original snapshot plus the transaction's own changes.
+
+The same happens without waiting if a row was changed since the transaction
+began. A server knows this from the commit versions of its own recent writes.
+
+A wait that would close a circle ends at once with error 1213. Other waits end
+after 50 seconds with error 1205, MySQL's default. There are no gap locks: rows
+appearing in a range that was read for writing cause error 1213 at commit.
+
+`SKIP LOCKED` leaves out rows that are locked on the same server, and the transaction then
+does not depend on the range it searched, so that several workers can take jobs from a
+table without conflicts. Foreign key checks take no row locks: if one transaction adds a
+child while another deletes its parent, the second to commit gets error 1213.
+
+`LOCK TABLES` and the list of connections are kept per FunDB server too. `GET_LOCK()`
+locks are keys in FoundationDB with a lease of 10 seconds that the holder renews, so
+they work across servers and end if a server dies.
+
+Here two transactions update the same row, as in TPC-C:
+
+```mermaid
+sequenceDiagram
+  participant A as Transaction A
+  participant L as Row locks of the server
+  participant B as Transaction B
+  participant F as FoundationDB
+  A->>F: read version 100
+  B->>F: read version 100
+  A->>L: lock district 5
+  B->>L: lock district 5
+  Note over B: waits
+  A->>F: commit, becomes version 120
+  A->>L: release, remember 120 for the row
+  L-->>B: granted, but the row is newer than 100
+  B->>F: commit only the read conflicts so far
+  F-->>B: valid at version 130
+  Note over B: new transaction at 129 with the earlier writes
+  B->>F: read district 5 again, update, commit
+```
+
+The version of the last change is kept in a table of about a million slots that rows share by
+their hash. Two rows in one slot cost an unnecessary move to a newer version and nothing else.
+
+Locks end with the transaction, not with FoundationDB's 5 seconds. A client that stays idle in a transaction
+keeps others waiting, although it can no longer commit.
+
+## Queries
+
+Expressions are type-checked and compiled to Go closures. A `SELECT` becomes a
+query block: its tables in the order they are read, a primary key or index range
+for each, and every condition attached to the first point where it can be checked.
+
+How a block runs:
+
+1. Conditions that read no table are checked first; if one is false, nothing is read.
+2. The first table is read along its primary key or an index.
+3. Each further table is joined by one of the methods below, for up to 128 rows at a time.
+4. Conditions with subqueries that depend on the row come last, many rows at once, because each of them waits
+   for reads of its own.
+5. Rows are grouped, sorted and cut to `LIMIT` in memory, unless the order of an index already does that.
+
+Joins look rows up through an index, with the reads for 128 rows in flight
+at once, or read a table once and join it by hash. `LIMIT`, `MIN` and `MAX` stop reading early if an index has the right order.
+
+`ONLY_FULL_GROUP_BY` follows functional
+dependencies through keys, equalities, views and generated columns, as MySQL does.
+
+### Subqueries
+
+There are five ways to run one, and the planner chooses by cost:
+
+| Way | When |
+|---|---|
+| Once, result kept | the subquery does not depend on the outer row |
+| As a hash table | `IN` with many rows to test |
+| As a join | `IN` and `EXISTS` with few different values |
+| For all outer values at once | correlated subqueries with equalities, many outer rows |
+| Per row, results remembered | other correlated subqueries |
+
+* **`IN` and `EXISTS` can be joins.** The planner may compute the different values
+  that the subquery finds and join them like a table, at any place in the order. A
+  `DELETE ... WHERE id IN (SELECT ...)` then reads and locks only the rows it needs.
+  The other ways, a hash table or a subquery per row, stay in use where they cost less.
+* **Results of subqueries are remembered** for the outer values they were computed for,
+  as PostgreSQL's Memoize does for joins, unless values hardly ever repeat.
+
+Views are merged into the query where MySQL would merge them, and computed first
+otherwise. Derived tables are blocks of their own, into which conditions of the outer query are moved, so that they
+can use an index there. A `WITH` is computed as it is written, once for all its uses; a condition that is
+to use an index belongs inside it.
+
+`SHOW` and `information_schema` are lists computed from the catalog, which the
+same executor filters and sorts. Row counts and sizes in them are FoundationDB's
+estimates, as are the row counts of `EXPLAIN`.
+
+## The optimizer
+
+The optimizer does not imitate MySQL's. What makes a query slow is different here: there is no buffer pool
+and there are no pages, but every read is a request over the network, and hundreds of
+them can be under way at once.
+
+### Where estimates come from
+
+Statistics are a sample of each table's rows, which a server reads in
+a few milliseconds when it first needs it and again when the table has changed.
+The planner evaluates the conditions of the query on the sampled rows,
+so conditions that depend on each other, `LIKE` and expressions are estimated as well as
+simple ones. Row counts come from FoundationDB. Nobody has to run `ANALYZE`.
+
+A sample has about 1,000 rows. Tables below 2 MB are read completely, for others 16 places are
+chosen at keys that FoundationDB names, and neighbours are read there. For each index the sample also tells how many different
+values its first one, two, ... columns have, and for values with many rows FunDB asks FoundationDB how large
+their ranges are.
+
+While a table is used, its sample is compared every 5 seconds with the number of rows this server has changed and with
+the size that FoundationDB reports. If either has moved by about a fifth, a new sample is taken in the background; after
+changes to more than half of the rows the next query waits for it. `ANALYZE TABLE` makes the next query take one. The
+sample is per server and never stored, so writes have nothing to maintain.
+
+### What things cost
+
+Costs are microseconds, measured with small rows (`optimize.go`):
+
+| Work | Cost |
+|---|---:|
+| A round trip that everything after it waits for | 300 |
+| One more range read among others that are under way | 18 |
+| One more row by its key, likewise | 11 |
+| A row that a range read returns | 0.8, and 0.005 per byte |
+| Putting a row into a hash table, looking one up | 0.5, 0.4 |
+
+So a row found through an index costs as much as about a dozen that a scan returns, and one wait as much
+as a scan of several hundred rows.
+
+Costs are times on all cores. Large scans get about 8 times faster with 16 cores,
+single lookups only about twice, because they keep FoundationDB's client busy. So
+large joins scan and hash where a single core would have used an index.
+A query below 3 ms runs on one core.
+
+### Join order and join methods
+
+The join order is found by dynamic programming over sets of tables, keeping the
+best 128 plans of each size. Conditions that follow from others
+(`a = b AND b = c`) are added first. `STRAIGHT_JOIN` fixes the order.
+
+For each table and each set of tables before it there are these ways to join, and the cheapest is kept:
+
+* look rows up through the primary key or an index, 128 rows at a time
+* read the table once and match rows by hash
+* look up, but be ready to change to the hash join
+
+### When estimates are wrong
+
+Plans change while they run. If a join has looked up so many rows that reading the
+whole table would have cost no more, it reads the table and goes on with a
+hash join. So a wrong estimate of this kind costs at most about twice the time. A subquery
+that refers to the outer query changes in the same way from running per row
+to computing the result for all values at once.
+
+### Keeping plans
+
+A plan is made with the cached catalog. The catalog version arrives with the
+first data, and the statement starts over if it does not match. A prepared statement keeps its plan until the catalog,
+the rights of the account, the types of the parameters or the samples change; a plan for text sent as a query is used once.
+
+### Sources
+
+* A sample instead of histograms: Leis et al.,
+  [Cardinality Estimation Done Right](https://www.cidrdb.org/cidr2017/papers/p9-leis-cidr17.pdf), CIDR 2017
+* Queries cut along the key space, batches of lookups for joins, and starting over
+  invisibly: [Spanner: Becoming a SQL System](https://research.google/pubs/spanner-becoming-a-sql-system/), SIGMOD 2017
+* Costs that include where data is:
+  [CockroachDB](https://www.cockroachlabs.com/docs/v24.1/cost-based-optimizer) and
+  [YugabyteDB](https://www.yugabyte.com/blog/yugabytedb-cost-based-optimizer/), whose batched nested loops are
+  close to FunDB's lookups
+* Two-phase aggregation: [TiDB's MPP mode](https://docs.pingcap.com/tidb/dev/explain-mpp/)
+* Remembering results per outer value: PostgreSQL's
+  [Memoize](https://www.postgresql.org/docs/current/runtime-config-query.html#GUC-ENABLE-MEMOIZE)
+
+## Parallel execution
+
+All cores work on one query if it costs more than a few milliseconds. The first
+table is cut into pieces of about the same size at keys that FoundationDB names, and
+many are read at once, so all storage servers work at the same time. Workers read the same version of the data,
+join, filter and aggregate their piece, and share hash tables. The results are put
+together in the order of the pieces, so they are the same as with one worker.
+This happens within one FunDB server; several servers do not work on one query.
+
+```mermaid
+flowchart LR
+  subgraph q [One query, one read version]
+    K["Split the first table at keys<br/>from the statistics"] --> P1 & P2 & P3 & P4
+    P1["worker: read a piece,<br/>join, filter, aggregate"] --> G
+    P2["worker"] --> G
+    P3["worker"] --> G
+    P4["worker"] --> G
+    G["Put results together<br/>in the order of the pieces"]
+    H[("Shared hash tables")] -.-> P1 & P2 & P3 & P4
+  end
+  S1[(Storage server)] --> P1 & P2
+  S2[(Storage server)] --> P3 & P4
+```
+
+* There are 4 pieces per core, so that uneven pieces even out, and twice as many workers as cores,
+  because workers also wait.
+* If the first table is too small to split, tables are joined until there are enough rows to
+  share out.
+* With several FoundationDB client threads, workers read through all of them at the same version. This matters:
+  one client thread can receive less than the storage servers can send.
+* Every worker can read everything, so rows never move between workers. Databases whose nodes own
+  the data need such exchanges; FunDB would need them only if several servers worked on one query.
+
+These run on one core: queries that lock rows, queries that can stop early at a `LIMIT` because an index has the
+right order, subqueries that run per row, and expressions whose order matters, such as stored functions and `@a := @a + 1`.
+A transaction that has changed something reads through one client thread, because only that one sees the changes.
+
+## Stored programs
+
+Procedures, functions and triggers are parsed by FunDB, stored as text in the catalog and compiled when first
+called. They run inside the server; each of their statements is planned like any other and
+keeps its plan. A function or trigger belongs to the statement that called it: if that has to run again,
+its effects on tables and variables are undone first. A result set of a procedure goes to the client at once.
+
+## Accounts and privileges
+
+Accounts and their privileges are part of the catalog, one FoundationDB key each. That
+has two effects. Checks are free: they are made when a statement is planned, a plan is
+kept together with the rights it was made for, and a change of either makes
+a new plan. And changes count at once on all servers, because each transaction
+notices that the catalog has changed, see [above](#catalog-and-ddl).
+
+Every table a query names carries a guard, which knows what the account may do with
+the table and each column. A view adds a guard for the view itself, and what is in it is
+checked with the rights of its definer or invoker. A column nobody may read is
+an error where it is used, not where it is listed. `SHOW` and `information_schema` work on
+a copy of the catalog without what the account may not see.
+
+FunDB stores password hashes in MySQL's formats and never passwords. It checks
+logins itself rather than with the protocol library. For `caching_sha2_password`, a server
+remembers in memory a double SHA-256 of the password after the first login, as MySQL
+does, so that later logins need not compute the slow hash. Users that do not
+exist go through the same exchange as others. `SHOW PROCESSLIST` hides passwords.
+
+On the network there are two separate borders. Clients authenticate to FunDB, with or without TLS.
+FunDB is an ordinary client of FoundationDB, which has no users: whoever reaches its ports can read and
+write everything. The [operations guide](operations.md#security) tells what to protect.
+
+## Types and text
+
+Text has one character set, utf8mb4, and five collations: `utf8mb4_0900_ai_ci`
+(default), `utf8mb4_0900_as_ci`, `utf8mb4_0900_as_cs`, `utf8mb4_0900_bin` and
+`utf8mb4_bin`. The weight tables come from
+[Vitess](https://github.com/vitessio/vitess) and are MySQL's own. Names of similar
+Unicode collations are accepted and mean the closest of these. `BINARY`, `VARBINARY`
+and `BLOB` columns hold bytes and are compared as such.
+
+Each value in memory is a `store.Value`: a kind, a number and a string. Expressions are compiled to Go closures
+that take the current rows and return such a value; their types are found while planning, by MySQL's rules, because clients see
+them in the result.
+
+`TIMESTAMP` values and defaults are stored in UTC and shown in the session's
+`time_zone`.
+
+## Several servers
+
+Any number of FunDB servers can work on one keyspace. They do not know of each other and exchange
+everything through FoundationDB:
+
+| Shared by all servers | How they learn of it |
+|---|---|
+| Rows | each transaction reads the latest version |
+| Tables, views, routines, accounts | metadata version, in every transaction |
+| `GET_LOCK()` | keys with a lease of 10 seconds, renewed every 2 |
+| Conflicts between transactions | FoundationDB, at commit: error 1213 |
+
+| Per server | Consequence |
+|---|---|
+| Row locks, `LOCK TABLES` | transactions on two servers do not wait for each other; one fails with 1213 |
+| `SHOW PROCESSLIST`, `KILL` | see and end only connections to the same server |
+| `SET GLOBAL` | is lost when the server ends, and others do not have it |
+| `AUTO_INCREMENT` blocks | ids are unique but do not follow the order of insertion |
+| Samples | plans can differ for a while |
+
+For the same reason, an application with hot rows runs best if the transactions that touch the same rows use the same
+server.
+
+## Limits and where they come from
+
+| Limit | Reason |
+|---|---|
+| A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long |
+| It can write 10 MB, including keys and indexes | FoundationDB; a statement that needs more fails with error 1197 |
+| `ALTER TABLE` can rewrite 8 MB of rows | it runs in one transaction. Changes that need no rewrite have no limit |
+| A definition, such as the text of a procedure, takes 100 kB | it is one value |
+| A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
+| A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
+| All statements together use 60% of the memory | `-memory`. Sorting and grouping have no files to spill to |
+
+Statements may use 60% of the machine's memory together (`-memory` changes it). One
+that needs more fails with an error instead of ending the server.
+
+## Where FunDB is more lenient than MySQL
+
+FunDB accepts some statements that MySQL refuses, and gives the obvious result:
+
+* reading the changed table in a subquery (errors 1093 and 1443)
+* `LIMIT` in an `IN` subquery (1235)
+* using a temporary table twice in one query (1137)
+* `ALGORITHM` and `LOCK` clauses that MySQL cannot honour (1845, 1846); FunDB
+  ignores both
+* some date texts that are not dates, which count as such without an error (1525)
+
+`updatable_views_with_limit = NO` has no effect. An `INSERT` through a view on several
+tables does not check the conditions of `WITH CHECK OPTION` that involve the other
+tables; what MySQL answers there depends on the row it read last.
+`CAST(x AS CHAR BINARY)` gives a binary string, because the parser does not
+tell it from `CAST(x AS BINARY)`.
+
+## Performance notes
+
+* The client library has one network thread per loaded copy, and it is the
+  first bottleneck. `-fdb-client-threads` loads several copies.
+* Go's garbage collector releases FoundationDB handles in bursts that stall the
+  network thread, so FunDB collects less often than Go's default (`GOGC=400`).
+* The likely next step is a small C shim for the hot path, which would release
+  handles at once and make fewer calls between Go and C.
+
+## How correctness is checked
+
+`test/engine_test.go` and `test/mysql_test.go` run the same random statements on
+FunDB and a MySQL server and compare rows, column types and final table contents.
+`test/script_test.go` runs the scripts in `test/testdata` and compares every
+outcome with the one recorded from MySQL 8.4. `test/lock_test.go` plays scenarios with several
+sessions. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
+[test/regression](../test/regression/README.md) runs all of it together with benchmarks. The
+[developer guide](development.md#tests) has the details.

@@ -1,0 +1,17 @@
+# FunDB documentation
+
+| Document | For whom | Answers |
+|---|---|---|
+| [README](../README.md) | everyone | What works, what does not, how to try it, how fast it is |
+| [Architecture](architecture.md) | those who judge or change the design | How a statement travels, how data is stored, how transactions, locks, the optimizer and parallel queries work |
+| [Developer guide](development.md) | those who change the code | How to build, where things are, rules and recipes, tests, debugging |
+| [Operations guide](operations.md) | those who run it | Installing, options, sizing, availability, monitoring, backup, upgrades, security, troubleshooting |
+| [Benchmarks](../bench/README.md) and [cluster comparison](../bench/cluster/README.md) | those who compare | Measurements, how they were made, what limits speed |
+| [Regression suite](../test/regression/README.md), [MySQL's test suite](../test/mtr/README.md) | those who test | What is tested, how to run it, what still differs |
+
+**In a hurry?**
+
+* Try it: [build and run](../README.md#build-and-run)
+* An error you do not understand: [troubleshooting](operations.md#troubleshooting)
+* "Can it do X?": [what works](../README.md#what-works) and [limits](architecture.md#limits-and-where-they-come-from)
+* Your first change: [recipes](development.md#recipes)

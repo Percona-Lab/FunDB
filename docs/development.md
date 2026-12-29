@@ -1,0 +1,343 @@
+# FunDB developer guide
+
+How to build FunDB, find your way in the code, change it and be sure that it still works. Read
+[the architecture](architecture.md) first, at least its overview and the life of a statement.
+
+> This text, like FunDB's code, was written with an AI assistant and only spot-checked by a
+> person. It may contain mistakes; the code decides.
+
+**Contents:**
+[Build](#build) ·
+[Daily work](#daily-work) ·
+[Map of the code](#map-of-the-code) ·
+[Rules](#rules-that-keep-it-correct) ·
+[Recipes](#recipes) ·
+[Tests](#tests) ·
+[Debugging](#debugging) ·
+[Performance work](#performance-work) ·
+[Updating FoundationDB](#updating-foundationdb) ·
+[Contributing](#contributing)
+
+## Build
+
+You need Linux on x86-64, Docker, a C compiler and the Go version named in `go.mod`.
+
+```bash
+git clone https://github.com/Percona-Lab/FunDB && cd FunDB
+make fdb       # FoundationDB, once: fdbserver, fdbcli and libfdb_c in build/fdb/dist
+make build     # bin/fundb
+```
+
+`make fdb` runs `scripts/build-foundationdb.sh`. It fetches the submodule, refuses to work on changed
+sources and builds in FoundationDB's official build image, with the source mounted read-only. It needs about 2 GB of memory per
+job; `JOBS=8 make fdb` limits them. You need it again only when the submodule moves.
+
+FunDB links to `libfdb_c` through cgo. The Makefile sets what that takes; to call `go` yourself, set it in your shell:
+
+```bash
+export CGO_CFLAGS="-I$PWD/build/fdb/dist/include"
+export CGO_LDFLAGS="-L$PWD/build/fdb/dist/lib -lfdb_c -Wl,-rpath,$PWD/build/fdb/dist/lib"
+```
+
+| Target | Does |
+|---|---|
+| `make build` | builds the server |
+| `make unit` | tests that need no cluster |
+| `make test` | unit and integration tests with the race detector, on a cluster it starts itself |
+| `make vet`, `make fmt` | `go vet`, `gofmt` |
+
+## Daily work
+
+```bash
+scripts/cluster.sh start /tmp/fundb-data            # FoundationDB, 9 processes from port 4500
+bin/fundb -cluster-file /tmp/fundb-data/fdb.cluster
+mysql -h127.0.0.1 -uroot                            # in another terminal
+scripts/cluster.sh stop /tmp/fundb-data             # the data stays; start uses it again
+```
+
+`cluster.sh start DIR [storage] [stateless] [logs]` sets the number of processes. For a smaller machine use
+`start DIR 1 1 1`. To try something without leaving anything behind:
+
+```bash
+scripts/with-cluster.sh COMMAND...     # sets FDB_CLUSTER_FILE, deletes the cluster afterwards
+FDB_TEST_PORT=14600 scripts/with-cluster.sh ...     # a second one at the same time
+```
+
+Several people or branches can share a cluster: `-keyspace NAME` separates their data. To start over, use another name, or
+`DROP DATABASE`.
+
+The quickest check while you change something is a single test:
+
+```bash
+scripts/with-cluster.sh go test -count=1 ./test -run 'TestScripts/dates' -v
+```
+
+A MySQL 8.4 server next to FunDB is worth having, since "what does MySQL do?" is the most
+frequent question:
+
+```bash
+docker run -d --name my84 --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% \
+  mysql:8.4 --port=3307 --mysqlx=OFF
+```
+
+## Map of the code
+
+```
+cmd/fundb           flags, start and stop
+internal/server     connections, logins
+internal/sql        everything about SQL
+internal/store      everything about keys and transactions
+test                integration tests; mtr, wordpress, regression below it
+bench               sysbench, TPC-C, analytical queries, cluster comparison, results
+scripts             FoundationDB: build it, start it
+third_party         the FoundationDB submodule, never changed
+```
+
+### `internal/sql`
+
+| Topic | Files |
+|---|---|
+| Sessions | `session.go` (parse, plan, run, retry), `other.go` (all that is not DML), `variables.go`, `modes.go` (`sql_mode`), `prepare.go`, `limits.go` (KILL, timeouts, memory), `tablelocks.go`, `namelock.go` |
+| Parsing | `rewrite.go` (text that TiDB's parser lacks), `spparse.go` (own parser), `spddl.go` (statements that use it) |
+| Building a query | `from.go` (tables, joins), `block.go` (the plan of one SELECT), `views.go`, `cte.go`, `union.go`, `jsontable.go`, `window.go`, `dependency.go` (`ONLY_FULL_GROUP_BY`) |
+| Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |
+| Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
+| Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
+| Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
+| Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
+| Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
+| Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
+| Output | `show.go` (`SHOW`, `information_schema`), `errors.go`, `states.go` (SQLSTATE) |
+
+### `internal/store`
+
+| Topic | Files |
+|---|---|
+| Connection, transactions, loading the catalog | `store.go` |
+| Keys and definitions | `schema.go`: `keyspace` builds every key |
+| Encoding of rows and index entries | `row.go`, `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
+| Reading and writing rows | `dml.go`: `Scan`, `Batch` |
+| Row locks, moving to a newer version | `lock.go`; savepoints in `savepoint.go` |
+| DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
+| For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
+| Ids and names | `autoinc.go`, `namelock.go` |
+
+### Names worth knowing
+
+| Name | Is |
+|---|---|
+| `Session` | one connection |
+| `statement` | a parsed statement with its cached plan |
+| `planner` | turns the syntax tree into a plan |
+| `scope` | which columns and tables a name can mean at one place of a statement |
+| `block`, `source` | the plan of one SELECT, and one of its tables |
+| `cond` | one condition, with the tables it needs and how keys can use it |
+| `path` | an index or the primary key and the ranges to read of it |
+| `estimator`, `access` | what the optimizer knows of a block, and one way to read a table |
+| `expr`, `env` | a compiled expression, and the rows it is evaluated on |
+| `execution` | one run of a statement |
+| `running`, `piece` | one run of a block, and a part of it for one worker |
+| `store.Txn`, `store.Batch` | a transaction, and the writes of one statement |
+| `store.Catalog`, `store.Table` | immutable definitions |
+
+## Rules that keep it correct
+
+1. **FoundationDB's source is not changed.** What it cannot do is solved in FunDB.
+2. **Catalogs and definitions are immutable.** DDL makes new ones. Never write to a `store.Table` you got from a
+   catalog; other sessions use it.
+3. **A statement can run more than once.** Conflicts, a changed catalog and row locks all start it again. Whatever it
+   does outside its `Batch`, such as user variables and diagnostics, has to be undone or reset in `runDML`.
+4. **Reads for writing must be known to FoundationDB.** FunDB reads by snapshot and registers with `relyOn` what
+   a statement depends on. If you add a read whose result decides about a write, register it, or two transactions can break
+   a constraint together. Reads for a plain `SELECT` do not register anything.
+5. **Do not wait in a loop.** Send all reads, then wait for them. One wait costs as much as hundreds of rows.
+6. **Expressions run on many cores.** `eval` must not write to anything shared, unless it uses `execution.mu`. Expressions
+   whose order matters make the query serial.
+7. **Planning evaluates conditions on samples** (`execution.trial`). An expression with effects, or one that
+   reads tables, must not run there; see `harmless` and `errUnknown`.
+8. **Refuse what is not supported.** `unsupported("...")` is better than a wrong result. If a clause is accepted without
+   effect, the documentation has to say so.
+9. **MySQL's answer counts,** including the type of result columns, error codes and texts. Ask a server, not memory.
+10. **Passwords appear nowhere,** neither in logs nor in `SHOW PROCESSLIST`, nor in the text kept of a statement.
+11. **Nothing under another license comes into the repository.** MySQL's and WordPress' tests are GPL and are downloaded when they run.
+
+## Recipes
+
+### Add a function
+
+Functions that need only the values of their arguments are entries of `functions` in `functions.go`,
+`textfunc.go`, `times.go` or `jsonfunc.go`:
+
+```go
+"reverse": textFunction(1, 1, func(a values) string {
+	r := []rune(a[0].String())
+	slices.Reverse(r)
+	return string(r)
+}),
+```
+
+`textFunction(low, high, f)` takes the number of arguments, returns NULL if one of them is NULL, and derives length and collation of the
+result. There are others for numbers, bytes, times and functions that can fail. Functions that need more, such as the session, are
+cases in `scope.function` (`expr.go`); their names go into `otherFunctions`, too.
+
+Then add statements to `test/testdata/functions.sql`, record MySQL's answers and run them; see [below](#tests). Try NULL, empty text, wrong
+types, very large numbers, and look at the column's type.
+
+### Add a system variable
+
+Add it in `init` of `variables.go` with its default and limits. If it has an effect, read it where it is needed with
+`s.number(name)` or `s.isOn(name)`. If a plan depends on it, set `planner.volatile`, or the plan will be used again after it
+has changed.
+
+### Add a statement
+
+* If TiDB's parser knows it, add a case to `Session.other`, or to `Session.ddl` if it changes definitions.
+* If not, and it is close to one that it knows, let `rewrite.go` translate the text.
+* Otherwise parse it in `spParser.custom` and return a `customStatement` with what it does.
+
+Decide in `access.go` which privilege it needs, and in `other.go` whether it commits the open transaction.
+
+### Change what is stored
+
+Definitions are JSON. A new field with `omitempty` whose zero value means "as before" needs nothing else, and older servers
+ignore it. That is also the danger: they drop it when they write the definition again. So do not run old and new servers side by side while
+people use the new feature.
+
+Rows begin with a format number (`rowFormat`), and every value with a tag. Add tags at the end of the list and never give one a new
+meaning. `test/integration_test.go` calls `CheckTable` after every test, which compares rows with index entries.
+
+### Teach the optimizer something
+
+1. Find a query whose plan is wrong and look at the estimates: `EXPLAIN`, then the real numbers with `COUNT(*)`.
+2. Decide what is wrong: the number of rows (`share`, `different`, `perValue`), the cost (`ways`, `wall`), or a missing kind of plan.
+3. Change it and compare all analytical queries before and after, not only that one:
+   `bench/queries` runs them, and `test/regression/run.sh h ch ssb ds` compares with the last accepted times.
+4. Run TPC-C and sysbench, too. Planning time and small mistakes in estimates show there first: one such mistake once
+   halved TPC-C while every analytical query got faster.
+
+## Tests
+
+| What | Command | Needs |
+|---|---|---|
+| Unit tests | `make unit` | nothing |
+| Integration tests | `make test` | FoundationDB built |
+| The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 8.4 |
+| All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
+| MySQL's test suite | [test/mtr](../test/mtr/README.md) | MySQL 8.4 |
+| WordPress' tests | `test/wordpress/run.sh` | docker |
+| Everything, compared with last time | [`test/regression/run.sh`](../test/regression/README.md) | docker, sysbench |
+
+What the integration tests in `test` do:
+
+| File | Method |
+|---|---|
+| `script_test.go` | runs `testdata/*.sql`, one statement per line, and compares with what MySQL answered |
+| `engine_test.go`, `mysql_test.go` | the same random statements on FunDB and MySQL; rows, types and tables must be equal |
+| `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
+| `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
+| `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
+| `account_test.go` | logins, privileges, roles |
+
+### Scripts with recorded answers
+
+This is the easiest kind of test, and the one to prefer. Add statements to a file in `test/testdata`, let MySQL answer, and look at
+what it said before you commit it:
+
+```bash
+MYSQL_DSN='root@tcp(127.0.0.1:3307)/' scripts/with-cluster.sh go test ./test -run TestScripts/functions -record
+git diff test/testdata/functions.txt
+scripts/with-cluster.sh go test -count=1 ./test -run TestScripts/functions
+```
+
+### Random queries
+
+`subquery_test.go` writes other queries for every `FUNDB_TEST_SEED`. After changes to the planner run many of them, half with the race
+detector:
+
+```bash
+for s in $(seq 1 20); do
+  FUNDB_TEST_SEED=$s MYSQL_DSN='root@tcp(127.0.0.1:3307)/' \
+    scripts/with-cluster.sh go test -count=1 ./test -run TestSubqueriesAgainstMySQL || echo "seed $s"
+done
+```
+
+A difference is not always FunDB's fault. MySQL has bugs, too, so work out by hand what the right answer is.
+
+### Before a change goes in
+
+```bash
+make fmt vet test                               # minutes
+test/regression/run.sh                          # about 15 minutes on 16 cores
+test/regression/run.sh -accept h ch             # if new results are right and meant
+```
+
+`expected.tsv` belongs to the change: whoever reads it sees what got better or worse. Speeds in it are from one machine; they show
+large jumps, not a few percent.
+
+## Debugging
+
+**The plan.** `EXPLAIN` shows FunDB's own plan in MySQL's format. `rows` is what the planner expects. "Using parallel workers"
+means several cores. A slow query usually has a wrong number in `rows`.
+
+**A panic** ends the statement, not the server. The client gets "Internal error; see the server log"; the log has the stack.
+
+**Where time goes.** Start the server with `-debug-listen 127.0.0.1:6060`:
+
+```bash
+go tool pprof -top http://127.0.0.1:6060/debug/pprof/profile?seconds=10     # CPU
+curl -s 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=2'               # what everyone waits for
+go tool pprof -top http://127.0.0.1:6060/debug/pprof/heap                   # memory
+```
+
+The CPU of FoundationDB's client library appears as `runtime.cgocall` or not at all; `perf top -p PID` shows it.
+
+**What is stored.** `fdbcli` reads keys. All of them begin with the keyspace, as `\x02fundb\x00`:
+
+```bash
+build/fdb/dist/bin/fdbcli -C /tmp/fundb-data/fdb.cluster \
+  --exec 'getrange \x02fundb\x00\x02m\x00\x02t \x02fundb\x00\x02m\x00\x02u 10'     # definitions of tables
+```
+
+**The state of the cluster.** `fdbcli --exec 'status details'` shows the CPU of each process. The logs of FoundationDB are XML files in
+`DIR/logs`; `grep 'Severity="40"'` finds errors.
+
+**Conflicts.** If error 1213 comes up often, look for what the transactions have read for writing: ranges conflict as well as rows.
+`TestLocksAgainstMySQL` shows how to write down a scenario with several sessions.
+
+**Races.** Everything that touches the planner or parallel queries should pass
+`FUNDB_TEST_PARALLEL=1` with `-race`; the part `parallel` of the regression suite does that.
+
+## Performance work
+
+* Compare two versions **in turn on the same cluster and data**, several times: old, new, old, new. A single run
+  proves nothing, since results differ by a few percent and FoundationDB moves data in the background.
+* Do nothing else on that machine meanwhile, not even a build.
+* `bench/small.sh` shows in a few minutes that all benchmarks work; [bench/README.md](../bench/README.md) tells how the published numbers were
+  measured and lists what limits speed.
+* Costs in `optimize.go` are measured. If you change how rows are read, measure them again.
+* The client library's network thread is often the bottleneck. Look at it before Go code: one thread at 100% of a core is the sign.
+* Publish every setting that is not a default next to a result.
+
+## Updating FoundationDB
+
+```bash
+git -C third_party/foundationdb fetch --depth 1 origin main
+git -C third_party/foundationdb checkout FETCH_HEAD
+make fdb && make test
+git add third_party/foundationdb
+```
+
+The build image has to fit the source; `FDB_BUILD_IMAGE` names another one. The API version is a constant in
+`internal/store/store.go`. FunDB's code changes only if that is raised. Run the regression suite, then update the version named in
+`README.md`.
+
+Servers and client library must come from the same FoundationDB version, except for patch releases. How to do this
+for a running cluster is in the [operations guide](operations.md#upgrades).
+
+## Contributing
+
+* Keep changes small and say in the commit message what they do and why.
+* Tests and documentation belong to the same commit as the code.
+* Write comments for what the code cannot say: why something is done, and what would go wrong otherwise.
+* Report a bug with the smallest statements that show it, FunDB's answer, MySQL's answer and the output of `SELECT VERSION()`.
+* The license is Apache 2.0, as FoundationDB's.

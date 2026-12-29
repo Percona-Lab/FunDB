@@ -60,8 +60,8 @@ Differences that applications notice:
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
 * `FULLTEXT` keys are remembered but not built, and `MATCH` is not supported.
 * `EXPLAIN` shows FunDB's own plan, with the row counts that the planner estimated.
-  "Using parallel workers" means that the query uses all cores. `ALGORITHM` and `LOCK` in
-  DDL statements have no effect.
+  "Using parallel workers" means that the query uses all cores. Index hints such as `FORCE INDEX`, and
+  `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   rewrites them in one transaction, which works for up to 8 MB of rows.
 * A transaction can last 5 seconds and write 10 MB at most, which are
@@ -74,7 +74,8 @@ Differences that applications notice:
   rows, a conflict shows up as error 1213 at `COMMIT`; applications should run
   the transaction again, as they would after a MySQL deadlock.
 
-See [docs/design.md](docs/design.md) for how it all works.
+The [documentation](docs/README.md) tells [how it all works](docs/architecture.md), [how to run it](docs/operations.md)
+and [how to change it](docs/development.md).
 
 ## Build and run
 

@@ -25,10 +25,11 @@ docker run --rm -v "$ROOT:$ROOT" -v "$SRC:$SRC:ro" -w "$OUT" "$IMAGE" bash -c "
     -DBUILD_JAVA_BINDING=OFF -DBUILD_RUBY_BINDING=OFF \
     -DBUILD_SWIFT_BINDING=OFF -DBUILD_GO_BINDING=OFF -DBUILD_DOCUMENTATION=OFF \
     -DFORCE_ALL_COMPONENTS=OFF '$SRC'
-  ninja -j $JOBS fdbserver fdbcli fdb_c
+  ninja -j $JOBS fdbserver fdbcli fdb_c fdbbackup fdbmonitor
 "
 rm -rf "$OUT/dist"; mkdir -p "$OUT/dist/bin" "$OUT/dist/lib" "$OUT/dist/include/foundationdb"
-cp "$OUT/bin/fdbserver" "$OUT/bin/fdbcli" "$OUT/dist/bin/"
+cp "$OUT/bin/fdbserver" "$OUT/bin/fdbcli" "$OUT/bin/fdbbackup" "$OUT/bin/fdbmonitor" "$OUT/dist/bin/"
+for tool in fdbrestore backup_agent fdbdr dr_agent; do ln -s fdbbackup "$OUT/dist/bin/$tool"; done # it looks at its name
 cp "$OUT/lib/libfdb_c.so" "$OUT/dist/lib/"
 cp "$SRC"/bindings/c/foundationdb/*.h "$OUT/dist/include/foundationdb/"
 find "$OUT/bindings/c/foundationdb" -maxdepth 1 -name '*.h' -exec cp {} "$OUT/dist/include/foundationdb/" \;
