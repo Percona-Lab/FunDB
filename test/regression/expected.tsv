@@ -1,0 +1,1159 @@
+# part, check, right, of, speed on the machine it ran on; written by run.sh -accept
+ch	CH-benCHmark queries	1	1
+ch	CH-benCHmark queries: c1	1	1	74.6 ms
+ch	CH-benCHmark queries: c10	1	1	194.7 ms
+ch	CH-benCHmark queries: c11	1	1	110.1 ms
+ch	CH-benCHmark queries: c12	1	1	97.9 ms
+ch	CH-benCHmark queries: c13	1	1	22.4 ms
+ch	CH-benCHmark queries: c14	1	1	94.8 ms
+ch	CH-benCHmark queries: c15	1	1	158.0 ms
+ch	CH-benCHmark queries: c16	1	1	245.7 ms
+ch	CH-benCHmark queries: c17	1	1	101.0 ms
+ch	CH-benCHmark queries: c18	1	1	182.3 ms
+ch	CH-benCHmark queries: c19	1	1	138.4 ms
+ch	CH-benCHmark queries: c2	1	1	171.8 ms
+ch	CH-benCHmark queries: c20	1	1	127.2 ms
+ch	CH-benCHmark queries: c21	1	1	234.5 ms
+ch	CH-benCHmark queries: c22	1	1	46.6 ms
+ch	CH-benCHmark queries: c3	1	1	44.7 ms
+ch	CH-benCHmark queries: c4	1	1	575.4 ms
+ch	CH-benCHmark queries: c5	1	1	364.3 ms
+ch	CH-benCHmark queries: c6	1	1	41.3 ms
+ch	CH-benCHmark queries: c7	1	1	97.0 ms
+ch	CH-benCHmark queries: c8	1	1	92.9 ms
+ch	CH-benCHmark queries: c9	1	1	93.4 ms
+ch	go-tpc ch prepare	1	1	1 warehouse
+ds	TPC-DS queries	1	1
+ds	TPC-DS queries: ds1	1	1	33.8 ms
+ds	TPC-DS queries: ds10	1	1	333.7 ms
+ds	TPC-DS queries: ds11	1	1	71.6 ms
+ds	TPC-DS queries: ds12	1	1	12.0 ms
+ds	TPC-DS queries: ds13	1	1	17.2 ms
+ds	TPC-DS queries: ds14	1	1	366.8 ms
+ds	TPC-DS queries: ds14_1	1	1	385.3 ms
+ds	TPC-DS queries: ds15	1	1	33.4 ms
+ds	TPC-DS queries: ds16	1	1	15.6 ms
+ds	TPC-DS queries: ds17	1	1	22.5 ms
+ds	TPC-DS queries: ds18	1	1	23.6 ms
+ds	TPC-DS queries: ds19	1	1	5.3 ms
+ds	TPC-DS queries: ds2	1	1	350.1 ms
+ds	TPC-DS queries: ds20	1	1	16.5 ms
+ds	TPC-DS queries: ds21	1	1	22.9 ms
+ds	TPC-DS queries: ds22	1	1	32.5 ms
+ds	TPC-DS queries: ds23	1	1	60.6 ms
+ds	TPC-DS queries: ds23_1	1	1	128.3 ms
+ds	TPC-DS queries: ds24	1	1	2.8 ms
+ds	TPC-DS queries: ds24_1	1	1	2.1 ms
+ds	TPC-DS queries: ds25	1	1	12.2 ms
+ds	TPC-DS queries: ds26	1	1	10.3 ms
+ds	TPC-DS queries: ds27	1	1	17.4 ms
+ds	TPC-DS queries: ds28	1	1	53.0 ms
+ds	TPC-DS queries: ds29	1	1	12.2 ms
+ds	TPC-DS queries: ds3	1	1	13.1 ms
+ds	TPC-DS queries: ds30	1	1	8.7 ms
+ds	TPC-DS queries: ds31	1	1	21.5 ms
+ds	TPC-DS queries: ds32	1	1	3.7 ms
+ds	TPC-DS queries: ds33	1	1	24.7 ms
+ds	TPC-DS queries: ds34	1	1	28.5 ms
+ds	TPC-DS queries: ds35	1	1	393.0 ms
+ds	TPC-DS queries: ds36	1	1	42.9 ms
+ds	TPC-DS queries: ds37	1	1	8.2 ms
+ds	TPC-DS queries: ds38	1	1	170.7 ms
+ds	TPC-DS queries: ds39	1	1	40.4 ms
+ds	TPC-DS queries: ds39_1	1	1	36.1 ms
+ds	TPC-DS queries: ds4	1	1	133.3 ms
+ds	TPC-DS queries: ds40	1	1	10.8 ms
+ds	TPC-DS queries: ds41	1	1	1.8 ms
+ds	TPC-DS queries: ds42	1	1	6.2 ms
+ds	TPC-DS queries: ds43	1	1	45.0 ms
+ds	TPC-DS queries: ds44	1	1	11.4 ms
+ds	TPC-DS queries: ds45	1	1	16.1 ms
+ds	TPC-DS queries: ds46	1	1	31.2 ms
+ds	TPC-DS queries: ds47	1	1	54.0 ms
+ds	TPC-DS queries: ds48	1	1	17.1 ms
+ds	TPC-DS queries: ds49	1	1	67.6 ms
+ds	TPC-DS queries: ds5	1	1	562.6 ms
+ds	TPC-DS queries: ds50	1	1	18.0 ms
+ds	TPC-DS queries: ds52	1	1	4.6 ms
+ds	TPC-DS queries: ds53	1	1	7.8 ms
+ds	TPC-DS queries: ds54	1	1	31.3 ms
+ds	TPC-DS queries: ds55	1	1	5.0 ms
+ds	TPC-DS queries: ds56	1	1	19.4 ms
+ds	TPC-DS queries: ds57	1	1	46.4 ms
+ds	TPC-DS queries: ds58	1	1	150.2 ms
+ds	TPC-DS queries: ds59	1	1	107.2 ms
+ds	TPC-DS queries: ds6	1	1	76.4 ms
+ds	TPC-DS queries: ds60	1	1	29.0 ms
+ds	TPC-DS queries: ds61	1	1	2.7 ms
+ds	TPC-DS queries: ds62	1	1	20.7 ms
+ds	TPC-DS queries: ds63	1	1	7.6 ms
+ds	TPC-DS queries: ds64	1	1	4.7 ms
+ds	TPC-DS queries: ds65	1	1	68.6 ms
+ds	TPC-DS queries: ds66	1	1	30.1 ms
+ds	TPC-DS queries: ds67	1	1	55.4 ms
+ds	TPC-DS queries: ds68	1	1	30.6 ms
+ds	TPC-DS queries: ds69	1	1	312.6 ms
+ds	TPC-DS queries: ds7	1	1	27.3 ms
+ds	TPC-DS queries: ds70	1	1	71.0 ms
+ds	TPC-DS queries: ds71	1	1	78.0 ms
+ds	TPC-DS queries: ds72	1	1	28.7 ms
+ds	TPC-DS queries: ds73	1	1	30.1 ms
+ds	TPC-DS queries: ds74	1	1	74.1 ms
+ds	TPC-DS queries: ds75	1	1	28.1 ms
+ds	TPC-DS queries: ds76	1	1	22.1 ms
+ds	TPC-DS queries: ds77	1	1	118.0 ms
+ds	TPC-DS queries: ds78	1	1	158.9 ms
+ds	TPC-DS queries: ds79	1	1	43.0 ms
+ds	TPC-DS queries: ds8	1	1	111.5 ms
+ds	TPC-DS queries: ds80	1	1	22.7 ms
+ds	TPC-DS queries: ds81	1	1	15.8 ms
+ds	TPC-DS queries: ds82	1	1	5.5 ms
+ds	TPC-DS queries: ds83	1	1	158.4 ms
+ds	TPC-DS queries: ds84	1	1	6.5 ms
+ds	TPC-DS queries: ds85	1	1	8.4 ms
+ds	TPC-DS queries: ds86	1	1	23.2 ms
+ds	TPC-DS queries: ds87	1	1	141.9 ms
+ds	TPC-DS queries: ds88	1	1	105.4 ms
+ds	TPC-DS queries: ds89	1	1	13.9 ms
+ds	TPC-DS queries: ds9	1	1	106.2 ms
+ds	TPC-DS queries: ds90	1	1	13.9 ms
+ds	TPC-DS queries: ds91	1	1	6.3 ms
+ds	TPC-DS queries: ds92	1	1	3.2 ms
+ds	TPC-DS queries: ds93	1	1	1.2 ms
+ds	TPC-DS queries: ds94	1	1	8.3 ms
+ds	TPC-DS queries: ds95	1	1	17.1 ms
+ds	TPC-DS queries: ds96	1	1	14.3 ms
+ds	TPC-DS queries: ds98	1	1	28.3 ms
+ds	TPC-DS queries: ds99	1	1	30.3 ms
+gotpcc	go-tpc tpcc check	1	1
+gotpcc	go-tpc tpcc prepare	1	1	1 warehouse
+gotpcc	go-tpc tpcc run	1	1	7973.7 tpmC
+h	TPC-H queries, indexes	1	1
+h	TPC-H queries, indexes: h1	1	1	24.2 ms
+h	TPC-H queries, indexes: h10	1	1	15.4 ms
+h	TPC-H queries, indexes: h11	1	1	8.9 ms
+h	TPC-H queries, indexes: h12	1	1	26.5 ms
+h	TPC-H queries, indexes: h13	1	1	11.6 ms
+h	TPC-H queries, indexes: h14	1	1	12.2 ms
+h	TPC-H queries, indexes: h15	1	1	19.0 ms
+h	TPC-H queries, indexes: h16	1	1	7.6 ms
+h	TPC-H queries, indexes: h17	1	1	98.2 ms
+h	TPC-H queries, indexes: h18	1	1	34.5 ms
+h	TPC-H queries, indexes: h19	1	1	5.8 ms
+h	TPC-H queries, indexes: h2	1	1	14.9 ms
+h	TPC-H queries, indexes: h20	1	1	14.0 ms
+h	TPC-H queries, indexes: h21	1	1	25.6 ms
+h	TPC-H queries, indexes: h22	1	1	30.0 ms
+h	TPC-H queries, indexes: h3	1	1	21.5 ms
+h	TPC-H queries, indexes: h4	1	1	16.3 ms
+h	TPC-H queries, indexes: h5	1	1	15.1 ms
+h	TPC-H queries, indexes: h6	1	1	23.1 ms
+h	TPC-H queries, indexes: h7	1	1	13.2 ms
+h	TPC-H queries, indexes: h8	1	1	16.2 ms
+h	TPC-H queries, indexes: h9	1	1	66.9 ms
+h	TPC-H queries, primary keys only	1	1
+h	TPC-H queries, primary keys only: h1	1	1	26.7 ms
+h	TPC-H queries, primary keys only: h10	1	1	19.0 ms
+h	TPC-H queries, primary keys only: h11	1	1	12.0 ms
+h	TPC-H queries, primary keys only: h12	1	1	26.5 ms
+h	TPC-H queries, primary keys only: h13	1	1	16.4 ms
+h	TPC-H queries, primary keys only: h14	1	1	22.9 ms
+h	TPC-H queries, primary keys only: h15	1	1	18.9 ms
+h	TPC-H queries, primary keys only: h16	1	1	7.4 ms
+h	TPC-H queries, primary keys only: h17	1	1	95.5 ms
+h	TPC-H queries, primary keys only: h18	1	1	55.4 ms
+h	TPC-H queries, primary keys only: h19	1	1	20.0 ms
+h	TPC-H queries, primary keys only: h2	1	1	15.8 ms
+h	TPC-H queries, primary keys only: h20	1	1	97.7 ms
+h	TPC-H queries, primary keys only: h21	1	1	33.7 ms
+h	TPC-H queries, primary keys only: h22	1	1	25.2 ms
+h	TPC-H queries, primary keys only: h3	1	1	28.0 ms
+h	TPC-H queries, primary keys only: h4	1	1	14.7 ms
+h	TPC-H queries, primary keys only: h5	1	1	12.2 ms
+h	TPC-H queries, primary keys only: h6	1	1	22.7 ms
+h	TPC-H queries, primary keys only: h7	1	1	25.9 ms
+h	TPC-H queries, primary keys only: h8	1	1	20.8 ms
+h	TPC-H queries, primary keys only: h9	1	1	58.1 ms
+integration	TestAccounts	1	1
+integration	TestAgainstMySQL	1	1
+integration	TestAuthentication	1	1
+integration	TestAutoIncrement	1	1
+integration	TestBulkLoad	1	1
+integration	TestCRUD	1	1
+integration	TestCRUD/text=false	1	1
+integration	TestCRUD/text=true	1	1
+integration	TestChangeUser	1	1
+integration	TestCounter	1	1
+integration	TestCreateIndexUnderLoad	1	1
+integration	TestDDLAndTransactions	1	1
+integration	TestDeadlock	1	1
+integration	TestEngine	1	1
+integration	TestEngine/text=false	1	1
+integration	TestEngine/text=true	1	1
+integration	TestEngineAgainstMySQL	1	1
+integration	TestJobQueue	1	1
+integration	TestLargeValues	1	1
+integration	TestLocksAgainstMySQL	1	1
+integration	TestLocksAgainstMySQL/changed_since_the_first_lock	1	1
+integration	TestLocksAgainstMySQL/insert_after_an_insert	1	1
+integration	TestLocksAgainstMySQL/insert_after_an_undone_insert	1	1
+integration	TestLocksAgainstMySQL/lock_tables	1	1
+integration	TestLocksAgainstMySQL/no_longer_a_match	1	1
+integration	TestLocksAgainstMySQL/nowait	1	1
+integration	TestLocksAgainstMySQL/queue	1	1
+integration	TestLocksAgainstMySQL/queue_after_a_rollback	1	1
+integration	TestLocksAgainstMySQL/read_committed	1	1
+integration	TestLocksAgainstMySQL/read_committed,_new_rows	1	1
+integration	TestLocksAgainstMySQL/savepoints	1	1
+integration	TestLocksAgainstMySQL/skip_locked	1	1
+integration	TestLocksAgainstMySQL/skip_locked_by_an_index	1	1
+integration	TestLocksAgainstMySQL/snapshot_and_own_changes	1	1
+integration	TestLocksAgainstMySQL/trigger	1	1
+integration	TestLocksAgainstMySQL/work_queue	1	1
+integration	TestNameLocks	1	1
+integration	TestOwnWrites	1	1
+integration	TestPrivileges	1	1
+integration	TestQueries	1	1
+integration	TestQueries/text=false	1	1
+integration	TestQueries/text=true	1	1
+integration	TestScripts	1	1
+integration	TestScripts/checks	1	1
+integration	TestScripts/columns	1	1
+integration	TestScripts/dates	1	1
+integration	TestScripts/functions	1	1
+integration	TestScripts/jsontable	1	1
+integration	TestScripts/namelocks	1	1
+integration	TestScripts/programs	1	1
+integration	TestScripts/queries	1	1
+integration	TestScripts/tables	1	1
+integration	TestScripts/temporary	1	1
+integration	TestScripts/types	1	1
+integration	TestScripts/views	1	1
+integration	TestScripts/writes	1	1
+integration	TestSession	1	1
+integration	TestSubqueriesAgainstMySQL	1	1
+integration	TestTemporaryTableIsPrivate	1	1
+integration	TestTransactions	1	1
+integration	TestTransfers	1	1
+integration	TestTransfers/FunDB	1	1
+integration	TestTransfers/MySQL	1	1
+integration	TestTransfers/two_servers	1	1
+integration	TestTypes	1	1
+integration	TestTypes/text=false	1	1
+integration	TestTypes/text=true	1	1
+integration	TestUniqueIndex	1	1
+integration	TestUniqueIndexUnderLoad	1	1
+integration	TestUnsupported	1	1
+integration	completed	1	1
+mtr	1st	0	2
+mtr	admin_interface	162196	162204
+mtr	admin_interface_ipv4_mapped	3	3
+mtr	alias	82	82
+mtr	all_persisted_variables	4	4
+mtr	almost_full	312	312
+mtr	alter_debug	3	3
+mtr	alter_sync	2	2
+mtr	alter_sync_myisam	4	4
+mtr	alter_table	730	781
+mtr	alter_table_myisam	283	333
+mtr	alter_table_partition	54	60
+mtr	alter_table_partition_id_int_max	3	3
+mtr	analyze	21	25
+mtr	analyze_debug	4	4
+mtr	analyze_histogram	3	3
+mtr	analyze_myisam	4	4
+mtr	ansi	9	9
+mtr	async_client	36	41
+mtr	auth_rpl	20	22
+mtr	auto_increment	213	227
+mtr	basedir	18061	18061
+mtr	bench_count_distinct	204	204
+mtr	bigint	171	175
+mtr	binary	78	78
+mtr	binary_to_hex	9	9
+mtr	bind_address_1_not_windows	47	47
+mtr	bind_address_2_not_windows	43	43
+mtr	bind_address_3	3	3
+mtr	bool	30	30
+mtr	boot_coll_server_binary	0	2
+mtr	bug12368203	16	18
+mtr	bug17666696	5	5
+mtr	bug28940878	13	14
+mtr	bug29175494	9	9
+mtr	bug30875669	2	2
+mtr	bug33509	4	4
+mtr	bug35507223	2	3
+mtr	bug39022	14	14
+mtr	bug46261	1	1
+mtr	bug46760	5	5
+mtr	bug46760_myisam	2	4
+mtr	bug58669	10	10
+mtr	bulk_replace	5	5
+mtr	case	121	126
+mtr	cast	364	386
+mtr	change_user	131	132
+mtr	character_set_deprecation	270316	270331
+mtr	character_set_server	12018	12018
+mtr	charset	36	54
+mtr	check	3005	3005
+mtr	check_auto_permission	10	10
+mtr	check_basedir	60028	60028
+mtr	check_constraints	907	961
+mtr	check_constraints_myisam	4	7
+mtr	check_myisam	12	13
+mtr	clear_diag_area	121	134
+mtr	client_ssl_data_print	3	3
+mtr	client_xml	4	4
+mtr	comment_column	49	74
+mtr	comment_column2	33	33
+mtr	comment_index	47	57
+mtr	comment_table	26	30
+mtr	comments	27	38
+mtr	commit	262	302
+mtr	commit_1innodb	351	358
+mtr	comp_err	1	1
+mtr	compare	62	65
+mtr	compress	2761	2834
+mtr	compression	36	36
+mtr	concurrent_innodb_safelog	18	18
+mtr	concurrent_innodb_unsafelog	18	18
+mtr	condition_filter	21	21
+mtr	conflicting_variables_plugin	2	2
+mtr	consistent_snapshot	18	21
+mtr	const_folding	7769	7912
+mtr	constraints	163	172
+mtr	count_distinct	119	121
+mtr	count_distinct2	6033	6033
+mtr	create	1008	1135
+mtr	create_if_not_exists	24	31
+mtr	create_myisam	10	14
+mtr	create_not_windows	4	4
+mtr	create_ps_protocol	4	4
+mtr	create_select_atomic	8	23
+mtr	create_select_foreign_key	36	42
+mtr	create_select_tmp	7	7
+mtr	create_select_tmp_myisam	7	7
+mtr	create_w_max_indexes_64	11	15
+mtr	datadir_permission	1	1
+mtr	date_formats	95	116
+mtr	ddl_i18n_koi8r	72	112
+mtr	ddl_i18n_utf8	80	110
+mtr	deadlock_innodb	8	8
+mtr	default	59	67
+mtr	default_as_expr	564	650
+mtr	default_as_expr_debug	37	38
+mtr	delete	367	411
+mtr	delete_all_rows	18	18
+mtr	delete_all_rows_myisam	18	18
+mtr	delete_myisam	14	14
+mtr	deprecate_eof	44	48
+mtr	deprecate_user_defined_collations	7	7
+mtr	deprecated_features	48	73
+mtr	derived	3658	3667
+mtr	derived_ci	6	10
+mtr	derived_condition_pushdown	272	284
+mtr	derived_correlated	239	246
+mtr	derived_correlated_hypergraph	6	6
+mtr	derived_cs	6	10
+mtr	derived_limit	32	32
+mtr	desc_index_innodb	125	166
+mtr	dictionary_timestamp	44	49
+mtr	dirty_close	8	8
+mtr	disabled_replication	2	3
+mtr	disabled_storage_engines	33	33
+mtr	disconnect_on_expired_password_default	16	17
+mtr	disconnect_on_expired_password_off	15	16
+mtr	distinct	390	390
+mtr	distinct_innodb	210	230
+mtr	dollar_identifier	38	39
+mtr	drop	43	45
+mtr	drop_debug	62	72
+mtr	empty_table	6	6
+mtr	enable_cleartext_plugin	12	12
+mtr	endspace	61	61
+mtr	engine_attribute	76	133
+mtr	engine_attribute_debug	112	198
+mtr	eq_range_idx_stat	823	823
+mtr	error_simulation	29	29
+mtr	errors	97	100
+mtr	examined_rows	20	22
+mtr	execution_constants	1447	1447
+mtr	explain	147	158
+mtr	explain_dml	9	9
+mtr	explain_for_connection_crash	6	6
+mtr	explain_for_connection_small_json	4	4
+mtr	explain_for_connection_small_json_innodb	24	24
+mtr	explain_for_connection_small_trad	4	4
+mtr	explain_for_schema	30	38
+mtr	explain_for_schema_hypergraph	30	38
+mtr	explain_into	26	26
+mtr	explain_into_hypergraph	26	26
+mtr	explain_json_all	150	158
+mtr	explain_json_hypergraph	72	72
+mtr	explain_json_none	150	158
+mtr	explain_other	6	7
+mtr	explain_tree	230	233
+mtr	explain_tree_hypergraph	22	22
+mtr	filesort	71	71
+mtr	filesort_debug	16	16
+mtr	filesort_json	9	9
+mtr	filesort_merge	1398	1398
+mtr	filesort_pack	144	144
+mtr	filter_single_col_idx_big	23	23
+mtr	filter_single_col_idx_big_myisam	15	15
+mtr	filter_single_col_idx_small	13	14
+mtr	filter_single_col_idx_small_myisam	11	11
+mtr	fix_priv_tables	16	16
+mtr	fk_on_std_key_upgrade	81084	81084
+mtr	flush	7	7
+mtr	flush2	0	4
+mtr	flush_block_commit	7	7
+mtr	flush_block_commit_have_log_bin	42	42
+mtr	flush_myisam	14	14
+mtr	flush_privileges_sql_mode	18	18
+mtr	flush_read_lock	28	28
+mtr	flush_read_lock_kill	7	7
+mtr	flush_read_lock_on_function_update_temp_table_row	7	7
+mtr	flush_table	9	9
+mtr	flush_table_myisam	2	2
+mtr	foreign_key	226	227
+mtr	foreign_key_myisam	51	87
+mtr	func_aes	126	126
+mtr	func_aes_cfb1	51	51
+mtr	func_aes_cfb128	51	51
+mtr	func_aes_cfb8	51	51
+mtr	func_aes_kdf_hkdf	19	19
+mtr	func_aes_kdf_pbkdf2_hmac	28	28
+mtr	func_aes_misc	78	78
+mtr	func_aes_ofb	51	51
+mtr	func_at_time_zone	8	20
+mtr	func_bitwise_ops	156	384
+mtr	func_comparison	3088	3089
+mtr	func_compress	41	43
+mtr	func_concat	44	46
+mtr	func_date_add	50	62
+mtr	func_date_add_myisam	26	26
+mtr	func_default	9	10
+mtr	func_digest	514	534
+mtr	func_digest_small_buffer	4	8
+mtr	func_equal	29	29
+mtr	func_gconcat	510	528
+mtr	func_group	644	656
+mtr	func_group_innodb	63	63
+mtr	func_group_innodb_16k	3	3
+mtr	func_if	96	102
+mtr	func_in_all	230	231
+mtr	func_in_icp	230	231
+mtr	func_in_icp_mrr	230	231
+mtr	func_in_mrr	230	231
+mtr	func_in_mrr_cost	230	231
+mtr	func_in_none	344	352
+mtr	func_isnull	33	38
+mtr	func_like	134	160
+mtr	func_math	505	530
+mtr	func_md5	13	13
+mtr	func_md5_fail	1	1
+mtr	func_misc	31	32
+mtr	func_op	16	16
+mtr	func_prefix_key	45	45
+mtr	func_rand	21	21
+mtr	func_regexp	78	84
+mtr	func_rollback	196	198
+mtr	func_sapdb	86	88
+mtr	func_set	69	72
+mtr	func_str	1386	1476
+mtr	func_str_debug	3	3
+mtr	func_str_myisam	38	38
+mtr	func_str_no_ps	11	11
+mtr	func_system	36	37
+mtr	func_test	168	190
+mtr	func_time	549	573
+mtr	func_timestamp	6	6
+mtr	func_unixtime	79	96
+mtr	func_uuid	92	94
+mtr	func_weight_string	64	71
+mtr	function_defaults	1	1
+mtr	function_defaults_myisam	1	1
+mtr	functional_index	190	212
+mtr	functional_index_debug	63	72
+mtr	gcc296	8	8
+mtr	generated_invisible_primary_key	19727	21292
+mtr	get_diagnostics	190	216
+mtr	get_diagnostics_debug	14	14
+mtr	get_table_share	7	7
+mtr	gr_member_actions	0	3
+mtr	grant	1417	1498
+mtr	grant2	153	165
+mtr	grant3	67	69
+mtr	grant4	61	65
+mtr	grant4_myisam	11	11
+mtr	grant_alter_user	100	226
+mtr	grant_alter_user_qa	181	336
+mtr	grant_debug	38	40
+mtr	grant_dynamic	334	360
+mtr	grant_dynamic_bugs	5	6
+mtr	grant_dynamic_flush	31	31
+mtr	grant_dynamic_flush_privileges	18	21
+mtr	grant_dynamic_session_variables_admin	50	72
+mtr	grant_dynamic_suid	6127	6139
+mtr	grant_explain_non_select	68	68
+mtr	grant_lowercase_fs	16	16
+mtr	grant_revoke_not_existing_privilege	117	130
+mtr	grant_revoke_not_existing_privilege_routine	66	93
+mtr	grant_revoke_not_existing_privilege_table	105	144
+mtr	grant_user_lock	148	170
+mtr	grant_user_lock_qa	140	211
+mtr	greedy_search	307	307
+mtr	group_by	1140	1188
+mtr	group_by_fd_no_prot	358	389
+mtr	group_by_fd_ps_prot	358	389
+mtr	group_by_hypergraph	29	29
+mtr	group_min_max_ext-debug	50	50
+mtr	group_min_max_innodb	87	90
+mtr	group_min_max_ps_protocol	14	14
+mtr	group_skip_scan	559	561
+mtr	group_skip_scan_ext	1344	1344
+mtr	group_skip_scan_ext_hypergraph	1344	1344
+mtr	group_skip_scan_hypergraph	532	534
+mtr	gtids_anonymous_trxs_violations	11	11
+mtr	handler_debug	3	6
+mtr	handler_innodb	102	252
+mtr	handler_myisam	102	252
+mtr	handler_non_debug	9	13
+mtr	handler_read_last	8	8
+mtr	hash_join	790	803
+mtr	hash_join_hypergraph	805	818
+mtr	having	306	321
+mtr	having_myisam	18	18
+mtr	heap	1350	1351
+mtr	heap_auto_increment	18	21
+mtr	heap_btree	129	132
+mtr	heap_btree_myisam	15	15
+mtr	heap_hash	135	136
+mtr	heap_hash_myisam	16	16
+mtr	help	18	18
+mtr	help_verbose	243252	243253
+mtr	host_cache_size_functionality	3	5
+mtr	hostname_length	63	72
+mtr	hostname_length_ipv4	5	5
+mtr	hostname_length_ipv6	5	5
+mtr	ignore_strict	321	337
+mtr	implicit_char_to_num_conversion	109	109
+mtr	implicit_commit	212	228
+mtr	import	60158	60159
+mtr	import_debug	8	8
+mtr	import_empty_secure_file_priv	17	17
+mtr	import_schema_mismatch	5	7
+mtr	import_symlink	6	7
+mtr	inconsistent_scan	12	12
+mtr	index_merge_bug29952775	6	6
+mtr	index_merge_bugs	21	21
+mtr	index_merge_bugs_no_ps	9	9
+mtr	index_merge_delete	244	244
+mtr	index_merge_innodb	6410	6410
+mtr	index_merge_innodb_hypergraph	6420	6420
+mtr	index_merge_insert-and-replace	190	190
+mtr	index_merge_intersect_dml	63	63
+mtr	index_merge_myisam	6419	6419
+mtr	index_merge_myisam_hypergraph	6419	6419
+mtr	index_merge_update	174	174
+mtr	index_skip_scan_end_range	18	18
+mtr	information_schema_cs	526	596
+mtr	information_schema_cs_myisam	1	2
+mtr	information_schema_inno	34	34
+mtr	information_schema_parameters	77	79
+mtr	information_schema_part	35	36
+mtr	information_schema_statistics	24	26
+mtr	information_schema_statistics_myisam	20	24
+mtr	information_schema_stats_expiry_debug	31	38
+mtr	initialize_gtid	12	12
+mtr	initialize_plugins	3025	3025
+mtr	insert	6015	6023
+mtr	insert_debug	8	8
+mtr	insert_myisam	9	17
+mtr	insert_select	162	165
+mtr	insert_select_myisam	15	24
+mtr	insert_update	395	415
+mtr	insert_update_myisam	22	25
+mtr	internal_tmp_disk_storage_engine	365	367
+mtr	invalid_collation	17	20
+mtr	invalid_comment	6	25
+mtr	invalid_text_sort	5	5
+mtr	invisible_columns	311	330
+mtr	invisible_columns_myisam	222	240
+mtr	invisible_indexes	117	150
+mtr	invisible_indexes_myisam	96	129
+mtr	ipv4_as_ipv6	294	294
+mtr	ipv6	179	179
+mtr	is_lock_table	37	46
+mtr	join	637	645
+mtr	join_cache_bka	558	561
+mtr	join_cache_bka_nobnl	558	561
+mtr	join_cache_bnl	558	561
+mtr	join_cache_nojb	558	561
+mtr	join_crash	35	35
+mtr	join_debug	10	10
+mtr	join_nested	293	293
+mtr	join_nested_bka	315	315
+mtr	join_nested_bka_nobnl	315	315
+mtr	join_outer	821	821
+mtr	join_outer_bka	821	821
+mtr	join_outer_bka_nobnl	821	821
+mtr	join_outer_innodb	21	21
+mtr	key	210	212
+mtr	key_diff	6	6
+mtr	key_myisam	93	104
+mtr	key_primary	8	8
+mtr	keywords	69	69
+mtr	kill	21	22
+mtr	kill_bomb	20	32
+mtr	kill_debug	21	21
+mtr	kill_explain_analyze	3	3
+mtr	kill_myisam	3	3
+mtr	lead_lag	176	238
+mtr	lead_lag_explain	18	20
+mtr	limit	164	167
+mtr	limit_myisam	3	3
+mtr	loadxml	27	27
+mtr	lock	161	173
+mtr	lock_multi	7	7
+mtr	lock_multi_bug38499	5	5
+mtr	lock_multi_bug38691	7	7
+mtr	lock_myisam	44	45
+mtr	lock_sync	81	81
+mtr	lock_tables_lost_commit	8	8
+mtr	locking_clause	129	159
+mtr	locking_clause_myisam	3	3
+mtr	locking_clause_privileges	207	216
+mtr	locking_part	55	85
+mtr	locking_readonly_db	23	32
+mtr	locking_service	35	38
+mtr	locking_with_out_key	29	34
+mtr	long_tmpdir	2	2
+mtr	loose_scan	38	38
+mtr	lpad	23	25
+mtr	materialize_cost	3	3
+mtr	materialize_cost_hypergraph	3	3
+mtr	max_statement_time	74	86
+mtr	mdl_sync	7	7
+mtr	mdl_tablespace	5	5
+mtr	mem_cnt_common	36	42
+mtr	mem_cnt_sql_keys	273	277
+mtr	mem_cnt_temptable_keys	25	25
+mtr	memory_skip_lock_nowait	6	6
+mtr	metadata	85	86
+mtr	metadata_myisam	13	13
+mtr	mix2_myisam	3248	3280
+mtr	mix2_myisam_ucs2	104	104
+mtr	multi_plugin_load_add	1	1
+mtr	multi_plugin_load_add2	1	1
+mtr	multi_statement	3	3
+mtr	multi_update	11864	11868
+mtr	multi_update_innodb	52	62
+mtr	multi_update_myisam	116	119
+mtr	multi_update_tiny_hash	22	22
+mtr	multiaddress_bind	270286	270286
+mtr	mysql	142	142
+mtr	mysql-bug41486	6	6
+mtr	mysql-bug45236	5	5
+mtr	mysqlimport	12	12
+mtr	mysqltest	57	57
+mtr	mysqltest_json	87	87
+mtr	negation_elimination	40	40
+mtr	no-login-paths	2	2
+mtr	no-threads	2	3
+mtr	no_engine_substitution	75	80
+mtr	non_table_atomic_ddl	1150	1150
+mtr	nth	79	81
+mtr	nth_explain	4	4
+mtr	null	112	118
+mtr	null_key_all_innodb	60	60
+mtr	null_key_all_myisam	65	65
+mtr	null_key_icp_innodb	60	60
+mtr	null_key_icp_myisam	65	65
+mtr	null_key_none_innodb	60	60
+mtr	null_key_none_myisam	65	65
+mtr	odbc	22	29
+mtr	offline_mode_kill	27	27
+mtr	offline_mode_privileges	27	27
+mtr	olap	388	433
+mtr	olap_myisam	23	23
+mtr	opt_costmodel	18	18
+mtr	opt_costmodel_flush	20	20
+mtr	opt_costmodel_myisam	4	4
+mtr	opt_costmodel_restart	5	5
+mtr	opt_costmodel_restart_myisam	5	5
+mtr	opt_costmodel_tables	3	3
+mtr	opt_hint_timeout	28	29
+mtr	optimize_table	15	15
+mtr	optimizer_bug12837084	6	6
+mtr	optimizer_debug_sync	5	5
+mtr	optimizer_switch	106	106
+mtr	order_by_all	1512	1516
+mtr	order_by_icp_mrr	1512	1516
+mtr	order_by_limit	119	127
+mtr	order_by_none	1512	1516
+mtr	order_by_sortkey	33	33
+mtr	order_fill_sortbuf	3007	3007
+mtr	overflow	2	2
+mtr	packet	40	40
+mtr	packet_myisam	8	8
+mtr	parser	957	1101
+mtr	parser_57	14	14
+mtr	parser_bug21114_innodb	1168	1168
+mtr	parser_precedence	130	137
+mtr	per_thread_connection_handler	12	12
+mtr	perror-win	4	4
+mtr	point_select_hypergraph	5	6
+mtr	populate_charsets	4	6
+mtr	populate_collations_read_only	54056	54056
+mtr	preload	36	36
+mtr	print_stacktrace	1	1
+mtr	profiling	102	117
+mtr	ps	1265	1517
+mtr	ps_10nestset	50	50
+mtr	ps_11bugs	158	167
+mtr	ps_1general	2336	2361
+mtr	ps_2myisam	1051	1069
+mtr	ps_3innodb	1044	1058
+mtr	ps_4heap	1045	1059
+mtr	ps_5merge	2030	2046
+mtr	ps_ddl	1119	1183
+mtr	ps_ddl_myisam	24	39
+mtr	ps_grant	50	53
+mtr	ps_not_windows	0	9
+mtr	ps_type_deduction	776	829
+mtr	ps_w_max_indexes_64	1690	1707
+mtr	ps_w_max_indexes_64_myisam	1659	1674
+mtr	qualify	3	4
+mtr	qualify_hypergraph	28	73
+mtr	query_attributes	21	21
+mtr	query_expression	535	569
+mtr	query_expression-bugs	1	1
+mtr	range_all	741	756
+mtr	range_debug	6	6
+mtr	range_icp	741	756
+mtr	range_icp_mrr	741	756
+mtr	range_mrr	741	756
+mtr	range_mrr_cost	741	756
+mtr	range_none	741	756
+mtr	regular_expressions_func	540	777
+mtr	regular_expressions_func_icu_54	3	21
+mtr	regular_expressions_utf-8	200	233
+mtr	regular_expressions_utf-8_icu_58	3	6
+mtr	regular_expressions_utf-8_icu_59	3	4
+mtr	regular_expressions_utf-8_icu_67	2	3
+mtr	removed_features	3	3
+mtr	rename	25	25
+mtr	rename_debug	10	10
+mtr	rename_debug_myisam	19	39
+mtr	rename_myisam	53	66
+mtr	rename_roles	81	91
+mtr	rename_sync	2	2
+mtr	renamedb	1	1
+mtr	replace	21	23
+mtr	reset_connection	62	88
+mtr	reset_persisted_variables	2	2
+mtr	revoke_if_exists	733	766
+mtr	rewrite_general_log	51	56
+mtr	rewrite_slow_log	20	22
+mtr	roles	498	524
+mtr	roles-admin	135	142
+mtr	roles-ddl	29	30
+mtr	roles-sp	61	61
+mtr	roles-sp-case	18	18
+mtr	roles-upgrade	54071	54071
+mtr	roles-view	128	128
+mtr	roles2	270	272
+mtr	roles_bugs	143	148
+mtr	roles_bugs_debug	9	9
+mtr	roles_bugs_wildcard	24	27
+mtr	rollback	7	7
+mtr	rollback_myisam	10	13
+mtr	round	132	133
+mtr	row	161	175
+mtr	rowid_order_innodb	27	27
+mtr	rpad	23	25
+mtr	savepoint_debug	3	3
+mtr	schema	10	11
+mtr	schema_myisam	15	15
+mtr	schema_read_only_ci	48193	48371
+mtr	schema_read_only_cs	48193	48371
+mtr	sdi_tablespace	46	46
+mtr	sdi_utf8	2	2
+mtr	secure_file_priv_win	3	3
+mtr	select_all	2293	2346
+mtr	select_all_bka	2293	2346
+mtr	select_all_bka_nobnl	2294	2346
+mtr	select_count	51	51
+mtr	select_distinct_debug	10	10
+mtr	select_for_update	4	4
+mtr	select_found	302	302
+mtr	select_icp_mrr	2294	2346
+mtr	select_icp_mrr_bka	2293	2346
+mtr	select_icp_mrr_bka_nobnl	2293	2346
+mtr	select_none	2293	2346
+mtr	select_none_bka	2293	2346
+mtr	select_none_bka_nobnl	2293	2346
+mtr	select_safe	121	149
+mtr	sensitive_variables_permission	30	30
+mtr	sensitive_variables_rewrite	6	6
+mtr	session_tracker	202	210
+mtr	session_tracker_trx_state	156	164
+mtr	session_tracker_trx_state_myisam	170	172
+mtr	show_check_cs	263	333
+mtr	show_check_cs_myisam	40	56
+mtr	show_profile	3	3
+mtr	show_variables	21	23
+mtr	signal	365	375
+mtr	signal_code	7	9
+mtr	signal_demo1	40	40
+mtr	signal_demo2	17	17
+mtr	signal_demo3	29	32
+mtr	signal_sqlmode	19	19
+mtr	sigusr1	21057	21057
+mtr	single_delete_update	139	139
+mtr	sort_buffer_size_functionality	38	38
+mtr	sp	2792	2864
+mtr	sp-big	33	33
+mtr	sp-bugs	185	200
+mtr	sp-code	138	168
+mtr	sp-destruct	4	4
+mtr	sp-dynamic	83	91
+mtr	sp-error	843	896
+mtr	sp-external	150	731
+mtr	sp-fib	11	11
+mtr	sp-lock	65	65
+mtr	sp-no-code	0	2
+mtr	sp-prelocking	168	168
+mtr	sp-prelocking_cs	17	17
+mtr	sp-security	463	465
+mtr	sp-threads	26	26
+mtr	sp-ucs2	18	25
+mtr	sp-vars	268	277
+mtr	sp_debug	18	18
+mtr	sp_gis	9	9
+mtr	sp_stress_case	28	28
+mtr	sp_sync	3	3
+mtr	sp_trans	228	229
+mtr	sp_trans_log	46	47
+mtr	sp_trans_myisam	25	25
+mtr	sp_validation	193	193
+mtr	sql_mode	250	264
+mtr	strict	710	729
+mtr	strict_autoinc_1myisam	9	14
+mtr	strict_autoinc_2innodb	9	14
+mtr	strict_autoinc_3heap	9	14
+mtr	subplan_tokens	3	3
+mtr	subquery_all	2360	2404
+mtr	subquery_all_bka	2360	2404
+mtr	subquery_all_bka_nobnl	2360	2404
+mtr	subquery_antijoin	87	87
+mtr	subquery_bugs	406	409
+mtr	subquery_exists	36	36
+mtr	subquery_hypergraph	4	4
+mtr	subquery_mat	430	434
+mtr	subquery_mat_all	430	434
+mtr	subquery_mat_mixed_types	1303	1335
+mtr	subquery_mat_none	430	434
+mtr	subquery_nomat_nosj	2360	2404
+mtr	subquery_nomat_nosj_bka	2360	2404
+mtr	subquery_nomat_nosj_bka_nobnl	2360	2404
+mtr	subquery_none	2360	2404
+mtr	subquery_none_bka	2360	2404
+mtr	subquery_none_bka_nobnl	2360	2404
+mtr	subquery_scalar_to_derived	1366	1371
+mtr	subquery_scalar_to_derived_correlated	239	240
+mtr	subquery_sj_all	1940	1966
+mtr	subquery_sj_all_bka	1940	1966
+mtr	subquery_sj_all_bka_nobnl	1940	1966
+mtr	subquery_sj_dupsweed	1940	1966
+mtr	subquery_sj_dupsweed_bka	1940	1966
+mtr	subquery_sj_dupsweed_bka_nobnl	1940	1966
+mtr	subquery_sj_firstmatch	1955	1981
+mtr	subquery_sj_firstmatch_bka	1955	1981
+mtr	subquery_sj_firstmatch_bka_nobnl	1955	1981
+mtr	subquery_sj_innodb_all	50	50
+mtr	subquery_sj_innodb_all_bka	50	50
+mtr	subquery_sj_innodb_all_bka_nobnl	50	50
+mtr	subquery_sj_innodb_none	50	50
+mtr	subquery_sj_innodb_none_bka	50	50
+mtr	subquery_sj_innodb_none_bka_nobnl	50	50
+mtr	subquery_sj_loosescan	1940	1966
+mtr	subquery_sj_loosescan_bka	1940	1966
+mtr	subquery_sj_loosescan_bka_nobnl	1940	1966
+mtr	subquery_sj_mat	1940	1966
+mtr	subquery_sj_mat_bka	1940	1966
+mtr	subquery_sj_mat_bka_nobnl	1940	1966
+mtr	subquery_sj_mat_nosj	1940	1966
+mtr	subquery_sj_none	1940	1966
+mtr	subquery_sj_none_bka	1940	1966
+mtr	subquery_sj_none_bka_nobnl	1940	1966
+mtr	subquery_table_to_derived	91	91
+mtr	subselect	40	40
+mtr	subselect_debug	27	27
+mtr	subselect_gis	2	2
+mtr	subselect_innodb	164	164
+mtr	sum_distinct	30	30
+mtr	symlink	56	103
+mtr	synchronization	4	4
+mtr	sysdate_is_now	1	1
+mtr	system_tables_myisam	46	65
+mtr	system_tables_myisam_lctn_1	7	7
+mtr	system_tables_myisam_lctn_2	7	7
+mtr	table_lock_skip_lock_nowait	46	52
+mtr	table_open_cache_functionality	33	35
+mtr	table_value_constructor	215	238
+mtr	table_value_constructor_hypergraph	216	242
+mtr	tablelock	57	58
+mtr	tablesample	3	7
+mtr	temp_table	179	188
+mtr	temp_table_debug	9	9
+mtr	temp_table_myisam	9	9
+mtr	temporal_literal	142	171
+mtr	test_mysql_thd_store_service	2	2
+mtr	test_security_context	15	15
+mtr	thread_cache_size	10	10
+mtr	time_truncate_fractional	266	274
+mtr	time_truncate_fractional_strict	264	274
+mtr	time_zone	187	264
+mtr	time_zone2	111	133
+mtr	time_zone2_myisam	6	6
+mtr	time_zone3	15	15
+mtr	time_zone4	2	2
+mtr	time_zone_debug	11	11
+mtr	time_zone_dst	11	11
+mtr	time_zone_grant	40	42
+mtr	time_zone_with_dst	19	27
+mtr	timestamps_in_priv_tables	24	26
+mtr	tmpdir	12020	12021
+mtr	trans_read_only	9	11
+mtr	transactional_acl_tables	4	4
+mtr	trigger	378	392
+mtr	trigger-compat-debug	56	57
+mtr	trigger-single-table	11	11
+mtr	trigger-trans	60	61
+mtr	trigger-trans_myisam	7	7
+mtr	trigger_before_not_null	704	714
+mtr	trigger_before_not_null_myisam	61	69
+mtr	trigger_debug	16	18
+mtr	trigger_mdl	4	4
+mtr	trigger_multiple	148	148
+mtr	trigger_myisam	28	40
+mtr	truncate	88	102
+mtr	truncate_coverage	5	6
+mtr	truncate_debug	7	7
+mtr	truth_value_transform	10	10
+mtr	type_binary	93	109
+mtr	type_bit_innodb	81	91
+mtr	type_bit_myisam	235	252
+mtr	type_blob	305	323
+mtr	type_blob_myisam	3	6
+mtr	type_date	285	308
+mtr	type_datetime	365	388
+mtr	type_datetime_myisam	12	12
+mtr	type_decimal	361	368
+mtr	type_enum	113	125
+mtr	type_float	248	263
+mtr	type_float_myisam	7	7
+mtr	type_nchar	15	22
+mtr	type_newdecimal	668	738
+mtr	type_newdecimal_myisam	5	5
+mtr	type_ranges	72	76
+mtr	type_set	38	41
+mtr	type_set_myisam	4	4
+mtr	type_string	1	1
+mtr	type_temporal_fractional	4311	4470
+mtr	type_time	206	303
+mtr	type_timestamp	287	297
+mtr	type_timestamp_explicit	71	71
+mtr	type_timestamp_myisam	4	4
+mtr	type_uint	8	8
+mtr	type_varchar	125	125
+mtr	type_year	143	149
+mtr	udf	151	194
+mtr	udf_bug35242734	10	10
+mtr	udf_services	1	2
+mtr	udf_skip_grants	1	2
+mtr	unary_query_term	81	87
+mtr	undo_tablespace	0	4
+mtr	union	1055	1108
+mtr	union_myisam	28	30
+mtr	unique_option_prefixes	1	1
+mtr	unix_wait_timeout	7	7
+mtr	upd_del_single_to_multi	41	41
+mtr	update	302	310
+mtr	update_myisam	29	31
+mtr	use_database_fail	11	11
+mtr	user_account_password_lock	41	110
+mtr	user_account_password_lock_dbug	2	12
+mtr	user_comment	44	65
+mtr	user_lock	35	35
+mtr	user_password_history	31	80
+mtr	user_var	318	354
+mtr	user_var-binlog	45	45
+mtr	using_hypergraph_optimizer	60	60
+mtr	utility_warnings	243258	243258
+mtr	varbinary	135	148
+mtr	version_token	82	90
+mtr	version_token_bug21280801	13	20
+mtr	version_token_errors	16	23
+mtr	view	1892	1992
+mtr	view_alias	69	70
+mtr	view_alias_bug32695103	10	13
+mtr	view_debug	12	12
+mtr	view_grant	946	1470
+mtr	view_myisam	50	61
+mtr	wait_for_disk_space	5	5
+mtr	wait_timeout	6023	6023
+mtr	warnings	166	183
+mtr	window_bitwise_ops	33	34
+mtr	window_functions	1400	1474
+mtr	window_functions_bugs	277	277
+mtr	window_functions_explain	182	190
+mtr	window_functions_in2exists	6	13
+mtr	window_functions_in2exists_hypergraph	6	13
+mtr	window_functions_interesting_orders	12	12
+mtr	window_functions_myisam	15	15
+mtr	window_jsonaggs	68	68
+mtr	window_min_max	263	268
+mtr	window_std_var	249	250
+mtr	window_std_var_optimized	239	250
+mtr	with_explain	3	3
+mtr	with_grant	20	20
+mtr	with_non_recursive	478	486
+mtr	with_non_recursive_bugs	79	80
+mtr	with_recursive	266	274
+mtr	with_recursive_bugs	27	27
+mtr	with_recursive_innodb_tmp_table	43	43
+mtr	with_recursive_kill	3	3
+mtr	with_recursive_solver	5	8
+mtr	wl14965	5	5
+mtr	xml	52	387
+mtr	year-csv	30	30
+mtr	year-innodb	31	31
+mtr	year-memory	26	31
+mtr	year-merge	30	30
+mtr	year-myisam	26	31
+parallel	TestAccounts	1	1
+parallel	TestAgainstMySQL	1	1
+parallel	TestAuthentication	1	1
+parallel	TestAutoIncrement	1	1
+parallel	TestBulkLoad	1	1
+parallel	TestCRUD	1	1
+parallel	TestCRUD/text=false	1	1
+parallel	TestCRUD/text=true	1	1
+parallel	TestChangeUser	1	1
+parallel	TestCounter	1	1
+parallel	TestCreateIndexUnderLoad	1	1
+parallel	TestDDLAndTransactions	1	1
+parallel	TestDeadlock	1	1
+parallel	TestEngine	1	1
+parallel	TestEngine/text=false	1	1
+parallel	TestEngine/text=true	1	1
+parallel	TestEngineAgainstMySQL	1	1
+parallel	TestJobQueue	1	1
+parallel	TestLargeValues	1	1
+parallel	TestLocksAgainstMySQL	1	1
+parallel	TestLocksAgainstMySQL/changed_since_the_first_lock	1	1
+parallel	TestLocksAgainstMySQL/insert_after_an_insert	1	1
+parallel	TestLocksAgainstMySQL/insert_after_an_undone_insert	1	1
+parallel	TestLocksAgainstMySQL/lock_tables	1	1
+parallel	TestLocksAgainstMySQL/no_longer_a_match	1	1
+parallel	TestLocksAgainstMySQL/nowait	1	1
+parallel	TestLocksAgainstMySQL/queue	1	1
+parallel	TestLocksAgainstMySQL/queue_after_a_rollback	1	1
+parallel	TestLocksAgainstMySQL/read_committed	1	1
+parallel	TestLocksAgainstMySQL/read_committed,_new_rows	1	1
+parallel	TestLocksAgainstMySQL/savepoints	1	1
+parallel	TestLocksAgainstMySQL/skip_locked	1	1
+parallel	TestLocksAgainstMySQL/skip_locked_by_an_index	1	1
+parallel	TestLocksAgainstMySQL/snapshot_and_own_changes	1	1
+parallel	TestLocksAgainstMySQL/trigger	1	1
+parallel	TestLocksAgainstMySQL/work_queue	1	1
+parallel	TestNameLocks	1	1
+parallel	TestOwnWrites	1	1
+parallel	TestPrivileges	1	1
+parallel	TestQueries	1	1
+parallel	TestQueries/text=false	1	1
+parallel	TestQueries/text=true	1	1
+parallel	TestScripts	1	1
+parallel	TestScripts/checks	1	1
+parallel	TestScripts/columns	1	1
+parallel	TestScripts/dates	1	1
+parallel	TestScripts/functions	1	1
+parallel	TestScripts/jsontable	1	1
+parallel	TestScripts/namelocks	1	1
+parallel	TestScripts/programs	1	1
+parallel	TestScripts/queries	1	1
+parallel	TestScripts/tables	1	1
+parallel	TestScripts/temporary	1	1
+parallel	TestScripts/types	1	1
+parallel	TestScripts/views	1	1
+parallel	TestScripts/writes	1	1
+parallel	TestSession	1	1
+parallel	TestSubqueriesAgainstMySQL	0	1
+parallel	TestTemporaryTableIsPrivate	1	1
+parallel	TestTransactions	1	1
+parallel	TestTransfers	1	1
+parallel	TestTransfers/FunDB	1	1
+parallel	TestTransfers/MySQL	1	1
+parallel	TestTransfers/two_servers	1	1
+parallel	TestTypes	1	1
+parallel	TestTypes/text=false	1	1
+parallel	TestTypes/text=true	1	1
+parallel	TestUniqueIndex	1	1
+parallel	TestUniqueIndexUnderLoad	1	1
+parallel	TestUnsupported	1	1
+parallel	completed	0	1
+server	no panics	1	1
+server	still runs	1	1
+ssb	Star Schema Benchmark	1	1
+ssb	Star Schema Benchmark: q1.1	1	1	18.8 ms
+ssb	Star Schema Benchmark: q1.2	1	1	14.0 ms
+ssb	Star Schema Benchmark: q1.3	1	1	4.1 ms
+ssb	Star Schema Benchmark: q2.1	1	1	32.6 ms
+ssb	Star Schema Benchmark: q2.2	1	1	9.6 ms
+ssb	Star Schema Benchmark: q2.3	1	1	3.4 ms
+ssb	Star Schema Benchmark: q3.1	1	1	132.6 ms
+ssb	Star Schema Benchmark: q3.2	1	1	9.8 ms
+ssb	Star Schema Benchmark: q3.3	1	1	1.5 ms
+ssb	Star Schema Benchmark: q3.4	1	1	1.4 ms
+ssb	Star Schema Benchmark: q4.1	1	1	107.9 ms
+ssb	Star Schema Benchmark: q4.2	1	1	106.6 ms
+ssb	Star Schema Benchmark: q4.3	1	1	34.2 ms
+sysbench	sysbench oltp_delete, ps=auto	1	1	8925.77 QPS
+sysbench	sysbench oltp_delete, ps=disable	1	1	8065.20 QPS
+sysbench	sysbench oltp_insert, ps=auto	1	1	3209.07 QPS
+sysbench	sysbench oltp_insert, ps=disable	1	1	3582.95 QPS
+sysbench	sysbench oltp_read_only, ps=auto	1	1	24657.60 QPS
+sysbench	sysbench oltp_read_write, ps=auto	1	1	19721.51 QPS
+sysbench	sysbench oltp_write_only, ps=auto	1	1	13465.50 QPS
+sysbench	sysbench prepare	1	1
+sysbench	sysbench select_random_points	1	1	1616.84 QPS
+sysbench	sysbench select_random_ranges	1	1	4575.08 QPS
+tpcc	sysbench-tpcc check	1	1
+tpcc	sysbench-tpcc prepare	1	1	1 warehouse
+tpcc	sysbench-tpcc run	1	1	237.93 TPS
+unit	TestAssign	1	1
+unit	TestCompareInt	1	1
+unit	TestCorruptRowsAreErrors	1	1
+unit	TestDatetime	1	1
+unit	TestDecimal	1	1
+unit	TestHostFits	1	1
+unit	TestIndexEntries	1	1
+unit	TestKeysSortLikeIntegers	1	1
+unit	TestLenEnc	1	1
+unit	TestLike	1	1
+unit	TestLoginOrder	1	1
+unit	TestOnSchema	1	1
+unit	TestRowRoundTrip	1	1
+unit	TestScanRange	1	1
+unit	TestTextKeyAndOtherTypes	1	1
+unit	TestUnsupportedMessage	1	1
+unit	TestWeights	1	1
+unit	completed	1	1
+wordpress	db	2474	2510
+wordpress	posts	3427	3431
+wordpress	rest	3373	3374
+wordpress	terms	3245	3245

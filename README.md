@@ -227,9 +227,8 @@ the option that matters. With a password, MySQL's command-line clients also need
 [test/mtr](test/mtr/README.md) runs the statements of MySQL 8.4's own regression tests
 on FunDB and on MySQL side by side and compares every result, error and column name.
 
-On 2026-12-29, 741 tests ran. 336 of them had no difference at all, and in an average test
-91.7% of the statements had the same outcome. Of the 600 tests that also ran before this work
-began, 272 instead of 100 have no difference now, and the average rose from 62.4% to 91.8%.
+On 2026-12-29, 790 tests ran, including those of accounts and privileges. 357 of them had no
+difference at all, and in an average test 92.0% of the statements had the same outcome.
 
 Tests of areas FunDB does not aim at are left out: other character sets,
 replication, administration, storage engines, spatial types, full-text search and

@@ -105,6 +105,13 @@ func TestSubqueriesAgainstMySQL(t *testing.T) {
 			t.Fatalf("%s:\nMySQL %q\nFunDB %q", q, a, b)
 		}
 	}
+	for _, q := range []string{ // these once failed
+		"SELECT MIN(a), MAX(a) FROM t2 WHERE a IN (SELECT a FROM (SELECT t2.a FROM t1) x)",
+		"SELECT x.b FROM (SELECT * FROM t1) y JOIN (SELECT * FROM t2) x JOIN t2 z ON x.b < (SELECT MAX(b) FROM t2) ON TRUE",
+		"SELECT * FROM t2 WHERE b IN (SELECT x FROM (SELECT b x FROM t1 WHERE t1.a>t2.a UNION SELECT 3) u WHERE u.x=t2.b)",
+	} {
+		compare(q)
+	}
 	for i := range 500 {
 		x := fmt.Sprintf("t%d", r.IntN(3))
 		var q string

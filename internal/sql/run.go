@@ -84,6 +84,9 @@ func allHold(conds []*cond, e *env) (bool, error) {
 // run executes the block and passes each result row to emit, which may keep
 // neither the env nor the values. outer is the enclosing block's env.
 func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) error) error {
+	if x.trial {
+		return errUnknown // no time for that while planning
+	}
 	r := &running{block: b, locking: b.locking || x.locking, tx: x.tx, last: len(b.order) - 1,
 		env: &env{execution: x, rows: make([]store.Row, len(b.sources)), outer: outer}}
 	limit, err := rowCount(b.limit, r.env, math.MaxUint64)

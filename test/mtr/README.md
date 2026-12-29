@@ -24,13 +24,13 @@ On 2026-12-29, MySQL 8.4 with its 8.4.6 tests, 60 seconds per test:
 
 | | Before work on the suite | 2026-12-29 |
 |---|---:|---:|
-| Tests that ran | 606 | 741 |
-| Tests without any difference | 100 | 336 |
-| Statements with the same outcome, average per test | 61.8% | 91.7% |
+| Tests that ran | 606 | 790 |
+| Tests without any difference | 100 | 357 |
+| Statements with the same outcome, average per test | 61.8% | 92.0% |
 | Statements with the same outcome, of all | 93.0% | 99.4% |
 
-Of the 600 tests that ran both times, 100 had no difference before and 272 have none now; the
-average rose from 62.4% to 91.8%.
+The tests of accounts, roles and privileges are included since FunDB has them. They log in as
+the users that the tests name. The first column is from before that.
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
@@ -45,10 +45,10 @@ between runs, because tests that reach the time limit end early.
 Only the main suite is used, not the separate ones for InnoDB, replication and so on.
 
 * whole tests about character sets, replication, the binary log, administration,
-  accounts and roles, plugins, storage engines, partitioning, events, spatial types and
+  plugins, storage engines, partitioning, events, spatial types and
   full-text search
-* statements such as `EXPLAIN`, `ANALYZE TABLE`, `GRANT`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
-  and those that use other character sets, spatial functions or `JSON_TABLE`
+* statements such as `EXPLAIN`, `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
+  and those that use other character sets, or spatial functions
 * `COLLATE` clauses, unless FunDB has the collation
 
 Most of `mysqltest`'s own language works, such as loops, variables, `--error` and included files.
@@ -58,7 +58,7 @@ A test ends early where it runs statements at the same time on several connectio
 ## What still differs
 
 Most tests with many differences use something FunDB does not have: `HANDLER`,
-`EXTRACTVALUE()` and `UPDATEXML()`, privileges of several accounts, spatial columns, MyISAM's
+`EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, spatial columns, MyISAM's
 own behaviour, or transactions above 10 MB. A missing `CREATE TABLE` then makes every later
 statement on that table differ too. Others are a matter of how strict FunDB is; the
 [design document](../../docs/design.md#where-fundb-is-more-lenient-than-mysql) lists those cases.
