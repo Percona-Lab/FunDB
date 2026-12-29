@@ -60,9 +60,11 @@ type ScanOptions struct {
 	// it reads; otherwise it reads the transaction's snapshot.
 	Locking bool
 	// Lock also locks the rows, waiting for their owners unless NoWait is set.
-	Lock    bool
-	NoWait  bool
-	Skip    bool // leave out rows that others have locked
+	Lock   bool
+	NoWait bool
+	// Skip leaves out rows that others have locked. The transaction then relies
+	// only on the rows it gets and not on the range, in which others are at work.
+	Skip    bool
 	Reverse bool
 	// Limit is the most entries to read, 0 for all.
 	Limit int
@@ -151,7 +153,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 	if rows.err = err; err != nil {
 		return rows
 	}
-	if o.Locking {
+	if o.Locking && !o.Skip {
 		rows.span = &span{}
 		t.relyOn(rows.span)
 	}
@@ -209,6 +211,9 @@ func (r *Rows) next() (Row, error) {
 				if err := r.tx.lockRow(kv.Key, !r.opts.NoWait); err != nil {
 					return nil, err
 				}
+				if r.opts.Skip {
+					r.tx.relyOn(&span{kv.Key, after(kv.Key)})
+				}
 			}
 			return r.decode(kv.Key, kv.Value)
 		}
@@ -244,14 +249,17 @@ func (r *Rows) next() (Row, error) {
 	}
 	p := r.pending[0]
 	r.pending = r.pending[1:]
-	if r.span != nil {
+	if r.opts.Locking {
 		r.consumed(p.entry)
-		r.tx.relyOn(&span{p.key, after(p.key)})
 		if r.opts.Lock {
 			if err := r.tx.lockRow(p.key, !r.opts.NoWait); err != nil {
+				if !r.opts.Skip {
+					r.tx.relyOn(&span{p.key, after(p.key)})
+				}
 				return nil, err
 			}
 		}
+		r.tx.relyOn(&span{p.key, after(p.key)})
 	}
 	v, err := p.val.Get()
 	if err != nil {

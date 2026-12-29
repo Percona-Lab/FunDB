@@ -434,7 +434,9 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 		r.window = 8
 	}
 	if full && p.exact && len(ranges) == 1 {
-		r.opts.Limit = limit
+		if r.opts.Limit = limit; limit > 0 && by.skip { // some do not count
+			r.opts.Limit, r.opts.Partial = 0, true
+		}
 	}
 	r.start()
 	return r, full, nil

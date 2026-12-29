@@ -114,6 +114,103 @@ var lockScenarios = map[string][]step{
 		{"a", "COMMIT", false},
 		{"b", "SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT", false},
 	},
+	"read committed": {
+		{"b", "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"a", "UPDATE t SET v=11 WHERE id=1", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"a", "SELECT v FROM t WHERE id=1", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"b", "COMMIT", false},
+		{"a", "SELECT v FROM t WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"a", "SELECT v FROM t WHERE id=1", false},
+	},
+	"read committed, new rows": {
+		{"b", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", false},
+		{"b", "SELECT id FROM t WHERE v>15 ORDER BY id", false},
+		{"b", "UPDATE t SET w=8 WHERE id=4", false},
+		{"a", "INSERT INTO t VALUES (6,60,6)", false},
+		{"a", "DELETE FROM t WHERE id=2", false},
+		{"a", "COMMIT", false},
+		{"b", "SELECT id, w FROM t WHERE v>15 ORDER BY id", false},
+		{"b", "ROLLBACK", false},
+		{"b", "SELECT id, w FROM t WHERE v>15 ORDER BY id", false},
+	},
+	"skip locked": {
+		{"a", "SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", false},
+		{"b", "SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", false},
+		{"c", "SELECT id FROM t ORDER BY id FOR UPDATE SKIP LOCKED", false},
+		{"a", "DELETE FROM t WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"b", "ROLLBACK", false},
+		{"c", "ROLLBACK", false},
+		{"c", "SELECT id FROM t ORDER BY id FOR UPDATE SKIP LOCKED", false},
+	},
+	"skip locked by an index": {
+		{"a", "SELECT id FROM t WHERE w=2 ORDER BY v LIMIT 1 FOR UPDATE SKIP LOCKED", false},
+		{"b", "SELECT id FROM t WHERE w=2 ORDER BY v LIMIT 1 FOR UPDATE SKIP LOCKED", false},
+		{"a", "UPDATE t SET w=9 WHERE id=2", false},
+		{"b", "UPDATE t SET w=9 WHERE id=3", false},
+		{"a", "COMMIT", false},
+		{"b", "COMMIT", false},
+		{"a", "SELECT * FROM t ORDER BY id", false},
+	},
+	"savepoints": {
+		{"a", "UPDATE t SET v=11 WHERE id=1", false},
+		{"a", "SAVEPOINT one", false},
+		{"a", "UPDATE t SET v=22 WHERE id=2", false},
+		{"a", "SAVEPOINT two", false},
+		{"a", "DELETE FROM t WHERE id=3", false},
+		{"a", "ROLLBACK TO two", false},
+		{"a", "SELECT * FROM t ORDER BY id", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+		{"a", "ROLLBACK TO one", false},
+		{"a", "ROLLBACK TO two", false},
+		{"a", "INSERT INTO t VALUES (5,50,5)", false},
+		{"a", "RELEASE SAVEPOINT one", false},
+		{"a", "ROLLBACK TO one", false},
+		{"b", "COMMIT", false},
+		{"b", "UPDATE t SET v=v*2 WHERE id=1", true},
+		{"a", "COMMIT", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"b", "SELECT * FROM t ORDER BY id", false},
+	},
+	"lock tables": {
+		{"a", "LOCK TABLES t READ", false},
+		{"a", "UPDATE t SET v=0", false},
+		{"b", "SELECT v FROM t WHERE id=1", false},
+		{"b", "COMMIT", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", true},
+		{"a", "SELECT v FROM t WHERE id=1", false},
+		{"a", "UNLOCK TABLES", false},
+		{"b", done, false},
+		{"b", "COMMIT", false},
+		{"a", "LOCK TABLES t WRITE", false},
+		{"b", "SELECT v FROM t WHERE id=1", true},
+		{"a", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"a", "COMMIT", false},
+		{"a", "UNLOCK TABLES", false},
+		{"b", done, false},
+	},
+	"trigger": {
+		{"a", "DROP TABLE IF EXISTS log", false},
+		{"a", "CREATE TABLE log (id INT AUTO_INCREMENT PRIMARY KEY, was INT, now INT)", false},
+		{"a", "CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW INSERT INTO log (was, now) VALUES (OLD.v, NEW.v)", false},
+		{"a", "UPDATE t SET v=v+1 WHERE id=1", false},
+		{"b", "UPDATE t SET v=v+1 WHERE id=1", true},
+		{"a", "COMMIT", false},
+		{"b", done, false},
+		{"b", "SELECT was, now FROM log ORDER BY id", false},
+		{"b", "ROLLBACK", false},
+		{"b", "SELECT was, now FROM log ORDER BY id", false},
+		{"b", "COMMIT", false},
+		{"a", "DROP TABLE log", false},
+	},
 }
 
 func fillLocks(t *testing.T, c *sql.DB) {
@@ -360,5 +457,57 @@ func transfers(t *testing.T, servers ...*sql.DB) {
 	t.Logf("%d retries", retries)
 	if retries > 480 && len(servers) == 1 {
 		t.Errorf("%d retries of 480 transactions", retries)
+	}
+}
+
+// TestJobQueue lets several workers take jobs with SKIP LOCKED: each job is done
+// once, and no transaction fails.
+func TestJobQueue(t *testing.T) {
+	c := open(t, false)
+	exec(t, c, "DROP TABLE IF EXISTS jobs, finished")
+	exec(t, c, "CREATE TABLE jobs (id INT PRIMARY KEY, state INT NOT NULL, KEY (state))")
+	exec(t, c, "CREATE TABLE finished (id INT PRIMARY KEY, worker INT)")
+	const jobs = 120
+	for i := range jobs {
+		exec(t, c, "INSERT INTO jobs VALUES (?, 0)", i)
+	}
+	var wg sync.WaitGroup
+	for w := range 6 {
+		wg.Go(func() {
+			for {
+				tx, err := c.Begin()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				var id int
+				err = tx.QueryRow("SELECT id FROM jobs WHERE state=0 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED").Scan(&id)
+				if err == sql.ErrNoRows {
+					tx.Rollback()
+					return
+				}
+				for _, q := range []string{"UPDATE jobs SET state=1 WHERE id=?", "INSERT INTO finished VALUES (?, " + fmt.Sprint(w) + ")"} {
+					if err == nil {
+						_, err = tx.Exec(q, id)
+					}
+				}
+				if err == nil {
+					err = tx.Commit()
+				}
+				if err != nil {
+					t.Error(err)
+					tx.Rollback()
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	var n, open int
+	if err := c.QueryRow("SELECT COUNT(*), (SELECT COUNT(*) FROM jobs WHERE state=0) FROM finished").Scan(&n, &open); err != nil {
+		t.Fatal(err)
+	}
+	if n != jobs || open != 0 {
+		t.Errorf("%d jobs are finished and %d open, not %d and 0", n, open, jobs)
 	}
 }

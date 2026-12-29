@@ -27,8 +27,10 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | Key | Value |
 |---|---|
 | `(ks, "m", "s", schema)` | marks a database |
-| `(ks, "m", "t", schema, table)` | table definition, JSON |
+| `(ks, "m", "t", schema, table)` | definition of a table with its triggers, or of a view, JSON |
+| `(ks, "m", "p", schema, routine)` | stored procedure or function, JSON |
 | `(ks, "a", table id)` | next AUTO_INCREMENT value |
+| `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
 | `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
@@ -37,7 +39,10 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 A point select is one key read. A range on the primary key is one range read.
 Text appears in keys as its collation weights, so that equal text has equal keys
 and keys sort as MySQL sorts; the row keeps the text itself. `DECIMAL` keys hold
-up to 18 digits. A table without a primary key gets a hidden numeric one.
+up to 18 digits. A table without a primary key gets a hidden numeric one, or a real
+invisible one if `sql_generate_invisible_primary_key` is on. An index on an
+expression is an index on a hidden generated column. A definition, such as the text
+of a procedure, must fit into one value of 100 kB.
 
 A FoundationDB value holds 100 kB. A longer row is stored in parts, and its row
 key then holds only the length. An index on a column prefix, such as `name(10)`,
@@ -63,20 +68,37 @@ for each, and every condition attached to the first point where it can be checke
 * A plan is made with the cached catalog. The catalog version arrives with the
   first data, and the statement starts over if it does not match.
 
-Text supports one character set and collation, utf8mb4 with
-`utf8mb4_0900_ai_ci`, using the weight tables from
-[Vitess](https://github.com/vitessio/vitess), which are MySQL's own. Names of
-similar Unicode collations are accepted and mean this one. `BINARY`, `VARBINARY`
+Text has one character set, utf8mb4, and five collations: `utf8mb4_0900_ai_ci`
+(default), `utf8mb4_0900_as_ci`, `utf8mb4_0900_as_cs`, `utf8mb4_0900_bin` and
+`utf8mb4_bin`. The weight tables come from
+[Vitess](https://github.com/vitessio/vitess) and are MySQL's own. Names of similar
+Unicode collations are accepted and mean the closest of these. `BINARY`, `VARBINARY`
 and `BLOB` columns hold bytes and are compared as such.
+
+TiDB's parser lacks parts of MySQL's grammar. FunDB rewrites or parses such
+statements itself (`rewrite.go`, `spparse.go`): stored programs, column lists of
+derived tables, functional indexes and more.
+
+Views are merged into the query where MySQL would merge them, and computed first
+otherwise. Stored programs are compiled when first called and run inside the
+server; each of their statements is planned like any other. `ONLY_FULL_GROUP_BY` follows functional
+dependencies through keys, equalities, views and generated columns, as MySQL does.
+
+`TIMESTAMP` values and defaults are stored in UTC and shown in the session's
+`time_zone`.
+
+Statements may use 60% of the machine's memory together (`-memory` changes it). One
+that needs more fails with an error instead of ending the server.
 
 `SHOW` and `information_schema` are lists computed from the catalog, which the
 same executor filters and sorts. Row counts and sizes in them are FoundationDB's
-estimates.
+estimates, as are the row counts of `EXPLAIN`.
 
 `test/engine_test.go` and `test/mysql_test.go` run the same random statements on
 FunDB and a MySQL server and compare rows, column types and final table contents.
 `test/script_test.go` runs the scripts in `test/testdata` and compares every
-outcome with the one recorded from MySQL 8.4.
+outcome with the one recorded from MySQL 8.4. [test/mtr](../test/mtr/README.md)
+does the same with MySQL's own test suite.
 
 ## Transactions
 
@@ -88,7 +110,10 @@ transaction and is retried on conflict.
   the transaction (InnoDB takes it at the first read). As in
   InnoDB, `UPDATE`, `DELETE`, `INSERT` and `SELECT ... FOR UPDATE` work on the
   latest committed rows instead. **SERIALIZABLE** also checks every plain read at
-  commit. Lower levels are rejected.
+  commit. **READ COMMITTED** starts every statement from a new snapshot, and
+  **READ UNCOMMITTED** means the same.
+* A savepoint is a position in the transaction's list of writes. `ROLLBACK TO`
+  undoes the later ones. Locks taken since then stay until the transaction ends.
 * A statement's writes are collected first and applied only if all of it
   succeeds, so a failed statement leaves its transaction usable, as in MySQL.
 * If contact is lost during a commit, FoundationDB cannot say whether it took
@@ -125,6 +150,16 @@ began. A server knows this from the commit versions of its own recent writes.
 A wait that would close a circle ends at once with error 1213. Other waits end
 after 50 seconds with error 1205, MySQL's default. There are no gap locks: rows
 appearing in a range that was read for writing cause error 1213 at commit.
+
+`SKIP LOCKED` leaves out rows that are locked on the same server, and the transaction then
+does not depend on the range it searched, so that several workers can take jobs from a
+table without conflicts. Foreign key checks take no row locks: if one transaction adds a
+child while another deletes its parent, the second to commit gets error 1213.
+
+`LOCK TABLES` and the list of connections are kept per FunDB server too. `GET_LOCK()`
+locks are keys in FoundationDB with a lease of 10 seconds that the holder renews, so
+they work across servers and end if a server dies.
+
 `test/lock_test.go` plays scenarios with several sessions on FunDB and MySQL and
 compares every result.
 
@@ -154,6 +189,23 @@ same transaction, which limits them to 8 MB of rows.
 in FoundationDB. The session sees the catalog with its own tables laid over it.
 Rows are removed when the table is dropped or the connection ends. If a server
 stops abruptly, the rows of its temporary tables stay behind unused.
+
+## Where FunDB is more lenient than MySQL
+
+FunDB accepts some statements that MySQL refuses, and gives the obvious result:
+
+* reading the changed table in a subquery (errors 1093 and 1443)
+* `LIMIT` in an `IN` subquery (1235)
+* using a temporary table twice in one query (1137)
+* `ALGORITHM` and `LOCK` clauses that MySQL cannot honour (1845, 1846); FunDB
+  ignores both
+* some date texts that are not dates, which count as such without an error (1525)
+
+`updatable_views_with_limit = NO` has no effect. An `INSERT` through a view on several
+tables does not check the conditions of `WITH CHECK OPTION` that involve the other
+tables; what MySQL answers there depends on the row it read last.
+`CAST(x AS CHAR BINARY)` gives a binary string, because the parser does not
+tell it from `CAST(x AS BINARY)`.
 
 ## AUTO_INCREMENT
 

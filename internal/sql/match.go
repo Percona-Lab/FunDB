@@ -92,8 +92,15 @@ func matchCollation(op string, v []*expr) (store.Collation, error) {
 	return c, nil
 }
 
+// longestRegexp limits patterns, which take several hundred bytes of memory for each
+// byte of text once compiled.
+const longestRegexp = 256 << 10
+
 // compileRegexp compiles a pattern with MySQL's match control characters.
 func compileRegexp(p, control string, c store.Collation) (*regexp.Regexp, error) {
+	if len(p) > longestRegexp {
+		return nil, mysql.NewError(3700, "The regular expression pattern exceeds limits on size or complexity.")
+	}
 	if p == "" {
 		return nil, mysql.NewError(3685, "Illegal argument to a regular expression.")
 	}

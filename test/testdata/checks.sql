@@ -335,3 +335,6 @@ show create table c2
 drop view if exists v1, v2
 drop table if exists a, b, c1, c2, t1, t2
 set sql_mode=default
+DO '1' regexp repeat('$', 20000000)
+select 'x' regexp '^x'
+set sql_mode=default

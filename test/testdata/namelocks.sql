@@ -29,6 +29,7 @@ select get_lock('q',0) from t
 select release_lock('q') from t
 select release_lock('q') from t
 select count(*) from t where get_lock(concat('l',a),0)
+select sum(release_lock(concat('l',a))) from t
 show create table u
 insert into v(b) values(1),(2)
 select count(*) from v

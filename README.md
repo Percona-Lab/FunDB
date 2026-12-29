@@ -9,7 +9,7 @@ FoundationDB is used as is: it is a submodule pinned to a commit of its `main`
 branch (9.0.0, `f47553d`), built from unmodified source.
 
 > **Status: early version, not for production.** Its goal so far is to run
-> sysbench's OLTP tests, TPC-C and WordPress. The code, tests and measurements were
+> sysbench's OLTP tests, TPC-C, WordPress and much of MySQL's own test suite. The code, tests and measurements were
 > produced with an AI assistant and have not been reviewed in detail by a person,
 > so they may contain mistakes. Please report what you find.
 
@@ -22,27 +22,32 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   their consistency checks
 * [WordPress 7.2](#wordpress): installation, admin pages, block editor, search
   and media
-* `SELECT` with inner, left and right joins, `GROUP BY`, `HAVING`, `DISTINCT`,
-  `ORDER BY`, `LIMIT`, aggregate functions, derived tables, and scalar, `IN` and
-  `EXISTS` subqueries, using primary and secondary indexes; `UNION`, `LIKE`,
-  `REGEXP`
-* `INSERT` with `IGNORE`, `ON DUPLICATE KEY UPDATE` and `SELECT`, `REPLACE`, and
-  `UPDATE` and `DELETE` on one or several tables
-* `ALTER TABLE`, `RENAME TABLE`, `TRUNCATE`, temporary tables, `SHOW` and the main
-  `information_schema` tables
-* Transactions (`REPEATABLE READ` and `SERIALIZABLE`) with row locks,
-  `SELECT ... FOR UPDATE [NOWAIT]` and deadlock detection
-* `AUTO_INCREMENT`, unique and non-unique secondary indexes, and index creation
-  while the table is being written
-* Integers, `DECIMAL`, `FLOAT`, `DOUBLE`, `DATE`, `DATETIME`, `TIMESTAMP`, and the
-  `CHAR`, `TEXT`, `BINARY` and `BLOB` families. `sql_mode` works, strict or not.
-  Text is Unicode only (utf8mb4) and is sorted and compared exactly as MySQL's
-  default collation, `utf8mb4_0900_ai_ci`, does.
-* Text protocol and prepared statements
+* [Most of MySQL's own test suite](#mysqls-test-suite) in the areas FunDB covers
+* Queries: joins, subqueries, `LATERAL` and other derived tables, `WITH` including
+  `RECURSIVE`, window functions, `GROUP BY ... WITH ROLLUP`, `UNION`, `INTERSECT`,
+  `EXCEPT`, with MySQL's rules for `ONLY_FULL_GROUP_BY`; most of MySQL's built-in
+  functions; `EXPLAIN` in its table format
+* Changes: `INSERT` with `IGNORE`, `ON DUPLICATE KEY UPDATE` and `SELECT`,
+  `REPLACE`, `UPDATE` and `DELETE` on one or several tables or through views
+* Stored procedures and functions, triggers, views, prepared statements, user
+  variables
+* Tables: primary, unique, secondary, prefix, descending and functional indexes,
+  foreign keys with their actions, `CHECK` constraints, generated and invisible
+  columns, default expressions, temporary tables, `AUTO_INCREMENT`;
+  `CREATE TABLE ... LIKE` and `... SELECT`, `ALTER TABLE`, and index creation while
+  the table is being written
+* Transactions with row locks at all four isolation levels, savepoints, `SELECT ...
+  FOR UPDATE [NOWAIT | SKIP LOCKED]`, deadlock detection, `LOCK TABLES` and
+  `GET_LOCK()`
+* All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
+  exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
+  `utf8mb4_0900_bin` or `utf8mb4_bin` do.
+* `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
+  `SHOW` and the main `information_schema` tables
 
-Not yet: foreign keys, views, stored procedures, window functions, `WITH`,
-savepoints, `EXPLAIN`, `READ COMMITTED`, `SKIP LOCKED`, other data types such as
-`JSON`, `ENUM` and `TIME`, other character sets, privileges beyond one user.
+Not supported: other character sets, spatial types, full-text search,
+partitioning, `JSON_TABLE`, events, XA transactions, `HANDLER`, `LOAD DATA`,
+`INTO OUTFILE`, replication, and accounts and privileges beyond one user.
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
 
@@ -52,7 +57,8 @@ Differences that applications notice:
   `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
 * `FULLTEXT` keys are remembered but not built, and `MATCH` is not supported.
-* `SHOW WARNINGS` is always empty, also after a value was adjusted.
+* `EXPLAIN` shows FunDB's own plan, with rough row counts. `ALGORITHM` and `LOCK` in
+  DDL statements have no effect.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   rewrites them in one transaction, which works for up to 8 MB of rows.
 * A transaction can last 5 seconds and write 10 MB at most, which are
@@ -60,7 +66,8 @@ Differences that applications notice:
 * `SET fundb_bulk_load = ON` lets a session load more than that in one
   transaction: FunDB then commits it in parts, so `ROLLBACK` undoes only the
   last part.
-* Row locks work within one FunDB server. Between servers, and for ranges of
+* Row locks and `LOCK TABLES` work within one FunDB server; `GET_LOCK()` works
+  across servers. Between servers, and for ranges of
   rows, a conflict shows up as error 1213 at `COMMIT`; applications should run
   the transaction again, as they would after a MySQL deadlock.
 
@@ -165,7 +172,7 @@ MySQL: 118 ms instead of 93 ms for the front page, 140 ms instead of 80 ms for t
 list of posts in the admin area.
 
 To back up a site or move it, dump it with these options of MySQL's `mysqldump`,
-because FunDB has neither `LOCK TABLES` nor histograms:
+because FunDB has no histograms and locks tables in one server only:
 
 ```bash
 mysqldump --skip-lock-tables --skip-add-locks --no-tablespaces --column-statistics=0 \
@@ -177,6 +184,19 @@ Dumps of FunDB name `ENGINE=FoundationDB`; replace that with `InnoDB` to load on
 into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` is
 the option that matters. With a password, MySQL's command-line clients also need
 `--get-server-public-key`, or TLS.
+
+## MySQL's test suite
+
+[test/mtr](test/mtr/README.md) runs the statements of MySQL 8.4's own regression tests
+on FunDB and on MySQL side by side and compares every result, error and column name.
+
+On 2026-12-29, 741 tests ran. 336 of them had no difference at all, and in an average test
+91.7% of the statements had the same outcome.
+
+Tests of areas FunDB does not aim at are left out: other character sets,
+replication, administration, accounts, storage engines, spatial types, full-text search and
+partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
+to run it and what still differs.
 
 ## License
 

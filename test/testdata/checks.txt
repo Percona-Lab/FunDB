@@ -602,3 +602,9 @@ error 1146
 > drop table if exists a, b, c1, c2, t1, t2
 error 3730
 > set sql_mode=default
+> DO '1' regexp repeat('$', 20000000)
+error 3700
+> select 'x' regexp '^x'
+  'x' regexp '^x'
+  "1"
+> set sql_mode=default
