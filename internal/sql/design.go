@@ -148,7 +148,10 @@ func (d *design) setPrimary(parts []keyPart) error {
 	if d.primary != nil || d.index("PRIMARY") != nil {
 		return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
 	}
-	cols, prefixes, err := d.keyColumns(parts)
+	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) {
+		return mysql.NewError(3756, "The primary key cannot be a functional index")
+	}
+	cols, prefixes, err := d.keyColumns(parts, "")
 	if err != nil {
 		return err
 	}
@@ -192,7 +195,7 @@ func (d *design) addIndex(k keyDef) error {
 			}
 			cols = append(cols, c)
 		}
-	} else if cols, prefixes, err = d.keyColumns(k.parts); err != nil {
+	} else if cols, prefixes, err = d.keyColumns(k.parts, k.name); err != nil {
 		return err
 	}
 	if slices.ContainsFunc(k.parts, func(p keyPart) bool { return p.expr != nil }) && k.name == "" {
@@ -235,18 +238,17 @@ func (d *design) addIndex(k keyDef) error {
 }
 
 // keyColumns resolves the columns of a key. prefixes is nil if all are complete.
-func (d *design) keyColumns(parts []keyPart) (cols []*store.Column, prefixes []int, err error) {
+func (d *design) keyColumns(parts []keyPart, index string) (cols []*store.Column, prefixes []int, err error) {
 	prefixes = make([]int, len(parts))
 	cut := false
 	for i, p := range parts {
 		c := d.find(p.name)
 		if p.expr != nil {
-			c = d.functional(p.expr)
+			if c, err = d.functional(p.expr, index); err != nil {
+				return nil, nil, err
+			}
 		}
 		if c == nil {
-			if p.expr != nil {
-				return nil, nil, unsupported("this expression in an index")
-			}
 			return nil, nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, p.name)
 		}
 		if slices.Contains(cols, c) {
@@ -350,5 +352,5 @@ func (d *design) table() (*store.Table, error) {
 		!slices.ContainsFunc(d.indexes, func(ix *indexDesign) bool { return ix.columns[0] == auto }) {
 		return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
 	}
-	return t, nil
+	return t, d.checkReferences()
 }

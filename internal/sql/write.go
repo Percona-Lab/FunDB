@@ -2,6 +2,7 @@ package sql
 
 import (
 	"bytes"
+	"cmp"
 	"math"
 	"slices"
 
@@ -422,7 +423,7 @@ func (s *scope) columnDefault(x *ast.DefaultExpr) (*expr, error) {
 	if src < 0 {
 		return nil, s.unknown(x.Name.OrigColName())
 	}
-	t := s.block.sources[src].table
+	t := cmp.Or(s.block.sources[src].table, s.block.sources[src].definition)
 	if t == nil {
 		return nil, unsupported("DEFAULT() for this kind of table")
 	}

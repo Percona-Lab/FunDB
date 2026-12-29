@@ -84,8 +84,8 @@ func columnsIn(text string) []string {
 }
 
 func (a *alteration) renameColumn(c *store.Column, name string) error {
-	if by := a.dependent(c); by != "" {
-		return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
+	if err := a.neededBy(c); err != nil {
+		return err
 	}
 	for _, x := range a.checks {
 		if usesColumn(x.Expr, c.Name) {
@@ -100,14 +100,20 @@ func (a *alteration) renameColumn(c *store.Column, name string) error {
 	return nil
 }
 
-// dependent returns the name of a generated column that reads c, if there is one.
-func (d *design) dependent(c *store.Column) string {
+// neededBy returns an error if a generated column or an index reads c.
+func (d *design) neededBy(c *store.Column) error {
 	for _, x := range d.columns {
-		if x != c && x.Generated != "" && slices.ContainsFunc(columnsIn(x.Generated), func(n string) bool { return strings.EqualFold(n, c.Name) }) {
-			return x.Name
+		if x != c && x.Generated != "" && usesColumn(x.Generated, c.Name) {
+			if x.Hidden && !slices.ContainsFunc(d.indexes, func(ix *indexDesign) bool { return slices.Contains(ix.columns, x) }) {
+				continue // its index was dropped
+			}
+			if x.Hidden {
+				return mysql.NewError(3837, "Column '"+c.Name+"' has a functional index dependency and cannot be dropped or renamed.")
+			}
+			return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
 		}
 	}
-	return ""
+	return nil
 }
 
 func (d *design) addCheck(name string, n ast.ExprNode, enforced bool, column string) error {
@@ -119,6 +125,9 @@ func (d *design) addCheck(name string, n ast.ExprNode, enforced bool, column str
 	}
 	if d.hasCheck(name) {
 		return mysql.NewError(erCheckDuplicate, "Duplicate check constraint name '"+name+"'.")
+	}
+	if err := storable('c', name, n); err != nil {
+		return err
 	}
 	text := expressionText(n)
 	for _, c := range columnsIn(text) {
@@ -176,6 +185,129 @@ func checkable(name string, n ast.ExprNode) error {
 	}
 	if inner != nil {
 		return mysql.NewError(3812, "An expression of non-boolean type specified to a check constraint '"+name+"'.")
+	}
+	return nil
+}
+
+// restrictions finds what the definition of a table cannot contain.
+type restrictions struct {
+	of       byte   // 'c'heck, 'g'enerated column, 'd'efault or 'i'ndex
+	function string // that is not allowed; quoted if it is not a built-in one
+	variable bool
+	query    bool
+}
+
+// Functions whose result does not depend on their arguments only. DEFAULT can
+// use most of them.
+var (
+	unstable = strings.Fields("now curdate curtime unix_timestamp utc_date utc_time utc_timestamp connection_id current_user user " +
+		"rand uuid uuid_short database current_role")
+	neverStored = strings.Fields("version found_rows row_count last_insert_id sleep get_lock is_free_lock is_used_lock release_lock release_all_locks " +
+		"load_file benchmark values source_pos_wait")
+	otherNames = map[string]string{"current_timestamp": "now", "localtime": "now", "localtimestamp": "now", "current_date": "curdate", "current_time": "curtime",
+		"session_user": "user", "system_user": "user", "schema": "database", "master_pos_wait": "source_pos_wait"}
+)
+
+func (r *restrictions) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.VariableExpr:
+		r.variable = true
+	case *ast.SubqueryExpr, *ast.ExistsSubqueryExpr:
+		r.query = true
+	case *ast.ValuesExpr:
+		r.function = cmp.Or(r.function, "values")
+	case *ast.FuncCallExpr:
+		name := x.FnName.L
+		name = cmp.Or(otherNames[name], name)
+		switch {
+		case name == "name_const":
+			r.query = true
+		case r.function != "":
+		case x.Schema.L != "" || !isFunction(name) && !native(name) && !slices.Contains(unstable, name) && !slices.Contains(neverStored, name):
+			r.function = quoteName(x.FnName.O)
+		case slices.Contains(neverStored, name), r.of != 'd' && slices.Contains(unstable, name),
+			(r.of == 'g' || r.of == 'i') && slices.Contains([]string{"sysdate", "random_bytes", "statement_digest"}, name):
+			if r.function = name; name == "version" {
+				r.function = "version()"
+			}
+		}
+	}
+	return n, r.query || r.variable
+}
+
+func (r *restrictions) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+// storable checks that the expression of a table definition contains only what
+// is allowed there. of is one of those of restrictions, name what it belongs to.
+func storable(of byte, name string, n ast.ExprNode) error {
+	r := &restrictions{of: of}
+	n.Accept(r)
+	what := map[byte]string{'c': "An expression of a check constraint ", 'g': "Expression of generated column ", 'd': "Default value expression of column ",
+		'i': "Expression of functional index "}[of] + "'" + name + "'"
+	numbers := map[byte][2]uint16{'c': {3814, 3815}, 'g': {3763, 3102}, 'd': {3770, 3769}, 'i': {3758, 3758}}[of]
+	a := " a"
+	if of == 'c' {
+		a = ""
+	}
+	switch {
+	case r.variable && of == 'c':
+		return mysql.NewError(3816, what+" cannot refer to a user or system variable.")
+	case r.variable:
+		return mysql.NewError(3772, "Default value expression of column '"+name+"' cannot refer user or system variables.")
+	case r.query, r.function != "" && of == 'i':
+		return mysql.NewError(numbers[1], what+" contains"+a+" disallowed function.")
+	case r.function != "":
+		return mysql.NewError(numbers[0], what+" contains"+a+" disallowed function: "+r.function+".")
+	}
+	return nil
+}
+
+// checkReferences checks which columns the expressions of the definition use.
+func (d *design) checkReferences() error {
+	for i, c := range d.columns {
+		text := cmp.Or(c.Generated, c.DefaultExpr)
+		if text == "" {
+			continue
+		}
+		for _, n := range columnsIn(text) {
+			at := slices.IndexFunc(d.columns, func(o *store.Column) bool { return strings.EqualFold(o.Name, n) })
+			if at < 0 {
+				continue
+			}
+			o := d.columns[at]
+			switch {
+			case c.Hidden && o.AutoInc:
+				for _, ix := range d.indexes {
+					if slices.Contains(ix.columns, c) {
+						return mysql.NewError(3754, "Functional index '"+ix.Name+"' cannot refer to an auto-increment column.")
+					}
+				}
+			case c.Generated != "" && o.AutoInc:
+				return mysql.NewError(3109, "Generated column '"+c.Name+"' cannot refer to auto-increment column.")
+			case c.Generated != "" && !c.Hidden && o.Generated != "" && at >= i:
+				return mysql.NewError(3107, "Generated column can refer only to generated columns defined prior to it.")
+			case c.DefaultExpr != "" && o.AutoInc:
+				return mysql.NewError(3768, "Default value expression of column '"+c.Name+"' cannot refer to an auto-increment column.")
+			case c.DefaultExpr != "" && at >= i && (o.Generated != "" || o.DefaultExpr != ""):
+				return mysql.NewError(3767, "Default value expression of column '"+c.Name+"' cannot refer to a column defined after it if that column is a generated column or has an expression as default value.")
+			}
+		}
+	}
+	for _, k := range d.checks {
+		for _, n := range columnsIn(k.Expr) {
+			c := d.find(n)
+			if c == nil {
+				continue
+			}
+			if c.AutoInc {
+				return mysql.NewError(3818, "Check constraint '"+k.Name+"' cannot refer to an auto-increment column.")
+			}
+			for _, f := range d.foreign {
+				if slices.Contains(f.columns, c) && (f.OnDelete == "SET NULL" || f.OnUpdate == "SET NULL" || f.OnUpdate == "CASCADE") {
+					return mysql.NewError(3823, "Column '"+c.Name+"' cannot be used in a check constraint '"+k.Name+"': needed in a foreign key constraint '"+f.Name+"' referential action.")
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -253,10 +385,10 @@ func checkPlaces(statement string) (ofTable []bool) {
 
 // renameChecks gives the constraints names after another table.
 func (d *design) renameChecks(table string) {
-	all := d.checks
+	all := sortedChecks(&store.Table{Checks: d.checks})
 	d.checks, d.name = nil, table
 	for _, c := range all {
-		for i := 1; ; i++ {
+		for i := 1; ; i++ { // in the order in which MySQL shows them
 			if c.Name = table + "_chk_" + strconv.Itoa(i); !d.hasCheck(c.Name) {
 				break
 			}
@@ -266,32 +398,49 @@ func (d *design) renameChecks(table string) {
 }
 
 // functional adds the hidden column that holds the values of an expression in
-// an index. It is nil if the expression cannot be used.
-func (d *design) functional(n ast.ExprNode) *store.Column {
+// an index.
+func (d *design) functional(n ast.ExprNode, index string) (*store.Column, error) {
+	inner := n
+	for {
+		p, isParentheses := inner.(*ast.ParenthesesExpr)
+		if !isParentheses {
+			break
+		}
+		inner = p.Expr
+	}
+	if _, isColumn := inner.(*ast.ColumnNameExpr); isColumn {
+		return nil, mysql.NewError(3762, "Functional index on a column is not supported. Consider using a regular index instead.")
+	}
+	if err := storable('i', cmp.Or(index, "functional_index"), n); err != nil {
+		return nil, err
+	}
 	text := expressionText(n)
 	for _, c := range d.columns {
 		if c.Hidden && c.Generated == text {
-			return c
+			return c, nil
 		}
 	}
-	s := &scope{planner: &planner{session: &Session{modes: &modes{}}, catalog: &store.Catalog{}}, block: d.rowBlock(), clause: "functional index"}
+	s := &scope{planner: &planner{session: &Session{modes: &modes{}, global: &Settings{}}, catalog: &store.Catalog{}}, block: d.rowBlock(), clause: "functional index"}
 	e, err := s.compile(n)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	c := columnFor(fmt.Sprintf("!hidden!%d", d.nextColumn), e.typ)
 	c.Hidden, c.NotNull, c.Generated = true, false, text
-	if c.Type == store.Text || c.Type == store.JSONType || d.add(c, nil) != nil {
-		return nil
+	switch {
+	case c.Type == store.JSONType:
+		return nil, mysql.NewError(3753, "Cannot create a functional index on a function that returns a JSON or GEOMETRY value.")
+	case c.Type == store.Text, c.Type.IsText() && c.Length > 512:
+		return nil, mysql.NewError(3757, "Cannot create a functional index on an expression that returns a BLOB or TEXT. Please consider using CAST.")
 	}
-	return c
+	return c, d.add(c, nil)
 }
 
 // rowBlock is a block that reads one row of the table.
 func (d *design) rowBlock() *block { return rowBlock(d.name, d.columns) }
 
 func rowBlock(name string, columns []*store.Column) *block {
-	src := &source{alias: name, used: make([]bool, len(columns))}
+	src := &source{alias: name, used: make([]bool, len(columns)), definition: &store.Table{Name: name, Columns: columns}}
 	for _, c := range columns {
 		src.cols = append(src.cols, sourceColumn{typ: columnType(c), name: c.Name, hidden: c.Hidden})
 	}

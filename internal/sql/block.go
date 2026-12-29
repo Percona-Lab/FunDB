@@ -93,6 +93,7 @@ type sourceColumn struct {
 type source struct {
 	alias, schema string
 	table         *store.Table // nil: derived
+	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
 	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env

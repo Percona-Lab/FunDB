@@ -20,6 +20,7 @@ type alteration struct {
 	largest uint64   // AUTO_INCREMENT value given to old rows
 	catalog *store.Catalog
 	renamed map[string]string
+	dropped []string // columns
 }
 
 func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
@@ -76,6 +77,13 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		for _, spec := range specs {
 			if err := a.apply(spec); err != nil {
 				return nil, err
+			}
+		}
+		for _, k := range a.checks {
+			for _, n := range a.dropped {
+				if a.find(n) == nil && usesColumn(k.Expr, n) {
+					return nil, mysql.NewError(3959, "Check constraint '"+k.Name+"' uses column '"+n+"', hence column cannot be dropped or renamed.")
+				}
 			}
 		}
 		a.rewrite = a.rewrite || temporary && len(a.keys) > 0
@@ -256,9 +264,10 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		} else if kid != nil {
 			return mysql.NewError(1829, "Cannot drop column '"+c.Name+"': needed in a foreign key constraint '"+kid.Key.Name+"' of table '"+kid.Table.Name+"'")
 		}
-		if by := a.dependent(c); by != "" {
-			return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
+		if err := a.neededBy(c); err != nil {
+			return err
 		}
+		a.dropped = append(a.dropped, c.Name)
 		if i := slices.Index(a.primary, c); i >= 0 {
 			if a.primary, a.rewrite = slices.Delete(a.primary, i, i+1), true; len(a.primary) == 0 {
 				a.primary = nil

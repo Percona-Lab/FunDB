@@ -896,6 +896,9 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		case ast.ColumnOptionDefaultValue:
 			value = o.Expr
 		case ast.ColumnOptionGenerated:
+			if err := storable('g', c.Name, o.Expr); err != nil {
+				return fail(err)
+			}
 			c.Generated, c.Stored = expressionText(o.Expr), o.Stored
 		case ast.ColumnOptionCheck:
 			checks = append(checks, o)
@@ -982,6 +985,9 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			if err != nil {
 				return syntaxError(string(b))
 			}
+			if err := storable('d', c.Name, n); err != nil {
+				return err
+			}
 			c.DefaultExpr = expressionText(n)
 			return nil
 		}
@@ -1002,9 +1008,15 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			c.DefaultNow = true
 			return nil
 		}
+		if err := storable('d', c.Name, e); err != nil {
+			return err
+		}
 		c.DefaultExpr = expressionText(e)
 		return nil
 	case *ast.ParenthesesExpr, *ast.BinaryOperationExpr, *ast.FuncCastExpr, *ast.ColumnNameExpr, *ast.CaseExpr:
+		if err := storable('d', c.Name, e); err != nil {
+			return err
+		}
 		c.DefaultExpr = expressionText(e)
 		return nil
 	default:

@@ -158,8 +158,8 @@ func rewrite(query string) (string, error) {
 	}
 	if at(0, "CREATE") || at(0, "ALTER") {
 		for i := 1; i < len(toks); i++ { // the parser knows only some expressions here
-			if !at(i, "DEFAULT", "(") {
-				continue
+			if !at(i, "DEFAULT", "(") || toks[i-1].kind == 'c' && toks[i-1].text != ")" || slices.Contains(afterOperator, strings.ToUpper(toks[i-1].text)) {
+				continue // or the function
 			}
 			depth, j := 0, i+1
 			for ; j < len(toks); j++ {
@@ -199,6 +199,9 @@ func rewrite(query string) (string, error) {
 // visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a
 // column, which the parser does not know.
 const visibilityMark = "\x01"
+
+// afterOperator has the words after which DEFAULT(column) can follow.
+var afterOperator = []string{"AND", "OR", "XOR", "NOT", "WHEN", "THEN", "ELSE", "CASE", "BETWEEN", "LIKE", "DIV", "MOD"}
 
 // expressionMark begins a text that stands for DEFAULT (expression), which it
 // holds in hexadecimal digits.
