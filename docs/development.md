@@ -309,6 +309,10 @@ build/fdb/dist/bin/fdbcli -C /tmp/fundb-data/fdb.cluster \
 
 ## Performance work
 
+* Compare with an older commit: `bench/ab.sh COMMIT`. Compare with one from days ago as well, not only with the
+  last one, since small losses add up. Look at 256 threads: with fewer, idle CPU hides what a statement costs.
+* What runs for every row must not allocate. `go tool pprof -sample_index=alloc_space -top .../debug/pprof/allocs`
+  shows what does, and changes far less between runs than times do.
 * Compare two versions **in turn on the same cluster and data**, several times: old, new, old, new. A single run
   proves nothing, since results differ by a few percent and FoundationDB moves data in the background.
 * Do nothing else on that machine meanwhile, not even a build.

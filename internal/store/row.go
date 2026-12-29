@@ -262,11 +262,12 @@ func (t *Table) EncodeRow(row Row) []byte {
 
 // DecodeRow rebuilds a row from its key and value. The row's strings share
 // val's memory, so val must not be modified afterwards.
-func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) { return t.decodeRow(key, val, nil) }
+func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
+	return t.decodeRow(make(Row, len(t.Columns)), key, val, nil)
+}
 
 // decodeRow is DecodeRow for some of the columns, nil for all.
-func (t *Table) decodeRow(key fdb.Key, val []byte, wanted []bool) (Row, error) {
-	row := make(Row, len(t.Columns))
+func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row, error) {
 	copy(row, t.initial)
 	if len(key) < len(t.rowPrefix) {
 		return nil, errCorruptRow

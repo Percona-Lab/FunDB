@@ -484,6 +484,7 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 	}
 	r = src.reader(by, p, ranges, points, partial, reverse)
 	r.covered = full && !by.locking // otherwise rows can change until they are locked
+	r.opts.All = r.covered
 	if full && p.exact && len(ranges) == 1 {
 		if r.opts.Limit = limit; limit > 0 && by.skip { // some do not count
 			r.opts.Limit, r.opts.Partial = 0, true

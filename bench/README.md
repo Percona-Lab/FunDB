@@ -56,7 +56,24 @@ Accounts, the optimizer and parallel queries came next. Commits `5083002` and `5
 | `oltp_read_write`, QPS | 44,671 | 43,941 | -2% |
 | TPC-C, 10 warehouses, TPS | 1,139 | 1,125 | -1% |
 
-These differences are within what the runs of one version differ among themselves.
+These differences are within what the runs of one version differ among themselves,
+but 64 threads leave some CPU idle, which hid what the steps cost together. At 256 threads
+FunDB had lost 18%: conditions such as `BETWEEN` were evaluated again for each row of a range that
+already implied them, and each time took new memory. That was fixed on the same day. Three
+versions in turn on the same cluster, medians of three 8-second runs:
+
+| Test | Client threads | 2026-12-28, `43cba52` | Before the fix, `eaf4667` | With it | Change since 2026-12-28 |
+|---|---:|---:|---:|---:|---:|
+| `oltp_point_select`, QPS | 256 | 65,517 | 63,519 | 63,874 | -3% |
+| `oltp_read_only`, QPS | 64 | 56,512 | 51,375 | 56,438 | 0% |
+| `oltp_read_only`, QPS | 256 | 81,053 | 70,176 | 78,541 | -3% |
+| `oltp_read_write`, QPS | 64 | 48,411 | 43,806 | 47,404 | -2% |
+| `oltp_read_write`, QPS | 256 | 66,284 | 57,242 | 62,502 | -6% |
+
+(The numbers at 256 threads for the first and last version of the two transactional tests are from a second
+round, after some more savings.) The rest is mostly the price of row locks: in `oltp_read_write` at 256
+threads sysbench had to repeat 46 to 80 transactions per run on 2026-12-28, and none since. `bench/ab.sh COMMIT` makes this
+comparison for any older commit.
 
 ## Where the time goes
 

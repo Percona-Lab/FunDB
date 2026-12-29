@@ -66,6 +66,8 @@ type ScanOptions struct {
 	// only on the rows it gets and not on the range, in which others are at work.
 	Skip    bool
 	Reverse bool
+	// All tells that the caller needs all rows, which can share memory then.
+	All bool
 	// Limit is the most entries to read, 0 for all.
 	Limit int
 	// Partial tells that the caller may stop early, so that FoundationDB
@@ -98,6 +100,33 @@ type Rows struct {
 	r    fdb.KeyRange
 	span *span // the part of r consumed so far, for locking reads
 	seen int
+
+	space Space[Value] // if all rows are needed
+}
+
+// Space provides memory for slices that are all needed for the same time: for more
+// of them at once the more there are.
+type Space[T any] struct {
+	free   []T
+	blocks int
+}
+
+// Make returns n zero values.
+func (s *Space[T]) Make(n int) []T {
+	if len(s.free) < n {
+		s.free = make([]T, n<<min(s.blocks, 5))
+		s.blocks++
+	}
+	out := s.free[:n:n]
+	s.free = s.free[n:]
+	return out
+}
+
+// Clone returns a copy of list.
+func (s *Space[T]) Clone(list []T) []T {
+	out := s.Make(len(list))
+	copy(out, list)
+	return out
 }
 
 type pendingRow struct {
@@ -282,7 +311,11 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.table.decodeRow(key, val, r.opts.Columns)
+	n := len(r.table.Columns)
+	if r.opts.All {
+		return r.table.decodeRow(r.space.Make(n), key, val, r.opts.Columns)
+	}
+	return r.table.decodeRow(make(Row, n), key, val, r.opts.Columns)
 }
 
 // Batch collects the writes of one statement. Nothing reaches the FoundationDB

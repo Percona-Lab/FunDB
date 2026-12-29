@@ -500,6 +500,8 @@ type sink struct {
 	seen          map[string]struct{}
 	scratch       []byte
 	kept          []keptRow
+	space         store.Space[store.Value] // for kept
+	joinedSpace   store.Space[store.Row]
 	waiting       []windowRow // for window functions
 }
 
@@ -573,7 +575,7 @@ func (s *sink) accept(key []byte) error {
 				return err
 			}
 		}
-		s.kept = append(s.kept, keptRow{key, slices.Clone(s.env.rows), slices.Clone(s.vals)})
+		s.kept = append(s.kept, keptRow{key, s.joinedSpace.Clone(s.env.rows), s.space.Clone(s.vals)})
 		if err := s.env.keep(s.vals); err != nil {
 			return err
 		}

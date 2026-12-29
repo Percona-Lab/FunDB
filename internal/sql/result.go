@@ -188,6 +188,7 @@ type resultBuilder struct {
 	special []func(uint64) string
 	scales  []int // of floating point numbers with a fixed number of decimals
 	checked bool
+	space   []byte // for the next rows
 }
 
 // check looks for fields with their own way to show numbers.
@@ -250,7 +251,15 @@ func (b *resultBuilder) add(vals []store.Value) {
 	for _, v := range vals {
 		size += 9 + max(len(v.S), 19)
 	}
-	row := make([]byte, 0, size)
+	if cap(b.space)-len(b.space) < size {
+		b.space = make([]byte, 0, max(size, min(2*cap(b.space), 1<<15)))
+	}
+	row := b.space[len(b.space) : len(b.space) : len(b.space)+size]
+	defer func() { // the text of some values is longer than was reserved
+		if last := b.rows[len(b.rows)-1]; len(last) <= size {
+			b.space = b.space[:len(b.space)+len(last)]
+		}
+	}()
 	if !b.binary {
 		var num [20]byte
 		for _, v := range vals {
