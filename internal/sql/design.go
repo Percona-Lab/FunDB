@@ -20,6 +20,10 @@ type design struct {
 	fullText   []*indexDesign
 	nextColumn int
 	nextIndex  int64
+	name       string // of the table
+	collation  store.Collation
+	comment    string
+	checks     []*store.Check
 }
 
 type indexDesign struct {
@@ -30,7 +34,9 @@ type indexDesign struct {
 // keyPart is a column of a key as it is written in a statement.
 type keyPart struct {
 	name   string
-	length int // of the prefix in characters, or 0
+	length int          // of the prefix in characters, or 0
+	expr   ast.ExprNode // instead of a name
+	desc   bool
 }
 
 // keyDef is a key as it is written in a statement.
@@ -39,7 +45,15 @@ type keyDef struct {
 	unique bool
 	parts  []keyPart
 	// fullText keys are only remembered: they speed up nothing here.
-	fullText bool
+	fullText  bool
+	comment   string
+	invisible bool
+}
+
+func (k *keyDef) options(o *ast.IndexOption) {
+	if o != nil {
+		k.comment, k.invisible = o.Comment, o.Visibility == ast.IndexVisibilityInvisible
+	}
 }
 
 // hiddenKey is the generated primary key of a table declared without one.
@@ -49,7 +63,11 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func designOf(t *store.Table) *design {
-	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID}
+	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment}
+	for _, c := range t.Checks {
+		own := *c
+		d.checks = append(d.checks, &own)
+	}
 	for _, c := range t.Columns {
 		own := *c
 		d.columns = append(d.columns, &own)
@@ -141,9 +159,6 @@ func (d *design) setPrimary(parts []keyPart) error {
 // hide gives a table without a primary key a generated one: rows are found by
 // primary key.
 func (d *design) hide() error {
-	if slices.ContainsFunc(d.columns, func(c *store.Column) bool { return c.AutoInc }) {
-		return unsupported("AUTO_INCREMENT in a table without a primary key")
-	}
 	c := &store.Column{Name: hiddenKey, Type: store.BigInt, Unsigned: true, NotNull: true, AutoInc: true, Hidden: true}
 	if err := d.add(c, nil); err != nil {
 		return err
@@ -171,6 +186,13 @@ func (d *design) addIndex(k keyDef) error {
 	} else if cols, prefixes, err = d.keyColumns(k.parts); err != nil {
 		return err
 	}
+	if slices.ContainsFunc(k.parts, func(p keyPart) bool { return p.expr != nil }) && k.name == "" {
+		for n := 1; k.name == "" || d.index(k.name) != nil; n++ {
+			if k.name = "functional_index"; n > 1 {
+				k.name = fmt.Sprintf("functional_index_%d", n)
+			}
+		}
+	}
 	name := k.name
 	for n := 1; name == ""; n++ { // named after the first column, then _2, _3, ...
 		name = cols[0].Name
@@ -188,7 +210,12 @@ func (d *design) addIndex(k keyDef) error {
 		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
 	}
 	d.nextIndex = max(d.nextIndex, 1)
-	ix := store.Index{ID: d.nextIndex, Name: name, Unique: k.unique, Prefixes: prefixes, State: store.IndexPublic}
+	ix := store.Index{ID: d.nextIndex, Name: name, Unique: k.unique, Prefixes: prefixes, State: store.IndexPublic, Comment: k.comment, Invisible: k.invisible}
+	if slices.ContainsFunc(k.parts, func(p keyPart) bool { return p.desc }) {
+		for _, p := range k.parts {
+			ix.Desc = append(ix.Desc, p.desc)
+		}
+	}
 	d.nextIndex++
 	if k.fullText {
 		d.fullText = append(d.fullText, &indexDesign{ix, cols})
@@ -204,7 +231,13 @@ func (d *design) keyColumns(parts []keyPart) (cols []*store.Column, prefixes []i
 	cut := false
 	for i, p := range parts {
 		c := d.find(p.name)
+		if p.expr != nil {
+			c = d.functional(p.expr)
+		}
 		if c == nil {
+			if p.expr != nil {
+				return nil, nil, unsupported("this expression in an index")
+			}
 			return nil, nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, p.name)
 		}
 		if slices.Contains(cols, c) {
@@ -232,6 +265,8 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 		switch {
 		case prefixes != nil && prefixes[i] > 0:
 			size += prefixes[i] * charSize(c)
+		case c.Type == store.JSONType:
+			return mysql.NewError(3152, "JSON column '"+c.Name+"' supports indexing only via generated columns on a specified JSON path.")
 		case c.Type == store.Text:
 			return mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, c.Name)
 		case c.Type == store.DecimalType && c.Length > 18:
@@ -257,7 +292,7 @@ func charSize(c *store.Column) int {
 
 // table returns the finished definition.
 func (d *design) table() (*store.Table, error) {
-	t := &store.Table{Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
+	t := &store.Table{Collation: d.collation, Comment: d.comment, Checks: d.checks, Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
 	at := func(cols []*store.Column) (out []int) {
 		for _, c := range cols {
 			out = append(out, slices.Index(d.columns, c))
@@ -283,13 +318,16 @@ func (d *design) table() (*store.Table, error) {
 	}
 	auto := (*store.Column)(nil)
 	for _, c := range d.columns {
-		if !c.AutoInc {
+		if !c.AutoInc || c.Hidden {
 			continue
 		}
-		if auto != nil || !c.Type.IsInteger() || c.Default != nil {
+		if auto != nil || !c.Type.IsInteger() && !c.Type.IsFloat() || c.Default != nil {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
 		}
 		auto = c
+	}
+	if auto != nil && auto.Type.IsFloat() {
+		return nil, unsupported("AUTO_INCREMENT for a FLOAT or DOUBLE column")
 	}
 	if auto != nil && d.primary[0] != auto &&
 		!slices.ContainsFunc(d.indexes, func(ix *indexDesign) bool { return ix.columns[0] == auto }) {

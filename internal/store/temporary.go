@@ -38,7 +38,7 @@ func (x *Temporaries) View(c *Catalog) *Catalog {
 		if !own[n[0]] {
 			s := &Schema{Name: n[0], Tables: map[string]*Table{}}
 			if c.Schemas[n[0]] != nil {
-				s.Tables = maps.Clone(c.Schemas[n[0]].Tables)
+				s.Tables, s.Collation = maps.Clone(c.Schemas[n[0]].Tables), c.Schemas[n[0]].Collation
 			}
 			v.Schemas[n[0]], own[n[0]] = s, true
 		}

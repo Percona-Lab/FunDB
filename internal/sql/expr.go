@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	"github.com/pingcap/tidb/pkg/parser/opcode"
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
@@ -82,6 +83,9 @@ type planner struct {
 	catalog *store.Catalog
 	schema  string // current database
 	params  []typ  // empty while a statement is being prepared
+	// volatile tells that the plan depends on variables, so that it cannot be
+	// used again.
+	volatile bool
 }
 
 // scope resolves the names in one query block.
@@ -223,7 +227,16 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		return e, nil
 	case *driver.ValueExpr:
 		v, err := literal(x)
-		return constant(v), err
+		if v.K == store.String {
+			v = v.Collated(s.session.text)
+		}
+		e := constant(v)
+		e.truth = pmysql.HasIsBooleanFlag(x.GetType().GetFlag())
+		return e, err
+	case *ast.DefaultExpr:
+		return s.columnDefault(x)
+	case *ast.CompareSubqueryExpr:
+		return s.quantified(x)
 	case *ast.VariableExpr:
 		return s.variable(x)
 	case *ast.UnaryOperationExpr:
@@ -235,7 +248,15 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		e := and(comparison(opcode.GE, v[0], v[1]), comparison(opcode.LE, v[0], v[2]))
+		low, err := comparison(opcode.GE, v[0], v[1])
+		if err != nil {
+			return nil, err
+		}
+		high, err := comparison(opcode.LE, v[0], v[2])
+		if err != nil {
+			return nil, err
+		}
+		e := and(low, high)
 		if x.Not {
 			e = not(e)
 		}
@@ -294,9 +315,15 @@ func literal(x *driver.ValueExpr) (store.Value, error) {
 	case driver.KindUint64:
 		return store.UintValue(x.GetUint64()), nil
 	case driver.KindString:
+		if strings.EqualFold(x.GetType().GetCharset(), "binary") {
+			return store.BytesValue(x.GetString()), nil
+		}
 		return store.StringValue(x.GetString()), nil
-	case driver.KindBinaryLiteral:
-		return store.BytesValue(string(x.GetBinaryLiteral())), nil
+	case driver.KindBinaryLiteral, driver.KindMysqlBit:
+		if strings.HasPrefix(x.GetType().GetCharset(), "utf8") {
+			return store.StringValue(string(x.GetBinaryLiteral())), nil
+		}
+		return store.Value{K: store.Bytes, Scale: 1, S: string(x.GetBinaryLiteral())}, nil
 	case driver.KindFloat64:
 		return store.FloatValue(x.GetFloat64()), nil
 	case driver.KindMysqlDecimal:
@@ -327,15 +354,33 @@ func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value,
 			}
 			vals = append(vals, v)
 		}
-		return f(vals)
+		v, err := f(vals)
+		if v.K == store.String {
+			if t.kind == store.Bytes {
+				v = store.BytesValue(v.S)
+			} else if v.Scale = 0; t.coll != 0 {
+				v = v.Collated(t.coll)
+			}
+		}
+		return v, err
 	}}
 }
 
-var intType = typ{kind: store.Int, notNull: true}
+var (
+	intType   = typ{kind: store.Int, notNull: true}
+	truthType = typ{kind: store.Int, notNull: true, truth: true, length: 1}
+)
+
+// counting is a function returning an integer, or NULL if an argument is.
+func counting(args []*expr, f func([]store.Value) (store.Value, error)) *expr {
+	e := predicate(args, false, f)
+	e.truth, e.length = false, 0
+	return e
+}
 
 // predicate is a function returning 1, 0 or, unless never is set, NULL.
 func predicate(args []*expr, never bool, f func([]store.Value) (store.Value, error)) *expr {
-	t := intType
+	t := truthType
 	for _, a := range args {
 		t.notNull = t.notNull && (never || a.notNull)
 	}
@@ -358,7 +403,17 @@ func holds(op opcode.Op, c int) bool {
 	return c >= 0
 }
 
-func comparison(op opcode.Op, l, r *expr) *expr {
+func comparison(op opcode.Op, l, r *expr) (*expr, error) {
+	name := map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}[op]
+	l, r, err := aligned(name, l, r)
+	if err != nil {
+		return nil, err
+	}
+	return compared(op, l, r), nil
+}
+
+// compared compares two operands of the same collation.
+func compared(op opcode.Op, l, r *expr) *expr {
 	if op == opcode.NullEQ {
 		return predicate([]*expr{l, r}, true, func(a []store.Value) (store.Value, error) {
 			if a[0].IsNull() || a[1].IsNull() {
@@ -380,7 +435,7 @@ func or(l, r *expr) *expr  { return logic(l, r, true) }
 // logic is OR if short is true and AND otherwise: short is the value of an
 // operand that decides the result alone.
 func logic(l, r *expr, short bool) *expr {
-	t := intType
+	t := truthType
 	t.notNull = l.notNull && r.notNull
 	return &expr{typ: t, src: -1, deps: l.deps | r.deps, eval: func(e *env) (store.Value, error) {
 		null := false
@@ -450,23 +505,20 @@ var arithmeticOps = map[opcode.Op]byte{
 }
 
 func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
-	if l, isRow := x.L.(*ast.RowExpr); isRow {
-		r, both := x.R.(*ast.RowExpr)
-		if !both || len(l.Values) != len(r.Values) {
-			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(l.Values))
-		}
-		if x.Op != opcode.EQ {
-			return nil, unsupported("comparing rows by order")
-		}
-		lv, err := s.compileAll(l.Values)
+	switch x.Op {
+	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
+		l, err := s.row(x.L)
 		if err != nil {
 			return nil, err
 		}
-		rv, err := s.compileAll(r.Values)
+		r, err := s.row(x.R)
 		if err != nil {
 			return nil, err
 		}
-		return equalRows(lv, rv), nil
+		if len(l) != len(r) {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(l))
+		}
+		return compareRows(x.Op, l, r)
 	}
 	v, err := s.compileAll([]ast.ExprNode{x.L, x.R})
 	if err != nil {
@@ -477,8 +529,6 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		return and(v[0], v[1]), nil
 	case opcode.LogicOr:
 		return or(v[0], v[1]), nil
-	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
-		return comparison(x.Op, v[0], v[1]), nil
 	case opcode.LogicXor:
 		return predicate(v, false, func(a []store.Value) (store.Value, error) {
 			return boolean(truth(a[0]) != truth(a[1])), nil
@@ -504,12 +554,49 @@ func binaryArithmetic(op byte, l, r *expr) *expr {
 	})
 }
 
-func equalRows(l, r []*expr) *expr {
-	e := comparison(opcode.EQ, l[0], r[0])
-	for i := range l[1:] {
-		e = and(e, comparison(opcode.EQ, l[i+1], r[i+1]))
+func equalRows(l, r []*expr) (*expr, error) { return compareRows(opcode.EQ, l, r) }
+
+// compareRows compares rows by their first members, then the second and so on.
+func compareRows(op opcode.Op, l, r []*expr) (*expr, error) {
+	last := len(l) - 1
+	e, err := comparison(op, l[last], r[last])
+	for i := last - 1; i >= 0 && err == nil; i-- {
+		var this, same *expr
+		switch op {
+		case opcode.EQ, opcode.NullEQ:
+			if this, err = comparison(op, l[i], r[i]); err == nil {
+				e = and(this, e)
+			}
+			continue
+		case opcode.NE:
+			if this, err = comparison(op, l[i], r[i]); err == nil {
+				e = or(this, e)
+			}
+			continue
+		}
+		strict := map[opcode.Op]opcode.Op{opcode.LE: opcode.LT, opcode.GE: opcode.GT, opcode.LT: opcode.LT, opcode.GT: opcode.GT}[op]
+		if this, err = comparison(strict, l[i], r[i]); err != nil {
+			break
+		}
+		if same, err = comparison(opcode.EQ, l[i], r[i]); err == nil {
+			e = or(this, and(same, e))
+		}
 	}
-	return e
+	return e, err
+}
+
+// row compiles an operand that may be a row or a subquery that returns one.
+func (s *scope) row(n ast.ExprNode) ([]*expr, error) {
+	switch x := n.(type) {
+	case *ast.RowExpr:
+		return s.compileAll(x.Values)
+	case *ast.ParenthesesExpr:
+		return s.row(x.Expr)
+	case *ast.SubqueryExpr:
+		return s.rowSubquery(x)
+	}
+	e, err := s.compile(n)
+	return []*expr{e}, err
 }
 
 // rowOf returns the members of a row, or the single expression n.
@@ -541,11 +628,14 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 	return left, list, nil
 }
 
-func inExpr(left []*expr, list [][]*expr, negate bool) *expr {
-	any := &expr{typ: intType, src: -1}
+func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
+	any := &expr{typ: truthType, src: -1}
 	tests := make([]*expr, len(list))
 	for i, r := range list {
-		tests[i] = equalRows(left, r)
+		var err error
+		if tests[i], err = equalRows(left, r); err != nil {
+			return nil, err
+		}
 		any.deps |= tests[i].deps
 		any.notNull = any.notNull && tests[i].notNull
 	}
@@ -567,7 +657,7 @@ func inExpr(left []*expr, list [][]*expr, negate bool) *expr {
 		}
 		return boolean(negate), nil
 	}
-	return any
+	return any, nil
 }
 
 func (s *scope) in(x *ast.PatternInExpr) (*expr, error) {
@@ -578,7 +668,7 @@ func (s *scope) in(x *ast.PatternInExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return inExpr(left, list, x.Not), nil
+	return inExpr(left, list, x.Not)
 }
 
 func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
@@ -604,7 +694,9 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			return nil, err
 		}
 		if value != nil {
-			v[0] = comparison(opcode.EQ, value, v[0])
+			if v[0], err = comparison(opcode.EQ, value, v[0]); err != nil {
+				return nil, err
+			}
 		}
 		arms = append(arms, arm{v[0], v[1]})
 		r.typ = merge(v[1].typ, r.typ)
@@ -630,17 +722,28 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 
 // variable reads @@system and @user variables at execution time.
 func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
+	if x.Value != nil {
+		v, err := s.compile(x.Value)
+		if err != nil {
+			return nil, err
+		}
+		s.volatile = true
+		return &expr{typ: v.typ, src: -1, deps: v.deps, eval: func(e *env) (store.Value, error) {
+			val, err := v.eval(e)
+			if err == nil {
+				e.session.setUserVar(x.Name, val)
+			}
+			return val, err
+		}}, nil
+	}
 	read := func(on *Session) (store.Value, error) {
 		if !x.IsSystem {
-			return on.userVars[strings.ToLower(x.Name)], nil
+			return on.userVar(x.Name), nil
 		}
 		if v, known := on.variables()[strings.ToLower(x.Name)]; known {
 			return v, nil
 		}
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, x.Name)
-	}
-	if x.Value != nil {
-		return nil, unsupported("assigning variables in expressions")
 	}
 	now, err := read(s.session)
 	if err != nil {
@@ -648,6 +751,11 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 	}
 	t := typeOf(now)
 	t.notNull = t.notNull && x.IsSystem
+	if s.volatile = true; !x.IsSystem {
+		if t.firm = implicit; t.kind == store.Null {
+			t.kind, t.length = store.String, 64
+		}
+	}
 	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return read(e.session) }}, nil
 }
 
@@ -772,11 +880,18 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if err := count(2, 2); err != nil {
 			return nil, err
 		}
+		if _, _, err := aligned("nullif", args[0], args[1]); err != nil {
+			return nil, err
+		}
+		coll, _, _ := mixed(args[0].typ, args[1].typ)
 		t := args[0].typ
 		t.notNull = false
 		return apply(t, false, args, func(a []store.Value) (store.Value, error) {
 			if a[0].IsNull() || a[1].IsNull() {
 				return a[0], nil
+			}
+			if y := a[1]; a[0].K == store.String && y.K == store.String {
+				a[0], a[1] = a[0].Collated(coll), y.Collated(coll)
 			}
 			if c, err := compare(a[0], a[1]); err != nil || c == 0 {
 				return store.Value{}, err
@@ -789,8 +904,10 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := args[0].typ
-		if t.isText() || t.kind == store.Null {
-			t.kind = store.Float
+		if t.truth, t.fill = false, 0; !t.isInteger() && t.kind != store.Decimal && t.kind != store.Float {
+			if t = arithmeticType('+', t, typ{kind: store.Int, notNull: true}); t.kind != store.Decimal {
+				t.scale = 0
+			}
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 			v := toNumber(a[0])
@@ -836,7 +953,8 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if err := count(1, math.MaxInt); err != nil {
 			return nil, err
 		}
-		t := typ{kind: store.String, notNull: true}
+		t := textOf(args)
+		t.notNull = true
 		for _, a := range args {
 			t.length += max(a.length, 20)
 			t.notNull = t.notNull && a.notNull
@@ -852,8 +970,8 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if err := count(1, 1); err != nil {
 			return nil, err
 		}
-		return predicate(args, false, func(a []store.Value) (store.Value, error) {
-			if strings.HasPrefix(name, "char") {
+		return counting(args, func(a []store.Value) (store.Value, error) {
+			if strings.HasPrefix(name, "char") && a[0].K != store.Bytes {
 				return store.IntValue(int64(utf8.RuneCountInString(a[0].String()))), nil
 			}
 			return store.IntValue(int64(len(a[0].String()))), nil
@@ -870,8 +988,8 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 
 func rounding(name string, x *expr, places int) (*expr, error) {
 	t := x.typ
-	if t.isText() || t.kind == store.Null {
-		t.kind = store.Float
+	if t.truth, t.fill = false, 0; !t.isInteger() && t.kind != store.Decimal && t.kind != store.Float {
+		t = arithmeticType('+', t, typ{kind: store.Int, notNull: true})
 	}
 	places = max(min(places, store.MaxDecimalScale), -store.MaxDecimalDigits)
 	if t.kind == store.Decimal {

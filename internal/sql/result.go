@@ -2,8 +2,11 @@ package sql
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -11,9 +14,8 @@ import (
 )
 
 const (
-	multipleKeyFlag  = 8 // first column of a non-unique index
-	collationBinary  = 63
-	collationUTF8MB4 = 255 // utf8mb4_0900_ai_ci
+	multipleKeyFlag = 8 // first column of a non-unique index
+	collationBinary = 63
 )
 
 var wireTypes = map[store.ColumnType]struct {
@@ -32,6 +34,13 @@ var wireTypes = map[store.ColumnType]struct {
 	store.DateType:      {mysql.MYSQL_TYPE_DATE, 10},
 	store.FloatType:     {mysql.MYSQL_TYPE_FLOAT, 12},
 	store.DoubleType:    {mysql.MYSQL_TYPE_DOUBLE, 22},
+
+	store.TimeType: {mysql.MYSQL_TYPE_TIME, 10},
+	store.YearType: {mysql.MYSQL_TYPE_YEAR, 4},
+	store.BitType:  {mysql.MYSQL_TYPE_BIT, 0},
+	store.EnumType: {mysql.MYSQL_TYPE_STRING, 0},
+	store.SetType:  {mysql.MYSQL_TYPE_STRING, 0},
+	store.JSONType: {mysql.MYSQL_TYPE_JSON, math.MaxUint32},
 
 	store.Char:    {mysql.MYSQL_TYPE_STRING, 0},
 	store.Varchar: {mysql.MYSQL_TYPE_VAR_STRING, 0},
@@ -58,15 +67,24 @@ func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 		if c.Type == store.Text {
 			f.Flag |= mysql.BLOB_FLAG
 		}
+	case c.Type == store.BitType:
+		f.ColumnLength = uint32(c.Length)
+	case c.Type.IsList():
+		f.Charset, f.ColumnLength, f.Flag = uint16(c.Collation.ID()), uint32(vt.length)*4, mysql.ENUM_FLAG
+		if c.Type == store.SetType {
+			f.Flag = mysql.SET_FLAG
+		}
 	case c.Type == store.Text:
-		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(min(c.Length*4, math.MaxUint32)), mysql.BLOB_FLAG
+		f.Charset, f.ColumnLength, f.Flag = uint16(c.Collation.ID()), uint32(min(c.Length*4, math.MaxUint32)), mysql.BLOB_FLAG
 	case c.Type.IsText():
-		f.Charset, f.ColumnLength, f.Flag = collationUTF8MB4, uint32(c.Length)*4, 0
+		f.Charset, f.ColumnLength, f.Flag = uint16(c.Collation.ID()), uint32(c.Length)*4, 0
 	case c.Type == store.DecimalType:
 		f.ColumnLength, f.Decimal = decimalWidth(c.Length, c.Scale), uint8(c.Scale)
 	case c.Type.IsFloat():
-		f.Decimal = 31
-	case c.Type.IsTime() && c.Scale > 0:
+		if f.Decimal = 31; c.Length > 0 {
+			f.ColumnLength, f.Decimal = uint32(c.Length), uint8(c.Scale)
+		}
+	case (c.Type.IsTime() || c.Type == store.TimeType) && c.Scale > 0:
 		f.ColumnLength, f.Decimal = w.length+1+uint32(c.Scale), uint8(c.Scale)
 	}
 	if vt.notNull {
@@ -74,6 +92,12 @@ func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 	}
 	if c.Unsigned {
 		f.Flag |= mysql.UNSIGNED_FLAG
+	}
+	if c.ZeroFill {
+		f.Flag |= mysql.ZEROFILL_FLAG
+		f.ColumnLength = uint32(c.Display)
+	} else if c.Display > 0 {
+		f.ColumnLength = uint32(c.Display)
 	}
 	if c.AutoInc {
 		f.Flag |= mysql.AUTO_INCREMENT_FLAG
@@ -111,8 +135,15 @@ func typeField(name string, t typ) *mysql.Field {
 		if t.width != "" {
 			f.Type, f.ColumnLength = wireTypes[t.width].typ, wireTypes[t.width].length
 		}
+		if t.width == store.BitType {
+			f.ColumnLength = uint32(t.length)
+		}
 		if t.kind == store.Uint {
 			f.Flag |= mysql.UNSIGNED_FLAG
+		}
+		if t.fill > 0 {
+			f.Flag |= mysql.ZEROFILL_FLAG
+			f.ColumnLength = uint32(t.fill)
 		}
 	case store.Decimal:
 		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_NEWDECIMAL, decimalWidth(max(t.length, t.scale+1), t.scale), uint8(t.scale)
@@ -125,8 +156,15 @@ func typeField(name string, t typ) *mysql.Field {
 		}
 	case store.Date:
 		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_DATE, 10
-	case store.String:
-		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1)*4, math.MaxUint32)), collationUTF8MB4, 0
+	case store.Time:
+		f.Type, f.ColumnLength, f.Decimal = mysql.MYSQL_TYPE_TIME, 10, uint8(t.scale)
+		if t.scale > 0 {
+			f.ColumnLength += 1 + uint32(t.scale)
+		}
+	case store.JSON:
+		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_JSON, math.MaxUint32
+	case store.String, store.Enum, store.Set:
+		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1)*4, math.MaxUint32)), uint16(t.coll.ID()), 0
 	case store.Bytes:
 		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1), math.MaxUint32))
 	default:
@@ -143,9 +181,51 @@ type resultBuilder struct {
 	fields []*mysql.Field
 	binary bool
 	rows   []mysql.RowData
+	// special tells for which fields the number is not simply written out.
+	special []func(uint64) string
+	checked bool
+}
+
+// check looks for fields with their own way to show numbers.
+func (b *resultBuilder) check() {
+	b.checked = true
+	for i, f := range b.fields {
+		var show func(uint64) string
+		switch {
+		case f.Type == mysql.MYSQL_TYPE_BIT:
+			size := (int(f.ColumnLength) + 7) / 8
+			show = func(n uint64) string {
+				return string(binary.BigEndian.AppendUint64(nil, n)[8-min(max(size, 1), 8):])
+			}
+		case f.Type == mysql.MYSQL_TYPE_YEAR:
+			show = func(n uint64) string { return fmt.Sprintf("%04d", n) }
+		case f.Flag&mysql.ZEROFILL_FLAG != 0 && !b.binary:
+			show = func(n uint64) string { return fmt.Sprintf("%0*d", int(f.ColumnLength), n) }
+		default:
+			continue
+		}
+		if b.special == nil {
+			b.special = make([]func(uint64) string, len(b.fields))
+		}
+		b.special[i] = show
+	}
 }
 
 func (b *resultBuilder) add(vals []store.Value) {
+	if !b.checked {
+		b.check()
+	}
+	if b.special != nil {
+		vals = slices.Clone(vals)
+		for i, show := range b.special {
+			if show != nil && vals[i].IsInteger() && !(b.binary && b.fields[i].Type == mysql.MYSQL_TYPE_YEAR) {
+				vals[i] = store.BytesValue(show(vals[i].N))
+			} else if show != nil && vals[i].K == store.Decimal && b.fields[i].Flag&mysql.ZEROFILL_FLAG != 0 {
+				s := vals[i].String()
+				vals[i] = store.BytesValue(strings.Repeat("0", max(int(b.fields[i].ColumnLength)-len(s), 0)) + s)
+			}
+		}
+	}
 	size := 1 + (len(vals)+9)/8
 	for _, v := range vals {
 		size += 9 + max(len(v.S), 19)
@@ -181,7 +261,9 @@ func (b *resultBuilder) add(vals []store.Value) {
 		switch b.fields[i].Type {
 		case mysql.MYSQL_TYPE_TINY:
 			row = append(row, byte(v.N))
-		case mysql.MYSQL_TYPE_SHORT:
+		case mysql.MYSQL_TYPE_TIME:
+			row = appendBinaryClock(row, v.Int())
+		case mysql.MYSQL_TYPE_SHORT, mysql.MYSQL_TYPE_YEAR:
 			row = binary.LittleEndian.AppendUint16(row, uint16(v.N))
 		case mysql.MYSQL_TYPE_INT24, mysql.MYSQL_TYPE_LONG:
 			row = binary.LittleEndian.AppendUint32(row, uint32(v.N))
@@ -218,6 +300,25 @@ func appendBinaryTime(b []byte, f [7]int) []byte {
 	}
 	if size > 7 {
 		b = binary.LittleEndian.AppendUint32(b, uint32(f[6]))
+	}
+	return b
+}
+
+func appendBinaryClock(b []byte, us int64) []byte {
+	if us == 0 {
+		return append(b, 0)
+	}
+	size, neg := byte(8), byte(0)
+	if us < 0 {
+		us, neg = -us, 1
+	}
+	if us%1e6 != 0 {
+		size = 12
+	}
+	b = binary.LittleEndian.AppendUint32(append(b, size, neg), uint32(us/86400e6))
+	b = append(b, byte(us/3600e6%24), byte(us/60e6%60), byte(us/1e6%60))
+	if size == 12 {
+		b = binary.LittleEndian.AppendUint32(b, uint32(us%1e6))
 	}
 	return b
 }

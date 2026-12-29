@@ -292,7 +292,13 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 			return nil, err
 		}
 		name := t[0].(string)
-		c.Schemas[name] = &Schema{Name: name, Tables: map[string]*Table{}}
+		s := &Schema{Name: name, Tables: map[string]*Table{}}
+		if len(kv.Value) > 0 {
+			if err := json.Unmarshal(kv.Value, s); err != nil {
+				return nil, fmt.Errorf("definition of schema %s: %w", name, err)
+			}
+		}
+		c.Schemas[name] = s
 	}
 	if kvs, err = tables.GetSliceWithError(); err != nil {
 		return nil, err

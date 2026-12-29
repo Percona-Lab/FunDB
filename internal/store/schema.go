@@ -26,6 +26,12 @@ const (
 	DateType      ColumnType = "date"
 	FloatType     ColumnType = "float" // stored with 32 bits of precision
 	DoubleType    ColumnType = "double"
+	TimeType      ColumnType = "time"
+	YearType      ColumnType = "year" // an integer
+	BitType       ColumnType = "bit"  // an unsigned integer of Length bits
+	EnumType      ColumnType = "enum"
+	SetType       ColumnType = "set"
+	JSONType      ColumnType = "json"
 )
 
 // IsText reports whether the type is one of the text types.
@@ -38,9 +44,13 @@ func (t ColumnType) IsTime() bool { return t == DatetimeType || t == TimestampTy
 // IsFloat reports whether the type is FLOAT or DOUBLE.
 func (t ColumnType) IsFloat() bool { return t == FloatType || t == DoubleType }
 
-// IsInteger reports whether the type is one of the integer types.
+// IsList reports whether the type is ENUM or SET.
+func (t ColumnType) IsList() bool { return t == EnumType || t == SetType }
+
+// IsInteger reports whether the type is one of the integer types, to which YEAR
+// and BIT belong here.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat()
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType
 }
 
 // Column describes one table column. ID is stable for the life of the table
@@ -61,8 +71,39 @@ type Column struct {
 	// DefaultNow and UpdateNow stand for DEFAULT and ON UPDATE CURRENT_TIMESTAMP.
 	DefaultNow bool `json:"default_now,omitempty"`
 	UpdateNow  bool `json:"update_now,omitempty"`
+	// DefaultExpr is a DEFAULT (expression), Generated the expression of a
+	// generated column, and Stored tells that its values are kept in the rows.
+	DefaultExpr string `json:"default_expr,omitempty"`
+	Generated   string `json:"generated,omitempty"`
+	Stored      bool   `json:"stored,omitempty"`
+
+	Collation Collation `json:"collation,omitempty"`
+	Members   []string  `json:"members,omitempty"`  // ENUM, SET
+	Display   int       `json:"display,omitempty"`  // width to show, for ZeroFill and TINYINT(1)
+	ZeroFill  bool      `json:"zerofill,omitempty"` // show zeros up to that width
+	Comment   string    `json:"comment,omitempty"`
+	Invisible bool      `json:"invisible,omitempty"` // not part of SELECT *
+
 	// Initial is the value of rows stored before the column was added.
 	Initial *Value `json:"initial,omitempty"`
+}
+
+// Member returns the value of an ENUM or SET column with number n.
+func (c *Column) Member(n uint64) Value {
+	if c.Type == EnumType {
+		v := Value{K: Enum, N: n}
+		if n > 0 && n <= uint64(len(c.Members)) {
+			v.S = c.Members[n-1]
+		}
+		return v
+	}
+	var in []string
+	for i, m := range c.Members {
+		if n&(1<<i) != 0 {
+			in = append(in, m)
+		}
+	}
+	return Value{K: Set, N: n, S: strings.Join(in, ",")}
 }
 
 // IndexState tells which statements may rely on an index.
@@ -83,8 +124,13 @@ type Index struct {
 	Columns []int  `json:"columns"`
 	// Prefixes tells, per column, how many collation weights the index holds,
 	// 0 for all. It is empty if all columns are complete.
-	Prefixes []int      `json:"prefixes,omitempty"`
-	State    IndexState `json:"state"`
+	Prefixes []int `json:"prefixes,omitempty"`
+	// Desc tells which columns were declared DESC. Entries are ascending in any
+	// case, as they can be read backwards.
+	Desc      []bool     `json:"desc,omitempty"`
+	Comment   string     `json:"comment,omitempty"`
+	Invisible bool       `json:"invisible,omitempty"` // not to be used by queries
+	State     IndexState `json:"state"`
 
 	prefix []byte
 }
@@ -96,6 +142,13 @@ func (ix *Index) Prefix(i int) int {
 		return 0
 	}
 	return ix.Prefixes[i]
+}
+
+// Check is a CHECK constraint.
+type Check struct {
+	Name        string `json:"name"`
+	Expr        string `json:"expr"`
+	NotEnforced bool   `json:"not_enforced,omitempty"`
 }
 
 // Table is an immutable table definition. DDL replaces it, never edits it.
@@ -111,6 +164,9 @@ type Table struct {
 	// ever dropped or added.
 	NextColumnID int       `json:"next_column_id,omitempty"`
 	Created      time.Time `json:"created,omitzero"`
+	Collation    Collation `json:"collation,omitempty"` // for new columns
+	Comment      string    `json:"comment,omitempty"`
+	Checks       []*Check  `json:"checks,omitempty"`
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`
@@ -125,8 +181,13 @@ type Table struct {
 	inPK      []bool
 	keyOnly   []bool // stored in the row key alone
 	stored    int    // columns stored in the row value
+	partial   []bool // columns whose stored values lack something, see restore
 	initial   Row    // columns' values in rows that lack them, nil if all are NULL
 	autoCol   int
+	// rowIDs generates the hidden keys of a table that has a visible
+	// AUTO_INCREMENT column too, hidden is their column; else nil and -1.
+	rowIDs *Table
+	hidden int
 }
 
 // Column returns the position of a column by case-insensitive name, or -1.
@@ -153,6 +214,10 @@ func (t *Table) Index(name string) *Index {
 // hidden key, or -1.
 func (t *Table) AutoIncrement() int { return t.autoCol }
 
+// RowIDs returns the position of a hidden key that AutoIncrement does not
+// return, or -1, and a table to allocate its values from.
+func (t *Table) RowIDs() (int, *Table) { return t.hidden, t.rowIDs }
+
 // InPrimaryKey reports whether column i is part of the primary key.
 func (t *Table) InPrimaryKey(i int) bool { return t.inPK[i] }
 
@@ -165,11 +230,13 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	t.byName = make(map[string]int, len(t.Columns))
 	t.byID = make(map[int]int, len(t.Columns))
 	t.inPK = make([]bool, len(t.Columns))
-	t.autoCol = -1
+	t.autoCol, t.hidden, t.rowIDs = -1, -1, nil
 	for i, c := range t.Columns {
 		t.byName[strings.ToLower(c.Name)] = i
 		t.byID[c.ID] = i
-		if c.AutoInc {
+		if c.AutoInc && c.Hidden {
+			t.hidden = i
+		} else if c.AutoInc {
 			t.autoCol = i
 		}
 		if c.Initial != nil {
@@ -179,16 +246,23 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 			t.initial[i] = *c.Initial
 		}
 	}
+	if t.autoCol < 0 {
+		t.autoCol, t.hidden = t.hidden, -1
+	} else if t.hidden >= 0 {
+		t.rowIDs = &Table{ID: -t.ID, autoKey: ks.autoIncrement(-t.ID)}
+	}
 	for _, i := range t.PrimaryKey {
 		t.inPK[i] = true
 	}
 	// Keys hold collation weights of text, so text is stored in the value too.
 	t.keyOnly = make([]bool, len(t.Columns))
 	t.stored = 0
+	t.partial = make([]bool, len(t.Columns))
 	for i, c := range t.Columns {
 		if t.keyOnly[i] = t.inPK[i] && !c.Type.IsText(); !t.keyOnly[i] {
 			t.stored++
 		}
+		t.partial[i] = c.Collation != 0 || c.Type.IsList()
 	}
 	for _, ix := range t.Indexes {
 		ix.prefix = ks.index(t.ID, ix.ID)
@@ -197,8 +271,10 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 
 // Schema is a MySQL database.
 type Schema struct {
-	Name   string
-	Tables map[string]*Table
+	Name      string    `json:"-"`
+	Collation Collation `json:"collation,omitempty"` // for new tables
+
+	Tables map[string]*Table `json:"-"`
 }
 
 // Catalog is an immutable snapshot of every schema, valid as long as the

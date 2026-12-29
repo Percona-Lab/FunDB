@@ -62,7 +62,7 @@ func ParseDecimal(s string) (Value, bool) {
 		return Value{}, false
 	}
 	if len(frac) > MaxDecimalScale {
-		v, ok := ParseDecimal(s[:len(s)-len(frac)+MaxDecimalScale+1])
+		v, ok := ParseDecimal(s[:len(s)-len(frac)+MaxDecimalScale])
 		return v, ok
 	}
 	n, ok := new(big.Int).SetString(whole+frac, 10)

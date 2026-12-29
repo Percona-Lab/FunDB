@@ -21,12 +21,20 @@ const (
 	Datetime      // date and time, see datetime.go
 	Date          // date, in the format of Datetime
 	Bytes         // binary string, compared byte by byte
+	Time          // span of time, see time.go
+	Enum          // member of a list: its number from 1 in N, its text in S; 0 is the invalid value ''
+	Set           // members of a list: a bit for each in N, their texts in S
+	JSON          // document in MySQL's normal form, see sql/json.go
 )
 
 // Value is a single SQL value. Equal values of one column compare equal with ==.
 type Value struct {
-	K     Kind   `json:"k"`
-	Scale uint8  `json:"d,omitempty"` // Decimal: digits after the point; Datetime: of the seconds; Float: 1 if of a FLOAT column
+	K Kind `json:"k"`
+	// Scale is, for a Decimal, the digits after the point; for a Datetime or Time,
+	// those of the seconds; for a Float, 1 if of a FLOAT column; for a String its
+	// Collation; for Bytes, 1 if they are a literal like x'41', which is also a
+	// number.
+	Scale uint8  `json:"d,omitempty"`
 	N     uint64 `json:"n,omitempty"` // Int, Decimal (two's complement), Uint, Float (bits), Datetime (packed)
 	S     string `json:"s,omitempty"` // String, Bytes; Decimal: unscaled digits if they do not fit N
 }
@@ -63,8 +71,10 @@ func (v Value) String() string {
 		return strconv.FormatInt(int64(v.N), 10)
 	case Uint:
 		return strconv.FormatUint(v.N, 10)
-	case String, Bytes:
+	case String, Bytes, Enum, Set, JSON:
 		return v.S
+	case Time:
+		return v.clockText()
 	case Decimal:
 		return v.decimalText()
 	case Float:
@@ -100,17 +110,32 @@ func (v Value) Float() float64 {
 	switch v.K {
 	case Int:
 		return float64(int64(v.N))
-	case Uint:
+	case Uint, Enum, Set:
 		return float64(v.N)
+	case Time:
+		return v.ClockNumber().Float()
 	case Float:
 		return math.Float64frombits(v.N)
 	case Decimal:
 		f, _ := strconv.ParseFloat(v.decimalText(), 64)
 		return f
-	case String, Bytes:
+	case String, JSON:
+		return numericPrefix(v.S)
+	case Bytes:
+		if v.Scale == 1 {
+			return float64(v.Number())
+		}
 		return numericPrefix(v.S)
 	}
 	return 0
+}
+
+// Number returns bytes as an unsigned integer, the first one being the highest.
+func (v Value) Number() (n uint64) {
+	for i := range len(v.S) {
+		n = n<<8 | uint64(v.S[i])
+	}
+	return n
 }
 
 func numericPrefix(s string) float64 {
@@ -155,14 +180,14 @@ func formatFloat(f float64) string {
 // collation weight.
 func (v Value) keyElement() any {
 	switch v.K {
-	case Int, Decimal: // decimals in keys always fit N and have the column's scale
+	case Int, Time, Decimal: // decimals in keys always fit N and have the column's scale
 		return int64(v.N)
-	case Uint, Datetime, Date:
+	case Uint, Datetime, Date, Enum, Set:
 		return v.N
 	case Float:
 		return math.Float64frombits(v.N)
 	case String:
-		return AppendWeight(nil, v.S)
+		return AppendWeight(nil, v.S, v.Collation())
 	case Bytes:
 		return []byte(v.S)
 	}
@@ -182,7 +207,7 @@ func valueFromKey(e any, c *Column) (Value, error) {
 		return c.FloatValue(x), nil
 	case int64:
 		n = uint64(x)
-		if x < 0 && (c.Unsigned || c.Type.IsTime()) {
+		if x < 0 && (c.Unsigned || c.Type.IsTime() || c.Type.IsList()) {
 			return Value{}, fmt.Errorf("negative key %d in column %s", x, c.Name)
 		}
 	case uint64:
@@ -194,6 +219,10 @@ func valueFromKey(e any, c *Column) (Value, error) {
 		return Value{}, fmt.Errorf("unexpected key element %T", e)
 	}
 	switch {
+	case c.Type.IsList():
+		return c.Member(n), nil
+	case c.Type == TimeType:
+		return Value{K: Time, Scale: uint8(c.Scale), N: n}, nil
 	case c.Type == DecimalType:
 		return Value{K: Decimal, Scale: uint8(c.Scale), N: n}, nil
 	case c.Type == DateType:

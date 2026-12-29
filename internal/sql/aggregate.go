@@ -100,7 +100,9 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 	}
 	arg := args[0]
 	if args = args[:len(args)-1]; len(args) > 1 || arg.kind != store.String {
-		arg = apply(typ{kind: store.String, length: maxGroupConcat}, true, args, func(a []store.Value) (store.Value, error) {
+		text := textOf(args)
+		text.length = maxGroupConcat
+		arg = apply(text, true, args, func(a []store.Value) (store.Value, error) {
 			var b strings.Builder
 			for _, v := range a {
 				b.WriteString(v.String())
@@ -121,7 +123,9 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 			a.order = append(a.order, orderKey{e, item.Desc})
 		}
 	}
-	return s.addAggregate(a, typ{kind: store.String, length: maxGroupConcat}), nil
+	t := textOf([]*expr{arg})
+	t.length = maxGroupConcat
+	return s.addAggregate(a, t), nil
 }
 
 // total accumulates one aggregate over one group.
@@ -207,10 +211,10 @@ func (t *total) value(a *aggregate) store.Value {
 				b.WriteString(a.separator)
 			}
 			if b.WriteString(p.text); b.Len() > maxGroupConcat {
-				return store.StringValue(strings.ToValidUTF8(b.String()[:maxGroupConcat], ""))
+				return a.arg.coerce(store.StringValue(strings.ToValidUTF8(b.String()[:maxGroupConcat], "")))
 			}
 		}
-		return store.StringValue(b.String())
+		return a.arg.coerce(store.StringValue(b.String()))
 	case a.kind == aggAvg:
 		v, _ := arithmetic('/', t.sum, store.IntValue(t.count))
 		return v
@@ -391,25 +395,95 @@ func (b *block) collect(e *env, max int) (rows [][]store.Value, err error) {
 }
 
 func (s *scope) scalarSubquery(x *ast.SubqueryExpr) (*expr, error) {
+	row, err := s.rowSubquery(x)
+	if err != nil {
+		return nil, err
+	}
+	if len(row) != 1 {
+		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+	}
+	return row[0], nil
+}
+
+// rowSubquery compiles a subquery that returns at most one row.
+func (s *scope) rowSubquery(x *ast.SubqueryExpr) (row []*expr, err error) {
 	b, deps, err := s.subselect(x)
+	if err != nil {
+		return nil, err
+	}
+	for i, o := range b.out {
+		t := o.typ
+		t.notNull = false
+		row = append(row, &expr{typ: t, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
+			rows, err := b.results(e, 2)
+			switch {
+			case err != nil || len(rows) == 0:
+				return store.Value{}, err
+			case len(rows) > 1:
+				return store.Value{}, mysql.NewDefaultError(mysql.ER_SUBQUERY_NO_1_ROW)
+			}
+			return rows[0][i], nil
+		}})
+	}
+	return row, nil
+}
+
+// quantified compiles x op ANY (subquery) and x op ALL (subquery).
+func (s *scope) quantified(x *ast.CompareSubqueryExpr) (*expr, error) {
+	if x.Op == opcode.EQ && !x.All || x.Op == opcode.NE && x.All {
+		return s.inSubquery(&ast.PatternInExpr{Expr: x.L, Sel: x.R, Not: x.All})
+	}
+	l, err := s.compile(x.L)
+	if err != nil {
+		return nil, err
+	}
+	b, deps, err := s.subselect(x.R)
 	if err != nil {
 		return nil, err
 	}
 	if len(b.out) != 1 {
 		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
 	}
-	t := b.out[0].typ
-	t.notNull = false
-	return &expr{typ: t, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
-		rows, err := b.results(e, 2)
-		switch {
-		case err != nil || len(rows) == 0:
-			return store.Value{}, err
-		case len(rows) > 1:
-			return store.Value{}, mysql.NewDefaultError(mysql.ER_SUBQUERY_NO_1_ROW)
+	if _, _, err := aligned(x.Op.String(), l, b.out[0].expr); err != nil {
+		return nil, err
+	}
+	coll, _, _ := mixed(l.typ, b.out[0].typ)
+	return &expr{typ: typ{kind: store.Int, truth: true, length: 1}, src: -1, deps: deps | l.deps, eval: func(e *env) (store.Value, error) {
+		v, err := l.eval(e)
+		if err != nil {
+			return v, err
 		}
-		return rows[0][0], nil
+		rows, err := b.results(e, 0)
+		if err != nil {
+			return store.Value{}, err
+		}
+		unknown := false
+		for _, row := range rows {
+			if v.IsNull() || row[0].IsNull() {
+				unknown = true
+				continue
+			}
+			c, err := compareIn(coll, v, row[0])
+			if err != nil {
+				return v, err
+			}
+			if holds(x.Op, c) != x.All { // decides alone
+				return boolean(!x.All), nil
+			}
+		}
+		if unknown {
+			return store.Value{}, nil
+		}
+		return boolean(x.All), nil
 	}}, nil
+}
+
+// compareIn compares two values, texts by the given collation.
+func compareIn(c store.Collation, a, b store.Value) (int, error) {
+	if a.K == store.String && b.K == store.String {
+		return store.CompareText(a.S, b.S, c), nil
+	}
+	return compare(a, b)
 }
 
 func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
@@ -420,14 +494,14 @@ func (s *scope) exists(x *ast.ExistsSubqueryExpr) (*expr, error) {
 	if b.limit == nil && !b.grouped {
 		b.limit = constant(store.IntValue(1))
 	}
-	return &expr{typ: intType, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
+	return &expr{typ: truthType, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
 		rows, err := b.results(e, 1)
 		return boolean(len(rows) > 0 != x.Not), err
 	}}, nil
 }
 
 func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
-	left, err := s.compileAll(rowOf(x.Expr))
+	left, err := s.row(x.Expr)
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +512,14 @@ func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
 	if len(b.out) != len(left) {
 		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(left))
 	}
-	return &expr{typ: typ{kind: store.Int}, src: -1, deps: deps | depsOf(left), eval: func(e *env) (store.Value, error) {
+	colls := make([]store.Collation, len(left))
+	for i, l := range left {
+		if _, _, err := aligned("in", l, b.out[i].expr); err != nil {
+			return nil, err
+		}
+		colls[i], _, _ = mixed(l.typ, b.out[i].typ)
+	}
+	return &expr{typ: typ{kind: store.Int, truth: true, length: 1}, src: -1, deps: deps | depsOf(left), eval: func(e *env) (store.Value, error) {
 		vals := make([]store.Value, len(left))
 		for i, l := range left {
 			v, err := l.eval(e)
@@ -460,7 +541,7 @@ func (s *scope) inSubquery(x *ast.PatternInExpr) (*expr, error) {
 					null = true
 					continue
 				}
-				if c, err := compare(v, row[i]); err != nil {
+				if c, err := compareIn(colls[i], v, row[i]); err != nil {
 					return v, err
 				} else if c != 0 {
 					continue row

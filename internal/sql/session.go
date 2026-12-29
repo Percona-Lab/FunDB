@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,12 +41,66 @@ type Session struct {
 	global    *Settings
 	bulkLoad  bool
 	modes     *modes
-	collation string // as SET NAMES gave it, for collation_connection only
+	collation string          // as SET NAMES gave it
+	text      store.Collation // the one that is used for it
+	diag      []diagnostic
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
 
 	prepared map[*stmt.PreparedStmt]*statement
+	varMu    sync.Mutex // guards userVars while a statement runs
+}
+
+// diagnostic is a row of SHOW WARNINGS.
+type diagnostic struct {
+	level   string
+	code    uint16
+	message string
+}
+
+// maxDiagnostics is MySQL's default for max_error_count.
+const maxDiagnostics = 1024
+
+func (s *Session) note(level string, code uint16, message string) {
+	if level == "Note" && s.switches["sql_notes"] == 0 {
+		return
+	}
+	if len(s.diag) < maxDiagnostics {
+		s.diag = append(s.diag, diagnostic{level, code, message})
+	}
+}
+
+func (x *execution) warn(level string, code uint16, message string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.session.note(level, code, message)
+}
+
+// warnError turns an error that IGNORE lets pass into a warning.
+func (x *execution) warnError(err error) bool {
+	var my *mysql.MyError
+	if !errors.As(err, &my) {
+		return false
+	}
+	switch my.Code {
+	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
+		x.warn("Warning", my.Code, my.Message)
+		return true
+	}
+	return false
+}
+
+func (s *Session) userVar(name string) store.Value {
+	s.varMu.Lock()
+	defer s.varMu.Unlock()
+	return s.userVars[strings.ToLower(name)]
+}
+
+func (s *Session) setUserVar(name string, v store.Value) {
+	s.varMu.Lock()
+	defer s.varMu.Unlock()
+	s.userVars[strings.ToLower(name)] = v
 }
 
 // Settings are shared by all sessions of a server.
@@ -116,7 +171,11 @@ func (s *Session) parse(query string) (*statement, error) {
 func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (plan, error) {
 	current := st.plan != nil && st.catalog == c && len(st.types) == len(args)
 	for i, a := range args {
-		current = current && (a.IsNull() || a.K == st.types[i].kind && int(a.Scale) == st.types[i].scale)
+		if !current {
+			break
+		}
+		t := st.types[i]
+		current = current && (a.IsNull() || a.K == t.kind && (a.K == store.String && a.Collation() == t.coll || a.K != store.String && int(a.Scale) == t.scale))
 	}
 	if current {
 		return st.plan, nil
@@ -128,12 +187,24 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		}
 		types[i].notNull = false
 	}
-	p, err := (&planner{session: s, catalog: c, schema: st.schema, params: types}).plan(st.node)
+	pl := &planner{session: s, catalog: c, schema: st.schema, params: types}
+	p, err := pl.plan(st.node)
 	if err != nil {
 		return nil, err
 	}
+	if pl.volatile {
+		st.plan = nil
+		return p, nil
+	}
 	st.plan, st.catalog, st.types = p, c, types
 	return p, nil
+}
+
+// readsDiagnostics reports whether n shows the warnings of the statement
+// before it, which it therefore keeps.
+func readsDiagnostics(n ast.StmtNode) bool {
+	x, isShow := n.(*ast.ShowStmt)
+	return isShow && (x.Tp == ast.ShowWarnings || x.Tp == ast.ShowErrors)
 }
 
 func isDML(n ast.StmtNode) bool {
@@ -150,6 +221,22 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 			slog.Error("panic while executing a statement", "panic", r, "stack", string(debug.Stack()))
 			s.endTxn(false)
 			res, err = nil, mysql.NewError(mysql.ER_UNKNOWN_ERROR, "Internal error; see the server log")
+		}
+	}()
+	if !readsDiagnostics(st.node) {
+		s.diag = nil
+	}
+	defer func() {
+		var my *mysql.MyError
+		if errors.As(err, &my) {
+			s.note("Error", my.Code, my.Message)
+		}
+		count := uint16(len(s.diag))
+		if s.conn != nil {
+			s.conn.SetWarnings(count)
+		}
+		if res != nil {
+			res.Warnings = count
 		}
 	}()
 	defer func() {
@@ -265,6 +352,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 	for {
 		var res *mysql.Result
 		var writes *store.Batch
+		s.diag = nil // of an earlier try
 		p, err := s.planFor(st, c, args)
 		if err == nil {
 			x := s.execution(tx, args)
@@ -397,6 +485,9 @@ func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql
 		v, err := fromArg(p)
 		if err != nil {
 			return nil, err
+		}
+		if v.K == store.String {
+			v = v.Collated(s.text)
 		}
 		args[i] = v
 	}

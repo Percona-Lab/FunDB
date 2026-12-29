@@ -164,12 +164,15 @@ func (s *Session) set(x *ast.SetStmt) error {
 			if !accepted(charset) {
 				return unsupported("the character set " + charset)
 			}
-			if v.ExtendValue != nil && !accepted(v.ExtendValue.GetString()) {
-				return unsupported("the collation " + v.ExtendValue.GetString())
+			name := collationName
+			if v.ExtendValue != nil {
+				name = strings.ToLower(v.ExtendValue.GetString())
 			}
-			if s.collation = collationName; v.ExtendValue != nil {
-				s.collation = strings.ToLower(v.ExtendValue.GetString())
+			c, known := collationFor(name)
+			if !known {
+				return unsupported("the collation " + name)
 			}
+			s.collation, s.text = name, c
 			continue
 		}
 		if !v.IsSystem {
@@ -177,7 +180,7 @@ func (s *Session) set(x *ast.SetStmt) error {
 			if err != nil {
 				return err
 			}
-			s.userVars[name] = val
+			s.setUserVar(name, val)
 			continue
 		}
 		val, err := s.setting(v.Value)
@@ -286,7 +289,12 @@ func (s *Session) setVariable(name, val string) error {
 		return nil
 	}
 	switch name {
-	case "character_set_client", "character_set_connection", "character_set_results", "collation_connection":
+	case "collation_connection":
+		if c, known := collationFor(val); known {
+			s.collation, s.text = strings.ToLower(val), c
+			return nil
+		}
+	case "character_set_client", "character_set_connection", "character_set_results":
 		if strings.HasPrefix(strings.ToLower(val), "utf8") || val == "NULL" {
 			return nil
 		}
@@ -323,8 +331,14 @@ func createTableText(t *store.Table) string {
 		var q []string
 		for i, c := range cols {
 			name := quoteName(t.Columns[c].Name)
+			if t.Columns[c].Hidden {
+				name = "(" + t.Columns[c].Generated + ")"
+			}
 			if n := ix.Prefix(i); n > 0 {
 				name += fmt.Sprintf("(%d)", n)
+			}
+			if ix != nil && i < len(ix.Desc) && ix.Desc[i] {
+				name += " DESC"
 			}
 			q = append(q, name)
 		}
@@ -335,23 +349,47 @@ func createTableText(t *store.Table) string {
 			continue
 		}
 		l := "  " + quoteName(c.Name) + " " + columnTypeName(c)
+		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
+			if c.Collation != t.Collation {
+				l += " CHARACTER SET " + charsetName
+			}
+			if c.Collation != t.Collation || c.Collation != store.IgnoreCase {
+				l += " COLLATE " + c.Collation.String()
+			}
+		}
+		if c.Generated != "" {
+			l += " GENERATED ALWAYS AS (" + c.Generated + ") " + map[bool]string{true: "STORED", false: "VIRTUAL"}[c.Stored]
+		}
 		if c.NotNull {
 			l += " NOT NULL"
 		} else if c.Type == store.TimestampType {
 			l += " NULL"
 		}
 		switch {
+		case c.Generated != "":
+		case c.DefaultExpr != "":
+			l += " DEFAULT (" + c.DefaultExpr + ")"
 		case c.AutoInc:
 			l += " AUTO_INCREMENT"
 		case c.DefaultNow:
 			l += " DEFAULT " + currentTimestampText(c)
 		case c.Default != nil && !c.Default.IsNull():
-			l += " DEFAULT " + quoteText(c.Default.String())
+			if text := defaultText(c); c.Type == store.BitType {
+				l += " DEFAULT " + text
+			} else {
+				l += " DEFAULT " + quoteText(text)
+			}
 		case !c.NotNull && c.Type != store.Text:
 			l += " DEFAULT NULL"
 		}
 		if c.UpdateNow {
 			l += " ON UPDATE " + currentTimestampText(c)
+		}
+		if c.Comment != "" {
+			l += " COMMENT " + quoteText(c.Comment)
+		}
+		if c.Invisible {
+			l += " /*!80023 INVISIBLE */"
 		}
 		lines = append(lines, l)
 	}
@@ -367,17 +405,34 @@ func createTableText(t *store.Table) string {
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
 		}
+		if ix.Comment != "" {
+			l += " COMMENT " + quoteText(ix.Comment)
+		}
+		if ix.Invisible {
+			l += " /*!80000 INVISIBLE */"
+		}
 		lines = append(lines, l)
 	}
 	for _, ix := range t.FullText {
 		lines = append(lines, "  FULLTEXT KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns))
+	}
+	for _, c := range t.Checks {
+		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + c.Expr + ")"
+		if c.NotEnforced {
+			l += " /*!80016 NOT ENFORCED */"
+		}
+		lines = append(lines, l)
+	}
+	comment := ""
+	if t.Comment != "" {
+		comment = " COMMENT=" + quoteText(t.Comment)
 	}
 	kind := "TABLE "
 	if t.Temporary {
 		kind = "TEMPORARY TABLE "
 	}
 	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + collationName
+		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + t.Collation.String() + comment
 }
 
 // ddlError maps storage DDL errors to MySQL ones.

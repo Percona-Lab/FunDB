@@ -299,13 +299,18 @@ func (s *scope) using(cols []*ast.ColumnName, right *ast.TableSource) (on ast.Ex
 
 // conjuncts splits a condition at its ANDs and appends the parts to list.
 func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
-	compared := func(op opcode.Op, l, r *expr) *cond {
-		c := &cond{expr: comparison(op, l, r)}
+	add := func(op opcode.Op, l, r *expr) error {
+		l, r, err := aligned(op.String(), l, r)
+		if err != nil {
+			return err
+		}
+		c := &cond{expr: compared(op, l, r)}
 		if flipped, isKey := mirrored[op]; isKey {
 			c.key(op, []*expr{l}, [][]*expr{{r}})
 			c.key(flipped, []*expr{r}, [][]*expr{{l}})
 		}
-		return c
+		list = append(list, c)
+		return nil
 	}
 	switch x := n.(type) {
 	case *ast.ParenthesesExpr:
@@ -319,7 +324,7 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			return s.conjuncts(list, x.R)
 		}
 		l, r := rowOf(x.L), rowOf(x.R)
-		if len(l) != len(r) || len(l) > 1 && x.Op != opcode.EQ {
+		if len(l) != len(r) || isRowQuery(x.L) || isRowQuery(x.R) || len(l) > 1 && x.Op != opcode.EQ {
 			break
 		}
 		if _, isKey := mirrored[x.Op]; !isKey {
@@ -334,7 +339,9 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			return nil, err
 		}
 		for i := range lv {
-			list = append(list, compared(x.Op, lv[i], rv[i]))
+			if err := add(x.Op, lv[i], rv[i]); err != nil {
+				return nil, err
+			}
 		}
 		return list, nil
 	case *ast.BetweenExpr:
@@ -345,7 +352,10 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if err != nil {
 			return nil, err
 		}
-		return append(list, compared(opcode.GE, v[0], v[1]), compared(opcode.LE, v[0], v[2])), nil
+		if err := add(opcode.GE, v[0], v[1]); err != nil {
+			return nil, err
+		}
+		return list, add(opcode.LE, v[0], v[2])
 	case *ast.PatternInExpr:
 		if x.Not || x.Sel != nil {
 			break
@@ -354,12 +364,35 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := &cond{expr: inExpr(left, vals, false)}
-		c.key(opcode.EQ, left, vals)
+		in, err := inExpr(left, vals, false)
+		if err != nil {
+			return nil, err
+		}
+		c := &cond{expr: in}
+		same := true // no column needs another collation
+		for _, row := range vals {
+			for i, l := range left {
+				a, v, _ := aligned("in", l, row[i])
+				row[i], same = v, same && a == l
+			}
+		}
+		if same {
+			c.key(opcode.EQ, left, vals)
+		}
 		return append(list, c), nil
 	}
 	e, err := s.compile(n)
 	return append(list, &cond{expr: e}), err
+}
+
+// isRowQuery reports whether n is a subquery, which may return a row.
+func isRowQuery(n ast.ExprNode) bool {
+	q, isSubquery := n.(*ast.SubqueryExpr)
+	if !isSubquery {
+		return false
+	}
+	x, isSelect := q.Query.(*ast.SelectStmt)
+	return !isSelect || x.Fields == nil || len(x.Fields.Fields) > 1
 }
 
 var mirrored = map[opcode.Op]opcode.Op{
@@ -832,7 +865,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 // hashable reports whether equal values of the two types have equal hash keys.
 func hashable(a, b typ) bool {
 	exact := func(t typ) bool { return t.isInteger() || t.kind == store.Decimal }
-	return exact(a) && exact(b) || a.kind == b.kind && (a.isText() || a.isTime())
+	return exact(a) && exact(b) || a.kind == b.kind && a.coll == b.coll && (a.isText() || a.isTime() || a.kind == store.Time)
 }
 
 // pathOrder reports whether reading the first source along p yields the order
@@ -874,6 +907,9 @@ func (b *block) isExtreme(src *source) bool {
 		return false
 	}
 	col := p.columns[p.eqCols]
+	if src.table.Columns[col].Type.IsList() {
+		return false // in the order of their numbers, not of their texts
+	}
 	for _, a := range b.aggs {
 		if a.kind != aggMin && a.kind != aggMax || a.kind != b.aggs[0].kind || a.arg.src < 0 || a.arg.col != col {
 			return false

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -85,7 +86,7 @@ func (s *Session) list(l *listing, x *ast.ShowStmt, tx *store.Txn, binary bool) 
 		if err != nil {
 			return nil, err
 		}
-		match := store.LikePattern(p.String(), '\\', false)
+		match := store.LikePattern(p.String(), '\\', store.IgnoreCase)
 		conds = append(conds, &cond{expr: &expr{typ: intType, deps: 1, src: -1, eval: func(e *env) (store.Value, error) {
 			return boolean(match(e.rows[0][0].String())), nil
 		}}})
@@ -111,10 +112,20 @@ func (s *Session) list(l *listing, x *ast.ShowStmt, tx *store.Txn, binary bool) 
 func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	switch x.Tp {
 	case ast.ShowWarnings, ast.ShowErrors:
-		if x.CountWarningsOrErrors {
-			return s.list(fixed("@@session.warning_count#", []store.Row{listed(0)}), x, nil, binary)
+		var rows []store.Row
+		for _, d := range s.diag {
+			if x.Tp == ast.ShowWarnings || d.level == "Error" {
+				rows = append(rows, listed(d.level, int(d.code), d.message))
+			}
 		}
-		return s.list(fixed("Level Code# Message", nil), x, nil, binary)
+		if x.CountWarningsOrErrors {
+			name := "@@session.warning_count#"
+			if x.Tp == ast.ShowErrors {
+				name = "@@session.error_count#"
+			}
+			return s.list(fixed(name, []store.Row{listed(len(rows))}), x, nil, binary)
+		}
+		return s.list(fixed("Level Code# Message", rows), x, nil, binary)
 	case ast.ShowVariables:
 		var rows []store.Row
 		for name, v := range s.variables() {
@@ -131,8 +142,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Charset Description Default_collation Maxlen#", []store.Row{
 			listed(charsetName, "UTF-8 Unicode", collationName, 4)}).rename(2, "Default collation"), x, nil, binary)
 	case ast.ShowCollation:
-		return s.list(fixed("Collation Charset Id# Default Compiled Sortlen# Pad_attribute", []store.Row{
-			listed(collationName, charsetName, store.CollationID, "Yes", "Yes", 0, "NO PAD")}), x, nil, binary)
+		return s.list(fixed("Collation Charset Id# Default Compiled Sortlen# Pad_attribute", collationRows()), x, nil, binary)
 	case ast.ShowTriggers:
 		return s.list(fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection", nil), x, nil, binary)
 	}
@@ -186,7 +196,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, x.DBName)
 		}
 		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, "CREATE DATABASE "+quoteName(x.DBName)+
-			" /*!40100 DEFAULT CHARACTER SET "+charsetName+" COLLATE "+collationName+" */")}).rename(1, "Create Database"), x, tx, binary)
+			" /*!40100 DEFAULT CHARACTER SET "+charsetName+" COLLATE "+c.Schemas[x.DBName].Collation.String()+" */ /*!80016 DEFAULT ENCRYPTION='N' */")}).rename(1, "Create Database"), x, tx, binary)
 	case ast.ShowCreateTable, ast.ShowColumns, ast.ShowIndex:
 		name := *x.Table
 		if name.Schema.O == "" {
@@ -227,6 +237,24 @@ func tablesOf(c *store.Catalog, schema string) (out []*store.Table) {
 	return out
 }
 
+func collationRows() (rows []store.Row) {
+	for _, c := range store.Collations() {
+		isDefault, pad, weights := "", "NO PAD", 0
+		if c == store.IgnoreCase {
+			isDefault = "Yes"
+		}
+		if c == store.BinaryPad || c == store.Binary {
+			weights = 1
+		}
+		if c == store.BinaryPad {
+			pad = "PAD SPACE"
+		}
+		rows = append(rows, listed(c.String(), charsetName, c.ID(), isDefault, "Yes", weights, pad))
+	}
+	slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
+	return rows
+}
+
 func columnTypeName(c *store.Column) string {
 	name := string(c.Type)
 	switch {
@@ -239,11 +267,28 @@ func columnTypeName(c *store.Column) string {
 		name += fmt.Sprintf("(%d)", c.Length)
 	case c.Type == store.Text:
 		name = textTypeName(c)
-	case c.Type.IsTime() && c.Scale > 0:
+	case (c.Type.IsTime() || c.Type == store.TimeType) && c.Scale > 0:
 		name += fmt.Sprintf("(%d)", c.Scale)
+	case c.Type.IsFloat() && c.Length > 0:
+		name += fmt.Sprintf("(%d,%d)", c.Length, c.Scale)
+	case c.Type == store.BitType:
+		return fmt.Sprintf("bit(%d)", c.Length)
+	case c.Type == store.YearType:
+		return name
+	case c.Type.IsList():
+		var q []string
+		for _, m := range c.Members {
+			q = append(q, quoteText(m))
+		}
+		name += "(" + strings.Join(q, ",") + ")"
+	case c.Type.IsInteger() && c.Display > 0:
+		name += fmt.Sprintf("(%d)", c.Display)
 	}
 	if c.Unsigned {
 		name += " unsigned"
+	}
+	if c.ZeroFill {
+		name += " zerofill"
 	}
 	return name
 }
@@ -271,10 +316,28 @@ func columnDefault(c *store.Column) any {
 	switch {
 	case c.DefaultNow:
 		return currentTimestampText(c)
+	case c.DefaultExpr != "":
+		return c.DefaultExpr
 	case c.Default != nil && !c.Default.IsNull():
-		return c.Default.String()
+		return defaultText(c)
 	}
 	return nil
+}
+
+// defaultText returns a constant default as it is shown.
+func defaultText(c *store.Column) string {
+	s := c.Default.String()
+	switch {
+	case c.Type == store.BitType:
+		return "b'" + strconv.FormatUint(c.Default.N, 2) + "'"
+	case c.Type == store.YearType:
+		return fmt.Sprintf("%04d", c.Default.N)
+	case c.ZeroFill && len(s) < c.Display:
+		return strings.Repeat("0", c.Display-len(s)) + s
+	case c.Binary && c.Type == store.Char:
+		return strings.TrimRight(s, "\x00")
+	}
+	return s
 }
 
 func columnExtra(c *store.Column) string {
@@ -282,11 +345,17 @@ func columnExtra(c *store.Column) string {
 	if c.AutoInc {
 		extra = append(extra, "auto_increment")
 	}
-	if c.DefaultNow {
+	if c.DefaultNow || c.DefaultExpr != "" {
 		extra = append(extra, "DEFAULT_GENERATED")
 	}
 	if c.UpdateNow {
 		extra = append(extra, "on update "+currentTimestampText(c))
+	}
+	if c.Generated != "" {
+		extra = append(extra, map[bool]string{true: "STORED GENERATED", false: "VIRTUAL GENERATED"}[c.Stored])
+	}
+	if c.Invisible {
+		extra = append(extra, "INVISIBLE")
 	}
 	return strings.Join(extra, " ")
 }
@@ -330,10 +399,10 @@ func showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 			continue
 		}
 		var collation any
-		if c.Type.IsText() && !c.Binary {
-			collation = collationName
+		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
+			collation = c.Collation.String()
 		}
-		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, columnDefault(c), columnExtra(c), privileges, ""))
+		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, columnDefault(c), columnExtra(c), privileges, c.Comment))
 	}
 	if x.Full {
 		return fixed("Field Type Collation Null Key Default Extra Privileges Comment", rows)
@@ -342,10 +411,10 @@ func showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 }
 
 // indexParts lists the columns of all keys of a table.
-func indexParts(t *store.Table, emit func(kind, name string, unique bool, seq int, c *store.Column, prefix any)) {
+func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int, c *store.Column, prefix any)) {
 	if !t.Columns[t.PrimaryKey[0]].Hidden {
 		for i, c := range t.PrimaryKey {
-			emit("BTREE", "PRIMARY", true, i+1, t.Columns[c], nil)
+			emit("BTREE", &store.Index{Name: "PRIMARY", Unique: true}, i+1, t.Columns[c], nil)
 		}
 	}
 	for _, ix := range t.Indexes {
@@ -354,27 +423,27 @@ func indexParts(t *store.Table, emit func(kind, name string, unique bool, seq in
 			if n := ix.Prefix(i); n > 0 {
 				prefix = n
 			}
-			emit("BTREE", ix.Name, ix.Unique, i+1, t.Columns[c], prefix)
+			emit("BTREE", ix, i+1, t.Columns[c], prefix)
 		}
 	}
 	for _, ix := range t.FullText {
 		for i, c := range ix.Columns {
-			emit("FULLTEXT", ix.Name, false, i+1, t.Columns[c], nil)
+			emit("FULLTEXT", ix, i+1, t.Columns[c], nil)
 		}
 	}
 }
 
 func showIndexes(t *store.Table) *listing {
 	var rows []store.Row
-	indexParts(t, func(kind, name string, unique bool, seq int, c *store.Column, prefix any) {
+	indexParts(t, func(kind string, ix *store.Index, seq int, c *store.Column, prefix any) {
 		nonUnique, null := 1, ""
-		if unique {
+		if ix.Unique {
 			nonUnique = 0
 		}
 		if !c.NotNull {
 			null = "YES"
 		}
-		rows = append(rows, listed(t.Name, nonUnique, name, seq, c.Name, collationOf(kind), nil, prefix, nil, null, kind, "", "", "YES", nil))
+		rows = append(rows, listed(t.Name, nonUnique, ix.Name, seq, partName(c), directionOf(kind, ix, seq), nil, prefix, nil, null, kind, "", ix.Comment, yesNo(!ix.Invisible), partExpr(c)))
 	})
 	return fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Visible Expression", rows)
 }
@@ -410,7 +479,7 @@ func tableStatus(tables []*store.Table) *listing {
 				created = store.DatetimeValue(t.Created, 0)
 			}
 			rows = append(rows, listed(t.Name, engineName, 10, "Dynamic", n, average, data, 0, indexes,
-				0, next, created, nil, nil, collationName, nil, "", ""))
+				0, next, created, nil, nil, t.Collation.String(), nil, "", t.Comment))
 		}
 		return rows, nil
 	}
@@ -425,7 +494,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 	case "SCHEMATA":
 		rows := []store.Row{listed(catalog, "information_schema", charsetName, collationName, nil, "NO")}
 		for name := range c.Schemas {
-			rows = append(rows, listed(catalog, name, charsetName, collationName, nil, "NO"))
+			rows = append(rows, listed(catalog, name, charsetName, c.Schemas[name].Collation.String(), nil, "NO"))
 		}
 		slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[1].S, b[1].S) })
 		return fixed("CATALOG_NAME SCHEMA_NAME DEFAULT_CHARACTER_SET_NAME DEFAULT_COLLATION_NAME SQL_PATH DEFAULT_ENCRYPTION", rows), nil
@@ -460,8 +529,15 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				var chars, bytes, precision, scale, fraction, charset, collation any
 				dataType := string(col.Type)
 				switch {
+				case col.Type.IsList():
+					chars = columnType(col).length
+					bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
+				case col.Type == store.JSONType:
+				case col.Type == store.BitType:
+					precision = col.Length
+				case col.Type == store.YearType:
 				case col.Type.IsText():
-					chars, bytes, charset, collation = col.Length, col.Length*4, charsetName, collationName
+					chars, bytes, charset, collation = col.Length, col.Length*4, charsetName, col.Collation.String()
 					if col.Type == store.Text {
 						bytes, dataType = col.Length, textTypeName(col)
 					}
@@ -476,13 +552,13 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				case col.Type == store.DoubleType:
 					precision = 22
 				case col.Type == store.DateType:
-				case col.Type.IsTime():
+				case col.Type.IsTime() || col.Type == store.TimeType:
 					fraction = col.Scale
 				default:
 					precision, scale = integerDigits(col), 0
 				}
 				rows = append(rows, listed(catalog, t.Schema, t.Name, col.Name, position, columnDefault(col), yesNo(!col.NotNull), dataType,
-					chars, bytes, precision, scale, fraction, charset, collation, columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, "", ""))
+					chars, bytes, precision, scale, fraction, charset, collation, columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, col.Comment, col.Generated))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
@@ -491,20 +567,23 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 	case "STATISTICS":
 		var rows []store.Row
 		for _, t := range tablesOf(c, "") {
-			indexParts(t, func(kind, name string, unique bool, seq int, col *store.Column, prefix any) {
+			indexParts(t, func(kind string, ix *store.Index, seq int, col *store.Column, prefix any) {
 				nonUnique, null := 1, ""
-				if unique {
+				if ix.Unique {
 					nonUnique = 0
 				}
 				if !col.NotNull {
 					null = "YES"
 				}
-				rows = append(rows, listed(catalog, t.Schema, t.Name, nonUnique, t.Schema, name, seq, col.Name, collationOf(kind), nil, prefix, nil, null,
-					kind, "", "", "YES", nil))
+				rows = append(rows, listed(catalog, t.Schema, t.Name, nonUnique, t.Schema, ix.Name, seq, partName(col), directionOf(kind, ix, seq), nil, prefix, nil, null,
+					kind, "", ix.Comment, yesNo(!ix.Invisible), partExpr(col)))
 			})
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
 			"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IS_VISIBLE EXPRESSION", rows), nil
+	}
+	if l := s.moreInformation(strings.ToUpper(name), c); l != nil {
+		return l, nil
 	}
 	return nil, mysql.NewDefaultError(mysql.ER_UNKNOWN_TABLE, strings.ToUpper(name), "information_schema")
 }
@@ -525,10 +604,99 @@ func integerDigits(c *store.Column) int {
 	return 3
 }
 
-// collationOf tells that an index is sorted, if it is.
-func collationOf(kind string) any {
-	if kind == "FULLTEXT" {
+// directionOf tells how a part of an index is sorted, if it is.
+func directionOf(kind string, ix *store.Index, seq int) any {
+	switch {
+	case kind == "FULLTEXT":
 		return nil
+	case seq <= len(ix.Desc) && ix.Desc[seq-1]:
+		return "D"
 	}
 	return "A"
+}
+
+func partName(c *store.Column) any {
+	if c.Hidden {
+		return nil
+	}
+	return c.Name
+}
+
+func partExpr(c *store.Column) any {
+	if c.Hidden {
+		return c.Generated
+	}
+	return nil
+}
+
+// moreInformation returns further tables of information_schema, or nil.
+func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
+	const catalog = "def"
+	switch name {
+	case "CHARACTER_SETS":
+		return fixed("CHARACTER_SET_NAME DEFAULT_COLLATE_NAME DESCRIPTION MAXLEN#", []store.Row{listed(charsetName, collationName, "UTF-8 Unicode", 4)})
+	case "COLLATIONS":
+		return fixed("COLLATION_NAME CHARACTER_SET_NAME ID# IS_DEFAULT IS_COMPILED SORTLEN# PAD_ATTRIBUTE", collationRows())
+	case "COLLATION_CHARACTER_SET_APPLICABILITY":
+		var rows []store.Row
+		for _, r := range collationRows() {
+			rows = append(rows, r[:2])
+		}
+		return fixed("COLLATION_NAME CHARACTER_SET_NAME", rows)
+	case "TABLE_CONSTRAINTS", "KEY_COLUMN_USAGE", "CHECK_CONSTRAINTS":
+		var constraints, columns, checks []store.Row
+		for _, t := range tablesOf(c, "") {
+			indexParts(t, func(_ string, ix *store.Index, seq int, col *store.Column, _ any) {
+				if !ix.Unique {
+					return
+				}
+				kind := "UNIQUE"
+				if ix.Name == "PRIMARY" {
+					kind = "PRIMARY KEY"
+				}
+				if seq == 1 {
+					constraints = append(constraints, listed(catalog, t.Schema, ix.Name, t.Schema, t.Name, kind, "YES"))
+				}
+				columns = append(columns, listed(catalog, t.Schema, ix.Name, catalog, t.Schema, t.Name, partName(col), seq, nil, nil, nil, nil))
+			})
+			for _, k := range t.Checks {
+				constraints = append(constraints, listed(catalog, t.Schema, k.Name, t.Schema, t.Name, "CHECK", yesNo(!k.NotEnforced)))
+				checks = append(checks, listed(catalog, t.Schema, k.Name, "("+k.Expr+")"))
+			}
+		}
+		switch name {
+		case "TABLE_CONSTRAINTS":
+			return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_SCHEMA TABLE_NAME CONSTRAINT_TYPE ENFORCED", constraints)
+		case "CHECK_CONSTRAINTS":
+			return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME CHECK_CLAUSE", checks)
+		}
+		return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# "+
+			"POSITION_IN_UNIQUE_CONSTRAINT# REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME", columns)
+	case "TRIGGERS", "EVENTS", "ROUTINES", "PARTITIONS", "PLUGINS", "REFERENTIAL_CONSTRAINTS", "PARAMETERS", "VIEWS":
+		return fixed(emptyInformation[name], nil)
+	}
+	return nil
+}
+
+// emptyInformation are the columns of tables about things that do not exist here.
+var emptyInformation = map[string]string{
+	"TRIGGERS": "TRIGGER_CATALOG TRIGGER_SCHEMA TRIGGER_NAME EVENT_MANIPULATION EVENT_OBJECT_CATALOG EVENT_OBJECT_SCHEMA EVENT_OBJECT_TABLE ACTION_ORDER# " +
+		"ACTION_CONDITION ACTION_STATEMENT ACTION_ORIENTATION ACTION_TIMING ACTION_REFERENCE_OLD_TABLE ACTION_REFERENCE_NEW_TABLE ACTION_REFERENCE_OLD_ROW " +
+		"ACTION_REFERENCE_NEW_ROW CREATED SQL_MODE DEFINER CHARACTER_SET_CLIENT COLLATION_CONNECTION DATABASE_COLLATION",
+	"EVENTS": "EVENT_CATALOG EVENT_SCHEMA EVENT_NAME DEFINER TIME_ZONE EVENT_BODY EVENT_DEFINITION EVENT_TYPE EXECUTE_AT INTERVAL_VALUE INTERVAL_FIELD SQL_MODE " +
+		"STARTS ENDS STATUS ON_COMPLETION CREATED LAST_ALTERED LAST_EXECUTED EVENT_COMMENT ORIGINATOR# CHARACTER_SET_CLIENT COLLATION_CONNECTION DATABASE_COLLATION",
+	"ROUTINES": "SPECIFIC_NAME ROUTINE_CATALOG ROUTINE_SCHEMA ROUTINE_NAME ROUTINE_TYPE DATA_TYPE CHARACTER_MAXIMUM_LENGTH# CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# " +
+		"NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME COLLATION_NAME DTD_IDENTIFIER ROUTINE_BODY ROUTINE_DEFINITION EXTERNAL_NAME EXTERNAL_LANGUAGE " +
+		"PARAMETER_STYLE IS_DETERMINISTIC SQL_DATA_ACCESS SQL_PATH SECURITY_TYPE CREATED LAST_ALTERED SQL_MODE ROUTINE_COMMENT DEFINER CHARACTER_SET_CLIENT " +
+		"COLLATION_CONNECTION DATABASE_COLLATION",
+	"PARTITIONS": "TABLE_CATALOG TABLE_SCHEMA TABLE_NAME PARTITION_NAME SUBPARTITION_NAME PARTITION_ORDINAL_POSITION# SUBPARTITION_ORDINAL_POSITION# PARTITION_METHOD " +
+		"SUBPARTITION_METHOD PARTITION_EXPRESSION SUBPARTITION_EXPRESSION PARTITION_DESCRIPTION TABLE_ROWS# AVG_ROW_LENGTH# DATA_LENGTH# MAX_DATA_LENGTH# INDEX_LENGTH# " +
+		"DATA_FREE# CREATE_TIME UPDATE_TIME CHECK_TIME CHECKSUM# PARTITION_COMMENT NODEGROUP TABLESPACE_NAME",
+	"PLUGINS": "PLUGIN_NAME PLUGIN_VERSION PLUGIN_STATUS PLUGIN_TYPE PLUGIN_TYPE_VERSION PLUGIN_LIBRARY PLUGIN_LIBRARY_VERSION PLUGIN_AUTHOR PLUGIN_DESCRIPTION " +
+		"PLUGIN_LICENSE LOAD_OPTION",
+	"REFERENTIAL_CONSTRAINTS": "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME UNIQUE_CONSTRAINT_CATALOG UNIQUE_CONSTRAINT_SCHEMA UNIQUE_CONSTRAINT_NAME " +
+		"MATCH_OPTION UPDATE_RULE DELETE_RULE TABLE_NAME REFERENCED_TABLE_NAME",
+	"PARAMETERS": "SPECIFIC_CATALOG SPECIFIC_SCHEMA SPECIFIC_NAME ORDINAL_POSITION# PARAMETER_MODE PARAMETER_NAME DATA_TYPE CHARACTER_MAXIMUM_LENGTH# " +
+		"CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME COLLATION_NAME DTD_IDENTIFIER ROUTINE_TYPE",
+	"VIEWS": "TABLE_CATALOG TABLE_SCHEMA TABLE_NAME VIEW_DEFINITION CHECK_OPTION IS_UPDATABLE DEFINER SECURITY_TYPE CHARACTER_SET_CLIENT COLLATION_CONNECTION",
 }

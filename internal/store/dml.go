@@ -473,6 +473,20 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 	return out, nil
 }
 
+// Duplicate returns the error for row, which cannot be stored because of old.
+func (t *Table) Duplicate(old, row Row) error {
+	if !bytes.Equal(t.RowKey(old), t.RowKey(row)) {
+		for _, ix := range t.Indexes {
+			if k, _, unique := t.indexEntry(ix, row); unique {
+				if o, _, _ := t.indexEntry(ix, old); bytes.Equal(k, o) {
+					return t.duplicate(ix, row)
+				}
+			}
+		}
+	}
+	return t.duplicate(nil, row)
+}
+
 // Apply moves the collected writes into the transaction.
 func (b *Batch) Apply() {
 	if b.tx.split {

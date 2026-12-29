@@ -91,14 +91,31 @@ func (t *Txn) putTable(schema, name string, def *Table) error {
 }
 
 // CreateSchema creates a MySQL database.
-func (d *DB) CreateSchema(name string) error {
+func (d *DB) CreateSchema(name string, coll Collation) error {
 	return d.ddl(func(t *Txn, c *Catalog) error {
 		if c.Schemas[name] != nil {
 			return ErrSchemaExists
 		}
-		t.set(d.ks.schema(name), nil)
-		return nil
+		return t.putSchema(name, Schema{Collation: coll})
 	})
+}
+
+// AlterSchema changes the default collation of a database.
+func (d *DB) AlterSchema(name string, coll Collation) error {
+	return d.ddl(func(t *Txn, c *Catalog) error {
+		if c.Schemas[name] == nil {
+			return ErrNoSchema
+		}
+		return t.putSchema(name, Schema{Collation: coll})
+	})
+}
+
+func (t *Txn) putSchema(name string, s Schema) error {
+	b, err := json.Marshal(s)
+	if err == nil {
+		t.set(t.db.ks.schema(name), b)
+	}
+	return err
 }
 
 // DropSchema drops a database with its tables and returns how many there were.
@@ -341,6 +358,9 @@ func (t *Txn) dropTable(tab *Table) {
 func (t *Txn) clearTable(tab *Table) {
 	ks := t.db.ks
 	t.clear(ks.autoIncrement(tab.ID))
+	if tab.rowIDs != nil {
+		t.clear(tab.rowIDs.autoKey)
+	}
 	t.clearRange(prefixRange(ks.rows(tab.ID)))
 	t.clearRange(prefixRange(ks.big(tab.ID)))
 	t.clearRange(prefixRange(ks.indexes(tab.ID)))

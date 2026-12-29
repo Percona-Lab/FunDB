@@ -70,9 +70,13 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64, firs
 		}
 		for i, c := range k.cols {
 			for _, v := range k.vals {
-				if t.Columns[c].Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null &&
-					!(t.Columns[c].Binary && v[i].kind == store.Bytes) {
+				col := t.Columns[c]
+				if col.Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null &&
+					!(col.Binary && v[i].kind == store.Bytes) {
 					return false // compared as numbers, or text by bytes
+				}
+				if k.op != opcode.EQ && ix.Prefix(max(slices.Index(p.columns, c), 0)) > 0 && col.Collation != 0 && !col.Collation.ByCode() {
+					return false // the first characters do not decide the order
 				}
 			}
 		}
@@ -151,7 +155,7 @@ func (p *path) finish(src *source, n int, locking bool) {
 	}
 	p.keyOnly = true
 	for c, used := range src.used {
-		if used && (src.table.Columns[c].Type.IsText() || !slices.Contains(p.columns, c)) {
+		if used && (src.table.Columns[c].Type.IsText() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
 			p.keyOnly = false
 		}
 	}
@@ -171,12 +175,44 @@ func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op
 	switch {
 	case v.IsNull():
 		return v, op, keyNever // no comparison with NULL is true
+	case c.Type.IsList():
+		if op != opcode.EQ || !v.IsText() && !v.IsInteger() {
+			return v, op, keyFails
+		}
+		if v.IsInteger() {
+			return c.Member(v.N), op, keyFits
+		}
+		if c.Type == store.SetType {
+			return v, op, keyFails // 'b,a' is not equal to 'a,b'
+		}
+		for i, m := range c.Members {
+			if store.CompareText(m, v.S, c.Collation) == 0 {
+				return c.Member(uint64(i + 1)), op, keyFits
+			}
+		}
+		return v, op, keyFails
+	case c.Type == store.JSONType:
+		return v, op, keyFails
+	case c.Type == store.TimeType:
+		if v.IsText() {
+			t, exact, ok := store.ParseTime(v.S, 6)
+			if !ok || !exact {
+				return v, op, keyFails
+			}
+			v = t
+		}
+		if v.K != store.Time {
+			return v, op, keyFails
+		}
+		return v, op, keyFits
 	case c.Type.IsText():
 		if v.K != store.String && !(c.Binary && v.K == store.Bytes) {
 			return v, op, keyFails
 		}
 		if c.Binary {
 			v.K = store.Bytes
+		} else {
+			v = v.Collated(c.Collation)
 		}
 		return v, op, keyFits
 	case c.Type.IsTime():
@@ -196,7 +232,7 @@ func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op
 		return v, op, keyFits
 	case v.IsInteger() && c.Type.IsInteger():
 		return v, op, keyFits
-	case v.IsTime():
+	case v.IsTime() || v.K > store.Bytes:
 		return v, op, keyFails
 	}
 	v = toNumber(v)

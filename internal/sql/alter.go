@@ -2,6 +2,7 @@ package sql
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -16,6 +17,7 @@ type alteration struct {
 	old     *store.Table
 	rewrite bool     // stored rows do not fit the new definition
 	keys    []keyDef // indexes to add
+	largest uint64   // AUTO_INCREMENT value given to old rows
 }
 
 func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
@@ -23,7 +25,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	autoStart := uint64(0)
+	var settings tableSettings
 	var renames [][4]string
 	var specs []*ast.AlterTableSpec
 	for _, spec := range x.Specs {
@@ -33,11 +35,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 				return nil, err
 			}
 		case ast.AlterTableOption:
-			start, err := tableOptions(spec.Options)
-			if err != nil {
+			if err := settings.read(spec.Options); err != nil {
 				return nil, err
 			}
-			autoStart = max(autoStart, start)
 		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableForce, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys:
 		default:
 			specs = append(specs, spec)
@@ -49,11 +49,20 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		alter = s.temps.Alter
 	}
 	var table *store.Table
+	var done *alteration
 	var later []keyDef
 	// Runs again if other DDL statements interfere. Without changes it still
 	// checks that the table exists.
 	err = alter(schema, name, func(t *store.Table) (*store.Change, error) {
 		a := &alteration{design: designOf(t), session: s, old: t}
+		settings.apply(a.design)
+		if settings.convert {
+			for _, c := range a.columns {
+				if (c.Type.IsText() && !c.Binary || c.Type.IsList()) && c.Collation != a.collation {
+					c.Collation, a.rewrite = a.collation, true
+				}
+			}
+		}
 		for _, spec := range specs {
 			if err := a.apply(spec); err != nil {
 				return nil, err
@@ -64,7 +73,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		table = change.Def
+		table, done = change.Def, a
 		if later = a.keys; change.Convert != nil {
 			later = nil
 		}
@@ -73,13 +82,16 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, ddlError(err, schema, name)
 	}
+	if done.largest > 0 {
+		settings.autoStart = max(settings.autoStart, done.largest+1)
+	}
 	for _, k := range later { // while the table stays in use
 		if err := s.buildIndex(schema, name, k, false); err != nil {
 			return nil, err
 		}
 	}
-	if autoStart > 1 && table.AutoIncrement() >= 0 {
-		if err := s.db.NoteID(table, autoStart-1); err != nil {
+	if settings.autoStart > 1 && table.AutoIncrement() >= 0 {
+		if err := s.db.NoteID(table, settings.autoStart-1); err != nil {
 			return nil, toMySQL(err)
 		}
 	}
@@ -97,6 +109,23 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	return ok(0, 0), nil
 }
 
+// alterKeys adds keys by rewriting the table.
+func (s *Session) alterKeys(n *ast.TableName, keys []keyDef) (*mysql.Result, error) {
+	schema, name, err := s.tableName(n)
+	if err != nil {
+		return nil, err
+	}
+	alter := s.db.AlterTable
+	if s.temps.Table(schema, name) != nil {
+		alter = s.temps.Alter
+	}
+	err = alter(schema, name, func(t *store.Table) (*store.Change, error) {
+		a := &alteration{design: designOf(t), session: s, old: t, rewrite: true, keys: keys}
+		return a.finish()
+	})
+	return ok(0, 0), ddlError(err, schema, name)
+}
+
 func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 	missing := func(name string) error { return mysql.NewDefaultError(mysql.ER_CANT_DROP_FIELD_OR_KEY, name) }
 	unknown := func(name string) error {
@@ -108,15 +137,20 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			if spec.IfNotExists && a.find(col.Name.Name.O) != nil {
 				continue
 			}
-			c, primary, unique, err := a.session.columnDef(col)
+			c, primary, unique, err := a.session.columnDef(col, a.design)
 			if err != nil {
 				return err
 			}
-			if c.AutoInc || primary {
-				return unsupported("adding a key column to an existing table")
-			}
 			if err := a.add(c, spec.Position); err != nil {
 				return err
+			}
+			if c.AutoInc || c.Generated != "" || c.DefaultExpr != "" {
+				a.rewrite = true
+			}
+			if primary {
+				if err := a.usePrimary([]keyPart{{name: c.Name}}); err != nil {
+					return err
+				}
 			}
 			c.Initial = a.session.initialValue(c)
 			if unique {
@@ -129,6 +163,26 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			}
 		}
 		return nil
+	case ast.AlterTableDropCheck, ast.AlterTableAlterCheck:
+		name := spec.Constraint.Name
+		i := slices.IndexFunc(a.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) })
+		if i < 0 {
+			return mysql.NewError(3821, "Check constraint '"+name+"' is not found in the table.")
+		}
+		if spec.Tp == ast.AlterTableDropCheck {
+			a.checks = slices.Delete(a.checks, i, i+1)
+			return nil
+		}
+		a.checks[i].NotEnforced = !spec.Constraint.Enforced
+		a.rewrite = a.rewrite || spec.Constraint.Enforced
+		return nil
+	case ast.AlterTableIndexInvisible:
+		ix := a.index(spec.IndexName.O)
+		if ix == nil {
+			return mysql.NewDefaultError(mysql.ER_KEY_DOES_NOT_EXITS, spec.IndexName.O, a.old.Name)
+		}
+		ix.Invisible = spec.Visibility == ast.IndexVisibilityInvisible
+		return nil
 	case ast.AlterTableAddConstraint:
 		return a.addKey(spec.Constraint)
 	case ast.AlterTableDropColumn:
@@ -139,11 +193,20 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			}
 			return missing(spec.OldColumnName.Name.O)
 		}
-		if slices.Contains(a.primary, c) {
-			return unsupported("dropping a column of the primary key")
+		if by := a.dependent(c); by != "" {
+			return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
 		}
+		if i := slices.Index(a.primary, c); i >= 0 {
+			if a.primary, a.rewrite = slices.Delete(a.primary, i, i+1), true; len(a.primary) == 0 {
+				a.primary = nil
+			}
+		}
+		a.checks = slices.DeleteFunc(a.checks, func(x *store.Check) bool {
+			names := columnsIn(x.Expr)
+			return len(names) == 1 && strings.EqualFold(names[0], c.Name)
+		})
 		a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
-		if len(a.columns) == 0 || a.columns[0].Hidden {
+		if !slices.ContainsFunc(a.columns, func(c *store.Column) bool { return !c.Hidden }) {
 			return mysql.NewDefaultError(mysql.ER_CANT_REMOVE_ALL_FIELDS)
 		}
 		for _, ix := range a.fullText {
@@ -185,15 +248,14 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		if other := a.find(spec.NewColumnName.Name.O); other != nil && other != c {
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, spec.NewColumnName.Name.O)
 		}
-		c.Name = spec.NewColumnName.Name.O
-		return nil
+		return a.renameColumn(c, spec.NewColumnName.Name.O)
 	case ast.AlterTableAlterColumn: // SET DEFAULT or DROP DEFAULT
 		col := spec.NewColumns[0]
 		c := a.find(col.Name.Name.O)
 		if c == nil {
 			return unknown(col.Name.Name.O)
 		}
-		c.Default, c.DefaultNow = nil, false
+		c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
 		if len(col.Options) > 0 {
 			return a.session.setDefault(c, col.Options[0].Expr)
 		}
@@ -230,6 +292,10 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 }
 
 func (a *alteration) addKey(k *ast.Constraint) error {
+	if k.Tp == ast.ConstraintCheck {
+		a.rewrite = a.rewrite || k.Enforced // checks the rows
+		return a.addCheck(k.Name, k.Expr, k.Enforced)
+	}
 	key, primary, err := constraint(k)
 	if err != nil {
 		return err
@@ -238,35 +304,52 @@ func (a *alteration) addKey(k *ast.Constraint) error {
 		return a.addIndex(key)
 	}
 	if !primary {
-		a.keys = append(a.keys, key)
+		if a.keys = append(a.keys, key); slices.ContainsFunc(key.parts, func(p keyPart) bool { return p.expr != nil }) {
+			a.rewrite = true
+		}
 		return nil
 	}
+	return a.usePrimary(key.parts)
+}
+
+func (a *alteration) usePrimary(parts []keyPart) error {
 	if a.primary != nil && a.primary[0].Hidden {
-		a.columns = slices.DeleteFunc(a.columns, func(c *store.Column) bool { return c.Hidden })
+		a.columns = slices.DeleteFunc(a.columns, func(c *store.Column) bool { return c.Name == hiddenKey })
 		a.primary = nil
 	}
 	a.rewrite = true
-	return a.setPrimary(key.parts)
+	return a.setPrimary(parts)
 }
 
 func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.ColumnPosition) error {
-	def, primary, unique, err := a.session.columnDef(col)
+	def, primary, unique, err := a.session.columnDef(col, a.design)
 	if err != nil {
 		return err
 	}
 	if other := a.find(def.Name); other != nil && other != c {
 		return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, def.Name)
 	}
-	if primary {
+	if primary && a.primary != nil && !a.primary[0].Hidden {
 		return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
 	}
-	if def.AutoInc && !c.AutoInc {
-		return unsupported("making a column AUTO_INCREMENT")
+	if (c.Generated != "") != (def.Generated != "") && (def.Generated != "" && !def.Stored || c.Generated != "" && !c.Stored) {
+		return mysql.NewError(3106, "'Changing the STORED status' is not supported for generated columns.")
 	}
+	if !strings.EqualFold(def.Name, c.Name) {
+		if err := a.renameColumn(c, def.Name); err != nil {
+			return err
+		}
+	}
+	a.rewrite = a.rewrite || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
 	def.ID, def.Initial = c.ID, c.Initial
 	def.NotNull = def.NotNull || slices.Contains(a.primary, c)
 	a.rewrite = a.rewrite || !fits(c, def)
 	*c = *def // the keys keep referring to it
+	if primary {
+		if err := a.usePrimary([]keyPart{{name: c.Name}}); err != nil {
+			return err
+		}
+	}
 	if unique {
 		a.keys = append(a.keys, keyDef{unique: true, parts: []keyPart{{name: c.Name}}})
 	}
@@ -286,8 +369,12 @@ func fits(a, b *store.Column) bool {
 		return false
 	}
 	switch {
-	case a.Binary != b.Binary:
+	case a.Binary != b.Binary || a.Collation != b.Collation:
 		return false
+	case a.Type.IsList():
+		return a.Type == b.Type && len(a.Members) <= len(b.Members) && slices.Equal(a.Members, b.Members[:len(a.Members)])
+	case a.Type == store.YearType || a.Type == store.BitType || b.Type == store.YearType || b.Type == store.BitType:
+		return a.Type == b.Type && a.Length <= b.Length
 	case a.Type.IsText() && b.Type.IsText():
 		if b.Type == store.Char && (a.Type != store.Char || b.Binary && a.Length != b.Length) {
 			return false // it has no trailing spaces, or a fixed size
@@ -340,6 +427,17 @@ func (a *alteration) finish() (*store.Change, error) {
 		return nil, err
 	}
 	def.ID, def.Created = a.old.ID, a.old.Created
+	program, err := a.session.programFor(def)
+	if err != nil {
+		return nil, err
+	}
+	auto := slices.IndexFunc(def.Columns, func(c *store.Column) bool { return c.AutoInc && !c.Hidden })
+	if auto >= 0 {
+		if at := a.old.AutoIncrement(); at >= 0 && a.old.Columns[at].ID == def.Columns[auto].ID {
+			auto = -1 // has its values already
+		}
+	}
+	x := a.session.execution(nil, nil)
 	from := make([]int, len(def.Columns)) // positions in the old row
 	added := make(store.Row, len(def.Columns))
 	for i, c := range def.Columns {
@@ -349,13 +447,26 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 		c.Initial = nil
 	}
-	number := 0
+	number, largest := 0, uint64(0)
 	return &store.Change{Def: def, Convert: func(old store.Row) (store.Row, error) {
 		number++
 		row := slices.Clone(added)
 		for i, c := range def.Columns {
+			if c.Generated != "" {
+				continue
+			}
 			if from[i] < 0 {
-				if c.Hidden {
+				if e := program.defaults[i]; e != nil {
+					v, err := e.eval(&env{execution: x, rows: []store.Row{row}})
+					if err == nil {
+						v, err = a.session.assign(c, v, number)
+					}
+					if err != nil {
+						return nil, err
+					}
+					row[i] = v
+				}
+				if c.Name == hiddenKey {
 					row[i] = store.UintValue(uint64(number))
 				}
 				continue
@@ -365,7 +476,19 @@ func (a *alteration) finish() (*store.Change, error) {
 				return nil, err
 			}
 		}
-		return row, nil
+		if auto >= 0 {
+			if id := row[auto]; id.IsNull() || id.N == 0 {
+				largest++
+				row[auto] = store.UintValue(largest)
+				if c := def.Columns[auto]; !c.Unsigned {
+					row[auto] = store.IntValue(int64(largest))
+				}
+			} else if id.K == store.Uint || id.Int() > 0 {
+				largest = max(largest, id.N)
+			}
+			a.largest = largest
+		}
+		return row, program.finish(x, row, number, false)
 	}}, nil
 }
 
@@ -373,6 +496,8 @@ func (a *alteration) finish() (*store.Change, error) {
 func (s *Session) initialValue(c *store.Column) *store.Value {
 	var v store.Value
 	switch {
+	case c.DefaultExpr != "" || c.Generated != "":
+		return nil
 	case c.DefaultNow:
 		v = store.DatetimeValue(s.execution(nil, nil).now, c.Scale)
 	case c.Default != nil:
@@ -393,7 +518,15 @@ func implicitDefault(c *store.Column) store.Value {
 		v, _ := assignString(c, "", 0)
 		return v
 	case c.Type.IsText():
-		return store.StringValue("")
+		return store.StringValue("").Collated(c.Collation)
+	case c.Type == store.EnumType:
+		return c.Member(1)
+	case c.Type == store.SetType:
+		return c.Member(0)
+	case c.Type == store.TimeType:
+		return store.TimeValue(0, c.Scale)
+	case c.Type == store.JSONType:
+		return store.Value{K: store.JSON, S: "null"}
 	case c.Type == store.DecimalType:
 		return store.Value{K: store.Decimal, Scale: uint8(c.Scale)}
 	case c.Type == store.DateType:

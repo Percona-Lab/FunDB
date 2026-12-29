@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -28,13 +29,13 @@ func (s *Session) tableName(n *ast.TableName) (schema, name string, err error) {
 func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	switch x := n.(type) {
 	case *ast.CreateDatabaseStmt:
-		for _, o := range x.Options {
-			if !accepted(o.Value) {
-				return nil, unsupported("the character set or collation " + o.Value)
-			}
+		coll, err := databaseCollation(x.Options)
+		if err != nil {
+			return nil, err
 		}
-		err := s.db.CreateSchema(x.Name.O)
+		err = s.db.CreateSchema(x.Name.O, coll)
 		if errors.Is(err, store.ErrSchemaExists) && x.IfNotExists {
+			s.note("Note", mysql.ER_DB_CREATE_EXISTS, "Can't create database '"+x.Name.O+"'; database exists")
 			return ok(1, 0), nil
 		}
 		if err != nil {
@@ -45,6 +46,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		tables, err := s.db.DropSchema(x.Name.O)
 		if errors.Is(err, store.ErrNoSchema) {
 			if x.IfExists {
+				s.note("Note", mysql.ER_DB_DROP_EXISTS, "Can't drop database '"+x.Name.O+"'; database doesn't exist")
 				return ok(0, 0), nil
 			}
 			return nil, mysql.NewDefaultError(mysql.ER_DB_DROP_EXISTS, x.Name.O)
@@ -79,6 +81,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			}
 		}
 		if len(names) == 0 || temporaryOnly && x.IfExists {
+			for _, n := range names {
+				s.note("Note", mysql.ER_BAD_TABLE_ERROR, "Unknown table '"+n[0]+"."+n[1]+"'")
+			}
 			return ok(0, 0), nil
 		}
 		missing, err := names, store.ErrNoTable
@@ -94,6 +99,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		if err != nil {
 			return nil, toMySQL(err)
+		}
+		for _, n := range missing {
+			s.note("Note", mysql.ER_BAD_TABLE_ERROR, "Unknown table '"+n[0]+"."+n[1]+"'")
 		}
 		return ok(0, 0), nil
 	case *ast.CreateIndexStmt:
@@ -113,11 +121,20 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			return nil, ddlError(err, schema, name)
 		}
 		return ok(0, 0), nil
-	case *ast.AlterDatabaseStmt: // only the character set can change, and it does not
-		for _, o := range x.Options {
-			if !accepted(o.Value) {
-				return nil, unsupported("the character set or collation " + o.Value)
-			}
+	case *ast.AlterDatabaseStmt:
+		coll, err := databaseCollation(x.Options)
+		if err != nil {
+			return nil, err
+		}
+		name := x.Name.O
+		if x.AlterDefaultDatabase {
+			name = s.schema
+		}
+		if name == "" {
+			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
+		}
+		if err := s.db.AlterSchema(name, coll); err != nil {
+			return nil, ddlError(err, name, name)
 		}
 		return ok(1, 0), nil
 	case *ast.AlterTableStmt:
@@ -177,6 +194,8 @@ var columnTypes = map[byte]store.ColumnType{
 	pmysql.TypeString: store.Char, pmysql.TypeVarchar: store.Varchar,
 	pmysql.TypeTinyBlob: store.Text, pmysql.TypeBlob: store.Text, pmysql.TypeMediumBlob: store.Text, pmysql.TypeLongBlob: store.Text,
 	pmysql.TypeNewDecimal: store.DecimalType, pmysql.TypeDatetime: store.DatetimeType, pmysql.TypeTimestamp: store.TimestampType,
+	pmysql.TypeDuration: store.TimeType, pmysql.TypeYear: store.YearType, pmysql.TypeBit: store.BitType,
+	pmysql.TypeEnum: store.EnumType, pmysql.TypeSet: store.SetType, pmysql.TypeJSON: store.JSONType,
 	pmysql.TypeDate: store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
 }
 
@@ -190,9 +209,35 @@ var textSizes = []struct {
 	{pmysql.TypeMediumBlob, "mediumtext", 1<<24 - 1}, {pmysql.TypeLongBlob, "longtext", 1<<32 - 1},
 }
 
-// accepted reports whether a character set or collation may be named in a
-// statement. There is only one collation, utf8mb4_0900_ai_ci, which stands in
-// for others that ignore case and accents too.
+// collationFor returns the collation that a statement means by the name of a
+// character set or collation. utf8mb4_0900_ai_ci stands in for others that
+// ignore case and accents too, and utf8mb4_bin for that of utf8mb3.
+func collationFor(name string) (store.Collation, bool) {
+	if accepted(name) {
+		return store.IgnoreCase, true
+	}
+	if name = strings.ToLower(name); name == "utf8mb3_bin" || name == "utf8_bin" {
+		return store.BinaryPad, true
+	}
+	return store.CollationNamed(name)
+}
+
+func databaseCollation(options []*ast.DatabaseOption) (coll store.Collation, err error) {
+	for _, o := range options {
+		if o.Tp != ast.DatabaseOptionCharset && o.Tp != ast.DatabaseOptionCollate {
+			continue // encryption and the like
+		}
+		c, known := collationFor(o.Value)
+		if !known {
+			return 0, unsupported("the character set or collation " + o.Value)
+		}
+		coll = c
+	}
+	return coll, nil
+}
+
+// accepted reports whether a character set or collation is one that
+// utf8mb4_0900_ai_ci stands for.
 func accepted(charsetOrCollation string) bool {
 	switch strings.ToLower(charsetOrCollation) {
 	case "", "utf8mb4", "utf8mb4_0900_ai_ci", "utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci", "utf8mb4_general_ci",
@@ -203,26 +248,53 @@ func accepted(charsetOrCollation string) bool {
 	return false
 }
 
-// tableOptions checks the options of a table and returns the AUTO_INCREMENT
-// value to start from, or 0.
-func tableOptions(options []*ast.TableOption) (autoStart uint64, err error) {
-	for _, o := range options {
-		switch o.Tp {
-		case ast.TableOptionEngine, ast.TableOptionComment, ast.TableOptionRowFormat,
-			ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
-			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows:
+// tableSettings are what the options of a table say.
+type tableSettings struct {
+	autoStart uint64           // for AUTO_INCREMENT, or 0
+	collation *store.Collation // nil: not given
+	comment   *string
+	convert   bool // CONVERT TO CHARACTER SET
+}
+
+func (o *tableSettings) read(options []*ast.TableOption) error {
+	for _, x := range options {
+		switch x.Tp {
+		case ast.TableOptionEngine, ast.TableOptionRowFormat, ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
+			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows, ast.TableOptionCheckSum,
+			ast.TableOptionPackKeys, ast.TableOptionDelayKeyWrite, ast.TableOptionKeyBlockSize, ast.TableOptionStatsSamplePages,
+			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull,
+			ast.TableOptionEngineAttribute, ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize:
 			// Hints for other storage engines; there is only one here.
-		case ast.TableOptionCharset, ast.TableOptionCollate:
-			if !accepted(o.StrValue) {
-				return 0, unsupported("the character set or collation " + o.StrValue)
+		case ast.TableOptionComment:
+			if len(x.StrValue) > 2048 {
+				return mysql.NewError(1628, "Comment for table is too long (max = 2048)")
 			}
+			o.comment = &x.StrValue
+		case ast.TableOptionCharset, ast.TableOptionCollate:
+			c, known := collationFor(x.StrValue)
+			if !known {
+				return unsupported("the character set or collation " + x.StrValue)
+			}
+			if x.Tp == ast.TableOptionCollate || o.collation == nil {
+				o.collation = &c
+			}
+			o.convert = o.convert || x.UintValue == ast.TableOptionCharsetWithConvertTo
 		case ast.TableOptionAutoIncrement:
-			autoStart = o.UintValue
+			o.autoStart = x.UintValue
 		default:
-			return 0, unsupported("this table option")
+			return unsupported("this table option")
 		}
 	}
-	return autoStart, nil
+	return nil
+}
+
+func (o *tableSettings) apply(d *design) {
+	if o.collation != nil {
+		d.collation = *o.collation
+	}
+	if o.comment != nil {
+		d.comment = *o.comment
+	}
 }
 
 func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
@@ -236,15 +308,24 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	autoStart, err := tableOptions(x.Options)
-	if err != nil {
+	var settings tableSettings
+	if err := settings.read(x.Options); err != nil {
 		return nil, err
+	}
+	if settings.collation == nil {
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		if in := c.Schemas[schema]; in != nil {
+			settings.collation = &in.Collation
+		}
 	}
 	var def *store.Table
 	if x.ReferTable != nil {
-		def, err = s.copyOf(x.ReferTable)
+		def, err = s.copyOf(x.ReferTable, name)
 	} else {
-		def, err = s.newTable(x)
+		def, err = s.newTable(x, &settings)
 	}
 	if err != nil {
 		return nil, err
@@ -253,8 +334,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if x.TemporaryKeyword != ast.TemporaryNone {
 		create = s.temps.Create
 	}
-	err = create(schema, name, *def, autoStart)
+	err = create(schema, name, *def, settings.autoStart)
 	if errors.Is(err, store.ErrTableExists) && x.IfNotExists {
+		s.note("Note", mysql.ER_TABLE_EXISTS_ERROR, "Table '"+name+"' already exists")
 		return ok(0, 0), nil
 	}
 	if err != nil {
@@ -263,12 +345,13 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	return ok(0, 0), nil
 }
 
-func (s *Session) newTable(x *ast.CreateTableStmt) (*store.Table, error) {
-	d := &design{}
+func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
+	d := &design{name: x.Table.Name.O}
+	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
 	for _, col := range x.Cols {
-		c, isPrimary, isUnique, err := s.columnDef(col)
+		c, isPrimary, isUnique, err := s.columnDef(col, d)
 		if err != nil {
 			return nil, err
 		}
@@ -286,6 +369,12 @@ func (s *Session) newTable(x *ast.CreateTableStmt) (*store.Table, error) {
 		}
 	}
 	for _, k := range x.Constraints {
+		if k.Tp == ast.ConstraintCheck {
+			if err := d.addCheck(k.Name, k.Expr, k.Enforced); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		key, isPrimary, err := constraint(k)
 		switch {
 		case err != nil:
@@ -330,6 +419,7 @@ func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
 		return key, false, unsupported("this kind of constraint")
 	}
 	key.name = k.Name
+	key.options(k.Option)
 	key.parts, err = keyParts(k.Keys)
 	return key, primary, err
 }
@@ -365,7 +455,7 @@ func (s *Session) snapshot() (*store.Txn, *store.Catalog, error) {
 }
 
 // copyOf returns a new definition like that of an existing table.
-func (s *Session) copyOf(n *ast.TableName) (*store.Table, error) {
+func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
 	c, err := s.catalog()
 	if err != nil {
 		return nil, err
@@ -378,25 +468,83 @@ func (s *Session) copyOf(n *ast.TableName) (*store.Table, error) {
 	for _, c := range d.columns {
 		c.Initial = nil
 	}
+	d.renameChecks(name)
 	for _, ix := range d.indexes {
 		ix.State = store.IndexPublic // there is nothing to build
 	}
 	return d.table()
 }
 
-func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique bool, err error) {
+func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, primary, unique bool, err error) {
 	c = &store.Column{Name: d.Name.Name.O}
 	fail := func(err error) (*store.Column, bool, bool, error) { return nil, false, false, err }
 	t := d.Tp
 	typ, known := columnTypes[t.GetType()]
-	if !known || pmysql.HasZerofillFlag(t.GetFlag()) || typ.IsFloat() && t.GetDecimal() >= 0 ||
-		!typ.IsInteger() && !typ.IsFloat() && pmysql.HasUnsignedFlag(t.GetFlag()) {
+	if !known {
 		return fail(unsupported("the type of column '" + c.Name + "'"))
 	}
 	c.Type = typ
+	collations := []string{t.GetCharset(), t.GetCollate()}
+	c.Unsigned = pmysql.HasUnsignedFlag(t.GetFlag())
+	if c.ZeroFill = pmysql.HasZerofillFlag(t.GetFlag()); c.ZeroFill {
+		c.Unsigned = true
+	}
 	switch {
-	case typ.IsInteger(), typ.IsFloat(): // a display width means nothing
-		c.Unsigned = pmysql.HasUnsignedFlag(t.GetFlag())
+	case typ == store.BitType:
+		if c.Unsigned, c.Length = true, t.GetFlen(); c.Length < 1 {
+			c.Length = 1
+		}
+		if c.Length > 64 {
+			return fail(mysql.NewError(1439, "Display width out of range for column '"+c.Name+"' (max = 64)"))
+		}
+	case typ == store.YearType:
+		c.Unsigned, c.ZeroFill = true, false
+	case typ.IsInteger(): // a display width means nothing otherwise
+		if t.GetFlen() > 255 {
+			return fail(mysql.NewError(1439, "Display width out of range for column '"+c.Name+"' (max = 255)"))
+		}
+		if c.ZeroFill {
+			if c.Display = t.GetFlen(); c.Display < 0 {
+				c.Display = integerDigits(&store.Column{Type: typ, Unsigned: true})
+			}
+		} else if typ == store.TinyInt && t.GetFlen() == 1 && !c.Unsigned {
+			c.Display = 1
+		}
+	case typ.IsFloat():
+		if t.GetDecimal() >= 0 && t.GetFlen() > 0 {
+			switch c.Length, c.Scale = t.GetFlen(), t.GetDecimal(); {
+			case c.Scale > store.MaxDecimalScale:
+				return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_SCALE, c.Scale, c.Name, store.MaxDecimalScale))
+			case c.Length > 255:
+				return fail(mysql.NewError(1439, "Display width out of range for column '"+c.Name+"' (max = 255)"))
+			case c.Scale > c.Length:
+				return fail(mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name))
+			}
+		}
+		if c.ZeroFill {
+			if c.Display = c.Length; c.Display == 0 {
+				c.Display = 12
+				if typ == store.DoubleType {
+					c.Display = 22
+				}
+			}
+		}
+	case typ == store.TimeType:
+		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6))
+		}
+	case typ == store.JSONType:
+	case typ.IsList():
+		c.Members = slices.Clone(t.GetElems())
+		if limit := 64; typ == store.SetType && len(c.Members) > limit {
+			return fail(mysql.NewError(1097, "Too many strings for column "+c.Name+" and SET"))
+		}
+		for i, m := range c.Members {
+			c.Members[i] = strings.TrimRight(m, " ")
+			if typ == store.SetType && strings.Contains(m, ",") {
+				return fail(mysql.NewError(1367, "Illegal set '"+m+"' value found during parsing"))
+			}
+		}
 	case typ == store.DecimalType:
 		if c.Length, c.Scale = t.GetFlen(), max(t.GetDecimal(), 0); c.Length <= 0 {
 			c.Length = 10
@@ -409,6 +557,11 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 		case c.Scale > c.Length:
 			return fail(mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, c.Name))
 		}
+		if c.ZeroFill {
+			if c.Display = c.Length; c.Scale > 0 {
+				c.Display++
+			}
+		}
 	case typ == store.DateType:
 	case typ.IsTime():
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
@@ -416,9 +569,6 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 		}
 	default:
 		c.Binary = strings.EqualFold(t.GetCharset(), "binary")
-		if !c.Binary && (!accepted(t.GetCharset()) || !accepted(t.GetCollate())) {
-			return fail(unsupported("the character set or collation of column '" + c.Name + "'"))
-		}
 		c.Length = t.GetFlen()
 		if typ == store.Text {
 			for _, size := range textSizes { // TEXT(n) is the smallest type that holds n characters
@@ -443,6 +593,8 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_FIELDLENGTH, c.Name, limit))
 		}
 	}
+	var checks []*ast.ColumnOption
+	var value ast.ExprNode
 	for _, o := range d.Options {
 		switch o.Tp {
 		case ast.ColumnOptionPrimaryKey:
@@ -456,14 +608,23 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 		case ast.ColumnOptionAutoIncrement:
 			c.AutoInc, c.NotNull = true, true
 		case ast.ColumnOptionComment:
-		case ast.ColumnOptionCollate:
-			if !accepted(o.StrValue) {
-				return fail(unsupported("the collation " + o.StrValue))
-			}
-		case ast.ColumnOptionDefaultValue:
-			if err := s.setDefault(c, o.Expr); err != nil {
+			v, err := s.evaluate(o.Expr)
+			if err != nil {
 				return fail(err)
 			}
+			if c.Comment = v.String(); utf8.RuneCountInString(c.Comment) > 1024 {
+				return fail(mysql.NewError(1629, "Comment for field '"+c.Name+"' is too long (max = 1024)"))
+			}
+		case ast.ColumnOptionCollate:
+			collations = append(collations, o.StrValue)
+		case ast.ColumnOptionDefaultValue:
+			value = o.Expr
+		case ast.ColumnOptionGenerated:
+			c.Generated, c.Stored = expressionText(o.Expr), o.Stored
+		case ast.ColumnOptionCheck:
+			checks = append(checks, o)
+		case ast.ColumnOptionReference: // MySQL parses and ignores it too
+		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
 		case ast.ColumnOptionOnUpdate:
 			if !currentTime(o.Expr) || !c.Type.IsTime() || c.Type == store.DateType {
 				return fail(mysql.NewDefaultError(mysql.ER_INVALID_ON_UPDATE, c.Name))
@@ -471,6 +632,47 @@ func (s *Session) columnDef(d *ast.ColumnDef) (c *store.Column, primary, unique 
 			c.UpdateNow = true
 		default:
 			return fail(unsupported("an option of column '" + c.Name + "'"))
+		}
+	}
+	if typ.IsText() && !c.Binary || typ.IsList() {
+		c.Collation = of.collation
+		if pmysql.HasBinaryFlag(t.GetFlag()) {
+			c.Collation = store.BinaryPad
+		}
+		for _, name := range collations {
+			if strings.EqualFold(name, "binary") {
+				if typ.IsList() {
+					c.Collation = store.Binary
+					continue
+				}
+				c.Binary, c.Collation = true, 0
+				break
+			}
+			coll, known := collationFor(name)
+			if !known {
+				return fail(unsupported("the character set or collation of column '" + c.Name + "'"))
+			}
+			if name != "" {
+				c.Collation = coll
+			}
+		}
+	}
+	for i, m := range c.Members {
+		if slices.ContainsFunc(c.Members[:i], func(o string) bool { return store.CompareText(o, m, c.Collation) == 0 }) {
+			return fail(mysql.NewError(1291, "Column '"+c.Name+"' has duplicated value '"+m+"' in "+strings.ToUpper(string(typ))))
+		}
+	}
+	if value != nil {
+		if c.Generated != "" {
+			return fail(mysql.NewDefaultError(mysql.ER_WRONG_USAGE, "DEFAULT", "generated column"))
+		}
+		if err := s.setDefault(c, value); err != nil {
+			return fail(err)
+		}
+	}
+	for _, o := range checks {
+		if err := of.addCheck(o.ConstraintName, o.Expr, o.Enforced); err != nil {
+			return fail(err)
 		}
 	}
 	if c.Default != nil && c.Default.IsNull() {
@@ -489,7 +691,7 @@ func currentTime(e ast.ExprNode) bool {
 
 // setDefault gives c a default value.
 func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
-	c.Default, c.DefaultNow = nil, false
+	c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
 	var v store.Value
 	var err error
 	switch x := e.(type) {
@@ -497,6 +699,20 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		v, err = literal(x)
 	case *ast.UnaryOperationExpr:
 		v, err = s.evaluate(x)
+	case *ast.FuncCallExpr:
+		if strings.HasSuffix(x.FnName.L, "literal") {
+			v, err = s.evaluate(x)
+			break
+		}
+		if currentTime(e) && c.Type.IsTime() && c.Type != store.DateType {
+			c.DefaultNow = true
+			return nil
+		}
+		c.DefaultExpr = expressionText(e)
+		return nil
+	case *ast.ParenthesesExpr, *ast.BinaryOperationExpr, *ast.FuncCastExpr, *ast.ColumnNameExpr, *ast.CaseExpr:
+		c.DefaultExpr = expressionText(e)
+		return nil
 	default:
 		if currentTime(e) && c.Type.IsTime() && c.Type != store.DateType {
 			c.DefaultNow = true
@@ -508,11 +724,14 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		return err
 	}
 	if !v.IsNull() {
-		if c.Type == store.Text {
+		if c.Type == store.Text || c.Type == store.JSONType {
 			if s.modes.strict || v.String() != "" {
 				return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
 			}
 			return nil
+		}
+		if c.Type == store.EnumType && !v.IsText() {
+			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
 		}
 		// Constants must fit in any mode; only the zero date depends on it.
 		zero := v.K == store.String && c.Type.IsTime()
@@ -526,10 +745,14 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 
 func keyParts(list []*ast.IndexPartSpecification) (parts []keyPart, err error) {
 	for _, p := range list {
-		if p.Expr != nil || p.Column == nil || p.Desc {
-			return nil, unsupported("expression and descending index columns")
+		if p.Expr != nil || p.Column == nil {
+			parts = append(parts, keyPart{expr: p.Expr, desc: p.Desc})
+			continue
 		}
-		parts = append(parts, keyPart{p.Column.Name.O, max(p.Length, 0)})
+		if p.Length == 0 {
+			return nil, mysql.NewError(1391, "Key part '"+p.Column.Name.O+"' length cannot be 0")
+		}
+		parts = append(parts, keyPart{name: p.Column.Name.O, length: max(p.Length, 0), desc: p.Desc})
 	}
 	return parts, nil
 }
@@ -546,7 +769,12 @@ func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = s.buildIndex(schema, name, keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts}, x.IfNotExists)
+	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts}
+	k.options(x.IndexOption)
+	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) { // needs a column of its own
+		return s.alterKeys(x.Table, []keyDef{k})
+	}
+	err = s.buildIndex(schema, name, k, x.IfNotExists)
 	return ok(0, 0), err
 }
 

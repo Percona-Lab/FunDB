@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"bytes"
 	"math"
 	"slices"
 
@@ -32,6 +33,7 @@ type insertPlan struct {
 	// update holds the assignments of ON DUPLICATE KEY UPDATE, for which source
 	// 0 is the existing row and source 1 the new one.
 	update []assignment
+	*program
 }
 
 type assignment struct {
@@ -41,7 +43,9 @@ type assignment struct {
 
 type updatePlan struct {
 	*block
-	set []assignment
+	set      []assignment
+	programs map[int]*program // by source
+	ignore   bool
 }
 
 type deletePlan struct {
@@ -127,6 +131,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		return nil, unsupported("inserting into this kind of table")
 	}
 	pl := &insertPlan{table: t, ignore: x.IgnoreErr, replace: x.IsReplace}
+	if pl.program, err = p.program(t); err != nil {
+		return nil, err
+	}
 	if x.OnDuplicate != nil {
 		added := *s.block.sources[0]
 		added.alias, added.qualified = x.RowAlias.O, true
@@ -154,7 +161,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	}
 	if x.Columns == nil {
 		for i, c := range t.Columns {
-			if !c.Hidden {
+			if !c.Hidden && !c.Invisible {
 				pl.cols = append(pl.cols, i)
 			}
 		}
@@ -177,6 +184,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		for i, e := range list {
 			if d, isDefault := e.(*ast.DefaultExpr); isDefault && d.Name == nil {
 				continue
+			}
+			if c := t.Columns[pl.cols[i]]; c.Generated != "" {
+				return nil, givenGenerated(c, t)
 			}
 			if row[i], err = values.compile(e); err != nil {
 				return nil, err
@@ -201,9 +211,15 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 		if t == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UPDATABLE_TABLE, s.block.sources[src].alias, "UPDATE")
 		}
+		if t.Columns[c].Generated != "" {
+			if d, isDefault := as.Expr.(*ast.DefaultExpr); isDefault && d.Name == nil {
+				continue
+			}
+			return nil, givenGenerated(t.Columns[c], t)
+		}
 		a := assignment{src: src, col: c}
 		if d, isDefault := as.Expr.(*ast.DefaultExpr); isDefault && d.Name == nil {
-			if a.expr, err = s.defaultOf(t.Columns[c]); err != nil {
+			if a.expr, err = s.defaultOf(t, c); err != nil {
 				return nil, err
 			}
 		} else if a.expr, err = s.compile(as.Expr); err != nil {
@@ -225,16 +241,23 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 }
 
 func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
-	if x.IgnoreErr || x.With != nil || len(x.Returning) > 0 {
+	if x.With != nil || len(x.Returning) > 0 {
 		return nil, unsupported("this form of UPDATE")
 	}
 	s, fill, err := p.target(x.TableRefs)
 	if err != nil {
 		return nil, err
 	}
-	pl := &updatePlan{block: s.block}
+	pl := &updatePlan{block: s.block, ignore: x.IgnoreErr, programs: map[int]*program{}}
 	if pl.set, err = s.assignments(x.List); err != nil {
 		return nil, err
+	}
+	for _, a := range pl.set {
+		if pl.programs[a.src] == nil {
+			if pl.programs[a.src], err = p.program(s.block.sources[a.src].table); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return pl, fill(x.Where, x.Order, x.Limit)
 }
@@ -274,9 +297,46 @@ func currentTimestamp(scale int) *expr {
 	}}
 }
 
-// defaultOf returns the DEFAULT of a column.
-func (p *planner) defaultOf(c *store.Column) (*expr, error) {
+func givenGenerated(c *store.Column, t *store.Table) error {
+	return mysql.NewError(erNonDefaultForGenerated, "The value specified for generated column '"+c.Name+"' in table '"+t.Name+"' is not allowed.")
+}
+
+// columnDefault compiles DEFAULT(column).
+func (s *scope) columnDefault(x *ast.DefaultExpr) (*expr, error) {
+	if x.Name == nil {
+		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax near 'DEFAULT'")
+	}
+	src, col, err := s.find(x.Name)
+	if err != nil {
+		return nil, err
+	}
+	if src < 0 {
+		return nil, s.unknown(x.Name.OrigColName())
+	}
+	t := s.block.sources[src].table
+	if t == nil {
+		return nil, unsupported("DEFAULT() for this kind of table")
+	}
+	c := t.Columns[col]
 	switch {
+	case c.DefaultExpr != "":
+		return nil, mysql.NewError(3773, "DEFAULT function cannot be used with default value expressions")
+	case c.NotNull && c.Default == nil && !c.DefaultNow:
+		return nil, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+	}
+	return s.defaultOf(t, col)
+}
+
+// defaultOf returns the DEFAULT of a column.
+func (p *planner) defaultOf(t *store.Table, col int) (*expr, error) {
+	c := t.Columns[col]
+	switch {
+	case c.DefaultExpr != "":
+		x, err := p.program(t)
+		if err != nil {
+			return nil, err
+		}
+		return x.defaults[col], nil
 	case c.DefaultNow:
 		return currentTimestamp(c.Scale), nil
 	case c.Default != nil:
@@ -300,20 +360,24 @@ type autoIDs struct {
 // insertion turns the values of one statement into rows.
 type insertion struct {
 	*insertPlan
-	auto     int
-	defaults store.Row
-	missing  []store.Row // rows that need an automatic id
-	largest  uint64      // largest explicit id
-	explicit bool
-	rows     []store.Row
-	modes    *modes
-	adjust   bool // store the nearest valid value instead of failing
+	auto int
+	// constants has the plain defaults.
+	constants store.Row
+	missing   []store.Row // rows that need an automatic id
+	hidden    int         // hidden key that needs another one, or -1
+	largest   uint64      // largest explicit id
+	explicit  bool
+	rows      []store.Row
+	x         *execution
+	modes     *modes
+	adjust    bool // store the nearest valid value instead of failing
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 	t, number := n.table, len(n.rows)+1
-	row := slices.Clone(n.defaults)
+	row := slices.Clone(n.constants)
 	auto := n.auto >= 0
+	set := make([]bool, len(row))
 	for i, v := range vals {
 		c := n.cols[i]
 		if !given(i) {
@@ -333,15 +397,29 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 		// MySQL never replaces the NULL of a single row.
 		adjust := n.adjust && !(v.IsNull() && len(n.insertPlan.rows) == 1 && !n.ignore)
 		var err error
-		if row[c], err = assignIn(n.modes, t.Columns[c], v, number, adjust); err != nil {
+		if t.Columns[c].Generated != "" {
+			return givenGenerated(t.Columns[c], t)
+		}
+		if row[c], err = assignIn(n.x, t.Columns[c], v, number, adjust); err != nil {
 			return err
 		}
+		set[c] = true
 	}
 	for i, c := range t.Columns {
-		if row[i].IsNull() && c.NotNull && i != n.auto { // neither a value nor a default
+		if e := n.defaults[i]; e != nil && !set[i] {
+			v, err := e.eval(&env{execution: n.x, rows: []store.Row{row}})
+			if err != nil {
+				return err
+			}
+			if row[i], err = assignIn(n.x, c, e.coerce(v), number, n.adjust); err != nil {
+				return err
+			}
+		}
+		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" { // neither a value nor a default
 			if !n.adjust {
 				return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
 			}
+			n.x.warn("Warning", mysql.ER_NO_DEFAULT_FOR_FIELD, "Field '"+c.Name+"' doesn't have a default value")
 			row[i] = implicitDefault(c)
 		}
 	}
@@ -358,13 +436,14 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 
 func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *store.Batch, error) {
 	t := p.table
-	n := &insertion{insertPlan: p, auto: t.AutoIncrement(), defaults: make(store.Row, len(t.Columns)),
-		modes: x.session.modes, adjust: p.ignore || !x.session.modes.strict}
+	hidden, rowIDs := t.RowIDs()
+	n := &insertion{insertPlan: p, auto: t.AutoIncrement(), hidden: hidden, constants: make(store.Row, len(t.Columns)),
+		x: x, modes: x.session.modes, adjust: p.ignore || !x.session.modes.strict}
 	for i, c := range t.Columns {
 		if c.DefaultNow {
-			n.defaults[i] = store.DatetimeValue(x.now, c.Scale)
+			n.constants[i] = store.DatetimeValue(x.now, c.Scale)
 		} else if c.Default != nil {
-			n.defaults[i] = *c.Default
+			n.constants[i] = *c.Default
 		}
 	}
 	if err := p.collect(x, n); err != nil {
@@ -396,6 +475,26 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 			row[n.auto] = v
 		}
 	}
+	if hidden >= 0 && len(n.rows) > 0 {
+		first, err := x.session.db.AllocateIDs(rowIDs, uint64(len(n.rows)))
+		if err != nil {
+			return nil, nil, err
+		}
+		for i, row := range n.rows {
+			row[hidden] = store.UintValue(first + uint64(i))
+		}
+	}
+	valid := n.rows[:0:0]
+	for i, row := range n.rows {
+		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
+			if !p.ignore || !x.warnError(err) {
+				return nil, nil, err
+			}
+			continue
+		}
+		valid = append(valid, row)
+	}
+	n.rows = valid
 	b := x.tx.NewBatch()
 	affected := uint64(len(n.rows))
 	last := store.Row(nil) // the last row stored
@@ -455,10 +554,11 @@ func (p *insertPlan) store(x *execution, b *store.Batch, row store.Row) (store.R
 		}
 		return row, uint64(len(conflicts)) + 1, b.Insert(t, []store.Row{row})
 	case p.update == nil:
+		x.warnError(toMySQL(t.Duplicate(conflicts[0], row)))
 		return nil, 0, nil
 	}
 	e := &env{execution: x, rows: []store.Row{conflicts[0], row}}
-	updated, changed, err := change(e, t, 0, p.update, p.ignore, 1)
+	updated, changed, err := change(e, t, 0, p.update, p.program, p.ignore, 1)
 	if err != nil || !changed {
 		return nil, 0, err
 	}
@@ -470,7 +570,7 @@ func (p *insertPlan) store(x *execution, b *store.Batch, row store.Row) (store.R
 
 // change applies those assignments in set that are for source src, whose
 // current row is in e.
-func change(e *env, t *store.Table, src int, set []assignment, ignore bool, number int) (row store.Row, changed bool, err error) {
+func change(e *env, t *store.Table, src int, set []assignment, computed *program, ignore bool, number int) (row store.Row, changed bool, err error) {
 	old := e.rows[src]
 	row = slices.Clone(old)
 	e.rows[src] = row // SET clauses see the effect of those before them
@@ -484,7 +584,7 @@ func change(e *env, t *store.Table, src int, set []assignment, ignore bool, numb
 		if err != nil {
 			return nil, false, err
 		}
-		if row[a.col], err = assignIn(m, t.Columns[a.col], v, number, ignore || !m.strict); err != nil {
+		if row[a.col], err = assignIn(e.execution, t.Columns[a.col], a.coerce(v), number, ignore || !m.strict); err != nil {
 			return nil, false, err
 		}
 	}
@@ -496,7 +596,7 @@ func change(e *env, t *store.Table, src int, set []assignment, ignore bool, numb
 			row[a.col] = store.DatetimeValue(e.now, t.Columns[a.col].Scale)
 		}
 	}
-	return row, true, nil
+	return row, true, computed.finish(e.execution, row, number, ignore || !m.strict)
 }
 
 func (p *insertPlan) collect(x *execution, n *insertion) error {
@@ -543,9 +643,24 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 			}
 			matched++
 			t := p.sources[src].table
-			row, isChanged, err := change(e, t, src, p.set, false, matched)
+			row, isChanged, err := change(e, t, src, p.set, p.programs[src], p.ignore, matched)
 			if err != nil {
+				if p.ignore && x.warnError(err) {
+					continue
+				}
 				return err
+			}
+			if isChanged && p.ignore {
+				conflicts, err := b.Conflicts(t, row)
+				if err != nil {
+					return err
+				}
+				key := t.RowKey(e.rows[src])
+				conflicts = slices.DeleteFunc(conflicts, func(o store.Row) bool { return bytes.Equal(t.RowKey(o), key) })
+				if len(conflicts) > 0 {
+					x.warnError(toMySQL(t.Duplicate(conflicts[0], row)))
+					continue
+				}
 			}
 			if isChanged {
 				changed++
@@ -613,10 +728,15 @@ func (s *rowSet) add(e *env, src int) bool {
 	return true
 }
 
-// newValue compiles VALUES(column) in ON DUPLICATE KEY UPDATE.
+// newValue compiles VALUES(column) in ON DUPLICATE KEY UPDATE. It is NULL
+// anywhere else.
 func (s *scope) newValue(x *ast.ValuesExpr) (*expr, error) {
 	if len(s.block.sources) != 2 || !s.block.sources[1].qualified {
-		return nil, unsupported("VALUES() outside of ON DUPLICATE KEY UPDATE")
+		src, _, err := s.find(x.Column.Name)
+		if err == nil && src < 0 {
+			err = s.unknown(x.Column.Name.OrigColName())
+		}
+		return constant(store.Value{}), err
 	}
 	src := s.block.sources[1]
 	c := src.column(x.Column.Name.Name.O)

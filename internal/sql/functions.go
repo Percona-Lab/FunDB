@@ -33,12 +33,39 @@ type values = []store.Value
 // textFunction returns text, or NULL if an argument is NULL.
 func textFunction(low, high int, f func(a []store.Value) string) function {
 	return function{low, high, func(args []*expr) *expr {
-		t := typ{kind: store.String, notNull: true}
+		t := textOf(args)
+		t.notNull = true
 		for _, a := range args {
 			t.length += max(a.length, 20)
 			t.notNull = t.notNull && a.notNull
 		}
 		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return store.StringValue(f(a)), nil })
+	}}
+}
+
+// asciiFunction returns text that does not consist of its arguments' texts.
+func asciiFunction(low, high, length int, f func(a []store.Value) string) function {
+	return nullable(low, high, typ{kind: store.String, length: length}, func(a []store.Value) store.Value { return store.StringValue(f(a)) })
+}
+
+// nullableText is textFunction for functions that can also return NULL.
+func nullableText(low, high int, f func(a []store.Value) store.Value) function {
+	return function{low, high, func(args []*expr) *expr {
+		t := textOf(args)
+		t.length = 1 << 16
+		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return f(a), nil })
+	}}
+}
+
+// collating is for functions that compare texts by the collation of their
+// arguments.
+func collating(low, high int, f func(a []store.Value, c store.Collation) int64) function {
+	return function{low, high, func(args []*expr) *expr {
+		t := textOf(args)
+		if t.kind == store.Bytes {
+			t.coll = store.Binary
+		}
+		return counting(args, func(a []store.Value) (store.Value, error) { return store.IntValue(f(a, t.coll)), nil })
 	}}
 }
 
@@ -102,31 +129,31 @@ func init() { // the table refers to functions that refer to it
 			slices.Reverse(r)
 			return string(r)
 		}),
-		"repeat": nullable(2, 2, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value {
+		"repeat": nullableText(2, 2, func(a values) store.Value {
 			s, n := a[0].String(), max(whole(a[1]), 0)
 			if n > MaxAllowedPacket || int64(len(s))*n > MaxAllowedPacket {
 				return store.Value{}
 			}
 			return store.StringValue(strings.Repeat(s, int(n)))
 		}),
-		"lpad": nullable(3, 3, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value { return pad(a, true) }),
-		"rpad": nullable(3, 3, typ{kind: store.String, length: 1 << 16}, func(a values) store.Value { return pad(a, false) }),
-		"md5": textFunction(1, 1, func(a values) string {
+		"lpad": nullableText(3, 3, func(a values) store.Value { return pad(a, true) }),
+		"rpad": nullableText(3, 3, func(a values) store.Value { return pad(a, false) }),
+		"md5": asciiFunction(1, 1, 32, func(a values) string {
 			h := md5.Sum([]byte(a[0].String()))
 			return hex.EncodeToString(h[:])
 		}),
-		"sha1": textFunction(1, 1, func(a values) string {
+		"sha1": asciiFunction(1, 1, 40, func(a values) string {
 			h := sha1.Sum([]byte(a[0].String()))
 			return hex.EncodeToString(h[:])
 		}),
 		"sha2": nullable(2, 2, typ{kind: store.String, length: 128}, sha2),
-		"hex": textFunction(1, 1, func(a values) string {
-			if a[0].IsText() || a[0].IsTime() {
+		"hex": textLike(func(a values) string {
+			if k := a[0].K; !a[0].IsInteger() && k != store.Decimal && k != store.Float {
 				return strings.ToUpper(hex.EncodeToString([]byte(a[0].String())))
 			}
 			return strings.ToUpper(strconv.FormatUint(bits(a[0]), 16))
 		}),
-		"format": textFunction(2, 2, func(a values) string { return formatNumber(a[0], whole(a[1])) }),
+		"format": asciiFunction(2, 3, 64, func(a values) string { return formatNumber(a[0], whole(a[1])) }),
 
 		"crc32": number(1, 1, func(a values) int64 { return int64(crc32.ChecksumIEEE([]byte(a[0].String()))) }),
 		"ascii": number(1, 1, func(a values) int64 {
@@ -144,26 +171,28 @@ func init() { // the table refers to functions that refer to it
 			}
 			return 0
 		}),
-		"instr": number(2, 2, func(a values) int64 { return locate(a[0].String(), a[1].String(), 1) }),
-		"locate": number(2, 3, func(a values) int64 {
+		"instr": collating(2, 2, func(a values, c store.Collation) int64 { return locate(a[0].String(), a[1].String(), 1, c) }),
+		"locate": collating(2, 3, func(a values, c store.Collation) int64 {
 			from := int64(1)
 			if len(a) == 3 {
 				from = whole(a[2])
 			}
-			return locate(a[1].String(), a[0].String(), from)
+			return locate(a[1].String(), a[0].String(), from, c)
 		}),
-		"find_in_set": number(2, 2, func(a values) int64 {
+		"find_in_set": collating(2, 2, func(a values, c store.Collation) int64 {
 			if a[1].String() == "" {
 				return 0
 			}
 			for i, s := range strings.Split(a[1].String(), ",") {
-				if store.CompareText(s, a[0].String()) == 0 {
+				if store.CompareText(s, a[0].String(), c) == 0 {
 					return int64(i + 1)
 				}
 			}
 			return 0
 		}),
-		"strcmp": number(2, 2, func(a values) int64 { return int64(store.CompareText(a[0].String(), a[1].String())) }),
+		"strcmp": collating(2, 2, func(a values, c store.Collation) int64 {
+			return int64(store.CompareText(a[0].String(), a[1].String(), c))
+		}),
 
 		"sqrt": float(1, 1, func(a values) float64 { return math.Sqrt(a[0].Float()) }),
 		"exp":  float(1, 1, func(a values) float64 { return math.Exp(a[0].Float()) }),
@@ -205,8 +234,10 @@ func init() { // the table refers to functions that refer to it
 		// The text already is utf8mb4.
 		"convert": {2, 2, func(args []*expr) *expr { return asText(args[0]) }},
 	}
-	for name, f := range timeFunctions {
-		functions[name] = f
+	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions} {
+		for name, f := range table {
+			functions[name] = f
+		}
 	}
 	for alias, name := range map[string]string{"lcase": "lower", "ucase": "upper", "substr": "substring", "mid": "substring",
 		"sha": "sha1", "position": "locate", "day": "dayofmonth"} {
@@ -214,9 +245,17 @@ func init() { // the table refers to functions that refer to it
 	}
 }
 
+// textLike is for functions that show text or a number in another way.
+func textLike(f func(a []store.Value) string) function {
+	return function{1, 1, func(args []*expr) *expr {
+		return apply(typ{kind: store.String, length: max(args[0].length*8, 16), notNull: args[0].notNull}, true, args,
+			func(a []store.Value) (store.Value, error) { return store.StringValue(f(a)), nil })
+	}}
+}
+
 // elt returns the argument that the first one tells.
 func elt(args []*expr) *expr {
-	t := typ{kind: store.String}
+	t := textOf(args[1:])
 	for _, a := range args[1:] {
 		t.length = max(t.length, a.length, 20)
 	}
@@ -396,13 +435,13 @@ func formatNumber(v store.Value, places int64) string {
 }
 
 // locate returns the position of the first sub in s from position from on, or 0.
-func locate(s, sub string, from int64) int64 {
+func locate(s, sub string, from int64, c store.Collation) int64 {
 	r, want := []rune(s), []rune(sub)
 	if from < 1 || from > int64(len(r))+1 {
 		return 0
 	}
 	for i := int(from) - 1; i+len(want) <= len(r); i++ {
-		if len(want) == 0 || store.CompareText(string(r[i:i+len(want)]), sub) == 0 {
+		if len(want) == 0 || store.CompareText(string(r[i:i+len(want)]), sub, c) == 0 {
 			return int64(i) + 1
 		}
 	}
@@ -410,7 +449,8 @@ func locate(s, sub string, from int64) int64 {
 }
 
 func concatWS(args []*expr) *expr {
-	t := typ{kind: store.String, notNull: args[0].notNull}
+	t := textOf(args)
+	t.notNull = args[0].notNull
 	for _, a := range args {
 		t.length += max(a.length, 20) + args[0].length
 	}
@@ -430,7 +470,7 @@ func concatWS(args []*expr) *expr {
 
 // field returns the position of its first argument among the others.
 func field(args []*expr) *expr {
-	text := !slices.ContainsFunc(args, func(e *expr) bool { return !e.isText() })
+	text := !slices.ContainsFunc(args, func(e *expr) bool { return !e.isText() && !e.isList() })
 	return apply(intType, false, args, func(a []store.Value) (store.Value, error) {
 		for i, v := range a[1:] {
 			if a[0].IsNull() || v.IsNull() {
@@ -482,6 +522,9 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			return nil, true, err
 		}
 		return textFunction(2, 2, func(a values) string { return trim(a, where) }).compile(args), true, nil
+	case "datetimeliteral", "dateliteral", "timeliteral", "timestampliteral", "'tidb`.(dateliteral", "'tidb`.(timeliteral", "'tidb`.(timestampliteral":
+		e, err := s.timeLiteral(name, x)
+		return e, true, err
 	case "rand":
 		if len(x.Args) > 1 {
 			return nil, true, wrong

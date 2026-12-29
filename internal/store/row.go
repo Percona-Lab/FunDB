@@ -34,6 +34,9 @@ const (
 	tagDate       // uvarint
 	tagBytes      // like tagString
 	tagSingle     // like tagFloat, of a FLOAT column
+	tagTime       // scale, varint
+	tagMember     // uvarint, of an ENUM or SET column
+	tagJSON       // like tagString
 )
 
 var errCorruptRow = errors.New("corrupt row encoding")
@@ -51,10 +54,22 @@ func packIndex(prefix []byte, row Row, cols []int, ix *Index) []byte {
 // keyPrefix is keyElement cut to n collation weights of text or n bytes, or
 // whole if n is 0. Cutting weights rather than characters keeps equal text equal.
 func (v Value) keyPrefix(n int) any {
-	e := v.keyElement()
-	if v.K == String {
-		n *= 2
+	if n > 0 && v.K == String {
+		if v.Collation() == IgnoreCase {
+			n *= 2
+		} else { // these weights are not one per character
+			at := 0
+			for i := range v.S {
+				if at == n {
+					v.S = v.S[:i]
+					break
+				}
+				at++
+			}
+			n = 0
+		}
 	}
+	e := v.keyElement()
 	if b, isText := e.([]byte); isText && n > 0 && len(b) > n {
 		return b[:n]
 	}
@@ -200,10 +215,13 @@ func (t *Table) EncodeRow(row Row) []byte {
 		case Uint:
 			b = append(b, tagUint)
 			b = binary.AppendUvarint(b, v.N)
-		case String, Bytes:
-			if v.K == Bytes {
+		case String, Bytes, JSON:
+			switch v.K {
+			case Bytes:
 				b = append(b, tagBytes)
-			} else {
+			case JSON:
+				b = append(b, tagJSON)
+			default:
 				b = append(b, tagString)
 			}
 			b = binary.AppendUvarint(b, uint64(len(v.S)))
@@ -228,6 +246,12 @@ func (t *Table) EncodeRow(row Row) []byte {
 			b = binary.AppendUvarint(b, v.N)
 		case Date:
 			b = append(b, tagDate)
+			b = binary.AppendUvarint(b, v.N)
+		case Time:
+			b = append(b, tagTime, v.Scale)
+			b = binary.AppendVarint(b, v.Int())
+		case Enum, Set:
+			b = append(b, tagMember)
 			b = binary.AppendUvarint(b, v.N)
 		}
 	}
@@ -302,15 +326,24 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 				return nil, errCorruptRow
 			}
 			v = Value{K: Date, N: u}
-		case tagString, tagBytes:
+		case tagMember:
+			u, ok := uvarint()
+			if !ok {
+				return nil, errCorruptRow
+			}
+			v.N = u // see restore
+		case tagString, tagBytes, tagJSON:
 			s, ok := text()
 			if !ok {
 				return nil, errCorruptRow
 			}
-			if v = StringValue(s); tag == tagBytes {
+			switch v = StringValue(s); tag {
+			case tagBytes:
 				v.K = Bytes
+			case tagJSON:
+				v.K = JSON
 			}
-		case tagDecimal, tagBigDecimal, tagDatetime:
+		case tagDecimal, tagBigDecimal, tagDatetime, tagTime:
 			if len(b) == 0 {
 				return nil, errCorruptRow
 			}
@@ -318,13 +351,15 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 			b = b[1:]
 			ok := true
 			switch tag {
-			case tagDecimal:
+			case tagDecimal, tagTime:
 				i, m := binary.Varint(b)
 				if m <= 0 {
 					return nil, errCorruptRow
 				}
 				b = b[m:]
-				v.K, v.N = Decimal, uint64(i)
+				if v.K, v.N = Decimal, uint64(i); tag == tagTime {
+					v.K = Time
+				}
 			case tagBigDecimal:
 				v.K = Decimal
 				v.S, ok = text()
@@ -347,10 +382,24 @@ func (t *Table) DecodeRow(key fdb.Key, val []byte) (Row, error) {
 			return nil, errCorruptRow
 		}
 		if pos, ok := t.byID[int(id)]; ok {
+			if t.partial[pos] {
+				v = t.Columns[pos].restore(tag, v)
+			}
 			row[pos] = v
 		}
 	}
 	return row, nil
+}
+
+// restore adds to a stored value what only the column's definition tells.
+func (c *Column) restore(tag byte, v Value) Value {
+	switch tag {
+	case tagMember:
+		return c.Member(v.N)
+	case tagString:
+		return v.Collated(c.Collation)
+	}
+	return v
 }
 
 // decodeKey fills row with the key columns that keys can give back.

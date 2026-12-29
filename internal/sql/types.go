@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -19,15 +21,42 @@ type typ struct {
 	length  int              // String: characters; Decimal: digits
 	width   store.ColumnType // integer column the values come from, if any
 	notNull bool
+	truth   bool            // an Int that is TRUE or FALSE
+	short   bool            // a Float with the precision of a FLOAT column
+	coll    store.Collation // String
+	firm    firmness
+	fill    int // zeros are shown up to this width (ZEROFILL)
 }
+
+// firmness tells whose collation wins when two texts are compared.
+type firmness uint8
+
+const (
+	pliable  firmness = iota // literals and what is computed from them
+	implicit                 // columns
+	explicit                 // COLLATE
+)
 
 func columnType(c *store.Column) typ {
 	t := typ{kind: store.Int, length: c.Length, scale: c.Scale, notNull: c.NotNull}
 	switch {
 	case c.Type.IsText():
-		if t.kind = store.String; c.Binary {
+		t.kind, t.coll, t.firm = store.String, c.Collation, implicit
+		if c.Binary {
 			t.kind = store.Bytes
 		}
+	case c.Type == store.EnumType:
+		t.kind, t.coll, t.firm = store.Enum, c.Collation, implicit
+		for _, m := range c.Members {
+			t.length = max(t.length, utf8.RuneCountInString(m))
+		}
+	case c.Type == store.SetType:
+		t.kind, t.coll, t.firm = store.Set, c.Collation, implicit
+		t.length = utf8.RuneCountInString(strings.Join(c.Members, ","))
+	case c.Type == store.TimeType:
+		t.kind = store.Time
+	case c.Type == store.JSONType:
+		t.kind = store.JSON
 	case c.Type == store.DecimalType:
 		t.kind = store.Decimal
 	case c.Type == store.DateType:
@@ -35,12 +64,15 @@ func columnType(c *store.Column) typ {
 	case c.Type.IsTime():
 		t.kind = store.Datetime
 	case c.Type.IsFloat():
-		t.kind = store.Float
+		t.kind, t.short = store.Float, c.Type == store.FloatType
 	case c.Unsigned:
 		t.kind = store.Uint
 	}
 	if c.Type.IsInteger() {
 		t.width = c.Type
+	}
+	if c.ZeroFill {
+		t.fill = c.Display
 	}
 	return t
 }
@@ -48,8 +80,10 @@ func columnType(c *store.Column) typ {
 func typeOf(v store.Value) typ {
 	t := typ{kind: v.K, scale: int(v.Scale), notNull: !v.IsNull()}
 	switch v.K {
-	case store.String, store.Bytes:
-		t.length = len(v.S)
+	case store.String:
+		t.length, t.scale, t.coll = len(v.S), 0, v.Collation()
+	case store.Bytes:
+		t.length, t.scale = len(v.S), 0
 	case store.Decimal:
 		t.length = v.Digits()
 	}
@@ -58,7 +92,13 @@ func typeOf(v store.Value) typ {
 
 func (t typ) isTime() bool { return t.kind == store.Datetime || t.kind == store.Date }
 
+// comparesAsText reports whether values of type t have a collation.
+func (t typ) comparesAsText() bool { return t.kind == store.String || t.isList() }
+
 func (t typ) isText() bool { return t.kind == store.String || t.kind == store.Bytes }
+
+// isList reports whether t is an ENUM or SET, which act as text or as numbers.
+func (t typ) isList() bool { return t.kind == store.Enum || t.kind == store.Set }
 
 func (t typ) isInteger() bool { return t.kind == store.Int || t.kind == store.Uint }
 
@@ -73,16 +113,27 @@ func merge(a, b typ) typ {
 		a.notNull = false
 		return a
 	}
+	for _, t := range []*typ{&a, &b} {
+		if t.isList() {
+			t.kind = store.String
+		}
+	}
 	r := typ{kind: a.kind, scale: max(a.scale, b.scale), length: max(a.length, b.length), notNull: a.notNull && b.notNull}
+	r.coll, r.firm, _ = mixed(a, b)
+	if a.width == b.width {
+		r.width = a.width
+	}
 	switch {
 	case a.kind == b.kind:
+	case a.kind == store.JSON || b.kind == store.JSON:
+		r.kind, r.length = store.String, math.MaxUint16
 	case a.isInteger() && b.isInteger():
 		r.kind = store.Decimal // holds both signed and unsigned values
 	case a.isTime() && b.isTime():
 		r.kind = store.Datetime
 	case a.kind == store.Bytes || b.kind == store.Bytes:
 		r.kind, r.length = store.Bytes, max(a.length, b.length, 32)
-	case a.kind == store.String || b.kind == store.String || a.isTime() || b.isTime():
+	case a.kind == store.String || b.kind == store.String || a.isTime() || b.isTime() || a.kind == store.Time || b.kind == store.Time:
 		r.kind, r.length = store.String, max(a.length, b.length, 32)
 	case a.kind == store.Float || b.kind == store.Float:
 		r.kind = store.Float
@@ -92,11 +143,74 @@ func merge(a, b typ) typ {
 	return r
 }
 
+// mixed returns the collation for a result of or comparison between a and b. It
+// is not ok if they disagree with the same right.
+func mixed(a, b typ) (c store.Collation, firm firmness, ok bool) {
+	switch {
+	case !b.comparesAsText() || a.comparesAsText() && a.firm > b.firm:
+		return a.coll, a.firm, true
+	case !a.comparesAsText() || b.firm > a.firm:
+		return b.coll, b.firm, true
+	case a.coll == b.coll || a.coll.ByCode() && !b.coll.ByCode():
+		return a.coll, a.firm, true
+	case b.coll.ByCode() && !a.coll.ByCode():
+		return b.coll, b.firm, true
+	case a.firm == pliable:
+		return max(a.coll, b.coll), pliable, true
+	}
+	return a.coll, a.firm, false
+}
+
+// aligned gives two texts that are compared the same collation.
+func aligned(op string, l, r *expr) (*expr, *expr, error) {
+	if !l.comparesAsText() || !r.comparesAsText() || l.coll == r.coll {
+		return l, r, nil
+	}
+	c, _, ok := mixed(l.typ, r.typ)
+	if !ok {
+		names := [...]string{pliable: "COERCIBLE", implicit: "IMPLICIT", explicit: "EXPLICIT"}
+		return nil, nil, mysql.NewDefaultError(mysql.ER_CANT_AGGREGATE_2COLLATIONS, l.coll.String(), names[l.firm], r.coll.String(), names[r.firm], op)
+	}
+	return recollated(l, c), recollated(r, c), nil
+}
+
+// recollated returns e with another collation.
+func recollated(e *expr, c store.Collation) *expr {
+	if e.coll == c {
+		return e
+	}
+	out := *e
+	out.coll, out.src = c, -1 // the index on a column is of no use now
+	out.eval = func(env *env) (store.Value, error) {
+		v, err := e.eval(env)
+		if v.K == store.String {
+			v = v.Collated(c)
+		}
+		return v, err
+	}
+	return &out
+}
+
+// textOf returns the type of text made from args.
+func textOf(args []*expr) typ {
+	t := typ{kind: store.String}
+	for _, a := range args {
+		if a.kind == store.Bytes {
+			return typ{kind: store.Bytes}
+		}
+		t.coll, t.firm, _ = mixed(t, a.typ)
+	}
+	return t
+}
+
 // coerce converts a computed value to the static type announced to the client.
 // A decimal may have fewer digits than announced: MySQL returns 0, not 0.0, for
 // CASE WHEN ... THEN 0 ELSE 1.5 END.
 func (t typ) coerce(v store.Value) store.Value {
 	if v.K == t.kind && (v.K != store.Decimal || int(v.Scale) <= t.scale) || v.IsNull() {
+		if v.K == store.String {
+			v = v.Collated(t.coll)
+		}
 		return v
 	}
 	switch t.kind {
@@ -111,7 +225,7 @@ func (t typ) coerce(v store.Value) store.Value {
 			v.K = store.Datetime
 		}
 	case store.String:
-		return store.StringValue(v.String())
+		return store.StringValue(v.String()).Collated(t.coll)
 	case store.Bytes:
 		return store.BytesValue(v.String())
 	case store.Int, store.Uint:
@@ -131,7 +245,23 @@ func (t typ) coerce(v store.Value) store.Value {
 // toNumber turns text into a number, exact if it has no exponent.
 func toNumber(v store.Value) store.Value {
 	switch v.K {
+	case store.Enum, store.Set:
+		return store.UintValue(v.N)
+	case store.Time:
+		if n := v.ClockNumber(); n.Scale > 0 {
+			return n
+		} else {
+			return store.IntValue(n.Int())
+		}
+	case store.JSON:
+		if n, ok := jsonNumber(v); ok {
+			return n
+		}
+		return store.FloatValue(0)
 	case store.String, store.Bytes:
+		if v.K == store.Bytes && v.Scale == 1 {
+			return store.UintValue(v.Number())
+		}
 		if d, ok := store.ParseDecimal(v.S); ok {
 			return d
 		}
@@ -140,6 +270,9 @@ func toNumber(v store.Value) store.Value {
 		n, f := int64(0), v.Fields()
 		for _, x := range f[:6] {
 			n = n*100 + int64(x)
+		}
+		if v.K == store.Datetime && v.Scale > 0 {
+			return store.Value{K: store.Decimal, Scale: 6, N: uint64(n*1e6 + int64(f[6]))}.Rescale(int(v.Scale))
 		}
 		if v.K == store.Date {
 			n /= 1000000
@@ -151,11 +284,16 @@ func toNumber(v store.Value) store.Value {
 
 // compare orders two values that are not NULL by MySQL's comparison rules.
 func compare(a, b store.Value) (int, error) {
+	if a.K >= store.Time || b.K >= store.Time {
+		if c, done, err := compareSpecial(&a, &b); done {
+			return c, err
+		}
+	}
 	switch {
 	case a.IsInteger() && b.IsInteger():
 		return store.CompareInt(a, b), nil
 	case a.K == store.String && b.K == store.String:
-		return store.CompareText(a.S, b.S), nil
+		return store.CompareText(a.S, b.S, max(a.Collation(), b.Collation())), nil
 	case a.IsText() && b.IsText():
 		return cmp.Compare(a.S, b.S), nil
 	case a.IsTime() || b.IsTime():
@@ -181,6 +319,51 @@ func compare(a, b store.Value) (int, error) {
 	return cmp.Compare(a.Float(), b.Float()), nil
 }
 
+// compareSpecial compares values of which one is a TIME, ENUM, SET or JSON. If
+// it is not done, a and b have become ordinary values to compare.
+func compareSpecial(a, b *store.Value) (c int, done bool, err error) {
+	if a.K == store.JSON || b.K == store.JSON {
+		x, err := jsonOf(*a)
+		if err != nil {
+			return 0, true, err
+		}
+		y, err := jsonOf(*b)
+		if err != nil {
+			return 0, true, err
+		}
+		return compareJSON(x, y), true, nil
+	}
+	for _, v := range [][2]*store.Value{{a, b}, {b, a}} {
+		if v[0].K == store.Enum || v[0].K == store.Set {
+			if other := v[1].K; other == store.String || other == store.Bytes || other == store.Enum || other == store.Set {
+				coll := store.IgnoreCase
+				if other == store.String {
+					coll = v[1].Collation()
+				}
+				*v[0] = store.StringValue(v[0].S).Collated(coll)
+			} else {
+				*v[0] = store.UintValue(v[0].N)
+			}
+		}
+	}
+	if a.K != store.Time && b.K != store.Time {
+		return 0, false, nil
+	}
+	for _, v := range []*store.Value{a, b} {
+		if v.IsText() {
+			if t, _, ok := store.ParseTime(v.S, 6); ok {
+				*v = t
+			}
+		} else if v.K == store.Datetime && a.K == store.Time != (b.K == store.Time) {
+			*v = v.TimeOfDay()
+		}
+	}
+	if a.K == store.Time && b.K == store.Time {
+		return cmp.Compare(a.Int(), b.Int()), true, nil
+	}
+	return 0, false, nil
+}
+
 func truth(v store.Value) bool {
 	switch v.K {
 	case store.Int, store.Uint:
@@ -200,11 +383,18 @@ func boolean(b bool) store.Value {
 func arithmeticType(op byte, a, b typ) typ {
 	null := !a.notNull || !b.notNull || op == '/' || op == '%'
 	r := typ{notNull: !null}
-	for _, t := range []*typ{&a, &b} {
+	scales := [2]int{a.scale, b.scale}
+	for i, t := range []*typ{&a, &b} {
 		switch t.kind {
 		case store.Datetime, store.Date:
-			*t = typ{kind: store.Int}
-		case store.String, store.Bytes:
+			if *t = (typ{kind: store.Int, notNull: t.notNull}); scales[i] > 0 {
+				*t = typ{kind: store.Decimal, scale: scales[i], length: 14 + scales[i], notNull: t.notNull}
+			}
+		case store.Time:
+			if *t = (typ{kind: store.Int, notNull: t.notNull}); scales[i] > 0 {
+				*t = typ{kind: store.Decimal, scale: scales[i], length: 7 + scales[i], notNull: t.notNull}
+			}
+		case store.String, store.Bytes, store.Enum, store.Set, store.JSON:
 			t.kind = store.Float
 		}
 	}
@@ -377,23 +567,26 @@ func appendWeight(b []byte, v store.Value, desc bool) []byte {
 	switch v.K {
 	case store.Null:
 		b = append(b, 0)
+	case store.JSON:
+		b = appendJSONWeight(append(b, 1), v)
 	case store.String:
 		b = append(b, 1)
+		if c := v.Collation(); c.ByCode() {
+			if c == store.BinaryPad {
+				v.S = strings.TrimRight(v.S, " ")
+			}
+			b = appendByteWeight(b, v.S)
+			break
+		}
 		text := len(b)
-		b = store.AppendWeight(b, v.S)
+		b = store.AppendWeight(b, v.S, v.Collation())
 		// Weights are 16 bits and never zero, so a zero weight ends the text.
 		if (len(b)-text)%2 != 0 {
 			panic("odd collation weight")
 		}
 		b = append(b, 0, 0)
 	case store.Bytes:
-		b = append(b, 1)
-		for i := range len(v.S) {
-			if b = append(b, v.S[i]); v.S[i] == 0 {
-				b = append(b, 0xff)
-			}
-		}
-		b = append(b, 0, 0)
+		b = appendByteWeight(append(b, 1), v.S)
 	case store.Decimal:
 		b = appendDecimalWeight(b, v)
 	case store.Float:
@@ -408,7 +601,7 @@ func appendWeight(b []byte, v store.Value, desc bool) []byte {
 		b = appendUint64(append(b, 1), n)
 	default:
 		sign := byte(2)
-		if v.K == store.Int && v.Int() < 0 {
+		if (v.K == store.Int || v.K == store.Time) && v.Int() < 0 {
 			sign = 1
 		}
 		b = appendUint64(append(b, sign), v.N)
@@ -419,6 +612,15 @@ func appendWeight(b []byte, v store.Value, desc bool) []byte {
 		}
 	}
 	return b
+}
+
+func appendByteWeight(b []byte, s string) []byte {
+	for i := range len(s) {
+		if b = append(b, s[i]); s[i] == 0 {
+			b = append(b, 0xff)
+		}
+	}
+	return append(b, 0, 0)
 }
 
 func appendUint64(b []byte, n uint64) []byte {

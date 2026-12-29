@@ -55,6 +55,17 @@ func fromArg(a any) (store.Value, error) {
 			if t, ok := binaryTime(x.Bytes); ok {
 				return store.DatetimeValue(t, 6), nil
 			}
+		case mysql.MYSQL_TYPE_TIME:
+			if len(x.Bytes) == 0 {
+				return store.TimeValue(0, 0), nil
+			}
+			if b := append(slices.Clone(x.Bytes), make([]byte, 4)...); len(x.Bytes) == 8 || len(x.Bytes) == 12 {
+				us := ((int64(binary.LittleEndian.Uint32(b[1:]))*24+int64(b[5]))*3600+int64(b[6])*60+int64(b[7]))*1e6 + int64(binary.LittleEndian.Uint32(b[8:]))
+				if b[0] == 1 {
+					us = -us
+				}
+				return store.TimeValue(us, 6), nil
+			}
 		}
 		return store.Value{}, unsupported("this parameter type")
 	case []byte:
@@ -82,6 +93,12 @@ var intBits = map[store.ColumnType]uint{
 // maxUnsigned returns the largest value an integer column can hold.
 func maxInteger(c *store.Column) uint64 {
 	bits := intBits[c.Type]
+	switch c.Type {
+	case store.YearType:
+		return 2155
+	case store.BitType:
+		return math.MaxUint64 >> (64 - uint(c.Length))
+	}
 	if !c.Unsigned {
 		bits--
 	}
@@ -106,6 +123,34 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return assignTime(c, v, row)
 	case c.Type.IsFloat():
 		return assignFloat(c, v, row)
+	case c.Type == store.TimeType:
+		return assignClock(c, v, row)
+	case c.Type.IsList():
+		return assignMember(c, v, row)
+	case c.Type == store.JSONType:
+		return assignJSON(c, v, row)
+	case c.Type == store.YearType:
+		return assignYear(c, v, row)
+	case c.Type == store.BitType:
+		if v.IsText() {
+			if len(v.S) > 8 {
+				return v, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
+			}
+			v = store.UintValue(v.Number())
+		}
+		if out, err := assignInteger(c, v, row); err == nil {
+			return out, nil
+		}
+		return v, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
+	}
+	return assignInteger(c, v, row)
+}
+
+func assignInteger(c *store.Column, v store.Value, row int) (store.Value, error) {
+	if v.K >= store.Bytes {
+		if v = toNumber(v); v.K == store.Decimal && v.Scale > 0 {
+			v = v.Rescale(0)
+		}
 	}
 	if !v.IsInteger() {
 		d, ok := exactNumber(v)
@@ -151,6 +196,9 @@ func incorrect(what string, c *store.Column, v store.Value, row int) error {
 
 // exactNumber converts numbers, and text that is entirely a number.
 func exactNumber(v store.Value) (store.Value, bool) {
+	if v.K > store.Bytes || v.K == store.Bytes && v.Scale == 1 || v.IsTime() {
+		v = toNumber(v)
+	}
 	if v.IsText() {
 		if d, ok := store.ParseDecimal(v.S); ok {
 			return d, true
@@ -172,6 +220,15 @@ func assignFloat(c *store.Column, v store.Value, row int) (store.Value, error) {
 			return v, mysql.NewError(mysql.WARN_DATA_TRUNCATED, "Data truncated for column '"+c.Name+"' at row "+strconv.Itoa(row))
 		}
 	}
+	if c.Length > 0 { // FLOAT(M,D)
+		unit := math.Pow10(c.Scale)
+		if r := math.RoundToEven(f*unit) / unit; !math.IsInf(r, 0) {
+			f = r
+		}
+		if math.Abs(f) >= math.Pow10(c.Length-c.Scale) {
+			return v, outOfRange(c, row)
+		}
+	}
 	d := c.FloatValue(f)
 	if math.IsInf(d.Float(), 0) || c.Unsigned && f < 0 {
 		return v, outOfRange(c, row)
@@ -184,13 +241,17 @@ func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error)
 	if !ok {
 		return v, incorrect("decimal", c, v, row)
 	}
-	if d = d.Rescale(c.Scale); d.Digits() > c.Length {
+	if d = d.Rescale(c.Scale); d.Digits() > c.Length || c.Unsigned && d.Unscaled().Sign() < 0 {
 		return v, outOfRange(c, row)
 	}
 	return d, nil
 }
 
 func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
+	if v.K == store.Time { // of today
+		t := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Duration(v.Int()) * time.Microsecond)
+		v = store.DatetimeValue(t, 6)
+	}
 	d, ok := v, v.IsTime()
 	if !ok || int(v.Scale) > c.Scale {
 		d, ok = store.ParseExactDatetime(v.String(), c.Scale) // of text or a number like 20261228
@@ -211,6 +272,131 @@ func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	d.K, d.Scale = store.Datetime, uint8(c.Scale)
 	return d, nil
+}
+
+func assignClock(c *store.Column, v store.Value, row int) (store.Value, error) {
+	switch {
+	case v.K == store.Time:
+		if int(v.Scale) == c.Scale {
+			return v, nil
+		}
+	case v.IsTime():
+		v = v.TimeOfDay()
+	default:
+		s := v.String()
+		if v.K == store.Float {
+			d, _ := v.ToDecimal()
+			s = d.String()
+		}
+		t, exact, ok := store.ParseTime(s, c.Scale)
+		if !ok || !exact {
+			if ok && v.IsInteger() || ok && v.K == store.Decimal || ok && strings.ContainsAny(s, ":") && t.Int()%store.MaxTime == 0 {
+				return v, outOfRange(c, row)
+			}
+			return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect time value: '"+printable(s)+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+		}
+		return t, nil
+	}
+	unit := int64(math.Pow10(6 - c.Scale))
+	n := v.Int()
+	if n < 0 {
+		n = -((-n + unit/2) / unit * unit)
+	} else {
+		n = (n + unit/2) / unit * unit
+	}
+	return store.TimeValue(n, c.Scale), nil
+}
+
+func assignYear(c *store.Column, v store.Value, row int) (store.Value, error) {
+	text := v.IsText()
+	switch {
+	case v.IsTime():
+		return store.UintValue(uint64(v.Fields()[0])), nil
+	case v.K == store.Time:
+		return store.UintValue(uint64(time.Now().UTC().Year())), nil
+	}
+	d, ok := exactNumber(v)
+	if !ok {
+		return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, "Incorrect integer value: '"+printable(v.String())+"' for column '"+c.Name+"' at row "+strconv.Itoa(row))
+	}
+	n := d.Rescale(0).Unscaled()
+	if !n.IsInt64() {
+		return v, outOfRange(c, row)
+	}
+	y := n.Int64()
+	switch {
+	case y == 0 && text && len(strings.TrimSpace(v.S)) < 4:
+		y = 2000
+	case y == 0:
+	case y > 0 && y < 70:
+		y += 2000
+	case y >= 70 && y < 100:
+		y += 1900
+	case y < 1901 || y > 2155:
+		return v, outOfRange(c, row)
+	}
+	return store.UintValue(uint64(y)), nil
+}
+
+// assignMember finds v among the members of an ENUM or SET column.
+func assignMember(c *store.Column, v store.Value, row int) (store.Value, error) {
+	bad := mysql.NewError(mysql.WARN_DATA_TRUNCATED, "Data truncated for column '"+c.Name+"' at row "+strconv.Itoa(row))
+	find := func(s string) int {
+		s = strings.TrimRight(s, " ")
+		return slices.IndexFunc(c.Members, func(m string) bool { return m == s || store.CompareText(m, s, c.Collation) == 0 })
+	}
+	most := uint64(len(c.Members))
+	if c.Type == store.SetType {
+		most = math.MaxUint64 >> (64 - len(c.Members))
+	}
+	if !v.IsText() && v.K != store.Enum && v.K != store.Set && v.K != store.JSON && !v.IsTime() && v.K != store.Time {
+		d, ok := toNumber(v).ToDecimal()
+		n := d.Rescale(0).Unscaled()
+		if !ok || !n.IsUint64() || n.Uint64() > most || n.Sign() == 0 && c.Type == store.EnumType {
+			return v, bad
+		}
+		return c.Member(n.Uint64()), nil
+	}
+	s := v.String()
+	if c.Type == store.EnumType {
+		if i := find(s); i >= 0 {
+			return c.Member(uint64(i + 1)), nil
+		}
+		if n, err := strconv.ParseUint(s, 10, 16); err == nil && n > 0 && n <= most {
+			return c.Member(n), nil
+		}
+		return v, bad
+	}
+	if s == "" {
+		return c.Member(0), nil
+	}
+	bits := uint64(0)
+	for _, part := range strings.Split(s, ",") {
+		i := find(part)
+		if i < 0 {
+			if n, err := strconv.ParseUint(s, 10, 64); err == nil && n <= most {
+				return c.Member(n), nil
+			}
+			return v, bad
+		}
+		bits |= 1 << i
+	}
+	return c.Member(bits), nil
+}
+
+func assignJSON(c *store.Column, v store.Value, row int) (store.Value, error) {
+	if v.K == store.String {
+		x, e := parseJSON(v.S)
+		if e != nil {
+			return v, mysql.NewError(erInvalidJSON, "Invalid JSON text: \""+e.text+"\" at position "+strconv.Itoa(e.at)+" in value for column '"+c.Name+"'.")
+		}
+		return jsonValue(x), nil
+	}
+	if v.K == store.Bytes {
+		return v, mysql.NewError(erInvalidJSONCharset, "Cannot create a JSON value from a string with CHARACTER SET 'binary'.")
+	}
+	x, err := jsonOf(v)
+	return jsonValue(x), err
 }
 
 func assignString(c *store.Column, s string, row int) (store.Value, error) {
@@ -234,7 +420,7 @@ func assignString(c *store.Column, s string, row int) (store.Value, error) {
 		if len(s) > c.Length {
 			return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
 		}
-		return store.StringValue(s), nil
+		return store.StringValue(s).Collated(c.Collation), nil
 	}
 	if len(s) > c.Length {
 		if n := utf8.RuneCountInString(s); n > c.Length {
@@ -249,7 +435,7 @@ func assignString(c *store.Column, s string, row int) (store.Value, error) {
 			s = cut
 		}
 	}
-	return store.StringValue(s), nil
+	return store.StringValue(s).Collated(c.Collation), nil
 }
 
 // printable shortens a rejected value for an error message.

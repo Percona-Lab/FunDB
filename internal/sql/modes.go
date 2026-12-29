@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -93,18 +94,28 @@ func (s *Session) setModes(text string) error {
 
 // assign converts v for storage in column c by the rules of the SQL mode.
 func (s *Session) assign(c *store.Column, v store.Value, row int) (store.Value, error) {
-	return assignIn(s.modes, c, v, row, !s.modes.strict)
+	return assignIn(s.execution(nil, nil), c, v, row, !s.modes.strict)
 }
 
 // assignIn converts v for column c. If adjust is set, it stores the nearest
-// valid value instead of failing.
-func assignIn(m *modes, c *store.Column, v store.Value, row int, adjust bool) (store.Value, error) {
+// valid value instead of failing, and warns.
+func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool) (store.Value, error) {
 	out, err := assign(c, v, row)
-	switch {
-	case err == nil && out.IsZeroDate() && m.noZeroDate && !adjust:
-		return out, incorrect(string(c.Type), c, v, row)
-	case err == nil || !adjust:
+	if err == nil && out.IsZeroDate() && x.session.modes.noZeroDate {
+		err = incorrect(string(c.Type), c, v, row)
+	}
+	if err == nil || !adjust {
 		return out, err
+	}
+	var my *mysql.MyError
+	if errors.As(err, &my) {
+		if my.Code == mysql.ER_DATA_TOO_LONG {
+			my = mysql.NewDefaultError(mysql.WARN_DATA_TRUNCATED, c.Name, row)
+		}
+		if my.Code == erInvalidJSON || my.Code == erInvalidJSONCharset {
+			return out, err
+		}
+		x.warn("Warning", my.Code, my.Message)
 	}
 	return nearest(c, v), nil
 }
@@ -121,6 +132,30 @@ func nearest(c *store.Column, v store.Value) store.Value {
 			}
 		}
 		return implicitDefault(c)
+	case c.Type == store.TimeType:
+		if t, _, ok := store.ParseTime(v.String(), c.Scale); ok {
+			return t
+		}
+		return implicitDefault(c)
+	case c.Type == store.JSONType:
+		return implicitDefault(c)
+	case c.Type == store.EnumType:
+		return c.Member(0)
+	case c.Type == store.YearType:
+		return store.UintValue(0)
+	case c.Type == store.SetType:
+		if v.IsText() {
+			in := uint64(0)
+			for _, part := range strings.Split(v.S, ",") {
+				if m, err := assignMember(c, store.StringValue(part), 0); err == nil && part != "" {
+					in |= m.N
+				}
+			}
+			return c.Member(in)
+		}
+		return c.Member(bits(v) & (math.MaxUint64 >> (64 - len(c.Members))))
+	case c.Type == store.BitType && v.IsText():
+		return store.UintValue(maxInteger(c))
 	case c.Type.IsText():
 		s := v.String()
 		if c.Binary {
@@ -139,7 +174,7 @@ func nearest(c *store.Column, v store.Value) store.Value {
 		if c.Type == store.Char {
 			s = strings.TrimRight(s, " ")
 		}
-		return store.StringValue(s)
+		return store.StringValue(s).Collated(c.Collation)
 	}
 	if c.Type.IsFloat() {
 		f := toNumber(v).Float()
@@ -150,6 +185,10 @@ func nearest(c *store.Column, v store.Value) store.Value {
 		if c.Type == store.FloatType {
 			limit = math.MaxFloat32
 		}
+		if c.Length > 0 {
+			limit = math.Pow10(c.Length-c.Scale) - math.Pow10(-c.Scale)
+			f = math.RoundToEven(f*math.Pow10(c.Scale)) / math.Pow10(c.Scale)
+		}
 		return c.FloatValue(min(max(f, -limit), limit))
 	}
 	n, isExact := exactNumber(v)
@@ -158,7 +197,9 @@ func nearest(c *store.Column, v store.Value) store.Value {
 	}
 	if c.Type == store.DecimalType {
 		if isExact {
-			if n = n.Rescale(c.Scale); n.Digits() <= c.Length {
+			if n = n.Rescale(c.Scale); c.Unsigned && n.Unscaled().Sign() < 0 {
+				return store.Value{K: store.Decimal, Scale: uint8(c.Scale)}
+			} else if n.Digits() <= c.Length {
 				return n
 			}
 		}

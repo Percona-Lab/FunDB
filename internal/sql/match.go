@@ -2,9 +2,11 @@ package sql
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
+	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/charset"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
@@ -39,17 +41,22 @@ func matching(x, pattern *expr, negate bool, compile func(string) (matcher, erro
 }
 
 func (s *scope) like(x *ast.PatternLikeOrIlikeExpr) (*expr, error) {
-	if !x.IsLike || x.EscapeExplicit && x.Escape == 0 {
+	if !x.IsLike {
 		return nil, unsupported("this form of LIKE")
 	}
 	v, err := s.compileAll([]ast.ExprNode{x.Expr, x.Pattern})
 	if err != nil {
 		return nil, err
 	}
-	binary := v[0].kind == store.Bytes || v[1].kind == store.Bytes
-	return matching(v[0], v[1], x.Not, func(p string) (matcher, error) {
-		return store.LikePattern(p, rune(x.Escape), binary), nil
-	}), nil
+	coll, err := matchCollation("like", v)
+	if err != nil {
+		return nil, err
+	}
+	escape := rune(x.Escape)
+	if !x.EscapeExplicit && s.session.modes.parser.HasNoBackslashEscapesMode() {
+		escape = 0
+	}
+	return matching(v[0], v[1], x.Not, func(p string) (matcher, error) { return store.LikePattern(p, escape, coll), nil }), nil
 }
 
 func (s *scope) regexp(x *ast.PatternRegexpExpr) (*expr, error) {
@@ -57,17 +64,63 @@ func (s *scope) regexp(x *ast.PatternRegexpExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	flags := "(?i)"
-	if v[0].kind == store.Bytes || v[1].kind == store.Bytes {
-		flags = ""
+	coll, err := matchCollation("regexp", v)
+	if err != nil {
+		return nil, err
 	}
 	return matching(v[0], v[1], x.Not, func(p string) (matcher, error) {
-		re, err := regexp.Compile(flags + p)
+		re, err := compileRegexp(p, "", coll)
 		if err != nil {
-			return nil, unsupported("the regular expression '" + printable(p) + "'")
+			return nil, err
 		}
 		return re.MatchString, nil
 	}), nil
+}
+
+// matchCollation returns the collation for matching text with a pattern.
+func matchCollation(op string, v []*expr) (store.Collation, error) {
+	if _, _, err := aligned(op, v[0], v[1]); err != nil {
+		return 0, err
+	}
+	if v[0].kind == store.Bytes || v[1].kind == store.Bytes {
+		return store.Binary, nil
+	}
+	c, _, _ := mixed(v[0].typ, v[1].typ)
+	return c, nil
+}
+
+// compileRegexp compiles a pattern with MySQL's match control characters.
+func compileRegexp(p, control string, c store.Collation) (*regexp.Regexp, error) {
+	if p == "" {
+		return nil, mysql.NewError(3685, "Illegal argument to a regular expression.")
+	}
+	fold, flags := !c.ByCode() && c != store.CaseSensitive, ""
+	for _, f := range control {
+		switch f {
+		case 'c':
+			fold = false
+		case 'i':
+			fold = true
+		case 'm':
+			flags += "m"
+		case 'n':
+			flags += "s"
+		case 'u':
+		default:
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "regexp_like")
+		}
+	}
+	if fold {
+		flags += "i"
+	}
+	if flags != "" {
+		flags = "(?" + flags + ")"
+	}
+	re, err := regexp.Compile(flags + p)
+	if err != nil {
+		return nil, unsupported("the regular expression '" + printable(p) + "'")
+	}
+	return re, nil
 }
 
 // asBinary returns e as a binary string, which is compared byte by byte.
@@ -84,16 +137,23 @@ func (s *scope) collate(x *ast.SetCollationExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch name := strings.ToLower(x.Collate); {
-	case accepted(name):
-		if e.kind == store.Bytes {
-			return asText(e), nil
-		}
+	name := strings.ToLower(x.Collate)
+	c, known := collationFor(name)
+	switch {
+	case name == "binary" && e.kind == store.Bytes:
 		return e, nil
-	case name == "binary", strings.HasSuffix(name, "_bin") && strings.HasPrefix(name, "utf8"):
-		return asBinary(e), nil
+	case name == "binary":
+		return nil, mysql.NewDefaultError(mysql.ER_COLLATION_CHARSET_MISMATCH, x.Collate, charsetName)
+	case !known:
+		return nil, unsupported("the collation " + x.Collate)
+	case e.kind == store.Bytes:
+		return nil, mysql.NewDefaultError(mysql.ER_COLLATION_CHARSET_MISMATCH, x.Collate, "binary")
 	}
-	return nil, unsupported("the collation " + x.Collate)
+	out := *recollated(asText(e), c)
+	if out.firm = explicit; e.coll == c && e.kind == store.String {
+		out.src = e.src
+	}
+	return &out, nil
 }
 
 // cast compiles CAST, CONVERT and BINARY.
@@ -111,6 +171,14 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if c.Type = store.DecimalType; c.Length == 0 {
 			c.Length = 10
 		}
+		switch {
+		case c.Scale > store.MaxDecimalScale:
+			return nil, mysql.NewDefaultError(mysql.ER_TOO_BIG_SCALE, c.Scale, normalized(x.Expr), store.MaxDecimalScale)
+		case c.Length > store.MaxDecimalDigits:
+			return nil, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Length, normalized(x.Expr), store.MaxDecimalDigits)
+		case c.Scale > c.Length:
+			return nil, mysql.NewDefaultError(mysql.ER_M_BIGGER_THAN_D, "")
+		}
 	case pmysql.TypeDate:
 		c.Type, c.Scale = store.DateType, 0
 	case pmysql.TypeDatetime:
@@ -118,7 +186,11 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	case pmysql.TypeVarString, pmysql.TypeString:
 		out := e
 		if n := t.GetFlen(); n >= 0 {
+			binary := strings.EqualFold(t.GetCharset(), charset.CharsetBin)
 			out = apply(typ{kind: store.String, length: n, notNull: e.notNull}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+				if s := a[0].String(); binary {
+					return store.StringValue(s[:min(n, len(s))] + strings.Repeat("\x00", max(n-len(s), 0))), nil
+				}
 				r := []rune(a[0].String())
 				return store.StringValue(string(r[:min(n, len(r))])), nil
 			})
@@ -129,7 +201,19 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if !accepted(t.GetCharset()) {
 			return nil, unsupported("the character set " + t.GetCharset())
 		}
-		return asText(out), nil
+		return recollated(asText(out), s.session.text), nil
+	case pmysql.TypeDuration:
+		if c.Type = store.TimeType; c.Scale > 6 {
+			return nil, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, "CAST", 6)
+		}
+	case pmysql.TypeYear:
+		c.Type, c.Unsigned = store.YearType, true
+	case pmysql.TypeJSON:
+		c.Type = store.JSONType
+	case pmysql.TypeFloat:
+		return apply(typ{kind: store.Float, notNull: e.notNull, short: true}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+			return (&store.Column{Type: store.FloatType}).FloatValue(toNumber(a[0]).Float()), nil
+		}), nil
 	case pmysql.TypeDouble:
 		return apply(typ{kind: store.Float, notNull: e.notNull}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
 			return store.FloatValue(toNumber(a[0]).Float()), nil
@@ -138,9 +222,31 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		return nil, unsupported("CAST to this type")
 	}
 	to := columnType(c)
-	to.width, to.notNull = "", e.notNull && !c.Type.IsTime()
+	if to.notNull = e.notNull && !c.Type.IsTime() && c.Type != store.TimeType && c.Type != store.YearType; c.Type != store.YearType {
+		to.width = ""
+	}
 	return apply(to, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
 		v := a[0]
+		switch c.Type {
+		case store.JSONType:
+			if e.truth {
+				return jsonValue(v.N != 0), nil
+			}
+			return castJSON(v)
+		case store.TimeType:
+			if v.IsText() {
+				t, _, ok := store.ParseTime(v.S, c.Scale)
+				if !ok {
+					return store.Value{}, nil
+				}
+				return t, nil
+			}
+		case store.YearType:
+			if out, err := assign(c, v, 1); err == nil {
+				return out, nil
+			}
+			return store.Value{}, nil
+		}
 		if c.Type == store.BigInt {
 			if v.IsText() { // only the digits at the start count
 				v, _ = floorTowardsZero(numberIn(v))
@@ -159,7 +265,7 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if out, err := assign(c, v, 1); err == nil {
 			return out, nil
 		}
-		if c.Type.IsTime() {
+		if c.Type.IsTime() || c.Type == store.TimeType {
 			return store.Value{}, nil
 		}
 		return nearest(c, v), nil
@@ -184,4 +290,17 @@ func asText(e *expr) *expr {
 	}
 	t := typ{kind: store.String, length: max(e.length, 64), notNull: e.notNull}
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
+}
+
+// castJSON is CAST(v AS JSON), for which text has to be a document.
+func castJSON(v store.Value) (store.Value, error) {
+	if v.K == store.String || v.K == store.Enum || v.K == store.Set {
+		x, e := parseJSON(v.S)
+		if e != nil {
+			return v, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument 1 to function cast_as_json: \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
+		}
+		return jsonValue(x), nil
+	}
+	x, err := jsonOf(v)
+	return jsonValue(x), err
 }
