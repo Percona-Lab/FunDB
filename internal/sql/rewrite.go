@@ -237,6 +237,44 @@ func rewrite(query string) (string, error) {
 		cuts = append(cuts, cut{toks[i+1].at, toks[i+1].at, "WITH `columns named` " + query[toks[k+1].at:toks[last+1].at+1] + " AS ("},
 			cut{toks[j-1].at, toks[j-1].at, ") SELECT * FROM `columns named`"}, cut{toks[k+1].at, toks[last+1].at + 1, ""})
 	}
+	for i := 1; i < len(toks); i++ { // JSON_TABLE(document, 'path' COLUMNS (...)) AS t
+		if !at(i, "JSON_TABLE", "(") || at(i-1, ".") {
+			continue
+		}
+		comma, j, depth := 0, i+2, 1
+		for ; j < len(toks) && depth > 0; j++ {
+			switch {
+			case at(j, "("):
+				depth++
+			case at(j, ")"):
+				depth--
+			case at(j, ",") && depth == 1:
+				k := j + 1
+				if at(k, "_utf8mb4") {
+					k++
+				}
+				if k < len(toks) && toks[k].kind == 's' && at(k+1, "COLUMNS", "(") {
+					comma = j
+				}
+			}
+		}
+		if depth > 0 || comma == 0 {
+			continue
+		}
+		if j == len(toks) || !at(j, "AS") && toks[j].kind != 'q' && (toks[j].kind != 'w' || slices.Contains(afterTable, strings.ToUpper(toks[j].text))) {
+			return query, mysql.NewError(erTableFunctionAlias, "Every table function must have an alias")
+		}
+		name := j
+		if at(j, "AS") {
+			name++
+		}
+		if at(name+1, "(") {
+			return query, syntaxError(query[toks[name+1].at:])
+		}
+		spec := query[toks[comma+1].at:toks[j-1].at]
+		cuts = append(cuts, cut{toks[i].at, toks[i+1].at, "LATERAL (SELECT " + jsonTableName},
+			cut{toks[comma].at, toks[j-1].at + 1, ", '" + hex.EncodeToString([]byte(spec)) + "'))"})
+	}
 	slices.SortStableFunc(cuts, func(a, b cut) int { return a.from - b.from })
 	for _, c := range slices.Backward(cuts) {
 		query = query[:c.from] + c.text + query[c.to:]
@@ -247,6 +285,9 @@ func rewrite(query string) (string, error) {
 // visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a
 // column, which the parser does not know.
 const visibilityMark = "\x01"
+
+// afterTable has words that can follow a table without an alias.
+var afterTable = []string{"WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "CROSS", "NATURAL", "STRAIGHT_JOIN", "ON", "USING", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "EXCEPT", "INTERSECT", "WINDOW", "FOR", "INTO", "SET"}
 
 // afterOperator has the words after which DEFAULT(column) can follow.
 var afterOperator = []string{"AND", "OR", "XOR", "NOT", "WHEN", "THEN", "ELSE", "CASE", "BETWEEN", "LIKE", "DIV", "MOD"}

@@ -287,6 +287,9 @@ func (r *running) open(level, n int) (*reader, error) {
 // derive computes a derived table.
 func (r *running) derive(src *source) (rows []store.Row, err error) {
 	outer := r.env.outer
+	if src.isLateral {
+		outer = &env{execution: r.env.execution, rows: slices.Clone(r.env.rows), outer: outer}
+	}
 	switch {
 	case src.virtual != nil:
 		return src.virtual(r.env.execution, src.used)
@@ -304,8 +307,6 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 			rows = append(rows, row)
 		}
 		return rows, o.err
-	case src.isLateral:
-		outer = &env{execution: r.env.execution, rows: slices.Clone(r.env.rows), outer: outer}
 	}
 	err = src.derived.run(r.env.execution, outer, func(_ *env, vals []store.Value) error {
 		rows = append(rows, slices.Clone(vals))

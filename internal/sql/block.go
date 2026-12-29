@@ -99,6 +99,7 @@ type source struct {
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
 	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env
+	function      string                                        // that computes the rows, for EXPLAIN
 	joined        bool                                          // derived from a join; its columns belong to different tables
 	shared        bool                                          // derived is used in several places and has to run once only
 	columns       []int                                         // of a view that is being changed: its columns in the table

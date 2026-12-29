@@ -235,7 +235,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		switch x.Tp {
 		case ast.ShowCreateTable, ast.ShowCreateView:
 			if t.View != nil {
-				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, viewText(t), charsetName, cmp.Or(t.View.Collation, collationName))})
+				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, s.viewText(t), charsetName, cmp.Or(t.View.Collation, collationName))})
 				return s.list(l.rename(1, "Create View"), x, tx, binary)
 			}
 			if x.Tp == ast.ShowCreateView {
@@ -596,7 +596,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				if s.updatable(t) {
 					changeable = "YES"
 				}
-				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), changeable, v.Definer, v.Security, charsetName, cmp.Or(v.Collation, collationName)))
+				rows = append(rows, listed(catalog, t.Schema, t.Name, s.session.viewQuery(v), cmp.Or(v.Check, "NONE"), changeable, v.Definer, v.Security, charsetName, cmp.Or(v.Collation, collationName)))
 			}
 		}
 		return fixed(emptyInformation["VIEWS"], rows), nil

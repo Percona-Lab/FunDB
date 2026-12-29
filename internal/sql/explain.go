@@ -172,6 +172,12 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	sorted := at == 0 && b.orderBy != nil && !b.sorted
 	if src.table == nil {
 		name := src.alias
+		var rows any
+		if src.function != "" {
+			rows = 2 // as MySQL guesses
+			note(true, "Table function: "+src.function)
+			temporary = true
+		}
 		if d := src.derived; d != nil {
 			number, known := e.seen[d]
 			if !known {
@@ -196,7 +202,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		note(temporary, "Using temporary")
 		note(sorted, "Using filesort")
 		note(join != "", join)
-		e.rows = append(e.rows, listed(id, kind, name, nil, "ALL", nil, nil, nil, nil, nil, "100.00", orNull(strings.Join(extra, "; "))))
+		e.rows = append(e.rows, listed(id, kind, name, nil, "ALL", nil, nil, nil, nil, rows, "100.00", orNull(strings.Join(extra, "; "))))
 		return
 	}
 	p := src.path

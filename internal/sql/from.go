@@ -91,6 +91,21 @@ func (s *scope) one(n ast.ResultSetNode) (*operand, error) {
 
 func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 	b := s.block
+	if x.Tp == ast.RightJoin {
+		if t, isSource := x.Left.(*ast.TableSource); isSource {
+			if _, _, isTable := jsonTableCall(t.Source); isTable { // it may read what is on the right
+				turned := *x
+				turned.Left, turned.Right, turned.Tp = x.Right, x.Left, ast.LeftJoin
+				op, err := s.joinOperands(&turned)
+				if err == nil && x.Using == nil && !x.NaturalJoin {
+					last := len(b.sources) - 1
+					at := slices.IndexFunc(op.cols, func(p place) bool { return p.src == last })
+					op.cols = append(slices.Clone(op.cols[at:]), op.cols[:at]...)
+				}
+				return op, err
+			}
+		}
+	}
 	at := len(b.order)
 	read, readRight := s.operand, s.operand
 	switch x.Tp {
@@ -129,6 +144,11 @@ func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 		optional = b.sources[right.low]
 	case ast.RightJoin:
 		optional = b.sources[left.low]
+		for _, src := range b.sources[right.low:] {
+			if src.lateral&(1<<left.low) != 0 {
+				return nil, mysql.NewError(3668, "INNER or LEFT JOIN must be used for LATERAL references made by '"+src.alias+"'")
+			}
+		}
 		n := b.order[at]
 		b.order = append(slices.Delete(b.order, at, at+1), n)
 	default:
@@ -375,6 +395,12 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		src.table = t
 		src.cols = tableColumns(t)
 	case *ast.SelectStmt, *ast.SetOprStmt:
+		if doc, spec, ok := jsonTableCall(x); ok {
+			if err := s.jsonTable(src, x.(*ast.SelectStmt), doc, spec); err != nil {
+				return err
+			}
+			break
+		}
 		if src.alias == "" {
 			return mysql.NewDefaultError(mysql.ER_DERIVED_MUST_HAVE_ALIAS)
 		}

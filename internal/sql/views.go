@@ -507,6 +507,9 @@ func unknownTables(names [][2]string) error {
 	return mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, strings.Join(q, ","))
 }
 
+// viewQuery is the query of a view as its author wrote it.
+func (s *Session) viewQuery(v *store.View) string { return s.jsonTables(namedColumns(v.Query)) }
+
 // viewText is the statement that creates a view.
 // namedColumns shows what rewrite made of (SELECT ...) AS t (a, b) that way
 // again.
@@ -548,7 +551,7 @@ func namedColumns(query string) string {
 	}
 }
 
-func viewText(t *store.Table) string {
+func (s *Session) viewText(t *store.Table) string {
 	v := t.View
 	name, host, _ := strings.Cut(v.Definer, "@")
 	text := "CREATE ALGORITHM=" + v.Algorithm + " DEFINER=" + quoteName(name) + "@" + quoteName(host) + " SQL SECURITY " + v.Security + " VIEW " + quoteName(t.Name)
@@ -559,7 +562,7 @@ func viewText(t *store.Table) string {
 		}
 		text += " (" + strings.Join(names, ",") + ")"
 	}
-	text += " AS " + namedColumns(v.Query)
+	text += " AS " + s.viewQuery(v)
 	if v.Check != "" {
 		text += " WITH " + v.Check + " CHECK OPTION"
 	}

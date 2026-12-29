@@ -1,0 +1,147 @@
+> select * from json_table('[{"a":null},{"a":{"b":1}},{"a":[1]},{"a":"x"},{"a":true},{"a":1.5}]','$[*]' columns(i int path '$.a', s varchar(3) path '$.a', j json path '$.a', d decimal(4,1) path '$.a', f double path '$.a')) t
+  i | s | j | d | f
+  NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | "{\"b\": 1}" | NULL | NULL
+  NULL | NULL | "[1]" | NULL | NULL
+  NULL | "x" | "\"x\"" | NULL | NULL
+  "1" | NULL | "true" | "1.0" | "1"
+  "2" | "1.5" | "1.5" | "1.5" | "1.5"
+> select * from json_table('[{"a":"abcd"}]','$[*]' columns(s varchar(3) path '$.a')) t
+  s
+  NULL
+> select * from json_table('[{"a":"abcd"}]','$[*]' columns(s varchar(3) path '$.a' error on error)) t
+error 3669
+> select * from json_table('[{"a":300}]','$[*]' columns(s tinyint path '$.a' error on error)) t
+error 3669
+> select * from json_table('[{"a":300}]','$[*]' columns(s tinyint path '$.a')) t
+  s
+  NULL
+> select * from json_table('[{"a":{}}]','$[*]' columns(s tinyint path '$.a' error on error)) t
+error 3666
+> select * from json_table('[{"a":"x"}]','$[*]' columns(s int path '$.a' error on error)) t
+error 3156
+> select * from json_table('[{"a":"x"}]','$[*]' columns(s int path '$.a' default '"y"' on error)) t
+error 3156
+> select * from json_table('[{"a":"x"}]','$[*]' columns(s int path '$.a' default 'y' on error)) t
+error 3141
+> select * from json_table('[{"a":"x"}]','$[*]' columns(s int path '$.a' default '[1]' on empty)) t
+error 1067
+> select * from json_table('[{"a":"x"}]','$[*]' columns(s int path '$.a' default '5' on error null on empty)) t
+  s
+  "5"
+> select * from json_table(null,'$[*]' columns(s int path '$.a')) t
+  s
+> select * from json_table('{"a":1}','$[*]' columns(s int path '$.a')) t
+  s
+> select * from json_table('{"a":1}','$' columns(s int path '$.a')) t
+  s
+  "1"
+> select * from json_table('{"a":1}','$' columns(s int path '$.a'))
+error 3667
+> select * from json_table('{"a":1}','$' columns(s int path '$.a')) as t(x)
+error 1064
+> select * from json_table(x,'$' columns(s int path '$.a')) as t
+error 1054
+> select * from json_table(1,'$' columns(s int path '$')) as t
+error 3146
+> select * from json_table(cast('1' as binary),'$' columns(s int path '$')) as t
+error 3144
+> select * from json_table('[1,2]','$[*]' columns(s int path '$', e varchar(10) exists path '$', e2 int exists path '$.x')) as t
+  s | e | e2
+  "1" | "1" | "0"
+  "2" | "1" | "0"
+> create table x as select * from json_table('[1,2]','$[*]' columns(o for ordinality, s int path '$', v varchar(5) path '$', c char(3) collate utf8mb4_bin path '$', t text path '$', b varbinary(3) path '$', d datetime(3) path '$', e int exists path '$', en enum('1','2') path '$')) as t
+> select * from x
+  o | s | v | c | t | b | d | e | en
+  "1" | "1" | "1" | "1" | "1" | "1" | NULL | "1" | "1"
+  "2" | "2" | "2" | "2" | "2" | "2" | NULL | "1" | "2"
+> create table y(id int, d json)
+> insert into y values(1,'[1,2]'),(2,'[]'),(3,null)
+> select * from y, json_table(d,'$[*]' columns(a int path '$')) t
+  id | d | a
+  "1" | "[1, 2]" | "1"
+  "1" | "[1, 2]" | "2"
+> select * from y left join json_table(d,'$[*]' columns(a int path '$')) t on 1
+  id | d | a
+  "1" | "[1, 2]" | "1"
+  "1" | "[1, 2]" | "2"
+  "2" | "[]" | NULL
+  "3" | NULL | NULL
+> select * from y left join json_table(y.d,'$[*]' columns(a int path '$')) t on t.a=1
+  id | d | a
+  "1" | "[1, 2]" | "1"
+  "2" | "[]" | NULL
+  "3" | NULL | NULL
+> select * from json_table(d,'$[*]' columns(a int path '$')) t, y
+error 1054
+> select id,(select sum(a) from json_table(d,'$[*]' columns(a int path '$')) t) s from y
+  id | s
+  "1" | "3"
+  "2" | NULL
+  "3" | NULL
+> create view v as select y.id, t.* from y, json_table(d,'$[*]' columns(o for ordinality, a int path '$' default '1' on empty error on error, e int exists path '$.x', nested path '$.b' columns (z varchar(10) charset utf8mb4 path '$.q'))) as t
+> show create view v
+  View | Create View | character_set_client | collation_connection
+  "v" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS select `y`.`id` AS `id`,`t`.`o` AS `o`,`t`.`a` AS `a`,`t`.`e` AS `e`,`t`.`z` AS `z` from (`y` join json_table(`y`.`d`, '$[*]' columns (`o` for ordinality, `a` int path '$' default '1' on empty error on error, `e` int exists path '$.x', nested path '$.b' columns (`z` varchar(10) character set utf8mb4 path '$.q'))) `t`)" | "utf8mb4" | "utf8mb4_general_ci"
+> select * from v
+  id | o | a | e | z
+  "1" | "1" | "1" | "0" | NULL
+  "1" | "2" | "2" | "0" | NULL
+> delete t from y, json_table(d,'$[*]' columns(a int path '$')) t
+error 1288
+> update y, json_table(d,'$[*]' columns(a int path '$')) t set t.a=1
+error 1288
+> update y, json_table(d,'$[*]' columns(a int path '$')) t set y.id=t.a+10
+> select * from y
+  id | d
+  "11" | "[1, 2]"
+  "2" | "[]"
+  "3" | NULL
+> set @j='[5,6]'
+> prepare s from 'select * from json_table(?,''$[*]'' columns(a int path ''$'')) t'
+> execute s using @j
+  a
+  "5"
+  "6"
+> select * from json_table(@j,'$[*]' columns(a int path '$')) t join json_table(@j,'$[*]' columns(a int path '$')) u using(a)
+  a
+  "5"
+  "6"
+> with c as (select '[7]' j) select * from c, json_table(c.j,'$[*]' columns(a int path '$')) t
+  j | a
+  "[7]" | "7"
+> select * from json_table('["a","b"]','$[*]' columns(a bit path '$')) t
+  a
+  NULL
+  NULL
+> select * from json_table('[1]','lax $[*]' columns(a int path '$')) t
+error 3143
+> select * from json_table('["2020-01-01 10:00:00",20200101,"x"]','$[*]' columns(a datetime path '$', b date path '$',c time path '$',y year path '$')) t
+  a | b | c | y
+  "2020-01-01 10:00:00" | "2020-01-01" | "10:00:00" | NULL
+  "2020-01-01 00:00:00" | "2020-01-01" | NULL | NULL
+  NULL | NULL | NULL | NULL
+> select * from json_table('[{"a":[1,2]},{"b":[3]},{}]','$[*]' columns(o for ordinality, nested path '$.a[*]' columns(a int path '$',o2 for ordinality), nested path '$.b[*]' columns (b int path '$',o3 for ordinality))) as t
+  o | a | o2 | b | o3
+  "1" | "1" | "1" | NULL | NULL
+  "1" | "2" | "2" | NULL | NULL
+  "2" | NULL | NULL | "3" | "1"
+  "3" | NULL | NULL | NULL | NULL
+> create procedure pj(d json) select sum(a) from json_table(d,'$[*]' columns(a int path '$')) t
+> call pj('[3,4]')
+  sum(a)
+  "7"
+> create table z as select a from json_table('[1,2,3]','$[*]' columns(a int path '$')) t
+> select * from z where a in (select b from json_table(json_array(z.a, 2),'$[*]' columns(b int path '$')) t where b>1)
+  a
+  "2"
+  "3"
+> insert into z select a+10 from json_table('[1,2,3]','$[*]' columns(a int path '$')) t
+> select * from z order by a
+  a
+  "1"
+  "2"
+  "3"
+  "11"
+  "12"
+  "13"
