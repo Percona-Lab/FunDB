@@ -95,6 +95,18 @@ const many = math.MaxInt
 
 var functions map[string]function
 
+// otherFunctions are those that scope.function and special know by name.
+var otherFunctions = strings.Fields("version database schema user current_user session_user system_user connection_id last_insert_id found_rows row_count " +
+	"now current_timestamp localtime localtimestamp utc_timestamp coalesce ifnull if nullif abs pow power mod round truncate floor ceil ceiling concat " +
+	"length octet_length char_length character_length trim rand uuid date_add date_sub adddate subdate timestampadd timestampdiff extract unix_timestamp " +
+	"curtime current_time utc_time sysdate char_func grouping curdate current_date utc_date")
+
+// isFunction reports whether FunDB has a built-in function of that name.
+func isFunction(name string) bool {
+	_, known := functions[name]
+	return known || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
+}
+
 func init() { // the table refers to functions that refer to it
 	functions = map[string]function{
 		"lower": textFunction(1, 1, func(a values) string { return strings.ToLower(a[0].String()) }),
@@ -545,18 +557,27 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		if err != nil {
 			return nil, true, err
 		}
-		if e.deps != 0 || seed.deps != 0 {
-			return nil, true, unsupported("RAND(seed) in conditions or with a seed that varies")
+		start := func(env *env) (*[2]uint64, error) {
+			v, err := seed.eval(env)
+			n := uint32(bits(v)) // as in MySQL, so that results are the same
+			return &[2]uint64{uint64(n*0x10001+55555555) % randRange, uint64(n*0x10000001) % randRange}, err
 		}
+		if seed.deps != 0 {
+			e.deps |= seed.deps
+			e.eval = func(env *env) (store.Value, error) {
+				state, err := start(env)
+				return store.FloatValue(float64((state[0]*3+state[1])%randRange) / randRange), err
+			}
+			return e, true, nil
+		}
+		s.calls = s.calls || e.deps != 0 // rows have to come one after the other
 		e.eval = func(env *env) (store.Value, error) {
 			state := env.random[e]
 			if state == nil {
-				v, err := seed.eval(env)
-				if err != nil {
-					return v, err
+				var err error
+				if state, err = start(env); err != nil {
+					return store.Value{}, err
 				}
-				n := uint32(bits(v)) // as in MySQL, so that results are the same
-				state = &[2]uint64{uint64(n*0x10001+55555555) % randRange, uint64(n*0x10000001) % randRange}
 				if env.random == nil {
 					env.random = map[*expr]*[2]uint64{}
 				}
@@ -700,4 +721,16 @@ func (b *block) groupItem(text string, e *expr) int {
 		}
 	}
 	return -1
+}
+
+// native reports whether MySQL has a function that FunDB does not.
+func native(name string) bool {
+	for _, prefix := range []string{"st_", "mbr", "wait_for_", "ps_", "validate_password", "asymmetric_", "group_replication_", "gtid_", "statement_digest"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length get_lock release_lock release_all_locks is_free_lock "+
+		"is_used_lock load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format format_bytes format_pico_time point linestring polygon "+
+		"multipoint multilinestring multipolygon geometrycollection geomcollection name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
 }

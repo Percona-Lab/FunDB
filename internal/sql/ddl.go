@@ -23,7 +23,52 @@ func (s *Session) tableName(n *ast.TableName) (schema, name string, err error) {
 	if schema == "" {
 		return "", "", mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
-	return schema, n.Name.O, nil
+	return schema, n.Name.O, checkTableName(schema, n.Name.O)
+}
+
+func tooLong(name string) bool { return len(name) > 64 && utf8.RuneCountInString(name) > 64 }
+
+func checkTableName(schema, name string) error {
+	for i, n := range []string{schema, name} {
+		switch {
+		case tooLong(n):
+			return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, n)
+		case (n == "" || strings.HasSuffix(n, " ")) && i == 0:
+			return mysql.NewDefaultError(mysql.ER_WRONG_DB_NAME, n)
+		case n == "" || strings.HasSuffix(n, " "):
+			return mysql.NewDefaultError(mysql.ER_WRONG_TABLE_NAME, n)
+		}
+	}
+	return nil
+}
+
+// checkNames checks the names of what a table consists of.
+func checkNames(t *store.Table) error {
+	var names []string
+	for _, c := range t.Columns {
+		if c.Name == "" || strings.HasSuffix(c.Name, " ") {
+			return mysql.NewDefaultError(mysql.ER_WRONG_COLUMN_NAME, c.Name)
+		}
+		names = append(names, c.Name)
+	}
+	for _, x := range t.Indexes {
+		if x.Name == "" || strings.HasSuffix(x.Name, " ") {
+			return mysql.NewDefaultError(mysql.ER_WRONG_NAME_FOR_INDEX, x.Name)
+		}
+		names = append(names, x.Name)
+	}
+	for _, k := range t.ForeignKeys {
+		names = append(names, k.Name)
+	}
+	for _, k := range t.Checks {
+		names = append(names, k.Name)
+	}
+	for _, n := range names {
+		if tooLong(n) {
+			return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, n)
+		}
+	}
+	return nil
 }
 
 func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
@@ -43,6 +88,17 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		return ok(1, 0), nil
 	case *ast.DropDatabaseStmt:
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		var all [][2]string
+		for _, t := range tablesOf(c, x.Name.O) {
+			all = append(all, [2]string{t.Schema, t.Name})
+		}
+		if err := s.referenced(all); err != nil {
+			return nil, err
+		}
 		tables, err := s.db.DropSchema(x.Name.O)
 		if errors.Is(err, store.ErrNoSchema) {
 			if x.IfExists {
@@ -55,7 +111,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			return nil, ddlError(err, x.Name.O, x.Name.O)
 		}
 		if s.schema == x.Name.O {
-			s.schema = ""
+			s.useSchema("")
 		}
 		return ok(uint64(tables), 0), nil
 	case *ast.CreateTableStmt:
@@ -69,6 +125,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		for _, t := range x.Tables {
 			schema, name, err := s.tableName(t)
 			if err != nil {
+				return nil, err
+			}
+			if err := s.changeLocked(schema, name); err != nil && !(x.IfExists || temporaryOnly) {
 				return nil, err
 			}
 			if !s.temps.Drop(schema, name) {
@@ -88,6 +147,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		missing, err := names, store.ErrNoTable
 		if !temporaryOnly {
+			if err := s.referenced(names); err != nil {
+				return nil, err
+			}
 			missing, err = s.db.DropTables(names, x.IfExists)
 		}
 		if errors.Is(err, store.ErrNoTable) {
@@ -111,6 +173,16 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		if s.temps.Table(schema, name) != nil {
 			return s.alterTable(&ast.AlterTableStmt{Table: x.Table, Specs: []*ast.AlterTableSpec{{Tp: ast.AlterTableDropIndex, Name: x.IndexName}}})
+		}
+		if c, err := s.catalog(); err != nil {
+			return nil, err
+		} else if t := c.Table(schema, name); t != nil && t.View == nil {
+			a := &alteration{design: designOf(t), session: s, old: t, catalog: c}
+			if ix := a.index(x.IndexName); ix != nil {
+				if err := a.needed(ix); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := s.db.DropIndex(schema, name, x.IndexName); err != nil {
 			if errors.Is(err, store.ErrNoIndex) {
@@ -147,6 +219,15 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 				err = s.temps.Clean()
 			}
 		} else {
+			c, err2 := s.catalog()
+			if err2 != nil {
+				return nil, err2
+			}
+			for _, kid := range c.Children(schema, name) {
+				if s.isOn("foreign_key_checks") && (kid.Table.Schema != schema || kid.Table.Name != name) {
+					return nil, mysql.NewError(1701, "Cannot truncate a table referenced in a foreign key constraint ("+quoteName(kid.Table.Schema)+"."+quoteName(kid.Table.Name)+", CONSTRAINT "+quoteName(kid.Key.Name)+")")
+				}
+			}
 			err = s.db.TruncateTable(schema, name)
 		}
 		if err != nil {
@@ -248,6 +329,7 @@ func accepted(charsetOrCollation string) bool {
 
 // tableSettings are what the options of a table say.
 type tableSettings struct {
+	schema    string           // of the table
 	autoStart uint64           // for AUTO_INCREMENT, or 0
 	collation *store.Collation // nil: not given
 	comment   *string
@@ -305,7 +387,7 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	var settings tableSettings
+	settings := tableSettings{schema: schema}
 	if err := settings.read(x.Options); err != nil {
 		return nil, err
 	}
@@ -330,6 +412,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkNames(def); err != nil {
+		return nil, err
+	}
 	create := s.db.CreateTable
 	if x.TemporaryKeyword != ast.TemporaryNone {
 		create = s.temps.Create
@@ -345,7 +430,7 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if fill == nil {
 		return ok(0, 0), nil
 	}
-	res, err := s.dml(&statement{node: fill, tables: true, schema: s.schema}, nil, false)
+	res, err := s.dml(&statement{node: fill, tables: true, schema: s.schema, names: s.names}, s.bound, false)
 	if x.TemporaryKeyword == ast.TemporaryNone {
 		if e := s.endTxn(err == nil); err == nil {
 			err = e
@@ -367,7 +452,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &planner{session: s, catalog: c, schema: s.schema}
+	p := &planner{session: s, catalog: c, schema: s.schema, names: s.names}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		return nil, nil, err
@@ -414,6 +499,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
+	var foreign []*ast.Constraint
 	for _, col := range x.Cols {
 		c, isPrimary, isUnique, err := s.columnDef(col, d)
 		if err != nil {
@@ -448,6 +534,10 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			}
 			continue
 		}
+		if k.Tp == ast.ConstraintForeignKey {
+			foreign = append(foreign, k)
+			continue
+		}
 		key, isPrimary, err := constraint(k)
 		switch {
 		case err != nil:
@@ -474,9 +564,34 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			return nil, err
 		}
 	}
+	for _, k := range foreign {
+		if err := d.addForeign(k, settings.schema); err != nil {
+			return nil, err
+		}
+		if key, needed := d.foreignIndex(k, d.foreign[len(d.foreign)-1]); needed {
+			if err := d.addIndex(key); err != nil {
+				return nil, err
+			}
+		}
+	}
 	t, err := d.table()
 	if err != nil {
 		return nil, err
+	}
+	if len(t.ForeignKeys) > 0 {
+		if x.TemporaryKeyword != ast.TemporaryNone {
+			return nil, mysql.NewDefaultError(mysql.ER_CANNOT_ADD_FOREIGN)
+		}
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		def := *t
+		if def = *def.Bound(settings.schema, x.Table.Name.O); c.Schemas[settings.schema] != nil {
+			if err := s.checkForeign(c, &def, settings.schema, x.Table.Name.O, t.ForeignKeys); err != nil {
+				return nil, err
+			}
+		}
 	}
 	_, err = s.programFor(t)
 	return t, err
@@ -547,6 +662,7 @@ func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
 		c.Initial = nil
 	}
 	d.renameChecks(name)
+	d.foreign, d.triggers = nil, nil
 	for _, ix := range d.indexes {
 		ix.State = store.IndexPublic // there is nothing to build
 	}

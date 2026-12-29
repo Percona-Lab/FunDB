@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -162,12 +163,15 @@ type Table struct {
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was
 	// ever dropped or added.
-	NextColumnID int       `json:"next_column_id,omitempty"`
-	Created      time.Time `json:"created,omitzero"`
-	Collation    Collation `json:"collation,omitempty"` // for new columns
-	Comment      string    `json:"comment,omitempty"`
-	Checks       []*Check  `json:"checks,omitempty"`
-	View         *View     `json:"view,omitempty"` // nil: a table
+	NextColumnID int           `json:"next_column_id,omitempty"`
+	Created      time.Time     `json:"created,omitzero"`
+	Collation    Collation     `json:"collation,omitempty"` // for new columns
+	Comment      string        `json:"comment,omitempty"`
+	Checks       []*Check      `json:"checks,omitempty"`
+	View         *View         `json:"view,omitempty"` // nil: a table
+	ForeignKeys  []*ForeignKey `json:"foreign_keys,omitempty"`
+	// Triggers with the same time and event run in this order.
+	Triggers []*Trigger `json:"triggers,omitempty"`
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`
@@ -270,12 +274,19 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	}
 }
 
+// Bound returns a new definition so that its columns can be looked up.
+func (t Table) Bound(schema, name string) *Table {
+	t.bind("", schema, name)
+	return &t
+}
+
 // Schema is a MySQL database.
 type Schema struct {
 	Name      string    `json:"-"`
 	Collation Collation `json:"collation,omitempty"` // for new tables
 
-	Tables map[string]*Table `json:"-"`
+	Tables   map[string]*Table   `json:"-"`
+	Routines map[string]*Routine `json:"-"` // see Catalog.Routine
 }
 
 // Catalog is an immutable snapshot of every schema, valid as long as the
@@ -284,6 +295,9 @@ type Catalog struct {
 	version []byte
 	Schemas map[string]*Schema
 	shared  *Catalog // see Shared
+
+	childOnce sync.Once
+	children  map[[2]string][]Child
 }
 
 // Shared returns the catalog without the session's temporary tables.
@@ -308,6 +322,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "id")                         next object id
 //	(ks, "m", "s", schema)                  schema marker
 //	(ks, "m", "t", schema, table)           table definition (JSON)
+//	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
 //	(ks, "r", tableID, pk...)               row
 //	(ks, "b", tableID, pk..., n)            n-th part of a large row

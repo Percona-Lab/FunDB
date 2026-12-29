@@ -21,6 +21,7 @@ var (
 	// version. The statement has to run again after Refresh.
 	ErrStale       = errors.New("row changed after the transaction's read version")
 	ErrLockTimeout = errors.New("lock wait timeout")
+	ErrInterrupted = errors.New("interrupted")
 	ErrLockNoWait  = errors.New("row is locked")
 )
 
@@ -83,21 +84,37 @@ func (l *lockTable) acquire(t *Txn, key string, wait bool) (waited bool, err err
 	t.waiting = k
 	l.mu.Unlock()
 
-	timer := time.NewTimer(lockWaitTimeout)
+	limit := t.LockWait
+	if limit == 0 {
+		limit = lockWaitTimeout
+	}
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-w.granted:
 	case <-timer.C:
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if k.owner != t { // not granted in the last moment
-			k.queue = slices.DeleteFunc(k.queue, func(o *lockWaiter) bool { return o == w })
-			t.waiting = nil
+		if err := l.giveUp(t, k, w); err != nil {
 			return true, ErrLockTimeout
+		}
+	case <-t.Stop:
+		if err := l.giveUp(t, k, w); err != nil {
+			return true, ErrInterrupted
 		}
 	}
 	t.locks = append(t.locks, key)
 	return true, nil
+}
+
+// giveUp ends waiting, unless the lock was granted in the last moment.
+func (l *lockTable) giveUp(t *Txn, k *rowLock, w *lockWaiter) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if k.owner == t {
+		return nil
+	}
+	k.queue = slices.DeleteFunc(k.queue, func(o *lockWaiter) bool { return o == w })
+	t.waiting = nil
+	return ErrInterrupted
 }
 
 // release passes on t's locks. version is that of its commit, or 0.

@@ -209,6 +209,17 @@ func (s *scope) use(p place) *expr {
 	src.used[p.col] = true
 	t := src.cols[p.col].typ
 	t.notNull = t.notNull && !src.left
+	if src.table != nil && src.table.Columns[p.col].Type == store.TimestampType {
+		return &expr{typ: t, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
+			if r := e.rows[p.src]; r != nil {
+				if e.execution == nil {
+					return r[p.col], nil
+				}
+				return e.session.local(r[p.col]), nil
+			}
+			return store.Value{}, nil
+		}}
+	}
 	return &expr{typ: t, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
 		if r := e.rows[p.src]; r != nil {
 			return r[p.col], nil
@@ -383,9 +394,10 @@ func (s *scope) view(t *store.Table) (*block, error) {
 		return nil, err
 	}
 	p := *s.planner
-	p.schema, p.ctes, p.deferJoin = t.View.Schema, nil, true
+	p.schema, p.ctes, p.deferJoin, p.names = t.View.Schema, nil, true, nil
 	p.viewDepth++
 	d, err := p.query(n, nil)
+	s.uses, s.calls = p.uses, s.calls || p.calls
 	if s.volatile = s.volatile || p.volatile; err != nil {
 		var my *mysql.MyError
 		if asMySQL(err, &my) {

@@ -115,7 +115,7 @@ func addClock(sign int64) function {
 			n := sign * by.Int()
 			if a[0].IsTime() || a[0].IsText() && isDateTimeText(a[0].S) {
 				v, ok := asTime(a[0])
-				if !ok || v.IsZeroDate() {
+				if !ok || !v.IsRealDate() {
 					return store.Value{}, nil
 				}
 				at := v.Time().Add(time.Duration(n) * time.Microsecond)
@@ -162,7 +162,7 @@ func periodMonths(p int64) (int64, bool) {
 
 func nowPart(kind store.Kind, scale int) *expr {
 	return &expr{typ: typ{kind: kind, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
-		v := store.DatetimeValue(e.now, scale)
+		v := store.DatetimeValue(e.clock(), scale)
 		if kind == store.Time {
 			return v.TimeOfDay(), nil
 		}
@@ -327,8 +327,16 @@ func defineClockFunctions() {
 					t = formatType(f.String())
 				}
 			}
-			return apply(t, true, args, func(a []store.Value) (store.Value, error) {
-				return parseWithFormat(a[0].String(), a[1].String(), t), nil
+			return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+				v := parseWithFormat(a[0].String(), a[1].String(), t)
+				if v.IsNull() && e.execution != nil && e.session != nil {
+					my := mysql.NewError(1411, "Incorrect "+strings.ToLower(kindName(t.kind))+" value: '"+printable(a[0].String())+"' for function str_to_date")
+					if e.changing && e.session.modes.strict {
+						return v, my
+					}
+					e.warn("Warning", my.Code, my.Message)
+				}
+				return v, nil
 			})
 		}},
 		"get_format": nullable(2, 2, typ{kind: store.String, length: 17}, func(a values) store.Value {
@@ -681,4 +689,14 @@ func parseWithFormat(s, format string, t typ) store.Value {
 	}
 	v.K = store.Datetime
 	return v
+}
+
+func kindName(k store.Kind) string {
+	switch k {
+	case store.Date:
+		return "DATE"
+	case store.Time:
+		return "TIME"
+	}
+	return "DATETIME"
 }

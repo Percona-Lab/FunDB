@@ -15,13 +15,19 @@ func (s *Session) compute(list []ast.ExprNode, fn func([]store.Value)) error {
 	for _, e := range list {
 		x.Fields.Fields = append(x.Fields.Fields, &ast.SelectField{Expr: e})
 	}
-	st := &statement{node: x, schema: s.schema, into: func(rows [][]store.Value) error {
+	st := &statement{node: x, schema: s.schema, names: s.names}
+	_, st.tables = inspect(x)
+	return s.computeWith(st, fn)
+}
+
+// computeWith does the same for a SELECT without tables.
+func (s *Session) computeWith(st *statement, fn func([]store.Value)) error {
+	st.into = func(rows [][]store.Value) error {
 		if len(rows) > 0 {
 			fn(rows[0])
 		}
 		return nil
-	}}
-	_, st.tables = inspect(x)
+	}
 	limit, limited := s.settings["sql_select_limit"]
 	delete(s.settings, "sql_select_limit")
 	defer func() {
@@ -45,12 +51,12 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 			text = "NULL"
 		}
 	}
-	st, err := s.parse(text)
+	st, err := s.parseWithin(nil, text)
 	if err != nil {
 		return err
 	}
 	switch st.node.(type) {
-	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
+	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *custom:
 		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 	}
 	if isDML(st.node) {
@@ -210,21 +216,36 @@ func (l *lexer) next() token {
 	return token{at: len(s)}
 }
 
-// store puts the only row of a SELECT ... INTO in user variables.
-func (s *Session) storeInto(targets []string) func([][]store.Value) error {
+// storeInto returns what puts the only row of a SELECT ... INTO in variables.
+func (s *Session) storeInto(targets []string) (func([][]store.Value) error, error) {
+	slots := make([]int, len(targets))
+	for i, name := range targets {
+		if slots[i] = -1; name[0] == '@' {
+			continue
+		}
+		slot, found := s.names.slot(name)
+		if !found {
+			return nil, mysql.NewError(1327, "Undeclared variable: "+name)
+		}
+		slots[i] = slot
+	}
 	return func(rows [][]store.Value) error {
 		switch {
 		case len(rows) > 1:
 			return mysql.NewDefaultError(mysql.ER_TOO_MANY_ROWS)
 		case len(rows) == 0:
-			s.note("Warning", mysql.ER_SP_FETCH_NO_DATA, "No data - zero rows fetched, selected, or processed")
+			s.note("Warning", mysql.ER_SP_FETCH_NO_DATA, noData)
 			return nil
 		case len(rows[0]) != len(targets):
 			return mysql.NewDefaultError(mysql.ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT)
 		}
 		for i, name := range targets {
-			s.setUserVar(strings.Trim(strings.TrimPrefix(name, "@"), "`'\""), rows[0][i])
+			if slots[i] < 0 {
+				s.setUserVar(userName(name), rows[0][i])
+			} else if err := (&spRun{s, s.frame}).assign(slots[i], rows[0][i]); err != nil {
+				return err
+			}
 		}
 		return nil
-	}
+	}, nil
 }

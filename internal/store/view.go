@@ -15,7 +15,8 @@ type View struct {
 	Algorithm string   `json:"algorithm,omitempty"`
 	Security  string   `json:"security,omitempty"`
 	Definer   string   `json:"definer,omitempty"`
-	Check     string   `json:"check,omitempty"` // LOCAL, CASCADED or nothing
+	Collation string   `json:"collation,omitempty"` // of the connection that created it
+	Check     string   `json:"check,omitempty"`     // LOCAL, CASCADED or nothing
 }
 
 // PutView creates a view, or replaces one.

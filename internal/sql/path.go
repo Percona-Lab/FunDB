@@ -171,7 +171,7 @@ const (
 
 // toKey converts v for comparison with column c in an index, adjusting op if v
 // lies between two values the column can have.
-func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op, keyUse) {
+func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op, keyUse) {
 	switch {
 	case v.IsNull():
 		return v, op, keyNever // no comparison with NULL is true
@@ -229,6 +229,9 @@ func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op
 		if c.Type == store.DateType && v.N != v.ToDate().N {
 			return v, op, keyFails
 		}
+		if c.Type == store.TimestampType {
+			v = s.utc(v)
+		}
 		return v, op, keyFits
 	case v.IsInteger() && c.Type.IsInteger():
 		return v, op, keyFits
@@ -247,7 +250,7 @@ func toKey(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op
 		return v, op, keyFails
 	}
 	d, exact := floorDecimal(d, c.Scale)
-	if d.S != "" { // beyond 64 bits
+	if d.S != "" && c.Type != store.DecimalType { // beyond 64 bits
 		return v, op, keyFails
 	}
 	if !exact {
@@ -286,7 +289,7 @@ eq:
 				if err != nil {
 					return nil, nil, false, err
 				}
-				v, _, use := toKey(t.Columns[k.cols[i]], opcode.EQ, v)
+				v, _, use := toKey(e.session, t.Columns[k.cols[i]], opcode.EQ, v)
 				switch use {
 				case keyNever:
 					continue alternatives
@@ -318,7 +321,7 @@ eq:
 			if err != nil {
 				return nil, nil, false, err
 			}
-			v, op, use := toKey(t.Columns[k.cols[0]], k.op, v)
+			v, op, use := toKey(e.session, t.Columns[k.cols[0]], k.op, v)
 			if use == keyNever {
 				return nil, nil, true, nil
 			}
@@ -425,7 +428,7 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 		return nil, false, err
 	}
 	r = &reader{tx: e.tx, table: src.table, index: p.index, ranges: ranges, points: points, window: 128,
-		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, NoWait: by.nowait, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
+		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, NoWait: by.nowait, Skip: by.skip, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
 	if partial {
 		r.window = 8
 	}

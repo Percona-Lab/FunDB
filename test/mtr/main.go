@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"flag"
 	"fmt"
@@ -74,7 +75,7 @@ func (s *server) closeAll() {
 	}
 }
 
-var errBad = errors.New("done")
+var errBad = driver.ErrBadConn // makes the pool close the connection
 
 type result struct {
 	cols []string
@@ -483,6 +484,9 @@ func (t *tester) statement(no int, q string) {
 	}
 	m := t.m.run(t.conn, q)
 	f := t.f.run(t.conn, q)
+	for i := range f.rows { // the engine's name is not a difference
+		f.rows[i] = strings.ReplaceAll(f.rows[i], "FoundationDB", "InnoDB")
+	}
 	if m.code == 1 || m.code == 1205 {
 		return // a timeout; nothing to compare with
 	}

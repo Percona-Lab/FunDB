@@ -135,6 +135,8 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Variable_name Value", rows), x, nil, binary)
 	case ast.ShowStatus:
 		return s.list(fixed("Variable_name Value", nil), x, nil, binary)
+	case ast.ShowProcessList:
+		return s.list(fixed("Id# User Host db Command Time# State Info", s.processes(x.Full)), x, nil, binary)
 	case ast.ShowEngines:
 		return s.list(fixed("Engine Support Comment Transactions XA Savepoints", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), x, nil, binary)
@@ -143,8 +145,6 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			listed(charsetName, "UTF-8 Unicode", collationName, 4)}).rename(2, "Default collation"), x, nil, binary)
 	case ast.ShowCollation:
 		return s.list(fixed("Collation Charset Id# Default Compiled Sortlen# Pad_attribute", collationRows()), x, nil, binary)
-	case ast.ShowTriggers:
-		return s.list(fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection", nil), x, nil, binary)
 	}
 
 	tx, c, err := s.snapshot()
@@ -154,6 +154,15 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	defer tx.Rollback()
 	schema := cmp.Or(x.DBName, s.schema)
 	switch x.Tp {
+	case ast.ShowTriggers:
+		if schema == "" {
+			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
+		}
+		return s.list(showTriggers(tablesOf(c, schema)), x, tx, binary)
+	case ast.ShowProcedureStatus:
+		return s.list(routineStatus(c, store.Procedure), x, tx, binary)
+	case ast.ShowFunctionStatus:
+		return s.list(routineStatus(c, store.Function), x, tx, binary)
 	case ast.ShowDatabases:
 		rows := []store.Row{listed("information_schema")}
 		for name := range c.Schemas {
@@ -213,7 +222,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		switch x.Tp {
 		case ast.ShowCreateTable, ast.ShowCreateView:
 			if t.View != nil {
-				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, viewText(t), charsetName, collationName)})
+				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, viewText(t), charsetName, cmp.Or(t.View.Collation, collationName))})
 				return s.list(l.rename(1, "Create View"), x, tx, binary)
 			}
 			if x.Tp == ast.ShowCreateView {
@@ -517,10 +526,12 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		var rows []store.Row
 		for _, t := range tablesOf(c, "") {
 			if v := t.View; v != nil {
-				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), "YES", v.Definer, v.Security, charsetName, collationName))
+				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), "YES", v.Definer, v.Security, charsetName, cmp.Or(v.Collation, collationName)))
 			}
 		}
 		return fixed(emptyInformation["VIEWS"], rows), nil
+	case "PROCESSLIST":
+		return fixed("ID# USER HOST DB COMMAND TIME# STATE INFO", s.session.processes(true)), nil
 	case "ENGINES":
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
@@ -553,39 +564,8 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 					continue
 				}
 				position++
-				var chars, bytes, precision, scale, fraction, charset, collation any
-				dataType := string(col.Type)
-				switch {
-				case col.Type.IsList():
-					chars = columnType(col).length
-					bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
-				case col.Type == store.JSONType:
-				case col.Type == store.BitType:
-					precision = col.Length
-				case col.Type == store.YearType:
-				case col.Type.IsText():
-					chars, bytes, charset, collation = col.Length, col.Length*4, charsetName, col.Collation.String()
-					if col.Type == store.Text {
-						bytes, dataType = col.Length, textTypeName(col)
-					}
-					if col.Binary {
-						bytes, charset, collation = col.Length, nil, nil
-						dataType, _, _ = strings.Cut(columnTypeName(col), "(")
-					}
-				case col.Type == store.DecimalType:
-					precision, scale = col.Length, col.Scale
-				case col.Type == store.FloatType:
-					precision = 12
-				case col.Type == store.DoubleType:
-					precision = 22
-				case col.Type == store.DateType:
-				case col.Type.IsTime() || col.Type == store.TimeType:
-					fraction = col.Scale
-				default:
-					precision, scale = integerDigits(col), 0
-				}
-				rows = append(rows, listed(catalog, t.Schema, t.Name, col.Name, position, columnDefault(col), yesNo(!col.NotNull), dataType,
-					chars, bytes, precision, scale, fraction, charset, collation, columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, col.Comment, col.Generated))
+				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, columnDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
+					columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, col.Comment, col.Generated)...))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
@@ -686,6 +666,12 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 				}
 				columns = append(columns, listed(catalog, t.Schema, ix.Name, catalog, t.Schema, t.Name, partName(col), seq, nil, nil, nil, nil))
 			})
+			for _, k := range t.ForeignKeys {
+				constraints = append(constraints, listed(catalog, t.Schema, k.Name, t.Schema, t.Name, "FOREIGN KEY", "YES"))
+				for i, col := range k.Columns {
+					columns = append(columns, listed(catalog, t.Schema, k.Name, catalog, t.Schema, t.Name, t.Columns[col].Name, i+1, i+1, k.Schema, k.Table, k.Parent[i]))
+				}
+			}
 			for _, k := range t.Checks {
 				constraints = append(constraints, listed(catalog, t.Schema, k.Name, t.Schema, t.Name, "CHECK", yesNo(!k.NotEnforced)))
 				checks = append(checks, listed(catalog, t.Schema, k.Name, "("+k.Expr+")"))
@@ -699,7 +685,22 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		}
 		return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# "+
 			"POSITION_IN_UNIQUE_CONSTRAINT# REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME", columns)
-	case "TRIGGERS", "EVENTS", "ROUTINES", "PARTITIONS", "PLUGINS", "REFERENTIAL_CONSTRAINTS", "PARAMETERS":
+	case "REFERENTIAL_CONSTRAINTS":
+		return fixed(emptyInformation[name], referentialConstraints(c, catalog))
+	case "TRIGGERS":
+		var rows []store.Row
+		for _, t := range tablesOf(c, "") {
+			for _, g := range sortedTriggers(t) {
+				rows = append(rows, listed(catalog, t.Schema, g.Name, g.Event, catalog, t.Schema, t.Name, orderOf(t, g), nil, g.Body, "ROW", g.Timing, nil, nil, "OLD", "NEW",
+					clockText(g.Created), g.Mode, g.Definer, charsetName, cmp.Or(g.Collation, collationName), collationName))
+			}
+		}
+		return fixed(emptyInformation[name], rows)
+	case "ROUTINES":
+		return fixed(emptyInformation[name], s.routineRows(c, catalog))
+	case "PARAMETERS":
+		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
+	case "EVENTS", "PARTITIONS", "PLUGINS":
 		return fixed(emptyInformation[name], nil)
 	}
 	return nil

@@ -140,8 +140,13 @@ type Txn struct {
 	started time.Time
 	readAt  int64 // read version, 0 if not known yet
 
-	handle  fdb.Database
-	locks   []string // keys of locked rows
+	handle fdb.Database
+	locks  []string // keys of locked rows
+
+	// Stop ends waiting for a lock early, as does LockWait, if it is not 0.
+	Stop     <-chan struct{}
+	LockWait time.Duration
+
 	waiting *rowLock // guarded by the lock table
 	victim  bool     // of a deadlock
 
@@ -155,6 +160,8 @@ type Txn struct {
 	keep  bool
 	log   []write
 	reads []*span
+	// changes are the rows in log, for RollbackTo.
+	changes []rowChange
 
 	// snap is where reads that are not locking go after Refresh (split).
 	snapMu sync.Mutex
@@ -282,6 +289,7 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}
 	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
+	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
 		return nil, err
@@ -321,5 +329,8 @@ func (d *DB) loadCatalog(tr fdb.Transaction, version []byte) (*Catalog, error) {
 		}
 		s.Tables[name] = def
 	}
-	return c, nil
+	if kvs, err = routines.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	return c, d.loadRoutines(c, kvs)
 }

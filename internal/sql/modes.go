@@ -21,6 +21,9 @@ type modes struct {
 	noZeroDate  bool
 	zeroID      bool // NO_AUTO_VALUE_ON_ZERO
 	signed      bool // NO_UNSIGNED_SUBTRACTION
+	divide      bool // ERROR_FOR_DIVISION_BY_ZERO
+	noZeroIn    bool // NO_ZERO_IN_DATE
+	invalid     bool // ALLOW_INVALID_DATES
 }
 
 // DefaultMode is MySQL's default sql_mode.
@@ -35,7 +38,7 @@ var modeNames = []struct {
 	{"REAL_AS_FLOAT", pmysql.ModeRealAsFloat}, {"PIPES_AS_CONCAT", pmysql.ModePipesAsConcat}, {"ANSI_QUOTES", pmysql.ModeANSIQuotes}, {"IGNORE_SPACE", pmysql.ModeIgnoreSpace},
 	{"ONLY_FULL_GROUP_BY", 0}, {"NO_UNSIGNED_SUBTRACTION", 0}, {"NO_DIR_IN_CREATE", 0}, {"ANSI", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
 	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
-	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
+	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ALLOW_INVALID_DATES", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
 	{"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0},
 }
 
@@ -58,14 +61,14 @@ func parseModes(text string) (*modes, error) {
 			for _, n := range strings.Split("REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ONLY_FULL_GROUP_BY,ANSI", ",") {
 				set[n] = true
 			}
-		case "ALLOW_INVALID_DATES", "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL":
+		case "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL":
 			return nil, unsupported("the SQL mode " + name)
 		default:
 			set[name] = true
 		}
 	}
 	m := &modes{strict: set["STRICT_TRANS_TABLES"] || set["STRICT_ALL_TABLES"], fullGroupBy: set["ONLY_FULL_GROUP_BY"],
-		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"]}
+		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"], divide: set["ERROR_FOR_DIVISION_BY_ZERO"], noZeroIn: set["NO_ZERO_IN_DATE"], invalid: set["ALLOW_INVALID_DATES"]}
 	var names []string
 	for _, n := range modeNames {
 		if set[n.name] {
@@ -105,7 +108,16 @@ func (s *Session) assign(c *store.Column, v store.Value, row int) (store.Value, 
 // assignIn converts v for column c. If adjust is set, it stores the nearest
 // valid value instead of failing, and warns.
 func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool) (store.Value, error) {
+	m := x.session.modes
+	if c.Type.IsTime() && v.IsText() && (!m.noZeroIn || m.invalid) {
+		if d, rest, ok := store.ParseLooseDatetime(v.String(), c.Scale, m.invalid); ok && strings.TrimSpace(rest) == "" && (d.IsRealDate() || d.IsZeroDate() || !m.noZeroIn || d.Fields()[1] > 0 && d.Fields()[2] > 0) {
+			v = d
+		}
+	}
 	out, err := assign(c, v, row)
+	if err == nil && c.Type == store.TimestampType {
+		out = x.session.utc(out)
+	}
 	if err == nil && out.IsZeroDate() && x.session.modes.noZeroDate {
 		err = incorrect(string(c.Type), c, v, row)
 	}

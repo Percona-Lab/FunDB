@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +33,11 @@ type execution struct {
 	// row being processed.
 	subqueries map[*block]*onceResult
 	working    map[*cte][]store.Row // what the last round of a recursive WITH added
+	frame      *spFrame             // variables of the stored program the statement is in
+	uses       []*store.Table       // by the statement and those that called it
+	serial     bool                 // expressions must not be evaluated at the same time
+	changing   bool                 // the statement stores what it computes
+	kept       atomic.Int64         // bytes since the last look at the heap, see grow
 	mu         sync.Mutex           // guards the maps, and the session's diagnostics
 }
 
@@ -91,7 +97,10 @@ type planner struct {
 	volatile  bool
 	ctes      []*cte // those visible, innermost last
 	viewDepth int
-	deferJoin bool // the next SELECT gets more conditions, see block.pending
+	names     *spScope       // of a stored program
+	uses      []*store.Table // all that were resolved
+	calls     bool           // stored functions are called
+	deferJoin bool           // the next SELECT gets more conditions, see block.pending
 }
 
 // scope resolves the names in one query block.
@@ -175,8 +184,48 @@ func (s *scope) alias(name string) (*expr, error) {
 	return found, nil
 }
 
+// local looks up a variable of the stored program that the statement is in, or
+// a column of the row that a trigger is about.
+func (s *scope) local(n *ast.ColumnName) (*expr, error) {
+	if n.Table.O == "" {
+		slot, found := s.names.slot(n.Name.O)
+		if !found {
+			return nil, nil
+		}
+		t := columnType(s.names.vars[slot])
+		t.notNull = false
+		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.frame.vals[slot], nil }}, nil
+	}
+	isNew := strings.EqualFold(n.Table.O, "NEW")
+	if s.names.table == nil || n.Schema.O != "" || !isNew && !strings.EqualFold(n.Table.O, "OLD") {
+		return nil, nil
+	}
+	col := s.names.table.Column(n.Name.O)
+	if col < 0 {
+		return nil, mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, n.Name.O, strings.ToUpper(n.Table.O))
+	}
+	t := columnType(s.names.table.Columns[col])
+	stamp := s.names.table.Columns[col].Type == store.TimestampType
+	t.notNull = false
+	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) {
+		row := e.frame.old
+		if isNew {
+			row = e.frame.new
+		}
+		if stamp {
+			return e.session.local(row[col]), nil
+		}
+		return row[col], nil
+	}}, nil
+}
+
 func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 	bare := n.Table.O == ""
+	if s.names != nil {
+		if e, err := s.local(n); e != nil || err != nil {
+			return e, err
+		}
+	}
 	if bare && s.aliasFirst {
 		if e, err := s.alias(n.Name.O); e != nil || err != nil {
 			return e, err
@@ -251,9 +300,16 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	case *ast.ColumnNameExpr:
 		return s.column(x.Name)
 	case *driver.ParamMarkerExpr:
-		e := &expr{src: -1, eval: func(e *env) (store.Value, error) { return e.args[x.Order], nil }}
+		e := &expr{src: -1, eval: func(e *env) (store.Value, error) {
+			if len(e.args) == 0 {
+				return e.session.bound[x.Order], nil
+			}
+			return e.args[x.Order], nil
+		}}
 		if x.Order < len(s.params) {
 			e.typ = s.params[x.Order]
+		} else if x.Order < len(s.session.bound) {
+			e.typ = typeOf(s.session.bound[x.Order])
 		}
 		return e, nil
 	case *driver.ValueExpr:
@@ -379,6 +435,11 @@ func depsOf(args []*expr) (d uint64) {
 // apply returns an expression that evaluates args and passes them to f. With
 // strict set, any NULL argument makes the result NULL.
 func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value, error)) *expr {
+	return applyIn(t, strict, args, func(_ *env, a []store.Value) (store.Value, error) { return f(a) })
+}
+
+// applyIn is apply for functions that depend on the session.
+func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (store.Value, error)) *expr {
 	return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 		var fixed [4]store.Value
 		vals := fixed[:0]
@@ -389,7 +450,10 @@ func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value,
 			}
 			vals = append(vals, v)
 		}
-		v, err := f(vals)
+		v, err := f(e, vals)
+		if err == errDivision {
+			return store.Value{}, e.byZero()
+		}
 		if v.K == store.String {
 			if t.kind == store.Bytes {
 				v = store.BytesValue(v.S)
@@ -399,6 +463,20 @@ func apply(t typ, strict bool, args []*expr, f func([]store.Value) (store.Value,
 		}
 		return v, err
 	}}
+}
+
+var errDivision = mysql.NewError(1365, "Division by 0")
+
+// byZero is called for divisions by zero, whose result is NULL.
+func (x *execution) byZero() error {
+	if x == nil || !x.session.modes.divide {
+		return nil
+	}
+	if x.changing && x.session.modes.strict {
+		return errDivision
+	}
+	x.warn("Warning", 1365, errDivision.Message)
+	return nil
 }
 
 var (
@@ -575,9 +653,24 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		if v[0].kind == store.Uint || v[1].kind == store.Uint {
 			t.kind = store.Uint
 		}
-		return apply(t, true, v, func(a []store.Value) (store.Value, error) { return integerDivision(a[0], a[1]) }), nil
+		return apply(t, true, v, func(a []store.Value) (store.Value, error) {
+			d, err := integerDivision(a[0], a[1])
+			if err == nil && d.IsNull() {
+				err = errDivision
+			}
+			return d, err
+		}), nil
 	}
 	if op, known := arithmeticOps[x.Op]; known {
+		if op == '-' && s.session.modes.signed && v[0].isInteger() && v[1].isInteger() {
+			return apply(typ{kind: store.Int, length: 21}, true, v, func(a []store.Value) (store.Value, error) {
+				d := a[0].Unscaled()
+				if d.Sub(d, a[1].Unscaled()); !d.IsInt64() {
+					return store.Value{}, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, "BIGINT", "expression")
+				}
+				return store.IntValue(d.Int64()), nil
+			}), nil
+		}
 		return binaryArithmetic(op, v[0], v[1]), nil
 	}
 	return nil, unsupported("the operator " + x.Op.String())
@@ -585,7 +678,11 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 
 func binaryArithmetic(op byte, l, r *expr) *expr {
 	return apply(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(a []store.Value) (store.Value, error) {
-		return arithmetic(op, a[0], a[1])
+		v, err := arithmetic(op, a[0], a[1])
+		if err == nil && v.IsNull() && (op == '/' || op == '%') {
+			err = errDivision
+		}
+		return v, err
 	})
 }
 
@@ -793,6 +890,11 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name)) {
+		if e, err := s.storedFunction(x); e != nil || err != nil {
+			return e, err
+		}
+	}
 	if e, known, err := s.special(name, x); known {
 		return e, err
 	}
@@ -1015,7 +1117,16 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 		return f.compile(args), nil
 	}
-	return nil, unsupported("the function " + x.FnName.O + "()")
+	if native(name) {
+		return nil, unsupported("the function " + x.FnName.O + "()")
+	}
+	if s.schema == "" {
+		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
+	}
+	if tooLong(x.FnName.O) {
+		return nil, mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, x.FnName.O)
+	}
+	return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Function, s.schema+"."+x.FnName.O)
 }
 
 func rounding(name string, x *expr, places int) (*expr, error) {

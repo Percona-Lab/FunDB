@@ -2,11 +2,15 @@
 package sql
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -30,7 +34,17 @@ type Session struct {
 
 	schema       string
 	autocommit   bool
-	serializable bool
+	isolation    string         // level of new transactions
+	next         string         // level of the next transaction only, or nothing
+	level        string         // of the open transaction
+	nextReadOnly bool           // so is only the next one
+	once         bool           // SET TRANSACTION is running, which is about the next one
+	zone         *time.Location // of time_zone, nil: UTC
+	bound        []store.Value  // parameters of a statement that is not DML
+	readOnly     bool           // new transactions cannot write
+	noWrites     bool           // the open transaction cannot
+	savepoints   []savepoint
+	locked       map[[2]string]bool // by LOCK TABLES; true for writing
 	lastInsertID uint64
 	txn          *store.Txn // open explicit transaction
 	temps        *store.Temporaries
@@ -47,9 +61,31 @@ type Session struct {
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
 
+	// For stored programs, see sprun.go.
+	names    *spScope // visible to the running statement
+	frame    *spFrame // of the program that is running
+	inner    *caller  // the statement that called the function or trigger
+	calls    []string // programs that are running
+	programs map[any]*spProgram
+	modesFor map[string]*modes
+	binary   bool // the client wants results in the binary format
+	more     func(*mysql.Result) error
+
 	prepared map[*stmt.PreparedStmt]*statement
 	named    map[string]*statement // of PREPARE
 	varMu    sync.Mutex            // guards userVars while a statement runs
+	oldVars  []oldVar
+	keepVars bool // a statement is running that may have to start over
+
+	assigning bool // a stored program computes a value to keep
+
+	// For KILL and SHOW PROCESSLIST, which come from other sessions.
+	Hangup      func()      // closes the connection
+	Gone        func() bool // reports whether the client has closed it
+	activity    atomic.Pointer[activity]
+	interrupt   atomic.Pointer[interrupt]
+	killed      atomic.Bool
+	shownSchema atomic.Pointer[string]
 }
 
 // diagnostic is a row of SHOW WARNINGS.
@@ -57,6 +93,8 @@ type diagnostic struct {
 	level   string
 	code    uint16
 	message string
+	state   string // SQLSTATE, or the usual one of the code
+	items   map[string]string
 }
 
 // maxDiagnostics is MySQL's default for max_error_count.
@@ -66,8 +104,8 @@ func (s *Session) note(level string, code uint16, message string) {
 	if level == "Note" && !s.isOn("sql_notes") {
 		return
 	}
-	if len(s.diag) < maxDiagnostics {
-		s.diag = append(s.diag, diagnostic{level, code, message})
+	if most, _ := s.number("max_error_count"); len(s.diag) < int(most) {
+		s.diag = append(s.diag, diagnostic{level: level, code: code, message: message})
 	}
 }
 
@@ -84,7 +122,7 @@ func (x *execution) warnError(err error) bool {
 		return false
 	}
 	switch my.Code {
-	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
+	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, mysql.ER_VIEW_CHECK_FAILED, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
 		x.warn("Warning", my.Code, my.Message)
 		return true
 	}
@@ -100,7 +138,31 @@ func (s *Session) userVar(name string) store.Value {
 func (s *Session) setUserVar(name string, v store.Value) {
 	s.varMu.Lock()
 	defer s.varMu.Unlock()
-	s.userVars[strings.ToLower(name)] = v
+	name = strings.ToLower(name)
+	if s.inner != nil || s.keepVars {
+		old, known := s.userVars[name]
+		s.oldVars = append(s.oldVars, oldVar{name, old, known})
+	}
+	s.userVars[name] = v
+}
+
+// oldVar is what a user variable was before the running statement.
+type oldVar struct {
+	name  string
+	val   store.Value
+	known bool
+}
+
+// resetVars restores the user variables that an earlier try has changed.
+func (s *Session) resetVars() {
+	for i := len(s.oldVars) - 1; i >= 0; i-- {
+		if o := s.oldVars[i]; o.known {
+			s.userVars[o.name] = o.val
+		} else {
+			delete(s.userVars, o.name)
+		}
+	}
+	s.oldVars = s.oldVars[:0]
 }
 
 // NewSession returns a session with MySQL's default settings.
@@ -113,18 +175,39 @@ func NewSession(db *store.DB, global *Settings) *Session {
 		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
 		settings: map[string]store.Value{}}
 	s.parser.SetSQLMode(modes.parser)
+	s.interrupt.Store(newInterrupt())
+	s.isolation = global.value("transaction_isolation").String()
+	if z := global.value("time_zone").String(); z != "SYSTEM" {
+		s.setZone(z)
+	}
 	return s
 }
 
 // Attach gives the session its connection once the client is authenticated.
-func (s *Session) Attach(c *server.Conn) { s.conn = c }
+func (s *Session) Attach(c *server.Conn) {
+	s.conn = c
+	s.global.sessions.add(s)
+	if name := handshakeCollations[c.CollationID()]; name != "" {
+		if coll, known := collationFor(name); known {
+			s.collation, s.text = name, coll
+		}
+	}
+}
+
+// handshakeCollations are the Unicode collations by the numbers that clients
+// use for them.
+var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8mb4_bin", 224: "utf8mb4_unicode_ci", 246: "utf8mb4_unicode_520_ci"}
 
 // Close abandons the open transaction, if any.
 func (s *Session) Close() {
+	if s.conn != nil {
+		s.global.sessions.remove(s)
+	}
 	if s.txn != nil {
 		s.txn.Rollback()
 		s.txn = nil
 	}
+	s.unlockTables()
 	if err := s.temps.Close(); err != nil {
 		slog.Warn("temporary tables were not removed", "error", err)
 	}
@@ -137,19 +220,55 @@ type statement struct {
 	tables bool // it reads or changes tables
 	schema string
 	into   func([][]store.Value) error // SELECT ... INTO: takes the rows
+	names  *spScope                    // of the stored program it is in
 
 	catalog *store.Catalog // what the plan was made for
 	types   []typ
 	plan    plan
+	uses    []*store.Table
+	serial  bool // it calls stored functions
+}
+
+// parseWithin parses a statement of a stored program.
+func (s *Session) parseWithin(names *spScope, query string) (*statement, error) {
+	before := s.names
+	s.names = names
+	defer func() { s.names = before }()
+	return s.parse(query)
+}
+
+// parseSQL calls the parser library, which panics in some places.
+func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			nodes, err = nil, fmt.Errorf("%v", r)
+			s.parser = parser.New()
+			s.parser.SetSQLMode(s.modes.parser)
+		}
+	}()
+	nodes, _, err = s.parser.ParseSQL(query)
+	return nodes, err
 }
 
 func (s *Session) parse(query string) (*statement, error) {
-	nodes, _, err := s.parser.ParseSQL(query)
+	if c, end, err := s.parseCustom(query); err != nil {
+		return nil, err
+	} else if c != nil {
+		if l := (&lexer{text: query, at: end}); l.next().kind != 0 {
+			if t := l.next(); t.kind != 0 {
+				return nil, syntaxError(query[t.at:])
+			}
+		}
+		return &statement{node: c, schema: s.schema, names: s.names}, nil
+	}
+	nodes, err := s.parseSQL(query)
 	var into func([][]store.Value) error
 	if err != nil {
 		if rest, targets, found := splitInto(query); found {
-			if nodes, _, err = s.parser.ParseSQL(rest); err == nil {
-				into = s.storeInto(targets)
+			if nodes, err = s.parseSQL(rest); err == nil {
+				if into, err = s.storeInto(targets); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -164,9 +283,9 @@ func (s *Session) parse(query string) (*statement, error) {
 		nodes = []ast.StmtNode{&ast.SetStmt{}} // nothing but a comment does nothing
 	case 1:
 	default:
-		return nil, unsupported("several statements in one query")
+		return nil, syntaxError(strings.TrimSpace(nodes[1].Text()))
 	}
-	st := &statement{node: nodes[0], schema: s.schema, into: into}
+	st := &statement{node: nodes[0], schema: s.schema, into: into, names: s.names}
 	st.params, st.tables = inspect(st.node)
 	return st, nil
 }
@@ -192,11 +311,12 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 		}
 		types[i].notNull = false
 	}
-	pl := &planner{session: s, catalog: c, schema: st.schema, params: types}
+	pl := &planner{session: s, catalog: c, schema: st.schema, params: types, names: st.names}
 	p, err := pl.plan(st.node)
 	if err != nil {
 		return nil, err
 	}
+	st.uses, st.serial = pl.uses, pl.calls
 	if pl.volatile {
 		st.plan = nil
 		return p, nil
@@ -208,8 +328,25 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 // readsDiagnostics reports whether n shows the warnings of the statement
 // before it, which it therefore keeps.
 func readsDiagnostics(n ast.StmtNode) bool {
+	if c, isCustom := n.(*custom); isCustom {
+		return c.keep
+	}
 	x, isShow := n.(*ast.ShowStmt)
 	return isShow && (x.Tp == ast.ShowWarnings || x.Tp == ast.ShowErrors)
+}
+
+// changes reports whether a statement stores what it computes, and fails if it
+// cannot.
+func (st *statement) changes() bool {
+	switch x := st.node.(type) {
+	case *ast.InsertStmt:
+		return !x.IgnoreErr
+	case *ast.UpdateStmt:
+		return !x.IgnoreErr
+	case *ast.DeleteStmt:
+		return !x.IgnoreErr
+	}
+	return false
 }
 
 func isDML(n ast.StmtNode) bool {
@@ -228,32 +365,64 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 			res, err = nil, mysql.NewError(mysql.ER_UNKNOWN_ERROR, "Internal error; see the server log")
 		}
 	}()
+	res, err = s.step(st, args, binary)
+	count := uint16(len(s.diag))
+	if s.conn != nil {
+		s.conn.SetWarnings(count)
+	}
+	if res != nil {
+		res.Warnings = count
+	}
+	return res, err
+}
+
+// step runs a statement of the client or of a stored program and keeps its
+// diagnostics.
+func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	if !readsDiagnostics(st.node) {
 		s.diag = nil
 	}
-	defer func() {
-		var my *mysql.MyError
-		if errors.As(err, &my) {
+	before := s.names
+	s.names, s.binary = st.names, binary
+	res, err := s.run(st, args, binary)
+	s.names = before
+	var my *mysql.MyError
+	if errors.As(err, &my) {
+		if n := len(s.diag); n == 0 || s.diag[n-1].code != my.Code || s.diag[n-1].message != my.Message {
 			s.note("Error", my.Code, my.Message)
+			if n := len(s.diag); n > 0 {
+				s.diag[n-1].state = my.State
+			}
 		}
-		count := uint16(len(s.diag))
-		if s.conn != nil {
-			s.conn.SetWarnings(count)
-		}
-		if res != nil {
-			res.Warnings = count
-		}
-	}()
-	defer func() {
-		if s.rowCount = -1; err == nil && res != nil && (res.Resultset == nil || len(res.Fields) == 0) {
-			s.rowCount = int64(res.AffectedRows)
-		}
-	}()
-	return s.run(st, args, binary)
+	}
+	if s.rowCount = -1; err == nil && res != nil && (res.Resultset == nil || len(res.Fields) == 0) {
+		s.rowCount = int64(res.AffectedRows)
+	}
+	return res, err
+}
+
+// send passes a result of a stored procedure to the client, which gets another
+// one later.
+func (s *Session) send(res *mysql.Result) error {
+	if s.more != nil {
+		return s.more(res)
+	}
+	s.conn.SetStatus(mysql.SERVER_MORE_RESULTS_EXISTS)
+	defer s.conn.UnsetStatus(mysql.SERVER_MORE_RESULTS_EXISTS)
+	if err := s.conn.WriteValue(res); err != nil {
+		return err
+	}
+	return s.conn.Flush()
 }
 
 func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
+	if err := s.interrupted(); err != nil {
+		return nil, err
+	}
 	if isDML(st.node) {
+		if _, isInsert := st.node.(*ast.InsertStmt); !isInsert && !st.changes() && s.inner == nil {
+			defer s.limited()()
+		}
 		res, err := s.dml(st, args, binary)
 		if err == nil && st.into != nil && res.Resultset != nil {
 			res = ok(1, 0)
@@ -261,28 +430,38 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return res, err
 	}
 	if len(args) > 0 {
-		return nil, unsupported("parameters in this statement")
+		before := s.bound
+		s.bound = args
+		defer func() { s.bound = before }()
 	}
 	return s.other(st.node, binary)
 }
+
+// noTables is the catalog for statements that do not use any.
+var noTables = &store.Catalog{}
 
 // dml runs a statement in the open transaction, or in one of its own that is
 // retried when it conflicts with others.
 func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	var ids autoIDs
+	if s.inner != nil && st.tables {
+		return s.innerDML(st, args, binary)
+	}
 	if !st.tables { // such as SELECT @@version
-		p, err := s.planFor(st, &store.Catalog{}, args)
+		p, err := s.planFor(st, noTables, args)
 		if err != nil {
 			return nil, err
 		}
 		x := s.execution(nil, args)
-		x.into = st.into
+		x.into, x.changing = st.into, s.assigning
 		res, _, err := p.run(x, &ids, binary)
 		if err == nil {
 			s.foundRows = x.found
 		}
 		return res, toMySQL(err)
 	}
+	s.keepVars, s.oldVars = true, s.oldVars[:0]
+	defer func() { s.keepVars = false }()
 	if s.txn == nil && !s.autocommit {
 		if err := s.begin(); err != nil {
 			return nil, err
@@ -291,6 +470,12 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	if s.txn != nil {
 		if err := s.splitBulkLoad(); err != nil {
 			return nil, err
+		}
+		if strings.HasPrefix(s.level, "READ") {
+			if err := s.txn.Renew(); err != nil {
+				s.endTxn(false)
+				return nil, toMySQL(err)
+			}
 		}
 		res, err := s.runDML(s.txn, st, args, &ids, binary)
 		var fe fdb.Error
@@ -347,13 +532,18 @@ func (s *Session) finish(res *mysql.Result, ids *autoIDs, err error) (*mysql.Res
 }
 
 func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
-	return &execution{session: s, tx: tx, args: args, now: s.now(), locking: s.serializable}
+	return &execution{session: s, tx: tx, args: args, now: s.now(), locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
 }
 
 // runDML runs a statement in tx. It starts with the catalog of earlier
 // statements, whose check arrives along with the first data that is read, and
 // starts over in the rare case that a DDL statement has changed the catalog.
 func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary bool) (*mysql.Result, error) {
+	seconds, err := s.number("innodb_lock_wait_timeout")
+	if err != nil {
+		return nil, err
+	}
+	tx.Stop, tx.LockWait = s.interrupt.Load().done, time.Duration(seconds)*time.Second
 	c := s.temps.View(s.db.CachedCatalog())
 	if _, inserts := st.node.(*ast.InsertStmt); inserts || c == nil {
 		// Allocating ids is a write of its own and needs the right table.
@@ -366,17 +556,28 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 	for {
 		var res *mysql.Result
 		var writes *store.Batch
+		mark := tx.Mark()
 		s.diag = nil // of an earlier try
+		s.resetVars()
 		p, err := s.planFor(st, c, args)
 		if err == nil {
+			err = s.checkLocks(st, p)
+		}
+		if err == nil && s.txn != nil && s.noWrites && slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary }) {
+			err = mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
+		}
+		if err == nil {
 			x := s.execution(tx, args)
-			x.into = st.into
+			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
 			}
 		}
 		if errors.Is(err, store.ErrStale) {
-			if err = tx.Refresh(); err != nil {
+			if err = tx.RollbackTo(mark); err == nil {
+				err = tx.Refresh()
+			}
+			if err != nil {
 				return nil, err
 			}
 			continue
@@ -385,13 +586,22 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if checkErr != nil {
 			return nil, checkErr
 		}
-		if current = s.temps.View(current); current != c {
-			c = current
+		if current.Shared() != c.Shared() {
+			c = s.temps.View(current)
 			tx.ForgetReads()
+			if err := tx.RollbackTo(mark); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if err := tx.KeepReads(); err != nil {
 			return nil, err
+		}
+		var fe fdb.Error
+		if err != nil && !errors.As(err, &fe) {
+			if err := tx.RollbackTo(mark); err != nil {
+				return nil, err
+			}
 		}
 		if err == nil && writes != nil {
 			writes.Apply()
@@ -407,6 +617,8 @@ func (s *Session) begin() error {
 	}
 	tx.Several()
 	s.txn = tx
+	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
+	s.nextReadOnly = false
 	s.conn.SetInTransaction()
 	return nil
 }
@@ -417,7 +629,7 @@ func (s *Session) endTxn(commit bool) error {
 	if tx == nil {
 		return nil
 	}
-	s.txn = nil
+	s.txn, s.savepoints = nil, nil
 	s.conn.ClearInTransaction()
 	defer tx.Close()
 	if !commit {
@@ -430,6 +642,11 @@ func (s *Session) endTxn(commit bool) error {
 	return toMySQL(s.temps.Clean())
 }
 
+func (s *Session) useSchema(name string) {
+	s.schema = name
+	s.shownSchema.Store(&name)
+}
+
 // UseDB implements server.Handler.
 func (s *Session) UseDB(name string) error {
 	c, err := s.catalog()
@@ -439,12 +656,13 @@ func (s *Session) UseDB(name string) error {
 	if c.Schemas[name] == nil && !strings.EqualFold(name, "information_schema") {
 		return mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, name)
 	}
-	s.schema = name
+	s.useSchema(name)
 	return nil
 }
 
 // HandleQuery implements server.Handler.
 func (s *Session) HandleQuery(query string) (*mysql.Result, error) {
+	defer s.working(query)()
 	st, err := s.parse(query)
 	if err != nil {
 		return nil, err
@@ -453,6 +671,46 @@ func (s *Session) HandleQuery(query string) (*mysql.Result, error) {
 		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; unexpected '?'")
 	}
 	return s.execute(st, nil, false)
+}
+
+// HandleMultiQuery implements server.MultiResultHandler.
+func (s *Session) HandleMultiQuery(query string, more func(*mysql.Result) error) (res *mysql.Result, err error) {
+	defer s.working(query)()
+	s.more = more
+	defer func() { s.more = nil }()
+	list := []string{query}
+	if s.conn.HasCapability(mysql.CLIENT_MULTI_STATEMENTS) {
+		list = s.split(query)
+	}
+	for i, q := range list {
+		if res, err = s.HandleQuery(q); err != nil {
+			return nil, err
+		}
+		if i < len(list)-1 {
+			if err := more(res); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return res, nil
+}
+
+// split divides a query into its statements.
+func (s *Session) split(query string) (list []string) {
+	for strings.Contains(query, ";") {
+		_, end, _ := s.parseCustom(query)
+		l := &lexer{text: query, at: end}
+		t := l.next()
+		for t.kind != 0 && (t.kind != 'c' || t.text != ";") {
+			t = l.next()
+		}
+		if t.kind == 0 || (&lexer{text: query, at: l.at}).next().kind == 0 {
+			break
+		}
+		list = append(list, query[:t.at])
+		query = query[l.at:]
+	}
+	return append(list, query)
 }
 
 // HandleStmtPrepare implements server.Handler.
@@ -500,6 +758,7 @@ func (s *Session) describe(st *statement) (p plan, err error) {
 // HandleStmtExecute implements server.Handler.
 func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql.Result, error) {
 	st := s.prepared[context.(*stmt.PreparedStmt)]
+	defer s.working(st.node.Text())()
 	args := make([]store.Value, len(params))
 	for i, p := range params {
 		v, err := fromArg(p)

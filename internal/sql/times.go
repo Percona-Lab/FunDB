@@ -18,7 +18,8 @@ func asTime(v store.Value) (t store.Value, ok bool) {
 	if v.IsTime() || v.IsNull() {
 		return v, !v.IsNull()
 	}
-	return store.ParseDatetime(v.String(), 6)
+	t, _, ok = store.ParseLooseDatetime(v.String(), 6, false)
+	return t, ok
 }
 
 // timePart is a function from a date to a number. The zero date has parts but
@@ -26,7 +27,7 @@ func asTime(v store.Value) (t store.Value, ok bool) {
 func timePart(calendar bool, high int, f func(v store.Value, a []store.Value) int64) function {
 	return nullable(1, high, typ{kind: store.Int}, func(a values) store.Value {
 		v, ok := asTime(a[0])
-		if !ok || calendar && v.IsZeroDate() {
+		if !ok || calendar && !v.IsRealDate() {
 			return store.Value{}
 		}
 		return store.IntValue(f(v, a))
@@ -71,7 +72,7 @@ var timeFunctions = map[string]function{
 	}),
 	"last_day": nullable(1, 1, dateType, func(a values) store.Value {
 		v, ok := asTime(a[0])
-		if !ok || v.IsZeroDate() {
+		if !ok || !v.IsRealDate() {
 			return store.Value{}
 		}
 		t := v.Time()
@@ -96,9 +97,12 @@ var timeFunctions = map[string]function{
 		if args[0].kind == store.Datetime && args[0].scale > 0 {
 			t = typ{kind: store.Decimal, length: 12 + args[0].scale, scale: args[0].scale}
 		}
-		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
 			v, ok := asTime(a[0])
-			if !ok || v.IsZeroDate() || v.Time().Unix() < 0 || v.Time().Year() > 3000 {
+			if ok {
+				v = e.session.utc(v)
+			}
+			if !ok || !v.IsRealDate() || v.Time().Unix() < 0 || v.Time().Year() > 3000 {
 				return store.IntValue(0), nil
 			}
 			if t.scale > 0 {
@@ -117,12 +121,15 @@ var timeFunctions = map[string]function{
 		if len(args) == 2 {
 			t = typ{kind: store.String, length: 64}
 		}
-		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
 			f := toNumber(a[0]).Float()
 			if f < 0 || f > 32536771199 {
 				return store.Value{}, nil
 			}
 			at := time.Unix(whole(store.FloatValue(math.Floor(f))), int64(math.Mod(f, 1)*1e6+0.5)*1000).UTC()
+			if e.session != nil && e.session.zone != nil {
+				at = wallClock(at.In(e.session.zone))
+			}
 			if len(a) == 2 {
 				return formatTime(store.DatetimeValue(at, 6), a[1].String()), nil
 			}
@@ -385,7 +392,7 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	}
 	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 		v, ok := asTime(a[0])
-		if !ok || v.IsZeroDate() {
+		if !ok || !v.IsRealDate() {
 			return store.Value{}, nil
 		}
 		at := v.Time()

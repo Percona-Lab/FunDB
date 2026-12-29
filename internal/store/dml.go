@@ -62,6 +62,7 @@ type ScanOptions struct {
 	// Lock also locks the rows, waiting for their owners unless NoWait is set.
 	Lock    bool
 	NoWait  bool
+	Skip    bool // leave out rows that others have locked
 	Reverse bool
 	// Limit is the most entries to read, 0 for all.
 	Limit int
@@ -116,6 +117,9 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
 	if o.Lock {
 		if rows.err = t.lockRow(k, !o.NoWait); rows.err != nil {
+			if o.Skip && errors.Is(rows.err, ErrLockNoWait) {
+				rows.err = nil
+			}
 			return rows
 		}
 	}
@@ -178,6 +182,15 @@ func (r *Rows) consumed(k fdb.Key) {
 
 // Next returns the next row, or nil after the last one.
 func (r *Rows) Next() (Row, error) {
+	for {
+		row, err := r.next()
+		if !r.opts.Skip || !errors.Is(err, ErrLockNoWait) || r.err != nil {
+			return row, err
+		}
+	}
+}
+
+func (r *Rows) next() (Row, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -491,6 +504,9 @@ func (t *Table) Duplicate(old, row Row) error {
 func (b *Batch) Apply() {
 	if b.tx.split {
 		b.tx.behind = append(b.tx.behind, b.changes...)
+	}
+	if b.tx.keep {
+		b.tx.changes = append(b.tx.changes, b.changes...)
 	}
 	for _, k := range b.order {
 		if b.tx.keep {

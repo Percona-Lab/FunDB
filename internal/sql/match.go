@@ -1,6 +1,8 @@
 package sql
 
 import (
+	"errors"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -187,8 +189,14 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		out := e
 		if n := t.GetFlen(); n >= 0 {
 			binary := strings.EqualFold(t.GetCharset(), charset.CharsetBin)
-			out = apply(typ{kind: store.String, length: n, notNull: e.notNull}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+			if n > math.MaxInt32*2+1 {
+				return nil, mysql.NewError(mysql.ER_TOO_BIG_DISPLAYWIDTH, "Display width out of range for column '"+normalized(x.Expr)+"' (max = 4294967295)")
+			}
+			out = applyIn(typ{kind: store.String, length: n, notNull: e.notNull && n <= MaxAllowedPacket}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
 				if s := a[0].String(); binary {
+					if n > MaxAllowedPacket {
+						return e.tooLong("cast_as_binary"), nil
+					}
 					return store.StringValue(s[:min(n, len(s))] + strings.Repeat("\x00", max(n-len(s), 0))), nil
 				}
 				r := []rune(a[0].String())
@@ -225,8 +233,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	if to.notNull = e.notNull && !c.Type.IsTime() && c.Type != store.TimeType && c.Type != store.YearType; c.Type != store.YearType {
 		to.width = ""
 	}
-	return apply(to, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+	return applyIn(to, true, []*expr{e}, func(e2 *env, a []store.Value) (store.Value, error) {
 		v := a[0]
+		x := e2.execution
 		switch c.Type {
 		case store.JSONType:
 			if e.truth {
@@ -235,9 +244,12 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			return castJSON(v)
 		case store.TimeType:
 			if v.IsText() {
-				t, _, ok := store.ParseTime(v.S, c.Scale)
+				t, exact, ok := store.ParseTime(v.S, c.Scale)
 				if !ok {
-					return store.Value{}, nil
+					return store.Value{}, x.truncated("time", v)
+				}
+				if !exact {
+					return t, x.truncated("time", v)
 				}
 				return t, nil
 			}
@@ -249,7 +261,13 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		}
 		if c.Type == store.BigInt {
 			if v.IsText() { // only the digits at the start count
+				text := v
 				v, _ = floorTowardsZero(numberIn(v))
+				if !entire(text.S, false) {
+					if err := x.truncated("INTEGER", text); err != nil {
+						return v, err
+					}
+				}
 			}
 			if c.Unsigned && toNumber(v).Float() < 0 {
 				return store.UintValue(bits(v)), nil
@@ -258,9 +276,14 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if v.IsText() && c.Type.IsTime() {
 			d, ok := store.ParseDatetime(v.S, c.Scale)
 			if !ok {
-				return store.Value{}, nil
+				return store.Value{}, x.conversion("Incorrect datetime value: '" + printable(v.S) + "'")
 			}
 			v = d
+		}
+		if v.IsText() && c.Type == store.DecimalType && !entire(v.S, true) {
+			if err := x.truncated("DECIMAL", v); err != nil {
+				return v, err
+			}
 		}
 		if out, err := assign(c, v, 1); err == nil {
 			return out, nil
@@ -270,6 +293,19 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		}
 		return nearest(c, v), nil
 	}), nil
+}
+
+// entire reports whether all of a text is a number, or an integer.
+func entire(s string, fraction bool) bool {
+	s = strings.TrimSpace(s)
+	if fraction {
+		_, err := strconv.ParseFloat(s, 64)
+		return err == nil || errors.Is(err, strconv.ErrRange)
+	}
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
 func floorTowardsZero(v store.Value) (store.Value, bool) {

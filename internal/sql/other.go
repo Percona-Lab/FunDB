@@ -3,6 +3,7 @@ package sql
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,16 +31,21 @@ func inspect(n ast.Node) (params int, tables bool) {
 }
 
 type collector struct {
-	params []*driver.ParamMarkerExpr
-	tables bool
+	columns []*ast.ColumnName
+	params  []*driver.ParamMarkerExpr
+	tables  bool
 }
 
 func (c *collector) Enter(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
 	case *driver.ParamMarkerExpr:
 		c.params = append(c.params, x)
+	case *ast.ColumnName:
+		c.columns = append(c.columns, x)
 	case *ast.TableName:
 		c.tables = true
+	case *ast.FuncCallExpr:
+		c.tables = c.tables || x.Schema.O != "" || !isFunction(x.FnName.L) // perhaps a stored function
 	}
 	return n, false
 }
@@ -48,23 +54,56 @@ func (c *collector) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 // other executes everything that is not DML on a table.
 func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
+	if err := s.forbidden(n); err != nil {
+		return nil, err
+	}
 	switch x := n.(type) {
+	case *custom:
+		if err := s.lockedOut(x); err != nil {
+			return nil, err
+		}
+		if x.ddl && (s.locked == nil || x.kind == "TRIGGER") {
+			if err := s.endTxn(true); err != nil {
+				return nil, err
+			}
+		}
+		return x.run(s, binary)
+	case *ast.CallStmt:
+		return s.call(x)
+	case *ast.KillStmt:
+		return s.kill(x)
 	case *ast.UseStmt:
 		return ok(0, 0), s.UseDB(x.DBName)
 	case *ast.SetStmt:
+		s.once = oneTransaction.MatchString(x.Text())
+		defer func() { s.once = false }()
 		return ok(0, 0), s.set(x)
 	case *ast.BeginStmt:
 		if err := s.endTxn(true); err != nil {
 			return nil, err
 		}
-		return ok(0, 0), s.begin()
+		s.unlockTables()
+		if err := s.begin(); err != nil {
+			return nil, err
+		}
+		s.noWrites = s.noWrites || x.ReadOnly
+		return ok(0, 0), nil
+	case *ast.SavepointStmt:
+		return ok(0, 0), s.savepoint(x.Name)
+	case *ast.ReleaseSavepointStmt:
+		return ok(0, 0), s.backTo(x.Name, true)
+	case *ast.FlushStmt:
+		if x.ReadLock {
+			return nil, unsupported("FLUSH TABLES WITH READ LOCK")
+		}
+		return ok(0, 0), nil
 	case *ast.CommitStmt:
-		return ok(0, 0), s.endTxn(true)
+		return ok(0, 0), s.chain(true, s.completion(x.CompletionType, x.Text()))
 	case *ast.RollbackStmt:
 		if x.SavepointName != "" {
-			return nil, unsupported("savepoints")
+			return ok(0, 0), s.backTo(x.SavepointName, false)
 		}
-		return ok(0, 0), s.endTxn(false)
+		return ok(0, 0), s.chain(false, s.completion(x.CompletionType, x.Text()))
 	case *ast.ShowStmt:
 		return s.show(x, binary)
 	case *ast.DoStmt:
@@ -85,6 +124,9 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		}
 		return nil, unsupported("EXPLAIN")
 	case ast.DDLNode:
+		if err := s.lockedOut(n); err != nil {
+			return nil, err
+		}
 		if temporary(n) {
 			return s.ddl(x)
 		}
@@ -94,6 +136,65 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		return s.ddl(x)
 	}
 	return nil, unsupported("this statement")
+}
+
+var (
+	oneTransaction = regexp.MustCompile(`(?is)^\s*set\s+transaction\b`)
+	noChain        = regexp.MustCompile(`(?is)\bno\s+(chain|release)\b`)
+)
+
+// completion applies the variable completion_type.
+func (s *Session) completion(given ast.CompletionType, text string) ast.CompletionType {
+	if n, _ := s.systemVar("completion_type", false); given == ast.CompletionTypeDefault && !noChain.MatchString(text) {
+		switch strings.ToUpper(n.String()) {
+		case "1", "CHAIN":
+			return ast.CompletionTypeChain
+		}
+	}
+	return given
+}
+
+// forbidden checks that a statement may run in a stored function or trigger,
+// and whether a read-only transaction allows it.
+func (s *Session) forbidden(n ast.StmtNode) error {
+	_, isDDL := n.(ast.DDLNode)
+	c, isCustom := n.(*custom)
+	isDDL = isDDL || isCustom && c.ddl
+	if isDDL && s.txn != nil && s.noWrites {
+		return mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
+	}
+	if s.inner == nil {
+		return nil
+	}
+	switch x := n.(type) {
+	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
+		return mysql.NewError(1336, "Dynamic SQL is not allowed in stored function or trigger")
+	case *ast.FlushStmt:
+		return mysql.NewError(1336, "FLUSH is not allowed in stored function or trigger")
+	case *ast.BeginStmt, *ast.CommitStmt:
+		isDDL = true
+	case *ast.RollbackStmt:
+		isDDL = x.SavepointName == ""
+	}
+	if isDDL && !temporary(n) {
+		return mysql.NewError(1422, "Explicit or implicit commit is not allowed in stored function or trigger.")
+	}
+	return nil
+}
+
+// chain ends the transaction and, for AND CHAIN, begins one like it.
+func (s *Session) chain(commit bool, then ast.CompletionType) error {
+	level, noWrites := s.level, s.noWrites
+	if err := s.endTxn(commit); err != nil || then != ast.CompletionTypeChain {
+		return err
+	}
+	if err := s.begin(); err != nil {
+		return err
+	}
+	if level != "" {
+		s.level, s.noWrites = level, noWrites
+	}
+	return nil
 }
 
 // temporary reports whether n creates or drops temporary tables only, which
@@ -204,6 +305,9 @@ func createTableText(t *store.Table) string {
 	}
 	for _, ix := range t.FullText {
 		lines = append(lines, "  FULLTEXT KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns))
+	}
+	for _, k := range t.ForeignKeys {
+		lines = append(lines, "  "+foreignKeyText(k, t.Columns, t.Schema))
 	}
 	for _, c := range t.Checks {
 		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + c.Expr + ")"

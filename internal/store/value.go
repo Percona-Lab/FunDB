@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -180,7 +181,12 @@ func formatFloat(f float64) string {
 // collation weight.
 func (v Value) keyElement() any {
 	switch v.K {
-	case Int, Time, Decimal: // decimals in keys always fit N and have the column's scale
+	case Decimal: // with the scale of the column
+		if v.S != "" {
+			return v.Unscaled()
+		}
+		return int64(v.N)
+	case Int, Time:
 		return int64(v.N)
 	case Uint, Datetime, Date, Enum, Set:
 		return v.N
@@ -210,7 +216,15 @@ func valueFromKey(e any, c *Column) (Value, error) {
 		if x < 0 && (c.Unsigned || c.Type.IsTime() || c.Type.IsList()) {
 			return Value{}, fmt.Errorf("negative key %d in column %s", x, c.Name)
 		}
+	case *big.Int:
+		if c.Type != DecimalType {
+			return Value{}, fmt.Errorf("key %s overflows column %s", x, c.Name)
+		}
+		return DecimalValue(x, c.Scale), nil
 	case uint64:
+		if c.Type == DecimalType {
+			return DecimalValue(new(big.Int).SetUint64(x), c.Scale), nil
+		}
 		n = x
 		if !c.Unsigned && x > math.MaxInt64 {
 			return Value{}, fmt.Errorf("key %d overflows column %s", x, c.Name)

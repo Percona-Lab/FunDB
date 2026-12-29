@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/go-mysql-org/go-mysql/server"
@@ -42,6 +44,7 @@ func run() error {
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
+	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe password of -user is taken from the environment variable FUNDB_PASSWORD.\n\n")
 		flag.PrintDefaults()
@@ -53,6 +56,14 @@ func run() error {
 	// which stalls the client network thread and shows as tail latency.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
+	}
+
+	if *memory == 0 {
+		*memory = machineMemory() / 10 * 6
+	}
+	// Near the limit Go collects garbage more often.
+	if os.Getenv("GOMEMLIMIT") == "" && *memory > 0 {
+		debug.SetMemoryLimit(*memory)
 	}
 
 	password := os.Getenv("FUNDB_PASSWORD")
@@ -104,6 +115,25 @@ func run() error {
 		DB:       db,
 		Protocol: server.NewServer(sql.Version, 255, *authPlugin, rsaKey, tlsConfig),
 		Auth:     auth,
+		Memory:   *memory,
 	}
 	return s.Serve(l)
+}
+
+// machineMemory returns how much memory there is, or what the control group
+// allows, and 0 if that is not known.
+func machineMemory() int64 {
+	var total int64
+	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
+		if _, err := fmt.Sscanf(string(b), "MemTotal: %d kB", &total); err != nil {
+			return 0
+		}
+		total *= 1024
+	}
+	if b, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n > 0 && (total == 0 || n < total) {
+			total = n
+		}
+	}
+	return total
 }

@@ -100,6 +100,10 @@ func (a *alteration) renameColumn(c *store.Column, name string) error {
 			x.Expr = expressionText(n)
 		}
 	}
+	if a.renamed == nil {
+		a.renamed = map[string]string{}
+	}
+	a.renamed[strings.ToLower(c.Name)] = name
 	c.Name = name
 	return nil
 }
@@ -241,19 +245,21 @@ type generated struct {
 type checked struct {
 	name string
 	view string // for WITH CHECK OPTION
+	src  int    // as which the condition reads the row
 	*expr
 }
 
 // checkView adds the conditions of the view src that rows must not violate.
-// They read the row as source number 0, so that only a view alone will do.
-func (p *program) checkView(src *source) {
+func (p *program) checkView(src *source, number int) {
 	for _, c := range src.checks {
-		p.checks = append(p.checks, checked{view: src.schema + "." + src.alias, expr: c})
+		p.checks = append(p.checks, checked{view: src.schema + "." + src.alias, src: number, expr: c})
 	}
 }
 
 func (p *planner) program(t *store.Table) (*program, error) {
 	out := &program{table: t, defaults: map[int]*expr{}}
+	own := *p
+	own.names, p = nil, &own
 	compile := func(text, clause string) (*expr, error) {
 		n, err := parseExpression(text)
 		if err != nil {
@@ -311,6 +317,10 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool) e
 		}
 	}
 	for _, c := range p.checks {
+		if len(e.rows) <= c.src {
+			e.rows = make([]store.Row, c.src+1)
+		}
+		e.rows[c.src] = row
 		v, err := c.eval(e)
 		if err != nil {
 			return err

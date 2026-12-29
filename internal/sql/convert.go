@@ -2,6 +2,7 @@ package sql
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -155,6 +156,9 @@ func assignInteger(c *store.Column, v store.Value, row int) (store.Value, error)
 	if !v.IsInteger() {
 		d, ok := exactNumber(v)
 		if !ok {
+			if tooLarge(v) {
+				return v, outOfRange(c, row)
+			}
 			return v, incorrect("integer", c, v, row)
 		}
 		switch n := d.Rescale(0).Unscaled(); { // fractions are rounded
@@ -212,6 +216,12 @@ func exactNumber(v store.Value) (store.Value, bool) {
 	return v.ToDecimal() // fails for Datetime
 }
 
+// tooLarge reports whether v is a number that no DECIMAL can hold.
+func tooLarge(v store.Value) bool {
+	f, err := strconv.ParseFloat(strings.TrimSpace(v.String()), 64)
+	return (err == nil || errors.Is(err, strconv.ErrRange)) && math.Abs(f) > 1e65
+}
+
 func assignFloat(c *store.Column, v store.Value, row int) (store.Value, error) {
 	f := toNumber(v).Float()
 	if v.IsText() {
@@ -239,6 +249,9 @@ func assignFloat(c *store.Column, v store.Value, row int) (store.Value, error) {
 func assignDecimal(c *store.Column, v store.Value, row int) (store.Value, error) {
 	d, ok := exactNumber(v)
 	if !ok {
+		if tooLarge(v) {
+			return v, outOfRange(c, row)
+		}
 		return v, incorrect("decimal", c, v, row)
 	}
 	if d = d.Rescale(c.Scale); d.Digits() > c.Length || c.Unsigned && d.Unscaled().Sign() < 0 {
@@ -261,7 +274,7 @@ func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	if ok && c.Type == store.TimestampType && !d.IsZeroDate() {
 		s := d.Time().Unix()
-		ok = s > 0 && s <= math.MaxInt32
+		ok = d.IsRealDate() && s > 0 && s <= math.MaxInt32
 	}
 	if !ok {
 		what := "datetime"

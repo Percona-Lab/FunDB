@@ -141,7 +141,7 @@ func (b *rowBag) add(x *execution, outer *env, m member) error {
 			row[i] = v
 		}
 		b.rows = append(b.rows, row)
-		return nil
+		return x.keep(row)
 	})
 }
 

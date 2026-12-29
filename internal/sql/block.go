@@ -9,6 +9,7 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/format"
 	"github.com/pingcap/tidb/pkg/parser/opcode"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -37,6 +38,7 @@ type block struct {
 	locking  bool // conflict with concurrent writers of what is read
 	lock     bool // and make them wait
 	nowait   bool // do not wait for others
+	skip     bool // leave out their rows
 	// correlated blocks read columns of an enclosing block; outerDeps are
 	// the sources they read of the directly enclosing one.
 	correlated bool
@@ -156,6 +158,7 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 		return nil, unsupported("table modifiers")
 	}
 	if t := p.catalog.Table(schema, n.Name.O); t != nil {
+		p.uses = append(p.uses, t)
 		return t, nil
 	}
 	return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, n.Name.O)
@@ -295,7 +298,13 @@ func fieldName(f *ast.SelectField) string {
 	if c, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn {
 		return c.Name.Name.O
 	}
-	return strings.TrimSpace(f.Text())
+	text := strings.TrimSpace(f.Text())
+	if v, isValue := f.Expr.(*driver.ValueExpr); isValue && v.Kind() == driver.KindString && text != "" && (text[0] == '\'' || text[0] == '"') {
+		if t := (&lexer{text: text}).next(); t.kind != 0 { // 'a' 'b' is called a
+			return unquote(text[:len(t.text)])
+		}
+	}
+	return text
 }
 
 func (s *scope) selectList(fields []*ast.SelectField) error {
@@ -413,13 +422,12 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if x.LockInfo != nil {
 		switch x.LockInfo.LockType {
 		case ast.SelectLockNone:
-		case ast.SelectLockForUpdateSkipLocked, ast.SelectLockForShareSkipLocked:
-			return nil, nil, unsupported("SKIP LOCKED")
-		case ast.SelectLockForUpdate, ast.SelectLockForUpdateNoWait:
+		case ast.SelectLockForUpdate, ast.SelectLockForUpdateNoWait, ast.SelectLockForUpdateSkipLocked, ast.SelectLockForShareSkipLocked:
 			// Subqueries can run in parallel, but a transaction can wait for
 			// only one lock.
 			b.lock = outer == nil
-			b.nowait = x.LockInfo.LockType == ast.SelectLockForUpdateNoWait
+			b.nowait = x.LockInfo.LockType != ast.SelectLockForUpdate
+			b.skip = b.nowait && x.LockInfo.LockType != ast.SelectLockForUpdateNoWait
 			b.locking = true
 		case ast.SelectLockForShare, ast.SelectLockForShareNoWait:
 			b.locking = true
@@ -852,4 +860,13 @@ func (b *block) isExtreme(src *source) bool {
 	}
 	b.reverse = b.aggs[0].kind == aggMax
 	return b.reverse || src.table.Columns[col].NotNull // NULL comes first
+}
+
+// unquote returns what a string literal stands for.
+func unquote(lit string) string {
+	quote, body := lit[:1], strings.ReplaceAll(lit[1:max(len(lit)-1, 1)], lit[:1]+lit[:1], lit[:1])
+	if !strings.Contains(body, `\`) {
+		return body
+	}
+	return strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\0`, "\x00", `\\`, `\`, `\`+quote, quote, `\'`, "'", `\"`, `"`, `\`, "").Replace(body)
 }

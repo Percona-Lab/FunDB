@@ -494,14 +494,24 @@ func defineTextFunctions() {
 				return store.IntValue(0), nil
 			})
 		}},
-		"sleep": failing(1, 1, intType, func(a []store.Value) (store.Value, error) {
-			f := a[0].Float()
-			if f < 0 {
-				return store.Value{}, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "sleep.")
-			}
-			time.Sleep(time.Duration(min(f, 4) * float64(time.Second))) // a transaction does not live longer than 5
-			return store.IntValue(0), nil
-		}),
+		"sleep": {1, 1, func(args []*expr) *expr {
+			return applyIn(intType, false, args, func(e *env, a []store.Value) (store.Value, error) {
+				f := a[0].Float()
+				if f < 0 || a[0].IsNull() {
+					return store.Value{}, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "sleep.")
+				}
+				if e.tx != nil {
+					f = min(f, 4) // a transaction does not live longer than 5
+				}
+				i := e.session.interrupt.Load()
+				select {
+				case <-time.After(time.Duration(min(f, 1e9) * float64(time.Second))):
+					return store.IntValue(0), nil
+				case <-i.done:
+					return store.IntValue(1), nil
+				}
+			})
+		}},
 		"charset": {1, 1, func(args []*expr) *expr {
 			name := "binary"
 			if args[0].comparesAsText() {

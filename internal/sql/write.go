@@ -50,7 +50,8 @@ type updatePlan struct {
 
 type deletePlan struct {
 	*block
-	from []int // sources to delete from
+	from   []int // sources to delete from
+	ignore bool
 }
 
 func (p *planner) plan(n ast.StmtNode) (plan, error) {
@@ -83,7 +84,7 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 		var rows [][]store.Value
 		err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
 			rows = append(rows, slices.Clone(vals))
-			return nil
+			return x.keep(vals)
 		})
 		if err == nil {
 			err = x.into(rows)
@@ -93,7 +94,7 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 	b := &resultBuilder{fields: p.fields, binary: binary}
 	err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
 		b.add(vals)
-		return nil
+		return x.keep(vals)
 	})
 	return b.result(), nil, err
 }
@@ -149,7 +150,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if pl.program, err = p.program(t); err != nil {
 		return nil, err
 	}
-	pl.program.checkView(s.block.sources[0])
+	pl.program.checkView(s.block.sources[0], 0)
 	if x.OnDuplicate != nil {
 		added := *s.block.sources[0]
 		added.alias, added.qualified = x.RowAlias.O, true
@@ -280,7 +281,7 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 			if pl.programs[a.src], err = p.program(s.block.sources[a.src].table); err != nil {
 				return nil, err
 			}
-			pl.programs[a.src].checkView(s.block.sources[a.src])
+			pl.programs[a.src].checkView(s.block.sources[a.src], a.src)
 		}
 	}
 	return pl, fill(x.Where, x.Order, x.Limit)
@@ -299,7 +300,7 @@ func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	pl := &deletePlan{block: s.block, from: []int{0}}
+	pl := &deletePlan{block: s.block, from: []int{0}, ignore: x.IgnoreErr}
 	if x.IsMultiTable {
 		pl.from = nil
 		for _, n := range x.Tables.Tables {
@@ -322,7 +323,7 @@ func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
 
 func currentTimestamp(scale int) *expr {
 	return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(e *env) (store.Value, error) {
-		return store.DatetimeValue(e.now, scale), nil
+		return store.DatetimeValue(e.clock(), scale), nil
 	}}
 }
 
@@ -400,6 +401,8 @@ type insertion struct {
 	x         *execution
 	modes     *modes
 	adjust    bool // store the nearest valid value instead of failing
+	defers    bool // NULLs are checked after the triggers
+	given     [][]bool
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
@@ -429,6 +432,10 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 		if t.Columns[c].Generated != "" {
 			return givenGenerated(t.Columns[c], t)
 		}
+		if n.defers && v.IsNull() {
+			row[c], set[c] = v, true
+			continue
+		}
 		if row[c], err = assignIn(n.x, t.Columns[c], v, number, adjust); err != nil {
 			return err
 		}
@@ -444,7 +451,7 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 				return err
 			}
 		}
-		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" { // neither a value nor a default
+		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" && !n.defers { // neither a value nor a default
 			if !n.adjust {
 				return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
 			}
@@ -460,6 +467,9 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 		}
 	}
 	n.rows = append(n.rows, row)
+	if n.defers {
+		n.given = append(n.given, set)
+	}
 	return nil
 }
 
@@ -470,11 +480,17 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 		x: x, modes: x.session.modes, adjust: p.ignore || !x.session.modes.strict}
 	for i, c := range t.Columns {
 		if c.DefaultNow {
-			n.constants[i] = store.DatetimeValue(x.now, c.Scale)
+			n.constants[i] = x.current(c)
 		} else if c.Default != nil {
 			n.constants[i] = *c.Default
 		}
 	}
+	b := x.tx.NewBatch()
+	w, err := x.changer(b, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	n.defers = w.has("BEFORE", "INSERT")
 	if err := p.collect(x, n); err != nil {
 		return nil, nil, err
 	}
@@ -513,6 +529,9 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 			row[hidden] = store.UintValue(first + uint64(i))
 		}
 	}
+	if w.active {
+		return p.each(x, ids, n, w)
+	}
 	valid := n.rows[:0:0]
 	for i, row := range n.rows {
 		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
@@ -524,7 +543,6 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 		valid = append(valid, row)
 	}
 	n.rows = valid
-	b := x.tx.NewBatch()
 	affected := uint64(len(n.rows))
 	last := store.Row(nil) // the last row stored
 	if !p.ignore && !p.replace && p.update == nil {
@@ -537,7 +555,7 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 	} else {
 		affected = 0
 		for _, row := range n.rows {
-			stored, count, err := p.store(x, b, row)
+			stored, count, err := p.store(x, w, row)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -546,6 +564,63 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 			}
 		}
 	}
+	return n.finished(ids, affected, last), b, nil
+}
+
+// each stores the rows one after the other, for the sake of foreign keys and
+// triggers.
+func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) (*mysql.Result, *store.Batch, error) {
+	affected, last := uint64(0), store.Row(nil)
+	one := func(i int, row store.Row) error {
+		if n.defers {
+			own := row
+			row = slices.Clone(row)
+			waits := n.auto >= 0 && slices.ContainsFunc(n.missing, func(m store.Row) bool { return &m[0] == &own[0] })
+			if waits {
+				row[n.auto] = store.IntValue(0)
+			}
+			if err := w.fire("BEFORE", "INSERT", nil, row); err != nil {
+				return err
+			}
+			if waits && (row[n.auto].IsNull() || row[n.auto].N == 0) {
+				row[n.auto] = own[n.auto]
+			} else if n.auto >= 0 && (row[n.auto].K == store.Uint || row[n.auto].Int() > 0) {
+				if err := x.session.db.NoteID(p.table, row[n.auto].N); err != nil {
+					return err
+				}
+			}
+			if err := checkNulls(p.table, row, n.given[i]); err != nil {
+				if !n.adjust {
+					return err
+				}
+				x.warnError(err)
+				for c, col := range p.table.Columns {
+					if row[c].IsNull() && col.NotNull && col.Generated == "" {
+						row[c] = implicitDefault(col)
+					}
+				}
+			}
+		}
+		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
+			return err
+		}
+		stored, count, err := p.store(x, w, row)
+		if affected += count; stored != nil {
+			last = stored
+		}
+		return err
+	}
+	for i, row := range n.rows {
+		if err := one(i, row); err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
+			return nil, nil, err
+		}
+	}
+	return n.finished(ids, affected, last), w.b, nil
+}
+
+// finished returns the result of an INSERT. last is the last row stored.
+func (n *insertion) finished(ids *autoIDs, affected uint64, last store.Row) *mysql.Result {
+	p, x, t := n.insertPlan, n.x, n.table
 	// The id reported is the first generated one, else that of the last row.
 	id := ids.first
 	switch {
@@ -561,37 +636,47 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, _ bool) (*mysql.Result, *st
 	if last == nil || p.update != nil && len(n.rows) == 1 && ids.count > 0 && last[max(n.auto, 0)].N != ids.first {
 		ids.unused = true
 	}
-	return ok(affected, id), b, nil
+	return ok(affected, id)
 }
 
 // store inserts a row that may be in conflict with others. It returns the row
 // that is in the table afterwards, unless nothing changed, and the number of
 // affected rows as MySQL counts them.
-func (p *insertPlan) store(x *execution, b *store.Batch, row store.Row) (store.Row, uint64, error) {
-	t := p.table
+func (p *insertPlan) store(x *execution, w *changer, row store.Row) (store.Row, uint64, error) {
+	t, b := p.table, w.b
+	if w.active && !p.ignore && !p.replace && p.update == nil {
+		return row, 1, w.insert(row)
+	}
 	conflicts, err := b.Conflicts(t, row)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(conflicts) == 0 {
-		return row, 1, b.Insert(t, []store.Row{row})
+		return row, 1, w.insert(row)
 	}
 	switch {
 	case p.replace:
 		for _, old := range conflicts {
-			b.Delete(t, old)
+			if err := w.delete(old); err != nil {
+				return nil, 0, err
+			}
 		}
-		return row, uint64(len(conflicts)) + 1, b.Insert(t, []store.Row{row})
+		return row, uint64(len(conflicts)) + 1, w.insert(row)
 	case p.update == nil:
 		x.warnError(toMySQL(t.Duplicate(conflicts[0], row)))
 		return nil, 0, nil
 	}
 	e := &env{execution: x, rows: []store.Row{conflicts[0], row}}
-	updated, changed, err := change(e, t, 0, p.update, p.program, p.ignore, 1)
-	if err != nil || !changed {
+	updated, changed, err := change(e, w, 0, p.update, p.program, p.ignore, 1)
+	if err != nil {
 		return nil, 0, err
 	}
-	if err := b.Update(t, conflicts[0], updated); err != nil {
+	if changed {
+		if err := w.update(conflicts[0], updated); err != nil {
+			return nil, 0, err
+		}
+	}
+	if err := w.fire("AFTER", "UPDATE", conflicts[0], updated); err != nil || !changed {
 		return nil, 0, err
 	}
 	return updated, 2, nil
@@ -599,8 +684,9 @@ func (p *insertPlan) store(x *execution, b *store.Batch, row store.Row) (store.R
 
 // change applies those assignments in set that are for source src, whose
 // current row is in e.
-func change(e *env, t *store.Table, src int, set []assignment, computed *program, ignore bool, number int) (row store.Row, changed bool, err error) {
-	old := e.rows[src]
+func change(e *env, w *changer, src int, set []assignment, computed *program, ignore bool, number int) (row store.Row, changed bool, err error) {
+	old, t := e.rows[src], w.t
+	before := w.has("BEFORE", "UPDATE")
 	row = slices.Clone(old)
 	e.rows[src] = row // SET clauses see the effect of those before them
 	defer func() { e.rows[src] = old }()
@@ -613,7 +699,19 @@ func change(e *env, t *store.Table, src int, set []assignment, computed *program
 		if err != nil {
 			return nil, false, err
 		}
+		if before && v.IsNull() {
+			row[a.col] = v
+			continue
+		}
 		if row[a.col], err = assignIn(e.execution, t.Columns[a.col], a.coerce(v), number, ignore || !m.strict); err != nil {
+			return nil, false, err
+		}
+	}
+	if before {
+		if err := w.fire("BEFORE", "UPDATE", old, row); err != nil {
+			return nil, false, err
+		}
+		if err := checkNulls(t, row, nil); err != nil {
 			return nil, false, err
 		}
 	}
@@ -622,7 +720,7 @@ func change(e *env, t *store.Table, src int, set []assignment, computed *program
 	}
 	for _, a := range set {
 		if a.src == src && a.expr == nil {
-			row[a.col] = store.DatetimeValue(e.now, t.Columns[a.col].Scale)
+			row[a.col] = e.current(t.Columns[a.col])
 		}
 	}
 	return row, true, computed.finish(e.execution, row, number, ignore || !m.strict)
@@ -664,15 +762,24 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 			targets = append(targets, a.src)
 		}
 	}
+	writers := map[int]*changer{}
+	active := false
+	for _, src := range targets {
+		w, err := x.changer(b, p.sources[src].table)
+		if err != nil {
+			return nil, nil, err
+		}
+		writers[src], active = w, active || w.active
+	}
 	once := newRowSet(p.block)
-	err := p.block.run(x, nil, func(e *env, _ []store.Value) error {
+	err := p.block.collected(x, active, func(e *env) error {
 		for _, src := range targets {
 			if !once.add(e, src) {
 				continue
 			}
 			matched++
-			t := p.sources[src].table
-			row, isChanged, err := change(e, t, src, p.set, p.programs[src], p.ignore, matched)
+			t, w := p.sources[src].table, writers[src]
+			row, isChanged, err := change(e, w, src, p.set, p.programs[src], p.ignore, matched)
 			if err != nil {
 				if p.ignore && x.warnError(err) {
 					continue
@@ -693,9 +800,16 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 			}
 			if isChanged {
 				changed++
-				if err := b.Update(t, e.rows[src], row); err != nil {
+				if err := w.update(e.rows[src], row); err != nil {
+					if p.ignore && x.warnError(err) {
+						changed--
+						continue
+					}
 					return err
 				}
+			}
+			if err := w.fire("AFTER", "UPDATE", e.rows[src], row); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -710,11 +824,25 @@ func (p *deletePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 	x.locking = true // in subqueries too
 	b := x.tx.NewBatch()
 	n := uint64(0)
+	writers := map[int]*changer{}
+	active := false
+	for _, src := range p.from {
+		w, err := x.changer(b, p.sources[src].table)
+		if err != nil {
+			return nil, nil, err
+		}
+		writers[src], active = w, active || w.active
+	}
 	once := newRowSet(p.block)
-	err := p.block.run(x, nil, func(e *env, _ []store.Value) error {
+	err := p.block.collected(x, active, func(e *env) error {
 		for _, src := range p.from {
 			if once.add(e, src) {
-				b.Delete(p.sources[src].table, e.rows[src])
+				if err := writers[src].delete(e.rows[src]); err != nil {
+					if p.ignore && x.warnError(err) {
+						continue
+					}
+					return err
+				}
 				n++
 			}
 		}
@@ -724,6 +852,28 @@ func (p *deletePlan) run(x *execution, _ *autoIDs, _ bool) (*mysql.Result, *stor
 		return nil, nil, err
 	}
 	return ok(n, 0), b, nil
+}
+
+// collected runs the block and calls fn for its rows, after the last one was
+// read if active is set because fn changes what the block reads.
+func (b *block) collected(x *execution, active bool, fn func(*env) error) error {
+	if !active {
+		return b.run(x, nil, func(e *env, _ []store.Value) error { return fn(e) })
+	}
+	var all [][]store.Row
+	err := b.run(x, nil, func(e *env, _ []store.Value) error {
+		all = append(all, slices.Clone(e.rows))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, rows := range all {
+		if err := fn(&env{execution: x, rows: rows}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rowSet tells which rows a statement on several tables has already changed,

@@ -18,11 +18,16 @@ type alteration struct {
 	rewrite bool     // stored rows do not fit the new definition
 	keys    []keyDef // indexes to add
 	largest uint64   // AUTO_INCREMENT value given to old rows
+	catalog *store.Catalog
+	renamed map[string]string
 }
 
 func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	schema, name, err := s.tableName(x.Table)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.changeLocked(schema, name); err != nil {
 		return nil, err
 	}
 	var settings tableSettings
@@ -48,13 +53,17 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	if temporary {
 		alter = s.temps.Alter
 	}
+	c, err := s.catalog()
+	if err != nil {
+		return nil, err
+	}
 	var table *store.Table
 	var done *alteration
 	var later []keyDef
 	// Runs again if other DDL statements interfere. Without changes it still
 	// checks that the table exists.
 	err = alter(schema, name, func(t *store.Table) (*store.Change, error) {
-		a := &alteration{design: designOf(t), session: s, old: t}
+		a := &alteration{design: designOf(t), session: s, old: t, catalog: c}
 		settings.apply(a.design)
 		if settings.convert {
 			for _, c := range a.columns {
@@ -69,8 +78,12 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			}
 		}
 		a.rewrite = a.rewrite || temporary && len(a.keys) > 0
-		change, err := a.finish()
+		change, err := a.checked()
 		if err != nil {
+			return nil, err
+		}
+		change.Renamed = a.renamed
+		if err := a.checkAdded(change.Def); err != nil {
 			return nil, err
 		}
 		table, done = change.Def, a
@@ -124,6 +137,33 @@ func (s *Session) alterKeys(n *ast.TableName, keys []keyDef) (*mysql.Result, err
 		return a.finish()
 	})
 	return ok(0, 0), ddlError(err, schema, name)
+}
+
+// checkAdded checks foreign keys that the statement adds.
+func (a *alteration) checkAdded(t *store.Table) error {
+	var added []*store.ForeignKey
+	for i, k := range a.foreign {
+		if k.added {
+			added = append(added, t.ForeignKeys[i])
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	s, schema, name := a.session, a.old.Schema, a.old.Name
+	def := t.Bound(schema, name)
+	if err := s.checkForeign(a.catalog, def, schema, name, added); err != nil || !s.isOn("foreign_key_checks") {
+		return err
+	}
+	for _, k := range added {
+		if slices.ContainsFunc(k.Columns, func(c int) bool { return a.old.Column(def.Columns[c].Name) < 0 }) {
+			continue // a new column
+		}
+		if err := s.checkOrphans(schema, name, def, k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *alteration) apply(spec *ast.AlterTableSpec) error {
@@ -192,6 +232,11 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 				return nil
 			}
 			return missing(spec.OldColumnName.Name.O)
+		}
+		if own, kid := a.usedBy(c); own != nil {
+			return mysql.NewError(1828, "Cannot drop column '"+c.Name+"': needed in a foreign key constraint '"+own.Name+"'")
+		} else if kid != nil {
+			return mysql.NewError(1829, "Cannot drop column '"+c.Name+"': needed in a foreign key constraint '"+kid.Key.Name+"' of table '"+kid.Table.Name+"'")
 		}
 		if by := a.dependent(c); by != "" {
 			return mysql.NewError(3108, "Column '"+c.Name+"' has a generated column dependency.")
@@ -268,8 +313,17 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			}
 			return missing(spec.Name)
 		}
+		if err := a.needed(ix); err != nil {
+			return err
+		}
 		same := func(x *indexDesign) bool { return x == ix }
 		a.indexes, a.fullText = slices.DeleteFunc(a.indexes, same), slices.DeleteFunc(a.fullText, same)
+		return nil
+	case ast.AlterTableDropForeignKey:
+		if !a.hasForeign(spec.Name) {
+			return missing(spec.Name)
+		}
+		a.foreign = slices.DeleteFunc(a.foreign, func(k *foreignDesign) bool { return strings.EqualFold(k.Name, spec.Name) })
 		return nil
 	case ast.AlterTableDropPrimaryKey:
 		if a.primary == nil || a.primary[0].Hidden {
@@ -295,6 +349,20 @@ func (a *alteration) addKey(k *ast.Constraint) error {
 	if k.Tp == ast.ConstraintCheck {
 		a.rewrite = a.rewrite || k.Enforced // checks the rows
 		return a.addCheck(k.Name, k.Expr, k.Enforced)
+	}
+	if k.Tp == ast.ConstraintForeignKey {
+		if a.old.Temporary {
+			return mysql.NewDefaultError(mysql.ER_CANNOT_ADD_FOREIGN)
+		}
+		if err := a.addForeign(k, a.old.Schema); err != nil {
+			return err
+		}
+		if key, needed := a.foreignIndex(k, a.foreign[len(a.foreign)-1]); needed && !slices.ContainsFunc(a.keys, func(o keyDef) bool {
+			return len(o.parts) >= len(key.parts) && slices.EqualFunc(o.parts[:len(key.parts)], key.parts, func(x, y keyPart) bool { return strings.EqualFold(x.name, y.name) })
+		}) {
+			a.keys = append(a.keys, key)
+		}
+		return nil
 	}
 	key, primary, err := constraint(k)
 	if err != nil {
@@ -338,6 +406,13 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 	if !strings.EqualFold(def.Name, c.Name) {
 		if err := a.renameColumn(c, def.Name); err != nil {
 			return err
+		}
+	}
+	if a.session.isOn("foreign_key_checks") && (def.Type != c.Type || def.Unsigned != c.Unsigned || c.Type == store.DecimalType && (def.Length != c.Length || def.Scale != c.Scale)) {
+		if own, kid := a.usedBy(c); own != nil {
+			return mysql.NewError(1832, "Cannot change column '"+c.Name+"': used in a foreign key constraint '"+own.Name+"'")
+		} else if kid != nil {
+			return mysql.NewError(1833, "Cannot change column '"+c.Name+"': used in a foreign key constraint '"+kid.Key.Name+"' of table '"+kid.Table.Schema+"."+kid.Table.Name+"'")
 		}
 	}
 	a.rewrite = a.rewrite || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
@@ -393,6 +468,14 @@ func fits(a, b *store.Column) bool {
 		return a.Unsigned == b.Unsigned && maxInteger(b) >= maxInteger(a)
 	}
 	return a.Type == b.Type && a.Unsigned == b.Unsigned && a.Scale == b.Scale && a.Length <= b.Length
+}
+
+func (a *alteration) checked() (*store.Change, error) {
+	c, err := a.finish()
+	if err == nil {
+		err = checkNames(c.Def)
+	}
+	return c, err
 }
 
 func (a *alteration) finish() (*store.Change, error) {
@@ -499,7 +582,7 @@ func (s *Session) initialValue(c *store.Column) *store.Value {
 	case c.DefaultExpr != "" || c.Generated != "":
 		return nil
 	case c.DefaultNow:
-		v = store.DatetimeValue(s.execution(nil, nil).now, c.Scale)
+		v = s.execution(nil, nil).current(c)
 	case c.Default != nil:
 		v = *c.Default
 	case c.NotNull:

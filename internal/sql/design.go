@@ -24,6 +24,8 @@ type design struct {
 	collation  store.Collation
 	comment    string
 	checks     []*store.Check
+	foreign    []*foreignDesign
+	triggers   []*store.Trigger
 }
 
 type indexDesign struct {
@@ -63,7 +65,7 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func designOf(t *store.Table) *design {
-	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment}
+	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
 	for _, c := range t.Checks {
 		own := *c
 		d.checks = append(d.checks, &own)
@@ -82,6 +84,9 @@ func designOf(t *store.Table) *design {
 	d.primary = at(t.PrimaryKey)
 	for _, ix := range t.Indexes {
 		d.indexes = append(d.indexes, &indexDesign{*ix, at(ix.Columns)})
+	}
+	for _, k := range t.ForeignKeys {
+		d.foreign = append(d.foreign, &foreignDesign{ForeignKey: *k, columns: at(k.Columns)})
 	}
 	for _, ix := range t.FullText {
 		d.fullText = append(d.fullText, &indexDesign{*ix, at(ix.Columns)})
@@ -269,8 +274,6 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 			return mysql.NewError(3152, "JSON column '"+c.Name+"' supports indexing only via generated columns on a specified JSON path.")
 		case c.Type == store.Text:
 			return mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, c.Name)
-		case c.Type == store.DecimalType && c.Length > 18:
-			return unsupported("keys on DECIMAL columns with more than 18 digits")
 		case c.Type.IsText():
 			size += c.Length * charSize(c)
 		default:
@@ -292,7 +295,7 @@ func charSize(c *store.Column) int {
 
 // table returns the finished definition.
 func (d *design) table() (*store.Table, error) {
-	t := &store.Table{Collation: d.collation, Comment: d.comment, Checks: d.checks, Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
+	t := &store.Table{Collation: d.collation, Comment: d.comment, Checks: d.checks, Triggers: d.triggers, Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
 	at := func(cols []*store.Column) (out []int) {
 		for _, c := range cols {
 			out = append(out, slices.Index(d.columns, c))
@@ -310,6 +313,11 @@ func (d *design) table() (*store.Table, error) {
 		def := ix.Index
 		def.Columns = at(ix.columns)
 		t.Indexes = append(t.Indexes, &def)
+	}
+	for _, k := range d.foreign {
+		def := k.ForeignKey
+		def.Columns = at(k.columns)
+		t.ForeignKeys = append(t.ForeignKeys, &def)
 	}
 	for _, ix := range d.fullText {
 		def := ix.Index

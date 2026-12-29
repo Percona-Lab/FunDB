@@ -1,0 +1,239 @@
+package sql
+
+import (
+	"runtime"
+	"runtime/metrics"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// interrupt ends what a session is doing. It works once, a new one takes its
+// place for the next statement.
+type interrupt struct {
+	done   chan struct{}
+	once   sync.Once
+	reason error
+}
+
+func newInterrupt() *interrupt { return &interrupt{done: make(chan struct{})} }
+
+func (i *interrupt) stop(reason error) {
+	i.once.Do(func() {
+		i.reason = reason
+		close(i.done)
+	})
+}
+
+// activity is the statement a client waits for.
+type activity struct {
+	query string
+	since time.Time
+}
+
+// begin notes what the client asked for. The function it returns ends that.
+func (s *Session) working(query string) func() {
+	if s.activity.Load() != nil { // part of several statements
+		return func() {}
+	}
+	select {
+	case <-s.interrupt.Load().done:
+		if !s.killed.Load() {
+			s.interrupt.Store(newInterrupt())
+		}
+	default:
+	}
+	s.activity.Store(&activity{query, time.Now()})
+	return func() { s.activity.Store(nil) }
+}
+
+// interrupted returns the error for a statement that has to end early.
+func (s *Session) interrupted() error {
+	i := s.interrupt.Load()
+	select {
+	case <-i.done:
+		return i.reason
+	default:
+		return nil
+	}
+}
+
+// Kill ends the running statement and, with all, the connection.
+func (s *Session) Kill(all bool) {
+	reason := mysql.NewDefaultError(mysql.ER_QUERY_INTERRUPTED)
+	if all {
+		s.killed.Store(true)
+		s.interrupt.Load().stop(reason)
+		if s.Hangup != nil && s.activity.Load() == nil {
+			s.Hangup()
+		}
+	} else if s.activity.Load() != nil {
+		s.interrupt.Load().stop(reason)
+	}
+}
+
+// Killed reports whether the connection has to end.
+func (s *Session) Killed() bool { return s.killed.Load() }
+
+// Busy tells for how long the client has been waiting.
+func (s *Session) Busy() time.Duration {
+	if a := s.activity.Load(); a != nil {
+		return time.Since(a.since)
+	}
+	return 0
+}
+
+// limited stops a SELECT after max_execution_time.
+func (s *Session) limited() (cancel func()) {
+	ms, err := s.number("max_execution_time")
+	if err != nil || ms == 0 {
+		return func() {}
+	}
+	i := s.interrupt.Load()
+	t := time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
+		i.stop(errTimeUp)
+	})
+	return func() { t.Stop() }
+}
+
+var errTimeUp = mysql.NewError(3024, "Query execution was interrupted, maximum statement execution time exceeded")
+
+// memoryStep is after how much new data a statement looks at the heap.
+const memoryStep = 32 << 20
+
+// grow tells that the statement keeps n more bytes. That is only an estimate,
+// what counts is the size of the server's heap: a statement that adds to it
+// ends when it is too large.
+func (x *execution) grow(n int) error {
+	if x.kept.Add(int64(n)) < memoryStep {
+		return nil
+	}
+	x.kept.Store(0)
+	limit := x.session.global.Memory
+	if limit == 0 || heapSize() < limit {
+		return nil
+	}
+	runtime.GC()
+	if heapSize() < limit {
+		return nil
+	}
+	return mysql.NewError(3170, "Memory capacity of "+itoa(int(limit))+" bytes for 'the server' exceeded. The statement needs too much of it.")
+}
+
+func heapSize() int64 {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample)
+	return int64(sample[0].Value.Uint64())
+}
+
+// keep is grow for rows.
+func (x *execution) keep(rows ...[]store.Value) error {
+	n := 0
+	for _, r := range rows {
+		n += 48 + 48*len(r)
+		for _, v := range r {
+			n += len(v.S)
+		}
+	}
+	return x.grow(n)
+}
+
+func (x *execution) keepJoined(rows []store.Row) error {
+	n := 64
+	for _, r := range rows {
+		n += 48 + 48*len(r)
+		for _, v := range r {
+			n += len(v.S)
+		}
+	}
+	return x.grow(n)
+}
+
+// check is for loops that may go on for long.
+func (x *execution) check() error { return x.session.interrupted() }
+
+// tooLong returns NULL with a warning for texts a client could not get.
+func (x *execution) tooLong(function string) store.Value {
+	x.warn("Warning", mysql.ER_WARN_ALLOWED_PACKET_OVERFLOWED, "Result of "+function+"() was larger than max_allowed_packet ("+itoa(MaxAllowedPacket)+") - truncated")
+	return store.Value{}
+}
+
+// sessions are the connections to this server.
+type sessions struct {
+	mu   sync.Mutex
+	byID map[uint32]*Session
+}
+
+func (l *sessions) add(s *Session) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byID == nil {
+		l.byID = map[uint32]*Session{}
+	}
+	l.byID[s.conn.ConnectionID()] = s
+}
+
+func (l *sessions) remove(s *Session) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.byID, s.conn.ConnectionID())
+}
+
+func (l *sessions) list() (out []*Session) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.byID {
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b *Session) int { return int(a.conn.ConnectionID()) - int(b.conn.ConnectionID()) })
+	return out
+}
+
+// kill runs KILL.
+func (s *Session) kill(x *ast.KillStmt) (*mysql.Result, error) {
+	id := x.ConnectionID
+	if x.Expr != nil {
+		v, err := s.evaluate(x.Expr)
+		if err != nil {
+			return nil, err
+		}
+		id = uint64(v.Float())
+	}
+	for _, o := range s.global.sessions.list() {
+		if uint64(o.conn.ConnectionID()) == id {
+			o.Kill(!x.Query)
+			if err := s.interrupted(); err != nil {
+				return nil, err
+			}
+			return ok(0, 0), nil
+		}
+	}
+	return nil, mysql.NewError(mysql.ER_NO_SUCH_THREAD, "Unknown thread id: "+itoa(int(id)))
+}
+
+// processes lists the connections to this server.
+func (s *Session) processes(full bool) (rows []store.Row) {
+	for _, o := range s.global.sessions.list() {
+		var schema, info any
+		if n := o.shownSchema.Load(); n != nil && *n != "" {
+			schema = *n
+		}
+		command, state, seconds := "Sleep", "", 0
+		if a := o.activity.Load(); a != nil {
+			command, state, seconds = "Query", "executing", int(time.Since(a.since).Seconds())
+			q := a.query
+			if r := []rune(q); !full && len(r) > 100 {
+				q = string(r[:100])
+			}
+			info = strings.TrimSpace(q)
+		}
+		rows = append(rows, listed(int(o.conn.ConnectionID()), o.conn.GetUser(), o.conn.RemoteAddr().String(), schema, command, seconds, state, info))
+	}
+	return rows
+}

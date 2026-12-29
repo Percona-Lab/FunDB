@@ -2,6 +2,7 @@ package sql
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,15 @@ type Settings struct {
 	// values are what SET GLOBAL has changed since the server started. New
 	// sessions start with them.
 	values sync.Map // string to store.Value
+	locks  tableLocks
+	// Memory is how large the heap may be before statements that need more
+	// fail, 0 for any size.
+	Memory   int64
+	sessions sessions
 }
+
+// Sessions returns the sessions with a connection.
+func (g *Settings) Sessions() []*Session { return g.sessions.list() }
 
 // sysVar describes a system variable.
 type sysVar struct {
@@ -85,7 +94,6 @@ func init() {
 	fixed("lc_time_names", str("en_US"))
 	fixed("div_precision_increment", store.IntValue(4))
 	fixed("block_encryption_mode", str("aes-128-ecb"))
-	fixed("max_error_count", store.IntValue(maxDiagnostics))
 	fixed("have_ssl", str("DISABLED"))
 	for _, n := range []string{"version", "version_comment", "version_compile_os", "version_compile_machine", "protocol_version",
 		"lower_case_table_names", "system_time_zone", "license", "character_set_system", "have_ssl"} {
@@ -150,6 +158,8 @@ func init() {
 	text("transaction_isolation", "REPEATABLE-READ")
 	text("tx_isolation", "REPEATABLE-READ")
 	text("time_zone", "SYSTEM")
+	text("completion_type", "NO_CHAIN")
+	count("max_error_count", 1024, 0, 65535)
 	text("collation_connection", collationName)
 	text("collation_database", collationName)
 	text("default_collation_for_utf8mb4", collationName)
@@ -190,10 +200,9 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "autocommit":
 		return boolean(s.autocommit), nil
 	case "transaction_isolation", "tx_isolation":
-		if s.serializable {
-			return store.StringValue("SERIALIZABLE"), nil
-		}
-		return v.value, nil
+		return store.StringValue(s.isolation), nil
+	case "transaction_read_only", "tx_read_only":
+		return boolean(s.readOnly), nil
 	case "collation_connection":
 		return store.StringValue(s.collation), nil
 	case "sql_mode":
@@ -380,7 +389,14 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		if s.txn != nil {
 			return mysql.NewDefaultError(mysql.ER_CANT_CHANGE_TX_CHARACTERISTICS)
 		}
-		return unsupported("SET TRANSACTION for a single transaction; use SET SESSION TRANSACTION")
+		s.next = strings.ToUpper(val.String())
+		return nil
+	case !global && (name == "tx_read_only" || name == "transaction_read_only") && s.once:
+		if s.txn != nil {
+			return mysql.NewDefaultError(mysql.ER_CANT_CHANGE_TX_CHARACTERISTICS)
+		}
+		s.nextReadOnly = val.String() == "1" || strings.EqualFold(val.String(), "ON")
+		return nil
 	case v == nil:
 		return mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	case global && v.scope == 's':
@@ -401,6 +417,16 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 			return err
 		}
 	}
+	if name == "completion_type" {
+		i := slices.Index(completionTypes, strings.ToUpper(val.String()))
+		if val.IsInteger() && val.N < 3 {
+			i = int(val.N)
+		}
+		if i < 0 {
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+		}
+		val = store.StringValue(completionTypes[i])
+	}
 	if v.fixed {
 		if strings.EqualFold(v.value.String(), val.String()) {
 			return nil // clients often set what is already the case
@@ -410,8 +436,14 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 	if global {
 		return s.setGlobal(name, val)
 	}
+	if name == "tx_isolation" {
+		name = "transaction_isolation"
+	}
 	return s.setSession(name, val, dflt)
 }
+
+// completionTypes are the values of completion_type.
+var completionTypes = []string{"NO_CHAIN", "CHAIN", "RELEASE"}
 
 func (s *Session) setGlobal(name string, val store.Value) error {
 	switch name {
@@ -424,7 +456,18 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 			return err
 		}
 		val = store.StringValue(m.text)
-	case "autocommit", "transaction_isolation", "tx_isolation", "time_zone", "collation_connection", "collation_database",
+	case "transaction_isolation", "tx_isolation":
+		switch strings.ToUpper(val.String()) {
+		case "REPEATABLE-READ", "SERIALIZABLE", "READ-COMMITTED", "READ-UNCOMMITTED":
+			s.global.values.Store("transaction_isolation", store.StringValue(strings.ToUpper(val.String())))
+			return nil
+		}
+		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+	case "time_zone":
+		if _, known := zoneNamed(val.String()); !known {
+			return mysql.NewDefaultError(mysql.ER_UNKNOWN_TIME_ZONE, val.String())
+		}
+	case "autocommit", "collation_connection", "collation_database",
 		"character_set_client", "character_set_connection", "character_set_results", "default_collation_for_utf8mb4":
 		if strings.EqualFold(val.String(), s.global.value(name).String()) {
 			return nil
@@ -460,16 +503,9 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		}
 		return nil
 	case "transaction_isolation", "tx_isolation":
-		if s.txn != nil {
-			return mysql.NewDefaultError(mysql.ER_CANT_CHANGE_TX_CHARACTERISTICS)
-		}
-		switch strings.ToUpper(text) {
-		case "REPEATABLE-READ":
-			s.serializable = false
-		case "SERIALIZABLE":
-			s.serializable = true
-		case "READ-COMMITTED", "READ-UNCOMMITTED":
-			return unsupported("isolation levels below REPEATABLE READ")
+		switch text = strings.ToUpper(text); text {
+		case "REPEATABLE-READ", "SERIALIZABLE", "READ-COMMITTED", "READ-UNCOMMITTED":
+			s.isolation = text
 		default:
 			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, text)
 		}
@@ -489,9 +525,7 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		s.bulkLoad = val.N != 0
 		return nil
 	case "transaction_read_only", "tx_read_only":
-		if val.N != 0 {
-			return unsupported("read-only transactions")
-		}
+		s.readOnly = val.N != 0
 		return nil
 	case "collation_connection":
 		c, known := collationFor(text)
@@ -517,11 +551,11 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		}
 		return unsupported("changing the variable " + name)
 	case "time_zone":
-		if text == "SYSTEM" || strings.EqualFold(text, "UTC") || text == "+00:00" || text == "-00:00" {
-			s.settings[name] = val
-			return nil
+		if err := s.setZone(text); err != nil {
+			return err
 		}
-		return unsupported("changing the variable time_zone")
+		s.settings[name] = val
+		return nil
 	case "default_storage_engine", "default_tmp_storage_engine":
 		return nil // there is only one, whatever CREATE TABLE says
 	case "sql_quote_show_create", "sql_safe_updates", "sql_auto_is_null", "sql_big_selects":

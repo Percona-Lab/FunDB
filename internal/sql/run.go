@@ -123,6 +123,9 @@ func (r *running) scan(fn func() error) error {
 	}
 	var window [][]store.Row
 	err := r.joined(func() error {
+		if err := r.env.check(); err != nil {
+			return err
+		}
 		if window = append(window, slices.Clone(r.env.rows)); len(window) < size {
 			return nil
 		}
@@ -153,10 +156,20 @@ func (r *running) evaluate(window [][]store.Row, fn func() error) error {
 		}
 		return res
 	}
+	if r.env.serial {
+		for i := range window {
+			if results[i] = one(i); results[i].err != nil {
+				break
+			}
+		}
+	}
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	var crash atomic.Value
 	for range min(len(window), 128) {
+		if r.env.serial {
+			break
+		}
 		wg.Go(func() {
 			defer func() {
 				if p := recover(); p != nil {
@@ -238,6 +251,9 @@ func (r *running) single(fn func() error) error {
 		if row == nil || err != nil {
 			return err
 		}
+		if err := r.env.check(); err != nil {
+			return err
+		}
 		r.env.rows[0] = row
 		if ok, err := allHold(where, r.env); err != nil {
 			return err
@@ -281,7 +297,7 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 		o.Do(func() {
 			o.err = src.derived.run(r.env.execution, nil, func(_ *env, vals []store.Value) error {
 				o.rows = append(o.rows, slices.Clone(vals))
-				return nil
+				return r.env.keep(vals)
 			})
 		})
 		for _, row := range o.rows {
@@ -293,7 +309,7 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 	}
 	err = src.derived.run(r.env.execution, outer, func(_ *env, vals []store.Value) error {
 		rows = append(rows, slices.Clone(vals))
-		return nil
+		return r.env.keep(vals)
 	})
 	return rows, err
 }
@@ -312,6 +328,9 @@ func (o *onceRows) match(r *running, src *source) (*reader, error) {
 				break
 			}
 			o.rows = append(o.rows, row)
+			if err = r.env.keep(row); err == nil {
+				err = r.env.check()
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -395,6 +414,9 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 			if row == nil {
 				break
 			}
+			if err := r.env.check(); err != nil {
+				return err
+			}
 			rows[n] = row
 			r.env.rows = rows
 			ok, err := allHold(matching, r.env)
@@ -464,7 +486,7 @@ func (s *sink) add() error {
 	}
 	if s.windows != nil {
 		s.waiting = append(s.waiting, windowRow{rows: slices.Clone(s.env.rows), aggs: slices.Clone(s.env.aggs), level: s.env.level})
-		return nil
+		return s.env.keepJoined(s.env.rows)
 	}
 	return s.output()
 }
@@ -488,6 +510,9 @@ func (s *sink) output() error {
 			return nil
 		}
 		s.seen[string(s.scratch)] = struct{}{}
+		if err := s.env.grow(len(s.scratch) + 32); err != nil {
+			return err
+		}
 	}
 	// The path to the rows was planned to give ORDER BY's order, but cannot
 	// do so if an index condition turned out not to fit the index.
@@ -501,7 +526,10 @@ func (s *sink) output() error {
 			key = appendWeight(key, k.coerce(v), k.desc)
 		}
 		s.kept = append(s.kept, keptRow{key, slices.Clone(s.env.rows), slices.Clone(s.vals)})
-		return nil
+		if err := s.env.keep(s.vals); err != nil {
+			return err
+		}
+		return s.env.keepJoined(s.env.rows)
 	}
 	return s.pass()
 }
@@ -589,6 +617,9 @@ func (r *running) groups(possible bool, out *sink) error {
 				if g = byKey[string(key)]; g == nil {
 					g = add(slices.Clone(r.env.rows))
 					byKey[string(key)] = g
+					if err := r.env.keepJoined(g.rows); err != nil {
+						return err
+					}
 				}
 			} else if g.rows == nil {
 				g.rows = slices.Clone(r.env.rows)

@@ -446,14 +446,14 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"SELECT * FROM t FOR UPDATE SKIP LOCKED", "CREATE TABLE x (id INT PRIMARY KEY, v INT, FOREIGN KEY (v) REFERENCES t(id))",
-		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1",
-		"CREATE PROCEDURE x() SELECT 1", "LOCK TABLES t READ",
-		"SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", "SELECT 1; SELECT 2", "SAVEPOINT a", "EXPLAIN SELECT 1",
+		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1", "SELECT GET_LOCK('a', 1)", "FLUSH TABLES WITH READ LOCK", "EXPLAIN SELECT 1",
+		"CREATE TABLE x (id INT PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 2",
 	} {
 		fails(t, c, 1235, q)
 	}
 	fails(t, c, 1064, "SELEC 1")
+	fails(t, c, 1064, "SELECT 1; SELECT 2")
+	fails(t, c, 1305, "SELECT nothing(1)")
 	fails(t, c, 1170, "CREATE TABLE x (s TEXT, PRIMARY KEY (s))")
 	fails(t, c, 1071, "CREATE TABLE x (s VARCHAR(1000) PRIMARY KEY)")
 	fails(t, c, 1140, "SELECT id, SUM(v) FROM t")

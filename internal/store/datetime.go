@@ -78,6 +78,25 @@ func ParseExactDatetime(s string, scale int) (Value, bool) {
 	return v, ok && strings.TrimSpace(rest) == ""
 }
 
+// ParseLooseDatetime is ParseDatetime for SQL modes that allow a month or day of
+// zero or, if invalid is set, days that a month does not have. It also returns
+// what follows the last number.
+func ParseLooseDatetime(s string, scale int, invalid bool) (Value, string, bool) {
+	v, rest, ok := parseTime(s, scale)
+	if ok || v.K != Datetime || strings.TrimSpace(rest) != "" {
+		return v, rest, ok
+	}
+	f := v.Fields()
+	return v, rest, f[1] == 0 || f[2] == 0 || invalid
+}
+
+// IsRealDate reports whether v is a day of the calendar.
+func (v Value) IsRealDate() bool {
+	f := v.Fields()
+	return f[1] > 0 && f[2] > 0 && (f[2] <= 28 || v.Time().Day() == f[2])
+}
+
+// parseTime returns a value that is no day of the calendar along with false.
 func parseTime(s string, scale int) (v Value, rest string, ok bool) {
 	isDigit := func(i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
 	s = strings.TrimSpace(s)
@@ -154,7 +173,11 @@ func parseTime(s string, scale int) (v Value, rest string, ok bool) {
 	}
 	t := time.Date(f[0], time.Month(f[1]), f[2], f[3], f[4], f[5], us*1000, time.UTC)
 	if f[1] == 0 || f[2] == 0 || us < 1e6 && t.Day() != f[2] {
-		return v, rest, false // such as 2026-02-30
+		n := uint64(f[0]) // such as 2026-02-30
+		for i, bits := range [...]int{4, 5, 5, 6, 6} {
+			n = n<<bits | uint64(f[i+1])
+		}
+		return Value{K: Datetime, Scale: uint8(scale), N: n << 20}, rest, false
 	}
 	if fields == 6 && rest != "" && (rest[0] == '+' || rest[0] == '-') {
 		zone, err := time.Parse("-07:00", rest)

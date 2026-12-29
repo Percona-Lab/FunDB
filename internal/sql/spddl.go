@@ -1,0 +1,704 @@
+package sql
+
+import (
+	"cmp"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// custom is a statement that the parser library does not know.
+type custom struct {
+	*ast.DoStmt
+	kind   string // PROCEDURE, FUNCTION, TRIGGER or nothing
+	create bool
+	keep   bool // it reads the diagnostics, which it therefore keeps
+	ddl    bool
+	run    func(s *Session, binary bool) (*mysql.Result, error)
+}
+
+func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
+	return &custom{DoStmt: &ast.DoStmt{}, run: run}
+}
+
+// parseCustom parses statements about stored programs. It returns nil if text
+// is none, and else how much of the text the statement takes.
+func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
+	first := (&lexer{text: text}).next()
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR") {
+		return nil, 0, nil
+	}
+	p := newSpParser(s, text)
+	p.prog = &spProgram{}
+	p.push()
+	err = p.parse(func() { st = p.custom() })
+	return st, p.peek().at, err
+}
+
+func (p *spParser) custom() *custom {
+	start := p.i
+	switch t := p.next(); {
+	case t.is("CREATE"):
+		definer := p.s.user() + "@%"
+		if p.accept("DEFINER", "=") {
+			if p.accept("CURRENT_USER") {
+				if p.accept("(") {
+					p.expect(")")
+				}
+			} else {
+				name := p.next()
+				definer = userName(name.text)
+				if host := p.peek(); host.kind == 'v' {
+					definer += "@" + userName(host.text)
+					p.i++
+				} else {
+					definer += "@%"
+				}
+			}
+		}
+		kind := strings.ToUpper(p.next().text)
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+			return nil
+		}
+		quiet := p.accept("IF", "NOT", "EXISTS")
+		if kind == "TRIGGER" {
+			return p.createTrigger(definer, quiet)
+		}
+		return p.createRoutine(kind, definer, quiet)
+	case t.is("DROP"):
+		kind := strings.ToUpper(p.next().text)
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+			return nil
+		}
+		quiet := p.accept("IF", "EXISTS")
+		schema, name := p.qualified()
+		p.end()
+		c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) { return s.dropProgram(kind, schema, name, quiet) })
+		c.kind, c.ddl = kind, true
+		return c
+	case t.is("LOCK"), t.is("UNLOCK"):
+		if !p.accept("TABLES") && !p.accept("TABLE") {
+			return nil
+		}
+		return p.lockTables(t.is("LOCK"))
+	case t.is("ANALYZE"), t.is("OPTIMIZE"), t.is("CHECK"), t.is("REPAIR"):
+		return p.maintenance(strings.ToLower(t.text))
+	case t.is("ALTER"):
+		if c := p.alterView(); c != nil {
+			return c
+		}
+		kind := strings.ToUpper(p.next().text)
+		if kind != store.Procedure && kind != store.Function {
+			return nil
+		}
+		schema, name := p.qualified()
+		var given store.Routine
+		p.characteristics(&given)
+		p.end()
+		c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+			c, err := s.catalog()
+			if err != nil {
+				return nil, err
+			}
+			old := c.Routine(schema, kind, name)
+			if old == nil {
+				return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, schema+"."+name)
+			}
+			def := *old
+			def.Altered = s.now().UTC().Truncate(time.Second)
+			if given.Characteristics != "" {
+				if given.Access != "" {
+					def.Access = given.Access
+				}
+				if given.Comment != "" {
+					def.Comment = given.Comment
+				}
+				if given.Security != "" {
+					def.Security = given.Security
+				}
+			}
+			return ok(0, 0), toMySQL(s.db.PutRoutine(def, true))
+		})
+		c.kind, c.ddl = kind, true
+		return c
+	case t.is("SHOW"):
+		if !p.accept("CREATE") {
+			return nil
+		}
+		kind := strings.ToUpper(p.next().text)
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+			return nil
+		}
+		schema, name := p.qualified()
+		p.end()
+		return customStatement(func(s *Session, binary bool) (*mysql.Result, error) { return s.showProgram(kind, schema, name, binary) })
+	case t.is("SIGNAL"), t.is("RESIGNAL"), t.is("GET") && p.peek().isOne("DIAGNOSTICS", "CURRENT", "STACKED"):
+		p.i = start
+		n := p.statement()
+		p.end()
+		c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+			_, err := n.run(&spRun{s, &spFrame{spProgram: &spProgram{}}})
+			return ok(0, 0), err
+		})
+		c.keep = !t.is("SIGNAL")
+		return c
+	}
+	return nil
+}
+
+func (p *spParser) end() {
+	if t := p.peek(); t.kind != 0 && t.text != ";" {
+		p.syntax()
+	}
+}
+
+func (s *Session) user() string {
+	if s.conn == nil {
+		return "root"
+	}
+	return s.conn.GetUser()
+}
+
+// characteristics reads what stands between the parameters and the body.
+func (p *spParser) characteristics(r *store.Routine) {
+	start := p.peek().at
+	for {
+		switch {
+		case p.accept("COMMENT"):
+			r.Comment = p.quoted()
+		case p.accept("LANGUAGE"):
+			p.expect("SQL")
+		case p.accept("NOT", "DETERMINISTIC"):
+			r.Deterministic = false
+		case p.accept("DETERMINISTIC"):
+			r.Deterministic = true
+		case p.accept("CONTAINS", "SQL"):
+			r.Access = "CONTAINS SQL"
+		case p.accept("NO", "SQL"):
+			r.Access = "NO SQL"
+		case p.accept("READS", "SQL", "DATA"):
+			r.Access = "READS SQL DATA"
+		case p.accept("MODIFIES", "SQL", "DATA"):
+			r.Access = "MODIFIES SQL DATA"
+		case p.accept("SQL", "SECURITY"):
+			t := p.next()
+			if !t.isOne("DEFINER", "INVOKER") {
+				p.i--
+				p.syntax()
+			}
+			r.Security = strings.ToUpper(t.text)
+		default:
+			r.Characteristics = strings.TrimSpace(p.text[start:p.peek().at])
+			return
+		}
+	}
+}
+
+// evaluateText returns the value of a literal.
+func (s *Session) evaluateText(text string) (store.Value, error) {
+	nodes, err := s.parseSQL("SELECT " + text)
+	if err != nil {
+		return store.Value{}, syntaxError(text)
+	}
+	return s.evaluate(nodes[0].(*ast.SelectStmt).Fields.Fields[0].Expr)
+}
+
+// alterView reads ALTER VIEW, which is like CREATE OR REPLACE VIEW, except that
+// the view must exist.
+func (p *spParser) alterView() *custom {
+	start, from := p.i, p.peek().at
+	for !p.accept("VIEW") {
+		if t := p.peek(); t.kind == 0 || !t.isOne("ALGORITHM", "DEFINER", "SQL", "=", "@") && !p.at(-1).isOne("=", "SQL", "SECURITY", "@", "UNDEFINED", "MERGE", "TEMPTABLE", "DEFINER", "INVOKER") && t.kind != 'v' {
+			p.i = start
+			return nil
+		}
+		p.i++
+	}
+	schema, name := p.qualified()
+	st, err := p.s.parse("CREATE OR REPLACE " + p.text[from:])
+	if err != nil {
+		p.fail(err)
+	}
+	view := st.node.(*ast.CreateViewStmt)
+	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		switch t := c.Table(schema, name); {
+		case t == nil:
+			return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
+		case t.View == nil:
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_OBJECT, schema, name, "VIEW")
+		}
+		return s.createView(view)
+	})
+	for p.peek().kind != 0 && p.peek().text != ";" {
+		p.i++
+	}
+	c.kind, c.ddl = "VIEW", true
+	return c
+}
+
+// maintenance reads statements that look after tables, for which there is
+// nothing to do in FunDB.
+func (p *spParser) maintenance(what string) *custom {
+	if !p.accept("LOCAL") {
+		p.accept("NO_WRITE_TO_BINLOG")
+	}
+	if !p.accept("TABLES") {
+		p.expect("TABLE")
+	}
+	var names [][2]string
+	for {
+		schema, name := p.qualified()
+		names = append(names, [2]string{schema, name})
+		if !p.accept(",") {
+			break
+		}
+	}
+	for p.peek().isOne("FOR", "UPGRADE", "QUICK", "FAST", "MEDIUM", "EXTENDED", "CHANGED", "USE_FRM") {
+		p.i++
+	}
+	if t := p.peek(); t.isOne("UPDATE", "DROP", "PARTITION") {
+		p.fail(unsupported("this form of " + strings.ToUpper(what) + " TABLE"))
+	}
+	p.end()
+	c := customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
+		c, err := s.catalog()
+		if err != nil {
+			return nil, err
+		}
+		var rows []store.Row
+		for _, n := range names {
+			full := n[0] + "." + n[1]
+			t := c.Table(n[0], n[1])
+			switch {
+			case t == nil:
+				rows = append(rows, listed(full, what, "Error", "Table '"+full+"' doesn't exist"), listed(full, what, "status", "Operation failed"))
+				continue
+			case t.View != nil && what != "check":
+				rows = append(rows, listed(full, what, "Error", "'"+full+"' is not BASE TABLE"), listed(full, what, "status", "Operation failed"))
+				continue
+			case what == "optimize":
+				rows = append(rows, listed(full, what, "note", "Table does not support optimize, doing recreate + analyze instead"))
+			case what == "repair":
+				rows = append(rows, listed(full, what, "note", "The storage engine for the table doesn't support repair"))
+				continue
+			}
+			rows = append(rows, listed(full, what, "status", "OK"))
+		}
+		return s.list(fixed("Table Op Msg_type Msg_text", rows), &ast.ShowStmt{}, nil, binary)
+	})
+	c.kind, c.ddl = strings.ToUpper(what), true
+	return c
+}
+
+func (p *spParser) lockTables(lock bool) *custom {
+	if !lock {
+		p.end()
+		c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+			if s.locked == nil {
+				return ok(0, 0), nil
+			}
+			err := s.endTxn(true)
+			s.unlockTables()
+			return ok(0, 0), err
+		})
+		c.kind = "UNLOCK"
+		return c
+	}
+	var want []lockedTable
+	for {
+		schema, name := p.qualified()
+		l := lockedTable{schema: schema, name: name, alias: name}
+		if p.accept("AS") || !p.peek().isOne("READ", "WRITE", "LOW_PRIORITY") {
+			l.alias = p.name()
+		}
+		if p.accept("READ") {
+			p.accept("LOCAL")
+		} else {
+			p.accept("LOW_PRIORITY")
+			p.expect("WRITE")
+			l.write = true
+		}
+		want = append(want, l)
+		if !p.accept(",") {
+			break
+		}
+	}
+	p.end()
+	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) { return ok(0, 0), s.lockTables(want) })
+	c.kind = "LOCK"
+	return c
+}
+
+func (p *spParser) longName(name string) {
+	if len([]rune(name)) > 64 {
+		p.fail(mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, name))
+	}
+}
+
+func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
+	schema, name := p.qualified()
+	p.longName(name)
+	if name == "" || strings.HasSuffix(name, " ") {
+		p.failWith(1458, "Incorrect routine name '"+name+"'")
+	}
+	if schema == "" || strings.HasSuffix(schema, " ") {
+		p.fail(mysql.NewDefaultError(mysql.ER_WRONG_DB_NAME, schema))
+	}
+	def := store.Routine{Schema: schema, Kind: kind, Name: name, Definer: definer, Collation: p.s.collation, Security: "DEFINER", Access: "CONTAINS SQL"}
+	p.prog.name, p.prog.kind = schema+"."+name, kind
+	def.Params = p.parameters()
+	if kind == store.Function {
+		p.expect("RETURNS")
+		start := p.peek().at
+		p.prog.returns = p.typed(name)
+		def.Returns = strings.TrimSpace(p.text[start:p.peek().at])
+	}
+	p.characteristics(&def)
+	def.Body = p.body()
+	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		def.Mode = s.modeText()
+		def.Created = s.now().UTC().Truncate(time.Second)
+		def.Altered = def.Created
+		err := s.db.PutRoutine(def, false)
+		switch {
+		case errors.Is(err, store.ErrRoutineExists):
+			exists := mysql.NewDefaultError(mysql.ER_SP_ALREADY_EXISTS, kind, name)
+			if !quiet {
+				return nil, exists
+			}
+			s.note("Note", exists.Code, exists.Message)
+		case err != nil:
+			return nil, ddlError(err, schema, name)
+		}
+		return ok(0, 0), nil
+	})
+	c.kind, c.create, c.ddl = kind, true, true
+	return c
+}
+
+func (s *Session) modeText() string {
+	v, err := s.systemVar("sql_mode", false)
+	if err != nil {
+		return ""
+	}
+	return v.String()
+}
+
+func (p *spParser) createTrigger(definer string, quiet bool) *custom {
+	name := p.name()
+	explicit := ""
+	if p.accept(".") {
+		explicit, name = name, p.name()
+	}
+	p.longName(name)
+	g := store.Trigger{Name: name, Definer: definer}
+	if t := p.next(); t.isOne("BEFORE", "AFTER") {
+		g.Timing = strings.ToUpper(t.text)
+	} else {
+		p.i--
+		p.syntax()
+	}
+	if t := p.next(); t.isOne("INSERT", "UPDATE", "DELETE") {
+		g.Event = strings.ToUpper(t.text)
+	} else {
+		p.i--
+		p.syntax()
+	}
+	p.expect("ON")
+	schema, table := p.qualified()
+	if explicit != "" && explicit != schema {
+		p.failWith(1435, "Trigger in wrong schema")
+	}
+	p.expect("FOR", "EACH", "ROW")
+	relative, after := "", false
+	if t := p.peek(); t.isOne("FOLLOWS", "PRECEDES") {
+		p.i++
+		relative, after = p.name(), t.is("FOLLOWS")
+	}
+	c, err := p.s.catalog()
+	if err != nil {
+		p.fail(err)
+	}
+	if c.Schemas[schema] == nil {
+		p.fail(mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema))
+	}
+	t := c.Table(schema, table)
+	switch {
+	case t == nil:
+		// The body is parsed later, when the statement fails anyway.
+		p.fail(mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, table))
+	case t.View != nil:
+		p.failWith(1347, "'"+schema+"."+table+"' is not BASE TABLE")
+	case t.Temporary:
+		p.failWith(1361, "Trigger's '"+table+"' is view or temporary table")
+	}
+	p.prog.name, p.prog.kind, p.prog.table, p.prog.timing, p.prog.event = schema+"."+name, "TRIGGER", t, g.Timing, g.Event
+	from := p.i
+	g.Body = p.body()
+	p.checkRows(from)
+	st := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		g.Mode, g.Collation, g.Created = s.modeText(), s.collation, s.now().UTC()
+		err := s.db.CreateTrigger(schema, table, g, func(all []*store.Trigger) (int, error) {
+			if relative == "" {
+				return len(all), nil
+			}
+			i := slices.IndexFunc(all, func(o *store.Trigger) bool { return o.Name == relative && o.Timing == g.Timing && o.Event == g.Event })
+			if i < 0 {
+				return 0, mysql.NewError(3011, "Referenced trigger '"+relative+"' for the given action time and event type does not exist.")
+			}
+			if after {
+				i++
+			}
+			return i, nil
+		})
+		if errors.Is(err, store.ErrTriggerExists) {
+			if !quiet {
+				return nil, mysql.NewDefaultError(mysql.ER_TRG_ALREADY_EXISTS)
+			}
+			s.note("Note", mysql.ER_TRG_ALREADY_EXISTS, "Trigger already exists")
+			err = nil
+		}
+		if err != nil {
+			return nil, ddlError(err, schema, table)
+		}
+		return ok(0, 0), nil
+	})
+	st.kind, st.create, st.ddl = "TRIGGER", true, true
+	return st
+}
+
+// checkRows finds references to NEW and OLD that are not possible.
+func (p *spParser) checkRows(from int) {
+	for i := from; i < p.i; i++ {
+		row, dot, col := p.toks[i], p.toks[i+1], p.toks[min(i+2, len(p.toks)-1)]
+		if !row.isOne("NEW", "OLD") || dot.text != "." || i > 0 && p.toks[i-1].text == "." {
+			continue
+		}
+		name := strings.ToUpper(row.text)
+		if name == "NEW" && p.prog.event == "DELETE" || name == "OLD" && p.prog.event == "INSERT" {
+			p.failWith(1363, "There is no "+name+" row in on "+p.prog.event+" trigger")
+		}
+		if (col.kind == 'w' || col.kind == 'q') && p.prog.table.Column(col.name()) < 0 {
+			p.fail(mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, col.name(), name))
+		}
+	}
+}
+
+func (s *Session) dropProgram(kind, schema, name string, quiet bool) (*mysql.Result, error) {
+	var err error
+	missing := mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, schema+"."+name)
+	if kind == "TRIGGER" {
+		err = s.db.DropTrigger(schema, name)
+		missing = mysql.NewDefaultError(mysql.ER_TRG_DOES_NOT_EXIST)
+	} else {
+		err = s.db.DropRoutine(schema, kind, name)
+	}
+	if errors.Is(err, store.ErrNoRoutine) || errors.Is(err, store.ErrNoTrigger) {
+		if !quiet {
+			return nil, missing
+		}
+		s.note("Note", missing.Code, missing.Message)
+		err = nil
+	}
+	return ok(0, 0), toMySQL(err)
+}
+
+func definerText(definer string) string {
+	name, host, _ := strings.Cut(definer, "@")
+	return "DEFINER=" + quoteName(name) + "@" + quoteName(host)
+}
+
+func routineText(r *store.Routine) string {
+	text := "CREATE " + definerText(r.Definer) + " " + r.Kind + " " + quoteName(r.Name) + "(" + r.Params + ")"
+	if r.Returns != "" {
+		text += " RETURNS " + r.Returns
+	}
+	text += "\n"
+	if r.Access != "CONTAINS SQL" {
+		text += "    " + r.Access + "\n"
+	}
+	if r.Deterministic {
+		text += "    DETERMINISTIC\n"
+	}
+	if r.Security == "INVOKER" {
+		text += "    SQL SECURITY INVOKER\n"
+	}
+	if r.Comment != "" {
+		text += "    COMMENT " + quoteText(r.Comment) + "\n"
+	}
+	return text + r.Body
+}
+
+func triggerText(t *store.Table, g *store.Trigger) string {
+	return "CREATE " + definerText(g.Definer) + " TRIGGER " + quoteName(g.Name) + " " + g.Timing + " " + g.Event + " ON " + quoteName(t.Name) + " FOR EACH ROW " + g.Body
+}
+
+func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Result, error) {
+	c, err := s.catalog()
+	if err != nil {
+		return nil, err
+	}
+	x := &ast.ShowStmt{}
+	if kind == "TRIGGER" {
+		t, g := c.Trigger(schema, name)
+		if g == nil {
+			return nil, mysql.NewDefaultError(mysql.ER_TRG_DOES_NOT_EXIST)
+		}
+		l := fixed("Trigger sql_mode SQL character_set_client collation_connection Database Created", []store.Row{
+			listed(g.Name, g.Mode, triggerText(t, g), charsetName, cmp.Or(g.Collation, collationName), collationName, clockText(g.Created))})
+		return s.list(l.rename(2, "SQL Original Statement").rename(5, "Database Collation"), x, nil, binary)
+	}
+	r := c.Routine(schema, kind, name)
+	if r == nil {
+		return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, name)
+	}
+	title := kind[:1] + strings.ToLower(kind[1:])
+	l := fixed(title+" sql_mode Create character_set_client collation_connection Database", []store.Row{
+		listed(r.Name, r.Mode, routineText(r), charsetName, cmp.Or(r.Collation, collationName), collationName)})
+	return s.list(l.rename(2, "Create "+title).rename(5, "Database Collation"), x, nil, binary)
+}
+
+func clockText(t time.Time) string { return t.Format("2006-01-02 15:04:05.00") }
+
+// routinesOf lists routines by schema and name.
+func routinesOf(c *store.Catalog, kind string) (out []*store.Routine) {
+	for _, s := range c.Schemas {
+		for _, r := range s.Routines {
+			if kind == "" || r.Kind == kind {
+				out = append(out, r)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b *store.Routine) int {
+		return strings.Compare(a.Schema+"\x00"+strings.ToLower(a.Name)+"\x00"+a.Kind, b.Schema+"\x00"+strings.ToLower(b.Name)+"\x00"+b.Kind)
+	})
+	return out
+}
+
+func routineStatus(c *store.Catalog, kind string) *listing {
+	var rows []store.Row
+	for _, r := range routinesOf(c, kind) {
+		rows = append(rows, listed(r.Schema, r.Name, kind, r.Definer, timeOf(r.Altered), timeOf(r.Created), r.Security, r.Comment, charsetName, cmp.Or(r.Collation, collationName), collationName))
+	}
+	return fixed("Db Name Type Definer Modified Created Security_type Comment character_set_client collation_connection Database", rows).rename(10, "Database Collation")
+}
+
+func timeOf(t time.Time) store.Value { return store.DatetimeValue(t, 0) }
+
+// orderOf is the position of a trigger among those for the same event.
+func orderOf(t *store.Table, g *store.Trigger) (n int) {
+	for _, o := range t.Triggers {
+		if o.Timing == g.Timing && o.Event == g.Event {
+			n++
+		}
+		if o == g {
+			break
+		}
+	}
+	return n
+}
+
+func showTriggers(tables []*store.Table) *listing {
+	var rows []store.Row
+	for _, t := range tables {
+		for _, g := range sortedTriggers(t) {
+			rows = append(rows, listed(g.Name, g.Event, t.Name, g.Body, g.Timing, clockText(g.Created), g.Mode, g.Definer, charsetName, cmp.Or(g.Collation, collationName), collationName))
+		}
+	}
+	return fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection Database", rows).rename(10, "Database Collation")
+}
+
+func sortedTriggers(t *store.Table) []*store.Trigger {
+	out := slices.Clone(t.Triggers)
+	rank := func(g *store.Trigger) int {
+		n := map[string]int{"INSERT": 0, "UPDATE": 2, "DELETE": 4}[g.Event]
+		if g.Timing == "AFTER" {
+			n++
+		}
+		return n
+	}
+	slices.SortStableFunc(out, func(a, b *store.Trigger) int { return rank(a) - rank(b) })
+	return out
+}
+
+// typeRow holds what information_schema tells about a data type.
+func typeRow(col *store.Column) []any {
+	var chars, bytes, precision, scale, fraction, charset, collation any
+	dataType := string(col.Type)
+	switch {
+	case col.Type.IsList():
+		chars = columnType(col).length
+		bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
+	case col.Type == store.JSONType:
+	case col.Type == store.BitType:
+		precision = col.Length
+	case col.Type == store.YearType:
+	case col.Type.IsText():
+		chars, bytes, charset, collation = col.Length, col.Length*4, charsetName, col.Collation.String()
+		if col.Type == store.Text {
+			bytes, dataType = col.Length, textTypeName(col)
+		}
+		if col.Binary {
+			bytes, charset, collation = col.Length, nil, nil
+			dataType, _, _ = strings.Cut(columnTypeName(col), "(")
+		}
+	case col.Type == store.DecimalType:
+		precision, scale = col.Length, col.Scale
+	case col.Type == store.FloatType:
+		precision = 12
+	case col.Type == store.DoubleType:
+		precision = 22
+	case col.Type == store.DateType:
+	case col.Type.IsTime() || col.Type == store.TimeType:
+		fraction = col.Scale
+	default:
+		precision, scale = integerDigits(col), 0
+	}
+	return []any{dataType, chars, bytes, precision, scale, fraction, charset, collation}
+}
+
+func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Row) {
+	for _, r := range routinesOf(c, "") {
+		returns, full := []any{"", nil, nil, nil, nil, nil, nil, nil}, any(nil)
+		if r.Kind == store.Function {
+			if def, err := p.session.routine(r); err == nil {
+				returns, full = typeRow(def.returns), columnTypeName(def.returns)
+			}
+		}
+		row := append([]any{r.Name, catalog, r.Schema, r.Name, r.Kind}, returns...)
+		row = append(row, full, "SQL", r.Body, nil, "SQL", "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
+			r.Mode, r.Comment, r.Definer, charsetName, cmp.Or(r.Collation, collationName), collationName)
+		rows = append(rows, listed(row...))
+	}
+	return rows
+}
+
+func (p *planner) parameterRows(c *store.Catalog, catalog string) (rows []store.Row) {
+	for _, r := range routinesOf(c, "") {
+		def, err := p.session.routine(r)
+		if err != nil {
+			continue
+		}
+		add := func(n int, mode, name any, col *store.Column) {
+			row := append([]any{catalog, r.Schema, r.Name, n, mode, name}, typeRow(col)...)
+			rows = append(rows, listed(append(row, columnTypeName(col), r.Kind)...))
+		}
+		if def.returns != nil {
+			add(0, nil, nil, def.returns)
+		}
+		for i, p := range def.params {
+			add(i+1, p.mode, p.name, def.vars[i])
+		}
+	}
+	return rows
+}

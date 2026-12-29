@@ -246,6 +246,9 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 			if rows = append(rows, fresh...); enough > 0 && uint64(len(rows)) >= enough {
 				break
 			}
+			if err := x.check(); err != nil {
+				return nil, err
+			}
 			x.mu.Lock()
 			if x.working == nil {
 				x.working = map[*cte][]store.Row{}

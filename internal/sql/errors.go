@@ -44,6 +44,8 @@ func toMySQL(err error) error {
 	switch {
 	case errors.Is(err, store.ErrLockTimeout):
 		return mysql.NewDefaultError(mysql.ER_LOCK_WAIT_TIMEOUT)
+	case errors.Is(err, store.ErrInterrupted):
+		return mysql.NewDefaultError(mysql.ER_QUERY_INTERRUPTED)
 	case errors.Is(err, store.ErrLockNoWait):
 		return mysql.NewError(erLockNowait, "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.")
 	}

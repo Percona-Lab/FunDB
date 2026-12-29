@@ -166,7 +166,12 @@ func aggregateOf(name string, args []*expr, distinct bool) (*aggregate, typ, err
 func (s *scope) addAggregate(a *aggregate, t typ) *expr {
 	n := len(s.block.aggs)
 	s.block.aggs = append(s.block.aggs, a)
-	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.aggs[n], nil }}
+	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) {
+		if n >= len(e.aggs) { // a subquery in GROUP BY refers to it by its alias
+			return store.Value{}, mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference to a group function is not supported here")
+		}
+		return e.aggs[n], nil
+	}}
 }
 
 // maxGroupConcat is MySQL's default for group_concat_max_len.
@@ -264,6 +269,9 @@ func (t *total) add(a *aggregate, e *env) error {
 			t.seen = map[string]struct{}{}
 		}
 		t.seen[string(key)] = struct{}{}
+		if err := e.grow(len(key) + 32); err != nil {
+			return err
+		}
 	}
 	t.count++
 	switch a.kind {
@@ -599,7 +607,7 @@ func (b *block) collect(e *env, max int) (rows [][]store.Value, err error) {
 		if len(rows) == max {
 			return errStop
 		}
-		return nil
+		return e.keep(vals)
 	})
 	return rows, err
 }

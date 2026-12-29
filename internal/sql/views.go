@@ -68,7 +68,7 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 		return nil, err
 	}
 	def := store.Table{Collation: store.IgnoreCase, View: &store.View{Schema: s.schema, Algorithm: strings.ToUpper(x.Algorithm.String()),
-		Security: strings.ToUpper(x.Security.String()), Definer: s.conn.GetUser() + "@%", Listed: len(x.Cols) > 0}}
+		Security: strings.ToUpper(x.Security.String()), Definer: s.conn.GetUser() + "@%", Collation: s.collation, Listed: len(x.Cols) > 0}}
 	if strings.Contains(strings.ToUpper(x.Text()), "CHECK OPTION") {
 		def.View.Check = strings.ToUpper(x.CheckOption.String())
 	}
@@ -235,11 +235,12 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 		return nil, fixed()
 	}
 	p := *s.planner
-	p.schema, p.ctes = view.View.Schema, nil
+	p.schema, p.ctes, p.names = view.View.Schema, nil, nil
 	t, err := p.resolve(name)
 	if err != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, view.Schema, view.Name)
 	}
+	s.uses = append(s.uses, t)
 	inner := &source{alias: cmpOr(from.AsName.O, name.Name.O), schema: t.Schema}
 	at := len(s.block.sources)
 	if t.View != nil {

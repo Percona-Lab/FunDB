@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -129,6 +130,7 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 		for _, tab := range s.Tables {
 			t.dropTable(tab)
 		}
+		t.clearRange(prefixRange(d.ks.key("m", "p", name)))
 		t.clear(d.ks.schema(name))
 		return nil
 	})
@@ -151,6 +153,9 @@ func (d *DB) CreateTable(schema, name string, def Table, autoStart uint64) error
 		}
 		if autoStart > 1 {
 			t.set(d.ks.autoIncrement(def.ID), binary.BigEndian.AppendUint64(nil, autoStart))
+		}
+		if err := t.touch(c, def.ForeignKeys); err != nil {
+			return err
 		}
 		return t.putTable(schema, name, &def)
 	})
@@ -197,7 +202,7 @@ func (d *DB) RenameTables(renames [][4]string) error {
 			}
 			return c.Table(schema, name)
 		}
-		for _, r := range renames {
+		for i, r := range renames {
 			tab := at(r[0], r[1])
 			switch {
 			case tab == nil:
@@ -208,6 +213,7 @@ func (d *DB) RenameTables(renames [][4]string) error {
 				return ErrTableExists
 			}
 			now[[2]string{r[0], r[1]}], now[[2]string{r[2], r[3]}] = nil, tab
+			followRenames(c, renames[i:i+1], now)
 		}
 		for n, tab := range now {
 			if tab == nil {
@@ -220,12 +226,69 @@ func (d *DB) RenameTables(renames [][4]string) error {
 	})
 }
 
+// renamedKeys returns copies of keys, with fn applied to those that refer to a
+// table.
+func renamedKeys(keys []*ForeignKey, to [2]string, fn func(*ForeignKey)) (out []*ForeignKey) {
+	for _, k := range keys {
+		own := *k
+		own.Parent = slices.Clone(k.Parent)
+		if own.Schema == to[0] && own.Table == to[1] {
+			fn(&own)
+		}
+		out = append(out, &own)
+	}
+	return out
+}
+
+// followRenames makes foreign keys refer to the new names of tables.
+func followRenames(c *Catalog, renames [][4]string, now map[[2]string]*Table) {
+	for _, r := range renames {
+		to := [2]string{r[2], r[3]}
+		moved := *now[to]
+		moved.ForeignKeys = renamedKeys(moved.ForeignKeys, to, func(*ForeignKey) {})
+		for _, k := range moved.ForeignKeys {
+			if n, generated := strings.CutPrefix(k.Name, r[1]+"_ibfk_"); generated {
+				k.Name = r[3] + "_ibfk_" + n
+			}
+		}
+		now[to] = &moved
+		for _, s := range c.Schemas {
+			for _, t := range s.Tables {
+				at := [2]string{t.Schema, t.Name}
+				if tab, touched := now[at]; touched && tab == nil {
+					continue
+				} else if touched {
+					t = tab
+				}
+				followRename(t, at, r, now)
+			}
+		}
+		for at, t := range now {
+			if t != nil && c.Table(at[0], at[1]) == nil {
+				followRename(t, at, r, now)
+			}
+		}
+	}
+}
+
+func followRename(t *Table, at [2]string, r [4]string, now map[[2]string]*Table) {
+	from := [2]string{r[0], r[1]}
+	if !slices.ContainsFunc(t.ForeignKeys, func(k *ForeignKey) bool { return k.Schema == from[0] && k.Table == from[1] }) {
+		return
+	}
+	def := *t
+	def.ForeignKeys = renamedKeys(t.ForeignKeys, from, func(k *ForeignKey) { k.Schema, k.Table = r[2], r[3] })
+	now[at] = &def
+}
+
 // Change is a new definition for a table.
 type Change struct {
 	Def *Table
 	// Convert turns a row of the old definition into one of the new; it is
 	// nil if the stored rows remain valid.
 	Convert func(Row) (Row, error)
+	// Renamed has the new names of columns by their old ones.
+	Renamed map[string]string
 }
 
 // AlterTable replaces a table's definition by what fn makes of it. Rows are
@@ -242,6 +305,31 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		}
 		if err := t.change(cur, ch); err != nil {
 			return err
+		}
+		if len(ch.Def.ForeignKeys) > len(cur.ForeignKeys) {
+			if err := t.touch(c, ch.Def.ForeignKeys); err != nil {
+				return err
+			}
+		}
+		for _, kid := range c.Children(schema, name) {
+			if len(ch.Renamed) == 0 {
+				break
+			}
+			tab := *kid.Table
+			if kid.Table == cur {
+				tab = *ch.Def
+			}
+			if tab.ForeignKeys = renamedKeys(tab.ForeignKeys, [2]string{schema, name}, func(k *ForeignKey) {
+				for i, p := range k.Parent {
+					if n := ch.Renamed[strings.ToLower(p)]; n != "" {
+						k.Parent[i] = n
+					}
+				}
+			}); kid.Table == cur {
+				ch.Def.ForeignKeys = tab.ForeignKeys
+			} else if err := t.putTable(tab.Schema, tab.Name, &tab); err != nil {
+				return err
+			}
 		}
 		return t.putTable(schema, name, ch.Def)
 	})
