@@ -568,6 +568,8 @@ const (
 type unnested struct {
 	*block
 	keys []*expr // which of the groups the current outer row needs
+	// expected is for how many rows the planner thinks they will be needed.
+	expected float64
 }
 
 // unnestConds removes conditions of the form "column = outer value" and groups
@@ -772,15 +774,18 @@ func (u *unnested) exists(e *env) (bool, error) {
 // pays reports whether it is time to compute u instead of running b for one
 // more row. That is when running b for single rows has cost as much as one run
 // for all of them would, so the total is never much worse than if the number of
-// rows had been known in advance.
+// rows had been known in advance. If the planner expects many more rows than
+// that, it is time at once.
 func (u *unnested) pays(b *block, e *env) bool {
 	runs := e.once(u.block).runs.Add(1)
 	cost := u.cost
 	each := max(b.cost-costTrip, costRange) // many rows wait for their round trips together
 	if u.parallel && cost > ParallelCost && runtime.GOMAXPROCS(0) > 1 {
 		each /= lookupSpeedup
+		cost = u.wall(cost, scanSpeedup) // it runs on all cores, too
 	}
-	return float64(runs)*each > cost+u.estimate*costGroup
+	cost += u.estimate * costGroup
+	return float64(runs)*each > cost || u.expected*each > 3*cost
 }
 
 // once returns the place for the result of a subquery that runs only once.

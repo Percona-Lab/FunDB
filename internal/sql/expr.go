@@ -42,6 +42,7 @@ type execution struct {
 	changing   bool                 // the statement stores what it computes
 	trial      bool                 // conditions are tried on a sample
 	warned     map[*expr]bool       // constants that were reported, see first
+	inPieces   atomic.Int64         // blocks that run in pieces, one inside another
 	kept       atomic.Int64         // bytes since the last look at the heap, see grow
 	mu         sync.Mutex           // guards the maps, and the session's diagnostics
 }

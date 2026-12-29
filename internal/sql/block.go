@@ -834,6 +834,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	if unnest != nested && (!b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
 		return nil, nil, nil
 	}
+	if unnest != nested && !b.deep { // what referred to the enclosing row is now in keys and residual
+		b.correlated, b.outerDeps, b.refs = false, 0, nil
+	}
 	for _, o := range b.out {
 		o.field = b.fieldOf(o)
 	}

@@ -990,6 +990,48 @@ func (e *estimator) joins(n int, bound uint64) bool {
 	}) || e.sources[n].lateral&bound != 0
 }
 
+// combinations estimates how many different values several columns of a source
+// have together. The first columns of a key are not independent of each other,
+// and their number is known.
+func (e *estimator) combinations(n int, cols []int) float64 {
+	product := func(cols []int) float64 {
+		all := 1.0
+		for _, col := range cols {
+			all *= e.different(n, col)
+		}
+		return all
+	}
+	src := e.sources[n]
+	if len(cols) < 2 || src.table == nil {
+		return product(cols)
+	}
+	s := e.statsOf(n)
+	if s == nil {
+		return product(cols)
+	}
+	counts, first := []float64(nil), []int(nil)
+	try := func(key []int, known []float64) {
+		used := 0
+		for used < min(len(key), len(known)) && slices.Contains(cols, key[used]) {
+			used++
+		}
+		if used > len(first) {
+			counts, first = known, key[:used]
+		}
+	}
+	try(src.table.PrimaryKey, s.Primary)
+	for _, ix := range src.table.Indexes {
+		if known := s.Indexes[ix.ID]; len(known) > 0 {
+			try(ix.Columns, known)
+		}
+	}
+	if len(first) < 2 {
+		return product(cols)
+	}
+	rest := slices.DeleteFunc(slices.Clone(cols), func(col int) bool { return slices.Contains(first, col) })
+	return max(counts[len(first)-1], 1) * product(rest)
+}
+
 // result estimates the number of rows the block returns.
 func (e *estimator) result(rows float64, wanted float64) float64 {
 	if e.grouped {
@@ -997,12 +1039,16 @@ func (e *estimator) result(rows float64, wanted float64) float64 {
 			return 1
 		}
 		groups := 1.0
+		cols := map[int][]int{} // per source
 		for _, g := range e.group {
 			if g.src >= 0 {
-				groups *= e.different(g.src, g.col)
+				cols[g.src] = append(cols[g.src], g.col)
 			} else {
 				groups *= 30
 			}
+		}
+		for n, list := range cols {
+			groups *= e.combinations(n, list)
 		}
 		if rows = min(rows, groups); e.having != nil {
 			rows /= 3

@@ -26,6 +26,8 @@ type semi struct {
 	// truth is the condition itself, but false instead of NULL. It changes from
 	// running the subquery for each row to running it once.
 	truth *expr
+	// all is the subquery as it runs once for all rows, or nil if inner is.
+	all *unnested
 	// joins tells that block and keys can be joined, exact that nothing remains
 	// to be checked then.
 	joins, exact bool
@@ -66,7 +68,7 @@ func (s *scope) allMatches(n ast.ExprNode, b *block, left []*expr, single func(*
 	}
 	// The conditions see the enclosing block's row from inside the subquery.
 	all := &unnested{block: m}
-	sm := &semi{block: m, inner: b, joins: true, exact: len(m.residual) == 0}
+	sm := &semi{block: m, inner: b, all: all, joins: true, exact: len(m.residual) == 0}
 	for _, l := range left {
 		all.keys = append(all.keys, &expr{typ: l.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) { return l.eval(e.outer) }})
 		sm.keys = append(sm.keys, l)
@@ -128,11 +130,17 @@ func (b *block) joinSubqueries(conds []*cond, fixed bool, wanted float64) []*con
 			return min(b.wall(rows*max(sm.inner.cost-costTrip, costRange), lookupSpeedup), once)
 		}
 		limit := cost + check(rows/c.share)
+		if sm.all != nil {
+			sm.all.expected = rows / c.share
+		}
 		b.sources, b.order = joinedSources, joinedOrder
 		if cost, rows = b.costOf(append(slices.Clone(rest), joined...), fixed, wanted); !sm.exact {
 			cost += check(rows)
 		}
 		ok = cost < limit
+		if ok && sm.all != nil {
+			sm.all.expected = rows
+		}
 		if !ok {
 			b.sources, b.order = sources, order
 			continue
