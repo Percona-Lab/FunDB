@@ -229,7 +229,7 @@ var groupReference = regexp.MustCompile(`\\(.)|\$(\d)`)
 
 var textFunctions map[string]function
 
-func init() {
+func defineTextFunctions() {
 	text := func(n int) typ { return typ{kind: store.String, length: n} }
 	textFunctions = map[string]function{
 		"conv": nullable(3, 3, text(64), func(a values) store.Value {

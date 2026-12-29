@@ -20,6 +20,7 @@ type modes struct {
 	fullGroupBy bool
 	noZeroDate  bool
 	zeroID      bool // NO_AUTO_VALUE_ON_ZERO
+	signed      bool // NO_UNSIGNED_SUBTRACTION
 }
 
 // DefaultMode is MySQL's default sql_mode.
@@ -31,8 +32,8 @@ var modeNames = []struct {
 	name string
 	flag pmysql.SQLMode
 }{
-	{"PIPES_AS_CONCAT", pmysql.ModePipesAsConcat}, {"ANSI_QUOTES", pmysql.ModeANSIQuotes}, {"IGNORE_SPACE", pmysql.ModeIgnoreSpace},
-	{"ONLY_FULL_GROUP_BY", 0}, {"NO_DIR_IN_CREATE", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
+	{"REAL_AS_FLOAT", pmysql.ModeRealAsFloat}, {"PIPES_AS_CONCAT", pmysql.ModePipesAsConcat}, {"ANSI_QUOTES", pmysql.ModeANSIQuotes}, {"IGNORE_SPACE", pmysql.ModeIgnoreSpace},
+	{"ONLY_FULL_GROUP_BY", 0}, {"NO_UNSIGNED_SUBTRACTION", 0}, {"NO_DIR_IN_CREATE", 0}, {"ANSI", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
 	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
 	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
 	{"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0},
@@ -53,14 +54,18 @@ func parseModes(text string) (*modes, error) {
 			for _, n := range strings.Split(traditional, ",") {
 				set[n] = true
 			}
-		case "ANSI", "REAL_AS_FLOAT", "NO_UNSIGNED_SUBTRACTION", "ALLOW_INVALID_DATES", "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL":
+		case "ANSI":
+			for _, n := range strings.Split("REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ONLY_FULL_GROUP_BY,ANSI", ",") {
+				set[n] = true
+			}
+		case "ALLOW_INVALID_DATES", "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL":
 			return nil, unsupported("the SQL mode " + name)
 		default:
 			set[name] = true
 		}
 	}
 	m := &modes{strict: set["STRICT_TRANS_TABLES"] || set["STRICT_ALL_TABLES"], fullGroupBy: set["ONLY_FULL_GROUP_BY"],
-		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"]}
+		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"]}
 	var names []string
 	for _, n := range modeNames {
 		if set[n.name] {
@@ -247,4 +252,19 @@ func validEnd(s string) bool {
 	return s == "" || slices.ContainsFunc([]int{1, 2, 3, 4}, func(n int) bool {
 		return n <= len(s) && strings.ToValidUTF8(s[len(s)-n:], "") == s[len(s)-n:]
 	})
+}
+
+// modesOf returns the modes for a number, as MySQL numbers them.
+func modesOf(n uint64) string {
+	names := []string{"REAL_AS_FLOAT", "PIPES_AS_CONCAT", "ANSI_QUOTES", "IGNORE_SPACE", "", "ONLY_FULL_GROUP_BY", "NO_UNSIGNED_SUBTRACTION",
+		"NO_DIR_IN_CREATE", "", "", "", "", "", "", "", "", "", "", "ANSI", "NO_AUTO_VALUE_ON_ZERO", "NO_BACKSLASH_ESCAPES", "STRICT_TRANS_TABLES",
+		"STRICT_ALL_TABLES", "NO_ZERO_IN_DATE", "NO_ZERO_DATE", "ALLOW_INVALID_DATES", "ERROR_FOR_DIVISION_BY_ZERO", "TRADITIONAL", "",
+		"HIGH_NOT_PRECEDENCE", "NO_ENGINE_SUBSTITUTION", "PAD_CHAR_TO_FULL_LENGTH", "TIME_TRUNCATE_FRACTIONAL"}
+	var out []string
+	for i, name := range names {
+		if n&(1<<i) != 0 && name != "" {
+			out = append(out, name)
+		}
+	}
+	return strings.Join(out, ",")
 }

@@ -61,6 +61,9 @@ func (p *planner) plan(n ast.StmtNode) (plan, error) {
 			return nil, err
 		}
 		pl := &selectPlan{block: b}
+		if v, changed := p.session.settings["sql_select_limit"]; changed && b.limit == nil {
+			p.volatile, b.limit = true, constant(v)
+		}
 		for _, o := range b.out {
 			pl.fields = append(pl.fields, o.field)
 		}
@@ -76,6 +79,17 @@ func (p *planner) plan(n ast.StmtNode) (plan, error) {
 }
 
 func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, *store.Batch, error) {
+	if x.into != nil {
+		var rows [][]store.Value
+		err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
+			rows = append(rows, slices.Clone(vals))
+			return nil
+		})
+		if err == nil {
+			err = x.into(rows)
+		}
+		return ok(uint64(len(rows)), 0), nil, err
+	}
 	b := &resultBuilder{fields: p.fields, binary: binary}
 	err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
 		b.add(vals)
@@ -86,9 +100,10 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 
 // target starts a block that reads the tables a statement changes. fill adds
 // the conditions once the select list, if any, is compiled.
-func (p *planner) target(refs *ast.TableRefsClause) (s *scope, fill func(ast.ExprNode, *ast.OrderByClause, *ast.Limit) error, err error) {
-	s = &scope{planner: p, block: &block{locking: true, lock: true}, clause: "field list"}
+func (p *planner) target(what string, refs *ast.TableRefsClause) (s *scope, fill func(ast.ExprNode, *ast.OrderByClause, *ast.Limit) error, err error) {
+	s = &scope{planner: p, block: &block{locking: true, lock: true}, clause: "field list", changing: what}
 	conds, fixed, err := s.from(refs.TableRefs)
+	conds, s.changing = append(conds, s.viewConds...), ""
 	s.clause = "field list"
 	return s, func(where ast.ExprNode, order *ast.OrderByClause, limit *ast.Limit) error {
 		return s.rowsToChange(conds, fixed || len(s.block.sources) == 1, where, order, limit)
@@ -122,7 +137,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if len(x.Returning) > 0 || len(x.PartitionNames) > 0 || len(x.ColumnAliases) > 0 {
 		return nil, unsupported("this form of INSERT")
 	}
-	s, _, err := p.target(x.Table)
+	s, _, err := p.target("INSERT", x.Table)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +149,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if pl.program, err = p.program(t); err != nil {
 		return nil, err
 	}
+	pl.program.checkView(s.block.sources[0])
 	if x.OnDuplicate != nil {
 		added := *s.block.sources[0]
 		added.alias, added.qualified = x.RowAlias.O, true
@@ -159,7 +175,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		}
 		pl.cols = append(pl.cols, c)
 	}
-	if x.Columns == nil {
+	if columns := s.block.sources[0].columns; x.Columns == nil && columns != nil {
+		pl.cols = columns
+	} else if x.Columns == nil {
 		for i, c := range t.Columns {
 			if !c.Hidden && !c.Invisible {
 				pl.cols = append(pl.cols, i)
@@ -241,10 +259,15 @@ func (s *scope) assignments(list []*ast.Assignment) (out []assignment, err error
 }
 
 func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
-	if x.With != nil || len(x.Returning) > 0 {
+	if len(x.Returning) > 0 {
 		return nil, unsupported("this form of UPDATE")
 	}
-	s, fill, err := p.target(x.TableRefs)
+	forget, err := p.with(x.With, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer forget()
+	s, fill, err := p.target("UPDATE", x.TableRefs)
 	if err != nil {
 		return nil, err
 	}
@@ -257,16 +280,22 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 			if pl.programs[a.src], err = p.program(s.block.sources[a.src].table); err != nil {
 				return nil, err
 			}
+			pl.programs[a.src].checkView(s.block.sources[a.src])
 		}
 	}
 	return pl, fill(x.Where, x.Order, x.Limit)
 }
 
 func (p *planner) deleteStmt(x *ast.DeleteStmt) (*deletePlan, error) {
-	if x.With != nil || len(x.Returning) > 0 {
+	if len(x.Returning) > 0 {
 		return nil, unsupported("this form of DELETE")
 	}
-	s, fill, err := p.target(x.TableRefs)
+	forget, err := p.with(x.With, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer forget()
+	s, fill, err := p.target("DELETE", x.TableRefs)
 	if err != nil {
 		return nil, err
 	}

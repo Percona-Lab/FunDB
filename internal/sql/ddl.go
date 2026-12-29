@@ -62,7 +62,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		return s.createTable(x)
 	case *ast.DropTableStmt:
 		if x.IsView {
-			return nil, unsupported("views")
+			return s.dropViews(x)
 		}
 		temporaryOnly := x.TemporaryKeyword != ast.TemporaryNone
 		var names [][2]string
@@ -91,11 +91,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			missing, err = s.db.DropTables(names, x.IfExists)
 		}
 		if errors.Is(err, store.ErrNoTable) {
-			var q []string
-			for _, m := range missing {
-				q = append(q, m[0]+"."+m[1])
-			}
-			return nil, mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, strings.Join(q, ","))
+			return nil, unknownTables(missing)
 		}
 		if err != nil {
 			return nil, toMySQL(err)
@@ -104,6 +100,8 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			s.note("Note", mysql.ER_BAD_TABLE_ERROR, "Unknown table '"+n[0]+"."+n[1]+"'")
 		}
 		return ok(0, 0), nil
+	case *ast.CreateViewStmt:
+		return s.createView(x)
 	case *ast.CreateIndexStmt:
 		return s.createIndex(x)
 	case *ast.DropIndexStmt:
@@ -253,7 +251,8 @@ type tableSettings struct {
 	autoStart uint64           // for AUTO_INCREMENT, or 0
 	collation *store.Collation // nil: not given
 	comment   *string
-	convert   bool // CONVERT TO CHARACTER SET
+	convert   bool            // CONVERT TO CHARACTER SET
+	extra     []*store.Column // of CREATE TABLE ... SELECT
 }
 
 func (o *tableSettings) read(options []*ast.TableOption) error {
@@ -299,8 +298,6 @@ func (o *tableSettings) apply(d *design) {
 
 func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	switch {
-	case x.Select != nil:
-		return nil, unsupported("CREATE TABLE ... SELECT")
 	case x.Partition != nil:
 		return nil, unsupported("partitioning")
 	}
@@ -322,7 +319,10 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 		}
 	}
 	var def *store.Table
-	if x.ReferTable != nil {
+	var fill *ast.InsertStmt
+	if x.Select != nil {
+		def, fill, err = s.tableFrom(x, &settings)
+	} else if x.ReferTable != nil {
 		def, err = s.copyOf(x.ReferTable, name)
 	} else {
 		def, err = s.newTable(x, &settings)
@@ -342,7 +342,71 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, ddlError(err, schema, name)
 	}
-	return ok(0, 0), nil
+	if fill == nil {
+		return ok(0, 0), nil
+	}
+	res, err := s.dml(&statement{node: fill, tables: true, schema: s.schema}, nil, false)
+	if x.TemporaryKeyword == ast.TemporaryNone {
+		if e := s.endTxn(err == nil); err == nil {
+			err = e
+		}
+		if err != nil {
+			_, e := s.db.DropTables([][2]string{{schema, name}}, true)
+			err = errors.Join(err, e)
+		}
+	} else if err != nil {
+		s.temps.Drop(schema, name)
+	}
+	return res, toMySQL(err)
+}
+
+// tableFrom returns the definition of a table for the result of a query, and the
+// statement that fills it.
+func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, *ast.InsertStmt, error) {
+	c, err := s.catalog()
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &planner{session: s, catalog: c, schema: s.schema}
+	b, err := p.query(x.Select, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	fill := &ast.InsertStmt{Table: &ast.TableRefsClause{TableRefs: &ast.Join{Left: &ast.TableSource{Source: x.Table}}},
+		Select: x.Select.(ast.ResultSetNode), IgnoreErr: x.OnDuplicate == ast.OnDuplicateKeyHandlingIgnore, IsReplace: x.OnDuplicate == ast.OnDuplicateKeyHandlingReplace}
+	src := &source{}
+	if err := src.columnsOf(b, nil); err != nil {
+		return nil, nil, err
+	}
+	settings.extra = nil
+	for i, o := range b.out {
+		fill.Columns = append(fill.Columns, &ast.ColumnName{Name: ast.NewCIStr(o.name)})
+		col := columnFor(o.name, o.typ)
+		if o.src >= 0 && b.sources[o.src].table != nil {
+			from := b.sources[o.src].table.Columns[o.col]
+			col.Type, col.Length, col.Unsigned, col.Members, col.Comment = from.Type, from.Length, from.Unsigned, from.Members, from.Comment
+			col.Default, col.DefaultNow, col.UpdateNow, col.DefaultExpr = from.Default, from.DefaultNow, from.UpdateNow, from.DefaultExpr
+			col.Scale, col.Display, col.ZeroFill = from.Scale, from.Display, from.ZeroFill
+			if !col.NotNull && from.NotNull && col.Default != nil { // of an outer join
+				col.Default = nil
+			}
+		} else if col.NotNull && col.Type != store.JSONType && (col.Type != store.Text) {
+			zero := implicitDefault(col)
+			if col.Type == store.DateType || col.Type.IsTime() {
+				zero = store.Value{K: zero.K, Scale: zero.Scale}
+			}
+			col.Default = &zero
+		}
+		if col.Type.IsText() && !col.Binary && settings.collation != nil && o.firm == pliable {
+			col.Collation = o.coll
+		}
+		if len(col.Name) == 0 {
+			col.Name = "Name_exp_" + itoa(i+1)
+		}
+		settings.extra = append(settings.extra, col)
+	}
+	def, err := s.newTable(x, settings)
+	return def, fill, err
 }
 
 func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
@@ -366,6 +430,15 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 		}
 		if isUnique {
 			keys = append(keys, keyDef{unique: true, parts: []keyPart{{name: c.Name}}})
+		}
+	}
+	for _, c := range settings.extra {
+		if own := d.find(c.Name); own != nil { // goes to where the query has it
+			d.columns = slices.DeleteFunc(d.columns, func(o *store.Column) bool { return o == own })
+			c = own
+		}
+		if err := d.add(c, nil); err != nil {
+			return nil, err
 		}
 	}
 	for _, k := range x.Constraints {
@@ -401,7 +474,12 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			return nil, err
 		}
 	}
-	return d.table()
+	t, err := d.table()
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.programFor(t)
+	return t, err
 }
 
 func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {

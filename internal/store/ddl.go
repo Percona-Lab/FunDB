@@ -373,7 +373,7 @@ func (d *DB) DropTables(names [][2]string, ifExists bool) (missing [][2]string, 
 		missing = nil
 		var found []*Table
 		for _, n := range names {
-			if tab := c.Table(n[0], n[1]); tab != nil {
+			if tab := c.Table(n[0], n[1]); tab != nil && tab.View == nil {
 				found = append(found, tab)
 			} else {
 				missing = append(missing, n)
@@ -400,6 +400,9 @@ func (d *DB) alter(schema, name string, id int64, fn func(*Txn, *Table) error) e
 		}
 		if id != 0 && cur.ID != id {
 			return ErrTableChanged
+		}
+		if cur.View != nil {
+			return ErrNotView
 		}
 		def := *cur
 		def.Indexes = make([]*Index, len(cur.Indexes))

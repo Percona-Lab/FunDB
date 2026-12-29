@@ -1,0 +1,542 @@
+package sql
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// place is a column of a source.
+type place struct{ src, col int }
+
+// operand is a table or join in FROM.
+type operand struct {
+	conds []*cond // of its inner joins
+	fixed bool    // the sources must be joined in the order of block.order
+	cols  []place // what * stands for, and where names without a table are found
+	low   int     // its first source
+}
+
+// from adds the sources of a FROM clause and returns the conditions of its
+// inner joins. fixed reports that the sources must be joined in b.order.
+func (s *scope) from(n ast.ResultSetNode) (conds []*cond, fixed bool, err error) {
+	op, err := s.operand(n)
+	if err != nil {
+		return nil, false, err
+	}
+	s.visible, s.low = op.cols, 0
+	return op.conds, op.fixed, nil
+}
+
+// tables counts the tables that n joins.
+func tables(n ast.ResultSetNode) int {
+	switch x := n.(type) {
+	case *ast.Join:
+		if x.Right == nil {
+			return tables(x.Left)
+		}
+		return tables(x.Left) + tables(x.Right)
+	case *ast.TableSource:
+		if inner, isJoin := x.Source.(*ast.Join); isJoin {
+			return tables(inner)
+		}
+	}
+	return 1
+}
+
+func (s *scope) operand(n ast.ResultSetNode) (*operand, error) {
+	b := s.block
+	switch x := n.(type) {
+	case *ast.TableSource:
+		if inner, isJoin := x.Source.(*ast.Join); isJoin {
+			return s.operand(inner)
+		}
+		op := &operand{low: len(b.sources)}
+		if err := s.addSource(x); err != nil {
+			return nil, err
+		}
+		for c := range b.sources[op.low].cols {
+			op.cols = append(op.cols, place{op.low, c})
+		}
+		return op, nil
+	case *ast.Join:
+		if x.Right == nil {
+			return s.operand(x.Left)
+		}
+		return s.joinOperands(x)
+	}
+	return nil, unsupported("this kind of table")
+}
+
+// one compiles the optional side of an outer join, which has to be one source.
+func (s *scope) one(n ast.ResultSetNode) (*operand, error) {
+	if tables(n) > 1 {
+		return s.nested(n)
+	}
+	return s.operand(n)
+}
+
+func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
+	b := s.block
+	at := len(b.order)
+	read, readRight := s.operand, s.operand
+	switch x.Tp {
+	case ast.RightJoin:
+		read = s.one
+	case ast.LeftJoin:
+		readRight = s.one
+	}
+	left, err := read(x.Left)
+	if err != nil {
+		return nil, err
+	}
+	s.visible = left.cols // for LATERAL
+	right, err := readRight(x.Right)
+	if err != nil {
+		return nil, err
+	}
+	op := &operand{conds: append(left.conds, right.conds...), fixed: left.fixed || right.fixed || x.StraightJoin, low: left.low}
+	var on []*cond
+	op.cols = append(slices.Clone(left.cols), right.cols...)
+	s.visible, s.low = op.cols, op.low
+	if x.On != nil {
+		s.clause = "on clause"
+		if on, err = s.conjuncts(nil, x.On.Expr); err != nil {
+			return nil, err
+		}
+	}
+	if x.NaturalJoin || len(x.Using) > 0 {
+		if on, err = s.using(x, op, left.cols, right.cols); err != nil {
+			return nil, err
+		}
+	}
+	var optional *source
+	switch x.Tp {
+	case ast.LeftJoin:
+		optional = b.sources[right.low]
+	case ast.RightJoin:
+		optional = b.sources[left.low]
+		n := b.order[at]
+		b.order = append(slices.Delete(b.order, at, at+1), n)
+	default:
+		op.conds = append(op.conds, on...)
+		return op, nil
+	}
+	optional.left, optional.on, op.fixed = true, on, true
+	return op, nil
+}
+
+// using joins by the columns that both sides have, or those listed. The result
+// has each of them once, before all others.
+func (s *scope) using(x *ast.Join, op *operand, left, right []place) (on []*cond, err error) {
+	s.clause = "from clause"
+	b := s.block
+	name := func(p place) string { return strings.ToLower(b.sources[p.src].cols[p.col].name) }
+	find := func(list []place, n string) (at int, err error) {
+		at = -1
+		for i, p := range list {
+			if name(p) == n && !b.sources[p.src].cols[p.col].hidden {
+				if at >= 0 {
+					return -1, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n, s.clause)
+				}
+				at = i
+			}
+		}
+		return at, nil
+	}
+	wanted := map[string]bool{}
+	for _, c := range x.Using {
+		l, err := find(left, c.Name.L)
+		if err != nil {
+			return nil, err
+		}
+		r, err := find(right, c.Name.L)
+		if err != nil {
+			return nil, err
+		}
+		if l < 0 || r < 0 {
+			return nil, s.unknown(c.Name.O)
+		}
+		wanted[c.Name.L] = true
+	}
+	var common, rest []place
+	taken := map[place]bool{}
+	for _, l := range left {
+		n := name(l)
+		if b.sources[l.src].cols[l.col].hidden || len(x.Using) > 0 && !wanted[n] {
+			continue
+		}
+		i, err := find(right, n)
+		if err != nil {
+			return nil, err
+		}
+		if i < 0 {
+			continue
+		}
+		if _, err = find(left, n); err != nil {
+			return nil, err
+		}
+		r := right[i]
+		c, err := equality(opcode.EQ, s.use(l), s.use(r))
+		if err != nil {
+			return nil, err
+		}
+		on = append(on, c)
+		if taken[l], taken[r] = true, true; x.Tp == ast.RightJoin {
+			common = append(common, r)
+		} else {
+			common = append(common, l)
+		}
+	}
+	for _, p := range op.cols {
+		if !taken[p] {
+			rest = append(rest, p)
+		}
+	}
+	op.cols = append(common, rest...)
+	return on, nil
+}
+
+// use returns a column of this block.
+func (s *scope) use(p place) *expr {
+	src := s.block.sources[p.src]
+	src.used[p.col] = true
+	t := src.cols[p.col].typ
+	t.notNull = t.notNull && !src.left
+	return &expr{typ: t, deps: 1 << p.src, src: p.src, col: p.col, eval: func(e *env) (store.Value, error) {
+		if r := e.rows[p.src]; r != nil {
+			return r[p.col], nil
+		}
+		return store.Value{}, nil
+	}}
+}
+
+// nested compiles a join as a single source, whose columns keep the names of
+// their tables.
+func (s *scope) nested(n ast.ResultSetNode) (*operand, error) {
+	in := &scope{planner: s.planner, block: &block{locking: s.block.locking}, outer: s.outer, clause: s.clause}
+	inner, err := in.operand(n)
+	if err != nil {
+		return nil, err
+	}
+	b := in.block
+	src := &source{joined: true, derived: b}
+	at := map[place]int{}
+	for i, from := range b.sources {
+		for c, col := range from.cols {
+			at[place{i, c}] = len(src.cols)
+			e := in.use(place{i, c})
+			b.out = append(b.out, &output{expr: e, name: col.name})
+			if col.alias == "" {
+				col.alias, col.schema = from.alias, from.schema
+			}
+			col.typ = e.typ
+			src.cols = append(src.cols, col)
+		}
+	}
+	b.pending = func(more []*cond) { b.join(append(inner.conds, more...), inner.fixed) }
+	op := &operand{low: len(s.block.sources)}
+	for _, p := range inner.cols {
+		op.cols = append(op.cols, place{op.low, at[p]})
+	}
+	s.contains(b)
+	return op, s.append(src)
+}
+
+// contains notes that b, a part of FROM, may read enclosing blocks.
+func (s *scope) contains(b *block) {
+	if b.correlated {
+		s.block.correlated = true
+		s.block.outerDeps |= b.outerDeps
+	}
+}
+
+func (s *scope) append(src *source) error {
+	for _, o := range s.block.sources {
+		if !src.joined && !o.joined && o.alias == src.alias && o.schema == src.schema {
+			return mysql.NewDefaultError(mysql.ER_NONUNIQ_TABLE, src.alias)
+		}
+	}
+	if len(s.block.sources) == maxSources {
+		return mysql.NewDefaultError(mysql.ER_TOO_MANY_TABLES, maxSources)
+	}
+	if src.used == nil {
+		src.used = make([]bool, len(src.cols))
+	}
+	s.block.order = append(s.block.order, len(s.block.sources))
+	s.block.sources = append(s.block.sources, src)
+	return nil
+}
+
+func (s *scope) addSource(n *ast.TableSource) error {
+	src := &source{alias: n.AsName.O}
+	switch x := n.Source.(type) {
+	case *ast.TableName:
+		src.alias = cmp.Or(src.alias, x.Name.O)
+		if c := s.cte(x); c != nil {
+			return s.addCTE(src, c)
+		}
+		if schema := cmp.Or(x.Schema.O, s.schema); strings.EqualFold(schema, "information_schema") {
+			v, err := s.informationSchema(x.Name.O)
+			if err != nil {
+				return err
+			}
+			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
+			break
+		}
+		t, err := s.resolve(x)
+		if err != nil {
+			return err
+		}
+		src.schema = t.Schema
+		if t.View != nil && s.changing != "" && s.outer == nil {
+			conds, err := s.base(src, t, 0)
+			if err == nil {
+				s.viewConds = append(s.viewConds, conds...)
+				break
+			}
+			if s.changing == "INSERT" {
+				return mysql.NewError(1471, "The target table "+src.alias+" of the INSERT is not insertable-into")
+			}
+			src = &source{alias: src.alias, schema: t.Schema}
+		}
+		if t.View != nil {
+			d, err := s.view(t)
+			if err != nil {
+				return err
+			}
+			src.derived, src.view = d, t
+			if err := src.columnsOfView(d, t.View); err != nil {
+				if err == errInvalidView {
+					err = mysql.NewDefaultError(mysql.ER_VIEW_INVALID, t.Schema, t.Name)
+				}
+				return err
+			}
+			break
+		}
+		src.table = t
+		src.cols = tableColumns(t)
+	case *ast.SelectStmt, *ast.SetOprStmt:
+		if src.alias == "" {
+			return mysql.NewDefaultError(mysql.ER_DERIVED_MUST_HAVE_ALIAS)
+		}
+		outer := s.outer
+		if n.Lateral {
+			outer = s
+		}
+		s.deferJoin = true
+		d, err := s.query(x, outer)
+		if err != nil {
+			return err
+		}
+		src.derived = d
+		if n.Lateral {
+			src.lateral = sourcesOnly(d.outerDeps)
+			src.isLateral = d.correlated
+		} else {
+			s.contains(d)
+		}
+		var names []string
+		for _, c := range n.ColumnNames {
+			names = append(names, c.O)
+		}
+		if err := src.columnsOf(d, names); err != nil {
+			return err
+		}
+	default:
+		return unsupported("this kind of table")
+	}
+	return s.append(src)
+}
+
+// columnsOf gives src the columns of its query, by other names if there are any.
+func (src *source) columnsOf(d *block, names []string) error {
+	if len(names) > 0 && len(names) != len(d.out) {
+		return mysql.NewError(1353, "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts")
+	}
+	for i, o := range d.out {
+		name := o.name
+		if len(names) > 0 {
+			name = names[i]
+		}
+		if src.column(name) >= 0 {
+			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, name)
+		}
+		src.cols = append(src.cols, sourceColumn{typ: o.typ, name: name})
+	}
+	return nil
+}
+
+// view plans the query of a view.
+func (s *scope) view(t *store.Table) (*block, error) {
+	if s.viewDepth > 32 {
+		return nil, mysql.NewDefaultError(mysql.ER_VIEW_RECURSIVE, t.Schema, t.Name)
+	}
+	n, err := parseQuery(t.View.Query)
+	if err != nil {
+		return nil, err
+	}
+	p := *s.planner
+	p.schema, p.ctes, p.deferJoin = t.View.Schema, nil, true
+	p.viewDepth++
+	d, err := p.query(n, nil)
+	if s.volatile = s.volatile || p.volatile; err != nil {
+		var my *mysql.MyError
+		if asMySQL(err, &my) {
+			switch my.Code {
+			case mysql.ER_NO_SUCH_TABLE, mysql.ER_BAD_FIELD_ERROR, mysql.ER_BAD_DB_ERROR, mysql.ER_SP_DOES_NOT_EXIST:
+				return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, t.Schema, t.Name)
+			}
+		}
+		return nil, err
+	}
+	return d, nil
+}
+
+// push hands the conditions on a derived table on to its query, where an index
+// may help. They are checked again outside.
+func (b *block) push(n int, conds []*cond) {
+	src := b.sources[n]
+	d := src.derived
+	if d == nil || d.pending == nil {
+		return
+	}
+	pending := d.pending
+	d.pending = nil
+	if src.left {
+		conds = src.on
+	}
+	var more []*cond
+	if d.limit == nil && len(d.windows) == 0 && !d.rollup && (!d.grouped || d.group != nil) {
+		for _, c := range conds {
+			for _, k := range c.keys {
+				if k.src == n && k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool { return depsOf(v) != 0 }) {
+					if in := d.inner(k); in != nil {
+						more = append(more, in)
+					}
+				}
+			}
+		}
+	}
+	pending(more)
+}
+
+// inner translates a condition on the result of d to one on its sources.
+func (d *block) inner(k keyCond) *cond {
+	left := make([]*expr, len(k.cols))
+	for i, c := range k.cols {
+		o := d.out[c].expr
+		if o.src < 0 || d.sources[o.src].left || d.grouped && !slices.ContainsFunc(d.group, func(g *expr) bool { return g.src == o.src && g.col == o.col }) {
+			return nil
+		}
+		left[i] = o
+	}
+	var e *expr
+	var err error
+	if k.op == opcode.EQ {
+		if e, err = inExpr(left, k.vals, false); err != nil {
+			return nil
+		}
+	} else {
+		e = compared(k.op, left[0], k.vals[0][0])
+	}
+	c := &cond{expr: e}
+	c.key(k.op, left, k.vals)
+	return c
+}
+
+// star adds the columns that * or table.* stands for to the select list.
+func (s *scope) star(w *ast.WildCardField) error {
+	b := s.block
+	if len(b.sources) == 0 {
+		return mysql.NewDefaultError(mysql.ER_NO_TABLES_USED)
+	}
+	add := func(p place) {
+		src := b.sources[p.src]
+		col := src.cols[p.col]
+		if col.hidden || col.invisible {
+			return
+		}
+		b.out = append(b.out, &output{name: col.name, loose: []looseColumn{{p.src, p.col, cmp.Or(col.alias, src.alias) + "." + col.name}}, expr: s.use(p)})
+	}
+	if w.Table.O == "" {
+		if s.visible == nil {
+			for i, src := range b.sources {
+				for c := range src.cols {
+					add(place{i, c})
+				}
+			}
+		}
+		for _, p := range s.visible {
+			add(p)
+		}
+		return nil
+	}
+	found := false
+	for i, src := range b.sources {
+		for c, col := range src.cols {
+			if src.names(col, w.Table.O, w.Schema.O) {
+				found = true
+				add(place{i, c})
+			}
+		}
+	}
+	if !found {
+		return mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, w.Table.O)
+	}
+	return nil
+}
+
+// names reports whether "schema.table." stands for the table of col.
+func (src *source) names(col sourceColumn, table, schema string) bool {
+	alias, in := src.alias, src.schema
+	if src.joined {
+		alias, in = col.alias, col.schema
+	}
+	return table == alias && (schema == "" || schema == in)
+}
+
+// find looks a column up in this block only; src is -1 if it is not there.
+func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
+	src = -1
+	ambiguous := func() (int, int, error) {
+		return -1, -1, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n.OrigColName(), s.clause)
+	}
+	if n.Table.O == "" && s.visible != nil {
+		for _, p := range s.visible {
+			if c := &s.block.sources[p.src].cols[p.col]; !c.hidden && strings.EqualFold(c.name, n.Name.O) {
+				if src >= 0 {
+					return ambiguous()
+				}
+				src, col = p.src, p.col
+			}
+		}
+		return src, col, nil
+	}
+	for i := s.low; i < len(s.block.sources); i++ {
+		from := s.block.sources[i]
+		if n.Table.O == "" && from.qualified {
+			continue
+		}
+		if !from.joined && n.Table.O != "" && !from.names(sourceColumn{}, n.Table.O, n.Schema.O) {
+			continue
+		}
+		for c := range from.cols {
+			x := &from.cols[c]
+			if x.hidden || !strings.EqualFold(x.name, n.Name.O) || n.Table.O != "" && !from.names(*x, n.Table.O, n.Schema.O) {
+				continue
+			}
+			if src >= 0 {
+				return ambiguous()
+			}
+			src, col = i, c
+		}
+	}
+	return src, col, nil
+}

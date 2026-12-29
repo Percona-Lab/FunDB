@@ -2,7 +2,6 @@ package sql
 
 import (
 	"math"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +24,15 @@ type execution struct {
 	now     time.Time
 	// newInsertID is what LAST_INSERT_ID(x) was called with.
 	newInsertID uint64
-	random      map[*expr]*[2]uint64 // states of RAND(seed)
-	found       uint64               // for FOUND_ROWS()
-	locking     bool                 // SERIALIZABLE: every read conflicts with concurrent writes
+	random      map[*expr]*[2]uint64        // states of RAND(seed)
+	found       uint64                      // for FOUND_ROWS()
+	into        func([][]store.Value) error // takes the rows instead of the client
+	locking     bool                        // SERIALIZABLE: every read conflicts with concurrent writes
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.
 	subqueries map[*block]*onceResult
-	mu         sync.Mutex // guards subqueries
+	working    map[*cte][]store.Row // what the last round of a recursive WITH added
+	mu         sync.Mutex           // guards the maps, and the session's diagnostics
 }
 
 type onceResult struct {
@@ -47,6 +48,8 @@ type env struct {
 	*execution
 	rows  []store.Row // nil: no row yet, or the missing side of a LEFT JOIN
 	aggs  []store.Value
+	wins  []store.Value
+	level int // of a row with totals: the number of group columns it has, plus one
 	outer *env
 }
 
@@ -85,7 +88,10 @@ type planner struct {
 	params  []typ  // empty while a statement is being prepared
 	// volatile tells that the plan depends on variables, so that it cannot be
 	// used again.
-	volatile bool
+	volatile  bool
+	ctes      []*cte // those visible, innermost last
+	viewDepth int
+	deferJoin bool // the next SELECT gets more conditions, see block.pending
 }
 
 // scope resolves the names in one query block.
@@ -100,12 +106,46 @@ type scope struct {
 	aggregates bool // whether aggregate functions may appear here
 	inside     bool // compiling an aggregate's argument
 	loose      []looseColumn
+	visible    []place // where names without a table are found; nil: everywhere
+	low        int     // the first source that can be seen
+	windows    bool    // whether window functions may appear here
+	named      []ast.WindowSpec
+	changing   string         // the statement if its target tables are being resolved
+	viewConds  []*cond        // of the views among them
+	groupings  []func() error // checks of GROUPING() once GROUP BY is known
+	nearest    int            // the number of blocks between an aggregate function and the closest column in its argument, or -1
 }
 
 // looseColumn is a column used outside aggregate functions.
 type looseColumn struct {
 	src, col int
 	name     string
+}
+
+// outerAlias looks up a name in the select list of an enclosing block, which a
+// subquery there may use.
+func (s *scope) outerAlias(n *ast.ColumnName, depth int) (*expr, error) {
+	if n.Table.O != "" || s.clause == "where clause" || s.clause == "on clause" {
+		return nil, nil
+	}
+	for _, o := range s.block.out {
+		if !strings.EqualFold(o.name, n.Name.O) {
+			continue
+		}
+		if o.window {
+			return nil, mysql.NewError(3594, "You cannot use the alias '"+o.name+"' of an expression containing a window function in this context.'")
+		}
+		if o.aggregates && s.clause == "field list" {
+			return nil, mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference '"+o.name+"' not supported (reference to group function)")
+		}
+		return &expr{typ: o.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
+			for range depth {
+				e = e.outer
+			}
+			return o.eval(e)
+		}}, nil
+	}
+	return nil, nil
 }
 
 func (s *scope) unknown(name string) error {
@@ -122,6 +162,15 @@ func (s *scope) alias(name string) (*expr, error) {
 			return nil, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, name, s.clause)
 		}
 		found = o.expr
+		if o.window && s.clause != "order clause" {
+			return nil, mysql.NewError(3594, "You cannot use the alias '"+name+"' of an expression containing a window function in this context.'")
+		}
+		if o.aggregates && s.clause == "group statement" {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_GROUP_FIELD, name)
+		}
+		if o.aggregates && s.inside {
+			return nil, mysql.NewError(mysql.ER_ILLEGAL_REFERENCE, "Reference '"+name+"' not supported (reference to group function)")
+		}
 	}
 	return found, nil
 }
@@ -139,13 +188,19 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 			return nil, err
 		}
 		if src < 0 {
+			if e, err := at.outerAlias(n, depth); depth > 0 && (e != nil || err != nil) {
+				for in := s; in != at; in = in.outer {
+					in.block.correlated = true
+					in.block.outerDeps |= outerRef
+				}
+				return e, err
+			}
 			continue
 		}
-		at.block.sources[src].used[col] = true
-		t := at.block.sources[src].cols[col].typ
-		if at.block.sources[src].left {
-			t.notNull = false
+		if s.inside && (s.nearest < 0 || depth < s.nearest) {
+			s.nearest = depth
 		}
+		e := at.use(place{src, col})
 		if depth > 0 {
 			for in := s; in != at; in = in.outer {
 				in.block.correlated = true
@@ -155,7 +210,7 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 					in.block.outerDeps |= outerRef // seen from in.outer
 				}
 			}
-			return &expr{typ: t, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
+			return &expr{typ: e.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
 				for range depth {
 					e = e.outer
 				}
@@ -168,12 +223,7 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 		if !s.inside {
 			s.loose = append(s.loose, looseColumn{src, col, n.OrigColName()})
 		}
-		return &expr{typ: t, deps: 1 << src, src: src, col: col, eval: func(e *env) (store.Value, error) {
-			if r := e.rows[src]; r != nil {
-				return r[col], nil
-			}
-			return store.Value{}, nil
-		}}, nil
+		return e, nil
 	}
 	if bare && !s.aliasFirst {
 		if e, err := s.alias(n.Name.O); e != nil || err != nil {
@@ -181,25 +231,6 @@ func (s *scope) column(n *ast.ColumnName) (*expr, error) {
 		}
 	}
 	return nil, s.unknown(n.OrigColName())
-}
-
-// find looks a column up in this block only; src is -1 if it is not there.
-func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
-	src = -1
-	for i, from := range s.block.sources {
-		if n.Table.O != "" && n.Table.O != from.alias || n.Schema.O != "" && n.Schema.O != from.schema {
-			continue
-		}
-		c := from.column(n.Name.O)
-		if c < 0 || n.Table.O == "" && (from.qualified || slices.Contains(from.merged, n.Name.L)) {
-			continue
-		}
-		if src >= 0 {
-			return -1, -1, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n.OrigColName(), s.clause)
-		}
-		src, col = i, c
-	}
-	return src, col, nil
 }
 
 func (s *scope) compileAll(list []ast.ExprNode) ([]*expr, error) {
@@ -288,6 +319,10 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		return s.caseExpr(x)
 	case *ast.AggregateFuncExpr:
 		return s.aggregate(x)
+	case *ast.WindowFuncExpr:
+		return s.window(x)
+	case *compiled:
+		return x.e, nil
 	case *ast.FuncCallExpr:
 		return s.function(x)
 	case *ast.PatternLikeOrIlikeExpr:
@@ -740,10 +775,7 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 		if !x.IsSystem {
 			return on.userVar(x.Name), nil
 		}
-		if v, known := on.variables()[strings.ToLower(x.Name)]; known {
-			return v, nil
-		}
-		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, x.Name)
+		return on.systemVar(strings.ToLower(x.Name), x.IsGlobal)
 	}
 	now, err := read(s.session)
 	if err != nil {

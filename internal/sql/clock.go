@@ -172,7 +172,7 @@ func nowPart(kind store.Kind, scale int) *expr {
 
 var clockFunctions map[string]function
 
-func init() {
+func defineClockFunctions() {
 	timeType := typ{kind: store.Time, scale: 6}
 	clockFunctions = map[string]function{
 		"hour":        clockPart(func(us int64) int64 { return us / 3600e6 }),

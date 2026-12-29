@@ -173,7 +173,7 @@ func (d *design) rowBlock() *block { return rowBlock(d.name, d.columns) }
 func rowBlock(name string, columns []*store.Column) *block {
 	src := &source{alias: name, used: make([]bool, len(columns))}
 	for _, c := range columns {
-		src.cols = append(src.cols, sourceColumn{columnType(c), c.Name, c.Hidden})
+		src.cols = append(src.cols, sourceColumn{typ: columnType(c), name: c.Name, hidden: c.Hidden})
 	}
 	return &block{sources: []*source{src}}
 }
@@ -240,7 +240,16 @@ type generated struct {
 
 type checked struct {
 	name string
+	view string // for WITH CHECK OPTION
 	*expr
+}
+
+// checkView adds the conditions of the view src that rows must not violate.
+// They read the row as source number 0, so that only a view alone will do.
+func (p *program) checkView(src *source) {
+	for _, c := range src.checks {
+		p.checks = append(p.checks, checked{view: src.schema + "." + src.alias, expr: c})
+	}
 }
 
 func (p *planner) program(t *store.Table) (*program, error) {
@@ -275,7 +284,7 @@ func (p *planner) program(t *store.Table) (*program, error) {
 			return nil, err
 		}
 		if !c.NotEnforced {
-			out.checks = append(out.checks, checked{c.Name, e})
+			out.checks = append(out.checks, checked{name: c.Name, expr: e})
 		}
 	}
 	return out, nil
@@ -305,6 +314,9 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool) e
 		v, err := c.eval(e)
 		if err != nil {
 			return err
+		}
+		if c.view != "" && (v.IsNull() || !truth(v)) {
+			return mysql.NewError(1369, "CHECK OPTION failed '"+c.view+"'")
 		}
 		if !v.IsNull() && !truth(v) {
 			return mysql.NewError(erCheckViolated, "Check constraint '"+c.name+"' is violated.")

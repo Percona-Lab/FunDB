@@ -2,6 +2,8 @@ package sql
 
 import (
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -9,75 +11,170 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
-// member is one SELECT of a UNION.
+// member is one SELECT of a UNION, INTERSECT or EXCEPT, or several of them that
+// INTERSECT combines first.
 type member struct {
 	*block
-	all bool // UNION ALL: may add rows that are already there
+	op ast.SetOprType // how its rows are combined with those before it
 }
 
-// unionBlock plans a UNION as a SELECT of all rows from a computed source, so
-// that ORDER BY and LIMIT work as usual.
-func (p *planner) unionBlock(x *ast.SetOprStmt) (*block, error) {
-	if x.With != nil || x.SelectList.With != nil {
-		return nil, unsupported("WITH")
-	}
-	members, err := p.members(x.SelectList)
+func (p *planner) unionBlock(x *ast.SetOprStmt, outer *scope) (*block, error) {
+	forget, err := p.with(x.With, outer)
 	if err != nil {
 		return nil, err
 	}
-	src := &source{}
+	defer forget()
+	if x.SelectList.With != nil {
+		forget, err := p.with(x.SelectList.With, outer)
+		if err != nil {
+			return nil, err
+		}
+		defer forget()
+	}
+	members, err := p.members(x.SelectList, outer)
+	if err != nil {
+		return nil, err
+	}
+	return p.combined(members, x.OrderBy, x.Limit)
+}
+
+// combined plans several queries as a SELECT of all rows from a computed
+// source, so that ORDER BY and LIMIT work as usual.
+func (p *planner) combined(members []member, order *ast.OrderByClause, limit *ast.Limit) (*block, error) {
+	if len(members) == 1 && order == nil && limit == nil {
+		return members[0].block, nil
+	}
+	cols, err := unionColumns(members)
+	if err != nil {
+		return nil, err
+	}
+	b, err := p.computed(cols, func(x *execution, outer *env) (rows []store.Row, err error) {
+		for i, m := range members {
+			part := &rowBag{cols: cols}
+			if err := part.add(x, outer, m); err != nil {
+				return nil, err
+			}
+			switch m.op {
+			case ast.UnionAll:
+				rows = append(rows, part.rows...)
+			case ast.Union: // applies to everything so far
+				if rows = append(rows, part.rows...); i > 0 {
+					rows = distinctRows(rows, map[string]bool{})
+				}
+			default:
+				count := map[string]int{}
+				for _, r := range part.rows {
+					count[rowKey(r)]++
+				}
+				if m.op == ast.Intersect || m.op == ast.Except {
+					rows = distinctRows(rows, map[string]bool{})
+				}
+				rows = slices.DeleteFunc(rows, func(r store.Row) bool {
+					k := rowKey(r)
+					in := count[k] > 0
+					if m.op == ast.IntersectAll || m.op == ast.ExceptAll {
+						count[k]--
+					}
+					return in == (m.op == ast.Except || m.op == ast.ExceptAll)
+				})
+			}
+		}
+		return rows, nil
+	}, order, limit)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range members {
+		if m.correlated {
+			b.correlated = true
+			b.outerDeps |= m.outerDeps
+		}
+	}
+	return b, nil
+}
+
+func unionColumns(members []member) (cols []sourceColumn, err error) {
 	for i, o := range members[0].out {
 		t := o.typ
 		for _, m := range members[1:] {
 			if len(m.out) != len(members[0].out) {
 				return nil, mysql.NewDefaultError(mysql.ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT)
 			}
+			if t.comparesAsText() && m.out[i].comparesAsText() && t.firm > pliable && m.out[i].firm == t.firm && t.coll != m.out[i].coll {
+				return nil, mysql.NewError(mysql.ER_CANT_AGGREGATE_NCOLLATIONS, "Illegal mix of collations for operation 'UNION'")
+			}
 			t = merge(t, m.out[i].typ)
 		}
-		src.cols = append(src.cols, sourceColumn{typ: t, name: o.name})
+		cols = append(cols, sourceColumn{typ: t, name: o.name})
 	}
-	src.used = make([]bool, len(src.cols))
-	src.virtual = func(x *execution, _ []bool) (rows []store.Row, err error) {
-		seen := map[string]bool{}
-		for _, m := range members {
-			err := m.run(x, nil, func(_ *env, vals []store.Value) error {
-				row := make(store.Row, len(vals))
-				for i, v := range vals {
-					t := src.cols[i].typ
-					if v = t.coerce(v); v.K == store.Decimal {
-						v = v.Rescale(t.scale)
-					}
-					row[i] = v
+	return cols, nil
+}
+
+func outputsOf(cols []sourceColumn) (out []*output) {
+	for _, c := range cols {
+		out = append(out, &output{expr: &expr{typ: c.typ, src: -1}, name: c.name})
+	}
+	return out
+}
+
+// rowBag collects rows with the types of cols.
+type rowBag struct {
+	cols   []sourceColumn
+	strict bool // texts must not be longer than the columns
+	rows   []store.Row
+}
+
+func (b *rowBag) add(x *execution, outer *env, m member) error {
+	return m.run(x, outer, func(_ *env, vals []store.Value) error {
+		row := make(store.Row, len(vals))
+		for i, v := range vals {
+			t := b.cols[i].typ
+			if v = t.coerce(v); v.K == store.Decimal {
+				v = v.Rescale(t.scale)
+			}
+			if b.strict && v.IsText() && t.length < utf8.RuneCountInString(v.S) {
+				if x.session.modes.strict {
+					return mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, b.cols[i].name, 1)
 				}
-				rows = append(rows, row)
-				return nil
-			})
-			if err != nil {
-				return nil, err
+				v.S = string([]rune(v.S)[:t.length])
 			}
-			if !m.all { // applies to everything so far
-				clear(seen)
-				rows = slices.DeleteFunc(rows, func(r store.Row) bool {
-					var key []byte
-					for _, v := range r {
-						key = appendWeight(key, v, false)
-					}
-					dup := seen[string(key)]
-					seen[string(key)] = true
-					return dup
-				})
-			}
+			row[i] = v
 		}
-		return rows, nil
+		b.rows = append(b.rows, row)
+		return nil
+	})
+}
+
+func rowKey(r store.Row) string {
+	var key []byte
+	for _, v := range r {
+		key = appendWeight(key, v, false)
 	}
+	return string(key)
+}
+
+func distinctRows(rows []store.Row, seen map[string]bool) (out []store.Row) {
+	for _, r := range rows {
+		k := rowKey(r)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// computed is a SELECT of all rows from a computed source.
+func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]store.Row, error), order *ast.OrderByClause, limit *ast.Limit) (*block, error) {
+	src := &source{cols: cols, used: make([]bool, len(cols)), compute: rows}
 	b := &block{sources: []*source{src}, order: []int{0}}
 	s := &scope{planner: p, block: b}
-	if err := s.selectList([]*ast.SelectField{{WildCard: &ast.WildCardField{}}}); err != nil {
+	if err := s.star(&ast.WildCardField{}); err != nil {
 		return nil, err
 	}
-	if x.OrderBy != nil {
+	if order != nil {
 		s.clause = "order clause"
-		for _, item := range x.OrderBy.Items {
+		for _, item := range order.Items {
 			e, err := s.byItem(item.Expr)
 			if err != nil {
 				return nil, err
@@ -86,7 +183,7 @@ func (p *planner) unionBlock(x *ast.SetOprStmt) (*block, error) {
 		}
 	}
 	s.clause = "limit clause"
-	if err := s.limits(x.Limit); err != nil {
+	if err := s.limits(limit); err != nil {
 		return nil, err
 	}
 	b.join(nil, true)
@@ -96,7 +193,8 @@ func (p *planner) unionBlock(x *ast.SetOprStmt) (*block, error) {
 	return b, nil
 }
 
-func (p *planner) members(list *ast.SetOprSelectList) ([]member, error) {
+// members plans the SELECTs of a list. INTERSECT binds stronger than the others.
+func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, error) {
 	var out []member
 	for _, n := range list.Selects {
 		var op *ast.SetOprType
@@ -105,27 +203,82 @@ func (p *planner) members(list *ast.SetOprSelectList) ([]member, error) {
 		switch x := n.(type) {
 		case *ast.SelectStmt:
 			op = x.AfterSetOperator
-			b, err = p.selectBlock(x, nil)
+			b, err = p.selectBlock(x, outer)
 		case *ast.SetOprSelectList: // in parentheses
 			op = x.AfterSetOperator
-			b, err = p.unionBlock(&ast.SetOprStmt{SelectList: x, OrderBy: x.OrderBy, Limit: x.Limit})
+			b, err = p.unionBlock(&ast.SetOprStmt{SelectList: x, OrderBy: x.OrderBy, Limit: x.Limit}, outer)
 		default:
 			err = unsupported("this kind of UNION")
 		}
 		if err != nil {
 			return nil, err
 		}
-		m := member{block: b, all: true}
+		m := member{b, ast.UnionAll}
 		if op != nil {
-			switch *op {
-			case ast.Union:
-				m.all = false
-			case ast.UnionAll:
-			default:
-				return nil, unsupported("INTERSECT and EXCEPT")
+			m.op = *op
+		}
+		if len(out) > 0 && (m.op == ast.Intersect || m.op == ast.IntersectAll) {
+			last := &out[len(out)-1]
+			if last.block, err = p.combined([]member{{last.block, ast.UnionAll}, m}, nil, nil); err != nil {
+				return nil, err
 			}
+			continue
 		}
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// valuesBlock plans VALUES ROW(...), ROW(...).
+func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
+	s := &scope{planner: p, block: &block{}, outer: outer, clause: "field list"}
+	var lists [][]*expr
+	var cols []sourceColumn
+	for _, r := range x.Lists {
+		row, err := s.compileAll(r.Values)
+		if err != nil {
+			return nil, err
+		}
+		if len(lists) > 0 && len(row) != len(cols) {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_VALUE_COUNT_ON_ROW, len(lists)+1)
+		}
+		for i, e := range row {
+			if len(lists) == 0 {
+				cols = append(cols, sourceColumn{typ: e.typ, name: "column_" + itoa(i)})
+			} else {
+				cols[i].typ = merge(cols[i].typ, e.typ)
+			}
+		}
+		lists = append(lists, row)
+	}
+	b, err := p.computed(cols, func(x *execution, outer *env) (rows []store.Row, err error) {
+		e := &env{execution: x, outer: outer}
+		for _, list := range lists {
+			row := make(store.Row, len(list))
+			for i, c := range list {
+				v, err := c.eval(e)
+				if err != nil {
+					return nil, err
+				}
+				if v = cols[i].coerce(v); v.K == store.Decimal {
+					v = v.Rescale(cols[i].scale)
+				}
+				row[i] = v
+			}
+			rows = append(rows, row)
+		}
+		return rows, nil
+	}, x.OrderBy, x.Limit)
+	if err == nil && s.block.correlated {
+		b.correlated, b.outerDeps = true, s.block.outerDeps
+	}
+	return b, err
+}
+
+func parseOne(text string) (ast.Node, error) {
+	n, err := newParser().ParseOneStmt(strings.TrimSpace(text), "", "")
+	if err != nil {
+		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+err.Error())
+	}
+	return n, nil
 }

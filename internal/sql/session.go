@@ -7,7 +7,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -36,20 +35,21 @@ type Session struct {
 	txn          *store.Txn // open explicit transaction
 	temps        *store.Temporaries
 	userVars     map[string]store.Value
-	// switches are settings that are kept but change nothing here.
-	switches  map[string]int64
-	global    *Settings
-	bulkLoad  bool
-	modes     *modes
-	collation string          // as SET NAMES gave it
-	text      store.Collation // the one that is used for it
-	diag      []diagnostic
+	settings     map[string]store.Value // system variables this session has changed
+	clock        time.Time              // what SET timestamp made it, or zero
+	global       *Settings
+	bulkLoad     bool
+	modes        *modes
+	collation    string          // as SET NAMES gave it
+	text         store.Collation // the one that is used for it
+	diag         []diagnostic
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
 
 	prepared map[*stmt.PreparedStmt]*statement
-	varMu    sync.Mutex // guards userVars while a statement runs
+	named    map[string]*statement // of PREPARE
+	varMu    sync.Mutex            // guards userVars while a statement runs
 }
 
 // diagnostic is a row of SHOW WARNINGS.
@@ -63,7 +63,7 @@ type diagnostic struct {
 const maxDiagnostics = 1024
 
 func (s *Session) note(level string, code uint16, message string) {
-	if level == "Note" && s.switches["sql_notes"] == 0 {
+	if level == "Note" && !s.isOn("sql_notes") {
 		return
 	}
 	if len(s.diag) < maxDiagnostics {
@@ -103,21 +103,17 @@ func (s *Session) setUserVar(name string, v store.Value) {
 	s.userVars[strings.ToLower(name)] = v
 }
 
-// Settings are shared by all sessions of a server.
-type Settings struct {
-	// BulkLoad is the initial value of fundb_bulk_load in new sessions.
-	BulkLoad atomic.Bool
-}
-
 // NewSession returns a session with MySQL's default settings.
 func NewSession(db *store.DB, global *Settings) *Session {
-	modes, err := parseModes(DefaultMode)
+	modes, err := parseModes(global.value("sql_mode").String())
 	if err != nil {
 		panic(err)
 	}
-	return &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
-		prepared: map[*stmt.PreparedStmt]*statement{}, userVars: map[string]store.Value{},
-		switches: map[string]int64{"foreign_key_checks": 1, "unique_checks": 1, "sql_notes": 1}}
+	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
+		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
+		settings: map[string]store.Value{}}
+	s.parser.SetSQLMode(modes.parser)
+	return s
 }
 
 // Attach gives the session its connection once the client is authenticated.
@@ -140,6 +136,7 @@ type statement struct {
 	params int
 	tables bool // it reads or changes tables
 	schema string
+	into   func([][]store.Value) error // SELECT ... INTO: takes the rows
 
 	catalog *store.Catalog // what the plan was made for
 	types   []typ
@@ -148,6 +145,14 @@ type statement struct {
 
 func (s *Session) parse(query string) (*statement, error) {
 	nodes, _, err := s.parser.ParseSQL(query)
+	var into func([][]store.Value) error
+	if err != nil {
+		if rest, targets, found := splitInto(query); found {
+			if nodes, _, err = s.parser.ParseSQL(rest); err == nil {
+				into = s.storeInto(targets)
+			}
+		}
+	}
 	if err != nil {
 		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+err.Error())
 	}
@@ -161,7 +166,7 @@ func (s *Session) parse(query string) (*statement, error) {
 	default:
 		return nil, unsupported("several statements in one query")
 	}
-	st := &statement{node: nodes[0], schema: s.schema}
+	st := &statement{node: nodes[0], schema: s.schema, into: into}
 	st.params, st.tables = inspect(st.node)
 	return st, nil
 }
@@ -244,8 +249,16 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 			s.rowCount = int64(res.AffectedRows)
 		}
 	}()
+	return s.run(st, args, binary)
+}
+
+func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	if isDML(st.node) {
-		return s.dml(st, args, binary)
+		res, err := s.dml(st, args, binary)
+		if err == nil && st.into != nil && res.Resultset != nil {
+			res = ok(1, 0)
+		}
+		return res, err
 	}
 	if len(args) > 0 {
 		return nil, unsupported("parameters in this statement")
@@ -263,6 +276,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return nil, err
 		}
 		x := s.execution(nil, args)
+		x.into = st.into
 		res, _, err := p.run(x, &ids, binary)
 		if err == nil {
 			s.foundRows = x.found
@@ -333,7 +347,7 @@ func (s *Session) finish(res *mysql.Result, ids *autoIDs, err error) (*mysql.Res
 }
 
 func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
-	return &execution{session: s, tx: tx, args: args, now: time.Now().UTC(), locking: s.serializable}
+	return &execution{session: s, tx: tx, args: args, now: s.now(), locking: s.serializable}
 }
 
 // runDML runs a statement in tx. It starts with the catalog of earlier
@@ -356,6 +370,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		p, err := s.planFor(st, c, args)
 		if err == nil {
 			x := s.execution(tx, args)
+			x.into = st.into
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
 			}
@@ -451,18 +466,7 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	h := &stmt.PreparedStmt{Params: st.params}
 	var fields []*mysql.Field
 	if isDML(st.node) {
-		c := &store.Catalog{}
-		if st.tables {
-			if s.txn == nil {
-				c, err = s.catalog()
-			} else if c, err = s.txn.Catalog(); err == nil {
-				c = s.temps.View(c)
-			}
-			if err != nil {
-				return 0, 0, nil, toMySQL(err)
-			}
-		}
-		p, err := s.planFor(st, c, nil)
+		p, err := s.describe(st)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -475,6 +479,22 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	}
 	s.prepared[h] = st
 	return st.params, len(fields), h, nil
+}
+
+// describe plans a statement whose parameters are not known yet.
+func (s *Session) describe(st *statement) (p plan, err error) {
+	c := &store.Catalog{}
+	if st.tables {
+		if s.txn == nil {
+			c, err = s.catalog()
+		} else if c, err = s.txn.Catalog(); err == nil {
+			c = s.temps.View(c)
+		}
+		if err != nil {
+			return nil, toMySQL(err)
+		}
+	}
+	return s.planFor(st, c, nil)
 }
 
 // HandleStmtExecute implements server.Handler.

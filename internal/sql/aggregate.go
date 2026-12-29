@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -20,16 +21,28 @@ const (
 	aggMin
 	aggMax
 	aggConcat
+	aggBitAnd
+	aggBitOr
+	aggBitXor
+	aggVarPop
+	aggVarSamp
+	aggStdPop
+	aggStdSamp
+	aggJSONArray
+	aggJSONObject
 )
 
 var aggregateKinds = map[string]aggregateKind{
 	"count": aggCount, "sum": aggSum, "avg": aggAvg, "min": aggMin, "max": aggMax,
-	"group_concat": aggConcat,
+	"group_concat": aggConcat, "bit_and": aggBitAnd, "bit_or": aggBitOr, "bit_xor": aggBitXor,
+	"var_pop": aggVarPop, "variance": aggVarPop, "var_samp": aggVarSamp, "std": aggStdPop, "stddev": aggStdPop,
+	"stddev_pop": aggStdPop, "stddev_samp": aggStdSamp, "json_arrayagg": aggJSONArray, "json_objectagg": aggJSONObject,
 }
 
 type aggregate struct {
 	kind     aggregateKind
-	arg      *expr
+	arg      *expr   // the first of args
+	args     []*expr // of COUNT(DISTINCT ...) and JSON_OBJECTAGG
 	distinct bool
 	// for GROUP_CONCAT
 	separator string
@@ -37,32 +50,99 @@ type aggregate struct {
 }
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
-	kind, known := aggregateKinds[strings.ToLower(x.F)]
-	if known && kind == aggConcat {
+	name := strings.ToLower(x.F)
+	if name == "group_concat" {
 		return s.groupConcat(x)
 	}
-	if !known || len(x.Args) != 1 {
-		return nil, unsupported("the aggregate function " + strings.ToUpper(x.F) + " with these arguments")
-	}
-	if !s.aggregates || s.inside {
+	if s.inside {
 		return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
 	}
-	s.inside = true
-	arg, err := s.compile(x.Args[0])
-	s.inside = false
+	if e, err := s.outerAggregate(x); e != nil || err != nil {
+		return e, err
+	}
+	if !s.aggregates {
+		return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
+	}
+	args, err := s.arguments(x)
 	if err != nil {
 		return nil, err
 	}
-	a := &aggregate{kind: kind, arg: arg, distinct: x.Distinct && kind != aggMin && kind != aggMax}
-	t := arg.typ
-	t.notNull = false
+	a, t, err := aggregateOf(name, args, x.Distinct)
+	if err != nil {
+		return nil, err
+	}
+	return s.addAggregate(a, t), nil
+}
+
+func (s *scope) arguments(x *ast.AggregateFuncExpr) ([]*expr, error) {
+	windows := s.windows
+	s.inside, s.windows, s.nearest = true, false, -1
+	defer func() { s.inside, s.windows = false, windows }()
+	return s.compileAll(x.Args)
+}
+
+// outerAggregate compiles an aggregate function in a subquery that belongs to an
+// enclosing block, because its argument has columns of that one only.
+func (s *scope) outerAggregate(x *ast.AggregateFuncExpr) (*expr, error) {
+	if s.outer == nil {
+		return nil, nil
+	}
+	before := *s.block
+	loose := s.loose
+	_, err := s.arguments(x)
+	if err != nil || s.nearest <= 0 {
+		s.loose = loose
+		return nil, err
+	}
+	before.outerDeps, before.correlated = s.block.outerDeps, true
+	*s.block = before
+	at := s
+	for range s.nearest {
+		at = at.outer
+	}
+	if !at.aggregates {
+		if s.aggregates && at.clause == "where clause" {
+			return nil, mysql.NewDefaultError(mysql.ER_INVALID_GROUP_FUNC_USE)
+		}
+		return nil, nil
+	}
+	depth := s.nearest
+	in, err := at.aggregate(x)
+	if err != nil {
+		return nil, err
+	}
+	for b := s; b != at; b = b.outer {
+		b.block.correlated = true
+		b.block.outerDeps |= outerRef
+	}
+	return &expr{typ: in.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) {
+		for range depth {
+			e = e.outer
+		}
+		return in.eval(e)
+	}}, nil
+}
+
+// aggregateOf returns an aggregate function and the type of its result.
+func aggregateOf(name string, args []*expr, distinct bool) (*aggregate, typ, error) {
+	kind, known := aggregateKinds[name]
+	if !known || len(args) != 1 && kind != aggJSONObject && !(kind == aggCount && distinct) {
+		return nil, typ{}, unsupported("the aggregate function " + strings.ToUpper(name) + " with these arguments")
+	}
+	a := &aggregate{kind: kind, arg: args[0], args: args, distinct: distinct && kind != aggMin && kind != aggMax}
+	t := args[0].typ
+	t.notNull, t.truth, t.fill = false, false, 0
 	switch kind {
 	case aggCount: // COUNT(*) is COUNT(1) to the parser
 		t = intType
+		t.length = 21
 	case aggSum, aggAvg:
 		switch {
-		case t.isInteger() || t.kind == store.Datetime:
-			t = typ{kind: store.Decimal, length: 42}
+		case t.isInteger() || t.isTime() || t.kind == store.Time:
+			t = typ{kind: store.Decimal, length: 42, scale: t.scale}
+			if args[0].isInteger() {
+				t.scale = 0
+			}
 		case t.kind == store.Decimal:
 			t.length = min(t.length+22, store.MaxDecimalDigits)
 		default:
@@ -71,8 +151,16 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 		if kind == aggAvg && t.kind == store.Decimal {
 			t.scale = min(t.scale+4, store.MaxDecimalScale)
 		}
+	case aggBitAnd, aggBitOr, aggBitXor:
+		if t.kind != store.Bytes {
+			t = typ{kind: store.Uint, notNull: true, length: 21}
+		}
+	case aggVarPop, aggVarSamp, aggStdPop, aggStdSamp:
+		t = typ{kind: store.Float}
+	case aggJSONArray, aggJSONObject:
+		t = typ{kind: store.JSON}
 	}
-	return s.addAggregate(a, t), nil
+	return a, t, nil
 }
 
 func (s *scope) addAggregate(a *aggregate, t typ) *expr {
@@ -110,11 +198,15 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 			return store.StringValue(b.String()), nil
 		})
 	}
-	a := &aggregate{kind: aggConcat, arg: arg, distinct: x.Distinct, separator: separator.String()}
+	a := &aggregate{kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: separator.String()}
 	if x.Order != nil {
 		for _, item := range x.Order.Items {
-			if _, isPosition := item.Expr.(*ast.PositionExpr); isPosition {
-				return nil, unsupported("positions in the order of GROUP_CONCAT")
+			if p, isPosition := item.Expr.(*ast.PositionExpr); isPosition {
+				if p.N < 1 || p.N > len(args) {
+					return nil, mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, itoa(p.N), "order clause")
+				}
+				a.order = append(a.order, orderKey{args[p.N-1], item.Desc})
+				continue
 			}
 			e, err := s.compile(item.Expr)
 			if err != nil {
@@ -135,31 +227,49 @@ type total struct {
 	best  store.Value
 	seen  map[string]struct{} // DISTINCT
 	parts []part              // GROUP_CONCAT
+	bits  uint64
+	bytes []byte
+	mean  float64
+	dev   float64 // sum of squared deviations from the mean
+	json  any
 }
 
 type part struct{ key, text string }
 
 func (t *total) add(a *aggregate, e *env) error {
 	v, err := a.arg.eval(e)
-	if err != nil || v.IsNull() {
+	if err != nil {
 		return err
+	}
+	if a.kind == aggJSONArray || a.kind == aggJSONObject {
+		return t.addJSON(a, e, a.arg.coerce(v))
+	}
+	if v.IsNull() {
+		return nil
 	}
 	v = a.arg.coerce(v)
 	if a.distinct {
-		k := string(appendWeight(nil, v, false))
-		if _, dup := t.seen[k]; dup {
+		key := appendWeight(nil, v, false)
+		for _, more := range a.args[1:] {
+			m, err := more.eval(e)
+			if err != nil || m.IsNull() {
+				return err
+			}
+			key = appendWeight(key, more.coerce(m), false)
+		}
+		if _, dup := t.seen[string(key)]; dup {
 			return nil
 		}
 		if t.seen == nil {
 			t.seen = map[string]struct{}{}
 		}
-		t.seen[k] = struct{}{}
+		t.seen[string(key)] = struct{}{}
 	}
 	t.count++
 	switch a.kind {
 	case aggSum, aggAvg:
-		if v.IsText() {
-			v = store.FloatValue(v.Float())
+		if v.IsText() || v.K == store.JSON {
+			v = store.FloatValue(toNumber(v).Float())
 		}
 		if v = toNumber(v); v.IsInteger() {
 			v, _ = v.ToDecimal()
@@ -169,6 +279,26 @@ func (t *total) add(a *aggregate, e *env) error {
 			return nil
 		}
 		t.sum, err = arithmetic('+', t.sum, v)
+	case aggVarPop, aggVarSamp, aggStdPop, aggStdSamp:
+		f := toNumber(v).Float()
+		d := f - t.mean
+		t.mean += d / float64(t.count)
+		t.dev += d * (f - t.mean)
+	case aggBitAnd, aggBitOr, aggBitXor:
+		if a.arg.kind == store.Bytes {
+			return t.addBytes(a, []byte(v.S))
+		}
+		n := bits(v)
+		switch {
+		case t.count == 1:
+			t.bits = n
+		case a.kind == aggBitAnd:
+			t.bits &= n
+		case a.kind == aggBitOr:
+			t.bits |= n
+		default:
+			t.bits ^= n
+		}
 	case aggConcat:
 		var key []byte
 		for _, o := range a.order {
@@ -195,27 +325,110 @@ func (t *total) add(a *aggregate, e *env) error {
 	return err
 }
 
-func (t *total) value(a *aggregate) store.Value {
-	switch {
-	case a.kind == aggCount:
+func (t *total) addBytes(a *aggregate, b []byte) error {
+	if t.count == 1 {
+		t.bytes = b
+		return nil
+	}
+	if len(b) != len(t.bytes) {
+		return mysql.NewError(3513, "Binary operands of bitwise operators must be of equal length")
+	}
+	for i := range b {
+		switch a.kind {
+		case aggBitAnd:
+			b[i] &= t.bytes[i]
+		case aggBitOr:
+			b[i] |= t.bytes[i]
+		default:
+			b[i] ^= t.bytes[i]
+		}
+	}
+	t.bytes = b
+	return nil
+}
+
+func (t *total) addJSON(a *aggregate, e *env, v store.Value) error {
+	last := v
+	if a.kind == aggJSONObject {
+		if v.IsNull() {
+			return mysql.NewError(3158, "JSON documents may not contain NULL member names.")
+		}
+		var err error
+		if last, err = a.args[1].eval(e); err != nil {
+			return err
+		}
+	}
+	item, err := jsonItem(last)
+	if err != nil {
+		return err
+	}
+	if t.count++; a.kind == aggJSONObject {
+		o, _ := t.json.(jsonObject)
+		t.json = o.with(v.String(), item)
+		return nil
+	}
+	list, _ := t.json.([]any)
+	t.json = append(list, item)
+	return nil
+}
+
+func (t *total) value(a *aggregate, x *execution) store.Value {
+	switch a.kind {
+	case aggCount:
 		return store.IntValue(t.count)
-	case t.count == 0:
+	case aggBitAnd, aggBitOr, aggBitXor:
+		switch {
+		case a.arg.kind == store.Bytes && t.count > 0:
+			return store.BytesValue(string(t.bytes))
+		case a.arg.kind == store.Bytes:
+			fill := "\x00"
+			if a.kind == aggBitAnd {
+				fill = "\xff"
+			}
+			return store.BytesValue(strings.Repeat(fill, a.arg.length))
+		case t.count == 0 && a.kind == aggBitAnd:
+			return store.UintValue(math.MaxUint64)
+		}
+		return store.UintValue(t.bits)
+	}
+	if t.count == 0 {
 		return store.Value{}
-	case a.kind == aggSum:
+	}
+	switch a.kind {
+	case aggSum:
 		return t.sum
-	case a.kind == aggConcat:
+	case aggVarPop:
+		return store.FloatValue(t.dev / float64(t.count))
+	case aggStdPop:
+		return store.FloatValue(math.Sqrt(t.dev / float64(t.count)))
+	case aggVarSamp, aggStdSamp:
+		if t.count == 1 {
+			return store.Value{}
+		}
+		f := t.dev / float64(t.count-1)
+		if a.kind == aggStdSamp {
+			f = math.Sqrt(f)
+		}
+		return store.FloatValue(f)
+	case aggJSONArray:
+		return jsonValue(slices.Clone(t.json.([]any)))
+	case aggJSONObject:
+		return jsonValue(t.json)
+	case aggConcat:
+		limit := x.session.concatLimit()
 		slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
 		var b strings.Builder
 		for i, p := range t.parts {
 			if i > 0 {
 				b.WriteString(a.separator)
 			}
-			if b.WriteString(p.text); b.Len() > maxGroupConcat {
-				return a.arg.coerce(store.StringValue(strings.ToValidUTF8(b.String()[:maxGroupConcat], "")))
+			if b.WriteString(p.text); b.Len() > limit {
+				x.warn("Warning", mysql.ER_CUT_VALUE_GROUP_CONCAT, "Row "+itoa(i+1)+" was cut by GROUP_CONCAT()")
+				return a.arg.coerce(store.StringValue(strings.ToValidUTF8(b.String()[:limit], "")))
 			}
 		}
 		return a.arg.coerce(store.StringValue(b.String()))
-	case a.kind == aggAvg:
+	case aggAvg:
 		v, _ := arithmetic('/', t.sum, store.IntValue(t.count))
 		return v
 	}
@@ -233,14 +446,11 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 		b, err := s.query(q.Query, s)
 		return b, 0, err
 	}
-	aliases := s.aliases // not visible inside
-	s.aliases = nil
-	defer func() { s.aliases = aliases }()
 	b, err := s.selectBlock(x, s)
 	if err != nil {
 		return nil, 0, err
 	}
-	if b.keyless && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
+	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.keyless && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
 		all, keys, err := s.buildBlock(x, s, true)
 		if err != nil {
 			return nil, 0, err
@@ -299,7 +509,7 @@ func (b *block) selfContained() bool {
 		deps |= o.deps
 	}
 	for _, a := range b.aggs {
-		deps |= a.arg.deps
+		deps |= depsOf(a.args)
 	}
 	for _, s := range b.sources {
 		for _, c := range s.on {
@@ -347,7 +557,7 @@ func (u *unnested) lookup(e *env) ([]store.Value, error) {
 	}
 	var none total // aggregates of no rows
 	for _, a := range u.aggs {
-		inner.aggs = append(inner.aggs, none.value(a))
+		inner.aggs = append(inner.aggs, none.value(a, e.execution))
 	}
 	vals := make([]store.Value, len(u.out))
 	return vals, u.outputs(inner, vals)

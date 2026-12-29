@@ -1,0 +1,284 @@
+package sql
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// maxRecursion is MySQL's default for cte_max_recursion_depth.
+const maxRecursion = 1000
+
+// cte is a common table expression.
+type cte struct {
+	name  string
+	names []string // of the columns, if given
+	query ast.Node
+	*block
+	cols []sourceColumn
+	// open tells that the expression is being defined: its name then stands for
+	// the rows that the last round has added.
+	open  bool
+	refs  int // in the SELECT being planned
+	outer *scope
+}
+
+// cte returns the common table expression that n names, if any.
+func (p *planner) cte(n *ast.TableName) *cte {
+	if n.Schema.O != "" {
+		return nil
+	}
+	for _, c := range slices.Backward(p.ctes) {
+		if strings.EqualFold(c.name, n.Name.O) {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *scope) addCTE(src *source, c *cte) error {
+	src.shared = true
+	if c.open {
+		if c.block == nil && c.cols == nil {
+			return mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, s.schema, c.name)
+		}
+		c.refs++
+		src.cols = c.cols
+		src.virtual = func(x *execution, _ []bool) ([]store.Row, error) {
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			return x.working[c], nil
+		}
+		src.shared = false
+		return s.append(src)
+	}
+	src.derived = c.block
+	if c.block.correlated { // the enclosing block may be another one here
+		p := *s.planner
+		p.ctes = p.ctes[:slices.Index(p.ctes, c)]
+		again := &cte{name: c.name, names: c.names, query: c.query}
+		if err := p.define(again, s.outer, c.recursive()); err != nil {
+			return err
+		}
+		src.derived, src.shared = again.block, false
+		s.contains(again.block)
+	}
+	src.cols = slices.Clone(c.cols)
+	return s.append(src)
+}
+
+type tableFinder struct {
+	name  string
+	found bool
+}
+
+func (f *tableFinder) Enter(n ast.Node) (ast.Node, bool) {
+	if t, isTable := n.(*ast.TableName); isTable && t.Schema.O == "" && strings.EqualFold(t.Name.O, f.name) {
+		f.found = true
+	}
+	return n, f.found
+}
+
+func (f *tableFinder) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+func mentions(n ast.Node, table string) bool {
+	f := &tableFinder{name: table}
+	n.Accept(f)
+	return f.found
+}
+
+func (c *cte) recursive() bool { return mentions(c.query, c.name) }
+
+// with defines the expressions of a WITH clause. The function returned forgets
+// them again.
+func (p *planner) with(w *ast.WithClause, outer *scope) (func(), error) {
+	before := p.ctes
+	forget := func() { p.ctes = before }
+	if w == nil {
+		return forget, nil
+	}
+	p.ctes = slices.Clone(before)
+	for _, x := range w.CTEs {
+		c := &cte{name: x.Name.O, query: x.Query.Query}
+		if slices.ContainsFunc(p.ctes[len(before):], func(o *cte) bool { return strings.EqualFold(o.name, c.name) }) {
+			forget()
+			return forget, mysql.NewDefaultError(mysql.ER_NONUNIQ_TABLE, c.name)
+		}
+		for _, n := range x.ColNameList {
+			c.names = append(c.names, n.O)
+		}
+		if err := p.define(c, outer, w.IsRecursive && c.recursive()); err != nil {
+			forget()
+			return forget, err
+		}
+		p.ctes = append(p.ctes, c)
+	}
+	return forget, nil
+}
+
+func (p *planner) define(c *cte, outer *scope, recursive bool) (err error) {
+	if recursive {
+		return p.recursive(c, outer)
+	}
+	if c.block, err = p.query(c.query, outer); err != nil {
+		return err
+	}
+	src := &source{}
+	err = src.columnsOf(c.block, c.names)
+	c.cols = src.cols
+	return err
+}
+
+func cteError(code uint16, name, text string) error {
+	return mysql.NewError(code, "Recursive Common Table Expression '"+name+"' "+text)
+}
+
+// recursive plans a common table expression that reads itself: the SELECTs
+// that do not are run once, the others until they add no rows.
+func (p *planner) recursive(c *cte, outer *scope) error {
+	x, isUnion := c.query.(*ast.SetOprStmt)
+	if !isUnion {
+		return cteError(3573, c.name, "should contain a UNION")
+	}
+	if x.With != nil {
+		forget, err := p.with(x.With, outer)
+		if err != nil {
+			return err
+		}
+		defer forget()
+	}
+	selects := x.SelectList.Selects
+	split := slices.IndexFunc(selects, func(n ast.Node) bool { return mentions(n, c.name) })
+	if split == 0 {
+		return cteError(3574, c.name, "should have one or more non-recursive query blocks followed by one or more recursive ones")
+	}
+	if x.OrderBy != nil {
+		return unsupported("ORDER BY over UNION in recursive Common Table Expression")
+	}
+	seed, err := p.members(&ast.SetOprSelectList{Selects: selects[:split]}, outer)
+	if err != nil {
+		return err
+	}
+	cols, err := unionColumns(seed)
+	if err != nil {
+		return err
+	}
+	named := &source{}
+	if err := named.columnsOf(&block{out: outputsOf(cols)}, c.names); err != nil {
+		return err
+	}
+	c.cols = named.cols
+	for i := range c.cols {
+		c.cols[i].notNull = false
+	}
+	c.open = true
+	p.ctes = append(p.ctes, c)
+	defer func() { c.open, p.ctes = false, p.ctes[:len(p.ctes)-1] }()
+	var steps []member
+	for _, n := range selects[split:] {
+		if sel, isSelect := n.(*ast.SelectStmt); isSelect {
+			if !mentions(n, c.name) {
+				return cteError(3574, c.name, "should have one or more non-recursive query blocks followed by one or more recursive ones")
+			}
+			if sel.OrderBy != nil || sel.Limit != nil || sel.Distinct {
+				return mysql.NewError(1235, "This version of MySQL doesn't yet support 'ORDER BY / LIMIT / SELECT DISTINCT in recursive query block of Common Table Expression'")
+			}
+		}
+		c.refs = 0
+		m, err := p.members(&ast.SetOprSelectList{Selects: []ast.Node{n}}, outer)
+		if err != nil {
+			return err
+		}
+		if c.refs != 1 {
+			return cteError(3577, c.name, "must be referenced only once, and not in any subquery")
+		}
+		if m[0].grouped || len(m[0].windows) > 0 {
+			return cteError(3575, c.name, "can contain neither aggregation nor window functions in recursive query block")
+		}
+		if len(m[0].out) != len(c.cols) {
+			return mysql.NewDefaultError(mysql.ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT)
+		}
+		steps = append(steps, m[0])
+	}
+	cols = c.cols
+	stop := func(*execution) (uint64, error) { return 0, nil }
+	if x.Limit != nil && x.OrderBy == nil {
+		ls := &scope{planner: p, block: &block{}, clause: "limit clause"}
+		if err := ls.limits(x.Limit); err != nil {
+			return err
+		}
+		stop = func(x *execution) (uint64, error) { // rows after which to stop
+			e := &env{execution: x}
+			limit, err := rowCount(ls.block.limit, e, 0)
+			if err != nil {
+				return 0, err
+			}
+			offset, err := rowCount(ls.block.offset, e, 0)
+			return limit + offset, err
+		}
+	}
+	rows := func(x *execution, outer *env) (rows []store.Row, err error) {
+		enough, err := stop(x)
+		if err != nil {
+			return nil, err
+		}
+		all := &rowBag{cols: cols}
+		for _, m := range seed {
+			if err := all.add(x, outer, m); err != nil {
+				return nil, err
+			}
+		}
+		seen := map[string]bool{}
+		distinct := slices.ContainsFunc(steps, func(m member) bool { return m.op == ast.Union })
+		fresh := all.rows
+		if distinct {
+			fresh = distinctRows(fresh, seen)
+		}
+		depth, err := x.session.number("cte_max_recursion_depth")
+		if err != nil {
+			return nil, err
+		}
+		for round := int64(1); len(fresh) > 0; round++ {
+			if rows = append(rows, fresh...); enough > 0 && uint64(len(rows)) >= enough {
+				break
+			}
+			x.mu.Lock()
+			if x.working == nil {
+				x.working = map[*cte][]store.Row{}
+			}
+			x.working[c] = fresh
+			x.mu.Unlock()
+			next := &rowBag{cols: cols, strict: true}
+			for _, m := range steps {
+				if err := next.add(x, outer, m); err != nil {
+					return nil, err
+				}
+			}
+			if fresh = next.rows; distinct {
+				fresh = distinctRows(fresh, seen)
+			}
+			if round > depth && len(fresh) > 0 {
+				return nil, mysql.NewError(3636, "Recursive query aborted after "+itoa(int(depth)+1)+" iterations. Try increasing @@cte_max_recursion_depth to a larger value.")
+			}
+		}
+		return rows, nil
+	}
+	c.block, err = p.computed(cols, rows, nil, x.Limit)
+	for _, m := range append(seed, steps...) {
+		if m.correlated {
+			c.block.correlated = true
+			c.block.outerDeps |= m.outerDeps
+		}
+	}
+	return err
+}
+
+// parseQuery parses the text of a view.
+func parseQuery(text string) (ast.Node, error) {
+	n, err := parseOne(text)
+	return n, err
+}

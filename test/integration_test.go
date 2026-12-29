@@ -425,7 +425,7 @@ func TestSession(t *testing.T) {
 	want(t, c, []string{"1|TestSession"}, "SELECT 1, DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
 	want(t, c, []string{"t"}, "SHOW TABLES")
-	want(t, c, []string{"autocommit|1"}, "SHOW VARIABLES LIKE 'autoc%'")
+	want(t, c, []string{"autocommit|ON"}, "SHOW VARIABLES LIKE 'autoc%'")
 	exec(t, c, "SET autocommit=0")
 	exec(t, c, "INSERT INTO t (v) VALUES (1)")
 	exec(t, c, "ROLLBACK")
@@ -446,11 +446,9 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"SELECT * FROM t FOR UPDATE SKIP LOCKED", "SELECT ROW_NUMBER() OVER () FROM t", "SELECT * FROM t NATURAL JOIN t b",
-		"SELECT v FROM t GROUP BY v WITH ROLLUP", "SELECT 1 INTERSECT SELECT 1", "WITH x AS (SELECT 1) SELECT * FROM x",
-		"CREATE TABLE x (id INT PRIMARY KEY, v INT, FOREIGN KEY (v) REFERENCES t(id))",
+		"SELECT * FROM t FOR UPDATE SKIP LOCKED", "CREATE TABLE x (id INT PRIMARY KEY, v INT, FOREIGN KEY (v) REFERENCES t(id))",
 		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin1",
-		"CREATE TABLE x SELECT * FROM t", "CREATE VIEW x AS SELECT 1", "CREATE PROCEDURE x() SELECT 1", "LOCK TABLES t READ",
+		"CREATE PROCEDURE x() SELECT 1", "LOCK TABLES t READ",
 		"SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", "SELECT 1; SELECT 2", "SAVEPOINT a", "EXPLAIN SELECT 1",
 	} {
 		fails(t, c, 1235, q)

@@ -13,11 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/opcode"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -234,6 +236,8 @@ func init() { // the table refers to functions that refer to it
 		// The text already is utf8mb4.
 		"convert": {2, 2, func(args []*expr) *expr { return asText(args[0]) }},
 	}
+	defineClockFunctions()
+	defineTextFunctions()
 	for _, table := range []map[string]function{timeFunctions, clockFunctions, textFunctions} {
 		for name, f := range table {
 			functions[name] = f
@@ -586,6 +590,57 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			return nil, false, nil
 		}
 		return &expr{typ: intType, src: -1, eval: func(e *env) (store.Value, error) { return store.IntValue(e.now.Unix()), nil }}, true, nil
+	case "curtime", "current_time", "utc_time", "sysdate":
+		scale := 0
+		if len(x.Args) > 0 {
+			v, isValue := x.Args[0].(*driver.ValueExpr)
+			if scale = 9; isValue && v.Kind() == driver.KindInt64 {
+				scale = int(v.GetInt64())
+			}
+		}
+		if len(x.Args) > 1 || scale < 0 || scale > 6 {
+			return nil, true, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(scale)+" specified for '"+name+"'. Maximum is 6.")
+		}
+		if name != "sysdate" {
+			return nowPart(store.Time, scale), true, nil
+		}
+		return &expr{typ: typ{kind: store.Datetime, scale: scale, notNull: true}, src: -1, eval: func(*env) (store.Value, error) {
+			return store.DatetimeValue(time.Now().UTC(), scale), nil
+		}}, true, nil
+	case "char_func":
+		list := x.Args[:len(x.Args)-1]
+		args, err := s.compileAll(list)
+		if err != nil {
+			return nil, true, err
+		}
+		t := typ{kind: store.Bytes, length: 4 * len(list)}
+		if v, isValue := x.Args[len(list)].(*driver.ValueExpr); isValue && v.Kind() != driver.KindNull && v.GetString() != "binary" {
+			if !accepted(strings.ToLower(v.GetString())) {
+				return nil, true, unsupported("the character set " + v.GetString())
+			}
+			t.kind, t.coll = store.String, s.session.text
+		}
+		return apply(t, false, args, func(a []store.Value) (store.Value, error) {
+			var b []byte
+			for _, v := range a {
+				if v.IsNull() {
+					continue
+				}
+				n := uint32(bits(v))
+				for shift := 24; shift >= 0; shift -= 8 {
+					if c := byte(n >> shift); n>>shift != 0 || shift == 0 {
+						b = append(b, c)
+					}
+				}
+			}
+			if t.kind == store.String && !utf8.Valid(b) {
+				return store.Value{}, nil
+			}
+			return store.StringValue(string(b)), nil
+		}), true, nil
+	case "grouping":
+		e, err := s.grouping(x)
+		return e, true, err
 	case "curdate", "current_date", "utc_date":
 		if len(x.Args) > 0 {
 			return nil, true, wrong
@@ -598,3 +653,51 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 }
 
 const randRange = 0x3FFFFFFF
+
+// grouping compiles GROUPING(), which tells which group columns are NULL
+// because the row has a total.
+func (s *scope) grouping(x *ast.FuncCallExpr) (*expr, error) {
+	wrong := mysql.NewError(1210, "Incorrect arguments to GROUPING function")
+	texts := make([]string, len(x.Args))
+	cols := make([]*expr, len(x.Args))
+	for i, a := range x.Args {
+		texts[i] = normalized(a)
+		if e, err := s.compile(a); err != nil {
+			return nil, err
+		} else if cols[i] = e; e.src < 0 && texts[i] == "" {
+			return nil, wrong
+		}
+	}
+	b := s.block
+	s.groupings = append(s.groupings, func() error {
+		if !b.rollup {
+			return mysql.NewError(1111, "Invalid use of group function")
+		}
+		for i := range texts {
+			if b.groupItem(texts[i], cols[i]) < 0 {
+				return mysql.NewError(3625, "Argument #"+itoa(i)+" of GROUPING function is not in GROUP BY")
+			}
+		}
+		return nil
+	})
+	return &expr{typ: intType, src: -1, deps: depsOf(cols), eval: func(e *env) (store.Value, error) {
+		n := int64(0)
+		for i := range texts {
+			n <<= 1
+			if e.level > 0 && b.groupItem(texts[i], cols[i]) >= e.level-1 {
+				n++
+			}
+		}
+		return store.IntValue(n), nil
+	}}, nil
+}
+
+// groupItem returns the position in GROUP BY of an expression, or -1.
+func (b *block) groupItem(text string, e *expr) int {
+	for i, g := range b.group {
+		if g == e || g.src >= 0 && g.src == e.src && g.col == e.col || text != "" && b.texts[i] == text {
+			return i
+		}
+	}
+	return -1
+}

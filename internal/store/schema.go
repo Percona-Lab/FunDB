@@ -167,6 +167,7 @@ type Table struct {
 	Collation    Collation `json:"collation,omitempty"` // for new columns
 	Comment      string    `json:"comment,omitempty"`
 	Checks       []*Check  `json:"checks,omitempty"`
+	View         *View     `json:"view,omitempty"` // nil: a table
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`

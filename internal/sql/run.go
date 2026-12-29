@@ -81,7 +81,7 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		return err
 	}
 	r.reverse = b.reverse && (b.sorted || b.extreme)
-	if !b.calc && !b.grouped && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
+	if !b.calc && !b.grouped && b.windows == nil && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
 		r.partial = true
 		if len(b.sources) == 1 && b.having == nil && len(b.late) == 0 {
 			r.limit = int(limit + offset)
@@ -270,10 +270,28 @@ func (r *running) open(level, n int) (*reader, error) {
 
 // derive computes a derived table.
 func (r *running) derive(src *source) (rows []store.Row, err error) {
-	if src.virtual != nil {
+	outer := r.env.outer
+	switch {
+	case src.virtual != nil:
 		return src.virtual(r.env.execution, src.used)
+	case src.compute != nil:
+		return src.compute(r.env.execution, outer)
+	case src.shared:
+		o := r.env.once(src.derived)
+		o.Do(func() {
+			o.err = src.derived.run(r.env.execution, nil, func(_ *env, vals []store.Value) error {
+				o.rows = append(o.rows, slices.Clone(vals))
+				return nil
+			})
+		})
+		for _, row := range o.rows {
+			rows = append(rows, row)
+		}
+		return rows, o.err
+	case src.isLateral:
+		outer = &env{execution: r.env.execution, rows: slices.Clone(r.env.rows), outer: outer}
 	}
-	err = src.derived.run(r.env.execution, nil, func(_ *env, vals []store.Value) error {
+	err = src.derived.run(r.env.execution, outer, func(_ *env, vals []store.Value) error {
 		rows = append(rows, slices.Clone(vals))
 		return nil
 	})
@@ -428,6 +446,7 @@ type sink struct {
 	seen          map[string]struct{}
 	scratch       []byte
 	kept          []keptRow
+	waiting       []windowRow // for window functions
 }
 
 type keptRow struct {
@@ -443,6 +462,15 @@ func (s *sink) add() error {
 			return err
 		}
 	}
+	if s.windows != nil {
+		s.waiting = append(s.waiting, windowRow{rows: slices.Clone(s.env.rows), aggs: slices.Clone(s.env.aggs), level: s.env.level})
+		return nil
+	}
+	return s.output()
+}
+
+// output computes the select list.
+func (s *sink) output() error {
 	if s.nested && s.running.vals != nil {
 		s.vals = s.running.vals
 	} else if err := s.outputs(s.env, s.vals); err != nil {
@@ -501,6 +529,17 @@ func (s *sink) pass() error {
 }
 
 func (s *sink) finish() error {
+	if s.waiting != nil {
+		if err := s.windowed(); err != nil {
+			return err
+		}
+		for _, w := range s.waiting {
+			s.env.rows, s.env.aggs, s.env.level, s.env.wins = w.rows, w.aggs, w.level, w.wins
+			if err := s.output(); err != nil {
+				return err
+			}
+		}
+	}
 	slices.SortStableFunc(s.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
 	for _, k := range s.kept {
 		s.env.rows, s.vals = k.rows, k.vals
@@ -514,6 +553,8 @@ func (s *sink) finish() error {
 type group struct {
 	rows   []store.Row // its first row, for columns that are the same in all
 	totals []total
+	level  int    // see env.level
+	key    []byte // with rollup
 }
 
 // groups scans, aggregates and passes one row per group on.
@@ -532,6 +573,9 @@ func (r *running) groups(possible bool, out *sink) error {
 	var key []byte
 	if possible {
 		err := r.scan(func() error {
+			if r.rollup {
+				return r.rollGroups(byKey, &order)
+			}
 			g := only
 			if g == nil {
 				key = key[:0]
@@ -560,16 +604,63 @@ func (r *running) groups(possible bool, out *sink) error {
 			return err
 		}
 	}
+	if r.rollup {
+		slices.SortStableFunc(order, func(a, b *group) int { return bytes.Compare(a.key, b.key) })
+	}
 	r.env.aggs = make([]store.Value, len(r.aggs))
 	for _, g := range order {
+		r.env.level = g.level
 		if r.env.rows = g.rows; g.rows == nil {
 			r.env.rows = make([]store.Row, len(r.sources))
 		}
 		for i, a := range r.aggs {
-			r.env.aggs[i] = g.totals[i].value(a)
+			r.env.aggs[i] = g.totals[i].value(a, r.env.execution)
 		}
 		if err := out.add(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// rollGroups adds the current row to its group and to those of the totals.
+func (r *running) rollGroups(byKey map[string]*group, order *[]*group) error {
+	var key []byte
+	ends := make([]int, len(r.group)+1) // of the key's first columns
+	for i, x := range r.group {
+		v, err := x.eval(r.env)
+		if err != nil {
+			return err
+		}
+		key = append(key, 0) // before the total that ends here
+		key = appendWeight(key, x.coerce(v), false)
+		ends[i+1] = len(key)
+	}
+	for n, end := range ends {
+		k := key[:end:end]
+		level := n + 1
+		if n == len(r.group) {
+			level = 0
+		} else {
+			k = append(k, 1)
+		}
+		g := byKey[string(k)]
+		if g == nil {
+			g = &group{rows: slices.Clone(r.env.rows), totals: make([]total, len(r.aggs)), level: level, key: k}
+			for _, x := range r.group[n:] {
+				if x.src >= 0 && level > 0 && g.rows[x.src] != nil {
+					row := slices.Clone(g.rows[x.src])
+					row[x.col] = store.Value{}
+					g.rows[x.src] = row
+				}
+			}
+			byKey[string(k)] = g
+			*order = append(*order, g)
+		}
+		for i, a := range r.aggs {
+			if err := g.totals[i].add(a, r.env); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

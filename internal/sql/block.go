@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +49,11 @@ type block struct {
 
 	// sorted tells that rows arrive in ORDER BY's order, or reversed.
 	sorted, reverse bool
+	windows         []*window
+	rollup          bool     // totals of the first group columns, too
+	texts           []string // of group, for GROUPING()
+	// pending plans the joins. It waits for conditions of the enclosing block.
+	pending func(more []*cond)
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 }
@@ -60,6 +64,8 @@ type output struct {
 	field *mysql.Field
 	text  string        // of the expression, unless it is a plain column
 	loose []looseColumn // columns used outside aggregate functions
+	// window and aggregates tell what the expression contains.
+	window, aggregates bool
 }
 
 type orderKey struct {
@@ -69,8 +75,10 @@ type orderKey struct {
 
 type sourceColumn struct {
 	typ
-	name   string
-	hidden bool
+	name          string
+	hidden        bool
+	invisible     bool   // not part of *
+	alias, schema string // of its table, if the source is joined
 }
 
 // source is a table or derived table in FROM.
@@ -79,10 +87,19 @@ type source struct {
 	table         *store.Table // nil: derived
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
-	merged        []string                                      // columns that USING equates with those of an earlier source
-	qualified     bool                                          // columns are found only by "alias.name"
-	cols          []sourceColumn
-	used          []bool
+	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env
+	joined        bool                                          // derived from a join; its columns belong to different tables
+	shared        bool                                          // derived is used in several places and has to run once only
+	columns       []int                                         // of a view that is being changed: its columns in the table
+	checks        []*expr                                       // WITH CHECK OPTION
+	view          *store.Table                                  // what derived comes from
+	// isLateral tells that derived reads the sources in lateral, which are
+	// before it in FROM.
+	isLateral bool
+	lateral   uint64
+	qualified bool // columns are found only by "alias.name"
+	cols      []sourceColumn
+	used      []bool
 
 	// left marks the optional side of a LEFT JOIN: on decides which rows
 	// match, where applies afterwards. Otherwise where has all conditions
@@ -144,173 +161,14 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, n.Name.O)
 }
 
-func (s *scope) addSource(n *ast.TableSource) error {
-	src := &source{alias: n.AsName.O}
-	switch x := n.Source.(type) {
-	case *ast.TableName:
-		if schema := cmp.Or(x.Schema.O, s.schema); strings.EqualFold(schema, "information_schema") {
-			v, err := s.informationSchema(x.Name.O)
-			if err != nil {
-				return err
-			}
-			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
-			src.alias = cmp.Or(src.alias, x.Name.O)
-			break
-		}
-		t, err := s.resolve(x)
-		if err != nil {
-			return err
-		}
-		if src.alias == "" {
-			src.alias = x.Name.O
-		}
-		src.table, src.schema = t, t.Schema
-		for _, c := range t.Columns {
-			src.cols = append(src.cols, sourceColumn{columnType(c), c.Name, c.Hidden})
-		}
-	case *ast.SelectStmt, *ast.SetOprStmt:
-		if n.Lateral || len(n.ColumnNames) > 0 {
-			return unsupported("LATERAL and column lists of derived tables")
-		}
-		d, err := s.query(x, nil)
-		if err != nil {
-			return err
-		}
-		src.derived = d
-		for _, o := range d.out {
-			if src.column(o.name) >= 0 {
-				return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, o.name)
-			}
-			src.cols = append(src.cols, sourceColumn{typ: o.typ, name: o.name})
-		}
-	default:
-		return unsupported("this kind of table")
-	}
-	for _, o := range s.block.sources {
-		if o.alias == src.alias && o.schema == src.schema {
-			return mysql.NewDefaultError(mysql.ER_NONUNIQ_TABLE, src.alias)
-		}
-	}
-	if len(s.block.sources) == maxSources {
-		return mysql.NewDefaultError(mysql.ER_TOO_MANY_TABLES, maxSources)
-	}
-	src.used = make([]bool, len(src.cols))
-	s.block.order = append(s.block.order, len(s.block.sources))
-	s.block.sources = append(s.block.sources, src)
-	return nil
-}
-
-// from adds the sources of a FROM clause and returns the conditions of its
-// inner joins. fixed reports that the sources must be joined in b.order.
-func (s *scope) from(n ast.ResultSetNode) (conds []*cond, fixed bool, err error) {
-	if src, single := n.(*ast.TableSource); single {
-		return nil, false, s.addSource(src)
-	}
-	j, isJoin := n.(*ast.Join)
-	switch {
-	case !isJoin:
-		return nil, false, unsupported("this kind of table")
-	case j.Right == nil:
-		return s.from(j.Left)
-	case j.NaturalJoin || len(j.Using) > 0 && j.Tp == ast.RightJoin:
-		return nil, false, unsupported("NATURAL JOIN, and RIGHT JOIN with USING")
-	}
-	conds, fixed, err = s.from(j.Left)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(j.Using) > 0 {
-		right, single := j.Right.(*ast.TableSource)
-		if !single {
-			return nil, false, unsupported("USING with several tables on the right side")
-		}
-		on, columns, err := s.using(j.Using, right)
-		if err != nil {
-			return nil, false, err
-		}
-		joined := *j
-		joined.On, joined.Using, joined.Left = &ast.OnCondition{Expr: on}, nil, nil
-		j = &joined
-		defer func() {
-			if err == nil {
-				s.block.sources[len(s.block.sources)-1].merged = columns
-			}
-		}()
-	}
-	if j.Tp == ast.CrossJoin || j.StraightJoin {
-		c, f, err := s.from(j.Right)
-		if err != nil {
-			return nil, false, err
-		}
-		conds, fixed = append(conds, c...), fixed || f || j.StraightJoin
-		if j.On != nil {
-			s.clause = "on clause"
-			if conds, err = s.conjuncts(conds, j.On.Expr); err != nil {
-				return nil, false, err
-			}
-		}
-		return conds, fixed, nil
-	}
-	b := s.block
-	if _, single := j.Right.(*ast.TableSource); !single || j.Tp == ast.RightJoin && len(b.sources) != 1 {
-		return nil, false, unsupported("outer joins with several tables on the optional side")
-	}
-	if _, _, err = s.from(j.Right); err != nil {
-		return nil, false, err
-	}
-	optional := b.sources[len(b.sources)-1]
-	if j.Tp == ast.RightJoin {
-		optional = b.sources[0]
-		slices.Reverse(b.order)
-	}
-	s.clause = "on clause"
-	optional.on, err = s.conjuncts(nil, j.On.Expr)
-	optional.left = true
-	return conds, true, err
-}
-
-// using turns USING into a condition. merged are the columns that the result of
-// the join has only once.
-func (s *scope) using(cols []*ast.ColumnName, right *ast.TableSource) (on ast.ExprNode, merged []string, err error) {
-	alias := right.AsName
-	if n, isTable := right.Source.(*ast.TableName); isTable && alias.O == "" {
-		alias = n.Name
-	}
-	s.clause = "from clause"
-	for _, c := range cols {
-		src, _, err := s.find(c)
-		if err != nil {
-			return nil, nil, err
-		}
-		if src < 0 {
-			return nil, nil, s.unknown(c.OrigColName())
-		}
-		eq := &ast.BinaryOperationExpr{Op: opcode.EQ,
-			L: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(s.block.sources[src].alias), Name: c.Name}},
-			R: &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: alias, Name: c.Name}}}
-		if merged = append(merged, c.Name.L); on == nil {
-			on = eq
-		} else {
-			on = &ast.BinaryOperationExpr{Op: opcode.LogicAnd, L: on, R: eq}
-		}
-	}
-	return on, merged, nil
-}
-
 // conjuncts splits a condition at its ANDs and appends the parts to list.
 func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	add := func(op opcode.Op, l, r *expr) error {
-		l, r, err := aligned(op.String(), l, r)
-		if err != nil {
-			return err
+		c, err := equality(op, l, r)
+		if err == nil {
+			list = append(list, c)
 		}
-		c := &cond{expr: compared(op, l, r)}
-		if flipped, isKey := mirrored[op]; isKey {
-			c.key(op, []*expr{l}, [][]*expr{{r}})
-			c.key(flipped, []*expr{r}, [][]*expr{{l}})
-		}
-		list = append(list, c)
-		return nil
+		return err
 	}
 	switch x := n.(type) {
 	case *ast.ParenthesesExpr:
@@ -385,6 +243,20 @@ func (s *scope) conjuncts(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	return append(list, &cond{expr: e}), err
 }
 
+// equality returns a comparison that an index may help with.
+func equality(op opcode.Op, l, r *expr) (*cond, error) {
+	l, r, err := aligned(op.String(), l, r)
+	if err != nil {
+		return nil, err
+	}
+	c := &cond{expr: compared(op, l, r)}
+	if flipped, isKey := mirrored[op]; isKey {
+		c.key(op, []*expr{l}, [][]*expr{{r}})
+		c.key(flipped, []*expr{r}, [][]*expr{{l}})
+	}
+	return c, nil
+}
+
 // isRowQuery reports whether n is a subquery, which may return a row.
 func isRowQuery(n ast.ExprNode) bool {
 	q, isSubquery := n.(*ast.SubqueryExpr)
@@ -432,6 +304,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 	for _, f := range fields {
 		if f.WildCard == nil {
 			s.loose = nil
+			windows, aggregates := len(b.windows), len(b.aggs)
 			e, err := s.compile(f.Expr)
 			if err != nil {
 				return err
@@ -440,50 +313,11 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
-			b.out = append(b.out, &output{expr: e, name: name, text: normalized(f.Expr), loose: s.loose})
+			b.out = append(b.out, &output{expr: e, name: name, text: normalized(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
 			continue
 		}
-		if len(b.sources) == 0 {
-			return mysql.NewDefaultError(mysql.ER_NO_TABLES_USED)
-		}
-		found := false
-		expand := func(i int, src *source, wanted func(name string) bool) {
-			for c, col := range src.cols {
-				if col.hidden || !wanted(strings.ToLower(col.name)) {
-					continue
-				}
-				t := col.typ
-				t.notNull = t.notNull && !src.left
-				src.used[c] = true
-				b.out = append(b.out, &output{name: col.name, loose: []looseColumn{{i, c, src.alias + "." + col.name}}, expr: &expr{
-					typ: t, deps: 1 << i, src: i, col: c, eval: func(e *env) (store.Value, error) {
-						if r := e.rows[i]; r != nil {
-							return r[c], nil
-						}
-						return store.Value{}, nil
-					}}})
-			}
-		}
-		var merged []string // columns named in USING come first, and once
-		if f.WildCard.Table.O == "" {
-			for _, src := range b.sources {
-				merged = append(merged, src.merged...)
-			}
-		}
-		if len(merged) > 0 {
-			expand(0, b.sources[0], func(name string) bool { return slices.Contains(merged, name) })
-		}
-		for i, src := range b.sources {
-			if q := f.WildCard.Table.O; q != "" && q != src.alias || f.WildCard.Schema.O != "" && f.WildCard.Schema.O != src.schema {
-				continue
-			}
-			found = true
-			expand(i, src, func(name string) bool {
-				return !slices.Contains(src.merged, name) && !(i == 0 && slices.Contains(merged, name))
-			})
-		}
-		if !found {
-			return mysql.NewDefaultError(mysql.ER_BAD_TABLE_ERROR, f.WildCard.Table.O)
+		if err := s.star(f.WildCard); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -533,6 +367,20 @@ func (s *scope) limits(l *ast.Limit) (err error) {
 }
 
 func (p *planner) selectBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
+	if x.With != nil {
+		deferred := p.deferJoin
+		p.deferJoin = false
+		forget, err := p.with(x.With, outer)
+		if err != nil {
+			return nil, err
+		}
+		defer forget()
+		p.deferJoin = deferred
+	}
+	if x.Kind == ast.SelectStmtKindValues {
+		p.deferJoin = false
+		return p.valuesBlock(x, outer)
+	}
 	b, _, err := p.buildBlock(x, outer, false)
 	return b, err
 }
@@ -543,7 +391,8 @@ func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
 	case *ast.SelectStmt:
 		return p.selectBlock(x, outer)
 	case *ast.SetOprStmt:
-		return p.unionBlock(x)
+		p.deferJoin = false
+		return p.unionBlock(x, outer)
 	}
 	return nil, unsupported("this kind of query")
 }
@@ -553,15 +402,14 @@ func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
 // result is grouped by those columns, and keys returns the outer values to look
 // it up with. It is nil if the statement does not allow that.
 func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *block, keys []*expr, err error) {
-	switch {
-	case x.Kind != ast.SelectStmtKindSelect || x.With != nil || x.SelectIntoOpt != nil:
-		return nil, nil, unsupported("this form of SELECT")
-	case len(x.WindowSpecs) > 0:
-		return nil, nil, unsupported("window functions")
+	if x.SelectIntoOpt != nil {
+		return nil, nil, unsupported("SELECT ... INTO OUTFILE")
 	}
+	deferJoin := p.deferJoin
+	p.deferJoin = false
 	b := &block{distinct: x.Distinct, calc: x.SelectStmtOpts != nil && x.SelectStmtOpts.CalcFoundRows}
 	fullGroupBy := p.session.modes.fullGroupBy
-	s := &scope{planner: p, block: b, outer: outer}
+	s := &scope{planner: p, block: b, outer: outer, named: x.WindowSpecs}
 	if x.LockInfo != nil {
 		switch x.LockInfo.LockType {
 		case ast.SelectLockNone:
@@ -600,15 +448,27 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, nil
 		}
 	}
-	s.aggregates = true
-	if err := s.selectList(x.Fields.Fields); err != nil {
+	s.aggregates, s.windows = true, true
+	fields := []*ast.SelectField{{WildCard: &ast.WildCardField{}}} // TABLE t
+	if x.Fields != nil {
+		fields = x.Fields.Fields
+	}
+	if err := s.selectList(fields); err != nil {
 		return nil, nil, err
+	}
+	s.windows = false
+	for i := range x.WindowSpecs { // even if no function uses it
+		spec, err := s.windowSpec(&x.WindowSpecs[i], 0)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := s.frame(spec, nil); err != nil && spec.Frame != nil && spec.Frame.Type == ast.Rows {
+			return nil, nil, err
+		}
 	}
 	s.aliases = b.out
 	if x.GroupBy != nil {
-		if x.GroupBy.Rollup {
-			return nil, nil, unsupported("ROLLUP")
-		}
+		b.rollup = x.GroupBy.Rollup
 		s.clause, s.aggregates = "group statement", false
 		for _, item := range x.GroupBy.Items {
 			e, err := s.byItem(item.Expr)
@@ -616,8 +476,12 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 				return nil, nil, err
 			}
 			b.group = append(b.group, e)
+			b.texts = append(b.texts, normalized(item.Expr))
 		}
 		s.aggregates = true
+	}
+	if b.rollup {
+		b.rollUp()
 	}
 	s.loose, s.aliasFirst = nil, true
 	if x.Having != nil {
@@ -627,29 +491,44 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 			return nil, nil, err
 		}
 	}
-	b.grouped = b.group != nil || len(b.aggs) > 0
-	oneRow := b.grouped && b.group == nil
+	implied := b.group == nil && len(b.aggs) == 0 // aggregate functions only in ORDER BY, if any
+	var orderLoose [][]looseColumn
 	if x.OrderBy != nil {
 		s.clause = "order clause"
 		having := s.loose
+		s.windows = true
 		for _, item := range x.OrderBy.Items {
+			before := len(s.loose)
 			e, err := s.byItem(item.Expr)
 			if err != nil {
 				return nil, nil, err
 			}
 			b.orderBy = append(b.orderBy, orderKey{e, item.Desc})
-			if b.distinct && fullGroupBy && !slices.ContainsFunc(b.out, func(o *output) bool {
-				return o.expr == e || e.src >= 0 && o.src == e.src && o.col == e.col
-			}) {
-				return nil, nil, unsupported("ORDER BY columns that SELECT DISTINCT does not return")
-			}
+			orderLoose = append(orderLoose, slices.Clone(s.loose[before:]))
 		}
-		if oneRow {
+		if s.windows = false; b.group == nil && len(b.aggs) > 0 {
 			s.loose = having // the order does not matter then
 		}
 	}
-	if len(b.aggs) > 0 && !b.grouped { // only in ORDER BY
-		return nil, nil, unsupported("aggregate functions in ORDER BY only")
+	for _, check := range s.groupings {
+		if err := check(); err != nil {
+			return nil, nil, err
+		}
+	}
+	b.grouped = b.group != nil || len(b.aggs) > 0
+	oneRow := b.grouped && b.group == nil
+	if oneRow && implied && fullGroupBy {
+		return nil, nil, mysql.NewError(3029, "Expression #1 of ORDER BY contains aggregate function and applies to the result of a non-aggregated query")
+	}
+	if b.distinct && fullGroupBy && !oneRow {
+		for i, loose := range orderLoose {
+			for _, l := range loose {
+				if !slices.ContainsFunc(b.out, func(o *output) bool { return o.src == l.src && o.col == l.col }) {
+					return nil, nil, mysql.NewError(3065, "Expression #"+itoa(i+1)+" of ORDER BY clause is not in SELECT list, references column '"+l.name+
+						"' which is not in SELECT list; this is incompatible with DISTINCT")
+				}
+			}
+		}
 	}
 	if b.grouped {
 		loose := s.loose
@@ -674,11 +553,42 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if unnest && !b.selfContained() {
 		return nil, nil, nil
 	}
-	b.join(conds, fixed)
 	for _, o := range b.out {
 		o.field = b.fieldOf(o)
 	}
+	b.pending = func(more []*cond) { b.join(append(conds, more...), fixed) }
+	if !deferJoin {
+		b.plan()
+	}
 	return b, keys, nil
+}
+
+// plan plans the joins unless that is done.
+func (b *block) plan() {
+	if pending := b.pending; pending != nil {
+		b.pending = nil
+		pending(nil)
+	}
+}
+
+// rollUp lets expressions in GROUP BY be NULL in the rows with totals. Plain
+// columns are set to NULL in the rows themselves.
+func (b *block) rollUp() {
+	for i, g := range b.group {
+		if g.src >= 0 {
+			continue
+		}
+		eval := g.eval
+		g.eval = func(e *env) (store.Value, error) {
+			if e.level > 0 && i >= e.level-1 {
+				return store.Value{}, nil
+			}
+			return eval(e)
+		}
+	}
+	for _, o := range b.out {
+		o.notNull = false
+	}
 }
 
 func (b *block) fieldOf(o *output) *mysql.Field {
@@ -758,7 +668,26 @@ func (s *source) uniqueKeys() [][]int {
 		return keys
 	}
 	d := s.derived
-	if d == nil || !d.grouped {
+	if d == nil {
+		return nil
+	}
+	if !d.grouped && len(d.sources) == 1 && len(d.windows) == 0 {
+		var keys [][]int
+	key:
+		for _, k := range d.sources[0].uniqueKeys() {
+			var out []int
+			for _, c := range k {
+				i := slices.IndexFunc(d.out, func(o *output) bool { return o.src == 0 && o.col == c })
+				if i < 0 {
+					continue key
+				}
+				out = append(out, i)
+			}
+			keys = append(keys, out)
+		}
+		return keys
+	}
+	if !d.grouped || d.rollup {
 		return nil
 	}
 	key := []int{}
@@ -775,6 +704,9 @@ func (s *source) uniqueKeys() [][]int {
 // join chooses the order of the sources and how each is read, and assigns
 // every condition to the first point at which it can be checked.
 func (b *block) join(conds []*cond, fixed bool) {
+	for i := range b.sources {
+		b.push(i, conds)
+	}
 	all := conds
 	bound := uint64(0)
 	order := make([]int, 0, len(b.sources))
@@ -783,6 +715,9 @@ func (b *block) join(conds []*cond, fixed bool) {
 		best := 0
 		var chosen *path
 		for i, n := range remaining {
+			if b.sources[n].lateral&^bound != 0 {
+				continue
+			}
 			p := b.bestPath(n, conds, bound, len(order) == 0)
 			if chosen == nil || p.score > chosen.score {
 				best, chosen = i, p
@@ -796,7 +731,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 		if src.table != nil {
 			src.path = chosen
 		}
-		src.once = len(order) > 0 && (src.table == nil || chosen.deps == 0)
+		src.once = len(order) > 0 && (src.table == nil && !src.isLateral || src.table != nil && chosen.deps == 0)
 		order = append(order, n)
 		remaining = slices.Delete(remaining, best, best+1)
 		if src.once {
@@ -834,7 +769,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 			b.sources[at].where = append(b.sources[at].where, c)
 		}
 	}
-	if !b.grouped {
+	if !b.grouped && b.windows == nil {
 		for _, o := range b.out {
 			b.nested = b.nested || o.deps&perRow != 0
 		}
@@ -856,10 +791,10 @@ func (b *block) join(conds []*cond, fixed bool) {
 	if first.table == nil {
 		return
 	}
-	if !b.grouped && b.orderBy != nil {
+	if !b.grouped && b.windows == nil && b.orderBy != nil {
 		b.sorted, b.reverse = b.pathOrder(first.path, order[0])
 	}
-	b.extreme = len(b.sources) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.isExtreme(first)
+	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
 }
 
 // hashable reports whether equal values of the two types have equal hash keys.

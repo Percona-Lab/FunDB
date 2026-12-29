@@ -128,7 +128,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Level Code# Message", rows), x, nil, binary)
 	case ast.ShowVariables:
 		var rows []store.Row
-		for name, v := range s.variables() {
+		for name, v := range s.variables(x.GlobalScope) {
 			rows = append(rows, listed(name, v.String()))
 		}
 		slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
@@ -176,7 +176,11 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		for _, t := range tables {
 			rows = append(rows, listed(t.Name))
 			if x.Full {
-				rows[len(rows)-1] = listed(t.Name, "BASE TABLE")
+				kind := "BASE TABLE"
+				if t.View != nil {
+					kind = "VIEW"
+				}
+				rows[len(rows)-1] = listed(t.Name, kind)
 			}
 		}
 		names, title := "name", "Tables_in_"+schema
@@ -197,7 +201,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		}
 		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, "CREATE DATABASE "+quoteName(x.DBName)+
 			" /*!40100 DEFAULT CHARACTER SET "+charsetName+" COLLATE "+c.Schemas[x.DBName].Collation.String()+" */ /*!80016 DEFAULT ENCRYPTION='N' */")}).rename(1, "Create Database"), x, tx, binary)
-	case ast.ShowCreateTable, ast.ShowColumns, ast.ShowIndex:
+	case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowColumns, ast.ShowIndex:
 		name := *x.Table
 		if name.Schema.O == "" {
 			name.Schema = ast.NewCIStr(schema)
@@ -207,7 +211,14 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			return nil, err
 		}
 		switch x.Tp {
-		case ast.ShowCreateTable:
+		case ast.ShowCreateTable, ast.ShowCreateView:
+			if t.View != nil {
+				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, viewText(t), charsetName, collationName)})
+				return s.list(l.rename(1, "Create View"), x, tx, binary)
+			}
+			if x.Tp == ast.ShowCreateView {
+				return nil, mysql.NewError(mysql.ER_WRONG_OBJECT, "'"+t.Schema+"."+t.Name+"' is not VIEW")
+			}
 			return s.list(fixed("Table Create", []store.Row{listed(t.Name, createTableText(t))}).rename(1, "Create Table"), x, tx, binary)
 		case ast.ShowIndex:
 			return s.list(showIndexes(t), x, tx, binary)
@@ -412,7 +423,7 @@ func showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 
 // indexParts lists the columns of all keys of a table.
 func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int, c *store.Column, prefix any)) {
-	if !t.Columns[t.PrimaryKey[0]].Hidden {
+	if t.View == nil && !t.Columns[t.PrimaryKey[0]].Hidden {
 		for i, c := range t.PrimaryKey {
 			emit("BTREE", &store.Index{Name: "PRIMARY", Unique: true}, i+1, t.Columns[c], nil)
 		}
@@ -458,6 +469,10 @@ func tableStatus(tables []*store.Table) *listing {
 	}
 	l.rows = func(x *execution, used []bool) (rows []store.Row, err error) {
 		for _, t := range tables {
+			if t.View != nil {
+				rows = append(rows, listed(t.Name, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, store.DatetimeValue(t.Created, 0), nil, nil, nil, nil, nil, "VIEW"))
+				continue
+			}
 			var n, data, indexes, average int64
 			if slices.Contains(used[4:9], true) {
 				if n, data, indexes, err = x.tx.Stats(t); err != nil {
@@ -498,6 +513,14 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		}
 		slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[1].S, b[1].S) })
 		return fixed("CATALOG_NAME SCHEMA_NAME DEFAULT_CHARACTER_SET_NAME DEFAULT_COLLATION_NAME SQL_PATH DEFAULT_ENCRYPTION", rows), nil
+	case "VIEWS":
+		var rows []store.Row
+		for _, t := range tablesOf(c, "") {
+			if v := t.View; v != nil {
+				rows = append(rows, listed(catalog, t.Schema, t.Name, v.Query, cmp.Or(v.Check, "NONE"), "YES", v.Definer, v.Security, charsetName, collationName))
+			}
+		}
+		return fixed(emptyInformation["VIEWS"], rows), nil
 	case "ENGINES":
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
@@ -512,7 +535,11 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		l.rows = func(x *execution, used []bool) ([]store.Row, error) {
 			rows, err := status.rows(x, used[3:])
 			for i := range rows {
-				rows[i] = append(listed(catalog, tables[i].Schema, tables[i].Name, "BASE TABLE"), rows[i][1:]...)
+				kind := "BASE TABLE"
+				if tables[i].View != nil {
+					kind = "VIEW"
+				}
+				rows[i] = append(listed(catalog, tables[i].Schema, tables[i].Name, kind), rows[i][1:]...)
 			}
 			return rows, err
 		}
@@ -672,7 +699,7 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		}
 		return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# "+
 			"POSITION_IN_UNIQUE_CONSTRAINT# REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME", columns)
-	case "TRIGGERS", "EVENTS", "ROUTINES", "PARTITIONS", "PLUGINS", "REFERENTIAL_CONSTRAINTS", "PARAMETERS", "VIEWS":
+	case "TRIGGERS", "EVENTS", "ROUTINES", "PARTITIONS", "PLUGINS", "REFERENTIAL_CONSTRAINTS", "PARAMETERS":
 		return fixed(emptyInformation[name], nil)
 	}
 	return nil

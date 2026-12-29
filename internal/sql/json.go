@@ -407,6 +407,14 @@ func jsonOf(v store.Value) (any, error) {
 	return v.String(), nil
 }
 
+// jsonItem returns a value as a member of a document, where text is a string.
+func jsonItem(v store.Value) (any, error) {
+	if v.IsNull() {
+		return nil, nil
+	}
+	return jsonOf(v)
+}
+
 // jsonNumber returns a document that is a number or boolean as a number.
 func jsonNumber(v store.Value) (store.Value, bool) {
 	x, err := jsonOf(v)
