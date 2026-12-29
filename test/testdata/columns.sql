@@ -95,6 +95,7 @@ select f from d where f in ('01-01-01',20020202)
 select f in (20010101) from d
 select 1 from t group by a asc
 select 1 from t group by a desc
+select least(cast('01-01-01' as date), '01-01-02'), greatest(cast('2001-01-01' as datetime), '2002-01-02')
 select if(@x=f,'',@x:=f) from d
 create table i (t datetime)
 insert ignore into i values (101),(691231),(700101),(991231),(10000101),(99991231),(101000000),(691231000000),(700101000000),(991231235959),(10000101000000),(99991231235959),(20030100000000),(20030000000000)

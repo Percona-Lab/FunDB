@@ -96,6 +96,8 @@ func (v Value) IsRealDate() bool {
 	return f[1] > 0 && f[2] > 0 && (f[2] <= 28 || v.Time().Day() == f[2])
 }
 
+func isSpace(c byte) bool { return c == ' ' || c >= '\t' && c <= '\r' }
+
 // parseTime returns a value that is no day of the calendar along with false.
 func parseTime(s string, scale int) (v Value, rest string, ok bool) {
 	isDigit := func(i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
@@ -132,8 +134,8 @@ func parseTime(s string, scale int) (v Value, rest string, ok bool) {
 		if fields == 5 {
 			continue
 		}
-		for at < len(s) && (s[at] == ' ' || s[at] > ' ' && s[at] < 127 && !isDigit(at) && (s[at]|0x20 < 'a' || s[at]|0x20 > 'z')) {
-			if s[at] == ' ' && fields != 2 {
+		for at < len(s) && (isSpace(s[at]) || s[at] > ' ' && s[at] < 127 && !isDigit(at) && (s[at]|0x20 < 'a' || s[at]|0x20 > 'z')) {
+			if isSpace(s[at]) && fields != 2 {
 				return v, "", false
 			}
 			at++

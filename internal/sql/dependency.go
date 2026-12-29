@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -183,7 +182,7 @@ func (b *block) dependent(own map[int]bool) map[int]bool {
 		return !slices.ContainsFunc(b.out, func(o *output) bool { return o.expr == g && own[slices.Index(b.out, o)] })
 	})
 	for i, o := range b.out {
-		same := !o.aggregates && !strings.Contains(o.text, "rand(") && !strings.Contains(o.text, "uuid") && o.deps&perRow == 0 && !slices.ContainsFunc(o.loose, func(l looseColumn) bool { return !fixed[place{l.src, l.col}] })
+		same := !o.aggregates && o.deps&perRow == 0 && !slices.ContainsFunc(o.loose, func(l looseColumn) bool { return !fixed[place{l.src, l.col}] })
 		if !o.window && (oneRow || same) {
 			own[i] = true
 		}

@@ -241,11 +241,11 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			if x.Tp == ast.ShowCreateView {
 				return nil, mysql.NewError(mysql.ER_WRONG_OBJECT, "'"+t.Schema+"."+t.Name+"' is not VIEW")
 			}
-			return s.list(fixed("Table Create", []store.Row{listed(t.Name, createTableText(t))}).rename(1, "Create Table"), x, tx, binary)
+			return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.createTableText(t))}).rename(1, "Create Table"), x, tx, binary)
 		case ast.ShowIndex:
 			return s.list(showIndexes(t), x, tx, binary)
 		}
-		return s.list(showColumns(t, x), x, tx, binary)
+		return s.list(s.showColumns(t, x), x, tx, binary)
 	}
 	return nil, unsupported("this SHOW statement")
 }
@@ -358,32 +358,36 @@ func currentTimestampText(c *store.Column) string {
 	return "CURRENT_TIMESTAMP"
 }
 
-func columnDefault(c *store.Column) any {
+func (s *Session) columnDefault(c *store.Column) any {
 	switch {
 	case c.DefaultNow:
 		return currentTimestampText(c)
 	case c.DefaultExpr != "":
 		return c.DefaultExpr
 	case c.Default != nil && !c.Default.IsNull():
-		return defaultText(c)
+		return s.defaultText(c)
 	}
 	return nil
 }
 
 // defaultText returns a constant default as it is shown.
-func defaultText(c *store.Column) string {
-	s := c.Default.String()
+func (s *Session) defaultText(c *store.Column) string {
+	v := *c.Default
+	if c.Type == store.TimestampType {
+		v = s.local(v)
+	}
+	text := v.String()
 	switch {
 	case c.Type == store.BitType:
 		return "b'" + strconv.FormatUint(c.Default.N, 2) + "'"
 	case c.Type == store.YearType:
 		return fmt.Sprintf("%04d", c.Default.N)
-	case c.ZeroFill && len(s) < c.Display:
-		return strings.Repeat("0", c.Display-len(s)) + s
+	case c.ZeroFill && len(text) < c.Display:
+		return strings.Repeat("0", c.Display-len(text)) + text
 	case c.Binary && c.Type == store.Char:
-		return strings.TrimRight(s, "\x00")
+		return strings.TrimRight(text, "\x00")
 	}
-	return s
+	return text
 }
 
 func columnExtra(c *store.Column) string {
@@ -436,7 +440,7 @@ func yesNo(b bool) string {
 
 const privileges = "select,insert,update,references"
 
-func showColumns(t *store.Table, x *ast.ShowStmt) *listing {
+func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 	var rows []store.Row
 	for i, c := range t.Columns {
 		if c.Hidden || x.Column != nil && !strings.EqualFold(x.Column.Name.O, c.Name) {
@@ -444,14 +448,14 @@ func showColumns(t *store.Table, x *ast.ShowStmt) *listing {
 		}
 		null, key := yesNo(!c.NotNull), columnKey(t, i)
 		if !x.Full {
-			rows = append(rows, listed(c.Name, columnTypeName(c), null, key, columnDefault(c), columnExtra(c)))
+			rows = append(rows, listed(c.Name, columnTypeName(c), null, key, s.columnDefault(c), columnExtra(c)))
 			continue
 		}
 		var collation any
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			collation = c.Collation.String()
 		}
-		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, columnDefault(c), columnExtra(c), privileges, c.Comment))
+		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, s.columnDefault(c), columnExtra(c), privileges, c.Comment))
 	}
 	if x.Full {
 		return fixed("Field Type Collation Null Key Default Extra Privileges Comment", rows)
@@ -630,7 +634,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 					continue
 				}
 				position++
-				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, columnDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
+				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.columnDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
 					columnTypeName(col), columnKey(t, i), columnExtra(col), privileges, col.Comment, col.Generated)...))
 			}
 		}

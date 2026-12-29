@@ -166,6 +166,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		return nil, err
 	}
 	t := x.Tp
+	if ty := t.GetType(); ty == pmysql.TypeLonglong || ty == pmysql.TypeNewDecimal || ty == pmysql.TypeDouble {
+		e = numeric(e)
+	}
 	c := &store.Column{Length: max(t.GetFlen(), 0), Scale: max(t.GetDecimal(), 0)}
 	switch t.GetType() {
 	case pmysql.TypeLonglong:
@@ -185,7 +188,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	case pmysql.TypeDate:
 		c.Type, c.Scale = store.DateType, 0
 	case pmysql.TypeDatetime:
-		c.Type = store.DatetimeType
+		if c.Type = store.DatetimeType; c.Scale > 6 {
+			return nil, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for 'CAST'. Maximum is 6.")
+		}
 	case pmysql.TypeVarString, pmysql.TypeString:
 		out := e
 		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n). The
@@ -225,7 +230,7 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		return recollated(asText(out), s.session.text), nil
 	case pmysql.TypeDuration:
 		if c.Type = store.TimeType; c.Scale > 6 {
-			return nil, mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, "CAST", 6)
+			return nil, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for 'CAST'. Maximum is 6.")
 		}
 	case pmysql.TypeYear:
 		c.Type, c.Unsigned = store.YearType, true
@@ -249,6 +254,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	return applyIn(to, true, []*expr{e}, func(e2 *env, a []store.Value) (store.Value, error) {
 		v := a[0]
 		x := e2.execution
+		if v.K == store.Time && c.Type.IsTime() {
+			v = today(v, e2.clock(), 6)
+		}
 		if c.Type == store.TimeType || c.Type == store.DatetimeType {
 			v = e2.cutSeconds(v, c.Scale)
 		}

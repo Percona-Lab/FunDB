@@ -123,11 +123,37 @@ create table t7(b char(0) not null, index(b))
 create temporary table nodb.t1(a int)
 drop table if exists nodb, t1, t2, t4, t5, t6, t7
 set sql_mode=default
-drop table if exists t1,t2
-create table t1(id int primary key, a int, b varchar(20), key(a), key ab(a,b))
-create table t2(id int primary key, t int, c decimal(10,2), key(t))
-insert into t1 with recursive s(n) as (select 1 union all select n+1 from s where n<500) select n, n%50, concat('x',n) from s
-insert into t2 select id, id%100, id from t1
+create table t1(a int primary key, b varchar(10), c datetime(3), d decimal(10,2), e time, f year, g enum('a','b'), h set('x','y'), j json, k timestamp null, l bit(5), m float, n double, o tinyint(1), u bigint unsigned, bb blob)
+insert into t1 values (1,'abc','2020-01-02 03:04:05.678',1.25,'10:11:12',2020,'b','x,y','{"a":1}','2020-01-01 00:00:00',b'101',1.5,2.5,1,18446744073709551615,x'00ff'),(2,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
+select a+0,b+0,c+0,d+0,e+0,f+0,g+0,h+0,k+0,l+0,m+0,n+0,o+0,u+0 from t1
+select max(b),max(c),max(d),max(e),max(f),max(g),max(h),max(k),max(l)+0,max(m),max(n),max(o),max(u),hex(max(bb)) from t1
+select min(g),min(h),sum(g),sum(h),sum(c),sum(e),sum(f),sum(l),avg(e),avg(c),sum(b),sum(k) from t1
+select c>'2020-01-02', c='2020-01-02 03:04:05.678', c=20200102030405.678, e>'10:11', e=101112, f=20, f='2020', g='b', g=2, h='x,y', h=3, k<now(), d='1.25', u>1, u=-1, l=5, bb=x'00ff', j=json_object('a',1) from t1 where a=1
+select ifnull(c,1), coalesce(e,'x'), if(a=1,c,e), case a when 1 then d else m end, nullif(d,1.25), greatest(c,k), least(e,'09:00:00'), ifnull(g,'z'), ifnull(j,'null') from t1
+select date(c),time(c),hour(e),minute(e),second(c),microsecond(c),year(k),month(c),day(c),dayname(c),monthname(c),quarter(c),week(c),weekday(c),dayofweek(c),dayofyear(c),unix_timestamp(k),date_format(c,'%H:%i:%s.%f %p %r %T %j %U %u %V %v %X %x %a %b %c %D %e %y %%') from t1 where a=1
+select c+interval 1 day, c-interval 1 month, e+interval 1 hour, date_add(c, interval '1:30' minute_second), adddate(c,3), addtime(c,'1:1:1'), subtime(e,'20:00:00'), timediff(c,k), datediff(c,k), timestampadd(week,1,c), makedate(2020,60), time_format(e,'%k %l'), time_to_sec(e), from_unixtime(1577836800.5), from_unixtime(1577836800,'%Y') from t1 where a=1
+select * from t1 where b like 'A%'
+select * from t1 where b like binary 'A%'
+select count(*) from t1 where b collate utf8mb4_bin = 'ABC'
+select count(*) from t1 where b = 'ABC'
+update t1 set b='toolongtoolong' where a=1
+update t1 set d=123456789.123 where a=1
+update t1 set d='1.239' where a=1
+update t1 set f=1800
+update t1 set g='q'
+update t1 set o=300
+update t1 set u=-1
+update t1 set j='{x'
+update t1 set e='900:00:00'
+update t1 set l=64
+insert ignore into t1(a,b,d,f,g,o,u,e) values (3,'toolongtoolong',123456789.123,1800,'q',300,-1,'900:00:00')
+show warnings
+select a,b,d,f,g,o,u,e from t1 where a=3
+create table t2 as select a,b,c,d,e,f,g,h,j,k,l,m,n,o,u,bb, a+1 a1, d*2 d2, concat(b,'x') b2, now(3) n3, c+interval 1 day c2, if(a,b,c) i2, sum(d) sd, avg(a) aa, count(*) cc, max(g) mg, 1 one, 1.5 op, 'x' ox, null nn, m*2 m2, u+1 u1, date(c) dc, time(c) tc, cast(a as char) ca, cast(a as unsigned) cu from t1 group by a limit 0
+show columns from t1
+show full columns from t2 like '%2'
+describe t1 b
+select column_name,column_type,data_type,character_maximum_length,numeric_precision,numeric_scale,datetime_precision,is_nullable,column_key,extra from information_schema.columns where table_schema='p' and table_name='t1' order by ordinal_position
 drop table if exists t1, t2
 set sql_mode=default
 create table d(d date, dt datetime, t time, i int)
@@ -421,4 +447,105 @@ execute s
 set sql_safe_updates=default
 delete from t1
 drop table if exists t1, t2
+set sql_mode=default
+create table s(d date, v int)
+insert into s values ('2020-01-01',1),('2020-02-01',2),('2020-02-05',3)
+select month(d)+1 from s group by month(d)
+select month(d), sum(v) from s group by month(d) having month(d)>1
+select sum(v) from s group by month(d) order by month(d)+1
+select sum(v) from s group by month(d) order by -month(d)
+select month(d), avg(sum(v)) over (order by month(d)) x from s group by month(d)
+select month(d), avg(sum(v)) over w x from s group by month(d) window w as (order by month(d))
+select concat(month(d),'x') from s group by month(d)
+select month(d)+v from s group by month(d)
+select month(d) from s group by month(d),v
+select v+1 as q, q2.z from s, (select 1 z) q2 group by v+1, z
+select case month(d) when 1 then 'a' else 'b' end from s group by month(d)
+select (month(d)) from s group by (month(d))
+select month(s.d) from s group by month(d)
+select MONTH( D ) from s group by month(d)
+select date_format(d,'%Y') y, count(*) from s group by date_format(d,'%Y')
+select d+interval 1 day, count(*) from s group by d + interval 1 day
+select year(d)*100+month(d) from s group by year(d), month(d)
+select count(*) from s group by month(d) having max(v) > month(d)
+insert into s values ('2020-03-01 ','4'),('2020-01-01  10:11:12',5)
+select cast('2020-01-01 10:11:12' as datetime), timestamp('2020-01-01	10:11:12'), cast('2020-01-01   10:11:12' as datetime), cast('2020-01-01T10:11:12' as datetime)
+create view m1 as select 1 as x
+select `x` from m1
+select * from s where v in (select v from s group by v order by d)
+select v from s group by v order by d
+drop view if exists m1
+drop table if exists s
+set sql_mode=default
+create table t1(a int, b int, key(a))
+insert into t1 values (1,5),(2,4),(3,3),(4,4)
+select 5/2, 7/3
+create table lk like t1
+create view vx as select 1
+create table lv like vx
+create table t3(a int, key(a)) key_block_size=8
+create table t4(a int) avg_row_length=100 min_rows=1 max_rows=5 pack_keys=1
+select 1 from t1 where a = (select a from t1)
+update t1 set a=1 order by b limit 1
+select * from t1 order by b,a
+select * from t1 where a in (1,2) for update of t1
+select * from t1 for share skip locked limit 0
+create table au(a int, b int auto_increment, key(b)) auto_increment=10
+insert into au(a) values (1),(2)
+select * from au
+alter table au auto_increment=50
+insert into au(a) values (3)
+select * from au
+truncate au
+insert into au(a) values (1)
+select * from au
+rename table au to au2
+select * from au2
+drop table if exists au, au2
+select if(1,'a',2)+0, elt(2,'a','b'), field('b','a','b'), make_set(5,'a','b','c'), export_set(5,'Y','N',',',4), find_in_set('b','a,b')
+select format(1234567.891,2), format(1234.5,0,'de_DE'), conv('ff',16,10), oct(12), truncate(1.999,1), truncate(-1.999,-1), mod(10,3.3), 10 div 3, -7 % 3
+select json_extract('{"a":[1,2]}','$.a[1]'), '{"a":1}'->'$.a'
+select date_add('2020-01-31', interval 1 month), last_day('2020-02-01'), timestampdiff(month,'2020-01-31','2020-03-01'), week('2020-01-01',3), str_to_date('01,5,2013','%d,%m,%Y'), date_format('2020-01-01','%W %M %Y')
+select @a:=1, @a+1
+select @a:=@a+1 from t1
+select @a
+select sum(distinct a), count(distinct a,b), avg(distinct b), bit_or(a), group_concat(distinct b order by b desc separator '|') from t1
+select a, b, rank() over (order by b), sum(b) over (partition by b order by a rows between 1 preceding and current row) s from t1 order by a,b
+with recursive r(n) as (select 1 union all select n+1 from r where n<5) select sum(n) from r
+select * from t1 natural join (select 1 a) x
+select t1.* from t1 left join t1 t2 on t1.a=t2.b where t2.a is null order by a
+select get_format(date,'usa'), sec_to_time(3661), maketime(1,2,3), period_add(202001,2), period_diff(202003,202001), from_days(737791), to_seconds('2020-01-01')
+create table g1(a int, b int generated always as (a+1) stored, c int as (a*2) virtual unique)
+insert into g1(a) values (1)
+insert into g1(a) values (1)
+update g1 set a=5
+select * from g1
+insert into g1 values (1,2,3)
+savepoint a
+release savepoint b
+rollback to a
+begin
+savepoint a
+insert into g1(a) values(9)
+rollback to a
+commit
+select count(*) from g1
+show table status like 'g1x'
+show open tables like 'g1x'
+show events
+show triggers
+select cast(1.5 as signed), cast(-1 as unsigned), cast('2020-01-01' as datetime(3)), cast(1 as char(3)), cast('12:00' as time), cast('1e3' as decimal(10,2)), cast('abc' as signed)
+select * from t1 limit 2 offset 1
+select sql_calc_found_rows * from t1 limit 1
+select found_rows()
+select a from t1 union select 1 order by a desc limit 2
+(select a from t1 limit 1) union all (select 9) order by 1
+select 1 except select 1
+select 1 intersect select 1
+drop view if exists v0, vx
+drop table if exists au, g1, lk, lv, t1, t3, t4
+set sql_mode=default
+select concat('a b')
+select concat('a	b'), 'x y', upper('x y')
+select hex('a '), 1 + 2
 set sql_mode=default

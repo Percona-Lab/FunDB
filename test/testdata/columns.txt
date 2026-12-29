@@ -197,6 +197,9 @@ error 1247
 error 1064
 > select 1 from t group by a desc
 error 1064
+> select least(cast('01-01-01' as date), '01-01-02'), greatest(cast('2001-01-01' as datetime), '2002-01-02')
+  least(cast('01-01-01' as date), '01-01-02') | greatest(cast('2001-01-01' as datetime), '2002-01-02')
+  "2001-01-01" | "2002-01-02 00:00:00"
 > select if(@x=f,'',@x:=f) from d
   if(@x=f,'',@x:=f)
   "0000-00-00"

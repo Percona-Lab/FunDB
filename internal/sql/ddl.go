@@ -3,6 +3,7 @@ package sql
 import (
 	"encoding/hex"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -847,7 +848,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		}
 	case typ == store.TimeType:
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
-			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6))
+			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
 	case typ == store.JSONType:
 	case typ.IsList():
@@ -883,7 +884,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	case typ == store.DateType:
 	case typ.IsTime():
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
-			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_PRECISION, c.Scale, c.Name, 6))
+			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
 	default:
 		c.Binary = strings.EqualFold(t.GetCharset(), "binary")
@@ -950,7 +951,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 				c.Invisible = what == "INVISIBLE"
 			}
 		case ast.ColumnOptionOnUpdate:
-			if !currentTime(o.Expr) || !c.Type.IsTime() || c.Type == store.DateType {
+			if !currentTime(o.Expr, c) {
 				return fail(mysql.NewDefaultError(mysql.ER_INVALID_ON_UPDATE, c.Name))
 			}
 			c.UpdateNow = true
@@ -1012,9 +1013,32 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	return c, primary, unique, nil
 }
 
-func currentTime(e ast.ExprNode) bool {
+var nowInParentheses = regexp.MustCompile(`(?i)\bdefault\s*\(\s*(now|current_timestamp|localtime|localtimestamp)\b`)
+
+// nowInParentheses tells whether the statement has DEFAULT (NOW()), which is an
+// expression. The parser drops the parentheses.
+func (s *Session) nowInParentheses() bool {
+	a := s.activity.Load()
+	return a == nil || nowInParentheses.MatchString(a.query)
+}
+
+// currentTime tells whether e is NOW(), with the precision of the column c if
+// there is one.
+func currentTime(e ast.ExprNode, c *store.Column) bool {
 	f, isCall := e.(*ast.FuncCallExpr)
-	return isCall && (f.FnName.L == "current_timestamp" || f.FnName.L == "now")
+	if !isCall || f.FnName.L != "current_timestamp" && f.FnName.L != "now" {
+		return false
+	}
+	if c == nil {
+		return true
+	}
+	scale := 0
+	if len(f.Args) > 0 {
+		if v, isValue := f.Args[0].(*driver.ValueExpr); isValue {
+			scale = int(v.GetInt64())
+		}
+	}
+	return c.Type.IsTime() && c.Type != store.DateType && scale == c.Scale
 }
 
 // setDefault gives c a default value.
@@ -1046,9 +1070,12 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			v, err = s.evaluate(x)
 			break
 		}
-		if currentTime(e) && c.Type.IsTime() && c.Type != store.DateType {
+		if currentTime(e, c) {
 			c.DefaultNow = true
 			return nil
+		}
+		if currentTime(e, nil) && !s.nowInParentheses() {
+			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
 		}
 		if err := storable('d', c.Name, e); err != nil {
 			return err
@@ -1062,7 +1089,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		c.DefaultExpr = expressionText(e)
 		return nil
 	default:
-		if currentTime(e) && c.Type.IsTime() && c.Type != store.DateType {
+		if currentTime(e, c) {
 			c.DefaultNow = true
 			return nil
 		}
@@ -1086,6 +1113,9 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
 			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
 		}
+	}
+	if c.Type == store.TimestampType {
+		v = s.utc(v)
 	}
 	c.Default = &v
 	return nil

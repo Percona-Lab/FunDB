@@ -271,11 +271,105 @@ error 1167
 error 1049
 > drop table if exists nodb, t1, t2, t4, t5, t6, t7
 > set sql_mode=default
-> drop table if exists t1,t2
-> create table t1(id int primary key, a int, b varchar(20), key(a), key ab(a,b))
-> create table t2(id int primary key, t int, c decimal(10,2), key(t))
-> insert into t1 with recursive s(n) as (select 1 union all select n+1 from s where n<500) select n, n%50, concat('x',n) from s
-> insert into t2 select id, id%100, id from t1
+> create table t1(a int primary key, b varchar(10), c datetime(3), d decimal(10,2), e time, f year, g enum('a','b'), h set('x','y'), j json, k timestamp null, l bit(5), m float, n double, o tinyint(1), u bigint unsigned, bb blob)
+> insert into t1 values (1,'abc','2020-01-02 03:04:05.678',1.25,'10:11:12',2020,'b','x,y','{"a":1}','2020-01-01 00:00:00',b'101',1.5,2.5,1,18446744073709551615,x'00ff'),(2,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
+> select a+0,b+0,c+0,d+0,e+0,f+0,g+0,h+0,k+0,l+0,m+0,n+0,o+0,u+0 from t1
+  a+0 | b+0 | c+0 | d+0 | e+0 | f+0 | g+0 | h+0 | k+0 | l+0 | m+0 | n+0 | o+0 | u+0
+  "1" | "0" | "20200102030405.678" | "1.25" | "101112" | "2020" | "2" | "3" | "20200101000000" | "5" | "1.5" | "2.5" | "1" | "18446744073709551615"
+  "2" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+> select max(b),max(c),max(d),max(e),max(f),max(g),max(h),max(k),max(l)+0,max(m),max(n),max(o),max(u),hex(max(bb)) from t1
+  max(b) | max(c) | max(d) | max(e) | max(f) | max(g) | max(h) | max(k) | max(l)+0 | max(m) | max(n) | max(o) | max(u) | hex(max(bb))
+  "abc" | "2020-01-02 03:04:05.678" | "1.25" | "10:11:12" | "2020" | "b" | "x,y" | "2020-01-01 00:00:00" | "5" | "1.5" | "2.5" | "1" | "18446744073709551615" | "00FF"
+> select min(g),min(h),sum(g),sum(h),sum(c),sum(e),sum(f),sum(l),avg(e),avg(c),sum(b),sum(k) from t1
+  min(g) | min(h) | sum(g) | sum(h) | sum(c) | sum(e) | sum(f) | sum(l) | avg(e) | avg(c) | sum(b) | sum(k)
+  "b" | "x,y" | "2" | "3" | "20200102030405.678" | "101112" | "2020" | "5" | "101112.0000" | "20200102030405.6780000" | "0" | "20200101000000"
+> select c>'2020-01-02', c='2020-01-02 03:04:05.678', c=20200102030405.678, e>'10:11', e=101112, f=20, f='2020', g='b', g=2, h='x,y', h=3, k<now(), d='1.25', u>1, u=-1, l=5, bb=x'00ff', j=json_object('a',1) from t1 where a=1
+  c>'2020-01-02' | c='2020-01-02 03:04:05.678' | c=20200102030405.678 | e>'10:11' | e=101112 | f=20 | f='2020' | g='b' | g=2 | h='x,y' | h=3 | k<now() | d='1.25' | u>1 | u=-1 | l=5 | bb=x'00ff' | j=json_object('a',1)
+  "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "0" | "1" | "1" | "1"
+> select ifnull(c,1), coalesce(e,'x'), if(a=1,c,e), case a when 1 then d else m end, nullif(d,1.25), greatest(c,k), least(e,'09:00:00'), ifnull(g,'z'), ifnull(j,'null') from t1
+  ifnull(c,1) | coalesce(e,'x') | if(a=1,c,e) | case a when 1 then d else m end | nullif(d,1.25) | greatest(c,k) | least(e,'09:00:00') | ifnull(g,'z') | ifnull(j,'null')
+  "2020-01-02 03:04:05.678" | "10:11:12" | "2020-01-02 03:04:05.678" | "1.25" | NULL | "2020-01-02 03:04:05.678" | "09:00:00" | "b" | "{\"a\": 1}"
+  "1" | "x" | NULL | NULL | NULL | NULL | NULL | "z" | "null"
+> select date(c),time(c),hour(e),minute(e),second(c),microsecond(c),year(k),month(c),day(c),dayname(c),monthname(c),quarter(c),week(c),weekday(c),dayofweek(c),dayofyear(c),unix_timestamp(k),date_format(c,'%H:%i:%s.%f %p %r %T %j %U %u %V %v %X %x %a %b %c %D %e %y %%') from t1 where a=1
+  date(c) | time(c) | hour(e) | minute(e) | second(c) | microsecond(c) | year(k) | month(c) | day(c) | dayname(c) | monthname(c) | quarter(c) | week(c) | weekday(c) | dayofweek(c) | dayofyear(c) | unix_timestamp(k) | date_format(c,'%H:%i:%s.%f %p %r %T %j %U %u %V %v %X %x %a %b %c %D %e %y %%')
+  "2020-01-02" | "03:04:05.678" | "10" | "11" | "5" | "678000" | "2020" | "1" | "2" | "Thursday" | "January" | "1" | "0" | "3" | "5" | "2" | "1577836800" | "03:04:05.678000 AM 03:04:05 AM 03:04:05 002 00 01 52 01 2019 2020 Thu Jan 1 2nd 2 20 %"
+> select c+interval 1 day, c-interval 1 month, e+interval 1 hour, date_add(c, interval '1:30' minute_second), adddate(c,3), addtime(c,'1:1:1'), subtime(e,'20:00:00'), timediff(c,k), datediff(c,k), timestampadd(week,1,c), makedate(2020,60), time_format(e,'%k %l'), time_to_sec(e), from_unixtime(1577836800.5), from_unixtime(1577836800,'%Y') from t1 where a=1
+  c+interval 1 day | c-interval 1 month | e+interval 1 hour | date_add(c, interval '1:30' minute_second) | adddate(c,3) | addtime(c,'1:1:1') | subtime(e,'20:00:00') | timediff(c,k) | datediff(c,k) | timestampadd(week,1,c) | makedate(2020,60) | time_format(e,'%k %l') | time_to_sec(e) | from_unixtime(1577836800.5) | from_unixtime(1577836800,'%Y')
+  "2020-01-03 03:04:05.678" | "2019-12-02 03:04:05.678" | "11:11:12" | "2020-01-02 03:05:35.678" | "2020-01-05 03:04:05.678" | "2020-01-02 04:05:06.678" | "-09:48:48" | "27:04:05.678" | "1" | "2020-01-09 03:04:05.678" | "2020-02-29" | "10 10" | "36672" | "2020-01-01 00:00:00.5" | "2020"
+> select * from t1 where b like 'A%'
+  a | b | c | d | e | f | g | h | j | k | l | m | n | o | u | bb
+  "1" | "abc" | "2020-01-02 03:04:05.678" | "1.25" | "10:11:12" | "2020" | "b" | "x,y" | "{\"a\": 1}" | "2020-01-01 00:00:00" | "\x05" | "1.5" | "2.5" | "1" | "18446744073709551615" | "\x00\xff"
+> select * from t1 where b like binary 'A%'
+  a | b | c | d | e | f | g | h | j | k | l | m | n | o | u | bb
+> select count(*) from t1 where b collate utf8mb4_bin = 'ABC'
+  count(*)
+  "0"
+> select count(*) from t1 where b = 'ABC'
+  count(*)
+  "1"
+> update t1 set b='toolongtoolong' where a=1
+error 1406
+> update t1 set d=123456789.123 where a=1
+error 1264
+> update t1 set d='1.239' where a=1
+> update t1 set f=1800
+error 1264
+> update t1 set g='q'
+error 1265
+> update t1 set o=300
+error 1264
+> update t1 set u=-1
+error 1264
+> update t1 set j='{x'
+error 3140
+> update t1 set e='900:00:00'
+error 1292
+> update t1 set l=64
+error 1406
+> insert ignore into t1(a,b,d,f,g,o,u,e) values (3,'toolongtoolong',123456789.123,1800,'q',300,-1,'900:00:00')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'b' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'd' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'f' at row 1"
+  "Warning" | "1265" | "Data truncated for column 'g' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'o' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'u' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'e' at row 1"
+> select a,b,d,f,g,o,u,e from t1 where a=3
+  a | b | d | f | g | o | u | e
+  "3" | "toolongtoo" | "99999999.99" | "0" | "" | "127" | "0" | "838:59:59"
+> create table t2 as select a,b,c,d,e,f,g,h,j,k,l,m,n,o,u,bb, a+1 a1, d*2 d2, concat(b,'x') b2, now(3) n3, c+interval 1 day c2, if(a,b,c) i2, sum(d) sd, avg(a) aa, count(*) cc, max(g) mg, 1 one, 1.5 op, 'x' ox, null nn, m*2 m2, u+1 u1, date(c) dc, time(c) tc, cast(a as char) ca, cast(a as unsigned) cu from t1 group by a limit 0
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "a" | "int" | "NO" | "PRI" | NULL | ""
+  "b" | "varchar(10)" | "YES" | "" | NULL | ""
+  "c" | "datetime(3)" | "YES" | "" | NULL | ""
+  "d" | "decimal(10,2)" | "YES" | "" | NULL | ""
+  "e" | "time" | "YES" | "" | NULL | ""
+  "f" | "year" | "YES" | "" | NULL | ""
+  "g" | "enum('a','b')" | "YES" | "" | NULL | ""
+  "h" | "set('x','y')" | "YES" | "" | NULL | ""
+  "j" | "json" | "YES" | "" | NULL | ""
+  "k" | "timestamp" | "YES" | "" | NULL | ""
+  "l" | "bit(5)" | "YES" | "" | NULL | ""
+  "m" | "float" | "YES" | "" | NULL | ""
+  "n" | "double" | "YES" | "" | NULL | ""
+  "o" | "tinyint(1)" | "YES" | "" | NULL | ""
+  "u" | "bigint unsigned" | "YES" | "" | NULL | ""
+  "bb" | "blob" | "YES" | "" | NULL | ""
+> show full columns from t2 like '%2'
+  Field | Type | Collation | Null | Key | Default | Extra | Privileges | Comment
+  "d2" | "decimal(11,2)" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "b2" | "varchar(11)" | "utf8mb4_0900_ai_ci" | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "c2" | "datetime(3)" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "i2" | "varchar(23)" | "utf8mb4_0900_ai_ci" | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "m2" | "double" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+> describe t1 b
+  Field | Type | Null | Key | Default | Extra
+  "b" | "varchar(10)" | "YES" | "" | NULL | ""
+> select column_name,column_type,data_type,character_maximum_length,numeric_precision,numeric_scale,datetime_precision,is_nullable,column_key,extra from information_schema.columns where table_schema='p' and table_name='t1' order by ordinal_position
+  COLUMN_NAME | COLUMN_TYPE | DATA_TYPE | CHARACTER_MAXIMUM_LENGTH | NUMERIC_PRECISION | NUMERIC_SCALE | DATETIME_PRECISION | IS_NULLABLE | COLUMN_KEY | EXTRA
 > drop table if exists t1, t2
 > set sql_mode=default
 > create table d(d date, dt datetime, t time, i int)
@@ -1029,4 +1123,249 @@ error 1175
 > set sql_safe_updates=default
 > delete from t1
 > drop table if exists t1, t2
+> set sql_mode=default
+> create table s(d date, v int)
+> insert into s values ('2020-01-01',1),('2020-02-01',2),('2020-02-05',3)
+> select month(d)+1 from s group by month(d)
+error 1055
+> select month(d), sum(v) from s group by month(d) having month(d)>1
+error 1054
+> select sum(v) from s group by month(d) order by month(d)+1
+error 1055
+> select sum(v) from s group by month(d) order by -month(d)
+error 1055
+> select month(d), avg(sum(v)) over (order by month(d)) x from s group by month(d)
+  month(d) | x
+  "1" | "1.0000"
+  "2" | "3.0000"
+> select month(d), avg(sum(v)) over w x from s group by month(d) window w as (order by month(d))
+  month(d) | x
+  "1" | "1.0000"
+  "2" | "3.0000"
+> select concat(month(d),'x') from s group by month(d)
+error 1055
+> select month(d)+v from s group by month(d)
+error 1055
+> select month(d) from s group by month(d),v
+  month(d)
+  "1"
+  "2"
+  "2"
+> select v+1 as q, q2.z from s, (select 1 z) q2 group by v+1, z
+  q | z
+  "2" | "1"
+  "3" | "1"
+  "4" | "1"
+> select case month(d) when 1 then 'a' else 'b' end from s group by month(d)
+error 1055
+> select (month(d)) from s group by (month(d))
+  (month(d))
+  "1"
+  "2"
+> select month(s.d) from s group by month(d)
+  month(s.d)
+  "1"
+  "2"
+> select MONTH( D ) from s group by month(d)
+  MONTH( D )
+  "1"
+  "2"
+> select date_format(d,'%Y') y, count(*) from s group by date_format(d,'%Y')
+  y | count(*)
+  "2020" | "3"
+> select d+interval 1 day, count(*) from s group by d + interval 1 day
+  d+interval 1 day | count(*)
+  "2020-01-02" | "1"
+  "2020-02-02" | "1"
+  "2020-02-06" | "1"
+> select year(d)*100+month(d) from s group by year(d), month(d)
+error 1055
+> select count(*) from s group by month(d) having max(v) > month(d)
+error 1054
+> insert into s values ('2020-03-01 ','4'),('2020-01-01  10:11:12',5)
+> select cast('2020-01-01 10:11:12' as datetime), timestamp('2020-01-01	10:11:12'), cast('2020-01-01   10:11:12' as datetime), cast('2020-01-01T10:11:12' as datetime)
+  cast('2020-01-01 10:11:12' as datetime) | timestamp('2020-01-01	10:11:12') | cast('2020-01-01   10:11:12' as datetime) | cast('2020-01-01T10:11:12' as datetime)
+  "2020-01-01 10:11:12" | "2020-01-01 10:11:12" | "2020-01-01 10:11:12" | "2020-01-01 10:11:12"
+> create view m1 as select 1 as x
+> select `x` from m1
+  x
+  "1"
+> select * from s where v in (select v from s group by v order by d)
+  d | v
+  "2020-01-01" | "1"
+  "2020-02-01" | "2"
+  "2020-02-05" | "3"
+  "2020-03-01" | "4"
+  "2020-01-01" | "5"
+> select v from s group by v order by d
+error 1055
+> drop view if exists m1
+> drop table if exists s
+> set sql_mode=default
+> create table t1(a int, b int, key(a))
+> insert into t1 values (1,5),(2,4),(3,3),(4,4)
+> select 5/2, 7/3
+  5/2 | 7/3
+  "2.5000" | "2.3333"
+> create table lk like t1
+> create view vx as select 1
+> create table lv like vx
+error 1347
+> create table t3(a int, key(a)) key_block_size=8
+> create table t4(a int) avg_row_length=100 min_rows=1 max_rows=5 pack_keys=1
+> select 1 from t1 where a = (select a from t1)
+error 1242
+> update t1 set a=1 order by b limit 1
+> select * from t1 order by b,a
+  a | b
+  "1" | "3"
+  "2" | "4"
+  "4" | "4"
+  "1" | "5"
+> select * from t1 where a in (1,2) for update of t1
+  a | b
+  "1" | "5"
+  "1" | "3"
+  "2" | "4"
+> select * from t1 for share skip locked limit 0
+error 1064
+> create table au(a int, b int auto_increment, key(b)) auto_increment=10
+> insert into au(a) values (1),(2)
+> select * from au
+  a | b
+  "1" | "10"
+  "2" | "11"
+> alter table au auto_increment=50
+> insert into au(a) values (3)
+> select * from au
+  a | b
+  "1" | "10"
+  "2" | "11"
+  "3" | "50"
+> truncate au
+> insert into au(a) values (1)
+> select * from au
+  a | b
+  "1" | "1"
+> rename table au to au2
+> select * from au2
+  a | b
+  "1" | "1"
+> drop table if exists au, au2
+> select if(1,'a',2)+0, elt(2,'a','b'), field('b','a','b'), make_set(5,'a','b','c'), export_set(5,'Y','N',',',4), find_in_set('b','a,b')
+  if(1,'a',2)+0 | elt(2,'a','b') | field('b','a','b') | make_set(5,'a','b','c') | export_set(5,'Y','N',',',4) | find_in_set('b','a,b')
+  "0" | "b" | "2" | "a,c" | "Y,N,Y,N" | "2"
+> select format(1234567.891,2), format(1234.5,0,'de_DE'), conv('ff',16,10), oct(12), truncate(1.999,1), truncate(-1.999,-1), mod(10,3.3), 10 div 3, -7 % 3
+  format(1234567.891,2) | format(1234.5,0,'de_DE') | conv('ff',16,10) | oct(12) | truncate(1.999,1) | truncate(-1.999,-1) | mod(10,3.3) | 10 div 3 | -7 % 3
+  "1,234,567.89" | "1.235" | "255" | "14" | "1.9" | "0" | "0.1" | "3" | "-1"
+> select json_extract('{"a":[1,2]}','$.a[1]'), '{"a":1}'->'$.a'
+error 1064
+> select date_add('2020-01-31', interval 1 month), last_day('2020-02-01'), timestampdiff(month,'2020-01-31','2020-03-01'), week('2020-01-01',3), str_to_date('01,5,2013','%d,%m,%Y'), date_format('2020-01-01','%W %M %Y')
+  date_add('2020-01-31', interval 1 month) | last_day('2020-02-01') | timestampdiff(month,'2020-01-31','2020-03-01') | week('2020-01-01',3) | str_to_date('01,5,2013','%d,%m,%Y') | date_format('2020-01-01','%W %M %Y')
+  "2020-02-29" | "2020-02-29" | "1" | "1" | "2013-05-01" | "Wednesday January 2020"
+> select @a:=1, @a+1
+  @a:=1 | @a+1
+  "1" | "2"
+> select @a:=@a+1 from t1
+  @a:=@a+1
+  "2"
+  "3"
+  "4"
+  "5"
+> select @a
+  @a
+  "5"
+> select sum(distinct a), count(distinct a,b), avg(distinct b), bit_or(a), group_concat(distinct b order by b desc separator '|') from t1
+  sum(distinct a) | count(distinct a,b) | avg(distinct b) | bit_or(a) | group_concat(distinct b order by b desc separator '|')
+  "7" | "4" | "4.0000" | "7" | "5|4|3"
+> select a, b, rank() over (order by b), sum(b) over (partition by b order by a rows between 1 preceding and current row) s from t1 order by a,b
+  a | b | rank() over (order by b) | s
+  "1" | "3" | "1" | "3"
+  "1" | "5" | "4" | "5"
+  "2" | "4" | "2" | "4"
+  "4" | "4" | "2" | "8"
+> with recursive r(n) as (select 1 union all select n+1 from r where n<5) select sum(n) from r
+  sum(n)
+  "15"
+> select * from t1 natural join (select 1 a) x
+  a | b
+  "1" | "5"
+  "1" | "3"
+> select t1.* from t1 left join t1 t2 on t1.a=t2.b where t2.a is null order by a
+  a | b
+  "1" | "5"
+  "1" | "3"
+  "2" | "4"
+> select get_format(date,'usa'), sec_to_time(3661), maketime(1,2,3), period_add(202001,2), period_diff(202003,202001), from_days(737791), to_seconds('2020-01-01')
+  get_format(date,'usa') | sec_to_time(3661) | maketime(1,2,3) | period_add(202001,2) | period_diff(202003,202001) | from_days(737791) | to_seconds('2020-01-01')
+  "%m.%d.%Y" | "01:01:01" | "01:02:03" | "202003" | "2" | "2020-01-02" | "63745056000"
+> create table g1(a int, b int generated always as (a+1) stored, c int as (a*2) virtual unique)
+> insert into g1(a) values (1)
+> insert into g1(a) values (1)
+error 1062
+> update g1 set a=5
+> select * from g1
+  a | b | c
+  "5" | "6" | "10"
+> insert into g1 values (1,2,3)
+error 3105
+> savepoint a
+> release savepoint b
+error 1305
+> rollback to a
+error 1305
+> begin
+> savepoint a
+> insert into g1(a) values(9)
+> rollback to a
+> commit
+> select count(*) from g1
+  count(*)
+  "1"
+> show table status like 'g1x'
+  Name | Engine | Version | Row_format | Rows | Avg_row_length | Data_length | Max_data_length | Index_length | Data_free | Auto_increment | Create_time | Update_time | Check_time | Collation | Checksum | Create_options | Comment
+> show open tables like 'g1x'
+  Database | Table | In_use | Name_locked
+> show events
+  Db | Name | Definer | Time zone | Type | Execute at | Interval value | Interval field | Starts | Ends | Status | Originator | character_set_client | collation_connection | Database Collation
+> show triggers
+  Trigger | Event | Table | Statement | Timing | Created | sql_mode | Definer | character_set_client | collation_connection | Database Collation
+> select cast(1.5 as signed), cast(-1 as unsigned), cast('2020-01-01' as datetime(3)), cast(1 as char(3)), cast('12:00' as time), cast('1e3' as decimal(10,2)), cast('abc' as signed)
+  cast(1.5 as signed) | cast(-1 as unsigned) | cast('2020-01-01' as datetime(3)) | cast(1 as char(3)) | cast('12:00' as time) | cast('1e3' as decimal(10,2)) | cast('abc' as signed)
+  "2" | "18446744073709551615" | "2020-01-01 00:00:00.000" | "1" | "12:00:00" | "1000.00" | "0"
+> select * from t1 limit 2 offset 1
+  a | b
+  "2" | "4"
+  "1" | "3"
+> select sql_calc_found_rows * from t1 limit 1
+  a | b
+  "1" | "5"
+> select found_rows()
+  found_rows()
+  "4"
+> select a from t1 union select 1 order by a desc limit 2
+  a
+  "4"
+  "2"
+> (select a from t1 limit 1) union all (select 9) order by 1
+  a
+  "1"
+  "9"
+> select 1 except select 1
+  1
+> select 1 intersect select 1
+  1
+  "1"
+> drop view if exists v0, vx
+> drop table if exists au, g1, lk, lv, t1, t3, t4
+> set sql_mode=default
+> select concat('a b')
+  concat('a b')
+  "a b"
+> select concat('a	b'), 'x y', upper('x y')
+  concat('a	b') | x y | upper('x y')
+  "a\tb" | "x y" | "X Y"
+> select hex('a '), 1 + 2
+  hex('a ') | 1 + 2
+  "6120" | "3"
 > set sql_mode=default

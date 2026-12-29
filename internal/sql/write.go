@@ -595,6 +595,10 @@ func (p *planner) defaultOf(t *store.Table, col int) (*expr, error) {
 	case c.DefaultNow:
 		return currentTimestamp(c.Scale), nil
 	case c.Default != nil:
+		if c.Type == store.TimestampType {
+			v := *c.Default
+			return &expr{typ: columnType(c), src: -1, eval: func(e *env) (store.Value, error) { return e.session.local(v), nil }}, nil
+		}
 		return constant(*c.Default), nil
 	case c.NotNull && p.session.modes.strict:
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)

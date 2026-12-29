@@ -512,3 +512,729 @@ error 1231
   hex(aes_encrypt(?,?,?))
   "E3D435421E26664494B5E1FCCC0A9C021CFCC5B23D4C6F119A9619008C670114F89D5EEE1F98673E43EEABDB13F2BFF0"
 > set sql_mode=default
+> create table y(f year, key(f))
+> insert into y values (2020),(0),(1999),(1970),(2069)
+> select f from y where f=20
+  f
+  "2020"
+> select f from y where f=0
+  f
+  "0"
+> select f from y where f=99
+  f
+  "1999"
+> select f from y where f=70
+  f
+  "1970"
+> select f from y where f=69
+  f
+  "2069"
+> select f from y where f>70
+  f
+  "1999"
+  "2020"
+  "2069"
+> select f from y where f in (20,99)
+  f
+> select f from y where f between 20 and 99
+  f
+> select f from y where f=1
+  f
+> select f from y where 20=f
+  f
+  "2020"
+> prepare s from 'select f from y where f=?'
+> set @a=20
+> execute s using @a
+  f
+  "2020"
+> drop table if exists y
+> set sql_mode=default
+> create table t1(a int primary key, e time, e3 time(3))
+> insert into t1 values (1,'900:00:00',null)
+error 1292
+> insert into t1 values (1,'839:00:00',null)
+error 1292
+> insert into t1 values (1,9000000,null)
+error 1292
+> insert into t1 values (1,'2020-01-01 900:00:00',null)
+error 1292
+> insert into t1 values (1,'10:70:00',null)
+error 1292
+> insert into t1 values(1,'-900:00:00',0)
+error 1292
+> insert into t1 values (1,107000,null)
+error 1292
+> insert into t1 values (1,'x',null)
+error 1292
+> insert into t1 values (1,'35 10:00:00',null)
+error 1292
+> insert ignore into t1 values (3,'900:00:00',null),(4,9000000,null),(5,'10:70:00',2)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1264" | "Out of range value for column 'e' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'e' at row 2"
+  "Warning" | "1264" | "Out of range value for column 'e' at row 3"
+> set sql_mode=''
+> insert into t1 values (6,'900:00:00',null),(7,9000000,null)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1264" | "Out of range value for column 'e' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'e' at row 2"
+> drop table if exists t1
+> set sql_mode=default
+> select 'ar_AE', format(1234567890.5,1,'ar_AE')
+  ar_AE | format(1234567890.5,1,'ar_AE')
+  "ar_AE" | "1,234,567,890.5"
+> select 'ar_BH', format(1234567890.5,1,'ar_BH')
+  ar_BH | format(1234567890.5,1,'ar_BH')
+  "ar_BH" | "1,234,567,890.5"
+> select 'ar_DZ', format(1234567890.5,1,'ar_DZ')
+  ar_DZ | format(1234567890.5,1,'ar_DZ')
+  "ar_DZ" | "1,234,567,890.5"
+> select 'ar_EG', format(1234567890.5,1,'ar_EG')
+  ar_EG | format(1234567890.5,1,'ar_EG')
+  "ar_EG" | "1,234,567,890.5"
+> select 'ar_IN', format(1234567890.5,1,'ar_IN')
+  ar_IN | format(1234567890.5,1,'ar_IN')
+  "ar_IN" | "1,234,567,890.5"
+> select 'ar_IQ', format(1234567890.5,1,'ar_IQ')
+  ar_IQ | format(1234567890.5,1,'ar_IQ')
+  "ar_IQ" | "1,234,567,890.5"
+> select 'ar_JO', format(1234567890.5,1,'ar_JO')
+  ar_JO | format(1234567890.5,1,'ar_JO')
+  "ar_JO" | "1,234,567,890.5"
+> select 'ar_KW', format(1234567890.5,1,'ar_KW')
+  ar_KW | format(1234567890.5,1,'ar_KW')
+  "ar_KW" | "1,234,567,890.5"
+> select 'ar_LB', format(1234567890.5,1,'ar_LB')
+  ar_LB | format(1234567890.5,1,'ar_LB')
+  "ar_LB" | "1,234,567,890.5"
+> select 'ar_LY', format(1234567890.5,1,'ar_LY')
+  ar_LY | format(1234567890.5,1,'ar_LY')
+  "ar_LY" | "1,234,567,890.5"
+> select 'ar_MA', format(1234567890.5,1,'ar_MA')
+  ar_MA | format(1234567890.5,1,'ar_MA')
+  "ar_MA" | "1,234,567,890.5"
+> select 'ar_OM', format(1234567890.5,1,'ar_OM')
+  ar_OM | format(1234567890.5,1,'ar_OM')
+  "ar_OM" | "1,234,567,890.5"
+> select 'ar_QA', format(1234567890.5,1,'ar_QA')
+  ar_QA | format(1234567890.5,1,'ar_QA')
+  "ar_QA" | "1,234,567,890.5"
+> select 'ar_SA', format(1234567890.5,1,'ar_SA')
+  ar_SA | format(1234567890.5,1,'ar_SA')
+  "ar_SA" | "1234567890.5"
+> select 'ar_SD', format(1234567890.5,1,'ar_SD')
+  ar_SD | format(1234567890.5,1,'ar_SD')
+  "ar_SD" | "1,234,567,890.5"
+> select 'ar_SY', format(1234567890.5,1,'ar_SY')
+  ar_SY | format(1234567890.5,1,'ar_SY')
+  "ar_SY" | "1,234,567,890.5"
+> select 'ar_TN', format(1234567890.5,1,'ar_TN')
+  ar_TN | format(1234567890.5,1,'ar_TN')
+  "ar_TN" | "1,234,567,890.5"
+> select 'ar_YE', format(1234567890.5,1,'ar_YE')
+  ar_YE | format(1234567890.5,1,'ar_YE')
+  "ar_YE" | "1,234,567,890.5"
+> select 'be_BY', format(1234567890.5,1,'be_BY')
+  be_BY | format(1234567890.5,1,'be_BY')
+  "be_BY" | "1.234.567.890,5"
+> select 'bg_BG', format(1234567890.5,1,'bg_BG')
+  bg_BG | format(1234567890.5,1,'bg_BG')
+  "bg_BG" | "1\x00234\x00567\x00890,5"
+> select 'ca_ES', format(1234567890.5,1,'ca_ES')
+  ca_ES | format(1234567890.5,1,'ca_ES')
+  "ca_ES" | "1234567890,5"
+> select 'cs_CZ', format(1234567890.5,1,'cs_CZ')
+  cs_CZ | format(1234567890.5,1,'cs_CZ')
+  "cs_CZ" | "1 234 567 890,5"
+> select 'da_DK', format(1234567890.5,1,'da_DK')
+  da_DK | format(1234567890.5,1,'da_DK')
+  "da_DK" | "1.234.567.890,5"
+> select 'de_AT', format(1234567890.5,1,'de_AT')
+  de_AT | format(1234567890.5,1,'de_AT')
+  "de_AT" | "1234567890,5"
+> select 'de_BE', format(1234567890.5,1,'de_BE')
+  de_BE | format(1234567890.5,1,'de_BE')
+  "de_BE" | "1.234.567.890,5"
+> select 'de_CH', format(1234567890.5,1,'de_CH')
+  de_CH | format(1234567890.5,1,'de_CH')
+  "de_CH" | "1'234'567'890.5"
+> select 'de_DE', format(1234567890.5,1,'de_DE')
+  de_DE | format(1234567890.5,1,'de_DE')
+  "de_DE" | "1.234.567.890,5"
+> select 'de_LU', format(1234567890.5,1,'de_LU')
+  de_LU | format(1234567890.5,1,'de_LU')
+  "de_LU" | "1.234.567.890,5"
+> select 'el_GR', format(1234567890.5,1,'el_GR')
+  el_GR | format(1234567890.5,1,'el_GR')
+  "el_GR" | "1234567890,5"
+> select 'en_AU', format(1234567890.5,1,'en_AU')
+  en_AU | format(1234567890.5,1,'en_AU')
+  "en_AU" | "1,234,567,890.5"
+> select 'en_CA', format(1234567890.5,1,'en_CA')
+  en_CA | format(1234567890.5,1,'en_CA')
+  "en_CA" | "1,234,567,890.5"
+> select 'en_GB', format(1234567890.5,1,'en_GB')
+  en_GB | format(1234567890.5,1,'en_GB')
+  "en_GB" | "1,234,567,890.5"
+> select 'en_IN', format(1234567890.5,1,'en_IN')
+  en_IN | format(1234567890.5,1,'en_IN')
+  "en_IN" | "1,23,45,67,890.5"
+> select 'en_NZ', format(1234567890.5,1,'en_NZ')
+  en_NZ | format(1234567890.5,1,'en_NZ')
+  "en_NZ" | "1,234,567,890.5"
+> select 'en_PH', format(1234567890.5,1,'en_PH')
+  en_PH | format(1234567890.5,1,'en_PH')
+  "en_PH" | "1,234,567,890.5"
+> select 'en_US', format(1234567890.5,1,'en_US')
+  en_US | format(1234567890.5,1,'en_US')
+  "en_US" | "1,234,567,890.5"
+> select 'en_ZA', format(1234567890.5,1,'en_ZA')
+  en_ZA | format(1234567890.5,1,'en_ZA')
+  "en_ZA" | "1,234,567,890.5"
+> select 'en_ZW', format(1234567890.5,1,'en_ZW')
+  en_ZW | format(1234567890.5,1,'en_ZW')
+  "en_ZW" | "1,234,567,890.5"
+> select 'es_AR', format(1234567890.5,1,'es_AR')
+  es_AR | format(1234567890.5,1,'es_AR')
+  "es_AR" | "1.234.567.890,5"
+> select 'es_BO', format(1234567890.5,1,'es_BO')
+  es_BO | format(1234567890.5,1,'es_BO')
+  "es_BO" | "1.234.567.890,5"
+> select 'es_CL', format(1234567890.5,1,'es_CL')
+  es_CL | format(1234567890.5,1,'es_CL')
+  "es_CL" | "1.234.567.890,5"
+> select 'es_CO', format(1234567890.5,1,'es_CO')
+  es_CO | format(1234567890.5,1,'es_CO')
+  "es_CO" | "1.234.567.890,5"
+> select 'es_CR', format(1234567890.5,1,'es_CR')
+  es_CR | format(1234567890.5,1,'es_CR')
+  "es_CR" | "1 234 567 890,5"
+> select 'es_DO', format(1234567890.5,1,'es_DO')
+  es_DO | format(1234567890.5,1,'es_DO')
+  "es_DO" | "1,234,567,890.5"
+> select 'es_EC', format(1234567890.5,1,'es_EC')
+  es_EC | format(1234567890.5,1,'es_EC')
+  "es_EC" | "1.234.567.890,5"
+> select 'es_ES', format(1234567890.5,1,'es_ES')
+  es_ES | format(1234567890.5,1,'es_ES')
+  "es_ES" | "1.234.567.890,5"
+> select 'es_GT', format(1234567890.5,1,'es_GT')
+  es_GT | format(1234567890.5,1,'es_GT')
+  "es_GT" | "1,234,567,890.5"
+> select 'es_HN', format(1234567890.5,1,'es_HN')
+  es_HN | format(1234567890.5,1,'es_HN')
+  "es_HN" | "1,234,567,890.5"
+> select 'es_MX', format(1234567890.5,1,'es_MX')
+  es_MX | format(1234567890.5,1,'es_MX')
+  "es_MX" | "1,234,567,890.5"
+> select 'es_NI', format(1234567890.5,1,'es_NI')
+  es_NI | format(1234567890.5,1,'es_NI')
+  "es_NI" | "1,234,567,890.5"
+> select 'es_PA', format(1234567890.5,1,'es_PA')
+  es_PA | format(1234567890.5,1,'es_PA')
+  "es_PA" | "1,234,567,890.5"
+> select 'es_PE', format(1234567890.5,1,'es_PE')
+  es_PE | format(1234567890.5,1,'es_PE')
+  "es_PE" | "1,234,567,890.5"
+> select 'es_PR', format(1234567890.5,1,'es_PR')
+  es_PR | format(1234567890.5,1,'es_PR')
+  "es_PR" | "1,234,567,890.5"
+> select 'es_PY', format(1234567890.5,1,'es_PY')
+  es_PY | format(1234567890.5,1,'es_PY')
+  "es_PY" | "1.234.567.890,5"
+> select 'es_SV', format(1234567890.5,1,'es_SV')
+  es_SV | format(1234567890.5,1,'es_SV')
+  "es_SV" | "1,234,567,890.5"
+> select 'es_US', format(1234567890.5,1,'es_US')
+  es_US | format(1234567890.5,1,'es_US')
+  "es_US" | "1,234,567,890.5"
+> select 'es_UY', format(1234567890.5,1,'es_UY')
+  es_UY | format(1234567890.5,1,'es_UY')
+  "es_UY" | "1.234.567.890,5"
+> select 'es_VE', format(1234567890.5,1,'es_VE')
+  es_VE | format(1234567890.5,1,'es_VE')
+  "es_VE" | "1.234.567.890,5"
+> select 'et_EE', format(1234567890.5,1,'et_EE')
+  et_EE | format(1234567890.5,1,'et_EE')
+  "et_EE" | "1 234 567 890,5"
+> select 'eu_ES', format(1234567890.5,1,'eu_ES')
+  eu_ES | format(1234567890.5,1,'eu_ES')
+  "eu_ES" | "1234567890,5"
+> select 'fi_FI', format(1234567890.5,1,'fi_FI')
+  fi_FI | format(1234567890.5,1,'fi_FI')
+  "fi_FI" | "1 234 567 890,5"
+> select 'fo_FO', format(1234567890.5,1,'fo_FO')
+  fo_FO | format(1234567890.5,1,'fo_FO')
+  "fo_FO" | "1.234.567.890,5"
+> select 'fr_BE', format(1234567890.5,1,'fr_BE')
+  fr_BE | format(1234567890.5,1,'fr_BE')
+  "fr_BE" | "1234567890,5"
+> select 'fr_CA', format(1234567890.5,1,'fr_CA')
+  fr_CA | format(1234567890.5,1,'fr_CA')
+  "fr_CA" | "1234567890,5"
+> select 'fr_CH', format(1234567890.5,1,'fr_CH')
+  fr_CH | format(1234567890.5,1,'fr_CH')
+  "fr_CH" | "1234567890,5"
+> select 'fr_FR', format(1234567890.5,1,'fr_FR')
+  fr_FR | format(1234567890.5,1,'fr_FR')
+  "fr_FR" | "1234567890,5"
+> select 'fr_LU', format(1234567890.5,1,'fr_LU')
+  fr_LU | format(1234567890.5,1,'fr_LU')
+  "fr_LU" | "1234567890,5"
+> select 'gl_ES', format(1234567890.5,1,'gl_ES')
+  gl_ES | format(1234567890.5,1,'gl_ES')
+  "gl_ES" | "1234567890,5"
+> select 'gu_IN', format(1234567890.5,1,'gu_IN')
+  gu_IN | format(1234567890.5,1,'gu_IN')
+  "gu_IN" | "1,234,567,890.5"
+> select 'he_IL', format(1234567890.5,1,'he_IL')
+  he_IL | format(1234567890.5,1,'he_IL')
+  "he_IL" | "1,234,567,890.5"
+> select 'hi_IN', format(1234567890.5,1,'hi_IN')
+  hi_IN | format(1234567890.5,1,'hi_IN')
+  "hi_IN" | "1,234,567,890.5"
+> select 'hr_HR', format(1234567890.5,1,'hr_HR')
+  hr_HR | format(1234567890.5,1,'hr_HR')
+  "hr_HR" | "1234567890,5"
+> select 'hu_HU', format(1234567890.5,1,'hu_HU')
+  hu_HU | format(1234567890.5,1,'hu_HU')
+  "hu_HU" | "1.234.567.890,5"
+> select 'id_ID', format(1234567890.5,1,'id_ID')
+  id_ID | format(1234567890.5,1,'id_ID')
+  "id_ID" | "1.234.567.890,5"
+> select 'is_IS', format(1234567890.5,1,'is_IS')
+  is_IS | format(1234567890.5,1,'is_IS')
+  "is_IS" | "1.234.567.890,5"
+> select 'it_CH', format(1234567890.5,1,'it_CH')
+  it_CH | format(1234567890.5,1,'it_CH')
+  "it_CH" | "1'234'567'890,5"
+> select 'it_IT', format(1234567890.5,1,'it_IT')
+  it_IT | format(1234567890.5,1,'it_IT')
+  "it_IT" | "1234567890,5"
+> select 'ja_JP', format(1234567890.5,1,'ja_JP')
+  ja_JP | format(1234567890.5,1,'ja_JP')
+  "ja_JP" | "1,234,567,890.5"
+> select 'ko_KR', format(1234567890.5,1,'ko_KR')
+  ko_KR | format(1234567890.5,1,'ko_KR')
+  "ko_KR" | "1,234,567,890.5"
+> select 'lt_LT', format(1234567890.5,1,'lt_LT')
+  lt_LT | format(1234567890.5,1,'lt_LT')
+  "lt_LT" | "1.234.567.890,5"
+> select 'lv_LV', format(1234567890.5,1,'lv_LV')
+  lv_LV | format(1234567890.5,1,'lv_LV')
+  "lv_LV" | "1 234 567 890,5"
+> select 'mk_MK', format(1234567890.5,1,'mk_MK')
+  mk_MK | format(1234567890.5,1,'mk_MK')
+  "mk_MK" | "1 234 567 890,5"
+> select 'mn_MN', format(1234567890.5,1,'mn_MN')
+  mn_MN | format(1234567890.5,1,'mn_MN')
+  "mn_MN" | "1.234.567.890,5"
+> select 'ms_MY', format(1234567890.5,1,'ms_MY')
+  ms_MY | format(1234567890.5,1,'ms_MY')
+  "ms_MY" | "1,234,567,890.5"
+> select 'nb_NO', format(1234567890.5,1,'nb_NO')
+  nb_NO | format(1234567890.5,1,'nb_NO')
+  "nb_NO" | "1.234.567.890,5"
+> select 'nl_BE', format(1234567890.5,1,'nl_BE')
+  nl_BE | format(1234567890.5,1,'nl_BE')
+  "nl_BE" | "1234567890,5"
+> select 'nl_NL', format(1234567890.5,1,'nl_NL')
+  nl_NL | format(1234567890.5,1,'nl_NL')
+  "nl_NL" | "1234567890,5"
+> select 'no_NO', format(1234567890.5,1,'no_NO')
+  no_NO | format(1234567890.5,1,'no_NO')
+  "no_NO" | "1.234.567.890,5"
+> select 'pl_PL', format(1234567890.5,1,'pl_PL')
+  pl_PL | format(1234567890.5,1,'pl_PL')
+  "pl_PL" | "1234567890,5"
+> select 'pt_BR', format(1234567890.5,1,'pt_BR')
+  pt_BR | format(1234567890.5,1,'pt_BR')
+  "pt_BR" | "1234567890,5"
+> select 'pt_PT', format(1234567890.5,1,'pt_PT')
+  pt_PT | format(1234567890.5,1,'pt_PT')
+  "pt_PT" | "1234567890,5"
+> select 'rm_CH', format(1234567890.5,1,'rm_CH')
+  rm_CH | format(1234567890.5,1,'rm_CH')
+  "rm_CH" | "1'234'567'890,5"
+> select 'ro_RO', format(1234567890.5,1,'ro_RO')
+  ro_RO | format(1234567890.5,1,'ro_RO')
+  "ro_RO" | "1.234.567.890,5"
+> select 'ru_RU', format(1234567890.5,1,'ru_RU')
+  ru_RU | format(1234567890.5,1,'ru_RU')
+  "ru_RU" | "1 234 567 890,5"
+> select 'ru_UA', format(1234567890.5,1,'ru_UA')
+  ru_UA | format(1234567890.5,1,'ru_UA')
+  "ru_UA" | "1.234.567.890,5"
+> select 'sk_SK', format(1234567890.5,1,'sk_SK')
+  sk_SK | format(1234567890.5,1,'sk_SK')
+  "sk_SK" | "1 234 567 890,5"
+> select 'sl_SI', format(1234567890.5,1,'sl_SI')
+  sl_SI | format(1234567890.5,1,'sl_SI')
+  "sl_SI" | "1234567890,5"
+> select 'sq_AL', format(1234567890.5,1,'sq_AL')
+  sq_AL | format(1234567890.5,1,'sq_AL')
+  "sq_AL" | "1.234.567.890,5"
+> select 'sr_RS', format(1234567890.5,1,'sr_RS')
+  sr_RS | format(1234567890.5,1,'sr_RS')
+  "sr_RS" | "1234567890.5"
+> select 'sv_FI', format(1234567890.5,1,'sv_FI')
+  sv_FI | format(1234567890.5,1,'sv_FI')
+  "sv_FI" | "1 234 567 890,5"
+> select 'sv_SE', format(1234567890.5,1,'sv_SE')
+  sv_SE | format(1234567890.5,1,'sv_SE')
+  "sv_SE" | "1 234 567 890,5"
+> select 'ta_IN', format(1234567890.5,1,'ta_IN')
+  ta_IN | format(1234567890.5,1,'ta_IN')
+  "ta_IN" | "1,23,45,67,890.5"
+> select 'te_IN', format(1234567890.5,1,'te_IN')
+  te_IN | format(1234567890.5,1,'te_IN')
+  "te_IN" | "1,23,45,67,890.5"
+> select 'th_TH', format(1234567890.5,1,'th_TH')
+  th_TH | format(1234567890.5,1,'th_TH')
+  "th_TH" | "1,234,567,890.5"
+> select 'tr_TR', format(1234567890.5,1,'tr_TR')
+  tr_TR | format(1234567890.5,1,'tr_TR')
+  "tr_TR" | "1.234.567.890,5"
+> select 'uk_UA', format(1234567890.5,1,'uk_UA')
+  uk_UA | format(1234567890.5,1,'uk_UA')
+  "uk_UA" | "1.234.567.890,5"
+> select 'ur_PK', format(1234567890.5,1,'ur_PK')
+  ur_PK | format(1234567890.5,1,'ur_PK')
+  "ur_PK" | "1,234,567,890.5"
+> select 'vi_VN', format(1234567890.5,1,'vi_VN')
+  vi_VN | format(1234567890.5,1,'vi_VN')
+  "vi_VN" | "1.234.567.890,5"
+> select 'zh_CN', format(1234567890.5,1,'zh_CN')
+  zh_CN | format(1234567890.5,1,'zh_CN')
+  "zh_CN" | "1,234,567,890.5"
+> select 'zh_HK', format(1234567890.5,1,'zh_HK')
+  zh_HK | format(1234567890.5,1,'zh_HK')
+  "zh_HK" | "1,234,567,890.5"
+> select 'zh_TW', format(1234567890.5,1,'zh_TW')
+  zh_TW | format(1234567890.5,1,'zh_TW')
+  "zh_TW" | "1,234,567,890.5"
+> show warnings
+  Level | Code | Message
+> select format(12345.5,1,'xx_YY')
+  format(12345.5,1,'xx_YY')
+  "12,345.5"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1649" | "Unknown locale: 'xx_YY'"
+> select format(12345.5,1,null)
+  format(12345.5,1,null)
+  "12,345.5"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1649" | "Unknown locale: 'NULL'"
+> select format(1234.5,1,'DE_de'), format(1234.5,1,'0')
+  format(1234.5,1,'DE_de') | format(1234.5,1,'0')
+  "1.234,5" | "1,234.5"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1649" | "Unknown locale: '0'"
+> select format(1234,0,'be_BY'), format(-1234567.5,2,'hi_IN')
+  format(1234,0,'be_BY') | format(-1234567.5,2,'hi_IN')
+  "1.234" | "-1,234,567.50"
+> set sql_mode=default
+> create table t1(a int primary key, b varchar(10), c datetime(3), d decimal(10,2), e time, f year, g enum('a','b'), h set('x','y'), j json, k timestamp null, l bit(5), m float, n double, o tinyint(1), u bigint unsigned, bb blob)
+> insert into t1 values (1,'abc','2020-01-02 03:04:05.678',1.25,'10:11:12',2020,'b','x,y','{"a":1}','2020-01-01 00:00:00',b'101',1.5,2.5,1,18446744073709551615,x'00ff'),(2,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
+> select a+0,b+0,c+0,d+0,e+0,f+0,g+0,h+0,k+0,l+0,m+0,n+0,o+0,u+0 from t1
+  a+0 | b+0 | c+0 | d+0 | e+0 | f+0 | g+0 | h+0 | k+0 | l+0 | m+0 | n+0 | o+0 | u+0
+  "1" | "0" | "20200102030405.678" | "1.25" | "101112" | "2020" | "2" | "3" | "20200101000000" | "5" | "1.5" | "2.5" | "1" | "18446744073709551615"
+  "2" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+> select max(b),max(c),max(d),max(e),max(f),max(g),max(h),max(k),max(l)+0,max(m),max(n),max(o),max(u),hex(max(bb)) from t1
+  max(b) | max(c) | max(d) | max(e) | max(f) | max(g) | max(h) | max(k) | max(l)+0 | max(m) | max(n) | max(o) | max(u) | hex(max(bb))
+  "abc" | "2020-01-02 03:04:05.678" | "1.25" | "10:11:12" | "2020" | "b" | "x,y" | "2020-01-01 00:00:00" | "5" | "1.5" | "2.5" | "1" | "18446744073709551615" | "00FF"
+> select min(g),min(h),sum(g),sum(h),sum(c),sum(e),sum(f),sum(l),avg(e),avg(c),sum(b),sum(k) from t1
+  min(g) | min(h) | sum(g) | sum(h) | sum(c) | sum(e) | sum(f) | sum(l) | avg(e) | avg(c) | sum(b) | sum(k)
+  "b" | "x,y" | "2" | "3" | "20200102030405.678" | "101112" | "2020" | "5" | "101112.0000" | "20200102030405.6780000" | "0" | "20200101000000"
+> select c>'2020-01-02', c='2020-01-02 03:04:05.678', c=20200102030405.678, e>'10:11', e=101112, f=20, f='2020', g='b', g=2, h='x,y', h=3, k<now(), d='1.25', u>1, u=-1, l=5, bb=x'00ff', j=json_object('a',1) from t1 where a=1
+  c>'2020-01-02' | c='2020-01-02 03:04:05.678' | c=20200102030405.678 | e>'10:11' | e=101112 | f=20 | f='2020' | g='b' | g=2 | h='x,y' | h=3 | k<now() | d='1.25' | u>1 | u=-1 | l=5 | bb=x'00ff' | j=json_object('a',1)
+  "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "1" | "0" | "1" | "1" | "1"
+> select ifnull(c,1), coalesce(e,'x'), if(a=1,c,e), case a when 1 then d else m end, nullif(d,1.25), greatest(c,k), least(e,'09:00:00'), ifnull(g,'z'), ifnull(j,'null') from t1
+  ifnull(c,1) | coalesce(e,'x') | if(a=1,c,e) | case a when 1 then d else m end | nullif(d,1.25) | greatest(c,k) | least(e,'09:00:00') | ifnull(g,'z') | ifnull(j,'null')
+  "2020-01-02 03:04:05.678" | "10:11:12" | "2020-01-02 03:04:05.678" | "1.25" | NULL | "2020-01-02 03:04:05.678" | "09:00:00" | "b" | "{\"a\": 1}"
+  "1" | "x" | NULL | NULL | NULL | NULL | NULL | "z" | "null"
+> select date(c),time(c),hour(e),minute(e),second(c),microsecond(c),year(k),month(c),day(c),dayname(c),monthname(c),quarter(c),week(c),weekday(c),dayofweek(c),dayofyear(c),unix_timestamp(k),date_format(c,'%H:%i:%s.%f %p %r %T %j %U %u %V %v %X %x %a %b %c %D %e %y %%') from t1 where a=1
+  date(c) | time(c) | hour(e) | minute(e) | second(c) | microsecond(c) | year(k) | month(c) | day(c) | dayname(c) | monthname(c) | quarter(c) | week(c) | weekday(c) | dayofweek(c) | dayofyear(c) | unix_timestamp(k) | date_format(c,'%H:%i:%s.%f %p %r %T %j %U %u %V %v %X %x %a %b %c %D %e %y %%')
+  "2020-01-02" | "03:04:05.678" | "10" | "11" | "5" | "678000" | "2020" | "1" | "2" | "Thursday" | "January" | "1" | "0" | "3" | "5" | "2" | "1577854800" | "03:04:05.678000 AM 03:04:05 AM 03:04:05 002 00 01 52 01 2019 2020 Thu Jan 1 2nd 2 20 %"
+> select c+interval 1 day, c-interval 1 month, e+interval 1 hour, date_add(c, interval '1:30' minute_second), adddate(c,3), addtime(c,'1:1:1'), subtime(e,'20:00:00'), timediff(c,k), datediff(c,k), timestampadd(week,1,c), makedate(2020,60), time_format(e,'%k %l'), time_to_sec(e), from_unixtime(1577836800.5), from_unixtime(1577836800,'%Y') from t1 where a=1
+  c+interval 1 day | c-interval 1 month | e+interval 1 hour | date_add(c, interval '1:30' minute_second) | adddate(c,3) | addtime(c,'1:1:1') | subtime(e,'20:00:00') | timediff(c,k) | datediff(c,k) | timestampadd(week,1,c) | makedate(2020,60) | time_format(e,'%k %l') | time_to_sec(e) | from_unixtime(1577836800.5) | from_unixtime(1577836800,'%Y')
+  "2020-01-03 03:04:05.678" | "2019-12-02 03:04:05.678" | "11:11:12" | "2020-01-02 03:05:35.678" | "2020-01-05 03:04:05.678" | "2020-01-02 04:05:06.678" | "-09:48:48" | "27:04:05.678" | "1" | "2020-01-09 03:04:05.678" | "2020-02-29" | "10 10" | "36672" | "2019-12-31 19:00:00.5" | "2019"
+> select * from t1 where b like 'A%'
+  a | b | c | d | e | f | g | h | j | k | l | m | n | o | u | bb
+  "1" | "abc" | "2020-01-02 03:04:05.678" | "1.25" | "10:11:12" | "2020" | "b" | "x,y" | "{\"a\": 1}" | "2020-01-01 00:00:00" | "\x05" | "1.5" | "2.5" | "1" | "18446744073709551615" | "\x00\xff"
+> select * from t1 where b like binary 'A%'
+  a | b | c | d | e | f | g | h | j | k | l | m | n | o | u | bb
+> select count(*) from t1 where b collate utf8mb4_bin = 'ABC'
+  count(*)
+  "0"
+> select count(*) from t1 where b = 'ABC'
+  count(*)
+  "1"
+> update t1 set b='toolongtoolong' where a=1
+error 1406
+> update t1 set d=123456789.123 where a=1
+error 1264
+> update t1 set d='1.239' where a=1
+> update t1 set f=1800
+error 1264
+> update t1 set g='q'
+error 1265
+> update t1 set o=300
+error 1264
+> update t1 set u=-1
+error 1264
+> update t1 set j='{x'
+error 3140
+> update t1 set e='900:00:00'
+error 1292
+> update t1 set l=64
+error 1406
+> insert ignore into t1(a,b,d,f,g,o,u,e) values (3,'toolongtoolong',123456789.123,1800,'q',300,-1,'900:00:00')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'b' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'd' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'f' at row 1"
+  "Warning" | "1265" | "Data truncated for column 'g' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'o' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'u' at row 1"
+  "Warning" | "1264" | "Out of range value for column 'e' at row 1"
+> select a,b,d,f,g,o,u,e from t1 where a=3
+  a | b | d | f | g | o | u | e
+  "3" | "toolongtoo" | "99999999.99" | "0" | "" | "127" | "0" | "838:59:59"
+> create table t2 as select a,b,c,d,e,f,g,h,j,k,l,m,n,o,u,bb, a+1 a1, d*2 d2, concat(b,'x') b2, now(3) n3, c+interval 1 day c2, if(a,b,c) i2, sum(d) sd, avg(a) aa, count(*) cc, max(g) mg, 1 one, 1.5 op, 'x' ox, null nn, m*2 m2, u+1 u1, date(c) dc, time(c) tc, cast(a as char) ca, cast(a as unsigned) cu from t1 group by a limit 0
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "a" | "int" | "NO" | "PRI" | NULL | ""
+  "b" | "varchar(10)" | "YES" | "" | NULL | ""
+  "c" | "datetime(3)" | "YES" | "" | NULL | ""
+  "d" | "decimal(10,2)" | "YES" | "" | NULL | ""
+  "e" | "time" | "YES" | "" | NULL | ""
+  "f" | "year" | "YES" | "" | NULL | ""
+  "g" | "enum('a','b')" | "YES" | "" | NULL | ""
+  "h" | "set('x','y')" | "YES" | "" | NULL | ""
+  "j" | "json" | "YES" | "" | NULL | ""
+  "k" | "timestamp" | "YES" | "" | NULL | ""
+  "l" | "bit(5)" | "YES" | "" | NULL | ""
+  "m" | "float" | "YES" | "" | NULL | ""
+  "n" | "double" | "YES" | "" | NULL | ""
+  "o" | "tinyint(1)" | "YES" | "" | NULL | ""
+  "u" | "bigint unsigned" | "YES" | "" | NULL | ""
+  "bb" | "blob" | "YES" | "" | NULL | ""
+> show full columns from t2 like '%2'
+  Field | Type | Collation | Null | Key | Default | Extra | Privileges | Comment
+  "d2" | "decimal(11,2)" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "b2" | "varchar(11)" | "utf8mb4_0900_ai_ci" | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "c2" | "datetime(3)" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "i2" | "varchar(23)" | "utf8mb4_0900_ai_ci" | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+  "m2" | "double" | NULL | "YES" | "" | NULL | "" | "select,insert,update,references" | ""
+> describe t1 b
+  Field | Type | Null | Key | Default | Extra
+  "b" | "varchar(10)" | "YES" | "" | NULL | ""
+> select column_name,column_type,data_type,character_maximum_length,numeric_precision,numeric_scale,datetime_precision,is_nullable,column_key,extra from information_schema.columns where table_schema='p' and table_name='t1' order by ordinal_position
+  COLUMN_NAME | COLUMN_TYPE | DATA_TYPE | CHARACTER_MAXIMUM_LENGTH | NUMERIC_PRECISION | NUMERIC_SCALE | DATETIME_PRECISION | IS_NULLABLE | COLUMN_KEY | EXTRA
+> drop table if exists t1, t2
+> set sql_mode=default
+> create table t(d date, dt datetime(2), t time(1), i int, s varchar(30), y year, dc decimal(10,3), f double)
+> insert into t values('2020-01-02','2021-02-03 04:05:06.78','10:11:12.3',20200105,'2020-06-07',2020,1.5,2.5),(null,'2001-01-01','01:00:00',5,'abc',1999,7,0.1)
+> select least(d,i), greatest(d,i) from t
+  least(d,i) | greatest(d,i)
+  "2020-01-02" | "2020-01-05"
+  NULL | NULL
+> select least(d,s), greatest(d,s) from t where i>5
+  least(d,s) | greatest(d,s)
+  "2020-01-02" | "2020-06-07"
+> select least(d,dt), greatest(d,dt) from t
+  least(d,dt) | greatest(d,dt)
+  "2020-01-02 00:00:00.00" | "2021-02-03 04:05:06.78"
+  NULL | NULL
+> select least(t,'11:00'), greatest(t,'11:00') from t
+  least(t,'11:00') | greatest(t,'11:00')
+  "10:11:12.3" | "11:00"
+  "01:00:00.0" | "11:00"
+> select least(d,t) is null, greatest(dt,t) is null from t
+  least(d,t) is null | greatest(dt,t) is null
+  "0" | "0"
+  "1" | "0"
+> select least(dt,20200101), greatest(dt,20200101) from t
+  least(dt,20200101) | greatest(dt,20200101)
+  "2020-01-01 00:00:00.00" | "2021-02-03 04:05:06.78"
+  "2001-01-01 00:00:00.00" | "2020-01-01 00:00:00.00"
+> select least(y,2010), greatest(y,'2010') from t
+  least(y,2010) | greatest(y,'2010')
+  "2010" | "2020"
+  "1999" | "2010"
+> select least(cast('2020-01-01' as date), '20191231'), greatest(cast('2020-01-01' as date),'2020-01-01 10:00:00')
+  least(cast('2020-01-01' as date), '20191231') | greatest(cast('2020-01-01' as date),'2020-01-01 10:00:00')
+  "2019-12-31" | "2020-01-01"
+> select greatest(cast('2020-01-01' as datetime), cast('2020-01-01 10:10:10' as datetime(3)))
+  greatest(cast('2020-01-01' as datetime), cast('2020-01-01 10:10:10' as datetime(3)))
+  "2020-01-01 10:10:10.000"
+> select least(cast('10:00:00' as time), cast('09:00:00' as time)), least(cast('10:00:00' as time),'9:00:00')
+  least(cast('10:00:00' as time), cast('09:00:00' as time)) | least(cast('10:00:00' as time),'9:00:00')
+  "09:00:00" | "10:00:00"
+> select greatest(d,'2020-01-03') > '2020-01-02 10:00' from t
+  greatest(d,'2020-01-03') > '2020-01-02 10:00'
+  "1"
+  NULL
+> select least('2020-1-1', cast('2020-01-02' as date)), least(date'2020-01-02','2020-1-3')
+  least('2020-1-1', cast('2020-01-02' as date)) | least(date'2020-01-02','2020-1-3')
+  "2020-01-01" | "2020-01-02"
+> select date_add(greatest(d,'2020-01-03'), interval 1 day) from t
+  date_add(greatest(d,'2020-01-03'), interval 1 day)
+  "2020-01-04"
+  NULL
+> select least(date'2020-01-02','abc')
+  least(date'2020-01-02','abc')
+  "2020-01-02"
+> select concat(greatest(d,'2020-01-03')), length(greatest(d,20200103)), greatest(d,'2020-01-03')='20200103' from t
+  concat(greatest(d,'2020-01-03')) | length(greatest(d,20200103)) | greatest(d,'2020-01-03')='20200103'
+  "2020-01-03" | "10" | "0"
+  NULL | NULL | NULL
+> select greatest(d,'2020-01-03 10:00:00') from t
+  greatest(d,'2020-01-03 10:00:00')
+  "2020-01-03"
+  NULL
+> select greatest(null,d,'x') from t
+  greatest(null,d,'x')
+  NULL
+  NULL
+> drop table if exists t, u
+> set sql_mode=default
+> create table a1 (a time(6))
+> insert into a1 values ('838:59:59.0000009')
+error 1292
+> insert into a1 values ('838:59:59.0000001'),('-838:59:59.0000004')
+> select * from a1
+  a
+  "838:59:59.000000"
+  "-838:59:59.000000"
+> drop table a1
+> create table a1 (a timestamp(3) default current_timestamp)
+error 1067
+> create table a1 (a timestamp(3) default current_timestamp(6))
+error 1067
+> create table a1 (a datetime(3) default current_timestamp(0))
+error 1067
+> create table a1 (a timestamp(6) default current_timestamp(6) on update current_timestamp)
+error 1294
+> create table a1 (a timestamp(6) on update current_timestamp)
+error 1294
+> create table a1 (a timestamp default current_timestamp(0) on update current_timestamp(0))
+> show create table a1
+  Table | Create Table
+  "a1" | "CREATE TABLE `a1` (\n  `a` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop table a1
+> create table a1 (a time(7))
+error 1426
+> create table a1 (a int default current_timestamp)
+error 1067
+> create table a1 (a int on update current_timestamp)
+error 1294
+> create table a1 (t3 time(3), dt2 datetime(2), d date, dt4 datetime(4))
+> insert into a1 values('10:10:10.123','2001-01-01 10:20:30.12','2002-03-04','2003-01-01 00:00:00.1234')
+> select if(1,d,dt2), if(1,dt2,d), concat(if(1,d,dt2)), case when 1 then d else dt4 end, coalesce(dt2,dt4), ifnull(d,dt4), concat(ifnull(dt2,d)) from a1
+  if(1,d,dt2) | if(1,dt2,d) | concat(if(1,d,dt2)) | case when 1 then d else dt4 end | coalesce(dt2,dt4) | ifnull(d,dt4) | concat(ifnull(dt2,d))
+  "2002-03-04 00:00:00.00" | "2001-01-01 10:20:30.12" | "2002-03-04 00:00:00.00" | "2002-03-04 00:00:00.0000" | "2001-01-01 10:20:30.1200" | "2002-03-04 00:00:00.0000" | "2001-01-01 10:20:30.12"
+> select if(1,t3,'x'), coalesce(t3,'x'), concat(if(1,dt4,'x')) from a1
+  if(1,t3,'x') | coalesce(t3,'x') | concat(if(1,dt4,'x'))
+  "10:10:10.123" | "10:10:10.123" | "2003-01-01 00:00:00.1234"
+> select date(if(1, t3, dt2)) = curdate(), length(if(1,t3,dt2)), time(if(1,t3,dt2)), length(concat(coalesce(t3,dt2))) from a1
+  date(if(1, t3, dt2)) = curdate() | length(if(1,t3,dt2)) | time(if(1,t3,dt2)) | length(concat(coalesce(t3,dt2)))
+  "1" | "23" | "10:10:10.123" | "23"
+> select cast(cast('10:10:20' as time)+interval 30 hour as datetime) > now(), cast('10:10:20' as time)+interval 30 hour
+  cast(cast('10:10:20' as time)+interval 30 hour as datetime) > now() | cast('10:10:20' as time)+interval 30 hour
+  "1" | "40:10:20"
+> select cast(greatest(cast('2001-01-01 00:00:00.1' as datetime(6)),'2001-01-02 00:00:00.1') as signed), cast(least(dt2,'2001-01-02 00:00:00.1') as decimal(30,6)) from a1
+  cast(greatest(cast('2001-01-01 00:00:00.1' as datetime(6)),'2001-01-02 00:00:00.1') as signed) | cast(least(dt2,'2001-01-02 00:00:00.1') as decimal(30,6))
+  "20010102000000" | "20010101102030.120000"
+> create table a2 as select if(1,t3,dt2) a, coalesce(d,dt2) b, ifnull(t3,d) c, if(1,dt2,dt4) e, dt2+0 f, t3+0 g, t3*1.5 h, time(dt4) i, date(dt4) j, timestamp(dt4) k, addtime(dt2,'1:1:1') l, addtime(t3,'1:1:1') m, sec_to_time(1.25) n, now(3) o, curtime(2) p, max(dt4) q from a1 group by t3,d,dt2,dt4
+> show create table a2
+  Table | Create Table
+  "a2" | "CREATE TABLE `a2` (\n  `a` datetime(3) DEFAULT NULL,\n  `b` datetime(2) DEFAULT NULL,\n  `c` datetime(3) DEFAULT NULL,\n  `e` datetime(4) DEFAULT NULL,\n  `f` decimal(17,2) DEFAULT NULL,\n  `g` decimal(11,3) DEFAULT NULL,\n  `h` decimal(12,4) DEFAULT NULL,\n  `i` time(4) DEFAULT NULL,\n  `j` date DEFAULT NULL,\n  `k` datetime(4) DEFAULT NULL,\n  `l` datetime(2) DEFAULT NULL,\n  `m` time(3) DEFAULT NULL,\n  `n` time(2) DEFAULT NULL,\n  `o` datetime(3) NOT NULL,\n  `p` time(2) NOT NULL DEFAULT '00:00:00.00',\n  `q` datetime(4) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select * from a1 where dt2=20010101102030.12
+  t3 | dt2 | d | dt4
+  "10:10:10.123" | "2001-01-01 10:20:30.12" | "2002-03-04" | "2003-01-01 00:00:00.1234"
+> select * from a1 where dt2 between 20010101 and 20020101
+  t3 | dt2 | d | dt4
+  "10:10:10.123" | "2001-01-01 10:20:30.12" | "2002-03-04" | "2003-01-01 00:00:00.1234"
+> select * from a1 where t3 in (101010.123,1)
+  t3 | dt2 | d | dt4
+  "10:10:10.123" | "2001-01-01 10:20:30.12" | "2002-03-04" | "2003-01-01 00:00:00.1234"
+> drop table if exists a1, a2
+> set sql_mode=default
+> create table t1 (t1 timestamp, t2 timestamp null default null)
+> set timestamp=1000000000
+> insert into t1 values('2003-01-01 00:00:00',null),(20030101000000,now())
+> insert into t1 set t1=unix_timestamp('2003-01-01')
+error 1292
+> select * from t1
+  t1 | t2
+  "2003-01-01 00:00:00" | NULL
+  "2003-01-01 00:00:00" | "2001-09-08 20:46:40"
+> set @d=20001111
+> set @d=20001111101112
+> select year(@d), month(@d), hour(@d), minute(@d), second(@d), date(@d), timestamp(@d)
+  year(@d) | month(@d) | hour(@d) | minute(@d) | second(@d) | date(@d) | timestamp(@d)
+  "2000" | "11" | "10" | "11" | "12" | "2000-11-11" | "2000-11-11 10:11:12"
+> set @d='2000-11-11'
+> select year(@d), month(@d), day(@d)
+  year(@d) | month(@d) | day(@d)
+  "2000" | "11" | "11"
+> set time_zone='+05:00'
+> create table t2 (d date, dt datetime, ts timestamp null)
+> insert into t2 values(cast('10:11:12' as time),cast('10:11:12' as time),cast('10:11:12' as time))
+> update t2 set dt=cast('50:00:00' as time)
+> select * from t2
+  d | dt | ts
+  "2001-09-09" | "2001-09-11 02:00:00" | "2001-09-09 10:11:12"
+> select cast(cast('10:11:12' as time) as datetime), timestamp(cast('10:11:12' as time)), date(cast('10:11:12' as time)), cast('10:11:12' as time)=now()
+  cast(cast('10:11:12' as time) as datetime) | timestamp(cast('10:11:12' as time)) | date(cast('10:11:12' as time)) | cast('10:11:12' as time)=now()
+  "2001-09-09 10:11:12" | "2001-09-09 10:11:12" | "2001-09-09" | "0"
+> create table t3 (a timestamp, b timestamp(6) not null default '2000-01-01', c datetime)
+> create table t4 as select a,b,if(1,a,b) d, coalesce(a,b) e, ifnull(b,a) f, max(a) g, min(b) h, if(1,a,c) i, (select max(b) from t3) j, case when 1 then a end k, greatest(a,a) l, cast(a as datetime) m, if(1,a,null) n from t3 group by a,b,c
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `a` timestamp NULL DEFAULT NULL,\n  `b` timestamp(6) NOT NULL DEFAULT '2000-01-01 00:00:00.000000',\n  `d` timestamp(6) NULL DEFAULT NULL,\n  `e` timestamp(6) NOT NULL,\n  `f` timestamp(6) NOT NULL,\n  `g` timestamp NULL DEFAULT NULL,\n  `h` timestamp(6) NULL DEFAULT NULL,\n  `i` datetime DEFAULT NULL,\n  `j` timestamp(6) NULL DEFAULT NULL,\n  `k` timestamp NULL DEFAULT NULL,\n  `l` timestamp NULL DEFAULT NULL,\n  `m` datetime DEFAULT NULL,\n  `n` timestamp NULL DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t5 as select a from t3 union select b from t3
+> show create table t5
+  Table | Create Table
+  "t5" | "CREATE TABLE `t5` (\n  `a` timestamp(6) NULL DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t6 as select a from t3 union select c from t3
+> show create table t6
+  Table | Create Table
+  "t6" | "CREATE TABLE `t6` (\n  `a` datetime DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table t7 (a datetime(3) default (now()), b timestamp default (now(3)), c datetime(6) default(current_timestamp(6)))
+> create table t8 (a datetime(3) default now())
+error 1067
+> drop table if exists t1, t2, t3, t4, t5, t6, t7, t8
+> set sql_mode=default
+> set time_zone='+05:00'
+> create table t1 (a int, t1 timestamp not null default '2003-01-01 00:00:00', t2 timestamp null default '2004-01-01 00:00:00')
+> insert into t1(a) values (1)
+> insert into t1 values(2,default,default)
+> select * from t1
+  a | t1 | t2
+  "1" | "2003-01-01 00:00:00" | "2004-01-01 00:00:00"
+  "2" | "2003-01-01 00:00:00" | "2004-01-01 00:00:00"
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `a` int DEFAULT NULL,\n  `t1` timestamp NOT NULL DEFAULT '2003-01-01 00:00:00',\n  `t2` timestamp NULL DEFAULT '2004-01-01 00:00:00'\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> set time_zone='+07:00'
+> insert into t1(a) values(3)
+> select * from t1
+  a | t1 | t2
+  "1" | "2003-01-01 02:00:00" | "2004-01-01 02:00:00"
+  "2" | "2003-01-01 02:00:00" | "2004-01-01 02:00:00"
+  "3" | "2003-01-01 02:00:00" | "2004-01-01 02:00:00"
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `a` int DEFAULT NULL,\n  `t1` timestamp NOT NULL DEFAULT '2003-01-01 02:00:00',\n  `t2` timestamp NULL DEFAULT '2004-01-01 02:00:00'\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop table if exists t1
+> set sql_mode=default

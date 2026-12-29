@@ -731,10 +731,14 @@ func extreme(args []*expr, op opcode.Op) *expr {
 	for _, a := range args[1:] {
 		t = merge(t, a.typ)
 	}
-	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
-		best := t.pass(a[0])
+	is := func(f func(typ) bool) bool { return slices.ContainsFunc(args, func(a *expr) bool { return f(a.typ) }) }
+	if is(typ.isTime) && !t.isTime() && !is(func(t typ) bool { return t.kind == store.Time || t.kind == store.JSON }) {
+		return extremeDate(t, args, op, is(func(t typ) bool { return t.kind == store.Datetime }))
+	}
+	return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+		best := t.give(e, a[0])
 		for _, v := range a[1:] {
-			v = t.pass(v)
+			v = t.give(e, v)
 			if c, err := compare(v, best); err != nil {
 				return v, err
 			} else if holds(op, c) {
@@ -746,6 +750,68 @@ func extreme(args []*expr, op opcode.Op) *expr {
 		}
 		return best, nil
 	})
+}
+
+// extremeDate compares dates with texts and numbers, as dates. The result is a
+// text that looks like the dates.
+func extremeDate(t typ, args []*expr, op opcode.Op, withTime bool) *expr {
+	kind, scale := store.Date, 0
+	for _, a := range args {
+		if a.isTime() {
+			scale = max(scale, a.scale)
+		}
+	}
+	if withTime {
+		kind = store.Datetime
+	}
+	date := func(a []store.Value) (store.Value, error) {
+		var best store.Value
+		for _, v := range a {
+			switch {
+			case v.K == store.Date || v.K == store.Datetime:
+			case v.IsText():
+				v, _, _ = store.ParseLooseDatetime(v.S, 6, false)
+			default:
+				v, _ = store.ParseExactDatetime(dateDigits(v), 6)
+			}
+			if v.K != store.Date && v.K != store.Datetime {
+				continue
+			}
+			if best.IsNull() {
+				best = v
+			} else if c, err := compare(v, best); err != nil {
+				return v, err
+			} else if holds(op, c) {
+				best = v
+			}
+		}
+		if best.IsNull() {
+			return best, nil
+		}
+		if kind == store.Date {
+			best = best.ToDate()
+		} else {
+			best.K, best.Scale = kind, uint8(scale)
+		}
+		return best, nil
+	}
+	e := apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		best, err := date(a)
+		if err != nil || best.IsNull() {
+			return best, err
+		}
+		return t.pass(store.StringValue(best.String())), nil
+	})
+	e.number = apply(typ{kind: kind, scale: scale}, true, args, date)
+	return e
+}
+
+// numeric returns what calculates with the number for e.
+func numeric(e *expr) *expr {
+	if e.number != nil {
+		return e.number
+	}
+	return e
 }
 
 // special compiles functions whose arguments are not all expressions, or that
@@ -943,7 +1009,7 @@ func (s *scope) grouping(x *ast.FuncCallExpr) (*expr, error) {
 	texts := make([]string, len(x.Args))
 	cols := make([]*expr, len(x.Args))
 	for i, a := range x.Args {
-		texts[i] = normalized(a)
+		texts[i] = s.canonical(a)
 		if e, err := s.compile(a); err != nil {
 			return nil, err
 		} else if cols[i] = e; e.src < 0 && texts[i] == "" {

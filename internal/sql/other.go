@@ -215,7 +215,7 @@ func quoteText(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
 }
 
-func createTableText(t *store.Table) string {
+func (s *Session) createTableText(t *store.Table) string {
 	var lines []string
 	names := func(ix *store.Index, cols []int) string {
 		var q []string
@@ -264,7 +264,7 @@ func createTableText(t *store.Table) string {
 		case c.DefaultNow:
 			l += " DEFAULT " + currentTimestampText(c)
 		case c.Default != nil && !c.Default.IsNull():
-			if text := defaultText(c); c.Type == store.BitType {
+			if text := s.defaultText(c); c.Type == store.BitType {
 				l += " DEFAULT " + text
 			} else {
 				l += " DEFAULT " + quoteText(text)

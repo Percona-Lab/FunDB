@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -63,7 +64,9 @@ func columnType(c *store.Column) typ {
 	case c.Type == store.DateType:
 		t.kind = store.Date
 	case c.Type.IsTime():
-		t.kind = store.Datetime
+		if t.kind = store.Datetime; c.Type == store.TimestampType {
+			t.width = c.Type
+		}
 	case c.Type.IsFloat():
 		t.kind, t.short = store.Float, c.Type == store.FloatType
 	case c.Unsigned:
@@ -217,7 +220,7 @@ func merge(a, b typ) typ {
 		r.kind, r.length = store.String, math.MaxUint16
 	case a.isInteger() && b.isInteger():
 		r.kind = store.Decimal // holds both signed and unsigned values
-	case a.isTime() && b.isTime():
+	case a.isTime() && b.isTime(), a.isTime() && b.kind == store.Time, a.kind == store.Time && b.isTime():
 		r.kind = store.Datetime
 	case a.kind == store.Bytes || b.kind == store.Bytes:
 		r.kind, r.length = store.Bytes, max(a.chars(), b.chars())
@@ -296,8 +299,11 @@ func textOf(args []*expr) typ {
 // CASE WHEN ... THEN 0 ELSE 1.5 END.
 func (t typ) coerce(v store.Value) store.Value {
 	if v.K == t.kind && (v.K != store.Decimal || int(v.Scale) <= t.scale) || v.IsNull() {
-		if v.K == store.String {
+		switch v.K {
+		case store.String:
 			v = v.Collated(t.coll)
+		case store.Datetime:
+			v.Scale = max(v.Scale, uint8(t.scale))
 		}
 		return v
 	}
@@ -309,8 +315,11 @@ func (t typ) coerce(v store.Value) store.Value {
 	case store.Float:
 		return store.FloatValue(v.Float())
 	case store.Datetime:
+		if v.K == store.Time {
+			return today(v, time.Now().UTC(), t.scale)
+		}
 		if v.K == store.Date {
-			v.K = store.Datetime
+			v.K, v.Scale = store.Datetime, uint8(t.scale)
 		}
 	case store.String:
 		return store.StringValue(v.String()).Collated(t.coll)
@@ -328,6 +337,20 @@ func (t typ) coerce(v store.Value) store.Value {
 		}
 	}
 	return v
+}
+
+// today returns a time of the day of now.
+func today(v store.Value, now time.Time, scale int) store.Value {
+	y, m, d := now.Date()
+	return store.DatetimeValue(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Add(time.Duration(v.Int())*time.Microsecond), scale)
+}
+
+// give is pass for a value that a function picks from its arguments.
+func (t typ) give(e *env, v store.Value) store.Value {
+	if t.kind == store.Datetime && v.K == store.Time {
+		return today(v, e.clock(), t.scale)
+	}
+	return t.pass(v)
 }
 
 // pass is coerce for values that go on into other functions, for which the

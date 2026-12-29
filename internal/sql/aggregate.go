@@ -270,7 +270,7 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 		}
 	}
 	t := textOf([]*expr{arg})
-	t.length = maxGroupConcat
+	t.length = s.session.concatLimit()
 	return s.addAggregate(a, t), nil
 }
 

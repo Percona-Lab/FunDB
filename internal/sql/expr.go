@@ -77,7 +77,8 @@ type expr struct {
 	// variable is set for a user variable.
 	variable bool
 	// known is the value of a constant.
-	known *store.Value
+	known  *store.Value
+	number *expr // the same as a date, for calculations
 	// equal are two columns that are the same if the expression is true.
 	equal []*expr
 }
@@ -141,6 +142,7 @@ type scope struct {
 	fields     []*ast.SelectField // of the select list
 	changing   string             // the statement if its target tables are being resolved
 	viewConds  []*cond            // of the views among them
+	groupTexts []string           // of the expressions in GROUP BY
 	groupings  []func() error     // checks of GROUPING() once GROUP BY is known
 	found      int                // what nearest was for the aggregate function compiled last
 	nearest    int                // the number of blocks between an aggregate function and the closest column in its argument, or -1
@@ -913,6 +915,7 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		}), nil
 	}
 	if op, known := arithmeticOps[x.Op]; known {
+		v[0], v[1] = numeric(v[0]), numeric(v[1])
 		if op == '-' && s.session.modes.signed && v[0].isInteger() && v[1].isInteger() {
 			return apply(typ{kind: store.Int, length: 21}, true, v, func(a []store.Value) (store.Value, error) {
 				d := a[0].Unscaled()
@@ -1147,7 +1150,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			}
 		}
 		v, err := pick.eval(e)
-		return r.pass(v), err
+		return r.give(e, v), err
 	}
 	return r, nil
 }
@@ -1298,7 +1301,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		r.eval = func(e *env) (store.Value, error) {
 			for _, a := range args {
 				if v, err := a.eval(e); err != nil || !v.IsNull() {
-					return r.pass(v), err
+					return r.give(e, v), err
 				}
 			}
 			return store.Value{}, nil
@@ -1320,7 +1323,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 				pick = args[1]
 			}
 			v, err = pick.eval(e)
-			return t.pass(v), err
+			return t.give(e, v), err
 		}}, nil
 	case "nullif":
 		if err := count(2, 2); err != nil {

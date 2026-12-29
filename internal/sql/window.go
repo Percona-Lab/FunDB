@@ -65,7 +65,7 @@ func (s *scope) window(x *ast.WindowFuncExpr) (*expr, error) {
 	}
 	if spec.PartitionBy != nil {
 		for _, item := range spec.PartitionBy.Items {
-			e, err := s.compile(item.Expr)
+			e, err := s.windowItem(item.Expr)
 			if err != nil {
 				return nil, err
 			}
@@ -74,7 +74,7 @@ func (s *scope) window(x *ast.WindowFuncExpr) (*expr, error) {
 	}
 	if spec.OrderBy != nil {
 		for _, item := range spec.OrderBy.Items {
-			e, err := s.compile(item.Expr)
+			e, err := s.windowItem(item.Expr)
 			if err != nil {
 				return nil, err
 			}
@@ -94,6 +94,17 @@ func (s *scope) window(x *ast.WindowFuncExpr) (*expr, error) {
 		deps |= p.deps
 	}
 	return &expr{typ: w.result, src: -1, deps: deps, eval: func(e *env) (store.Value, error) { return e.wins[n], nil }}, nil
+}
+
+// windowItem compiles an item of PARTITION BY or ORDER BY, which may be an
+// expression in GROUP BY.
+func (s *scope) windowItem(n ast.ExprNode) (*expr, error) {
+	loose := s.loose
+	e, err := s.compile(n)
+	if s.groupTexts != nil && slices.Contains(s.groupTexts, s.canonical(n)) {
+		s.loose = loose
+	}
+	return e, err
 }
 
 // windowSpec resolves the names of windows.

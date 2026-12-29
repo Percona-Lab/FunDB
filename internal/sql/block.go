@@ -332,7 +332,7 @@ func fieldName(f *ast.SelectField) string {
 	if c, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn {
 		return c.Name.Name.O
 	}
-	text := withoutLastComment(strings.TrimSpace(f.Text()))
+	text := withoutLastComment(strings.TrimSpace(f.OriginalText()))
 	n := f.Expr
 	for { // literals keep their names in parentheses and after +
 		if p, is := n.(*ast.ParenthesesExpr); is && strings.HasPrefix(text, "(") && strings.HasSuffix(text, ")") {
@@ -379,7 +379,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
-			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: normalized(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
+			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: s.canonical(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
 			continue
 		}
 		if err := s.star(f.WildCard); err != nil {
@@ -399,6 +399,21 @@ func normalized(n ast.ExprNode) string {
 	return b.String()
 }
 
+// canonical is normalized with columns replaced by their positions, so that it
+// does not matter how they are written.
+func (s *scope) canonical(n ast.ExprNode) string {
+	if text := normalized(n); strings.Contains(text, "SELECT") {
+		return text // columns can belong to the subquery
+	}
+	for _, c := range columnsRead(n) {
+		if src, col, err := s.find(c); err == nil && src >= 0 {
+			defer func(before ast.ColumnName) { *c = before }(*c)
+			c.Schema, c.Table, c.Name = ast.CIStr{}, ast.NewCIStr("source "+itoa(src)), ast.NewCIStr(itoa(col))
+		}
+	}
+	return normalized(n)
+}
+
 // byItem resolves an item of GROUP BY or ORDER BY, where a number stands for a
 // result column.
 func (s *scope) byItem(n ast.ExprNode) (*expr, error) {
@@ -412,7 +427,7 @@ func (s *scope) byItem(n ast.ExprNode) (*expr, error) {
 		return s.block.out[p.N-1].expr, nil
 	}
 	if _, isColumn := n.(*ast.ColumnNameExpr); !isColumn {
-		text := normalized(n)
+		text := s.canonical(n)
 		for _, o := range s.block.out {
 			if text != "" && o.text == text {
 				return o.expr, nil
@@ -522,6 +537,11 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if x.Fields != nil {
 		fields = x.Fields.Fields
 	}
+	if x.GroupBy != nil {
+		for _, item := range x.GroupBy.Items {
+			s.groupTexts = append(s.groupTexts, s.canonical(item.Expr))
+		}
+	}
 	if err := s.selectList(fields); err != nil {
 		return nil, nil, err
 	}
@@ -548,7 +568,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 				return nil, nil, err
 			}
 			b.group = append(b.group, e)
-			b.texts = append(b.texts, normalized(item.Expr))
+			b.texts = append(b.texts, s.canonical(item.Expr))
 		}
 		s.aggregates = true
 	}
@@ -615,7 +635,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 				}
 			}
 			add(having, "having clause")
-			if b.group != nil || len(b.aggs) == 0 { // the order of one row does not matter
+			if (b.group != nil || len(b.aggs) == 0) && (outer == nil || x.Limit != nil) { // the order of one row or in a subquery does not matter
 				for i, list := range orderLoose {
 					add(list, "#"+itoa(i+1)+" of ORDER BY clause")
 				}

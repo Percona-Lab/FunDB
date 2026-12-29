@@ -494,6 +494,9 @@ func columnFor(name string, t typ) *store.Column {
 		}
 	case store.Datetime:
 		c.Type, c.Scale = store.DatetimeType, t.scale
+		if t.width == store.TimestampType {
+			c.Type = t.width
+		}
 	case store.Date:
 		c.Type = store.DateType
 	case store.Time:

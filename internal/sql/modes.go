@@ -111,6 +111,9 @@ func (s *Session) assign(c *store.Column, v store.Value, row int) (store.Value, 
 // valid value instead of failing, and warns.
 func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool) (store.Value, error) {
 	m := x.session.modes
+	if v.K == store.Time && c.Type.IsTime() {
+		v = today(v, x.clock(), 6)
+	}
 	if m.truncate && (c.Type.IsTime() || c.Type == store.TimeType) {
 		v = cutFraction(v, c.Scale)
 	}
