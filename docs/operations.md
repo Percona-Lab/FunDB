@@ -141,7 +141,7 @@ cluster file to `/var/lib/fundb/fdb.cluster` and give it and the directory to th
 
 ```bash
 systemctl enable --now fundb
-mysql -h 10.0.0.1 -uroot -p -e 'SELECT VERSION(); SHOW DATABASES'
+mysql -h 10.0.0.1 -uroot -p --get-server-public-key -e 'SELECT VERSION(); SHOW DATABASES'
 ```
 
 Install the same on every machine that is to run FunDB. No server is special, and nothing has to be told of the
@@ -294,7 +294,58 @@ good for trends; small tables can show 0 bytes of index.
 
 ## Backup and restore
 
-@@BACKUP@@
+FoundationDB's own backup copies the whole cluster, consistently and while it is in use, and can restore any moment
+since the first copy was complete. FunDB needs nothing extra: rows, definitions and accounts are all in FoundationDB.
+
+`backup_agent` processes do the work. `foundationdb.conf` above starts one on each machine. **All agents need the same
+destination**: a network file system mounted in the same place everywhere, or
+[S3-compatible storage](https://apple.github.io/foundationdb/backups.html#backup-urls) with a `blobstore://` address, which we have not tested.
+
+```sh
+fdbbackup start    -C /etc/foundationdb/fdb.cluster -z -d file:///backup/fundb   # -z: continue with every change
+fdbbackup status   -C /etc/foundationdb/fdb.cluster
+fdbbackup abort    -C /etc/foundationdb/fdb.cluster                              # stop
+fdbbackup describe -C /etc/foundationdb/fdb.cluster --version-timestamps \
+    -d file:///backup/fundb/backup-2026-12-29-15-51-48.795161
+```
+
+* `start` creates a directory `backup-<date>` in the destination.
+* `status` says "is restorable but continuing" once the first copy is complete. "Last complete version" is the latest moment that
+  can be restored. It is some seconds behind. Watch that it advances.
+* `describe` shows `Restorable: true` and the first and last moment.
+* `abort` ends a continuous backup at once; what it has written can still be restored. `discontinue` did not
+  end one within a minute in our test: it lets the current copy run to its end, and by default a copy is spread over 10 days.
+* Changes accumulate. `fdbbackup expire` deletes old ones; see [its documentation](https://apple.github.io/foundationdb/backups.html).
+  We have not tested it.
+
+### Restoring
+
+Restore into **another, empty cluster** if you can. The damaged one stays as it is, and you can compare.
+
+```sh
+fdbrestore start --dest-cluster-file /etc/foundationdb/new.cluster \
+    -r file:///backup/fundb/backup-2026-12-29-15-51-48.795161 \
+    --timestamp 2026/12/29.15:52:04+0000 --orig-cluster-file /etc/foundationdb/fdb.cluster -w
+```
+
+1. Create the cluster (`configure new ...`) and start at least one `backup_agent` for it.
+2. **Do not start FunDB yet.** It writes its first administrator, and `fdbrestore` refuses a cluster that is not empty.
+3. Run `fdbrestore`. Without `--timestamp` and `--orig-cluster-file` it restores the latest moment.
+4. Start FunDB with the new cluster file. Accounts and passwords are those of the backup.
+
+A time means **the beginning of that second**, and FoundationDB derives it from a clock it writes down every 10 seconds. A row that was
+inserted in the same second was missing in our test. Choose a time a few seconds after the last change you want and
+before the mistake, then check the data. The original cluster must be running to translate a time.
+
+To restore into the cluster itself, stop every FunDB server, then empty the cluster. **This deletes everything in it**, so make sure first that
+the backup can be restored elsewhere:
+
+```sh
+fdbcli -C /etc/foundationdb/fdb.cluster --exec 'writemode on; clearrange "" \xff'
+```
+
+In the test, a table was backed up, some rows were deleted and its database dropped; the restore brought back all 32,001 rows, and
+the index and `AUTO_INCREMENT` worked.
 
 ### Logical dumps
 
@@ -363,7 +414,7 @@ FunDB is down between 4 and 5. FoundationDB's
   [documentation](https://apple.github.io/foundationdb/tls.html). The client library in FunDB takes the certificates from the variables `FDB_TLS_CERTIFICATE_FILE`,
   `FDB_TLS_KEY_FILE` and `FDB_TLS_CA_FILE`. We have not tested this with FunDB.
 * Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `ALTER USER ... REQUIRE SSL`.
-* Backups contain everything, unencrypted, including password hashes.
+* Backups contain everything, including password hashes, and are not encrypted unless you give `fdbbackup` an `--encryption-key-file` (not tested).
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.
 * FunDB does not lock accounts after failed logins and does not limit connections. A firewall or proxy has to do that.
 * `-debug-listen` has no password. Keep it on 127.0.0.1.
@@ -379,6 +430,8 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1213, "Deadlock found" | another transaction changed what this one relied on, or two waited for each other | run the transaction again. Frequent? See below |
 | 1213, "exceeded FoundationDB's 5 second limit" | the transaction or query took too long | shorter transactions; an index; more cores |
 | 1205 | a row lock was not free within `innodb_lock_wait_timeout`, or FoundationDB did not answer for 30 seconds | find who holds it, see below; look at `fdbcli --exec status` |
+| 1105, "FoundationDB error code 1031" | FoundationDB did not answer for 30 seconds, for example while logging in | is the cluster up? `fdbcli --exec status` |
+| 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, or `fundb_bulk_load` for loading |
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |

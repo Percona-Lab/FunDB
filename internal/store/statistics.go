@@ -40,6 +40,7 @@ const (
 	sampleRuns  = 16
 	sampleBytes = 2 << 20 // tables up to this size are read completely
 	recheck     = 5 * time.Second
+	fewChanges  = 8 // between neighbours in the sample, too few to count rows per value
 )
 
 // Stale reports whether plans made with s should be made again.
@@ -288,6 +289,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 			}
 		}
 		// Where neighbours hardly ever differ, ask how much there is of the values met.
+		// Not otherwise: FoundationDB's estimates of small ranges are far off.
 		perValue := make([]float64, columns)
 		if pairs > sampleRows/2 && !complete {
 			type part struct {
@@ -304,7 +306,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 				if err != nil {
 					return nil, errCorruptRow
 				}
-				for i := 0; i < columns && differ[i] < pairs/16; i++ {
+				for i := 0; i < columns && differ[i] < fewChanges; i++ {
 					values := run[0].Key[:prefix+len(key[:i+1].Pack())]
 					parts = append(parts, part{i, view.GetEstimatedRangeSizeBytes(prefixRange(values))})
 				}

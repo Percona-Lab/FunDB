@@ -364,7 +364,7 @@ func (e *estimator) size(n int) float64 {
 		}
 		if src.table != nil { // no need to look at the sample for single rows
 			for _, p := range e.paths(n, 0) {
-				if p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0 && !p.lists {
+				if p.single() {
 					e.sizes[n] = 1
 				}
 			}
@@ -755,6 +755,11 @@ func (e *estimator) paths(n int, bound uint64) (list []*path) {
 	return list
 }
 
+// single reports whether p has one value for each column of a unique key.
+func (p *path) single() bool {
+	return p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0 && !p.lists
+}
+
 // ways returns the best way to read source n once and, if there is one, the best
 // to look its rows up for each row of the sources in bound.
 func (e *estimator) ways(n int, bound uint64, first bool) *access {
@@ -809,7 +814,14 @@ func (e *estimator) ways(n int, bound uint64, first bool) *access {
 		e.access[key] = best
 		return best
 	}
-	for _, p := range e.paths(n, 0) {
+	reads := e.paths(n, 0)
+	for _, p := range reads {
+		if p.single() { // nothing can be better, so save the look at the sample
+			reads = []*path{p}
+			break
+		}
+	}
+	for _, p := range reads {
 		cost, rows := e.scanCost(n, p)
 		if cost = e.wallOf(n, p, cost); cost < best.setup {
 			best.path, best.setup, best.read = p, cost, rows
@@ -1019,7 +1031,7 @@ func (e *estimator) simple(fixed bool) *partial {
 		return p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0
 	}
 	list := e.paths(n, 0)
-	if e.locking && len(src.table.Indexes) == 0 || len(list) == 1 || whole(list[0]) && !list[0].lists {
+	if e.locking && len(src.table.Indexes) == 0 || len(list) == 1 || list[0].single() {
 		a := &access{path: list[0], once: true, fanout: 1, read: 1}
 		if !whole(list[0]) {
 			a.read = guessRows
@@ -1035,7 +1047,7 @@ func (e *estimator) simple(fixed bool) *partial {
 		return &partial{bound: 1 << n, setup: costTrip, run: costPoint, rows: a.read, last: n, access: a}
 	}
 	for _, p := range list[1:] {
-		if whole(p) && !p.lists {
+		if p.single() {
 			return &partial{bound: 1 << n, setup: costTrip, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
 		}
 	}
@@ -1066,7 +1078,7 @@ func (e *estimator) obvious(n int, list []*path) *partial {
 			best = p
 		}
 	}
-	if best.index == nil || best.index.Prefix(best.eqCols-1) > 0 {
+	if best.eqCols == 0 || best.index != nil && best.index.Prefix(best.eqCols-1) > 0 {
 		return nil
 	}
 	for _, p := range list {
@@ -1089,5 +1101,9 @@ func (e *estimator) obvious(n int, list []*path) *partial {
 	if read > 1000 {
 		return nil
 	}
-	return &partial{bound: 1 << n, setup: costTrip, run: read * (costEntry + costPoint + e.width(n)), rows: read, last: n, access: &access{path: best, once: true, fanout: 1, read: read}}
+	each := e.width(n)
+	if best.index != nil {
+		each += costEntry + costPoint
+	}
+	return &partial{bound: 1 << n, setup: costTrip, run: read * each, rows: read, last: n, access: &access{path: best, once: true, fanout: 1, read: read}}
 }
