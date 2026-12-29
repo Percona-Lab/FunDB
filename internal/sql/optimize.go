@@ -50,6 +50,9 @@ const (
 	guessRange = 1.0 / 3
 )
 
+// fewSampled is how many sampled rows are too few to go by.
+const fewSampled = 8
+
 // maxBeam limits how many partial plans of the same size are kept.
 const maxBeam = 128
 
@@ -264,10 +267,67 @@ func (e *estimator) share(n int, wanted func(*cond) bool) float64 {
 		found += mathbits.OnesCount64(w)
 	}
 	size := float64(len(e.stats[n].Sample))
+	if found < fewSampled {
+		if part, ok := e.shareByKey(n, wanted); ok {
+			return guess * part
+		}
+	}
 	if found == 0 {
 		return guess * min(0.5/size, least)
 	}
 	return guess * float64(found) / size
+}
+
+// shareByKey is for conditions that fix the first columns of the primary key and
+// hold for hardly any sampled row. The sample consists of runs of neighbours, so
+// it misses most of such values, but it is known how many there are.
+func (e *estimator) shareByKey(n int, wanted func(*cond) bool) (float64, bool) {
+	s, t := e.stats[n], e.sources[n].table
+	fixed := map[int]float64{} // column -> number of values
+	uses := func(c *cond) bool { return c.deps == 1<<n && (wanted == nil || wanted(c)) }
+	for _, c := range e.conds {
+		if !uses(c) {
+			continue
+		}
+		for _, k := range c.keys {
+			if k.op == opcode.EQ && k.src == n && len(k.cols) == 1 {
+				fixed[k.cols[0]] = float64(len(k.vals))
+			}
+		}
+	}
+	columns, vals := 0, 1.0
+	for _, col := range t.PrimaryKey {
+		v := fixed[col]
+		if v == 0 {
+			break
+		}
+		columns, vals = columns+1, vals*v
+	}
+	if columns == 0 || columns > len(s.Primary) {
+		return 0, false
+	}
+	share := min(vals/max(s.Primary[columns-1], 1), 1)
+	seen := map[int]bool{}
+	for i, c := range e.conds {
+		if !uses(c) || e.masks[i] == nil {
+			continue
+		}
+		least := 0.5 / float64(len(s.Sample))
+		if len(c.keys) > 0 && c.keys[0].op == opcode.EQ && len(c.keys[0].cols) == 1 {
+			col := c.keys[0].cols[0]
+			if seen[col] || slices.Contains(t.PrimaryKey[:columns], col) {
+				continue
+			}
+			seen[col] = true
+			least = min(least, fixed[col]/e.different(n, col))
+		}
+		found := 0
+		for _, w := range e.masks[i] {
+			found += mathbits.OnesCount64(w)
+		}
+		share *= max(float64(found)/float64(len(s.Sample)), least)
+	}
+	return share, true
 }
 
 // guess is for conditions whose values are not known.
@@ -297,9 +357,19 @@ func (e *estimator) guess(n int, c *cond) float64 {
 // size returns the number of rows of source n that pass its own conditions.
 func (e *estimator) size(n int) float64 {
 	if e.sizes[n] < 0 {
-		if src := e.sources[n]; src.left {
+		src := e.sources[n]
+		if src.left {
 			e.sizes[n] = e.rows(n)
-		} else {
+			return e.sizes[n]
+		}
+		if src.table != nil { // no need to look at the sample for single rows
+			for _, p := range e.paths(n, 0) {
+				if p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0 && !p.lists {
+					e.sizes[n] = 1
+				}
+			}
+		}
+		if e.sizes[n] < 0 {
 			e.sizes[n] = max(e.rows(n)*e.share(n, nil), 0.1)
 		}
 	}
@@ -969,5 +1039,55 @@ func (e *estimator) simple(fixed bool) *partial {
 			return &partial{bound: 1 << n, setup: costTrip, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
 		}
 	}
-	return nil
+	return e.obvious(n, list)
+}
+
+// obvious returns the plan that uses an index if that has values for all columns
+// that any other one has, and is so much more selective that no look at the
+// sampled rows can change the choice.
+func (e *estimator) obvious(n int, list []*path) *partial {
+	s := e.statsOf(n)
+	if s == nil {
+		return nil
+	}
+	values := func(p *path) float64 {
+		counts := s.Primary
+		if p.index != nil {
+			counts = s.Indexes[p.index.ID]
+		}
+		if p.eqCols == 0 || p.eqCols > len(counts) {
+			return 1
+		}
+		return counts[p.eqCols-1]
+	}
+	best := list[0]
+	for _, p := range list[1:] {
+		if p.eqCols > best.eqCols {
+			best = p
+		}
+	}
+	if best.index == nil || best.index.Prefix(best.eqCols-1) > 0 {
+		return nil
+	}
+	for _, p := range list {
+		if len(p.limits) > 0 || p.lists || p.deps != 0 || p.either != nil {
+			return nil
+		}
+		if p == best {
+			continue
+		}
+		if values(best) < 20*values(p) {
+			return nil
+		}
+		for _, col := range p.columns[:p.eqCols] {
+			if !slices.Contains(best.columns[:best.eqCols], col) {
+				return nil
+			}
+		}
+	}
+	read := max(s.Rows/values(best), 0.1)
+	if read > 1000 {
+		return nil
+	}
+	return &partial{bound: 1 << n, setup: costTrip, run: read * (costEntry + costPoint + e.width(n)), rows: read, last: n, access: &access{path: best, once: true, fanout: 1, read: read}}
 }

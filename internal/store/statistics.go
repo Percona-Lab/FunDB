@@ -287,11 +287,15 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 				before = now
 			}
 		}
-		// If neighbours hardly ever differ, ask how much there is of the values met.
-		perValue := 0.0
-		if differ[0] < 8 && pairs > sampleRows/2 && !complete {
-			var sizes []fdb.FutureInt64
-			read, n := 0.0, 0.0
+		// Where neighbours hardly ever differ, ask how much there is of the values met.
+		perValue := make([]float64, columns)
+		if pairs > sampleRows/2 && !complete {
+			type part struct {
+				column int
+				size   fdb.FutureInt64
+			}
+			var parts []part
+			read, n, met := 0.0, 0.0, 0.0
 			for _, run := range runs {
 				if len(run) == 0 {
 					continue
@@ -300,22 +304,24 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 				if err != nil {
 					return nil, errCorruptRow
 				}
-				first := prefix + len(tuple.Tuple{key[0]}.Pack())
-				sizes = append(sizes, view.GetEstimatedRangeSizeBytes(prefixRange(run[0].Key[:first])))
-				read, n = read+bytesOf(run), n+float64(len(run))
+				for i := 0; i < columns && differ[i] < pairs/16; i++ {
+					values := run[0].Key[:prefix+len(key[:i+1].Pack())]
+					parts = append(parts, part{i, view.GetEstimatedRangeSizeBytes(prefixRange(values))})
+				}
+				read, n, met = read+bytesOf(run), n+float64(len(run)), met+1
 			}
-			for _, size := range sizes {
-				bytes, err := size.Get()
+			for _, p := range parts {
+				bytes, err := p.size.Get()
 				if err != nil {
 					return nil, err
 				}
-				perValue += float64(bytes) / (read / n) / float64(len(sizes))
+				perValue[p.column] += float64(bytes) / (read / n) / met
 			}
 		}
 		for i := range differ {
 			differ[i] = min(max(1, s.Rows*(differ[i]+1)/(pairs+1)), max(s.Rows, 1))
-			if i == 0 && perValue > sampleRows/sampleRuns {
-				differ[i] = max(1, s.Rows/perValue)
+			if perValue[i] > sampleRows/sampleRuns {
+				differ[i] = max(1, s.Rows/perValue[i])
 			}
 			if i > 0 {
 				differ[i] = max(differ[i], differ[i-1])
