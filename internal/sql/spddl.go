@@ -333,6 +333,11 @@ func (p *spParser) maintenance(what string) *custom {
 				continue
 			}
 			if what != "check" && t.View == nil {
+				if what == "analyze" && t.Counting != store.Counted && !t.Temporary && t.Sequence == nil {
+					if err := s.db.CountRows(n[0], n[1]); err != nil {
+						return nil, err
+					}
+				}
 				s.db.ForgetStatistics(t)
 			}
 			rows = append(rows, listed(full, what, "status", "OK"))

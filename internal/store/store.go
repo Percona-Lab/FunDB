@@ -185,6 +185,7 @@ type Txn struct {
 	reads []*span
 	// changes are the rows in log, for RollbackTo.
 	changes []rowChange
+	tallies []tally // for Commit
 
 	// readers read at the same version through other client threads.
 	readers []fdb.Transaction
@@ -221,7 +222,7 @@ func (t *Txn) start() {
 	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
-	t.using, t.used = nil, nil
+	t.using, t.used, t.tallies = nil, nil, nil
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
@@ -264,6 +265,9 @@ func (t *Txn) Commit() error {
 			if err := t.tr.AddReadConflictKey(t.db.ks.table(tab.Schema, tab.Name)); err != nil {
 				return err
 			}
+		}
+		if err := t.addTallies(); err != nil {
+			return err
 		}
 		if err := t.tr.Commit().Get(); err != nil {
 			return err

@@ -356,7 +356,7 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 			b.put(tab.partKey(k, i), nil)
 		}
 	}
-	b.changes = append(b.changes, rowChange{tab, k, row})
+	b.changes = append(b.changes, rowChange{tab, k, row, added(old, row)})
 }
 
 // taken reports whether key k exists, given the pending read of its stored
@@ -552,6 +552,7 @@ func (b *Batch) Apply() {
 		}
 		b.tx.db.noteChanges(b.changes[from].table, i-from)
 	}
+	b.tx.tally(b.changes, 1)
 	if b.tx.split {
 		b.tx.behind = append(b.tx.behind, b.changes...)
 	}
@@ -602,6 +603,9 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 				want[string(k)] = v
 			}
 		}
+		if bad, err = tx.checkCount(tab, rows); err != nil {
+			return err
+		}
 		kvs, err := tx.tr.Snapshot().GetRange(prefixRange(d.ks.indexes(tab.ID)),
 			fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 		if err != nil {
@@ -645,7 +649,7 @@ func (d *DB) Orphans() (n int, err error) {
 				known[t.ID] = true
 			}
 		}
-		for _, kind := range []string{"r", "b", "i"} {
+		for _, kind := range []string{"r", "b", "i", "c", "p"} {
 			prefix := d.ks.key(kind)
 			kvs, err := tx.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 			if err != nil {

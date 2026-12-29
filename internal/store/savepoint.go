@@ -58,6 +58,7 @@ func (t *Txn) RollbackTo(m Mark) error {
 			return err
 		}
 	}
+	t.tally(t.changes[m.changes:], -1)
 	t.log, t.changes = t.log[:m.log], t.changes[:m.changes]
 	t.written = m.written
 	t.dirty = len(t.log) > 0
@@ -104,7 +105,7 @@ func (t *Txn) undoSnapshot(m Mark) error {
 				}
 			}
 		}
-		t.behind = append(t.behind, rowChange{c.table, c.key, row})
+		t.behind = append(t.behind, rowChange{table: c.table, key: c.key, row: row})
 	}
 	return nil
 }

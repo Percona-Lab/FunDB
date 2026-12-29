@@ -279,6 +279,11 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 	return s.addAggregate(a, t), nil
 }
 
+// countsAll tells whether a is COUNT(*) or the like, for one table.
+func (a *aggregate) countsAll() bool {
+	return a.kind == aggCount && !a.distinct && (a.arg.known != nil && !a.arg.known.IsNull() || a.arg.src >= 0 && a.arg.notNull)
+}
+
 // total accumulates one aggregate over one group.
 type total struct {
 	count int64

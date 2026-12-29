@@ -77,6 +77,8 @@ type block struct {
 	parallel bool
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
+	// counted tells that the number of rows of the only table is all it takes.
+	counted bool
 }
 
 type output struct {
@@ -951,6 +953,8 @@ func (b *block) join(conds []*cond, fixed bool) {
 		b.sorted, b.reverse = b.pathOrder(first.path, b.order[0])
 	}
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
+	b.counted = len(b.sources) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && first.table.Counting == store.Counted &&
+		!b.locking && len(first.where) == 0 && !slices.ContainsFunc(b.aggs, func(a *aggregate) bool { return !a.countsAll() })
 }
 
 // expected returns how many rows the block should return. For a table that is

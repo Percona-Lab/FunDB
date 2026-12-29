@@ -188,6 +188,9 @@ func (t *Txn) newTableID(def *Table) error {
 		id = binary.BigEndian.Uint64(b)
 	}
 	t.set(t.db.ks.nextID(), binary.BigEndian.AppendUint64(nil, id+1))
+	if def.Counting = Counted; def.Sequence != nil {
+		def.Counting = NotCounted
+	}
 	def.ID, def.Created = int64(id), time.Now().UTC().Truncate(time.Second)
 	return nil
 }
@@ -517,6 +520,9 @@ func (t *Txn) Stats(tab *Table) (rows, data, indexes int64, err error) {
 	rows = int64(len(kvs))
 	if data = max(data, read); rows == sample {
 		rows = data * sample / read
+		if n, ok, err := t.Count(tab); err == nil && ok {
+			rows = n
+		}
 	}
 	return rows, data + big, indexes, nil
 }
@@ -535,6 +541,8 @@ func (t *Txn) clearTable(tab *Table) {
 	t.clearRange(prefixRange(ks.rows(tab.ID)))
 	t.clearRange(prefixRange(ks.big(tab.ID)))
 	t.clearRange(prefixRange(ks.indexes(tab.ID)))
+	t.clearRange(prefixRange(ks.counts(tab.ID)))
+	t.clear(ks.counted(tab.ID))
 }
 
 // DropTables drops the named tables that exist, all or none, and returns the

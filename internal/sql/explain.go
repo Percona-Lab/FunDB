@@ -150,6 +150,10 @@ func (e *explainer) block(b *block, kind string) int {
 	if len(b.order) == 0 {
 		e.rows = append(e.rows, listed(id, kind, nil, nil, nil, nil, nil, nil, nil, nil, nil, "No tables used"))
 	}
+	if b.counted {
+		e.rows = append(e.rows, listed(id, kind, nil, nil, nil, nil, nil, nil, nil, nil, nil, "Select tables optimized away"))
+		return id
+	}
 	for i, n := range b.order {
 		e.source(b, id, kind, i, n)
 	}

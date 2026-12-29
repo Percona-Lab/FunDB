@@ -299,6 +299,7 @@ type rowChange struct {
 	table *Table
 	key   fdb.Key
 	row   Row
+	added int8 // to the number of rows
 }
 
 // snapshot returns the transaction for reads that are not locking. It shows

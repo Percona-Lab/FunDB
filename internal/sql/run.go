@@ -697,6 +697,13 @@ func (gs *grouping) add() error {
 func (r *running) groups(possible bool, out *sink) error {
 	all := newGrouping(r)
 	if possible {
+		done, err := r.count(all)
+		if err != nil {
+			return err
+		}
+		possible = !done
+	}
+	if possible {
 		pieces, several, err := r.split()
 		if err == nil && several {
 			err = r.groupsAtOnce(pieces, all)
@@ -725,6 +732,20 @@ func (r *running) groups(possible bool, out *sink) error {
 		}
 	}
 	return nil
+}
+
+// count takes the number of rows from where it is kept, if it can.
+func (r *running) count(all *grouping) (done bool, err error) {
+	if !r.counted || r.locking {
+		return false, nil
+	}
+	n, done, err := r.tx.Count(r.sources[0].table)
+	if done {
+		for i := range all.only.totals {
+			all.only.totals[i].count = n
+		}
+	}
+	return done, err
 }
 
 // rollGroups adds the current row to its group and to those of the totals.

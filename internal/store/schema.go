@@ -182,6 +182,7 @@ type Table struct {
 	PrimaryKey  []int     `json:"primary_key"` // positions in Columns
 	Indexes     []*Index  `json:"indexes,omitempty"`
 	NextIndexID int64     `json:"next_index_id"`
+	Counting    Counting  `json:"counting,omitempty"`
 	// FullText are FULLTEXT indexes, which are remembered but not built.
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was

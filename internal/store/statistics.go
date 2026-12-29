@@ -259,6 +259,13 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		}
 		s.RowBytes = read / max(n, 1)
 		s.Rows = max(float64(s.size)/max(s.RowBytes, 1), n)
+		if t.Counting == Counted {
+			rows, err := d.stored(view, t)
+			if err != nil {
+				return nil, err
+			}
+			s.Rows = max(float64(rows), 1)
+		}
 	}
 	// Neighbours in key order tell how often the first columns change.
 	changes := func(runs [][]fdb.KeyValue, prefix, columns int, unique bool) ([]float64, error) {
