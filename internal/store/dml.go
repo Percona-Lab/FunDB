@@ -558,7 +558,7 @@ func (b *Batch) Apply() {
 		b.tx.behind = append(b.tx.behind, b.changes...)
 	}
 	for _, e := range b.ends {
-		b.tx.origins = append(b.tx.origins, originMark{len(b.tx.changes) + e.changes, e.origin})
+		b.tx.origins = append(b.tx.origins, originMark{len(b.tx.changes) + e.changes, e.origin, e.server})
 	}
 	if b.tx.keep || b.tx.catalog == nil || b.tx.logs() {
 		b.tx.changes = append(b.tx.changes, b.changes...)

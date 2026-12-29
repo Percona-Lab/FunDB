@@ -40,6 +40,13 @@ func (s *Session) binlogSetting(name string) (store.Value, error) {
 		b, err := s.db.Binlog()
 		return store.IntValue(b.Expire), toMySQL(err)
 	}
+	if name == "binlog_row_image" {
+		b, err := s.db.Binlog()
+		if b.Minimal {
+			return store.StringValue("MINIMAL"), toMySQL(err)
+		}
+		return store.StringValue("FULL"), toMySQL(err)
+	}
 	mode, err := s.binlog().Mode()
 	if name == "log_bin" {
 		return boolean(mode != binlog.Off), toMySQL(err)
@@ -269,12 +276,13 @@ func (s *Session) dump(cmd byte, b []byte) error {
 		if len(b) < 10 {
 			return errDumpRequest
 		}
+		r.Server = binary.LittleEndian.Uint32(b[6:])
 		r.Pos, flags, r.File = binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint16(b[4:]), strings.TrimRight(string(b[10:]), "\x00")
 	} else {
 		if len(b) < 10 {
 			return errDumpRequest
 		}
-		flags = binary.LittleEndian.Uint16(b)
+		flags, r.Server = binary.LittleEndian.Uint16(b), binary.LittleEndian.Uint32(b[2:])
 		n := uint64(binary.LittleEndian.Uint32(b[6:]))
 		if b = b[10:]; uint64(len(b)) < n+12 {
 			return errDumpRequest

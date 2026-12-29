@@ -28,7 +28,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName {
 			id = c.ID
 		}
-		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000)})
+		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000), Server: s.source})
 	}
 	table := func(schema, name string) string { return quoteName(schema) + "." + quoteName(name) }
 	names := func(list [][2]string) string {

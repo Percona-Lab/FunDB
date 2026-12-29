@@ -47,7 +47,9 @@ type applier struct {
 	missed bool   // something was not applied because of drop
 	own    bool   // it is one of FunDB that the source has replicated
 	origin *store.Origin
-	seen   int // changes so far
+	server uint32 // where it was executed first
+	seen   int    // changes so far
+	tail   int    // the size of those in the group
 
 	// The group are changes that will be applied next, and where they lead.
 	group []rowEvent
@@ -64,6 +66,7 @@ type groupEnd struct {
 	gtid     string
 	at       time.Time     // when the source committed it
 	origin   *store.Origin // for replicas of FunDB, nil if it has no GTID of MySQL
+	server   uint32        // that has executed it first
 }
 
 // rowEvent is a changed row.
@@ -146,7 +149,7 @@ func (a *applier) follow() error {
 		return err
 	}
 	a.channel.Position = pos
-	a.group, a.ends, a.size = nil, nil, 0
+	a.group, a.ends, a.size, a.tail = nil, nil, 0, 0
 	a.gtid, a.inside, a.seen, a.skip, a.drop, a.missed = "", false, 0, pos.Rows, false, false
 	a.file = pos.File
 
@@ -290,6 +293,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 			return applyError{errors.New("a transaction of the source begins before the last one has ended")}
 		}
 		a.begin()
+		a.server = h.ServerID
 		if a.own = h.ServerID == a.number; a.own {
 			a.drop = true
 		}
@@ -378,8 +382,8 @@ func (a *applier) end(h *replication.EventHeader) {
 	if len(a.ends) == 0 && len(a.group) == 0 {
 		a.since = time.Now()
 	}
-	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin})
-	a.inside, a.skip = false, 0
+	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin, server: a.server})
+	a.inside, a.skip, a.tail = false, 0, 0
 	a.gtid, a.seen, a.drop, a.missed, a.own, a.origin = "", 0, false, false, false, nil
 }
 
@@ -400,7 +404,9 @@ func (a *applier) rows(e *replication.RowsEvent) error {
 			a.since = time.Now()
 		}
 		a.group = append(a.group, r)
-		a.size += sizeOf(r.before) + sizeOf(r.after)
+		n := sizeOf(r.before) + sizeOf(r.after)
+		a.size += n
+		a.tail += n
 	}
 	keys := e.Flags&2 == 0 // NO_FOREIGN_KEY_CHECKS_F
 	switch e.Type() {
@@ -448,7 +454,7 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 		if a.gtid == "" && !a.inside {
 			gtid := a.gtid
 			a.begin()
-			a.gtid = gtid
+			a.gtid, a.server = gtid, h.ServerID
 			if a.own = h.ServerID == a.number; a.own {
 				a.drop = true
 			}
@@ -478,6 +484,7 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 	}
 	text, follows := rowsFollow.ReplaceAllString(text, ""), rowsFollow.MatchString(text)
 	if a.skip == 0 {
+		a.session.source = h.ServerID
 		if err := a.define(schema, text, e); err != nil {
 			return err
 		}
@@ -719,10 +726,19 @@ func (a *applier) commit(to store.ReplicaPosition, fn func(*store.Txn) error) er
 	}
 }
 
-// apply applies the group. idle tells that the source has sent all it has.
+// apply applies the group. idle tells that the source has sent all it has. What
+// has arrived of a transaction that goes on stays in the group, unless it is so
+// much that it has to be applied in parts.
 func (a *applier) apply(idle bool) error {
-	for len(a.group) > 0 || len(a.ends) > 0 {
-		n := len(a.group)
+	keep := 0
+	if a.inside && a.tail < partBytes {
+		keep = len(a.group)
+		if n := len(a.ends); n > 0 {
+			keep -= a.ends[n-1].changes
+		}
+	}
+	for len(a.group) > keep || len(a.ends) > 0 {
+		n := len(a.group) - keep
 		if err := a.wait(); err != nil {
 			return err
 		}
@@ -744,6 +760,12 @@ func (a *applier) apply(idle bool) error {
 			var fe fdb.Error
 			if errors.As(err, &fe) && n > 1 {
 				n /= 2
+				for i := len(a.ends) - 1; i >= 0; i-- { // whole transactions if possible
+					if e := a.ends[i].changes; e > 0 && e <= n {
+						n = e
+						break
+					}
+				}
 				continue
 			}
 			if errors.As(err, &fe) && fe.Code == store.ErrTransactionTooLarge {
@@ -782,7 +804,10 @@ func (a *applier) apply(idle bool) error {
 			s.File, s.Pos = a.channel.Position.File, a.channel.Position.Pos
 		})
 	}
-	a.group, a.ends, a.size = nil, nil, 0
+	if a.group, a.ends = slices.Clone(a.group), nil; keep == 0 {
+		a.tail = 0
+	}
+	a.size, a.since = a.tail, time.Now()
 	a.mu.Lock()
 	a.caught = idle && !a.inside
 	a.mu.Unlock()
@@ -889,10 +914,17 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 			}
 		}
 	}
+	part := a.server // of a transaction whose end is not in the list
+	for _, e := range ends {
+		if e.changes > len(list) {
+			part = e.server
+			break
+		}
+	}
 	now := map[string]store.Row{} // rows that were changed before in this transaction
 	end := func(n int) {
 		for ; len(ends) > 0 && ends[0].changes <= n; ends = ends[1:] {
-			b.End(ends[0].origin)
+			b.End(ends[0].origin, ends[0].server)
 		}
 	}
 	for i := 0; i < len(list); i++ {
@@ -990,6 +1022,9 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 		}
 	}
 	end(len(list))
+	if c.Binlog.On {
+		b.End(nil, part)
+	}
 	b.Flush()
 	return nil
 }

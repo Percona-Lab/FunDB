@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,10 @@ type logged struct {
 	types    []loggedType
 	tableMap []byte
 	bitmap   []byte // that marks all columns
+	key      []byte // that marks the primary key, or bitmap if there is none
 }
+
+func marked(bitmap []byte, n int) bool { return bitmap[n/8]&(1<<(n%8)) != 0 }
 
 type loggedType struct {
 	typ   byte
@@ -55,6 +59,15 @@ func (t *Table) logged() *logged {
 	l.bitmap = make([]byte, (len(l.columns)+7)/8)
 	for i := range l.columns {
 		l.bitmap[i/8] |= 1 << (i % 8)
+	}
+	l.key = make([]byte, len(l.bitmap))
+	for _, i := range t.PrimaryKey {
+		n := slices.Index(l.columns, i)
+		if n < 0 {
+			l.key = l.bitmap
+			break
+		}
+		l.key[n/8] |= 1 << (n % 8)
 	}
 	l.tableMap = t.mapEvent(l)
 	loggedTables.Store(t, l)
@@ -232,6 +245,11 @@ type rowsBuilder struct {
 	table  *Table // of the last event
 	typ    byte
 	body   []byte
+	// minimal is binlog_row_image=MINIMAL: of rows that change, only the key and
+	// the new values are logged.
+	minimal bool
+	// The columns that the event has of rows before and after the change.
+	before, after, changed []byte
 }
 
 func (r *rowsBuilder) add(c *rowChange) {
@@ -242,27 +260,48 @@ func (r *rowsBuilder) add(c *rowChange) {
 	} else if c.row == nil {
 		typ = deleteRowsEvent
 	}
+	before, after := l.bitmap, l.bitmap
+	if r.minimal && c.old != nil {
+		before = l.key
+		if c.row != nil {
+			r.changed = append(r.changed[:0], make([]byte, len(l.bitmap))...)
+			some := false
+			for n, i := range l.columns {
+				if c.old[i] != c.row[i] {
+					r.changed[n/8] |= 1 << (n % 8)
+					some = true
+				}
+			}
+			if after = r.changed; !some {
+				after = l.bitmap
+			}
+		}
+	}
 	if r.table != c.table {
 		r.close(true)
 		r.table = c.table
 		r.events = append(r.events, LogEvent{TableMapEvent, l.tableMap})
-	} else if r.typ != typ || len(r.body) > maxRowsEvent {
+	} else if r.typ != typ || len(r.body) > maxRowsEvent || !bytes.Equal(r.before, before) || !bytes.Equal(r.after, after) {
 		r.close(false)
 	}
 	if r.body == nil {
 		r.typ = typ
 		b := append(appendTableID(make([]byte, 0, 256), c.table.ID), 0, 0, 2, 0)
-		b = append(AppendLength(b, uint64(len(l.columns))), l.bitmap...)
-		if typ == updateRowsEvent {
-			b = append(b, l.bitmap...)
+		r.before, r.after = append(r.before[:0], before...), append(r.after[:0], after...)
+		b = AppendLength(b, uint64(len(l.columns)))
+		if typ != writeRowsEvent {
+			b = append(b, before...)
+		}
+		if typ != deleteRowsEvent {
+			b = append(b, after...)
 		}
 		r.body = b
 	}
 	if c.old != nil {
-		r.body = c.table.appendImage(r.body, l, c.old)
+		r.body = c.table.appendImage(r.body, l, before, c.old)
 	}
 	if c.row != nil {
-		r.body = c.table.appendImage(r.body, l, c.row)
+		r.body = c.table.appendImage(r.body, l, after, c.row)
 	}
 }
 
@@ -281,17 +320,26 @@ func (r *rowsBuilder) close(last bool) {
 	r.body = nil
 }
 
-func (t *Table) appendImage(b []byte, l *logged, row Row) []byte {
-	at := len(b)
-	for range l.bitmap {
+// appendImage appends the marked columns of a row.
+func (t *Table) appendImage(b []byte, l *logged, columns []byte, row Row) []byte {
+	at, count := len(b), 0
+	for _, x := range columns {
+		count += bits.OnesCount8(x)
+	}
+	for range (count + 7) / 8 {
 		b = append(b, 0)
 	}
+	k := 0 // the column's number among those marked
 	for n, i := range l.columns {
-		if row[i].IsNull() {
-			b[at+n/8] |= 1 << (n % 8)
+		if !marked(columns, n) {
 			continue
 		}
-		b = t.Columns[i].appendLogged(b, l.types[n], row[i])
+		if row[i].IsNull() {
+			b[at+k/8] |= 1 << (k % 8)
+		} else {
+			b = t.Columns[i].appendLogged(b, l.types[n], row[i])
+		}
+		k++
 	}
 	return b
 }

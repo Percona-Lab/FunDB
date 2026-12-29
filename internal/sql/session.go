@@ -31,6 +31,8 @@ type Session struct {
 	db *store.DB
 	// unlogged is SET sql_log_bin = 0.
 	unlogged bool
+	// source is the server_id of the server whose statements this replicates, or 0.
+	source uint32
 	conn     *server.Conn // nil during the handshake
 	parser   *parser.Parser
 

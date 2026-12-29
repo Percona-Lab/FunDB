@@ -211,6 +211,9 @@ func (s *State) next(item *store.LogItem, server uint32) transaction {
 		x.source, x.number, x.server, x.original = o.Source, o.Number, o.Server, o.Time
 		s.others.AddGTID(uuid.UUID(o.Source), o.Number)
 	} else {
+		if item.Server != 0 {
+			x.server = item.Server
+		}
 		s.Number++
 		x.number = s.Number
 	}

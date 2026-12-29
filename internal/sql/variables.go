@@ -193,7 +193,7 @@ func init() {
 	fixed("log_bin", store.IntValue(0))
 	fixed("binlog_checksum", str("CRC32"))
 	fixed("binlog_row_metadata", str("FULL"))
-	fixed("binlog_row_image", str("FULL"))
+	text("binlog_row_image", "FULL")
 	fixed("binlog_row_value_options", str(""))
 	fixed("binlog_transaction_compression", store.IntValue(0))
 	fixed("log_bin_basename", str("binlog"))
@@ -218,7 +218,7 @@ func init() {
 	sysVars["innodb_read_only"].kind = 'b'
 	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
 		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_slave_pos gtid_executed server_uuid gtid_mode enforce_gtid_consistency
-		fundb_binlog binlog_expire_logs_seconds log_bin binlog_checksum binlog_row_metadata log_bin_basename max_binlog_size log_replica_updates log_slave_updates
+		fundb_binlog binlog_expire_logs_seconds binlog_row_image log_bin binlog_checksum binlog_row_metadata log_bin_basename max_binlog_size log_replica_updates log_slave_updates
 		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
 		sysVars[n].scope = 'g'
 	}
@@ -264,7 +264,7 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "gtid_purged":
 		text, err := s.purgedGTIDs()
 		return store.StringValue(text), err
-	case binlogMode, "log_bin", "binlog_expire_logs_seconds":
+	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
 	case "gtid_slave_pos":
 		text, err := s.mariaPosition()
@@ -581,6 +581,19 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 	case "binlog_expire_logs_seconds":
 		return toMySQL(s.db.ChangeBinlog(func(b *store.Binlog) (*store.LogMark, bool, error) {
 			b.Expire = int64(val.N)
+			return nil, b.Copying, nil
+		}))
+	case "binlog_row_image":
+		image := strings.ToUpper(val.String())
+		switch image {
+		case "NOBLOB", "2":
+			return unsupported("binlog_row_image=NOBLOB")
+		case "FULL", "MINIMAL", "0", "1":
+		default:
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+		}
+		return toMySQL(s.db.ChangeBinlog(func(b *store.Binlog) (*store.LogMark, bool, error) {
+			b.Minimal = image == "MINIMAL" || image == "0"
 			return nil, b.Copying, nil
 		}))
 	case bulkLoad:

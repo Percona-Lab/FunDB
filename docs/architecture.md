@@ -630,7 +630,8 @@ an answer (FoundationDB's error 1021), the server reads the position again: it c
 statement again and accepts errors such as "table exists" as proof that it was done before.
 
 **Speed.** One worker applies all changes of a channel in order. It puts transactions that arrive together into one, up to 1 MB or 200 ms, requests all old rows at
-once and commits them together. Transactions above 3 MB are applied in parts, and the position counts the rows that are done.
+once and commits them together. Transactions above 3 MB are applied in parts, and the position counts the rows that are done. Smaller ones are never cut: what has arrived of a transaction
+waits for its end.
 
 ### From FunDB to MySQL
 
@@ -669,7 +670,13 @@ MySQL's language (`internal/sql/logtext.go`). The text that the client sent coul
 derives from them which transactions are independent (`last_committed`), like MySQL's `WRITESET`. Transactions on tables with foreign keys or without a primary key, and
 DDL, run alone.
 
-**Transactions from elsewhere** keep the GTID, server id and time of their source.
+**Transactions from elsewhere** keep the GTID, server id and time of their source. DDL and parts of large transactions cannot keep the GTID, as
+there would be several with the same one. They get one of FunDB, but their entry still has the server id of the source. If that server reads the log, as in a
+[loop](replication.md#both-directions-at-once), it gets an empty transaction with the same GTID. MySQL would ignore the changes anyway because of its server id, but
+then it would lack the GTID.
+
+**Smaller entries** (`binlog_row_image = MINIMAL`). An update's entry has the primary key and the new values of the columns that differ. An event has one list of
+columns for all its rows, so a new event begins when the next row changed others.
 
 | Part | Where |
 |---|---|

@@ -6,6 +6,7 @@ FunDB replicates in both directions with MySQL's own protocol:
   with little downtime, or to run other queries there.
 * [**From FunDB to MySQL**](#mysql-as-a-replica-of-fundb): a MySQL server is a replica of FunDB, for example as a backup that does not depend on FoundationDB, or
   as the way back.
+* [**Both at once**](#both-directions-at-once): each has the other's changes, so that you can move the writes back and forth.
 
 Neither direction depends on one FunDB server. FunDB servers keep nothing of their own, so any of them can go on where
 another one ended.
@@ -64,7 +65,7 @@ servers with `kill -9` 8 times in 40 seconds. FunDB had all 131,625 transactions
 
 ### How it is applied
 
-Transactions that arrive together go into one FoundationDB transaction, up to 1 MB. A transaction larger than FoundationDB's limit is
+Transactions that arrive together go into one FoundationDB transaction, up to 1 MB. A transaction with more than 3 MB of changes is
 applied in parts, so for a moment readers can see some of it.
 
 Statements about accounts are not applied, nor are changes in the system databases.
@@ -169,25 +170,77 @@ With `fundb_binlog` on, FunDB also logs what it has replicated from others. Rows
 MySQL → FunDB → MySQL the last server could go on directly with the first. Statements such as `CREATE TABLE` get a GTID of FunDB, followed by an empty
 transaction with the original one. FunDB → FunDB works in the same way, between clusters or between keyspaces.
 
-Do not write on both sides of a pair that replicates in both directions.
+### Both directions at once
+
+MySQL and FunDB can replicate from each other. Write to **one of them at a time**: neither checks whether the other has changed the same
+row at the same moment, so writes on both sides end in different data or in a stopped replica. This holds for
+MySQL's own replication, too. The benefit is that the writes can move to the other side, and back, without creating anything anew.
+
+Starting with a MySQL server in use:
+
+1. Make FunDB [a replica of it](#fundb-as-a-replica), with `SOURCE_AUTO_POSITION=1`, and wait until it is up to date.
+2. In FunDB: `SET GLOBAL fundb_binlog = ON`. Not `COPY`, as MySQL has the data already. Create the account for replication there as well.
+3. Tell MySQL that it has everything from before FunDB's log began. In FunDB:
+
+   ```sql
+   SELECT GTID_SUBTRACT(@@gtid_purged, '<@@gtid_executed of MySQL>');
+   ```
+
+   and on MySQL, with the result and the plus sign:
+
+   ```sql
+   SET GLOBAL gtid_purged='+<result>';
+   ```
+
+4. On MySQL: `CHANGE REPLICATION SOURCE TO` FunDB with `SOURCE_AUTO_POSITION=1`, then `START REPLICA`, as [above](#mysql-as-a-replica-of-fundb).
+
+To move the writes from one side to the other:
+
+1. Stop them, for example with `SET GLOBAL super_read_only=ON` on MySQL.
+2. On the old side: `SELECT @@gtid_executed`. On the new one: `SELECT WAIT_FOR_EXECUTED_GTID_SET('...')`.
+3. Point the applications to the new side.
+
+**Nothing goes round in circles.** Every change carries the server id of the server that made it, and nobody applies changes with its own. So all
+servers need different values of `server_id`; FunDB's is chosen at random, and the same for all FunDB servers of a keyspace. Rows also keep their GTID.
+Only definitions, and parts of transactions above 3 MB, get a GTID of FunDB; the server they come from receives an empty transaction in their place.
+
+`scripts/two-way-failover.sh` tests all of this: sysbench writes to one side with 8 threads while FunDB servers are killed with `kill -9`, among them the one that
+applies MySQL's changes and the one that MySQL reads from. Then the writes move to the other side. Tables are created, changed and dropped
+meanwhile, and a transaction of more than 3 MB is part of each round. After each round all tables have to be equal. It passed in 20 runs with
+MySQL 8.4 and 9.7, `FULL` and `MINIMAL` row images and 80 killed servers. The other side was complete within 0.6 seconds in half of the rounds, and within 10 in all of them.
 
 ### What it costs
 
 Each transaction also writes its changes to the log, in the same commit. There is no second system to agree
 with and nothing to lose: a transaction and its entry are stored together or not at all.
 
-Queries per second of sysbench with one FunDB server, one table with 1 million rows, medians of three runs of 8 seconds:
+Queries per second of sysbench with one FunDB server, one table with 1 million rows, medians of three runs of 8 seconds. `FULL` and `MINIMAL` were each
+compared with runs without a log at the same time; the column "Log off" is from the first comparison:
 
-| Test | Threads | Log off | Log on | Difference |
+| Test | Threads | Log off | `FULL` | `MINIMAL` |
 |---|---:|---:|---:|---:|
-| `oltp_insert` | 64 | 15,203 | 14,606 | −3.9% |
-| | 256 | 26,795 | 24,306 | −9.3% |
-| `oltp_read_write` | 64 | 43,588 | 41,929 | −3.8% |
-| | 256 | 59,891 | 58,503 | −2.3% |
-| `oltp_update_non_index` | 64 | 14,583 | 12,286 | −15.8% |
-| | 256 | 28,092 | 24,418 | −13.1% |
+| `oltp_insert` | 64 | 15,372 | −5.6% | −6.8% |
+| | 256 | 25,281 | −10.8% | −11.8% |
+| `oltp_read_write` | 64 | 42,866 | −3.2% | −2.0% |
+| | 256 | 58,195 | −1.3% | −0.7% |
+| `oltp_update_non_index` | 64 | 13,881 | −8.4% | −5.7% |
+| | 256 | 28,063 | −16.7% | −12.5% |
 
-An update costs the most, as the log holds the row before and after the change. Reads cost the same with and without the log.
+Reads cost the same with and without the log. Differences of 1 to 2 points are noise.
+
+**`SET GLOBAL binlog_row_image = MINIMAL` makes it cheaper.** Updates then log the primary key and the columns that have changed, and deletes only the key. The setting is
+stored in FoundationDB and applies to all servers at once. The log then
+has about half the size, and updates cost less, as the table shows. Inserts are logged in full either way.
+
+| Bytes of log per transaction | `FULL` | `MINIMAL` |
+|---|---:|---:|
+| `oltp_update_non_index` | 697 | 432 |
+| `oltp_update_index` | 697 | 316 |
+| `oltp_delete` | 131 | 78 |
+| `oltp_write_only` | 1,455 | 731 |
+
+`FULL`, the default as in MySQL, is for those who read the log themselves: change data capture tools, or a person who wants to undo a mistake with
+`mysqlbinlog`. Tables without a primary key are always logged in full. A replica needs the same primary keys and columns as FunDB, which it has if it was made as described here.
 
 The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it.
 

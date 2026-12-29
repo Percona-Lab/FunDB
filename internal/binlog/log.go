@@ -340,6 +340,7 @@ type Request struct {
 	Pos   uint32
 	GTIDs *mysql.MysqlGTIDSet // what it has; nil: it asks for a position
 
+	Server    uint32 // its server_id
 	Checksum  bool
 	Heartbeat time.Duration // 0 for none
 	Wait      bool          // at the end for more
@@ -577,6 +578,9 @@ func (s *stream) transaction(item *store.LogItem, from uint32) error {
 		return nil
 	}
 	s.server, s.stamp = x.server, uint32(item.Time/1e6)
+	if item.Server != 0 && item.Server == s.Server {
+		return s.returned(x, last, sequence)
+	}
 	event := func(typ byte, body []byte) error {
 		begin := at
 		if at += uint32(headerSize + len(body) + checksumSize); begin < from {
@@ -601,6 +605,21 @@ func (s *stream) transaction(item *store.LogItem, from uint32) error {
 		return nil
 	}
 	return event(xidEvent, binary.LittleEndian.AppendUint64(nil, uint64(x.xid)))
+}
+
+// returned sends a statement back to the server that it came from. That server has
+// executed it already and would ignore it, but then miss a transaction of FunDB.
+// So it gets an empty one with the same identity.
+func (s *stream) returned(x transaction, last, sequence int64) error {
+	x.item, s.server = &store.LogItem{Time: x.item.Time}, s.own
+	// Only the end is a position in the file, where the replica can go on.
+	if err := s.emit(gtidEvent, x.gtid(last, sequence), 0, 0); err != nil {
+		return err
+	}
+	if err := s.emit(queryEvent, beginBody, 0, 0); err != nil {
+		return err
+	}
+	return s.emit(xidEvent, binary.LittleEndian.AppendUint64(nil, uint64(x.xid)), s.st.Pos, 0)
 }
 
 // order finds out which transactions a replica may apply at the same time:

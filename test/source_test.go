@@ -254,6 +254,19 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		return
 	}
 
+	// Only the keys and what changes.
+	exec(t, fun, "SET GLOBAL binlog_row_image=MINIMAL")
+	want(t, fun, []string{"MINIMAL"}, "SELECT @@binlog_row_image")
+	run("CREATE TABLE m1 (a INT, b VARCHAR(20), c INT, d TEXT, e INT UNIQUE, f JSON, g INT AS (c*2) STORED, h INT AS (c*3) VIRTUAL, KEY (h), PRIMARY KEY (c, a))",
+		"INSERT INTO m1 (a,b,c,d,e) VALUES (1,'x',1,NULL,1),(2,NULL,1,'d',NULL),(3,'z',2,'e',3),(4,'w',2,'f',4)", "UPDATE m1 SET b='y' WHERE a=1", "UPDATE m1 SET b=NULL, d='q' WHERE a IN (1,3)",
+		"UPDATE m1 SET b=IF(a=1,'one',b), e=IF(a=2,20,e), f=JSON_OBJECT('a',a)", "UPDATE m1 SET c=c+5 WHERE a<3", "UPDATE m1 SET a=a+10, d=NULL WHERE c=2", "DELETE FROM m1 WHERE a=2", "UPDATE m1 SET b=b",
+		"INSERT INTO m1 (a,b,c) VALUES (1,'again',6) ON DUPLICATE KEY UPDATE b='again'", "REPLACE INTO m1 (a,c,e) VALUES (77,7,3)",
+		"BEGIN", "UPDATE m1 SET b='t1' WHERE a=1", "UPDATE m1 SET d='t2' WHERE a=1", "DELETE FROM m1 WHERE a=1", "INSERT INTO m1 (a,c,b) VALUES (1,6,'t3')", "UPDATE m1 SET e=99 WHERE a=1", "COMMIT",
+		"UPDATE types SET id=id+5000, c0=NULL WHERE id>400", "UPDATE types SET c1=c1", "UPDATE types SET c4=5", "DELETE FROM types WHERE id=5500",
+		"CREATE TABLE m2 (a INT, b INT)", "INSERT INTO m2 VALUES (1,1),(1,1),(2,NULL)", "UPDATE m2 SET b=3 WHERE a=2", "DELETE FROM m2 WHERE a=1 LIMIT 1", "DELETE FROM parent WHERE id=3")
+	same()
+	exec(t, fun, "SET GLOBAL binlog_row_image=FULL")
+
 	// Without the log, and the errors of a replica that lacks something.
 	run("SET sql_log_bin=0", "CREATE TABLE secret (id INT)", "INSERT INTO a1 VALUES (99)", "DROP TABLE secret", "DELETE FROM a1 WHERE x=99", "SET sql_log_bin=1")
 	same()
@@ -330,10 +343,11 @@ func TestReplicaOfFunDB(t *testing.T) {
 	}
 	exec(t, a, "SET GLOBAL fundb_binlog=COPY")
 	exec(t, b, "SET GLOBAL fundb_binlog=ON")
+	exec(t, a, "SET GLOBAL binlog_row_image=MINIMAL")
 	host, port, _ := net.SplitHostPort(from.addrs[0])
 	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
 	exec(t, b, "START REPLICA")
-	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4"} {
+	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4", "UPDATE types SET c0=1, c30=NULL", "DELETE FROM types WHERE id=101", "DELETE FROM x WHERE id=2"} {
 		exec(t, conn, q)
 	}
 	for one(t, a, "SELECT @@fundb_binlog") != "ON" {

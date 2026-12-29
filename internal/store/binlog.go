@@ -46,6 +46,8 @@ type Binlog struct {
 	Epoch int64 `json:"epoch"`
 	// Expire is after how many seconds entries may be purged, 0 for never.
 	Expire int64 `json:"expire"`
+	// Minimal is binlog_row_image=MINIMAL.
+	Minimal bool `json:"minimal,omitempty"`
 	// Copying tells that not all of the existing data is in the log yet, see
 	// CopyToLog.
 	Copying bool `json:"copying,omitempty"`
@@ -94,6 +96,9 @@ type LogItem struct {
 	Keys   []uint64
 	Time   int64 // when it was committed, in microseconds
 	Origin *Origin
+	// Server is the server_id of the server that has executed the statement first,
+	// or 0. It has the identity of a transaction of FunDB nevertheless.
+	Server uint32
 	Events []LogEvent
 }
 
@@ -120,7 +125,10 @@ func (k keyspace) lane(epoch int64, n int) fdb.Key {
 }
 
 // Statement is what the binary log says about a change of definitions.
-type Statement struct{ Body []byte } // of a QUERY event
+type Statement struct {
+	Body   []byte // of a QUERY event
+	Server uint32 // see LogItem
+}
 
 // Definition describes a change of definitions to whoever writes statements
 // for the log.
@@ -229,11 +237,15 @@ func (t *Txn) define(d Definition) {
 type originMark struct {
 	changes int
 	origin  *Origin // nil if it is not known
+	server  uint32  // that has made the changes, 0 if it is this one
 }
 
 // End notes that what the batch has so far belongs to a transaction of another
-// server, which replicas are going to see as such.
-func (b *Batch) End(o *Origin) { b.ends = append(b.ends, originMark{len(b.changes), o}) }
+// server, which replicas are going to see as such. Without o it gets an identity
+// of this server, and only the other one does not get it back.
+func (b *Batch) End(o *Origin, server uint32) {
+	b.ends = append(b.ends, originMark{len(b.changes), o, server})
+}
 
 // appendLog writes what the transaction has done to the log, as part of the commit.
 func (t *Txn) appendLog() error {
@@ -250,7 +262,7 @@ func (t *Txn) appendLog() error {
 	now := time.Now().UnixMicro()
 	b := []byte{logVersion}
 	for _, s := range t.statements {
-		b = appendItem(b, &LogItem{Statement: true, Alone: true, Time: now, Events: []LogEvent{{2, s.Body}}})
+		b = appendItem(b, &LogItem{Statement: true, Alone: true, Time: now, Server: s.Server, Events: []LogEvent{{2, s.Body}}})
 	}
 	for i := range t.ready {
 		t.ready[i].Time = now
@@ -259,7 +271,7 @@ func (t *Txn) appendLog() error {
 	bounds := map[int64]fdb.Key{}
 	from := 0
 	for _, o := range append(t.origins, originMark{changes: len(t.changes)}) {
-		item := LogItem{Time: now, Origin: o.origin}
+		item := LogItem{Time: now, Origin: o.origin, Server: o.server}
 		if err := t.logChanges(c, &item, t.changes[from:o.changes], bounds); err != nil {
 			return err
 		}
@@ -285,7 +297,7 @@ func (t *Txn) appendLog() error {
 const maxLoggedKeys = 2000 // of a transaction
 
 func (t *Txn) logChanges(c *Catalog, item *LogItem, changes []rowChange, bounds map[int64]fdb.Key) error {
-	var r rowsBuilder
+	r := rowsBuilder{minimal: c.Binlog.Minimal}
 	for i := range changes {
 		ch := &changes[i]
 		tab := ch.table
@@ -354,6 +366,9 @@ func appendItem(b []byte, x *LogItem) []byte {
 	if x.Origin != nil {
 		flags |= 4
 	}
+	if x.Server != 0 {
+		flags |= 8
+	}
 	b = append(b, flags)
 	b = binary.AppendVarint(b, x.Time)
 	if o := x.Origin; o != nil {
@@ -361,6 +376,9 @@ func appendItem(b []byte, x *LogItem) []byte {
 		b = binary.AppendVarint(b, o.Number)
 		b = binary.AppendUvarint(b, uint64(o.Server))
 		b = binary.AppendVarint(b, o.Time)
+	}
+	if x.Server != 0 {
+		b = binary.AppendUvarint(b, uint64(x.Server))
 	}
 	b = binary.AppendUvarint(b, uint64(len(x.Keys)))
 	for _, k := range x.Keys {
@@ -412,6 +430,9 @@ func decodeItems(b []byte) (items []LogItem, err error) {
 			b = b[16:]
 			o.Number, o.Server, o.Time = signed(), uint32(number()), signed()
 			x.Origin = o
+		}
+		if flags&8 != 0 {
+			x.Server = uint32(number())
 		}
 		for n := number(); n > 0; n-- {
 			x.Keys = append(x.Keys, binary.LittleEndian.Uint64(b))
@@ -686,7 +707,7 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 			t.set(d.ks.mark(s.Epoch, start.File, start.Pos), b)
 		}
 		s.Copying = copyAll
-		if copyAll {
+		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
 			t.catalog = &Catalog{version: c.version, Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s}

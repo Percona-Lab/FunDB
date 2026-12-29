@@ -190,7 +190,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
 | `max_statement_time` | the same in seconds, for all statements |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
-| `fundb_binlog`, `binlog_expire_logs_seconds` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
+| `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
 | `sql_log_bin` | `0`: replicas do not get what the session does |
 | `sql_mode`, `time_zone`, `foreign_key_checks`, `group_concat_max_len`, `cte_max_recursion_depth`, `sql_select_limit`, `div_precision_increment`, `sql_generate_invisible_primary_key` and other settings of the language | as in MySQL |
 
@@ -413,6 +413,7 @@ Two FunDB servers are enough for either direction to survive the loss of one.
 | Free its space | `PURGE BINARY LOGS TO 'binlog.000123'`, after a look at `Source_Log_File` on **all** replicas |
 | Pause a replica | `STOP REPLICA`, `START REPLICA`. For longer than the log is kept, it has to be created anew |
 | Add a replica later | from an existing replica, with its tools. Or `fundb_binlog = OFF`, then `COPY`: that ends all existing replicas |
+| Make the log smaller | `SET GLOBAL binlog_row_image = MINIMAL`, unless you need old values in it; see [costs](replication.md#what-it-costs) |
 | Check that data is equal | stop writing for a moment, wait until the replica is up to date, compare `COUNT(*)` and checksums of ranges of the primary key |
 
 ### When something fails
@@ -431,6 +432,7 @@ Two FunDB servers are enough for either direction to survive the loss of one.
 | error 1236, "more GTIDs than the source" | `RESET BINARY LOGS AND GTIDS`, or another FunDB | create the replica again |
 | "SSL is required but the server doesn't support it" | FunDB has no certificate | `-tls-cert`, or `SOURCE_SSL=0` in a trusted network |
 | it stops at a `CREATE VIEW`, `TRIGGER`, `PROCEDURE` or `FUNCTION` | the text uses something only FunDB or MariaDB knows | on the replica skip it: `SET gtid_next='<the GTID>'; BEGIN; COMMIT; SET gtid_next=AUTOMATIC; START REPLICA` |
+| changes are missing, without an error | the replica has the `server_id` of the server that made them | give every server its own |
 | duplicate or missing rows | somebody wrote to the replica | set `super_read_only=ON` there; create it again |
 | it falls behind | it applies less than FunDB writes | more `replica_parallel_workers`; `innodb_flush_log_at_trx_commit=2` and `sync_binlog=0` if it may lose the last second when it crashes |
 | `@@fundb_binlog` stays `COPY` | see the servers' logs for "copying" | it goes on by itself on another server |

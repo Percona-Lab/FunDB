@@ -8,7 +8,7 @@ BIN=$ROOT/build/fdb/dist/bin
 DIR=$(mktemp -d)
 PORT=${FDB_TEST_PORT:-14500}
 export FDB_CLUSTER_FILE=$DIR/fdb.cluster
-echo "test:test@127.0.0.1:$PORT" > "$FDB_CLUSTER_FILE"
+echo "test:$$x$RANDOM@127.0.0.1:$PORT" > "$FDB_CLUSTER_FILE"
 mkdir "$DIR/data" "$DIR/logs"
 "$BIN/fdbserver" -p "127.0.0.1:$PORT" -C "$FDB_CLUSTER_FILE" -d "$DIR/data" -L "$DIR/logs" > "$DIR/server.log" 2>&1 &
 PID=$!
