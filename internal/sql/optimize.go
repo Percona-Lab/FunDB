@@ -278,13 +278,16 @@ func (v *harmlessVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	case *ast.VariableExpr, *ast.SubqueryExpr, *ast.ExistsSubqueryExpr, *ast.CompareSubqueryExpr, *ast.AggregateFuncExpr, *ast.WindowFuncExpr:
 		v.ok = false
 	case *ast.FuncCallExpr:
-		_, known := functions[x.FnName.L]
-		known = known || strings.HasSuffix(x.FnName.L, "literal") // DATE'2026-01-01'
-		if x.Schema.O != "" || !known && !slices.Contains(otherFunctions, x.FnName.L) || slices.Contains(effective, x.FnName.L) {
-			v.ok = false
-		}
+		v.ok = v.ok && harmlessCall(x)
 	}
 	return n, !v.ok
+}
+
+func harmlessCall(x *ast.FuncCallExpr) bool {
+	name := x.FnName.L
+	_, known := functions[name]
+	known = known || strings.HasSuffix(name, "literal") || slices.Contains(otherFunctions, name) // like DATE'2026-01-01'
+	return known && x.Schema.O == "" && !slices.Contains(effective, name)
 }
 
 func (v *harmlessVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, v.ok }
@@ -902,6 +905,14 @@ func (e *estimator) simple(fixed bool) *partial {
 		a := &access{path: list[0], once: true, fanout: 1, read: 1}
 		if !whole(list[0]) {
 			a.read = guessRows
+			if s := e.statsOf(n); s != nil && !e.locking {
+				if a.read = s.Rows; a.path.eqCols > 0 && len(s.Primary) >= a.path.eqCols {
+					a.read /= max(s.Primary[a.path.eqCols-1], 1)
+				}
+				if a.read > ParallelCost {
+					return nil // worth a closer look
+				}
+			}
 		}
 		return &partial{bound: 1 << n, run: costPoint, rows: a.read, last: n, access: a}
 	}

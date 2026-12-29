@@ -15,18 +15,19 @@ import (
 // path is how the rows of a table are found: through the primary key or an
 // index, with conditions that fix its first columns and limit the next one.
 type path struct {
-	index   *store.Index // nil: primary key
-	columns []int        // key columns, in order
-	total   bool         // no two rows agree in all key columns
-	eq      []keyCond    // conditions fixing the first eqCols columns, in key order
-	eqCols  int
-	lists   bool           // some condition in eq has several alternatives
-	limits  []keyCond      // <, <=, >, >= on the next column
-	exact   bool           // the path implies all conditions on the table
-	keyOnly bool           // the index entry holds every column needed
-	deps    uint64         // other sources it depends on
-	used    map[*cond]bool // conditions it takes into account
-	either  *cond          // several ranges of the next column
+	index       *store.Index // nil: primary key
+	columns     []int        // key columns, in order
+	total       bool         // no two rows agree in all key columns
+	eq          []keyCond    // conditions fixing the first eqCols columns, in key order
+	eqCols      int
+	lists       bool           // some condition in eq has several alternatives
+	limits      []keyCond      // <, <=, >, >= on the next column
+	exact       bool           // the path implies all conditions on the table
+	columnsUsed []bool         // to read, nil for all
+	keyOnly     bool           // the index entry holds every column needed
+	deps        uint64         // other sources it depends on
+	used        map[*cond]bool // conditions it takes into account
+	either      *cond          // several ranges of the next column
 }
 
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
@@ -127,6 +128,9 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 // finish decides whether index entries alone will do, once all columns the
 // statement uses are known.
 func (p *path) finish(src *source, n int, locking bool) {
+	if !locking && src.used != nil && !slices.ContainsFunc(src.table.Columns, func(c *store.Column) bool { return c.Generated != "" }) {
+		p.columnsUsed = src.used
+	}
 	if p.index == nil || locking {
 		return
 	}
@@ -442,6 +446,19 @@ func (r *reader) next() (store.Row, error) {
 	}
 }
 
+// reader returns the rows of the table in the given places.
+func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points [][]store.Value, partial, reverse bool) *reader {
+	r := &reader{tx: by.tx, table: src.table, index: p.index, ranges: ranges, points: points, window: 128,
+		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, NoWait: by.nowait, Skip: by.skip, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
+	if partial {
+		r.window = 8
+	}
+	if !by.locking {
+		r.opts.Columns = p.columnsUsed
+	}
+	return r
+}
+
 // open starts reading a table. A limit above 0 is how many rows the statement
 // needs, which the read obeys if every row in its range qualifies.
 func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (r *reader, full bool, err error) {
@@ -450,11 +467,7 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 	if err != nil {
 		return nil, false, err
 	}
-	r = &reader{tx: e.tx, table: src.table, index: p.index, ranges: ranges, points: points, window: 128,
-		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, NoWait: by.nowait, Skip: by.skip, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
-	if partial {
-		r.window = 8
-	}
+	r = src.reader(by, p, ranges, points, partial, reverse)
 	if full && p.exact && len(ranges) == 1 {
 		if r.opts.Limit = limit; limit > 0 && by.skip { // some do not count
 			r.opts.Limit, r.opts.Partial = 0, true

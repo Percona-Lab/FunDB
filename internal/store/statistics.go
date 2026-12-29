@@ -23,6 +23,9 @@ type Statistics struct {
 	// the number of different values.
 	Primary []float64
 	Indexes map[int64][]float64
+	// splits are keys that divide the table (0) and its indexes into parts of
+	// about the same size.
+	splits map[int64][]fdb.Key
 
 	distinct sync.Map // column -> float64
 	size     int64    // FoundationDB's estimate in bytes
@@ -294,6 +297,9 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 			differ[len(differ)-1] = max(s.Rows, 1)
 		}
 		return differ, nil
+	}
+	if err = s.divide(t, view, complete); err != nil {
+		return nil, err
 	}
 	if s.Primary, err = changes(runs, len(t.rowPrefix), len(t.PrimaryKey), true); err != nil {
 		return nil, err

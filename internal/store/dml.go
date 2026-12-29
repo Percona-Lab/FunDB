@@ -74,6 +74,9 @@ type ScanOptions struct {
 	// KeysOnly returns only the columns an index entry holds and does not
 	// read the rows.
 	KeysOnly bool
+	// Columns marks the columns the caller looks at, nil for all. The others
+	// may be left NULL.
+	Columns []bool
 }
 
 // readAhead is how many rows an index scan requests at once.
@@ -279,7 +282,7 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.table.DecodeRow(key, val)
+	return r.table.decodeRow(key, val, r.opts.Columns)
 }
 
 // Batch collects the writes of one statement. Nothing reaches the FoundationDB

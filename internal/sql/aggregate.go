@@ -279,13 +279,15 @@ type total struct {
 	count int64
 	sum   store.Value
 	best  store.Value
-	seen  map[string]struct{} // DISTINCT
-	parts []part              // GROUP_CONCAT
-	bits  uint64
-	bytes []byte
-	mean  float64
-	dev   float64 // sum of squared deviations from the mean
-	json  any
+	seen  map[string]store.Value // DISTINCT
+	// ordered has the keys of seen in the order of the rows.
+	ordered []string
+	parts   []part // GROUP_CONCAT
+	bits    uint64
+	bytes   []byte
+	mean    float64
+	dev     float64 // sum of squared deviations from the mean
+	json    any
 }
 
 type part struct{ key, text string }
@@ -319,14 +321,24 @@ func (t *total) add(a *aggregate, e *env) error {
 		if _, dup := t.seen[string(key)]; dup {
 			return nil
 		}
-		if t.seen == nil {
-			t.seen = map[string]struct{}{}
-		}
-		t.seen[string(key)] = struct{}{}
+		t.note(string(key), v)
 		if err := e.grow(len(key) + 32); err != nil {
 			return err
 		}
 	}
+	return t.take(a, v, e)
+}
+
+func (t *total) note(key string, v store.Value) {
+	if t.seen == nil {
+		t.seen = map[string]store.Value{}
+	}
+	t.seen[key] = v
+	t.ordered = append(t.ordered, key)
+}
+
+// take adds a value that counts. Only GROUP_CONCAT needs e.
+func (t *total) take(a *aggregate, v store.Value, e *env) (err error) {
 	t.count++
 	switch a.kind {
 	case aggSum, aggAvg:

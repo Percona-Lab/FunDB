@@ -51,6 +51,7 @@ type Options struct {
 // DB is a FunDB keyspace in a FoundationDB cluster.
 type DB struct {
 	handles []fdb.Database
+	ready   []atomic.Bool // which of them are connected
 	next    atomic.Uint64
 	ks      keyspace
 	catalog atomic.Pointer[Catalog]
@@ -97,7 +98,25 @@ func Open(o Options) (*DB, error) {
 		}
 		d.handles = append(d.handles, h)
 	}
+	d.ready = make([]atomic.Bool, threads)
+	for i, h := range d.handles {
+		go d.connect(i, h)
+	}
 	return d, nil
+}
+
+// connect waits until a handle has a connection, which takes a while.
+func (d *DB) connect(i int, h fdb.Database) {
+	for {
+		if tr, err := h.CreateTransaction(); err == nil {
+			_, err = tr.GetReadVersion().Get()
+			if tr.Cancel(); err == nil {
+				d.ready[i].Store(true)
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // openHandle opens the i-th database handle. The client library binds each
@@ -127,7 +146,7 @@ func openHandle(clusterFile string, i int) (fdb.Database, error) {
 // Peer returns another DB for the same keyspace that shares nothing else with
 // d, like that of another server. It is meant for tests.
 func (d *DB) Peer() *DB {
-	return &DB{handles: d.handles, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}
+	return &DB{handles: d.handles, ready: d.ready, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}
 }
 
 // CachedCatalog returns the last catalog seen, which may be stale or nil.
@@ -167,6 +186,9 @@ type Txn struct {
 	// changes are the rows in log, for RollbackTo.
 	changes []rowChange
 
+	// readers read at the same version through other client threads.
+	readers []fdb.Transaction
+
 	// snap is where reads that are not locking go after Refresh (split).
 	snapMu sync.Mutex
 	plain  bool // there were such reads
@@ -197,6 +219,7 @@ func (t *Txn) Several() { t.keep = true }
 // not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
 	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
+	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
 	t.using, t.used = nil, nil
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
@@ -268,6 +291,7 @@ func (t *Txn) Rollback() {
 
 // Close gives up what an ended transaction still holds.
 func (t *Txn) Close() {
+	t.dropReaders()
 	if t.split {
 		t.snap.Cancel()
 	}

@@ -1,0 +1,498 @@
+package sql
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
+)
+
+// This file runs a block on all processor cores. The rows of its first source,
+// or of the first join that gives enough of them, are cut into pieces, which
+// workers join, filter and aggregate independently, each reading what it needs.
+// All of them read the same version of the data, and hash tables are shared, so
+// rows never have to be sent from one worker to another as in databases whose
+// nodes own the data. The results are put together in the order of the pieces,
+// which makes them the same as those of a single worker.
+
+const (
+	// piecesPerCore evens out pieces that take different times.
+	piecesPerCore = 4
+	// fewestRows is how many rows are worth several pieces, if each of them has
+	// to be joined to others.
+	fewestRows = 8
+)
+
+// ParallelCost is from which estimated cost in microseconds a block uses several
+// cores. Tests lower it.
+var ParallelCost = 3000.0
+
+// steady reports whether it does not matter in which order, or whether at the
+// same time, the expressions in x are evaluated for different rows.
+func steady(x ast.Node) bool {
+	v := &steadyVisitor{ok: true}
+	x.Accept(v)
+	return v.ok
+}
+
+type steadyVisitor struct{ ok bool }
+
+func (v *steadyVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.VariableExpr:
+		v.ok = v.ok && x.Value == nil
+	case *ast.FuncCallExpr:
+		v.ok = v.ok && harmlessCall(x)
+	}
+	return n, !v.ok
+}
+
+func (v *steadyVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, v.ok }
+
+// piece is a part of the work of a block.
+type piece struct {
+	ranges []fdb.KeyRange // of the first source
+	// batch has joined rows of the sources before level instead.
+	batch [][]store.Row
+	level int
+}
+
+// workers is how many pieces are under way at once. They wait for FoundationDB
+// some of the time, so there are more of them than cores.
+func workers() int { return 2 * runtime.GOMAXPROCS(0) }
+
+// split cuts the block's work into pieces. ok is false if it is better done by
+// one worker, or has to be.
+func (r *running) split() (pieces []piece, ok bool, err error) {
+	x := r.env.execution
+	if !r.parallel || r.cost < ParallelCost || r.correlated || r.partial || r.reverse || r.locking || r.lock ||
+		x.serial || x.trial || x.tx == nil || len(r.sources) == 0 || runtime.GOMAXPROCS(0) < 2 {
+		return nil, false, nil
+	}
+	for _, a := range r.aggs {
+		if a.kind == aggJSONObject || a.distinct && a.kind == aggConcat {
+			return nil, false, nil
+		}
+	}
+	if r.readers, err = x.tx.Readers(workers()); err != nil {
+		return nil, false, err
+	}
+	r.spread = true
+	if err := r.prepare(); err != nil {
+		return nil, false, err
+	}
+	most := piecesPerCore * runtime.GOMAXPROCS(0)
+	first := r.sources[r.order[0]]
+	if first.table != nil {
+		parts, full, err := r.parts(first, most)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(parts) > 1 {
+			r.full = full
+			for _, ranges := range parts {
+				pieces = append(pieces, piece{ranges: ranges})
+			}
+			return pieces, true, nil
+		}
+	}
+	// Join sources until there are enough rows to share out.
+	batch := [][]store.Row{make([]store.Row, len(r.sources))}
+	level := 0
+	for ; level < len(r.order) && (level == 0 || len(batch) < fewestRows); level++ {
+		var next [][]store.Row
+		one := r.fork(nil, 0)
+		one.last = level
+		err := one.batches(level, batch, func() error {
+			next = append(next, slices.Clone(one.env.rows))
+			return x.keepJoined(nil)
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		if level == 0 {
+			r.full = one.full
+		}
+		batch = next
+	}
+	if most = min(most, len(batch)); level == len(r.order) {
+		most = min(most, len(batch)/256+1)
+	}
+	for i := range most {
+		pieces = append(pieces, piece{batch: batch[i*len(batch)/most : (i+1)*len(batch)/most], level: level})
+	}
+	return pieces, true, nil
+}
+
+// parts divides what src's path reads into at most n parts.
+func (r *running) parts(src *source, n int) (parts [][]fdb.KeyRange, full bool, err error) {
+	stats := r.planner.statistics(src.table)
+	if stats == nil || src.path == nil {
+		return nil, false, nil
+	}
+	ranges, points, full, err := src.path.ranges(r.env, src.table)
+	if err != nil || points != nil {
+		return nil, false, err
+	}
+	return stats.Split(src.path.index, ranges, n), full, nil
+}
+
+// batches joins the sources from level on to the rows in batch.
+func (r *running) batches(level int, batch [][]store.Row, fn func() error) error {
+	for part := range slices.Chunk(batch, 128) {
+		if level > r.last {
+			for _, rows := range part {
+				if err := r.check(); err != nil {
+					return err
+				}
+				r.env.rows = rows
+				if err := fn(); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := r.join(level, part, 128, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fork returns r for another goroutine, which works on p.
+func (r *running) fork(p *piece, reader int) *running {
+	c := *r
+	c.env = &env{execution: r.env.execution, rows: make([]store.Row, len(r.sources)), outer: r.env.outer}
+	c.piece, c.vals = p, nil
+	if len(r.readers) > 0 {
+		c.tx = r.readers[reader%len(r.readers)]
+	}
+	return &c
+}
+
+func (r *running) check() error {
+	if r.stopped != nil && r.stopped.Load() {
+		return errStop
+	}
+	return r.env.check()
+}
+
+// each runs work for n pieces on all cores and passes the results to merge in
+// the order of the pieces. It does not run far ahead of merge.
+func each[T any](n int, stopped *atomic.Bool, work func(i int) (T, error), merge func(int, T) error) (err error) {
+	type result struct {
+		val   T
+		err   error
+		crash string
+	}
+	results := make([]chan result, n)
+	for i := range results {
+		results[i] = make(chan result, 1)
+	}
+	slots := make(chan struct{}, 2*workers()) // pieces started and not merged
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	one := func(i int) (res result) {
+		defer func() {
+			if p := recover(); p != nil {
+				res.crash = fmt.Sprintf("%v\n%s", p, debug.Stack())
+			}
+		}()
+		res.val, res.err = work(i)
+		return res
+	}
+	for range min(n, workers()) {
+		wg.Go(func() {
+			for {
+				slots <- struct{}{}
+				i := int(next.Add(1)) - 1
+				if i >= n || stopped.Load() {
+					<-slots
+					return
+				}
+				results[i] <- one(i)
+			}
+		})
+	}
+	crash := ""
+	for i := range n {
+		res := <-results[i]
+		if crash = res.crash; crash == "" {
+			if err = res.err; err == nil {
+				err = merge(i, res.val)
+			}
+		}
+		if <-slots; err != nil || crash != "" {
+			break
+		}
+	}
+	stopped.Store(true)
+	wg.Wait()
+	if crash != "" {
+		panic(crash)
+	}
+	return err
+}
+
+// rowsAtOnce computes the rows of a block that does not group them.
+func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
+	r.stopped = &atomic.Bool{}
+	ordered := r.orderBy != nil && !(r.sorted && r.full)
+	most := math.MaxInt // rows of a piece that can be part of the result
+	if ordered && !r.calc && !r.distinct && r.windows == nil && out.limit < 1<<20 && out.offset < 1<<20 {
+		most = int(out.limit + out.offset)
+	}
+	return each(len(pieces), r.stopped, func(i int) ([]keptRow, error) {
+		c := r.fork(&pieces[i], i)
+		mine := &sink{running: c}
+		sorted := func() []keptRow {
+			slices.SortStableFunc(mine.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
+			mine.kept = mine.kept[:min(len(mine.kept), most)]
+			return mine.kept
+		}
+		err := c.scan(func() error {
+			if c.having != nil {
+				if v, err := c.having.eval(c.env); err != nil || v.IsNull() || !truth(v) {
+					return err
+				}
+			}
+			k := keptRow{rows: slices.Clone(c.env.rows)}
+			if c.windows == nil {
+				if k.vals = c.vals; !c.nested || k.vals == nil {
+					k.vals = make([]store.Value, len(c.out))
+					if err := c.outputs(c.env, k.vals); err != nil {
+						return err
+					}
+				}
+				if ordered {
+					var err error
+					if k.key, err = mine.sortKey(k.vals); err != nil {
+						return err
+					}
+				}
+				if err := c.env.keep(k.vals); err != nil {
+					return err
+				}
+			}
+			if mine.kept = append(mine.kept, k); most < math.MaxInt/2 && len(mine.kept) >= 2*most+1000 {
+				sorted()
+			}
+			return c.env.keepJoined(k.rows)
+		})
+		if err != nil || !ordered {
+			return mine.kept, err
+		}
+		return sorted(), nil
+	}, func(_ int, rows []keptRow) error {
+		for _, k := range rows {
+			r.env.rows = k.rows
+			if r.windows != nil {
+				out.waiting = append(out.waiting, windowRow{rows: k.rows})
+				continue
+			}
+			out.vals = k.vals
+			if err := out.accept(k.key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// groupsAtOnce aggregates each piece and then puts the groups together.
+func (r *running) groupsAtOnce(pieces []piece, all *grouping) error {
+	r.stopped = &atomic.Bool{}
+	return each(len(pieces), r.stopped, func(i int) (*grouping, error) {
+		c := r.fork(&pieces[i], i)
+		g := newGrouping(c)
+		return g, c.scan(g.add)
+	}, func(_ int, part *grouping) error {
+		for _, g := range part.order {
+			have := all.only
+			if r.group != nil {
+				have = all.byKey[string(g.key)]
+			}
+			if have == nil {
+				all.byKey[string(g.key)] = g
+				all.order = append(all.order, g)
+				continue
+			}
+			if have.rows == nil {
+				have.rows = g.rows
+			}
+			for i, a := range r.aggs {
+				if err := have.totals[i].merge(a, &g.totals[i]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// merge adds the rows that o has seen, which come after those of t.
+func (t *total) merge(a *aggregate, o *total) (err error) {
+	if a.distinct && t.count > 0 {
+		for _, key := range o.ordered {
+			if _, dup := t.seen[key]; !dup {
+				v := o.seen[key]
+				t.note(key, v)
+				if err := t.take(a, v, nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if o.count == 0 {
+		return nil
+	}
+	if t.count == 0 {
+		*t = *o
+		return nil
+	}
+	before := t.count
+	t.count += o.count
+	switch a.kind {
+	case aggSum, aggAvg:
+		t.sum, err = arithmetic('+', t.sum, o.sum)
+	case aggVarPop, aggVarSamp, aggStdPop, aggStdSamp: // Chan, Golub and LeVeque
+		n, m := float64(before), float64(o.count)
+		d := o.mean - t.mean
+		t.mean += d * m / (n + m)
+		t.dev += o.dev + d*d*n*m/(n+m)
+	case aggBitAnd, aggBitOr, aggBitXor:
+		if a.arg.kind == store.Bytes {
+			return t.addBytes(a, o.bytes)
+		}
+		switch a.kind {
+		case aggBitAnd:
+			t.bits &= o.bits
+		case aggBitOr:
+			t.bits |= o.bits
+		default:
+			t.bits ^= o.bits
+		}
+	case aggConcat:
+		t.parts = append(t.parts, o.parts...)
+	case aggJSONArray:
+		t.json = append(t.json.([]any), o.json.([]any)...)
+	case aggMin, aggMax:
+		op := opcode.LT
+		if a.kind == aggMax {
+			op = opcode.GT
+		}
+		c, err := compare(o.best, t.best)
+		if err != nil {
+			return err
+		}
+		if holds(op, c) {
+			t.best = o.best
+		}
+	}
+	return err
+}
+
+// load reads the rows of a source that is read a single time and, for a hash
+// join, indexes them.
+func (o *onceRows) load(r *running, src *source) error {
+	o.loading.Do(func() { o.err = o.fill(r, src) })
+	return o.err
+}
+
+type hashedRow struct {
+	key string
+	row store.Row
+}
+
+func (o *onceRows) fill(r *running, src *source) (err error) {
+	at := slices.Index(r.sources, src)
+	if len(src.hash) > 0 {
+		o.byKey = map[string][]store.Row{}
+	}
+	// Rows that fail the source's own conditions cannot match.
+	var own []*cond
+	for _, c := range src.matching() {
+		if c.deps == 1<<at && !c.unsafe && (c.node == nil || harmless(c.node)) {
+			own = append(own, c)
+		}
+	}
+	prepare := func(e *env, row store.Row) (h hashedRow, ok bool, err error) {
+		e.rows[at] = row
+		if ok, err = allHold(own, e); !ok || len(src.hash) == 0 {
+			return hashedRow{row: row}, ok, err
+		}
+		var room [64]byte
+		key := room[:0]
+		for _, h := range src.hash {
+			v, err := h.inner.eval(e)
+			if err != nil || v.IsNull() {
+				return hashedRow{}, false, err
+			}
+			key = appendHashKey(key, v)
+		}
+		return hashedRow{string(key), row}, true, nil
+	}
+	put := func(h hashedRow) {
+		if o.byKey != nil {
+			o.byKey[h.key] = append(o.byKey[h.key], h.row)
+		} else {
+			o.rows = append(o.rows, h.row)
+		}
+	}
+	read := func(rd *reader, r *running, to func(hashedRow)) error {
+		e := &env{execution: r.env.execution, rows: make([]store.Row, len(r.sources)), outer: r.env.outer}
+		for {
+			row, err := rd.next()
+			if row == nil || err != nil {
+				return err
+			}
+			if err := r.check(); err != nil {
+				return err
+			}
+			h, ok, err := prepare(e, row)
+			if err != nil {
+				return err
+			}
+			if ok {
+				to(h)
+				if err := r.env.keep(row); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if len(o.parts) > 1 {
+		return each(len(o.parts), &atomic.Bool{}, func(i int) (list []hashedRow, err error) {
+			c := r.fork(nil, i)
+			err = read(src.reader(c, src.path, o.parts[i], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
+			return list, err
+		}, func(_ int, list []hashedRow) error {
+			for _, h := range list {
+				put(h)
+			}
+			return nil
+		})
+	}
+	rd := o.reader
+	if src.table == nil {
+		rows, err := r.derive(src)
+		if err != nil {
+			return err
+		}
+		rd = &reader{rows: rows}
+	}
+	o.reader = nil
+	return read(rd, r, put)
+}

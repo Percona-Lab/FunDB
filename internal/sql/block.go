@@ -62,6 +62,8 @@ type block struct {
 	// estimate is the expected number of rows of the result, cost that of
 	// computing it in microseconds.
 	estimate, cost float64
+	// parallel tells that rows may be computed in any order and at once.
+	parallel bool
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 }
@@ -800,6 +802,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest bool) (_ *b
 	if !deferJoin {
 		b.plan()
 	}
+	b.parallel = steady(x)
 	return b, keys, nil
 }
 

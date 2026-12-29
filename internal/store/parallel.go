@@ -1,0 +1,123 @@
+package store
+
+import (
+	"bytes"
+	"slices"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+)
+
+// maxParts is how many parts statistics divide a table into.
+const maxParts = 256
+
+// divide finds keys that split the table and its indexes into parts. Parts are
+// at least as large as what FoundationDB returns at once.
+func (s *Statistics) divide(t *Table, view fdb.Snapshot, complete bool) error {
+	s.splits = map[int64][]fdb.Key{}
+	if complete {
+		keys := func(id int64, key func(Row) fdb.Key) {
+			parts := min(maxParts/4, len(s.Sample)/16, int(s.Rows/250))
+			if parts < 2 {
+				return
+			}
+			list := make([]fdb.Key, len(s.Sample))
+			for i, row := range s.Sample {
+				list[i] = key(row)
+			}
+			slices.SortFunc(list, func(a, b fdb.Key) int { return bytes.Compare(a, b) })
+			for i := 1; i < parts; i++ {
+				s.splits[id] = append(s.splits[id], list[i*len(list)/parts])
+			}
+		}
+		keys(0, t.RowKey)
+		for _, ix := range t.Indexes {
+			if ix.State == IndexPublic {
+				keys(ix.ID, func(row Row) fdb.Key { k, _, _ := t.indexEntry(ix, row); return k })
+			}
+		}
+		return nil
+	}
+	size := max(s.size/maxParts, 128<<10)
+	reads := map[int64]fdb.FutureKeyArray{0: view.GetRangeSplitPoints(prefixRange(t.rowPrefix), size)}
+	for _, ix := range t.Indexes {
+		if ix.State == IndexPublic {
+			reads[ix.ID] = view.GetRangeSplitPoints(prefixRange(ix.prefix), size)
+		}
+	}
+	for id, f := range reads {
+		points, err := f.Get()
+		if err != nil {
+			return err
+		}
+		if len(points) > 2 { // the first and last are the ends
+			s.splits[id] = points[1 : len(points)-1]
+		}
+	}
+	return nil
+}
+
+// Split divides ranges of an index, or of the table if ix is nil, into at most
+// parts lists of about the same size, in order. The ranges have to be in order.
+func (s *Statistics) Split(ix *Index, ranges []fdb.KeyRange, parts int) (out [][]fdb.KeyRange) {
+	id := int64(0)
+	if ix != nil {
+		id = ix.ID
+	}
+	points := s.splits[id]
+	var all []fdb.KeyRange
+	for _, r := range ranges {
+		begin, end := r.Begin.FDBKey(), r.End.FDBKey()
+		i, _ := slices.BinarySearchFunc(points, begin, func(p, k fdb.Key) int { return bytes.Compare(p, k) })
+		for ; i < len(points) && bytes.Compare(points[i], end) < 0; i++ {
+			if bytes.Compare(points[i], begin) > 0 {
+				all = append(all, fdb.KeyRange{Begin: begin, End: points[i]})
+				begin = points[i]
+			}
+		}
+		all = append(all, fdb.KeyRange{Begin: begin, End: end})
+	}
+	parts = min(parts, len(all))
+	for i := range parts {
+		out = append(out, all[i*len(all)/parts:(i+1)*len(all)/parts])
+	}
+	return out
+}
+
+// Readers returns up to n transactions that see the same data as t, so that
+// large reads are spread over all threads of the FoundationDB client. Only t
+// itself sees its own changes, so it is the only one if there are any.
+func (t *Txn) Readers(n int) ([]*Txn, error) {
+	list := []*Txn{t}
+	if n = min(n, len(t.db.handles)); n < 2 || t.dirty || t.split {
+		return list, nil
+	}
+	if _, err := t.snapshot(); err != nil {
+		return nil, err
+	}
+	version, err := t.readVersion()
+	if err != nil {
+		return nil, err
+	}
+	own := slices.Index(t.db.handles, t.handle)
+	for i := 1; i < n; i++ {
+		other := (own + i) % len(t.db.handles)
+		if !t.db.ready[other].Load() {
+			continue
+		}
+		tr, err := t.db.handles[other].CreateTransaction()
+		if err != nil {
+			return nil, err
+		}
+		tr.SetReadVersion(version)
+		t.readers = append(t.readers, tr)
+		list = append(list, &Txn{db: t.db, tr: tr, handle: t.handle, started: t.started, readAt: version})
+	}
+	return list, nil
+}
+
+func (t *Txn) dropReaders() {
+	for _, r := range t.readers {
+		r.Cancel()
+	}
+	t.readers = nil
+}

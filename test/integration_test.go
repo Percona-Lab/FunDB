@@ -35,6 +35,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("FUNDB_TEST_PARALLEL") != "" { // have all queries use several cores
+		fsql.ParallelCost = 0
+	}
 	if os.Getenv("FDB_CLUSTER_FILE") == "" {
 		fmt.Println("no FDB_CLUSTER_FILE; run through scripts/with-cluster.sh")
 		os.Exit(1)
