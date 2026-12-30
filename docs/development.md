@@ -90,6 +90,7 @@ internal/agents     the MCP server: tools for AI agents, which speak to FunDB as
 internal/sql        everything about SQL
 internal/store      everything about keys and transactions
 internal/fdb        FoundationDB's C library for Go
+internal/export     files of exports: formats, compression, S3
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it
@@ -112,6 +113,7 @@ third_party         the FoundationDB submodule, never changed
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
 | `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
+| Exports | `export.go` (`INTO OUTFILE`), `locations.go` (`CREATE SERVER`); formats, compression and S3 are in `internal/export`, which knows nothing of SQL |
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
@@ -135,6 +137,7 @@ third_party         the FoundationDB submodule, never changed
 | FoundationDB's status | `status.go`; `internal/server/foundationdb.go` makes metrics of it |
 | Long transactions | `long.go` (the setting, who needs which history, clearing it), `snapshot.go` (writes it), `lock.go` (moving an old transaction to a new version); reading the history is in `internal/fdb/past.go` |
 | Tenants, snapshots, branches | `tenant.go`, `snapshot.go` (old values of what changes), `branch.go`, `promote.go` (a branch becomes independent), `governor.go` (how fast work in the background may go); reading through several layers of keys is in `internal/fdb/layers.go` |
+| Places in S3 storage | `location.go` |
 | Counting | `uses.go` (per table and index), `usage.go` (work of a tenant) |
 
 ### Names worth knowing
@@ -238,6 +241,7 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 | Integration tests | `make test` | FoundationDB built |
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
 | Isolation also against MariaDB | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later |
+| Exports with DuckDB | `DUCKDB_LIBRARY=/path/libduckdb.so` along with any of these. It reads the Parquet files too | [DuckDB's library](operations.md#duckdb) |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
 | All reads through the history of long transactions | `FUNDB_TEST_LONG=1 make test`. Slow; tests that depend on the time of things can fail | |
 | The suites of MySQL and MariaDB | [test/mtr](../test/mtr/README.md) | MySQL 9.7, MySQL 8.0, MariaDB 13.1 |
@@ -255,6 +259,7 @@ What the integration tests in `test` do:
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `account_test.go` | logins, privileges, roles |
+| `export_test.go`, `exportmysql_test.go` | exports to files and to a small S3 storage inside the test (`internal/export/fakestorage`), which checks signatures and can fail; files byte by byte compared with those of MySQL |
 
 ### Scripts with recorded answers
 

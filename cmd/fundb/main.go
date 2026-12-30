@@ -55,7 +55,7 @@ func run() error {
 	spool := flag.String("spool-directory", "", "directory for DuckDB files while INTO OUTFILE ... FORMAT DUCKDB makes them; tenants can only do that if it is given (default: the system's for temporary files)")
 	duckdb := flag.String("duckdb-library", "", "path of libduckdb.so, 1.2 or later, for FORMAT DUCKDB (default: where the system finds it)")
 	storageHosts := flag.String("tenant-storage-hosts", "", "hosts of S3 storage to which tenants can export, separated by commas; * stands for anything, as in s3.*.amazonaws.com (default none)")
-	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
+	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources and secret keys of S3 storage")
 	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
 	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	paths "path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -293,6 +294,8 @@ func (s *Session) locationTable() *listing {
 	})
 }
 
+var serverText = regexp.MustCompile(`(?is)\b(CREATE|ALTER)\b.*\bSERVER\b.*\bOPTIONS\b`)
+
 // withoutKeys hides the values of options in CREATE SERVER and ALTER SERVER, wherever they
 // are in the text, unless they are known to be harmless.
 func withoutKeys(text string) string {
@@ -310,6 +313,8 @@ func withoutKeys(text string) string {
 		case t.text == ";":
 			inside = false
 		case inside && t.kind == 's' && !before.isOne("SERVER", "EXISTS", "WRAPPER", "HOST", "DATABASE", "USER", "OWNER", "REGION"):
+			out, from = out+text[from:t.at]+"<secret>", l.at
+		case !inside && t.kind == 's' && serverText.MatchString(text[t.at:l.at]): // for PREPARE
 			out, from = out+text[from:t.at]+"<secret>", l.at
 		}
 		before = t

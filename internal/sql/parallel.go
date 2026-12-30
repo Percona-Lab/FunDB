@@ -170,12 +170,21 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	return pieces, true, nil
 }
 
-// streamPiece is about how many bytes of the first table a piece reads if the rows do not
-// stay in memory, unless there would be too many pieces.
+// largestStreamPiece is about how many bytes of the first table a piece reads if the rows
+// do not stay in memory, unless there would be too many pieces. With little memory it is
+// less: rows take about 8 times as much there, and those of all workers get an eighth of it.
 const (
-	streamPiece      = 1 << 20
-	mostStreamPieces = 20_000
+	largestStreamPiece = 1 << 20
+	mostStreamPieces   = 20_000
 )
+
+func (x *execution) streamPiece() int64 {
+	size := int64(largestStreamPiece)
+	if m := x.session.global.Memory; m > 0 {
+		size = min(size, max(m/int64(64*workers()), 1<<16))
+	}
+	return size
+}
 
 // streams tells whether rows can be passed on in the order in which they are found.
 func (r *running) streams() bool {
@@ -194,7 +203,7 @@ func (r *running) stream() (pieces []piece, ok bool, err error) {
 	if err != nil || points != nil || len(ranges) != 1 || r.orderBy != nil && !full {
 		return nil, false, err
 	}
-	if ranges, err = r.env.tx.SplitRange(ranges[0], streamPiece, mostStreamPieces); err != nil || len(ranges) < 2 {
+	if ranges, err = r.env.tx.SplitRange(ranges[0], r.env.streamPiece(), mostStreamPieces); err != nil || len(ranges) < 2 {
 		return nil, false, err
 	}
 	if r.readers, err = r.env.tx.Readers(workers()); err != nil {
@@ -360,6 +369,7 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 	return each(r.env.execution, len(pieces), r.stopped, func(i int) ([]keptRow, error) {
 		c := r.fork(&pieces[i], i)
 		mine := &sink{running: c}
+		stream, held := c.env.stream, 0
 		sorted := func() []keptRow {
 			slices.SortStableFunc(mine.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
 			mine.kept = mine.kept[:min(len(mine.kept), most)]
@@ -371,7 +381,10 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 					return err
 				}
 			}
-			k := keptRow{rows: slices.Clone(c.env.rows)}
+			k := keptRow{}
+			if !stream {
+				k.rows = slices.Clone(c.env.rows)
+			}
 			if c.windows == nil {
 				if k.vals = c.vals; !c.nested || k.vals == nil {
 					k.vals = make([]store.Value, len(c.out))
@@ -384,6 +397,14 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 					if k.key, err = mine.sortKey(k.vals); err != nil {
 						return err
 					}
+				}
+				if stream { // the rows of other pieces are gone soon
+					mine.kept = append(mine.kept, k)
+					if held += rowBytes(k.vals); held >= memoryStep {
+						held = 0
+						return c.env.grow(memoryStep)
+					}
+					return nil
 				}
 				if err := c.env.keep(k.vals); err != nil {
 					return err

@@ -9,6 +9,7 @@ func TestWithoutKeys(t *testing.T) {
 		"CREATE OR REPLACE SERVER `s` FOREIGN DATA WRAPPER 's3' OPTIONS (PASSWROD 'p'":       "CREATE OR REPLACE SERVER `s` FOREIGN DATA WRAPPER 's3' OPTIONS (PASSWROD <secret>",
 		"CREATE SERVER s OPTIONS (PASSWORD \"p\"); SELECT 'x'":                               "CREATE SERVER s OPTIONS (PASSWORD <secret>); SELECT 'x'",
 		"CREATE SERVER s OPTIONS (PASSWORD 'p":                                               "CREATE SERVER s OPTIONS (PASSWORD <secret>",
+		"PREPARE p FROM 'ALTER SERVER s OPTIONS (PASSWORD ''p'')'":                           "PREPARE p FROM <secret>",
 		"SELECT 'server options'":                                                            "SELECT 'server options'",
 	} {
 		if got := withoutKeys(in); got != want {

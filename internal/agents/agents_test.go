@@ -10,6 +10,7 @@ func TestReadsOnly(t *testing.T) {
 	for q, want := range map[string]bool{
 		"SELECT 1": true, " -- x\n (select 1)": true, "/* DROP */ show tables": true, "with a as (select 1) select * from a": true,
 		"DROP TABLE t": false, "/*!50000 DROP TABLE t */": false, "": false, "set @a = 1": false, "call p()": false, "'": false, "/*": false, "(((": false,
+		"SELECT 1 INTO OUTFILE 'x'": false, "SELECT 1 /*!80000 into dumpfile'x' */": false, "SELECT outfiles FROM t": true,
 	} {
 		if got := readsOnly(q) == nil; got != want {
 			t.Errorf("%s: %v", q, got)
