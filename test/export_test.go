@@ -363,7 +363,7 @@ func TestExportPrivileges(t *testing.T) {
 	}
 }
 
-// The keys of a storage are nowhere to be seen, not even while the statement runs.
+// The keys of a storage are nowhere to be seen.
 func TestExportSecrets(t *testing.T) {
 	c := open(t, true)
 	statistics(t, c)
