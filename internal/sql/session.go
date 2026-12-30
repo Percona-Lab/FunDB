@@ -659,6 +659,9 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		if err == nil {
 			err = tx.Commit()
 		}
+		if err == nil { // this was the transaction that SET TRANSACTION was for
+			s.next, s.nextReadOnly = "", false
+		}
 		if errors.Is(err, errQueue) {
 			if err = s.waitTurn(); err == nil {
 				err = tx.Refresh() // the 5 seconds start now

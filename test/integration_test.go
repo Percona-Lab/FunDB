@@ -717,3 +717,25 @@ func TestRecursionPerRow(t *testing.T) {
 		}
 	}
 }
+
+// SET TRANSACTION without SESSION is for one transaction. With autocommit that is
+// the next statement that uses a table and does not fail.
+func TestReadOnlyOnce(t *testing.T) {
+	t.Parallel()
+	c := open(t, true)
+	c.SetMaxOpenConns(1)
+	exec(t, c, "CREATE TABLE t (a INT)")
+	exec(t, c, "SET TRANSACTION READ ONLY")
+	fails(t, c, 1792, "INSERT INTO t VALUES (1)")
+	fails(t, c, 1792, "INSERT INTO t VALUES (2)")
+	want(t, c, []string{"1"}, "SELECT 1")
+	fails(t, c, 1054, "SELECT nosuch FROM t")
+	fails(t, c, 1792, "INSERT INTO t VALUES (3)")
+	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM t")
+	exec(t, c, "INSERT INTO t VALUES (4)")
+	exec(t, c, "SET SESSION TRANSACTION READ ONLY")
+	want(t, c, []string{"4"}, "SELECT a FROM t")
+	fails(t, c, 1792, "INSERT INTO t VALUES (5)")
+	exec(t, c, "SET SESSION TRANSACTION READ WRITE")
+	exec(t, c, "INSERT INTO t VALUES (6)")
+}
