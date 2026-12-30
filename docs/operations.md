@@ -173,6 +173,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
 | `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
 | `-metrics-listen` | off | address for `http://.../metrics`, for [Prometheus](#prometheus). It has no password, so use an address of the private network |
+| `-mcp-listen`, `-mcp-allow-writes` | off | [AI agents](agents.md) work with the database at this address |
 | `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
 
@@ -612,7 +613,7 @@ good for trends; small tables can show 0 bytes of index.
 ## Backup and restore
 
 FoundationDB's own backup copies the whole cluster, consistently and while it is in use, and can restore any moment
-since the first copy was complete. FunDB needs nothing extra: rows, definitions and accounts are all in FoundationDB.
+since the first copy was complete (point in time recovery). FunDB needs nothing extra: rows, definitions and accounts are all in FoundationDB.
 
 `backup_agent` processes do the work. `foundationdb.conf` above starts one on each machine. **All agents need the same
 destination**: a network file system mounted in the same place everywhere, or

@@ -899,6 +899,9 @@ func (s *Session) innerDML(st *statement, args []store.Value, binary bool) (res 
 		if err != nil {
 			return err
 		}
+		if err := s.mayChange(p); err != nil {
+			return err
+		}
 		for _, t := range changes(p) {
 			for _, o := range by.uses {
 				if o.ID == t.ID {

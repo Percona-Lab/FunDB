@@ -198,7 +198,7 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 	}
 	_, isTLS := transport(c).(*tls.Conn)
 	switch {
-	case !valid, a.TLS && !isTLS:
+	case !valid, a.TLS && !isTLS && !isInner(transport(c)):
 		return l.denied(using)
 	case a.Locked:
 		return mysql.NewError(accountLocked, "Access denied for user '"+l.user+"'@'"+l.host+"'. Account is locked.")

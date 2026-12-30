@@ -738,8 +738,8 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if err == nil {
 			err = s.checkLocks(st, p)
 		}
-		if err == nil && s.txn != nil && s.noWrites && slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary }) {
-			err = mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
+		if err == nil {
+			err = s.mayChange(p)
 		}
 		if err == nil {
 			x := s.execution(tx, args)
@@ -783,6 +783,14 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		return res, err
 	}
+}
+
+// mayChange fails if p changes tables although the transaction is only for reading.
+func (s *Session) mayChange(p plan) error {
+	if (s.txn != nil && s.noWrites || s.txn == nil && (s.readOnly || s.nextReadOnly)) && slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary }) {
+		return mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
+	}
+	return nil
 }
 
 func (s *Session) begin() error {

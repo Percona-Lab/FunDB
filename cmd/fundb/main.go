@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Percona-Lab/FunDB/internal/agents"
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -36,6 +37,8 @@ func run() error {
 	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
 	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics in the format of Prometheus; it has no password (default off)")
+	mcpListen := flag.String("mcp-listen", "", "address for http(s)://.../mcp, where AI agents work with the database by the Model Context Protocol; other addresses than this machine's need -tls-cert (default off)")
+	mcpWrites := flag.Bool("mcp-allow-writes", false, "let agents change data, as far as their accounts may")
 	cluster := flag.String("cluster-file", "", "FoundationDB cluster file (default: FoundationDB's own search path)")
 	keyspace := flag.String("keyspace", "fundb", "name that separates this instance's data in the cluster")
 	user := flag.String("user", "root", "administrator that is created when there are no accounts yet")
@@ -175,6 +178,14 @@ func run() error {
 		h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 		go func() { slog.Error("metrics listener", "error", h.Serve(m).Error()) }()
 		defer h.Close()
+	}
+	if *mcpListen != "" {
+		h, at, err := agents.Listen(*mcpListen, &agents.HTTP{Dial: s.Dial, Writes: *mcpWrites, Version: s.Version()}, tlsConfig)
+		if err != nil {
+			return fmt.Errorf("-mcp-listen: %w", err)
+		}
+		defer h.Close()
+		slog.Info("ready for agents", "listen", at.String(), "writes", *mcpWrites)
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

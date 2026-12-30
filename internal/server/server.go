@@ -206,6 +206,9 @@ func (s *Server) watch(done chan struct{}) {
 
 // gone reports whether the other side has closed the connection.
 func gone(c net.Conn) bool {
+	if i, isInner := c.(*inner); isInner {
+		return i.left.Load()
+	}
 	sc, isSocket := c.(syscall.Conn)
 	if !isSocket {
 		return false

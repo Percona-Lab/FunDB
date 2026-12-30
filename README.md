@@ -52,6 +52,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
   `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`
+* [AI agents](docs/agents.md): a built-in MCP server for users, administrators and tenants, and skills to install, in Claude Code with
+  `/plugin install fundb --marketplace Percona-Lab/FunDB`
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 

@@ -13,7 +13,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$ROOT/build/fdb/dist/bin
 DIR=$(realpath -m "$2")
 if [ "$1" = stop ]; then
-  [ -f "$DIR/pids" ] && xargs kill < "$DIR/pids" || true
+  if [ -f "$DIR/pids" ]; then
+    xargs kill < "$DIR/pids" 2> /dev/null || true
+    # until they are gone, so that a start right after finds the ports free
+    for _ in $(seq 100); do
+      ps -o pid= -p "$(paste -sd, "$DIR/pids")" > /dev/null || break
+      sleep 0.1
+    done
+  fi
   rm -f "$DIR/pids"
   exit
 fi

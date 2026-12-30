@@ -9,6 +9,7 @@
 | [Replication](replication.md) | those who run it with MySQL | FunDB as a replica of MySQL or MariaDB, MySQL as a replica of FunDB, failover |
 | [Compatibility modes](compatibility.md) | those who move an application to FunDB | MySQL 9.7, MySQL 8.0 or MariaDB: what the mode changes, how close each is |
 | [Additions from MariaDB](mariadb.md) | those who write applications | `RETURNING`, sequences, `CREATE OR REPLACE` and more that MySQL lacks |
+| [AI agents](agents.md) | those who let agents work with FunDB | The MCP server with its tools and accounts, skills to install |
 | [Benchmarks](../bench/README.md), [cluster comparison](../bench/cluster/README.md), [scaling, tenants and many connections](../bench/scaling/README.md) | those who compare | Measurements, how they were made, what limits speed |
 | [Regression suite](../test/regression/README.md), [suites of MySQL and MariaDB](../test/mtr/README.md) | those who test | What is tested, how to run it, what still differs |
 

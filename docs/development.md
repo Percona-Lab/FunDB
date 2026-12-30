@@ -84,13 +84,16 @@ docker run -d --name my97 --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQ
 
 ```
 cmd/fundb           flags, start and stop
-internal/server     connections, logins
+cmd/fundb-mcp       the MCP server as a program of its own, for an agent's machine
+internal/server     connections, logins, metrics
+internal/agents     the MCP server: tools for AI agents, which speak to FunDB as a MySQL client
 internal/sql        everything about SQL
 internal/store      everything about keys and transactions
 internal/fdb        FoundationDB's C library for Go
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it
+skills              skills for AI agents that work with FunDB
 third_party         the FoundationDB submodule, never changed
 ```
 
@@ -108,6 +111,7 @@ third_party         the FoundationDB submodule, never changed
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
+| Monitoring | `digest.go` (statements without their values), `statements.go` (statistics, slow log, lock waits, `performance_schema`) |
 | Output | `show.go` (`SHOW`, `information_schema`), `errors.go`, `states.go` (SQLSTATE) |
 
 ### `internal/store`
@@ -122,6 +126,7 @@ third_party         the FoundationDB submodule, never changed
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
 | Ids and names | `autoinc.go`, `namelock.go` |
+| Counting | `uses.go` (per table and index), `usage.go` (work of a tenant), `status.go` |
 
 ### Names worth knowing
 

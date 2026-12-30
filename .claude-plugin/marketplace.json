@@ -1,0 +1,14 @@
+{
+  "name": "fundb",
+  "owner": {"name": "Percona Lab", "url": "https://github.com/Percona-Lab"},
+  "metadata": {"description": "Skills for working with FunDB, a MySQL-compatible database on FoundationDB"},
+  "plugins": [
+    {
+      "name": "fundb",
+      "description": "Develop applications for FunDB, move databases to it, find problems and run it",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/fundb-development", "./skills/fundb-troubleshooting", "./skills/fundb-migration", "./skills/fundb-operations"]
+    }
+  ]
+}

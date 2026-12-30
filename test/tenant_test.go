@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/client"
 
+	"github.com/Percona-Lab/FunDB/internal/agents"
 	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -169,6 +170,23 @@ func TestTenants(t *testing.T) {
 	usage := rows(t, op, "SELECT tenant_id, SUM(statements) > 0, SUM(rows_read) > 0, SUM(write_transactions) > 0, SUM(bytes_written) > 0, SUM(request_units) > 0 FROM information_schema.fundb_tenant_usage GROUP BY tenant_id ORDER BY 1")
 	if fmt.Sprint(usage) != "[1|1|1|1|1|1 2|1|1|1|1|1]" {
 		t.Errorf("usage: %v", usage)
+	}
+
+	// Agents of a tenant.
+	mcpAt := httptest.NewServer((&agents.HTTP{Dial: operating.Dial, Version: "test"}).Handler())
+	defer mcpAt.Close()
+	if a, err := agentAt(t, mcpAt.URL+"/mcp/Store", "ann", "one"); err != nil {
+		t.Error(err)
+	} else {
+		if got, failed := call(t, a, "tenants", nil); failed || !strings.Contains(got, `"tenant_name":"store"`) || strings.Contains(got, "news") {
+			t.Error(got)
+		}
+		if got, failed := call(t, a, "query", map[string]any{"sql": "SELECT v FROM d.t ORDER BY id LIMIT 1"}); failed || !strings.Contains(got, `[["shop"]]`) {
+			t.Error(got)
+		}
+	}
+	if _, err := agentAt(t, mcpAt.URL+"/mcp/store", "root", "secret"); err == nil {
+		t.Error("the operator is in a tenant")
 	}
 
 	// A tenant sees its own, in tables and as status variables, and metrics have all.

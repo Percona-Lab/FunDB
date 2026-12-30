@@ -819,6 +819,21 @@ connection, so that thousands of idle tenants cost only their entry in the list,
 **Dropping.** `DROP TENANT` marks the tenant. Servers see that within a second or so and end its connections; schema changes fail
 from the mark on. After 20 seconds, one `clearRange` removes the data, whatever its size. The usage stays.
 
+## Counting and monitoring
+
+Every server counts in its own memory what it does itself: statements by their text without values, use of tables and indexes, waits for locks, requests
+to FoundationDB. A tool such as Prometheus adds up the servers. Counters in the database would cost every statement a write, and tell nothing that
+the sum does not. The one exception is what a tenant has used, because its limit applies to all servers together: each server adds its part every
+five seconds.
+
+Counters that all cores change at once cost more than what they count. Therefore they exist eight times, a session uses one of the
+eight by its number, and reading adds them up. Point selects are as fast with the statistics as they were without, within what two runs differ.
+Numbers are lost when a server stops, and work that a server repeats after a conflict counts each time.
+
+`internal/agents` is the [MCP server](agents.md). Its tools are statements that any client could send, over a connection with the login of
+the agent's user, so privileges, limits and tenants need no second implementation. Inside of a server that connection is a pipe in memory instead of
+a socket, and it carries the address of the agent, for accounts that are bound to one.
+
 ## Limits and where they come from
 
 | Limit | Reason |
