@@ -91,6 +91,8 @@ type expr struct {
 	// param is set for a parameter, whose value need not have the type it had
 	// when the statement was planned.
 	param bool
+	// called is the name of the function that it is a call of.
+	called string
 	// listed is set for one of several values of an IN.
 	listed bool
 	// variable is set for a user variable.
@@ -559,11 +561,12 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 	// Quotients have more digits than their type tells, which count until they
 	// are shown.
 	round := t.kind == store.String || t.kind == store.Bytes || t.kind == store.JSON
-	return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
+	out := &expr{typ: t, src: -1, deps: depsOf(args)}
+	out.eval = func(e *env) (store.Value, error) {
 		if e == nil {
 			e = &env{}
 		}
-		base := len(e.stack)
+		base, size := len(e.stack), 0
 		for _, a := range args {
 			v, err := a.eval(e)
 			if err != nil || strict && v.IsNull() {
@@ -574,11 +577,21 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 				v = v.Rescale(a.scale)
 			}
 			e.stack = append(e.stack, v)
+			size += len(v.S)
+		}
+		// No text is longer than a client could get. Otherwise a few functions
+		// within each other could need all of the server's memory.
+		if round && size > 4*MaxAllowedPacket {
+			e.stack = e.stack[:base]
+			return e.tooLong(out.called), nil
 		}
 		v, err := f(e, e.stack[base:len(e.stack):len(e.stack)])
 		e.stack = e.stack[:base]
 		if err == errDivision {
 			return store.Value{}, e.byZero()
+		}
+		if len(v.S) > MaxAllowedPacket && round {
+			return e.tooLong(out.called), err
 		}
 		if v.K == store.String {
 			if t.kind == store.Bytes {
@@ -588,7 +601,8 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 			}
 		}
 		return v, err
-	}}
+	}
+	return out
 }
 
 var errDivision = mysql.NewError(1365, "Division by 0")
@@ -1535,13 +1549,15 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			t.notNull = t.notNull && a.notNull
 		}
 		t = s.connected(&expr{typ: t}, args).typ
-		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		joined := apply(t, true, args, func(a []store.Value) (store.Value, error) {
 			var b strings.Builder
 			for _, v := range a {
 				b.WriteString(v.String())
 			}
 			return store.StringValue(b.String()), nil
-		}), nil
+		})
+		joined.called = name
+		return joined, nil
 	case "length", "octet_length", "char_length", "character_length":
 		if err := count(1, 1); err != nil {
 			return nil, err
@@ -1560,7 +1576,11 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		if err := count(f.low, f.high); err != nil {
 			return nil, err
 		}
-		return s.connected(narrowed(name, args, f.compile(args)), args), nil
+		e := f.compile(args)
+		if e.called == "" && e.known == nil && !slices.Contains(args, e) {
+			e.called = name
+		}
+		return s.connected(narrowed(name, args, e), args), nil
 	}
 	if native(name) {
 		return nil, unsupported("the function " + x.FnName.O + "()")

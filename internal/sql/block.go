@@ -490,7 +490,7 @@ func (c *cond) key(op opcode.Op, left []*expr, vals [][]*expr) {
 
 func fieldName(f *ast.SelectField) string {
 	if f.AsName.O != "" {
-		return f.AsName.O
+		return strings.TrimLeft(f.AsName.O, " ")
 	}
 	if c, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn {
 		return c.Name.Name.O

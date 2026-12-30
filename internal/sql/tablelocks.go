@@ -311,7 +311,7 @@ func viewed(st *statement) bool {
 // changeLocked checks that a DDL statement may change a table while the session
 // has locked some.
 func (s *Session) changeLocked(schema, name string) error {
-	if s.locked == nil || s.temps.Table(schema, name) != nil {
+	if s.locked == nil || strings.HasPrefix(name, unfinished) || s.temps.Table(schema, name) != nil {
 		return nil
 	}
 	write, held := s.locked[[2]string{schema, name}]

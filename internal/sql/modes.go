@@ -41,8 +41,8 @@ var modeNames = []struct {
 	{"ONLY_FULL_GROUP_BY", 0}, {"NO_UNSIGNED_SUBTRACTION", 0}, {"NO_DIR_IN_CREATE", 0}, {"ANSI", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
 	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
 	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ALLOW_INVALID_DATES", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
-	{"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0}, {"TIME_TRUNCATE_FRACTIONAL", 0},
-	{"NO_AUTO_CREATE_USER", 0}, {"TIME_ROUND_FRACTIONAL", 0}, // of MariaDB
+	{"NO_AUTO_CREATE_USER", 0}, {"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0}, {"TIME_TRUNCATE_FRACTIONAL", 0},
+	{"TIME_ROUND_FRACTIONAL", 0}, // of MariaDB, like NO_AUTO_CREATE_USER
 }
 
 const traditional = "TRADITIONAL,STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
@@ -62,9 +62,14 @@ func parseModes(text string, maria bool) (*modes, error) {
 			for _, n := range strings.Split(traditional, ",") {
 				set[n] = true
 			}
+			if maria {
+				set["NO_AUTO_CREATE_USER"] = true
+			}
 		case "ANSI":
 			for _, n := range strings.Split("REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ONLY_FULL_GROUP_BY,ANSI", ",") {
-				set[n] = true
+				if n != "ONLY_FULL_GROUP_BY" || !maria {
+					set[n] = true
+				}
 			}
 		case "PAD_CHAR_TO_FULL_LENGTH":
 			return nil, unsupported("the SQL mode " + name)
@@ -130,7 +135,7 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 		err = x.session.noFloat(c, v, row, err)
 	}
 	if err == nil && c.Type == store.TimestampType {
-		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > math.MaxInt32) {
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
 			err = incorrect("datetime", c, v, row)
 		}
 	}
@@ -152,7 +157,7 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	}
 	out = nearest(c, v)
 	if c.Type == store.TimestampType {
-		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > math.MaxInt32) {
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
 			out = implicitDefault(c)
 		}
 	}
@@ -367,4 +372,12 @@ func modesOf(n uint64) string {
 		}
 	}
 	return strings.Join(out, ",")
+}
+
+// lastTimestamp is the latest that a column of type TIMESTAMP can hold.
+func (s *Session) lastTimestamp() int64 {
+	if s.maria() {
+		return math.MaxUint32
+	}
+	return math.MaxInt32
 }

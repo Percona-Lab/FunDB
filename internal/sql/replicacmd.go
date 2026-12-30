@@ -393,7 +393,7 @@ func (s *Session) replicaStatus(name string, named, binary bool) (*mysql.Result,
 	if err != nil {
 		return nil, err
 	}
-	if err := a.needGlobal("SUPER, REPLICATION CLIENT", store.Super|store.ReplicationClient); err != nil {
+	if err := a.needGlobal("SUPER, REPLICATION CLIENT", store.Super|store.ReplicationClient); err != nil && !a.dynamic(slaveMonitor) {
 		return nil, err
 	}
 	list, _, err := s.db.Replication()

@@ -205,6 +205,9 @@ func (x *execution) numeric(v store.Value) error {
 
 // tooLong returns NULL with a warning for texts a client could not get.
 func (x *execution) tooLong(function string) store.Value {
+	if x == nil {
+		return store.Value{}
+	}
 	x.warn("Warning", mysql.ER_WARN_ALLOWED_PACKET_OVERFLOWED, "Result of "+function+"() was larger than max_allowed_packet ("+itoa(MaxAllowedPacket)+") - truncated")
 	return store.Value{}
 }

@@ -458,3 +458,15 @@ func (a *Account) GrantRoutine(schema, kind, name string, p Privilege) {
 	}
 	a.Routines[schema][routineKey(kind, name)] |= p
 }
+
+// IsRole tells whether it was made by CREATE ROLE, as far as one can see: it has
+// no password and is locked.
+func (a *Account) IsRole() bool { return a.Locked && a.Expired && len(a.Hash) == 0 }
+
+// Hold gives a role to an account, which may pass it on if admin is set.
+func (a *Account) Hold(role AccountName, admin bool) {
+	if a.Roles == nil {
+		a.Roles = map[AccountName]bool{}
+	}
+	a.Roles[role] = a.Roles[role] || admin
+}

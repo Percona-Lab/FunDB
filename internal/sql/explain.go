@@ -62,7 +62,7 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 		at := len(e.rows)
 		e.block(b, "SIMPLE")
 		for i := at; i < len(e.rows); i++ {
-			if t := e.rows[i][1].S; t == "SIMPLE" || t == "PRIMARY" {
+			if t := e.rows[i][1].S; !s.maria() && (t == "SIMPLE" || t == "PRIMARY") {
 				e.rows[i][1] = store.StringValue(what)
 			}
 		}
@@ -86,7 +86,17 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 		}
 	}
 	e.rest()
-	return s.list(fixed("id# select_type table partitions type possible_keys key key_len ref rows# filtered Extra", e.rows), &ast.ShowStmt{}, tx, binary)
+	names := "id# select_type table partitions type possible_keys key key_len ref rows# filtered Extra"
+	if s.maria() {
+		names = "id# select_type table type possible_keys key key_len ref rows# Extra"
+		for i, r := range e.rows {
+			if r[11].IsNull() {
+				r[11] = store.StringValue("")
+			}
+			e.rows[i] = append(append(r[:3:3], r[4:10]...), r[11])
+		}
+	}
+	return s.list(fixed(names, e.rows), &ast.ShowStmt{}, tx, binary)
 }
 
 func (e *explainer) rest() {

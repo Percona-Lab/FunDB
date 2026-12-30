@@ -384,17 +384,16 @@ func defineClockFunctions() {
 			}
 			return store.StringValue(f[i])
 		}),
-		"convert_tz": nullable(3, 3, typ{kind: store.Datetime, scale: 6}, func(a values) store.Value {
-			v, ok := asTime(a[0])
-			from, ok1 := zoneNamed(a[1].String())
-			to, ok2 := zoneNamed(a[2].String())
-			if !ok || !ok1 || !ok2 || v.IsZeroDate() {
-				return store.Value{}
+		"convert_tz": {3, 3, func(args []*expr) *expr {
+			t := typ{kind: store.Datetime, scale: min(args[0].scale, 6)}
+			if known := args[0].known; known != nil && args[0].isText() {
+				_, fraction, _ := strings.Cut(known.S, ".")
+				t.scale = min(len(fraction), 6)
+			} else if args[0].isText() || args[0].kind == store.Float {
+				t.scale = 6
 			}
-			t := v.Time()
-			at := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), from).In(to)
-			return store.DatetimeValue(time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC), int(v.Scale))
-		}),
+			return apply(t, true, args, func(a []store.Value) (store.Value, error) { return convertZone(a, t.scale), nil })
+		}},
 	}
 	clockFunctions["time_to_sec"] = nullable(1, 1, typ{kind: store.Int}, func(a values) store.Value {
 		t, ok := asClock(a[0])
@@ -740,4 +739,16 @@ func kindName(k store.Kind) string {
 		return "TIME"
 	}
 	return "DATETIME"
+}
+
+func convertZone(a []store.Value, scale int) store.Value {
+	v, ok := asTime(a[0])
+	from, ok1 := zoneNamed(a[1].String())
+	to, ok2 := zoneNamed(a[2].String())
+	if !ok || !ok1 || !ok2 || v.IsZeroDate() {
+		return store.Value{}
+	}
+	t := v.Time()
+	at := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), from).In(to)
+	return store.DatetimeValue(time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC), scale)
 }

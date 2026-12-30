@@ -208,6 +208,11 @@ func (n *spLoop) run(r *spRun) (spFlow, error) {
 				return spFlow{}, err
 			}
 		}
+		if n.step != nil {
+			if _, err := n.step.run(r); err != nil {
+				return spFlow{}, err
+			}
+		}
 		if err := r.s.interrupted(); err != nil {
 			return spFlow{}, err
 		}
@@ -264,6 +269,9 @@ func (n spSet) run(r *spRun) (spFlow, error) {
 	v, err := r.eval(n.value)
 	if err != nil {
 		return spFlow{}, err
+	}
+	if n.bound && v.IsNull() {
+		return spFlow{}, mysql.NewDefaultError(mysql.ER_BAD_NULL_ERROR, "[target_bound]")
 	}
 	if n.column >= 0 {
 		c := r.f.table.Columns[n.column]

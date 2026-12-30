@@ -395,7 +395,11 @@ func (s *Session) storedAs(name string) (store.Collation, bool) {
 }
 
 func (s *Session) databaseCollation(options []*ast.DatabaseOption) (coll store.Collation, err error) {
-	coll = s.defaultCollation()
+	server, err := s.systemVar("collation_server", false)
+	if err != nil {
+		return 0, err
+	}
+	coll, _ = s.collationFor(server.String())
 	for _, o := range options {
 		if o.Tp != ast.DatabaseOptionCharset && o.Tp != ast.DatabaseOptionCollate {
 			continue // encryption and the like
@@ -426,7 +430,7 @@ func accepted(charsetOrCollation string) bool {
 func knownEngine(name string) bool {
 	switch strings.ToLower(name) {
 	case "", "default", "innodb", "myisam", "memory", "heap", "merge", "mrg_myisam", "csv", "archive", "blackhole", "federated", "performance_schema",
-		"ndb", "ndbcluster", "rocksdb", "tokudb", "aria", "xtradb", strings.ToLower(engineName):
+		"ndb", "ndbcluster", "rocksdb", "tokudb", "aria", "maria", "xtradb", strings.ToLower(engineName):
 		return true
 	}
 	return false
@@ -471,7 +475,8 @@ func (o *tableSettings) read(options []*ast.TableOption) error {
 			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows, ast.TableOptionCheckSum,
 			ast.TableOptionPackKeys, ast.TableOptionDelayKeyWrite, ast.TableOptionKeyBlockSize, ast.TableOptionStatsSamplePages,
 			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull,
-			ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize:
+			ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize,
+			ast.TableOptionTransactional, ast.TableOptionPageChecksum, ast.TableOptionTableCheckSum:
 			// Hints for other storage engines; there is only one here.
 		case ast.TableOptionEngineAttribute:
 			if x.StrValue != "" {
@@ -662,7 +667,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 			col.Collation = o.coll
 		}
 		if len(col.Name) == 0 {
-			col.Name = "Name_exp_" + itoa(i+1)
+			col.Name = s.unnamed() + itoa(i+1)
 		}
 		settings.extra = append(settings.extra, col)
 	}
@@ -1206,6 +1211,9 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		}
 		if c.Type == store.EnumType && !v.IsText() {
 			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
+		}
+		if c.Type.IsTime() && !v.IsText() && v.String() == "0" {
+			v = store.StringValue("0000-00-00")
 		}
 		// Constants must fit in any mode; only the zero date depends on it.
 		zero := v.K == store.String && c.Type.IsTime()

@@ -298,7 +298,11 @@ func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 		}
 		for i, e := range row {
 			if len(lists) == 0 {
-				cols = append(cols, sourceColumn{typ: e.typ, name: "column_" + itoa(i)})
+				name := "column_" + itoa(i)
+				if p.session.maria() {
+					name = p.session.valueName(r.Values[i])
+				}
+				cols = append(cols, sourceColumn{typ: e.typ, name: name})
 			} else {
 				cols[i].typ = merge(cols[i].typ, e.typ)
 			}

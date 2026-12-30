@@ -75,6 +75,7 @@ type Session struct {
 	collation    string          // as SET NAMES gave it
 	text         store.Collation // the one that is used for it
 	diag         []diagnostic
+	last         [2]int64    // warnings and errors of the statement before this one
 	counts       []int64     // for SHOW STATUS, like counterNames
 	large        atomic.Bool // the statement uses several cores, see gate
 	canQueue     bool        // it can start over, so it may have to wait for others
@@ -510,6 +511,12 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 		}
 	}
 	if !readsDiagnostics(st.node) {
+		s.last = [2]int64{int64(len(s.diag)), 0}
+		for _, d := range s.diag {
+			if d.level == "Error" {
+				s.last[1]++
+			}
+		}
 		s.diag = nil
 	}
 	before := s.names

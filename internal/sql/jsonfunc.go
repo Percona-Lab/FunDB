@@ -338,22 +338,7 @@ func init() {
 			return store.StringValue(jsonTypeName(doc)), err
 		}),
 		"json_extract": jsonFunction("json_extract", 2, many, 1, jsonType, jsonExtract),
-		"json_unquote": jsonFunction("json_unquote", 1, 1, 1, text, func(c *jsonCall) (store.Value, error) {
-			v := c.vals[0]
-			if v.K == store.JSON {
-				doc, err := c.doc(0)
-				return store.StringValue(jsonUnquote(doc)), err
-			}
-			s := v.String()
-			if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
-				return store.StringValue(s), nil
-			}
-			x, err := c.doc(0)
-			if err != nil {
-				return store.Value{}, err
-			}
-			return store.StringValue(jsonUnquote(x)), nil
-		}),
+		"json_unquote": jsonFunction("json_unquote", 1, 1, 1, text, unquoteJSON),
 		"json_quote": jsonFunction("json_quote", 1, 1, 1, text, func(c *jsonCall) (store.Value, error) {
 			if !c.vals[0].IsText() {
 				return store.Value{}, mysql.NewError(1210, "Incorrect type for argument 1 in function json_quote.")
@@ -531,4 +516,21 @@ func init() {
 		functions[name] = f
 	}
 	functions["json_merge"] = functions["json_merge_preserve"]
+}
+
+func unquoteJSON(c *jsonCall) (store.Value, error) {
+	v := c.vals[0]
+	if v.K == store.JSON {
+		doc, err := c.doc(0)
+		return store.StringValue(jsonUnquote(doc)), err
+	}
+	s := v.String()
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return store.StringValue(s), nil
+	}
+	x, err := c.doc(0)
+	if err != nil {
+		return store.Value{}, err
+	}
+	return store.StringValue(jsonUnquote(x)), nil
 }

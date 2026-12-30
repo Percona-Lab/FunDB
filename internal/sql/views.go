@@ -117,7 +117,7 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	src := &source{}
 	if err := src.columnsOf(b, def.View.Columns); err != nil {
 		if x.Cols == nil { // MySQL makes such names unique
-			err = nameApart(b, src)
+			err = nameApart(b, src, s.unnamed())
 			for first := b; err == nil && len(first.sources) == 1 && first.sources[0].parts != nil; { // a UNION
 				first = first.sources[0].parts[0].block
 				for i, o := range first.out {
@@ -135,7 +135,7 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	def.View.Columns = nil
 	for i, col := range src.cols {
 		if len([]rune(col.name)) > 64 {
-			col.name = "Name_exp_" + itoa(i+1)
+			col.name = s.unnamed() + itoa(i+1)
 			def.View.Listed = true
 		}
 		d := withDefault(s.modes, columnFor(col.name, col.typ))
@@ -168,16 +168,16 @@ func (s *Session) createView(x *ast.CreateViewStmt) (*mysql.Result, error) {
 	return ok(0, 0), nil
 }
 
-func nameApart(b *block, src *source) error {
+func nameApart(b *block, src *source, prefix string) error {
 	src.cols = nil
 	at := func(name string, below int) int {
 		return slices.IndexFunc(b.out[:below], func(o *output) bool { return strings.EqualFold(o.name, name) })
 	}
 	rename := func(o *output) {
 		for n, base := 0, o.name; ; n++ {
-			name := "Name_exp_" + base
+			name := prefix + base
 			if n > 0 {
-				name = "Name_exp_" + itoa(n) + "_" + base
+				name = prefix + itoa(n) + "_" + base
 			}
 			if at(name, len(b.out)) < 0 {
 				o.name = name

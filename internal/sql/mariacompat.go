@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -197,7 +199,7 @@ func quoteNames(query string, mode pmysql.SQLMode) string {
 func mariaVariables() {
 	add := func(name string, v sysVar) {
 		if sysVars[name] == nil {
-			v.maria = true
+			v.in = []store.Compat{store.MariaDB}
 			sysVars[name] = &v
 		}
 	}
@@ -209,10 +211,11 @@ func mariaVariables() {
 		"in_predicate_conversion_threshold": 1000, "expensive_subquery_limit": 100, "join_cache_level": 2, "join_buffer_space_limit": 2097152, "max_rowid_filter_size": 131072,
 		"max_recursive_iterations": 1000, "analyze_max_length": math.MaxUint32, "column_compression_threshold": 100, "log_slow_rate_limit": 1, "progress_report_time": 5, "query_cache_size": 0,
 		"query_cache_limit": 1048576, "query_cache_min_res_unit": 4096, "rowid_merge_buff_size": 8388608, "tmp_memory_table_size": 16777216, "tmp_disk_table_size": math.MaxUint64,
-		"mrr_buffer_size": 262144, "binlog_commit_wait_count": 0, "binlog_commit_wait_usec": 100000} {
+		"mrr_buffer_size": 262144, "max_session_mem_used": math.MaxInt64, "max_open_cursors": 50, "innodb_stats_persistent_sample_pages": 20, "myisam_sort_buffer_size": 134216704, "myisam_repair_threads": 1,
+		"idle_transaction_timeout": 0, "idle_readonly_transaction_timeout": 0, "idle_write_transaction_timeout": 0, "gtid_domain_id": 0, "max_password_errors": math.MaxUint32, "max_delayed_threads": 20, "binlog_commit_wait_count": 0, "binlog_commit_wait_usec": 100000} {
 		add(name, sysVar{value: plainNumber(value), kind: 'n', high: math.MaxUint64})
 	}
-	for name, on := range map[string]uint64{"check_constraint_checks": 1, "query_cache_wlock_invalidate": 0, "binlog_annotate_row_events": 1, "log_slow_query": 0} {
+	for name, on := range map[string]uint64{"check_constraint_checks": 1, "query_cache_wlock_invalidate": 0, "binlog_annotate_row_events": 1, "log_slow_query": 0, "innodb_stats_persistent": 1, "old_passwords": 0} {
 		add(name, sysVar{value: plainNumber(on), kind: 'b'})
 	}
 	for name, value := range map[string]string{"analyze_sample_percentage": "100.000000", "log_slow_query_time": "10.000000"} {
@@ -225,4 +228,26 @@ func mariaVariables() {
 		"have_dynamic_loading": "NO", "have_rtree_keys": "NO", "have_symlink": "DISABLED"} {
 		add(name, sysVar{value: store.StringValue(value), fixed: true, scope: 'g'})
 	}
+}
+
+// unnamed begins the names given to columns of expressions that have none of
+// their own.
+func (s *Session) unnamed() string {
+	if s.maria() {
+		return "My_exp_"
+	}
+	return "Name_exp_"
+}
+
+// valueName is the name of a column of VALUES in MariaDB: the first row's text.
+func (s *Session) valueName(e ast.ExprNode) string {
+	if v, isValue := e.(*driver.ValueExpr); isValue {
+		if x, err := literal(v); err == nil {
+			if x.IsNull() {
+				return "NULL"
+			}
+			return x.String()
+		}
+	}
+	return s.expression(expressionText(e))
 }

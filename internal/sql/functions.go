@@ -36,6 +36,12 @@ type values = []store.Value
 
 // textFunction returns text, or NULL if an argument is NULL.
 func textFunction(low, high int, f func(a []store.Value) string) function {
+	return growing(low, high, nil, f)
+}
+
+// growing is for functions whose result can be much longer than their arguments;
+// size tells how long it will be.
+func growing(low, high int, size func(a []store.Value) int64, f func(a []store.Value) string) function {
 	return function{low, high, func(args []*expr) *expr {
 		t := textOf(args)
 		t.notNull = true
@@ -43,7 +49,14 @@ func textFunction(low, high int, f func(a []store.Value) string) function {
 			t.length += a.chars()
 			t.notNull = t.notNull && a.notNull
 		}
-		return apply(t, true, args, func(a []store.Value) (store.Value, error) { return store.StringValue(f(a)), nil })
+		var out *expr
+		out = applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			if size != nil && size(a) > MaxAllowedPacket {
+				return e.tooLong(out.called), nil
+			}
+			return store.StringValue(f(a)), nil
+		})
+		return out
 	}}
 }
 
@@ -238,7 +251,13 @@ func init() { // the table refers to functions that refer to it
 		"substring_index": textFunction(3, 3, func(a values) string {
 			return substringIndex(a[0].String(), a[1].String(), whole(a[2]))
 		}),
-		"replace": textFunction(3, 3, func(a values) string {
+		"replace": growing(3, 3, func(a values) int64 {
+			s, from, to := a[0].String(), a[1].String(), a[2].String()
+			if from == "" || len(to) <= len(from) {
+				return 0
+			}
+			return int64(len(s)) + int64(strings.Count(s, from))*int64(len(to)-len(from))
+		}, func(a values) string {
 			if a[1].String() == "" {
 				return a[0].String()
 			}
@@ -1057,7 +1076,7 @@ func native(name string) bool {
 		}
 	}
 	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length "+
-		"load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format format_bytes format_pico_time point linestring polygon "+
+		"load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format point linestring polygon "+
 		"multipoint multilinestring multipolygon geometrycollection geomcollection name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
 }
 

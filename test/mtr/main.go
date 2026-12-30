@@ -31,7 +31,7 @@ var (
 	fundbDSN = flag.String("fundb", "root@tcp(127.0.0.1:3306)/", "FunDB server")
 	mysqlDSN = flag.String("mysql", "root@tcp(127.0.0.1:3307)/", "MySQL server")
 	suite    = flag.String("suite", "mysql-test", "directory with t and include")
-	out      = flag.String("o", "", "file for the differences: test, line, kind, code, message, statement")
+	out      = flag.String("o", "", "file for the differences: test, line, kind, code, message, statement, and what FunDB and the server have where they begin to differ")
 	limit    = flag.Duration("time", 60*time.Second, "time per test")
 	verbose  = flag.Bool("v", false, "print each difference with both results")
 	shard    = flag.String("shard", "", "i/n: run only the i-th of n parts of the tests, from 0")
@@ -539,13 +539,31 @@ func (t *tester) statement(no int, q string) {
 		return
 	}
 	for _, c := range collate.FindAllString(q, -1) {
-		if l := strings.ToLower(c); !strings.Contains(l, "utf8mb4_0900") && !strings.Contains(l, "utf8mb4_bin") && !strings.HasSuffix(l, "binary") {
+		if l := strings.ToLower(c); !strings.Contains(l, "utf8mb4_0900") && !strings.Contains(l, "uca1400_ai_ci") && !strings.Contains(l, "utf8mb4_bin") && !strings.HasSuffix(l, "binary") {
 			return
 		}
 	}
 	m := t.m.run(t.conn, q)
 	f := t.f.run(t.conn, q)
 	t.compare(no, q, m, f)
+}
+
+// apart returns the part of two results around the first difference.
+func apart(a, b []string) (string, string) {
+	n := 0
+	for n < min(len(a), len(b)) && a[n] == b[n] {
+		n++
+	}
+	at := func(l []string) []rune { return []rune(strings.Join(l[min(n, len(l)):min(n+1, len(l))], "")) }
+	x, y := at(a), at(b)
+	i := 0
+	for i < min(len(x), len(y)) && x[i] == y[i] {
+		i++
+	}
+	part := func(r []rune, rows int) string {
+		return fmt.Sprintf("%d rows: %s", rows, string(r[max(0, min(len(r), i-30)):min(len(r), i+90)]))
+	}
+	return part(x, len(a)), part(y, len(b))
 }
 
 func (t *tester) compare(no int, q string, m, f result) {
@@ -585,8 +603,17 @@ func (t *tester) compare(no int, q string, m, f result) {
 		msg = fmt.Sprint(m.code, " ", m.msg)
 	}
 	flat := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+	var own, other string // where they begin to differ
+	switch kind {
+	case "rows":
+		own, other = apart(f.rows, m.rows)
+	case "names":
+		own, other = apart(f.cols, m.cols)
+	case "code":
+		other = m.msg
+	}
 	if t.diffs != nil {
-		fmt.Fprintf(t.diffs, "%s\t%d\t%s\t%d\t%s\t%s\n", t.name, no, kind, f.code, flat.Replace(msg), flat.Replace(q))
+		fmt.Fprintf(t.diffs, "%s\t%d\t%s\t%d\t%s\t%s\t%s\t%s\n", t.name, no, kind, f.code, flat.Replace(msg), flat.Replace(q), flat.Replace(own), flat.Replace(other))
 	}
 	if *verbose {
 		show := func(r result) string {

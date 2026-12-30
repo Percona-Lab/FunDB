@@ -25,7 +25,9 @@ func (p *spParser) fromMariaDB(t token) *custom {
 	case t.is("EXECUTE") && p.accept("IMMEDIATE"):
 		return p.executeImmediate()
 	case t.is("BEGIN") && p.accept("NOT", "ATOMIC"):
-		return p.notAtomic()
+		return p.notAtomic("BEGIN ", p.peek().at)
+	case t.isOne("IF", "FOR", "LOOP", "WHILE", "REPEAT"):
+		return p.notAtomic("", t.at)
 	case t.is("ALTER") && p.accept("TABLE", "IF", "EXISTS"):
 		return p.changeExisting(2)
 	case t.is("RENAME") && (p.accept("TABLE", "IF", "EXISTS") || p.accept("TABLES", "IF", "EXISTS")):
@@ -208,12 +210,14 @@ func (s *Session) mayReplace(schema, name string) error {
 	return s.referenced([][2]string{{schema, name}})
 }
 
+// unfinished begins the name of a table that will replace another.
+const unfinished = "#new-"
+
 // replaceFrom runs CREATE OR REPLACE TABLE ... SELECT. The old table is there,
 // also for the query, until the new one is complete.
 func (s *Session) replaceFrom(x *ast.CreateTableStmt, schema, name string) (*mysql.Result, error) {
-	const other = "#new-"
 	own := *x
-	own.Table = &ast.TableName{Schema: ast.NewCIStr(schema), Name: ast.NewCIStr(other + s.uniqueName())}
+	own.Table = &ast.TableName{Schema: ast.NewCIStr(schema), Name: ast.NewCIStr(unfinished + s.uniqueName())}
 	s.replacing = false
 	res, err := s.createTable(&own)
 	if err != nil {
@@ -325,14 +329,14 @@ func (p *spParser) executeImmediate() *custom {
 	})
 }
 
-// notAtomic parses BEGIN NOT ATOMIC ... END, which runs a compound statement
-// without a stored procedure.
-func (p *spParser) notAtomic() *custom {
+// notAtomic parses BEGIN NOT ATOMIC ... END or a loop or IF, which runs without a
+// stored procedure. The text after start, which has been read, begins at.
+func (p *spParser) notAtomic(start string, at int) *custom {
 	if p.s.names != nil {
 		p.syntax()
 	}
-	own := newSpParser(p.s, "BEGIN "+p.text[p.peek().at:])
-	shift := p.peek().at - len("BEGIN ")
+	own := newSpParser(p.s, start+p.text[at:])
+	shift := at - len(start)
 	own.prog = &spProgram{kind: store.Procedure}
 	own.push()
 	if err := own.parse(func() { own.body() }); err != nil {
@@ -343,7 +347,7 @@ func (p *spParser) notAtomic() *custom {
 	}
 	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
 		if s.inner != nil || len(s.calls) > 0 {
-			return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "BEGIN NOT ATOMIC is not possible inside a stored program")
+			return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "compound statements are not possible inside a prepared statement of a stored program")
 		}
 		f := &spFrame{spProgram: own.prog}
 		f.start()

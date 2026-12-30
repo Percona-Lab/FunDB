@@ -91,6 +91,23 @@ func (s *Session) list(l *listing, x *ast.ShowStmt, tx *store.Txn, binary bool) 
 			return boolean(match(e.rows[0][0].String())), nil
 		}}})
 	}
+	if x.Where != nil && hasSubquery(x.Where) { // tables, too
+		var (
+			catalog *store.Catalog
+			err     error
+		)
+		if tx == nil {
+			if tx, catalog, err = s.snapshot(); err == nil {
+				defer tx.Rollback()
+			}
+		} else {
+			catalog, err = tx.Catalog()
+		}
+		if err != nil {
+			return nil, toMySQL(err)
+		}
+		c.catalog, c.access = s.temps.View(catalog), s.accessIn(catalog)
+	}
 	if x.Where != nil {
 		var err error
 		if conds, err = c.conjuncts(conds, x.Where); err != nil {
@@ -710,6 +727,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return s.session.tenantUsage()
 	case "PROCESSLIST":
 		return fixed("ID# USER HOST DB COMMAND TIME# STATE INFO", s.session.processes(true)), nil
+	case "GLOBAL_STATUS", "SESSION_STATUS", "GLOBAL_VARIABLES", "SESSION_VARIABLES":
+		if s.session.maria() {
+			return s.session.settingRows(name, true), nil
+		}
 	case "ENGINES":
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
 			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
@@ -933,4 +954,25 @@ var emptyInformation = map[string]string{
 	"PARAMETERS": "SPECIFIC_CATALOG SPECIFIC_SCHEMA SPECIFIC_NAME ORDINAL_POSITION# PARAMETER_MODE PARAMETER_NAME DATA_TYPE CHARACTER_MAXIMUM_LENGTH# " +
 		"CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME COLLATION_NAME DTD_IDENTIFIER ROUTINE_TYPE",
 	"VIEWS": "TABLE_CATALOG TABLE_SCHEMA TABLE_NAME VIEW_DEFINITION CHECK_OPTION IS_UPDATABLE DEFINER SECURITY_TYPE CHARACTER_SET_CLIENT COLLATION_CONNECTION",
+}
+
+// settingRows returns the tables {GLOBAL|SESSION}_{STATUS|VARIABLES}, which are
+// in performance_schema and, for MariaDB, in information_schema.
+func (s *Session) settingRows(table string, upper bool) *listing {
+	global, what := strings.EqualFold(table[:6], "global"), strings.ToUpper(table[strings.IndexByte(table, '_')+1:])
+	var rows []store.Row
+	if what == "STATUS" {
+		rows = s.statusRows(global)
+	} else {
+		for name, v := range s.variables(global) {
+			rows = append(rows, listed(name, v.String()))
+		}
+		slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
+	}
+	if upper {
+		for _, r := range rows {
+			r[0] = store.StringValue(strings.ToUpper(r[0].S))
+		}
+	}
+	return fixed("VARIABLE_NAME VARIABLE_VALUE", rows)
 }

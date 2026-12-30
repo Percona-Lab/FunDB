@@ -1,0 +1,80 @@
+# Compatibility modes
+
+MySQL 9.7, MySQL 8.0 and MariaDB differ in what they report, allow and return. A FunDB instance follows one of them:
+
+| Mode | Follows | Reports as its version |
+|---|---|---|
+| `mysql9.7`, the default | MySQL 9.7.4 | `9.7.4-FunDB-0.1.0` |
+| `mysql8.0` | MySQL 8.0.46 | `8.0.46-FunDB-0.1.0` |
+| `mariadb` | MariaDB 13.1.2 | `13.1.2-MariaDB-FunDB-0.1.0` |
+
+```sql
+SET GLOBAL fundb_compatibility = 'mariadb';                         -- this instance
+CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY '...' COMPATIBILITY 'mysql8.0';
+ALTER TENANT shop COMPATIBILITY 'mariadb';
+SELECT @@fundb_compatibility, VERSION();
+```
+
+`fundb -compatibility mariadb` does the same as `SET GLOBAL` when a server starts.
+
+* The mode belongs to the instance, not to a server or a connection. It is stored, and other servers follow within 3 seconds.
+* Each [tenant](operations.md#tenants) has its own. A new one gets that of the operator's instance unless `COMPATIBILITY` says otherwise.
+* Connections keep the mode in which they began.
+
+**Choose the mode before you create tables.** The data stay the same when you change it, but some things are fixed when a table is
+created: its default collation, whether `JSON` is a type of its own, and the names of constraints. Values of stored generated columns
+and of functional indexes are computed in the mode of the session that writes the row. An expression that has another result in the
+new mode, such as a quotient or a JSON text, then has old and new results side by side.
+
+## What the mode changes
+
+### MySQL 8.0
+
+The differences from 9.7 are small. In `mysql8.0`:
+
+* Foreign keys get error messages and generated names as 8.0 has them, and may refer to a key that is not unique.
+* Text that is no number is a truncated value for a `FLOAT` or `DOUBLE` column, not an incorrect one.
+* Dates are compared with malformed text in the way of 8.0: other warnings, and fewer errors.
+* Quotients of decimal numbers have 8.0's number of digits.
+* With `sql_generate_invisible_primary_key`, a table gets the invisible key also if it has a unique key without `NULL`.
+* `@@default_authentication_plugin` exists.
+
+### MariaDB
+
+| | `mariadb` | MySQL modes |
+|---|---|---|
+| Default `sql_mode` | without `ONLY_FULL_GROUP_BY`, `NO_ZERO_DATE` and `NO_ZERO_IN_DATE` | with them |
+| Default collation | `utf8mb4_uca1400_ai_ci`, which ignores spaces at the end | `utf8mb4_0900_ai_ci`, which counts them |
+| New accounts log in with | `mysql_native_password` | `caching_sha2_password` |
+| `JSON` columns | text with `CHECK (json_valid(...))`, returned as it was written | a type of its own; keys sorted, spaces normalized |
+| Malformed JSON in a function | `NULL` and a warning | an error |
+| `SHOW CREATE TABLE`, `information_schema` | in MariaDB's form: `int(11)`, `current_timestamp()`, fewer parentheses, `CONSTRAINT_1`, foreign keys named `1`, `2` | in MySQL's |
+| Fractions of a second that do not fit | cut off, unless `sql_mode` has `TIME_ROUND_FRACTIONAL` | rounded, unless it has `TIME_TRUNCATE_FRACTIONAL` |
+| `&`, `\|`, `^`, `~`, `<<`, `>>` on binary strings | on numbers | on the bytes |
+| A `CHECK` that fails | error 4025 | error 3819 |
+| Error numbers | MariaDB's, where they differ: 1901, 1969, 1005 ... | MySQL's |
+| `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
+| `TEXT` and `BLOB` columns | can have constant defaults | need an expression in parentheses |
+| Words such as `rank`, `system`, `lead` | usable as names | reserved |
+| Variables such as `query_cache_type`, `check_constraint_checks`, `old_mode` | known | unknown |
+| Comments `/*!50701 ... */` to `/*!99999 ... */` | not run, as they are for MySQL | run up to the version of the mode |
+| Comments `/*M! ... */` | run up to MariaDB 13.1 | not run |
+
+## What is the same in all modes
+
+* **Features that do not get in the way of the other database.** `RETURNING`, sequences and the other [additions from MariaDB](mariadb.md)
+  work in the MySQL modes too; `JSON_TABLE`, `LATERAL`, roles as MySQL has them, functional indexes and invisible primary keys work in `mariadb`.
+* `MD5()` and `SHA1()`, which MySQL 9.7 has moved to a component, are built in.
+* The collation `utf8mb4_uca1400_ai_ci` orders characters by the Unicode version of `utf8mb4_0900_ai_ci`. Characters added to Unicode
+  since then can sort otherwise than in MariaDB.
+* The [binary log](replication.md#mysql-as-a-replica-of-fundb) is that of MySQL 8.4 whatever the mode, so that a MySQL server can replicate from an
+  instance in MariaDB mode. Types, defaults and names of constraints are translated.
+* Transactions, locks, limits and speed.
+
+## How it is tested
+
+Each mode is compared with the real server: with FunDB's own scripts, whose expected results
+come from MySQL 9.7.4, MySQL 8.0.46 and MariaDB 13.1.2, and with the
+[test suites of the three servers](../test/mtr/README.md), statement by statement.
+
+@@RESULTS@@

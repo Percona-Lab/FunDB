@@ -307,7 +307,7 @@ func assignTime(c *store.Column, v store.Value, row int) (store.Value, error) {
 	}
 	if ok && c.Type == store.TimestampType && !d.IsZeroDate() {
 		s := d.Time().Unix()
-		ok = d.IsRealDate() && s > -day && s <= math.MaxInt32+day // see assignIn
+		ok = d.IsRealDate() && s > -day && s <= math.MaxUint32+day // see assignIn
 	}
 	if !ok {
 		what := "datetime"

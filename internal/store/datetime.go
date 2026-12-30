@@ -57,7 +57,7 @@ func (v Value) datetimeText() string {
 	}
 	s += fmt.Sprintf(" %02d:%02d:%02d", f[3], f[4], f[5])
 	if v.Scale > 0 {
-		s += fmt.Sprintf(".%06d", f[6])[:v.Scale+1]
+		s += fmt.Sprintf(".%06d", f[6])[:min(v.Scale, 6)+1]
 	}
 	return s
 }

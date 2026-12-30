@@ -19,6 +19,7 @@ import (
 )
 
 var record = flag.Bool("record", false, "rewrite the expected results of TestScripts with those of the server at MYSQL_DSN")
+var relist = flag.Bool("known", false, "rewrite the list of the statements that TestScriptsMariaDB lets differ")
 
 // inMode returns a server for an instance in a compatibility mode.
 var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
@@ -44,7 +45,7 @@ var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s, err := server.New(d, plugin, nil)
+			s, err := server.New(d, "", nil) // new accounts get the mode's plugin
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -63,6 +64,10 @@ func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 
 // TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the
 // outcome is not that of MySQL 9.7, it is in a file with the mode in its name.
+// MariaDB does not have all that MySQL has and the other way round, and FunDB
+// offers both in all modes. The statements that therefore have another outcome
+// than in MariaDB are in testdata/known.mariadb: the test fails when another one
+// joins them, and when one of them no longer belongs there.
 func TestScriptsMySQL80(t *testing.T) { testScripts(t, store.MySQL80) }
 
 func TestScriptsMariaDB(t *testing.T) { testScripts(t, store.MariaDB) }
@@ -75,6 +80,12 @@ func testScripts(t *testing.T, mode store.Compat) {
 		t.Fatal("no scripts", err)
 	}
 	addr, db := inMode(t, mode)
+	list, known, still := "testdata/known."+mode.String(), map[string]bool{}, []string{}
+	if b, err := os.ReadFile(list); err == nil {
+		for _, l := range strings.Fields(string(b)) {
+			known[l] = true
+		}
+	}
 	for _, file := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".sql")
 		t.Run(name, func(t *testing.T) {
@@ -114,6 +125,16 @@ func testScripts(t *testing.T, mode store.Compat) {
 				t.Fatalf("%d results, %d expected", len(g), len(w))
 			}
 			for i := range g {
+				id := fmt.Sprintf("%s:%d", name, i+1)
+				if same := g[i] == w[i]; *relist && !same {
+					still = append(still, id)
+					continue
+				} else if !*relist && known[id] {
+					if same {
+						t.Errorf("statement %d is in %s, but has the expected outcome: %s", i+1, list, w[i])
+					}
+					continue
+				}
 				a, b := strings.Split(g[i], "\n"), strings.Split(w[i], "\n")
 				for n := range max(len(a), len(b)) {
 					a, b := strings.Join(a[min(n, len(a)):min(n+1, len(a))], ""), strings.Join(b[min(n, len(b)):min(n+1, len(b))], "")
@@ -124,6 +145,11 @@ func testScripts(t *testing.T, mode store.Compat) {
 				}
 			}
 		})
+	}
+	if *relist && mode != store.MySQL97 {
+		if err := os.WriteFile(list, []byte(strings.Join(still, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

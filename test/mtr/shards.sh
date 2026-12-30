@@ -47,7 +47,7 @@ for i in $(seq 0 $((N - 1))); do
   PIDS+=($!)
 done
 for i in $(seq 0 $((N - 1))); do
-  for _ in $(seq 60); do docker exec "fundb-mtr-$i" sh -c "\$(command -v mysqladmin mariadb-admin | head -1) -h127.0.0.1 -P$((13400 + i)) ping" > /dev/null 2>&1 && break; sleep 1; done
+  for _ in $(seq 60); do docker exec "fundb-mtr-$i" sh -c "\$(command -v mysqladmin || command -v mariadb-admin) -h127.0.0.1 -P$((13400 + i)) ping" > /dev/null 2>&1 && break; sleep 1; done
 done
 RUNS=()
 for i in $(seq 0 $((N - 1))); do

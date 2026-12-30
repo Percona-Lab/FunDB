@@ -2,6 +2,7 @@ package sql
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -357,6 +358,8 @@ func checkHints(hints []*ast.IndexHint, t *store.Table, alias string) error {
 // changeRights are the privileges for tables that a statement changes.
 var changeRights = map[string]store.Privilege{"INSERT": store.Insert, "UPDATE": store.Update, "DELETE": store.Delete}
 
+var settingTable = regexp.MustCompile("^(global|session)_(status|variables)$")
+
 func (s *scope) addSource(n *ast.TableSource) error {
 	src := &source{alias: n.AsName.O}
 	switch x := n.Source.(type) {
@@ -374,6 +377,10 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				return s.access.deniedSchema("information_schema")
 			}
 			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
+			break
+		} else if name := strings.ToLower(x.Name.O); strings.EqualFold(schema, "performance_schema") && s.changing == "" && settingTable.MatchString(name) {
+			v := s.session.settingRows(name, false)
+			src.schema, src.virtual, src.cols = "performance_schema", v.rows, v.cols
 			break
 		} else if v := s.accountTable(schema, x.Name.O); v != nil {
 			g := s.access.guard("mysql", strings.ToLower(x.Name.O), nil)

@@ -278,6 +278,12 @@ func defineTextFunctions() {
 			})
 		}},
 		"soundex": textFunction(1, 1, func(a values) string { return soundex(a[0].String()) }),
+		"format_bytes": nullable(1, 1, typ{kind: store.String, length: 11}, func(a values) store.Value {
+			return store.StringValue(withUnit(toNumber(a[0]).Float(), "%4d bytes", []unitName{{1 << 60, "EiB"}, {1 << 50, "PiB"}, {1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}}))
+		}),
+		"format_pico_time": nullable(1, 1, typ{kind: store.String, length: 11}, func(a values) store.Value {
+			return store.StringValue(withUnit(toNumber(a[0]).Float(), "%3d ps", []unitName{{864e14, "d"}, {36e14, "h"}, {6e13, "min"}, {1e12, "s"}, {1e9, "ms"}, {1e6, "us"}, {1e3, "ns"}}))
+		}),
 		"to_base64": textLike(func(a values) string {
 			s := base64.StdEncoding.EncodeToString([]byte(a[0].String()))
 			var lines []string
@@ -395,7 +401,12 @@ func defineTextFunctions() {
 			}
 			return store.StringValue(fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])), nil
 		}),
-		"export_set": textFunction(3, 5, func(a values) string {
+		"export_set": growing(3, 5, func(a values) (n int64) {
+			for _, v := range a[1:] {
+				n += 64 * int64(len(v.String()))
+			}
+			return n
+		}, func(a values) string {
 			sep, n := ",", int64(64)
 			if len(a) > 3 {
 				sep = a[3].String()
@@ -537,7 +548,11 @@ func defineTextFunctions() {
 				}
 				return m[1:]
 			})
-			all, wanted := r.re.FindAllStringSubmatchIndex(r.text[r.from:], -1), int64(0)
+			const most = 4 << 20 // matches, each of which needs memory
+			all, wanted := r.re.FindAllStringSubmatchIndex(r.text[r.from:], most), int64(0)
+			if len(all) == most {
+				return store.Value{}
+			}
 			if len(a) > 4 {
 				wanted = whole(a[4])
 			}
@@ -548,7 +563,9 @@ func defineTextFunctions() {
 				}
 				out = append(out, rest[at:m[0]]...)
 				out = r.re.ExpandString(out, by, rest, m)
-				at = m[1]
+				if at = m[1]; len(out) > MaxAllowedPacket {
+					return store.Value{}
+				}
 			}
 			return store.StringValue(string(out) + rest[at:])
 		}),
@@ -583,4 +600,24 @@ func escapedBytes(s string) string {
 		}
 	}
 	return b.String()
+}
+
+type unitName struct {
+	size float64
+	name string
+}
+
+// withUnit writes a number in the largest unit that fits, or as a whole number
+// if none does.
+func withUnit(n float64, whole string, units []unitName) string {
+	for _, u := range units {
+		if math.Abs(n) < u.size {
+			continue
+		}
+		if n /= u.size; math.Abs(n) >= 100000 {
+			return fmt.Sprintf("%4.2e %s", n, u.name)
+		}
+		return fmt.Sprintf("%4.2f %s", n, u.name)
+	}
+	return fmt.Sprintf(whole, int64(n))
 }

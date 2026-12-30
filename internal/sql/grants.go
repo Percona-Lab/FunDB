@@ -58,6 +58,11 @@ item:
 			g.all, static = true, true
 		} else if p.accept("USAGE") {
 			static = true
+		} else if dynamic, one := p.mariaPrivilege(); dynamic != "" || one != 0 {
+			static = true
+			if g.static |= one; dynamic != "" {
+				g.dynamic = append(g.dynamic, dynamic)
+			}
 		} else {
 			for _, name := range staticNames {
 				if !p.accept(name...) {
@@ -102,6 +107,10 @@ item:
 		return g, roles
 	}
 	for _, w := range words {
+		if w == "SET_USER_ID" && p.s.compat == store.MySQL80 { // has been divided since
+			g.dynamic = append(g.dynamic, "SET_ANY_DEFINER", "ALLOW_NONEXISTENT_DEFINER")
+			continue
+		}
 		if !slices.Contains(dynamicPrivileges, w) {
 			p.failWith(erDynamicSyntax, "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use")
 		}
@@ -247,6 +256,9 @@ func (g *grantSpec) exists(c *store.Catalog) error {
 func (p *spParser) grant() *custom {
 	g, roles := p.privileges()
 	p.expect("TO")
+	if roles == nil && p.s.maria() {
+		return p.mariaGrant(g)
+	}
 	to := p.accountNames()
 	if roles != nil {
 		admin := p.accept("WITH", "ADMIN", "OPTION")
@@ -258,8 +270,13 @@ func (p *spParser) grant() *custom {
 		p.fail(unsupported("GRANT ... AS"))
 	}
 	p.end()
+	return g.statement(to, option, nil)
+}
+
+// statement grants it. ready is called for each account before that.
+func (spec *grantSpec) statement(to []store.AccountName, option bool, ready func(s *Session, a *rights, all *store.Accounts, i int) error) *custom {
 	return accountStatement(func(s *Session, a *rights, c *store.Catalog, all *store.Accounts) error {
-		g := g
+		g := *spec
 		g.dynamic = slices.Clone(g.dynamic)
 		if option && (g.static != 0 || len(g.dynamic) == 0) {
 			g.static |= store.GrantOption
@@ -277,7 +294,12 @@ func (p *spParser) grant() *custom {
 		if err := g.exists(c); err != nil {
 			return err
 		}
-		for _, n := range to {
+		for i, n := range to {
+			if ready != nil {
+				if err := ready(s, a, all, i); err != nil {
+					return err
+				}
+			}
 			if all.Get(n) == nil {
 				return mysql.NewDefaultError(mysql.ER_CANT_CREATE_USER_WITH_GRANT)
 			}
@@ -354,11 +376,7 @@ func grantRoles(roles, to []store.AccountName, admin bool) *custom {
 				if n == r || includes(all, r, n) {
 					return mysql.NewError(4027, "User account "+quotedName(n)+" is directly or indirectly granted to the role "+quotedName(r)+". The GRANT would create a loop")
 				}
-				x := all.Edit(n)
-				if x.Roles == nil {
-					x.Roles = map[store.AccountName]bool{}
-				}
-				x.Roles[r] = x.Roles[r] || admin
+				all.Edit(n).Hold(r, admin)
 			}
 		}
 		return nil
@@ -566,14 +584,17 @@ func columnsWith(columns map[string]store.Privilege, p store.Privilege) (out []s
 }
 
 // grantTexts are the statements that SHOW GRANTS lists.
-func grantTexts(to *store.Account, parts []*store.Account) (out []string) {
+func (s *Session) grantTexts(to *store.Account, parts []*store.Account) (out []string) {
 	x := union(parts)
+	if s.maria() {
+		out = mariaGrants(to, x)
+	}
 	add := func(what string, on string, option bool) {
 		text := "GRANT " + what
 		if on != "" {
 			text += " ON " + on
 		}
-		if text += " TO " + quotedName(to.Name); option {
+		if text += " TO " + s.accountText(to); option {
 			text += " WITH GRANT OPTION"
 		}
 		out = append(out, text)
@@ -584,7 +605,9 @@ func grantTexts(to *store.Account, parts []*store.Account) (out []string) {
 		}
 		return cmp.Or(p.String(), "USAGE")
 	}
-	add(names(x.Global, 0), "*.*", x.Global&store.GrantOption != 0)
+	if !s.maria() {
+		add(names(x.Global, 0), "*.*", x.Global&store.GrantOption != 0)
+	}
 	for _, option := range []bool{false, true} {
 		var list []string
 		for _, d := range sortedKeys(x.Dynamic) {
@@ -592,7 +615,7 @@ func grantTexts(to *store.Account, parts []*store.Account) (out []string) {
 				list = append(list, d)
 			}
 		}
-		if list != nil {
+		if list != nil && !s.maria() {
 			add(strings.Join(list, ","), "*.*", option)
 		}
 	}
@@ -627,6 +650,9 @@ func grantTexts(to *store.Account, parts []*store.Account) (out []string) {
 				}
 			}
 		}
+	}
+	if s.maria() {
+		return out
 	}
 	for _, admin := range []bool{false, true} {
 		var list []string
@@ -707,6 +733,10 @@ func (p *planner) accountTable(schema, name string) *listing {
 	}
 	switch strings.ToLower(name) {
 	case "user":
+		maria, more := p.session.maria(), ""
+		if maria {
+			more = " Password is_role default_role max_statement_time#"
+		}
 		names, _ := flags(0, store.GlobalPrivileges|store.GrantOption)
 		for _, a := range accounts {
 			_, vals := flags(a.Global, store.GlobalPrivileges|store.GrantOption)
@@ -723,11 +753,14 @@ func (p *planner) accountTable(schema, name string) *listing {
 			}
 			vals = append(append([]any{a.Name.Host, a.Name.User}, vals...), kind, "", "", "", 0, 0, 0, 0, a.Plugin, string(a.Hash), yn(a.Expired), timeOf(a.Changed), lifetime,
 				yn(a.Locked), yn(a.Global&store.CreateRole != 0), yn(a.Global&store.DropRole != 0), nil, nil, nil, orNil(attributes))
+			if maria {
+				vals = append(vals, string(a.Hash), yn(a.IsRole()), joinRoleNames(a.DefaultRoles), "0.000000")
+			}
 			rows = append(rows, listed(vals...))
 		}
 		return fixed("Host User "+strings.Join(names, " ")+" ssl_type ssl_cipher x509_issuer x509_subject max_questions# max_updates# max_connections# max_user_connections# plugin "+
 			"authentication_string password_expired password_last_changed password_lifetime# account_locked Create_role_priv Drop_role_priv Password_reuse_history# "+
-			"Password_reuse_time# Password_require_current User_attributes", rows)
+			"Password_reuse_time# Password_require_current User_attributes"+more, rows)
 	case "db":
 		names, _ := flags(0, store.SchemaPrivileges|store.GrantOption)
 		for _, a := range accounts {

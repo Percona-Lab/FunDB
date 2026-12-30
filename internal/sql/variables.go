@@ -54,11 +54,11 @@ func (g *Settings) Connections() int { return g.sessions.size() }
 
 // sysVar describes a system variable.
 type sysVar struct {
-	value store.Value // default
-	scope byte        // 's': only of a session, 'g': only global, 0: both
-	kind  byte        // 'b': ON or OFF, 'n': number, 'f': number with a fraction, 0: text
-	fixed bool        // cannot be changed in FunDB
-	maria bool        // only MariaDB has it
+	value store.Value    // default
+	scope byte           // 's': only of a session, 'g': only global, 0: both
+	kind  byte           // 'b': ON or OFF, 'n': number, 'f': number with a fraction, 0: text
+	fixed bool           // cannot be changed in FunDB
+	in    []store.Compat // the modes that have it, all if nil
 	// low and high are the limits of a number, which is set to the nearest.
 	low, high uint64
 }
@@ -112,9 +112,9 @@ func init() {
 	fixed("init_connect", str(""))
 	fixed("license", str("Apache-2.0"))
 	fixed("character_set_system", str("utf8mb3"))
-	fixed("character_set_server", str("utf8mb4"))
+	text("character_set_server", "utf8mb4")
 	fixed("character_set_database", str("utf8mb4"))
-	fixed("collation_server", str("utf8mb4_0900_ai_ci"))
+	text("collation_server", collationName)
 	fixed("auto_increment_increment", store.IntValue(1))
 	fixed("auto_increment_offset", store.IntValue(1))
 	fixed("lc_time_names", str("en_US"))
@@ -173,7 +173,7 @@ func init() {
 	}
 	sysVars["long_query_time"] = &sysVar{value: store.FloatValue(10), kind: 'f', high: 31536000}
 	sysVars["max_statement_time"] = &sysVar{value: store.FloatValue(0), kind: 'f', high: 31536000} // from MariaDB
-	sysVars["timestamp"] = &sysVar{scope: 's', kind: 'f', high: math.MaxInt32}
+	sysVars["timestamp"] = &sysVar{scope: 's', kind: 'f', high: math.MaxUint32}
 	for _, n := range []string{"last_insert_id", "identity"} {
 		sysVars[n] = &sysVar{value: store.IntValue(0), scope: 's', kind: 'n', high: math.MaxUint64}
 	}
@@ -261,6 +261,28 @@ func init() {
 	text("binlog_format", "ROW")
 	text("optimizer_switch", "")
 	text("optimizer_trace", "enabled=off,one_line=off")
+	text("character_set_filesystem", binaryName)
+	flag(0, "sql_log_off log_queries_not_using_indexes")
+	sysVars["log_queries_not_using_indexes"].scope = 'g'
+	for _, n := range []string{"rand_seed1", "rand_seed2"} {
+		sysVars[n] = &sysVar{value: store.IntValue(0), scope: 's', kind: 'n', high: math.MaxUint64}
+	}
+	text("log_output", "FILE")
+	count("table_definition_cache", 2000, 400, 524288)
+	fixed("lc_messages", str("en_US"))
+	fixed("partial_revokes", store.IntValue(0))
+	fixed("authentication_policy", str("*,,"))
+	fixed("ft_boolean_syntax", str("+ -><()~*:\"\"&|"))
+	fixed("enable_cascade_triggers", store.IntValue(0))
+	sysVars["enable_cascade_triggers"].in = []store.Compat{store.MySQL97}
+	fixed("default_authentication_plugin", str(mysql.AUTH_CACHING_SHA2_PASSWORD))
+	sysVars["default_authentication_plugin"].in = []store.Compat{store.MySQL80}
+	for _, n := range []string{"partial_revokes", "enable_cascade_triggers"} {
+		sysVars[n].kind = 'b'
+	}
+	for _, n := range []string{"partial_revokes", "authentication_policy", "ft_boolean_syntax", "default_authentication_plugin"} {
+		sysVars[n].scope = 'g'
+	}
 	mariaVariables()
 }
 
@@ -271,7 +293,7 @@ func globalOnly(name string) error {
 // systemVar reads a variable, of the server if global is set.
 func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	v := sysVars[name]
-	if v == nil || v.maria && !s.maria() {
+	if v == nil || v.in != nil && !slices.Contains(v.in, s.compat) {
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	}
 	switch name {
@@ -332,15 +354,9 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "last_insert_id", "identity":
 		return store.UintValue(s.lastInsertID), nil
 	case "warning_count":
-		return store.IntValue(int64(len(s.diag))), nil
+		return store.IntValue(s.last[0]), nil
 	case "error_count":
-		n := int64(0)
-		for _, d := range s.diag {
-			if d.level == "Error" {
-				n++
-			}
-		}
-		return store.IntValue(n), nil
+		return store.IntValue(s.last[1]), nil
 	}
 	if set, changed := s.settings[name]; changed {
 		return set, nil
@@ -526,7 +542,7 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		}
 		s.nextReadOnly = val.String() == "1" || strings.EqualFold(val.String(), "ON")
 		return nil
-	case v == nil || v.maria && !s.maria():
+	case v == nil || v.in != nil && !slices.Contains(v.in, s.compat):
 		return mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	case global && !s.mayConfigure():
 		return mysql.NewDefaultError(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR, "SUPER or SYSTEM_VARIABLES_ADMIN")
@@ -577,6 +593,18 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		return s.skipNext(int(min(val.N, 1<<30)))
 	case "gtid_next":
 		return s.setGTIDNext(val.String())
+	}
+	if name == "collation_server" || name == "character_set_server" {
+		c, known := s.storedAs(val.String())
+		if !known {
+			return unsupported("the character set or collation " + val.String())
+		}
+		if name = "collation_server"; global {
+			s.global.values.Store(name, store.StringValue(c.String()))
+		} else {
+			s.settings[name] = store.StringValue(c.String())
+		}
+		return nil
 	}
 	if v.fixed {
 		if strings.EqualFold(v.value.String(), val.String()) {
@@ -691,7 +719,7 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		return nil
 	case "timestamp":
 		if s.clock = (time.Time{}); !dflt && val.Float() != 0 {
-			if f := val.Float(); f < 0 || f > math.MaxInt32 {
+			if f := val.Float(); f < 0 || f > float64(s.lastTimestamp()) {
 				return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, text)
 			}
 			s.clock = time.UnixMicro(int64(math.Round(val.Float() * 1e6))).UTC()

@@ -71,7 +71,7 @@ func Administrator(name store.AccountName, plugin string, hash []byte) *store.Ac
 }
 
 // passwords are the places where statements have passwords or their hashes.
-var passwords = regexp.MustCompile(`(?is)(\bby\s+|\bas\s+|\breplace\s+|\b(?:source_|master_)?password\b[^=']*('[^']*'(@'[^']*')?\s*)?=\s*)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
+var passwords = regexp.MustCompile(`(?is)(\bby\s+|\bas\s+|\breplace\s+|\b(?:source_|master_)?password\b[^=']*('[^']*'(@'[^']*')?\s*)?=\s*|\bpassword\s*\(\s*|\bpassword\s+|\busing\s+)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
 
 // withoutPasswords is the text of a statement as others may see it.
 func withoutPasswords(text string) string {
@@ -167,6 +167,15 @@ func (p *spParser) identified(o *authOption) {
 		return
 	}
 	o.given = true
+	if p.accept("VIA") {
+		p.identifiedVia(o)
+		return
+	}
+	if p.accept("BY", "PASSWORD") {
+		h := p.quoted()
+		o.plugin, o.hash = mysql.AUTH_NATIVE_PASSWORD, &h
+		return
+	}
 	if p.accept("WITH") {
 		if t := p.peek(); t.kind == 's' {
 			o.plugin = strings.ToLower(p.quoted())
@@ -194,6 +203,28 @@ func (p *spParser) identified(o *authOption) {
 		p.fail(unsupported("logging in with several factors"))
 	}
 	o.retain = p.accept("RETAIN", "CURRENT", "PASSWORD")
+}
+
+// identifiedVia reads MariaDB's plugin [{USING | AS} {PASSWORD('password') | 'hash'}].
+func (p *spParser) identifiedVia(o *authOption) {
+	if t := p.peek(); t.kind == 's' {
+		o.plugin = strings.ToLower(p.quoted())
+	} else {
+		o.plugin = strings.ToLower(p.name())
+	}
+	if p.accept("USING") || p.accept("AS") {
+		if p.accept("PASSWORD", "(") {
+			text := p.quoted()
+			p.expect(")")
+			o.password = &text
+		} else {
+			h := p.quoted()
+			o.hash = &h
+		}
+	}
+	if p.accept("OR") {
+		p.fail(unsupported("several ways to log in"))
+	}
 }
 
 // binary reads a text or a hexadecimal number.
@@ -236,19 +267,9 @@ func (p *spParser) accountOptions() (o accountOptions) {
 			p.fail(unsupported("this kind of REQUIRE"))
 		}
 	}
-	number := func() int {
-		v, err := p.s.evaluateText(p.name())
-		if err != nil || !v.IsInteger() {
-			p.syntax()
-		}
-		return int(v.N)
-	}
+	number := p.wholeNumber
 	if p.accept("WITH") {
-		for p.peek().isOne("MAX_QUERIES_PER_HOUR", "MAX_UPDATES_PER_HOUR", "MAX_CONNECTIONS_PER_HOUR", "MAX_USER_CONNECTIONS") {
-			p.i++
-			if number() != 0 {
-				p.fail(unsupported("limits per account"))
-			}
+		for p.perAccount() {
 		}
 	}
 	for {
@@ -304,6 +325,26 @@ func (p *spParser) accountOptions() (o accountOptions) {
 			return o
 		}
 	}
+}
+
+func (p *spParser) wholeNumber() int {
+	v, err := p.s.evaluateText(p.name())
+	if err != nil || !v.IsInteger() {
+		p.syntax()
+	}
+	return int(v.N)
+}
+
+// perAccount reads one limit per account, which has to be none.
+func (p *spParser) perAccount() bool {
+	if !p.peek().isOne("MAX_QUERIES_PER_HOUR", "MAX_UPDATES_PER_HOUR", "MAX_CONNECTIONS_PER_HOUR", "MAX_USER_CONNECTIONS", "MAX_STATEMENT_TIME") {
+		return false
+	}
+	p.i++
+	if p.wholeNumber() != 0 {
+		p.fail(unsupported("limits per account"))
+	}
+	return true
 }
 
 // spaced writes a JSON object with one member as MySQL does.
@@ -450,14 +491,30 @@ func (p *spParser) accounts(first token) *custom {
 	case first.is("CREATE") && p.accept("ROLE"):
 		quiet := p.accept("IF", "NOT", "EXISTS")
 		names := p.accountNames()
+		var admins []store.AccountName
+		if p.accept("WITH", "ADMIN") {
+			admins = p.accountNames()
+		}
 		p.end()
 		return accountStatement(func(s *Session, a *rights, _ *store.Catalog, all *store.Accounts) error {
 			if err := a.needGlobal("CREATE USER, CREATE ROLE", store.CreateUser|store.CreateRole); err != nil {
 				return err
 			}
-			return s.addAccounts("CREATE ROLE", names, quiet, all, func(int) (*store.Account, error) {
+			err := s.addAccounts("CREATE ROLE", names, quiet, all, func(int) (*store.Account, error) {
 				return &store.Account{Plugin: s.authPlugin(), Locked: true, Expired: true}, nil
 			})
+			for _, n := range admins {
+				x := all.Edit(n)
+				if err == nil && x == nil {
+					return unknownID(n)
+				}
+				for _, r := range names {
+					if err == nil && n != r {
+						x.Hold(r, true)
+					}
+				}
+			}
+			return err
 		})
 	case first.is("DROP") && p.peek().isOne("USER", "ROLE"):
 		return p.dropAccounts(strings.ToUpper(p.next().text))
@@ -676,8 +733,17 @@ func (p *spParser) setPassword() *custom {
 		p.fail(unsupported("SET PASSWORD TO RANDOM"))
 	}
 	p.expect("=")
-	text := p.quoted()
-	o := authOption{given: true, password: &text}
+	o := authOption{given: true}
+	if hashed := p.accept("PASSWORD", "("); hashed || !p.s.maria() {
+		text := p.quoted()
+		if o.password = &text; hashed {
+			p.expect(")")
+		}
+	} else if h := p.quoted(); h != "" && (len(h) != nativePasswordSize || h[0] != '*') {
+		p.fail(mysql.NewDefaultError(mysql.ER_PASSWD_LENGTH, nativePasswordSize))
+	} else {
+		o.plugin, o.hash = mysql.AUTH_NATIVE_PASSWORD, &h
+	}
 	if p.accept("REPLACE") {
 		p.fail(unsupported("REPLACE in SET PASSWORD"))
 	}
@@ -785,8 +851,13 @@ func (p *spParser) setRole() *custom {
 
 func (p *spParser) setDefaultRole() *custom {
 	kind, names := p.roleList()
-	p.expect("TO")
-	return p.setDefaults(kind, names, p.accountNames())
+	to := []store.AccountName{p.s.acting.name}
+	if p.accept("FOR") || !p.s.maria() && p.accept("TO") {
+		to = p.accountNames()
+	} else if !p.s.maria() {
+		p.expect("TO")
+	}
+	return p.setDefaults(kind, names, to)
 }
 
 // defaultRole reads the end of ALTER USER ... DEFAULT ROLE.
@@ -867,7 +938,7 @@ func (p *spParser) showAccount() *custom {
 				parts = a.parts
 			}
 			rows := []store.Row{}
-			for _, g := range grantTexts(x, parts) {
+			for _, g := range s.grantTexts(x, parts) {
 				rows = append(rows, listed(g))
 			}
 			return s.list(fixed("Grants", rows).rename(0, "Grants for "+n.String()), &ast.ShowStmt{}, nil, binary)
@@ -889,7 +960,7 @@ func (p *spParser) showAccount() *custom {
 			if x == nil {
 				return nil, operationFailed("SHOW CREATE USER", []store.AccountName{n})
 			}
-			return s.list(fixed("Create", []store.Row{listed(createUserText(x))}).rename(0, "CREATE USER for "+n.String()), &ast.ShowStmt{}, nil, binary)
+			return s.list(fixed("Create", []store.Row{listed(s.createUserText(x))}).rename(0, "CREATE USER for "+n.String()), &ast.ShowStmt{}, nil, binary)
 		})
 	case p.accept("PRIVILEGES"):
 		p.end()
@@ -942,7 +1013,10 @@ Create tablespace|Server Admin|To create/alter/drop tablespaces
 Update|Tables|To update existing rows
 Usage|Server Admin|No privileges - allow connect only`
 
-func createUserText(a *store.Account) string {
+func (s *Session) createUserText(a *store.Account) string {
+	if s.maria() {
+		return mariaUserText(a)
+	}
 	text := "CREATE USER " + quotedName(a.Name) + " IDENTIFIED WITH '" + a.Plugin + "'"
 	if len(a.Hash) > 0 {
 		text += " AS " + quotedBinary(a.Hash)

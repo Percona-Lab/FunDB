@@ -111,6 +111,14 @@ func mariaCuts(t tokens) []cut {
 			if n, end, found := t.fetch(i); found {
 				replace(i, end, "LIMIT "+n)
 			}
+		case t.at(i, "JSON_VALUE", "("): // RETURNING type
+			end := t.closing(i + 1)
+			for k := i + 2; k < end; k++ {
+				if t.at(k, "RETURNING") && k+1 < end && !slices.ContainsFunc(t.list[k:end], func(x token) bool { return x.isOne("ON") }) {
+					cuts = append(cuts, cut{t.start(i), t.start(i), "CAST("}, cut{t.start(k), t.after(k), ") AS"})
+					break
+				}
+			}
 		case t.at(i, "CAST", "("):
 			j := t.closing(i + 1)
 			for k := j - 1; k > i && k > j-8 && j < len(t.list); k-- {
@@ -137,6 +145,12 @@ func mariaCuts(t tokens) []cut {
 		switch {
 		case t.at(i, "PERSISTENT") && t.at(i-1, ")"):
 			replace(i, i+1, "STORED")
+		case t.at(i, "COMPRESSED") && (t.at(i-1, ")") || t.list[i-1].isOne("TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT")):
+			end := i + 1 // the storage engine decides about compression
+			if t.at(end, "=") {
+				end += 2
+			}
+			replace(i, end, " ")
 		case t.at(i, "WAIT") && t.isCount(i+1):
 			replace(i, i+2, " ")
 		case t.at(i, "NOWAIT"):

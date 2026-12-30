@@ -23,7 +23,7 @@ import (
 var fromMariaDB = map[string]bool{}
 
 func init() {
-	for _, n := range strings.Fields("nvl nvl2 chr add_months json_exists json_compact json_loose json_detailed json_query json_equals " +
+	for _, n := range strings.Fields("password nvl nvl2 chr add_months json_exists json_compact json_loose json_detailed json_query json_equals " +
 		"uuid_v4 uuid_v7 crc32c to_char natural_sort_key lengthb") {
 		fromMariaDB[n] = true
 	}
@@ -126,6 +126,23 @@ func init() {
 			}
 			return store.StringValue(t), nil
 		}),
+		"json_value": jsonFunction("json_value", 2, 2, 1, text, func(c *jsonCall) (store.Value, error) {
+			v, err := jsonExtract(c)
+			if err != nil || v.IsNull() || v.String() == "null" {
+				return store.Value{}, err
+			}
+			switch t := v.String(); {
+			case !c.maria():
+			case t[0] == '{' || t[0] == '[':
+				return store.Value{}, nil // JSON_QUERY is for these
+			case t == "true":
+				return store.StringValue("1"), nil
+			case t == "false":
+				return store.StringValue("0"), nil
+			}
+			c.vals = []store.Value{v}
+			return unquoteJSON(c)
+		}),
 		"json_equals": jsonFunction("json_equals", 2, 2, 2, truth, func(c *jsonCall) (store.Value, error) {
 			a, err := c.doc(0)
 			if err != nil {
@@ -141,6 +158,12 @@ func init() {
 	for name, f := range more {
 		functions[name] = f
 	}
+	functions["password"] = asciiFunction(1, 1, nativePasswordSize, func(a values) string {
+		if a[0].String() == "" {
+			return ""
+		}
+		return mysql.EncodePasswordHex(mysql.NativePasswordHash([]byte(a[0].String())))
+	})
 	otherFunctions = append(otherFunctions, strings.Fields("nvl nvl2 chr add_months json_exists json_detailed lengthb uuid_v4 uuid_v7")...)
 	effective = append(effective, "uuid_v4", "uuid_v7")
 }

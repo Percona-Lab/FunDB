@@ -106,12 +106,19 @@ var timeFunctions = map[string]function{
 		}
 		return store.IntValue(dayNumber(x.Time()) - dayNumber(y.Time()))
 	}),
-	"date_format": nullable(2, 2, typ{kind: store.String, length: 64}, func(a values) store.Value {
-		if v, ok := asTime(a[0]); ok {
-			return formatTime(v, a[1].String())
-		}
-		return store.Value{}
-	}),
+	"date_format": {2, 2, func(args []*expr) *expr {
+		return applyIn(typ{kind: store.String, length: 64}, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			v, ok := asTime(a[0])
+			if !ok {
+				return store.Value{}, nil
+			}
+			format := a[1].String()
+			if e.execution != nil && e.session.maria() && strings.Contains(strings.ToLower(format), "%z") {
+				format = e.session.withZone(format, v)
+			}
+			return formatTime(v, format), nil
+		})
+	}},
 	"unix_timestamp": {1, 1, func(args []*expr) *expr {
 		t := typ{kind: store.Int}
 		if args[0].kind == store.Datetime && args[0].scale > 0 {
@@ -135,7 +142,10 @@ var timeFunctions = map[string]function{
 			if ok {
 				v = e.session.utc(v)
 			}
-			if !ok || !v.IsRealDate() || v.Time().Unix() < 0 || v.Time().Year() > 3000 {
+			if e.execution != nil && e.session.maria() && (!ok || !v.IsRealDate() || v.Time().Unix() < 0 || v.Time().Unix() > math.MaxUint32) {
+				return store.Value{}, nil
+			}
+			if !ok || !v.IsRealDate() || v.Time().Unix() < 0 || v.Time().Unix() > lastUnixTime {
 				return t.whole(0), nil
 			}
 			if t.scale > 0 {
@@ -156,7 +166,7 @@ var timeFunctions = map[string]function{
 		}
 		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
 			f := toNumber(a[0]).Float()
-			if f < 0 || f > 32536771199 {
+			if f < 0 || f > lastUnixTime || e.execution != nil && e.session.maria() && f >= math.MaxUint32+1 {
 				return store.Value{}, nil
 			}
 			at := time.Unix(whole(store.FloatValue(math.Floor(f))), int64(math.Mod(f, 1)*1e6+0.5)*1000).UTC()
@@ -170,6 +180,9 @@ var timeFunctions = map[string]function{
 		})
 	}},
 }
+
+// lastUnixTime is the end of what MySQL converts from and to seconds, in 3001.
+const lastUnixTime = 32536771199
 
 // dayNumber counts days as TO_DAYS() does.
 func dayNumber(t time.Time) int64 {
@@ -425,7 +438,7 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	}
 	// Dates remain dates unless hours or less are added; text remains text.
 	day := u.months > 0 || u.us%86400e6 == 0
-	t := typ{kind: store.Datetime, scale: args[0].scale}
+	t := typ{kind: store.Datetime, scale: min(args[0].scale, 6)}
 	switch {
 	case args[0].kind == store.Date && day:
 		t.kind = store.Date
@@ -472,6 +485,7 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	case !args[0].isTime():
 		t = typ{kind: store.String, length: 26}
 	}
+	maria := s.session.maria()
 	return apply(t, true, args, func(a []store.Value) (store.Value, error) {
 		v, ok := asTime(a[0])
 		if !ok || !v.IsRealDate() {
@@ -511,7 +525,15 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 			if day && !strings.Contains(digits, ":") && (len(digits) < 12 || strings.Trim(digits, "0123456789") != "") {
 				return store.StringValue(out.ToDate().String()), nil
 			}
-			return store.StringValue(strings.TrimSuffix(out.String(), ".000000")), nil
+			if text := strings.TrimSuffix(out.String(), ".000000"); !maria || a[1].K == store.String || u.us == 1 {
+				return store.StringValue(text), nil
+			}
+			// MariaDB shows no more digits than there were.
+			scale := int(a[1].Scale)
+			if _, fraction, _ := strings.Cut(digits, "."); a[1].K != store.Decimal || len(fraction) > scale {
+				scale = len(fraction)
+			}
+			return store.StringValue(store.DatetimeValue(at, min(scale, 6)).String()), nil
 		}
 		out := store.DatetimeValue(at, t.scale)
 		if t.kind == store.Date {
@@ -614,4 +636,20 @@ func secondsScale(unit int64, args []*expr) int {
 		return 6
 	}
 	return min(max(args[0].scale, args[1].scale), 6)
+}
+
+// withZone replaces %z and %Z, which only MariaDB knows, by the offset and the
+// name of the time zone at a time.
+func (s *Session) withZone(format string, at store.Value) string {
+	zone := s.zone
+	if zone == nil {
+		zone = time.UTC
+	}
+	t := at.Time()
+	name, offset := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, zone).Zone()
+	sign := '+'
+	if offset < 0 {
+		sign, offset = '-', -offset
+	}
+	return strings.NewReplacer("%%", "%%", "%z", fmt.Sprintf("%c%02d%02d", sign, offset/3600, offset/60%60), "%Z", strings.ReplaceAll(name, "%", "%%")).Replace(format)
 }

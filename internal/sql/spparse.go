@@ -107,6 +107,7 @@ type (
 		slot   int // or
 		column int // of the NEW row, -1 if it is a variable
 		value  *spExpr
+		bound  bool // of a FOR: cannot be NULL
 	}
 	spSets []spNode
 	spIf   struct {
@@ -119,6 +120,7 @@ type (
 		label         *spLabel
 		before, after *spExpr // WHILE, UNTIL
 		body          []spNode
+		step          spNode // of a FOR, after each round
 	}
 	spJump struct {
 		kind  byte
@@ -363,6 +365,9 @@ func (p *spParser) typeText() string {
 }
 
 func (p *spParser) typed(name string) *store.Column {
+	if p.accept("TYPE", "OF") {
+		return p.typeOf(name)
+	}
 	c, err := p.s.columnOfType(name, p.typeText())
 	if err != nil {
 		p.fail(err)
@@ -380,7 +385,7 @@ func (s *Session) columnOfType(name, text string) (*store.Column, error) {
 	if !isCreate || len(x.Cols) != 1 {
 		return nil, syntaxError(text)
 	}
-	c, _, _, err := s.columnDef(x.Cols[0], &design{collation: store.IgnoreCase})
+	c, _, _, err := s.columnDef(x.Cols[0], &design{collation: s.defaultCollation()})
 	return c, err
 }
 
@@ -470,14 +475,14 @@ func (p *spParser) statement() spNode {
 	if t.kind != 's' && p.at(1).text == ":" && p.at(1).kind == 'c' && p.at(2).text != "=" {
 		label = &spLabel{name: t.name()}
 		p.i += 2
-		if t = p.peek(); !t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT") {
+		if t = p.peek(); !t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT", "FOR") {
 			p.syntax()
 		}
 		if p.names.labelled(label.name) != nil {
 			p.failWith(1309, "Redefining label "+label.name)
 		}
 	}
-	if t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT") {
+	if t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT", "FOR") {
 		if label == nil {
 			label = &spLabel{}
 		}
@@ -504,6 +509,9 @@ func (p *spParser) statement() spNode {
 		p.expect("END", "WHILE")
 		p.endLabel(label)
 		return n
+	case "FOR":
+		p.i++
+		return p.forLoop(label)
 	case "REPEAT":
 		p.i++
 		n := &spLoop{label: label, body: p.list("UNTIL")}
@@ -606,6 +614,98 @@ func (p *spParser) statement() spNode {
 		p.syntax()
 	}
 	return p.sql()
+}
+
+// forLoop reads MariaDB's FOR i IN [REVERSE] from .. to DO ... END FOR.
+func (p *spParser) forLoop(label *spLabel) spNode {
+	name := p.shortName()
+	p.expect("IN")
+	down := p.accept("REVERSE")
+	at := p.peek().at
+	text := p.until("DO")
+	from, to := "", ""
+	for i, depth := at, 0; i < at+len(text); i++ {
+		switch c := p.text[i]; {
+		case c == '\'' || c == '"' || c == '`':
+			l := &lexer{text: p.text, at: i, mode: p.s.modes.parser}
+			l.quoted(c)
+			i = l.at - 1
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case depth == 0 && strings.HasPrefix(p.text[i:], ".."):
+			from, to = p.text[at:i], p.text[i+2:at+len(text)]
+			i = at + len(text)
+		}
+	}
+	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
+		p.fail(unsupported("FOR for the rows of a query or cursor"))
+	}
+	p.expect("DO")
+	expr := func(text string) *spExpr {
+		e := &spExpr{text: text, names: p.names}
+		if _, err := e.statement(p.s); err != nil {
+			p.fail(err)
+		}
+		return e
+	}
+	number := func(name string) *store.Column {
+		c, err := p.s.columnOfType(name, "BIGINT")
+		if err != nil {
+			p.fail(err)
+		}
+		return c
+	}
+	first, last := expr(from), expr(to)
+	const limit = "for limit" // no name that a program could use without quotes
+	b := &spBlock{label: &spLabel{}}
+	compare, step := "<=", "+"
+	if down {
+		first, last, compare, step = last, first, ">=", "-"
+	}
+	i, end := p.declare(number(name)), p.declare(number(limit))
+	b.init = []spSet{{slot: i, column: -1, value: first, bound: true}, {slot: end, column: -1, value: last, bound: true}}
+	quoted := quoteName(name)
+	n := &spLoop{label: label, before: expr(quoted + compare + quoteName(limit)), step: &spSet{slot: i, column: -1, value: expr(quoted + step + "1")}}
+	n.body = p.list("END")
+	p.expect("END", "FOR")
+	p.endLabel(label)
+	b.body = []spNode{n}
+	return b
+}
+
+// typeOf reads the rest of TYPE OF [[schema.]table.]name, a column or variable.
+func (p *spParser) typeOf(name string) *store.Column {
+	parts := []string{p.name()}
+	for len(parts) < 3 && p.accept(".") {
+		parts = append(parts, p.name())
+	}
+	var c store.Column
+	if len(parts) == 1 {
+		c = *p.prog.vars[p.variable(parts[0])]
+	} else {
+		schema, table, column := p.s.schema, parts[len(parts)-2], parts[len(parts)-1]
+		if len(parts) == 3 {
+			schema = parts[0]
+		}
+		catalog, err := p.s.catalog()
+		if err != nil {
+			p.fail(err)
+		}
+		t := catalog.Table(schema, table)
+		if t == nil {
+			p.fail(mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, table))
+		}
+		i := t.Column(column)
+		if i < 0 {
+			p.fail(mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, column, table))
+		}
+		from := t.Columns[i]
+		c = store.Column{Type: from.Type, Unsigned: from.Unsigned, Length: from.Length, Scale: from.Scale, Collation: from.Collation, Binary: from.Binary, Members: from.Members}
+	}
+	c.Name = name
+	return &c
 }
 
 func (p *spParser) endLabel(l *spLabel) {
