@@ -1,0 +1,194 @@
+> CREATE TABLE a (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, name VARCHAR(20) NOT NULL DEFAULT '', body LONGTEXT NOT NULL, born DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00', touched TIMESTAMP NOT NULL DEFAULT '2001-01-01 00:00:00', day DATE, raw VARBINARY(16), bits BLOB, PRIMARY KEY (id), KEY name (name(5)), KEY body (body(10), id))
+> SHOW COLUMNS FROM a
+  Field | Type | Null | Key | Default | Extra
+  "id" | "bigint(20) unsigned" | "NO" | "PRI" | NULL | "auto_increment"
+  "name" | "varchar(20)" | "NO" | "MUL" | "" | ""
+  "body" | "longtext" | "NO" | "MUL" | NULL | ""
+  "born" | "datetime" | "NO" | "" | "2000-01-01 00:00:00" | ""
+  "touched" | "timestamp" | "NO" | "" | "2001-01-01 00:00:00" | ""
+  "day" | "date" | "YES" | "" | NULL | ""
+  "raw" | "varbinary(16)" | "YES" | "" | NULL | ""
+  "bits" | "blob" | "YES" | "" | NULL | ""
+> SELECT INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, SUB_PART, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() ORDER BY 1, 2
+  INDEX_NAME | SEQ_IN_INDEX | COLUMN_NAME | SUB_PART | NON_UNIQUE
+  "body" | "1" | "body" | "10" | "1"
+  "body" | "2" | "id" | NULL | "1"
+  "name" | "1" | "name" | "5" | "1"
+  "PRIMARY" | "1" | "id" | NULL | "0"
+> INSERT INTO a (name, body, day, raw, bits) VALUES ('Zoë', 'one', '2026-12-28', 'ab', X'00FF'), ('zoe', 'two', NULL, 'AB', 'x'), ('Zora', '', '2024-02-29', NULL, NULL)
+> SELECT * FROM a ORDER BY id
+  id | name | body | born | touched | day | raw | bits
+  "1" | "Zoë" | "one" | "2000-01-01 00:00:00" | "2001-01-01 00:00:00" | "2026-12-28" | "ab" | "\x00\xff"
+  "2" | "zoe" | "two" | "2000-01-01 00:00:00" | "2001-01-01 00:00:00" | NULL | "AB" | "x"
+  "3" | "Zora" | "" | "2000-01-01 00:00:00" | "2001-01-01 00:00:00" | "2024-02-29" | NULL | NULL
+> SELECT id FROM a WHERE name = 'ZOE' ORDER BY id
+  id
+  "1"
+  "2"
+> SELECT id FROM a WHERE raw = 'AB'
+  id
+  "2"
+> SELECT id FROM a WHERE BINARY name = 'zoe'
+  id
+  "2"
+> SELECT id, day + INTERVAL 1 DAY, DATEDIFF(day, '2024-01-01') FROM a WHERE day IS NOT NULL ORDER BY id
+  id | day + INTERVAL 1 DAY | DATEDIFF(day, '2024-01-01')
+  "1" | "2026-12-29" | "1092"
+  "3" | "2024-03-01" | "59"
+> INSERT INTO a (name, body) VALUES ('123456789012345678901', '')
+error 1406
+> INSERT INTO a (name) VALUES ('x')
+error 1364
+> SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION'
+> INSERT INTO a (name, body, born) VALUES ('123456789012345678901', 'cut', '0000-00-00 00:00:00')
+> INSERT INTO a (name, day) VALUES ('no body', 'never')
+> SELECT id, name, body, born, day FROM a WHERE id > 3 ORDER BY id
+  id | name | body | born | day
+  "4" | "12345678901234567890" | "cut" | "0000-00-00 00:00:00" | NULL
+  "5" | "no body" | "" | "2000-01-01 00:00:00" | "0000-00-00"
+> SELECT name, COUNT(*) FROM a WHERE born > '1999-01-01' GROUP BY name ORDER BY name
+  name | COUNT(*)
+  "no body" | "1"
+  "Zoë" | "2"
+  "Zora" | "1"
+> SELECT YEAR(born), MONTH(born), COUNT(id) AS posts FROM a GROUP BY YEAR(born), MONTH(born) ORDER BY born DESC
+  YEAR(born) | MONTH(born) | posts
+  "2000" | "1" | "4"
+  "0" | "0" | "1"
+> DELETE FROM a WHERE born < '1000-01-01' OR day < '1000-01-01'
+> SET SESSION sql_mode=DEFAULT
+> ALTER TABLE a ADD COLUMN n INT NOT NULL DEFAULT 7 AFTER name, ADD COLUMN extra VARCHAR(5)
+> SELECT id, n, extra FROM a ORDER BY id
+  id | n | extra
+  "1" | "7" | NULL
+  "2" | "7" | NULL
+  "3" | "7" | NULL
+> ALTER TABLE a CHANGE n num BIGINT NOT NULL DEFAULT 8, DROP COLUMN extra
+> INSERT INTO a (body) VALUES ('new')
+> SELECT id, num FROM a ORDER BY id
+  id | num
+  "1" | "7"
+  "2" | "7"
+  "3" | "7"
+  "6" | "8"
+> ALTER TABLE a MODIFY num VARCHAR(3) NOT NULL
+> SELECT id, num, num + 1 FROM a ORDER BY id
+  id | num | num + 1
+  "1" | "7" | "8"
+  "2" | "7" | "8"
+  "3" | "7" | "8"
+  "6" | "8" | "9"
+> ALTER TABLE a ADD INDEX num (num), DROP INDEX name, RENAME INDEX body TO text
+> SELECT id FROM a WHERE num = '8'
+  id
+  "6"
+> ALTER TABLE a ADD UNIQUE KEY u (num)
+error 1062
+> ALTER TABLE a DROP INDEX nope
+error 1091
+> ALTER TABLE a DROP COLUMN nope
+error 1091
+> ALTER TABLE a ADD COLUMN num INT
+error 1060
+> ALTER TABLE a RENAME TO b
+> SELECT COUNT(*) FROM a
+error 1146
+> RENAME TABLE b TO a, a TO c
+> SHOW TABLES
+  Tables_in_test
+  "c"
+> SHOW COLUMNS FROM c LIKE 'n%'
+  Field | Type | Null | Key | Default | Extra
+  "name" | "varchar(20)" | "NO" | "" | "" | ""
+  "num" | "varchar(3)" | "NO" | "MUL" | NULL | ""
+> TRUNCATE TABLE c
+> SELECT COUNT(*) FROM c
+  COUNT(*)
+  "0"
+> INSERT INTO c (body, num) VALUES ('first', '')
+> SELECT id FROM c
+  id
+  "1"
+> CREATE TABLE d LIKE c
+> SHOW TABLES LIKE 'd'
+  Tables_in_test (d)
+  "d"
+> DROP TABLE c, nope
+error 1051
+> SHOW TABLES
+  Tables_in_test
+  "d"
+> DROP TABLE IF EXISTS c, d, nope
+> SHOW TABLES
+  Tables_in_test
+> CREATE TABLE n (id INT AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT = 50
+> INSERT INTO n VALUES (NULL), (NULL)
+> SELECT id FROM n
+  id
+  "50"
+  "51"
+> DROP TABLE n
+> CREATE TABLE u (id INT PRIMARY KEY, s VARCHAR(100), t TEXT, UNIQUE KEY s (s(3)), UNIQUE KEY t (t(4), id))
+> INSERT INTO u VALUES (1, 'abcdef', 'x'), (2, 'abd', 'x'), (3, NULL, NULL), (4, NULL, NULL)
+> INSERT INTO u VALUES (5, 'ABCxyz', '')
+error 1062
+> SELECT id FROM u WHERE s = 'abcdef'
+  id
+  "1"
+> SELECT id FROM u WHERE s = 'abcxyz'
+  id
+> SELECT id FROM u WHERE s >= 'abc' ORDER BY s
+  id
+  "1"
+  "2"
+> UPDATE u SET s = 'abczzz' WHERE id = 1
+> UPDATE u SET s = 'abczzz' WHERE id = 2
+error 1062
+> SELECT id, s FROM u ORDER BY id
+  id | s
+  "1" | "abczzz"
+  "2" | "abd"
+  "3" | NULL
+  "4" | NULL
+> DROP TABLE u
+> CREATE TABLE f (id INT PRIMARY KEY, f FLOAT, d DOUBLE NOT NULL DEFAULT 1.5, KEY f (f), KEY d (d))
+> INSERT INTO f VALUES (1, 0.1, 0.1), (2, 3.14159265, 3.14159265), (3, -2, 1e100), (4, NULL, -0.0), (5, 16777217, 16777217)
+> INSERT INTO f (id) VALUES (6)
+> SELECT * FROM f ORDER BY id
+  id | f | d
+  "1" | "0.1" | "0.1"
+  "2" | "3.14159" | "3.14159265"
+  "3" | "-2" | "1e+100"
+  "4" | NULL | "0"
+  "5" | "1.67772e+07" | "1.6777217e+07"
+  "6" | NULL | "1.5"
+> SELECT id FROM f WHERE d = 0.1
+  id
+  "1"
+> SELECT id FROM f WHERE f = 0.1
+  id
+> SELECT id FROM f WHERE f < 1 ORDER BY f
+  id
+  "3"
+  "1"
+> SELECT id FROM f WHERE d BETWEEN 0 AND 4 ORDER BY d DESC
+  id
+  "2"
+  "6"
+  "1"
+  "4"
+> SELECT SUM(d), MAX(f), MIN(d) FROM f WHERE id < 3
+  SUM(d) | MAX(f) | MIN(d)
+  "3.2415926500000003" | "3.14159" | "0.1"
+> SELECT d + 1, d * id, ROUND(d, 2) FROM f WHERE id = 2
+  d + 1 | d * id | ROUND(d, 2)
+  "4.14159265" | "6.2831853" | "3.14"
+> INSERT INTO f VALUES (7, 1e39, 0)
+error 1264
+> INSERT INTO f VALUES (7, 'abc', 0)
+error 1366
+> SHOW COLUMNS FROM f
+  Field | Type | Null | Key | Default | Extra
+  "id" | "int(11)" | "NO" | "PRI" | NULL | ""
+  "f" | "float" | "YES" | "MUL" | NULL | ""
+  "d" | "double" | "NO" | "MUL" | "1.5" | ""

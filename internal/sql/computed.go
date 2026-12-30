@@ -5,7 +5,6 @@ import (
 	"fmt"
 	mathbits "math/bits"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -89,7 +88,11 @@ func (a *alteration) renameColumn(c *store.Column, name string) error {
 		return err
 	}
 	for _, x := range a.checks {
-		if usesColumn(x.Expr, c.Name) {
+		if a.maria {
+			if x.Expr = renamedIn(x.Expr, c.Name, name); x.Column != "" && strings.EqualFold(x.Column, c.Name) {
+				x.Name, x.Column = name, name
+			}
+		} else if usesColumn(x.Expr, c.Name) {
 			return mysql.NewError(3959, "Check constraint '"+x.Name+"' uses column '"+c.Name+"', hence column cannot be dropped or renamed.")
 		}
 	}
@@ -118,10 +121,13 @@ func (d *design) neededBy(c *store.Column) error {
 }
 
 func (d *design) addCheck(name string, n ast.ExprNode, enforced bool, column string) error {
-	named := name != ""
+	named, of := name != "", ""
+	if d.maria && !named && column != "" && !d.hasCheck(column) {
+		name, of, named = column, column, true
+	}
 	if name == "" {
 		for i := 1; name == "" || d.hasCheck(name); i++ {
-			name = d.name + "_chk_" + strconv.Itoa(i)
+			name = d.nameCheck(i)
 		}
 	}
 	if d.hasCheck(name) {
@@ -139,10 +145,10 @@ func (d *design) addCheck(name string, n ast.ExprNode, enforced bool, column str
 			return mysql.NewError(3820, "Check constraint '"+name+"' refers to non-existing column '"+c+"'.")
 		}
 	}
-	if err := checkable(name, n); err != nil {
+	if err := checkable(name, n); err != nil && !d.maria {
 		return err
 	}
-	k := &store.Check{Name: name, Expr: text, NotEnforced: !enforced}
+	k := &store.Check{Name: name, Column: of, Expr: text, NotEnforced: !enforced}
 	if !named {
 		d.unnamed = append(d.unnamed, k)
 	}
@@ -156,7 +162,7 @@ func usesColumn(text, name string) bool {
 
 // sortedChecks returns the constraints in the order in which MySQL shows them.
 func sortedChecks(t *store.Table) []*store.Check {
-	if t.Temporary {
+	if t.Temporary || slices.ContainsFunc(t.Checks, func(k *store.Check) bool { return strings.HasPrefix(k.Name, constraintPrefix) }) {
 		return t.Checks
 	}
 	return slices.SortedStableFunc(slices.Values(t.Checks), func(a, b *store.Check) int {
@@ -373,7 +379,7 @@ func (d *design) orderChecks(statement string) {
 	}
 	for _, k := range all {
 		for i := 1; k.Name == ""; i++ {
-			if n := d.name + "_chk_" + strconv.Itoa(i); !d.hasCheck(n) {
+			if n := d.nameCheck(i); !d.hasCheck(n) {
 				k.Name = n
 			}
 		}
@@ -416,8 +422,8 @@ func (d *design) renameChecks(table string) {
 	all := sortedChecks(&store.Table{Checks: d.checks})
 	d.checks, d.name = nil, table
 	for _, c := range all {
-		for i := 1; ; i++ { // in the order in which MySQL shows them
-			if c.Name = table + "_chk_" + strconv.Itoa(i); !d.hasCheck(c.Name) {
+		for i := 1; c.Column == ""; i++ { // in the order in which MySQL shows them
+			if c.Name = d.nameCheck(i); !d.hasCheck(c.Name) {
 				break
 			}
 		}
@@ -557,9 +563,10 @@ type generated struct {
 }
 
 type checked struct {
-	name string
-	view string // for WITH CHECK OPTION
-	src  int    // as which the condition reads the row
+	name   string
+	view   string // for WITH CHECK OPTION
+	column string // in whose definition MariaDB has it
+	src    int    // as which the condition reads the row
 	*expr
 }
 
@@ -605,7 +612,7 @@ func (p *planner) program(t *store.Table) (*program, error) {
 			return nil, err
 		}
 		if !c.NotEnforced {
-			out.checks = append(out.checks, checked{name: c.Name, expr: e})
+			out.checks = append(out.checks, checked{name: c.Name, column: c.Column, expr: e})
 		}
 	}
 	return out, nil
@@ -633,7 +640,11 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool, j
 			return err
 		}
 	}
+	unchecked := len(p.checks) > 0 && x.session.maria() && !x.session.isOn("check_constraint_checks")
 	for _, c := range p.checks {
+		if unchecked && c.view == "" {
+			continue
+		}
 		if c.view != "" {
 			e.rows = make([]store.Row, max(len(joined), c.src+1, mathbits.Len64(sourcesOnly(c.deps)&^perRow)))
 			copy(e.rows, joined)
@@ -647,6 +658,12 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool, j
 			return mysql.NewError(1369, "CHECK OPTION failed '"+c.view+"'")
 		}
 		if !v.IsNull() && !truth(v) {
+			if x.session.maria() {
+				if c.column != "" {
+					c.name = p.table.Name + "." + c.column
+				}
+				return &mysql.MyError{Code: erConstraintFailed, State: "23000", Message: "CONSTRAINT `" + c.name + "` failed for " + quoteName(p.table.Schema) + "." + quoteName(p.table.Name)}
+			}
 			return mysql.NewError(erCheckViolated, "Check constraint '"+c.name+"' is violated.")
 		}
 	}

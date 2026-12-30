@@ -58,7 +58,7 @@ func packIndex(prefix []byte, row Row, cols []int, ix *Index) []byte {
 // whole if n is 0. Cutting weights rather than characters keeps equal text equal.
 func (v Value) keyPrefix(n int) any {
 	if n > 0 && v.K == String {
-		if v.Collation() == IgnoreCase {
+		if c := v.Collation(); c == IgnoreCase || c == IgnoreCasePad {
 			n *= 2
 		} else { // these weights are not one per character
 			at := 0

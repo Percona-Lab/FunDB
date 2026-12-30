@@ -187,7 +187,7 @@ error 1062
 > INSERT INTO f VALUES (7, 1e39, 0)
 error 1264
 > INSERT INTO f VALUES (7, 'abc', 0)
-error 1265
+error 1366
 > SHOW COLUMNS FROM f
   Field | Type | Null | Key | Default | Extra
   "id" | "int" | "NO" | "PRI" | NULL | ""

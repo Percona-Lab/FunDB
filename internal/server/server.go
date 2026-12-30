@@ -35,9 +35,9 @@ type Server struct {
 	// Tenants has the users that belong to a tenant without a port, or is nil.
 	Tenants *Tenants
 
-	protocol  *server.Server
-	logins    sync.Map // net.Conn to *login
-	passwords sync.Map // store.AccountName to remembered
+	protocols [3]*server.Server // by store.Compat
+	logins    sync.Map          // net.Conn to *login
+	passwords sync.Map          // store.AccountName to remembered
 	settings  sql.Settings
 	closed    atomic.Bool
 }
@@ -47,9 +47,9 @@ type Server struct {
 var loginKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // New returns a server whose accounts log in with plugin unless they say
-// something else. tlsConfig may be nil.
+// something else; "" stands for what is usual in the compatibility mode. tlsConfig may be nil.
 func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
-	if !slices.Contains(sql.AuthPlugins, plugin) {
+	if plugin != "" && !slices.Contains(sql.AuthPlugins, plugin) {
 		return nil, errors.New("unknown authentication plugin " + plugin)
 	}
 	key, err := loginKey()
@@ -62,18 +62,31 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.protocol = server.NewServerWithAuth(sql.Version, 255, plugin, key, tlsConfig, p)
+	for i := range s.protocols {
+		c := store.Compat(i)
+		x := server.NewServerWithAuth(sql.VersionOf(c), 255, s.settings.PluginFor(c), key, tlsConfig, p)
+		if err := x.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
+			return nil, err
+		}
+		x.MaxAllowedPacket = sql.MaxAllowedPacket
+		s.protocols[i] = x
+	}
+	c, err := db.Compat()
+	if err != nil {
+		return nil, err
+	}
+	s.settings.Adopt(c)
 	return s, nil
 }
 
-func (s *Server) plugin() string { return s.settings.AuthPlugin }
+// AuthPlugin returns how new accounts log in.
+func (s *Server) AuthPlugin() string { return s.settings.PluginFor(s.settings.Compat()) }
+
+// Version returns the version that clients are told.
+func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
-	if err := s.protocol.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
-		return err
-	}
-	s.protocol.MaxAllowedPacket = sql.MaxAllowedPacket
 	s.settings.Memory = s.Memory
 	s.settings.Start()
 	s.settings.OpenLog(s.DB)
@@ -116,7 +129,7 @@ func (s *Server) handle(nc net.Conn) {
 	defer s.logins.Delete(nc)
 	defer func() { h.Close(); l.leave() }()
 	h.CountConnection()
-	conn, err := s.protocol.NewCustomizedConn(nc, l, h)
+	conn, err := s.protocols[s.settings.Compat()].NewCustomizedConn(nc, l, h)
 	if err != nil {
 		slog.Info("connection rejected", "remote", nc.RemoteAddr().String(), "error", err.Error())
 		return

@@ -1,0 +1,74 @@
+> CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(10))
+> INSERT INTO t (v) VALUES ('shared')
+> START TRANSACTION
+> INSERT INTO t (v) VALUES ('undone')
+> CREATE TEMPORARY TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(10), w INT, KEY v (v))
+> INSERT INTO t (v, w) VALUES ('own', 5)
+> SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+  COLUMN_NAME
+  "id"
+  "v"
+> ROLLBACK
+> SELECT * FROM t
+  id | v | w
+> INSERT INTO t (v, w) VALUES ('a', 1), ('b', 2)
+> SELECT v, w FROM t ORDER BY v DESC
+  v | w
+  "b" | "2"
+  "a" | "1"
+> CREATE TEMPORARY TABLE t (id INT)
+error 1050
+> CREATE TEMPORARY TABLE IF NOT EXISTS t (id INT)
+> SHOW TABLES
+  Tables_in_test
+  "t"
+  "t"
+> ALTER TABLE t ADD COLUMN x INT NOT NULL DEFAULT 3, ADD UNIQUE KEY w (w)
+> SELECT v, w, x FROM t WHERE w = 2
+  v | w | x
+  "b" | "2" | "3"
+> INSERT INTO t (v, w) VALUES ('c', 2)
+error 1062
+> CREATE INDEX x ON t (x, v)
+> SELECT v FROM t WHERE x = 3 ORDER BY v
+  v
+  "a"
+  "b"
+> DROP INDEX x ON t
+> SELECT v FROM t WHERE x = 3 ORDER BY v
+  v
+  "a"
+  "b"
+> SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+  INDEX_NAME
+  "PRIMARY"
+> TRUNCATE TABLE t
+> SELECT COUNT(*) FROM t
+  COUNT(*)
+  "0"
+> CREATE TEMPORARY TABLE other LIKE t
+> INSERT INTO other (v) VALUES ('z')
+> SELECT t.v, other.v FROM other LEFT JOIN t ON t.v = other.v
+  v | v
+  NULL | "z"
+> ALTER TABLE other RENAME TO another
+> SELECT v FROM another
+  v
+  "z"
+> SHOW TABLES
+  Tables_in_test
+  "another"
+  "t"
+  "t"
+> DROP TEMPORARY TABLE t
+> SELECT * FROM t
+  id | v
+  "1" | "shared"
+> DROP TEMPORARY TABLE t
+error 1051
+> DROP TEMPORARY TABLE IF EXISTS t
+> DROP TABLE t, another
+> SELECT * FROM t
+error 1146
+> SELECT * FROM another
+error 1146

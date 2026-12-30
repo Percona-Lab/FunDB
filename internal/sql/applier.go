@@ -573,7 +573,7 @@ func (a *applier) settingsOf(b []byte) error {
 					names = append(names, n)
 				}
 			}
-			m, err := parseModes(strings.Join(names, ","))
+			m, err := parseModes(strings.Join(names, ","), false)
 			if err != nil {
 				return err
 			}

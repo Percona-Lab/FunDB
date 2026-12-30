@@ -27,6 +27,7 @@ func (g *Settings) LookAfterTables(db *store.DB, done <-chan struct{}) {
 			return
 		case <-t.C:
 		}
+		g.followCompat(db)
 		if err := k.Look(); err != nil {
 			slog.Warn("cannot look after tables", "error", err)
 		}

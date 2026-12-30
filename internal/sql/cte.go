@@ -316,7 +316,11 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 		if distinct {
 			fresh = distinctRows(fresh, seen)
 		}
-		depth, err := x.session.number("cte_max_recursion_depth")
+		limit := "cte_max_recursion_depth"
+		if x.session.maria() {
+			limit = "max_recursive_iterations"
+		}
+		depth, err := x.session.number(limit)
 		if err != nil {
 			return nil, err
 		}
@@ -343,6 +347,10 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 			}
 			if fresh = next.rows; distinct {
 				fresh = distinctRows(fresh, seen)
+			}
+			if round >= depth && len(fresh) > 0 && x.session.maria() {
+				x.warn("Warning", 1931, "Query execution was interrupted. The query exceeded max_recursive_iterations = "+itoa(int(depth))+". The query result may be incomplete")
+				break
 			}
 			if round > depth && len(fresh) > 0 {
 				return nil, mysql.NewError(3636, "Recursive query aborted after "+itoa(int(depth)+1)+" iterations. Try increasing @@cte_max_recursion_depth to a larger value.")

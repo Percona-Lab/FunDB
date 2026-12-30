@@ -91,6 +91,8 @@ type expr struct {
 	// param is set for a parameter, whose value need not have the type it had
 	// when the statement was planned.
 	param bool
+	// listed is set for one of several values of an IN.
+	listed bool
 	// variable is set for a user variable.
 	variable bool
 	// known is the value of a constant.
@@ -760,9 +762,20 @@ func timed(e, other *expr) *expr {
 		if ok && !m.invalid && !t.IsRealDate() && !t.IsZeroDate() && m.noZeroIn {
 			ok = false
 		}
+		if x.session.maria() && !ok {
+			if e.deps != 0 || x.first(e) {
+				err = x.truncated("datetime", v)
+			}
+			return store.Value{K: store.Datetime}, err
+		} else if x.session.maria() && strings.TrimSpace(rest) != "" {
+			if e.deps != 0 || x.first(e) {
+				err = x.truncated(strings.ToLower(kind), v)
+			}
+			return t, err
+		}
 		switch {
 		case !ok && e.param && !x.changing:
-			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect datetime value: '"+printable(v.S)+"'")
+			x.noDate(kind, v.S)
 			return store.Value{}, nil
 		case (e.param || e.variable) && (!ok || strings.TrimSpace(rest) != "") && other.name != "":
 			if !ok {
@@ -777,16 +790,27 @@ func timed(e, other *expr) *expr {
 		case strings.TrimSpace(rest) == "" && ok:
 			return t, nil
 		case e.deps == 0 && !x.first(e):
+		case e.deps == 0 && e.listed && x.session.compat == store.MySQL97:
+			return t, x.truncated(strings.ToLower(kind), v)
 		case ok && e.deps == 0 && other.name != "":
 			return t, x.conversion(wrongFor(kind, v.S, other.name))
 		case !ok:
-			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect datetime value: '"+printable(v.S)+"'")
+			x.noDate(kind, v.S)
 			return store.Value{K: store.Datetime}, nil
 		default:
 			x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Truncated incorrect "+strings.ToLower(kind)+" value: '"+printable(v.S)+"'")
 		}
 		return t, nil
 	}}
+}
+
+// noDate warns about a text that is no date where one of a kind is needed.
+func (x *execution) noDate(kind, text string) {
+	message := "Incorrect datetime value: '"
+	if kind == "DATE" && x != nil && x.session != nil && x.session.compat == store.MySQL97 {
+		message = "Truncated incorrect date value: '"
+	}
+	x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, message+printable(text)+"'")
 }
 
 func wrongFor(kind, text, column string) string {
@@ -952,7 +976,7 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 			return boolean(truth(a[0]) != truth(a[1])), nil
 		}), nil
 	case opcode.And, opcode.Or, opcode.Xor, opcode.LeftShift, opcode.RightShift:
-		return bitOperation(x.Op, v), nil
+		return s.bitOperation(x.Op, v), nil
 	case opcode.IntDiv:
 		t := typ{kind: store.Int}
 		if v[0].isInteger() {
@@ -991,9 +1015,26 @@ func (s *scope) precise(op byte, e *expr) *expr {
 		out := *e
 		out.scale = min(e.scale+more, store.MaxDecimalScale)
 		out.length = min(e.length+out.scale-e.scale, store.MaxDecimalDigits)
-		return &out
+		e = &out
+	}
+	if s.session.compat == store.MySQL97 && op == '/' && e.kind == store.Decimal {
+		return rounded(e)
 	}
 	return e
+}
+
+// rounded cuts a quotient to the digits it has as a result. Before MySQL 9, more of
+// them took part in what was computed with it.
+func rounded(e *expr) *expr {
+	out := *e
+	out.eval = func(x *env) (store.Value, error) {
+		v, err := e.eval(x)
+		if v.K == store.Decimal && int(v.Scale) > e.scale {
+			v = v.Rescale(e.scale)
+		}
+		return v, err
+	}
+	return &out
 }
 
 // increment returns the value of div_precision_increment.
@@ -1110,6 +1151,13 @@ func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 	}
 	for i, r := range list {
 		var err error
+		if len(list) > 1 && left[0].isTime() {
+			r = slices.Clone(r)
+			for i, e := range r {
+				listed := *e
+				listed.listed, r[i] = true, &listed
+			}
+		}
 		if tests[i], err = equalRows(left, r); err != nil {
 			return nil, err
 		}
@@ -1306,7 +1354,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	textType := typ{kind: store.String, length: 64, notNull: true}
 	switch name {
 	case "version":
-		return info(textType, func(*Session) store.Value { return store.StringValue(Version) })
+		return info(textType, func(s *Session) store.Value { return store.StringValue(VersionOf(s.compat)) })
 	case "database", "schema":
 		t := textType
 		t.notNull = false

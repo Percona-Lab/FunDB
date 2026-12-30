@@ -497,9 +497,9 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 		}
 		return store.FloatValue(f)
 	case aggJSONArray:
-		return jsonValue(slices.Clone(t.json.([]any)))
+		return (&jsonCall{env: &env{execution: x}}).value(slices.Clone(t.json.([]any)))
 	case aggJSONObject:
-		return jsonValue(t.json)
+		return (&jsonCall{env: &env{execution: x}}).value(t.json)
 	case aggConcat:
 		limit := x.session.concatLimit()
 		if len(a.order) > 0 {

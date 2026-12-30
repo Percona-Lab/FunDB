@@ -22,7 +22,6 @@ import (
 	"time"
 
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
-	"github.com/Percona-Lab/FunDB/internal/sql"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -40,7 +39,8 @@ func run() error {
 	keyspace := flag.String("keyspace", "fundb", "name that separates this instance's data in the cluster")
 	user := flag.String("user", "root", "administrator that is created when there are no accounts yet")
 	reset := flag.Bool("reset-password", false, "give -user the password in FUNDB_PASSWORD and all it takes to log in")
-	authPlugin := flag.String("auth-plugin", "caching_sha2_password", "how new accounts log in: caching_sha2_password or mysql_native_password")
+	authPlugin := flag.String("auth-plugin", "", "how new accounts log in: caching_sha2_password (default) or mysql_native_password (default if the instance is compatible with MariaDB)")
+	compat := flag.String("compatibility", "", "change the mode of the instance: "+strings.Join(store.CompatNames(), ", ")+"; the same as SET GLOBAL fundb_compatibility")
 	cert := flag.String("tls-cert", "", "PEM certificate; enables TLS")
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
@@ -106,6 +106,15 @@ func run() error {
 		}
 		return s, err
 	}
+	if *compat != "" {
+		mode, known := store.CompatNamed(*compat)
+		if !known {
+			return errors.New("-compatibility: unknown mode " + *compat)
+		}
+		if err := db.SetCompat(mode); err != nil {
+			return err
+		}
+	}
 	s, err := serverFor(db)
 	if err != nil {
 		return err
@@ -117,7 +126,7 @@ func run() error {
 	if len(c.Accounts) == 0 && public && password == "" {
 		return fmt.Errorf("refusing to listen on %s without a password; set FUNDB_PASSWORD", *listen)
 	}
-	admin, err := fundb.Prepare(db, *user, password, *authPlugin, *reset)
+	admin, err := fundb.Prepare(db, *user, password, s.AuthPlugin(), *reset)
 	if err != nil {
 		return err
 	}
@@ -158,7 +167,7 @@ func run() error {
 		<-stop
 		l.Close()
 	}()
-	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", sql.Version)
+	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", s.Version())
 	err = s.Serve(l)
 	close(done)
 	<-tenantsDone

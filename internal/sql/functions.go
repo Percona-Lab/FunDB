@@ -507,9 +507,10 @@ func bitsOfBytes(op opcode.Op, v []*expr) *expr {
 	})
 }
 
-func bitOperation(op opcode.Op, v []*expr) *expr {
+func (s *scope) bitOperation(op opcode.Op, v []*expr) *expr {
 	isBytes := func(e *expr) bool { return e.kind == store.Bytes || e.known != nil && e.known.IsNull() }
-	if shift := op == opcode.LeftShift || op == opcode.RightShift; shift && isBinary(v[0]) || !shift && isBytes(v[0]) && isBytes(v[1]) && (isBinary(v[0]) || isBinary(v[1])) {
+	if shift := op == opcode.LeftShift || op == opcode.RightShift; s.session.maria() { // where they work on numbers
+	} else if shift && isBinary(v[0]) || !shift && isBytes(v[0]) && isBytes(v[1]) && (isBinary(v[0]) || isBinary(v[1])) {
 		return bitsOfBytes(op, v)
 	}
 	t := typ{kind: store.Uint, notNull: v[0].notNull && v[1].notNull}

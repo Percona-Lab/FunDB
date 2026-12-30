@@ -26,7 +26,7 @@ func (g *Settings) OpenLog(db *store.DB) {
 	// It has a session of its own to describe definitions.
 	s := NewSession(db, g)
 	s.acting = identity{system: true}
-	g.log = binlog.New(s.db, Version)
+	g.log = binlog.New(s.db, logVersion)
 }
 
 // MaintainLog looks after the binary log until done is closed.

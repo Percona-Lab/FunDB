@@ -18,23 +18,25 @@ const (
 	BinaryPad                       // utf8mb4_bin: by character code, spaces at the end do not count
 	Binary                          // utf8mb4_0900_bin
 	IgnoreCaseOnly                  // utf8mb4_0900_as_ci
+	IgnoreCasePad                   // utf8mb4_uca1400_ai_ci, MariaDB's default: like the first one, but spaces at the end do not count
 	collationCount
 )
 
 // The weights are Vitess's copy of MySQL's tables.
 var collationData = [collationCount]struct {
 	name string
-	id   int // MySQL's number
+	id   int // in MySQL or MariaDB
+	like int // the number of the one with the weights
 	colldata.Collation
 }{
-	{"utf8mb4_0900_ai_ci", 255, nil}, {"utf8mb4_0900_as_cs", 278, nil}, {"utf8mb4_bin", 46, nil}, {"utf8mb4_0900_bin", 309, nil},
-	{"utf8mb4_0900_as_ci", 305, nil},
+	{"utf8mb4_0900_ai_ci", 255, 255, nil}, {"utf8mb4_0900_as_cs", 278, 278, nil}, {"utf8mb4_bin", 46, 46, nil}, {"utf8mb4_0900_bin", 309, 309, nil},
+	{"utf8mb4_0900_as_ci", 305, 305, nil}, {"utf8mb4_uca1400_ai_ci", 2304, 255, nil},
 }
 
 func init() {
 	for i := range collationData {
 		c := &collationData[i]
-		c.Collation = colldata.Lookup(collations.ID(c.id))
+		c.Collation = colldata.Lookup(collations.ID(c.like))
 	}
 	for i := range asciiWeights {
 		if w := collationData[IgnoreCase].WeightString(nil, []byte{byte(i)}, 0); len(w) == 2 {
@@ -49,6 +51,14 @@ func (c Collation) String() string { return collationData[c].name }
 
 // ID returns MySQL's number for the collation.
 func (c Collation) ID() int { return collationData[c].id }
+
+// InMySQL returns the name of the collation that is most like c in MySQL.
+func (c Collation) InMySQL() string {
+	if c == IgnoreCasePad {
+		c = IgnoreCase
+	}
+	return c.String()
+}
 
 // ByCode reports whether text is compared by character code.
 func (c Collation) ByCode() bool { return c == Binary || c == BinaryPad }
@@ -79,6 +89,8 @@ func AppendWeight(b []byte, s string, c Collation) []byte {
 		return append(b, strings.TrimRight(s, " ")...)
 	case Binary:
 		return append(b, s...)
+	case IgnoreCasePad:
+		s, c = strings.TrimRight(s, " "), IgnoreCase
 	}
 	if c == IgnoreCase && isASCII(s) {
 		b = slices.Grow(b, 2*len(s)+2)
@@ -127,6 +139,9 @@ func compareASCII(a, b string) int {
 func CompareText(a, b string, c Collation) int {
 	if a == b {
 		return 0
+	}
+	if c == IgnoreCasePad {
+		a, b, c = strings.TrimRight(a, " "), strings.TrimRight(b, " "), IgnoreCase
 	}
 	switch c {
 	case BinaryPad:

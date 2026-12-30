@@ -1,0 +1,99 @@
+> set names utf8mb4 collate utf8mb4_0900_ai_ci
+> create table t1(a int)
+> create table t2(a int)
+> create table t3(a int)
+> lock tables t1 write
+> drop table t1
+> create table t9(a int)
+> select * from t2
+  a
+> lock tables t1 write
+error 1146
+> lock tables t2 write, t3 write
+> drop table t2
+> select * from t9
+error 1100
+> create table t2(a int)
+error 1100
+> drop table t3
+> select * from t2
+error 1146
+> unlock tables
+> select 'x'
+  x
+  "x"
+> lock tables t9 write
+> alter table t9 rename t8
+> select * from t8
+error 1100
+> insert into t8 values(1)
+error 1100
+> unlock tables
+> select * from t2
+error 1146
+> drop table if exists t1, t2, t3, t9
+> set sql_mode=default
+> create table t (a int)
+> insert into t values(1),(2),(3)
+> select get_lock('q',0) from t
+  get_lock('q',0)
+  "1"
+  "1"
+  "1"
+> select release_lock('q') from t
+  release_lock('q')
+  "1"
+  "1"
+  "1"
+> select release_lock('q') from t
+  release_lock('q')
+  NULL
+  NULL
+  NULL
+> select count(*) from t where get_lock(concat('l',a),0)
+  count(*)
+  "3"
+> select sum(release_lock(concat('l',a))) from t
+  sum(release_lock(concat('l',a)))
+  "3"
+> show create table u
+error 1146
+> insert into v(b) values(1),(2)
+error 1146
+> select count(*) from v
+error 1146
+> prepare s from 'select get_lock(?,?)'
+> set @a='x',@b=0
+> execute s using @a,@b
+  get_lock(?,?)
+  "1"
+> execute s using @a,@b
+  get_lock(?,?)
+  "1"
+> select release_all_locks()
+  release_all_locks()
+  "2"
+> drop table if exists t, u, v
+> set sql_mode=default
+> create table t (a int)
+> insert into t values(1),(2),(3)
+> select get_lock('q',0) from t
+  get_lock('q',0)
+  "1"
+  "1"
+  "1"
+> select release_all_locks()
+  release_all_locks()
+  "3"
+> select get_lock('q',0), get_lock('q',0),get_lock('q',0)
+  get_lock('q',0) | get_lock('q',0) | get_lock('q',0)
+  "1" | "1" | "1"
+> select release_all_locks()
+  release_all_locks()
+  "3"
+> do get_lock('x',0)
+> select release_all_locks()
+  release_all_locks()
+  "1"
+> drop table if exists t
+> set sql_mode=default

@@ -44,13 +44,13 @@ func (d *design) addForeign(k *ast.Constraint, schema string) error {
 	if f.Name == "" {
 		last := 0
 		for _, o := range d.foreign {
-			if n, found := strings.CutPrefix(o.Name, d.name+"_ibfk_"); found {
+			if n, found := strings.CutPrefix(o.Name, d.foreignPrefix()); found {
 				if i, err := strconv.Atoi(n); err == nil {
 					last = max(last, i)
 				}
 			}
 		}
-		f.Name = d.name + "_ibfk_" + strconv.Itoa(last+1)
+		f.Name = d.foreignPrefix() + strconv.Itoa(last+1)
 	}
 	if utf8.RuneCountInString(f.Name) > longest {
 		return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, f.Name)
@@ -122,10 +122,18 @@ func (d *design) foreignIndex(k *ast.Constraint, f *foreignDesign) (keyDef, bool
 
 // checkForeign checks new foreign keys against the tables they refer to.
 func (s *Session) checkForeign(c *store.Catalog, t *store.Table, schema, name string, keys []*store.ForeignKey) error {
+	err := s.checkParents(c, t, schema, name, keys)
+	if s.maria() {
+		return malformedKey(schema, name, err)
+	}
+	return err
+}
+
+func (s *Session) checkParents(c *store.Catalog, t *store.Table, schema, name string, keys []*store.ForeignKey) error {
 	checks := s.isOn("foreign_key_checks")
 	for _, k := range keys {
 		for _, sibling := range c.Schemas[schema].Tables {
-			if sibling.Name != name && slices.ContainsFunc(sibling.ForeignKeys, func(o *store.ForeignKey) bool { return strings.EqualFold(o.Name, k.Name) }) {
+			if sibling.Name != name && !s.maria() && slices.ContainsFunc(sibling.ForeignKeys, func(o *store.ForeignKey) bool { return strings.EqualFold(o.Name, k.Name) }) {
 				return mysql.NewError(1826, "Duplicate foreign key constraint name '"+k.Name+"'")
 			}
 		}
@@ -248,7 +256,11 @@ func (a *alteration) needed(ix *indexDesign) error {
 	return nil
 }
 
-func referentialConstraints(c *store.Catalog, catalog string) (rows []store.Row) {
+func (s *Session) referentialConstraints(c *store.Catalog, catalog string) (rows []store.Row) {
+	action := "NO ACTION"
+	if s.maria() {
+		action = "RESTRICT"
+	}
 	for _, t := range tablesOf(c, "") {
 		for _, k := range t.ForeignKeys {
 			unique := any(nil)
@@ -259,8 +271,49 @@ func referentialConstraints(c *store.Catalog, catalog string) (rows []store.Row)
 					unique = ix.Name
 				}
 			}
-			rows = append(rows, listed(catalog, t.Schema, k.Name, catalog, k.Schema, unique, "NONE", cmpOr(k.OnUpdate, "NO ACTION"), cmpOr(k.OnDelete, "NO ACTION"), t.Name, k.Table))
+			rows = append(rows, listed(catalog, t.Schema, k.Name, catalog, k.Schema, unique, "NONE", cmpOr(k.OnUpdate, action), cmpOr(k.OnDelete, action), t.Name, k.Table))
 		}
 	}
 	return rows
+}
+
+// references returns the foreign keys that a column has among its options. MySQL
+// 8 ignores them.
+func (s *Session) references(d *ast.ColumnDef) (keys []*ast.Constraint) {
+	if s.compat == store.MySQL80 {
+		return nil
+	}
+	for _, o := range d.Options {
+		if o.Tp == ast.ColumnOptionReference {
+			keys = append(keys, &ast.Constraint{Tp: ast.ConstraintForeignKey, Name: o.ConstraintName, Refer: o.Refer,
+				Keys: []*ast.IndexPartSpecification{{Column: d.Name, Length: -1}}})
+		}
+	}
+	return keys
+}
+
+// wholeReference has a foreign key without the columns it refers to use the
+// primary key.
+func (s *Session) wholeReference(k *ast.Constraint, d *design, schema string) error {
+	if len(k.Refer.IndexPartSpecifications) > 0 || s.compat != store.MySQL97 {
+		return nil
+	}
+	primary := d.primary
+	if n := k.Refer.Table; n.Name.O != d.name || n.Schema.O != "" && n.Schema.O != schema {
+		c, err := s.catalog()
+		if err != nil {
+			return err
+		}
+		t := c.Table(cmpOr(n.Schema.O, schema), n.Name.O)
+		if t == nil || t.View != nil {
+			return mysql.NewError(1824, "Failed to open the referenced table '"+n.Name.O+"'")
+		}
+		primary = s.designOf(t).primary
+	}
+	r := *k.Refer
+	for _, c := range primary {
+		r.IndexPartSpecifications = append(r.IndexPartSpecifications, &ast.IndexPartSpecification{Column: &ast.ColumnName{Name: ast.NewCIStr(c.Name)}, Length: -1})
+	}
+	k.Refer = &r
+	return nil
 }

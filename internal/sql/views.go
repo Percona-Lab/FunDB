@@ -515,7 +515,9 @@ func unknownTables(names [][2]string) error {
 }
 
 // viewQuery is the query of a view as its author wrote it.
-func (s *Session) viewQuery(v *store.View) string { return s.jsonTables(namedColumns(v.Query)) }
+func (s *Session) viewQuery(v *store.View) string {
+	return s.expression(s.jsonTables(namedColumns(v.Query)))
+}
 
 // viewText is the statement that creates a view.
 // namedColumns shows what rewrite made of (SELECT ...) AS t (a, b) that way

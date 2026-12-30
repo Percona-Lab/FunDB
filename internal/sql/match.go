@@ -148,7 +148,7 @@ func (s *scope) collate(x *ast.SetCollationExpr) (*expr, error) {
 		return nil, err
 	}
 	name := strings.ToLower(x.Collate)
-	c, known := collationFor(name)
+	c, known := s.session.collationFor(name)
 	switch {
 	case name == "binary" && e.kind == store.Bytes:
 		return e, nil

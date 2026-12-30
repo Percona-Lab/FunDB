@@ -14,10 +14,6 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
-// Version is what FunDB reports as its version. Clients use the leading
-// MySQL version to decide which protocol features they can rely on.
-const Version = "8.4.0-FunDB-0.1.0"
-
 // inspect numbers the parameter markers from left to right and reports
 // whether the statement names a table.
 func inspect(n ast.Node) (params int, tables bool) {
@@ -225,7 +221,7 @@ func (s *Session) createTableText(t *store.Table) string {
 		for i, c := range cols {
 			name := quoteName(t.Columns[c].Name)
 			if t.Columns[c].Hidden {
-				name = "(" + t.Columns[c].Generated + ")"
+				name = "(" + s.expression(t.Columns[c].Generated) + ")"
 			}
 			if n := ix.Prefix(i); n > 0 {
 				name += fmt.Sprintf("(%d)", n)
@@ -241,17 +237,17 @@ func (s *Session) createTableText(t *store.Table) string {
 		if c.Hidden {
 			continue
 		}
-		l := "  " + quoteName(c.Name) + " " + columnTypeName(c)
+		l := "  " + quoteName(c.Name) + " " + s.typeName(c)
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			if c.Collation != t.Collation {
 				l += " CHARACTER SET " + charsetName
 			}
-			if c.Collation != t.Collation || c.Collation != store.IgnoreCase {
+			if c.Collation != t.Collation || c.Collation != store.IgnoreCase && !s.maria() {
 				l += " COLLATE " + c.Collation.String()
 			}
 		}
 		if c.Generated != "" {
-			l += " GENERATED ALWAYS AS (" + c.Generated + ") " + map[bool]string{true: "STORED", false: "VIRTUAL"}[c.Stored]
+			l += " GENERATED ALWAYS AS (" + s.expression(c.Generated) + ") " + map[bool]string{true: "STORED", false: "VIRTUAL"}[c.Stored]
 		}
 		if c.NotNull {
 			l += " NOT NULL"
@@ -260,29 +256,28 @@ func (s *Session) createTableText(t *store.Table) string {
 		}
 		switch {
 		case c.Generated != "":
-		case c.DefaultExpr != "":
-			l += " DEFAULT (" + c.DefaultExpr + ")"
-		case c.AutoInc:
+		case c.AutoInc && c.DefaultExpr == "":
 			l += " AUTO_INCREMENT"
-		case c.DefaultNow:
-			l += " DEFAULT " + currentTimestampText(c)
-		case c.Default != nil && !c.Default.IsNull():
-			if text := s.defaultText(c); c.Type == store.BitType {
-				l += " DEFAULT " + text
-			} else {
-				l += " DEFAULT " + quoteText(text)
-			}
-		case !c.NotNull && c.Type != store.Text:
+		case s.defaultClause(c) != "":
+			l += " DEFAULT " + s.defaultClause(c)
+		case !c.NotNull && (c.Type != store.Text || s.maria()):
 			l += " DEFAULT NULL"
 		}
 		if c.UpdateNow {
-			l += " ON UPDATE " + currentTimestampText(c)
+			l += " ON UPDATE " + s.nowText(c)
 		}
-		if c.Invisible {
+		if c.Invisible && s.maria() {
+			l += " INVISIBLE"
+		} else if c.Invisible {
 			l += " /*!80023 INVISIBLE */"
 		}
 		if c.Comment != "" {
 			l += " COMMENT " + quoteText(c.Comment)
+		}
+		for _, k := range t.Checks {
+			if s.maria() && k.Column != "" && strings.EqualFold(k.Column, c.Name) {
+				l += " CHECK (" + s.expression(k.Expr) + ")"
+			}
 		}
 		lines = append(lines, l)
 	}
@@ -305,7 +300,9 @@ func (s *Session) createTableText(t *store.Table) string {
 		if ix.Comment != "" {
 			l += " COMMENT " + quoteText(ix.Comment)
 		}
-		if ix.Invisible {
+		if ix.Invisible && s.maria() {
+			l += " IGNORED"
+		} else if ix.Invisible {
 			l += " /*!80000 INVISIBLE */"
 		}
 		lines = append(lines, l)
@@ -314,10 +311,13 @@ func (s *Session) createTableText(t *store.Table) string {
 		lines = append(lines, "  FULLTEXT KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns))
 	}
 	for _, k := range t.ForeignKeys {
-		lines = append(lines, "  "+foreignKeyText(k, t.Columns, t.Schema))
+		lines = append(lines, "  "+s.keyText(k, t.Columns, t.Schema))
 	}
 	for _, c := range sortedChecks(t) {
-		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + c.Expr + ")"
+		if s.maria() && c.Column != "" {
+			continue
+		}
+		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + s.expression(c.Expr) + ")"
 		if c.NotEnforced {
 			l += " /*!80016 NOT ENFORCED */"
 		}

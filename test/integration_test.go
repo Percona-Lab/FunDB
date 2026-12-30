@@ -63,7 +63,9 @@ func TestMain(m *testing.M) {
 }
 
 // open connects to a fresh database. text selects the text protocol.
-func open(t *testing.T, text bool) *sql.DB {
+func open(t *testing.T, text bool) *sql.DB { return openAt(t, addr, db, text) }
+
+func openAt(t *testing.T, addr string, db *store.DB, text bool) *sql.DB {
 	t.Helper()
 	name := strings.NewReplacer("/", "_", "=", "_").Replace(t.Name())
 	dsn := func(schema string) string {
@@ -81,13 +83,13 @@ func open(t *testing.T, text bool) *sql.DB {
 	}
 	t.Cleanup(func() {
 		c.Close()
-		check(t, name)
+		check(t, db, name)
 	})
 	return c
 }
 
 // check verifies the indexes of every table in a schema after a test.
-func check(t *testing.T, schema string) {
+func check(t *testing.T, db *store.DB, schema string) {
 	t.Helper()
 	c := db.CachedCatalog()
 	if c == nil || c.Schemas[schema] == nil {
@@ -425,7 +427,7 @@ func TestCounter(t *testing.T) {
 func TestSession(t *testing.T) {
 	c := open(t, true)
 	c.SetMaxOpenConns(1)
-	want(t, c, []string{fsql.Version}, "SELECT VERSION()")
+	want(t, c, []string{fsql.VersionOf(0)}, "SELECT VERSION()")
 	want(t, c, []string{"1|TestSession"}, "SELECT 1, DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
 	want(t, c, []string{"t"}, "SHOW TABLES")

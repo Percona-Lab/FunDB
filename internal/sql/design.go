@@ -21,6 +21,7 @@ type design struct {
 	nextColumn int
 	nextIndex  int64
 	name       string // of the table
+	maria      bool   // names are made up as MariaDB does
 	collation  store.Collation
 	comment    string
 	checks     []*store.Check
@@ -65,8 +66,8 @@ const hiddenKey = "(row id)"
 // maxKeyBytes is MySQL's limit for the size of an index entry.
 const maxKeyBytes = 3072
 
-func designOf(t *store.Table) *design {
-	d := &design{nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
+func (s *Session) designOf(t *store.Table) *design {
+	d := &design{maria: s.maria(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
 	for _, c := range t.Checks {
 		own := *c
 		d.checks = append(d.checks, &own)
@@ -171,6 +172,14 @@ func (d *design) setPrimary(parts []keyPart) error {
 // hide gives a table without a primary key a generated one: rows are found by
 // primary key.
 const generatedKey = "my_row_id"
+
+// identifies tells if a key can do as the primary one.
+func (d *design) identifies(k keyDef) bool {
+	return k.unique && !slices.ContainsFunc(k.parts, func(p keyPart) bool {
+		c := d.find(p.name)
+		return c == nil || !c.NotNull
+	})
+}
 
 // generateKey adds the primary key of sql_generate_invisible_primary_key.
 func (d *design) generateKey() error {

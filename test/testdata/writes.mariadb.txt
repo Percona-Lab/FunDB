@@ -1,0 +1,131 @@
+> CREATE TABLE o (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20) NOT NULL, val INT, UNIQUE KEY name (name))
+> INSERT INTO o (name, val) VALUES ('a', 1), ('b', 2) ON DUPLICATE KEY UPDATE val = VALUES(val)
+> SELECT ROW_COUNT(), LAST_INSERT_ID()
+  ROW_COUNT() | LAST_INSERT_ID()
+  "2" | "1"
+> INSERT INTO o (name, val) VALUES ('A', 10), ('c', 3) ON DUPLICATE KEY UPDATE val = VALUES(val) + val
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "3"
+> INSERT INTO o (name, val) VALUES ('a', 10) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
+> SELECT ROW_COUNT(), LAST_INSERT_ID()
+  ROW_COUNT() | LAST_INSERT_ID()
+  "0" | "1"
+> SELECT name, val FROM o ORDER BY name
+  name | val
+  "a" | "11"
+  "b" | "2"
+  "c" | "3"
+> REPLACE INTO o (name, val) VALUES ('b', 20), ('d', 4)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "3"
+> INSERT IGNORE INTO o (name, val) VALUES ('d', 40), ('e', 5)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> SELECT name, val FROM o ORDER BY name
+  name | val
+  "a" | "11"
+  "b" | "20"
+  "c" | "3"
+  "d" | "4"
+  "e" | "5"
+> CREATE TABLE m (o_id INT, k VARCHAR(10), PRIMARY KEY (o_id, k))
+> INSERT INTO m SELECT id, 'x' FROM o WHERE val > 3
+> INSERT INTO m SELECT id, 'y' FROM o
+> DELETE o, m FROM o JOIN m ON o.id = m.o_id WHERE o.name = 'c'
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> UPDATE o JOIN m ON o.id = m.o_id SET o.val = o.val + 100 WHERE m.k = 'x'
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "4"
+> DELETE a FROM m a LEFT JOIN o ON o.id = a.o_id WHERE o.val IS NULL OR a.k = 'y'
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "4"
+> SELECT name, val FROM o ORDER BY name
+  name | val
+  "a" | "111"
+  "b" | "120"
+  "d" | "104"
+  "e" | "105"
+> SELECT name FROM o WHERE val > 100 UNION SELECT k FROM m ORDER BY name
+  name
+  "a"
+  "b"
+  "d"
+  "e"
+  "x"
+> (SELECT name FROM o ORDER BY val LIMIT 1) UNION ALL (SELECT name FROM o ORDER BY val DESC LIMIT 1)
+  name
+  "d"
+  "b"
+> SELECT 1 UNION ALL SELECT 1 UNION SELECT 2.5
+  1
+  "1.0"
+  "2.5"
+> SELECT SQL_CALC_FOUND_ROWS name FROM o ORDER BY name LIMIT 2
+  name
+  "a"
+  "b"
+> SELECT FOUND_ROWS()
+  FOUND_ROWS()
+  "4"
+> SELECT GROUP_CONCAT(name ORDER BY name DESC SEPARATOR '-') FROM o
+  GROUP_CONCAT(name ORDER BY name DESC SEPARATOR '-')
+  "e-d-b-a"
+> SELECT GROUP_CONCAT(DISTINCT k) FROM m
+  GROUP_CONCAT(DISTINCT k)
+  "x"
+> SELECT name FROM o WHERE name LIKE 'A%' OR name LIKE '_' ESCAPE '!' ORDER BY name
+  name
+  "a"
+  "b"
+  "d"
+  "e"
+> SELECT name FROM o WHERE name REGEXP '^[ab]$' ORDER BY name
+  name
+  "a"
+  "b"
+> SELECT name FROM o ORDER BY FIELD(name, 'd', 'b') DESC, name
+  name
+  "b"
+  "d"
+  "a"
+  "e"
+> SELECT MAX(val), name FROM o
+  MAX(val) | name
+  "120" | "a"
+> SET SESSION sql_mode = ''
+> SELECT @@sql_mode
+  @@sql_mode
+  ""
+> SELECT COUNT(val), name FROM o WHERE name = 'a'
+  COUNT(val) | name
+  "1" | "a"
+> INSERT INTO o (name) VALUES (NULL)
+error 1048
+> INSERT INTO o (name, val) VALUES ('big', 99999999999), ('text', '12abc')
+> SELECT name, val FROM o WHERE val < 13 OR val > 1000 ORDER BY name
+  name | val
+  "big" | "2147483647"
+  "text" | "12"
+> SET SESSION sql_mode = 'ANSI_QUOTES,PIPES_AS_CONCAT'
+> SELECT "name" || '!' FROM "o" WHERE "name" = 'a'
+  "name" || '!'
+  "a!"
+> SET SESSION sql_mode = 'NO_SUCH_MODE'
+error 1231
+> /* another */
+> SET SESSION sql_mode = DEFAULT
+> /*!40101 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */
+> /*!80000 SET SESSION information_schema_stats_expiry=0 */
+> SET SQL_QUOTE_SHOW_CREATE=1
+> SET SESSION character_set_results = 'binary'
+> SELECT name FROM o WHERE name = 'a'
+  name
+  "a"
+> SET SESSION character_set_results = 'utf8mb4'

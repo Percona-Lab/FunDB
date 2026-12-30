@@ -1,0 +1,496 @@
+> set names utf8mb4 collate utf8mb4_0900_ai_ci
+> create table t1 (i int unsigned not null auto_increment primary key)
+> insert into t1 values (null),(null),(null),(null)
+> alter table t1 drop i, add i int unsigned not null auto_increment
+> select * from t1
+  i
+  "1"
+  "2"
+  "3"
+  "4"
+> alter table t1 drop i,add i int unsigned not null auto_increment, drop primary key, add primary key (i)
+> select * from t1
+  i
+  "1"
+  "2"
+  "3"
+  "4"
+> alter table t1 drop i, add i int unsigned not null auto_increment, auto_increment=10
+> select * from t1
+  i
+  "10"
+  "11"
+  "12"
+  "13"
+> create table t2(a int, b int, c int, key ab(a,b), unique bc(b,c))
+> insert into t2 values (3,2,1),(1,2,3)
+> alter table t2 drop b, add b int default 5
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `c` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT 5,\n  UNIQUE KEY `bc` (`b`,`c`),\n  KEY `ab` (`a`,`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> select * from t2 order by a
+  a | c | b
+  "1" | "3" | "5"
+  "3" | "1" | "5"
+> alter table t2 order by a desc, b
+> alter table t2 add column z int, order by c
+> alter table t2 add column d datetime not null
+> alter table t2 add dd date not null
+> alter table t2 add tm time not null
+> create table e(a int)
+> alter table e add d datetime not null
+> show create table e
+  Table | Create Table
+  "e" | "CREATE TABLE `e` (\n  `a` int(11) DEFAULT NULL,\n  `d` datetime NOT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t2 drop c, add c int not null
+error 1062
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `c` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT 5,\n  `z` int(11) DEFAULT NULL,\n  `d` datetime NOT NULL,\n  `dd` date NOT NULL,\n  `tm` time NOT NULL,\n  UNIQUE KEY `bc` (`b`,`c`),\n  KEY `ab` (`a`,`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t2 drop a, drop b
+error 1072
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `c` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT 5,\n  `z` int(11) DEFAULT NULL,\n  `d` datetime NOT NULL,\n  `dd` date NOT NULL,\n  `tm` time NOT NULL,\n  UNIQUE KEY `bc` (`b`,`c`),\n  KEY `ab` (`a`,`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create table if not exists t2(q int, w int) select a,a from t1
+> show warnings
+  Level | Code | Message
+  "Note" | "1050" | "Table 't2' already exists"
+> create table if not exists e(x int, x int)
+> set sql_require_primary_key=1
+error 1193
+> create table np(a int)
+> create table np(a int primary key)
+error 1050
+> alter table np drop primary key
+error 1091
+> create table np2 as select 1 x
+> create table np2 (y int primary key) as select 1 x
+error 1050
+> create temporary table np3(a int)
+> alter table e add g int
+> set sql_require_primary_key=0
+error 1193
+> drop table if exists e, np, np2, np3, t1, t2
+> set sql_mode=default
+> create table t2(a int, b int, c int not null, key ab(a,b), unique bc(b,c), unique c(c), key z(c))
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` int(11) NOT NULL,\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `bc` (`b`,`c`),\n  KEY `ab` (`a`,`b`),\n  KEY `z` (`c`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> show index from t2
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Ignored
+  "t2" | "0" | "c" | "1" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "NO"
+  "t2" | "0" | "bc" | "1" | "b" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "NO"
+  "t2" | "0" | "bc" | "2" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "NO"
+  "t2" | "1" | "ab" | "1" | "a" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "NO"
+  "t2" | "1" | "ab" | "2" | "b" | "A" | "0" | NULL | NULL | "YES" | "BTREE" | "" | "" | "NO"
+  "t2" | "1" | "z" | "1" | "c" | "A" | "0" | NULL | NULL | "" | "BTREE" | "" | "" | "NO"
+> alter table t2 add unique q(a), add key b(b)
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` int(11) NOT NULL,\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `bc` (`b`,`c`),\n  UNIQUE KEY `q` (`a`),\n  KEY `ab` (`a`,`b`),\n  KEY `z` (`c`),\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create table t3(a int, b int, c int not null)
+> create index a on t3(a)
+> create unique index b on t3(b)
+> create unique index c on t3(c)
+> show create table t3
+  Table | Create Table
+  "t3" | "CREATE TABLE `t3` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` int(11) NOT NULL,\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `b` (`b`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t3 modify b int not null
+> show create table t3
+  Table | Create Table
+  "t3" | "CREATE TABLE `t3` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) NOT NULL,\n  `c` int(11) NOT NULL,\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `b` (`b`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t3 drop b, add primary key(a)
+> show create table t3
+  Table | Create Table
+  "t3" | "CREATE TABLE `t3` (\n  `a` int(11) NOT NULL,\n  `c` int(11) NOT NULL,\n  PRIMARY KEY (`a`),\n  UNIQUE KEY `c` (`c`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> drop table if exists t2, t3
+> set sql_mode=default
+> create table t(a int, b varchar(20), c int not null, d varchar(20) not null, key a(a), key p(b(3)), unique up(b(3)), unique dp(d(2)), unique ab(a,b), fulltext f(b), key q(c), unique c(c), key fn((a+1)), unique ufn((c+1)), unique d(d), key z(a))
+error 1064
+> insert into t values(1,'x',1,'x'),(2,'y',2,'y')
+error 1146
+> update t set c=1,a=1,b='x',d='x' where a=2
+error 1146
+> insert into t(a,b,c,d) values (1,'x',5,'x')
+error 1146
+> drop table if exists t
+> set sql_mode=default
+> CREATE TABLE t1(a INTEGER, b BLOB(1), c BLOB(1), PRIMARY KEY(a,b(1)), UNIQUE KEY (a,c(1)))
+> INSERT INTO t1 VALUES(1,2,1)
+> INSERT INTO t1 VALUES (2,4,1)
+> select * from t1
+  a | b | c
+  "1" | "2" | "1"
+  "2" | "4" | "1"
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `a` int(11) NOT NULL,\n  `b` tinyblob NOT NULL,\n  `c` tinyblob DEFAULT NULL,\n  PRIMARY KEY (`a`,`b`(1)),\n  UNIQUE KEY `a` (`a`,`c`(1))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> CREATE TABLE product (value INT NOT NULL AUTO_INCREMENT, code VARCHAR(255), name VARCHAR(255), KEY idx_key (value))
+> insert into product(code,name) values ('a','b'),('a','b')
+> SELECT COUNT(*) FROM ( SELECT ANY_VALUE(value) FROM product GROUP BY code, name) derived
+error 1305
+> SELECT ANY_VALUE(value) FROM product GROUP BY code, name
+error 1305
+> create table t (a int, b int)
+> insert into t values (1,1),(2,2)
+> SELECT t1.b FROM t t1, t t2 WHERE t1.a = t1.b AND t1.a = t2.b GROUP BY t1.b ORDER BY t2.b
+  b
+  "1"
+  "2"
+> SELECT SUM(a) AS s, (SELECT 1 HAVING s) FROM t
+  s | (SELECT 1 HAVING s)
+  "3" | NULL
+> SELECT COUNT(*) AS c FROM t ORDER BY (SELECT c)
+error 1247
+> SELECT COUNT(*) AS c FROM t HAVING (SELECT c)
+error 1247
+> create table w (field1 int, field2 int)
+> insert into w values (1,1)
+> select * from w where (field1,field2) in (select a as field1, b as field2 from t where b>0 group by field1, field2)
+  field1 | field2
+  "1" | "1"
+> update w set field1=9 where field1 not in (select a as field1 from t group by field1)
+> update w set field1=9 where field1 in (select a as field1 from t group by field1)
+> select * from w
+  field1 | field2
+  "9" | "1"
+> create table d (f date not null, g datetime not null, h date)
+> insert ignore into d values ('0000-00-00','0000-00-00',null),('2001-01-01','2001-01-01 01:01:01','2001-01-01')
+> select * from d where f is null
+  f | g | h
+  "0000-00-00" | "0000-00-00 00:00:00" | NULL
+> select * from d where g is null
+  f | g | h
+  "0000-00-00" | "0000-00-00 00:00:00" | NULL
+> select * from d where h is null
+  f | g | h
+  "0000-00-00" | "0000-00-00 00:00:00" | NULL
+> select f is null from d
+  f is null
+  "0"
+  "0"
+> select * from d where f is not null
+  f | g | h
+  "0000-00-00" | "0000-00-00 00:00:00" | NULL
+  "2001-01-01" | "2001-01-01 01:01:01" | "2001-01-01"
+> select g from d where '2001-04-10 12:34:56' between g and '01-05-01'
+  g
+  "0000-00-00 00:00:00"
+  "2001-01-01 01:01:01"
+> select g from d where g between '01-01-01' and '01-05-01'
+  g
+  "2001-01-01 01:01:01"
+> select f from d where f between 20010101 and 20020101
+  f
+  "2001-01-01"
+> select f from d where f in ('01-01-01',20020202)
+  f
+  "2001-01-01"
+> select f in (20010101) from d
+  f in (20010101)
+  "0"
+  "1"
+> select 1 from t group by a asc
+  1
+  "1"
+  "1"
+> select 1 from t group by a desc
+  1
+  "1"
+  "1"
+> select least(cast('01-01-01' as date), '01-01-02'), greatest(cast('2001-01-01' as datetime), '2002-01-02')
+  least(cast('01-01-01' as date), '01-01-02') | greatest(cast('2001-01-01' as datetime), '2002-01-02')
+  "2001-01-01" | "2002-01-02 00:00:00"
+> select if(@x=f,'',@x:=f) from d
+  if(@x=f,'',@x:=f)
+  "0000-00-00"
+  "2001-01-01"
+> create table i (t datetime)
+> insert ignore into i values (101),(691231),(700101),(991231),(10000101),(99991231),(101000000),(691231000000),(700101000000),(991231235959),(10000101000000),(99991231235959),(20030100000000),(20030000000000)
+> select * from i
+  t
+  "2000-01-01 00:00:00"
+  "2069-12-31 00:00:00"
+  "1970-01-01 00:00:00"
+  "1999-12-31 00:00:00"
+  "1000-01-01 00:00:00"
+  "9999-12-31 00:00:00"
+  "2000-01-01 00:00:00"
+  "2069-12-31 00:00:00"
+  "1970-01-01 00:00:00"
+  "1999-12-31 23:59:59"
+  "1000-01-01 00:00:00"
+  "9999-12-31 23:59:59"
+  "2003-01-00 00:00:00"
+  "2003-00-00 00:00:00"
+> drop table if exists d, i, product, t, t1, w
+> set sql_mode=default
+> drop table if exists t1,t2
+> CREATE TABLE t1 (f1 INT INVISIBLE, f2 INT INVISIBLE)
+error 1113
+> CREATE TABLE t1 (f1 INT, f2 INT VISIBLE, f3 INT INVISIBLE, f4 INT GENERATED ALWAYS AS ((`f1` + `f2`)) VIRTUAL INVISIBLE, f5 int not null default 5 invisible comment 'x', key k(f1) invisible, key(f3))
+error 1064
+> show create table t1
+error 1146
+> show columns from t1
+error 1146
+> insert into t1 values(1,2)
+error 1146
+> insert into t1(f1,f3) values(3,4)
+error 1146
+> select * from t1
+error 1146
+> select t1.*, f3, f4 from t1
+error 1146
+> alter table t1 alter f3 set visible, alter column f1 set invisible, alter index k visible
+error 1064
+> show create table t1
+error 1146
+> alter table t1 add column g int invisible, add (h int invisible, i int), modify f2 int invisible
+error 1146
+> show create table t1
+error 1146
+> select * from t1
+error 1146
+> create table t2 select * from t1
+error 1146
+> show create table t2
+error 1146
+> select * from t2 natural join t1
+error 1146
+> create table t2(a int /*!80023 INVISIBLE */, b int)
+> show create table t2
+  Table | Create Table
+  "t2" | "CREATE TABLE `t2` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t2 alter b set invisible
+error 1064
+> drop table if exists t1, t2
+> set sql_mode=default
+> CREATE TABLE a1(i INT) SECONDARY_ENGINE_ATTRIBUTE=''
+error 1911
+> CREATE TABLE a2(i INT) ENGINE_ATTRIBUTE='{"a":1}'
+error 1911
+> create table p1(a tinytext, b blob, c varchar(50), primary key (a(3),b(4)))
+> create table p2(a char(10) primary key, b text, unique key (b(5)))
+> create table au2(c char(10) not null, i int not null auto_increment, unique(c,i))
+error 1075
+> create view v2 as select 'p','p' union select 'k','s'
+> start transaction read only, with consistent snapshot
+> commit
+> start transaction with consistent snapshot, read write
+> commit
+> create table d(i int not null, j int)
+> insert into d values (default(i),1)
+error 1364
+> insert into d values (default,1)
+error 1364
+> insert into d values ('1a',1)
+error 1265
+> insert into d values (cast(1000 as char(3)),1)
+error 1292
+> insert into d(j) values (10E+0+'a')
+error 1364
+> create table f(a float, b float, c float)
+> insert into f values ( 0.314152e+1, 0.314152e+1, 0.314152e+1)
+> insert into f values (-0.314152e+1,-0.314152e+1,-0.314152e+1)
+> select 1.7e+309
+error 1367
+> select * from d where i like 'x' escape 'ab'
+error 1210
+> select all distinct i from d
+error 1221
+> create table y(y year(0))
+error 1064
+> select ~5, cast(~5 as signed), cast(0xb3 as signed), cast('18446744073709551616' as signed), cast('1x' as signed), cast(1e300 as signed), cast(-1.5 as unsigned)
+  ~5 | cast(~5 as signed) | cast(0xb3 as signed) | cast('18446744073709551616' as signed) | cast('1x' as signed) | cast(1e300 as signed) | cast(-1.5 as unsigned)
+  "18446744073709551610" | "-6" | "179" | "-1" | "1" | "9223372036854775807" | "0"
+> select timediff(cast('2004-12-30 12:00:00' as time), '12:00:00')
+  timediff(cast('2004-12-30 12:00:00' as time), '12:00:00')
+  "00:00:00"
+> set sql_mode='no_engine_substitution'
+> insert ignore into d values (-9223372036854775809,-1)
+> create table dt(d date, t datetime)
+> insert into dt values ('2004-1-2','2004-1-2'), ('2004-13-31','2004-13-31 00:00:00')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'd' at row 2"
+  "Warning" | "1265" | "Data truncated for column 't' at row 2"
+> select * from dt
+  d | t
+  "2004-01-02" | "2004-01-02 00:00:00"
+  "0000-00-00" | "0000-00-00 00:00:00"
+> select * from dt where d='x'
+  d | t
+  "0000-00-00" | "0000-00-00 00:00:00"
+> show local variables like 'sql_mode'
+  Variable_name | Value
+  "sql_mode" | "NO_ENGINE_SUBSTITUTION"
+> set session connection_memory_limit=1048576
+error 1193
+> alter table d rename to d
+> select cast(1/3 as float), cast(timestamp'2000-01-01 23:59:59.123456' as double)
+  cast(1/3 as float) | cast(timestamp'2000-01-01 23:59:59.123456' as double)
+  "0.333333" | "2.0000101235959125e+13"
+> select round(1.2345,2), 1/3*3, 2/3+1.23456789
+  round(1.2345,2) | 1/3*3 | 2/3+1.23456789
+  "1.23" | "1.0000" | "1.90123456"
+> set sql_mode=''
+> select a, b, c from f group by a order by b
+  a | b | c
+  "-3.14152" | "-3.14152" | "-3.14152"
+  "3.14152" | "3.14152" | "3.14152"
+> drop view if exists v2, v3
+> drop table if exists a1, a2, a3, au, au2, d, dt, f, p1, p2, y
+> set sql_mode=default
+> set sql_generate_invisible_primary_key=1
+error 1193
+> create table t1(f1 int, f2 int)
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `f1` int(11) DEFAULT NULL,\n  `f2` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "f1" | "int(11)" | "YES" | "" | NULL | ""
+  "f2" | "int(11)" | "YES" | "" | NULL | ""
+> show keys from t1
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Ignored
+> insert into t1 values(1,2),(3,4)
+> select * from t1
+  f1 | f2
+  "1" | "2"
+  "3" | "4"
+> select my_row_id,f1 from t1
+error 1054
+> create table t2(my_row_id int, a int)
+> create table t2(a int unique not null, b int auto_increment, key(b))
+error 1050
+> create table t2(a int, b int auto_increment, key(b))
+error 1050
+> create table t3 as select f1 from t1
+> select my_row_id,f1 from t3
+error 1054
+> create table t4 like t1
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `f1` int(11) DEFAULT NULL,\n  `f2` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> set show_gipk_in_create_table_and_information_schema=0
+error 1193
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `f1` int(11) DEFAULT NULL,\n  `f2` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> show columns from t1
+  Field | Type | Null | Key | Default | Extra
+  "f1" | "int(11)" | "YES" | "" | NULL | ""
+  "f2" | "int(11)" | "YES" | "" | NULL | ""
+> show keys from t1
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Ignored
+> set show_gipk_in_create_table_and_information_schema=default
+error 1193
+> alter table t1 drop primary key
+error 1091
+> alter table t1 drop column my_row_id
+error 1091
+> alter table t1 drop column my_row_id, drop primary key
+error 1091
+> alter table t3 alter my_row_id set visible
+error 1064
+> select * from t3
+  f1
+  "1"
+  "3"
+> alter table t4 modify my_row_id int
+error 1054
+> alter table t4 rename column my_row_id to x
+error 1054
+> alter table t4 add primary key(f1)
+> alter table t4 drop primary key, drop my_row_id, add primary key(f1)
+error 1091
+> show create table t4
+  Table | Create Table
+  "t4" | "CREATE TABLE `t4` (\n  `f1` int(11) NOT NULL,\n  `f2` int(11) DEFAULT NULL,\n  PRIMARY KEY (`f1`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create temporary table tt(a int)
+> show create table tt
+  Table | Create Table
+  "tt" | "CREATE TEMPORARY TABLE `tt` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create table t5(a int primary key)
+> show create table t5
+  Table | Create Table
+  "t5" | "CREATE TABLE `t5` (\n  `a` int(11) NOT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create table t6(a int) partition by hash(a)
+> update t3 set my_row_id=9 where f1=1
+error 1054
+> insert into t3(my_row_id,f1) values(7,7)
+error 1054
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> create table gg(a int)
+> show keys from gg
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Ignored
+> alter table gg drop primary key, add primary key (a)
+error 1091
+> drop index `primary` on gg
+error 1091
+> alter table gg drop primary key
+error 1091
+> set sql_generate_invisible_primary_key=off
+error 1193
+> alter table gg drop primary key, add primary key (a)
+error 1091
+> drop index `primary` on gg
+error 1091
+> alter table gg drop primary key
+error 1091
+> alter table gg drop column my_row_id
+error 1091
+> show create table gg
+  Table | Create Table
+  "gg" | "CREATE TABLE `gg` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create table gh(a int primary key, b int, unique(b,a), key(a,b))
+> drop index `primary` on gh
+> show create table gh
+  Table | Create Table
+  "gh" | "CREATE TABLE `gh` (\n  `a` int(11) NOT NULL,\n  `b` int(11) DEFAULT NULL,\n  UNIQUE KEY `b` (`b`,`a`),\n  KEY `a` (`a`,`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> select index_name, column_name, cardinality from information_schema.statistics where table_name='gh' order by 1,2
+  index_name | column_name | cardinality
+  "a" | "a" | "0"
+  "a" | "b" | "0"
+  "b" | "a" | "0"
+  "b" | "b" | "0"
+> drop table if exists gg, gh, t1, t2, t3, t4, t5, t6, tt
+> set sql_mode=default
+> create table t1(a int)
+> create table t2(a int)
+> create table t3(a int)
+> lock tables t1 write
+> drop table t1
+> create table t9(a int)
+> select * from t2
+  a
+> lock tables t1 write
+error 1146
+> lock tables t2 write, t3 write
+> drop table t2
+> select * from t9
+error 1100
+> create table t2(a int)
+error 1100
+> drop table t3
+> select * from t2
+error 1146
+> unlock tables
+> select 'x'
+  x
+  "x"
+> lock tables t9 write
+> alter table t9 rename t8
+> select * from t8
+error 1100
+> insert into t8 values(1)
+error 1100
+> unlock tables
+> select * from t2
+error 1146
+> drop table if exists t1, t2, t3, t9
+> set sql_mode=default

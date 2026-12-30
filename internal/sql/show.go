@@ -152,9 +152,9 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			rename(3, "Time zone").rename(5, "Execute at").rename(6, "Interval value").rename(7, "Interval field").rename(14, "Database Collation"), x, nil, binary)
 	case ast.ShowCharset:
 		return s.list(fixed("Charset Description Default_collation Maxlen#", []store.Row{
-			listed(charsetName, "UTF-8 Unicode", collationName, 4)}).rename(2, "Default collation"), x, nil, binary)
+			listed(charsetName, "UTF-8 Unicode", s.defaultCollation().String(), 4)}).rename(2, "Default collation"), x, nil, binary)
 	case ast.ShowCollation:
-		return s.list(fixed("Collation Charset Id# Default Compiled Sortlen# Pad_attribute", collationRows()), x, nil, binary)
+		return s.list(fixed("Collation Charset Id# Default Compiled Sortlen# Pad_attribute", s.collationRows()), x, nil, binary)
 	}
 
 	tx, c, err := s.snapshot()
@@ -202,6 +202,13 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			return s.list(tableStatus(tables), x, tx, binary)
 		}
 		var rows []store.Row
+		if s.maria() { // the temporary ones first
+			for _, name := range s.temps.Names(schema) {
+				if rows = append(rows, listed(name)); x.Full {
+					rows[len(rows)-1] = listed(name, "TEMPORARY TABLE")
+				}
+			}
+		}
 		for _, t := range tables {
 			rows = append(rows, listed(t.Name))
 			if x.Full {
@@ -231,7 +238,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, x.DBName)
 		}
 		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, "CREATE DATABASE "+quoteName(x.DBName)+
-			" /*!40100 DEFAULT CHARACTER SET "+charsetName+" COLLATE "+c.Schemas[x.DBName].Collation.String()+" */ /*!80016 DEFAULT ENCRYPTION='N' */")}).rename(1, "Create Database"), x, tx, binary)
+			s.databaseText(c.Schemas[x.DBName].Collation))}).rename(1, "Create Database"), x, tx, binary)
 	case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowCreateSequence, ast.ShowColumns, ast.ShowIndex:
 		name := *x.Table
 		if name.Schema.O == "" {
@@ -278,7 +285,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			}
 			return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.createTableText(t))}).rename(1, "Create Table"), x, tx, binary)
 		case ast.ShowIndex:
-			return s.list(showIndexes(t), x, tx, binary)
+			return s.list(s.showIndexes(t), x, tx, binary)
 		}
 		return s.list(s.showColumns(t, x, a), x, tx, binary)
 	}
@@ -318,16 +325,17 @@ func tablesOf(c *store.Catalog, schema string) (out []*store.Table) {
 	return out
 }
 
-func collationRows() (rows []store.Row) {
+func (s *Session) collationRows() (rows []store.Row) {
+	own := s.defaultCollation()
 	for _, c := range store.Collations() {
 		isDefault, pad, weights := "", "NO PAD", 0
-		if c == store.IgnoreCase {
+		if c == own {
 			isDefault = "Yes"
 		}
 		if c == store.BinaryPad || c == store.Binary {
 			weights = 1
 		}
-		if c == store.BinaryPad {
+		if c == store.BinaryPad || c == store.IgnoreCasePad {
 			pad = "PAD SPACE"
 		}
 		rows = append(rows, listed(c.String(), charsetName, c.ID(), isDefault, "Yes", weights, pad))
@@ -337,6 +345,15 @@ func collationRows() (rows []store.Row) {
 }
 
 func columnTypeName(c *store.Column) string {
+	if c.Type.IsInteger() && c.Display > 0 && !c.ZeroFill && (c.Type != store.TinyInt || c.Display != 1 || c.Unsigned) { // MySQL no longer shows it
+		own := *c
+		own.Display = 0
+		c = &own
+	}
+	return fullTypeName(c)
+}
+
+func fullTypeName(c *store.Column) string {
 	name := string(c.Type)
 	switch {
 	case c.Type == store.DecimalType:
@@ -393,16 +410,66 @@ func currentTimestampText(c *store.Column) string {
 	return "CURRENT_TIMESTAMP"
 }
 
+// ignoredKeys turns the column at of a listing, if an index is visible, into
+// MariaDB's about whether it is ignored.
+func ignoredKeys(rows []store.Row, at int) []store.Row {
+	for i, r := range rows {
+		rows[i] = append(slices.Clone(r[:at]), store.StringValue(yesNo(r[at].S == "NO")))
+	}
+	return rows
+}
+
+// databaseText is the end of CREATE DATABASE.
+func (s *Session) databaseText(c store.Collation) string {
+	text := "DEFAULT CHARACTER SET " + charsetName + " COLLATE " + c.String()
+	if s.maria() {
+		return " /*!40100 " + text + " */"
+	}
+	return " /*!40100 " + text + " */ /*!80016 DEFAULT ENCRYPTION='N' */"
+}
+
 func (s *Session) columnDefault(c *store.Column) any {
 	switch {
 	case c.DefaultNow:
-		return currentTimestampText(c)
+		return s.nowText(c)
+	case c.DefaultExpr != "" && s.maria():
+		return s.defaultExpression(c.DefaultExpr)
 	case c.DefaultExpr != "":
 		return c.DefaultExpr
 	case c.Default != nil && !c.Default.IsNull():
 		return s.defaultText(c)
 	}
 	return nil
+}
+
+// quotedDefault is columnDefault for information_schema, where MariaDB's are
+// as in CREATE TABLE.
+func (s *Session) quotedDefault(c *store.Column) any {
+	if s.maria() && c.Generated == "" {
+		if text := s.defaultClause(c); text != "" {
+			return text
+		} else if !c.NotNull {
+			return "NULL"
+		}
+	}
+	return s.columnDefault(c)
+}
+
+// defaultClause is what CREATE TABLE has after DEFAULT, if it is not NULL.
+func (s *Session) defaultClause(c *store.Column) string {
+	switch {
+	case c.DefaultExpr != "":
+		return s.defaultExpression(c.DefaultExpr)
+	case c.DefaultNow:
+		return s.nowText(c)
+	case c.Default == nil || c.Default.IsNull():
+		return ""
+	}
+	text := s.defaultText(c)
+	if number := c.Type.IsInteger() || c.Type.IsFloat() || c.Type == store.DecimalType || c.Type == store.YearType; c.Type == store.BitType || number && s.maria() {
+		return text
+	}
+	return quoteText(text)
 }
 
 // defaultText returns a constant default as it is shown.
@@ -425,16 +492,16 @@ func (s *Session) defaultText(c *store.Column) string {
 	return text
 }
 
-func columnExtra(c *store.Column) string {
+func (s *Session) columnExtra(c *store.Column) string {
 	var extra []string
 	if c.AutoInc {
 		extra = append(extra, "auto_increment")
 	}
-	if c.DefaultNow || c.DefaultExpr != "" {
+	if (c.DefaultNow || c.DefaultExpr != "") && !s.maria() {
 		extra = append(extra, "DEFAULT_GENERATED")
 	}
 	if c.UpdateNow {
-		extra = append(extra, "on update "+currentTimestampText(c))
+		extra = append(extra, "on update "+s.nowText(c))
 	}
 	if c.Generated != "" {
 		extra = append(extra, map[bool]string{true: "STORED GENERATED", false: "VIRTUAL GENERATED"}[c.Stored])
@@ -482,14 +549,14 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listi
 		}
 		null, key := yesNo(!c.NotNull), columnKey(t, i)
 		if !x.Full {
-			rows = append(rows, listed(c.Name, columnTypeName(c), null, key, s.columnDefault(c), columnExtra(c)))
+			rows = append(rows, listed(c.Name, s.typeName(c), null, key, s.columnDefault(c), s.columnExtra(c)))
 			continue
 		}
 		var collation any
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			collation = c.Collation.String()
 		}
-		rows = append(rows, listed(c.Name, columnTypeName(c), collation, null, key, s.columnDefault(c), columnExtra(c), allowed(c.Name), c.Comment))
+		rows = append(rows, listed(c.Name, s.typeName(c), collation, null, key, s.columnDefault(c), s.columnExtra(c), allowed(c.Name), c.Comment))
 	}
 	if x.Full {
 		return fixed("Field Type Collation Null Key Default Extra Privileges Comment", rows)
@@ -520,7 +587,7 @@ func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int,
 	}
 }
 
-func showIndexes(t *store.Table) *listing {
+func (s *Session) showIndexes(t *store.Table) *listing {
 	var rows []store.Row
 	indexParts(t, func(kind string, ix *store.Index, seq int, c *store.Column, prefix any) {
 		nonUnique, null := 1, ""
@@ -533,6 +600,9 @@ func showIndexes(t *store.Table) *listing {
 		rows = append(rows, listed(t.Name, nonUnique, ix.Name, seq, partName(c), directionOf(kind, ix, seq), nil, prefix, nil, null, kind, "", ix.Comment, yesNo(!ix.Invisible), partExpr(c)))
 	})
 	l := fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Visible Expression", rows)
+	if s.maria() { // "Ignored" instead of "Visible"
+		l = fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Ignored", ignoredKeys(rows, 13))
+	}
 	return withCardinality(l, 1, 3, 6, map[string]*store.Table{t.Name: t}, func(r store.Row) string { return r[0].S })
 }
 
@@ -667,6 +737,13 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return l, nil
 	case "COLUMNS":
 		var rows []store.Row
+		maria := s.session.maria()
+		generated := func(c *store.Column) any {
+			if c.Generated == "" && maria {
+				return nil
+			}
+			return s.session.expression(c.Generated)
+		}
 		for _, t := range s.session.tablesShown(c) {
 			position, allowed := 0, s.access.columnPrivileges(t)
 			for i, col := range t.Columns {
@@ -674,8 +751,8 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 					continue
 				}
 				position++
-				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.columnDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
-					columnTypeName(col), columnKey(t, i), columnExtra(col), allowed(col.Name), col.Comment, col.Generated)...))
+				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.quotedDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
+					s.session.typeName(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment, generated(col))...))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
@@ -700,6 +777,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		}
 		l := fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
 			"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IS_VISIBLE EXPRESSION", rows)
+		if s.session.maria() {
+			l = fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
+				"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IGNORED", ignoredKeys(rows, 16))
+		}
 		return withCardinality(l, 3, 6, 9, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
 	}
 	if l := cmp.Or(s.moreInformation(strings.ToUpper(name), c), s.privilegeInformation(strings.ToUpper(name))); l != nil {
@@ -754,16 +835,17 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 	const catalog = "def"
 	switch name {
 	case "CHARACTER_SETS":
-		return fixed("CHARACTER_SET_NAME DEFAULT_COLLATE_NAME DESCRIPTION MAXLEN#", []store.Row{listed(charsetName, collationName, "UTF-8 Unicode", 4)})
+		return fixed("CHARACTER_SET_NAME DEFAULT_COLLATE_NAME DESCRIPTION MAXLEN#", []store.Row{listed(charsetName, s.session.defaultCollation().String(), "UTF-8 Unicode", 4)})
 	case "COLLATIONS":
-		return fixed("COLLATION_NAME CHARACTER_SET_NAME ID# IS_DEFAULT IS_COMPILED SORTLEN# PAD_ATTRIBUTE", collationRows())
+		return fixed("COLLATION_NAME CHARACTER_SET_NAME ID# IS_DEFAULT IS_COMPILED SORTLEN# PAD_ATTRIBUTE", s.session.collationRows())
 	case "COLLATION_CHARACTER_SET_APPLICABILITY":
 		var rows []store.Row
-		for _, r := range collationRows() {
+		for _, r := range s.session.collationRows() {
 			rows = append(rows, r[:2])
 		}
 		return fixed("COLLATION_NAME CHARACTER_SET_NAME", rows)
 	case "TABLE_CONSTRAINTS", "KEY_COLUMN_USAGE", "CHECK_CONSTRAINTS":
+		maria := s.session.maria()
 		var constraints, columns, checks []store.Row
 		for _, t := range s.session.tablesShown(c) {
 			indexParts(t, func(_ string, ix *store.Index, seq int, col *store.Column, _ any) {
@@ -787,19 +869,30 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 			}
 			for _, k := range sortedChecks(t) {
 				constraints = append(constraints, listed(catalog, t.Schema, k.Name, t.Schema, t.Name, "CHECK", yesNo(!k.NotEnforced)))
-				checks = append(checks, listed(catalog, t.Schema, k.Name, k.Expr))
+				row := listed(catalog, t.Schema, k.Name, s.session.expression(k.Expr))
+				if maria {
+					level := "Table"
+					if k.Column != "" {
+						level = "Column"
+					}
+					row = listed(catalog, t.Schema, t.Name, k.Name, level, s.session.expression(k.Expr))
+				}
+				checks = append(checks, row)
 			}
 		}
 		switch name {
 		case "TABLE_CONSTRAINTS":
 			return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_SCHEMA TABLE_NAME CONSTRAINT_TYPE ENFORCED", constraints)
 		case "CHECK_CONSTRAINTS":
+			if maria {
+				return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA TABLE_NAME CONSTRAINT_NAME LEVEL CHECK_CLAUSE", checks)
+			}
 			return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME CHECK_CLAUSE", checks)
 		}
 		return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# "+
 			"POSITION_IN_UNIQUE_CONSTRAINT# REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME", columns)
 	case "REFERENTIAL_CONSTRAINTS":
-		return fixed(emptyInformation[name], referentialConstraints(c, catalog))
+		return fixed(emptyInformation[name], s.session.referentialConstraints(c, catalog))
 	case "TRIGGERS":
 		var rows []store.Row
 		for _, t := range s.session.tablesShown(c) {

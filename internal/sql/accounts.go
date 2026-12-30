@@ -479,12 +479,7 @@ func (p *spParser) accounts(first token) *custom {
 	return nil
 }
 
-func (s *Session) authPlugin() string {
-	if s.global.AuthPlugin != "" {
-		return s.global.AuthPlugin
-	}
-	return mysql.AUTH_CACHING_SHA2_PASSWORD
-}
+func (s *Session) authPlugin() string { return s.global.PluginFor(s.compat) }
 
 func (s *Session) addAccounts(what string, names []store.AccountName, quiet bool, all *store.Accounts, make func(i int) (*store.Account, error)) error {
 	var there []store.AccountName

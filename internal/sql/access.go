@@ -387,7 +387,7 @@ func (a *rights) visible(c *store.Catalog) *store.Catalog {
 	if a.of == c {
 		return a.shown
 	}
-	out := &store.Catalog{Schemas: map[string]*store.Schema{}, Accounts: c.Accounts}
+	out := &store.Catalog{Schemas: map[string]*store.Schema{}, Accounts: c.Accounts, Compat: c.Compat}
 	for name, s := range c.Schemas {
 		if !a.sees(name) && a.global()&store.ShowDatabases == 0 {
 			continue

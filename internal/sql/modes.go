@@ -42,13 +42,16 @@ var modeNames = []struct {
 	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
 	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ALLOW_INVALID_DATES", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
 	{"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0}, {"TIME_TRUNCATE_FRACTIONAL", 0},
+	{"NO_AUTO_CREATE_USER", 0}, {"TIME_ROUND_FRACTIONAL", 0}, // of MariaDB
 }
 
 const traditional = "TRADITIONAL,STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 
-func parseModes(text string) (*modes, error) {
+func parseModes(text string, maria bool) (*modes, error) {
 	if strings.EqualFold(text, "DEFAULT") {
-		text = DefaultMode
+		if text = DefaultMode; maria {
+			text = mariaMode
+		}
 	}
 	text = strings.ToUpper(strings.ReplaceAll(text, " ", ""))
 	set := map[string]bool{}
@@ -70,7 +73,7 @@ func parseModes(text string) (*modes, error) {
 		}
 	}
 	m := &modes{strict: set["STRICT_TRANS_TABLES"] || set["STRICT_ALL_TABLES"], fullGroupBy: set["ONLY_FULL_GROUP_BY"],
-		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"], divide: set["ERROR_FOR_DIVISION_BY_ZERO"], noZeroIn: set["NO_ZERO_IN_DATE"], invalid: set["ALLOW_INVALID_DATES"], truncate: set["TIME_TRUNCATE_FRACTIONAL"]}
+		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"], divide: set["ERROR_FOR_DIVISION_BY_ZERO"], noZeroIn: set["NO_ZERO_IN_DATE"], invalid: set["ALLOW_INVALID_DATES"], truncate: set["TIME_TRUNCATE_FRACTIONAL"] || maria && !set["TIME_ROUND_FRACTIONAL"]}
 	var names []string
 	for _, n := range modeNames {
 		if set[n.name] {
@@ -86,7 +89,7 @@ func parseModes(text string) (*modes, error) {
 }
 
 func (s *Session) setModes(text string) error {
-	m, err := parseModes(text)
+	m, err := parseModes(text, s.maria())
 	if err != nil {
 		return err
 	}
@@ -123,6 +126,9 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 		}
 	}
 	out, err := assign(c, v, row)
+	if err != nil && c.Type.IsFloat() && v.IsText() {
+		err = x.session.noFloat(c, v, row, err)
+	}
 	if err == nil && c.Type == store.TimestampType {
 		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > math.MaxInt32) {
 			err = incorrect("datetime", c, v, row)

@@ -6,27 +6,75 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/Percona-Lab/FunDB/internal/server"
+	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 var record = flag.Bool("record", false, "rewrite the expected results of TestScripts with those of the server at MYSQL_DSN")
 
+// inMode returns a server for an instance in a compatibility mode.
+var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
+	addrs, dbs := map[store.Compat]string{}, map[store.Compat]*store.DB{}
+	return func(t *testing.T, mode store.Compat) (string, *store.DB) {
+		if mode == store.MySQL97 {
+			return addr, db
+		}
+		if dbs[mode] == nil {
+			x, err := db.CreateTenant(store.Tenant{Name: mode.String()}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := db.Tenant(x.ID)
+			if err := d.SetCompat(mode); err != nil {
+				t.Fatal(err)
+			}
+			const plugin = "caching_sha2_password"
+			if _, err = server.Prepare(d, "root", "secret", plugin, false); err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := server.New(d, plugin, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go s.Serve(l)
+			addrs[mode], dbs[mode] = l.Addr().String(), d
+		}
+		return addrs[mode], dbs[mode]
+	}
+}()
+
 // TestScripts runs the statements of testdata/*.sql, one per line, in one
 // session per file. The expected outcome in the .txt file next to it is what
-// MySQL 8.4 answered, in testdata/mariadb what MariaDB 12.3 did, and in
+// MySQL 9.7 answered, in testdata/mariadb what MariaDB 13.1 did, and in
 // testdata/fundb what FunDB did for features that neither of them has.
-func TestScripts(t *testing.T) {
+func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
+
+// TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the
+// outcome is not that of MySQL 9.7, it is in a file with the mode in its name.
+func TestScriptsMySQL80(t *testing.T) { testScripts(t, store.MySQL80) }
+
+func TestScriptsMariaDB(t *testing.T) { testScripts(t, store.MariaDB) }
+
+func testScripts(t *testing.T, mode store.Compat) {
 	files, err := filepath.Glob("testdata/*.sql")
 	others, _ := filepath.Glob("testdata/*/*.sql")
 	files = append(files, others...)
 	if err != nil || len(files) == 0 {
 		t.Fatal("no scripts", err)
 	}
+	addr, db := inMode(t, mode)
 	for _, file := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".sql")
 		t.Run(name, func(t *testing.T) {
@@ -40,9 +88,17 @@ func TestScripts(t *testing.T) {
 					statements = append(statements, strings.TrimSuffix(l, ";"))
 				}
 			}
-			expected := strings.TrimSuffix(file, ".sql") + ".txt"
+			usual := strings.TrimSuffix(file, ".sql") + ".txt"
+			expected := strings.TrimSuffix(file, ".sql") + "." + mode.String() + ".txt"
+			if _, err := os.Stat(expected); mode == store.MySQL97 || err != nil && !*record {
+				expected = usual
+			}
 			if *record {
 				out := strings.Join(playScript(t, mysqlForTest(t, "fundb_script"), statements), "\n") + "\n"
+				if b, err := os.ReadFile(usual); expected != usual && err == nil && string(b) == out {
+					os.Remove(expected)
+					return
+				}
 				if err := os.WriteFile(expected, []byte(out), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -52,7 +108,7 @@ func TestScripts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, want := strings.Join(playScript(t, open(t, true), statements), "\n")+"\n", string(b)
+			got, want := strings.Join(playScript(t, openAt(t, addr, db, true), statements), "\n")+"\n", string(b)
 			g, w := strings.Split(got, "\n> "), strings.Split(want, "\n> ")
 			if len(g) != len(w) {
 				t.Fatalf("%d results, %d expected", len(g), len(w))

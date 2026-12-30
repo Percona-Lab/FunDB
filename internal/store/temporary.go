@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/binary"
 	"maps"
+	"slices"
 )
 
 // Temporaries are the temporary tables of one session. Only the session knows
@@ -23,6 +24,17 @@ func (d *DB) Temporaries() *Temporaries {
 // Table returns a temporary table, or nil.
 func (x *Temporaries) Table(schema, name string) *Table { return x.tables[[2]string{schema, name}] }
 
+// Names lists the temporary tables in a schema.
+func (x *Temporaries) Names(schema string) (names []string) {
+	for n := range x.tables {
+		if n[0] == schema {
+			names = append(names, n[1])
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // View returns c as the session sees it: with its temporary tables, which hide
 // others of the same name.
 func (x *Temporaries) View(c *Catalog) *Catalog {
@@ -32,7 +44,7 @@ func (x *Temporaries) View(c *Catalog) *Catalog {
 	if x.base == c {
 		return x.view
 	}
-	v := &Catalog{Schemas: maps.Clone(c.Schemas), Accounts: c.Accounts, shared: c}
+	v := &Catalog{Schemas: maps.Clone(c.Schemas), Accounts: c.Accounts, Binlog: c.Binlog, Compat: c.Compat, shared: c}
 	own := map[string]bool{}
 	for n, t := range x.tables {
 		if !own[n[0]] {

@@ -19,7 +19,7 @@ import (
 //	DROP TENANT [IF EXISTS] name
 //	SHOW TENANTS
 //
-//	option: {PORT | MAX_CONNECTIONS | MAX_STORAGE | REQUEST_UNITS | BURST_REQUEST_UNITS | BURST_SECONDS} [=] number
+//	option: {PORT | COMPATIBILITY | MAX_CONNECTIONS | MAX_STORAGE | REQUEST_UNITS | BURST_REQUEST_UNITS | BURST_SECONDS} [=] value
 //
 // A tenant with an ADMIN has a port of its own and can create accounts. One with a
 // USER has only that, who logs in at the port of the operator's instance.
@@ -34,6 +34,7 @@ type tenantChange struct {
 	options         []func(*store.Tenant)
 	admin, password string
 	single          bool // admin is the USER
+	compat          *store.Compat
 }
 
 func (p *spParser) tenant(t token) *custom {
@@ -103,6 +104,13 @@ func (p *spParser) tenant(t token) *custom {
 			}
 			ported = true
 			option(func(x *store.Tenant) { x.Port = int(n) })
+		case p.accept("COMPATIBILITY"):
+			p.accept("=")
+			m, err := compatNamed(p.quoted())
+			if err != nil {
+				p.fail(err)
+			}
+			c.compat = &m
 		case p.accept("MAX_CONNECTIONS"):
 			n := p.amount()
 			option(func(x *store.Tenant) { x.Limits.Connections = int(n) })
@@ -136,7 +144,7 @@ func (p *spParser) tenant(t token) *custom {
 	if c.single && ported {
 		p.failWith(mysql.ER_WRONG_ARGUMENTS, "A tenant with a USER has no port of its own")
 	}
-	if t.is("ALTER") && c.admin == "" && len(c.options) == 0 {
+	if t.is("ALTER") && c.admin == "" && len(c.options) == 0 && c.compat == nil {
 		p.syntax()
 	}
 	return operatorStatement(func(s *Session) error {
@@ -166,7 +174,7 @@ func (p *spParser) tenant(t token) *custom {
 			name = rename
 		}
 		if err == nil {
-			err = s.tenantAdmin(id, c)
+			err = s.tenantOwn(id, c)
 		}
 		return tenantError(err, name)
 	})
@@ -263,7 +271,14 @@ func (s *Session) createTenant(name string, quiet bool, c tenantChange) error {
 		return nil
 	}
 	if err == nil {
-		err = s.tenantAdmin(made.ID, c)
+		if c.compat == nil { // that of the operator's instance
+			m, err := s.db.Compat()
+			if err != nil {
+				return err
+			}
+			c.compat = &m
+		}
+		err = s.tenantOwn(made.ID, c)
 	}
 	return tenantError(err, name)
 }
@@ -273,18 +288,28 @@ func (s *Session) createTenant(name string, quiet bool, c tenantChange) error {
 const singleUserPrivileges = store.GlobalPrivileges &^ (store.CreateUser | store.CreateRole | store.DropRole | store.Super | store.Shutdown | store.File |
 	store.CreateTablespace | store.ReplicationSlave | store.ReplicationClient)
 
-// tenantAdmin gives a tenant an administrator, or an account of its a new password
-// and all privileges.
-func (s *Session) tenantAdmin(id int64, c tenantChange) error {
+// tenantOwn changes what is in a tenant's own instance: its mode, and an
+// administrator, who may be there already and gets a new password and all privileges.
+func (s *Session) tenantOwn(id int64, c tenantChange) error {
+	db := s.db.Tenant(id)
+	if c.compat != nil {
+		if err := db.SetCompat(*c.compat); err != nil {
+			return err
+		}
+	}
 	if c.admin == "" {
 		return nil
 	}
-	plugin := s.global.AuthPlugin
+	mode, err := db.Compat()
+	if err != nil {
+		return err
+	}
+	plugin := s.global.PluginFor(mode)
 	hash, err := HashPassword(plugin, c.password)
 	if err != nil {
 		return err
 	}
-	return s.db.Tenant(id).ChangeAccounts(func(_ *store.Catalog, all *store.Accounts) error {
+	return db.ChangeAccounts(func(_ *store.Catalog, all *store.Accounts) error {
 		a := Administrator(store.AccountName{User: c.admin, Host: "%"}, plugin, hash)
 		if c.single { // it owns the data and not the instance
 			for _, n := range all.Names() {
@@ -306,7 +331,7 @@ func limitValue(n int64) any {
 
 // tenantList is information_schema.FUNDB_TENANTS.
 func (s *Session) tenantList() (*listing, error) {
-	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# CREATED"
+	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE COMPATIBILITY MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# CREATED"
 	if s.needOperator() != nil {
 		return fixed(names, nil), nil
 	}
@@ -315,6 +340,10 @@ func (s *Session) tenantList() (*listing, error) {
 		return nil, toMySQL(err)
 	}
 	servers, err := s.db.TenantServers()
+	if err != nil {
+		return nil, toMySQL(err)
+	}
+	compats, err := s.db.TenantCompats(list)
 	if err != nil {
 		return nil, toMySQL(err)
 	}
@@ -340,7 +369,7 @@ func (s *Session) tenantList() (*listing, error) {
 		if x.User != "" {
 			user = x.User
 		}
-		row := append([]any{x.Name, x.ID, port, user, string(x.State), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Storage)}, units...)
+		row := append([]any{x.Name, x.ID, port, user, string(x.State), compats[x.ID].String(), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Storage)}, units...)
 		rows = append(rows, listed(append(row, connections, len(servers[x.ID]), x.Created.Format(time.DateTime))...))
 	}
 	return fixed(names, rows), nil

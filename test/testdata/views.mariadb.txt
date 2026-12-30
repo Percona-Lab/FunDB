@@ -1,0 +1,608 @@
+> set names utf8mb4 collate utf8mb4_0900_ai_ci
+> create table t (a int, b int, primary key(a), key b(b))
+> select * from t use index (zz)
+error 1176
+> select * from t force index (primary,b) where b=1
+  a | b
+> select * from t x ignore key(zz)
+error 1176
+> select * from t use index ()
+  a | b
+> update t use index(zz) set a=1
+error 1176
+> delete from t using t use index(zz)
+error 1176
+> create view v as select * from t
+> select * from v use index(b)
+error 1176
+> select * from t use index (`Primary`), t y force index for order by (nn)
+error 1176
+> CREATE TABLE t1 (a1 INT, c INT DEFAULT 0)
+> CREATE TABLE t2 (a2 INT)
+> INSERT INTO t1 (a1) VALUES (1),(2)
+> INSERT INTO t2 (a2) VALUES (1),(2)
+> CREATE VIEW v1 AS SELECT t1.a1, t1.c FROM t1 JOIN t2 ON t1.a1=t2.a2 AND t1.c < 3 WITH CHECK OPTION
+> UPDATE v1 SET c=3
+error 1369
+> INSERT INTO v1(a1, c) VALUES (3, 3)
+error 1369
+> UPDATE v1 SET c=1 WHERE a1=1
+> update v1 set a1=7 where a1=1
+error 1369
+> SELECT * FROM v1
+  a1 | c
+  "1" | "1"
+  "2" | "0"
+> update v1 set a1=2 where a1=1
+error 1369
+> update v1 set a1=a1
+> select * from t1
+  a1 | c
+  "1" | "1"
+  "2" | "0"
+> insert into v1(a1,c) values (2,1)
+error 1369
+> create table s1 (s1 int)
+> create table s2 (s1 int)
+> create view w2 as select * from s2 where s1 in (select s1 from s1)
+> insert into w2 values (5)
+> insert into s1 values (5)
+> update w2 set s1=0
+> select * from s2
+  s1
+  "0"
+> alter view w2 as select * from s2 where s1 in (select s1 from s1) with check option
+> insert into w2 values (5)
+> insert into w2 values (6)
+error 1369
+> update w2 set s1=1
+error 1369
+> insert ignore into w2 values (6),(5)
+> select * from s2
+  s1
+  "0"
+  "5"
+  "5"
+> create view n1 as select 'a', a from t
+> show columns from n1
+  Field | Type | Null | Key | Default | Extra
+  "My_exp_a" | "varchar(1)" | "NO" | "" | "" | ""
+  "a" | "int(11)" | "NO" | "" | NULL | ""
+> create view n2 as select 'a','a',1 as a
+> show columns from n2
+  Field | Type | Null | Key | Default | Extra
+  "My_exp_1_a" | "varchar(1)" | "NO" | "" | "" | ""
+  "My_exp_a" | "varchar(1)" | "NO" | "" | "" | ""
+  "a" | "int(1)" | "NO" | "" | "0" | ""
+> create view n3 as select 'a',a,1 as Name_exp_a from t
+> show columns from n3
+  Field | Type | Null | Key | Default | Extra
+  "My_exp_a" | "varchar(1)" | "NO" | "" | "" | ""
+  "a" | "int(11)" | "NO" | "" | NULL | ""
+  "Name_exp_a" | "int(1)" | "NO" | "" | "0" | ""
+> create view n4 as select 1 as Name_exp_a, 'a', a from t
+> show columns from n4
+  Field | Type | Null | Key | Default | Extra
+  "Name_exp_a" | "int(1)" | "NO" | "" | "0" | ""
+  "My_exp_a" | "varchar(1)" | "NO" | "" | "" | ""
+  "a" | "int(11)" | "NO" | "" | NULL | ""
+> create view n5 as select a a, b a from t
+error 1060
+> create table nn(a int not null, b int not null)
+> create view nv as select a x from nn
+> insert into nv values (1)
+error 1423
+> insert ignore into nv values (2)
+> create view jv as select t.a from t, t x
+> replace into jv(a) select 1
+> alter table v1
+error 1347
+> alter table nosuch
+error 1146
+> alter table v1 add column z int
+error 1347
+> create view ov as select * from t where a<2 with check option
+> insert into ov(a) values (1) on duplicate key update a=2
+error 1369
+> insert into ov(a) values (1) on duplicate key update a=2
+error 1369
+> insert ignore into ov(a) values (1) on duplicate key update a=2
+> select * from t
+  a | b
+  "1" | NULL
+> drop view if exists jv, n1, n2, n3, n4, n5, nv, ov, v, v1, w2
+> drop table if exists nn, s1, s2, t, t1, t2
+> set sql_mode=default
+> drop table if exists t1
+> drop view if exists v1,v2,v3
+> create table t1(a int, b int)
+> insert into t1 values(1,2)
+> create view v1 as select a+1 from t1
+> select * from v1
+  a+1
+  "2"
+> create view v2 as select count(*) from t1
+> select * from v2
+  count(*)
+  "1"
+> create view v3 as select a+1 as c, b from t1
+> select * from v3
+  c | b
+  "2" | "2"
+> select `a+1` from v1
+  a+1
+  "2"
+> drop view if exists v1, v2, v3
+> drop table if exists t1
+> set sql_mode=default
+> drop view if exists v1,v2,v3,v4,v5,v6
+> drop table if exists t1,t2
+> create table t1(a int primary key, b int)
+> create table t2(a int, c int)
+> insert into t1 values(1,2),(2,3)
+> insert into t2 values(1,5)
+> create view v1 as select a+1 as c, a, b from t1
+> update v1 set b=c+1 where c=2
+> select * from t1
+  a | b
+  "1" | "3"
+  "2" | "3"
+> update v1 set c=1
+error 1348
+> insert into v1 values(1,2,3)
+error 1471
+> insert into v1(a,b) values(7,7)
+> delete from v1 where c=8
+> select * from v1
+  c | a | b
+  "2" | "1" | "3"
+  "3" | "2" | "3"
+> create view v2 as select a,a as x from t1
+> insert into v2 values(1,1)
+error 1471
+> create view v3 as select t1.a, t2.c as cc from t1 join t2 on t1.a=t2.a where t1.b between 1 and 9 or t1.b in (select x.a from t1 x)
+> create view v4 as select x.a from t1 x left join t2 y on x.a=y.a and y.c>1 order by x.a limit 3
+> create view v5 as select * from t1, t2 z
+error 1060
+> create view v5 as select t1.*, z.c, count(*) from t1, t2 z group by t1.a, z.c having count(*)>0
+> show create view v3
+  View | Create View | character_set_client | collation_connection
+  "v3" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v3` AS select `t1`.`a` AS `a`,`t2`.`c` AS `cc` from (`t1` join `t2` on(`t1`.`a` = `t2`.`a`)) where `t1`.`b` between 1 and 9 or `t1`.`b` in (select `x`.`a` from `t1` `x`)" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> show create view v4
+  View | Create View | character_set_client | collation_connection
+  "v4" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v4` AS select `x`.`a` AS `a` from (`t1` `x` left join `t2` `y` on(`x`.`a` = `y`.`a` and `y`.`c` > 1)) order by `x`.`a` limit 3" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> show create view v5
+  View | Create View | character_set_client | collation_connection
+  "v5" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v5` AS select `t1`.`a` AS `a`,`t1`.`b` AS `b`,`z`.`c` AS `c`,count(0) AS `count(*)` from (`t1` join `t2` `z`) group by `t1`.`a`,`z`.`c` having count(0) > 0" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from v3
+  a | cc
+  "1" | "5"
+> select * from v4
+  a
+  "1"
+  "2"
+> select * from v5
+  a | b | c | count(*)
+  "1" | "3" | "5" | "1"
+  "2" | "3" | "5" | "1"
+> alter algorithm=merge view v1 as select * from t1 with check option
+> show create view v1
+  View | Create View | character_set_client | collation_connection
+  "v1" | "CREATE ALGORITHM=MERGE DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v1` AS select `t1`.`a` AS `a`,`t1`.`b` AS `b` from `t1` WITH CASCADED CHECK OPTION" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> alter algorithm=undefined definer=root@localhost sql security invoker view v1 as select b,a from t1
+> create view v6 as select distinct a from t1 with check option
+error 1368
+> create view v6 as select * from v1 union select 1,2
+> show create view v6
+  View | Create View | character_set_client | collation_connection
+  "v6" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v6` AS select `v1`.`b` AS `b`,`v1`.`a` AS `a` from `v1` union select 1 AS `1`,2 AS `2`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from v6
+  b | a
+  "3" | "1"
+  "3" | "2"
+  "1" | "2"
+> create or replace view v6 as with q as (select a from t1) select q.a, case when q.a>1 then 'x' else 'y' end from q
+> show create view v6
+  View | Create View | character_set_client | collation_connection
+  "v6" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v6` AS with q as (select `t1`.`a` AS `a` from `t1`)select `q`.`a` AS `a`,case when `q`.`a` > 1 then 'x' else 'y' end AS `case when q.a>1 then 'x' else 'y' end` from `q`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from v6
+  a | case when q.a>1 then 'x' else 'y' end
+  "1" | "y"
+  "2" | "x"
+> create or replace view v6 as select not a, a is null, -a, a in (1,2), a like 'x%', exists(select 1 from t2), concat(a,'x') as k, count(*) over (order by a) from t1
+> show create view v6
+  View | Create View | character_set_client | collation_connection
+  "v6" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v6` AS select `t1`.`a` = 0 AS `not a`,`t1`.`a` is null AS `a is null`,-`t1`.`a` AS `-a`,`t1`.`a` in (1,2) AS `a in (1,2)`,`t1`.`a` like 'x%' AS `a like 'x%'`,exists(select 1 from `t2` limit 1) AS `exists(select 1 from t2)`,concat(`t1`.`a`,'x') AS `k`,count(0) over ( order by `t1`.`a`) AS `count(*) over (order by a)` from `t1`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from v6
+  not a | a is null | -a | a in (1,2) | a like 'x%' | exists(select 1 from t2) | k | count(*) over (order by a)
+  "0" | "0" | "-1" | "1" | "0" | "1" | "1x" | "1"
+  "0" | "0" | "-2" | "1" | "0" | "1" | "2x" | "2"
+> drop view if exists v1, v2, v3, v4, v5, v6
+> drop table if exists t1, t2
+> set sql_mode=default
+> drop view if exists v1,v2,v3,v4
+> drop table if exists t1,t2
+> create table t1(a int primary key, b int)
+> create table t2(a int, c int)
+> insert into t1 values(1,2),(2,3),(3,4)
+> insert into t2 values(1,5),(2,6),(9,9)
+> create view v1 as select t1.a, t1.b, t2.c, t1.b+t2.c as s, t2.a as a2 from t1 join t2 on t1.a=t2.a where t1.b<100
+> update v1 set b=b+10 where c=5
+> select * from v1
+  a | b | c | s | a2
+  "1" | "12" | "5" | "17" | "1"
+  "2" | "3" | "6" | "9" | "2"
+> update v1 set c=s where a=2
+> select * from v1
+  a | b | c | s | a2
+  "1" | "12" | "5" | "17" | "1"
+  "2" | "3" | "9" | "12" | "2"
+> update v1 set b=1,c=2
+error 1393
+> update v1 set s=1
+error 1348
+> delete from v1
+error 1395
+> insert into v1 values(1,2,3,4,5)
+error 1394
+> insert into v1(a,c) values(1,2)
+error 1393
+> insert into v1(a,b) values(7,8)
+> insert into v1(a2,c) values(7,8)
+> insert into v1(s) values(1)
+error 1393
+> select * from v1
+  a | b | c | s | a2
+  "1" | "12" | "5" | "17" | "1"
+  "2" | "3" | "9" | "12" | "2"
+  "7" | "8" | "8" | "16" | "7"
+> select * from t1
+  a | b
+  "1" | "12"
+  "2" | "3"
+  "3" | "4"
+  "7" | "8"
+> select * from t2
+  a | c
+  "1" | "5"
+  "2" | "9"
+  "9" | "9"
+  "7" | "8"
+> create view v2 as select a as x, c from v1
+> update v2 set c=100 where x=7
+> select * from v2
+  x | c
+  "1" | "5"
+  "2" | "9"
+  "7" | "100"
+> insert into v2(x) values(50)
+> select * from t1
+  a | b
+  "1" | "12"
+  "2" | "3"
+  "3" | "4"
+  "7" | "8"
+  "50" | NULL
+> create view v3(p,q,r) as select t1.a, y.a, y.c from t1 left join t2 y on t1.a=y.a
+> update v3 set r=1 where p<3
+> update v3 set q=1 where p=50
+> select * from v3
+  p | q | r
+  "1" | "1" | "1"
+  "2" | "2" | "1"
+  "7" | "7" | "100"
+  "3" | NULL | NULL
+  "50" | NULL | NULL
+> select * from v3
+  p | q | r
+  "1" | "1" | "1"
+  "2" | "2" | "1"
+  "7" | "7" | "100"
+  "3" | NULL | NULL
+  "50" | NULL | NULL
+> update t1 join v2 on v2.x=t1.a set t1.b=-1 where v2.c=100
+> select * from t1
+  a | b
+  "1" | "12"
+  "2" | "3"
+  "3" | "4"
+  "7" | "-1"
+  "50" | NULL
+> insert into v1(a,b) values(7,8) on duplicate key update b=b+1
+> select * from t1
+  a | b
+  "1" | "12"
+  "2" | "3"
+  "3" | "4"
+  "7" | "0"
+  "50" | NULL
+> create view v4 as select t1.a, t2.c from t1, t2 where t1.a=t2.a and t1.b<5 with check option
+> update v4 set c=3
+> update v4 set a=a+100 where a=1
+> select * from v4
+  a | c
+  "2" | "3"
+  "7" | "3"
+> drop view if exists v1, v2, v3, v4
+> drop table if exists t1, t2
+> set sql_mode=default
+> drop table if exists n,q
+> drop view if exists v2,v4
+> create view v2 as select 'p','p' union select 'k','s'
+> show create view v2
+  View | Create View | character_set_client | collation_connection
+  "v2" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v2` AS select 'p' AS `p`,'p' AS `My_exp_p` union select 'k' AS `k`,'s' AS `s`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create view v4 as select 1, 1, 1
+> desc v4
+  Field | Type | Null | Key | Default | Extra
+  "1" | "int(1)" | "NO" | "" | "0" | ""
+  "My_exp_1" | "int(1)" | "NO" | "" | "0" | ""
+  "My_exp_1_1" | "int(1)" | "NO" | "" | "0" | ""
+> create table n(i int, f float, d decimal(5,2), t time, y year, b bit(4), e enum('a'), dt date, ts datetime)
+> insert into n(i) values ('1a')
+error 1265
+> insert into n(i) values ('a')
+error 1366
+> insert into n(i) values ('')
+error 1366
+> insert into n(f) values ('1a')
+error 1265
+> insert into n(f) values ('a')
+error 1366
+> insert into n(d) values ('1a')
+error 1265
+> insert into n(d) values ('a')
+error 1366
+> insert into n(d) values ('')
+error 1366
+> insert into n(y) values ('1a')
+error 1265
+> insert into n(y) values ('a')
+error 1366
+> insert into n(t) values ('1a')
+error 1292
+> insert into n(t) values ('a')
+error 1292
+> insert into n(e) values ('b')
+error 1265
+> insert into n(i) values ('1.7')
+> insert into n(i) values ('1.7e1x')
+error 1265
+> set sql_mode=''
+> insert into n(i) values ('1a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'i' at row 1"
+> insert into n(i) values ('a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1366" | "Incorrect integer value: 'a' for column `fundb_script`.`n`.`i` at row 1"
+> insert into n(i) values ('')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1366" | "Incorrect integer value: '' for column `fundb_script`.`n`.`i` at row 1"
+> insert into n(f) values ('1a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'f' at row 1"
+> insert into n(f) values ('a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1366" | "Incorrect double value: 'a' for column `fundb_script`.`n`.`f` at row 1"
+> insert into n(d) values ('1a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'd' at row 1"
+> insert into n(d) values ('a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1366" | "Incorrect decimal value: 'a' for column `fundb_script`.`n`.`d` at row 1"
+> insert into n(y) values ('1a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'y' at row 1"
+> insert into n(y) values ('a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1366" | "Incorrect integer value: 'a' for column `fundb_script`.`n`.`y` at row 1"
+> insert into n(t) values ('1a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 't' at row 1"
+> insert into n(t) values ('a')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 't' at row 1"
+> insert into n(t) values ('25:61:00')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 't' at row 1"
+> insert into n(dt) values ('2004-02-31')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'dt' at row 1"
+> insert into n(dt) values ('x')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'dt' at row 1"
+> insert into n(dt) values ('2004-01-01x')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'dt' at row 1"
+> insert into n(dt) values ('2004-01-01 10:00:00')
+> insert into n(ts) values ('2004-02-31')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'ts' at row 1"
+> insert into n(ts) values ('x')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'ts' at row 1"
+> insert into n(ts) values ('2004-01-01x')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'ts' at row 1"
+> insert into n(dt) values (20041301)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'dt' at row 1"
+> insert into n(ts) values (5)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'ts' at row 1"
+> select * from n
+  i | f | d | t | y | b | e | dt | ts
+  "2" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  "1" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  "0" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  "0" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  NULL | "1" | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  NULL | "0" | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | "1.00" | NULL | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | "0.00" | NULL | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL | "2001" | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL | "0" | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | "00:00:01" | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | "00:00:00" | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | "00:00:00" | NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "2004-01-01" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "2004-01-01" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "2004-01-01 00:00:00"
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+> select * from n where dt='x'
+  i | f | d | t | y | b | e | dt | ts
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00" | NULL
+> select * from n where ts='x'
+  i | f | d | t | y | b | e | dt | ts
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+  NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | "0000-00-00 00:00:00"
+> select count(*) from n where dt='2004-01-01x'
+  count(*)
+  "2"
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect date value: '2004-01-01x'"
+> select 1/3, 1/3*3, concat(1/3), round(1/3,6), 1/3=0.3333, 2/3+1.23456789, if(1,1/3,0)*3, avg(a)*3, avg(a), sum(a)/3*3 from (select 1 a union all select 0 union all select 0) x
+  1/3 | 1/3*3 | concat(1/3) | round(1/3,6) | 1/3=0.3333 | 2/3+1.23456789 | if(1,1/3,0)*3 | avg(a)*3 | avg(a) | sum(a)/3*3
+  "0.3333" | "1.0000" | "0.3333" | "0.333333" | "1" | "1.90123456" | "1.0000" | "1.0000" | "0.3333" | "1.0000"
+> select cast(1/3 as decimal(20,10)), cast(1/3 as char), -(1/3)*3, abs(1/3)*3, 1/3%0.1, 1.00/3.000, 1.00/3.000*3, 10/3 div 1, floor(1/3*3), (1/3)*(1/3), 5.05/0.014, 1/7*7
+  cast(1/3 as decimal(20,10)) | cast(1/3 as char) | -(1/3)*3 | abs(1/3)*3 | 1/3%0.1 | 1.00/3.000 | 1.00/3.000*3 | 10/3 div 1 | floor(1/3*3) | (1/3)*(1/3) | 5.05/0.014 | 1/7*7
+  "0.3333333330" | "0.3333" | "-1.0000" | "1.0000" | "0.0333" | "0.333333" | "1.000000" | "3" | "0" | "0.11111111" | "360.714286" | "1.0000"
+> create table q as select 1/3 a, 1/3*3 b, 1/3+0.12345678901 c
+> select * from q
+  a | b | c
+  "0.3333" | "1.0000" | "0.45679012201"
+> show create table q
+  Table | Create Table
+  "q" | "CREATE TABLE `q` (\n  `a` decimal(5,4) DEFAULT NULL,\n  `b` decimal(6,4) DEFAULT NULL,\n  `c` decimal(13,11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> set @x=1/3
+> drop view if exists v2, v4
+> drop table if exists n, q
+> set sql_mode=default
+> create view v2 as select 'p','p' union select 'k','s'
+> show create view v2
+  View | Create View | character_set_client | collation_connection
+  "v2" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v2` AS select 'p' AS `p`,'p' AS `My_exp_p` union select 'k' AS `k`,'s' AS `s`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from v2
+  p | My_exp_p
+  "p" | "p"
+  "k" | "s"
+> create view v3 as (select 'p','p') union (select 'k','s')
+> create view v4 as select 1 a, 1 a union select 2,3
+error 1060
+> create table d (a int)
+> alter table d rename to d
+> alter table d rename to d, add b int
+> rename table d to d
+error 1050
+> desc d
+  Field | Type | Null | Key | Default | Extra
+  "a" | "int(11)" | "YES" | "" | NULL | ""
+  "b" | "int(11)" | "YES" | "" | NULL | ""
+> create table t1 (a int, b int)
+> create view w1 as with q as (select a from t1), r as (select a+1 from t1) select *, (select max(a) from t1), (select b from t1 limit 1) x from q join r
+> show create view w1
+  View | Create View | character_set_client | collation_connection
+  "w1" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w1` AS with q as (select `t1`.`a` AS `a` from `t1`), r as (select `t1`.`a` + 1 AS `a+1` from `t1`)select `q`.`a` AS `a`,`r`.`a+1` AS `a+1`,(select max(`t1`.`a`) from `t1`) AS `(select max(a) from t1)`,(select `t1`.`b` from `t1` limit 1) AS `x` from (`q` join `r`)" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create view w2 as select * from (select a, b+1 from t1 union select 1, 2 union all select b, a from t1 order by 1) z where a in (select b from t1)
+> show create view w2
+  View | Create View | character_set_client | collation_connection
+  "w2" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w2` AS select `z`.`a` AS `a`,`z`.`b+1` AS `b+1` from (select `t1`.`a` AS `a`,`t1`.`b` + 1 AS `b+1` from `t1` union select 1 AS `1`,2 AS `2` union all select `t1`.`b` AS `b`,`t1`.`a` AS `a` from `t1` order by 1) `z` where `z`.`a` in (select `t1`.`b` from `t1`)" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create view w3 as (select * from t1 union select 5,5) except select 1, 2 order by a limit 3
+> show create view w3
+  View | Create View | character_set_client | collation_connection
+  "w3" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w3` AS select `__5`.`a` AS `a`,`__5`.`b` AS `b` from (select `t1`.`a` AS `a`,`t1`.`b` AS `b` from `t1` union select 5 AS `5`,5 AS `5`) `__5` except select 1 AS `1`,2 AS `2` order by `a` limit 3" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> select * from w3
+  a | b
+  "5" | "5"
+> create view w4 as select a, count(*) over (order by a), row_number() over (partition by b order by a desc) from t1 union all select 1,2,3
+> show create view w4
+  View | Create View | character_set_client | collation_connection
+  "w4" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w4` AS select `t1`.`a` AS `a`,count(0) over ( order by `t1`.`a`) AS `count(*) over (order by a)`,row_number() over ( partition by `t1`.`b` order by `t1`.`a` desc) AS `row_number() over (partition by b order by a desc)` from `t1` union all select 1 AS `1`,2 AS `2`,3 AS `3`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create algorithm=merge view w5 as select a from t1
+> show create view w5
+  View | Create View | character_set_client | collation_connection
+  "w5" | "CREATE ALGORITHM=MERGE DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w5` AS select `t1`.`a` AS `a` from `t1`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create algorithm=merge view w6 as select count(*) from t1
+> show warnings
+  Level | Code | Message
+  "Warning" | "1354" | "View merge algorithm can't be used here for now (assumed undefined algorithm)"
+> show create view w6
+  View | Create View | character_set_client | collation_connection
+  "w6" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w6` AS select count(0) AS `count(*)` from `t1`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create algorithm=temptable view w7 as select a from t1
+> show create view w7
+  View | Create View | character_set_client | collation_connection
+  "w7" | "CREATE ALGORITHM=TEMPTABLE DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `w7` AS select `t1`.`a` AS `a` from `t1`" | "utf8mb4" | "utf8mb4_0900_ai_ci"
+> create table r1(a int, b int)
+> insert into r1 values(1,1),(2,2),(3,3)
+> select * from r1 x where exists (select x.a union select 9 from dual where 0) order by 1
+  a | b
+  "1" | "1"
+  "2" | "2"
+  "3" | "3"
+> select x.a, y.a from r1 x join r1 y where y.b in (select x.b union select 7) order by 1,2
+  a | a
+  "1" | "1"
+  "2" | "2"
+  "3" | "3"
+> select x.a, (select x.a+1 union select x.b+1) z from r1 x order by 1
+  a | z
+  "1" | "2"
+  "2" | "3"
+  "3" | "4"
+> create view w8 as select sum(a) over (partition by b order by a rows between 1 preceding and current row) s, sum(a) over (order by a desc, b rows unbounded preceding) t, rank() over () u, avg(a) over w v from r1 window w as (order by b)
+error 4018
+> select * from w8 order by 1,2,3
+error 1146
+> drop view if exists v2, v3, v4, w1, w2, w3, w4, w8
+> drop table if exists d, r1, t1
+> set sql_mode=default
+> create table pu(a int, b int)
+> insert into pu (a,b) values (999, (select a union select a))
+> insert into pu values (4, (select a union select a))
+> insert into pu set a=6, b=(select pu.a union select 6)
+> insert into pu set a=6, b=(select a limit 1)
+> select * from pu order by 1,2
+  a | b
+  "4" | "4"
+  "6" | "6"
+  "6" | "6"
+  "999" | "999"
+> update pu set b=(select a union select a)
+> select * from pu order by 1,2
+  a | b
+  "4" | "4"
+  "6" | "6"
+  "6" | "6"
+  "999" | "999"
+> drop table if exists pu
+> set sql_mode=default

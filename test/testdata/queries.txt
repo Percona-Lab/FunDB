@@ -164,11 +164,11 @@ error 1247
 > select length(c) <= 10 from r1
   length(c) <= 10
 > insert into r1(c) values (1.0/3)
-error 1406
 > insert into r1(c) values (1e0/3)
 > insert into r1(c) values (1e30/3)
 > select c from r1 where i>1
   c
+  "0.33333333"
   "3.33333e29"
 > select 1 from t1 order by nosuch.a
 error 1054
@@ -417,7 +417,7 @@ error 1406
   "2"
 > show warnings
   Level | Code | Message
-  "Warning" | "1292" | "Incorrect date value: '2004-01-01x' for column 'd' at row 1"
+  "Warning" | "1292" | "Truncated incorrect date value: '2004-01-01x'"
 > select i from d where d between '2004-01-01x' and '2004-01-02'
   i
   "1"
@@ -1032,8 +1032,8 @@ error 1406
   NULL
 > show warnings
   Level | Code | Message
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
 > execute s using @g
   f1=?
   "1"
@@ -1044,22 +1044,22 @@ error 1406
   NULL
 > show warnings
   Level | Code | Message
-  "Warning" | "1292" | "Incorrect datetime value: ''"
-  "Warning" | "1292" | "Incorrect datetime value: ''"
+  "Warning" | "1292" | "Truncated incorrect date value: ''"
+  "Warning" | "1292" | "Truncated incorrect date value: ''"
 > prepare s from 'select f1 from dt where f1=?'
 > execute s using @x
   f1
 > show warnings
   Level | Code | Message
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
 > prepare s from 'select f1 from dt where f1<?'
 > execute s using @x
   f1
 > show warnings
   Level | Code | Message
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
-  "Warning" | "1292" | "Incorrect datetime value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
+  "Warning" | "1292" | "Truncated incorrect date value: 'abc'"
 > execute s using @t
   f1
 > select f1 = concat('a','b') from dt

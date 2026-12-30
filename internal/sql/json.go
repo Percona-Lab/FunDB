@@ -25,6 +25,7 @@ type jsonObject []jsonMember
 type jsonMember struct {
 	key string
 	val any
+	at  int // in the order in which they were written, which MariaDB keeps
 }
 
 func compareKeys(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
@@ -41,7 +42,11 @@ func (o jsonObject) with(key string, val any) jsonObject {
 		o[i].val = val
 		return o
 	}
-	return slices.Insert(slices.Clip(o), i, jsonMember{key, val})
+	last := -1
+	for _, m := range o {
+		last = max(last, m.at)
+	}
+	return slices.Insert(slices.Clip(o), i, jsonMember{key, val, last + 1})
 }
 
 const maxJSONDepth = 100
@@ -118,7 +123,7 @@ func (p *jsonParser) value(depth int) any {
 				return p.fail("Missing a colon after a name of object member.")
 			}
 			val := p.value(depth + 1)
-			o = append(o, jsonMember{key, val}) // sorted below
+			o = append(o, jsonMember{key: key, val: val}) // sorted below
 			if p.err != nil || p.next(',') {
 				continue
 			}
@@ -161,6 +166,9 @@ func (p *jsonParser) value(depth int) any {
 
 // normalObject sorts members; the last of several with the same key counts.
 func normalObject(o jsonObject) jsonObject {
+	for i := range o {
+		o[i].at = i
+	}
 	slices.SortStableFunc(o, func(a, b jsonMember) int { return compareKeys(a.key, b.key) })
 	out := o[:0]
 	for i, m := range o {
@@ -373,6 +381,27 @@ func appendJSON(b []byte, v any, indent int) []byte {
 		return append(b, '}')
 	}
 	panic(fmt.Sprintf("unknown JSON value %T", v))
+}
+
+// asWritten puts the members of all objects in v in their original order. It is
+// only for showing v.
+func asWritten(v any) any {
+	switch x := v.(type) {
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = asWritten(e)
+		}
+		return out
+	case jsonObject:
+		out := slices.Clone(x)
+		for i := range out {
+			out[i].val = asWritten(out[i].val)
+		}
+		slices.SortFunc(out, func(a, b jsonMember) int { return cmp.Compare(a.at, b.at) })
+		return out
+	}
+	return v
 }
 
 // jsonValue returns a parsed document as a value.

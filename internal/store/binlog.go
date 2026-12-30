@@ -25,6 +25,7 @@ import (
 // another because of it, and any server can send it to replicas.
 //
 //	(ks, "o", "s")                          settings, see Binlog
+//	(ks, "o", "c")                          the name of the compatibility mode
 //	(ks, "o", "e", epoch, "l") lane stamp part   an entry, in parts
 //	(ks, "o", "e", epoch, "k", file, position)   what has been counted up to there, see LogMark
 //	(ks, "o", "e", epoch, "f")              the stamp up to which the log is purged
@@ -711,7 +712,7 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
-			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s}
+			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat}
 			for _, name := range slices.Sorted(maps.Keys(c.Schemas)) {
 				schema := c.Schemas[name]
 				t.statements = append(t.statements, d.describe(Definition{Kind: SchemaCreated, Schema: name, Collation: schema.Collation})...)

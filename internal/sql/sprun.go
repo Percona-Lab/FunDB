@@ -635,7 +635,7 @@ func (s *Session) within(f *spFrame, schema, mode, definer string) (func(), erro
 	m := s.modesFor[mode]
 	if m == nil {
 		var err error
-		if m, err = parseModes(mode); err != nil {
+		if m, err = parseModes(mode, s.maria()); err != nil {
 			return nil, err
 		}
 		if s.modesFor == nil {
@@ -725,7 +725,7 @@ func (s *Session) routine(r *store.Routine) (*spProgram, error) {
 
 // under runs fn with a database and SQL mode.
 func (s *Session) under(schema, mode string, fn func() error) error {
-	m, err := parseModes(mode)
+	m, err := parseModes(mode, s.maria())
 	if err != nil {
 		return err
 	}

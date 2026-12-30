@@ -541,7 +541,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 				return err
 			}
 			name := fieldName(f)
-			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" {
+			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" && !s.session.maria() {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
 			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: s.canonical(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})

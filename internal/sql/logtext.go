@@ -45,7 +45,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		if d.Kind == store.SchemaAltered {
 			verb = "ALTER"
 		}
-		add(d.Schema, verb+" DATABASE "+quoteName(d.Schema)+" DEFAULT CHARACTER SET "+charsetName+" COLLATE "+d.Collation.String(), plain)
+		add(d.Schema, verb+" DATABASE "+quoteName(d.Schema)+" DEFAULT CHARACTER SET "+charsetName+" COLLATE "+d.Collation.InMySQL(), plain)
 	case store.SchemaDropped:
 		add(d.Schema, "DROP DATABASE "+quoteName(d.Schema), plain)
 	case store.TableCreated:
@@ -61,7 +61,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		}
 		add(d.Schema, text, plain)
 	case store.TableAltered:
-		if changes := tableChanges(s.logTable(d.Old), s.logTable(d.New), d.Old, d.New); len(changes) > 0 {
+		if changes := tableChanges(s.logTable(d.Old), s.logTable(d.New), forMySQL(d.Old), forMySQL(d.New)); len(changes) > 0 {
 			add(d.Schema, "ALTER TABLE "+quoteName(d.Name)+" "+strings.Join(changes, ", "), plain)
 		}
 	case store.TableTruncated:
@@ -78,7 +78,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		add(d.Renames[0][0], "RENAME TABLE "+strings.Join(list, ", "), plain)
 	case store.ViewCreated:
 		collation = d.New.View.Collation
-		add(d.Schema, strings.Replace(s.viewText(d.New), "CREATE ", "CREATE OR REPLACE ", 1), plain)
+		add(d.Schema, strings.Replace(s.inMySQL().viewText(d.New), "CREATE ", "CREATE OR REPLACE ", 1), plain)
 	case store.RoutineCreated, store.RoutineDropped:
 		r := *d.Routine
 		collation = r.Collation
@@ -105,9 +105,14 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	return out
 }
 
+// inMySQL returns a session that shows definitions as MySQL does.
+func (s *Session) inMySQL() *Session {
+	return &Session{modes: s.modes, settings: s.settings, zone: s.zone}
+}
+
 // logTable returns CREATE TABLE as MySQL needs it.
 func (s *Session) logTable(t *store.Table) string {
-	return strings.Replace(s.createTableText(t), "\n) ENGINE="+engineName+" ", "\n) ENGINE=InnoDB ", 1)
+	return strings.Replace(s.inMySQL().createTableText(forMySQL(t)), "\n) ENGINE="+engineName+" ", "\n) ENGINE=InnoDB ", 1)
 }
 
 // readingModes change how a statement is read. What the log says is written
@@ -312,7 +317,7 @@ func tableChanges(oldText, newText string, old, new *store.Table) (out []string)
 	}
 	out = append(out, adds...)
 	if old.Collation != new.Collation {
-		out = append(out, "DEFAULT CHARACTER SET "+charsetName+" COLLATE "+new.Collation.String())
+		out = append(out, "DEFAULT CHARACTER SET "+charsetName+" COLLATE "+new.Collation.InMySQL())
 	}
 	if old.Comment != new.Comment {
 		out = append(out, "COMMENT="+quoteText(new.Comment))

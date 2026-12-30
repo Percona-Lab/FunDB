@@ -99,8 +99,11 @@ func (l *login) GetCredential(user string) (server.Credential, bool, error) {
 	if err != nil {
 		return server.Credential{}, false, err
 	}
+	if l.server.settings.Adopt(c.Compat) || l.session.Compat() != c.Compat {
+		l.session.Session = l.session.Move(l.server.DB, &l.server.settings)
+	}
 	l.user, l.account = user, c.Login(user, l.hosts)
-	plugin := l.server.plugin()
+	plugin := l.server.AuthPlugin()
 	if l.account != nil {
 		plugin = l.account.Plugin
 	}

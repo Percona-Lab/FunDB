@@ -333,7 +333,7 @@ func (c *Catalog) FreeChecks(schema, name string, checks []*Check) error {
 }
 
 func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]string]*Table) error {
-	if len(checks) == 0 || c.Schemas[schema] == nil {
+	if len(checks) == 0 || c.Schemas[schema] == nil || c.Compat == MariaDB { // where they only have to be unique in the table
 		return nil
 	}
 	taken := map[string]bool{}

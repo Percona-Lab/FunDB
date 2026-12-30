@@ -129,7 +129,12 @@ func addClock(sign int64) function {
 		case store.Time:
 			t = typ{kind: store.Time, scale: scale}
 		}
-		return apply(t, true, args, func(a []store.Value) (store.Value, error) {
+		return applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+			if a[1].IsText() && isDateTimeText(a[1].S) && strings.Contains(a[1].S, ":") && (e.execution == nil || e.session == nil || e.session.compat == store.MySQL97) {
+				if v, ok := asTime(a[1]); ok {
+					a = []store.Value{a[0], v.TimeOfDay()}
+				}
+			}
 			if a[1].IsTime() || a[1].IsText() && isDateTimeText(a[1].S) {
 				return store.Value{}, nil
 			}

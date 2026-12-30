@@ -175,6 +175,7 @@ type Check struct {
 	Name        string `json:"name"`
 	Expr        string `json:"expr"`
 	NotEnforced bool   `json:"not_enforced,omitempty"`
+	Column      string `json:"column,omitempty"` // to whose definition it belongs, in MariaDB
 }
 
 // Table is an immutable table definition. DDL replaces it, never edits it.
@@ -344,6 +345,7 @@ type Catalog struct {
 	// Accounts are in the order in which they apply to clients.
 	Accounts []*Account
 	Binlog   Binlog
+	Compat   Compat
 	shared   *Catalog // see Shared
 
 	childOnce sync.Once

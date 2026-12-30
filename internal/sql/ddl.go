@@ -201,7 +201,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		if c, err := s.catalog(); err != nil {
 			return nil, err
 		} else if t := c.Table(schema, name); t != nil && t.View == nil {
-			a := &alteration{design: designOf(t), session: s, old: t, catalog: c}
+			a := &alteration{design: s.designOf(t), session: s, old: t, catalog: c}
 			if ix := a.index(x.IndexName); ix != nil {
 				if err := a.needed(ix); err != nil {
 					return nil, err
@@ -340,23 +340,49 @@ var textSizes = []struct {
 // collationFor returns the collation that a statement means by the name of a
 // character set or collation. utf8mb4_0900_ai_ci stands in for others that
 // ignore case and accents too, and utf8mb4_bin for that of utf8mb3.
-func collationFor(name string) (store.Collation, bool) {
-	if accepted(name) {
-		return store.IgnoreCase, true
+func (s *Session) collationFor(name string) (store.Collation, bool) {
+	name = strings.ToLower(name)
+	if own := s.defaultCollation(); accepted(name) && (own == store.IgnoreCase || name != collationName) {
+		return own, true
 	}
-	if name = strings.ToLower(name); name == "utf8mb3_bin" || name == "utf8_bin" {
+	if s.maria() && strings.Contains(name, "uca1400") {
+		name = strings.Replace(name, "utf8mb3_", "utf8mb4_", 1)
+		if !strings.HasPrefix(name, "utf8mb4_") {
+			name = "utf8mb4_" + name
+		}
+		switch strings.Replace(name, "_nopad", "", 1) {
+		case "utf8mb4_uca1400_ai_ci":
+			if strings.Contains(name, "_nopad") {
+				return store.IgnoreCase, true
+			}
+			return store.IgnoreCasePad, true
+		case "utf8mb4_uca1400_as_ci":
+			return store.IgnoreCaseOnly, true
+		case "utf8mb4_uca1400_as_cs":
+			return store.CaseSensitive, true
+		}
+	}
+	if name == "utf8mb3_bin" || name == "utf8_bin" {
 		return store.BinaryPad, true
 	}
 	return store.CollationNamed(name)
 }
 
+// defaultCollation is that of new databases and of text in statements.
+func (s *Session) defaultCollation() store.Collation {
+	if s.maria() {
+		return store.IgnoreCasePad
+	}
+	return store.IgnoreCase
+}
+
 // storedAs is collationFor for new databases, tables and columns. All that
 // latin1 and ascii have fits into utf8mb4, which stands in for them there.
 func (s *Session) storedAs(name string) (store.Collation, bool) {
-	if c, known := collationFor(name); known {
+	if c, known := s.collationFor(name); known {
 		return c, true
 	}
-	c, instead := store.IgnoreCase, collationName
+	c, instead := s.defaultCollation(), s.defaultCollation().String()
 	switch strings.ToLower(name) {
 	case "latin1", "latin1_swedish_ci", "latin1_general_ci", "ascii", "ascii_general_ci":
 	case "latin1_bin", "ascii_bin":
@@ -369,6 +395,7 @@ func (s *Session) storedAs(name string) (store.Collation, bool) {
 }
 
 func (s *Session) databaseCollation(options []*ast.DatabaseOption) (coll store.Collation, err error) {
+	coll = s.defaultCollation()
 	for _, o := range options {
 		if o.Tp != ast.DatabaseOptionCharset && o.Tp != ast.DatabaseOptionCollate {
 			continue // encryption and the like
@@ -644,7 +671,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 }
 
 func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
-	d := &design{name: x.Table.Name.O}
+	d := &design{name: x.Table.Name.O, maria: s.maria()}
 	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
@@ -666,6 +693,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 		if isUnique {
 			keys = append(keys, keyDef{unique: true, parts: []keyPart{{name: c.Name}}})
 		}
+		foreign = append(foreign, s.references(col)...)
 	}
 	for _, c := range settings.extra {
 		if own := d.find(c.Name); own != nil { // goes to where the query has it
@@ -706,7 +734,9 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	if primary != nil {
 		err = d.setPrimary(primary)
 	}
-	if err == nil && d.primary == nil && d.index("PRIMARY") == nil && s.isOn("sql_generate_invisible_primary_key") {
+	keyed := s.compat == store.MySQL97 && slices.ContainsFunc(keys, d.identifies)
+	if err == nil && d.primary == nil && d.index("PRIMARY") == nil && s.isOn("sql_generate_invisible_primary_key") &&
+		!keyed {
 		err = d.generateKey()
 	}
 	if err == nil && d.primary == nil {
@@ -721,6 +751,9 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 		}
 	}
 	for _, k := range foreign {
+		if err := s.wholeReference(k, d, settings.schema); err != nil {
+			return nil, err
+		}
 		if err := d.addForeign(k, settings.schema); err != nil {
 			return nil, err
 		}
@@ -819,7 +852,7 @@ func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
 	if t.View != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_WRONG_OBJECT, t.Schema, t.Name, "BASE TABLE")
 	}
-	d := designOf(t)
+	d := s.designOf(t)
 	for _, c := range d.columns {
 		c.Initial = nil
 	}
@@ -839,8 +872,13 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	if !known {
 		return fail(unsupported("the type of column '" + c.Name + "'"))
 	}
+	collations, asJSON := []string{t.GetCharset(), t.GetCollate()}, false
+	if typ == store.JSONType && s.maria() { // which is text that has to be JSON
+		typ, collations = store.Text, []string{store.BinaryPad.String()}
+		c.Length = textSizes[len(textSizes)-1].size
+		asJSON = true
+	}
 	c.Type = typ
-	collations := []string{t.GetCharset(), t.GetCollate()}
 	c.Unsigned = pmysql.HasUnsignedFlag(t.GetFlag())
 	if c.ZeroFill = pmysql.HasZerofillFlag(t.GetFlag()); c.ZeroFill {
 		c.Unsigned = true
@@ -865,6 +903,8 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			}
 		} else if typ == store.TinyInt && t.GetFlen() == 1 && !c.Unsigned {
 			c.Display = 1
+		} else if s.maria() {
+			c.Display = max(t.GetFlen(), 0)
 		}
 	case typ.IsFloat():
 		if t.GetDecimal() < 0 && t.GetFlen() > 53 {
@@ -932,7 +972,10 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
 	default:
-		c.Binary = strings.EqualFold(t.GetCharset(), "binary")
+		c.Binary = strings.EqualFold(t.GetCharset(), "binary") && !asJSON
+		if asJSON {
+			break
+		}
 		c.Length = t.GetFlen()
 		if typ == store.Text {
 			for _, size := range textSizes { // TEXT(n) is the smallest type that holds n characters
@@ -990,7 +1033,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			c.Generated, c.Stored = expressionText(o.Expr), o.Stored
 		case ast.ColumnOptionCheck:
 			checks = append(checks, o)
-		case ast.ColumnOptionReference: // MySQL parses and ignores it too
+		case ast.ColumnOptionReference: // see references
 		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
 			if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
 				c.Invisible = what == "INVISIBLE"
@@ -1043,6 +1086,10 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		if err := s.setDefault(c, value); err != nil {
 			return fail(err)
 		}
+	}
+	if asJSON && len(checks) == 0 {
+		valid := &ast.FuncCallExpr{FnName: ast.NewCIStr("json_valid"), Args: []ast.ExprNode{&ast.ColumnNameExpr{Name: &ast.ColumnName{Name: ast.NewCIStr(c.Name)}}}}
+		checks = append(checks, &ast.ColumnOption{Expr: valid, Enforced: true})
 	}
 	for _, o := range checks {
 		if err := of.addCheck(o.ConstraintName, o.Expr, o.Enforced, c.Name); err != nil {
@@ -1116,7 +1163,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			v, err = s.evaluate(x)
 			break
 		}
-		if currentTime(e, c) {
+		if currentTime(e, c) || s.maria() && currentTime(e, nil) && c.Type.IsTime() && c.Type != store.DateType {
 			c.DefaultNow = true
 			return nil
 		}
@@ -1147,6 +1194,10 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		return err
 	}
 	if !v.IsNull() {
+		if c.Type == store.Text && s.maria() { // which is an expression in MySQL
+			c.DefaultExpr = expressionText(ast.NewValueExpr(v.String(), "", ""))
+			return nil
+		}
 		if c.Type == store.Text || c.Type == store.JSONType {
 			if s.modes.strict || v.String() != "" {
 				return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
@@ -1208,7 +1259,7 @@ func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) error {
 	if s.temps.Table(schema, name) != nil {
 		return s.temps.Alter(schema, name, func(t *store.Table) (*store.Change, error) {
-			a := &alteration{design: designOf(t), session: s, old: t, rewrite: true, keys: []keyDef{k}}
+			a := &alteration{design: s.designOf(t), session: s, old: t, rewrite: true, keys: []keyDef{k}}
 			if ifNotExists && a.index(k.name) != nil {
 				a.rewrite, a.keys = false, nil
 			}
@@ -1220,7 +1271,7 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 		if exists = ifNotExists && t.Index(k.name) != nil; exists {
 			return store.Index{}, store.ErrIndexExists
 		}
-		d := designOf(t)
+		d := s.designOf(t)
 		if err := d.addIndex(k); err != nil {
 			return store.Index{}, err
 		}

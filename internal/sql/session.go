@@ -66,6 +66,7 @@ type Session struct {
 	settings     map[string]store.Value // system variables this session has changed
 	clock        time.Time              // what SET timestamp made it, or zero
 	global       *Settings
+	compat       store.Compat
 	bulkLoad     bool
 	lockMode     store.LockMode  // of the next transactions
 	replacing    bool            // CREATE OR REPLACE is running
@@ -146,8 +147,11 @@ func (x *execution) warnError(err error) bool {
 	if !errors.As(err, &my) {
 		return false
 	}
+	if my.Code == mysql.ER_SUBQUERY_NO_1_ROW && x.session.compat == store.MySQL97 {
+		return false
+	}
 	switch my.Code {
-	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, mysql.ER_VIEW_CHECK_FAILED, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
+	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, erConstraintFailed, mysql.ER_VIEW_CHECK_FAILED, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
 		x.warn("Warning", my.Code, my.Message)
 		return true
 	}
@@ -192,13 +196,15 @@ func (s *Session) resetVars() {
 
 // NewSession returns a session with MySQL's default settings.
 func NewSession(db *store.DB, global *Settings) *Session {
-	modes, err := parseModes(global.value("sql_mode").String())
+	modes, err := parseModes(global.value("sql_mode").String(), global.Compat() == store.MariaDB)
 	if err != nil {
 		panic(err)
 	}
-	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), autocommit: true,
+	s := &Session{db: db, temps: db.Temporaries(), global: global, compat: global.Compat(), modes: modes, bulkLoad: global.BulkLoad.Load(), autocommit: true,
 		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
 		settings: map[string]store.Value{}}
+	s.text = s.defaultCollation()
+	s.collation = s.text.String()
 	s.db = db.Logged(s.logged).Stoppable(s.interrupted)
 	s.parser.SetSQLMode(modes.parser)
 	s.interrupt.Store(newInterrupt())
@@ -224,8 +230,11 @@ func (s *Session) Attach(c *server.Conn) {
 		}
 	}
 	if name := handshakeCollations[c.CollationID()]; name != "" {
-		if coll, known := collationFor(name); known {
+		if coll, known := s.collationFor(name); known {
 			s.collation, s.text = name, coll
+			if s.maria() && accepted(name) { // MariaDB gives clients that ask for UTF-8 its default
+				s.collation = coll.String()
+			}
 		}
 	}
 }
@@ -334,10 +343,22 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 	if nodes := s.parseReturning(changed); nodes != nil {
 		return nodes, nil, nil
 	}
+	if s.maria() {
+		if quoted := quoteNames(changed, s.modes.parser); quoted != changed {
+			if nodes, again := s.parseSQL(quoted); again == nil {
+				return nodes, nil, nil
+			} else if nodes := s.parseReturning(quoted); nodes != nil {
+				return nodes, nil, nil
+			}
+		}
+	}
 	return nil, err, nil
 }
 
 func (s *Session) parse(query string) (*statement, error) {
+	if strings.Contains(query, "/*") {
+		query = s.versioned(query)
+	}
 	if c, end, err := s.parseCustom(query); err != nil {
 		return nil, err
 	} else if c != nil {
@@ -499,6 +520,9 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 		slog.Warn("temporary tables were not removed", "error", e)
 	}
 	var my *mysql.MyError
+	if s.maria() {
+		err = inMariaDB(err)
+	}
 	if errors.As(err, &my) {
 		switch my.Code {
 		case mysql.ER_LOCK_DEADLOCK:

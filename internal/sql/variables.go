@@ -30,9 +30,11 @@ type Settings struct {
 	// fail, 0 for any size.
 	Memory     int64
 	sessions   sessions
-	counters   *status // see status
+	compat     atomic.Uint32 // store.Compat, see Compat
+	counters   *status       // see status
 	statusOnce sync.Once
-	// AuthPlugin is how new accounts log in unless they say it.
+	// AuthPlugin is how new accounts log in unless they say it, "" for what is
+	// usual in the compatibility mode.
 	AuthPlugin string
 	// Secret is the key for passwords of other servers, nil if there is none.
 	Secret []byte
@@ -56,6 +58,7 @@ type sysVar struct {
 	scope byte        // 's': only of a session, 'g': only global, 0: both
 	kind  byte        // 'b': ON or OFF, 'n': number, 'f': number with a fraction, 0: text
 	fixed bool        // cannot be changed in FunDB
+	maria bool        // only MariaDB has it
 	// low and high are the limits of a number, which is set to the nearest.
 	low, high uint64
 }
@@ -98,7 +101,7 @@ func init() {
 	}
 	text := func(name, v string) { sysVars[name] = &sysVar{value: str(v)} }
 
-	fixed("version", str(Version))
+	fixed("version", str(VersionOf(store.MySQL97)))
 	fixed("version_comment", str("FunDB, a MySQL-compatible layer on FoundationDB"))
 	fixed("version_compile_os", str("Linux"))
 	fixed("version_compile_machine", str("x86_64"))
@@ -201,6 +204,7 @@ func init() {
 	fixed("enforce_gtid_consistency", str("ON"))
 	flag(1, "sql_log_bin")
 	text(binlogMode, "OFF")
+	text(compatMode, store.MySQL97.String())
 	count("binlog_expire_logs_seconds", store.DefaultLogExpire, 0, math.MaxUint32)
 	fixed("log_bin", store.IntValue(0))
 	fixed("binlog_checksum", str("CRC32"))
@@ -225,12 +229,12 @@ func init() {
 	fixed("tmpdir", str("/tmp"))
 	fixed("disabled_storage_engines", str(""))
 	fixed("innodb_page_size", store.IntValue(16384))
-	fixed("innodb_version", str(strings.SplitN(Version, "-", 2)[0]))
+	fixed("innodb_version", str(strings.SplitN(VersionOf(store.MySQL97), "-", 2)[0]))
 	fixed("innodb_read_only", store.IntValue(0))
 	sysVars["innodb_read_only"].kind = 'b'
 	for _, n := range strings.Fields(`thread_handling tmpdir disabled_storage_engines innodb_page_size innodb_version innodb_read_only max_prepared_stmt_count host_cache_size server_id
 		sql_replica_skip_counter sql_slave_skip_counter gtid_purged gtid_slave_pos gtid_executed server_uuid gtid_mode enforce_gtid_consistency
-		fundb_binlog binlog_expire_logs_seconds binlog_row_image log_bin binlog_checksum binlog_row_metadata log_bin_basename max_binlog_size log_replica_updates log_slave_updates
+		fundb_binlog fundb_compatibility binlog_expire_logs_seconds binlog_row_image log_bin binlog_checksum binlog_row_metadata log_bin_basename max_binlog_size log_replica_updates log_slave_updates
 		thread_cache_size max_connections general_log slow_query_log log_bin_trust_function_creators offline_mode read_only super_read_only global_connection_memory_tracking`) {
 		sysVars[n].scope = 'g'
 	}
@@ -257,6 +261,7 @@ func init() {
 	text("binlog_format", "ROW")
 	text("optimizer_switch", "")
 	text("optimizer_trace", "enabled=off,one_line=off")
+	mariaVariables()
 }
 
 func globalOnly(name string) error {
@@ -266,7 +271,7 @@ func globalOnly(name string) error {
 // systemVar reads a variable, of the server if global is set.
 func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	v := sysVars[name]
-	if v == nil {
+	if v == nil || v.maria && !s.maria() {
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	}
 	switch name {
@@ -278,6 +283,11 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 		return store.StringValue(text), err
 	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
+	case compatMode:
+		c, err := s.db.Compat()
+		return store.StringValue(c.String()), toMySQL(err)
+	case "version":
+		return store.StringValue(VersionOf(s.compat)), nil
 	case "gtid_slave_pos":
 		text, err := s.mariaPosition()
 		return store.StringValue(text), err
@@ -342,7 +352,7 @@ func (g *Settings) value(name string) store.Value {
 	if v, changed := g.values.Load(name); changed {
 		return v.(store.Value)
 	}
-	return sysVars[name].value
+	return g.dflt(name)
 }
 
 func (s *Session) number(name string) (int64, error) {
@@ -404,17 +414,17 @@ func (s *Session) set(x *ast.SetStmt) error {
 				charset = strings.ToLower(c.GetString())
 			}
 			if charset == binaryName && (v.ExtendValue == nil || strings.EqualFold(v.ExtendValue.GetString(), binaryName)) {
-				s.collation, s.text = binaryName, store.IgnoreCase
+				s.collation, s.text = binaryName, s.defaultCollation()
 				continue
 			}
 			if !accepted(charset) && charset != "default" && charset != "" {
 				return unsupported("the character set " + charset)
 			}
-			name := collationName
+			name := s.defaultCollation().String()
 			if v.ExtendValue != nil {
 				name = strings.ToLower(v.ExtendValue.GetString())
 			}
-			c, known := collationFor(name)
+			c, known := s.collationFor(name)
 			if !known {
 				return unsupported("the collation " + name)
 			}
@@ -516,7 +526,7 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		}
 		s.nextReadOnly = val.String() == "1" || strings.EqualFold(val.String(), "ON")
 		return nil
-	case v == nil:
+	case v == nil || v.maria && !s.maria():
 		return mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	case global && !s.mayConfigure():
 		return mysql.NewDefaultError(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR, "SUPER or SYSTEM_VARIABLES_ADMIN")
@@ -528,7 +538,7 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		return mysql.NewError(mysql.ER_INCORRECT_GLOBAL_LOCAL_VAR, "Variable '"+name+"' is a read only variable")
 	}
 	if dflt {
-		val = v.value
+		val = s.global.dflt(name)
 		if !global {
 			val = s.global.value(name)
 		}
@@ -588,6 +598,8 @@ var completionTypes = []string{"NO_CHAIN", "CHAIN", "RELEASE"}
 
 func (s *Session) setGlobal(name string, val store.Value) error {
 	switch name {
+	case compatMode:
+		return s.setCompat(val.String())
 	case binlogMode:
 		return s.switchBinlog(strings.ToUpper(val.String()))
 	case "binlog_expire_logs_seconds":
@@ -612,7 +624,7 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 		s.global.BulkLoad.Store(val.N != 0)
 		return nil
 	case "sql_mode":
-		m, err := parseModes(modeText(val))
+		m, err := parseModes(modeText(val), s.maria())
 		if err != nil {
 			return err
 		}
@@ -713,14 +725,14 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		s.readOnly = val.N != 0
 		return nil
 	case "collation_connection":
-		c, known := collationFor(text)
+		c, known := s.collationFor(text)
 		if !known {
 			return unsupported("the collation " + text)
 		}
 		s.collation, s.text = strings.ToLower(text), c
 		return nil
 	case "collation_database":
-		if strings.EqualFold(text, collationName) {
+		if strings.EqualFold(text, s.defaultCollation().String()) {
 			return nil
 		}
 		return unsupported("changing the variable " + name)
@@ -731,7 +743,7 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		}
 		return unsupported("the character set " + text)
 	case "default_collation_for_utf8mb4":
-		if strings.EqualFold(text, collationName) {
+		if strings.EqualFold(text, s.defaultCollation().String()) {
 			return nil
 		}
 		return unsupported("changing the variable " + name)

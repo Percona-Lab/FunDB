@@ -125,7 +125,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if t.View != nil {
 			return nil, mysql.NewError(1347, "'"+schema+"."+name+"' is not BASE TABLE")
 		}
-		a := &alteration{design: designOf(t), session: s, old: t, catalog: c, text: x.OriginalText(), optional: marked}
+		a := &alteration{design: s.designOf(t), session: s, old: t, catalog: c, text: x.OriginalText(), optional: marked}
 		settings.apply(a.design)
 		a.start = max(settings.autoStart, 1) - 1
 		if settings.convert {
@@ -254,7 +254,7 @@ func (s *Session) alterKeys(n *ast.TableName, keys []keyDef) (*mysql.Result, err
 		alter = s.temps.Alter
 	}
 	err = alter(schema, name, func(t *store.Table) (*store.Change, error) {
-		a := &alteration{design: designOf(t), session: s, old: t, rewrite: true, keys: keys}
+		a := &alteration{design: s.designOf(t), session: s, old: t, rewrite: true, keys: keys}
 		return a.finish()
 	})
 	return ok(0, 0), ddlError(err, schema, name)
@@ -333,6 +333,11 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			c.Initial = a.session.initialValue(c)
 			if unique {
 				a.keys = append(a.keys, keyDef{unique: true, parts: []keyPart{{name: c.Name}}})
+			}
+			for _, k := range a.session.references(col) {
+				if err := a.addKey(k); err != nil {
+					return err
+				}
 			}
 		}
 		for _, k := range spec.NewConstraints {
