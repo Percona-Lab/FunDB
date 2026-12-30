@@ -375,7 +375,7 @@ func (r *Rows) next() (Row, error) {
 		if r.opts.Lock {
 			var err error
 			if p.lock != nil {
-				err = r.tx.awaitLock(*p.lock)
+				err = r.tx.awaitLock(*p.lock, p.key)
 			} else {
 				err = r.tx.lockRow(p.key, !r.opts.NoWait)
 			}
@@ -427,6 +427,7 @@ type Batch struct {
 	overlay map[string][]byte // nil value: cleared
 	order   []string
 	changes []rowChange
+	size    int
 	ends    []originMark
 	ahead   map[string]fdb.FutureByteSlice // reads for Conflicts that are on their way
 }
@@ -436,6 +437,7 @@ func (t *Txn) NewBatch() *Batch { return &Batch{tx: t, overlay: map[string][]byt
 
 func (b *Batch) put(k fdb.Key, v []byte) {
 	s := string(k)
+	b.size += len(k) + len(v)
 	if _, seen := b.overlay[s]; !seen {
 		b.order = append(b.order, s)
 	}
@@ -506,8 +508,6 @@ func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 // Insert adds rows, failing on the first duplicate key.
 func (b *Batch) Insert(tab *Table, rows []Row) error {
 	b.tx.use(tab)
-	// Send all uniqueness reads first so that they run in parallel.
-	checks := make([][]uniqueCheck, len(rows))
 	keys := make([]fdb.Key, len(rows))
 	for i, row := range rows {
 		keys[i] = tab.RowKey(row)
@@ -515,24 +515,29 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 	if err := b.tx.lockNew(keys); err != nil {
 		return err
 	}
+	// The reads for uniqueness run in parallel, but not further ahead than necessary: with
+	// very many rows, the last ones would otherwise be too old when it is their turn.
+	const ahead = 1000
+	checks := make([][]uniqueCheck, min(len(rows), ahead))
+	sent := 0
 	for i, row := range rows {
-		k := keys[i]
-		checks[i] = append(checks[i], b.check(nil, k))
-		for _, ix := range tab.Indexes {
-			if k, _, unique := tab.indexEntry(ix, row); unique {
-				checks[i] = append(checks[i], b.check(ix, k))
+		for ; sent < len(rows) && sent < i+ahead; sent++ {
+			list := append(checks[sent%ahead][:0], b.check(nil, keys[sent]))
+			for _, ix := range tab.Indexes {
+				if k, _, unique := tab.indexEntry(ix, rows[sent]); unique {
+					list = append(list, b.check(ix, k))
+				}
 			}
+			checks[sent%ahead] = list
 		}
-	}
-	for i, row := range rows {
-		for _, c := range checks[i] {
+		for _, c := range checks[i%ahead] {
 			if dup, err := b.taken(c.key, c.val); err != nil {
 				return err
 			} else if dup {
 				return b.duplicate(tab, c, row)
 			}
 		}
-		b.add(tab, checks[i][0].key, row)
+		b.add(tab, keys[i], row)
 	}
 	return nil
 }

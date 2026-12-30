@@ -82,7 +82,9 @@ func OldValue(v []byte) []byte {
 	return v
 }
 
-// oldValue is its reverse.
+// FromOldValue is its reverse.
+func FromOldValue(v []byte) []byte { return oldValue(v) }
+
 func oldValue(v []byte) []byte {
 	switch {
 	case len(v) == 0:

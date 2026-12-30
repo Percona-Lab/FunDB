@@ -204,6 +204,8 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_load_commit` | when `LOAD DATA` commits: `OFF` (default) for once at the end, see [LOAD DATA](#load-data) |
 | `fundb_long_transactions` | global, for all servers and lasting: `ON` lets transactions and queries last longer than 5 seconds, `OFF` by default. [Long transactions](#long-transactions) |
 | `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
+| `fundb_large_transactions` | global, for all servers and lasting: `ON` lets a transaction change more than 10 MB, `OFF` by default. [Large transactions](#large-transactions) |
+| `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 1 GB by default |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_statement_time` | the same in seconds, for all statements |
@@ -338,7 +340,7 @@ processes on it, 64 connections, 4 tables of 250,000 rows (TPC-C: 10 warehouses,
 
 So leave it off if nothing needs it. You can also turn it on for the night with the reports; a transaction can use it as soon as the history goes back to its start.
 
-**What it does not change.** A transaction can still write 10 MB at most, and the old values are part of that, so fewer rows fit. See [loading data](#loading-data) for more. Others wait for the row locks of a long transaction until it ends, and the longer it
+**What it does not change.** A transaction can still write 10 MB at most, and the old values are part of that, so fewer rows fit. [Large transactions](#large-transactions) lift this too. Others wait for the row locks of a long transaction until it ends, and the longer it
 takes, the more likely is a [conflict](#symptoms) at the end. Transactions that only read, and queries, conflict with nobody.
 
 * Reads of an old transaction are slower, because each also looks for old values: a single row by one read per minute that has passed since the start. In a test with 32 connections that update, reading
@@ -352,6 +354,37 @@ SHOW GLOBAL STATUS LIKE 'Fundb_long%';   -- bytes of history, how far it goes ba
 ```
 
 The bytes are an estimate by FoundationDB, and come on top of the size of the database, multiplied by the number of copies.
+
+## Large transactions
+
+A transaction can change 10 MB, including keys and index entries, because FoundationDB commits no more at once. If you cannot divide a larger one, because all of it has to appear at the same moment, lift the limit:
+
+```sql
+SET GLOBAL fundb_long_transactions = ON;                      -- needed for it, see above for what it costs
+SET GLOBAL fundb_large_transactions = ON;                     -- for all servers, and lasting
+SET GLOBAL fundb_large_transactions_max_size = 2000000000;    -- bytes, 1 GB by default
+```
+
+Nothing changes for transactions below 10 MB. Larger ones commit in several steps, but others see all of their changes at one moment or none, also if a server dies; [how](architecture.md#large-transactions). This goes for all statements, also for `LOAD DATA`,
+which then takes larger files as one transaction. Each [tenant](#tenants) has the setting for itself.
+
+@@MEASURE@@
+
+**What to know:**
+
+* **Memory.** Changes are in the memory of the server until the commit. @@MEMORY@@ `fundb_large_transactions_max_size` is there to protect it. For loading many GB, [`COMMIT EVERY`](#load-data) is the better way.
+* **Others on the same tables** can read all the time. They can write, too, except for a moment during the commit: who wants to commit something to these tables then waits, and may get error 1213 afterwards, as after any conflict. The rows
+  that the transaction has changed are locked until it ends, as usual.
+* **Two large ones** on the same table at the same time: the second fails with error 1213, even if they change different rows.
+* **After the commit** the changes are moved to their usual place in the background. Reading these tables takes a bit longer until then. `ALTER TABLE` and other DDL on them, `CREATE SNAPSHOT`, `CREATE BRANCH` and turning on the binary log wait for it and speed it up.
+* **Space.** Until the history is cleared, about a minute later, a large `UPDATE` needs about three times the size of its changes. Let `fundb_long_transactions_max_history` be larger than that.
+
+**Where the 10 MB stay:** if the binary log is on (without it for one session: `SET sql_log_bin = 0`; replicas then do not get the changes), if a changed table has a `FULLTEXT` or `VECTOR` index, for temporary tables, and in branches. Error 1197 then says
+why.
+
+```sql
+SHOW GLOBAL STATUS LIKE 'Fundb_large%';   -- how many, failed ones, bytes, what is still being moved
+```
 
 ## Changing the cluster
 
@@ -572,7 +605,7 @@ ALTER SNAPSHOT nightly MAX_HISTORY '50G';
 value, and so are its index entries; further changes of it cost a look into this history. With 64 clients on one machine, sysbench's updates of
 random rows ran at about 80% of their speed while there was a snapshot, its read-write mix at about 86%, and reads at full speed. Transactions that are about to commit at the very moment of
 `CREATE SNAPSHOT` have to be repeated: single statements repeat themselves, others get error 1213. A transaction that writes nearly
-10 MB can become too large by the old values and then fails with error 1197.
+10 MB can become too large by the old values and then fails with error 1197, unless [large transactions](#large-transactions) are on.
 
 The history grows with the number of *different* rows that change, up to the size of the data. `DROP TABLE`, `TRUNCATE` and an `ALTER TABLE` that copies keep the old table
 as long as a snapshot needs it, which counts too. `HISTORY_BYTES` in `SHOW SNAPSHOTS` tells how much there is for a snapshot; several snapshots share
@@ -706,6 +739,8 @@ scrape_configs:
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process |
 | `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
+| `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
+| `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
@@ -780,6 +815,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 `Innodb_row_lock_time`, `Uptime` and so on mean what they do in MySQL. FunDB's own are `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
 (error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
 With [long transactions](#long-transactions) there are also `Fundb_long_history_bytes`, `Fundb_long_history_seconds` and `Fundb_long_oldest_seconds`, for all servers together.
+`Fundb_large_commits`, `Fundb_large_failed` and `Fundb_large_bytes` count [large transactions](#large-transactions) of the server; `Fundb_large_moving` and `Fundb_large_moving_bytes` tell what is still being moved, by all servers.
 
 ### What to watch
 
@@ -797,6 +833,7 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
+| Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -973,7 +1010,7 @@ From files with `LOAD DATA`, from programs with `INSERT` statements of many rows
 ### LOAD DATA
 
 `LOAD DATA [LOCAL] INFILE` works as in MySQL, with all options for fields and lines, `REPLACE` and `IGNORE`, user variables and `SET`. **It is one transaction**: all lines are in the table or, after an
-error, none. So a file has to fit into FoundationDB's limits of 10 MB and 5 seconds (the latter not with [long transactions](#long-transactions)), or it fails with error 1197 or 1213 and changes nothing.
+error, none. So a file has to fit into FoundationDB's limits of 10 MB and 5 seconds, unless you lift them with [long](#long-transactions) and [large transactions](#large-transactions), or it fails with error 1197 or 1213 and changes nothing.
 
 For larger files, say when to commit. That comes last in the statement:
 
@@ -1074,7 +1111,8 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1105, "FoundationDB error code 1031" | FoundationDB did not answer for 30 seconds, for example while logging in | is the cluster up? `fdbcli --exec status` |
 | 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
-| 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, or [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load` |
+| 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
+| 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit if there is enough memory |
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
 | 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |

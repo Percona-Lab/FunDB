@@ -93,6 +93,7 @@ type engine struct {
 
 	uses       uses
 	leaseTable leaseTable
+	largeStop  atomic.Pointer[func(string) bool] // for tests
 
 	statistics sync.Map                // table ID -> *statisticsEntry
 	vectors    sync.Map                // indexID -> *clusters
@@ -211,6 +212,9 @@ func (t *Txn) transaction(h fdb.Database, version int64) (fdb.Transaction, error
 		tr.SetReadVersion(version)
 	}
 	tr.SetLayers(t.layers)
+	if t.tr.Exists() {
+		tr.SetOver(t.tr.Over())
+	}
 	return tr, nil
 }
 
@@ -230,8 +234,11 @@ type Txn struct {
 	readAt  int64     // read version, 0 if not known yet
 
 	handle  fdb.Database
-	working bool // on a rewrite
+	working bool   // on a rewrite
+	steps   bool   // one of those of a large transaction
+	moving  []byte // version of the one whose changes are being moved
 	held    lockHolder
+	locked  int     // how many rows were to be locked, also again
 	asked   []*peer // servers that have locks of this transaction
 
 	// Stop ends waiting for a lock early, as does LockWait, if it is not 0.
@@ -364,6 +371,7 @@ func (t *Txn) start() {
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
 	t.touched, t.placing, t.placed = nil, nil, nil
+	t.steps, t.moving = false, nil
 	if t.db.batch {
 		t.tr.SetBatchPriority()
 	}
@@ -408,6 +416,7 @@ func (t *Txn) Catalog() (*Catalog, error) {
 			return nil, fdb.Error{Code: ErrNotCommitted}
 		}
 	}
+	t.setOver(c)
 	t.catalog = c
 	return c, nil
 }
@@ -416,6 +425,9 @@ func (t *Txn) Catalog() (*Catalog, error) {
 // transaction can only be retried or rolled back.
 func (t *Txn) Commit() error {
 	version := int64(0)
+	if t.dirty && t.heavy() {
+		return t.commitSteps()
+	}
 	if t.dirty {
 		if t.aged() {
 			if err := t.Refresh(); err != nil {
@@ -433,6 +445,9 @@ func (t *Txn) Commit() error {
 			if tab.Rewrite != nil && tab.Rewrite.Closing && !t.working {
 				return t.awaitRewrite(tab)
 			}
+			if p := t.catalog.pendingOn(tab.ID); p != nil && !p.Open {
+				return t.awaitLarge(p.ID)
+			}
 			if err := t.tr.AddReadConflictKey(t.db.ks.table(tab.Schema, tab.Name)); err != nil {
 				return err
 			}
@@ -446,10 +461,16 @@ func (t *Txn) Commit() error {
 		if err := t.place(); err != nil {
 			return err
 		}
-		if err := t.remember(); err != nil {
-			return err
+		err := t.remember()
+		if err == nil {
+			err = t.tr.Commit().Get()
 		}
-		if err := t.tr.Commit().Get(); err != nil {
+		if err != nil {
+			// There can be more old values than was to be expected.
+			var fe fdb.Error
+			if errors.As(err, &fe) && (fe.Code == ErrTransactionTooLarge || fe.Code == ErrTransactionTooOld && t.written > largest/10) && t.limitLarge() > 0 {
+				return t.commitSteps()
+			}
 			return err
 		}
 		for _, fn := range t.placed {
@@ -466,6 +487,21 @@ func (t *Txn) Commit() error {
 			}
 		}
 	}
+	t.unlock(version)
+	return nil
+}
+
+// commitSteps commits a transaction that is too large for FoundationDB.
+func (t *Txn) commitSteps() error {
+	if err := t.commitLarge(); err != nil {
+		return err
+	}
+	tr, err := t.handle.CreateTransaction()
+	if err != nil {
+		return err
+	}
+	defer tr.Cancel()
+	version, _ := tr.GetReadVersion().Get()
 	t.unlock(version)
 	return nil
 }
@@ -511,6 +547,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
 	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
+	large := tr.Get(d.ks.pending())
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
@@ -574,6 +611,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	if c.long, err = decodeLong(b); err != nil {
+		return nil, err
+	}
+	if b, err = large.Get(); err != nil {
+		return nil, err
+	}
+	if c.pending, c.over, err = d.decodePending(b); err != nil {
 		return nil, err
 	}
 	if kvs, err = routines.GetSliceWithError(); err != nil {

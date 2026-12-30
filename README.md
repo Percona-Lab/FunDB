@@ -56,6 +56,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   MySQL, HeatWave and Percona Server, and MariaDB. An index is up to date with each transaction and grows without blocking
 * [`LOAD DATA`](docs/operations.md#load-data), `LOCAL` too, in one transaction as in MySQL, or with `COMMIT EVERY` in many, for files of any size
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
+* [Large transactions](docs/operations.md#large-transactions), if you turn them on: more changes than FoundationDB's 10 MB, which still appear all at once or not at all
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
   `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`; and a
   [Grafana dashboard](docs/operations.md#dashboard-for-grafana) for FunDB and the FoundationDB cluster below it
@@ -86,7 +87,8 @@ Differences that applications notice:
   copies them while the table stays in use.
 * A transaction can last 5 seconds and write 10 MB at most, which are
   FoundationDB's limits. A single long query is bound by the 5 seconds too, unless you turn on
-  [long transactions](docs/operations.md#long-transactions), which make writes more expensive. The 10 MB stay.
+  [long transactions](docs/operations.md#long-transactions), which make writes more expensive.
+  With them, [large transactions](docs/operations.md#large-transactions) can change more than 10 MB.
 * `SET fundb_bulk_load = ON` lets a session load more than that in one
   transaction: FunDB then commits it in parts, so `ROLLBACK` undoes only the
   last part.

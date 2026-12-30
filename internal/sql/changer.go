@@ -21,6 +21,7 @@ type changer struct {
 	parents bool
 	kids    []store.Child
 	catalog *store.Catalog
+	size    int // of b, as of the last look
 }
 
 func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
@@ -82,11 +83,25 @@ func (s *Session) trigger(t *store.Table, g *store.Trigger) (*spProgram, error) 
 	})
 }
 
+// full fails if the statement has changed more than is allowed or the server can keep.
+func (c *changer) full() error {
+	n := c.b.Size() - c.size
+	if c.size += n; n > 0 {
+		if err := c.x.grow(4 * n); err != nil { // here, for later statements, and in the client
+			return err
+		}
+	}
+	return c.b.Full()
+}
+
 func (c *changer) insert(row store.Row) error {
 	if err := c.needParents(nil, row); err != nil {
 		return err
 	}
-	if err := c.b.Insert(c.t, []store.Row{row}); err != nil || !c.active {
+	if err := c.b.Insert(c.t, []store.Row{row}); err != nil {
+		return err
+	}
+	if err := c.full(); err != nil || !c.active {
 		return err
 	}
 	c.b.Flush()
@@ -100,7 +115,10 @@ func (c *changer) update(old, row store.Row) error {
 	if err := c.follow(old, row, 0); err != nil {
 		return err
 	}
-	if err := c.b.Update(c.t, old, row); err != nil || !c.active {
+	if err := c.b.Update(c.t, old, row); err != nil {
+		return err
+	}
+	if err := c.full(); err != nil || !c.active {
 		return err
 	}
 	c.b.Flush()
@@ -110,7 +128,7 @@ func (c *changer) update(old, row store.Row) error {
 func (c *changer) delete(row store.Row) error {
 	if !c.active {
 		c.b.Delete(c.t, row)
-		return nil
+		return c.full()
 	}
 	if err := c.fire("BEFORE", "DELETE", row, nil); err != nil {
 		return err

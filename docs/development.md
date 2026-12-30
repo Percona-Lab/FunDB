@@ -134,6 +134,7 @@ third_party         the FoundationDB submodule, never changed
 | Ids and names | `autoinc.go`, `namelock.go` |
 | FoundationDB's status | `status.go`; `internal/server/foundationdb.go` makes metrics of it |
 | Long transactions | `long.go` (the setting, who needs which history, clearing it), `snapshot.go` (writes it), `lock.go` (moving an old transaction to a new version); reading the history is in `internal/fdb/past.go` |
+| Large transactions | `large.go` (all steps, moving the changes), `reliance.go` (checking what a transaction relies on), `caretaker.go` (what dead servers left); reading what has not been moved is in `internal/fdb/over.go` |
 | Tenants, snapshots, branches | `tenant.go`, `snapshot.go` (old values of what changes), `branch.go`, `promote.go` (a branch becomes independent), `governor.go` (how fast work in the background may go); reading through several layers of keys is in `internal/fdb/layers.go` |
 | Counting | `uses.go` (per table and index), `usage.go` (work of a tenant) |
 

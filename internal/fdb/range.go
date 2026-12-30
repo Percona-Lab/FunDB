@@ -12,7 +12,8 @@ type RangeResult struct {
 	snapshot   bool
 	first      *future[part]
 	merged     *merged // of layers, else nil
-	past       *Past   // for when the transaction is too old, or nil
+	over       *overMerge
+	past       *Past // for when the transaction is too old, or nil
 }
 
 // request asks for the keys from begin to end. iteration counts the requests of a
@@ -31,6 +32,14 @@ func (t *transaction) getRange(r ExactRange, o RangeOptions, snapshot bool) Rang
 	if x.merged = t.merge(x.begin, x.end, o, snapshot); x.merged != nil {
 		return x
 	}
+	if x.over = t.mergeOver(x.begin, x.end, o, snapshot); x.over != nil {
+		return x
+	}
+	return t.plainRange(x.begin, x.end, o, snapshot)
+}
+
+func (t *transaction) plainRange(begin, end Key, o RangeOptions, snapshot bool) RangeResult {
+	x := RangeResult{t: t, begin: begin, end: end, options: o, snapshot: snapshot}
 	if x.past = t.past; x.past != nil && x.past.turned() {
 		return x // Iterator starts
 	}
@@ -50,6 +59,16 @@ func (s Snapshot) GetRange(r ExactRange, o RangeOptions) RangeResult { return s.
 func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 	i := r.Iterator()
 	if m := r.merged; m != nil {
+		var out []KeyValue
+		for m.advance() {
+			if m.err != nil {
+				return nil, m.err
+			}
+			out = append(out, m.kv)
+		}
+		return out, nil
+	}
+	if m := r.over; m != nil {
 		var out []KeyValue
 		for m.advance() {
 			if m.err != nil {
@@ -113,6 +132,9 @@ func (i *RangeIterator) Advance() bool {
 	if i.r.merged != nil {
 		return i.r.merged.advance()
 	}
+	if i.r.over != nil {
+		return i.r.over.advance()
+	}
 	if i.old != nil {
 		return i.old.advance()
 	}
@@ -152,6 +174,9 @@ func (i *RangeIterator) fetch() {
 // Get returns the next key and value, after Advance has returned true.
 func (i *RangeIterator) Get() (kv KeyValue, err error) {
 	if m := i.r.merged; m != nil {
+		return m.kv, m.err
+	}
+	if m := i.r.over; m != nil {
 		return m.kv, m.err
 	}
 	if i.old != nil {

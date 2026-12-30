@@ -34,6 +34,7 @@ type transaction struct {
 	forgotten runtime.Cleanup
 	under     *under // nil without layers
 	past      *Past  // nil if the transaction ends after five seconds
+	over      []*Over
 }
 
 // core is what the C library has. Its results do not refer to the transaction, or
@@ -54,6 +55,9 @@ func (d Database) CreateTransaction() (Transaction, error) {
 	t.forgotten = runtime.AddCleanup(t, (*core).end, c)
 	return Transaction{t}, nil
 }
+
+// Exists tells whether t is a transaction at all.
+func (t Transaction) Exists() bool { return t.transaction != nil }
 
 // Cancel ends the transaction and releases its memory. Reads under way fail, and so
 // do those that were finished but not looked at. It may be called again.
@@ -134,6 +138,13 @@ func (t *transaction) get(key Key, snapshot bool) FutureByteSlice {
 	if suffix, sums, covered := t.suffix(key); covered {
 		return t.layered(suffix, sums, snapshot)
 	}
+	if _, at := t.overOf(key); at != nil {
+		return t.getOver(key, at, snapshot)
+	}
+	return t.single(key, snapshot)
+}
+
+func (t *transaction) single(key Key, snapshot bool) FutureByteSlice {
 	if t.past != nil {
 		return t.past.get(t, key, snapshot)
 	}
@@ -195,6 +206,7 @@ func (t Transaction) OnError(err Error) FutureNil {
 func (t Transaction) Set(key KeyConvertible, value []byte) {
 	k := key.FDBKey()
 	t.noteSet(k)
+	t.wipe(k)
 	if t.past != nil {
 		t.past.note(k, append([]byte{}, value...))
 	}
@@ -211,6 +223,7 @@ func (t *transaction) set(k Key, value []byte) {
 func (t Transaction) Clear(key KeyConvertible) {
 	k := key.FDBKey()
 	t.noteClear(k)
+	t.wipe(k)
 	if t.past != nil {
 		t.past.note(k, nil)
 	}

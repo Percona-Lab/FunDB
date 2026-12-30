@@ -92,8 +92,16 @@ func PastKey(prefix, suffix []byte) Key {
 	return binary.LittleEndian.AppendUint32(append(k, make([]byte, stampLength)...), uint32(at))
 }
 
-// parsePast is its reverse.
-func parsePast(k []byte) (suffix []byte, version int64) {
+// PastKeyAt is where a commit with a versionstamp has it, for an ordinary write.
+func PastKeyAt(prefix, suffix, stamp []byte) Key {
+	k := PastKey(prefix, suffix)
+	k = k[:len(k)-4]
+	copy(k[len(k)-stampLength:], stamp)
+	return k
+}
+
+// ParsePast is the reverse of both.
+func ParsePast(k []byte) (suffix []byte, version int64) {
 	for i := 0; i < len(k); i++ {
 		if k[i] == 0 {
 			if i++; i < len(k) && k[i] == 0xff {
@@ -108,6 +116,11 @@ func parsePast(k []byte) (suffix []byte, version int64) {
 		suffix = append(suffix, k[i])
 	}
 	return suffix, 0
+}
+
+// PastRange returns where a part of the history has the entries of a range of keys.
+func PastRange(prefix, begin, end []byte) KeyRange {
+	return KeyRange{Begin: Key(escaped(slices.Clone(prefix), begin)), End: Key(escaped(slices.Clone(prefix), end))}
 }
 
 // pastRange returns where a part of the history has the entries of a key after a version.
@@ -486,7 +499,7 @@ func (m *pastMerge) step(s *pastSource) error {
 		if e == nil {
 			return nil
 		}
-		suffix, version := parsePast(e.Key[s.prefix:])
+		suffix, version := ParsePast(e.Key[s.prefix:])
 		if s.key != nil && !bytes.Equal(suffix, s.key[len(m.p.Base):]) {
 			return nil
 		}
@@ -561,42 +574,4 @@ func (m *pastMerge) advance() bool {
 		}
 	}
 	return m.err != nil
-}
-
-// ChangedSince tells whether anybody has changed something in a range since a version. t
-// is a transaction that reads a later one, now.
-func (p *Past) ChangedSince(t Transaction, r ExactRange, version, now int64) func() (bool, error) {
-	b, e := r.FDBRangeKeys()
-	begin, end := b.FDBKey(), e.FDBKey()
-	suffix, ok, err := p.covered(begin)
-	if !ok || err != nil {
-		return func() (bool, error) { return false, Error{Code: errTooOld} }
-	}
-	one := bytes.Equal(end, after(begin))
-	var reads []RangeResult
-	for n := PastPart(version - PastLifetime); n <= PastPart(now); n++ {
-		prefix := p.History(n)
-		if one {
-			from, to := pastRange(prefix, suffix, version)
-			reads = append(reads, t.Snapshot().GetRange(KeyRange{Begin: from, End: to}, RangeOptions{Limit: 1}))
-			continue
-		}
-		reads = append(reads, t.Snapshot().GetRange(KeyRange{Begin: Key(escaped(slices.Clone(prefix), suffix)), End: Key(escaped(slices.Clone(prefix), end[len(p.Base):]))},
-			RangeOptions{Mode: StreamingModeWantAll}))
-	}
-	return func() (bool, error) {
-		for i, x := range reads {
-			prefix := len(p.History(PastPart(version-PastLifetime) + int64(i)))
-			for it := x.Iterator(); it.Advance(); {
-				kv, err := it.Get()
-				if err != nil {
-					return false, err
-				}
-				if _, v := parsePast(kv.Key[prefix:]); v > version {
-					return true, nil
-				}
-			}
-		}
-		return false, nil
-	}
 }

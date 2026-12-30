@@ -17,6 +17,7 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 | `integration` | statements, protocol, locks, accounts, compatibility modes, isolation, several servers on one cluster | MySQL 9.7, MariaDB 13.1 and fixed results |
 | `history` | what sessions see and do at the same time, and statements, with every read through the history that [long transactions](../../docs/architecture.md#long-transactions) use | the same as MySQL and MariaDB; nothing that the isolation level forbids |
 | `parallel` | the same with every query on several cores, with the race detector | the same |
+| `large` | [transactions with more than 10 MB of changes](../../docs/architecture.md#large-transactions): what others see and do meanwhile, limits, servers that die at each step | fixed results |
 | `kills` | random transactions on three servers while FoundationDB's processes get killed | what isolation levels forbid |
 | `sysbench` | all OLTP tests | no errors |
 | `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |

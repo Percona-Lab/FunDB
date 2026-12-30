@@ -865,6 +865,9 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 		if err := b.Insert(t, n.rows); err != nil {
 			return nil, nil, err
 		}
+		if err := w.full(); err != nil {
+			return nil, nil, err
+		}
 		if len(n.rows) > 0 {
 			last = n.rows[len(n.rows)-1]
 		}
@@ -883,6 +886,9 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 		for _, row := range n.rows {
 			stored, count, err := p.store(x, w, row, n.extras[&row[0]], n.back)
 			if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
+				return nil, nil, err
+			}
+			if err := w.full(); err != nil {
 				return nil, nil, err
 			}
 			if affected += count; stored != nil {

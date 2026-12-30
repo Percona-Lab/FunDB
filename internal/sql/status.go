@@ -252,6 +252,7 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	if global {
 		s.usageStatus(number)
 		s.longStatus(number)
+		s.largeStatus(number)
 	}
 	slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
 	return rows

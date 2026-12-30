@@ -26,6 +26,9 @@ var (
 	ErrLockNoWait  = errors.New("row is locked")
 )
 
+// manyLocks is from when on it is worth a look whether a row has really changed.
+const manyLocks = 1000
+
 // lockWaitTimeout is the default of MySQL's innodb_lock_wait_timeout.
 const lockWaitTimeout = 50 * time.Second
 
@@ -308,20 +311,20 @@ func (t *Txn) lockRow(key fdb.Key, wait bool) error {
 	if err != nil {
 		return err
 	}
-	return t.checkStale(changed)
+	return t.checkStale(changed, key)
 }
 
 // lockNew locks the rows with the given keys, which are to be inserted: whoever
 // has just written one of them decides whether it is a duplicate.
 func (t *Txn) lockNew(keys []fdb.Key) error {
 	if t.sharesLocks() && len(keys) > 1 {
-		for _, a := range t.askLocks(keys) {
+		for i, a := range t.askLocks(keys) {
 			if !a.taken(t.Stop) {
 				continue
 			}
 			if _, changed, err := t.db.peers.acquire(t, a.name, true); err != nil {
 				return err
-			} else if err := t.checkStale(changed); err != nil {
+			} else if err := t.checkStale(changed, keys[i]); err != nil {
 				return err
 			}
 		}
@@ -331,7 +334,7 @@ func (t *Txn) lockNew(keys []fdb.Key) error {
 		if waited, changed, err := t.acquire(string(k), true); err != nil {
 			return err
 		} else if waited {
-			if err := t.checkStale(changed); err != nil {
+			if err := t.checkStale(changed, k); err != nil {
 				return err
 			}
 		}
@@ -355,7 +358,7 @@ func (t *Txn) askLocks(keys []fdb.Key) []lockAsked {
 }
 
 // awaitLock returns when t has a lock that it has asked for.
-func (t *Txn) awaitLock(a lockAsked) error {
+func (t *Txn) awaitLock(a lockAsked, key fdb.Key) error {
 	taken := a.taken(t.Stop)
 	changed := a.q.changed
 	if taken {
@@ -364,19 +367,29 @@ func (t *Txn) awaitLock(a lockAsked) error {
 			return err
 		}
 	}
-	return t.checkStale(changed)
+	return t.checkStale(changed, key)
 }
 
 // checkStale tells whether what was changed at a version is too new for t.
-func (t *Txn) checkStale(changed int64) error {
+func (t *Txn) checkStale(changed int64, key fdb.Key) error {
+	t.locked++
 	if changed == 0 {
 		return nil
 	}
 	v, err := t.readVersion()
-	if err == nil && changed > v {
-		err = ErrStale
+	if err != nil || changed <= v {
+		return err
 	}
-	return err
+	// It may have been another row with the same slot. That is rare, but not for somebody
+	// with very many rows, who would begin again and again.
+	if t.locked > manyLocks {
+		_, err := t.unchanged([]*span{{begin: key, end: after(key)}}, v)
+		var fe fdb.Error
+		if !errors.As(err, &fe) || fe.Code != ErrNotCommitted {
+			return err
+		}
+	}
+	return ErrStale
 }
 
 func (t *Txn) readVersion() (int64, error) {
@@ -573,21 +586,15 @@ func (t *Txn) Confirm() error {
 // FoundationDB check that by committing them without any write, and returns the
 // version of that commit. For long transactions, it can look at the history instead.
 func (t *Txn) unchanged(spans []*span, v int64) (int64, error) {
-	for {
-		at, err := t.unchangedNow(spans, v)
-		var fe fdb.Error
-		if fdb.EarlyPast && err == nil && t.Lasts() {
-			err = fdb.Error{Code: ErrTransactionTooOld}
-		}
-		if err == nil || !t.Lasts() || !errors.As(err, &fe) || fe.Code != ErrTransactionTooOld {
-			return at, err
-		}
-		var again errCheckAgain
-		if at, err = t.unchangedSince(spans, v); !errors.As(err, &again) {
-			return at, err
-		}
-		v = again.version
+	at, err := t.unchangedNow(spans, v)
+	if !t.Lasts() {
+		return at, err
 	}
+	var fe fdb.Error
+	if errors.As(err, &fe) && (fe.Code == ErrTransactionTooOld || fe.Code == ErrTransactionTooLarge) || err == nil && fdb.EarlyPast {
+		return t.unchangedSince(spans, v)
+	}
+	return at, err
 }
 
 func (t *Txn) unchangedNow(spans []*span, v int64) (int64, error) {

@@ -88,7 +88,7 @@ journalctl -u fundb -n 200        # "panic", "slow statement", "replication is i
 | Error | Do |
 |---|---|
 | 1180, "Lost contact during COMMIT" | the change may be there or not: read, then decide |
-| 1197, 10 MB limit | portions by primary key; for loading `SET fundb_bulk_load = ON` |
+| 1197, 10 MB limit | portions by primary key; for loading `SET fundb_bulk_load = ON`; `fundb_large_transactions = ON` if it has to be one transaction. The text says so if that is not possible here, for example because of a `FULLTEXT` index |
 | 1412, definition has changed | somebody altered the table during the transaction: repeat it |
 | 3170, memory | fewer rows, an index that gives the order, or a larger `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks it; look for another way in `docs/compatibility.md` |

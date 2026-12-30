@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
@@ -24,7 +26,8 @@ type Caretaker struct {
 	done    chan jobID
 }
 
-// jobID names an index that is being built or, if index is 0, a rewrite.
+// jobID names an index that is being built or, if index is 0, a rewrite, or with index
+// ofLargeJob a large transaction.
 type jobID struct{ table, index int64 }
 
 type jobSign struct {
@@ -100,6 +103,9 @@ func (k *Caretaker) Look() error {
 		return err
 	}
 	seen := map[jobID]*jobSign{}
+	if err := k.lookLarge(seen); err != nil {
+		return err
+	}
 	for _, j := range jobs {
 		s := k.seen[j.id]
 		if s == nil || !bytes.Equal(s.value, j.value) {
@@ -145,5 +151,71 @@ func (k *Caretaker) Look() error {
 		}()
 	}
 	k.seen = seen
+	return nil
+}
+
+const ofLargeJob = -1
+
+// lookLarge looks after large transactions: it goes on with those that have committed and
+// removes the others.
+func (k *Caretaker) lookLarge(seen map[jobID]*jobSign) error {
+	ks := k.db.ks
+	signs := map[int64][]byte{}
+	open := map[int64]bool{}
+	if err := k.db.update(func(t *Txn) error {
+		clear(signs)
+		clear(open)
+		c, err := t.Catalog()
+		if err != nil {
+			return err
+		}
+		prefix := ks.key("u", "s")
+		kvs, err := t.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+		if err != nil {
+			return err
+		}
+		for _, kv := range kvs {
+			if id, err := tuple.Unpack(kv.Key[len(prefix):]); err == nil && len(id) == 1 {
+				signs[id[0].(int64)] = kv.Value
+			}
+		}
+		for _, p := range c.pending {
+			if open[p.ID] = p.Open; signs[p.ID] == nil {
+				signs[p.ID] = []byte{}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for id, value := range signs {
+		job := jobID{id, ofLargeJob}
+		s := k.seen[job]
+		if s == nil || !bytes.Equal(s.value, value) {
+			s = &jobSign{value, time.Now()}
+		}
+		seen[job] = s
+		if time.Since(s.at) < jobSilence || k.working[job] {
+			continue
+		}
+		d := &DB{engine: k.db.engine}
+		if !open[id] {
+			slog.Warn("removing what a large transaction has stored whose server is gone")
+			if err := d.dropLarge(id); err != nil {
+				return err
+			}
+			continue
+		}
+		k.working[job] = true
+		slog.Info("moving the changes of a large transaction whose server is gone")
+		go func() {
+			stop := d.keepSign(id)
+			defer stop()
+			if err := d.moveLarge(id, d.gently(0)); err != nil {
+				slog.Warn("cannot move the changes of a large transaction", "error", err)
+			}
+			k.done <- job
+		}()
+	}
 	return nil
 }

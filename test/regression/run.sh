@@ -9,6 +9,8 @@
 #   parallel     the same with every query on several cores and the race detector
 #   history      sessions at the same time and statements compared with MySQL,
 #                with every read through the history that long transactions use
+#   large        transactions with more than 10 MB of changes, also when the server
+#                that commits one dies
 #   kills        random transactions on three servers, checked for what isolation
 #                levels forbid, while FoundationDB's processes get killed
 #   sysbench     all OLTP tests of sysbench
@@ -28,7 +30,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 WORK=$(realpath -m "${WORK:-build/regression}") ACCEPT=
 [ "${1:-}" = -accept ] && { ACCEPT=1; shift; }
-[ $# -gt 0 ] || set -- unit integration history parallel kills sysbench tpcc gotpcc h ch ssb ds wordpress mtr
+[ $# -gt 0 ] || set -- unit integration history parallel large kills sysbench tpcc gotpcc h ch ssb ds wordpress mtr
 FDB=$ROOT/build/fdb/dist
 export CGO_CFLAGS="-I$FDB/include" CGO_LDFLAGS="-L$FDB/lib -lfdb_c -Wl,-rpath,$FDB/lib" GOFLAGS=-buildvcs=false
 PORT=${PORT:-3316} MYSQL_PORT=${MYSQL_PORT:-3317} MYSQL_NAME=fundb-regression-mysql
@@ -65,14 +67,15 @@ tested() { # part, log of go test -v: one check per test
   awk -v part="$1" '/^ *--- (PASS|FAIL|SKIP): / {if ($2 != "SKIP:") print part "\t" $3 "\t" ($2 == "PASS:") "\t1"}' "$2" >> "$RESULTS"
   if ! grep -qE '^(ok|PASS)' "$2" || grep -qE '^(FAIL|panic:|WARNING: DATA RACE)' "$2"; then printf '%s\tcompleted\t0\t1\n' "$1"; else printf '%s\tcompleted\t1\t1\n' "$1"; fi >> "$RESULTS"
 }
-if wants "unit integration history parallel"; then
+if wants "unit integration history parallel large"; then
   say "unit and integration tests"
   JOBS=()
   if wants unit; then go test -race -v ./internal/... > "$OUT/unit.log" 2>&1 & JOBS+=($!); fi
   A='TestEngineAgainstMySQL|TestAgainstMySQL' B='TestLocksAgainstMySQL|TestAnomalies|TestHistories'
   C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
   F='TestVector|TestText' L=TestLong # slow with the race detector
-  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
+  G=TestHuge # needs a storage engine that is not limited to memory
+  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L|$G" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
   suite() { # name, first port, binary, FUNDB_TEST_PARALLEL, arguments of each process
     local i=0 args name=$1 port=$2 binary=$3 parallel=$4; shift 4
     for args in "$@"; do
@@ -88,8 +91,13 @@ if wants "unit integration history parallel"; then
   if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1 "${ALL[@]}"; fi
   wait "${JOBS[@]}"
   if wants parallel; then suite parallel.late 15700 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText"; wait "${JOBS[@]}"; fi # they need all cores
+  if wants large; then # transactions with more than 10 MB of changes
+    [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
+    FDB_ENGINE=ssd-redwood-1 suite large 15850 "$OUT/plain" "" "-test.run ${G}Statements" "-test.run ${G}Transactions" "-test.run ${G}(Limits|ForeignKeys|Load|Status)" "-test.run ${G}Crash"
+    wait "${JOBS[@]}"
+  fi
   if wants unit; then tested unit "$OUT/unit.log"; fi
-  for p in integration history parallel; do
+  for p in integration history large parallel; do
     if wants $p; then cat "$OUT/$p".*.log > "$OUT/$p.log"; tested $p "$OUT/$p.log"; fi
   done
 fi

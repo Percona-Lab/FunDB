@@ -209,7 +209,11 @@ func (t *Txn) remember() error {
 	parts := make([]part, 0, len(t.touched))
 	keys := t.touched[:0]
 	for i, k := range t.touched {
-		if p, ok := partOf(k[prefix:]); ok && p.kind != 'c' { // counts are up to addCount
+		p, ok := partOf(k[prefix:])
+		if bytes.Equal(k, t.db.ks.pending()) {
+			p, ok = part{kind: 'u'}, true
+		}
+		if ok && p.kind != 'c' { // counts are up to addCount
 			parts, keys = append(parts, p), append(keys, k)
 		}
 		if i == written-1 {
@@ -253,9 +257,13 @@ func (t *Txn) remember() error {
 		saved, live fdb.FutureByteSlice
 		long        bool
 		sure        bool // cannot change without a conflict already
+		aside       bool // stored by a large transaction
 	}
 	var reads []old
 	history, past := t.db.ks.history(s.Last), t.db.ks.past(fdb.PastPart(v))
+	if t.moving != nil {
+		past = t.db.ks.past(fdb.PastPart(int64(binary.BigEndian.Uint64(t.moving))))
+	}
 	seen := map[string]bool{}
 	since := map[part]bool{}  // indexes that are too new
 	unused := map[part]bool{} // indexes that nobody reads
@@ -271,7 +279,7 @@ func (t *Txn) remember() error {
 		if temporary[max(p.table, -p.table)] || seen[string(k)] {
 			continue
 		}
-		kept := s.newest != nil && i < written && (p.table == 0 || s.has(p.table))
+		kept := s.newest != nil && i < written && p.kind != 'u' && (p.table == 0 || s.has(p.table))
 		forLong := false
 		if long {
 			forLong, _ = inPast(k[prefix:])
@@ -307,13 +315,34 @@ func (t *Txn) remember() error {
 			r.saved = view.Get(r.at)
 		}
 		reads = append(reads, r)
+		if !forLong || t.moving != nil {
+			continue
+		}
+		for _, o := range c.over { // see fdb.Over; it is going to be removed
+			if aside := o.Key(k); aside != nil {
+				reads = append(reads, old{key: aside, live: view.Get(aside), long: true, aside: true})
+			}
+		}
 	}
 	for _, r := range reads {
 		live, err := r.live.Get()
 		if err != nil {
 			return err
 		}
-		if r.long {
+		if r.aside {
+			if live != nil {
+				at := fdb.PastKey(past, r.key[prefix:])
+				t.written += len(at) + len(live)
+				t.tr.SetPast(at, fdb.OldValue(live))
+			}
+			continue
+		}
+		if r.long && t.moving != nil {
+			// The old value has not counted since the large transaction has committed.
+			at, val := fdb.PastKeyAt(past, r.key[prefix:], t.moving), fdb.OldValue(live)
+			t.written += len(at) + len(val)
+			t.tr.SetQuietly(at, val)
+		} else if r.long {
 			if !r.sure {
 				if err := t.tr.AddReadConflictKey(r.key); err != nil {
 					return err
@@ -333,10 +362,15 @@ func (t *Txn) remember() error {
 		if saved != nil {
 			continue
 		}
+		live = fdb.OldValue(live)
+		t.written += len(r.at) + len(live)
+		if t.moving != nil {
+			t.tr.SetQuietly(r.at, live)
+			continue
+		}
 		if err := t.tr.AddReadConflictKey(r.at); err != nil {
 			return err
 		}
-		live = fdb.OldValue(live)
 		t.written += len(r.at) + len(live)
 		t.tr.Set(r.at, live)
 	}
@@ -427,6 +461,9 @@ func (d *DB) CreateSnapshot(x Snapshot) (*Snapshot, error) {
 		return nil, ErrOfBranch
 	}
 	err := d.quiet().ddl(func(t *Txn, c *Catalog) error {
+		if len(c.pending) > 0 { // a branch would not see all of them
+			return largeBusy{c.pending[0]}
+		}
 		s, err := t.snapshotList()
 		if err != nil {
 			return err

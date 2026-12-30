@@ -776,6 +776,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			err = s.mayChange(p)
 		}
 		if err == nil {
+			tx.Assume(c.Shared())
 			x := s.execution(tx, args)
 			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {

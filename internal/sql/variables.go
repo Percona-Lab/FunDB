@@ -216,7 +216,11 @@ func init() {
 	text(compatMode, store.MySQL97.String())
 	flag(0, longTransactions)
 	count(longHistory, store.DefaultMaxHistory, 1<<20, math.MaxInt64)
-	sysVars[longTransactions].scope, sysVars[longHistory].scope = 'g', 'g'
+	flag(0, largeTransactions)
+	count(largeSize, store.DefaultMaxLarge, 1<<20, math.MaxInt64)
+	for _, n := range []string{longTransactions, longHistory, largeTransactions, largeSize} {
+		sysVars[n].scope = 'g'
+	}
 	count("binlog_expire_logs_seconds", store.DefaultLogExpire, 0, math.MaxUint32)
 	fixed("log_bin", store.IntValue(0))
 	fixed("binlog_checksum", str("CRC32"))
@@ -330,7 +334,7 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 		return store.StringValue(text), err
 	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
-	case longTransactions, longHistory:
+	case longTransactions, longHistory, largeTransactions, largeSize:
 		return s.longSetting(name)
 	case compatMode:
 		c, err := s.db.Compat()
@@ -664,7 +668,7 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 	switch name {
 	case compatMode:
 		return s.setCompat(val.String())
-	case longTransactions, longHistory:
+	case longTransactions, longHistory, largeTransactions, largeSize:
 		return s.setLong(name, val)
 	case binlogMode:
 		return s.switchBinlog(strings.ToUpper(val.String()))

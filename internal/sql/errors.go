@@ -77,7 +77,7 @@ func toMySQL(err error) error {
 		return mysql.NewError(mysql.ER_ERROR_DURING_COMMIT,
 			"Lost contact during COMMIT; the transaction may or may not have been applied"+detail)
 	case store.ErrTransactionTooLarge:
-		return mysql.NewError(mysql.ER_TRANS_CACHE_FULL, "Transaction exceeds FoundationDB's 10 MB limit and was rolled back")
+		return tooManyChanges(err)
 	case store.ErrValueTooLarge:
 		return mysql.NewError(mysql.ER_TOO_BIG_ROWSIZE, "Row exceeds FoundationDB's 100 kB value limit")
 	}

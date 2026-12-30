@@ -9,7 +9,7 @@ license: Apache-2.0
 FunDB speaks MySQL's protocol. Use the ordinary MySQL (or MariaDB) driver and ORM of the language; there is no special client. It is an early version, not for production.
 What is different comes from FoundationDB below it. Get these six things right:
 
-1. **A transaction may last 5 seconds** from its first read, and change **10 MB**. So may a single query. Never wait for a user, a message queue or another service inside a transaction. If `SELECT @@fundb_long_transactions` is 1, the 5 seconds do not apply, but the 10 MB do; still keep what changes data short.
+1. **A transaction may last 5 seconds** from its first read, and change **10 MB**. So may a single query. Never wait for a user, a message queue or another service inside a transaction. If `SELECT @@fundb_long_transactions` is 1, the 5 seconds do not apply; if `SELECT @@fundb_large_transactions` is 1, the 10 MB do not either. Still keep what changes data short.
 2. **Repeat transactions after error 1213** (also reported at `COMMIT`), and after 1020, which FunDB reports in MariaDB mode if a row was changed since the transaction began to read. It is part of normal work, more often than in InnoDB.
 3. **Give every table a `PRIMARY KEY`**, and spread inserts over it.
 4. **Every query over a large table needs an index.** There is no buffer pool in the server that makes scans cheap; hints like `FORCE INDEX` have no effect.
@@ -51,7 +51,7 @@ def in_transaction(conn, work, attempts=8):
 | 1205, lock wait timeout | only the statement failed; roll back and repeat, or report it |
 | 1180, "Lost contact during COMMIT" | **it may have been applied.** Look first, or make the transaction safe to repeat: a unique key with an id that the client has chosen |
 | broken connection | connect again; the open transaction is gone. The same doubt as with 1180 if it broke during `COMMIT` |
-| 1197 | more than 10 MB; use portions |
+| 1197 | more than 10 MB, or more than `fundb_large_transactions_max_size`; use portions |
 | 1235 | FunDB lacks this |
 
 A single statement with autocommit repeats itself, so `UPDATE t SET n = n + 1 WHERE id = 5` alone needs no such code.

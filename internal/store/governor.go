@@ -29,6 +29,8 @@ type governor struct {
 	probed []fdb.Key
 	wrote  fdb.Key
 
+	start float64 // bytes per second to begin with, if known
+
 	mu      sync.Mutex
 	allowed float64 // how much longer things may take, 0.1 for 10%
 	paused  bool
@@ -224,7 +226,7 @@ func (g *governor) run(stop <-chan struct{}) {
 		g.probe()
 	}
 	g.mu.Lock()
-	g.rate = max(minStep*governorSlots/time.Since(start).Seconds(), minStep) // one after the other
+	g.rate = max(minStep*governorSlots/time.Since(start).Seconds(), minStep, g.start) // one after the other
 	g.mu.Unlock()
 	var without []float64
 	for {

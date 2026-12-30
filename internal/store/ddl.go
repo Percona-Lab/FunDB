@@ -74,6 +74,9 @@ func (d *DB) ddl(fn func(*Txn, *Catalog) error) error {
 		if !errors.Is(err, errTableBusy) {
 			return err
 		}
+		if d.helpLarge(err) {
+			continue
+		}
 		if err := d.pause(ddlWait); err != nil {
 			return err
 		}
@@ -113,6 +116,11 @@ func (d *DB) ddlNow(fn func(*Txn, *Catalog) error) error {
 		}
 		if err := fn(t, c); err != nil {
 			return err
+		}
+		if !t.steps {
+			if err := t.disturbs(c); err != nil {
+				return err
+			}
 		}
 		if t.dirty {
 			// A versionstamp of 10 bytes at offset 0, then the 4-byte offset.
@@ -666,6 +674,7 @@ func (t *Txn) clearStored(id int64) {
 	t.dirty = true
 	t.tr.Clear(ks.autoIncrement(id))
 	t.tr.Clear(ks.autoIncrement(-id))
+	t.tr.Clear(ks.flipped(id))
 	for _, prefix := range [][]byte{ks.rows(id), ks.big(id), ks.indexes(id), ks.counts(id), ks.job(id)} {
 		t.clearRange(prefixRange(prefix))
 	}

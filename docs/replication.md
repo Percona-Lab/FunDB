@@ -242,7 +242,7 @@ has about half the size, and updates cost less, as the table shows. Inserts are 
 `FULL`, the default as in MySQL, is for those who read the log themselves: change data capture tools, or a person who wants to undo a mistake with
 `mysqlbinlog`. Tables without a primary key are always logged in full. A replica needs the same primary keys and columns as FunDB, which it has if it was made as described here.
 
-The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it.
+The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it. [Large transactions](operations.md#large-transactions) are not possible while the log is on.
 
 ### How fast it is
 

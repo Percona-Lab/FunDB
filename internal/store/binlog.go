@@ -671,6 +671,9 @@ func decodeBinlog(b []byte) (s Binlog, err error) {
 }
 
 func (t *Txn) putBinlog(s Binlog) error {
+	if c := t.catalog; s.On && !c.Binlog.On && len(c.pending) > 0 {
+		return errTableBusy // the log would not have all of them
+	}
 	b, err := json.Marshal(s)
 	if err == nil {
 		t.set(t.db.ks.binlog(), b)

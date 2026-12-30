@@ -38,6 +38,7 @@ func longServers(t *testing.T) (d *store.DB, one, two *sql.DB) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		s.LoadDirectory = loadDirectory
 		go s.Serve(l)
 		return func(schema string) *sql.DB {
 			c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s", l.Addr(), schema))

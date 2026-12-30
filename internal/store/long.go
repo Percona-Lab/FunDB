@@ -35,6 +35,10 @@ type Long struct {
 	On bool `json:"on"`
 	// MaxHistory is how many bytes are kept at most, whoever may need them.
 	MaxHistory int64 `json:"max_history,omitempty"`
+	// Large allows transactions with more than 10 MB of changes, see large.go, and MaxLarge
+	// limits them, 0 stands for DefaultMaxLarge.
+	Large    bool  `json:"large,omitempty"`
+	MaxLarge int64 `json:"max_large,omitempty"`
 }
 
 var (
@@ -95,6 +99,9 @@ func (d *DB) ChangeLong(fn func(*Long)) error {
 			return nil
 		}
 		if l.On != c.long.On {
+			if len(c.pending) > 0 { // they need the history
+				return errTableBusy
+			}
 			t.clearRange(prefixRange(d.ks.pasts()))
 			if l.On {
 				// Transactions that do not know yet can commit during the next five
@@ -141,6 +148,9 @@ func (t *Txn) past() *fdb.Past {
 
 // inPast tells whether the history has a key.
 func inPast(suffix []byte) (bool, error) {
+	if ofLarge(suffix) {
+		return true, nil
+	}
 	p, ok := partOf(suffix)
 	if !ok {
 		return false, nil
@@ -267,63 +277,16 @@ func (t *Table) essence() []byte {
 	return b
 }
 
-// unchangedSince is unchanged for a version that FoundationDB does not have any more.
+// unchangedSince is unchanged for a version that FoundationDB does not have any more, or for
+// more than it can check at once.
 func (t *Txn) unchangedSince(spans []*span, v int64) (int64, error) {
-	p := t.past()
-	var tr fdb.Transaction
-	var begun time.Time
-	var now, first int64
-	next := func() (err error) {
-		if tr, err = t.handle.CreateTransaction(); err != nil {
-			return err
-		}
-		begun = time.Now()
-		if now, err = tr.GetReadVersion().Get(); err == nil {
-			_, err = t.checkPast(tr, v)
-		}
-		if err != nil {
-			tr.Cancel()
-		}
-		return err
-	}
-	if err := next(); err != nil {
+	r := &reliances{t: t}
+	if err := r.divide(spans, nil); err != nil {
 		return 0, err
 	}
-	defer func() { tr.Cancel() }()
-	first = now
-	for len(spans) > 0 {
-		if time.Since(begun) > fdb.Freshness/2 {
-			tr.Cancel()
-			if err := next(); err != nil {
-				return 0, err
-			}
-		}
-		var answers []func() (bool, error)
-		for len(spans) > 0 && len(answers) < 500 {
-			if s := spans[0]; s.begin != nil {
-				answers = append(answers, p.ChangedSince(tr, fdb.KeyRange{Begin: s.begin, End: s.end}, v, now))
-			}
-			spans = spans[1:]
-		}
-		for _, get := range answers {
-			if changed, err := get(); err != nil {
-				return 0, err
-			} else if changed {
-				return 0, fdb.Error{Code: ErrNotCommitted}
-			}
-		}
-	}
-	// What was checked first may have changed since then.
-	if first != now {
-		return 0, errCheckAgain{first}
-	}
-	return now + 1, nil
+	now, err := r.validate(v)
+	return now + 1, err
 }
-
-// errCheckAgain says that nothing had changed up to a version.
-type errCheckAgain struct{ version int64 }
-
-func (errCheckAgain) Error() string { return "not checked at once" }
 
 // leaseTable knows the transactions of a server that can become long. It is divided, so
 // that short transactions on many cores do not wait for each other.

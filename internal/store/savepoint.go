@@ -18,6 +18,9 @@ func (t *Txn) RollbackTo(m Mark) error {
 	if err != nil {
 		return err
 	}
+	if _, err := t.Catalog(); err != nil {
+		return err
+	}
 	before := map[string][]byte{}
 	for _, w := range t.log[:m.log] {
 		before[string(w.key)] = w.val
@@ -75,6 +78,7 @@ func (t *Txn) undoSnapshot(m Mark) error {
 	if err != nil {
 		return err
 	}
+	tr.SetOver(t.snap.Over())
 	t.extend(tr)
 	defer tr.Cancel()
 	before := map[string]Row{}
@@ -126,6 +130,7 @@ func (t *Txn) Inner(fn func() error) error {
 func (b *Batch) Flush() {
 	b.tx.keep = true
 	b.Apply()
+	b.size = 0
 	b.overlay, b.order, b.changes, b.ends = map[string][]byte{}, nil, nil, nil
 }
 

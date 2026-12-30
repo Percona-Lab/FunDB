@@ -363,7 +363,9 @@ type Catalog struct {
 	Compat    Compat
 	snapshots *snapshots
 	long      Long
-	shared    *Catalog // see Shared
+	pending   []*pending
+	over      []*fdb.Over // for those of them that are open
+	shared    *Catalog    // see Shared
 
 	partsOnce sync.Once
 	parts     map[[2]int64]bool // see has

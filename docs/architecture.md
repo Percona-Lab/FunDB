@@ -173,6 +173,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "z", ...)` | [tenants](#tenants) |
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
+| `(ks, "u", ...)` | changes of [large transactions](#large-transactions) on their way to where they belong, and a list of these transactions |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
@@ -327,7 +328,7 @@ transaction and is retried on conflict.
 * If contact is lost during a commit, FoundationDB cannot say whether it took
   effect. FunDB returns error 1180 rather than risk applying a statement twice.
 
-FoundationDB's limits apply: 5 seconds and 10 MB per transaction. The first can be lifted, see [long transactions](#long-transactions).
+FoundationDB's limits apply: 5 seconds and 10 MB per transaction. Both can be lifted, see [long transactions](#long-transactions) and [large transactions](#large-transactions).
 
 | Isolation level | Plain `SELECT` | Statements that write or lock |
 |---|---|---|
@@ -501,12 +502,41 @@ and what the history has for these keys since the transaction's version. The fir
 that of the snapshot, however old it is, and what has not changed is read only once. The newer version is replaced by the next one every few seconds.
 
 **Changing data.** Before an old transaction locks, changes or commits, it moves to a new read version, as transactions also do [when they wait for a lock](#locks-among-servers). That is right only if nobody has changed what it relies on. FoundationDB can tell for 5 seconds; for more, FunDB looks into the
-history, where every change is. The result is the same as in a short transaction: error 1213 after a conflict. The 10 MB of changes per transaction stay.
+history, where every change is. The result is the same as in a short transaction: error 1213 after a conflict.
 
 **The history is divided into parts** of about one minute by version. A server tells every few seconds what its oldest transaction reads. Parts that nobody needs are cleared with one range, whatever their size. If a server
 dies, its word counts for another minute. When the history reaches its limit, its oldest parts go, and transactions that need them end with error 1213.
 
 **Definitions** of tables have no history. If a table was altered or dropped after the start of the transaction, the next statement that uses it fails with error 1412, as in InnoDB.
+
+### Large transactions
+
+FoundationDB commits 10 MB at most at once. With `fundb_large_transactions = ON` a transaction may change more, and still all of it appears at one moment, or nothing. How to use it is in the
+[operations guide](operations.md#large-transactions).
+
+A transaction keeps its changes in the memory of its server until `COMMIT`, as short ones do. What fits into one transaction of FoundationDB is committed by one, as always. For more, the server takes these steps (`internal/store/large.go`):
+
+1. **Store the changes aside**, under keys of their own that nobody reads, in many small transactions at the same time.
+2. **Check** that nobody has changed what the transaction relies on. The history of [long transactions](#long-transactions) tells, therefore these have to be on. The check runs while others go on writing, and is repeated for
+   what was committed during the previous one, until little is left.
+3. **Mark** the tables in the catalog. Others who are about to commit something to them now wait. The last check is short.
+4. **Commit.** One small transaction changes the mark to "committed". From this moment all servers see all of the changes: a server that reads one of these tables puts the changes stored aside over what is in their usual place, row by row and
+   index entry by index entry. Others write again.
+5. **Move the changes** to their usual place, in the background and in small transactions. A row that somebody changes meanwhile is newer and stays as it is. When everything has moved, the mark goes.
+
+| Key | Content |
+|---|---|
+| `(ks, "u", "p")` | the marks: which transactions, their tables, and whether they have committed. Part of the definitions that every statement compares |
+| `(ks, "u", "d", id, key)` | the new value of a key, or that it is gone |
+| `(ks, "u", "b", id)`, `(ks, "u", "s", id)` | that the transaction may go on; signs of life of its server |
+| `(ks, "u", "f", table)` | the version at which the last one has changed a table |
+
+**When a server dies** before step 4, nothing has happened, and another server removes what was stored aside. After it, another server goes on with moving. The client gets the usual answer to a lost connection during `COMMIT`.
+
+**Older transactions** go on seeing the state from before, by means of the history.
+
+**The speed of moving** follows its effect, as for [other work in the background](#snapshots-and-branches): it slows down when reads take longer than without it. If somebody waits for the end, such as an `ALTER TABLE` or the next large transaction on the same table, they
+help, at full speed.
 
 
 ## Queries
@@ -1099,7 +1129,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | Limit | Reason |
 |---|---|
 | A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long. [Long transactions](#long-transactions) lift this |
-| It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197 |
+| It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197. [Large transactions](#large-transactions) lift this for tables without `FULLTEXT` and `VECTOR` indexes, if there is no binary log |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |

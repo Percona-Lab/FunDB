@@ -91,6 +91,7 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	p := prints(w)
 	x.process(p)
 	x.serving(p)
+	largeMetrics(p, x.instances())
 	reports, took, answered := x.reports.get(func() ([]store.TenantReport, error) {
 		return x.Server.DB.TenantReports(store.EveryTenant)
 	})
@@ -242,6 +243,20 @@ func nameOf(reports []store.TenantReport, id int64) string {
 		}
 	}
 	return ""
+}
+
+// largeMetrics tells about transactions with more changes than FoundationDB takes at once.
+func largeMetrics(p printer, list []instance) {
+	p.print("fundb_large_commits_total", "counter", "Large transactions that this server has committed.", sample{"", float64(store.LargeCommits.Load())})
+	p.print("fundb_large_failed_total", "counter", "Large transactions that could not commit.", sample{"", float64(store.LargeFailed.Load())})
+	p.print("fundb_large_bytes_total", "counter", "Keys and values that they have written.", sample{"", float64(store.LargeBytes.Load())})
+	var moving, bytes []sample
+	for _, i := range list {
+		s := i.server.DB.LargeState()
+		moving, bytes = append(moving, sample{i.labels, float64(s.Transactions)}), append(bytes, sample{i.labels, float64(s.Bytes)})
+	}
+	p.print("fundb_large_moving", "gauge", "Large transactions whose changes are being moved to where they belong.", moving...)
+	p.print("fundb_large_moving_bytes", "gauge", "How much they had at the beginning.", bytes...)
 }
 
 // longMetrics tells about long transactions where they are on, the same on all servers.
