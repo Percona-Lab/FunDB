@@ -1,7 +1,9 @@
 # Additions from MariaDB
 
-FunDB speaks MySQL 8.4. It also has the features of MariaDB below, which save
-round trips, make scripts simpler, or both.
+FunDB behaves like MySQL 9.7 unless you choose another
+[compatibility mode](compatibility.md). In all modes it also has the features of MariaDB below,
+which save round trips, make scripts simpler, or both. For an application written for MariaDB,
+choose the mode `mariadb`: then the server reports MariaDB's version and follows its rules.
 
 **They do not change what MySQL statements do.** Each one is syntax that MySQL
 reports as an error, or a name that MySQL does not know, and what a user defined
@@ -9,8 +11,8 @@ goes first:
 
 * A stored function called `nvl` is used instead of the built-in one.
 * A table called `seq_1_to_10` is used instead of the numbers from 1 to 10.
-* The server still calls itself MySQL 8.4, so that drivers and applications
-  behave as they do with MySQL.
+* The server still calls itself MySQL in the MySQL modes, so that drivers and
+  applications behave as they do with MySQL.
 
 An application that uses these features needs FunDB or MariaDB, not MySQL.
 
@@ -54,6 +56,14 @@ BEGIN NOT ATOMIC
   IF n = 0 THEN INSERT INTO jobs (name) VALUES ('first'); END IF;
 END
 ```
+
+`IF`, `FOR`, `WHILE`, `REPEAT` and `LOOP` can also be statements of their own:
+`FOR i IN 1..100 DO INSERT INTO t VALUES (i); END FOR`.
+
+### In stored programs
+
+* `FOR i IN 1..n DO ... END FOR` counts, with `IN REVERSE` downwards.
+* `DECLARE price TYPE OF items.price` takes the type of a column or of another variable.
 
 ### EXECUTE IMMEDIATE
 
@@ -120,7 +130,8 @@ way they are made. If inserts have to use all servers, random keys spread them.
   out is in `SHOW WARNINGS`.
 * `WAIT n` and `NOWAIT` are accepted after the table's name in schema changes.
   FunDB's do not wait for transactions that use the table.
-* `PERSISTENT` means `STORED` for generated columns.
+* `PERSISTENT` means `STORED` for generated columns. `COMPRESSED` columns and the table options
+  `TRANSACTIONAL` and `PAGE_CHECKSUM` are accepted; FoundationDB decides how data is stored.
 
 ## In queries
 
@@ -128,7 +139,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 |---|---|
 | `OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY` | `LIMIT 10, 5`, from the SQL standard; each part also alone |
 | `GROUP_CONCAT(name ORDER BY name LIMIT 3)` | only the first values; `LIMIT 1, 3` and `OFFSET` too |
-| `VALUES (1, 'a'), (2, 'b')` | MySQL needs `ROW(...)`. The columns are `column_0`, `column_1` as in MySQL |
+| `VALUES (1, 'a'), (2, 'b')` | MySQL needs `ROW(...)`. The columns are `column_0`, `column_1` as in MySQL; in `mariadb` mode they are named after the first row |
 | `ON DUPLICATE KEY UPDATE a = VALUE(a)` | the same as `VALUES(a)` |
 | `CAST(x AS INT)`, `CAST(x AS VARCHAR(10))` | `SIGNED` and `CHAR(10)` |
 
@@ -147,8 +158,8 @@ way they are made. If inserts have to use all servers, random keys spread them.
 | `JSON_COMPACT(doc)`, `JSON_LOOSE(doc)`, `JSON_DETAILED(doc)` | written without spaces, with some, on several lines |
 | `UUID_v4()`, `UUID_v7()` | see above |
 
-JSON is written the way MySQL does it: `JSON_DETAILED` gives the same as
-`JSON_PRETTY`.
+In the MySQL modes JSON is written the way MySQL does it: `JSON_DETAILED` gives the
+same as `JSON_PRETTY`.
 
 ## HammerDB
 
@@ -159,7 +170,7 @@ orders as JSON, so that a new order is a few statements instead of dozens.
 
 ## How this is tested
 
-`test/testdata/mariadb/` has the statements and the answers that MariaDB 12.3
+`test/testdata/mariadb/` has the statements and the answers that MariaDB 13.1
 gave. FunDB must give the same. The newer `UPDATE ... RETURNING` is in
 `test/testdata/fundb/`. In the code, the additions are in `internal/sql/returning.go`,
 `sequence.go`, `mariadb.go`, `mariarewrite.go` and `mariafunc.go`.

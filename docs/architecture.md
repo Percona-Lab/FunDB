@@ -864,7 +864,7 @@ tell it from `CAST(x AS BINARY)`.
 `test/engine_test.go` and `test/mysql_test.go` run the same random statements on
 FunDB and a MySQL server and compare rows, column types and final table contents.
 `test/script_test.go` runs the scripts in `test/testdata` and compares every
-outcome with the one recorded from MySQL 8.4. `test/lock_test.go` plays scenarios with several
+outcome with the one recorded from MySQL 9.7, MySQL 8.0 or MariaDB 13.1, whichever the [compatibility mode](compatibility.md) follows. `test/lock_test.go` plays scenarios with several
 sessions. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
 [test/regression](../test/regression/README.md) runs all of it together with benchmarks. The
 [developer guide](development.md#tests) has the details.

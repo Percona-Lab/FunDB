@@ -22,7 +22,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   their consistency checks
 * [WordPress 7.2](#wordpress): installation, admin pages, block editor, search
   and media
-* [Most of MySQL's own test suite](#mysqls-test-suite) in the areas FunDB covers
+* [Compatibility modes](docs/compatibility.md): MySQL 9.7 (the default), MySQL 8.0 or MariaDB 13.1, for the whole instance or one tenant
+* [Most of the test suites](#the-test-suites-of-mysql-and-mariadb) of these three, in the areas FunDB covers
 * Queries: joins, subqueries, `LATERAL` and other derived tables, `WITH` including
   `RECURSIVE`, window functions, `GROUP BY ... WITH ROLLUP`, `UNION`, `INTERSECT`,
   `EXCEPT`, with MySQL's rules for `ONLY_FULL_GROUP_BY`; most of MySQL's built-in
@@ -217,7 +218,7 @@ The 103 queries of TPC-DS, counting variants, were tried on a small data set:
 99 give MySQL's answer, 2 finish only on FunDB within 10 seconds, and 2 use `FULL OUTER JOIN`.
 
 [test/regression](test/regression/README.md) runs all of this, WordPress' tests, sysbench,
-TPC-C and MySQL's test suite with one command and shows what got better or worse.
+TPC-C and the test suites of MySQL and MariaDB with one command and shows what got better or worse.
 
 ## WordPress
 
@@ -258,13 +259,19 @@ into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` 
 the option that matters. With a password, MySQL's command-line clients also need
 `--get-server-public-key`, or TLS.
 
-## MySQL's test suite
+## The test suites of MySQL and MariaDB
 
-[test/mtr](test/mtr/README.md) runs the statements of MySQL 8.4's own regression tests
-on FunDB and on MySQL side by side and compares every result, error and column name.
+[test/mtr](test/mtr/README.md) runs the statements of the regression tests of MySQL 9.7.4, MySQL 8.0.46
+and MariaDB 13.1.2 on FunDB, in the [mode](docs/compatibility.md) for each, and on the real server side by
+side. It compares every result, error and column name.
 
-On 2026-12-29, 790 tests ran, including those of accounts and privileges. 357 of them had no
-difference at all, and in an average test 92.0% of the statements had the same outcome.
+On 2026-12-30, with 30 seconds per test:
+
+| Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
+|---|---:|---:|---:|---:|
+| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
 replication, administration, storage engines, spatial types, full-text search and

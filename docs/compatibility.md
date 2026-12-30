@@ -54,6 +54,11 @@ The differences from 9.7 are small. In `mysql8.0`:
 | A `CHECK` that fails | error 4025 | error 3819 |
 | Error numbers | MariaDB's, where they differ: 1901, 1969, 1005 ... | MySQL's |
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
+| `TIMESTAMP` columns | up to 2106 | up to 2038 |
+| Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
+| `EXPLAIN` | MariaDB's columns, `SIMPLE` | MySQL's |
+| Columns of `VALUES (1, 'a')` | named `1`, `a` | `column_0`, `column_1` |
+| `information_schema.global_status`, `global_variables` and the like | there | only in `performance_schema` |
 | `TEXT` and `BLOB` columns | can have constant defaults | need an expression in parentheses |
 | Words such as `rank`, `system`, `lead` | usable as names | reserved |
 | Variables such as `query_cache_type`, `check_constraint_checks`, `old_mode` | known | unknown |
@@ -71,10 +76,32 @@ The differences from 9.7 are small. In `mysql8.0`:
   instance in MariaDB mode. Types, defaults and names of constraints are translated.
 * Transactions, locks, limits and speed.
 
+## What FunDB lacks
+
+An unknown statement is an error in every mode, never a wrong result. Besides what FunDB
+[does not support at all](../README.md#what-works), programs written for MariaDB can meet these:
+
+* `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
+* `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
+* `VECTOR` columns, dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
+* `GROUP BY a DESC`
+
+Accounts have no limits per hour and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
+
 ## How it is tested
 
 Each mode is compared with the real server: with FunDB's own scripts, whose expected results
 come from MySQL 9.7.4, MySQL 8.0.46 and MariaDB 13.1.2, and with the
-[test suites of the three servers](../test/mtr/README.md), statement by statement.
+[test suites of the three servers](../test/mtr/README.md), statement by statement. What the tests leave out, such as other character sets, is
+listed there.
 
-@@RESULTS@@
+On 2026-12-30, with 30 seconds per test:
+
+| Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
+|---|---:|---:|---:|---:|
+| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
+
+> The tests, measurements and this text were produced with an AI assistant and only
+> spot-checked by a person. They may contain mistakes.

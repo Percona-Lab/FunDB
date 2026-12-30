@@ -72,12 +72,12 @@ The quickest check while you change something is a single test:
 scripts/with-cluster.sh go test -count=1 ./test -run 'TestScripts/dates' -v
 ```
 
-A MySQL 8.4 server next to FunDB is worth having, since "what does MySQL do?" is the most
+A MySQL 9.7 server next to FunDB is worth having, since "what does MySQL do?" is the most
 frequent question:
 
 ```bash
-docker run -d --name my84 --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% \
-  mysql:8.4 --port=3307 --mysqlx=OFF
+docker run -d --name my97 --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% \
+  mysql:9.7 --port=3307 --mysqlx=OFF
 ```
 
 ## Map of the code
@@ -222,9 +222,9 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 |---|---|---|
 | Unit tests | `make unit` | nothing |
 | Integration tests | `make test` | FoundationDB built |
-| The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 8.4 |
+| The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
-| MySQL's test suite | [test/mtr](../test/mtr/README.md) | MySQL 8.4 |
+| The suites of MySQL and MariaDB | [test/mtr](../test/mtr/README.md) | MySQL 9.7, MySQL 8.0, MariaDB 13.1 |
 | WordPress' tests | `test/wordpress/run.sh` | docker |
 | Everything, compared with last time | [`test/regression/run.sh`](../test/regression/README.md) | docker, sysbench |
 
@@ -249,6 +249,10 @@ MYSQL_DSN='root@tcp(127.0.0.1:3307)/' scripts/with-cluster.sh go test ./test -ru
 git diff test/testdata/functions.txt
 scripts/with-cluster.sh go test -count=1 ./test -run TestScripts/functions
 ```
+
+For the other [modes](compatibility.md) use `TestScriptsMySQL80` or `TestScriptsMariaDB` and a server of that kind. An outcome
+that is not that of MySQL 9.7 goes to a file with the mode in its name. `testdata/known.mariadb` lists the statements where
+FunDB in `mariadb` mode differs from MariaDB; after looking at each new one, rewrite the list with `-known` instead of `-record`.
 
 ### Random queries
 

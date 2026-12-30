@@ -2,11 +2,11 @@
 
 `run.sh` runs everything that has been tested on FunDB so far and compares the results
 with the ones in `expected.tsv`: tests that pass, queries with the same answer as MySQL,
-statements of MySQL's own suite with the same outcome. It ends with exit code 1 if
+statements of the suites of MySQL and MariaDB with the same outcome. It ends with exit code 1 if
 anything got worse or is missing, and lists what got better.
 
 ```bash
-test/regression/run.sh                    # everything, about 15 minutes on 16 cores
+test/regression/run.sh                    # everything, about 25 minutes on 16 cores
 test/regression/run.sh unit integration   # some parts
 test/regression/run.sh -accept h ch       # these results are the expected ones from now on
 ```
@@ -14,13 +14,13 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 | Part | What it checks | Compared with |
 |---|---|---|
 | `unit` | tests of single packages, with the race detector | fixed results |
-| `integration` | statements, protocol, locks, accounts, two servers on one cluster | MySQL 8.4 and fixed results |
+| `integration` | statements, protocol, locks, accounts, compatibility modes, two servers on one cluster | MySQL 9.7 and fixed results |
 | `parallel` | the same with every query on several cores, with the race detector | the same |
 | `sysbench` | all OLTP tests | no errors |
 | `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |
 | `h`, `ch`, `ssb`, `ds` | queries like those of TPC-H, CH-benCHmark, Star Schema Benchmark and TPC-DS | MySQL's answers |
 | `wordpress` | the parts of WordPress' own test suite that use the database | the same tests on MySQL |
-| `mtr` | MySQL's own test suite, see [test/mtr](../mtr) | MySQL's answers |
+| `mtr` | the test suites of MySQL 9.7, MySQL 8.0 and MariaDB 13.1, see [test/mtr](../mtr) | the answers of the server in question |
 
 Data sets are small, so this shows whether something works. Speeds are recorded and
 large changes are listed, but do not fail the run: they depend on the machine.
@@ -28,10 +28,10 @@ For measurements see [bench](../../bench).
 
 ## Needs
 
-* Linux with docker (for MySQL 8.4 and PHP), Go, Python 3, `sysbench` and a `mysql` client
+* Linux with docker (for MySQL, MariaDB and PHP), Go, Python 3, `sysbench` and a `mysql` client
 * FoundationDB in `build/fdb`, as in the main README
 * `SYSBENCH_TPCC`: a checkout of sysbench-tpcc; `GO_TPC`: the go-tpc program
-* network access the first time: the tests of MySQL and WordPress are GPL-licensed, and
+* network access the first time: the tests of MySQL, MariaDB and WordPress are GPL-licensed, and
   the TPC-DS data and queries have a licence of their own, so all of them are
   downloaded and none is in this repository
 

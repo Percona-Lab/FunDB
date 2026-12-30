@@ -164,7 +164,8 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-fdb-client-threads` | 1 | network threads of FoundationDB's client. More than one need the next option |
 | `-fdb-client-library` | | path of `libfdb_c.so`, which is loaded once per thread |
 | `-tls-cert`, `-tls-key` | | PEM files. They enable TLS 1.2 and higher; clients may still connect without, unless their account has `REQUIRE SSL` |
-| `-auth-plugin` | `caching_sha2_password` | for new accounts; or `mysql_native_password` for old clients |
+| `-compatibility` | as stored, at first `mysql9.7` | sets the [compatibility mode](compatibility.md) of the instance: `mysql9.7`, `mysql8.0` or `mariadb` |
+| `-auth-plugin` | `caching_sha2_password`, in `mariadb` mode `mysql_native_password` | for new accounts; or `mysql_native_password` for old clients |
 | `-user` | `root` | administrator that is created when there are no accounts yet |
 | `-reset-password` | | gives `-user` the password in `FUNDB_PASSWORD` and all it takes to log in |
 | `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources |
@@ -189,6 +190,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 |---|---|
 | `transaction_isolation`, `autocommit`, `transaction_read_only`, `completion_type` | as in MySQL |
 | `innodb_lock_wait_timeout` | seconds to wait for a row lock, 50 by default |
+| `fundb_compatibility` | global, for all servers and lasting: the [compatibility mode](compatibility.md) |
 | `fundb_lock_mode` | `PESSIMISTIC` (default), `LOCAL` or `OPTIMISTIC`: which transactions a statement waits for, see [row locks](#row-locks) |
 | `max_execution_time` | milliseconds until a `SELECT` is ended |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |

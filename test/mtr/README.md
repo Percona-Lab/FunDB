@@ -1,16 +1,23 @@
-# MySQL's own test suite on FunDB
+# The test suites of MySQL and MariaDB on FunDB
 
-`mtr` runs the statements of MySQL's `mysql-test/t/*.test` files on FunDB and on a
-MySQL 8.4 server in lockstep, and compares rows, result column names and error codes.
-MySQL's answer at that moment is what counts, not the result files of the suite. A
+`mtr` runs the statements of the `*.test` files of MySQL or MariaDB on FunDB, in the
+[compatibility mode](../../docs/compatibility.md) for that database, and on the real server in lockstep.
+It compares rows, result column names and error codes.
+The server's answer at that moment is what counts, not the result files of the suite. A
 difference is noted and the test goes on, so that one missing feature does not hide
 everything after it.
 
 ```bash
-test/mtr/fetch.sh /tmp/mysql-src            # the tests, from MySQL's repository
+test/mtr/fetch.sh /tmp/tests mariadb        # or mysql9.7, mysql8.0: the tests, from the project's own repository
+MODE=mariadb test/mtr/shards.sh /tmp/tests/mysql-test /tmp/out -time 30s     # all tests, on 12 pairs of servers in docker
+```
+
+Or with two servers that you started, `fundb -compatibility mariadb` and MariaDB, for single tests:
+
+```bash
 go build -o bin/mtr ./test/mtr
 bin/mtr -fundb 'root@tcp(127.0.0.1:3306)/' -mysql 'root@tcp(127.0.0.1:3307)/' \
-  -suite /tmp/mysql-src/mysql-test -o diffs.tsv            # or name tests: ... select join union
+  -suite /tmp/tests/mysql-test -o diffs.tsv select join union
 ```
 
 Use two servers without data that matters: the tests drop and change databases. `-v` prints
@@ -20,17 +27,13 @@ repository.
 
 ## Results
 
-On 2026-12-29, MySQL 8.4 with its 8.4.6 tests, 60 seconds per test:
+On 2026-12-30, with 30 seconds per test:
 
-| | Before work on the suite | 2026-12-29 |
-|---|---:|---:|
-| Tests that ran | 606 | 790 |
-| Tests without any difference | 100 | 357 |
-| Statements with the same outcome, average per test | 61.8% | 92.0% |
-| Statements with the same outcome, of all | 93.0% | 99.4% |
-
-The tests of accounts, roles and privileges are included since FunDB has them. They log in as
-the users that the tests name. The first column is from before that.
+| Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
+|---|---:|---:|---:|---:|
+| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
@@ -56,6 +59,9 @@ A test ends early where it runs statements at the same time on several connectio
 `reap`).
 
 ## What still differs
+
+In MariaDB's suite much is about features that only MariaDB has: packages, `ROW` types, `DENY`,
+`BACKUP STAGE`, `sql_mode=ORACLE`, `VECTOR` and dynamic columns are missing in FunDB.
 
 Most tests with many differences use something FunDB does not have: `HANDLER`,
 `EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, spatial columns, MyISAM's

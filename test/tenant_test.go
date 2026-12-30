@@ -327,9 +327,17 @@ func TestTenantBurst(t *testing.T) {
 	if err := ops[0].QueryRow("SELECT saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'burst'").Scan(&saved); err != nil || saved > 300 {
 		t.Errorf("%d units saved (%v)", saved, err)
 	}
-	time.Sleep(3 * time.Second)
-	if err := ops[0].QueryRow("SELECT saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'burst'").Scan(&saved); err != nil || saved < 300 || saved > 1000 {
-		t.Errorf("%d units saved after 3 seconds (%v)", saved, err)
+	// The clock is FoundationDB's version, which can be 2 seconds late without commits.
+	for wait := 3 * time.Second; ; wait = time.Second {
+		time.Sleep(wait)
+		saved = 0
+		err := ops[0].QueryRow("SELECT saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'burst'").Scan(&saved)
+		if err != nil || saved > 1000 || time.Since(begin) > (seconds+12)*time.Second {
+			t.Fatalf("%d units saved (%v)", saved, err)
+		}
+		if saved >= 300 {
+			break
+		}
 	}
 }
 

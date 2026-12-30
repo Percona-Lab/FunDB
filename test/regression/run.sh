@@ -13,7 +13,8 @@
 #   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
 #                Star Schema Benchmark, TPC-DS
 #   wordpress    WordPress' own tests that use the database
-#   mtr          MySQL's own test suite, about 10 minutes
+#   mtr          the test suites of MySQL 9.7, MySQL 8.0 and MariaDB, each in the
+#                mode for it, about 12 minutes
 #
 # With no parts it runs all of them. -accept makes the new results the expected
 # ones. It needs docker, sysbench and a mysql client; test/regression/README.md
@@ -45,8 +46,8 @@ say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/"
 if wants "integration parallel h ch ssb ds wordpress"; then
   docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
-  docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:8.4}" \
-    --port="$MYSQL_PORT" --mysqlx=OFF --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
+  docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:9.7}" \
+    --port="$MYSQL_PORT" --mysqlx=OFF --log-bin-trust-function-creators=1 --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MYSQL_NAME" mysqladmin -h127.0.0.1 -P"$MYSQL_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
 fi
 
@@ -100,11 +101,13 @@ if wants "sysbench tpcc gotpcc h ch ssb ds wordpress"; then
 fi
 
 if wants mtr; then
-  say "MySQL's test suite"
-  [ -d "$WORK/mysql/mysql-test" ] || test/mtr/fetch.sh "$WORK/mysql" > /dev/null || exit 1
-  test/mtr/shards.sh "$WORK/mysql/mysql-test" "$OUT/mtr" -time "${MTR_TIME:-60s}" > "$OUT/mtr.log" 2>&1
-  tail -1 "$OUT/mtr.log" >&2
-  awk '$4 > 0 {print "mtr\t" $1 "\t" $2 "\t" $4}' "$OUT/mtr/result.log" >> "$RESULTS"
+  for m in ${MTR_MODES:-mysql9.7 mysql8.0 mariadb}; do
+    say "the test suite of $m"
+    [ -d "$WORK/suites/$m/mysql-test" ] || test/mtr/fetch.sh "$WORK/suites/$m" "$m" > /dev/null || exit 1
+    MODE=$m test/mtr/shards.sh "$WORK/suites/$m/mysql-test" "$OUT/mtr-$m" -time "${MTR_TIME:-30s}" > "$OUT/mtr-$m.log" 2>&1
+    tail -1 "$OUT/mtr-$m.log" >&2
+    awk -v m="$m" '$4 > 0 {print "mtr\t" m "/" $1 "\t" $2 "\t" $4}' "$OUT/mtr-$m/result.log" >> "$RESULTS"
+  done
 fi
 
 python3 -I test/regression/compare.py compare ${ACCEPT:+-accept} test/regression/expected.tsv "$RESULTS" "$(IFS=,; echo "${PARTS[*]}")"
