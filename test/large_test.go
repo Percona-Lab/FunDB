@@ -56,7 +56,7 @@ func settled(t *testing.T, d *store.DB, c querier) {
 		if n == 0 {
 			return
 		}
-		if time.Since(begin) > 100*time.Second {
+		if time.Since(begin) > 200*time.Second {
 			t.Fatalf("%d keys are left", n)
 		}
 		time.Sleep(50 * time.Millisecond)

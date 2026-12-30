@@ -380,7 +380,7 @@ Measured on one machine with 16 cores and all processes on it, rows of 1 kB and 
 | `UPDATE` of a column in all of them, 105 MB | 4.7 s |
 | `INSERT` of 450,000 rows, 470 MB | 21 s |
 
-Next to it, 16 connections ran sysbench's read-write mix on other tables. Their throughput fell from about 1,300 transactions per second to 200 to 500 for about 4 seconds, while the changes were stored, and was 700 to 1,250 afterwards, while they were moved.
+Next to it, 16 connections ran sysbench's read-write mix on other tables. Their throughput fell from about 1,300 transactions per second to 200 to 500 for about 4 seconds, while the changes were stored, and was 500 to 1,150 for the next 20 seconds, while they were moved.
 
 **What to know:**
 
@@ -1150,7 +1150,7 @@ says how many there were. Programs differ in how many digits a `DECIMAL` can hav
 
 ### DuckDB
 
-Only DuckDB itself can write its files. FunDB does not contain it, but loads its library when it first needs it. Take `libduckdb-linux-amd64.zip` or the one for your processor from
+Only DuckDB itself can write its files. FunDB does not contain it, but loads its library when it first needs it. Take `duckdb-shared-libs-linux-amd64.tar.gz` (`libduckdb-linux-amd64.zip` before version 2) or the one for your processor from
 [DuckDB's releases](https://github.com/duckdb/duckdb/releases), and start `fundb` with `-duckdb-library /opt/duckdb/libduckdb.so`, or put the file into `/usr/local/lib`. We have tested 2.0.1.
 
 The file is made in a directory for temporary files (`-spool-directory`) and copied to its place at the end, so there has to be room for it twice, or once with S3. All other formats go to their place directly.

@@ -51,6 +51,7 @@ type pending struct {
 	// Open tells that it is committed.
 	Open   bool           `json:"open,omitempty"`
 	Bytes  int64          `json:"bytes"`
+	Speed  float64        `json:"speed"` // bytes per second when they were stored
 	Tables []pendingTable `json:"tables"`
 
 	over *fdb.Over
@@ -548,6 +549,7 @@ func (l *large) stage() error {
 	}
 	wg.Wait()
 	l.speed = float64(l.bytes) / time.Since(begin).Seconds()
+	l.entry.Speed = l.speed
 	return fault
 }
 
@@ -725,9 +727,10 @@ func (t *Txn) forgetLarge(id int64) {
 }
 
 // gently returns what limits the speed so that others hardly notice. speed is about how
-// fast the cluster can write, 0 if that is not known.
+// fast the cluster can write, 0 if that is not known. A small part of that is always used,
+// so that there is an end.
 func (d *DB) gently(speed float64) *governor {
-	g := &governor{db: d, wrote: d.ks.key("u", "w"), start: speed / 16}
+	g := &governor{db: d, wrote: d.ks.key("u", "w"), start: speed / 16, least: speed / 16}
 	g.allow(DefaultSlowdown)
 	return g
 }

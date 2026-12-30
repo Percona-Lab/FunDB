@@ -112,6 +112,8 @@ func (d *DB) layersOf(x *Tenant) *fdb.Layers {
 			switch x := s.at(epoch); {
 			case x != nil && slices.Contains(x.Promoted, id):
 				return 0, true, nil
+			case x == nil && slices.ContainsFunc(s.Free, func(f freed) bool { return f.Tenant == id }):
+				return 0, true, nil
 			case x == nil || x.Lost != nil:
 				return 0, false, ErrSnapshotLost
 			}

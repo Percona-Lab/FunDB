@@ -244,7 +244,11 @@ func (w *Writer) open(f io.Writer) (rowWriter, error) {
 	case Parquet:
 		return newParquet(f, w.columns, w.opts, &w.Lost)
 	case DuckDB:
-		return newDuckDB(f, w.columns, w.opts, &w.Lost)
+		d, err := newDuckDB(f, w.columns, w.opts, &w.Lost)
+		if err != nil {
+			return nil, err // d is not nil as a rowWriter
+		}
+		return d, nil
 	}
 	out, err := compressed(f, w.opts.Compression, w.opts.Level)
 	if err != nil {

@@ -54,9 +54,17 @@ type Snapshot struct {
 type snapshots struct {
 	Last int64       `json:"last"` // epoch
 	List []*Snapshot `json:"list"`
+	// Free are tenants that were branches of a snapshot which is gone, as a server may
+	// not know yet that they are independent.
+	Free []freed `json:"free,omitempty"`
 
 	oldest int64 // epoch of a snapshot that is not lost, 0 if there is none
 	newest *Snapshot
+}
+
+type freed struct {
+	Tenant int64     `json:"tenant"`
+	Since  time.Time `json:"since"`
 }
 
 // Errors about snapshots.
@@ -371,7 +379,6 @@ func (t *Txn) remember() error {
 		if err := t.tr.AddReadConflictKey(r.at); err != nil {
 			return err
 		}
-		t.written += len(r.at) + len(live)
 		t.tr.Set(r.at, live)
 	}
 	return nil
@@ -536,6 +543,7 @@ func (d *DB) dropSnapshots(system *DB, unwanted func(*Snapshot) bool) (dropped, 
 		if err != nil {
 			return err
 		}
+		s.Free = slices.DeleteFunc(s.Free, func(x freed) bool { return time.Since(x.Since) > dropWait })
 		s.List = slices.DeleteFunc(s.List, func(x *Snapshot) bool {
 			if !unwanted(x) {
 				return false
@@ -545,6 +553,9 @@ func (d *DB) dropSnapshots(system *DB, unwanted func(*Snapshot) bool) (dropped, 
 				return false
 			}
 			dropped++
+			for _, id := range x.Promoted {
+				s.Free = append(s.Free, freed{id, time.Now().UTC().Truncate(time.Second)})
+			}
 			return true
 		})
 		if dropped == 0 {

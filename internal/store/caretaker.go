@@ -162,6 +162,7 @@ func (k *Caretaker) lookLarge(seen map[jobID]*jobSign) error {
 	ks := k.db.ks
 	signs := map[int64][]byte{}
 	open := map[int64]bool{}
+	speeds := map[int64]float64{}
 	if err := k.db.update(func(t *Txn) error {
 		clear(signs)
 		clear(open)
@@ -180,6 +181,7 @@ func (k *Caretaker) lookLarge(seen map[jobID]*jobSign) error {
 			}
 		}
 		for _, p := range c.pending {
+			speeds[p.ID] = p.Speed
 			if open[p.ID] = p.Open; signs[p.ID] == nil {
 				signs[p.ID] = []byte{}
 			}
@@ -211,7 +213,7 @@ func (k *Caretaker) lookLarge(seen map[jobID]*jobSign) error {
 		go func() {
 			stop := d.keepSign(id)
 			defer stop()
-			if err := d.moveLarge(id, d.gently(0)); err != nil {
+			if err := d.moveLarge(id, d.gently(speeds[id])); err != nil {
 				slog.Warn("cannot move the changes of a large transaction", "error", err)
 			}
 			k.done <- job

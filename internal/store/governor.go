@@ -30,6 +30,7 @@ type governor struct {
 	wrote  fdb.Key
 
 	start float64 // bytes per second to begin with, if known
+	least float64 // the speed does not get lower
 
 	mu      sync.Mutex
 	allowed float64 // how much longer things may take, 0.1 for 10%
@@ -271,6 +272,6 @@ func (g *governor) adjust(without []float64, took, rate float64, limited bool, o
 	default:
 		g.rate = max(g.rate, min(2*g.rate, 4*rate)) // it does not help to allow more than what is possible
 	}
-	g.rate = max(g.rate, minStep)
+	g.rate = max(g.rate, minStep, g.least)
 	slog.Debug("speed of background work", "was", int64(was), "is", int64(g.rate), "real", int64(rate), "slower", slower, "allowed", allowed, "limited", limited)
 }
