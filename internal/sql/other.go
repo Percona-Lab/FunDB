@@ -350,8 +350,6 @@ func ddlError(err error, schema, name string) error {
 		return mysql.NewError(1347, "'"+schema+"."+name+"' is not BASE TABLE")
 	case errors.Is(err, store.ErrIndexExists):
 		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
-	case errors.Is(err, store.ErrTableTooBig):
-		return unsupported("this change of a table with more than a few megabytes of data")
 	case errors.Is(err, store.ErrLogCopying):
 		return mysql.NewError(mysql.ER_LOCK_WAIT_TIMEOUT, "Table '"+name+"' is being copied to the binary log; try again when @@fundb_binlog is ON")
 	case errors.Is(err, store.ErrNoIndex):

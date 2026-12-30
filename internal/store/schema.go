@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -198,6 +199,8 @@ type Table struct {
 	ForeignKeys  []*ForeignKey `json:"foreign_keys,omitempty"`
 	// Triggers with the same time and event run in this order.
 	Triggers []*Trigger `json:"triggers,omitempty"`
+	// Rewrite is set while the rows are being copied to a new table.
+	Rewrite *Rewrite `json:"rewrite,omitempty"`
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`
@@ -254,7 +257,7 @@ func (t *Table) InPrimaryKey(i int) bool { return t.inPK[i] }
 
 // bind fills in the derived fields after the definition is decoded.
 func (t *Table) bind(ks keyspace, schema, name string) {
-	t.Schema, t.Name = schema, name
+	t.Schema, t.Name, t.initial = schema, name, nil
 	t.rowPrefix = ks.rows(t.ID)
 	t.bigPrefix = ks.big(t.ID)
 	t.autoKey = ks.autoIncrement(t.ID)
@@ -301,9 +304,22 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 }
 
 // Bound returns a new definition so that its columns can be looked up.
-func (t Table) Bound(schema, name string) *Table {
-	t.bind("", schema, name)
-	return &t
+func (t *Table) Bound(schema, name string) *Table {
+	def := t.copied()
+	def.bind("", schema, name)
+	return def
+}
+
+// copied returns a copy that can be bound. Definitions in the catalog are used by
+// many transactions at a time, so what bind changes must not be shared.
+func (t *Table) copied() *Table {
+	def := *t
+	def.Indexes = make([]*Index, len(t.Indexes))
+	for i, ix := range t.Indexes {
+		x := *ix
+		def.Indexes[i] = &x
+	}
+	return &def
 }
 
 // Schema is a MySQL database.
@@ -315,10 +331,14 @@ type Schema struct {
 	Routines map[string]*Routine `json:"-"` // see Catalog.Routine
 }
 
-// Catalog is an immutable snapshot of every schema, valid as long as the
-// cluster's metadata version equals the one it was loaded at.
+// Catalog is an immutable snapshot of every schema, valid as long as own is the
+// keyspace's version.
 type Catalog struct {
-	version []byte
+	// version is a metadata version of the cluster at which the catalog was
+	// valid. It comes with every transaction, but changes with the definitions
+	// of other keyspaces too.
+	version atomic.Pointer[[]byte]
+	own     []byte
 	Schemas map[string]*Schema
 	// Accounts are in the order in which they apply to clients.
 	Accounts []*Account
@@ -349,6 +369,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 // so that several FunDB instances, or other layers, can share a cluster.
 //
 //	(ks, "m", "id")                         next object id
+//	(ks, "m", "v")                          changes with every definition
 //	(ks, "m", "s", schema)                  schema marker
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
@@ -356,6 +377,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
 //	(ks, "o", ...)                          binary log, see binlog.go
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value
+//	(ks, "w", tableID, ...)                 work on a table, see rewrite.go and backfill
 //	(ks, "r", tableID, pk...)               row
 //	(ks, "b", tableID, pk..., n)            n-th part of a large row
 //	(ks, "i", tableID, indexID, cols..., pk...)  non-unique index entry
@@ -367,13 +389,16 @@ func (k keyspace) key(e ...tuple.TupleElement) fdb.Key {
 }
 
 func (k keyspace) nextID() fdb.Key                { return k.key("m", "id") }
+func (k keyspace) version() fdb.Key               { return k.key("m", "v") }
 func (k keyspace) schemas() fdb.Key               { return k.key("m", "s") }
 func (k keyspace) schema(s string) fdb.Key        { return k.key("m", "s", s) }
 func (k keyspace) tables() fdb.Key                { return k.key("m", "t") }
 func (k keyspace) table(s, t string) fdb.Key      { return k.key("m", "t", s, t) }
 func (k keyspace) autoIncrement(id int64) fdb.Key { return k.key("a", id) }
 func (k keyspace) name(n string) fdb.Key          { return k.key("l", n) }
-func (k keyspace) nothing() fdb.Key               { return k.key("n") } // never read or set
+func (k keyspace) peers() fdb.Key                 { return k.key("v") }
+func (k keyspace) job(id int64) []byte            { return k.key("w", id) } // see rewrite.go
+func (k keyspace) nothing() fdb.Key               { return k.key("n") }     // never read or set
 func (k keyspace) rows(id int64) []byte           { return k.key("r", id) }
 func (k keyspace) big(id int64) []byte            { return k.key("b", id) }
 func (k keyspace) index(id, ix int64) []byte      { return k.key("i", id, ix) }

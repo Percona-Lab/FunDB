@@ -634,6 +634,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			}
 		}
 		return fixed(emptyInformation["VIEWS"], rows), nil
+	case "FUNDB_TENANTS":
+		return s.session.tenantList()
+	case "FUNDB_TENANT_USAGE":
+		return s.session.tenantUsage()
 	case "PROCESSLIST":
 		return fixed("ID# USER HOST DB COMMAND TIME# STATE INFO", s.session.processes(true)), nil
 	case "ENGINES":

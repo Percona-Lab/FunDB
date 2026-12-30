@@ -163,6 +163,9 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 	if expired && !c.HasCapability(canHandleExpired) {
 		return mysql.NewError(mysql.ER_MUST_CHANGE_PASSWORD_LOGIN, "Your password has expired. To log in you must change it using a client that supports expired passwords.")
 	}
+	if m := p.server.settings.Meter; m != nil && !m.MayConnect(p.server.settings.Connections()) {
+		return mysql.NewDefaultError(mysql.ER_CON_COUNT_ERROR)
+	}
 	l.session.SignIn(sql.Login{User: l.user, Host: l.host, Account: a.Name, Expired: expired})
 	return nil
 }

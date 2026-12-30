@@ -11,9 +11,9 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 )
 
-// Row locks make transactions of this server wait for each other instead of
-// conflicting. They are a courtesy only: whether a transaction may commit is
-// decided by FoundationDB, which also sees the transactions of other servers.
+// Row locks make transactions wait for each other instead of conflicting. They
+// are a courtesy only: whether a transaction may commit is decided by
+// FoundationDB. So nothing is wrong if a lock is lost, or held twice.
 
 // Errors of statements that wait for row locks.
 var (
@@ -28,13 +28,42 @@ var (
 // lockWaitTimeout is the default of MySQL's innodb_lock_wait_timeout.
 const lockWaitTimeout = 50 * time.Second
 
+// LockMode is how transactions deal with others that change the same rows.
+type LockMode int8
+
+const (
+	// LockLocal makes them wait for those of the same server.
+	LockLocal LockMode = iota
+	// LockOptimistic never waits: of two transactions the second to commit
+	// fails.
+	LockOptimistic
+	// LockPessimistic makes them wait for those of all servers; see Peers.
+	LockPessimistic
+)
+
+// txnID identifies a transaction among those of all servers.
+type txnID struct{ server, number uint64 }
+
+func (a txnID) less(b txnID) bool {
+	return a.server < b.server || a.server == b.server && a.number < b.number
+}
+
+// lockHolder is a transaction, of this server or of another, as the lock table
+// sees it. The table guards everything but id.
+type lockHolder struct {
+	id      txnID
+	locks   []string // keys of locked rows
+	waiting *rowLock
+	victim  bool // of a deadlock
+}
+
 type rowLock struct {
-	owner *Txn
+	owner *lockHolder
 	queue []*lockWaiter
 }
 
 type lockWaiter struct {
-	txn     *Txn
+	holder  *lockHolder
 	granted chan struct{}
 }
 
@@ -56,82 +85,112 @@ func (l *lockTable) slot(key string) *atomic.Int64 {
 	return &l.changed[maphash.String(l.seed, key)%uint64(len(l.changed))]
 }
 
-// acquire locks key for t, which waits for at most one lock at a time.
-func (l *lockTable) acquire(t *Txn, key string, wait bool) (waited bool, err error) {
+var errDeadlock = fdb.Error{Code: ErrNotCommitted}
+
+// request locks key for h, which waits for at most one lock at a time. If
+// somebody else has it, h joins the queue if it is to wait.
+func (l *lockTable) request(h *lockHolder, key string, wait bool) (*rowLock, *lockWaiter, error) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	k := l.locks[key]
 	switch {
 	case k == nil:
-		l.locks[key] = &rowLock{owner: t}
-		t.locks = append(t.locks, key)
-		fallthrough
-	case k.owner == t:
-		l.mu.Unlock()
-		return false, nil
+		l.locks[key] = &rowLock{owner: h}
+		h.locks = append(h.locks, key)
+		return nil, nil, nil
+	case k.owner == h:
+		return nil, nil, nil
 	case !wait:
-		l.mu.Unlock()
-		return false, ErrLockNoWait
+		return nil, nil, ErrLockNoWait
 	}
 	for o := k.owner; o.waiting != nil; {
-		if o = o.waiting.owner; o == t {
-			l.mu.Unlock()
-			t.victim = true
-			return false, fdb.Error{Code: ErrNotCommitted} // deadlock
+		if o = o.waiting.owner; o == h {
+			h.victim = true
+			return nil, nil, errDeadlock
 		}
 	}
-	w := &lockWaiter{t, make(chan struct{})}
+	w := &lockWaiter{h, make(chan struct{})}
 	k.queue = append(k.queue, w)
-	t.waiting = k
-	l.mu.Unlock()
-
-	limit := t.LockWait
-	if limit == 0 {
-		limit = lockWaitTimeout
-	}
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-w.granted:
-	case <-timer.C:
-		if err := l.giveUp(t, k, w); err != nil {
-			return true, ErrLockTimeout
-		}
-	case <-t.Stop:
-		if err := l.giveUp(t, k, w); err != nil {
-			return true, ErrInterrupted
-		}
-	}
-	t.locks = append(t.locks, key)
-	return true, nil
+	h.waiting = k
+	return k, w, nil
 }
 
-// giveUp ends waiting, unless the lock was granted in the last moment.
-func (l *lockTable) giveUp(t *Txn, k *rowLock, w *lockWaiter) error {
+// limits is what ends waiting for a lock.
+type limits struct {
+	wait       time.Duration
+	stop, gone <-chan struct{}
+	// circle, if not nil, looks for a deadlock among several servers.
+	circle func() bool
+}
+
+// How long to wait before looking for a deadlock, and until the next time.
+const (
+	firstCircle = 30 * time.Millisecond
+	nextCircle  = 500 * time.Millisecond
+)
+
+// wait returns when h has the lock or gives up.
+func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) error {
+	if end.wait == 0 {
+		end.wait = lockWaitTimeout
+	}
+	timer := time.NewTimer(end.wait)
+	defer timer.Stop()
+	var look <-chan time.Time
+	if end.circle != nil {
+		t := time.NewTimer(firstCircle)
+		defer t.Stop()
+		look = t.C
+	}
+	why := error(nil)
+	for why == nil {
+		select {
+		case <-w.granted:
+			return nil
+		case <-timer.C:
+			why = ErrLockTimeout
+		case <-end.stop:
+			why = ErrInterrupted
+		case <-end.gone:
+			why = ErrInterrupted
+		case <-look:
+			if end.circle() {
+				why = errDeadlock
+			}
+			look = time.After(nextCircle)
+		}
+	}
+	// Unless the lock was granted in the last moment:
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if k.owner == t {
+	if k.owner == h {
 		return nil
 	}
 	k.queue = slices.DeleteFunc(k.queue, func(o *lockWaiter) bool { return o == w })
-	t.waiting = nil
-	return ErrInterrupted
+	h.waiting = nil
+	h.victim = why == errDeadlock
+	return why
 }
 
-// release passes on t's locks. version is that of its commit, or 0.
-func (l *lockTable) release(t *Txn, version int64) {
-	if len(t.locks) == 0 {
-		return
+// acquire locks key for h, waiting if need be.
+func (l *lockTable) acquire(h *lockHolder, key string, wait bool, end limits) (waited bool, err error) {
+	k, w, err := l.request(h, key, wait)
+	if w == nil {
+		return false, err
 	}
-	if version > 0 {
-		for _, key := range t.locks {
+	return true, l.wait(h, k, w, end)
+}
+
+// release passes on h's locks. version is that of its commit, or 0.
+func (l *lockTable) release(h *lockHolder, version int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, key := range h.locks {
+		if version > 0 {
 			s := l.slot(key)
 			for v := s.Load(); v < version && !s.CompareAndSwap(v, version); v = s.Load() {
 			}
 		}
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, key := range t.locks {
 		k := l.locks[key]
 		if len(k.queue) == 0 {
 			delete(l.locks, key)
@@ -139,22 +198,107 @@ func (l *lockTable) release(t *Txn, version int64) {
 		}
 		w := k.queue[0]
 		k.queue = k.queue[1:]
-		k.owner, w.txn.waiting = w.txn, nil
+		k.owner, w.holder.waiting = w.holder, nil
+		w.holder.locks = append(w.holder.locks, key)
 		close(w.granted)
 	}
-	t.locks = nil
+	h.locks = nil
+}
+
+// acquire locks the row with the given key in the way of t's lock mode. It
+// returns the version of the last commit that is known to have changed it.
+func (t *Txn) acquire(key string, wait bool) (waited bool, changed int64, err error) {
+	switch {
+	case t.LockMode == LockOptimistic:
+		return false, 0, nil
+	case t.sharesLocks():
+		return t.db.peers.acquire(t, lockName(key), wait)
+	}
+	waited, err = t.db.locks.acquire(&t.held, key, wait, limits{wait: t.LockWait, stop: t.Stop})
+	return waited, t.db.locks.slot(key).Load(), err
+}
+
+// unlock gives up all row locks. version is that of t's commit, or 0.
+func (t *Txn) unlock(version int64) {
+	if len(t.held.locks) > 0 {
+		t.db.locks.release(&t.held, version)
+	}
+	if len(t.asked) > 0 {
+		for _, p := range t.asked {
+			p.release(t.held.id.number, version)
+		}
+		t.asked = nil
+	}
+	t.held.victim = false
 }
 
 // lockRow locks a row that the statement is about to read or has just read.
 func (t *Txn) lockRow(key fdb.Key, wait bool) error {
-	if _, err := t.db.locks.acquire(t, string(key), wait); err != nil {
+	_, changed, err := t.acquire(string(key), wait)
+	if err != nil {
 		return err
 	}
-	return t.checkStale(key)
+	return t.checkStale(changed)
 }
 
-func (t *Txn) checkStale(key fdb.Key) error {
-	changed := t.db.locks.slot(string(key)).Load()
+// lockNew locks the rows with the given keys, which are to be inserted: whoever
+// has just written one of them decides whether it is a duplicate.
+func (t *Txn) lockNew(keys []fdb.Key) error {
+	if t.sharesLocks() && len(keys) > 1 {
+		for _, a := range t.askLocks(keys) {
+			if !a.taken(t.Stop) {
+				continue
+			}
+			if _, changed, err := t.db.peers.acquire(t, a.name, true); err != nil {
+				return err
+			} else if err := t.checkStale(changed); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, k := range keys {
+		if waited, changed, err := t.acquire(string(k), true); err != nil {
+			return err
+		} else if waited {
+			if err := t.checkStale(changed); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// sharesLocks reports whether t's row locks are those of all servers.
+func (t *Txn) sharesLocks() bool { return t.LockMode == LockPessimistic && t.db.peers != nil }
+
+// askLocks asks for locks of rows that the statement is going to need, so that
+// the questions travel at the same time as each other and as the reads. That is
+// safe because what is read does not depend on when: a change after the
+// transaction's read version is noticed when the lock is there.
+func (t *Txn) askLocks(keys []fdb.Key) []lockAsked {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = lockName(string(k))
+	}
+	return t.db.peers.ask(t, names)
+}
+
+// awaitLock returns when t has a lock that it has asked for.
+func (t *Txn) awaitLock(a lockAsked) error {
+	taken := a.taken(t.Stop)
+	changed := a.q.changed
+	if taken {
+		var err error
+		if _, changed, err = t.db.peers.acquire(t, a.name, true); err != nil {
+			return err
+		}
+	}
+	return t.checkStale(changed)
+}
+
+// checkStale tells whether what was changed at a version is too new for t.
+func (t *Txn) checkStale(changed int64) error {
 	if changed == 0 {
 		return nil
 	}
@@ -177,7 +321,10 @@ func (t *Txn) readVersion() (int64, error) {
 }
 
 // span is a range of keys whose content the transaction relies on.
-type span struct{ begin, end fdb.Key }
+type span struct {
+	begin, end fdb.Key
+	noted      bool // by FoundationDB, when it was read
+}
 
 func (t *Txn) relyOn(s *span) {
 	t.spansMu.Lock()
@@ -212,8 +359,10 @@ func (t *Txn) KeepReads() error {
 		if s.begin == nil {
 			continue // nothing consumed
 		}
-		if err := t.tr.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
-			return err
+		if !s.noted {
+			if err := t.tr.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
+				return err
+			}
 		}
 		if t.keep {
 			t.reads = append(t.reads, s)

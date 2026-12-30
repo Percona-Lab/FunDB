@@ -35,6 +35,19 @@ func (d *DB) allocator(tableID int64) *allocator {
 	return a
 }
 
+// release gives up what is left of the block if it is the last one that was
+// reserved. It returns from where on values are free if stored is the counter.
+func (a *allocator) release(stored uint64) uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.end != stored || a.next == 0 {
+		return stored
+	}
+	free := a.next
+	a.next, a.end = 0, 0
+	return free
+}
+
 // AllocateIDs reserves n consecutive AUTO_INCREMENT values and returns the
 // first. Reservations are not undone when the statement fails.
 func (d *DB) AllocateIDs(t *Table, n uint64) (uint64, error) {

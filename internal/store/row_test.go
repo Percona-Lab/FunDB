@@ -201,3 +201,23 @@ func TestCompareInt(t *testing.T) {
 		t.Error("5 signed differs from 5 unsigned")
 	}
 }
+
+// TestCopiesOfDefinitions checks that binding a copy leaves the original alone,
+// because transactions use it at the same time.
+func TestCopiesOfDefinitions(t *testing.T) {
+	tab, same := testTable(), testTable()
+	one := IntValue(1)
+	for _, x := range []*Table{tab, same} {
+		x.Columns[3].Initial = &one
+		x.bind("ks", "db", "t")
+	}
+	def := tab.Bound("other", "u")
+	def.Columns = append(slices.Clone(def.Columns), &Column{ID: 9, Name: "z", Type: IntType, Initial: &one})
+	def.bind("elsewhere", "other", "u")
+	if !reflect.DeepEqual(tab, same) {
+		t.Errorf("changed to %+v", tab)
+	}
+	if bytes.Equal(def.Indexes[0].prefix, tab.Indexes[0].prefix) {
+		t.Error("the copy has the same keys")
+	}
+}

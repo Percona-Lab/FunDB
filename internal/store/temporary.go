@@ -32,7 +32,7 @@ func (x *Temporaries) View(c *Catalog) *Catalog {
 	if x.base == c {
 		return x.view
 	}
-	v := &Catalog{version: c.version, Schemas: maps.Clone(c.Schemas), Accounts: c.Accounts, shared: c}
+	v := &Catalog{Schemas: maps.Clone(c.Schemas), Accounts: c.Accounts, shared: c}
 	own := map[string]bool{}
 	for n, t := range x.tables {
 		if !own[n[0]] {

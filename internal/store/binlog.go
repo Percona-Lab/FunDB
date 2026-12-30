@@ -171,10 +171,10 @@ type Describe func(Definition) []Statement
 
 // Logged returns the same database for somebody whose DDL statements are logged
 // as fn describes them.
-func (d *DB) Logged(fn Describe) *DB { return &DB{d.engine, d.guard, fn} }
+func (d *DB) Logged(fn Describe) *DB { return &DB{d.engine, d.guard, fn, d.stopped} }
 
 // quiet is for changes of definitions that replicas need not know about.
-func (d *DB) quiet() *DB { return &DB{d.engine, d.guard, nil} }
+func (d *DB) quiet() *DB { return &DB{d.engine, d.guard, nil, d.stopped} }
 
 // logs reports whether the transaction's changes go to the log.
 func (t *Txn) logs() bool { return t.catalog != nil && t.catalog.Binlog.On && !t.Unlogged }
@@ -710,7 +710,7 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
-			t.catalog = &Catalog{version: c.version, Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s}
+			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s}
 			for _, name := range slices.Sorted(maps.Keys(c.Schemas)) {
 				schema := c.Schemas[name]
 				t.statements = append(t.statements, d.describe(Definition{Kind: SchemaCreated, Schema: name, Collation: schema.Collation})...)

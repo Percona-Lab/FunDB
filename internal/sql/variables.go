@@ -31,12 +31,14 @@ type Settings struct {
 	Memory     int64
 	sessions   sessions
 	counters   *status // see status
-	gate       gate
 	statusOnce sync.Once
 	// AuthPlugin is how new accounts log in unless they say it.
 	AuthPlugin string
 	// Secret is the key for passwords of other servers, nil if there is none.
 	Secret []byte
+
+	// Meter counts and limits what a tenant uses, nil if the server is not for one.
+	Meter *store.Meter
 
 	log      *binlog.Log // see binlog
 	replicas sync.Map    // *Session to replicaHost
@@ -44,6 +46,9 @@ type Settings struct {
 
 // Sessions returns the sessions with a connection.
 func (g *Settings) Sessions() []*Session { return g.sessions.list() }
+
+// Connections returns their number.
+func (g *Settings) Connections() int { return g.sessions.size() }
 
 // sysVar describes a system variable.
 type sysVar struct {
@@ -66,6 +71,12 @@ func plainNumber(n uint64) store.Value {
 // gets near FoundationDB's limits, for loading data with programs that use few
 // large transactions. ROLLBACK then undoes only the last part.
 const bulkLoad = "fundb_bulk_load"
+
+// lockMode is the setting for what happens to transactions that change the same
+// rows; see store.LockMode.
+const lockMode = "fundb_lock_mode"
+
+var lockModes = map[string]store.LockMode{"LOCAL": store.LockLocal, "OPTIMISTIC": store.LockOptimistic, "PESSIMISTIC": store.LockPessimistic}
 
 // MaxAllowedPacket is the largest statement a client may send.
 const MaxAllowedPacket = 64 << 20
@@ -166,6 +177,7 @@ func init() {
 	for _, n := range []string{"warning_count", "error_count"} {
 		sysVars[n] = &sysVar{scope: 's', kind: 'n', fixed: true}
 	}
+	text(lockMode, "PESSIMISTIC")
 	sysVars[bulkLoad] = &sysVar{value: store.IntValue(0), kind: 'b'}
 
 	flag(0, `session_track_state_change xa_detach_on_prepare global_connection_memory_tracking
@@ -612,6 +624,12 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 			return nil
 		}
 		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+	case lockMode:
+		mode := strings.ToUpper(val.String())
+		if _, known := lockModes[mode]; !known {
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+		}
+		val = store.StringValue(mode)
 	case "time_zone":
 		if _, known := zoneNamed(val.String()); !known {
 			return mysql.NewDefaultError(mysql.ER_UNKNOWN_TIME_ZONE, val.String())
@@ -672,6 +690,14 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 		return nil
 	case bulkLoad:
 		s.bulkLoad = val.N != 0
+		return nil
+	case lockMode:
+		mode, known := lockModes[strings.ToUpper(text)]
+		if !known {
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, text)
+		}
+		s.lockMode = mode
+		s.settings[name] = store.StringValue(strings.ToUpper(text))
 		return nil
 	case "sql_log_bin":
 		if s.txn != nil {

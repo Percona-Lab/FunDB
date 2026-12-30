@@ -58,7 +58,7 @@ func (s *Session) working(query string) func() {
 		s.activity.Store(nil)
 		running.Add(-1)
 		if !s.large.Swap(false) {
-			s.global.gate.small.Add(int64(time.Since(begin)))
+			processors.small.Add(int64(time.Since(begin)))
 		}
 	}
 }

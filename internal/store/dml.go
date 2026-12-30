@@ -102,6 +102,26 @@ type Rows struct {
 	seen int
 
 	space Space[Value] // if all rows are needed
+
+	rows, size int64 // for the tenant's usage, not yet added
+}
+
+// count notes that so many bytes were read for a row.
+func (r *Rows) count(size int) {
+	if r.tx.db.usage == nil {
+		return
+	}
+	r.rows++
+	if r.size += int64(size); r.it == nil || r.size > 32<<10 {
+		r.settle()
+	}
+}
+
+func (r *Rows) settle() {
+	if r.rows > 0 {
+		r.tx.db.countRows(r.rows, r.size)
+		r.rows, r.size = 0, 0
+	}
 }
 
 // Space provides memory for slices that are all needed for the same time: for more
@@ -132,11 +152,16 @@ func (s *Space[T]) Clone(list []T) []T {
 type pendingRow struct {
 	entry fdb.Key // in the index
 	key   fdb.Key
-	val   fdb.FutureByteSlice
+	val   fdb.FutureByteSlice // nil: got is the value
+	got   []byte
+	lock  *lockAsked // nil if it was not asked for yet
+	// locked is set if the row is locked, and the transaction relies on it.
+	locked bool
 }
 
-// view returns where to read. Locking reads are snapshot reads for
-// FoundationDB too, because KeepReads adds what they consumed.
+// view returns where to read ranges. Locking reads are snapshot reads for
+// FoundationDB too, because KeepReads adds what they consumed. Reads of single
+// keys are not: FoundationDB notes those by itself, at less cost.
 func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
 	if locking {
 		return t.tr.Snapshot(), nil
@@ -149,7 +174,10 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 	t.use(tab)
 	k := tab.keyFor(nil, pk)
 	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
-	if o.Lock {
+	var asked *lockAsked
+	if o.Lock && !o.NoWait && t.sharesLocks() {
+		asked = &t.askLocks([]fdb.Key{k})[0]
+	} else if o.Lock {
 		if rows.err = t.lockRow(k, !o.NoWait); rows.err != nil {
 			if o.Skip && errors.Is(rows.err, ErrLockNoWait) {
 				rows.err = nil
@@ -161,11 +189,18 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 	if rows.err = err; err != nil {
 		return rows
 	}
-	if o.Locking {
-		t.relyOn(&span{k, after(k)})
-	}
 	rows.view = view
-	rows.pending = []pendingRow{{nil, k, view.Get(k)}}
+	t.db.countRequests(1)
+	if asked != nil {
+		rows.pending = []pendingRow{{key: k, val: view.Get(k), lock: asked}}
+	} else if o.Locking {
+		// FoundationDB notes this read by itself, which is cheaper than
+		// telling it afterwards.
+		t.relyOn(&span{begin: k, end: after(k), noted: true})
+		rows.pending = []pendingRow{{key: k, val: t.tr.Get(k), locked: true}}
+	} else {
+		rows.pending = []pendingRow{{key: k, val: view.Get(k)}}
+	}
 	return rows
 }
 
@@ -190,6 +225,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 		t.relyOn(rows.span)
 	}
 	rows.view = view
+	t.db.countRequests(1)
 	rows.it = view.GetRange(r, opts).Iterator()
 	return rows
 }
@@ -224,6 +260,22 @@ func (r *Rows) Next() (Row, error) {
 	}
 }
 
+// asksAhead reports whether the locks of all rows of a scan are asked for before
+// they are needed, so that not every row has to wait for an answer.
+func (r *Rows) asksAhead() bool {
+	return r.opts.Lock && !r.opts.NoWait && !r.opts.Partial && r.tx.sharesLocks()
+}
+
+func (r *Rows) askLocks() {
+	keys := make([]fdb.Key, len(r.pending))
+	for i, p := range r.pending {
+		keys[i] = p.key
+	}
+	for i, a := range r.tx.askLocks(keys) {
+		r.pending[i].lock = &a
+	}
+}
+
 func (r *Rows) next() (Row, error) {
 	if r.err != nil {
 		return nil, r.err
@@ -231,11 +283,26 @@ func (r *Rows) next() (Row, error) {
 	for !r.drained && (r.index == nil || r.opts.KeysOnly || len(r.pending) == 0) {
 		if !r.it.Advance() {
 			r.drained = true
+			r.settle()
 			break
 		}
 		kv, err := r.it.Get()
 		if err != nil {
 			return nil, err
+		}
+		if r.index == nil && r.asksAhead() {
+			r.pending = append(r.pending, pendingRow{entry: kv.Key, key: kv.Key, got: kv.Value})
+			for len(r.pending) < readAhead {
+				if r.drained = !r.it.Advance(); r.drained {
+					break
+				}
+				if kv, err = r.it.Get(); err != nil {
+					return nil, err
+				}
+				r.pending = append(r.pending, pendingRow{entry: kv.Key, key: kv.Key, got: kv.Value})
+			}
+			r.askLocks()
+			break
 		}
 		if r.index == nil {
 			r.consumed(kv.Key)
@@ -244,7 +311,7 @@ func (r *Rows) next() (Row, error) {
 					return nil, err
 				}
 				if r.opts.Skip {
-					r.tx.relyOn(&span{kv.Key, after(kv.Key)})
+					r.tx.relyOn(&span{begin: kv.Key, end: after(kv.Key)})
 				}
 			}
 			return r.decode(kv.Key, kv.Value)
@@ -252,9 +319,10 @@ func (r *Rows) next() (Row, error) {
 		key, row, err := r.table.decodeIndexEntry(r.index, kv, r.opts.KeysOnly)
 		if err != nil || row != nil {
 			r.consumed(kv.Key)
+			r.count(len(kv.Key) + len(kv.Value))
 			return row, err
 		}
-		r.pending = append(r.pending, pendingRow{kv.Key, key, r.view.Get(key)})
+		r.pending = append(r.pending, pendingRow{entry: kv.Key, key: key, val: r.view.Get(key)})
 		ahead := readAhead
 		if r.opts.Partial {
 			ahead = 8
@@ -270,7 +338,11 @@ func (r *Rows) next() (Row, error) {
 			if key, _, err = r.table.decodeIndexEntry(r.index, kv, false); err != nil {
 				return nil, err
 			}
-			r.pending = append(r.pending, pendingRow{kv.Key, key, r.view.Get(key)})
+			r.pending = append(r.pending, pendingRow{entry: kv.Key, key: key, val: r.view.Get(key)})
+		}
+		r.tx.db.countRequests(int64(len(r.pending)))
+		if r.asksAhead() {
+			r.askLocks()
 		}
 	}
 	if len(r.pending) == 0 {
@@ -281,21 +353,30 @@ func (r *Rows) next() (Row, error) {
 	}
 	p := r.pending[0]
 	r.pending = r.pending[1:]
-	if r.opts.Locking {
+	if r.opts.Locking && !p.locked {
 		r.consumed(p.entry)
 		if r.opts.Lock {
-			if err := r.tx.lockRow(p.key, !r.opts.NoWait); err != nil {
+			var err error
+			if p.lock != nil {
+				err = r.tx.awaitLock(*p.lock)
+			} else {
+				err = r.tx.lockRow(p.key, !r.opts.NoWait)
+			}
+			if err != nil {
 				if !r.opts.Skip {
-					r.tx.relyOn(&span{p.key, after(p.key)})
+					r.tx.relyOn(&span{begin: p.key, end: after(p.key)})
 				}
 				return nil, err
 			}
 		}
-		r.tx.relyOn(&span{p.key, after(p.key)})
+		r.tx.relyOn(&span{begin: p.key, end: after(p.key)})
 	}
-	v, err := p.val.Get()
-	if err != nil {
-		return nil, err
+	v := p.got
+	if p.val != nil {
+		var err error
+		if v, err = p.val.Get(); err != nil {
+			return nil, err
+		}
 	}
 	if v == nil {
 		if r.index != nil {
@@ -311,6 +392,7 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.count(len(key) + len(val))
 	n := len(r.table.Columns)
 	if r.opts.All {
 		return r.table.decodeRow(r.space.Make(n), key, val, r.opts.Columns)
@@ -357,6 +439,9 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 			b.put(tab.partKey(k, i), nil)
 		}
 	}
+	if tab.Rewrite != nil {
+		b.put(b.tx.db.touched(tab, k), newMark())
+	}
 	b.changes = append(b.changes, rowChange{tab, k, row, old, added(old, row)})
 }
 
@@ -377,24 +462,24 @@ type uniqueCheck struct {
 }
 
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
-	b.tx.relyOn(&span{k, after(k)})
-	return uniqueCheck{ix, k, b.tx.tr.Snapshot().Get(k)}
+	b.tx.relyOn(&span{begin: k, end: after(k), noted: true})
+	b.tx.db.countRequests(1)
+	return uniqueCheck{ix, k, b.tx.tr.Get(k)}
 }
 
 // Insert adds rows, failing on the first duplicate key.
 func (b *Batch) Insert(tab *Table, rows []Row) error {
 	// Send all uniqueness reads first so that they run in parallel.
 	checks := make([][]uniqueCheck, len(rows))
+	keys := make([]fdb.Key, len(rows))
 	for i, row := range rows {
-		k := tab.RowKey(row)
-		// Whoever has just written this row decides whether it is a duplicate.
-		if waited, err := b.tx.db.locks.acquire(b.tx, string(k), true); err != nil {
-			return err
-		} else if waited {
-			if err := b.tx.checkStale(k); err != nil {
-				return err
-			}
-		}
+		keys[i] = tab.RowKey(row)
+	}
+	if err := b.tx.lockNew(keys); err != nil {
+		return err
+	}
+	for i, row := range rows {
+		k := keys[i]
 		checks[i] = append(checks[i], b.check(nil, k))
 		for _, ix := range tab.Indexes {
 			if k, _, unique := tab.indexEntry(ix, row); unique {
@@ -482,7 +567,7 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 		if v, ok := b.overlay[string(k)]; ok {
 			return v, nil
 		}
-		b.tx.relyOn(&span{k, after(k)})
+		b.tx.relyOn(&span{begin: k, end: after(k)})
 		return view.Get(k).Get()
 	}
 	keys := []fdb.Key{tab.RowKey(row)}
@@ -651,9 +736,12 @@ func (d *DB) Orphans() (n int, err error) {
 		for _, s := range c.Schemas {
 			for _, t := range s.Tables {
 				known[t.ID] = true
+				if t.Rewrite != nil {
+					known[t.Rewrite.ID] = true
+				}
 			}
 		}
-		for _, kind := range []string{"r", "b", "i", "c", "p"} {
+		for _, kind := range []string{"r", "b", "i", "c", "p", "w"} {
 			prefix := d.ks.key(kind)
 			kvs, err := tx.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 			if err != nil {

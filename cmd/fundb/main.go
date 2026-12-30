@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -44,6 +45,9 @@ func run() error {
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
 	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
 	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
+	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
+	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
+	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too, each on its own port: all, or names separated by commas (default none)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
@@ -86,20 +90,25 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	s, err := fundb.New(db, *authPlugin, tlsConfig)
-	if err != nil {
-		return err
-	}
-	s.Memory = *memory
+	var sealing []byte
 	if *secret != "" {
-		b, err := os.ReadFile(*secret)
-		if err != nil {
+		if sealing, err = os.ReadFile(*secret); err != nil {
 			return err
 		}
-		if len(b) < 16 {
+		if len(sealing) < 16 {
 			return errors.New("-secret-file needs at least 16 bytes")
 		}
-		s.Secret = b
+	}
+	serverFor := func(db *store.DB) (*fundb.Server, error) {
+		s, err := fundb.New(db, *authPlugin, tlsConfig)
+		if err == nil {
+			s.Memory, s.Secret = *memory, sealing
+		}
+		return s, err
+	}
+	s, err := serverFor(db)
+	if err != nil {
+		return err
 	}
 	c, err := db.Current()
 	if err != nil {
@@ -115,12 +124,32 @@ func run() error {
 	if admin != nil && len(admin.Hash) == 0 && public {
 		return fmt.Errorf("refusing to listen on %s while %s has no password; set FUNDB_PASSWORD and use -reset-password", *listen, admin.Name)
 	}
+	if *peerListen != "" {
+		if err := join(db, *peerListen, *peerAddress); err != nil {
+			return fmt.Errorf("-peer-listen: %w", err)
+		}
+	}
 	if *debugListen != "" {
 		go func() { slog.Error("debug listener", "error", http.ListenAndServe(*debugListen, nil).Error()) }()
 	}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
+	}
+	done, tenantsDone := make(chan struct{}), make(chan struct{})
+	if *tenants != "" {
+		x := fundb.Tenants{System: db, Host: host, New: serverFor}
+		if *tenants != "all" {
+			x.Only = strings.Split(*tenants, ",")
+		}
+		if *peerListen != "" {
+			if x.Peers, _, err = net.SplitHostPort(cmp.Or(*peerAddress, *peerListen)); err != nil {
+				return err
+			}
+		}
+		go func() { x.Run(done); close(tenantsDone) }()
+	} else {
+		close(tenantsDone)
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -129,7 +158,25 @@ func run() error {
 		l.Close()
 	}()
 	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", sql.Version)
-	return s.Serve(l)
+	err = s.Serve(l)
+	close(done)
+	<-tenantsDone
+	return err
+}
+
+// join lets other servers in. They need an address of this machine.
+func join(db *store.DB, listen, address string) error {
+	l, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	if address == "" {
+		if l.Addr().(*net.TCPAddr).IP.IsUnspecified() {
+			return errors.New("without -peer-address it needs the address of one interface")
+		}
+		address = l.Addr().String()
+	}
+	return db.Join(l, address)
 }
 
 // machineMemory returns how much memory there is, or what the control group

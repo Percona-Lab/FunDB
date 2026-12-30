@@ -220,7 +220,12 @@ func fillLocks(t *testing.T, c *sql.DB) {
 }
 
 // play runs a scenario and returns what each statement returned.
-func play(t *testing.T, c *sql.DB, steps []step) (log []string) {
+func play(t *testing.T, c *sql.DB, steps []step) []string {
+	return playOn(t, func(string) *sql.DB { return c }, steps)
+}
+
+// playOn is play with a server per session.
+func playOn(t *testing.T, server func(session string) *sql.DB, steps []step) (log []string) {
 	type session struct {
 		*sql.Conn
 		result chan string
@@ -229,7 +234,7 @@ func play(t *testing.T, c *sql.DB, steps []step) (log []string) {
 	for _, s := range steps {
 		x := sessions[s.session]
 		if x == nil {
-			conn, err := c.Conn(context.Background())
+			conn, err := server(s.session).Conn(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

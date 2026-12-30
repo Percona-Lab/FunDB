@@ -55,11 +55,19 @@ type DB struct {
 	guard func(*Txn) error
 	// describe, if not nil, tells what the binary log says about them.
 	describe Describe
+	// stopped, if not nil, returns an error once long DDL statements have to end.
+	stopped func() error
 }
 
 // Guarded returns the same database for somebody whose DDL statements are only
 // allowed while guard has no objections.
-func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard, d.describe} }
+func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard, d.describe, d.stopped} }
+
+// Stoppable returns the same database for somebody whose DDL statements end when
+// stopped returns an error.
+func (d *DB) Stoppable(stopped func() error) *DB {
+	return &DB{d.engine, d.guard, d.describe, stopped}
+}
 
 type engine struct {
 	handles []fdb.Database
@@ -69,9 +77,14 @@ type engine struct {
 	catalog atomic.Pointer[Catalog]
 
 	locks    *lockTable
+	peers    *Peers // nil: other servers cannot be asked for locks
 	identity atomic.Pointer[identity]
 
 	nameLocks nameLocks
+
+	// Of a tenant, else nil. closed returns an error if it is not to be used.
+	usage  *Usage
+	closed func(*Txn) error
 
 	statistics sync.Map // table ID -> *statisticsEntry
 
@@ -94,6 +107,8 @@ func Open(o Options) (*DB, error) {
 			n.SetExternalClientLibrary(o.ClientLibrary),
 			n.SetClientThreadsPerVersion(int64(threads)),
 			n.SetDisableLocalClient(),
+			// Otherwise each answer takes a detour through one more thread.
+			n.SetCallbacksOnExternalThreads(),
 		} {
 			if err != nil {
 				return nil, fmt.Errorf("configure FoundationDB client threads: %w", err)
@@ -183,15 +198,15 @@ type Txn struct {
 	started time.Time
 	readAt  int64 // read version, 0 if not known yet
 
-	handle fdb.Database
-	locks  []string // keys of locked rows
+	handle  fdb.Database
+	working bool // on a rewrite
+	held    lockHolder
+	asked   []*peer // servers that have locks of this transaction
 
 	// Stop ends waiting for a lock early, as does LockWait, if it is not 0.
 	Stop     <-chan struct{}
 	LockWait time.Duration
-
-	waiting *rowLock // guarded by the lock table
-	victim  bool     // of a deadlock
+	LockMode LockMode
 
 	spansMu sync.Mutex
 	spans   []*span  // relied on by the current statement
@@ -264,11 +279,20 @@ func (t *Txn) Catalog() (*Catalog, error) {
 		return nil, err
 	}
 	c := t.db.catalog.Load()
-	if c == nil || !bytes.Equal(c.version, v) {
-		if c, err = t.db.loadCatalog(t.tr.Snapshot(), v); err != nil {
+	if c == nil || !bytes.Equal(*c.version.Load(), v) {
+		own, err := t.tr.Snapshot().Get(t.db.ks.version()).Get()
+		if err != nil {
 			return nil, err
 		}
-		t.db.catalog.Store(c)
+		if c != nil && own != nil && bytes.Equal(c.own, own) {
+			c.version.Store(&v) // somebody else's definitions have changed
+		} else {
+			if c, err = t.db.loadCatalog(t.tr.Snapshot(), v); err != nil {
+				return nil, err
+			}
+			c.own = own
+			t.db.catalog.Store(c)
+		}
 	}
 	// After Refresh the catalog may be newer than what was used so far.
 	for _, tab := range t.used {
@@ -290,6 +314,9 @@ func (t *Txn) Commit() error {
 			if tab.Temporary {
 				continue
 			}
+			if tab.Rewrite != nil && tab.Rewrite.Closing && !t.working {
+				return t.awaitRewrite(tab)
+			}
 			if err := t.tr.AddReadConflictKey(t.db.ks.table(tab.Schema, tab.Name)); err != nil {
 				return err
 			}
@@ -303,14 +330,18 @@ func (t *Txn) Commit() error {
 		if err := t.tr.Commit().Get(); err != nil {
 			return err
 		}
-		if len(t.locks) > 0 {
+		if u := t.db.usage; u != nil {
+			u.commits.Add(1)
+			u.written.Add(int64(t.written))
+		}
+		if len(t.held.locks) > 0 || len(t.asked) > 0 {
 			var err error
 			if version, err = t.tr.GetCommittedVersion(); err != nil {
 				return err
 			}
 		}
 	}
-	t.db.locks.release(t, version)
+	t.unlock(version)
 	return nil
 }
 
@@ -330,15 +361,14 @@ func (t *Txn) Close() {
 	if t.split {
 		t.snap.Cancel()
 	}
-	t.db.locks.release(t, 0)
+	t.unlock(0)
 }
 
 // Retry waits as FoundationDB advises after err and restarts the transaction.
 // It returns an error if err is not retryable.
 func (t *Txn) Retry(err fdb.Error) error {
-	if t.victim {
-		t.db.locks.release(t, 0)
-		t.victim = false
+	if t.held.victim {
+		t.unlock(0)
 	}
 	if e := t.tr.OnError(err).Get(); e != nil {
 		return e
@@ -350,7 +380,8 @@ func (t *Txn) Retry(err fdb.Error) error {
 // loadCatalog reads all definitions. It must not make the transaction conflict
 // with every change of any of them: Commit adds the tables that matter.
 func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
-	c := &Catalog{version: version, Schemas: map[string]*Schema{}}
+	c := &Catalog{Schemas: map[string]*Schema{}}
+	c.version.Store(&version)
 	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}
 	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)

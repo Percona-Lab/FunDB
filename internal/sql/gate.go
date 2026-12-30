@@ -21,6 +21,9 @@ type gate struct {
 	turns atomic.Int64 // the largest queries that are running
 }
 
+// processors is the gate of the process, whose servers share the cores.
+var processors gate
+
 const (
 	// largest is from which estimated time in microseconds a query is one of
 	// the largest. Only maxLargest of them run at once: all have to be done
@@ -43,7 +46,7 @@ func (s *Session) queue(cost float64) error {
 }
 
 func (s *Session) takeTurn() bool {
-	g := &s.global.gate
+	g := &processors
 	if g.turns.Add(1) > maxLargest {
 		g.turns.Add(-1)
 		return false
@@ -65,7 +68,7 @@ func (s *Session) waitTurn() error {
 
 func (s *Session) endTurn() {
 	if s.turn {
-		s.global.gate.turns.Add(-1)
+		processors.turns.Add(-1)
 	}
 	s.turn, s.canQueue = false, false
 	s.hurry.Store(false)
@@ -94,7 +97,7 @@ func (g *Settings) limit() int64 {
 	}
 	all := float64(workers())
 	least := max(float64(runtime.GOMAXPROCS(0))/2, 1)
-	return int64(max(all-2*g.gate.load()*2, least))
+	return int64(max(all-2*processors.load()*2, least))
 }
 
 // enter waits until another piece may start. It returns false if done says that
@@ -103,8 +106,8 @@ func (g *Settings) limit() int64 {
 func (s *Session) enter(waiting int64, done func() bool) bool {
 	g := s.global
 	for {
-		if n := g.gate.used.Load(); n-waiting < g.limit() || s.hurry.Load() {
-			if g.gate.used.CompareAndSwap(n, n+1) {
+		if n := processors.used.Load(); n-waiting < g.limit() || s.hurry.Load() {
+			if processors.used.CompareAndSwap(n, n+1) {
 				return true
 			}
 			continue
@@ -116,4 +119,4 @@ func (s *Session) enter(waiting int64, done func() bool) bool {
 	}
 }
 
-func (g *Settings) leave() { g.gate.used.Add(-1) }
+func (g *Settings) leave() { processors.used.Add(-1) }

@@ -1,0 +1,259 @@
+package store
+
+import (
+	"cmp"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+)
+
+// A tenant is a FunDB instance of its own, with its databases, accounts and
+// settings, in the same cluster and maybe the same process as others. It is a
+// keyspace that is listed in the keyspace of the operator's instance:
+//
+//	(ks, "z", "id")                      next tenant id
+//	(ks, "z", "v")                       changes with every change of the list
+//	(ks, "z", "t", id)                   Tenant (JSON)
+//	(ks, "z", "b", id)                   request units that may be used, see usage.go
+//	(ks, "z", "s", id, server)           what a server last told, see usage.go
+//	(ks, "z", "u", id, hour, what)       usage of an hour, added up
+//
+// The name of the keyspace has the tenant's id, which is never used again, so
+// that renaming costs nothing and nobody finds the data of a dropped tenant.
+type Tenant struct {
+	ID      int64        `json:"id"`
+	Name    string       `json:"name"`
+	Port    int          `json:"port"`
+	State   TenantState  `json:"state"`
+	Limits  TenantLimits `json:"limits"`
+	Created time.Time    `json:"created"`
+	Changed time.Time    `json:"changed"` // to State
+}
+
+// TenantState tells what servers do with a tenant.
+type TenantState string
+
+const (
+	TenantActive    TenantState = "ACTIVE"
+	TenantSuspended TenantState = "SUSPENDED" // no connections, the data stays
+	TenantDropping  TenantState = "DROPPING"  // its data is about to be removed
+)
+
+// TenantLimits apply to all servers together. 0 stands for no limit.
+type TenantLimits struct {
+	Connections int   `json:"connections,omitempty"`
+	Storage     int64 `json:"storage,omitempty"` // bytes, one copy
+	Units       int64 `json:"units,omitempty"`   // request units per second
+}
+
+// Errors about tenants.
+var (
+	ErrTenantExists = errors.New("tenant exists")
+	ErrNoTenant     = errors.New("no such tenant")
+	ErrTenantClosed = errors.New("tenant is not active")
+	ErrPortTaken    = errors.New("another tenant has this port")
+)
+
+// dropWait is how long after DROP TENANT its data is removed. By then no server
+// works for it any more.
+const dropWait = 20 * time.Second
+
+func (k keyspace) tenants() fdb.Key        { return k.key("z", "t") }
+func (k keyspace) tenant(id int64) fdb.Key { return k.key("z", "t", id) }
+func (k keyspace) tenantVersion() fdb.Key  { return k.key("z", "v") }
+func (k keyspace) tenantID() fdb.Key       { return k.key("z", "id") }
+
+func (k keyspace) ofTenant(id int64) keyspace { return keyspace(fmt.Sprintf("%s/%d", string(k), id)) }
+
+// Tenants returns the list, ordered by id.
+func (t *Txn) tenants() (list []*Tenant, err error) {
+	kvs, err := t.tr.GetRange(prefixRange(t.db.ks.tenants()), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+	if err != nil {
+		return nil, err
+	}
+	for _, kv := range kvs {
+		x := &Tenant{}
+		if err := json.Unmarshal(kv.Value, x); err != nil {
+			return nil, fmt.Errorf("tenant %s: %w", describe(kv.Key), err)
+		}
+		list = append(list, x)
+	}
+	return list, nil
+}
+
+// Tenants returns all tenants, ordered by id.
+func (d *DB) Tenants() (list []*Tenant, err error) {
+	err = d.update(func(t *Txn) error {
+		list, err = t.tenants()
+		return err
+	})
+	return list, err
+}
+
+func findTenant(list []*Tenant, name string) *Tenant {
+	if i := slices.IndexFunc(list, func(t *Tenant) bool { return strings.EqualFold(t.Name, name) }); i >= 0 {
+		return list[i]
+	}
+	return nil
+}
+
+func (t *Txn) putTenant(x *Tenant) error {
+	b, err := json.Marshal(x)
+	if err == nil {
+		t.set(t.db.ks.tenant(x.ID), b)
+		t.tr.SetVersionstampedValue(t.db.ks.tenantVersion(), make([]byte, 14))
+	}
+	return err
+}
+
+// CreateTenant adds a tenant. If its port is 0, it gets the first free one from
+// firstPort on.
+func (d *DB) CreateTenant(x Tenant, firstPort int) (*Tenant, error) {
+	err := d.update(func(t *Txn) error {
+		list, err := t.tenants()
+		if err != nil {
+			return err
+		}
+		if findTenant(list, x.Name) != nil {
+			return ErrTenantExists
+		}
+		taken := map[int]bool{}
+		for _, o := range list {
+			taken[o.Port] = true
+		}
+		if x.Port != 0 && taken[x.Port] {
+			return ErrPortTaken
+		}
+		port := x.Port
+		for port = cmp.Or(port, firstPort); taken[port]; port++ {
+		}
+		b, err := t.tr.Get(d.ks.tenantID()).Get()
+		if err != nil {
+			return err
+		}
+		if x.ID = 1; len(b) == 8 {
+			x.ID = int64(binary.BigEndian.Uint64(b))
+		}
+		t.set(d.ks.tenantID(), binary.BigEndian.AppendUint64(nil, uint64(x.ID+1)))
+		x.State, x.Created = TenantActive, time.Now().UTC().Truncate(time.Second)
+		x.Changed = x.Created
+		y := x
+		y.Port = port
+		if err = t.putTenant(&y); err == nil {
+			x.Port = port
+		}
+		return err
+	})
+	return &x, err
+}
+
+// ChangeTenant lets fn change a tenant.
+func (d *DB) ChangeTenant(name string, fn func(*Tenant) error) error {
+	return d.update(func(t *Txn) error {
+		list, err := t.tenants()
+		if err != nil {
+			return err
+		}
+		x := findTenant(list, name)
+		if x == nil {
+			return ErrNoTenant
+		}
+		if x.State == TenantDropping {
+			return ErrTenantClosed
+		}
+		was := *x
+		if err := fn(x); err != nil {
+			return err
+		}
+		if o := findTenant(list, x.Name); o != nil && o != x {
+			return ErrTenantExists
+		}
+		if slices.ContainsFunc(list, func(o *Tenant) bool { return o != x && o.Port == x.Port }) {
+			return ErrPortTaken
+		}
+		if x.State != was.State {
+			x.Changed = time.Now().UTC().Truncate(time.Second)
+		}
+		if x.State == TenantDropping {
+			x.Name = fmt.Sprintf("%s (dropped, %d)", x.Name, x.ID) // the name is free
+			x.Port = -int(x.ID)
+		}
+		return t.putTenant(x)
+	})
+}
+
+// Tenant returns a DB for the data of a tenant. Its schema changes fail as soon
+// as the tenant is not active any more.
+func (d *DB) Tenant(id int64) *DB {
+	p := d.Peer()
+	p.ks = d.ks.ofTenant(id)
+	p.usage = &Usage{}
+	key := d.ks.tenant(id)
+	p.closed = func(t *Txn) error {
+		b, err := t.tr.Get(key).Get()
+		if err != nil {
+			return err
+		}
+		x := &Tenant{}
+		if b == nil || json.Unmarshal(b, x) != nil || x.State == TenantDropping {
+			return ErrTenantClosed
+		}
+		return nil
+	}
+	return p
+}
+
+// IsTenant reports whether d is the instance of a tenant.
+func (d *DB) IsTenant() bool { return d.closed != nil }
+
+// CountStatement adds a statement to the usage of a tenant.
+func (d *DB) CountStatement() {
+	if d.usage != nil {
+		d.usage.Statements.Add(1)
+	}
+}
+
+// RemoveDropped removes the data of dropped tenants after a while. Every server
+// may call it.
+func (d *DB) RemoveDropped() error {
+	list, err := d.Tenants()
+	if err != nil {
+		return err
+	}
+	for _, x := range list {
+		if x.State != TenantDropping || time.Since(x.Changed) < dropWait {
+			continue
+		}
+		data := tuple.Tuple{string(d.ks.ofTenant(x.ID))}.Pack()
+		if err := d.update(func(t *Txn) error {
+			t.clearRange(prefixRange(data))
+			t.clear(d.ks.tenant(x.ID))
+			for _, part := range []string{"b", "s"} { // the usage is kept
+				t.clear(d.ks.key("z", part, x.ID))
+				t.clearRange(prefixRange(d.ks.key("z", part, x.ID)))
+			}
+			t.tr.SetVersionstampedValue(d.ks.tenantVersion(), make([]byte, 14))
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TenantKeys counts the keys of a tenant, for tests.
+func (d *DB) TenantKeys(id int64) (n int, err error) {
+	err = d.update(func(t *Txn) error {
+		kvs, err := t.tr.Snapshot().GetRange(prefixRange(tuple.Tuple{string(d.ks.ofTenant(id))}.Pack()), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+		n = len(kvs)
+		return err
+	})
+	return n, err
+}

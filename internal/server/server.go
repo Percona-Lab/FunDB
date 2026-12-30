@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +36,7 @@ type Server struct {
 	logins    sync.Map // net.Conn to *login
 	passwords sync.Map // store.AccountName to remembered
 	settings  sql.Settings
+	closed    atomic.Bool
 }
 
 // New returns a server whose accounts log in with plugin unless they say
@@ -76,6 +78,7 @@ func (s *Server) Serve(l net.Listener) error {
 		s.settings.Secret = sql.SecretKey(s.Secret)
 	}
 	wg.Go(func() { s.settings.MaintainLog(done) })
+	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	for {
 		c, err := l.Accept()
@@ -111,7 +114,7 @@ func (s *Server) handle(nc net.Conn) {
 	}
 	h.conn = conn
 	h.Attach(conn)
-	for !conn.Closed() {
+	for !conn.Closed() && !s.closed.Load() {
 		if err := conn.HandleCommand(); err != nil {
 			return // the client went away
 		}

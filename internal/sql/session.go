@@ -33,8 +33,8 @@ type Session struct {
 	unlogged bool
 	// source is the server_id of the server whose statements this replicates, or 0.
 	source uint32
-	conn     *server.Conn // nil during the handshake
-	parser   *parser.Parser
+	conn   *server.Conn // nil during the handshake
+	parser *parser.Parser
 
 	login      Login
 	acting     identity // whose rights count: those of the account or of a definer
@@ -64,6 +64,7 @@ type Session struct {
 	clock        time.Time              // what SET timestamp made it, or zero
 	global       *Settings
 	bulkLoad     bool
+	lockMode     store.LockMode  // of the next transactions
 	replacing    bool            // CREATE OR REPLACE is running
 	lastValues   map[int64]int64 // of sequences, by the table's id
 	modes        *modes
@@ -195,10 +196,11 @@ func NewSession(db *store.DB, global *Settings) *Session {
 	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
 		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
 		settings: map[string]store.Value{}}
-	s.db = db.Logged(s.logged)
+	s.db = db.Logged(s.logged).Stoppable(s.interrupted)
 	s.parser.SetSQLMode(modes.parser)
 	s.interrupt.Store(newInterrupt())
 	s.isolation = global.value("transaction_isolation").String()
+	s.lockMode = lockModes[global.value(lockMode).String()]
 	if z := global.value("time_zone").String(); z != "SYSTEM" {
 		s.setZone(z)
 	}
@@ -450,6 +452,9 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 		}
 	}()
 	s.count(countQuestions)
+	if err := s.metered(st.node); err != nil {
+		return nil, err
+	}
 	res, err = s.step(st, args, binary)
 	count := uint16(len(s.diag))
 	if s.conn != nil {
@@ -593,7 +598,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return nil, toMySQL(err)
 	}
 	defer tx.Close()
-	tx.Unlogged = s.unlogged
+	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
 	s.canQueue = !st.changes()
 	defer s.endTurn()
 	for try := 1; ; try++ {
@@ -732,7 +737,7 @@ func (s *Session) begin() error {
 		return toMySQL(err)
 	}
 	tx.Several()
-	tx.Unlogged = s.unlogged
+	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
 	s.txn = tx
 	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
 	s.nextReadOnly = false
