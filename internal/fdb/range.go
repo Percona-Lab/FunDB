@@ -1,0 +1,122 @@
+package fdb
+
+// #define FDB_API_VERSION 900
+// #include <foundationdb/fdb_c.h>
+import "C"
+
+// RangeResult is the answer to a read of a range.
+type RangeResult struct {
+	t          *transaction
+	begin, end Key
+	options    RangeOptions
+	snapshot   bool
+	first      *future[part]
+}
+
+// request asks for the keys from begin to end. iteration counts the requests of a
+// read, with which the answers of StreamingModeIterator grow.
+func (t *transaction) request(begin, end Key, o RangeOptions, snapshot bool, iteration int) *future[part] {
+	return ask(t, takePart, func(p *C.FDBTransaction) *C.FDBFuture {
+		// Both ends are what the C library calls "first greater or equal".
+		return C.fdb_transaction_get_range(p, pointer(begin), C.int(len(begin)), 0, 1, pointer(end), C.int(len(end)), 0, 1,
+			C.int(o.Limit), 0, C.FDBStreamingMode(o.Mode-1), C.int(iteration), flag(snapshot), flag(o.Reverse))
+	})
+}
+
+func (t *transaction) getRange(r ExactRange, o RangeOptions, snapshot bool) RangeResult {
+	b, e := r.FDBRangeKeys()
+	x := RangeResult{t: t, begin: b.FDBKey(), end: e.FDBKey(), options: o, snapshot: snapshot}
+	x.first = t.request(x.begin, x.end, o, snapshot, 1)
+	return x
+}
+
+// GetRange reads the keys of a range and their values.
+func (t Transaction) GetRange(r ExactRange, o RangeOptions) RangeResult {
+	return t.getRange(r, o, false)
+}
+
+// GetRange reads the keys of a range and their values.
+func (s Snapshot) GetRange(r ExactRange, o RangeOptions) RangeResult { return s.getRange(r, o, true) }
+
+// GetSliceWithError waits for all of it.
+func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
+	i := r.Iterator()
+	if i.r.options.Mode = StreamingModeWantAll; r.options.Limit != 0 {
+		i.r.options.Mode = StreamingModeExact
+	}
+	var out []KeyValue
+	for i.Advance() {
+		if i.err != nil {
+			return nil, i.err
+		}
+		if out == nil {
+			out = i.kvs
+		} else {
+			out = append(out, i.kvs...)
+		}
+		i.index = len(i.kvs)
+		i.fetch()
+	}
+	return out, nil
+}
+
+// RangeIterator returns one key after the other while the next ones are on their
+// way.
+type RangeIterator struct {
+	r         RangeResult // what is left to read
+	next      *future[part]
+	iteration int
+	kvs       []KeyValue
+	more      bool
+	index     int
+	done      bool
+	err       error
+}
+
+// Iterator returns an iterator from the beginning.
+func (r RangeResult) Iterator() *RangeIterator {
+	return &RangeIterator{r: r, next: r.first, iteration: 1}
+}
+
+// Advance is to be called before each Get. It returns false at the end.
+func (i *RangeIterator) Advance() bool {
+	if i.done {
+		return false
+	}
+	if i.next == nil {
+		return true
+	}
+	p, err := i.next.Get()
+	i.kvs, i.more, i.err, i.index, i.next = p.kvs, p.more, err, 0, nil
+	return i.err != nil || len(i.kvs) > 0
+}
+
+// fetch asks for more once all of an answer was used.
+func (i *RangeIterator) fetch() {
+	if !i.more || i.index == i.r.options.Limit {
+		i.done = true
+		return
+	}
+	if i.r.options.Limit > 0 {
+		i.r.options.Limit -= i.index
+	}
+	if last := i.kvs[i.index-1].Key; i.r.options.Reverse {
+		i.r.end = last
+	} else {
+		i.r.begin = after(last)
+	}
+	i.iteration++
+	i.next = i.r.t.request(i.r.begin, i.r.end, i.r.options, i.r.snapshot, i.iteration)
+}
+
+// Get returns the next key and value, after Advance has returned true.
+func (i *RangeIterator) Get() (kv KeyValue, err error) {
+	if i.err != nil {
+		return kv, i.err
+	}
+	kv = i.kvs[i.index]
+	if i.index++; i.index == len(i.kvs) {
+		i.fetch()
+	}
+	return kv, nil
+}

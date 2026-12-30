@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // DuplicateKeyError reports a primary or unique key violation.

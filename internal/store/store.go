@@ -12,8 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // APIVersion is the FoundationDB API version FunDB is written against.
@@ -121,7 +122,7 @@ func Open(o Options) (*DB, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open FoundationDB cluster: %w", err)
 		}
-		if err := h.Options().SetTransactionTimeout(transactionTimeoutMillis); err != nil {
+		if err := h.SetTransactionTimeout(transactionTimeoutMillis); err != nil {
 			return nil, err
 		}
 		d.handles = append(d.handles, h)
@@ -350,10 +351,7 @@ func (t *Txn) Commit() error {
 func (t *Txn) Spent() bool { return t.written > 1<<20 || time.Since(t.started) > time.Second }
 
 // Rollback abandons the transaction.
-func (t *Txn) Rollback() {
-	t.tr.Cancel()
-	t.Close()
-}
+func (t *Txn) Rollback() { t.Close() }
 
 // Close gives up what an ended transaction still holds.
 func (t *Txn) Close() {
@@ -361,6 +359,7 @@ func (t *Txn) Close() {
 	if t.split {
 		t.snap.Cancel()
 	}
+	t.tr.Cancel()
 	t.unlock(0)
 }
 

@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/server"
 	"github.com/go-mysql-org/go-mysql/stmt"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 

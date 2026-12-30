@@ -13,8 +13,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // The binary log lets MySQL servers replicate from FunDB. Every transaction

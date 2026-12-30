@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Row locks make transactions wait for each other instead of conflicting. They

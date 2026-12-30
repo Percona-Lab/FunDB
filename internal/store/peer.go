@@ -16,8 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Peers lets the servers of a keyspace share row locks. Each lock belongs to

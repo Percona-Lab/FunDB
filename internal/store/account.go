@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Privilege is a set of MySQL's static privileges, in the order in which SHOW

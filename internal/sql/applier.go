@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/go-mysql-org/go-mysql/client"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 

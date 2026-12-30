@@ -10,9 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/go-mysql-org/go-mysql/mysql"
 
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 

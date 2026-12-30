@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Servers that rewrite a table or build an index give a sign of life with every

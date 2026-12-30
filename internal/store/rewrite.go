@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Rewrite is a change of a table that converts all its rows while the table

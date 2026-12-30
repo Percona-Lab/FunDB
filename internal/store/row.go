@@ -9,8 +9,9 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Row holds one value per table column, in column order.

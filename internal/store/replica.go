@@ -6,9 +6,10 @@ import (
 	"errors"
 	"hash/crc32"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"github.com/google/uuid"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Replicating from a MySQL server is the job of one FunDB server at a time, but

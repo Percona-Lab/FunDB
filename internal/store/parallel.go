@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"slices"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // maxParts is how many parts statistics divide a table into.

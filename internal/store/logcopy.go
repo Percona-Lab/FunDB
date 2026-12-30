@@ -4,7 +4,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // The binary log can begin with the data that exists already, so that an empty

@@ -6,8 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
 // Locks on names (GET_LOCK) hold for all servers. Each is a key with its owner

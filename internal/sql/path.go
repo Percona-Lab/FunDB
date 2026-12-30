@@ -7,8 +7,7 @@ import (
 
 	"github.com/pingcap/tidb/pkg/parser/opcode"
 
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
-
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 

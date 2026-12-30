@@ -1,6 +1,6 @@
 package store
 
-import "github.com/apple/foundationdb/bindings/go/src/fdb"
+import "github.com/Percona-Lab/FunDB/internal/fdb"
 
 // Mark is a point in a transaction to which it can go back.
 type Mark struct{ log, changes, written int }
