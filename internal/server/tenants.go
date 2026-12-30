@@ -68,6 +68,7 @@ const (
 	tenantsEvery = time.Second
 	meterEvery   = 200 * time.Millisecond
 	cleanEvery   = 10 * time.Second
+	promoteEvery = 2 * time.Second
 )
 
 // Run serves until done is closed.
@@ -85,6 +86,22 @@ func (x *Tenants) Run(done <-chan struct{}) {
 		x.mu.Unlock()
 		wg.Wait()
 	}()
+	wg := sync.WaitGroup{}
+	defer wg.Wait()
+	wg.Go(func() {
+		t := time.NewTicker(promoteEvery)
+		defer t.Stop()
+		for {
+			if err := x.System.PromoteBranches(done); err != nil {
+				slog.Warn("cannot promote a branch", "error", err)
+			}
+			select {
+			case <-t.C:
+			case <-done:
+				return
+			}
+		}
+	})
 	cleaned := time.Now()
 	for {
 		if err := x.look(); err != nil {
@@ -149,6 +166,9 @@ func (x *Tenants) look() error {
 		case <-r.ready:
 			if r.err == nil {
 				r.server.settings.Meter.SetLimits(t.Limits)
+				if t.Branch == nil && r.server.DB.IsBranch() {
+					r.server.DB.Detach()
+				}
 			}
 		default:
 		}

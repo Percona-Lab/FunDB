@@ -34,7 +34,7 @@ func freePort(t *testing.T) int {
 }
 
 // operating is the server that operators started last.
-var operating *server.Server
+var operating atomic.Pointer[server.Server]
 
 // operators starts processes that serve an operator's instance and its tenants.
 // The second one listens for tenants on another address of this machine.
@@ -69,7 +69,7 @@ func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net
 		}
 		t.Cleanup(func() { c.Close() })
 		list = append(list, c)
-		operating = s
+		operating.Store(s)
 		addresses = append(addresses, l.Addr().(*net.TCPAddr))
 	}
 	return list, system, addresses
@@ -176,7 +176,7 @@ func TestTenants(t *testing.T) {
 	}
 
 	// Agents of a tenant.
-	mcpAt := httptest.NewServer((&agents.HTTP{Dial: operating.Dial, Version: "test"}).Handler())
+	mcpAt := httptest.NewServer((&agents.HTTP{Dial: operating.Load().Dial, Version: "test"}).Handler())
 	defer mcpAt.Close()
 	if a, err := agentAt(t, mcpAt.URL+"/mcp/Store", "ann", "one"); err != nil {
 		t.Error(err)
@@ -202,7 +202,7 @@ func TestTenants(t *testing.T) {
 	want(t, op, []string{}, "SHOW GLOBAL STATUS LIKE 'Fundb\\_tenant%'")
 	exec(t, own, "CREATE USER plain IDENTIFIED BY 'pw'")
 	w := httptest.NewRecorder()
-	(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	for _, line := range []string{"fundb_database_available 1", `fundb_tenant_max_connections{tenant="news site"} 3`, `fundb_tenant_active{tenant="store"} 1`,
 		`fundb_tenant_statements_total{tenant="store"} `, `fundb_connections_total{tenant="news site"} `, `fundb_connections_total{tenant=""} `, `process_resident_memory_bytes `} {
 		if !strings.Contains(w.Body.String(), "\n"+line) {
@@ -214,8 +214,8 @@ func TestTenants(t *testing.T) {
 	exec(t, op, "ALTER TENANT `news site` REQUEST_UNITS 100000 MAX_STORAGE '1G'")
 	for try := 0; ; try++ {
 		w = httptest.NewRecorder()
-		(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-		(&server.ClusterMetrics{DB: operating.DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
+		(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		(&server.ClusterMetrics{DB: operating.Load().DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
 		// A new cluster knows the size of its data after a while.
 		if strings.Contains(w.Body.String(), "\nfoundationdb_data_bytes ") || try == 60 {
 			break

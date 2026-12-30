@@ -104,12 +104,12 @@ func (t *Txn) Readers(n int) ([]*Txn, error) {
 		if !t.db.ready[other].Load() {
 			continue
 		}
-		tr, err := t.db.transaction(t.db.handles[other], version)
+		tr, err := t.transaction(t.db.handles[other], version)
 		if err != nil {
 			return nil, err
 		}
 		t.readers = append(t.readers, tr)
-		list = append(list, &Txn{db: t.db, tr: tr, handle: t.handle, started: t.started, readAt: version})
+		list = append(list, &Txn{db: t.db, tr: tr, layers: t.layers, handle: t.handle, started: t.started, readAt: version})
 	}
 	return list, nil
 }

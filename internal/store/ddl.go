@@ -725,7 +725,7 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			return ErrIndexExists
 		}
 		tableID = def.ID
-		if ix.ID, ix.State, ix.Epoch = def.NextIndexID, IndexBuilding, t.catalog.snapshots.Last; d.layers != nil {
+		if ix.ID, ix.State, ix.Epoch = def.NextIndexID, IndexBuilding, t.catalog.snapshots.Last; d.IsBranch() {
 			ix.ID = max(ix.ID, branchIndexes) // the instance may add one with the same id
 		}
 		def.NextIndexID = ix.ID + 1

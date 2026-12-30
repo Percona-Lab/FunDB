@@ -442,7 +442,7 @@ func (t *Txn) Refresh() error {
 		}
 		at--
 	}
-	tr, err := t.db.transaction(t.handle, max(at, 0))
+	tr, err := t.transaction(t.handle, max(at, 0))
 	if err != nil {
 		return err
 	}

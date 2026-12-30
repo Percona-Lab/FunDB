@@ -76,6 +76,7 @@ RESET BRANCH dev1;                -- back to the snapshot; TO NOW or TO SNAPSHOT
 
 Branches expire after 7 days unless `EXPIRE` says otherwise. Old values are kept for a snapshot up to `MAX_HISTORY` (10G). Beyond that the snapshot is given up with its branches, so that the original
 is never held up: watch `HISTORY_BYTES` in `SHOW SNAPSHOTS`. `ALTER BRANCH DEFAULT` sets the limits of new ones. A branch uses the machines of the original: no load tests there.
+`PROMOTE BRANCH dev1` makes a branch an independent tenant, in the background and while it is in use; raise its `MAX_STORAGE` to the size of the data first.
 
 ## Watch
 

@@ -50,6 +50,7 @@ func call(t *testing.T, s *mcp.ClientSession, tool string, in map[string]any) (s
 func TestAgents(t *testing.T) {
 	t.Parallel()
 	c := open(t, true)
+	statistics(t, c)
 	schema := one(t, c, "SELECT DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, d DECIMAL(20,5), s TEXT, b BLOB, KEY a (a))")
 	exec(t, c, "INSERT INTO t VALUES (1,1,1.5,'x <&> é',x'00FF'),(2,2,NULL,NULL,NULL),(3,3,3,REPEAT('y',5000),NULL)")

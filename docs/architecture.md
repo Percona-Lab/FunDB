@@ -853,6 +853,17 @@ own keys, so branches and the original never disturb each other. Definitions, ac
 A table that was created after the snapshot, on either side, has an id from the snapshot's next one on and is never looked for in lower layers. Indexes that a branch adds
 to a table of the snapshot have ids from 2<sup>20</sup> on for the same reason.
 
+**Becoming independent.** `PROMOTE BRANCH` (`internal/store/promote.go`) copies what a branch still sees through its layers to its own keys, 1 MB per transaction. What is below the layers never changes, and
+the branch's own changes are always in its own keys, so the order does not matter and work done twice does no harm. The copying transactions conflict with changes of the same keys and with DDL in the branch, but their writes
+are marked as no conflict for others, because nobody sees a difference. Row counts are added to the own ones. `(ks, "z", "p", tenant)` has the progress and is a lease, so that one server does it and another can go on.
+
+The speed is up to a governor (`internal/store/governor.go`), which has no fixed numbers of bytes per second, because disks and networks differ. It compares the time of small transactions, a read and a commit, while the copying runs and while it
+pauses for a second. Below the allowed slowdown the speed doubles at most, above it, it goes down in proportion. If others have less than one transaction under way on average, which FoundationDB's status tells, the allowed slowdown grows accordingly. The status also tells when
+transactions of batch priority, which the copying uses, are held back, and then the speed is halved. Steps are a fiftieth of a second's worth, since large commits hold up others.
+
+Then one transaction removes the branch from the tenant's record and notes the tenant in its former snapshot. Servers learn the former within a second or so, at different times. The latter counts at once: every transaction through layers
+reads the list of snapshots at its own version, and one that finds the tenant there uses only own keys. So servers that know and servers that do not see the same. After 20 seconds the marks of removed keys are cleared.
+
 **Giving up.** Every server compares the size of the histories with the limits each 10 seconds. Clearing the history also clears the snapshot from the list, and a
 branch reads the list with each transaction.
 

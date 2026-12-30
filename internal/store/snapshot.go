@@ -44,6 +44,10 @@ type Snapshot struct {
 	Implicit bool `json:"implicit,omitempty"`
 	// Lost tells that it had to go because its history was too large.
 	Lost *time.Time `json:"lost,omitempty"`
+	// Promoted are the tenants that were branches of it and need it no more. The
+	// last one became so at Released.
+	Promoted []int64    `json:"promoted,omitempty"`
+	Released *time.Time `json:"released,omitempty"`
 }
 
 // snapshots is the list. It is part of the catalog.
@@ -369,7 +373,7 @@ func (t *Txn) forget(s *snapshots) error {
 // CreateSnapshot takes a snapshot. Transactions that write and are about to commit
 // at that moment have to be repeated.
 func (d *DB) CreateSnapshot(x Snapshot) (*Snapshot, error) {
-	if d.layers != nil {
+	if d.IsBranch() {
 		return nil, ErrOfBranch
 	}
 	err := d.quiet().ddl(func(t *Txn, c *Catalog) error {
@@ -559,7 +563,7 @@ func (t *Txn) historySizes(s *snapshots) (map[int64]int64, error) {
 // those and of the ones that have used up 80 % of what they may.
 func (d *DB) CheckSnapshots() (lost, almost []string, err error) {
 	c := d.CachedCatalog()
-	if d.layers != nil || c != nil && c.snapshots.newest == nil {
+	if d.IsBranch() || c != nil && c.snapshots.newest == nil {
 		return nil, nil, nil
 	}
 	list, err := d.Snapshots()

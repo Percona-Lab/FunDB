@@ -22,6 +22,7 @@ import (
 //	CREATE BRANCH [IF NOT EXISTS] name [FROM SNAPSHOT snapshot] [OF TENANT tenant] [MAX_HISTORY n] [EXPIRE time] [RUN 'statements'] [option of CREATE TENANT] ...
 //	ALTER BRANCH {name | DEFAULT} [EXPIRE time] [MAX_HISTORY n] [option of ALTER TENANT] ...
 //	RESET BRANCH name [TO SNAPSHOT snapshot | TO NOW]
+//	PROMOTE BRANCH name [MAX_SLOWDOWN {percent | ANY}]
 //	DROP BRANCH [IF EXISTS] name
 //	SHOW BRANCHES
 //	SHOW BRANCH DEFAULT
@@ -73,6 +74,20 @@ func (p *spParser) branch(t token) *custom {
 		return p.lists((*Session).branchList)
 	case t.is("SHOW") && p.accept("BRANCH", "DEFAULT"):
 		return p.lists((*Session).branchDefaults)
+	case t.is("PROMOTE") && p.accept("BRANCH"):
+		name := p.shortName()
+		var slowdown *int
+		if p.accept("MAX_SLOWDOWN", "ANY") {
+			n := store.AnySlowdown
+			slowdown = &n
+		} else if p.accept("MAX_SLOWDOWN") {
+			n := int(p.amount())
+			if slowdown = &n; n < 1 || n > 1000 {
+				p.failWith(mysql.ER_WRONG_ARGUMENTS, "MAX_SLOWDOWN is a percentage from 1 to 1000, or ANY")
+			}
+		}
+		p.end()
+		return operatorStatement(func(s *Session) error { return s.promoteBranch(name, slowdown) })
 	case !t.isOne("CREATE", "ALTER", "DROP", "RESET"):
 		return nil
 	case !t.is("RESET") && p.accept("SNAPSHOT"):
@@ -199,6 +214,8 @@ func branchError(err error, name string) error {
 		text = "The oldest snapshot has too many later ones; drop it first"
 	case errors.Is(err, store.ErrOfBranch):
 		text = "A branch cannot have snapshots and branches"
+	case errors.Is(err, store.ErrPromoting):
+		text = "Branch '" + name + "' is being promoted"
 	case errors.Is(err, store.ErrNoBranch):
 		text = "Unknown branch '" + name + "'"
 	case errors.Is(err, store.ErrTenantExists):
@@ -381,6 +398,15 @@ func (s *Session) alterBranch(name string, c branchChange) error {
 	return s.tenantOwn(changed, c.tenantChange)
 }
 
+// promoteBranch has servers make an independent tenant of a branch.
+func (s *Session) promoteBranch(name string, slowdown *int) error {
+	need, err := s.db.StartPromotion(name, slowdown)
+	if errors.Is(err, store.ErrTooSmall) {
+		return mysql.NewError(mysql.ER_WRONG_ARGUMENTS, fmt.Sprintf("Branch '%s' would store about %d MB, which is more than its MAX_STORAGE; change that with ALTER BRANCH first", name, need>>20+1))
+	}
+	return branchError(err, name)
+}
+
 func (s *Session) dropBranch(name string) error {
 	var b *store.Branch
 	err := s.db.ChangeTenant(name, func(x *store.Tenant) error {
@@ -512,7 +538,7 @@ func tenantNamed(list []*store.Tenant, id int64) any {
 
 // branchList is information_schema.FUNDB_BRANCHES.
 func (s *Session) branchList() (*listing, error) {
-	const names = "BRANCH_NAME TENANT_ID# SNAPSHOT_NAME TENANT_NAME STATE PORT# USER CREATED EXPIRES CONNECTIONS# STORAGE_BYTES# MAX_STORAGE# MAX_CONNECTIONS# REQUEST_UNITS#"
+	const names = "BRANCH_NAME TENANT_ID# SNAPSHOT_NAME TENANT_NAME STATE PORT# USER CREATED EXPIRES CONNECTIONS# STORAGE_BYTES# MAX_STORAGE# MAX_CONNECTIONS# REQUEST_UNITS# COPIED_PERCENT#"
 	system, id, some := s.seenTenants()
 	if !some {
 		return fixed(names, nil), nil
@@ -537,8 +563,16 @@ func (s *Session) branchList() (*listing, error) {
 		if x.User != "" {
 			user = x.User
 		}
-		rows = append(rows, listed(x.Name, x.ID, x.Branch.Snapshot, tenantNamed(list, x.Branch.Parent), string(x.State), port, user, x.Created.Format(time.DateTime), moment(x.Branch.Expires),
-			x.Connections, x.Totals[len(x.Totals)-1], limitValue(x.Limits.Storage), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Units)))
+		state, copied := string(x.State), any(nil)
+		if x.Branch.Promoting {
+			n, err := system.PromotionPercent(x.ID)
+			if err != nil {
+				return nil, toMySQL(err)
+			}
+			state, copied = "PROMOTING", n
+		}
+		rows = append(rows, listed(x.Name, x.ID, x.Branch.Snapshot, tenantNamed(list, x.Branch.Parent), state, port, user, x.Created.Format(time.DateTime), moment(x.Branch.Expires),
+			x.Connections, x.Totals[len(x.Totals)-1], limitValue(x.Limits.Storage), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Units), copied))
 	}
 	return fixed(names, rows), nil
 }

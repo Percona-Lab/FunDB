@@ -489,6 +489,7 @@ SHOW BRANCHES;
 SHOW SNAPSHOTS;
 RESET BRANCH dev1;                           -- back to its snapshot
 RESET BRANCH dev1 TO SNAPSHOT nightly2;      -- or to another one, or TO NOW
+PROMOTE BRANCH dev2;                         -- make it independent, see below
 DROP BRANCH dev1;
 DROP SNAPSHOT nightly;                       -- once it has no branches
 ```
@@ -545,6 +546,25 @@ CREATE BRANCH dev3 FROM SNAPSHOT nightly PORT 3403
 
 If one of the statements fails, there is no branch. Each statement is a transaction with the usual limits of 5 seconds and 10 MB, so divide large tables. The old values
 remain in the snapshot, where no user of the branch gets at them.
+
+**Making a branch independent.** `PROMOTE BRANCH dev2` turns a branch into a normal [tenant](#tenants) with all data of its own:
+
+```sql
+ALTER BRANCH dev2 MAX_STORAGE '200G';        -- it has to have room for everything
+PROMOTE BRANCH dev2;                         -- returns at once
+PROMOTE BRANCH dev2 MAX_SLOWDOWN 30;         -- faster, also while it is under way
+SHOW BRANCHES;                               -- STATE is PROMOTING, COPIED_PERCENT tells how far it is
+ALTER TENANT dev2 REQUEST_UNITS 0 MAX_CONNECTIONS 0;   -- afterwards: the limits of a branch are small
+```
+
+One of the servers copies what the branch has not changed itself, in the background. It finds out itself how fast it may do that: small transactions of its own
+tell again and again how long things take with and without the copying, and it goes faster or slower so that others are slowed down by about `MAX_SLOWDOWN` percent, 10 unless you say otherwise. While there is hardly anybody else, it goes
+much faster. It also slows down when FoundationDB says that a server is behind. `MAX_SLOWDOWN ANY` leaves only that limit. In a test with 64 clients on one machine, sysbench's read-write mix lost 7 to 9% with the default. If that server
+stops, another one goes on within 20 seconds. The branch can be used all the time and its connections stay. At the end it disappears from `SHOW BRANCHES`, is listed by `SHOW TENANTS`, does not expire any more,
+and can have snapshots and branches itself. Its snapshot stays until it is dropped, but one that was made for this branch alone goes by itself.
+
+Until the end the branch needs its snapshot, whose history can go over `MAX_HISTORY` as always; raise that for large data with many changes. `RESET BRANCH` is refused in the meantime, and `DROP BRANCH`
+ends it. The original stays what it is: applications move to the promoted one when they connect to its port.
 
 A branch has no binary log and no replication. Snapshots are no backup: they live in the same cluster as the data.
 

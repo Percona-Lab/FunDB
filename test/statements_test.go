@@ -2,18 +2,31 @@ package test
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/server"
 )
 
+var statisticsMu sync.Mutex
+
+// statistics empties the statistics about statements for a test that needs them. All
+// tests together have more kinds of statements than a server tells apart.
+func statistics(t *testing.T, c *sql.DB) {
+	statisticsMu.Lock()
+	t.Cleanup(statisticsMu.Unlock)
+	exec(t, c, "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest")
+}
+
 // TestStatements checks the statistics about statements, tables and lock waits.
 func TestStatements(t *testing.T) {
 	t.Parallel()
 	c := open(t, true)
+	statistics(t, c)
 	schema := one(t, c, "SELECT DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, KEY a (a), KEY unused (b))")
 	exec(t, c, "INSERT INTO t VALUES (1,1,1),(2,2,2),(3,3,3)")

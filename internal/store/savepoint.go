@@ -22,7 +22,7 @@ func (t *Txn) RollbackTo(m Mark) error {
 	for _, w := range t.log[:m.log] {
 		before[string(w.key)] = w.val
 	}
-	tr, err := t.db.transaction(t.handle, v)
+	tr, err := t.transaction(t.handle, v)
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func (t *Txn) undoSnapshot(m Mark) error {
 	if err != nil {
 		return err
 	}
-	tr, err := t.db.transaction(t.handle, v)
+	tr, err := t.transaction(t.handle, v)
 	if err != nil {
 		return err
 	}

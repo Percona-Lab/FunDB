@@ -85,7 +85,8 @@ type engine struct {
 
 	// Of a tenant, else nil. closed returns an error if it is not to be used.
 	usage  *Usage
-	layers *fdb.Layers // of a branch, else nil
+	layers atomic.Pointer[fdb.Layers] // of a branch, else nil; see Detach
+	batch  bool                       // its transactions let others go first
 	closed func(*Txn) error
 
 	uses uses
@@ -178,22 +179,25 @@ func openHandle(clusterFile string, i int) (fdb.Database, error) {
 // Peer returns another DB for the same keyspace that shares nothing else with
 // d, like that of another server. It is meant for tests.
 func (d *DB) Peer() *DB {
-	return &DB{engine: &engine{handles: d.handles, ready: d.ready, ks: d.ks, layers: d.layers, auto: map[int64]*allocator{}, locks: newLockTable()}}
+	p := &DB{engine: &engine{handles: d.handles, ready: d.ready, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}}
+	p.layers.Store(d.layers.Load())
+	return p
 }
 
 // Within returns a DB for another keyspace of the same cluster, for tests.
 func (d *DB) Within(name string) *DB {
 	p := d.Peer()
-	p.ks, p.layers = keyspace(name), nil
+	p.ks = keyspace(name)
+	p.layers.Store(nil)
 	return p
 }
 
 // CachedCatalog returns the last catalog seen, which may be stale or nil.
 func (d *DB) CachedCatalog() *Catalog { return d.catalog.Load() }
 
-// transaction returns one that sees the same database as those of Begin, at the same
-// version if that is not 0.
-func (d *DB) transaction(h fdb.Database, version int64) (fdb.Transaction, error) {
+// transaction returns one that sees the same database as t, at the given version if
+// that is not 0.
+func (t *Txn) transaction(h fdb.Database, version int64) (fdb.Transaction, error) {
 	tr, err := h.CreateTransaction()
 	if err != nil {
 		return tr, err
@@ -201,7 +205,7 @@ func (d *DB) transaction(h fdb.Database, version int64) (fdb.Transaction, error)
 	if version > 0 {
 		tr.SetReadVersion(version)
 	}
-	tr.SetLayers(d.layers)
+	tr.SetLayers(t.layers)
 	return tr, nil
 }
 
@@ -211,6 +215,7 @@ type Txn struct {
 	tr      fdb.Transaction
 	version fdb.FutureByteSlice
 	catalog *Catalog
+	layers  *fdb.Layers // for as long as the transaction lasts
 	dirty   bool
 	written int       // bytes of keys and values
 	touched []fdb.Key // for remember
@@ -290,7 +295,11 @@ func (t *Txn) start() {
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
 	t.touched = nil
-	t.tr.SetLayers(t.db.layers)
+	if t.db.batch {
+		t.tr.SetBatchPriority()
+	}
+	t.layers = t.db.layers.Load()
+	t.tr.SetLayers(t.layers)
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
@@ -447,7 +456,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
 		}
 		def.encoded = kv.Value
-		if d.layers != nil {
+		if d.IsBranch() {
 			def.LogCopy = LogComplete // a branch has no log
 		}
 		def.bind(d.ks, schema, name)

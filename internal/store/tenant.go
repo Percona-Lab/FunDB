@@ -24,6 +24,7 @@ import (
 //	(ks, "z", "t", id)                   Tenant (JSON)
 //	(ks, "z", "b", id)                   request units that may be used, see usage.go
 //	(ks, "z", "s", id, server)           what a server last told, see usage.go
+//	(ks, "z", "p", id)                   how far a branch is that becomes independent, see promote.go
 //	(ks, "z", "u", id, hour, what)       usage of an hour, added up
 //	(ks, "z", "a", id, what)             usage since the tenant was created
 //
@@ -39,6 +40,9 @@ type Tenant struct {
 	Created time.Time    `json:"created"`
 	Changed time.Time    `json:"changed"` // to State
 	Branch  *Branch      `json:"branch,omitempty"`
+	// Promoted is when a branch became independent. It is nil again once the
+	// marks of removed keys are gone.
+	Promoted *time.Time `json:"promoted,omitempty"`
 }
 
 // TenantState tells what servers do with a tenant.
@@ -283,7 +287,7 @@ func (d *DB) Tenant(x *Tenant) *DB {
 	p := d.Peer()
 	p.ks = d.ks.ofTenant(x.ID)
 	if x.Branch != nil {
-		p.layers = d.layersOf(p.ks, x.Branch)
+		p.layers.Store(d.layersOf(x))
 	}
 	p.usage = &Usage{}
 	key := d.ks.tenant(x.ID)
@@ -333,7 +337,7 @@ func (d *DB) RemoveDropped() error {
 		if err := d.update(func(t *Txn) error {
 			t.clearRange(prefixRange(data))
 			t.clear(d.ks.tenant(x.ID))
-			for _, part := range []string{"a", "b", "s"} { // the usage by hour is kept
+			for _, part := range []string{"a", "b", "p", "s"} { // the usage by hour is kept
 				t.clear(d.ks.key("z", part, x.ID))
 				t.clearRange(prefixRange(d.ks.key("z", part, x.ID)))
 			}

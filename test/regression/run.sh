@@ -60,10 +60,10 @@ if wants "unit integration parallel"; then
   JOBS=()
   if wants unit; then go test -race -v ./internal/... > "$OUT/unit.log" 2>&1 & JOBS+=($!); fi
   A='TestEngineAgainstMySQL|TestAgainstMySQL' B=TestLocksAgainstMySQL
-  C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits # they mostly wait
+  C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
   suite() { # name, first port, binary, FUNDB_TEST_PARALLEL
     local i=0 args
-    for args in "-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D" "-test.run $C" "-test.run $D"; do
+    for args in "-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E" "-test.run $C" "-test.run $D" "-test.run $E"; do
       (cd test && FUNDB_TEST_PARALLEL=$4 FDB_TEST_PORT=$(($2 + 10 * i)) ../scripts/with-cluster.sh "$3" -test.v -test.timeout 300s $args) > "$OUT/$1.$i.log" 2>&1 & JOBS+=($!)
       i=$((i + 1))
     done

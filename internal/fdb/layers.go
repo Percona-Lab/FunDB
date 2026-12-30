@@ -1,5 +1,9 @@
 package fdb
 
+// #define FDB_API_VERSION 900
+// #include <foundationdb/fdb_c.h>
+import "C"
+
 import (
 	"bytes"
 	"encoding/binary"
@@ -26,9 +30,10 @@ type Layers struct {
 	// tells that the value is the sum of the numbers in all layers.
 	Covers func(suffix []byte) (covered, sums bool)
 	// Record is a key from whose value Newest learns the newest epoch. It returns
-	// an error if the history from Epoch on is not there any more.
+	// an error if the history from Epoch on is not there any more, and alone if
+	// the own keys are complete and nothing below them counts any more, see Adopt.
 	Record Key
-	Newest func(record []byte) (int64, error)
+	Newest func(record []byte) (newest int64, alone bool, err error)
 
 	known atomic.Pointer[record]
 }
@@ -36,17 +41,18 @@ type Layers struct {
 type record struct {
 	value  []byte
 	newest int64
+	alone  bool
 	err    error
 }
 
-func (l *Layers) newest(value []byte) (int64, error) {
+func (l *Layers) newest(value []byte) (*record, error) {
 	r := l.known.Load()
 	if r == nil || !bytes.Equal(r.value, value) {
 		r = &record{value: value}
-		r.newest, r.err = l.Newest(value)
+		r.newest, r.alone, r.err = l.Newest(value)
 		l.known.Store(r)
 	}
-	return r.newest, r.err
+	return r, r.err
 }
 
 // under is what a transaction knows about its layers.
@@ -102,18 +108,18 @@ func (t *transaction) suffix(key []byte) (suffix []byte, sums, covered bool) {
 	return suffix, sums, covered
 }
 
-// below returns the prefixes to read below the own ones.
+// below returns the prefixes to read below the own ones, nil if there are none.
 func (t *transaction) below() ([][]byte, error) {
 	b, err := t.under.record.Get()
 	if err != nil {
 		return nil, err
 	}
-	newest, err := t.under.newest(b)
-	if err != nil {
+	r, err := t.under.newest(b)
+	if err != nil || r.alone {
 		return nil, err
 	}
 	var out [][]byte
-	for n := t.under.Epoch; n <= newest; n++ {
+	for n := t.under.Epoch; n <= r.newest; n++ {
 		out = append(out, t.under.History(n))
 	}
 	return append(out, t.under.Base), nil
@@ -130,6 +136,9 @@ func (t *transaction) layered(suffix []byte, sums, snapshot bool) FutureByteSlic
 	below, err := t.below()
 	if err != nil {
 		return failed[[]byte](err)
+	}
+	if below == nil {
+		return t.read(join(t.under.Own, suffix), snapshot)
 	}
 	reads := []FutureByteSlice{t.read(join(t.under.Own, suffix), snapshot), t.read(join(t.under.Gone, suffix), true)}
 	for _, p := range below {
@@ -236,6 +245,9 @@ func (t *transaction) merge(begin, end Key, o RangeOptions, snapshot bool) *merg
 		m.err = err
 		return m
 	}
+	if below == nil {
+		return nil
+	}
 	for i, p := range append([][]byte{m.own, t.under.Gone}, below...) {
 		s := &source{prefix: len(p), begin: join(p, from), end: join(p, to), snapshot: snapshot || i > 0}
 		m.sources = append(m.sources, s)
@@ -279,36 +291,45 @@ func (m *merged) first(s *source) (*KeyValue, error) {
 	return &s.kvs[0], nil
 }
 
+// step gets what the layers have of the next key into values, and returns the key
+// without a prefix, nil at the end.
+func (m *merged) step() (key []byte, err error) {
+	for _, s := range m.sources {
+		kv, err := m.first(s)
+		if err != nil {
+			return nil, err
+		}
+		if kv == nil {
+			continue
+		}
+		if k := kv.Key[s.prefix:]; key == nil || (bytes.Compare(k, key) < 0) != m.options.Reverse {
+			key = k
+		}
+	}
+	for i, s := range m.sources {
+		m.values[i] = nil
+		if len(s.kvs) > 0 && key != nil && bytes.Equal(s.kvs[0].Key[s.prefix:], key) {
+			m.values[i] = s.kvs[0].Value
+			s.kvs = s.kvs[1:]
+		}
+	}
+	return key, nil
+}
+
 // advance gets the next key into kv or an error into err, and returns false at the
 // end.
 func (m *merged) advance() bool {
 	for m.err == nil && m.left != 0 {
-		var best []byte
-		for _, s := range m.sources {
-			kv, err := m.first(s)
-			if err != nil {
-				m.err = err
-				return true
-			}
-			if kv == nil {
-				continue
-			}
-			if k := kv.Key[s.prefix:]; best == nil || (bytes.Compare(k, best) < 0) != m.options.Reverse {
-				best = k
-			}
+		key, err := m.step()
+		if err != nil {
+			m.err = err
+			return true
 		}
-		if best == nil {
+		if key == nil {
 			return false
 		}
-		for i, s := range m.sources {
-			m.values[i] = nil
-			if len(s.kvs) > 0 && bytes.Equal(s.kvs[0].Key[s.prefix:], best) {
-				m.values[i] = s.kvs[0].Value
-				s.kvs = s.kvs[1:]
-			}
-		}
 		if v := resolve(m.values, m.sums); v != nil {
-			m.kv = KeyValue{Key: join(m.own, best), Value: v}
+			m.kv = KeyValue{Key: join(m.own, key), Value: v}
 			m.left = max(m.left-1, -1)
 			return true
 		}
@@ -343,4 +364,87 @@ func (t *transaction) layeredPoints(own, base FutureKeyArray) FutureKeyArray {
 		slices.SortFunc(list, func(a, b Key) int { return bytes.Compare(a, b) })
 		return slices.CompactFunc(list, func(a, b Key) bool { return bytes.Equal(a, b) }), nil
 	})
+}
+
+// Adopt copies keys of a range from the layers below to the own ones, until size
+// bytes or many keys were read. It returns where to go on, nil if that was all.
+//
+// Nobody notices but whoever changes the same keys: then the commit fails. Others
+// do not fail because of what is written here, as they see the same as before.
+func (t Transaction) Adopt(r KeyRange, size int) (next Key, copied int, err error) {
+	const most = 20000
+	begin, end := r.Begin.FDBKey(), r.End.FDBKey()
+	_, sums, _ := t.suffix(begin)
+	// Only the keys that get copied may cause a conflict, see below.
+	m := t.merge(begin, end, RangeOptions{Mode: StreamingModeWantAll}, true)
+	if m == nil {
+		return nil, 0, nil
+	}
+	if m.err != nil {
+		return nil, 0, m.err
+	}
+	type write struct{ suffix, value []byte }
+	var writes []write
+	for n, read := 0, 0; ; n++ {
+		if n == most || read >= size {
+			break
+		}
+		key, err := m.step()
+		if err != nil {
+			return nil, 0, err
+		}
+		if key == nil {
+			next = nil
+			break
+		}
+		next = after(join(m.own, key))
+		for _, v := range m.values {
+			read += len(key) + len(v)
+		}
+		if m.values[1] != nil || !sums && m.values[0] != nil {
+			continue
+		}
+		if sums {
+			m.values[0] = nil
+		}
+		if v := resolve(m.values, sums); v != nil {
+			writes = append(writes, write{key, v})
+			copied += len(m.own) + len(key) + len(v)
+		}
+	}
+	for _, w := range writes {
+		own, gone := join(m.own, w.suffix), join(t.under.Gone, w.suffix)
+		if !sums {
+			if err := t.AddReadConflictKey(own); err != nil {
+				return nil, 0, err
+			}
+			t.quietly(func(p *C.FDBTransaction) {
+				C.fdb_transaction_set(p, pointer(own), C.int(len(own)), pointer(w.value), C.int(len(w.value)))
+			})
+			continue
+		}
+		// Adding to the own number conflicts with nothing.
+		if err := t.AddReadConflictKey(gone); err != nil {
+			return nil, 0, err
+		}
+		t.set(gone, nil)
+		t.quietly(func(p *C.FDBTransaction) {
+			C.fdb_transaction_atomic_op(p, pointer(own), C.int(len(own)), pointer(w.value), C.int(len(w.value)), C.FDB_MUTATION_TYPE_ADD)
+		})
+	}
+	return next, copied, nil
+}
+
+// quietly does one write that is no conflict for those who have read the key.
+func (t *transaction) quietly(do func(*C.FDBTransaction)) {
+	t.change(func(p *C.FDBTransaction) {
+		C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_NEXT_WRITE_NO_WRITE_CONFLICT_RANGE, nil, 0)
+		do(p)
+	})
+}
+
+// SetBatchPriority has the transaction wait when the cluster is busy. It is to be
+// called before the first read and again after OnError.
+func (t Transaction) SetBatchPriority() {
+	t.change(func(p *C.FDBTransaction) { C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_PRIORITY_BATCH, nil, 0) })
 }

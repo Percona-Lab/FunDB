@@ -31,6 +31,10 @@ type Branch struct {
 	Lifetime time.Duration `json:"lifetime,omitempty"`
 	// Script has the statements that prepare it before anybody can connect.
 	Script string `json:"script,omitempty"`
+	// Promoting tells that it is about to become independent, see promote.go.
+	Promoting bool `json:"promoting,omitempty"`
+	// Slowdown is by how many percent others may get slower by that, or AnySlowdown.
+	Slowdown int `json:"slowdown,omitempty"`
 }
 
 // TenantPreparing is the state of a branch whose script has not finished.
@@ -40,6 +44,7 @@ const TenantPreparing TenantState = "PREPARING"
 var (
 	ErrTenantHasSnapshots = errors.New("the tenant has snapshots with branches")
 	ErrNoBranch           = errors.New("no such branch")
+	ErrPromoting          = errors.New("the branch is being promoted")
 )
 
 // BranchDefaults are the limits of a branch and its snapshot that CREATE BRANCH and
@@ -88,7 +93,8 @@ func (d *DB) ChangeBranchDefaults(fn func(*BranchDefaults)) error {
 }
 
 // layersOf returns what a branch sees of its parent.
-func (d *DB) layersOf(branch keyspace, b *Branch) *fdb.Layers {
+func (d *DB) layersOf(x *Tenant) *fdb.Layers {
+	id, b, branch := x.ID, x.Branch, d.ks.ofTenant(x.ID)
 	parent := d.instance(b.Parent)
 	below, epoch := b.Below, b.Epoch
 	return &fdb.Layers{
@@ -98,15 +104,18 @@ func (d *DB) layersOf(branch keyspace, b *Branch) *fdb.Layers {
 			return ok && max(p.table, -p.table) < below && p.index < branchIndexes, p.kind == 'c'
 		},
 		Record: parent.snapshots(),
-		Newest: func(record []byte) (int64, error) {
+		Newest: func(record []byte) (int64, bool, error) {
 			s, err := decodeSnapshots(record)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
-			if x := s.at(epoch); x == nil || x.Lost != nil {
-				return 0, ErrSnapshotLost
+			switch x := s.at(epoch); {
+			case x != nil && slices.Contains(x.Promoted, id):
+				return 0, true, nil
+			case x == nil || x.Lost != nil:
+				return 0, false, ErrSnapshotLost
 			}
-			return s.Last, nil
+			return s.Last, false, nil
 		},
 	}
 }
@@ -120,7 +129,7 @@ func (d *DB) instance(id int64) keyspace {
 }
 
 // IsBranch reports whether d is the instance of a branch.
-func (d *DB) IsBranch() bool { return d.layers != nil }
+func (d *DB) IsBranch() bool { return d.layers.Load() != nil }
 
 // branches reads which there are, except for dropped ones. Whoever creates one in
 // the meantime makes the commit fail.
@@ -196,6 +205,9 @@ func (d *DB) ResetBranch(name, snapshot string) (made *Tenant, err error) {
 		if old.State == TenantDropping {
 			return ErrTenantClosed
 		}
+		if old.Branch.Promoting {
+			return ErrPromoting
+		}
 		x, b := *old, *old.Branch
 		x.State = TenantPreparing
 		if x.Branch = &b; snapshot != "" {
@@ -244,12 +256,12 @@ func (d *DB) CareForBranches() error {
 	}
 	now := time.Now()
 	for _, x := range list {
-		if x.State == TenantDropping || x.Branch == nil || x.Branch.Expires == nil || now.Before(*x.Branch.Expires) {
+		if x.State == TenantDropping || x.Branch == nil || x.Branch.Promoting || x.Branch.Expires == nil || now.Before(*x.Branch.Expires) {
 			continue
 		}
 		slog.Info("dropping a branch whose time is over", "branch", x.Name)
 		err := d.ChangeTenant(x.Name, func(x *Tenant) error {
-			if x.Branch != nil && x.Branch.Expires != nil && !now.Before(*x.Branch.Expires) {
+			if x.Branch != nil && !x.Branch.Promoting && x.Branch.Expires != nil && !now.Before(*x.Branch.Expires) {
 				x.State = TenantDropping
 			}
 			return nil
@@ -258,8 +270,11 @@ func (d *DB) CareForBranches() error {
 			return err
 		}
 	}
+	if err := d.cleanPromoted(list); err != nil {
+		return err
+	}
 	over := func(x *Snapshot) bool {
-		return x.Implicit && now.Sub(x.Created) > implicitWait || x.Expires != nil && !now.Before(*x.Expires)
+		return x.Implicit && now.Sub(x.Created) > implicitWait && (x.Released == nil || now.Sub(*x.Released) > implicitWait) || x.Expires != nil && !now.Before(*x.Expires)
 	}
 	ids, err := d.withSnapshots(list, func(s *snapshots) bool { return slices.ContainsFunc(s.List, over) })
 	if err != nil {

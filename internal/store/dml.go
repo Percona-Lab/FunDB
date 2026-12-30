@@ -729,7 +729,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		for _, kv := range kvs {
 			p, _ := partOf(kv.Key[len(d.ks.key()):])
-			if others[p.index] || d.layers != nil && !slices.ContainsFunc(tab.Indexes, func(x *Index) bool { return x.ID == p.index }) {
+			if others[p.index] || d.IsBranch() && !slices.ContainsFunc(tab.Indexes, func(x *Index) bool { return x.ID == p.index }) {
 				continue
 			}
 			v, ok := want[string(kv.Key)]

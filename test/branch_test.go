@@ -98,7 +98,7 @@ func TestBranches(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	for _, line := range []string{`fundb_snapshot_max_history_bytes{tenant="",snapshot="nightly"} 1`, `fundb_snapshot_lost{tenant="",snapshot="nightly"} 0`, `fundb_snapshot_history_bytes{tenant="",snapshot="nightly"} `, `fundb_tenant_max_request_units{tenant="dev"} 1000`} {
 		if !strings.Contains(w.Body.String(), line) {
 			t.Errorf("metrics have no %s", line)
@@ -211,6 +211,8 @@ type twin struct {
 	name       string
 	real, copy *sql.DB
 	of         *store.DB
+	promoting  bool // or done
+	tenant     bool // independent by now
 }
 
 func newTwin(t *testing.T, name string, real *sql.DB, of *store.DB) *twin {
@@ -228,7 +230,14 @@ func newTwin(t *testing.T, name string, real *sql.DB, of *store.DB) *twin {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	return &twin{name, real, c, of}
+	return &twin{name: name, real: real, copy: c, of: of}
+}
+
+// drop drops a branch, or the tenant that was one.
+func (w *twin) drop(t *testing.T, op *sql.DB) {
+	t.Helper()
+	_, name, _ := strings.Cut(w.name, "_")
+	exec(t, op, "DROP TENANT "+name)
 }
 
 // fill copies what the instance has.
@@ -390,7 +399,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 			}
 			var branches []*twin
 			var snapshots []string
-			made := 0
+			made, promoted := 0, 0
 			branch := func(snapshot string, from *sql.DB) {
 				made++
 				name, port := fmt.Sprintf("b%d", made), freePort(t)
@@ -414,9 +423,15 @@ func TestBranchesLikeCopies(t *testing.T) {
 					branch(name, states[name].copy)
 				} else if n == 6 && len(branches) > 2 {
 					i := r.IntN(len(branches))
-					_, name, _ := strings.Cut(branches[i].name, "_")
-					exec(t, op, "DROP BRANCH "+name)
+					branches[i].drop(t, op)
 					branches = slices.Delete(branches, i, i+1)
+				} else if n == 8 && len(branches) > 0 {
+					if b := branches[r.IntN(len(branches))]; !b.promoting {
+						_, name, _ := strings.Cut(b.name, "_")
+						exec(t, op, "PROMOTE BRANCH "+name)
+						b.promoting = true
+						promoted++
+					}
 				} else if n == 7 && len(snapshots) > 1 {
 					i := r.IntN(len(snapshots))
 					_, err := op.Exec("DROP SNAPSHOT " + snapshots[i])
@@ -433,14 +448,23 @@ func TestBranchesLikeCopies(t *testing.T) {
 					for range r.IntN(5) {
 						b.do(t, change(r))
 					}
-					b.compare(t, r)
+					if b.compare(t, r); b.promoting && !b.tenant {
+						_, name, _ := strings.Cut(b.name, "_")
+						if b.tenant = len(rows(t, op, "SELECT 1 FROM information_schema.fundb_branches WHERE branch_name = '"+name+"'")) == 0; b.tenant {
+							b.compare(t, r) // as a server that has not noticed
+							b.of = branchDB(t, system, name)
+							b.compare(t, r)
+						}
+					}
 				}
 				main.compare(t, r)
 			}
-			t.Logf("%d branches", made)
+			t.Logf("%d branches, %d promoted", made, promoted)
 			for _, b := range branches {
-				_, name, _ := strings.Cut(b.name, "_")
-				exec(t, op, "DROP BRANCH "+name)
+				if b.tenant {
+					b.compare(t, r)
+				}
+				b.drop(t, op)
 			}
 			for _, name := range snapshots {
 				exec(t, op, "DROP SNAPSHOT "+name)

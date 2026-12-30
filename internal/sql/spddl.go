@@ -36,7 +36,7 @@ func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
 // is none, and else how much of the text the statement takes.
 func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT") {
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PROMOTE", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT") {
 		return nil, 0, nil
 	}
 	p := newSpParser(s, text)

@@ -128,7 +128,7 @@ third_party         the FoundationDB submodule, never changed
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
 | Ids and names | `autoinc.go`, `namelock.go` |
 | FoundationDB's status | `status.go`; `internal/server/foundationdb.go` makes metrics of it |
-| Tenants, snapshots, branches | `tenant.go`, `snapshot.go` (old values of what changes), `branch.go`; reading through several layers of keys is in `internal/fdb/layers.go` |
+| Tenants, snapshots, branches | `tenant.go`, `snapshot.go` (old values of what changes), `branch.go`, `promote.go` (a branch becomes independent), `governor.go` (how fast work in the background may go); reading through several layers of keys is in `internal/fdb/layers.go` |
 | Counting | `uses.go` (per table and index), `usage.go` (work of a tenant) |
 
 ### Names worth knowing
