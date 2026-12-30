@@ -32,6 +32,9 @@ type Server struct {
 	// Secret encrypts the stored passwords of replication sources, if it is set.
 	Secret []byte
 
+	// Tenants has the users that belong to a tenant without a port, or is nil.
+	Tenants *Tenants
+
 	protocol  *server.Server
 	logins    sync.Map // net.Conn to *login
 	passwords sync.Map // store.AccountName to remembered
@@ -39,13 +42,17 @@ type Server struct {
 	closed    atomic.Bool
 }
 
+// loginKey protects passwords on connections without TLS. It takes a while to
+// make, so all tenants of a process share it.
+var loginKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+
 // New returns a server whose accounts log in with plugin unless they say
 // something else. tlsConfig may be nil.
 func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	if !slices.Contains(sql.AuthPlugins, plugin) {
 		return nil, errors.New("unknown authentication plugin " + plugin)
 	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := loginKey()
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +92,10 @@ func (s *Server) Serve(l net.Listener) error {
 		if errors.Is(err, net.ErrClosed) {
 			return nil
 		}
-		if err != nil {
-			return err
+		if err != nil { // such as too many open files, or a client that has left again
+			slog.Warn("cannot accept a connection", "error", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		go s.handle(c)
 	}
@@ -102,10 +111,10 @@ func (s *Server) handle(nc net.Conn) {
 	h := &handler{Session: sql.NewSession(s.DB, &s.settings)}
 	h.Hangup = func() { nc.Close() }
 	h.Gone = func() bool { return gone(nc) }
-	defer func() { h.Close() }()
 	l := s.newLogin(nc, h)
 	s.logins.Store(nc, l)
 	defer s.logins.Delete(nc)
+	defer func() { h.Close(); l.leave() }()
 	h.CountConnection()
 	conn, err := s.protocol.NewCustomizedConn(nc, l, h)
 	if err != nil {
@@ -114,8 +123,12 @@ func (s *Server) handle(nc net.Conn) {
 	}
 	h.conn = conn
 	h.Attach(conn)
-	for !conn.Closed() && !s.closed.Load() {
-		if err := conn.HandleCommand(); err != nil {
+	handle := conn.HandleCommand
+	if l := newLean(conn); l != nil {
+		handle = l.handle
+	}
+	for !conn.Closed() && !l.server.closed.Load() {
+		if err := handle(); err != nil {
 			return // the client went away
 		}
 		if h.Killed() {

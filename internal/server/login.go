@@ -31,7 +31,9 @@ import (
 // login is the authentication of one connection. It is the library's
 // AuthenticationHandler.
 type login struct {
-	server  *Server
+	front   *Server // that the client has connected to
+	server  *Server // that has the account: front or that of a tenant
+	leave   func()  // to call when the connection no longer needs server
 	session *handler
 	host    string   // for messages and USER()
 	hosts   []string // all that accounts may name
@@ -40,7 +42,7 @@ type login struct {
 }
 
 func (s *Server) newLogin(c net.Conn, session *handler) *login {
-	l := &login{server: s, session: session}
+	l := &login{front: s, server: s, leave: func() {}, session: session}
 	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
 	if err != nil {
 		host = "localhost" // a socket
@@ -59,9 +61,40 @@ func (s *Server) newLogin(c net.Conn, session *handler) *login {
 	return l
 }
 
+// route finds the instance that a user belongs to. The operator's accounts come
+// first.
+func (l *login) route(user string) error {
+	to, leave := l.front, func() {}
+	if l.front.Tenants != nil {
+		c, err := l.front.DB.Current()
+		if err != nil {
+			return err
+		}
+		if !c.HasUser(user) {
+			t, left, err := l.front.Tenants.enter(user)
+			if err != nil {
+				slog.Warn("cannot start a tenant", "user", user, "error", err)
+				return err
+			}
+			if t != nil {
+				to, leave = t, left
+			}
+		}
+	}
+	if to != l.server {
+		l.session.Session = l.session.Move(to.DB, &to.settings)
+	}
+	l.leave()
+	l.server, l.leave = to, leave
+	return nil
+}
+
 // GetCredential looks the account up. For users that do not exist the client
 // goes through the same exchange as others.
 func (l *login) GetCredential(user string) (server.Credential, bool, error) {
+	if err := l.route(user); err != nil {
+		return server.Credential{}, false, err
+	}
 	c, err := l.server.DB.Current()
 	if err != nil {
 		return server.Credential{}, false, err
@@ -105,8 +138,16 @@ func (p *provider) Validate(plugin string) bool { return slices.Contains(sql.Aut
 
 // netConn returns the connection below TLS.
 func netConn(c *server.Conn) net.Conn {
-	if t, isTLS := c.Conn.Conn.(*tls.Conn); isTLS {
+	if t, isTLS := transport(c).(*tls.Conn); isTLS {
 		return t.NetConn()
+	}
+	return transport(c)
+}
+
+// transport returns the connection without its patient.
+func transport(c *server.Conn) net.Conn {
+	if p, waits := c.Conn.Conn.(*patient); waits {
+		return p.Conn
 	}
 	return c.Conn.Conn
 }
@@ -152,7 +193,7 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 			return err
 		}
 	}
-	_, isTLS := c.Conn.Conn.(*tls.Conn)
+	_, isTLS := transport(c).(*tls.Conn)
 	switch {
 	case !valid, a.TLS && !isTLS:
 		return l.denied(using)
@@ -163,7 +204,7 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 	if expired && !c.HasCapability(canHandleExpired) {
 		return mysql.NewError(mysql.ER_MUST_CHANGE_PASSWORD_LOGIN, "Your password has expired. To log in you must change it using a client that supports expired passwords.")
 	}
-	if m := p.server.settings.Meter; m != nil && !m.MayConnect(p.server.settings.Connections()) {
+	if m := l.server.settings.Meter; m != nil && !m.MayConnect(l.server.settings.Connections()) {
 		return mysql.NewDefaultError(mysql.ER_CON_COUNT_ERROR)
 	}
 	l.session.SignIn(sql.Login{User: l.user, Host: l.host, Account: a.Name, Expired: expired})
@@ -194,7 +235,7 @@ type remembered struct {
 
 func (p *provider) cachingSHA2(c *server.Conn, l *login, hashes [][]byte, scramble []byte) (bool, error) {
 	if l.account != nil {
-		if v, known := p.server.passwords.Load(l.account.Name); known {
+		if v, known := l.server.passwords.Load(l.account.Name); known {
 			if r := v.(remembered); r.hash == string(l.account.Hash) && fits(r.digest, saltOf(c), scramble) {
 				return true, say(c, fastDone)
 			}
@@ -207,7 +248,7 @@ func (p *provider) cachingSHA2(c *server.Conn, l *login, hashes [][]byte, scramb
 	if err != nil {
 		return false, err
 	}
-	if _, isTLS := c.Conn.Conn.(*tls.Conn); !isTLS {
+	if _, isTLS := transport(c).(*tls.Conn); !isTLS {
 		if len(password) == 1 && password[0] == askForKey {
 			if err := say(c, p.public...); err != nil {
 				return false, err
@@ -239,7 +280,7 @@ func (p *provider) cachingSHA2(c *server.Conn, l *login, hashes [][]byte, scramb
 		if valid = true; i == 0 {
 			first := sha256.Sum256(password)
 			second := sha256.Sum256(first[:])
-			p.server.passwords.Store(l.account.Name, remembered{string(h), second[:]})
+			l.server.passwords.Store(l.account.Name, remembered{string(h), second[:]})
 		}
 	}
 	return valid, nil

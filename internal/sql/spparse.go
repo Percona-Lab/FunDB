@@ -372,7 +372,7 @@ func (p *spParser) typed(name string) *store.Column {
 
 // columnOfType returns a column with a type that is given as text.
 func (s *Session) columnOfType(name, text string) (*store.Column, error) {
-	n, err := s.parser.ParseOneStmt("CREATE TABLE t ("+quoteName(name)+" "+text+")", "", "")
+	n, err := s.parser.ParseOneStmt("CREATE TABLE t (" + quoteName(name) + " " + text + ")")
 	if err != nil {
 		return nil, parseError(text, err)
 	}

@@ -30,7 +30,8 @@ import (
 type Tenant struct {
 	ID      int64        `json:"id"`
 	Name    string       `json:"name"`
-	Port    int          `json:"port"`
+	Port    int          `json:"port"`           // 0 if it has a user
+	User    string       `json:"user,omitempty"` // logs in at the operator's port; the tenant's only one
 	State   TenantState  `json:"state"`
 	Limits  TenantLimits `json:"limits"`
 	Created time.Time    `json:"created"`
@@ -50,8 +51,31 @@ const (
 type TenantLimits struct {
 	Connections int   `json:"connections,omitempty"`
 	Storage     int64 `json:"storage,omitempty"` // bytes, one copy
-	Units       int64 `json:"units,omitempty"`   // request units per second
+	// Units is how many request units a tenant earns per second, of which it can
+	// save up what it earns in BurstSeconds. It can use up to BurstUnits per
+	// second while it has savings.
+	Units        int64 `json:"units,omitempty"`
+	BurstUnits   int64 `json:"burst_units,omitempty"` // 0: burstFactor times Units
+	BurstSeconds int64 `json:"burst_seconds,omitempty"`
 }
+
+const (
+	// DefaultBurstSeconds is for how long a tenant saves up units.
+	DefaultBurstSeconds = 15 * 60
+	burstFactor         = 4
+)
+
+// Burst returns the largest number of units per second.
+func (l *TenantLimits) Burst() int64 {
+	if l.BurstUnits == 0 {
+		return l.Units * burstFactor
+	}
+	return max(l.BurstUnits, l.Units)
+}
+
+// savings returns how many units a tenant can save up. With less than a second's
+// worth it could not use all that it earns.
+func (l *TenantLimits) savings() int64 { return l.Units * max(l.BurstSeconds, 1) }
 
 // Errors about tenants.
 var (
@@ -59,6 +83,7 @@ var (
 	ErrNoTenant     = errors.New("no such tenant")
 	ErrTenantClosed = errors.New("tenant is not active")
 	ErrPortTaken    = errors.New("another tenant has this port")
+	ErrUserTaken    = errors.New("another tenant has this user")
 )
 
 // dropWait is how long after DROP TENANT its data is removed. By then no server
@@ -97,6 +122,16 @@ func (d *DB) Tenants() (list []*Tenant, err error) {
 	return list, err
 }
 
+// TenantsVersion changes with every change of the list.
+func (d *DB) TenantsVersion() (v string, err error) {
+	err = d.update(func(t *Txn) error {
+		b, err := t.tr.Get(d.ks.tenantVersion()).Get()
+		v = string(b)
+		return err
+	})
+	return v, err
+}
+
 func findTenant(list []*Tenant, name string) *Tenant {
 	if i := slices.IndexFunc(list, func(t *Tenant) bool { return strings.EqualFold(t.Name, name) }); i >= 0 {
 		return list[i]
@@ -113,8 +148,8 @@ func (t *Txn) putTenant(x *Tenant) error {
 	return err
 }
 
-// CreateTenant adds a tenant. If its port is 0, it gets the first free one from
-// firstPort on.
+// CreateTenant adds a tenant. If it has neither a user nor a port, it gets the
+// first free one from firstPort on.
 func (d *DB) CreateTenant(x Tenant, firstPort int) (*Tenant, error) {
 	err := d.update(func(t *Txn) error {
 		list, err := t.tenants()
@@ -126,13 +161,17 @@ func (d *DB) CreateTenant(x Tenant, firstPort int) (*Tenant, error) {
 		}
 		taken := map[int]bool{}
 		for _, o := range list {
-			taken[o.Port] = true
+			if taken[o.Port] = true; x.User != "" && o.User == x.User {
+				return ErrUserTaken
+			}
 		}
 		if x.Port != 0 && taken[x.Port] {
 			return ErrPortTaken
 		}
 		port := x.Port
-		for port = cmp.Or(port, firstPort); taken[port]; port++ {
+		if x.User == "" {
+			for port = cmp.Or(port, firstPort); taken[port]; port++ {
+			}
 		}
 		b, err := t.tr.Get(d.ks.tenantID()).Get()
 		if err != nil {
@@ -175,15 +214,21 @@ func (d *DB) ChangeTenant(name string, fn func(*Tenant) error) error {
 		if o := findTenant(list, x.Name); o != nil && o != x {
 			return ErrTenantExists
 		}
-		if slices.ContainsFunc(list, func(o *Tenant) bool { return o != x && o.Port == x.Port }) {
-			return ErrPortTaken
+		for _, o := range list {
+			switch {
+			case o == x:
+			case x.User != "" && o.User == x.User:
+				return ErrUserTaken
+			case x.User == "" && o.Port == x.Port:
+				return ErrPortTaken
+			}
 		}
 		if x.State != was.State {
 			x.Changed = time.Now().UTC().Truncate(time.Second)
 		}
 		if x.State == TenantDropping {
 			x.Name = fmt.Sprintf("%s (dropped, %d)", x.Name, x.ID) // the name is free
-			x.Port = -int(x.ID)
+			x.Port, x.User = -int(x.ID), ""
 		}
 		return t.putTenant(x)
 	})

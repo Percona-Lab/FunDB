@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"log/slog"
@@ -15,7 +16,7 @@ import (
 )
 
 // Tenants serves the tenants of an operator's instance, each on a port of its
-// own, and follows what CREATE, ALTER and DROP TENANT change.
+// own or for one user of the instance's port, and follows what CREATE, ALTER and DROP TENANT change.
 type Tenants struct {
 	System *store.DB
 	Host   string   // to listen on
@@ -24,8 +25,17 @@ type Tenants struct {
 	New func(*store.DB) (*Server, error)
 	// Peers is the address on which row locks are shared, "" if they are not.
 	Peers string
+	// Address is where users of tenants without a port log in.
+	Address net.Addr
+	// Keep is for how long such a tenant stays in memory without connections.
+	// There can be many of them. The default is a minute.
+	Keep time.Duration
 
-	id      string
+	version string
+	list    []*store.Tenant
+
+	mu      sync.Mutex // for the rest
+	users   map[string]*store.Tenant
 	running map[int64]*running
 }
 
@@ -35,7 +45,23 @@ type running struct {
 	listener net.Listener
 	stop     chan struct{}
 	wg       sync.WaitGroup
+
+	ready chan struct{} // closed once the above or err is there
+	err   error
+	using int       // connections, for a tenant without a port
+	left  time.Time // when the last one ended
 }
+
+// nobody is the listener of a tenant without a port.
+type nobody struct {
+	addr   net.Addr
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (n *nobody) Accept() (net.Conn, error) { <-n.closed; return nil, net.ErrClosed }
+func (n *nobody) Close() error              { n.once.Do(func() { close(n.closed) }); return nil }
+func (n *nobody) Addr() net.Addr            { return n.addr }
 
 const (
 	tenantsEvery = time.Second
@@ -45,14 +71,17 @@ const (
 
 // Run serves until done is closed.
 func (x *Tenants) Run(done <-chan struct{}) {
-	x.id, x.running = rand.Text(), map[int64]*running{}
 	t := time.NewTicker(tenantsEvery)
 	defer t.Stop()
 	defer func() {
 		var wg sync.WaitGroup
+		x.mu.Lock()
+		x.users = nil
 		for _, r := range x.running {
 			wg.Go(r.end)
 		}
+		x.running = nil
+		x.mu.Unlock()
 		wg.Wait()
 	}()
 	cleaned := time.Now()
@@ -79,49 +108,130 @@ func (x *Tenants) wants(t *store.Tenant) bool {
 }
 
 func (x *Tenants) look() error {
-	list, err := x.System.Tenants()
+	v, err := x.System.TenantsVersion()
 	if err != nil {
 		return err
 	}
-	wanted := map[int64]*store.Tenant{}
-	for _, t := range list {
-		if x.wants(t) {
-			wanted[t.ID] = t
+	if v != x.version || x.list == nil {
+		if x.list, err = x.System.Tenants(); err != nil {
+			return err
+		}
+		x.version = v
+	}
+	wanted, users := map[int64]*store.Tenant{}, map[string]*store.Tenant{}
+	for _, t := range x.list {
+		if !x.wants(t) {
+			continue
+		}
+		if wanted[t.ID] = t; t.User != "" {
+			users[t.User] = t
 		}
 	}
+	var ends, starts []*running
+	x.mu.Lock()
+	if x.running == nil {
+		x.running = map[int64]*running{}
+	}
+	x.users = users
 	for id, r := range x.running {
-		if t := wanted[id]; t == nil || t.Port != r.tenant.Port {
-			slog.Info("stopping a tenant", "tenant", r.tenant.Name)
-			r.end()
+		t := wanted[id]
+		if t == nil || t.Port != r.tenant.Port || t.User != "" && r.using == 0 && time.Since(r.left) > cmp.Or(x.Keep, time.Minute) {
+			ends = append(ends, r)
 			delete(x.running, id)
+			continue
 		}
+		select {
+		case <-r.ready:
+			if r.err == nil {
+				r.server.settings.Meter.SetLimits(t.Limits)
+			}
+		default:
+		}
+	}
+	for id, t := range wanted {
+		if t.User == "" && x.running[id] == nil {
+			r := &running{tenant: *t, ready: make(chan struct{})}
+			x.running[id] = r
+			starts = append(starts, r)
+		}
+	}
+	x.mu.Unlock()
+	for _, r := range ends {
+		slog.Info("stopping a tenant", "tenant", r.tenant.Name)
+		r.end()
 	}
 	var failed []error
-	for id, t := range wanted {
-		r := x.running[id]
-		if r == nil {
-			if r, err = x.start(t); err != nil {
-				failed = append(failed, errors.New("tenant "+t.Name+": "+err.Error()))
-				continue
-			}
-			x.running[id] = r
-			slog.Info("serving a tenant", "tenant", t.Name, "listen", r.listener.Addr().String())
+	for _, r := range starts {
+		if x.start(r); r.err != nil {
+			failed = append(failed, errors.New("tenant "+r.tenant.Name+": "+r.err.Error()))
+			continue
 		}
-		r.tenant = *t
-		r.server.settings.Meter.SetLimits(t.Limits)
+		slog.Info("serving a tenant", "tenant", r.tenant.Name, "listen", r.listener.Addr().String())
 	}
 	return errors.Join(failed...)
 }
 
-func (x *Tenants) start(t *store.Tenant) (*running, error) {
+// enter returns the server for a user who belongs to a tenant without a port, or
+// nil for others. It starts the server if need be. leave is to be called when the
+// connection ends.
+func (x *Tenants) enter(user string) (s *Server, leave func(), err error) {
+	x.mu.Lock()
+	t := x.users[user]
+	if t == nil {
+		x.mu.Unlock()
+		return nil, nil, nil
+	}
+	r := x.running[t.ID]
+	first := r == nil
+	if first {
+		r = &running{tenant: *t, ready: make(chan struct{})}
+		x.running[t.ID] = r
+	}
+	r.using++
+	x.mu.Unlock()
+	if first {
+		if x.start(r); r.err == nil {
+			slog.Info("serving a tenant", "tenant", t.Name, "user", user)
+		}
+	}
+	<-r.ready
+	leave = func() {
+		x.mu.Lock()
+		r.using--
+		r.left = time.Now()
+		x.mu.Unlock()
+	}
+	if r.err != nil {
+		leave()
+		return nil, nil, r.err
+	}
+	return r.server, leave, nil
+}
+
+// start starts a tenant. After an error the next attempt begins anew.
+func (x *Tenants) start(r *running) {
+	if r.err = x.serve(r); r.err != nil {
+		x.mu.Lock()
+		if x.running[r.tenant.ID] == r {
+			delete(x.running, r.tenant.ID)
+		}
+		x.mu.Unlock()
+	}
+	close(r.ready)
+}
+
+func (x *Tenants) serve(r *running) error {
+	t := &r.tenant
 	db := x.System.Tenant(t.ID)
 	s, err := x.New(db)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	l, err := net.Listen("tcp", net.JoinHostPort(x.Host, strconv.Itoa(t.Port)))
-	if err != nil {
-		return nil, err
+	var l net.Listener = &nobody{addr: x.Address, closed: make(chan struct{})}
+	if t.User == "" {
+		if l, err = net.Listen("tcp", net.JoinHostPort(x.Host, strconv.Itoa(t.Port))); err != nil {
+			return err
+		}
 	}
 	if x.Peers != "" { // any port will do, the others learn it from the database
 		p, err := net.Listen("tcp", net.JoinHostPort(x.Peers, "0"))
@@ -130,13 +240,13 @@ func (x *Tenants) start(t *store.Tenant) (*running, error) {
 		}
 		if err != nil {
 			l.Close()
-			return nil, err
+			return err
 		}
 	}
-	m := x.System.NewMeter(db, t.ID, x.id)
+	m := x.System.NewMeter(db, t.ID, rand.Text()) // a name that no earlier meter had
 	m.SetLimits(t.Limits)
 	s.settings.Meter = m
-	r := &running{tenant: *t, server: s, listener: l, stop: make(chan struct{})}
+	r.server, r.listener, r.stop = s, l, make(chan struct{})
 	r.wg.Go(func() {
 		if err := s.Serve(l); err != nil {
 			slog.Error("tenant stopped", "tenant", t.Name, "error", err)
@@ -148,6 +258,7 @@ func (x *Tenants) start(t *store.Tenant) (*running, error) {
 		for last := false; !last; {
 			select {
 			case <-tick.C:
+			case <-m.Hungry:
 			case <-r.stop:
 				last = true
 			}
@@ -156,11 +267,14 @@ func (x *Tenants) start(t *store.Tenant) (*running, error) {
 			}
 		}
 	})
-	return r, nil
+	return nil
 }
 
 // end closes the connections of a tenant. Statements under way fail.
 func (r *running) end() {
+	if <-r.ready; r.err != nil {
+		return
+	}
 	r.server.closed.Store(true)
 	r.listener.Close()
 	for i := 0; i < 50; i++ {

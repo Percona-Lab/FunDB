@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"net"
 	"runtime"
 	"runtime/metrics"
 	"slices"
@@ -304,6 +303,5 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 
 // address is where the client comes from, as SHOW PROCESSLIST tells it.
 func (s *Session) address() string {
-	_, port, _ := net.SplitHostPort(s.conn.RemoteAddr().String())
-	return s.login.Host + ":" + port
+	return s.login.Host + ":" + s.port
 }

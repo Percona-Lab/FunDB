@@ -207,11 +207,9 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	}
 	number("Max_used_connections", g.most.Load())
 	var cipher, version string
-	if s.conn != nil && !global {
-		if c, isTLS := s.conn.Conn.Conn.(*tls.Conn); isTLS {
-			state := c.ConnectionState()
-			cipher, version = tls.CipherSuiteName(state.CipherSuite), strings.Replace(tls.VersionName(state.Version), "TLS ", "TLSv", 1)
-		}
+	if s.tls != nil && !global {
+		state := s.tls.ConnectionState()
+		cipher, version = tls.CipherSuiteName(state.CipherSuite), strings.Replace(tls.VersionName(state.Version), "TLS ", "TLSv", 1)
 	}
 	add("Ssl_cipher", cipher)
 	add("Ssl_version", version)

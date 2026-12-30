@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-mysql-org/go-mysql/client"
+
 	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -28,7 +30,7 @@ func freePort(t *testing.T) int {
 
 // operators starts processes that serve an operator's instance and its tenants.
 // The second one listens for tenants on another address of this machine.
-func operators(t *testing.T) (list []*sql.DB, system *store.DB) {
+func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net.TCPAddr) {
 	const plugin = "caching_sha2_password"
 	keyspace := fmt.Sprintf("operator-%d", time.Now().UnixNano())
 	for i, host := range []string{"127.0.0.1", "127.0.0.2"} {
@@ -47,9 +49,10 @@ func operators(t *testing.T) (list []*sql.DB, system *store.DB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go s.Serve(l)
 		done, ended := make(chan struct{}), make(chan struct{})
-		x := server.Tenants{System: d, Host: host, New: func(d *store.DB) (*server.Server, error) { return server.New(d, plugin, nil) }}
+		x := &server.Tenants{System: d, Host: host, Address: l.Addr(), Keep: 2 * time.Second, New: func(d *store.DB) (*server.Server, error) { return server.New(d, plugin, nil) }}
+		s.Tenants = x
+		go s.Serve(l)
 		go func() { x.Run(done); close(ended) }()
 		t.Cleanup(func() { l.Close(); close(done); <-ended })
 		c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", l.Addr()))
@@ -58,8 +61,9 @@ func operators(t *testing.T) (list []*sql.DB, system *store.DB) {
 		}
 		t.Cleanup(func() { c.Close() })
 		list = append(list, c)
+		addresses = append(addresses, l.Addr().(*net.TCPAddr))
 	}
-	return list, system
+	return list, system, addresses
 }
 
 // tenant connects to a tenant and waits until it is there.
@@ -82,7 +86,7 @@ func tenant(t *testing.T, host string, port int, login, schema string) *sql.DB {
 }
 
 func TestTenants(t *testing.T) {
-	ops, system := operators(t)
+	ops, system, _ := operators(t)
 	op := ops[0]
 	p1, p2, p3 := freePort(t), freePort(t), freePort(t)
 	exec(t, op, fmt.Sprintf("CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT %d", p1))
@@ -192,10 +196,10 @@ func TestTenants(t *testing.T) {
 // TestTenantLimits checks that request units and storage are limited over both
 // servers together, and that others do not notice.
 func TestTenantLimits(t *testing.T) {
-	ops, _ := operators(t)
+	ops, _, _ := operators(t)
 	port, other := freePort(t), freePort(t)
 	const limit = 400
-	exec(t, ops[0], fmt.Sprintf("CREATE TENANT small ADMIN 'a' IDENTIFIED BY 'b' PORT %d MAX_REQUEST_UNITS %d", port, limit))
+	exec(t, ops[0], fmt.Sprintf("CREATE TENANT small ADMIN 'a' IDENTIFIED BY 'b' PORT %d REQUEST_UNITS %d BURST_SECONDS 1", port, limit))
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT free ADMIN 'a' IDENTIFIED BY 'b' PORT %d", other))
 	write := func(port int) int64 {
 		var n atomic.Int64
@@ -240,7 +244,7 @@ func TestTenantLimits(t *testing.T) {
 		t.Errorf("the other tenant got %d/s", free)
 	}
 
-	exec(t, ops[0], "ALTER TENANT small MAX_REQUEST_UNITS 0 MAX_STORAGE '10M'")
+	exec(t, ops[0], "ALTER TENANT small REQUEST_UNITS 0 MAX_STORAGE '10M'")
 	c := tenant(t, "127.0.0.1", port, "a:b", "d")
 	exec(t, c, "CREATE TABLE big (id INT AUTO_INCREMENT PRIMARY KEY, v MEDIUMTEXT)")
 	full := false
@@ -261,5 +265,184 @@ func TestTenantLimits(t *testing.T) {
 		} else if !hasCode(err, 1114) || time.Since(begin) > 45*time.Second {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestTenantBurst has a tenant use up its savings, and looks at how evenly it
+// goes on afterwards.
+func TestTenantBurst(t *testing.T) {
+	ops, _, _ := operators(t)
+	port := freePort(t)
+	exec(t, ops[0], fmt.Sprintf("CREATE TENANT burst ADMIN 'a' IDENTIFIED BY 'b' PORT %d REQUEST_UNITS 200 BURST_REQUEST_UNITS 1000 BURST_SECONDS 25", port))
+	exec(t, ops[0], fmt.Sprintf("CREATE TENANT plain ADMIN 'a' IDENTIFIED BY 'b' PORT %d REQUEST_UNITS 300", freePort(t)))
+	want(t, ops[0], []string{"plain|300|1200|900|270000"}, "SELECT tenant_name, request_units, burst_request_units, burst_seconds, saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'plain'")
+	c := tenant(t, "127.0.0.1", port, "a:b", "")
+	c.SetMaxIdleConns(16)
+	exec(t, c, "CREATE DATABASE d")
+	exec(t, c, "CREATE TABLE d.t (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
+	time.Sleep(3 * time.Second)
+	const seconds = 14
+	var done [seconds * 100]atomic.Int64 // statements by when they ended
+	begin := time.Now()
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for {
+				if _, err := c.Exec("INSERT INTO d.t (v) VALUES (1)"); err != nil {
+					t.Error(err)
+					return
+				}
+				i := int(time.Since(begin) / (10 * time.Millisecond))
+				if i >= len(done) {
+					return
+				}
+				done[i].Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	rate := func(from, to int) (n int64) {
+		for i := from * 100; i < to*100; i++ {
+			n += done[i].Load()
+		}
+		return n / int64(to-from)
+	}
+	gap, most := 0, 0
+	for i := 9 * 100; i < seconds*100; i++ {
+		if gap++; done[i].Load() > 0 {
+			gap = 0
+		}
+		most = max(most, gap)
+	}
+	fast, slow := rate(1, 4), rate(9, seconds)
+	t.Logf("%d inserts/s with savings, %d without, longest pause %d ms", fast, slow, most*10)
+	// An insert takes 1.18 units: 847 and 169 per second.
+	if fast < 650 || fast > 1000 || slow < 135 || slow > 205 {
+		t.Error("want about 850 and 170")
+	}
+	if most > 15 {
+		t.Error("the pauses are too long")
+	}
+	var saved int64
+	if err := ops[0].QueryRow("SELECT saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'burst'").Scan(&saved); err != nil || saved > 300 {
+		t.Errorf("%d units saved (%v)", saved, err)
+	}
+	time.Sleep(3 * time.Second)
+	if err := ops[0].QueryRow("SELECT saved_request_units FROM information_schema.fundb_tenants WHERE tenant_name = 'burst'").Scan(&saved); err != nil || saved < 300 || saved > 1000 {
+		t.Errorf("%d units saved after 3 seconds (%v)", saved, err)
+	}
+}
+
+// TestSingleUserTenants has tenants that share the port of the operator's instance.
+func TestSingleUserTenants(t *testing.T) {
+	ops, _, addresses := operators(t)
+	op := ops[0]
+	exec(t, op, "CREATE USER staff IDENTIFIED BY 'x'")
+	exec(t, op, "CREATE TENANT blog USER 'blog' IDENTIFIED BY 'one' MAX_CONNECTIONS 20")
+	exec(t, op, "CREATE TENANT wiki USER 'Wiki' IDENTIFIED BY 'two' REQUEST_UNITS 1000")
+	fails(t, op, 1210, "CREATE TENANT x USER 'blog' IDENTIFIED BY 'z'")
+	fails(t, op, 1210, "CREATE TENANT x USER 'root' IDENTIFIED BY 'z'")
+	fails(t, op, 1210, "CREATE TENANT x USER 'x' IDENTIFIED BY 'z' PORT 4000")
+	fails(t, op, 1210, "ALTER TENANT blog PORT 4000")
+	fails(t, op, 1210, "ALTER TENANT blog ADMIN 'blog' IDENTIFIED BY 'z'")
+	fails(t, op, 1210, "ALTER TENANT wiki USER 'blog' IDENTIFIED BY 'z'")
+	fails(t, op, 1470, "CREATE TENANT x USER 'a123456789012345678901234567890123' IDENTIFIED BY 'z'")
+	want(t, op, []string{"blog|NULL|blog", "wiki|NULL|Wiki"}, "SELECT tenant_name, port, user FROM information_schema.fundb_tenants ORDER BY tenant_id")
+
+	// Both have the same names for different things, on both servers.
+	at := func(i int, login, schema string) *sql.DB {
+		t.Helper()
+		return tenant(t, "127.0.0.1", addresses[i].Port, login, schema)
+	}
+	denied := func(login string, code uint16) {
+		t.Helper()
+		c, _ := sql.Open("mysql", fmt.Sprintf("%s@tcp(%s)/", login, addresses[0]))
+		defer c.Close()
+		if err := c.Ping(); !hasCode(err, code) {
+			t.Errorf("%s: %v", login, err)
+		}
+	}
+	blog, wiki := at(0, "blog:one", ""), at(1, "Wiki:two", "")
+	for i, c := range []*sql.DB{blog, wiki} {
+		exec(t, c, "CREATE DATABASE d")
+		exec(t, c, "CREATE TABLE d.t (id INT PRIMARY KEY)")
+		exec(t, c, fmt.Sprintf("INSERT INTO d.t VALUES (%d)", i))
+	}
+	want(t, at(1, "blog:one", "d"), []string{"0"}, "SELECT * FROM t")
+	want(t, at(0, "Wiki:two", "d"), []string{"1"}, "SELECT * FROM t")
+	want(t, op, []string{}, "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'd'")
+	want(t, blog, []string{"blog@localhost|blog@%"}, "SELECT USER(), CURRENT_USER()")
+	want(t, blog, []string{"1"}, "SELECT COUNT(DISTINCT user) FROM information_schema.processlist")
+	denied("blog:two", 1045)
+	denied("wiki:two", 1045) // names of users have case
+	denied("nobody:two", 1045)
+	want(t, at(0, "staff:x", ""), []string{"staff@%"}, "SELECT CURRENT_USER()")
+
+	// All about its data, and nothing about accounts and the server.
+	exec(t, blog, "CREATE VIEW d.v AS SELECT * FROM d.t")
+	exec(t, blog, "CREATE TRIGGER d.g BEFORE INSERT ON d.t FOR EACH ROW SET NEW.id = NEW.id + 100")
+	exec(t, blog, "CREATE FUNCTION d.f() RETURNS INT DETERMINISTIC RETURN 5")
+	exec(t, blog, "INSERT INTO d.t VALUES (d.f())")
+	want(t, blog, []string{"0", "105"}, "SELECT * FROM d.v")
+	fails(t, blog, 1227, "CREATE USER other IDENTIFIED BY 'x'")
+	fails(t, blog, 1227, "SET GLOBAL max_connections = 5")
+	if _, err := blog.Exec("GRANT SELECT ON *.* TO blog"); err == nil {
+		t.Error("GRANT works")
+	}
+	fails(t, blog, 1290, "CREATE TENANT x USER 'x' IDENTIFIED BY 'x'")
+	exec(t, blog, "ALTER USER USER() IDENTIFIED BY 'three'")
+	denied("blog:one", 1045)
+
+	// One connection for users of several instances.
+	p, err := client.Connect(addresses[0].String(), "blog", "three", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		for _, x := range [][4]string{{"Wiki", "two", "d", "Wiki@%|1"}, {"root", "secret", "", "root@%|"}, {"blog", "three", "d", "blog@%|0"}} {
+			if err := p.ChangeUser(x[0], x[1], x[2]); err != nil {
+				t.Fatal(err)
+			}
+			q := "SELECT CONCAT(CURRENT_USER(), '|')"
+			if x[2] != "" {
+				q = "SELECT CONCAT(CURRENT_USER(), '|', MIN(id)) FROM t"
+			}
+			if r, err := p.Execute(q); err != nil {
+				t.Error(err)
+			} else if got, _ := r.GetString(0, 0); got != x[3] {
+				t.Errorf("got %s, want %s", got, x[3])
+			}
+		}
+	}
+	p.Close()
+
+	// Another user, and the end. The operator's port stays as it is.
+	exec(t, op, "ALTER TENANT blog USER 'author' IDENTIFIED BY 'four'")
+	time.Sleep(1500 * time.Millisecond)
+	denied("blog:three", 1045)
+	want(t, at(0, "author:four", "d"), []string{"0", "105"}, "SELECT * FROM t")
+	exec(t, op, "DROP TENANT wiki")
+	time.Sleep(1500 * time.Millisecond)
+	denied("Wiki:two", 1045)
+	exec(t, op, "SELECT 1")
+
+	// A tenant that nobody uses leaves the memory and comes back.
+	author := at(0, "author:four", "d")
+	for range 3 {
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() {
+				if _, err := author.Exec("SELECT COUNT(*) FROM t"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		author.SetMaxIdleConns(0) // closes them
+		time.Sleep(3500 * time.Millisecond)
+	}
+	usage := rows(t, op, "SELECT SUM(statements) FROM information_schema.fundb_tenant_usage WHERE tenant_name = 'blog'")
+	if n, _ := strconv.Atoi(strings.Trim(fmt.Sprint(usage), "[]")); n < 40 {
+		t.Errorf("only %d statements were counted", n)
 	}
 }

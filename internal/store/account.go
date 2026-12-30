@@ -442,6 +442,11 @@ func (d *DB) Current() (*Catalog, error) {
 	return t.Catalog()
 }
 
+// HasUser reports whether there is an account for a user, from whatever host.
+func (c *Catalog) HasUser(user string) bool {
+	return slices.ContainsFunc(c.Accounts, func(a *Account) bool { return a.Name.User == user })
+}
+
 // GrantRoutine adds privileges on a routine.
 func (a *Account) GrantRoutine(schema, kind, name string, p Privilege) {
 	if a.Routines == nil {

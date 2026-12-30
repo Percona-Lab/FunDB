@@ -193,7 +193,7 @@ func (p *spParser) purgeLogs() *custom {
 	text = text[:len(text)-(len(p.text)-p.peek().at)]
 	p.end()
 	return replicationStatement("BINLOG_ADMIN", func(s *Session) error {
-		n, err := s.parser.ParseOneStmt("SELECT UNIX_TIMESTAMP("+text+")", "", "")
+		n, err := s.parser.ParseOneStmt("SELECT UNIX_TIMESTAMP(" + text + ")")
 		if err != nil {
 			return syntaxError(text)
 		}

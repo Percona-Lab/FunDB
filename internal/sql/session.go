@@ -3,9 +3,11 @@ package sql
 
 import (
 	"cmp"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -17,7 +19,6 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/server"
 	"github.com/go-mysql-org/go-mysql/stmt"
-	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -34,7 +35,9 @@ type Session struct {
 	// source is the server_id of the server whose statements this replicates, or 0.
 	source uint32
 	conn   *server.Conn // nil during the handshake
-	parser *parser.Parser
+	port   string       // of the client
+	tls    *tls.Conn    // nil without TLS
+	parser modeParser
 
 	login      Login
 	acting     identity // whose rights count: those of the account or of a definer
@@ -193,7 +196,7 @@ func NewSession(db *store.DB, global *Settings) *Session {
 	if err != nil {
 		panic(err)
 	}
-	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), parser: parser.New(), autocommit: true,
+	s := &Session{db: db, temps: db.Temporaries(), collation: collationName, global: global, modes: modes, bulkLoad: global.BulkLoad.Load(), autocommit: true,
 		prepared: map[*stmt.PreparedStmt]*statement{}, named: map[string]*statement{}, userVars: map[string]store.Value{},
 		settings: map[string]store.Value{}}
 	s.db = db.Logged(s.logged).Stoppable(s.interrupted)
@@ -210,6 +213,10 @@ func NewSession(db *store.DB, global *Settings) *Session {
 // Attach gives the session its connection once the client is authenticated.
 func (s *Session) Attach(c *server.Conn) {
 	s.conn = c
+	if s.port == "" { // later c.Conn changes, and others ask for the port
+		_, s.port, _ = net.SplitHostPort(c.RemoteAddr().String())
+		s.tls, _ = c.Conn.Conn.(*tls.Conn)
+	}
 	most := &s.global.status().most
 	for n := int64(s.global.sessions.add(s)); ; {
 		if old := most.Load(); n <= old || most.CompareAndSwap(old, n) {
@@ -228,9 +235,18 @@ func (s *Session) Attach(c *server.Conn) {
 func (s *Session) Renew() *Session {
 	s.Close()
 	n := NewSession(s.db, s.global)
-	n.Hangup, n.Gone, n.schema = s.Hangup, s.Gone, s.schema
+	n.Hangup, n.Gone, n.schema, n.port, n.tls = s.Hangup, s.Gone, s.schema, s.port, s.tls
 	n.SignIn(s.login)
 	n.Attach(s.conn)
+	return n
+}
+
+// Move ends the session and returns one for the same connection to another
+// instance, in which nobody is signed in yet.
+func (s *Session) Move(db *store.DB, global *Settings) *Session {
+	s.Close()
+	n := NewSession(db, global)
+	n.Hangup, n.Gone, n.port, n.tls, n.conn = s.Hangup, s.Gone, s.port, s.tls, s.conn
 	return n
 }
 
@@ -291,8 +307,6 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			nodes, err = nil, fmt.Errorf("%v", r)
-			s.parser = parser.New()
-			s.parser.SetSQLMode(s.modes.parser)
 		}
 	}()
 	nodes, _, err = s.parser.ParseSQL(query)

@@ -15,9 +15,11 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/sql"
@@ -47,18 +49,16 @@ func run() error {
 	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
 	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
-	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too, each on its own port: all, or names separated by commas (default none)")
+	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
-	// FunDB's own heap is small, so Go's default would collect it many times
-	// a second. Each cycle releases thousands of FoundationDB handles at once,
-	// which stalls the client network thread and shows as tail latency.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(400)
+		debug.SetGCPercent(rareGC)
+		go adaptGC()
 	}
 
 	if *memory == 0 {
@@ -138,7 +138,8 @@ func run() error {
 	}
 	done, tenantsDone := make(chan struct{}), make(chan struct{})
 	if *tenants != "" {
-		x := fundb.Tenants{System: db, Host: host, New: serverFor}
+		x := &fundb.Tenants{System: db, Host: host, New: serverFor, Address: l.Addr()}
+		s.Tenants = x
 		if *tenants != "all" {
 			x.Only = strings.Split(*tenants, ",")
 		}
@@ -162,6 +163,33 @@ func run() error {
 	close(done)
 	<-tenantsDone
 	return err
+}
+
+// FunDB's own heap is small, so Go's default would collect it many times a
+// second. Each cycle releases the handles of FoundationDB that were used since the
+// last one at once, which stalls the client network threads and shows as tail
+// latency. So there should be few cycles, but also not too much for each.
+const (
+	rareGC      = 400     // percent of the heap in use
+	usualGC     = 100     // Go's default
+	mostGarbage = 1 << 30 // bytes per cycle, unless that needs less than usualGC
+)
+
+// adaptGC adjusts the collection of garbage to the heap in use, which is large with
+// many connections.
+func adaptGC() {
+	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	for now := rareGC; ; time.Sleep(time.Second) {
+		metrics.Read(live)
+		if live[0].Value.Kind() != metrics.KindUint64 {
+			return
+		}
+		want := int(min(max(mostGarbage*100/max(live[0].Value.Uint64(), 1), usualGC), rareGC))
+		if want < now*9/10 || want > now*11/10 || want == rareGC && now != rareGC {
+			debug.SetGCPercent(want)
+			now = want
+		}
+	}
 }
 
 // join lets other servers in. They need an address of this machine.
