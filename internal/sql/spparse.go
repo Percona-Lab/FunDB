@@ -794,7 +794,7 @@ func (p *spParser) block(label *spLabel) *spBlock {
 			}
 			at := p.i
 			q := p.sqlText(p.statementText(), true)
-			if q.st.into != nil {
+			if q.st.keeps() {
 				p.failWith(1323, "Cursor SELECT must not have INTO")
 			}
 			switch q.st.node.(type) {
@@ -1097,14 +1097,14 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	if p.prog.kind == store.Procedure || p.prog.kind == "" {
 		return n
 	}
-	if returnsRows(st.node) && st.into == nil {
+	if returnsRows(st.node) && !st.keeps() {
 		p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
 	}
 	switch x := st.node.(type) {
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
 		p.failWith(1336, "Dynamic SQL is not allowed in stored function or trigger")
 	case *ast.SelectStmt, *ast.SetOprStmt:
-		if st.into == nil && !ofCursor {
+		if !st.keeps() && !ofCursor {
 			p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
 		}
 	case *ast.ShowStmt, *ast.ExplainStmt:

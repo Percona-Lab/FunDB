@@ -92,6 +92,9 @@ func (p *planner) plan(n ast.StmtNode) (plan, error) {
 }
 
 func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, *store.Batch, error) {
+	if x.export != nil {
+		return p.exportRows(x)
+	}
 	if x.into != nil {
 		var rows [][]store.Value
 		err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {

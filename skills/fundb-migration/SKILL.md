@@ -31,7 +31,7 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 | transactions that change more than 10 MB | have to be split, or `SET GLOBAL fundb_large_transactions = ON`, which needs `fundb_long_transactions` and memory, and does not go together with the binary log, `FULLTEXT` and `VECTOR` indexes |
 | no code that repeats after a deadlock | has to be written, see the skill `fundb-development` |
 | `LOAD DATA` of more than some MB | add `COMMIT EVERY AUTO`, or `SET GLOBAL fundb_load_commit = 'AUTO'` |
-| `INTO OUTFILE`, `HANDLER`, XA | another way |
+| `HANDLER`, XA | another way |
 | UUID and INET6 columns and Oracle mode of MariaDB | not there |
 | one row that all requests change | redesign, or `fundb_lock_mode` `PESSIMISTIC` |
 

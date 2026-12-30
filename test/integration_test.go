@@ -36,6 +36,7 @@ var (
 
 func TestMain(m *testing.M) {
 	store.LargestCluster = 64
+	trustTests()
 	if os.Getenv("FUNDB_TEST_PARALLEL") != "" { // have all queries use several cores
 		fsql.ParallelCost = 0
 	}
@@ -67,6 +68,7 @@ func TestMain(m *testing.M) {
 		s, err := server.New(db, plugin, nil)
 		must(err)
 		s.LoadDirectory = loadDirectory
+		s.DuckDB = os.Getenv("DUCKDB_LIBRARY")
 		servers = append(servers, s)
 		go s.Serve(l)
 		return l.Addr().String()

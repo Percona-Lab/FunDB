@@ -31,6 +31,8 @@ type execution struct {
 	random      map[*expr]*[2]uint64        // states of RAND(seed)
 	found       uint64                      // for FOUND_ROWS()
 	into        func([][]store.Value) error // takes the rows instead of the client
+	export      *exporting                  // the same, for a file
+	stream      bool                        // rows do not stay in memory, so few of them should be read ahead
 	locking     bool                        // SERIALIZABLE: every read conflicts with concurrent writes
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.

@@ -727,7 +727,7 @@ func (t *Txn) forgetLarge(id int64) {
 // gently returns what limits the speed so that others hardly notice. speed is about how
 // fast the cluster can write, 0 if that is not known.
 func (d *DB) gently(speed float64) *governor {
-	g := &governor{db: d, wrote: d.ks.key("u", "w"), start: speed / 4}
+	g := &governor{db: d, wrote: d.ks.key("u", "w"), start: speed / 16}
 	g.allow(DefaultSlowdown)
 	return g
 }

@@ -228,7 +228,8 @@ func (b *resultBuilder) check() {
 	}
 }
 
-func (b *resultBuilder) add(vals []store.Value) {
+// shown returns vals with the texts of numbers that are not simply written out.
+func (b *resultBuilder) shown(vals []store.Value) []store.Value {
 	if !b.checked {
 		b.check()
 	}
@@ -251,6 +252,11 @@ func (b *resultBuilder) add(vals []store.Value) {
 			}
 		}
 	}
+	return vals
+}
+
+func (b *resultBuilder) add(vals []store.Value) {
+	vals = b.shown(vals)
 	size := 1 + (len(vals)+9)/8
 	for _, v := range vals {
 		size += 9 + max(len(v.S), 19)

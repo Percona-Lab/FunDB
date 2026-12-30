@@ -82,6 +82,7 @@ If one busy row is unavoidable, change it **last** in the transaction.
 * Pages: `WHERE id > ? ORDER BY id LIMIT 50` with the last id seen. `LIMIT 50 OFFSET 100000` reads all it skips.
 * Many rows at once: `INSERT` with 100 to 1,000 rows, below 1 MB. `IN (...)` with many keys is read in parallel and better than one query per key.
 * Files: `LOAD DATA LOCAL INFILE ... COMMIT EVERY AUTO`. Without `COMMIT EVERY` it is one transaction with the limits of one.
+* Exports: `SELECT ... INTO OUTFILE 'file'`, or `INTO OUTFILE S3 's3://server/file'` with a server of `CREATE SERVER ... FOREIGN DATA WRAPPER s3`; `FORMAT TEXT|CSV|PARQUET|DUCKDB`, `COMPRESSION GZIP|ZSTD`. Never put keys into statements or code.
 * Several statements that depend on each other cost a round trip each: join, or use `IN`.
 * Large `DELETE` and `UPDATE`: `WHERE id BETWEEN ? AND ?`, one range after another, each with its own commit.
 * `INSERT`, `UPDATE` and `DELETE` can have `RETURNING`, also in the MySQL modes. Sequences (`CREATE SEQUENCE s; SELECT NEXTVAL(s)`), `CREATE OR REPLACE TABLE` and `IF EXISTS` nearly everywhere work too.
@@ -92,7 +93,7 @@ There are joins, subqueries, CTEs with recursion, window functions, JSON with `J
 `FULLTEXT` indexes and `MATCH (a, b) AGAINST ('+word -other "a phrase"' IN BOOLEAN MODE)` work as in InnoDB, with `WITH PARSER ngram` for Chinese and Japanese. For the best first, `ORDER BY MATCH ... DESC LIMIT 20`. Each word of a row is an index entry, so long texts make writes larger.
 **Vectors:** `v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine` and `SELECT ... ORDER BY DISTANCE(v, TO_VECTOR('[...]'), 'COSINE') LIMIT 10`. The index is used only for ascending order with a `LIMIT` and its own metric
 (`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Using vector index". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
-There are **no** spatial types, partitions, events, XA, `INTO OUTFILE` or `HANDLER`. Unknown statements give an error, never a wrong result.
+There are **no** spatial types, partitions, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
 

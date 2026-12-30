@@ -19,6 +19,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Monitoring](#monitoring) ·
 [Backup](#backup-and-restore) ·
 [Loading data](#loading-data) ·
+[Exporting data](#exporting-data) ·
 [Schema changes](#schema-changes) ·
 [Upgrades](#upgrades) ·
 [Security](#security) ·
@@ -169,8 +170,11 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-auth-plugin` | `caching_sha2_password`, in `mariadb` mode `mysql_native_password` | for new accounts; or `mysql_native_password` for old clients |
 | `-user` | `root` | administrator that is created when there are no accounts yet |
 | `-reset-password` | | gives `-user` the password in `FUNDB_PASSWORD` and all it takes to log in |
-| `-load-directory` | | directory with files for [`LOAD DATA`](#load-data) without `LOCAL` |
-| `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources |
+| `-load-directory` | | directory with files for [`LOAD DATA`](#load-data) without `LOCAL` and of [`INTO OUTFILE`](#exporting-data) |
+| `-duckdb-library` | where the system finds it | path of `libduckdb.so`, 1.2 or later, for [`FORMAT DUCKDB`](#exporting-data) |
+| `-spool-directory` | the system's for temporary files | where DuckDB files are made. Tenants can export in this format only if the option is given |
+| `-tenant-storage-hosts` | none | hosts of [S3 storage](#s3-storage) to which tenants can export, separated by commas. `*` stands for anything, as in `s3.*.amazonaws.com` |
+| `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources and the secret keys of [S3 storage](#s3-storage) |
 | `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
 | `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
@@ -368,16 +372,24 @@ SET GLOBAL fundb_large_transactions_max_size = 2000000000;    -- bytes, 1 GB by 
 Nothing changes for transactions below 10 MB. Larger ones commit in several steps, but others see all of their changes at one moment or none, also if a server dies; [how](architecture.md#large-transactions). This goes for all statements, also for `LOAD DATA`,
 which then takes larger files as one transaction. Each [tenant](#tenants) has the setting for itself.
 
-@@MEASURE@@
+Measured on one machine with 16 cores and all processes on it, rows of 1 kB and one secondary index:
+
+| One transaction | Time until it has committed |
+|---|---|
+| `INSERT` of 100,000 rows, 105 MB | 3.3 s |
+| `UPDATE` of a column in all of them, 105 MB | 4.7 s |
+| `INSERT` of 450,000 rows, 470 MB | 21 s |
+
+Next to it, 16 connections ran sysbench's read-write mix on other tables. Their throughput fell from about 1,300 transactions per second to 200 to 500 for about 4 seconds, while the changes were stored, and was 700 to 1,250 afterwards, while they were moved.
 
 **What to know:**
 
-* **Memory.** Changes are in the memory of the server until the commit. @@MEMORY@@ `fundb_large_transactions_max_size` is there to protect it. For loading many GB, [`COMMIT EVERY`](#load-data) is the better way.
+* **Memory.** Changes are in the memory of the server until the commit. The process needed about 10 times their size: 1.5 GB for 105 MB, 4.5 GB for 470 MB. A statement that would need more than `-memory` allows ends with error 3170, but not all of this memory is counted there. `fundb_large_transactions_max_size` is there to protect it. For loading many GB, [`COMMIT EVERY`](#load-data) is the better way.
 * **Others on the same tables** can read all the time. They can write, too, except for a moment during the commit: who wants to commit something to these tables then waits, and may get error 1213 afterwards, as after any conflict. The rows
   that the transaction has changed are locked until it ends, as usual.
 * **Two large ones** on the same table at the same time: the second fails with error 1213, even if they change different rows.
 * **After the commit** the changes are moved to their usual place in the background. Reading these tables takes a bit longer until then. `ALTER TABLE` and other DDL on them, `CREATE SNAPSHOT`, `CREATE BRANCH` and turning on the binary log wait for it and speed it up.
-* **Space.** Until the history is cleared, about a minute later, a large `UPDATE` needs about three times the size of its changes. Let `fundb_long_transactions_max_history` be larger than that.
+* **Space.** Until the history is cleared, about a minute later, a large `UPDATE` needs about twice the size of its changes in addition. Let `fundb_long_transactions_max_history` be larger than that.
 
 **Where the 10 MB stay:** if the binary log is on (without it for one session: `SET sql_log_bin = 0`; replicas then do not get the changes), if a changed table has a `FULLTEXT` or `VECTOR` index, for temporary tables, and in branches. Error 1197 then says
 why.
@@ -1039,6 +1051,110 @@ For programs that write their own statements, `SET fundb_load_commit = 'AUTO'`, 
 * Files are in `utf8mb4`; `CHARACTER SET` can be `latin1`, `ascii` or `binary` too. Fields of fixed widths are not supported.
 * On one machine with 16 cores and one FoundationDB process, `COMMIT EVERY AUTO` loaded 65,000 short rows per second over one connection.
 
+## Exporting data
+
+`SELECT ... INTO OUTFILE` writes the result of a query to a file on the server, as in MySQL, or to storage with the protocol of S3. It can be compressed text or CSV, a Parquet file or a DuckDB database:
+
+```sql
+SELECT * FROM orders INTO OUTFILE 'orders.tsv';                                    -- the format of MySQL
+SELECT * FROM orders INTO OUTFILE 'orders.csv.gz' FORMAT CSV HEADER COMPRESSION GZIP;
+SELECT * FROM orders WHERE year = 2026 INTO OUTFILE S3 's3://lake/orders/2026.parquet' FORMAT PARQUET;
+SELECT country, SUM(total) AS total FROM orders GROUP BY country INTO OUTFILE S3 's3://lake/report.duckdb' FORMAT DUCKDB;
+```
+
+The clause comes at the end of the statement, or before `FROM`. After the name follow, in any order:
+
+| | |
+|---|---|
+| `FORMAT TEXT` | the default, which [`LOAD DATA`](#load-data) with the same `FIELDS` and `LINES` reads. Both clauses, `CHARACTER SET` and the rules for quotes and `\N` are those of MySQL |
+| `FORMAT CSV` | what spreadsheets and other programs expect: commas, quotes where they are needed and doubled inside, nothing at all for `NULL` and `""` for an empty text. `FIELDS TERMINATED BY ';'` and `LINES TERMINATED BY '\r\n'` can change the separators |
+| `FORMAT PARQUET` | columns with [types](#types-of-parquet-and-duckdb), compressed with zstd |
+| `FORMAT DUCKDB` | a database with one table. It has the name of the table in the query, or `result` if there is not exactly one. DuckDB 1.2 and later can open it. The server needs [DuckDB's library](#duckdb) |
+| `HEADER` | after `TEXT` or `CSV`: the first line has the names of the columns |
+| `COMPRESSION` | `NONE`, `GZIP` or `ZSTD`, for `PARQUET` also `SNAPPY`. `LEVEL n` after it chooses 1 to 9 for `GZIP` and 1 to 22 for `ZSTD`. The name of the file does not matter: `'a.gz'` alone is not compressed |
+| `MAX_FILE_SIZE 500M` | begins another file when one has reached about this size, in bytes or with `K`, `M`, `G`. The files are `orders.part_00000.csv.gz`, `orders.part_00001.csv.gz` and so on, also if there is only one. Not for `DUCKDB` |
+| `MANIFEST ON` | S3 only: another file, `orders.csv.gz.manifest`, lists all files as Amazon Aurora does. It appears last |
+| `OVERWRITE ON` | S3 only: replaces files that exist. Without it, they are an error (1086) |
+| `ENCRYPTION SSE_S3` | S3 only: the storage encrypts the file with its own key; `SSE_KMS`, or `SSE_KMS 'key'`, with one of its key management |
+
+`INTO DUMPFILE 'file'` writes a single row without any separators, such as an image in a `BLOB`.
+
+**What an export sees and takes.** It is a read like any other: one consistent state, with the transaction's own changes. So the 5 seconds of FoundationDB are its limit, and
+[long transactions](#long-transactions) lift that. A query without `ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION` or window functions passes its rows on as it finds them, whatever the size of the result; the others collect them within `-memory` first, as always.
+Several cores read and compress, while the rows stay in the order of the query.
+
+**After an error or `KILL`, there are no files.** Those on S3 appear only when all of them are complete. In the directory of the server, a file is there from the beginning and is removed after an error. If the server
+itself is killed, an unfinished file remains, or parts of an upload, which cost money but are not visible: let a rule of the bucket remove incomplete uploads after some days.
+
+**Files on the server** go to the directory of `-load-directory`, which `@@secure_file_priv` shows, and into directories that exist in it. That needs the privilege `FILE`, and files are never replaced. Tenants cannot use it.
+
+**Speed.** A table of 3 million rows (247 MB as text) on one machine with 16 cores, with one FoundationDB process that has its data in memory, and the S3 storage (RustFS), `-memory 4000000000`, 12/2026. Seconds that one statement took, and the size of the file:
+
+| | To a file | To S3 | Size |
+|---|---:|---:|---:|
+| `TEXT` | 1.9 | 1.9 | 247 MB |
+| `CSV`, `GZIP` | 1.8 | | 76 MB |
+| `CSV`, `ZSTD` | 1.8 | | 75 MB |
+| `PARQUET` | 2.2 | 1.9 | 69 MB |
+| `DUCKDB` | 3.6 | | 75 MB |
+
+The same rows took the `mysql --quick` client 3.3 seconds to fetch. A result of 2 GB with `-memory 1000000000` had the process use at most 1.3 GB.
+
+### S3 storage
+
+A place in S3, or in storage with the same protocol, has a name. Statements use that, so they contain no keys:
+
+```sql
+CREATE SERVER lake FOREIGN DATA WRAPPER s3 OPTIONS (REGION 'eu-west-1', DATABASE 'my-bucket/exports', USER 'AKIA...', PASSWORD '...');
+CREATE SERVER garage FOREIGN DATA WRAPPER s3 OPTIONS (HOST 'http://10.0.0.9:3900', DATABASE 'lake', REGION 'garage', USER '...', PASSWORD '...');
+ALTER SERVER lake OPTIONS (USER '...', PASSWORD '...');
+DROP SERVER garage;
+SELECT * FROM mysql.servers;
+```
+
+`s3://lake/orders/2026.parquet` is then the object `exports/orders/2026.parquet` in `my-bucket`. The name can have the region too, as in Aurora: `s3-eu-west-1://lake/...`.
+
+| Option | |
+|---|---|
+| `HOST`, `PORT` | address of the storage, with `https://` unless you write `http://`. Without it, that of Amazon in the region |
+| `REGION` | `us-east-1` if it is not given |
+| `DATABASE` | the bucket, and what all names in it begin with. Without it, the bucket has the name of the server |
+| `USER`, `PASSWORD`, `SESSION_TOKEN` | access key, secret key, and the token of temporary ones. Without `USER`, the variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` of the FunDB process count, but not for tenants |
+| `PATH_STYLE` | `ON` has the bucket in the path, `OFF` in the name of the host. The default is `OFF` for Amazon and `ON` for others |
+
+* `CREATE`, `ALTER` and `DROP SERVER` need `SUPER`, since the server connects to that address. To export there, accounts need `FILE` or, for S3 alone, `GRANT S3_EXPORT ON *.* TO ...`. Whoever has one of them can use all servers of the instance.
+* Keys cannot be read back: `mysql.servers` shows `<secret>`, and so do the process list, the statement statistics and the log. Start all servers with `-secret-file`, or the secret key is in FoundationDB and its backups as it is.
+* The account in the storage needs to write objects and to abort uploads (`s3:PutObject`, `s3:AbortMultipartUpload`), to delete the files of an export that fails after some have appeared (`s3:DeleteObject`), and to look whether a file
+  exists (`s3:GetObject`, `s3:ListBucket`). Without the last, that is noticed only at the end.
+* Tenants make servers of their own. They can only name hosts that match `-tenant-storage-hosts`, with https. Addresses of the local link, where clouds have the keys of a machine, are refused for everybody.
+* Large files are sent in parts of 8 MB and more, several at once, each with a checksum that the storage verifies. A part that fails is sent again, up to 8 times with growing pauses. What still fails is error 63985, with the answer of the storage.
+* We have tested it with [RustFS](https://github.com/rustfs/rustfs), [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and [Garage](https://garagehq.deuxfleurs.fr) (12/2026), and the signatures with the example in Amazon's documentation, but not with Amazon S3 itself.
+
+### Types of Parquet and DuckDB
+
+| MySQL | Parquet | DuckDB |
+|---|---|---|
+| integers, `YEAR`, `BIT` | integers of the same size, with or without a sign | the same |
+| `DECIMAL(p,s)` | `DECIMAL(p,s)` | the same; `VARCHAR` if there are more than 38 digits |
+| `FLOAT`, `DOUBLE` | `FLOAT`, `DOUBLE` | the same |
+| `DATE` | `DATE` | `DATE` |
+| `DATETIME` | `TIMESTAMP` in microseconds, without a time zone | `TIMESTAMP` |
+| `TIMESTAMP` | `TIMESTAMP` in microseconds, UTC | `TIMESTAMPTZ` |
+| `TIME` | `TIME` in microseconds | `TIME` |
+| texts, `ENUM`, `SET` | `STRING` | `VARCHAR` |
+| `JSON` | `JSON` | `JSON` |
+| binary strings, `BLOB`, `VECTOR` | `BYTE_ARRAY` | `BLOB` |
+
+Columns can be `NULL` whatever the table says. A second column of the same name gets a number: `id`, `id_1`. `0000-00-00`, dates with a month or day of 0, negative times and those from 24 hours on do not exist there. They become `NULL`, and a warning
+says how many there were. Programs differ in how many digits a `DECIMAL` can have: DuckDB reads those with more than 38 from Parquet as `DOUBLE`.
+
+### DuckDB
+
+Only DuckDB itself can write its files. FunDB does not contain it, but loads its library when it first needs it. Take `libduckdb-linux-amd64.zip` or the one for your processor from
+[DuckDB's releases](https://github.com/duckdb/duckdb/releases), and start `fundb` with `-duckdb-library /opt/duckdb/libduckdb.so`, or put the file into `/usr/local/lib`. We have tested 2.0.1.
+
+The file is made in a directory for temporary files (`-spool-directory`) and copied to its place at the end, so there has to be room for it twice, or once with S3. All other formats go to their place directly.
+
 ## Schema changes
 
 | Change | Duration | Effect on others |
@@ -1093,6 +1209,7 @@ FunDB is down between 4 and 5. FoundationDB's
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.
 * FunDB does not lock accounts after failed logins and does not limit connections. A firewall or proxy has to do that.
 * `-debug-listen` has no password. Keep it on 127.0.0.1.
+* [Exports](#exporting-data) let accounts with `FILE` write files into `-load-directory`, and those with `FILE` or `S3_EXPORT` send data to the storage that `CREATE SERVER` names. Only `SUPER` decides which that is.
 * Forgotten password: start another server with `-listen 127.0.0.1:3399 -reset-password` and the new password in `FUNDB_PASSWORD`, then stop it. The others learn
   the change at once and need no restart.
 
@@ -1113,6 +1230,8 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
 | 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit if there is enough memory |
+| 1290, "--secure-file-priv" | a file outside of the directory for them, or a tenant | a name relative to `@@secure_file_priv`; `-load-directory` |
+| 63985, "S3 API returned error" | the storage refused an [export](#s3-storage) or did not answer | its answer is in the text |
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
 | 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |

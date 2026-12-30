@@ -670,7 +670,7 @@ func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
 // it up with. It is nil if the statement does not allow that.
 func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) (_ *block, keys []*expr, err error) {
 	if x.SelectIntoOpt != nil {
-		return nil, nil, unsupported("SELECT ... INTO OUTFILE")
+		return nil, nil, errMisplacedInto // see parseExport
 	}
 	deferJoin := p.deferJoin
 	p.deferJoin = false

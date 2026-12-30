@@ -55,6 +55,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Vector search](docs/architecture.md#vector-search): `VECTOR` columns and indexes, and the 10 nearest of a million rows in milliseconds, with the functions of
   MySQL, HeatWave and Percona Server, and MariaDB. An index is up to date with each transaction and grows without blocking
 * [`LOAD DATA`](docs/operations.md#load-data), `LOCAL` too, in one transaction as in MySQL, or with `COMMIT EVERY` in many, for files of any size
+* [Exports](docs/operations.md#exporting-data) of tables and query results with `SELECT ... INTO OUTFILE`, to files or directly to S3 storage: text as in MySQL, CSV, compressed or not, Parquet and DuckDB
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
 * [Large transactions](docs/operations.md#large-transactions), if you turn them on: more changes than FoundationDB's 10 MB, which still appear all at once or not at all
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
@@ -66,7 +67,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `SHOW` and the main `information_schema` tables
 
 Not supported: other character sets, spatial types,
-partitioning, events, XA transactions, `HANDLER`, `INTO OUTFILE`,
+partitioning, events, XA transactions, `HANDLER`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.

@@ -29,8 +29,14 @@ type Server struct {
 	// fail, 0 for any size.
 	Memory int64
 
-	// LoadDirectory has the files that LOAD DATA may read on this machine, "" for none.
+	// LoadDirectory has the files that LOAD DATA may read on this machine and INTO OUTFILE
+	// writes, "" for none.
 	LoadDirectory string
+	// Spool is the directory in which DuckDB files are made, DuckDB the path of its library,
+	// "" for the usual ones.
+	Spool, DuckDB string
+	// StorageHosts are the patterns for hosts to which tenants can export.
+	StorageHosts []string
 
 	// Secret encrypts the stored passwords of replication sources, if it is set.
 	Secret []byte
@@ -97,6 +103,7 @@ func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
 	s.settings.Memory, s.settings.LoadDirectory = s.Memory, s.LoadDirectory
+	s.settings.Spool, s.settings.DuckDB, s.settings.StorageHosts = s.Spool, s.DuckDB, s.StorageHosts
 	s.settings.Start()
 	s.settings.OpenLog(s.DB)
 	done := make(chan struct{})

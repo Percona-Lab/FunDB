@@ -152,15 +152,16 @@ func heapSize() int64 {
 }
 
 // keep is grow for rows.
-func (x *execution) keep(rows ...[]store.Value) error {
-	n := 0
+func (x *execution) keep(rows ...[]store.Value) error { return x.grow(rowBytes(rows...)) }
+
+func rowBytes(rows ...[]store.Value) (n int) {
 	for _, r := range rows {
 		n += 48 + 48*len(r)
 		for _, v := range r {
 			n += len(v.S)
 		}
 	}
-	return x.grow(n)
+	return n
 }
 
 func (x *execution) keepJoined(rows []store.Row) error {

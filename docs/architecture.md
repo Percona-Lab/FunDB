@@ -23,6 +23,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [Parallel execution](#parallel-execution) ·
 [Full-text search](#full-text-search) ·
 [Vector search](#vector-search) ·
+[Exports](#exports) ·
 [Stored programs](#stored-programs) ·
 [Accounts and privileges](#accounts-and-privileges) ·
 [Types and text](#types-and-text) ·
@@ -174,6 +175,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
 | `(ks, "u", ...)` | changes of [large transactions](#large-transactions) on their way to where they belong, and a list of these transactions |
+| `(ks, "s", name)` | a place in [S3 storage](operations.md#s3-storage) that `CREATE SERVER` made, JSON |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
@@ -840,6 +842,28 @@ without an index 80,000. Conditions cost little as long as many rows match: with
 * A table can have several vector indexes. The column of one can be NULL; such rows are not in it.
 * A vector has up to 16,383 dimensions.
 
+## Exports
+
+[`INTO OUTFILE`](operations.md#exporting-data) is a clause that TiDB's parser does not know well enough. FunDB cuts it out, and the rest is planned as any query. Instead of a result, rows go to a writer (`internal/export`):
+
+```mermaid
+flowchart LR
+  P["workers read pieces<br/>of the first table"] --> M["rows in order"] --> F["format: text, CSV,<br/>Parquet, DuckDB"]
+  F --> C["compress blocks<br/>on several cores"] --> T["a file, or parts<br/>of an S3 upload"]
+```
+
+* **Rows are not collected.** Pieces of the table are about 1 MB here, or less if `-memory` is small, and not a share of the table as for other parallel queries, and as many are read ahead as there are workers. The writer holds up to two row groups of Parquet, which end at a million rows,
+  128 MB or a 16th of `-memory`, and the parts of an upload that are under way. A slow destination slows the reading down.
+* **Files appear at the end.** The statement can run again after a conflict, as any other; then the files begin again. Only when it is certain that it has succeeded are the uploads completed, one request per file, and then the manifest. If one of them
+  fails, the files before it are deleted. That is not atomic: somebody who lists the bucket at this moment can see some of the files without the others. The manifest is there for that.
+* **Compression in blocks.** gzip and zstd files are made of blocks of 1 MB, which are members or frames of their own. The formats allow that, and usual programs read them as one. They are compressed on several cores.
+* **Parquet is written by FunDB itself**, since libraries for it bring many others along: plain or dictionary pages, chosen per column and row group, with checksums and the smallest and largest value of each column, by which readers skip row groups.
+* **DuckDB is written by its own library**, loaded with `dlopen` at the first use. FunDB neither links to it nor contains it.
+* **The client for S3 is small too**: requests with signature version 4 that includes a hash of the content, uploads in parts, `If-None-Match` so that two exports cannot overwrite each other. It follows no redirects.
+  If the answer to the last request gets lost, it compares the checksum of what is there.
+
+The places for S3 are data of the instance and not of a server, so all servers know them. Snapshots, branches and the binary log do not have them.
+
 ## Stored programs
 
 Procedures, functions and triggers are parsed by FunDB, stored as text in the catalog and compiled when first
@@ -1132,6 +1156,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197. [Large transactions](#large-transactions) lift this for tables without `FULLTEXT` and `VECTOR` indexes, if there is no binary log |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
+| An export with `FORMAT PARQUET` or to S3 has files of up to 10,000 parts, which is several TB | S3 |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
 | All statements together use 60% of the memory | `-memory`. Sorting and grouping have no files to spill to |
 

@@ -76,6 +76,9 @@ The differences from 9.7 are small. In `mysql8.0`:
 * The [binary log](replication.md#mysql-as-a-replica-of-fundb) is that of MySQL 8.4 whatever the mode, so that a MySQL server can replicate from an
   instance in MariaDB mode. Types, defaults and names of constraints are translated.
 * Transactions, locks, limits and speed.
+* `SELECT ... INTO OUTFILE` and `INTO DUMPFILE` write the same bytes as MySQL 9.7, with [more formats and S3](operations.md#exporting-data) on top. Where the clause has no place, FunDB always gives an error, while MySQL
+  ignores it in `CREATE TABLE ... SELECT` and `INSERT ... SELECT` and accepts it in the last part of a `UNION` in parentheses. With `CHARACTER SET`, bytes of binary columns stay as they are, where MySQL cuts them at the first one that is no
+  character. After an error FunDB leaves no file.
 
 ## What FunDB lacks
 

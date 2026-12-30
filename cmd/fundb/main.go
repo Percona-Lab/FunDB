@@ -51,8 +51,11 @@ func run() error {
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
 	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
-	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL; tenants cannot use it (default none)")
-	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
+	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL, and for SELECT ... INTO OUTFILE; tenants cannot use it (default none)")
+	spool := flag.String("spool-directory", "", "directory for DuckDB files while INTO OUTFILE ... FORMAT DUCKDB makes them; tenants can only do that if it is given (default: the system's for temporary files)")
+	duckdb := flag.String("duckdb-library", "", "path of libduckdb.so, 1.2 or later, for FORMAT DUCKDB (default: where the system finds it)")
+	storageHosts := flag.String("tenant-storage-hosts", "", "hosts of S3 storage to which tenants can export, separated by commas; * stands for anything, as in s3.*.amazonaws.com (default none)")
+	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources and secret keys of S3 storage")
 	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
 	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")
@@ -109,6 +112,10 @@ func run() error {
 	serverFor := func(db *store.DB) (*fundb.Server, error) {
 		s, err := fundb.New(db, *authPlugin, tlsConfig)
 		if err == nil {
+			s.Spool, s.DuckDB = *spool, *duckdb
+			if *storageHosts != "" {
+				s.StorageHosts = strings.Split(*storageHosts, ",")
+			}
 			if s.Memory, s.Secret = *memory, sealing; *slow > 0 {
 				s.LogSlow(*slow)
 			}

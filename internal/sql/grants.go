@@ -813,6 +813,8 @@ func (p *planner) accountTable(schema, name string) *listing {
 			}
 		}
 		return fixed("FROM_HOST FROM_USER TO_HOST TO_USER WITH_ADMIN_OPTION", rows)
+	case "servers":
+		return p.session.locationTable()
 	case "default_roles":
 		for _, a := range accounts {
 			for _, r := range a.DefaultRoles {

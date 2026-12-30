@@ -35,7 +35,7 @@ func parseError(query string, err error) error {
 		}
 	}
 	if misplacedInto(query) {
-		return mysql.NewError(3954, "Misplaced INTO clause, INTO is not allowed inside subqueries, and must be placed at end of UNION clauses.")
+		return errMisplacedInto
 	}
 	return mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; "+text)
 }

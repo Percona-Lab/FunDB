@@ -83,6 +83,28 @@ func (s *Statistics) Split(ix *Index, ranges []fdb.KeyRange, parts int) (out [][
 	return out
 }
 
+// SplitRange divides a range into parts of about size bytes, or more if there would be
+// more than most of them.
+func (t *Txn) SplitRange(r fdb.KeyRange, size, most int64) (out []fdb.KeyRange, err error) {
+	view := t.tr.Snapshot()
+	total, err := view.GetEstimatedRangeSizeBytes(r).Get()
+	if err != nil {
+		return nil, err
+	}
+	points, err := view.GetRangeSplitPoints(r, max(size, total/most)).Get()
+	if err != nil {
+		return nil, err
+	}
+	begin, end := r.Begin.FDBKey(), r.End.FDBKey()
+	for _, p := range points {
+		if bytes.Compare(p, begin) > 0 && bytes.Compare(p, end) < 0 {
+			out = append(out, fdb.KeyRange{Begin: begin, End: p})
+			begin = p
+		}
+	}
+	return append(out, fdb.KeyRange{Begin: begin, End: end}), nil
+}
+
 // Readers returns up to n transactions that see the same data as t, so that
 // large reads are spread over all threads of the FoundationDB client. Only t
 // itself sees its own changes, so it is the only one if there are any.

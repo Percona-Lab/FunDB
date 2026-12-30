@@ -2,6 +2,7 @@ package agents
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -73,8 +74,15 @@ func readsOnly(text string) error {
 	default:
 		return errors.New(v + " is not for reading. The tool query runs SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, TABLE and VALUES; changes need the tool execute, if there is one")
 	}
+	// This one is more than advice: FunDB lets transactions that only read export too. Texts
+	// with these words are refused as well, as that is better than to miss a comment that is run.
+	if toFile.MatchString(text) {
+		return errors.New("SELECT ... INTO OUTFILE and INTO DUMPFILE write files, which the tool query does not")
+	}
 	return nil
 }
+
+var toFile = regexp.MustCompile(`(?i)\b(OUT|DUMP)FILE\b`)
 
 var ddl = strings.Fields("CREATE ALTER DROP TRUNCATE RENAME GRANT REVOKE ANALYZE OPTIMIZE LOCK UNLOCK FLUSH")
 
