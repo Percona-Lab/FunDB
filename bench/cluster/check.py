@@ -3,7 +3,7 @@
   check.py snapshot OUT HOST PORT DB [WAREHOUSES [PROCESSES]]
   check.py compare BEFORE AFTER
 Every query covers one warehouse, so that it also runs within FunDB's 5 seconds and on one Vitess shard."""
-import json, sys, time
+import json, os, sys, time
 from multiprocessing import Pool
 import pymysql
 
@@ -18,7 +18,7 @@ def rows(cur, sql):
 conn = None
 def init(*a):
     global conn
-    conn = pymysql.connect(host=a[0], port=int(a[1]), database=a[2], user='tpcc', password=open('/root/.pw').read().strip(), autocommit=True, read_timeout=300)
+    conn = pymysql.connect(host=a[0], port=int(a[1]), database=a[2], user=os.environ.get('DBUSER', 'tpcc'), password=open('/root/.pw').read().strip(), autocommit=True, read_timeout=300)
     if a[1] == '15306': conn.cursor().execute("SET workload='olap'")  # Vitess otherwise returns 10,000 rows at most
 
 def one(w):

@@ -1,0 +1,22 @@
+system	threads	tpmC	tps	error%	new_order_avg_ms	p95_ms	p99_ms	cpu%_router	cpu%_router2	cpu%_n1	cpu%_n2	cpu%_n3	cpu%_n4	cores_and_cpu_ms_per_transaction
+m1-fundb	64	63271	2343	0.0	32.9	48.2	65.0	81	23	50	57	61	70	fdbserver=8.84/3.77ms	fundb=12.60/5.38ms	go-tpc=3.62/1.54ms	wMB/s=42/62/56/66	rMB/s=0/0/0/0
+m1-fundb	16	31691	1175	0.01	16.6	23.1	27.3	49	11	31	33	37	45	fdbserver=5.28/4.50ms	fundb=7.47/6.36ms	go-tpc=1.81/1.54ms	wMB/s=23/34/31/38	rMB/s=0/0/0/0
+m1-fundb	256	78554	2912	0.03	104.1	176.2	251.7	92	28	53	66	69	81	fdbserver=10.00/3.44ms	fundb=14.66/5.03ms	go-tpc=4.22/1.45ms	wMB/s=55/73/67/68	rMB/s=0/0/0/0
+m1-oceanbase	64	52146	1931	0.0	44.0	83.9	142.6	43	19	83	94	85	86	observer=13.43/6.95ms	obproxy=6.20/3.21ms	go-tpc=2.96/1.54ms	wMB/s=11/12/11/11	rMB/s=6/10/6/5
+m1-oceanbase	16	29536	1097	0.01	19.6	28.3	41.9	26	10	59	65	61	60	observer=9.20/8.39ms	obproxy=3.60/3.29ms	go-tpc=1.71/1.56ms	wMB/s=10/7/9/9	rMB/s=11/5/9/11
+m1-oceanbase	256	54705	2022	0.04	159.0	570.4	838.9	47	17	87	97	90	89	observer=14.10/6.97ms	obproxy=6.90/3.42ms	go-tpc=3.06/1.51ms	wMB/s=11/9/10/10	rMB/s=10/10/9/9
+m1-tidb	64	50442	1868	0.01	37.6	54.5	67.1	95	17	83	90	77	64	tidb-server=14.64/7.84ms	pd-server=0.46/0.25ms	tikv-server=11.92/6.38ms	go-tpc=2.77/1.48ms	wMB/s=34/37/39/45	rMB/s=1/9/8/11
+m1-tidb	16	26228	974	0.01	18.5	24.1	27.3	65	10	80	74	67	51	tidb-server=9.44/9.70ms	pd-server=0.65/0.67ms	tikv-server=10.22/10.50ms	go-tpc=1.51/1.55ms	wMB/s=41/49/60/56	rMB/s=0/8/6/8
+m1-tidb	256	55374	2045	0.03	130.4	218.1	268.4	99	19	82	90	83	73	tidb-server=15.56/7.61ms	pd-server=0.27/0.13ms	tikv-server=12.59/6.16ms	go-tpc=2.89/1.41ms	wMB/s=37/51/58/62	rMB/s=1/18/5/19
+m1-vitess	64	62739	2326	0.0	37.2	56.6	75.5	64	24	79	80	79	80	vtgate=9.88/4.25ms	vttablet=6.59/2.83ms	mysqld=5.45/2.34ms	go-tpc=3.67/1.58ms	wMB/s=49/49/49/49	rMB/s=0/0/0/0
+m1-vitess	16	27610	1028	0.01	21.1	27.3	31.5	36	10	50	51	49	51	vtgate=5.52/5.37ms	vttablet=4.95/4.82ms	mysqld=2.63/2.56ms	go-tpc=1.60/1.56ms	wMB/s=31/30/31/31	rMB/s=0/0/0/0
+m1-vitess	256	86581	3208	0.02	106.2	192.9	268.4	74	32	90	92	91	93	vtgate=11.46/3.57ms	vttablet=6.72/2.10ms	mysqld=7.42/2.31ms	go-tpc=4.91/1.53ms	wMB/s=56/53/54/53	rMB/s=0/0/0/0
+m1-single	64	36861	1367	0.01	58.2	104.9	151.0	0	13	98	0	0	0	mysqld=3.80/2.78ms	go-tpc=2.15/1.57ms	wMB/s=105/0/0/0	rMB/s=5/0/0/0
+m1-single	16	35366	1312	0.01	15.2	23.1	29.4	0	12	96	0	0	0	mysqld=3.62/2.76ms	go-tpc=2.11/1.61ms	wMB/s=128/0/0/0	rMB/s=7/0/0/0
+m1b-single	256	33204	1232	0.05	246.0	486.5	805.3	0	12	98	0	0	0	mysqld=3.85/3.12ms	go-tpc=1.93/1.57ms	wMB/s=73/0/0/0	rMB/s=8/0/0/0
+m1-single16	64	118924	4406	0.0	17.5	27.3	113.2	81	45	0	0	0	0	mysqld=12.51/2.84ms	go-tpc=7.00/1.59ms	wMB/s=0/0/0/0	rMB/s=0/0/0/0
+m1-single16	16	77363	2865	0.0	7.0	8.9	11.0	52	28	0	0	0	0	mysqld=7.47/2.61ms	go-tpc=4.37/1.52ms	wMB/s=0/0/0/0	rMB/s=0/0/0/0
+m1-single16	256	125605	4647	0.01	63.3	125.8	176.2	88	47	0	0	0	0	mysqld=13.89/2.99ms	go-tpc=7.36/1.58ms	wMB/s=0/0/0/0	rMB/s=0/0/0/0
+m2-fundb	64	66128	2451	0.0	31.4	46.1	62.9	82	24	44	63	57	76	fdbserver=8.93/3.64ms	fundb=12.85/5.24ms	go-tpc=3.77/1.54ms	wMB/s=43/61/57/70	rMB/s=0/0/0/0
+m2-fundb	16	32580	1205	0.01	16.2	22.0	26.2	49	11	25	37	34	44	fdbserver=5.15/4.27ms	fundb=7.58/6.29ms	go-tpc=1.87/1.55ms	wMB/s=23/33/31/37	rMB/s=0/0/0/0
+m2-fundb	256	81824	3031	0.03	100.3	167.8	243.3	93	29	51	68	66	84	fdbserver=10.05/3.31ms	fundb=14.76/4.87ms	go-tpc=4.44/1.46ms	wMB/s=51/71/70/70	rMB/s=0/0/0/0

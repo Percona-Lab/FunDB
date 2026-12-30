@@ -1,16 +1,18 @@
 #!/bin/bash
-# sys.sh start|stop single|vitess|tidb|fundb     only one system runs at a time; run on router
+# sys.sh start|stop single|vitess|tidb|fundb|oceanbase     only one system runs at a time; run on router
 M() { for n in $2; do ssh -n $n "systemctl $1 mysql" & done; wait; }
 FUNDB_ARGS=${FUNDB_ARGS:--fdb-client-threads 7 -fdb-client-library /root/fdb/lib/libfdb_c.so}
 case $1:$2 in
-start:single) M restart n1 ;;
+start:single) ssh -n n1 'printf "[mysqld]\ndatadir=/var/lib/mysql-single\n" > /etc/mysql/mysql.conf.d/zzy-single.cnf'; M restart n1 ;;
 start:single16) systemctl restart mysql ;;
 start:vitess) M restart "n1 n2 n3 n4"; bash /root/vt.sh start tpcc > /root/results/vt.log 2>&1 ;;
 start:tidb) /root/.tiup/bin/tiup cluster start cmp > /root/results/tidb.log 2>&1; sleep 10 ;;
 start:fundb) bash /root/fdb.sh start > /root/results/fdb.log 2>&1
   export LD_LIBRARY_PATH=/root/fdb/lib FUNDB_PASSWORD=$(cat /root/.pw); ulimit -n 100000
   for i in $(seq 0 $((${SERVERS:-1}-1))); do nohup /root/bin/fundb -user tpcc -listen 0.0.0.0:$((3306+i)) -cluster-file /root/fdb.cluster $FUNDB_ARGS > /root/results/fundb$i.log 2>&1 < /dev/null & done; sleep 4 ;;
-stop:single) M stop n1 ;;
+start:oceanbase) bash /root/ob.sh start > /root/results/ob.log 2>&1 ;;
+stop:oceanbase) bash /root/ob.sh stop > /root/results/ob.log 2>&1 ;;
+stop:single) M stop n1; ssh -n n1 rm /etc/mysql/mysql.conf.d/zzy-single.cnf ;;
 stop:single16) systemctl stop mysql ;;
 stop:vitess) bash /root/vt.sh stop > /dev/null 2>&1; M stop "n1 n2 n3 n4" ;;
 stop:tidb) /root/.tiup/bin/tiup cluster stop cmp --yes > /root/results/tidb.log 2>&1 ;;

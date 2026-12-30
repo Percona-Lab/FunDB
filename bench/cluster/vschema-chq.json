@@ -1,0 +1,546 @@
+{
+ "sharded": true,
+ "vindexes": {
+  "num": {
+   "type": "numeric"
+  }
+ },
+ "tables": {
+  "warehouse": {
+   "column_vindexes": [
+    {
+     "column": "w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "w_name",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "w_street_1",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "w_street_2",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "w_city",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "w_state",
+     "type": "CHAR"
+    },
+    {
+     "name": "w_zip",
+     "type": "CHAR"
+    },
+    {
+     "name": "w_tax",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "w_ytd",
+     "type": "DECIMAL"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "district": {
+   "column_vindexes": [
+    {
+     "column": "d_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "d_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "d_name",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "d_street_1",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "d_street_2",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "d_city",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "d_state",
+     "type": "CHAR"
+    },
+    {
+     "name": "d_zip",
+     "type": "CHAR"
+    },
+    {
+     "name": "d_tax",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "d_ytd",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "d_next_o_id",
+     "type": "INT32"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "customer": {
+   "column_vindexes": [
+    {
+     "column": "c_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "c_id",
+     "type": "INT32"
+    },
+    {
+     "name": "c_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "c_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "c_first",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "c_middle",
+     "type": "CHAR"
+    },
+    {
+     "name": "c_last",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "c_street_1",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "c_street_2",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "c_city",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "c_state",
+     "type": "CHAR"
+    },
+    {
+     "name": "c_zip",
+     "type": "CHAR"
+    },
+    {
+     "name": "c_phone",
+     "type": "CHAR"
+    },
+    {
+     "name": "c_since",
+     "type": "DATETIME"
+    },
+    {
+     "name": "c_credit",
+     "type": "CHAR"
+    },
+    {
+     "name": "c_credit_lim",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "c_discount",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "c_balance",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "c_ytd_payment",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "c_payment_cnt",
+     "type": "INT32"
+    },
+    {
+     "name": "c_delivery_cnt",
+     "type": "INT32"
+    },
+    {
+     "name": "c_data",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "history": {
+   "column_vindexes": [
+    {
+     "column": "h_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "h_c_id",
+     "type": "INT32"
+    },
+    {
+     "name": "h_c_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "h_c_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "h_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "h_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "h_date",
+     "type": "DATETIME"
+    },
+    {
+     "name": "h_amount",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "h_data",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "new_order": {
+   "column_vindexes": [
+    {
+     "column": "no_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "no_o_id",
+     "type": "INT32"
+    },
+    {
+     "name": "no_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "no_w_id",
+     "type": "INT32"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "orders": {
+   "column_vindexes": [
+    {
+     "column": "o_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "o_id",
+     "type": "INT32"
+    },
+    {
+     "name": "o_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "o_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "o_c_id",
+     "type": "INT32"
+    },
+    {
+     "name": "o_entry_d",
+     "type": "DATETIME"
+    },
+    {
+     "name": "o_carrier_id",
+     "type": "INT32"
+    },
+    {
+     "name": "o_ol_cnt",
+     "type": "INT32"
+    },
+    {
+     "name": "o_all_local",
+     "type": "INT32"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "order_line": {
+   "column_vindexes": [
+    {
+     "column": "ol_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "ol_o_id",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_d_id",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_number",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_i_id",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_supply_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_delivery_d",
+     "type": "DATETIME"
+    },
+    {
+     "name": "ol_quantity",
+     "type": "INT32"
+    },
+    {
+     "name": "ol_amount",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "ol_dist_info",
+     "type": "CHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "stock": {
+   "column_vindexes": [
+    {
+     "column": "s_w_id",
+     "name": "num"
+    }
+   ],
+   "columns": [
+    {
+     "name": "s_i_id",
+     "type": "INT32"
+    },
+    {
+     "name": "s_w_id",
+     "type": "INT32"
+    },
+    {
+     "name": "s_quantity",
+     "type": "INT32"
+    },
+    {
+     "name": "s_dist_01",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_02",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_03",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_04",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_05",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_06",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_07",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_08",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_09",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_dist_10",
+     "type": "CHAR"
+    },
+    {
+     "name": "s_ytd",
+     "type": "INT32"
+    },
+    {
+     "name": "s_order_cnt",
+     "type": "INT32"
+    },
+    {
+     "name": "s_remote_cnt",
+     "type": "INT32"
+    },
+    {
+     "name": "s_data",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "item": {
+   "type": "reference",
+   "columns": [
+    {
+     "name": "i_id",
+     "type": "INT32"
+    },
+    {
+     "name": "i_im_id",
+     "type": "INT32"
+    },
+    {
+     "name": "i_name",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "i_price",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "i_data",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "nation": {
+   "type": "reference",
+   "columns": [
+    {
+     "name": "N_NATIONKEY",
+     "type": "INT64"
+    },
+    {
+     "name": "N_NAME",
+     "type": "CHAR"
+    },
+    {
+     "name": "N_REGIONKEY",
+     "type": "INT64"
+    },
+    {
+     "name": "N_COMMENT",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "region": {
+   "type": "reference",
+   "columns": [
+    {
+     "name": "R_REGIONKEY",
+     "type": "INT64"
+    },
+    {
+     "name": "R_NAME",
+     "type": "CHAR"
+    },
+    {
+     "name": "R_COMMENT",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  },
+  "supplier": {
+   "type": "reference",
+   "columns": [
+    {
+     "name": "S_SUPPKEY",
+     "type": "INT64"
+    },
+    {
+     "name": "S_NAME",
+     "type": "CHAR"
+    },
+    {
+     "name": "S_ADDRESS",
+     "type": "VARCHAR"
+    },
+    {
+     "name": "S_NATIONKEY",
+     "type": "INT64"
+    },
+    {
+     "name": "S_PHONE",
+     "type": "CHAR"
+    },
+    {
+     "name": "S_ACCTBAL",
+     "type": "DECIMAL"
+    },
+    {
+     "name": "S_COMMENT",
+     "type": "VARCHAR"
+    }
+   ],
+   "column_list_authoritative": true
+  }
+ }
+}

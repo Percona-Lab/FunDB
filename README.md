@@ -188,9 +188,11 @@ tpcc-mysql needs a fix of its own: it writes 25 bytes into a client buffer of 24
 In a [comparison](bench/README.md#tpc-c) with 10 warehouses on one machine, FunDB
 completed about a third as many transactions per second as Percona Server 9.7.
 
-[On a cluster of 4 data nodes](bench/cluster/README.md) with 200 warehouses it was
-faster than Vitess (by 6 to 20%) and TiDB (by 31 to 60%). One Percona Server with as
-many vCPUs as the 4 nodes together was faster than all three.
+[On a cluster of 4 data nodes](bench/cluster/README.md) with 200 warehouses it was about
+as fast as Vitess (15 to 18% faster with 16 client threads, 6 to 10% slower with 256) and
+faster than TiDB (by 21 to 48%) and OceanBase (by 7 to 50%). One Percona Server with as
+many vCPUs as the 4 nodes together was faster than all four. FunDB, TiDB and OceanBase
+answered all 34 analytical queries over several shards correctly; Vitess did not.
 
 ## Analytical queries
 

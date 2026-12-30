@@ -1,0 +1,45 @@
+# OceanBase CE 4.4.2 BP3: one observer per data node, all in one zone (= one copy of the data), OBProxy on the router box
+oceanbase-ce:
+  version: 4.4.2.3
+  servers:
+    - {name: s1, ip: 10.77.0.11}
+    - {name: s2, ip: 10.77.0.12}
+    - {name: s3, ip: 10.77.0.13}
+    - {name: s4, ip: 10.77.0.14}
+  global:
+    cluster_id: 1
+    devname: eth1
+    appname: cmp
+    memory_limit: 13G
+    system_memory: 2G
+    cpu_count: 16   # started with 4, changed later with ALTER SYSTEM; the measured runs had 16
+    datafile_size: 40G
+    datafile_next: 5G
+    datafile_maxsize: 60G
+    log_disk_size: 34G
+    production_mode: false
+    syslog_level: ERROR
+    enable_syslog_wf: false
+    max_syslog_file_count: 4
+    mysql_port: 2881
+    rpc_port: 2882
+    obshell_port: 2886
+    home_path: /root/observer
+    root_password: PASSWORD
+  s1: {zone: zone1}
+  s2: {zone: zone1}
+  s3: {zone: zone1}
+  s4: {zone: zone1}
+obproxy-ce:
+  version: 4.4.1.0
+  depends: [oceanbase-ce]
+  servers: [10.77.0.10]
+  global:
+    listen_port: 2883
+    prometheus_listen_port: 2884
+    rpc_listen_port: 2885
+    home_path: /root/obproxy
+    enable_cluster_checkout: false
+    skip_proxy_sys_private_check: true
+    enable_strict_kernel_release: false
+    obproxy_sys_password: PASSWORD
