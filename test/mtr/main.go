@@ -743,7 +743,7 @@ func reset(s *server) {
 	}
 	c.ExecContext(ctx, "CREATE DATABASE test")
 	// The same accounts as in a new server.
-	rows, err = c.QueryContext(ctx, "SELECT user, host FROM mysql.user WHERE user NOT IN ('root','mtr_admin','mysql.sys','mysql.session','mysql.infoschema') OR user='root' AND host NOT IN ('%','localhost')")
+	rows, err = c.QueryContext(ctx, "SELECT user, host FROM mysql.user WHERE user NOT IN ('root','mtr_admin','mariadb.sys','mysql.sys','mysql.session','mysql.infoschema') OR user='root' AND host NOT IN ('%','localhost')")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, s.name, err)
 		os.Exit(1)

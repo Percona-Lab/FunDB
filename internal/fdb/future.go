@@ -146,10 +146,16 @@ const (
 	keyValueSize = 2 * keySize
 )
 
-// text copies a key or value at p: a pointer and a length.
+// text copies a key or value whose address and length are at p, which need not be
+// a multiple of 8.
 func text(p unsafe.Pointer) []byte {
-	b := make([]byte, *(*C.int)(unsafe.Add(p, 8)))
-	copy(b, unsafe.Slice(*(**byte)(p), len(b)))
+	var at struct {
+		first  *byte
+		length int32
+	}
+	copy((*[keySize]byte)(unsafe.Pointer(&at))[:], (*[keySize]byte)(p)[:])
+	b := make([]byte, at.length)
+	copy(b, unsafe.Slice(at.first, len(b)))
 	return b
 }
 

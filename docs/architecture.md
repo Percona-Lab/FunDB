@@ -62,16 +62,21 @@ flowchart LR
   F2 -- reads --> S1 & S2 & S3
 ```
 
-Three layers of Go code, each of which knows only the one below it:
+Four layers of Go code, each of which knows only the one below it:
 
 | Layer | Package | Does | Builds on |
 |---|---|---|---|
 | Server | `internal/server` | connections, logins, TLS | [go-mysql](https://github.com/go-mysql-org/go-mysql) for the protocol |
 | SQL | `internal/sql` | sessions, parsing, planning, execution, privileges, stored programs | [TiDB's MySQL parser](https://github.com/pingcap/tidb/tree/master/pkg/parser), [Vitess](https://github.com/vitessio/vitess) for collations |
-| Store | `internal/store` | keys, rows, catalog, DDL, transactions, row locks, statistics | FoundationDB's Go binding from the submodule |
+| Store | `internal/store` | keys, rows, catalog, DDL, transactions, row locks, statistics | |
+| Client | `internal/fdb` | requests to FoundationDB and their results | FoundationDB's C library; types and tuples of its Go binding |
 
 Go was chosen because FoundationDB ships a binding for it and because a
 complete MySQL grammar exists for it under a compatible license.
+
+`internal/fdb` replaces the client part of that binding, with the same names. The binding leaves it to Go's garbage collector to
+release what the C library has allocated for each request. At 20,000 queries per second that were several hundred thousand objects per cycle, released
+at once, during which the threads of the C library answered nobody. FunDB releases a result as soon as it was read, and a transaction when it ends.
 
 ### What FoundationDB gives, and what it does not
 
@@ -116,7 +121,8 @@ flowchart TD
   M --> E["Result to the client"]
 ```
 
-1. **Connection.** Each connection has a goroutine and a `Session`. Another goroutine looks once a
+1. **Connection.** Each connection has a goroutine and a `Session`. While it waits for a command it has
+   a buffer of 512 bytes, and borrows larger ones and a parser from pools for the time that a command runs (`idle.go`, `parsers.go`). Another goroutine looks once a
    second for clients that have gone while a statement runs, and ends that statement.
 2. **Parsing.** Some statements are parsed by FunDB itself (`spparse.go`, `spddl.go`,
    `grants.go`): stored programs, accounts, `LOCK TABLES` and others. All others go to TiDB's parser. If that
@@ -160,6 +166,9 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "c", table id, n)` | n-th of 16 numbers whose sum is the number of rows, see [below](#row-counts) |
 | `(ks, "x", ...)` | channels that replicate from other servers, with their positions |
 | `(ks, "o", ...)` | the [binary log](#from-fundb-to-mysql), if it is on |
+| `(ks, "m", "v")` | version of the definitions: every statement compares it with what the server has in memory |
+| `(ks, "w", table id, ...)` | an online change of the table: rows written meanwhile, and signs of life of the server that works on it |
+| `(ks, "z", ...)` | [tenants](#tenants) |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
@@ -231,15 +240,38 @@ autocommit statements then retry on their own.
 
 `CREATE INDEX` does not block writes. Writers maintain the new index from the
 first step, existing rows are indexed in small transactions that shrink when
-they conflict with writers, and then the index becomes public. If the server
-dies in between, `SHOW CREATE TABLE` shows the index as being built; drop it
-and create it again.
+they conflict with writers, and then the index becomes public.
 
 `ALTER TABLE` changes only the definition if every stored row is valid under the
 new one: columns have ids, so adding, dropping, moving and renaming them leaves
 rows alone, and a row without a column yields the default from the time it was
-added. New indexes are then built as above. Other changes rewrite the table in the
-same transaction, which limits them to 8 MB of rows.
+added. New indexes are then built as above. Other changes, such as of a type or of
+the primary key, convert every row. Up to 4 MB of rows are converted in the
+transaction that changes the definition. Larger tables are copied while they stay in use:
+
+1. The new version of the table gets an id of its own, and the old definition a note
+   about that. From then on, whoever writes a row, on any server, also writes a mark with its key.
+2. Rows are copied in transactions of up to 1 MB.
+3. Marked rows are copied again, until few are left.
+4. Writers wait for some milliseconds while the last marked rows are copied and the new
+   definition replaces the old one. The old rows are removed by clearing a few ranges.
+
+Copying never conflicts with writers. It reads snapshots, and a mark is a random
+value that FoundationDB's `COMPARE_AND_CLEAR` removes only if it is still the one that was
+read, so a row that changes in the meantime stays marked. While rows are read at
+different times, one can seem to have a unique value that another one has given up
+since. If that other row is marked, the first waits for a later pass; if not, the
+duplicate is real and the statement fails.
+
+DDL statements for a table that is being copied wait, except `DROP TABLE`, which ends
+the copying.
+
+**If the server stops**, another one takes care of what it leaves behind. Every step of
+building an index or copying a table changes a key as a sign of life. Each server looks
+every 3 seconds for such work, and if its key has not changed for 15 seconds, one of them
+continues to build the index from where the other one has got to, or gives up the
+copy of the table, which has remained as it was. A server that was only slow
+notices that, because each of its steps depends on the table's definition (`rewrite.go`, `caretaker.go`).
 
 **Temporary tables** have their definition in the session's memory and their rows
 in FoundationDB. The session sees the catalog with its own tables laid over it.
@@ -301,13 +333,24 @@ FoundationDB's limits apply: 5 seconds and 10 MB per transaction.
 
 FoundationDB never waits: of two transactions that change a row, the second to
 commit fails. In TPC-C, where every order updates one of ten district rows, that
-failed about a third of all transactions. So each FunDB server keeps row locks in
+failed about a third of all transactions. So FunDB servers have row locks, in
 memory. Statements that change rows, or read them `FOR UPDATE`, lock them until
 the transaction ends, and others wait.
 
 The locks only avoid pointless conflicts. FoundationDB still checks everything
-such statements have read, including ranges, so results are also correct when
-several FunDB servers change the same rows; those conflicts surface as error 1213.
+such statements have read, including ranges, so results are correct in all modes, and
+also if a lock gets lost. Conflicts that no lock has avoided surface as error 1213.
+
+Each session chooses with `fundb_lock_mode` how it locks:
+
+| Mode | A statement that wants a row which another transaction has changed | Costs |
+|---|---|---|
+| `OPTIMISTIC` | goes on. The second transaction to commit gets error 1213 | nothing |
+| `LOCAL` | waits if the other transaction runs on the same server; else as `OPTIMISTIC` | memory only |
+| `PESSIMISTIC`, the default | waits wherever the other transaction runs, as with InnoDB. Without `-peer-listen`, it works like `LOCAL` | messages between servers, sent while the rows are being read |
+
+All modes can be used at the same time, but a transaction waits only for those that
+lock too: one that is `OPTIMISTIC` can make others fail.
 
 A transaction that has waited holds a read version from before the other's
 commit, and could no longer commit itself. It therefore moves on:
@@ -327,12 +370,12 @@ A wait that would close a circle ends at once with error 1213. Other waits end
 after 50 seconds with error 1205, MySQL's default. There are no gap locks: rows
 appearing in a range that was read for writing cause error 1213 at commit.
 
-`SKIP LOCKED` leaves out rows that are locked on the same server, and the transaction then
+`SKIP LOCKED` leaves out rows that are locked in a way the session's mode can see, and the transaction then
 does not depend on the range it searched, so that several workers can take jobs from a
 table without conflicts. Foreign key checks take no row locks: if one transaction adds a
 child while another deletes its parent, the second to commit gets error 1213.
 
-`LOCK TABLES` and the list of connections are kept per FunDB server too. `GET_LOCK()`
+`LOCK TABLES` and the list of connections are kept per FunDB server. `GET_LOCK()`
 locks are keys in FoundationDB with a lease of 10 seconds that the holder renews, so
 they work across servers and end if a server dies.
 
@@ -360,6 +403,26 @@ sequenceDiagram
 
 The version of the last change is kept in a table of about a million slots that rows share by
 their hash. Two rows in one slot cost an unnecessary move to a newer version and nothing else.
+
+### Locks among servers
+
+For `PESSIMISTIC`, servers started with `-peer-listen` know each other. Each writes its address and a random token
+to FoundationDB and renews that entry every second. There is no server with a special role, and nothing to elect:
+
+* Every row lock belongs to one server. Its key is hashed with the id of each server, and the highest result wins.
+  When a server comes or goes, only its own share of the locks moves.
+* A transaction asks the owner for the lock. The answer also has the version of the row's last change.
+  At the end the transaction tells the owners, without waiting for them.
+* Questions about many rows go out together, one message per server, and at the same time as the reads of these rows. This is safe because a
+  read returns the data as of the transaction's read version, whenever it arrives: if the row has changed since, the answer about
+  the lock says so, and the statement runs again. Only locks that somebody else has are asked for a second time, one by one, to wait for them.
+* A transaction that has waited for 30 ms looks for a circle: its server follows who waits for whom, from server
+  to server. All servers with a part in the circle pick the same transaction, which gets error 1213.
+* If a server cannot be reached, transactions go on without its locks. If it ends, the others drop the locks
+  of its transactions when the connection breaks.
+
+Servers compare tokens when they connect, so only one that can read the keyspace can take part. Rows are named by a hash,
+so messages do not show keys. They are not encrypted.
 
 Locks end with the transaction, not with FoundationDB's 5 seconds. A client that stays idle in a transaction
 keeps others waiting, although it can no longer commit.
@@ -689,27 +752,72 @@ columns for all its rows, so a new event begins when the next row changed others
 
 ## Several servers
 
-Any number of FunDB servers can work on one keyspace. They do not know of each other and exchange
-everything through FoundationDB:
+Any number of FunDB servers can work on one keyspace. They exchange everything but
+[row locks](#locks-among-servers) through FoundationDB:
 
 | Shared by all servers | How they learn of it |
 |---|---|
 | Rows | each transaction reads the latest version |
-| Tables, views, routines, accounts | metadata version, in every transaction |
+| Tables, views, routines, accounts | version of the keyspace's definitions, in every transaction |
+| Row locks of sessions in `PESSIMISTIC` mode | messages between servers |
+| [Tenants](#tenants) | a list that each server reads every second |
 | Replication channels | records that each server reads every second |
 | `GET_LOCK()` | keys with a lease of 10 seconds, renewed every 2 |
 | Conflicts between transactions | FoundationDB, at commit: error 1213 |
 
 | Per server | Consequence |
 |---|---|
-| Row locks, `LOCK TABLES` | transactions on two servers do not wait for each other; one fails with 1213 |
+| Row locks in `LOCAL` mode, `LOCK TABLES` | transactions on two servers do not wait for each other; one fails with 1213 |
 | `SHOW PROCESSLIST`, `KILL` | see and end only connections to the same server |
 | `SET GLOBAL` | is lost when the server ends, and others do not have it |
 | `AUTO_INCREMENT` blocks | ids are unique but do not follow the order of insertion |
 | Samples | plans can differ for a while |
 
-For the same reason, an application with hot rows runs best if the transactions that touch the same rows use the same
-server.
+An application with hot rows runs best if the transactions that touch the same rows use the same
+server: then `LOCAL` avoids the conflicts at no cost.
+
+## Tenants
+
+One cluster can serve many tenants. To its users, a tenant is a MySQL server of its own: it has a port, accounts, databases,
+global variables, a binary log and replication channels, and nothing shows that there are others.
+
+A tenant is a keyspace. The operator's instance, which is the keyspace that `fundb` is started with, has the list:
+
+| Key | Content |
+|---|---|
+| `(ks, "z", "t", id)` | name, port or user, state and limits, JSON |
+| `(ks, "z", "id")`, `(ks, "z", "v")` | next id; a version that changes with the list |
+| `(ks, "z", "b", id)` | request units that the tenant has saved, how many it may use at once, and as of when |
+| `(ks, "z", "s", id, server)` | connections of the tenant to a server |
+| `(ks, "z", "u", id, hour, what)` | usage per hour, added up without conflicts |
+| `("ks/id", ...)` | the tenant's data, with the same [keys](#keys) as any instance |
+
+**Separation.** Everything a tenant's session reads or writes goes through an object that puts the keyspace in front of all keys.
+No statement can name another keyspace. The keyspace has the id and not the name, and ids are not used
+twice, so that `RENAME` moves no data and a new tenant never sees what a dropped one with its name has left.
+Accounts belong to one keyspace: the administrator of a tenant can create accounts there and do nothing elsewhere.
+Versions of definitions are per keyspace too, so one tenant's `ALTER TABLE` does not make others read their catalog again.
+
+**Processes.** One `fundb` process can serve all tenants, or some (`-tenants`), and several processes can serve the same tenant. In one process
+tenants share memory, FoundationDB's client threads and the queue for processors.
+
+**Request units.** FoundationDB 9 has no quotas, so FunDB counts what a tenant asks for. One unit is 8 read
+requests, 64 KiB read, 3,000 rows read, 1 transaction that writes, or 1 KiB written with keys and indexes. CockroachDB and TiDB weigh in
+much the same way. The unit makes different work comparable; it is no measurement of CPU time.
+
+**Limits over all servers.** One key per tenant has two buckets: its savings fill with what it earns per second and hold 15 minutes of that, and a second one
+fills with the most it may use and holds one second. Five times per second, each busy server takes from both what its sessions are likely to need next, or
+at once when a statement would have to wait although there are savings. The clock is FoundationDB's read version, which is the same for all servers.
+When a server gets less than it asked for, it hands that out little by little until it asks again, and counts each statement that starts as an average one
+until the real number is known. So a tenant at its limit goes on evenly, although FoundationDB sees few requests. A server without units left lets statements wait
+before they start. It does not stop one that runs, so a large query can take more than there is; what follows waits for longer.
+
+**Users instead of ports.** For a tenant with a single user, the server of the operator's port decides during the login, by the name of the user, in
+which instance the session is to be; `COM_CHANGE_USER` can lead to another one. The instance is started then and ended a minute after its last
+connection, so that thousands of idle tenants cost only their entry in the list, which servers read again when its version changes.
+
+**Dropping.** `DROP TENANT` marks the tenant. Servers see that within a second or so and end its connections; schema changes fail
+from the mark on. After 20 seconds, one `clearRange` removes the data, whatever its size. The usage stays.
 
 ## Limits and where they come from
 
@@ -717,7 +825,6 @@ server.
 |---|---|
 | A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long |
 | It can write 10 MB, including keys and indexes | FoundationDB; a statement that needs more fails with error 1197 |
-| `ALTER TABLE` can rewrite 8 MB of rows | it runs in one transaction. Changes that need no rewrite have no limit |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
@@ -747,8 +854,8 @@ tell it from `CAST(x AS BINARY)`.
 
 * The client library has one network thread per loaded copy, and it is the
   first bottleneck. `-fdb-client-threads` loads several copies.
-* Go's garbage collector releases FoundationDB handles in bursts that stall the
-  network thread, so FunDB collects less often than Go's default (`GOGC=400`).
+* FunDB collects garbage less often than Go's default as long as its heap is small (`GOGC=400`), and approaches the default when there is
+  1 GB of garbage per cycle, as with many connections (`adaptGC`).
 * The likely next step is a small C shim for the hot path, which would release
   handles at once and make fewer calls between Go and C.
 

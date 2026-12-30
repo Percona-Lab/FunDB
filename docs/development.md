@@ -87,6 +87,7 @@ cmd/fundb           flags, start and stop
 internal/server     connections, logins
 internal/sql        everything about SQL
 internal/store      everything about keys and transactions
+internal/fdb        FoundationDB's C library for Go
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it

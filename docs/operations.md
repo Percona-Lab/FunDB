@@ -168,12 +168,15 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-user` | `root` | administrator that is created when there are no accounts yet |
 | `-reset-password` | | gives `-user` the password in `FUNDB_PASSWORD` and all it takes to log in |
 | `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources |
+| `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
+| `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
+| `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
 
 | Environment | Meaning |
 |---|---|
 | `FUNDB_PASSWORD` | password for the first start and for `-reset-password` |
-| `GOGC`, `GOMEMLIMIT` | Go's garbage collector. FunDB sets 400 and the value of `-memory` if they are not set |
+| `GOGC`, `GOMEMLIMIT` | Go's garbage collector. If they are not set, FunDB uses 400, down to 100 with a large heap, and the value of `-memory` |
 
 FunDB logs to standard error, so systemd's journal has it. `SIGTERM` ends the server at once: open transactions are rolled back,
 and clients have to connect again.
@@ -186,6 +189,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 |---|---|
 | `transaction_isolation`, `autocommit`, `transaction_read_only`, `completion_type` | as in MySQL |
 | `innodb_lock_wait_timeout` | seconds to wait for a row lock, 50 by default |
+| `fundb_lock_mode` | `PESSIMISTIC` (default), `LOCAL` or `OPTIMISTIC`: which transactions a statement waits for, see [row locks](#row-locks) |
 | `max_execution_time` | milliseconds until a `SELECT` is ended |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
 | `max_statement_time` | the same in seconds, for all statements |
@@ -195,7 +199,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `sql_mode`, `time_zone`, `foreign_key_checks`, `group_concat_max_len`, `cte_max_recursion_depth`, `sql_select_limit`, `div_precision_increment`, `sql_generate_invisible_primary_key` and other settings of the language | as in MySQL |
 
 Those about buffers, caches, the optimizer and logs keep what you set and change nothing. **This includes `max_connections` and
-`wait_timeout`**: FunDB limits neither the number of connections nor how long they are idle. Limit them in the application's pool or a proxy.
+`wait_timeout`**: FunDB limits neither the number of connections nor how long they are idle, see [below](#sizing-and-tuning).
 
 `SET GLOBAL` applies to new sessions of the same server and is gone when that ends. There is no configuration file with
 variables. `SET PERSIST` is not supported.
@@ -205,6 +209,15 @@ variables. `SET PERSIST` is not supported.
 **Client threads.** The network thread of FoundationDB's client is the first bottleneck. With one thread a server reached 30,000 point
 selects per second, with six 64,000 ([measurements](../README.md#sysbench)). 4 threads are a good start for a server on 16 cores. The
 threads also carry the reads of large queries. If one of `fundb`'s threads uses 100% of a core in `top -H`, add some.
+
+**Connections.** One server was tested with [100,000 connections](../bench/scaling/README.md#many-connections) that sent a query every 5 seconds each. A connection takes about
+35 KB of memory, and CPU time only for its queries. What the system needs:
+
+* As many open files as connections, and some hundred more: `LimitNOFILE=200000` in the systemd unit, or `ulimit -n`. Without that, clients wait to be accepted
+  and the log says `too many open files`.
+* One client machine can open about 28,000 connections to one address and port with Linux's defaults. `sysctl net.ipv4.ip_local_port_range="1100 65000"`
+  allows 64,000. This concerns proxies above all.
+* If many clients connect at the same moment, as after a restart, raise `net.core.somaxconn` and `net.ipv4.tcp_max_syn_backlog` to 16384.
 
 **Memory.** Rows, hash tables and sorted results of all running queries have to fit into `-memory`. Reduce it if FunDB shares
 the machine with FoundationDB, whose processes take up to 8 GB each and 4 GB as a rule. A statement that would exceed it
@@ -238,8 +251,7 @@ and queries have 5 seconds. Drop those that nobody uses: each is one more write 
 server ends, its connections break and its transactions are rolled back; other servers are not affected, and there is no failover
 or recovery to wait for. Applications have to reconnect and repeat the transaction.
 
-Transactions that change the same rows work best through the same server, because row locks are per server. So prefer
-"first server, the others as backup" to spreading connections evenly if you see many errors 1213.
+Several servers also do more work than one. Spread connections evenly over them, and choose how they [lock rows](#row-locks).
 
 **A health check** should read from FoundationDB. `SELECT 1` does not. Use `SHOW DATABASES`, or read a small table.
 
@@ -260,18 +272,197 @@ inserted without pause, one machine was killed: inserts paused once for 1.1 seco
 **Two sites.** FoundationDB can work across data centers (`three_datacenter`, or regions) or copy one cluster to another with `fdbdr`. We have not
 tested FunDB with either. FunDB can also [replicate](replication.md) to a FunDB in another cluster, or to a MySQL server.
 
+## Row locks
+
+`fundb_lock_mode` chooses which transactions wait for each other when they change the same rows: `SET GLOBAL` for new sessions of a server,
+`SET SESSION` for one session. Results are correct in all modes. What differs is who waits, and who gets error 1213 and has to repeat the transaction.
+
+| Mode | Waits for transactions | Good for |
+|---|---|---|
+| `PESSIMISTIC`, the default | of all servers with `-peer-listen`; without that option, of the same server | applications written for InnoDB, which expect to wait and seldom repeat |
+| `LOCAL` | of the same server | several servers, if transactions on the same rows use the same one or the application repeats what fails |
+| `OPTIMISTIC` | none | applications that repeat what fails, and rows that are rarely changed by two at the same time |
+
+TPC-C, where every order changes one of ten rows per warehouse, on 6 data machines ([details](../bench/scaling/README.md#lock-modes)):
+
+| FunDB servers, client threads | `PESSIMISTIC` | `LOCAL` | `OPTIMISTIC` |
+|---|---:|---:|---:|
+| 1, 64 | 71,481 tpmC, 0.08% failed | 82,118, 0.04% | 74,788, 9.6% |
+| 2, 128 | 114,259, 0.06% | 123,246, 9.7% | 120,917, 17.0% |
+| 3, 192 | 139,816, 0.07% | 150,019, 16.9% | 146,235, 23.0% |
+
+So with several servers, start all of them with `-peer-listen`. It costs 7 to 13% of the throughput when load is highest, and nothing for reads without locks.
+All servers of a keyspace should have the option: one without it does not see the locks of the others.
+
+Even with `PESSIMISTIC`, applications have to be ready for error 1213, as with InnoDB. There are no locks on ranges, so a row that appears in a range which another
+transaction has read `FOR UPDATE` still is a conflict.
+
 ## Changing the cluster
+
+FunDB servers and FoundationDB machines are added and removed independently, while everything runs. No statement has to be repeated by hand and
+nothing has to be told where data is.
+
+| What is short | How to see it | Add |
+|---|---|---|
+| CPU for SQL | `fundb` uses most of its machine | a FunDB server |
+| CPU or disk for data | processes of class `storage` or `log` above 80% in `fdbcli --exec 'status details'`; a growing storage queue in `status` | FoundationDB machines |
+| Disk space | `status`: "Operating space". FoundationDB stops writes when less than about 5% is free | FoundationDB machines |
+
+### More or fewer FunDB servers
+
+Start another `fundb` with the same options and cluster file, and add it to the proxy or the application's list. It is ready in seconds, because it has no data. If
+sessions use [`PESSIMISTIC`](#row-locks) locks, give it `-peer-listen` like the others.
+
+To remove one, take it out of the proxy, wait until its connections are gone, and stop it.
+
+### Growing FoundationDB
+
+1. Install FoundationDB on the new machines, in the same version, with the same `foundationdb.conf` and the cluster's current `fdb.cluster`.
+2. If a machine was removed before, take it back: `fdbcli --exec 'include 10.0.0.7'`. Skip this for new ones.
+3. Start `fdbmonitor` on all new machines at about the same time. Starting them one by one moves some data twice.
+4. Watch `fdbcli --exec status`: "Moving data" rises, then falls to nearly 0. `status details` shows the new processes at work.
+5. If there are more processes of class `transaction` or `log` now, let FoundationDB use them: `fdbcli --exec 'configure logs=6'`. This interrupts
+   commits for a second or so.
+6. With 5 machines or more, have 5 coordinators: `fdbcli --exec 'coordinators auto'`. FunDB servers follow by themselves and rewrite their cluster file, which
+   has to be writable for them.
+
+Shards move to the new machines by themselves, and those with much load are spread too. It takes as long as copying the share of the new machines:
+from 3 to 6 machines that is half of all data.
+
+TPC-C while 3 machines became 6, with 24 GB in two copies ([details](../bench/scaling/README.md#growing-under-load)):
+
+| | At full load | At moderate load |
+|---|---:|---:|
+| tpmC before | 60,201 | 41,343 |
+| lowest 30 seconds | 52,000 | 37,000 |
+| slowest 5 seconds | 34,512 | 34,992 |
+| after | 106,201 | 48,599 |
+| time until data was even | 150 s | 170 s |
+
+What to expect:
+
+* **Throughput can fall before it rises** if the machines are full: they have to send their data besides their work. At moderate load the difference was
+  hardly visible. So grow early, at 60 to 70% CPU, or at a quiet time.
+* **Commits stop for about a second** when machines join or leave and when logs or coordinators change. A transaction that is committing at that very moment ends with
+  error 1180: it may have been applied or not. In our tests that was about one per busy connection. Applications have to look before they repeat such a transaction.
+* **Do not slow the copying down.** We tried it with FoundationDB's `storage_fetch_keys_rate_limit`: the phase with less throughput got longer and not milder.
+
+### Shrinking FoundationDB
+
+1. Check that the rest can do the work: with half of the machines gone, the others have twice the load and twice the data. CPU should be below 40% before you halve a cluster, and
+   data after the change should fill less than two thirds of the disks.
+2. Move coordinators away from the machines: `fdbcli --exec 'coordinators 10.0.0.1:4500 10.0.0.2:4500 10.0.0.3:4500'`.
+3. `fdbcli --timeout 0 --exec 'exclude 10.0.0.4 10.0.0.5 10.0.0.6'`, all in one command, or data moves from one to the next.
+   It returns when these machines hold nothing any more. Interrupting it does not stop the move; `include` does.
+4. **Only then** stop `fdbmonitor` there. If the machines are to come back one day, `include` them before you start them again.
+
+TPC-C while 6 machines became 3 ([details](../bench/scaling/README.md#shrinking-under-load)):
+
+| | At full load | At moderate load |
+|---|---:|---:|
+| tpmC before | 102,599 | 47,649 |
+| while data moved | 79,299 | 37,334 |
+| after | 56,931 | 40,841 |
+| time until the machines were empty | 675 s | 114 s |
+
+**Shrink at a quiet time.** The remaining machines have to fetch all the data, and at full load they have no CPU left for that. The move then took six times as long.
+
+A machine that is stopped without `exclude` counts as a failure: with `double`, nothing is lost and FoundationDB makes new copies, but until these exist a second
+failure can lose data.
+
+### Other changes
 
 | Task | How |
 |---|---|
-| Add a machine | copy `foundationdb.conf` and the current `fdb.cluster`, start `fdbmonitor`. Data moves there by itself |
-| Remove one | `fdbcli --exec 'exclude 10.0.0.2'`, which waits until its data is elsewhere; then stop it |
-| Take it back | `fdbcli --exec 'include 10.0.0.2'` |
+| Replace a machine | add the new one, then `exclude` the old one |
 | Change coordinators | `fdbcli --exec 'coordinators 10.0.0.1:4500 10.0.0.3:4500 10.0.0.4:4500'`, or `coordinators auto` |
 | Change copies | `fdbcli --exec 'configure triple'` |
 | Change the storage engine | `configure storage_migration_type=gradual ssd-redwood-1`; read FoundationDB's documentation first |
 
-All of this works while FunDB runs. Move coordinators away from a machine before you remove it.
+## Tenants
+
+A tenant is a FunDB instance of its own in the same cluster: with its port, accounts, databases and settings. The instance that `fundb` is
+started for is the operator's. It manages the tenants.
+
+```bash
+fundb -listen 10.0.0.5:3306 -tenants all ...
+```
+
+```sql
+-- in the operator's instance; needs the SUPER privilege
+CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY '...' PORT 3310 MAX_CONNECTIONS 200 MAX_STORAGE '50G' REQUEST_UNITS 5000;
+SHOW TENANTS;
+ALTER TENANT shop REQUEST_UNITS 10000;
+ALTER TENANT shop ADMIN 'ann' IDENTIFIED BY '...';   -- a lost password
+ALTER TENANT shop SUSPEND;                           -- ends its connections and keeps the data
+ALTER TENANT shop RESUME;
+ALTER TENANT shop RENAME TO store PORT 3400;
+DROP TENANT shop;                                    -- the data is gone 20 seconds later
+```
+
+`mysql -h 10.0.0.5 -P 3310 -u ann -p` then works like a MySQL server of Ann's own. Without `PORT`, a tenant gets the first free one from 3310.
+All servers with `-tenants` serve it on the same port, about a second after the statement. If a server cannot listen on the port, its log says so.
+
+| Limit | What happens there |
+|---|---|
+| `MAX_CONNECTIONS` | a new connection gets error 1040. Servers tell each other the numbers every 5 seconds, so for that long there can be more |
+| `MAX_STORAGE`, bytes of one copy, or `'50G'` | statements that add data get error 1114. FoundationDB estimates the size, FunDB asks every 30 seconds |
+| `REQUEST_UNITS`, per second over all servers | statements wait, see below |
+
+A limit of 0 is none. Changes apply within about a second.
+
+**Request units** measure work: one is 8 read requests, 64 KiB read, 3,000 rows read, 1 transaction that writes, or 1 KiB written. A tenant earns
+`REQUEST_UNITS` per second and saves what it does not use, much like the CPU credits of Amazon's T2 machines:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `REQUEST_UNITS` | 0: no limit | earned per second. A tenant without savings gets this, evenly: its statements start in steps of 10 ms |
+| `BURST_SECONDS` | 900 | it can save up what it earns in this time. A new tenant starts with all of it |
+| `BURST_REQUEST_UNITS` | 4 times `REQUEST_UNITS` | the most it can use per second while it has savings. This protects the others |
+
+```sql
+ALTER TENANT shop REQUEST_UNITS 1000 BURST_REQUEST_UNITS 5000 BURST_SECONDS 600;
+SELECT tenant_name, request_units, saved_request_units FROM information_schema.fundb_tenants;
+```
+
+A burst at the default maximum lasts 5 minutes from full savings, which then take 15 minutes without load to fill again. A statement that needs more than there is
+runs to its end, and the next ones wait until that is earned. A tenant whose savings are always near 0 needs more units.
+
+**Accounting.** `information_schema.FUNDB_TENANT_USAGE` has a row per tenant and hour, and keeps those of dropped tenants:
+
+```sql
+SELECT tenant_name, SUM(request_units), SUM(bytes_written), MAX(storage_bytes)
+FROM information_schema.fundb_tenant_usage WHERE hour >= '2026-12-01' GROUP BY tenant_id, tenant_name;
+```
+
+Servers add to it every 5 seconds. When one is killed, up to 5 seconds of its counts are lost.
+
+**Tenants with a single user** share the port and address of the operator's instance, so that there can be any number of them behind one address:
+
+```sql
+CREATE TENANT blog USER 'blog' IDENTIFIED BY '...' MAX_STORAGE '5G' REQUEST_UNITS 200;
+ALTER TENANT blog USER 'blog' IDENTIFIED BY '...';   -- a new password, or another user
+```
+
+`mysql -h 10.0.0.5 -u blog -p` then leads to databases of its own: the name of the user decides about the tenant. It is therefore unique among such tenants and
+the operator's accounts, which come first. The user has all rights on data and can change the password, but cannot create accounts, change global variables or set up
+replication. All limits and the accounting are the same. A server loads such a tenant when its user connects, and forgets it a minute after the last connection.
+
+The operator's accounts can log in at this port too. If it is open to the internet, bind them to your own network, as in `'admin'@'10.0.0.%'`.
+
+**Recommendations**
+
+* Give every tenant a limit of units from the start, and make it larger on request. Watch a week of usage to find the right one: `MAX(request_units) / 3600` is
+  the average of the busiest hour. Savings cover short peaks.
+* The sum of all limits, and even more of all bursts, may well exceed what the cluster can do, since tenants are rarely busy at the same time. Watch FoundationDB's
+  [load](#monitoring) rather than the sum.
+* Tenants in one process share its memory and processors. Give large or important tenants processes of their own with `-tenants shop`, on
+  other machines or in other control groups; the rest can share. A tenant can move from one process to another at any time. A process that is
+  to serve all others needs their names, because `all` includes the large one.
+* It is best to have no data of your own in the operator's instance.
+* Tenants share the cluster's fate: its version, copies, backups and failures. Those who need other guarantees need another cluster.
+
+**Backup of one tenant.** `mysqldump` through its port works as for any instance, see [logical dumps](#logical-dumps). FoundationDB's backup has all tenants.
 
 ## Monitoring
 
@@ -467,18 +658,21 @@ FunDB has no `LOAD DATA`. Load with `INSERT` statements of many rows each:
 | `CREATE`, `DROP`, `TRUNCATE`, `RENAME TABLE` | milliseconds, whatever the size | writing transactions that use the table fail with 1213; single statements repeat themselves |
 | Add, drop, rename or move a column | milliseconds | the same |
 | `CREATE INDEX`, `ADD KEY` | grows with the table | none; reading and writing go on |
-| Change a type so that stored rows no longer fit | at most 8 MB of rows, in one transaction | the same as for `CREATE` |
+| Change a type, the primary key or whatever else needs new rows | grows with the table | reading and writing go on. At the end writers wait for some milliseconds |
 
-To change the type of a large table: add a new column, fill it with `UPDATE` in portions by primary key, then drop the old one and rename.
-In the same way create a table with another primary key and copy portions. Large `UPDATE` and `DELETE` need portions as well, because each statement is
-one transaction:
+While `ALTER TABLE` converts rows, the table needs its space twice. `ALGORITHM` and `LOCK` are accepted and change nothing: FunDB always takes
+the way that blocks least. Each change of a definition, so the beginning and the end of a long one too, aborts open
+transactions that have written and used the table, with error 1213. Those that are repeated succeed.
+
+`KILL QUERY` ends a long change and leaves the table as it was. If the server stops, the client gets an error, and another server cleans up after 15 to 20 seconds:
+it completes an index, and gives up an `ALTER TABLE` that converts rows. So look at `SHOW CREATE TABLE` before you repeat a statement. If no server
+runs, that happens as soon as one does.
+
+Large `UPDATE` and `DELETE` need portions, because each statement is one transaction:
 
 ```sql
 DELETE FROM events WHERE id BETWEEN 1 AND 10000;   -- then the next range
 ```
-
-If a server stops during `CREATE INDEX`, `SHOW CREATE TABLE` shows the index as being built. It is not used by queries but
-is written to. Drop it and create it again.
 
 ## Upgrades
 
@@ -532,7 +726,7 @@ FunDB is down between 4 and 5. FoundationDB's
 
 ### Symptoms
 
-**Many errors 1213.** Do the transactions change the same rows? Through one FunDB server they wait for each other instead of failing. Do they read
+**Many errors 1213.** Do the transactions change the same rows? With `-peer-listen` on all servers they [wait for each other](#row-locks) instead of failing. Do they read
 ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last long? Every second adds conflicts.
 
 **Statements wait for locks.** `SHOW PROCESSLIST` lists connections, but not who holds a lock. Look for connections with the command

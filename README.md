@@ -71,16 +71,19 @@ Differences that applications notice:
   "Using parallel workers" means that the query uses all cores. Index hints such as `FORCE INDEX`, and
   `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
-  rewrites them in one transaction, which works for up to 8 MB of rows.
+  copies them while the table stays in use.
 * A transaction can last 5 seconds and write 10 MB at most, which are
   FoundationDB's limits. A single long query is bound by the 5 seconds too.
 * `SET fundb_bulk_load = ON` lets a session load more than that in one
   transaction: FunDB then commits it in parts, so `ROLLBACK` undoes only the
   last part.
-* Row locks and `LOCK TABLES` work within one FunDB server; `GET_LOCK()` works
-  across servers. Between servers, and for ranges of
-  rows, a conflict shows up as error 1213 at `COMMIT`; applications should run
-  the transaction again, as they would after a MySQL deadlock.
+* Transactions that change the same rows wait for each other, also across FunDB servers that
+  [share row locks](docs/operations.md#row-locks). With `fundb_lock_mode = OPTIMISTIC` they never wait. In all modes some
+  conflicts show up as error 1213 at `COMMIT`; applications should run the transaction again, as they would after a
+  MySQL deadlock. `LOCK TABLES` works within one server, `GET_LOCK()` across servers.
+* One cluster can serve many [tenants](docs/operations.md#tenants), each with its own databases and limits, and either a port
+  and accounts of its own or a single user at the shared port.
+* A server [holds 100,000 connections](bench/scaling/README.md#many-connections) that send a query every few seconds.
 
 The [documentation](docs/README.md) tells [how it all works](docs/architecture.md), [how to run it](docs/operations.md)
 and [how to change it](docs/development.md).

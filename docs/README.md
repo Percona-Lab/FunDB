@@ -8,7 +8,7 @@
 | [Operations guide](operations.md) | those who run it | Installing, options, sizing, availability, monitoring, backup, upgrades, security, troubleshooting |
 | [Replication](replication.md) | those who run it with MySQL | FunDB as a replica of MySQL or MariaDB, MySQL as a replica of FunDB, failover |
 | [Additions from MariaDB](mariadb.md) | those who write applications | `RETURNING`, sequences, `CREATE OR REPLACE` and more that MySQL lacks |
-| [Benchmarks](../bench/README.md) and [cluster comparison](../bench/cluster/README.md) | those who compare | Measurements, how they were made, what limits speed |
+| [Benchmarks](../bench/README.md), [cluster comparison](../bench/cluster/README.md), [scaling, tenants and many connections](../bench/scaling/README.md) | those who compare | Measurements, how they were made, what limits speed |
 | [Regression suite](../test/regression/README.md), [MySQL's test suite](../test/mtr/README.md) | those who test | What is tested, how to run it, what still differs |
 
 **In a hurry?**
