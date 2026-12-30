@@ -172,7 +172,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
 | `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
-| `-metrics-listen` | off | address for `http://.../metrics`, for [Prometheus](#prometheus). It has no password, so use an address of the private network |
+| `-metrics-listen` | off | address for `http://.../metrics` and `/metrics/foundationdb`, for [Prometheus](#prometheus). It has no password, so use an address of the private network |
 | `-mcp-listen`, `-mcp-allow-writes` | off | [AI agents](agents.md) work with the database at this address |
 | `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
@@ -484,8 +484,8 @@ what tenants use is known for all servers together, because their limits are.
 | What is going on right now? | `SHOW FULL PROCESSLIST`; `information_schema.FUNDB_LOCK_WAITS` |
 | Which statements take the time? | `information_schema.FUNDB_STATEMENTS`, `performance_schema.events_statements_summary_by_digest`; the log of [slow statements](#slow-statements) |
 | Which tables are busy, which indexes unused? | `performance_schema.table_io_waits_summary_by_table`, `table_io_waits_summary_by_index_usage` |
-| How does it develop? | [Prometheus](#prometheus), or `SHOW GLOBAL STATUS` |
-| How is FoundationDB? | `fdbcli --exec 'status json'` |
+| How does it develop? | [Prometheus](#prometheus) and the [dashboard](#dashboard-for-grafana), or `SHOW GLOBAL STATUS` |
+| How is FoundationDB? | the same [dashboard](#dashboard-for-grafana), [its metrics](#foundationdbs-metrics); `fdbcli --exec 'status'` |
 
 The tables with statistics need the `PROCESS` privilege.
 
@@ -538,13 +538,17 @@ lists indexes that no statement has read since the server started. Ask all serve
 
 ### Prometheus
 
-With `-metrics-listen 10.0.0.5:9306` a server answers at `http://10.0.0.5:9306/metrics`:
+With `-metrics-listen 10.0.0.5:9306` a server answers at `http://10.0.0.5:9306/metrics` for itself, and at `/metrics/foundationdb` for the FoundationDB cluster:
 
 ```yaml
 scrape_configs:
-  - job_name: fundb
+  - job_name: fundb           # every server, because each counts what it does itself
     static_configs:
       - targets: ['10.0.0.5:9306', '10.0.0.6:9306']
+  - job_name: foundationdb    # one server, because all tell the same
+    metrics_path: /metrics/foundationdb
+    static_configs:
+      - targets: ['10.0.0.5:9306']
 ```
 
 | Metrics | Meaning |
@@ -568,6 +572,62 @@ max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units
 ```
 
+### FoundationDB's metrics
+
+FoundationDB has no metrics for Prometheus. FunDB makes them from its status, the document that `fdbcli --exec 'status json'` shows, so there is nothing else to install. The whole cluster takes part in
+making this document. That is little work, but the reason to ask one server only. Name two if the metrics should go on when a server is down, and use
+`max` instead of `sum`. FunDB asks at most every five seconds.
+
+| Metrics | Meaning |
+|---|---|
+| `foundationdb_database_available`, `foundationdb_coordinators`, `foundationdb_coordinators_reachable`, `foundationdb_messages`, `foundationdb_degraded_processes`, `foundationdb_generation` | does it work; the generation rises when the transaction system had to start anew |
+| `foundationdb_data_healthy`, `foundationdb_data_state{state}`, `foundationdb_data_min_replicas`, `foundationdb_failures_tolerated{keeping}` | copies of the data |
+| `foundationdb_data_bytes`, `foundationdb_disk_used_bytes`, `foundationdb_least_free_bytes{role}`, `foundationdb_moving_bytes{state}`, `foundationdb_shards` | size, space, moving data |
+| `foundationdb_transactions_per_second{result}`, `foundationdb_operations_per_second{kind}`, `foundationdb_bytes_per_second{kind}` | work |
+| `foundationdb_limited_by{reason}`, `foundationdb_transactions_limit_per_second`, `foundationdb_worst_queue_bytes{role}`, `foundationdb_worst_data_lag_seconds`, `foundationdb_worst_durability_lag_seconds` | whether it is overloaded |
+| `foundationdb_probe_seconds{step}`, `foundationdb_start_seconds`, `foundationdb_storage_read_seconds`, `foundationdb_commit_seconds` | how fast it answers: a test transaction; median and 99th percentile of each server over a minute |
+| `foundationdb_process_...{process,class}` | processor, main thread, memory, disk of each process |
+| `foundationdb_storage_...`, `foundationdb_log_...`, `foundationdb_role` | what the storage and log servers do |
+| `foundationdb_backup_running`, `foundationdb_backup_restorable`, `foundationdb_backup_lag_seconds{tag}` | continuous backup |
+
+Rates are gauges, measured by FoundationDB over some seconds, so they need no `rate()`. Alarms worth having:
+
+```
+foundationdb_database_available == 0 or absent(foundationdb_database_available)
+foundationdb_data_healthy == 0                                       # for more than some minutes
+foundationdb_failures_tolerated{keeping="data"} < 1                  # with more than one copy
+foundationdb_limited_by{reason!="workload"} == 1                     # for more than a minute
+foundationdb_process_disk_free_bytes / foundationdb_process_disk_size_bytes < 0.2
+foundationdb_process_cpu_cores > 0.8                                 # for more than some minutes
+foundationdb_backup_lag_seconds > 300
+```
+
+### Dashboard for Grafana
+
+[`monitoring/grafana/dashboards/fundb.json`](../monitoring/grafana/dashboards/fundb.json) shows both levels on one page: FunDB's servers and tenants, and the FoundationDB cluster and its processes below.
+
+![The top of the dashboard](images/dashboard.png)
+
+![The rows of the FoundationDB cluster](images/dashboard-foundationdb.png)
+
+* **In your Grafana:** Dashboards, New, Import, upload the file. It needs the two jobs [above](#prometheus) and nothing else.
+* **To try it**, with a Prometheus and a Grafana in containers: write the addresses of your servers into [`monitoring/prometheus.yml`](../monitoring/prometheus.yml), and
+
+```bash
+cd monitoring && docker compose up -d      # http://127.0.0.1:3000
+```
+
+| Row | Answers |
+|---|---|
+| Overview | Is everything up? How much work, how fast, how many errors? Does FoundationDB have all copies, and is it at a limit? |
+| FunDB | Which kind of statement is slow? Is the load spread over the servers? Conflicts, waits for locks, rows read in vain, processor and memory |
+| Tenants (closed at first) | Who uses how much, who is near a limit or slowed down |
+| FoundationDB: the cluster | Transactions, time of each step, queues and lag, moving data, copies, backup |
+| FoundationDB: the processes | Which process is full: processor, main thread, disk, memory; hot spots among storage servers |
+
+Read it from the top. If statements are slow and FoundationDB's 99th percentiles are not, look at statements, locks and processors of FunDB. If both are, look for a full process
+or queue below. The lists at the top choose servers and tenants; servers apply to FunDB's rows only. If one Prometheus watches several clusters, give the targets of each a label `cluster`, and choose it there.
+
 ### Status variables
 
 `Com_select`, `Com_commit` and the like, `Questions`, `Slow_queries`, `Connections`, `Threads_connected`, `Threads_running`, `Bytes_sent`, `Innodb_rows_read`, `Innodb_row_lock_waits`,
@@ -578,7 +638,7 @@ max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0            
 
 | What | Where | Alarm |
 |---|---|---|
-| Is the database available? | `fdbcli --exec 'status minimal'`; `client.database_status.available` in `status json` | not available |
+| Is the database available? | [`foundationdb_database_available`](#foundationdbs-metrics); `fdbcli --exec 'status minimal'`; `client.database_status.available` in `status json` | not available |
 | Copies | "Replication health", "Fault Tolerance" in `status` | not healthy; 0 machines |
 | Free disk | "Operating space" in `status` | below 20% |
 | Load | CPU per process in `status details`; `cluster.qos` | above 80%; a `performance_limited_by` other than `workload` |

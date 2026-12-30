@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -26,17 +25,8 @@ import (
 type Metrics struct {
 	Server *Server // of the operator's instance, maybe with Tenants
 
-	mu      sync.Mutex // for the rest
-	pending chan struct{}
-	reports []store.TenantReport
-	read    time.Time // when reports were
-	took    time.Duration
+	reports recent[[]store.TenantReport]
 }
-
-const (
-	metricsEvery = 5 * time.Second // as often as servers account for usage
-	metricsWait  = 4 * time.Second // for the database
-)
 
 var escapeLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
@@ -59,6 +49,12 @@ func (p printer) print(name, kind, help string, samples ...sample) {
 		}
 		fmt.Fprintf(p.w, "%s%s %s\n", name, s.labels, strconv.FormatFloat(s.value, 'g', -1, 64))
 	}
+}
+
+// prints begins an answer.
+func prints(w http.ResponseWriter) printer {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	return printer{w}
 }
 
 func label(name, value string) string { return name + `="` + escapeLabel.Replace(value) + `"` }
@@ -88,43 +84,13 @@ func (x *Metrics) instances() []instance {
 	return list
 }
 
-// ask returns what the database says about the tenants, and false if it does not
-// answer in time.
-func (x *Metrics) ask() (list []store.TenantReport, took time.Duration, answered bool) {
-	x.mu.Lock()
-	if x.pending == nil && time.Since(x.read) > metricsEvery {
-		x.pending = make(chan struct{})
-		go func() {
-			begin := time.Now()
-			list, err := x.Server.DB.TenantReports(store.EveryTenant)
-			x.mu.Lock()
-			defer x.mu.Unlock()
-			if err == nil {
-				x.reports, x.read, x.took = list, time.Now(), time.Since(begin)
-			}
-			close(x.pending)
-			x.pending = nil
-		}()
-	}
-	pending := x.pending
-	x.mu.Unlock()
-	if pending != nil {
-		select {
-		case <-pending:
-		case <-time.After(metricsWait):
-		}
-	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.reports, x.took, time.Since(x.read) <= metricsEvery+metricsWait
-}
-
 func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	p := printer{w}
+	p := prints(w)
 	x.process(p)
 	x.serving(p)
-	reports, took, answered := x.ask()
+	reports, took, answered := x.reports.get(func() ([]store.TenantReport, error) {
+		return x.Server.DB.TenantReports(store.EveryTenant)
+	})
 	available := 0.0
 	if answered {
 		available = 1

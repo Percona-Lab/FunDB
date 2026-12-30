@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -204,6 +207,31 @@ func TestTenants(t *testing.T) {
 		`fundb_tenant_statements_total{tenant="store"} `, `fundb_connections_total{tenant="news site"} `, `fundb_connections_total{tenant=""} `, `process_resident_memory_bytes `} {
 		if !strings.Contains(w.Body.String(), "\n"+line) {
 			t.Errorf("metrics have no %s:\n%s", line, w.Body)
+		}
+	}
+
+	// The dashboard shows only metrics that exist.
+	exec(t, op, "ALTER TENANT `news site` REQUEST_UNITS 100000 MAX_STORAGE '1G'")
+	w = httptest.NewRecorder()
+	(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	(&server.ClusterMetrics{DB: operating.DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
+	if !strings.Contains(w.Body.String(), "\nfoundationdb_database_available 1\n") {
+		t.Error("FoundationDB's status has no metrics")
+	}
+	dashboard, err := os.ReadFile("../monitoring/grafana/dashboards/fundb.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := regexp.MustCompile(`\b(fundb|foundationdb|process)_[a-z_]+`).FindAllString(string(dashboard), -1)
+	slices.Sort(used)
+	for _, name := range slices.Compact(used) {
+		// Only with a backup, or after some commits; TestClusterFamilies has them.
+		if slices.Contains([]string{"foundationdb_backup_lag_seconds", "foundationdb_commit_seconds", "foundationdb_start_seconds", "foundationdb_storage_read_seconds"}, name) {
+			continue
+		}
+		base := strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_count")
+		if !strings.Contains(w.Body.String(), "# TYPE "+name+" ") && !strings.Contains(w.Body.String(), "# TYPE "+base+" histogram") {
+			t.Errorf("the dashboard uses %s, which no server has", name)
 		}
 	}
 

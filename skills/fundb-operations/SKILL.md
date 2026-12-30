@@ -64,7 +64,8 @@ A request unit is 8 read requests, 64 KiB read, 3,000 rows read, one writing tra
 
 ## Watch
 
-Prometheus reads `http://HOST:9306/metrics` of every server. Alarms worth having:
+Prometheus reads `http://HOST:9306/metrics` of every server, and `http://HOST:9306/metrics/foundationdb` of one server for the whole cluster. `monitoring/` in the repository has a
+Grafana dashboard for both. Alarms worth having:
 
 ```
 fundb_database_available == 0
@@ -72,9 +73,15 @@ histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[
 sum(rate(fundb_conflicts_total[5m])) / sum(rate(fundb_statements_total[5m])) > 0.01
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0
+foundationdb_database_available == 0
+foundationdb_data_healthy == 0
+foundationdb_limited_by{reason!="workload"} == 1
+foundationdb_process_disk_free_bytes / foundationdb_process_disk_size_bytes < 0.2
+foundationdb_process_cpu_cores > 0.8
+foundationdb_backup_lag_seconds > 300
 ```
 
-`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`. For FoundationDB: `fdbcli --exec 'status json'`; free disk above 20%, CPU per process below 80%, health of the copies.
+`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`.
 
 ## Back up
 

@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  # Every FunDB server, because each counts what it does itself.
+  - job_name: fundb
+    static_configs:
+      - targets: ['127.0.0.1:9306']
+  # The FoundationDB cluster, from one of them: all would tell the same. Name two
+  # if these metrics should go on when a server is down; the dashboard copes with that.
+  - job_name: foundationdb
+    metrics_path: /metrics/foundationdb
+    static_configs:
+      - targets: ['127.0.0.1:9306']

@@ -36,7 +36,7 @@ func main() {
 func run() error {
 	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
-	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics in the format of Prometheus; it has no password (default off)")
+	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics and /metrics/foundationdb in the format of Prometheus; it has no password (default off)")
 	mcpListen := flag.String("mcp-listen", "", "address for http(s)://.../mcp, where AI agents work with the database by the Model Context Protocol; other addresses than this machine's need -tls-cert (default off)")
 	mcpWrites := flag.Bool("mcp-allow-writes", false, "let agents change data, as far as their accounts may")
 	cluster := flag.String("cluster-file", "", "FoundationDB cluster file (default: FoundationDB's own search path)")
@@ -175,6 +175,7 @@ func run() error {
 		}
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", &fundb.Metrics{Server: s})
+		mux.Handle("/metrics/foundationdb", &fundb.ClusterMetrics{DB: s.DB})
 		h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 		go func() { slog.Error("metrics listener", "error", h.Serve(m).Error()) }()
 		defer h.Close()

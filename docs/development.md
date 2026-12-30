@@ -93,6 +93,7 @@ internal/fdb        FoundationDB's C library for Go
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it
+monitoring          the Grafana dashboard, with a Prometheus and a Grafana to try it
 skills              skills for AI agents that work with FunDB
 third_party         the FoundationDB submodule, never changed
 ```
@@ -126,7 +127,8 @@ third_party         the FoundationDB submodule, never changed
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
 | Ids and names | `autoinc.go`, `namelock.go` |
-| Counting | `uses.go` (per table and index), `usage.go` (work of a tenant), `status.go` |
+| FoundationDB's status | `status.go`; `internal/server/foundationdb.go` makes metrics of it |
+| Counting | `uses.go` (per table and index), `usage.go` (work of a tenant) |
 
 ### Names worth knowing
 
