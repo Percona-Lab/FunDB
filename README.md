@@ -88,6 +88,7 @@ Differences that applications notice:
   MySQL deadlock. `LOCK TABLES` works within one server, `GET_LOCK()` across servers.
 * One cluster can serve many [tenants](docs/operations.md#tenants), each with its own databases and limits, and either a port
   and accounts of its own or a single user at the shared port.
+* [Branches](docs/operations.md#snapshots-and-branches): copies of a database for development and tests that are there at once, whatever the size, and store only what is different
 * A server [holds 100,000 connections](bench/scaling/README.md#many-connections) that send a query every few seconds.
 
 The [documentation](docs/README.md) tells [how it all works](docs/architecture.md), [how to run it](docs/operations.md)

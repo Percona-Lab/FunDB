@@ -176,7 +176,9 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 		for _, tab := range s.Tables {
 			t.dropTable(tab)
 		}
-		t.clearRange(prefixRange(d.ks.key("m", "p", name)))
+		if err := t.clearEach(prefixRange(d.ks.key("m", "p", name))); err != nil {
+			return err
+		}
 		t.clear(d.ks.schema(name))
 		t.define(Definition{Kind: SchemaDropped, Schema: name})
 		return t.forgetRoutines(c, name, "")
@@ -506,7 +508,7 @@ func (t *Txn) change(cur *Table, ch *Change) error {
 	}
 	for _, ix := range cur.Indexes {
 		if !slices.ContainsFunc(ch.Def.Indexes, func(x *Index) bool { return x.ID == ix.ID }) {
-			t.clearRange(prefixRange(t.db.ks.index(cur.ID, ix.ID)))
+			t.clearIndex(cur, ix)
 		}
 	}
 	return nil
@@ -573,9 +575,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	if err := t.moveCounters(cur, def, largest); err != nil {
 		return err
 	}
-	t.clearID(cur.ID)
+	t.clearTable(cur)
 	if !cur.Temporary {
-		t.tr.Add(t.db.ks.count(def.ID, 0), binary.LittleEndian.AppendUint64(nil, uint64(len(rows))))
+		return t.addCount(def.ID, 0, int64(len(rows)))
 	}
 	return nil
 }
@@ -623,17 +625,32 @@ func (t *Txn) dropTable(tab *Table) {
 }
 
 func (t *Txn) clearTable(tab *Table) {
+	if tab.Temporary { // which snapshots do not have
+		t.clearStored(tab.ID)
+		return
+	}
 	t.clearID(tab.ID)
 	if tab.Rewrite != nil {
 		t.clearID(tab.Rewrite.ID)
 	}
 }
 
-// clearID removes all that is stored for the table with that id.
+// clearID removes all that is stored for the table with that id, now or once no
+// snapshot needs it.
 func (t *Txn) clearID(id int64) {
+	if s := t.catalog.snapshots; s.has(id) {
+		t.set(t.db.ks.grave(s.Last, id), nil)
+		t.clearRange(prefixRange(t.db.ks.job(id)))
+		return
+	}
+	t.clearStored(id)
+}
+
+func (t *Txn) clearStored(id int64) {
 	ks := t.db.ks
-	t.clear(ks.autoIncrement(id))
-	t.clear(ks.autoIncrement(-id))
+	t.dirty = true
+	t.tr.Clear(ks.autoIncrement(id))
+	t.tr.Clear(ks.autoIncrement(-id))
 	for _, prefix := range [][]byte{ks.rows(id), ks.big(id), ks.indexes(id), ks.counts(id), ks.job(id)} {
 		t.clearRange(prefixRange(prefix))
 	}
@@ -708,8 +725,10 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			return ErrIndexExists
 		}
 		tableID = def.ID
-		ix.ID, ix.State = def.NextIndexID, IndexBuilding
-		def.NextIndexID++
+		if ix.ID, ix.State, ix.Epoch = def.NextIndexID, IndexBuilding, t.catalog.snapshots.Last; d.layers != nil {
+			ix.ID = max(ix.ID, branchIndexes) // the instance may add one with the same id
+		}
+		def.NextIndexID = ix.ID + 1
 		added := ix
 		def.Indexes = append(def.Indexes, &added)
 		def.SortIndexes()
@@ -861,7 +880,7 @@ func (d *DB) dropIndex(schema, name string, tableID int64, index string) error {
 		same := func(x *Index) bool { return x == ix }
 		def.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), same)
 		def.FullText = slices.DeleteFunc(slices.Clone(def.FullText), same)
-		t.clearRange(prefixRange(d.ks.index(def.ID, ix.ID)))
+		t.clearIndex(def, ix)
 		t.clear(d.ks.indexBeat(def.ID, ix.ID))
 		t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before, New: def.Bound(schema, name)})
 		return nil

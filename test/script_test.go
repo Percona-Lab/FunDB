@@ -33,7 +33,7 @@ var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := db.Tenant(x.ID)
+			d := db.Tenant(x)
 			if err := d.SetCompat(mode); err != nil {
 				t.Fatal(err)
 			}

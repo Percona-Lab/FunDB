@@ -32,6 +32,7 @@ type Transaction struct{ *transaction }
 type transaction struct {
 	*core
 	forgotten runtime.Cleanup
+	under     *under // nil without layers
 }
 
 // core is what the C library has. Its results do not refer to the transaction, or
@@ -126,6 +127,13 @@ func flag(b bool) C.fdb_bool_t {
 }
 
 func (t *transaction) get(key Key, snapshot bool) FutureByteSlice {
+	if suffix, sums, covered := t.suffix(key); covered {
+		return t.layered(suffix, sums, snapshot)
+	}
+	return t.read(key, snapshot)
+}
+
+func (t *transaction) read(key Key, snapshot bool) FutureByteSlice {
 	return ask(t, takeValue, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_get(p, pointer(key), C.int(len(key)), flag(snapshot))
 	})
@@ -172,6 +180,11 @@ func (t Transaction) OnError(err Error) FutureNil {
 // Set writes a key.
 func (t Transaction) Set(key KeyConvertible, value []byte) {
 	k := key.FDBKey()
+	t.noteSet(k)
+	t.set(k, value)
+}
+
+func (t *transaction) set(k Key, value []byte) {
 	t.change(func(p *C.FDBTransaction) {
 		C.fdb_transaction_set(p, pointer(k), C.int(len(k)), pointer(value), C.int(len(value)))
 	})
@@ -180,13 +193,26 @@ func (t Transaction) Set(key KeyConvertible, value []byte) {
 // Clear removes a key.
 func (t Transaction) Clear(key KeyConvertible) {
 	k := key.FDBKey()
+	t.noteClear(k)
+	t.clear(k)
+}
+
+func (t *transaction) clear(k Key) {
 	t.change(func(p *C.FDBTransaction) { C.fdb_transaction_clear(p, pointer(k), C.int(len(k))) })
 }
 
-// ClearRange removes all keys of a range.
+// ClearRange removes all keys of a range. With layers it removes only the own ones,
+// so it is for ranges that nobody reads any more.
 func (t Transaction) ClearRange(r ExactRange) {
 	b, e := r.FDBRangeKeys()
 	begin, end := b.FDBKey(), e.FDBKey()
+	if from, _, covered := t.suffix(begin); covered {
+		t.clearRange(join(t.under.Gone, from), join(t.under.Gone, end[len(t.under.Own):]))
+	}
+	t.clearRange(begin, end)
+}
+
+func (t *transaction) clearRange(begin, end Key) {
 	t.change(func(p *C.FDBTransaction) {
 		C.fdb_transaction_clear_range(p, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)))
 	})
@@ -194,6 +220,9 @@ func (t Transaction) ClearRange(r ExactRange) {
 
 func (t Transaction) atomic(op C.FDBMutationType, key KeyConvertible, value []byte) {
 	k := key.FDBKey()
+	if _, sums, covered := t.suffix(k); covered && (!sums || op != C.FDB_MUTATION_TYPE_ADD) {
+		panic("this atomic operation does not know about layers")
+	}
 	t.change(func(p *C.FDBTransaction) {
 		C.fdb_transaction_atomic_op(p, pointer(k), C.int(len(k)), pointer(value), C.int(len(value)), op)
 	})
@@ -272,8 +301,26 @@ func (s Snapshot) Get(key KeyConvertible) FutureByteSlice { return s.get(key.FDB
 // GetEstimatedRangeSizeBytes estimates how much there is in a range.
 func (s Snapshot) GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64 {
 	b, e := r.FDBRangeKeys()
-	begin, end := b.FDBKey(), e.FDBKey()
-	return ask(s.transaction, takeInt64, func(p *C.FDBTransaction) *C.FDBFuture {
+	return s.estimate(b.FDBKey(), e.FDBKey())
+}
+
+func (t *transaction) estimate(begin, end Key) FutureInt64 {
+	if own, base, covered := t.both(begin, end); covered {
+		a, b := t.estimateOwn(own.Begin.FDBKey(), own.End.FDBKey()), t.estimateOwn(base.Begin.FDBKey(), base.End.FDBKey())
+		return computed(func() (int64, error) {
+			n, err := a.Get()
+			if err != nil {
+				return 0, err
+			}
+			m, err := b.Get()
+			return n + m, err
+		})
+	}
+	return t.estimateOwn(begin, end)
+}
+
+func (t *transaction) estimateOwn(begin, end Key) FutureInt64 {
+	return ask(t, takeInt64, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_get_estimated_range_size_bytes(p, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)))
 	})
 }
@@ -283,7 +330,14 @@ func (s Snapshot) GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64 {
 func (s Snapshot) GetRangeSplitPoints(r ExactRange, size int64) FutureKeyArray {
 	b, e := r.FDBRangeKeys()
 	begin, end := b.FDBKey(), e.FDBKey()
-	return ask(s.transaction, takeKeys, func(p *C.FDBTransaction) *C.FDBFuture {
+	if own, base, covered := s.both(begin, end); covered {
+		return s.layeredPoints(s.points(own.Begin.FDBKey(), own.End.FDBKey(), size), s.points(base.Begin.FDBKey(), base.End.FDBKey(), size))
+	}
+	return s.points(begin, end, size)
+}
+
+func (t *transaction) points(begin, end Key, size int64) FutureKeyArray {
+	return ask(t, takeKeys, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_get_range_split_points(p, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)), C.int64_t(size))
 	})
 }

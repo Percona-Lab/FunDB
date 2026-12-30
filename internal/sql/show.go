@@ -734,6 +734,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return fixed(emptyInformation["VIEWS"], rows), nil
 	case "FUNDB_TENANTS":
 		return s.session.tenantList()
+	case "FUNDB_SNAPSHOTS":
+		return s.session.snapshotList()
+	case "FUNDB_BRANCHES":
+		return s.session.branchList()
 	case "FUNDB_TENANT_USAGE":
 		return s.session.tenantUsage()
 	case "FUNDB_STATEMENTS":

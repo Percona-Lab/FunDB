@@ -22,12 +22,11 @@ func (t *Txn) RollbackTo(m Mark) error {
 	for _, w := range t.log[:m.log] {
 		before[string(w.key)] = w.val
 	}
-	tr, err := t.handle.CreateTransaction()
+	tr, err := t.db.transaction(t.handle, v)
 	if err != nil {
 		return err
 	}
 	defer tr.Cancel()
-	tr.SetReadVersion(v)
 	stored := map[string]fdb.FutureByteSlice{}
 	for _, w := range t.log[m.log:] {
 		k := string(w.key)
@@ -71,12 +70,11 @@ func (t *Txn) undoSnapshot(m Mark) error {
 	if err != nil {
 		return err
 	}
-	tr, err := t.handle.CreateTransaction()
+	tr, err := t.db.transaction(t.handle, v)
 	if err != nil {
 		return err
 	}
 	defer tr.Cancel()
-	tr.SetReadVersion(v)
 	before := map[string]Row{}
 	for _, c := range t.changes[:m.changes] {
 		before[string(c.key)] = c.row

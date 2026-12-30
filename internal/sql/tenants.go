@@ -34,6 +34,7 @@ type tenantChange struct {
 	options         []func(*store.Tenant)
 	admin, password string
 	single          bool // admin is the USER
+	ported          bool
 	compat          *store.Compat
 }
 
@@ -77,55 +78,11 @@ func (p *spParser) tenant(t token) *custom {
 	}
 	quiet := t.is("CREATE") && p.accept("IF", "NOT", "EXISTS")
 	name := p.shortName()
-	rename, ported := "", false
+	rename := ""
 	for p.peek().kind != 0 && p.peek().text != ";" {
 		option := func(fn func(*store.Tenant)) { c.options = append(c.options, fn) }
 		switch {
-		case p.accept(","):
-		case p.peek().isOne("ADMIN", "USER"):
-			if c.admin != "" {
-				p.syntax()
-			}
-			c.single = p.next().is("USER")
-			if c.admin = p.quoted(); c.admin == "" {
-				p.syntax()
-			}
-			if len([]rune(c.admin)) > 32 {
-				p.failWith(mysql.ER_WRONG_STRING_LENGTH, "String '"+c.admin+"' is too long for user name (should be no longer than 32)")
-			}
-			p.expect("IDENTIFIED", "BY")
-			if c.password = p.quoted(); c.password == "" {
-				p.failWith(mysql.ER_WRONG_ARGUMENTS, "The user of a tenant needs a password")
-			}
-		case p.accept("PORT"):
-			n := p.amount()
-			if n < 1 || n > 65535 {
-				p.failWith(mysql.ER_WRONG_ARGUMENTS, "Incorrect arguments to PORT")
-			}
-			ported = true
-			option(func(x *store.Tenant) { x.Port = int(n) })
-		case p.accept("COMPATIBILITY"):
-			p.accept("=")
-			m, err := compatNamed(p.quoted())
-			if err != nil {
-				p.fail(err)
-			}
-			c.compat = &m
-		case p.accept("MAX_CONNECTIONS"):
-			n := p.amount()
-			option(func(x *store.Tenant) { x.Limits.Connections = int(n) })
-		case p.accept("MAX_STORAGE"):
-			n := p.amount()
-			option(func(x *store.Tenant) { x.Limits.Storage = n })
-		case p.accept("REQUEST_UNITS"):
-			n := min(p.amount(), 1e9)
-			option(func(x *store.Tenant) { x.Limits.Units = n })
-		case p.accept("BURST_REQUEST_UNITS"):
-			n := min(p.amount(), 1e9)
-			option(func(x *store.Tenant) { x.Limits.BurstUnits = n })
-		case p.accept("BURST_SECONDS"):
-			n := min(p.amount(), 30*24*3600)
-			option(func(x *store.Tenant) { x.Limits.BurstSeconds = n })
+		case p.accept(","), p.tenantOption(&c):
 		case t.is("ALTER") && p.accept("RENAME", "TO"):
 			rename = p.shortName()
 			option(func(x *store.Tenant) { x.Name = rename })
@@ -141,7 +98,7 @@ func (p *spParser) tenant(t token) *custom {
 	if t.is("CREATE") && c.admin == "" {
 		p.failWith(mysql.ER_WRONG_ARGUMENTS, "CREATE TENANT needs ADMIN or USER 'user' IDENTIFIED BY 'password'")
 	}
-	if c.single && ported {
+	if c.single && c.ported {
 		p.failWith(mysql.ER_WRONG_ARGUMENTS, "A tenant with a USER has no port of its own")
 	}
 	if t.is("ALTER") && c.admin == "" && len(c.options) == 0 && c.compat == nil {
@@ -151,14 +108,14 @@ func (p *spParser) tenant(t token) *custom {
 		if t.is("CREATE") {
 			return s.createTenant(name, quiet, c)
 		}
-		var id int64
+		var changed *store.Tenant
 		if err := s.freeUser(c); err != nil {
 			return err
 		}
 		err := s.db.ChangeTenant(name, func(x *store.Tenant) error {
-			id = x.ID
+			changed = x
 			switch single := x.User != ""; {
-			case single && (ported || c.admin != "" && !c.single):
+			case single && (c.ported || c.admin != "" && !c.single):
 				return mysql.NewError(mysql.ER_WRONG_ARGUMENTS, "Tenant '"+x.Name+"' has a USER, and no ADMIN or port")
 			case !single && c.single:
 				return mysql.NewError(mysql.ER_WRONG_ARGUMENTS, "Tenant '"+x.Name+"' has an ADMIN, and not a USER")
@@ -174,10 +131,65 @@ func (p *spParser) tenant(t token) *custom {
 			name = rename
 		}
 		if err == nil {
-			err = s.tenantOwn(id, c)
+			err = s.tenantOwn(changed, c)
 		}
 		return tenantError(err, name)
 	})
+}
+
+// tenantOption reads an option that tenants and branches have. It returns false if
+// something else comes next.
+func (p *spParser) tenantOption(c *tenantChange) bool {
+	option := func(fn func(*store.Tenant)) { c.options = append(c.options, fn) }
+	switch {
+	case p.peek().isOne("ADMIN", "USER"):
+		if c.admin != "" {
+			p.syntax()
+		}
+		c.single = p.next().is("USER")
+		if c.admin = p.quoted(); c.admin == "" {
+			p.syntax()
+		}
+		if len([]rune(c.admin)) > 32 {
+			p.failWith(mysql.ER_WRONG_STRING_LENGTH, "String '"+c.admin+"' is too long for user name (should be no longer than 32)")
+		}
+		p.expect("IDENTIFIED", "BY")
+		if c.password = p.quoted(); c.password == "" {
+			p.failWith(mysql.ER_WRONG_ARGUMENTS, "The user of a tenant needs a password")
+		}
+	case p.accept("PORT"):
+		n := p.amount()
+		if n < 1 || n > 65535 {
+			p.failWith(mysql.ER_WRONG_ARGUMENTS, "Incorrect arguments to PORT")
+		}
+		c.ported = true
+		option(func(x *store.Tenant) { x.Port = int(n) })
+	case p.accept("COMPATIBILITY"):
+		p.accept("=")
+		m, err := compatNamed(p.quoted())
+		if err != nil {
+			p.fail(err)
+		}
+		c.compat = &m
+	case p.accept("MAX_CONNECTIONS"):
+		n := p.amount()
+		option(func(x *store.Tenant) { x.Limits.Connections = int(n) })
+	case p.accept("MAX_STORAGE"):
+		n := p.amount()
+		option(func(x *store.Tenant) { x.Limits.Storage = n })
+	case p.accept("REQUEST_UNITS"):
+		n := min(p.amount(), 1e9)
+		option(func(x *store.Tenant) { x.Limits.Units = n })
+	case p.accept("BURST_REQUEST_UNITS"):
+		n := min(p.amount(), 1e9)
+		option(func(x *store.Tenant) { x.Limits.BurstUnits = n })
+	case p.accept("BURST_SECONDS"):
+		n := min(p.amount(), 30*24*3600)
+		option(func(x *store.Tenant) { x.Limits.BurstSeconds = n })
+	default:
+		return false
+	}
+	return true
 }
 
 // amount reads a number, which may be a string with one of the units K, M, G and T.
@@ -197,7 +209,7 @@ func (p *spParser) amount() int64 {
 }
 
 func operatorStatement(run func(*Session) error) *custom {
-	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
 		if err := s.needOperator(); err != nil {
 			return nil, err
 		}
@@ -206,6 +218,8 @@ func operatorStatement(run func(*Session) error) *custom {
 		}
 		return ok(0, 0), nil
 	})
+	c.ddl = true
+	return c
 }
 
 func (s *Session) needOperator() error {
@@ -230,6 +244,8 @@ func tenantError(err error, name string) error {
 		text = "Another tenant has this port"
 	case errors.Is(err, store.ErrUserTaken):
 		text = "Another tenant has this user"
+	case errors.Is(err, store.ErrTenantHasSnapshots):
+		text = "Tenant '" + name + "' has branches; drop them first"
 	case errors.Is(err, store.ErrTenantClosed):
 		text = "Tenant '" + name + "' has been dropped"
 	default:
@@ -278,7 +294,7 @@ func (s *Session) createTenant(name string, quiet bool, c tenantChange) error {
 			}
 			c.compat = &m
 		}
-		err = s.tenantOwn(made.ID, c)
+		err = s.tenantOwn(made, c)
 	}
 	return tenantError(err, name)
 }
@@ -290,8 +306,8 @@ const singleUserPrivileges = store.GlobalPrivileges &^ (store.CreateUser | store
 
 // tenantOwn changes what is in a tenant's own instance: its mode, and an
 // administrator, who may be there already and gets a new password and all privileges.
-func (s *Session) tenantOwn(id int64, c tenantChange) error {
-	db := s.db.Tenant(id)
+func (s *Session) tenantOwn(x *store.Tenant, c tenantChange) error {
+	db := s.db.Tenant(x)
 	if c.compat != nil {
 		if err := db.SetCompat(*c.compat); err != nil {
 			return err
@@ -342,7 +358,7 @@ func (s *Session) seenTenants() (system *store.DB, id int64, some bool) {
 
 // tenantList is information_schema.FUNDB_TENANTS.
 func (s *Session) tenantList() (*listing, error) {
-	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE COMPATIBILITY MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# STORAGE_BYTES# CREATED"
+	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE COMPATIBILITY MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# STORAGE_BYTES# CREATED SNAPSHOT_NAME"
 	system, id, some := s.seenTenants()
 	if !some {
 		return fixed(names, nil), nil
@@ -372,8 +388,12 @@ func (s *Session) tenantList() (*listing, error) {
 		if x.User != "" {
 			user = x.User
 		}
+		var snapshot any
+		if x.Branch != nil {
+			snapshot = x.Branch.Snapshot
+		}
 		row := append([]any{x.Name, x.ID, port, user, string(x.State), compats[x.ID].String(), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Storage)}, units...)
-		rows = append(rows, listed(append(row, x.Connections, x.Servers, x.Totals[len(x.Totals)-1], x.Created.Format(time.DateTime))...))
+		rows = append(rows, listed(append(row, x.Connections, x.Servers, x.Totals[len(x.Totals)-1], x.Created.Format(time.DateTime), snapshot)...))
 	}
 	return fixed(names, rows), nil
 }

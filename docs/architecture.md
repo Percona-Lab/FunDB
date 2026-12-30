@@ -169,6 +169,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "v")` | version of the definitions: every statement compares it with what the server has in memory |
 | `(ks, "w", table id, ...)` | an online change of the table: rows written meanwhile, and signs of life of the server that works on it |
 | `(ks, "z", ...)` | [tenants](#tenants) |
+| `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
@@ -819,6 +820,42 @@ connection, so that thousands of idle tenants cost only their entry in the list,
 **Dropping.** `DROP TENANT` marks the tenant. Servers see that within a second or so and end its connections; schema changes fail
 from the mark on. After 20 seconds, one `clearRange` removes the data, whatever its size. The usage stays.
 
+## Snapshots and branches
+
+FoundationDB keeps old versions for 5 seconds. For a state that stays, FunDB saves the old value of a key when it changes for the first time
+afterwards. A branch puts its own changes on top.
+
+| Key | Content |
+|---|---|
+| `(ks, "m", "e")` | the list of snapshots, JSON: name, epoch, limit, next table id at that time |
+| `(ks, "h", epoch, key...)` | the value that a key had before its first change in the epoch, or that there was none |
+| `(ks, "g", epoch, table id[, index id])` | a table or index that was dropped in the epoch while its data is still needed |
+| `(branch, key...)` | what the branch has written |
+| `(branch, "y", key...)` | marks what the branch has removed |
+
+**Epochs.** A snapshot begins an epoch. Its state of a key is the first one found in the history of its epoch, of each later one, and at last at the key itself.
+Everything is read at one version, so the answer is right although the original goes on. The epoch comes first in the key, and what
+only the oldest snapshot needs is one range: dropping a snapshot clears it, whatever its size.
+
+**Saving old values.** This is part of the commit. For each key that the transaction has written, it reads the history and the present value, all at once and at its read
+version, and stores the value if the history has none. A table or index that is newer than the newest snapshot needs none of this. Without a snapshot, the
+commit does nothing more. The list of snapshots is part of the catalog, so that looking for it costs no request either.
+
+**The moment of the snapshot.** `CREATE SNAPSHOT` writes only the list, and marks all definitions of tables as changed. A transaction that has read an older list and commits
+later conflicts with that and has to be repeated, so none can miss to save old values.
+
+**Row counts** change without being read, as adding needs no conflict. Their history therefore has the sum of the changes since, with the opposite sign: added to the present
+number, it gives the old one.
+
+**Branches.** A branch is a tenant whose transactions have layers below its own keys (`internal/fdb/layers.go`): own keys, marks of removed ones, histories, original. Reads of single keys ask all
+layers at once, and reads of ranges merge them. All above, such as locks, indexes, the optimizer and `ALTER TABLE`, works on this as on any instance. Conflicts are about the branch's
+own keys, so branches and the original never disturb each other. Definitions, accounts and the number of the next table come through the layers too; the binary log, channels, peers and locks do not.
+A table that was created after the snapshot, on either side, has an id from the snapshot's next one on and is never looked for in lower layers. Indexes that a branch adds
+to a table of the snapshot have ids from 2<sup>20</sup> on for the same reason.
+
+**Giving up.** Every server compares the size of the histories with the limits each 10 seconds. Clearing the history also clears the snapshot from the list, and a
+branch reads the list with each transaction.
+
 ## Counting and monitoring
 
 Every server counts in its own memory what it does itself: statements by their text without values, use of tables and indexes, waits for locks, requests
@@ -880,6 +917,7 @@ tell it from `CAST(x AS BINARY)`.
 FunDB and a MySQL server and compare rows, column types and final table contents.
 `test/script_test.go` runs the scripts in `test/testdata` and compares every
 outcome with the one recorded from MySQL 9.7, MySQL 8.0 or MariaDB 13.1, whichever the [compatibility mode](compatibility.md) follows. `test/lock_test.go` plays scenarios with several
-sessions. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
+sessions. `test/branch_test.go` changes an instance and its branches at random and compares each with a full copy that got the same statements, and
+takes snapshots while sessions move amounts between accounts, whose sum has to be right in each. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
 [test/regression](../test/regression/README.md) runs all of it together with benchmarks. The
 [developer guide](development.md#tests) has the details.

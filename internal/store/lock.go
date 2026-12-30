@@ -442,7 +442,7 @@ func (t *Txn) Refresh() error {
 		}
 		at--
 	}
-	tr, err := t.handle.CreateTransaction()
+	tr, err := t.db.transaction(t.handle, max(at, 0))
 	if err != nil {
 		return err
 	}
@@ -450,9 +450,6 @@ func (t *Txn) Refresh() error {
 		t.split, t.snap = true, t.tr
 	} else {
 		t.tr.Cancel()
-	}
-	if at > 0 {
-		tr.SetReadVersion(at)
 	}
 	t.tr, t.readAt = tr, at
 	t.version = tr.Snapshot().Get(metadataVersionKey)

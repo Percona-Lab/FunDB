@@ -58,6 +58,21 @@ func (d *DB) SetCompat(m Compat) error {
 
 // TenantCompats returns the modes of tenants by their id.
 func (d *DB) TenantCompats(list []*Tenant) (out map[int64]Compat, err error) {
+	var branches []*Tenant
+	list = slices.Clone(list)
+	list = slices.DeleteFunc(list, func(x *Tenant) bool {
+		if x.Branch != nil && x.State != TenantDropping {
+			branches = append(branches, x)
+		}
+		return x.Branch != nil
+	})
+	defer func() {
+		for _, x := range branches {
+			if c, e := d.Tenant(x).Compat(); e == nil {
+				out[x.ID] = c
+			}
+		}
+	}()
 	err = d.update(func(t *Txn) error {
 		out = map[int64]Compat{}
 		get := make([]func() ([]byte, error), len(list))

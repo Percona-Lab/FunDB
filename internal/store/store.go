@@ -85,6 +85,7 @@ type engine struct {
 
 	// Of a tenant, else nil. closed returns an error if it is not to be used.
 	usage  *Usage
+	layers *fdb.Layers // of a branch, else nil
 	closed func(*Txn) error
 
 	uses uses
@@ -177,18 +178,32 @@ func openHandle(clusterFile string, i int) (fdb.Database, error) {
 // Peer returns another DB for the same keyspace that shares nothing else with
 // d, like that of another server. It is meant for tests.
 func (d *DB) Peer() *DB {
-	return &DB{engine: &engine{handles: d.handles, ready: d.ready, ks: d.ks, auto: map[int64]*allocator{}, locks: newLockTable()}}
+	return &DB{engine: &engine{handles: d.handles, ready: d.ready, ks: d.ks, layers: d.layers, auto: map[int64]*allocator{}, locks: newLockTable()}}
 }
 
 // Within returns a DB for another keyspace of the same cluster, for tests.
 func (d *DB) Within(name string) *DB {
 	p := d.Peer()
-	p.ks = keyspace(name)
+	p.ks, p.layers = keyspace(name), nil
 	return p
 }
 
 // CachedCatalog returns the last catalog seen, which may be stale or nil.
 func (d *DB) CachedCatalog() *Catalog { return d.catalog.Load() }
+
+// transaction returns one that sees the same database as those of Begin, at the same
+// version if that is not 0.
+func (d *DB) transaction(h fdb.Database, version int64) (fdb.Transaction, error) {
+	tr, err := h.CreateTransaction()
+	if err != nil {
+		return tr, err
+	}
+	if version > 0 {
+		tr.SetReadVersion(version)
+	}
+	tr.SetLayers(d.layers)
+	return tr, nil
+}
 
 // Txn is one FoundationDB transaction plus the catalog it runs against.
 type Txn struct {
@@ -197,7 +212,8 @@ type Txn struct {
 	version fdb.FutureByteSlice
 	catalog *Catalog
 	dirty   bool
-	written int // bytes of keys and values
+	written int       // bytes of keys and values
+	touched []fdb.Key // for remember
 	started time.Time
 	readAt  int64 // read version, 0 if not known yet
 
@@ -273,6 +289,8 @@ func (t *Txn) start() {
 	t.using, t.used, t.tallies = nil, nil, nil
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
+	t.touched = nil
+	t.tr.SetLayers(t.db.layers)
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
@@ -334,6 +352,9 @@ func (t *Txn) Commit() error {
 		if err := t.appendLog(); err != nil {
 			return err
 		}
+		if err := t.remember(); err != nil {
+			return err
+		}
 		if err := t.tr.Commit().Get(); err != nil {
 			return err
 		}
@@ -392,7 +413,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
-	binlog, compat := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat())
+	binlog, compat, list := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots())
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
@@ -426,6 +447,9 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
 		}
 		def.encoded = kv.Value
+		if d.layers != nil {
+			def.LogCopy = LogComplete // a branch has no log
+		}
 		def.bind(d.ks, schema, name)
 		s := c.Schemas[schema]
 		if s == nil {
@@ -443,6 +467,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	c.Compat = decodeCompat(b)
+	if b, err = list.Get(); err != nil {
+		return nil, err
+	}
+	if c.snapshots, err = decodeSnapshots(b); err != nil {
+		return nil, err
+	}
 	if kvs, err = routines.GetSliceWithError(); err != nil {
 		return nil, err
 	}

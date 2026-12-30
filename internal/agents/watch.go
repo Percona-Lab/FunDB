@@ -196,6 +196,9 @@ var checks = []struct{ severity, what, advice, query string }{
 	{"problem", "Tenants have used 80% of their storage or more",
 		"When it is used up, INSERT and UPDATE fail with error 1114. The operator changes it with ALTER TENANT ... MAX_STORAGE.",
 		"SELECT TENANT_NAME AS tenant_name, STORAGE_BYTES AS storage_bytes, MAX_STORAGE AS max_storage FROM information_schema.FUNDB_TENANTS WHERE STORAGE_BYTES > MAX_STORAGE * 0.8"},
+	{"warning", "Snapshots were given up or have used 80% of their history or more",
+		"A snapshot is given up with its branches when its history exceeds MAX_HISTORY. Raise it with ALTER SNAPSHOT ... MAX_HISTORY, or make a new snapshot and use RESET BRANCH ... TO SNAPSHOT.",
+		"SELECT SNAPSHOT_NAME AS snapshot_name, TENANT_NAME AS tenant_name, STATE AS state, BRANCHES AS branches, HISTORY_BYTES AS history_bytes, MAX_HISTORY AS max_history FROM information_schema.FUNDB_SNAPSHOTS WHERE STATE = 'LOST' OR HISTORY_BYTES > MAX_HISTORY * 0.8"},
 	{"warning", "Tenants waited for request units in the last hours",
 		"Their statements are slowed down. Look for wasteful ones in the tenant, or raise REQUEST_UNITS with ALTER TENANT.",
 		`SELECT TENANT_NAME AS tenant_name, SUM(THROTTLED_MILLISECONDS) AS throttled_ms, SUM(REQUEST_UNITS) AS request_units FROM information_schema.FUNDB_TENANT_USAGE WHERE HOUR >= UTC_TIMESTAMP() - INTERVAL 6 HOUR

@@ -373,9 +373,15 @@ func (d *DB) TenantSavings(list []*Tenant) (map[int64]int64, error) {
 func (m *Meter) measure() error {
 	r := prefixRange(tuple.Tuple{string(m.db.ks)}.Pack())
 	return m.db.update(func(t *Txn) error {
-		n, err := t.tr.Snapshot().GetEstimatedRangeSizeBytes(r).Get()
+		all := t.tr.Snapshot().GetEstimatedRangeSizeBytes(r)
+		// The operator decides about snapshots.
+		history, err := t.tr.Snapshot().GetEstimatedRangeSizeBytes(prefixRange(m.db.ks.histories())).Get()
+		if err != nil {
+			return err
+		}
+		n, err := all.Get()
 		if err == nil {
-			m.size.Store(n)
+			m.size.Store(max(n-history, 0))
 		}
 		return err
 	})

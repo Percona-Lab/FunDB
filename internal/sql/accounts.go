@@ -73,6 +73,9 @@ func Administrator(name store.AccountName, plugin string, hash []byte) *store.Ac
 // passwords are the places where statements have passwords or their hashes.
 var passwords = regexp.MustCompile(`(?is)(\bby\s+|\bas\s+|\breplace\s+|\b(?:source_|master_)?password\b[^=']*('[^']*'(@'[^']*')?\s*)?=\s*|\bpassword\s*\(\s*|\bpassword\s+|\busing\s+)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
 
+// runs are the statements that CREATE BRANCH ... RUN has in a text, where quotes are doubled.
+var runs = regexp.MustCompile(`(?is)(\brun\s+)('(?:[^'\\]|\\.|'')*'?|"(?:[^"\\]|\\.|"")*"?)`)
+
 // withoutPasswords is the text of a statement as others may see it.
 func withoutPasswords(text string) string {
 	first := (&lexer{text: text}).next()
@@ -81,6 +84,9 @@ func withoutPasswords(text string) string {
 	}
 	if lower := strings.ToLower(text); !strings.Contains(lower, "identified") && !strings.Contains(lower, "password") {
 		return text
+	}
+	if first.isOne("CREATE") {
+		text = runs.ReplaceAllString(text, "$1<secret>")
 	}
 	return passwords.ReplaceAllString(text, "$1<secret>")
 }

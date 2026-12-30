@@ -11,6 +11,7 @@ type RangeResult struct {
 	options    RangeOptions
 	snapshot   bool
 	first      *future[part]
+	merged     *merged // of layers, else nil
 }
 
 // request asks for the keys from begin to end. iteration counts the requests of a
@@ -26,6 +27,9 @@ func (t *transaction) request(begin, end Key, o RangeOptions, snapshot bool, ite
 func (t *transaction) getRange(r ExactRange, o RangeOptions, snapshot bool) RangeResult {
 	b, e := r.FDBRangeKeys()
 	x := RangeResult{t: t, begin: b.FDBKey(), end: e.FDBKey(), options: o, snapshot: snapshot}
+	if x.merged = t.merge(x.begin, x.end, o, snapshot); x.merged != nil {
+		return x
+	}
 	x.first = t.request(x.begin, x.end, o, snapshot, 1)
 	return x
 }
@@ -41,6 +45,16 @@ func (s Snapshot) GetRange(r ExactRange, o RangeOptions) RangeResult { return s.
 // GetSliceWithError waits for all of it.
 func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 	i := r.Iterator()
+	if m := r.merged; m != nil {
+		var out []KeyValue
+		for m.advance() {
+			if m.err != nil {
+				return nil, m.err
+			}
+			out = append(out, m.kv)
+		}
+		return out, nil
+	}
 	if i.r.options.Mode = StreamingModeWantAll; r.options.Limit != 0 {
 		i.r.options.Mode = StreamingModeExact
 	}
@@ -73,13 +87,16 @@ type RangeIterator struct {
 	err       error
 }
 
-// Iterator returns an iterator from the beginning.
+// Iterator returns an iterator from the beginning. It is to be called once.
 func (r RangeResult) Iterator() *RangeIterator {
 	return &RangeIterator{r: r, next: r.first, iteration: 1}
 }
 
 // Advance is to be called before each Get. It returns false at the end.
 func (i *RangeIterator) Advance() bool {
+	if i.r.merged != nil {
+		return i.r.merged.advance()
+	}
 	if i.done {
 		return false
 	}
@@ -111,6 +128,9 @@ func (i *RangeIterator) fetch() {
 
 // Get returns the next key and value, after Advance has returned true.
 func (i *RangeIterator) Get() (kv KeyValue, err error) {
+	if m := i.r.merged; m != nil {
+		return m.kv, m.err
+	}
 	if i.err != nil {
 		return kv, i.err
 	}

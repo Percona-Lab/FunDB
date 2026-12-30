@@ -1,6 +1,6 @@
 ---
 name: fundb-operations
-description: Install, configure, monitor, back up, grow and upgrade FunDB and its FoundationDB cluster, and manage its tenants, limits and accounts. Use it for tasks around fundb, fdbcli, fdbserver, fdbbackup, CREATE TENANT, request units, Prometheus metrics of FunDB, or planning a FunDB cluster.
+description: Install, configure, monitor, back up, grow and upgrade FunDB and its FoundationDB cluster, and manage its tenants, branches for development, limits and accounts. Use it for tasks around fundb, fdbcli, fdbserver, fdbbackup, CREATE TENANT, request units, Prometheus metrics of FunDB, or planning a FunDB cluster.
 license: Apache-2.0
 ---
 
@@ -20,7 +20,7 @@ FunDB is an early version and not for production. The full reference is the
 Each of these loses data or stops the service. Say what will happen, name the target, and wait for a yes:
 
 * `fdbcli` with `configure new`, `clearrange`, `kill`, `writemode on`; deleting a data directory
-* `DROP TENANT` (its data is gone after 20 seconds), `DROP DATABASE`, `TRUNCATE`
+* `DROP TENANT`, `DROP BRANCH`, `RESET BRANCH` (their data is gone after 20 seconds), `DROP SNAPSHOT`, `DROP DATABASE`, `TRUNCATE`
 * stopping a FoundationDB machine that was not `exclude`d, or before `exclude` has returned
 * `fdbbackup abort` or `expire`, `fdbrestore`, `fundb_binlog = OFF` (ends all replicas)
 * `-reset-password`, changing accounts, opening a port to other networks
@@ -61,6 +61,21 @@ SHOW TENANTS;
 
 A request unit is 8 read requests, 64 KiB read, 3,000 rows read, one writing transaction or 1 KiB written. Unused units are saved for up to `BURST_SECONDS`. To choose a limit, watch a week without one:
 `SELECT tenant_name, MAX(request_units) / 3600 FROM information_schema.fundb_tenant_usage GROUP BY tenant_id, tenant_name` is the average of the busiest hour.
+
+## Branches for development and tests
+
+A branch is a tenant that begins as a copy of an instance, at once and without copying:
+
+```sql
+CREATE SNAPSHOT nightly;
+CREATE BRANCH dev1 FROM SNAPSHOT nightly PORT 3401 RUN 'UPDATE shop.customers SET email = NULL';   -- RUN hides personal data before anybody can log in
+CREATE BRANCH quick;              -- from this moment
+SHOW BRANCHES; SHOW SNAPSHOTS;
+RESET BRANCH dev1;                -- back to the snapshot; TO NOW or TO SNAPSHOT name for another state
+```
+
+Branches expire after 7 days unless `EXPIRE` says otherwise. Old values are kept for a snapshot up to `MAX_HISTORY` (10G). Beyond that the snapshot is given up with its branches, so that the original
+is never held up: watch `HISTORY_BYTES` in `SHOW SNAPSHOTS`. `ALTER BRANCH DEFAULT` sets the limits of new ones. A branch uses the machines of the original: no load tests there.
 
 ## Watch
 

@@ -68,6 +68,10 @@ func (p *spParser) custom() *custom {
 		return c
 	}
 	p.i = start + 1
+	if c := p.branch(t); c != nil {
+		return c
+	}
+	p.i = start + 1
 	switch {
 	case t.is("CREATE"):
 		definer := p.s.acting.name.String()

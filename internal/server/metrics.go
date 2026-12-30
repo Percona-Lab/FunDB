@@ -26,6 +26,8 @@ type Metrics struct {
 	Server *Server // of the operator's instance, maybe with Tenants
 
 	reports recent[[]store.TenantReport]
+	// snapshots are those of the operator's instance and of all tenants.
+	snapshots recent[[]store.InstanceSnapshots]
 }
 
 var escapeLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
@@ -99,6 +101,15 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	if answered {
 		p.print("fundb_database_answer_seconds", "gauge", "How long the last look at the list of tenants took.", sample{"", took.Seconds()})
 		tenantMetrics(p, reports)
+		if list, _, answered := x.snapshots.get(func() ([]store.InstanceSnapshots, error) {
+			tenants := make([]*store.Tenant, len(reports))
+			for i := range reports {
+				tenants[i] = reports[i].Tenant
+			}
+			return x.Server.DB.AllSnapshots(tenants)
+		}); answered {
+			snapshotMetrics(p, reports, list)
+		}
 	}
 }
 
@@ -215,6 +226,34 @@ func (x *Metrics) work(p printer) {
 	p.print("fundb_lock_waiting", "gauge", "Statements that wait for a row lock now.", waiting...)
 	p.print("fundb_received_bytes_total", "counter", "Bytes from clients.", received...)
 	p.print("fundb_sent_bytes_total", "counter", "Bytes to clients.", sent...)
+}
+
+// snapshotMetrics tells about snapshots, the same on all servers.
+func snapshotMetrics(p printer, reports []store.TenantReport, list []store.InstanceSnapshots) {
+	var history, most, lost []sample
+	for _, in := range list {
+		of := ""
+		for _, r := range reports {
+			if r.ID == in.Tenant {
+				of = r.Name
+			}
+		}
+		for _, x := range in.List {
+			labels := label("tenant", of) + "," + label("snapshot", x.Name)
+			history = append(history, sample{labels, float64(x.History)})
+			if x.MaxHistory > 0 {
+				most = append(most, sample{labels, float64(x.MaxHistory)})
+			}
+			gone := 0.0
+			if x.Lost != nil {
+				gone = 1
+			}
+			lost = append(lost, sample{labels, gone})
+		}
+	}
+	p.print("fundb_snapshot_history_bytes", "gauge", "Old values that are kept for a snapshot, one copy.", history...)
+	p.print("fundb_snapshot_max_history_bytes", "gauge", "The limit at which the snapshot is given up.", most...)
+	p.print("fundb_snapshot_lost", "gauge", "1 if the snapshot was given up.", lost...)
 }
 
 // tenantMetrics tells about tenants on all servers.

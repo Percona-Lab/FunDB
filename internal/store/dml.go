@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -41,15 +42,19 @@ func (t *Table) duplicate(ix *Index, row Row) error {
 func (t *Txn) set(k fdb.Key, v []byte) {
 	t.dirty = true
 	t.written += len(k) + len(v)
+	t.touched = append(t.touched, k)
 	t.tr.Set(k, v)
 }
 
 func (t *Txn) clear(k fdb.Key) {
 	t.dirty = true
 	t.written += len(k)
+	t.touched = append(t.touched, k)
 	t.tr.Clear(k)
 }
 
+// clearRange removes keys that belong to nothing any more. Neither snapshots nor
+// branches notice, see clearEach.
 func (t *Txn) clearRange(r fdb.KeyRange) {
 	t.dirty = true
 	t.tr.ClearRange(r)
@@ -710,7 +715,23 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		if err != nil {
 			return err
 		}
+		// Dropped indexes may still be there for snapshots, and in a branch those that
+		// the instance has added.
+		others := map[int64]bool{}
+		buried, err := tx.graves(math.MaxInt64)
+		if err != nil {
+			return err
+		}
+		for _, g := range buried {
+			if len(g) > 2 && g[1] == tab.ID {
+				others[g[2].(int64)] = true
+			}
+		}
 		for _, kv := range kvs {
+			p, _ := partOf(kv.Key[len(d.ks.key()):])
+			if others[p.index] || d.layers != nil && !slices.ContainsFunc(tab.Indexes, func(x *Index) bool { return x.ID == p.index }) {
+				continue
+			}
 			v, ok := want[string(kv.Key)]
 			if !ok || !bytes.Equal(v, kv.Value) {
 				bad = append(bad, Violation(fmt.Sprintf("index entry %s without matching row", describe(kv.Key))))
@@ -750,6 +771,13 @@ func (d *DB) Orphans() (n int, err error) {
 					known[t.Rewrite.ID] = true
 				}
 			}
+		}
+		buried, err := tx.graves(math.MaxInt64)
+		if err != nil {
+			return err
+		}
+		for _, g := range buried {
+			known[g[1].(int64)] = true
 		}
 		for _, kind := range []string{"r", "b", "i", "c", "p", "w"} {
 			prefix := d.ks.key(kind)

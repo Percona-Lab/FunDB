@@ -474,6 +474,80 @@ The operator's accounts can log in at this port too. If it is open to the intern
 
 **Backup of one tenant.** `mysqldump` through its port works as for any instance, see [logical dumps](#logical-dumps). FoundationDB's backup has all tenants.
 
+## Snapshots and branches
+
+A branch is a copy of an instance for development and tests: there at once, whatever the size, and with its own changes. It takes storage only for what is
+different. A snapshot is the state that branches begin with.
+
+```sql
+-- in the operator's instance, served with -tenants all; needs the SUPER privilege
+CREATE SNAPSHOT nightly;
+CREATE BRANCH dev1 FROM SNAPSHOT nightly PORT 3401;
+CREATE BRANCH dev2 FROM SNAPSHOT nightly USER 'dev2' IDENTIFIED BY '...' REQUEST_UNITS 500 EXPIRE 2 DAY;
+CREATE BRANCH quick;                         -- from a snapshot of this moment, which goes with the branch
+SHOW BRANCHES;
+SHOW SNAPSHOTS;
+RESET BRANCH dev1;                           -- back to its snapshot
+RESET BRANCH dev1 TO SNAPSHOT nightly2;      -- or to another one, or TO NOW
+DROP BRANCH dev1;
+DROP SNAPSHOT nightly;                       -- once it has no branches
+```
+
+A branch is a [tenant](#tenants): it is served on its port, or for its `USER` at the common port, about a second after the statement, and takes the same options.
+If the statement names neither `ADMIN` nor `USER`, the accounts of the snapshot log in with the passwords they had then.
+Everything works in a branch as in any instance, also `CREATE INDEX` and `ALTER TABLE`. What copies the table elsewhere, such as another column type,
+copies it in the branch, which then stores all of it. `RESET BRANCH` keeps the port, the limits and accounts that were created or changed in the branch, and nothing else.
+
+`OF TENANT shop` after the name makes a snapshot or branch of a tenant instead of the operator's instance.
+
+**Limits.** Each branch and snapshot has them from the start:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `EXPIRE n {MINUTE \| HOUR \| DAY \| WEEK}` or `EXPIRE NEVER` | 7 days for branches, never for snapshots | dropped then. `RESET BRANCH` starts the time again. A snapshot waits until it has no branches |
+| `MAX_HISTORY` | 10G | the most that is kept for a snapshot, see below. For `CREATE BRANCH` without a snapshot it is that of the branch's own |
+| `MAX_STORAGE` | 10G | what the branch itself stores |
+| `REQUEST_UNITS` | 1000 | per second, with bursts as for tenants |
+| `MAX_CONNECTIONS` | 100 | |
+
+```sql
+ALTER BRANCH DEFAULT REQUEST_UNITS 500 MAX_STORAGE '5G' EXPIRE 3 DAY MAX_HISTORY '20G';   -- for new ones
+SHOW BRANCH DEFAULT;
+ALTER BRANCH dev1 EXPIRE 2 WEEK MAX_STORAGE '50G';
+ALTER SNAPSHOT nightly MAX_HISTORY '50G';
+```
+
+**What it costs the original.** Reading costs nothing. A row that changes for the first time after the newest snapshot is stored once more with its old
+value, and so are its index entries; further changes of it cost a look into this history. With 64 clients on one machine, sysbench's updates of
+random rows ran at about 80% of their speed while there was a snapshot, its read-write mix at about 86%, and reads at full speed. Transactions that are about to commit at the very moment of
+`CREATE SNAPSHOT` have to be repeated: single statements repeat themselves, others get error 1213. A transaction that writes nearly
+10 MB can become too large by the old values and then fails with error 1197.
+
+The history grows with the number of *different* rows that change, up to the size of the data. `DROP TABLE`, `TRUNCATE` and an `ALTER TABLE` that copies keep the old table
+as long as a snapshot needs it, which counts too. `HISTORY_BYTES` in `SHOW SNAPSHOTS` tells how much there is for a snapshot; several snapshots share
+what is from after the newest of them.
+
+**The original comes first.** When the history of a snapshot exceeds its `MAX_HISTORY`, FunDB gives the snapshot up and frees the space. Its state is `LOST` then, and
+its branches answer every statement with an error until `RESET BRANCH ... TO SNAPSHOT` or `TO NOW`; what was changed in them is gone. The log warns at 80%. FunDB looks every 10 seconds, so under heavy
+load there can be some more than the limit.
+
+**Reading in a branch** takes longer than in the original, because it looks in several places: its own changes, the history of each snapshot since its own, and the original.
+In the same test, a branch reached 57% of the original's point selects and of its updates, and 63% of the read-write mix. Fewer and newer snapshots make it faster. There can be 64 snapshots from the oldest one on.
+
+**The same hardware.** A branch reads from the machines of the original. `REQUEST_UNITS` limits what it takes there. A load test at full speed belongs on another cluster.
+
+**Personal data.** A branch shows what the original has. `RUN` changes it before anybody can log in, also after each `RESET BRANCH`:
+
+```sql
+CREATE BRANCH dev3 FROM SNAPSHOT nightly PORT 3403
+  RUN 'UPDATE shop.customers SET email = CONCAT(id, ''@example.com''), phone = NULL; TRUNCATE shop.sessions';
+```
+
+If one of the statements fails, there is no branch. Each statement is a transaction with the usual limits of 5 seconds and 10 MB, so divide large tables. The old values
+remain in the snapshot, where no user of the branch gets at them.
+
+A branch has no binary log and no replication. Snapshots are no backup: they live in the same cluster as the data.
+
 ## Monitoring
 
 FunDB counts in the memory of each server, from its start. So counting costs next to nothing, and tools that watch several servers add up the numbers. Work that FunDB repeats after a conflict counts each time. Only
@@ -560,7 +634,8 @@ scrape_configs:
 | `fundb_connections`, `fundb_connections_total`, `fundb_statements_running`, `fundb_received_bytes_total`, `fundb_sent_bytes_total` | clients |
 | `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process |
-| `fundb_tenant_...` | what each tenant uses, saves and may use, on all servers together |
+| `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
+| `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
 
@@ -648,6 +723,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 | Errors | FunDB's log: `panic`; FoundationDB's: `Severity="40"` | any |
 | Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
 | Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
+| Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -662,6 +738,7 @@ Lines in FunDB's log:
 | `replicating` | this server has taken a channel; the line has its name and source |
 | `replication is interrupted`, `replication stopped` | the connection failed, FunDB tries again; or an error that somebody has to look at |
 | `copying the existing data to the binary log`, `the binary log has all data` | begin and end of `fundb_binlog = COPY` |
+| `a snapshot has used up 80 % of its MAX_HISTORY`, `gave up a snapshot` | see [snapshots](#snapshots-and-branches) |
 | `slow statement` | took longer than `long_query_time`, see [above](#slow-statements) |
 | `panic while executing a statement` | a bug. The statement failed, the server goes on. Please report it with the stack |
 | `temporary tables were not removed`, `locks on names were not released` | FoundationDB was not available when a session ended |
@@ -843,7 +920,7 @@ DELETE FROM events WHERE id BETWEEN 1 AND 10000;   -- then the next range
 
 **FunDB.** Replace the program and restart one server after another. Applications see broken connections, as with any restart. Read the
 commit messages first: as long as FunDB is experimental, a new version may need data to be loaded again. Do not change
-table definitions while old and new servers run together.
+table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
 
 **FoundationDB.** All servers of a cluster change their version together, and clients have to fit:
 
@@ -887,6 +964,7 @@ FunDB is down between 4 and 5. FoundationDB's
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
 | 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |
+| 1105, "The snapshot of this branch is gone" | its history exceeded `MAX_HISTORY` | `RESET BRANCH ... TO NOW`, with a larger `MAX_HISTORY` for the next one |
 | "Internal error; see the server log" | a bug | report it with the stack in the log |
 
 ### Symptoms

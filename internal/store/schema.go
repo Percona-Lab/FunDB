@@ -135,6 +135,8 @@ type Index struct {
 	Comment   string     `json:"comment,omitempty"`
 	Invisible bool       `json:"invisible,omitempty"` // not to be used by queries
 	State     IndexState `json:"state"`
+	// Epoch is the last one when the index was added, see Snapshot.
+	Epoch int64 `json:"epoch,omitempty"`
 
 	prefix []byte
 }
@@ -343,10 +345,11 @@ type Catalog struct {
 	own     []byte
 	Schemas map[string]*Schema
 	// Accounts are in the order in which they apply to clients.
-	Accounts []*Account
-	Binlog   Binlog
-	Compat   Compat
-	shared   *Catalog // see Shared
+	Accounts  []*Account
+	Binlog    Binlog
+	Compat    Compat
+	snapshots *snapshots
+	shared    *Catalog // see Shared
 
 	childOnce sync.Once
 	children  map[[2]string][]Child

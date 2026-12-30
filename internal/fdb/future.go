@@ -77,6 +77,7 @@ type future[T any] struct {
 	of      *transaction // is not to be collected before
 	pending *pending
 	take    func(*C.FDBFuture) (T, error) // also releases the result
+	compute func() (T, error)             // instead of the above
 	once    sync.Once
 	v       T
 	err     error
@@ -85,6 +86,11 @@ type future[T any] struct {
 // Get waits for the result.
 func (f *future[T]) Get() (T, error) {
 	f.once.Do(func() {
+		if f.compute != nil {
+			f.v, f.err = f.compute()
+			f.compute = nil
+			return
+		}
 		var r *C.FDBFuture
 		if r, f.err = f.pending.claim(); f.err == nil {
 			f.v, f.err = f.take(r)

@@ -95,6 +95,9 @@ func (x *Tenants) Run(done <-chan struct{}) {
 			if err := x.System.RemoveDropped(); err != nil {
 				slog.Warn("cannot remove dropped tenants", "error", err)
 			}
+			if err := x.System.CareForBranches(); err != nil {
+				slog.Warn("cannot drop old branches and snapshots", "error", err)
+			}
 		}
 		select {
 		case <-t.C:
@@ -224,7 +227,7 @@ func (x *Tenants) start(r *running) {
 
 func (x *Tenants) serve(r *running) error {
 	t := &r.tenant
-	db := x.System.Tenant(t.ID)
+	db := x.System.Tenant(t)
 	s, err := x.New(db)
 	if err != nil {
 		return err

@@ -80,7 +80,9 @@ func (t *Txn) addTallies() error {
 			}
 		}
 		if rows != 0 {
-			t.tr.Add(t.db.ks.count(n.table.ID, rand.IntN(countSlots)), binary.LittleEndian.AppendUint64(nil, uint64(rows)))
+			if err := t.addCount(n.table.ID, rand.IntN(countSlots), rows); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -152,9 +154,8 @@ func (d *DB) CountRows(schema, name string) error {
 		}
 		// Also if it is being counted: whoever did that may have stopped.
 		def.Counting = CountBuilding
-		t.clearRange(prefixRange(d.ks.counts(def.ID)))
 		t.set(d.ks.counted(def.ID), prefixRange(def.rowPrefix).Begin.FDBKey())
-		return nil
+		return t.clearEach(prefixRange(d.ks.counts(def.ID)))
 	})
 	if err == errCounted {
 		return nil
@@ -205,8 +206,7 @@ func (d *DB) CountRows(schema, name string) error {
 				return err
 			}
 			t.set(d.ks.counted(tableID), to)
-			t.tr.Add(d.ks.count(tableID, 0), binary.LittleEndian.AppendUint64(nil, uint64(len(kvs))))
-			return nil
+			return t.addCount(tableID, 0, int64(len(kvs)))
 		})
 		if err != nil {
 			return err
@@ -233,8 +233,7 @@ func (d *DB) CountRows(schema, name string) error {
 func (d *DB) Uncount(schema, name string) error {
 	return d.alter(schema, name, 0, func(t *Txn, def *Table) error {
 		def.Counting = NotCounted
-		t.clearRange(prefixRange(d.ks.counts(def.ID)))
-		return nil
+		return t.clearEach(prefixRange(d.ks.counts(def.ID)))
 	})
 }
 

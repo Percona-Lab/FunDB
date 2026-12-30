@@ -44,6 +44,8 @@ func toMySQL(err error) error {
 	switch {
 	case errors.Is(err, store.ErrLockTimeout):
 		return mysql.NewDefaultError(mysql.ER_LOCK_WAIT_TIMEOUT)
+	case errors.Is(err, store.ErrSnapshotLost):
+		return mysql.NewError(mysql.ER_UNKNOWN_ERROR, "The snapshot of this branch is gone, because its history had become larger than MAX_HISTORY. RESET BRANCH can give it a new one")
 	case errors.Is(err, store.ErrInterrupted):
 		return mysql.NewDefaultError(mysql.ER_QUERY_INTERRUPTED)
 	case errors.Is(err, store.ErrLockNoWait):

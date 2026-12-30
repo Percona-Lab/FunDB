@@ -212,9 +212,16 @@ func TestTenants(t *testing.T) {
 
 	// The dashboard shows only metrics that exist.
 	exec(t, op, "ALTER TENANT `news site` REQUEST_UNITS 100000 MAX_STORAGE '1G'")
-	w = httptest.NewRecorder()
-	(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	(&server.ClusterMetrics{DB: operating.DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
+	for try := 0; ; try++ {
+		w = httptest.NewRecorder()
+		(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		(&server.ClusterMetrics{DB: operating.DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
+		// A new cluster knows the size of its data after a while.
+		if strings.Contains(w.Body.String(), "\nfoundationdb_data_bytes ") || try == 60 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	if !strings.Contains(w.Body.String(), "\nfoundationdb_database_available 1\n") {
 		t.Error("FoundationDB's status has no metrics")
 	}

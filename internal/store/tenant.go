@@ -38,6 +38,7 @@ type Tenant struct {
 	Limits  TenantLimits `json:"limits"`
 	Created time.Time    `json:"created"`
 	Changed time.Time    `json:"changed"` // to State
+	Branch  *Branch      `json:"branch,omitempty"`
 }
 
 // TenantState tells what servers do with a tenant.
@@ -164,10 +165,36 @@ func (t *Txn) putTenant(x *Tenant) error {
 	return err
 }
 
+// newTenant stores a new tenant and gives it an id.
+func (t *Txn) newTenant(x *Tenant) error {
+	b, err := t.tr.Get(t.db.ks.tenantID()).Get()
+	if err != nil {
+		return err
+	}
+	if x.ID = 1; len(b) == 8 {
+		x.ID = int64(binary.BigEndian.Uint64(b))
+	}
+	t.set(t.db.ks.tenantID(), binary.BigEndian.AppendUint64(nil, uint64(x.ID+1)))
+	x.Created = time.Now().UTC().Truncate(time.Second)
+	x.Changed = x.Created
+	if x.Branch != nil { // so that servers can keep the catalog
+		t.tr.SetVersionstampedValue(t.db.ks.ofTenant(x.ID).version(), make([]byte, 14))
+	}
+	return t.putTenant(x)
+}
+
+// endTenant frees the name of a tenant and has its data removed.
+func (t *Txn) endTenant(x *Tenant) error {
+	x.State, x.Changed = TenantDropping, time.Now().UTC().Truncate(time.Second)
+	x.Name = fmt.Sprintf("%s (dropped, %d)", x.Name, x.ID)
+	x.Port, x.User = -int(x.ID), ""
+	return t.putTenant(x)
+}
+
 // CreateTenant adds a tenant. If it has neither a user nor a port, it gets the
-// first free one from firstPort on.
-func (d *DB) CreateTenant(x Tenant, firstPort int) (*Tenant, error) {
-	err := d.update(func(t *Txn) error {
+// first free one from firstPort on. A branch needs the name of its snapshot.
+func (d *DB) CreateTenant(x Tenant, firstPort int) (made *Tenant, err error) {
+	err = d.update(func(t *Txn) error {
 		list, err := t.tenants()
 		if err != nil {
 			return err
@@ -189,24 +216,20 @@ func (d *DB) CreateTenant(x Tenant, firstPort int) (*Tenant, error) {
 			for port = cmp.Or(port, firstPort); taken[port]; port++ {
 			}
 		}
-		b, err := t.tr.Get(d.ks.tenantID()).Get()
-		if err != nil {
-			return err
-		}
-		if x.ID = 1; len(b) == 8 {
-			x.ID = int64(binary.BigEndian.Uint64(b))
-		}
-		t.set(d.ks.tenantID(), binary.BigEndian.AppendUint64(nil, uint64(x.ID+1)))
-		x.State, x.Created = TenantActive, time.Now().UTC().Truncate(time.Second)
-		x.Changed = x.Created
 		y := x
-		y.Port = port
-		if err = t.putTenant(&y); err == nil {
-			x.Port = port
+		y.Port, y.State = port, cmp.Or(x.State, TenantActive)
+		if y.Branch != nil {
+			own := *y.Branch
+			if err := t.onSnapshot(&own); err != nil {
+				return err
+			}
+			y.Branch = &own
 		}
+		err = t.newTenant(&y)
+		made = &y
 		return err
 	})
-	return &x, err
+	return made, err
 }
 
 // ChangeTenant lets fn change a tenant.
@@ -239,12 +262,16 @@ func (d *DB) ChangeTenant(name string, fn func(*Tenant) error) error {
 				return ErrPortTaken
 			}
 		}
+		if x.State == TenantDropping {
+			for _, o := range list {
+				if o.Branch != nil && o.Branch.Parent == x.ID && o.State != TenantDropping {
+					return ErrTenantHasSnapshots
+				}
+			}
+			return t.endTenant(x)
+		}
 		if x.State != was.State {
 			x.Changed = time.Now().UTC().Truncate(time.Second)
-		}
-		if x.State == TenantDropping {
-			x.Name = fmt.Sprintf("%s (dropped, %d)", x.Name, x.ID) // the name is free
-			x.Port, x.User = -int(x.ID), ""
 		}
 		return t.putTenant(x)
 	})
@@ -252,11 +279,14 @@ func (d *DB) ChangeTenant(name string, fn func(*Tenant) error) error {
 
 // Tenant returns a DB for the data of a tenant. Its schema changes fail as soon
 // as the tenant is not active any more.
-func (d *DB) Tenant(id int64) *DB {
+func (d *DB) Tenant(x *Tenant) *DB {
 	p := d.Peer()
-	p.ks = d.ks.ofTenant(id)
+	p.ks = d.ks.ofTenant(x.ID)
+	if x.Branch != nil {
+		p.layers = d.layersOf(p.ks, x.Branch)
+	}
 	p.usage = &Usage{}
-	key := d.ks.tenant(id)
+	key := d.ks.tenant(x.ID)
 	p.closed = func(t *Txn) error {
 		b, err := t.tr.Get(key).Get()
 		if err != nil {
