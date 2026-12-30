@@ -329,67 +329,77 @@ func limitValue(n int64) any {
 	return n
 }
 
+// seenTenants returns where the list of tenants is and whose rows of it the
+// session may see: a tenant its own, the operator all. some is false for
+// others.
+func (s *Session) seenTenants() (system *store.DB, id int64, some bool) {
+	if m := s.global.Meter; m != nil {
+		system, id = m.Own()
+		return system, id, true
+	}
+	return s.db, store.EveryTenant, s.needOperator() == nil
+}
+
 // tenantList is information_schema.FUNDB_TENANTS.
 func (s *Session) tenantList() (*listing, error) {
-	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE COMPATIBILITY MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# CREATED"
-	if s.needOperator() != nil {
+	const names = "TENANT_NAME TENANT_ID# PORT# USER STATE COMPATIBILITY MAX_CONNECTIONS# MAX_STORAGE# REQUEST_UNITS# BURST_REQUEST_UNITS# BURST_SECONDS# SAVED_REQUEST_UNITS# CONNECTIONS# SERVERS# STORAGE_BYTES# CREATED"
+	system, id, some := s.seenTenants()
+	if !some {
 		return fixed(names, nil), nil
 	}
-	list, err := s.db.Tenants()
+	reports, err := system.TenantReports(id)
 	if err != nil {
 		return nil, toMySQL(err)
 	}
-	servers, err := s.db.TenantServers()
-	if err != nil {
-		return nil, toMySQL(err)
+	list := make([]*store.Tenant, len(reports))
+	for i, x := range reports {
+		list[i] = x.Tenant
 	}
-	compats, err := s.db.TenantCompats(list)
-	if err != nil {
-		return nil, toMySQL(err)
-	}
-	savings, err := s.db.TenantSavings(list)
+	compats, err := system.TenantCompats(list)
 	if err != nil {
 		return nil, toMySQL(err)
 	}
 	var rows []store.Row
-	for _, x := range list {
+	for _, x := range reports {
 		units := []any{nil, nil, nil, nil}
 		if l := x.Limits; l.Units > 0 {
-			units = []any{l.Units, l.Burst(), l.BurstSeconds, savings[x.ID]}
+			units = []any{l.Units, l.Burst(), l.BurstSeconds, x.Saved}
 		}
-		connections := 0
-		for _, o := range servers[x.ID] {
-			connections += o.Connections
-		}
-		var port any
+		var port, user any
 		if x.Port > 0 {
 			port = x.Port
 		}
-		var user any
 		if x.User != "" {
 			user = x.User
 		}
 		row := append([]any{x.Name, x.ID, port, user, string(x.State), compats[x.ID].String(), limitValue(int64(x.Limits.Connections)), limitValue(x.Limits.Storage)}, units...)
-		rows = append(rows, listed(append(row, connections, len(servers[x.ID]), x.Created.Format(time.DateTime))...))
+		rows = append(rows, listed(append(row, x.Connections, x.Servers, x.Totals[len(x.Totals)-1], x.Created.Format(time.DateTime))...))
 	}
 	return fixed(names, rows), nil
 }
 
 // tenantUsage is information_schema.FUNDB_TENANT_USAGE.
 func (s *Session) tenantUsage() (*listing, error) {
-	const names = "TENANT_ID# TENANT_NAME HOUR REQUEST_UNITS# STATEMENTS# READ_REQUESTS# ROWS_READ# BYTES_READ# WRITE_TRANSACTIONS# BYTES_WRITTEN# STORAGE_BYTES#"
-	if s.needOperator() != nil {
+	const names = "TENANT_ID# TENANT_NAME HOUR REQUEST_UNITS# STATEMENTS# READ_REQUESTS# ROWS_READ# BYTES_READ# WRITE_TRANSACTIONS# BYTES_WRITTEN# THROTTLED_MILLISECONDS# STORAGE_BYTES#"
+	system, id, some := s.seenTenants()
+	if !some {
 		return fixed(names, nil), nil
 	}
-	list, err := s.db.Tenants()
-	if err != nil {
-		return nil, toMySQL(err)
-	}
 	known := map[int64]string{}
-	for _, x := range list {
-		known[x.ID] = x.Name
+	if id == store.EveryTenant {
+		list, err := system.Tenants()
+		if err != nil {
+			return nil, toMySQL(err)
+		}
+		for _, x := range list {
+			known[x.ID] = x.Name
+		}
+	} else if x, err := system.TenantByID(id); err != nil {
+		return nil, toMySQL(err)
+	} else if x != nil {
+		known[id] = x.Name
 	}
-	hours, err := s.db.TenantUsage()
+	hours, err := system.TenantUsage(id)
 	if err != nil {
 		return nil, toMySQL(err)
 	}
@@ -408,6 +418,34 @@ func (s *Session) tenantUsage() (*listing, error) {
 	return fixed(names, rows), nil
 }
 
+// usageNames are the status variables for store.UsageKinds.
+var usageNames = []string{"Request_units", "Statements", "Read_requests", "Rows_read", "Bytes_read", "Write_transactions", "Bytes_written", "Throttled_milliseconds", "Storage_bytes"}
+
+// usageStatus calls add with the status variables about the tenant that the
+// session belongs to. They are about all servers together.
+func (s *Session) usageStatus(add func(name string, n int64)) {
+	if s.global.Meter == nil {
+		return
+	}
+	r := s.global.Meter.Report()
+	if r == nil {
+		return
+	}
+	for i, n := range r.Totals {
+		if i == 0 {
+			n /= 1000
+		}
+		add("Fundb_tenant_"+strings.ToLower(usageNames[i]), n)
+	}
+	add("Fundb_tenant_connections", int64(r.Connections))
+	add("Fundb_tenant_max_connections", int64(r.Limits.Connections))
+	add("Fundb_tenant_max_storage", r.Limits.Storage)
+	add("Fundb_tenant_max_request_units", r.Limits.Units)
+	if r.Limits.Units > 0 {
+		add("Fundb_tenant_saved_request_units", r.Saved)
+	}
+}
+
 // metered applies the limits of a tenant before a statement of a client begins.
 func (s *Session) metered(node ast.StmtNode) error {
 	m := s.global.Meter
@@ -415,11 +453,15 @@ func (s *Session) metered(node ast.StmtNode) error {
 		return nil
 	}
 	s.db.CountStatement()
-	for s.txn == nil && !m.Admit() { // an open transaction has locks and little time
-		if err := s.interrupted(); err != nil {
-			return err
+	if s.txn == nil && !m.Admit() { // an open transaction has locks and little time
+		begin := time.Now()
+		defer func() { s.throttled = time.Since(begin); s.db.CountWait(s.throttled) }()
+		for again := true; again; again = !m.Admit() {
+			if err := s.interrupted(); err != nil {
+				return err
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	if m.Full() {
 		switch node.(type) {

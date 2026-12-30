@@ -87,6 +87,8 @@ type engine struct {
 	usage  *Usage
 	closed func(*Txn) error
 
+	uses uses
+
 	statistics sync.Map // table ID -> *statisticsEntry
 
 	autoMu sync.Mutex
@@ -208,6 +210,10 @@ type Txn struct {
 	Stop     <-chan struct{}
 	LockWait time.Duration
 	LockMode LockMode
+	// Work, if not nil, counts what the transaction does.
+	Work *Work
+	// Session identifies whose transaction it is, for LockWaits.
+	Session uint64
 
 	spansMu sync.Mutex
 	spans   []*span  // relied on by the current statement

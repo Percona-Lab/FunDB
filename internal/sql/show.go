@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -30,13 +31,19 @@ func textColumn(name string) sourceColumn {
 	return sourceColumn{typ: typ{kind: store.String, length: 64}, name: name}
 }
 
-// columnsNamed makes text columns, and integer columns of names ending in #.
+// columnsNamed makes text columns, and columns of integers, numbers with a fraction
+// and times of names ending in #, ~ and @.
 func columnsNamed(names string) (cols []sourceColumn) {
 	for _, n := range strings.Fields(names) {
-		name, isNumber := strings.CutSuffix(n, "#")
+		name := strings.TrimRight(n, "#~@")
 		c := textColumn(name)
-		if isNumber {
+		switch n[len(name):] {
+		case "#":
 			c.typ = typ{kind: store.Int}
+		case "~":
+			c.typ = typ{kind: store.Float}
+		case "@":
+			c.typ = typ{kind: store.Datetime, scale: 6}
 		}
 		cols = append(cols, c)
 	}
@@ -67,6 +74,10 @@ func listed(vals ...any) store.Row {
 			r[i] = store.IntValue(int64(x))
 		case int64:
 			r[i] = store.IntValue(x)
+		case float64:
+			r[i] = store.FloatValue(x)
+		case time.Time:
+			r[i] = store.DatetimeValue(x, 6)
 		case store.Value:
 			r[i] = x
 		}
@@ -725,6 +736,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return s.session.tenantList()
 	case "FUNDB_TENANT_USAGE":
 		return s.session.tenantUsage()
+	case "FUNDB_STATEMENTS":
+		return s.session.statementList()
+	case "FUNDB_LOCK_WAITS":
+		return s.session.lockWaits()
 	case "PROCESSLIST":
 		return fixed("ID# USER HOST DB COMMAND TIME# STATE INFO", s.session.processes(true)), nil
 	case "GLOBAL_STATUS", "SESSION_STATUS", "GLOBAL_VARIABLES", "SESSION_VARIABLES":

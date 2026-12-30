@@ -51,13 +51,12 @@ func (s *Session) working(query string) func() {
 	}
 	begin := time.Now()
 	s.activity.Store(&activity{query, begin})
-	running := &s.global.status().running
-	running.Add(1)
 	return func() {
 		s.activity.Store(nil)
-		running.Add(-1)
+		now := time.Now()
+		s.ended.Store(now.UnixNano())
 		if !s.large.Swap(false) {
-			processors.small.Add(int64(time.Since(begin)))
+			processors.small.Add(int64(now.Sub(begin)))
 		}
 	}
 }
@@ -293,6 +292,9 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 		command, state, seconds := "Sleep", "", 0
 		if a := o.activity.Load(); a != nil {
 			command, state, seconds = "Query", "executing", int(time.Since(a.since).Seconds())
+			if o.work.Waiting.Load() != 0 {
+				state = "Waiting for row lock"
+			}
 			q := withoutPasswords(a.query)
 			if r := []rune(q); !full && len(r) > 100 {
 				q = string(r[:100])

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"hash/maphash"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +53,7 @@ func (a txnID) less(b txnID) bool {
 // sees it. The table guards everything but id.
 type lockHolder struct {
 	id      txnID
+	session uint64   // Txn.Session, 0 for one of another server
 	locks   []string // keys of locked rows
 	waiting *rowLock
 	victim  bool // of a deadlock
@@ -64,6 +66,7 @@ type rowLock struct {
 
 type lockWaiter struct {
 	holder  *lockHolder
+	since   time.Time
 	granted chan struct{}
 }
 
@@ -109,7 +112,7 @@ func (l *lockTable) request(h *lockHolder, key string, wait bool) (*rowLock, *lo
 			return nil, nil, errDeadlock
 		}
 	}
-	w := &lockWaiter{h, make(chan struct{})}
+	w := &lockWaiter{h, time.Now(), make(chan struct{})}
 	k.queue = append(k.queue, w)
 	h.waiting = k
 	return k, w, nil
@@ -172,13 +175,37 @@ func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) e
 	return why
 }
 
-// acquire locks key for h, waiting if need be.
-func (l *lockTable) acquire(h *lockHolder, key string, wait bool, end limits) (waited bool, err error) {
-	k, w, err := l.request(h, key, wait)
-	if w == nil {
-		return false, err
+// LockWait is a transaction that waits for another one's row lock.
+type LockWait struct {
+	Waiting, Blocking uint64 // Txn.Session, 0 for a transaction of another server
+	Since             time.Time
+	Table             *Table // nil if not known, as for locks that servers share
+}
+
+// LockWaits lists who waits for locks that this server keeps.
+func (d *DB) LockWaits(c *Catalog) (list []LockWait) {
+	l := d.locks
+	var keys []string
+	l.mu.Lock()
+	for key, k := range l.locks {
+		for _, w := range k.queue {
+			list, keys = append(list, LockWait{Waiting: w.holder.session, Blocking: k.owner.session, Since: w.since}), append(keys, key)
+		}
 	}
-	return true, l.wait(h, k, w, end)
+	l.mu.Unlock()
+	if len(list) == 0 {
+		return nil
+	}
+	for _, s := range c.Schemas {
+		for _, t := range s.Tables {
+			for i, key := range keys {
+				if len(t.rowPrefix) > 0 && strings.HasPrefix(key, string(t.rowPrefix)) {
+					list[i].Table = t
+				}
+			}
+		}
+	}
+	return list
 }
 
 // release passes on h's locks. version is that of its commit, or 0.
@@ -214,8 +241,15 @@ func (t *Txn) acquire(key string, wait bool) (waited bool, changed int64, err er
 	case t.sharesLocks():
 		return t.db.peers.acquire(t, lockName(key), wait)
 	}
-	waited, err = t.db.locks.acquire(&t.held, key, wait, limits{wait: t.LockWait, stop: t.Stop})
-	return waited, t.db.locks.slot(key).Load(), err
+	l := t.db.locks
+	t.held.session = t.Session
+	k, w, err := l.request(&t.held, key, wait)
+	if w != nil {
+		done := t.waits()
+		err = l.wait(&t.held, k, w, limits{wait: t.LockWait, stop: t.Stop})
+		done(true)
+	}
+	return w != nil, l.slot(key).Load(), err
 }
 
 // unlock gives up all row locks. version is that of t's commit, or 0.

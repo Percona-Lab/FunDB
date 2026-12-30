@@ -50,7 +50,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
-* `SHOW STATUS` with counters of statements, connections and conflicts
+* [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
+  `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 

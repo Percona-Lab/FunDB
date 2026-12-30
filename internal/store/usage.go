@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,24 +26,24 @@ import (
 //
 // These are the proportions that CockroachDB and TiDB use too.
 type Usage struct {
-	requests, read, rows, commits, written atomic.Int64
+	requests, read, rows, commits, written, waited atomic.Int64 // waited in nanoseconds
 	// Statements is up to the caller.
 	Statements atomic.Int64
 }
 
 // UsageKinds names the counters of an hour in the order of UsageHour.
-var UsageKinds = []string{"units", "statements", "requests", "rows", "read", "commits", "written", "storage"}
+var UsageKinds = []string{"units", "statements", "requests", "rows", "read", "commits", "written", "waited", "storage"}
 
 // UsageHour is what a tenant has used in an hour that begins at Hour.
 type UsageHour struct {
 	Tenant int64
 	Hour   time.Time
-	Counts []int64 // like UsageKinds; units in thousandths, storage is the largest size
+	Counts []int64 // like UsageKinds; units in thousandths, waited in milliseconds, storage is the largest size
 }
 
 // counts returns the counters like UsageKinds, but for the storage.
 func (u *Usage) counts() []int64 {
-	c := []int64{0, u.Statements.Load(), u.requests.Load(), u.rows.Load(), u.read.Load(), u.commits.Load(), u.written.Load()}
+	c := []int64{0, u.Statements.Load(), u.requests.Load(), u.rows.Load(), u.read.Load(), u.commits.Load(), u.written.Load(), u.waited.Load() / 1e6}
 	c[0] = c[2]*1000/8 + c[4]*1000/(64<<10) + c[3]/3 + c[5]*1000 + c[6]*1000/1024
 	return c
 }
@@ -50,16 +51,48 @@ func (u *Usage) counts() []int64 {
 // units returns the request units used so far, in thousandths.
 func (u *Usage) units() int64 { return u.counts()[0] }
 
-func (d *DB) countRequests(n int64) {
-	if d.usage != nil {
-		d.usage.requests.Add(n)
+// Work counts what the statements of a session do. Several goroutines may add to
+// it.
+type Work struct {
+	Requests, Rows, Read atomic.Int64
+	Locks                atomic.Int64 // time spent waiting for them, in nanoseconds
+	Waits                atomic.Int64 // how often
+	Waiting              atomic.Int64 // since when for one, in nanoseconds since 1970, or 0
+}
+
+func (t *Txn) countRequests(n int64) {
+	if u := t.db.usage; u != nil {
+		u.requests.Add(n)
+	}
+	if t.Work != nil {
+		t.Work.Requests.Add(n)
 	}
 }
 
-func (d *DB) countRows(rows, size int64) {
-	if d.usage != nil {
-		d.usage.rows.Add(rows)
-		d.usage.read.Add(size)
+func (t *Txn) countRows(rows, size int64) {
+	if u := t.db.usage; u != nil {
+		u.rows.Add(rows)
+		u.read.Add(size)
+	}
+	if t.Work != nil {
+		t.Work.Rows.Add(rows)
+		t.Work.Read.Add(size)
+	}
+}
+
+// waits notes that t waits for a lock. The returned function ends that; waited tells
+// whether the lock was not free.
+func (t *Txn) waits() func(waited bool) {
+	if t.Work == nil {
+		return func(bool) {}
+	}
+	begin := time.Now()
+	t.Work.Waiting.Store(begin.UnixNano())
+	return func(waited bool) {
+		if t.Work.Waiting.Store(0); waited {
+			t.Work.Waits.Add(1)
+			t.Work.Locks.Add(int64(time.Since(begin)))
+		}
 	}
 }
 
@@ -109,6 +142,10 @@ type Meter struct {
 	// Hungry gets something when a statement has to wait although the tenant has
 	// units, only not on this server. Tick is to be called then.
 	Hungry chan struct{}
+
+	reading sync.Mutex // for the rest
+	known   *TenantReport
+	read    time.Time
 
 	admission sync.Mutex // for the rest
 	slot      int64      // the current one
@@ -231,7 +268,7 @@ type savings struct {
 }
 
 func readSavings(b []byte, l *TenantLimits, now int64) savings {
-	most, peak := l.savings()*1000, l.Burst()*1000
+	most, peak := l.MostSaved()*1000, l.Burst()*1000
 	if len(b) != 24 { // a new tenant can burst right away
 		return savings{most, peak, now}
 	}
@@ -299,13 +336,18 @@ func (m *Meter) earn(l *TenantLimits) error {
 func (d *DB) TenantSavings(list []*Tenant) (map[int64]int64, error) {
 	out := map[int64]int64{}
 	prefix := d.ks.key("z", "b")
+	from := prefixRange(prefix)
+	if len(list) == 1 {
+		key := d.ks.key("z", "b", list[0].ID)
+		from = fdb.KeyRange{Begin: key, End: fdb.Key(append(slices.Clone(key), 0))}
+	}
 	err := d.update(func(t *Txn) error {
 		clear(out)
 		now, err := t.tr.GetReadVersion().Get()
 		if err != nil {
 			return err
 		}
-		kvs, err := t.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+		kvs, err := t.tr.Snapshot().GetRange(from, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 		if err != nil {
 			return err
 		}
@@ -382,11 +424,15 @@ func (m *Meter) report(connections int) error {
 			hour := now.Unix() / 3600
 			for i, n := range counts {
 				if n -= m.reported[i]; n > 0 {
-					t.tr.Add(m.system.ks.usage(m.id, hour, UsageKinds[i]), binary.LittleEndian.AppendUint64(nil, uint64(n)))
+					b := binary.LittleEndian.AppendUint64(nil, uint64(n))
+					t.tr.Add(m.system.ks.usage(m.id, hour, UsageKinds[i]), b)
+					t.tr.Add(m.system.ks.key("z", "a", m.id, UsageKinds[i]), b)
 				}
 			}
 			if size := m.size.Load(); size > 0 {
-				t.tr.Max(m.system.ks.usage(m.id, hour, "storage"), binary.LittleEndian.AppendUint64(nil, uint64(size)))
+				b := binary.LittleEndian.AppendUint64(nil, uint64(size))
+				t.tr.Max(m.system.ks.usage(m.id, hour, "storage"), b)
+				t.set(m.system.ks.key("z", "a", m.id, "storage"), b)
 			}
 			b, err := json.Marshal(ServerStatus{connections, now, next})
 			if err != nil {
@@ -403,42 +449,46 @@ func (m *Meter) report(connections int) error {
 	return err
 }
 
+// EveryTenant stands for all tenants where the id of one is expected.
+const EveryTenant = 0
+
+// about is the range of keys below a prefix for one tenant or all.
+func about(prefix fdb.Key, id int64) fdb.KeyRange {
+	if id != EveryTenant {
+		prefix = append(slices.Clone(prefix), tuple.Tuple{id}.Pack()...)
+	}
+	return prefixRange(prefix)
+}
+
 // TenantServers returns what servers have told lately, by tenant.
-func (d *DB) TenantServers() (map[int64][]ServerStatus, error) {
+func (d *DB) TenantServers(id int64) (map[int64][]ServerStatus, error) {
 	out := map[int64][]ServerStatus{}
 	prefix := d.ks.key("z", "s")
-	err := d.update(func(t *Txn) error {
-		clear(out)
-		kvs, err := t.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
-		if err != nil {
+	err := d.eachBelow(prefix, about(prefix, id), func(k tuple.Tuple, value []byte) error {
+		s := ServerStatus{}
+		if err := json.Unmarshal(value, &s); err != nil {
 			return err
 		}
-		for _, kv := range kvs {
-			k, err := tuple.Unpack(kv.Key[len(prefix):])
-			if err != nil {
-				return err
-			}
-			s := ServerStatus{}
-			if err := json.Unmarshal(kv.Value, &s); err != nil {
-				return err
-			}
-			if time.Since(s.At) < reportValid {
-				out[k[0].(int64)] = append(out[k[0].(int64)], s)
-			}
+		if time.Since(s.At) < reportValid {
+			out[k[0].(int64)] = append(out[k[0].(int64)], s)
 		}
 		return nil
 	})
 	return out, err
 }
 
-// TenantUsage returns the usage of all tenants, also of dropped ones, ordered by
-// tenant and hour.
-func (d *DB) TenantUsage() (list []UsageHour, err error) {
-	prefix := d.ks.key("z", "u")
-	err = d.update(func(t *Txn) error {
-		list = nil
-		kvs, err := t.tr.Snapshot().GetRange(prefixRange(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
-		if err != nil {
+// usageAtOnce is how many keys are read in one transaction.
+const usageAtOnce = 50000
+
+// eachBelow calls fn for the keys of a range in their order, without the prefix.
+// There can be more of them than a transaction can read.
+func (d *DB) eachBelow(prefix fdb.Key, r fdb.KeyRange, fn func(tuple.Tuple, []byte) error) error {
+	for more := true; more; {
+		var kvs []fdb.KeyValue
+		if err := d.update(func(t *Txn) (err error) {
+			kvs, err = t.tr.Snapshot().GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: usageAtOnce}).GetSliceWithError()
+			return err
+		}); err != nil {
 			return err
 		}
 		for _, kv := range kvs {
@@ -446,17 +496,115 @@ func (d *DB) TenantUsage() (list []UsageHour, err error) {
 			if err != nil {
 				return err
 			}
-			id, hour := k[0].(int64), time.Unix(k[1].(int64)*3600, 0).UTC()
-			if n := len(list); n == 0 || list[n-1].Tenant != id || !list[n-1].Hour.Equal(hour) {
-				list = append(list, UsageHour{id, hour, make([]int64, len(UsageKinds))})
-			}
-			for i, what := range UsageKinds {
-				if what == k[2].(string) && len(kv.Value) == 8 {
-					list[len(list)-1].Counts[i] = int64(min(binary.LittleEndian.Uint64(kv.Value), math.MaxInt64))
-				}
+			if err := fn(k, kv.Value); err != nil {
+				return err
 			}
 		}
+		if more = len(kvs) == usageAtOnce; more {
+			r.Begin = fdb.Key(append(slices.Clone(kvs[len(kvs)-1].Key), 0))
+		}
+	}
+	return nil
+}
+
+func setUsage(counts []int64, what string, value []byte) {
+	if i := slices.Index(UsageKinds, what); i >= 0 && len(value) == 8 {
+		counts[i] = int64(min(binary.LittleEndian.Uint64(value), math.MaxInt64))
+	}
+}
+
+// TenantUsage returns the usage of one tenant or all, also of dropped ones,
+// ordered by tenant and hour.
+func (d *DB) TenantUsage(id int64) (list []UsageHour, err error) {
+	prefix := d.ks.key("z", "u")
+	err = d.eachBelow(prefix, about(prefix, id), func(k tuple.Tuple, value []byte) error {
+		id, hour := k[0].(int64), time.Unix(k[1].(int64)*3600, 0).UTC()
+		if n := len(list); n == 0 || list[n-1].Tenant != id || !list[n-1].Hour.Equal(hour) {
+			list = append(list, UsageHour{id, hour, make([]int64, len(UsageKinds))})
+		}
+		setUsage(list[len(list)-1].Counts, k[2].(string), value)
 		return nil
 	})
 	return list, err
+}
+
+// TenantTotals returns what tenants have used since they were created, like
+// UsageKinds, but the storage is the present one.
+func (d *DB) TenantTotals(id int64) (map[int64][]int64, error) {
+	out := map[int64][]int64{}
+	prefix := d.ks.key("z", "a")
+	err := d.eachBelow(prefix, about(prefix, id), func(k tuple.Tuple, value []byte) error {
+		id := k[0].(int64)
+		if out[id] == nil {
+			out[id] = make([]int64, len(UsageKinds))
+		}
+		setUsage(out[id], k[1].(string), value)
+		return nil
+	})
+	return out, err
+}
+
+// TenantReport is what there is to know about a tenant now.
+type TenantReport struct {
+	*Tenant
+	Totals      []int64 // see TenantTotals
+	Saved       int64   // request units, if there is a limit
+	Connections int
+	Servers     int
+}
+
+// TenantReports returns the reports of one tenant or all, ordered by id.
+func (d *DB) TenantReports(id int64) (out []TenantReport, err error) {
+	var list []*Tenant
+	if id == EveryTenant {
+		if list, err = d.Tenants(); err != nil {
+			return nil, err
+		}
+	} else if x, err := d.TenantByID(id); err != nil || x == nil {
+		return nil, err
+	} else {
+		list = []*Tenant{x}
+	}
+	servers, err := d.TenantServers(id)
+	if err != nil {
+		return nil, err
+	}
+	totals, err := d.TenantTotals(id)
+	if err != nil {
+		return nil, err
+	}
+	savings, err := d.TenantSavings(list)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range list {
+		r := TenantReport{Tenant: x, Totals: totals[x.ID], Saved: savings[x.ID], Servers: len(servers[x.ID])}
+		if r.Totals == nil {
+			r.Totals = make([]int64, len(UsageKinds))
+		}
+		for _, o := range servers[x.ID] {
+			r.Connections += o.Connections
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// Own returns the operator's instance and the id of the tenant, for reading what
+// is there about it and nothing else.
+func (m *Meter) Own() (system *DB, id int64) { return m.system, m.id }
+
+// Report returns the tenant's own report, which can be as old as reportEvery, or
+// nil if it is not to be had.
+func (m *Meter) Report() *TenantReport {
+	m.reading.Lock()
+	defer m.reading.Unlock()
+	if m.known == nil || time.Since(m.read) > reportEvery {
+		list, err := m.system.TenantReports(m.id)
+		if err != nil || len(list) == 0 {
+			return nil
+		}
+		m.known, m.read = &list[0], time.Now()
+	}
+	return m.known
 }

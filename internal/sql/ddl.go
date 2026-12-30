@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"regexp"
@@ -238,6 +239,11 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	case *ast.AlterTableStmt:
 		return s.alterTable(x)
 	case *ast.TruncateTableStmt:
+		if strings.EqualFold(cmp.Or(x.Table.Schema.O, s.schema), "performance_schema") {
+			if known, err := s.forgetStatistics(x.Table.Name.O); known {
+				return ok(0, 0), err
+			}
+		}
 		schema, name, err := s.tableName(x.Table)
 		if err != nil {
 			return nil, err

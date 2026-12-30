@@ -35,6 +35,7 @@ func main() {
 func run() error {
 	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
+	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics in the format of Prometheus; it has no password (default off)")
 	cluster := flag.String("cluster-file", "", "FoundationDB cluster file (default: FoundationDB's own search path)")
 	keyspace := flag.String("keyspace", "fundb", "name that separates this instance's data in the cluster")
 	user := flag.String("user", "root", "administrator that is created when there are no accounts yet")
@@ -50,6 +51,7 @@ func run() error {
 	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
 	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")
+	slow := flag.Duration("slow-log", 0, "log statements that take longer than this, such as 500ms; the same as SET GLOBAL slow_query_log = ON and long_query_time (default off)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
@@ -102,7 +104,9 @@ func run() error {
 	serverFor := func(db *store.DB) (*fundb.Server, error) {
 		s, err := fundb.New(db, *authPlugin, tlsConfig)
 		if err == nil {
-			s.Memory, s.Secret = *memory, sealing
+			if s.Memory, s.Secret = *memory, sealing; *slow > 0 {
+				s.LogSlow(*slow)
+			}
 		}
 		return s, err
 	}
@@ -160,6 +164,17 @@ func run() error {
 		go func() { x.Run(done); close(tenantsDone) }()
 	} else {
 		close(tenantsDone)
+	}
+	if *metricsListen != "" {
+		m, err := net.Listen("tcp", *metricsListen)
+		if err != nil {
+			return fmt.Errorf("-metrics-listen: %w", err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", &fundb.Metrics{Server: s})
+		h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
+		go func() { slog.Error("metrics listener", "error", h.Serve(m).Error()) }()
+		defer h.Close()
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

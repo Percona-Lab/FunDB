@@ -241,16 +241,24 @@ func (p *Peers) identify(t *Txn) {
 // acquire is lockTable.acquire for the lock table of all servers.
 func (p *Peers) acquire(t *Txn, name string, wait bool) (waited bool, changed int64, err error) {
 	p.identify(t)
+	t.held.session = t.Session
 	m := p.owner(name)
 	if m.id != p.id {
+		if !wait {
+			return m.acquire(t, name, wait)
+		}
+		done := t.waits()
+		defer func() { done(waited) }()
 		return m.acquire(t, name, wait)
 	}
 	l := p.db.locks
 	k, w, err := l.request(&t.held, name, wait)
 	if w != nil {
 		p.waiting(t.held.id.number, lockPlace{p.id, name})
+		done := t.waits()
 		err = l.wait(&t.held, k, w, limits{wait: t.LockWait, stop: t.Stop, circle: func() bool { return p.circle(t.held.id, name) }})
 		p.waited(t.held.id.number)
+		done(true)
 	}
 	return w != nil, l.slot(name).Load(), err
 }

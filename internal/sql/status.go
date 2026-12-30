@@ -27,7 +27,7 @@ var counterNames = []string{
 	"Com_release_savepoint", "Com_rename_table", "Com_repair", "Com_replace", "Com_replace_select", "Com_resignal", "Com_revoke",
 	"Com_rollback", "Com_rollback_to_savepoint", "Com_savepoint", "Com_select", "Com_set_option", "Com_signal", "Com_stmt_execute",
 	"Com_stmt_prepare", "Com_truncate", "Com_unlock_tables", "Com_update", "Com_update_multi",
-	"Connections", "Fundb_conflicts", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions",
+	"Connections", "Fundb_conflicts", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
 }
 
 var counterIndex = func() map[string]int {
@@ -46,27 +46,56 @@ var (
 	countQueries      = counterIndex["Queries"]
 	countQuestions    = counterIndex["Questions"]
 	countExecute      = counterIndex["Com_stmt_execute"]
+	countSlow         = counterIndex["Slow_queries"]
 	countPrepare      = counterIndex["Com_stmt_prepare"]
 )
 
 // status is what SHOW GLOBAL STATUS tells about this server.
 type status struct {
 	started time.Time
-	counts  []atomic.Int64 // like counterNames
-	running atomic.Int64
-	most    atomic.Int64 // connections at the same time
+	counts  [store.Parts][]atomic.Int64 // like counterNames
+	most    atomic.Int64                // connections at the same time
 }
 
 func (g *Settings) status() *status {
-	g.statusOnce.Do(func() { g.counters = &status{started: time.Now(), counts: make([]atomic.Int64, len(counterNames))} })
+	g.statusOnce.Do(func() {
+		g.counters = &status{started: time.Now()}
+		for i := range g.counters.counts {
+			g.counters.counts[i] = make([]atomic.Int64, len(counterNames))
+		}
+	})
 	return g.counters
+}
+
+func (g *status) count(i int) (n int64) {
+	for _, part := range g.counts {
+		n += part[i].Load()
+	}
+	return n
+}
+
+// EachStatus calls fn with the counters of this server.
+func (g *Settings) EachStatus(fn func(name string, n int64)) {
+	for i, name := range counterNames {
+		fn(name, g.status().count(i))
+	}
+}
+
+// Running returns how many statements run and since when the server does.
+func (g *Settings) Running() (statements int64, since time.Time) {
+	for _, s := range g.sessions.list() {
+		if s.activity.Load() != nil {
+			statements++
+		}
+	}
+	return statements, g.status().started
 }
 
 // Start begins to count the server's uptime.
 func (g *Settings) Start() { g.status() }
 
 // CountConnection counts an attempt to connect.
-func (s *Session) CountConnection() { s.global.status().counts[countConnections].Add(1) }
+func (s *Session) CountConnection() { s.global.status().counts[0][countConnections].Add(1) }
 
 // count adds one to a status variable of the session and of the server.
 func (s *Session) count(i int) {
@@ -74,7 +103,7 @@ func (s *Session) count(i int) {
 		s.counts = make([]int64, len(counterNames))
 	}
 	s.counts[i]++
-	s.global.status().counts[i].Add(1)
+	s.global.status().counts[s.id()%store.Parts][i].Add(1)
 }
 
 // countStatement counts a statement by its kind.
@@ -196,7 +225,7 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	add := func(name, value string) { rows = append(rows, listed(name, value)) }
 	number := func(name string, n int64) { add(name, strconv.FormatInt(n, 10)) }
 	for i, name := range counterNames {
-		n := g.counts[i].Load()
+		n := g.count(i)
 		if !global && i != countConnections {
 			n = 0
 			if s.counts != nil {
@@ -214,8 +243,13 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	add("Ssl_cipher", cipher)
 	add("Ssl_version", version)
 	number("Threads_connected", int64(s.global.sessions.size()))
-	number("Threads_running", g.running.Load())
+	running, _ := s.global.Running()
+	number("Threads_running", running)
+	s.workRows(global, number)
 	number("Uptime", int64(time.Since(g.started).Seconds()))
+	if global {
+		s.usageStatus(number)
+	}
 	slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
 	return rows
 }

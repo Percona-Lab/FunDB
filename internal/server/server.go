@@ -82,6 +82,9 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 // AuthPlugin returns how new accounts log in.
 func (s *Server) AuthPlugin() string { return s.settings.PluginFor(s.settings.Compat()) }
 
+// LogSlow logs statements that take longer than limit.
+func (s *Server) LogSlow(limit time.Duration) { s.settings.LogSlow(limit) }
+
 // Version returns the version that clients are told.
 func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 
@@ -138,6 +141,7 @@ func (s *Server) handle(nc net.Conn) {
 	h.Attach(conn)
 	handle := conn.HandleCommand
 	if l := newLean(conn); l != nil {
+		l.count = h.countTraffic
 		handle = l.handle
 	}
 	for !conn.Closed() && !l.server.closed.Load() {
@@ -156,6 +160,9 @@ type handler struct {
 	*sql.Session
 	conn *server.Conn
 }
+
+// countTraffic is for the present session.
+func (h *handler) countTraffic(in, out int64) { h.CountTraffic(in, out) }
 
 // HandleOtherCommand implements server.Handler.
 func (h *handler) HandleOtherCommand(cmd byte, data []byte) error {

@@ -75,8 +75,13 @@ type Session struct {
 	collation    string          // as SET NAMES gave it
 	text         store.Collation // the one that is used for it
 	diag         []diagnostic
-	last         [2]int64    // warnings and errors of the statement before this one
-	counts       []int64     // for SHOW STATUS, like counterNames
+	last         [2]int64   // warnings and errors of the statement before this one
+	counts       []int64    // for SHOW STATUS, like counterNames
+	work         store.Work // of the running statement
+	retries      int64      // likewise
+	throttled    time.Duration
+	traffic      [2]int64    // bytes from and to the client
+	unseen       [2]int64    // those that the statistics do not have yet
 	large        atomic.Bool // the statement uses several cores, see gate
 	canQueue     bool        // it can start over, so it may have to wait for others
 	turn         bool        // it is its turn to be one of the largest queries
@@ -107,6 +112,7 @@ type Session struct {
 	Hangup      func()      // closes the connection
 	Gone        func() bool // reports whether the client has closed it
 	activity    atomic.Pointer[activity]
+	ended       atomic.Int64 // when the last one did
 	interrupt   atomic.Pointer[interrupt]
 	schemas     []*string       // to which the programs that run return
 	owner       store.NameOwner // of names
@@ -292,6 +298,7 @@ type statement struct {
 	params int
 	tables bool // it reads or changes tables
 	schema string
+	shape  *shape                      // for statistics, nil until it has run
 	into   func([][]store.Value) error // SELECT ... INTO: takes the rows
 	names  *spScope                    // of the stored program it is in
 
@@ -644,6 +651,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	}
 	defer tx.Close()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
+	tx.Work, tx.Session = &s.work, s.id()
 	s.canQueue = !st.changes()
 	defer s.endTurn()
 	for try := 1; ; try++ {
@@ -669,6 +677,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		}
 		s.hurry.Store(fe.Code == store.ErrTransactionTooOld)
 		s.count(countRetries)
+		s.retries++
 		if tx.Retry(fe) != nil {
 			return nil, toMySQL(err)
 		}
@@ -783,6 +792,7 @@ func (s *Session) begin() error {
 	}
 	tx.Several()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
+	tx.Work, tx.Session = &s.work, s.id()
 	s.txn = tx
 	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
 	s.nextReadOnly = false
@@ -849,14 +859,19 @@ func (s *Session) UseDB(name string) error {
 // HandleQuery implements server.Handler.
 func (s *Session) HandleQuery(query string) (*mysql.Result, error) {
 	defer s.working(query)()
+	begin := s.observe()
+	schema := s.schema
 	st, err := s.parse(query)
+	if err == nil && st.params > 0 {
+		st, err = nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; unexpected '?'")
+	}
 	if err != nil {
+		s.observed(begin, s.global.shapes.find(schema, query, s.modes.parser), nil, query, nil, err)
 		return nil, err
 	}
-	if st.params > 0 {
-		return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; unexpected '?'")
-	}
-	return s.execute(st, nil, false)
+	res, err := s.execute(st, nil, false)
+	s.observed(begin, s.global.shapes.find(schema, query, s.modes.parser), st.node, query, res, err)
+	return res, err
 }
 
 // HandleMultiQuery implements server.MultiResultHandler.
@@ -946,6 +961,7 @@ func (s *Session) describe(st *statement) (p plan, err error) {
 func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql.Result, error) {
 	st := s.prepared[context.(*stmt.PreparedStmt)]
 	defer s.working(st.node.Text())()
+	begin := s.observe()
 	args := make([]store.Value, len(params))
 	for i, p := range params {
 		v, err := fromArg(p)
@@ -958,7 +974,12 @@ func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql
 		args[i] = v
 	}
 	s.count(countExecute)
-	return s.execute(st, args, true)
+	res, err := s.execute(st, args, true)
+	if st.shape == nil || st.shape.gone.Load() {
+		st.shape = s.global.shapes.find(st.schema, st.node.Text(), s.modes.parser)
+	}
+	s.observed(begin, st.shape, st.node, st.node.Text(), res, err)
+	return res, err
 }
 
 // HandleStmtClose implements server.Handler.

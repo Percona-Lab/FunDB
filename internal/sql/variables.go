@@ -33,6 +33,7 @@ type Settings struct {
 	compat     atomic.Uint32 // store.Compat, see Compat
 	counters   *status       // see status
 	statusOnce sync.Once
+	shapes     shapes
 	// AuthPlugin is how new accounts log in unless they say it, "" for what is
 	// usual in the compatibility mode.
 	AuthPlugin string

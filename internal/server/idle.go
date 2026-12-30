@@ -23,12 +23,15 @@ type patient struct {
 	net.Conn
 	early   [512]byte // enough for most commands
 	at, end int
+
+	in, out int64 // bytes, not counted yet
 }
 
 // wait returns when there is something to read.
 func (p *patient) wait() error {
 	for p.at == p.end {
 		n, err := p.Conn.Read(p.early[:])
+		p.in += int64(n)
 		p.at, p.end = 0, n
 		if n == 0 && err != nil {
 			return err
@@ -40,7 +43,9 @@ func (p *patient) wait() error {
 func (p *patient) Read(b []byte) (int, error) {
 	if p.at == p.end {
 		if len(b) >= len(p.early) {
-			return p.Conn.Read(b)
+			n, err := p.Conn.Read(b)
+			p.in += int64(n)
+			return n, err
 		}
 		if err := p.wait(); err != nil {
 			return 0, err
@@ -49,6 +54,12 @@ func (p *patient) Read(b []byte) (int, error) {
 	n := copy(b, p.early[p.at:p.end])
 	p.at += n
 	return n, nil
+}
+
+func (p *patient) Write(b []byte) (int, error) {
+	n, err := p.Conn.Write(b)
+	p.out += int64(n)
+	return n, err
 }
 
 // buffers has packet.Conns without a connection. They write to a buffer and read
@@ -64,6 +75,8 @@ type lean struct {
 	conn *server.Conn
 	wire *patient
 	idle *packet.Conn // has no buffers, for the time between commands
+	// count is told how many bytes came and went.
+	count func(in, out int64)
 }
 
 // newLean returns nil if the connection has to keep its buffers.
@@ -86,6 +99,10 @@ func (l *lean) handle() error {
 	b := buffers.Get().(*packet.Conn)
 	b.Conn, b.MaxAllowedPacket = l.wire, sql.MaxAllowedPacket
 	l.conn.Conn = b
+	defer func() {
+		l.count(l.wire.in, l.wire.out)
+		l.wire.in, l.wire.out = 0, 0
+	}()
 	// After an error, and after COM_QUIT, the buffers may contain something.
 	if err := l.conn.HandleCommand(); err != nil || l.conn.Conn != b {
 		return err

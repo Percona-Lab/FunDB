@@ -172,6 +172,8 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
 | `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
+| `-metrics-listen` | off | address for `http://.../metrics`, for [Prometheus](#prometheus). It has no password, so use an address of the private network |
+| `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
 
 | Environment | Meaning |
@@ -193,6 +195,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_compatibility` | global, for all servers and lasting: the [compatibility mode](compatibility.md) |
 | `fundb_lock_mode` | `PESSIMISTIC` (default), `LOCAL` or `OPTIMISTIC`: which transactions a statement waits for, see [row locks](#row-locks) |
 | `max_execution_time` | milliseconds until a `SELECT` is ended |
+| `slow_query_log`, `long_query_time` | log statements that take longer than so many seconds, see [below](#slow-statements). `Slow_queries` counts them in any case |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
 | `max_statement_time` | the same in seconds, for all statements |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
@@ -437,6 +440,10 @@ SELECT tenant_name, SUM(request_units), SUM(bytes_written), MAX(storage_bytes)
 FROM information_schema.fundb_tenant_usage WHERE hour >= '2026-12-01' GROUP BY tenant_id, tenant_name;
 ```
 
+**Tenants see their own.** In a tenant, both tables have its rows only: what it used in each hour, its limits, savings, connections and storage. `SHOW GLOBAL STATUS LIKE
+'Fundb_tenant%'` has the totals as numbers that tools can record: `Fundb_tenant_request_units`, `..._bytes_written`, `..._throttled_milliseconds` (how long statements had to wait for units),
+`..._storage_bytes`, `..._saved_request_units` and the limits. The operator has the same for all tenants in [Prometheus](#prometheus).
+
 Servers add to it every 5 seconds. When one is killed, up to 5 seconds of its counts are lost.
 
 **Tenants with a single user** share the port and address of the operator's instance, so that there can be any number of them behind one address:
@@ -468,11 +475,105 @@ The operator's accounts can log in at this port too. If it is open to the intern
 
 ## Monitoring
 
-`SHOW GLOBAL STATUS` counts since the start of the server it runs on; add up those of all servers. `Com_select`, `Com_commit` and
-the like, `Questions`, `Connections`, `Threads_connected`, `Threads_running` and `Uptime` mean what they do in MySQL.
-Three are FunDB's own: `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
-(error 1205) and `Fundb_retries` (statements that ran again by themselves after a conflict). There is no slow query log and no
-`performance_schema`. What else to watch:
+FunDB counts in the memory of each server, from its start. So counting costs next to nothing, and tools that watch several servers add up the numbers. Work that FunDB repeats after a conflict counts each time. Only
+what tenants use is known for all servers together, because their limits are.
+
+| Question | Where |
+|---|---|
+| What is going on right now? | `SHOW FULL PROCESSLIST`; `information_schema.FUNDB_LOCK_WAITS` |
+| Which statements take the time? | `information_schema.FUNDB_STATEMENTS`, `performance_schema.events_statements_summary_by_digest`; the log of [slow statements](#slow-statements) |
+| Which tables are busy, which indexes unused? | `performance_schema.table_io_waits_summary_by_table`, `table_io_waits_summary_by_index_usage` |
+| How does it develop? | [Prometheus](#prometheus), or `SHOW GLOBAL STATUS` |
+| How is FoundationDB? | `fdbcli --exec 'status json'` |
+
+The tables with statistics need the `PROCESS` privilege.
+
+### Statements
+
+FunDB counts statements that differ only in their literals together, up to 4,000 different ones per server. Later ones share a row without a text.
+
+```sql
+SELECT digest_text, executions, total_ms, avg_ms, p99_ms, rows_examined, rows_sent, conflicts, lock_wait_ms
+FROM information_schema.fundb_statements ORDER BY total_ms DESC LIMIT 10;
+```
+
+Times are those until the result was there, without sending it. `ROWS_EXAMINED` counts rows and entries of indexes, `READ_REQUESTS` what was asked of
+FoundationDB; many more examined than sent rows call for an index. `RETRIES` tells how often FunDB started over after a conflict, `CONFLICTS` how often the client got error 1213.
+`THROTTLED_MS` is for tenants. Percentiles come from a histogram and may be a fifth too high. `SAMPLE_TEXT` is one of the slowest, with its values but without passwords.
+
+`performance_schema.events_statements_summary_by_digest` has the same with MySQL's names and units, for tools that know it. The columns about temporary
+tables, sorting, kinds of scans, processor time and memory are 0, because FunDB does not measure them.
+`TRUNCATE TABLE performance_schema.events_statements_summary_by_digest` starts anew; it needs the privileges `PROCESS` and `RELOAD`.
+
+### Slow statements
+
+`-slow-log 500ms`, or for a while
+
+```sql
+SET GLOBAL slow_query_log = ON;
+SET GLOBAL long_query_time = 0.5;  -- for new sessions
+```
+
+writes a line with the text `slow statement` to FunDB's log: how long it took, user, schema, digest, rows, requests, waiting for locks and for request units, the error if there was one,
+and the statement. It contains the values, so protect the log like the data.
+
+### Who holds the lock
+
+```sql
+SELECT waiting_id, waiting_statement, wait_ms, blocking_id, blocking_statement, blocking_idle_ms, table_name FROM information_schema.fundb_lock_waits;
+```
+
+A `blocking_idle_ms` without a `blocking_statement` is a client that has an open transaction and does nothing. `KILL` followed by the `blocking_id` ends it. With
+`-peer-listen` each server lists the waits for locks that it keeps: `blocking_id` is `NULL` if the transaction belongs to another server, as is the table's name.
+
+### Tables and indexes
+
+```sql
+SELECT object_schema, object_name, index_name FROM performance_schema.table_io_waits_summary_by_index_usage
+WHERE count_read = 0 AND index_name <> 'PRIMARY';
+```
+
+lists indexes that no statement has read since the server started. Ask all servers before you drop one, and remember that unique indexes also protect the data. The columns with times are not there.
+
+### Prometheus
+
+With `-metrics-listen 10.0.0.5:9306` a server answers at `http://10.0.0.5:9306/metrics`:
+
+```yaml
+scrape_configs:
+  - job_name: fundb
+    static_configs:
+      - targets: ['10.0.0.5:9306', '10.0.0.6:9306']
+```
+
+| Metrics | Meaning |
+|---|---|
+| `fundb_statement_seconds` | histogram of the time that statements took, by `kind`: select, insert, update, delete, commit, other |
+| `fundb_statements_total`, `fundb_commands_total`, `fundb_statement_errors_total`, `fundb_slow_statements_total` | statements |
+| `fundb_conflicts_total`, `fundb_retries_total`, `fundb_lock_timeouts_total`, `fundb_lock_waits_total`, `fundb_lock_wait_seconds_total`, `fundb_lock_waiting` | how statements get in each other's way |
+| `fundb_rows_examined_total`, `fundb_rows_sent_total`, `fundb_rows_affected_total`, `fundb_read_requests_total`, `fundb_read_bytes_total` | what they read and changed |
+| `fundb_connections`, `fundb_connections_total`, `fundb_statements_running`, `fundb_received_bytes_total`, `fundb_sent_bytes_total` | clients |
+| `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process |
+| `fundb_tenant_...` | what each tenant uses, saves and may use, on all servers together |
+
+Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
+
+```
+sum(rate(fundb_statements_total[1m]))                                                          # statements per second
+histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[5m])))         # 99th percentile
+max by (tenant) (rate(fundb_tenant_request_units_total[5m]))                                   # request units per second
+max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
+max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units
+```
+
+### Status variables
+
+`Com_select`, `Com_commit` and the like, `Questions`, `Slow_queries`, `Connections`, `Threads_connected`, `Threads_running`, `Bytes_sent`, `Innodb_rows_read`, `Innodb_row_lock_waits`,
+`Innodb_row_lock_time`, `Uptime` and so on mean what they do in MySQL. FunDB's own are `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
+(error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
+
+### What to watch
 
 | What | Where | Alarm |
 |---|---|---|
@@ -482,7 +583,7 @@ Three are FunDB's own: `Fundb_conflicts` (statements that failed with error 1213
 | Load | CPU per process in `status details`; `cluster.qos` | above 80%; a `performance_limited_by` other than `workload` |
 | Conflicts | "Conflict rate" in `status` | rises compared with commits |
 | Backup | `fdbbackup status` | not running, or "restorable" is too old |
-| FunDB | port 3306 with the health check above; memory and threads of the process | |
+| FunDB | port 3306 with the health check above; [Prometheus](#prometheus) | `up` is 0; `fundb_database_available` is 0; the 99th percentile rises |
 | Errors | FunDB's log: `panic`; FoundationDB's: `Severity="40"` | any |
 | Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
 | Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
@@ -500,6 +601,7 @@ Lines in FunDB's log:
 | `replicating` | this server has taken a channel; the line has its name and source |
 | `replication is interrupted`, `replication stopped` | the connection failed, FunDB tries again; or an error that somebody has to look at |
 | `copying the existing data to the binary log`, `the binary log has all data` | begin and end of `fundb_binlog = COPY` |
+| `slow statement` | took longer than `long_query_time`, see [above](#slow-statements) |
 | `panic while executing a statement` | a bug. The statement failed, the server goes on. Please report it with the stack |
 | `temporary tables were not removed`, `locks on names were not released` | FoundationDB was not available when a session ended |
 | `fundb stopped` | with the reason |
@@ -731,11 +833,10 @@ FunDB is down between 4 and 5. FoundationDB's
 **Many errors 1213.** Do the transactions change the same rows? With `-peer-listen` on all servers they [wait for each other](#row-locks) instead of failing. Do they read
 ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last long? Every second adds conflicts.
 
-**Statements wait for locks.** `SHOW PROCESSLIST` lists connections, but not who holds a lock. Look for connections with the command
-`Sleep` that belong to an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
+**Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
 seconds and can no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
 
-**A query is slow or takes more than 5 seconds.** `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
+**A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
 `rows` far from the truth? `ANALYZE TABLE` takes a new sample. "Using parallel workers" is missing although the query is large? A stored function, `FOR UPDATE` or
 a user variable prevents it. `FORCE INDEX` and other hints are accepted but have no effect, except `STRAIGHT_JOIN`, which fixes the order of joins. If it reads most of a very large table by design, no setting helps: keep a table with totals.
 

@@ -376,11 +376,16 @@ func (s *scope) addSource(n *ast.TableSource) error {
 			if s.changing != "" && s.outer == nil {
 				return s.access.deniedSchema("information_schema")
 			}
-			src.schema, src.virtual, src.cols = "information_schema", v.rows, v.cols
+			src.schema, src.virtual, src.cols, s.volatile = "information_schema", v.rows, v.cols, true
 			break
 		} else if name := strings.ToLower(x.Name.O); strings.EqualFold(schema, "performance_schema") && s.changing == "" && settingTable.MatchString(name) {
 			v := s.session.settingRows(name, false)
-			src.schema, src.virtual, src.cols = "performance_schema", v.rows, v.cols
+			src.schema, src.virtual, src.cols, s.volatile = "performance_schema", v.rows, v.cols, true
+			break
+		} else if v, err := s.session.performanceTable(schema, name); err != nil {
+			return err
+		} else if v != nil && s.changing == "" {
+			src.schema, src.virtual, src.cols, s.volatile = "performance_schema", v.rows, v.cols, true
 			break
 		} else if v := s.accountTable(schema, x.Name.O); v != nil {
 			g := s.access.guard("mysql", strings.ToLower(x.Name.O), nil)

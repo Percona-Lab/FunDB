@@ -25,6 +25,7 @@ import (
 //	(ks, "z", "b", id)                   request units that may be used, see usage.go
 //	(ks, "z", "s", id, server)           what a server last told, see usage.go
 //	(ks, "z", "u", id, hour, what)       usage of an hour, added up
+//	(ks, "z", "a", id, what)             usage since the tenant was created
 //
 // The name of the keyspace has the tenant's id, which is never used again, so
 // that renaming costs nothing and nobody finds the data of a dropped tenant.
@@ -74,9 +75,9 @@ func (l *TenantLimits) Burst() int64 {
 	return max(l.BurstUnits, l.Units)
 }
 
-// savings returns how many units a tenant can save up. With less than a second's
+// MostSaved returns how many units a tenant can save up. With less than a second's
 // worth it could not use all that it earns.
-func (l *TenantLimits) savings() int64 { return l.Units * max(l.BurstSeconds, 1) }
+func (l *TenantLimits) MostSaved() int64 { return l.Units * max(l.BurstSeconds, 1) }
 
 // Errors about tenants.
 var (
@@ -131,6 +132,20 @@ func (d *DB) TenantsVersion() (v string, err error) {
 		return err
 	})
 	return v, err
+}
+
+// TenantByID returns nil if there is no such tenant.
+func (d *DB) TenantByID(id int64) (x *Tenant, err error) {
+	err = d.update(func(t *Txn) error {
+		x = nil
+		b, err := t.tr.Snapshot().Get(d.ks.tenant(id)).Get()
+		if err != nil || b == nil {
+			return err
+		}
+		x = &Tenant{}
+		return json.Unmarshal(b, x)
+	})
+	return x, err
 }
 
 func findTenant(list []*Tenant, name string) *Tenant {
@@ -266,6 +281,13 @@ func (d *DB) CountStatement() {
 	}
 }
 
+// CountWait adds time that a statement of a tenant had to wait for request units.
+func (d *DB) CountWait(t time.Duration) {
+	if d.usage != nil {
+		d.usage.waited.Add(int64(t))
+	}
+}
+
 // RemoveDropped removes the data of dropped tenants after a while. Every server
 // may call it.
 func (d *DB) RemoveDropped() error {
@@ -281,7 +303,7 @@ func (d *DB) RemoveDropped() error {
 		if err := d.update(func(t *Txn) error {
 			t.clearRange(prefixRange(data))
 			t.clear(d.ks.tenant(x.ID))
-			for _, part := range []string{"b", "s"} { // the usage is kept
+			for _, part := range []string{"a", "b", "s"} { // the usage by hour is kept
 				t.clear(d.ks.key("z", part, x.ID))
 				t.clearRange(prefixRange(d.ks.key("z", part, x.ID)))
 			}

@@ -40,6 +40,7 @@ type Tenants struct {
 }
 
 type running struct {
+	name     string // the present one; mu of Tenants protects it
 	tenant   store.Tenant
 	server   *Server
 	listener net.Listener
@@ -140,6 +141,7 @@ func (x *Tenants) look() error {
 			delete(x.running, id)
 			continue
 		}
+		r.name = t.Name
 		select {
 		case <-r.ready:
 			if r.err == nil {
@@ -150,7 +152,7 @@ func (x *Tenants) look() error {
 	}
 	for id, t := range wanted {
 		if t.User == "" && x.running[id] == nil {
-			r := &running{tenant: *t, ready: make(chan struct{})}
+			r := &running{name: t.Name, tenant: *t, ready: make(chan struct{})}
 			x.running[id] = r
 			starts = append(starts, r)
 		}
@@ -184,7 +186,7 @@ func (x *Tenants) enter(user string) (s *Server, leave func(), err error) {
 	r := x.running[t.ID]
 	first := r == nil
 	if first {
-		r = &running{tenant: *t, ready: make(chan struct{})}
+		r = &running{name: t.Name, tenant: *t, ready: make(chan struct{})}
 		x.running[t.ID] = r
 	}
 	r.using++

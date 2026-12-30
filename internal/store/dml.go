@@ -109,9 +109,6 @@ type Rows struct {
 
 // count notes that so many bytes were read for a row.
 func (r *Rows) count(size int) {
-	if r.tx.db.usage == nil {
-		return
-	}
 	r.rows++
 	if r.size += int64(size); r.it == nil || r.size > 32<<10 {
 		r.settle()
@@ -120,7 +117,10 @@ func (r *Rows) count(size int) {
 
 func (r *Rows) settle() {
 	if r.rows > 0 {
-		r.tx.db.countRows(r.rows, r.size)
+		r.tx.countRows(r.rows, r.size)
+		if !r.table.Temporary {
+			r.tx.usePart(r.table, r.index).read.Add(r.rows)
+		}
 		r.rows, r.size = 0, 0
 	}
 }
@@ -191,7 +191,7 @@ func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
 		return rows
 	}
 	rows.view = view
-	t.db.countRequests(1)
+	t.countRequests(1)
 	if asked != nil {
 		rows.pending = []pendingRow{{key: k, val: view.Get(k), lock: asked}}
 	} else if o.Locking {
@@ -226,7 +226,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 		t.relyOn(rows.span)
 	}
 	rows.view = view
-	t.db.countRequests(1)
+	t.countRequests(1)
 	rows.it = view.GetRange(r, opts).Iterator()
 	return rows
 }
@@ -341,7 +341,7 @@ func (r *Rows) next() (Row, error) {
 			}
 			r.pending = append(r.pending, pendingRow{entry: kv.Key, key: key, val: r.view.Get(key)})
 		}
-		r.tx.db.countRequests(int64(len(r.pending)))
+		r.tx.countRequests(int64(len(r.pending)))
 		if r.asksAhead() {
 			r.askLocks()
 		}
@@ -464,7 +464,7 @@ type uniqueCheck struct {
 
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 	b.tx.relyOn(&span{begin: k, end: after(k), noted: true})
-	b.tx.db.countRequests(1)
+	b.tx.countRequests(1)
 	return uniqueCheck{ix, k, b.tx.tr.Get(k)}
 }
 
@@ -501,6 +501,9 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 			k, v, _ := tab.indexEntry(ix, row)
 			b.putIndex(k, v)
 		}
+	}
+	if !tab.Temporary {
+		b.tx.usePart(tab, nil).inserted.Add(int64(len(rows)))
 	}
 	return nil
 }
@@ -548,6 +551,9 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		}
 		b.putIndex(nk, nv)
 	}
+	if !tab.Temporary {
+		b.tx.usePart(tab, nil).updated.Add(1)
+	}
 	return nil
 }
 
@@ -557,6 +563,9 @@ func (b *Batch) Delete(tab *Table, row Row) {
 	for _, ix := range tab.Indexes {
 		k, _, _ := tab.indexEntry(ix, row)
 		b.put(k, nil)
+	}
+	if !tab.Temporary {
+		b.tx.usePart(tab, nil).deleted.Add(1)
 	}
 }
 

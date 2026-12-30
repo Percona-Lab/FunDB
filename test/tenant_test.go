@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,9 @@ func freePort(t *testing.T) int {
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port
 }
+
+// operating is the server that operators started last.
+var operating *server.Server
 
 // operators starts processes that serve an operator's instance and its tenants.
 // The second one listens for tenants on another address of this machine.
@@ -61,6 +65,7 @@ func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net
 		}
 		t.Cleanup(func() { c.Close() })
 		list = append(list, c)
+		operating = s
 		addresses = append(addresses, l.Addr().(*net.TCPAddr))
 	}
 	return list, system, addresses
@@ -117,7 +122,7 @@ func TestTenants(t *testing.T) {
 	want(t, news, []string{"262144"}, "SELECT @@global.sort_buffer_size")
 	fails(t, shop, 1290, "CREATE TENANT x ADMIN 'a' IDENTIFIED BY 'b'")
 	fails(t, shop, 1290, "DROP TENANT shop")
-	want(t, shop, []string{}, "SELECT * FROM information_schema.fundb_tenants")
+	want(t, shop, []string{"shop"}, "SELECT tenant_name FROM information_schema.fundb_tenants")
 	exec(t, op, "CREATE USER u IDENTIFIED BY 'pw'")
 
 	// Not more than three connections, whatever server they go to.
@@ -164,6 +169,24 @@ func TestTenants(t *testing.T) {
 	usage := rows(t, op, "SELECT tenant_id, SUM(statements) > 0, SUM(rows_read) > 0, SUM(write_transactions) > 0, SUM(bytes_written) > 0, SUM(request_units) > 0 FROM information_schema.fundb_tenant_usage GROUP BY tenant_id ORDER BY 1")
 	if fmt.Sprint(usage) != "[1|1|1|1|1|1 2|1|1|1|1|1]" {
 		t.Errorf("usage: %v", usage)
+	}
+
+	// A tenant sees its own, in tables and as status variables, and metrics have all.
+	tail := " FROM information_schema.fundb_tenant_usage"
+	own := news
+	want(t, own, []string{"2|news site|1"}, "SELECT DISTINCT tenant_id, tenant_name, request_units > 0"+tail)
+	want(t, own, []string{"news site|3|1"}, "SELECT tenant_name, max_connections, servers > 0 FROM information_schema.fundb_tenants")
+	want(t, own, []string{"fundb_tenant_max_connections|3"}, "SELECT LOWER(variable_name), variable_value FROM performance_schema.global_status WHERE variable_name = 'Fundb_tenant_max_connections'")
+	want(t, own, []string{"1"}, "SELECT variable_value + 0 > 0 FROM performance_schema.global_status WHERE variable_name = 'Fundb_tenant_statements'")
+	want(t, op, []string{}, "SHOW GLOBAL STATUS LIKE 'Fundb\\_tenant%'")
+	exec(t, own, "CREATE USER plain IDENTIFIED BY 'pw'")
+	w := httptest.NewRecorder()
+	(&server.Metrics{Server: operating}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, line := range []string{"fundb_database_available 1", `fundb_tenant_max_connections{tenant="news site"} 3`, `fundb_tenant_active{tenant="store"} 1`,
+		`fundb_tenant_statements_total{tenant="store"} `, `fundb_connections_total{tenant="news site"} `, `fundb_connections_total{tenant=""} `, `process_resident_memory_bytes `} {
+		if !strings.Contains(w.Body.String(), "\n"+line) {
+			t.Errorf("metrics have no %s:\n%s", line, w.Body)
+		}
 	}
 
 	// DROP frees name and port at once, the data goes later.

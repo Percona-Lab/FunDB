@@ -29,6 +29,8 @@ var (
 	addr  string
 	addr2 string // another server for the same data
 	db    *store.DB
+
+	servers []*server.Server // at addr and addr2
 )
 
 func TestMain(m *testing.M) {
@@ -55,6 +57,7 @@ func TestMain(m *testing.M) {
 		must(err)
 		s, err := server.New(db, plugin, nil)
 		must(err)
+		servers = append(servers, s)
 		go s.Serve(l)
 		return l.Addr().String()
 	}
