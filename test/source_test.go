@@ -157,6 +157,19 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 	// FunDB got its data from another server, and the replica learns that it has these transactions.
 	const inherited = "5f0c8e2a-0000-11f0-8000-000000000001:1-500"
 	exec(t, fun, "SET GLOBAL gtid_purged='"+inherited+"'")
+	// The copy begins while an index is being built.
+	var building sync.WaitGroup
+	building.Go(func() {
+		if _, err := c.conns[1].Exec("CREATE INDEX late ON d.big (v(100), n)"); err != nil {
+			t.Error(err)
+		}
+	})
+	defer building.Wait()
+	for begin := time.Now(); one(t, fun, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_name='big' AND index_name='late'") == "0"; {
+		if time.Since(begin) > 5*time.Second {
+			t.Fatal("no index")
+		}
+	}
 	exec(t, fun, "SET GLOBAL fundb_binlog=COPY")
 	want(t, fun, []string{inherited}, "SELECT @@global.gtid_purged")
 	follow(t, my, c.addrs[0], "SOURCE_AUTO_POSITION=1", inherited)

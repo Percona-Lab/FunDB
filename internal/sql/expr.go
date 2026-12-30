@@ -35,16 +35,15 @@ type execution struct {
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.
 	subqueries map[*block]*onceResult
-	working    map[*cte][]store.Row // what the last round of a recursive WITH added
-	frame      *spFrame             // variables of the stored program the statement is in
-	uses       []*store.Table       // by the statement and those that called it
-	serial     bool                 // expressions must not be evaluated at the same time
-	changing   bool                 // the statement stores what it computes
-	trial      bool                 // conditions are tried on a sample
-	warned     map[*expr]bool       // constants that were reported, see first
-	inPieces   atomic.Int64         // blocks that run in pieces, one inside another
-	kept       atomic.Int64         // bytes since the last look at the heap, see grow
-	mu         sync.Mutex           // guards the maps, and the session's diagnostics
+	frame      *spFrame       // variables of the stored program the statement is in
+	uses       []*store.Table // by the statement and those that called it
+	serial     bool           // expressions must not be evaluated at the same time
+	changing   bool           // the statement stores what it computes
+	trial      bool           // conditions are tried on a sample
+	warned     map[*expr]bool // constants that were reported, see first
+	inPieces   atomic.Int64   // blocks that run in pieces, one inside another
+	kept       atomic.Int64   // bytes since the last look at the heap, see grow
+	mu         sync.Mutex     // guards the maps, and the session's diagnostics
 }
 
 type onceResult struct {
@@ -75,6 +74,7 @@ type env struct {
 	level int // of a row with totals: the number of group columns it has, plus one
 	outer *env
 	old   []store.Row // of UPDATE ... RETURNING: the rows before
+	round *cteRound   // of the recursive WITH that is being computed
 	// stack has the arguments of the functions being evaluated, one after the
 	// other, so that these do not need memory for every row.
 	stack []store.Value

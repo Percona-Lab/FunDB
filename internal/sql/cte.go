@@ -48,12 +48,7 @@ func (s *scope) addCTE(src *source, c *cte) error {
 		}
 		c.refs++
 		src.cols = c.cols
-		src.virtual = func(x *execution, _ []bool) ([]store.Row, error) {
-			x.mu.Lock()
-			defer x.mu.Unlock()
-			return x.working[c], nil
-		}
-		src.shared = false
+		src.round, src.shared = c, false
 		return s.append(src)
 	}
 	src.derived = c.block
@@ -181,6 +176,25 @@ func (c *cte) first(n ast.ResultSetNode) bool {
 
 func cteError(code uint16, name, text string) error {
 	return mysql.NewError(code, "Recursive Common Table Expression '"+name+"' "+text)
+}
+
+// cteRound is what the last round of a recursive WITH added.
+type cteRound struct {
+	cte    *cte
+	rows   []store.Row
+	around *cteRound // of another WITH
+}
+
+// lastRound returns the rows for the reference to c in its recursive part.
+func (e *env) lastRound(c *cte) []store.Row {
+	for ; e != nil; e = e.outer {
+		for r := e.round; r != nil; r = r.around {
+			if r.cte == c {
+				return r.rows
+			}
+		}
+	}
+	return nil
 }
 
 // recursive plans a common table expression that reads itself: the SELECTs
@@ -313,15 +327,17 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 			if err := x.check(); err != nil {
 				return nil, err
 			}
-			x.mu.Lock()
-			if x.working == nil {
-				x.working = map[*cte][]store.Row{}
+			// Other rows of the enclosing block can be in another round of
+			// theirs at the same time, so the rows are kept in the env.
+			around := &env{execution: x}
+			if outer != nil {
+				*around = *outer
+				around.stack = nil
 			}
-			x.working[c] = fresh
-			x.mu.Unlock()
+			around.round = &cteRound{c, fresh, around.round}
 			next := &rowBag{cols: cols, strict: true}
 			for _, m := range steps {
-				if err := next.add(x, outer, m); err != nil {
+				if err := next.add(x, around, m); err != nil {
 					return nil, err
 				}
 			}

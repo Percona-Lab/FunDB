@@ -66,7 +66,10 @@ func (d *DB) CopyToLog(epoch int64, order func(*Catalog, []*Table) []*Table, pro
 					}
 					def.LogCopy = LogCopying
 					t.set(d.ks.copied(epoch, def.ID), prefixRange(def.rowPrefix).Begin.FDBKey())
-					t.define(Definition{Kind: TableCreated, Schema: def.Schema, Name: def.Name, New: def, Start: start})
+					// An index that is not complete is logged when it is.
+					known := *def
+					known.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), func(x *Index) bool { return x.State == IndexBuilding })
+					t.define(Definition{Kind: TableCreated, Schema: def.Schema, Name: def.Name, New: known.Bound(def.Schema, def.Name), Start: start})
 					return nil
 				})
 			}

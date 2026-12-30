@@ -119,6 +119,7 @@ type source struct {
 	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
+	round         *cte                                          // the recursive WITH that this reads the last round of
 	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env
 	function      string                                        // that computes the rows, for EXPLAIN
 	joined        bool                                          // derived from a join; its columns belong to different tables

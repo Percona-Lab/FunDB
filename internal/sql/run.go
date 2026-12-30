@@ -350,6 +350,8 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 		outer = &env{execution: r.env.execution, rows: slices.Clone(r.env.rows), outer: outer}
 	}
 	switch {
+	case src.round != nil:
+		return r.env.lastRound(src.round), nil
 	case src.virtual != nil:
 		return src.virtual(r.env.execution, src.used)
 	case src.compute != nil:

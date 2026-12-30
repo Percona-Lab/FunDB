@@ -545,13 +545,13 @@ func TestLargeValues(t *testing.T) {
 	exec(t, c, "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 4 FIRST")
 	want(t, c, []string{"4|400|xx", "4|0|zz"}, "SELECT n, IF(id=0, 400, 0), IF(id=0, 'xx', RIGHT(body, 2)) FROM t WHERE id IN (0) UNION ALL SELECT n, 0, 'zz' FROM t WHERE id=1")
 
-	// ALTER TABLE rewrites at most a few megabytes, and says so.
+	// More rows than one transaction could rewrite.
 	for i := range 6 {
 		exec(t, c, "INSERT INTO t VALUES (1, ?, REPEAT('x', 1600000), '')", 10+i)
 	}
-	fails(t, c, 1235, "ALTER TABLE t MODIFY n VARCHAR(10)")
-	exec(t, c, "ALTER TABLE t MODIFY n BIGINT") // needs no rewriting
-	want(t, c, []string{"10"}, "SELECT COUNT(*) FROM t")
+	exec(t, c, "ALTER TABLE t MODIFY n VARCHAR(10)")
+	exec(t, c, "ALTER TABLE t MODIFY n BIGINT")
+	want(t, c, []string{"10|9600000"}, "SELECT COUNT(*), SUM(IF(id >= 10, LENGTH(body), 0)) FROM t")
 }
 
 // TestTemporaryTableIsPrivate checks that other sessions see nothing of a
@@ -697,4 +697,18 @@ func TestDDLAndTransactions(t *testing.T) {
 	wantCode(t, tx.Commit(), 1213, "commit after reading what was truncated")
 	want(t, c, []string{"5|5|5"}, "SELECT * FROM c")
 	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM other")
+}
+
+// TestRecursionPerRow runs a recursive WITH that depends on the row of the
+// enclosing SELECT, for many rows at the same time.
+func TestRecursionPerRow(t *testing.T) {
+	conn := open(t, false)
+	exec(t, conn, "CREATE TABLE r (a INT)")
+	exec(t, conn, "INSERT INTO r VALUES (1), (2), (3), (4), (5), (6), (7), (8)")
+	for _, op := range []string{"UNION ALL", "UNION"} {
+		for range 200 {
+			want(t, conn, []string{"1|10|55", "2|9|54", "3|8|52", "4|7|49", "5|6|45", "6|5|40", "7|4|34", "8|3|27"},
+				"SELECT a, (WITH RECURSIVE d AS (SELECT r.a AS n "+op+" SELECT n + 1 FROM d WHERE n < 10) SELECT CONCAT(COUNT(*), '|', SUM(n)) FROM d) FROM r ORDER BY a")
+		}
+	}
 }
