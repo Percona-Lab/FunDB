@@ -91,9 +91,12 @@ type engine struct {
 	batch  bool                       // its transactions let others go first
 	closed func(*Txn) error
 
-	uses uses
+	uses       uses
+	leaseTable leaseTable
 
-	statistics sync.Map // table ID -> *statisticsEntry
+	statistics sync.Map                // table ID -> *statisticsEntry
+	vectors    sync.Map                // indexID -> *clusters
+	stop       atomic.Pointer[stopper] // of the background work for vectors, in tests
 
 	autoMu sync.Mutex
 	auto   map[int64]*allocator
@@ -222,7 +225,9 @@ type Txn struct {
 	written int       // bytes of keys and values
 	touched []fdb.Key // for remember
 	started time.Time
-	readAt  int64 // read version, 0 if not known yet
+	begun   time.Time // tr
+	long    bool      // see Long
+	readAt  int64     // read version, 0 if not known yet
 
 	handle  fdb.Database
 	working bool // on a rewrite
@@ -252,7 +257,9 @@ type Txn struct {
 	reads []*span
 	// changes are the rows in log, for RollbackTo.
 	changes []rowChange
-	tallies []tally // for Commit
+	tallies []tally  // for Commit
+	placing []*Table // tables with VECTOR indexes in which rows were written
+	placed  []func() // to be called after the commit
 
 	// For the binary log, along with changes.
 	Unlogged   bool // replicas are not to know what the transaction does
@@ -272,6 +279,8 @@ type Txn struct {
 	Pinned bool
 	snap   fdb.Transaction
 	behind []rowChange // not applied to snap yet
+	// snapCatalog is the catalog as of snap, nil if not known yet.
+	snapCatalog *Catalog
 }
 
 // Begin starts a transaction.
@@ -303,7 +312,13 @@ func (t *Txn) Snapshot() error {
 // Arrive is called before the first statement. A new transaction has asked for its
 // version already, which spares the statement the wait. But if it was idle for longer
 // than that takes, it gets a new version, so as to see what others did meanwhile.
-func (t *Txn) Arrive() error {
+//
+// A long transaction whose first statements are far back gets one too if the statement
+// writes, to see what is there now. That fails if what it relies on has changed.
+func (t *Txn) Arrive(writes bool) error {
+	if writes && t.aged() && (t.catalog != nil || t.readAt != 0 || t.plain) {
+		return t.Refresh()
+	}
 	if t.catalog != nil || t.readAt != 0 || t.plain || len(t.reads) > 0 || len(t.log) > 0 || time.Since(t.started) < t.db.versionTime() {
 		return nil
 	}
@@ -341,18 +356,20 @@ func (e *engine) versionTime() time.Duration {
 // not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
 	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
+	t.begun = t.started
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
 	t.using, t.used, t.tallies = nil, nil, nil
 	t.guards, t.guarded = nil, nil
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
-	t.touched = nil
+	t.touched, t.placing, t.placed = nil, nil, nil
 	if t.db.batch {
 		t.tr.SetBatchPriority()
 	}
 	t.layers = t.db.layers.Load()
 	t.tr.SetLayers(t.layers)
+	t.extend(t.tr)
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 
@@ -371,14 +388,18 @@ func (t *Txn) Catalog() (*Catalog, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c != nil && own != nil && bytes.Equal(c.own, own) {
+		if c != nil && own != nil && !t.tr.Turned() && bytes.Equal(c.own, own) {
 			c.version.Store(&v) // somebody else's definitions have changed
 		} else {
+			// A long transaction may get here late, and needs the catalog of its time.
+			past := t.tr.Turned()
 			if c, err = t.db.loadCatalog(t.tr.Snapshot(), v); err != nil {
 				return nil, err
 			}
-			c.own = own
-			t.db.catalog.Store(c)
+			if !past && !t.tr.Turned() {
+				c.own = own
+				t.db.catalog.Store(c)
+			}
 		}
 	}
 	// After Refresh the catalog may be newer than what was used so far.
@@ -396,6 +417,14 @@ func (t *Txn) Catalog() (*Catalog, error) {
 func (t *Txn) Commit() error {
 	version := int64(0)
 	if t.dirty {
+		if t.aged() {
+			if err := t.Refresh(); err != nil {
+				return err
+			}
+			if _, err := t.Catalog(); err != nil {
+				return err
+			}
+		}
 		// Whoever changes the definition of a table that was used wins.
 		for _, tab := range t.used {
 			if tab.Temporary {
@@ -414,11 +443,17 @@ func (t *Txn) Commit() error {
 		if err := t.appendLog(); err != nil {
 			return err
 		}
+		if err := t.place(); err != nil {
+			return err
+		}
 		if err := t.remember(); err != nil {
 			return err
 		}
 		if err := t.tr.Commit().Get(); err != nil {
 			return err
+		}
+		for _, fn := range t.placed {
+			fn()
 		}
 		if u := t.db.usage; u != nil {
 			u.commits.Add(1)
@@ -475,7 +510,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
-	binlog, compat, list := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots())
+	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
@@ -533,6 +568,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	if c.snapshots, err = decodeSnapshots(b); err != nil {
+		return nil, err
+	}
+	if b, err = long.Get(); err != nil {
+		return nil, err
+	}
+	if c.long, err = decodeLong(b); err != nil {
 		return nil, err
 	}
 	if kvs, err = routines.GetSliceWithError(); err != nil {

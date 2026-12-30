@@ -484,7 +484,7 @@ func rowBlock(name string, columns []*store.Column) *block {
 // withDefault gives a column for an expression that is not NULL the default MySQL
 // chooses.
 func withDefault(m *modes, c *store.Column) *store.Column {
-	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text {
+	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text || c.Type == store.VectorType {
 		return c
 	}
 	zero := implicitDefault(c)
@@ -534,6 +534,10 @@ func columnFor(name string, t typ) *store.Column {
 	case store.JSON:
 		c.Type = store.JSONType
 	case store.String, store.Bytes, store.Enum, store.Set:
+		if t.isVector() {
+			c.Type, c.Length = store.VectorType, t.length/4
+			break
+		}
 		c.Type, c.Length, c.Collation, c.Binary = store.Varchar, t.length, t.coll, t.kind == store.Bytes
 		if limit := 16383; c.Length > limit {
 			c.Type = store.Text
@@ -555,6 +559,7 @@ type program struct {
 	defaults  map[int]*expr // DEFAULT (expression)
 	generated []generated
 	checks    []checked
+	vectors   []int // columns with a VECTOR index: all have the same number of dimensions
 }
 
 type generated struct {
@@ -606,6 +611,11 @@ func (p *planner) program(t *store.Table) (*program, error) {
 			out.generated = append(out.generated, generated{i, e})
 		}
 	}
+	for _, ix := range t.FullText {
+		if ix.Vector != nil {
+			out.vectors = append(out.vectors, ix.Columns[0])
+		}
+	}
 	for _, c := range t.Checks {
 		e, err := compile(c.Expr, "check constraint "+c.Name+" expression")
 		if err != nil {
@@ -626,6 +636,11 @@ func (s *Session) programFor(t *store.Table) (*program, error) {
 // joined are the rows that the statement joins with it, for the conditions of
 // views.
 func (p *program) finish(x *execution, row store.Row, number int, ignore bool, joined ...store.Row) error {
+	for _, i := range p.vectors {
+		if c, v := p.table.Columns[i], row[i]; !v.IsNull() && len(v.S) != 4*c.Length {
+			return wrongDimensions(c, len(v.S)/4)
+		}
+	}
 	if len(p.generated)+len(p.checks) == 0 {
 		return nil
 	}

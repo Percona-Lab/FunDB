@@ -15,6 +15,7 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 |---|---|---|
 | `unit` | tests of single packages, with the race detector | fixed results |
 | `integration` | statements, protocol, locks, accounts, compatibility modes, isolation, several servers on one cluster | MySQL 9.7, MariaDB 13.1 and fixed results |
+| `history` | what sessions see and do at the same time, and statements, with every read through the history that [long transactions](../../docs/architecture.md#long-transactions) use | the same as MySQL and MariaDB; nothing that the isolation level forbids |
 | `parallel` | the same with every query on several cores, with the race detector | the same |
 | `kills` | random transactions on three servers while FoundationDB's processes get killed | what isolation levels forbid |
 | `sysbench` | all OLTP tests | no errors |

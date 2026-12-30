@@ -319,17 +319,39 @@ func (w *twin) compare(t *testing.T, r *rand.Rand) {
 				same("SELECT id, ROUND(MATCH (s) AGAINST ('" + text + "' IN BOOLEAN MODE), 3) FROM " + name + " WHERE MATCH (s) AGAINST ('" + text + "' IN BOOLEAN MODE) ORDER BY id")
 			}
 		}
+		if len(same("SHOW INDEX FROM "+name+" WHERE key_name = 'near'")) > 0 {
+			ctx := context.Background()
+			query := "SELECT id FROM " + name + " FORCE INDEX (near) ORDER BY DISTANCE(v, " + smallVector(r) + ", 'EUCLIDEAN'), id LIMIT 7"
+			var got [2][]string
+			for i, d := range []*sql.DB{w.real, w.copy} {
+				c, err := d.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exec(t, c, "SET fundb_vector_recall = 1")
+				got[i] = rows(t, c, query)
+				exec(t, c, "SET fundb_vector_recall = DEFAULT")
+				c.Close()
+			}
+			if !slices.Equal(got[0], got[1]) {
+				t.Fatalf("%s: %s: %v, but in the copy %v", w.name, query, got[0], got[1])
+			}
+		}
 		k := r.IntN(300)
 		same(fmt.Sprintf("SELECT * FROM %s WHERE id > %d ORDER BY id LIMIT 7", name, k))
 		same(fmt.Sprintf("SELECT * FROM %s WHERE id < %d ORDER BY id DESC LIMIT 7", name, k))
 		same(fmt.Sprintf("SELECT * FROM %s WHERE id = %d", name, k))
-		for _, ix := range same("SELECT index_name, MIN(column_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = '" + name + "' AND index_name <> 'PRIMARY' AND index_type <> 'FULLTEXT' GROUP BY 1 ORDER BY 1") {
+		for _, ix := range same("SELECT index_name, MIN(column_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = '" + name + "' AND index_name <> 'PRIMARY' AND index_type = 'BTREE' GROUP BY 1 ORDER BY 1") {
 			ix, col, _ := strings.Cut(ix, "|")
 			same(fmt.Sprintf("SELECT %s, id FROM %s FORCE INDEX (%s) WHERE %[1]s IS NOT NULL ORDER BY %[1]s, id", col, name, ix))
 			same(fmt.Sprintf("SELECT * FROM %s FORCE INDEX (%s) WHERE %s >= %d ORDER BY %[3]s DESC, id DESC LIMIT 5", name, ix, col, k))
 		}
 	}
 	checkAll(t, w.of, "d")
+}
+
+func smallVector(r *rand.Rand) string {
+	return fmt.Sprintf("TO_VECTOR('[%d,%d,%d,%d]')", r.IntN(9), r.IntN(9), r.IntN(9), r.IntN(9))
 }
 
 // change returns a random statement. Its result does not depend on the order of rows.
@@ -340,9 +362,9 @@ func change(r *rand.Rand) string {
 	case n < 25:
 		var vals []string
 		for range 1 + r.IntN(20) {
-			vals = append(vals, fmt.Sprintf("(%d, %d, %d, REPEAT('%c%[4]c%[4]c word%d ', %d))", r.IntN(300), r.IntN(300), r.IntN(1000000), 'a'+r.IntN(26), r.IntN(20), r.IntN(10)))
+			vals = append(vals, fmt.Sprintf("(%d, %d, %d, REPEAT('%c%[4]c%[4]c word%d ', %d), %s)", r.IntN(300), r.IntN(300), r.IntN(1000000), 'a'+r.IntN(26), r.IntN(20), r.IntN(10), smallVector(r)))
 		}
-		return "REPLACE INTO " + table + " (id, n, u, s) VALUES " + strings.Join(vals, ", ")
+		return "REPLACE INTO " + table + " (id, n, u, s, v) VALUES " + strings.Join(vals, ", ")
 	case n < 40:
 		return fmt.Sprintf("UPDATE %s SET n = n + %d WHERE id BETWEEN %d AND %d", table, r.IntN(10), id, id+r.IntN(40))
 	case n < 50:
@@ -351,6 +373,8 @@ func change(r *rand.Rand) string {
 		return fmt.Sprintf("DELETE FROM %s WHERE n BETWEEN %d AND %d", table, id, id+r.IntN(30))
 	case n < 60:
 		return fmt.Sprintf("UPDATE %s SET s = CONCAT(REPEAT('%c', %d), ' word1') WHERE id = %d", table, 'a'+r.IntN(26), 100000+r.IntN(200000), id)
+	case n < 62:
+		return fmt.Sprintf("UPDATE %s SET v = %s WHERE id BETWEEN %d AND %d", table, smallVector(r), id, id+r.IntN(9))
 	case n < 65:
 		return fmt.Sprintf("UPDATE %s SET id = id + 300 WHERE id = %d", table, id)
 	case n < 68:
@@ -360,12 +384,15 @@ func change(r *rand.Rand) string {
 	case n < 74:
 		return "DROP TABLE " + table
 	case n < 82:
-		return "CREATE TABLE " + table + " (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), FULLTEXT KEY words (s))"
+		return "CREATE TABLE " + table + " (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v))"
 	case n < 86:
 		return "CREATE INDEX x" + fmt.Sprint(r.IntN(2)) + " ON " + table + " (n)"
 	case n < 87:
-		return "DROP INDEX words ON " + table
+		return "DROP INDEX " + []string{"words", "near"}[r.IntN(2)] + " ON " + table
 	case n < 88:
+		if r.IntN(2) == 0 {
+			return "CREATE VECTOR INDEX near ON " + table + " (v)"
+		}
 		return "CREATE FULLTEXT INDEX words ON " + table + " (s)"
 	case n < 89:
 		return "DROP INDEX x" + fmt.Sprint(r.IntN(2)) + " ON " + table
@@ -378,7 +405,7 @@ func change(r *rand.Rand) string {
 	case n < 97:
 		return fmt.Sprintf("RENAME TABLE %s TO moved, %s TO %[1]s, moved TO %[2]s", table, "d")
 	default:
-		return "INSERT IGNORE INTO " + table + " (id, n, u) SELECT id + 1, n, u + 1 FROM " + []string{"a", "b", "c", "d"}[r.IntN(4)]
+		return "INSERT IGNORE INTO " + table + " (id, n, u, v) SELECT id + 1, n, u + 1, v FROM " + []string{"a", "b", "c", "d"}[r.IntN(4)]
 	}
 }
 
@@ -401,7 +428,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 			t.Cleanup(func() { real.Close() })
 			main := newTwin(t, fmt.Sprint(part), real, system)
 			for _, name := range []string{"a", "b", "c", "d"} {
-				main.do(t, "CREATE TABLE "+name+" (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), KEY x0 (n), FULLTEXT KEY words (s))")
+				main.do(t, "CREATE TABLE "+name+" (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), KEY x0 (n), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v))")
 			}
 			for range 30 {
 				main.do(t, change(r))

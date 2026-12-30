@@ -474,7 +474,7 @@ func defineTextFunctions() {
 				if f < 0 || a[0].IsNull() {
 					return store.Value{}, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "sleep.")
 				}
-				if e.tx != nil {
+				if e.tx != nil && !e.tx.Lasts() {
 					f = min(f, 4) // a transaction does not live longer than 5
 				}
 				i := e.session.interrupt.Load()

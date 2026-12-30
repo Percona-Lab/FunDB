@@ -223,7 +223,8 @@ func init() {
 // isFunction reports whether FunDB has a built-in function of that name.
 func isFunction(name string) bool {
 	_, known := functions[name]
-	return known || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
+	_, ofVectors := vectorFunctions[name]
+	return known || ofVectors || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
 }
 
 func init() { // the table refers to functions that refer to it
@@ -840,6 +841,10 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
 	if fromMariaDB[name] {
 		return s.another(name, x)
+	}
+	if _, known := vectorFunctions[name]; known {
+		e, err := s.vectorFunction(name, x)
+		return e, true, err
 	}
 	switch name {
 	case "aes_encrypt", "aes_decrypt":

@@ -9,7 +9,7 @@ license: Apache-2.0
 FunDB speaks MySQL's protocol. Use the ordinary MySQL (or MariaDB) driver and ORM of the language; there is no special client. It is an early version, not for production.
 What is different comes from FoundationDB below it. Get these six things right:
 
-1. **A transaction may last 5 seconds** from its first read, and change **10 MB**. So may a single query. Never wait for a user, a message queue or another service inside a transaction.
+1. **A transaction may last 5 seconds** from its first read, and change **10 MB**. So may a single query. Never wait for a user, a message queue or another service inside a transaction. If `SELECT @@fundb_long_transactions` is 1, the 5 seconds do not apply, but the 10 MB do; still keep what changes data short.
 2. **Repeat transactions after error 1213** (also reported at `COMMIT`), and after 1020, which FunDB reports in MariaDB mode if a row was changed since the transaction began to read. It is part of normal work, more often than in InnoDB.
 3. **Give every table a `PRIMARY KEY`**, and spread inserts over it.
 4. **Every query over a large table needs an index.** There is no buffer pool in the server that makes scans cheap; hints like `FORCE INDEX` have no effect.
@@ -47,6 +47,7 @@ def in_transaction(conn, work, attempts=8):
 | Error | What the code should do |
 |---|---|
 | 1213, conflict or deadlock | repeat the whole transaction. "exceeded FoundationDB's 5 second limit" in the text: it was too long; repeating rarely helps |
+| 1412, table definition has changed | a table was altered since the transaction began: repeat the whole transaction |
 | 1205, lock wait timeout | only the statement failed; roll back and repeat, or report it |
 | 1180, "Lost contact during COMMIT" | **it may have been applied.** Look first, or make the transaction safe to repeat: a unique key with an id that the client has chosen |
 | broken connection | connect again; the open transaction is gone. The same doubt as with 1180 if it broke during `COMMIT` |
@@ -80,15 +81,18 @@ If one busy row is unavoidable, change it **last** in the transaction.
 
 * Pages: `WHERE id > ? ORDER BY id LIMIT 50` with the last id seen. `LIMIT 50 OFFSET 100000` reads all it skips.
 * Many rows at once: `INSERT` with 100 to 1,000 rows, below 1 MB. `IN (...)` with many keys is read in parallel and better than one query per key.
+* Files: `LOAD DATA LOCAL INFILE ... COMMIT EVERY AUTO`. Without `COMMIT EVERY` it is one transaction with the limits of one.
 * Several statements that depend on each other cost a round trip each: join, or use `IN`.
 * Large `DELETE` and `UPDATE`: `WHERE id BETWEEN ? AND ?`, one range after another, each with its own commit.
 * `INSERT`, `UPDATE` and `DELETE` can have `RETURNING`, also in the MySQL modes. Sequences (`CREATE SEQUENCE s; SELECT NEXTVAL(s)`), `CREATE OR REPLACE TABLE` and `IF EXISTS` nearly everywhere work too.
   They tie the code to FunDB and MariaDB.
-* Reports over much data have 5 seconds. FunDB uses all cores for them. What takes longer needs a table with totals, or another system fed by replication.
+* Reports over much data have 5 seconds. FunDB uses all cores for them. What takes longer needs a table with totals, `fundb_long_transactions = ON` (global, makes every write more expensive), or another system fed by replication.
 
 There are joins, subqueries, CTEs with recursion, window functions, JSON with `JSON_TABLE`, triggers, views, stored procedures, foreign keys and `CHECK`.
 `FULLTEXT` indexes and `MATCH (a, b) AGAINST ('+word -other "a phrase"' IN BOOLEAN MODE)` work as in InnoDB, with `WITH PARSER ngram` for Chinese and Japanese. For the best first, `ORDER BY MATCH ... DESC LIMIT 20`. Each word of a row is an index entry, so long texts make writes larger.
-There are **no** spatial types, partitions, events, XA, `LOAD DATA`, `INTO OUTFILE` or `HANDLER`. Unknown statements give an error, never a wrong result.
+**Vectors:** `v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine` and `SELECT ... ORDER BY DISTANCE(v, TO_VECTOR('[...]'), 'COSINE') LIMIT 10`. The index is used only for ascending order with a `LIMIT` and its own metric
+(`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Using vector index". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
+There are **no** spatial types, partitions, events, XA, `INTO OUTFILE` or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
 

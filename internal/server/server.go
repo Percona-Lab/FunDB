@@ -29,6 +29,9 @@ type Server struct {
 	// fail, 0 for any size.
 	Memory int64
 
+	// LoadDirectory has the files that LOAD DATA may read on this machine, "" for none.
+	LoadDirectory string
+
 	// Secret encrypts the stored passwords of replication sources, if it is set.
 	Secret []byte
 
@@ -65,6 +68,9 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	for i := range s.protocols {
 		c := store.Compat(i)
 		x := server.NewServerWithAuth(sql.VersionOf(c), 255, s.settings.PluginFor(c), key, tlsConfig, p)
+		if err := x.SetCapability(mysql.CLIENT_LOCAL_FILES); err != nil {
+			return nil, err
+		}
 		if err := x.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
 			return nil, err
 		}
@@ -90,7 +96,7 @@ func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
-	s.settings.Memory = s.Memory
+	s.settings.Memory, s.settings.LoadDirectory = s.Memory, s.LoadDirectory
 	s.settings.Start()
 	s.settings.OpenLog(s.DB)
 	done := make(chan struct{})

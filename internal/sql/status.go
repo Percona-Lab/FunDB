@@ -23,7 +23,7 @@ var counterNames = []string{
 	"Com_create_role", "Com_create_table", "Com_create_trigger", "Com_create_user", "Com_create_view", "Com_dealloc_sql", "Com_delete",
 	"Com_delete_multi", "Com_do", "Com_drop_db", "Com_drop_function", "Com_drop_index", "Com_drop_procedure", "Com_drop_role",
 	"Com_drop_table", "Com_drop_trigger", "Com_drop_user", "Com_drop_view", "Com_execute_sql", "Com_explain_other", "Com_flush", "Com_get_diagnostics",
-	"Com_grant", "Com_insert", "Com_insert_select", "Com_kill", "Com_lock_tables", "Com_optimize", "Com_prepare_sql",
+	"Com_grant", "Com_insert", "Com_insert_select", "Com_kill", "Com_load", "Com_lock_tables", "Com_optimize", "Com_prepare_sql",
 	"Com_release_savepoint", "Com_rename_table", "Com_repair", "Com_replace", "Com_replace_select", "Com_resignal", "Com_revoke",
 	"Com_rollback", "Com_rollback_to_savepoint", "Com_savepoint", "Com_select", "Com_set_option", "Com_signal", "Com_stmt_execute",
 	"Com_stmt_prepare", "Com_truncate", "Com_unlock_tables", "Com_update", "Com_update_multi",
@@ -128,6 +128,8 @@ func statementKind(n ast.StmtNode) string {
 			kind += "_select"
 		}
 		return kind
+	case *ast.LoadDataStmt:
+		return "load"
 	case *ast.UpdateStmt:
 		if x.MultipleTable {
 			return "update_multi"
@@ -249,6 +251,7 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	number("Uptime", int64(time.Since(g.started).Seconds()))
 	if global {
 		s.usageStatus(number)
+		s.longStatus(number)
 	}
 	slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
 	return rows

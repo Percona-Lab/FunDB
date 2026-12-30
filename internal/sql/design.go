@@ -52,6 +52,8 @@ type keyDef struct {
 	fullText  bool
 	parser    string // of a fullText key
 	allWords  bool   // it has stopwords too
+	vector    bool   // it is a VECTOR key, which the parser takes for a fullText one
+	cosine    bool
 	comment   string
 	invisible bool
 }
@@ -60,6 +62,9 @@ func (k *keyDef) options(o *ast.IndexOption) {
 	if o != nil {
 		if k.parser = o.ParserName.O; o.FullTextParser != nil {
 			k.parser = cmp.Or(k.parser, o.FullTextParser.ParserName.O, o.FullTextParser.ParserType.SQLName())
+		}
+		if distance, isVector := strings.CutPrefix(k.parser, vectorMark); isVector {
+			k.vector, k.cosine, k.parser = true, distance == "cosine", distance
 		}
 		k.comment, k.invisible = o.Comment, o.Visibility == ast.IndexVisibilityInvisible
 	}
@@ -242,7 +247,13 @@ func (d *design) addIndex(k keyDef) error {
 	var cols []*store.Column
 	var prefixes []int
 	var err error
-	if k.fullText {
+	if k.vector {
+		c, err := d.vectorColumn(k)
+		if err != nil {
+			return err
+		}
+		cols = []*store.Column{c}
+	} else if k.fullText {
 		for _, p := range k.parts {
 			c := d.find(p.name)
 			if c == nil {
@@ -290,7 +301,10 @@ func (d *design) addIndex(k keyDef) error {
 		}
 	}
 	d.nextIndex++
-	if k.fullText {
+	if k.vector {
+		ix.Vector = &store.VectorIndex{Cosine: k.cosine}
+		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+	} else if k.fullText {
 		ix.Text = &store.TextIndex{Ngram: strings.EqualFold(k.parser, "ngram"), AllWords: k.allWords}
 		if k.parser != "" && !ix.Text.Ngram {
 			return mysql.NewError(1128, "Function '"+k.parser+"' is not defined")
@@ -298,6 +312,30 @@ func (d *design) addIndex(k keyDef) error {
 		d.fullText = append(d.fullText, &indexDesign{ix, cols})
 	} else {
 		d.indexes = append(d.indexes, &indexDesign{ix, cols})
+	}
+	return nil
+}
+
+// vectorColumn finds the column of a VECTOR key.
+func (d *design) vectorColumn(k keyDef) (*store.Column, error) {
+	if len(k.parts) != 1 || k.parts[0].expr != nil {
+		return nil, mysql.NewError(mysql.ER_WRONG_ARGUMENTS, "Incorrect arguments to VECTOR INDEX: it is for one column")
+	}
+	c := d.find(k.parts[0].name)
+	if c == nil {
+		return nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, k.parts[0].name)
+	}
+	return c, checkVectorColumn(c)
+}
+
+func checkVectorColumn(c *store.Column) error {
+	switch {
+	case c.Type != store.VectorType || c.Length == 0:
+		return mysql.NewError(mysql.ER_WRONG_ARGUMENTS, "Incorrect arguments to VECTOR INDEX: column '"+c.Name+"' is not a VECTOR")
+	case !c.NotNull:
+		return mysql.NewError(1252, "All parts of a VECTOR index must be NOT NULL")
+	case c.Generated != "" && !c.Stored:
+		return mysql.NewError(mysql.ER_WRONG_ARGUMENTS, "Incorrect arguments to VECTOR INDEX: column '"+c.Name+"' is a virtual one")
 	}
 	return nil
 }
@@ -341,6 +379,10 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 		switch {
 		case prefixes != nil && prefixes[i] > 0:
 			size += prefixes[i] * charSize(c)
+		case c.Type == store.VectorType && c.Exact:
+			size += 4 * c.Length
+		case c.Type == store.VectorType:
+			return mysql.NewError(6134, "Non-scalar (e.g., vector) column '"+c.Name+"' cannot be used as key.")
 		case c.Type == store.JSONType:
 			return mysql.NewError(3152, "JSON column '"+c.Name+"' supports indexing only via generated columns on a specified JSON path.")
 		case c.Type == store.Text:
@@ -397,6 +439,11 @@ func (d *design) table() (*store.Table, error) {
 		t.ForeignKeys = append(t.ForeignKeys, &def)
 	}
 	for _, ix := range d.fullText {
+		if ix.Vector != nil {
+			if err := checkVectorColumn(ix.columns[0]); err != nil {
+				return nil, err
+			}
+		}
 		def := ix.Index
 		def.Columns = at(ix.columns)
 		t.FullText = append(t.FullText, &def)
@@ -405,6 +452,9 @@ func (d *design) table() (*store.Table, error) {
 	for _, c := range d.columns {
 		if !c.AutoInc || c.Hidden {
 			continue
+		}
+		if c.Type == store.VectorType {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_FIELD_SPEC, c.Name)
 		}
 		if auto != nil || !c.Type.IsInteger() && !c.Type.IsFloat() || c.Default != nil {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)

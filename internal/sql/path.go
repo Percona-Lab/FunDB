@@ -172,7 +172,7 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 			}
 		}
 		return v, op, keyFails
-	case c.Type == store.JSONType:
+	case c.Type == store.JSONType, c.Type == store.VectorType:
 		return v, op, keyFails
 	case c.Type == store.TimeType:
 		if v.IsText() {

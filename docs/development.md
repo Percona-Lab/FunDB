@@ -107,9 +107,11 @@ third_party         the FoundationDB submodule, never changed
 | Building a query | `from.go` (tables, joins), `block.go` (the plan of one SELECT), `views.go`, `cte.go`, `union.go`, `jsontable.go`, `window.go`, `dependency.go` (`ONLY_FULL_GROUP_BY`) |
 | Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |
 | Full-text search | `search.go` (`MATCH` as an expression and as a way to read a table) |
+| Vector search | `vector.go` (the functions, `VECTOR INDEX`), `nearest.go` (`ORDER BY` a distance as a way to read a table) |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
+| `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
@@ -125,11 +127,13 @@ third_party         the FoundationDB submodule, never changed
 | Encoding of rows and index entries | `row.go`, `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
 | Reading and writing rows | `dml.go`: `Scan`, `Batch` |
 | Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
+| Vector search | `vectors.go` (index entries, dividing clusters), `vectorsearch.go` (finding rows, how far to look); the arithmetic is in `internal/vector` |
 | Row locks, moving to a newer version | `lock.go`; savepoints in `savepoint.go` |
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
 | Ids and names | `autoinc.go`, `namelock.go` |
 | FoundationDB's status | `status.go`; `internal/server/foundationdb.go` makes metrics of it |
+| Long transactions | `long.go` (the setting, who needs which history, clearing it), `snapshot.go` (writes it), `lock.go` (moving an old transaction to a new version); reading the history is in `internal/fdb/past.go` |
 | Tenants, snapshots, branches | `tenant.go`, `snapshot.go` (old values of what changes), `branch.go`, `promote.go` (a branch becomes independent), `governor.go` (how fast work in the background may go); reading through several layers of keys is in `internal/fdb/layers.go` |
 | Counting | `uses.go` (per table and index), `usage.go` (work of a tenant) |
 
@@ -235,6 +239,7 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
 | Isolation also against MariaDB | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
+| All reads through the history of long transactions | `FUNDB_TEST_LONG=1 make test`. Slow; tests that depend on the time of things can fail | |
 | The suites of MySQL and MariaDB | [test/mtr](../test/mtr/README.md) | MySQL 9.7, MySQL 8.0, MariaDB 13.1 |
 | WordPress' tests | `test/wordpress/run.sh` | docker |
 | Everything, compared with last time | [`test/regression/run.sh`](../test/regression/README.md) | docker, sysbench |
@@ -246,6 +251,7 @@ What the integration tests in `test` do:
 | `script_test.go` | runs `testdata/*.sql`, one statement per line, and compares with what MySQL answered; `testdata/mariadb/` has the answers of MariaDB, for [what comes from there](mariadb.md) |
 | `engine_test.go`, `mysql_test.go` | the same random statements on FunDB and MySQL; rows, types and tables must be equal |
 | `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
+| `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `account_test.go` | logins, privileges, roles |

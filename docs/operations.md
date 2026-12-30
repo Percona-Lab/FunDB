@@ -15,6 +15,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Sizing](#sizing-and-tuning) ·
 [High availability](#high-availability) ·
 [Changing the cluster](#changing-the-cluster) ·
+[Long transactions](#long-transactions) ·
 [Monitoring](#monitoring) ·
 [Backup](#backup-and-restore) ·
 [Loading data](#loading-data) ·
@@ -168,6 +169,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-auth-plugin` | `caching_sha2_password`, in `mariadb` mode `mysql_native_password` | for new accounts; or `mysql_native_password` for old clients |
 | `-user` | `root` | administrator that is created when there are no accounts yet |
 | `-reset-password` | | gives `-user` the password in `FUNDB_PASSWORD` and all it takes to log in |
+| `-load-directory` | | directory with files for [`LOAD DATA`](#load-data) without `LOCAL` |
 | `-secret-file` | | file with a secret, the same for all servers of a keyspace. It encrypts the stored passwords of [replication](replication.md) sources |
 | `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
@@ -199,6 +201,11 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `max_execution_time` | milliseconds until a `SELECT` is ended |
 | `slow_query_log`, `long_query_time` | log statements that take longer than so many seconds, see [below](#slow-statements). `Slow_queries` counts them in any case |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
+| `fundb_load_commit` | when `LOAD DATA` commits: `OFF` (default) for once at the end, see [LOAD DATA](#load-data) |
+| `fundb_long_transactions` | global, for all servers and lasting: `ON` lets transactions and queries last longer than 5 seconds, `OFF` by default. [Long transactions](#long-transactions) |
+| `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
+| `local_infile` | global: allows `LOAD DATA LOCAL` |
+| `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_statement_time` | the same in seconds, for all statements |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
 | `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
@@ -303,6 +310,48 @@ All servers of a keyspace should have the option: one without it does not see th
 
 Even with `PESSIMISTIC`, applications have to be ready for error 1213, as with InnoDB. There are no locks on ranges, so a row that appears in a range which another
 transaction has read `FOR UPDATE` still is a conflict.
+
+## Long transactions
+
+Transactions and queries end after 5 seconds, because FoundationDB forgets old versions. For most applications that is enough. For reports, dumps and long transactions you can lift this limit:
+
+```sql
+SET GLOBAL fundb_long_transactions = ON;                        -- for all servers, and lasting
+SET GLOBAL fundb_long_transactions_max_history = 50000000000;   -- bytes, 10 GB by default
+```
+
+From then on, FunDB keeps old values itself; [how](architecture.md#long-transactions). It needs a few seconds until servers know, and a transaction that began before is still bound by the 5 seconds.
+Each tenant has the setting for itself, a [branch](#snapshots-and-branches) cannot have it.
+
+**What it costs.** Every write also stores the value that was there before, for at least a minute, and longer as long as a transaction needs it. Measured on one machine with 16 cores and all
+processes on it, 64 connections, 4 tables of 250,000 rows (TPC-C: 10 warehouses, 32 connections):
+
+| | Off | On | |
+|---|---|---|---|
+| point selects per second | 51,200 | 50,300 | -2% |
+| `oltp_read_only`, queries per second | 64,200 | 62,300 | -3% |
+| `oltp_read_write`, queries per second | 46,000 | 39,300 | -15% |
+| `oltp_write_only`, queries per second | 43,100 | 31,100 | -28% |
+| inserts per second | 15,600 | 11,400 | -27% |
+| updates of an indexed column per second | 15,900 | 11,000 | -30% |
+| TPC-C, tpmC | 45,500 | 38,800 | -15% |
+
+So leave it off if nothing needs it. You can also turn it on for the night with the reports; a transaction can use it as soon as the history goes back to its start.
+
+**What it does not change.** A transaction can still write 10 MB at most, and the old values are part of that, so fewer rows fit. See [loading data](#loading-data) for more. Others wait for the row locks of a long transaction until it ends, and the longer it
+takes, the more likely is a [conflict](#symptoms) at the end. Transactions that only read, and queries, conflict with nobody.
+
+* Reads of an old transaction are slower, because each also looks for old values: a single row by one read per minute that has passed since the start. In a test with 32 connections that update, reading
+  a row took 0.6 ms at the start and 1.3 ms after 80 seconds, and a sum over 385,000 rows 89 and 130 ms.
+* If somebody alters a table, transactions that began before get error 1412 when they use it, as with InnoDB.
+* `INSERT ... SELECT` at `READ COMMITTED` does not mind if others change the rows it reads, as in InnoDB. At `REPEATABLE READ`, which makes sure that they are current, a copy of a busy table ends in a conflict.
+* If the history gets larger than the limit, the oldest part goes, and transactions that need it end with error 1213, "needs older data than there is". The log has a warning.
+
+```sql
+SHOW GLOBAL STATUS LIKE 'Fundb_long%';   -- bytes of history, how far it goes back, age of the oldest transaction that lasts
+```
+
+The bytes are an estimate by FoundationDB, and come on top of the size of the database, multiplied by the number of copies.
 
 ## Changing the cluster
 
@@ -656,6 +705,7 @@ scrape_configs:
 | `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process |
 | `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
+| `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
@@ -729,6 +779,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 `Com_select`, `Com_commit` and the like, `Questions`, `Slow_queries`, `Connections`, `Threads_connected`, `Threads_running`, `Bytes_sent`, `Innodb_rows_read`, `Innodb_row_lock_waits`,
 `Innodb_row_lock_time`, `Uptime` and so on mean what they do in MySQL. FunDB's own are `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
 (error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
+With [long transactions](#long-transactions) there are also `Fundb_long_history_bytes`, `Fundb_long_history_seconds` and `Fundb_long_oldest_seconds`, for all servers together.
 
 ### What to watch
 
@@ -745,6 +796,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 | Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
 | Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
+| Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -834,6 +886,9 @@ It also follows every mistake, so it does not replace a backup of an earlier sta
 [README](../README.md#wordpress). Each table is read by queries of its own, which have 5 seconds, so large
 tables fail; and the dump is consistent only if nobody writes. For a consistent backup use FoundationDB's.
 
+With [long transactions](#long-transactions), dumps are consistent and can take longer: `mysqldump --single-transaction --set-gtid-purged=OFF --skip-add-locks --no-tablespaces --column-statistics=0`. In a test, that wrote 809 MB
+in 10 seconds while TPC-C ran with 16 connections, and the database made from it passed all checks of TPC-C.
+
 ### Test it
 
 A backup that was never restored is a hope. Restore into another cluster regularly, start a FunDB there, and compare row counts.
@@ -904,7 +959,7 @@ last `Executed_Gtid_Set`; replication is asynchronous, so the last moments can b
 
 ## Loading data
 
-FunDB has no `LOAD DATA`. Load with `INSERT` statements of many rows each:
+From files with `LOAD DATA`, from programs with `INSERT` statements of many rows each:
 
 * 100 to 1,000 rows per statement, below 1 MB, and several connections at once. This is where most of the speed comes from.
 * Load in the order of the primary key only if you use one connection. With several, let each load another range of keys.
@@ -913,6 +968,39 @@ FunDB has no `LOAD DATA`. Load with `INSERT` statements of many rows each:
   programs that you cannot change; set it back afterwards.
 * Create secondary indexes after loading large tables. `CREATE INDEX` works in small transactions and has no size limit.
 * A dump from MySQL can be read by the `mysql` client. `ENGINE=InnoDB` is accepted. Make it with `--skip-add-locks`.
+  `--net-buffer-length=250000` makes its statements smaller than 1 MB. That helps if one fails with error 1197, as statements with many short rows and several indexes can.
+
+### LOAD DATA
+
+`LOAD DATA [LOCAL] INFILE` works as in MySQL, with all options for fields and lines, `REPLACE` and `IGNORE`, user variables and `SET`. **It is one transaction**: all lines are in the table or, after an
+error, none. So a file has to fit into FoundationDB's limits of 10 MB and 5 seconds (the latter not with [long transactions](#long-transactions)), or it fails with error 1197 or 1213 and changes nothing.
+
+For larger files, say when to commit. That comes last in the statement:
+
+```sql
+LOAD DATA LOCAL INFILE 'orders.csv' INTO TABLE orders FIELDS TERMINATED BY ',' IGNORE 1 LINES COMMIT EVERY AUTO;
+```
+
+| | Commits |
+|---|---|
+| `COMMIT EVERY AUTO` | in parts whose size FunDB finds by trying what is fastest on this cluster |
+| `COMMIT EVERY 10000 ROWS` | at the latest after so many lines |
+| `COMMIT EVERY 2 SECONDS` | at the latest after about this time, also what a slow client has sent until then. Parts last 4 seconds at most, because of FoundationDB's limit |
+| `COMMIT EVERY 10000 ROWS OR 2 SECONDS` | what comes first |
+
+If a part turns out to be too large for a transaction, FunDB repeats it with half the lines.
+
+After an error, the parts before stay in the table. The message tells how to go on: `...; the first 18000 lines are committed, IGNORE 18000 LINES goes on after them`. With `IGNORE` or `REPLACE` and a primary key you can as
+well load the whole file again. If the connection is lost, nobody gets the message, so that is then the way.
+
+For programs that write their own statements, `SET fundb_load_commit = 'AUTO'`, or `'10000 ROWS OR 2 SECONDS'`, is the same as the clause, and `OFF` is the default. It does not count within
+`BEGIN ... COMMIT`, where a load is a part of the transaction, and where the clause is an error (1179). With `fundb_bulk_load = ON`, `AUTO` is the default.
+
+* `LOCAL` sends a file of the client. Both sides have to allow it: `SET GLOBAL local_infile = ON` on the server (in `mariadb` mode it is on), and for example `mysql --local-infile=1`. As in MySQL, `LOCAL` implies
+  `IGNORE`: what does not fit is adjusted, duplicates are left out, and there are warnings.
+* Without `LOCAL`, the file is on the machine of the server that you are connected to, in the directory of `-load-directory`, which `@@secure_file_priv` shows. That needs the privilege `FILE`. Tenants cannot use it.
+* Files are in `utf8mb4`; `CHARACTER SET` can be `latin1`, `ascii` or `binary` too. Fields of fixed widths are not supported.
+* On one machine with 16 cores and one FoundationDB process, `COMMIT EVERY AUTO` loaded 65,000 short rows per second over one connection.
 
 ## Schema changes
 
@@ -920,7 +1008,7 @@ FunDB has no `LOAD DATA`. Load with `INSERT` statements of many rows each:
 |---|---|---|
 | `CREATE`, `DROP`, `TRUNCATE`, `RENAME TABLE` | milliseconds, whatever the size | writing transactions that use the table fail with 1213; single statements repeat themselves |
 | Add, drop, rename or move a column | milliseconds | the same |
-| `CREATE INDEX`, `ADD KEY`, `ADD FULLTEXT KEY` | grows with the table; for `FULLTEXT` with the number of words | none; reading and writing go on |
+| `CREATE INDEX`, `ADD KEY`, `ADD FULLTEXT KEY`, `ADD VECTOR INDEX` | grows with the table; for `FULLTEXT` with the number of words | none; reading and writing go on |
 | Change a type, the primary key or whatever else needs new rows | grows with the table | reading and writing go on. At the end writers wait for some milliseconds |
 
 `FULLTEXT` indexes from versions of FunDB that could not search are not built. `MATCH` then fails with error 1191, and `ALTER TABLE t FORCE` builds them.
@@ -979,12 +1067,14 @@ FunDB is down between 4 and 5. FoundationDB's
 |---|---|---|
 | 1020, "Record has changed since last read" | with `innodb_snapshot_isolation`, another transaction changed a row since this one began to read | run the transaction again |
 | 1213, "Deadlock found" | another transaction changed what this one relied on, or two waited for each other | run the transaction again. Frequent? See below |
-| 1213, "exceeded FoundationDB's 5 second limit" | the transaction or query took too long | shorter transactions; an index; more cores |
+| 1213, "exceeded FoundationDB's 5 second limit" | the transaction or query took too long | shorter transactions; an index; more cores; [long transactions](#long-transactions) |
+| 1213, "needs older data than there is" | a [long transaction](#long-transactions) needed old values that are gone, or began before the setting was on | a larger `fundb_long_transactions_max_history`; begin again |
+| 1412, "Table definition has changed" | another session altered a table that this transaction reads | run the transaction again |
 | 1205 | a row lock was not free within `innodb_lock_wait_timeout`, or FoundationDB did not answer for 30 seconds | find who holds it, see below; look at `fdbcli --exec status` |
 | 1105, "FoundationDB error code 1031" | FoundationDB did not answer for 30 seconds, for example while logging in | is the cluster up? `fdbcli --exec status` |
 | 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
-| 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, or `fundb_bulk_load` for loading |
+| 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, or [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load` |
 | 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
 | 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |
@@ -997,11 +1087,11 @@ FunDB is down between 4 and 5. FoundationDB's
 ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last long? Every second adds conflicts.
 
 **Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
-seconds and can no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
+seconds. Without [long transactions](#long-transactions) it can then no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
 
 **A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
 `rows` far from the truth? `ANALYZE TABLE` takes a new sample. "Using parallel workers" is missing although the query is large? A stored function, `FOR UPDATE` or
-a user variable prevents it. `FORCE INDEX` and other hints are accepted but have no effect, except `STRAIGHT_JOIN`, which fixes the order of joins. If it reads most of a very large table by design, no setting helps: keep a table with totals.
+a user variable prevents it. `FORCE INDEX` and other hints are accepted but have no effect, except `STRAIGHT_JOIN`, which fixes the order of joins. If it reads most of a very large table by design, keep a table with totals, or turn on [long transactions](#long-transactions).
 
 **Everything is slow.** `fdbcli --exec status` first. "Moving data" after a failure or a large load is normal and passes. Look at the CPU of the processes, then at the
 threads of `fundb`.

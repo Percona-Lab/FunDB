@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -330,7 +331,8 @@ var columnTypes = map[byte]store.ColumnType{
 	pmysql.TypeNewDecimal: store.DecimalType, pmysql.TypeDatetime: store.DatetimeType, pmysql.TypeTimestamp: store.TimestampType,
 	pmysql.TypeDuration: store.TimeType, pmysql.TypeYear: store.YearType, pmysql.TypeBit: store.BitType,
 	pmysql.TypeEnum: store.EnumType, pmysql.TypeSet: store.SetType, pmysql.TypeJSON: store.JSONType,
-	pmysql.TypeDate: store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
+	pmysql.TypeTiDBVectorFloat32: store.VectorType,
+	pmysql.TypeDate:              store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
 }
 
 // textSizes are the lengths of the TEXT types in bytes.
@@ -616,6 +618,10 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if fill == nil {
 		return ok(0, 0), nil
 	}
+	if x.TemporaryKeyword == ast.TemporaryNone {
+		s.filling = x.Table
+		defer func() { s.filling = nil }()
+	}
 	res, err := s.dml(&statement{node: fill, tables: true, schema: s.schema, names: s.names}, s.bound, false)
 	if x.TemporaryKeyword == ast.TemporaryNone {
 		if e := s.endTxn(err == nil); err == nil {
@@ -727,7 +733,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			continue
 		}
 		key, isPrimary, err := constraint(k)
-		key.allWords = !s.isOn("innodb_ft_enable_stopword")
+		s.completeKey(&key)
 		switch {
 		case err != nil:
 			return nil, err
@@ -948,6 +954,18 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
 	case typ == store.JSONType:
+	case typ == store.VectorType:
+		if c.Length, c.Exact = t.GetFlen(), s.maria(); c.Length < 0 && s.maria() {
+			return fail(syntaxError(")"))
+		} else if c.Length < 0 {
+			c.Length = 2048
+		}
+		switch {
+		case c.Length > maxDimensions && s.maria():
+			return fail(mysql.NewDefaultError(mysql.ER_TOO_BIG_FIELDLENGTH, c.Name, maxDimensions))
+		case c.Length > maxDimensions:
+			return fail(mysql.NewError(6137, fmt.Sprintf("Data size (%d Bytes, %d dimensions) exceeds VECTOR max (%d Bytes, %d dimensions) for column: '%s'", 4*c.Length, c.Length, 4*maxDimensions, maxDimensions, c.Name)))
+		}
 	case typ.IsList():
 		c.Members = slices.Clone(t.GetElems())
 		if limit := 64; typ == store.SetType && len(c.Members) > limit {
@@ -1210,6 +1228,9 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			c.DefaultExpr = expressionText(ast.NewValueExpr(v.String(), "", ""))
 			return nil
 		}
+		if c.Type == store.VectorType && !s.maria() {
+			return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
+		}
 		if c.Type == store.Text || c.Type == store.JSONType {
 			if s.modes.strict || v.String() != "" {
 				return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
@@ -1261,8 +1282,9 @@ func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts, fullText: x.KeyType == ast.IndexKeyTypeFulltext, allWords: !s.isOn("innodb_ft_enable_stopword")}
+	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts, fullText: x.KeyType == ast.IndexKeyTypeFulltext}
 	k.options(x.IndexOption)
+	s.completeKey(&k)
 	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) { // needs a column of its own
 		return s.alterKeys(x.Table, []keyDef{k})
 	}

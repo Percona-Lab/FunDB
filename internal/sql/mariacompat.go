@@ -47,6 +47,10 @@ func inMariaDB(err error) error {
 		return give(my.Code, my.State, strings.Replace(my.Message, "your MySQL server version", "your MariaDB server version", 1))
 	case mysql.ER_BAD_FIELD_ERROR, mysql.ER_NON_UNIQ_ERROR:
 		return give(my.Code, my.State, clauses.Replace(my.Message))
+	case mysql.ER_OPTION_PREVENTS_STATEMENT:
+		return give(my.Code, my.State, strings.Replace(my.Message, "The MySQL server", "The MariaDB server", 1))
+	case 3948:
+		return give(4166, "HY000", "The used command is not allowed because the MariaDB server or client has disabled the local infile capability")
 	case 3821, 3940:
 		return give(mysql.ER_CANT_DROP_FIELD_OR_KEY, "42000", "Can't DROP CONSTRAINT "+name(0)+"; check that it exists")
 	case 3730:
@@ -204,7 +208,7 @@ func mariaVariables() {
 		}
 	}
 	for name, value := range map[string]string{"old_mode": "", "note_verbosity": "basic,explain", "character_set_collations": "utf8mb4=utf8mb4_uca1400_ai_ci",
-		"histogram_type": "JSON_HB", "use_stat_tables": "PREFERABLY_FOR_QUERIES", "alter_algorithm": "DEFAULT", "log_slow_verbosity": "", "default_regex_flags": "", "query_cache_type": "OFF"} {
+		"histogram_type": "JSON_HB", "use_stat_tables": "PREFERABLY_FOR_QUERIES", "alter_algorithm": "DEFAULT", "log_slow_verbosity": "", "default_regex_flags": "", "query_cache_type": "OFF", defaultDistance: "euclidean"} {
 		add(name, sysVar{value: store.StringValue(value)})
 	}
 	for name, value := range map[string]uint64{"histogram_size": 254, "optimizer_use_condition_selectivity": 4, "optimizer_selectivity_sampling_limit": 100, "optimizer_max_sel_args": 16000,
@@ -212,7 +216,8 @@ func mariaVariables() {
 		"max_recursive_iterations": 1000, "analyze_max_length": math.MaxUint32, "column_compression_threshold": 100, "log_slow_rate_limit": 1, "progress_report_time": 5, "query_cache_size": 0,
 		"query_cache_limit": 1048576, "query_cache_min_res_unit": 4096, "rowid_merge_buff_size": 8388608, "tmp_memory_table_size": 16777216, "tmp_disk_table_size": math.MaxUint64,
 		"mrr_buffer_size": 262144, "max_session_mem_used": math.MaxInt64, "max_open_cursors": 50, "innodb_stats_persistent_sample_pages": 20, "myisam_sort_buffer_size": 134216704, "myisam_repair_threads": 1,
-		"idle_transaction_timeout": 0, "idle_readonly_transaction_timeout": 0, "idle_write_transaction_timeout": 0, "gtid_domain_id": 0, "max_password_errors": math.MaxUint32, "max_delayed_threads": 20, "binlog_commit_wait_count": 0, "binlog_commit_wait_usec": 100000} {
+		"idle_transaction_timeout": 0, "idle_readonly_transaction_timeout": 0, "idle_write_transaction_timeout": 0, "gtid_domain_id": 0, "max_password_errors": math.MaxUint32, "max_delayed_threads": 20, "binlog_commit_wait_count": 0, "binlog_commit_wait_usec": 100000,
+		"mhnsw_default_m": 6, "mhnsw_ef_search": 20, "mhnsw_max_cache_size": 16777216} {
 		add(name, sysVar{value: plainNumber(value), kind: 'n', high: math.MaxUint64})
 	}
 	for name, on := range map[string]uint64{"check_constraint_checks": 1, "query_cache_wlock_invalidate": 0, "binlog_annotate_row_events": 1, "log_slow_query": 0, "innodb_stats_persistent": 1, "old_passwords": 0} {

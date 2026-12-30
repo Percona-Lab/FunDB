@@ -171,7 +171,7 @@ func mariaCuts(t tokens) []cut {
 			replace(i+2, i+6, "`"+optionalMark+strings.ReplaceAll(t.list[i+5].name(), "`", "``")+"`")
 		case t.at(i, "ADD", "PRIMARY", "KEY", "IF", "NOT", "EXISTS"):
 			replace(i, i+6, "ADD CONSTRAINT `"+optionalMark+"` PRIMARY KEY")
-		case t.at(i, "ADD", "UNIQUE"), t.at(i, "ADD", "FOREIGN", "KEY"):
+		case t.at(i, "ADD", "UNIQUE"), t.at(i, "ADD", "FULLTEXT"), t.at(i, "ADD", "VECTOR"), t.at(i, "ADD", "FOREIGN", "KEY"):
 			for j += 2; !t.at(j, "IF", "NOT", "EXISTS") && j < i+3; j++ {
 			}
 			if !t.at(j, "IF", "NOT", "EXISTS") || j+3 >= len(t.list) {

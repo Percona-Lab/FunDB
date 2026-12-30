@@ -63,6 +63,10 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 		return err
 	}
 	switch st.node.(type) {
+	case *ast.LoadDataStmt:
+		if !s.maria() {
+			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+		}
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *custom:
 		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 	}

@@ -33,6 +33,7 @@ type transaction struct {
 	*core
 	forgotten runtime.Cleanup
 	under     *under // nil without layers
+	past      *Past  // nil if the transaction ends after five seconds
 }
 
 // core is what the C library has. Its results do not refer to the transaction, or
@@ -59,6 +60,9 @@ func (d Database) CreateTransaction() (Transaction, error) {
 func (t Transaction) Cancel() {
 	t.forgotten.Stop()
 	t.end()
+	if t.past != nil {
+		t.past.end()
+	}
 }
 
 func (c *core) end() {
@@ -130,6 +134,9 @@ func (t *transaction) get(key Key, snapshot bool) FutureByteSlice {
 	if suffix, sums, covered := t.suffix(key); covered {
 		return t.layered(suffix, sums, snapshot)
 	}
+	if t.past != nil {
+		return t.past.get(t, key, snapshot)
+	}
 	return t.read(key, snapshot)
 }
 
@@ -144,7 +151,14 @@ func (t Transaction) Get(key KeyConvertible) FutureByteSlice { return t.get(key.
 
 // GetReadVersion returns the version that the transaction reads.
 func (t Transaction) GetReadVersion() FutureInt64 {
-	return ask(t.transaction, takeInt64, func(p *C.FDBTransaction) *C.FDBFuture { return C.fdb_transaction_get_read_version(p) })
+	if t.past != nil {
+		return t.past.started()
+	}
+	return t.readVersion()
+}
+
+func (t *transaction) readVersion() FutureInt64 {
+	return ask(t, takeInt64, func(p *C.FDBTransaction) *C.FDBFuture { return C.fdb_transaction_get_read_version(p) })
 }
 
 // SetReadVersion has it read a version that is known already.
@@ -181,6 +195,9 @@ func (t Transaction) OnError(err Error) FutureNil {
 func (t Transaction) Set(key KeyConvertible, value []byte) {
 	k := key.FDBKey()
 	t.noteSet(k)
+	if t.past != nil {
+		t.past.note(k, append([]byte{}, value...))
+	}
 	t.set(k, value)
 }
 
@@ -194,6 +211,9 @@ func (t *transaction) set(k Key, value []byte) {
 func (t Transaction) Clear(key KeyConvertible) {
 	k := key.FDBKey()
 	t.noteClear(k)
+	if t.past != nil {
+		t.past.note(k, nil)
+	}
 	t.clear(k)
 }
 
@@ -248,6 +268,15 @@ func (t Transaction) SetVersionstampedKey(key KeyConvertible, value []byte) {
 	t.atomic(C.FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_KEY, key, value)
 }
 
+// SetPast does the same for a key from PastKey. As no transaction relies on one, it is no
+// conflict, which would count for the size of the transaction.
+func (t Transaction) SetPast(key Key, value []byte) {
+	t.change(func(p *C.FDBTransaction) {
+		C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_NEXT_WRITE_NO_WRITE_CONFLICT_RANGE, nil, 0)
+		C.fdb_transaction_atomic_op(p, pointer(key), C.int(len(key)), pointer(value), C.int(len(value)), C.FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_KEY)
+	})
+}
+
 // SetVersionstampedValue puts the version of the commit into the value.
 func (t Transaction) SetVersionstampedValue(key KeyConvertible, value []byte) {
 	t.atomic(C.FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_VALUE, key, value)
@@ -259,7 +288,11 @@ func (t Transaction) conflict(kind C.FDBConflictRangeType, begin, end Key) error
 	if t.ptr == nil {
 		return Error{Code: errCancelled}
 	}
-	return check(C.fdb_transaction_add_conflict_range(t.ptr, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)), kind))
+	err := check(C.fdb_transaction_add_conflict_range(t.ptr, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)), kind))
+	if t.past != nil && gone(err) {
+		return nil // it cannot commit any more
+	}
+	return err
 }
 
 // AddReadConflictRange has the commit fail if somebody changes the range.

@@ -67,6 +67,8 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 			}
 		}
 		return x.run(s, binary)
+	case *ast.LoadDataStmt:
+		return s.loadData(x)
 	case *ast.CallStmt:
 		return s.call(x)
 	case *ast.KillStmt:
@@ -313,6 +315,10 @@ func (s *Session) createTableText(t *store.Table) string {
 		lines = append(lines, l)
 	}
 	for _, ix := range t.FullText {
+		if ix.Vector != nil {
+			lines = append(lines, s.vectorKeyText(ix, t.Columns[ix.Columns[0]]))
+			continue
+		}
 		l := "  FULLTEXT KEY " + quoteName(ix.Name) + " " + names(nil, ix.Columns)
 		if ix.Text != nil && ix.Text.Ngram {
 			l += " /*!50100 WITH PARSER `ngram` */ "

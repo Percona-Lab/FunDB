@@ -107,6 +107,10 @@ type expr struct {
 	up *expr
 	// search is set for a MATCH.
 	search *search
+	// distance is set for the distance between vectors.
+	distance *distance
+	// within is set for a limit on it.
+	within *within
 	// semi is set for a subquery that can become a join.
 	semi *semi
 }
@@ -159,6 +163,8 @@ type scope struct {
 	*planner
 	block *block
 	outer *scope
+	// around is the expression that has the one being compiled as an operand.
+	around ast.ExprNode
 	// implying is set while conditions are compiled a second time.
 	implying bool
 	clause   string // for error messages
@@ -402,9 +408,21 @@ func (s *scope) compileAll(list []ast.ExprNode) ([]*expr, error) {
 }
 
 func (s *scope) compile(n ast.ExprNode) (*expr, error) {
-	switch x := n.(type) {
-	case *ast.ParenthesesExpr:
+	if x, isParentheses := n.(*ast.ParenthesesExpr); isParentheses {
 		return s.compile(x.Expr)
+	}
+	outer := s.around
+	s.around = n
+	e, err := s.compileOne(n)
+	s.around = outer
+	if err == nil && outer != nil && e.isVector() {
+		err = s.checkVector(outer, e)
+	}
+	return e, err
+}
+
+func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
+	switch x := n.(type) {
 	case *ast.ColumnNameExpr:
 		return s.column(x.Name)
 	case *driver.ParamMarkerExpr:
@@ -672,7 +690,9 @@ func comparison(op opcode.Op, l, r *expr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return compared(op, l, r), nil
+	e := compared(op, l, r)
+	e.within = withinOf(op, l, r)
+	return e, nil
 }
 
 // compared compares two operands of the same collation.
@@ -979,6 +999,11 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 		if len(l) != len(r) {
 			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(l))
 		}
+		for i := range l {
+			if err := s.checkCompared(x.Op, l[i], r[i]); err != nil {
+				return nil, err
+			}
+		}
 		return compareRows(x.Op, l, r)
 	}
 	v, err := s.compileAll([]ast.ExprNode{x.L, x.R})
@@ -1152,6 +1177,13 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 			return nil, nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(left))
 		}
 		list = append(list, r)
+	}
+	for _, r := range list {
+		for i := range r {
+			if err := s.checkCompared(opcode.EQ, left[i], r[i]); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return left, list, nil
 }
@@ -1584,6 +1616,10 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		e := f.compile(args)
 		if e.called == "" && e.known == nil && !slices.Contains(args, e) {
 			e.called = name
+		}
+		if name == "sleep" && (s.clause == "where clause" || s.clause == "on clause") {
+			e.deps |= perRow
+			s.calls = true
 		}
 		return s.connected(narrowed(name, args, e), args), nil
 	}

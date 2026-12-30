@@ -117,6 +117,10 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	}
 	if b.grouped {
 		err = r.groups(possible, out)
+	} else if rows, found, e := r.nearestRows(limit + offset); possible && (found || e != nil) {
+		if err = e; err == nil {
+			err = r.near(rows, out.add)
+		}
 	} else if possible {
 		var pieces []piece
 		var several bool

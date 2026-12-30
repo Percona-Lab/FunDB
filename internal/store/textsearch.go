@@ -582,7 +582,7 @@ func (s *textSearch) contains(row Row, ph *textPhrase) bool {
 	return false
 }
 
-func (s *textSearch) view() (fdb.Snapshot, error) { return s.tx.view(s.locking) }
+func (s *textSearch) view() (fdb.Snapshot, error) { return s.tx.view(s.tab, s.locking) }
 
 // rows reads the rows with the given primary keys. One that is not there is nil.
 func (s *textSearch) rows(keys []string) ([]Row, error) {

@@ -31,9 +31,9 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 386 | 91.6% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 348 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.0% | 95.2% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.

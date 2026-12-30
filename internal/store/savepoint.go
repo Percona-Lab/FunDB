@@ -26,6 +26,7 @@ func (t *Txn) RollbackTo(m Mark) error {
 	if err != nil {
 		return err
 	}
+	t.extend(tr)
 	defer tr.Cancel()
 	stored := map[string]fdb.FutureByteSlice{}
 	for _, w := range t.log[m.log:] {
@@ -74,6 +75,7 @@ func (t *Txn) undoSnapshot(m Mark) error {
 	if err != nil {
 		return err
 	}
+	t.extend(tr)
 	defer tr.Cancel()
 	before := map[string]Row{}
 	for _, c := range t.changes[:m.changes] {
@@ -137,7 +139,7 @@ func (t *Txn) Renew() error {
 	t.plain = false
 	if t.split {
 		t.snap.Cancel()
-		t.split, t.behind = false, nil
+		t.split, t.behind, t.snapCatalog = false, nil, nil
 	}
 	return t.Refresh()
 }

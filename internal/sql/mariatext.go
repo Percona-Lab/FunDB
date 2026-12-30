@@ -252,11 +252,21 @@ func (d *design) foreignPrefix() string {
 // forMySQL returns t with names of constraints that are unique in a schema, as
 // MySQL needs them. MariaDB's are unique in a table.
 func forMySQL(t *store.Table) *store.Table {
-	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 {
+	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
+	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, func(c *store.Column) bool { return c.Exact }) {
 		return t
 	}
 	out := *t
 	out.Checks, out.ForeignKeys = nil, nil
+	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
+	out.Columns = slices.Clone(t.Columns)
+	for i, c := range t.Columns {
+		if c.Exact && c.Default != nil { // rows in the log have all values
+			own := *c
+			own.Default = nil
+			out.Columns[i] = &own
+		}
+	}
 	for _, k := range t.Checks {
 		own := *k
 		if n, isNumbered := strings.CutPrefix(k.Name, constraintPrefix); isNumbered {

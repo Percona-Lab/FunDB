@@ -198,25 +198,34 @@ func (ix *Index) wordKey(weight, rest []byte) []byte {
 	return append(append(slices.Clip(ix.prefix), tuple.Tuple{weight}.Pack()...), rest...)
 }
 
-// everyIndex returns the indexes of t, including those for text.
+// built is false for a FULLTEXT index from before FunDB built them.
+func (ix *Index) built() bool { return ix.Text != nil || ix.Vector != nil }
+
+// everyIndex returns the indexes of t, including those for text and vectors.
 func (t *Table) everyIndex() []*Index {
 	if len(t.FullText) == 0 {
 		return t.Indexes
 	}
 	all := slices.Clone(t.Indexes)
 	for _, ix := range t.FullText {
-		if ix.Text != nil { // else it is from before they were built
+		if ix.built() {
 			all = append(all, ix)
 		}
 	}
 	return all
 }
 
-// entries calls fn for every entry of row in ix. The value of one that has none is nil.
+// entries calls fn for every entry of row in ix that a statement writes. The value of one that has none is nil.
 func (t *Table) entries(ix *Index, row Row, fn func(k fdb.Key, v []byte)) {
 	if ix.Text != nil {
 		for k, v := range t.textEntries(ix, row) {
 			fn(fdb.Key(k), v)
+		}
+		return
+	}
+	if ix.Vector != nil {
+		if k, v := t.vectorEntry(ix, row); k != nil {
+			fn(k, v)
 		}
 		return
 	}
@@ -248,6 +257,8 @@ func (b *Batch) putTexts(tab *Table, old, row Row) {
 	for _, ix := range tab.FullText {
 		if ix.Text != nil {
 			b.putText(tab, ix, old, row)
+		} else if ix.Vector != nil {
+			b.putVector(tab, ix, old, row)
 		}
 	}
 }

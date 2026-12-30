@@ -14,6 +14,7 @@ import (
 	_ "net/http/pprof" // served only with -debug-listen
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"runtime/metrics"
 	"strconv"
@@ -50,6 +51,7 @@ func run() error {
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
 	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
+	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL; tenants cannot use it (default none)")
 	secret := flag.String("secret-file", "", "file with a secret, the same for all servers of a keyspace; encrypts the stored passwords of replication sources")
 	peerListen := flag.String("peer-listen", "", "address for other servers of the keyspace, with which this one then shares row locks (default off)")
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
@@ -125,6 +127,11 @@ func run() error {
 	s, err := serverFor(db)
 	if err != nil {
 		return err
+	}
+	if *loads != "" {
+		if s.LoadDirectory, err = filepath.Abs(*loads); err != nil {
+			return err
+		}
 	}
 	c, err := db.Current()
 	if err != nil {

@@ -736,6 +736,8 @@ func typeRow(col *store.Column) []any {
 		chars = columnType(col).length
 		bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
 	case col.Type == store.JSONType:
+	case col.Type == store.VectorType:
+		chars, bytes = 4*col.Length, 4*col.Length
 	case col.Type == store.BitType:
 		precision = col.Length
 	case col.Type == store.YearType:

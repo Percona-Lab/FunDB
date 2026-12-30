@@ -28,12 +28,14 @@ type Settings struct {
 	locks  tableLocks
 	// Memory is how large the heap may be before statements that need more
 	// fail, 0 for any size.
-	Memory     int64
-	sessions   sessions
-	compat     atomic.Uint32 // store.Compat, see Compat
-	counters   *status       // see status
-	statusOnce sync.Once
-	shapes     shapes
+	Memory int64
+	// LoadDirectory has the files for LOAD DATA without LOCAL, "" if there are none.
+	LoadDirectory string
+	sessions      sessions
+	compat        atomic.Uint32 // store.Compat, see Compat
+	counters      *status       // see status
+	statusOnce    sync.Once
+	shapes        shapes
 	// AuthPlugin is how new accounts log in unless they say it, "" for what is
 	// usual in the compatibility mode.
 	AuthPlugin string
@@ -183,6 +185,11 @@ func init() {
 		sysVars[n] = &sysVar{scope: 's', kind: 'n', fixed: true}
 	}
 	text(lockMode, "PESSIMISTIC")
+	flag(0, "local_infile") // on in MariaDB
+	sysVars["local_infile"].scope = 'g'
+	fixed("secure_file_priv", store.Value{})
+	sysVars["secure_file_priv"].scope = 'g'
+	text(loadCommit, "OFF")
 	sysVars[bulkLoad] = &sysVar{value: store.IntValue(0), kind: 'b'}
 
 	flag(0, `session_track_state_change xa_detach_on_prepare global_connection_memory_tracking
@@ -207,6 +214,9 @@ func init() {
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
 	text(compatMode, store.MySQL97.String())
+	flag(0, longTransactions)
+	count(longHistory, store.DefaultMaxHistory, 1<<20, math.MaxInt64)
+	sysVars[longTransactions].scope, sysVars[longHistory].scope = 'g', 'g'
 	count("binlog_expire_logs_seconds", store.DefaultLogExpire, 0, math.MaxUint32)
 	fixed("log_bin", store.IntValue(0))
 	fixed("binlog_checksum", str("CRC32"))
@@ -281,6 +291,8 @@ func init() {
 		fixed(n, store.Value{})
 	}
 	fixed("ngram_token_size", store.IntValue(store.NgramSize))
+	recall, _ := store.ParseDecimal("0.95")
+	sysVars[vectorRecall] = &sysVar{value: recall, kind: 'f'}
 	fixed("enable_cascade_triggers", store.IntValue(0))
 	sysVars["enable_cascade_triggers"].in = []store.Compat{store.MySQL97}
 	fixed("default_authentication_plugin", str(mysql.AUTH_CACHING_SHA2_PASSWORD))
@@ -305,6 +317,11 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 		return store.Value{}, mysql.NewDefaultError(mysql.ER_UNKNOWN_SYSTEM_VARIABLE, name)
 	}
 	switch name {
+	case "secure_file_priv":
+		if s.global.LoadDirectory != "" {
+			return store.StringValue(s.global.LoadDirectory), nil
+		}
+		return store.Value{}, nil
 	case "gtid_executed":
 		text, err := s.executedGTIDs()
 		return store.StringValue(text), err
@@ -313,6 +330,8 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 		return store.StringValue(text), err
 	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
+	case longTransactions, longHistory:
+		return s.longSetting(name)
 	case compatMode:
 		c, err := s.db.Compat()
 		return store.StringValue(c.String()), toMySQL(err)
@@ -592,6 +611,15 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		}
 		val = store.StringValue(blockModes[i])
 	}
+	if x := val.Float(); name == vectorRecall && (x <= 0 || x > 1) ||
+		name == defaultDistance && !strings.EqualFold(val.String(), "euclidean") && !strings.EqualFold(val.String(), "cosine") {
+		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+	}
+	if name == loadCommit {
+		if _, err := s.loadPartsOf(val.String()); err != nil {
+			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+		}
+	}
 	switch name {
 	case "gtid_purged":
 		return s.purge(val.String())
@@ -636,6 +664,8 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 	switch name {
 	case compatMode:
 		return s.setCompat(val.String())
+	case longTransactions, longHistory:
+		return s.setLong(name, val)
 	case binlogMode:
 		return s.switchBinlog(strings.ToUpper(val.String()))
 	case "binlog_expire_logs_seconds":

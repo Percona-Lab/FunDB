@@ -28,6 +28,7 @@ type Metrics struct {
 	reports recent[[]store.TenantReport]
 	// snapshots are those of the operator's instance and of all tenants.
 	snapshots recent[[]store.InstanceSnapshots]
+	long      recent[[]store.InstanceLong]
 }
 
 var escapeLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
@@ -101,14 +102,19 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	if answered {
 		p.print("fundb_database_answer_seconds", "gauge", "How long the last look at the list of tenants took.", sample{"", took.Seconds()})
 		tenantMetrics(p, reports)
+		tenants := make([]*store.Tenant, len(reports))
+		for i := range reports {
+			tenants[i] = reports[i].Tenant
+		}
 		if list, _, answered := x.snapshots.get(func() ([]store.InstanceSnapshots, error) {
-			tenants := make([]*store.Tenant, len(reports))
-			for i := range reports {
-				tenants[i] = reports[i].Tenant
-			}
 			return x.Server.DB.AllSnapshots(tenants)
 		}); answered {
 			snapshotMetrics(p, reports, list)
+		}
+		if list, _, answered := x.long.get(func() ([]store.InstanceLong, error) {
+			return x.Server.DB.LongStates(tenants)
+		}); answered {
+			longMetrics(p, reports, list)
 		}
 	}
 }
@@ -228,16 +234,37 @@ func (x *Metrics) work(p printer) {
 	p.print("fundb_sent_bytes_total", "counter", "Bytes to clients.", sent...)
 }
 
+// nameOf returns the name of a tenant, or nothing for the operator's instance.
+func nameOf(reports []store.TenantReport, id int64) string {
+	for _, r := range reports {
+		if r.ID == id {
+			return r.Name
+		}
+	}
+	return ""
+}
+
+// longMetrics tells about long transactions where they are on, the same on all servers.
+func longMetrics(p printer, reports []store.TenantReport, list []store.InstanceLong) {
+	var history, most, reach, oldest []sample
+	for _, x := range list {
+		labels := label("tenant", nameOf(reports, x.Tenant))
+		history = append(history, sample{labels, float64(x.History)})
+		most = append(most, sample{labels, float64(x.MaxHistory)})
+		reach = append(reach, sample{labels, x.Reach.Seconds()})
+		oldest = append(oldest, sample{labels, x.Oldest.Seconds()})
+	}
+	p.print("fundb_long_history_bytes", "gauge", "Old values that are kept for long transactions, one copy.", history...)
+	p.print("fundb_long_max_history_bytes", "gauge", "The limit at which the oldest ones go, whoever needs them.", most...)
+	p.print("fundb_long_history_seconds", "gauge", "How old a transaction can be.", reach...)
+	p.print("fundb_long_oldest_seconds", "gauge", "How old the oldest transaction is, 0 if none is older than a few seconds.", oldest...)
+}
+
 // snapshotMetrics tells about snapshots, the same on all servers.
 func snapshotMetrics(p printer, reports []store.TenantReport, list []store.InstanceSnapshots) {
 	var history, most, lost []sample
 	for _, in := range list {
-		of := ""
-		for _, r := range reports {
-			if r.ID == in.Tenant {
-				of = r.Name
-			}
-		}
+		of := nameOf(reports, in.Tenant)
 		for _, x := range in.List {
 			labels := label("tenant", of) + "," + label("snapshot", x.Name)
 			history = append(history, sample{labels, float64(x.History)})

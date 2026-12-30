@@ -197,13 +197,23 @@ func partOf(suffix []byte) (p part, ok bool) {
 //
 // Nobody else can store other values at the same time: either the transaction that
 // does it is seen, or both store the same key, and one of them fails.
+//
+// If the instance has long transactions, the old values of all keys go into another
+// history too, see long.go.
 func (t *Txn) remember() error {
+	written := len(t.touched)
+	if t.long && t.keep { // others may rely on such rows
+		t.touched = append(t.touched, t.guarded...)
+	}
 	prefix := len(t.db.ks.key())
 	parts := make([]part, 0, len(t.touched))
 	keys := t.touched[:0]
-	for _, k := range t.touched {
+	for i, k := range t.touched {
 		if p, ok := partOf(k[prefix:]); ok && p.kind != 'c' { // counts are up to addCount
 			parts, keys = append(parts, p), append(keys, k)
+		}
+		if i == written-1 {
+			written = len(keys)
 		}
 	}
 	t.touched = nil
@@ -222,7 +232,8 @@ func (t *Txn) remember() error {
 		}
 	}
 	s := c.snapshots
-	if s.newest == nil {
+	long := c.long.On && !t.working
+	if s.newest == nil && !long {
 		return nil
 	}
 	v, err := t.readVersion()
@@ -237,13 +248,18 @@ func (t *Txn) remember() error {
 	tr.SetReadVersion(v)
 	view := tr.Snapshot()
 	type old struct {
-		at          fdb.Key
+		key         fdb.Key
+		at          fdb.Key // nil: only for long transactions
 		saved, live fdb.FutureByteSlice
+		long        bool
+		sure        bool // cannot change without a conflict already
 	}
 	var reads []old
-	history := t.db.ks.history(s.Last)
+	history, past := t.db.ks.history(s.Last), t.db.ks.past(fdb.PastPart(v))
 	seen := map[string]bool{}
-	since := map[part]bool{} // indexes that are too new
+	since := map[part]bool{}  // indexes that are too new
+	unused := map[part]bool{} // indexes that nobody reads
+	plain := map[part]bool{}  // indexes whose entries change only with their row
 	temporary := map[int64]bool{}
 	for _, tab := range t.used {
 		if tab.Temporary {
@@ -252,10 +268,26 @@ func (t *Txn) remember() error {
 	}
 	for i, k := range keys {
 		p := parts[i]
-		if p.table != 0 && !s.has(p.table) || temporary[max(p.table, -p.table)] || seen[string(k)] {
+		if temporary[max(p.table, -p.table)] || seen[string(k)] {
 			continue
 		}
-		if p.index != 0 {
+		kept := s.newest != nil && i < written && (p.table == 0 || s.has(p.table))
+		forLong := false
+		if long {
+			forLong, _ = inPast(k[prefix:])
+			if forLong && p.index != 0 {
+				no, known := unused[p]
+				if !known {
+					no = c.byID(p.table) != nil && !c.has(p.table, p.index)
+					unused[p] = no
+					if tab := c.byID(p.table); tab != nil {
+						plain[p] = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !x.Unique && x.Text == nil && x.Vector == nil })
+					}
+				}
+				forLong = !no
+			}
+		}
+		if kept && p.index != 0 {
 			fresh, known := since[p]
 			if !known {
 				if tab := c.byID(p.table); tab != nil {
@@ -263,25 +295,43 @@ func (t *Txn) remember() error {
 				}
 				since[p] = fresh
 			}
-			if fresh {
-				continue
-			}
+			kept = !fresh
+		}
+		if !kept && !forLong {
+			continue
 		}
 		seen[string(k)] = true
-		at := appendKey(history, k[prefix:]...)
-		reads = append(reads, old{at, view.Get(at), view.Get(k)})
+		r := old{key: k, live: view.Get(k), long: forLong, sure: i < written && plain[p]}
+		if kept {
+			r.at = appendKey(history, k[prefix:]...)
+			r.saved = view.Get(r.at)
+		}
+		reads = append(reads, r)
 	}
 	for _, r := range reads {
+		live, err := r.live.Get()
+		if err != nil {
+			return err
+		}
+		if r.long {
+			if !r.sure {
+				if err := t.tr.AddReadConflictKey(r.key); err != nil {
+					return err
+				}
+			}
+			at, val := fdb.PastKey(past, r.key[prefix:]), fdb.OldValue(live)
+			t.written += len(at) + len(val)
+			t.tr.SetPast(at, val)
+		}
+		if r.at == nil {
+			continue
+		}
 		saved, err := r.saved.Get()
 		if err != nil {
 			return err
 		}
 		if saved != nil {
 			continue
-		}
-		live, err := r.live.Get()
-		if err != nil {
-			return err
 		}
 		if err := t.tr.AddReadConflictKey(r.at); err != nil {
 			return err

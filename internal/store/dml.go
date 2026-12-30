@@ -171,11 +171,15 @@ type pendingRow struct {
 // view returns where to read ranges. Locking reads are snapshot reads for
 // FoundationDB too, because KeepReads adds what they consumed. Reads of single
 // keys are not: FoundationDB notes those by itself, at less cost.
-func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
+func (t *Txn) view(tab *Table, locking bool) (fdb.Snapshot, error) {
 	if locking {
 		return t.tr.Snapshot(), nil
 	}
-	return t.snapshot()
+	view, err := t.snapshot()
+	if err == nil && t.split {
+		err = t.unaltered(tab)
+	}
+	return view, err
 }
 
 // Point starts reading the row with the given complete primary key.
@@ -198,7 +202,7 @@ func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 			return rows
 		}
 	}
-	view, err := t.view(o.Locking)
+	view, err := t.view(tab, o.Locking)
 	if rows.err = err; err != nil {
 		return rows
 	}
@@ -229,7 +233,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 	if o.Partial {
 		opts.Mode = fdb.StreamingModeIterator
 	}
-	view, err := t.view(o.Locking)
+	view, err := t.view(tab, o.Locking)
 	if rows.err = err; err != nil {
 		return rows
 	}
@@ -424,6 +428,7 @@ type Batch struct {
 	order   []string
 	changes []rowChange
 	ends    []originMark
+	ahead   map[string]fdb.FutureByteSlice // reads for Conflicts that are on their way
 }
 
 // NewBatch returns an empty batch for one statement.
@@ -500,6 +505,7 @@ func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 
 // Insert adds rows, failing on the first duplicate key.
 func (b *Batch) Insert(tab *Table, rows []Row) error {
+	b.tx.use(tab)
 	// Send all uniqueness reads first so that they run in parallel.
 	checks := make([][]uniqueCheck, len(rows))
 	keys := make([]fdb.Key, len(rows))
@@ -526,17 +532,24 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 				return b.duplicate(tab, c, row)
 			}
 		}
-		b.putRow(tab, checks[i][0].key, nil, row)
-		for _, ix := range tab.Indexes {
-			k, v, _ := tab.indexEntry(ix, row)
-			b.putIndex(k, v)
-		}
-		b.putTexts(tab, nil, row)
-	}
-	if !tab.Temporary {
-		b.tx.usePart(tab, nil).inserted.Add(int64(len(rows)))
+		b.add(tab, checks[i][0].key, row)
 	}
 	return nil
+}
+
+// InsertNew adds a row for which Conflicts has just found nothing.
+func (b *Batch) InsertNew(tab *Table, row Row) { b.add(tab, tab.RowKey(row), row) }
+
+func (b *Batch) add(tab *Table, k fdb.Key, row Row) {
+	b.putRow(tab, k, nil, row)
+	for _, ix := range tab.Indexes {
+		k, v, _ := tab.indexEntry(ix, row)
+		b.putIndex(k, v)
+	}
+	b.putTexts(tab, nil, row)
+	if !tab.Temporary {
+		b.tx.usePart(tab, nil).inserted.Add(1)
+	}
 }
 
 func (b *Batch) putIndex(k fdb.Key, v []byte) {
@@ -602,15 +615,49 @@ func (b *Batch) Delete(tab *Table, row Row) {
 	}
 }
 
+// Expect starts what Conflicts needs for rows, so that it does not have to wait for each
+// of them.
+func (b *Batch) Expect(tab *Table, rows []Row) error {
+	b.tx.use(tab)
+	keys := make([]fdb.Key, len(rows))
+	for i, row := range rows {
+		keys[i] = tab.RowKey(row)
+	}
+	if err := b.tx.lockNew(keys); err != nil {
+		return err
+	}
+	view := b.tx.tr.Snapshot()
+	b.ahead = make(map[string]fdb.FutureByteSlice, len(rows))
+	read := func(k fdb.Key) {
+		if b.ahead[string(k)] == nil {
+			b.tx.countRequests(1)
+			b.ahead[string(k)] = view.Get(k)
+		}
+	}
+	for i, row := range rows {
+		read(keys[i])
+		for _, ix := range tab.Indexes {
+			if k, _, unique := tab.indexEntry(ix, row); unique {
+				read(k)
+			}
+		}
+	}
+	return nil
+}
+
 // Conflicts returns the rows that keep row from being inserted because they have
 // the same primary or unique key, in the order of the keys. They are locked.
 func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
+	b.tx.use(tab)
 	view := b.tx.tr.Snapshot()
 	read := func(k fdb.Key) ([]byte, error) {
 		if v, ok := b.overlay[string(k)]; ok {
 			return v, nil
 		}
 		b.tx.relyOn(&span{begin: k, end: after(k)})
+		if f := b.ahead[string(k)]; f != nil {
+			return f.Get()
+		}
 		return view.Get(k).Get()
 	}
 	keys := []fdb.Key{tab.RowKey(row)}
@@ -720,6 +767,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 			return ErrNoTable
 		}
 		want := map[string][]byte{}
+		var all []Row // for VECTOR indexes
 		scan := tx.Scan(tab, nil, tab.ScanRange(nil, nil, nil, nil), ScanOptions{})
 		for {
 			r, err := scan.Next()
@@ -731,6 +779,10 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 			}
 			rows++
 			for _, ix := range tab.everyIndex() {
+				if ix.Vector != nil {
+					all = append(all, r)
+					continue
+				}
 				tab.entries(ix, r, func(k fdb.Key, v []byte) { want[string(k)] = v })
 			}
 		}
@@ -752,6 +804,16 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		for _, g := range buried {
 			if len(g) > 2 && g[1] == tab.ID {
 				others[g[2].(int64)] = true
+			}
+		}
+		for _, ix := range tab.FullText {
+			if ix.Vector != nil {
+				wrong, err := tx.checkVectors(tab, ix, all)
+				if err != nil {
+					return err
+				}
+				bad = append(bad, wrong...)
+				others[ix.ID] = true
 			}
 		}
 		for _, kv := range kvs {

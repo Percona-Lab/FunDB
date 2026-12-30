@@ -14,7 +14,7 @@ import (
 
 // ownErrors are errors that the parser finds but which MySQL reports with their
 // own code, not as an error in the syntax.
-var ownErrors = []uint16{mysql.ER_TOO_BIG_PRECISION, 1367, mysql.ER_WRONG_ARGUMENTS, mysql.ER_WRONG_USAGE, mysql.ER_TOO_BIG_SCALE, 1427, 1439, 1800, 1801, 1059, 1103, 1102}
+var ownErrors = []uint16{mysql.ER_WRONG_FIELD_TERMINATORS, mysql.ER_TOO_BIG_PRECISION, 1367, mysql.ER_WRONG_ARGUMENTS, mysql.ER_WRONG_USAGE, mysql.ER_TOO_BIG_SCALE, 1427, 1439, 1800, 1801, 1059, 1103, 1102}
 
 var hexadecimal = regexp.MustCompile(`^0x[0-9a-fA-F]+$`)
 
@@ -238,6 +238,20 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		}
 		cuts = append(cuts, cut{toks[i+1].at, toks[i+1].at, "WITH `columns named` " + query[toks[k+1].at:toks[last+1].at+1] + " AS ("},
 			cut{toks[j-1].at, toks[j-1].at, ") SELECT * FROM `columns named`"}, cut{toks[k+1].at, toks[last+1].at + 1, ""})
+	}
+	if at(0, "LOAD", "DATA") {
+		more, err := loadCuts(tokens{toks, query})
+		if err != nil {
+			return query, nil, err
+		}
+		cuts = append(cuts, more...)
+	}
+	if at(0, "CREATE") || at(0, "ALTER") {
+		more, err := vectorKeys(tokens{toks, query})
+		if err != nil {
+			return query, nil, err
+		}
+		cuts = append(cuts, more...)
 	}
 	for i := range toks { // FULLTEXT KEY (a(10)), whose length means nothing
 		if !at(i, "FULLTEXT") {

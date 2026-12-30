@@ -114,10 +114,11 @@ func TestTextLikeMySQL(t *testing.T) {
 	defer my.Close()
 	my.SetMaxOpenConns(1)
 	c := open(t, true)
-	exec(t, my, "DROP DATABASE IF EXISTS fundb_text")
-	exec(t, my, "CREATE DATABASE fundb_text")
-	exec(t, my, "USE fundb_text")
-	defer my.Exec("DROP DATABASE fundb_text")
+	other := scratch("fundb_text")
+	exec(t, my, "DROP DATABASE IF EXISTS "+other)
+	exec(t, my, "CREATE DATABASE "+other)
+	exec(t, my, "USE "+other)
+	defer my.Exec("DROP DATABASE " + other)
 	for i, def := range []string{
 		"a TEXT, b VARCHAR(100), FULLTEXT KEY (a)",
 		"a TEXT, b VARCHAR(400), FULLTEXT KEY (a, b)",

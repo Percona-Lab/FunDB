@@ -50,6 +50,10 @@ func toMySQL(err error) error {
 		return mysql.NewDefaultError(mysql.ER_LOCK_WAIT_TIMEOUT)
 	case errors.Is(err, store.ErrSnapshotLost):
 		return mysql.NewError(mysql.ER_UNKNOWN_ERROR, "The snapshot of this branch is gone, because its history had become larger than MAX_HISTORY. RESET BRANCH can give it a new one")
+	case errors.Is(err, store.ErrDefinitionChanged):
+		return mysql.NewDefaultError(mysql.ER_TABLE_DEF_CHANGED)
+	case errors.Is(err, store.ErrOfBranch):
+		return unsupported("this in a branch")
 	case errors.Is(err, store.ErrInterrupted):
 		return mysql.NewDefaultError(mysql.ER_QUERY_INTERRUPTED)
 	case errors.Is(err, store.ErrLockNoWait):
@@ -64,8 +68,7 @@ func toMySQL(err error) error {
 	case store.ErrNotCommitted:
 		return mysql.NewDefaultError(mysql.ER_LOCK_DEADLOCK)
 	case store.ErrTransactionTooOld:
-		return mysql.NewError(mysql.ER_LOCK_DEADLOCK,
-			"Transaction exceeded FoundationDB's 5 second limit and was rolled back; try restarting transaction")
+		return tooOld(errors.Is(err, store.ErrHistoryLost))
 	case store.ErrFutureVersion, store.ErrProcessBehind:
 		return mysql.NewError(mysql.ER_LOCK_DEADLOCK, "Transaction rolled back; try restarting transaction"+detail)
 	case store.ErrTransactionTimedOut:

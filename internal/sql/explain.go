@@ -253,6 +253,10 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		possible = append(possible, indexName(p.index))
 		sorted = sorted && !b.ordersBySearch(p)
 	}
+	nearest, byVector := b.nearestExpected()
+	if b.nearest != nil {
+		possible = append(possible, indexName(b.nearest.index))
+	}
 	access, usesKey := "ALL", p.eqCols > 0 || len(p.limits) > 0 || p.index != nil || at == 0 && b.orderBy != nil && b.sorted || b.extreme
 	whole := p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique)
 	switch {
@@ -314,6 +318,11 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		}
 	} else if access == "index" {
 		access = "ALL"
+	}
+	if byVector {
+		access, key, keyLen, ref, rows = "index", indexName(b.nearest.index), itoa(4*t.Columns[b.nearest.col].Length), nil, int64(nearest)
+		note(true, "Using vector index")
+		sorted = false
 	}
 	filtered, where := 100.0, false
 	for _, c := range conds {

@@ -12,6 +12,7 @@ type RangeResult struct {
 	snapshot   bool
 	first      *future[part]
 	merged     *merged // of layers, else nil
+	past       *Past   // for when the transaction is too old, or nil
 }
 
 // request asks for the keys from begin to end. iteration counts the requests of a
@@ -29,6 +30,9 @@ func (t *transaction) getRange(r ExactRange, o RangeOptions, snapshot bool) Rang
 	x := RangeResult{t: t, begin: b.FDBKey(), end: e.FDBKey(), options: o, snapshot: snapshot}
 	if x.merged = t.merge(x.begin, x.end, o, snapshot); x.merged != nil {
 		return x
+	}
+	if x.past = t.past; x.past != nil && x.past.turned() {
+		return x // Iterator starts
 	}
 	x.first = t.request(x.begin, x.end, o, snapshot, 1)
 	return x
@@ -60,6 +64,13 @@ func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 	}
 	var out []KeyValue
 	for i.Advance() {
+		if i.old != nil {
+			if i.old.err != nil {
+				return nil, i.old.err
+			}
+			out = append(out, i.old.kv)
+			continue
+		}
 		if i.err != nil {
 			return nil, i.err
 		}
@@ -77,6 +88,7 @@ func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 // RangeIterator returns one key after the other while the next ones are on their
 // way.
 type RangeIterator struct {
+	old       *pastMerge
 	r         RangeResult // what is left to read
 	next      *future[part]
 	iteration int
@@ -89,13 +101,20 @@ type RangeIterator struct {
 
 // Iterator returns an iterator from the beginning. It is to be called once.
 func (r RangeResult) Iterator() *RangeIterator {
-	return &RangeIterator{r: r, next: r.first, iteration: 1}
+	i := &RangeIterator{r: r, next: r.first, iteration: 1}
+	if r.first == nil && r.past != nil {
+		i.old = r.past.merge(r.begin, r.end, r.options)
+	}
+	return i
 }
 
 // Advance is to be called before each Get. It returns false at the end.
 func (i *RangeIterator) Advance() bool {
 	if i.r.merged != nil {
 		return i.r.merged.advance()
+	}
+	if i.old != nil {
+		return i.old.advance()
 	}
 	if i.done {
 		return false
@@ -104,6 +123,10 @@ func (i *RangeIterator) Advance() bool {
 		return true
 	}
 	p, err := i.next.Get()
+	if i.r.past != nil && gone(err) {
+		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options)
+		return i.old.advance()
+	}
 	i.kvs, i.more, i.err, i.index, i.next = p.kvs, p.more, err, 0, nil
 	return i.err != nil || len(i.kvs) > 0
 }
@@ -130,6 +153,9 @@ func (i *RangeIterator) fetch() {
 func (i *RangeIterator) Get() (kv KeyValue, err error) {
 	if m := i.r.merged; m != nil {
 		return m.kv, m.err
+	}
+	if i.old != nil {
+		return i.old.kv, i.old.err
 	}
 	if i.err != nil {
 		return kv, i.err

@@ -109,7 +109,9 @@ func (t *Txn) Readers(n int) ([]*Txn, error) {
 			return nil, err
 		}
 		t.readers = append(t.readers, tr)
-		list = append(list, &Txn{db: t.db, tr: tr, layers: t.layers, handle: t.handle, started: t.started, readAt: version})
+		reader := &Txn{db: t.db, tr: tr, layers: t.layers, handle: t.handle, started: t.started, readAt: version, long: t.long}
+		reader.extend(tr)
+		list = append(list, reader)
 	}
 	return list, nil
 }

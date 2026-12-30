@@ -491,11 +491,12 @@ func (t *Txn) Refresh() error {
 		return err
 	}
 	if t.plain && !t.split {
-		t.split, t.snap = true, t.tr
+		t.split, t.snap, t.snapCatalog = true, t.tr, t.catalog
 	} else {
 		t.tr.Cancel()
 	}
-	t.tr, t.readAt = tr, at
+	t.extend(tr)
+	t.tr, t.readAt, t.begun = tr, at, time.Now()
 	t.version = tr.Snapshot().Get(metadataVersionKey)
 	t.catalog = nil
 	for _, s := range t.reads {
@@ -570,8 +571,26 @@ func (t *Txn) Confirm() error {
 
 // unchanged fails if what spans contain has changed since version v. It lets
 // FoundationDB check that by committing them without any write, and returns the
-// version of that commit.
+// version of that commit. For long transactions, it can look at the history instead.
 func (t *Txn) unchanged(spans []*span, v int64) (int64, error) {
+	for {
+		at, err := t.unchangedNow(spans, v)
+		var fe fdb.Error
+		if fdb.EarlyPast && err == nil && t.Lasts() {
+			err = fdb.Error{Code: ErrTransactionTooOld}
+		}
+		if err == nil || !t.Lasts() || !errors.As(err, &fe) || fe.Code != ErrTransactionTooOld {
+			return at, err
+		}
+		var again errCheckAgain
+		if at, err = t.unchangedSince(spans, v); !errors.As(err, &again) {
+			return at, err
+		}
+		v = again.version
+	}
+}
+
+func (t *Txn) unchangedNow(spans []*span, v int64) (int64, error) {
 	check, err := t.handle.CreateTransaction()
 	if err != nil {
 		return 0, err

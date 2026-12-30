@@ -123,6 +123,10 @@ func (t *Txn) Count(tab *Table) (rows int64, ok bool, err error) {
 		return 0, false, nil
 	}
 	if rows, err = t.db.stored(view, tab); err != nil {
+		var fe fdb.Error
+		if t.tr.Kept() && errors.As(err, &fe) && fe.Code == ErrTransactionTooOld {
+			return 0, false, nil // the history does not have the counts
+		}
 		return 0, false, err
 	}
 	for _, n := range t.tallies {

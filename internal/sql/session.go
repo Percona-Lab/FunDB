@@ -68,24 +68,28 @@ type Session struct {
 	global       *Settings
 	compat       store.Compat
 	bulkLoad     bool
-	lockMode     store.LockMode  // of the next transactions
-	replacing    bool            // CREATE OR REPLACE is running
-	lastValues   map[int64]int64 // of sequences, by the table's id
-	modes        *modes
-	collation    string          // as SET NAMES gave it
-	text         store.Collation // the one that is used for it
-	diag         []diagnostic
-	last         [2]int64   // warnings and errors of the statement before this one
-	counts       []int64    // for SHOW STATUS, like counterNames
-	work         store.Work // of the running statement
-	retries      int64      // likewise
-	throttled    time.Duration
-	traffic      [2]int64    // bytes from and to the client
-	unseen       [2]int64    // those that the statistics do not have yet
-	large        atomic.Bool // the statement uses several cores, see gate
-	canQueue     bool        // it can start over, so it may have to wait for others
-	turn         bool        // it is its turn to be one of the largest queries
-	hurry        atomic.Bool // it was too slow for the 5 second limit already
+	loading      *loading       // LOAD DATA, while it runs
+	lockMode     store.LockMode // of the next transactions
+	replacing    bool           // CREATE OR REPLACE is running
+	// filling is the new table that CREATE TABLE ... SELECT fills, even if there is a
+	// temporary one of that name.
+	filling    *ast.TableName
+	lastValues map[int64]int64 // of sequences, by the table's id
+	modes      *modes
+	collation  string          // as SET NAMES gave it
+	text       store.Collation // the one that is used for it
+	diag       []diagnostic
+	last       [2]int64   // warnings and errors of the statement before this one
+	counts     []int64    // for SHOW STATUS, like counterNames
+	work       store.Work // of the running statement
+	retries    int64      // likewise
+	throttled  time.Duration
+	traffic    [2]int64    // bytes from and to the client
+	unseen     [2]int64    // those that the statistics do not have yet
+	large      atomic.Bool // the statement uses several cores, see gate
+	canQueue   bool        // it can start over, so it may have to wait for others
+	turn       bool        // it is its turn to be one of the largest queries
+	hurry      atomic.Bool // it was too slow for the 5 second limit already
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
@@ -333,7 +337,7 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
-	if nodes, err = s.parseSQL(query); err == nil {
+	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
@@ -347,6 +351,9 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 			}
 			return nodes, nil, nil
 		}
+	}
+	if err == nil {
+		return nodes, nil, nil
 	}
 	if nodes := s.parseReturning(changed); nodes != nil {
 		return nodes, nil, nil
@@ -629,7 +636,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		if err := s.splitBulkLoad(); err != nil {
 			return nil, err
 		}
-		if err := s.txn.Arrive(); err != nil {
+		if err := s.txn.Arrive(st.changes() || s.level == "SERIALIZABLE" || locksRows(st)); err != nil {
 			s.endTxn(false)
 			return nil, toMySQL(err)
 		}
@@ -654,6 +661,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return nil, toMySQL(err)
 	}
 	defer tx.Close()
+	tx.Long()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
 	tx.Work, tx.Session = &s.work, s.id()
 	s.canQueue = !st.changes()
@@ -676,10 +684,13 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			try--
 			continue
 		}
+		if errors.Is(err, store.ErrDefinitionChanged) { // the next try begins with the new one
+			err = fdb.Error{Code: store.ErrNotCommitted}
+		}
 		var fe fdb.Error
 		if err == nil || !errors.As(err, &fe) || !retryable(fe) || try == maxStatementRetries ||
 			// A statement too slow for the 5 second limit will not get faster.
-			fe.Code == store.ErrTransactionTooOld && try >= 3 {
+			fe.Code == store.ErrTransactionTooOld && (try >= 3 || s.loading != nil || errors.Is(err, store.ErrHistoryLost)) {
 			return s.finish(res, &ids, err)
 		}
 		s.hurry.Store(fe.Code == store.ErrTransactionTooOld)
@@ -711,6 +722,14 @@ func (s *Session) finish(res *mysql.Result, ids *autoIDs, err error) (*mysql.Res
 		s.lastInsertID = ids.first
 	}
 	return res, nil
+}
+
+// currentLevel is the isolation level of the statement that runs.
+func (s *Session) currentLevel() string {
+	if s.txn != nil {
+		return s.level
+	}
+	return cmp.Or(s.next, s.isolation)
 }
 
 func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
@@ -830,6 +849,12 @@ func (s *Session) doubtful(st *statement, res *mysql.Result, err error) bool {
 		(q.LockInfo.LockType == ast.SelectLockForShare || q.LockInfo.LockType == ast.SelectLockForShareNoWait)
 }
 
+// locksRows tells whether a statement is a SELECT that locks what it reads.
+func locksRows(st *statement) bool {
+	q, isSelect := st.node.(*ast.SelectStmt)
+	return isSelect && q.LockInfo != nil && q.LockInfo.LockType != ast.SelectLockNone
+}
+
 // mayChange fails if p changes tables although the transaction is only for reading.
 func (s *Session) mayChange(p plan) error {
 	if (s.txn != nil && s.noWrites || s.txn == nil && (s.readOnly || s.nextReadOnly)) && slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary }) {
@@ -844,6 +869,7 @@ func (s *Session) begin() error {
 		return toMySQL(err)
 	}
 	tx.Several()
+	tx.Long()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
 	tx.Work, tx.Session = &s.work, s.id()
 	s.txn = tx

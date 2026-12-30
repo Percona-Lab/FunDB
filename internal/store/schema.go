@@ -36,6 +36,7 @@ const (
 	EnumType      ColumnType = "enum"
 	SetType       ColumnType = "set"
 	JSONType      ColumnType = "json"
+	VectorType    ColumnType = "vector" // of up to Length numbers
 )
 
 // IsText reports whether the type is one of the text types.
@@ -54,7 +55,7 @@ func (t ColumnType) IsList() bool { return t == EnumType || t == SetType }
 // IsInteger reports whether the type is one of the integer types, to which YEAR
 // and BIT belong here.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType
 }
 
 // Column describes one table column. ID is stable for the life of the table
@@ -87,6 +88,9 @@ type Column struct {
 	ZeroFill  bool      `json:"zerofill,omitempty"` // show zeros up to that width
 	Comment   string    `json:"comment,omitempty"`
 	Invisible bool      `json:"invisible,omitempty"` // not part of SELECT *
+	// Exact is set for a VECTOR column in which all values have Length numbers, as in
+	// MariaDB. In MySQL that is only the limit.
+	Exact bool `json:"exact,omitempty"`
 
 	// Initial is the value of rows stored before the column was added.
 	Initial *Value `json:"initial,omitempty"`
@@ -139,6 +143,8 @@ type Index struct {
 	Epoch int64 `json:"epoch,omitempty"`
 	// Text is set for FULLTEXT indexes, see text.go.
 	Text *TextIndex `json:"text,omitempty"`
+	// Vector is set for VECTOR indexes, see vectors.go.
+	Vector *VectorIndex `json:"vector,omitempty"`
 
 	prefix []byte
 }
@@ -191,8 +197,8 @@ type Table struct {
 	NextIndexID int64     `json:"next_index_id"`
 	Counting    Counting  `json:"counting,omitempty"`
 	LogCopy     LogCopy   `json:"log_copy,omitempty"`
-	// FullText are the FULLTEXT indexes. Those without Text are from before FunDB
-	// built them, and are only remembered.
+	// FullText are the FULLTEXT and VECTOR indexes. Those with neither Text nor Vector
+	// are from before FunDB built them, and are only remembered.
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was
 	// ever dropped or added.
@@ -356,7 +362,11 @@ type Catalog struct {
 	Binlog    Binlog
 	Compat    Compat
 	snapshots *snapshots
+	long      Long
 	shared    *Catalog // see Shared
+
+	partsOnce sync.Once
+	parts     map[[2]int64]bool // see has
 
 	childOnce sync.Once
 	children  map[[2]string][]Child

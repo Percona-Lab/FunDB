@@ -123,8 +123,10 @@ func (p *spParser) orReplace() *custom {
 			}
 			return err
 		}
-	case "UNIQUE", "INDEX":
-		own.accept("UNIQUE")
+	case "UNIQUE", "INDEX", "FULLTEXT", "VECTOR":
+		if kind != "INDEX" {
+			own.i++
+		}
 		own.expect("INDEX")
 		name := own.name()
 		for !own.peek().is("ON") && own.peek().kind != 0 {

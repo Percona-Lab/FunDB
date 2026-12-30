@@ -59,6 +59,10 @@ func columnType(c *store.Column) typ {
 		t.kind = store.Time
 	case c.Type == store.JSONType:
 		t.kind = store.JSON
+	case c.Type == store.VectorType:
+		v := vectorOf(c.Length)
+		v.notNull = c.NotNull
+		return v
 	case c.Type == store.DecimalType:
 		t.kind = store.Decimal
 	case c.Type == store.DateType:

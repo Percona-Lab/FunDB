@@ -33,6 +33,7 @@ type insertPlan struct {
 	extra int       // columns that from adds for update
 	reads bool      // rows refer to columns
 	from  *block    // INSERT ... SELECT
+	load  *loadPlan // LOAD DATA
 
 	ignore  bool // INSERT IGNORE: leave out rows that cannot be stored
 	replace bool // REPLACE: delete the rows in the way
@@ -263,6 +264,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	}
 	if pl.returning, err = s.returned("INSERT", x.Returning, 0); err != nil {
 		return nil, err
+	}
+	if l := p.session.loading; l != nil && l.node == x {
+		return pl, (&scope{planner: p, block: &block{sources: s.block.sources[:1:1]}, clause: "field list"}).loadPlan(l, pl)
 	}
 	lists := x.Lists
 	if q, isSelect := x.Select.(*ast.SelectStmt); isSelect && q.Kind == ast.SelectStmtKindValues && q.OrderBy == nil && q.Limit == nil && q.With == nil && pl.from == nil {
@@ -693,6 +697,7 @@ type insertion struct {
 	hidden    int         // hidden key that needs another one, or -1
 	largest   uint64      // largest explicit id
 	explicit  bool
+	base      int // rows of the statement in earlier transactions, for messages
 	rows      []store.Row
 	x         *execution
 	modes     *modes
@@ -705,7 +710,7 @@ type insertion struct {
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
-	t, number := n.table, len(n.rows)+1
+	t, number := n.table, n.base+len(n.rows)+1
 	row := slices.Clone(n.constants)
 	auto := n.auto >= 0
 	set := make([]bool, len(row))
@@ -751,6 +756,10 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 			}
 		}
 		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" && !n.defers { // neither a value nor a default
+			if n.load != nil { // MySQL does not mind here
+				row[i] = implicitDefault(c)
+				continue
+			}
 			if !n.adjust && n.view != "" {
 				return mysql.NewError(1423, "Field of view '"+n.view+"' underlying table doesn't have a default value")
 			}
@@ -841,7 +850,7 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 	}
 	valid := n.rows[:0:0]
 	for i, row := range n.rows {
-		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
+		if err := p.program.finish(x, row, n.base+i+1, n.adjust); err != nil {
 			if !p.ignore || !x.warnError(err) {
 				return nil, nil, err
 			}
@@ -866,6 +875,11 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 		}
 	} else {
 		affected = 0
+		if len(n.rows) > 1 {
+			if err := b.Expect(t, n.rows); err != nil {
+				return nil, nil, err
+			}
+		}
 		for _, row := range n.rows {
 			stored, count, err := p.store(x, w, row, n.extras[&row[0]], n.back)
 			if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
@@ -914,7 +928,7 @@ func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) 
 				}
 			}
 		}
-		if err := p.program.finish(x, row, i+1, n.adjust); err != nil {
+		if err := p.program.finish(x, row, n.base+i+1, n.adjust); err != nil {
 			return err
 		}
 		stored, count, err := p.store(x, w, row, n.extras[&n.rows[i][0]], n.back)
@@ -972,7 +986,14 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 		return nil, 0, err
 	}
 	if len(conflicts) == 0 {
-		return row, 1, insert(row)
+		if w.active {
+			return row, 1, insert(row)
+		}
+		if err := w.needParents(nil, row); err != nil {
+			return nil, 0, err
+		}
+		b.InsertNew(t, row)
+		return row, 1, back.add(row)
 	}
 	switch {
 	case p.replace:
@@ -1050,8 +1071,13 @@ func change(e *env, w *changer, src int, set []assignment, computed *program, ig
 }
 
 func (p *insertPlan) collect(x *execution, n *insertion) error {
+	if p.load != nil {
+		return p.load.collect(x, n)
+	}
 	if p.from != nil {
-		x.locking = true // the rows copied must still be there at commit
+		// The rows copied must still be there at commit, except at the levels at which
+		// InnoDB does not lock them either.
+		x.locking = !strings.HasPrefix(x.session.currentLevel(), "READ-")
 		return p.from.run(x, nil, func(_ *env, vals []store.Value) error {
 			if p.extra > 0 {
 				own := len(vals) - p.extra

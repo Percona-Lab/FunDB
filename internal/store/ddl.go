@@ -554,6 +554,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	}
 	used := map[string]bool{}
 	largest := uint64(0)
+	if slices.ContainsFunc(def.FullText, func(ix *Index) bool { return ix.Vector != nil }) {
+		t.places(def)
+	}
 	for _, row := range rows {
 		if h := def.hiddenColumn(); h >= 0 {
 			largest = max(largest, row[h].N)
@@ -579,7 +582,7 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			t.set(k, v)
 		}
 		for _, ix := range def.FullText {
-			if ix.Text != nil {
+			if ix.built() {
 				def.entries(ix, row, t.set)
 			}
 		}
@@ -742,7 +745,7 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 		}
 		def.NextIndexID = ix.ID + 1
 		added := ix
-		if ix.Text != nil {
+		if ix.built() {
 			def.FullText = append(def.FullText, &added)
 		} else {
 			def.Indexes = append(def.Indexes, &added)
@@ -760,7 +763,13 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 // buildIndex completes an index from the row key next on, or from the first row
 // on if that is nil. If it cannot, it removes the index.
 func (d *DB) buildIndex(schema, name string, tableID int64, ix *Index, next fdb.Key) error {
-	err := d.backfill(schema, name, tableID, ix.ID, next)
+	var err error
+	if ix.Vector != nil && next == nil {
+		err = d.seed(tableID, ix.ID)
+	}
+	if err == nil {
+		err = d.backfill(schema, name, tableID, ix.ID, next)
+	}
 	if err == nil {
 		err = d.alter(schema, name, tableID, func(t *Txn, def *Table) error {
 			for _, x := range def.everyIndex() {
@@ -844,6 +853,9 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 							b.put(fdb.Key(k), v)
 							size += len(k) + len(v)
 						}
+					} else if ix.Vector != nil {
+						b.putVector(tab, ix, nil, row)
+						size += len(row[ix.Columns[0]].S)
 					} else if k, v, unique := tab.indexEntry(ix, row); unique {
 						checks = append(checks, b.check(ix, k))
 						rows = append(rows, row)

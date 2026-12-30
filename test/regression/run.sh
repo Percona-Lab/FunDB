@@ -7,6 +7,8 @@
 #   unit         tests of single packages, with the race detector
 #   integration  statements compared with MySQL, two servers, locks, protocol
 #   parallel     the same with every query on several cores and the race detector
+#   history      sessions at the same time and statements compared with MySQL,
+#                with every read through the history that long transactions use
 #   kills        random transactions on three servers, checked for what isolation
 #                levels forbid, while FoundationDB's processes get killed
 #   sysbench     all OLTP tests of sysbench
@@ -26,7 +28,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 WORK=$(realpath -m "${WORK:-build/regression}") ACCEPT=
 [ "${1:-}" = -accept ] && { ACCEPT=1; shift; }
-[ $# -gt 0 ] || set -- unit integration parallel kills sysbench tpcc gotpcc h ch ssb ds wordpress mtr
+[ $# -gt 0 ] || set -- unit integration history parallel kills sysbench tpcc gotpcc h ch ssb ds wordpress mtr
 FDB=$ROOT/build/fdb/dist
 export CGO_CFLAGS="-I$FDB/include" CGO_LDFLAGS="-L$FDB/lib -lfdb_c -Wl,-rpath,$FDB/lib" GOFLAGS=-buildvcs=false
 PORT=${PORT:-3316} MYSQL_PORT=${MYSQL_PORT:-3317} MYSQL_NAME=fundb-regression-mysql
@@ -47,13 +49,13 @@ say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 
 # MySQL and MariaDB to compare with, and FunDB on a cluster of several processes.
 export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/" MARIADB_DSN="root@tcp(127.0.0.1:$MARIADB_PORT)/"
-if wants "integration parallel h ch ssb ds wordpress"; then
+if wants "integration history parallel h ch ssb ds wordpress"; then
   docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
   docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:9.7}" \
     --port="$MYSQL_PORT" --mysqlx=OFF --log-bin-trust-function-creators=1 --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MYSQL_NAME" mysqladmin -h127.0.0.1 -P"$MYSQL_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
 fi
-if wants "integration parallel"; then
+if wants "integration history parallel"; then
   docker rm -f "$MARIADB_NAME" > /dev/null 2>&1
   docker run -d --name "$MARIADB_NAME" --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% "${MARIADB_IMAGE:-mariadb:13.1}" --port="$MARIADB_PORT" > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MARIADB_NAME" mariadb-admin -h127.0.0.1 -P"$MARIADB_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
@@ -63,25 +65,32 @@ tested() { # part, log of go test -v: one check per test
   awk -v part="$1" '/^ *--- (PASS|FAIL|SKIP): / {if ($2 != "SKIP:") print part "\t" $3 "\t" ($2 == "PASS:") "\t1"}' "$2" >> "$RESULTS"
   if ! grep -qE '^(ok|PASS)' "$2" || grep -qE '^(FAIL|panic:|WARNING: DATA RACE)' "$2"; then printf '%s\tcompleted\t0\t1\n' "$1"; else printf '%s\tcompleted\t1\t1\n' "$1"; fi >> "$RESULTS"
 }
-if wants "unit integration parallel"; then
+if wants "unit integration history parallel"; then
   say "unit and integration tests"
   JOBS=()
   if wants unit; then go test -race -v ./internal/... > "$OUT/unit.log" 2>&1 & JOBS+=($!); fi
   A='TestEngineAgainstMySQL|TestAgainstMySQL' B='TestLocksAgainstMySQL|TestAnomalies|TestHistories'
   C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
-  suite() { # name, first port, binary, FUNDB_TEST_PARALLEL
-    local i=0 args
-    for args in "-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E" "-test.run $C" "-test.run $D" "-test.run $E"; do
-      (cd test && FUNDB_TEST_PARALLEL=$4 FDB_TEST_PORT=$(($2 + 10 * i)) ../scripts/with-cluster.sh "$3" -test.v -test.timeout 300s $args) > "$OUT/$1.$i.log" 2>&1 & JOBS+=($!)
+  F='TestVector|TestText' L=TestLong # slow with the race detector
+  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
+  suite() { # name, first port, binary, FUNDB_TEST_PARALLEL, arguments of each process
+    local i=0 args name=$1 port=$2 binary=$3 parallel=$4; shift 4
+    for args in "$@"; do
+      (cd test && FUNDB_TEST_PARALLEL=$parallel FDB_TEST_PORT=$((port + 10 * i)) ../scripts/with-cluster.sh "$binary" -test.v -test.timeout 300s $args) > "$OUT/$name.$i.log" 2>&1 & JOBS+=($!)
       i=$((i + 1))
     done
   }
-  if wants integration; then go test -c -o "$OUT/plain" ./test && suite integration 15600 "$OUT/plain" ""; fi
-  if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1; fi
+  if wants integration; then go test -c -o "$OUT/plain" ./test && suite integration 15600 "$OUT/plain" "" "${ALL[@]}" "-test.run $F"; fi
+  if wants history; then # what sessions see and do at the same time, with all reads through the history of long transactions
+    [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
+    FUNDB_TEST_LONG=1 suite history 15800 "$OUT/plain" "" "-test.run $A" "-test.run $B"
+  fi
+  if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1 "${ALL[@]}"; fi
   wait "${JOBS[@]}"
+  if wants parallel; then suite parallel.late 15700 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText"; wait "${JOBS[@]}"; fi # they need all cores
   if wants unit; then tested unit "$OUT/unit.log"; fi
-  for p in integration parallel; do
-    if wants $p; then cat "$OUT/$p".?.log > "$OUT/$p.log"; tested $p "$OUT/$p.log"; fi
+  for p in integration history parallel; do
+    if wants $p; then cat "$OUT/$p".*.log > "$OUT/$p.log"; tested $p "$OUT/$p.log"; fi
   done
 fi
 

@@ -52,6 +52,10 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
 * [Full-text search](docs/architecture.md#full-text-search): `FULLTEXT` indexes and `MATCH ... AGAINST` in natural language and
   boolean mode, with the ranks of InnoDB, and the `ngram` parser for Chinese, Japanese and Korean
+* [Vector search](docs/architecture.md#vector-search): `VECTOR` columns and indexes, and the 10 nearest of a million rows in milliseconds, with the functions of
+  MySQL, HeatWave and Percona Server, and MariaDB. An index is up to date with each transaction and grows without blocking
+* [`LOAD DATA`](docs/operations.md#load-data), `LOCAL` too, in one transaction as in MySQL, or with `COMMIT EVERY` in many, for files of any size
+* [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
   `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`; and a
   [Grafana dashboard](docs/operations.md#dashboard-for-grafana) for FunDB and the FoundationDB cluster below it
@@ -61,7 +65,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `SHOW` and the main `information_schema` tables
 
 Not supported: other character sets, spatial types,
-partitioning, events, XA transactions, `HANDLER`, `LOAD DATA`, `INTO OUTFILE`,
+partitioning, events, XA transactions, `HANDLER`, `INTO OUTFILE`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
@@ -81,7 +85,8 @@ Differences that applications notice:
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   copies them while the table stays in use.
 * A transaction can last 5 seconds and write 10 MB at most, which are
-  FoundationDB's limits. A single long query is bound by the 5 seconds too.
+  FoundationDB's limits. A single long query is bound by the 5 seconds too, unless you turn on
+  [long transactions](docs/operations.md#long-transactions), which make writes more expensive. The 10 MB stay.
 * `SET fundb_bulk_load = ON` lets a session load more than that in one
   transaction: FunDB then commits it in parts, so `ROLLBACK` undoes only the
   last part.
@@ -261,7 +266,8 @@ mysqldump --skip-lock-tables --skip-add-locks --no-tablespaces --column-statisti
   -h127.0.0.1 -uroot -p wordpress > wordpress.sql
 ```
 
-Each table is read separately, so nothing should change the site meanwhile.
+Each table is read separately, so nothing should change the site meanwhile, unless
+[long transactions](docs/operations.md#logical-dumps) are on and you add `--single-transaction`.
 Dumps of FunDB name `ENGINE=FoundationDB`; replace that with `InnoDB` to load one
 into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` is
 the option that matters. With a password, MySQL's command-line clients also need
@@ -277,9 +283,9 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 386 | 91.6% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 348 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.0% | 95.2% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
 replication, administration, storage engines, spatial types and

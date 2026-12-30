@@ -39,7 +39,7 @@ Read the line of the worst statement:
 `EXPLAIN` it. `type` `ALL` on a large table with a condition calls for an index on the columns of the condition: first those compared with `=`, then the one with a range or `ORDER BY`. `CREATE INDEX` does not block writers.
 Is `rows` far from the truth? `ANALYZE TABLE t` takes a new sample. Index hints have no effect; `STRAIGHT_JOIN` fixes the order of joins. A function around the column (`WHERE DATE(created) = ...`) prevents
 an index: compare with a range instead.
-A query that has to read most of a very large table does not fit into 5 seconds: keep totals in a table.
+A query that has to read most of a very large table does not fit into 5 seconds: keep totals in a table, or turn on [long transactions](https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md#long-transactions), for which every write pays.
 
 ## 3. Waiting for locks, error 1205
 
@@ -55,6 +55,7 @@ It is normal in small numbers: applications have to repeat the transaction. If m
 * `SELECT ... FOR UPDATE` or `SERIALIZABLE` over ranges: any new row in the range is a conflict. Lock single rows.
 * Long transactions: every second more adds conflicts.
 * The text says "exceeded FoundationDB's 5 second limit": it is not a conflict. The transaction is too long; make it shorter or see 2.
+* The text says "needs older data than there is": long transactions are on, but `fundb_long_transactions_max_history` is too small for this one, or it began before they were turned on. `SHOW GLOBAL STATUS LIKE 'Fundb_long%'` shows how much there is.
 * A definition was changed at that time (`ALTER TABLE`, `CREATE INDEX`): once per transaction, then it is over.
 
 ## 5. A tenant that is slowed down
@@ -88,6 +89,7 @@ journalctl -u fundb -n 200        # "panic", "slow statement", "replication is i
 |---|---|
 | 1180, "Lost contact during COMMIT" | the change may be there or not: read, then decide |
 | 1197, 10 MB limit | portions by primary key; for loading `SET fundb_bulk_load = ON` |
+| 1412, definition has changed | somebody altered the table during the transaction: repeat it |
 | 3170, memory | fewer rows, an index that gives the order, or a larger `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks it; look for another way in `docs/compatibility.md` |
 | 2061, "requires secure connection" | TLS, or `--get-server-public-key` for the client |

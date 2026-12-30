@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/server"
 	fsql "github.com/Percona-Lab/FunDB/internal/sql"
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -34,6 +35,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	store.LargestCluster = 64
 	if os.Getenv("FUNDB_TEST_PARALLEL") != "" { // have all queries use several cores
 		fsql.ParallelCost = 0
 	}
@@ -46,17 +48,25 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	if os.Getenv("FUNDB_TEST_LONG") != "" { // have all transactions read by means of the history
+		fdb.EarlyPast = true
+	}
 	var err error
 	db, err = store.Open(store.Options{Keyspace: fmt.Sprintf("test-%d", time.Now().UnixNano())})
 	must(err)
 	const plugin = "caching_sha2_password"
 	_, err = server.Prepare(db, "root", "secret", plugin, false)
 	must(err)
+	if fdb.EarlyPast {
+		must(db.ChangeLong(func(l *store.Long) { l.On = true }))
+		time.Sleep(6 * time.Second)
+	}
 	serve := func(db *store.DB) string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		must(err)
 		s, err := server.New(db, plugin, nil)
 		must(err)
+		s.LoadDirectory = loadDirectory
 		servers = append(servers, s)
 		go s.Serve(l)
 		return l.Addr().String()
@@ -698,8 +708,13 @@ func TestDDLAndTransactions(t *testing.T) {
 	want(t, tx, []string{"1|11|NULL", "2|21|NULL"}, "SELECT * FROM c")
 	exec(t, c, "TRUNCATE TABLE c")
 	exec(t, c, "INSERT INTO c VALUES (5,5,5)")
-	exec(t, tx, "INSERT INTO other VALUES (1)")
-	wantCode(t, tx.Commit(), 1213, "commit after reading what was truncated")
+	_, err = tx.ExecContext(context.Background(), "INSERT INTO other VALUES (1)")
+	if err == nil {
+		err = tx.Commit()
+	} else {
+		tx.Rollback()
+	}
+	wantCode(t, err, 1213, "commit after reading what was truncated")
 	want(t, c, []string{"5|5|5"}, "SELECT * FROM c")
 	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM other")
 }

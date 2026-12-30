@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,6 +116,9 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		}
 		return v, nil
 	}
+	if v.K == store.Float && (c.Type == store.BitType || c.Type == store.YearType || c.Type.IsList()) {
+		v = store.FloatValue(math.Trunc(v.Float())) // others are rounded
+	}
 	switch {
 	case c.Type.IsText():
 		if v.K == store.Float {
@@ -133,6 +137,8 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return assignMember(c, v, row)
 	case c.Type == store.JSONType:
 		return assignJSON(c, v, row)
+	case c.Type == store.VectorType:
+		return assignVector(c, v, row)
 	case c.Type == store.YearType:
 		return assignYear(c, v, row)
 	case c.Type == store.BitType:
@@ -394,8 +400,11 @@ func assignMember(c *store.Column, v store.Value, row int) (store.Value, error) 
 	}
 	if !v.IsText() && v.K != store.Enum && v.K != store.Set && v.K != store.JSON && !v.IsTime() && v.K != store.Time {
 		d, ok := toNumber(v).ToDecimal()
-		n := d.Rescale(0).Unscaled()
-		if !ok || !n.IsUint64() || n.Uint64() > most || n.Sign() == 0 && c.Type == store.EnumType {
+		if !ok {
+			return v, bad
+		}
+		n := new(big.Int).Quo(d.Unscaled(), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d.Scale)), nil)) // not rounded
+		if !n.IsUint64() || n.Uint64() > most || n.Sign() == 0 && c.Type == store.EnumType {
 			return v, bad
 		}
 		return c.Member(n.Uint64()), nil

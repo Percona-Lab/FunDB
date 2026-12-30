@@ -84,7 +84,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 
 * `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
 * `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
-* `VECTOR` columns, dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
+* dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB
 
@@ -101,9 +101,9 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 386 | 91.6% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 348 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.0% | 95.2% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.

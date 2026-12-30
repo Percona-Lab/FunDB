@@ -527,20 +527,22 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 
 // close makes writers wait.
 func (w *rewriter) close() error {
-	return w.d.persist(func() error {
-		return w.d.quiet().ddl(func(t *Txn, c *Catalog) error {
+	var old *Table
+	err := w.d.persist(func() error {
+		return w.d.quiet().ddl(func(t *Txn, c *Catalog) (err error) {
 			cur := c.byID(w.old.ID)
 			if cur == nil || cur.Rewrite == nil || cur.Rewrite.ID != w.new.ID ||
 				!cur.Rewrite.Closing && !bytes.Equal(cur.encoded, w.old.encoded) {
 				return ErrTableChanged
 			}
-			old, err := t.remark(cur, &Rewrite{ID: w.new.ID, Closing: true})
-			if err == nil {
-				w.old = old
-			}
+			old, err = t.remark(cur, &Rewrite{ID: w.new.ID, Closing: true})
 			return err
 		})
 	})
+	if err == nil {
+		w.old = old // not before: another attempt compares with what is there
+	}
+	return err
 }
 
 // finish puts the new table in the place of the old one.

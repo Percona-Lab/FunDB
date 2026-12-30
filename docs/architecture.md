@@ -22,6 +22,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [The optimizer](#the-optimizer) ·
 [Parallel execution](#parallel-execution) ·
 [Full-text search](#full-text-search) ·
+[Vector search](#vector-search) ·
 [Stored programs](#stored-programs) ·
 [Accounts and privileges](#accounts-and-privileges) ·
 [Types and text](#types-and-text) ·
@@ -171,12 +172,14 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "w", table id, ...)` | an online change of the table: rows written meanwhile, and signs of life of the server that works on it |
 | `(ks, "z", ...)` | [tenants](#tenants) |
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
+| `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
 | `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
 | `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
 | `(ks, "i", table id, index id, word, pk...)` | entry of a [`FULLTEXT` index](#full-text-search): how often the word is in the row, and where |
+| `(ks, "i", table id, index id, "e", cluster, pk...)` and others | a [`VECTOR` index](#vector-search): the rows of each cluster with short codes, the cluster of each row, the centres |
 
 A point select is one key read. A range on the primary key is one range read.
 Text appears in keys as its collation weights, so that equal text has equal keys
@@ -324,7 +327,7 @@ transaction and is retried on conflict.
 * If contact is lost during a commit, FoundationDB cannot say whether it took
   effect. FunDB returns error 1180 rather than risk applying a statement twice.
 
-FoundationDB's limits apply: 5 seconds and 10 MB per transaction.
+FoundationDB's limits apply: 5 seconds and 10 MB per transaction. The first can be lifted, see [long transactions](#long-transactions).
 
 | Isolation level | Plain `SELECT` | Statements that write or lock |
 |---|---|---|
@@ -474,7 +477,37 @@ Servers compare tokens when they connect, so only one that can read the keyspace
 so messages do not show keys. They are not encrypted.
 
 Locks end with the transaction, not with FoundationDB's 5 seconds. A client that stays idle in a transaction
-keeps others waiting, although it can no longer commit.
+keeps others waiting, although it can no longer commit unless [long transactions](#long-transactions) are on.
+
+### Long transactions
+
+With `fundb_long_transactions = ON`, transactions and single queries can last longer than 5 seconds. It is off by default, because every write then costs more. How to use it is in the
+[operations guide](operations.md#long-transactions).
+
+FoundationDB forgets old versions after 5 seconds, so FunDB keeps the old values itself.
+
+| Key | Content |
+|---|---|
+| `(ks, "o", "l")` | the setting, JSON: on or off, how much history there can be |
+| `(ks, "q", "h", part, key..., version)` | the value that a key had before this commit, or that there was none |
+| `(ks, "q", "s")` | the version since which the history has everything |
+| `(ks, "q", "l", server)` | the oldest version that transactions on this server still read |
+
+**Writing.** At commit, a transaction reads the present value of each key it changes, and adds it to the history with the version of the commit, which FoundationDB fills in. This is for rows, the parts of
+long rows and index entries. Row counts, AUTO_INCREMENT, temporary tables and what an online `ALTER TABLE` is still building have no history.
+
+**Reading.** For the first seconds a transaction reads as always, so short ones pay next to nothing for reads. After that (`internal/fdb/past.go`), its version stays what it was, and each read asks for two things at one newer version: the present data,
+and what the history has for these keys since the transaction's version. The first old value after that version is what the transaction has to see; a key without one has not changed. Ranges are merged in the same way. So the state is exactly
+that of the snapshot, however old it is, and what has not changed is read only once. The newer version is replaced by the next one every few seconds.
+
+**Changing data.** Before an old transaction locks, changes or commits, it moves to a new read version, as transactions also do [when they wait for a lock](#locks-among-servers). That is right only if nobody has changed what it relies on. FoundationDB can tell for 5 seconds; for more, FunDB looks into the
+history, where every change is. The result is the same as in a short transaction: error 1213 after a conflict. The 10 MB of changes per transaction stay.
+
+**The history is divided into parts** of about one minute by version. A server tells every few seconds what its oldest transaction reads. Parts that nobody needs are cleared with one range, whatever their size. If a server
+dies, its word counts for another minute. When the history reaches its limit, its oldest parts go, and transactions that need them end with error 1213.
+
+**Definitions** of tables have no history. If a table was altered or dropped after the start of the transaction, the next statement that uses it fails with error 1412, as in InnoDB.
+
 
 ## Queries
 
@@ -706,6 +739,76 @@ Milliseconds, the average of 10 runs:
 * `WITH QUERY EXPANSION` takes the words of the 20 best rows.
 * `MATCH` needs a table with an index on exactly these columns, so not a view or a derived table.
 * There are no stopwords of your own, no other parsers, and none of the `INNODB_FT_` tables of `information_schema`.
+
+## Vector search
+
+```sql
+CREATE TABLE docs (id INT PRIMARY KEY, body TEXT, v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine);
+SELECT id, body FROM docs ORDER BY DISTANCE(v, TO_VECTOR('[0.1, ...]'), 'COSINE') LIMIT 10;
+```
+
+Vector indexes are mostly graphs (HNSW), through which a search walks from neighbour to neighbour. In a distributed database each step is a request over the
+network that has to wait for the one before, and each new row changes the lists of its neighbours, so that writers conflict. FunDB therefore has the other
+family, clusters, as in [SPANN](https://arxiv.org/abs/2111.08566) and [SPFresh](https://arxiv.org/abs/2410.14452). A search has two steps, whatever the size of the table:
+
+```mermaid
+flowchart LR
+  Q["the vector<br/>of the query"] --> C["Compare it with the centres<br/>of all clusters, in memory"]
+  C --> E["Read the nearest clusters<br/>at the same time: 1 bit<br/>per dimension and row"]
+  E --> R["Read the rows that can be<br/>among the nearest,<br/>compute exact distances"]
+```
+
+* **Clusters.** An index divides the rows into groups of up to 512 vectors that are near each other. Every server keeps the centres in memory, about 10 bytes per row
+  of the table with 768 dimensions. A transaction reads one key to know that its list is right.
+* **Codes.** In a cluster, a row has a code of one bit per dimension and three numbers ([RaBitQ](https://arxiv.org/abs/2405.12497)): 108 bytes instead of 3,072. They give the distance with a known error, so
+  FunDB reads only those rows that can be among the nearest. What it returns and sorts by is always computed from the vector in the row.
+* **Writing.** The entry of a row is written with the row, so a search sees all that is committed, and what its own transaction has done. Transactions that write different rows never
+  conflict over the index.
+* **Growing.** A cluster that has become too large is divided in the background: new clusters open and the rows move there in small transactions, while
+  reading and writing go on. If the server stops, another one continues. An index can begin empty; it needs no training.
+
+**How far to look.** The nearest rows can be in several clusters, and an approximate search does not look at all of them. `fundb_vector_recall` says which part of the
+nearest rows it should find, 0.95 if you do not change it. How many clusters that takes differs a lot between collections of vectors, so there is no number of clusters to set.
+FunDB looks at how far away the rows are that it has found and how fast their number grows with the distance. It also learns: at most a twentieth of the reading goes into repeating searches
+in the background, farther than necessary, to see where the nearest rows were. With `SET fundb_vector_recall = 1` a search uses the error of the codes to prove that no nearer row is missing. That
+is slower than an approximate search, but much faster than reading the table.
+
+**Conditions.** `WHERE` can be combined with a search. The rows are checked in the order of their distance until there are enough. If only few rows match, the optimizer
+prefers another index and sorts; `FORCE INDEX` and `IGNORE INDEX` overrule it. `EXPLAIN` shows "Using vector index". A query uses the index if it has
+`ORDER BY` the distance between the column and a value, ascending, a `LIMIT`, and the distance of the index: a `cosine` index does not help `EUCLIDEAN`.
+
+### Speed
+
+Public collections of vectors with their true neighbours: SIFT (images, 128 dimensions, Euclidean) and GloVe (words, 100 dimensions, cosine). `LIMIT 10`, 1,000 different searches. One machine with 16 cores ran
+FunDB, FoundationDB with 4 storage servers, and the client, [`bench/vectors`](../bench/vectors):
+
+| Rows | `fundb_vector_recall` | Part of the 10 nearest that was found | One client, median | 16 clients |
+|---|---:|---:|---:|---:|
+| SIFT, 100,000 | 0.9 | 0.915 | 3.9 ms | 752 per second |
+| | 0.95 | 0.947 | 4.5 ms | 627 |
+| | 0.99 | 0.988 | 6.6 ms | 447 |
+| | 1 | 1.000 | 29 ms | 49 |
+| | without index | 1.000 | 281 ms | 15 |
+| SIFT, 1,000,000 | 0.9 | 0.889 | 6.4 ms | 450 |
+| | 0.95 | 0.922 | 7.3 ms | 364 |
+| | 0.99 | 0.982 | 11.0 ms | 201 |
+| | without index | | ends after 5 seconds | |
+| GloVe, 100,000 | 0.9 | 0.893 | | 191 |
+| | 0.95 | 0.944 | | 189 |
+| | 0.99 | 0.981 | | 122 |
+
+So the setting is a goal that the result comes near to, not a promise; with a million rows it was up to 3 points below. Loading SIFT with the index took 26,000 rows per second, building the index later 25,000, loading
+without an index 80,000. Conditions cost little as long as many rows match: with one that a tenth of the rows meet, a search took 8.3 ms.
+
+> The measurements were made and written down by an AI assistant and only spot-checked by a person. They may contain mistakes.
+
+### Differences from other databases
+
+* MySQL 9.7 has the type and `STRING_TO_VECTOR`, but neither distances nor indexes in the community edition. FunDB adds `DISTANCE(a, b, metric)`, also called `VECTOR_DISTANCE`, with
+  `EUCLIDEAN`, `EUCLIDEAN_SQUARED`, `COSINE`, `DOT` and `MANHATTAN`. The first three can use an index.
+* The functions of MariaDB, `VEC_DISTANCE_EUCLIDEAN`, `VEC_DISTANCE_COSINE`, `VEC_FromText` and so on, work in all modes, and so does its syntax for indexes. `M` and `ef_construction` belong to graphs: FunDB checks and ignores them.
+* A table can have several vector indexes. The column of one can be NULL; such rows are not in it.
+* A vector has up to 16,383 dimensions.
 
 ## Stored programs
 
@@ -995,7 +1098,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 
 | Limit | Reason |
 |---|---|
-| A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long |
+| A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long. [Long transactions](#long-transactions) lift this |
 | It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197 |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |

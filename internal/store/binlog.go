@@ -712,7 +712,7 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
-			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, snapshots: c.snapshots}
+			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, snapshots: c.snapshots, long: c.long}
 			for _, name := range slices.Sorted(maps.Keys(c.Schemas)) {
 				schema := c.Schemas[name]
 				t.statements = append(t.statements, d.describe(Definition{Kind: SchemaCreated, Schema: name, Collation: schema.Collation})...)

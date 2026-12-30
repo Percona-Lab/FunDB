@@ -40,6 +40,9 @@ func (g *Settings) LookAfterTables(db *store.DB, done <-chan struct{}) {
 			continue
 		}
 		looked = time.Now()
+		if err := db.TrimPast(); err != nil {
+			slog.Warn("cannot look after the history for long transactions", "error", err)
+		}
 		_, almost, err := db.CheckSnapshots()
 		if err != nil {
 			slog.Warn("cannot look after snapshots", "error", err)

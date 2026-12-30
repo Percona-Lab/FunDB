@@ -2,6 +2,7 @@ package sql
 
 import (
 	"cmp"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -393,6 +394,8 @@ func fullTypeName(c *store.Column) string {
 		name += fmt.Sprintf("(%d)", c.Length)
 	case c.Type == store.Text:
 		name = textTypeName(c)
+	case c.Type == store.VectorType:
+		return fmt.Sprintf("vector(%d)", c.Length)
 	case (c.Type.IsTime() || c.Type == store.TimeType) && c.Scale > 0:
 		name += fmt.Sprintf("(%d)", c.Scale)
 	case c.Type.IsFloat() && c.Length > 0:
@@ -496,6 +499,9 @@ func (s *Session) defaultClause(c *store.Column) string {
 	text := s.defaultText(c)
 	if number := c.Type.IsInteger() || c.Type.IsFloat() || c.Type == store.DecimalType || c.Type == store.YearType; c.Type == store.BitType || number && s.maria() {
 		return text
+	}
+	if c.Type == store.VectorType {
+		return "x'" + strings.ToUpper(hex.EncodeToString([]byte(text))) + "'"
 	}
 	return quoteText(text)
 }
@@ -610,7 +616,11 @@ func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int,
 	}
 	for _, ix := range t.FullText {
 		for i, c := range ix.Columns {
-			emit("FULLTEXT", ix, i+1, t.Columns[c], nil)
+			kind := "FULLTEXT"
+			if ix.Vector != nil {
+				kind = "VECTOR"
+			}
+			emit(kind, ix, i+1, t.Columns[c], nil)
 		}
 	}
 }

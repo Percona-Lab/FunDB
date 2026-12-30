@@ -417,7 +417,7 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				return err
 			}
 		}
-		src.schema = t.Schema
+		src.schema, src.hints = t.Schema, x.IndexHints
 		if err := checkHints(x.IndexHints, t, src.alias); err != nil {
 			return err
 		}
@@ -677,7 +677,7 @@ func (src *source) names(col sourceColumn, table, schema string) bool {
 
 // find looks a column up in this block only; src is -1 if it is not there.
 func (s *scope) find(n *ast.ColumnName) (src, col int, err error) {
-	src = -1
+	src, col = -1, -1
 	ambiguous := func() (int, int, error) {
 		return -1, -1, mysql.NewDefaultError(mysql.ER_NON_UNIQ_ERROR, n.OrigColName(), s.clause)
 	}

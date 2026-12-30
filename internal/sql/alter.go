@@ -174,7 +174,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			}
 		}
 		a.rewrite = a.rewrite || temporary && len(a.keys) > 0 ||
-			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return ix.Text == nil })
+			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return ix.Text == nil && ix.Vector == nil })
 		change, err := a.checked()
 		if err != nil {
 			return nil, err
@@ -409,7 +409,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		})
 		a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
 		for _, ix := range a.fullText {
-			if n := len(ix.columns); ix.Text != nil {
+			if n := len(ix.columns); ix.Text != nil || ix.Vector != nil {
 				ix.columns = slices.DeleteFunc(ix.columns, func(x *store.Column) bool { return x == c })
 				a.rewrite = a.rewrite || len(ix.columns) < n && len(ix.columns) > 0 // it has other places then
 			}
@@ -550,7 +550,7 @@ func (a *alteration) addKey(k *ast.Constraint) error {
 	if err != nil {
 		return err
 	}
-	key.allWords = !a.session.isOn("innodb_ft_enable_stopword")
+	a.session.completeKey(&key)
 	if !primary {
 		if a.keys = append(a.keys, key); slices.ContainsFunc(key.parts, func(p keyPart) bool { return p.expr != nil }) {
 			a.rewrite = true
@@ -598,7 +598,7 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 	a.rewrite = a.rewrite || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
 	def.ID, def.Initial = c.ID, c.Initial
 	def.NotNull = def.NotNull || slices.Contains(a.primary, c)
-	a.rewrite = a.rewrite || !fits(c, def)
+	a.rewrite = a.rewrite || !fits(c, def) || def.Length != c.Length && slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Vector != nil && ix.columns[0] == c })
 	*c = *def // the keys keep referring to it
 	if primary {
 		if err := a.usePrimary([]keyPart{{name: c.Name}}); err != nil {
@@ -626,6 +626,8 @@ func fits(a, b *store.Column) bool {
 	switch {
 	case a.Binary != b.Binary || a.Collation != b.Collation:
 		return false
+	case b.Type == store.VectorType:
+		return a.Type == b.Type && (a.Length == b.Length || a.Length < b.Length && !b.Exact)
 	case a.Type.IsList():
 		return a.Type == b.Type && len(a.Members) <= len(b.Members) && slices.Equal(a.Members, b.Members[:len(a.Members)])
 	case a.Type == store.YearType || a.Type == store.BitType || b.Type == store.YearType || b.Type == store.BitType:
@@ -712,7 +714,7 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 	}
 	for _, ix := range a.fullText {
-		if ix.Text == nil { // from before they were built
+		if ix.Text == nil && ix.Vector == nil { // from before they were built
 			ix.Text = &store.TextIndex{}
 		}
 	}
@@ -815,6 +817,11 @@ func implicitDefault(c *store.Column) store.Value {
 		return v
 	case c.Type.IsText():
 		return store.StringValue("").Collated(c.Collation)
+	case c.Type == store.VectorType:
+		if !c.Exact {
+			return store.BytesValue("")
+		}
+		return store.BytesValue(strings.Repeat("\x00", 4*c.Length))
 	case c.Type == store.EnumType:
 		return c.Member(1)
 	case c.Type == store.SetType:

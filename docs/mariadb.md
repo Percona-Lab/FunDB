@@ -157,6 +157,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 | `JSON_EQUALS(a, b)` | whether two documents say the same |
 | `JSON_COMPACT(doc)`, `JSON_LOOSE(doc)`, `JSON_DETAILED(doc)` | written without spaces, with some, on several lines |
 | `UUID_v4()`, `UUID_v7()` | see above |
+| `VEC_DISTANCE_EUCLIDEAN(a, b)`, `VEC_DISTANCE_COSINE(a, b)`, `VEC_FromText(s)`, `VEC_ToText(v)` | for [vector search](architecture.md#vector-search), as is `VECTOR INDEX (v) DISTANCE=cosine` in `CREATE TABLE` |
 
 In the MySQL modes JSON is written the way MySQL does it: `JSON_DETAILED` gives the
 same as `JSON_PRETTY`.

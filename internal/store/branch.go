@@ -384,3 +384,51 @@ func (d *DB) DropImplicit(b *Branch) error {
 func ImplicitName(branch string) string {
 	return branch + "@" + time.Now().UTC().Format("20060102-150405.000")
 }
+
+// InstanceLong is what the tenant with that id, or the operator for 0, has for long
+// transactions.
+type InstanceLong struct {
+	Tenant int64
+	LongState
+}
+
+// LongStates returns it for d and those of its tenants that have them on.
+func (d *DB) LongStates(tenants []*Tenant) (out []InstanceLong, err error) {
+	ids := []int64{0}
+	for _, x := range tenants {
+		if x.State != TenantDropping && x.Branch == nil {
+			ids = append(ids, x.ID)
+		}
+	}
+	on := make([]bool, len(ids))
+	if err = d.update(func(t *Txn) error {
+		reads := make([]fdb.FutureByteSlice, len(ids))
+		for i, id := range ids {
+			reads[i] = t.tr.Snapshot().Get(d.instance(id).long())
+		}
+		for i, f := range reads {
+			b, err := f.Get()
+			if err != nil {
+				return err
+			}
+			l, err := decodeLong(b)
+			if err != nil {
+				return err
+			}
+			on[i] = l.On
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if on[i] {
+			s, err := d.parent(id).LongState()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, InstanceLong{id, s})
+		}
+	}
+	return out, nil
+}

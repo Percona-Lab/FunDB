@@ -82,6 +82,8 @@ type block struct {
 	extreme bool
 	// counted tells that the number of rows of the only table is all it takes.
 	counted bool
+	// nearest is set if a VECTOR index may help with ORDER BY.
+	nearest *proximity
 	// anyRow tells that a single group also shows columns of some row in it.
 	anyRow bool
 }
@@ -143,6 +145,7 @@ type source struct {
 	qualified bool // columns are found only by "alias.name"
 	cols      []sourceColumn
 	used      []bool
+	hints     []*ast.IndexHint // only heeded for VECTOR indexes, whose results may differ
 
 	// left marks the optional side of a LEFT JOIN: on decides which rows
 	// match, where applies afterwards. Otherwise where has all conditions
@@ -219,7 +222,11 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	if len(n.PartitionNames) > 0 || n.TableSample != nil || n.AsOf != nil {
 		return nil, unsupported("table modifiers")
 	}
-	if t := p.catalog.Table(schema, n.Name.O); t != nil {
+	catalog := p.catalog
+	if p.session != nil && p.session.filling == n {
+		catalog = catalog.Shared()
+	}
+	if t := catalog.Table(schema, n.Name.O); t != nil {
 		p.uses = append(p.uses, t)
 		return t, nil
 	}
@@ -272,7 +279,13 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.checkVectors(x, append(slices.Clone(lv), rv...)); err != nil {
+			return nil, err
+		}
 		for i := range lv {
+			if err := s.checkCompared(x.Op, lv[i], rv[i]); err != nil {
+				return nil, err
+			}
 			if err := add(x.Op, asYear(lv[i], rv[i]), asYear(rv[i], lv[i])); err != nil {
 				return nil, err
 			}
@@ -285,6 +298,9 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		}
 		v, err := s.compileAll([]ast.ExprNode{x.Expr, x.Left, x.Right})
 		if err != nil {
+			return nil, err
+		}
+		if err := s.checkVectors(x, v); err != nil {
 			return nil, err
 		}
 		betweenTimes(v)
@@ -778,6 +794,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 				return nil, nil, err
 			}
 			b.orderBy = append(b.orderBy, orderKey{e, item.Desc})
+			if b.group != nil && slices.Contains(b.texts, s.canonical(item.Expr)) {
+				s.loose = s.loose[:before]
+			}
 			orderLoose = append(orderLoose, slices.Clone(s.loose[before:]))
 		}
 		s.windows = false
@@ -890,6 +909,18 @@ func (b *block) rollUp() {
 }
 
 func (b *block) fieldOf(o *output) *mysql.Field {
+	f := b.plainField(o)
+	if !o.isVector() || b.scope == nil || b.scope.session.compat != store.MySQL97 {
+		return f // older clients do not know the type
+	}
+	if f.Type, f.Decimal = mysql.MYSQL_TYPE_VECTOR, 31; o.src >= 0 {
+		f.Flag |= mysql.BLOB_FLAG
+	}
+	f.Data = nil
+	return seal(f)
+}
+
+func (b *block) plainField(o *output) *mysql.Field {
 	if o.src >= 0 && b.sources[o.src].table != nil {
 		return columnField(b.sources[o.src].table, o.col, o.name, o.typ)
 	}
@@ -961,6 +992,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 	if !b.grouped && b.windows == nil && b.orderBy != nil {
 		b.sorted, b.reverse = b.pathOrder(first.path, b.order[0])
 	}
+	b.nearest = b.findNearest()
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
 	b.counted = len(b.sources) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && first.table.Counting == store.Counted &&
 		!b.anyRow && !b.locking && len(first.where) == 0 && !slices.ContainsFunc(b.aggs, func(a *aggregate) bool { return !a.countsAll() })

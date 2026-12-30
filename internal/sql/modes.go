@@ -147,7 +147,10 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	}
 	var my *mysql.MyError
 	if errors.As(err, &my) {
-		if my.Code == mysql.ER_DATA_TOO_LONG {
+		if my.Code == erNotVector {
+			return out, err
+		}
+		if my.Code == mysql.ER_DATA_TOO_LONG && c.Type != store.VectorType {
 			my = mysql.NewDefaultError(mysql.WARN_DATA_TRUNCATED, c.Name, row)
 		}
 		if my.Code == erInvalidJSON || my.Code == erInvalidJSONCharset {
@@ -242,7 +245,7 @@ func nearest(c *store.Column, v store.Value) store.Value {
 			return t
 		}
 		return implicitDefault(c)
-	case c.Type == store.JSONType:
+	case c.Type == store.JSONType, c.Type == store.VectorType:
 		return implicitDefault(c)
 	case c.Type == store.EnumType:
 		return c.Member(0)

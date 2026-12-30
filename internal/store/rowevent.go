@@ -129,6 +129,8 @@ func (c *Column) loggedType() loggedType {
 		return loggedType{252, []byte{byte(n)}, n}
 	case JSONType:
 		return loggedType{245, []byte{4}, 4}
+	case VectorType:
+		return loggedType{242, []byte{4}, 4}
 	case EnumType:
 		n := 1
 		if len(c.Members) > 255 {
@@ -417,7 +419,7 @@ func (c *Column) appendLogged(b []byte, l loggedType, v Value) []byte {
 			s = strings.TrimRight(s, " ")
 		}
 		return append(appendLittle(b, uint64(len(s)), l.bytes), s...)
-	case Varchar, Text:
+	case Varchar, Text, VectorType:
 		return append(appendLittle(b, uint64(len(v.S)), l.bytes), v.S...)
 	case JSONType:
 		doc := binaryJSON(v.S)
