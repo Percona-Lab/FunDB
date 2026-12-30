@@ -348,3 +348,17 @@ func TestAlterCounters(t *testing.T) {
 	}
 	noOrphans(t)
 }
+
+// TestAlterAutoIncrement sets the counter of a table that has not used it yet, which
+// both servers have to notice.
+func TestAlterAutoIncrement(t *testing.T) {
+	c := both(t)
+	exec(t, c[0], "CREATE TABLE a (id INT PRIMARY KEY AUTO_INCREMENT, v INT)")
+	for i, n := range []int{100, 50000, 50000} {
+		exec(t, c[0], fmt.Sprintf("ALTER TABLE a AUTO_INCREMENT = %d", n))
+		r := exec(t, c[i%2], "INSERT INTO a (v) VALUES (1)")
+		if id, _ := r.LastInsertId(); id < int64(n) {
+			t.Errorf("%d after AUTO_INCREMENT = %d", id, n)
+		}
+	}
+}

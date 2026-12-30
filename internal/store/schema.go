@@ -137,6 +137,8 @@ type Index struct {
 	State     IndexState `json:"state"`
 	// Epoch is the last one when the index was added, see Snapshot.
 	Epoch int64 `json:"epoch,omitempty"`
+	// Text is set for FULLTEXT indexes, see text.go.
+	Text *TextIndex `json:"text,omitempty"`
 
 	prefix []byte
 }
@@ -189,7 +191,8 @@ type Table struct {
 	NextIndexID int64     `json:"next_index_id"`
 	Counting    Counting  `json:"counting,omitempty"`
 	LogCopy     LogCopy   `json:"log_copy,omitempty"`
-	// FullText are FULLTEXT indexes, which are remembered but not built.
+	// FullText are the FULLTEXT indexes. Those without Text are from before FunDB
+	// built them, and are only remembered.
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was
 	// ever dropped or added.
@@ -302,8 +305,10 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 		}
 		t.partial[i] = c.Collation != 0 || c.Type.IsList()
 	}
-	for _, ix := range t.Indexes {
-		ix.prefix = ks.index(t.ID, ix.ID)
+	for _, list := range [][]*Index{t.Indexes, t.FullText} {
+		for _, ix := range list {
+			ix.prefix = ks.index(t.ID, ix.ID)
+		}
 	}
 }
 
@@ -318,10 +323,12 @@ func (t *Table) Bound(schema, name string) *Table {
 // many transactions at a time, so what bind changes must not be shared.
 func (t *Table) copied() *Table {
 	def := *t
-	def.Indexes = make([]*Index, len(t.Indexes))
-	for i, ix := range t.Indexes {
-		x := *ix
-		def.Indexes[i] = &x
+	for _, list := range []*[]*Index{&def.Indexes, &def.FullText} {
+		*list = slices.Clone(*list)
+		for i, ix := range *list {
+			x := *ix
+			(*list)[i] = &x
+		}
 	}
 	return &def
 }

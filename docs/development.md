@@ -106,6 +106,7 @@ third_party         the FoundationDB submodule, never changed
 | Parsing | `rewrite.go` (text that TiDB's parser lacks), `spparse.go` (own parser), `spddl.go` (statements that use it) |
 | Building a query | `from.go` (tables, joins), `block.go` (the plan of one SELECT), `views.go`, `cte.go`, `union.go`, `jsontable.go`, `window.go`, `dependency.go` (`ONLY_FULL_GROUP_BY`) |
 | Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |
+| Full-text search | `search.go` (`MATCH` as an expression and as a way to read a table) |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
@@ -123,6 +124,7 @@ third_party         the FoundationDB submodule, never changed
 | Keys and definitions | `schema.go`: `keyspace` builds every key |
 | Encoding of rows and index entries | `row.go`, `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
 | Reading and writing rows | `dml.go`: `Scan`, `Batch` |
+| Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
 | Row locks, moving to a newer version | `lock.go`; savepoints in `savepoint.go` |
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
@@ -231,6 +233,7 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 | Unit tests | `make unit` | nothing |
 | Integration tests | `make test` | FoundationDB built |
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
+| Isolation also against MariaDB | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
 | The suites of MySQL and MariaDB | [test/mtr](../test/mtr/README.md) | MySQL 9.7, MySQL 8.0, MariaDB 13.1 |
 | WordPress' tests | `test/wordpress/run.sh` | docker |

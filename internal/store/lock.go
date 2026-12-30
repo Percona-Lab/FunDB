@@ -59,6 +59,13 @@ type lockHolder struct {
 	victim  bool // of a deadlock
 }
 
+// tell notes whose transaction h is. Once h has locks, others may read that.
+func (h *lockHolder) tell(session uint64) {
+	if h.session != session {
+		h.session = session
+	}
+}
+
 type rowLock struct {
 	owner *lockHolder
 	queue []*lockWaiter
@@ -68,6 +75,7 @@ type lockWaiter struct {
 	holder  *lockHolder
 	since   time.Time
 	granted chan struct{}
+	look    chan struct{} // tells it to look for a deadlock now
 }
 
 type lockTable struct {
@@ -112,7 +120,7 @@ func (l *lockTable) request(h *lockHolder, key string, wait bool) (*rowLock, *lo
 			return nil, nil, errDeadlock
 		}
 	}
-	w := &lockWaiter{h, time.Now(), make(chan struct{})}
+	w := &lockWaiter{h, time.Now(), make(chan struct{}), make(chan struct{}, 1)}
 	k.queue = append(k.queue, w)
 	h.waiting = k
 	return k, w, nil
@@ -122,15 +130,15 @@ func (l *lockTable) request(h *lockHolder, key string, wait bool) (*rowLock, *lo
 type limits struct {
 	wait       time.Duration
 	stop, gone <-chan struct{}
-	// circle, if not nil, looks for a deadlock among several servers.
+	// circle, if not nil, looks for a deadlock among several servers. looks tells how
+	// long that takes.
 	circle func() bool
+	looks  *atomic.Int64
 }
 
-// How long to wait before looking for a deadlock, and until the next time.
-const (
-	firstCircle = 30 * time.Millisecond
-	nextCircle  = 500 * time.Millisecond
-)
+// lookShare limits what looking for deadlocks costs: it takes one part in so many of
+// the time that is spent waiting.
+const lookShare = 5
 
 // wait returns when h has the lock or gives up.
 func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) error {
@@ -140,13 +148,15 @@ func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) e
 	timer := time.NewTimer(end.wait)
 	defer timer.Stop()
 	var look <-chan time.Time
+	begin := time.Now()
 	if end.circle != nil {
-		t := time.NewTimer(firstCircle)
+		t := time.NewTimer(lookShare * time.Duration(end.looks.Load()))
 		defer t.Stop()
 		look = t.C
 	}
 	why := error(nil)
 	for why == nil {
+		found := false
 		select {
 		case <-w.granted:
 			return nil
@@ -157,10 +167,20 @@ func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) e
 		case <-end.gone:
 			why = ErrInterrupted
 		case <-look:
+			found = true
+		case <-w.look:
+			found = true
+		}
+		if found && end.circle != nil {
+			// The wait that closes a circle finds it when it looks for the first
+			// time. Later looks are for what that has missed.
+			at := time.Now()
 			if end.circle() {
 				why = errDeadlock
 			}
-			look = time.After(nextCircle)
+			took := time.Since(at)
+			end.looks.Store((end.looks.Load()*7 + int64(took)) / 8)
+			look = time.After(max(at.Sub(begin), lookShare*took))
 		}
 	}
 	// Unless the lock was granted in the last moment:
@@ -173,6 +193,22 @@ func (l *lockTable) wait(h *lockHolder, k *rowLock, w *lockWaiter, end limits) e
 	h.waiting = nil
 	h.victim = why == errDeadlock
 	return why
+}
+
+// look makes the transaction id, which waits for the lock with a name, look for a deadlock.
+func (l *lockTable) look(id txnID, name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if k := l.locks[name]; k != nil {
+		for _, w := range k.queue {
+			if w.holder.id == id {
+				select {
+				case w.look <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
 }
 
 // LockWait is a transaction that waits for another one's row lock.
@@ -242,7 +278,7 @@ func (t *Txn) acquire(key string, wait bool) (waited bool, changed int64, err er
 		return t.db.peers.acquire(t, lockName(key), wait)
 	}
 	l := t.db.locks
-	t.held.session = t.Session
+	t.held.tell(t.Session)
 	k, w, err := l.request(&t.held, key, wait)
 	if w != nil {
 		done := t.waits()
@@ -366,11 +402,31 @@ func (t *Txn) relyOn(s *span) {
 	t.spansMu.Unlock()
 }
 
+// guard notes a row that a statement has read FOR UPDATE.
+func (t *Txn) guard(k fdb.Key) {
+	if t.keep {
+		t.spansMu.Lock()
+		t.guards = append(t.guards, k)
+		t.spansMu.Unlock()
+	}
+}
+
+// keepGuards makes others that rely on such rows conflict with t, if it commits
+// anything, although it may not write the rows.
+func (t *Txn) keepGuards(list []fdb.Key) error {
+	for _, k := range list {
+		if err := t.tr.AddWriteConflictKey(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func after(k fdb.Key) fdb.Key { return append(k[:len(k):len(k)], 0) }
 
 // ForgetReads drops what the current statement has read so far, because it
 // will run again.
-func (t *Txn) ForgetReads() { t.spans, t.using = nil, nil }
+func (t *Txn) ForgetReads() { t.spans, t.using, t.guards = nil, nil, nil }
 
 // use notes that the current statement depends on the definition of tab.
 func (t *Txn) use(tab *Table) {
@@ -403,6 +459,12 @@ func (t *Txn) KeepReads() error {
 		}
 	}
 	t.spans = nil
+	if len(t.guards) > 0 {
+		if err := t.keepGuards(t.guards); err != nil {
+			return err
+		}
+		t.guarded, t.guards = append(t.guarded, t.guards...), nil
+	}
 	return nil
 }
 
@@ -412,32 +474,14 @@ func (t *Txn) Refresh() error {
 	t.ForgetReads()
 	at := int64(0)
 	if len(t.reads) > 0 {
-		// Let FoundationDB check the reads by committing them without any
-		// write. They are then valid just before the version of that commit.
-		// Other transactions can commit at the very same version, after the
-		// check, so continuing at that version would miss their writes.
+		// If they are unchanged, they are valid just before the version of that
+		// commit. Other transactions can commit at the very same version, after
+		// the check, so continuing at that version would miss their writes.
 		v, err := t.readVersion()
 		if err != nil {
 			return err
 		}
-		check, err := t.handle.CreateTransaction()
-		if err != nil {
-			return err
-		}
-		defer check.Cancel()
-		check.SetReadVersion(v)
-		for _, s := range t.reads {
-			if err := check.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
-				return err
-			}
-		}
-		if err := check.AddWriteConflictKey(t.db.ks.nothing()); err != nil {
-			return err
-		}
-		if err := check.Commit().Get(); err != nil {
-			return err
-		}
-		if at, err = check.GetCommittedVersion(); err != nil {
+		if at, err = t.unchanged(t.reads, v); err != nil {
 			return err
 		}
 		at--
@@ -459,6 +503,9 @@ func (t *Txn) Refresh() error {
 			return err
 		}
 	}
+	if err := t.keepGuards(t.guarded); err != nil {
+		return err
+	}
 	for _, w := range t.log {
 		if w.val == nil {
 			tr.Clear(w.key)
@@ -467,6 +514,85 @@ func (t *Txn) Refresh() error {
 		}
 	}
 	return nil
+}
+
+// RecordChanged tells that a transaction wants to lock or change a row that
+// somebody has changed since its snapshot, see Pinned. It ends the transaction.
+type RecordChanged struct{ Table string }
+
+func (e *RecordChanged) Error() string {
+	return "Record has changed since last read in table '" + e.Table + "'; try restarting transaction"
+}
+
+func (e *RecordChanged) Unwrap() error { return fdb.Error{Code: ErrNotCommitted} }
+
+// CheckSnapshot fails with RecordChanged if the transaction is Pinned and what the
+// current statement has read for writing is not what the transaction's snapshot
+// shows. Without a Refresh there is only one version, and Commit checks it.
+func (t *Txn) CheckSnapshot() error {
+	if !t.Pinned || !t.split || !slices.ContainsFunc(t.spans, func(s *span) bool { return s.begin != nil }) {
+		return nil
+	}
+	v, err := t.snap.GetReadVersion().Get()
+	if err != nil {
+		return err
+	}
+	_, err = t.unchanged(t.spans, v)
+	var fe fdb.Error
+	if errors.As(err, &fe) && fe.Code == ErrNotCommitted {
+		e := &RecordChanged{}
+		if len(t.using) > 0 {
+			e.Table = t.using[0].Name
+		}
+		return e
+	}
+	return err
+}
+
+// Confirm returns ErrStale if what the current statement has read for writing is
+// not up to date any more. Rows that others have changed are mostly noticed
+// when they are locked, but not that there are more or fewer of them.
+func (t *Txn) Confirm() error {
+	if !slices.ContainsFunc(t.spans, func(s *span) bool { return s.begin != nil }) {
+		return nil
+	}
+	v, err := t.readVersion()
+	if err != nil {
+		return err
+	}
+	_, err = t.unchanged(t.spans, v)
+	var fe fdb.Error
+	if errors.As(err, &fe) && fe.Code == ErrNotCommitted {
+		return ErrStale
+	}
+	return err
+}
+
+// unchanged fails if what spans contain has changed since version v. It lets
+// FoundationDB check that by committing them without any write, and returns the
+// version of that commit.
+func (t *Txn) unchanged(spans []*span, v int64) (int64, error) {
+	check, err := t.handle.CreateTransaction()
+	if err != nil {
+		return 0, err
+	}
+	defer check.Cancel()
+	check.SetReadVersion(v)
+	for _, s := range spans {
+		if s.begin == nil {
+			continue // nothing consumed
+		}
+		if err := check.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
+			return 0, err
+		}
+	}
+	if err := check.AddWriteConflictKey(t.db.ks.nothing()); err != nil {
+		return 0, err
+	}
+	if err := check.Commit().Get(); err != nil {
+		return 0, err
+	}
+	return check.GetCommittedVersion()
 }
 
 type write struct {
@@ -499,7 +625,7 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 	// the changes were based on, so replace their index entries as a whole.
 	old := make([]fdb.FutureByteSlice, len(t.behind))
 	for i, c := range t.behind {
-		if len(c.table.Indexes) > 0 {
+		if len(c.table.Indexes)+len(c.table.FullText) > 0 {
 			old[i] = t.snap.Snapshot().Get(c.key)
 		}
 	}
@@ -520,9 +646,8 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 				if err != nil {
 					return fdb.Snapshot{}, err
 				}
-				for _, ix := range c.table.Indexes {
-					e, _, _ := c.table.indexEntry(ix, row)
-					entries[k][string(e)] = true
+				for _, ix := range c.table.everyIndex() {
+					c.table.entries(ix, row, func(e fdb.Key, _ []byte) { entries[k][string(e)] = true })
 				}
 			}
 		}
@@ -542,10 +667,11 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 		for i, p := range parts {
 			t.snap.Set(c.table.partKey(c.key, i), p)
 		}
-		for _, ix := range c.table.Indexes {
-			e, v, _ := c.table.indexEntry(ix, c.row)
-			t.snap.Set(e, v)
-			entries[k][string(e)] = true
+		for _, ix := range c.table.everyIndex() {
+			c.table.entries(ix, c.row, func(e fdb.Key, v []byte) {
+				t.snap.Set(e, v)
+				entries[k][string(e)] = true
+			})
 		}
 	}
 	t.behind = nil

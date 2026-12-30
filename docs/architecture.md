@@ -21,6 +21,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [Queries](#queries) ·
 [The optimizer](#the-optimizer) ·
 [Parallel execution](#parallel-execution) ·
+[Full-text search](#full-text-search) ·
 [Stored programs](#stored-programs) ·
 [Accounts and privileges](#accounts-and-privileges) ·
 [Types and text](#types-and-text) ·
@@ -175,6 +176,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
 | `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
 | `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
+| `(ks, "i", table id, index id, word, pk...)` | entry of a [`FULLTEXT` index](#full-text-search): how often the word is in the row, and where |
 
 A point select is one key read. A range on the primary key is one range read.
 Text appears in keys as its collation weights, so that equal text has equal keys
@@ -326,9 +328,48 @@ FoundationDB's limits apply: 5 seconds and 10 MB per transaction.
 
 | Isolation level | Plain `SELECT` | Statements that write or lock |
 |---|---|---|
-| `REPEATABLE READ` | snapshot from the start of the transaction, plus its own changes | latest committed rows |
+| `REPEATABLE READ` | snapshot from the first statement of the transaction, plus its own changes | latest committed rows |
+| the same with `innodb_snapshot_isolation` | the same | rows of the snapshot; error 1020 if others have changed them since |
 | `READ COMMITTED`, `READ UNCOMMITTED` | new snapshot for every statement | latest committed rows |
 | `SERIALIZABLE` | as `REPEATABLE READ`, and checked at commit | latest committed rows |
+
+The version of a transaction is requested at `BEGIN`, so that it is there when the first
+statement comes. If the client takes longer than such a request does, the first
+statement gets a newer one. `START TRANSACTION WITH CONSISTENT SNAPSHOT` keeps that of the start.
+
+### What can happen at each level
+
+These are the known anomalies between two transactions. "no" means that one of the
+transactions waits, reads something older or fails, so that it cannot happen.
+
+| Anomaly | `READ COMMITTED` | `REPEATABLE READ` | with `innodb_snapshot_isolation` | `SERIALIZABLE` |
+|---|---|---|---|---|
+| Dirty write, dirty read, intermediate read, circular reads | no | no | no | no |
+| Non-repeatable read, phantom, read skew | yes | no | no | no |
+| Lost update: both read a row, both write it | yes, if one waits for the other | yes, if one waits for the other | no | no |
+| Write skew: both read rows, each writes another one | yes | yes | yes | no |
+| Write skew when both read `FOR UPDATE`, also of rows that do not exist yet | no | no | no | no |
+| Both at work although both have locked the same row `FOR UPDATE` | no | no | no | no |
+
+It is the same with both sessions on one server and on two, and in all lock modes, except for lost updates: they need
+one transaction to wait and go on with the new row. In `OPTIMISTIC` mode, and in `LOCAL` mode on two servers, it fails instead. MySQL prevents nothing that FunDB allows. FunDB prevents more:
+`READ UNCOMMITTED` is like `READ COMMITTED`, and the last but one line is "yes" for MySQL
+at `READ COMMITTED`. MariaDB, whose setting `innodb_snapshot_isolation` is, has the same third column.
+
+A program that reads a value, computes and writes it back therefore needs `SELECT ... FOR UPDATE`,
+`SERIALIZABLE` or `innodb_snapshot_isolation`, as with InnoDB.
+
+`innodb_snapshot_isolation` is on by default in `mariadb` mode, as in MariaDB, and off in the MySQL
+modes, where a session can turn it on. After a transaction has read something, it
+cannot lock or change a row that others have changed or added since. The statement fails with
+error 1020, "Record has changed since last read", and the transaction is rolled back.
+If only the commit notices, the error is 1213.
+
+Three tests check all this. `TestAnomalies` provokes each anomaly at each level, in each lock mode, on
+one and two servers, and on MySQL and MariaDB. `TestSnapshotIsolation` compares 27 scenarios
+with MariaDB. `TestHistories` runs random transactions on three servers and looks for circles in
+what they have read and written, in the way of [Elle](https://github.com/jepsen-io/elle),
+also while a server leaves and while processes of FoundationDB get killed.
 
 ### Row locks
 
@@ -341,6 +382,8 @@ the transaction ends, and others wait.
 The locks only avoid pointless conflicts. FoundationDB still checks everything
 such statements have read, including ranges, so results are correct in all modes, and
 also if a lock gets lost. Conflicts that no lock has avoided surface as error 1213.
+For that, rows read `FOR UPDATE` count as written by a transaction that writes anything: a
+row can stand for data elsewhere.
 
 Each session chooses with `fundb_lock_mode` how it locks:
 
@@ -366,6 +409,10 @@ commit, and could no longer commit itself. It therefore moves on:
 
 The same happens without waiting if a row was changed since the transaction
 began. A server knows this from the commit versions of its own recent writes.
+Nothing tells it about rows that were added or removed. So if a statement in a transaction fails,
+for example because of a duplicate key, or finds no row to change or lock, FunDB
+asks FoundationDB whether what it has read is up to date, and runs it again if not.
+That takes one more round trip, also for `SELECT ... FOR SHARE`, which takes no row locks.
 
 A wait that would close a circle ends at once with error 1213. Other waits end
 after 50 seconds with error 1205, MySQL's default. There are no gap locks: rows
@@ -417,7 +464,8 @@ to FoundationDB and renews that entry every second. There is no server with a sp
 * Questions about many rows go out together, one message per server, and at the same time as the reads of these rows. This is safe because a
   read returns the data as of the transaction's read version, whenever it arrives: if the row has changed since, the answer about
   the lock says so, and the statement runs again. Only locks that somebody else has are asked for a second time, one by one, to wait for them.
-* A transaction that has waited for 30 ms looks for a circle: its server follows who waits for whom, from server
+* A transaction that waits looks for a circle after about 5 times as long as looking takes, which the
+  servers measure. The one that closes the circle finds it, and tells the one that has to give up to look too. Its server follows who waits for whom, from server
   to server. All servers with a part in the circle pick the same transaction, which gets error 1213.
 * If a server cannot be reached, transactions go on without its locks. If it ends, the others drop the locks
   of its transactions when the connection breaks.
@@ -597,6 +645,67 @@ flowchart LR
 These run on one core: queries that lock rows, queries that can stop early at a `LIMIT` because an index has the
 right order, subqueries that run per row, and expressions whose order matters, such as stored functions and `@a := @a + 1`.
 A transaction that has changed something reads through one client thread, because only that one sees the changes.
+
+## Full-text search
+
+A `FULLTEXT` index has one entry for each different word of a row (`text.go`). The key is the word, as its collation weights, followed by the
+primary key. The value tells how often the word is in the row, and at which places, as differences of a byte or two each.
+The entries are written in the transaction of the row, so a search always fits the rows. Two transactions that write different rows never conflict
+over a word, however common it is, because each has its own entry. There is no statistic of a word that writers would have to share.
+
+```mermaid
+flowchart LR
+  Q["MATCH (title, body)<br/>AGAINST ('+fox -dog &quot;red hat&quot;')"] --> P["Parse it<br/>into words, phrases, brackets"]
+  P --> R1["entries of <i>fox</i>"] & R2["entries of <i>dog</i>"] & R3["entries of <i>red</i>, <i>hat</i>"]
+  R1 & R2 & R3 --> C["Combine the lists,<br/>which have the same order;<br/>compute the ranks"]
+  C --> W["Read the rows: by key,<br/>or a scan if there are many"]
+```
+
+A search (`textquery.go`, `textsearch.go`) reads the entries of all its words at the same time. A long list is cut at keys that FoundationDB
+names and read in pieces from all storage servers at once. The lists are sorted by primary key, so combining them takes one pass;
+where one is much shorter it skips through the longer one. Phrases compare places. Only a phrase with a stopword or a short word in it has to look into the
+text, since the index does not have those.
+
+The rank of a row is that of InnoDB: for each word, how often the row has it times the square of log10(rows of the table / rows with the word).
+Both numbers are known after the read, the first from the [row count](#row-counts).
+
+`MATCH` is a number for a row, and `WHERE MATCH ...` is also a way to read the table, which the optimizer (`search.go`) weighs against others by the size of the
+lists. When the search has run, FunDB knows how many rows there are and chooses how to fetch them: none if the
+primary key is all that is needed, by key on several cores, or a parallel scan of the table that picks them out if that is
+faster. Without `ORDER BY`, the most relevant ones come first; `ORDER BY MATCH ... DESC LIMIT 10` reads 10 rows.
+
+Rules for words are InnoDB's: letters, digits and `_`, 3 to 84 characters, and 36 stopwords, unless the index was created with
+`innodb_ft_enable_stopword = OFF`. `WITH PARSER ngram` takes every two neighbouring characters as a word. Boolean mode knows all operators.
+
+### Speed
+
+200,000 texts of 30 words on average, with common and rare ones, on one machine with 16 cores that ran FunDB, FoundationDB and MySQL.
+Milliseconds, the average of 10 runs:
+
+| | Rows found | MySQL 9.7.4 | FunDB |
+|---|---:|---:|---:|
+| `COUNT(*)`, one word | 1,693 | 3 | 3 |
+| `COUNT(*)`, a common word | 62,677 | 22 | 19 |
+| Two words, both required | | 3 | 2 |
+| The 10 best rows for a word | 1,693 | 6 | 4 |
+| The 10 best rows for three common words | | 369 | 88 |
+| `SUM` of another column over the rows with a common word | 62,677 | 120 | 59 |
+| `COUNT(*)`, a phrase of two common words | 696 | 50 | 31 |
+| Loading the texts with the index, 8 connections | 200,000 | 2,225 | 5,711 |
+| Building the index | 200,000 | 2,654 | 8,373 |
+
+> The measurements were made and written down by an AI assistant and only spot-checked by a person. They may contain mistakes.
+
+### Differences from InnoDB
+
+* A search sees the changes of its own transaction. InnoDB sees them after the commit.
+* FunDB finds these rows, which MySQL 9.7.4 misses: for a word with `*` that comes after a phrase, for some phrases of common words
+  (195 of 696 rows in the table above), and with accent-sensitive collations for words with `*`.
+* If a query names a word twice, InnoDB counts its rows twice, and the rank changes. FunDB does not.
+* `word*` counts all words that begin so for the rank, InnoDB just one of them. `~word` always lowers the rank; in InnoDB that depends on what comes before.
+* `WITH QUERY EXPANSION` takes the words of the 20 best rows.
+* `MATCH` needs a table with an index on exactly these columns, so not a view or a derived table.
+* There are no stopwords of your own, no other parsers, and none of the `INNODB_FT_` tables of `information_schema`.
 
 ## Stored programs
 
@@ -887,7 +996,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | Limit | Reason |
 |---|---|
 | A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long |
-| It can write 10 MB, including keys and indexes | FoundationDB; a statement that needs more fails with error 1197 |
+| It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197 |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |

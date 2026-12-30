@@ -727,6 +727,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			continue
 		}
 		key, isPrimary, err := constraint(k)
+		key.allWords = !s.isOn("innodb_ft_enable_stopword")
 		switch {
 		case err != nil:
 			return nil, err
@@ -1249,7 +1250,7 @@ func keyParts(list []*ast.IndexPartSpecification) (parts []keyPart, err error) {
 }
 
 func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
-	if x.KeyType != ast.IndexKeyTypeNone && x.KeyType != ast.IndexKeyTypeUnique {
+	if x.KeyType != ast.IndexKeyTypeNone && x.KeyType != ast.IndexKeyTypeUnique && x.KeyType != ast.IndexKeyTypeFulltext {
 		return nil, unsupported("this kind of index in CREATE INDEX")
 	}
 	schema, name, err := s.tableName(x.Table)
@@ -1260,7 +1261,7 @@ func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts}
+	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts, fullText: x.KeyType == ast.IndexKeyTypeFulltext, allWords: !s.isOn("innodb_ft_enable_stopword")}
 	k.options(x.IndexOption)
 	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) { // needs a column of its own
 		return s.alterKeys(x.Table, []keyDef{k})
@@ -1293,7 +1294,11 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 		if err != nil {
 			return store.Index{}, err
 		}
-		return *def.Index(d.indexes[len(d.indexes)-1].Name), nil
+		list := d.indexes
+		if k.fullText {
+			list = d.fullText
+		}
+		return *def.Index(list[len(list)-1].Name), nil
 	})
 	if exists {
 		return nil

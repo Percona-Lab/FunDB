@@ -259,7 +259,7 @@ func (t *Txn) remember() error {
 			fresh, known := since[p]
 			if !known {
 				if tab := c.byID(p.table); tab != nil {
-					fresh = slices.ContainsFunc(tab.Indexes, func(x *Index) bool { return x.ID == p.index && !s.hasIndex(p.table, x.Epoch) })
+					fresh = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !s.hasIndex(p.table, x.Epoch) })
 				}
 				since[p] = fresh
 			}

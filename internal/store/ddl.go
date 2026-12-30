@@ -435,8 +435,10 @@ type Change struct {
 
 // AlterTable replaces a table's definition by what fn makes of it. Rows of small
 // tables are rewritten within the same transaction, those of others by copying
-// them while the table stays in use.
+// them while the table stays in use. That is also for small ones that others change
+// so often that the transaction would never succeed.
 func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) error {
+	attempts := 0
 	err := d.ddl(func(t *Txn, c *Catalog) error {
 		cur := c.Table(schema, name)
 		if cur == nil {
@@ -449,8 +451,13 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		if cur.LogCopy == LogCopying && ch.Convert != nil {
 			return ErrLogCopying // the keys may change, and with them what has been copied
 		}
-		if ch.Convert != nil && cur.building() {
-			return errTableBusy
+		if ch.Convert != nil {
+			if cur.building() {
+				return errTableBusy
+			}
+			if attempts++; attempts > 3 {
+				return errTableTooBig
+			}
 		}
 		if err := t.change(cur, ch); err != nil {
 			return err
@@ -465,7 +472,7 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 
 // building reports whether an index is not complete yet.
 func (t *Table) building() bool {
-	return slices.ContainsFunc(t.Indexes, func(x *Index) bool { return x.State == IndexBuilding })
+	return slices.ContainsFunc(t.everyIndex(), func(x *Index) bool { return x.State == IndexBuilding })
 }
 
 // settle stores the new definition of table cur along with what depends on it.
@@ -506,8 +513,8 @@ func (t *Txn) change(cur *Table, ch *Change) error {
 	if ch.Convert != nil {
 		return t.rewrite(cur, ch)
 	}
-	for _, ix := range cur.Indexes {
-		if !slices.ContainsFunc(ch.Def.Indexes, func(x *Index) bool { return x.ID == ix.ID }) {
+	for _, ix := range cur.everyIndex() {
+		if !slices.ContainsFunc(ch.Def.everyIndex(), func(x *Index) bool { return x.ID == ix.ID }) {
 			t.clearIndex(cur, ix)
 		}
 	}
@@ -570,6 +577,11 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 				used[string(k)] = true
 			}
 			t.set(k, v)
+		}
+		for _, ix := range def.FullText {
+			if ix.Text != nil {
+				def.entries(ix, row, t.set)
+			}
 		}
 	}
 	if err := t.moveCounters(cur, def, largest); err != nil {
@@ -730,7 +742,11 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 		}
 		def.NextIndexID = ix.ID + 1
 		added := ix
-		def.Indexes = append(def.Indexes, &added)
+		if ix.Text != nil {
+			def.FullText = append(def.FullText, &added)
+		} else {
+			def.Indexes = append(def.Indexes, &added)
+		}
 		def.SortIndexes()
 		t.set(d.ks.indexBeat(def.ID, ix.ID), newBeat(nil))
 		return nil
@@ -747,7 +763,7 @@ func (d *DB) buildIndex(schema, name string, tableID int64, ix *Index, next fdb.
 	err := d.backfill(schema, name, tableID, ix.ID, next)
 	if err == nil {
 		err = d.alter(schema, name, tableID, func(t *Txn, def *Table) error {
-			for _, x := range def.Indexes {
+			for _, x := range def.everyIndex() {
 				if x.ID == ix.ID && x.State == IndexPublic {
 					return nil // another server was faster
 				}
@@ -755,7 +771,9 @@ func (d *DB) buildIndex(schema, name string, tableID int64, ix *Index, next fdb.
 					x.State = IndexPublic
 					t.clear(d.ks.indexBeat(def.ID, ix.ID))
 					before := *def
-					before.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), func(o *Index) bool { return o == x })
+					other := func(o *Index) bool { return o == x }
+					before.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), other)
+					before.FullText = slices.DeleteFunc(slices.Clone(def.FullText), other)
 					t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before.Bound(schema, name), New: def.Bound(schema, name)})
 					return nil
 				}
@@ -790,27 +808,29 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 				if tab == nil || tab.ID != tableID {
 					return ErrTableChanged
 				}
-				i := slices.IndexFunc(tab.Indexes, func(x *Index) bool { return x.ID == indexID })
+				all := tab.everyIndex()
+				i := slices.IndexFunc(all, func(x *Index) bool { return x.ID == indexID })
 				if i < 0 {
 					return ErrTableChanged
 				}
-				ix := tab.Indexes[i]
+				ix := all[i]
 				r := prefixRange(tab.rowPrefix)
 				if next != nil {
 					r.Begin = next
 				}
 				// Not a snapshot read: a concurrent write to these rows must
 				// make one of the two transactions retry.
-				kvs, err := t.tr.GetRange(r, fdb.RangeOptions{
-					Limit: limit, Mode: fdb.StreamingModeWantAll,
-				}).GetSliceWithError()
-				if err != nil {
-					return err
-				}
+				it := t.tr.GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
 				b := t.NewBatch()
 				var checks []uniqueCheck
 				var rows []Row
-				for _, kv := range kvs {
+				n, size := 0, 0
+				last, done = nil, true
+				for it.Advance() {
+					kv, err := it.Get()
+					if err != nil {
+						return err
+					}
 					enc, err := tab.complete(t.tr.Snapshot(), kv.Key, kv.Value)
 					if err != nil {
 						return err
@@ -819,12 +839,21 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 					if err != nil {
 						return err
 					}
-					k, v, unique := tab.indexEntry(ix, row)
-					if unique {
+					if ix.Text != nil {
+						for k, v := range tab.textEntries(ix, row) {
+							b.put(fdb.Key(k), v)
+							size += len(k) + len(v)
+						}
+					} else if k, v, unique := tab.indexEntry(ix, row); unique {
 						checks = append(checks, b.check(ix, k))
 						rows = append(rows, row)
 					} else {
 						b.putIndex(k, v)
+					}
+					last = appendKey(kv.Key, 0x00)
+					if n++; n == limit || size > maxCopy {
+						done = false
+						break
 					}
 				}
 				for i, c := range checks {
@@ -846,9 +875,7 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 					return err
 				}
 				b.Apply()
-				last, done = nil, len(kvs) < limit
-				if len(kvs) > 0 {
-					last = appendKey(kvs[len(kvs)-1].Key, 0x00)
+				if last != nil {
 					t.set(d.ks.indexBeat(tableID, indexID), newBeat(last))
 				}
 				return nil

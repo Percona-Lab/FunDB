@@ -31,9 +31,9 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
-| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
@@ -48,8 +48,7 @@ between runs, because tests that reach the time limit end early.
 Only the main suite is used, not the separate ones for InnoDB, replication and so on.
 
 * whole tests about character sets, replication, the binary log, administration,
-  plugins, storage engines, partitioning, events, spatial types and
-  full-text search
+  plugins, storage engines, partitioning, events and spatial types
 * statements such as `EXPLAIN`, `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
   and those that use other character sets, or spatial functions
 * `COLLATE` clauses, unless FunDB has the collation

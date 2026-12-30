@@ -97,7 +97,7 @@ func (a *agent) execute(ctx context.Context, in executeIn) (any, error) {
 	for try := 1; ; try++ {
 		done, err := s.run(ctx, in, alone)
 		var my *mysql.MySQLError
-		if err != nil && !alone && errors.As(err, &my) && my.Number == 1213 && try < attempts {
+		if err != nil && !alone && errors.As(err, &my) && (my.Number == 1213 || my.Number == 1020) && try < attempts {
 			time.Sleep(time.Duration(try) * 20 * time.Millisecond)
 			continue
 		}

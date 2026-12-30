@@ -61,6 +61,10 @@ func misplacedInto(query string) bool {
 	return false
 }
 
+// atOnce finds that in START TRANSACTION. Along with READ ONLY, the parser knows
+// it only as a comment.
+var atOnce = regexp.MustCompile(`(?i)\bWITH\s+CONSISTENT\s+SNAPSHOT\b`)
+
 // rewrite changes what the parser does not know into something it does. It
 // returns the text as it is if there is nothing to change.
 func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
@@ -86,7 +90,7 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 	cuts := mariaCuts(tokens{toks, query})
 	switch {
 	case at(0, "START", "TRANSACTION"):
-		only, write := false, false
+		only, write, snapshot := false, false, ""
 		for i := 2; ; i++ {
 			switch {
 			case at(i, "READ", "ONLY"):
@@ -94,7 +98,7 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			case at(i, "READ", "WRITE"):
 				write, i = true, i+2
 			case at(i, "WITH", "CONSISTENT", "SNAPSHOT"):
-				i += 3
+				i, snapshot = i+3, " /* WITH CONSISTENT SNAPSHOT */"
 			default:
 				return query, nil, nil
 			}
@@ -109,9 +113,9 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			return query, nil, nil
 		}
 		if only {
-			return "START TRANSACTION READ ONLY", nil, nil
+			return "START TRANSACTION" + snapshot + " READ ONLY", nil, nil
 		}
-		return "START TRANSACTION", nil, nil
+		return "START TRANSACTION" + snapshot, nil, nil
 	case at(0, "SHOW", "STORAGE", "ENGINES"):
 		cuts = append(cuts, cut{toks[1].at, toks[2].at, ""})
 	case at(0, "SHOW", "LOCAL"):
@@ -234,6 +238,60 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		}
 		cuts = append(cuts, cut{toks[i+1].at, toks[i+1].at, "WITH `columns named` " + query[toks[k+1].at:toks[last+1].at+1] + " AS ("},
 			cut{toks[j-1].at, toks[j-1].at, ") SELECT * FROM `columns named`"}, cut{toks[k+1].at, toks[last+1].at + 1, ""})
+	}
+	for i := range toks { // FULLTEXT KEY (a(10)), whose length means nothing
+		if !at(i, "FULLTEXT") {
+			continue
+		}
+		for i < len(toks) && !at(i, "(") {
+			i++
+		}
+		for i += 2; i+2 < len(toks) && !at(i, ")"); i++ {
+			if at(i, "(") && at(i+2, ")") {
+				cuts = append(cuts, cut{toks[i].at, toks[i+2].at + 1, ""})
+				i += 2
+			}
+		}
+	}
+	for i := range toks { // MATCH (columns) AGAINST (text), which the parser only takes alone
+		if !at(i, "MATCH") || at(i+1, ".") || i > 0 && at(i-1, ".") {
+			continue
+		}
+		columns := i + 1
+		if at(columns, "(") {
+			columns++
+		}
+		j := columns
+		for j < len(toks) && (toks[j].kind == 'w' && !at(j, "AGAINST") || toks[j].kind == 'q' || at(j, ".") || at(j, ",")) {
+			j++
+		}
+		against := j
+		if columns == i+2 {
+			if !at(j, ")") {
+				continue
+			}
+			against++
+		}
+		if j == columns || !at(against, "AGAINST", "(") {
+			continue
+		}
+		depth, k := 1, against+2
+		for ; k < len(toks) && depth > 0; k++ {
+			switch {
+			case at(k, "("):
+				depth++
+			case at(k, ")"):
+				depth--
+			}
+		}
+		if depth > 0 {
+			continue
+		}
+		cuts = append(cuts, cut{toks[i].at, toks[i].at, "("})
+		if columns == i+1 { // the brackets around the columns can be left out
+			cuts = append(cuts, cut{toks[columns].at, toks[columns].at, "("}, cut{toks[against].at, toks[against].at, ") "})
+		}
+		cuts = append(cuts, cut{toks[k-1].at + 1, toks[k-1].at + 1, ")"})
 	}
 	for i := 1; i < len(toks); i++ { // JSON_TABLE(document, 'path' COLUMNS (...)) AS t
 		if !at(i, "JSON_TABLE", "(") || at(i-1, ".") {

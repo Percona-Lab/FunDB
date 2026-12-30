@@ -283,6 +283,9 @@ func (w *rewriter) copy() error {
 					return err
 				}
 				rows, last = append(rows, row), kv.Key
+				if len(w.new.FullText) > 0 { // which can take several times the size of the row
+					n *= 4
+				}
 				if size += n; size > maxCopy || len(rows) == limit {
 					done = false
 					break
@@ -460,6 +463,7 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 			k, v, _ := w.new.indexEntry(ix, row)
 			b.putIndex(k, v)
 		}
+		b.putTexts(w.new, nil, row)
 		if !w.same {
 			from, to := oldPart(r.key), k[len(w.new.rowPrefix):]
 			b.put(part("n", from), to)

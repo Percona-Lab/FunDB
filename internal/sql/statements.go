@@ -333,7 +333,7 @@ func (s *Session) observed(begin time.Time, of *shape, node ast.StmtNode, query 
 	x.time = x.at.Sub(begin)
 	var my *mysql.MyError
 	if err != nil && errors.As(err, &my) {
-		x.conflict = my.Code == mysql.ER_LOCK_DEADLOCK
+		x.conflict = my.Code == mysql.ER_LOCK_DEADLOCK || my.Code == mysql.ER_CHECKREAD
 	}
 	if res != nil {
 		if res.Resultset != nil && len(res.Fields) > 0 {

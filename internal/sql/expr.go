@@ -35,6 +35,7 @@ type execution struct {
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.
 	subqueries map[*block]*onceResult
+	searches   map[*search]*searched
 	frame      *spFrame       // variables of the stored program the statement is in
 	uses       []*store.Table // by the statement and those that called it
 	serial     bool           // expressions must not be evaluated at the same time
@@ -104,6 +105,8 @@ type expr struct {
 	equal []*expr
 	// up is, for a column of the enclosing block, what it is there.
 	up *expr
+	// search is set for a MATCH.
+	search *search
 	// semi is set for a subquery that can become a join.
 	semi *semi
 }
@@ -503,6 +506,8 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 		return s.like(x)
 	case *ast.PatternRegexpExpr:
 		return s.regexp(x)
+	case *ast.MatchAgainst:
+		return s.match(x)
 	case *ast.FuncCastExpr:
 		return s.cast(x)
 	case *ast.SetCollationExpr:

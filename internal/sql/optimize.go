@@ -127,6 +127,7 @@ func (b *block) estimator(conds []*cond) *estimator {
 		e.sizes[i] = -1
 	}
 	e.classify()
+	e.estimateSearches()
 	return e
 }
 
@@ -388,7 +389,7 @@ type harmlessVisitor struct{ ok bool }
 
 func (v *harmlessVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
-	case *ast.VariableExpr, *ast.SubqueryExpr, *ast.ExistsSubqueryExpr, *ast.CompareSubqueryExpr, *ast.AggregateFuncExpr, *ast.WindowFuncExpr:
+	case *ast.VariableExpr, *ast.MatchAgainst, *ast.SubqueryExpr, *ast.ExistsSubqueryExpr, *ast.CompareSubqueryExpr, *ast.AggregateFuncExpr, *ast.WindowFuncExpr:
 		v.ok = false
 	case *ast.FuncCallExpr:
 		v.ok = v.ok && harmlessCall(x)
@@ -644,6 +645,9 @@ func (e *estimator) width(n int) float64 {
 func (e *estimator) reads(n int, p *path) (rows, ranges float64) {
 	src := e.sources[n]
 	rows, ranges = e.rows(n), 1
+	if p.search != nil {
+		return max(p.search.rows, 0.1), 1
+	}
 	s := e.statsOf(n)
 	if p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) {
 		for _, k := range p.eq {
@@ -721,6 +725,9 @@ func (e *estimator) readCost(n int, p *path) (cost, rows float64) {
 		}
 		return ranges*costRange + rows*e.width(n), rows
 	}
+	if p.search != nil && e.covers(p, n) {
+		return rows * costEntry, rows
+	}
 	if !e.covers(p, n) {
 		return ranges*costRange + rows*(costEntry+costPoint+e.width(n)), rows
 	}
@@ -750,6 +757,11 @@ func (e *estimator) paths(n int, bound uint64) (list []*path) {
 	for _, ix := range src.table.Indexes {
 		if ix.State == store.IndexPublic && !ix.Invisible {
 			list = append(list, e.pathOn(ix, n, conds, bound))
+		}
+	}
+	for _, c := range conds {
+		if c.search != nil && c.search.src == n {
+			list = append(list, e.pathOf(c, conds))
 		}
 	}
 	return list
@@ -1096,6 +1108,9 @@ func (e *estimator) simple(fixed bool) *partial {
 		if p.single() {
 			return &partial{bound: 1 << n, setup: costTrip, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
 		}
+	}
+	if slices.ContainsFunc(list, func(p *path) bool { return p.search != nil }) {
+		return nil
 	}
 	return e.obvious(n, list)
 }

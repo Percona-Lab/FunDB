@@ -118,7 +118,7 @@ func TestAgents(t *testing.T) {
 		{root, "explain", `{"sql": "EXPLAIN SELECT 1"}`, true, "without the word EXPLAIN"},
 		{root, "statement_statistics", `{"order_by": "executions", "like": "INSERT INTO t %", "database": "` + schema + `"}`, false, `"statement":"INSERT INTO t VALUES`},
 		{root, "statement_statistics", `{"order_by": "id; DROP"}`, true, "order_by is one of"},
-		{root, "activity", `{}`, false, `"lock_waits":[]`},
+		{root, "activity", `{}`, false, `"lock_waits":[`}, // of other tests too
 		{root, "server_status", `{}`, false, `"agent_may_write":true`},
 		{root, "tenants", `{}`, false, `"usage_of_24_hours"`},
 		{root, "health_check", `{}`, false, `Tables without a primary key`},

@@ -52,6 +52,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | Fractions of a second that do not fit | cut off, unless `sql_mode` has `TIME_ROUND_FRACTIONAL` | rounded, unless it has `TIME_TRUNCATE_FRACTIONAL` |
 | `&`, `\|`, `^`, `~`, `<<`, `>>` on binary strings | on numbers | on the bytes |
 | A `CHECK` that fails | error 4025 | error 3819 |
+| Changing a row that others have changed since the transaction began to read | error 1020, `innodb_snapshot_isolation = ON` | works on the latest row; the variable is there, but `OFF`. See [isolation](architecture.md#what-can-happen-at-each-level) |
 | Error numbers | MariaDB's, where they differ: 1901, 1969, 1005 ... | MySQL's |
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
@@ -85,6 +86,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 * `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
 * `VECTOR` columns, dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`
+* the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB
 
 Accounts have no limits per hour and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
 
@@ -99,9 +101,9 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
-| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.

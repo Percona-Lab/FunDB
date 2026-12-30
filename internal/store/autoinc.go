@@ -97,8 +97,9 @@ func (d *DB) NoteID(t *Table, id uint64) error {
 // smallest block that serves the caller on its own.
 func (d *DB) reserveIDs(t *Table, atLeast, size, whole uint64) (first, end uint64, err error) {
 	size = max(size, whole)
+	key := d.ks.autoIncrement(t.ID) // t may be a new definition without its keys
 	err = d.update(func(tx *Txn) error {
-		b, err := tx.tr.Get(t.autoKey).Get()
+		b, err := tx.tr.Get(key).Get()
 		if err != nil {
 			return err
 		}
@@ -110,7 +111,7 @@ func (d *DB) reserveIDs(t *Table, atLeast, size, whole uint64) (first, end uint6
 		if end = first + size; end < first {
 			end = math.MaxUint64
 		}
-		tx.set(t.autoKey, binary.BigEndian.AppendUint64(nil, end))
+		tx.set(key, binary.BigEndian.AppendUint64(nil, end))
 		return nil
 	})
 	return first, end, err

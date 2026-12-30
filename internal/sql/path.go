@@ -27,6 +27,7 @@ type path struct {
 	deps        uint64         // other sources it depends on
 	used        map[*cond]bool // conditions it takes into account
 	either      *cond          // several ranges of the next column
+	search      *search        // the rows are those that it finds, best ones first
 }
 
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
@@ -412,8 +413,12 @@ type reader struct {
 	points  [][]store.Value
 	running []*store.Rows
 	window  int
-	rows    []store.Row // rows already in memory, returned instead
-	covered bool        // all rows fulfil the conditions that the path used
+	rows    []store.Row       // rows already in memory, returned instead
+	found   *store.TextResult // where to go on in the result of a search
+	at, end int
+	// anyOrder is for reading them by primary key, and sieve for picking them out of ranges.
+	anyOrder, sieve bool
+	covered         bool // all rows fulfil the conditions that the path used
 }
 
 // remaining returns those of conds that a row from r still has to fulfil.
@@ -431,6 +436,9 @@ func (r *reader) remaining(conds []*cond, p *path) []*cond {
 }
 
 func (r *reader) start() {
+	for r.at < r.end && len(r.running) < r.window && !r.opts.KeysOnly {
+		r.running = append(r.running, r.tx.PointAt(r.table, r.foundKey(), r.opts))
+	}
 	for len(r.running) < r.window && len(r.points)+len(r.ranges) > 0 {
 		if len(r.points) > 0 {
 			r.running = append(r.running, r.tx.Point(r.table, r.points[0], r.opts))
@@ -442,11 +450,25 @@ func (r *reader) start() {
 	}
 }
 
+// foundKey returns the key of the next row that a search has found.
+func (r *reader) foundKey() fdb.Key {
+	if r.at++; r.anyOrder {
+		return r.found.KeyInOrder(r.table, r.at-1)
+	}
+	return r.found.Key(r.table, r.at-1)
+}
+
 func (r *reader) next() (store.Row, error) {
 	if len(r.rows) > 0 {
 		row := r.rows[0]
 		r.rows = r.rows[1:]
 		return row, nil
+	}
+	if r.opts.KeysOnly && r.found != nil {
+		if r.at == r.end {
+			return nil, nil
+		}
+		return r.table.KeyRow(r.foundKey())
 	}
 	for {
 		r.start()
@@ -454,6 +476,9 @@ func (r *reader) next() (store.Row, error) {
 			return nil, nil
 		}
 		if row, err := r.running[0].Next(); row != nil || err != nil {
+			if row != nil && r.sieve && r.found.Rank(r.table, row) == 0 {
+				continue
+			}
 			return row, err
 		}
 		r.running = r.running[1:]
@@ -463,7 +488,7 @@ func (r *reader) next() (store.Row, error) {
 // reader returns the rows of the table in the given places.
 func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points [][]store.Value, partial, reverse bool) *reader {
 	r := &reader{tx: by.tx, table: src.table, index: p.index, ranges: ranges, points: points, window: 128,
-		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, NoWait: by.nowait, Skip: by.skip, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
+		opts: store.ScanOptions{Locking: by.locking, Lock: by.lock, Guard: by.guard, NoWait: by.nowait, Skip: by.skip, Partial: partial, Reverse: reverse, KeysOnly: p.keyOnly}}
 	if partial {
 		r.window = 8
 	}
@@ -477,6 +502,13 @@ func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points []
 // needs, which the read obeys if every row in its range qualifies.
 func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (r *reader, full bool, err error) {
 	p := src.path
+	if p.search != nil {
+		found, err := e.execution.search(p.search, e, by.locking)
+		if err != nil || found == nil {
+			return &reader{}, true, err
+		}
+		return src.openSearch(by, found, nil, partial), true, nil
+	}
 	ranges, points, full, err := p.ranges(e, src.table)
 	if err != nil {
 		return nil, false, err

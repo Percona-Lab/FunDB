@@ -68,6 +68,9 @@ type ScanOptions struct {
 	// Lock also locks the rows, waiting for their owners unless NoWait is set.
 	Lock   bool
 	NoWait bool
+	// Guard keeps other transactions from committing that lock the same rows without
+	// waiting for this one: a row can stand for data elsewhere.
+	Guard bool
 	// Skip leaves out rows that others have locked. The transaction then relies
 	// only on the rows it gets and not on the range, in which others are at work.
 	Skip    bool
@@ -177,8 +180,12 @@ func (t *Txn) view(locking bool) (fdb.Snapshot, error) {
 
 // Point starts reading the row with the given complete primary key.
 func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
+	return t.PointAt(tab, tab.keyFor(nil, pk), o)
+}
+
+// PointAt is Point for the key of a row.
+func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 	t.use(tab)
-	k := tab.keyFor(nil, pk)
 	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
 	var asked *lockAsked
 	if o.Lock && !o.NoWait && t.sharesLocks() {
@@ -399,6 +406,9 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 		return nil, err
 	}
 	r.count(len(key) + len(val))
+	if r.opts.Guard {
+		r.tx.guard(key)
+	}
 	n := len(r.table.Columns)
 	if r.opts.All {
 		return r.table.decodeRow(r.space.Make(n), key, val, r.opts.Columns)
@@ -467,6 +477,21 @@ type uniqueCheck struct {
 	val   fdb.FutureByteSlice
 }
 
+// duplicate returns the error for a key that exists. It waits first for whoever is
+// at work on the row that has it, and who may delete it.
+func (b *Batch) duplicate(tab *Table, c uniqueCheck, row Row) error {
+	if _, own := b.overlay[string(c.key)]; !own && c.index != nil {
+		v, err := c.val.Get()
+		if err != nil {
+			return err
+		}
+		if err := b.tx.lockRow(appendKey(tab.rowPrefix, v...), true); err != nil {
+			return err
+		}
+	}
+	return tab.duplicate(c.index, row)
+}
+
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 	b.tx.relyOn(&span{begin: k, end: after(k), noted: true})
 	b.tx.countRequests(1)
@@ -498,7 +523,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 			if dup, err := b.taken(c.key, c.val); err != nil {
 				return err
 			} else if dup {
-				return tab.duplicate(c.index, row)
+				return b.duplicate(tab, c, row)
 			}
 		}
 		b.putRow(tab, checks[i][0].key, nil, row)
@@ -506,6 +531,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 			k, v, _ := tab.indexEntry(ix, row)
 			b.putIndex(k, v)
 		}
+		b.putTexts(tab, nil, row)
 	}
 	if !tab.Temporary {
 		b.tx.usePart(tab, nil).inserted.Add(int64(len(rows)))
@@ -526,7 +552,7 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		c := b.check(ix, k)
 		dup, err := b.taken(c.key, c.val)
 		if err == nil && dup {
-			err = tab.duplicate(ix, row)
+			err = b.duplicate(tab, c, row)
 		}
 		return err
 	}
@@ -556,6 +582,7 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		}
 		b.putIndex(nk, nv)
 	}
+	b.putTexts(tab, old, row)
 	if !tab.Temporary {
 		b.tx.usePart(tab, nil).updated.Add(1)
 	}
@@ -569,6 +596,7 @@ func (b *Batch) Delete(tab *Table, row Row) {
 		k, _, _ := tab.indexEntry(ix, row)
 		b.put(k, nil)
 	}
+	b.putTexts(tab, row, nil)
 	if !tab.Temporary {
 		b.tx.usePart(tab, nil).deleted.Add(1)
 	}
@@ -702,9 +730,8 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 				break
 			}
 			rows++
-			for _, ix := range tab.Indexes {
-				k, v, _ := tab.indexEntry(ix, r)
-				want[string(k)] = v
+			for _, ix := range tab.everyIndex() {
+				tab.entries(ix, r, func(k fdb.Key, v []byte) { want[string(k)] = v })
 			}
 		}
 		if bad, err = tx.checkCount(tab, rows); err != nil {
@@ -729,7 +756,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		for _, kv := range kvs {
 			p, _ := partOf(kv.Key[len(d.ks.key()):])
-			if others[p.index] || d.IsBranch() && !slices.ContainsFunc(tab.Indexes, func(x *Index) bool { return x.ID == p.index }) {
+			if others[p.index] || d.IsBranch() && !slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
 				continue
 			}
 			v, ok := want[string(kv.Key)]

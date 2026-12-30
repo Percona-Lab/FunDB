@@ -153,6 +153,7 @@ func init() {
 	count("optimizer_search_depth", 62, 0, 62)
 	count("optimizer_prune_level", 1, 0, 1)
 	count("optimizer_max_subgraph_pairs", 100000, 1, math.MaxInt32)
+	flag(0, "innodb_snapshot_isolation") // MariaDB's, and there it is on
 	count("lock_wait_timeout", 31536000, 1, 31536000)
 	count("innodb_lock_wait_timeout", 50, 1, 1073741824)
 	count("max_execution_time", 0, 0, math.MaxUint32)
@@ -203,7 +204,7 @@ func init() {
 	sysVars["gtid_next"].scope = 's'
 	fixed("gtid_mode", str("ON"))
 	fixed("enforce_gtid_consistency", str("ON"))
-	flag(1, "sql_log_bin")
+	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
 	text(compatMode, store.MySQL97.String())
 	count("binlog_expire_logs_seconds", store.DefaultLogExpire, 0, math.MaxUint32)
@@ -274,6 +275,12 @@ func init() {
 	fixed("partial_revokes", store.IntValue(0))
 	fixed("authentication_policy", str("*,,"))
 	fixed("ft_boolean_syntax", str("+ -><()~*:\"\"&|"))
+	fixed("innodb_ft_min_token_size", store.IntValue(store.MinWord))
+	fixed("innodb_ft_max_token_size", store.IntValue(store.MaxWord))
+	for _, n := range []string{"innodb_ft_server_stopword_table", "innodb_ft_user_stopword_table"} {
+		fixed(n, store.Value{})
+	}
+	fixed("ngram_token_size", store.IntValue(store.NgramSize))
 	fixed("enable_cascade_triggers", store.IntValue(0))
 	sysVars["enable_cascade_triggers"].in = []store.Compat{store.MySQL97}
 	fixed("default_authentication_plugin", str(mysql.AUTH_CACHING_SHA2_PASSWORD))

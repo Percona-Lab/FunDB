@@ -112,6 +112,9 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	if err != nil {
 		return err
 	}
+	if err := r.search(); err != nil {
+		return err
+	}
 	if b.grouped {
 		err = r.groups(possible, out)
 	} else if possible {
@@ -326,6 +329,10 @@ func (r *running) open(level, n int) (*reader, error) {
 	src := r.sources[n]
 	if once := r.once[n]; once != nil && (!once.later || once.pays(src)) {
 		return once.match(r, src)
+	}
+	if level == 0 && r.piece != nil && src.table != nil && src.path.search != nil {
+		found, err := r.env.search(src.path.search, r.env, r.locking)
+		return src.openSearch(r, found, r.piece, false), err
 	}
 	if level == 0 && r.piece != nil {
 		return src.reader(r, src.path, r.piece.ranges, nil, false, false), nil
@@ -717,6 +724,9 @@ func (r *running) groups(possible bool, out *sink) error {
 		}
 	}
 	order := all.order
+	if r.rollup && len(order) == 0 && r.env.execution.session.compat != store.MySQL80 {
+		order = append(order, &group{totals: make([]total, len(r.aggs)), level: 1}) // the sum of nothing
+	}
 	if r.rollup {
 		slices.SortStableFunc(order, func(a, b *group) int { return bytes.Compare(a.key, b.key) })
 	}

@@ -39,7 +39,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   columns, default expressions, temporary tables, `AUTO_INCREMENT`;
   `CREATE TABLE ... LIKE` and `... SELECT`, `ALTER TABLE`, and index creation while
   the table is being written
-* Transactions with row locks at all four isolation levels, savepoints, `SELECT ...
+* Transactions with row locks at all four isolation levels, [tested for what each has to prevent](docs/architecture.md#what-can-happen-at-each-level) across servers, savepoints, `SELECT ...
   FOR UPDATE [NOWAIT | SKIP LOCKED]`, deadlock detection, `LOCK TABLES` and
   `GET_LOCK()`
 * [Replication](docs/replication.md) from MySQL and MariaDB to FunDB, and from FunDB to MySQL, by GTID or position. If a
@@ -50,6 +50,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
+* [Full-text search](docs/architecture.md#full-text-search): `FULLTEXT` indexes and `MATCH ... AGAINST` in natural language and
+  boolean mode, with the ranks of InnoDB, and the `ngram` parser for Chinese, Japanese and Korean
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
   `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`; and a
   [Grafana dashboard](docs/operations.md#dashboard-for-grafana) for FunDB and the FoundationDB cluster below it
@@ -58,7 +60,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 
-Not supported: other character sets, spatial types, full-text search,
+Not supported: other character sets, spatial types,
 partitioning, events, XA transactions, `HANDLER`, `LOAD DATA`, `INTO OUTFILE`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
@@ -71,7 +73,8 @@ Differences that applications notice:
 * Other Unicode collations that ignore case and accents, such as
   `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
-* `FULLTEXT` keys are remembered but not built, and `MATCH` is not supported.
+* `MATCH` sees what its own transaction has written, and finds [some rows](docs/architecture.md#differences-from-innodb) that InnoDB
+  misses. Words have 3 to 84 characters and stopwords are InnoDB's; neither can be changed.
 * `EXPLAIN` shows FunDB's own plan, with the row counts that the planner estimated.
   "Using parallel workers" means that the query uses all cores. Index hints such as `FORCE INDEX`, and
   `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
@@ -274,12 +277,12 @@ On 2026-12-30, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 845 | 374 | 91.5% | 99.4% |
-| MySQL 8.0.46 in `mysql8.0` | 761 | 340 | 92.1% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 960 | 348 | 82.3% | 94.6% |
+| MySQL 9.7.4 in `mysql9.7` | 856 | 381 | 91.5% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 772 | 349 | 92.1% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 973 | 368 | 83.4% | 95.1% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
-replication, administration, storage engines, spatial types, full-text search and
+replication, administration, storage engines, spatial types and
 partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
 to run it and what still differs.
 

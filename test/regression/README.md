@@ -14,8 +14,9 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 | Part | What it checks | Compared with |
 |---|---|---|
 | `unit` | tests of single packages, with the race detector | fixed results |
-| `integration` | statements, protocol, locks, accounts, compatibility modes, two servers on one cluster | MySQL 9.7 and fixed results |
+| `integration` | statements, protocol, locks, accounts, compatibility modes, isolation, several servers on one cluster | MySQL 9.7, MariaDB 13.1 and fixed results |
 | `parallel` | the same with every query on several cores, with the race detector | the same |
+| `kills` | random transactions on three servers while FoundationDB's processes get killed | what isolation levels forbid |
 | `sysbench` | all OLTP tests | no errors |
 | `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |
 | `h`, `ch`, `ssb`, `ds` | queries like those of TPC-H, CH-benCHmark, Star Schema Benchmark and TPC-DS | MySQL's answers |
@@ -36,7 +37,7 @@ For measurements see [bench](../../bench).
   downloaded and none is in this repository
 
 `WORK` (`build/regression`) keeps the downloads; logs and details of each part are in
-`$WORK/out`. `PORT` (3316) and `MYSQL_PORT` (3317) are used on 127.0.0.1, and so are
+`$WORK/out`. `PORT` (3316), `MYSQL_PORT` (3317) and `MARIADB_PORT` (3318) are used on 127.0.0.1, and so are
 13400 and up by `mtr`.
 
 `expected.tsv` has one line per check: part, name, how much was right, out of how much, speed.

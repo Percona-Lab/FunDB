@@ -539,7 +539,7 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 	}
 	if errors.As(err, &my) {
 		switch my.Code {
-		case mysql.ER_LOCK_DEADLOCK:
+		case mysql.ER_LOCK_DEADLOCK, mysql.ER_CHECKREAD:
 			s.count(countConflicts)
 		case mysql.ER_LOCK_WAIT_TIMEOUT:
 			s.count(countLockTimeouts)
@@ -628,6 +628,10 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	if s.txn != nil {
 		if err := s.splitBulkLoad(); err != nil {
 			return nil, err
+		}
+		if err := s.txn.Arrive(); err != nil {
+			s.endTxn(false)
+			return nil, toMySQL(err)
 		}
 		if strings.HasPrefix(s.level, "READ") {
 			if err := s.txn.Renew(); err != nil {
@@ -722,6 +726,13 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		return nil, err
 	}
 	tx.Stop, tx.LockWait = s.interrupt.Load().done, time.Duration(seconds)*time.Second
+	if tx.Pinned = false; s.txn != nil && s.level == "REPEATABLE-READ" {
+		on, err := s.number("innodb_snapshot_isolation")
+		if err != nil {
+			return nil, err
+		}
+		tx.Pinned = on != 0
+	}
 	c := s.temps.View(s.db.CachedCatalog())
 	if _, inserts := st.node.(*ast.InsertStmt); inserts || c == nil {
 		// Allocating ids is a write of its own and needs the right table.
@@ -731,6 +742,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		c = s.temps.View(c)
 	}
+	confirmed := false
 	for {
 		var res *mysql.Result
 		var writes *store.Batch
@@ -749,6 +761,12 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
+			}
+		}
+		if s.txn != nil && !confirmed && s.doubtful(st, res, err) {
+			confirmed = true
+			if e := tx.Confirm(); e != nil {
+				err = e
 			}
 		}
 		if errors.Is(err, store.ErrStale) {
@@ -772,6 +790,9 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			}
 			continue
 		}
+		if err := tx.CheckSnapshot(); err != nil {
+			return nil, err
+		}
 		if err := tx.KeepReads(); err != nil {
 			return nil, err
 		}
@@ -786,6 +807,27 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		return res, err
 	}
+}
+
+// doubtful reports whether the outcome of a statement in a transaction is worth a
+// second look at the data, which may have changed since the transaction began:
+// it has failed, it was to change or lock rows and has found none, or it has read
+// them FOR SHARE, which takes no locks that would tell.
+func (s *Session) doubtful(st *statement, res *mysql.Result, err error) bool {
+	if err != nil {
+		var fe fdb.Error
+		return !errors.As(err, &fe) && !errors.Is(err, store.ErrStale) && !errors.Is(err, store.ErrLockNoWait) &&
+			!errors.Is(err, store.ErrLockTimeout) && !errors.Is(err, store.ErrInterrupted) && !errors.Is(err, errQueue)
+	}
+	if s.level != "REPEATABLE-READ" || res == nil {
+		return false
+	}
+	if st.changes() {
+		return res.AffectedRows == 0
+	}
+	q, isSelect := st.node.(*ast.SelectStmt)
+	return res.Resultset != nil && len(res.RowDatas) == 0 || isSelect && q.LockInfo != nil &&
+		(q.LockInfo.LockType == ast.SelectLockForShare || q.LockInfo.LockType == ast.SelectLockForShareNoWait)
 }
 
 // mayChange fails if p changes tables although the transaction is only for reading.

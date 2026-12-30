@@ -86,6 +86,11 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 			return nil, err
 		}
 		s.noWrites = s.noWrites || x.ReadOnly
+		if atOnce.MatchString(x.Text()) && s.level == "REPEATABLE-READ" {
+			if err := s.txn.Snapshot(); err != nil {
+				return nil, toMySQL(err)
+			}
+		}
 		return ok(0, 0), nil
 	case *ast.SavepointStmt:
 		return ok(0, 0), s.savepoint(x.Name)
@@ -308,7 +313,11 @@ func (s *Session) createTableText(t *store.Table) string {
 		lines = append(lines, l)
 	}
 	for _, ix := range t.FullText {
-		lines = append(lines, "  FULLTEXT KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns))
+		l := "  FULLTEXT KEY " + quoteName(ix.Name) + " " + names(nil, ix.Columns)
+		if ix.Text != nil && ix.Text.Ngram {
+			l += " /*!50100 WITH PARSER `ngram` */ "
+		}
+		lines = append(lines, l)
 	}
 	for _, k := range t.ForeignKeys {
 		lines = append(lines, "  "+s.keyText(k, t.Columns, t.Schema))

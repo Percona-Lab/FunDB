@@ -83,6 +83,8 @@ type engine struct {
 
 	nameLocks nameLocks
 
+	versionAt, versionTook atomic.Int64 // see versionTime
+
 	// Of a tenant, else nil. closed returns an error if it is not to be used.
 	usage  *Usage
 	layers atomic.Pointer[fdb.Layers] // of a branch, else nil; see Detach
@@ -237,9 +239,11 @@ type Txn struct {
 	Session uint64
 
 	spansMu sync.Mutex
-	spans   []*span  // relied on by the current statement
-	using   []*Table // by the current statement
-	used    []*Table // by earlier ones; their definitions must not change
+	spans   []*span   // relied on by the current statement
+	guards  []fdb.Key // likewise, see keepGuards
+	guarded []fdb.Key // by earlier ones
+	using   []*Table  // by the current statement
+	used    []*Table  // by earlier ones; their definitions must not change
 
 	// For Refresh. log and reads are kept only if the transaction can have
 	// several statements.
@@ -263,6 +267,9 @@ type Txn struct {
 	snapMu sync.Mutex
 	plain  bool // there were such reads
 	split  bool
+	// Pinned makes the snapshot count for writes too: rows that others have changed
+	// since then cannot be locked or changed.
+	Pinned bool
 	snap   fdb.Transaction
 	behind []rowChange // not applied to snap yet
 }
@@ -285,6 +292,51 @@ func (d *DB) Begin() (*Txn, error) {
 // Several tells that the transaction will run more than one statement.
 func (t *Txn) Several() { t.keep = true }
 
+// Snapshot makes the version that the transaction has now that of its reads that
+// are not locking.
+func (t *Txn) Snapshot() error {
+	t.plain = true
+	_, err := t.readVersion()
+	return err
+}
+
+// Arrive is called before the first statement. A new transaction has asked for its
+// version already, which spares the statement the wait. But if it was idle for longer
+// than that takes, it gets a new version, so as to see what others did meanwhile.
+func (t *Txn) Arrive() error {
+	if t.catalog != nil || t.readAt != 0 || t.plain || len(t.reads) > 0 || len(t.log) > 0 || time.Since(t.started) < t.db.versionTime() {
+		return nil
+	}
+	tr, err := t.handle.CreateTransaction()
+	if err != nil {
+		return err
+	}
+	t.tr.Cancel()
+	t.tr = tr
+	t.start()
+	return nil
+}
+
+// versionTime returns how long it takes to get a read version, as measured within
+// the last second or before the last call.
+func (e *engine) versionTime() time.Duration {
+	now := time.Now().UnixNano()
+	if last := e.versionAt.Load(); now-last > int64(time.Second) && e.versionAt.CompareAndSwap(last, now) {
+		go func() {
+			tr, err := e.handles[0].CreateTransaction()
+			if err != nil {
+				return
+			}
+			defer tr.Cancel()
+			begin := time.Now()
+			if _, err := tr.GetReadVersion().Get(); err == nil {
+				e.versionTook.Store(int64(time.Since(begin)))
+			}
+		}()
+	}
+	return time.Duration(e.versionTook.Load())
+}
+
 // start requests the metadata version. It is a snapshot read, so that DDL does
 // not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
@@ -292,6 +344,7 @@ func (t *Txn) start() {
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
 	t.using, t.used, t.tallies = nil, nil, nil
+	t.guards, t.guarded = nil, nil
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
 	t.touched = nil

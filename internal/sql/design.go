@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,17 +46,21 @@ type keyPart struct {
 
 // keyDef is a key as it is written in a statement.
 type keyDef struct {
-	name   string
-	unique bool
-	parts  []keyPart
-	// fullText keys are only remembered: they speed up nothing here.
+	name      string
+	unique    bool
+	parts     []keyPart
 	fullText  bool
+	parser    string // of a fullText key
+	allWords  bool   // it has stopwords too
 	comment   string
 	invisible bool
 }
 
 func (k *keyDef) options(o *ast.IndexOption) {
 	if o != nil {
+		if k.parser = o.ParserName.O; o.FullTextParser != nil {
+			k.parser = cmp.Or(k.parser, o.FullTextParser.ParserName.O, o.FullTextParser.ParserType.SQLName())
+		}
 		k.comment, k.invisible = o.Comment, o.Visibility == ast.IndexVisibilityInvisible
 	}
 }
@@ -246,6 +251,9 @@ func (d *design) addIndex(k keyDef) error {
 			if !c.Type.IsText() || c.Binary {
 				return mysql.NewDefaultError(mysql.ER_BAD_FT_COLUMN, p.name)
 			}
+			if len(cols) > 0 && c.Collation != cols[0].Collation {
+				return mysql.NewDefaultError(mysql.ER_BAD_FT_COLUMN, p.name)
+			}
 			cols = append(cols, c)
 		}
 	} else if cols, prefixes, err = d.keyColumns(k.parts, k.name); err != nil {
@@ -283,6 +291,10 @@ func (d *design) addIndex(k keyDef) error {
 	}
 	d.nextIndex++
 	if k.fullText {
+		ix.Text = &store.TextIndex{Ngram: strings.EqualFold(k.parser, "ngram"), AllWords: k.allWords}
+		if k.parser != "" && !ix.Text.Ngram {
+			return mysql.NewError(1128, "Function '"+k.parser+"' is not defined")
+		}
 		d.fullText = append(d.fullText, &indexDesign{ix, cols})
 	} else {
 		d.indexes = append(d.indexes, &indexDesign{ix, cols})

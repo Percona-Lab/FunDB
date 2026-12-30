@@ -13,7 +13,7 @@ FunDB is an early version and not for production. Say so, and keep the old datab
 Run this on the **source** and look into the application's code.
 
 ```sql
--- FULLTEXT is stored but MATCH fails; spatial indexes, partitions and events are not there
+-- spatial indexes, partitions and events are not there; FULLTEXT works, but not with parsers other than ngram or with own stopwords
 SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS WHERE INDEX_TYPE IN ('FULLTEXT', 'SPATIAL') AND TABLE_SCHEMA NOT IN ('mysql', 'sys');
 SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME FROM information_schema.PARTITIONS WHERE PARTITION_NAME IS NOT NULL;
 SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS;
@@ -29,7 +29,7 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 |---|---|
 | transactions longer than 5 seconds or 10 MB, queries longer than 5 seconds | have to be split |
 | no code that repeats after a deadlock | has to be written, see the skill `fundb-development` |
-| `LOAD DATA`, `INTO OUTFILE`, `HANDLER`, XA, full-text search | another way |
+| `LOAD DATA`, `INTO OUTFILE`, `HANDLER`, XA | another way |
 | UUID, INET6, VECTOR columns and Oracle mode of MariaDB | not there |
 | one row that all requests change | redesign, or `fundb_lock_mode` `PESSIMISTIC` |
 

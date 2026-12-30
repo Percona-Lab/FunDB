@@ -513,6 +513,12 @@ func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.
 	return appendKey(t.rowPrefix, tup[len(ix.Columns):].Pack()...), nil, nil
 }
 
+// KeyRow returns a row with only the columns of its key k.
+func (t *Table) KeyRow(k fdb.Key) (Row, error) {
+	row := make(Row, len(t.Columns))
+	return row, t.decodeKey(row, k[len(t.rowPrefix):], t.PrimaryKey)
+}
+
 // indexEntry returns the key and value of row's entry in ix. unique is true
 // when no other row may have the same key (NULLs never collide in MySQL).
 func (t *Table) indexEntry(ix *Index, row Row) (key fdb.Key, val []byte, unique bool) {

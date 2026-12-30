@@ -249,9 +249,15 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	}
 	total := e.stats(t)
 	rows := total
+	if p.search != nil {
+		possible = append(possible, indexName(p.index))
+		sorted = sorted && !b.ordersBySearch(p)
+	}
 	access, usesKey := "ALL", p.eqCols > 0 || len(p.limits) > 0 || p.index != nil || at == 0 && b.orderBy != nil && b.sorted || b.extreme
 	whole := p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique)
 	switch {
+	case p.search != nil:
+		access, rows = "fulltext", max(1, int64(math.Round(p.search.rows)))
 	case whole && !p.lists && p.deps == 0:
 		access, rows = "const", 1
 	case whole && !p.lists:
@@ -285,6 +291,9 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			size += keyBytes(t.Columns[c], p.index.Prefix(i))
 		}
 		keyLen = itoa(size)
+		if access == "fulltext" {
+			keyLen, ref = "0", "const"
+		}
 		if access == "const" || access == "eq_ref" || access == "ref" {
 			var refs []string
 			for _, k := range p.eq {

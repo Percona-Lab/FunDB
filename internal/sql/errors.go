@@ -37,6 +37,10 @@ func toMySQL(err error) error {
 	if err == nil || errors.As(err, &my) {
 		return err
 	}
+	var changed *store.RecordChanged
+	if errors.As(err, &changed) {
+		return mysql.NewError(mysql.ER_CHECKREAD, changed.Error())
+	}
 	var dup *store.DuplicateKeyError
 	if errors.As(err, &dup) {
 		return mysql.NewError(mysql.ER_DUP_ENTRY, dup.Error())

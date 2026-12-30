@@ -87,6 +87,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	var settings tableSettings
 	var renames [][4]string
 	var specs []*ast.AlterTableSpec
+	force := false
 	for _, spec := range x.Specs {
 		switch spec.Tp {
 		case ast.AlterTableRenameTable:
@@ -101,7 +102,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			if err := settings.read(spec.Options); err != nil {
 				return nil, err
 			}
-		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableForce, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys, ast.AlterTableOrderByColumns:
+		case ast.AlterTableForce:
+			force = true
+		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys, ast.AlterTableOrderByColumns:
 		default:
 			specs = append(specs, spec)
 		}
@@ -170,7 +173,8 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 				}
 			}
 		}
-		a.rewrite = a.rewrite || temporary && len(a.keys) > 0
+		a.rewrite = a.rewrite || temporary && len(a.keys) > 0 ||
+			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return ix.Text == nil })
 		change, err := a.checked()
 		if err != nil {
 			return nil, err
@@ -405,7 +409,10 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		})
 		a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
 		for _, ix := range a.fullText {
-			ix.columns = slices.DeleteFunc(ix.columns, func(x *store.Column) bool { return x == c })
+			if n := len(ix.columns); ix.Text != nil {
+				ix.columns = slices.DeleteFunc(ix.columns, func(x *store.Column) bool { return x == c })
+				a.rewrite = a.rewrite || len(ix.columns) < n && len(ix.columns) > 0 // it has other places then
+			}
 		}
 		a.fullText = slices.DeleteFunc(a.fullText, func(ix *indexDesign) bool { return len(ix.columns) == 0 })
 		for _, ix := range a.indexes { // indexes lose the column too
@@ -543,9 +550,7 @@ func (a *alteration) addKey(k *ast.Constraint) error {
 	if err != nil {
 		return err
 	}
-	if key.fullText {
-		return a.addIndex(key)
-	}
+	key.allWords = !a.session.isOn("innodb_ft_enable_stopword")
 	if !primary {
 		if a.keys = append(a.keys, key); slices.ContainsFunc(key.parts, func(p keyPart) bool { return p.expr != nil }) {
 			a.rewrite = true
@@ -704,6 +709,11 @@ func (a *alteration) finish() (*store.Change, error) {
 	for _, k := range a.keys {
 		if err := a.addIndex(k); err != nil {
 			return nil, err
+		}
+	}
+	for _, ix := range a.fullText {
+		if ix.Text == nil { // from before they were built
+			ix.Text = &store.TextIndex{}
 		}
 	}
 	def, err := a.table()

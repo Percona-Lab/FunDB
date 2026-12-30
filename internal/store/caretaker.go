@@ -78,7 +78,7 @@ func (k *Caretaker) Look() error {
 				if tab.Rewrite != nil {
 					jobs = append(jobs, &job{id: jobID{tab.ID, 0}, tab: tab, key: k.db.ks.jobPart(tab.Rewrite.ID, "b", nil)})
 				}
-				for _, ix := range tab.Indexes {
+				for _, ix := range tab.everyIndex() {
 					if ix.State == IndexBuilding {
 						jobs = append(jobs, &job{id: jobID{tab.ID, ix.ID}, tab: tab, index: ix, key: k.db.ks.indexBeat(tab.ID, ix.ID)})
 					}

@@ -7,6 +7,8 @@
 #   unit         tests of single packages, with the race detector
 #   integration  statements compared with MySQL, two servers, locks, protocol
 #   parallel     the same with every query on several cores and the race detector
+#   kills        random transactions on three servers, checked for what isolation
+#                levels forbid, while FoundationDB's processes get killed
 #   sysbench     all OLTP tests of sysbench
 #   tpcc         TPC-C with sysbench-tpcc, including its consistency checks
 #   gotpcc       TPC-C with go-tpc, including its consistency checks
@@ -24,10 +26,11 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 WORK=$(realpath -m "${WORK:-build/regression}") ACCEPT=
 [ "${1:-}" = -accept ] && { ACCEPT=1; shift; }
-[ $# -gt 0 ] || set -- unit integration parallel sysbench tpcc gotpcc h ch ssb ds wordpress mtr
+[ $# -gt 0 ] || set -- unit integration parallel kills sysbench tpcc gotpcc h ch ssb ds wordpress mtr
 FDB=$ROOT/build/fdb/dist
 export CGO_CFLAGS="-I$FDB/include" CGO_LDFLAGS="-L$FDB/lib -lfdb_c -Wl,-rpath,$FDB/lib" GOFLAGS=-buildvcs=false
 PORT=${PORT:-3316} MYSQL_PORT=${MYSQL_PORT:-3317} MYSQL_NAME=fundb-regression-mysql
+MARIADB_PORT=${MARIADB_PORT:-3318} MARIADB_NAME=fundb-regression-mariadb
 OUT=$WORK/out
 rm -rf "$OUT"; mkdir -p "$OUT"
 RESULTS=$OUT/results.tsv; : > "$RESULTS"
@@ -36,19 +39,24 @@ PARTS=("$@")
 FUNDB_PID=
 stop() {
   [ -z "$FUNDB_PID" ] || kill "$FUNDB_PID" 2> /dev/null
-  docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
+  docker rm -f "$MYSQL_NAME" "$MARIADB_NAME" > /dev/null 2>&1
   [ -z "${CLUSTER:-}" ] || { scripts/cluster.sh stop "$CLUSTER"; sleep 1; rm -rf "$CLUSTER"; }
 }
 trap stop EXIT
 say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 
-# MySQL to compare with, and FunDB on a cluster of several processes.
-export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/"
+# MySQL and MariaDB to compare with, and FunDB on a cluster of several processes.
+export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/" MARIADB_DSN="root@tcp(127.0.0.1:$MARIADB_PORT)/"
 if wants "integration parallel h ch ssb ds wordpress"; then
   docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
   docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:9.7}" \
     --port="$MYSQL_PORT" --mysqlx=OFF --log-bin-trust-function-creators=1 --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MYSQL_NAME" mysqladmin -h127.0.0.1 -P"$MYSQL_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
+fi
+if wants "integration parallel"; then
+  docker rm -f "$MARIADB_NAME" > /dev/null 2>&1
+  docker run -d --name "$MARIADB_NAME" --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% "${MARIADB_IMAGE:-mariadb:13.1}" --port="$MARIADB_PORT" > /dev/null || exit 1
+  for _ in $(seq 60); do docker exec "$MARIADB_NAME" mariadb-admin -h127.0.0.1 -P"$MARIADB_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
 fi
 
 tested() { # part, log of go test -v: one check per test
@@ -59,7 +67,7 @@ if wants "unit integration parallel"; then
   say "unit and integration tests"
   JOBS=()
   if wants unit; then go test -race -v ./internal/... > "$OUT/unit.log" 2>&1 & JOBS+=($!); fi
-  A='TestEngineAgainstMySQL|TestAgainstMySQL' B=TestLocksAgainstMySQL
+  A='TestEngineAgainstMySQL|TestAgainstMySQL' B='TestLocksAgainstMySQL|TestAnomalies|TestHistories'
   C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
   suite() { # name, first port, binary, FUNDB_TEST_PARALLEL
     local i=0 args
@@ -75,6 +83,12 @@ if wants "unit integration parallel"; then
   for p in integration parallel; do
     if wants $p; then cat "$OUT/$p".?.log > "$OUT/$p.log"; tested $p "$OUT/$p.log"; fi
   done
+fi
+
+if wants kills; then
+  say "killing processes of FoundationDB"
+  test/regression/kills.sh "$WORK/kills" > "$OUT/kills.log" 2>&1
+  tested kills "$OUT/kills.log"
 fi
 
 if wants "sysbench tpcc gotpcc h ch ssb ds wordpress"; then

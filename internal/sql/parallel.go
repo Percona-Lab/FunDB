@@ -62,6 +62,8 @@ func (v *steadyVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, v.ok }
 // piece is a part of the work of a block.
 type piece struct {
 	ranges []fdb.KeyRange // of the first source
+	// from and to tell which of the rows that a search has found, if there are no ranges.
+	from, to int
 	// batch has joined rows of the sources before level instead.
 	batch [][]store.Row
 	level int
@@ -74,8 +76,20 @@ func workers() int { return 2 * runtime.GOMAXPROCS(0) }
 // split cuts the block's work into pieces. ok is false if it is better done by
 // one worker, or has to be.
 func (r *running) split() (pieces []piece, ok bool, err error) {
-	x := r.env.execution
-	if !r.parallel || r.cost < ParallelCost || r.correlated || r.partial || r.reverse || r.locking || r.lock ||
+	x, cost := r.env.execution, r.cost
+	var found *store.TextResult
+	if x.tx != nil && len(r.sources) > 0 && r.sources[r.order[0]].table != nil {
+		if first := r.sources[r.order[0]]; first.path != nil && first.path.search != nil {
+			if found, err = r.env.search(first.path.search, r.env, r.locking); err != nil {
+				return nil, false, err
+			}
+			if found != nil {
+				read, _, _ := r.readSearch(first, found)
+				cost = max(cost, read)
+			}
+		}
+	}
+	if !r.parallel || cost < ParallelCost || r.correlated || r.partial || r.reverse || r.locking || r.lock ||
 		x.serial || x.trial || x.tx == nil || len(r.sources) == 0 || runtime.GOMAXPROCS(0) < 2 {
 		return nil, false, nil
 	}
@@ -84,7 +98,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 			return nil, false, nil
 		}
 	}
-	if err := x.session.queue(r.wall(r.cost, scanSpeedup)); err != nil {
+	if err := x.session.queue(r.wall(cost, scanSpeedup)); err != nil {
 		return nil, false, err
 	}
 	if r.readers, err = x.tx.Readers(workers()); err != nil {
@@ -96,7 +110,23 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	}
 	most := piecesPerCore * runtime.GOMAXPROCS(0)
 	first := r.sources[r.order[0]]
-	if first.table != nil {
+	if found != nil {
+		if _, _, sieve := r.readSearch(first, found); sieve {
+			for _, ranges := range r.planner.statistics(first.table).Split(nil, found.Range(first.table), most) {
+				pieces = append(pieces, piece{ranges: ranges})
+			}
+		} else {
+			n := min(most, found.Len()/fewestRows)
+			for i := range n {
+				pieces = append(pieces, piece{from: i * found.Len() / n, to: (i + 1) * found.Len() / n})
+			}
+		}
+		if len(pieces) > 1 {
+			r.full = true
+			return pieces, true, nil
+		}
+		pieces = nil
+	} else if first.table != nil {
 		parts, full, err := r.parts(first, first.path, most)
 		if err != nil {
 			return nil, false, err
@@ -140,7 +170,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 // parts divides what a path reads into at most n parts.
 func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, full bool, err error) {
 	stats := r.planner.statistics(src.table)
-	if stats == nil || p == nil {
+	if stats == nil || p == nil || p.search != nil {
 		return nil, false, nil
 	}
 	ranges, points, full, err := p.ranges(r.env, src.table)

@@ -41,7 +41,7 @@ var (
 // What FunDB does not aim for: server administration, replication, storage
 // engine internals and character sets other than Unicode.
 var (
-	skipTest = regexp.MustCompile(`^(ctype_|rpl_|binlog|mysqld|mysqldump|mysqlbinlog|mysqladmin|mysqlcheck|mysqlpump|mysqlslap|mysqlshow|mysql_|audit|plugin|ssl|tls|openssl|innodb|ndb|perfschema|events|shutdown|upgrade|dd_|component|keyring|secondary_engine|xa|partition|persist|resource_group|histogram|opt_hints|optimizer_trace|opt_trace|myisam|merge|archive|csv|blackhole|federated|validate_password|connection_control|firewall|windows|lowercase|lock_backup|log_|slow_log|general_log|query_cache|unsafe_binlog|invisible_pk|clone|restart|dedicated|caching_sha2|sha256|user_limits|user_if_exists|gis|spatial|st_|geometry|srs|fulltext|repair|warnings_engine|ps_ddl1|read_only|super_read|status|key_cache|error_log|named_pipe|shm|skip_|varia|system_mysql|information_schema_(routines|keywords)|foreign_key_debug|debug|no_binlog|bootstrap|connect|init_|loaddata|outfile|join_outer_innodb_debug|server_|hypergraph_|sys_|tablespace|encryption|ds_mrr|table_definition|temptable|proxy|locale|signal_handling|parser_stack|file_contents|feature|mtr_)`)
+	skipTest = regexp.MustCompile(`^(ctype_|rpl_|binlog|mysqld|mysqldump|mysqlbinlog|mysqladmin|mysqlcheck|mysqlpump|mysqlslap|mysqlshow|mysql_|audit|plugin|ssl|tls|openssl|innodb|ndb|perfschema|events|shutdown|upgrade|dd_|component|keyring|secondary_engine|xa|partition|persist|resource_group|histogram|opt_hints|optimizer_trace|opt_trace|myisam|merge|archive|csv|blackhole|federated|validate_password|connection_control|firewall|windows|lowercase|lock_backup|log_|slow_log|general_log|query_cache|unsafe_binlog|invisible_pk|clone|restart|dedicated|caching_sha2|sha256|user_limits|user_if_exists|gis|spatial|st_|geometry|srs|repair|warnings_engine|ps_ddl1|read_only|super_read|status|key_cache|error_log|named_pipe|shm|skip_|varia|system_mysql|information_schema_(routines|keywords)|foreign_key_debug|debug|no_binlog|bootstrap|connect|init_|loaddata|outfile|join_outer_innodb_debug|server_|hypergraph_|sys_|tablespace|encryption|ds_mrr|table_definition|temptable|proxy|locale|signal_handling|parser_stack|file_contents|feature|mtr_)`)
 	skipStmt = regexp.MustCompile(`(?is)^\s*(shutdown|restart|kill|install|uninstall|reset|purge|change|start\s+(replica|slave|group)|stop|flush|(drop|alter|rename)\s+user.*\broot\b|set\s+password(\s+for\s+root.*)?\s*=|(create|drop|alter|rename)\s+(server|event|tablespace|undo|logfile|resource|spatial|library)|set\s+(persist|resource|(session\s+)?(debug|optimizer_trace|sql_log_bin|binlog|gtid|pseudo|innodb))|(set\s+(@@)?global)|clone|cache|load|lock\s+instance|unlock\s+instance|binlog|xa|show\s+(binary|binlog|master|replica|slave|engine|plugins|profile|events|relaylog|global|status|session\s+status|open|processlist|full\s+processlist|parse_tree)|explain|desc(ribe)?\s+(select|update|delete|insert|format|extended|analyze)|import|alter\s+instance|check|repair|optimize|checksum|analyze|help)`)
 	skipText = regexp.MustCompile(`(?is)(debug_sync|performance_schema|mysql\.|mtr\.|sys\.|into\s+(outfile|dumpfile)|load_file|@@global|global\s+\w+\s*=|sleep\s*\(|benchmark\s*\(|get_lock|charset|character\s+set|_latin1|_ucs2|_utf16|_koi8|_cp|_sjis|_big5|_gb|latin1|cp1251|\bstatus\b|partition\s+by|engine\s*=?\s*(ndb|csv|blackhole|archive|merge|mrg|federated)|optimizer_|geometry|st_\w+\(|point\s*\()`)
 	collate  = regexp.MustCompile(`(?i)collate\s*=?\s*\w+`)
@@ -712,6 +712,29 @@ func needsTime(file string) bool {
 	return err != nil || strings.Contains(string(b), "big_test.inc")
 }
 
+// liftDenials removes what MariaDB's tests of DENY have left behind for everybody.
+func liftDenials(ctx context.Context, c *sql.DB) {
+	c.ExecContext(ctx, "REVOKE DENY ALL PRIVILEGES ON *.* FROM PUBLIC") // it hides the others
+	rows, err := c.QueryContext(ctx, "SHOW GRANTS FOR PUBLIC")
+	if err != nil {
+		return // no MariaDB
+	}
+	var denials []string
+	for rows.Next() {
+		var g string
+		rows.Scan(&g)
+		if what, ok := strings.CutPrefix(g, "DENY "); ok {
+			denials = append(denials, "REVOKE DENY "+strings.TrimSuffix(what, " TO PUBLIC")+" FROM PUBLIC")
+		}
+	}
+	rows.Close()
+	for _, q := range denials {
+		if _, err := c.ExecContext(ctx, q); err != nil {
+			fmt.Fprintln(os.Stderr, q, err)
+		}
+	}
+}
+
 // reset gives a server an empty database test and drops all others.
 func reset(s *server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -744,6 +767,7 @@ func reset(s *server) {
 		"GRANT ALL ON *.* TO root@localhost WITH GRANT OPTION"} {
 		s.admin.ExecContext(ctx, q)
 	}
+	liftDenials(ctx, s.admin)
 	c, err := s.db.Conn(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, s.name, err)

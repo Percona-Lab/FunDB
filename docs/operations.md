@@ -192,6 +192,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | Variable | Effect |
 |---|---|
 | `transaction_isolation`, `autocommit`, `transaction_read_only`, `completion_type` | as in MySQL |
+| `innodb_snapshot_isolation` | `ON` in `mariadb` mode: at `REPEATABLE READ`, a transaction cannot change rows that others have changed since it began to read (error 1020). [What can happen at each level](architecture.md#what-can-happen-at-each-level) |
 | `innodb_lock_wait_timeout` | seconds to wait for a row lock, 50 by default |
 | `fundb_compatibility` | global, for all servers and lasting: the [compatibility mode](compatibility.md) |
 | `fundb_lock_mode` | `PESSIMISTIC` (default), `LOCAL` or `OPTIMISTIC`: which transactions a statement waits for, see [row locks](#row-locks) |
@@ -919,8 +920,10 @@ FunDB has no `LOAD DATA`. Load with `INSERT` statements of many rows each:
 |---|---|---|
 | `CREATE`, `DROP`, `TRUNCATE`, `RENAME TABLE` | milliseconds, whatever the size | writing transactions that use the table fail with 1213; single statements repeat themselves |
 | Add, drop, rename or move a column | milliseconds | the same |
-| `CREATE INDEX`, `ADD KEY` | grows with the table | none; reading and writing go on |
+| `CREATE INDEX`, `ADD KEY`, `ADD FULLTEXT KEY` | grows with the table; for `FULLTEXT` with the number of words | none; reading and writing go on |
 | Change a type, the primary key or whatever else needs new rows | grows with the table | reading and writing go on. At the end writers wait for some milliseconds |
+
+`FULLTEXT` indexes from versions of FunDB that could not search are not built. `MATCH` then fails with error 1191, and `ALTER TABLE t FORCE` builds them.
 
 While `ALTER TABLE` converts rows, the table needs its space twice. `ALGORITHM` and `LOCK` are accepted and change nothing: FunDB always takes
 the way that blocks least. Each change of a definition, so the beginning and the end of a long one too, aborts open
@@ -974,6 +977,7 @@ FunDB is down between 4 and 5. FoundationDB's
 
 | Error | Meaning | What to do |
 |---|---|---|
+| 1020, "Record has changed since last read" | with `innodb_snapshot_isolation`, another transaction changed a row since this one began to read | run the transaction again |
 | 1213, "Deadlock found" | another transaction changed what this one relied on, or two waited for each other | run the transaction again. Frequent? See below |
 | 1213, "exceeded FoundationDB's 5 second limit" | the transaction or query took too long | shorter transactions; an index; more cores |
 | 1205 | a row lock was not free within `innodb_lock_wait_timeout`, or FoundationDB did not answer for 30 seconds | find who holds it, see below; look at `fdbcli --exec status` |

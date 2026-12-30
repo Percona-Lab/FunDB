@@ -25,6 +25,8 @@ type block struct {
 	group   []*expr
 	aggs    []*aggregate
 	having  *expr
+	// searches are the MATCH in it.
+	searches []*search
 	// late are the conditions with subqueries that depend on the row. They
 	// are checked last, for many rows at a time; so is the select list if
 	// nested is set.
@@ -37,6 +39,7 @@ type block struct {
 	calc     bool // SQL_CALC_FOUND_ROWS: count the rows that LIMIT leaves out
 	locking  bool // conflict with concurrent writers of what is read
 	lock     bool // and make them wait
+	guard    bool // the rows were asked for FOR UPDATE
 	nowait   bool // do not wait for others
 	skip     bool // leave out their rows
 	// correlated blocks read columns of an enclosing block; outerDeps are
@@ -182,8 +185,9 @@ type cond struct {
 	sides [2]*expr
 	// derived conditions follow from others and need not be checked.
 	derived bool
-	unsafe  bool // to evaluate while planning
-	early   bool // may be checked for rows that will not be joined; set for hash joins
+	search  *search // it is true only for rows that this finds
+	unsafe  bool    // to evaluate while planning
+	early   bool    // may be checked for rows that will not be joined; set for hash joins
 	// either has, for an OR, what each part says about one column: all of one
 	// element of the list have to be true.
 	either [][]keyCond
@@ -272,6 +276,7 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			if err := add(x.Op, asYear(lv[i], rv[i]), asYear(rv[i], lv[i])); err != nil {
 				return nil, err
 			}
+			list[len(list)-1].searching(x.Op, lv[i], rv[i])
 		}
 		return list, nil
 	case *ast.BetweenExpr:
@@ -324,7 +329,7 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &cond{expr: e}
+	c := &cond{expr: e, search: e.search}
 	return append(append(list, c), s.alternatives(c, n)...), nil
 }
 
@@ -667,7 +672,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		case ast.SelectLockForUpdate, ast.SelectLockForUpdateNoWait, ast.SelectLockForUpdateSkipLocked, ast.SelectLockForShareSkipLocked:
 			// Subqueries can run in parallel, but a transaction can wait for
 			// only one lock.
-			b.lock = outer == nil
+			b.lock, b.guard = outer == nil, true
 			b.nowait = x.LockInfo.LockType != ast.SelectLockForUpdate
 			b.skip = b.nowait && x.LockInfo.LockType != ast.SelectLockForUpdateNoWait
 			b.locking = true
@@ -1049,6 +1054,9 @@ func hashable(a, b typ) bool {
 // pathOrder reports whether reading the first source along p yields the order
 // that ORDER BY asks for, possibly backwards.
 func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
+	if p.search != nil {
+		return b.ordersBySearch(p), false
+	}
 	if p.lists {
 		return false, false
 	}
@@ -1081,7 +1089,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if p.search != nil || p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

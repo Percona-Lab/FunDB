@@ -68,7 +68,7 @@ func (d *DB) CopyToLog(epoch int64, order func(*Catalog, []*Table) []*Table, pro
 					t.set(d.ks.copied(epoch, def.ID), prefixRange(def.rowPrefix).Begin.FDBKey())
 					// An index that is not complete is logged when it is.
 					known := *def
-					known.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), func(x *Index) bool { return x.State == IndexBuilding })
+					known.Indexes, known.FullText = complete(def.Indexes), complete(def.FullText)
 					t.define(Definition{Kind: TableCreated, Schema: def.Schema, Name: def.Name, New: known.Bound(def.Schema, def.Name), Start: start})
 					return nil
 				})
@@ -235,4 +235,9 @@ func (d *DB) copyRows(epoch, id int64) (n int, done bool, err error) {
 		return nil
 	})
 	return n, done, err
+}
+
+// complete returns the indexes in list that are not being built.
+func complete(list []*Index) []*Index {
+	return slices.DeleteFunc(slices.Clone(list), func(x *Index) bool { return x.State == IndexBuilding })
 }

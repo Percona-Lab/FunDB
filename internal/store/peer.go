@@ -38,6 +38,7 @@ type Peers struct {
 
 	members atomic.Pointer[[]*peer] // of all servers, this one included
 	number  atomic.Uint64           // of transactions
+	looks   atomic.Int64            // how long it takes to look for a deadlock, on average
 
 	listener net.Listener
 	left     chan struct{} // closed by Leave
@@ -111,6 +112,11 @@ func (p *Peers) Leave() {
 	p.listener.Close()
 	for c := range p.guests {
 		c.Close()
+	}
+	// Nobody can look here any more for deadlocks, so nobody is to wait either for
+	// the transactions that go on.
+	for _, m := range *p.members.Load() {
+		m.close(errors.New("this server has left"))
 	}
 }
 
@@ -233,6 +239,7 @@ func (p *Peers) waited(number uint64) {
 
 // identify gives t an identity that all servers know it by.
 func (p *Peers) identify(t *Txn) {
+	t.held.tell(t.Session)
 	if t.held.id.server == 0 {
 		t.held.id = txnID{p.id, p.number.Add(1)}
 	}
@@ -241,7 +248,6 @@ func (p *Peers) identify(t *Txn) {
 // acquire is lockTable.acquire for the lock table of all servers.
 func (p *Peers) acquire(t *Txn, name string, wait bool) (waited bool, changed int64, err error) {
 	p.identify(t)
-	t.held.session = t.Session
 	m := p.owner(name)
 	if m.id != p.id {
 		if !wait {
@@ -256,7 +262,7 @@ func (p *Peers) acquire(t *Txn, name string, wait bool) (waited bool, changed in
 	if w != nil {
 		p.waiting(t.held.id.number, lockPlace{p.id, name})
 		done := t.waits()
-		err = l.wait(&t.held, k, w, limits{wait: t.LockWait, stop: t.Stop, circle: func() bool { return p.circle(t.held.id, name) }})
+		err = l.wait(&t.held, k, w, limits{wait: t.LockWait, stop: t.Stop, circle: func() bool { return p.circle(t.held.id, name) }, looks: &p.looks})
 		p.waited(t.held.id.number)
 		done(true)
 	}
@@ -275,39 +281,54 @@ func (p *Peers) holder(name string) (id txnID) {
 }
 
 // circle reports whether id, which waits for a lock of this server, waits for
-// itself, and is the one of the circle that has to give up. Every server with
-// a lock of the circle looks for it, and all come to the same conclusion.
+// itself, and is the one of the circle that has to give up. If that is another
+// one, circle tells it to look: all come to the same conclusion.
 func (p *Peers) circle(id txnID, name string) bool {
 	// Locks change hands while this looks at them. What it sees twice is real.
-	return p.follow(id, name) && p.follow(id, name)
+	last, _ := p.follow(id, name)
+	if last.server == 0 {
+		return false
+	}
+	again, at := p.follow(id, name)
+	if again != last || last == id {
+		return again == id
+	}
+	if at.server == p.id {
+		p.db.locks.look(last, at.name)
+	} else if m := p.member(at.server); m != nil {
+		m.look(last, at.name)
+	}
+	return false
 }
 
-func (p *Peers) follow(id txnID, name string) bool {
-	last := id
+// follow returns the last transaction of the circle that id is in and what it waits
+// for, or none.
+func (p *Peers) follow(id txnID, name string) (last txnID, waits lockPlace) {
+	last, waits = id, lockPlace{p.id, name}
 	next := p.holder(name)
 	for range 50 {
 		if next.server == 0 {
-			return false
+			break
 		}
 		if next == id {
-			return last == id
-		}
-		if last.less(next) {
-			last = next
+			return last, waits
 		}
 		at, ok := p.placeOf(next)
 		if !ok {
-			return false
+			break
+		}
+		if last.less(next) {
+			last, waits = next, at
 		}
 		if at.server == p.id {
 			next = p.holder(at.name)
 		} else if m := p.member(at.server); m != nil {
 			next = m.holder(at.name)
 		} else {
-			return false
+			break
 		}
 	}
-	return false
+	return txnID{}, lockPlace{}
 }
 
 // placeOf returns the lock that a transaction waits for.
@@ -333,8 +354,8 @@ func (p *Peers) member(id uint64) *peer {
 	return nil
 }
 
-// Messages are a length of 4 bytes, a kind, and for all but askHello, askRelease and
-// askCancel a number that the answer repeats.
+// Messages are a length of 4 bytes, a kind, and for all but askHello, askRelease,
+// askCancel and askLook a number that the answer repeats.
 const (
 	askHello   = iota // token, id of the server
 	askLock           // transaction, wait or not, names: answers a state per name and the version of the last change
@@ -342,6 +363,7 @@ const (
 	askCancel         // number of the askLock that is not of interest any more
 	askPlace          // transaction: answers what it waits for
 	askHolder         // name: answers who has the lock
+	askLook           // number and server of a transaction, name of the lock that it waits for: no answer
 )
 
 // What an askLock comes to, per name.
@@ -564,6 +586,13 @@ func (m *peer) holder(name string) txnID {
 		return txnID{binary.BigEndian.Uint64(b), binary.BigEndian.Uint64(b[8:])}
 	}
 	return txnID{}
+}
+
+func (m *peer) look(id txnID, name string) {
+	if c, err := m.connect(); err == nil {
+		b := binary.BigEndian.AppendUint64([]byte{askLook}, id.number)
+		c.send(append(binary.BigEndian.AppendUint64(b, id.server), name...))
+	}
 }
 
 func (m *peer) placeOf(number uint64) (lockPlace, bool) {
@@ -858,6 +887,11 @@ func (g *guest) serve(b []byte) error {
 		} else {
 			reply()
 		}
+	case askLook:
+		if len(b) != 8+lockNameSize {
+			return bad
+		}
+		p.db.locks.look(txnID{binary.BigEndian.Uint64(b), n}, string(b[8:]))
 	case askHolder:
 		if len(b) != lockNameSize {
 			return bad
@@ -890,7 +924,7 @@ func (g *guest) lock(number uint64, wait bool, names string, question uint64, re
 			g.mu.Unlock()
 			go func() {
 				// The other side has its own time limit.
-				err := l.wait(h, k, w, limits{wait: time.Hour, stop: stop, gone: g.done, circle: func() bool { return g.home.circle(h.id, name) }})
+				err := l.wait(h, k, w, limits{wait: time.Hour, stop: stop, gone: g.done, circle: func() bool { return g.home.circle(h.id, name) }, looks: &g.home.looks})
 				g.mu.Lock()
 				delete(g.waits, question)
 				gone := g.holders == nil || g.holders[number] != h
