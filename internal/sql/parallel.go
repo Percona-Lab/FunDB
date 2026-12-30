@@ -98,6 +98,9 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 			return nil, false, nil
 		}
 	}
+	if x.stream && r.env.outer == nil && r.streams() {
+		return r.stream()
+	}
 	if err := x.session.queue(r.wall(cost, scanSpeedup)); err != nil {
 		return nil, false, err
 	}
@@ -167,6 +170,47 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	return pieces, true, nil
 }
 
+// streamPiece is about how many bytes of the first table a piece reads if the rows do not
+// stay in memory, unless there would be too many pieces.
+const (
+	streamPiece      = 1 << 20
+	mostStreamPieces = 20_000
+)
+
+// streams tells whether rows can be passed on in the order in which they are found.
+func (r *running) streams() bool {
+	return !r.grouped && r.windows == nil && !r.distinct && (r.orderBy == nil || r.sorted) && r.sources[r.order[0]].table != nil
+}
+
+// stream cuts the work into many small pieces, so that those under way are a small part of
+// the result. Such a query can last for as long as somebody takes its rows, and therefore
+// takes no turn of the largest queries.
+func (r *running) stream() (pieces []piece, ok bool, err error) {
+	first := r.sources[r.order[0]]
+	if first.path == nil || first.path.search != nil {
+		return nil, false, nil
+	}
+	ranges, points, full, err := first.path.ranges(r.env, first.table)
+	if err != nil || points != nil || len(ranges) != 1 || r.orderBy != nil && !full {
+		return nil, false, err
+	}
+	if ranges, err = r.env.tx.SplitRange(ranges[0], streamPiece, mostStreamPieces); err != nil || len(ranges) < 2 {
+		return nil, false, err
+	}
+	if r.readers, err = r.env.tx.Readers(workers()); err != nil {
+		return nil, false, err
+	}
+	r.spread = true
+	if err := r.prepare(); err != nil {
+		return nil, false, err
+	}
+	r.full = full
+	for _, one := range ranges {
+		pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
+	}
+	return pieces, true, nil
+}
+
 // parts divides what a path reads into at most n parts.
 func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, full bool, err error) {
 	stats := r.planner.statistics(src.table)
@@ -232,7 +276,11 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 	for i := range results {
 		results[i] = make(chan result, 1)
 	}
-	slots := make(chan struct{}, 2*workers()) // pieces started and not merged
+	ahead := 2 * workers()
+	if x.stream {
+		ahead = workers()
+	}
+	slots := make(chan struct{}, ahead) // pieces started and not merged
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	one := func(i int) (res result) {
@@ -252,11 +300,19 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 	for w := range min(n, workers()) {
 		wg.Go(func() {
 			for {
+				if x.stream { // merge can be slow, which is not to keep other queries out
+					slots <- struct{}{}
+				}
 				if w > 0 && !s.enter(waiting, done) {
+					if x.stream {
+						<-slots
+					}
 					return
 				}
 				x.inPieces.Add(1)
-				slots <- struct{}{}
+				if !x.stream {
+					slots <- struct{}{}
+				}
 				i := int(next.Add(1)) - 1
 				more := i < n && !stopped.Load()
 				if more {

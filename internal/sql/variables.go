@@ -29,13 +29,20 @@ type Settings struct {
 	// Memory is how large the heap may be before statements that need more
 	// fail, 0 for any size.
 	Memory int64
-	// LoadDirectory has the files for LOAD DATA without LOCAL, "" if there are none.
+	// LoadDirectory has the files for LOAD DATA without LOCAL and of INTO OUTFILE, "" if
+	// there are none.
 	LoadDirectory string
-	sessions      sessions
-	compat        atomic.Uint32 // store.Compat, see Compat
-	counters      *status       // see status
-	statusOnce    sync.Once
-	shapes        shapes
+	// Spool is where files are made that DuckDB writes, "" for the usual directory, and
+	// DuckDB the path of its library, "" for the usual places.
+	Spool, DuckDB string
+	// StorageHosts are the patterns for hosts to which tenants can export.
+	StorageHosts []string
+
+	sessions   sessions
+	compat     atomic.Uint32 // store.Compat, see Compat
+	counters   *status       // see status
+	statusOnce sync.Once
+	shapes     shapes
 	// AuthPlugin is how new accounts log in unless they say it, "" for what is
 	// usual in the compatibility mode.
 	AuthPlugin string

@@ -257,6 +257,33 @@ func (f *localFile) Close() error {
 	return nil
 }
 
+var errNoFiles = mysql.NewError(mysql.ER_OPTION_PREVENTS_STATEMENT, "The MySQL server is running with the --secure-file-priv option so it cannot execute this statement")
+
+// serverFile returns the name of a file in the directory of the server for them, if the
+// user may work with those.
+func (s *Session) serverFile(path string) (string, error) {
+	a, err := s.rights()
+	if err != nil {
+		return "", err
+	}
+	if err := a.needGlobal("FILE", store.File); err != nil {
+		return "", err
+	}
+	dir, name := s.global.LoadDirectory, path
+	if dir == "" || s.db.IsTenant() {
+		return "", errNoFiles
+	}
+	if filepath.IsAbs(name) {
+		if name, err = filepath.Rel(dir, name); err != nil {
+			return "", errNoFiles
+		}
+	}
+	if !filepath.IsLocal(name) {
+		return "", errNoFiles
+	}
+	return name, nil
+}
+
 // openLoad opens the file, on the client or in the directory of the server for that.
 func (s *Session) openLoad(x *ast.LoadDataStmt) (io.ReadCloser, error) {
 	if x.FileLocRef == ast.FileLocClient {
@@ -270,30 +297,13 @@ func (s *Session) openLoad(x *ast.LoadDataStmt) (io.ReadCloser, error) {
 		}
 		return &localFile{s: s}, s.conn.Flush()
 	}
-	a, err := s.rights()
+	name, err := s.serverFile(x.Path)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.needGlobal("FILE", store.File); err != nil {
-		return nil, err
-	}
-	denied := mysql.NewError(mysql.ER_OPTION_PREVENTS_STATEMENT, "The MySQL server is running with the --secure-file-priv option so it cannot execute this statement")
-	dir := s.global.LoadDirectory
-	if dir == "" {
-		return nil, denied
-	}
-	name := x.Path
-	if filepath.IsAbs(name) {
-		if name, err = filepath.Rel(dir, name); err != nil {
-			return nil, denied
-		}
-	}
-	if !filepath.IsLocal(name) {
-		return nil, denied
-	}
-	root, err := os.OpenRoot(dir) // links cannot lead out of it
+	root, err := os.OpenRoot(s.global.LoadDirectory) // links cannot lead out of it
 	if err != nil {
-		return nil, denied
+		return nil, errNoFiles
 	}
 	defer root.Close()
 	f, err := root.Open(name)

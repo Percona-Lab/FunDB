@@ -36,6 +36,9 @@ func freePort(t *testing.T) int {
 // operating is the server that operators started last.
 var operating atomic.Pointer[server.Server]
 
+// tenantStorage are the hosts to which tenants can export.
+var tenantStorage = []string{"127.0.0.*"}
+
 // operators starts processes that serve an operator's instance and its tenants.
 // The second one listens for tenants on another address of this machine.
 func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net.TCPAddr) {
@@ -58,7 +61,13 @@ func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net
 			t.Fatal(err)
 		}
 		done, ended := make(chan struct{}), make(chan struct{})
-		x := &server.Tenants{System: d, Host: host, Address: l.Addr(), Keep: 2 * time.Second, New: func(d *store.DB) (*server.Server, error) { return server.New(d, plugin, nil) }}
+		x := &server.Tenants{System: d, Host: host, Address: l.Addr(), Keep: 2 * time.Second, New: func(d *store.DB) (*server.Server, error) {
+			s, err := server.New(d, plugin, nil)
+			if err == nil {
+				s.LoadDirectory, s.StorageHosts = loadDirectory, tenantStorage
+			}
+			return s, err
+		}}
 		s.Tenants = x
 		go s.Serve(l)
 		go func() { x.Run(done); close(ended) }()

@@ -305,6 +305,8 @@ type statement struct {
 	shape  *shape                      // for statistics, nil until it has run
 	into   func([][]store.Value) error // SELECT ... INTO: takes the rows
 	names  *spScope                    // of the stored program it is in
+	export *exportClause               // INTO OUTFILE or INTO DUMPFILE
+	out    *exporting                  // while it runs
 
 	catalog *store.Catalog // what the plan was made for
 	access  *rights        // and for whom
@@ -314,6 +316,9 @@ type statement struct {
 	stats   []*store.Statistics // that the plan relies on
 	serial  bool                // it calls stored functions
 }
+
+// keeps tells that the client gets no rows, as they go to variables or a file.
+func (st *statement) keeps() bool { return st.into != nil || st.export != nil }
 
 // parseWithin parses a statement of a stored program.
 func (s *Session) parseWithin(names *spScope, query string) (*statement, error) {
@@ -383,6 +388,9 @@ func (s *Session) parse(query string) (*statement, error) {
 			}
 		}
 		return &statement{node: c, schema: s.schema, names: s.names}, nil
+	}
+	if st, err := s.parseExport(query); st != nil || err != nil {
+		return st, err
 	}
 	nodes, err, wrong := s.parseMore(query)
 	if wrong != nil {
@@ -588,6 +596,9 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 			_, isInsert := st.node.(*ast.InsertStmt)
 			defer s.limited(!isInsert && !st.changes())()
 		}
+		if st.export != nil {
+			return s.exportDML(st, args)
+		}
 		res, err := s.dml(st, args, binary)
 		if err == nil && st.into != nil && res.Resultset != nil {
 			res = ok(1, 0)
@@ -618,7 +629,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return nil, err
 		}
 		x := s.execution(nil, args)
-		x.into, x.changing = st.into, s.assigning
+		x.into, x.export, x.changing = st.into, st.out, s.assigning
 		res, _, err := p.run(x, &ids, binary)
 		if err == nil {
 			s.foundRows = x.found
@@ -777,6 +788,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		if err == nil {
 			x := s.execution(tx, args)
+			x.export = st.out
 			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
@@ -1009,7 +1021,7 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 		if err != nil {
 			return 0, 0, nil, err
 		}
-		if st.into == nil {
+		if !st.keeps() {
 			fields = resultFields(p)
 		}
 	}

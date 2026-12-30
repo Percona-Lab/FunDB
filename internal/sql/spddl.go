@@ -53,6 +53,10 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 func (p *spParser) custom() *custom {
 	start := p.i
 	t := p.next()
+	if c := p.location(t); c != nil {
+		return c
+	}
+	p.i = start + 1
 	if c := p.fromMariaDB(t); c != nil {
 		return c
 	}

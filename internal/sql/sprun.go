@@ -420,7 +420,7 @@ func (n *spSQL) run(r *spRun) (spFlow, error) {
 		return spFlow{}, err
 	}
 	res, err := r.s.step(st, r.limitValues(n.limits), r.s.binary)
-	if err != nil || res == nil || res.Resultset == nil || len(res.Fields) == 0 || st.into != nil {
+	if err != nil || res == nil || res.Resultset == nil || len(res.Fields) == 0 || st.keeps() {
 		return spFlow{}, err
 	}
 	if r.s.inner != nil {
@@ -911,6 +911,7 @@ func (s *Session) innerDML(st *statement, args []store.Value, binary bool) (res 
 		}
 		mark := by.tx.Mark()
 		x := s.execution(by.tx, args)
+		x.export = st.out
 		x.into, x.serial, x.locking, x.changing = st.into, true, x.locking || by.locking, st.changes()
 		x.uses = append(append(x.uses, by.uses...), st.uses...)
 		result, writes, err := p.run(x, &ids, binary)
