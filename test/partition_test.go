@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // divided is a table for TestPartitionsRandom.
@@ -440,7 +442,8 @@ func TestPartitionsWithShapes(t *testing.T) {
 	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, p POINT) PARTITION BY HASH (id) PARTITIONS 2", "ALTER TABLE plain PARTITION BY HASH (id) PARTITIONS 2", "ALTER TABLE divided ADD g GEOMETRY"} {
 		fails(t, c, 1178, q)
 	}
-	m := inMode(t, store.MariaDB)
+	at, d := inMode(t, store.MariaDB)
+	m := openAt(t, at, d, true)
 	exec(t, m, "CREATE TABLE d (id INT PRIMARY KEY, p POINT NOT NULL) PARTITION BY HASH (id) PARTITIONS 3")
 	exec(t, m, "INSERT INTO d VALUES (1, POINT(1, 2)), (2, POINT(3, 4)), (3, POINT(5, 6)), (4, POINT(7, 8))")
 	want(t, m, []string{"2|POINT(3 4)", "3|POINT(5 6)"}, "SELECT id, ST_AsText(p) FROM d WHERE ST_Within(p, ST_GeomFromText('POLYGON((2 2,6 2,6 7,2 7,2 2))')) ORDER BY id")
