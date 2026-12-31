@@ -298,6 +298,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `max_execution_time` | milliseconds until a `SELECT` is ended; the hint `/*+ MAX_EXECUTION_TIME(n) */` sets it for one statement |
 | `slow_query_log`, `long_query_time` | log statements that take longer than so many seconds, see [below](#slow-statements). `Slow_queries` counts them in any case |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
+| `fundb_fast_load` | `ON` by default: [empty tables](#empty-tables) are filled with many transactions at once |
 | `fundb_load_commit` | when `LOAD DATA` commits: `OFF` (default) for once at the end, see [LOAD DATA](#load-data) |
 | `fundb_long_transactions` | global, for all servers and lasting: `ON` lets transactions and queries last longer than 5 seconds, `OFF` by default. [Long transactions](#long-transactions) |
 | `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
@@ -1223,10 +1224,10 @@ What a channel does is stored in FoundationDB, so **every server tells the same*
 
 | FunDB as a replica: `tenant`, `channel` | Meaning |
 |---|---|
-| `fundb_replica_state{state}` | 1 for one of: `replicating`; `connecting`, a server tries to reach the source; `unattended`, it should run, but no server has worked on it for 6 seconds; `stopped` by a user; `failed`, stopped by an error |
+| `fundb_replica_state{state}` | 1 for one of: `replicating`; `copying`, FunDB [copies the source](replication.md#copying-the-data) first; `connecting`, a server tries to reach the source; `unattended`, it should run, but no server has worked on it for 6 seconds; `stopped` by a user; `failed`, stopped by an error |
 | `fundb_replica_receiving`, `fundb_replica_applying` | 1 if this half works, like the two threads of `SHOW REPLICA STATUS` |
 | `fundb_replica_last_error_number{part}` | what keeps `receiving` or `applying` from working, 0 for nothing |
-| `fundb_replica_lag_seconds` | how far FunDB is behind the source, 0 if it has everything. **Missing if that is not known:** when replication is stopped, unattended or without a connection. It grows during a long `ALTER TABLE` or a large transaction, not while the source has nothing to do. Different clocks of source and FunDB do not matter |
+| `fundb_replica_lag_seconds` | how far FunDB is behind the source, 0 if it has everything. **Missing if that is not known:** while the source is copied, and when replication is stopped, unattended or without a connection. It grows during a long `ALTER TABLE` or a large transaction, not while the source has nothing to do. Different clocks of source and FunDB do not matter |
 | `fundb_replica_current_until_timestamp_seconds` | FunDB has everything that the source committed before this time. It moves on while FunDB is connected, also if the source is idle, and stands still otherwise. So `time()` minus this is the age of the data in any state |
 | `fundb_replica_transactions_total`, `fundb_replica_rows_total` | what was applied. They are stored with the changes, so they are exact and go on when another server takes over; `RESET REPLICA` sets them to 0 |
 | `fundb_replica_connections_total`, `fundb_replica_connection_errors_total` | connections to the source, and those that failed or broke |
@@ -1506,23 +1507,73 @@ last `Executed_Gtid_Set`; replication is asynchronous, so the last moments can b
 
 ## Loading data
 
-From files with `LOAD DATA`, from programs with `INSERT` statements of many rows each:
+| You have | Use |
+|---|---|
+| a MySQL, Percona Server or MariaDB server that FunDB can reach | [a replication channel that copies the data first](replication.md#copying-the-data). It reads the tables in parallel, does not lock them, and brings along what changes meanwhile. For large databases this is the way, also if you do not want to replicate afterwards |
+| a file with values | [`LOAD DATA`](#load-data) |
+| a dump of `mysqldump` | [the `mysql` client](#dumps) |
+| a program | `INSERT` statements of many rows each, see [below](#from-programs) |
+
+### Empty tables
+
+**A table that is empty is filled with many transactions at the same time**, by `LOAD DATA`, by dumps of `mysqldump` and by the copy of a replication channel. FunDB finds by trying how many are useful.
+The rows go to a place that nobody reads, together with the entries of all indexes, and appear when all of them are there. So creating indexes afterwards saves nothing. If the load fails, or the server stops, the table is
+empty as before. FoundationDB's limits of 10 MB and 5 seconds do not matter then.
+
+It does not happen, and the rows are stored in the ordinary way,
+
+* if the table has rows, a `VECTOR` index, versions of its rows (`WITH SYSTEM VERSIONING`) or periods without overlaps,
+* while [the binary log](replication.md#mysql-as-a-replica-of-fundb) is on, unless the session has `sql_log_bin = 0`,
+* within `BEGIN ... COMMIT` or with `autocommit = 0`,
+* for `LOAD DATA` with `REPLACE`, `PARTITION` or `COMMIT EVERY ... ROWS` or `SECONDS`, and into tables with triggers or with foreign keys that are checked,
+* for `LOAD DATA` with `IGNORE`, which `LOCAL` implies, if one transaction is enough for the file, or with `COMMIT EVERY AUTO`. Of rows with the same key, `IGNORE` keeps the first, but with many transactions at once nobody knows which that is.
+  So a large file with such rows is an error (1062), and `COMMIT EVERY AUTO` loads it as MySQL would.
+
+`SET fundb_fast_load = OFF` turns it off for a session. `SHOW STATUS LIKE 'Fundb_fast_loads'` counts the tables that were filled this way.
+
+### Dumps
+
+```sh
+mysqldump -h mysql --single-transaction --routines --events --databases shop > shop.sql
+mysql -h fundb < shop.sql
+```
+
+The default options of `mysqldump` are the right ones: FunDB recognizes a table that is being loaded by `ALTER TABLE ... DISABLE KEYS` and by `unique_checks` and `foreign_key_checks`, which are off in a dump.
+`mysql` sends one statement after another, so load large databases from several files, for example one per table, at the same time.
+
+A statement of a dump that is too large for a transaction is stored in several ones if its table cannot be filled at once.
+
+**MySQL Shell**: `util.loadDump()` works after `SET GLOBAL local_infile = ON` and `SET GLOBAL fundb_load_commit = 'AUTO'`; set them back afterwards. It loads the pieces of a table with `REPLACE` from several connections, which takes the ordinary way and so much longer than `mysql` with a dump of `mysqldump`.
+
+### How fast
+
+A real database with 109 tables, about a million rows and a dump of 208 MB, on one machine with 4 cores and 8 GB that also had the source and FoundationDB as `fundb-setup` configures it for small servers. All tables were equal to the source afterwards.
+
+| | Seconds |
+|---|---|
+| copy with a replication channel, including reading the source | 28 |
+| `LOAD DATA` of one file per table, four at the same time; making the files took 3.5 seconds more | 24 |
+| a dump of `mysqldump` with its default options over one connection | 39 |
+| for comparison: the same dump into Percona Server 9.7 with a buffer pool of 1,280 MB | 15 |
+
+What limited FunDB there was how fast FoundationDB takes changes. More storage processes help for several tables, and for large ones after FoundationDB has [divided them](architecture.md#loading-empty-tables).
+The server's log says for each table how long it took: `table loaded ... rows=4.2s indexes=2.1s`.
+
+### From programs
 
 * 100 to 1,000 rows per statement, below 1 MB, and several connections at once. This is where most of the speed comes from.
 * Load in the order of the primary key only if you use one connection. With several, let each load another range of keys.
-* `SET fundb_bulk_load = ON` lets a session run transactions larger than 10 MB or longer than 5 seconds, such as those of a dump:
+* `SET fundb_bulk_load = ON` lets a session run statements and transactions larger than 10 MB or longer than 5 seconds, such as those of a dump:
   FunDB then commits in parts. `ROLLBACK` undoes only the last part, so use it for loading, not for the application. `SET GLOBAL fundb_bulk_load = ON` does the same for
   programs that you cannot change; set it back afterwards.
-* Create secondary indexes after loading large tables. `CREATE INDEX` works in small transactions and has no size limit.
-* A dump from MySQL can be read by the `mysql` client. `ENGINE=InnoDB` is accepted. Make it with `--skip-add-locks`.
-  `--net-buffer-length=250000` makes its statements smaller than 1 MB. That helps if one fails with error 1197, as statements with many short rows and several indexes can.
+* Create secondary indexes after loading large tables. `CREATE INDEX` works in small transactions, several at a time, and has no size limit.
 
 ### LOAD DATA
 
 `LOAD DATA [LOCAL] INFILE` works as in MySQL, with all options for fields and lines, `REPLACE` and `IGNORE`, user variables and `SET`. **It is one transaction**: all lines are in the table or, after an
-error, none. So a file has to fit into FoundationDB's limits of 10 MB and 5 seconds, unless you lift them with [long](#long-transactions) and [large transactions](#large-transactions), or it fails with error 1197 or 1213 and changes nothing.
+error, none. For an [empty table](#empty-tables) that holds for files of any size. Otherwise a file has to fit into FoundationDB's limits of 10 MB and 5 seconds, unless you lift them with [long](#long-transactions) and [large transactions](#large-transactions), or it fails with error 1197 or 1213 and changes nothing.
 
-For larger files, say when to commit. That comes last in the statement:
+For larger files into other tables, say when to commit. That comes last in the statement:
 
 ```sql
 LOAD DATA LOCAL INFILE 'orders.csv' INTO TABLE orders FIELDS TERMINATED BY ',' IGNORE 1 LINES COMMIT EVERY AUTO;

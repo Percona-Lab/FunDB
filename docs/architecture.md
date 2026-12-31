@@ -15,6 +15,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [Overview](#overview) ·
 [Life of a statement](#life-of-a-statement) ·
 [Keys](#keys) ·
+[Loading empty tables](#loading-empty-tables) ·
 [Sharding](#sharding) ·
 [Catalog and DDL](#catalog-and-ddl) ·
 [Transactions](#transactions) ·
@@ -289,6 +290,18 @@ Some consequences:
 * Every row names its columns by id. This is why adding, dropping and renaming columns leaves rows alone.
 * Rows of a table are neighbours, sorted by primary key, as in InnoDB. Reading a range is one request that
   returns many rows.
+
+## Loading empty tables
+
+`LOAD DATA`, dumps and the [copy of a replication channel](#copying-the-source) fill empty tables in a way of their own (`internal/store/load.go`):
+
+* The rows go to a table with a new id, which nobody reads. When all are there, a short transaction puts it in the place of the empty table and checks that this is still empty. So a load may take many transactions, and is still all or nothing.
+* Nobody else writes there, so nothing is read before a row is stored. Two rows with the same key leave fewer entries than rows. FunDB finds that out in the end, by counting if it has to.
+* **Rows** are stored as they come, by as many workers at once as make it faster (`crowd.go`): it begins with two, tries half as many again, and keeps them if that gives a good part of what they could.
+* **Index entries** come in another order than the rows. If each were stored with its row, nearly every entry would change another page of a storage server. So they are kept in memory, up to an eighth of the server's `-memory` for all loads together, and stored
+  in the order of their keys (`sorted.go`). Rows whose primary key is in no order, such as a UUID, take the same way. In a test with four million rows and four secondary indexes, that took the storage server less than half of the CPU time.
+
+FoundationDB puts a new table on one storage server, or one group of them with replicas, and divides it when it has grown. So how fast that server can write is a limit for a single table, also in a large cluster.
 
 ## Sharding
 
@@ -1248,6 +1261,21 @@ everything from before it. If nothing more arrives, it has everything up to now.
 grow by a million per second, so the present version minus that of the last report is its age, and needs neither clocks that agree nor a second look. The counters of transactions and rows are in the position,
 which is written anyway.
 
+### Copying the source
+
+With `FUNDB_COPY_DATA = 1`, a channel copies the data before it replicates (`internal/sql/copier.go`). There is no snapshot that lasts as long as the copy:
+
+1. FunDB notes the position in the source's log, then the list of tables, and creates them.
+2. Each table is divided by its primary key into pieces of about 4 MB. Several connections read pieces at the same time, each with a short query. How many there are depends on what makes it faster, and on how long the source takes to answer a trivial query meanwhile.
+3. Each piece shows its rows at another moment, but never at one before the noted position. Everything newer is in the log.
+4. When all pieces are stored, FunDB notes the position again and applies the log from the first to the second one (`catchup.go`). A row that is there already, or is gone already, is no error in this phase: every change puts the row into the state that it had after it. Since the
+   changes of a row are applied in their order, each row ends in the state of the second position, whatever its piece had.
+5. A table whose definition changes in between is copied again, in another round.
+
+Two rows can have the same value in a unique index if they were read at different moments. One of them is out of date, so its change is in the log. FunDB leaves one of them out until then.
+
+The state of the copy and of each table is stored next to the channel's position, so another server can go on.
+
 ### From FunDB to MySQL
 
 **The log is data in FoundationDB**, written by each transaction itself:
@@ -1300,6 +1328,7 @@ columns for all its rows, so a new event begins when the next row changed others
 | Channels, claims, positions | `internal/store/replica.go` |
 | Watching channels, taking over | `internal/sql/replicator.go`; `replicalag.go` for the delay |
 | Applying events | `internal/sql/applier.go` |
+| Copying the source | `internal/sql/copier.go`, `catchup.go` for what changes meanwhile, `internal/store/replicacopy.go` for the state |
 | Writing the log | `internal/store/binlog.go`, `rowevent.go` (rows as events), `logcopy.go` (existing data) |
 | Files, positions, GTIDs, sending | `internal/binlog` |
 | Statements about replication | `internal/sql/replicacmd.go`, `logcmd.go` |

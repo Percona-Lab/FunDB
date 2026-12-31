@@ -418,8 +418,10 @@ func (s *Session) loadData(x *ast.LoadDataStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Whoever says after how many rows to commit wants to go on there after an error.
-	fast := parts.rows == 0 && parts.seconds == 0 && s.loadsFast(insert)
+	fast, err := s.loadsFast(insert, parts)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = s.endFast(false) }() // unless all has gone well
 	in := &loadInput{chunks: make(chan loadChunk, 4), stop: make(chan struct{})}
 	go in.read(f, format, x.IgnoreLines, n)
@@ -443,7 +445,8 @@ func (s *Session) loadWidth(st *statement) (int, error) {
 
 type loadChunk struct {
 	lines []loadLine
-	size  int
+	size  int // in memory
+	text  int // in the file
 	last  bool
 	err   error
 }
@@ -489,7 +492,9 @@ func (in *loadInput) read(f io.ReadCloser, format loadFormat, skip *uint64, widt
 			break
 		}
 		c.lines = append(c.lines, line)
-		if c.size += int(r.size-int64(r.end-r.at)-at) + 40*len(line.fields); len(c.lines) == 256 || c.size > 256<<10 {
+		text := int(r.size - int64(r.end-r.at) - at)
+		c.text += text
+		if c.size += text + 40*len(line.fields); len(c.lines) == 256 || c.size > 256<<10 {
 			send()
 		}
 	}
@@ -574,8 +579,13 @@ func (p *loadPace) failed(n int, err error) bool {
 	return true
 }
 
-// loadAll writes the lines.
-func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadParts, fast bool) (*mysql.Result, error) {
+// loadAll writes the lines, with f if the table is empty and the file is worth it.
+func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadParts, f *fastLoad) (*mysql.Result, error) {
+	fast := f != nil && !f.ignore
+	if fast {
+		s.fast = f
+	}
+	waits := f != nil && f.ignore // for more lines than a transaction can take
 	total, own := ok(0, 0), s.txn == nil
 	var notes []diagnostic
 	var id uint64 // the first that was generated
@@ -617,7 +627,7 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 		return nil
 	}
 	var wait []loadLine
-	size := 0
+	size, text := 0, 0
 	var due <-chan time.Time // what waits is written then, also if it is little
 	for last := false; !last; {
 		full := false
@@ -631,7 +641,10 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 			if err := x.grow(c.size); err != nil {
 				return nil, err
 			}
-			wait, last, size = append(wait, c.lines...), c.last, size+c.size
+			wait, last, size, text = append(wait, c.lines...), c.last, size+c.size, text+c.text
+			if waits && text >= maxTransaction {
+				waits, fast, s.fast = false, true, f
+			}
 			if fast && last && size < dumpStatement { // not worth it
 				fast, s.fast = false, nil
 			}
@@ -661,14 +674,20 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 			}
 			err = run(wait[:n])
 		}
+		if err != nil && waits && exceedsTransaction(err) {
+			waits, fast, s.fast = false, true, f
+			if again := run(wait[:n]); !f.refused {
+				err = again
+			}
+		}
 		if err != nil {
-			return nil, loadError(err, l, parts, fast)
+			return nil, loadError(err, l, parts, s.fast)
 		}
 		wait = append([]loadLine(nil), wait[n:]...)
 	}
 	if fast {
 		if err := s.endFast(true); err != nil {
-			return nil, err
+			return nil, loadError(err, l, parts, f)
 		}
 	}
 	s.diag = notes
@@ -679,21 +698,24 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 }
 
 // loadError says how much of the file is in the table.
-func loadError(err error, l *loading, parts loadParts, fast bool) error {
+func loadError(err error, l *loading, parts loadParts, fast *fastLoad) error {
 	var my *mysql.MyError
 	if !errors.As(toMySQL(err), &my) {
 		return err
 	}
 	e := *my
 	switch {
-	case fast:
+	case fast != nil && !fast.refused:
+		if fast.ignore && e.Code == mysql.ER_DUP_ENTRY {
+			e.Message += ". Rows with the same key can be left out with LOAD DATA ... COMMIT EVERY AUTO"
+		}
 	case parts.split && l.base > 0:
 		skip := uint64(l.base)
 		if l.stmt.IgnoreLines != nil {
 			skip += *l.stmt.IgnoreLines
 		}
 		e.Message += "; the first " + strconv.Itoa(l.base) + " lines are committed, IGNORE " + strconv.FormatUint(skip, 10) + " LINES goes on after them"
-	case !parts.split && (e.Code == mysql.ER_TRANS_CACHE_FULL || strings.Contains(e.Message, "5 second")):
+	case !parts.split && exceedsTransaction(err):
 		e.Message += "; LOAD DATA ... COMMIT EVERY AUTO loads a file in several transactions"
 	}
 	return &e

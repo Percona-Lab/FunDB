@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
@@ -22,12 +23,16 @@ type fastLoad struct {
 	load         *store.Load
 	refused      bool // the table has to be filled in the ordinary way
 	dump         bool // several statements fill it
+	ignore       bool // it is a LOAD DATA with IGNORE
 	rows         []store.Row
 }
 
 // dumpStatement is how long the first INSERT of a dump is, at least, if the table is worth
 // a load: the statement is not shorter than that unless all rows are in it.
 const dumpStatement = 128 << 10
+
+// maxTransaction is how much a transaction of FoundationDB can change.
+const maxTransaction = 10_000_000
 
 // expectDump is called for DISABLE KEYS. As in a dump, nothing is to be checked.
 func (s *Session) expectDump(schema, name string) {
@@ -71,6 +76,41 @@ func (s *Session) beforeStatement(st *statement) error {
 	return s.endFast(true)
 }
 
+// dividable tells whether st may be stored in several transactions: it is an INSERT with
+// autocommit that belongs to a dump, or for which fundb_bulk_load says so.
+func (s *Session) dividable(st *statement, args []store.Value) bool {
+	x, isInsert := st.node.(*ast.InsertStmt)
+	return isInsert && len(x.Lists) > 1 && len(args) == 0 && s.txn == nil && s.autocommit && s.inner == nil &&
+		(s.bulkLoad || s.fast != nil && s.fast.dump && s.fast.plainInsert(s, x))
+}
+
+// divided stores the rows of an INSERT that is too large for a transaction in two or more.
+func (s *Session) divided(st *statement) (*mysql.Result, error) {
+	x := *st.node.(*ast.InsertStmt)
+	total, rows := ok(0, 0), x.Lists
+	var notes []diagnostic
+	for n := (len(rows) + 1) / 2; len(rows) > 0; {
+		n = min(n, len(rows))
+		x.Lists = rows[:n]
+		s.diag = nil
+		res, err := s.dml(&statement{node: &x, schema: st.schema, names: st.names, tables: true}, nil, false)
+		if err != nil {
+			if n > 1 && exceedsTransaction(err) {
+				n = (n + 1) / 2
+				continue
+			}
+			return nil, err
+		}
+		if total.AffectedRows += res.AffectedRows; total.InsertId == 0 {
+			total.InsertId = res.InsertId
+		}
+		notes = append(notes, s.diag...)
+		rows = rows[n:]
+	}
+	s.diag = notes
+	return total, nil
+}
+
 // endFast ends the load. With keep the table gets its rows.
 func (s *Session) endFast(keep bool) error {
 	f := s.fast
@@ -96,7 +136,7 @@ func (x *execution) fastFor(p *insertPlan, w *changer) (*fastLoad, error) {
 	if f == nil || f.refused || s.txn != nil || s.inner != nil || !strings.EqualFold(t.Name, f.name) || !strings.EqualFold(t.Schema, f.schema) {
 		return nil, nil
 	}
-	fits := !w.active && !p.history && !p.ignore && !p.replace && p.update == nil && p.from == nil && p.returning == nil && x.measure == nil
+	fits := !w.active && !p.history && p.ignore == f.ignore && !p.replace && p.update == nil && p.from == nil && p.returning == nil && x.measure == nil
 	if f.rows = nil; f.load != nil {
 		if !fits || t.ID != f.id {
 			return nil, store.ErrTableChanged
@@ -141,17 +181,34 @@ func (s *Session) stored() error {
 	return nil
 }
 
-// loadsFast prepares a LOAD DATA that fills an empty table, if x may be one.
-func (s *Session) loadsFast(insert *ast.InsertStmt) bool {
-	if s.txn != nil || !s.autocommit || s.inner != nil || insert.IsReplace || insert.IgnoreErr || len(insert.PartitionNames) > 0 || !s.isOn(fastLoading) {
-		return false
+// loadsFast prepares a LOAD DATA that fills an empty table. It returns nil if insert cannot
+// be one.
+//
+// With IGNORE, which LOCAL implies, the first of several rows with the same key counts, and a
+// load does not know which was the first. So that is only for files that one transaction
+// cannot take.
+func (s *Session) loadsFast(insert *ast.InsertStmt, parts loadParts) (*fastLoad, error) {
+	// Whoever says after how many rows to commit wants to go on there after an error.
+	if parts.rows > 0 || parts.seconds > 0 || s.txn != nil || !s.autocommit || s.inner != nil || insert.IsReplace || len(insert.PartitionNames) > 0 || !s.isOn(fastLoading) {
+		return nil, nil
+	}
+	if insert.IgnoreErr {
+		if parts.split {
+			return nil, nil
+		}
+		if l, err := s.db.Long(); err != nil || l.Large {
+			return nil, toMySQL(err)
+		}
 	}
 	n := insert.Table.TableRefs.Left.(*ast.TableSource).Source.(*ast.TableName)
-	s.fast = &fastLoad{schema: n.Schema.O, name: n.Name.O}
-	if s.fast.schema == "" {
-		s.fast.schema = s.schema
-	}
-	return true
+	return &fastLoad{schema: cmp.Or(n.Schema.O, s.schema), name: n.Name.O, ignore: insert.IgnoreErr}, nil
+}
+
+// exceedsTransaction tells whether err is that of a transaction with too many changes, or one
+// that has taken too long.
+func exceedsTransaction(err error) bool {
+	var my *mysql.MyError
+	return errors.As(toMySQL(err), &my) && (my.Code == mysql.ER_TRANS_CACHE_FULL || strings.Contains(my.Message, "5 second"))
 }
 
 func duplicateRows(e *store.DuplicateRowsError) error {

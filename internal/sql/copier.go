@@ -684,7 +684,8 @@ func (c *copier) show() {
 }
 
 // strained returns what tells whether the source answers others slowly by now. It asks for
-// next to nothing all the time, and compares that with the best it has seen.
+// next to nothing all the time, and compares that with the best it has seen. Less than a
+// millisecond more does not matter to anybody.
 func (c *copier) strained() func() bool {
 	const tries, much = 5, 4
 	var recent, calm atomic.Int64
@@ -715,7 +716,7 @@ func (c *copier) strained() func() bool {
 			}
 		}
 	}()
-	return func() bool { return recent.Load() > much*calm.Load() }
+	return func() bool { return recent.Load() > much*calm.Load()+int64(time.Millisecond) }
 }
 
 // copyPiece is about how many bytes one query reads.

@@ -47,14 +47,18 @@ func NewCrowd(most int) *Crowd {
 
 // Run has workers that call step until it returns false, as there is nothing left to begin,
 // or until one of them gets an error. step gets the number of the worker. When Run returns,
-// all have ended.
+// all have ended. It can then be called again, and begins with as many as there were.
 func (c *Crowd) Run(step func(worker int) (more bool, err error)) error {
 	stop := make(chan struct{})
-	c.raise(min(crowdFirst, c.most), step)
+	c.mu.Lock()
+	c.over = false
+	c.mu.Unlock()
+	first := min(max(crowdFirst, int(c.target.Load())), c.most)
+	c.raise(first, step)
 	go func() {
 		t := time.NewTicker(crowdPhase)
 		defer t.Stop()
-		c.steer(t.C, stop, func(n int) { c.raise(n, step) })
+		c.steer(first, t.C, stop, func(n int) { c.raise(n, step) })
 	}()
 	c.mu.Lock()
 	for c.running > 0 {
@@ -104,7 +108,7 @@ func (c *Crowd) work(worker int, step func(int) (bool, error)) {
 func (c *Crowd) strained() bool { return c.Strained != nil && c.Strained() }
 
 // steer looks how much is done in each phase and changes the number of workers.
-func (c *Crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)) {
+func (c *Crowd) steer(n int, tick <-chan time.Time, stop <-chan struct{}, set func(int)) {
 	rate := func() (float64, bool) {
 		before, begin := c.Did.Load(), time.Now()
 		select {
@@ -117,7 +121,7 @@ func (c *Crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)
 	if _, ok := rate(); !ok { // the first moments tell nothing
 		return
 	}
-	for n := min(crowdFirst, c.most); ; {
+	for {
 		before, ok := rate()
 		if !ok {
 			return

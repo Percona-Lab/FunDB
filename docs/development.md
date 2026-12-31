@@ -120,6 +120,8 @@ third_party         the FoundationDB submodule, never changed
 | Compressed columns | `compression.go` (syntax, dictionaries, settings), `mariapacked.go` (those in the binary log of MariaDB) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
 | `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
+| Empty tables at once | `fastload.go` (which `LOAD DATA` and which statements of a dump); storing them is in `internal/store/load.go` and `sorted.go` |
+| Replication | `replicacmd.go` (statements), `replicator.go`, `applier.go`, `copier.go` and `catchup.go` (copying the source) |
 | Exports | `export.go` (`INTO OUTFILE`), `locations.go` (`CREATE SERVER`); formats, compression and S3 are in `internal/export`, which knows nothing of SQL |
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
 | Partitions | `partition.go` (definitions, checks, how they are shown), `partitionalter.go` (statements), `partitionsyntax.go`, `prune.go` (which ones a query reads) |
@@ -278,6 +280,8 @@ What the integration tests in `test` do:
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `xa_test.go`, `xastorage_test.go`, `xawatch_test.go` | XA transactions: sessions on three servers step by step, compared with MySQL; a coordinator (`test/coordinator`) that breaks off and recovers, with money in two databases; large ones with a failure at each step; definitions, branches, the binary log, sources that use XA. `scripts/xa-crash.sh` kills real processes |
 | `dump_test.go` | a dump of `mysqldump` with its default options, with views and triggers of `root@localhost`, and loading it again |
+| `fastload_test.go`, `load_test.go` | empty tables of all kinds loaded at once and in the ordinary way, with little memory too, compared and checked; duplicates, disturbances, files of clients, statements that are too large |
+| `copy_test.go` | tables of many kinds copied from MySQL and MariaDB while six sessions write to them and definitions change, with a server that stops; in the end all rows must be equal |
 | `javascript_test.go` | routines in JavaScript: accounts, `KILL`, limits of memory, all cores, transactions, branches, the binary log to servers with and without the language, `mysqldump`. What a session sees is in the scripts `testdata/percona/javascript.sql`, with the answers of Percona Server, and `testdata/fundb/javascript.sql`, with those of FunDB, which somebody has to read when they change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `events_test.go` | events on several servers: each execution once, servers that die, clocks that differ, tenants, replication from and to MySQL |

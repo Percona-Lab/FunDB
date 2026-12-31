@@ -241,6 +241,5 @@ mysqldump --skip-lock-tables --skip-add-locks -h127.0.0.1 -uroot -p wordpress > 
 Each table is read separately, so nothing should change the site meanwhile, unless
 [long transactions](operations.md#logical-dumps) are on and you add `--single-transaction`.
 Dumps of FunDB name `ENGINE=FoundationDB`; replace that with `InnoDB` to load one
-into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` is
-the option that matters. With a password, MySQL's command-line clients also need
+into MySQL. With a password, MySQL's command-line clients also need
 `--get-server-public-key`, or TLS.

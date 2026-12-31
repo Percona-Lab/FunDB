@@ -21,10 +21,11 @@ const (
 	channelFailed      = "failed"      // stopped by an error
 	channelUnattended  = "unattended"  // it should run, but no server works on it
 	channelConnecting  = "connecting"  // a server tries to reach the source
+	channelCopying     = "copying"     // the tables of the source, before it replicates
 	channelReplicating = "replicating" // all is well
 )
 
-var channelStates = []string{channelReplicating, channelConnecting, channelUnattended, channelStopped, channelFailed}
+var channelStates = []string{channelReplicating, channelCopying, channelConnecting, channelUnattended, channelStopped, channelFailed}
 
 func stateOf(c *store.ChannelState) string {
 	switch {
@@ -36,6 +37,8 @@ func stateOf(c *store.ChannelState) string {
 		return channelUnattended
 	case !c.Status.Connected:
 		return channelConnecting
+	case c.Copy.Active():
+		return channelCopying
 	}
 	return channelReplicating
 }
@@ -91,16 +94,16 @@ func replicaMetrics(p printer, reports []store.TenantReport, list []store.Instan
 			states = append(states, sample{c.labels + "," + label("state", s), oneIf(s == c.state)})
 		}
 		receiving := 0.0
-		if c.state == channelConnecting || c.state == channelReplicating {
+		if c.state == channelConnecting || c.state == channelReplicating || c.state == channelCopying {
 			receiving = float64(c.Status.Code)
 		}
 		errors = append(errors, sample{c.labels + `,part="receiving"`, receiving}, sample{c.labels + `,part="applying"`, float64(c.Position.Code)})
 	}
 	p.print(prefix+"info", "gauge", "The source of a channel, and the server that replicates now, if there is one.", info...)
 	p.print(prefix+"state", "gauge", "1 for the state of the channel, 0 for the others.", states...)
-	print("receiving", "gauge", "1 if a server is connected to the source.", always(func(c channel) float64 { return oneIf(c.state == channelReplicating) }))
+	print("receiving", "gauge", "1 if a server is connected to the source.", always(func(c channel) float64 { return oneIf(c.state == channelReplicating || c.state == channelCopying) }))
 	print("applying", "gauge", "1 if a server applies what arrives.", always(func(c channel) float64 {
-		return oneIf(c.state == channelReplicating || c.state == channelConnecting)
+		return oneIf(c.state == channelReplicating || c.state == channelConnecting || c.state == channelCopying)
 	}))
 	p.print(prefix+"last_error_number", "gauge", "The error that keeps this part from working, 0 if there is none.", errors...)
 	print("lag_seconds", "gauge", "How far the channel is behind the source. Missing if that is not known, as when it does not run.", func(c channel) (float64, bool) {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 func fastLoads(t *testing.T, c *sql.DB) string {
@@ -19,6 +21,12 @@ func intact(t *testing.T, table string) {
 	if _, bad, err := db.CheckTable(strings.ReplaceAll(t.Name(), "/", "_"), table); err != nil || len(bad) > 0 {
 		t.Errorf("%s: %v %v", table, err, bad[:min(len(bad), 5)])
 	}
+}
+
+// littleMemory lets loads keep almost no index entries.
+func littleMemory(t *testing.T) {
+	before := store.LoadMemory.Swap(200_000)
+	t.Cleanup(func() { store.LoadMemory.Store(before) })
 }
 
 // TestFastLoad fills tables of all kinds with and without fast loading.
@@ -63,7 +71,10 @@ func TestFastLoad(t *testing.T) {
 			exec(t, c, "SET fundb_fast_load = OFF, fundb_load_commit = 'AUTO'")
 			exec(t, c, "LOAD DATA INFILE 'sorted' INTO TABLE slow"+set)
 			exec(t, c, "SET fundb_fast_load = ON, fundb_load_commit = 'OFF'")
-			for _, file := range []string{"sorted", "mixed"} {
+			for i, file := range []string{"sorted", "mixed", "sorted", "mixed"} {
+				if i >= 2 { // entries have to be stored in many runs
+					littleMemory(t)
+				}
 				exec(t, c, "DROP TABLE IF EXISTS t")
 				exec(t, c, "CREATE TABLE t ("+def+end)
 				affected(t, c, n, "LOAD DATA INFILE '"+file+"' INTO TABLE t"+set)
@@ -103,7 +114,11 @@ func TestFastLoadFails(t *testing.T) {
 		exec(t, c, "DELETE FROM t")
 		intact(t, "t")
 	}
-	for _, last := range []string{"30000\tb\t1\n", "7\tb\t1\n", "30001\tname 30000\t1\n", "30001\tname 7\t1\n"} { // close to the row with the same key, and far away
+	lines := []string{"30000\tb\t1\n", "7\tb\t1\n", "30001\tname 30000\t1\n", "30001\tname 7\t1\n"} // close to the row with the same key, and far away
+	for i, last := range append(lines, lines...) {
+		if i == len(lines) {
+			littleMemory(t)
+		}
 		loadFile(t, "f", text+last)
 		fails(t, c, 1062, "LOAD DATA INFILE 'f' INTO TABLE t")
 		usable()
@@ -119,6 +134,89 @@ func TestFastLoadFails(t *testing.T) {
 	}
 	fails(t, c, 1062, "LOAD DATA INFILE 'f' INTO TABLE t") // not empty any more
 	want(t, c, []string{"30000"}, "SELECT COUNT(*) FROM t")
+}
+
+// TestFastLoadLocal: files of the client are only loaded fast if a transaction cannot take them.
+func TestFastLoadLocal(t *testing.T) {
+	c := open(t, true)
+	c.SetMaxOpenConns(1)
+	allowLocal(t, c)
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(20), n INT NOT NULL, KEY (name), KEY (n, name))")
+	load := func(text string, fast bool, options string) error {
+		t.Helper()
+		before := fastLoads(t, c)
+		_, err := c.ExecContext(context.Background(), local(t, strings.NewReader(text), "INTO TABLE t"+options))
+		if (fastLoads(t, c) != before) != fast {
+			t.Errorf("fast: %v, wanted %v (%v)", !fast, fast, err)
+		}
+		return err
+	}
+	again := "5\tagain\t1\n"
+	for _, x := range []struct {
+		rows int
+		fast bool
+	}{{1000, false}, {150000, true}, {550000, true}} { // the second one has less than 10 MB, but its changes have more
+		if err := load(manyLines(1, x.rows), x.fast, ""); err != nil {
+			t.Fatal(x.rows, err)
+		}
+		want(t, c, []string{fmt.Sprintf("%d|%d", x.rows, x.rows*(x.rows+1)/2)}, "SELECT COUNT(*), SUM(id) FROM t")
+		intact(t, "t")
+		exec(t, c, "TRUNCATE t")
+	}
+	if err := load(manyLines(1, 1000)+again, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	want(t, c, []string{"name 5"}, "SELECT name FROM t WHERE id = 5")
+	if err := load(manyLines(1001, 200000), false, ""); err == nil || !strings.Contains(err.Error(), "COMMIT EVERY AUTO") { // too much, or too long
+		t.Error("into a table with rows:", err)
+	}
+	exec(t, c, "TRUNCATE t")
+	err := load(manyLines(1, 550000)+again, false, "")
+	wantCode(t, err, 1062, "the same key twice")
+	if err != nil && !strings.Contains(err.Error(), "COMMIT EVERY AUTO") {
+		t.Error(err)
+	}
+	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM t")
+	if err := load(manyLines(1, 150000)+again, false, " COMMIT EVERY AUTO"); err != nil {
+		t.Fatal(err)
+	}
+	want(t, c, []string{"name 5|150000"}, "SELECT name, (SELECT COUNT(*) FROM t) FROM t WHERE id = 5")
+}
+
+// TestLargeInserts: statements of a dump that are too large for a transaction are divided if
+// the table cannot be loaded at once.
+func TestLargeInserts(t *testing.T) {
+	c := open(t, true)
+	c.SetMaxOpenConns(1)
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT, KEY (a), KEY (b), KEY (c), KEY (a, b, c), KEY (c, b, a))")
+	exec(t, c, "INSERT INTO t VALUES (0, 0, 0, 0)")
+	statement := func(from int) string {
+		var b strings.Builder
+		b.WriteString("INSERT INTO `t` VALUES ")
+		for i := range 40000 {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, "(%d,%d,%d,%d)", from+i, i, i%100, i%7)
+		}
+		return b.String()
+	}
+	_, err := c.Exec(statement(1))
+	if err == nil || !strings.Contains(err.Error(), "FoundationDB's") {
+		t.Fatal(err)
+	}
+	want(t, c, []string{"1"}, "SELECT COUNT(*) FROM t")
+	exec(t, c, "SET fundb_bulk_load = ON")
+	affected(t, c, 40000, statement(1))
+	exec(t, c, "SET fundb_bulk_load = OFF, unique_checks = 0, foreign_key_checks = 0")
+	exec(t, c, "ALTER TABLE t DISABLE KEYS")
+	affected(t, c, 40000, statement(40001))
+	exec(t, c, "ALTER TABLE t ENABLE KEYS")
+	want(t, c, []string{"80001|80000"}, "SELECT COUNT(*), MAX(id) FROM t")
+	intact(t, "t")
+	if _, err := c.Exec(statement(80001)); err == nil {
+		t.Error("divided after the dump")
+	}
 }
 
 // inserts returns statements like those of mysqldump for rows from..to of (id, name, n).

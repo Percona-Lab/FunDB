@@ -23,29 +23,73 @@ CREATE USER repl IDENTIFIED BY '...';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO repl;
 ```
 
-Load the data into FunDB, for example with `mysqldump`, whose output also says which transactions it contains:
-
-```sh
-mysqldump -h mysql --single-transaction --source-data --databases shop > shop.sql
-(echo "SET GLOBAL fundb_bulk_load=ON;"; cat shop.sql) | mysql -h fundb
-```
-
-Then tell FunDB about the source. The statements are those of MySQL, and also MySQL's and MariaDB's older ones (`CHANGE MASTER TO`, `START SLAVE`):
+Then tell FunDB about the source, and to [copy its data](#copying-the-data). The statements are those of MySQL, and also MySQL's and MariaDB's older ones (`CHANGE MASTER TO`, `START SLAVE`):
 
 ```sql
 CHANGE REPLICATION SOURCE TO SOURCE_HOST='mysql', SOURCE_USER='repl', SOURCE_PASSWORD='...',
-  SOURCE_AUTO_POSITION=1, SOURCE_SSL=1;
+  SOURCE_AUTO_POSITION=1, SOURCE_SSL=1, FUNDB_COPY_DATA=1;
 CHANGE REPLICATION FILTER REPLICATE_DO_DB=(shop);   -- optional
 START REPLICA;
 SHOW REPLICA STATUS\G
 ```
 
-Without GTIDs, use `SOURCE_LOG_FILE` and `SOURCE_LOG_POS` instead of `SOURCE_AUTO_POSITION`. Several sources are
+Without GTIDs, leave out `SOURCE_AUTO_POSITION`. Several sources are
 possible, each with its own name: `... FOR CHANNEL 'name'`.
 
 **The password of the source** is stored in FoundationDB. Start all FunDB servers with `-secret-file FILE`, a file with the same content on
 each of them, for example from `head -c 32 /dev/urandom`. FunDB then encrypts the password. Without the option it is stored as it
 is, as in MySQL, and FunDB warns about that.
+
+### Copying the data
+
+With `FUNDB_COPY_DATA = 1`, the channel copies the source before it replicates: databases, tables with all their rows, views, triggers, routines and events. `CHANGE REPLICATION FILTER` says which, if not all.
+It is made for large databases:
+
+* **Several connections read at the same time**, each a piece of a few megabytes of a table, in the order of its primary key. On the other side the tables are [filled with many transactions at once](operations.md#empty-tables).
+* **It adapts to the source.** FunDB begins with few connections and adds more as long as that makes it faster. It measures all the time how fast the source answers a trivial query, and uses fewer connections when that takes much longer than at the beginning.
+  `FUNDB_COPY_THREADS = n` is the most it may use.
+* **Nothing is locked, and there is no long transaction** that would make the source keep old versions of rows. Applications go on writing.
+  Only tables without a primary key that can be used for this are locked against writes, for the moment in which a snapshot begins, and are then read in one query.
+* **It goes on after a failure.** If a FunDB server dies, another one takes over. Tables that are complete are kept, others are read again. A lost connection to the source only costs the pieces that were being read.
+
+The pieces show the tables at different times. That becomes consistent with the source's binary log: FunDB notes the position before it starts to read, and afterwards applies everything from there on to the end of the copy, in a way
+in which it does not matter whether a piece had a change already. Tables that were altered meanwhile are copied once more. Until then the data has gaps and mixes different times, **so do not use the tables before `SHOW REPLICA STATUS` tells that
+the copy is over**. After that, FunDB is an ordinary replica.
+
+| `Replica_IO_State` in `SHOW REPLICA STATUS` | |
+|---|---|
+| `Reading the definitions of tables` | |
+| `Copying tables: 12 of 40 done, 18200000 rows` | |
+| `Applying what has changed while tables were copied` | |
+| another one | the copy is over, and replication works as usual |
+
+To move without replicating, wait until `Seconds_Behind_Source` is 0 with writes to the source stopped, then `STOP REPLICA; RESET REPLICA ALL`.
+
+**What the source needs**
+
+* `log_bin`, `binlog_format=ROW` and `binlog_row_image=FULL`. It has to keep the log for as long as the copy takes (`binlog_expire_logs_seconds`).
+* More privileges for the channel's account. `SHOW_ROUTINE` does not exist in MariaDB, where the account needs `SELECT` on `mysql.proc` instead, which `*.*` contains. `LOCK TABLES` is for tables without a usable primary key only:
+
+```sql
+GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, SHOW_ROUTINE ON *.* TO repl;
+```
+
+* No prepared XA transactions when the copy begins, and none while it runs, as their changes would be missing. The copy then stops with an error.
+
+**In FunDB**, the tables must not exist yet, and the binary log has to be off (`fundb_binlog`). Turn it on when the copy is over. Accounts are not copied. A view, trigger, routine or event that FunDB cannot create is left out, and the log of the
+server says which and why. An error with a table stops the copy, and `SHOW REPLICA STATUS` has it. After you have dealt with it, `START REPLICA` goes on.
+
+### Loading the data yourself
+
+The data can also come from a dump, for example if FunDB cannot reach the source while it is large. `mysqldump` writes which transactions its output contains:
+
+```sh
+mysqldump -h mysql --single-transaction --source-data --databases shop > shop.sql
+mysql -h fundb < shop.sql
+```
+
+Then `CHANGE REPLICATION SOURCE TO` without `FUNDB_COPY_DATA`, and with `SOURCE_LOG_FILE` and `SOURCE_LOG_POS` if the source has no GTIDs.
+See [loading data](operations.md#loading-data).
 
 ### From MariaDB
 

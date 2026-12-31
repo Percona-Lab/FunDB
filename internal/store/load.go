@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,8 @@ import (
 //
 // As nobody else writes there, rows and index entries are stored without a look at what is
 // there. A key that comes twice then leaves fewer entries than rows, and counting them
-// finds that out. The rows need not even be counted if their keys come in order.
+// finds that out. The rows need not even be counted if their keys come in order, and
+// nothing if all entries were in memory at the same time, see sorted.go.
 type Load struct {
 	// Charge is called for each transaction.
 	Charge func(*Txn)
@@ -36,13 +38,20 @@ type Load struct {
 	ended chan struct{} // the crowd has
 	err   error         // of the crowd
 	stop  chan struct{} // for tick, and for the crowd if the load is given up
+	begun time.Time
 	once  sync.Once
+	gone  sync.Once // from the number of loads
 	steps atomic.Int64
 
 	rows atomic.Int64
-	held atomic.Int64 // bytes of rows that are not stored yet
 	mu   sync.Mutex
 	runs []keyRun
+
+	pile   *pile   // entries that wait
+	shares []share // of runs, still to be stored
+	sorted int     // runs that were made
+	twice  int64   // keys that a run had more than once
+	mixed  bool    // some rows were in a pile too
 }
 
 type loadChunk struct {
@@ -111,7 +120,8 @@ func (d *DB) BeginLoad(tab *Table, most int, unlogged bool) (*Load, error) {
 	if err != nil || w == nil {
 		return nil, err
 	}
-	l := &Load{w: w, crowd: NewCrowd(most), chunks: make(chan *loadChunk), ended: make(chan struct{}), stop: make(chan struct{})}
+	loads.Add(1)
+	l := &Load{w: w, begun: time.Now(), pile: &pile{}, crowd: NewCrowd(most), chunks: make(chan *loadChunk), ended: make(chan struct{}), stop: make(chan struct{})}
 	go func() {
 		l.err = l.crowd.Run(l.work)
 		close(l.ended)
@@ -181,9 +191,6 @@ func (l *Load) Put(rows []Row) error {
 	return nil
 }
 
-// Held returns how many bytes of rows wait to be stored.
-func (l *Load) Held() int64 { return l.held.Load() + int64(l.size) }
-
 func (l *Load) send() error {
 	if len(l.next) == 0 {
 		return nil
@@ -204,12 +211,22 @@ func (l *Load) hand(c *loadChunk) error {
 
 func (l *Load) work(int) (bool, error) {
 	select {
+	case <-l.stop:
+		return false, nil
+	default:
+	}
+	if s, ok := l.nextShare(); ok { // first, as they need memory
+		if err := l.storeShare(s); err != nil {
+			l.quit()
+			return false, err
+		}
+		return true, nil
+	}
+	select {
 	case c, more := <-l.chunks:
 		if !more {
 			return false, nil
 		}
-		l.held.Add(int64(c.size))
-		defer l.held.Add(-int64(c.size))
 		if err := l.store(c.rows); err != nil {
 			l.quit() // the others wait for chunks
 			return false, err
@@ -227,6 +244,7 @@ func (l *Load) quit() { l.once.Do(func() { close(l.stop) }) }
 func (l *Load) store(rows []Row) error {
 	for limit := len(rows); len(rows) > 0; {
 		var run keyRun
+		var wait *pile
 		n, attempts, last := 0, 0, 0
 		done := l.w.part("c", fmt.Appendf(nil, "%d", l.steps.Add(1)))
 		err := l.w.d.persist(func() error {
@@ -246,7 +264,8 @@ func (l *Load) store(rows []Row) error {
 				}
 				b := t.NewBatch()
 				var err error
-				if n, run, err = l.fill(b, rows[:min(limit, len(rows))]); err != nil {
+				wait = &pile{}
+				if n, run, err = l.fill(b, wait, rows[:min(limit, len(rows))]); err != nil {
 					return err
 				}
 				b.quiet = true
@@ -259,16 +278,23 @@ func (l *Load) store(rows []Row) error {
 			return err
 		}
 		l.mu.Lock()
-		l.runs = append(l.runs, run)
+		if run.last == "" {
+			l.mixed = true
+		} else {
+			l.runs = append(l.runs, run)
+		}
 		l.mu.Unlock()
+		l.keep(wait)
 		l.rows.Add(int64(n))
 		rows = rows[n:]
 	}
 	return nil
 }
 
-// fill puts as many rows into b as one transaction should have.
-func (l *Load) fill(b *Batch, rows []Row) (n int, run keyRun, err error) {
+// fill puts as many rows into b as one transaction should have, and their index entries
+// into p. Rows go there too if their keys are in no order, and then it returns no run.
+func (l *Load) fill(b *Batch, p *pile, rows []Row) (n int, run keyRun, err error) {
+	before, back := "", 0
 	for _, row := range rows {
 		to, err := l.w.new.leaf(row)
 		if err != nil {
@@ -285,49 +311,91 @@ func (l *Load) fill(b *Batch, rows []Row) (n int, run keyRun, err error) {
 		if n == 0 || s > run.last {
 			run.last = s
 		}
+		if s < before {
+			back++
+		}
+		before = s
 		b.putRow(to, k, nil, row)
 		for _, ix := range to.Indexes {
-			k, v, unique := to.indexEntry(ix, row)
-			if unique {
-				if _, own := b.overlay[string(k)]; own {
-					return 0, run, to.duplicate(ix, row)
-				}
-			}
-			b.putIndex(k, v)
+			k, v, _ := to.indexEntry(ix, row)
+			p.add(k, v)
 		}
-		b.putTexts(to, nil, row)
+		for _, ix := range to.FullText {
+			if ix.Text != nil {
+				for k, v := range to.textEntries(ix, row) {
+					p.add(fdb.Key(k), v)
+				}
+			} else if ix.Spatial != nil {
+				b.putSpatial(to, ix, nil, row)
+			}
+		}
 		if n++; b.size > maxCopy || b.weight > 4*maxCopy {
 			break
 		}
+	}
+	if back > n/8 {
+		for k, v := range b.overlay {
+			p.add(fdb.Key(k), v)
+		}
+		clear(b.overlay)
+		return n, keyRun{}, nil
 	}
 	return n, run, nil
 }
 
 // Finish waits until all rows are stored and puts the table in its place.
 func (l *Load) Finish() (rows int64, err error) {
-	if err = l.send(); err == nil {
+	var took []any
+	last := l.begun
+	phase := func(name string, fn func() error) {
+		if err == nil {
+			err = fn()
+			took = append(took, name, time.Since(last).Round(time.Millisecond))
+			last = time.Now()
+		}
+	}
+	phase("rows", func() error {
+		if err := l.send(); err != nil {
+			return err
+		}
 		close(l.chunks)
 		<-l.ended
-		err = l.err
-	}
-	if err == nil {
-		err = l.verify()
-	}
-	if err == nil {
-		err = l.replace()
-	}
+		return l.err
+	})
+	workers := l.crowd.target.Load()
+	phase("indexes", l.storeRest)
+	phase("checks", l.verify)
+	phase("end", l.replace)
 	if err != nil {
 		l.Abandon()
 		return 0, err
 	}
 	l.quit()
+	l.gone.Do(func() { loads.Add(-1) })
+	slog.Info("table loaded", append([]any{"schema", l.w.old.Schema, "table", l.w.old.Name, "count", l.rows.Load(), "runs", l.sorted, "workers", workers, "then", l.crowd.target.Load()}, took...)...)
 	return l.rows.Load(), nil
+}
+
+// storeRest stores the entries that still wait.
+func (l *Load) storeRest() error {
+	l.mu.Lock()
+	l.divide()
+	l.mu.Unlock()
+	return l.crowd.Run(func(int) (bool, error) {
+		s, ok := l.nextShare()
+		if !ok {
+			return false, nil
+		}
+		return true, l.storeShare(s)
+	})
 }
 
 // Abandon gives up. The table stays empty.
 func (l *Load) Abandon() {
 	l.quit()
 	<-l.ended
+	l.gone.Do(func() { loads.Add(-1) })
+	l.pile, l.shares = nil, nil
 	_ = l.w.d.abandon(l.w.old.ID, l.w.new.ID) // or a Caretaker does it
 }
 
@@ -362,7 +430,11 @@ func (l *Load) replace() error {
 // verify looks whether rows have had the same key.
 func (l *Load) verify() error {
 	tab := l.w.new
-	if tab.hiddenColumn() < 0 && !apartRuns(l.runs) {
+	apart := apartRuns(l.runs)
+	if l.sorted <= 1 && l.twice == 0 && (apart && !l.mixed || l.mixed && len(l.runs) == 0) {
+		return nil
+	}
+	if tab.hiddenColumn() < 0 && (l.mixed || !apart) {
 		var ranges []fdb.KeyRange
 		for _, p := range tab.inOrder() {
 			ranges = append(ranges, prefixRange(p.rowPrefix))

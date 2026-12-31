@@ -49,24 +49,35 @@ Report what does not fit before you move anything.
 
 ## 3. Load
 
+**From the running server, the best way for anything large:** a replication channel with `FUNDB_COPY_DATA = 1` reads the tables in parallel without locking them, applies what has changed meanwhile, and then replicates. Do step 4 with it right away.
+The source needs `log_bin`, `binlog_format=ROW`, `binlog_row_image=FULL`, a log that is kept for as long as the copy takes, and an account with
+`REPLICATION SLAVE, REPLICATION CLIENT, SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES` and in MySQL `SHOW_ROUTINE`. In FunDB the tables must not exist and `fundb_binlog` has to be `OFF`.
+Ask before you copy from a server in production: it adapts to the load there, but it reads everything. `FUNDB_COPY_THREADS = n` limits the connections.
+
+**From a dump**, if FunDB cannot reach the source, or for small databases:
+
 ```bash
-mysqldump -h SOURCE --single-transaction --source-data --skip-add-locks --routines --triggers --databases shop > shop.sql
-(echo "SET SESSION fundb_bulk_load=ON;"; cat shop.sql) | mysql -h FUNDB
+mysqldump -h SOURCE --single-transaction --source-data --routines --events --databases shop > shop.sql
+mysql -h FUNDB < shop.sql
 ```
 
-`fundb_bulk_load` commits in parts, so a load that fails leaves some of the rows: drop the database and start again. `--source-data` needs the binary log on the source; leave it out if you do not replicate.
-For large databases dump tables separately, load several at once, and create secondary indexes afterwards. Accounts are not in the dump: `CREATE USER ... IDENTIFIED WITH ... AS '<hash>'` keeps passwords.
+Keep mysqldump's default options, as FunDB fills empty tables much faster with them. `--source-data` needs the binary log on the source; leave it out if you do not replicate.
+For large databases dump tables separately and load several at once. **From files:** `LOAD DATA` without `LOCAL` into empty tables is as fast.
+
+No way copies accounts: `CREATE USER ... IDENTIFIED WITH ... AS '<hash>'` keeps passwords.
 
 ## 4. Follow the source
 
 The source needs `binlog_format=ROW`, better also `gtid_mode=ON`. All FunDB servers need the same `-secret-file`. In FunDB:
 
 ```sql
-CHANGE REPLICATION SOURCE TO SOURCE_HOST='mysql', SOURCE_USER='repl', SOURCE_PASSWORD='...', SOURCE_AUTO_POSITION=1, SOURCE_SSL=1;
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='mysql', SOURCE_USER='repl', SOURCE_PASSWORD='...', SOURCE_AUTO_POSITION=1, SOURCE_SSL=1, FUNDB_COPY_DATA=1;  -- leave out the last one if the data came from a dump
 CHANGE REPLICATION FILTER REPLICATE_DO_DB=(shop);
 START REPLICA;
 SHOW REPLICA STATUS;   -- both threads Yes, Last_*_Error empty, Seconds_Behind_Source small
 ```
+
+While data is copied, `Replica_IO_State` tells how far it is ("Copying tables: 12 of 40 done"). Do not use the tables before it says something else. Views, triggers and routines that were left out are in the server's log.
 
 From MariaDB: `MASTER_USE_GTID=slave_pos`, or file and position. Do not write to the replicated tables in FunDB meanwhile.
 

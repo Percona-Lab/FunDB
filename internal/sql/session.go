@@ -752,6 +752,9 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return s.exportDML(st, args)
 		}
 		res, err := s.dml(st, args, binary)
+		if err != nil && s.dividable(st, args) && exceedsTransaction(err) {
+			res, err = s.divided(st)
+		}
 		if err == nil && st.into != nil && res.Resultset != nil && len(res.Fields) > 0 {
 			res = ok(1, 0)
 		}

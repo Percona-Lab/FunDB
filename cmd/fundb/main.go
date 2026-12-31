@@ -94,9 +94,11 @@ func run() error {
 		}
 		slog.Info("memory limit", "bytes", *limit, "machine", total, "available", available)
 	}
+
 	memory.Adapt(*limit)
 	if *limit > 0 {
 		fdb.MostKept = min(max(*limit/256, 4<<20), fdb.MostKept)
+		store.LoadMemory.Store(*limit / 8)
 	}
 
 	password := os.Getenv("FUNDB_PASSWORD")

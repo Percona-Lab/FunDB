@@ -357,6 +357,9 @@ func init() {
 	}
 	text("log_output", "FILE")
 	count("table_definition_cache", 2000, 400, 524288)
+	count("innodb_parallel_read_threads", 4, 1, 256) // MySQL Shell sets it
+	count("innodb_ddl_threads", 4, 1, 64)
+	count("innodb_ddl_buffer_size", 1048576, 65536, math.MaxUint32)
 	fixed("lc_messages", str("en_US"))
 	fixed("partial_revokes", store.IntValue(0))
 	fixed("authentication_policy", str("*,,"))

@@ -1072,11 +1072,11 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 	if err := w.expectParents(valid); err != nil {
 		return 0, nil, err
 	}
+	if n.fast != nil {
+		n.fast.rows = append(n.fast.rows, valid...)
+		return uint64(len(valid)), nil, nil
+	}
 	if !p.ignore && !p.replace && p.update == nil {
-		if n.fast != nil {
-			n.fast.rows = append(n.fast.rows, valid...)
-			return uint64(len(valid)), nil, nil
-		}
 		for i, row := range valid {
 			if missing := w.needParents(nil, row); missing != nil {
 				if err := b.Insert(t, valid[:i]); err != nil { // which comes first
