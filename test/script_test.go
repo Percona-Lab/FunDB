@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,6 +70,7 @@ func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 
 // TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the
 // outcome is not that of MySQL 9.7, it is in a file with the mode in its name.
+// A script that has only such files runs in these modes alone.
 // MariaDB does not have all that MySQL has and the other way round, and FunDB
 // offers both in all modes. The statements that therefore have another outcome,
 // and those with a geometry that is the same but begins at another point, are in
@@ -112,6 +114,9 @@ func testScripts(t *testing.T, mode store.Compat) {
 			expected := strings.TrimSuffix(file, ".sql") + "." + mode.String() + ".txt"
 			if _, err := os.Stat(expected); mode == store.MySQL97 || err != nil && !*record {
 				expected = usual
+			}
+			if some, _ := filepath.Glob(strings.TrimSuffix(file, ".sql") + ".*txt"); len(some) > 0 && !slices.Contains(some, expected) && !slices.Contains(some, usual) {
+				t.Skip("a script for another mode")
 			}
 			if *record {
 				out := strings.Join(playScript(t, mysqlForTest(t, "fundb_script"), statements), "\n") + "\n"

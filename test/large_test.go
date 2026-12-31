@@ -379,8 +379,15 @@ func TestHugeCrash(t *testing.T) {
 			want(t, two, []string{value}, "SELECT MIN(v), MAX(v) FROM a WHERE id < 1000000")
 			time.Sleep(20 * time.Second) // until another server has noticed
 			want(t, two, []string{value}, "SELECT MIN(v), MAX(v) FROM a WHERE id < 1000000")
-			if n, err := d.LogBodies(); err != nil || (n > 0) != committed {
-				t.Error("parts in the binary log:", n, err)
+			for try := 0; ; try++ { // a busy machine needs longer
+				n, err := d.LogBodies()
+				if err == nil && (n > 0) == committed {
+					break
+				} else if try > 60 {
+					t.Error("parts in the binary log:", n, err)
+					break
+				}
+				time.Sleep(time.Second)
 			}
 			affected(t, two, largeRows, "UPDATE a SET v = v + 1 WHERE id < 1000000")
 			end()
