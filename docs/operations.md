@@ -46,7 +46,68 @@ network with a low latency to FoundationDB: a small statement waits two or three
 
 ## Installing
 
-FunDB needs FoundationDB 9.0, from the source it was built with. `make fdb` and `make build` give all programs; copy them to the machines:
+FunDB needs FoundationDB 9.0, from the source it was built with. Compiling that takes hours on a small machine, so there are packages and a container image with both.
+
+**What they need:** Linux on x86-64 with glibc 2.34 or later (Debian 12, Ubuntu 22.04, RHEL, Rocky or Alma Linux 9, or later ones), a processor with AVX, and [1 GB of memory](#small-servers). All processors for servers since 2011 have AVX, but
+a virtual machine can hide it. Then the programs end with `Illegal instruction`; give the machine another CPU model, such as `host`. There are no packages for ARM: the scripts would make them on an ARM machine, but FoundationDB has to be compiled there, and nobody has tried.
+
+If the [releases](https://github.com/Percona-Lab/FunDB/releases) have no packages yet, make them from the source: `make fdb`, once, then `packaging/build.sh`. They are in `build/packages`, and the image is `fundb:VERSION`.
+
+### Packages
+
+`fundb` has the server, `fundb-foundationdb` has FoundationDB and `fundb-setup`. The second one takes the place of FoundationDB's own packages and cannot be installed together with them.
+
+```bash
+apt install ./fundb_*_amd64.deb ./fundb-foundationdb_*_amd64.deb        # Debian, Ubuntu
+dnf install ./fundb-*.x86_64.rpm                                        # RHEL, Rocky, Alma
+fundb-setup single                                                      # FunDB with all its data on this machine
+mysql -h 127.0.0.1 -u root -p --get-server-public-key                   # the password is in /etc/fundb/first-password
+```
+
+Nothing starts before `fundb-setup single`, because machines of a cluster need [another setup](#foundationdb-on-three-machines). It does what follows, and doing it again changes nothing:
+
+1. writes `/etc/foundationdb/foundationdb.conf` for the memory and the cores of the machine, unless there is one, and a cluster file;
+2. starts the service `foundationdb`, and creates the database with one copy of the data, unless there is one. **One copy means that the data is lost with the disk**, so make [backups](#backup-and-restore);
+3. starts the service `fundb`. It listens on 127.0.0.1:3306 and on the [socket](#unix-socket) `/run/fundb/fundb.sock`. For other machines change `/etc/fundb/fundb.env`, and use [TLS](#security).
+
+| Path | Is |
+|---|---|
+| `/etc/fundb/fundb.env` | the options of `fundb` |
+| `/etc/fundb/first-password` | the random password that `root` got at the first start, readable only by the system's root. Change it with `ALTER USER`, then delete the file |
+| `/etc/foundationdb/foundationdb.conf`, `fdb.cluster` | FoundationDB's processes, and where its coordinators are |
+| `/var/lib/foundationdb/data`, `/var/log/foundationdb` | the data, FoundationDB's logs |
+| `/var/lib/fundb/fdb.cluster` | FunDB's copy of the cluster file, which it keeps up to date |
+| `journalctl -u fundb` | FunDB's log |
+
+Install a new version in the same way. It keeps all of this and restarts both services if they run, so connections break; see [Upgrades](#upgrades). Removing the packages, also with `apt purge`, never deletes data, cluster file or
+`foundationdb.conf`; after another installation and `fundb-setup single` everything is there again.
+
+The `.tar.gz` has the same programs, for other systems. They find `libfdb_c.so` next to them, wherever you unpack it; the systemd units in it expect them in `/usr`.
+
+### Container
+
+```bash
+echo 'FUNDB_PASSWORD=...' > .env                # of root, for the first start
+docker compose -f packaging/container/compose.yaml up -d
+```
+
+The [compose file](../packaging/container/compose.yaml) starts one container with FoundationDB and FunDB, keeps the data in a volume, and opens port 3306 for this machine only. Without compose:
+
+```bash
+docker run -d --name fundb --restart unless-stopped -e FUNDB_PASSWORD=... -p 127.0.0.1:3306:3306 \
+  -v fundb-data:/var/lib/foundationdb --memory 2g --memory-swap 2g --cpus 2 ghcr.io/percona-lab/fundb
+```
+
+* Both divide what the container may have, at each start: after a change of `--memory` a new container with the same volume fits again. If you change `foundationdb.conf` in the volume yourself, set `KEEP_CONFIGURATION=1`.
+* Options of FunDB go after `single` or into `FUNDB_OPTIONS`.
+* If one of the two processes ends, the container ends, so it needs a restart policy.
+* It does not run as root. A directory of the machine in place of the volume has to belong to user 10001.
+* For a new version take the new image and start a container with the same volume.
+* For a cluster, `fundb-container foundationdb -address ADDRESS -without-fundb` and `fundb-container fundb` run one half each. They need the network of the machine (`--network host`). We have not tested a cluster of containers.
+
+### By hand
+
+`make fdb` and `make build` give all programs; copy them to the machines:
 
 | From | To |
 |---|---|
@@ -56,7 +117,9 @@ FunDB needs FoundationDB 9.0, from the source it was built with. `make fdb` and 
 
 ### FoundationDB on three machines
 
-On each machine, `/etc/foundationdb/foundationdb.conf`, here for 8 cores:
+This is for programs that were copied by hand. With the packages, they are in `/usr/sbin` and `/usr/bin`, users, directories and services exist, and `fundb-setup show -address 10.0.0.1 -without-fundb` prints a configuration to start from.
+
+On each machine, `/etc/foundationdb/foundationdb.conf`, here for 8 cores and 32 GB:
 
 ```ini
 [fdbmonitor]
@@ -1460,7 +1523,7 @@ DELETE FROM events WHERE id BETWEEN 1 AND 10000;   -- then the next range
 
 ## Upgrades
 
-**FunDB.** Replace the program and restart one server after another. Applications see broken connections, as with any restart. Read the
+**FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read the
 commit messages first: as long as FunDB is experimental, a new version may need data to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
 
@@ -1468,7 +1531,7 @@ table definitions while old and new servers run together, and take the first [sn
 
 1. Make a backup.
 2. Build FunDB with the new FoundationDB, which also gives a new `libfdb_c.so`.
-3. Copy the new programs to all machines, without restarting.
+3. Copy the new programs to all machines, without restarting. The packages restart the services when they are installed; on a cluster, `systemctl mask --runtime foundationdb fundb` prevents that until you `unmask` them.
 4. Restart all FoundationDB processes at once: `fdbcli --exec 'kill; kill all'`. `fdbmonitor` starts the new version, which takes seconds.
 5. Restart the FunDB servers with the new version.
 

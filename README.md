@@ -61,8 +61,9 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Compressed columns](docs/operations.md#compressed-columns) as in Percona Server and MariaDB, with dictionaries, by zlib, LZ4 or zstd
 * [Memory limits](docs/operations.md#memory): a server sets its own from the memory of the machine or container. When it runs short, single statements wait or fail, and the server goes on. Results of any size are sent while they are read
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
-  `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`; and a
+  `performance_schema`, a log of slow statements, who waits for whose lock, [the delay of replicas](docs/operations.md#metrics-of-replication), `SHOW STATUS`; and [alarms](docs/operations.md#alarms) and a
   [Grafana dashboard](docs/operations.md#dashboard-for-grafana) for FunDB and the FoundationDB cluster below it
+* [Packages and a container image](docs/operations.md#installing), settings that [fit small servers](docs/operations.md#small-servers), and a [Unix socket](docs/operations.md#unix-socket) for clients on the same machine
 * [AI agents](docs/agents.md): a built-in MCP server for users, administrators and tenants, and skills to install, in Claude Code with
   `/plugin install fundb --marketplace Percona-Lab/FunDB`
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
@@ -106,6 +107,19 @@ Differences that applications notice:
 
 The [documentation](docs/README.md) tells [how it all works](docs/architecture.md), [how to run it](docs/operations.md)
 and [how to change it](docs/development.md).
+
+## Install
+
+Packages for Debian, Ubuntu and RHEL-like systems and a container image have FunDB together with the FoundationDB it needs, so there is nothing to
+compile. A server with 1 GB of memory is enough to start; [Installing](docs/operations.md#installing) has the details,
+[Small servers](docs/operations.md#small-servers) what to expect.
+
+```bash
+apt install ./fundb_*_amd64.deb ./fundb-foundationdb_*_amd64.deb
+fundb-setup single      # FoundationDB and FunDB with all data on this machine
+```
+
+If the [releases](https://github.com/Percona-Lab/FunDB/releases) have none yet, `packaging/build.sh` makes them after `make fdb`.
 
 ## Build and run
 

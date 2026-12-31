@@ -1,0 +1,20 @@
+[Unit]
+Description=FoundationDB, where FunDB keeps its data
+Documentation=https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/foundationdb/foundationdb.conf
+
+[Service]
+RuntimeDirectory=foundationdb
+ExecStart=/usr/sbin/fdbmonitor --conffile /etc/foundationdb/foundationdb.conf --lockfile /run/foundationdb/fdbmonitor.pid
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+# If memory gets short in spite of the limits, a FunDB server is the smaller loss: it has no data.
+OOMScoreAdjust=-200
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

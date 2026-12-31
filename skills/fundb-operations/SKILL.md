@@ -29,7 +29,9 @@ Do not repair an unavailable cluster with `configure new`. Start the processes t
 
 ## Install
 
-`make fdb && make build` builds everything from the repository. Three machines with FoundationDB in mode `double` survive the loss of one. After `fdbmonitor` runs everywhere, **once**:
+A single machine: install the packages `fundb` and `fundb-foundationdb` (.deb or .rpm, from the releases or from `make fdb && packaging/build.sh`) and run `fundb-setup single`, or use the container image with `packaging/container/compose.yaml`. It needs 1 GB of memory and a processor with AVX. `fundb-setup show` prints a `foundationdb.conf` for the machine; with less than 8 GB never run FoundationDB with its defaults, or the system ends it under load. There is one copy of the data, so set up backups.
+
+A cluster: the same packages, or `make fdb && make build`. Three machines with FoundationDB in mode `double` survive the loss of one. After `fdbmonitor` runs everywhere, **once**:
 
 ```bash
 fdbcli --exec 'configure new double ssd-redwood-1'
