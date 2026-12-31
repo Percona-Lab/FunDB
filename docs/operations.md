@@ -159,7 +159,10 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-listen` | `127.0.0.1:3306` | address for clients. On others than the local machine FunDB starts only if the administrator has a password |
+| `-listen` | `127.0.0.1:3306` | address for clients. On others than the local machine FunDB starts only if the administrator has a password. Empty (`-listen ''`) for the socket only |
+| `-socket` | off | path of a [Unix socket](#unix-socket) for clients on the same machine |
+| `-socket-mode` | `0777` | permissions of the socket |
+| `-require-secure-transport` | off | refuse clients that use neither TLS nor the socket (error 3159). The same as `SET GLOBAL require_secure_transport = ON`, but it lasts |
 | `-cluster-file` | `$FDB_CLUSTER_FILE`, `./fdb.cluster`, `/etc/foundationdb/fdb.cluster` | how to find FoundationDB |
 | `-keyspace` | `fundb` | name that separates several independent FunDB databases in one cluster |
 | `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
@@ -183,6 +186,29 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-mcp-listen`, `-mcp-allow-writes` | off | [AI agents](agents.md) work with the database at this address |
 | `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
+
+### Unix socket
+
+```bash
+fundb -socket /run/fundb/fundb.sock ...
+mysql -S /run/fundb/fundb.sock -uroot -p
+```
+
+It works beside the network or, with `-listen ''`, instead of it, and as in MySQL:
+
+* Clients come from `localhost`. Accounts `...@localhost` and `...@'%'` fit, `...@'127.0.0.1'` does not. `SHOW PROCESSLIST` has `localhost` without a port.
+* A socket counts as secure: `caching_sha2_password` needs neither TLS nor a public key, and `require_secure_transport` lets it pass. Accounts with `REQUIRE SSL` still need TLS.
+* Limits and quotas for connections are the same as for the network.
+* Everybody on the machine may connect and then needs an account and its password, as over `127.0.0.1`. `-socket-mode 0660` leaves out all but the user and group of the server.
+* `@@socket` has the path, `@@port` and `@@skip_networking` tell about the network.
+
+**Programs that connect to `localhost`** mean the socket, and look for it where their MySQL client was told: often `/var/run/mysqld/mysqld.sock`, `/run/mysqld/mysqld.sock` or `/tmp/mysql.sock`. Give FunDB
+that path, or tell the program: in PHP with `mysqli.default_socket` and `pdo_mysql.default_socket`, in WordPress with `DB_HOST` set to `localhost:/run/fundb/fundb.sock`, for `mysql` with `socket=` in `~/.my.cnf`. Clients of MariaDB 11.4 or later expect TLS on a socket, too; without `-tls-cert` they need `--skip-ssl-verify-server-cert`.
+
+A [tenant](#tenants) with a port has a socket of its own with the port at the end of the name, such as `/run/fundb/fundb.sock.3401`. Users of tenants without a port use the socket of the instance.
+
+The file goes when the server ends. If the server was killed, the next one replaces it. It never replaces a socket on which somebody still listens, or a file that is no socket, but does not start.
+Next to it is a file `.lock`, which keeps two servers from starting with the same path. The directory must exist, and the server must be able to write to it.
 
 | Environment | Meaning |
 |---|---|
@@ -1395,7 +1421,7 @@ FunDB is down between 4 and 5. FoundationDB's
 * FoundationDB can encrypt its connections and check certificates in both directions, see its
   [documentation](https://apple.github.io/foundationdb/tls.html). The client library in FunDB takes the certificates from the variables `FDB_TLS_CERTIFICATE_FILE`,
   `FDB_TLS_KEY_FILE` and `FDB_TLS_CA_FILE`. We have not tested this with FunDB.
-* Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `ALTER USER ... REQUIRE SSL`.
+* Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `-require-secure-transport`, or for an account with `ALTER USER ... REQUIRE SSL`. If all clients are on the same machine, `-listen ''` with a [socket](#unix-socket) leaves nothing open to the network.
 * Backups contain everything, including password hashes, and are not encrypted unless you give `fdbbackup` an `--encryption-key-file` (not tested).
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.
 * FunDB does not lock accounts after failed logins, and limits only the connections of an account that [has a limit](#quotas-for-accounts). A firewall or proxy has to do that.

@@ -97,14 +97,19 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 // AuthPlugin returns how new accounts log in.
 func (s *Server) AuthPlugin() string { return s.settings.PluginFor(s.settings.Compat()) }
 
+// RequireSecureTransport refuses clients that come over a network without TLS.
+func (s *Server) RequireSecureTransport() { s.settings.RequireSecureTransport() }
+
 // LogSlow logs statements that take longer than limit.
 func (s *Server) LogSlow(limit time.Duration) { s.settings.LogSlow(limit) }
 
 // Version returns the version that clients are told.
 func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 
-// Serve accepts connections until the listener is closed.
-func (s *Server) Serve(l net.Listener) error {
+// Serve accepts connections until l is closed, which then closes the more listeners, too.
+// l gives the server its name for others.
+func (s *Server) Serve(l net.Listener, more ...net.Listener) error {
+	s.settings.Reachable(s.listeners(append([]net.Listener{l}, more...)))
 	s.settings.Memory, s.settings.TransactionMemory, s.settings.LoadDirectory = s.Memory, s.TransactionMemory, s.LoadDirectory
 	s.settings.Spool, s.settings.DuckDB, s.settings.StorageHosts = s.Spool, s.DuckDB, s.StorageHosts
 	s.settings.Start()
@@ -121,10 +126,20 @@ func (s *Server) Serve(l net.Listener) error {
 	wg.Go(func() { s.settings.MaintainLog(done) })
 	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
+	for _, m := range more {
+		defer m.Close()
+		go s.accept(m)
+	}
+	s.accept(l)
+	return nil
+}
+
+// accept serves the clients of one listener until it is closed.
+func (s *Server) accept(l net.Listener) {
 	for {
 		c, err := l.Accept()
 		if errors.Is(err, net.ErrClosed) {
-			return nil
+			return
 		}
 		if err != nil { // such as too many open files, or a client that has left again
 			slog.Warn("cannot accept a connection", "error", err)
@@ -159,7 +174,7 @@ func (s *Server) handle(nc net.Conn) {
 	defer nc.Close()
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("panic while serving a connection", "remote", nc.RemoteAddr().String(), "panic", r)
+			slog.Error("panic while serving a connection", "remote", origin(nc), "panic", r)
 		}
 	}()
 	h := &handler{Session: sql.NewSession(s.DB, &s.settings)}
@@ -172,7 +187,7 @@ func (s *Server) handle(nc net.Conn) {
 	h.CountConnection()
 	conn, err := s.protocols[s.settings.Compat()].NewCustomizedConn(nc, l, h)
 	if err != nil {
-		slog.Info("connection rejected", "remote", nc.RemoteAddr().String(), "error", err.Error())
+		slog.Info("connection rejected", "remote", origin(nc), "error", err.Error())
 		return
 	}
 	h.conn = conn

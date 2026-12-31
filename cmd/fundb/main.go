@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,7 +38,10 @@ func main() {
 func run() error {
 	others := map[string]bool{} // of libraries, which mean nothing here
 	flag.VisitAll(func(f *flag.Flag) { others[f.Name] = true })
-	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
+	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients; empty for none but -socket")
+	socket := flag.String("socket", "", "path of a Unix socket for clients on this machine, such as /run/fundb/fundb.sock; tenants with a port have theirs next to it, with the port at the end of the name (default none)")
+	socketMode := flag.String("socket-mode", "0777", "permissions of the socket, in octal; who may write can connect, and then needs an account as anywhere")
+	requireSecure := flag.Bool("require-secure-transport", false, "refuse clients that use neither TLS nor the Unix socket; the same as SET GLOBAL require_secure_transport = ON")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
 	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics and /metrics/foundationdb in the format of Prometheus; it has no password (default off)")
 	mcpListen := flag.String("mcp-listen", "", "address for http(s)://.../mcp, where AI agents work with the database by the Model Context Protocol; other addresses than this machine's need -tls-cert (default off)")
@@ -85,12 +90,24 @@ func run() error {
 	}
 
 	password := os.Getenv("FUNDB_PASSWORD")
-	host, _, err := net.SplitHostPort(*listen)
-	if err != nil {
-		return err
+	host, public := "", false // who can reach a socket is on this machine
+	if *listen != "" {
+		var err error
+		if host, _, err = net.SplitHostPort(*listen); err != nil {
+			return err
+		}
+		ip := net.ParseIP(host)
+		public = host != "localhost" && (ip == nil || !ip.IsLoopback())
+	} else if *socket == "" {
+		return errors.New("there is nothing to listen on; -listen is empty and -socket is not given")
 	}
-	ip := net.ParseIP(host)
-	public := host != "localhost" && (ip == nil || !ip.IsLoopback())
+	mode, err := strconv.ParseUint(*socketMode, 8, 9)
+	if err != nil {
+		return errors.New("-socket-mode: not an octal number up to 0777")
+	}
+	if *requireSecure && *cert == "" && *socket == "" {
+		return errors.New("-require-secure-transport needs -tls-cert or -socket, or nobody could connect")
+	}
 	var tlsConfig *tls.Config
 	if *cert != "" {
 		c, err := tls.LoadX509KeyPair(*cert, *key)
@@ -123,6 +140,9 @@ func run() error {
 			}
 			if s.Memory, s.TransactionMemory, s.Secret = *limit, *txnLimit, sealing; *slow > 0 {
 				s.LogSlow(*slow)
+			}
+			if *requireSecure {
+				s.RequireSecureTransport()
 			}
 		}
 		return s, err
@@ -167,13 +187,27 @@ func run() error {
 	if *debugListen != "" {
 		go func() { slog.Error("debug listener", "error", http.ListenAndServe(*debugListen, nil).Error()) }()
 	}
-	l, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
+	var all []net.Listener
+	if *listen != "" {
+		l, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		all, *listen = append(all, l), l.Addr().String()
 	}
+	if *socket != "" {
+		l, err := fundb.ListenSocket(*socket, fs.FileMode(mode))
+		if err != nil {
+			return fmt.Errorf("-socket: %w", err)
+		}
+		defer l.Close()
+		all = append(all, l)
+		*socket = l.Addr().String()
+	}
+	l := all[0]
 	done, tenantsDone := make(chan struct{}), make(chan struct{})
 	if *tenants != "" {
-		x := &fundb.Tenants{System: db, Host: host, New: serverFor, Address: l.Addr()}
+		x := &fundb.Tenants{System: db, Host: host, NoNetwork: *listen == "", Socket: *socket, SocketMode: fs.FileMode(mode), New: serverFor, Address: l.Addr()}
 		s.Tenants = x
 		if *tenants != "all" {
 			x.Only = strings.Split(*tenants, ",")
@@ -219,8 +253,8 @@ func run() error {
 		})
 		l.Close()
 	}()
-	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", s.Version())
-	err = s.Serve(l)
+	slog.Info("ready for connections", "listen", *listen, "socket", *socket, "keyspace", *keyspace, "version", s.Version())
+	err = s.Serve(l, all[1:]...)
 	close(done)
 	<-tenantsDone
 	return err
