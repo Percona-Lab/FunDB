@@ -58,6 +58,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
 | Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
 | `EXPLAIN` | MariaDB's columns, `SIMPLE` | MySQL's |
+| [Partitions](operations.md#partitions) | also `DEFAULT` partitions of `LIST` and `CONVERT PARTITION`; the word `PARTITION` can be left out; generated names and error numbers are MariaDB's; `EXPLAIN PARTITIONS` | `EXPLAIN` always has the column `partitions` |
 | Columns of `VALUES (1, 'a')` | named `1`, `a` | `column_0`, `column_1` |
 | `information_schema.global_status`, `global_variables` and the like | there | only in `performance_schema` |
 | `TEXT` and `BLOB` columns | can have constant defaults | need an expression in parentheses |
@@ -89,6 +90,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 
 * `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
 * `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
+* `PARTITION BY SYSTEM_TIME`, `PARTITION BY RANGE ... INTERVAL ... AUTO`, `KEY ALGORITHM=` `BASE31`, `CRC32C`, `XXH32` and `XXH3`, `FULLTEXT` and `VECTOR` indexes on tables with partitions
 * dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB

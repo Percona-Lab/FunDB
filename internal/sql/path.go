@@ -209,7 +209,8 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 			return v, op, keyFails
 		}
 		if c.Type == store.DateType && v.N != v.ToDate().N {
-			return v, op, keyFails
+			op, use := ofFloor(op)
+			return v.ToDate(), op, use
 		}
 		if c.Type == store.TimestampType {
 			v = s.utc(v)
@@ -235,20 +236,28 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 	if d.S != "" && c.Type != store.DecimalType { // beyond 64 bits
 		return v, op, keyFails
 	}
+	use := keyFits
 	if !exact {
-		switch op {
-		case opcode.EQ:
-			return v, op, keyNever
-		case opcode.LT:
-			op = opcode.LE
-		case opcode.GE:
-			op = opcode.GT
-		}
+		op, use = ofFloor(op)
 	}
 	if c.Type.IsInteger() {
 		d = store.IntValue(d.Int())
 	}
-	return d, op, keyFits
+	return d, op, use
+}
+
+// ofFloor returns how to compare with the next smaller value that the column can have
+// instead of one that it cannot.
+func ofFloor(op opcode.Op) (opcode.Op, keyUse) {
+	switch op {
+	case opcode.EQ:
+		return op, keyNever
+	case opcode.LT:
+		return opcode.LE, keyFits
+	case opcode.GE:
+		return opcode.GT, keyFits
+	}
+	return op, keyFits
 }
 
 const maxPrefixes = 20000

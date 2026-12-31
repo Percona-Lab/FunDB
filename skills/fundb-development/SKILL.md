@@ -98,7 +98,8 @@ There are joins, subqueries, CTEs with recursion, window functions, JSON with `J
 `FULLTEXT` indexes and `MATCH (a, b) AGAINST ('+word -other "a phrase"' IN BOOLEAN MODE)` work as in InnoDB, with `WITH PARSER ngram` for Chinese and Japanese. For the best first, `ORDER BY MATCH ... DESC LIMIT 20`. Each word of a row is an index entry, so long texts make writes larger.
 **Vectors:** `v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine` and `SELECT ... ORDER BY DISTANCE(v, TO_VECTOR('[...]'), 'COSINE') LIMIT 10`. The index is used only for ascending order with a `LIMIT` and its own metric
 (`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Using vector index". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
-There are **no** spatial types, partitions, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
+**Partitions** work as in MySQL (`RANGE`, `LIST`, `HASH`, `KEY`, subpartitions, `EXCHANGE PARTITION`). They are not needed for scale: use them where old data is dropped or emptied as a whole, which takes milliseconds, or where queries always name a period.
+There are **no** spatial types, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
 

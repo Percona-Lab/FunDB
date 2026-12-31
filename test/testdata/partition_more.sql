@@ -95,3 +95,16 @@ select a, row_number() over (order by a desc) r from t2 order by a
 select * from t2 where a = 12 for update
 select * from t2 partition (p1) where a > 3 lock in share mode
 drop table t, t2
+create table t (a int, d date, key (d)) partition by range (to_days(d)) (partition p0 values less than (to_days('2024-02-01')), partition p1 values less than (to_days('2024-03-01')), partition p2 values less than maxvalue)
+insert into t values (1, '2024-01-31'), (2, '2024-02-01'), (3, '2024-02-29'), (4, '2024-03-01'), (5, null)
+select a from t where d < '2024-02-29 10:00:00' order by a
+select a from t where d <= '2024-02-29 10:00:00' order by a
+select a from t where d > '2024-02-29 10:00:00' order by a
+select a from t where d >= '2024-02-29 10:00:00' order by a
+select a from t where d = '2024-02-29 10:00:00' order by a
+select a from t where d in ('2024-02-29 10:00:00', '2024-02-01', '2024-01-31 00:00:00') order by a
+select a from t where d between '2024-02-01' and '2024-02-29 23:59:59' order by a
+select a from t where d between timestamp '2024-01-31 00:00:01' and timestamp '2024-02-29 23:59:59' order by a
+select a from t where d <> '2024-02-29 10:00:00' order by a
+select a from t where not d < '2024-02-29 10:00:00' order by a
+drop table t

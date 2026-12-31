@@ -1312,6 +1312,9 @@ SELECT CONCAT('SET @d = X''', HEX(dict_data), '''; CREATE COMPRESSION_DICTIONARY
 | `CREATE`, `DROP`, `TRUNCATE`, `RENAME TABLE` | milliseconds, whatever the size | writing transactions that use the table fail with 1213; single statements repeat themselves |
 | Add, drop, rename or move a column | milliseconds | the same |
 | `CREATE INDEX`, `ADD KEY`, `ADD FULLTEXT KEY`, `ADD VECTOR INDEX` | grows with the table; for `FULLTEXT` with the number of words | none; reading and writing go on |
+| `DROP`, `TRUNCATE`, `EXCHANGE PARTITION ... WITHOUT VALIDATION`, `ADD PARTITION` for `RANGE` and `LIST` | milliseconds, whatever the size | as for `DROP TABLE` |
+| `EXCHANGE PARTITION`, `CONVERT TABLE` | grows with the table that comes in, whose rows are read | reading and writing go on. At the end writers wait for some milliseconds |
+| `REORGANIZE PARTITION`, `ADD` and `COALESCE PARTITION` for `HASH` and `KEY`, `REBUILD PARTITION`, `PARTITION BY`, `REMOVE PARTITIONING` | grows with the partitions concerned, for `HASH` and `KEY` with the table | the same |
 | Change a type, the primary key or whatever else needs new rows | grows with the table | reading and writing go on. At the end writers wait for some milliseconds |
 
 `FULLTEXT` indexes from versions of FunDB that could not search are not built. `MATCH` then fails with error 1191, and `ALTER TABLE t FORCE` builds them.
@@ -1329,6 +1332,51 @@ Large `UPDATE` and `DELETE` need portions, because each statement is one transac
 ```sql
 DELETE FROM events WHERE id BETWEEN 1 AND 10000;   -- then the next range
 ```
+
+## Partitions
+
+Partitions are there as in MySQL 9.7 with InnoDB: `RANGE`, `LIST`, both with `COLUMNS`, `HASH`, `KEY`, both also `LINEAR`, and subpartitions; the statements that
+manage them; `FROM t PARTITION (p0, p1)` in all statements that allow it, `LOAD DATA` too; the column `partitions` of `EXPLAIN`;
+`information_schema.PARTITIONS`, whose `TABLE_ROWS` is exact. Dumps with partitions can be loaded as they are.
+
+```sql
+CREATE TABLE events (
+  id BIGINT AUTO_INCREMENT, at DATETIME NOT NULL, what VARCHAR(100),
+  PRIMARY KEY (id, at), KEY (what)
+) PARTITION BY RANGE COLUMNS (at) (
+  PARTITION p2026_01 VALUES LESS THAN ('2026-02-01'),
+  PARTITION p2026_02 VALUES LESS THAN ('2026-03-01'),
+  PARTITION pmax VALUES LESS THAN (MAXVALUE));
+
+ALTER TABLE events REORGANIZE PARTITION pmax INTO (
+  PARTITION p2026_03 VALUES LESS THAN ('2026-04-01'), PARTITION pmax VALUES LESS THAN (MAXVALUE));
+ALTER TABLE events DROP PARTITION p2026_01;                      -- milliseconds
+ALTER TABLE events EXCHANGE PARTITION p2026_02 WITH TABLE old;   -- the rows change places
+```
+
+**You do not need partitions for size.** FoundationDB splits every table by itself and spreads it over its servers. Partitions are good for two things:
+
+* Dropping or emptying old data at once. `DROP PARTITION` clears a few ranges of keys, while `DELETE` reads and removes every row and has the
+  [limits of a transaction](architecture.md#limits-and-where-they-come-from).
+* Reading a part. A query over a month reads only the partitions of that month, without an index on the date.
+
+They cost something where a query does not say which partitions it needs: a lookup in a secondary index then reads one range in each of them.
+Partitions are read at the same time, so that this takes more work rather than more time, but with hundreds of partitions both grow. [Measurements](../bench/README.md#partitions).
+
+What to know:
+
+* Every unique key must have all columns of the partitioning function, foreign keys and `FULLTEXT` indexes are refused, temporary tables cannot have partitions: all as in MySQL.
+  `VECTOR` indexes are refused as well (error 1235).
+* `KEY` puts rows into the same partitions as MySQL for all types and for the collations that FunDB sorts exactly as MySQL (`utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`, `utf8mb4_0900_bin`, `utf8mb4_bin`, `binary`).
+  Text columns that FunDB stores with [another collation](../README.md#what-works) than the original, such as `latin1` or `utf8mb4_general_ci`, can be in other partitions. That matters only for statements that name a partition of such
+  a table, also when they arrive by replication: `TRUNCATE PARTITION` or `DROP PARTITION` can then remove other rows than on the source. Dumps are not affected. In `mariadb` mode the same holds for dates and times, and for characters that are newer than Unicode 9.
+* `DATA DIRECTORY`, `INDEX DIRECTORY`, `TABLESPACE`, `MAX_ROWS` and `ROW_FORMAT` of a partition are accepted without effect.
+* `REORGANIZE PARTITION` without names and `OPTIMIZE`, `REPAIR` and `ANALYZE PARTITION` do little or nothing: there is nothing to tidy up. `CHECK PARTITION` looks for rows that are in a wrong partition, as after
+  `EXCHANGE PARTITION ... WITHOUT VALIDATION`, and `REPAIR PARTITION` moves them, as in MySQL.
+* `REORGANIZE PARTITION` of `LIST` partitions removes rows for whose value there is no partition any more. MySQL does so too.
+* In the [binary log](replication.md#mysql-as-a-replica-of-fundb) are the statements for partitions, so MySQL replicas have the same ones. A table with a `DEFAULT` partition, which MySQL does not know, is logged without
+  partitions, and `DROP`, `TRUNCATE`, `EXCHANGE` and `CONVERT PARTITION` are refused for it while the log is on.
+* All FunDB servers must have a version that knows partitions before you create the first one: older ones take the table for an empty one without them.
 
 ## Upgrades
 
