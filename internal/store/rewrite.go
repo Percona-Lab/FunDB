@@ -704,6 +704,7 @@ func (d *DB) abandon(id, to int64) error {
 			if cur == nil || cur.Rewrite == nil || cur.Rewrite.ID != to {
 				return nil
 			}
+			t.harmless = true
 			t.clearID(to)
 			t.clearParts(cur.Rewrite.ids())
 			_, err := t.remark(cur, nil)

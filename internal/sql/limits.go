@@ -86,6 +86,7 @@ func (s *Session) working(query string) func() {
 	s.need.statement.Store(8 * int64(len(query))) // it is about to be parsed
 	s.activity.Store(&activity{query: query, since: begin})
 	return func() {
+		s.closeScripts(false)
 		s.activity.Store(nil)
 		s.need.statement.Store(0)
 		s.need.latest.Store(0)

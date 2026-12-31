@@ -117,7 +117,7 @@ func (x *transaction) size() uint64 {
 // gtid returns the body of the event with the transaction's identifier.
 // Replicas may apply it at the same time as those after number last.
 func (x *transaction) gtid(last, sequence int64) []byte {
-	flags := byte(0) // only rows
+	flags := byte(0) // only changes of rows
 	if x.item.Statement {
 		flags = 1
 	}

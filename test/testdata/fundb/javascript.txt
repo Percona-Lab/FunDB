@@ -1,0 +1,270 @@
+> CREATE FUNCTION f1(n INT) RETURNS INT LANGUAGE JAVASCRIPT AS $$ return n*42; $$
+> SELECT f1(2), f1(NULL)
+  f1(2) | f1(NULL)
+  "84" | "0"
+> SHOW CREATE FUNCTION f1
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f1" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` FUNCTION `f1`(n INT) RETURNS int\n    LANGUAGE JAVASCRIPT\nAS $$ return n*42; $$" | "utf8mb4" | "utf8mb4_general_ci" | "utf8mb4_0900_ai_ci"
+> CREATE FUNCTION add_nos(a INT, b INT) RETURNS INT LANGUAGE JAVASCRIPT AS $$ return a + b $$
+> SELECT add_nos(12, 52), add_nos(40, 0), add_nos(-1, 1)
+  add_nos(12, 52) | add_nos(40, 0) | add_nos(-1, 1)
+  "64" | "40" | "0"
+> CREATE FUNCTION bad() RETURNS INT LANGUAGE JAVASCRIPT AS $$ return 1 + $$
+error 6113
+> CREATE FUNCTION t1(v BIGINT) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return typeof v + ':' + v $$
+> SELECT t1(5), t1(9007199254740991), t1(9007199254740992)
+  t1(5) | t1(9007199254740991) | t1(9007199254740992)
+  "number:5" | "number:9007199254740991" | "string:9007199254740992"
+> CREATE FUNCTION t2(v DATETIME) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return v instanceof Date ? v.toISOString() : typeof v $$
+> SELECT t2('2026-02-03 04:05:06'), t2(NULL)
+  t2('2026-02-03 04:05:06') | t2(NULL)
+  "2026-02-03T04:05:06.000Z" | "object"
+> CREATE FUNCTION t3(v VARBINARY(10)) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return v instanceof Uint8Array ? v.join() : typeof v $$
+> SELECT t3(x'00ff10')
+  t3(x'00ff10')
+  "0,255,16"
+> CREATE FUNCTION t4(v SET('a','b')) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return v instanceof Set ? [...v].join('+') : typeof v $$
+> SELECT t4('a,b'), t4('')
+  t4('a,b') | t4('')
+  "a+b" | ""
+> CREATE FUNCTION t5(v VECTOR(3)) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return v instanceof Float32Array ? v.join() : typeof v $$
+> SELECT t5(STRING_TO_VECTOR('[1,2.5,-3]'))
+  t5(STRING_TO_VECTOR('[1,2.5,-3]'))
+  "1,2.5,-3"
+> CREATE FUNCTION t6(v DECIMAL(10,2)) RETURNS VARCHAR(80) LANGUAGE JAVASCRIPT AS $$ return typeof v + ':' + v $$
+> SELECT t6(1.5)
+  t6(1.5)
+  "string:1.50"
+> CREATE FUNCTION t7(v JSON) RETURNS JSON LANGUAGE JAVASCRIPT AS $$ v.n = v.n.map(x => x * 2); return v $$
+> SELECT t7('{"n": [1, 2]}')
+  t7('{"n": [1, 2]}')
+  "{\"n\": [2, 4]}"
+> CREATE FUNCTION r1(k INT) RETURNS INT LANGUAGE JAVASCRIPT AS $$ return [1.4, 1.5, '12', true, NaN, 'abc', {}, 3e9][k] $$
+> SELECT r1(0), r1(1), r1(2), r1(3)
+  r1(0) | r1(1) | r1(2) | r1(3)
+  "1" | "2" | "12" | "1"
+> SELECT r1(4)
+error 6000
+> SELECT r1(5)
+error 6000
+> SELECT r1(6)
+error 6000
+> SELECT r1(7)
+error 1264
+> CREATE FUNCTION r2(k INT) RETURNS DATE LANGUAGE JAVASCRIPT AS $$ return [new Date(0), '2026-02-03', new Date(NaN), 5][k] $$
+> SELECT r2(0), r2(1)
+  r2(0) | r2(1)
+  "1970-01-01" | "2026-02-03"
+> SELECT r2(2)
+error 6000
+> SELECT r2(3)
+error 6000
+> CREATE FUNCTION r3() RETURNS VECTOR(2) LANGUAGE JAVASCRIPT AS $$ return new Float32Array([1, 2]) $$
+> SELECT VECTOR_TO_STRING(r3())
+  VECTOR_TO_STRING(r3())
+  "[1.00000e+00,2.00000e+00]"
+> CREATE FUNCTION r4() RETURNS SET('a','b') LANGUAGE JAVASCRIPT AS $$ return new Set(['b', 'a']) $$
+> SELECT r4()
+  r4()
+  "a,b"
+> CREATE FUNCTION a1(n INT) RETURNS INT LANGUAGE JAVASCRIPT AS $$ const x = await Promise.resolve(n + 1); return x $$
+> SELECT a1(4)
+  a1(4)
+  "5"
+> CREATE FUNCTION e1() RETURNS INT LANGUAGE JAVASCRIPT AS $$ throw new TypeError('no') $$
+> SELECT e1()
+error 6113
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "6113" | "JavaScript> TypeError: no"
+> SELECT MLE_SESSION_STATE('stderr') LIKE '%TypeError: no%'
+  MLE_SESSION_STATE('stderr') LIKE '%TypeError: no%'
+  "1"
+> CREATE FUNCTION e2() RETURNS INT LANGUAGE JAVASCRIPT AS $$ return session.sql('SELECT 1').execute().fetchOne()[0] $$
+> SELECT e2()
+error 6113
+> CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT, a VARCHAR(20), d DECIMAL(10,2), j JSON)
+> CREATE TABLE log (n INT PRIMARY KEY AUTO_INCREMENT, x TEXT)
+> CREATE PROCEDURE say(x TEXT) INSERT INTO log (x) VALUES (x)
+> CREATE PROCEDURE p1() LANGUAGE JAVASCRIPT AS $$ const r = session.sql("INSERT INTO t (a, d, j) VALUES ('x', 1.5, '{}'), ('y', 2.5, '[1]')").execute(); session.runSql('INSERT INTO log (x) VALUES (?)', [[r.getAffectedItemsCount(), r.getAutoIncrementValue(), r.hasData(), r.getWarningsCount()].join()]) $$
+> CALL p1()
+> SELECT * FROM t
+  id | a | d | j
+  "1" | "x" | "1.50" | "{}"
+  "2" | "y" | "2.50" | "[1]"
+> SELECT x FROM log
+  x
+  "2,1,false,0"
+> CREATE PROCEDURE p2() LANGUAGE JAVASCRIPT AS $$ const r = session.runSql('SELECT id, a AS label, d, j, NULL AS n FROM t ORDER BY id'); console.log(r.getColumnNames().join(), r.getColumnCount()); console.log(JSON.stringify(r.getColumns().map(c => [c.getColumnLabel(), c.getColumnName(), c.getTableName(), c.getType()]))); let row; while ((row = r.fetchOne())) console.log(row.id, row.label, row[1], row.getField('d'), typeof row.d, JSON.stringify(row.j), row.n, row.getLength()) $$
+> CALL p2()
+> SELECT MLE_SESSION_STATE('stdout')
+  MLE_SESSION_STATE('stdout')
+  "id,label,d,j,n 5\n[[\"id\",\"id\",\"t\",\"INT\"],[\"label\",\"a\",\"t\",\"VARCHAR\"],[\"d\",\"d\",\"t\",\"DECIMAL\"],[\"j\",\"j\",\"t\",\"JSON\"],[\"n\",\"n\",\"\",\"BLOB\"]]\n1 x x 1.50 string {} null 5\n2 y y 2.50 string [1] null 5\n"
+> CREATE PROCEDURE p3(IN x INT, OUT s INT, INOUT l VARCHAR(100)) LANGUAGE JAVASCRIPT AS $$ const q = session.prepare('SELECT ? + id FROM t WHERE id >= ? ORDER BY id'); s = 0; for (const n of [1, 2]) for (const r of q.bind(x, n).execute().fetchAll()) s += r[0]; q.deallocate(); l += '!' $$
+> SET @l = 'hi'
+> CALL p3(10, @s, @l)
+> SELECT @s, @l
+  @s | @l
+  "35" | "hi!"
+> CREATE PROCEDURE p4() LANGUAGE JAVASCRIPT AS $$ session.sql('SELECT id, a FROM t ORDER BY id', {passResultToClient: true}).execute() $$
+> CALL p4()
+  id | a
+  "1" | "x"
+  "2" | "y"
+> CREATE FUNCTION calls_p4() RETURNS INT BEGIN CALL p4(); RETURN 1; END
+> SELECT calls_p4()
+error 1415
+> CREATE PROCEDURE p5() LANGUAGE JAVASCRIPT AS $$ try { session.runSql('INSERT INTO t (id) VALUES (1)') } catch (e) { session.runSql('CALL say(?)', [[e.name, e instanceof mysql.SqlError, e.errno, e.sqlState, e.message].join('|')]) } $$
+> CALL p5()
+> SELECT x FROM log ORDER BY n DESC LIMIT 1
+  x
+  "SqlError|true|1062|23000|Duplicate entry '1' for key 't.PRIMARY'"
+> CREATE PROCEDURE p6() LANGUAGE JAVASCRIPT AS $$ session.runSql('SELECT * FROM missing') $$
+> CALL p6()
+error 1146
+> CREATE PROCEDURE p7() LANGUAGE JAVASCRIPT AS $$ throw new mysql.SqlError('45000', 'mine', 5001) $$
+> CALL p7()
+error 5001
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "5001" | "mine"
+> CREATE PROCEDURE p8() BEGIN DECLARE EXIT HANDLER FOR 5001 SELECT 'caught'; CALL p7(); END
+> CALL p8()
+  caught
+  "caught"
+> CREATE PROCEDURE p9() LANGUAGE JAVASCRIPT AS $$ session.startTransaction(); session.runSql("INSERT INTO t (id) VALUES (50)"); const s = session.setSavepoint(); session.runSql("INSERT INTO t (id) VALUES (51)"); session.rollbackTo(s); session.commit(); session.startTransaction(); session.runSql("INSERT INTO t (id) VALUES (52)"); session.rollback() $$
+> CALL p9()
+> SELECT id FROM t WHERE id >= 50
+  id
+  "50"
+> CREATE PROCEDURE p10() LANGUAGE JAVASCRIPT AS $$ session.x = 5; session.y = session.x + 1; session.z = {a: 1}; const s = session.getDefaultSchema(); const t = s.getTable('t'); session.k = [t.existsInDatabase(), s.getTable('nix').existsInDatabase(), t.isView(), t.count(), t.getName()].join(); session.f = s.getFunction('add_nos')(3, 4); const o = mysql.arg('ab'), u = mysql.arg(); s.getProcedure('p3')(10, u, o); session.o = u.val + o.val $$
+> CALL p10()
+> SELECT @x, @y, @z, @k, @f, @o
+  @x | @y | @z | @k | @f | @o
+  "5" | "6" | "{\"a\":1}" | "true,false,false,3,t" | "7" | "155ab!"
+> CREATE PROCEDURE p11() LANGUAGE JAVASCRIPT AS $$ session.getDefaultSchema().getFunction('nix') $$
+> CALL p11()
+error 1305
+> CREATE PROCEDURE p12(n INT) LANGUAGE JAVASCRIPT AS $$ session.runSql('INSERT INTO log (x) VALUES (?)', ['n' + n]); if (n > 0) session.runSql('CALL p12(?)', [n - 1]) $$
+> CALL p12(3)
+error 1456
+> SET max_sp_recursion_depth = 5
+> CALL p12(3)
+> SELECT x FROM log ORDER BY n DESC LIMIT 4
+  x
+  "n0"
+  "n1"
+  "n2"
+  "n3"
+> CREATE PROCEDURE p13() LANGUAGE JAVASCRIPT AS $$ const r = session.runSql('SELECT 9007199254740993, CAST(7 AS SIGNED), 1.50', {integerType: mysql.IntegerType.BIGINT, decimalType: mysql.DecimalType.NUMBER}).fetchOne(); console.log(typeof r[0], typeof r[1], typeof r[2], r[2]) $$
+> SELECT MLE_SESSION_RESET('stdout')
+  MLE_SESSION_RESET('stdout')
+  "The session state is successfully reset."
+> CALL p13()
+> SELECT MLE_SESSION_STATE('stdout')
+  MLE_SESSION_STATE('stdout')
+  "bigint bigint number 1.5\n"
+> CREATE PROCEDURE p14() LANGUAGE JAVASCRIPT AS $$ session.runSql('SELECT 1', {what: 1}) $$
+> CALL p14()
+error 6113
+> CREATE PROCEDURE p15() LANGUAGE JAVASCRIPT AS $$ session.runSql('SELECT ?') $$
+> CALL p15()
+error 1064
+> CREATE PROCEDURE p16() LANGUAGE JAVASCRIPT AS $$ session.runSql('SELECT ?', [1, 2]) $$
+> CALL p16()
+error 1210
+> CREATE TRIGGER tr BEFORE INSERT ON log FOR EACH ROW SET NEW.x = CONCAT(NEW.x, add_nos(1, 2))
+> CALL say('t')
+> SELECT x FROM log ORDER BY n DESC LIMIT 1
+  x
+  "t3"
+> CREATE LIBRARY l1 COMMENT 'c' LANGUAGE JAVASCRIPT AS $$ export function f(n) { return n + 1 } export const pi = 3; export default 7 $$
+> SHOW CREATE LIBRARY l1
+  Library | sql_mode | Create Library
+  "l1" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE LIBRARY `l1`\n    COMMENT 'c'\n    LANGUAGE JAVASCRIPT\nAS $$ export function f(n) { return n + 1 } export const pi = 3; export default 7 $$"
+> CREATE LIBRARY l1 LANGUAGE JAVASCRIPT AS $$ $$
+error 1304
+> CREATE LIBRARY IF NOT EXISTS l1 LANGUAGE JAVASCRIPT AS $$ $$
+> SHOW WARNINGS
+  Level | Code | Message
+  "Note" | "1304" | "LIBRARY l1 already exists"
+> CREATE LIBRARY l2 LANGUAGE JAVASCRIPT AS $$ export function f( { $$
+error 6113
+> CREATE LIBRARY l2 LANGUAGE JAVASCRIPT AS $$ import {f} from './l1'; export const g = 1 $$
+error 6113
+> CREATE LIBRARY l3 LANGUAGE JAVASCRIPT AS $$ export const three = 3 $$
+> CREATE FUNCTION u1(n INT) RETURNS INT LANGUAGE JAVASCRIPT USING (l1, l3 AS three) AS $$ return l1.f(n) * 100 + l1.pi * 10 + three.three + l1.default $$
+> SELECT u1(1)
+  u1(1)
+  "240"
+> CREATE FUNCTION u2() RETURNS INT LANGUAGE JAVASCRIPT USING (nix) AS $$ return 1 $$
+error 1305
+> CREATE FUNCTION u2() RETURNS INT LANGUAGE JAVASCRIPT USING (l1, l3 AS l1) AS $$ return 1 $$
+error 6113
+> CREATE FUNCTION u2() RETURNS INT USING (l1) RETURN 1
+error 6433
+> SELECT LIBRARY_NAME, LIBRARY_DEFINITION, LANGUAGE, LIBRARY_COMMENT, CREATOR FROM information_schema.LIBRARIES WHERE LIBRARY_SCHEMA = DATABASE() ORDER BY 1
+  LIBRARY_NAME | LIBRARY_DEFINITION | LANGUAGE | LIBRARY_COMMENT | CREATOR
+  "l1" | " export function f(n) { return n + 1 } export const pi = 3; export default 7 " | "JAVASCRIPT" | "c" | "root@%"
+  "l3" | " export const three = 3 " | "JAVASCRIPT" | "" | "root@%"
+> SELECT ROUTINE_NAME, ROUTINE_TYPE, LIBRARY_NAME, LIBRARY_VERSION FROM information_schema.ROUTINE_LIBRARIES WHERE ROUTINE_SCHEMA = DATABASE() ORDER BY 1, 3
+  ROUTINE_NAME | ROUTINE_TYPE | LIBRARY_NAME | LIBRARY_VERSION
+  "u1" | "FUNCTION" | "l1" | NULL
+  "u1" | "FUNCTION" | "l3" | NULL
+> ALTER LIBRARY l1 COMMENT 'other'
+> ALTER FUNCTION u1 COMMENT 'uses' LANGUAGE JAVASCRIPT USING (l1)
+> SELECT u1(1)
+error 6113
+> ALTER FUNCTION u1 USING (l1, l3 AS three)
+> SELECT u1(1)
+  u1(1)
+  "240"
+> DROP LIBRARY l1
+> SELECT u1(1)
+error 6113
+> CREATE LIBRARY l1 LANGUAGE JAVASCRIPT AS $$ export function f(n) { return n + 2 } export const pi = 4; export default 7 $$
+> SELECT u1(1)
+  u1(1)
+  "350"
+> DROP LIBRARY l2
+error 1305
+> DROP LIBRARY l2
+error 1305
+> DROP LIBRARY IF EXISTS l2
+> SHOW LIBRARY STATUS LIKE 'nix'
+  Db | Name | Language | Creator | Modified | Created | Comment
+> PREPARE s1 FROM 'CREATE LIBRARY l4 LANGUAGE JAVASCRIPT AS $$ export const x = 4 $$'
+> PREPARE s2 FROM 'DROP LIBRARY l4'
+> EXECUTE s1
+> EXECUTE s2
+> EXECUTE s1
+> CREATE PROCEDURE lp() BEGIN DROP LIBRARY l4; CREATE LIBRARY l4 LANGUAGE JAVASCRIPT AS $$ export const x = 5 $$; ALTER LIBRARY l4 COMMENT 'by lp'; SHOW CREATE LIBRARY l4; END
+> CALL lp()
+  Library | sql_mode | Create Library
+  "l4" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE LIBRARY `l4`\n    COMMENT 'by lp'\n    LANGUAGE JAVASCRIPT\nAS $$ export const x = 5 $$"
+> CREATE FUNCTION d1() RETURNS VARCHAR(20) LANGUAGE JAVASCRIPT USING (l4 AS q) AS $x$ return "$$" + q.x $x$
+> SELECT d1()
+  d1()
+  "$$5"
+> SHOW CREATE LIBRARY l4
+  Library | sql_mode | Create Library
+  "l4" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE LIBRARY `l4`\n    COMMENT 'by lp'\n    LANGUAGE JAVASCRIPT\nAS $$ export const x = 5 $$"
+> SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = 'd1'
+  ROUTINE_DEFINITION
+  " return \"$$\" + q.x "
+> ALTER FUNCTION d1 USING ()
+> SHOW CREATE FUNCTION d1
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "d1" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` FUNCTION `d1`() RETURNS varchar(20) CHARSET utf8mb4\n    LANGUAGE JAVASCRIPT\nAS $JAVASCRIPT$ return \"$$\" + q.x $JAVASCRIPT$" | "utf8mb4" | "utf8mb4_general_ci" | "utf8mb4_0900_ai_ci"
+> ALTER FUNCTION d1 USING (l4 q)
+> SELECT d1()
+  d1()
+  "$$5"
+> CREATE FUNCTION d2() RETURNS INT LANGUAGE JAVASCRIPT USING (l4) USING (l1) AS $$ return 1 $$
+error 1064
+> CREATE LIBRARY w LANGUAGE WASM AS $$ AAAA $$
+error 1235
+> CREATE FUNCTION d3(a VARCHAR(9)) RETURNS VARCHAR(20) DETERMINISTIC LANGUAGE JAVASCRIPT AS 'return "$$" + a'
+> SHOW CREATE FUNCTION d3
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "d3" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` FUNCTION `d3`(a VARCHAR(9)) RETURNS varchar(20) CHARSET utf8mb4\n    DETERMINISTIC\n    LANGUAGE JAVASCRIPT\nAS $JAVASCRIPT$return \"$$\" + a$JAVASCRIPT$" | "utf8mb4" | "utf8mb4_general_ci" | "utf8mb4_0900_ai_ci"

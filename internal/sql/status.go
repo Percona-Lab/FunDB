@@ -28,6 +28,7 @@ var counterNames = []string{
 	"Com_release_savepoint", "Com_rename_table", "Com_repair", "Com_replace", "Com_replace_select", "Com_resignal", "Com_revoke",
 	"Com_rollback", "Com_rollback_to_savepoint", "Com_savepoint", "Com_select", "Com_set_option", "Com_signal", "Com_stmt_execute",
 	"Com_stmt_prepare", "Com_truncate", "Com_unlock_tables", "Com_update", "Com_update_multi",
+	"Com_xa_commit", "Com_xa_end", "Com_xa_prepare", "Com_xa_recover", "Com_xa_rollback", "Com_xa_start",
 	"Connections", "Fundb_conflicts", "Fundb_event_errors", "Fundb_events", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
 }
 
@@ -218,6 +219,8 @@ func customKind(verb, object string) string {
 		return verb + "_tables"
 	case "set":
 		return "set_option"
+	case "xa":
+		return "xa_" + object
 	case "create", "drop", "alter":
 		return verb + "_" + strings.ToLower(object)
 	}
@@ -265,7 +268,9 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 		number("Fundb_column_decompressions", packed.Unpacked)
 		s.longStatus(number)
 		s.largeStatus(number)
+		s.preparedStatus(number)
 	}
+	scriptStatus(number)
 	slices.SortFunc(rows, func(a, b store.Row) int { return strings.Compare(a[0].S, b[0].S) })
 	return rows
 }

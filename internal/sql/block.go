@@ -82,6 +82,7 @@ type block struct {
 	rough bool
 	// parallel tells that rows may be computed in any order and at once.
 	parallel bool
+	scripts  []*store.Routine // functions in JavaScript that its expressions call
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 	// counted tells that the number of rows of the only table is all it takes.
@@ -896,7 +897,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	for _, o := range b.out {
 		o.field = b.fieldOf(o)
 	}
-	b.parallel = steady(x)
+	b.parallel, b.scripts = s.steady(x)
 	if !b.grouped && b.windows == nil && b.having != nil {
 		conds = append(conds, conditionsOf(b.having.areas)...)
 	}
@@ -986,6 +987,9 @@ func (b *block) join(conds []*cond, fixed bool) {
 		}
 		b.follow(e, plan)
 		b.estimate, b.cost = e.result(plan.rows, wanted), plan.cost(1)
+		if len(b.scripts) > 0 {
+			b.cost += b.scriptCost(e, plan.rows)
+		}
 	}
 	b.assign(conds, e.classes)
 	for _, src := range b.sources {

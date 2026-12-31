@@ -259,7 +259,7 @@ func (x *execution) withKey(t *store.Table, cols []int, key []store.Value, limit
 		}
 	}
 	ix, found := t.Leading(cols)
-	o := store.ScanOptions{Locking: true, Limit: limit}
+	o := store.ScanOptions{Locking: true, Firm: true, Limit: limit}
 	r := t.ScanRange(ix, vals, nil, nil)
 	if !found {
 		r, o.Limit = t.ScanRange(nil, nil, nil, nil), 0

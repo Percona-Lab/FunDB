@@ -70,6 +70,7 @@ func (d *DB) update(fn func(*Txn) error) error {
 // old definition of a table and write cannot commit any more. DDL statements
 // exclude each other.
 func (d *DB) ddl(fn func(*Txn, *Catalog) error) error {
+	var since, held time.Time // for prepared transactions
 	for {
 		err := d.ddlNow(fn)
 		if !errors.Is(err, errTableBusy) {
@@ -77,6 +78,22 @@ func (d *DB) ddl(fn func(*Txn, *Catalog) error) error {
 		}
 		if d.helpLarge(err) {
 			continue
+		}
+		var prepared preparedBusy
+		if errors.As(err, &prepared) {
+			now := time.Now()
+			if since.IsZero() {
+				since = now
+			}
+			if d.patience != nil && now.Sub(since) >= d.patience() {
+				return ErrLockTimeout
+			}
+			if now.Sub(held) > holdEvery && prepared.table != 0 {
+				held = now
+				if err := d.holdTable(prepared.table); err != nil {
+					return err
+				}
+			}
 		}
 		if err := d.pause(ddlWait); err != nil {
 			return err
@@ -120,6 +137,9 @@ func (d *DB) ddlNow(fn func(*Txn, *Catalog) error) error {
 		}
 		if !t.steps {
 			if err := t.disturbs(c); err != nil {
+				return err
+			}
+			if err := t.disturbsPrepared(c); err != nil {
 				return err
 			}
 		}
@@ -480,6 +500,9 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		cur := c.Table(schema, name)
 		if cur == nil {
 			return ErrNoTable
+		}
+		if err := t.freeOfPrepared(c, cur); err != nil {
+			return err
 		}
 		ch, err := fn(cur)
 		if err != nil {
@@ -996,6 +1019,7 @@ func (d *DB) dropIndex(schema, name string, tableID int64, index string) error {
 		if ix == nil {
 			return ErrNoIndex
 		}
+		t.harmless = ix.State == IndexBuilding // see finishing.replay
 		before := def.Bound(schema, name)
 		same := func(x *Index) bool { return x == ix }
 		def.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), same)

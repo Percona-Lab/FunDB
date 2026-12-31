@@ -35,8 +35,12 @@ func customStatement(run func(*Session, bool) (*mysql.Result, error)) *custom {
 // parseCustom parses statements about stored programs. It returns nil if text
 // is none, and else how much of the text the statement takes.
 func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
+	if at := len(text) - len(fromComment(text)); at > 0 && strings.HasPrefix(strings.TrimSpace(text), scriptComment) {
+		st, _, err = s.parseCustom(fromComment(text))
+		return st, len(text), err
+	}
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PROMOTE", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT") {
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PROMOTE", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT", "XA") {
 		return nil, 0, nil
 	}
 	p := newSpParser(s, text)
@@ -53,6 +57,9 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 func (p *spParser) custom() *custom {
 	start := p.i
 	t := p.next()
+	if t.is("XA") {
+		return p.xaStatement()
+	}
 	if c := p.location(t); c != nil {
 		return c
 	}
@@ -87,6 +94,9 @@ func (p *spParser) custom() *custom {
 	case t.is("CREATE"):
 		definer := p.definer()
 		kind := strings.ToUpper(p.next().text)
+		if kind == store.Library && p.at(-2).is("CREATE") {
+			return p.libraryStatement("CREATE")
+		}
 		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
 			return nil
 		}
@@ -98,6 +108,11 @@ func (p *spParser) custom() *custom {
 			return p.createTrigger(definer, quiet)
 		}
 		return p.createRoutine(kind, definer, quiet)
+	case t.isOne("DROP", "ALTER") && p.peek().is(store.Library):
+		p.i++
+		return p.libraryStatement(strings.ToUpper(t.text))
+	case t.is("SHOW") && p.accept(store.Library):
+		return p.showLibraries()
 	case t.is("DROP"):
 		kind := strings.ToUpper(p.next().text)
 		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
@@ -129,7 +144,7 @@ func (p *spParser) custom() *custom {
 			return nil
 		}
 		schema, name := p.qualified()
-		var given store.Routine
+		var given characteristics
 		p.characteristics(&given)
 		p.end()
 		c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
@@ -144,9 +159,26 @@ func (p *spParser) custom() *custom {
 			if old == nil {
 				return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, schema+"."+name)
 			}
+			if given.changed && given.Language != old.Language {
+				s.note("Error", erNoLanguage, "Altering the language of an existing routine is not possible.")
+				s.note("Error", 1334, "Failed to ALTER "+kind+" "+schema+"."+name)
+				return nil, mysql.NewError(erNoLanguage, "Altering the language of an existing routine is not possible.")
+			}
+			if err := s.mayAlter(old); err != nil {
+				return nil, err
+			}
 			def := *old
 			def.Altered = s.now().UTC().Truncate(time.Second)
-			if given.Characteristics != "" {
+			if given.Libraries != nil {
+				if old.Language == "" {
+					return nil, errSQLLibraries
+				}
+				if err := s.mayUse(s.accessIn(c), given.Libraries); err != nil {
+					return nil, err
+				}
+				def.Libraries = given.Libraries
+			}
+			if given.Routine.Characteristics != "" {
 				if given.Access != "" {
 					def.Access = given.Access
 				}
@@ -166,6 +198,9 @@ func (p *spParser) custom() *custom {
 			return nil
 		}
 		kind := strings.ToUpper(p.next().text)
+		if kind == store.Library {
+			return p.libraryStatement("SHOW")
+		}
 		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
 			return nil
 		}
@@ -209,8 +244,15 @@ func (p *spParser) end() {
 	}
 }
 
-// characteristics reads what stands between the parameters and the body.
-func (p *spParser) characteristics(r *store.Routine) {
+// characteristics are what stands between the parameters and the body.
+type characteristics struct {
+	store.Routine
+	changed bool // LANGUAGE was given
+}
+
+var errSQLLibraries = mysql.NewError(6433, "Libraries are not supported for SQL.")
+
+func (p *spParser) characteristics(r *characteristics) {
 	start := p.peek().at
 	for {
 		switch {
@@ -219,7 +261,13 @@ func (p *spParser) characteristics(r *store.Routine) {
 				p.failWith(3511, "Comment for routine '"+r.Comment+"' is too long (max = 65535)")
 			}
 		case p.accept("LANGUAGE"):
-			p.expect("SQL")
+			r.Language, r.changed = p.language(), true
+		case p.accept("USING"):
+			if r.Libraries != nil {
+				p.i--
+				p.failWith(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; Multiple USING clauses are not supported near '"+p.text[p.peek().at:]+"' at line 1")
+			}
+			r.Libraries = p.using(r.Kind == "")
 		case p.accept("NOT", "DETERMINISTIC"):
 			r.Deterministic = false
 		case p.accept("DETERMINISTIC"):
@@ -240,7 +288,7 @@ func (p *spParser) characteristics(r *store.Routine) {
 			}
 			r.Security = strings.ToUpper(t.text)
 		default:
-			r.Characteristics = strings.TrimSpace(p.text[start:p.peek().at])
+			r.Routine.Characteristics = strings.TrimSpace(p.text[start:p.peek().at])
 			return
 		}
 	}
@@ -454,7 +502,14 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 			}
 		}
 	}
-	p.characteristics(&def)
+	given := characteristics{Routine: def}
+	p.characteristics(&given)
+	if def = given.Routine; def.Language != "" {
+		return p.createScript(def, quiet)
+	}
+	if def.Libraries != nil {
+		p.fail(errSQLLibraries)
+	}
 	def.Body = p.body()
 	c := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
 		a, err := s.rights()
@@ -467,18 +522,7 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 		def.Mode = s.modeText()
 		def.Created = s.now().UTC().Truncate(time.Second)
 		def.Altered = def.Created
-		err = s.db.PutRoutine(def, false, s.replacing, s.acting.name)
-		switch {
-		case errors.Is(err, store.ErrRoutineExists):
-			exists := mysql.NewDefaultError(mysql.ER_SP_ALREADY_EXISTS, kind, name)
-			if !quiet {
-				return nil, exists
-			}
-			s.note("Note", exists.Code, exists.Message)
-		case err != nil:
-			return nil, ddlError(err, schema, name)
-		}
-		return ok(0, 0), nil
+		return s.putRoutine(def, quiet)
 	})
 	c.kind, c.create, c.ddl = kind, true, true
 	return c
@@ -636,6 +680,9 @@ func definerText(definer string) string {
 }
 
 func routineText(r *store.Routine) string {
+	if r.Kind == store.Library {
+		return libraryText(r)
+	}
 	text := "CREATE " + definerText(r.Definer) + " " + r.Kind + " " + quoteName(r.Name) + "(" + r.Params + ")"
 	if r.Returns != "" {
 		text += " RETURNS " + r.Returns
@@ -650,8 +697,17 @@ func routineText(r *store.Routine) string {
 	if r.Security == "INVOKER" {
 		text += "    SQL SECURITY INVOKER\n"
 	}
+	if r.Language != "" {
+		text += "    LANGUAGE " + r.Language + "\n"
+	}
 	if r.Comment != "" {
 		text += "    COMMENT " + quoteText(r.Comment) + "\n"
+	}
+	if len(r.Libraries) > 0 {
+		text += "    " + usingText(r.Libraries) + "\n"
+	}
+	if r.Language != "" {
+		return text + "AS " + dollared(r.Language, r.Body)
 	}
 	return text + r.Body
 }
@@ -691,6 +747,9 @@ func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Re
 		text = routineText(r)
 	}
 	title := kind[:1] + strings.ToLower(kind[1:])
+	if kind == store.Library {
+		return s.list(fixed(title+" sql_mode Create", []store.Row{listed(r.Name, r.Mode, text)}).rename(2, "Create "+title), x, nil, binary)
+	}
 	l := fixed(title+" sql_mode Create character_set_client collation_connection Database", []store.Row{
 		listed(r.Name, r.Mode, text, charsetName, cmp.Or(r.Collation, collationName), collationName)})
 	return s.list(l.rename(2, "Create "+title).rename(5, "Database Collation"), x, nil, binary)
@@ -698,11 +757,11 @@ func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Re
 
 func clockText(t time.Time) string { return t.Format("2006-01-02 15:04:05.00") }
 
-// routinesOf lists routines by schema and name.
+// routinesOf lists routines by schema and name. Libraries are listed only by kind.
 func routinesOf(c *store.Catalog, kind string) (out []*store.Routine) {
 	for _, s := range c.Schemas {
 		for _, r := range s.Routines {
-			if kind == "" || r.Kind == kind {
+			if kind == "" && r.Kind != store.Library || r.Kind == kind {
 				out = append(out, r)
 			}
 		}
@@ -713,12 +772,19 @@ func routinesOf(c *store.Catalog, kind string) (out []*store.Routine) {
 	return out
 }
 
-func routineStatus(c *store.Catalog, kind string) *listing {
+func routineStatus(c *store.Catalog, kind string, mode store.Compat) *listing {
 	var rows []store.Row
 	for _, r := range routinesOf(c, kind) {
 		rows = append(rows, listed(r.Schema, r.Name, kind, r.Definer, timeOf(r.Altered), timeOf(r.Created), r.Security, r.Comment, charsetName, cmp.Or(r.Collation, collationName), collationName))
 	}
-	return fixed("Db Name Type Definer Modified Created Security_type Comment character_set_client collation_connection Database", rows).rename(10, "Database Collation")
+	columns, last := "Db Name Type Definer Modified Created Security_type Comment character_set_client collation_connection Database", 10
+	if mode == store.MySQL97 {
+		columns, last = strings.Replace(columns, "Type", "Type Language", 1), 11
+		for i, r := range routinesOf(c, kind) {
+			rows[i] = slices.Insert(rows[i], 3, store.StringValue(cmp.Or(r.Language, "SQL")))
+		}
+	}
+	return fixed(columns, rows).rename(last, "Database Collation")
 }
 
 func timeOf(t time.Time) store.Value { return store.DatetimeValue(t, 0) }
@@ -808,7 +874,11 @@ func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Ro
 			}
 		}
 		row := append([]any{r.Name, catalog, r.Schema, r.Name, r.Kind}, returns...)
-		row = append(row, full, "SQL", routineBody(r), nil, "SQL", "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
+		body := "SQL"
+		if r.Language != "" {
+			body = "EXTERNAL"
+		}
+		row = append(row, full, body, routineBody(r), nil, languageOf(r), "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
 			r.Mode, r.Comment, r.Definer, charsetName, cmp.Or(r.Collation, collationName), collationName)
 		rows = append(rows, listed(row...))
 	}

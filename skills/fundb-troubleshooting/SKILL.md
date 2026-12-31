@@ -16,6 +16,7 @@ Without it, use the SQL below through any MySQL client. The tables with statisti
 ```sql
 SHOW FULL PROCESSLIST;                                                     -- "Waiting for row lock" in State
 SELECT * FROM information_schema.FUNDB_LOCK_WAITS ORDER BY WAIT_MS DESC;   -- who blocks whom
+SELECT * FROM information_schema.FUNDB_PREPARED_TRANSACTIONS;              -- XA transactions that hold locks until somebody finishes them
 ```
 
 ```sql

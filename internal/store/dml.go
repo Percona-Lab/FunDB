@@ -111,6 +111,8 @@ type ScanOptions struct {
 	Reverse bool
 	// All tells that the caller needs all rows, which can share memory then.
 	All bool
+	// Firm tells that the statement would not have been allowed if there were other rows.
+	Firm bool
 	// Limit is the most entries to read, 0 for all.
 	Limit int
 	// Partial tells that the caller may stop early, so that FoundationDB
@@ -330,7 +332,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 		return rows
 	}
 	if o.Locking && !o.Skip {
-		rows.span = &span{}
+		rows.span = &span{firm: o.Firm}
 		t.relyOn(rows.span)
 	}
 	if o.Once {

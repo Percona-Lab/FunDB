@@ -197,6 +197,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
 | `(ks, "u", ...)` | changes of [large transactions](#large-transactions) on their way to where they belong, and a list of these transactions |
+| `(ks, "t", ...)` | [prepared XA transactions](#prepared-xa-transactions) |
 | `(ks, "s", name)` | a place in [S3 storage](operations.md#s3-storage) that `CREATE SERVER` made, JSON |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
@@ -621,6 +622,49 @@ it never reads the usual place at an older version than the changes aside (`inte
 **The speed of moving** follows its effect, as for [other work in the background](#snapshots-and-branches): it slows down when reads take longer than without it. If somebody waits for the end, such as an `ALTER TABLE` or the next large transaction on the same table, they
 help, at full speed.
 
+### Prepared XA transactions
+
+After [`XA PREPARE`](operations.md#xa-transactions) a transaction has to be able to commit for any length of time, although a transaction of FoundationDB lives for 5 seconds. So FunDB stores it and protects by itself what it relies on (`internal/store/prepared.go`, `preparedlocks.go`).
+
+**Prepare** is one transaction of FoundationDB. It has the read conflicts of the XA transaction, so it fails if somebody has changed what was read, exactly as `COMMIT` would. Instead of the changes it writes a record with them, and the locks: the keys of changed rows and index entries and of rows
+read `FOR UPDATE` are exclusive; what `SERIALIZABLE`, foreign keys and `FOR SHARE` rely on is shared. Unique keys need nothing special, since the entry is one of the keys.
+
+**Others** meet the locks in two ways:
+
+* Each server has all of them in memory. At the end of a statement that writes or locks, it reads the list of events since the last time, one short range that is mostly empty, and looks whether one of its keys is locked. If so, the statement waits, as for any row lock, and then runs again.
+* A transaction may be prepared between that look and the commit of the other. For this case each lock is also a write conflict on a shadow of the key, `(ks, "t", "c", key)`, and those who commit have a read conflict on the shadows of what they change. No such key is ever stored. FoundationDB then lets
+  only one of the two succeed, and the other starts over.
+
+**Commit** is an ordinary transaction that applies the record and removes it with its locks, at once. The counts of rows, the [history](#long-transactions) and the binary log get what any transaction gives them. A large one takes the [steps of large transactions](#large-transactions).
+
+**Definitions.** The record names tables by id. `ALTER TABLE`, `DROP TABLE` and the like wait until no prepared transaction uses their table. If there is always one, they announce themselves: for half a second in every five, new ones for that table have to wait.
+
+**What it costs others.** Whether XA is in use is a mark in the definitions, which every statement compares anyway. Without the mark nothing of all this happens. The first `XA START` sets it, in the way of an `ALTER TABLE`: transactions that began without it cannot commit. After 10 minutes without use a server removes it.
+
+Processor time of the FunDB server for one transaction that changes a row and adds one, and for a point select, 8 connections, 12/31/2026. The servers ran at the same time on one machine that had other work, so times say more than transactions per second:
+
+| | Before there was XA | XA not in use | In use | 1,000 prepared |
+|---|---:|---:|---:|---:|
+| Ordinary transaction | 1.44 ms | 1.43 ms | 1.75 ms | 1.9 to 2.2 ms |
+| `XA COMMIT ... ONE PHASE` | | | 2.3 ms | 2.5 to 2.8 ms |
+| `XA PREPARE`, then `XA COMMIT` | | | 5.3 ms | 5.5 to 5.8 ms |
+| Point select | 0.48 ms | 0.48 ms | 0.51 ms | 0.49 ms |
+
+The first two columns are from other runs than the last two, in which the version without XA needed 1.54 ms and 0.52 ms. So an ordinary transaction costs an eighth more while XA is in use. An XA transaction in two phases takes three times as long as an ordinary one, because it is two
+transactions of FoundationDB and has more statements. MySQL 9.7 reached between a quarter and a fifth of its ordinary transactions with it, on the same machine. `bench/xa` is the program.
+
+| Key | Content |
+|---|---|
+| `(ks, "t", "o")`, `(ks, "t", "u")` | the mark, and when XA was used last |
+| `(ks, "t", "x", global part, branch)` | the id of a prepared transaction; the format does not tell them apart, as in MySQL |
+| `(ks, "t", "p", id)` | its record: XID, user, time, tables, sizes |
+| `(ks, "t", "d", id, n)`, `(ks, "t", "l", id, n)` | parts of its changes and of its locks |
+| `(ks, "t", "t", table, id)` | which tables it uses |
+| `(ks, "t", "e", version)` | event: something was prepared or finished |
+| `(ks, "t", "b", id)` | that a transaction whose parts are being stored may go on |
+
+More than 20,000 changed keys do not get a lock each: neighbours are locked together with the gap between them.
+
 
 ## Queries
 
@@ -789,7 +833,7 @@ flowchart LR
   the data need such exchanges; FunDB would need them only if several servers worked on one query.
 
 These run on one core: queries that lock rows, queries that can stop early at a `LIMIT` because an index has the
-right order, subqueries that run per row, and expressions whose order matters, such as stored functions and `@a := @a + 1`.
+right order, subqueries that run per row, and expressions whose order matters, such as stored functions, except deterministic ones in [JavaScript](#javascript), and `@a := @a + 1`.
 A transaction that has changed something reads through one client thread, because only that one sees the changes.
 
 ### Measuring plans
@@ -1026,6 +1070,44 @@ the record, and run the event again if it was not marked. A server that was only
 way. When it comes, a server loads the tenant, which stays a minute after its last execution.
 
 **Time.** The next time is computed from the last one it was due and not from when it ran, so there is no drift. An execution may begin before another one of the same event has ended, as in MySQL.
+
+### JavaScript
+
+[Routines in JavaScript](operations.md#javascript) run in [QuickJS-ng](https://github.com/quickjs-ng/quickjs), compiled to WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) translates to machine code inside the server. Both are free (MIT, Apache 2.0) and need no C compiler.
+The WebAssembly file is part of the program, 1.1 MB.
+
+**Why this one.** The engine must not be able to harm the server, must stop when it is told to, must have a limit for its memory that the server can count, and should be fast. Measured on 12/31/2026, in microseconds per call on one core of a busy machine:
+
+| | QuickJS in wazero | goja | QuickJS translated to Go (`modernc.org/quickjs`) |
+|---|---:|---:|---:|
+| `return a + 1` | 0.16 | 0.19 | 2.3 |
+| a loop of 100,000 steps | 7,700 | 16,200 | 4,800 |
+| recursion, `fib(20)` | 1,570 | 2,000 | 1,400 |
+| three functions of strings | 10 | 8 | 8 |
+| `JSON.parse` and `stringify` | 8 | 5 | 7 |
+| Limit of memory | the instance's own | none | in the process |
+| A mistake in the engine | stays in the instance | is one in Go | can overwrite memory of the server |
+
+An engine in Go like goja shares the heap of the server, and nothing can say how much a script has of it, so one script could end the server. V8, which Percona Server has, needs C++ and a part of the process that is as large as FunDB.
+
+**Contexts.** An instance has its own memory, beginning with 1.3 MB, and takes about a millisecond to make. A session keeps one per account with whose rights its scripts run, so accounts never see each other's `globalThis`. The first script of a process costs 0.1 to 0.5 seconds, for the translation.
+Values go in and out as bytes in one buffer per call. The engine asks every some thousand steps whether to stop; loops within built-in functions of arrays and calculations with large integers count as well, for which QuickJS has a small patch.
+
+**All cores.** Workers of a [parallel query](#parallel-execution) call deterministic functions in contexts of their own, which are dropped after the statement. Whether a query becomes parallel depends on its cost, so the server measures one of 16 calls and remembers the average for each routine.
+
+**Speed** against Percona Server 9.7.4 on the same machine, 100,000 rows, seconds per query, median of 5 (12/31/2026, 16 cores, other work on them):
+
+| For each row | FunDB, deterministic | FunDB, one core | Percona Server | The same in SQL, FunDB | The same in SQL, Percona Server |
+|---|---:|---:|---:|---:|---:|
+| `return a + 1` | 0.05 | 0.18 | 0.41 | 0.66 | 0.20 |
+| three functions of strings | 0.06 | 0.36 | 0.57 | 1.10 | 0.31 |
+| `JSON.parse` and `stringify` | 0.14 | 1.1 | 0.68 | | |
+| a loop of 1,000 steps | 0.80 | over 5 | 2.2 | | |
+| `fib(20)`, for 2,000 rows only | 0.66 | 3.3 | 0.15 | | |
+
+Percona Server runs a query on one core. Calls are cheaper in FunDB, also than those of functions in SQL. Calculations take longer, because V8 compiles what runs often: `fib(20)` 20 times as long on one core.
+
+**The binary log** has routines in a comment that only FunDB reads. MySQL parses the text of every statement that it applies, so a comment on its own would be an empty query, and a `DO 0` before it makes it a statement without effect. `*/` in the body gets a backslash, which is taken out again.
 
 ## Accounts and privileges
 
@@ -1359,6 +1441,7 @@ FunDB and a MySQL server and compare rows, column types and final table contents
 `test/script_test.go` runs the scripts in `test/testdata` and compares every
 outcome with the one recorded from MySQL 9.7, MySQL 8.0 or MariaDB 13.1, whichever the [compatibility mode](compatibility.md) follows. `test/lock_test.go` plays scenarios with several
 sessions. `test/branch_test.go` changes an instance and its branches at random and compares each with a full copy that got the same statements, and
-takes snapshots while sessions move amounts between accounts, whose sum has to be right in each. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
+takes snapshots while sessions move amounts between accounts, whose sum has to be right in each. `test/xa_test.go` has a small coordinator of [XA transactions](#prepared-xa-transactions) that moves money between two databases, FunDB and MySQL too, breaks off at any step and recovers; `scripts/xa-crash.sh` does so
+with separate processes of the coordinator, FunDB and FoundationDB that it kills with `kill -9` at random. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
 [test/regression](../test/regression/README.md) runs all of it together with benchmarks. The
 [developer guide](development.md#tests) has the details.

@@ -174,7 +174,7 @@ func (g ground) condition(r *rand.Rand, col, other string) string {
 func usesPlaces(t *testing.T, q querier, query string) bool {
 	t.Helper()
 	return slices.ContainsFunc(rows(t, q, "EXPLAIN "+query), func(row string) bool {
-		return strings.Contains(row, "|range|") && strings.Contains(row, "|34|") || strings.Contains(row, "Using spatial index")
+		return strings.Contains(row, "|range|") && strings.Contains(row, "|34|") || strings.Contains(row, "Using spatial index") || strings.Contains(row, "Spatial index search")
 	})
 }
 

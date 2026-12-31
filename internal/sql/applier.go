@@ -40,12 +40,13 @@ type applier struct {
 	number   uint32 // the server_id of FunDB
 
 	// Of the transaction that is being read.
-	gtid   string // "" if it has none
-	inside bool   // it has begun
-	skip   int    // changes that were applied already
-	drop   bool   // sql_replica_skip_counter covers it, or it comes from here
-	missed bool   // something was not applied because of drop
-	own    bool   // it is one of FunDB that the source has replicated
+	gtid   string     // "" if it has none
+	inside bool       // it has begun
+	branch *store.XID // it is one of XA, and not prepared yet
+	skip   int        // changes that were applied already
+	drop   bool       // sql_replica_skip_counter covers it, or it comes from here
+	missed bool       // something was not applied because of drop
+	own    bool       // it is one of FunDB that the source has replicated
 	origin *store.Origin
 	server uint32 // where it was executed first
 	seen   int    // changes so far
@@ -151,6 +152,7 @@ func (a *applier) follow() error {
 	a.channel.Position = pos
 	a.group, a.ends, a.size, a.tail = nil, nil, 0, 0
 	a.gtid, a.inside, a.seen, a.skip, a.drop, a.missed = "", false, 0, pos.Rows, false, false
+	a.branch = nil
 	a.file = pos.File
 
 	c, config, password, err := a.connect()
@@ -271,7 +273,7 @@ func (a *applier) follow() error {
 		if err := a.take(e); err != nil {
 			return err
 		}
-		if a.size >= partBytes || len(a.ends) > 0 && !a.inside && (a.size >= groupBytes || time.Since(a.since) > groupTime) {
+		if a.branch == nil && a.size >= partBytes || len(a.ends) > 0 && !a.inside && (a.size >= groupBytes || time.Since(a.since) > groupTime) {
 			if err := a.apply(false); err != nil {
 				return err
 			}
@@ -302,6 +304,11 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 		if a.inside {
 			return applyError{errors.New("a transaction of the source begins before the last one has ended")}
 		}
+		if m, ok := x.(*replication.MariadbGTIDEvent); ok && m.Flags&mariaPrepares != 0 {
+			if err := a.apply(false); err != nil {
+				return err
+			}
+		}
 		a.begin()
 		a.server = h.ServerID
 		if a.own = h.ServerID == a.number; a.own {
@@ -325,6 +332,9 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 		a.gtid = next.String()
 		if m, ok := x.(*replication.MariadbGTIDEvent); ok {
 			a.inside = !m.IsStandalone()
+			if m.Flags&mariaPrepares != 0 {
+				a.branch = &store.XID{Format: -1} // the event about the end has it
+			}
 		}
 		a.say(func(s *store.ReplicaStatus) { s.Received = a.gtid })
 	case *replication.RowsEvent:
@@ -335,7 +345,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 			if err := a.take(inner); err != nil {
 				return err
 			}
-			if a.size >= partBytes {
+			if a.branch == nil && a.size >= partBytes {
 				if err := a.apply(false); err != nil {
 					return err
 				}
@@ -354,7 +364,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 				a.mu.Unlock()
 			}
 		case replication.XA_PREPARE_LOG_EVENT:
-			return applyError{errors.New("the source uses XA transactions, which FunDB does not support")}
+			return a.xaPrepared(h, x.Data)
 		case replication.INTVAR_EVENT, replication.RAND_EVENT, replication.USER_VAR_EVENT:
 			return applyError{errors.New("the source logs statements; it needs binlog_format=ROW")}
 		}
@@ -477,8 +487,11 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 		a.end(h)
 		return nil
 	}
+	if xaQuery.MatchString(text) {
+		return a.xaEvent(h, text)
+	}
 	schema := string(e.Schema)
-	if a.inside && a.flavor != mysql.MariaDBFlavor && !rowsFollow.MatchString(text) || strings.HasPrefix(strings.ToUpper(text), "XA ") {
+	if a.inside && a.flavor != mysql.MariaDBFlavor && !rowsFollow.MatchString(text) {
 		if notReplicated.MatchString(text) {
 			return nil // SAVEPOINT
 		}
@@ -766,7 +779,7 @@ func (a *applier) commit(to store.ReplicaPosition, fn func(*store.Txn) error) er
 // much that it has to be applied in parts.
 func (a *applier) apply(idle bool) error {
 	keep := 0
-	if a.inside && a.tail < partBytes {
+	if a.inside && (a.tail < partBytes || a.branch != nil) {
 		keep = len(a.group)
 		if n := len(a.ends); n > 0 {
 			keep -= a.ends[n-1].changes

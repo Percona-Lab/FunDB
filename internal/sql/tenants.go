@@ -246,6 +246,8 @@ func tenantError(err error, name string) error {
 		text = "Another tenant has this user"
 	case errors.Is(err, store.ErrTenantHasSnapshots):
 		text = "Tenant '" + name + "' has branches; drop them first"
+	case errors.Is(err, store.ErrTenantPrepared):
+		text = "Tenant '" + name + "' has prepared transactions; XA RECOVER lists them there. Commit them or roll them back first"
 	case errors.Is(err, store.ErrTenantClosed):
 		text = "Tenant '" + name + "' has been dropped"
 	default:

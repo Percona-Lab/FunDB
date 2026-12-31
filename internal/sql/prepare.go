@@ -70,7 +70,7 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
 		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 	case *custom:
-		if x.kind != eventKind || !x.ddl {
+		if x.kind != store.Library && (x.kind != eventKind || !x.ddl) {
 			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 		}
 	}
@@ -165,6 +165,7 @@ type lexer struct {
 	at   int
 	mode pmysql.SQLMode // for quotes
 	own  bool           // see what is in comments for FunDB
+	body bool           // a string between dollar signs may come, as after AS
 }
 
 func isWord(c byte) bool {
@@ -189,6 +190,12 @@ func (l *lexer) quoted(q byte) {
 }
 
 func (l *lexer) next() token {
+	t := l.plain()
+	l.body = t.is("AS")
+	return t
+}
+
+func (l *lexer) plain() token {
 	s := l.text
 	for l.at < len(s) {
 		c := s[l.at]
@@ -229,6 +236,14 @@ func (l *lexer) next() token {
 				l.quoted(s[l.at])
 			}
 			return token{'v', s[start:l.at], start}
+		case c == '$' && l.body && dollars(rest) > 0:
+			n := dollars(rest)
+			if i := strings.Index(rest[n:], rest[:n]); i >= 0 {
+				l.at += i + 2*n
+			} else {
+				l.at = len(s)
+			}
+			return token{'s', s[start:l.at], start}
 		case isWord(c):
 			for l.at < len(s) && isWord(s[l.at]) {
 				l.at++

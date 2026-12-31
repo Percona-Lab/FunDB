@@ -27,7 +27,7 @@ error 1479
   "r" | "CREATE TABLE `r` (\n  `a` int NOT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  PRIMARY KEY (`a`),\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY RANGE (`a`)\n(PARTITION p0 VALUES LESS THAN (10) ENGINE = InnoDB,\n PARTITION p1 VALUES LESS THAN (20) ENGINE = InnoDB,\n PARTITION p2 VALUES LESS THAN (30) ENGINE = InnoDB,\n PARTITION p3 VALUES LESS THAN (100) ENGINE = InnoDB,\n PARTITION pm VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */"
 > analyze table r
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "status" | "OK"
+  "test.r" | "analyze" | "status" | "OK"
 > select partition_name, partition_description, table_rows from information_schema.partitions where table_schema = database() and table_name = 'r' order by partition_ordinal_position, subpartition_ordinal_position
   PARTITION_NAME | PARTITION_DESCRIPTION | TABLE_ROWS
   "p0" | "10" | "2"
@@ -122,40 +122,40 @@ error 1492
 error 1507
 > alter table r analyze partition pm
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "status" | "OK"
+  "test.r" | "analyze" | "status" | "OK"
 > alter table r analyze partition all
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "status" | "OK"
+  "test.r" | "analyze" | "status" | "OK"
 > alter table r analyze partition px
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "Error" | "Error in list of partitions to fundb_script.r"
-  "fundb_script.r" | "analyze" | "status" | "Operation failed"
+  "test.r" | "analyze" | "Error" | "Error in list of partitions to test.r"
+  "test.r" | "analyze" | "status" | "Operation failed"
 > alter table r check partition pm
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "check" | "status" | "OK"
+  "test.r" | "check" | "status" | "OK"
 > alter table r check partition all
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "check" | "status" | "OK"
+  "test.r" | "check" | "status" | "OK"
 > alter table r optimize partition pm
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "optimize" | "note" | "Table does not support optimize on partitions. All partitions will be rebuilt and analyzed."
-  "fundb_script.r" | "optimize" | "status" | "OK"
+  "test.r" | "optimize" | "note" | "Table does not support optimize on partitions. All partitions will be rebuilt and analyzed."
+  "test.r" | "optimize" | "status" | "OK"
 > alter table r optimize partition all
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "optimize" | "note" | "Table does not support optimize on partitions. All partitions will be rebuilt and analyzed."
-  "fundb_script.r" | "optimize" | "status" | "OK"
+  "test.r" | "optimize" | "note" | "Table does not support optimize on partitions. All partitions will be rebuilt and analyzed."
+  "test.r" | "optimize" | "status" | "OK"
 > alter table r repair partition pm
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "repair" | "status" | "OK"
+  "test.r" | "repair" | "status" | "OK"
 > alter table r repair partition all
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "repair" | "status" | "OK"
+  "test.r" | "repair" | "status" | "OK"
 > analyze table r
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "status" | "OK"
+  "test.r" | "analyze" | "status" | "OK"
 > check table r
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "check" | "status" | "OK"
+  "test.r" | "check" | "status" | "OK"
 > alter table r remove partitioning
 > show create table r
   Table | Create Table
@@ -176,16 +176,16 @@ error 1505
 error 1505
 > alter table r analyze partition p3
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "analyze" | "Error" | "Partition management on a not partitioned table is not possible"
-  "fundb_script.r" | "analyze" | "status" | "Operation failed"
+  "test.r" | "analyze" | "Error" | "Partition management on a not partitioned table is not possible"
+  "test.r" | "analyze" | "status" | "Operation failed"
 > alter table r check partition p3
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "check" | "Error" | "Partition management on a not partitioned table is not possible"
-  "fundb_script.r" | "check" | "status" | "Operation failed"
+  "test.r" | "check" | "Error" | "Partition management on a not partitioned table is not possible"
+  "test.r" | "check" | "status" | "Operation failed"
 > alter table r optimize partition p3
   Table | Op | Msg_type | Msg_text
-  "fundb_script.r" | "optimize" | "Error" | "Partition management on a not partitioned table is not possible"
-  "fundb_script.r" | "optimize" | "status" | "Operation failed"
+  "test.r" | "optimize" | "Error" | "Partition management on a not partitioned table is not possible"
+  "test.r" | "optimize" | "status" | "Operation failed"
 > alter table r exchange partition p3 with table r
 error 1066
 > drop table r
@@ -237,7 +237,7 @@ error 1495
   "5" | "5"
 > analyze table h
   Table | Op | Msg_type | Msg_text
-  "fundb_script.h" | "analyze" | "status" | "OK"
+  "test.h" | "analyze" | "status" | "OK"
 > select partition_name, table_rows from information_schema.partitions where table_schema = database() and table_name = 'h' order by partition_ordinal_position, subpartition_ordinal_position
   PARTITION_NAME | TABLE_ROWS
   "p0" | "1"
@@ -438,9 +438,9 @@ error 1737
   a | b
 > alter table e check partition p0
   Table | Op | Msg_type | Msg_text
-  "fundb_script.e" | "check" | "error" | "Found a misplaced row in part 0 should be in part 1:\n a:15"
-  "fundb_script.e" | "check" | "error" | "Partition p0 returned error"
-  "fundb_script.e" | "check" | "error" | "Table upgrade required. Please do \"REPAIR TABLE `e`\" or dump/reload to fix it!"
+  "test.e" | "check" | "error" | "Found a misplaced row in part 0 should be in part 1:\n a:15"
+  "test.e" | "check" | "error" | "Partition p0 returned error"
+  "test.e" | "check" | "error" | "Table upgrade required. Please do \"REPAIR TABLE `e`\" or dump/reload to fix it!"
 > alter table e rebuild partition p0
 error 1863
 > select * from e order by a

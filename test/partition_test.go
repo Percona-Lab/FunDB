@@ -215,7 +215,7 @@ func testDivided(t *testing.T, d divided, r *rand.Rand, steps int) {
 			}
 			defer conn.Close()
 			exec(t, conn, "SET explain_format = TRADITIONAL")
-			if err := conn.QueryRowContext(t.Context(), "EXPLAIN SELECT * FROM t WHERE "+w).Scan(to...); err != nil {
+			if err := conn.QueryRowContext(t.Context(), "EXPLAIN FORMAT=TRADITIONAL SELECT * FROM t WHERE "+w).Scan(to...); err != nil {
 				t.Fatal(err)
 			}
 			if list.String == "" {

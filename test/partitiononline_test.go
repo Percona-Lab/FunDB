@@ -322,7 +322,7 @@ func TestPartitionsLostServer(t *testing.T) {
 	if results[2] != nil {
 		exec(t, c, statements[2])
 	}
-	for !strings.Contains(fmt.Sprint(rows(t, c, "EXPLAIN SELECT id FROM d.i WHERE n = 1000")), "ref") {
+	for !strings.Contains(fmt.Sprint(rows(t, c, "EXPLAIN FORMAT=TRADITIONAL SELECT id FROM d.i WHERE n = 1000")), "ref") {
 		if time.Sleep(200 * time.Millisecond); time.Since(begin) > time.Minute {
 			t.Fatal("the index is not built")
 		}

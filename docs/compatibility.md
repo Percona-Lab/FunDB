@@ -58,6 +58,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
 | Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
+| `xa_detach_on_prepare` | not there | `ON` |
 | `EXPLAIN` | a table with MariaDB's columns; MariaDB's `FORMAT=JSON`; `SHOW EXPLAIN FOR`; `EXPLAIN PARTITIONS` | MySQL's: a tree in `mysql9.7`, whose variable `explain_format` is `TREE`, and a table in `mysql8.0`; two versions of `FORMAT=JSON`; the table always has the column `partitions` |
 | `event_scheduler` | `OFF` until you turn it on; intervals keep their old `ENDS` in `ALTER EVENT ... EVERY` | `ON`; `EVERY` without `ENDS` removes it |
 | [Partitions](operations.md#partitions) | also `DEFAULT` partitions of `LIST` and `CONVERT PARTITION`; the word `PARTITION` can be left out; generated names and error numbers are MariaDB's | those of MySQL |
@@ -86,6 +87,32 @@ The differences from 9.7 are small. In `mysql8.0`:
 * `SELECT ... INTO OUTFILE` and `INTO DUMPFILE` write the same bytes as MySQL 9.7, with [more formats and S3](operations.md#exporting-data) on top. Where the clause has no place, FunDB always gives an error, while MySQL
   ignores it in `CREATE TABLE ... SELECT` and `INSERT ... SELECT` and accepts it in the last part of a `UNION` in parentheses. With `CHARACTER SET`, bytes of binary columns stay as they are, where MySQL cuts them at the first one that is no
   character. After an error FunDB leaves no file.
+
+## XA transactions
+
+[XA transactions](operations.md#xa-transactions) have the statements, states and errors of MySQL 9.7 in all modes. These things differ, because of the way FunDB keeps them:
+
+* `XA PREPARE` does what `COMMIT` does otherwise: it finds conflicts. So it can fail with 1613 (`XA_RBTIMEOUT`) or 1614 (`XA_RBDEADLOCK`), and the branch is rolled back. In MySQL this happens before.
+* A branch that has only read keeps its row locks until it is finished. MySQL lets go of them at `XA PREPARE`.
+* With `xa_detach_on_prepare = OFF` other sessions can finish the transaction although its session still has it. MySQL says 1397 to them.
+* If two servers have an active transaction with the same XID, the second one to prepare gets 1440 and is rolled back. On the same server `XA START` says so, as in MySQL.
+* `FOR SHARE SKIP LOCKED` also skips rows that a prepared transaction has only read under a lock.
+* `XA PREPARE` cannot be a prepared statement, as in MySQL (1295).
+* In `mariadb` mode a session stays with its transaction after `XA PREPARE`, the format does not count when XIDs are compared, and `SHOW` works after `XA END`, as in MariaDB. Different is that transactions with temporary tables cannot be prepared, that `PREPARE p FROM 'XA ...'` is an error, and that formats go up to 2^64.
+
+## JavaScript
+
+[Routines in JavaScript](operations.md#javascript) are there in all modes, although MySQL 8.0 and MariaDB have none. `LANGUAGE JS` is compared with Percona Server 9.7.4-4, statement by statement. `LANGUAGE JAVASCRIPT` follows MySQL's manual only, because the server
+with it is not free: conversions, names and errors have not been compared with a real one. These things differ:
+
+* **Texts of errors from the engine**, for example of a syntax error, are those of QuickJS and not of V8 or GraalVM. Numbers and SQL states are the same. For a thrown value that is not an `Error`, there is no line.
+* `CREATE_JS_ROUTINE` is needed for both languages, for functions, procedures and libraries. MySQL has no such privilege.
+* SQL in scripts is for procedures only, as in MySQL, but works in `LANGUAGE JS` as well. Percona Server has no SQL in scripts.
+* What a script leaves in `globalThis` is there for the next one of the session with the same rights, as in Percona Server. MySQL gives each routine its own, new with every call. Calls within a script can be deeper than MySQL's 1,000.
+* Libraries in WebAssembly are an error (1235). The syntax of a library is checked when it is created.
+* A `BigInt` has up to 65,536 bits. There is no `Intl`; `toLocaleString()` and its like know no language.
+* `JS_GET_MEMORY_USAGE_JSON()` has the same fields, but for the engine used memory and reserved memory are one number.
+* Another language in `CREATE FUNCTION` is error 6002, as in Percona Server. MySQL without the component creates the routine with a warning, and fails when it is called.
 
 ## What FunDB lacks
 

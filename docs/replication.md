@@ -69,6 +69,9 @@ servers with `kill -9` 8 times in 40 seconds. FunDB had all 131,625 transactions
 Transactions that arrive together go into one FoundationDB transaction, up to 1 MB. A transaction with more than 3 MB of changes is
 applied in parts, so for a moment readers can see some of it.
 
+**XA transactions** of the source are prepared in FunDB when they are there, and committed or rolled back with them, so a `XA RECOVER` after switching over shows the same ones. A transaction that was already prepared when the data was copied is not in the copy:
+its `XA COMMIT` stops replication with error 1397. Finish prepared transactions before you copy, or load its rows by hand and skip the transaction. MariaDB logs a transaction with `ONE PHASE` as an ordinary one.
+
 Statements about accounts are not applied, nor are changes in the system databases.
 
 If a change cannot be applied, replication stops and `SHOW REPLICA STATUS` has the error. Repair the row and run `START REPLICA`, or skip
@@ -164,8 +167,12 @@ keep the changes since a backup elsewhere.
   create, and its replication stops there. Create it with `sql_log_bin=0`.
 * A function that is neither `DETERMINISTIC` nor `NO SQL` is declared `READS SQL DATA` there, because MySQL demands one of them.
 * [Compressed columns](operations.md#compressed-columns) are normal columns there. Dictionaries stay in FunDB. A replica that is FunDB compresses with the same method, without a dictionary.
+* Routines and libraries in [JavaScript](operations.md#javascript) come as `DO 0 /*F! CREATE ... */`, which does nothing on MySQL and creates them in another FunDB. If the replica has the language, as Percona Server with `component_js_lang` does for `LANGUAGE JS`, `SET GLOBAL fundb_binlog_javascript = ON`
+  sends the statements as they are; without the language, replication would stop there. Rows that scripts have changed arrive in any case. A trigger that calls such a function cannot work on a MySQL without it, but it does not have to: row events do not run triggers.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
+* An [XA transaction](operations.md#xa-transactions) arrives as an ordinary one, when it is committed. What is only prepared is not in the log. If FunDB itself has replicated it from a source, the log has an empty transaction with the GTID of
+  the `XA PREPARE`, and the changes with that of the `XA COMMIT`.
 * Transactions that do not touch the same rows are marked so, and MySQL applies them in parallel (`replica_parallel_workers`).
 
 MariaDB can replicate from FunDB by file and position (`MASTER_USE_GTID=no`). JSON columns stop it, as they do when it replicates from MySQL.

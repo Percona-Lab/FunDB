@@ -169,7 +169,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Id# User Host db Command Time# State Info", s.processes(x.Full)), x, nil, binary)
 	case ast.ShowEngines:
 		return s.list(fixed("Engine Support Comment Transactions XA Savepoints", []store.Row{
-			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), x, nil, binary)
+			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "YES", "YES")}), x, nil, binary)
 	case ast.ShowOpenTables:
 		return s.list(fixed("Database Table In_use# Name_locked#", nil), x, nil, binary)
 	case ast.ShowPlugins:
@@ -206,9 +206,9 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		}
 		return s.list(showTriggers(tablesOf(c, schema)), x, tx, binary)
 	case ast.ShowProcedureStatus:
-		return s.list(routineStatus(c, store.Procedure), x, tx, binary)
+		return s.list(routineStatus(c, store.Procedure, s.compat), x, tx, binary)
 	case ast.ShowFunctionStatus:
-		return s.list(routineStatus(c, store.Function), x, tx, binary)
+		return s.list(routineStatus(c, store.Function, s.compat), x, tx, binary)
 	case ast.ShowDatabases:
 		rows := []store.Row{listed("information_schema")}
 		for name := range c.Schemas {
@@ -791,6 +791,8 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return s.session.eventList(s.access, s.catalog.Shared())
 	case "FUNDB_EVENTS":
 		return s.session.eventRuns(s.access, s.catalog.Shared())
+	case "FUNDB_PREPARED_TRANSACTIONS":
+		return s.session.preparedList()
 	case "FUNDB_LOCK_WAITS":
 		return s.session.lockWaits()
 	case "PROCESSLIST":
@@ -801,7 +803,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		}
 	case "ENGINES":
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
-			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
+			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "YES", "YES")}), nil
 	case "TABLES":
 		tables := s.session.tablesShown(c)
 		status := tableStatus(tables)
@@ -1003,6 +1005,10 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed(emptyInformation[name], rows)
 	case "ROUTINES":
 		return fixed(emptyInformation[name], s.routineRows(c, catalog))
+	case "LIBRARIES":
+		return fixed(emptyInformation[name], libraryRows(c, catalog))
+	case "ROUTINE_LIBRARIES":
+		return fixed(emptyInformation[name], routineLibraryRows(c, catalog))
 	case "PARAMETERS":
 		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
 	case "PARTITIONS":
@@ -1029,6 +1035,8 @@ var emptyInformation = map[string]string{
 		"DATA_FREE# CREATE_TIME UPDATE_TIME CHECK_TIME CHECKSUM# PARTITION_COMMENT NODEGROUP TABLESPACE_NAME",
 	"PLUGINS": "PLUGIN_NAME PLUGIN_VERSION PLUGIN_STATUS PLUGIN_TYPE PLUGIN_TYPE_VERSION PLUGIN_LIBRARY PLUGIN_LIBRARY_VERSION PLUGIN_AUTHOR PLUGIN_DESCRIPTION " +
 		"PLUGIN_LICENSE LOAD_OPTION",
+	"LIBRARIES":         libraryColumns,
+	"ROUTINE_LIBRARIES": routineLibraryColumns,
 	"REFERENTIAL_CONSTRAINTS": "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME UNIQUE_CONSTRAINT_CATALOG UNIQUE_CONSTRAINT_SCHEMA UNIQUE_CONSTRAINT_NAME " +
 		"MATCH_OPTION UPDATE_RULE DELETE_RULE TABLE_NAME REFERENCED_TABLE_NAME",
 	"PARAMETERS": "SPECIFIC_CATALOG SPECIFIC_SCHEMA SPECIFIC_NAME ORDINAL_POSITION# PARAMETER_MODE PARAMETER_NAME DATA_TYPE CHARACTER_MAXIMUM_LENGTH# " +

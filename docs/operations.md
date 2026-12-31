@@ -213,12 +213,16 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
 | `fundb_large_transactions` | global, for all servers and lasting: `ON` lets a transaction change more than 10 MB, `OFF` by default. [Large transactions](#large-transactions) |
 | `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 0 (default) for as many as memory allows |
+| `xa_detach_on_prepare` | `ON` by default, as in MySQL: a session can go on with other work after `XA PREPARE`. Not in `mariadb` mode |
+| `fundb_max_prepared_transactions` | global: how many [XA transactions](#xa-transactions) can be prepared at a time, 10,000 by default |
+| `js_lang.max_mem_size`, `js_lang.max_console_log_size` | global: bytes that a context of [JavaScript](#javascript) may have, 8 MB by default, and lines of its console, 1 MB by default |
+| `fundb_binlog_javascript` | global: `ON` puts routines in JavaScript into the binary log as they are, for [replicas](replication.md#what-arrives-on-mysql) that have the language |
 | `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_points_in_geometry` | how many points per circle `ST_Buffer_Strategy` allows, 65,536 by default |
-| `max_statement_time` | the same in seconds, for all statements |
+| `max_statement_time` | the same in seconds, for all statements that read or change tables, and for a `CALL` as a whole |
 | `event_scheduler` | global, for all servers and lasting: `ON` executes [events](#events). `ON` by default, `OFF` in `mariadb` mode and in branches |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
 | `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
@@ -377,6 +381,7 @@ What counts is the whole process, with FoundationDB's client and other libraries
 | Sorting, `GROUP BY`, `DISTINCT`, `UNION`, window functions, hash joins, derived tables, a cursor | the rows, groups or hash tables |
 | Open transactions | their changes and locks, see [large transactions](#large-transactions) |
 | Each connection | about 35 KB |
+| [JavaScript](#javascript) | from 1.3 MB per session that runs scripts, up to `js_lang.max_mem_size`. All contexts together get half of the server's memory at most |
 
 Nothing goes to disk, so a query that needs more than there is fails. It often helps to give it less to keep: `ORDER BY` with a `LIMIT` keeps only the first rows, `GROUP_CONCAT` only as much as `group_concat_max_len` lets through, and with an index in the order of `ORDER BY` or `GROUP BY` nothing has to be sorted.
 
@@ -434,6 +439,139 @@ Next to it, 16 connections ran sysbench's read-write mix on other tables. Their 
 ```sql
 SHOW GLOBAL STATUS LIKE 'Fundb_large%';   -- how many, failed ones, bytes, what is still being moved
 ```
+
+## XA transactions
+
+An XA transaction is one part of a transaction over several databases, for example FunDB and MySQL, or two tenants. A coordinator, usually a part of the application server, has each database prepare its part. Only when all have
+promised that they can, it tells them to commit.
+
+```sql
+XA START 'order-4711', 'stock', 1;       -- global part, name of the branch, number of the format
+UPDATE stock SET n = n - 1 WHERE id = 7;
+XA END 'order-4711', 'stock', 1;
+XA PREPARE 'order-4711', 'stock', 1;     -- from here on it survives everything
+XA COMMIT 'order-4711', 'stock', 1;      -- in any session, on any server, at any time
+```
+
+Statements, states and errors are those of MySQL 9.7. After `XA PREPARE` the transaction is stored in FoundationDB. It survives the end of its session, of all FunDB servers and of the cluster, for days or months. It keeps its row locks: others who want to change these rows wait,
+on all servers and in every [`fundb_lock_mode`](#row-locks), and get error 1205 after `innodb_lock_wait_timeout`. Ordinary reads see the rows as they were, and do not wait. [How it works](architecture.md#prepared-xa-transactions).
+
+For the program that coordinates:
+
+* **`XA PREPARE` can fail** with error 1613 or 1614, because somebody else has changed what the transaction relies on, or because it took too long. It has been rolled back then, and the whole transaction has to be repeated.
+* **When the connection breaks during `XA PREPARE`**, or it fails with error 1180, the outcome is not known. `XA RECOVER` lists what is prepared, for all servers together. Decide to roll back, and repeat `XA ROLLBACK` until it succeeds or says 1397, as with MySQL.
+* **Transactions in several databases can wait for each other** without any of them seeing the deadlock. Only `innodb_lock_wait_timeout` ends this, so give the sessions a small one.
+* Until `XA PREPARE` the limits are those of other transactions: 5 seconds and 10 MB, unless [long](#long-transactions) and [large](#large-transactions) transactions are on. After it there is no limit of time.
+* `XA RECOVER` needs the privilege `XA_RECOVER_ADMIN`, as in MySQL. `FORMAT='SQL'` shows XIDs as the other statements take them, as in MariaDB, and `CONVERT XID` shows them in hexadecimal. Everybody who knows the XID can finish the transaction.
+
+### Forgotten ones
+
+A prepared transaction whose coordinator is gone keeps its locks for ever, and holds up `ALTER TABLE` and `DROP TABLE` for its tables, which fail with error 1205 after `lock_wait_timeout`. Watch for it:
+
+```sql
+SELECT xid, user, prepared, age_seconds, tables, `rows`, bytes FROM information_schema.fundb_prepared_transactions ORDER BY prepared;
+```
+
+`fundb_prepared_oldest_seconds` tells the same to [Prometheus](#prometheus), `Fundb_prepared_oldest_seconds` is a status variable, and `health_check` for [AI agents](agents.md) warns after 10 minutes. What to do:
+
+1. Start the coordinator again. It knows from its log how each transaction ends, and finishes them.
+2. If it will not come back, look whether the other databases have committed their parts of the same transaction (the first part of the XID). If one has, `XA COMMIT`; if none has and all have it still prepared, or do not know it, `XA ROLLBACK`. The XID in the list can be pasted: `XA ROLLBACK X'6f72',X'',1`.
+
+### Limits and side effects
+
+| What | How it is |
+|---|---|
+| Number of prepared transactions | `fundb_max_prepared_transactions`, 10,000 by default, 0 for any. Their locks may need an eighth of a server's memory, because each server has all of them. The next `XA PREPARE` fails with error 1401 and is rolled back |
+| More than 20,000 changed rows | locks also cover the gaps between neighbouring rows |
+| A transaction that has only read | keeps its locks from `FOR UPDATE` and `SERIALIZABLE` until its end. MySQL lets go of them |
+| `DROP TENANT` | refused with error 1210 while the tenant has prepared transactions |
+| [Snapshots and branches](#snapshots-and-branches), dumps | are without what is prepared, but not committed |
+| [Backups](#backup-and-restore) | contain them. After restoring, finish or roll back what `XA RECOVER` lists |
+| `SET GLOBAL fundb_binlog = ON` or `COPY` | waits until none is prepared |
+| Others | pay nothing if XA is not in use. The first `XA START` of an instance switches it on for all servers, which takes some milliseconds and has transactions repeat that are about to commit. After 10 minutes without XA it is off again |
+
+## JavaScript
+
+Stored functions and procedures can be written in JavaScript (ECMAScript 2025):
+
+```sql
+CREATE FUNCTION slug(s VARCHAR(200)) RETURNS VARCHAR(200) DETERMINISTIC LANGUAGE JS AS $$
+  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+$$;
+SELECT slug('Crème brûlée, à la carte');    -- creme-brulee-a-la-carte
+```
+
+There are two forms, because Percona Server and MySQL Enterprise differ in how values are converted and in the texts of errors. Take the one that you know, or that your routines come from. They work in every [mode](compatibility.md).
+
+| | `LANGUAGE JS`, as in Percona Server 9.7 | `LANGUAGE JAVASCRIPT`, as in MySQL Enterprise 9.7 |
+|---|---|---|
+| `DATE`, `DATETIME`, `TIMESTAMP` | text | `Date` |
+| `BINARY`, `BLOB` | `DataView` | `Uint8Array` |
+| `BIGINT` | a number, or a `BigInt` if a number is not exact | a number, or text if a number is not exact |
+| `DECIMAL` | text | text |
+| `JSON` | the object | the object |
+| `VECTOR`, `SET` | `DataView`, text | `Float32Array`, `Set` |
+| `NULL` | `null` | `null` |
+| `await` | no, unless the routine has libraries | yes |
+| Error of a script | 6000, `Error: ...` | 6113, `JavaScript> Error: ...` |
+
+`OUT` and `INOUT` parameters are variables that the script sets. A string is a body too: `AS 'return a + 1'`. Bodies between `$$`, or between `$name$`, can contain quotes; clients send them only if they know them, as `mysql` 9 does.
+
+**Rights:** Creating and changing routines in JavaScript, and libraries, needs `CREATE_JS_ROUTINE` as well as `CREATE ROUTINE`; `GRANT CREATE_JS_ROUTINE ON *.* TO ...`. Using them needs `EXECUTE`. A script runs with the rights of its definer or its caller, by `SQL SECURITY`, and has no access to files, the network or the server's process.
+
+**Mark functions `DETERMINISTIC` if they are.** Then a query calls them on all cores. The planner measures how long calls take, and uses more cores when that is worth it.
+
+### SQL in procedures
+
+A procedure, in either form, can run statements in the transaction of its caller:
+
+```sql
+CREATE PROCEDURE archive(IN days INT, OUT moved INT) LANGUAGE JAVASCRIPT AS $$
+  const old = session.runSql('SELECT id FROM orders WHERE created < NOW() - INTERVAL ? DAY FOR UPDATE', [days]).fetchAll();
+  const insert = session.prepare('INSERT INTO orders_old SELECT * FROM orders WHERE id = ?');
+  for (const row of old) insert.bind(row.id).execute();
+  insert.deallocate();
+  moved = old.length;
+$$;
+```
+
+| | |
+|---|---|
+| `session.runSql(text, values, options)`, `session.sql(text, options).execute()`, `session.prepare(text)` with `bind`, `execute`, `deallocate` | statements |
+| `getColumns()`, `getColumnNames()`, `fetchOne()`, `fetchAll()`, `nextResult()`, `getAffectedItemsCount()`, `getAutoIncrementValue()`, `getWarnings()` | results |
+| `startTransaction()`, `commit()`, `rollback()`, `setSavepoint()`, `rollbackTo()`, `releaseSavepoint()` | transactions |
+| `session.name` | the user variable `@name` |
+| `session.getSchema(name)`, `getDefaultSchema()`, `getTable()`, `getFunction()`, `getProcedure()` | tables, and routines as functions of JavaScript |
+| option `passResultToClient: true` | sends the rows to the client, as a `SELECT` in a procedure does |
+| `new mysql.SqlError(state, text, number)` | an error for the caller, which a `HANDLER` can catch. A failed statement throws one with `errno` and `sqlState` |
+
+A function cannot run statements; it gets an error that says so. It can be called in triggers and views like one in SQL, but not in generated columns, defaults, `CHECK` and functional indexes, as in MySQL and Percona Server.
+
+### Libraries
+
+```sql
+CREATE LIBRARY shop.tax LANGUAGE JAVASCRIPT AS $$ export const rate = 0.19; export function gross(n) { return n * (1 + rate) } $$;
+CREATE FUNCTION shop.gross(n DOUBLE) RETURNS DOUBLE DETERMINISTIC LANGUAGE JAVASCRIPT USING (shop.tax AS t) AS $$ return t.gross(n) $$;
+```
+
+`ALTER LIBRARY` changes the comment, `ALTER FUNCTION ... USING (...)` the list, `SHOW CREATE LIBRARY`, `SHOW LIBRARY STATUS`, `information_schema.LIBRARIES` and `ROUTINE_LIBRARIES` show them. A library cannot import others. Replace one by dropping and creating it; the next call uses the new one.
+
+### Finding mistakes
+
+| Function | Shows |
+|---|---|
+| `JS_GET_LAST_ERROR()`, `JS_GET_LAST_ERROR_INFO()` | the last exception that nobody caught, and the same with its place and stack |
+| `JS_GET_CONSOLE_LOG()`, `JS_GET_CONSOLE_LOG_JSON()`, `JS_CLEAR_CONSOLE_LOG()` | what scripts of this session have written with `console.log` and its like |
+| `MLE_SESSION_STATE('stdout')`, `'stderr'`, `'stack_trace'`, `MLE_SESSION_RESET()` | the same in MySQL's way |
+| `JS_GET_MEMORY_USAGE_JSON()`, `SHOW GLOBAL STATUS LIKE 'Js_lang%'` | memory of the session's scripts; contexts, memory and calls of the server |
+
+### Limits
+
+* A context, which a session has for each account with whose rights its scripts run, may have `js_lang.max_mem_size`. A script that needs more fails with an error, and the context starts anew: what scripts left in `globalThis` is gone. All contexts of a server get half of its [memory](#memory) at most; after that, scripts fail with error 3170 until others are done.
+* `KILL`, `max_execution_time` and `max_statement_time` end a script within some milliseconds, also in the middle of a loop. Nothing else ends an endless loop, so set `max_statement_time` where users write scripts.
+* The engine has no compiler for hot loops, as MySQL and Percona Server have. It is fast with short functions and slow with long calculations: [numbers](architecture.md#javascript).
+* Dates of scripts are in UTC, whatever `time_zone` is.
+* The body is part of the definition, which has [100 kB](architecture.md#limits-and-where-they-come-from) at most. So has a library.
 
 ## Changing the cluster
 
@@ -753,6 +891,7 @@ what tenants use is known for all servers together, because their limits are.
 | Question | Where |
 |---|---|
 | What is going on right now? | `SHOW FULL PROCESSLIST`; `information_schema.FUNDB_LOCK_WAITS` |
+| Which XA transactions are prepared? | `information_schema.FUNDB_PREPARED_TRANSACTIONS`, see [above](#forgotten-ones) |
 | Which statements take the time? | `information_schema.FUNDB_STATEMENTS`, `performance_schema.events_statements_summary_by_digest`; the log of [slow statements](#slow-statements) |
 | Which tables are busy, which indexes unused? | `performance_schema.table_io_waits_summary_by_table`, `table_io_waits_summary_by_index_usage` |
 | How does it develop? | [Prometheus](#prometheus) and the [dashboard](#dashboard-for-grafana), or `SHOW GLOBAL STATUS` |
@@ -874,6 +1013,7 @@ scrape_configs:
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
+| `fundb_prepared_transactions`, `fundb_prepared_bytes`, `fundb_prepared_oldest_seconds` | [XA transactions](#xa-transactions) that are prepared: how many, what they will write, age of the oldest. By `tenant`, the same on all servers |
 | `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_events_total`, `fundb_event_errors_total` | executions of [events](#events) on this server, and those that failed |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
@@ -953,6 +1093,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 (error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
 With [long transactions](#long-transactions) there are also `Fundb_long_history_bytes`, `Fundb_long_history_seconds` and `Fundb_long_oldest_seconds`, for all servers together.
 `Fundb_large_commits`, `Fundb_large_failed` and `Fundb_large_bytes` count [large transactions](#large-transactions) of the server; `Fundb_large_moving` and `Fundb_large_moving_bytes` tell what is still being moved, by all servers. `Fundb_events` and `Fundb_event_errors` count executions of [events](#events) on the server.
+`Fundb_prepared_transactions`, `Fundb_prepared_bytes` and `Fundb_prepared_oldest_seconds` are about [XA transactions](#xa-transactions) that are prepared on any server.
 
 ### What to watch
 
@@ -972,6 +1113,7 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
 | Events | `information_schema.FUNDB_EVENTS`; `fundb_event_errors_total` | `ERRORS` or `MISSED` grow |
+| XA transactions | `fundb_prepared_oldest_seconds` | longer than your coordinator needs to start again |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -1531,6 +1673,10 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1105, "FoundationDB error code 1031" | FoundationDB did not answer for 30 seconds, for example while logging in | is the cluster up? `fdbcli --exec status` |
 | 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
+| 1613, 1614 at `XA PREPARE` | the same as 1213: a conflict, or it took too long. The branch has been rolled back | run the whole transaction again |
+| 1397, "Unknown XID" | nothing is prepared under this XID: it has been finished, or never got that far | for a coordinator that finishes transactions, this counts as done |
+| 1205 for `ALTER TABLE` and `DROP TABLE` | a prepared [XA transaction](#forgotten-ones) has changed the table | finish it |
+| 6000, 6113 | an exception in a routine in [JavaScript](#finding-mistakes) that nobody caught | `SELECT JS_GET_LAST_ERROR_INFO()` in the same session shows the line |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
 | 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit |
 | 1197, "needs more than the ... bytes of memory" | the changes of one transaction need more [memory](#memory) than one may use | portions; more `-memory` or `-transaction-memory` |
@@ -1550,6 +1696,7 @@ ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last lo
 
 **Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
 seconds. Without [long transactions](#long-transactions) it can then no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
+If nobody is listed, a prepared [XA transaction](#forgotten-ones) may hold the lock.
 
 **A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. [`EXPLAIN ANALYZE`](#plans) shows where its time goes. "Table scan" of a large table with a selective condition calls for an index. Is
 the expected number of rows far from the real one? `ANALYZE TABLE` takes a new sample. No `workers` although the query is large? A stored function, `FOR UPDATE` or

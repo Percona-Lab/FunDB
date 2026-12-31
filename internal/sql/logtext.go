@@ -109,10 +109,18 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			r.Access = "READS SQL DATA"
 		}
 		if d.Replace || d.Kind == store.RoutineDropped {
-			add(d.Schema, "DROP "+r.Kind+" IF EXISTS "+quoteName(r.Name), plain)
+			if text := "DROP " + r.Kind + " IF EXISTS " + quoteName(r.Name); r.Language != "" && s.global.value(logScripts).Int() == 0 {
+				add(d.Schema, hidden(text), plain)
+			} else {
+				add(d.Schema, text, plain)
+			}
 		}
 		if d.Kind == store.RoutineCreated {
-			add(d.Schema, called(routineText(&r)), modeNumber(r.Mode))
+			text, mode := called(routineText(&r)), modeNumber(r.Mode)
+			if r.Language != "" {
+				text, mode = s.scriptInLog(routineText(&r), &r), mode&^readingModes
+			}
+			add(d.Schema, text, mode)
 		}
 	case store.EventCreated, store.EventDropped:
 		// All versions of MySQL and MariaDB understand the text for 8.0.

@@ -63,6 +63,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Exports](docs/operations.md#exporting-data) of tables and query results with `SELECT ... INTO OUTFILE`, to files or directly to S3 storage: text as in MySQL, CSV, compressed or not, Parquet and DuckDB
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
 * [Large transactions](docs/operations.md#large-transactions), if you turn them on: more changes than FoundationDB's 10 MB, which still appear all at once or not at all
+* [XA transactions](docs/operations.md#xa-transactions) over several databases, as in MySQL: what is prepared survives the death of clients and servers, and can be committed from any server
+* [JavaScript](docs/operations.md#javascript) in stored functions and procedures, as in Percona Server 9.7 (`LANGUAGE JS`) and MySQL Enterprise (`LANGUAGE JAVASCRIPT`), with SQL in procedures, and libraries. Functions run on all cores
 * [Compressed columns](docs/operations.md#compressed-columns) as in Percona Server and MariaDB, with dictionaries, by zlib, LZ4 or zstd
 * [Memory limits](docs/operations.md#memory): a server sets its own from the memory of the machine or container. When it runs short, single statements wait or fail, and the server goes on. Results of any size are sent while they are read
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
@@ -73,7 +75,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 
-Not supported: other character sets, XA transactions, `HANDLER`,
+Not supported: other character sets, `HANDLER`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
@@ -310,3 +312,4 @@ Apache License 2.0, the same as FoundationDB.
 
 Spatial functions use [simplefeatures](https://github.com/peterstace/simplefeatures) and [geodesic](https://github.com/tidwall/geodesic) (both MIT); parts follow Boost.Geometry (Boost Software License). The table
 of reference systems contains data of the EPSG Dataset, owned by IOGP, of PROJ (MIT) and of Esri (Apache 2.0): [NOTICE](internal/geo/srs/NOTICE).
+`internal/js/js.wasm` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), compiled. It has the [MIT license](internal/js/wasm/LICENSE.quickjs).

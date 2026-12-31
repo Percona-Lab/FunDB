@@ -273,6 +273,13 @@ func (d *DB) ChangeTenant(name string, fn func(*Tenant) error) error {
 					return ErrTenantHasSnapshots
 				}
 			}
+			if x.Branch == nil {
+				if any, err := t.anyPrepared(d.ks.ofTenant(x.ID)); err != nil {
+					return err
+				} else if any {
+					return ErrTenantPrepared
+				}
+			}
 			return t.endTenant(x)
 		}
 		if x.State != was.State {

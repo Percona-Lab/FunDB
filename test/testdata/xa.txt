@@ -1,0 +1,400 @@
+> create table t (id int primary key, v int, key (v))
+> insert into t values (1,10),(2,20),(3,30)
+> xa start 'a'
+> update t set v=v+1 where id=1
+> xa end 'a'
+> xa prepare 'a'
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "1" | "1" | "0" | "a"
+> select * from t order by id
+  id | v
+  "1" | "10"
+  "2" | "20"
+  "3" | "30"
+> xa commit 'a'
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+> select * from t order by id
+  id | v
+  "1" | "11"
+  "2" | "20"
+  "3" | "30"
+> xa begin 'a','b',7
+> insert into t values (4,40)
+> delete from t where id=2
+> xa end 'a','b',7
+> xa end 'a','b',7
+error 1399
+> select 1
+  1
+  "1"
+> select * from t
+error 1399
+> update t set v=1
+error 1399
+> savepoint x
+error 1399
+> create table u (a int)
+error 1399
+> begin
+error 1399
+> commit
+error 1399
+> rollback
+error 1399
+> set autocommit=1
+> do 1
+> set @x=1
+> explain select * from t
+error 1399
+> show tables
+error 1399
+> show variables like 'xa%'
+error 1399
+> show warnings
+  Level | Code | Message
+  "Error" | "1399" | "XAER_RMFAIL: The command cannot be executed when global transaction is in the  IDLE state"
+> xa prepare 'a','b'
+error 1397
+> xa prepare 'a','b',7
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "7" | "1" | "1" | "ab"
+> xa recover convert xid
+  formatID | gtrid_length | bqual_length | data
+  "7" | "1" | "1" | "0x6162"
+> xa commit 'a','b'
+error 1397
+> xa rollback 'a','b',7
+> select * from t order by id
+  id | v
+  "1" | "11"
+  "2" | "20"
+  "3" | "30"
+> xa start 'a'
+> xa start 'b'
+error 1399
+> xa start 'a' join
+error 1398
+> xa start 'a' resume
+error 1398
+> xa prepare 'a'
+error 1399
+> xa commit 'a'
+error 1399
+> xa commit 'a' one phase
+error 1399
+> xa rollback 'a'
+error 1399
+> xa end 'b'
+error 1397
+> xa end 'a' suspend
+error 1398
+> xa end 'a' suspend for migrate
+error 1398
+> begin
+error 1399
+> start transaction
+error 1399
+> commit
+error 1399
+> rollback
+error 1399
+> create table u (a int)
+error 1399
+> drop table t
+error 1399
+> truncate table t
+error 1399
+> alter table t add x int
+error 1399
+> create index i on t (v)
+error 1399
+> create view w as select 1
+error 1399
+> drop view if exists w
+error 1399
+> create procedure p() select 1
+error 1399
+> create user zz
+error 1399
+> lock tables t read
+error 1399
+> unlock tables
+> flush tables
+error 1399
+> analyze table t
+error 1399
+> create temporary table tt (a int)
+error 4091
+> set transaction read only
+error 1568
+> set session transaction read write
+> set xa_detach_on_prepare=off
+error 1766
+> savepoint s
+> insert into t values (9,90)
+> rollback to s
+> release savepoint s
+> insert into t values (1,1)
+error 1062
+> insert into t values (5,50)
+> xa end 'a'
+> xa start 'b'
+error 1399
+> xa start 'b' resume
+error 1397
+> xa start 'a' resume
+> insert into t values (6,60)
+> xa end 'a'
+> xa commit 'a'
+error 1399
+> xa commit 'b' one phase
+error 1399
+> xa rollback 'b'
+error 1399
+> xa commit 'a' one phase
+> select * from t order by id
+  id | v
+  "1" | "11"
+  "2" | "20"
+  "3" | "30"
+  "5" | "50"
+  "6" | "60"
+> xa commit 'a' one phase
+error 1397
+> xa commit 'a'
+error 1397
+> xa rollback 'a'
+error 1397
+> xa prepare 'a'
+error 1399
+> xa end 'a'
+error 1399
+> xa start 'j' join
+error 1398
+> xa start 'j' resume
+error 1398
+> begin
+> xa start 'a'
+error 1400
+> xa commit 'a'
+error 1399
+> xa rollback 'a'
+error 1399
+> xa commit 'a' one phase
+error 1399
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+> commit
+> lock tables t write
+> xa start 'a'
+error 1400
+> unlock tables
+> xa start 'a'
+> xa end 'a'
+> xa prepare 'a'
+> xa start 'a'
+error 1440
+> xa start 'a','',5
+error 1440
+> xa start 'a',''
+error 1440
+> xa rollback 'a'
+> xa start ''
+> xa end ''
+> xa prepare ''
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "1" | "0" | "0" | ""
+> xa commit ''
+> xa start 'gtrid','bqual',0
+> insert into t values (7,70)
+> xa end 'gtrid','bqual',0
+> xa prepare 'gtrid','bqual',0
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "0" | "5" | "5" | "gtridbqual"
+> xa commit 'gtrid','bqual',0
+> xa start 'x1',0x41,4294967295
+> xa end 'x1',0x41,4294967295
+> xa prepare 'x1',0x41,4294967295
+> xa recover convert xid
+  formatID | gtrid_length | bqual_length | data
+  "4294967295" | "2" | "1" | "0x783141"
+> xa rollback 'x1','A',4294967295
+> xa start X'4142',b'01000001'
+> xa end 'AB','A'
+> xa prepare 'AB','A',1
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "1" | "2" | "1" | "ABA"
+> xa rollback 'AB','A'
+> select * from t order by id
+  id | v
+  "1" | "11"
+  "2" | "20"
+  "3" | "30"
+  "5" | "50"
+  "6" | "60"
+  "7" | "70"
+> xa
+error 1064
+> xa start
+error 1064
+> xa start 1
+error 1064
+> xa start a
+error 1064
+> xa start 'a','b',-1
+error 1064
+> xa start 'a','b','c'
+error 1064
+> xa start 'a','b',1,2
+error 1064
+> xa start 'a' join resume
+error 1064
+> xa end 'a' suspend for
+error 1064
+> xa commit 'a' one
+error 1064
+> xa commit 'a' two phase
+error 1064
+> xa recover convert
+error 1064
+> xa recover 'a'
+error 1064
+> xa foo 'a'
+error 1064
+> xa start 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+error 1064
+> xa start 'a','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+error 1064
+> prepare p from 'xa start ''a'''
+error 1295
+> prepare p from 'xa recover'
+error 1295
+> create procedure p() begin xa start 'p'; insert into t values (8,80); xa end 'p'; xa prepare 'p'; end
+> call p()
+> select count(*) from t
+  count(*)
+  "6"
+> xa commit 'p'
+> select count(*) from t
+  count(*)
+  "7"
+> drop procedure p
+> create procedure p() xa start 'p'
+> call p()
+> xa end 'p'
+> xa rollback 'p'
+> drop procedure p
+> create function f() returns int begin xa start 'f'; return 1; end
+> create temporary table tt (a int)
+> xa start 'tt'
+> select * from tt
+error 4091
+> insert into tt values (1)
+error 4091
+> select count(*) from t
+  count(*)
+  "7"
+> drop temporary table tt
+error 4091
+> xa end 'tt'
+> xa rollback 'tt'
+> drop temporary table tt
+> set xa_detach_on_prepare=off
+> xa start 'tt'
+> create temporary table tt (a int)
+> insert into t values (20,20)
+> xa end 'tt'
+> xa prepare 'tt'
+> select 1
+  1
+  "1"
+> select * from t
+error 1399
+> xa start 'b'
+error 1399
+> xa end 'tt'
+error 1399
+> xa prepare 'tt'
+error 1399
+> begin
+error 1399
+> commit
+error 1399
+> set xa_detach_on_prepare=on
+error 1766
+> xa commit 'tt' one phase
+error 1399
+> xa commit 'other'
+error 1399
+> xa rollback 'other'
+error 1399
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "1" | "2" | "0" | "tt"
+> xa commit 'tt'
+> drop temporary table tt
+> set xa_detach_on_prepare=on
+> select count(*) from t
+  count(*)
+  "8"
+> set transaction read only
+> xa start 'ro'
+> select count(*) from t
+  count(*)
+  "8"
+> insert into t values (21,21)
+error 1792
+> xa end 'ro'
+> xa prepare 'ro'
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "1" | "2" | "0" | "ro"
+> xa commit 'ro'
+> set autocommit=0
+> xa start 'n'
+> insert into t values (22,22)
+> xa end 'n'
+> xa prepare 'n'
+> select count(*) from t
+  count(*)
+  "8"
+> xa commit 'n'
+error 1399
+> commit
+> xa commit 'n'
+> select count(*) from t
+  count(*)
+  "9"
+> commit
+> set autocommit=1
+> xa start 'e'
+> xa end 'e'
+> xa prepare 'e'
+> xa commit 'e'
+> xa start 'c'
+> select f()
+error 1399
+> drop table t
+error 1399
+> xa end 'c'
+> xa rollback 'c'
+> drop table t
+> create table w (a int)
+> begin work
+> insert into w values (1)
+> rollback work
+> begin work
+> insert into w values (2)
+> commit work and no chain
+> select * from w
+  a
+  "2"
+> rollback work to x
+error 1305
+> drop table w

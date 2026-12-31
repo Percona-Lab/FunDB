@@ -402,6 +402,7 @@ type Catalog struct {
 	long      Long
 	pending   []*pending
 	over      []*fdb.Over // for those of them that are open
+	prepares  bool        // there can be prepared transactions, see prepared.go
 	shared    *Catalog    // see Shared
 
 	partsOnce sync.Once
@@ -437,6 +438,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
 //	(ks, "m", "n", schema, name)            event (JSON)
 //	(ks, "j", ...)                          when events are due, see event.go
+//	(ks, "t", ...)                          prepared transactions, see prepared.go
 //	(ks, "m", "u", user, host)              account with its privileges (JSON)
 //	(ks, "m", "d", name)                    compression dictionary (JSON)
 //	(ks, "m", "g", SRID)                    spatial reference system (JSON)

@@ -92,6 +92,7 @@ internal/store      everything about keys and transactions
 internal/memory     what the process uses and may use of the memory
 internal/fdb        FoundationDB's C library for Go
 internal/export     files of exports: formats, compression, S3
+internal/js         JavaScript: QuickJS in WebAssembly, knows nothing of SQL
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it
@@ -121,6 +122,7 @@ third_party         the FoundationDB submodule, never changed
 | Partitions | `partition.go` (definitions, checks, how they are shown), `partitionalter.go` (statements), `partitionsyntax.go`, `prune.go` (which ones a query reads) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
 | Events | `events.go` (statements, `SHOW`, when an event is due next), `scheduler.go` (executing them); the queue is in `internal/store/event.go` |
+| JavaScript | `scripts.go` (contexts, conversion of values, SQL from scripts, errors), `scriptddl.go` (statements, libraries, the binary log) |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
 | Monitoring | `digest.go` (statements without their values), `statements.go` (statistics, slow log, lock waits, `performance_schema`) |
 | Output | `show.go` (`SHOW`, `information_schema`), `errors.go`, `states.go` (SQLSTATE) |
@@ -241,6 +243,11 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 4. Run TPC-C and sysbench, too. Planning time and small mistakes in estimates show there first: one such mistake once
    halved TPC-C while every analytical query got faster.
 
+### Change the engine of JavaScript
+
+`internal/js/js.wasm` is built by `internal/js/wasm/build.sh` from a release of QuickJS-ng, `quickjs.patch` and `shim.c`, in a container of the WASI SDK. `shim.c` and `js.go` have the same numbers for kinds of values. `prelude.js` has what is written in
+JavaScript, such as `console` and `session`. For a new release change the version and the sum in `build.sh`, see whether the patch fits, build, run `go test -bench . ./internal/js` before and after, and commit the file with its source.
+
 ## Tests
 
 | What | Command | Needs |
@@ -249,7 +256,7 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 | Integration tests | `make test` | FoundationDB built |
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
 | Isolation also against MariaDB, and replication from it | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later with `--log-bin --binlog-format=ROW` |
-| Replication of compressed columns from Percona Server | `PERCONA_DSN='root@tcp(127.0.0.1:3309)/'` | Percona Server 9.7 |
+| Replication of compressed columns and of JavaScript from Percona Server | `PERCONA_DSN='root@tcp(127.0.0.1:3309)/'` | Percona Server 9.7, with `INSTALL COMPONENT 'file://component_js_lang'` |
 | Exports with DuckDB | `DUCKDB_LIBRARY=/path/libduckdb.so` along with any of these. It reads the Parquet files too | [DuckDB's library](operations.md#duckdb) |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
 | All reads through the history of long transactions | `FUNDB_TEST_LONG=1 make test`. Slow; tests that depend on the time of things can fail | |
@@ -266,6 +273,8 @@ What the integration tests in `test` do:
 | `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
+| `xa_test.go`, `xastorage_test.go`, `xawatch_test.go` | XA transactions: sessions on three servers step by step, compared with MySQL; a coordinator (`test/coordinator`) that breaks off and recovers, with money in two databases; large ones with a failure at each step; definitions, branches, the binary log, sources that use XA. `scripts/xa-crash.sh` kills real processes |
+| `javascript_test.go` | routines in JavaScript: accounts, `KILL`, limits of memory, all cores, transactions, branches, the binary log to servers with and without the language, `mysqldump`. What a session sees is in the scripts `testdata/percona/javascript.sql`, with the answers of Percona Server, and `testdata/fundb/javascript.sql`, with those of FunDB, which somebody has to read when they change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `events_test.go` | events on several servers: each execution once, servers that die, clocks that differ, tenants, replication from and to MySQL |
 | `partition_test.go` | the same random statements, definitions included, on a table with partitions, on one without and on MySQL; which partitions `EXPLAIN` names. `PARTITION_SEEDS=20` runs more |
