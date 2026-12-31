@@ -199,7 +199,7 @@ func (t tokens) lowered(i, j int) string {
 	var b strings.Builder
 	for k := i; k < j; k++ {
 		x := t.list[k]
-		if k > i && !t.at(k, "(") && !t.at(k, ")") && !t.at(k, ",") && !t.at(k-1, "(") && !t.at(k-1, "-") {
+		if k > i && !t.at(k, "(") && !t.at(k, ")") && !t.at(k, ",") && !t.at(k-1, "(") && !t.at(k-1, "-") && !numberGoesOn(t.list[k-1], x) {
 			b.WriteByte(' ')
 		}
 		if x.kind == 'w' {
@@ -209,6 +209,12 @@ func (t tokens) lowered(i, j int) string {
 		}
 	}
 	return b.String()
+}
+
+// numberGoesOn tells whether b continues the number that a is a part of, such as 1.5 or 1e-5.
+func numberGoesOn(a, b token) bool {
+	digits := a.text != "" && a.text[0] >= '0' && a.text[0] <= '9'
+	return a.text == "." || b.text == "." || digits && (b.text == "-" || b.text == "+") && strings.ContainsAny(a.text[len(a.text)-1:], "eE")
 }
 
 // shownValue returns what the text of such an argument stands for.
@@ -265,6 +271,12 @@ func (s *Session) valueOptions(text string) (*valueOptions, error) {
 				if t := p.next(); t.kind == 0 || t.kind == 'c' || t.kind == 'w' && !strings.ContainsAny(t.text[:1], "_0123456789") && !t.isOne("TRUE", "FALSE", "DATE", "TIME", "TIMESTAMP") {
 					p.i--
 					p.syntax()
+				} else {
+					for ; numberGoesOn(t, p.peek()); t = p.next() {
+					}
+					if t.text == "-" || t.text == "+" {
+						p.next() // the exponent
+					}
 				}
 				if p.peek().kind == 's' {
 					p.next()
@@ -367,6 +379,8 @@ func (o *valueOptions) otherwise(v store.Value) (store.Value, error) {
 		name := o.name
 		if name == "STRING" {
 			name = "CHAR"
+		} else if isTime := o.column.Type.IsTime() || o.column.Type == store.TimeType; v.K == store.String && (isTime && !looksLikeTime(v.S, name == "TIME") || !isTime && !entire(v.S, true)) {
+			return v, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE, "Truncated incorrect "+name+" value: '"+v.S+"'")
 		}
 		return v, mysql.NewDefaultError(mysql.ER_DATA_OUT_OF_RANGE, name+" DEFAULT", "json_value")
 	}

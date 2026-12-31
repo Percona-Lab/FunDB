@@ -303,6 +303,9 @@ func init() {
 	for name, f := range map[string]function{
 		"json_valid": jsonFunction("json_valid", 1, 1, 1, truthType, func(c *jsonCall) (store.Value, error) {
 			_, err := c.doc(0)
+			if my, isMine := err.(*mysql.MyError); isMine && my.Code == erJSONTooDeep {
+				return store.Value{}, err
+			}
 			return boolean(err == nil), nil
 		}),
 		"json_type": jsonFunction("json_type", 1, 1, 1, text, func(c *jsonCall) (store.Value, error) {

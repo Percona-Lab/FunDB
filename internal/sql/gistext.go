@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -914,7 +913,7 @@ func (s *Session) jsonMember(e *expr, v store.Value) (any, error) {
 			b := binary.BigEndian.AppendUint64(nil, v.N)
 			s = string(b[8-max(e.length+7, 8)/8:])
 		}
-		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + base64.StdEncoding.EncodeToString([]byte(s)), nil
+		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + inLines(s), nil
 	}
 	return jsonItem(v)
 }
@@ -961,7 +960,7 @@ func (t tokens) collectCuts() (cuts []cut) {
 
 // showCollect undoes that in a text to be shown.
 func showCollect(text string) string {
-	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) && !strings.Contains(text, valueMark) {
+	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) && !strings.Contains(text, valueMark) && !strings.Contains(text, isJSONMark) {
 		return text
 	}
 	var toks []token
@@ -973,6 +972,8 @@ func showCollect(text string) string {
 	var cuts []cut
 	for i, t := range toks {
 		switch {
+		case t.kind == 's' && strings.Contains(t.text, isJSONMark):
+			cuts = append(cuts, showIsJSON(toks, i))
 		case t.kind == 'c' && t.text == "(":
 			open = append(open, i)
 		case t.kind == 'c' && t.text == ")" && len(open) > 0:

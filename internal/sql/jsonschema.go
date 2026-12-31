@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -49,13 +50,6 @@ func (o jsonObject) get(key string) (any, bool) {
 		return o[i].val, true
 	}
 	return nil, false
-}
-
-// wrong is for a keyword with a value that it cannot have, which MySQL ignores.
-func (c *schemaCheck) wrong(keyword string) {
-	if c.maria && c.err == nil {
-		c.err = mysql.NewError(erSchemaKeyword, "Invalid value for keyword "+keyword)
-	}
 }
 
 func (c *schemaCheck) matches(pattern, s string) bool {
@@ -138,10 +132,6 @@ func (c *schemaCheck) check(schema, v any, at, doc string) *schemaFailure {
 	defer func() { c.depth-- }()
 	if ref, has := s.get("$ref"); has {
 		text, isText := ref.(string)
-		if c.maria {
-			c.err = mysql.NewError(erSchemaReference, "$ref keyword is not supported")
-			return nil
-		}
 		if isText && !strings.HasPrefix(text, "#") {
 			c.err = mysql.NewDefaultError(mysql.ER_NOT_SUPPORTED_YET, "references to external JSON Schema documents")
 			return nil
@@ -155,12 +145,6 @@ func (c *schemaCheck) check(schema, v any, at, doc string) *schemaFailure {
 		list, isList := kinds.([]any)
 		if !isList {
 			list = []any{kinds}
-		}
-		if slices.ContainsFunc(list, func(k any) bool {
-			name, _ := k.(string)
-			return !slices.Contains([]string{"object", "array", "string", "null", "boolean", "number", "integer"}, name)
-		}) {
-			c.wrong("type")
 		}
 		if !slices.ContainsFunc(list, func(k any) bool { name, _ := k.(string); return schemaType(name, v) }) {
 			return fail("type")
@@ -179,13 +163,14 @@ func (c *schemaCheck) check(schema, v any, at, doc string) *schemaFailure {
 			f = c.checkNumber(s, v, fail)
 		}
 	}
+	if f == nil && c.maria {
+		f = c.checkRest(s, v, at, doc)
+	}
 	if f != nil || c.err != nil {
 		return f
 	}
 	if list, has := s.get("enum"); has {
-		if a, isList := list.([]any); !isList {
-			c.wrong("enum")
-		} else if !slices.ContainsFunc(a, func(e any) bool { return compareJSON(e, v) == 0 }) {
+		if a, isList := list.([]any); isList && !slices.ContainsFunc(a, func(e any) bool { return compareJSON(e, v) == 0 }) {
 			return fail("enum")
 		}
 	}
@@ -194,11 +179,8 @@ func (c *schemaCheck) check(schema, v any, at, doc string) *schemaFailure {
 	}
 	passes := func(key string) (n, of int, has bool) {
 		list, has := s.get(key)
-		a, isList := list.([]any)
-		if has && !isList {
-			c.wrong(key)
-		}
-		if len(a) == 0 {
+		a, _ := list.([]any)
+		if !has || len(a) == 0 {
 			return 0, 0, false
 		}
 		for i, sub := range a {
@@ -235,11 +217,7 @@ func (c *schemaCheck) check(schema, v any, at, doc string) *schemaFailure {
 // limit returns the value of a keyword that is a number.
 func (c *schemaCheck) limit(s jsonObject, key string) (any, bool) {
 	n, has := s.get(key)
-	if has && !isJSONNumber(n) {
-		c.wrong(key)
-		return nil, false
-	}
-	return n, has
+	return n, has && isJSONNumber(n)
 }
 
 // size checks a number of characters, items or members.
@@ -258,9 +236,7 @@ func (c *schemaCheck) checkText(s jsonObject, v string, fail func(string) *schem
 		return f
 	}
 	if p, has := s.get("pattern"); has {
-		if pattern, isText := p.(string); !isText {
-			c.wrong("pattern")
-		} else if !c.matches(pattern, v) {
+		if pattern, isText := p.(string); isText && !c.matches(pattern, v) {
 			return fail("pattern")
 		}
 	}
@@ -290,12 +266,15 @@ func (c *schemaCheck) checkNumber(s jsonObject, v any, fail func(string) *schema
 	}
 	if m, has := c.limit(s, "multipleOf"); has {
 		unit, n := jsonNumeric(m).Float(), jsonNumeric(v).Float()
-		if unit > 0 {
+		whole, isWhole := m.(int64)
+		if of, both := v.(int64); c.maria && isWhole && both {
+			if of%whole != 0 {
+				return fail("multipleOf")
+			}
+		} else if unit > 0 {
 			if q := n / unit; math.Abs(q-math.Round(q)) > 1e-9*math.Max(1, math.Abs(q)) {
 				return fail("multipleOf")
 			}
-		} else {
-			c.wrong("multipleOf")
 		}
 	}
 	return nil
@@ -306,11 +285,11 @@ func (c *schemaCheck) checkArray(s jsonObject, v []any, at, doc string, fail fun
 	list, isList := items.([]any)
 	first, rest, restKey := []any(nil), items, "items"
 	if c.maria {
-		if isList {
-			c.wrong("items")
-		}
 		if p, has := s.get("prefixItems"); has {
 			first, _ = p.([]any)
+			if more, has := s.get("additionalItems"); has && rest == nil {
+				rest, restKey = more, "additionalItems"
+			}
 		}
 	} else if isList {
 		first, restKey = list, "additionalItems"
@@ -358,11 +337,8 @@ func (c *schemaCheck) checkArray(s jsonObject, v []any, at, doc string, fail fun
 
 func (c *schemaCheck) checkObject(s, v jsonObject, at, doc string, fail func(string) *schemaFailure) *schemaFailure {
 	object := func(key string) jsonObject {
-		x, has := s.get(key)
-		o, isObject := x.(jsonObject)
-		if has && !isObject {
-			c.wrong(key)
-		}
+		x, _ := s.get(key)
+		o, _ := x.(jsonObject)
 		return o
 	}
 	properties, patterns := object("properties"), object("patternProperties")
@@ -406,13 +382,8 @@ func (c *schemaCheck) checkObject(s, v jsonObject, at, doc string, fail func(str
 			return isText && !has
 		})
 	}
-	if list, has := s.get("required"); has {
-		if _, isList := list.([]any); !isList {
-			c.wrong("required")
-		}
-		if lacks(list) {
-			return fail("required")
-		}
+	if list, has := s.get("required"); has && lacks(list) {
+		return fail("required")
 	}
 	if f := c.size(s, "minProperties", "maxProperties", len(v), fail); f != nil {
 		return f
@@ -427,6 +398,13 @@ func (c *schemaCheck) checkObject(s, v jsonObject, at, doc string, fail func(str
 		}
 		if _, isList := d.val.([]any); isList && lacks(d.val) || !isList && c.check(d.val, v, at, doc) != nil {
 			return fail(keyword)
+		}
+	}
+	if c.maria {
+		for _, d := range object("dependentSchemas") {
+			if _, has := v.get(d.key); has && c.check(d.val, v, at, doc) != nil {
+				return fail("dependentSchemas")
+			}
 		}
 	}
 	return nil
@@ -468,19 +446,28 @@ func init() {
 			{key: "document-location", val: f.doc}, {key: "schema-failed-keyword", val: f.keyword}})
 	})
 	valid := func(args []*expr) *expr {
+		var last atomic.Pointer[mariaSchema] // nearly always, all documents have the same schema
 		return applyIn(typ{kind: store.Int, truth: true, length: 1}, true, args, func(e *env, a []store.Value) (store.Value, error) {
 			c := &nodeCall{"json_schema_valid", args, a, e}
-			if c.doc(0) == nil {
-				return store.Value{}, nil
+			schema := last.Load()
+			if text := a[0].String(); schema == nil || schema.text != text {
+				if c.doc(0) == nil {
+					return store.Value{}, nil
+				}
+				schema = &mariaSchema{text: strings.Clone(text), regex: map[string]*regexp.Regexp{}}
+				doc, _ := parseJSON(text)
+				schema.doc, schema.err = schema.prepare(doc)
+				last.Store(schema)
+			}
+			if schema.err != nil {
+				return store.Value{}, schema.err
 			}
 			if c.doc(1) == nil {
 				return boolean(false), nil
 			}
-			schema, _ := parseJSON(a[0].String())
 			doc, _ := parseJSON(a[1].String())
-			check := &schemaCheck{root: schema, maria: true}
-			f := check.check(schema, doc, "#", "#")
-			return boolean(f == nil), check.err
+			check := &schemaCheck{root: schema.doc, maria: true, regex: schema.regex}
+			return boolean(check.check(schema.doc, doc, "#", "#") == nil), nil
 		})
 	}
 	mariaJSON["json_schema_valid"] = function{2, 2, valid}

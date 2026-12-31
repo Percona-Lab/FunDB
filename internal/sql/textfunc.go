@@ -284,14 +284,7 @@ func defineTextFunctions() {
 		"format_pico_time": nullable(1, 1, typ{kind: store.String, length: 11}, func(a values) store.Value {
 			return store.StringValue(withUnit(toNumber(a[0]).Float(), "%3d ps", []unitName{{864e14, "d"}, {36e14, "h"}, {6e13, "min"}, {1e12, "s"}, {1e9, "ms"}, {1e6, "us"}, {1e3, "ns"}}))
 		}),
-		"to_base64": textLike(func(a values) string {
-			s := base64.StdEncoding.EncodeToString([]byte(a[0].String()))
-			var lines []string
-			for len(s) > 76 {
-				lines, s = append(lines, s[:76]), s[76:]
-			}
-			return strings.Join(append(lines, s), "\n")
-		}),
+		"to_base64": textLike(func(a values) string { return inLines(a[0].String()) }),
 		"from_base64": bytesFunction(1, 1, func(a values) (string, bool) {
 			b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(a[0].String()), ""))
 			return string(b), err == nil
@@ -630,4 +623,15 @@ func withUnit(n float64, whole string, units []unitName) string {
 		return fmt.Sprintf("%4.2f %s", n, u.name)
 	}
 	return fmt.Sprintf(whole, int64(n))
+}
+
+// inLines returns s as Base64, in lines of 76 characters.
+func inLines(s string) string {
+	s = base64.StdEncoding.EncodeToString([]byte(s))
+	var b strings.Builder
+	for len(s) > 76 {
+		b.WriteString(s[:76] + "\n")
+		s = s[76:]
+	}
+	return b.String() + s
 }

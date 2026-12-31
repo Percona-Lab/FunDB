@@ -1099,6 +1099,9 @@ var arithmeticOps = map[opcode.Op]byte{
 func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 	switch x.Op {
 	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
+		if kind, found := isJSONKind(x.R); found {
+			return s.isJSON(x, kind)
+		}
 		l, err := s.row(x.L)
 		if err != nil {
 			return nil, err
@@ -1573,7 +1576,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 	}
 	count := func(low, high int) error {
-		if len(args) < low || len(args) > high {
+		if len(args) < low || len(args) > high || oddPairs(name, len(args)) {
 			return mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
 		}
 		return nil
@@ -1965,4 +1968,15 @@ func (s *scope) connected(e *expr, args []*expr) *expr {
 		return e
 	}
 	return recollated(e, s.session.text)
+}
+
+// oddPairs tells whether one of the arguments that belong together in twos is missing.
+func oddPairs(name string, n int) bool {
+	switch name {
+	case "json_object":
+		return n%2 != 0
+	case "json_set", "json_insert", "json_replace", "json_array_append", "json_array_insert":
+		return n%2 == 0
+	}
+	return false
 }
