@@ -186,6 +186,20 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			})
 		}
 	}
+	if e.kind == store.JSON {
+		switch ty := t.GetType(); {
+		case ty == pmysql.TypeLonglong:
+			e = scalarOf(e, "INTEGER", false)
+		case ty == pmysql.TypeNewDecimal:
+			e = scalarOf(e, "DECIMAL", false)
+		case ty == pmysql.TypeDate:
+			e = scalarOf(e, "DATE", true)
+		case ty == pmysql.TypeDatetime:
+			e = scalarOf(e, "DATETIME", true)
+		case ty == pmysql.TypeDuration:
+			e = scalarOf(e, "TIME", true)
+		}
+	}
 	c := &store.Column{Length: max(t.GetFlen(), 0), Scale: max(t.GetDecimal(), 0)}
 	switch t.GetType() {
 	case pmysql.TypeLonglong:
@@ -288,7 +302,7 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			if e.truth {
 				return jsonValue(v.N != 0), nil
 			}
-			return castJSON(v)
+			return e2.session.castJSON(e, v)
 		case store.TimeType:
 			if v.IsText() {
 				t, exact, ok := store.ParseTime(v.S, c.Scale)
@@ -473,15 +487,24 @@ func asText(e *expr) *expr {
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
 }
 
-// castJSON is CAST(v AS JSON), for which text has to be a document.
-func castJSON(v store.Value) (store.Value, error) {
-	if v.K == store.String || v.K == store.Enum || v.K == store.Set {
-		x, e := parseJSON(v.S)
-		if e != nil {
-			return v, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument 1 to function cast_as_json: \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
+// castJSON is CAST(e AS JSON) for its value v, for which text has to be a document.
+func (s *Session) castJSON(e *expr, v store.Value) (store.Value, error) {
+	switch v.K {
+	case store.JSON:
+		return v, nil
+	case store.String, store.Enum, store.Set:
+		if e.isList() {
+			return jsonValue(v.S), nil
+		}
+		x, err := (&jsonCall{name: "cast_as_json", vals: []store.Value{v}}).doc(0)
+		if err != nil {
+			return v, err
 		}
 		return jsonValue(x), nil
 	}
-	x, err := jsonOf(v)
-	return jsonValue(x), err
+	x, err := s.jsonMember(e, v)
+	if err != nil || e.isGeometry() {
+		return jsonValue(x), err
+	}
+	return tagged(jsonValue(x), e, v), nil
 }

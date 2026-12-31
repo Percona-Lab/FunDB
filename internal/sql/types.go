@@ -48,7 +48,7 @@ func columnType(c *store.Column) typ {
 	case c.Type.IsText():
 		t.kind, t.coll, t.firm = store.String, c.Collation, implicit
 		if c.Binary {
-			t.kind = store.Bytes
+			t.kind, t.width = store.Bytes, c.Type
 		}
 	case c.Type == store.EnumType:
 		t.kind, t.coll, t.firm = store.Enum, c.Collation, implicit
@@ -510,6 +510,9 @@ func compareSpecial(a, b *store.Value) (c int, done bool, err error) {
 
 func truth(v store.Value) bool {
 	switch v.K {
+	case store.JSON: // whatever is not the number 0
+		doc, err := jsonOf(v)
+		return err != nil || compareJSON(doc, int64(0)) != 0
 	case store.Int, store.Uint:
 		return v.N != 0
 	}

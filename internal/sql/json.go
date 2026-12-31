@@ -63,7 +63,10 @@ func gathered(list []jsonMember) jsonObject {
 	return out
 }
 
-const maxJSONDepth = 100
+const (
+	maxJSONDepth = 100
+	tooDeep      = "The JSON document exceeds the maximum depth."
+)
 
 type jsonError struct {
 	text string
@@ -71,13 +74,16 @@ type jsonError struct {
 }
 
 type jsonParser struct {
-	s   string
-	at  int
-	err *jsonError
+	s      string
+	at     int
+	normal bool // s is in normal form, where decimals can be told from floating-point numbers
+	err    *jsonError
 }
 
-func parseJSON(s string) (any, *jsonError) {
-	p := &jsonParser{s: s}
+func parseJSON(s string) (any, *jsonError) { return (&jsonParser{s: s}).document() }
+
+func (p *jsonParser) document() (any, *jsonError) {
+	s := p.s
 	p.space()
 	if p.at == len(s) {
 		return nil, &jsonError{"The document is empty.", p.at}
@@ -115,7 +121,7 @@ func (p *jsonParser) next(c byte) bool {
 func (p *jsonParser) value(depth int) any {
 	p.space()
 	if depth > maxJSONDepth {
-		return p.fail("The JSON document exceeds the maximum depth.")
+		return p.fail(tooDeep)
 	}
 	if p.at == len(p.s) {
 		return p.fail("Invalid value.")
@@ -235,11 +241,28 @@ func (p *jsonParser) number() any {
 			return n
 		}
 	}
+	if p.normal && isDecimal(text, whole) {
+		if d, ok := store.ParseDecimal(text); ok {
+			return d
+		}
+	}
 	f, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		return p.fail("Number too big to be stored in double.")
 	}
 	return f
+}
+
+// isDecimal tells whether a number in a document in normal form can only be a decimal: such as
+// 1.50, as a floating-point number is written with the fewest digits.
+func isDecimal(text string, whole bool) bool {
+	if n := len(text); whole || n > 3 && text[n-1] == '0' && text[n-2] != '.' {
+		return !strings.ContainsAny(text, "eE")
+	} else if n <= 18 {
+		return false
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	return err == nil && !strings.ContainsAny(text, "eE") && jsonFloatText(f) != text
 }
 
 func (p *jsonParser) text() string {
@@ -427,7 +450,7 @@ func jsonValue(v any) store.Value {
 func jsonOf(v store.Value) (any, error) {
 	switch v.K {
 	case store.JSON:
-		x, e := parseJSON(v.S)
+		x, e := (&jsonParser{s: v.S, normal: true}).document()
 		if e != nil {
 			return nil, mysql.NewError(erInvalidJSON, "Invalid JSON text: \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 		}
@@ -441,7 +464,7 @@ func jsonOf(v store.Value) (any, error) {
 	case store.Decimal:
 		return v, nil
 	case store.Bytes:
-		return "base64:type253:" + base64.StdEncoding.EncodeToString([]byte(v.S)), nil
+		return "base64:type15:" + base64.StdEncoding.EncodeToString([]byte(v.S)), nil
 	case store.Datetime, store.Time:
 		if v.Scale < 6 {
 			v.Scale = 6
@@ -672,7 +695,10 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				if last {
 					n = -1 - n
 				}
-				return n, err == nil && n < 1<<32
+				if n >= 1<<32 || err != nil && at > from {
+					at, err = from, strconv.ErrRange
+				}
+				return n, err == nil
 			}
 			from, ok := index()
 			if !ok {

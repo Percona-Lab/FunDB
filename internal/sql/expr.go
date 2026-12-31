@@ -46,6 +46,7 @@ type execution struct {
 	uses       []*store.Table // by the statement and those that called it
 	serial     bool           // expressions must not be evaluated at the same time
 	changing   bool           // the statement stores what it computes
+	unfit      string         // why JSON_SCHEMA_VALID last was false
 	trial      bool           // conditions are tried on a sample
 	warned     map[*expr]bool // constants that were reported, see first
 	inPieces   atomic.Int64   // blocks that run in pieces, one inside another
@@ -483,6 +484,7 @@ func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		withoutJSON(v, true)
 		if v[0].json == extractedDoc {
 			whole := *v[0]
 			whole.json, v[0] = asDocument, &whole
@@ -762,6 +764,7 @@ func compared(op opcode.Op, l, r *expr) *expr {
 
 func compares(op opcode.Op, l, r *expr) *expr {
 	l, r = asCompared(l, r), asCompared(r, l)
+	l, r = besideJSON(l, r), besideJSON(r, l)
 	l, r = timed(l, r), timed(r, l)
 	l, r = numbered(l, r), numbered(r, l)
 	if op == opcode.NullEQ {
@@ -972,6 +975,13 @@ func condition(e *expr) *expr {
 	return numbered(e, &expr{typ: typ{kind: store.Int}})
 }
 
+// choosing is condition for IF and CASE, where documents count as numbers.
+func choosing(e *expr) *expr {
+	v := []*expr{e, {typ: typ{kind: store.Int}}}
+	withoutJSON(v, true)
+	return condition(v[0])
+}
+
 // lenient treats an invalid date in a comparison as one that is different.
 func lenient(e *expr) *expr {
 	out := *e
@@ -1148,7 +1158,7 @@ func (p *planner) increment() int {
 
 func binaryArithmetic(op byte, l, r *expr) *expr {
 	return applyIn(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(e *env, a []store.Value) (store.Value, error) {
-		if e != nil && (l.isText() || r.isText()) {
+		if e != nil && (l.isText() || r.isText() || l.kind == store.JSON || r.kind == store.JSON) {
 			for _, x := range a {
 				if err := e.numeric(x); err != nil {
 					return store.Value{}, err
@@ -1358,9 +1368,17 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			return nil, err
 		}
 		if value != nil {
+			pair := []*expr{value, v[0]}
+			if !v[0].truth {
+				withoutJSON(pair, true)
+			}
+			value := pair[0]
+			v[0] = pair[1]
 			if v[0], err = comparison(opcode.EQ, value, v[0]); err != nil {
 				return nil, err
 			}
+		} else if v[0].kind == store.JSON {
+			v[0] = choosing(v[0])
 		}
 		arms = append(arms, arm{v[0], v[1]})
 		r.typ = merge(v[1].typ, r.typ)
@@ -1442,6 +1460,23 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	args, err := s.compileAll(x.Args)
 	if err != nil {
 		return nil, err
+	}
+	if n := len(args); name == "json_value" && x.Schema.O == "" && (n == 2 || n == 3) {
+		text := ""
+		if n == 3 {
+			var found bool
+			if args[2].known != nil {
+				text, found = shownValue(args[2].known.S)
+			}
+			if !found {
+				return nil, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+			}
+		}
+		if !s.session.maria() {
+			return s.jsonValueCall(args, text)
+		} else if n == 3 {
+			return s.valueCast(x, text)
+		}
 	}
 	count := func(low, high int) error {
 		if len(args) < low || len(args) > high {
@@ -1555,7 +1590,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := merge(args[1].typ, args[2].typ)
-		args[0] = condition(args[0])
+		args[0] = choosing(args[0])
 		return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 			v, err := args[0].eval(e)
 			if err != nil {

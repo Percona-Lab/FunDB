@@ -450,8 +450,11 @@ func assignJSON(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.K == store.Bytes {
 		return v, mysql.NewError(erInvalidJSONCharset, "Cannot create a JSON value from a string with CHARACTER SET 'binary'.")
 	}
-	x, err := jsonOf(v)
-	return jsonValue(x), err
+	if v.K == store.JSON {
+		v.N = 0
+		return v, nil
+	}
+	return v, mysql.NewError(erInvalidJSON, "Invalid JSON text: \"not a JSON text, may need CAST\" at position 0 in value for column '"+c.Name+"'.")
 }
 
 func assignString(c *store.Column, s string, row int) (store.Value, error) {

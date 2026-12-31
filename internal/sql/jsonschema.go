@@ -452,7 +452,12 @@ func schemaFunction(name string, t typ, result func(c *jsonCall, f *schemaFailur
 }
 
 func init() {
-	functions["json_schema_valid"] = schemaFunction("json_schema_valid", typ{kind: store.Int, truth: true, length: 1}, func(_ *jsonCall, f *schemaFailure) store.Value {
+	functions["json_schema_valid"] = schemaFunction("json_schema_valid", typ{kind: store.Int, truth: true, length: 1}, func(c *jsonCall, f *schemaFailure) store.Value {
+		if f != nil && c.env != nil && c.env.execution != nil {
+			c.env.mu.Lock()
+			c.env.unfit = f.reason()
+			c.env.mu.Unlock()
+		}
 		return boolean(f == nil)
 	})
 	functions["json_schema_validation_report"] = schemaFunction("json_schema_validation_report", jsonType, func(_ *jsonCall, f *schemaFailure) store.Value {

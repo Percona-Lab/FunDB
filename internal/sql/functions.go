@@ -748,6 +748,8 @@ func field(args []*expr) *expr {
 }
 
 func extreme(args []*expr, op opcode.Op) *expr {
+	args = slices.Clone(args)
+	withoutJSON(args, false)
 	t := args[0].typ
 	for _, a := range args[1:] {
 		t = merge(t, a.typ)

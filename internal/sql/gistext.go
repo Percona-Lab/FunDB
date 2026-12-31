@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -907,6 +908,14 @@ func (s *Session) jsonMember(e *expr, v store.Value) (any, error) {
 	if !v.IsNull() && e != nil && e.isGeometry() && !s.maria() {
 		return geometryJSON(v.S, s.compat)
 	}
+	if e != nil && (v.K == store.Bytes || e.width == store.BitType && v.IsInteger()) {
+		s := v.S
+		if v.IsInteger() {
+			b := binary.BigEndian.AppendUint64(nil, v.N)
+			s = string(b[8-max(e.length+7, 8)/8:])
+		}
+		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + base64.StdEncoding.EncodeToString([]byte(s)), nil
+	}
 	return jsonItem(v)
 }
 
@@ -952,7 +961,7 @@ func (t tokens) collectCuts() (cuts []cut) {
 
 // showCollect undoes that in a text to be shown.
 func showCollect(text string) string {
-	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) {
+	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) && !strings.Contains(text, valueMark) {
 		return text
 	}
 	var toks []token
@@ -975,6 +984,15 @@ func showCollect(text string) string {
 					limit = fmt.Sprintf(" limit %d,%d", offset, count)
 				}
 				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "json_arrayagg"}, cut{toks[i-2].at - 1, t.at, limit})
+			}
+			if i > 3 && toks[i-1].kind == 's' {
+				comma := i - 2
+				if toks[comma].text != "," {
+					comma-- // before _utf8mb4
+				}
+				if options, found := shownValue(toks[i-1].text); found {
+					cuts = append(cuts, cut{toks[comma].at, t.at, " " + options})
+				}
 			}
 			if i > 2 && from > 0 && toks[i-1].kind == 's' && strings.Contains(toks[i-1].text, collectMark) && toks[i-2].is("SEPARATOR") {
 				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "st_collect"}, cut{toks[i-2].at - 1, t.at, ""})
