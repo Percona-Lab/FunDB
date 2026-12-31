@@ -16,7 +16,8 @@ import (
 //	levelSpace, level             -> nothing
 //
 // The second kind tells which sizes of cells have entries, or had some, so that a search
-// need not look at the others. These keys are never deleted.
+// need not look at the others. The level noPlace says that there are rows without an entry,
+// whose geometry is empty. These keys are never deleted.
 
 // SpatialIndex is what makes an index a SPATIAL index. It says on which earth the
 // coordinates are, as those who write rows do not look up spatial reference systems.
@@ -32,6 +33,7 @@ type SpatialIndex struct {
 const (
 	entrySpace = 0x01
 	levelSpace = 0x02
+	noPlace    = 63
 )
 
 // NewSpatialIndex returns the definition for an index on coordinates in a space.
@@ -73,7 +75,7 @@ func (ix *Index) isLevel(k []byte) bool {
 }
 
 // spatialEntry returns the entry of a row, or nil if the row has no place: with NULL, or
-// an empty geometry.
+// an empty geometry, for which the level is noPlace.
 func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uint8) {
 	if row == nil || row[ix.Columns[0]].IsNull() {
 		return nil, nil, 0
@@ -81,7 +83,7 @@ func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uin
 	space := ix.Spatial.Space()
 	box, ok := space.StoredBox(row[ix.Columns[0]].S)
 	if !ok {
-		return nil, nil, 0
+		return nil, nil, noPlace
 	}
 	cell := space.CellOf(box)
 	k = make(fdb.Key, 0, len(ix.prefix)+1+geo.CellSize+20)
@@ -143,10 +145,11 @@ func (b *Batch) putSpatial(tab *Table, ix *Index, old, row Row) {
 	if before != nil && string(before) != string(k) {
 		b.put(before, nil)
 	}
-	if k == nil {
+	if k != nil {
+		b.put(k, v)
+	} else if level != noPlace {
 		return
 	}
-	b.put(k, v)
 	known := b.tx.db.levelsOf(tab, ix)
 	if known.Load()&(1<<level) == 0 {
 		b.put(ix.levelKey(level), []byte{})
@@ -184,12 +187,13 @@ func levelsIn(kvs []fdb.KeyValue) (set geo.LevelSet) {
 	return set
 }
 
-// SpatialLevels returns the levels that have entries in a SPATIAL index.
-func (t *Txn) SpatialLevels(tab *Table, ix *Index, locking bool) (geo.LevelSet, error) {
+// SpatialLevels returns the levels that have entries in a SPATIAL index. all is false if
+// some rows have none.
+func (t *Txn) SpatialLevels(tab *Table, ix *Index, locking bool) (set geo.LevelSet, all bool, err error) {
 	t.use(tab)
 	view, err := t.view(tab, locking)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	r := ix.levelRange()
 	if locking { // a new level brings rows that this has not seen
@@ -197,7 +201,8 @@ func (t *Txn) SpatialLevels(tab *Table, ix *Index, locking bool) (geo.LevelSet, 
 	}
 	t.countRequests(1)
 	kvs, err := view.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
-	return levelsIn(kvs), err
+	set = levelsIn(kvs)
+	return set &^ (1 << noPlace), set&(1<<noPlace) == 0, err
 }
 
 // SpatialRanges returns, in order, the ranges of the entries whose boxes can have a point
@@ -212,6 +217,9 @@ func (ix *Index) SpatialRanges(box geo.Box, set geo.LevelSet) (out []fdb.KeyRang
 	}
 	return out
 }
+
+// SpatialRange returns the range of all entries.
+func (ix *Index) SpatialRange() fdb.KeyRange { return prefixRange(appendKey(ix.prefix, entrySpace)) }
 
 // mostRanges is into about how many ranges a search is divided. With more of them it reads
 // fewer entries in vain, but each range is a request.

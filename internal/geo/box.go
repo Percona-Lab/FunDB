@@ -26,13 +26,20 @@ func (g *Geometry) planeBox() Box {
 	return b
 }
 
-// StoredBox returns the box of a stored geometry without parsing it, ok is false if this
-// needs more than looking at the coordinates.
+// StoredBox returns the box of a stored geometry, ok is false if it is empty or no geometry.
+// On a plane and for a point, that takes no more than looking at the coordinates.
 func (s *Space) StoredBox(v string) (b Box, ok bool) {
 	if p, ok := PointOf(v); ok {
 		return Box{p.X, p.Y, p.X, p.Y}, true
 	}
-	if s.Geographic || TypeOf(v) == Any {
+	if s.Geographic {
+		_, g, err := Parse(v)
+		if err != nil {
+			return b, false
+		}
+		return s.BoxOf(&g)
+	}
+	if TypeOf(v) == Any {
 		return b, false
 	}
 	r := wkb{s: v[4:]}

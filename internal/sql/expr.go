@@ -40,6 +40,8 @@ type execution struct {
 	// row being processed.
 	subqueries map[*block]*onceResult
 	searches   map[*search]*searched
+	looks      map[*area]*looked // for geometries, see gisindex.go
+	levels     map[*store.Index]levels
 	frame      *spFrame       // variables of the stored program the statement is in
 	uses       []*store.Table // by the statement and those that called it
 	serial     bool           // expressions must not be evaluated at the same time
@@ -119,8 +121,10 @@ type expr struct {
 	distance *distance
 	// within is set for a limit on it.
 	within *within
-	// area is set for a condition on where a geometry is.
-	area *area
+	// areas tell where geometries are if the expression is true, and span is set for the
+	// distance between two of them.
+	areas []*area
+	span  *span
 	// semi is set for a subquery that can become a join.
 	semi *semi
 }
@@ -738,7 +742,7 @@ func comparison(op opcode.Op, l, r *expr) (*expr, error) {
 		return nil, err
 	}
 	e := compared(op, l, r)
-	e.within = withinOf(op, l, r)
+	e.within, e.areas = withinOf(op, l, r), areasIn(op, l, r)
 	return e, nil
 }
 

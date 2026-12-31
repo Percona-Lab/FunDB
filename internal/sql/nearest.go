@@ -139,15 +139,24 @@ func (n *proximity) pays(b *block, want int) (most int, ok bool) {
 
 // nearestExpected returns how many rows the search should give, or false if there will be none.
 func (b *block) nearestExpected() (int, bool) {
-	if b.nearest == nil || b.limit.known == nil {
+	want, known := b.wanted()
+	if b.nearest == nil || !known {
+		return 0, false
+	}
+	_, pays := b.nearest.pays(b, want)
+	return want, pays
+}
+
+// wanted returns how many rows LIMIT and OFFSET let the block look for, if they are constants.
+func (b *block) wanted() (int, bool) {
+	if b.limit == nil || b.limit.known == nil {
 		return 0, false
 	}
 	want := b.limit.known.N
 	if b.offset != nil && b.offset.known != nil {
 		want += b.offset.known.N
 	}
-	_, pays := b.nearest.pays(b, int(min(want, 1<<20)))
-	return int(min(want, 1<<20)), pays && want > 0
+	return int(min(want, 1<<20)), want > 0
 }
 
 // nearestRows searches. ok is false if the block has to read the table instead.

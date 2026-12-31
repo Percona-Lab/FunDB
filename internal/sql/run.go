@@ -118,7 +118,7 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	}
 	if b.grouped {
 		err = r.groups(possible, out)
-	} else if rows, found, e := r.nearestRows(limit + offset); possible && (found || e != nil) {
+	} else if rows, found, e := r.nearestOrClosest(limit + offset); possible && (found || e != nil) {
 		if err = e; err == nil {
 			err = r.near(rows, out.add)
 		}
@@ -344,7 +344,7 @@ func (r *running) open(level, n int) (*reader, error) {
 		return src.openSearch(r, found, r.piece, false), err
 	}
 	if level == 0 && r.piece != nil {
-		return src.reader(r, src.path, r.piece.ranges, nil, false, false), nil
+		return src.readPiece(r, src.path, r.piece.ranges)
 	}
 	if src.table == nil {
 		rows, err := r.derive(src)

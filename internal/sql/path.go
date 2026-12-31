@@ -28,6 +28,7 @@ type path struct {
 	used        map[*cond]bool // conditions it takes into account
 	either      *cond          // several ranges of the next column
 	search      *search        // the rows are those that it finds, best ones first
+	area        *area          // the index is a SPATIAL one, and gives what may be there
 }
 
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
@@ -132,6 +133,10 @@ func (p *path) finish(src *source, n int, locking bool) {
 		p.columnsUsed = src.used
 	}
 	if p.index == nil || locking {
+		return
+	}
+	if p.area != nil {
+		p.keyOnly = src.areaOnly(p.index)
 		return
 	}
 	p.keyOnly = true
@@ -255,6 +260,13 @@ const maxPrefixes = 20000
 // ranges evaluates the path's conditions. full is false if some could not be
 // expressed, in which case the ranges cover more rows than the path promises.
 func (p *path) ranges(e *env, t *store.Table) (out []fdb.KeyRange, points [][]store.Value, full bool, err error) {
+	if p.area != nil {
+		l, err := e.look(p, t, false)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return l.ranges, nil, true, nil
+	}
 	prefixes := [][]store.Value{nil}
 	full = true
 	done := 0
@@ -528,6 +540,16 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 			return &reader{}, true, err
 		}
 		return src.openSearch(by, found, nil, partial), true, nil
+	}
+	if p.area != nil {
+		l, err := e.look(p, src.table, by.locking)
+		if err != nil {
+			return nil, false, err
+		}
+		r = src.reader(by, p, l.ranges, nil, partial, false)
+		r.opts.Near = l.near
+		r.start()
+		return r, true, nil
 	}
 	ranges, points, full, err := p.ranges(e, src.table)
 	if err != nil {

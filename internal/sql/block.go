@@ -84,6 +84,8 @@ type block struct {
 	counted bool
 	// nearest is set if a VECTOR index may help with ORDER BY.
 	nearest *proximity
+	// closest is the same with a SPATIAL index.
+	closest *closest
 	// anyRow tells that a single group also shows columns of some row in it.
 	anyRow bool
 }
@@ -190,6 +192,7 @@ type cond struct {
 	derived bool
 	search  *search // it is true only for rows that this finds
 	unsafe  bool    // to evaluate while planning
+	hint    bool    // it is always true, and only has areas
 	early   bool    // may be checked for rows that will not be joined; set for hash joins
 	// either has, for an OR, what each part says about one column: all of one
 	// element of the list have to be true.
@@ -249,6 +252,7 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	add := func(op opcode.Op, l, r *expr) error {
 		c, err := equality(op, l, r)
 		if err == nil {
+			c.areas = areasIn(op, l, r)
 			list = append(list, c)
 		}
 		return err
@@ -873,6 +877,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		o.field = b.fieldOf(o)
 	}
 	b.parallel = steady(x)
+	if !b.grouped && b.windows == nil && b.having != nil {
+		conds = append(conds, conditionsOf(b.having.areas)...)
+	}
 	b.pending = func(more []*cond) { b.join(append(conds, more...), fixed) }
 	if !deferJoin {
 		b.plan()
@@ -992,7 +999,7 @@ func (b *block) join(conds []*cond, fixed bool) {
 	if !b.grouped && b.windows == nil && b.orderBy != nil {
 		b.sorted, b.reverse = b.pathOrder(first.path, b.order[0])
 	}
-	b.nearest = b.findNearest()
+	b.nearest, b.closest = b.findNearest(), b.findClosest()
 	b.extreme = len(b.sources) == 1 && len(b.order) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && b.windows == nil && b.isExtreme(first)
 	b.counted = len(b.sources) == 1 && len(b.late) == 0 && b.group == nil && len(b.aggs) > 0 && first.table.Counting == store.Counted &&
 		!b.anyRow && !b.locking && len(first.where) == 0 && !slices.ContainsFunc(b.aggs, func(a *aggregate) bool { return !a.countsAll() })
@@ -1058,7 +1065,7 @@ func (b *block) assign(conds []*cond, classes []int) {
 	}
 	for i, c := range conds {
 		switch {
-		case c.expr == nil:
+		case c.expr == nil || c.hint:
 		case c.deps&perRow != 0:
 			b.late = append(b.late, c)
 		case at[i] < 0:
@@ -1089,7 +1096,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 	if p.search != nil {
 		return b.ordersBySearch(p), false
 	}
-	if p.lists {
+	if p.lists || p.area != nil {
 		return false, false
 	}
 	isFixed := func(c int) bool { return slices.Contains(p.columns[:p.eqCols], c) }
@@ -1121,7 +1128,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.search != nil || p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if p.search != nil || p.area != nil || p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

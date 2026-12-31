@@ -247,6 +247,16 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			possible = append(possible, indexName(ix))
 		}
 	}
+	if b.closest != nil {
+		possible = append(possible, indexName(b.closest.index))
+	}
+	if b.planned != nil {
+		for _, q := range b.planned.areaPaths(nil, n, append(slices.Clone(b.planned.conds), src.on...), bound) {
+			if name := indexName(q.index); !slices.Contains(possible, name) {
+				possible = append(possible, name)
+			}
+		}
+	}
 	total := e.stats(t)
 	rows := total
 	if p.search != nil {
@@ -260,6 +270,8 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	access, usesKey := "ALL", p.eqCols > 0 || len(p.limits) > 0 || p.index != nil || at == 0 && b.orderBy != nil && b.sorted || b.extreme
 	whole := p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique)
 	switch {
+	case p.area != nil:
+		access = "range"
 	case p.search != nil:
 		access, rows = "fulltext", max(1, int64(math.Round(p.search.rows)))
 	case whole && !p.lists && p.deps == 0:
@@ -295,7 +307,9 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			size += keyBytes(t.Columns[c], p.index.Prefix(i))
 		}
 		keyLen = itoa(size)
-		if access == "fulltext" {
+		if p.area != nil {
+			keyLen = "34"
+		} else if access == "fulltext" {
 			keyLen, ref = "0", "const"
 		}
 		if access == "const" || access == "eq_ref" || access == "ref" {
@@ -324,6 +338,12 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		note(true, "Using vector index")
 		sorted = false
 	}
+	near, around := b.closestExpected()
+	if around {
+		access, key, keyLen, ref = "range", indexName(b.closest.index), "34", nil
+		note(true, "Using spatial index")
+		sorted = false
+	}
 	filtered, where := 100.0, false
 	for _, c := range conds {
 		if p.used[c] || access == "const" && !p.exact && c.deps&^(1<<n) == 0 && len(c.keys) > 0 && p.used[c] {
@@ -346,6 +366,12 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 			rows = min(total, max(1, int64(math.Round(read))))
 		}
 		filtered = 100 * known.share(n, func(c *cond) bool { return !p.used[c] })
+		if p.area != nil {
+			filtered = min(100, filtered/known.shareOf(p.area))
+		}
+		if around {
+			rows = min(total, int64(float64(near)/b.closest.share))
+		}
 	}
 	note(where, "Using where")
 	note(p.keyOnly, "Using index")

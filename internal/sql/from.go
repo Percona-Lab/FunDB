@@ -587,6 +587,7 @@ func (b *block) push(n int, conds []*cond) {
 					}
 				}
 			}
+			more = append(more, d.innerAreas(n, c.areas)...)
 		}
 	}
 	pending(more)

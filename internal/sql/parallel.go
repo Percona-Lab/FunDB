@@ -682,7 +682,14 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			if err != nil {
 				return err
 			}
-			o.reader = src.reader(r, o.path, ranges, points, false, false)
+			if o.path.area != nil {
+				o.reader, err = src.readPiece(r, o.path, ranges)
+				if err != nil {
+					return err
+				}
+			} else {
+				o.reader = src.reader(r, o.path, ranges, points, false, false)
+			}
 		}
 	}
 	if len(o.parts) > 1 {
@@ -690,7 +697,10 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			c := r.fork(nil, p.at)
 			c.env.awaited = p.awaited
 			defer c.env.passed()
-			err = read(src.reader(c, o.path, o.parts[p.at], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
+			rd, err := src.readPiece(c, o.path, o.parts[p.at])
+			if err == nil {
+				err = read(rd, c, func(h hashedRow) { list = append(list, h) })
+			}
 			return list, err
 		}, func(_ int, list []hashedRow) error {
 			for _, h := range list {

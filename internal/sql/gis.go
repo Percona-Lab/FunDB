@@ -474,9 +474,7 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 		return v, err
 	})
 	e.called = name
-	if area := areaOf(name, args); area != nil {
-		e.area = area
-	}
+	e.findAreas(name, maria, catalog, args)
 	return s.connected(e, args), nil
 }
 
@@ -629,9 +627,3 @@ func (x *execution) checkSystem(c *store.Column, v store.Value) error {
 	}
 	return nil
 }
-
-// area is a condition that holds only for geometries near something, which a SPATIAL index
-// can help to find.
-type area struct{}
-
-func areaOf(name string, args []*expr) *area { return nil }

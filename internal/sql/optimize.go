@@ -66,7 +66,8 @@ type estimator struct {
 	sizes   []float64           // rows of each source that pass its own conditions
 	classes []int               // per condition: its class of equal columns, from 1
 	access  map[accessKey]*access
-	needs   []uint64 // per source: those that have to come first
+	near    map[*area]float64 // the part of the rows that an area has
+	needs   []uint64          // per source: those that have to come first
 }
 
 // errUnknown tells that a parameter has no value yet.
@@ -128,6 +129,7 @@ func (b *block) estimator(conds []*cond) *estimator {
 	}
 	e.classify()
 	e.estimateSearches()
+	e.estimateAreas()
 	return e
 }
 
@@ -648,6 +650,9 @@ func (e *estimator) reads(n int, p *path) (rows, ranges float64) {
 	if p.search != nil {
 		return max(p.search.rows, 0.1), 1
 	}
+	if p.area != nil {
+		return max(rows*e.shareOf(p.area), 0.1), spatialRanges
+	}
 	s := e.statsOf(n)
 	if p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) {
 		for _, k := range p.eq {
@@ -764,13 +769,16 @@ func (e *estimator) paths(n int, bound uint64) (list []*path) {
 			list = append(list, e.pathOf(c, conds))
 		}
 	}
-	return list
+	return e.areaPaths(list, n, conds, bound)
 }
 
 // single reports whether p has one value for each column of a unique key.
 func (p *path) single() bool {
 	return p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0 && !p.lists
 }
+
+// searches tells whether p is not simply one along a key.
+func (p *path) searches() bool { return p.search != nil || p.area != nil }
 
 // ways returns the best way to read source n once and, if there is one, the best
 // to look its rows up for each row of the sources in bound.
@@ -1089,7 +1097,7 @@ func (e *estimator) simple(fixed bool) *partial {
 		return p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0
 	}
 	list := e.paths(n, 0)
-	if e.locking && len(src.table.Indexes) == 0 || len(list) == 1 || list[0].single() {
+	if e.locking && len(src.table.Indexes) == 0 && !slices.ContainsFunc(list, (*path).searches) || len(list) == 1 || list[0].single() {
 		a := &access{path: list[0], once: true, fanout: 1, read: 1}
 		if !whole(list[0]) {
 			a.read = guessRows
@@ -1109,7 +1117,7 @@ func (e *estimator) simple(fixed bool) *partial {
 			return &partial{bound: 1 << n, setup: costTrip, run: 2 * costPoint, rows: 1, last: n, access: &access{path: p, once: true, fanout: 1, read: 1}}
 		}
 	}
-	if slices.ContainsFunc(list, func(p *path) bool { return p.search != nil }) {
+	if slices.ContainsFunc(list, (*path).searches) {
 		return nil
 	}
 	return e.obvious(n, list)
