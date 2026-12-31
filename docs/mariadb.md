@@ -139,6 +139,7 @@ SELECT id, gateway FROM visits WHERE client BETWEEN '2001:db8::' AND '2001:db8::
   FunDB raises 4078 for an assignment when there is a value, MariaDB also for NULL and without any row.
 * `UUID()` and `UUID_v7()` return this type in `mariadb` mode, text in the MySQL modes.
 * `ALTER TABLE t MODIFY id UUID` converts `CHAR(36)` and `BINARY(16)`.
+* Rows are found and written as fast as with those. But an index alone answers a query for `UUID` keys, while the rows must be read for `CHAR` and `BINARY` ones: that was [7 to 8 times](../bench/README.md#mariadbs-types-and-versioned-tables) as fast.
 * A replica that is MySQL has [text instead](replication.md#what-arrives-on-mysql).
 
 ## Tables that remember
@@ -154,8 +155,8 @@ DELETE HISTORY FROM prices BEFORE SYSTEM_TIME NOW() - INTERVAL 1 YEAR;
 
 * `AS OF`, `FROM ... TO`, `BETWEEN ... AND` and `ALL` stand after a table, view, derived table or common table expression. `ALTER TABLE t ADD SYSTEM VERSIONING` and `DROP SYSTEM VERSIONING` work while
   the table is in use. The columns for the two times can be named, as in `s TIMESTAMP(6) AS ROW START, e TIMESTAMP(6) AS ROW END, PERIOD FOR SYSTEM_TIME (s, e)`, or stay invisible as `row_start` and `row_end`.
-* **Queries of the current rows do not meet the history.** It has a place and indexes of its own, so they stay as fast as with a plain table, however long the history is. Queries of the past use the indexes as well.
-* Changes cost more: an update or delete also writes the old row and its index entries. A change of nothing but columns `WITHOUT SYSTEM VERSIONING` does not.
+* **Queries of the current rows do not meet the history.** It has a place and indexes of its own, so their speed does not depend on how long the history is. Each current row is a bit longer, as it has its start: reading single rows was as fast as in a plain table, reading 100 [8% slower](../bench/README.md#mariadbs-types-and-versioned-tables). Queries of the past use the indexes as well.
+* Changes cost more: an update or delete also writes the old row and its index entries, and an insert looks whether there was a row with its key. A change of nothing but columns `WITHOUT SYSTEM VERSIONING` does not.
 * `UPDATE`, `DELETE`, `REPLACE`, `ON DUPLICATE KEY UPDATE`, triggers and the cascades of foreign keys write history. `TRUNCATE` is error 4137, `DELETE HISTORY` needs the privilege of this name.
 * Changes of the definition are error 4119 until `SET system_versioning_alter_history = KEEP`. The past rows are then changed like the others.
 * `system_versioning_asof` sets a moment for all queries of a session, `system_versioning_insert_history` allows to insert rows with their times, as `mariadb-dump --dump-history` needs it.
