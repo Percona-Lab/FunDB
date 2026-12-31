@@ -121,6 +121,8 @@ type expr struct {
 	within *within
 	// semi is set for a subquery that can become a join.
 	semi *semi
+	// late tells that it must not be evaluated while planning.
+	late bool
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -175,6 +177,7 @@ type scope struct {
 	around ast.ExprNode
 	// implying is set while conditions are compiled a second time.
 	implying bool
+	late     int    // counts what has to wait until the statement runs
 	clause   string // for error messages
 
 	aliases    []*output // select list, visible in HAVING, ORDER BY, GROUP BY
@@ -419,10 +422,13 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	if x, isParentheses := n.(*ast.ParenthesesExpr); isParentheses {
 		return s.compile(x.Expr)
 	}
-	outer := s.around
+	outer, late := s.around, s.late
 	s.around = n
 	e, err := s.compileOne(n)
 	s.around = outer
+	if s.late += lateness(n); s.late > late && err == nil {
+		e.late = true
+	}
 	if err == nil && outer != nil && e.isVector() {
 		err = s.checkVector(outer, e)
 	}

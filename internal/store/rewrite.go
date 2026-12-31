@@ -132,9 +132,11 @@ type rewriter struct {
 	ch       *Change
 	same     bool   // rows keep their keys
 	largest  uint64 // number given to a row as its hidden key
-	// These are only set if rows are not copied but checked, see MovePartition.
-	check func(Row) error
-	swap  func(*Txn, *Catalog, *Table) error
+	// These are only set if rows are not copied but checked, see MovePartition. from are
+	// the partitions that ranges cover, if it is a table with partitions.
+	check  func(Row) error
+	ranges []fdb.KeyRange
+	from   [][2]int64
 }
 
 // rewriteOnline does what AlterTable does for tables of any size.
@@ -224,7 +226,8 @@ func sameKeys(a, b *Table) bool {
 	return true
 }
 
-func (w *rewriter) run() error {
+// prepare copies all rows and most of those that change in the meantime.
+func (w *rewriter) prepare() error {
 	if err := w.copy(); err != nil {
 		return err
 	}
@@ -236,6 +239,13 @@ func (w *rewriter) run() error {
 		if n <= fewTouched {
 			break
 		}
+	}
+	return nil
+}
+
+func (w *rewriter) run() error {
+	if err := w.prepare(); err != nil {
+		return err
 	}
 	if err := w.close(); err != nil {
 		return err
@@ -287,7 +297,11 @@ func (w *rewriter) read(t *Txn, key fdb.Key, val []byte) (r oldRow, size int, er
 }
 
 func (w *rewriter) copy() error {
-	for _, r := range w.old.rangesFor(w.new) {
+	ranges := w.ranges
+	if w.check == nil {
+		ranges = w.old.rangesFor(w.new)
+	}
+	for _, r := range ranges {
 		if err := w.copyRange(r); err != nil {
 			return err
 		}
@@ -612,9 +626,6 @@ func (w *rewriter) close() error {
 
 // finish puts the new table in the place of the old one.
 func (w *rewriter) finish() error {
-	if w.check != nil {
-		return w.finishCheck()
-	}
 	return w.d.persist(func() error {
 		return w.d.ddl(func(t *Txn, c *Catalog) error {
 			if c.byID(w.new.ID) != nil {

@@ -333,3 +333,52 @@ update t partition(p2), n set t.a = 1
 truncate table t
 select count(*) from t
 drop table t, n
+drop table if exists t
+create table t (a timestamp not null) partition by hash(a+0) partitions 2
+create table t (a timestamp not null) partition by range(abs(a)) (partition p values less than maxvalue)
+create table t (a timestamp not null) partition by hash(unix_timestamp(a) + a) partitions 2
+create table t (d time) partition by range columns(d) (partition p0 values less than ('2000-01-01'))
+create table t (a varchar(769)) partition by key(a)
+create table t (a varchar(766), b varchar(10)) partition by key(a,b)
+create table t (a varchar(760), b varchar(9)) partition by list columns(a,b) (partition p0 values in (('a','b')))
+create table t (a int) partition by hash(from_days(a))
+create table t (a date) partition by hash(from_days(a))
+create table t (a int) partition by hash(extract(hour from convert_tz(a,'+00:00','+01:00')))
+create table t (a int) partition by hash(x.a)
+create table t (a int) partition by hash(t.a)
+drop table t
+create table t (a int) partition by list(a) subpartition by hash(a) subpartitions 2 (partition p1 values in (1) comment 'one' (subpartition a comment 'two', subpartition b), partition p2 values in (2) comment 'three')
+show create table t
+select partition_name, subpartition_name, partition_comment from information_schema.partitions where table_name = 't' and table_schema = database()
+drop table t
+create table t (a datetime) partition by range(to_seconds(a)) (partition p values less than maxvalue)
+show create table t
+drop table t
+create table t (a int primary key, b int) partition by hash(a) partitions 2
+insert into t values (1,1),(2,2),(3,3),(4,4)
+create view v as select a, b from t partition (p0) where b < 100
+create view w as select * from v
+create table u (x int primary key, y int)
+insert into u values (1,1),(2,2),(3,3),(4,4)
+create view j as select t.a, t.b, u.x, u.y from t partition (p1) join u on u.x = t.a
+select * from j order by a
+update j set b = 50
+update w set b = b + 1
+select * from t order by a
+insert into v values (7,7)
+insert into w values (7,7)
+insert into v values (8,8)
+insert into j (a,b) values (8,9)
+insert into j (a,b) values (9,9)
+update w set a = 9 where a = 8
+replace into w values (8, 1)
+replace into w values (9, 1)
+insert into w values (8,2) on duplicate key update b = 77
+delete from w where a > 5
+select * from t order by a
+delete from v
+select * from t order by a
+update t x join t y using (a) set x.b = 1, y.a = 5
+update t x join t y using (a) set x.b = 1, y.b = 1
+drop view j, w, v
+drop table t, u

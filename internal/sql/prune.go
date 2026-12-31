@@ -392,7 +392,7 @@ func (p *pruner) divided(e *env, sub bool, list []colValues, count int) ([]bool,
 		}
 		for i := 0; store.CompareInt(from, to) <= 0; i++ {
 			row := make(store.Row, len(t.Columns))
-			if row[col] = from; i == count || !try(row) {
+			if row[col] = from; i == max(2*count, 32) || !try(row) {
 				return all()
 			}
 			if from, ok = store.Beside(from, 1); !ok {
@@ -602,12 +602,42 @@ func (p *path) locates(t *store.Table) bool {
 	return true
 }
 
+// lateness is 1 for what reads tables or has effects, and so is evaluated only when the
+// statement runs.
+func lateness(n ast.ExprNode) int {
+	switch x := n.(type) {
+	case *ast.SubqueryExpr, *ast.ExistsSubqueryExpr, *ast.CompareSubqueryExpr:
+		return 1
+	case *ast.PatternInExpr:
+		if x.Sel != nil {
+			return 1
+		}
+	case *ast.VariableExpr:
+		if x.Value != nil {
+			return 1
+		}
+	case *ast.FuncCallExpr:
+		name := x.FnName.L
+		if _, locks := nameLockFunctions[name]; locks || x.Schema.O != "" || !isFunction(name) {
+			return 1
+		}
+		switch name {
+		case "sleep", "benchmark", "nextval", "lastval", "setval", setValue, "last_insert_id", "load_file":
+			return 1
+		}
+	}
+	return 0
+}
+
 // constantParts returns the parts of source n that are left for constant values, for
 // EXPLAIN and the planner.
 func (p *pruner) constantParts(x *execution) []int {
-	c := *p
+	c, trial := *p, x.session.execution(nil, x.args)
+	trial.trial = true
 	constant := func(k keyCond) bool {
-		return k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool { return depsOf(v) != 0 })
+		return k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool {
+			return depsOf(v) != 0 || slices.ContainsFunc(v, func(x *expr) bool { return x.late })
+		})
 	}
 	c.atoms, c.either = nil, nil
 	for _, k := range p.atoms {
@@ -622,10 +652,10 @@ func (p *pruner) constantParts(x *execution) []int {
 			c.either = append(c.either, list)
 		}
 	}
-	parts, err := c.parts(&env{execution: x})
+	parts, err := c.parts(&env{execution: trial})
 	if err != nil {
 		c.atoms, c.either = nil, nil
-		if parts, err = c.parts(&env{execution: x}); err != nil {
+		if parts, err = c.parts(&env{execution: trial}); err != nil {
 			return nil
 		}
 	}
@@ -704,6 +734,8 @@ func (p *insertPlan) partitions(x *execution) any {
 	if !t.Divided() {
 		return nil
 	}
+	trial := x.session.execution(nil, x.args)
+	trial.trial = true
 	chosen := make([]bool, len(t.Leaves()))
 	all := p.from != nil || p.load != nil || p.reads || t.AutoIncrement() >= 0
 	for _, exprs := range p.rows {
@@ -717,7 +749,7 @@ func (p *insertPlan) partitions(x *execution) any {
 			if e == nil {
 				continue
 			}
-			v, err := e.eval(&env{execution: x})
+			v, err := e.eval(&env{execution: trial})
 			if err == nil {
 				row[p.cols[i]], err = assign(t.Columns[p.cols[i]], v, 1)
 			}

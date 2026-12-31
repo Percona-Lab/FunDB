@@ -12,10 +12,24 @@ func partitionCuts(t tokens) (cuts []cut) {
 		if t.at(i, "ANALYZE", "PARTITION", "ALL") {
 			cuts = append(cuts, cut{t.start(i + 2), t.after(i + 2), "`" + optionalMark + "`"})
 		}
+		if t.at(i, "VALUES") && (t.at(i+1, "LESS") || t.at(i+1, "IN")) && i > 1 && (t.at(i-2, "(") || t.at(i-2, ",")) { // MariaDB does not need the word
+			cuts = append(cuts, cut{t.start(i - 1), t.start(i - 1), "PARTITION "})
+		}
 		for name, number := range map[string]string{"MYSQL51": "1", "MYSQL55": "2"} {
 			if t.at(i, "KEY", "ALGORITHM", "=", name) {
 				cuts = append(cuts, cut{t.start(i + 3), t.after(i + 3), number})
 			}
+		}
+	}
+	// The parser wants REORGANIZE PARTITION first. How to lock does not matter.
+	first := -1
+	for i := 2; i+2 < len(t.list) && i < 16; i++ {
+		if t.at(i, "ALGORITHM") || t.at(i, "LOCK") {
+			if first < 0 {
+				first = i
+			}
+		} else if first >= 0 && t.at(i, "REORGANIZE", "PARTITION") {
+			return append(cuts, cut{t.start(first), t.start(i), ""})
 		}
 	}
 	return append(cuts, conversion(t)...)

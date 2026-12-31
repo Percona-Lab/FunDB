@@ -191,6 +191,7 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if pl.program, err = p.program(t); err != nil {
 		return nil, err
 	}
+	pl.program.selected = s.block.sources[0].selected // of a view
 	if len(x.PartitionNames) > 0 && pl.program.selected == nil {
 		if pl.program.selected, err = partsNamed(t, x.PartitionNames); err != nil {
 			return nil, err
@@ -496,6 +497,9 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 		}
 	}
 	if pl.set, err = s.assignments(x.List); err != nil {
+		return nil, err
+	}
+	if err := s.block.movesTwice(pl.set); err != nil {
 		return nil, err
 	}
 	for i, src := range s.block.sources {

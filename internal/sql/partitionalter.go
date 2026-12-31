@@ -101,11 +101,11 @@ func (a *alteration) partition(spec *ast.AlterTableSpec) error {
 		if hashed {
 			return mysql.NewError(1512, "DROP PARTITION can only be used on RANGE/LIST partitions")
 		}
+		if len(names) >= len(p.Parts) {
+			return mysql.NewError(1508, "Cannot remove all partitions, use DROP TABLE instead")
+		}
 		if err := find("DROP"); err != nil {
 			return err
-		}
-		if len(chosen) == len(p.Parts) {
-			return mysql.NewError(1508, "Cannot remove all partitions, use DROP TABLE instead")
 		}
 		p.Parts = slices.DeleteFunc(p.Parts, func(x *store.Partition) bool {
 			return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(x.Name, n) })
@@ -156,6 +156,9 @@ func (a *alteration) partition(spec *ast.AlterTableSpec) error {
 		}
 		a.rewrite = true
 	case ast.AlterTableReorganizePartition:
+		if len(names) > len(p.Parts) {
+			return mysql.NewError(1516, "More partitions to reorganize than there are partitions")
+		}
 		if len(spec.PartDefinitions) == 0 {
 			if !hashed {
 				return mysql.NewError(1511, "REORGANIZE PARTITION without parameters can only be used on auto-partitioned tables using HASH PARTITIONs")
@@ -257,7 +260,7 @@ func (a *alteration) addPartitions(spec *ast.AlterTableSpec, p *store.Partitioni
 			subs = each
 		}
 		var err error
-		if added, err = s.partitions(spec.PartDefinitions, p, a.design, subs); err != nil {
+		if added, err = s.partitions(spec.PartDefinitions, p, a.design, subs, mysql.NewError(1513, "Trying to Add partition(s) with wrong number of subpartitions")); err != nil {
 			return err
 		}
 		if err := checkEngines(spec.PartDefinitions, "innodb", s.maria()); err != nil {
@@ -270,9 +273,6 @@ func (a *alteration) addPartitions(spec *ast.AlterTableSpec, p *store.Partitioni
 	} else if method == store.ByList {
 		// Rows of the DEFAULT partition may belong to the new ones.
 		a.renewRest(p)
-	}
-	if p.Sub != nil {
-		p.Sub.Named = true
 	}
 	p.Parts = append(p.Parts, added...)
 	if a.clause == "" {
@@ -301,15 +301,12 @@ func (a *alteration) reorganize(spec *ast.AlterTableSpec, p *store.Partitioning,
 	if (len(p.Parts)-len(chosen)+n)*max(subs, 1) > store.MaxPartitions {
 		return errManyPartitions()
 	}
-	added, err := s.partitions(spec.PartDefinitions, p, a.design, subs)
+	added, err := s.partitions(spec.PartDefinitions, p, a.design, subs, mysql.NewError(1485, wrongSubpartitions))
 	if err != nil {
 		return err
 	}
 	if err := checkEngines(spec.PartDefinitions, "innodb", s.maria()); err != nil {
 		return err
-	}
-	if p.Sub != nil {
-		p.Sub.Named = true
 	}
 	a.clause = "REORGANIZE PARTITION " + list + " INTO " + s.inMySQL().partitionDefinitions(added, p)
 	if method == store.ByHash || method == store.ByKey { // only the names and options change
@@ -435,12 +432,15 @@ func (s *Session) partitionStatement(x *ast.AlterTableStmt, binary bool) (r *mys
 		if i := slices.IndexFunc(x.Specs, func(o *ast.AlterTableSpec) bool {
 			return changesPartitions(o) || upkeep(o) != "" || o.Tp == ast.AlterTableExchangePartition
 		}); i >= 0 {
+			only := *x
+			only.Specs = x.Specs[i : i+1]
 			own := slices.ContainsFunc(x.Specs, func(o *ast.AlterTableSpec) bool {
 				return o != x.Specs[i] && o.Tp != ast.AlterTableLock && o.Tp != ast.AlterTableAlgorithm
 			})
 			if own {
 				return nil, true, mysql.NewError(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; changes of partitions cannot be combined with others")
 			}
+			return s.partitionStatement(&only, binary)
 		}
 		return nil, false, nil
 	}
@@ -655,8 +655,14 @@ func (s *Session) exchangePartition(table *ast.TableName, part string, with *ast
 			return nil, errDifferentTables()
 		}
 		m := &store.PartMove{Part: which[0], Unchecked: !check, Clause: clause}
+		if m.Check, err = s.constraintsOnly(t, o); err != nil {
+			return nil, err
+		}
+		if m.CheckPart, err = s.constraintsOnly(o, t); err != nil {
+			return nil, err
+		}
 		if check {
-			m.Check = belongs(t, which[0])
+			m.Check = both(m.Check, belongs(t, which[0]))
 		}
 		return m, nil
 	})
@@ -755,7 +761,7 @@ func (s *Session) convertPartition(table *ast.TableName, spec *ast.AlterTableSpe
 		if err := a.kindOfValues(list, by); err != nil {
 			return nil, err
 		}
-		added, err := s.partitions(list, p, a.design, 0)
+		added, err := s.partitions(list, p, a.design, 0, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -821,6 +827,8 @@ func (s *Session) exchangeable(o *store.Table, schema, name string) error {
 	switch {
 	case o == nil:
 		return mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
+	case o.View != nil && s.maria():
+		return mysql.NewError(1347, "'"+schema+"."+name+"' is not of type 'BASE TABLE'")
 	case o.View != nil || o.Sequence != nil:
 		return mysql.NewError(1177, "Can't open table")
 	case o.Partitioning != nil:
@@ -844,6 +852,32 @@ func belongs(t *store.Table, part int) func(store.Row) error {
 		}
 		return err
 	}
+}
+
+func both(a, b func(store.Row) error) func(store.Row) error {
+	if a == nil {
+		return b
+	}
+	return func(row store.Row) error { return cmp.Or(a(row), b(row)) }
+}
+
+// constraintsOnly returns what checks rows for the constraints that t has and from, whose
+// rows they are, does not have. It is nil if there are none. MariaDB does not check them.
+func (s *Session) constraintsOnly(t, from *store.Table) (func(store.Row) error, error) {
+	p, err := s.programFor(t)
+	if err != nil || s.maria() {
+		return nil, err
+	}
+	checks := slices.DeleteFunc(p.checks, func(c checked) bool {
+		own := t.Checks[slices.IndexFunc(t.Checks, func(k *store.Check) bool { return k.Name == c.name })]
+		return slices.ContainsFunc(from.Checks, func(k *store.Check) bool { return k.Expr == own.Expr && !k.NotEnforced })
+	})
+	if len(checks) == 0 {
+		return nil, nil
+	}
+	only := &program{table: &store.Table{}, checks: checks}
+	x := s.execution(nil, nil)
+	return func(row store.Row) error { return only.finish(x, row, 1, false) }, nil
 }
 
 func (s *Session) forgetMoved(names ...string) {

@@ -275,3 +275,32 @@ alter table w reorganize partition p0,p1,p2 into (partition p values less than m
 select * from w order by a, b
 select * from x order by a, b
 drop table w, x
+drop table if exists t, x
+create table t (a int) partition by range(a) subpartition by hash(a) subpartitions 2 (partition p0 values less than (1))
+alter table t add partition (partition p1 values less than (2))
+show create table t
+alter table t add partition (partition p2 values less than (4) (subpartition a, subpartition b, subpartition c))
+alter table t reorganize partition p0 into (partition p0 values less than (1) (subpartition a, subpartition b, subpartition c))
+alter table t reorganize partition p0, p1, p2 into (partition p9 values less than (2))
+alter table t algorithm = inplace, lock = shared, reorganize partition p0, p1 into (partition p9 values less than (2))
+show create table t
+drop table t
+create table t (a int, constraint tc check (a > 0)) partition by range (a) (partition p0 values less than (100))
+create table x (a int)
+insert into x values (5)
+alter table t algorithm = inplace, lock = exclusive, exchange partition p0 with table x
+select * from t
+insert into x values (-5)
+alter table t exchange partition p0 with table x
+alter table t exchange partition p0 with table x without validation
+drop table x
+create table x (a int, constraint xc check (a > 50))
+alter table t exchange partition p0 with table x
+insert into x values (80)
+alter table t exchange partition p0 with table x
+delete from t
+alter table t exchange partition p0 with table x
+select * from t
+alter table t exchange partition p0 with table x
+select * from x
+drop table t, x

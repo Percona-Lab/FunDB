@@ -18,8 +18,9 @@ type PartMove struct {
 	Def *Table
 	// Table is the definition for a partition that becomes a table.
 	Table *Table
-	// Check, if not nil, is what all rows of the table have to pass first.
-	Check func(Row) error
+	// Check, if not nil, is what all rows of the table have to pass first, and CheckPart
+	// those of the partition.
+	Check, CheckPart func(Row) error
 	// Unchecked tells that there was no check.
 	Unchecked bool
 	// Clause is the change as part of ALTER TABLE, for the binary log. If a partition
@@ -31,63 +32,71 @@ type PartMove struct {
 // MovePartition does what plan says, given a partitioned table and another one, which is
 // nil if it does not exist.
 func (d *DB) MovePartition(whole, other [2]string, plan func(whole, other *Table) (*PartMove, error)) error {
-	var id int64
-	var check func(Row) error
+	var checks []*rewriter // of the table and of the partition
 	err := d.ddl(func(t *Txn, c *Catalog) error {
-		id = 0
+		checks = nil
 		w, o := c.Table(whole[0], whole[1]), c.Table(other[0], other[1])
 		m, err := plan(w, o)
 		if err != nil {
 			return err
 		}
 		if m.Check != nil {
-			id, check = o.ID, m.Check
+			checks = append(checks, &rewriter{d: d, check: m.Check, old: o, ranges: o.rowRanges()})
+		}
+		if m.CheckPart != nil {
+			leaf := w.Leaves()[m.Part]
+			checks = append(checks, &rewriter{d: d, check: m.CheckPart, old: w, ranges: leaf.rowRanges(), from: idRuns([]int64{leaf.ID})})
+		}
+		if checks != nil {
 			return nil
 		}
 		return t.movePartition(w, o, m, other)
 	})
-	if err != nil || id == 0 {
+	if err != nil || checks == nil {
 		return err
 	}
-	// The rows are checked while the table stays in use, in the same way as they are
+	// The rows are checked while the tables stay in use, in the same way as they are
 	// rewritten: those that change in the meantime are checked again.
-	w := &rewriter{d: d, check: check, new: &Table{}}
 	err = d.quiet().ddl(func(t *Txn, c *Catalog) error {
-		cur := c.byID(id)
-		if cur == nil {
-			return ErrTableChanged
+		for _, w := range checks {
+			cur := c.byID(w.old.ID)
+			if cur == nil {
+				return ErrTableChanged
+			}
+			if cur.Rewrite != nil || cur.building() {
+				return errTableBusy
+			}
+			job, err := t.allocateIDs(1)
+			if err != nil {
+				return err
+			}
+			w.new = &Table{ID: job}
+			if w.old, err = t.remark(cur, &Rewrite{ID: job, From: w.from}); err != nil {
+				return err
+			}
 		}
-		if cur.Rewrite != nil || cur.building() {
-			return errTableBusy
-		}
-		job, err := t.allocateIDs(1)
-		if err != nil {
-			return err
-		}
-		w.new.ID = job
-		w.old, err = t.remark(cur, &Rewrite{ID: job})
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	w.swap = func(t *Txn, c *Catalog, cur *Table) error {
-		tab := c.Table(whole[0], whole[1])
-		m, err := plan(tab, cur)
+	if err = d.finishChecks(checks, func(t *Txn, c *Catalog) error {
+		w, o := c.Table(whole[0], whole[1]), c.Table(other[0], other[1])
+		m, err := plan(w, o)
 		if err != nil {
 			return err
 		}
-		t.clearRange(prefixRange(d.ks.job(w.new.ID)))
-		return t.movePartition(tab, cur, m, other)
-	}
-	if err = w.run(); err != nil {
-		_ = d.abandon(w.old.ID, w.new.ID)
+		return t.movePartition(w, o, m, other)
+	}); err != nil {
+		for _, w := range checks {
+			_ = d.abandon(w.old.ID, w.new.ID)
+		}
 	}
 	return err
 }
 
 func (t *Txn) movePartition(w, o *Table, m *PartMove, other [2]string) error {
-	if w.Rewrite != nil || w.building() || o != nil && (o.building() || o.Rewrite != nil && !t.working) {
+	if w.building() || w.Rewrite != nil && !t.working || o != nil && (o.building() || o.Rewrite != nil && !t.working) {
 		return errTableBusy
 	}
 	if w.LogCopy == LogCopying || o != nil && (o.LogCopy == LogCopying || (o.LogCopy == LogWaiting) != (w.LogCopy == LogWaiting)) {
@@ -97,7 +106,7 @@ func (t *Txn) movePartition(w, o *Table, m *PartMove, other [2]string) error {
 	if m.Def != nil {
 		def = *m.Def
 	}
-	def.Partitioning = def.Partitioning.Copy()
+	def.Partitioning, def.Rewrite = def.Partitioning.Copy(), nil
 	nextColumn, nextIndex := w.nextColumn(), w.NextIndexID
 	if o != nil {
 		nextColumn, nextIndex = max(nextColumn, o.nextColumn()), max(nextIndex, o.NextIndexID)
@@ -241,19 +250,41 @@ func (w *rewriter) checkRows(rows []oldRow) error {
 	return nil
 }
 
-// finishCheck is the last step of MovePartition.
-func (w *rewriter) finishCheck() error {
-	return w.d.persist(func() error {
-		return w.d.ddl(func(t *Txn, c *Catalog) error {
-			cur := c.byID(w.old.ID)
-			if cur == nil || !bytes.Equal(cur.encoded, w.old.encoded) {
-				if c.holder(w.old.ID) != nil && cur == nil {
+// finishChecks reads the rows of all jobs and calls swap in a transaction in which every
+// row has passed.
+func (d *DB) finishChecks(jobs []*rewriter, swap func(*Txn, *Catalog) error) error {
+	for _, w := range jobs {
+		if err := w.prepare(); err != nil {
+			return err
+		}
+	}
+	for _, w := range jobs {
+		if err := w.close(); err != nil {
+			return err
+		}
+	}
+	for _, w := range jobs {
+		for n := 1; n > 0; {
+			var err error
+			if n, err = w.catchUp(); err != nil {
+				return err
+			}
+		}
+	}
+	return d.persist(func() error {
+		return d.ddl(func(t *Txn, c *Catalog) error {
+			for _, w := range jobs {
+				cur := c.byID(w.old.ID)
+				if cur == nil && (c.holder(w.old.ID) != nil || w.from != nil && c.byID(w.from[0][0]) != nil) {
 					return nil // the last attempt has succeeded after all
 				}
-				return ErrTableChanged
+				if cur == nil || !bytes.Equal(cur.encoded, w.old.encoded) {
+					return ErrTableChanged
+				}
+				t.clearRange(prefixRange(d.ks.job(w.new.ID)))
 			}
 			t.working = true
-			return w.swap(t, c, cur)
+			return swap(t, c)
 		})
 	})
 }

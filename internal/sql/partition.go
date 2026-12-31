@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -107,7 +108,7 @@ func (s *Session) partitioned(x *ast.PartitionOptions, d *design, engine, text s
 		return p, nil
 	}
 	p.By.Named = true
-	if p.Parts, err = s.partitions(x.Definitions, p, d, subs); err != nil {
+	if p.Parts, err = s.partitions(x.Definitions, p, d, subs, mysql.NewError(mysql.ER_PARSE_ERROR, wrongSubpartitions)); err != nil {
 		return nil, err
 	}
 	if err := checkEngines(x.Definitions, engine, s.maria()); err != nil {
@@ -156,6 +157,9 @@ func (s *Session) division(m *ast.PartitionMethod, d *design) (*store.Division, 
 			by.Expr = quoteName(d.find(c.Name.Name.O).Name)
 		} else {
 			by.Expr = expressionText(m.Expr)
+			if utf8.RuneCountInString(by.Expr) > 2048 {
+				return nil, mysql.NewError(3622, "Partitioning expression is too long.")
+			}
 		}
 		return by, nil
 	}
@@ -177,10 +181,10 @@ func errPartitionField() error {
 }
 
 // The functions that MySQL allows for partitioning, with the type of their arguments: a
-// 'd'ate, a 't'ime, a time'z'one dependent one, or any 'n'umber.
+// 'd'ate, a 't'ime, a time'z'one dependent one, an 'i'nteger, or any 'n'umber.
 var partitionFunctions = map[string]byte{
 	"to_days": 'd', "to_seconds": 'd', "day": 'd', "dayofmonth": 'd', "dayofweek": 'd', "dayofyear": 'd', "weekday": 'd', "yearweek": 'd',
-	"quarter": 'd', "month": 'd', "year": 'd', "datediff": 'd', "hour": 't', "minute": 't', "second": 't', "microsecond": 't', "time_to_sec": 't',
+	"quarter": 'd', "from_days": 'i', "month": 'd', "year": 'd', "datediff": 'd', "hour": 't', "minute": 't', "second": 't', "microsecond": 't', "time_to_sec": 't',
 	"unix_timestamp": 'z', "abs": 'n', "floor": 'n', "ceiling": 'n', "ceil": 'n', "mod": 'n', "extract": 'e',
 }
 
@@ -190,6 +194,7 @@ type partitionVisitor struct {
 	constant bool
 	maria    bool
 	d        *design
+	alone    bool // the expression is only a column
 	columns  int
 	err      error
 }
@@ -211,8 +216,11 @@ func (v *partitionVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 	case *ast.ColumnNameExpr:
 		c := v.d.find(x.Name.Name.O)
-		if v.columns++; c == nil || v.constant {
-			return fail(v.unknown(x.Name.Name.O))
+		if v.columns++; c == nil || v.constant || x.Name.Table.O != "" && !strings.EqualFold(x.Name.Table.O, v.d.name) {
+			return fail(v.unknown(x.Name.OrigColName()))
+		}
+		if c.Type == store.TimestampType && !v.alone {
+			return fail(mysql.NewError(1486, errPartitionConstant))
 		}
 	case *ast.BinaryOperationExpr:
 		switch x.Op {
@@ -239,6 +247,9 @@ func (v *partitionVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	case *ast.FuncCallExpr:
 		name := x.FnName.L
 		plain := cmp.Or(otherNames[name], name)
+		if name == "convert_tz" && !v.constant {
+			return fail(errPartitionFunction())
+		}
 		if x.Schema.O != "" || !isFunction(name) && !native(name) || slices.Contains(unstable, plain) && !(name == "unix_timestamp" && len(x.Args) > 0) ||
 			slices.Contains(neverStored, plain) || plain == "sysdate" || plain == "random_bytes" {
 			return varying()
@@ -273,7 +284,7 @@ func (v *partitionVisitor) Enter(n ast.Node) (ast.Node, bool) {
 				inner := &partitionVisitor{d: v.d, maria: v.maria}
 				a.Accept(inner)
 				var e *mysql.MyError
-				if errors.As(inner.err, &e) && e.Code == mysql.ER_PARSE_ERROR {
+				if errors.As(inner.err, &e) && (e.Code == mysql.ER_PARSE_ERROR || e.Code == 1564) {
 					return fail(inner.err)
 				}
 				return fail(mysql.NewError(1486, errPartitionConstant))
@@ -292,10 +303,16 @@ func (v *partitionVisitor) Enter(n ast.Node) (ast.Node, bool) {
 				ok = col.Type == store.DatetimeType
 			case 'z':
 				ok = col.Type == store.TimestampType
+			case 'i':
+				ok = !col.Type.IsTime() && col.Type != store.TimeType
 			}
 			if !ok {
 				return fail(mysql.NewError(1486, errPartitionConstant))
 			}
+		}
+		if kind == 'z' {
+			v.columns += len(x.Args)
+			return n, true
 		}
 	}
 	return n, false
@@ -313,7 +330,7 @@ func errPartitionFunction() error {
 
 // partitionable checks the expression of RANGE, LIST or HASH.
 func partitionable(n ast.ExprNode, d *design, maria bool) error {
-	v := &partitionVisitor{d: d, maria: maria}
+	v := &partitionVisitor{d: d, maria: maria, alone: isColumnName(n)}
 	n.Accept(v)
 	if v.err == nil && v.columns == 0 {
 		return mysql.NewError(1486, errPartitionConstant)
@@ -322,11 +339,11 @@ func partitionable(n ast.ExprNode, d *design, maria bool) error {
 }
 
 // partitions returns the partitions that a statement defines for p, each with subs
-// subpartitions.
-func (s *Session) partitions(list []*ast.PartitionDefinition, p *store.Partitioning, d *design, subs int) (out []*store.Partition, err error) {
+// subpartitions. wrong is the error for another number of them.
+func (s *Session) partitions(list []*ast.PartitionDefinition, p *store.Partitioning, d *design, subs int, wrong error) (out []*store.Partition, err error) {
 	for _, x := range list {
 		part := &store.Partition{Name: x.Name.O}
-		if err := partitionOptions(part, x.Options); err != nil {
+		if err := s.partitionOptions(part, x.Options, subs > 0); err != nil {
 			return nil, err
 		}
 		if err := s.partitionValues(part, x.Clause, p, d); err != nil {
@@ -336,14 +353,14 @@ func (s *Session) partitions(list []*ast.PartitionDefinition, p *store.Partition
 			return nil, mysql.NewError(1500, "It is only possible to mix RANGE/LIST partitioning with HASH/KEY partitioning for subpartitioning")
 		}
 		if len(x.Sub) > 0 && len(x.Sub) != subs {
-			return nil, mysql.NewError(1513, "Trying to Add partition(s) with wrong number of subpartitions")
+			return nil, wrong
 		}
 		for i := range subs {
-			sub := &store.Partition{Name: part.Name + "sp" + itoa(i)}
+			sub := &store.Partition{Name: part.Name + "sp" + itoa(i), Comment: part.Comment}
 			if len(x.Sub) > 0 {
 				p.Sub.Named = true
 				sub.Name = x.Sub[i].Name.O
-				if err := partitionOptions(sub, x.Sub[i].Options); err != nil {
+				if err := s.partitionOptions(sub, x.Sub[i].Options, false); err != nil {
 					return nil, err
 				}
 			}
@@ -354,11 +371,13 @@ func (s *Session) partitions(list []*ast.PartitionDefinition, p *store.Partition
 	return out, nil
 }
 
-func partitionOptions(p *store.Partition, options []*ast.TableOption) error {
+const wrongSubpartitions = "Wrong number of subpartitions defined, mismatch with previous setting"
+
+func (s *Session) partitionOptions(p *store.Partition, options []*ast.TableOption, divided bool) error {
 	for _, o := range options {
 		switch o.Tp {
 		case ast.TableOptionComment:
-			if p.Comment = o.StrValue; len([]rune(p.Comment)) > 1024 {
+			if p.Comment = o.StrValue; len([]rune(p.Comment)) > 1024 && !divided {
 				return mysql.NewError(1793, "Comment for table partition '"+p.Name+"' is too long (max = 1024)")
 			}
 		case ast.TableOptionMaxRows:
@@ -366,7 +385,9 @@ func partitionOptions(p *store.Partition, options []*ast.TableOption) error {
 		case ast.TableOptionMinRows:
 			p.MinRows = o.UintValue
 		case ast.TableOptionEngine:
-			if !knownEngine(o.StrValue) {
+			if !knownEngine(o.StrValue) && !strings.Contains(s.modes.text, "NO_ENGINE_SUBSTITUTION") {
+				s.note("Warning", mysql.ER_UNKNOWN_STORAGE_ENGINE, "Unknown storage engine '"+o.StrValue+"'")
+			} else if !knownEngine(o.StrValue) {
 				return mysql.NewDefaultError(mysql.ER_UNKNOWN_STORAGE_ENGINE, o.StrValue)
 			}
 		}
@@ -379,7 +400,7 @@ func partitionOptions(p *store.Partition, options []*ast.TableOption) error {
 func checkEngines(list []*ast.PartitionDefinition, table string, maria bool) error {
 	engine := func(options []*ast.TableOption, table string) string {
 		for _, o := range options {
-			if o.Tp == ast.TableOptionEngine {
+			if o.Tp == ast.TableOptionEngine && knownEngine(o.StrValue) {
 				return strings.ToLower(o.StrValue)
 			}
 		}
@@ -574,6 +595,11 @@ func partitionValue(c *store.Column, v store.Value) (_ store.Value, text string,
 	if err != nil {
 		return v, "", errPartitionType()
 	}
+	if c.Type == store.TimeType && v.IsText() {
+		if _, isDate := store.ParseDatetime(v.String(), 6); isDate && strings.Count(v.String(), "-") > 1 {
+			return v, "", errPartitionType()
+		}
+	}
 	if c.Type == store.Char && out.S != v.S {
 		text = partitionValueText(v, false)
 	}
@@ -595,7 +621,7 @@ func checkPartitionNames(p *store.Partitioning) error {
 		if tooLong(name) {
 			return mysql.NewDefaultError(mysql.ER_TOO_LONG_IDENT, name)
 		}
-		key := strings.ToLower(name)
+		key := string(store.AppendWeight(nil, name, store.IgnoreCase))
 		if seen[key] {
 			return mysql.NewError(1517, "Duplicate partition name "+name)
 		}
@@ -678,6 +704,18 @@ func (d *design) checkPartitioning(t *store.Table) error {
 			}
 		}
 	}
+	for _, by := range []*store.Division{&p.By, p.Sub} {
+		if by == nil || by.Expr != "" {
+			continue
+		}
+		size := 0
+		for _, i := range t.ColumnsOf(by) {
+			size += storedSize(t.Columns[i])
+		}
+		if size > maxKeyBytes {
+			return mysql.NewError(1660, "The total length of the partitioning fields is too large")
+		}
+	}
 	covered := func(cols []int, ix *store.Index, kind string) error {
 		have := map[string]bool{}
 		for i, c := range cols {
@@ -731,6 +769,20 @@ func (d *design) checkPartitioning(t *store.Table) error {
 		}
 	}
 	return partitionError(t.VerifyParts(), t)
+}
+
+// storedSize returns the most bytes that MySQL needs for a value of a column in a key.
+func storedSize(c *store.Column) int {
+	size := 8
+	if c.Type.IsText() {
+		if size = c.Length * charSize(c); c.Type != store.Char {
+			size += 2
+		}
+	}
+	if !c.NotNull {
+		size++
+	}
+	return size
 }
 
 func (d *design) foreignPartitions() error {
@@ -989,7 +1041,7 @@ func (s *Session) partitionText(p *store.Partitioning) string {
 		return "\n " + text
 	}
 	version := "50100"
-	if len(p.By.Columns) > 0 && p.By.Method != store.ByKey {
+	if len(p.By.Columns) > 0 && p.By.Method != store.ByKey || strings.Contains(text, "(to_seconds(") {
 		version = "50500"
 	}
 	return "\n/*!" + version + " " + text + " */"
@@ -1098,4 +1150,25 @@ func (s *Session) temporaryPartitions() error {
 
 func errPartitionClause() error {
 	return mysql.NewError(1747, "PARTITION () clause on non partitioned table")
+}
+
+// movesTwice refuses an UPDATE that changes a table under two names if one of them moves
+// rows: to another partition or, with the primary key, elsewhere.
+func (b *block) movesTwice(set []assignment) error {
+	moves := func(a assignment) bool {
+		t := b.sources[a.src].table
+		return t.Divided() && (slices.Contains(partitionColumns(t.Partitioning), strings.ToLower(t.Columns[a.col].Name)) || slices.Contains(t.PrimaryKey, a.col))
+	}
+	for _, x := range set {
+		if !moves(x) {
+			continue
+		}
+		for _, y := range set {
+			if t, o := b.sources[x.src].table, b.sources[y.src].table; x.src != y.src && t.ID == o.ID {
+				one, two := b.sources[min(x.src, y.src)].alias, b.sources[max(x.src, y.src)].alias
+				return mysql.NewError(1706, "Primary key/partition key update is not allowed since the table is updated both as '"+one+"' and '"+two+"'.")
+			}
+		}
+	}
+	return nil
 }
