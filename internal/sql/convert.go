@@ -120,6 +120,12 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.K == store.Float && (c.Type == store.BitType || c.Type == store.YearType || c.Type.IsList()) {
 		v = store.FloatValue(math.Trunc(v.Float())) // others are rounded
 	}
+	if v.K == store.JSON && !c.Type.IsText() && !c.Type.IsList() && c.Type != store.JSONType {
+		var err error
+		if v, err = fromDocument(c, v, row); err != nil {
+			return v, err
+		}
+	}
 	switch {
 	case c.Type.IsText():
 		if v.K == store.Float {
@@ -157,6 +163,41 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return v, mysql.NewDefaultError(mysql.ER_DATA_TOO_LONG, c.Name, row)
 	}
 	return assignInteger(c, v, row)
+}
+
+// fromDocument returns what a document is for a column of another type.
+func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) {
+	doc, err := jsonOf(v)
+	if err != nil {
+		return v, err
+	}
+	name := "INTEGER"
+	switch {
+	case c.Type == store.DecimalType:
+		name = "DECIMAL"
+	case c.Type.IsFloat():
+		name = "DOUBLE"
+	case c.Type.IsTime(), c.Type == store.TimeType:
+		if s, isString := doc.(string); isString {
+			return store.StringValue(s), nil
+		}
+		name = strings.ToUpper(string(c.Type))
+	case c.Type != store.YearType && c.Type != store.BitType && !c.Type.IsInteger():
+		return v, nil
+	}
+	switch d := doc.(type) {
+	case bool:
+		return boolean(d), nil
+	case string:
+		if name != "DATE" && entire(d, name != "INTEGER") {
+			return store.StringValue(d), nil
+		}
+	case int64, uint64, float64, store.Value:
+		if !c.Type.IsTime() && c.Type != store.TimeType {
+			return jsonNumeric(doc), nil
+		}
+	}
+	return v, stated(erInvalidJSONForCast, "22018", "Invalid JSON value for CAST to "+name+" from column "+c.Name+" at row "+strconv.Itoa(row))
 }
 
 func assignInteger(c *store.Column, v store.Value, row int) (store.Value, error) {

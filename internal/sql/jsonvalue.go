@@ -98,7 +98,7 @@ func withoutJSON(v []*expr, numbers bool) {
 			continue
 		}
 		v[i] = applyIn(typ{kind: store.Float}, true, []*expr{e}, func(x *env, a []store.Value) (store.Value, error) {
-			return toNumber(a[0]), x.numeric(a[0])
+			return toNumber(a[0]), x.numericOf(a[0], e)
 		})
 	}
 }
@@ -124,13 +124,13 @@ func scalarOf(e *expr, name string, isTime bool) *expr {
 				_, _, ok = store.ParseLooseDatetime(s, 6, false)
 			}
 			if !ok {
-				return store.Value{}, x.noJSONFor(name)
+				return store.Value{}, x.noJSONFor(name, e)
 			}
 			return store.StringValue(s), nil
 		}
 		switch d := doc.(type) {
 		case nil, []any, jsonObject:
-			return store.IntValue(0), x.noJSONFor(name)
+			return store.IntValue(0), x.noJSONFor(name, e)
 		case bool:
 			return boolean(d), nil
 		case string:
@@ -141,17 +141,21 @@ func scalarOf(e *expr, name string, isTime bool) *expr {
 			if name == "INTEGER" {
 				n, _ = floorTowardsZero(n)
 			}
-			return n, x.noJSONFor(name)
+			return n, x.noJSONFor(name, e)
 		}
 		return jsonNumeric(doc), nil
 	})
 }
 
-func (x *execution) noJSONFor(name string) error {
+func (x *execution) noJSONFor(name string, e *expr) error {
 	if x == nil || x.session == nil {
 		return nil
 	}
-	message := "Invalid JSON value for CAST to " + name + " from column cast_as_json at row 1"
+	from := "cast_as_json"
+	if e != nil && e.called != "" {
+		from = e.called
+	}
+	message := "Invalid JSON value for CAST to " + name + " from column " + from + " at row 1"
 	if x.changing && x.session.modes.strict {
 		return stated(erInvalidJSONForCast, "22018", message)
 	}
@@ -539,40 +543,43 @@ func (s *scope) valueCast(x *ast.FuncCallExpr, text string) (*expr, error) {
 	return s.cast(&c)
 }
 
-// jsonPaths is jsonFind for values together with their paths.
-func jsonPaths(v any, legs []jsonLeg, at string, emit func(v any, at string)) {
+// jsonPaths is jsonFind for values together with their paths. wrap tells whether a value that is
+// no array counts as the only element of one.
+func jsonPaths(v any, legs []jsonLeg, at string, wrap bool, emit func(v any, at string)) {
 	if len(legs) == 0 {
 		emit(v, at)
 		return
 	}
 	l, rest := legs[0], legs[1:]
 	o, _ := v.(jsonObject)
-	a, _ := v.([]any)
+	a, isArray := v.([]any)
 	cell := func(i int) string { return at + "[" + strconv.Itoa(i) + "]" }
 	switch l.kind {
 	case '.':
 		for _, m := range o {
 			if l.all || m.key == l.key {
-				jsonPaths(m.val, rest, at+"."+jsonPathKey(m.key), emit)
+				jsonPaths(m.val, rest, at+"."+jsonPathKey(m.key), wrap, emit)
 			}
 		}
 	case '[':
+		if !isArray {
+			if wrap && !l.all && jsonIndex(l.from, 1) <= 0 && jsonIndex(l.to, 1) >= 0 {
+				jsonPaths(v, rest, at, wrap, emit)
+			}
+			return
+		}
 		for i, e := range a {
 			if l.all || i >= jsonIndex(l.from, len(a)) && i <= jsonIndex(l.to, len(a)) {
-				jsonPaths(e, rest, cell(i), emit)
+				jsonPaths(e, rest, cell(i), wrap, emit)
 			}
 		}
 	case '*':
-		jsonPaths(v, rest, at, emit)
+		jsonPaths(v, rest, at, wrap, emit)
 		for i, e := range a {
-			if jsonRank(e) == 3 || jsonRank(e) == 4 {
-				jsonPaths(e, legs, cell(i), emit)
-			}
+			jsonPaths(e, legs, cell(i), wrap, emit)
 		}
 		for _, m := range o {
-			if jsonRank(m.val) == 3 || jsonRank(m.val) == 4 {
-				jsonPaths(m.val, legs, at+"."+jsonPathKey(m.key), emit)
-			}
+			jsonPaths(m.val, legs, at+"."+jsonPathKey(m.key), wrap, emit)
 		}
 	}
 }

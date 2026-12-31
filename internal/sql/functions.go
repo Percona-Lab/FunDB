@@ -223,6 +223,9 @@ func init() {
 // isFunction reports whether FunDB has a built-in function of that name.
 func isFunction(name string) bool {
 	_, known := functions[name]
+	if _, more := mariaJSON[name]; more {
+		known = true
+	}
 	_, ofVectors := vectorFunctions[name]
 	return known || ofVectors || isGeoFunction(name) || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
 }

@@ -207,13 +207,16 @@ func (x *execution) first(e *expr) bool {
 }
 
 // numeric reports a text that is used as a number but is none.
-func (x *execution) numeric(v store.Value) error {
+func (x *execution) numeric(v store.Value) error { return x.numericOf(v, nil) }
+
+// numericOf is numeric for a value that e has given.
+func (x *execution) numericOf(v store.Value, e *expr) error {
 	if v.K == store.JSON {
 		doc, _ := jsonOf(v)
 		if s, isString := doc.(string); jsonRank(doc) == 1 || jsonRank(doc) == 5 || isString && entire(s, true) {
 			return nil
 		}
-		return x.noJSONFor("DOUBLE")
+		return x.noJSONFor("DOUBLE", e)
 	}
 	if !v.IsText() || v.K == store.Bytes && v.Scale == 1 || v.K == store.String && v.N == extractedMark || entire(v.S, true) {
 		return nil

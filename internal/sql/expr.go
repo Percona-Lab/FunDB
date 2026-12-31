@@ -1159,8 +1159,8 @@ func (p *planner) increment() int {
 func binaryArithmetic(op byte, l, r *expr) *expr {
 	return applyIn(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(e *env, a []store.Value) (store.Value, error) {
 		if e != nil && (l.isText() || r.isText() || l.kind == store.JSON || r.kind == store.JSON) {
-			for _, x := range a {
-				if err := e.numeric(x); err != nil {
+			for i, x := range a {
+				if err := e.numericOf(x, []*expr{l, r}[i]); err != nil {
 					return store.Value{}, err
 				}
 			}
@@ -1446,7 +1446,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	if x.Schema.O == "" && len(x.Args) > 0 && (name == "nextval" || name == "lastval" || name == "setval" || name == setValue) {
 		return s.sequenceCall(name, x)
 	}
-	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name]) {
+	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name] || mariaJSON[name].compile != nil && functions[name].compile == nil) {
 		if e, err := s.storedFunction(x); e != nil || err != nil {
 			return e, err
 		}
@@ -1573,6 +1573,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			r.typ = merge(r.typ, a.typ)
 			notNull = notNull || a.notNull
 		}
+		r.truth = r.truth || s.session.maria() && !slices.ContainsFunc(args, func(a *expr) bool { return !a.truth })
 		if r.notNull = notNull; name == "ifnull" && r.isInteger() && r.width == "" {
 			r.width = store.BigInt
 		}
@@ -1590,6 +1591,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := merge(args[1].typ, args[2].typ)
+		t.truth = t.truth || s.session.maria() && args[1].truth && args[2].truth
 		args[0] = choosing(args[0])
 		return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 			v, err := args[0].eval(e)

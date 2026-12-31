@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,45 +30,6 @@ type jsonCall struct {
 	args []*expr
 	vals []store.Value
 	env  *env
-}
-
-func (c *jsonCall) maria() bool {
-	return c.env != nil && c.env.execution != nil && c.env.session != nil && c.env.session.maria()
-}
-
-// value is jsonValue for a result.
-func (c *jsonCall) value(doc any) store.Value {
-	if c.maria() {
-		doc = asWritten(doc)
-	}
-	return jsonValue(doc)
-}
-
-func (c *jsonCall) pretty(doc any) string {
-	if !c.maria() {
-		return string(appendJSON(nil, doc, 0))
-	}
-	// With four spaces instead of two
-	lines := strings.Split(string(appendJSON(nil, asWritten(doc), 0)), "\n")
-	for i, l := range lines {
-		text := strings.TrimLeft(l, " ")
-		lines[i] = strings.Repeat(" ", 2*(len(l)-len(text))) + text
-	}
-	return strings.Join(lines, "\n")
-}
-
-// wrong turns an error about an argument into a warning, as MariaDB does.
-func (c *jsonCall) wrong(err error) error {
-	var my *mysql.MyError
-	if !c.maria() || !errors.As(err, &my) || my.Code < 3140 || my.Code > 3158 {
-		return err
-	}
-	code, message := uint16(4038), "Syntax error in JSON text in argument 1 to function '"+c.name+"' at position 1"
-	if my.Code == erInvalidJSONPath || my.Code == erJSONPathWildcard {
-		code, message = 4042, "Syntax error in JSON path in argument 2 to function '"+c.name+"' at position 1"
-	}
-	c.env.warn("Warning", code, message)
-	return nil
 }
 
 // doc returns argument i as a document: text is parsed.
@@ -126,10 +86,9 @@ func jsonFunction(name string, low, high, strict int, t typ, f func(c *jsonCall)
 					return v, nil
 				}
 			}
-			c := &jsonCall{name, args, a, e}
-			v, err := f(c)
+			v, err := f(&jsonCall{name, args, a, e})
 			if err != nil {
-				return store.Value{}, c.wrong(err)
+				return store.Value{}, err
 			}
 			return v, nil
 		})
@@ -164,7 +123,7 @@ func jsonModify(name string, at int, apply func(c *jsonCall, doc any, legs []jso
 				return store.Value{}, err
 			}
 		}
-		return c.value(doc), nil
+		return jsonValue(doc), nil
 	})
 }
 
@@ -198,7 +157,7 @@ func jsonMerger(name string, merge func(a, b any) any) function {
 		if null {
 			return store.Value{}, nil
 		}
-		return c.value(doc), nil
+		return jsonValue(doc), nil
 	})
 }
 
@@ -249,9 +208,9 @@ func jsonExtract(c *jsonCall) (store.Value, error) {
 	case len(found) == 0:
 		return store.Value{}, nil
 	case single:
-		return c.value(found[0]), nil
+		return jsonValue(found[0]), nil
 	}
-	return c.value(found), nil
+	return jsonValue(found), nil
 }
 
 func jsonSearch(c *jsonCall) (store.Value, error) {
@@ -305,7 +264,7 @@ func jsonSearch(c *jsonCall) (store.Value, error) {
 			return store.Value{}, err
 		}
 		wild := wildPath(legs)
-		jsonPaths(doc, legs, "$", func(v any, at string) {
+		jsonPaths(doc, legs, "$", false, func(v any, at string) {
 			if !wild {
 				at = strings.TrimSpace(c.vals[i].String())
 			}
@@ -316,9 +275,9 @@ func jsonSearch(c *jsonCall) (store.Value, error) {
 	case len(found) == 0:
 		return store.Value{}, nil
 	case len(found) == 1:
-		return c.value(found[0]), nil
+		return jsonValue(found[0]), nil
 	}
-	return c.value(found), nil
+	return jsonValue(found), nil
 }
 
 func jsonPathKey(k string) string {
@@ -366,7 +325,7 @@ func init() {
 					return store.Value{}, err
 				}
 			}
-			return c.value(a), nil
+			return jsonValue(a), nil
 		}),
 		"json_object": jsonFunction("json_object", 0, many, 0, jsonType, func(c *jsonCall) (store.Value, error) {
 			if len(c.vals)%2 != 0 {
@@ -383,7 +342,7 @@ func init() {
 				}
 				o = append(o, jsonMember{key: c.vals[i].String(), val: v})
 			}
-			return c.value(normalObject(o)), nil
+			return jsonValue(normalObject(o)), nil
 		}),
 		"json_set": jsonSetter("json_set", true, true), "json_insert": jsonSetter("json_insert", false, true),
 		"json_replace": jsonSetter("json_replace", true, false),
@@ -399,7 +358,10 @@ func init() {
 			if len(legs) == 0 || legs[len(legs)-1].kind != '[' {
 				return nil, mysql.NewError(erJSONPathNotCell, "A path expression is not a path to a cell in an array.")
 			}
-			last := legs[len(legs)-1]
+			last, exact := legs[len(legs)-1], false
+			if jsonPaths(doc, legs[:len(legs)-1], "", false, func(any, string) { exact = true }); !exact {
+				return doc, nil
+			}
 			return jsonChange(doc, legs[:len(legs)-1], func(old any, exists bool) (any, bool) {
 				a, isArray := old.([]any)
 				if !isArray || !exists {
@@ -423,7 +385,7 @@ func init() {
 				}
 				doc = jsonRemove(doc, legs)
 			}
-			return c.value(doc), nil
+			return jsonValue(doc), nil
 		}),
 		"json_merge_preserve": jsonMerger("json_merge_preserve", jsonMerge),
 		"json_merge_patch":    jsonMerger("json_merge_patch", jsonPatch),
@@ -481,7 +443,19 @@ func init() {
 			return boolean(all), nil
 		}),
 		"json_keys": jsonFunction("json_keys", 1, 2, 2, jsonType, func(c *jsonCall) (store.Value, error) {
-			part, _, err := c.at(2)
+			part, err := c.doc(0)
+			if err != nil {
+				return store.Value{}, err
+			}
+			if len(c.vals) == 2 {
+				legs, err := c.path(1, false)
+				if err != nil {
+					return store.Value{}, err
+				}
+				doc := part
+				part = nil
+				jsonPaths(doc, legs, "", false, func(v any, _ string) { part = v })
+			}
 			o, isObject := part.(jsonObject)
 			if err != nil || !isObject {
 				return store.Value{}, err
@@ -490,7 +464,7 @@ func init() {
 			for i, m := range o {
 				keys[i] = m.key
 			}
-			return c.value(keys), nil
+			return jsonValue(keys), nil
 		}),
 		"json_length": jsonFunction("json_length", 1, 2, 2, number, func(c *jsonCall) (store.Value, error) {
 			doc, err := c.doc(0)
@@ -529,7 +503,7 @@ func init() {
 			if err != nil {
 				return store.Value{}, err
 			}
-			return store.StringValue(c.pretty(doc)), nil
+			return store.StringValue(string(appendJSON(nil, doc, 0))), nil
 		}),
 		"json_storage_size": jsonFunction("json_storage_size", 1, 1, 1, number, func(c *jsonCall) (store.Value, error) {
 			doc, err := c.doc(0)

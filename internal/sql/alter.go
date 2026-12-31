@@ -738,6 +738,13 @@ func (a *alteration) finish() (*store.Change, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.session.maria() { // rows can violate those that the columns had: a new JSON NOT NULL is empty
+		program.checks = slices.DeleteFunc(program.checks, func(c checked) bool {
+			return c.column != "" && slices.ContainsFunc(a.old.Checks, func(k *store.Check) bool {
+				return k.Column == c.column && slices.ContainsFunc(def.Checks, func(n *store.Check) bool { return n.Column == c.column && n.Expr == k.Expr })
+			})
+		})
+	}
 	auto := slices.IndexFunc(def.Columns, func(c *store.Column) bool { return c.AutoInc && !c.Hidden })
 	if auto >= 0 {
 		if at := a.old.AutoIncrement(); at >= 0 && a.old.Columns[at].ID == def.Columns[auto].ID {

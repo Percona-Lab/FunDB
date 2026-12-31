@@ -337,8 +337,8 @@ func (t *total) add(a *aggregate, e *env) error {
 	if v.IsNull() {
 		return nil
 	}
-	if (a.kind == aggSum || a.kind == aggAvg) && v.IsText() {
-		if err := e.numeric(v); err != nil {
+	if (a.kind == aggSum || a.kind == aggAvg) && (v.IsText() || v.K == store.JSON) {
+		if err := e.numericOf(v, a.arg); err != nil {
 			return err
 		}
 	}
@@ -528,7 +528,7 @@ func (t *total) addJSON(a *aggregate, e *env, v store.Value) error {
 	}
 	if t.count++; a.kind == aggJSONObject {
 		o, _ := t.json.(jsonObject)
-		t.json = append(o, jsonMember{v.String(), item, len(o)}) // see gathered
+		t.json = append(o, jsonMember{v.String(), item}) // see gathered
 		return nil
 	}
 	list, _ := t.json.([]any)
@@ -578,12 +578,12 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 		if a.text {
 			return t.joined(a)
 		}
-		return (&jsonCall{env: &env{execution: x}}).value(slices.Clone(t.json.([]any)))
+		return jsonValue(slices.Clone(t.json.([]any)))
 	case aggJSONObject:
 		if a.text {
 			return t.joined(a)
 		}
-		return (&jsonCall{env: &env{execution: x}}).value(gathered(slices.Clone(t.json.(jsonObject))))
+		return jsonValue(gathered(slices.Clone(t.json.(jsonObject))))
 	case aggConcat:
 		limit := x.session.concatLimit()
 		t.inOrder(a)
