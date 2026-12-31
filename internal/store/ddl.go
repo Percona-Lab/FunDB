@@ -497,7 +497,7 @@ type Change struct {
 // them while the table stays in use. That is also for small ones that others change
 // so often that the transaction would never succeed.
 func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) error {
-	attempts := 0
+	attempts, copies := 0, false
 	err := d.ddl(func(t *Txn, c *Catalog) error {
 		cur := c.Table(schema, name)
 		if cur == nil {
@@ -518,7 +518,7 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		if cur.LogCopy == LogCopying && ch.Convert != nil {
 			return ErrLogCopying // the keys may change, and with them what has been copied
 		}
-		if ch.Convert != nil {
+		if copies = ch.Convert != nil; copies {
 			if cur.building() {
 				return errTableBusy
 			}
@@ -531,7 +531,8 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		}
 		return t.settle(c, cur, ch)
 	})
-	if errors.Is(err, errTableTooBig) {
+	var fe fdb.Error
+	if errors.Is(err, errTableTooBig) || copies && errors.As(err, &fe) && fe.Code == ErrTransactionTooLarge {
 		return d.rewriteOnline(schema, name, fn)
 	}
 	return err

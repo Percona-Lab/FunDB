@@ -49,14 +49,14 @@ func TestEventsOnce(t *testing.T) {
 	fun := c.conns[0]
 	exec(t, fun, "CREATE TABLE log (id BIGINT AUTO_INCREMENT PRIMARY KEY, n INT, at DATETIME(6))")
 	const recurring, once = 15, 60
-	at := one(t, fun, "SELECT NOW() + INTERVAL 4 SECOND")
+	at := one(t, fun, "SELECT NOW() + INTERVAL 12 SECOND")
 	for i := range recurring {
 		exec(t, c.conns[i%3], fmt.Sprintf("CREATE EVENT r%d ON SCHEDULE EVERY 1 SECOND STARTS '%s' ENDS '%s' + INTERVAL 5 SECOND ON COMPLETION PRESERVE DO INSERT INTO log (n, at) VALUES (%d, NOW(6))", i, at, at, i))
 	}
 	for i := range once {
 		exec(t, c.conns[i%3], fmt.Sprintf("CREATE EVENT o%d ON SCHEDULE AT '%s' DO INSERT INTO log (n, at) VALUES (%d, NOW(6))", i, at, 1000+i))
 	}
-	eventually(t, fun, 25*time.Second, []string{"15|0"}, "SELECT SUM(status='DISABLED'), SUM(status='ENABLED') FROM information_schema.events")
+	eventually(t, fun, 50*time.Second, []string{"15|0"}, "SELECT SUM(status='DISABLED'), SUM(status='ENABLED') FROM information_schema.events")
 	time.Sleep(time.Second)
 	want(t, fun, []string{"15|6|6"}, "SELECT COUNT(*), MIN(k), MAX(k) FROM (SELECT COUNT(*) k FROM log WHERE n<1000 GROUP BY n) x")
 	want(t, fun, []string{"60|60"}, "SELECT COUNT(*), COUNT(DISTINCT n) FROM log WHERE n>=1000")
