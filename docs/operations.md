@@ -215,6 +215,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
+| `max_points_in_geometry` | how many points per circle `ST_Buffer_Strategy` allows, 65,536 by default |
 | `max_statement_time` | the same in seconds, for all statements |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
 | `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
@@ -1223,6 +1224,7 @@ SELECT * FROM mysql.servers;
 | texts, `ENUM`, `SET` | `STRING` | `VARCHAR` |
 | `JSON` | `JSON` | `JSON` |
 | binary strings, `BLOB`, `VECTOR` | `BYTE_ARRAY` | `BLOB` |
+| `GEOMETRY`, `POINT` and the like | [GeoParquet](spatial.md#moving-data): WKB with the reference system in the description of the file | `BLOB` with WKB |
 
 Columns can be `NULL` whatever the table says. A second column of the same name gets a number: `id`, `id_1`. `0000-00-00`, dates with a month or day of 0, negative times and those from 24 hours on do not exist there. They become `NULL`, and a warning
 says how many there were. Programs differ in how many digits a `DECIMAL` can have: DuckDB reads those with more than 38 from Parquet as `DOUBLE`.

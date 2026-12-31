@@ -53,6 +53,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `&`, `\|`, `^`, `~`, `<<`, `>>` on binary strings | on numbers | on the bytes |
 | A `CHECK` that fails | error 4025 | error 3819 |
 | Changing a row that others have changed since the transaction began to read | error 1020, `innodb_snapshot_isolation = ON` | works on the latest row; the variable is there, but `OFF`. See [isolation](architecture.md#what-can-happen-at-each-level) |
+| [Spatial data](spatial.md#what-the-mode-changes) | on a plane, `REF_SYSTEM_ID`, `POINT(x y)` | on the ellipsoid if the reference system has one, `SRID`, latitude first |
 | Error numbers | MariaDB's, where they differ: 1901, 1969, 1005 ... | MySQL's |
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
@@ -73,6 +74,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 * [Compressed columns](operations.md#compressed-columns) and dictionaries as in Percona Server, with its error codes, and the `COMPRESSED` of MariaDB, both with LZ4 and zstd on top. FunDB asks for the privilege `CREATE` or `DROP` to create or drop a dictionary, and shows dictionaries
   to everybody, as Percona Server does.
 * `MD5()` and `SHA1()`, which MySQL 9.7 has moved to a component, are built in.
+* MariaDB's collations `utf8mb4_uca1400_ai_ci`, `_as_ci` and `_as_cs`, also with `nopad`, so that dumps of MariaDB load in every mode.
 * The collation `utf8mb4_uca1400_ai_ci` orders characters by the Unicode version of `utf8mb4_0900_ai_ci`. Characters added to Unicode
   since then can sort otherwise than in MariaDB.
 * The [binary log](replication.md#mysql-as-a-replica-of-fundb) is that of MySQL 8.4 whatever the mode, so that a MySQL server can replicate from an

@@ -51,6 +51,7 @@ is, as in MySQL, and FunDB warns about that.
 
 Use `MASTER_USE_GTID=slave_pos`, or file and position. `gtid_slave_pos` holds the position, and `SET GLOBAL gtid_slave_pos` sets it for data that was
 loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types `UUID` and `INET6` stop replication with an error, as FunDB does not have them.
+[Geometries](spatial.md#moving-data) and MariaDB's `uca1400` collations work. Use the mode `mariadb` for a source that has geometries.
 
 ### What happens when a server dies
 

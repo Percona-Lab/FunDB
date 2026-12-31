@@ -23,6 +23,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [Parallel execution](#parallel-execution) ·
 [Full-text search](#full-text-search) ·
 [Vector search](#vector-search) ·
+[Spatial data](#spatial-data) ·
 [Exports](#exports) ·
 [Stored programs](#stored-programs) ·
 [Accounts and privileges](#accounts-and-privileges) ·
@@ -201,6 +202,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
 | `(ks, "i", table id, index id, word, pk...)` | entry of a [`FULLTEXT` index](#full-text-search): how often the word is in the row, and where |
 | `(ks, "i", table id, index id, "e", cluster, pk...)` and others | a [`VECTOR` index](#vector-search): the rows of each cluster with short codes, the cluster of each row, the centres |
+| `(ks, "i", table id, index id, 0x01, square, pk...)` → box, `(…, 0x02, size)` | a [`SPATIAL` index](#spatial-data) |
 
 A point select is one key read. A range on the primary key is one range read.
 Text appears in keys as its collation weights, so that equal text has equal keys
@@ -888,6 +890,33 @@ without an index 80,000. Conditions cost little as long as many rows match: with
 * The functions of MariaDB, `VEC_DISTANCE_EUCLIDEAN`, `VEC_DISTANCE_COSINE`, `VEC_FromText` and so on, work in all modes, and so does its syntax for indexes. `M` and `ef_construction` belong to graphs: FunDB checks and ignores them.
 * A table can have several vector indexes. The column of one can be NULL; such rows are not in it.
 * A vector has up to 16,383 dimensions.
+
+## Spatial data
+
+[Spatial data](spatial.md) describes what there is. The calculations are in the package `internal/geo`, which knows nothing of SQL: it reads and writes the bytes of a geometry, measures, compares and combines shapes. On a
+plane it uses [simplefeatures](https://github.com/peterstace/simplefeatures), a port of JTS, for combining shapes, and on the globe
+[geodesic](https://github.com/tidwall/geodesic) for distances along the ellipsoid. `internal/geo/srs` has the reference systems and the projections between them.
+
+**The index.** InnoDB has R-trees. In a distributed database a tree has nodes that all writers change, and each step down is a request that waits for the one before. FunDB
+therefore gives each row one key in a sorted list, by [XZ-ordering](https://doi.org/10.1007/3-540-48482-5_7): the world is divided into four squares, these again, and so on, 52 times. A shape belongs to the
+smallest square that holds the lower left corner of its box and, made twice as wide and high, all of the box. The key is the path to that square:
+
+```
+prefix of the index, 0x01, path of the square (13 bytes), its size (1 byte), primary key -> box
+prefix of the index, 0x02, size -> nothing
+```
+
+* **Writing** a row changes only its own key, so writers never conflict over the index. Rows that are near each other are mostly near each other in the list.
+* **Searching** turns the box of the search into about 8 ranges of keys, which are read at the same time. The boxes in the values sort out what does not touch it. For the rest the row is read, and the condition itself is calculated.
+* **The second kind of key** tells which sizes of squares there are. A table that has only points has no large squares, and a search does not look for them. These keys are written once per size and never removed.
+* **The globe.** Squares are of degrees. The box of a shape in a geographic system takes into account that its edges are shortest lines, that it can contain a pole, and that it can cross the 180th degree of longitude.
+* **A plane** has no end. Its middle, 67 million units wide, is divided evenly, and what is outside by the logarithm of the coordinates.
+* **The nearest rows.** FunDB looks at a square around the point, whose size it guesses from the distances of the rows in its sample of the table, and makes it larger until enough rows are nearer than its border. So it knows that no nearer row is missing.
+* **Joins.** For each row of one table, its box searches the index of the other one; many such searches run at the same time.
+* Shapes that are empty, and those with coordinates that are not on the globe, have a key at the end, where searches do not look.
+
+An index on a column in one transaction with the row is as up to date as any other index, and it is built online as they are. The axis and the flattening of the ellipsoid are part of the definition of the index, so that
+writing a row needs no look at the reference systems.
 
 ## Exports
 

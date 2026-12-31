@@ -110,6 +110,7 @@ third_party         the FoundationDB submodule, never changed
 | Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |
 | Full-text search | `search.go` (`MATCH` as an expression and as a way to read a table) |
 | Vector search | `vector.go` (the functions, `VECTOR INDEX`), `nearest.go` (`ORDER BY` a distance as a way to read a table) |
+| Spatial data | `gis.go`, `gisfunc.go`, `gistext.go` (types, functions, texts), `gisindex.go` (`SPATIAL` indexes as a way to read a table); the arithmetic is in `internal/geo`, the reference systems in `internal/geo/srs` |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
 | Compressed columns | `compression.go` (syntax, dictionaries, settings), `mariapacked.go` (those in the binary log of MariaDB) |
@@ -132,6 +133,7 @@ third_party         the FoundationDB submodule, never changed
 | Reading and writing rows | `dml.go`: `Scan`, `Batch` |
 | Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
 | Vector search | `vectors.go` (index entries, dividing clusters), `vectorsearch.go` (finding rows, how far to look); the arithmetic is in `internal/vector` |
+| Spatial data | `spatial.go` (index entries, squares, searches) |
 | Row locks, moving to a newer version | `lock.go`; savepoints in `savepoint.go` |
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |

@@ -13,7 +13,7 @@ FunDB is an early version and not for production. Say so, and keep the old datab
 Run this on the **source** and look into the application's code.
 
 ```sql
--- spatial indexes, partitions and events are not there; FULLTEXT works, but not with parsers other than ngram or with own stopwords
+-- partitions and events are not there; SPATIAL indexes work, in MySQL's modes for searches only if the column has an SRID; FULLTEXT works, but not with parsers other than ngram or with own stopwords
 SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS WHERE INDEX_TYPE IN ('FULLTEXT', 'SPATIAL') AND TABLE_SCHEMA NOT IN ('mysql', 'sys');
 SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME FROM information_schema.PARTITIONS WHERE PARTITION_NAME IS NOT NULL;
 SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS;

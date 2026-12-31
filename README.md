@@ -47,13 +47,15 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Additions from MariaDB](docs/mariadb.md) that MySQL lacks: `INSERT`, `UPDATE` and `DELETE` with `RETURNING`,
   sequences, tables like `seq_1_to_100`, `CREATE OR REPLACE` and `IF EXISTS` nearly everywhere, `EXECUTE IMMEDIATE`,
   `BEGIN NOT ATOMIC`, `UUID_v7()` and more. They do not change what MySQL statements do.
-* All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
+* All data types. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.
 * [Full-text search](docs/architecture.md#full-text-search): `FULLTEXT` indexes and `MATCH ... AGAINST` in natural language and
   boolean mode, with the ranks of InnoDB, and the `ngram` parser for Chinese, Japanese and Korean
 * [Vector search](docs/architecture.md#vector-search): `VECTOR` columns and indexes, and the 10 nearest of a million rows in milliseconds, with the functions of
   MySQL, HeatWave and Percona Server, and MariaDB. An index is up to date with each transaction and grows without blocking
+* [Spatial data](docs/spatial.md): all geometry types, `SPATIAL` indexes, 6,380 reference systems, and the functions of MySQL or of MariaDB, whichever
+  the instance follows. Places in an area or near a point come from the index
 * [`LOAD DATA`](docs/operations.md#load-data), `LOCAL` too, in one transaction as in MySQL, or with `COMMIT EVERY` in many, for files of any size
 * [Exports](docs/operations.md#exporting-data) of tables and query results with `SELECT ... INTO OUTFILE`, to files or directly to S3 storage: text as in MySQL, CSV, compressed or not, Parquet and DuckDB
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
@@ -68,8 +70,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 
-Not supported: other character sets, spatial types,
-partitioning, events, XA transactions, `HANDLER`,
+Not supported: other character sets, partitioning, events, XA transactions, `HANDLER`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
@@ -297,10 +298,12 @@ On 2026-12-30, with 30 seconds per test:
 | MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.1% | 95.2% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
-replication, administration, storage engines, spatial types and
-partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
+replication, administration, storage engines and partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
 to run it and what still differs.
 
 ## License
 
 Apache License 2.0, the same as FoundationDB.
+
+Spatial functions use [simplefeatures](https://github.com/peterstace/simplefeatures) and [geodesic](https://github.com/tidwall/geodesic) (both MIT); parts follow Boost.Geometry (Boost Software License). The table
+of reference systems contains data of the EPSG Dataset, owned by IOGP, of PROJ (MIT) and of Esri (Apache 2.0): [NOTICE](internal/geo/srs/NOTICE).

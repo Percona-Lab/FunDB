@@ -48,9 +48,9 @@ between runs, because tests that reach the time limit end early.
 Only the main suite is used, not the separate ones for InnoDB, replication and so on.
 
 * whole tests about character sets, replication, the binary log, administration,
-  plugins, storage engines, partitioning, events and spatial types
+  plugins, storage engines, partitioning and events
 * statements such as `EXPLAIN`, `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
-  and those that use other character sets, or spatial functions
+  and those that use other character sets
 * `COLLATE` clauses, unless FunDB has the collation
 
 Most of `mysqltest`'s own language works, such as loops, variables, `--error` and included files.
@@ -63,7 +63,7 @@ In MariaDB's suite much is about features that only MariaDB has: packages, `ROW`
 `BACKUP STAGE`, `sql_mode=ORACLE`, `VECTOR` and dynamic columns are missing in FunDB.
 
 Most tests with many differences use something FunDB does not have: `HANDLER`,
-`EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, spatial columns, MyISAM's
+`EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, MyISAM's
 own behaviour, or transactions above 10 MB. A missing `CREATE TABLE` then makes every later
 statement on that table differ too. Others are a matter of how strict FunDB is; the
 [architecture document](../../docs/architecture.md#where-fundb-is-more-lenient-than-mysql) lists those cases.

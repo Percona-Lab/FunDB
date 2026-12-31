@@ -98,7 +98,9 @@ There are joins, subqueries, CTEs with recursion, window functions, JSON with `J
 `FULLTEXT` indexes and `MATCH (a, b) AGAINST ('+word -other "a phrase"' IN BOOLEAN MODE)` work as in InnoDB, with `WITH PARSER ngram` for Chinese and Japanese. For the best first, `ORDER BY MATCH ... DESC LIMIT 20`. Each word of a row is an index entry, so long texts make writes larger.
 **Vectors:** `v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine` and `SELECT ... ORDER BY DISTANCE(v, TO_VECTOR('[...]'), 'COSINE') LIMIT 10`. The index is used only for ascending order with a `LIMIT` and its own metric
 (`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Using vector index". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
-There are **no** spatial types, partitions, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
+**Places:** `p POINT NOT NULL SRID 4326, SPATIAL INDEX (p)`. The index serves `ST_Contains`, `ST_Within`, `ST_Intersects`, `MBRContains` and the like, `ST_Distance_Sphere(p, @here) < 5000`, joins, and `ORDER BY ST_Distance_Sphere(p, @here) LIMIT 10`.
+In the MySQL modes the column needs the `SRID` attribute for that, and the text of SRID 4326 is `POINT(latitude longitude)`; in `mariadb` mode it is `POINT(x y)`, all calculations are on a plane, and the attribute is `REF_SYSTEM_ID`. `ST_Distance_Sphere` returns metres.
+There are **no** partitions, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
 
