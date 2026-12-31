@@ -64,7 +64,7 @@ type System struct {
 	LinearUnit     float64 // metres per unit
 	LinearUnitName string
 	Method         int       // EPSG code of the projection method, 0 if it is not known
-	Params         []float64 // in the order of Parameters(Method), in the units of the system
+	Params         []float64 // in the order of the table in methods.go, in the units of the system
 	ProjectedAxes  [2]Direction
 
 	wgs84      bool // the geographic system is EPSG 4326
