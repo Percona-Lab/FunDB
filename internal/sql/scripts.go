@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/ast"
 
 	"github.com/Percona-Lab/FunDB/internal/js"
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -102,7 +103,8 @@ type script struct {
 	s         *Session
 	account   string
 	extra     bool // for one worker of a statement
-	busy      bool
+	busy      atomic.Bool
+	calls     int64 // not in scriptCalls yet
 	functions map[*store.Routine]*scriptFunction
 	running   *store.Routine
 	depth     int // of calls within calls
@@ -110,6 +112,9 @@ type script struct {
 	fatal     error    // ends the running script, which cannot catch it
 	view      *Session // has the SQL mode for results
 	x         *execution
+	turn      uint8  // some calls are timed
+	modes     *modes // what modesOf returned for modesText
+	modesText string
 }
 
 type scriptFunction struct {
@@ -126,24 +131,23 @@ type scriptOptions struct {
 }
 
 func (s *Session) scriptState() *scripts {
-	s.scriptsMu.Lock()
-	defer s.scriptsMu.Unlock()
-	if s.scripts == nil {
-		s.scripts = &scripts{statements: map[int64]*statement{}}
+	if x := s.scripts.Load(); x != nil {
+		return x
 	}
-	return s.scripts
+	s.scripts.CompareAndSwap(nil, &scripts{statements: map[int64]*statement{}})
+	return s.scripts.Load()
 }
 
 // closeScripts drops the contexts, or only those of workers.
 func (s *Session) closeScripts(all bool) {
-	x := s.scripts
+	x := s.scripts.Load()
 	if x == nil {
 		return
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.contexts = slices.DeleteFunc(x.contexts, func(c *script) bool {
-		if c.busy || !all && !c.extra {
+		if !all && !c.extra || !c.take() {
 			return false
 		}
 		c.drop()
@@ -151,8 +155,12 @@ func (s *Session) closeScripts(all bool) {
 	})
 }
 
+// take makes the caller the only user of the context. That of one that is gone stays so.
+func (c *script) take() bool { return c.busy.CompareAndSwap(false, true) }
+
 func (c *script) drop() {
 	if c.Instance != nil {
+		c.flush()
 		c.Close()
 		scriptContexts.Add(-1)
 		c.Instance = nil
@@ -171,8 +179,15 @@ func (s *Session) room(n int64) bool {
 }
 
 // context returns a context for scripts with the rights of account, which is its caller's
-// until it is given back.
-func (s *Session) context(account string) (*script, error) {
+// until it is given back. last is the one that the caller had before, if any: workers go on
+// with theirs and do not have to look for one.
+func (s *Session) context(account string, last *script) (*script, error) {
+	if last != nil && last.account == account && last.take() {
+		if !last.Broken() {
+			return last, nil
+		}
+		last.busy.Store(false)
+	}
 	x := s.scriptState()
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -181,7 +196,7 @@ func (s *Session) context(account string) (*script, error) {
 		if c.account != account {
 			continue
 		}
-		if first = false; c.busy {
+		if first = false; !c.take() {
 			continue
 		}
 		if c.Broken() {
@@ -190,14 +205,14 @@ func (s *Session) context(account string) (*script, error) {
 			first = !c.extra
 			break
 		}
-		c.busy = true
 		return c, nil
 	}
 	limit, err := s.number(scriptMemory)
 	if err != nil {
 		return nil, err
 	}
-	c := &script{s: s, account: account, extra: !first, busy: true}
+	c := &script{s: s, account: account, extra: !first}
+	c.busy.Store(true)
 	c.Instance, err = js.New(int64(limit), c, s.room)
 	if errors.Is(err, js.ErrBroken) {
 		memoryFailures.Add(1)
@@ -212,10 +227,16 @@ func (s *Session) context(account string) (*script, error) {
 }
 
 func (c *script) release() {
-	x := c.s.scripts
-	x.mu.Lock()
-	c.busy = false
-	x.mu.Unlock()
+	if !c.extra {
+		c.flush()
+	}
+	c.busy.Store(false)
+}
+
+// flush adds the calls to those that SHOW STATUS has.
+func (c *script) flush() {
+	scriptCalls.Add(c.calls)
+	c.calls = 0
 }
 
 // Interrupted implements js.Host.
@@ -398,7 +419,7 @@ func formOf(c *store.Column, mle bool) byte {
 // invoke runs a routine and returns its results: what it returns, and the values of its
 // OUT parameters.
 func (c *script) invoke(r *store.Routine, p *spProgram, args []store.Value) ([]js.Value, error) {
-	scriptCalls.Add(1)
+	c.calls++
 	before, client := c.running, c.toClient
 	c.running = r
 	defer func() { c.running, c.toClient = before, client }()
@@ -508,7 +529,7 @@ func (c *script) remember(r *store.Routine, e *js.Error) {
 	if e.Stack != "" {
 		f.stack = strings.Join(append([]string{e.Text}, stack...), "\n")
 	}
-	x := c.s.scripts
+	x := c.s.scripts.Load()
 	x.mu.Lock()
 	x.last = f
 	x.stack = cmp.Or(f.stack, f.text)
@@ -548,7 +569,8 @@ func (f *scriptFailure) info() string {
 
 // scriptFunctionCall evaluates a stored function in JavaScript. It can run on several cores
 // if the function is deterministic: then it may as well be another context that does it.
-func (x *execution) scriptCall(def *store.Routine, p *spProgram, args []store.Value) (store.Value, error) {
+func (e *env) scriptCall(def *store.Routine, p *spProgram, args []store.Value) (store.Value, error) {
+	x := e.execution
 	s := x.session
 	for i, v := range args {
 		if v.IsNull() {
@@ -559,18 +581,79 @@ func (x *execution) scriptCall(def *store.Routine, p *spProgram, args []store.Va
 			return store.Value{}, err
 		}
 	}
-	c, err := s.context(cmp.Or(definerOf(def), s.acting.name.String()))
+	c, err := s.context(cmp.Or(definerOf(def), s.acting.name.String()), e.script)
 	if err != nil {
 		return store.Value{}, err
 	}
+	e.script = c
 	defer c.release()
 	c.depth++
 	defer func() { c.depth-- }()
+	c.turn++
+	timed := c.turn%16 == 1
+	var begin time.Time
+	if timed {
+		begin = time.Now()
+	}
 	out, err := c.invoke(def, p, args)
 	if err != nil {
 		return store.Value{}, err
 	}
+	if timed {
+		took(scriptTime(def), time.Since(begin))
+	}
 	return c.result(x, def, p.returns, out[0], func() string { return callText(def, args) })
+}
+
+// scriptOf returns the function in JavaScript that x calls, or nil.
+func (s *scope) scriptOf(x *ast.FuncCallExpr) *store.Routine {
+	if x.Schema.O == "" && isFunction(x.FnName.L) || s.catalog == nil {
+		return nil
+	}
+	if r := s.catalog.Routine(cmp.Or(x.Schema.O, s.schema), store.Function, x.FnName.O); r != nil && r.Language != "" {
+		return r
+	}
+	return nil
+}
+
+// scriptTimes has how long calls of each function take on average, in microseconds. What a
+// script costs is only known when it has run.
+var scriptTimes sync.Map // from schema and name to *atomic.Uint64 with a float64
+
+const shortCall = 1.0 // microseconds, for a function that has not run
+
+func scriptTime(r *store.Routine) *atomic.Uint64 {
+	t, ok := scriptTimes.Load(r.Schema + "." + r.Name)
+	if !ok {
+		t, _ = scriptTimes.LoadOrStore(r.Schema+"."+r.Name, &atomic.Uint64{})
+	}
+	return t.(*atomic.Uint64)
+}
+
+// took takes a call into account.
+func took(t *atomic.Uint64, d time.Duration) {
+	now, old := float64(d.Nanoseconds())/1000, math.Float64frombits(t.Load())
+	if old > 0 {
+		now = old + (now-old)/16
+	}
+	t.Store(math.Float64bits(now))
+}
+
+// scriptCost is what the functions in JavaScript add to the cost of a block whose joins
+// have so many rows.
+func (b *block) scriptCost(e *estimator, rows float64) (cost float64) {
+	if first := b.sources[b.order[0]]; first.table != nil && first.path != nil {
+		read, _ := e.reads(b.order[0], first.path)
+		rows = max(rows, read)
+	}
+	for _, r := range b.scripts {
+		each := math.Float64frombits(scriptTime(r).Load())
+		if each == 0 {
+			each = shortCall
+		}
+		cost += rows * each
+	}
+	return cost
 }
 
 func callText(r *store.Routine, args []store.Value) string {
@@ -599,16 +682,21 @@ func (c *script) result(x *execution, r *store.Routine, col *store.Column, v js.
 		}
 		return store.IntValue(v.I), nil
 	}
-	m, err := x.session.modesOf(r.Mode)
-	if err != nil {
-		return store.Value{}, err
+	if c.modes == nil || c.modesText != r.Mode {
+		m, err := x.session.modesOf(r.Mode)
+		if err != nil {
+			return store.Value{}, err
+		}
+		c.modes, c.modesText = m, r.Mode
 	}
+	m := c.modes
 	if c.view == nil {
 		c.view = &Session{global: c.s.global, compat: c.s.compat, settings: c.s.settings, text: c.s.text, collation: c.s.collation, conn: c.s.conn}
 		c.x = c.view.execution(nil, nil)
 	}
 	c.view.modes, c.view.zone, c.view.diag, c.x.now = m, c.s.zone, nil, x.now
 	var val store.Value
+	var err error
 	if isMLE(r) {
 		val, err = fromMLE(col, v, call)
 	} else {
@@ -935,7 +1023,7 @@ var fourDigits = regexp.MustCompile(`\b\d{4}\b`)
 
 // callScript runs a stored procedure in JavaScript, whose parameters are in f.
 func (s *Session) callScript(def *store.Routine, f *spFrame) error {
-	c, err := s.context(s.acting.name.String())
+	c, err := s.context(s.acting.name.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -997,7 +1085,7 @@ func (c *script) Call(op int, args []js.Value) (js.Value, error) {
 	case opAllowed:
 		return js.Value{}, nil
 	case opLog:
-		x := c.s.scripts
+		x := c.s.scripts.Load()
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		c.addLog(x, logEntry{time: time.Now(), level: arg(0).S, groups: arg(1).L, label: arg(2).Kind == js.True, text: arg(3).S, plain: arg(4).S})
@@ -1008,14 +1096,9 @@ func (c *script) Call(op int, args []js.Value) (js.Value, error) {
 		return c.load(arg(0).S)
 	}
 	// Scripts that the statement calls may use the context meanwhile.
-	x := c.s.scripts
-	x.mu.Lock()
-	c.busy = false
-	x.mu.Unlock()
+	c.busy.Store(false)
 	v, err := c.sql(op, arg)
-	x.mu.Lock()
-	c.busy = true
-	x.mu.Unlock()
+	c.busy.Store(true)
 	if err == nil {
 		return js.ListOf(js.Number(0), v), nil
 	}
@@ -1042,7 +1125,7 @@ func (c *script) addLog(x *scripts, e logEntry) {
 // sql does what session and the like ask for.
 func (c *script) sql(op int, arg func(int) js.Value) (js.Value, error) {
 	s := c.s
-	x := s.scripts
+	x := s.scripts.Load()
 	options := func(i int) (bool, scriptOptions) {
 		o := s.scriptOptions(isMLE(c.running))
 		o.integers, o.decimals = cmp.Or(arg(i+1).S, o.integers), cmp.Or(arg(i+2).S, o.decimals)
@@ -1484,8 +1567,9 @@ func logJSON(log []logEntry) string {
 func (x *scripts) usage(account string) string {
 	local := "null"
 	for _, c := range x.contexts {
-		if c.account == account && !c.busy && !c.Broken() {
+		if c.account == account && !c.Broken() && c.take() {
 			used, _ := c.Used()
+			c.busy.Store(false)
 			local = fmt.Sprintf("{\n        \"totalHeapSize\": %d,\n        \"usedHeapSize\": %d,\n        \"externalMemorySize\": 0\n    }", c.Size(), used)
 			break
 		}
@@ -1600,10 +1684,11 @@ func (x *scripts) reset(a []store.Value) (store.Value, error) {
 		x.stack, x.last, x.integers, x.decimals = "", nil, "", ""
 		x.statements = map[int64]*statement{}
 		x.contexts = slices.DeleteFunc(x.contexts, func(c *script) bool {
-			if !c.busy {
+			gone := c.take()
+			if gone {
 				c.drop()
 			}
-			return !c.busy
+			return gone
 		})
 	default:
 		return store.Value{}, mysql.NewError(1123, "Can't initialize function 'mle_session_reset'; The argument has to be 'stdout', 'stderr' or 'output'.")

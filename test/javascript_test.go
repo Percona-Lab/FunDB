@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	command "os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -206,6 +207,11 @@ func TestScriptWorkers(t *testing.T) {
 			want(t, c, rows(t, c, x[1]), x[0])
 		}
 		fails(t, c, 6000, "SELECT SUM(e(a)) FROM t")
+		for q, parallel := range map[string]bool{"SELECT SUM(f(a)) FROM t": true, "SELECT SUM(seq()+a) FROM t": false, "SELECT f(a) FROM t WHERE id=5": false} {
+			if plan := rows(t, c, "EXPLAIN "+q)[0]; runtime.GOMAXPROCS(0) > 1 && strings.Contains(plan, "parallel workers") != parallel {
+				t.Error(q, plan)
+			}
+		}
 		s := session(t, c)
 		want(t, s, []string{"30000|30000"}, "SELECT COUNT(DISTINCT n), MAX(n) FROM (SELECT seq() n FROM t) x")
 		var wg sync.WaitGroup

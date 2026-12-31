@@ -87,6 +87,7 @@ type env struct {
 	// passing is what its last long value takes of the memory for these.
 	awaited func() bool
 	passing int64
+	script  *script // the context that the last function in JavaScript had
 }
 
 // expr is a compiled expression.

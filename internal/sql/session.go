@@ -110,7 +110,7 @@ type Session struct {
 
 	// For JavaScript, see scripts.go.
 	scriptsMu    sync.Mutex
-	scripts      *scripts
+	scripts      atomic.Pointer[scripts]
 	scriptModes  map[string]*modes
 	scriptClient func(*mysql.Result) error // takes the results that a script passes on
 	direct       bool                      // the result of the next statement goes to the client as it is

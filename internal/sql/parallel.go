@@ -37,21 +37,31 @@ const (
 var ParallelCost = 3000.0
 
 // steady reports whether it does not matter in which order, or whether at the
-// same time, the expressions in x are evaluated for different rows.
-func steady(x ast.Node) bool {
-	v := &steadyVisitor{ok: true}
+// same time, the expressions in x are evaluated for different rows. It returns
+// the deterministic functions in JavaScript among them, for which it does not.
+func (s *scope) steady(x ast.Node) (ok bool, scripts []*store.Routine) {
+	v := &steadyVisitor{ok: true, scope: s}
 	x.Accept(v)
-	return v.ok
+	return v.ok, v.scripts
 }
 
-type steadyVisitor struct{ ok bool }
+type steadyVisitor struct {
+	ok      bool
+	scope   *scope
+	scripts []*store.Routine
+}
 
 func (v *steadyVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
 	case *ast.VariableExpr:
 		v.ok = v.ok && x.Value == nil
 	case *ast.FuncCallExpr:
-		v.ok = v.ok && harmlessCall(x)
+		if v.ok && !harmlessCall(x) {
+			r := v.scope.scriptOf(x)
+			if v.ok = r != nil && r.Deterministic; v.ok {
+				v.scripts = append(v.scripts, r)
+			}
+		}
 	}
 	return n, !v.ok
 }
