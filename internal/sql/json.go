@@ -25,7 +25,6 @@ type jsonObject []jsonMember
 type jsonMember struct {
 	key string
 	val any
-	at  int // in the order in which they were written, which MariaDB keeps
 }
 
 func compareKeys(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
@@ -42,11 +41,7 @@ func (o jsonObject) with(key string, val any) jsonObject {
 		o[i].val = val
 		return o
 	}
-	last := -1
-	for _, m := range o {
-		last = max(last, m.at)
-	}
-	return slices.Insert(slices.Clip(o), i, jsonMember{key, val, last + 1})
+	return slices.Insert(slices.Clip(o), i, jsonMember{key, val})
 }
 
 // gathered makes an object of members in any order, of which the last one with a key counts.
@@ -63,7 +58,10 @@ func gathered(list []jsonMember) jsonObject {
 	return out
 }
 
-const maxJSONDepth = 100
+const (
+	maxJSONDepth = 100
+	tooDeep      = "The JSON document exceeds the maximum depth."
+)
 
 type jsonError struct {
 	text string
@@ -71,13 +69,16 @@ type jsonError struct {
 }
 
 type jsonParser struct {
-	s   string
-	at  int
-	err *jsonError
+	s      string
+	at     int
+	normal bool // s is in normal form, where decimals can be told from floating-point numbers
+	err    *jsonError
 }
 
-func parseJSON(s string) (any, *jsonError) {
-	p := &jsonParser{s: s}
+func parseJSON(s string) (any, *jsonError) { return (&jsonParser{s: s}).document() }
+
+func (p *jsonParser) document() (any, *jsonError) {
+	s := p.s
 	p.space()
 	if p.at == len(s) {
 		return nil, &jsonError{"The document is empty.", p.at}
@@ -115,7 +116,7 @@ func (p *jsonParser) next(c byte) bool {
 func (p *jsonParser) value(depth int) any {
 	p.space()
 	if depth > maxJSONDepth {
-		return p.fail("The JSON document exceeds the maximum depth.")
+		return p.fail(tooDeep)
 	}
 	if p.at == len(p.s) {
 		return p.fail("Invalid value.")
@@ -180,9 +181,6 @@ func (p *jsonParser) value(depth int) any {
 
 // normalObject sorts members; the last of several with the same key counts.
 func normalObject(o jsonObject) jsonObject {
-	for i := range o {
-		o[i].at = i
-	}
 	slices.SortStableFunc(o, func(a, b jsonMember) int { return compareKeys(a.key, b.key) })
 	out := o[:0]
 	for i, m := range o {
@@ -235,11 +233,28 @@ func (p *jsonParser) number() any {
 			return n
 		}
 	}
+	if p.normal && isDecimal(text, whole) {
+		if d, ok := store.ParseDecimal(text); ok {
+			return d
+		}
+	}
 	f, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		return p.fail("Number too big to be stored in double.")
 	}
 	return f
+}
+
+// isDecimal tells whether a number in a document in normal form can only be a decimal: such as
+// 1.50, as a floating-point number is written with the fewest digits.
+func isDecimal(text string, whole bool) bool {
+	if n := len(text); whole || n > 3 && text[n-1] == '0' && text[n-2] != '.' {
+		return !strings.ContainsAny(text, "eE")
+	} else if n <= 18 {
+		return false
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	return err == nil && !strings.ContainsAny(text, "eE") && jsonFloatText(f) != text
 }
 
 func (p *jsonParser) text() string {
@@ -397,27 +412,6 @@ func appendJSON(b []byte, v any, indent int) []byte {
 	panic(fmt.Sprintf("unknown JSON value %T", v))
 }
 
-// asWritten puts the members of all objects in v in their original order. It is
-// only for showing v.
-func asWritten(v any) any {
-	switch x := v.(type) {
-	case []any:
-		out := make([]any, len(x))
-		for i, e := range x {
-			out[i] = asWritten(e)
-		}
-		return out
-	case jsonObject:
-		out := slices.Clone(x)
-		for i := range out {
-			out[i].val = asWritten(out[i].val)
-		}
-		slices.SortFunc(out, func(a, b jsonMember) int { return cmp.Compare(a.at, b.at) })
-		return out
-	}
-	return v
-}
-
 // jsonValue returns a parsed document as a value.
 func jsonValue(v any) store.Value {
 	return store.Value{K: store.JSON, S: string(appendJSON(nil, v, -1))}
@@ -427,7 +421,7 @@ func jsonValue(v any) store.Value {
 func jsonOf(v store.Value) (any, error) {
 	switch v.K {
 	case store.JSON:
-		x, e := parseJSON(v.S)
+		x, e := (&jsonParser{s: v.S, normal: true}).document()
 		if e != nil {
 			return nil, mysql.NewError(erInvalidJSON, "Invalid JSON text: \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 		}
@@ -441,7 +435,7 @@ func jsonOf(v store.Value) (any, error) {
 	case store.Decimal:
 		return v, nil
 	case store.Bytes:
-		return "base64:type253:" + base64.StdEncoding.EncodeToString([]byte(v.S)), nil
+		return "base64:type15:" + base64.StdEncoding.EncodeToString([]byte(v.S)), nil
 	case store.Datetime, store.Time:
 		if v.Scale < 6 {
 			v.Scale = 6
@@ -527,7 +521,7 @@ func compareJSON(a, b any) int {
 	case jsonObject:
 		y := b.(jsonObject)
 		return cmp.Or(cmp.Compare(len(x), len(y)), slices.CompareFunc(x, y, func(m, n jsonMember) int {
-			return cmp.Or(compareKeys(m.key, n.key), compareJSON(m.val, n.val))
+			return cmp.Or(strings.Compare(m.key, n.key), compareJSON(m.val, n.val))
 		}))
 	}
 	c, _ := compare(jsonNumeric(a), jsonNumeric(b))
@@ -556,8 +550,7 @@ func appendJSONWeight(b []byte, v store.Value) []byte {
 		case jsonObject:
 			b = appendUint64(b, uint64(len(y)))
 			for _, m := range y {
-				b = appendUint64(b, uint64(len(m.key)))
-				b = append(b, m.key...)
+				b = appendByteWeight(b, m.key)
 				add(m.val)
 			}
 		default:
@@ -595,9 +588,10 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 			at++
 		}
 	}
+	after := func(at int) int { return min(at+1, len(s)) } // the character itself has been read
 	space()
 	if at == len(s) || s[at] != '$' {
-		return nil, fail(max(at, 1))
+		return nil, fail(after(at))
 	}
 	at++
 	var legs []jsonLeg
@@ -622,20 +616,22 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				p := &jsonParser{s: s, at: at}
 				key := p.text()
 				if p.err != nil {
-					return nil, fail(at)
+					for at++; at < len(s) && s[at] != '"'; at++ {
+						if s[at] == '\\' {
+							at++
+						}
+					}
+					return nil, fail(after(min(at, len(s))))
 				}
 				at = p.at
 				legs = append(legs, jsonLeg{kind: '.', key: key})
 				continue
 			}
 			from := at
-			for i, r := range s[at:] {
-				if !(r == '_' || r == '$' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || i > 0 && r >= '0' && r <= '9' || r > 127) {
-					break
-				}
-				at = from + i + utf8.RuneLen(r)
+			for at < len(s) && strings.IndexByte(" \t\r\n.[*", s[at]) < 0 {
+				at++
 			}
-			if at == from {
+			if at == from || jsonPathKey(s[from:at]) != s[from:at] {
 				return nil, fail(at)
 			}
 			legs = append(legs, jsonLeg{kind: '.', key: s[from:at]})
@@ -646,7 +642,7 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				at++
 				space()
 				if at == len(s) || s[at] != ']' {
-					return nil, fail(at)
+					return nil, fail(after(at))
 				}
 				at++
 				legs = append(legs, jsonLeg{kind: '[', all: true})
@@ -672,7 +668,10 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				if last {
 					n = -1 - n
 				}
-				return n, err == nil && n < 1<<32
+				if n >= 1<<32 || err != nil && at > from {
+					at, err = from, strconv.ErrRange
+				}
+				return n, err == nil
 			}
 			from, ok := index()
 			if !ok {
@@ -681,7 +680,7 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 			leg := jsonLeg{kind: '[', from: from, to: from}
 			before := at
 			space()
-			if at > before && strings.HasPrefix(s[at:], "to ") {
+			if at > before && strings.HasPrefix(strings.TrimRight(s[at:], " \t\r\n"), "to ") {
 				at += 3
 				leg.isRange = true
 				if leg.to, ok = index(); !ok || leg.from >= 0 && leg.to >= 0 && leg.from > leg.to || leg.from < 0 && leg.to < 0 && leg.from > leg.to {
@@ -690,15 +689,17 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				space()
 			}
 			if at == len(s) || s[at] != ']' {
-				return nil, fail(at)
+				return nil, fail(after(at))
 			}
 			at++
 			legs = append(legs, leg)
 		case '*':
 			if !strings.HasPrefix(s[at:], "**") {
+				return nil, fail(after(at + 1))
+			}
+			if at += 2; at < len(s) && s[at] == '*' {
 				return nil, fail(at)
 			}
-			at += 2
 			legs = append(legs, jsonLeg{kind: '*'})
 		default:
 			return nil, fail(at)
@@ -758,22 +759,14 @@ func jsonFind(v any, legs []jsonLeg, emit func(any)) {
 				jsonFind(a[i], rest, emit)
 			}
 		}
-	case '*':
-		jsonFind(v, rest, emit)
-		switch x := v.(type) {
-		case []any:
-			for _, e := range x {
-				if jsonRank(e) == 3 || jsonRank(e) == 4 {
-					jsonFind(e, legs, emit)
-				}
+	case '*': // which can lead to a value in more than one way
+		seen := map[string]bool{}
+		jsonPaths(v, legs, "", true, func(v any, at string) {
+			if !seen[at] {
+				seen[at] = true
+				emit(v)
 			}
-		case jsonObject:
-			for _, m := range x {
-				if jsonRank(m.val) == 3 || jsonRank(m.val) == 4 {
-					jsonFind(m.val, legs, emit)
-				}
-			}
-		}
+		})
 	}
 }
 
@@ -828,6 +821,14 @@ func jsonChange(v any, legs []jsonLeg, change func(old any, exists bool) (any, b
 	return v
 }
 
+// ownElement skips the steps to the first element of v if it is not an array, which are v itself.
+func ownElement(v any, legs []jsonLeg) []jsonLeg {
+	for _, isArray := v.([]any); !isArray && len(legs) > 0 && legs[0].kind == '[' && jsonIndex(legs[0].from, 1) == 0; {
+		legs = legs[1:]
+	}
+	return legs
+}
+
 func jsonRemove(v any, legs []jsonLeg) any {
 	l, rest := legs[0], legs[1:]
 	switch x := v.(type) {
@@ -842,7 +843,7 @@ func jsonRemove(v any, legs []jsonLeg) any {
 		if !found {
 			return v
 		}
-		if len(rest) == 0 {
+		if rest = ownElement(x[i].val, rest); len(rest) == 0 {
 			return slices.Delete(slices.Clone(x), i, i+1)
 		}
 		return x.with(l.key, jsonRemove(x[i].val, rest))
@@ -855,7 +856,7 @@ func jsonRemove(v any, legs []jsonLeg) any {
 			return v
 		}
 		x = slices.Clone(x)
-		if len(rest) == 0 {
+		if rest = ownElement(x[i], rest); len(rest) == 0 {
 			return slices.Delete(x, i, i+1)
 		}
 		x[i] = jsonRemove(x[i], rest)

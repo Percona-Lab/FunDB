@@ -223,9 +223,20 @@ func init() {
 // isFunction reports whether FunDB has a built-in function of that name.
 func isFunction(name string) bool {
 	_, known := functions[name]
+	if _, more := mariaJSON[name]; more {
+		known = true
+	}
 	_, ofVectors := vectorFunctions[name]
 	_, ofScripts := scriptFunctions[name]
 	return known || ofVectors || ofScripts || isGeoFunction(name) || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
+}
+
+// onlyInMariaDB tells whether a built-in function does not exist in the MySQL modes, where a
+// stored one can have its name.
+func onlyInMariaDB(name string) bool {
+	_, known := functions[name]
+	_, more := mariaJSON[name]
+	return more && !known && !slices.Contains(otherFunctions, name)
 }
 
 func init() { // the table refers to functions that refer to it
@@ -749,6 +760,8 @@ func field(args []*expr) *expr {
 }
 
 func extreme(args []*expr, op opcode.Op) *expr {
+	args = slices.Clone(args)
+	withoutJSON(args, false)
 	t := args[0].typ
 	for _, a := range args[1:] {
 		t = merge(t, a.typ)
@@ -840,7 +853,7 @@ func numeric(e *expr) *expr {
 // have state.
 func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
 	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
-	if fromMariaDB[name] {
+	if _, own := mariaJSON[name]; fromMariaDB[name] && !(own && s.session.maria()) {
 		return s.another(name, x)
 	}
 	if kind, isCast := castAddress[name]; isCast {

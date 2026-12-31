@@ -46,6 +46,7 @@ type jsonColumn struct {
 	path             []jsonLeg
 	text             string
 	onEmpty, onError jsonOtherwise
+	document         bool // of type JSON, in MariaDB
 }
 
 // jsonOtherwise is what ON EMPTY or ON ERROR asks for.
@@ -76,7 +77,7 @@ func jsonTableCall(n ast.ResultSetNode) (doc ast.ExprNode, spec string, ok bool)
 // jsonTable makes src the rows of a JSON_TABLE.
 func (s *scope) jsonTable(src *source, n *ast.SelectStmt, doc ast.ExprNode, spec string) error {
 	if src.alias == "" {
-		return mysql.NewError(erTableFunctionAlias, "Every table function must have an alias")
+		return s.session.tableWithoutAlias()
 	}
 	plan, columns, err := s.session.jsonTablePlan(spec)
 	if err != nil {
@@ -95,7 +96,9 @@ func (s *scope) jsonTable(src *source, n *ast.SelectStmt, doc ast.ExprNode, spec
 		}
 		return err
 	}
+	maria := s.session.maria()
 	switch t := b.out[0].typ; {
+	case maria:
 	case t.kind == store.Bytes:
 		return mysql.NewError(erInvalidJSONCharset, "Cannot create a JSON value from a string with CHARACTER SET 'binary'.")
 	case t.kind != store.JSON && t.kind != store.Null && !t.isText():
@@ -115,6 +118,15 @@ func (s *scope) jsonTable(src *source, n *ast.SelectStmt, doc ast.ExprNode, spec
 		if err != nil || v.IsNull() {
 			return nil, err
 		}
+		t := &jsonRows{execution: x, width: len(columns), alias: src.alias}
+		if maria {
+			doc, fault := parseNode(v.String())
+			if fault != nil {
+				return nil, mysql.NewError(fault.code, fault.message("JSON_TABLE", 0))
+			}
+			err = t.addNodes(plan, doc, make(store.Row, len(columns)))
+			return t.rows, err
+		}
 		if v.K != store.JSON && !v.IsText() {
 			return nil, wrongJSONTableArgument()
 		}
@@ -122,11 +134,17 @@ func (s *scope) jsonTable(src *source, n *ast.SelectStmt, doc ast.ExprNode, spec
 		if err != nil {
 			return nil, err
 		}
-		t := &jsonRows{execution: x, width: len(columns)}
 		err = t.add(plan, d, make(store.Row, len(columns)))
 		return t.rows, err
 	}
 	return nil
+}
+
+func (s *Session) tableWithoutAlias() error {
+	if s.maria() {
+		return mysql.NewError(erNodeAlias, "Every table function must have an alias.")
+	}
+	return mysql.NewError(erTableFunctionAlias, "Every table function must have an alias")
 }
 
 func wrongJSONTableArgument() error {
@@ -138,7 +156,7 @@ type jsonRows struct {
 	*execution
 	rows  []store.Row
 	width int
-	size  int
+	alias string
 }
 
 // add adds the rows for what plan's path leads to in v. row has the values of
@@ -240,6 +258,9 @@ func (c *jsonColumn) convert(v any) (store.Value, error) {
 	case store.Value:
 		in = x
 	}
+	if text, isText := v.(string); isText && (c.Type.IsInteger() || c.Type == store.YearType) && !entire(text, false) {
+		return store.Value{}, mysql.NewError(3156, "Invalid JSON value for CAST to INTEGER from column "+c.Name+" at row 1")
+	}
 	out, err := assign(c.Column, in, 1)
 	var my *mysql.MyError
 	if errors.As(err, &my) {
@@ -279,6 +300,13 @@ func (p *spParser) jsonText() string {
 
 func (p *spParser) jsonPath() ([]jsonLeg, string) {
 	text := p.jsonText()
+	if p.s.maria() {
+		path, fault := parseNodePath(text)
+		if fault != nil {
+			p.fail(mysql.NewError(fault.code, fault.message("JSON_TABLE", 1)))
+		}
+		return path, text
+	}
 	path, err := parseJSONPath(text)
 	if err != nil {
 		p.fail(err)
@@ -315,11 +343,16 @@ func (p *spParser) jsonColumn() *jsonColumn {
 	name := p.name()
 	if p.accept("FOR") {
 		p.expect("ORDINALITY")
-		return &jsonColumn{Column: &store.Column{Name: name, Type: store.BigInt}, kind: 'o'}
+		c := &store.Column{Name: name, Type: store.BigInt}
+		if p.s.maria() {
+			c.Type = store.IntType
+		}
+		return &jsonColumn{Column: c, kind: 'o'}
 	}
+	document := p.peek().is("JSON") && p.s.maria()
 	def := p.scalar(p.typeText()).column
 	def.Name = name
-	c := &jsonColumn{Column: def, kind: 'p'}
+	c := &jsonColumn{Column: def, kind: 'p', document: document}
 	if p.accept("EXISTS") {
 		c.kind = 'e'
 	}
@@ -338,17 +371,21 @@ func (p *spParser) jsonColumn() *jsonColumn {
 		case p.accept("ERROR"):
 			o.kind = 'e'
 		case p.accept("DEFAULT"):
-			o.kind, o.text = 'd', p.jsonText()
+			if o.kind = 'd'; p.s.maria() && p.peek().kind != 's' && !p.peek().is("_utf8mb4") {
+				o.text = p.next().text
+			} else {
+				o.text = p.jsonText()
+			}
 		default:
 			return c
 		}
 		p.expect("ON")
-		if o.kind == 'd' {
+		if o.kind == 'd' && !p.s.maria() {
 			o.val = p.jsonDefault(c, o.text)
 		}
 		switch {
 		case p.peek().is("EMPTY") && c.onEmpty.kind == 0:
-			if c.onEmpty = o; c.onError.kind != 0 {
+			if c.onEmpty = o; c.onError.kind != 0 && !p.s.maria() {
 				p.s.note("Warning", 1287, "Specifying an ON EMPTY clause after the ON ERROR clause in a JSON_TABLE column definition is deprecated syntax and will be removed in a future release. Specify ON EMPTY before ON ERROR instead.")
 			}
 		case p.peek().is("ERROR") && c.onError.kind == 0:
@@ -391,9 +428,9 @@ func (n *jsonPlan) String() string {
 			items = append(items, text+" for ordinality")
 			continue
 		case 'e':
-			text += " " + jsonTypeText(c.Column) + " exists path " + quoteText(c.text)
+			text += " " + jsonTypeText(c.Column, c.document) + " exists path " + quoteText(c.text)
 		default:
-			text += " " + jsonTypeText(c.Column) + " path " + quoteText(c.text) + c.onEmpty.String("empty") + c.onError.String("error")
+			text += " " + jsonTypeText(c.Column, c.document) + " path " + quoteText(c.text) + c.onEmpty.String("empty") + c.onError.String("error")
 		}
 		items = append(items, text)
 	}
@@ -412,8 +449,11 @@ func (o jsonOtherwise) String(on string) string {
 	return ""
 }
 
-func jsonTypeText(c *store.Column) string {
+func jsonTypeText(c *store.Column, document bool) string {
 	text := columnTypeName(c)
+	if document {
+		return "json"
+	}
 	if (c.Type.IsText() || c.Type.IsList()) && !c.Binary {
 		text += " character set utf8mb4"
 		if c.Collation != store.IgnoreCase {

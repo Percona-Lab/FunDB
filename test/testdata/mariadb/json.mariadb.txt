@@ -1,0 +1,916 @@
+> SET @j='{"b": 1,"a" :[1, 2.50,"x\\u0041\\/y", null,true , {"c":  1e2}], "a":3}'
+> SELECT JSON_EXTRACT(@j,'$.a')
+  JSON_EXTRACT(@j,'$.a')
+  "[1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}]"
+> SELECT JSON_EXTRACT(@j,'$.a[2]'), JSON_EXTRACT(@j,'$.a[1]'), JSON_EXTRACT(@j,'$.a[5].c'), JSON_EXTRACT(@j,'$')
+  JSON_EXTRACT(@j,'$.a[2]') | JSON_EXTRACT(@j,'$.a[1]') | JSON_EXTRACT(@j,'$.a[5].c') | JSON_EXTRACT(@j,'$')
+  "\"x\\u0041\\/y\"" | "2.50" | "1e2" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}"
+> SELECT JSON_EXTRACT(@j,'$.a','$.b'), JSON_EXTRACT(@j,'$.a[*]'), JSON_EXTRACT(@j,'$**.c'), JSON_EXTRACT(@j,'$.zz'), JSON_EXTRACT(@j,'$.zz','$.b')
+  JSON_EXTRACT(@j,'$.a','$.b') | JSON_EXTRACT(@j,'$.a[*]') | JSON_EXTRACT(@j,'$**.c') | JSON_EXTRACT(@j,'$.zz') | JSON_EXTRACT(@j,'$.zz','$.b')
+  "[1, [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], 3]" | "[1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}]" | "[1e2]" | NULL | "[1]"
+> SELECT JSON_EXTRACT(@j,'$.a[-1]'), JSON_EXTRACT(@j,'$.a[last]'), JSON_EXTRACT(@j,'$.a[last-1]'), JSON_EXTRACT(@j,'$.a[1 to 2]'), JSON_EXTRACT(@j,'$.a[0,1]')
+  JSON_EXTRACT(@j,'$.a[-1]') | JSON_EXTRACT(@j,'$.a[last]') | JSON_EXTRACT(@j,'$.a[last-1]') | JSON_EXTRACT(@j,'$.a[1 to 2]') | JSON_EXTRACT(@j,'$.a[0,1]')
+  "{\"c\": 1e2}" | "{\"c\": 1e2}" | "true" | "[2.50, \"x\\u0041\\/y\"]" | NULL
+> SELECT JSON_SET(@j,'$.b',2), JSON_SET(@j,'$.n','q'), JSON_SET(@j,'$.a[0]',5), JSON_SET(@j,'$.a[9]',5)
+  JSON_SET(@j,'$.b',2) | JSON_SET(@j,'$.n','q') | JSON_SET(@j,'$.a[0]',5) | JSON_SET(@j,'$.a[9]',5)
+  "{\"b\": 2, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3, \"n\": \"q\"}" | "{\"b\": 1, \"a\": [5, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}, 5], \"a\": 3}"
+> SELECT JSON_INSERT(@j,'$.b',2), JSON_INSERT(@j,'$.n','q'), JSON_REPLACE(@j,'$.b',2), JSON_REPLACE(@j,'$.n','q')
+  JSON_INSERT(@j,'$.b',2) | JSON_INSERT(@j,'$.n','q') | JSON_REPLACE(@j,'$.b',2) | JSON_REPLACE(@j,'$.n','q')
+  "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3, \"n\": \"q\"}" | "{\"b\": 2, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}"
+> SELECT JSON_REMOVE(@j,'$.b'), JSON_REMOVE(@j,'$.a[1]'), JSON_REMOVE(@j,'$.a'), JSON_REMOVE(@j,'$.zz')
+  JSON_REMOVE(@j,'$.b') | JSON_REMOVE(@j,'$.a[1]') | JSON_REMOVE(@j,'$.a') | JSON_REMOVE(@j,'$.zz')
+  "{\"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": [1, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "{\"b\": 1, \"a\": 3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}"
+> SELECT JSON_ARRAY_APPEND(@j,'$.a',5), JSON_ARRAY_APPEND(@j,'$.b',5), JSON_ARRAY_APPEND('[1,2]','$[0]',5,'$',6), JSON_ARRAY_INSERT('[1, 2]','$[1]','z'), JSON_ARRAY_INSERT('[1, 2]','$[9]','z')
+  JSON_ARRAY_APPEND(@j,'$.a',5) | JSON_ARRAY_APPEND(@j,'$.b',5) | JSON_ARRAY_APPEND('[1,2]','$[0]',5,'$',6) | JSON_ARRAY_INSERT('[1, 2]','$[1]','z') | JSON_ARRAY_INSERT('[1, 2]','$[9]','z')
+  "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}, 5], \"a\": 3}" | "{\"b\": [1, 5], \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}" | "[[1, 5], 2, 6]" | "[1, \"z\", 2]" | "[1, 2, \"z\"]"
+> SELECT JSON_ARRAY(1,'a',NULL,1.50,1e3,TRUE,'[1]',JSON_EXTRACT('[1,2]','$')), JSON_ARRAY(), JSON_OBJECT(), JSON_OBJECT('a',1,'a',2,'b','x"y\n')
+  JSON_ARRAY(1,'a',NULL,1.50,1e3,TRUE,'[1]',JSON_EXTRACT('[1,2]','$')) | JSON_ARRAY() | JSON_OBJECT() | JSON_OBJECT('a',1,'a',2,'b','x"y\n')
+  "[1, \"a\", null, 1.50, 1000, true, \"[1]\", [1, 2]]" | "[]" | "{}" | "{\"a\": 1, \"a\": 2, \"b\": \"x\\\"y\\n\"}"
+> SELECT JSON_ARRAY(DATE'2020-01-02', TIME'10:11:12', TIMESTAMP'2020-01-02 03:04:05', x'4142', b'101', 1.0, -0.0, 1e100, 18446744073709551615)
+  JSON_ARRAY(DATE'2020-01-02', TIME'10:11:12', TIMESTAMP'2020-01-02 03:04:05', x'4142', b'101', 1.0, -0.0, 1e100, 18446744073709551615)
+  "[\"2020-01-02\", \"10:11:12\", \"2020-01-02 03:04:05\", \"AB\", \"\\u0005\", 1.0, 0.0, 1e100, 18446744073709551615]"
+> SELECT JSON_OBJECT('d',DATE'2020-01-02','x',x'00ff')
+  JSON_OBJECT('d',DATE'2020-01-02','x',x'00ff')
+  "{\"d\": \"2020-01-02\", \"x\": \"\\u0000\xff\"}"
+> SELECT JSON_OBJECT(NULL,1)
+  JSON_OBJECT(NULL,1)
+  "{\"\": 1}"
+> SELECT JSON_OBJECT('a')
+error 1582
+> SELECT JSON_TYPE('1'),JSON_TYPE('1.5'),JSON_TYPE('1e2'),JSON_TYPE('"a"'),JSON_TYPE('null'),JSON_TYPE('true'),JSON_TYPE('[]'),JSON_TYPE('{}'),JSON_TYPE('a'),JSON_TYPE(NULL),JSON_TYPE('18446744073709551615'),JSON_TYPE('99999999999999999999')
+  JSON_TYPE('1') | JSON_TYPE('1.5') | JSON_TYPE('1e2') | JSON_TYPE('"a"') | JSON_TYPE('null') | JSON_TYPE('true') | JSON_TYPE('[]') | JSON_TYPE('{}') | JSON_TYPE('a') | JSON_TYPE(NULL) | JSON_TYPE('18446744073709551615') | JSON_TYPE('99999999999999999999')
+  "INTEGER" | "DOUBLE" | "INTEGER" | "STRING" | "NULL" | "BOOLEAN" | "ARRAY" | "OBJECT" | NULL | NULL | "INTEGER" | "INTEGER"
+> SELECT JSON_VALID('1'),JSON_VALID('a'),JSON_VALID(''),JSON_VALID(NULL),JSON_VALID('{"a":1,}'),JSON_VALID('[1,2'),JSON_VALID(1),JSON_VALID('"\\q"'),JSON_VALID('01'),JSON_VALID('-'),JSON_VALID('1.'),JSON_VALID('.5'),JSON_VALID('1e'),JSON_VALID('{"a":1 "b":2}'),JSON_VALID('[1] x'),JSON_VALID('"a\nb"'),JSON_VALID('NULL'),JSON_VALID('nul'),JSON_VALID("{'a':1}"),JSON_VALID('{a:1}')
+  JSON_VALID('1') | JSON_VALID('a') | JSON_VALID('') | JSON_VALID(NULL) | JSON_VALID('{"a":1,}') | JSON_VALID('[1,2') | JSON_VALID(1) | JSON_VALID('"\\q"') | JSON_VALID('01') | JSON_VALID('-') | JSON_VALID('1.') | JSON_VALID('.5') | JSON_VALID('1e') | JSON_VALID('{"a":1 "b":2}') | JSON_VALID('[1] x') | JSON_VALID('"a\nb"') | JSON_VALID('NULL') | JSON_VALID('nul') | JSON_VALID("{'a':1}") | JSON_VALID('{a:1}')
+  "1" | "0" | "0" | NULL | "0" | "0" | "1" | "1" | "0" | "0" | "1" | "0" | "0" | "0" | "0" | "0" | "0" | "0" | "0" | "0"
+> SELECT JSON_DEPTH('1'),JSON_DEPTH('[]'),JSON_DEPTH('[1]'),JSON_DEPTH('{"a":[1]}'),JSON_DEPTH('x'),JSON_DEPTH(NULL)
+  JSON_DEPTH('1') | JSON_DEPTH('[]') | JSON_DEPTH('[1]') | JSON_DEPTH('{"a":[1]}') | JSON_DEPTH('x') | JSON_DEPTH(NULL)
+  "1" | "1" | "2" | "3" | NULL | NULL
+> SELECT JSON_LENGTH('1'),JSON_LENGTH('[]'),JSON_LENGTH('[1,[2,3]]'),JSON_LENGTH('{"a":[1],"b":2}'),JSON_LENGTH('{"a":[1,2]}','$.a'),JSON_LENGTH('{"a":1}','$.b'),JSON_LENGTH('x'),JSON_LENGTH('[1,2]','$[*]'),JSON_LENGTH(@j)
+  JSON_LENGTH('1') | JSON_LENGTH('[]') | JSON_LENGTH('[1,[2,3]]') | JSON_LENGTH('{"a":[1],"b":2}') | JSON_LENGTH('{"a":[1,2]}','$.a') | JSON_LENGTH('{"a":1}','$.b') | JSON_LENGTH('x') | JSON_LENGTH('[1,2]','$[*]') | JSON_LENGTH(@j)
+  "1" | "0" | "2" | "2" | "2" | NULL | NULL | NULL | "3"
+> SELECT JSON_KEYS(@j),JSON_KEYS('[1]'),JSON_KEYS('{"a":{"x":1,"y":2}}','$.a'),JSON_KEYS('{}'),JSON_KEYS('{"a":1}','$.b'),JSON_KEYS('{"a":1}','$**.a')
+  JSON_KEYS(@j) | JSON_KEYS('[1]') | JSON_KEYS('{"a":{"x":1,"y":2}}','$.a') | JSON_KEYS('{}') | JSON_KEYS('{"a":1}','$.b') | JSON_KEYS('{"a":1}','$**.a')
+  "[\"b\", \"a\"]" | NULL | "[\"x\", \"y\"]" | "[]" | NULL | NULL
+> SELECT JSON_CONTAINS('[1,2,3]','2'),JSON_CONTAINS('[1,2,3]','[2,1]'),JSON_CONTAINS('{"a":1,"b":2}','{"a":1}'),JSON_CONTAINS('{"a":1}','1','$.a'),JSON_CONTAINS('{"a":1}','1','$.b'),JSON_CONTAINS('[1.0]','1'),JSON_CONTAINS('["a"]','"A"'),JSON_CONTAINS('[[1]]','[1]'),JSON_CONTAINS('[1]','x'),JSON_CONTAINS('1','1.0'),JSON_CONTAINS('{"a":[1,2]}','{"a":[2]}'),JSON_CONTAINS('{"a":[1,2]}','{"a":2}'),JSON_CONTAINS('[1]','[]'),JSON_CONTAINS('[]','[]'),JSON_CONTAINS('null','null'),JSON_CONTAINS('true','1')
+  JSON_CONTAINS('[1,2,3]','2') | JSON_CONTAINS('[1,2,3]','[2,1]') | JSON_CONTAINS('{"a":1,"b":2}','{"a":1}') | JSON_CONTAINS('{"a":1}','1','$.a') | JSON_CONTAINS('{"a":1}','1','$.b') | JSON_CONTAINS('[1.0]','1') | JSON_CONTAINS('["a"]','"A"') | JSON_CONTAINS('[[1]]','[1]') | JSON_CONTAINS('[1]','x') | JSON_CONTAINS('1','1.0') | JSON_CONTAINS('{"a":[1,2]}','{"a":[2]}') | JSON_CONTAINS('{"a":[1,2]}','{"a":2}') | JSON_CONTAINS('[1]','[]') | JSON_CONTAINS('[]','[]') | JSON_CONTAINS('null','null') | JSON_CONTAINS('true','1')
+  "1" | "1" | "1" | "1" | "0" | "1" | "0" | "1" | NULL | "1" | "1" | "1" | "1" | "1" | "1" | "0"
+> SELECT JSON_CONTAINS_PATH(@j,'one','$.a','$.z'),JSON_CONTAINS_PATH(@j,'all','$.a','$.z'),JSON_CONTAINS_PATH(@j,'two','$.a'),JSON_CONTAINS_PATH(@j,NULL,'$.a'),JSON_CONTAINS_PATH(@j,'ONE','$.a'),JSON_CONTAINS_PATH(@j,'all',NULL)
+  JSON_CONTAINS_PATH(@j,'one','$.a','$.z') | JSON_CONTAINS_PATH(@j,'all','$.a','$.z') | JSON_CONTAINS_PATH(@j,'two','$.a') | JSON_CONTAINS_PATH(@j,NULL,'$.a') | JSON_CONTAINS_PATH(@j,'ONE','$.a') | JSON_CONTAINS_PATH(@j,'all',NULL)
+  "1" | "0" | NULL | NULL | "1" | NULL
+> SELECT JSON_SEARCH('["abc","ab",{"x":"abc"}]','one','abc'),JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','a%'),JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','abc',NULL,'$[2]'),JSON_SEARCH('["a%c"]','all','a|%c','|'),JSON_SEARCH('["abc"]','one','x'),JSON_SEARCH('["ABC"]','one','abc'),JSON_SEARCH('[1]','one','1'),JSON_SEARCH('{"a b":"x"}','one','x')
+  JSON_SEARCH('["abc","ab",{"x":"abc"}]','one','abc') | JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','a%') | JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','abc',NULL,'$[2]') | JSON_SEARCH('["a%c"]','all','a|%c','|') | JSON_SEARCH('["abc"]','one','x') | JSON_SEARCH('["ABC"]','one','abc') | JSON_SEARCH('[1]','one','1') | JSON_SEARCH('{"a b":"x"}','one','x')
+  "\"$[0]\"" | "[\"$[0]\", \"$[1]\", \"$[2].x\"]" | "\"$[2].x\"" | "\"$[0]\"" | NULL | "\"$[0]\"" | "\"$[0]\"" | "\"$.a b\""
+> SELECT JSON_QUOTE('a"b\\c\n\t/é'),JSON_QUOTE('1'),JSON_QUOTE(1),JSON_QUOTE(NULL),JSON_UNQUOTE('"a\\"b\\n\\u00e9"'),JSON_UNQUOTE('abc'),JSON_UNQUOTE('"abc'),JSON_UNQUOTE('[1, 2]'),JSON_UNQUOTE(NULL),JSON_UNQUOTE('"\\ud83d\\ude00"'),JSON_UNQUOTE('"\\q"')
+  JSON_QUOTE('a"b\\c\n\t/é') | JSON_QUOTE('1') | JSON_QUOTE(1) | JSON_QUOTE(NULL) | JSON_UNQUOTE('"a\\"b\\n\\u00e9"') | JSON_UNQUOTE('abc') | JSON_UNQUOTE('"abc') | JSON_UNQUOTE('[1, 2]') | JSON_UNQUOTE(NULL) | JSON_UNQUOTE('"\\ud83d\\ude00"') | JSON_UNQUOTE('"\\q"')
+  "\"a\\\"b\\\\c\\n\\t/é\"" | "\"1\"" | NULL | NULL | "a\"b\né" | "abc" | "\"abc" | "[1, 2]" | NULL | "😀" | "q"
+> SELECT JSON_MERGE('[1, 2]','[3]'),JSON_MERGE('{"a":1}','{"a":2,"b": 3}'),JSON_MERGE('1','2'),JSON_MERGE('[1]','{"a":1}'),JSON_MERGE('{"a": {"x":1}}','{"a":{"x":2,"y":3}}')
+  JSON_MERGE('[1, 2]','[3]') | JSON_MERGE('{"a":1}','{"a":2,"b": 3}') | JSON_MERGE('1','2') | JSON_MERGE('[1]','{"a":1}') | JSON_MERGE('{"a": {"x":1}}','{"a":{"x":2,"y":3}}')
+  "[1, 2, 3]" | "{\"a\": [1, 2], \"b\": 3}" | "[1, 2]" | "[1, {\"a\": 1}]" | "{\"a\": {\"x\": [1, 2], \"y\": 3}}"
+> SELECT JSON_MERGE_PRESERVE('{"a":1}','{"a":2}','{"a":[3]}'),JSON_MERGE_PATCH('{"a":1, "b":2}','{"a":null,"c":3}'),JSON_MERGE_PATCH('[1]','{"a":1}'),JSON_MERGE_PATCH('{"a":1}','2'),JSON_MERGE_PATCH(NULL,'2'),JSON_MERGE_PATCH('{"a":1}',NULL),JSON_MERGE_PATCH('{"a":{"b":1}}','{"a":{"c":null,"d":1}}'),JSON_MERGE_PRESERVE('1',NULL)
+  JSON_MERGE_PRESERVE('{"a":1}','{"a":2}','{"a":[3]}') | JSON_MERGE_PATCH('{"a":1, "b":2}','{"a":null,"c":3}') | JSON_MERGE_PATCH('[1]','{"a":1}') | JSON_MERGE_PATCH('{"a":1}','2') | JSON_MERGE_PATCH(NULL,'2') | JSON_MERGE_PATCH('{"a":1}',NULL) | JSON_MERGE_PATCH('{"a":{"b":1}}','{"a":{"c":null,"d":1}}') | JSON_MERGE_PRESERVE('1',NULL)
+  "{\"a\": [1, 2, 3]}" | "{\"b\": 2, \"c\": 3}" | "{\"a\": 1}" | "2" | "2" | NULL | "{\"a\": {\"b\": 1, \"d\": 1}}" | NULL
+> SELECT JSON_COMPACT(@j),JSON_LOOSE(@j)
+  JSON_COMPACT(@j) | JSON_LOOSE(@j)
+  "{\"b\":1,\"a\":[1,2.50,\"x\\u0041\\/y\",null,true,{\"c\":1e2}],\"a\":3}" | "{\"b\": 1, \"a\": [1, 2.50, \"x\\u0041\\/y\", null, true, {\"c\": 1e2}], \"a\": 3}"
+> SELECT JSON_DETAILED(@j)
+  JSON_DETAILED(@j)
+  "{\n    \"b\": 1,\n    \"a\": \n    [\n        1,\n        2.50,\n        \"x\\u0041\\/y\",\n        null,\n        true,\n        {\n            \"c\": 1e2\n        }\n    ],\n    \"a\": 3\n}"
+> SELECT JSON_DETAILED('[1,2,{"a":[]}]',2),JSON_DETAILED('[]'),JSON_DETAILED('{}'),JSON_DETAILED('1')
+  JSON_DETAILED('[1,2,{"a":[]}]',2) | JSON_DETAILED('[]') | JSON_DETAILED('{}') | JSON_DETAILED('1')
+  "[\n  1,\n  2,\n  {\n    \"a\": \n    []\n  }\n]" | "[]" | "{\n}" | "1"
+> SELECT JSON_PRETTY('[1,2,{"a":[]}]')
+  JSON_PRETTY('[1,2,{"a":[]}]')
+  "[\n    1,\n    2,\n    {\n        \"a\": \n        []\n    }\n]"
+> SELECT JSON_VALUE(@j,'$.a'),JSON_VALUE(@j,'$.b'),JSON_VALUE(@j,'$.a[2]'),JSON_VALUE(@j,'$.a[1]'),JSON_VALUE(@j,'$.a[3]'),JSON_VALUE(@j,'$.a[4]'),JSON_VALUE('{"a":[1]}','$.a'),JSON_VALUE('{"a":null}','$.a'),JSON_VALUE('x','$')
+  JSON_VALUE(@j,'$.a') | JSON_VALUE(@j,'$.b') | JSON_VALUE(@j,'$.a[2]') | JSON_VALUE(@j,'$.a[1]') | JSON_VALUE(@j,'$.a[3]') | JSON_VALUE(@j,'$.a[4]') | JSON_VALUE('{"a":[1]}','$.a') | JSON_VALUE('{"a":null}','$.a') | JSON_VALUE('x','$')
+  "3" | "1" | "xA/y" | "2.50" | NULL | "1" | NULL | NULL | NULL
+> SELECT JSON_QUERY(@j,'$.a'),JSON_QUERY(@j,'$.b'),JSON_QUERY('{"a":{"b": 1}}','$.a'),JSON_QUERY('[[1 ,2]]','$[0]')
+  JSON_QUERY(@j,'$.a') | JSON_QUERY(@j,'$.b') | JSON_QUERY('{"a":{"b": 1}}','$.a') | JSON_QUERY('[[1 ,2]]','$[0]')
+  "[1, 2.50,\"x\\u0041\\/y\", null,true , {\"c\":  1e2}]" | NULL | "{\"b\": 1}" | "[1 ,2]"
+> SELECT JSON_EXISTS(@j,'$.a'),JSON_EXISTS(@j,'$.z'),JSON_EXISTS('x','$.a'),JSON_EXISTS(NULL,'$')
+  JSON_EXISTS(@j,'$.a') | JSON_EXISTS(@j,'$.z') | JSON_EXISTS('x','$.a') | JSON_EXISTS(NULL,'$')
+  "1" | "0" | NULL | NULL
+> SELECT JSON_NORMALIZE(@j),JSON_NORMALIZE('{"b":1,"a":2.0}'),JSON_NORMALIZE('[1e2,0,-0.0,0.1,100,1234.5]'),JSON_NORMALIZE('x')
+  JSON_NORMALIZE(@j) | JSON_NORMALIZE('{"b":1,"a":2.0}') | JSON_NORMALIZE('[1e2,0,-0.0,0.1,100,1234.5]') | JSON_NORMALIZE('x')
+  "{\"a\":[1.0E0,2.5E0,\"xA/y\",null,true,{\"c\":1.0E2}],\"a\":3.0E0,\"b\":1.0E0}" | "{\"a\":2.0E0,\"b\":1.0E0}" | "[1.0E2,0.0E0,0.0E0,1.0E-1,1.0E2,1.2345E3]" | NULL
+> SELECT JSON_EQUALS('{"a":1,"b":2}','{"b":2,"a":1.0}'),JSON_EQUALS('[1,2]','[2,1]'),JSON_EQUALS('1','x'),JSON_EQUALS('"a"','"\\u0061"')
+  JSON_EQUALS('{"a":1,"b":2}','{"b":2,"a":1.0}') | JSON_EQUALS('[1,2]','[2,1]') | JSON_EQUALS('1','x') | JSON_EQUALS('"a"','"\\u0061"')
+  "1" | "0" | NULL | "1"
+> SELECT JSON_OVERLAPS('[1,2]','[2,3]'),JSON_OVERLAPS('{"a":1}','{"a":1,"b":2}'),JSON_OVERLAPS('{"a":1}','{"a":2}'),JSON_OVERLAPS('1','[1]'),JSON_OVERLAPS('[1]','x'),JSON_OVERLAPS('1','1'),JSON_OVERLAPS('[[1,2]]','[1]')
+  JSON_OVERLAPS('[1,2]','[2,3]') | JSON_OVERLAPS('{"a":1}','{"a":1,"b":2}') | JSON_OVERLAPS('{"a":1}','{"a":2}') | JSON_OVERLAPS('1','[1]') | JSON_OVERLAPS('[1]','x') | JSON_OVERLAPS('1','1') | JSON_OVERLAPS('[[1,2]]','[1]')
+  "1" | "1" | "0" | "1" | "0" | "1" | "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"object","required":["a"]}','{"a":1}'),JSON_SCHEMA_VALID('{"type":"object","required":["a"]}','{"b":1}'),JSON_SCHEMA_VALID('{"type":"integer","maximum":5}','7')
+error 4193
+> SELECT JSON_ARRAY_INTERSECT('[1,2,3,[4]]','[3, 2, 5,[4]]'),JSON_ARRAY_INTERSECT('[1]','[2]'),JSON_ARRAY_INTERSECT('[1]','2'),JSON_ARRAY_INTERSECT('[1,1]','[1,1,1]')
+  JSON_ARRAY_INTERSECT('[1,2,3,[4]]','[3, 2, 5,[4]]') | JSON_ARRAY_INTERSECT('[1]','[2]') | JSON_ARRAY_INTERSECT('[1]','2') | JSON_ARRAY_INTERSECT('[1,1]','[1,1,1]')
+  "[3, 2, [4]]" | NULL | NULL | "[1, 1]"
+> SELECT JSON_OBJECT_TO_ARRAY('{"a":1,"b":[1, 2]}'),JSON_OBJECT_TO_ARRAY('[1]'),JSON_OBJECT_FILTER_KEYS('{"a":1,"b":2,"c":3}','["a","c"]'),JSON_OBJECT_FILTER_KEYS('{"a":1}','["z"]')
+  JSON_OBJECT_TO_ARRAY('{"a":1,"b":[1, 2]}') | JSON_OBJECT_TO_ARRAY('[1]') | JSON_OBJECT_FILTER_KEYS('{"a":1,"b":2,"c":3}','["a","c"]') | JSON_OBJECT_FILTER_KEYS('{"a":1}','["z"]')
+  "[[\"a\", 1], [\"b\", [1, 2]]]" | NULL | "{\"a\": 1, \"c\": 3}" | NULL
+> SELECT JSON_KEY_VALUE('{"a":1,"b":[1, 2]}','$'),JSON_KEY_VALUE('[1,{"x":2}]','$[1]'),JSON_KEY_VALUE('[1]','$')
+  JSON_KEY_VALUE('{"a":1,"b":[1, 2]}','$') | JSON_KEY_VALUE('[1,{"x":2}]','$[1]') | JSON_KEY_VALUE('[1]','$')
+  "[{\"key\": \"a\", \"value\": 1}, {\"key\": \"b\", \"value\": [1, 2]}]" | "[{\"key\": \"x\", \"value\": 2}]" | NULL
+> SELECT JSON_EXTRACT('x','$'),JSON_EXTRACT('[1','$[0]'),JSON_EXTRACT('[1]','x'),JSON_EXTRACT('[1]','$['),JSON_EXTRACT(NULL,'$'),JSON_EXTRACT('[1]',NULL)
+  JSON_EXTRACT('x','$') | JSON_EXTRACT('[1','$[0]') | JSON_EXTRACT('[1]','x') | JSON_EXTRACT('[1]','$[') | JSON_EXTRACT(NULL,'$') | JSON_EXTRACT('[1]',NULL)
+  NULL | NULL | NULL | NULL | NULL | NULL
+> SELECT JSON_SET('x','$',1),JSON_SET('[1]','$[*]',1),JSON_SET('[1]','x',1),JSON_SET(NULL,'$',1),JSON_SET('[1]',NULL,1),JSON_SET('{"a":1}','$.b.c',1),JSON_SET('1','$[0]',2),JSON_SET('1','$[1]',2),JSON_SET('{"a":1}','$',2),JSON_SET('{"a":1}','$.a',NULL),JSON_SET('{}','$.a',JSON_ARRAY(1,2)),JSON_SET('{}','$.a','[1, 2]')
+  JSON_SET('x','$',1) | JSON_SET('[1]','$[*]',1) | JSON_SET('[1]','x',1) | JSON_SET(NULL,'$',1) | JSON_SET('[1]',NULL,1) | JSON_SET('{"a":1}','$.b.c',1) | JSON_SET('1','$[0]',2) | JSON_SET('1','$[1]',2) | JSON_SET('{"a":1}','$',2) | JSON_SET('{"a":1}','$.a',NULL) | JSON_SET('{}','$.a',JSON_ARRAY(1,2)) | JSON_SET('{}','$.a','[1, 2]')
+  NULL | NULL | NULL | NULL | NULL | "{\"a\": 1}" | "2" | "[1, 2]" | "2" | "{\"a\": null}" | "{\"a\": [1, 2]}" | "{\"a\": \"[1, 2]\"}"
+> SELECT JSON_REMOVE('[1]','$'),JSON_REMOVE('[1]','$[*]'),JSON_REMOVE('x','$[0]'),JSON_REMOVE('[1,2]','$[0]','$[0]')
+  JSON_REMOVE('[1]','$') | JSON_REMOVE('[1]','$[*]') | JSON_REMOVE('x','$[0]') | JSON_REMOVE('[1,2]','$[0]','$[0]')
+  NULL | NULL | NULL | "[]"
+> SELECT JSON_STORAGE_SIZE('1')
+error 1305
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{}','1')
+error 1305
+> SELECT 1 MEMBER OF('[1]')
+error 1064
+> SELECT '[1]'->'$[0]'
+  '[1]'->'$[0]'
+  "1"
+> DROP TABLE IF EXISTS jt
+> CREATE TABLE jt (id INT PRIMARY KEY, j JSON, t LONGTEXT, n INT, d DECIMAL(10,3), f DOUBLE, dt DATETIME(3), b BLOB, bo BOOLEAN, g GEOMETRY)
+> INSERT INTO jt VALUES (1,'{"n":10,"s":"abc" , "b":true}','{"x":1}',5,1.500,0.1,'2020-01-02 03:04:05.678','bin',1,POINT(1,2)),(2,'{"n":9,"s":"Abd","n":7}','plain',NULL,2,1e20,NULL,NULL,0,NULL),(3,'[3,1]',NULL,1,NULL,NULL,NULL,NULL,NULL,NULL)
+> INSERT INTO jt (id,j) VALUES (4,'{bad')
+error 4025
+> INSERT INTO jt (id,j) VALUES (4,'')
+error 4025
+> SELECT id,j FROM jt ORDER BY id
+  id | j
+  "1" | "{\"n\":10,\"s\":\"abc\" , \"b\":true}"
+  "2" | "{\"n\":9,\"s\":\"Abd\",\"n\":7}"
+  "3" | "[3,1]"
+> SELECT id, JSON_EXTRACT(j,'$.n') x FROM jt ORDER BY x
+  id | x
+  "3" | NULL
+  "1" | "10"
+  "2" | "9"
+> SELECT id, JSON_EXTRACT(j,'$.n') x FROM jt ORDER BY x+0
+  id | x
+  "3" | NULL
+  "2" | "9"
+  "1" | "10"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.s')='abc'
+  id
+  "1"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.s')='"abc"'
+  id
+> SELECT id FROM jt WHERE 'ABC'=JSON_EXTRACT(j,'$.s')
+  id
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.s') IN ('abc','q')
+  id
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.s') LIKE '%abc%'
+  id
+  "1"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.s')<'abd'
+  id
+  "1"
+  "2"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.n')=10
+  id
+  "1"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.n')>'9'
+  id
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.b')=true
+  id
+  "1"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.b')='true'
+  id
+  "1"
+> SELECT id FROM jt WHERE JSON_EXTRACT(j,'$.b')
+  id
+  "1"
+> SELECT JSON_EXTRACT('{"a":"x"}','$.a')=JSON_EXTRACT('{"b":"x"}','$.b'), JSON_EXTRACT('[1.0]','$[0]')=JSON_EXTRACT('[1]','$[0]'), JSON_EXTRACT('["1"]','$[0]')=1, JSON_EXTRACT('["1"]','$[0]')+1, JSON_VALUE('["x"]','$[0]')='X', JSON_UNQUOTE('"x"')='X',JSON_QUOTE('x')='"x"'
+  JSON_EXTRACT('{"a":"x"}','$.a')=JSON_EXTRACT('{"b":"x"}','$.b') | JSON_EXTRACT('[1.0]','$[0]')=JSON_EXTRACT('[1]','$[0]') | JSON_EXTRACT('["1"]','$[0]')=1 | JSON_EXTRACT('["1"]','$[0]')+1 | JSON_VALUE('["x"]','$[0]')='X' | JSON_UNQUOTE('"x"')='X' | JSON_QUOTE('x')='"x"'
+  "0" | "0" | "1" | "2" | "1" | "0" | "1"
+> SELECT CONCAT(JSON_EXTRACT('["1"]','$[0]'),'x'), LENGTH(JSON_ARRAY(1,2)), UPPER(JSON_ARRAY('a')), JSON_ARRAY(1)='[1]', JSON_ARRAY(1)=JSON_ARRAY(1.0), JSON_ARRAY(1,2)='[1,2]'
+  CONCAT(JSON_EXTRACT('["1"]','$[0]'),'x') | LENGTH(JSON_ARRAY(1,2)) | UPPER(JSON_ARRAY('a')) | JSON_ARRAY(1)='[1]' | JSON_ARRAY(1)=JSON_ARRAY(1.0) | JSON_ARRAY(1,2)='[1,2]'
+  "\"1\"x" | "6" | "[\"A\"]" | "1" | "0" | "0"
+> SELECT id, JSON_OBJECT('j',j,'t',t,'n',n,'d',d,'f',f,'dt',dt,'b',b,'bo',bo) FROM jt ORDER BY id
+  id | JSON_OBJECT('j',j,'t',t,'n',n,'d',d,'f',f,'dt',dt,'b',b,'bo',bo)
+  "1" | "{\"j\": {\"n\":10,\"s\":\"abc\" , \"b\":true}, \"t\": \"{\\\"x\\\":1}\", \"n\": 5, \"d\": 1.500, \"f\": 0.1, \"dt\": \"2020-01-02 03:04:05.678\", \"b\": \"bin\", \"bo\": 1}"
+  "2" | "{\"j\": {\"n\":9,\"s\":\"Abd\",\"n\":7}, \"t\": \"plain\", \"n\": null, \"d\": 2.000, \"f\": 1e20, \"dt\": null, \"b\": null, \"bo\": 0}"
+  "3" | "{\"j\": [3,1], \"t\": null, \"n\": 1, \"d\": null, \"f\": null, \"dt\": null, \"b\": null, \"bo\": null}"
+> SELECT id, JSON_ARRAY(j, JSON_COMPACT(j), JSON_VALUE(j,'$.s'), n IS NULL, n>1, bo) FROM jt ORDER BY id
+  id | JSON_ARRAY(j, JSON_COMPACT(j), JSON_VALUE(j,'$.s'), n IS NULL, n>1, bo)
+  "1" | "[{\"n\":10,\"s\":\"abc\" , \"b\":true}, {\"n\":10,\"s\":\"abc\" , \"b\":true}, \"abc\", false, true, 1]"
+  "2" | "[{\"n\":9,\"s\":\"Abd\",\"n\":7}, {\"n\":9,\"s\":\"Abd\",\"n\":7}, \"Abd\", true, null, 0]"
+  "3" | "[[3,1], [3,1], null, false, false, null]"
+> SELECT JSON_OBJECT('g',g) FROM jt WHERE id=1
+  JSON_OBJECT('g',g)
+  "{\"g\": \"\\u0000\\u0000\\u0000\\u0000\\u0001\\u0001\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\xf0?\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000@\"}"
+> SELECT JSON_ARRAYAGG(n), JSON_ARRAYAGG(t), JSON_ARRAYAGG(j) FROM jt
+  JSON_ARRAYAGG(n) | JSON_ARRAYAGG(t) | JSON_ARRAYAGG(j)
+  "[5,null,1]" | "[\"{\\\"x\\\":1}\",\"plain\",null]" | "[{\"n\":10,\"s\":\"abc\" , \"b\":true},{\"n\":9,\"s\":\"Abd\",\"n\":7},[3,1]]"
+> SELECT JSON_ARRAYAGG(d), JSON_ARRAYAGG(f), JSON_ARRAYAGG(dt), JSON_ARRAYAGG(bo), JSON_ARRAYAGG(b) FROM jt
+  JSON_ARRAYAGG(d) | JSON_ARRAYAGG(f) | JSON_ARRAYAGG(dt) | JSON_ARRAYAGG(bo) | JSON_ARRAYAGG(b)
+  "[1.500,2.000,null]" | "[0.1,1e20,null]" | "[\"2020-01-02 03:04:05.678\",null,null]" | "[1,0,null]" | "[\"bin\",null,null]"
+> SELECT JSON_ARRAYAGG(n ORDER BY id DESC), JSON_ARRAYAGG(DISTINCT id%2 ORDER BY id%2), JSON_ARRAYAGG(id ORDER BY id LIMIT 2) FROM jt
+  JSON_ARRAYAGG(n ORDER BY id DESC) | JSON_ARRAYAGG(DISTINCT id%2 ORDER BY id%2) | JSON_ARRAYAGG(id ORDER BY id LIMIT 2)
+  "[1,null,5]" | "[0,1]" | "[1,2]"
+> SELECT JSON_OBJECTAGG(id,n), JSON_OBJECTAGG('a',n), JSON_OBJECTAGG(t,id) FROM jt
+  JSON_OBJECTAGG(id,n) | JSON_OBJECTAGG('a',n) | JSON_OBJECTAGG(t,id)
+  "{\"1\":5, \"2\":null, \"3\":1}" | "{\"a\":5, \"a\":null, \"a\":1}" | "{\"{\\\"x\\\":1}\":1, \"plain\":2}"
+> SELECT JSON_ARRAYAGG(n), JSON_OBJECTAGG(id,n) FROM jt WHERE id>10
+  JSON_ARRAYAGG(n) | JSON_OBJECTAGG(id,n)
+  NULL | NULL
+> SELECT id%2, JSON_ARRAYAGG(id ORDER BY id) FROM jt GROUP BY id%2 ORDER BY 1
+  id%2 | JSON_ARRAYAGG(id ORDER BY id)
+  "0" | "[2]"
+  "1" | "[1,3]"
+> SELECT CAST('[1]' AS JSON)
+error 1064
+> SELECT JSON_ARRAY(CAST(1.5 AS FLOAT),CAST(1.5 AS DOUBLE), 0.1e0, 1e20,1e15,1e14,123456789012345678e0, 1/3, 2.0, 1e-5,1e-20)
+  JSON_ARRAY(CAST(1.5 AS FLOAT),CAST(1.5 AS DOUBLE), 0.1e0, 1e20,1e15,1e14,123456789012345678e0, 1/3, 2.0, 1e-5,1e-20)
+  "[1.5, 1.5, 0.1, 1e20, 1e15, 100000000000000, 1.2345678901234568e17, 0.3333, 2.0, 0.00001, 1e-20]"
+> SELECT JSON_ARRAY(TRUE,FALSE,1=1,NOT 1,EXISTS(SELECT 1),1 AND 1, 5 IN (5), ISNULL(1), 1 XOR 1, 'a' LIKE 'a', IF(1,TRUE,FALSE), COALESCE(TRUE,1), 1 BETWEEN 0 AND 2)
+  JSON_ARRAY(TRUE,FALSE,1=1,NOT 1,EXISTS(SELECT 1),1 AND 1, 5 IN (5), ISNULL(1), 1 XOR 1, 'a' LIKE 'a', IF(1,TRUE,FALSE), COALESCE(TRUE,1), 1 BETWEEN 0 AND 2)
+  "[true, false, true, false, true, true, true, false, false, true, true, 1, true]"
+> SELECT JSON_ARRAY('é','😀','a/b','tab\t','nul\0x','\b\f\r', '\x1f', '<') a
+  a
+  "[\"é\", \"😀\", \"a/b\", \"tab\\t\", \"nul\\u0000x\", \"\\bf\\r\", \"x1f\", \"<\"]"
+> SELECT JSON_SET('{}','$.a',TRUE,'$.b',1.0,'$.c',DATE'2020-01-01','$.d',JSON_OBJECT('x',1),'$.e',NULL,'$.f',1=1)
+  JSON_SET('{}','$.a',TRUE,'$.b',1.0,'$.c',DATE'2020-01-01','$.d',JSON_OBJECT('x',1),'$.e',NULL,'$.f',1=1)
+  "{\"a\": true, \"b\": 1.0, \"c\": \"2020-01-01\", \"d\": {\"x\": 1}, \"e\": null, \"f\": true}"
+> SELECT JSON_SET('{"a":[1,2,{"b":"c"}]}','$.a[2].b','z','$.a[3]',4,'$.a[last]','l','$.q.r',1)
+  JSON_SET('{"a":[1,2,{"b":"c"}]}','$.a[2].b','z','$.a[3]',4,'$.a[last]','l','$.q.r',1)
+  "{\"a\": [1, 2, {\"b\": \"z\"}, \"l\"]}"
+> SELECT JSON_INSERT('[1,2]','$[0]',9,'$[2]',3,'$[7]',4), JSON_REPLACE('[1,2]','$[last]',9,'$[2]',3), JSON_INSERT('{"a":{"b":1}}','$.a.c',2), JSON_INSERT('5','$[1]',2), JSON_SET('[]','$[0]','x'), JSON_SET('{}','$[0]','x'), JSON_SET('[1]','$.a','x')
+  JSON_INSERT('[1,2]','$[0]',9,'$[2]',3,'$[7]',4) | JSON_REPLACE('[1,2]','$[last]',9,'$[2]',3) | JSON_INSERT('{"a":{"b":1}}','$.a.c',2) | JSON_INSERT('5','$[1]',2) | JSON_SET('[]','$[0]','x') | JSON_SET('{}','$[0]','x') | JSON_SET('[1]','$.a','x')
+  "[1, 2, 3, 4]" | "[1, 9]" | "{\"a\": {\"b\": 1, \"c\": 2}}" | "[5, 2]" | "[\"x\"]" | "\"x\"" | "[1]"
+> SELECT JSON_ARRAY_APPEND('{"a":1}','$',2), JSON_ARRAY_APPEND('{"a":1}','$.b',2), JSON_ARRAY_APPEND('[]','$',1), JSON_ARRAY_APPEND('[1]','$',JSON_ARRAY(2)), JSON_ARRAY_APPEND('[1]','$',NULL), JSON_ARRAY_APPEND(NULL,'$',1),JSON_ARRAY_APPEND('[1]',NULL,1),JSON_ARRAY_APPEND('x','$',1),JSON_ARRAY_APPEND('[1]','$[*]',1)
+  JSON_ARRAY_APPEND('{"a":1}','$',2) | JSON_ARRAY_APPEND('{"a":1}','$.b',2) | JSON_ARRAY_APPEND('[]','$',1) | JSON_ARRAY_APPEND('[1]','$',JSON_ARRAY(2)) | JSON_ARRAY_APPEND('[1]','$',NULL) | JSON_ARRAY_APPEND(NULL,'$',1) | JSON_ARRAY_APPEND('[1]',NULL,1) | JSON_ARRAY_APPEND('x','$',1) | JSON_ARRAY_APPEND('[1]','$[*]',1)
+  "[{\"a\": 1}, 2]" | NULL | "[1]" | "[1, [2]]" | "[1, null]" | NULL | NULL | NULL | NULL
+> SELECT JSON_ARRAY_INSERT('[1,2]','$',1), JSON_ARRAY_INSERT('[1,2]','$.a',1), JSON_ARRAY_INSERT('{"a":[1]}','$.a[0]',0), JSON_ARRAY_INSERT('{"a":1}','$.a[0]',0), JSON_ARRAY_INSERT('[]','$[0]',0), JSON_ARRAY_INSERT('[1,2,3]','$[last]',0), JSON_ARRAY_INSERT('[1,2,3]','$[-1]',0)
+  JSON_ARRAY_INSERT('[1,2]','$',1) | JSON_ARRAY_INSERT('[1,2]','$.a',1) | JSON_ARRAY_INSERT('{"a":[1]}','$.a[0]',0) | JSON_ARRAY_INSERT('{"a":1}','$.a[0]',0) | JSON_ARRAY_INSERT('[]','$[0]',0) | JSON_ARRAY_INSERT('[1,2,3]','$[last]',0) | JSON_ARRAY_INSERT('[1,2,3]','$[-1]',0)
+  NULL | NULL | "{\"a\": [0, 1]}" | "{\"a\": 1}" | "[0]" | "[1, 2, 3, 0]" | "[1, 2, 3, 0]"
+> SELECT JSON_REMOVE('{"a":1,"b":2,"c":3}','$.a'), JSON_REMOVE('{"a":1,"b":2,"c":3}','$.c'), JSON_REMOVE('{"a":1,"b":2}','$.a','$.b'), JSON_REMOVE('[1,2,3]','$[last]'), JSON_REMOVE('[1,2,3]','$[-2]'), JSON_REMOVE('[[1,2],3]','$[0][0]'), JSON_REMOVE('[1]','$[5]'), JSON_REMOVE('1','$[0]'),JSON_REMOVE('{"a":1}','$[0].a'),JSON_REMOVE('[1]',NULL),JSON_REMOVE(NULL,'$.a')
+  JSON_REMOVE('{"a":1,"b":2,"c":3}','$.a') | JSON_REMOVE('{"a":1,"b":2,"c":3}','$.c') | JSON_REMOVE('{"a":1,"b":2}','$.a','$.b') | JSON_REMOVE('[1,2,3]','$[last]') | JSON_REMOVE('[1,2,3]','$[-2]') | JSON_REMOVE('[[1,2],3]','$[0][0]') | JSON_REMOVE('[1]','$[5]') | JSON_REMOVE('1','$[0]') | JSON_REMOVE('{"a":1}','$[0].a') | JSON_REMOVE('[1]',NULL) | JSON_REMOVE(NULL,'$.a')
+  "{\"b\": 2, \"c\": 3}" | "{\"a\": 1, \"b\": 2}" | "{}" | "[1, 2]" | "[1, 3]" | "[[2], 3]" | "[1]" | "1" | "{}" | NULL | NULL
+> SELECT JSON_EXTRACT('{"a b":1,"é":2,"1x":3,"":4}','$."a b"','$.é','$."1x"','$.""'), JSON_EXTRACT('{"a b":1}','$.a b'), JSON_EXTRACT('{"1x":3}','$.1x'),JSON_EXTRACT('{"a-b":3}','$.a-b'),JSON_EXTRACT('{"a.b":3}','$."a.b"'),JSON_EXTRACT('{"A":3}','$.a'), JSON_EXTRACT('{"a":3}',' $ . a ')
+  JSON_EXTRACT('{"a b":1,"é":2,"1x":3,"":4}','$."a b"','$.é','$."1x"','$.""') | JSON_EXTRACT('{"a b":1}','$.a b') | JSON_EXTRACT('{"1x":3}','$.1x') | JSON_EXTRACT('{"a-b":3}','$.a-b') | JSON_EXTRACT('{"a.b":3}','$."a.b"') | JSON_EXTRACT('{"A":3}','$.a') | JSON_EXTRACT('{"a":3}',' $ . a ')
+  "[1, 2, 3, 4]" | "1" | "3" | "3" | "3" | NULL | NULL
+> SELECT JSON_EXTRACT('{"\\u0061":3}','$.a'), JSON_EXTRACT('{"a\\"b":3}','$."a\\"b"'), JSON_EXTRACT('[[1,2],[3,4]]','$[*][1]'), JSON_EXTRACT('{"a":{"b":1},"c":{"b":2}}','$.*.b'), JSON_EXTRACT('{"a":{"b":1},"c":{"b":2}}','$**.b'), JSON_EXTRACT('[1,[2,[3]]]','$**[0]'),JSON_EXTRACT('5','$[0]'),JSON_EXTRACT('5','$[*]'),JSON_EXTRACT('{"a":5}','$.a[0]'),JSON_EXTRACT('{"a":5}','$[0].a'), JSON_EXTRACT('5','$[last]')
+  JSON_EXTRACT('{"\\u0061":3}','$.a') | JSON_EXTRACT('{"a\\"b":3}','$."a\\"b"') | JSON_EXTRACT('[[1,2],[3,4]]','$[*][1]') | JSON_EXTRACT('{"a":{"b":1},"c":{"b":2}}','$.*.b') | JSON_EXTRACT('{"a":{"b":1},"c":{"b":2}}','$**.b') | JSON_EXTRACT('[1,[2,[3]]]','$**[0]') | JSON_EXTRACT('5','$[0]') | JSON_EXTRACT('5','$[*]') | JSON_EXTRACT('{"a":5}','$.a[0]') | JSON_EXTRACT('{"a":5}','$[0].a') | JSON_EXTRACT('5','$[last]')
+  NULL | "3" | "[2, 4]" | "[1, 2]" | "[1, 2]" | "[1, 2, 3]" | "5" | NULL | "5" | "5" | NULL
+> SELECT JSON_EXTRACT('[1]','$','$[0]'), JSON_EXTRACT('[1]','$[0]','$[0]'), JSON_EXTRACT('[1]','$[*]'), JSON_EXTRACT('[]','$[*]'), JSON_EXTRACT('[1,2,3,4]','$[last-2 to last]'),JSON_EXTRACT('[1,2,3,4]','$[-3 to -2]'),JSON_EXTRACT('[1,2,3,4]','$[2 to 1]'),JSON_EXTRACT('[1,2]','$[1 to 9]')
+  JSON_EXTRACT('[1]','$','$[0]') | JSON_EXTRACT('[1]','$[0]','$[0]') | JSON_EXTRACT('[1]','$[*]') | JSON_EXTRACT('[]','$[*]') | JSON_EXTRACT('[1,2,3,4]','$[last-2 to last]') | JSON_EXTRACT('[1,2,3,4]','$[-3 to -2]') | JSON_EXTRACT('[1,2,3,4]','$[2 to 1]') | JSON_EXTRACT('[1,2]','$[1 to 9]')
+  "[[1], 1]" | "[1, 1]" | "[1]" | NULL | "[2, 3, 4]" | "[2, 3]" | NULL | "[2]"
+> SELECT JSON_VALUE('{"a":"x"}','$.*'), JSON_VALUE('[1,2]','$[*]'), JSON_VALUE('[[1],2]','$[*]'), JSON_QUERY('[1,[2]]','$[*]'), JSON_VALUE('"a\\nb"','$'), JSON_VALUE('[]','$'), JSON_VALUE('1.50','$'),JSON_VALUE('false','$')
+  JSON_VALUE('{"a":"x"}','$.*') | JSON_VALUE('[1,2]','$[*]') | JSON_VALUE('[[1],2]','$[*]') | JSON_QUERY('[1,[2]]','$[*]') | JSON_VALUE('"a\\nb"','$') | JSON_VALUE('[]','$') | JSON_VALUE('1.50','$') | JSON_VALUE('false','$')
+  NULL | NULL | NULL | "[2]" | "a\nb" | NULL | "1.50" | "0"
+> SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='jt' AND column_name='j'
+  COLUMN_NAME | COLUMN_TYPE | DATA_TYPE
+  "j" | "longtext" | "longtext"
+> CREATE OR REPLACE TABLE jt2 AS SELECT JSON_EXTRACT(j,'$.n') a, JSON_ARRAY(1) b, JSON_VALUE(j,'$.s') c, JSON_LENGTH(j) d, JSON_VALID(j) e, JSON_TYPE(j) f, JSON_QUOTE('a') g, JSON_UNQUOTE(j) h, JSON_KEYS(j) i, JSON_ARRAYAGG(1) k, JSON_COMPACT(j) l, JSON_DEPTH(j) m, JSON_CONTAINS(j,'1') n, j o, JSON_OBJECTAGG(1,2) p, JSON_SEARCH(j,'one','a') q FROM jt
+> SHOW CREATE TABLE jt2
+  Table | Create Table
+  "jt2" | "CREATE TABLE `jt2` (\n  `a` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL,\n  `c` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `d` int(10) DEFAULT NULL,\n  `e` int(1) DEFAULT NULL,\n  `f` varchar(12) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci DEFAULT NULL,\n  `g` varchar(14) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `h` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `i` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `k` mediumtext DEFAULT NULL,\n  `l` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `m` int(10) DEFAULT NULL,\n  `n` int(1) DEFAULT NULL,\n  `o` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `p` mediumtext DEFAULT NULL,\n  `q` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> DROP TABLE jt2
+> SELECT * FROM JSON_TABLE('[{"a":1,"b":[1,2]},{"a":"x"},{"a":{"q":1}}]','$[*]' COLUMNS(id FOR ORDINALITY, a INT PATH '$.a', s VARCHAR(5) PATH '$.a', j JSON PATH '$.b', e INT EXISTS PATH '$.b')) t
+  id | a | s | j | e
+  "1" | "1" | "1" | "[1,2]" | "1"
+  "2" | "0" | "x" | NULL | "0"
+  "3" | NULL | NULL | NULL | "0"
+> SELECT * FROM JSON_TABLE('[{"a":1.50,"b":[1, 2]},{"a":"x"},{"a":true},{"a":null}]','$[*]' COLUMNS(id FOR ORDINALITY, s VARCHAR(5) PATH '$.a' DEFAULT 'e' ON EMPTY DEFAULT 'r' ON ERROR, j LONGTEXT PATH '$.b', NESTED PATH '$.b[*]' COLUMNS(v INT PATH '$'))) t
+  id | s | j | v
+  "1" | "1.50" | NULL | "1"
+  "1" | "1.50" | NULL | "2"
+  "2" | "x" | NULL | NULL
+  "3" | "true" | NULL | NULL
+  "4" | NULL | NULL | NULL
+> SELECT * FROM JSON_TABLE('[1,','$[*]' COLUMNS(a INT PATH '$')) t
+error 4037
+> SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS(a INT PATH '$.x' ERROR ON EMPTY)) t
+error 4176
+> SELECT * FROM JSON_TABLE('["x"]','$[*]' COLUMNS(a INT PATH '$' ERROR ON ERROR)) t
+  a
+  "0"
+> SELECT * FROM jt, JSON_TABLE(jt.j,'$' COLUMNS(a INT PATH '$.n', f FLOAT PATH '$.n')) t ORDER BY id
+  id | j | t | n | d | f | dt | b | bo | g | a | f
+  "1" | "{\"n\":10,\"s\":\"abc\" , \"b\":true}" | "{\"x\":1}" | "5" | "1.500" | "0.1" | "2020-01-02 03:04:05.678" | "bin" | "1" | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@" | "10" | "10"
+  "2" | "{\"n\":9,\"s\":\"Abd\",\"n\":7}" | "plain" | NULL | "2.000" | "1e+20" | NULL | NULL | "0" | NULL | "9" | "9"
+  "3" | "[3,1]" | NULL | "1" | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+> SELECT JSON_UNQUOTE(JSON_EXTRACT(j,'$.s')) FROM jt ORDER BY id
+  JSON_UNQUOTE(JSON_EXTRACT(j,'$.s'))
+  "abc"
+  "Abd"
+  NULL
+> SELECT MAX(JSON_EXTRACT(j,'$.n')), MIN(JSON_EXTRACT(j,'$.n')), SUM(JSON_EXTRACT(j,'$.n')) FROM jt
+  MAX(JSON_EXTRACT(j,'$.n')) | MIN(JSON_EXTRACT(j,'$.n')) | SUM(JSON_EXTRACT(j,'$.n'))
+  "9" | "10" | "19"
+> SELECT DISTINCT JSON_EXTRACT(x,'$[0]') FROM (SELECT '[1.0]' x UNION ALL SELECT '[1]' UNION ALL SELECT '[1]') q
+  JSON_EXTRACT(x,'$[0]')
+  "1.0"
+  "1"
+> UPDATE jt SET j=JSON_SET(j,'$.n',1) WHERE id=1
+> SELECT j FROM jt WHERE id=1
+  j
+  "{\"n\": 1, \"s\": \"abc\", \"b\": true}"
+> UPDATE jt SET j=JSON_SET(j,'$.n','x"y',"$.a",JSON_ARRAY(1,'é')) WHERE id=1
+> SELECT j, JSON_VALID(j) FROM jt WHERE id=1
+  j | JSON_VALID(j)
+  "{\"n\": \"x\\\"y\", \"s\": \"abc\", \"b\": true, \"a\": [1, \"é\"]}" | "1"
+> SELECT JSON_NORMALIZE('{"a":3,"a":1}'),JSON_NORMALIZE('{"a":1,"a":3}'),JSON_NORMALIZE('{"a":3,"a":[1]}'),JSON_NORMALIZE('{"a":[1],"a":3}'),JSON_NORMALIZE('{"a":"x","a":{},"a":[],"a":null,"a":true,"a":false,"a":3,"a":"b"}'),JSON_NORMALIZE('{"a":10,"a":9}'),JSON_NORMALIZE('{"b":1,"a":[1,2],"a":[1]}')
+  JSON_NORMALIZE('{"a":3,"a":1}') | JSON_NORMALIZE('{"a":1,"a":3}') | JSON_NORMALIZE('{"a":3,"a":[1]}') | JSON_NORMALIZE('{"a":[1],"a":3}') | JSON_NORMALIZE('{"a":"x","a":{},"a":[],"a":null,"a":true,"a":false,"a":3,"a":"b"}') | JSON_NORMALIZE('{"a":10,"a":9}') | JSON_NORMALIZE('{"b":1,"a":[1,2],"a":[1]}')
+  "{\"a\":1.0E0,\"a\":3.0E0}" | "{\"a\":1.0E0,\"a\":3.0E0}" | "{\"a\":[1.0E0],\"a\":3.0E0}" | "{\"a\":[1.0E0],\"a\":3.0E0}" | "{\"a\":{},\"a\":[],\"a\":\"b\",\"a\":\"x\",\"a\":3.0E0,\"a\":true,\"a\":false,\"a\":null}" | "{\"a\":1.0E1,\"a\":9.0E0}" | "{\"a\":[1.0E0],\"a\":[1.0E0,2.0E0],\"b\":1.0E0}"
+> SELECT JSON_ARRAY_INTERSECT('1','[1]')
+  JSON_ARRAY_INTERSECT('1','[1]')
+  NULL
+> SELECT JSON_ARRAY_INTERSECT('{"a":1}','[1]')
+  JSON_ARRAY_INTERSECT('{"a":1}','[1]')
+  NULL
+> SELECT JSON_ARRAY_INTERSECT('[1]','{"a":1}')
+  JSON_ARRAY_INTERSECT('[1]','{"a":1}')
+  NULL
+> SELECT JSON_ARRAY_INTERSECT('[1','{"a":1}')
+  JSON_ARRAY_INTERSECT('[1','{"a":1}')
+  NULL
+> SELECT JSON_ARRAY_INTERSECT('[1,2,1]','[1,2]'),JSON_ARRAY_INTERSECT('[{"a":1,"b":2}]','[{"b":2.0,"a":1}]'),JSON_ARRAY_INTERSECT('["a",true,null,1.0]','[1,null,true,"\\u0061"]'),JSON_ARRAY_INTERSECT('[1,1,2]','[2,1,1,1]')
+  JSON_ARRAY_INTERSECT('[1,2,1]','[1,2]') | JSON_ARRAY_INTERSECT('[{"a":1,"b":2}]','[{"b":2.0,"a":1}]') | JSON_ARRAY_INTERSECT('["a",true,null,1.0]','[1,null,true,"\\u0061"]') | JSON_ARRAY_INTERSECT('[1,1,2]','[2,1,1,1]')
+  "[1, 2]" | "[{\"b\": 2.0, \"a\": 1}]" | "[1, null, true, \"\\u0061\"]" | "[2, 1, 1]"
+> SELECT JSON_OBJECT_TO_ARRAY('1')
+  JSON_OBJECT_TO_ARRAY('1')
+  NULL
+> SELECT JSON_OBJECT_FILTER_KEYS('[1]','["a"]')
+  JSON_OBJECT_FILTER_KEYS('[1]','["a"]')
+  NULL
+> SELECT JSON_OBJECT_FILTER_KEYS('{"a":1}','"a"')
+  JSON_OBJECT_FILTER_KEYS('{"a":1}','"a"')
+  NULL
+> SELECT JSON_OBJECT_FILTER_KEYS('{"a":1}','[]')
+  JSON_OBJECT_FILTER_KEYS('{"a":1}','[]')
+  NULL
+> SELECT JSON_OBJECT_FILTER_KEYS('{"a":1,"a":2,"1":3}','["a","a",1]')
+  JSON_OBJECT_FILTER_KEYS('{"a":1,"a":2,"1":3}','["a","a",1]')
+  "{\"a\": 1, \"a\": 2}"
+> SELECT JSON_KEY_VALUE('{"a":{"b":1}}','$.a'),JSON_KEY_VALUE('{"a":{"b":1}}','$.*')
+  JSON_KEY_VALUE('{"a":{"b":1}}','$.a') | JSON_KEY_VALUE('{"a":{"b":1}}','$.*')
+  "[{\"key\": \"b\", \"value\": 1}]" | "[{\"key\": \"b\", \"value\": 1}]"
+> SELECT JSON_KEY_VALUE('{"a":{"b":1}}','$.z')
+  JSON_KEY_VALUE('{"a":{"b":1}}','$.z')
+  NULL
+> SELECT JSON_KEY_VALUE('{}','$'),JSON_OBJECT_TO_ARRAY('{"q":1}'),JSON_KEYS('{}')
+  JSON_KEY_VALUE('{}','$') | JSON_OBJECT_TO_ARRAY('{"q":1}') | JSON_KEYS('{}')
+  "[]" | "[[\"q\", 1]]" | "[]"
+> SELECT JSON_NORMALIZE('[1e400, 1E-7, 100000000000000000000000, 0.000, -5, "é", {"é":1,"z":2}]')
+  JSON_NORMALIZE('[1e400, 1E-7, 100000000000000000000000, 0.000, -5, "é", {"é":1,"z":2}]')
+  "[1.0E400,1.0E-7,1.0E23,0.0E0,-5.0E0,\"é\",{\"z\":2.0E0,\"é\":1.0E0}]"
+> SELECT JSON_ARRAY(CAST('{"a": 1}' AS CHAR)), JSON_ARRAY(CONCAT('[1]')), JSON_ARRAY(COALESCE(JSON_ARRAY(1),'x')), JSON_ARRAY(IFNULL(NULL,JSON_ARRAY(1))),JSON_ARRAY(IF(1,JSON_ARRAY(1),'[2]')),JSON_ARRAY(CASE WHEN 1 THEN JSON_ARRAY(1) END), JSON_ARRAY((SELECT JSON_ARRAY(1))), JSON_ARRAY(UPPER(JSON_ARRAY('a'))), JSON_ARRAY(JSON_VALUE('["[1]"]','$[0]')), JSON_ARRAY(JSON_UNQUOTE('[1]')), JSON_ARRAY(JSON_QUOTE('a')), JSON_ARRAY(MAX(JSON_ARRAY(1))), JSON_ARRAY(JSON_TYPE('1'))
+  JSON_ARRAY(CAST('{"a": 1}' AS CHAR)) | JSON_ARRAY(CONCAT('[1]')) | JSON_ARRAY(COALESCE(JSON_ARRAY(1),'x')) | JSON_ARRAY(IFNULL(NULL,JSON_ARRAY(1))) | JSON_ARRAY(IF(1,JSON_ARRAY(1),'[2]')) | JSON_ARRAY(CASE WHEN 1 THEN JSON_ARRAY(1) END) | JSON_ARRAY((SELECT JSON_ARRAY(1))) | JSON_ARRAY(UPPER(JSON_ARRAY('a'))) | JSON_ARRAY(JSON_VALUE('["[1]"]','$[0]')) | JSON_ARRAY(JSON_UNQUOTE('[1]')) | JSON_ARRAY(JSON_QUOTE('a')) | JSON_ARRAY(MAX(JSON_ARRAY(1))) | JSON_ARRAY(JSON_TYPE('1'))
+  "[\"{\\\"a\\\": 1}\"]" | "[\"[1]\"]" | "[\"[1]\"]" | "[[1]]" | "[\"[1]\"]" | "[[1]]" | "[[1]]" | "[\"[\\\"A\\\"]\"]" | "[\"[1]\"]" | "[\"[1]\"]" | "[\"\\\"a\\\"\"]" | "[\"[1]\"]" | "[\"INTEGER\"]"
+> SELECT JSON_ARRAY(x) FROM (SELECT JSON_ARRAY(1) x UNION SELECT JSON_ARRAY(2)) q
+  JSON_ARRAY(x)
+  "[[1]]"
+  "[[2]]"
+> SELECT JSON_ARRAY(x) FROM (SELECT JSON_ARRAY(1) x UNION SELECT '[2]') q
+  JSON_ARRAY(x)
+  "[\"[1]\"]"
+  "[\"[2]\"]"
+> SELECT JSON_ARRAY(x) FROM (SELECT DISTINCT JSON_ARRAY(1) x) q
+  JSON_ARRAY(x)
+  "[[1]]"
+> SELECT JSON_ARRAY(MIN(x), GROUP_CONCAT(x)) FROM (SELECT JSON_ARRAY(1) x) q
+  JSON_ARRAY(MIN(x), GROUP_CONCAT(x))
+  "[[1], \"[1]\"]"
+> SELECT JSON_ARRAY(JSON_LOOSE('[1,2]')), JSON_ARRAY(JSON_COMPACT('[1, 2]')), JSON_ARRAY(JSON_QUERY('[[1,2]]','$[0]')), JSON_ARRAY(JSON_NORMALIZE('1')), JSON_ARRAY(JSON_KEYS('{"a":1}')), JSON_ARRAY(JSON_SEARCH('["a"]','one','a')), JSON_ARRAY(JSON_EXTRACT('["a"]','$[0]')),JSON_ARRAY(JSON_VALID('1')),JSON_ARRAY(JSON_CONTAINS('1','1')),JSON_ARRAY(JSON_EXISTS('1','$')),JSON_ARRAY(JSON_EQUALS('1','1')),JSON_ARRAY(JSON_OVERLAPS('1','1')),JSON_ARRAY(JSON_CONTAINS_PATH('1','one','$'))
+  JSON_ARRAY(JSON_LOOSE('[1,2]')) | JSON_ARRAY(JSON_COMPACT('[1, 2]')) | JSON_ARRAY(JSON_QUERY('[[1,2]]','$[0]')) | JSON_ARRAY(JSON_NORMALIZE('1')) | JSON_ARRAY(JSON_KEYS('{"a":1}')) | JSON_ARRAY(JSON_SEARCH('["a"]','one','a')) | JSON_ARRAY(JSON_EXTRACT('["a"]','$[0]')) | JSON_ARRAY(JSON_VALID('1')) | JSON_ARRAY(JSON_CONTAINS('1','1')) | JSON_ARRAY(JSON_EXISTS('1','$')) | JSON_ARRAY(JSON_EQUALS('1','1')) | JSON_ARRAY(JSON_OVERLAPS('1','1')) | JSON_ARRAY(JSON_CONTAINS_PATH('1','one','$'))
+  "[[1,2]]" | "[[1, 2]]" | "[[1,2]]" | "[1.0E0]" | "[\"[\\\"a\\\"]\"]" | "[\"$[0]\"]" | "[\"a\"]" | "[true]" | "[true]" | "[true]" | "[true]" | "[true]" | "[true]"
+> SELECT JSON_ARRAYAGG(x),JSON_OBJECTAGG(x,x) FROM (SELECT JSON_ARRAY(1) x UNION SELECT JSON_ARRAY(2)) q
+  JSON_ARRAYAGG(x) | JSON_OBJECTAGG(x,x)
+  "[[1],[2]]" | "{\"[1]\":[1], \"[2]\":[2]}"
+> SELECT JSON_ARRAYAGG(JSON_ARRAYAGG(1)) FROM dual
+error 1111
+> SELECT JSON_ARRAY(JSON_ARRAYAGG(1),JSON_OBJECTAGG(1,2))
+  JSON_ARRAY(JSON_ARRAYAGG(1),JSON_OBJECTAGG(1,2))
+  "[[1], {\"1\":2}]"
+> SELECT JSON_OBJECT('a',ST_GeomFromText('POINT(1 2)')), JSON_ARRAY(ST_AsGeoJSON(POINT(1,2))), ST_AsGeoJSON(POINT(1,2)), JSON_EXTRACT(ST_AsGeoJSON(POINT(1,2)),'$.type')
+  JSON_OBJECT('a',ST_GeomFromText('POINT(1 2)')) | JSON_ARRAY(ST_AsGeoJSON(POINT(1,2))) | ST_AsGeoJSON(POINT(1,2)) | JSON_EXTRACT(ST_AsGeoJSON(POINT(1,2)),'$.type')
+  "{\"a\": \"\\u0000\\u0000\\u0000\\u0000\\u0001\\u0001\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\xf0?\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000@\"}" | "[\"{\\\"type\\\": \\\"Point\\\", \\\"coordinates\\\": [1, 2]}\"]" | "{\"type\": \"Point\", \"coordinates\": [1, 2]}" | "\"Point\""
+> SELECT JSON_COMPACT('[1, 2'), JSON_TYPE('[1'), JSON_VALUE('[1, x]','$[0]'), JSON_EXTRACT('[1, x]','$[0]'), JSON_LENGTH('[1, x]'), JSON_UNQUOTE('"a" x')
+  JSON_COMPACT('[1, 2') | JSON_TYPE('[1') | JSON_VALUE('[1, x]','$[0]') | JSON_EXTRACT('[1, x]','$[0]') | JSON_LENGTH('[1, x]') | JSON_UNQUOTE('"a" x')
+  NULL | NULL | "1" | NULL | NULL | "a"
+> SELECT COLLATION(JSON_ARRAY(1)),COLLATION(JSON_EXTRACT('1','$')),COLLATION(JSON_VALUE('1','$')),COLLATION(JSON_KEYS('1')),COLLATION(JSON_TYPE('1')),COLLATION(JSON_SET('1','$',1)),COLLATION(JSON_QUOTE('1')),COLLATION(JSON_UNQUOTE('1')),COLLATION(JSON_COMPACT('1')),COLLATION(JSON_ARRAYAGG(1)),COLLATION(JSON_MERGE('1','1')),COLLATION(JSON_SEARCH('1','one','1')),COLLATION(JSON_QUERY('1','$')),COLLATION(JSON_REMOVE('1','$[0]')),COLLATION(JSON_NORMALIZE('1')),COLLATION(JSON_ARRAY('a')),COLLATION(JSON_OBJECT('a',1)),COLLATION(JSON_ARRAY_APPEND('1','$',1)),COLLATION(JSON_ARRAY_INSERT('1','$[0]',1))
+  COLLATION(JSON_ARRAY(1)) | COLLATION(JSON_EXTRACT('1','$')) | COLLATION(JSON_VALUE('1','$')) | COLLATION(JSON_KEYS('1')) | COLLATION(JSON_TYPE('1')) | COLLATION(JSON_SET('1','$',1)) | COLLATION(JSON_QUOTE('1')) | COLLATION(JSON_UNQUOTE('1')) | COLLATION(JSON_COMPACT('1')) | COLLATION(JSON_ARRAYAGG(1)) | COLLATION(JSON_MERGE('1','1')) | COLLATION(JSON_SEARCH('1','one','1')) | COLLATION(JSON_QUERY('1','$')) | COLLATION(JSON_REMOVE('1','$[0]')) | COLLATION(JSON_NORMALIZE('1')) | COLLATION(JSON_ARRAY('a')) | COLLATION(JSON_OBJECT('a',1)) | COLLATION(JSON_ARRAY_APPEND('1','$',1)) | COLLATION(JSON_ARRAY_INSERT('1','$[0]',1))
+  "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb3_general_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_bin" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> SELECT COLLATION(JSON_ARRAY(j)),COLLATION(JSON_EXTRACT(j,'$')),COLLATION(JSON_VALUE(j,'$')),COLLATION(JSON_KEYS(j)),COLLATION(JSON_TYPE(j)),COLLATION(JSON_SET(j,'$',1)),COLLATION(JSON_QUOTE(j)),COLLATION(JSON_UNQUOTE(j)),COLLATION(JSON_COMPACT(j)),COLLATION(JSON_MERGE(j,'1')),COLLATION(JSON_SEARCH(j,'one','1')),COLLATION(JSON_QUERY(j,'$')),COLLATION(JSON_REMOVE(j,'$[0]')),COLLATION(JSON_NORMALIZE(j)),COLLATION(JSON_OBJECT('a',j)),COLLATION(JSON_ARRAYAGG(j)) from jt
+  COLLATION(JSON_ARRAY(j)) | COLLATION(JSON_EXTRACT(j,'$')) | COLLATION(JSON_VALUE(j,'$')) | COLLATION(JSON_KEYS(j)) | COLLATION(JSON_TYPE(j)) | COLLATION(JSON_SET(j,'$',1)) | COLLATION(JSON_QUOTE(j)) | COLLATION(JSON_UNQUOTE(j)) | COLLATION(JSON_COMPACT(j)) | COLLATION(JSON_MERGE(j,'1')) | COLLATION(JSON_SEARCH(j,'one','1')) | COLLATION(JSON_QUERY(j,'$')) | COLLATION(JSON_REMOVE(j,'$[0]')) | COLLATION(JSON_NORMALIZE(j)) | COLLATION(JSON_OBJECT('a',j)) | COLLATION(JSON_ARRAYAGG(j))
+  "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb3_general_ci" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin"
+> SELECT JSON_SEARCH('["ABC"]','one','abc' collate utf8mb4_bin),JSON_SEARCH('["ABC"]' collate utf8mb4_bin,'one','abc'),JSON_SEARCH('[true,null,1.50,"é"]','all','%'),JSON_SEARCH('["É"]','one','e')
+  JSON_SEARCH('["ABC"]','one','abc' collate utf8mb4_bin) | JSON_SEARCH('["ABC"]' collate utf8mb4_bin,'one','abc') | JSON_SEARCH('[true,null,1.50,"é"]','all','%') | JSON_SEARCH('["É"]','one','e')
+  "\"$[0]\"" | NULL | "[\"$[0]\", \"$[1]\", \"$[2]\", \"$[3]\"]" | "\"$[0]\""
+> select JSON_SEARCH(j,'one','ABC') from jt where id=2
+  JSON_SEARCH(j,'one','ABC')
+  NULL
+> SELECT JSON_ARRAYAGG(DISTINCT n), JSON_ARRAYAGG(DISTINCT t), JSON_ARRAYAGG(DISTINCT j), JSON_ARRAYAGG(DISTINCT dt),JSON_ARRAYAGG(DISTINCT bo) FROM jt
+  JSON_ARRAYAGG(DISTINCT n) | JSON_ARRAYAGG(DISTINCT t) | JSON_ARRAYAGG(DISTINCT j) | JSON_ARRAYAGG(DISTINCT dt) | JSON_ARRAYAGG(DISTINCT bo)
+  "[null,1,5]" | "[null,\"{\\\"x\\\":1}\",\"plain\"]" | "[[3,1],{\"n\": \"x\\\"y\", \"s\": \"abc\", \"b\": true, \"a\": [1, \"é\"]},{\"n\":9,\"s\":\"Abd\",\"n\":7}]" | "[null,\"2020-01-02 03:04:05.678\"]" | "[null,0,1]"
+> SELECT JSON_ARRAYAGG(id ORDER BY n), JSON_ARRAYAGG(id ORDER BY n DESC, id LIMIT 1), JSON_ARRAYAGG(id ORDER BY id LIMIT 1,1), JSON_ARRAYAGG(id ORDER BY id LIMIT 1 OFFSET 2),JSON_ARRAYAGG(id ORDER BY id LIMIT 0) FROM jt
+  JSON_ARRAYAGG(id ORDER BY n) | JSON_ARRAYAGG(id ORDER BY n DESC, id LIMIT 1) | JSON_ARRAYAGG(id ORDER BY id LIMIT 1,1) | JSON_ARRAYAGG(id ORDER BY id LIMIT 1 OFFSET 2) | JSON_ARRAYAGG(id ORDER BY id LIMIT 0)
+  "[2,3,1]" | "[1]" | "[2]" | "[3]" | "[]"
+> SELECT JSON_ARRAYAGG(id>1 ORDER BY id), JSON_ARRAYAGG(JSON_ARRAY(id,n)), JSON_ARRAYAGG(JSON_EXTRACT(j,'$.s')),JSON_OBJECTAGG(id,j),JSON_OBJECTAGG(id,JSON_OBJECT('n',n)) FROM jt
+  JSON_ARRAYAGG(id>1 ORDER BY id) | JSON_ARRAYAGG(JSON_ARRAY(id,n)) | JSON_ARRAYAGG(JSON_EXTRACT(j,'$.s')) | JSON_OBJECTAGG(id,j) | JSON_OBJECTAGG(id,JSON_OBJECT('n',n))
+  "[false,true,true]" | "[[1, 5],[2, null],[3, 1]]" | "[\"abc\",\"Abd\",null]" | "{\"1\":{\"n\": \"x\\\"y\", \"s\": \"abc\", \"b\": true, \"a\": [1, \"é\"]}, \"2\":{\"n\":9,\"s\":\"Abd\",\"n\":7}, \"3\":[3,1]}" | "{\"1\":{\"n\": 5}, \"2\":{\"n\": null}, \"3\":{\"n\": 1}}"
+> SELECT JSON_ARRAYAGG(n) OVER (ORDER BY id) FROM jt
+error 1235
+> SELECT JSON_OBJECTAGG(NULL,1), JSON_OBJECTAGG(n,1) FROM jt
+  JSON_OBJECTAGG(NULL,1) | JSON_OBJECTAGG(n,1)
+  NULL | "{\"5\":1, \"1\":1}"
+> SELECT JSON_ARRAYAGG(g) FROM jt where id=1
+  JSON_ARRAYAGG(g)
+  "[\"\\u0000\\u0000\\u0000\\u0000\\u0001\\u0001\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\xf0?\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000@\"]"
+> SELECT JSON_ARRAYAGG(DISTINCT id%2) FROM jt
+  JSON_ARRAYAGG(DISTINCT id%2)
+  "[0,1]"
+> SET group_concat_max_len=10
+> SELECT JSON_ARRAYAGG(t) FROM jt
+  JSON_ARRAYAGG(t)
+  "[\"{\\\"x\\\":1\"]"
+> SELECT JSON_OBJECTAGG(id,t) FROM jt
+  JSON_OBJECTAGG(id,t)
+  "{\"1\":\"{\\\"x\\\":1}\", \"2\":\"plain\", \"3\":null}"
+> SET group_concat_max_len=default
+> SELECT JSON_EXTRACT('["2020-01-01"]','$[0]')=DATE'2020-01-01',JSON_EXTRACT('["2020-01-01"]','$[0]')<DATE'2020-01-02',JSON_EXTRACT('["x"]','$[0]')+1,JSON_EXTRACT('[[1]]','$[0]')+1,JSON_EXTRACT('[true]','$[0]')+1,JSON_EXTRACT('[null]','$[0]')+1,-JSON_EXTRACT('["3"]','$[0]'),JSON_EXTRACT('["3"]','$[0]') IS TRUE,IF(JSON_EXTRACT('[true]','$[0]'),'y','n'),IF(JSON_EXTRACT('[false]','$[0]'),'y','n'),NOT JSON_EXTRACT('[true]','$[0]')
+  JSON_EXTRACT('["2020-01-01"]','$[0]')=DATE'2020-01-01' | JSON_EXTRACT('["2020-01-01"]','$[0]')<DATE'2020-01-02' | JSON_EXTRACT('["x"]','$[0]')+1 | JSON_EXTRACT('[[1]]','$[0]')+1 | JSON_EXTRACT('[true]','$[0]')+1 | JSON_EXTRACT('[null]','$[0]')+1 | -JSON_EXTRACT('["3"]','$[0]') | JSON_EXTRACT('["3"]','$[0]') IS TRUE | IF(JSON_EXTRACT('[true]','$[0]'),'y','n') | IF(JSON_EXTRACT('[false]','$[0]'),'y','n') | NOT JSON_EXTRACT('[true]','$[0]')
+  "0" | "1" | "1" | "1" | "2" | "1" | "-3" | "1" | "y" | "n" | "0"
+> SELECT ABS(JSON_EXTRACT('["-3"]','$[0]')),ROUND(JSON_EXTRACT('[2.567]','$[0]'),1),CAST(JSON_EXTRACT('["3"]','$[0]') AS SIGNED),CAST(JSON_EXTRACT('[true]','$[0]') AS SIGNED),CAST(JSON_EXTRACT('["3.5"]','$[0]') AS DECIMAL(5,2)),CAST(JSON_EXTRACT('["3.5"]','$[0]') AS CHAR),CAST(JSON_EXTRACT('["2020-01-01"]','$[0]') AS DATE),GREATEST(JSON_EXTRACT('["a"]','$[0]'),'b'),COALESCE(JSON_EXTRACT('["a"]','$[0]'),'b'),CASE JSON_EXTRACT('["a"]','$[0]') WHEN 'a' THEN 1 ELSE 2 END,JSON_EXTRACT('["a"]','$[0]') BETWEEN 'a' AND 'b',JSON_EXTRACT('["a"]','$[0]') LIKE 'a',STRCMP(JSON_EXTRACT('["a"]','$[0]'),'a'),NULLIF(JSON_EXTRACT('["a"]','$[0]'),'a')
+  ABS(JSON_EXTRACT('["-3"]','$[0]')) | ROUND(JSON_EXTRACT('[2.567]','$[0]'),1) | CAST(JSON_EXTRACT('["3"]','$[0]') AS SIGNED) | CAST(JSON_EXTRACT('[true]','$[0]') AS SIGNED) | CAST(JSON_EXTRACT('["3.5"]','$[0]') AS DECIMAL(5,2)) | CAST(JSON_EXTRACT('["3.5"]','$[0]') AS CHAR) | CAST(JSON_EXTRACT('["2020-01-01"]','$[0]') AS DATE) | GREATEST(JSON_EXTRACT('["a"]','$[0]'),'b') | COALESCE(JSON_EXTRACT('["a"]','$[0]'),'b') | CASE JSON_EXTRACT('["a"]','$[0]') WHEN 'a' THEN 1 ELSE 2 END | JSON_EXTRACT('["a"]','$[0]') BETWEEN 'a' AND 'b' | JSON_EXTRACT('["a"]','$[0]') LIKE 'a' | STRCMP(JSON_EXTRACT('["a"]','$[0]'),'a') | NULLIF(JSON_EXTRACT('["a"]','$[0]'),'a')
+  "3" | "2.6" | "0" | "0" | "3.50" | "\"3.5\"" | NULL | "b" | "\"a\"" | "2" | "0" | "0" | "-1" | NULL
+> SELECT JSON_EXTRACT('["a"]','$[0]')=JSON_VALUE('["a"]','$[0]'),JSON_EXTRACT('["a"]','$[0]')=JSON_ARRAY(1),JSON_EXTRACT('["a"]','$[0]')=JSON_UNQUOTE('"a"'),JSON_EXTRACT('["a"]','$[0]')=JSON_QUOTE('a'),JSON_EXTRACT('["a"]','$[0]')<=>'a',JSON_EXTRACT('["a"]','$[0]')<=>NULL,JSON_EXTRACT('["a"]','$[0]')<>'a',JSON_EXTRACT('["A"]','$[0]')='a',JSON_EXTRACT('["a"]' collate utf8mb4_bin,'$[0]')='A',JSON_EXTRACT('[1.50]','$[0]')='1.5',JSON_EXTRACT('[1.50]','$[0]')='1.50',JSON_EXTRACT('[[1,2]]','$[0]')='[1,2]',JSON_EXTRACT('[[1,2]]','$[0]')='[1, 2]',JSON_EXTRACT('[null]','$[0]')='null',JSON_EXTRACT('[null]','$[0]') IS NULL
+  JSON_EXTRACT('["a"]','$[0]')=JSON_VALUE('["a"]','$[0]') | JSON_EXTRACT('["a"]','$[0]')=JSON_ARRAY(1) | JSON_EXTRACT('["a"]','$[0]')=JSON_UNQUOTE('"a"') | JSON_EXTRACT('["a"]','$[0]')=JSON_QUOTE('a') | JSON_EXTRACT('["a"]','$[0]')<=>'a' | JSON_EXTRACT('["a"]','$[0]')<=>NULL | JSON_EXTRACT('["a"]','$[0]')<>'a' | JSON_EXTRACT('["A"]','$[0]')='a' | JSON_EXTRACT('["a"]' collate utf8mb4_bin,'$[0]')='A' | JSON_EXTRACT('[1.50]','$[0]')='1.5' | JSON_EXTRACT('[1.50]','$[0]')='1.50' | JSON_EXTRACT('[[1,2]]','$[0]')='[1,2]' | JSON_EXTRACT('[[1,2]]','$[0]')='[1, 2]' | JSON_EXTRACT('[null]','$[0]')='null' | JSON_EXTRACT('[null]','$[0]') IS NULL
+  "1" | "0" | "1" | "0" | "1" | "0" | "0" | "1" | "0" | "0" | "1" | "0" | "1" | "1" | "0"
+> SELECT (JSON_EXTRACT('["a"]','$[0]'),1)=('a',1),JSON_EXTRACT('["a"]','$[0]')=ANY(SELECT 'a'),JSON_EXTRACT('["a"]','$[0]')=(SELECT 'a'),JSON_EXTRACT('[5]','$[0]') IN (5,6),JSON_EXTRACT('["5"]','$[0]') IN (5,6),JSON_EXTRACT('["5"]','$[0]') IN (5),JSON_EXTRACT('["a"]','$[0]') IN ('a')
+  (JSON_EXTRACT('["a"]','$[0]'),1)=('a',1) | JSON_EXTRACT('["a"]','$[0]')=ANY(SELECT 'a') | JSON_EXTRACT('["a"]','$[0]')=(SELECT 'a') | JSON_EXTRACT('[5]','$[0]') IN (5,6) | JSON_EXTRACT('["5"]','$[0]') IN (5,6) | JSON_EXTRACT('["5"]','$[0]') IN (5) | JSON_EXTRACT('["a"]','$[0]') IN ('a')
+  "1" | "1" | "1" | "1" | "1" | "1" | "1"
+> SELECT a.id,b.id FROM jt a JOIN jt b ON JSON_EXTRACT(a.j,'$.s')=JSON_EXTRACT(b.j,'$.s')
+  id | id
+> SELECT id FROM jt WHERE JSON_VALUE(j,'$.s')='ABC'
+  id
+> SELECT id FROM jt WHERE JSON_VALUE(j,'$.n')=10
+  id
+> SELECT SUM(JSON_EXTRACT(j,'$.n')),AVG(JSON_EXTRACT(j,'$.b')),MAX(JSON_VALUE(j,'$.n')) FROM jt
+  SUM(JSON_EXTRACT(j,'$.n')) | AVG(JSON_EXTRACT(j,'$.b')) | MAX(JSON_VALUE(j,'$.n'))
+  "9" | "1" | "x\"y"
+> SELECT x+0,x='abc',x FROM (SELECT JSON_EXTRACT('["5"]','$[0]') x UNION ALL SELECT JSON_EXTRACT('["abc"]','$[0]')) q
+  x+0 | x='abc' | x
+  "0" | "0" | "\"5\""
+  "0" | "0" | "\"abc\""
+> SELECT SUM(x) FROM (SELECT DISTINCT JSON_EXTRACT('["5"]','$[0]') x FROM jt) q
+  SUM(x)
+  "0"
+> create or replace view jv as select json_arrayagg(distinct id order by id limit 2) a, json_arrayagg(id order by id desc) b, json_objectagg(id,n) c from jt
+> select * from jv
+  a | b | c
+  "[1,2]" | "[3,2,1]" | "{\"1\":5, \"2\":null, \"3\":1}"
+> show create view jv
+  View | Create View | character_set_client | collation_connection
+  "jv" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `jv` AS select json_arrayagg(distinct `jt`.`id` order by `jt`.`id` ASC limit 2) AS `a`,json_arrayagg(`jt`.`id` order by `jt`.`id` DESC) AS `b`,json_objectagg(`jt`.`id`,`jt`.`n`) AS `c` from `jt`" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> drop view jv
+> SELECT ST_GeomFromGeoJSON('x'),ST_GeomFromGeoJSON('{"a"'),ST_GeomFromGeoJSON('{a}'),ST_GeomFromGeoJSON('')
+  ST_GeomFromGeoJSON('x') | ST_GeomFromGeoJSON('{"a"') | ST_GeomFromGeoJSON('{a}') | ST_GeomFromGeoJSON('')
+  "\x00\x00\x00\x00" | NULL | NULL | "\x00\x00\x00\x00"
+> SELECT CAST(JSON_EXTRACT('["3.5"]','$[0]') AS DECIMAL(5,2)),CAST(JSON_EXTRACT('[true]','$[0]') AS DOUBLE)
+  CAST(JSON_EXTRACT('["3.5"]','$[0]') AS DECIMAL(5,2)) | CAST(JSON_EXTRACT('[true]','$[0]') AS DOUBLE)
+  "3.50" | "1"
+> CREATE TABLE mg(id INT PRIMARY KEY, j JSON, n VARCHAR(100) AS (JSON_NORMALIZE(j)) PERSISTENT, v INT AS (JSON_VALUE(j,'$.a')), UNIQUE(n), KEY(v), CHECK(JSON_EXISTS(j,'$.a')))
+> SHOW CREATE TABLE mg
+  Table | Create Table
+  "mg" | "CREATE TABLE `mg` (\n  `id` int(11) NOT NULL,\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `n` varchar(100) GENERATED ALWAYS AS (json_normalize(`j`)) STORED,\n  `v` int(11) GENERATED ALWAYS AS (json_value(`j`,'$.a')) VIRTUAL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`),\n  KEY `v` (`v`),\n  CONSTRAINT `CONSTRAINT_1` CHECK (json_exists(`j`,'$.a'))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> INSERT INTO mg(id,j) VALUES(1,'{"b":2,"a":1}')
+> INSERT INTO mg(id,j) VALUES(2,'{"a":1,"b":2}')
+error 1062
+> INSERT INTO mg(id,j) VALUES(3,'{"b":2}')
+error 4025
+> INSERT INTO mg(id,j) VALUES(4,'{"b":')
+error 4037
+> INSERT INTO mg(id,j) VALUES(5,'{"a": 1}')
+> SELECT * FROM mg WHERE v=1
+  id | j | n | v
+  "1" | "{\"b\":2,\"a\":1}" | "{\"a\":1.0E0,\"b\":2.0E0}" | "1"
+  "5" | "{\"a\": 1}" | "{\"a\":1.0E0}" | "1"
+> SELECT * FROM mg ORDER BY j
+  id | j | n | v
+  "5" | "{\"a\": 1}" | "{\"a\":1.0E0}" | "1"
+  "1" | "{\"b\":2,\"a\":1}" | "{\"a\":1.0E0,\"b\":2.0E0}" | "1"
+> SELECT j->'$.a' FROM mg
+  j->'$.a'
+  "1"
+  "1"
+> SET @d='{"x": [1,  2]}'
+> SELECT JSON_EXTRACT(@d,'$.x'),JSON_SET(@d,'$.y',@d),JSON_SET(@d,'$.y',JSON_QUERY(@d,'$.x'))
+  JSON_EXTRACT(@d,'$.x') | JSON_SET(@d,'$.y',@d) | JSON_SET(@d,'$.y',JSON_QUERY(@d,'$.x'))
+  "[1, 2]" | "{\"x\": [1, 2], \"y\": \"{\\\"x\\\": [1,  2]}\"}" | "{\"x\": [1, 2], \"y\": [1, 2]}"
+> SET @e=JSON_EXTRACT('{"a":"b"}','$.a')
+> SELECT @e,@e='b',JSON_ARRAY(@e)
+  @e | @e='b' | JSON_ARRAY(@e)
+  "\"b\"" | "0" | "[\"\\\"b\\\"\"]"
+> UPDATE mg SET j=JSON_SET(j,'$.a',7) WHERE id=5
+> SELECT * FROM mg WHERE id=5
+  id | j | n | v
+  "5" | "{\"a\": 7}" | "{\"a\":7.0E0}" | "7"
+> UPDATE mg SET j='zz' WHERE id=5
+error 4038
+> SELECT a.id,b.id FROM mg a JOIN mg b ON JSON_VALUE(a.j,'$.a')=JSON_EXTRACT(b.j,'$.a') ORDER BY 1,2
+  id | id
+  "1" | "1"
+  "5" | "5"
+> SELECT JSON_ARRAY(IF(1,TRUE,FALSE),IFNULL(TRUE,1),COALESCE(TRUE,FALSE),CASE WHEN 1 THEN TRUE END,TRUE,NULLIF(TRUE,FALSE),(SELECT TRUE),1=1,NOT 1,GREATEST(TRUE,FALSE))
+  JSON_ARRAY(IF(1,TRUE,FALSE),IFNULL(TRUE,1),COALESCE(TRUE,FALSE),CASE WHEN 1 THEN TRUE END,TRUE,NULLIF(TRUE,FALSE),(SELECT TRUE),1=1,NOT 1,GREATEST(TRUE,FALSE))
+  "[true, 1, true, true, true, true, true, true, false, true]"
+> SELECT GROUP_CONCAT(j ORDER BY id),MIN(j),COUNT(DISTINCT j) FROM mg
+  GROUP_CONCAT(j ORDER BY id) | MIN(j) | COUNT(DISTINCT j)
+  "{\"b\":2,\"a\":1},{\"a\": 7}" | "{\"a\": 7}" | "2"
+> CREATE VIEW mv AS SELECT JSON_ARRAYAGG(j ORDER BY id DESC) a, JSON_VALUE(MIN(j),'$.a') b FROM mg
+> SHOW CREATE VIEW mv
+  View | Create View | character_set_client | collation_connection
+  "mv" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `mv` AS select json_arrayagg(`mg`.`j` order by `mg`.`id` DESC) AS `a`,json_value(min(`mg`.`j`),'$.a') AS `b` from `mg`" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> SELECT * FROM mv
+  a | b
+  "[{\"a\": 7},{\"b\":2,\"a\":1}]" | "7"
+> DROP VIEW mv
+> ALTER TABLE mg ADD k JSON NOT NULL
+> ALTER TABLE mg ADD l JSON DEFAULT '[]'
+> SELECT * FROM mg
+  id | j | n | v | k | l
+  "1" | "{\"b\":2,\"a\":1}" | "{\"a\":1.0E0,\"b\":2.0E0}" | "1" | "" | "[]"
+  "5" | "{\"a\": 7}" | "{\"a\":7.0E0}" | "7" | "" | "[]"
+> SHOW CREATE TABLE mg
+  Table | Create Table
+  "mg" | "CREATE TABLE `mg` (\n  `id` int(11) NOT NULL,\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `n` varchar(100) GENERATED ALWAYS AS (json_normalize(`j`)) STORED,\n  `v` int(11) GENERATED ALWAYS AS (json_value(`j`,'$.a')) VIRTUAL,\n  `k` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`k`)),\n  `l` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '[]' CHECK (json_valid(`l`)),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`),\n  KEY `v` (`v`),\n  CONSTRAINT `CONSTRAINT_1` CHECK (json_exists(`j`,'$.a'))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> CREATE TABLE mh AS SELECT j, JSON_EXTRACT(j,'$.a') e, JSON_ARRAY(1) a, JSON_VALID(j) v, JSON_LENGTH(j) l FROM mg
+> SHOW CREATE TABLE mh
+  Table | Create Table
+  "mh" | "CREATE TABLE `mh` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `e` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `a` varchar(10) DEFAULT NULL,\n  `v` int(1) DEFAULT NULL,\n  `l` int(10) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> CREATE TABLE mi LIKE mg
+> DROP TABLE mi
+> DROP TABLE mg,mh
+> SET NAMES utf8mb4
+> SELECT JSON_SCHEMA_VALID('{"type":"integer"}','1.0')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"type":"integer"}','1')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"type":"number"}','1')
+  JSON_SCHEMA_VALID('{"type":"number"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"type":"number"}','"a"')
+  JSON_SCHEMA_VALID('{"type":"number"}','"a"')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":["string","null"]}','null')
+  JSON_SCHEMA_VALID('{"type":["string","null"]}','null')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"type":["string","null"]}','1')
+  JSON_SCHEMA_VALID('{"type":["string","null"]}','1')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"foo"}','1')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"type":5}','1')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"minimum":5}','4')
+  JSON_SCHEMA_VALID('{"minimum":5}','4')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"minimum":5,"exclusiveMinimum":true}','5')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"exclusiveMinimum":5}','5')
+  JSON_SCHEMA_VALID('{"exclusiveMinimum":5}','5')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"maximum":5}','6')
+  JSON_SCHEMA_VALID('{"maximum":5}','6')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"maximum":5}','"a"')
+  JSON_SCHEMA_VALID('{"maximum":5}','"a"')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"multipleOf":2}','3')
+  JSON_SCHEMA_VALID('{"multipleOf":2}','3')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"multipleOf":0.1}','0.3')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"minLength":2}','"é"')
+  JSON_SCHEMA_VALID('{"minLength":2}','"é"')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"maxLength":2}','"abc"')
+  JSON_SCHEMA_VALID('{"maxLength":2}','"abc"')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"pattern":"^a.c$"}','"abd"')
+  JSON_SCHEMA_VALID('{"pattern":"^a.c$"}','"abd"')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"pattern":"b"}','"abd"')
+  JSON_SCHEMA_VALID('{"pattern":"b"}','"abd"')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"pattern":"("}','"abd"')
+  JSON_SCHEMA_VALID('{"pattern":"("}','"abd"')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"enum":[1,"a",null,{"a":1}]}','{"a":1}')
+  JSON_SCHEMA_VALID('{"enum":[1,"a",null,{"a":1}]}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"enum":[1,"a"]}','2')
+  JSON_SCHEMA_VALID('{"enum":[1,"a"]}','2')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"enum":[1]}','1.0')
+  JSON_SCHEMA_VALID('{"enum":[1]}','1.0')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"const":1}','2')
+  JSON_SCHEMA_VALID('{"const":1}','2')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"items":{"type":"number"}}','[1,"a"]')
+  JSON_SCHEMA_VALID('{"items":{"type":"number"}}','[1,"a"]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"items":[{"type":"number"},{"type":"string"}]}','[1,"a",2]')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"items":[{"type":"number"}],"additionalItems":false}','[1,2]')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"items":[{"type":"number"}],"additionalItems":{"type":"string"}}','[1,2]')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"minItems":2}','[1]')
+  JSON_SCHEMA_VALID('{"minItems":2}','[1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"maxItems":0}','[1]')
+  JSON_SCHEMA_VALID('{"maxItems":0}','[1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"uniqueItems":true}','[1,2,1]')
+  JSON_SCHEMA_VALID('{"uniqueItems":true}','[1,2,1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"uniqueItems":true}','[1,1.0]')
+  JSON_SCHEMA_VALID('{"uniqueItems":true}','[1,1.0]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"required":["a","b"]}','{"a":1}')
+  JSON_SCHEMA_VALID('{"required":["a","b"]}','{"a":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"required":["a"]}','[1]')
+  JSON_SCHEMA_VALID('{"required":["a"]}','[1]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":{"type":"string"}}}','{"a":1,"b":2}')
+  JSON_SCHEMA_VALID('{"properties":{"a":{"type":"string"}}}','{"a":1,"b":2}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":{"type":"string"}},"additionalProperties":false}','{"a":"x","b":2}')
+  JSON_SCHEMA_VALID('{"properties":{"a":{"type":"string"}},"additionalProperties":false}','{"a":"x","b":2}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"properties":{},"additionalProperties":{"type":"string"}}','{"b":2}')
+  JSON_SCHEMA_VALID('{"properties":{},"additionalProperties":{"type":"string"}}','{"b":2}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"patternProperties":{"^x":{"type":"string"}}}','{"xy":2}')
+  JSON_SCHEMA_VALID('{"patternProperties":{"^x":{"type":"string"}}}','{"xy":2}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"minProperties":1}','{}')
+  JSON_SCHEMA_VALID('{"minProperties":1}','{}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"maxProperties":1}','{"a":1,"b":1}')
+  JSON_SCHEMA_VALID('{"maxProperties":1}','{"a":1,"b":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"dependencies":{"a":["b"]}}','{"a":1}')
+  JSON_SCHEMA_VALID('{"dependencies":{"a":["b"]}}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"dependencies":{"a":{"required":["c"]}}}','{"a":1}')
+  JSON_SCHEMA_VALID('{"dependencies":{"a":{"required":["c"]}}}','{"a":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"allOf":[{"type":"number"},{"minimum":3}]}','2')
+  JSON_SCHEMA_VALID('{"allOf":[{"type":"number"},{"minimum":3}]}','2')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"anyOf":[{"type":"string"},{"minimum":3}]}','2')
+  JSON_SCHEMA_VALID('{"anyOf":[{"type":"string"},{"minimum":3}]}','2')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"oneOf":[{"type":"number"},{"minimum":3}]}','4')
+  JSON_SCHEMA_VALID('{"oneOf":[{"type":"number"},{"minimum":3}]}','4')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"not":{"type":"number"}}','4')
+  JSON_SCHEMA_VALID('{"not":{"type":"number"}}','4')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"$ref":"#/definitions/a","definitions":{"a":{"type":"string"}}}','4')
+error 4194
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":{"properties":{"b":{"items":{"maximum":3}}}}}}','{"a":{"b":[1,9]}}')
+  JSON_SCHEMA_VALID('{"properties":{"a":{"properties":{"b":{"items":{"maximum":3}}}}}}','{"a":{"b":[1,9]}}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{}','4')
+  JSON_SCHEMA_VALID('{}','4')
+  "1"
+> SELECT JSON_SCHEMA_VALID('true','4')
+  JSON_SCHEMA_VALID('true','4')
+  "1"
+> SELECT JSON_SCHEMA_VALID('5','4')
+  JSON_SCHEMA_VALID('5','4')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"a"','4')
+  JSON_SCHEMA_VALID('{"a"','4')
+  NULL
+> SELECT JSON_SCHEMA_VALID('{}','{"x')
+  JSON_SCHEMA_VALID('{}','{"x')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"object","properties":{"a/b":{"type":"string"},"é x":{"type":"string"}}}','{"a/b":1}')
+  JSON_SCHEMA_VALID('{"type":"object","properties":{"a/b":{"type":"string"},"é x":{"type":"string"}}}','{"a/b":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"é x":{"type":"string"}}}','{"é x":1}')
+  JSON_SCHEMA_VALID('{"properties":{"é x":{"type":"string"}}}','{"é x":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"contains":{"type":"string"}}','[1]')
+  JSON_SCHEMA_VALID('{"contains":{"type":"string"}}','[1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"propertyNames":{"pattern":"^a"}}','{"b":1}')
+  JSON_SCHEMA_VALID('{"propertyNames":{"pattern":"^a"}}','{"b":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"if":{"type":"string"},"then":{"minLength":3}}','"ab"')
+  JSON_SCHEMA_VALID('{"if":{"type":"string"},"then":{"minLength":3}}','"ab"')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"format":"date"}','"x"')
+  JSON_SCHEMA_VALID('{"format":"date"}','"x"')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"minimum":"x"}','1')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"required":"a"}','{}')
+error 4193
+> SELECT JSON_SCHEMA_VALID('{"dependentRequired":{"a":["b"]}}','{"a":1}')
+  JSON_SCHEMA_VALID('{"dependentRequired":{"a":["b"]}}','{"a":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"prefixItems":[{"type":"string"}]}','[1]')
+  JSON_SCHEMA_VALID('{"prefixItems":[{"type":"string"}]}','[1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"boolean"}','true')
+  JSON_SCHEMA_VALID('{"type":"boolean"}','true')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"type":"array"}','[]')
+  JSON_SCHEMA_VALID('{"type":"array"}','[]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"type":"object"}','1')
+  JSON_SCHEMA_VALID('{"type":"object"}','1')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"null"}','null')
+  JSON_SCHEMA_VALID('{"type":"null"}','null')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"type":"string"}','null')
+  JSON_SCHEMA_VALID('{"type":"string"}','null')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"unknown":1}','1')
+  JSON_SCHEMA_VALID('{"unknown":1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"minContains":2,"contains":{"type":"number"}}','[1]')
+  JSON_SCHEMA_VALID('{"minContains":2,"contains":{"type":"number"}}','[1]')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"title":"x","description":"y","type":"string"}','1')
+  JSON_SCHEMA_VALID('{"title":"x","description":"y","type":"string"}','1')
+  "0"
+> SELECT * FROM JSON_TABLE('[1,2]','$[*]' COLUMNS(a INT PATH '$', b INT PATH '$.x', c INT EXISTS PATH '$', d VARCHAR(1) PATH '$')) t
+  a | b | c | d
+  "1" | NULL | "1" | "1"
+  "2" | NULL | "1" | "2"
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a INT PATH '$.a')) t
+  a
+  NULL
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a INT PATH '$.a' DEFAULT '7' ON ERROR)) t
+  a
+  "7"
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a INT PATH '$.a' ERROR ON ERROR)) t
+error 4178
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a INT PATH '$.a[*]')) t
+  a
+  NULL
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a INT PATH '$.a[*]' ERROR ON ERROR)) t
+error 4179
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a JSON PATH '$.a[*]')) t
+  a
+  NULL
+> SELECT * FROM JSON_TABLE('{"a":[1,2]}','$' COLUMNS(a TEXT PATH '$.a')) t
+  a
+  NULL
+> SELECT * FROM JSON_TABLE('{"a":"abcdef"}','$' COLUMNS(a VARCHAR(3) PATH '$.a')) t
+  a
+  "abc"
+> SELECT * FROM JSON_TABLE('{"a":"abcdef"}','$' COLUMNS(a VARCHAR(3) PATH '$.a' ERROR ON ERROR)) t
+  a
+  "abc"
+> SELECT * FROM JSON_TABLE('{"a":"abcdef"}','$' COLUMNS(a VARCHAR(3) PATH '$.a' DEFAULT 'q' ON ERROR)) t
+  a
+  "abc"
+> SELECT * FROM JSON_TABLE('{"a":300}','$' COLUMNS(a TINYINT PATH '$.a')) t
+  a
+  "127"
+> SELECT * FROM JSON_TABLE('{"a":300}','$' COLUMNS(a TINYINT PATH '$.a' NULL ON ERROR)) t
+  a
+  "127"
+> SELECT * FROM JSON_TABLE('{"a":null}','$' COLUMNS(a TINYINT PATH '$.a' DEFAULT '5' ON EMPTY)) t
+  a
+  NULL
+> SELECT * FROM JSON_TABLE('{"a":null}','$' COLUMNS(a JSON PATH '$.a')) t
+  a
+  "null"
+> SELECT * FROM JSON_TABLE('{"a":true,"b":false}','$' COLUMNS(a INT PATH '$.a', b INT PATH '$.b', c VARCHAR(9) PATH '$.a', d DOUBLE PATH '$.a', e JSON PATH '$.a')) t
+  a | b | c | d | e
+  "1" | "0" | "true" | "1" | "true"
+> SELECT * FROM JSON_TABLE('{"a":"2020-01-02 03:04:05.6"}','$' COLUMNS(a DATE PATH '$.a', b DATETIME PATH '$.a', c DATETIME(3) PATH '$.a',d TIME PATH '$.a',e YEAR PATH '$.a')) t
+  a | b | c | d | e
+  "2020-01-02" | "2020-01-02 03:04:05" | "2020-01-02 03:04:05.600" | "03:04:05" | "2020"
+> SELECT * FROM JSON_TABLE('{"a":"12.345"}','$' COLUMNS(a DECIMAL(4,1) PATH '$.a', b DOUBLE PATH '$.a', c INT PATH '$.a', d FLOAT PATH '$.a')) t
+  a | b | c | d
+  "12.3" | "12.345" | "12" | "12.345"
+> SELECT * FROM JSON_TABLE('{"a":1.50}','$' COLUMNS(a DECIMAL(4,1) PATH '$.a', b DOUBLE PATH '$.a', c INT PATH '$.a', d CHAR(5) PATH '$.a')) t
+  a | b | c | d
+  "1.5" | "1.5" | "2" | "1.50"
+> SELECT * FROM JSON_TABLE('{"a":1,"a":2}','$' COLUMNS(a INT PATH '$.a')) t
+  a
+  "1"
+> SELECT * FROM JSON_TABLE('{"a":1,"a":2}','$.a' COLUMNS(a INT PATH '$')) t
+  a
+  "1"
+  "2"
+> SELECT * FROM JSON_TABLE('{"a":1}','$.b' COLUMNS(a INT PATH '$')) t
+  a
+> SELECT * FROM JSON_TABLE(NULL,'$.b' COLUMNS(a INT PATH '$')) t
+  a
+> SELECT * FROM JSON_TABLE('','$.b' COLUMNS(a INT PATH '$')) t
+error 4037
+> SELECT * FROM JSON_TABLE('{"a":1}','a' COLUMNS(a INT PATH '$')) t
+error 4042
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH 'x')) t
+error 4042
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH '$.a', a INT PATH '$.b')) t
+error 1060
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH '$.a'))
+error 4177
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH '$.z' DEFAULT 'x' ON EMPTY)) t
+  a
+  "0"
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH '$.z' DEFAULT 5 ON EMPTY, b JSON PATH '$.z' DEFAULT '{"x": 1}' ON EMPTY, c JSON PATH '$.z' DEFAULT 'bad' ON EMPTY)) t
+  a | b | c
+  "5" | "{\"x\": 1}" | "bad"
+> SELECT * FROM JSON_TABLE('{"a":1}','$' COLUMNS(a INT PATH '$.z' NULL ON EMPTY ERROR ON ERROR, b INT PATH '$.z' NULL ON ERROR NULL ON EMPTY)) t
+  a | b
+  NULL | NULL
+> SELECT * FROM JSON_TABLE('[{"x":[1,2],"y":[{"z":[3,4]},{"z":[]}]},{"x":[5]}]','$[*]' COLUMNS(r FOR ORDINALITY, NESTED PATH '$.x[*]' COLUMNS(xo FOR ORDINALITY, x INT PATH '$'), NESTED PATH '$.y[*]' COLUMNS(yo FOR ORDINALITY, NESTED '$.z[*]' COLUMNS(z INT PATH '$')))) t
+error 1064
+> SELECT * FROM JSON_TABLE('[1,2','$[*]' COLUMNS(a INT PATH '$')) t
+error 4037
+> SELECT * FROM JSON_TABLE('[1,2] x','$[*]' COLUMNS(a INT PATH '$')) t
+error 4038
+> SELECT * FROM JSON_TABLE('[1,2]','$[0 to 1]' COLUMNS(a INT PATH '$')) t
+  a
+  "1"
+> SELECT * FROM JSON_TABLE('[[1,2],[3]]','$**[0]' COLUMNS(a INT PATH '$')) t
+  a
+  NULL
+  "1"
+  "2"
+  "3"
+> SELECT * FROM JSON_TABLE('["a\\nb","\\u00e9"]','$[*]' COLUMNS(a TEXT PATH '$', b JSON PATH '$')) t
+  a | b
+  "a\nb" | "\"a\\nb\""
+  "é" | "\"\\u00e9\""
+> SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS(a INT PATH '$' DEFAULT '1' ON EMPTY DEFAULT '2' ON EMPTY)) t
+error 1064
+> CREATE OR REPLACE TABLE jt3 AS SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS(o FOR ORDINALITY, a INT PATH '$', b JSON PATH '$', c VARCHAR(5) PATH '$', d TEXT PATH '$', e INT EXISTS PATH '$')) t
+> SHOW CREATE TABLE jt3
+  Table | Create Table
+  "jt3" | "CREATE TABLE `jt3` (\n  `o` int(11) DEFAULT NULL,\n  `a` int(11) DEFAULT NULL,\n  `b` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `c` varchar(5) DEFAULT NULL,\n  `d` text DEFAULT NULL,\n  `e` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> CREATE OR REPLACE VIEW jv AS SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS(o FOR ORDINALITY, a INT PATH '$' DEFAULT '5' ON EMPTY, b JSON PATH '$' NULL ON ERROR, c VARCHAR(5) PATH '$' ERROR ON EMPTY, e INT EXISTS PATH '$', NESTED PATH '$.x' COLUMNS(q INT PATH '$'))) t
+> SHOW CREATE VIEW jv
+  View | Create View | character_set_client | collation_connection
+  "jv" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `jv` AS select `t`.`o` AS `o`,`t`.`a` AS `a`,`t`.`b` AS `b`,`t`.`c` AS `c`,`t`.`e` AS `e`,`t`.`q` AS `q` from JSON_TABLE('[1]', '$[*]' COLUMNS (`o` FOR ORDINALITY, `a` int(11) PATH '$' DEFAULT '5' ON EMPTY, `b` JSON PATH '$' NULL ON ERROR, `c` varchar(5) PATH '$' ERROR ON EMPTY, `e` int(11) EXISTS PATH '$', NESTED PATH '$.x' COLUMNS (`q` int(11) PATH '$'))) `t`" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> SELECT * FROM jv
+  o | a | b | c | e | q
+  "1" | "1" | "1" | "1" | "1" | NULL
+> DROP VIEW jv
+> DROP TABLE jt3
+> INSERT INTO jt (id,n) SELECT a+100,a FROM JSON_TABLE('["1","x"]','$[*]' COLUMNS(a INT PATH '$')) t
+> SELECT id,n FROM jt WHERE id>=100
+  id | n
+  "100" | "0"
+  "101" | "1"
+> DELETE FROM jt WHERE id>=100
+> SELECT jt.id, x.* FROM jt LEFT JOIN JSON_TABLE(jt.j,'$.a[*]' COLUMNS(v VARCHAR(5) PATH '$')) x ON 1 ORDER BY 1,2
+  id | v
+  "1" | "1"
+  "1" | "é"
+  "2" | NULL
+  "3" | NULL
+> SELECT JSON_ARRAY(b,d) FROM JSON_TABLE('[[1, 2]]','$[*]' COLUMNS(b JSON PATH '$', d TEXT PATH '$[0]')) t
+  JSON_ARRAY(b,d)
+  "[\"[1, 2]\", \"1\"]"
+> SELECT * FROM JSON_TABLE(JSON_ARRAY(1,'a'),'$[*]' COLUMNS(b JSON PATH '$')) t
+  b
+  "1"
+  "\"a\""
+> SELECT * FROM JSON_TABLE(5,'$' COLUMNS(b JSON PATH '$')) t
+  b
+  "5"
+> CREATE OR REPLACE TABLE z1(j JSON, k JSON, l LONGTEXT CHECK(json_valid(l)))
+> ALTER TABLE z1 MODIFY j LONGTEXT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext DEFAULT NULL,\n  `k` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`k`)),\n  `l` longtext DEFAULT NULL CHECK (json_valid(`l`))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> ALTER TABLE z1 MODIFY l VARCHAR(100)
+> ALTER TABLE z1 CHANGE k m TEXT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext DEFAULT NULL,\n  `m` text DEFAULT NULL,\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> INSERT INTO z1 VALUES('x','y','z')
+> ALTER TABLE z1 MODIFY j JSON
+error 4025
+> ALTER TABLE z1 MODIFY j JSON, MODIFY m INT CHECK (m>3)
+error 1292
+> DELETE FROM z1
+> ALTER TABLE z1 MODIFY j JSON, MODIFY m INT CHECK (m>3)
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `m` int(11) DEFAULT NULL CHECK (`m` > 3),\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> ALTER TABLE z1 MODIFY m INT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `m` int(11) DEFAULT NULL,\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> DROP TABLE z1

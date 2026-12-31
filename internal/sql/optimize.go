@@ -403,7 +403,8 @@ func (v *harmlessVisitor) Enter(n ast.Node) (ast.Node, bool) {
 func harmlessCall(x *ast.FuncCallExpr) bool {
 	name := x.FnName.L
 	_, known := functions[name]
-	known = known || strings.HasSuffix(name, "literal") || slices.Contains(otherFunctions, name) || isGeoFunction(name) // like DATE'2026-01-01'
+	_, ofMariaDB := mariaJSON[name]
+	known = known || ofMariaDB || strings.HasSuffix(name, "literal") || slices.Contains(otherFunctions, name) || isGeoFunction(name) // like DATE'2026-01-01'
 	return known && x.Schema.O == "" && !slices.Contains(effective, name)
 }
 

@@ -129,23 +129,6 @@ func init() {
 			}
 			return store.StringValue(t), nil
 		}),
-		"json_value": jsonFunction("json_value", 2, 2, 1, text, func(c *jsonCall) (store.Value, error) {
-			v, err := jsonExtract(c)
-			if err != nil || v.IsNull() || v.String() == "null" {
-				return store.Value{}, err
-			}
-			switch t := v.String(); {
-			case !c.maria():
-			case t[0] == '{' || t[0] == '[':
-				return store.Value{}, nil // JSON_QUERY is for these
-			case t == "true":
-				return store.StringValue("1"), nil
-			case t == "false":
-				return store.StringValue("0"), nil
-			}
-			c.vals = []store.Value{v}
-			return unquoteJSON(c)
-		}),
 		"json_equals": jsonFunction("json_equals", 2, 2, 2, truth, func(c *jsonCall) (store.Value, error) {
 			a, err := c.doc(0)
 			if err != nil {
@@ -161,6 +144,7 @@ func init() {
 	for name, f := range more {
 		functions[name] = f
 	}
+	otherFunctions = append(otherFunctions, "json_value")
 	functions["password"] = asciiFunction(1, 1, nativePasswordSize, func(a values) string {
 		if a[0].String() == "" {
 			return ""

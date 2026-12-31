@@ -103,7 +103,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 		return nil, false, nil
 	}
 	for _, a := range r.aggs {
-		if a.kind == aggJSONObject || a.distinct && a.kind == aggConcat {
+		if a.kind == aggJSONObject || a.distinct && (a.kind == aggConcat || a.text) {
 			return nil, false, nil
 		}
 	}
@@ -622,6 +622,9 @@ func (t *total) merge(a *aggregate, o *total) (err error) {
 	case aggConcat:
 		t.parts = append(t.parts, o.parts...)
 	case aggJSONArray:
+		if t.parts = append(t.parts, o.parts...); a.text {
+			break
+		}
 		t.json = append(t.json.([]any), o.json.([]any)...)
 	case aggMin, aggMax:
 		op := opcode.LT

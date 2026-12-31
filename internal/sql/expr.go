@@ -46,6 +46,7 @@ type execution struct {
 	uses       []*store.Table // by the statement and those that called it
 	serial     bool           // expressions must not be evaluated at the same time
 	changing   bool           // the statement stores what it computes
+	unfit      string         // why JSON_SCHEMA_VALID last was false
 	trial      bool           // conditions are tried on a sample
 	warned     map[*expr]bool // constants that were reported, see first
 	inPieces   atomic.Int64   // blocks that run in pieces, one inside another
@@ -515,6 +516,11 @@ func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
 		if v, err = betweenAddresses(v); err != nil {
 			return nil, err
 		}
+		withoutJSON(v, true)
+		if v[0].json == extractedDoc {
+			whole := *v[0]
+			whole.json, v[0] = asDocument, &whole
+		}
 		low, err := comparison(opcode.GE, v[0], v[1])
 		if err != nil {
 			return nil, err
@@ -799,6 +805,8 @@ func compared(op opcode.Op, l, r *expr) *expr {
 }
 
 func compares(op opcode.Op, l, r *expr) *expr {
+	l, r = asCompared(l, r), asCompared(r, l)
+	l, r = besideJSON(l, r), besideJSON(r, l)
 	l, r = timed(l, r), timed(r, l)
 	l, r = numbered(l, r), numbered(r, l)
 	if op == opcode.NullEQ {
@@ -1009,6 +1017,13 @@ func condition(e *expr) *expr {
 	return numbered(e, &expr{typ: typ{kind: store.Int}})
 }
 
+// choosing is condition for IF and CASE, where documents count as numbers.
+func choosing(e *expr) *expr {
+	v := []*expr{e, {typ: typ{kind: store.Int}}}
+	withoutJSON(v, true)
+	return condition(v[0])
+}
+
 // lenient treats an invalid date in a comparison as one that is different.
 func lenient(e *expr) *expr {
 	out := *e
@@ -1191,9 +1206,9 @@ func (p *planner) increment() int {
 
 func binaryArithmetic(op byte, l, r *expr) *expr {
 	return applyIn(arithmeticType(op, l.typ, r.typ), true, []*expr{l, r}, func(e *env, a []store.Value) (store.Value, error) {
-		if e != nil && (l.isText() || r.isText()) {
-			for _, x := range a {
-				if err := e.numeric(x); err != nil {
+		if e != nil && (l.isText() || r.isText() || l.kind == store.JSON || r.kind == store.JSON) {
+			for i, x := range a {
+				if err := e.numericOf(x, []*expr{l, r}[i]); err != nil {
 					return store.Value{}, err
 				}
 			}
@@ -1299,6 +1314,12 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 	any := &expr{typ: truthType, src: -1}
 	tests := make([]*expr, len(list))
+	if len(list) > 1 && left[0].json == extractedDoc { // which MariaDB does not look into here
+		whole := *left[0]
+		whole.json = asDocument
+		left = slices.Clone(left)
+		left[0] = &whole
+	}
 	if len(list) > 1 { // MySQL takes 20 for 2020 only in a list of one
 		left = slices.Clone(left)
 		for i, l := range left {
@@ -1384,6 +1405,10 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 		if value, err = s.compile(x.Value); err != nil {
 			return nil, err
 		}
+		if value.json == extractedDoc { // which MariaDB does not look into here
+			whole := *value
+			whole.json, value = asDocument, &whole
+		}
 	}
 	otherwise := constant(store.Value{})
 	if x.ElseClause != nil {
@@ -1401,9 +1426,15 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			return nil, err
 		}
 		if value != nil {
-			if v[0], err = comparedAs("case..when", opcode.EQ, value, v[0]); err != nil {
+			pair := []*expr{value, v[0]}
+			if !v[0].truth {
+				withoutJSON(pair, true)
+			}
+			if v[0], err = comparedAs("case..when", opcode.EQ, pair[0], pair[1]); err != nil {
 				return nil, err
 			}
+		} else if v[0].kind == store.JSON {
+			v[0] = choosing(v[0])
 		}
 		arms = append(arms, arm{v[0], v[1]})
 		r.typ = merge(v[1].typ, r.typ)
@@ -1419,6 +1450,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			arms[i].then = asAddress(r.kind, arms[i].then)
 		}
 	}
+	r.truth = r.truth && s.session.maria() // otherwise a number
 	r.eval = func(e *env) (store.Value, error) {
 		pick := otherwise
 		for _, a := range arms {
@@ -1499,7 +1531,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	if x.Schema.O == "" && len(x.Args) > 0 && (name == "nextval" || name == "lastval" || name == "setval" || name == setValue) {
 		return s.sequenceCall(name, x)
 	}
-	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name]) {
+	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name] || onlyInMariaDB(name)) {
 		if e, err := s.storedFunction(x); e != nil || err != nil {
 			return e, err
 		}
@@ -1522,6 +1554,23 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if n := len(args); name == "json_value" && x.Schema.O == "" && (n == 2 || n == 3) {
+		text := ""
+		if n == 3 {
+			var found bool
+			if args[2].known != nil {
+				text, found = shownValue(args[2].known.S)
+			}
+			if !found {
+				return nil, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+			}
+		}
+		if !s.session.maria() {
+			return s.jsonValueCall(args, text)
+		} else if n == 3 {
+			return s.valueCast(x, text)
+		}
 	}
 	count := func(low, high int) error {
 		if len(args) < low || len(args) > high {
@@ -1618,6 +1667,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			r.typ = merge(r.typ, a.typ)
 			notNull = notNull || a.notNull
 		}
+		r.truth = r.truth || s.session.maria() && !slices.ContainsFunc(args, func(a *expr) bool { return !a.truth })
 		if r.notNull = notNull; name == "ifnull" && r.isInteger() && r.width == "" {
 			r.width = store.BigInt
 		}
@@ -1635,7 +1685,8 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return nil, err
 		}
 		t := merge(args[1].typ, args[2].typ)
-		args[0] = condition(args[0])
+		t.truth = t.truth || s.session.maria() && args[1].truth && args[2].truth
+		args[0] = choosing(args[0])
 		return &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 			v, err := args[0].eval(e)
 			if err != nil {
@@ -1657,7 +1708,19 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 		coll, _, _ := mixed(args[0].typ, args[1].typ)
 		t := args[0].typ
-		t.notNull = false
+		t.notNull, t.truth = false, t.truth && s.session.maria()
+		if t.json == extractedDoc {
+			equal, err := comparison(opcode.EQ, args[0], args[1])
+			if err != nil {
+				return nil, err
+			}
+			return apply(t, false, []*expr{args[0], equal}, func(a []store.Value) (store.Value, error) {
+				if a[1].N == 1 {
+					return store.Value{}, nil
+				}
+				return a[0], nil
+			}), nil
+		}
 		return apply(t, false, args, func(a []store.Value) (store.Value, error) {
 			if a[0].IsNull() || a[1].IsNull() {
 				return a[0], nil
@@ -1765,6 +1828,19 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	}
 	if _, locks := nameLockFunctions[name]; locks {
 		s.calls = true // one after the other
+	}
+	if f, known := mariaJSON[name]; known && s.session.maria() {
+		if err := count(f.low, f.high); err != nil {
+			return nil, err
+		}
+		e := f.compile(args)
+		if e.called == "" {
+			e.called = name
+		}
+		if e.kind != store.String || e.coll == store.BinaryPad || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
+			return e, nil
+		}
+		return recollated(e, s.session.text), nil
 	}
 	if f, known := functions[name]; known {
 		if err := count(f.low, f.high); err != nil {
@@ -1885,7 +1961,7 @@ func rounding(name string, x *expr, places int, digits *expr) (*expr, error) {
 // connected gives a text that is made of anything but texts the collation of
 // the connection.
 func (s *scope) connected(e *expr, args []*expr) *expr {
-	if e.kind != store.String || e.firm != pliable || e.coll == s.session.text || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
+	if e.kind != store.String || e.firm != pliable || e.coll == s.session.text || e.coll.ByCode() || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
 		return e
 	}
 	return recollated(e, s.session.text)

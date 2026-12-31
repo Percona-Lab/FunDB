@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -641,14 +642,14 @@ func geoFromJSON(c *geoCall) (store.Value, error) {
 	if v.K != store.String && v.K != store.JSON && !(c.maria && v.K == store.Bytes) {
 		return store.Value{}, mysql.NewError(erArgumentType, "Incorrect type for argument geojson in function "+c.name+".")
 	}
-	doc, e := parseJSON(v.String())
-	if e != nil {
-		if c.maria {
-			if c.env != nil && c.env.execution != nil {
-				c.env.warn("Warning", 4038, "Syntax error in JSON text in argument 1 to function 'st_geomfromgeojson' at position "+strconv.Itoa(max(e.at, 1)))
-			}
+	if c.maria {
+		if f := faultOf(v.String()); f != nil {
+			(&nodeCall{name: "st_geomfromgeojson", env: c.env}).complain("Warning", 0, f)
 			return store.Value{}, nil
 		}
+	}
+	doc, e := parseJSON(v.String())
+	if e != nil {
 		return store.Value{}, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument 1 to function "+c.name+": \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 	}
 	r := &jsonReader{c: c, flat: c.maria}
@@ -907,6 +908,14 @@ func (s *Session) jsonMember(e *expr, v store.Value) (any, error) {
 	if !v.IsNull() && e != nil && e.isGeometry() && !s.maria() {
 		return geometryJSON(v.S, s.compat)
 	}
+	if e != nil && (v.K == store.Bytes || e.width == store.BitType && v.IsInteger()) {
+		s := v.S
+		if v.IsInteger() {
+			b := binary.BigEndian.AppendUint64(nil, v.N)
+			s = string(b[8-max(e.length+7, 8)/8:])
+		}
+		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + base64.StdEncoding.EncodeToString([]byte(s)), nil
+	}
 	return jsonItem(v)
 }
 
@@ -952,7 +961,7 @@ func (t tokens) collectCuts() (cuts []cut) {
 
 // showCollect undoes that in a text to be shown.
 func showCollect(text string) string {
-	if !strings.Contains(text, collectMark) {
+	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) && !strings.Contains(text, valueMark) {
 		return text
 	}
 	var toks []token
@@ -969,6 +978,27 @@ func showCollect(text string) string {
 		case t.kind == 'c' && t.text == ")" && len(open) > 0:
 			from := open[len(open)-1]
 			open = open[:len(open)-1]
+			if i > 2 && from > 0 && toks[i-1].kind == 's' && strings.Contains(toks[i-1].text, jsonMark) && toks[i-2].is("SEPARATOR") {
+				limit := ""
+				if offset, count, _, limited := limitOf(strings.Trim(toks[i-1].text, "'")); limited {
+					limit = fmt.Sprintf(" limit %d,%d", offset, count)
+				}
+				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "json_arrayagg"}, cut{toks[i-2].at - 1, t.at, limit})
+			}
+			if i > 3 && toks[i-1].kind == 's' {
+				comma := i - 2
+				if toks[comma].text != "," {
+					comma-- // before _utf8mb4
+				}
+				if options, found := shownValue(toks[i-1].text); found {
+					for before := comma - 2; before > from && before >= comma-3; before-- {
+						if toks[before].text == "," {
+							cuts = append(cuts, cut{toks[before].at, toks[before+1].at, ", "}) // MySQL does so here
+						}
+					}
+					cuts = append(cuts, cut{toks[comma].at, t.at, " " + options})
+				}
+			}
 			if i > 2 && from > 0 && toks[i-1].kind == 's' && strings.Contains(toks[i-1].text, collectMark) && toks[i-2].is("SEPARATOR") {
 				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "st_collect"}, cut{toks[i-2].at - 1, t.at, ""})
 			}

@@ -658,6 +658,9 @@ func (a *alteration) usePrimary(parts []keyPart) error {
 }
 
 func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.ColumnPosition) error {
+	if a.maria { // the CHECK of a column is a part of its definition there
+		a.checks = slices.DeleteFunc(a.checks, func(k *store.Check) bool { return strings.EqualFold(k.Column, c.Name) })
+	}
 	def, primary, unique, err := a.session.columnDef(col, a.design)
 	if err != nil {
 		return err
@@ -835,6 +838,13 @@ func (a *alteration) finish() (*store.Change, error) {
 	program, err := a.session.programFor(def)
 	if err != nil {
 		return nil, err
+	}
+	if a.session.maria() { // rows can violate those that the columns had: a new JSON NOT NULL is empty
+		program.checks = slices.DeleteFunc(program.checks, func(c checked) bool {
+			return c.column != "" && slices.ContainsFunc(a.old.Checks, func(k *store.Check) bool {
+				return k.Column == c.column && slices.ContainsFunc(def.Checks, func(n *store.Check) bool { return n.Column == c.column && n.Expr == k.Expr })
+			})
+		})
 	}
 	auto := slices.IndexFunc(def.Columns, func(c *store.Column) bool { return c.AutoInc && !c.Hidden })
 	if auto >= 0 {

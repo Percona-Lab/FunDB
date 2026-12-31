@@ -479,6 +479,9 @@ func appendDecimal(b []byte, v Value, precision, scale int) []byte {
 	return b
 }
 
+// JSONSize returns how many bytes a document takes in that format.
+func JSONSize(text string) int { return len(binaryJSON(text)) }
+
 // binaryJSON converts a document to the format in which MySQL stores it.
 func binaryJSON(text string) []byte {
 	d := json.NewDecoder(strings.NewReader(text))
@@ -515,6 +518,14 @@ func encodeJSON(v any) (typ byte, b []byte) {
 			return 10, appendLittle(nil, u, 8)
 		}
 		f, _ := strconv.ParseFloat(s, 64)
+		if !strings.ContainsAny(s, "e") && FloatValue(f).String() != strings.TrimSuffix(s, ".0") {
+			if d, ok := ParseDecimal(s); ok { // as an opaque value of type DECIMAL
+				precision := max(d.Digits(), int(d.Scale))
+				b = appendDecimal([]byte{246, 0, byte(precision), d.Scale}, d, precision, int(d.Scale))
+				b[1] = byte(len(b) - 2)
+				return 15, b
+			}
+		}
 		return 11, appendLittle(nil, math.Float64bits(f), 8)
 	case string:
 		n := len(x)

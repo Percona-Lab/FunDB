@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,45 +32,6 @@ type jsonCall struct {
 	env  *env
 }
 
-func (c *jsonCall) maria() bool {
-	return c.env != nil && c.env.execution != nil && c.env.session != nil && c.env.session.maria()
-}
-
-// value is jsonValue for a result.
-func (c *jsonCall) value(doc any) store.Value {
-	if c.maria() {
-		doc = asWritten(doc)
-	}
-	return jsonValue(doc)
-}
-
-func (c *jsonCall) pretty(doc any) string {
-	if !c.maria() {
-		return string(appendJSON(nil, doc, 0))
-	}
-	// With four spaces instead of two
-	lines := strings.Split(string(appendJSON(nil, asWritten(doc), 0)), "\n")
-	for i, l := range lines {
-		text := strings.TrimLeft(l, " ")
-		lines[i] = strings.Repeat(" ", 2*(len(l)-len(text))) + text
-	}
-	return strings.Join(lines, "\n")
-}
-
-// wrong turns an error about an argument into a warning, as MariaDB does.
-func (c *jsonCall) wrong(err error) error {
-	var my *mysql.MyError
-	if !c.maria() || !errors.As(err, &my) || my.Code < 3140 || my.Code > 3158 {
-		return err
-	}
-	code, message := uint16(4038), "Syntax error in JSON text in argument 1 to function '"+c.name+"' at position 1"
-	if my.Code == erInvalidJSONPath || my.Code == erJSONPathWildcard {
-		code, message = 4042, "Syntax error in JSON path in argument 2 to function '"+c.name+"' at position 1"
-	}
-	c.env.warn("Warning", code, message)
-	return nil
-}
-
 // doc returns argument i as a document: text is parsed.
 func (c *jsonCall) doc(i int) (any, error) {
 	v := c.vals[i]
@@ -81,6 +41,9 @@ func (c *jsonCall) doc(i int) (any, error) {
 	case store.String, store.Enum, store.Set:
 		x, e := parseJSON(v.S)
 		if e != nil {
+			if e.text == tooDeep {
+				return nil, mysql.NewError(erJSONTooDeep, tooDeep)
+			}
 			return nil, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument "+strconv.Itoa(i+1)+" to function "+c.name+
 				": \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 		}
@@ -116,6 +79,9 @@ func (c *jsonCall) path(i int, wild bool) ([]jsonLeg, error) {
 // jsonFunction returns a function whose result is NULL if one of its first
 // strict arguments is.
 func jsonFunction(name string, low, high, strict int, t typ, f func(c *jsonCall) (store.Value, error)) function {
+	if t.kind == store.String {
+		t.coll = store.BinaryPad // so that a = 'A' is false for texts from documents
+	}
 	return function{low, high, func(args []*expr) *expr {
 		return applyIn(t, false, args, func(e *env, a []store.Value) (store.Value, error) {
 			for i, v := range a {
@@ -123,10 +89,9 @@ func jsonFunction(name string, low, high, strict int, t typ, f func(c *jsonCall)
 					return v, nil
 				}
 			}
-			c := &jsonCall{name, args, a, e}
-			v, err := f(c)
+			v, err := f(&jsonCall{name, args, a, e})
 			if err != nil {
-				return store.Value{}, c.wrong(err)
+				return store.Value{}, err
 			}
 			return v, nil
 		})
@@ -161,7 +126,7 @@ func jsonModify(name string, at int, apply func(c *jsonCall, doc any, legs []jso
 				return store.Value{}, err
 			}
 		}
-		return c.value(doc), nil
+		return jsonValue(doc), nil
 	})
 }
 
@@ -195,7 +160,7 @@ func jsonMerger(name string, merge func(a, b any) any) function {
 		if null {
 			return store.Value{}, nil
 		}
-		return c.value(doc), nil
+		return jsonValue(doc), nil
 	})
 }
 
@@ -246,9 +211,9 @@ func jsonExtract(c *jsonCall) (store.Value, error) {
 	case len(found) == 0:
 		return store.Value{}, nil
 	case single:
-		return c.value(found[0]), nil
+		return jsonValue(found[0]), nil
 	}
-	return c.value(found), nil
+	return jsonValue(found), nil
 }
 
 func jsonSearch(c *jsonCall) (store.Value, error) {
@@ -262,7 +227,11 @@ func jsonSearch(c *jsonCall) (store.Value, error) {
 	}
 	escape := '\\'
 	if len(c.vals) > 3 && !c.vals[3].IsNull() && c.vals[3].String() != "" {
-		escape = []rune(c.vals[3].String())[0]
+		r := []rune(c.vals[3].String())
+		if len(r) > 1 {
+			return store.Value{}, mysql.NewError(1210, "Incorrect arguments to ESCAPE")
+		}
+		escape = r[0]
 	}
 	match := store.LikePattern(c.vals[2].String(), escape, store.Binary)
 	var found []any
@@ -297,18 +266,21 @@ func jsonSearch(c *jsonCall) (store.Value, error) {
 		if err != nil {
 			return store.Value{}, err
 		}
-		if wildPath(legs) {
-			return store.Value{}, unsupported("wildcards in the paths of JSON_SEARCH")
-		}
-		jsonFind(doc, legs, func(v any) { walk(v, strings.TrimSpace(c.vals[i].String())) })
+		wild := wildPath(legs)
+		jsonPaths(doc, legs, "$", false, func(v any, at string) {
+			if !wild {
+				at = strings.TrimSpace(c.vals[i].String())
+			}
+			walk(v, at)
+		})
 	}
 	switch {
 	case len(found) == 0:
 		return store.Value{}, nil
 	case len(found) == 1:
-		return c.value(found[0]), nil
+		return jsonValue(found[0]), nil
 	}
-	return c.value(found), nil
+	return jsonValue(found), nil
 }
 
 func jsonPathKey(k string) string {
@@ -335,13 +307,16 @@ func init() {
 		}),
 		"json_type": jsonFunction("json_type", 1, 1, 1, text, func(c *jsonCall) (store.Value, error) {
 			doc, err := c.doc(0)
+			if tag := c.vals[0].N; c.vals[0].K == store.JSON && tag > 0 && tag < uint64(len(jsonTags)) {
+				return store.StringValue(jsonTags[tag]), err
+			}
 			return store.StringValue(jsonTypeName(doc)), err
 		}),
 		"json_extract": jsonFunction("json_extract", 2, many, 1, jsonType, jsonExtract),
 		"json_unquote": jsonFunction("json_unquote", 1, 1, 1, text, unquoteJSON),
 		"json_quote": jsonFunction("json_quote", 1, 1, 1, text, func(c *jsonCall) (store.Value, error) {
 			if !c.vals[0].IsText() {
-				return store.Value{}, mysql.NewError(1210, "Incorrect type for argument 1 in function json_quote.")
+				return store.Value{}, wrongJSONText(c.name)
 			}
 			return store.StringValue(string(appendJSONText(nil, c.vals[0].String()))), nil
 		}),
@@ -353,11 +328,11 @@ func init() {
 					return store.Value{}, err
 				}
 			}
-			return c.value(a), nil
+			return jsonValue(a), nil
 		}),
 		"json_object": jsonFunction("json_object", 0, many, 0, jsonType, func(c *jsonCall) (store.Value, error) {
 			if len(c.vals)%2 != 0 {
-				return store.Value{}, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, "json_object")
+				return store.Value{}, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, "JSON_OBJECT")
 			}
 			o := jsonObject{}
 			for i := 0; i < len(c.vals); i += 2 {
@@ -370,7 +345,7 @@ func init() {
 				}
 				o = append(o, jsonMember{key: c.vals[i].String(), val: v})
 			}
-			return c.value(normalObject(o)), nil
+			return jsonValue(normalObject(o)), nil
 		}),
 		"json_set": jsonSetter("json_set", true, true), "json_insert": jsonSetter("json_insert", false, true),
 		"json_replace": jsonSetter("json_replace", true, false),
@@ -386,7 +361,10 @@ func init() {
 			if len(legs) == 0 || legs[len(legs)-1].kind != '[' {
 				return nil, mysql.NewError(erJSONPathNotCell, "A path expression is not a path to a cell in an array.")
 			}
-			last := legs[len(legs)-1]
+			last, exact := legs[len(legs)-1], false
+			if jsonPaths(doc, legs[:len(legs)-1], "", false, func(any, string) { exact = true }); !exact {
+				return doc, nil
+			}
 			return jsonChange(doc, legs[:len(legs)-1], func(old any, exists bool) (any, bool) {
 				a, isArray := old.([]any)
 				if !isArray || !exists {
@@ -410,7 +388,7 @@ func init() {
 				}
 				doc = jsonRemove(doc, legs)
 			}
-			return c.value(doc), nil
+			return jsonValue(doc), nil
 		}),
 		"json_merge_preserve": jsonMerger("json_merge_preserve", jsonMerge),
 		"json_merge_patch":    jsonMerger("json_merge_patch", jsonPatch),
@@ -468,7 +446,19 @@ func init() {
 			return boolean(all), nil
 		}),
 		"json_keys": jsonFunction("json_keys", 1, 2, 2, jsonType, func(c *jsonCall) (store.Value, error) {
-			part, _, err := c.at(2)
+			part, err := c.doc(0)
+			if err != nil {
+				return store.Value{}, err
+			}
+			if len(c.vals) == 2 {
+				legs, err := c.path(1, false)
+				if err != nil {
+					return store.Value{}, err
+				}
+				doc := part
+				part = nil
+				jsonPaths(doc, legs, "", false, func(v any, _ string) { part = v })
+			}
 			o, isObject := part.(jsonObject)
 			if err != nil || !isObject {
 				return store.Value{}, err
@@ -477,12 +467,27 @@ func init() {
 			for i, m := range o {
 				keys[i] = m.key
 			}
-			return c.value(keys), nil
+			return jsonValue(keys), nil
 		}),
 		"json_length": jsonFunction("json_length", 1, 2, 2, number, func(c *jsonCall) (store.Value, error) {
-			part, found, err := c.at(2)
-			if err != nil || !found {
+			doc, err := c.doc(0)
+			if err != nil {
 				return store.Value{}, err
+			}
+			part := doc
+			if len(c.vals) == 2 {
+				legs, err := c.path(1, true)
+				if err != nil {
+					return store.Value{}, err
+				}
+				var found []any
+				jsonFind(doc, legs, func(v any) { found = append(found, v) })
+				if len(found) == 0 {
+					return store.Value{}, nil
+				}
+				if part = found[0]; wildPath(legs) {
+					part = found
+				}
 			}
 			switch x := part.(type) {
 			case []any:
@@ -501,11 +506,14 @@ func init() {
 			if err != nil {
 				return store.Value{}, err
 			}
-			return store.StringValue(c.pretty(doc)), nil
+			return store.StringValue(string(appendJSON(nil, doc, 0))), nil
 		}),
 		"json_storage_size": jsonFunction("json_storage_size", 1, 1, 1, number, func(c *jsonCall) (store.Value, error) {
-			_, err := c.doc(0)
-			return store.IntValue(int64(len(c.vals[0].S))), err
+			doc, err := c.doc(0)
+			if err != nil {
+				return store.Value{}, err
+			}
+			return store.IntValue(int64(store.JSONSize(jsonValue(doc).S))), nil
 		}),
 		"json_storage_free": jsonFunction("json_storage_free", 1, 1, 1, number, func(c *jsonCall) (store.Value, error) {
 			_, err := c.doc(0)
@@ -515,7 +523,22 @@ func init() {
 	} {
 		functions[name] = f
 	}
-	functions["json_merge"] = functions["json_merge_preserve"]
+	merge := functions["json_merge_preserve"]
+	functions["json_merge"] = function{2, many, func(args []*expr) *expr {
+		e := merge.compile(args)
+		join := e.eval
+		e.eval = func(x *env) (store.Value, error) {
+			if x != nil && x.execution != nil && x.session != nil && x.first(e) {
+				x.warn("Warning", mysql.ER_WARN_DEPRECATED_SYNTAX, "'JSON_MERGE' is deprecated and will be removed in a future release. Please use JSON_MERGE_PRESERVE/JSON_MERGE_PATCH instead")
+			}
+			return join(x)
+		}
+		return e
+	}}
+}
+
+func wrongJSONText(function string) error {
+	return mysql.NewError(3064, "Incorrect type for argument 1 in function "+function+".")
 }
 
 func unquoteJSON(c *jsonCall) (store.Value, error) {
@@ -523,6 +546,9 @@ func unquoteJSON(c *jsonCall) (store.Value, error) {
 	if v.K == store.JSON {
 		doc, err := c.doc(0)
 		return store.StringValue(jsonUnquote(doc)), err
+	}
+	if !v.IsText() && v.K != store.Enum && v.K != store.Set {
+		return store.Value{}, wrongJSONText(c.name)
 	}
 	s := v.String()
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {

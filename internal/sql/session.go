@@ -210,6 +210,8 @@ func (s *Session) userVar(name string) store.Value {
 func (s *Session) setUserVar(name string, v store.Value) {
 	if v.IsAddress() {
 		v = store.StringValue(v.String()).Collated(s.text)
+	} else if v.K == store.JSON { // a variable has no such type
+		v = store.StringValue(v.String()).Collated(store.BinaryPad)
 	}
 	s.varMu.Lock()
 	defer s.varMu.Unlock()
@@ -403,6 +405,15 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 	return nodes, err
 }
 
+var defaultInParentheses = regexp.MustCompile(`(?i)\bdefault\s*\(\s*['"0-9+-]`)
+
+// constantDefault tells whether query may define a column with a constant in parentheses, which is
+// an expression, unlike what the parser makes of it.
+func constantDefault(query string) bool {
+	q := strings.TrimLeft(query, " \t\r\n")
+	return q != "" && (q[0]|0x20 == 'c' || q[0]|0x20 == 'a') && defaultInParentheses.MatchString(q)
+}
+
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
@@ -419,10 +430,13 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 				wrong = s.inOracle(nodes)
 			}
 		}()
-	} else if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !hasCollect(query) && !strings.Contains(query, ownComment) {
+	} else if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !constantDefault(query) && !hasCollect(query) && !strings.Contains(query, ownComment) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
+	if my, is := wrong.(*mysql.MyError); is && my.Code == erTableFunctionAlias {
+		wrong = s.tableWithoutAlias()
+	}
 	if wrong != nil {
 		return nil, nil, wrong
 	}

@@ -472,7 +472,10 @@ func (d *design) functional(n ast.ExprNode, index string) (*store.Column, error)
 	}
 	c := columnFor(fmt.Sprintf("!hidden!%d", d.nextColumn), e.typ)
 	c.Hidden, c.NotNull, c.Generated = true, false, text
+	cast, isCast := inner.(*ast.FuncCastExpr)
 	switch {
+	case isCast && cast.Tp.IsArray():
+		return nil, unsupported("indexes on the elements of a JSON array")
 	case c.Type == store.JSONType:
 		return nil, mysql.NewError(3753, "Cannot create a functional index on a function that returns a JSON or GEOMETRY value.")
 	case c.Type == store.Text, c.Type.IsText() && c.Length > 512:
@@ -697,6 +700,9 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool, j
 					c.name = p.table.Name + "." + c.column
 				}
 				return &mysql.MyError{Code: erConstraintFailed, State: "23000", Message: "CONSTRAINT `" + c.name + "` failed for " + quoteName(p.table.Schema) + "." + quoteName(p.table.Name)}
+			}
+			if c.called == "json_schema_valid" {
+				x.warn("Error", erSchemaFailed, x.unfit+".")
 			}
 			return mysql.NewError(erCheckViolated, "Check constraint '"+c.name+"' is violated.")
 		}

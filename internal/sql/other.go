@@ -41,7 +41,7 @@ func (c *collector) Enter(n ast.Node) (ast.Node, bool) {
 	case *ast.TableName:
 		c.tables = true
 	case *ast.FuncCallExpr:
-		c.tables = c.tables || x.Schema.O != "" || !isFunction(x.FnName.L) // perhaps a stored function
+		c.tables = c.tables || x.Schema.O != "" || !isFunction(x.FnName.L) || onlyInMariaDB(x.FnName.L) // perhaps a stored function
 	}
 	return n, false
 }
