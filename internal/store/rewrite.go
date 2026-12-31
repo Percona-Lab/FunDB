@@ -635,7 +635,7 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 		if err != nil {
 			return err
 		}
-		b.remove(w.new, row)
+		b.remove(from, row)
 	}
 	return nil
 }

@@ -30,7 +30,7 @@ var addressRows = []string{
 
 func TestAddressDefinitions(t *testing.T) {
 	for mode, shown := range map[store.Compat][]string{
-		store.MariaDB: {"`u` uuid NOT NULL DEFAULT uuid_v7()", "`a` inet6 DEFAULT '::1'", "`b` inet4 DEFAULT '10.0.0.1'", "`c` uuid DEFAULT cast(concat(_utf8mb4'0189d3c5-8f00-7abc-8def-0123456789a',`id`) as uuid)", "CHECK (`a` <> cast(_utf8mb4'::2' as inet6))"},
+		store.MariaDB: {"`u` uuid NOT NULL DEFAULT uuid_v7()", "`a` inet6 DEFAULT '::1'", "`b` inet4 DEFAULT '10.0.0.1'", "`c` uuid DEFAULT cast(concat('0189d3c5-8f00-7abc-8def-0123456789a',`id`) as uuid)", "CHECK (`a` <> cast('::2' as inet6))"},
 		store.MySQL97: {"`u` uuid NOT NULL DEFAULT (uuid_v7())", "`a` inet6 DEFAULT '::1'", "`b` inet4 DEFAULT '10.0.0.1'", "`c` uuid DEFAULT (cast(concat(_utf8mb4'0189d3c5-8f00-7abc-8def-0123456789a',`id`) as uuid))", "CHECK ((`a` <> cast(_utf8mb4'::2' as inet6)))"},
 	} {
 		addr, d := inMode(t, mode)

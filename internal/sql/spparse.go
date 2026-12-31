@@ -1225,9 +1225,7 @@ func (p *spParser) statementText() string {
 
 // free tells that the program is not run by a statement that uses tables, so that it can
 // send results and commit.
-func (p *spParser) free() bool {
-	return p.prog.kind == store.Procedure || p.prog.kind == "" || p.prog.kind == packageBody
-}
+func (p *spParser) free() bool { return p.prog.free() || p.prog.kind == packageBody }
 
 func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	l := &lexer{text: text, mode: p.s.modes.parser}
