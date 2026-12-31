@@ -213,11 +213,13 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 0 (default) for as many as memory allows |
 | `xa_detach_on_prepare` | `ON` by default, as in MySQL: a session can go on with other work after `XA PREPARE`. Not in `mariadb` mode |
 | `fundb_max_prepared_transactions` | global: how many [XA transactions](#xa-transactions) can be prepared at a time, 10,000 by default |
+| `js_lang.max_mem_size`, `js_lang.max_console_log_size` | global: bytes that a context of [JavaScript](#javascript) may have, 8 MB by default, and lines of its console, 1 MB by default |
+| `fundb_binlog_javascript` | global: `ON` puts routines in JavaScript into the binary log as they are, for [replicas](replication.md#what-arrives-on-mysql) that have the language |
 | `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
-| `max_statement_time` | the same in seconds, for all statements |
+| `max_statement_time` | the same in seconds, for all statements that read or change tables, and for a `CALL` as a whole |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
 | `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
 | `sql_log_bin` | `0`: replicas do not get what the session does |
@@ -375,6 +377,7 @@ What counts is the whole process, with FoundationDB's client and other libraries
 | Sorting, `GROUP BY`, `DISTINCT`, `UNION`, window functions, hash joins, derived tables, a cursor | the rows, groups or hash tables |
 | Open transactions | their changes and locks, see [large transactions](#large-transactions) |
 | Each connection | about 35 KB |
+| [JavaScript](#javascript) | from 1.3 MB per session that runs scripts, up to `js_lang.max_mem_size`. All contexts together get half of the server's memory at most |
 
 Nothing goes to disk, so a query that needs more than there is fails. It often helps to give it less to keep: `ORDER BY` with a `LIMIT` keeps only the first rows, `GROUP_CONCAT` only as much as `group_concat_max_len` lets through, and with an index in the order of `ORDER BY` or `GROUP BY` nothing has to be sorted.
 
@@ -482,6 +485,89 @@ SELECT xid, user, prepared, age_seconds, tables, `rows`, bytes FROM information_
 | [Backups](#backup-and-restore) | contain them. After restoring, finish or roll back what `XA RECOVER` lists |
 | `SET GLOBAL fundb_binlog = ON` or `COPY` | waits until none is prepared |
 | Others | pay nothing if XA is not in use. The first `XA START` of an instance switches it on for all servers, which takes some milliseconds and has transactions repeat that are about to commit. After 10 minutes without XA it is off again |
+
+## JavaScript
+
+Stored functions and procedures can be written in JavaScript (ECMAScript 2025):
+
+```sql
+CREATE FUNCTION slug(s VARCHAR(200)) RETURNS VARCHAR(200) DETERMINISTIC LANGUAGE JS AS $$
+  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+$$;
+SELECT slug('Crème brûlée, à la carte');    -- creme-brulee-a-la-carte
+```
+
+There are two forms, because Percona Server and MySQL Enterprise differ in how values are converted and in the texts of errors. Take the one that you know, or that your routines come from. They work in every [mode](compatibility.md).
+
+| | `LANGUAGE JS`, as in Percona Server 9.7 | `LANGUAGE JAVASCRIPT`, as in MySQL Enterprise 9.7 |
+|---|---|---|
+| `DATE`, `DATETIME`, `TIMESTAMP` | text | `Date` |
+| `BINARY`, `BLOB` | `DataView` | `Uint8Array` |
+| `BIGINT` | a number, or a `BigInt` if a number is not exact | a number, or text if a number is not exact |
+| `DECIMAL` | text | text |
+| `JSON` | the object | the object |
+| `VECTOR`, `SET` | `DataView`, text | `Float32Array`, `Set` |
+| `NULL` | `null` | `null` |
+| `await` | no, unless the routine has libraries | yes |
+| Error of a script | 6000, `Error: ...` | 6113, `JavaScript> Error: ...` |
+
+`OUT` and `INOUT` parameters are variables that the script sets. A string is a body too: `AS 'return a + 1'`. Bodies between `$$`, or between `$name$`, can contain quotes; clients send them only if they know them, as `mysql` 9 does.
+
+**Rights:** Creating and changing routines in JavaScript, and libraries, needs `CREATE_JS_ROUTINE` as well as `CREATE ROUTINE`; `GRANT CREATE_JS_ROUTINE ON *.* TO ...`. Using them needs `EXECUTE`. A script runs with the rights of its definer or its caller, by `SQL SECURITY`, and has no access to files, the network or the server's process.
+
+**Mark functions `DETERMINISTIC` if they are.** Then a query calls them on all cores. The planner measures how long calls take, and uses more cores when that is worth it.
+
+### SQL in procedures
+
+A procedure, in either form, can run statements in the transaction of its caller:
+
+```sql
+CREATE PROCEDURE archive(IN days INT, OUT moved INT) LANGUAGE JAVASCRIPT AS $$
+  const old = session.runSql('SELECT id FROM orders WHERE created < NOW() - INTERVAL ? DAY FOR UPDATE', [days]).fetchAll();
+  const insert = session.prepare('INSERT INTO orders_old SELECT * FROM orders WHERE id = ?');
+  for (const row of old) insert.bind(row.id).execute();
+  insert.deallocate();
+  moved = old.length;
+$$;
+```
+
+| | |
+|---|---|
+| `session.runSql(text, values, options)`, `session.sql(text, options).execute()`, `session.prepare(text)` with `bind`, `execute`, `deallocate` | statements |
+| `getColumns()`, `getColumnNames()`, `fetchOne()`, `fetchAll()`, `nextResult()`, `getAffectedItemsCount()`, `getAutoIncrementValue()`, `getWarnings()` | results |
+| `startTransaction()`, `commit()`, `rollback()`, `setSavepoint()`, `rollbackTo()`, `releaseSavepoint()` | transactions |
+| `session.name` | the user variable `@name` |
+| `session.getSchema(name)`, `getDefaultSchema()`, `getTable()`, `getFunction()`, `getProcedure()` | tables, and routines as functions of JavaScript |
+| option `passResultToClient: true` | sends the rows to the client, as a `SELECT` in a procedure does |
+| `new mysql.SqlError(state, text, number)` | an error for the caller, which a `HANDLER` can catch. A failed statement throws one with `errno` and `sqlState` |
+
+A function cannot run statements; it gets an error that says so. It can be called in triggers and views like one in SQL, but not in generated columns, defaults, `CHECK` and functional indexes, as in MySQL and Percona Server.
+
+### Libraries
+
+```sql
+CREATE LIBRARY shop.tax LANGUAGE JAVASCRIPT AS $$ export const rate = 0.19; export function gross(n) { return n * (1 + rate) } $$;
+CREATE FUNCTION shop.gross(n DOUBLE) RETURNS DOUBLE DETERMINISTIC LANGUAGE JAVASCRIPT USING (shop.tax AS t) AS $$ return t.gross(n) $$;
+```
+
+`ALTER LIBRARY` changes the comment, `ALTER FUNCTION ... USING (...)` the list, `SHOW CREATE LIBRARY`, `SHOW LIBRARY STATUS`, `information_schema.LIBRARIES` and `ROUTINE_LIBRARIES` show them. A library cannot import others. Replace one by dropping and creating it; the next call uses the new one.
+
+### Finding mistakes
+
+| Function | Shows |
+|---|---|
+| `JS_GET_LAST_ERROR()`, `JS_GET_LAST_ERROR_INFO()` | the last exception that nobody caught, and the same with its place and stack |
+| `JS_GET_CONSOLE_LOG()`, `JS_GET_CONSOLE_LOG_JSON()`, `JS_CLEAR_CONSOLE_LOG()` | what scripts of this session have written with `console.log` and its like |
+| `MLE_SESSION_STATE('stdout')`, `'stderr'`, `'stack_trace'`, `MLE_SESSION_RESET()` | the same in MySQL's way |
+| `JS_GET_MEMORY_USAGE_JSON()`, `SHOW GLOBAL STATUS LIKE 'Js_lang%'` | memory of the session's scripts; contexts, memory and calls of the server |
+
+### Limits
+
+* A context, which a session has for each account with whose rights its scripts run, may have `js_lang.max_mem_size`. A script that needs more fails with an error, and the context starts anew: what scripts left in `globalThis` is gone. All contexts of a server get half of its [memory](#memory) at most; after that, scripts fail with error 3170 until others are done.
+* `KILL`, `max_execution_time` and `max_statement_time` end a script within some milliseconds, also in the middle of a loop. Nothing else ends an endless loop, so set `max_statement_time` where users write scripts.
+* The engine has no compiler for hot loops, as MySQL and Percona Server have. It is fast with short functions and slow with long calculations: [numbers](architecture.md#javascript).
+* Dates of scripts are in UTC, whatever `time_zone` is.
+* The body is part of the definition, which has [100 kB](architecture.md#limits-and-where-they-come-from) at most. So has a library.
 
 ## Changing the cluster
 
@@ -1437,6 +1523,7 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1613, 1614 at `XA PREPARE` | the same as 1213: a conflict, or it took too long. The branch has been rolled back | run the whole transaction again |
 | 1397, "Unknown XID" | nothing is prepared under this XID: it has been finished, or never got that far | for a coordinator that finishes transactions, this counts as done |
 | 1205 for `ALTER TABLE` and `DROP TABLE` | a prepared [XA transaction](#forgotten-ones) has changed the table | finish it |
+| 6000, 6113 | an exception in a routine in [JavaScript](#finding-mistakes) that nobody caught | `SELECT JS_GET_LAST_ERROR_INFO()` in the same session shows the line |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
 | 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit |
 | 1197, "needs more than the ... bytes of memory" | the changes of one transaction need more [memory](#memory) than one may use | portions; more `-memory` or `-transaction-memory` |

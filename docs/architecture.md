@@ -787,7 +787,7 @@ flowchart LR
   the data need such exchanges; FunDB would need them only if several servers worked on one query.
 
 These run on one core: queries that lock rows, queries that can stop early at a `LIMIT` because an index has the
-right order, subqueries that run per row, and expressions whose order matters, such as stored functions and `@a := @a + 1`.
+right order, subqueries that run per row, and expressions whose order matters, such as stored functions, except deterministic ones in [JavaScript](#javascript), and `@a := @a + 1`.
 A transaction that has changed something reads through one client thread, because only that one sees the changes.
 
 ## Full-text search
@@ -949,6 +949,44 @@ Procedures, functions and triggers are parsed by FunDB, stored as text in the ca
 called. They run inside the server; each of their statements is planned like any other and
 keeps its plan. A function or trigger belongs to the statement that called it: if that has to run again,
 its effects on tables and variables are undone first. A result set of a procedure goes to the client at once.
+
+### JavaScript
+
+[Routines in JavaScript](operations.md#javascript) run in [QuickJS-ng](https://github.com/quickjs-ng/quickjs), compiled to WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) translates to machine code inside the server. Both are free (MIT, Apache 2.0) and need no C compiler.
+The WebAssembly file is part of the program, 1.1 MB.
+
+**Why this one.** The engine must not be able to harm the server, must stop when it is told to, must have a limit for its memory that the server can count, and should be fast. Measured on 12/31/2026, in microseconds per call on one core of a busy machine:
+
+| | QuickJS in wazero | goja | QuickJS translated to Go (`modernc.org/quickjs`) |
+|---|---:|---:|---:|
+| `return a + 1` | 0.16 | 0.19 | 2.3 |
+| a loop of 100,000 steps | 7,700 | 16,200 | 4,800 |
+| recursion, `fib(20)` | 1,570 | 2,000 | 1,400 |
+| three functions of strings | 10 | 8 | 8 |
+| `JSON.parse` and `stringify` | 8 | 5 | 7 |
+| Limit of memory | the instance's own | none | in the process |
+| A mistake in the engine | stays in the instance | is one in Go | can overwrite memory of the server |
+
+An engine in Go like goja shares the heap of the server, and nothing can say how much a script has of it, so one script could end the server. V8, which Percona Server has, needs C++ and a part of the process that is as large as FunDB.
+
+**Contexts.** An instance has its own memory, beginning with 1.3 MB, and takes about a millisecond to make. A session keeps one per account with whose rights its scripts run, so accounts never see each other's `globalThis`. The first script of a process costs 0.1 to 0.5 seconds, for the translation.
+Values go in and out as bytes in one buffer per call. The engine asks every some thousand steps whether to stop; loops within built-in functions of arrays and calculations with large integers count as well, for which QuickJS has a small patch.
+
+**All cores.** Workers of a [parallel query](#parallel-execution) call deterministic functions in contexts of their own, which are dropped after the statement. Whether a query becomes parallel depends on its cost, so the server measures one of 16 calls and remembers the average for each routine.
+
+**Speed** against Percona Server 9.7.4 on the same machine, 100,000 rows, seconds per query, median of 5 (12/31/2026, 16 cores, other work on them):
+
+| For each row | FunDB, deterministic | FunDB, one core | Percona Server | The same in SQL, FunDB | The same in SQL, Percona Server |
+|---|---:|---:|---:|---:|---:|
+| `return a + 1` | 0.05 | 0.18 | 0.41 | 0.66 | 0.20 |
+| three functions of strings | 0.06 | 0.36 | 0.57 | 1.10 | 0.31 |
+| `JSON.parse` and `stringify` | 0.14 | 1.1 | 0.68 | | |
+| a loop of 1,000 steps | 0.80 | over 5 | 2.2 | | |
+| `fib(20)`, for 2,000 rows only | 0.66 | 3.3 | 0.15 | | |
+
+Percona Server runs a query on one core. Calls are cheaper in FunDB, also than those of functions in SQL. Calculations take longer, because V8 compiles what runs often: `fib(20)` 20 times as long on one core.
+
+**The binary log** has routines in a comment that only FunDB reads. MySQL parses the text of every statement that it applies, so a comment on its own would be an empty query, and a `DO 0` before it makes it a statement without effect. `*/` in the body gets a backslash, which is taken out again.
 
 ## Accounts and privileges
 

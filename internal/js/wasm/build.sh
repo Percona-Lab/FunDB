@@ -19,7 +19,7 @@ if [ ! -f "$dir/quickjs.c" ]; then
     tar xzf "$dir/quickjs.tar.gz" -C "$dir" --strip-components=1
     patch -s -p1 -d "$dir" <"$here/quickjs.patch"
 fi
-docker run --rm --network none -v "$dir":/q:ro -v "$here/..":/w -w /w/wasm ghcr.io/webassembly/wasi-sdk:latest \
+docker run --rm --network none -v "$dir":/q:ro -v "$here/..":/w -w /w/wasm ghcr.io/webassembly/wasi-sdk@sha256:0a1e96c278f235f8c93ec53da49d3267c44dcea4125c956e438e56fbaf19304b \
     /opt/wasi-sdk/bin/clang --target=wasm32-wasip1 -mexec-model=reactor ${OPT:--O3} -DNDEBUG -D_GNU_SOURCE \
     -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_SIGNAL -funsigned-char -w $FLAGS \
     -I/q shim.c /q/quickjs.c /q/libregexp.c /q/libunicode.c /q/dtoa.c \

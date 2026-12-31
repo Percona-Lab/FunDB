@@ -95,6 +95,20 @@ The differences from 9.7 are small. In `mysql8.0`:
 * `XA PREPARE` cannot be a prepared statement, as in MySQL (1295).
 * In `mariadb` mode a session stays with its transaction after `XA PREPARE`, the format does not count when XIDs are compared, and `SHOW` works after `XA END`, as in MariaDB. Different is that transactions with temporary tables cannot be prepared, that `PREPARE p FROM 'XA ...'` is an error, and that formats go up to 2^64.
 
+## JavaScript
+
+[Routines in JavaScript](operations.md#javascript) are there in all modes, although MySQL 8.0 and MariaDB have none. `LANGUAGE JS` is compared with Percona Server 9.7.4-4, statement by statement. `LANGUAGE JAVASCRIPT` follows MySQL's manual only, because the server
+with it is not free: conversions, names and errors have not been compared with a real one. These things differ:
+
+* **Texts of errors from the engine**, for example of a syntax error, are those of QuickJS and not of V8 or GraalVM. Numbers and SQL states are the same. For a thrown value that is not an `Error`, there is no line.
+* `CREATE_JS_ROUTINE` is needed for both languages, for functions, procedures and libraries. MySQL has no such privilege.
+* SQL in scripts is for procedures only, as in MySQL, but works in `LANGUAGE JS` as well. Percona Server has no SQL in scripts.
+* What a script leaves in `globalThis` is there for the next one of the session with the same rights, as in Percona Server. MySQL gives each routine its own, new with every call. Calls within a script can be deeper than MySQL's 1,000.
+* Libraries in WebAssembly are an error (1235). The syntax of a library is checked when it is created.
+* A `BigInt` has up to 65,536 bits. There is no `Intl`; `toLocaleString()` and its like know no language.
+* `JS_GET_MEMORY_USAGE_JSON()` has the same fields, but for the engine used memory and reserved memory are one number.
+* Another language in `CREATE FUNCTION` is error 6002, as in Percona Server. MySQL without the component creates the routine with a warning, and fails when it is called.
+
 ## What FunDB lacks
 
 An unknown statement is an error in every mode, never a wrong result. Besides what FunDB

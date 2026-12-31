@@ -115,6 +115,13 @@ func TestScriptStopped(t *testing.T) {
 	}
 	fails(t, c, 3024, "SELECT /*+ MAX_EXECUTION_TIME(200) */ spin(1)")
 	fails(t, c, 3024, "SELECT /*+ MAX_EXECUTION_TIME(200) */ native()")
+	exec(t, c, "CREATE PROCEDURE turns() BEGIN DECLARE i INT DEFAULT 0; WHILE i >= 0 DO SET i = 1; END WHILE; END")
+	limited := session(t, c)
+	exec(t, limited, "SET max_statement_time = 0.2")
+	for _, q := range []string{"CALL spins()", "CALL turns()", "CALL waits()"} {
+		fails(t, limited, 3024, q)
+	}
+	want(t, c, []string{}, "SELECT * FROM t")
 	// A client that has gone.
 	x, err := sql.Open("mysql", strings.Replace(fmt.Sprintf("root:secret@tcp(%s)/%s", addr, t.Name()), "/", "/", 1))
 	if err != nil {

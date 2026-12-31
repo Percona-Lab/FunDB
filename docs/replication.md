@@ -162,6 +162,8 @@ keep the changes since a backup elsewhere.
   create, and its replication stops there. Create it with `sql_log_bin=0`.
 * A function that is neither `DETERMINISTIC` nor `NO SQL` is declared `READS SQL DATA` there, because MySQL demands one of them.
 * [Compressed columns](operations.md#compressed-columns) are normal columns there. Dictionaries stay in FunDB. A replica that is FunDB compresses with the same method, without a dictionary.
+* Routines and libraries in [JavaScript](operations.md#javascript) come as `DO 0 /*F! CREATE ... */`, which does nothing on MySQL and creates them in another FunDB. If the replica has the language, as Percona Server with `component_js_lang` does for `LANGUAGE JS`, `SET GLOBAL fundb_binlog_javascript = ON`
+  sends the statements as they are; without the language, replication would stop there. Rows that scripts have changed arrive in any case. A trigger that calls such a function cannot work on a MySQL without it, but it does not have to: row events do not run triggers.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
 * An [XA transaction](operations.md#xa-transactions) arrives as an ordinary one, when it is committed. What is only prepared is not in the log. If FunDB itself has replicated it from a source, the log has an empty transaction with the GTID of

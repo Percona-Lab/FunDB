@@ -59,6 +59,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
 * [Large transactions](docs/operations.md#large-transactions), if you turn them on: more changes than FoundationDB's 10 MB, which still appear all at once or not at all
 * [XA transactions](docs/operations.md#xa-transactions) over several databases, as in MySQL: what is prepared survives the death of clients and servers, and can be committed from any server
+* [JavaScript](docs/operations.md#javascript) in stored functions and procedures, as in Percona Server 9.7 (`LANGUAGE JS`) and MySQL Enterprise (`LANGUAGE JAVASCRIPT`), with SQL in procedures, and libraries. Functions run on all cores
 * [Compressed columns](docs/operations.md#compressed-columns) as in Percona Server and MariaDB, with dictionaries, by zlib, LZ4 or zstd
 * [Memory limits](docs/operations.md#memory): a server sets its own from the memory of the machine or container. When it runs short, single statements wait or fail, and the server goes on. Results of any size are sent while they are read
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
@@ -305,3 +306,5 @@ to run it and what still differs.
 ## License
 
 Apache License 2.0, the same as FoundationDB.
+
+`internal/js/js.wasm` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), compiled. It has the [MIT license](internal/js/wasm/LICENSE.quickjs).

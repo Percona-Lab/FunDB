@@ -658,6 +658,9 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 		s.bound = args
 		defer func() { s.bound = before }()
 	}
+	if _, isCall := st.node.(*ast.CallStmt); isCall && s.inner == nil {
+		defer s.limited(false, st.node)()
+	}
 	return s.other(st.node, binary)
 }
 
