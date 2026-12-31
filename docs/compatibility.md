@@ -162,13 +162,13 @@ come from MySQL 9.7.4, MySQL 8.0.46 and MariaDB 13.1.2, and with the
 [test suites of the three servers](../test/mtr/README.md), statement by statement. What the tests leave out, such as other character sets, is
 listed there.
 
-On 2026-12-30, with 30 seconds per test:
+On 2026-12-31, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 856 | 388 | 91.6% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 772 | 351 | 92.2% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.1% | 95.2% |
+| MySQL 9.7.4 in `mysql9.7` | 941 | 426 | 92.0% | 99.3% |
+| MySQL 8.0.46 in `mysql8.0` | 854 | 392 | 92.3% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 1,057 | 417 | 85.9% | 95.8% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
