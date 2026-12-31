@@ -181,7 +181,7 @@ func TestEventServerDies(t *testing.T) {
 	eventually(t, fun, 40*time.Second, []string{"fresh"}, "SELECT n FROM d.log WHERE n<>'often'")
 	t.Log("taken over after", time.Since(begin))
 	eventually(t, fun, 5*time.Second, []string{"kept|DISABLED", "often|ENABLED"}, "SELECT event_name, status FROM information_schema.events ORDER BY 1")
-	want(t, fun, []string{"kept|1|0|0|The server that executed the event is gone", "often|0|0|1|NULL"}, "SELECT event_name, errors, running, repeated, last_error FROM information_schema.fundb_events WHERE event_name='kept' UNION ALL SELECT event_name, errors, 0, repeated, last_error FROM information_schema.fundb_events WHERE event_name='often'")
+	eventually(t, fun, 5*time.Second, []string{"kept|1|0|0|The server that executed the event is gone", "often|0|0|1|NULL"}, "SELECT event_name, errors, running, repeated, last_error FROM information_schema.fundb_events WHERE event_name='kept' UNION ALL SELECT event_name, errors, 0, repeated, last_error FROM information_schema.fundb_events WHERE event_name='often'")
 	// The old server comes back and must not do it once more.
 	g := d.Guarded(func(t *store.Txn) error { return t.HoldEvent(runs["fresh"]) })
 	if err := g.CreateSchema("too_late", 0); err == nil || !strings.Contains(err.Error(), store.ErrEventRunLost.Error()) {

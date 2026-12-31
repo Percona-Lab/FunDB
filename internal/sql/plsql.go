@@ -1634,6 +1634,9 @@ func (s *scope) cursorAttribute(x *ast.FuncCallExpr) (*expr, error) {
 	}
 	out.deps |= perRow
 	out.eval = func(e *env) (store.Value, error) {
+		if e.frame == nil {
+			return store.Value{}, errTrial
+		}
 		c := e.frame.opened(e.session, ref)
 		switch {
 		case what == "ISOPEN":

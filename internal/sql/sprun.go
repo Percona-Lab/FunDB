@@ -1339,7 +1339,7 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 
 // errTrial stops trials, for example of the optimizer on sampled rows, which
 // must not have effects and have no transaction.
-var errTrial = errors.New("a stored function in a trial")
+var errTrial = errors.New("a variable or function of a stored program in a trial")
 
 // function runs a stored function whose first arguments are set.
 func (x *execution) function(def *store.Routine, f *spFrame, given int) (store.Value, error) {

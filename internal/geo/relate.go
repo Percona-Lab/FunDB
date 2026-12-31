@@ -161,6 +161,7 @@ func pointsRelate(r Relation, a, b *Shape) bool {
 			return false
 		}
 		in2, out2 := false, false
+		b.init()
 		for _, p := range b.dots {
 			if a.locate(p) == inside {
 				in2 = true

@@ -855,7 +855,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	note(temporary, "Using temporary")
 	note(sorted, "Using filesort")
 	note(join != "", join)
-	note(b.usesWorkers(at), "Using parallel workers")
+	note(b.usesWorkers(at) && access != "const" && access != "system", "Using parallel workers")
 	f.name, f.access, f.possible, f.rows, f.filtered = src.alias, access, possible, rows, filtered
 	f.where, f.covering, f.temporary, f.sorted, f.vector, f.join = where, p.keyOnly, temporary, sorted, byVector, join
 	f.parallel = b.usesWorkers(at)

@@ -710,8 +710,9 @@ func (r *running) closestRows(want uint64) (rows []store.Row, ok bool, err error
 		}
 		limit = min(limit, numberValue(v))
 	}
+	before, leap := -1, 1.0
 	for read := 0; read <= most; {
-		last := radius >= limit
+		last, start := radius >= limit, read
 		a := c.area
 		a.most = constant(store.FloatValue(min(radius, limit)))
 		p := &path{index: c.index, area: &a, used: map[*cond]bool{}}
@@ -773,6 +774,14 @@ func (r *running) closestRows(want uint64) (rows []store.Row, ok bool, err error
 		grow := 4.0
 		if n := len(rows); n > 0 {
 			grow = min(max(1.3*math.Sqrt(float64(want)/float64(n)), 1.5), 8)
+		}
+		// Nothing more in a larger area: the rest is far away, or there is none.
+		if got := read - start; got == before {
+			leap *= 8
+			leap *= leap
+			grow = leap
+		} else {
+			before, leap = got, 1
 		}
 		if radius *= grow; math.IsInf(radius, 0) {
 			break

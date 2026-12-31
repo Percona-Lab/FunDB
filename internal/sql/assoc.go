@@ -303,6 +303,9 @@ func (s *scope) element(x *ast.FuncCallExpr, slot int, t *spArrayType) (*expr, e
 		if err != nil {
 			return k, err
 		}
+		if e.frame == nil {
+			return store.Value{}, errTrial
+		}
 		entry, err := e.frame.entry(e.session, slot, name, t, k)
 		if err != nil {
 			return store.Value{}, err
@@ -368,6 +371,9 @@ func (s *scope) arrayMethod(name, method string, args []ast.ExprNode, slot int, 
 		out = variableType(t.key)
 	}
 	x := &expr{typ: out, src: -1, eval: func(e *env) (store.Value, error) {
+		if e.frame == nil {
+			return store.Value{}, errTrial
+		}
 		a := e.frame.array(slot)
 		at, exact := 0, false
 		if key != nil {

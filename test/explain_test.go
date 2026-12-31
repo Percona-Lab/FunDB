@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	fsql "github.com/Percona-Lab/FunDB/internal/sql"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -285,6 +286,9 @@ func TestExplainWrites(t *testing.T) {
 }
 
 func TestExplainMariaDB(t *testing.T) {
+	if fsql.ParallelCost == 0 {
+		t.Skip("all plans have parallel workers")
+	}
 	addr, db := inMode(t, store.MariaDB)
 	c := openAt(t, addr, db, true)
 	c.SetMaxOpenConns(1)
@@ -482,6 +486,30 @@ func TestExplainFunctions(t *testing.T) {
 	for _, q := range []string{"SELECT * FROM xf WHERE c1 = xf1()", "SELECT * FROM xfv WHERE c1 = xf1()", "SELECT * FROM (SELECT c1 + 1 AS c FROM xf) d WHERE c IN (xf1(), 7)"} {
 		for _, how := range []string{"EXPLAIN ", "EXPLAIN FORMAT=TREE ", "EXPLAIN ANALYZE ", ""} {
 			exec(t, c, how+q)
+		}
+	}
+}
+
+// TestFewerThanNearest looks for the nearest places where there are fewer than wanted: the
+// search must not go on with larger and larger areas.
+func TestFewerThanNearest(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "CREATE TABLE few (id INT PRIMARY KEY, kind INT, p POINT NOT NULL SRID 0, SPATIAL KEY p (p))")
+	exec(t, c, "INSERT INTO few WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<299) SELECT i, i%100, POINT(i%17, i%19) FROM n")
+	exec(t, c, "ANALYZE TABLE few")
+	asked := regexp.MustCompile(`Statement: .*requests=(\d+)`)
+	for _, x := range []struct {
+		change, where string
+		found         int
+	}{{"DO 1", "kind=5", 3}, {"DELETE FROM few WHERE id>3", "1=1", 4}, {"UPDATE few SET p=POINT(id*1e7, 1) WHERE id>1", "1=1", 4}, {"DELETE FROM few", "1=1", 0}} {
+		exec(t, c, x.change)
+		q := "SELECT id FROM few FORCE INDEX (p) WHERE " + x.where + " ORDER BY ST_Distance(p, POINT(3, 4)) LIMIT 10"
+		if got := rows(t, c, q); len(got) != x.found {
+			t.Errorf("%s: %v", q, got)
+		}
+		m := asked.FindStringSubmatch(strings.Join(rows(t, c, "EXPLAIN ANALYZE "+q), ""))
+		if m == nil || len(m[1]) > 3 {
+			t.Errorf("%s after %s: requests %v", q, x.change, m)
 		}
 	}
 }

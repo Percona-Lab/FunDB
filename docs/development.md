@@ -259,7 +259,7 @@ JavaScript, such as `console` and `session`. For a new release change the versio
 | Integration tests | `make test` | FoundationDB built |
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
 | Isolation also against MariaDB, and replication from it | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later with `--log-bin --binlog-format=ROW` |
-| Replication of compressed columns and of JavaScript from Percona Server | `PERCONA_DSN='root@tcp(127.0.0.1:3309)/'` | Percona Server 9.7, with `INSTALL COMPONENT 'file://component_js_lang'` |
+| Replication of compressed columns and of JavaScript from Percona Server | `PERCONA_DSN='root@tcp(127.0.0.1:3309)/'` | Percona Server 9.7, with the package `percona-server-js`, `INSTALL COMPONENT 'file://component_js_lang'` and `GRANT CREATE_JS_ROUTINE ON *.* TO root@'%'` |
 | Exports with DuckDB | `DUCKDB_LIBRARY=/path/libduckdb.so` along with any of these. It reads the Parquet files too | [DuckDB's library](operations.md#duckdb) |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
 | All reads through the history of long transactions | `FUNDB_TEST_LONG=1 make test`. Slow; tests that depend on the time of things can fail | |

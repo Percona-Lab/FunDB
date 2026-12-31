@@ -294,7 +294,7 @@ func (s *scope) alias(name string) (*expr, error) {
 
 // ofProgram returns the value of a variable of the program.
 func (s *scope) ofProgram(slot int) *expr {
-	return &expr{typ: variableType(s.names.column(slot)), src: -1, eval: func(e *env) (store.Value, error) { return *e.frame.value(slot), nil }}
+	return &expr{typ: variableType(s.names.column(slot)), src: -1, eval: inProgram(func(e *env) (store.Value, error) { return *e.frame.value(slot), nil })}
 }
 
 // local looks up a variable of the stored program that the statement is in, or
@@ -331,7 +331,7 @@ func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 	t := columnType(s.names.table.Columns[col])
 	stamp := s.names.table.Columns[col].Type == store.TimestampType
 	t.notNull = false
-	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) {
+	return &expr{typ: t, src: -1, eval: inProgram(func(e *env) (store.Value, error) {
 		row := e.frame.old
 		if isNew {
 			row = e.frame.new
@@ -340,7 +340,7 @@ func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 			return e.session.local(row[col]), nil
 		}
 		return row[col], nil
-	}}, nil
+	})}, nil
 }
 
 func (s *scope) column(n *ast.ColumnName) (*expr, error) {
@@ -1981,4 +1981,15 @@ func oddPairs(name string, n int) bool {
 		return n%2 == 0
 	}
 	return false
+}
+
+// inProgram is for what reads the variables of a stored program. There are none while the
+// program is parsed and the optimizer tries its conditions on sampled rows.
+func inProgram(eval func(*env) (store.Value, error)) func(*env) (store.Value, error) {
+	return func(e *env) (store.Value, error) {
+		if e.frame == nil {
+			return store.Value{}, errTrial
+		}
+		return eval(e)
+	}
 }
