@@ -45,7 +45,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		if d.Kind == store.SchemaAltered {
 			verb = "ALTER"
 		}
-		add(d.Schema, verb+" DATABASE "+quoteName(d.Schema)+" DEFAULT CHARACTER SET "+charsetName+" COLLATE "+d.Collation.InMySQL(), plain)
+		add(d.Schema, verb+" DATABASE "+quoteName(d.Schema)+" DEFAULT CHARACTER SET "+charsetName+" COLLATE "+loggedCollation(d.Collation), plain)
 	case store.SchemaDropped:
 		add(d.Schema, "DROP DATABASE "+quoteName(d.Schema), plain)
 	case store.TableCreated:
@@ -105,6 +105,14 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		}
 	}
 	return out
+}
+
+// loggedCollation names a collation so that MySQL, MariaDB and FunDB each read one that they have.
+func loggedCollation(c store.Collation) string {
+	if like := c.InMySQL(); like != c.String() {
+		return "/*!80000 " + like + " *//*M! " + c.String() + " */"
+	}
+	return c.String()
 }
 
 // inMySQL returns a session that shows definitions as MySQL does.
@@ -319,7 +327,7 @@ func tableChanges(oldText, newText string, old, new *store.Table) (out []string)
 	}
 	out = append(out, adds...)
 	if old.Collation != new.Collation {
-		out = append(out, "DEFAULT CHARACTER SET "+charsetName+" COLLATE "+new.Collation.InMySQL())
+		out = append(out, "DEFAULT CHARACTER SET "+charsetName+" COLLATE "+loggedCollation(new.Collation))
 	}
 	if old.Comment != new.Comment {
 		out = append(out, "COMMENT="+quoteText(new.Comment))

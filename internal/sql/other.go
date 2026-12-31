@@ -266,7 +266,7 @@ func (s *Session) createTableText(t *store.Table) string {
 				l += " CHARACTER SET " + charsetName
 			}
 			if c.Collation != t.Collation || c.Collation != store.IgnoreCase && !s.maria() {
-				l += " COLLATE " + c.Collation.String()
+				l += " COLLATE " + s.collationText(c.Collation)
 			}
 		}
 		if c.Generated != "" {
@@ -368,7 +368,14 @@ func (s *Session) createTableText(t *store.Table) string {
 		kind = "TEMPORARY TABLE "
 	}
 	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + t.Collation.String() + comment
+		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + s.collationText(t.Collation) + comment
+}
+
+func (s *Session) collationText(c store.Collation) string {
+	if s.logging {
+		return loggedCollation(c)
+	}
+	return c.String()
 }
 
 // ddlError maps storage DDL errors to MySQL ones.

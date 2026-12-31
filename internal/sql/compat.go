@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/charset"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -46,6 +47,16 @@ var compatDefaults = [...]map[string]store.Value{
 }
 
 func init() {
+	// The parser knows only MySQL's collations. MariaDB also takes these names without the character set.
+	for set, first := range map[string]int{"utf8mb3": 2048, "utf8mb4": 2304, "": 4096} {
+		for i, name := range []string{"ai_ci", "ai_cs", "as_ci", "as_cs", "nopad_ai_ci", "nopad_ai_cs", "nopad_as_ci", "nopad_as_cs"} {
+			c := &charset.Collation{ID: first + i, CharsetName: cmp.Or(set, charsetName), Name: "uca1400_" + name}
+			if set != "" {
+				c.Name = set + "_" + c.Name
+			}
+			charset.AddCollation(c)
+		}
+	}
 	for c, defaults := range compatDefaults {
 		if defaults != nil {
 			defaults["version"] = store.StringValue(versions[c])

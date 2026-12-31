@@ -353,7 +353,7 @@ func (s *Session) collationFor(name string) (store.Collation, bool) {
 	if own := s.defaultCollation(); accepted(name) && (own == store.IgnoreCase || name != collationName) {
 		return own, true
 	}
-	if s.maria() && strings.Contains(name, "uca1400") {
+	if strings.Contains(name, "uca1400") { // of MariaDB, also for what a MySQL mode takes over from there
 		name = strings.Replace(name, "utf8mb3_", "utf8mb4_", 1)
 		if !strings.HasPrefix(name, "utf8mb4_") {
 			name = "utf8mb4_" + name

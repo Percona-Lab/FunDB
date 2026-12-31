@@ -288,7 +288,7 @@ func (s *Session) LeaveDB() { s.useSchema("") }
 
 // handshakeCollations are the Unicode collations by the numbers that clients
 // use for them.
-var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8mb4_bin", 224: "utf8mb4_unicode_ci", 246: "utf8mb4_unicode_520_ci"}
+var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8mb4_bin", 224: "utf8mb4_unicode_ci", 246: "utf8mb4_unicode_520_ci", 2304: mariaCollation}
 
 // Close abandons the open transaction, if any.
 func (s *Session) Close() {
