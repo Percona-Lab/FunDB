@@ -26,6 +26,7 @@ const (
 type listing struct {
 	cols []sourceColumn
 	rows func(x *execution, used []bool) ([]store.Row, error)
+	like int // the column that LIKE is about
 }
 
 func textColumn(name string) sourceColumn {
@@ -86,8 +87,8 @@ func listed(vals ...any) store.Row {
 	return r
 }
 
-// list returns the rows of l that match the statement's LIKE, which is about the
-// first column, and its WHERE.
+// list returns the rows of l that match the statement's LIKE, which is about one
+// of the columns, and its WHERE.
 func (s *Session) list(l *listing, x *ast.ShowStmt, tx *store.Txn, binary bool) (*mysql.Result, error) {
 	src := &source{virtual: l.rows, cols: l.cols, used: make([]bool, len(l.cols))}
 	b := &block{sources: []*source{src}, order: []int{0}}
@@ -100,7 +101,7 @@ func (s *Session) list(l *listing, x *ast.ShowStmt, tx *store.Txn, binary bool) 
 		}
 		match := store.LikePattern(p.String(), '\\', store.IgnoreCase)
 		conds = append(conds, &cond{expr: &expr{typ: intType, deps: 1, src: -1, eval: func(e *env) (store.Value, error) {
-			return boolean(match(e.rows[0][0].String())), nil
+			return boolean(match(e.rows[0][l.like].String())), nil
 		}}})
 	}
 	if x.Where != nil && hasSubquery(x.Where) { // tables, too
@@ -174,11 +175,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 	case ast.ShowPlugins:
 		return s.list(fixed("Name Status Type Library License", nil), x, nil, binary)
 	case ast.ShowEvents:
-		if x.DBName == "" && s.schema == "" {
-			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
-		}
-		return s.list(fixed("Db Name Definer Time_zone Type Execute_at Interval_value Interval_field Starts Ends Status Originator# character_set_client collation_connection Database_Collation", nil).
-			rename(3, "Time zone").rename(5, "Execute at").rename(6, "Interval value").rename(7, "Interval field").rename(14, "Database Collation"), x, nil, binary)
+		return s.showEvents(x, binary)
 	case ast.ShowCharset:
 		return s.list(fixed("Charset Description Default_collation Maxlen#", []store.Row{
 			listed(charsetName, "UTF-8 Unicode", s.defaultCollation().String(), 4)}).rename(2, "Default collation"), x, nil, binary)
@@ -760,6 +757,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return dictionaryRows(c), nil
 	case "COMPRESSION_DICTIONARY_TABLES":
 		return s.session.dictionaryUses(c), nil
+	case "EVENTS":
+		return s.session.eventList(s.access, s.catalog.Shared())
+	case "FUNDB_EVENTS":
+		return s.session.eventRuns(s.access, s.catalog.Shared())
 	case "FUNDB_LOCK_WAITS":
 		return s.session.lockWaits()
 	case "PROCESSLIST":
@@ -964,7 +965,7 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed(emptyInformation[name], s.routineRows(c, catalog))
 	case "PARAMETERS":
 		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
-	case "EVENTS", "PARTITIONS", "PLUGINS":
+	case "PARTITIONS", "PLUGINS":
 		return fixed(emptyInformation[name], nil)
 	}
 	return nil
@@ -975,8 +976,8 @@ var emptyInformation = map[string]string{
 	"TRIGGERS": "TRIGGER_CATALOG TRIGGER_SCHEMA TRIGGER_NAME EVENT_MANIPULATION EVENT_OBJECT_CATALOG EVENT_OBJECT_SCHEMA EVENT_OBJECT_TABLE ACTION_ORDER# " +
 		"ACTION_CONDITION ACTION_STATEMENT ACTION_ORIENTATION ACTION_TIMING ACTION_REFERENCE_OLD_TABLE ACTION_REFERENCE_NEW_TABLE ACTION_REFERENCE_OLD_ROW " +
 		"ACTION_REFERENCE_NEW_ROW CREATED SQL_MODE DEFINER CHARACTER_SET_CLIENT COLLATION_CONNECTION DATABASE_COLLATION",
-	"EVENTS": "EVENT_CATALOG EVENT_SCHEMA EVENT_NAME DEFINER TIME_ZONE EVENT_BODY EVENT_DEFINITION EVENT_TYPE EXECUTE_AT INTERVAL_VALUE INTERVAL_FIELD SQL_MODE " +
-		"STARTS ENDS STATUS ON_COMPLETION CREATED LAST_ALTERED LAST_EXECUTED EVENT_COMMENT ORIGINATOR# CHARACTER_SET_CLIENT COLLATION_CONNECTION DATABASE_COLLATION",
+	"EVENTS": "EVENT_CATALOG EVENT_SCHEMA EVENT_NAME DEFINER TIME_ZONE EVENT_BODY EVENT_DEFINITION EVENT_TYPE EXECUTE_AT@ INTERVAL_VALUE INTERVAL_FIELD SQL_MODE " +
+		"STARTS@ ENDS@ STATUS ON_COMPLETION CREATED@ LAST_ALTERED@ LAST_EXECUTED@ EVENT_COMMENT ORIGINATOR# CHARACTER_SET_CLIENT COLLATION_CONNECTION DATABASE_COLLATION",
 	"ROUTINES": "SPECIFIC_NAME ROUTINE_CATALOG ROUTINE_SCHEMA ROUTINE_NAME ROUTINE_TYPE DATA_TYPE CHARACTER_MAXIMUM_LENGTH# CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# " +
 		"NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME COLLATION_NAME DTD_IDENTIFIER ROUTINE_BODY ROUTINE_DEFINITION EXTERNAL_NAME EXTERNAL_LANGUAGE " +
 		"PARAMETER_STYLE IS_DETERMINISTIC SQL_DATA_ACCESS SQL_PATH SECURITY_TYPE CREATED LAST_ALTERED SQL_MODE ROUTINE_COMMENT DEFINER CHARACTER_SET_CLIENT " +

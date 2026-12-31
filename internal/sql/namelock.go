@@ -114,7 +114,7 @@ func nameHolder(e *env, v store.Value) (store.NameOwner, error) {
 
 func (s *Session) nameOwner() store.NameOwner {
 	if s.owner.Session == "" {
-		s.owner = store.NameOwner{Session: rand.Text(), Connection: uint64(s.conn.ConnectionID())}
+		s.owner = store.NameOwner{Session: rand.Text(), Connection: s.id()}
 	}
 	return s.owner
 }

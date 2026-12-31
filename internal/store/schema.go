@@ -350,6 +350,7 @@ type Schema struct {
 
 	Tables   map[string]*Table   `json:"-"`
 	Routines map[string]*Routine `json:"-"` // see Catalog.Routine
+	Events   map[string]*Event   `json:"-"` // see Catalog.Event
 }
 
 // Catalog is an immutable snapshot of every schema, valid as long as own is the
@@ -404,6 +405,8 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "s", schema)                  schema marker
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
+//	(ks, "m", "n", schema, name)            event (JSON)
+//	(ks, "j", ...)                          when events are due, see event.go
 //	(ks, "m", "u", user, host)              account with its privileges (JSON)
 //	(ks, "m", "d", name)                    compression dictionary (JSON)
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)

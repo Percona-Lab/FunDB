@@ -305,10 +305,10 @@ func (g *Settings) EachKind(fn func(kind string, t *Tally)) {
 	}
 }
 
-// id is the connection's number, 0 without one.
+// id is the connection's number, or that of the execution of an event, else 0.
 func (s *Session) id() uint64 {
 	if s.conn == nil {
-		return 0
+		return s.eventID
 	}
 	return uint64(s.conn.ConnectionID())
 }

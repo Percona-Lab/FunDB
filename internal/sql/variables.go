@@ -60,8 +60,9 @@ type Settings struct {
 	// Accounts do so for the accounts of the instance.
 	Accounts *store.AccountMeters
 
-	log      *binlog.Log // see binlog
-	replicas sync.Map    // *Session to replicaHost
+	log      *binlog.Log  // see binlog
+	replicas sync.Map     // *Session to replicaHost
+	eventsAt atomic.Int64 // when events were last executed, in microseconds
 }
 
 // Sessions returns the sessions with a connection.
@@ -99,6 +100,9 @@ const bulkLoad = "fundb_bulk_load"
 const lockMode = "fundb_lock_mode"
 
 var lockModes = map[string]store.LockMode{"LOCAL": store.LockLocal, "OPTIMISTIC": store.LockOptimistic, "PESSIMISTIC": store.LockPessimistic}
+
+// eventScheduler turns the execution of events on, for all servers of the keyspace.
+const eventScheduler = "event_scheduler"
 
 // MaxAllowedPacket is the largest statement a client may send.
 const MaxAllowedPacket = 64 << 20
@@ -234,6 +238,7 @@ func init() {
 	fixed("enforce_gtid_consistency", str("ON"))
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
+	sysVars[eventScheduler] = &sysVar{value: store.StringValue("ON"), scope: 'g', one: []string{"OFF", "ON"}}
 	text(compatMode, store.MySQL97.String())
 	count(zipLevel, 6, 0, 9)
 	count(zipThreshold, 96, 1, math.MaxUint64)
@@ -366,6 +371,12 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "gtid_purged":
 		text, err := s.purgedGTIDs()
 		return store.StringValue(text), err
+	case eventScheduler:
+		on, err := s.db.EventsOn()
+		if on {
+			return store.StringValue("ON"), toMySQL(err)
+		}
+		return store.StringValue("OFF"), toMySQL(err)
 	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
 	case longTransactions, longHistory, largeTransactions, largeSize:
@@ -718,6 +729,8 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 		return s.setCompat(val.String())
 	case longTransactions, longHistory, largeTransactions, largeSize:
 		return s.setLong(name, val)
+	case eventScheduler:
+		return toMySQL(s.db.SwitchEvents(val.String() == "ON", nextRun))
 	case binlogMode:
 		return s.switchBinlog(strings.ToUpper(val.String()))
 	case "binlog_expire_logs_seconds":
@@ -797,7 +810,10 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 				return err
 			}
 		}
-		if s.autocommit = val.N != 0; s.autocommit {
+		if s.autocommit = val.N != 0; s.conn == nil {
+			return nil
+		}
+		if s.autocommit {
 			s.conn.SetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)
 		} else {
 			s.conn.UnsetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)

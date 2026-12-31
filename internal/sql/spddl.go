@@ -82,28 +82,22 @@ func (p *spParser) custom() *custom {
 	p.i = start + 1
 	switch {
 	case t.is("CREATE"):
-		definer := p.s.acting.name.String()
-		if p.accept("DEFINER", "=") {
-			if p.accept("CURRENT_USER") {
-				if p.accept("(") {
-					p.expect(")")
-				}
-			} else {
-				definer = p.accountName().String()
-			}
-		}
+		definer := p.definer()
 		kind := strings.ToUpper(p.next().text)
-		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
 			return nil
 		}
 		quiet := p.accept("IF", "NOT", "EXISTS")
+		if kind == eventKind {
+			return p.createEvent(definer, quiet)
+		}
 		if kind == "TRIGGER" {
 			return p.createTrigger(definer, quiet)
 		}
 		return p.createRoutine(kind, definer, quiet)
 	case t.is("DROP"):
 		kind := strings.ToUpper(p.next().text)
-		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
 			return nil
 		}
 		quiet := p.accept("IF", "EXISTS")
@@ -122,6 +116,10 @@ func (p *spParser) custom() *custom {
 	case t.is("ALTER"):
 		if c := p.alterView(); c != nil {
 			return c
+		}
+		definer := p.definer()
+		if p.accept(eventKind) {
+			return p.alterEvent(definer)
 		}
 		kind := strings.ToUpper(p.next().text)
 		if kind != store.Procedure && kind != store.Function {
@@ -165,7 +163,7 @@ func (p *spParser) custom() *custom {
 			return nil
 		}
 		kind := strings.ToUpper(p.next().text)
-		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
 			return nil
 		}
 		schema, name := p.qualified()
@@ -183,6 +181,23 @@ func (p *spParser) custom() *custom {
 		return c
 	}
 	return nil
+}
+
+// definer reads DEFINER = ..., without which it is whoever runs the statement.
+func (p *spParser) definer() string {
+	if !p.accept("DEFINER", "=") {
+		if p.s.invoker != "" {
+			return p.s.invoker
+		}
+		return p.s.acting.name.String()
+	}
+	if p.accept("CURRENT_USER") {
+		if p.accept("(") {
+			p.expect(")")
+		}
+		return p.s.acting.name.String()
+	}
+	return p.accountName().String()
 }
 
 func (p *spParser) end() {
@@ -578,6 +593,9 @@ func (p *spParser) checkRows(from int) {
 }
 
 func (s *Session) dropProgram(kind, schema, name string, quiet bool) (*mysql.Result, error) {
+	if kind == eventKind {
+		return s.dropEvent(schema, name, quiet)
+	}
 	c, err := s.catalog()
 	if err != nil {
 		return nil, err
@@ -640,6 +658,9 @@ func triggerText(t *store.Table, g *store.Trigger) string {
 }
 
 func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Result, error) {
+	if kind == eventKind {
+		return s.showCreateEvent(schema, name, binary)
+	}
 	c, err := s.catalog()
 	if err != nil {
 		return nil, err

@@ -1476,7 +1476,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		return info(textType, func(s *Session) store.Value { return store.StringValue(s.currentRoles()) })
 	case "connection_id":
 		return info(typ{kind: store.Uint, notNull: true}, func(s *Session) store.Value {
-			return store.UintValue(uint64(s.conn.ConnectionID()))
+			return store.UintValue(s.id())
 		})
 	case "last_insert_id":
 		if len(args) == 1 { // LAST_INSERT_ID(x) remembers x

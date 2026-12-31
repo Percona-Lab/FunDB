@@ -326,7 +326,7 @@ func (s *Session) mayExplain(access *rights, uses []*store.Table) error {
 // more, with the definitions that it has.
 func (s *Session) explainOther(x *explaining, format string, binary bool) (*mysql.Result, error) {
 	for _, o := range s.global.sessions.list() {
-		if uint64(o.conn.ConnectionID()) != x.id {
+		if o.id() != x.id {
 			continue
 		}
 		if o.login.Account != s.login.Account {

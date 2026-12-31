@@ -34,10 +34,12 @@ type Session struct {
 	unlogged bool
 	// source is the server_id of the server whose statements this replicates, or 0.
 	source uint32
-	conn   *server.Conn // nil during the handshake
-	port   string       // of the client
-	tls    *tls.Conn    // nil without TLS
-	parser modeParser
+	// invoker is whose rights a replicated statement needs that names no definer, or "".
+	invoker string
+	conn    *server.Conn // nil during the handshake
+	port    string       // of the client
+	tls     *tls.Conn    // nil without TLS
+	parser  modeParser
 
 	login      Login
 	acting     identity // whose rights count: those of the account or of a definer
@@ -58,6 +60,8 @@ type Session struct {
 	noWrites     bool           // the open transaction cannot
 	savepoints   []savepoint
 	locked       map[[2]string]bool // by LOCK TABLES; true for writing
+	eventID      uint64             // see id
+	event        *store.EventRun    // that it executes
 	lastInsertID uint64
 	gtidNext     string     // of SET gtid_next, unless it is AUTOMATIC
 	txn          *store.Txn // open explicit transaction
@@ -293,7 +297,7 @@ var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8m
 // Close abandons the open transaction, if any.
 func (s *Session) Close() {
 	s.signOut()
-	if s.conn != nil {
+	if s.id() != 0 {
 		s.global.sessions.remove(s)
 		s.global.replicas.Delete(s)
 	}

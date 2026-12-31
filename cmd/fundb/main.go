@@ -61,6 +61,7 @@ func run() error {
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
 	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")
 	slow := flag.Duration("slow-log", 0, "log statements that take longer than this, such as 500ms; the same as SET GLOBAL slow_query_log = ON and long_query_time (default off)")
+	events := flag.Bool("events", true, "execute the events of the keyspace along with the other servers that do so, if event_scheduler is ON")
 	txnLimit := flag.Int64("transaction-memory", 0, "bytes of memory that the changes of one transaction may need (default: half of -memory)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\nAll about the flags: https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md\n\n")
@@ -117,7 +118,7 @@ func run() error {
 	serverFor := func(db *store.DB) (*fundb.Server, error) {
 		s, err := fundb.New(db, *authPlugin, tlsConfig)
 		if err == nil {
-			s.Spool, s.DuckDB = *spool, *duckdb
+			s.Spool, s.DuckDB, s.NoEvents = *spool, *duckdb, !*events
 			if *storageHosts != "" {
 				s.StorageHosts = strings.Split(*storageHosts, ",")
 			}
@@ -173,7 +174,7 @@ func run() error {
 	}
 	done, tenantsDone := make(chan struct{}), make(chan struct{})
 	if *tenants != "" {
-		x := &fundb.Tenants{System: db, Host: host, New: serverFor, Address: l.Addr()}
+		x := &fundb.Tenants{System: db, Host: host, New: serverFor, Address: l.Addr(), NoEvents: !*events}
 		s.Tenants = x
 		if *tenants != "all" {
 			x.Only = strings.Split(*tenants, ",")

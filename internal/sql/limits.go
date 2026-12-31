@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -259,7 +260,7 @@ func (x *execution) tooLong(function string) store.Value {
 // sessions are the connections to this server.
 type sessions struct {
 	mu   sync.Mutex
-	byID map[uint32]*Session
+	byID map[uint64]*Session
 }
 
 // add returns how many sessions there are now.
@@ -267,9 +268,9 @@ func (l *sessions) add(s *Session) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.byID == nil {
-		l.byID = map[uint32]*Session{}
+		l.byID = map[uint64]*Session{}
 	}
-	l.byID[s.conn.ConnectionID()] = s
+	l.byID[s.id()] = s
 	return len(l.byID)
 }
 
@@ -290,7 +291,7 @@ func (l *sessions) each(fn func(*Session)) {
 func (l *sessions) remove(s *Session) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.byID, s.conn.ConnectionID())
+	delete(l.byID, s.id())
 }
 
 func (l *sessions) list() (out []*Session) {
@@ -299,7 +300,7 @@ func (l *sessions) list() (out []*Session) {
 	for _, s := range l.byID {
 		out = append(out, s)
 	}
-	slices.SortFunc(out, func(a, b *Session) int { return int(a.conn.ConnectionID()) - int(b.conn.ConnectionID()) })
+	slices.SortFunc(out, func(a, b *Session) int { return cmp.Compare(a.id(), b.id()) })
 	return out
 }
 
@@ -314,7 +315,7 @@ func (s *Session) kill(x *ast.KillStmt) (*mysql.Result, error) {
 		id = uint64(v.Float())
 	}
 	for _, o := range s.global.sessions.list() {
-		if uint64(o.conn.ConnectionID()) == id {
+		if o.id() == id {
 			if a, err := s.rights(); err != nil {
 				return nil, err
 			} else if o.login.Account != s.login.Account && a.needGlobal("", store.Super, "CONNECTION_ADMIN") != nil {
@@ -356,12 +357,19 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 			}
 			info = strings.TrimSpace(q)
 		}
-		rows = append(rows, listed(int(o.conn.ConnectionID()), o.login.User, o.address(), schema, command, seconds, state, info))
+		user := o.login.User
+		if o.event != nil { // as whoever it is executed
+			user, command = o.login.Account.User, "Connect"
+		}
+		rows = append(rows, listed(int(o.id()), user, o.address(), schema, command, seconds, state, info))
 	}
 	return rows
 }
 
 // address is where the client comes from, as SHOW PROCESSLIST tells it.
 func (s *Session) address() string {
+	if s.event != nil {
+		return s.login.Host
+	}
 	return s.login.Host + ":" + s.port
 }
