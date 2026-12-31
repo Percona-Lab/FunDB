@@ -82,7 +82,11 @@ func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uin
 	space := ix.Spatial.Space()
 	box, ok := space.StoredBox(row[ix.Columns[0]].S)
 	if !ok {
-		return append(ix.emptyKey(), packValues(nil, row, t.PrimaryKey)...), []byte{}, noPlace
+		v = []byte{}
+		if _, isPoint := geo.PointOf(row[ix.Columns[0]].S); isPoint { // not on the globe
+			v = geo.AppendBox(nil, box)
+		}
+		return append(ix.emptyKey(), packValues(nil, row, t.PrimaryKey)...), v, noPlace
 	}
 	cell := space.CellOf(box)
 	k = make(fdb.Key, 0, len(ix.prefix)+1+geo.CellSize+20)
@@ -91,7 +95,7 @@ func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uin
 	return k, geo.AppendBox(nil, box), cell.Level()
 }
 
-// emptyKey begins the entries of empty geometries.
+// emptyKey begins the entries of empty geometries, and of those with coordinates that do not exist.
 func (ix *Index) emptyKey() fdb.Key {
 	return append(append(slices.Clip(ix.prefix), entrySpace), bytes.Repeat([]byte{0xFF}, geo.CellSize)...)
 }

@@ -25,10 +25,16 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	collation := s.collation
 	add := func(schema, text string, modes uint64) {
 		id := 255
-		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName {
+		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName && !strings.Contains(c.Name, "uca1400") { // MySQL skips a statement with a number it does not know
 			id = c.ID
 		}
 		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000), Server: s.source})
+	}
+	called := func(text string) string {
+		if s.maria() {
+			return calledInMySQL(text)
+		}
+		return text
 	}
 	table := func(schema, name string) string { return quoteName(schema) + "." + quoteName(name) }
 	names := func(list [][2]string) string {
@@ -93,7 +99,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			add(d.Schema, "DROP "+r.Kind+" IF EXISTS "+quoteName(r.Name), plain)
 		}
 		if d.Kind == store.RoutineCreated {
-			add(d.Schema, routineText(&r), modeNumber(r.Mode))
+			add(d.Schema, called(routineText(&r)), modeNumber(r.Mode))
 		}
 	case store.TriggerCreated, store.TriggerDropped:
 		collation = d.Trigger.Collation
@@ -101,7 +107,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			add(d.Schema, "DROP TRIGGER IF EXISTS "+quoteName(d.Name), plain)
 		}
 		if d.Kind == store.TriggerCreated {
-			add(d.Schema, placedTriggerText(d.Old, d.Trigger), modeNumber(d.Trigger.Mode))
+			add(d.Schema, called(placedTriggerText(d.Old, d.Trigger)), modeNumber(d.Trigger.Mode))
 		}
 	}
 	return out

@@ -26,15 +26,21 @@ func (g *Geometry) planeBox() Box {
 	return b
 }
 
-// StoredBox returns the box of a stored geometry, ok is false if it is empty or no geometry.
+// StoredBox returns the box of a stored geometry, ok is false if it is empty, no geometry or not
+// on the globe.
 // On a plane and for a point, that takes no more than looking at the coordinates.
 func (s *Space) StoredBox(v string) (b Box, ok bool) {
 	if p, ok := PointOf(v); ok {
-		return Box{p.X, p.Y, p.X, p.Y}, true
+		return Box{p.X, p.Y, p.X, p.Y}, s.has(p)
 	}
 	if s.Geographic {
 		_, g, err := Parse(v)
 		if err != nil {
+			return b, false
+		}
+		inside := true
+		g.Each(func(p *Point) { inside = inside && s.has(*p) })
+		if !inside {
 			return b, false
 		}
 		return s.BoxOf(&g)
@@ -48,6 +54,11 @@ func (s *Space) StoredBox(v string) (b Box, ok bool) {
 		return b, false
 	}
 	return b, true
+}
+
+// has reports whether p is a place on the globe, as all points are on a plane.
+func (s *Space) has(p Point) bool {
+	return !s.Geographic || p.X > -2*s.quarter && p.X <= 2*s.quarter && p.Y >= -s.quarter && p.Y <= s.quarter
 }
 
 func (r *wkb) box(b *Box, depth int) bool {

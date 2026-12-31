@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -837,6 +838,9 @@ func geoSwap(c *geoCall) (store.Value, error) {
 	if err != nil {
 		return store.Value{}, err
 	}
+	if _, known := c.systemOf(g.srid); !known && !c.maria {
+		return store.Value{}, noSuchSystem(g.srid)
+	}
 	out := g.Clone()
 	out.Swap()
 	return geometryValue(g.srid, &out), nil
@@ -925,6 +929,13 @@ func geoSRID(c *geoCall) (store.Value, error) {
 		return store.Value{}, err
 	}
 	if len(c.args) == 1 {
+		if !c.maria {
+			if sys, known := c.systemOf(g.srid); !known {
+				c.env.warn("Warning", 3519, fmt.Sprintf("There's no spatial reference system with SRID %d.", g.srid))
+			} else if err := c.fits(sys, &g.Geometry); err != nil {
+				return store.Value{}, err
+			}
+		}
 		return store.UintValue(uint64(g.srid)), nil
 	}
 	srid, sys, err := c.system(1)
@@ -1133,6 +1144,9 @@ func geoHash(c *geoCall) (store.Value, error) {
 			return store.Value{}, mysql.NewError(erArgumentType, "Incorrect type for argument point in function "+c.name+".")
 		}
 		if !c.maria && g.srid != 0 && g.srid != 4326 {
+			if _, known := c.systemOf(g.srid); !known {
+				return store.Value{}, noSuchSystem(g.srid)
+			}
 			return store.Value{}, stated(3682, "22S00", "Function "+c.name+" is only defined for SRID 0 and SRID 4326.")
 		}
 		if err := c.located(0, g); err != nil {

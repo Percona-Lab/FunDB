@@ -564,3 +564,61 @@ error 1821
 > SELECT CAST(x'0102030405F0F0F0F0F0F0F0F0' AS CHAR)
   CAST(x'0102030405F0F0F0F0F0F0F0F0' AS CHAR)
   "\x01\x02\x03\x04\x05"
+> create table k1 (id int primary key, p point, g geometry ref_system_id=101, l linestring not null, index (p), key gg (g(30)), key (l), spatial index s (l))
+error 1064
+> show create table k1
+error 1146
+> show index from k1
+error 1146
+> insert into k1 values (1,point(1,2),point(3,4),linestring(point(1,1),point(2,2))),(2,point(5,6),null,linestring(point(1,1),point(2,2))),(3,null,point(3,4),linestring(point(1,1),point(2,3)))
+error 1146
+> select id, st_astext(p) from k1 where p = point(1,2)
+error 1146
+> select id from k1 where p is null
+error 1146
+> select id from k1 force index (gg) where g = point(3,4) order by id
+error 1146
+> select id from k1 where p in (point(1,2),point(5,6)) order by id
+error 1146
+> select id from k1 where l = linestring(point(1,1),point(2,2)) order by id
+error 1146
+> select a.id, b.id from k1 a join k1 b on a.p = b.p order by a.id
+error 1146
+> update k1 set p = point(7,7) where p = point(1,2)
+error 1146
+> select id from k1 where p = point(7,7)
+error 1146
+> delete from k1 where p = point(5,6)
+error 1146
+> select id from k1 order by id
+error 1146
+> create table k2 (p point not null, primary key (p))
+error 3728
+> show create table k2
+error 1146
+> insert into k2 values (point(1,1))
+error 1146
+> insert into k2 values (point(1,1))
+error 1146
+> insert into k2 values (point(1,2))
+error 1146
+> select st_astext(p) from k2 where p = point(1,2)
+error 1146
+> create table k3 (id int, b linestring not null, unique key b (b(40)))
+error 1089
+> insert into k3 values (1, linestring(point(1,1),point(2,2)))
+error 1146
+> insert into k3 values (2, linestring(point(1,1),point(2,3)))
+error 1146
+> insert into k3 values (3, linestring(point(1,1),point(2,3)))
+error 1146
+> create table k4 (a geometry, b int default srid(a), c int default (srid(a)), d int default st_srid(a), e varchar(5) collate utf8mb4_uca1400_ai_ci)
+error 1064
+> insert into k4 (a, e) values (geomfromtext('point(1 1)', 7), 'a ')
+error 1146
+> select b, c, d, e = 'A' from k4
+error 1146
+> alter table k4 default collate utf8mb4_uca1400_ai_ci, modify e varchar(6) collate uca1400_ai_ci
+error 1273
+> drop table k1, k2, k3, k4
+error 1051

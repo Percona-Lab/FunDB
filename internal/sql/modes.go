@@ -134,9 +134,6 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	if err != nil && c.Type.IsFloat() && v.IsText() {
 		err = x.session.noFloat(c, v, row, err)
 	}
-	if err == nil && c.Type == store.GeometryType {
-		err = x.checkSystem(c, out)
-	}
 	if err == nil && c.Type == store.TimestampType {
 		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
 			err = incorrect("datetime", c, v, row)

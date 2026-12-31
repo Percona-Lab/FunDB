@@ -25,21 +25,24 @@ var mariaPlaces = []string{
 	"CREATE TABLE names (a VARCHAR(20), b VARCHAR(20) COLLATE utf8mb4_bin, c ENUM('x','y'), UNIQUE KEY (a))", "INSERT INTO names VALUES ('a','b','x')",
 	"ALTER TABLE names ADD d VARCHAR(10) COLLATE utf8mb4_bin, MODIFY b TEXT", "ALTER TABLE names CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, ADD KEY (d)",
 	"ALTER TABLE names DEFAULT COLLATE utf8mb4_uca1400_ai_ci, ADD e VARCHAR(9)",
-	"CREATE VIEW near AS SELECT id, AsText(g) t, X(p) x, ST_Distance(g,GeomFromText('POINT(1 1)')) d, NumGeometries(c) n FROM places",
+	"CREATE VIEW near AS SELECT id, AsText(l) t, X(p) x, ST_Distance(g,GeomFromText('POINT(1 1)')) d, NumGeometries(c) n FROM places",
 	"CREATE FUNCTION far(a POINT) RETURNS DOUBLE DETERMINISTIC RETURN GLength(LineString(a,Point(0,0)))",
 	"CREATE TRIGGER moved BEFORE INSERT ON plain FOR EACH ROW SET NEW.g=Centroid(Envelope(NEW.g))", "INSERT INTO plain VALUES (4,GeomFromText('LINESTRING(0 0,4 2)'))",
 }
 
 // samePlaces compares what two servers have after mariaPlaces.
-func samePlaces(t *testing.T, a, b *sql.DB, schema string) {
+func samePlaces(t *testing.T, a, b *sql.DB, schema string, definitions bool) {
 	t.Helper()
-	for _, q := range []string{
-		"SELECT id, ST_AsText(g), ST_SRID(g), ST_AsText(p), n, ST_AsText(l), ST_AsText(c) FROM #.places ORDER BY id", "SELECT id, ST_AsText(g), ST_SRID(g) FROM #.plain ORDER BY id",
-		"SELECT id, t, x, n FROM #.near ORDER BY id", "SELECT #.far(POINT(3,4))", "SELECT id FROM #.places WHERE p=POINT(7,7) ORDER BY id",
-		"SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema='#' AND table_name IN ('plain','places') ORDER BY 1, ordinal_position",
-		"SELECT * FROM #.names", "SELECT column_name, REPLACE(collation_name,'uca1400','0900') FROM information_schema.columns WHERE table_schema='#' AND table_name='names' ORDER BY ordinal_position",
+	for i, q := range []string{
 		"SELECT table_name, index_name, index_type FROM information_schema.statistics WHERE table_schema='#' AND table_name IN ('plain','places') ORDER BY 1, 2",
+		"SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema='#' AND table_name IN ('plain','places') ORDER BY 1, ordinal_position",
+		"SELECT id, HEX(g), HEX(p), n, HEX(l), HEX(c) FROM #.places ORDER BY id", "SELECT id, HEX(g) FROM #.plain ORDER BY id",
+		"SELECT id, t, x, n FROM #.near ORDER BY id", "SELECT #.far(POINT(3,4))", "SELECT id FROM #.places WHERE p=POINT(7,7) ORDER BY id",
+		"SELECT * FROM #.names", "SELECT column_name, REPLACE(collation_name,'uca1400','0900') FROM information_schema.columns WHERE table_schema='#' AND table_name='names' ORDER BY ordinal_position",
 	} {
+		if i < 2 && !definitions {
+			continue // GEOMETRYCOLLECTION is another type in MySQL, and keys on geometries are always spatial there
+		}
 		q = strings.ReplaceAll(q, "#", schema)
 		want(t, b, rows(t, a, q), q)
 	}
@@ -91,7 +94,7 @@ func TestPlacesFromMariaDB(t *testing.T) {
 				exec(t, d, q)
 			}
 			caughtUp(t, d, fun, schema)
-			samePlaces(t, d, fun, schema)
+			samePlaces(t, d, fun, schema, mode == "mariadb")
 		})
 	}
 }
@@ -138,12 +141,12 @@ func TestPlacesToReplicas(t *testing.T) {
 	}
 	for _, my := range servers {
 		upToDate(t, fun, my)
-		samePlaces(t, fun, my, "d")
+		samePlaces(t, fun, my, "d", false)
 		exec(t, my, "STOP REPLICA")
 	}
 	if maria != nil {
 		caughtUp(t, fun, maria, "d")
-		samePlaces(t, fun, maria, "d")
+		samePlaces(t, fun, maria, "d", false)
 		exec(t, maria, "STOP SLAVE")
 	}
 }

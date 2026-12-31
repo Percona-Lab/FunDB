@@ -649,29 +649,3 @@ func cutText(s string, n int) string {
 	}
 	return s
 }
-
-// checkSystem looks whether the SRID of a new value exists and its coordinates are in range.
-func (x *execution) checkSystem(c *store.Column, v store.Value) error {
-	if c.Type != store.GeometryType || c.Exact || v.IsNull() {
-		return nil
-	}
-	srid := geo.SRID(v.S)
-	if srid == 0 {
-		return nil
-	}
-	none := cannotGetGeometry()
-	sys, ok := systemOf(x.session.systems(), srid)
-	if !ok {
-		return none
-	}
-	if sys.Geographic {
-		_, g, err := geo.Parse(v.S)
-		if err != nil {
-			return none
-		}
-		if lon, lat := sys.outside(&g); lon != nil || lat != nil {
-			return none
-		}
-	}
-	return nil
-}

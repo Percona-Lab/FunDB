@@ -134,14 +134,13 @@ var namesInMySQL = map[string]string{}
 func calledInMySQL(text string) string {
 	var cuts []cut
 	l := &lexer{text: text}
-	last := token{}
-	for t := l.next(); t.kind != 0; t = l.next() {
-		if t.kind == 'c' && t.text == "(" && last.kind == 'w' {
+	var last, before token
+	for t := l.next(); t.kind != 0; before, last, t = last, t, l.next() {
+		if t.kind == 'c' && t.text == "(" && last.kind == 'w' && before.text != "." && !before.isOne("FUNCTION", "PROCEDURE", "CALL", "INTO", "TABLE", "EXISTS", "KEY", "INDEX") {
 			if name := namesInMySQL[strings.ToLower(last.text)]; name != "" {
 				cuts = append(cuts, cut{last.at, last.at + len(last.text), name})
 			}
 		}
-		last = t
 	}
 	for _, c := range slices.Backward(cuts) {
 		text = text[:c.from] + c.text + text[c.to:]

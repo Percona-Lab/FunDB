@@ -22,7 +22,7 @@ import (
 )
 
 var record = flag.Bool("record", false, "rewrite the expected results of TestScripts with those of the server at MYSQL_DSN")
-var relist = flag.Bool("known", false, "rewrite the list of the statements that TestScriptsMariaDB lets differ")
+var relist = flag.Bool("known", false, "rewrite the lists of the statements that TestScripts lets differ")
 
 // inMode returns a server for an instance in a compatibility mode.
 var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
@@ -68,9 +68,10 @@ func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 // TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the
 // outcome is not that of MySQL 9.7, it is in a file with the mode in its name.
 // MariaDB does not have all that MySQL has and the other way round, and FunDB
-// offers both in all modes. The statements that therefore have another outcome
-// than in MariaDB are in testdata/known.mariadb: the test fails when another one
-// joins them, and when one of them no longer belongs there.
+// offers both in all modes. The statements that therefore have another outcome,
+// and those with a geometry that is the same but begins at another point, are in
+// testdata/known.*: the test fails when another one joins them, and when one of
+// them no longer belongs there.
 func TestScriptsMySQL80(t *testing.T) { testScripts(t, store.MySQL80) }
 
 func TestScriptsMariaDB(t *testing.T) { testScripts(t, store.MariaDB) }

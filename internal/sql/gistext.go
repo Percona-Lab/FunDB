@@ -145,7 +145,8 @@ func (c *geoCall) outward() (*geo.Geometry, error) {
 	if !c.maria {
 		var known bool
 		if sys, known = c.systemOf(g.srid); !known {
-			return nil, noSuchSystem(g.srid)
+			sys = noSystem
+			c.env.warn("Warning", 3565, fmt.Sprintf("There's no spatial reference system with SRID %d. The axis order is unknown.", g.srid))
 		}
 	}
 	swap, err := c.swaps(1, sys)
@@ -313,8 +314,13 @@ func geoAsJSON(c *geoCall) (store.Value, error) {
 		}
 		return store.Value{}, err
 	}
-	if err := c.located(0, g); err != nil {
-		return store.Value{}, err
+	organization, id := "EPSG", g.srid // what MySQL says of a system that does not exist
+	if !c.maria {
+		if sys, known := c.systemOf(g.srid); known && sys.Organization != "" {
+			organization, id = sys.Organization, sys.OrganizationID
+		} else if known {
+			organization = "MySQL"
+		}
 	}
 	digits, options := int64(math.MaxInt64), int64(0)
 	if len(c.args) > 1 {
@@ -335,10 +341,6 @@ func geoAsJSON(c *geoCall) (store.Value, error) {
 	if c.maria {
 		w.number = mariaNumber
 	} else if g.srid != 0 && options&(jsonShortCRS|jsonLongCRS) != 0 {
-		organization, id := "MySQL", g.srid
-		if g.sys.Organization != "" {
-			organization, id = g.sys.Organization, g.sys.OrganizationID
-		}
 		crs = organization + ":" + strconv.FormatUint(uint64(id), 10)
 		if options&jsonLongCRS != 0 {
 			crs = "urn:ogc:def:crs:" + organization + "::" + strconv.FormatUint(uint64(id), 10)

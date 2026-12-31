@@ -528,6 +528,9 @@ func (a *applier) define(schema, text string, e *replication.QueryEvent) error {
 	if err := a.settingsOf(e.StatusVars); err != nil {
 		return applyError{err}
 	}
+	if a.flavor == mysql.MariaDBFlavor && !s.maria() {
+		text = calledInMySQL(text)
+	}
 	for try := 1; ; try++ {
 		_, err := s.HandleQuery(text)
 		var my *mysql.MyError
