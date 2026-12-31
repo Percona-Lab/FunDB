@@ -1,179 +1,179 @@
 # part, check, right, of, speed on the machine it ran on; written by run.sh -accept
 ch	CH-benCHmark queries	1	1
-ch	CH-benCHmark queries: c1	1	1	42.6 ms
-ch	CH-benCHmark queries: c10	1	1	180.7 ms
-ch	CH-benCHmark queries: c11	1	1	108.0 ms
-ch	CH-benCHmark queries: c12	1	1	56.8 ms
-ch	CH-benCHmark queries: c13	1	1	17.9 ms
-ch	CH-benCHmark queries: c14	1	1	90.5 ms
-ch	CH-benCHmark queries: c15	1	1	162.3 ms
-ch	CH-benCHmark queries: c16	1	1	215.9 ms
-ch	CH-benCHmark queries: c17	1	1	97.5 ms
-ch	CH-benCHmark queries: c18	1	1	149.9 ms
-ch	CH-benCHmark queries: c19	1	1	87.5 ms
-ch	CH-benCHmark queries: c2	1	1	166.0 ms
-ch	CH-benCHmark queries: c20	1	1	120.2 ms
-ch	CH-benCHmark queries: c21	1	1	105.4 ms
-ch	CH-benCHmark queries: c22	1	1	52.4 ms
-ch	CH-benCHmark queries: c3	1	1	40.2 ms
-ch	CH-benCHmark queries: c4	1	1	258.5 ms
-ch	CH-benCHmark queries: c5	1	1	215.1 ms
-ch	CH-benCHmark queries: c6	1	1	44.3 ms
-ch	CH-benCHmark queries: c7	1	1	160.9 ms
-ch	CH-benCHmark queries: c8	1	1	73.1 ms
-ch	CH-benCHmark queries: c9	1	1	74.1 ms
+ch	CH-benCHmark queries: c1	1	1	45.3 ms
+ch	CH-benCHmark queries: c10	1	1	158.5 ms
+ch	CH-benCHmark queries: c11	1	1	88.0 ms
+ch	CH-benCHmark queries: c12	1	1	51.5 ms
+ch	CH-benCHmark queries: c13	1	1	14.7 ms
+ch	CH-benCHmark queries: c14	1	1	83.1 ms
+ch	CH-benCHmark queries: c15	1	1	173.5 ms
+ch	CH-benCHmark queries: c16	1	1	210.0 ms
+ch	CH-benCHmark queries: c17	1	1	94.9 ms
+ch	CH-benCHmark queries: c18	1	1	152.8 ms
+ch	CH-benCHmark queries: c19	1	1	83.5 ms
+ch	CH-benCHmark queries: c2	1	1	144.9 ms
+ch	CH-benCHmark queries: c20	1	1	114.3 ms
+ch	CH-benCHmark queries: c21	1	1	101.8 ms
+ch	CH-benCHmark queries: c22	1	1	45.7 ms
+ch	CH-benCHmark queries: c3	1	1	50.3 ms
+ch	CH-benCHmark queries: c4	1	1	250.5 ms
+ch	CH-benCHmark queries: c5	1	1	199.7 ms
+ch	CH-benCHmark queries: c6	1	1	54.3 ms
+ch	CH-benCHmark queries: c7	1	1	149.6 ms
+ch	CH-benCHmark queries: c8	1	1	77.1 ms
+ch	CH-benCHmark queries: c9	1	1	71.7 ms
 ch	go-tpc ch prepare	1	1	1 warehouse
 ds	TPC-DS queries	1	1
-ds	TPC-DS queries: ds1	1	1	136.8 ms
-ds	TPC-DS queries: ds10	1	1	58.3 ms
-ds	TPC-DS queries: ds11	1	1	133.5 ms
-ds	TPC-DS queries: ds12	1	1	13.5 ms
-ds	TPC-DS queries: ds13	1	1	15.2 ms
-ds	TPC-DS queries: ds14	1	1	373.3 ms
-ds	TPC-DS queries: ds14_1	1	1	390.8 ms
-ds	TPC-DS queries: ds15	1	1	22.8 ms
-ds	TPC-DS queries: ds16	1	1	14.6 ms
-ds	TPC-DS queries: ds17	1	1	18.5 ms
-ds	TPC-DS queries: ds18	1	1	21.9 ms
-ds	TPC-DS queries: ds19	1	1	5.2 ms
-ds	TPC-DS queries: ds2	1	1	294.8 ms
-ds	TPC-DS queries: ds20	1	1	18.5 ms
-ds	TPC-DS queries: ds21	1	1	22.4 ms
-ds	TPC-DS queries: ds22	1	1	36.0 ms
-ds	TPC-DS queries: ds23	1	1	90.6 ms
-ds	TPC-DS queries: ds23_1	1	1	137.1 ms
-ds	TPC-DS queries: ds24	1	1	2.9 ms
+ds	TPC-DS queries: ds1	1	1	36.6 ms
+ds	TPC-DS queries: ds10	1	1	47.9 ms
+ds	TPC-DS queries: ds11	1	1	76.6 ms
+ds	TPC-DS queries: ds12	1	1	13.2 ms
+ds	TPC-DS queries: ds13	1	1	14.5 ms
+ds	TPC-DS queries: ds14	1	1	314.5 ms
+ds	TPC-DS queries: ds14_1	1	1	322.3 ms
+ds	TPC-DS queries: ds15	1	1	20.3 ms
+ds	TPC-DS queries: ds16	1	1	13.5 ms
+ds	TPC-DS queries: ds17	1	1	19.2 ms
+ds	TPC-DS queries: ds18	1	1	20.8 ms
+ds	TPC-DS queries: ds19	1	1	4.9 ms
+ds	TPC-DS queries: ds2	1	1	298.3 ms
+ds	TPC-DS queries: ds20	1	1	14.7 ms
+ds	TPC-DS queries: ds21	1	1	21.2 ms
+ds	TPC-DS queries: ds22	1	1	45.4 ms
+ds	TPC-DS queries: ds23	1	1	57.7 ms
+ds	TPC-DS queries: ds23_1	1	1	92.6 ms
+ds	TPC-DS queries: ds24	1	1	2.8 ms
 ds	TPC-DS queries: ds24_1	1	1	2.0 ms
-ds	TPC-DS queries: ds25	1	1	15.9 ms
-ds	TPC-DS queries: ds26	1	1	17.5 ms
-ds	TPC-DS queries: ds27	1	1	17.8 ms
-ds	TPC-DS queries: ds28	1	1	44.6 ms
-ds	TPC-DS queries: ds29	1	1	15.2 ms
-ds	TPC-DS queries: ds3	1	1	11.6 ms
-ds	TPC-DS queries: ds30	1	1	9.5 ms
-ds	TPC-DS queries: ds31	1	1	26.1 ms
-ds	TPC-DS queries: ds32	1	1	3.4 ms
-ds	TPC-DS queries: ds33	1	1	25.9 ms
-ds	TPC-DS queries: ds34	1	1	22.7 ms
-ds	TPC-DS queries: ds35	1	1	142.2 ms
+ds	TPC-DS queries: ds25	1	1	14.0 ms
+ds	TPC-DS queries: ds26	1	1	10.7 ms
+ds	TPC-DS queries: ds27	1	1	18.2 ms
+ds	TPC-DS queries: ds28	1	1	39.9 ms
+ds	TPC-DS queries: ds29	1	1	15.3 ms
+ds	TPC-DS queries: ds3	1	1	11.3 ms
+ds	TPC-DS queries: ds30	1	1	9.6 ms
+ds	TPC-DS queries: ds31	1	1	19.2 ms
+ds	TPC-DS queries: ds32	1	1	3.7 ms
+ds	TPC-DS queries: ds33	1	1	26.3 ms
+ds	TPC-DS queries: ds34	1	1	20.4 ms
+ds	TPC-DS queries: ds35	1	1	133.4 ms
 ds	TPC-DS queries: ds36	1	1	41.5 ms
 ds	TPC-DS queries: ds37	1	1	5.5 ms
-ds	TPC-DS queries: ds38	1	1	128.2 ms
-ds	TPC-DS queries: ds39	1	1	50.9 ms
-ds	TPC-DS queries: ds39_1	1	1	28.2 ms
-ds	TPC-DS queries: ds4	1	1	116.6 ms
-ds	TPC-DS queries: ds40	1	1	9.4 ms
-ds	TPC-DS queries: ds41	1	1	1.9 ms
-ds	TPC-DS queries: ds42	1	1	4.2 ms
-ds	TPC-DS queries: ds43	1	1	34.8 ms
-ds	TPC-DS queries: ds44	1	1	10.0 ms
-ds	TPC-DS queries: ds45	1	1	16.7 ms
-ds	TPC-DS queries: ds46	1	1	44.6 ms
-ds	TPC-DS queries: ds47	1	1	40.8 ms
-ds	TPC-DS queries: ds48	1	1	15.7 ms
-ds	TPC-DS queries: ds49	1	1	110.9 ms
-ds	TPC-DS queries: ds5	1	1	503.7 ms
-ds	TPC-DS queries: ds50	1	1	16.9 ms
-ds	TPC-DS queries: ds52	1	1	6.9 ms
-ds	TPC-DS queries: ds53	1	1	7.1 ms
-ds	TPC-DS queries: ds54	1	1	26.6 ms
-ds	TPC-DS queries: ds55	1	1	4.7 ms
-ds	TPC-DS queries: ds56	1	1	18.7 ms
-ds	TPC-DS queries: ds57	1	1	44.8 ms
-ds	TPC-DS queries: ds58	1	1	177.4 ms
-ds	TPC-DS queries: ds59	1	1	98.3 ms
-ds	TPC-DS queries: ds6	1	1	69.5 ms
-ds	TPC-DS queries: ds60	1	1	27.3 ms
-ds	TPC-DS queries: ds61	1	1	2.7 ms
-ds	TPC-DS queries: ds62	1	1	43.9 ms
-ds	TPC-DS queries: ds63	1	1	6.7 ms
-ds	TPC-DS queries: ds64	1	1	4.6 ms
-ds	TPC-DS queries: ds65	1	1	80.1 ms
-ds	TPC-DS queries: ds66	1	1	31.3 ms
-ds	TPC-DS queries: ds67	1	1	53.3 ms
-ds	TPC-DS queries: ds68	1	1	45.6 ms
-ds	TPC-DS queries: ds69	1	1	71.3 ms
-ds	TPC-DS queries: ds7	1	1	28.6 ms
-ds	TPC-DS queries: ds70	1	1	74.9 ms
-ds	TPC-DS queries: ds71	1	1	98.7 ms
-ds	TPC-DS queries: ds72	1	1	28.1 ms
-ds	TPC-DS queries: ds73	1	1	22.0 ms
-ds	TPC-DS queries: ds74	1	1	92.1 ms
-ds	TPC-DS queries: ds75	1	1	29.9 ms
-ds	TPC-DS queries: ds76	1	1	20.8 ms
-ds	TPC-DS queries: ds77	1	1	124.5 ms
-ds	TPC-DS queries: ds78	1	1	115.5 ms
-ds	TPC-DS queries: ds79	1	1	55.2 ms
-ds	TPC-DS queries: ds8	1	1	60.9 ms
-ds	TPC-DS queries: ds80	1	1	22.6 ms
-ds	TPC-DS queries: ds81	1	1	11.7 ms
-ds	TPC-DS queries: ds82	1	1	4.7 ms
-ds	TPC-DS queries: ds83	1	1	144.3 ms
-ds	TPC-DS queries: ds84	1	1	5.7 ms
-ds	TPC-DS queries: ds85	1	1	7.9 ms
-ds	TPC-DS queries: ds86	1	1	36.9 ms
-ds	TPC-DS queries: ds87	1	1	127.6 ms
-ds	TPC-DS queries: ds88	1	1	96.5 ms
-ds	TPC-DS queries: ds89	1	1	12.1 ms
-ds	TPC-DS queries: ds9	1	1	76.4 ms
-ds	TPC-DS queries: ds90	1	1	13.2 ms
-ds	TPC-DS queries: ds91	1	1	5.1 ms
-ds	TPC-DS queries: ds92	1	1	2.8 ms
+ds	TPC-DS queries: ds38	1	1	146.6 ms
+ds	TPC-DS queries: ds39	1	1	34.0 ms
+ds	TPC-DS queries: ds39_1	1	1	24.2 ms
+ds	TPC-DS queries: ds4	1	1	134.7 ms
+ds	TPC-DS queries: ds40	1	1	8.8 ms
+ds	TPC-DS queries: ds41	1	1	2.0 ms
+ds	TPC-DS queries: ds42	1	1	3.9 ms
+ds	TPC-DS queries: ds43	1	1	26.8 ms
+ds	TPC-DS queries: ds44	1	1	9.0 ms
+ds	TPC-DS queries: ds45	1	1	14.2 ms
+ds	TPC-DS queries: ds46	1	1	42.2 ms
+ds	TPC-DS queries: ds47	1	1	33.0 ms
+ds	TPC-DS queries: ds48	1	1	14.3 ms
+ds	TPC-DS queries: ds49	1	1	82.3 ms
+ds	TPC-DS queries: ds5	1	1	499.1 ms
+ds	TPC-DS queries: ds50	1	1	11.5 ms
+ds	TPC-DS queries: ds52	1	1	4.1 ms
+ds	TPC-DS queries: ds53	1	1	6.3 ms
+ds	TPC-DS queries: ds54	1	1	24.0 ms
+ds	TPC-DS queries: ds55	1	1	4.3 ms
+ds	TPC-DS queries: ds56	1	1	17.6 ms
+ds	TPC-DS queries: ds57	1	1	34.6 ms
+ds	TPC-DS queries: ds58	1	1	158.7 ms
+ds	TPC-DS queries: ds59	1	1	86.9 ms
+ds	TPC-DS queries: ds6	1	1	82.4 ms
+ds	TPC-DS queries: ds60	1	1	22.8 ms
+ds	TPC-DS queries: ds61	1	1	2.8 ms
+ds	TPC-DS queries: ds62	1	1	39.2 ms
+ds	TPC-DS queries: ds63	1	1	7.7 ms
+ds	TPC-DS queries: ds64	1	1	5.0 ms
+ds	TPC-DS queries: ds65	1	1	67.2 ms
+ds	TPC-DS queries: ds66	1	1	24.7 ms
+ds	TPC-DS queries: ds67	1	1	53.4 ms
+ds	TPC-DS queries: ds68	1	1	40.8 ms
+ds	TPC-DS queries: ds69	1	1	58.7 ms
+ds	TPC-DS queries: ds7	1	1	30.9 ms
+ds	TPC-DS queries: ds70	1	1	72.6 ms
+ds	TPC-DS queries: ds71	1	1	79.9 ms
+ds	TPC-DS queries: ds72	1	1	26.3 ms
+ds	TPC-DS queries: ds73	1	1	19.2 ms
+ds	TPC-DS queries: ds74	1	1	63.5 ms
+ds	TPC-DS queries: ds75	1	1	24.2 ms
+ds	TPC-DS queries: ds76	1	1	21.9 ms
+ds	TPC-DS queries: ds77	1	1	100.1 ms
+ds	TPC-DS queries: ds78	1	1	120.6 ms
+ds	TPC-DS queries: ds79	1	1	36.6 ms
+ds	TPC-DS queries: ds8	1	1	61.6 ms
+ds	TPC-DS queries: ds80	1	1	24.9 ms
+ds	TPC-DS queries: ds81	1	1	12.1 ms
+ds	TPC-DS queries: ds82	1	1	5.0 ms
+ds	TPC-DS queries: ds83	1	1	139.9 ms
+ds	TPC-DS queries: ds84	1	1	8.9 ms
+ds	TPC-DS queries: ds85	1	1	8.3 ms
+ds	TPC-DS queries: ds86	1	1	33.6 ms
+ds	TPC-DS queries: ds87	1	1	81.1 ms
+ds	TPC-DS queries: ds88	1	1	84.3 ms
+ds	TPC-DS queries: ds89	1	1	9.8 ms
+ds	TPC-DS queries: ds9	1	1	85.1 ms
+ds	TPC-DS queries: ds90	1	1	12.6 ms
+ds	TPC-DS queries: ds91	1	1	5.7 ms
+ds	TPC-DS queries: ds92	1	1	3.1 ms
 ds	TPC-DS queries: ds93	1	1	1.1 ms
-ds	TPC-DS queries: ds94	1	1	5.7 ms
-ds	TPC-DS queries: ds95	1	1	18.7 ms
-ds	TPC-DS queries: ds96	1	1	13.3 ms
-ds	TPC-DS queries: ds98	1	1	26.8 ms
-ds	TPC-DS queries: ds99	1	1	28.0 ms
+ds	TPC-DS queries: ds94	1	1	5.8 ms
+ds	TPC-DS queries: ds95	1	1	15.9 ms
+ds	TPC-DS queries: ds96	1	1	11.6 ms
+ds	TPC-DS queries: ds98	1	1	25.6 ms
+ds	TPC-DS queries: ds99	1	1	24.0 ms
 gotpcc	go-tpc tpcc check	1	1
 gotpcc	go-tpc tpcc prepare	1	1	1 warehouse
-gotpcc	go-tpc tpcc run	1	1	8042.4 tpmC
+gotpcc	go-tpc tpcc run	1	1	7626.7 tpmC
 h	TPC-H queries, indexes	1	1
-h	TPC-H queries, indexes: h1	1	1	26.3 ms
-h	TPC-H queries, indexes: h10	1	1	11.5 ms
+h	TPC-H queries, indexes: h1	1	1	16.9 ms
+h	TPC-H queries, indexes: h10	1	1	11.6 ms
 h	TPC-H queries, indexes: h11	1	1	7.7 ms
-h	TPC-H queries, indexes: h12	1	1	19.7 ms
-h	TPC-H queries, indexes: h13	1	1	12.3 ms
-h	TPC-H queries, indexes: h14	1	1	7.4 ms
-h	TPC-H queries, indexes: h15	1	1	24.6 ms
-h	TPC-H queries, indexes: h16	1	1	5.6 ms
-h	TPC-H queries, indexes: h17	1	1	9.3 ms
-h	TPC-H queries, indexes: h18	1	1	30.6 ms
-h	TPC-H queries, indexes: h19	1	1	4.7 ms
-h	TPC-H queries, indexes: h2	1	1	4.6 ms
+h	TPC-H queries, indexes: h12	1	1	18.9 ms
+h	TPC-H queries, indexes: h13	1	1	10.2 ms
+h	TPC-H queries, indexes: h14	1	1	8.2 ms
+h	TPC-H queries, indexes: h15	1	1	25.8 ms
+h	TPC-H queries, indexes: h16	1	1	6.3 ms
+h	TPC-H queries, indexes: h17	1	1	9.9 ms
+h	TPC-H queries, indexes: h18	1	1	25.7 ms
+h	TPC-H queries, indexes: h19	1	1	4.8 ms
+h	TPC-H queries, indexes: h2	1	1	4.4 ms
 h	TPC-H queries, indexes: h20	1	1	13.5 ms
-h	TPC-H queries, indexes: h21	1	1	26.8 ms
-h	TPC-H queries, indexes: h22	1	1	9.6 ms
-h	TPC-H queries, indexes: h3	1	1	25.1 ms
-h	TPC-H queries, indexes: h4	1	1	20.0 ms
-h	TPC-H queries, indexes: h5	1	1	13.7 ms
-h	TPC-H queries, indexes: h6	1	1	22.7 ms
-h	TPC-H queries, indexes: h7	1	1	16.9 ms
-h	TPC-H queries, indexes: h8	1	1	22.4 ms
-h	TPC-H queries, indexes: h9	1	1	42.5 ms
+h	TPC-H queries, indexes: h21	1	1	24.8 ms
+h	TPC-H queries, indexes: h22	1	1	10.5 ms
+h	TPC-H queries, indexes: h3	1	1	16.4 ms
+h	TPC-H queries, indexes: h4	1	1	19.3 ms
+h	TPC-H queries, indexes: h5	1	1	9.1 ms
+h	TPC-H queries, indexes: h6	1	1	17.5 ms
+h	TPC-H queries, indexes: h7	1	1	14.0 ms
+h	TPC-H queries, indexes: h8	1	1	24.6 ms
+h	TPC-H queries, indexes: h9	1	1	41.0 ms
 h	TPC-H queries, primary keys only	1	1
-h	TPC-H queries, primary keys only: h1	1	1	24.4 ms
-h	TPC-H queries, primary keys only: h10	1	1	12.6 ms
-h	TPC-H queries, primary keys only: h11	1	1	7.2 ms
-h	TPC-H queries, primary keys only: h12	1	1	20.4 ms
-h	TPC-H queries, primary keys only: h13	1	1	9.0 ms
-h	TPC-H queries, primary keys only: h14	1	1	20.7 ms
-h	TPC-H queries, primary keys only: h15	1	1	21.0 ms
-h	TPC-H queries, primary keys only: h16	1	1	6.9 ms
-h	TPC-H queries, primary keys only: h17	1	1	43.6 ms
-h	TPC-H queries, primary keys only: h18	1	1	26.7 ms
-h	TPC-H queries, primary keys only: h19	1	1	18.7 ms
-h	TPC-H queries, primary keys only: h2	1	1	4.4 ms
-h	TPC-H queries, primary keys only: h20	1	1	23.2 ms
-h	TPC-H queries, primary keys only: h21	1	1	31.0 ms
-h	TPC-H queries, primary keys only: h22	1	1	24.6 ms
-h	TPC-H queries, primary keys only: h3	1	1	21.1 ms
-h	TPC-H queries, primary keys only: h4	1	1	15.8 ms
-h	TPC-H queries, primary keys only: h5	1	1	12.6 ms
-h	TPC-H queries, primary keys only: h6	1	1	20.5 ms
-h	TPC-H queries, primary keys only: h7	1	1	21.8 ms
-h	TPC-H queries, primary keys only: h8	1	1	22.4 ms
-h	TPC-H queries, primary keys only: h9	1	1	45.6 ms
+h	TPC-H queries, primary keys only: h1	1	1	17.8 ms
+h	TPC-H queries, primary keys only: h10	1	1	12.1 ms
+h	TPC-H queries, primary keys only: h11	1	1	7.4 ms
+h	TPC-H queries, primary keys only: h12	1	1	19.1 ms
+h	TPC-H queries, primary keys only: h13	1	1	10.5 ms
+h	TPC-H queries, primary keys only: h14	1	1	22.4 ms
+h	TPC-H queries, primary keys only: h15	1	1	18.7 ms
+h	TPC-H queries, primary keys only: h16	1	1	7.2 ms
+h	TPC-H queries, primary keys only: h17	1	1	40.2 ms
+h	TPC-H queries, primary keys only: h18	1	1	26.9 ms
+h	TPC-H queries, primary keys only: h19	1	1	20.7 ms
+h	TPC-H queries, primary keys only: h2	1	1	4.5 ms
+h	TPC-H queries, primary keys only: h20	1	1	24.5 ms
+h	TPC-H queries, primary keys only: h21	1	1	29.0 ms
+h	TPC-H queries, primary keys only: h22	1	1	22.0 ms
+h	TPC-H queries, primary keys only: h3	1	1	20.5 ms
+h	TPC-H queries, primary keys only: h4	1	1	13.0 ms
+h	TPC-H queries, primary keys only: h5	1	1	10.6 ms
+h	TPC-H queries, primary keys only: h6	1	1	16.9 ms
+h	TPC-H queries, primary keys only: h7	1	1	16.5 ms
+h	TPC-H queries, primary keys only: h8	1	1	16.1 ms
+h	TPC-H queries, primary keys only: h9	1	1	40.6 ms
 history	TestAgainstMySQL	1	1
 history	TestAnomalies	1	1
 history	TestEngineAgainstMySQL	1	1
@@ -226,6 +226,16 @@ integration	TestEngine	1	1
 integration	TestEngine/text=false	1	1
 integration	TestEngine/text=true	1	1
 integration	TestEngineAgainstMySQL	1	1
+integration	TestExportAgainstMySQL	1	1
+integration	TestExportFiles	1	1
+integration	TestExportFiles/text=false	1	1
+integration	TestExportFiles/text=true	1	1
+integration	TestExportFormats	1	1
+integration	TestExportKill	1	1
+integration	TestExportPrivileges	1	1
+integration	TestExportSecrets	1	1
+integration	TestExportStorage	1	1
+integration	TestExportTenants	1	1
 integration	TestFractions	1	1
 integration	TestGTIDFunctions	1	1
 integration	TestHistories	1	1
@@ -440,6 +450,18 @@ integration	TestVectorValues/text=true	1	1
 integration	completed	1	1
 kills	TestHistories	1	1
 kills	completed	1	1
+large	TestHugeCrash	1	1
+large	TestHugeCrash/marked	1	1
+large	TestHugeCrash/moving	1	1
+large	TestHugeCrash/open	1	1
+large	TestHugeCrash/staged	1	1
+large	TestHugeForeignKeys	1	1
+large	TestHugeLimits	1	1
+large	TestHugeLoad	1	1
+large	TestHugeStatements	1	1
+large	TestHugeStatus	1	1
+large	TestHugeTransactions	1	1
+large	completed	1	1
 mtr	mariadb/1st	0	2
 mtr	mariadb/aborted_clients	2	4
 mtr	mariadb/adddate_454	6	6
@@ -656,7 +678,7 @@ mtr	mariadb/error_simulation	37	37
 mtr	mariadb/errors	76	85
 mtr	mariadb/except	51	52
 mtr	mariadb/except_all	56	57
-mtr	mariadb/execution_constants	999	999
+mtr	mariadb/execution_constants	979	979
 mtr	mariadb/explain	105	120
 mtr	mariadb/explain_innodb	7	7
 mtr	mariadb/explain_json	112	112
@@ -700,7 +722,7 @@ mtr	mariadb/fulltext_derived_4316	3	4
 mtr	mariadb/fulltext_distinct	14	14
 mtr	mariadb/fulltext_left_join	48	48
 mtr	mariadb/fulltext_multi	9	9
-mtr	mariadb/fulltext_order_by	29	31
+mtr	mariadb/fulltext_order_by	28	31
 mtr	mariadb/fulltext_update	7	7
 mtr	mariadb/fulltext_var	10	12
 mtr	mariadb/func_analyse	92	142
@@ -715,7 +737,7 @@ mtr	mariadb/func_digest	480	483
 mtr	mariadb/func_equal	29	40
 mtr	mariadb/func_extract	108	185
 mtr	mariadb/func_format	100	104
-mtr	mariadb/func_gconcat	566	599
+mtr	mariadb/func_gconcat	567	599
 mtr	mariadb/func_group	686	730
 mtr	mariadb/func_group_innodb	84	85
 mtr	mariadb/func_hybrid_type	494	613
@@ -781,7 +803,7 @@ mtr	mariadb/grant_slave_admin	10	10
 mtr	mariadb/grant_slave_monitor	10	14
 mtr	mariadb/grant_utf8_cli	5	5
 mtr	mariadb/greedy_optimizer	303	303
-mtr	mariadb/group_by	729	784
+mtr	mariadb/group_by	730	784
 mtr	mariadb/group_by_cardinality	7	7
 mtr	mariadb/group_by_innodb	33	33
 mtr	mariadb/group_by_null	3	4
@@ -930,14 +952,14 @@ mtr	mariadb/mdev_40698	17	18
 mtr	mariadb/mdl	19	24
 mtr	mariadb/mdl_sync	6	6
 mtr	mariadb/memory_used	4	5
-mtr	mariadb/metadata	97	101
+mtr	mariadb/metadata	96	101
 mtr	mariadb/mix2_myisam	3223	3280
 mtr	mariadb/mix2_myisam_ucs2	104	104
 mtr	mariadb/mrr_derived_crash_4610	3	3
 mtr	mariadb/mrr_icp_extra	3730	3755
 mtr	mariadb/multi_statement	3	3
 mtr	mariadb/multi_update	11837	11841
-mtr	mariadb/multi_update_big	2	7
+mtr	mariadb/multi_update_big	9	15
 mtr	mariadb/multi_update_binlog	64	65
 mtr	mariadb/multi_update_debug	7	7
 mtr	mariadb/multi_update_innodb	90	104
@@ -989,7 +1011,7 @@ mtr	mariadb/opt_tvc	112	116
 mtr	mariadb/optimizer_costs	26	27
 mtr	mariadb/optimizer_costs_innodb	2	2
 mtr	mariadb/optimizer_crash	32	33
-mtr	mariadb/order_by	1754	1802
+mtr	mariadb/order_by	1753	1802
 mtr	mariadb/order_by-mdev-10122	31	31
 mtr	mariadb/order_by_innodb	48	48
 mtr	mariadb/order_by_limit_join	38	39
@@ -1253,7 +1275,7 @@ mtr	mariadb/subselect_nulls	42	42
 mtr	mariadb/subselect_nulls_innodb	3	3
 mtr	mariadb/subselect_offset	19	35
 mtr	mariadb/subselect_partial_match	305	305
-mtr	mariadb/subselect_sj	837	851
+mtr	mariadb/subselect_sj	836	851
 mtr	mariadb/subselect_sj2	326	330
 mtr	mariadb/subselect_sj2_jcl6	34	34
 mtr	mariadb/subselect_sj2_mat	84	90
@@ -1356,7 +1378,7 @@ mtr	mariadb/udf_debug_sync	2	3
 mtr	mariadb/udf_notembedded	4	5
 mtr	mariadb/udf_query_cache	7	8
 mtr	mariadb/udf_skip_grants	1	2
-mtr	mariadb/union	802	852
+mtr	mariadb/union	801	852
 mtr	mariadb/union_crash-714	4	4
 mtr	mariadb/union_innodb	13	13
 mtr	mariadb/unique	4	8
@@ -1367,7 +1389,7 @@ mtr	mariadb/update_single_to_multi	451	505
 mtr	mariadb/update_use_source	824	864
 mtr	mariadb/user_var	212	253
 mtr	mariadb/user_var-binlog	29	29
-mtr	mariadb/userstat	3638	3663
+mtr	mariadb/userstat	3605	3630
 mtr	mariadb/userstat-badlogin-4824	5	7
 mtr	mariadb/varbinary	54	65
 mtr	mariadb/vector	43	67
@@ -1388,7 +1410,7 @@ mtr	mariadb/view_grant	883	1121
 mtr	mariadb/wait_timeout	6045	6045
 mtr	mariadb/warnings	177	193
 mtr	mariadb/warnings_debug	6	6
-mtr	mariadb/win	694	741
+mtr	mariadb/win	693	741
 mtr	mariadb/win_as_arg_to_aggregate_func	6	29
 mtr	mariadb/win_avg	3	3
 mtr	mariadb/win_big	46	52
@@ -1414,7 +1436,7 @@ mtr	mariadb/x509_oneline_separators	0	3
 mtr	mariadb/xml	64	434
 mtr	mariadb/xtradb_mrr	250	257
 mtr	mysql8.0/1st	0	2
-mtr	mysql8.0/admin_interface	119596	119597
+mtr	mysql8.0/admin_interface	118277	118278
 mtr	mysql8.0/admin_interface_ipv4_mapped	3	3
 mtr	mysql8.0/alias	82	82
 mtr	mysql8.0/all_persisted_variables	4	4
@@ -1459,7 +1481,7 @@ mtr	mysql8.0/bulk_replace	5	5
 mtr	mysql8.0/case	121	126
 mtr	mysql8.0/cast	360	380
 mtr	mysql8.0/change_user	131	132
-mtr	mysql8.0/character_set_deprecation	119034	119045
+mtr	mysql8.0/character_set_deprecation	117793	117804
 mtr	mysql8.0/character_set_server	12018	12018
 mtr	mysql8.0/charset	36	54
 mtr	mysql8.0/check	3005	3005
@@ -1545,7 +1567,7 @@ mtr	mysql8.0/eq_range_idx_stat	823	823
 mtr	mysql8.0/error_simulation	29	29
 mtr	mysql8.0/errors	97	100
 mtr	mysql8.0/examined_rows	20	22
-mtr	mysql8.0/execution_constants	996	996
+mtr	mysql8.0/execution_constants	974	974
 mtr	mysql8.0/explain	147	158
 mtr	mysql8.0/explain_dml	9	9
 mtr	mysql8.0/explain_for_connection_crash	6	6
@@ -1565,7 +1587,7 @@ mtr	mysql8.0/filesort_merge	1398	1398
 mtr	mysql8.0/filesort_pack	144	144
 mtr	mysql8.0/filter_single_col_idx_big	23	23
 mtr	mysql8.0/filter_single_col_idx_big_myisam	15	15
-mtr	mysql8.0/filter_single_col_idx_small	13	14
+mtr	mysql8.0/filter_single_col_idx_small	14	14
 mtr	mysql8.0/filter_single_col_idx_small_myisam	11	11
 mtr	mysql8.0/fix_priv_tables	16	16
 mtr	mysql8.0/flush	7	7
@@ -1649,7 +1671,7 @@ mtr	mysql8.0/function_defaults_myisam	1	1
 mtr	mysql8.0/functional_index	190	212
 mtr	mysql8.0/functional_index_debug	63	72
 mtr	mysql8.0/gcc296	8	8
-mtr	mysql8.0/generated_invisible_primary_key	9428	10169
+mtr	mysql8.0/generated_invisible_primary_key	9449	10192
 mtr	mysql8.0/get_diagnostics	190	216
 mtr	mysql8.0/get_diagnostics_debug	14	14
 mtr	mysql8.0/get_table_share	7	7
@@ -1697,14 +1719,14 @@ mtr	mysql8.0/heap_btree_myisam	15	15
 mtr	mysql8.0/heap_hash	135	136
 mtr	mysql8.0/heap_hash_myisam	16	16
 mtr	mysql8.0/help	18	18
-mtr	mysql8.0/help_verbose	123052	123053
+mtr	mysql8.0/help_verbose	122316	122317
 mtr	mysql8.0/host_cache_size_functionality	3	5
 mtr	mysql8.0/hostname_length	64	72
 mtr	mysql8.0/hostname_length_ipv4	5	5
 mtr	mysql8.0/hostname_length_ipv6	5	5
 mtr	mysql8.0/ignore_strict	315	331
 mtr	mysql8.0/implicit_char_to_num_conversion	109	109
-mtr	mysql8.0/implicit_commit	214	228
+mtr	mysql8.0/implicit_commit	215	228
 mtr	mysql8.0/import	60158	60159
 mtr	mysql8.0/import_debug	8	8
 mtr	mysql8.0/import_empty_secure_file_priv	17	17
@@ -1813,7 +1835,7 @@ mtr	mysql8.0/multi_update	11864	11868
 mtr	mysql8.0/multi_update_innodb	52	62
 mtr	mysql8.0/multi_update_myisam	116	119
 mtr	mysql8.0/multi_update_tiny_hash	22	22
-mtr	mysql8.0/multiaddress_bind	128686	128686
+mtr	mysql8.0/multiaddress_bind	126357	126357
 mtr	mysql8.0/mysql	142	142
 mtr	mysql8.0/mysql-bug41486	6	6
 mtr	mysql8.0/mysql-bug45236	5	5
@@ -1823,7 +1845,7 @@ mtr	mysql8.0/mysqltest_json	87	87
 mtr	mysql8.0/negation_elimination	40	40
 mtr	mysql8.0/no-threads	2	3
 mtr	mysql8.0/no_engine_substitution	75	80
-mtr	mysql8.0/non_table_atomic_ddl	1148	1150
+mtr	mysql8.0/non_table_atomic_ddl	1150	1150
 mtr	mysql8.0/nth	79	81
 mtr	mysql8.0/nth_explain	4	4
 mtr	mysql8.0/null	109	118
@@ -1937,17 +1959,17 @@ mtr	mysql8.0/sdi_tablespace	46	46
 mtr	mysql8.0/sdi_utf8	2	2
 mtr	mysql8.0/secure_file_priv_win	3	3
 mtr	mysql8.0/select_all	2300	2346
-mtr	mysql8.0/select_all_bka	2301	2346
+mtr	mysql8.0/select_all_bka	2300	2346
 mtr	mysql8.0/select_all_bka_nobnl	2300	2346
 mtr	mysql8.0/select_count	51	51
 mtr	mysql8.0/select_distinct_debug	10	10
 mtr	mysql8.0/select_for_update	4	4
 mtr	mysql8.0/select_found	302	302
-mtr	mysql8.0/select_icp_mrr	2300	2346
-mtr	mysql8.0/select_icp_mrr_bka	2300	2346
+mtr	mysql8.0/select_icp_mrr	2301	2346
+mtr	mysql8.0/select_icp_mrr_bka	2301	2346
 mtr	mysql8.0/select_icp_mrr_bka_nobnl	2300	2346
-mtr	mysql8.0/select_none	2301	2346
-mtr	mysql8.0/select_none_bka	2302	2346
+mtr	mysql8.0/select_none	2300	2346
+mtr	mysql8.0/select_none_bka	2300	2346
 mtr	mysql8.0/select_none_bka_nobnl	2300	2346
 mtr	mysql8.0/select_safe	121	149
 mtr	mysql8.0/sensitive_variables_permission	30	30
@@ -2080,8 +2102,8 @@ mtr	mysql8.0/timestamps_in_priv_tables	24	26
 mtr	mysql8.0/tmpdir	12020	12021
 mtr	mysql8.0/trans_read_only	9	11
 mtr	mysql8.0/transactional_acl_tables	4	4
-mtr	mysql8.0/trigger	384	396
-mtr	mysql8.0/trigger-compat-debug	54	57
+mtr	mysql8.0/trigger	385	396
+mtr	mysql8.0/trigger-compat-debug	57	57
 mtr	mysql8.0/trigger-single-table	11	11
 mtr	mysql8.0/trigger-trans	60	61
 mtr	mysql8.0/trigger-trans_myisam	7	7
@@ -2089,7 +2111,7 @@ mtr	mysql8.0/trigger_before_not_null	704	714
 mtr	mysql8.0/trigger_before_not_null_myisam	61	69
 mtr	mysql8.0/trigger_debug	18	18
 mtr	mysql8.0/trigger_mdl	4	4
-mtr	mysql8.0/trigger_multiple	146	148
+mtr	mysql8.0/trigger_multiple	148	148
 mtr	mysql8.0/trigger_myisam	28	40
 mtr	mysql8.0/truncate	88	102
 mtr	mysql8.0/truncate_coverage	5	6
@@ -2143,7 +2165,7 @@ mtr	mysql8.0/user_password_history	31	80
 mtr	mysql8.0/user_var	318	354
 mtr	mysql8.0/user_var-binlog	45	45
 mtr	mysql8.0/using_hypergraph_optimizer	60	60
-mtr	mysql8.0/utility_warnings	206080	206080
+mtr	mysql8.0/utility_warnings	200354	200354
 mtr	mysql8.0/varbinary	135	148
 mtr	mysql8.0/version_token	82	90
 mtr	mysql8.0/version_token_bug21280801	13	20
@@ -2186,7 +2208,7 @@ mtr	mysql8.0/year-memory	26	31
 mtr	mysql8.0/year-merge	30	30
 mtr	mysql8.0/year-myisam	26	31
 mtr	mysql9.7/1st	0	2
-mtr	mysql9.7/admin_interface	125938	125939
+mtr	mysql9.7/admin_interface	123533	123534
 mtr	mysql9.7/admin_interface_ipv4_mapped	3	3
 mtr	mysql9.7/alias	82	82
 mtr	mysql9.7/all_persisted_variables	4	4
@@ -2235,7 +2257,7 @@ mtr	mysql9.7/bulk_replace	5	5
 mtr	mysql9.7/case	160	166
 mtr	mysql9.7/cast	376	398
 mtr	mysql9.7/change_user	131	132
-mtr	mysql9.7/character_set_deprecation	125716	125727
+mtr	mysql9.7/character_set_deprecation	123817	123828
 mtr	mysql9.7/character_set_server	12018	12018
 mtr	mysql9.7/charset	36	54
 mtr	mysql9.7/check	3005	3005
@@ -2256,7 +2278,7 @@ mtr	mysql9.7/commit	273	302
 mtr	mysql9.7/commit_1innodb	351	358
 mtr	mysql9.7/comp_err	1	1
 mtr	mysql9.7/compare	62	65
-mtr	mysql9.7/compress	2758	2834
+mtr	mysql9.7/compress	2755	2834
 mtr	mysql9.7/compression	36	36
 mtr	mysql9.7/concurrent_innodb_safelog	18	18
 mtr	mysql9.7/concurrent_innodb_unsafelog	18	18
@@ -2325,7 +2347,7 @@ mtr	mysql9.7/error_simulation	29	29
 mtr	mysql9.7/errors	97	100
 mtr	mysql9.7/etag	43	73
 mtr	mysql9.7/examined_rows	20	22
-mtr	mysql9.7/execution_constants	1003	1003
+mtr	mysql9.7/execution_constants	989	989
 mtr	mysql9.7/explain	148	159
 mtr	mysql9.7/explain_dml	9	9
 mtr	mysql9.7/explain_for_connection_crash	7	7
@@ -2350,7 +2372,7 @@ mtr	mysql9.7/filesort_merge	1398	1398
 mtr	mysql9.7/filesort_pack	144	144
 mtr	mysql9.7/filter_single_col_idx_big	23	23
 mtr	mysql9.7/filter_single_col_idx_big_myisam	15	15
-mtr	mysql9.7/filter_single_col_idx_small	13	14
+mtr	mysql9.7/filter_single_col_idx_small	14	14
 mtr	mysql9.7/filter_single_col_idx_small_myisam	11	11
 mtr	mysql9.7/fix_priv_tables	16	16
 mtr	mysql9.7/fk_datatypes	690	690
@@ -2451,7 +2473,7 @@ mtr	mysql9.7/function_defaults_myisam	1	1
 mtr	mysql9.7/functional_index	194	216
 mtr	mysql9.7/functional_index_debug	63	72
 mtr	mysql9.7/gcc296	8	8
-mtr	mysql9.7/generated_invisible_primary_key	9514	10261
+mtr	mysql9.7/generated_invisible_primary_key	9474	10219
 mtr	mysql9.7/get_diagnostics	190	216
 mtr	mysql9.7/get_diagnostics_debug	14	14
 mtr	mysql9.7/get_table_share	7	7
@@ -2507,14 +2529,14 @@ mtr	mysql9.7/heap_btree_myisam	15	15
 mtr	mysql9.7/heap_hash	135	136
 mtr	mysql9.7/heap_hash_myisam	16	16
 mtr	mysql9.7/help	18	18
-mtr	mysql9.7/help_verbose	131101	131102
+mtr	mysql9.7/help_verbose	129739	129740
 mtr	mysql9.7/host_cache_size_functionality	3	5
 mtr	mysql9.7/hostname_length	64	72
 mtr	mysql9.7/hostname_length_ipv4	5	5
 mtr	mysql9.7/hostname_length_ipv6	5	5
 mtr	mysql9.7/ignore_strict	326	341
 mtr	mysql9.7/implicit_char_to_num_conversion	109	109
-mtr	mysql9.7/implicit_commit	216	229
+mtr	mysql9.7/implicit_commit	215	229
 mtr	mysql9.7/import	60164	60165
 mtr	mysql9.7/import_debug	8	8
 mtr	mysql9.7/import_empty_secure_file_priv	17	17
@@ -2632,11 +2654,11 @@ mtr	mysql9.7/mix2_myisam_ucs2	104	104
 mtr	mysql9.7/multi_plugin_load_add	1	1
 mtr	mysql9.7/multi_plugin_load_add2	1	1
 mtr	mysql9.7/multi_statement	3	3
-mtr	mysql9.7/multi_update	11851	11855
+mtr	mysql9.7/multi_update	11822	11823
 mtr	mysql9.7/multi_update_innodb	52	62
 mtr	mysql9.7/multi_update_myisam	116	119
 mtr	mysql9.7/multi_update_tiny_hash	22	22
-mtr	mysql9.7/multiaddress_bind	144779	144779
+mtr	mysql9.7/multiaddress_bind	143790	143790
 mtr	mysql9.7/my_defaults	3	3
 mtr	mysql9.7/mysql	142	142
 mtr	mysql9.7/mysql-bug41486	6	6
@@ -2649,7 +2671,7 @@ mtr	mysql9.7/negation_elimination	40	40
 mtr	mysql9.7/no-login-paths	2	2
 mtr	mysql9.7/no-threads	2	3
 mtr	mysql9.7/no_engine_substitution	75	80
-mtr	mysql9.7/non_table_atomic_ddl	1148	1150
+mtr	mysql9.7/non_table_atomic_ddl	1150	1150
 mtr	mysql9.7/nth	79	81
 mtr	mysql9.7/nth_explain	5	5
 mtr	mysql9.7/null	112	118
@@ -2738,7 +2760,7 @@ mtr	mysql9.7/regular_expressions_utf-8	200	233
 mtr	mysql9.7/regular_expressions_utf-8_icu_58	3	6
 mtr	mysql9.7/regular_expressions_utf-8_icu_59	3	4
 mtr	mysql9.7/regular_expressions_utf-8_icu_67	2	3
-mtr	mysql9.7/reject_utf8alias_options	136647	136647
+mtr	mysql9.7/reject_utf8alias_options	134836	134836
 mtr	mysql9.7/removed_features	3	3
 mtr	mysql9.7/rename	25	25
 mtr	mysql9.7/rename_debug	10	10
@@ -2781,16 +2803,16 @@ mtr	mysql9.7/sdi_tablespace	46	46
 mtr	mysql9.7/sdi_utf8	2	2
 mtr	mysql9.7/secure_file_priv_win	3	3
 mtr	mysql9.7/select_all	2300	2346
-mtr	mysql9.7/select_all_bka	2301	2346
+mtr	mysql9.7/select_all_bka	2300	2346
 mtr	mysql9.7/select_all_bka_nobnl	2300	2346
 mtr	mysql9.7/select_count	51	51
 mtr	mysql9.7/select_distinct_debug	10	10
 mtr	mysql9.7/select_for_update	4	4
 mtr	mysql9.7/select_found	302	302
 mtr	mysql9.7/select_icp_mrr	2300	2346
-mtr	mysql9.7/select_icp_mrr_bka	2300	2346
+mtr	mysql9.7/select_icp_mrr_bka	2301	2346
 mtr	mysql9.7/select_icp_mrr_bka_nobnl	2300	2346
-mtr	mysql9.7/select_none	2300	2346
+mtr	mysql9.7/select_none	2301	2346
 mtr	mysql9.7/select_none_bka	2300	2346
 mtr	mysql9.7/select_none_bka_nobnl	2301	2346
 mtr	mysql9.7/select_safe	121	149
@@ -2852,7 +2874,7 @@ mtr	mysql9.7/subquery_all_bka_nobnl	2413	2452
 mtr	mysql9.7/subquery_allany_hypergraph	461	471
 mtr	mysql9.7/subquery_allany_to_derived	461	471
 mtr	mysql9.7/subquery_antijoin	89	89
-mtr	mysql9.7/subquery_bugs	434	436
+mtr	mysql9.7/subquery_bugs	433	436
 mtr	mysql9.7/subquery_exists	36	36
 mtr	mysql9.7/subquery_hypergraph	4	4
 mtr	mysql9.7/subquery_mat	430	434
@@ -2907,7 +2929,7 @@ mtr	mysql9.7/system_tables_myisam_lctn_1	7	7
 mtr	mysql9.7/system_tables_myisam_lctn_2	7	7
 mtr	mysql9.7/table_lock_skip_lock_nowait	46	52
 mtr	mysql9.7/table_open_cache_functionality	33	35
-mtr	mysql9.7/table_open_cache_triggers_functionality	3292	3292
+mtr	mysql9.7/table_open_cache_triggers_functionality	3275	3275
 mtr	mysql9.7/table_value_constructor	215	238
 mtr	mysql9.7/table_value_constructor_hypergraph	216	242
 mtr	mysql9.7/tablelock	57	58
@@ -2935,8 +2957,8 @@ mtr	mysql9.7/timestamps_in_priv_tables	24	26
 mtr	mysql9.7/tmpdir	12020	12021
 mtr	mysql9.7/trans_read_only	9	11
 mtr	mysql9.7/transactional_acl_tables	4	4
-mtr	mysql9.7/trigger	380	392
-mtr	mysql9.7/trigger-compat-debug	57	57
+mtr	mysql9.7/trigger	381	392
+mtr	mysql9.7/trigger-compat-debug	53	57
 mtr	mysql9.7/trigger-single-table	11	11
 mtr	mysql9.7/trigger-trans	60	61
 mtr	mysql9.7/trigger-trans_myisam	7	7
@@ -2944,7 +2966,7 @@ mtr	mysql9.7/trigger_before_not_null	704	714
 mtr	mysql9.7/trigger_before_not_null_myisam	61	69
 mtr	mysql9.7/trigger_debug	18	18
 mtr	mysql9.7/trigger_mdl	4	4
-mtr	mysql9.7/trigger_multiple	146	148
+mtr	mysql9.7/trigger_multiple	145	148
 mtr	mysql9.7/trigger_myisam	28	40
 mtr	mysql9.7/truncate	88	102
 mtr	mysql9.7/truncate_coverage	5	6
@@ -3002,7 +3024,7 @@ mtr	mysql9.7/user_var	334	373
 mtr	mysql9.7/user_var-binlog	45	45
 mtr	mysql9.7/using_hypergraph_optimizer	60	60
 mtr	mysql9.7/utf8alias	55	62
-mtr	mysql9.7/utility_warnings	136668	136668
+mtr	mysql9.7/utility_warnings	134606	134606
 mtr	mysql9.7/varbinary	135	148
 mtr	mysql9.7/view	1899	1992
 mtr	mysql9.7/view_alias	69	70
@@ -3071,6 +3093,16 @@ parallel	TestEngine	1	1
 parallel	TestEngine/text=false	1	1
 parallel	TestEngine/text=true	1	1
 parallel	TestEngineAgainstMySQL	1	1
+parallel	TestExportAgainstMySQL	1	1
+parallel	TestExportFiles	1	1
+parallel	TestExportFiles/text=false	1	1
+parallel	TestExportFiles/text=true	1	1
+parallel	TestExportFormats	1	1
+parallel	TestExportKill	1	1
+parallel	TestExportPrivileges	1	1
+parallel	TestExportSecrets	1	1
+parallel	TestExportStorage	1	1
+parallel	TestExportTenants	1	1
 parallel	TestFractions	1	1
 parallel	TestGTIDFunctions	1	1
 parallel	TestHistories	1	1
@@ -3286,32 +3318,32 @@ parallel	completed	1	1
 server	no panics	1	1
 server	still runs	1	1
 ssb	Star Schema Benchmark	1	1
-ssb	Star Schema Benchmark: q1.1	1	1	19.6 ms
-ssb	Star Schema Benchmark: q1.2	1	1	12.8 ms
-ssb	Star Schema Benchmark: q1.3	1	1	4.3 ms
-ssb	Star Schema Benchmark: q2.1	1	1	16.7 ms
-ssb	Star Schema Benchmark: q2.2	1	1	6.8 ms
-ssb	Star Schema Benchmark: q2.3	1	1	2.9 ms
-ssb	Star Schema Benchmark: q3.1	1	1	23.3 ms
-ssb	Star Schema Benchmark: q3.2	1	1	10.6 ms
-ssb	Star Schema Benchmark: q3.3	1	1	1.4 ms
-ssb	Star Schema Benchmark: q3.4	1	1	1.6 ms
-ssb	Star Schema Benchmark: q4.1	1	1	29.6 ms
-ssb	Star Schema Benchmark: q4.2	1	1	22.9 ms
-ssb	Star Schema Benchmark: q4.3	1	1	15.8 ms
-sysbench	sysbench oltp_delete, ps=auto	1	1	9827.37 QPS
-sysbench	sysbench oltp_delete, ps=disable	1	1	8808.76 QPS
-sysbench	sysbench oltp_insert, ps=auto	1	1	3271.45 QPS
-sysbench	sysbench oltp_insert, ps=disable	1	1	3430.43 QPS
+ssb	Star Schema Benchmark: q1.1	1	1	13.9 ms
+ssb	Star Schema Benchmark: q1.2	1	1	14.0 ms
+ssb	Star Schema Benchmark: q1.3	1	1	3.8 ms
+ssb	Star Schema Benchmark: q2.1	1	1	11.8 ms
+ssb	Star Schema Benchmark: q2.2	1	1	5.4 ms
+ssb	Star Schema Benchmark: q2.3	1	1	3.2 ms
+ssb	Star Schema Benchmark: q3.1	1	1	18.1 ms
+ssb	Star Schema Benchmark: q3.2	1	1	7.1 ms
+ssb	Star Schema Benchmark: q3.3	1	1	1.3 ms
+ssb	Star Schema Benchmark: q3.4	1	1	1.3 ms
+ssb	Star Schema Benchmark: q4.1	1	1	24.9 ms
+ssb	Star Schema Benchmark: q4.2	1	1	20.4 ms
+ssb	Star Schema Benchmark: q4.3	1	1	13.5 ms
+sysbench	sysbench oltp_delete, ps=auto	1	1	9352.93 QPS
+sysbench	sysbench oltp_delete, ps=disable	1	1	9224.70 QPS
+sysbench	sysbench oltp_insert, ps=auto	1	1	2979.59 QPS
+sysbench	sysbench oltp_insert, ps=disable	1	1	3633.25 QPS
 sysbench	sysbench oltp_read_only, ps=auto	1	1	26982.04 QPS
-sysbench	sysbench oltp_read_write, ps=auto	1	1	21018.57 QPS
-sysbench	sysbench oltp_write_only, ps=auto	1	1	14095.34 QPS
+sysbench	sysbench oltp_read_write, ps=auto	1	1	21120.82 QPS
+sysbench	sysbench oltp_write_only, ps=auto	1	1	14058.28 QPS
 sysbench	sysbench prepare	1	1
-sysbench	sysbench select_random_points	1	1	1797.87 QPS
-sysbench	sysbench select_random_ranges	1	1	6548.42 QPS
+sysbench	sysbench select_random_points	1	1	1870.02 QPS
+sysbench	sysbench select_random_ranges	1	1	6700.67 QPS
 tpcc	sysbench-tpcc check	1	1
 tpcc	sysbench-tpcc prepare	1	1	1 warehouse
-tpcc	sysbench-tpcc run	1	1	242.39 TPS
+tpcc	sysbench-tpcc run	1	1	261.97 TPS
 unit	FuzzDigestText	1	1
 unit	FuzzDigestText/seed#0	1	1
 unit	FuzzDigestText/seed#1	1	1
@@ -3322,18 +3354,39 @@ unit	FuzzDigestText/seed#5	1	1
 unit	FuzzDigestText/seed#6	1	1
 unit	FuzzDigestText/seed#7	1	1
 unit	TestASCIIWeights	1	1
+unit	TestAbort	1	1
 unit	TestAssign	1	1
+unit	TestBucket	1	1
+unit	TestBucketAbort	1	1
+unit	TestBucketAddresses	1	1
+unit	TestBucketFailures	1	1
+unit	TestBucketFailures/appeared	1	1
+unit	TestBucketFailures/canceled	1	1
+unit	TestBucketFailures/complete_again	1	1
+unit	TestBucketFailures/complete_denied	1	1
+unit	TestBucketFailures/complete_lost	1	1
+unit	TestBucketFailures/complete_without_condition	1	1
+unit	TestBucketFailures/part_again	1	1
+unit	TestBucketFailures/part_denied	1	1
+unit	TestBucketFailures/part_lost	1	1
+unit	TestBucketFailures/single_again	1	1
+unit	TestBucketFailures/single_lost	1	1
+unit	TestBucketFailures/single_redirected	1	1
+unit	TestBucketFailures/single_without_condition	1	1
 unit	TestCluster	1	1
 unit	TestClusterFamilies	1	1
 unit	TestCompareInt	1	1
+unit	TestCompression	1	1
 unit	TestCopiesOfDefinitions	1	1
 unit	TestCorruptRowsAreErrors	1	1
 unit	TestDatetime	1	1
+unit	TestDays	1	1
 unit	TestDecimal	1	1
 unit	TestDecodeSimpleKey	1	1
 unit	TestDigestText	1	1
 unit	TestDistances	1	1
 unit	TestDocumentation	1	1
+unit	TestDuckDB	1	1
 unit	TestEstimates	1	1
 unit	TestFewerParentheses	1	1
 unit	TestGovernorAdjusts	1	1
@@ -3345,16 +3398,21 @@ unit	TestLike	1	1
 unit	TestLoadReader	1	1
 unit	TestLoginOrder	1	1
 unit	TestOnSchema	1	1
+unit	TestParquetBytes	1	1
+unit	TestParts	1	1
 unit	TestPatient	1	1
 unit	TestReadsOnly	1	1
 unit	TestRowRoundTrip	1	1
 unit	TestScanRange	1	1
+unit	TestSignature	1	1
+unit	TestText	1	1
 unit	TestTextKeyAndOtherTypes	1	1
 unit	TestUnsupportedMessage	1	1
 unit	TestWeights	1	1
+unit	TestWithoutKeys	1	1
 unit	TestWithoutPasswords	1	1
 unit	completed	1	1
-wordpress	db	2476	2511
+wordpress	db	2476	2509
 wordpress	posts	3429	3431
 wordpress	rest	3373	3374
 wordpress	terms	3245	3245
