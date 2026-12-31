@@ -965,6 +965,7 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 		return nil, nil, err
 	}
 	w.set = p.update
+	w.alone(!p.replace && p.update == nil)
 	n.defers = w.has("BEFORE", "INSERT")
 	n.back = p.returning.start(x, binary)
 	affected, last := uint64(0), store.Row(nil) // the last row stored
@@ -1068,10 +1069,21 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 		}
 		affected += ended
 	}
+	if err := w.expectParents(valid); err != nil {
+		return 0, nil, err
+	}
 	if !p.ignore && !p.replace && p.update == nil {
 		if n.fast != nil {
 			n.fast.rows = append(n.fast.rows, valid...)
 			return uint64(len(valid)), nil, nil
+		}
+		for i, row := range valid {
+			if missing := w.needParents(nil, row); missing != nil {
+				if err := b.Insert(t, valid[:i]); err != nil { // which comes first
+					return 0, nil, err
+				}
+				return 0, nil, missing
+			}
 		}
 		if err := b.Insert(t, valid); err != nil {
 			return 0, nil, err
@@ -1096,8 +1108,11 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 	}
 	for _, row := range valid {
 		stored, count, err := p.store(x, w, row, n.extras[&row[0]], n.back)
-		if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
-			return 0, nil, err
+		if err != nil {
+			if !p.ignore || !x.warnError(toMySQL(err)) {
+				return 0, nil, err
+			}
+			stored, count = nil, 0
 		}
 		if err := w.full(); err != nil {
 			return 0, nil, err
@@ -1153,10 +1168,13 @@ func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) 
 			}
 		}
 		stored, count, err := p.store(x, w, row, n.extras[&n.rows[i][0]], n.back)
+		if err != nil {
+			return err
+		}
 		if affected += count; stored != nil {
 			last = stored
 		}
-		return err
+		return nil
 	}
 	for i, row := range n.rows {
 		if err := one(i, row); err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
@@ -1219,9 +1237,13 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 		return row, 1, back.add(row)
 	}
 	switch {
-	case p.replace && slices.Equal(conflicts[0], row) && w.replaces():
-		return row, 1, back.add(row) // MySQL counts the new row, but not an old one
 	case p.replace:
+		if len(conflicts) == 1 && w.replaces(conflicts[0], row) {
+			if err := w.fire("AFTER", "INSERT", nil, row); err != nil {
+				return nil, 0, err
+			}
+			return row, 1, back.add(row) // MySQL counts the new row, but not the old one
+		}
 		for _, old := range conflicts {
 			if err := w.delete(old); err != nil {
 				return nil, 0, err
