@@ -20,6 +20,9 @@ func (s *Session) charge(tx *store.Txn) {
 	if m := s.login.Meter; m != nil {
 		tx.Account = &m.Usage
 	}
+	if x := s.event; x != nil {
+		tx.Fence = func(t *store.Txn) error { return t.HoldEvent(x) }
+	}
 }
 
 // allowances are those that the statements of the session need units from, the one of the

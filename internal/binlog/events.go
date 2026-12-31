@@ -54,7 +54,7 @@ func FileNumber(name string) (int, bool) {
 
 // QueryBody returns the body of a QUERY event for a statement in schema.
 // collation is the number of the connection's collation.
-func QueryBody(schema, text string, modes uint64, collation int, foreignKeyChecks bool, micros int) []byte {
+func QueryBody(schema, text string, modes uint64, collation int, foreignKeyChecks bool, micros int, zone string) []byte {
 	options := uint32(0)
 	if !foreignKeyChecks {
 		options |= 1 << 26
@@ -63,7 +63,7 @@ func QueryBody(schema, text string, modes uint64, collation int, foreignKeyCheck
 	vars = binary.LittleEndian.AppendUint64(append(vars, 1), modes)
 	vars = append(vars, 6, 3, 's', 't', 'd')
 	vars = append(vars, 4, 255, 0, byte(collation), byte(collation>>8), 255, 0) // 255: utf8mb4_0900_ai_ci
-	vars = append(append(vars, 5, 6), "+00:00"...)
+	vars = append(append(vars, 5, byte(len(zone))), zone...)
 	vars = append(vars, 13, byte(micros), byte(micros>>8), byte(micros>>16)) // of the statement's time
 	vars = append(vars, 16, 1)                                               // explicit_defaults_for_timestamp
 	vars = append(vars, 18, 255, 0)                                          // default_collation_for_utf8mb4
@@ -73,7 +73,7 @@ func QueryBody(schema, text string, modes uint64, collation int, foreignKeyCheck
 	return append(b, text...)
 }
 
-var beginBody = QueryBody("", "BEGIN", 0, 255, true, 0)
+var beginBody = QueryBody("", "BEGIN", 0, 255, true, 0, "+00:00")
 
 // transaction describes an item of the log on its way to a replica.
 type transaction struct {

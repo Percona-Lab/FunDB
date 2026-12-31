@@ -104,6 +104,7 @@ func TestSubqueriesAgainstMySQL(t *testing.T) {
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("%s:\nMySQL %q\nFunDB %q", q, a, b)
 		}
+		checkAnalysis(t, fun, q, len(b))
 	}
 	for _, q := range []string{ // these once failed
 		"SELECT MIN(a), MAX(a) FROM t2 WHERE a IN (SELECT a FROM (SELECT t2.a FROM t1) x)",

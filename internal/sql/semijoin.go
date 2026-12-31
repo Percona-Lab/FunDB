@@ -68,6 +68,7 @@ func (s *scope) allMatches(n ast.ExprNode, b *block, left []*expr, single func(*
 	}
 	// The conditions see the enclosing block's row from inside the subquery.
 	all := &unnested{block: m}
+	b.whole = m
 	sm := &semi{block: m, inner: b, all: all, joins: true, exact: len(m.residual) == 0}
 	for _, l := range left {
 		all.keys = append(all.keys, &expr{typ: l.typ, src: -1, deps: outerRef, eval: func(e *env) (store.Value, error) { return l.eval(e.outer) }})

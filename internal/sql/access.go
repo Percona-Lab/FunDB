@@ -664,7 +664,11 @@ func (s *Session) mayDefine(definer string) error {
 		if err := a.needGlobal("SUPER or ALLOW_NONEXISTENT_DEFINER", store.Super, "ALLOW_NONEXISTENT_DEFINER"); err != nil {
 			return err
 		}
-		s.note("Note", mysql.ER_NO_SUCH_USER, "The user specified as a definer ("+n.Quoted()+") does not exist")
+		code := uint16(mysql.ER_NO_SUCH_USER)
+		if s.maria() {
+			code = 1446
+		}
+		s.note("Note", code, "The user specified as a definer ("+n.Quoted()+") does not exist")
 		return nil
 	}
 	if _, system := other.Dynamic["SYSTEM_USER"]; system {

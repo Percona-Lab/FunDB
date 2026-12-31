@@ -128,7 +128,6 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		if describe, isShow := x.Stmt.(*ast.ShowStmt); isShow { // DESCRIBE table
 			return s.show(describe, binary)
 		}
-		return s.explain(x, binary)
 	case ast.DDLNode:
 		if err := s.lockedOut(n); err != nil {
 			return nil, err

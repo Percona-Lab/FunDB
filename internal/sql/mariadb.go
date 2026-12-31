@@ -161,9 +161,12 @@ func (p *spParser) orReplace() *custom {
 			s.diag = nil
 			return err
 		}
-	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "TRIGGER", "DEFINER", "AGGREGATE":
+	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT", "DEFINER", "AGGREGATE":
 	default:
 		p.syntax()
+	}
+	if kind == eventKind && p.at(1).is("IF") {
+		p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
 	}
 	own.i, p.i = 0, 0
 	for p.at(1).at < begin {
@@ -389,7 +392,7 @@ func (p *spParser) killUser() *custom {
 				continue
 			}
 			if o.login.Account != s.login.Account && a.needGlobal("", store.Super, "CONNECTION_ADMIN") != nil {
-				return nil, mysql.NewError(mysql.ER_KILL_DENIED_ERROR, "You are not owner of thread "+itoa(int(o.conn.ConnectionID())))
+				return nil, mysql.NewError(mysql.ER_KILL_DENIED_ERROR, "You are not owner of thread "+itoa(int(o.id())))
 			}
 			if o != s {
 				o.Kill(!query)

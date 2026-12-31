@@ -58,7 +58,8 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
 | Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
-| `EXPLAIN` | MariaDB's columns, `SIMPLE` | MySQL's |
+| `EXPLAIN` | a table with MariaDB's columns; MariaDB's `FORMAT=JSON`; `SHOW EXPLAIN FOR` | MySQL's: a tree in `mysql9.7`, whose variable `explain_format` is `TREE`, and a table in `mysql8.0`; two versions of `FORMAT=JSON` |
+| `event_scheduler` | `OFF` until you turn it on; intervals keep their old `ENDS` in `ALTER EVENT ... EVERY` | `ON`; `EVERY` without `ENDS` removes it |
 | Columns of `VALUES (1, 'a')` | named `1`, `a` | `column_0`, `column_1` |
 | `information_schema.global_status`, `global_variables` and the like | there | only in `performance_schema` |
 | `TEXT` and `BLOB` columns | can have constant defaults | need an expression in parentheses |
@@ -80,6 +81,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 * The [binary log](replication.md#mysql-as-a-replica-of-fundb) is that of MySQL 8.4 whatever the mode, so that a MySQL server can replicate from an
   instance in MariaDB mode. Types, defaults and names of constraints are translated.
 * Transactions, locks, limits and speed.
+* [Events](operations.md#events) run in the same way. `CREATE OR REPLACE EVENT` works in all modes.
 * `SELECT ... INTO OUTFILE` and `INTO DUMPFILE` write the same bytes as MySQL 9.7, with [more formats and S3](operations.md#exporting-data) on top. Where the clause has no place, FunDB always gives an error, while MySQL
   ignores it in `CREATE TABLE ... SELECT` and `INSERT ... SELECT` and accepts it in the last part of a `UNION` in parentheses. With `CHARACTER SET`, bytes of binary columns stay as they are, where MySQL cuts them at the first one that is no
   character. After an error FunDB leaves no file.
@@ -90,12 +92,12 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 [does not support at all](../README.md#what-works), programs written for MariaDB can meet these:
 
 * `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
-* `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
+* `DENY`, `BACKUP STAGE`, `SET PATH`, application-time periods and system-versioned tables
 * dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB
 
-Accounts have `MAX_USER_CONNECTIONS` and [quotas](operations.md#quotas-for-accounts) of FunDB, but no limits per hour, and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
+Accounts have `MAX_USER_CONNECTIONS` and [quotas](operations.md#quotas-for-accounts) of FunDB, but no limits per hour, and no `REQUIRE` beyond `SSL`. `SHOW ANALYZE FOR` does not exist: `SHOW EXPLAIN FOR` shows the plan of a running statement without numbers.
 
 ## How it is tested
 

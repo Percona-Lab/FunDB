@@ -467,7 +467,7 @@ func TestUnsupported(t *testing.T) {
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT, s CHAR(10))")
 	for _, q := range []string{
-		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin2", "FLUSH TABLES WITH READ LOCK", "EXPLAIN FORMAT=JSON SELECT 1",
+		"CREATE TABLE x (id INT PRIMARY KEY) CHARSET=latin2", "FLUSH TABLES WITH READ LOCK",
 		"CREATE TABLE x (id INT PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 2",
 	} {
 		fails(t, c, 1235, q)

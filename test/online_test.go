@@ -293,7 +293,7 @@ func TestLostServer(t *testing.T) {
 	exec(t, c[1], "ALTER TABLE a COMMENT = 'waits until the change is undone'")
 	t.Logf("undone after %v", time.Since(begin).Round(time.Second))
 	for len(rows(t, c[1], "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'i' AND index_name = 'n'")) == 0 ||
-		!strings.Contains(fmt.Sprint(rows(t, c[1], "EXPLAIN SELECT id FROM i WHERE n = 1000")), "n") {
+		!strings.Contains(fmt.Sprint(rows(t, c[1], "EXPLAIN FORMAT=TRADITIONAL SELECT id FROM i WHERE n = 1000")), "n") {
 		if time.Sleep(200 * time.Millisecond); time.Since(begin) > 40*time.Second {
 			t.Fatal("the index is not built")
 		}

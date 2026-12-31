@@ -60,8 +60,9 @@ type Settings struct {
 	// Accounts do so for the accounts of the instance.
 	Accounts *store.AccountMeters
 
-	log      *binlog.Log // see binlog
-	replicas sync.Map    // *Session to replicaHost
+	log      *binlog.Log  // see binlog
+	replicas sync.Map     // *Session to replicaHost
+	eventsAt atomic.Int64 // when events were last executed, in microseconds
 }
 
 // Sessions returns the sessions with a connection.
@@ -79,6 +80,7 @@ type sysVar struct {
 	in    []store.Compat // the modes that have it, all if nil
 	// low and high are the limits of a number, which is set to the nearest.
 	low, high uint64
+	one       []string // the only values, which numbers from 0 on stand for as well
 }
 
 func plainNumber(n uint64) store.Value {
@@ -98,6 +100,12 @@ const bulkLoad = "fundb_bulk_load"
 const lockMode = "fundb_lock_mode"
 
 var lockModes = map[string]store.LockMode{"LOCAL": store.LockLocal, "OPTIMISTIC": store.LockOptimistic, "PESSIMISTIC": store.LockPessimistic}
+
+// terminology tells whether SHOW CREATE EVENT uses words that older servers understand.
+const terminology = "terminology_use_previous"
+
+// eventScheduler turns the execution of events on, for all servers of the keyspace.
+const eventScheduler = "event_scheduler"
 
 // MaxAllowedPacket is the largest statement a client may send.
 const MaxAllowedPacket = 64 << 20
@@ -183,7 +191,8 @@ func init() {
 	count("information_schema_stats_expiry", 0, 0, 31536000)
 	count("profiling_history_size", 15, 0, 100)
 	count("preload_buffer_size", 32768, 1024, 1073741824)
-	count("explain_json_format_version", 1, 1, 2)
+	count("explain_json_format_version", 2, 1, 2)
+	sysVars["explain_json_format_version"].in = []store.Compat{store.MySQL97}
 	count("min_examined_row_limit", 0, 0, math.MaxUint64)
 	count("table_open_cache", 4000, 1, 524288)
 	count("connect_timeout", 10, 2, 31536000)
@@ -233,6 +242,8 @@ func init() {
 	fixed("enforce_gtid_consistency", str("ON"))
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
+	sysVars[terminology] = &sysVar{value: store.StringValue("NONE"), one: []string{"NONE", "BEFORE_8_0_26", "BEFORE_8_2_0"}, in: []store.Compat{store.MySQL97, store.MySQL80}}
+	sysVars[eventScheduler] = &sysVar{value: store.StringValue("ON"), scope: 'g', one: []string{"OFF", "ON"}}
 	text(compatMode, store.MySQL97.String())
 	count(zipLevel, 6, 0, 9)
 	count(zipThreshold, 96, 1, math.MaxUint64)
@@ -304,7 +315,9 @@ func init() {
 	text("default_storage_engine", engineName)
 	text("default_tmp_storage_engine", engineName)
 	text("internal_tmp_mem_storage_engine", "TempTable")
-	text("explain_format", "TRADITIONAL")
+	text("explain_format", "TREE")
+	sysVars["explain_format"].one = []string{"TRADITIONAL", "TRADITIONAL_STRICT", "TREE", "JSON"}
+	sysVars["explain_format"].in = []store.Compat{store.MySQL97, store.MySQL80}
 	text("binlog_format", "ROW")
 	text("optimizer_switch", "")
 	text("optimizer_trace", "enabled=off,one_line=off")
@@ -363,6 +376,12 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "gtid_purged":
 		text, err := s.purgedGTIDs()
 		return store.StringValue(text), err
+	case eventScheduler:
+		on, err := s.db.EventsOn()
+		if on {
+			return store.StringValue("ON"), toMySQL(err)
+		}
+		return store.StringValue("OFF"), toMySQL(err)
 	case binlogMode, "log_bin", "binlog_expire_logs_seconds", "binlog_row_image":
 		return s.binlogSetting(name)
 	case longTransactions, longHistory, largeTransactions, largeSize:
@@ -584,6 +603,16 @@ func (v *sysVar) convert(s *Session, name string, val store.Value) (store.Value,
 	if val.IsNull() {
 		return val, bad()
 	}
+	if v.one != nil {
+		i := slices.IndexFunc(v.one, func(o string) bool { return strings.EqualFold(o, val.String()) })
+		if val.IsInteger() && val.N < uint64(len(v.one)) {
+			i = int(val.N)
+		}
+		if i < 0 {
+			return val, bad()
+		}
+		return store.StringValue(v.one[i]), nil
+	}
 	return val, nil
 }
 
@@ -705,6 +734,8 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 		return s.setCompat(val.String())
 	case longTransactions, longHistory, largeTransactions, largeSize:
 		return s.setLong(name, val)
+	case eventScheduler:
+		return toMySQL(s.db.SwitchEvents(val.String() == "ON", nextRun))
 	case binlogMode:
 		return s.switchBinlog(strings.ToUpper(val.String()))
 	case "binlog_expire_logs_seconds":
@@ -784,7 +815,10 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 				return err
 			}
 		}
-		if s.autocommit = val.N != 0; s.autocommit {
+		if s.autocommit = val.N != 0; s.conn == nil {
+			return nil
+		}
+		if s.autocommit {
 			s.conn.SetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)
 		} else {
 			s.conn.UnsetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	rand2 "math/rand/v2"
 	"net"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Percona-Lab/FunDB/internal/sql"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -30,6 +32,8 @@ type Tenants struct {
 	// Keep is for how long such a tenant stays in memory without connections.
 	// There can be many of them. The default is a minute.
 	Keep time.Duration
+	// NoEvents leaves it to other servers to start such tenants when their events are due.
+	NoEvents bool
 
 	version string
 	list    []*store.Tenant
@@ -102,6 +106,9 @@ func (x *Tenants) Run(done <-chan struct{}) {
 			}
 		}
 	})
+	if !x.NoEvents {
+		wg.Go(func() { x.startForEvents(done) })
+	}
 	cleaned := time.Now()
 	for {
 		if err := x.look(); err != nil {
@@ -156,7 +163,7 @@ func (x *Tenants) look() error {
 	x.users = users
 	for id, r := range x.running {
 		t := wanted[id]
-		if t == nil || t.Port != r.tenant.Port || t.User != "" && r.using == 0 && time.Since(r.left) > cmp.Or(x.Keep, time.Minute) {
+		if t == nil || t.Port != r.tenant.Port || t.User != "" && r.using == 0 && time.Since(r.used()) > cmp.Or(x.Keep, time.Minute) {
 			ends = append(ends, r)
 			delete(x.running, id)
 			continue
@@ -206,6 +213,11 @@ func (x *Tenants) enter(user string) (s *Server, leave func(), err error) {
 		x.mu.Unlock()
 		return nil, nil, nil
 	}
+	return x.use(t)
+}
+
+// use does this for a tenant. The caller holds mu, which it releases.
+func (x *Tenants) use(t *store.Tenant) (s *Server, leave func(), err error) {
 	r := x.running[t.ID]
 	first := r == nil
 	if first {
@@ -216,7 +228,7 @@ func (x *Tenants) enter(user string) (s *Server, leave func(), err error) {
 	x.mu.Unlock()
 	if first {
 		if x.start(r); r.err == nil {
-			slog.Info("serving a tenant", "tenant", t.Name, "user", user)
+			slog.Info("serving a tenant", "tenant", t.Name, "user", t.User)
 		}
 	}
 	<-r.ready
@@ -231,6 +243,101 @@ func (x *Tenants) enter(user string) (s *Server, leave func(), err error) {
 		return nil, nil, r.err
 	}
 	return r.server, leave, nil
+}
+
+// used returns when a tenant without connections was last used.
+func (r *running) used() time.Time {
+	select {
+	case <-r.ready:
+	default:
+		return time.Now()
+	}
+	if at := r.server; r.err == nil && at.settings.EventsAt().After(r.left) {
+		return at.settings.EventsAt()
+	}
+	return r.left
+}
+
+// startForEvents starts tenants without a port when their events are due. They execute them
+// themselves then, and stay in memory while they do so.
+func (x *Tenants) startForEvents(done <-chan struct{}) {
+	for {
+		wait := time.Minute
+		due, watch, err := x.System.TenantsDue()
+		if err != nil {
+			slog.Warn("cannot look for events of tenants", "error", err)
+			wait = tenantsEvery
+		}
+		// All servers wait for a different time, so that one of them is first and the
+		// others need not start the tenant.
+		late := time.Duration(rand2.Int64N(int64(time.Second)))
+		x.mu.Lock()
+		for _, t := range x.users {
+			at, is := due[t.ID]
+			if !is {
+				continue
+			}
+			before := max(time.Until(at), 0)
+			if x.running[t.ID] != nil { // it may stop, though
+				before = max(before, tenantsEvery)
+			}
+			wait = min(wait, before+late)
+		}
+		x.mu.Unlock()
+		woken := make(chan struct{})
+		if err == nil {
+			go func() {
+				if watch.Wait() == nil {
+					close(woken)
+				}
+			}()
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+			x.startDue()
+		case <-woken:
+			// The list of tenants may need a moment too.
+		case <-done:
+		}
+		timer.Stop()
+		if err == nil {
+			watch.Cancel()
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+}
+
+func (x *Tenants) startDue() {
+	due, watch, err := x.System.TenantsDue()
+	if err != nil {
+		return // which is said the next time
+	}
+	watch.Cancel()
+	x.mu.Lock()
+	var start []*store.Tenant
+	for _, t := range x.users {
+		if at, is := due[t.ID]; is && x.running[t.ID] == nil && !at.After(time.Now()) {
+			start = append(start, t)
+		}
+	}
+	x.mu.Unlock()
+	for _, t := range start {
+		x.mu.Lock()
+		if x.users[t.User] == nil { // the server stops, or the tenant is dropped
+			x.mu.Unlock()
+			continue
+		}
+		if _, leave, err := x.use(t); err != nil {
+			slog.Warn("cannot start a tenant for its events", "tenant", t.Name, "error", err)
+		} else {
+			leave()
+		}
+	}
 }
 
 // start starts a tenant. After an error the next attempt begins anew.
@@ -303,7 +410,7 @@ func (r *running) end() {
 	r.server.closed.Store(true)
 	r.listener.Close()
 	for i := 0; i < 50; i++ {
-		list := r.server.settings.Sessions()
+		list := slices.DeleteFunc(r.server.settings.Sessions(), (*sql.Session).IsEvent) // which Serve ends
 		for _, c := range list {
 			c.Kill(true)
 		}

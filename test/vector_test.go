@@ -59,7 +59,7 @@ func nearestTo(v, how, metric string, limit int) string {
 
 func usesVectors(t *testing.T, q querier, query string) bool {
 	t.Helper()
-	return strings.Contains(rows(t, q, "EXPLAIN "+query)[0], "Using vector index")
+	return strings.Contains(rows(t, q, "EXPLAIN FORMAT=TRADITIONAL "+query)[0], "Using vector index")
 }
 
 // orderly waits until the background has nothing to do for an index.
@@ -286,7 +286,7 @@ func TestVectorPlans(t *testing.T) {
 			if !slices.Equal(got, exact) {
 				t.Errorf("%s: %v, exactly %v", strings.ReplaceAll(x.query, hex.EncodeToString([]byte(v)), "..."), got, exact)
 			}
-			if plan := rows(t, c, "EXPLAIN "+x.query)[0]; strings.Contains(plan, "Using vector index") != x.uses {
+			if plan := rows(t, c, "EXPLAIN FORMAT=TRADITIONAL "+x.query)[0]; strings.Contains(plan, "Using vector index") != x.uses {
 				t.Errorf("%s: %s", strings.ReplaceAll(x.query, hex.EncodeToString([]byte(v)), "..."), plan)
 			}
 		}

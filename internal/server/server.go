@@ -40,6 +40,9 @@ type Server struct {
 	// StorageHosts are the patterns for hosts to which tenants can export.
 	StorageHosts []string
 
+	// NoEvents leaves the execution of events to other servers.
+	NoEvents bool
+
 	// Secret encrypts the stored passwords of replication sources, if it is set.
 	Secret []byte
 
@@ -120,6 +123,9 @@ func (s *Server) Serve(l net.Listener) error {
 	wg.Go(func() { s.meterAccounts(done) })
 	wg.Go(func() { s.settings.MaintainLog(done) })
 	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
+	if !s.NoEvents {
+		wg.Go(func() { s.settings.RunEvents(s.DB, done) })
+	}
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	for {
 		c, err := l.Accept()

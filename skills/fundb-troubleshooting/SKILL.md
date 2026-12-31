@@ -36,7 +36,7 @@ Read the line of the worst statement:
 
 ## 2. A slow query
 
-`EXPLAIN` it. `type` `ALL` on a large table with a condition calls for an index on the columns of the condition: first those compared with `=`, then the one with a range or `ORDER BY`. `CREATE INDEX` does not block writers.
+`EXPLAIN ANALYZE` it (the tool `explain` with `analyze`): it shows time, rows and requests of each step. "Table scan" on a large table with a condition calls for an index on the columns of the condition: first those compared with `=`, then the one with a range or `ORDER BY`. `CREATE INDEX` does not block writers.
 Is `rows` far from the truth? `ANALYZE TABLE t` takes a new sample. Index hints have no effect; `STRAIGHT_JOIN` fixes the order of joins. A function around the column (`WHERE DATE(created) = ...`) prevents
 an index: compare with a range instead.
 A query that has to read most of a very large table does not fit into 5 seconds: keep totals in a table, or turn on [long transactions](https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md#long-transactions), for which every write pays.

@@ -123,7 +123,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 ## Schema changes that can run again
 
 * `CREATE OR REPLACE` for tables, also with `LIKE` and `SELECT`, and for databases, indexes,
-  sequences, users, roles, procedures, functions and triggers. A table is replaced in one step:
+  sequences, users, roles, procedures, functions, triggers and [events](operations.md#events). A table is replaced in one step:
   others see the old or the new one, never none. With `SELECT` the query can read the old table.
 * `IF EXISTS` and `IF NOT EXISTS` in `ALTER TABLE` for columns, indexes, constraints and keys that
   are added, dropped, changed or renamed, and in `ALTER TABLE`, `RENAME TABLE`, `CREATE INDEX` and `DROP INDEX`. What was left
@@ -142,6 +142,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 | `GROUP_CONCAT(name ORDER BY name LIMIT 3)` | only the first values; `LIMIT 1, 3` and `OFFSET` too |
 | `VALUES (1, 'a'), (2, 'b')` | MySQL needs `ROW(...)`. The columns are `column_0`, `column_1` as in MySQL; in `mariadb` mode they are named after the first row |
 | `ON DUPLICATE KEY UPDATE a = VALUE(a)` | the same as `VALUES(a)` |
+| `ANALYZE SELECT ...`, `ANALYZE FORMAT=JSON UPDATE ...` | runs the statement, **also one that changes rows**, and shows the plan with the real numbers of rows beside the expected ones. `EXPLAIN ANALYZE` from MySQL [changes nothing](operations.md#plans) |
 | `CAST(x AS INT)`, `CAST(x AS VARCHAR(10))` | `SIGNED` and `CHAR(10)` |
 
 ## Functions

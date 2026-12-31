@@ -74,6 +74,9 @@ Statements about accounts are not applied, nor are changes in the system databas
 If a change cannot be applied, replication stops and `SHOW REPLICA STATUS` has the error. Repair the row and run `START REPLICA`, or skip
 the transaction with `SET GLOBAL sql_replica_skip_counter=1` (transactions that the filter excludes do not count), or with an empty transaction after `SET gtid_next='...'`.
 
+**Events** of the source are created here as `REPLICA_SIDE_DISABLED` and do not run: what they change on the source arrives as rows. When FunDB takes the source's place, turn them on with
+`ALTER EVENT ... ENABLE`; `SELECT event_schema, event_name FROM information_schema.events WHERE status = 'REPLICA_SIDE_DISABLED'` lists them.
+
 `WAIT_FOR_EXECUTED_GTID_SET()` lets an application that has just written to MySQL read the same from FunDB.
 
 ## MySQL as a replica of FunDB
@@ -153,7 +156,8 @@ keep the changes since a backup elsewhere.
 
 ### What arrives on MySQL
 
-* Rows of all types, and databases, tables, indexes, foreign keys, views, triggers, procedures and functions.
+* Rows of all types, and databases, tables, indexes, foreign keys, views, triggers, procedures, functions and events.
+* [Events](operations.md#events) are disabled there, as from any source. Their changes arrive as rows. An event whose time zone is `SYSTEM` arrives with `+00:00`, which is what `SYSTEM` means in FunDB.
 * **Definitions are rewritten for MySQL.** FunDB logs what has changed, not the text of the statement. So `CREATE OR REPLACE TABLE`, `ALTER TABLE ... ADD COLUMN IF NOT
   EXISTS` and other [additions from MariaDB](mariadb.md) work on the replica too.
 * A view, trigger or routine whose text uses such an addition, for example `RETURNING` or a sequence, is something MySQL cannot

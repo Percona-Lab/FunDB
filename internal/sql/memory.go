@@ -80,7 +80,10 @@ func (g *Settings) TransactionLimit() int64 {
 // is what the process uses.
 func (x *execution) grow(n int) error {
 	s, g := x.session, x.session.global
-	s.need.statement.Add(int64(n))
+	now := s.need.statement.Add(int64(n))
+	if x.measure != nil {
+		x.measure.grown(now)
+	}
 	step := min(memoryStep, g.Memory/memoryPart)
 	if g.short.Load() {
 		step /= 32

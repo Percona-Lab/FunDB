@@ -191,6 +191,17 @@ func (d *DB) DropSchema(name string) (n int, err error) {
 		if err := t.clearEach(prefixRange(d.ks.key("m", "p", name))); err != nil {
 			return err
 		}
+		for _, e := range s.Events {
+			t.clear(d.ks.event(name, e.Name))
+			if err := t.forgetEvent(e); err != nil {
+				return err
+			}
+		}
+		if len(s.Events) > 0 {
+			if err := t.wakeForEvents(c); err != nil {
+				return err
+			}
+		}
 		t.clear(d.ks.schema(name))
 		t.define(Definition{Kind: SchemaDropped, Schema: name})
 		return t.forgetRoutines(c, name, "")

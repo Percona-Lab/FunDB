@@ -63,12 +63,16 @@ func (p *pending) claim() (*C.FDBFuture, error) {
 	if f == nil {
 		return nil, Error{Code: errCancelled}
 	}
+	await(f)
+	return f, nil
+}
+
+func await(f *C.FDBFuture) {
 	m := waiters.Get().(*sync.Mutex)
 	if C.fundb_wait(f, unsafe.Pointer(m)) == 0 {
 		m.Lock()
 	}
 	waiters.Put(m)
-	return f, nil
 }
 
 // future is a result of type T that may not be there yet. Several goroutines may

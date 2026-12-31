@@ -1,0 +1,364 @@
+> create table t (a int, b varchar(20))
+> select @@event_scheduler
+  @@event_scheduler
+  "OFF"
+> create event e1 on schedule at '2036-01-01 10:00:00' do insert into t values (1, 'e1')
+> show warnings
+  Level | Code | Message
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> select event_name, definer, time_zone, event_body, event_definition, event_type, execute_at, interval_value, interval_field, sql_mode, starts, ends, status, on_completion, last_executed, event_comment, database_collation from information_schema.events where event_schema = database()
+  event_name | definer | time_zone | event_body | event_definition | event_type | execute_at | interval_value | interval_field | sql_mode | starts | ends | status | on_completion | last_executed | event_comment | database_collation
+  "e1" | "root@%" | "SYSTEM" | "SQL" | "insert into t values (1, 'e1')" | "ONE TIME" | "2036-01-01 10:00:00" | NULL | NULL | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | NULL | NULL | "ENABLED" | "NOT PRESERVE" | NULL | "" | "utf8mb4_uca1400_ai_ci"
+> create event e1 on schedule every 1 hour starts '2036-01-01' do select 1
+error 1537
+> create event if not exists e1 on schedule every 1 hour starts '2036-01-01' do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1537" | "Event 'e1' already exists"
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> create event E1 on schedule every 1 hour starts '2036-01-01' do select 1
+error 1537
+> create event e2 on schedule at '2001-01-01' do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1588" | "Event execution time is in the past and ON COMPLETION NOT PRESERVE is set. The event was dropped immediately after creation"
+> select count(*) from information_schema.events where event_schema = database()
+  count(*)
+  "1"
+> create event e2 on schedule at '2001-01-01' on completion preserve do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1544" | "Event execution time is in the past. Event has been disabled"
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> create event e3 on schedule every 1 day ends '2001-01-01' do select 1
+error 1543
+> create event e3 on schedule every 1 day starts '2030-01-01' ends '2029-01-01' do select 1
+error 1543
+> create event e3 on schedule every 1 day starts '2001-01-01' ends '2001-01-03' do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1588" | "Event execution time is in the past and ON COMPLETION NOT PRESERVE is set. The event was dropped immediately after creation"
+> create event e3 on schedule every 1 day starts '2001-01-01' ends '2001-01-03' on completion preserve do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1544" | "Event execution time is in the past. Event has been disabled"
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> create event ex on schedule every 0 day do select 1
+error 1542
+> create event ex on schedule every -1 day do select 1
+error 1542
+> create event ex on schedule every null day do select 1
+error 1525
+> create event ex on schedule every 1000000001 year do select 1
+error 1542
+> create event ex on schedule every 1 microsecond do select 1
+error 1235
+> create event ex on schedule every '1 2:3:4.5' day_microsecond do select 1
+error 1235
+> create event ex on schedule every '-1:30' hour_minute do select 1
+error 1542
+> create event ex on schedule at null do select 1
+error 1525
+> create event ex on schedule at 'abc' do select 1
+error 1525
+> create event ex on schedule at '2040-02-30' do select 1
+error 1525
+> create event ex on schedule at 0 do select 1
+error 1525
+> create event ex on schedule every 1 day starts 'abc' do select 1
+error 1525
+> create event ex on schedule every 1 day starts '2036-01-01' ends 'abc' do select 1
+error 1543
+> create event ex on schedule every 1 day starts '2036-01-01' ends null do select 1
+error 1543
+> create event ex on schedule every 1 day
+error 1064
+> create event ex do select 1
+error 1064
+> create event ex on schedule every 1 day comment 'x' disable do select 1
+error 1064
+> create event ex on schedule every 1 day do
+error 1064
+> create event ex on schedule every 1 day do select from
+error 1064
+> create event ex on schedule every 1 fortnight do select 1
+error 1064
+> create event ex on schedule every 1 day at '2036-01-01' do select 1
+error 1064
+> create event `` on schedule every 1 day do select 1
+error 1458
+> create event `ex ` on schedule every 1 day do select 1
+error 1458
+> create event nodb.ex on schedule every 1 day do select 1
+error 1049
+> create event ex on schedule every 1 day do create event ey on schedule every 1 day do select 1
+error 1576
+> create event ex on schedule every 1 day do alter event e1 do select 1
+error 1576
+> create event ex on schedule every 1 day do begin create event ey on schedule every 1 day do select 1; end
+error 1576
+> create procedure px() create event ey on schedule every 1 day do select 1
+error 1576
+> create procedure px() alter event e1 disable
+> call px()
+> select status from information_schema.events where event_schema = database() and event_name = 'e1'
+  status
+  "DISABLED"
+> drop procedure px
+> create procedure px() drop event if exists nix
+> call px()
+> show warnings
+  Level | Code | Message
+  "Note" | "1305" | "Event nix does not exist"
+> drop procedure px
+> create function fx() returns int begin drop event e1; return 1; end
+error 1422
+> create trigger gx before insert on t for each row drop event e1
+error 1422
+> create event i01 on schedule every 1.7 second starts '2036-01-01' do select 1
+> create event i02 on schedule every 1.7 minute starts '2036-01-01' do select 1
+> create event i03 on schedule every '2.7' minute starts '2036-01-01' do select 1
+> create event i04 on schedule every '1:30' hour_minute starts '2036-01-01' do select 1
+> create event i05 on schedule every '1:90' hour_minute starts '2036-01-01' do select 1
+> create event i06 on schedule every '1 2:3:4' day_second starts '2036-01-01' do select 1
+> create event i07 on schedule every '25' day_hour starts '2036-01-01' do select 1
+> create event i08 on schedule every '15' year_month starts '2036-01-01' do select 1
+> create event i09 on schedule every '15-3' year_month starts '2036-01-01' do select 1
+> create event i10 on schedule every '1 30' day_minute starts '2036-01-01' do select 1
+> create event i11 on schedule every '90:90' minute_second starts '2036-01-01' do select 1
+> create event i12 on schedule every '1:2:3' hour_second starts '2036-01-01' do select 1
+> create event i13 on schedule every 1 + 2 year starts '2036-01-01' do select 1
+> create event i14 on schedule every 1 quarter starts '2036-01-01' do select 1
+> create event i15 on schedule every 2 week starts '2036-01-01' + interval 1 day ends '2037-01-01' do select 1
+> create event i16 on schedule every 1000000000 second starts '2036-01-01' do select 1
+> create event i17 on schedule every 1 sql_tsi_day starts '2036-01-01' do select 1
+> create event i18 on schedule every (select 1) day starts '2036-01-01' do select 1
+> create event i19 on schedule at '2036-01-01 10:11:12.9' do select 1
+> create event i20 on schedule at 20360101101112 do select 1
+> create event i21 on schedule at timestamp '2036-01-01 10:11:12' + interval 1 day do select 1
+> select event_name, event_type, execute_at, interval_value, interval_field, starts, ends from information_schema.events where event_schema = database() and event_name like 'i%' order by event_name
+  event_name | event_type | execute_at | interval_value | interval_field | starts | ends
+  "i01" | "RECURRING" | NULL | "1" | "SECOND" | "2036-01-01 00:00:00" | NULL
+  "i02" | "RECURRING" | NULL | "2" | "MINUTE" | "2036-01-01 00:00:00" | NULL
+  "i03" | "RECURRING" | NULL | "2" | "MINUTE" | "2036-01-01 00:00:00" | NULL
+  "i04" | "RECURRING" | NULL | "'1:30'" | "HOUR_MINUTE" | "2036-01-01 00:00:00" | NULL
+  "i05" | "RECURRING" | NULL | "'2:30'" | "HOUR_MINUTE" | "2036-01-01 00:00:00" | NULL
+  "i06" | "RECURRING" | NULL | "'1 2:3:4'" | "DAY_SECOND" | "2036-01-01 00:00:00" | NULL
+  "i07" | "RECURRING" | NULL | "'1 1'" | "DAY_HOUR" | "2036-01-01 00:00:00" | NULL
+  "i08" | "RECURRING" | NULL | "'1-3'" | "YEAR_MONTH" | "2036-01-01 00:00:00" | NULL
+  "i09" | "RECURRING" | NULL | "'15-3'" | "YEAR_MONTH" | "2036-01-01 00:00:00" | NULL
+  "i10" | "RECURRING" | NULL | "'0 1:30'" | "DAY_MINUTE" | "2036-01-01 00:00:00" | NULL
+  "i11" | "RECURRING" | NULL | "'91:30'" | "MINUTE_SECOND" | "2036-01-01 00:00:00" | NULL
+  "i12" | "RECURRING" | NULL | "'1:2:3'" | "HOUR_SECOND" | "2036-01-01 00:00:00" | NULL
+  "i13" | "RECURRING" | NULL | "3" | "YEAR" | "2036-01-01 00:00:00" | NULL
+  "i14" | "RECURRING" | NULL | "1" | "QUARTER" | "2036-01-01 00:00:00" | NULL
+  "i15" | "RECURRING" | NULL | "2" | "WEEK" | "2036-01-02 00:00:00" | "2037-01-01 00:00:00"
+  "i16" | "RECURRING" | NULL | "1000000000" | "SECOND" | "2036-01-01 00:00:00" | NULL
+  "i17" | "RECURRING" | NULL | "1" | "DAY" | "2036-01-01 00:00:00" | NULL
+  "i18" | "RECURRING" | NULL | "1" | "DAY" | "2036-01-01 00:00:00" | NULL
+  "i19" | "ONE TIME" | "2036-01-01 10:11:12" | NULL | NULL | NULL | NULL
+  "i20" | "ONE TIME" | "2036-01-01 10:11:12" | NULL | NULL | NULL | NULL
+  "i21" | "ONE TIME" | "2036-01-02 10:11:12" | NULL | NULL | NULL | NULL
+> show create event i06
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "i06" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `i06` ON SCHEDULE EVERY '1 2:3:4' DAY_SECOND STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> show create event i15
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "i15" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `i15` ON SCHEDULE EVERY 2 WEEK STARTS '2036-01-02 00:00:00' ENDS '2037-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> show create event i21
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "i21" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `i21` ON SCHEDULE AT '2036-01-02 10:11:12' ON COMPLETION NOT PRESERVE ENABLE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> create event c1 on schedule every 5 minute starts '2036-01-01 10:00:00' ends '2037-01-01' on completion preserve enable comment 'it''s "c"' do begin declare x int; set x = 1; insert into t values (x, 'c1'); end
+> show create event c1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 10:00:00' ENDS '2037-01-01 00:00:00' ON COMPLETION PRESERVE ENABLE COMMENT 'it''s \"c\"' DO begin declare x int; set x = 1; insert into t values (x, 'c1'); end" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> create event c2 on schedule every 5 minute starts '2036-01-01' on completion not preserve disable do set @a = 1
+> show create event c2
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c2" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c2` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE DO set @a = 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> create event c3 on schedule every 5 minute starts '2036-01-01' disable on slave do select 1
+> show warnings
+  Level | Code | Message
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> create event `c 4``x` on schedule every 5 minute starts '2036-01-01' disable on slave do select 1
+> show create event `c 4``x`
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c 4`x" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c 4``x` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE ON SLAVE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> set terminology_use_previous = before_8_2_0
+error 1193
+> show create event `c 4``x`
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c 4`x" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c 4``x` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE ON SLAVE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> set terminology_use_previous = foo
+error 1193
+> set terminology_use_previous = default
+error 1193
+> create definer=nobody@localhost event c5 on schedule every 1 year starts '2036-01-01' do select 1
+> show warnings
+  Level | Code | Message
+  "Note" | "1446" | "The user specified as a definer ('nobody'@'localhost') does not exist"
+  "Warning" | "1105" | "Event scheduler is switched off, use SET GLOBAL event_scheduler=ON to enable it."
+> select definer from information_schema.events where event_schema = database() and event_name = 'c5'
+  definer
+  "nobody@localhost"
+> create definer=current_user event c6 on schedule every 1 year starts '2036-01-01' do select 1
+> set time_zone = '+05:00', sql_mode = 'ansi_quotes'
+> create event "z1" on schedule every 1 day starts '2036-01-01 03:00:00' do select "a" from "t"
+> create event z2 on schedule at '2036-01-01 03:00:00' do select 1
+> set time_zone = default, sql_mode = default
+> select event_name, time_zone, sql_mode, starts, execute_at, event_definition from information_schema.events where event_schema = database() and event_name like 'z%' order by 1
+  event_name | time_zone | sql_mode | starts | execute_at | event_definition
+  "z1" | "+05:00" | "ANSI_QUOTES" | "2036-01-01 03:00:00" | NULL | "select \"a\" from \"t\""
+  "z2" | "+05:00" | "ANSI_QUOTES" | NULL | "2036-01-01 03:00:00" | "select 1"
+> show create event z1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "z1" | "ANSI_QUOTES" | "+05:00" | "CREATE DEFINER=`root`@`%` EVENT `z1` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 03:00:00' ON COMPLETION NOT PRESERVE ENABLE DO select \"a\" from \"t\"" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> show create event z2
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "z2" | "ANSI_QUOTES" | "+05:00" | "CREATE DEFINER=`root`@`%` EVENT `z2` ON SCHEDULE AT '2036-01-01 03:00:00' ON COMPLETION NOT PRESERVE ENABLE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event z1 comment 'new'
+> show create event z1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "z1" | "ANSI_QUOTES" | "+05:00" | "CREATE DEFINER=`root`@`%` EVENT `z1` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 03:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'new' DO select \"a\" from \"t\"" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event z1 on schedule every 2 day starts '2036-01-01 03:00:00'
+> show create event z1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "z1" | "ANSI_QUOTES" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `z1` ON SCHEDULE EVERY 2 DAY STARTS '2036-01-01 03:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'new' DO select \"a\" from \"t\"" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event z1 do select 'x'
+> show create event z1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "z1" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `z1` ON SCHEDULE EVERY 2 DAY STARTS '2036-01-01 03:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'new' DO select 'x'" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event c1 disable
+> alter event c1 on schedule every 1 day starts '2036-01-01'
+> show create event c1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' ENDS '2037-01-01 00:00:00' ON COMPLETION PRESERVE DISABLE COMMENT 'it''s \"c\"' DO begin declare x int; set x = 1; insert into t values (x, 'c1'); end" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event c1 on completion not preserve enable
+> alter event c1 rename to c1b
+> show create event c1
+error 1539
+> show create event C1B
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1b" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1b` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' ENDS '2037-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'it''s \"c\"' DO begin declare x int; set x = 1; insert into t values (x, 'c1'); end" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event c1b rename to c2
+error 1537
+> alter event c1b rename to c1b
+error 1551
+> alter event c1b rename to nodb.c1
+error 1049
+> alter event c1b
+error 1064
+> alter event nix disable
+error 1539
+> alter event c1b on schedule at '2001-01-01'
+error 1589
+> show create event c1b
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1b" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1b` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' ENDS '2037-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'it''s \"c\"' DO begin declare x int; set x = 1; insert into t values (x, 'c1'); end" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event c1b on completion preserve
+> alter event c1b on schedule at '2001-01-01'
+> show warnings
+  Level | Code | Message
+  "Note" | "1544" | "Event execution time is in the past. Event has been disabled"
+> show create event c1b
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1b" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1b` ON SCHEDULE AT '2001-01-01 00:00:00' ON COMPLETION PRESERVE DISABLE COMMENT 'it''s \"c\"' DO begin declare x int; set x = 1; insert into t values (x, 'c1'); end" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter event c1b on schedule every 1 day ends '2001-01-01'
+error 1543
+> alter event c1b on schedule every 1 day starts '2036-01-01' ends '2036-02-01' on completion not preserve rename to c1 enable comment 'all' do delete from t
+> show create event c1
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c1" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c1` ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' ENDS '2036-02-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'all' DO delete from t" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> alter definer=nobody@localhost event c1 comment 'a'
+> show warnings
+  Level | Code | Message
+  "Note" | "1446" | "The user specified as a definer ('nobody'@'localhost') does not exist"
+> select definer from information_schema.events where event_schema = database() and event_name = 'c1'
+  definer
+  "nobody@localhost"
+> alter event c1 comment 'b'
+> select definer from information_schema.events where event_schema = database() and event_name = 'c1'
+  definer
+  "root@%"
+> alter event nix rename to e1
+error 1537
+> create event ex on schedule at '9999-01-01' do select 1
+error 1525
+> create event ex on schedule at '3001-01-20' do select 1
+error 1525
+> create event ex on schedule every 1 day starts '2036-01-01' ends '9999-01-01' do select 1
+error 1543
+> create event ex on schedule every (select count(*) from t) day do select 1
+error 1970
+> create function f5() returns int no sql return 5
+> create event ex on schedule every f5() day do select 1
+error 1970
+> create event ex on schedule at now() + interval nofun() day do select 1
+error 1970
+> create function f6() returns int begin show create event e1; return 1; end
+error 1415
+> prepare s1 from 'create event pe on schedule at \'2036-01-01\' do begin select 1; end'
+> execute s1
+> execute s1
+error 1537
+> prepare s2 from 'alter event pe disable'
+> execute s2
+> prepare s3 from 'drop event pe'
+> execute s3
+> execute s3
+error 1539
+> lock tables t write
+> create event ex on schedule at '2036-01-01' do select 1
+error 1192
+> alter event e1 disable
+error 1192
+> drop event e1
+error 1192
+> unlock tables
+> begin work
+> insert into t values (99, 'x')
+> rollback work
+> begin work
+> savepoint a
+> insert into t values (99, 'x')
+> rollback work to savepoint a
+> commit work
+> select count(*) from t
+  count(*)
+  "0"
+> drop event nix
+error 1539
+> drop event if exists nix
+> show warnings
+  Level | Code | Message
+  "Note" | "1305" | "Event nix does not exist"
+> drop event c1, c2
+error 1064
+> drop event c1
+> drop event C2
+> show create event c1
+error 1539
+> show create event nodb.x
+error 1539
+> show events from nodb
+  Db | Name | Definer | Time zone | Type | Execute at | Interval value | Interval field | Starts | Ends | Status | Originator | character_set_client | collation_connection | Database Collation
+> show events like 'nix'
+  Db | Name | Definer | Time zone | Type | Execute at | Interval value | Interval field | Starts | Ends | Status | Originator | character_set_client | collation_connection | Database Collation
+> show events where name = 'nix'
+  Db | Name | Definer | Time zone | Type | Execute at | Interval value | Interval field | Starts | Ends | Status | Originator | character_set_client | collation_connection | Database Collation
+> select count(*) from t
+  count(*)
+  "0"
+> create table fundb_e2 (a int)
+> create event keep on schedule at '2036-01-01' do drop event keep
+> drop event keep
+> set global event_scheduler = foo
+error 1231
+> set global event_scheduler = 2
+error 1231
+> set global event_scheduler = null
+error 1231
+> set event_scheduler = on
+error 1229
+> set session event_scheduler = on
+error 1229

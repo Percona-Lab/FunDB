@@ -20,6 +20,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Backup](#backup-and-restore) ·
 [Loading data](#loading-data) ·
 [Exporting data](#exporting-data) ·
+[Events](#events) ·
 [Schema changes](#schema-changes) ·
 [Upgrades](#upgrades) ·
 [Security](#security) ·
@@ -179,6 +180,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-peer-listen` | off | address for the other servers of the keyspace, to share row locks. Needed for [`PESSIMISTIC`](#row-locks). Use an address of the private network and allow only FunDB servers to connect: messages are not encrypted |
 | `-peer-address` | that of `-peer-listen` | how the others reach it, if that differs, as in containers |
 | `-tenants` | | [tenants](#tenants) to serve besides the instance itself: `all`, or names separated by commas |
+| `-events` | on | the server takes part in executing [events](#events). `-events=false` leaves them to others |
 | `-metrics-listen` | off | address for `http://.../metrics` and `/metrics/foundationdb`, for [Prometheus](#prometheus). It has no password, so use an address of the private network |
 | `-mcp-listen`, `-mcp-allow-writes` | off | [AI agents](agents.md) work with the database at this address |
 | `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
@@ -217,6 +219,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_points_in_geometry` | how many points per circle `ST_Buffer_Strategy` allows, 65,536 by default |
 | `max_statement_time` | the same in seconds, for all statements |
+| `event_scheduler` | global, for all servers and lasting: `ON` executes [events](#events). `ON` by default, `OFF` in `mariadb` mode and in branches |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
 | `fundb_binlog`, `binlog_expire_logs_seconds`, `binlog_row_image` | global, for all servers and lasting: the [binary log](replication.md#mysql-as-a-replica-of-fundb) |
 | `sql_log_bin` | `0`: replicas do not get what the session does |
@@ -737,6 +740,9 @@ and can have snapshots and branches itself. Its snapshot stays until it is dropp
 Until the end the branch needs its snapshot, whose history can go over `MAX_HISTORY` as always; raise that for large data with many changes. `RESET BRANCH` is refused in the meantime, and `DROP BRANCH`
 ends it. The original stays what it is: applications move to the promoted one when they connect to its port.
 
+**Events** of the original do not run in a branch, so that a copy sends no mail and deletes nothing: its `event_scheduler` is `OFF`, also after `RESET BRANCH` and `PROMOTE BRANCH`. `SET GLOBAL event_scheduler = ON` in the branch
+turns them on.
+
 A branch has no binary log and no replication. Snapshots are no backup: they live in the same cluster as the data.
 
 ## Monitoring
@@ -782,6 +788,44 @@ SET GLOBAL long_query_time = 0.5;  -- for new sessions
 
 writes a line with the text `slow statement` to FunDB's log: how long it took, user, schema, digest, rows, requests, waiting for locks and for request units, the error if there was one,
 and the statement. It contains the values, so protect the log like the data.
+
+### Plans
+
+`EXPLAIN` shows how FunDB would run a statement, `EXPLAIN ANALYZE` runs it and shows what each step did.
+
+```sql
+EXPLAIN SELECT ...;                      -- a tree in mysql9.7, a table in the other modes: SET explain_format
+EXPLAIN FORMAT=TRADITIONAL SELECT ...;   -- the table, with the columns of MySQL or MariaDB
+EXPLAIN FORMAT=JSON SELECT ...;          -- for programs; INTO @v keeps it in a variable
+EXPLAIN ANALYZE SELECT ...;              -- also with FORMAT=JSON
+EXPLAIN FOR CONNECTION 42;               -- of what another connection to this server runs right now
+```
+
+```
+-> Limit: 5 row(s)  (cost=3665 rows=5) (actual time=1.69..1.69 rows=5 loops=1)
+    -> Sort: o.amount, limit input to 5 row(s) per chunk  (cost=3665 rows=5) (actual time=1.66..1.66 rows=40 loops=1)
+        -> Inner hash join (o.cid = c.id)  (cost=3665 rows=193) (actual time=0.937..1.62 rows=193 loops=1)
+            -> Filter: (o.amount > 100)  (cost=2293 rows=1934) (actual time=0.527..0.916 rows=1934 loops=1)
+                -> Table scan on o  (cost=1993 rows=2000) (actual time=0.484..0.822 rows=2000 loops=1) (workers=8 pieces=8 requests=8 bytes=75061)
+            -> Hash
+                -> Filter: (c.city = 'city3')  (cost=521 rows=20) (actual time=0.237..0.237 rows=20 loops=1)
+                    -> Table scan on c  (cost=521 rows=200) (actual time=0.237..0.237 rows=200 loops=1) (requests=1 bytes=6692)
+Statement: time=7.56 requests=9 rows_read=2200 bytes_read=81753 memory=159970 attempts=1
+```
+
+* `cost` is the time in microseconds that the planner expects, `rows` the number of rows. MySQL's costs have another unit.
+* `actual time` are milliseconds until the first and the last row, `rows` the average number of rows, both for one of the
+  `loops`. Times contain the steps below. `EXPLAIN ANALYZE` adds up what several cores do at the same time so that the parts fit
+  the time that passed.
+* What only FunDB has follows in parentheses: requests to FoundationDB, bytes read, and the workers and pieces of a
+  [parallel](architecture.md#parallel-execution) scan. The last line is about the whole statement, with planning: its
+  memory at the highest point in bytes, and the attempts, which are more than one after conflicts. In JSON these are in objects named `fundb`.
+* "Hash, instead of further lookups" tells that a join began to look rows up, and then read the whole table because there were many more than expected.
+* `EXPLAIN ANALYZE` of `INSERT`, `UPDATE` and `DELETE` finds the rows, but changes nothing, as in MySQL. MariaDB's `ANALYZE
+  UPDATE ...` does [make the changes](mariadb.md#in-queries).
+* Look first for a step whose real rows are far from the expected ones, and for steps with many loops and requests.
+
+Measuring costs time only while it is used: [how much](architecture.md#measuring-plans).
 
 ### Who holds the lock
 
@@ -831,6 +875,7 @@ scrape_configs:
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
 | `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
+| `fundb_events_total`, `fundb_event_errors_total` | executions of [events](#events) on this server, and those that failed |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
@@ -907,7 +952,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 `Innodb_row_lock_time`, `Uptime` and so on mean what they do in MySQL. FunDB's own are `Fundb_conflicts` (statements that failed with error 1213), `Fundb_lock_timeouts`
 (error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
 With [long transactions](#long-transactions) there are also `Fundb_long_history_bytes`, `Fundb_long_history_seconds` and `Fundb_long_oldest_seconds`, for all servers together.
-`Fundb_large_commits`, `Fundb_large_failed` and `Fundb_large_bytes` count [large transactions](#large-transactions) of the server; `Fundb_large_moving` and `Fundb_large_moving_bytes` tell what is still being moved, by all servers.
+`Fundb_large_commits`, `Fundb_large_failed` and `Fundb_large_bytes` count [large transactions](#large-transactions) of the server; `Fundb_large_moving` and `Fundb_large_moving_bytes` tell what is still being moved, by all servers. `Fundb_events` and `Fundb_event_errors` count executions of [events](#events) on the server.
 
 ### What to watch
 
@@ -926,6 +971,7 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
+| Events | `information_schema.FUNDB_EVENTS`; `fundb_event_errors_total` | `ERRORS` or `MISSED` grow |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -941,6 +987,8 @@ Lines in FunDB's log:
 | `replication is interrupted`, `replication stopped` | the connection failed, FunDB tries again; or an error that somebody has to look at |
 | `copying the existing data to the binary log`, `the binary log has all data` | begin and end of `fundb_binlog = COPY` |
 | `a snapshot has used up 80 % of its MAX_HISTORY`, `gave up a snapshot` | see [snapshots](#snapshots-and-branches) |
+| `event failed` | the line has the event, its definer and the error, see [events](#events) |
+| `cannot look after events` | FoundationDB did not answer; FunDB tries again every second |
 | `slow statement` | took longer than `long_query_time`, see [above](#slow-statements) |
 | `panic while executing a statement` | a bug. The statement failed, the server goes on. Please report it with the stack |
 | `temporary tables were not removed`, `locks on names were not released` | FoundationDB was not available when a session ended |
@@ -1307,6 +1355,61 @@ of Percona Server has dictionaries only of InnoDB tables. This writes the statem
 SELECT CONCAT('SET @d = X''', HEX(dict_data), '''; CREATE COMPRESSION_DICTIONARY IF NOT EXISTS `', dict_name, '` (@d);') FROM information_schema.compression_dictionary;
 ```
 
+## Events
+
+Events are statements that run at a time or at intervals, with the syntax of MySQL 9.7 and `CREATE OR REPLACE EVENT` of MariaDB:
+
+```sql
+CREATE EVENT shop.purge ON SCHEDULE EVERY 1 HOUR STARTS '2027-01-01 00:10:00'
+  DO DELETE FROM shop.sessions WHERE seen < NOW() - INTERVAL 7 DAY LIMIT 10000;
+CREATE EVENT shop.close_year ON SCHEDULE AT '2028-01-01 00:00:00' ON COMPLETION PRESERVE DO CALL shop.close_year(2027);
+ALTER EVENT shop.purge DISABLE;
+SHOW EVENTS FROM shop;
+SET GLOBAL event_scheduler = OFF;            -- for all servers, and it lasts
+```
+
+**All servers together execute each event once.** Whichever is first takes it, so there is nothing to configure and no server that matters more than others.
+`-events=false` keeps a server out of it, for example one that is for reports; at least one has to take part.
+
+* **When a server dies**, the others go on with the schedule at once. An execution that it had begun is looked at after 15 seconds: if none of its transactions was
+  committed, another server runs it again from the beginning. If one was, it is not repeated, and is counted as an error, "The server that executed the event is gone".
+  A server that is stopped with `SIGTERM` hands over what has committed nothing.
+* **When nobody was there in time.** An event at intervals that is more than a minute late is skipped until its next time, and counted as missed, once however long nobody was there. One with `AT` runs as soon as a server is there.
+* **When it takes longer than its interval**, the next execution starts nevertheless, on any server, as in MySQL. Only times that have passed before a server could take the event are left out. Use `GET_LOCK()` in the body if there must be only one:
+  it holds for all servers.
+* **Clocks.** An event is due by the clock of the server that takes it. Keep the clocks synchronized, as anywhere. If they differ, an event can be early by as much as the
+  fastest clock is ahead, but never runs twice for the same time.
+* **Time zones.** `HOUR`, `MINUTE` and `SECOND` are lengths of time. Intervals from `DAY` on keep the time of day in the event's zone, also when daylight saving time begins or ends.
+* Each transaction of the body has the usual limits of 5 seconds and 10 MB. A single statement that fails by a conflict is repeated, as usual, but not a transaction that you begin yourself. For large tables, use a loop with
+  `REPEAT ... UNTIL ROW_COUNT() = 0`.
+* The event runs with the privileges of its `DEFINER`, who needs `EVENT` on the database at that time too. It counts for the definer's [quota](#quotas-for-accounts), and waits if that is used up,
+  and for `MAX_USER_CONNECTIONS`.
+
+**Did it work?** Results of queries go nowhere, as in MySQL. Errors go to the log of the server that ran the event (`event failed`) and are kept for all servers in a table of FunDB:
+
+```sql
+SELECT event_schema, event_name, last_execution, next_execution, running, executions, errors, missed, repeated, last_ms, last_error, last_error_at
+FROM information_schema.fundb_events ORDER BY errors DESC;
+```
+
+It shows the events of databases for which you have the privilege `EVENT`. Times are in the session's time zone. An execution under way is in `SHOW PROCESSLIST` of its server with the name of the definer and the command `Connect`, and `KILL` ends it.
+
+**In other places.** [Tenants](#tenants) have events of their own and a switch of their own; tenants with a single user are loaded when one is due. In [branches](#snapshots-and-branches) events are off until you turn them on.
+Events that [replication](replication.md) brings are disabled. `mysqldump --events` writes them, and reads those of MySQL. `event_scheduler = DISABLED` does not exist; use `-events=false`.
+
+**What it costs.** On a shared machine with 16 cores and one FoundationDB process, waiting for events took 2 transactions and about 6 read requests per minute, the same with 1,000 events for later as with none.
+Events that insert a row every second, all due at the same moment, began this long after the full second:
+
+| Events per second | Average | Latest | Processor time per second |
+|---:|---:|---:|---:|
+| 1 | 5 ms | 7 ms | 13 ms |
+| 100 | 14 ms | 22 ms | 83 ms |
+| 1,000 | 109 ms | 240 ms | 573 ms |
+| 2,000 | 265 ms | 620 ms | 1.2 s |
+
+About 2,500 executions per second were the most, with one server as with two, because all take them from the same queue. With more, some of the times are left out. Give events that are due at the same moment
+different `STARTS` if they are to begin on time.
+
 ## Schema changes
 
 | Change | Duration | Effect on others |
@@ -1400,8 +1503,8 @@ ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last lo
 **Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
 seconds. Without [long transactions](#long-transactions) it can then no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
 
-**A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
-`rows` far from the truth? `ANALYZE TABLE` takes a new sample. "Using parallel workers" is missing although the query is large? A stored function, `FOR UPDATE` or
+**A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. [`EXPLAIN ANALYZE`](#plans) shows where its time goes. "Table scan" of a large table with a selective condition calls for an index. Is
+the expected number of rows far from the real one? `ANALYZE TABLE` takes a new sample. No `workers` although the query is large? A stored function, `FOR UPDATE` or
 a user variable prevents it. `FORCE INDEX` and other hints are accepted but have no effect, except `STRAIGHT_JOIN`, which fixes the order of joins. If it reads most of a very large table by design, keep a table with totals, or turn on [long transactions](#long-transactions).
 
 **Everything is slow.** `fdbcli --exec status` first. "Moving data" after a failure or a large load is normal and passes. Look at the CPU of the processes, then at the

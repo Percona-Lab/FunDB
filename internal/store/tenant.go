@@ -183,6 +183,7 @@ func (t *Txn) newTenant(x *Tenant) error {
 	x.Changed = x.Created
 	if x.Branch != nil { // so that servers can keep the catalog
 		t.tr.SetVersionstampedValue(t.db.ks.ofTenant(x.ID).version(), make([]byte, 14))
+		t.set(t.db.ks.ofTenant(x.ID).eventSwitch(), []byte("0")) // its events are copies
 	}
 	return t.putTenant(x)
 }
@@ -290,6 +291,7 @@ func (d *DB) Tenant(x *Tenant) *DB {
 		p.layers.Store(d.layersOf(x))
 	}
 	p.usage = &Usage{}
+	p.system, p.tenant = d.ks, x.ID
 	key := d.ks.tenant(x.ID)
 	p.closed = func(t *Txn) error {
 		b, err := t.tr.Get(key).Get()
@@ -333,7 +335,7 @@ func (d *DB) RemoveDropped() error {
 		if err := d.update(func(t *Txn) error {
 			t.clearRange(prefixRange(data))
 			t.clear(d.ks.tenant(x.ID))
-			for _, part := range []string{"a", "b", "p", "s"} { // the usage by hour is kept
+			for _, part := range []string{"a", "b", "j", "p", "s"} { // the usage by hour is kept
 				t.clear(d.ks.key("z", part, x.ID))
 				t.clearRange(prefixRange(d.ks.key("z", part, x.ID)))
 			}

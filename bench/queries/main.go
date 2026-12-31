@@ -194,7 +194,7 @@ func main() {
 			}
 		}
 		if *explain {
-			rows, _, err := run(servers[0], "EXPLAIN "+q.text, *limit)
+			rows, _, err := run(servers[0], "EXPLAIN FORMAT=TRADITIONAL "+q.text, *limit)
 			fmt.Println(strings.Join(rows, "\n"), err)
 		}
 	}

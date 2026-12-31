@@ -158,6 +158,7 @@ type Definition struct {
 	Routine      *Routine
 	Trigger      *Trigger
 	System       *SpatialSystem
+	Event        *Event
 	Replace      bool // there may be an old one
 }
 
@@ -181,6 +182,8 @@ const (
 	TriggerCreated
 	TriggerDropped
 	SystemChanged // created, replaced or dropped
+	EventCreated
+	EventDropped
 )
 
 // Describe returns the statements for the log that make a replica do the same.
@@ -918,6 +921,10 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 				for _, key := range slices.Sorted(maps.Keys(schema.Routines)) {
 					r := schema.Routines[key]
 					t.statements = append(t.statements, d.describe(Definition{Kind: RoutineCreated, Schema: name, Name: r.Name, Routine: r})...)
+				}
+				for _, key := range slices.Sorted(maps.Keys(schema.Events)) {
+					e := schema.Events[key]
+					t.statements = append(t.statements, d.describe(Definition{Kind: EventCreated, Schema: name, Name: e.Name, Event: e})...)
 				}
 			}
 		}

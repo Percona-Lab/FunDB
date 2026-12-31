@@ -435,6 +435,7 @@ type reader struct {
 	at, end int
 	// anyOrder is for reading them by primary key, and sieve for picking them out of ranges.
 	anyOrder, sieve bool
+	hashed          bool // rows are those of a hash table
 	covered         bool // all rows fulfil the conditions that the path used
 }
 
@@ -511,6 +512,9 @@ func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points []
 	}
 	if !by.locking {
 		r.opts.Columns = p.columnsUsed
+	}
+	if by.meter != nil {
+		r.opts.Tally = &by.meter.reads[slices.Index(by.sources, src)]
 	}
 	if by.env.outer == nil {
 		n := slices.Index(by.sources, src)

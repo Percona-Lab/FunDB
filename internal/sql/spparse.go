@@ -1034,7 +1034,7 @@ func (p *spParser) statementText() string {
 func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	l := &lexer{text: text, mode: p.s.modes.parser}
 	first, second := l.next(), l.next()
-	inner := p.prog.kind != store.Procedure && p.prog.kind != ""
+	inner := !p.prog.free()
 	commits := func() { p.failWith(1422, "Explicit or implicit commit is not allowed in stored function or trigger.") }
 	switch word := strings.ToUpper(first.text); word {
 	case "HANDLER", "HELP", "CHECK", "LOCK", "UNLOCK":
@@ -1051,10 +1051,16 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 		if what := strings.ToUpper(second.text); what == store.Procedure || what == store.Function {
 			p.failWith(1357, "Can't drop or alter a "+what+" from within another stored routine")
 		}
+		if word == "ALTER" && p.definesEvent(text) {
+			p.failWith(erEventRecursion, "Recursion of EVENT DDL statements is forbidden when body is present")
+		}
 		if inner && second.isOne("TRIGGER", "USER", "VIEW", "EVENT", "ROLE") {
 			commits()
 		}
 	case "CREATE", "RENAME":
+		if p.definesEvent(text) {
+			p.failWith(erEventRecursion, "Recursion of EVENT DDL statements is forbidden when body is present")
+		}
 		if inner && second.isOne("USER", "ROLE") {
 			commits()
 		}
@@ -1094,13 +1100,17 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	if what != "" {
 		p.failWith(1314, what+" is not allowed in stored procedures")
 	}
-	if p.prog.kind == store.Procedure || p.prog.kind == "" {
+	if p.prog.free() {
 		return n
 	}
 	if returnsRows(st.node) && !st.keeps() {
 		p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
 	}
 	switch x := st.node.(type) {
+	case *custom:
+		if first.is("SHOW") {
+			p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
+		}
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
 		p.failWith(1336, "Dynamic SQL is not allowed in stored function or trigger")
 	case *ast.SelectStmt, *ast.SetOprStmt:
@@ -1121,4 +1131,28 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 		}
 	}
 	return n
+}
+
+// free tells that a program can do nearly everything, unlike functions and triggers, which
+// are part of a statement.
+func (p *spProgram) free() bool {
+	return p.kind == store.Procedure || p.kind == eventKind || p.kind == ""
+}
+
+// definesEvent tells whether a statement says what an event does.
+func (p *spParser) definesEvent(text string) bool {
+	l := &lexer{text: text, mode: p.s.modes.parser}
+	if t := l.next(); !t.isOne("CREATE", "ALTER") {
+		return false
+	}
+	for event := false; ; {
+		switch t := l.next(); {
+		case t.kind == 0, !event && t.isOne("TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "USER"):
+			return false
+		case t.is(eventKind):
+			event = true
+		case event && t.is("DO"):
+			return true
+		}
+	}
 }

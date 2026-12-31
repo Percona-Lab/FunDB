@@ -23,6 +23,7 @@ type window struct {
 	order     []orderKey
 	frame     *frame
 	result    typ
+	node      *ast.WindowFuncExpr
 }
 
 type frame struct {
@@ -53,7 +54,7 @@ func (s *scope) window(x *ast.WindowFuncExpr) (*expr, error) {
 	}
 	s.windows = false // no window function inside another
 	defer func() { s.windows = true }()
-	w := &window{name: name}
+	w := &window{name: name, node: x}
 	args, err := s.compileAll(x.Args)
 	if err != nil {
 		return nil, err

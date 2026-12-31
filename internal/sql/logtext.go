@@ -22,13 +22,13 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		return nil
 	}
 	now := s.now()
-	collation := s.collation
+	collation, zone := s.collation, "+00:00"
 	add := func(schema, text string, modes uint64) {
 		id := 255
 		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName && !strings.Contains(c.Name, "uca1400") { // MySQL skips a statement with a number it does not know
 			id = c.ID
 		}
-		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000), Server: s.source})
+		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000, zone), Server: s.source})
 	}
 	called := func(text string) string {
 		if s.maria() {
@@ -100,6 +100,15 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		}
 		if d.Kind == store.RoutineCreated {
 			add(d.Schema, called(routineText(&r)), modeNumber(r.Mode))
+		}
+	case store.EventCreated, store.EventDropped:
+		// All versions of MySQL and MariaDB understand the text for 8.0.
+		collation = d.Event.Collation
+		if add(d.Schema, "DROP EVENT IF EXISTS "+quoteName(d.Name), plain); d.Kind == store.EventCreated {
+			if d.Event.Zone != "SYSTEM" {
+				zone = d.Event.Zone
+			}
+			add(d.Schema, eventText(d.Event, true), modeNumber(d.Event.Mode))
 		}
 	case store.TriggerCreated, store.TriggerDropped:
 		collation = d.Trigger.Collation

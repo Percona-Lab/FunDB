@@ -90,6 +90,8 @@ type engine struct {
 	layers atomic.Pointer[fdb.Layers] // of a branch, else nil; see Detach
 	batch  bool                       // its transactions let others go first
 	closed func(*Txn) error
+	system keyspace // that has the list of tenants
+	tenant int64    // its id there
 
 	uses       uses
 	leaseTable leaseTable
@@ -255,6 +257,8 @@ type Txn struct {
 	Work *Work
 	// Account, if not nil, is the usage of the account whose transaction it is.
 	Account *Usage
+	// Fence, if not nil, is part of every commit of changes and can refuse it.
+	Fence func(*Txn) error
 	// Pace, if not nil, is called after rows were read, and may take its time.
 	Pace func()
 	// Session identifies whose transaction it is, for LockWaits.
@@ -462,6 +466,11 @@ func (t *Txn) Commit() error {
 				return err
 			}
 		}
+		if t.Fence != nil {
+			if err := t.Fence(t); err != nil {
+				return err
+			}
+		}
 		if err := t.addTallies(); err != nil {
 			return err
 		}
@@ -501,6 +510,11 @@ func (t *Txn) Commit() error {
 
 // commitSteps commits a transaction that is too large for FoundationDB.
 func (t *Txn) commitSteps() error {
+	if t.Fence != nil {
+		if err := t.db.update(t.Fence); err != nil {
+			return err
+		}
+	}
 	if err := t.commitLarge(); err != nil {
 		return err
 	}
@@ -562,6 +576,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	tables := tr.GetRange(prefixRange(d.ks.tables()), opts)
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
+	events := tr.GetRange(prefixRange(d.ks.events()), opts)
 	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
 	large := tr.Get(d.ks.pending())
 	dictionaries := tr.GetRange(prefixRange(d.ks.dictionaries()), opts)
@@ -653,6 +668,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	if err := d.loadRoutines(c, kvs); err != nil {
+		return nil, err
+	}
+	if kvs, err = events.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	if err := d.loadEvents(c, kvs); err != nil {
 		return nil, err
 	}
 	if kvs, err = accounts.GetSliceWithError(); err != nil {

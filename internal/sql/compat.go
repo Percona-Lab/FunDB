@@ -39,7 +39,7 @@ const mariaCollation = "utf8mb4_uca1400_ai_ci"
 
 // compatDefaults are the defaults of variables where they are not those of MySQL 9.7.
 var compatDefaults = [...]map[string]store.Value{
-	store.MySQL80: {},
+	store.MySQL80: {"explain_format": store.StringValue("TRADITIONAL")},
 	store.MariaDB: {"sql_mode": store.StringValue(mariaMode), "group_concat_max_len": store.IntValue(1 << 20), "sort_buffer_size": store.IntValue(2 << 20), "max_error_count": store.IntValue(64),
 		"lock_wait_timeout": store.IntValue(86400), "innodb_snapshot_isolation": store.IntValue(1), "local_infile": store.IntValue(1), "max_length_for_sort_data": store.IntValue(1024), "optimizer_prune_level": store.IntValue(2), "table_open_cache": store.IntValue(2000),
 		"collation_server": store.StringValue(mariaCollation), "collation_database": store.StringValue(mariaCollation), "collation_connection": store.StringValue(mariaCollation),

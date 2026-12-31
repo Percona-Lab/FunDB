@@ -452,7 +452,9 @@ func sizeOf(row []any) (n int) {
 }
 
 // notReplicated are statements that concern a server, not its data.
-var notReplicated = regexp.MustCompile(`(?is)^\s*(/\*.*?\*/\s*)*((create|alter|drop|rename)\s+(user|role|event|server|tablespace|undo|logfile|instance|resource|library)\b|(create|alter)\s+definer\s*=\s*\S+\s+event\b|grant\b|revoke\b|set\s|flush\b|analyze\b|optimize\b|repair\b|install\b|uninstall\b|import\b|savepoint\b|release\b)`)
+var notReplicated = regexp.MustCompile(`(?is)^\s*(/\*.*?\*/\s*)*((create|alter|drop|rename)\s+(user|role|server|tablespace|undo|logfile|instance|resource|library)\b|grant\b|revoke\b|set\s|flush\b|analyze\b|optimize\b|repair\b|install\b|uninstall\b|import\b|savepoint\b|release\b)`)
+
+var eventStatement = regexp.MustCompile(`(?is)^\s*(create|alter)\b.*?\bevent\b`)
 
 // rowsFollow is what MySQL adds to a CREATE TABLE ... SELECT whose rows follow.
 var rowsFollow = regexp.MustCompile(`(?i)\s+START\s+TRANSACTION\s*$`)
@@ -495,7 +497,7 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 	text, follows := rowsFollow.ReplaceAllString(text, ""), rowsFollow.MatchString(text)
 	if a.skip == 0 {
 		a.session.source = h.ServerID
-		if err := a.define(schema, text, e); err != nil {
+		if err := a.define(schema, text, h, e); err != nil {
 			return err
 		}
 	}
@@ -509,11 +511,11 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 
 // doneAlready are the errors of a statement that defines something if it has
 // been executed before.
-var doneAlready = []uint16{1007, 1008, 1050, 1051, 1054, 1060, 1061, 1068, 1091, 1146, 1176, 1304, 1305, 1359, 1360, 1826, 3821, 3822, 3940}
+var doneAlready = []uint16{1007, 1008, 1050, 1051, 1054, 1060, 1061, 1068, 1091, 1146, 1176, 1304, 1305, 1359, 1360, 1537, 1539, 1826, 3821, 3822, 3940}
 
 // define executes a DDL statement. It cannot be part of the transaction that
 // stores the position, so that notes first that the statement has begun.
-func (a *applier) define(schema, text string, e *replication.QueryEvent) error {
+func (a *applier) define(schema, text string, h *replication.EventHeader, e *replication.QueryEvent) error {
 	again := a.channel.Position.Pending
 	if !again {
 		next := a.channel.Position
@@ -530,6 +532,10 @@ func (a *applier) define(schema, text string, e *replication.QueryEvent) error {
 	}
 	if a.flavor == mysql.MariaDBFlavor && !s.maria() {
 		text = calledInMySQL(text)
+	}
+	if eventStatement.MatchString(text) { // its schedule can depend on the time
+		s.clock = time.Unix(int64(h.Timestamp), 0).UTC()
+		defer func() { s.clock = time.Time{} }()
 	}
 	for try := 1; ; try++ {
 		_, err := s.HandleQuery(text)
@@ -557,16 +563,24 @@ func (a *applier) define(schema, text string, e *replication.QueryEvent) error {
 func (a *applier) settingsOf(b []byte) error {
 	s := a.session
 	s.settings["foreign_key_checks"] = store.IntValue(1)
-	s.clock = time.Time{}
+	s.clock, s.invoker = time.Time{}, ""
 	for len(b) > 0 {
 		code := b[0]
 		b = b[1:]
-		size := map[byte]int{0: 4, 1: 8, 3: 4, 4: 6}[code]
+		size := map[byte]int{0: 4, 1: 8, 3: 4, 4: 6, 7: 2, 8: 2, 9: 8, 10: 4}[code]
 		if code == 6 || code == 5 {
 			if len(b) == 0 {
 				return nil
 			}
 			size = 1 + int(b[0])
+		}
+		if code == 11 { // who has executed the statement, if that matters
+			if user, rest, ok := prefixed(b); ok {
+				if host, _, ok := prefixed(rest); ok && user != "" {
+					s.invoker = store.AccountName{User: user, Host: host}.String()
+				}
+			}
+			return nil // the rest does not matter
 		}
 		if size == 0 || len(b) < size {
 			return nil // the rest does not matter
@@ -593,14 +607,22 @@ func (a *applier) settingsOf(b []byte) error {
 			s.modes = m
 			s.parser.SetSQLMode(m.parser)
 		case 5:
-			if z := string(v[1:]); z != "SYSTEM" {
-				if err := s.setZone(z); err != nil {
-					return nil // unknown here
-				}
+			z := string(v[1:])
+			if err := s.setZone(z); err != nil {
+				return nil // unknown here
 			}
+			s.settings["time_zone"] = store.StringValue(z)
 		}
 	}
 	return nil
+}
+
+// prefixed cuts a text off that has its length before it.
+func prefixed(b []byte) (text string, rest []byte, ok bool) {
+	if len(b) == 0 || len(b) <= int(b[0]) {
+		return "", nil, false
+	}
+	return string(b[1 : 1+b[0]]), b[1+b[0]:], true
 }
 
 // modeBits are the SQL modes by their bits in the binary log. Combinations and

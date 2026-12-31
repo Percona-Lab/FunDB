@@ -26,6 +26,7 @@ see in production. For daily work see the [operations guide](operations.md), for
 [Spatial data](#spatial-data) ·
 [Exports](#exports) ·
 [Stored programs](#stored-programs) ·
+[Events](#events) ·
 [Accounts and privileges](#accounts-and-privileges) ·
 [Types and text](#types-and-text) ·
 [Several servers](#several-servers) ·
@@ -180,6 +181,8 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "s", schema)` | marks a database |
 | `(ks, "m", "t", schema, table)` | definition of a table with its triggers, or of a view, JSON |
 | `(ks, "m", "p", schema, routine)` | stored procedure or function, JSON |
+| `(ks, "m", "n", schema, event)` | [event](#events), JSON |
+| `(ks, "j", ...)` | when [events](#events) are due, and their executions |
 | `(ks, "m", "u", user, host)` | account with its privileges, JSON |
 | `(ks, "m", "d", name)` | [compression dictionary](#compressed-columns), JSON |
 | `(ks, "m", "id")` | next id for tables and other objects |
@@ -760,6 +763,28 @@ These run on one core: queries that lock rows, queries that can stop early at a 
 right order, subqueries that run per row, and expressions whose order matters, such as stored functions and `@a := @a + 1`.
 A transaction that has changed something reads through one client thread, because only that one sees the changes.
 
+### Measuring plans
+
+`EXPLAIN` describes the plan that would run, from the same objects that run it (`plantree.go`), and both formats are written from that one description. `EXPLAIN ANALYZE` plans the statement with a place for
+measurements at each step (`measure.go`). A statement without `ANALYZE` has none of these places, and what is left is a comparison with nil per step or batch of rows.
+
+Each goroutine that works on a block has a clock. At the end of a step it takes the time since the last reading and gives it to that step, so every moment belongs to one step and none counts twice. The time of
+a step in the output is the sum of its own and of those below it. Workers of a [parallel](#parallel-execution) query measure for themselves. Together they take longer than what passes, so the time that the statement has waited for them is
+divided among the steps in the ratio of what they have measured. The clock is read twice for each row, which is most of what measuring costs:
+
+| Query on a table of 200,000 rows, one client | Plain | `EXPLAIN ANALYZE` |
+|---|---:|---:|
+| Row by primary key | 0.8 ms | 2.4 ms |
+| Sum of 1,000 rows by primary key | 2.0 ms | 4.3 ms |
+| All rows with a condition, parallel | 59 ms | 66 ms |
+| The same on one core | 117 ms | 139 ms |
+| Hash join and `GROUP BY` of all rows | 70 ms | 81 ms |
+| Join of 4,000 rows | 69 ms | 74 ms |
+| 200 runs of a correlated subquery | 758 ms | 751 ms |
+
+These are medians on a machine that others used too, so differences of a few percent mean nothing. About 1.5 ms of each are planning, which a repeated statement does without, and writing the tree.
+Without `ANALYZE`, sysbench's updates needed as much processor time per query as before these measurements existed, and its point selects and read-only mix 1 to 2% more, which is about how much two copies of the same program differ.
+
 ## Full-text search
 
 A `FULLTEXT` index has one entry for each different word of a row (`text.go`). The key is the word, as its collation weights, followed by the
@@ -947,6 +972,32 @@ called. They run inside the server; each of their statements is planned like any
 keeps its plan. A function or trigger belongs to the statement that called it: if that has to run again,
 its effects on tables and variables are undone first. A result set of a procedure goes to the client at once.
 
+## Events
+
+Definitions of events are part of the catalog like those of routines. What changes with each execution has keys of its own, so that executing does not make servers load their catalogs again:
+
+| Key | Content |
+|---|---|
+| `(ks, "j", "q", due, id)` | queue: when an event is due next |
+| `(ks, "j", "e", id)`, `(ks, "j", "h", id)` | the event's place in its schedule; counters and the last error |
+| `(ks, "j", "r", id, token)` | an execution under way, and its server |
+| `(ks, "j", "s", server)` | sign of life of a server that executes something |
+| `(ks, "j", "o")`, `(ks, "j", "w")` | `event_scheduler`; a key that changes when something is due earlier than before |
+
+**Once.** The queue is in the order of time, so one small range read finds what is due. The server that takes an event removes its entry, writes the one for the next time and the record of the execution, all in
+one transaction. If two servers try, FoundationDB lets one commit, and the other finds the queue changed. Several events that are due go into one transaction.
+
+**Dying servers.** Every transaction of the event's body reads the record of the execution, and fails if that is gone. The first one also marks it as started, in the same commit as its changes. So the record tells for certain whether
+anything was changed. While a server executes something, it renews its sign of life every 5 seconds. Others notice when a sign has not changed for 15 seconds of *their* clock, so clocks need not agree. They remove
+the record, and run the event again if it was not marked. A server that was only slow comes back to find the record gone, and can commit nothing more.
+
+**Idle.** A server waits for the time of the first entry, or for FoundationDB to say that `"w"` has changed, which is one watch and no traffic. It looks once a minute in case that got lost. An instance without executions has no signs of life.
+
+**Tenants.** A tenant that is not in memory has nobody to wait for its events. So the time of its first one is also in the operator's instance, `(ks, "z", "j", tenant)`, and servers wait for the first of all tenants in the same
+way. When it comes, a server loads the tenant, which stays a minute after its last execution.
+
+**Time.** The next time is computed from the last one it was due and not from when it ran, so there is no drift. An execution may begin before another one of the same event has ended, as in MySQL.
+
 ## Accounts and privileges
 
 Accounts and their privileges are part of the catalog, one FoundationDB key each. That
@@ -1107,6 +1158,7 @@ Any number of FunDB servers can work on one keyspace. They exchange everything b
 | Row locks of sessions in `PESSIMISTIC` mode | messages between servers |
 | [Tenants](#tenants) | a list that each server reads every second |
 | Replication channels | records that each server reads every second |
+| [Events](#events) | a queue by time, and a key that each server watches |
 | `GET_LOCK()` | keys with a lease of 10 seconds, renewed every 2 |
 | Conflicts between transactions | FoundationDB, at commit: error 1213 |
 

@@ -62,12 +62,19 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 	if err != nil {
 		return err
 	}
-	switch st.node.(type) {
+	switch x := st.node.(type) {
 	case *ast.LoadDataStmt:
 		if !s.maria() {
 			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 		}
-	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *custom:
+	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
+		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+	case *custom:
+		if x.kind != eventKind || !x.ddl {
+			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+		}
+	}
+	if x := st.explain; x != nil && x.st == nil {
 		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 	}
 	if isDML(st.node) {

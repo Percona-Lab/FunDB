@@ -127,6 +127,19 @@ type ScanOptions struct {
 	Columns []bool
 	// Near tells by the bounding box whether a row may count, for a SPATIAL index.
 	Near func(geo.Box) bool
+	// Tally counts what the reads take, if it is wanted.
+	Tally *Tally
+}
+
+// Tally is what one step of a statement reads.
+type Tally struct{ Requests, Rows, Read int64 }
+
+// asked counts requests.
+func (r *Rows) asked(n int64) {
+	r.tx.countRequests(n)
+	if t := r.opts.Tally; t != nil {
+		t.Requests += n
+	}
 }
 
 // readAhead is how many rows an index scan requests at once.
@@ -157,7 +170,7 @@ type Rows struct {
 // count notes that so many bytes were read for a row.
 func (r *Rows) count(size int) {
 	r.rows++
-	if r.size += int64(size); r.it == nil || r.size > 32<<10 {
+	if r.size += int64(size); r.it == nil || r.size > 32<<10 || r.drained && len(r.pending) == 0 || r.opts.Tally != nil {
 		r.settle()
 	}
 }
@@ -165,6 +178,10 @@ func (r *Rows) count(size int) {
 func (r *Rows) settle() {
 	if r.rows > 0 {
 		r.tx.countRows(r.rows, r.size)
+		if t := r.opts.Tally; t != nil {
+			t.Rows += r.rows
+			t.Read += r.size
+		}
 		if !r.table.Temporary {
 			r.tx.usePart(r.table, r.index).read.Add(r.rows)
 		}
@@ -246,7 +263,7 @@ func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 		return rows
 	}
 	rows.view = view
-	t.countRequests(1)
+	rows.asked(1)
 	if asked != nil {
 		rows.pending = []pendingRow{{key: k, val: view.Get(k), lock: asked}}
 	} else if o.Locking {
@@ -284,7 +301,7 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 		view = view.Once()
 	}
 	rows.view = view
-	t.countRequests(1)
+	rows.asked(1)
 	rows.it = view.GetRange(r, opts).Iterator()
 	return rows
 }
@@ -406,7 +423,7 @@ func (r *Rows) next() (Row, error) {
 			}
 			r.pending = append(r.pending, pendingRow{entry: kv.Key, key: key, val: r.view.Get(key)})
 		}
-		r.tx.countRequests(int64(len(r.pending)))
+		r.asked(int64(len(r.pending)))
 		if r.asksAhead() {
 			r.askLocks()
 		}

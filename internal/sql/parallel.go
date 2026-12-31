@@ -150,7 +150,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 		var next [][]store.Row
 		held := 0
 		one := r.fork(nil, 0)
-		one.last = level
+		one.last, one.meter = level, r.meter
 		err := one.batches(level, batch, func() error {
 			row := one.env.rows[r.order[level]]
 			next = append(next, slices.Clone(one.env.rows))
@@ -282,7 +282,7 @@ func (r *running) batches(level int, batch [][]store.Row, fn func() error) error
 func (r *running) fork(p *piece, reader int) *running {
 	c := *r
 	c.env = &env{execution: r.env.execution, rows: make([]store.Row, len(r.sources)), outer: r.env.outer}
-	c.piece, c.vals = p, nil
+	c.piece, c.vals, c.meter = p, nil, nil
 	if len(r.readers) > 0 {
 		c.tx = r.readers[reader%len(r.readers)]
 	}
@@ -429,6 +429,9 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 		c := r.fork(&pieces[p.at], p.at)
 		c.env.awaited = p.awaited
 		defer c.env.passed()
+		if c.meter = r.meter.piece(r.block); c.meter != nil {
+			defer r.meter.done(c.meter)
+		}
 		mine := &sink{running: c}
 		stream, held := c.env.stream && c.windows == nil, 0
 		portion := int(c.env.streamPiece())
@@ -436,6 +439,9 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 			if c.having != nil {
 				if v, err := c.having.eval(c.env); err != nil || v.IsNull() || !truth(v) {
 					return err
+				}
+				if c.meter != nil {
+					c.meter.row(&c.meter.having)
 				}
 			}
 			k := keptRow{}
@@ -455,6 +461,9 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 						return err
 					}
 				}
+				if c.meter != nil {
+					c.meter.lap(&c.meter.end)
+				}
 				if stream { // the rows of other pieces are gone soon
 					mine.kept = append(mine.kept, k)
 					if held += rowBytes(k.vals); held < portion {
@@ -467,7 +476,11 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 					rows := mine.kept
 					mine.kept = nil
 					c.env.passed()
-					return p.give(rows)
+					err = p.give(rows)
+					if c.meter != nil { // it has waited for others
+						c.meter.last = nanos()
+					}
+					return err
 				}
 			}
 			return mine.keepFirst(k, most)
@@ -481,6 +494,9 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 		mine.sort(most)
 		return mine.kept, nil
 	}, func(_ int, rows []keptRow) error {
+		if r.meter != nil {
+			r.meter.waited()
+		}
 		for i, k := range rows {
 			if rows[i] = (keptRow{}); r.env.stream && r.windows == nil {
 				r.env.release(rowBytes(k.vals))
@@ -506,9 +522,16 @@ func (r *running) groupsAtOnce(pieces []piece, all *grouping) error {
 		c := r.fork(&pieces[p.at], p.at)
 		c.env.awaited = p.awaited
 		defer c.env.passed()
+		if c.meter = r.meter.piece(r.block); c.meter != nil {
+			defer r.meter.done(c.meter)
+		}
 		g := newGrouping(c)
 		return g, c.scan(g.add)
 	}, func(_ int, part *grouping) error {
+		if m := r.meter; m != nil {
+			m.waited()
+			defer func() { m.lap(&m.group) }()
+		}
 		for _, g := range part.order {
 			have := all.only
 			if r.group != nil {
@@ -595,10 +618,30 @@ func (t *total) merge(a *aggregate, o *total) (err error) {
 	return err
 }
 
+// tallied notes what a worker has read, for EXPLAIN ANALYZE.
+func (o *onceRows) tallied(t store.Tally) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.took.Requests += t.Requests
+	o.took.Rows += t.Rows
+	o.took.Read += t.Read
+}
+
 // load reads the rows of a source that is read a single time and, for a hash
 // join, indexes them.
 func (o *onceRows) load(r *running, src *source) error {
-	o.loading.Do(func() { o.err = o.fill(r, src) })
+	o.loading.Do(func() {
+		if r.env.measure == nil {
+			o.err = o.fill(r, src)
+			return
+		}
+		begin, lookups := nanos(), int64(0)
+		if o.later {
+			lookups = o.probes.Load() - 1
+		}
+		o.err = o.fill(r, src)
+		r.env.measure.whole(r.block, slices.Index(r.sources, src), o.read.Load(), o.kept.Load(), lookups, nanos()-begin, o.took)
+	})
 	return o.err
 }
 
@@ -651,6 +694,13 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 	}
 	read := func(rd *reader, r *running, to func(hashedRow)) error {
 		e := &env{execution: r.env.execution, rows: make([]store.Row, len(r.sources)), outer: r.env.outer}
+		seen, kept := int64(0), int64(0)
+		defer func() {
+			if r.env.measure != nil {
+				o.read.Add(seen)
+				o.kept.Add(kept)
+			}
+		}()
 		for {
 			row, err := rd.next()
 			if row == nil || err != nil {
@@ -659,11 +709,13 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			if err := r.check(); err != nil {
 				return err
 			}
+			seen++
 			h, ok, err := prepare(e, row)
 			if err != nil {
 				return err
 			}
 			if ok {
+				kept++
 				to(h)
 				if err := r.env.keep(row); err != nil {
 					return err
@@ -697,6 +749,10 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			c := r.fork(nil, p.at)
 			c.env.awaited = p.awaited
 			defer c.env.passed()
+			if r.env.measure != nil {
+				c.meter = newMeter(r.block)
+				defer func() { o.tallied(c.meter.reads[at]) }()
+			}
 			rd, err := src.readPiece(c, o.path, o.parts[p.at])
 			if err == nil {
 				err = read(rd, c, func(h hashedRow) { list = append(list, h) })
