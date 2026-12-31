@@ -62,6 +62,7 @@ func (s *scope) addCTE(src *source, c *cte) error {
 		src.derived, src.shared, src.outside = again.block, false, true
 		s.contains(again.block)
 	}
+	src.derived.readers = append(src.derived.readers, src)
 	src.cols = slices.Clone(c.cols)
 	return s.append(src)
 }

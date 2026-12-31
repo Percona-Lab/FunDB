@@ -86,6 +86,10 @@ type block struct {
 	nearest *proximity
 	// closest is the same with a SPATIAL index.
 	closest *closest
+	// readers are the sources of enclosing blocks that this one computes, if all its rows
+	// go to them. unread tells that nobody looks at the values.
+	readers []*source
+	unread  bool
 	// anyRow tells that a single group also shows columns of some row in it.
 	anyRow bool
 }
@@ -99,6 +103,8 @@ type output struct {
 	generated bool
 	text      string        // of the expression, unless it is a plain column
 	loose     []looseColumn // columns used outside aggregate functions
+	// skippable tells that it does not matter whether the expression is computed if nobody reads it.
+	skippable bool
 	// window and aggregates tell what the expression contains.
 	window, aggregates bool
 }
@@ -569,7 +575,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" && !s.session.maria() {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
-			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: s.canonical(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates})
+			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: s.canonical(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates, skippable: e.src < 0 && skippable(f.Expr)})
 			continue
 		}
 		if err := s.star(f.WildCard); err != nil {
@@ -744,6 +750,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	if err := s.selectList(fields); err != nil {
 		return nil, nil, err
 	}
+	b.unread = existence
 	for i := range used { // EXISTS (SELECT * ...) needs no column for that
 		b.sources[i].used = used[i]
 	}

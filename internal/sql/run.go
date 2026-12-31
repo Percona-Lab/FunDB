@@ -242,6 +242,10 @@ func (r *running) evaluate(window [][]store.Row, fn func() error) error {
 
 func (b *block) outputs(e *env, vals []store.Value) error {
 	for i, o := range b.out {
+		if o.skippable && !b.distinct && b.isUnread(i) {
+			vals[i] = store.Value{}
+			continue
+		}
 		v, err := o.eval(e)
 		if err != nil {
 			return err
@@ -249,6 +253,11 @@ func (b *block) outputs(e *env, vals []store.Value) error {
 		vals[i] = o.coerce(v)
 	}
 	return nil
+}
+
+// isUnread tells that no enclosing block uses column i of the result.
+func (b *block) isUnread(i int) bool {
+	return b.unread || len(b.readers) > 0 && !slices.ContainsFunc(b.readers, func(src *source) bool { return src.used[i] })
 }
 
 // joined calls fn for every joined row, which it leaves in r.env.rows.

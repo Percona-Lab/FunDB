@@ -408,6 +408,27 @@ func harmlessCall(x *ast.FuncCallExpr) bool {
 
 func (v *harmlessVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, v.ok }
 
+// skippable reports whether nothing else changes if n is not evaluated.
+func skippable(n ast.Node) bool {
+	v := &effectVisitor{}
+	n.Accept(v)
+	return !v.found
+}
+
+type effectVisitor struct{ found bool }
+
+func (v *effectVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.VariableExpr:
+		v.found = v.found || x.Value != nil
+	case *ast.FuncCallExpr:
+		v.found = v.found || !harmlessCall(x)
+	}
+	return n, v.found
+}
+
+func (v *effectVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, !v.found }
+
 var effective = strings.Fields("rand uuid uuid_short sleep benchmark get_lock release_lock release_all_locks is_free_lock is_used_lock last_insert_id found_rows row_count random_bytes")
 
 // classify numbers the classes of columns that inner joins make equal.

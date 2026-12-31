@@ -445,6 +445,7 @@ func (s *scope) addSource(n *ast.TableSource) error {
 				return err
 			}
 			src.derived, src.view = d, t
+			d.readers = append(d.readers, src)
 			if err := src.columnsOfView(d, t.View); err != nil {
 				if err == errInvalidView {
 					err = mysql.NewDefaultError(mysql.ER_VIEW_INVALID, t.Schema, t.Name)
@@ -485,6 +486,7 @@ func (s *scope) addSource(n *ast.TableSource) error {
 			return err
 		}
 		src.derived = d
+		d.readers = append(d.readers, src)
 		if n.Lateral {
 			src.lateral = sourcesOnly(d.outerDeps)
 			src.isLateral = d.correlated
