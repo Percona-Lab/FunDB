@@ -178,7 +178,7 @@ func (d *DB) CreateDictionary(name string, data []byte) error {
 		if c.Dictionary(name) != nil {
 			return ErrDictionaryExists
 		}
-		id, err := t.allocateID()
+		id, err := t.allocateIDs(1)
 		if err != nil {
 			return err
 		}

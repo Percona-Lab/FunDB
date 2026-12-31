@@ -92,6 +92,22 @@ func (d *DB) units(c *Catalog, below int64) (list []unit) {
 					}
 				}
 			}
+			if !t.Divided() {
+				continue
+			}
+			for _, l := range t.Leaves() {
+				if l.ID >= below {
+					continue
+				}
+				for _, k := range [][]byte{d.ks.big(l.ID), d.ks.counts(l.ID), d.ks.rows(l.ID)} {
+					prefix(l.ID, 0, k)
+				}
+				for _, x := range l.everyIndex() {
+					if x.ID < branchIndexes {
+						prefix(l.ID, x.ID, d.ks.index(l.ID, x.ID))
+					}
+				}
+			}
 		}
 	}
 	slices.SortFunc(list, func(a, b unit) int { return bytes.Compare(a.Begin.FDBKey(), b.Begin.FDBKey()) })
@@ -110,7 +126,8 @@ func (u *unit) in(c *Catalog) bool {
 			}
 		}
 	}
-	return false
+	l := c.holder(u.tab)
+	return l != nil && (u.index == 0 || slices.ContainsFunc(l.everyIndex(), func(x *Index) bool { return x.ID == u.index }))
 }
 
 // StartPromotion has a branch become an independent tenant. Servers do that in the
@@ -527,14 +544,14 @@ func (d *DB) release(id int64, b *DB) error {
 		}
 		for _, kv := range kvs {
 			def := &Table{}
-			if err := json.Unmarshal(kv.Value, def); err != nil {
+			if err := decodeTable(kv.Value, def); err != nil {
 				return err
 			}
 			if def.LogCopy == LogComplete {
 				continue
 			}
 			def.LogCopy = LogComplete
-			if v, err = json.Marshal(def); err != nil {
+			if v, err = encodeTable(def); err != nil {
 				return err
 			}
 			t.set(kv.Key, v)

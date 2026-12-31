@@ -294,9 +294,9 @@ func (t *Txn) remember() error {
 			if forLong && p.index != 0 {
 				no, known := unused[p]
 				if !known {
-					no = c.byID(p.table) != nil && !c.has(p.table, p.index)
+					no = c.holder(p.table) != nil && !c.has(p.table, p.index)
 					unused[p] = no
-					if tab := c.byID(p.table); tab != nil {
+					if tab := c.holder(p.table); tab != nil {
 						plain[p] = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !x.Unique && x.Text == nil && x.Vector == nil })
 					}
 				}
@@ -306,7 +306,7 @@ func (t *Txn) remember() error {
 		if kept && p.index != 0 {
 			fresh, known := since[p]
 			if !known {
-				if tab := c.byID(p.table); tab != nil {
+				if tab := c.holder(p.table); tab != nil {
 					fresh = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !s.hasIndex(p.table, x.Epoch) })
 				}
 				since[p] = fresh
@@ -413,6 +413,12 @@ func (t *Txn) clearEach(r fdb.KeyRange) error {
 // clearIndex removes the entries of an index that is not in use any more, now or
 // once no snapshot needs them.
 func (t *Txn) clearIndex(tab *Table, ix *Index) {
+	if tab.divided != nil {
+		for _, l := range tab.Leaves() {
+			t.clearIndex(l, l.indexOf(ix))
+		}
+		return
+	}
 	if !tab.Temporary {
 		if s := t.catalog.snapshots; s.hasIndex(tab.ID, ix.Epoch) {
 			t.set(t.db.ks.grave(s.Last, tab.ID, ix.ID), nil)

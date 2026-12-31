@@ -1,0 +1,638 @@
+> create table t (a int) partition by hash(a) partitions 4
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a`)\nPARTITIONS 4"
+> drop table t
+> create table t (a int) partition by hash(a)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a`)"
+> drop table t
+> create table t (a int, b int) partition by hash(a+b) (partition x, partition y comment 'c' max_rows 10 min_rows 2, partition `z z`)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a` + `b`)\n(PARTITION `x` ENGINE = InnoDB,\n PARTITION `y` MAX_ROWS = 10 MIN_ROWS = 2 COMMENT = 'c' ENGINE = InnoDB,\n PARTITION `z z` ENGINE = InnoDB)"
+> select partition_name, subpartition_name, partition_ordinal_position, subpartition_ordinal_position, partition_method, subpartition_method, partition_expression, subpartition_expression, partition_description, table_rows, partition_comment from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | subpartition_name | partition_ordinal_position | subpartition_ordinal_position | partition_method | subpartition_method | partition_expression | subpartition_expression | partition_description | table_rows | partition_comment
+  "x" | NULL | "1" | NULL | "HASH" | NULL | "`a` + `b`" | NULL | NULL | "0" | ""
+  "y" | NULL | "2" | NULL | "HASH" | NULL | "`a` + `b`" | NULL | NULL | "0" | "c"
+  "z z" | NULL | "3" | NULL | "HASH" | NULL | "`a` + `b`" | NULL | NULL | "0" | ""
+> drop table t
+> create table t (a int primary key, b varchar(20)) partition by key() partitions 3
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) NOT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY ()\nPARTITIONS 3"
+> drop table t
+> create table t (a int, b varchar(20)) partition by linear key algorithm=1 (a,b) partitions 5
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LINEAR KEY ALGORITHM = MYSQL51 (`a`,`b`)\nPARTITIONS 5"
+> drop table t
+> create table t (a int, b varchar(20)) partition by linear key algorithm=2 (a,b) partitions 5
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LINEAR KEY (`a`,`b`)\nPARTITIONS 5"
+> drop table t
+> create table t (a int, b date) partition by linear hash(year(b)) partitions 6
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` date DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LINEAR HASH (year(`b`))\nPARTITIONS 6"
+> drop table t
+> create table t (a int, b date) partition by range(to_days(b)) (partition p0 values less than (to_days('2020-01-01')), partition p1 values less than (737821), partition pm values less than maxvalue)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` date DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (to_days(`b`))\n(PARTITION `p0` VALUES LESS THAN (737790) ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN (737821) ENGINE = InnoDB,\n PARTITION `pm` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)"
+> select partition_name, partition_method, partition_expression, partition_description from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | partition_method | partition_expression | partition_description
+  "p0" | "RANGE" | "to_days(`b`)" | "737790"
+  "p1" | "RANGE" | "to_days(`b`)" | "737821"
+  "pm" | "RANGE" | "to_days(`b`)" | "MAXVALUE"
+> drop table t
+> create table t (a int) partition by range(a) (partition p0 values less than (10-5) engine=innodb, partition p1 values less than (maxvalue) engine innodb)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\n(PARTITION `p0` VALUES LESS THAN (5) ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)"
+> drop table t
+> create table t (a int) partition by list(a) (partition p0 values in (1,2,null,-3), partition p1 values in (5+5))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST (`a`)\n(PARTITION `p0` VALUES IN (NULL,1,2,-3) ENGINE = InnoDB,\n PARTITION `p1` VALUES IN (10) ENGINE = InnoDB)"
+> select partition_name, partition_method, partition_expression, partition_description from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | partition_method | partition_expression | partition_description
+  "p0" | "LIST" | "`a`" | "NULL,1,2,-3"
+  "p1" | "LIST" | "`a`" | "10"
+> insert into t values (1),(null),(10),(-3)
+> insert into t values (4)
+error 1526
+> insert into t values (1),(4)
+error 1526
+> insert ignore into t values (1),(4)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1526" | "Table has no partition for value 4"
+> update t set a = 4 where a = 10
+error 1526
+> update ignore t set a = 4 where a = 10
+> show warnings
+  Level | Code | Message
+> replace into t values (4)
+error 1526
+> select a from t partition(p0) order by a
+  a
+  NULL
+  "-3"
+  "1"
+  "1"
+> select a from t partition(p1)
+  a
+  "10"
+> drop table t
+> create table t (a int, b varchar(10), c date) partition by range columns(b,c) (partition p0 values less than ('a','2020-01-01'), partition p1 values less than ('b',maxvalue), partition p2 values less than (maxvalue,maxvalue))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL,\n  `c` date DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE  COLUMNS(`b`,`c`)\n(PARTITION `p0` VALUES LESS THAN ('a','2020-01-01') ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN ('b',MAXVALUE) ENGINE = InnoDB,\n PARTITION `p2` VALUES LESS THAN (MAXVALUE,MAXVALUE) ENGINE = InnoDB)"
+> select partition_name, partition_method, partition_expression, partition_description from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | partition_method | partition_expression | partition_description
+  "p0" | "RANGE COLUMNS" | "`b`,`c`" | "'a','2020-01-01'"
+  "p1" | "RANGE COLUMNS" | "`b`,`c`" | "'b',MAXVALUE"
+  "p2" | "RANGE COLUMNS" | "`b`,`c`" | "MAXVALUE,MAXVALUE"
+> insert into t values (1,'a','2019-01-01'),(2,'a','2020-01-01'),(3,'b','2021-01-01'),(4,'c',null),(5,null,null),(6,'A','2019-12-31')
+> select a from t partition(p0) order by a
+  a
+  "1"
+  "5"
+  "6"
+> select a from t partition(p1) order by a
+  a
+  "2"
+  "3"
+> select a from t partition(p2) order by a
+  a
+  "4"
+> drop table t
+> create table t (a int, b varchar(10)) partition by list columns(a,b) (partition p0 values in ((1,'x'),(2,null)), partition p1 values in ((null,null),(3,'it''s')))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`a`,`b`)\n(PARTITION `p0` VALUES IN ((1,'x'),(2,NULL)) ENGINE = InnoDB,\n PARTITION `p1` VALUES IN ((NULL,NULL),(3,'it''s')) ENGINE = InnoDB)"
+> select partition_name, partition_method, partition_expression, partition_description from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | partition_method | partition_expression | partition_description
+  "p0" | "LIST COLUMNS" | "`a`,`b`" | "(1,'x'),(2,NULL)"
+  "p1" | "LIST COLUMNS" | "`a`,`b`" | "(NULL,NULL),(3,'it''s')"
+> insert into t values (1,'X'),(2,null),(null,null),(3,'it''s')
+> insert into t values (1,'y')
+error 1526
+> select * from t partition(p1) order by a
+  a | b
+  NULL | NULL
+  "3" | "it's"
+> drop table t
+> create table t (a int, d datetime(3), t time, e decimal(5,2), v varbinary(5)) partition by range columns(d) (partition p0 values less than ('2020-01-01 10:00:00'), partition p1 values less than ('2021-01-01'))
+> create table t (a int, d datetime(3)) partition by range columns(d) (partition p0 values less than ('2020-01-01 10:00:00'), partition p1 values less than ('2021-01-01'))
+error 1050
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `d` datetime(3) DEFAULT NULL,\n  `t` time DEFAULT NULL,\n  `e` decimal(5,2) DEFAULT NULL,\n  `v` varbinary(5) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE  COLUMNS(`d`)\n(PARTITION `p0` VALUES LESS THAN ('2020-01-01 10:00:00') ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN ('2021-01-01') ENGINE = InnoDB)"
+> drop table t
+> create table t (v varbinary(5)) partition by list columns(v) (partition p0 values in ('a',x'00ff'), partition p1 values in (0x41))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `v` varbinary(5) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`v`)\n(PARTITION `p0` VALUES IN ('a',_binary 0x00ff) ENGINE = InnoDB,\n PARTITION `p1` VALUES IN ('A') ENGINE = InnoDB)"
+> drop table t
+> create table t (v char(5), n int) partition by list columns(v) (partition p0 values in ('a','b '), partition p1 values in ('ü',''))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `v` char(5) DEFAULT NULL,\n  `n` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`v`)\n(PARTITION `p0` VALUES IN ('a','b ') ENGINE = InnoDB,\n PARTITION `p1` VALUES IN ('ü','') ENGINE = InnoDB)"
+> drop table t
+> create table t (a int, b int) partition by range(a) subpartition by hash(b) subpartitions 2 (partition p0 values less than (10), partition p1 values less than (20))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\nSUBPARTITION BY HASH (`b`)\nSUBPARTITIONS 2\n(PARTITION `p0` VALUES LESS THAN (10) ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN (20) ENGINE = InnoDB)"
+> select partition_name, subpartition_name, partition_ordinal_position, subpartition_ordinal_position, partition_method, subpartition_method, partition_expression, subpartition_expression, partition_description, table_rows from information_schema.partitions where table_schema = database() and table_name = 't' order by partition_ordinal_position, subpartition_ordinal_position
+  partition_name | subpartition_name | partition_ordinal_position | subpartition_ordinal_position | partition_method | subpartition_method | partition_expression | subpartition_expression | partition_description | table_rows
+  "p0" | "p0sp0" | "1" | "1" | "RANGE" | "HASH" | "`a`" | "`b`" | "10" | "0"
+  "p0" | "p0sp1" | "1" | "2" | "RANGE" | "HASH" | "`a`" | "`b`" | "10" | "0"
+  "p1" | "p1sp0" | "2" | "1" | "RANGE" | "HASH" | "`a`" | "`b`" | "20" | "0"
+  "p1" | "p1sp1" | "2" | "2" | "RANGE" | "HASH" | "`a`" | "`b`" | "20" | "0"
+> insert into t values (1,1),(1,2),(11,3),(11,4)
+> select * from t partition(p0) order by b
+  a | b
+  "1" | "1"
+  "1" | "2"
+> select * from t partition(p0sp1) order by b
+  a | b
+  "1" | "1"
+> select * from t partition(p0sp0,P1) order by b
+  a | b
+  "1" | "2"
+  "11" | "3"
+  "11" | "4"
+> select * from t partition(p0,p0sp1,p0) order by b
+  a | b
+  "1" | "1"
+  "1" | "2"
+> insert into t partition(p0) values (11,1)
+error 1748
+> insert into t partition(p1sp1) values (11,1)
+> insert into t partition(p1sp1) values (11,2)
+error 1748
+> drop table t
+> create table t (a int, b int) partition by range(a) subpartition by key(b) (partition p0 values less than (10) (subpartition s0, subpartition s1 comment 'c'), partition p1 values less than (20) (subpartition s2, subpartition s3))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\nSUBPARTITION BY KEY (`b`)\n(PARTITION `p0` VALUES LESS THAN (10)\n (SUBPARTITION `s0` ENGINE = InnoDB,\n  SUBPARTITION `s1` COMMENT = 'c' ENGINE = InnoDB),\n PARTITION `p1` VALUES LESS THAN (20)\n (SUBPARTITION `s2` ENGINE = InnoDB,\n  SUBPARTITION `s3` ENGINE = InnoDB))"
+> drop table t
+> create table t (a int, b int) partition by list(a) subpartition by linear key algorithm=1 (b) subpartitions 3 (partition p0 values in (10), partition p1 values in (20))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST (`a`)\nSUBPARTITION BY LINEAR KEY ALGORITHM = MYSQL51 (`b`)\nSUBPARTITIONS 3\n(PARTITION `p0` VALUES IN (10) ENGINE = InnoDB,\n PARTITION `p1` VALUES IN (20) ENGINE = InnoDB)"
+> drop table t
+> create table t (a int, b int) partition by range(a) subpartition by linear hash(b+1) (partition p0 values less than (10))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\nSUBPARTITION BY LINEAR HASH (`b` + 1)\n(PARTITION `p0` VALUES LESS THAN (10) ENGINE = InnoDB)"
+> drop table t
+> create table t (a int, b int, c varchar(10), d date, e enum('a','b'), f text, g float, h decimal(10,2), i datetime, j timestamp, k time, l bit(3), m json, y year, u int unsigned)
+> alter table t partition by hash(c)
+error 1659
+> alter table t partition by hash(g)
+error 1659
+> alter table t partition by hash(h)
+error 1659
+> alter table t partition by hash(d)
+error 1659
+> alter table t partition by hash(e)
+error 1659
+> alter table t partition by hash(x)
+error 1054
+> alter table t partition by hash(1)
+error 1486
+> alter table t partition by hash(a+1.5)
+error 1491
+> alter table t partition by hash(a/2)
+error 1564
+> alter table t partition by hash(a div 2)
+> alter table t partition by hash(a*2-1)
+> alter table t partition by hash(a|1)
+error 1564
+> alter table t partition by hash(a<<1)
+error 1564
+> alter table t partition by hash(-a)
+> alter table t partition by hash(a mod 5)
+> alter table t partition by hash(a > 5)
+error 1064
+> alter table t partition by hash(a = 1 and b = 2)
+error 1064
+> alter table t partition by hash(a in (1,2))
+error 1064
+> alter table t partition by hash(if(a,1,2))
+error 1564
+> alter table t partition by hash(case a when 1 then 1 else 2 end)
+error 1564
+> alter table t partition by hash(ifnull(a,0))
+error 1564
+> alter table t partition by hash(coalesce(a,0))
+error 1564
+> alter table t partition by hash(cast(a as signed))
+error 1564
+> alter table t partition by hash(abs(a))
+> alter table t partition by hash(floor(a))
+> alter table t partition by hash(ceiling(h))
+> alter table t partition by hash(floor(h))
+> alter table t partition by hash(floor(g))
+error 1491
+> alter table t partition by hash(mod(a,3))
+> alter table t partition by hash(to_days(d))
+> alter table t partition by hash(to_days(c))
+error 1486
+> alter table t partition by hash(to_days(j))
+error 1486
+> alter table t partition by hash(to_seconds(i))
+> alter table t partition by hash(day(i))
+> alter table t partition by hash(dayofmonth(d))
+> alter table t partition by hash(dayofweek(d))
+> alter table t partition by hash(dayofyear(d))
+> alter table t partition by hash(weekday(d))
+> alter table t partition by hash(week(d))
+error 1564
+> alter table t partition by hash(yearweek(d))
+> alter table t partition by hash(quarter(d))
+> alter table t partition by hash(month(i))
+> alter table t partition by hash(year(i))
+> alter table t partition by hash(hour(k))
+> alter table t partition by hash(minute(k))
+> alter table t partition by hash(second(i))
+> alter table t partition by hash(microsecond(i))
+> alter table t partition by hash(time_to_sec(k))
+> alter table t partition by hash(hour(d))
+error 1486
+> alter table t partition by hash(datediff(d,'2020-01-01'))
+error 1486
+> alter table t partition by hash(extract(year from d))
+> alter table t partition by hash(extract(week from d))
+error 1486
+> alter table t partition by hash(extract(hour from k))
+> alter table t partition by hash(extract(day_hour from i))
+> alter table t partition by hash(unix_timestamp(j))
+> alter table t partition by hash(unix_timestamp(i))
+error 1486
+> alter table t partition by hash(unix_timestamp())
+error 1064
+> alter table t partition by hash(rand())
+error 1064
+> alter table t partition by hash(length(c))
+error 1564
+> alter table t partition by hash(ascii(c))
+error 1564
+> alter table t partition by hash(crc32(c))
+error 1564
+> alter table t partition by hash(sign(a))
+error 1564
+> alter table t partition by hash(greatest(a,b))
+error 1564
+> alter table t partition by hash(y)
+> alter table t partition by hash(l)
+> alter table t partition by hash(l+0)
+> alter table t partition by hash((select 1))
+error 1564
+> alter table t partition by hash(sum(a))
+error 1564
+> alter table t partition by hash(@x)
+error 1064
+> alter table t partition by hash(year(now()))
+error 1064
+> alter table t partition by hash(default(a))
+error 1486
+> alter table t partition by hash(isnull(a))
+error 1564
+> alter table t partition by hash(a is null)
+error 1064
+> alter table t partition by hash(not a)
+error 1064
+> alter table t partition by hash(nofunc(a))
+error 1064
+> alter table t partition by key(f)
+error 1502
+> alter table t partition by key(m)
+error 1502
+> alter table t partition by key(x)
+error 1488
+> alter table t partition by key(a,a)
+error 1652
+> alter table t partition by key(a,A,b)
+error 1652
+> alter table t partition by key(c,d,e,g,h,i,j,k,l,y)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` date DEFAULT NULL,\n  `e` enum('a','b') DEFAULT NULL,\n  `f` text DEFAULT NULL,\n  `g` float DEFAULT NULL,\n  `h` decimal(10,2) DEFAULT NULL,\n  `i` datetime DEFAULT NULL,\n  `j` timestamp NULL DEFAULT NULL,\n  `k` time DEFAULT NULL,\n  `l` bit(3) DEFAULT NULL,\n  `m` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`m`)),\n  `y` year(4) DEFAULT NULL,\n  `u` int(10) unsigned DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY (`c`,`d`,`e`,`g`,`h`,`i`,`j`,`k`,`l`,`y`)"
+> alter table t partition by range columns(e) (partition p values less than ('a'))
+error 1659
+> alter table t partition by range columns(f) (partition p values less than ('a'))
+error 1502
+> alter table t partition by range columns(g) (partition p values less than (1))
+error 1659
+> alter table t partition by range columns(h) (partition p values less than (1))
+error 1659
+> alter table t partition by range columns(j) (partition p values less than ('2020-01-01'))
+error 1659
+> alter table t partition by range columns(k) (partition p values less than ('10:00:00'))
+> alter table t partition by range columns(l) (partition p values less than (1))
+error 1659
+> alter table t partition by range columns(y) (partition p values less than (2020))
+error 1659
+> alter table t partition by range columns(x) (partition p values less than (2020))
+error 1488
+> alter table t partition by range columns(a,a) (partition p values less than (1,2))
+error 1652
+> alter table t partition by range columns(a) (partition p values less than ('1'))
+error 1654
+> alter table t partition by range columns(a) (partition p values less than (1.5))
+error 1654
+> alter table t partition by range columns(a) (partition p values less than (99999999999))
+error 1654
+> alter table t partition by range columns(c) (partition p values less than (1))
+error 1654
+> alter table t partition by range columns(c) (partition p values less than ('more than ten characters'))
+> alter table t partition by range columns(d) (partition p values less than (20200101))
+error 1654
+> alter table t partition by range columns(d) (partition p values less than ('never'))
+error 1654
+> alter table t partition by range columns(d) (partition p values less than ('2020-02-30'))
+error 1654
+> alter table t partition by range columns(d) (partition p values less than ('2020-01-01 10:00:00'))
+error 1654
+> alter table t partition by range columns(d) (partition p values less than (date'2020-01-01'))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` date DEFAULT NULL,\n  `e` enum('a','b') DEFAULT NULL,\n  `f` text DEFAULT NULL,\n  `g` float DEFAULT NULL,\n  `h` decimal(10,2) DEFAULT NULL,\n  `i` datetime DEFAULT NULL,\n  `j` timestamp NULL DEFAULT NULL,\n  `k` time DEFAULT NULL,\n  `l` bit(3) DEFAULT NULL,\n  `m` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`m`)),\n  `y` year(4) DEFAULT NULL,\n  `u` int(10) unsigned DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE  COLUMNS(`d`)\n(PARTITION `p` VALUES LESS THAN ('2020-01-01') ENGINE = InnoDB)"
+> alter table t partition by range columns(a) (partition p values less than (null))
+error 1566
+> alter table t partition by range columns(a) (partition p values less than (1,2))
+error 1653
+> alter table t partition by range columns(a,b) (partition p values less than (1))
+error 1064
+> alter table t partition by range columns(a) (partition p values less than (5), partition q values less than (5))
+error 1493
+> alter table t partition by range columns(a) (partition p values less than (maxvalue), partition q values less than (5))
+error 1493
+> alter table t partition by range columns(a) (partition p values less than (maxvalue), partition q values less than (maxvalue))
+error 1493
+> alter table t partition by range columns(a) (partition p values less than (b))
+error 1054
+> alter table t partition by range columns(a) (partition p values less than (1+1))
+> alter table t partition by range columns(d) (partition p values less than (now()))
+error 1064
+> alter table t partition by range columns(a) (partition p values less than (rand()))
+error 1064
+> alter table t partition by range columns(a+1) (partition p values less than (1))
+error 1064
+> alter table t partition by range(a) (partition p values less than (null))
+error 1566
+> alter table t partition by range(a) (partition p values less than ('1'))
+error 1697
+> alter table t partition by range(a) (partition p values less than (1.5))
+error 1697
+> alter table t partition by range(a) (partition p values less than (1,2))
+error 1657
+> alter table t partition by range(a) (partition p values less than (5), partition q values less than (5))
+error 1493
+> alter table t partition by range(a) (partition p values less than (5), partition q values less than (4))
+error 1493
+> alter table t partition by range(a) (partition p values less than maxvalue, partition q values less than (4))
+error 1481
+> alter table t partition by range(a) (partition p values less than maxvalue, partition q values less than maxvalue)
+error 1481
+> alter table t partition by range(a) (partition p values less than (b))
+error 1054
+> alter table t partition by range(a) (partition p values less than (99999999999999999999))
+error 1697
+> alter table t partition by range(a) (partition p values less than (18446744073709551615))
+> alter table t partition by range(u) (partition p values less than (-1))
+error 1563
+> alter table t partition by range(u) (partition p values less than (0))
+> alter table t partition by range(u) (partition p values less than (18446744073709551615))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` date DEFAULT NULL,\n  `e` enum('a','b') DEFAULT NULL,\n  `f` text DEFAULT NULL,\n  `g` float DEFAULT NULL,\n  `h` decimal(10,2) DEFAULT NULL,\n  `i` datetime DEFAULT NULL,\n  `j` timestamp NULL DEFAULT NULL,\n  `k` time DEFAULT NULL,\n  `l` bit(3) DEFAULT NULL,\n  `m` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`m`)),\n  `y` year(4) DEFAULT NULL,\n  `u` int(10) unsigned DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`u`)\n(PARTITION `p` VALUES LESS THAN (18446744073709551615) ENGINE = InnoDB)"
+> alter table t partition by range(a)
+error 1492
+> alter table t partition by range(a) partitions 2
+error 1492
+> alter table t partition by range(a) partitions 2 (partition p values less than (1))
+error 1064
+> alter table t partition by range(a) (partition p, partition q)
+error 1479
+> alter table t partition by range(a) (partition p values in (1))
+error 1480
+> alter table t partition by list(a) (partition p values less than (1))
+error 1480
+> alter table t partition by list(a) (partition p)
+error 1479
+> alter table t partition by hash(a) (partition p values in (1))
+error 1480
+> alter table t partition by hash(a) (partition p values less than (1))
+error 1480
+> alter table t partition by hash(a) partitions 3 (partition p, partition q)
+error 1064
+> alter table t partition by hash(a) partitions 0
+error 1504
+> alter table t partition by hash(a) partitions 8193
+error 1499
+> alter table t partition by hash(a) (partition p, partition P)
+error 1517
+> alter table t partition by hash(a) (partition p, partition ` `)
+error 1567
+> alter table t partition by hash(a) (partition p, partition `x `)
+error 1567
+> alter table t partition by hash(a) (partition p engine=innodb, partition q)
+> alter table t partition by hash(a) (partition p engine=myisam)
+error 1497
+> alter table t partition by hash(a) (partition p engine=nothing)
+error 1286
+> alter table t partition by list(a) (partition p values in (1,2), partition q values in (2))
+error 1495
+> alter table t partition by list(a) (partition p values in (1,1))
+error 1495
+> alter table t partition by list(a) (partition p values in (null), partition q values in (null))
+error 1495
+> alter table t partition by list(a) (partition p values in ((1,2)))
+error 1064
+> alter table t partition by list(a) (partition p values in (maxvalue))
+error 1064
+> alter table t partition by list(a) (partition p values in ('a'))
+error 1697
+> alter table t partition by list(a) (partition p values in (b))
+error 1054
+> alter table t partition by list(a) (partition p values in ())
+error 1064
+> alter table t partition by list(u) (partition p values in (-1))
+error 1563
+> alter table t partition by list columns(a) (partition p values in ((1)))
+error 1064
+> alter table t partition by list columns(a,b) (partition p values in (1,2))
+error 1064
+> alter table t partition by list columns(a,b) (partition p values in ((1,2),(1,2)))
+error 1495
+> alter table t partition by list columns(a,b) (partition p values in ((1,2),(1,2,3)))
+error 1653
+> alter table t partition by list columns(c) (partition p values in ('a','A'))
+error 1495
+> alter table t partition by list columns(c) (partition p values in ('a','b'), partition q values in ('B'))
+error 1495
+> alter table t partition by list columns(d) (partition p values in ('2020-01-01','20200101'))
+error 1495
+> alter table t partition by list columns(a) (partition p values in (maxvalue))
+error 1064
+> alter table t partition by hash(a) subpartition by hash(b)
+error 1500
+> alter table t partition by key(a) subpartition by hash(b) subpartitions 2
+error 1500
+> alter table t partition by range(a) subpartition by range(b) (partition p values less than (1))
+error 1064
+> alter table t partition by range(a) subpartition by hash(b) subpartitions 0 (partition p values less than (1))
+error 1504
+> alter table t partition by range(a) subpartition by hash(b) (partition p values less than (1) (subpartition s1, subpartition s2), partition q values less than (2))
+error 1064
+> alter table t partition by range(a) subpartition by hash(b) (partition p values less than (1) (subpartition s1, subpartition s2), partition q values less than (2) (subpartition s3))
+error 1064
+> alter table t partition by range(a) subpartition by hash(b) (partition p values less than (1) (subpartition s1, subpartition s1))
+error 1517
+> alter table t partition by range(a) subpartition by hash(b) (partition p values less than (1) (subpartition p, subpartition s1))
+error 1517
+> alter table t partition by range(a) subpartition by hash(b) subpartitions 3 (partition p values less than (1) (subpartition s, subpartition s1))
+error 1064
+> alter table t partition by range(a) (partition p values less than (1) (subpartition s, subpartition s1))
+error 1500
+> alter table t partition by range(a) subpartition by hash(1) subpartitions 3 (partition p values less than (1))
+error 1486
+> alter table t partition by range(a) subpartition by hash(b) subpartitions 5000 (partition p values less than (1), partition q values less than (2))
+error 1499
+> alter table t partition by range(a) subpartition by key(x) subpartitions 3 (partition p values less than (1))
+error 1488
+> alter table t partition by range(a) subpartition by key() subpartitions 3 (partition p values less than (1))
+error 1064
+> alter table t partition by key()
+error 1488
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` date DEFAULT NULL,\n  `e` enum('a','b') DEFAULT NULL,\n  `f` text DEFAULT NULL,\n  `g` float DEFAULT NULL,\n  `h` decimal(10,2) DEFAULT NULL,\n  `i` datetime DEFAULT NULL,\n  `j` timestamp NULL DEFAULT NULL,\n  `k` time DEFAULT NULL,\n  `l` bit(3) DEFAULT NULL,\n  `m` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`m`)),\n  `y` year(4) DEFAULT NULL,\n  `u` int(10) unsigned DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a`)\n(PARTITION `p` ENGINE = InnoDB,\n PARTITION `q` ENGINE = InnoDB)"
+> drop table t
+> create table t (a int, b int, primary key (a)) partition by hash(b)
+error 1503
+> create table t (a int, b int, primary key (a)) partition by key(b)
+error 1503
+> create table t (a int, b int, unique (a)) partition by hash(b)
+error 1503
+> create table t (a int, b int, primary key (a,b), unique (a)) partition by hash(b)
+error 1503
+> create table t (a int, b int, primary key (a)) partition by range columns(a,b) (partition p values less than (1,1))
+error 1503
+> create table t (a int, b int, primary key (a)) partition by range(a) subpartition by hash(b) (partition p values less than (1))
+error 1503
+> create table t (a varchar(10), b int, primary key (a(5),b)) partition by key(a)
+error 1503
+> create table t (a varchar(10), b int, primary key (a(5),b)) partition by key()
+> create table t (a int, b int, unique (b)) partition by key()
+error 1050
+> create table t (a int not null, b int not null, unique (b)) partition by key() partitions 2
+error 1050
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` varchar(10) NOT NULL,\n  `b` int(11) NOT NULL,\n  PRIMARY KEY (`a`(5),`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY ()"
+> drop table t
+> create table t (a int, fulltext(b), b text) partition by hash(a)
+> create table t (a int, b int, foreign key (a) references t(b)) partition by hash(a)
+error 1050
+> create temporary table t (a int) partition by hash(a)
+error 1506
+> create table t (a int, b int as (a+1), c int as (a+2) stored) partition by hash(b) partitions 3
+error 1050
+> insert into t(a) values (1),(2),(3)
+> select a from t partition (p0)
+  a
+  "1"
+  "2"
+  "3"
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` text DEFAULT NULL,\n  FULLTEXT KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a`)"
+> drop table t
+> create table t (a int, b int as (a+1), c int as (a+2) stored) partition by hash(c) partitions 3
+> insert into t(a) values (1),(2),(3)
+> select a from t partition (p0)
+  a
+  "1"
+> drop table t
+> create table t (`a b` int, `select` int) partition by hash(`a b`+`select`) partitions 2
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a b` int(11) DEFAULT NULL,\n  `select` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a b` + `select`)\nPARTITIONS 2"
+> drop table t
+> create table t (`a b` int, `select` int) partition by key(`a b`,`select`) partitions 2
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a b` int(11) DEFAULT NULL,\n  `select` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY (`a b`,`select`)\nPARTITIONS 2"
+> drop table t
+> create table t (`a b` int, `select` int) partition by list columns(`a b`,`select`) (partition `x``y` values in ((1,1)))
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a b` int(11) DEFAULT NULL,\n  `select` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`a b`,`select`)\n(PARTITION `x``y` VALUES IN ((1,1)) ENGINE = InnoDB)"
+> create table u like t
+> show create table u
+  Table | Create Table
+  "u" | "CREATE TABLE `u` (\n  `a b` int(11) DEFAULT NULL,\n  `select` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`a b`,`select`)\n(PARTITION `x``y` VALUES IN ((1,1)) ENGINE = InnoDB)"
+> drop table t, u
+> create table t (a int primary key) partition by hash(a) partitions 4 as select 1 a union select 5 union select 2
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) NOT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`a`)\nPARTITIONS 4"
+> select * from t partition(p1) order by a
+  a
+  "1"
+  "5"
+> select * from t partition(p1,p2) where a > 1 order by a
+  a
+  "2"
+  "5"
+> select * from t partition(px)
+error 1735
+> select * from t partition(p1,px)
+error 1735
+> create table n (a int)
+> select * from n partition(p0)
+error 1747
+> insert into n partition(p0) values (1)
+error 1747
+> select x.a from t partition(p1) x join t partition(p1,p2) y on x.a=y.a order by 1
+  a
+  "1"
+  "5"
+> delete from t partition(p2) where a > 0
+> select * from t order by a
+  a
+  "1"
+  "5"
+> update t partition(p1) set a = 9 where a = 5
+> update t partition(p1) set a = 10 where a = 9
+error 1748
+> insert into t partition(p2) values (3)
+error 1748
+> insert into t partition(p2) values (2),(3)
+error 1748
+> insert ignore into t partition(p2) values (2),(3)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1748" | "Found a row not matching the given partition set"
+> insert into t partition(p2) select a+4 from t where a=2
+> replace into t partition(p2) values (2)
+> replace into t partition(p2) values (1)
+error 1748
+> delete t from t partition(p2), n where t.a = 2
+> update t partition(p2), n set t.a = 1
+> insert into n values (1)
+> update t partition(p2), n set t.a = 1
+error 1748
+> truncate table t
+> select count(*) from t
+  count(*)
+  "0"
+> drop table t, n

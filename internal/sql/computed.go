@@ -100,6 +100,7 @@ func (a *alteration) renameColumn(c *store.Column, name string) error {
 		a.renamed = map[string]string{}
 	}
 	a.renamed[strings.ToLower(c.Name)] = name
+	a.renamePartitioning(c.Name, name)
 	c.Name = name
 	return nil
 }
@@ -560,6 +561,8 @@ type program struct {
 	generated []generated
 	checks    []checked
 	vectors   []int // columns with a VECTOR index: all have the same number of dimensions
+	// selected are the parts of a partitioned table that the statement names, nil for all.
+	selected []bool
 }
 
 type generated struct {
@@ -642,7 +645,7 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool, j
 		}
 	}
 	if len(p.generated)+len(p.checks) == 0 {
-		return nil
+		return p.placed(row)
 	}
 	e := &env{execution: x, rows: []store.Row{row}}
 	for _, g := range p.generated {
@@ -682,5 +685,5 @@ func (p *program) finish(x *execution, row store.Row, number int, ignore bool, j
 			return mysql.NewError(erCheckViolated, "Check constraint '"+c.name+"' is violated.")
 		}
 	}
-	return nil
+	return p.placed(row)
 }

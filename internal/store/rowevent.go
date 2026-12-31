@@ -255,7 +255,8 @@ type rowsBuilder struct {
 }
 
 func (r *rowsBuilder) add(c *rowChange) {
-	l := c.table.logged()
+	tab := c.table.Whole()
+	l := tab.logged()
 	typ := byte(updateRowsEvent)
 	if c.old == nil {
 		typ = writeRowsEvent
@@ -279,16 +280,16 @@ func (r *rowsBuilder) add(c *rowChange) {
 			}
 		}
 	}
-	if r.table != c.table {
+	if r.table != tab {
 		r.close(true)
-		r.table = c.table
+		r.table = tab
 		r.events = append(r.events, LogEvent{TableMapEvent, l.tableMap})
 	} else if r.typ != typ || len(r.body) > maxRowsEvent || !bytes.Equal(r.before, before) || !bytes.Equal(r.after, after) {
 		r.close(false)
 	}
 	if r.body == nil {
 		r.typ = typ
-		b := append(appendTableID(make([]byte, 0, 256), c.table.ID), 0, 0, 2, 0)
+		b := append(appendTableID(make([]byte, 0, 256), tab.ID), 0, 0, 2, 0)
 		r.before, r.after = append(r.before[:0], before...), append(r.after[:0], after...)
 		b = AppendLength(b, uint64(len(l.columns)))
 		if typ != writeRowsEvent {
@@ -300,10 +301,10 @@ func (r *rowsBuilder) add(c *rowChange) {
 		r.body = b
 	}
 	if c.old != nil {
-		r.body = c.table.appendImage(r.body, l, before, c.old)
+		r.body = tab.appendImage(r.body, l, before, c.old)
 	}
 	if c.row != nil {
-		r.body = c.table.appendImage(r.body, l, after, c.row)
+		r.body = tab.appendImage(r.body, l, after, c.row)
 	}
 }
 

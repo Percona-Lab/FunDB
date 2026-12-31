@@ -300,7 +300,7 @@ func (r *running) prepare() error {
 				continue
 			}
 		}
-		if o.reader, _, err = src.open(r.env, r, false, false, 0); err != nil {
+		if o.reader, _, err = src.open(r.env, r, false, false, false, 0); err != nil {
 			return err
 		}
 	}
@@ -351,10 +351,10 @@ func (r *running) open(level, n int) (*reader, error) {
 		return &reader{rows: rows}, err
 	}
 	if level > 0 {
-		rd, _, err := src.open(r.env, r, r.partial, false, 0)
+		rd, _, err := src.open(r.env, r, r.partial, false, false, 0)
 		return rd, err
 	}
-	rd, full, err := src.open(r.env, r, r.partial, r.reverse, r.limit)
+	rd, full, err := src.open(r.env, r, r.partial, r.extreme || r.orderBy != nil && r.sorted, r.reverse, r.limit)
 	r.full = full
 	return rd, err
 }
@@ -798,7 +798,7 @@ func (r *running) count(all *grouping) (done bool, err error) {
 	if !r.counted || r.locking {
 		return false, nil
 	}
-	n, done, err := r.tx.Count(r.sources[0].table)
+	n, done, err := r.tx.CountOf(r.sources[0].table, positions(r.sources[0].selected))
 	if done {
 		for i := range all.only.totals {
 			all.only.totals[i].count = n

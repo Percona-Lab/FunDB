@@ -421,6 +421,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		if err := checkHints(x.IndexHints, t, src.alias); err != nil {
 			return err
 		}
+		if t.Partitioning == nil && len(x.PartitionNames) > 0 {
+			return errPartitionClause()
+		}
 		if t.View != nil && s.changing != "" && s.outer == nil {
 			conds, err := s.base(src, t, 0)
 			if err == nil && (s.changing != "INSERT" || !src.twice) {
@@ -463,6 +466,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 			break
 		}
 		src.table = t
+		if src.selected, err = partsNamed(t, x.PartitionNames); err != nil {
+			return err
+		}
 		src.cols = tableColumns(t)
 		src.protect(g)
 	case *ast.SelectStmt, *ast.SetOprStmt:

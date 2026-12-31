@@ -158,6 +158,8 @@ type Definition struct {
 	Routine      *Routine
 	Trigger      *Trigger
 	Replace      bool // there may be an old one
+	// Clause is what ALTER TABLE did, if it cannot be told from Old and New.
+	Clause string
 }
 
 // DefinitionKind tells what is defined.
@@ -338,7 +340,7 @@ func (t *Txn) logRows(c *Catalog, item *LogItem, r *rowsBuilder, changes []rowCh
 			}
 			ch = &x
 		}
-		tab := ch.table
+		tab := ch.table.Whole()
 		if tab.Temporary || tab.LogCopy == LogWaiting {
 			continue
 		}
@@ -359,19 +361,19 @@ func (t *Txn) logRows(c *Catalog, item *LogItem, r *rowsBuilder, changes []rowCh
 				continue
 			}
 		}
-		if i > 0 && tab == changes[i-1].table && item.Alone {
+		if i > 0 && tab == changes[i-1].table.Whole() && item.Alone {
 			// nothing more to find out
 		} else if tab.Columns[tab.PrimaryKey[0]].Hidden || len(tab.ForeignKeys) > 0 || len(c.Children(tab.Schema, tab.Name)) > 0 || len(item.Keys) > maxLoggedKeys {
 			item.Alone, item.Keys = true, nil
 		} else if !item.Alone {
 			item.Keys = append(item.Keys, hashKey(ch.key))
-			for _, ix := range tab.Indexes {
+			for _, ix := range ch.table.Indexes {
 				if !ix.Unique {
 					continue
 				}
 				for _, row := range []Row{ch.old, ch.row} {
 					if row != nil {
-						if k, _, unique := tab.indexEntry(ix, row); unique {
+						if k, _, unique := ch.table.indexEntry(ix, row); unique {
 							item.Keys = append(item.Keys, hashKey(k))
 						}
 					}

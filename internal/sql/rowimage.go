@@ -274,7 +274,31 @@ func (m *rowImage) find(t *store.Txn, want store.Row, lacks []bool) (store.Row, 
 			best, prefix = ix, vals
 		}
 	}
-	rows := t.Scan(m.table, best, m.table.ScanRange(best, prefix, nil, nil), store.ScanOptions{Locking: true})
+	all := m.table.ScanRange(best, prefix, nil, nil)
+	if !m.table.Divided() {
+		return findIn(t.Scan(m.table, best, all, store.ScanOptions{Locking: true}), want, lacks)
+	}
+	only := -1 // the part that it is in, if all columns that decide about that were sent
+	if !slices.ContainsFunc((&pruner{table: m.table}).deciding(), func(c int) bool { return lacks[c] }) {
+		i, err := m.table.Locate(want)
+		if err != nil {
+			return nil, err
+		}
+		only = i
+	}
+	for i := range m.table.Leaves() {
+		if only >= 0 && i != only {
+			continue
+		}
+		row, err := findIn(t.Scan(m.table, best, m.table.Rebase(best, all, i), store.ScanOptions{Locking: true}), want, lacks)
+		if row != nil || err != nil {
+			return row, err
+		}
+	}
+	return nil, nil
+}
+
+func findIn(rows *store.Rows, want store.Row, lacks []bool) (store.Row, error) {
 	for {
 		row, err := rows.Next()
 		if row == nil || err != nil {

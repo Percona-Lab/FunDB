@@ -120,6 +120,7 @@ func testScripts(t *testing.T, mode store.Compat) {
 				t.Fatal(err)
 			}
 			got, want := strings.Join(playScript(t, openAt(t, addr, db, true), statements), "\n")+"\n", string(b)
+			got = strings.ReplaceAll(got, strings.ReplaceAll(t.Name(), "/", "_")+".", "fundb_script.") // CHECK TABLE and others tell the schema
 			g, w := strings.Split(got, "\n> "), strings.Split(want, "\n> ")
 			if len(g) != len(w) {
 				t.Fatalf("%d results, %d expected", len(g), len(w))

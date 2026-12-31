@@ -138,7 +138,7 @@ func (t *Txn) putTable(schema, name string, def *Table) error {
 	if err := t.catalog.known(def); err != nil {
 		return err
 	}
-	b, err := json.Marshal(def)
+	b, err := encodeTable(def)
 	if err != nil {
 		return err
 	}
@@ -224,6 +224,7 @@ func (d *DB) createTable(schema, name string, def Table, autoStart uint64, repla
 				return err
 			}
 		}
+		def.anew()
 		if err := t.newTableID(&def); err != nil {
 			return err
 		}
@@ -240,8 +241,8 @@ func (d *DB) createTable(schema, name string, def Table, autoStart uint64, repla
 	})
 }
 
-// allocateID returns an id that no object of the keyspace has had.
-func (t *Txn) allocateID() (int64, error) {
+// allocateIDs returns the first of n ids that no object of the keyspace has had.
+func (t *Txn) allocateIDs(n int) (int64, error) {
 	b, err := t.tr.Get(t.db.ks.nextID()).Get()
 	if err != nil {
 		return 0, err
@@ -250,12 +251,12 @@ func (t *Txn) allocateID() (int64, error) {
 	if len(b) == 8 {
 		id = binary.BigEndian.Uint64(b)
 	}
-	t.set(t.db.ks.nextID(), binary.BigEndian.AppendUint64(nil, id+1))
+	t.set(t.db.ks.nextID(), binary.BigEndian.AppendUint64(nil, id+uint64(n)))
 	return int64(id), nil
 }
 
 func (t *Txn) newTableID(def *Table) error {
-	id, err := t.allocateID()
+	id, err := t.allocateIDs(1)
 	if err != nil {
 		return err
 	}
@@ -263,7 +264,7 @@ func (t *Txn) newTableID(def *Table) error {
 		def.Counting = NotCounted
 	}
 	def.ID, def.Created = id, time.Now().UTC().Truncate(time.Second)
-	return nil
+	return t.partIDs(def)
 }
 
 // TruncateTable replaces a table by an empty one with the same definition.
@@ -275,6 +276,7 @@ func (d *DB) TruncateTable(schema, name string) error {
 		}
 		def := *cur
 		t.dropTable(cur)
+		def.anew()
 		if err := t.newTableID(&def); err != nil {
 			return err
 		}
@@ -448,9 +450,12 @@ type Change struct {
 	Def *Table
 	// Convert turns a row of the old definition into one of the new; it is
 	// nil if the stored rows remain valid.
+	// It returns nil for a row that goes.
 	Convert func(Row) (Row, error)
 	// Renamed has the new names of columns by their old ones.
 	Renamed map[string]string
+	// Clause is a change of partitions for the binary log, see Definition.
+	Clause string
 }
 
 // AlterTable replaces a table's definition by what fn makes of it. Rows of small
@@ -524,7 +529,7 @@ func (t *Txn) settle(c *Catalog, cur *Table, ch *Change) error {
 			return err
 		}
 	}
-	t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: cur, New: ch.Def.Bound(schema, name)})
+	t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: cur, New: ch.Def.Bound(schema, name), Clause: ch.Clause})
 	return t.putTable(schema, name, ch.Def)
 }
 
@@ -533,12 +538,17 @@ func (t *Txn) change(cur *Table, ch *Change) error {
 	if ch.Convert != nil {
 		return t.rewrite(cur, ch)
 	}
+	ch.Def.Counting = cur.Counting
 	for _, ix := range cur.everyIndex() {
 		if !slices.ContainsFunc(ch.Def.everyIndex(), func(x *Index) bool { return x.ID == ix.ID }) {
 			t.clearIndex(cur, ix)
 		}
 	}
-	return nil
+	if cur.divided == nil {
+		return nil
+	}
+	t.clearParts(idsOf(goneParts(cur, ch.Def)))
+	return t.partIDs(ch.Def)
 }
 
 func (t *Txn) rewrite(cur *Table, ch *Change) error {
@@ -550,28 +560,34 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	def.bind(t.db.ks, cur.Schema, cur.Name)
 	var rows []Row
 	size := 0
-	it := t.tr.GetRange(prefixRange(cur.rowPrefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator()
-	for it.Advance() {
-		kv, err := it.Get()
-		if err != nil {
-			return err
+	for _, r := range cur.rangesFor(def) {
+		it := t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator()
+		for it.Advance() {
+			kv, err := it.Get()
+			if err != nil {
+				return err
+			}
+			from := cur.holding(kv.Key)
+			enc, err := from.complete(t.tr.Snapshot(), kv.Key, kv.Value)
+			if err != nil {
+				return err
+			}
+			row, err := from.DecodeRow(kv.Key, enc)
+			if err != nil {
+				return err
+			}
+			if size += len(kv.Key) + max(len(enc), row.textBytes()); size > maxRewrite {
+				return errTableTooBig
+			}
+			if row, err = ch.Convert(row); err != nil {
+				return err
+			}
+			if row != nil {
+				rows = append(rows, row)
+			}
 		}
-		enc, err := cur.complete(t.tr.Snapshot(), kv.Key, kv.Value)
-		if err != nil {
-			return err
-		}
-		row, err := cur.DecodeRow(kv.Key, enc)
-		if err != nil {
-			return err
-		}
-		if size += len(kv.Key) + max(len(enc), row.textBytes()); size > maxRewrite {
-			return errTableTooBig
-		}
-		if row, err = ch.Convert(row); err != nil {
-			return err
-		}
-		rows = append(rows, row)
 	}
+	added := map[int64]int64{}
 	used := map[string]bool{}
 	largest := uint64(0)
 	if slices.ContainsFunc(def.FullText, func(ix *Index) bool { return ix.Vector != nil }) {
@@ -579,8 +595,13 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	}
 	for _, row := range rows {
 		if h := def.hiddenColumn(); h >= 0 {
-			largest = max(largest, row[h].N)
+			largest = numbered(cur, def, row, largest)
 		}
+		def, err := def.leaf(row)
+		if err != nil {
+			return err
+		}
+		added[def.ID]++
 		k := def.RowKey(row)
 		if used[string(k)] {
 			return def.duplicate(nil, row)
@@ -610,9 +631,14 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	if err := t.moveCounters(cur, def, largest); err != nil {
 		return err
 	}
-	t.clearTable(cur)
-	if !cur.Temporary {
-		return t.addCount(def.ID, 0, int64(len(rows)))
+	t.clearOld(cur, def)
+	if cur.Temporary {
+		return nil
+	}
+	for id, n := range added {
+		if err := t.addCount(id, 0, n); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -621,6 +647,13 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 // its indexes take.
 func (t *Txn) Stats(tab *Table) (rows, data, indexes int64, err error) {
 	const sample = 1000
+	if tab.divided != nil {
+		parts, err := t.PartStates(tab)
+		for _, p := range parts {
+			rows, data, indexes = rows+p.Rows, data+p.Data, indexes+p.Indexes
+		}
+		return rows, data, indexes, err
+	}
 	view := t.tr.Snapshot()
 	r := prefixRange(tab.rowPrefix)
 	first := view.GetRange(r, fdb.RangeOptions{Limit: sample, Mode: fdb.StreamingModeWantAll})
@@ -665,8 +698,23 @@ func (t *Txn) clearTable(tab *Table) {
 		return
 	}
 	t.clearID(tab.ID)
+	t.clearParts(tab.Partitioning.ids())
 	if tab.Rewrite != nil {
 		t.clearID(tab.Rewrite.ID)
+		t.clearParts(tab.Rewrite.ids())
+	}
+}
+
+// clearOld is clearTable for a table whose rewritten rows have got a new definition, which
+// may still have some of its parts.
+func (t *Txn) clearOld(old, def *Table) {
+	if old.Temporary {
+		t.clearStored(old.ID)
+		return
+	}
+	t.clearID(old.ID)
+	if old.divided != nil {
+		t.clearParts(idsOf(goneParts(old, def)))
 	}
 }
 
@@ -844,10 +892,8 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 					return ErrTableChanged
 				}
 				ix := all[i]
-				r := prefixRange(tab.rowPrefix)
-				if next != nil {
-					r.Begin = next
-				}
+				tab, r, then := tab.rowsFrom(next)
+				ix = tab.indexOf(ix)
 				// Not a snapshot read: a concurrent write to these rows must
 				// make one of the two transactions retry.
 				it := t.tr.GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
@@ -855,7 +901,7 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 				var checks []uniqueCheck
 				var rows []Row
 				n, size := 0, 0
-				last, done = nil, true
+				last, done = then, then == nil
 				for it.Advance() {
 					kv, err := it.Get()
 					if err != nil {
@@ -883,9 +929,8 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 					} else {
 						b.putIndex(k, v)
 					}
-					last = appendKey(kv.Key, 0x00)
 					if n++; n == limit || size > maxCopy {
-						done = false
+						last, done = after(kv.Key), false
 						break
 					}
 				}

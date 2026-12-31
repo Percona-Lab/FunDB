@@ -170,7 +170,7 @@ func (x *execution) warnError(err error) bool {
 		return false
 	}
 	switch my.Code {
-	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, erConstraintFailed, mysql.ER_VIEW_CHECK_FAILED, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2:
+	case mysql.ER_DUP_ENTRY, mysql.ER_BAD_NULL_ERROR, mysql.ER_SUBQUERY_NO_1_ROW, erCheckViolated, erConstraintFailed, mysql.ER_VIEW_CHECK_FAILED, mysql.ER_NO_REFERENCED_ROW_2, mysql.ER_ROW_IS_REFERENCED_2, 1526, 1748:
 		x.warn("Warning", my.Code, my.Message)
 		return true
 	}

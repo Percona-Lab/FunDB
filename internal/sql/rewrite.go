@@ -14,7 +14,7 @@ import (
 
 // ownErrors are errors that the parser finds but which MySQL reports with their
 // own code, not as an error in the syntax.
-var ownErrors = []uint16{mysql.ER_WRONG_FIELD_TERMINATORS, mysql.ER_TOO_BIG_PRECISION, 1367, mysql.ER_WRONG_ARGUMENTS, mysql.ER_WRONG_USAGE, mysql.ER_TOO_BIG_SCALE, 1427, 1439, 1800, 1801, 1059, 1103, 1102}
+var ownErrors = []uint16{mysql.ER_WRONG_FIELD_TERMINATORS, mysql.ER_TOO_BIG_PRECISION, 1367, mysql.ER_WRONG_ARGUMENTS, mysql.ER_WRONG_USAGE, mysql.ER_TOO_BIG_SCALE, 1427, 1439, 1800, 1801, 1059, 1103, 1102, 1480, 1492, 1500, 1504, 1653, 1657}
 
 var hexadecimal = regexp.MustCompile(`^0x[0-9a-fA-F]+$`)
 
@@ -30,6 +30,7 @@ func parseError(query string, err error) error {
 			return unsupported("the character set in: " + message)
 		case code == 1818:
 			return mysql.NewError(1818, "Invalid display width. Use YEAR instead.")
+		case code == 1653 && !tooManyValues(query):
 		case slices.Contains(ownErrors, code):
 			return mysql.NewError(code, message)
 		}
@@ -87,7 +88,7 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		}
 		return len(query)
 	}
-	cuts := mariaCuts(tokens{toks, query})
+	cuts := append(mariaCuts(tokens{toks, query}), partitionCuts(tokens{toks, query})...)
 	switch {
 	case at(0, "START", "TRANSACTION"):
 		only, write, snapshot := false, false, ""
@@ -118,6 +119,8 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		return "START TRANSACTION" + snapshot, nil, nil
 	case at(0, "SHOW", "STORAGE", "ENGINES"):
 		cuts = append(cuts, cut{toks[1].at, toks[2].at, ""})
+	case (at(0, "EXPLAIN", "PARTITIONS") || at(0, "DESCRIBE", "PARTITIONS") || at(0, "DESC", "PARTITIONS")) && len(toks) > 3:
+		cuts = append(cuts, cut{toks[1].at, end(2), "FORMAT = 'partitions' "})
 	case at(0, "SHOW", "LOCAL"):
 		cuts = append(cuts, cut{toks[1].at, end(2), "SESSION "})
 	case at(0, "CREATE"), at(0, "ALTER"):

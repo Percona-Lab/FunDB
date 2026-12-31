@@ -154,7 +154,7 @@ func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, orde
 }
 
 func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
-	if len(x.PartitionNames) > 0 || len(x.ColumnAliases) > 0 {
+	if len(x.ColumnAliases) > 0 {
 		return nil, unsupported("this form of INSERT")
 	}
 	s, _, err := p.target("INSERT", x.Table)
@@ -190,6 +190,11 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	pl := &insertPlan{table: t, ignore: x.IgnoreErr, replace: x.IsReplace}
 	if pl.program, err = p.program(t); err != nil {
 		return nil, err
+	}
+	if len(x.PartitionNames) > 0 && pl.program.selected == nil {
+		if pl.program.selected, err = partsNamed(t, x.PartitionNames); err != nil {
+			return nil, err
+		}
 	}
 	pl.program.checkView(s.block.sources[0], 0)
 	pl.program.checks = slices.DeleteFunc(pl.program.checks, func(c checked) bool { // what depends on other tables of a view
@@ -512,6 +517,7 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 			if pl.programs[a.src], err = p.program(s.block.sources[a.src].table); err != nil {
 				return nil, err
 			}
+			pl.programs[a.src].selected = s.block.sources[a.src].selected
 			pl.programs[a.src].checkView(s.block.sources[a.src], a.src)
 		}
 	}

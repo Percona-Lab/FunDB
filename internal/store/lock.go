@@ -238,7 +238,7 @@ func (d *DB) LockWaits(c *Catalog) (list []LockWait) {
 	for _, s := range c.Schemas {
 		for _, t := range s.Tables {
 			for i, key := range keys {
-				if len(t.rowPrefix) > 0 && strings.HasPrefix(key, string(t.rowPrefix)) {
+				if len(t.rowPrefix) > 0 && strings.HasPrefix(key, string(t.rowPrefix)) || t.divided != nil && t.has(fdb.Bytes(key)) {
 					list[i].Table = t
 				}
 			}
@@ -451,6 +451,7 @@ func (t *Txn) ForgetReads() { t.spans, t.using, t.guards = nil, nil, nil }
 
 // use notes that the current statement depends on the definition of tab.
 func (t *Txn) use(tab *Table) {
+	tab = tab.Whole()
 	t.spansMu.Lock()
 	if !slices.Contains(t.using, tab) {
 		t.using = append(t.using, tab)

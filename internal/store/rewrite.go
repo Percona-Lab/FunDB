@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -30,6 +29,20 @@ import (
 type Rewrite struct {
 	ID      int64 `json:"id"` // of the new table
 	Closing bool  `json:"closing,omitempty"`
+	// Parts are the ids of its new partitions and From those of the old ones whose rows
+	// are copied: each is the first and the last of ids that follow each other. The other
+	// partitions stay as they are.
+	Parts [][2]int64 `json:"parts,omitempty"`
+	From  [][2]int64 `json:"from,omitempty"`
+}
+
+func (r *Rewrite) ids() (out []int64) {
+	for _, run := range r.Parts {
+		for id := run[0]; id <= run[1]; id++ {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 const (
@@ -52,13 +65,15 @@ const (
 //	"o", new key          the reverse
 //	"b"                   sign of life
 //	"i", index id         sign of life of building an index, see indexBeat
+//
+// A key is what follows the id of the table, or begins with that of the partition.
 func (k keyspace) jobPart(id int64, part string, key []byte) fdb.Key {
 	return append(k.key("w", id, part), key...)
 }
 
 // touched returns the mark for row key k of a table that is being rewritten.
 func (d *DB) touched(tab *Table, k fdb.Key) fdb.Key {
-	return d.ks.jobPart(tab.Rewrite.ID, "t", k[len(tab.rowPrefix):])
+	return d.ks.jobPart(tab.Rewrite.ID, "t", tab.rowPart(k))
 }
 
 func newMark() []byte {
@@ -117,6 +132,9 @@ type rewriter struct {
 	ch       *Change
 	same     bool   // rows keep their keys
 	largest  uint64 // number given to a row as its hidden key
+	// These are only set if rows are not copied but checked, see MovePartition.
+	check func(Row) error
+	swap  func(*Txn, *Catalog, *Table) error
 }
 
 // rewriteOnline does what AlterTable does for tables of any size.
@@ -142,7 +160,14 @@ func (d *DB) rewriteOnline(schema, name string, fn func(*Table) (*Change, error)
 			return err
 		}
 		ch.Def.bind(d.ks, schema, name)
-		old, err := t.remark(cur, &Rewrite{ID: ch.Def.ID})
+		mark := &Rewrite{ID: ch.Def.ID}
+		if cur.divided != nil {
+			mark.From = idRuns(idsOf(goneParts(cur, ch.Def)))
+		}
+		if ch.Def.divided != nil {
+			mark.Parts = idRuns(newParts(cur, ch.Def))
+		}
+		old, err := t.remark(cur, mark)
 		w = &rewriter{d: d, old: old, new: ch.Def, ch: ch, same: sameKeys(cur, ch.Def)}
 		return err
 	})
@@ -174,7 +199,7 @@ func (t *Txn) renew(def *Table) error {
 func (t *Txn) remark(cur *Table, r *Rewrite) (*Table, error) {
 	def := cur.copied()
 	def.Rewrite = r
-	b, err := json.Marshal(def)
+	b, err := encodeTable(def)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +211,7 @@ func (t *Txn) remark(cur *Table, r *Rewrite) (*Table, error) {
 
 // sameKeys reports whether rows have the same primary key in both definitions.
 func sameKeys(a, b *Table) bool {
-	if len(a.PrimaryKey) != len(b.PrimaryKey) {
+	if a.divided != nil || b.divided != nil || len(a.PrimaryKey) != len(b.PrimaryKey) {
 		return false
 	}
 	for i := range a.PrimaryKey {
@@ -252,16 +277,25 @@ type oldRow struct {
 }
 
 func (w *rewriter) read(t *Txn, key fdb.Key, val []byte) (r oldRow, size int, err error) {
-	enc, err := w.old.complete(t.tr.Snapshot(), key, val)
+	from := w.old.holding(key)
+	enc, err := from.complete(t.tr.Snapshot(), key, val)
 	if err != nil {
 		return r, 0, err
 	}
-	row, err := w.old.DecodeRow(key, enc)
+	row, err := from.DecodeRow(key, enc)
 	return oldRow{key, row}, len(key) + max(len(enc), row.textBytes()), err
 }
 
 func (w *rewriter) copy() error {
-	r := prefixRange(w.old.rowPrefix)
+	for _, r := range w.old.rangesFor(w.new) {
+		if err := w.copyRange(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *rewriter) copyRange(r fdb.KeyRange) error {
 	limit := maxBackfill
 	for done := false; !done; {
 		var last fdb.Key
@@ -290,6 +324,9 @@ func (w *rewriter) copy() error {
 					done = false
 					break
 				}
+			}
+			if w.check != nil {
+				return w.checkRows(rows)
 			}
 			b := t.NewBatch()
 			if _, err := w.put(b, rows, attempts > 1); err != nil {
@@ -329,7 +366,7 @@ func (w *rewriter) catchUp() (total int, err error) {
 			}
 			keys, reads := make([]fdb.Key, len(marks)), make([]fdb.FutureByteSlice, len(marks))
 			for i, m := range marks {
-				keys[i] = appendKey(w.old.rowPrefix, m.Key[len(prefix):]...)
+				keys[i] = w.old.rowAt(m.Key[len(prefix):])
 				reads[i] = view.Get(keys[i])
 			}
 			var rows []oldRow
@@ -356,14 +393,20 @@ func (w *rewriter) catchUp() (total int, err error) {
 				return nil
 			}
 			last = marks[n-1].Key
-			b := t.NewBatch()
-			later, err := w.put(b, rows, true)
+			var later []bool
+			if w.check != nil {
+				err = w.checkRows(rows)
+			} else {
+				b := t.NewBatch()
+				if later, err = w.put(b, rows, true); err == nil {
+					b.Apply()
+				}
+			}
 			if err != nil {
 				return err
 			}
-			b.Apply()
 			for i, m := range marks[:n] {
-				if !later[i] {
+				if later == nil || !later[i] {
 					t.tr.CompareAndClear(m.Key, m.Value)
 				}
 			}
@@ -384,13 +427,14 @@ func (w *rewriter) catchUp() (total int, err error) {
 func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err error) {
 	ks, view := w.d.ks, b.tx.tr.Snapshot()
 	part := func(name string, key []byte) fdb.Key { return ks.jobPart(w.new.ID, name, key) }
-	oldPart := func(k fdb.Key) []byte { return k[len(w.old.rowPrefix):] }
+	oldPart := func(k fdb.Key) []byte { return w.old.rowPart(k) }
 	if again {
 		if err := w.remove(b, rows); err != nil {
 			return nil, err
 		}
 	}
 	converted := make([]Row, len(rows))
+	parts := make([]*Table, len(rows)) // to which they go
 	checks := make([][]uniqueCheck, len(rows))
 	for i, r := range rows {
 		if r.row == nil {
@@ -400,15 +444,22 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 		if err != nil {
 			return nil, err
 		}
-		if converted[i] = row; w.new.hiddenColumn() >= 0 {
-			w.largest = max(w.largest, row[w.new.hiddenColumn()].N)
+		if row == nil {
+			continue
 		}
-		if !w.same {
-			k := w.new.RowKey(row)
+		if converted[i] = row; w.new.hiddenColumn() >= 0 {
+			w.largest = numbered(w.old, w.new, row, w.largest)
+		}
+		to, err := w.new.leaf(row)
+		if err != nil {
+			return nil, err
+		}
+		if parts[i] = to; !w.same {
+			k := to.RowKey(row)
 			checks[i] = append(checks[i], uniqueCheck{nil, k, view.Get(k)})
 		}
-		for _, ix := range w.new.Indexes {
-			if k, _, unique := w.new.indexEntry(ix, row); unique {
+		for _, ix := range to.Indexes {
+			if k, _, unique := to.indexEntry(ix, row); unique {
 				checks[i] = append(checks[i], uniqueCheck{ix, k, view.Get(k)})
 			}
 		}
@@ -419,6 +470,7 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 		if row == nil {
 			continue
 		}
+		to := parts[i]
 		for _, c := range checks[i] {
 			if v, ok := b.overlay[string(c.key)]; ok {
 				if v != nil {
@@ -433,9 +485,9 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 			if v == nil {
 				continue
 			}
-			owner := []byte(c.key[len(w.new.rowPrefix):])
+			owner := to.rowPart(c.key)
 			if c.index != nil {
-				owner = v
+				owner = to.rowPart(appendKey(to.rowPrefix, v...))
 			}
 			if !w.same {
 				if owner, err = view.Get(part("o", owner)).Get(); err != nil {
@@ -457,15 +509,15 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 			}
 			continue
 		}
-		k := w.new.RowKey(row)
-		b.putRow(w.new, k, nil, row)
-		for _, ix := range w.new.Indexes {
-			k, v, _ := w.new.indexEntry(ix, row)
+		k := to.RowKey(row)
+		b.putRow(to, k, nil, row)
+		for _, ix := range to.Indexes {
+			k, v, _ := to.indexEntry(ix, row)
 			b.putIndex(k, v)
 		}
 		b.putTexts(w.new, nil, row)
 		if !w.same {
-			from, to := oldPart(r.key), k[len(w.new.rowPrefix):]
+			from, to := oldPart(r.key), to.rowPart(k)
 			b.put(part("n", from), to)
 			b.put(part("o", to), from)
 		}
@@ -479,7 +531,7 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 	at := make([]fdb.Key, len(rows))
 	moved := make([]fdb.FutureByteSlice, len(rows))
 	for i, r := range rows {
-		from := r.key[len(w.old.rowPrefix):]
+		from := w.old.rowPart(r.key)
 		if w.same {
 			at[i] = appendKey(w.new.rowPrefix, from...)
 		} else {
@@ -496,8 +548,8 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 			if to == nil {
 				continue
 			}
-			at[i] = appendKey(w.new.rowPrefix, to...)
-			b.put(ks.jobPart(w.new.ID, "n", r.key[len(w.old.rowPrefix):]), nil)
+			at[i] = w.new.rowAt(to)
+			b.put(ks.jobPart(w.new.ID, "n", w.old.rowPart(r.key)), nil)
 			b.put(ks.jobPart(w.new.ID, "o", to), nil)
 		}
 		vals[i] = view.Get(at[i])
@@ -513,16 +565,27 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 		if v == nil {
 			continue
 		}
-		if v, err = w.new.complete(view, at[i], v); err != nil {
+		from := w.new.holding(at[i])
+		if v, err = from.complete(view, at[i], v); err != nil {
 			return err
 		}
-		row, err := w.new.DecodeRow(at[i], v)
+		row, err := from.DecodeRow(at[i], v)
 		if err != nil {
 			return err
 		}
 		b.Delete(w.new, row)
 	}
 	return nil
+}
+
+// numbered returns the largest hidden key so far after row has got its own. Those of the
+// old partitions are not enough, as rows of two may have the same after EXCHANGE PARTITION.
+func numbered(old, def *Table, row Row, largest uint64) uint64 {
+	h := def.hiddenColumn()
+	if old.divided != nil {
+		row[h].N = largest + 1
+	}
+	return max(largest, row[h].N)
 }
 
 // close makes writers wait.
@@ -535,7 +598,9 @@ func (w *rewriter) close() error {
 				!cur.Rewrite.Closing && !bytes.Equal(cur.encoded, w.old.encoded) {
 				return ErrTableChanged
 			}
-			old, err = t.remark(cur, &Rewrite{ID: w.new.ID, Closing: true})
+			mark := *cur.Rewrite
+			mark.Closing = true
+			old, err = t.remark(cur, &mark)
 			return err
 		})
 	})
@@ -547,6 +612,9 @@ func (w *rewriter) close() error {
 
 // finish puts the new table in the place of the old one.
 func (w *rewriter) finish() error {
+	if w.check != nil {
+		return w.finishCheck()
+	}
 	return w.d.persist(func() error {
 		return w.d.ddl(func(t *Txn, c *Catalog) error {
 			if c.byID(w.new.ID) != nil {
@@ -560,7 +628,7 @@ func (w *rewriter) finish() error {
 			if err := t.moveCounters(cur, w.new, w.largest); err != nil {
 				return err
 			}
-			t.clearID(cur.ID)
+			t.clearOld(cur, w.new)
 			t.clearRange(prefixRange(w.d.ks.job(w.new.ID)))
 			return t.settle(c, cur, w.ch)
 		})
@@ -626,6 +694,7 @@ func (d *DB) abandon(id, to int64) error {
 				return nil
 			}
 			t.clearID(to)
+			t.clearParts(cur.Rewrite.ids())
 			_, err := t.remark(cur, nil)
 			return err
 		})

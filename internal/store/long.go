@@ -200,7 +200,7 @@ func (t *Txn) checkPast(tr fdb.Transaction, version int64) (func([]byte) error, 
 		if !ok || p.table == 0 || c.has(p.table, p.index) || t.temporary(p.table) {
 			return nil
 		}
-		if tab := c.byID(p.table); tab != nil && slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
+		if tab := c.holder(p.table); tab != nil && slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
 			return fdb.Error{Code: ErrNotCommitted} // it is being built
 		}
 		return ErrDefinitionChanged
@@ -215,9 +215,12 @@ func (c *Catalog) has(table, index int64) bool {
 		for _, s := range c.Schemas {
 			for _, t := range s.Tables {
 				c.parts[[2]int64{t.ID}] = true
-				for _, ix := range t.everyIndex() {
-					if ix.State == IndexPublic {
-						c.parts[[2]int64{t.ID, ix.ID}] = true
+				for _, l := range t.Leaves() {
+					c.parts[[2]int64{l.ID}] = true
+					for _, ix := range l.everyIndex() {
+						if ix.State == IndexPublic {
+							c.parts[[2]int64{l.ID, ix.ID}] = true
+						}
 					}
 				}
 			}
@@ -246,7 +249,7 @@ func (t *Txn) temporary(id int64) bool {
 
 // unaltered fails if a table is not what it was when the transaction's snapshot began.
 func (t *Txn) unaltered(tab *Table) error {
-	if tab.Temporary || tab.Schema == "" {
+	if tab = tab.Whole(); tab.Temporary || tab.Schema == "" {
 		return nil
 	}
 	t.snapMu.Lock()
@@ -270,7 +273,7 @@ func (t *Txn) unaltered(tab *Table) error {
 
 // essence is the definition without what does not matter to those who read the table.
 func (t *Table) essence() []byte {
-	b, err := json.Marshal(&Table{ID: t.ID, Columns: t.Columns, PrimaryKey: t.PrimaryKey, Indexes: t.Indexes, FullText: t.FullText, View: t.View, Sequence: t.Sequence})
+	b, err := json.Marshal(&Table{ID: t.ID, Columns: t.Columns, PrimaryKey: t.PrimaryKey, Indexes: t.Indexes, FullText: t.FullText, View: t.View, Sequence: t.Sequence, Partitioning: t.Partitioning})
 	if err != nil {
 		return nil
 	}

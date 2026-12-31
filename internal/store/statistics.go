@@ -183,7 +183,7 @@ func (d *DB) ForgetStatistics(t *Table) {
 
 // noteChanges counts changed rows, so that statistics do not get too old.
 func (d *DB) noteChanges(t *Table, rows int) {
-	if e, found := d.statistics.Load(t.ID); found {
+	if e, found := d.statistics.Load(t.Whole().ID); found {
 		if s := e.(*statisticsEntry).current.Load(); s != nil {
 			s.changes.Add(int64(rows))
 		}
@@ -213,7 +213,22 @@ func (d *DB) size(t *Table) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	return tx.tr.Snapshot().GetEstimatedRangeSizeBytes(prefixRange(t.rowPrefix)).Get()
+	return sizeOf(tx.tr.Snapshot(), t.rowRanges())
+}
+
+func sizeOf(view fdb.Snapshot, ranges []fdb.KeyRange) (size int64, err error) {
+	sizes := make([]fdb.FutureInt64, len(ranges))
+	for i, r := range ranges {
+		sizes[i] = view.GetEstimatedRangeSizeBytes(r)
+	}
+	for _, f := range sizes {
+		n, err := f.Get()
+		if err != nil {
+			return 0, err
+		}
+		size += n
+	}
+	return size, nil
 }
 
 // sample reads the table's sample and those of its indexes, all at once.
@@ -224,10 +239,18 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 	}
 	defer tx.Rollback()
 	view := tx.tr.Snapshot()
-	all := prefixRange(t.rowPrefix)
+	all := t.rowRanges()
+	leaves, shares, err := d.sampledParts(view, t)
+	if err != nil {
+		return nil, err
+	}
 	s := &Statistics{Indexes: map[int64][]float64{}, taken: time.Now()}
 	s.checked.Store(s.taken.UnixMilli())
-	size := view.GetEstimatedRangeSizeBytes(all)
+	size, err := sizeOf(view, all)
+	if err != nil {
+		return nil, err
+	}
+	s.size = size
 	type indexRead struct {
 		*Index
 		read func() ([][]fdb.KeyValue, error)
@@ -235,11 +258,8 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 	var reads []indexRead
 	for _, ix := range t.Indexes {
 		if ix.State == IndexPublic {
-			reads = append(reads, indexRead{ix, readRuns(view, prefixRange(ix.prefix))})
+			reads = append(reads, indexRead{ix, readParts(view, leaves, shares, func(l *Table) fdb.KeyRange { return prefixRange(l.indexOf(ix).prefix) })})
 		}
-	}
-	if s.size, err = size.Get(); err != nil {
-		return nil, err
 	}
 	bytesOf := func(kvs []fdb.KeyValue) (n float64) {
 		for _, kv := range kvs {
@@ -248,11 +268,12 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		return n
 	}
 	decode := func(kv fdb.KeyValue) (Row, error) {
-		val, err := t.complete(view, kv.Key, kv.Value)
+		from := t.holding(kv.Key)
+		val, err := from.complete(view, kv.Key, kv.Value)
 		if err != nil {
 			return nil, err
 		}
-		row, err := t.DecodeRow(kv.Key, val)
+		row, err := from.DecodeRow(kv.Key, val)
 		s.TextBytes += float64(row.textBytes())
 		shorten(row)
 		return row, err
@@ -261,9 +282,15 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 	complete := false
 	if s.size < sampleBytes {
 		// The estimate of a small range can be far off, so do not rely on it.
-		kvs, err := view.GetRange(all, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: 1 << 16}).GetSliceWithError()
-		if err != nil {
-			return nil, err
+		var kvs []fdb.KeyValue
+		for _, r := range all {
+			more, err := view.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: 1 << 16}).GetSliceWithError()
+			if err != nil {
+				return nil, err
+			}
+			if kvs = append(kvs, more...); len(kvs) >= 1<<16 {
+				break
+			}
 		}
 		if complete = len(kvs) < 1<<16; complete {
 			s.Rows = float64(len(kvs))
@@ -279,7 +306,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		}
 	}
 	if !complete {
-		if runs, err = readRuns(view, all)(); err != nil {
+		if runs, err = readParts(view, leaves, shares, func(l *Table) fdb.KeyRange { return prefixRange(l.rowPrefix) })(); err != nil {
 			return nil, err
 		}
 		n, read := 0.0, 0.0
@@ -296,7 +323,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		s.RowBytes = read / max(n, 1)
 		s.Rows = max(float64(s.size)/max(s.RowBytes, 1), n)
 		if t.Counting == Counted {
-			rows, err := d.stored(view, t)
+			rows, err := d.stored(view, t, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -305,11 +332,20 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 	}
 	s.TextBytes /= max(float64(len(s.Sample)), 1)
 	// Neighbours in key order tell how often the first columns change.
-	changes := func(runs [][]fdb.KeyValue, prefix, columns int, unique bool) ([]float64, error) {
+	changes := func(runs [][]fdb.KeyValue, ix *Index, columns int, unique bool) ([]float64, error) {
+		prefix := len(t.keyPrefix(ix))
 		differ, pairs := make([]float64, columns), 0.0
 		for _, run := range runs {
 			var before []string
+			var last *Table
 			for _, kv := range run {
+				if t.divided != nil {
+					l := t.leafAt(kv.Key)
+					if l != last {
+						last, before = l, nil
+					}
+					prefix = len(l.keyPrefix(l.indexOf(ix)))
+				}
 				key, err := tuple.Unpack(kv.Key[prefix:])
 				if err != nil || len(key) < columns {
 					return nil, errCorruptRow
@@ -335,7 +371,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		// Where neighbours hardly ever differ, ask how much there is of the values met.
 		// Not otherwise: FoundationDB's estimates of small ranges are far off.
 		perValue := make([]float64, columns)
-		if pairs > sampleRows/2 && !complete {
+		if pairs > sampleRows/2 && !complete && t.divided == nil {
 			type part struct {
 				column int
 				size   fdb.FutureInt64
@@ -376,12 +412,25 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		if unique {
 			differ[len(differ)-1] = max(s.Rows, 1)
 		}
+		if t.divided != nil { // the parts may have the same values
+			cols := t.KeyColumns(ix)
+			vals := make([]string, len(s.Sample))
+			for i := range differ {
+				if i == len(differ)-1 && unique {
+					break
+				}
+				for j, row := range s.Sample {
+					vals[j] += string(tuple.Tuple{row[cols[i]].keyPrefix(ix.Prefix(i))}.Pack())
+				}
+				differ[i] = min(differ[i], DistinctOf(vals, s.Rows))
+			}
+		}
 		return differ, nil
 	}
 	if err = s.divide(t, view, complete); err != nil {
 		return nil, err
 	}
-	if s.Primary, err = changes(runs, len(t.rowPrefix), len(t.PrimaryKey), true); err != nil {
+	if s.Primary, err = changes(runs, nil, len(t.PrimaryKey), true); err != nil {
 		return nil, err
 	}
 	for _, r := range reads {
@@ -389,11 +438,76 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.Indexes[r.ID], err = changes(runs, len(r.prefix), len(r.Columns), r.Unique); err != nil {
+		if s.Indexes[r.ID], err = changes(runs, r.Index, len(r.Columns), r.Unique); err != nil {
 			return nil, err
 		}
 	}
 	return s, nil
+}
+
+// keyPrefix is what all keys of the rows, or of an index, begin with.
+func (t *Table) keyPrefix(ix *Index) []byte {
+	if ix != nil {
+		return ix.prefix
+	}
+	return t.rowPrefix
+}
+
+// sampledParts returns some of the parts of a table, and how many of sampleRuns belong to
+// each: the more rows it has, the more it gets.
+func (d *DB) sampledParts(view fdb.Snapshot, t *Table) (leaves []*Table, shares []int, err error) {
+	if t.divided == nil {
+		return []*Table{t}, []int{sampleRuns}, nil
+	}
+	counts, err := d.storedParts(view, t, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	total := int64(0)
+	for _, n := range counts {
+		total += max(n, 0)
+	}
+	if total == 0 {
+		return nil, nil, nil
+	}
+	next, seen := 0, int64(0)
+	for _, l := range t.inOrder() {
+		seen += max(counts[l.ID], 0)
+		share := 0
+		for ; next < sampleRuns && (2*int64(next)+1)*total < 2*sampleRuns*seen; next++ {
+			share++
+		}
+		if share > 0 {
+			leaves, shares = append(leaves, l), append(shares, share)
+		}
+	}
+	return leaves, shares, nil
+}
+
+// readParts is readRuns for several parts of a table.
+func readParts(view fdb.Snapshot, leaves []*Table, shares []int, of func(*Table) fdb.KeyRange) func() ([][]fdb.KeyValue, error) {
+	var reads []func() ([][]fdb.KeyValue, error)
+	for i, l := range leaves {
+		if shares[i] >= sampleRuns/4 {
+			reads = append(reads, readRuns(view, of(l)))
+			continue
+		}
+		run := view.GetRange(of(l), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: shares[i] * sampleRows / sampleRuns})
+		reads = append(reads, func() ([][]fdb.KeyValue, error) {
+			kvs, err := run.GetSliceWithError()
+			return [][]fdb.KeyValue{kvs}, err
+		})
+	}
+	return func() (runs [][]fdb.KeyValue, err error) {
+		for _, read := range reads {
+			more, err := read()
+			if err != nil {
+				return nil, err
+			}
+			runs = append(runs, more...)
+		}
+		return runs, nil
+	}
 }
 
 // split cuts out runs of neighbours that are spread evenly.

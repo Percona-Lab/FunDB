@@ -56,13 +56,26 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			break
 		}
 		text := s.logTable(d.New)
-		if d.Start > 1 {
+		if d.Start > 1 && d.New.Partitioning != nil {
+			text = strings.Replace(text, "\n) ENGINE=InnoDB ", fmt.Sprintf("\n) ENGINE=InnoDB AUTO_INCREMENT=%d ", d.Start), 1)
+		} else if d.Start > 1 {
 			text += fmt.Sprintf(" AUTO_INCREMENT=%d", d.Start)
 		}
 		add(d.Schema, text, plain)
 	case store.TableAltered:
-		if changes := tableChanges(s.logTable(d.Old), s.logTable(d.New), forMySQL(d.Old), forMySQL(d.New)); len(changes) > 0 {
-			add(d.Schema, "ALTER TABLE "+quoteName(d.Name)+" "+strings.Join(changes, ", "), plain)
+		old, new := forMySQL(d.Old), forMySQL(d.New)
+		if d.Clause != "" {
+			if old.Partitioning != nil && new.Partitioning != nil {
+				add(d.Schema, "ALTER TABLE "+quoteName(d.Name)+" "+d.Clause, plain)
+			}
+			break
+		}
+		changes := strings.Join(tableChanges(s.logTable(d.Old), s.logTable(d.New), old, new), ", ")
+		if divided := s.partitionChanges(old, new); divided != "" {
+			changes += divided
+		}
+		if changes != "" {
+			add(d.Schema, "ALTER TABLE "+quoteName(d.Name)+" "+strings.TrimPrefix(changes, " "), plain)
 		}
 	case store.TableTruncated:
 		add(d.Schema, "TRUNCATE TABLE "+quoteName(d.Name), plain)

@@ -20,10 +20,14 @@ type explainer struct {
 	next  int // number of the last query block
 	todo  []func()
 	seen  map[*block]int
+	x     *execution // for constants
 }
 
 func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error) {
+	divided := !s.maria()
 	switch format := strings.ToLower(x.Format); {
+	case format == "partitions" && s.maria(): // EXPLAIN PARTITIONS
+		divided = true
 	case x.Analyze:
 		return nil, unsupported("EXPLAIN ANALYZE")
 	case format != "" && format != "row" && format != "traditional":
@@ -48,7 +52,7 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 		}
 	}
 	known := map[*store.Table]int64{}
-	e := &explainer{seen: map[*block]int{}, stats: func(t *store.Table) int64 {
+	e := &explainer{seen: map[*block]int{}, x: s.execution(nil, nil), stats: func(t *store.Table) int64 {
 		n, have := known[t]
 		if !have {
 			if !t.Temporary {
@@ -80,7 +84,7 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 		if p.replace {
 			what = "REPLACE"
 		}
-		e.rows = append(e.rows, listed(1, what, p.table.Name, nil, "ALL", nil, nil, nil, nil, nil, nil, nil))
+		e.rows = append(e.rows, listed(1, what, p.table.Name, p.partitions(e.x), "ALL", nil, nil, nil, nil, nil, nil, nil))
 		if p.from != nil {
 			e.block(p.from, "SIMPLE")
 		}
@@ -88,12 +92,18 @@ func (s *Session) explain(x *ast.ExplainStmt, binary bool) (*mysql.Result, error
 	e.rest()
 	names := "id# select_type table partitions type possible_keys key key_len ref rows# filtered Extra"
 	if s.maria() {
-		names = "id# select_type table type possible_keys key key_len ref rows# Extra"
+		if names = "id# select_type table type possible_keys key key_len ref rows# Extra"; divided {
+			names = strings.Replace(names, "table ", "table partitions ", 1)
+		}
 		for i, r := range e.rows {
 			if r[11].IsNull() {
 				r[11] = store.StringValue("")
 			}
-			e.rows[i] = append(append(r[:3:3], r[4:10]...), r[11])
+			from := 4
+			if divided {
+				from--
+			}
+			e.rows[i] = append(append(r[:3:3], r[from:10]...), r[11])
 		}
 	}
 	return s.list(fixed(names, e.rows), &ast.ShowStmt{}, tx, binary)
@@ -357,7 +367,11 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	if possible != nil {
 		candidates = strings.Join(possible, ",")
 	}
-	e.rows = append(e.rows, listed(id, kind, src.alias, nil, access, candidates, key, keyLen, ref, rows,
+	var parts any
+	if p.prune != nil {
+		parts = partNames(t, p.prune.constantParts(e.x))
+	}
+	e.rows = append(e.rows, listed(id, kind, src.alias, parts, access, candidates, key, keyLen, ref, rows,
 		strconv.FormatFloat(max(filtered, 0.01), 'f', 2, 64), orNull(strings.Join(extra, "; "))))
 }
 

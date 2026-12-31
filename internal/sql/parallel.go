@@ -207,11 +207,12 @@ func (r *running) stream() (pieces []piece, ok bool, err error) {
 	if first.path == nil || first.path.search != nil {
 		return nil, false, nil
 	}
-	ranges, points, full, err := first.path.ranges(r.env, first.table)
-	if err != nil || points != nil || len(ranges) != 1 || r.orderBy != nil && !full {
+	at, err := first.path.places(r.env, first.table, r.orderBy != nil, false)
+	if err != nil || at.points != nil || at.groups != nil || len(at.ranges) != 1 && (first.path.prune == nil || len(at.ranges) == 0) || r.orderBy != nil && !at.full {
 		return nil, false, err
 	}
-	if ranges, r.rest, err = r.env.tx.SplitRange(ranges[0], r.env.streamPiece(), mostStreamPieces); err != nil || len(ranges) < 2 {
+	var ranges []fdb.KeyRange
+	if ranges, r.rest, err = r.portion(at.ranges); err != nil || len(ranges) < 2 {
 		return nil, false, err
 	}
 	if r.readers, err = r.env.tx.Readers(workers()); err != nil {
@@ -221,24 +222,33 @@ func (r *running) stream() (pieces []piece, ok bool, err error) {
 	if err := r.prepare(); err != nil {
 		return nil, false, err
 	}
-	r.full = full
+	r.full = at.full
 	for _, one := range ranges {
 		pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
 	}
 	return pieces, true, nil
 }
 
+// portion cuts the first of ranges into pieces, and more of them if that gives only a few.
+func (r *running) portion(ranges []fdb.KeyRange) (out, rest []fdb.KeyRange, err error) {
+	for rest = ranges; len(rest) > 0 && len(out) < 2*workers(); {
+		some, more, err := r.env.tx.SplitRange(rest[0], r.env.streamPiece(), mostStreamPieces)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, rest = append(out, some...), append(more, rest[1:]...)
+	}
+	return out, rest, nil
+}
+
 // goOn returns the pieces of the next part of what stream has begun, nil at the end.
 func (r *running) goOn() (pieces []piece, err error) {
-	for len(r.rest) > 0 && len(pieces) == 0 {
-		ranges, more, err := r.env.tx.SplitRange(r.rest[0], r.env.streamPiece(), mostStreamPieces)
-		if err != nil {
-			return nil, err
-		}
-		r.rest = append(more, r.rest[1:]...)
-		for _, one := range ranges {
-			pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
-		}
+	ranges, rest, err := r.portion(r.rest)
+	if r.rest = rest; err != nil {
+		return nil, err
+	}
+	for _, one := range ranges {
+		pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
 	}
 	return pieces, nil
 }
@@ -249,11 +259,12 @@ func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, fu
 	if stats == nil || p == nil || p.search != nil {
 		return nil, false, nil
 	}
-	ranges, points, full, err := p.ranges(r.env, src.table)
-	if err != nil || points != nil {
+	ordered := r.orderBy != nil && r.sorted && src == r.sources[r.order[0]]
+	at, err := p.places(r.env, src.table, ordered, false)
+	if err != nil || at.points != nil {
 		return nil, false, err
 	}
-	return stats.Split(p.index, ranges, n), full, nil
+	return stats.Split(p.index, at.ranges, n), at.full && at.groups == nil, nil
 }
 
 // batches joins the sources from level on to the rows in batch.
@@ -678,11 +689,11 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 			}
 		}
 		if len(o.parts) < 2 {
-			ranges, points, _, err := o.path.ranges(r.env, src.table)
+			at, err := o.path.places(r.env, src.table, false, false)
 			if err != nil {
 				return err
 			}
-			o.reader = src.reader(r, o.path, ranges, points, false, false)
+			o.reader = src.reader(r, o.path, at.ranges, at.points, false, false)
 		}
 	}
 	if len(o.parts) > 1 {
