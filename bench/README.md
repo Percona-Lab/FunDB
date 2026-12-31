@@ -314,6 +314,56 @@ above used `ssd-2`. `engines.sh` runs this comparison, with FunDB at commit
 `746eb82`; every run is in
 [results/2026-12-28-engines.tsv](results/2026-12-28-engines.tsv).
 
+## Partitions
+
+Measured on 2026-12-31 on a machine with 16 cores **that ran other work at the same time**. So the times and the throughput
+vary a lot from run to run, by a factor of two for writes. The processor time of the FunDB server per query is steadier: 5% to 10%.
+
+sysbench on 200,000 rows, 8 client threads, medians of five runs in random order. `RANGE` divides the ids, up to 400,000, into
+equal ranges, the last one open; `HASH` spreads them over all partitions:
+
+| Processor time per query in µs | no partitions | `RANGE` 1 | 16 | 256 | `HASH` 1 | 16 | 256 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `oltp_point_select` | 179 | 181 | 172 | 182 | 174 | 185 | 180 |
+| ranges of 100 rows (`oltp_read_only --point-selects=0`) | 352 | 359 | 357 | 495 | 358 | 648 | 2,421 |
+| `oltp_update_index` | 376 | 370 | 372 | 373 | 396 | 361 | 383 |
+| `oltp_insert` | 409 | 410 | 413 | 403 | 406 | 432 | 424 |
+
+* Point selects and writes cost the same with and without partitions: the differences are within those between runs.
+* A range of ids is in one or two `RANGE` partitions, but in all partitions by `HASH`. With 256 of them such a query takes 7 times the
+  work, and 54 ms instead of 6 for the four queries of a transaction. MySQL too must read all partitions then.
+  `HASH` and `KEY` suit lookups.
+* A table without partitions is not slower than before FunDB had them: 12 pairs of runs of the old and the new version on the same table
+  gave ratios of processor time between 0.99 and 1.01 in the four tests.
+
+3 million rows of two years, 25 partitions by month, 127,000 rows in a month. Medians of seven runs for the queries, with the 19 ms that
+starting the client took:
+
+| | ms |
+|---|---:|
+| Sum over a month, which reads 1 of 25 partitions | 176 |
+| The same, no partitions | 1,511 |
+| The same, no partitions, but an index on the date | 1,413 |
+| The same with a condition on `DATE_FORMAT(at, ...)`, which reads all partitions | 1,463 |
+| One customer by a secondary index: 25 partitions | 31 |
+| ... no partitions | 16 |
+| ... and only one month | 14 |
+| `ORDER BY customer DESC LIMIT 10` by the index: 25 partitions merged | 28 |
+| ... no partitions | 13 |
+| `DROP PARTITION` of a month, 5 times | 21 to 54 |
+| `TRUNCATE PARTITION` of a month, 3 times | 21 to 38 |
+| `EXCHANGE PARTITION` with a table: out, and in `WITHOUT VALIDATION` | 57, 36 and 19 |
+| `EXCHANGE PARTITION`, a month comes in and its rows are checked | 610 |
+| `DELETE` of a month, 10,000 rows at once | 16,589 |
+| `REORGANIZE PARTITION`, a month in two | 7,056 |
+| `ALTER TABLE ... PARTITION BY` for all 3 million rows | 254,679 |
+
+Dropping a month is hundreds of times faster than deleting its rows, and only clears some ranges of keys, however many rows there are. Reading a whole table takes the same
+processor time with 25 partitions, with one and with none (1.2 million rows, 10 runs each).
+
+`partitions.sh layouts` and `partitions.sh months` run this, with storage engine `ssd-redwood-1`.
+[results/2026-12-31-partitions.tsv](results/2026-12-31-partitions.tsv) has every run of the first table.
+
 ## Setup
 
 * One virtual machine with 16 dedicated AMD EPYC Milan vCPUs and 64 GB of
