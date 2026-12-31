@@ -32,6 +32,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `REPLACE`, `UPDATE` and `DELETE` on one or several tables or through views
 * Stored procedures and functions, triggers, views, prepared statements, user
   variables
+* [Events](docs/operations.md#events): each execution happens once, on one of the servers, and goes on when servers fail
 * [Accounts, roles and privileges](#accounts) down to single columns and routines
 * `JSON_TABLE` and the other JSON functions
 * Tables: primary, unique, secondary, prefix, descending and functional indexes,
@@ -69,7 +70,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   `SHOW` and the main `information_schema` tables
 
 Not supported: other character sets, spatial types,
-partitioning, events, XA transactions, `HANDLER`,
+partitioning, XA transactions, `HANDLER`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.

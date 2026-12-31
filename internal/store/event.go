@@ -513,6 +513,16 @@ func (d *DB) EventRound(w EventWork) (r *EventRound, err error) {
 		if r.On, err = t.eventsOn(c); err != nil {
 			return err
 		}
+		// All that endRun reads at once, so that it does not wait for each.
+		var ahead []fdb.FutureByteSlice
+		for _, x := range w.Ended {
+			ahead = append(ahead, t.tr.Get(ks.eventRun(x.ID, x.Token)), t.tr.Get(ks.eventHistory(x.ID)))
+		}
+		for _, f := range ahead {
+			if _, err := f.Get(); err != nil {
+				return err
+			}
+		}
 		for _, x := range w.Ended {
 			if err := t.endRun(c, x); err != nil {
 				return err

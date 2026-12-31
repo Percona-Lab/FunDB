@@ -48,8 +48,8 @@ between runs, because tests that reach the time limit end early.
 Only the main suite is used, not the separate ones for InnoDB, replication and so on.
 
 * whole tests about character sets, replication, the binary log, administration,
-  plugins, storage engines, partitioning, events and spatial types
-* statements such as `EXPLAIN`, `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
+  plugins, storage engines, partitioning and spatial types, and those that restart the server or read its log
+* statements such as `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
   and those that use other character sets, or spatial functions
 * `COLLATE` clauses, unless FunDB has the collation
 

@@ -118,6 +118,7 @@ third_party         the FoundationDB submodule, never changed
 | Exports | `export.go` (`INTO OUTFILE`), `locations.go` (`CREATE SERVER`); formats, compression and S3 are in `internal/export`, which knows nothing of SQL |
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
+| Events | `events.go` (statements, `SHOW`, when an event is due next), `scheduler.go` (executing them); the queue is in `internal/store/event.go` |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
 | Monitoring | `digest.go` (statements without their values), `statements.go` (statistics, slow log, lock waits, `performance_schema`) |
 | Output | `show.go` (`SHOW`, `information_schema`), `errors.go`, `states.go` (SQLSTATE) |
@@ -262,6 +263,7 @@ What the integration tests in `test` do:
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
+| `events_test.go` | events on several servers: each execution once, servers that die, clocks that differ, tenants, replication from and to MySQL |
 | `account_test.go` | logins, privileges, roles |
 | `export_test.go`, `exportmysql_test.go` | exports to files and to a small S3 storage inside the test (`internal/export/fakestorage`), which checks signatures and can fail; files byte by byte compared with those of MySQL |
 

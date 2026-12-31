@@ -123,7 +123,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 ## Schema changes that can run again
 
 * `CREATE OR REPLACE` for tables, also with `LIKE` and `SELECT`, and for databases, indexes,
-  sequences, users, roles, procedures, functions and triggers. A table is replaced in one step:
+  sequences, users, roles, procedures, functions, triggers and [events](operations.md#events). A table is replaced in one step:
   others see the old or the new one, never none. With `SELECT` the query can read the old table.
 * `IF EXISTS` and `IF NOT EXISTS` in `ALTER TABLE` for columns, indexes, constraints and keys that
   are added, dropped, changed or renamed, and in `ALTER TABLE`, `RENAME TABLE`, `CREATE INDEX` and `DROP INDEX`. What was left
