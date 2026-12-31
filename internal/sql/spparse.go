@@ -24,9 +24,10 @@ type spProgram struct {
 	params  []spParam
 	vars    []*store.Column // of all blocks; those of the parameters come first
 	returns *store.Column
-	result  spType       // of a function
-	row     *spType      // the same if it is a row
-	cursors map[int]bool // variables that are SYS_REFCURSOR
+	result  spType               // of a function
+	row     *spType              // the same if it is a row
+	cursors map[int]bool         // variables that are SYS_REFCURSOR
+	arrays  map[int]*spArrayType // variables that are arrays
 	anchors []spAnchor
 	pack    *spPackage // that the program is in
 	body    spNode
@@ -214,6 +215,7 @@ type spParser struct {
 	lastList int
 	marks    []spMarked
 	gotos    []spGoto
+	hidden   int // variables without a name in the text, see intoElements
 }
 
 // spError carries an error out of the parser.
@@ -514,6 +516,9 @@ func (p *spParser) parameters() string {
 		}
 		mode = cmp.Or(mode, "IN")
 		t := p.dataType(true)
+		if t.array != nil {
+			p.fail(illegalFor("associative_array", "<routine parameter>"))
+		}
 		_, twice := p.names.slots[strings.ToLower(name)]
 		if twice || p.names.records[strings.ToLower(name)] != nil {
 			p.failWith(1330, "Duplicate parameter: "+name)
@@ -557,6 +562,9 @@ func (p *spParser) parameters() string {
 // result reads the type that a function returns, and returns its text.
 func (p *spParser) result(name string) string {
 	t := p.dataType(true)
+	if t.array != nil {
+		p.fail(illegalFor("associative_array", "RETURN"))
+	}
 	p.prog.result = t
 	if t.record {
 		p.prog.row = &p.prog.result
@@ -1190,7 +1198,13 @@ func (p *spParser) assign() {
 }
 
 // sql reads a statement that is executed as it is.
-func (p *spParser) sql() *spSQL { return p.sqlText(p.statementText(), false) }
+func (p *spParser) sql() spNode {
+	text := p.statementText()
+	if n := p.intoElements(text); n != nil {
+		return n
+	}
+	return p.sqlText(text, false)
+}
 
 func (p *spParser) statementText() string {
 	t := p.peek()

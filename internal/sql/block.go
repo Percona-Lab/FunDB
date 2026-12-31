@@ -563,7 +563,7 @@ func fieldName(f *ast.SelectField) string {
 			return unquote(text[:len(t.text)])
 		}
 	}
-	return text
+	return writtenElement(text)
 }
 
 func (s *scope) selectList(fields []*ast.SelectField) error {

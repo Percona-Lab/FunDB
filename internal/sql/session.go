@@ -362,7 +362,7 @@ func (s *Session) parseWithin(names *spScope, query string) (*statement, error) 
 	before := s.names
 	s.names = names
 	defer func() { s.names = before }()
-	st, err := s.parse(query)
+	st, err := s.parse(names.elementFields(query, s.modes))
 	if err == nil && names.hasRecords() {
 		if _, isCustom := st.node.(*custom); !isCustom {
 			st.node.Accept(rowNames{names})

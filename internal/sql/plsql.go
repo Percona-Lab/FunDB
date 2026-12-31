@@ -33,6 +33,7 @@ type spType struct {
 	record bool
 	fields []*store.Column
 	loose  bool
+	array  *spArrayType
 	cursor bool   // SYS_REFCURSOR
 	what   string // for information_schema, if it is not a column's type
 	text   string // the same with what it refers to
@@ -101,11 +102,17 @@ func (n *spScope) field(record, name string) (slot int, known bool, err error) {
 
 func (n *spScope) hasRecords() bool {
 	for ; n != nil; n = n.up {
-		if len(n.records) > 0 {
+		if len(n.records)+len(n.arrays)+len(n.types) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// structured reports whether a variable is a row or an array.
+func (n *spScope) structured(name string) bool {
+	_, t := n.array(name)
+	return t != nil || n.record(name) != nil
 }
 
 // rowNames replaces the names of rows in a statement by their fields.
@@ -113,7 +120,7 @@ type rowNames struct{ names *spScope }
 
 func (v rowNames) Enter(n ast.Node) (ast.Node, bool) {
 	if f, isField := n.(*ast.SelectField); isField && f.AsName.O == "" && f.Expr != nil {
-		if x, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn && x.Name.Table.O != "" && x.Name.Schema.O == "" && v.names.record(x.Name.Table.O) != nil {
+		if x, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn && x.Name.Table.O != "" && x.Name.Schema.O == "" && v.names.structured(x.Name.Table.O) {
 			f.AsName = ast.NewCIStr(x.Name.Table.O + "." + x.Name.Name.O)
 		}
 	}
@@ -121,6 +128,18 @@ func (v rowNames) Enter(n ast.Node) (ast.Node, bool) {
 }
 
 func (v rowNames) Leave(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.FuncCallExpr:
+		if row := v.names.rowValue(x); row != nil {
+			return row, true
+		}
+	case *ast.IsNullExpr:
+		if c, isColumn := x.Expr.(*ast.ColumnNameExpr); isColumn && c.Name.Table.O == "" {
+			if _, t := v.names.array(c.Name.Name.O); t != nil {
+				x.Expr = &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: c.Name.Name, Name: ast.NewCIStr(arrayIsSet)}}
+			}
+		}
+	}
 	x, isColumn := n.(*ast.ColumnNameExpr)
 	if !isColumn || x.Name.Table.O != "" {
 		return n, true
@@ -216,7 +235,7 @@ func (p *spParser) likeColumn(parts []string) spType {
 		if p.names.isCursor(slot) {
 			return spType{cursor: true, column: p.names.column(slot)}
 		}
-		return spType{column: ownColumn(p.names.column(slot))}
+		return spType{column: ownColumn(p.names.column(slot)), array: p.names.arrayType(slot)}
 	case 2:
 		if slot, known, err := p.names.field(parts[0], parts[1]); err != nil {
 			p.fail(err)
@@ -450,6 +469,9 @@ func (p *spParser) fieldList() (out []*store.Column) {
 	for {
 		name := p.shortName()
 		t := p.dataType(false)
+		if t.array != nil {
+			p.failWith(4161, "Unknown data type: '"+t.array.name+"'")
+		}
 		if t.record || t.cursor {
 			p.fail(unsupported("a row or cursor as a field of a row"))
 		}
@@ -487,6 +509,12 @@ func (p *spParser) define(name string, t spType) (slots []int) {
 				p.prog.cursors = map[int]bool{}
 			}
 			p.prog.cursors[slot] = true
+		}
+		if t.array != nil {
+			if p.prog.arrays == nil {
+				p.prog.arrays = map[int]*spArrayType{}
+			}
+			p.prog.arrays[slot] = t.array
 		}
 		return []int{slot}
 	}
@@ -695,6 +723,26 @@ func (p *spParser) variables(b *spBlock, names []string) {
 		given = true
 	}
 	from := p.i
+	if t.array != nil {
+		if p.peek().text == "(" {
+			p.failWith(4255, "Data type '"+t.array.name+"' doesn't support LENGTH attribute.")
+		}
+		for _, name := range names {
+			value = &spFillArray{array: t.array, name: name}
+			if p.i = from; given {
+				value = p.arrayValue(0, name, t.array, ";")
+			}
+			slot := p.define(name, t)[0]
+			switch x := value.(type) {
+			case *spFillArray:
+				x.slot = slot
+			case *spCopyArray:
+				x.to = slot
+			}
+			b.init = append(b.init, spInit{[]int{slot}, value})
+		}
+		return
+	}
 	for i, name := range names {
 		if given { // each of them sees those before the statement
 			p.i = from
@@ -763,6 +811,9 @@ func (p *spParser) newCursor(name string) *spCursor {
 				p.syntax()
 			}
 			t := p.dataType(true)
+			if t.array != nil {
+				p.fail(illegalFor("associative_array", "<routine parameter>"))
+			}
 			if t.record {
 				p.fail(unsupported("a row as the parameter of a cursor"))
 			}
@@ -881,7 +932,7 @@ func (p *spParser) typeDefinition() {
 			p.dataType(false)
 		}
 	case p.accept("TABLE", "OF"):
-		p.fail(unsupported("a type of lists (TABLE OF)"))
+		t = p.arrayDefinition(name)
 	default:
 		p.syntax()
 	}
@@ -931,6 +982,9 @@ func (p *spParser) oracleStatement() spNode {
 		return nil
 	case t.kind != 'w' && t.kind != 'q':
 		return nil
+	}
+	if n := p.arrayStatement(); n != nil {
+		return n
 	}
 	if p.prog.kind == "TRIGGER" && t.is("NEW") && p.at(1).text == "." && p.at(3).text == ":" {
 		return spSets{p.setNew(";")}

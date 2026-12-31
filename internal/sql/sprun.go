@@ -22,6 +22,7 @@ type spFrame struct {
 	handling []raised   // what the running handlers were called for
 	result   store.Value
 	fields   []store.Value // the result of a function that returns a row
+	lists    map[int]*spArray
 }
 
 type spRows struct {
@@ -746,6 +747,7 @@ func (s *Session) within(f *spFrame, schema, mode, definer string) (func(), erro
 	s.parser.SetSQLMode(m.parser)
 	s.calls = append(s.calls, f.kind+" "+strings.ToLower(f.name))
 	return func() {
+		f.forgetArrays(s)
 		s.schemas = s.schemas[:len(s.schemas)-1]
 		s.frame, s.schema, s.modes, s.acting = before.frame, before.schema, before.modes, before.acting
 		s.parser.SetSQLMode(s.modes.parser)
@@ -854,9 +856,10 @@ func definerOf(r *store.Routine) string {
 
 // spTarget is where the value of an OUT parameter goes.
 type spTarget struct {
-	slots  []int
-	column int // of the NEW row, or -1
-	name   string
+	element *elementTarget
+	slots   []int
+	column  int // of the NEW row, or -1
+	name    string
 }
 
 // targetOf returns where an argument for an OUT parameter is kept.
@@ -889,6 +892,13 @@ func (s *Session) targetOf(a ast.ExprNode, p *spProgram, i int) (t spTarget, err
 			return t, nil
 		}
 		return t, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(p.params[i].slots))
+	case *ast.FuncCallExpr:
+		if s.names == nil {
+			break
+		}
+		if t.element, err = s.elementOf(v); t.element != nil || err != nil {
+			return t, err
+		}
 	case *ast.ColumnNameExpr:
 		if s.names == nil {
 			break
@@ -916,6 +926,13 @@ func (s *Session) targetOf(a ast.ExprNode, p *spProgram, i int) (t spTarget, err
 // keep puts the values of an OUT parameter where they belong.
 func (t spTarget) keep(r *spRun, vals []store.Value) error {
 	switch {
+	case t.element != nil:
+		e := t.element
+		key, err := r.s.keyNow(e.key)
+		if err != nil {
+			return err
+		}
+		return r.put(e.slot, e.name, e.array, key, e.field, vals)
 	case t.column >= 0:
 		r.f.new[t.column] = vals[0]
 	case len(t.slots) > 0:
@@ -1195,6 +1212,9 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 			t, err := on.targetOf(a, p, i)
 			if err != nil {
 				return nil, err
+			}
+			if t.element != nil {
+				return nil, unsupported("an element of an array for an OUT parameter of a function")
 			}
 			targets[i] = &t
 		}

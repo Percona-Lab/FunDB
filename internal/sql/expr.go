@@ -280,12 +280,7 @@ func (s *scope) alias(name string) (*expr, error) {
 
 // ofProgram returns the value of a variable of the program.
 func (s *scope) ofProgram(slot int) *expr {
-	t := columnType(s.names.column(slot))
-	t.notNull = false
-	if t.kind == store.Int || t.kind == store.Uint {
-		t.width = store.BigInt // which the variables of MySQL are inside
-	}
-	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return *e.frame.value(slot), nil }}
+	return &expr{typ: variableType(s.names.column(slot)), src: -1, eval: func(e *env) (store.Value, error) { return *e.frame.value(slot), nil }}
 }
 
 // local looks up a variable of the stored program that the statement is in, or
@@ -296,9 +291,15 @@ func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 		if !found {
 			return s.lastCondition(n.Name.O), nil
 		}
+		if s.names.arrayType(slot) != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+		}
 		return s.ofProgram(slot), nil
 	}
 	if n.Schema.O == "" {
+		if slot, t := s.names.array(n.Table.O); t != nil {
+			return s.arrayMethod(n.Table.O, n.Name.O, nil, slot, t)
+		}
 		if slot, known, err := s.names.field(n.Table.O, n.Name.O); err != nil {
 			return nil, err
 		} else if known {
@@ -1453,6 +1454,14 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if s.names != nil && s.session.modes.oracle {
+		if slot, t := s.names.array(x.FnName.O); t != nil && x.Schema.O == "" {
+			return s.element(x, slot, t)
+		}
+		if slot, t := s.names.array(x.Schema.O); t != nil {
+			return s.arrayMethod(x.Schema.O, x.FnName.O, x.Args, slot, t)
+		}
+	}
 	if x.FnName.O == outerMark {
 		return nil, syntaxError(")")
 	}
