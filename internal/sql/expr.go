@@ -1446,7 +1446,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	if x.Schema.O == "" && len(x.Args) > 0 && (name == "nextval" || name == "lastval" || name == "setval" || name == setValue) {
 		return s.sequenceCall(name, x)
 	}
-	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name] || mariaJSON[name].compile != nil && functions[name].compile == nil) {
+	if len(s.catalog.Schemas) > 0 && (x.Schema.O != "" || !isFunction(name) || fromMariaDB[name] || onlyInMariaDB(name)) {
 		if e, err := s.storedFunction(x); e != nil || err != nil {
 			return e, err
 		}

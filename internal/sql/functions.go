@@ -230,6 +230,14 @@ func isFunction(name string) bool {
 	return known || ofVectors || isGeoFunction(name) || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
 }
 
+// onlyInMariaDB tells whether a built-in function does not exist in the MySQL modes, where a
+// stored one can have its name.
+func onlyInMariaDB(name string) bool {
+	_, known := functions[name]
+	_, more := mariaJSON[name]
+	return more && !known && !slices.Contains(otherFunctions, name)
+}
+
 func init() { // the table refers to functions that refer to it
 	functions = map[string]function{
 		"lower": caseFunction(strings.ToLower),
