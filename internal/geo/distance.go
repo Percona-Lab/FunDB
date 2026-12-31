@@ -11,7 +11,7 @@ func Between(a, b *Shape) (float64, error) {
 	}
 	if !onlyPoints(&a.G) && !onlyPoints(&b.G) {
 		if a.Overlap(a.Box, b.Box) {
-			if ok, err := Relate(Intersects, a, b); ok || err != nil {
+			if ok, err := Relate(Intersects, a, b, nil); ok || err != nil {
 				return 0, err
 			}
 		}

@@ -116,12 +116,16 @@ func OnSurface(sh *Shape) (p Point, ok bool) {
 }
 
 // Matches tells whether the relation of a and b in the model DE-9IM matches a pattern.
-func Matches(a, b *Shape, pattern string) (bool, error) {
+func Matches(a, b *Shape, pattern string, budget Budget) (bool, error) {
 	m, err := newMap(a, b)
 	if err != nil {
 		return false, err
 	}
-	matrix, err := geom.Relate(m.shape(a, b), m.shape(b, a))
+	x, y := m.shape(a, b), m.shape(b, a)
+	if err := budget.relate(x, y); err != nil {
+		return false, err
+	}
+	matrix, err := geom.Relate(x, y)
 	if err != nil {
 		return false, ErrData
 	}

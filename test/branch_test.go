@@ -337,6 +337,11 @@ func (w *twin) compare(t *testing.T, r *rand.Rand) {
 				t.Fatalf("%s: %s: %v, but in the copy %v", w.name, query, got[0], got[1])
 			}
 		}
+		if len(same("SHOW INDEX FROM "+name+" WHERE key_name = 'places'")) > 0 {
+			same("SELECT id, ST_AsText(g) FROM " + name + " FORCE INDEX (places) WHERE MBRIntersects(g, " + smallShape(r) + ") ORDER BY id")
+			x, y := r.IntN(100), r.IntN(100)
+			same(fmt.Sprintf("SELECT id FROM %s FORCE INDEX (places) ORDER BY ST_Distance(g, POINT(%d, %d)), id LIMIT 7", name, x, y))
+		}
 		k := r.IntN(300)
 		same(fmt.Sprintf("SELECT * FROM %s WHERE id > %d ORDER BY id LIMIT 7", name, k))
 		same(fmt.Sprintf("SELECT * FROM %s WHERE id < %d ORDER BY id DESC LIMIT 7", name, k))
@@ -354,6 +359,18 @@ func smallVector(r *rand.Rand) string {
 	return fmt.Sprintf("TO_VECTOR('[%d,%d,%d,%d]')", r.IntN(9), r.IntN(9), r.IntN(9), r.IntN(9))
 }
 
+// smallShape returns a point, a line or a square.
+func smallShape(r *rand.Rand) string {
+	x, y, n := r.IntN(100), r.IntN(100), 1+r.IntN(20)
+	switch r.IntN(4) {
+	case 0:
+		return fmt.Sprintf("LINESTRING(POINT(%d, %d), POINT(%d, %d))", x, y, x+n, y-n)
+	case 1:
+		return fmt.Sprintf("ST_MakeEnvelope(POINT(%d, %d), POINT(%d, %d))", x, y, x+n, y+n)
+	}
+	return fmt.Sprintf("POINT(%d, %d)", x, y)
+}
+
 // change returns a random statement. Its result does not depend on the order of rows.
 func change(r *rand.Rand) string {
 	table := []string{"a", "b", "c"}[r.IntN(3)]
@@ -362,9 +379,9 @@ func change(r *rand.Rand) string {
 	case n < 25:
 		var vals []string
 		for range 1 + r.IntN(20) {
-			vals = append(vals, fmt.Sprintf("(%d, %d, %d, REPEAT('%c%[4]c%[4]c word%d ', %d), %s)", r.IntN(300), r.IntN(300), r.IntN(1000000), 'a'+r.IntN(26), r.IntN(20), r.IntN(10), smallVector(r)))
+			vals = append(vals, fmt.Sprintf("(%d, %d, %d, REPEAT('%c%[4]c%[4]c word%d ', %d), %s, %s)", r.IntN(300), r.IntN(300), r.IntN(1000000), 'a'+r.IntN(26), r.IntN(20), r.IntN(10), smallVector(r), smallShape(r)))
 		}
-		return "REPLACE INTO " + table + " (id, n, u, s, v) VALUES " + strings.Join(vals, ", ")
+		return "REPLACE INTO " + table + " (id, n, u, s, v, g) VALUES " + strings.Join(vals, ", ")
 	case n < 40:
 		return fmt.Sprintf("UPDATE %s SET n = n + %d WHERE id BETWEEN %d AND %d", table, r.IntN(10), id, id+r.IntN(40))
 	case n < 50:
@@ -373,6 +390,8 @@ func change(r *rand.Rand) string {
 		return fmt.Sprintf("DELETE FROM %s WHERE n BETWEEN %d AND %d", table, id, id+r.IntN(30))
 	case n < 60:
 		return fmt.Sprintf("UPDATE %s SET s = CONCAT(REPEAT('%c', %d), ' word1') WHERE id = %d", table, 'a'+r.IntN(26), 100000+r.IntN(200000), id)
+	case n < 61:
+		return fmt.Sprintf("UPDATE %s SET g = %s WHERE id BETWEEN %d AND %d", table, smallShape(r), id, id+r.IntN(9))
 	case n < 62:
 		return fmt.Sprintf("UPDATE %s SET v = %s WHERE id BETWEEN %d AND %d", table, smallVector(r), id, id+r.IntN(9))
 	case n < 65:
@@ -384,14 +403,17 @@ func change(r *rand.Rand) string {
 	case n < 74:
 		return "DROP TABLE " + table
 	case n < 82:
-		return "CREATE TABLE " + table + " (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v))"
+		return "CREATE TABLE " + table + " (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v), g GEOMETRY NOT NULL SRID 0, SPATIAL KEY places (g))"
 	case n < 86:
 		return "CREATE INDEX x" + fmt.Sprint(r.IntN(2)) + " ON " + table + " (n)"
 	case n < 87:
-		return "DROP INDEX " + []string{"words", "near"}[r.IntN(2)] + " ON " + table
+		return "DROP INDEX " + []string{"words", "near", "places"}[r.IntN(3)] + " ON " + table
 	case n < 88:
-		if r.IntN(2) == 0 {
+		switch r.IntN(3) {
+		case 0:
 			return "CREATE VECTOR INDEX near ON " + table + " (v)"
+		case 1:
+			return "CREATE SPATIAL INDEX places ON " + table + " (g)"
 		}
 		return "CREATE FULLTEXT INDEX words ON " + table + " (s)"
 	case n < 89:
@@ -405,7 +427,7 @@ func change(r *rand.Rand) string {
 	case n < 97:
 		return fmt.Sprintf("RENAME TABLE %s TO moved, %s TO %[1]s, moved TO %[2]s", table, "d")
 	default:
-		return "INSERT IGNORE INTO " + table + " (id, n, u, v) SELECT id + 1, n, u + 1, v FROM " + []string{"a", "b", "c", "d"}[r.IntN(4)]
+		return "INSERT IGNORE INTO " + table + " (id, n, u, v, g) SELECT id + 1, n, u + 1, v, g FROM " + []string{"a", "b", "c", "d"}[r.IntN(4)]
 	}
 }
 
@@ -428,7 +450,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 			t.Cleanup(func() { real.Close() })
 			main := newTwin(t, fmt.Sprint(part), real, system)
 			for _, name := range []string{"a", "b", "c", "d"} {
-				main.do(t, "CREATE TABLE "+name+" (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), KEY x0 (n), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v))")
+				main.do(t, "CREATE TABLE "+name+" (id INT PRIMARY KEY, n INT, u INT, s MEDIUMTEXT, UNIQUE KEY (u), KEY x0 (n), FULLTEXT KEY words (s), v VECTOR(4) NOT NULL, VECTOR KEY near (v), g GEOMETRY NOT NULL SRID 0, SPATIAL KEY places (g))")
 			}
 			for range 30 {
 				main.do(t, change(r))

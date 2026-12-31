@@ -67,7 +67,7 @@ func Defined(r Relation, a, b *Shape) bool {
 }
 
 // Relate tells whether a has the relation r to b.
-func Relate(r Relation, a, b *Shape) (bool, error) {
+func Relate(r Relation, a, b *Shape, budget Budget) (bool, error) {
 	if a.Empty || b.Empty {
 		return r == Equals && a.Empty && b.Empty || r == Disjoint, nil
 	}
@@ -89,7 +89,7 @@ func Relate(r Relation, a, b *Shape) (bool, error) {
 	if onlyPoints(&b.G) {
 		return pointsRelate(r.swapped(), b, a), nil
 	}
-	return shapesRelate(r, a, b)
+	return shapesRelate(r, a, b, budget)
 }
 
 func (s *Space) sameBox(a, b Box) bool {
@@ -217,7 +217,7 @@ func matrixOf(r Relation, m string, da, db int) bool {
 	return false
 }
 
-func shapesRelate(r Relation, a, b *Shape) (bool, error) {
+func shapesRelate(r Relation, a, b *Shape, budget Budget) (bool, error) {
 	// One point of a shape often says enough.
 	switch r {
 	case Intersects, Disjoint:
@@ -246,7 +246,7 @@ func shapesRelate(r Relation, a, b *Shape) (bool, error) {
 			return r == Disjoint, nil
 		}
 		if m, err = newMap(a, b); err == ErrLarge && (r == Intersects || r == Disjoint) {
-			yes, err := pairsMeet(a, b)
+			yes, err := pairsMeet(a, b, budget)
 			return yes == (r == Intersects), err
 		}
 	}
@@ -254,6 +254,9 @@ func shapesRelate(r Relation, a, b *Shape) (bool, error) {
 		return false, err
 	}
 	x, y := m.shape(a, b), m.shape(b, a)
+	if err := budget.relate(x, y); err != nil {
+		return false, err
+	}
 	matrix, err := geom.Relate(x, y)
 	if err != nil {
 		return false, ErrData
@@ -315,7 +318,7 @@ func (sh *Shape) near(b Box) (*Shape, int) {
 }
 
 // pairsMeet tells whether a member of a and one of b have a point in common.
-func pairsMeet(a, b *Shape) (bool, error) {
+func pairsMeet(a, b *Shape, budget Budget) (bool, error) {
 	var left, right []*Shape
 	a.G.Leaves(func(g Geometry) { left = append(left, a.NewShape(g)) })
 	b.G.Leaves(func(g Geometry) { right = append(right, b.NewShape(g)) })
@@ -324,7 +327,7 @@ func pairsMeet(a, b *Shape) (bool, error) {
 	}
 	for _, x := range left {
 		for _, y := range right {
-			if ok, err := Relate(Intersects, x, y); ok || err != nil {
+			if ok, err := Relate(Intersects, x, y, budget); ok || err != nil {
 				return ok, err
 			}
 		}

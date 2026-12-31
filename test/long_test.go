@@ -103,11 +103,11 @@ const longRows = 3000
 // accounts makes a table in which writers move amounts about.
 func accounts(t *testing.T, c *sql.DB) {
 	t.Helper()
-	exec(t, c, "CREATE TABLE a (id INT PRIMARY KEY, k INT NOT NULL, amount INT NOT NULL, note VARCHAR(100), body TEXT, KEY (k), UNIQUE KEY (note), FULLTEXT KEY (body))")
+	exec(t, c, "CREATE TABLE a (id INT PRIMARY KEY, k INT NOT NULL, amount INT NOT NULL, note VARCHAR(100), body TEXT, p POINT NOT NULL SRID 0, SPATIAL KEY (p), KEY (k), UNIQUE KEY (note), FULLTEXT KEY (body))")
 	for from := 0; from < longRows; from += 1000 {
 		var b strings.Builder
 		for i := from; i < from+1000; i++ {
-			fmt.Fprintf(&b, ",(%d,%d,100,'n%d','word%d and more')", i*10, i%50, i, i%20)
+			fmt.Fprintf(&b, ",(%d,%d,100,'n%d','word%d and more',POINT(%d,%d))", i*10, i%50, i, i%20, i%60, i%7)
 		}
 		exec(t, c, "INSERT INTO a VALUES "+b.String()[1:])
 	}
@@ -134,7 +134,7 @@ func move(c *sql.DB, stop chan struct{}, done *atomic.Int64) {
 		a, b := rand.IntN(longRows)*10, rand.IntN(longRows)*10
 		switch rand.IntN(4) {
 		case 0: // the row gets another place in each index
-			run("UPDATE a SET amount = amount - 7, k = ? WHERE id = ?", rand.IntN(50), a)
+			run("UPDATE a SET amount = amount - 7, k = ?, p = POINT(?, 3) WHERE id = ?", rand.IntN(50), rand.IntN(60), a)
 			run("UPDATE a SET amount = amount + 7, body = ? WHERE id = ?", fmt.Sprintf("word%d and more", rand.IntN(20)), a)
 		case 1:
 			var v int
@@ -149,7 +149,7 @@ func move(c *sql.DB, stop chan struct{}, done *atomic.Int64) {
 				err = nil
 			}
 		case 2: // a new row, or one that was there before
-			run("INSERT IGNORE INTO a VALUES (?, ?, 0, ?, ?)", rand.IntN(longRows)*10+rand.IntN(2), rand.IntN(50), fmt.Sprintf("x%d", rand.Uint64()), "word3 again")
+			run("INSERT IGNORE INTO a VALUES (?, ?, 0, ?, ?, POINT(1, 1))", rand.IntN(longRows)*10+rand.IntN(2), rand.IntN(50), fmt.Sprintf("x%d", rand.Uint64()), "word3 again")
 		case 3:
 			run("UPDATE a SET note = CONCAT('m', UUID()) WHERE id BETWEEN ? AND ?", a, a+50)
 		}
@@ -184,6 +184,8 @@ var longQueries = []string{
 	"SELECT COUNT(*), SUM(amount) FROM a",
 	"SELECT k, COUNT(*), SUM(amount) FROM a GROUP BY k ORDER BY k",
 	"SELECT id FROM a WHERE MATCH (body) AGAINST ('word3') ORDER BY id",
+	"SELECT id, ST_AsText(p) FROM a FORCE INDEX (p) WHERE MBRContains(ST_MakeEnvelope(POINT(0, 2), POINT(9, 4)), p) ORDER BY id",
+	"SELECT id FROM a FORCE INDEX (p) ORDER BY ST_Distance(p, POINT(20, 3)), id LIMIT 20",
 	"SELECT * FROM a WHERE id IN (0, 10, 500, 777, 1001, 29990)",
 	"SELECT * FROM a WHERE note = 'n12'",
 	"SELECT x.id, y.id FROM a x JOIN a y ON y.id = x.k * 10 WHERE x.id < 700 ORDER BY x.id",

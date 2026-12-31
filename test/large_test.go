@@ -538,10 +538,10 @@ func TestHugeSearch(t *testing.T) {
 		}
 		exec(t, one, "INSERT INTO base VALUES "+b.String()[1:])
 	}
-	exec(t, one, "CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, words TEXT, FULLTEXT KEY (words), VECTOR KEY far (v), VECTOR KEY turned (v) DISTANCE=cosine)")
-	exec(t, one, "INSERT INTO t SELECT id + 1000000, c, v, 'other words' FROM base WHERE id < 300")
+	exec(t, one, "CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, words TEXT, p POINT NOT NULL SRID 0, SPATIAL KEY places (p), FULLTEXT KEY (words), VECTOR KEY far (v), VECTOR KEY turned (v) DISTANCE=cosine)")
+	exec(t, one, "INSERT INTO t SELECT id + 1000000, c, v, 'other words', POINT(id % 90, id % 70) FROM base WHERE id < 300")
 	fill := func(at int) string {
-		return fmt.Sprintf("INSERT INTO t SELECT id + %d, c, v, CONCAT('number', id %% 50, ' tens', id %% 10, REPEAT(CONCAT(' filler', id %% 7), 100)) FROM base", at)
+		return fmt.Sprintf("INSERT INTO t SELECT id + %d, c, v, CONCAT('number', id %% 50, ' tens', id %% 10, REPEAT(CONCAT(' filler', id %% 7), 100)), POINT(id %% 90, id %% 70) FROM base", at)
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -555,7 +555,7 @@ func TestHugeSearch(t *testing.T) {
 				default:
 				}
 				id := 2000000 + w*100000 + i
-				_, err := []*sql.DB{one, two}[w%2].Exec(fmt.Sprintf("INSERT INTO t VALUES (%d, 1, x'%x', 'small one'), (%d, 2, x'%x', 'small two')", id, somewhere(r), id+50000, somewhere(r)))
+				_, err := []*sql.DB{one, two}[w%2].Exec(fmt.Sprintf("INSERT INTO t VALUES (%d, 1, x'%x', 'small one', POINT(%d, 5)), (%d, 2, x'%x', 'small two', POINT(5, 5))", id, somewhere(r), i%90, id+50000, somewhere(r)))
 				if err == nil && i%3 == 0 {
 					_, err = two.Exec(fmt.Sprintf("DELETE FROM t WHERE id = %d", id))
 				}
@@ -580,6 +580,13 @@ func TestHugeSearch(t *testing.T) {
 				t.Errorf("%s: %s of %s rows with %s", when, got, exact, w)
 			}
 		}
+		for range 3 {
+			x, y := r.IntN(90), r.IntN(70)
+			q := fmt.Sprintf("SELECT COUNT(*), SUM(id) FROM t FORCE INDEX (places) WHERE MBRContains(ST_MakeEnvelope(POINT(%d, %d), POINT(%d, %d)), p)", x, y, x+r.IntN(20), y+r.IntN(20))
+			if got, exact := rows(t, c, q), rows(t, c, strings.Replace(q, "FORCE", "IGNORE", 1)); !slices.Equal(got, exact) {
+				t.Errorf("%s: %s: %v, exactly %v", when, q, got, exact)
+			}
+		}
 	}
 	reader := func() (c *sql.Conn, end func()) {
 		c = session(t, two)
@@ -595,9 +602,9 @@ func TestHugeSearch(t *testing.T) {
 	exec(t, s, fill(10000))
 	exec(t, s, "SAVEPOINT a")
 	exec(t, s, "DELETE FROM t WHERE id < 1000")
-	exec(t, s, "UPDATE t SET words = CONCAT(words, ' tens3') WHERE id < 15000")
+	exec(t, s, "UPDATE t SET words = CONCAT(words, ' tens3'), p = POINT(1, 1) WHERE id < 15000")
 	exec(t, s, "ROLLBACK TO a")
-	exec(t, s, "UPDATE t x JOIN base b ON b.id = 5999 - x.id SET x.v = b.v WHERE x.id < 6000")
+	exec(t, s, "UPDATE t x JOIN base b ON b.id = 5999 - x.id SET x.v = b.v, x.p = POINT(b.id % 80, 9) WHERE x.id < 6000")
 	exec(t, s, "DELETE FROM t WHERE id BETWEEN 10000 AND 10100")
 	right(s, "its own")
 	exec(t, s, "COMMIT")

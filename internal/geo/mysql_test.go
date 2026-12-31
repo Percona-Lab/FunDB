@@ -162,7 +162,7 @@ func compare(p []string) string {
 		return ""
 	}
 	op := func(o Operation) string {
-		g, err := Combine(o, a, shapeOf(s, p[3]))
+		g, err := Combine(o, a, shapeOf(s, p[3]), nil)
 		if err != nil {
 			return err.Error()
 		}
@@ -174,7 +174,7 @@ func compare(p []string) string {
 	name := strings.TrimPrefix(p[0], "ST_")
 	if r, ok := relationNames[name]; ok {
 		b := shapeOf(s, p[3])
-		x, err := Relate(r, a, b)
+		x, err := Relate(r, a, b, nil)
 		if err != nil {
 			return err.Error()
 		}
@@ -227,7 +227,7 @@ func compare(p []string) string {
 		return same(Simplify(&a.G, limit, false))
 	case "Buffer":
 		d, _ := strconv.ParseFloat(p[3], 64)
-		g, err := Buffer(&a.G, d, DefaultStyle)
+		g, err := Buffer(&a.G, d, DefaultStyle, nil)
 		if err != nil {
 			return err.Error()
 		}

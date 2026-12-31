@@ -1,10 +1,13 @@
 package geo
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"sort"
 	"testing"
+
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 func TestStored(t *testing.T) {
@@ -183,8 +186,109 @@ func BenchmarkPointInPolygon(b *testing.B) {
 			b.ReportAllocs()
 			for i := range b.N {
 				p := s.NewShape(NewPoint(Point{4 + float64(i%1200)/100, 34 + float64(i%777)/65}))
-				Relate(Contains, sh, p)
+				Relate(Contains, sh, p, nil)
 			}
 		})
+	}
+}
+
+// zigzag returns a line of n points that are close to each other.
+func zigzag(n int) Geometry {
+	l := Geometry{Type: LineString}
+	for i := range n {
+		a := 2 * math.Pi * float64(i) / float64(n)
+		r := 100 - float64(i%2)
+		l.Points = append(l.Points, Point{r * math.Cos(a), r * math.Sin(a)})
+	}
+	return l
+}
+
+// Long lines are cut into pieces for their buffers, which changes nothing in the result.
+func TestLargeBuffers(t *testing.T) {
+	line := zigzag(800)
+	ring := append(append([]Point(nil), line.Points...), line.Points[0])
+	polygon := Geometry{Type: Polygon, Rings: [][]Point{ring}}
+	for _, g := range []Geometry{line, polygon} {
+		for _, d := range []float64{12, -12} {
+			for _, style := range []Style{DefaultStyle, {Mitre: 5, Join: 32, End: 32}, {Join: 32, Flat: true}} {
+				if d < 0 && g.Type == LineString {
+					continue
+				}
+				if near := crowded(ring, 2*12); near < crowd {
+					t.Fatalf("%.0f points near each other", near)
+				}
+				got, err := Buffer(&g, d, style, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := Valid(Plane.NewShape(got)); !ok || err != nil {
+					t.Errorf("%v by %v: not valid, %v", g.Type, d, err)
+				}
+				sh := Plane.NewShape(g)
+				m, _ := newMap(sh, sh)
+				options := []geom.BufferOption{geom.BufferQuadSegments(8)}
+				if style.Mitre > 0 {
+					options = append(options, geom.BufferJoinStyleMitre(style.Mitre))
+				}
+				if style.Flat {
+					options = append(options, geom.BufferEndCapFlat())
+				}
+				whole, err := geom.Buffer(m.geometry(&g, nil), d, options...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, b := m.geometry(&got, nil), whole
+				apart, err := geom.SymmetricDifference(a, b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if off := apart.Area() / b.Area(); off > 1e-4 {
+					t.Errorf("%v by %v, %+v: %.6f of the area differs", g.Type, d, style, off)
+				}
+			}
+		}
+	}
+}
+
+// A calculation asks before it needs much memory, also if it is because of crossings.
+func TestBudget(t *testing.T) {
+	comb := func(turned bool) *Shape {
+		g := Geometry{Type: MultiLineString}
+		for i := range 300 {
+			a, b := Point{float64(i), -1}, Point{float64(i), 300}
+			if turned {
+				a, b = Point{a.Y, a.X}, Point{b.Y, b.X}
+			}
+			g.Rings = append(g.Rings, []Point{a, b})
+		}
+		return Plane.NewShape(g)
+	}
+	a, b := comb(false), comb(true)
+	no := errors.New("no")
+	var most int64
+	limited := func(limit int64) Budget {
+		return func(n int64) error {
+			if most = max(most, n); n > limit {
+				return no
+			}
+			return nil
+		}
+	}
+	long := zigzag(5000)
+	for what, f := range map[string]func(b Budget) error{
+		"union":  func(x Budget) error { _, err := Combine(Union, a, b, x); return err },
+		"buffer": func(x Budget) error { _, err := Buffer(&long, 0.1, DefaultStyle, x); return err },
+	} {
+		most = 0
+		var refused *Refused
+		if err := f(limited(10 << 20)); !errors.As(err, &refused) || refused.Err != no {
+			t.Errorf("%s: %v", what, err)
+		}
+		if most < 10<<20 || most > 400<<20 {
+			t.Errorf("%s asked for %d bytes", what, most)
+		}
+		if err := f(limited(1 << 30)); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }

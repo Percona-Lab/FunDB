@@ -993,7 +993,12 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 	return rows, bad, err
 }
 
-func describe(k fdb.Key) string {
+func describe(k fdb.Key) (text string) {
+	defer func() {
+		if recover() != nil { // the entries of spatial indexes are no tuples
+			text = k.String()
+		}
+	}()
 	if t, err := tuple.Unpack(k); err == nil {
 		return t.String()
 	}
@@ -1033,11 +1038,7 @@ func (d *DB) Orphans() (n int, err error) {
 				return err
 			}
 			for _, kv := range kvs {
-				t, err := tuple.Unpack(kv.Key[len(prefix):])
-				if err != nil {
-					return err
-				}
-				if id, ok := t[0].(int64); !ok || !known[id] {
+				if id, _, ok := tupleInt(kv.Key[len(prefix):]); !ok || !known[id] {
 					n++
 				}
 			}

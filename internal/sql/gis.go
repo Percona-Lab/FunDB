@@ -206,6 +206,25 @@ func (c *geoCall) systemOf(id uint32) (*spatialSystem, bool) {
 	return sys, ok
 }
 
+// budget is asked before a calculation that needs so many bytes. It waits while others
+// have them.
+func (c *geoCall) budget(n int64) error {
+	if c.env == nil || c.env.execution == nil {
+		return nil
+	}
+	if err := c.env.check(); err != nil {
+		return err
+	}
+	if g := c.env.session.global; g.Memory > 0 && n > g.Memory/4 {
+		memoryFailures.Add(1)
+		return g.noMemory()
+	}
+	if n < longValue {
+		return nil
+	}
+	return c.env.pass(int(n / copies))
+}
+
 // errNothing makes the result NULL.
 var errNothing = errors.New("no result")
 
@@ -397,6 +416,9 @@ func (c *geoCall) notFor(code uint16, kind, more string, g ...*geometry) error {
 
 // calculated translates errors of package geo.
 func (c *geoCall) calculated(err error) error {
+	if refused := (*geo.Refused)(nil); errors.As(err, &refused) {
+		return refused.Err
+	}
 	switch {
 	case err == nil:
 		return nil

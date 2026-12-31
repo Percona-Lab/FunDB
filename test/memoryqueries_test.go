@@ -85,6 +85,11 @@ func TestMemoryOfQueries(t *testing.T) {
 		{"long values", "SELECT COUNT(*) FROM (SELECT DISTINCT CONCAT(REPEAT(pad, 20000), id) FROM m.a) x", false},
 		{"long value in each row", "SELECT LENGTH(REPEAT(pad, 20000)) FROM m.a LIMIT 1000", true},
 		{"json_table", "SELECT COUNT(*) FROM m.n, JSON_TABLE(CONCAT('[1', REPEAT(',1', 1000000), ']'), '$[*]' COLUMNS (v INT PATH '$')) j", true},
+		{"union of shapes", "SELECT ST_NumGeometries(ST_Union(@h, @v))", false},
+		{"relation of shapes", "SELECT ST_Crosses(@h, @v)", false},
+		{"buffer", "SELECT ST_AsText(ST_Buffer(@h, 0.1, ST_Buffer_Strategy('join_round', 65000)))", false},
+		{"buffer of a track", "SELECT LENGTH(ST_Buffer(@track, 40)) > 1000", true},
+		{"shapes collected", "SELECT LENGTH(ST_Collect(POINT(i, id))) FROM (" + big + ") x", false},
 		{"cursor", "CALL m.cur()", false},
 		{"variables", "CALL m.vars()", false},
 		{"insert", "INSERT INTO m.e SELECT id * 100 + i, k FROM (" + big + ") x", false},
@@ -107,6 +112,11 @@ func TestMemoryOfQueries(t *testing.T) {
 			}
 			if strings.HasSuffix(c.name, " of little") {
 				exec(t, s, "SET group_concat_max_len = 1024")
+			}
+			if strings.Contains(c.query, "@") && strings.Contains(c.query, "ST_") {
+				exec(t, s, `SET @h = (SELECT ST_GeomFromText(CONCAT('MULTILINESTRING(', GROUP_CONCAT('(-1 ', id, ',3000 ', id, ')'), ')')) FROM m.a WHERE id < 2000),
+					@v = (SELECT ST_GeomFromText(CONCAT('MULTILINESTRING(', GROUP_CONCAT('(', id, ' -1,', id, ' 3000)'), ')')) FROM m.a WHERE id < 2000),
+					@track = (SELECT ST_GeomFromText(CONCAT('LINESTRING(', GROUP_CONCAT(id / 10 + id % 7, ' ', id % 5 ORDER BY id), ')')) FROM m.a WHERE id < 3000)`)
 			}
 			n, err := drain(ctx, s, c.query)
 			s.Raw(func(any) error { return driver.ErrBadConn }) // a new connection for the next one

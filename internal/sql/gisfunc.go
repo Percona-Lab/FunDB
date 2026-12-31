@@ -241,7 +241,7 @@ func geoRelation(r geo.Relation) func(*geoCall) (store.Value, error) {
 		if !geo.Defined(r, x, y) && (!c.maria || r == geo.Crosses) {
 			return store.Value{}, nil
 		}
-		yes, err := geo.Relate(r, a.shape(), b.shape())
+		yes, err := geo.Relate(r, a.shape(), b.shape(), c.budget)
 		return trueIf(yes), c.calculated(err)
 	}
 }
@@ -822,7 +822,7 @@ func geoCombine(op geo.Operation) func(*geoCall) (store.Value, error) {
 		if c.maria && (a.shape().Empty || b.shape().Empty) {
 			return store.Value{}, nil
 		}
-		out, err := geo.Combine(op, a.shape(), b.shape())
+		out, err := geo.Combine(op, a.shape(), b.shape(), c.budget)
 		if err != nil {
 			return store.Value{}, c.calculated(err)
 		}
@@ -1306,7 +1306,7 @@ func geoBuffer(c *geoCall) (store.Value, error) {
 		out := g.sys.space.Around(g.Points[0], d)
 		return geometryValue(g.srid, &out), nil
 	}
-	out, err := geo.Buffer(&g.Geometry, d, style)
+	out, err := geo.Buffer(&g.Geometry, d, style, c.budget)
 	if err != nil {
 		return store.Value{}, c.calculated(err)
 	}
@@ -1344,6 +1344,6 @@ func geoRelate(c *geoCall) (store.Value, error) {
 	if len(pattern) != 9 || strings.Trim(pattern, "TF*012") != "" {
 		return store.Value{}, nil
 	}
-	yes, err := geo.Matches(a.shape(), b.shape(), pattern)
+	yes, err := geo.Matches(a.shape(), b.shape(), pattern, c.budget)
 	return trueIf(yes), c.calculated(err)
 }

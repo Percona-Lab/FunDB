@@ -1,8 +1,10 @@
 package geo
 
 import (
+	"bytes"
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/peterstace/simplefeatures/geom"
 )
@@ -20,7 +22,7 @@ const (
 var operations = [...]func(a, b geom.Geometry) (geom.Geometry, error){geom.Union, geom.Intersection, geom.Difference, geom.SymmetricDifference}
 
 // Combine returns the result of a set operation.
-func Combine(op Operation, a, b *Shape) (Geometry, error) {
+func Combine(op Operation, a, b *Shape, budget Budget) (Geometry, error) {
 	nothing := Geometry{Type: Collection}
 	switch {
 	case a.Empty && b.Empty:
@@ -33,6 +35,9 @@ func Combine(op Operation, a, b *Shape) (Geometry, error) {
 		return nothing, err
 	}
 	x, y := m.shape(a, b), m.shape(b, a)
+	if err := budget.allow(x, y); err != nil {
+		return nothing, err
+	}
 	r, err := operations[op](x, y)
 	if err != nil { // polygons that cross themselves
 		if x, err = repaired(x); err == nil {
@@ -325,11 +330,11 @@ func Simple(sh *Shape) (bool, error) {
 	}
 	// Members of a collection have no inner points in common.
 	apart := func(a, b *Shape) (bool, error) {
-		ok, err := Relate(Intersects, a, b)
+		ok, err := Relate(Intersects, a, b, nil)
 		if !ok || err != nil {
 			return !ok, err
 		}
-		return Relate(Touches, a, b)
+		return Relate(Touches, a, b, nil)
 	}
 	for i, a := range areas {
 		for _, p := range dots.Points {
@@ -379,7 +384,7 @@ type Style struct {
 var DefaultStyle = Style{Join: 32, End: 32, Circle: 32}
 
 // Buffer returns the area that is not farther than d from g.
-func Buffer(g *Geometry, d float64, style Style) (Geometry, error) {
+func Buffer(g *Geometry, d float64, style Style, budget Budget) (Geometry, error) {
 	if d == 0 {
 		return *g, nil
 	}
@@ -391,8 +396,20 @@ func Buffer(g *Geometry, d float64, style Style) (Geometry, error) {
 			others = append(others, l)
 		}
 	})
-	m, _ := newMap(Plane.NewShape(*g), Plane.NewShape(*g))
+	sh := Plane.NewShape(*g)
+	m, _ := newMap(sh, sh)
+	if err := budget.ask(len(dots)*max(style.Circle, 5), perPoint); err != nil {
+		return *g, err
+	}
 	var parts []geom.Geometry
+	nearby := func(i, j int) bool {
+		p, q := dots[i].Points[0], dots[j].Points[0]
+		a, b := Plane.CellOf(Box{p.X, p.Y, p.X, p.Y}), Plane.CellOf(Box{q.X, q.Y, q.X, q.Y})
+		return bytes.Compare(a.Append(nil), b.Append(nil)) < 0
+	}
+	if len(dots) > smallShape {
+		sort.Slice(dots, nearby)
+	}
 	for _, p := range dots {
 		c := Circle(p.Points[0], d, style)
 		if g.Type == PointType {
@@ -400,17 +417,101 @@ func Buffer(g *Geometry, d float64, style Style) (Geometry, error) {
 		}
 		parts = append(parts, m.geometry(&c, nil))
 	}
-	for _, l := range others {
-		options := []geom.BufferOption{geom.BufferQuadSegments(max(style.Join/4, 1))}
+	options := func(flat bool) []geom.BufferOption {
+		list := []geom.BufferOption{geom.BufferQuadSegments(max(style.Join/4, 1))}
 		if style.Mitre > 0 {
-			options = append(options, geom.BufferJoinStyleMitre(style.Mitre))
+			list = append(list, geom.BufferJoinStyleMitre(style.Mitre))
 		}
-		if style.Flat {
-			options = append(options, geom.BufferEndCapFlat())
+		if flat {
+			list = append(list, geom.BufferEndCapFlat())
 		}
-		b, err := geom.Buffer(m.geometry(&l, nil), d, options...)
+		return list
+	}
+	around := func(l *Geometry, flat bool, near float64) (geom.Geometry, error) {
+		points := 0
+		l.Each(func(*Point) { points++ })
+		if err := budget.ask(points, 3000+120*float64(style.Join)+crowdBytes*near*near); err != nil {
+			return geom.Geometry{}, err
+		}
+		b, err := geom.Buffer(m.geometry(l, nil), math.Abs(d), options(flat)...)
 		if err != nil {
-			return *g, ErrData
+			return b, ErrData
+		}
+		return b, nil
+	}
+	// line returns the buffer of a long line or ring.
+	line := func(list []Point) (geom.Geometry, error) {
+		var out []geom.Geometry
+		add := func(l []Point, flat bool) error {
+			b, err := around(&Geometry{Type: LineString, Points: l}, flat, 0)
+			out = append(out, b)
+			return err
+		}
+		n := len(list)
+		round := !style.Flat && list[0] != list[n-1]
+		if round {
+			if err := add(list[:2], false); err != nil {
+				return geom.Geometry{}, err
+			}
+		}
+		for _, l := range pieces(list) {
+			if err := add(l, true); err != nil {
+				return geom.Geometry{}, err
+			}
+		}
+		if round {
+			if err := add(list[n-2:], false); err != nil {
+				return geom.Geometry{}, err
+			}
+		}
+		return budget.unite(out)
+	}
+	for _, l := range others {
+		var b geom.Geometry
+		var err error
+		near, inPieces := 0.0, false
+		for _, r := range append(l.Rings, l.Points) {
+			if len(r) > longLine {
+				near = max(near, crowded(r, 2*math.Abs(d)))
+				inPieces = near > crowd || float64(len(r))*crowdBytes*near*near > crowdMost
+			}
+		}
+		switch {
+		case inPieces && l.Type == LineString:
+			b, err = line(withoutRepeats(l.Points))
+		case inPieces:
+			var rings []geom.Geometry
+			for _, r := range l.Rings {
+				ring, err := line(withoutRepeats(r))
+				if err != nil {
+					return *g, err
+				}
+				rings = append(rings, ring)
+			}
+			area := m.geometry(&l, nil)
+			if d > 0 {
+				b, err = budget.unite(append(rings, area))
+				break
+			}
+			if b, err = budget.unite(rings); err != nil {
+				break
+			}
+			if err = budget.allow(area, b); err == nil {
+				if b, err = geom.Difference(area, b); err != nil {
+					err = ErrData
+				}
+			}
+		case d < 0 && l.Type == LineString:
+			continue
+		case d < 0:
+			if b, err = geom.Buffer(m.geometry(&l, nil), d, options(style.Flat)...); err != nil {
+				err = ErrData
+			}
+		default:
+			b, err = around(&l, style.Flat, near)
+		}
+		if err != nil {
+			return *g, err
 		}
 		parts = append(parts, b)
 	}
@@ -420,8 +521,15 @@ func Buffer(g *Geometry, d float64, style Style) (Geometry, error) {
 	r := parts[0]
 	if len(parts) > 1 {
 		var err error
-		if r, err = geom.UnionMany(parts); err != nil {
-			return *g, ErrData
+		if len(parts) > smallShape {
+			r, err = budget.unite(parts)
+		} else if err = budget.allow(parts...); err == nil {
+			if r, err = geom.UnionMany(parts); err != nil {
+				err = ErrData
+			}
+		}
+		if err != nil {
+			return *g, err
 		}
 	}
 	areas, _, _ := m.back(r)
