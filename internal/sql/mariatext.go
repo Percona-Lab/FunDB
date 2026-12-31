@@ -258,7 +258,7 @@ func (d *design) foreignPrefix() string {
 func forMySQL(t *store.Table) *store.Table {
 	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
 	lacking := func(c *store.Column) bool {
-		return c.Exact || c.Type.IsAddress() || c.RowTime != "" || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
+		return c.Exact || c.Unversioned || c.Type.IsAddress() || c.RowTime != "" || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
 	}
 	if t.Period == nil && len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, lacking) {
 		return t
@@ -273,7 +273,7 @@ func forMySQL(t *store.Table) *store.Table {
 			continue
 		}
 		own := *c.InMySQL()
-		own.Hidden = own.Hidden || c.Implicit
+		own.Hidden, own.Unversioned = own.Hidden || c.Implicit, false
 		if c.Exact {
 			own.Default = nil // rows in the log have all values
 		}

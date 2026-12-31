@@ -153,7 +153,7 @@ func (b *block) nearestExpected() (int, bool) {
 // nearestRows searches. ok is false if the block has to read the table instead.
 func (r *running) nearestRows(want uint64) (rows []store.Row, ok bool, err error) {
 	n := r.nearest
-	if n == nil || r.locking || r.env.trial || want == 0 || want > 1<<20 {
+	if n == nil || r.numbers || r.locking || r.env.trial || want == 0 || want > 1<<20 {
 		return nil, false, nil
 	}
 	most, pays := n.pays(r.block, int(want))

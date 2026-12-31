@@ -26,6 +26,9 @@ type modes struct {
 	noZeroIn    bool // NO_ZERO_IN_DATE
 	invalid     bool // ALLOW_INVALID_DATES
 	truncate    bool // TIME_TRUNCATE_FRACTIONAL
+	oracle      bool // ORACLE, see oracle.go
+	together    bool // SIMULTANEOUS_ASSIGNMENT
+	emptyNull   bool // EMPTY_STRING_IS_NULL
 }
 
 // DefaultMode is MySQL's default sql_mode.
@@ -38,14 +41,19 @@ var modeNames = []struct {
 	flag pmysql.SQLMode
 }{
 	{"REAL_AS_FLOAT", pmysql.ModeRealAsFloat}, {"PIPES_AS_CONCAT", pmysql.ModePipesAsConcat}, {"ANSI_QUOTES", pmysql.ModeANSIQuotes}, {"IGNORE_SPACE", pmysql.ModeIgnoreSpace},
+	{"ORACLE", pmysql.ModeOracle}, {"NO_KEY_OPTIONS", 0}, {"NO_TABLE_OPTIONS", 0}, {"NO_FIELD_OPTIONS", 0},
 	{"ONLY_FULL_GROUP_BY", 0}, {"NO_UNSIGNED_SUBTRACTION", 0}, {"NO_DIR_IN_CREATE", 0}, {"ANSI", 0}, {"NO_AUTO_VALUE_ON_ZERO", 0},
 	{"NO_BACKSLASH_ESCAPES", pmysql.ModeNoBackslashEscapes}, {"STRICT_TRANS_TABLES", 0}, {"STRICT_ALL_TABLES", 0},
 	{"NO_ZERO_IN_DATE", 0}, {"NO_ZERO_DATE", 0}, {"ALLOW_INVALID_DATES", 0}, {"ERROR_FOR_DIVISION_BY_ZERO", 0}, {"TRADITIONAL", 0},
 	{"NO_AUTO_CREATE_USER", 0}, {"HIGH_NOT_PRECEDENCE", pmysql.ModeHighNotPrecedence}, {"NO_ENGINE_SUBSTITUTION", 0}, {"TIME_TRUNCATE_FRACTIONAL", 0},
 	{"TIME_ROUND_FRACTIONAL", 0}, // of MariaDB, like NO_AUTO_CREATE_USER
+	{"EMPTY_STRING_IS_NULL", 0}, {"SIMULTANEOUS_ASSIGNMENT", 0},
 }
 
 const traditional = "TRADITIONAL,STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
+// oracleModes is what ORACLE stands for.
+const oracleModes = "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT"
 
 func parseModes(text string, maria bool) (*modes, error) {
 	if strings.EqualFold(text, "DEFAULT") {
@@ -71,6 +79,10 @@ func parseModes(text string, maria bool) (*modes, error) {
 					set[n] = true
 				}
 			}
+		case "ORACLE":
+			for _, n := range strings.Split(oracleModes, ",") {
+				set[n] = true
+			}
 		case "PAD_CHAR_TO_FULL_LENGTH":
 			return nil, unsupported("the SQL mode " + name)
 		default:
@@ -78,7 +90,8 @@ func parseModes(text string, maria bool) (*modes, error) {
 		}
 	}
 	m := &modes{strict: set["STRICT_TRANS_TABLES"] || set["STRICT_ALL_TABLES"], fullGroupBy: set["ONLY_FULL_GROUP_BY"],
-		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"], divide: set["ERROR_FOR_DIVISION_BY_ZERO"], noZeroIn: set["NO_ZERO_IN_DATE"], invalid: set["ALLOW_INVALID_DATES"], truncate: set["TIME_TRUNCATE_FRACTIONAL"] || maria && !set["TIME_ROUND_FRACTIONAL"]}
+		noZeroDate: set["NO_ZERO_DATE"], zeroID: set["NO_AUTO_VALUE_ON_ZERO"], signed: set["NO_UNSIGNED_SUBTRACTION"], divide: set["ERROR_FOR_DIVISION_BY_ZERO"], noZeroIn: set["NO_ZERO_IN_DATE"], invalid: set["ALLOW_INVALID_DATES"], truncate: set["TIME_TRUNCATE_FRACTIONAL"] || maria && !set["TIME_ROUND_FRACTIONAL"],
+		oracle: set["ORACLE"], together: set["SIMULTANEOUS_ASSIGNMENT"], emptyNull: set["EMPTY_STRING_IS_NULL"]}
 	var names []string
 	for _, n := range modeNames {
 		if set[n.name] {
@@ -130,12 +143,16 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 			v = d
 		}
 	}
+	last := x.session.lastTimestamp()
+	if c.RowTime != "" { // up to the end of time in all modes
+		last = math.MaxUint32
+	}
 	out, err := assign(c, v, row)
 	if err != nil && c.Type.IsFloat() && v.IsText() {
 		err = x.session.noFloat(c, v, row, err)
 	}
 	if err == nil && c.Type == store.TimestampType {
-		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > last) {
 			err = incorrect("datetime", c, v, row)
 		}
 	}
@@ -160,7 +177,7 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	}
 	out = nearest(c, v)
 	if c.Type == store.TimestampType {
-		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
+		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > last) {
 			out = implicitDefault(c)
 		}
 	}

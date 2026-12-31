@@ -364,7 +364,7 @@ func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]str
 	add := func(at [2]string, t *Table) {
 		if t != nil && at[0] == schema && at[1] != name {
 			for _, k := range t.Checks {
-				taken[strings.ToLower(k.Name)] = true
+				taken[strings.ToLower(k.Name)] = !k.Period // whose name is that of the period
 			}
 		}
 	}
@@ -379,7 +379,7 @@ func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]str
 		add(at, t)
 	}
 	for _, k := range checks {
-		if long := utf8.RuneCountInString(k.Name) > 64; long || taken[strings.ToLower(k.Name)] {
+		if long := utf8.RuneCountInString(k.Name) > 64; long || !k.Period && taken[strings.ToLower(k.Name)] {
 			return &CheckNameError{k.Name, long}
 		}
 	}
@@ -585,6 +585,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 		t.places(def)
 	}
 	for _, row := range rows {
+		if t.weight > 2*maxRewrite { // there are many indexes
+			return errTableTooBig
+		}
 		if h := def.hiddenColumn(); h >= 0 {
 			largest = max(largest, row[h].N)
 		}

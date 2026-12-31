@@ -84,6 +84,11 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		return len(query)
 	}
 	cuts := mariaCuts(tokens{toks, query})
+	if t := (tokens{toks, query}); mode&pmysql.ModeOracle != 0 {
+		cuts = append(cuts, t.oracleCuts()...)
+	} else {
+		cuts = append(cuts, t.columnTypes(false)...)
+	}
 	switch {
 	case at(0, "START", "TRANSACTION"):
 		only, write, snapshot := false, false, ""
@@ -176,6 +181,9 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			if j < len(toks) {
 				text := query[toks[i+1].at : toks[j].at+1]
 				text = applied(text, addressCuts(tokensOf(text, mode)))
+				if mode&pmysql.ModeOracle != 0 {
+					text = applied(text, tokensOf(text, mode).oracleCuts())
+				}
 				cuts = append(cuts, cut{toks[i+1].at, toks[j].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
 				i = j
 			}

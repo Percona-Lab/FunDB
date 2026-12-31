@@ -563,7 +563,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		if a.primary == nil || a.primary[0].Hidden {
 			return missing("PRIMARY")
 		}
-		a.primary, a.rewrite = nil, true
+		a.primary, a.keyPeriod, a.rewrite = nil, false, true
 		return nil
 	case ast.AlterTableRenameIndex:
 		ix := a.index(spec.FromKey.O)

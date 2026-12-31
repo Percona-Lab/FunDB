@@ -618,7 +618,7 @@ func (b *block) push(n int, conds []*cond) {
 		conds = src.on
 	}
 	var more []*cond
-	if d.limit == nil && len(d.windows) == 0 && !d.rollup && (!d.grouped || d.group != nil) {
+	if d.limit == nil && !d.numbers && len(d.windows) == 0 && !d.rollup && (!d.grouped || d.group != nil) {
 		for _, c := range conds {
 			for _, k := range c.keys {
 				if k.src == n && k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool { return depsOf(v) != 0 }) {

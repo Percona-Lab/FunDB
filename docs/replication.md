@@ -161,6 +161,9 @@ keep the changes since a backup elsewhere.
 * [Compressed columns](operations.md#compressed-columns) are normal columns there. Dictionaries stay in FunDB. A replica that is FunDB compresses with the same method, without a dictionary.
 * Columns of MariaDB's types `UUID`, `INET6` and `INET4` are text there: `CHAR(36)`, `VARCHAR(39)` and `VARCHAR(15)`. A generated column that is computed from
   one of them, or has such a type, is a normal column with the values that FunDB computed. Checks and functional indexes of this kind stay in FunDB. This also holds for a replica that is FunDB or MariaDB.
+* Of [system-versioned tables](mariadb.md#tables-that-remember) the current rows arrive. Named columns for the two times are `DATETIME(6)` in UTC, invisible ones and the history stay in FunDB. A view
+  with `FOR SYSTEM_TIME` stops MySQL, like others with such additions.
+* The columns of a [period](mariadb.md#periods) are normal columns with a check, and `WITHOUT OVERLAPS` is a unique key of the columns and both ends.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
 * Transactions that do not touch the same rows are marked so, and MySQL applies them in parallel (`replica_parallel_workers`).

@@ -87,6 +87,7 @@ type env struct {
 	// passing is what its last long value takes of the memory for these.
 	awaited func() bool
 	passing int64
+	number  uint64 // of the row for ROWNUM
 }
 
 // expr is a compiled expression.
@@ -1440,6 +1441,16 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if x.FnName.O == outerMark {
+		return nil, syntaxError(")")
+	}
+	if slices.Contains(typeSchemas, strings.ToUpper(x.Schema.O)) && isFunction(name) {
+		own := *x
+		if own.Schema = ast.NewCIStr(""); x.Schema.L == "oracle_schema" && oracleFunctions[name] != "" {
+			own.FnName = ast.NewCIStr(oracleFunctions[name])
+		}
+		return s.function(&own)
+	}
 	if name == "old_value" && s.returns == "UPDATE" && x.Schema.O == "" {
 		return s.oldValue(x)
 	}

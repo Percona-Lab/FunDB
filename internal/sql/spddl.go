@@ -615,8 +615,10 @@ func definerText(definer string) string {
 }
 
 func routineText(r *store.Routine) string {
-	text := "CREATE " + definerText(r.Definer) + " " + r.Kind + " " + quoteName(r.Name) + "(" + r.Params + ")"
-	if r.Returns != "" {
+	text := quotedIn(r.Mode, "CREATE "+definerText(r.Definer)+" "+r.Kind+" "+quoteName(r.Name)) + "(" + r.Params + ")"
+	if r.Returns != "" && isOracle(r.Mode) {
+		text += " RETURN " + r.Returns
+	} else if r.Returns != "" {
 		text += " RETURNS " + r.Returns
 	}
 	text += "\n"
@@ -636,7 +638,7 @@ func routineText(r *store.Routine) string {
 }
 
 func triggerText(t *store.Table, g *store.Trigger) string {
-	return "CREATE " + definerText(g.Definer) + " TRIGGER " + quoteName(g.Name) + " " + g.Timing + " " + g.Event + " ON " + quoteName(t.Name) + " FOR EACH ROW " + g.Body
+	return quotedIn(g.Mode, "CREATE "+definerText(g.Definer)+" TRIGGER "+quoteName(g.Name)+" "+g.Timing+" "+g.Event+" ON "+quoteName(t.Name)) + " FOR EACH ROW " + g.Body
 }
 
 func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Result, error) {

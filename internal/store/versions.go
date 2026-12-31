@@ -233,6 +233,15 @@ func (b *Batch) end(tab *Table, old Row) (at Value) {
 	return at
 }
 
+// NewTime is called when a transaction of a source ends whose changes are applied together with
+// those of the next one: these get a time of their own.
+func (b *Batch) NewTime() {
+	last := b.time()
+	if b.now = DatetimeValue(time.Now().UTC(), 6); b.now.N <= last.N {
+		b.now = last.next()
+	}
+}
+
 // time is when the statement began.
 func (b *Batch) time() Value {
 	if b.now.IsNull() {
@@ -337,6 +346,32 @@ func (b *Batch) InsertPast(tab *Table, row Row) error {
 	return nil
 }
 
+// PutPast stores a version of a row that has ended, or stores it again.
+func (b *Batch) PutPast(tab *Table, row Row) { b.putPast(tab, row) }
+
+// RemovePast removes a past row.
+func (b *Batch) RemovePast(tab *Table, row Row) {
+	b.tx.use(tab)
+	p := tab.past
+	k := p.RowKey(row)
+	b.removePast(tab, k, row)
+}
+
+func (b *Batch) removePast(tab *Table, k fdb.Key, row Row) {
+	p := tab.past
+	b.put(k, nil)
+	for i := range p.parts(row) {
+		b.put(p.partKey(k, i), nil)
+	}
+	for _, ix := range p.Indexes {
+		k, _, _ := p.indexEntry(ix, row)
+		b.put(k, nil)
+	}
+	if tab.Rewrite != nil {
+		b.put(b.tx.db.touched(p, k), newMark())
+	}
+}
+
 // DeletePast removes the past rows from the key from on that ended before the given time,
 // NULL for all. It stops after so many and returns where to go on, nil at the end.
 func (b *Batch) DeletePast(tab *Table, before Value, from fdb.Key, limit int) (n int, next fdb.Key, err error) {
@@ -367,17 +402,7 @@ func (b *Batch) DeletePast(tab *Table, before Value, from fdb.Key, limit int) (n
 			continue
 		}
 		b.tx.relyOn(&span{begin: kv.Key})
-		b.put(kv.Key, nil)
-		for i := range p.parts(row) {
-			b.put(p.partKey(kv.Key, i), nil)
-		}
-		for _, ix := range p.Indexes {
-			k, _, _ := p.indexEntry(ix, row)
-			b.put(k, nil)
-		}
-		if tab.Rewrite != nil {
-			b.put(b.tx.db.touched(p, kv.Key), newMark())
-		}
+		b.removePast(tab, kv.Key, row)
 		if n++; b.size > maxCopy {
 			return n, next, nil
 		}
@@ -514,6 +539,9 @@ func (t *Txn) rewritePast(cur, def *Table, ch *Change, size int) error {
 		return errTableTooBig
 	}
 	for _, kv := range kvs {
+		if t.weight > 2*maxRewrite {
+			return errTableTooBig
+		}
 		enc, err := cur.complete(t.tr.Snapshot(), kv.Key, kv.Value)
 		if err != nil {
 			return err

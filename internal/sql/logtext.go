@@ -117,7 +117,7 @@ func (s *Session) logTable(t *store.Table) string {
 
 // readingModes change how a statement is read. What the log says is written
 // without them.
-const readingModes = 1<<1 | 1<<2 | 1<<3 | 1<<20 // PIPES_AS_CONCAT, ANSI_QUOTES, IGNORE_SPACE, NO_BACKSLASH_ESCAPES
+const readingModes = 1<<1 | 1<<2 | 1<<3 | 1<<20 | 1<<9 | 1<<13 | 1<<14 | 1<<15 // PIPES_AS_CONCAT, ANSI_QUOTES, IGNORE_SPACE, NO_BACKSLASH_ESCAPES, ORACLE and what belongs to it
 
 func modeNumber(text string) (n uint64) {
 	for _, m := range strings.Split(text, ",") {

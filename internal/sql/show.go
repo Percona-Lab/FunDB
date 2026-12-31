@@ -266,8 +266,8 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		if c.Schemas[x.DBName] == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, x.DBName)
 		}
-		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, "CREATE DATABASE "+quoteName(x.DBName)+
-			s.databaseText(c.Schemas[x.DBName].Collation))}).rename(1, "Create Database"), x, tx, binary)
+		return s.list(fixed("Database Create", []store.Row{listed(x.DBName, s.quotesOf("CREATE DATABASE "+quoteName(x.DBName)+
+			s.databaseText(c.Schemas[x.DBName].Collation)))}).rename(1, "Create Database"), x, tx, binary)
 	case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowCreateSequence, ast.ShowColumns, ast.ShowIndex:
 		name := *x.Table
 		if name.Schema.O == "" {
@@ -300,11 +300,11 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		switch x.Tp {
 		case ast.ShowCreateTable, ast.ShowCreateView, ast.ShowCreateSequence:
 			if t.View != nil {
-				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, s.viewText(t), charsetName, cmp.Or(t.View.Collation, collationName))})
+				l := fixed("View Create character_set_client collation_connection", []store.Row{listed(t.Name, s.shownFor(s.viewText(t)), charsetName, cmp.Or(t.View.Collation, collationName))})
 				return s.list(l.rename(1, "Create View"), x, tx, binary)
 			}
 			if t.Sequence != nil {
-				return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.sequenceText(t))}).rename(1, "Create Table"), x, tx, binary)
+				return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.shownFor(s.sequenceText(t)))}).rename(1, "Create Table"), x, tx, binary)
 			}
 			if x.Tp == ast.ShowCreateSequence {
 				return nil, mysql.NewError(4089, "'"+t.Schema+"."+t.Name+"' is not a SEQUENCE")
@@ -312,7 +312,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 			if x.Tp == ast.ShowCreateView {
 				return nil, mysql.NewError(mysql.ER_WRONG_OBJECT, "'"+t.Schema+"."+t.Name+"' is not VIEW")
 			}
-			return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.createTableText(t))}).rename(1, "Create Table"), x, tx, binary)
+			return s.list(fixed("Table Create", []store.Row{listed(t.Name, s.shownFor(s.createTableText(t)))}).rename(1, "Create Table"), x, tx, binary)
 		case ast.ShowIndex:
 			return s.list(s.showIndexes(t), x, tx, binary)
 		}

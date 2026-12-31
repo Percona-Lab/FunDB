@@ -359,14 +359,34 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
-	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !strings.Contains(query, ownComment) {
+	if s.modes.emptyNull {
+		defer func() {
+			for _, n := range nodes {
+				n.Accept(noEmptyText{})
+			}
+		}()
+	}
+	if s.modes.oracle {
+		defer func() {
+			if err == nil && wrong == nil && nodes != nil {
+				wrong = s.inOracle(nodes)
+			}
+		}()
+	} else if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !strings.Contains(query, ownComment) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
 	if wrong != nil {
 		return nil, nil, wrong
 	}
-	if changed != query {
+	if s.modes.oracle {
+		nodes, err = s.parseSQL(changed)
+		if err == nil {
+			for _, x := range nodes {
+				x.Accept(oldNames{query, cuts})
+			}
+		}
+	} else if changed != query {
 		if nodes, again := s.parseSQL(changed); again == nil {
 			for _, x := range nodes {
 				x.Accept(oldNames{query, cuts})

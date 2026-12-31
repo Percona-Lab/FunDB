@@ -36,6 +36,9 @@ func (s *scope) another(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		e, err := s.compile(&ast.FuncCallExpr{FnName: ast.NewCIStr(name), Args: args})
 		return e, true, err
 	}
+	if e, known, err := s.oracleFunction(name, x); known {
+		return e, true, err
+	}
 	want, known := map[string]int{"nvl": 2, "nvl2": 3, "chr": 1, "add_months": 2, "json_exists": 2, "json_detailed": 1, "lengthb": 1, "uuid_v4": 0, "uuid_v7": 0}[name]
 	if !known {
 		return nil, false, nil

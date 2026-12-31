@@ -101,7 +101,7 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	r.reverse = b.reverse && (b.sorted || b.extreme)
 	if !b.calc && !b.grouped && b.windows == nil && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
 		r.partial = true
-		if len(b.sources) == 1 && b.having == nil && len(b.late) == 0 {
+		if len(b.sources) == 1 && b.having == nil && len(b.late) == 0 && !b.numbers {
 			r.limit = int(limit + offset)
 		}
 	}
@@ -151,6 +151,13 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 
 // scan calls fn for every row that qualifies, which it leaves in r.env.rows.
 func (r *running) scan(fn func() error) error {
+	if r.numbers {
+		return r.numbering(fn)
+	}
+	return r.scanned(fn)
+}
+
+func (r *running) scanned(fn func() error) error {
 	if len(r.late) == 0 && !r.nested {
 		return r.joined(fn)
 	}
@@ -795,7 +802,7 @@ func (r *running) groups(possible bool, out *sink) error {
 
 // count takes the number of rows from where it is kept, if it can.
 func (r *running) count(all *grouping) (done bool, err error) {
-	if !r.counted || r.locking {
+	if !r.counted || r.numbers || r.locking {
 		return false, nil
 	}
 	n, done, err := r.tx.Count(r.sources[0].table)

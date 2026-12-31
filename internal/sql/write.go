@@ -140,6 +140,7 @@ func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, orde
 		if conds, err = s.conjuncts(conds, where); err != nil {
 			return err
 		}
+		conds = s.block.withoutNumbered(conds)
 	}
 	if order != nil {
 		s.clause = "order clause"
@@ -540,6 +541,14 @@ func (p *planner) updateStmt(x *ast.UpdateStmt) (*updatePlan, error) {
 	}
 	if pl.set, err = s.assignments(x.List); err != nil {
 		return nil, err
+	}
+	if p.session.modes.together {
+		for i, a := range pl.set {
+			if slices.ContainsFunc(pl.set[:i], func(o assignment) bool { return o.src == a.src && o.col == a.col }) {
+				t := s.block.sources[a.src]
+				return nil, mysql.NewError(4140, "The column `"+t.alias+"`.`"+t.table.Columns[a.col].Name+"` cannot be changed more than once in a single UPDATE statement")
+			}
+		}
 	}
 	if pl.portion != nil {
 		if pl.set, err = pl.portion.assignments(pl.set); err != nil {
@@ -1221,9 +1230,12 @@ func change(e *env, w *changer, src int, set []assignment, computed *program, ig
 	old, t := e.rows[src], w.t
 	before := w.has("BEFORE", "UPDATE")
 	row = slices.Clone(old)
-	e.rows[src] = row // SET clauses see the effect of those before them
-	defer func() { e.rows[src] = old }()
 	m := e.session.modes
+	if !m.together {
+		e.rows[src] = row // SET clauses see the effect of those before them
+	}
+	e.number = uint64(number)
+	defer func() { e.rows[src] = old }()
 	for _, a := range set {
 		if a.cut {
 			row[a.col] = w.portion.within(a.col, old[a.col])
@@ -1244,6 +1256,7 @@ func change(e *env, w *changer, src int, set []assignment, computed *program, ig
 			return nil, false, err
 		}
 	}
+	e.rows[src] = row
 	if before {
 		if err := w.fire("BEFORE", "UPDATE", old, row); err != nil {
 			return nil, false, err
@@ -1295,6 +1308,7 @@ func (p *insertPlan) collect(x *execution, n *insertion) error {
 	}
 	e := &env{execution: x}
 	for number, exprs := range p.rows {
+		e.number = uint64(number + 1)
 		if p.reads { // expressions see the columns set before, and the defaults of others
 			row := make(store.Row, len(p.table.Columns))
 			for i, c := range p.table.Columns {

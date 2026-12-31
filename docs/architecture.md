@@ -241,6 +241,24 @@ The binary log has the values as they are, as MySQL does it. MariaDB logs them c
 
 LZ4 and zstd come from Go libraries. The one for LZ4 can read values with a dictionary but not write them, which `lz4.go` does. Zlib writes the plain deflate format without header.
 
+### Past rows
+
+A [system-versioned table](mariadb.md#tables-that-remember) keeps its past rows among its own index entries, with one index id for the rows and one for each index:
+
+| Key | Value |
+|---|---|
+| `(ks, "i", table id, id of the history, pk..., end)` | a past row, in the same format as a current one |
+| `(ks, "i", table id, id of an index of it, columns..., pk..., end)` | entry of an index of past rows |
+
+So whoever reads current rows does not meet past ones, and all that works on the keys of a table, such as dropping it, counting its size, snapshots and long transactions, includes them. A current row has its start;
+its end is not stored, as it is the same for all. A query of the past reads both places, current rows only if their start fits. It filters by the times and otherwise plans as usual, with all indexes.
+
+A change writes the version that ends and the one that begins in one transaction. The new one begins when the statement began, but not before the old one: if the clock of this server is behind, it takes the time of the old
+one and a microsecond more. An insert looks up when the last version with its key ended, for the same reason. With an empty history that is one read for the whole statement.
+
+A key `WITHOUT OVERLAPS` has the end of the period before its start: `(columns..., end, start)`. As the rows that are there do not overlap, the first one that ends after a new one begins is the only one to compare with. The transaction
+relies on the range that it has read, so a row that another server puts there makes one of the two repeat.
+
 ### An example
 
 ```sql

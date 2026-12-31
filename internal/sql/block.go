@@ -78,6 +78,11 @@ type block struct {
 	rough bool
 	// parallel tells that rows may be computed in any order and at once.
 	parallel bool
+	// numbers tells that ROWNUM is in use, numbered are the conditions with it, and
+	// ends that no row follows the first for which they do not hold.
+	numbers  bool
+	numbered []*cond
+	ends     bool
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 	// counted tells that the number of rows of the only table is all it takes.
@@ -727,6 +732,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			return nil, nil, err
 		}
 	}
+	if conds = b.withoutNumbered(conds); b.numbers && unnest != nested {
+		return nil, nil, nil
+	}
 	if unnest != nested {
 		ok := false
 		if conds, keys, ok = b.unnestConds(conds, unnest); !ok || keys == nil && outer.members == 0 {
@@ -876,7 +884,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		b.out, b.orderBy, b.distinct = nil, nil, false
 		b.onlyExtreme(s)
 	}
-	if unnest != nested && (!b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
+	if unnest != nested && (b.numbers || !b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
 		return nil, nil, nil
 	}
 	if unnest != nested && !b.deep { // what referred to the enclosing row is now in keys and residual
@@ -885,7 +893,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 	for _, o := range b.out {
 		o.field = b.fieldOf(o)
 	}
-	b.parallel = steady(x)
+	b.parallel = steady(x) && !b.numbers
 	b.pending = func(more []*cond) { b.join(append(conds, more...), fixed) }
 	if !deferJoin {
 		b.plan()
@@ -1134,7 +1142,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.search != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if b.numbers || p.search != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

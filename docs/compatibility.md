@@ -88,7 +88,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 [does not support at all](../README.md#what-works), programs written for MariaDB can meet these:
 
 * `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
-* `DENY`, `BACKUP STAGE`, `SET PATH`, events, application-time periods and system-versioned tables
+* `DENY`, `BACKUP STAGE`, `SET PATH`, events, system versioning by the ids of transactions
 * dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB

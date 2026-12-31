@@ -135,6 +135,53 @@ SELECT id, gateway FROM visits WHERE client BETWEEN '2001:db8::' AND '2001:db8::
 * `ALTER TABLE t MODIFY id UUID` converts `CHAR(36)` and `BINARY(16)`.
 * A replica that is MySQL has [text instead](replication.md#what-arrives-on-mysql).
 
+## Tables that remember
+
+A system-versioned table keeps what its rows were before each change, and queries can ask for any moment:
+
+```sql
+CREATE TABLE prices (item INT PRIMARY KEY, price DECIMAL(10,2), views INT WITHOUT SYSTEM VERSIONING) WITH SYSTEM VERSIONING;
+SELECT * FROM prices FOR SYSTEM_TIME AS OF '2026-12-01 12:00:00';
+SELECT item, price, row_start, row_end FROM prices FOR SYSTEM_TIME ALL WHERE item = 7;
+DELETE HISTORY FROM prices BEFORE SYSTEM_TIME NOW() - INTERVAL 1 YEAR;
+```
+
+* `AS OF`, `FROM ... TO`, `BETWEEN ... AND` and `ALL` stand after a table, view, derived table or common table expression. `ALTER TABLE t ADD SYSTEM VERSIONING` and `DROP SYSTEM VERSIONING` work while
+  the table is in use. The columns for the two times can be named, as in `s TIMESTAMP(6) AS ROW START, e TIMESTAMP(6) AS ROW END, PERIOD FOR SYSTEM_TIME (s, e)`, or stay invisible as `row_start` and `row_end`.
+* **Queries of the current rows do not meet the history.** It has a place and indexes of its own, so they stay as fast as with a plain table, however long the history is. Queries of the past use the indexes as well.
+* Changes cost more: an update or delete also writes the old row and its index entries. A change of nothing but columns `WITHOUT SYSTEM VERSIONING` does not.
+* `UPDATE`, `DELETE`, `REPLACE`, `ON DUPLICATE KEY UPDATE`, triggers and the cascades of foreign keys write history. `TRUNCATE` is error 4137, `DELETE HISTORY` needs the privilege of this name.
+* Changes of the definition are error 4119 until `SET system_versioning_alter_history = KEEP`. The past rows are then changed like the others.
+* `system_versioning_asof` sets a moment for all queries of a session, `system_versioning_insert_history` allows to insert rows with their times, as `mariadb-dump --dump-history` needs it.
+
+The time of a change is that at which its statement began, by the clock of the FunDB server, or by `SET timestamp`. Clocks of servers differ. If the version before began later than that, the new one begins
+just after it. So versions of a row never overlap and never have negative spans, whichever servers write it.
+
+Differences from MariaDB:
+
+* A version that lasted no time, because a transaction or a fixed `timestamp` changed the row twice in the same microsecond, is not kept. MariaDB keeps it, but shows it only with `ALL`.
+* Times are those of statements. Tables with the ids of transactions (`BIGINT UNSIGNED AS ROW START`) are error 1235, `AS OF TRANSACTION` is 4111. `PARTITION BY SYSTEM_TIME` is not part of this.
+* `MATCH ... AGAINST` works on current rows only, else it is error 1235. Expressions of the definition, such as those of checks and generated columns, cannot use the two times.
+* `AS OF '2026-12-01'` in a view works. In MariaDB, the view cannot be read (error 1525).
+
+## Periods
+
+Two columns with a date or time can form a period, for example of a contract. Statements then change a part of it, and keys see to it that there are no overlaps:
+
+```sql
+CREATE TABLE rates (room INT, price INT, from_day DATE, to_day DATE,
+  PERIOD FOR valid (from_day, to_day), PRIMARY KEY (room, valid WITHOUT OVERLAPS));
+INSERT INTO rates VALUES (1, 100, '2027-01-01', '2028-01-01');
+UPDATE rates FOR PORTION OF valid FROM '2027-07-01' TO '2027-08-01' SET price = 150;  -- 3 rows now
+DELETE FROM rates FOR PORTION OF valid FROM '2027-12-24' TO '2027-12-27';
+```
+
+* The first day belongs to the period, the last one does not. A row whose period ends before it starts is refused.
+* What is left of a row is inserted, with triggers and a new `AUTO_INCREMENT` value, as in MariaDB.
+* A row that would overlap another one with the same key is error 1062, also if two servers insert at the same time.
+* `information_schema.PERIODS` and `KEY_PERIOD_USAGE` exist in `mariadb` mode.
+* `REPLACE` and `ON DUPLICATE KEY UPDATE` do not go together with `WITHOUT OVERLAPS` (error 1235).
+
 ## Limits for one statement
 
 * `SET STATEMENT max_statement_time = 2 FOR SELECT ...` sets variables only while
@@ -196,6 +243,9 @@ orders as JSON, so that a new order is a few statements instead of dozens.
 ## How this is tested
 
 `test/testdata/mariadb/` has the statements and the answers that MariaDB 13.1
-gave. FunDB must give the same. The newer `UPDATE ... RETURNING` is in
+gave. FunDB must give the same. `test/testdata/mariadb-mode/` is for that mode only. The newer `UPDATE ... RETURNING` is in
 `test/testdata/fundb/`. In the code, the additions are in `internal/sql/returning.go`,
-`sequence.go`, `mariadb.go`, `mariarewrite.go`, `mariafunc.go` and `address.go`.
+`sequence.go`, `mariadb.go`, `mariarewrite.go`, `mariafunc.go`, `address.go`, `versioning.go`, `periods.go` and `portion.go`.
+
+`test/versioning_test.go` has what one session cannot show: servers whose clocks differ by hours change the same rows, sessions insert periods that overlap, tables are altered while others write, branches
+have a history of their own, and FunDB replicates from MariaDB and to MySQL. After each, every index is compared with the rows, those of the past too.

@@ -1,0 +1,986 @@
+> set time_zone='+00:00'
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> set time_zone='+00:00'
+> create or replace table t (id int primary key, a int, b varchar(10) without system versioning, key(a)) with system versioning
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL WITHOUT SYSTEM VERSIONING,\n  PRIMARY KEY (`id`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> set timestamp=unix_timestamp('2020-01-01 00:00:00')
+> insert into t values (1,10,'x'),(2,20,'y'),(3,30,'z')
+> set timestamp=unix_timestamp('2020-02-01 00:00:00')
+> update t set a=11 where id=1
+> update t set b='yy' where id=2
+> set timestamp=unix_timestamp('2020-03-01 00:00:00')
+> delete from t where id=3
+> select * from t
+  id | a | b
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+> select *, row_start, row_end from t for system_time all order by id, row_end
+  id | a | b | row_start | row_end
+  "1" | "10" | "x" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "11" | "x" | "2020-02-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "yy" | "2020-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "z" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+> select * from t for system_time as of '2020-01-15' order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select * from t for system_time as of timestamp'2020-02-15' order by id
+error 1525
+> select * from t for system_time as of '2020-02-01' + interval 1 month order by id
+  id | a | b
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+> select * from t for system_time from '2020-01-01' to '2020-02-01' order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select * from t for system_time between '2020-01-01' and '2020-02-01' order by id,a
+  id | a | b
+  "1" | "10" | "x"
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select * from t for system_time between '2020-02-01' and '2020-01-01' order by id,a
+  id | a | b
+> select count(*), min(a), max(a) from t for system_time all
+  count(*) | min(a) | max(a)
+  "4" | "10" | "30"
+> select max(id) from t for system_time all
+  max(id)
+  "3"
+> select * from t for system_time all where a=30
+  id | a | b
+  "3" | "30" | "z"
+> select * from t for system_time all where id=3
+  id | a | b
+  "3" | "30" | "z"
+> select id from t for system_time all where a>5 order by a limit 2
+  id
+  "1"
+  "1"
+> select x.id, x.a, y.a from t for system_time all as x left join t for system_time as of '2020-01-15' as y on x.id=y.id order by 1,2,3
+  id | a | a
+  "1" | "10" | "10"
+  "1" | "11" | "10"
+  "2" | "20" | "20"
+  "3" | "30" | "30"
+> select x.id, x.a, y.a from t x left join t for system_time as of '2020-01-15' y on x.id=y.id+1 order by 1,2,3
+  id | a | a
+  "1" | "11" | NULL
+  "2" | "20" | "10"
+> set timestamp=unix_timestamp('2020-04-01 00:00:00')
+> replace into t values (1,12,'r')
+> insert into t values (2,99,'q') on duplicate key update a=21
+> insert into t values (3,31,'zz')
+> select *, row_start, row_end from t for system_time all order by id, row_end
+  id | a | b | row_start | row_end
+  "1" | "10" | "x" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "11" | "x" | "2020-02-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "r" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "yy" | "2020-01-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "yy" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "z" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "zz" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> create or replace view v as select * from t
+> select * from v for system_time as of '2020-01-15' order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select * from (select * from t) for system_time as of '2020-01-15' as q order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> with c as (select * from t) select * from c for system_time as of '2020-01-15' order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> create or replace view v2 as select id, a from t for system_time as of '2020-01-15'
+> select * from v2 order by id
+error 1525
+> show create view v2
+error 1525
+> set system_versioning_asof='2020-01-15'
+> select * from t order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select * from v order by id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> select @@system_versioning_asof
+  @@system_versioning_asof
+  "2020-01-15 00:00:00.000000"
+> set system_versioning_asof=default
+> prepare p from 'select * from t for system_time as of ? where id=?'
+> set @a='2020-01-15', @b=1
+> execute p using @a,@b
+  id | a | b
+  "1" | "10" | "x"
+> delete history from t before system_time '2020-02-15'
+> select row_count()
+  row_count()
+  "1"
+> select *, row_start, row_end from t for system_time all order by id, row_end
+  id | a | b | row_start | row_end
+  "1" | "11" | "x" | "2020-02-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "r" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "yy" | "2020-01-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "yy" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "z" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "zz" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> delete history from t
+> select *, row_start, row_end from t for system_time all order by id, row_end
+  id | a | b | row_start | row_end
+  "1" | "12" | "r" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "21" | "yy" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "31" | "zz" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> truncate table t
+error 4137
+> alter table t add column c int
+error 4119
+> set system_versioning_alter_history=keep
+> alter table t add column c int default 5
+> select * from t order by id
+  id | a | b | c
+  "1" | "12" | "r" | "5"
+  "2" | "21" | "yy" | "5"
+  "3" | "31" | "zz" | "5"
+> alter table t drop system versioning
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL WITHOUT SYSTEM VERSIONING,\n  `c` int(11) DEFAULT 5,\n  PRIMARY KEY (`id`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t drop system versioning
+error 4124
+> alter table t add system versioning
+> alter table t add system versioning
+error 4135
+> select id, row_start, row_end from t order by id
+  id | row_start | row_end
+  "1" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> select * from t for system_time as of transaction 1
+error 4111
+> create or replace table n (a int)
+> select * from n for system_time all
+error 4124
+> create temporary table tt (a int) with system versioning
+error 4137
+> create or replace table e (id int, s timestamp(6) generated always as row start, e timestamp(6) generated always as row end, period for system_time(s,e), primary key(id,e), unique key(id)) with system versioning
+> show create table e
+  Table | Create Table
+  "e" | "CREATE TABLE `e` (\n  `id` int(11) NOT NULL,\n  `s` timestamp(6) GENERATED ALWAYS AS ROW START,\n  `e` timestamp(6) GENERATED ALWAYS AS ROW END,\n  PRIMARY KEY (`id`,`e`),\n  UNIQUE KEY `id` (`id`,`e`),\n  PERIOD FOR SYSTEM_TIME (`s`, `e`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> desc e
+  Field | Type | Null | Key | Default | Extra
+  "id" | "int(11)" | "NO" | "PRI" | NULL | ""
+  "s" | "timestamp(6)" | "NO" | "" | NULL | "STORED GENERATED"
+  "e" | "timestamp(6)" | "NO" | "PRI" | NULL | "STORED GENERATED"
+> insert into e (id) values (1)
+> select * from e
+  id | s | e
+  "1" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> update e set s='2001-01-01'
+error 1906
+> insert into e values (2,default,default)
+> insert into e values (3,'2001-01-01',default)
+error 1906
+> select table_name, table_type from information_schema.tables where table_schema=database() order by 1
+  table_name | table_type
+  "e" | "SYSTEM VERSIONED"
+  "n" | "BASE TABLE"
+  "t" | "SYSTEM VERSIONED"
+  "v" | "VIEW"
+  "v2" | "VIEW"
+> select column_name, extra, is_generated, generation_expression, is_system_time_period_start, is_system_time_period_end from information_schema.columns where table_schema=database() order by table_name, ordinal_position
+  column_name | extra | is_generated | generation_expression | is_system_time_period_start | is_system_time_period_end
+  "id" | "" | "NEVER" | NULL | "NO" | "NO"
+  "s" | "STORED GENERATED" | "ALWAYS" | "ROW START" | "YES" | "NO"
+  "e" | "STORED GENERATED" | "ALWAYS" | "ROW END" | "NO" | "YES"
+  "a" | "" | "NEVER" | NULL | "NO" | "NO"
+  "id" | "" | "NEVER" | NULL | "NO" | "NO"
+  "a" | "" | "NEVER" | NULL | "NO" | "NO"
+  "b" | "WITHOUT SYSTEM VERSIONING" | "NEVER" | NULL | "NO" | "NO"
+  "c" | "" | "NEVER" | NULL | "NO" | "NO"
+  "id" | "" | "NEVER" | NULL | "NO" | "NO"
+  "a" | "" | "NEVER" | NULL | "NO" | "NO"
+  "b" | "" | "NEVER" | NULL | "NO" | "NO"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t (id int primary key, a int) with system versioning
+> create or replace view v1 as select * from t for system_time all
+> show create view v1
+  View | Create View | character_set_client | collation_connection
+  "v1" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v1` AS select `t`.`id` AS `id`,`t`.`a` AS `a` from `t` FOR SYSTEM_TIME ALL" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> create or replace view v2 as select x.id from t for system_time as of timestamp '2020-01-01 00:00:00' x
+> show create view v2
+  View | Create View | character_set_client | collation_connection
+  "v2" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v2` AS select `x`.`id` AS `id` from `t` FOR SYSTEM_TIME AS OF TIMESTAMP TIMESTAMP'2020-01-01 00:00:00' `x`" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> create or replace view v3 as select x.id from t for system_time as of now() as x join t y on x.id=y.id
+> show create view v3
+  View | Create View | character_set_client | collation_connection
+  "v3" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v3` AS select `x`.`id` AS `id` from (`t` FOR SYSTEM_TIME AS OF TIMESTAMP current_timestamp(6) `x` join `t` `y` on(`x`.`id` = `y`.`id`))" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> select * from v1
+  id | a
+> select * from v2
+  id
+> select * from v3
+  id
+> select view_definition from information_schema.views where table_schema=database() order by table_name
+  view_definition
+  "select `fundb_script`.`t`.`id` AS `id`,`fundb_script`.`t`.`a` AS `a`,`fundb_script`.`t`.`b` AS `b` from `fundb_script`.`t`"
+  "select `fundb_script`.`t`.`id` AS `id`,`fundb_script`.`t`.`a` AS `a` from `fundb_script`.`t` FOR SYSTEM_TIME ALL"
+  "select `x`.`id` AS `id` from `fundb_script`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP TIMESTAMP'2020-01-01 00:00:00' `x`"
+  "select `x`.`id` AS `id` from (`fundb_script`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP current_timestamp(6) `x` join `fundb_script`.`t` `y` on(`x`.`id` = `y`.`id`))"
+> create or replace table n (id int)
+> create or replace view nv as select * from n
+> select * from nv for system_time all
+error 4124
+> select * from nv for system_time all q
+error 4124
+> select * from (select * from n) for system_time all q
+error 4124
+> select * from (select * from t for system_time all) for system_time as of now() q
+error 4124
+> select * from t for system_time all for update
+error 1099
+> update t for system_time all set a=1
+error 1099
+> update t, (select * from t for system_time all) q set t.a=1
+> delete from t for system_time all
+error 1064
+> create or replace table x1 (id int primary key, a int invisible, b int without system versioning invisible comment 'q') with system versioning comment 'zz'
+> show create table x1
+  Table | Create Table
+  "x1" | "CREATE TABLE `x1` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL INVISIBLE,\n  `b` int(11) DEFAULT NULL WITHOUT SYSTEM VERSIONING INVISIBLE COMMENT 'q',\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci COMMENT='zz' WITH SYSTEM VERSIONING"
+> show full columns from x1
+  Field | Type | Collation | Null | Key | Default | Extra | Privileges | Comment
+  "id" | "int(11)" | NULL | "NO" | "PRI" | NULL | "" | "select,insert,update,references" | ""
+  "a" | "int(11)" | NULL | "YES" | "" | NULL | "INVISIBLE" | "select,insert,update,references" | ""
+  "b" | "int(11)" | NULL | "YES" | "" | NULL | "INVISIBLE, WITHOUT SYSTEM VERSIONING" | "select,insert,update,references" | "q"
+> create or replace table x2 (s timestamp(6) generated always as row start invisible comment 'st', e timestamp(6) as row end, id int primary key, period for system_time(s,e)) with system versioning
+> show create table x2
+  Table | Create Table
+  "x2" | "CREATE TABLE `x2` (\n  `s` timestamp(6) GENERATED ALWAYS AS ROW START INVISIBLE COMMENT 'st',\n  `e` timestamp(6) GENERATED ALWAYS AS ROW END,\n  `id` int(11) NOT NULL,\n  PRIMARY KEY (`id`,`e`),\n  PERIOD FOR SYSTEM_TIME (`s`, `e`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> insert into x2 values (1)
+error 1136
+> insert into x2(id) values (2)
+> alter table x2 drop system versioning
+error 4125
+> show create table x2
+  Table | Create Table
+  "x2" | "CREATE TABLE `x2` (\n  `s` timestamp(6) GENERATED ALWAYS AS ROW START INVISIBLE COMMENT 'st',\n  `e` timestamp(6) GENERATED ALWAYS AS ROW END,\n  `id` int(11) NOT NULL,\n  PRIMARY KEY (`id`,`e`),\n  PERIOD FOR SYSTEM_TIME (`s`, `e`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> alter table x2 drop column s, drop column e, drop system versioning, drop period for system_time
+error 4119
+> alter table x2 drop period for system_time
+error 4125
+> show create table x2
+  Table | Create Table
+  "x2" | "CREATE TABLE `x2` (\n  `s` timestamp(6) GENERATED ALWAYS AS ROW START INVISIBLE COMMENT 'st',\n  `e` timestamp(6) GENERATED ALWAYS AS ROW END,\n  `id` int(11) NOT NULL,\n  PRIMARY KEY (`id`,`e`),\n  PERIOD FOR SYSTEM_TIME (`s`, `e`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create or replace table x3 (a int with system versioning, b int)
+> show create table x3
+  Table | Create Table
+  "x3" | "CREATE TABLE `x3` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL WITHOUT SYSTEM VERSIONING\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create or replace table x4 (a int without system versioning, b int)
+> show create table x4
+  Table | Create Table
+  "x4" | "CREATE TABLE `x4` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table x3 drop column row_start
+error 4119
+> create or replace table x5 (a int without system versioning) with system versioning
+error 4123
+> create or replace table x6 (a int, row_start int) with system versioning
+error 1060
+> create or replace table x7 (a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e))
+error 4125
+> create or replace table x7 (a int, s timestamp(6) as row start, period for system_time(s,e)) with system versioning
+error 4123
+> create or replace table x7 (a int, s timestamp(6) as row start, e timestamp(6) as row end) with system versioning
+error 4125
+> create or replace table x7 (a int, s timestamp as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+error 4110
+> create or replace table x7 (a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(e,s)) with system versioning
+error 4126
+> create or replace table x7 (a int, s timestamp(6) as row start, s2 timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+error 4134
+> create or replace table x7 (a int, period for system_time(s,e)) with system versioning
+error 4125
+> create or replace table x8 like t
+> show create table x8
+  Table | Create Table
+  "x8" | "CREATE TABLE `x8` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create temporary table x9 like t
+> create or replace table y1 with system versioning as select 1 as a
+> select a from y1 for system_time all
+  a
+  "1"
+> create or replace table y2 as select * from t for system_time all
+> show create table y2
+  Table | Create Table
+  "y2" | "CREATE TABLE `y2` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create or replace table y3 as select *, row_start from t
+> show create table y3
+  Table | Create Table
+  "y3" | "CREATE TABLE `y3` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  `row_start` timestamp(6) NOT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create or replace table y3 (a int) with system versioning
+> show tables
+  Tables_in_test
+  "x9"
+  "e"
+  "n"
+  "nv"
+  "t"
+  "v"
+  "v1"
+  "v2"
+  "v3"
+  "x1"
+  "x2"
+  "x3"
+  "x4"
+  "x8"
+  "y1"
+  "y2"
+  "y3"
+> show full tables like 'x%'
+  Tables_in_test (x%) | Table_type
+  "x9" | "TEMPORARY TABLE"
+  "x1" | "BASE TABLE"
+  "x2" | "BASE TABLE"
+  "x3" | "BASE TABLE"
+  "x4" | "BASE TABLE"
+  "x8" | "BASE TABLE"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t (id int primary key, a int) with system versioning
+> insert into t values (1,1)
+> select * from t for system_time as of now()
+  id | a
+  "1" | "1"
+> select * from t for system_time from now() - interval 1 day to now()
+  id | a
+  "1" | "1"
+> create or replace view v3 as select x.id from t for system_time as of now()+interval 1 second as x
+> show create view v3
+  View | Create View | character_set_client | collation_connection
+  "v3" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v3` AS select `x`.`id` AS `id` from `t` FOR SYSTEM_TIME AS OF TIMESTAMP current_timestamp() + interval 1 second `x`" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"
+> select * from t for system_time as of curdate()
+  id | a
+> select * from t for system_time as of 20200101
+  id | a
+> select * from t for system_time as of a
+error 4079
+> select * from t for system_time as of rand()
+error 4079
+> select * from t for system_time as of @x
+  id | a
+> set @x=now(6)
+> select * from t for system_time as of @x
+  id | a
+  "1" | "1"
+> select * from t for system_time as of '2020-13-01'
+  id | a
+> show warnings
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect datetime value: '2020-13-01'"
+  "Warning" | "1292" | "Truncated incorrect datetime value: '2020-13-01'"
+> select * from t for system_time from '2020-13-01' to now()
+  id | a
+  "1" | "1"
+> select * from t for system_time as of null
+  id | a
+> select * from t for system_time as of 'abc'
+  id | a
+> select 1 from t a where exists (select 1 from t for system_time as of a.a b)
+error 4079
+> create procedure p1(x datetime(6)) begin select * from t for system_time as of x; select * from t for system_time all where id=1; end
+> call p1(now(6))
+  id | a
+  "1" | "1"
+> select * from t for system_time as of timestamp now(6)
+  id | a
+  "1" | "1"
+> select * from t for system_time as of timestamp'2030-01-01 00:00:00'
+  id | a
+  "1" | "1"
+> select * from t for system_time as of timestamp('2030-01-01 00:00:00')
+  id | a
+  "1" | "1"
+> select * from t for system_time all use index(primary)
+  id | a
+  "1" | "1"
+> select * from t for system_time all as t1 use index(primary), t as t2 where t1.id=t2.id
+  id | a | id | a
+  "1" | "1" | "1" | "1"
+> select t.a from t for system_time all natural join t as r
+  a
+  "1"
+> delete from t for system_time as of now()
+error 1064
+> select * from t for system_time as of now() for update
+error 1099
+> select * from t for system_time all lock in share mode
+  id | a
+  "1" | "1"
+> insert into t select id+1,a from t for system_time all
+> select a,count(*) from t for system_time all group by a
+  a | count(*)
+  "1" | "2"
+> lock tables t read
+> select a from t for system_time all
+  a
+  "1"
+  "1"
+> unlock tables
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t (id int primary key, a int) with system versioning
+> insert into t values (1,1)
+> create or replace table ex (id int primary key, a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> set system_versioning_alter_history=keep
+> alter table ex drop system versioning, drop column s, drop column e, drop period for system_time
+> show create table ex
+  Table | Create Table
+  "ex" | "CREATE TABLE `ex` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table ex add column s timestamp(6) as row start, add column e timestamp(6) as row end, add period for system_time(s,e), add system versioning
+> show create table ex
+  Table | Create Table
+  "ex" | "CREATE TABLE `ex` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  `s` timestamp(6) GENERATED ALWAYS AS ROW START,\n  `e` timestamp(6) GENERATED ALWAYS AS ROW END,\n  PRIMARY KEY (`id`,`e`),\n  PERIOD FOR SYSTEM_TIME (`s`, `e`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> insert into ex(id,a) values (5,5),(6,6)
+> update ex set a=a+1
+> select id,a,e>now(6) from ex for system_time all order by id,a
+  id | a | e>now(6)
+  "5" | "5" | "0"
+  "5" | "6" | "1"
+  "6" | "6" | "0"
+  "6" | "7" | "1"
+> alter table ex drop system versioning, drop column s, drop column e
+> show create table ex
+  Table | Create Table
+  "ex" | "CREATE TABLE `ex` (\n  `id` int(11) NOT NULL,\n  `a` int(11) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table ex add column s timestamp(6) as row start, add column e timestamp(6) as row end, add period for system_time(s,e)
+error 4124
+> alter table ex add system versioning
+> alter table ex add column z int, add system versioning
+error 4135
+> alter table ex drop column id
+> alter table ex drop system versioning, add column zz int
+> show create table ex
+  Table | Create Table
+  "ex" | "CREATE TABLE `ex` (\n  `a` int(11) DEFAULT NULL,\n  `zz` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table t change id id2 int
+> alter table t add column b int after id2, modify a bigint, add index (a)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `id2` int(11) NOT NULL,\n  `b` int(11) DEFAULT NULL,\n  `a` bigint(20) DEFAULT NULL,\n  PRIMARY KEY (`id2`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> update t set a=5
+> select * from t for system_time all order by a
+  id2 | b | a
+  "1" | NULL | "1"
+  "1" | NULL | "5"
+> alter table t drop primary key
+> select * from t for system_time all order by a
+  id2 | b | a
+  "1" | NULL | "1"
+  "1" | NULL | "5"
+> update t set a=6
+> delete from t
+> select * from t for system_time all order by a
+  id2 | b | a
+  "1" | NULL | "1"
+  "1" | NULL | "5"
+  "1" | NULL | "6"
+> alter table t add primary key(id2)
+> alter table t drop column a
+> select * from t for system_time all order by b
+  id2 | b
+  "1" | NULL
+  "1" | NULL
+  "1" | NULL
+> alter table t drop index a
+error 1091
+> create index bi on t (b)
+> select id2 from t for system_time all where b is null
+  id2
+  "1"
+  "1"
+  "1"
+> alter table t rename to t2, add column q int default 4
+> select * from t2 for system_time all order by b
+  id2 | b | q
+  "1" | NULL | "4"
+  "1" | NULL | "4"
+  "1" | NULL | "4"
+> alter table t2 engine=innodb
+> alter table t2 force
+> alter table t2 convert to character set utf8mb4
+> rename table t2 to t3
+> select count(*) from t3 for system_time all
+  count(*)
+  "3"
+> create or replace table h (id int primary key, a int) with system versioning
+> set system_versioning_insert_history=1
+> insert into h (id,a,row_start,row_end) values (1,1,'2020-01-01','2020-02-01'),(1,2,'2020-02-01','2020-03-01'),(1,3,'2020-03-01','2106-02-07 06:28:15.999999')
+> insert into h (id,a,row_start,row_end) values (1,1,'2020-01-01','2020-02-01')
+error 1062
+> insert into h (id,a,row_start,row_end) values (1,1,'2020-03-01','2020-02-01')
+error 4112
+> insert into h (id,a,row_start) values (2,1,'2020-03-01')
+> insert into h (id,a,row_end) values (3,1,'2020-03-01')
+error 4112
+> insert into h (id,a,row_end) values (4,1,default)
+> insert ignore into h (id,a,row_start,row_end) values (1,9,'2020-01-01','2020-02-01')
+> replace into h (id,a,row_start,row_end) values (1,9,'2020-01-01','2020-02-01')
+error 1054
+> insert into h (id,a) values (5,5)
+> insert into h (id,a,row_start,row_end) select id+10,a,row_start,row_end from h for system_time all
+> select id,a,if(row_start<'2021-01-01',row_start,'x') s,if(row_end<'2021-01-01' or row_end>'2100-01-01',row_end,'x') e from h for system_time all order by id,a
+  id | a | s | e
+  "1" | "1" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "2" | "2020-02-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "1" | "3" | "2020-03-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "1" | "2020-03-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "4" | "1" | "x" | "2106-02-07 06:28:15.999999"
+  "5" | "5" | "x" | "2106-02-07 06:28:15.999999"
+  "11" | "1" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "11" | "2" | "2020-02-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "11" | "3" | "2020-03-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "12" | "1" | "2020-03-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "14" | "1" | "x" | "2106-02-07 06:28:15.999999"
+  "15" | "5" | "x" | "2106-02-07 06:28:15.999999"
+> update h set row_start='2020-01-01'
+error 1054
+> set system_versioning_insert_history=0
+> insert into h (id,a,row_start,row_end) values (7,1,'2020-01-01','2020-02-01')
+error 1054
+> set sql_mode=''
+> create or replace table ee (id int primary key, a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> insert into ee values (1,1,'2020-01-01','2020-02-01'),(2,2,default,default)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1906" | "The value specified for generated column 's' in table 'ee' has been ignored"
+  "Warning" | "1906" | "The value specified for generated column 'e' in table 'ee' has been ignored"
+> update ee set s='2020-01-01',a=3
+> show warnings
+  Level | Code | Message
+  "Warning" | "1906" | "The value specified for generated column 's' in table 'ee' has been ignored"
+  "Warning" | "1906" | "The value specified for generated column 's' in table 'ee' has been ignored"
+> select id,a,s>'2021-01-01' from ee
+  id | a | s>'2021-01-01'
+  "1" | "3" | "1"
+  "2" | "3" | "1"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table h (id int primary key, a int) with system versioning
+> insert into h(id,a) values (1,1)
+> select row_start is null, row_end from h
+  row_start is null | row_end
+  "0" | "2106-02-07 06:28:15.999999"
+> select id, row_start is null from h
+  id | row_start is null
+  "1" | "0"
+> select id, row_start is null from h for system_time all
+  id | row_start is null
+  "1" | "0"
+> set system_versioning_insert_history=1
+> insert into h (id,a,row_end) values (4,1,default)
+> select id, row_start is null from h
+  id | row_start is null
+  "1" | "0"
+  "4" | "0"
+> insert into h (id,a,row_start) values (2,1,'2020-03-01')
+> select id, row_start is null from h
+  id | row_start is null
+  "1" | "0"
+  "2" | "0"
+  "4" | "0"
+> insert into h (zz) values (1)
+error 1054
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t1 (id int primary key, a text, v text as (concat('v-', a)) virtual, key (v(10))) with system versioning
+> set timestamp= unix_timestamp('2001-01-01 00:00:00')
+> insert t1 (id, a) values (1, 'one')
+> delete from t1
+> select *, row_start,row_end from t1 for system_time all
+  id | a | v | row_start | row_end
+  "1" | "one" | "v-one" | "2001-01-01 00:00:00.000000" | "2001-01-01 00:00:00.000000"
+> insert t1 (id, a) values (1, 'two')
+> select *, row_start,row_end from t1 for system_time all
+  id | a | v | row_start | row_end
+  "1" | "one" | "v-one" | "2001-01-01 00:00:00.000000" | "2001-01-01 00:00:00.000000"
+  "1" | "two" | "v-two" | "2001-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> delete from t1
+> select *, row_start,row_end from t1 for system_time all
+  id | a | v | row_start | row_end
+  "1" | "one" | "v-one" | "2001-01-01 00:00:00.000000" | "2001-01-01 00:00:00.000000"
+> set timestamp= default
+> create or replace table t (a int) with system versioning
+> insert into t values (0), (1)
+> delete from t where a = 0
+> alter table t add check (a > 1)
+error 4025
+> alter table t add check (a > 0)
+> insert into t values (0)
+error 4025
+> set system_versioning_alter_history=keep
+> alter table t add check (a > 0)
+> insert into t values (0)
+error 4025
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` > 0),\n  CONSTRAINT `CONSTRAINT_2` CHECK (`a` > 0)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create or replace table emp(id int primary key, name varchar(10)) with system versioning
+> create or replace table addr(id int primary key, ad varchar(10)) with system versioning
+> insert into emp values (1,'a')
+> insert into addr values (1,'x')
+> select * from emp natural join addr
+  id | name | ad
+  "1" | "a" | "x"
+> select * from emp join addr using(id)
+  id | name | ad
+  "1" | "a" | "x"
+> select * from emp natural join addr for system_time all
+  id | name | ad
+  "1" | "a" | "x"
+> create or replace table t (a int) with system versioning
+> insert into t values (1), (2), (3)
+> delete from t where a<3
+> create or replace table t1 (x int) with system versioning
+> alter table t1 drop column `row_start`, drop column `row_end`, drop period for system_time, drop system versioning
+error 1091
+> alter table t1 drop period for system_time
+error 1091
+> alter table t1 drop column `row_start`, drop column `row_end`, drop system versioning
+error 1091
+> create or replace table t (a int) with system versioning
+> alter table t change column a a int without system versioning
+error 4123
+> alter table t change column a a int without system versioning, add b int
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL WITHOUT SYSTEM VERSIONING,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> alter table t change b b int without system versioning
+error 4123
+> alter table t modify a int with system versioning, change b b int without system versioning
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL WITHOUT SYSTEM VERSIONING\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create or replace table t1 (a int, b int primary key) with system versioning
+> insert into t1 values (1,2)
+> delete from t1
+> alter table t1 drop column b
+> show create table t1
+  Table | Create Table
+  "t1" | "CREATE TABLE `t1` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci WITH SYSTEM VERSIONING"
+> create or replace table t1 (a int, b int primary key, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> alter table t1 drop column b
+error 1072
+> alter table t1 modify s timestamp(6) as row start
+error 4134
+> alter table t1 add period for system_time(s,e)
+error 4135
+> create or replace table t (a int)
+> alter table t drop period for system_time
+error 4124
+> alter table t modify a int without system versioning
+error 4124
+> create or replace table t1 (a int) with system versioning
+> create temporary table tt1 like t1
+> show create table tt1
+  Table | Create Table
+  "tt1" | "CREATE TEMPORARY TABLE `tt1` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> create or replace table t3 (id int primary key, index(row_start)) with system versioning
+error 1072
+> create or replace table t3 (id int, primary key(id, row_end, row_end)) with system versioning
+error 1072
+> set system_versioning_alter_history=error
+> create or replace table t (a int not null) with system versioning
+> alter table t add primary key (a)
+error 4119
+> alter table t add unique key (a)
+error 4119
+> alter table t add key (a)
+> alter table t engine innodb
+> alter table t engine=innodb
+> alter table t comment 'x'
+> alter table t drop key a
+> alter table t rename column a to b
+> alter table t alter a set default 5
+error 1054
+> alter table t add z int
+error 4119
+> alter table t rename to tz
+> rename table tz to t
+> alter table t convert to character set latin1
+> alter table t auto_increment=5
+> alter table t algorithm=inplace
+> alter table t force
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table a(id int, h int invisible)
+> create or replace table b(id int, h int invisible)
+> insert into a(id,h) values (1,1),(2,2)
+> insert into b(id,h) values (1,1),(2,3)
+> select * from a natural join b
+  id
+  "1"
+  "2"
+> select * from a join b using(id,h)
+  id
+  "1"
+> create or replace table c(id int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> create or replace table d(id int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> insert into c(id) values (1)
+> insert into d(id) values (1)
+> select id from c natural join d
+  id
+> create or replace table f(id int) with system versioning
+> create or replace table g(id int) with system versioning
+> insert into f(id) values (1)
+> insert into g(id) values (1)
+> select id from f join g using(id,row_start)
+  id
+> select id from f join g using(id,row_end)
+  id
+  "1"
+> select * from (select id,row_end from f) x natural join g
+  id | row_end
+  "1" | "2106-02-07 06:28:15.999999"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t (a int, row_start timestamp(6) as row start invisible, row_end timestamp(6) as row end invisible, period for system_time (row_start, row_end)) with system versioning
+> insert into t values (1), (2)
+> update t set a=11 where a=1
+> set @ts1=now(6)
+> update t set a=22 where a=2
+> select * from t for system_time all order by a
+  a
+  "1"
+  "2"
+  "11"
+  "22"
+> delete history from t before system_time timestamp @ts1
+> select * from t for system_time all order by a
+  a
+  "2"
+  "11"
+  "22"
+> prepare stmt from 'delete history from t'
+> execute stmt
+> drop prepare stmt
+> select * from t for system_time all order by a
+  a
+  "11"
+  "22"
+> create or replace table t1 (i int, s timestamp(6) as row start, e timestamp(6) as row end, c varchar(8), period for system_time(s, e)) with system versioning
+> insert into t1 values (1, null, null, 'foo')
+> insert into t1 values (1, default, default, 'foo2')
+> insert into t1(i,s) values (1, null)
+> select i,c,s>'2020-01-01',e from t1
+  i | c | s>'2020-01-01' | e
+  "1" | "foo" | "1" | "2106-02-07 06:28:15.999999"
+  "1" | "foo2" | "1" | "2106-02-07 06:28:15.999999"
+  "1" | NULL | "1" | "2106-02-07 06:28:15.999999"
+> set time_zone='+00:00'
+> create or replace table t (a int, b int as (a+1), s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> insert into t values (1,1, '2022-01-01','2023-01-01'),(2,2, '2022-02-02','2023-02-02')
+error 1906
+> show warnings
+  Level | Code | Message
+  "Error" | "1906" | "The value specified for generated column 'b' in table 't' has been ignored"
+> insert into t (a) values (3),(4)
+> show warnings
+  Level | Code | Message
+> set sql_mode=default, timestamp=default
+> create or replace table t1 (a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> set system_versioning_insert_history=on
+> set timestamp=unix_timestamp('2010-10-10 10:10:10')
+> insert t1 (a,s,e) values (1,'2020-01-01',default),(3,default,'2020-03-03')
+> insert t1 (a,s,e) values (1,'2020-01-01',default)
+> insert t1 (a,s,e) values (3,default,'2020-03-03')
+> insert t1 (a,s,e) values (3,'2020-01-01',null),(4,null,'2020-01-01'),(4,null,null)
+error 4112
+> set timestamp=default
+> select * from t1 for system_time all order by a,s,e
+  a | s | e
+  "1" | "2020-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "1" | "2020-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "2010-10-10 10:10:10.000000" | "2020-03-03 00:00:00.000000"
+  "3" | "2010-10-10 10:10:10.000000" | "2020-03-03 00:00:00.000000"
+> create or replace table t1 (x int) with system versioning
+> create or replace table t2 (y int)
+> insert into t1 values (1)
+> insert into t2 values (1)
+> set system_versioning_asof= '1970-01-02 00:00:00'
+> select * from t1
+  x
+> delete t1, t2 from t1 join t2 where t1.x = t2.y
+> select * from t1 for system_time as of timestamp now(6)
+  x
+> insert into t1 values (1)
+> insert into t2 values (1)
+> update t1, t2 set x= 2, y= 2 where x = y
+> select * from t1 for system_time as of timestamp now(6)
+  x
+  "2"
+> replace t2 select x + 1 from t1
+> select * from t2
+  y
+  "2"
+  "3"
+> insert t2 select x + 2 from t1
+> select * from t2
+  y
+  "2"
+  "3"
+  "4"
+> insert t2 select x + 2 from (select x from t1) q
+> insert t2 values ((select count(*) from t1))
+> update t2 set y=100+(select count(*) from t1)
+> create or replace table t5 as select * from t1
+> select * from t5
+  x
+  "2"
+> select * from t2
+  y
+  "101"
+  "101"
+  "101"
+  "101"
+  "101"
+> create or replace view vw as select * from t1
+> select * from vw
+  x
+> insert into t2 select * from vw
+> set system_versioning_asof= '1991-11-11 11:11:11.1111119'
+> show variables like 'system_versioning_asof'
+  Variable_name | Value
+  "system_versioning_asof" | "1991-11-11 11:11:11.111111"
+> set time_zone='+03:00'
+> show variables like 'system_versioning_asof'
+  Variable_name | Value
+  "system_versioning_asof" | "1991-11-11 14:11:11.111111"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t1 (a int, s timestamp(6) as row start, e timestamp(6) as row end, period for system_time(s,e)) with system versioning
+> set system_versioning_insert_history=on
+> set timestamp=unix_timestamp('2010-10-10 10:10:10')
+> insert t1 (a,s,e) values (1,'2020-01-01',default)
+> insert t1 (a,s,e) values (3,default,'2020-03-03')
+> insert t1 (a,s,e) values (3,'2020-01-01',null)
+error 4112
+> insert t1 (a,s,e) values (4,null,'2020-01-01')
+> insert t1 (a,s,e) values (4,null,null)
+error 4112
+> insert t1 (a) values (4)
+> select * from t1 for system_time all order by a,s,e
+  a | s | e
+  "1" | "2020-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "2010-10-10 10:10:10.000000" | "2020-03-03 00:00:00.000000"
+  "4" | "2010-10-10 10:10:10.000000" | "2020-01-01 00:00:00.000000"
+  "4" | "2010-10-10 10:10:10.000000" | "2106-02-07 06:28:15.999999"
+> set system_versioning_alter_history=keep
+> alter table t1 change column s asdf timestamp(6)
+error 4130
+> alter table t1 change column s asdf timestamp(6) as row start
+error 4134
+> alter table t1 modify s bigint unsigned
+error 4130
+> alter table t1 change column a s2 int
+> create or replace table g(a int, b int as (a+1))
+> insert into g values (1,2)
+error 1906
+> insert into g values (1,null)
+> insert into g values (1,default)
+> insert into g select 1,2
+error 1906
+> update g set b=5
+error 1906
+> set sql_mode=''
+> insert into g values (1,2)
+> insert into g select 1,2
+> update g set b=5
+> show warnings
+  Level | Code | Message
+  "Warning" | "1906" | "The value specified for generated column 'b' in table 'g' has been ignored"
+  "Warning" | "1906" | "The value specified for generated column 'b' in table 'g' has been ignored"
+  "Warning" | "1906" | "The value specified for generated column 'b' in table 'g' has been ignored"
+  "Warning" | "1906" | "The value specified for generated column 'b' in table 'g' has been ignored"
+> select * from g
+  a | b
+  "1" | "2"
+  "1" | "2"
+  "1" | "2"
+  "1" | "2"
+> set timestamp=default
+> set system_versioning_asof=default
+> set time_zone='+00:00'
+> set system_versioning_insert_history=0
+> set sql_mode=default
+> set system_versioning_alter_history=error
+> create or replace table t (a int primary key, f text) with system versioning
+> insert into t values (1,'apple pie'),(2,'pear')
+> update t set f='orange' where a=1
+> set system_versioning_alter_history=keep
+> alter table t add fulltext key(f)
+> select * from t where match(f) against('orange')
+  a | f
+  "1" | "orange"
+> select * from t for system_time all where match(f) against('apple')
+  a | f
+> update t set f='banana' where a=1
+> delete from t where a=2
+> select a,f from t for system_time all order by a,f
+  a | f
+  "1" | "apple pie"
+  "1" | "banana"
+  "1" | "orange"
+  "2" | "pear"
+> alter table t drop key f

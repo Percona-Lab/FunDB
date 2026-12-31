@@ -460,6 +460,8 @@ type Batch struct {
 	// tells whether one is taken.
 	Later bool
 	later []laterCheck
+	// Given tells that rows come with the time of their version, and past ones by themselves.
+	Given bool
 
 	// For versioned tables: the time of the statement, when rows ended that it has changed,
 	// by their keys, and which tables have no past rows.
@@ -721,7 +723,7 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		return err
 	}
 	ok, nk := tab.RowKey(old), tab.RowKey(row)
-	if tab.past != nil {
+	if tab.past != nil && !b.Given {
 		if err := b.renewVersion(tab, old, row, nk, !bytes.Equal(ok, nk)); err != nil {
 			return err
 		}
@@ -760,7 +762,7 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 
 // Delete removes a row and its index entries.
 func (b *Batch) Delete(tab *Table, row Row) {
-	if tab.past != nil {
+	if tab.past != nil && !b.Given {
 		b.end(tab, row)
 	}
 	b.remove(tab, row)
