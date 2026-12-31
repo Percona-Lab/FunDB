@@ -165,6 +165,9 @@ func (p *spParser) orReplace() *custom {
 	default:
 		p.syntax()
 	}
+	if kind == eventKind && p.at(1).is("IF") {
+		p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
+	}
 	own.i, p.i = 0, 0
 	for p.at(1).at < begin {
 		p.i++

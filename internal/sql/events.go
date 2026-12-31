@@ -132,9 +132,10 @@ type eventClauses struct {
 	comment                 *string
 	body                    string
 	schema, name            string // for RENAME TO
+	refused                 error  // when it is executed, which a stored program may never do
 }
 
-func (p *spParser) eventExpr(stop ...string) string {
+func (p *spParser) eventExpr(x *eventClauses, stop ...string) string {
 	start, depth := p.peek().at, 0
 	for ; ; p.i++ {
 		t := p.peek()
@@ -151,8 +152,15 @@ func (p *spParser) eventExpr(stop ...string) string {
 	if text == "" {
 		p.syntax()
 	}
-	if _, err := p.s.parseSQL("SELECT " + text); err != nil {
+	nodes, err := p.s.parseSQL("SELECT " + text)
+	if err != nil {
 		p.fail(syntaxError(p.text[start:]))
+	}
+	c := &collector{}
+	if nodes[0].Accept(c); c.tables && p.s.maria() {
+		x.refused = mysql.NewError(1970, "CREATE/ALTER EVENT does not support subqueries or stored functions")
+	} else if c.tables {
+		x.refused = mysql.NewError(mysql.ER_NOT_SUPPORTED_YET, "This version of MySQL doesn't yet support 'Event schedule expressions which contain subqueries or stored function calls'")
 	}
 	return text
 }
@@ -167,10 +175,10 @@ func (p *spParser) eventClauses(create bool) (x eventClauses) {
 	}
 	if p.accept("ON", "SCHEDULE") {
 		if p.accept("AT") {
-			x.at = p.eventExpr(afterSchedule[1:]...)
+			x.at = p.eventExpr(&x, afterSchedule[1:]...)
 		} else {
 			p.expect("EVERY")
-			x.every = p.eventExpr(append(slices.Collect(maps.Keys(eventUnits)), "MICROSECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND",
+			x.every = p.eventExpr(&x, append(slices.Collect(maps.Keys(eventUnits)), "MICROSECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND",
 				"SQL_TSI_SECOND", "SQL_TSI_MINUTE", "SQL_TSI_HOUR", "SQL_TSI_DAY", "SQL_TSI_WEEK", "SQL_TSI_MONTH", "SQL_TSI_QUARTER", "SQL_TSI_YEAR")...)
 			if x.unit = strings.TrimPrefix(strings.ToUpper(p.next().text), "SQL_TSI_"); strings.HasSuffix(x.unit, "MICROSECOND") {
 				what := "MySQL"
@@ -183,10 +191,10 @@ func (p *spParser) eventClauses(create bool) (x eventClauses) {
 				p.syntax()
 			}
 			if p.accept("STARTS") {
-				x.starts = p.eventExpr(afterSchedule...)
+				x.starts = p.eventExpr(&x, afterSchedule...)
 			}
 			if p.accept("ENDS") {
-				x.ends = p.eventExpr(afterSchedule[1:]...)
+				x.ends = p.eventExpr(&x, afterSchedule[1:]...)
 			}
 		}
 	}
@@ -244,11 +252,15 @@ func (s *Session) eventAt(what, text string) (*time.Time, error) {
 		shown = v.String()
 	}
 	t, valid := asTime(v)
+	last := int64(32536771199) // of MySQL's TIMESTAMP functions, in the year 3001
+	if s.maria() {
+		last = math.MaxUint32
+	}
 	if !valid || !t.IsRealDate() || t.Time().Year() < 1969 {
 		return nil, mysql.NewError(erWrongValue, "Incorrect "+what+" value: '"+shown+"'")
 	}
 	at := s.utc(t).Time().Truncate(time.Second)
-	if at.Unix() < 1 {
+	if at.Unix() < 1 || at.Unix() > last {
 		return nil, mysql.NewError(erWrongValue, "Incorrect "+what+" value: '"+shown+"'")
 	}
 	return &at, nil
@@ -256,6 +268,9 @@ func (s *Session) eventAt(what, text string) (*time.Time, error) {
 
 // applyTo changes the definition of an event. past tells that it can never be due.
 func (x *eventClauses) applyTo(e *store.Event, s *Session, create bool) (past bool, err error) {
+	if x.refused != nil {
+		return false, x.refused
+	}
 	now := s.now().UTC().Truncate(time.Second)
 	if x.preserve != nil {
 		e.Preserve = *x.preserve
@@ -451,6 +466,9 @@ func (s *Session) alterEvent(schema, name, definer string, x *eventClauses) (*my
 			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, x.schema)
 		}
 	}
+	if x.name != "" && c.Event(x.schema, x.name) != nil {
+		return nil, mysql.NewError(erEventExists, "Event '"+x.name+"' already exists")
+	}
 	if err := s.mayDefine(definer); err != nil {
 		return nil, err
 	}
@@ -529,7 +547,7 @@ func eventTime(e *store.Event, t *time.Time) any {
 }
 
 // eventText is CREATE EVENT.
-func eventText(e *store.Event, c store.Compat) string {
+func eventText(e *store.Event, old bool) string {
 	at := func(t *time.Time) string { return "'" + eventTime(e, t).(store.Value).String() + "'" }
 	text := "CREATE " + definerText(e.Definer) + " EVENT " + quoteName(e.Name) + " ON SCHEDULE "
 	if e.At != nil {
@@ -550,7 +568,7 @@ func eventText(e *store.Event, c store.Compat) string {
 	case store.EventDisabled:
 		text += "DISABLE"
 	default:
-		if text += "DISABLE ON REPLICA"; c != store.MySQL97 {
+		if text += "DISABLE ON REPLICA"; old {
 			text = strings.TrimSuffix(text, "REPLICA") + "SLAVE"
 		}
 	}
@@ -558,6 +576,12 @@ func eventText(e *store.Event, c store.Compat) string {
 		text += " COMMENT " + quoteText(e.Comment)
 	}
 	return text + " DO " + e.Body
+}
+
+// oldWords tells whether replicas are to be called slaves.
+func (s *Session) oldWords() bool {
+	words, err := s.systemVar(terminology, false)
+	return s.compat != store.MySQL97 || err == nil && words.S != "NONE"
 }
 
 func (s *Session) showCreateEvent(schema, name string, binary bool) (*mysql.Result, error) {
@@ -573,7 +597,7 @@ func (s *Session) showCreateEvent(schema, name string, binary bool) (*mysql.Resu
 		return nil, mysql.NewError(erNoEvent, "Unknown event '"+name+"'")
 	}
 	l := fixed("Event sql_mode time_zone Create character_set_client collation_connection Database", []store.Row{
-		listed(e.Name, e.Mode, e.Zone, eventText(e, s.compat), charsetName, cmp.Or(e.Collation, collationName), c.Schemas[schema].Collation.String())})
+		listed(e.Name, e.Mode, e.Zone, eventText(e, s.oldWords()), charsetName, cmp.Or(e.Collation, collationName), c.Schemas[schema].Collation.String())})
 	return s.list(l.rename(3, "Create Event").rename(6, "Database Collation"), &ast.ShowStmt{}, nil, binary)
 }
 
@@ -594,7 +618,7 @@ func eventsShown(a *rights, c *store.Catalog, schema string) (out []*store.Event
 // statusOf is what SHOW EVENTS says about whether an event is executed.
 func (s *Session) statusOf(e *store.Event, state *store.EventState) string {
 	switch {
-	case e.Status == store.EventForReplica && s.compat == store.MySQL97:
+	case e.Status == store.EventForReplica && !s.oldWords():
 		return "REPLICA_SIDE_DISABLED"
 	case e.Status == store.EventForReplica:
 		return "SLAVESIDE_DISABLED"

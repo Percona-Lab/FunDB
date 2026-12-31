@@ -184,6 +184,15 @@ error 1422
 > show create event `c 4``x`
   Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
   "c 4`x" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c 4``x` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE ON SLAVE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> set terminology_use_previous = before_8_2_0
+error 1193
+> show create event `c 4``x`
+  Event | sql_mode | time_zone | Create Event | character_set_client | collation_connection | Database Collation
+  "c 4`x" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "SYSTEM" | "CREATE DEFINER=`root`@`%` EVENT `c 4``x` ON SCHEDULE EVERY 5 MINUTE STARTS '2036-01-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE ON SLAVE DO select 1" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "utf8mb4_uca1400_ai_ci"
+> set terminology_use_previous = foo
+error 1193
+> set terminology_use_previous = default
+error 1193
 > create definer=nobody@localhost event c5 on schedule every 1 year starts '2036-01-01' do select 1
 > show warnings
   Level | Code | Message
@@ -271,6 +280,52 @@ error 1543
 > select definer from information_schema.events where event_schema = database() and event_name = 'c1'
   definer
   "root@%"
+> alter event nix rename to e1
+error 1537
+> create event ex on schedule at '9999-01-01' do select 1
+error 1525
+> create event ex on schedule at '3001-01-20' do select 1
+error 1525
+> create event ex on schedule every 1 day starts '2036-01-01' ends '9999-01-01' do select 1
+error 1543
+> create event ex on schedule every (select count(*) from t) day do select 1
+error 1970
+> create function f5() returns int no sql return 5
+> create event ex on schedule every f5() day do select 1
+error 1970
+> create event ex on schedule at now() + interval nofun() day do select 1
+error 1970
+> create function f6() returns int begin show create event e1; return 1; end
+error 1415
+> prepare s1 from 'create event pe on schedule at \'2036-01-01\' do begin select 1; end'
+> execute s1
+> execute s1
+error 1537
+> prepare s2 from 'alter event pe disable'
+> execute s2
+> prepare s3 from 'drop event pe'
+> execute s3
+> execute s3
+error 1539
+> lock tables t write
+> create event ex on schedule at '2036-01-01' do select 1
+error 1192
+> alter event e1 disable
+error 1192
+> drop event e1
+error 1192
+> unlock tables
+> begin work
+> insert into t values (99, 'x')
+> rollback work
+> begin work
+> savepoint a
+> insert into t values (99, 'x')
+> rollback work to savepoint a
+> commit work
+> select count(*) from t
+  count(*)
+  "0"
 > drop event nix
 error 1539
 > drop event if exists nix

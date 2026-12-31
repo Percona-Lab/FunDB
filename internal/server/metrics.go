@@ -187,6 +187,8 @@ func (x *Metrics) serving(p printer) {
 		{"Fundb_conflicts", "fundb_conflicts_total", "Statements that failed with a conflict, error 1213."},
 		{"Fundb_lock_timeouts", "fundb_lock_timeouts_total", "Statements that waited too long for a lock, error 1205."},
 		{"Slow_queries", "fundb_slow_statements_total", "Statements that took longer than long_query_time."},
+		{"Fundb_events", "fundb_events_total", "Executions of events on this server."},
+		{"Fundb_event_errors", "fundb_event_errors_total", "Those that failed."},
 		{"Fundb_retries", "fundb_retries_total", "Statements that ran again by themselves after a conflict."},
 	} {
 		p.print(t[1], "counter", t[2], totals[t[0]]...)

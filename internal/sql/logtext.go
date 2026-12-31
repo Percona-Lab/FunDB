@@ -100,7 +100,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			if d.Event.Zone != "SYSTEM" {
 				zone = d.Event.Zone
 			}
-			add(d.Schema, eventText(d.Event, store.MySQL80), modeNumber(d.Event.Mode))
+			add(d.Schema, eventText(d.Event, true), modeNumber(d.Event.Mode))
 		}
 	case store.TriggerCreated, store.TriggerDropped:
 		collation = d.Trigger.Collation

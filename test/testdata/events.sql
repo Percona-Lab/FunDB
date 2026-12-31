@@ -90,6 +90,10 @@ create event c3 on schedule every 5 minute starts '2036-01-01' disable on slave 
 show warnings
 create event `c 4``x` on schedule every 5 minute starts '2036-01-01' disable on slave do select 1
 show create event `c 4``x`
+set terminology_use_previous = before_8_2_0
+show create event `c 4``x`
+set terminology_use_previous = foo
+set terminology_use_previous = default
 create definer=nobody@localhost event c5 on schedule every 1 year starts '2036-01-01' do select 1
 show warnings
 select definer from information_schema.events where event_schema = database() and event_name = 'c5'
@@ -133,6 +137,37 @@ show warnings
 select definer from information_schema.events where event_schema = database() and event_name = 'c1'
 alter event c1 comment 'b'
 select definer from information_schema.events where event_schema = database() and event_name = 'c1'
+alter event nix rename to e1
+create event ex on schedule at '9999-01-01' do select 1
+create event ex on schedule at '3001-01-20' do select 1
+create event ex on schedule every 1 day starts '2036-01-01' ends '9999-01-01' do select 1
+create event ex on schedule every (select count(*) from t) day do select 1
+create function f5() returns int no sql return 5
+create event ex on schedule every f5() day do select 1
+create event ex on schedule at now() + interval nofun() day do select 1
+create function f6() returns int begin show create event e1; return 1; end
+prepare s1 from 'create event pe on schedule at \'2036-01-01\' do begin select 1; end'
+execute s1
+execute s1
+prepare s2 from 'alter event pe disable'
+execute s2
+prepare s3 from 'drop event pe'
+execute s3
+execute s3
+lock tables t write
+create event ex on schedule at '2036-01-01' do select 1
+alter event e1 disable
+drop event e1
+unlock tables
+begin work
+insert into t values (99, 'x')
+rollback work
+begin work
+savepoint a
+insert into t values (99, 'x')
+rollback work to savepoint a
+commit work
+select count(*) from t
 drop event nix
 drop event if exists nix
 show warnings

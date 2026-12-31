@@ -19,16 +19,16 @@ import (
 // statements that failed with a conflict (error 1213) or while waiting for a
 // lock (1205), and those that ran again on their own after a conflict.
 var counterNames = []string{
-	"Com_alter_db", "Com_alter_procedure", "Com_alter_function", "Com_alter_table", "Com_alter_user", "Com_analyze", "Com_begin", "Com_call_procedure",
-	"Com_change_db", "Com_check", "Com_commit", "Com_create_db", "Com_create_function", "Com_create_index", "Com_create_procedure",
+	"Com_alter_db", "Com_alter_event", "Com_alter_procedure", "Com_alter_function", "Com_alter_table", "Com_alter_user", "Com_analyze", "Com_begin", "Com_call_procedure",
+	"Com_change_db", "Com_check", "Com_commit", "Com_create_db", "Com_create_event", "Com_create_function", "Com_create_index", "Com_create_procedure",
 	"Com_create_role", "Com_create_table", "Com_create_trigger", "Com_create_user", "Com_create_view", "Com_dealloc_sql", "Com_delete",
-	"Com_delete_multi", "Com_do", "Com_drop_db", "Com_drop_function", "Com_drop_index", "Com_drop_procedure", "Com_drop_role",
+	"Com_delete_multi", "Com_do", "Com_drop_db", "Com_drop_event", "Com_drop_function", "Com_drop_index", "Com_drop_procedure", "Com_drop_role",
 	"Com_drop_table", "Com_drop_trigger", "Com_drop_user", "Com_drop_view", "Com_execute_sql", "Com_explain_other", "Com_flush", "Com_get_diagnostics",
 	"Com_grant", "Com_insert", "Com_insert_select", "Com_kill", "Com_load", "Com_lock_tables", "Com_optimize", "Com_prepare_sql",
 	"Com_release_savepoint", "Com_rename_table", "Com_repair", "Com_replace", "Com_replace_select", "Com_resignal", "Com_revoke",
 	"Com_rollback", "Com_rollback_to_savepoint", "Com_savepoint", "Com_select", "Com_set_option", "Com_signal", "Com_stmt_execute",
 	"Com_stmt_prepare", "Com_truncate", "Com_unlock_tables", "Com_update", "Com_update_multi",
-	"Connections", "Fundb_conflicts", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
+	"Connections", "Fundb_conflicts", "Fundb_event_errors", "Fundb_events", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
 }
 
 var counterIndex = func() map[string]int {
@@ -42,6 +42,8 @@ var counterIndex = func() map[string]int {
 var (
 	countConnections  = counterIndex["Connections"]
 	countConflicts    = counterIndex["Fundb_conflicts"]
+	countEventErrors  = counterIndex["Fundb_event_errors"]
+	countEvents       = counterIndex["Fundb_events"]
 	countLockTimeouts = counterIndex["Fundb_lock_timeouts"]
 	countRetries      = counterIndex["Fundb_retries"]
 	countQueries      = counterIndex["Queries"]

@@ -116,6 +116,8 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			return "START TRANSACTION" + snapshot + " READ ONLY", nil, nil
 		}
 		return "START TRANSACTION" + snapshot, nil, nil
+	case at(0, "BEGIN", "WORK"), at(0, "COMMIT", "WORK"), at(0, "ROLLBACK", "WORK"):
+		cuts = append(cuts, cut{toks[1].at, end(2), ""})
 	case at(0, "SHOW", "STORAGE", "ENGINES"):
 		cuts = append(cuts, cut{toks[1].at, toks[2].at, ""})
 	case at(0, "SHOW", "LOCAL"):

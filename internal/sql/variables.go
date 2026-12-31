@@ -101,6 +101,9 @@ const lockMode = "fundb_lock_mode"
 
 var lockModes = map[string]store.LockMode{"LOCAL": store.LockLocal, "OPTIMISTIC": store.LockOptimistic, "PESSIMISTIC": store.LockPessimistic}
 
+// terminology tells whether SHOW CREATE EVENT uses words that older servers understand.
+const terminology = "terminology_use_previous"
+
 // eventScheduler turns the execution of events on, for all servers of the keyspace.
 const eventScheduler = "event_scheduler"
 
@@ -238,6 +241,7 @@ func init() {
 	fixed("enforce_gtid_consistency", str("ON"))
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
+	sysVars[terminology] = &sysVar{value: store.StringValue("NONE"), one: []string{"NONE", "BEFORE_8_0_26", "BEFORE_8_2_0"}, in: []store.Compat{store.MySQL97, store.MySQL80}}
 	sysVars[eventScheduler] = &sysVar{value: store.StringValue("ON"), scope: 'g', one: []string{"OFF", "ON"}}
 	text(compatMode, store.MySQL97.String())
 	count(zipLevel, 6, 0, 9)

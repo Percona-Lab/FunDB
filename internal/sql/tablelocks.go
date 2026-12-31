@@ -277,7 +277,7 @@ func (s *Session) lockedOut(n ast.Node) error {
 	forbidden := false
 	switch x := n.(type) {
 	case *custom:
-		forbidden = x.ddl && (x.kind == store.Procedure || x.kind == store.Function || x.kind == "VIEW")
+		forbidden = x.ddl && (x.kind == store.Procedure || x.kind == store.Function || x.kind == "VIEW" || x.kind == eventKind)
 	case *ast.CreateViewStmt, *ast.CreateDatabaseStmt, *ast.DropDatabaseStmt:
 		forbidden = true
 	case *ast.DropTableStmt:

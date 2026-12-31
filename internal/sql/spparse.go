@@ -1107,6 +1107,10 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 		p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
 	}
 	switch x := st.node.(type) {
+	case *custom:
+		if first.is("SHOW") {
+			p.failWith(1415, "Not allowed to return a result set from a "+strings.ToLower(p.prog.kind))
+		}
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt:
 		p.failWith(1336, "Dynamic SQL is not allowed in stored function or trigger")
 	case *ast.SelectStmt, *ast.SetOprStmt:

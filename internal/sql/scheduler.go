@@ -241,6 +241,10 @@ func (x *scheduler) execute(s *Session, run *store.EventRun) {
 	end := store.EventEnd{EventRun: run}
 	begin := time.Now()
 	err := s.runEvent(run.Event)
+	s.count(countEvents)
+	if err != nil {
+		s.count(countEventErrors)
+	}
 	s.Close()
 	end.Micros = time.Since(begin).Microseconds()
 	name := run.Event.Schema + "." + run.Event.Name
