@@ -1,0 +1,1616 @@
+> SET @g1 = ST_GeomFromText('POINT(1 2)')
+> SET @g2 = ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 0))')
+> SET @g3 = ST_GeomFromText('LINESTRING(0 0,3 4,5 1)')
+> SET @g4 = ST_GeomFromText('MULTIPOINT(1 1,2 3)')
+> SET @g5 = ST_GeomFromText('MULTILINESTRING((0 0,1 1),(2 2,3 5))')
+> SET @g6 = ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1))')
+> SET @g7 = ST_GeomFromText('POINT(1 2)',4326)
+> SET @g8 = ST_GeomFromText('MULTIPOLYGON(((0 0,1 1,0 1,0 0)))')
+> SET @g9 = ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')
+> SET @g10 = ST_GeomFromText('LINESTRING(0 0,0 5,5 5)')
+> SET @g11 = ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))')
+> SET @g12 = ST_GeomFromText('MULTIPOINT(1 1)')
+> SET @g13 = ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 0))')
+> SET @g14 = ST_GeomFromText('LINESTRING(0 0,3 4)')
+> SET @g15 = ST_GeomFromText('LINESTRING(0 0,5 0,5 5,0 0)')
+> SET @g16 = ST_GeomFromText('LINESTRING(0 0,5 5,5 0,0 0)')
+> SET @g17 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))')
+> SET @g18 = ST_GeomFromText('MULTIPOINT(0 0,5 0,5 5,0 0)')
+> SET @g19 = ST_GeomFromText('MULTILINESTRING((0 0,1 1))')
+> SET @g20 = ST_GeomFromText('MULTILINESTRING((0 0,5 0,5 5,0 0),(3 1,4 2,4 1,3 1))')
+> SET @g21 = ST_GeomFromText('MULTIPOLYGON(((0 0,0 1,1 1,0 0)))')
+> SET @g22 = ST_GeomFromText('MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))')
+> SET @g23 = ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 2))')
+> SET @g24 = ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 0)))')
+> SET @g25 = ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POINT(2 2))')
+> SET @g26 = ST_GeomFromText('GEOMETRYCOLLECTION(MULTIPOINT(1 1,2 2))')
+> SET @g27 = ST_GeomFromText('LINESTRING(0 0,10 0)')
+> SET @g28 = ST_GeomFromText('POINT(1 2)',3857)
+> SET @g29 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))',4326)
+> SET @g30 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))')
+> SET @g31 = ST_GeomFromText('MULTIPOINT((0 0),(10 0),(50 50))')
+> SET @g32 = ST_GeomFromText('LINESTRING(0 0,0 5,5 5)',4326)
+> SET @g33 = ST_GeomFromText('POINT(90 0)',4326)
+> SET @g34 = ST_GeomFromText('LINESTRING(1 1,1 1)')
+> SET @g35 = ST_GeomFromText('POINT(4 6)',3857)
+> SELECT ST_AsText(ST_GeomFromText(' point ( 1   2 ) '))
+  ST_AsText(ST_GeomFromText(' point ( 1   2 ) '))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromText('POINT(+1 .5)'))
+  ST_AsText(ST_GeomFromText('POINT(+1 .5)'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('POINT(1. 5)'))
+  ST_AsText(ST_GeomFromText('POINT(1. 5)'))
+  "POINT(1 5)"
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)x'))
+  ST_AsText(ST_GeomFromText('POINT(1 2)x'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromText('POINT(1,2)'))
+  ST_AsText(ST_GeomFromText('POINT(1,2)'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2 3)'))
+  ST_AsText(ST_GeomFromText('POINT(1 2 3)'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('POINT EMPTY'))
+  ST_AsText(ST_GeomFromText('POINT EMPTY'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('MULTIPOINT((1 1),2 2)'))
+  ST_AsText(ST_GeomFromText('MULTIPOINT((1 1),2 2)'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('MULTIPOINT((1 1),(2 2))'))
+  ST_AsText(ST_GeomFromText('MULTIPOINT((1 1),(2 2))'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION()'))
+  ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION()'))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(ST_GeomFromText('GEOMCOLLECTION(POINT(1 1))'))
+  ST_AsText(ST_GeomFromText('GEOMCOLLECTION(POINT(1 1))'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POINT(1 1)),GEOMETRYCOLLECTION EMPTY)'))
+  ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POINT(1 1)),GEOMETRYCOLLECTION EMPTY)'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText(''))
+  ST_AsText(ST_GeomFromText(''))
+  NULL
+> SELECT ST_AsText(ST_GeomFromText('SRID=4326;POINT(1 2)'))
+  ST_AsText(ST_GeomFromText('SRID=4326;POINT(1 2)'))
+  NULL
+> SELECT ST_AsText(ST_PointFromText('LINESTRING(1 2,3 4)'))
+  ST_AsText(ST_PointFromText('LINESTRING(1 2,3 4)'))
+  "LINESTRING(1 2,3 4)"
+> SELECT ST_AsText(ST_GeomCollFromText('POINT(1 2)'))
+  ST_AsText(ST_GeomCollFromText('POINT(1 2)'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F0000000000000040'))
+  ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F0000000000000040'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(x'00000000013FF00000000000004000000000000000'))
+  ST_AsText(ST_GeomFromWKB(x'00000000013FF00000000000004000000000000000'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F00000000000000'))
+  ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F00000000000000'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F000000000000004000'))
+  ST_AsText(ST_GeomFromWKB(x'0101000000000000000000F03F000000000000004000'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(POINT(1,2)))
+  ST_AsText(ST_GeomFromWKB(POINT(1,2)))
+  "POINT(1 2)"
+> SELECT HEX(ST_GeomFromWKB(x'0101000000000000000000F03F0000000000000040',4326))
+  HEX(ST_GeomFromWKB(x'0101000000000000000000F03F0000000000000040',4326))
+  "E61000000101000000000000000000F03F0000000000000040"
+> SELECT ST_AsText(ST_PointFromWKB(ST_AsWKB(ST_GeomFromText('LINESTRING(1 2,3 4)'))))
+  ST_AsText(ST_PointFromWKB(ST_AsWKB(ST_GeomFromText('LINESTRING(1 2,3 4)'))))
+  "LINESTRING(1 2,3 4)"
+> SELECT ST_AsText(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0),(5 5,5 6,6 6,5 5))'))
+  ST_AsText(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0),(5 5,5 6,6 6,5 5))'))
+  "POLYGON((0 0,0 1,1 1,0 0),(5 5,5 6,6 6,5 5))"
+> SELECT ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0),(5 5,5 6,6 6,5 5))'))
+  ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0),(5 5,5 6,6 6,5 5))'))
+  "0"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,1 1,0 1,0 0))'))), ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))')))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,1 1,0 1,0 0))'))) | ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))')))
+  "POLYGON((0 0,1 1,0 1,0 0))" | "POLYGON((0 0,0 1,1 1,0 0))"
+> SELECT ST_AsGeoJSON(POINT(1.23456789,2),3), ST_AsGeoJSON(ST_GeomFromText('POINT(1.5 2)',4326),5,7), ST_AsGeoJSON(POINT(1,2),5,8)
+  ST_AsGeoJSON(POINT(1.23456789,2),3) | ST_AsGeoJSON(ST_GeomFromText('POINT(1.5 2)',4326),5,7) | ST_AsGeoJSON(POINT(1,2),5,8)
+  "{\"type\": \"Point\", \"coordinates\": [1.235, 2]}" | "{\"bbox\": [1.5, 2, 1.5, 2], \"type\": \"Point\", \"coordinates\": [1.5, 2]}" | "{\"type\": \"Point\", \"coordinates\": [1, 2]}"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":null}]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":null}]}'))
+  "GEOMETRYCOLLECTION(POINT(1 2))"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}',2))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}',2))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}',1,0))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}',1,0))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point"}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point"}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('[1]'))
+  ST_AsText(ST_GeomFromGeoJSON('[1]'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Foo","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Foo","coordinates":[1,2]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{bad'))
+  ST_AsText(ST_GeomFromGeoJSON('{bad'))
+  NULL
+> SELECT ST_AsText(ST_Transform(@g7,99999))
+error 1305
+> SELECT ST_AsText(ST_Transform(@g7,0))
+error 1305
+> SELECT ST_SRID(POINT(1,2),99999)
+error 1582
+> SELECT ST_SRID(POINT(1,2),-1)
+error 1582
+> SELECT ST_AsText(ST_SRID(POINT(200,2),4326))
+error 1582
+> SELECT ST_AsText(ST_SRID(POINT(2,200),4326))
+error 1582
+> SELECT ST_Distance(POINT(1,2),POINT(3,4),'metre')
+error 1582
+> SELECT ST_Distance(ST_SRID(POINT(1,2),4326),POINT(3,4),'foo')
+error 1582
+> SELECT ST_Distance(ST_SRID(POINT(1,2),4326),ST_SRID(POINT(3,4),4326),'foo')
+error 1582
+> SELECT ST_Distance_Sphere(POINT(1,2),POINT(3,4),-1)
+error 3034
+> SELECT ST_Distance_Sphere(POINT(1,200),POINT(3,4))
+error 3048
+> SELECT ST_Distance_Sphere(POINT(200,20),POINT(3,4))
+error 3048
+> SELECT ST_AsText(ST_PointN(ST_GeomFromText('LINESTRING(1 1,2 2)'),0)), ST_AsText(ST_GeometryN(@g12,2))
+  ST_AsText(ST_PointN(ST_GeomFromText('LINESTRING(1 1,2 2)'),0)) | ST_AsText(ST_GeometryN(@g12,2))
+  NULL | NULL
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 0)'),0))
+error 1210
+> SELECT ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 0)'),2))
+error 1305
+> SELECT ST_GeoHash(200,1,5)
+error 3048
+> SELECT ST_GeoHash(20,1,500)
+error 3048
+> SELECT ST_LatFromGeoHash('a!')
+error 1411
+> SELECT * FROM information_schema.ST_UNITS_OF_MEASURE LIMIT 60
+error 1109
+> SELECT ST_NumPoints(ST_ExteriorRing(ST_Buffer(@g7,1)))
+  ST_NumPoints(ST_ExteriorRing(ST_Buffer(@g7,1)))
+  "127"
+> SELECT ST_AsText(ST_Buffer(@g7,1000))
+  ST_AsText(ST_Buffer(@g7,1000))
+  "POLYGON((1 -998,-48.067674327418025 -996.7954562051724,-97.0171403295606 -993.1847266721968,-145.73047445536181 -987.176509964781,-194.0903220161283 -978.7852804032304,-241.9801799032639 -968.031253194544,-289.2846772544623 -954.940335732209,-335.8898533922201 -939.5440651830208,-381.6834323650898 -921.8795325112867,-426.5550934302821 -901.9892931234433,-470.3967368259976 -879.921264348355,-513.1027441932216 -855.7286100002722,-554.5702330196021 -829.4696123025452,-594.6993044924334 -801.2075314806448,-633.3932841636455 -771.0104533627369,-670.5589548470183 -738.9511253549591,-706.1067811865474 -705.1067811865474,-739.9511253549591 -669.5589548470183,-772.0104533627369 -632.3932841636455,-802.2075314806448 -593.6993044924334,-830.4696123025452 -553.5702330196021,-856.7286100002722 -512.1027441932216,-880.921264348355 -469.3967368259976,-902.9892931234433 -425.5550934302821,-922.8795325112867 -380.6834323650898,-940.5440651830208 -334.8898533922201,-955.940335732209 -288.2846772544623,-969.031253194544 -240.9801799032639,-979.7852804032304 -193.0903220161283,-988.176509964781 -144.73047445536181,-994.1847266721968 -96.0171403295606,-997.7954562051724 -47.067674327418025,-999 2,-994.1847266721968 100.0171403295606,-988.176509964781 148.73047445536181,-979.7852804032304 197.0903220161283,-969.031253194544 244.9801799032639,-955.940335732209 292.2846772544623,-940.5440651830208 338.8898533922201,-922.8795325112867 384.6834323650898,-902.9892931234433 429.5550934302821,-880.921264348355 473.3967368259976,-856.7286100002722 516.1027441932216,-830.4696123025452 557.5702330196021,-802.2075314806448 597.6993044924334,-772.0104533627369 636.3932841636455,-739.9511253549591 673.5589548470183,-706.1067811865474 709.1067811865474,-670.5589548470183 742.9511253549591,-633.3932841636455 775.0104533627369,-594.6993044924334 805.2075314806448,-554.5702330196021 833.4696123025452,-513.1027441932216 859.7286100002722,-470.3967368259976 883.921264348355,-426.5550934302821 905.9892931234433,-381.6834323650898 925.8795325112867,-335.8898533922201 943.5440651830208,-289.2846772544623 958.940335732209,-241.9801799032639 972.031253194544,-194.0903220161283 982.7852804032304,-145.73047445536181 991.176509964781,-97.0171403295606 997.1847266721968,-48.067674327418025 1000.7954562051724,1 1002,50.067674327418025 1000.7954562051724,99.0171403295606 997.1847266721968,147.73047445536181 991.176509964781,196.0903220161283 982.7852804032304,243.9801799032639 972.031253194544,291.2846772544623 958.940335732209,337.8898533922201 943.5440651830208,383.6834323650898 925.8795325112867,428.5550934302821 905.9892931234433,472.3967368259976 883.921264348355,515.1027441932216 859.7286100002722,556.5702330196021 833.4696123025452,596.6993044924334 805.2075314806448,635.3932841636455 775.0104533627369,672.5589548470183 742.9511253549591,708.1067811865474 709.1067811865474,741.9511253549591 673.5589548470183,774.0104533627369 636.3932841636455,804.2075314806448 597.6993044924334,832.4696123025452 557.5702330196021,858.7286100002722 516.1027441932216,882.921264348355 473.3967368259976,904.9892931234433 429.5550934302821,924.8795325112867 384.6834323650898,942.5440651830208 338.8898533922201,957.940335732209 292.2846772544623,971.031253194544 244.9801799032639,981.7852804032304 197.0903220161283,990.176509964781 148.73047445536181,996.1847266721968 100.0171403295606,999.7954562051724 51.067674327418025,1001 2,996.1847266721968 -96.0171403295606,990.176509964781 -144.73047445536181,981.7852804032304 -193.0903220161283,971.031253194544 -240.9801799032639,957.940335732209 -288.2846772544623,942.5440651830208 -334.8898533922201,924.8795325112867 -380.6834323650898,904.9892931234433 -425.5550934302821,882.921264348355 -469.3967368259976,858.7286100002722 -512.1027441932216,832.4696123025452 -553.5702330196021,804.2075314806448 -593.6993044924334,774.0104533627369 -632.3932841636455,741.9511253549591 -669.5589548470183,708.1067811865474 -705.1067811865474,672.5589548470183 -738.9511253549591,635.3932841636455 -771.0104533627369,596.6993044924334 -801.2075314806448,556.5702330196021 -829.4696123025452,515.1027441932216 -855.7286100002722,472.3967368259976 -879.921264348355,428.5550934302821 -901.9892931234433,383.6834323650898 -921.8795325112867,337.8898533922201 -939.5440651830208,291.2846772544623 -954.940335732209,243.9801799032639 -968.031253194544,196.0903220161283 -978.7852804032304,147.73047445536181 -987.176509964781,99.0171403295606 -993.1847266721968,50.067674327418025 -996.7954562051724,1 -998))"
+> SELECT ST_AsText(ST_Buffer(@g7,1000,ST_Buffer_Strategy('point_circle',4)))
+error 1582
+> SELECT ST_AsText(ST_Buffer(@g7,1000,ST_Buffer_Strategy('point_square')))
+error 1582
+> SELECT ST_AsText(ST_Buffer(@g7,0))
+  ST_AsText(ST_Buffer(@g7,0))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_Buffer(@g7,-5))
+  ST_AsText(ST_Buffer(@g7,-5))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(ST_Buffer(@g1,0))
+  ST_AsText(ST_Buffer(@g1,0))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_Buffer(ST_GeomFromText('LINESTRING(1 2,3 4)'),0))
+  ST_AsText(ST_Buffer(ST_GeomFromText('LINESTRING(1 2,3 4)'),0))
+  "LINESTRING(1 2,3 4)"
+> SELECT ST_AsText(ST_Buffer(@g30,-1))
+  ST_AsText(ST_Buffer(@g30,-1))
+  "POLYGON((1 1,1 4,4 4,4 1,1 1))"
+> SELECT ST_AsText(ST_Buffer(@g30,-5))
+  ST_AsText(ST_Buffer(@g30,-5))
+  "POLYGON((2.5 0.6714114204748592,2.429486279033892 0.7113569499986392,2.222148834901989 0.8426519384872737,2.0215034775378333 0.9839623425967758,1.8280335791817723 1.1349477331863151,1.6422052257649082 1.2952443732252044,1.4644660940672627 1.4644660940672627,1.2952443732252044 1.6422052257649082,1.1349477331863151 1.8280335791817723,0.9839623425967758 2.0215034775378333,0.8426519384872737 2.222148834901989,0.7113569499986392 2.429486279033892,0.6714114204748592 2.5,0.7113569499986392 2.570513720966108,0.8426519384872737 2.777851165098011,0.9839623425967758 2.9784965224621667,1.1349477331863151 3.1719664208182277,1.2952443732252044 3.3577947742350918,1.4644660940672627 3.5355339059327373,1.6422052257649082 3.7047556267747956,1.8280335791817723 3.865052266813685,2.0215034775378333 4.016037657403224,2.222148834901989 4.157348061512726,2.429486279033892 4.288643050001361,2.5 4.328588579525141,2.570513720966108 4.288643050001361,2.777851165098011 4.157348061512726,2.9784965224621667 4.016037657403224,3.1719664208182277 3.865052266813685,3.3577947742350918 3.7047556267747956,3.5355339059327373 3.5355339059327373,3.7047556267747956 3.3577947742350918,3.865052266813685 3.1719664208182277,4.016037657403224 2.9784965224621667,4.157348061512726 2.777851165098011,4.288643050001361 2.570513720966108,4.328588579525141 2.5,4.288643050001361 2.429486279033892,4.157348061512726 2.222148834901989,4.016037657403224 2.0215034775378333,3.865052266813685 1.8280335791817723,3.7047556267747956 1.6422052257649082,3.5355339059327373 1.4644660940672627,3.3577947742350918 1.2952443732252044,3.1719664208182277 1.1349477331863151,2.9784965224621667 0.9839623425967758,2.777851165098011 0.8426519384872737,2.570513720966108 0.7113569499986392,2.5 0.6714114204748592))"
+> SELECT ST_AsText(ST_Buffer(@g30,1,ST_Buffer_Strategy('join_miter',5)))
+error 1582
+> SELECT ST_AsText(ST_Buffer(@g30,1,ST_Buffer_Strategy('join_round',8)))
+error 1582
+> SELECT ST_AsText(ST_Buffer(ST_GeomFromText('LINESTRING(0 0,5 0)'),1,ST_Buffer_Strategy('end_round',8)))
+error 1582
+> SELECT HEX(ST_Buffer_Strategy('join_miter',5)),HEX(ST_Buffer_Strategy('end_flat')),HEX(ST_Buffer_Strategy('join_round',8)),HEX(ST_Buffer_Strategy('end_round',8)),HEX(ST_Buffer_Strategy('point_circle',8))
+error 1305
+> SELECT ST_Buffer_Strategy('foo')
+error 1305
+> SELECT ST_Buffer_Strategy('join_miter')
+error 1305
+> SELECT ST_Buffer_Strategy('end_flat',1)
+error 1305
+> SELECT ST_Buffer_Strategy('point_circle',0)
+error 1305
+> SELECT ST_AsText(ST_Buffer(POINT(1,1),1,ST_Buffer_Strategy('point_circle',2)))
+error 1582
+> SELECT ST_Buffer(POINT(1,1),1,ST_Buffer_Strategy('point_circle',8),ST_Buffer_Strategy('point_square'))
+error 1582
+> SELECT ST_Buffer(POINT(1,1),1,'abc')
+error 1582
+> SELECT ST_HausdorffDistance(@g27,ST_GeomFromText('LINESTRING(0 1,5 7,10 1)')), ST_HausdorffDistance(ST_GeomFromText('LINESTRING(0 1,5 7,10 1)'),@g27)
+error 1305
+> SELECT ST_HausdorffDistance(@g27,ST_GeomFromText('MULTILINESTRING((0 1,5 7,10 1))'))
+error 1305
+> SELECT ST_HausdorffDistance(ST_GeomFromText('MULTILINESTRING((0 1,5 7,10 1),(20 20,30 30))'),@g27)
+error 1305
+> SELECT ST_HausdorffDistance(ST_GeomFromText('MULTILINESTRING((0 1,5 7,10 1),(20 20,30 30))'),ST_GeomFromText('MULTILINESTRING((0 0,10 0),(1 1,2 2))'))
+error 1305
+> SELECT ST_HausdorffDistance(ST_GeomFromText('MULTIPOINT((0 1),(10 1))'),@g31), ST_HausdorffDistance(@g31,ST_GeomFromText('MULTIPOINT((0 1),(10 1))'))
+error 1305
+> SELECT ST_HausdorffDistance(@g31,POINT(0,0)), ST_HausdorffDistance(POINT(0,0),@g31)
+error 1305
+> SELECT ST_FrechetDistance(@g27,ST_GeomFromText('LINESTRING(0 1,5 7,10 1)'))
+error 1305
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 1.1,1.1 1.1,1 1))'),1))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 1.1,1.1 1.1,1 1))'),1))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,2 -0.1,5 0,5 5,3 5.1,0 5,0 0))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,2 -0.1,5 0,5 5,3 5.1,0 5,0 0))'),0.5))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,2 -0.1,5 0,9 9,3 5.1,0 5,0 0))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,2 -0.1,5 0,9 9,3 5.1,0 5,0 0))'),0.5))
+  "POLYGON((0 0,5 0,9 9,3 5.1,0 5,0 0))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 1,0 0))'),5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 1,0 0))'),5))
+  NULL
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,2 0,3 1,4 0)'),1)),ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,2 0,3 1,4 0)'),0.99)),ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)'),2))
+  ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,2 0,3 1,4 0)'),1)) | ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,2 0,3 1,4 0)'),0.99)) | ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)'),2))
+  "LINESTRING(0 0,4 0)" | "LINESTRING(0 0,1 1,4 0)" | "LINESTRING(0 0,0 0)"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)),((10 10,50 10,50 50,10 50,10 10)))'),5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)),((10 10,50 10,50 50,10 50,10 10)))'),5))
+  "MULTIPOLYGON(((10 10,50 10,50 50,10 50,10 10)))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,1 0,1 1,0 1,0 0)))'),5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,1 0,1 1,0 1,0 0)))'),5))
+  "GEOMETRYCOLLECTION(POINT(1 1))"
+> SELECT ST_AsText(ST_LineInterpolatePoint(@g10,0.3)), ST_AsText(ST_LineInterpolatePoints(@g10,0.25)), ST_AsText(ST_PointAtDistance(@g10,7))
+error 1305
+> SELECT ST_AsText(ST_LineInterpolatePoint(@g32,0.3)), ST_AsText(ST_LineInterpolatePoints(@g32,0.25)), ST_AsText(ST_PointAtDistance(@g32,700000))
+error 1305
+> SELECT ST_AsText(ST_LineInterpolatePoints(@g10,0.7)), ST_AsText(ST_LineInterpolatePoints(@g10,0.3)), ST_AsText(ST_LineInterpolatePoints(@g10,0)),ST_AsText(ST_LineInterpolatePoints(@g10,1))
+error 1305
+> SELECT ST_AsText(ST_PointAtDistance(@g10,11))
+error 1305
+> SELECT ST_AsText(ST_PointAtDistance(@g10,-1))
+error 1305
+> SELECT ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('POINT(0 0)'),0.5))
+error 1305
+> SELECT ST_AsText(ST_MakeEnvelope(POINT(1,1),POINT(1,1))),ST_AsText(ST_MakeEnvelope(POINT(1,1),POINT(1,5))),ST_AsText(ST_MakeEnvelope(POINT(3,5),POINT(1,1)))
+error 1305
+> SELECT ST_MakeEnvelope(@g7,ST_GeomFromText('POINT(3 4)',4326))
+error 1305
+> SELECT ST_GeoHash(180,0,10), ST_GeoHash(0,0,10),ST_GeoHash(45,-20,15),ST_GeoHash(-179.99,89.99,20),ST_GeoHash(2.5,2.5,100),ST_GeoHash(POINT(3,4),8),ST_GeoHash(5.625,2.8125,20)
+  ST_GeoHash(180,0,10) | ST_GeoHash(0,0,10) | ST_GeoHash(45,-20,15) | ST_GeoHash(-179.99,89.99,20) | ST_GeoHash(2.5,2.5,100) | ST_GeoHash(POINT(3,4),8) | ST_GeoHash(5.625,2.8125,20)
+  "xbpbpbpbpb" | "s000000000" | "mh2n0p0581b0bh2" | "bpbpbnpm9pbe9m9ktm9p" | "s03y0zh7w1z0gs3y0zh7w1z" | "s0dnu20t" | "s0"
+> SELECT ST_LatFromGeoHash('s'),ST_LongFromGeoHash('s'),ST_LatFromGeoHash('s0'),ST_LongFromGeoHash('u33dbfc'),ST_LatFromGeoHash('u33dbfc'),ST_LatFromGeoHash('u33dbfcyegk2'),ST_LongFromGeoHash('u33dbfcyegk2'),ST_LatFromGeoHash('bcd12345678901234567890'),ST_LatFromGeoHash('EZS42'),ST_LongFromGeoHash('ezs42')
+  ST_LatFromGeoHash('s') | ST_LongFromGeoHash('s') | ST_LatFromGeoHash('s0') | ST_LongFromGeoHash('u33dbfc') | ST_LatFromGeoHash('u33dbfc') | ST_LatFromGeoHash('u33dbfcyegk2') | ST_LongFromGeoHash('u33dbfcyegk2') | ST_LatFromGeoHash('bcd12345678901234567890') | ST_LatFromGeoHash('EZS42') | ST_LongFromGeoHash('ezs42')
+  "22" | "22" | "3" | "13.394" | "52.53" | "52.530888" | "13.394904" | "53.66329657586803" | "42.6" | "-5.6"
+> SELECT ST_AsText(ST_Envelope(ST_GeomFromText('LINESTRING(1 1,1 5)'))),ST_AsText(ST_Envelope(ST_GeomFromText('MULTIPOINT((1 1),(1 1))')))
+  ST_AsText(ST_Envelope(ST_GeomFromText('LINESTRING(1 1,1 5)'))) | ST_AsText(ST_Envelope(ST_GeomFromText('MULTIPOINT((1 1),(1 1))')))
+  "POLYGON((1 1,1 1,1 5,1 5,1 1))" | NULL
+> SELECT MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(52 20)',4326)),MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(51.7 20)',4326)),MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(51.6 20)',4326))
+  MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(52 20)',4326)) | MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(51.7 20)',4326)) | MBRContains(ST_GeomFromText('POLYGON((50 0,50 40,40 40,40 0,50 0))',4326),ST_GeomFromText('POINT(51.6 20)',4326))
+  "0" | "0" | "0"
+> SELECT MBRContains(ST_GeomFromText('LINESTRING(0 170,10 -170)',4326),ST_GeomFromText('POINT(5 180)',4326)),MBRContains(ST_GeomFromText('LINESTRING(0 170,10 -170)',4326),ST_GeomFromText('POINT(5 0)',4326))
+  MBRContains(ST_GeomFromText('LINESTRING(0 170,10 -170)',4326),ST_GeomFromText('POINT(5 180)',4326)) | MBRContains(ST_GeomFromText('LINESTRING(0 170,10 -170)',4326),ST_GeomFromText('POINT(5 0)',4326))
+  "0" | "1"
+> SELECT ST_Contains(ST_GeomFromText('POLYGON((0 170,10 170,10 -170,0 -170,0 170))',4326),ST_GeomFromText('POINT(5 180)',4326)),ST_Contains(ST_GeomFromText('POLYGON((0 170,10 170,10 -170,0 -170,0 170))',4326),ST_GeomFromText('POINT(5 0)',4326)),ST_Contains(ST_GeomFromText('POLYGON((80 0,80 90,80 180,80 -90,80 0))',4326),@g33),ST_Contains(ST_GeomFromText('POLYGON((80 0,80 -90,80 180,80 90,80 0))',4326),@g33)
+  ST_Contains(ST_GeomFromText('POLYGON((0 170,10 170,10 -170,0 -170,0 170))',4326),ST_GeomFromText('POINT(5 180)',4326)) | ST_Contains(ST_GeomFromText('POLYGON((0 170,10 170,10 -170,0 -170,0 170))',4326),ST_GeomFromText('POINT(5 0)',4326)) | ST_Contains(ST_GeomFromText('POLYGON((80 0,80 90,80 180,80 -90,80 0))',4326),@g33) | ST_Contains(ST_GeomFromText('POLYGON((80 0,80 -90,80 180,80 90,80 0))',4326),@g33)
+  "0" | "1" | "0" | "0"
+> SELECT ST_Contains(ST_GeomFromText('POLYGON((-80 0,-80 90,-80 180,-80 -90,-80 0))',4326),ST_GeomFromText('POINT(-90 0)',4326)),ST_Contains(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326),@g33),ST_Contains(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326),ST_GeomFromText('POINT(-90 0)',4326)),ST_Area(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326)),ST_Area(ST_GeomFromText('POLYGON((80 0,80 90,80 180,80 -90,80 0))',4326))
+  ST_Contains(ST_GeomFromText('POLYGON((-80 0,-80 90,-80 180,-80 -90,-80 0))',4326),ST_GeomFromText('POINT(-90 0)',4326)) | ST_Contains(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326),@g33) | ST_Contains(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326),ST_GeomFromText('POINT(-90 0)',4326)) | ST_Area(ST_GeomFromText('POLYGON((-10 0,-10 90,-10 180,-10 -90,-10 0))',4326)) | ST_Area(ST_GeomFromText('POLYGON((80 0,80 90,80 180,80 -90,80 0))',4326))
+  "0" | "0" | "0" | "0" | "0"
+> SELECT ST_Length(@g32,'foot'),ST_Length(ST_GeomFromText('LINESTRING(0 0,0 5,5 5)',3857),'foot'),ST_Length(ST_GeomFromText('LINESTRING(0 0,0 5,5 5)',3857))
+error 1582
+> SELECT ST_Distance(POINT(0,0),POINT(1e200,1e200)),ST_Length(ST_GeomFromText('LINESTRING(0 0,1e200 1e200)')),ST_Area(ST_GeomFromText('POLYGON((0 0,1e200 0,1e200 1e200,0 0))'))
+  ST_Distance(POINT(0,0),POINT(1e200,1e200)) | ST_Length(ST_GeomFromText('LINESTRING(0 0,1e200 1e200)')) | ST_Area(ST_GeomFromText('POLYGON((0 0,1e200 0,1e200 1e200,0 0))'))
+  "0" | "0" | "0"
+> SELECT ST_Area(ST_GeomFromText('POLYGON((0 0,5 0,0 5,5 5,0 0))')),ST_Area(@g2),ST_Area(@g13)
+  ST_Area(ST_GeomFromText('POLYGON((0 0,5 0,0 5,5 5,0 0))')) | ST_Area(@g2) | ST_Area(@g13)
+  "0" | "12.5" | "12.5"
+> SELECT ST_Area(ST_GeomFromText('POLYGON((0 0,0 0.01,0.01 0.01,0.01 0,0 0))',4326)),ST_Area(ST_GeomFromText('POLYGON((48 2,48 2.01,48.01 2.01,48.01 2,48 2))',4326)),ST_Area(ST_GeomFromText('POLYGON((48 2,48 22,58 22,48 2))',4326))
+  ST_Area(ST_GeomFromText('POLYGON((0 0,0 0.01,0.01 0.01,0.01 0,0 0))',4326)) | ST_Area(ST_GeomFromText('POLYGON((48 2,48 2.01,48.01 2.01,48.01 2,48 2))',4326)) | ST_Area(ST_GeomFromText('POLYGON((48 2,48 22,58 22,48 2))',4326))
+  "0.0001" | "9.999999999998899e-05" | "100"
+> CREATE TEMPORARY TABLE b (id int, g geometry)
+> INSERT INTO b VALUES (1,ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')),(2,ST_GeomFromText('POLYGON((1 1,2 1,2 2,1 2,1 1))')),(3,ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')),(4,ST_GeomFromText('POLYGON((4 0,6 0,6 4,4 4,4 0))')),(5,ST_GeomFromText('POLYGON((4 4,6 4,6 6,4 6,4 4))')),
+error 1064
+> (6,ST_GeomFromText('LINESTRING(0 0,4 0)')),(7,ST_GeomFromText('LINESTRING(1 1,3 1)')),(8,ST_GeomFromText('LINESTRING(-1 1,3 1)')),(9,ST_GeomFromText('LINESTRING(-1 1,5 1)')),(10,ST_GeomFromText('LINESTRING(4 1,8 1)')),(11,ST_GeomFromText('LINESTRING(2 0,2 4)')),(12,@g34),
+error 1064
+> (13,ST_GeomFromText('POINT(0 0)')),(14,ST_GeomFromText('POINT(1 1)')),(15,ST_GeomFromText('POINT(2 0)')),(16,ST_GeomFromText('POINT(9 9)')),(17,ST_GeomFromText('POINT(4 1)')),(18,ST_GeomFromText('LINESTRING(2 1,6 1)')),(19,ST_GeomFromText('LINESTRING(3 1,6 1)')),(20,ST_GeomFromText('LINESTRING(2 -1,2 1)'))
+error 1064
+> CREATE TEMPORARY TABLE b2 AS SELECT * FROM b
+> SELECT 'Contains',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRContains(a.g,b.g) GROUP BY a.id
+  Contains | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Within',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRWithin(a.g,b.g) GROUP BY a.id
+  Within | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Covers',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRCovers(a.g,b.g) GROUP BY a.id
+error 1305
+> SELECT 'CoveredBy',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRCoveredBy(a.g,b.g) GROUP BY a.id
+  CoveredBy | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Equals',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBREquals(a.g,b.g) GROUP BY a.id
+  Equals | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Touches',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRTouches(a.g,b.g) GROUP BY a.id
+  Touches | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Overlaps',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBROverlaps(a.g,b.g) GROUP BY a.id
+  Overlaps | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Intersects',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRIntersects(a.g,b.g) GROUP BY a.id
+  Intersects | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT 'Disjoint',a.id,GROUP_CONCAT(b.id ORDER BY b.id) FROM b a JOIN b2 b WHERE MBRDisjoint(a.g,b.g) GROUP BY a.id
+  Disjoint | id | GROUP_CONCAT(b.id ORDER BY b.id)
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,1 4,4 4,4 1,1 1))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,1 4,4 4,4 1,1 1))'),0.5))
+  "POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,1 4,4 4,4 1,1 1))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,4 1,4 4,1 4,1 1))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,4 1,4 4,1 4,1 1))'),0.5))
+  "POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,4 1,4 4,1 4,1 1))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,5 0,10 0,10 10,5 9.9,0 10,0 0))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,5 0,10 0,10 10,5 9.9,0 10,0 0))'),0.5))
+  "POLYGON((0 0,10 0,10 10,0 10,0 0))"
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 0.4,0 0))'),0.5))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 0.4,0 0))'),0.5))
+  NULL
+> SELECT ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 0.6,0 0))'),0.5)),ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),0.9)),ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),0.95)),ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),1))
+  ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 0.6,0 0))'),0.5)) | ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),0.9)) | ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),0.95)) | ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,3 0,3 1,0 1,0 0))'),1))
+  "POLYGON((0 0,3 0,3 0.6,0 0))" | "POLYGON((0 0,3 0,3 1,0 1,0 0))" | NULL | NULL
+> SELECT ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((0 0,1 1,2 2,0 0))'))),ST_AsText(ST_Centroid(ST_GeomFromText('LINESTRING(3 3,3 3)'))),ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((5 5,5 5,5 5,5 5))')))
+  ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((0 0,1 1,2 2,0 0))'))) | ST_AsText(ST_Centroid(ST_GeomFromText('LINESTRING(3 3,3 3)'))) | ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((5 5,5 5,5 5,5 5))')))
+  "POINT(1 1)" | NULL | "POINT(5 5)"
+> SELECT ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT(0 0,0 5,5 5,5 0,3 3,0 2)'))),ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((5 0,3 3,0 5,-3 3,-5 0,-3 -3,0 -5,3 -3,5 0))')))
+  ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT(0 0,0 5,5 5,5 0,3 3,0 2)'))) | ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((5 0,3 3,0 5,-3 3,-5 0,-3 -3,0 -5,3 -3,5 0))')))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0))" | "POLYGON((0 -5,-3 -3,-5 0,-3 3,0 5,3 3,5 0,3 -3,0 -5))"
+> SELECT ST_FrechetDistance(ST_GeomFromText('LINESTRING(0 0,1 0,2 0,8 8)'),ST_GeomFromText('LINESTRING(0 1,1 3,7 9)'))
+error 1305
+> SELECT ST_Area(ST_GeomFromText('POLYGON((0 0,0 0.01,0.01 0.01,0.01 0,0 0))',4326)),ST_Area(ST_GeomFromText('POLYGON((0 0,0.01 0,0.01 0.01,0 0.01,0 0))',4326))
+  ST_Area(ST_GeomFromText('POLYGON((0 0,0 0.01,0.01 0.01,0.01 0,0 0))',4326)) | ST_Area(ST_GeomFromText('POLYGON((0 0,0.01 0,0.01 0.01,0 0.01,0 0))',4326))
+  "0.0001" | "0.0001"
+> SELECT ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 0,5 0,5 5,0 0))')),ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 1,1 1)')),ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)')),ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,5 0,5 5,0 0)),((1 0.5,2 0.5,2 1,1 0.5)))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(0 0,1 2,2 1,0 0))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(0 1,1 2,0 2,0 1))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(6 6,7 6,7 7,6 6))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(5 5,4 4,3 4,5 5))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 2,4 0,4 4,2 2,0 4,0 0))')),ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,5 0,5 5,0 0)),((5 0,9 0,9 5,5 5,5 0)))')),ST_IsValid(ST_GeomFromText('MULTIPOINT(1 1,1 1)')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,2 0,0 0))')),ST_IsValid(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 1,1 1))'))
+  ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 0,5 0,5 5,0 0))')) | ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 1,1 1)')) | ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)')) | ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,5 0,5 5,0 0)),((1 0.5,2 0.5,2 1,1 0.5)))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(0 0,1 2,2 1,0 0))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(0 1,1 2,0 2,0 1))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(6 6,7 6,7 7,6 6))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(5 5,4 4,3 4,5 5))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 2,4 0,4 4,2 2,0 4,0 0))')) | ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,5 0,5 5,0 0)),((5 0,9 0,9 5,5 5,5 0)))')) | ST_IsValid(ST_GeomFromText('MULTIPOINT(1 1,1 1)')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,5 0,5 5,2 0,0 0))')) | ST_IsValid(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 1,1 1))'))
+  "1" | "1" | "1" | "0" | "1" | "0" | "0" | "1" | "0" | "0" | "1" | "0" | "0"
+> SELECT ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,2 1,1 1),(1 1,1 2,2 2,2 1,1 1))')),ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,3 0,3 -1,3 0,0 0))')),ST_IsValid(ST_GeomFromText('MULTILINESTRING((1 1,1 1),(2 2,3 3))')),ST_IsValid(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))'))
+  ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,2 1,1 1),(1 1,1 2,2 2,2 1,1 1))')) | ST_IsValid(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,3 0,3 -1,3 0,0 0))')) | ST_IsValid(ST_GeomFromText('MULTILINESTRING((1 1,1 1),(2 2,3 3))')) | ST_IsValid(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))'))
+  "0" | "0" | "0" | "1"
+> SELECT ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')),ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)')),ST_IsSimple(ST_GeomFromText('MULTIPOINT(1 1,1 1)')),ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,1 1),(1 1,2 0))')),ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')),ST_IsSimple(ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 5,0 0))')),ST_IsSimple(@g34),ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)')),ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,1 0)')),ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,2 0),(1 0,1 5))')),ST_IsSimple(@g11),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 1),LINESTRING(0 0,2 2))')),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(0 0,2 2))')),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POINT(1 1))')),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,5 0,5 5,0 0)))')),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 1,6 6),POLYGON((0 0,5 0,5 5,0 0)))')),ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 2),LINESTRING(0 2,2 0))'))
+  ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')) | ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)')) | ST_IsSimple(ST_GeomFromText('MULTIPOINT(1 1,1 1)')) | ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,1 1),(1 1,2 0))')) | ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')) | ST_IsSimple(ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 5,0 0))')) | ST_IsSimple(@g34) | ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)')) | ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,1 0)')) | ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,2 0),(1 0,1 5))')) | ST_IsSimple(@g11) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 1),LINESTRING(0 0,2 2))')) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(0 0,2 2))')) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POINT(1 1))')) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,5 0,5 5,0 0)))')) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 1,6 6),POLYGON((0 0,5 0,5 5,0 0)))')) | ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 2),LINESTRING(0 2,2 0))'))
+  "0" | "1" | "0" | "1" | "0" | "0" | "1" | "0" | "0" | "0" | "0" | "1" | "0" | "0" | "0" | "0" | "0"
+> SELECT ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,0 3)'),0.1))
+error 1305
+> SELECT ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,0 3)'),0.33)),ST_AsText(ST_LineInterpolatePoint(@g34,0.33)),ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,0 3)'),0.5))
+error 1305
+> SELECT ST_AsText(ST_Collect(@g34)),ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 0),(1 1,2 1,1.5 0.5,1 1))'))),ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 0),(3 1,4 1,4 2,3 1))'))),ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 0),(3 1,4 2,4 1,3 1))',4326))),ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 3,2 4,1 4,1 3))',4326)))
+  ST_AsText(ST_Collect(@g34)) | ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 0),(1 1,2 1,1.5 0.5,1 1))'))) | ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 0),(3 1,4 1,4 2,3 1))'))) | ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 0),(3 1,4 2,4 1,3 1))',4326))) | ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 3,2 4,1 4,1 3))',4326)))
+  "MULTILINESTRING((1 1,1 1))" | NULL | "POLYGON((0 0,5 0,5 5,0 0),(3 1,4 2,4 1,3 1))" | "POLYGON((0 0,5 0,5 5,0 0),(3 1,4 2,4 1,3 1))" | "POLYGON((0 0,0 5,5 5,0 0),(1 3,1 4,2 4,1 3))"
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'axis-order=long-lat'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,' axis-order = long-lat '))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'AXIS-ORDER=LONG-LAT'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'foo=long-lat'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'foo'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,''))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'axis-order=long-lat,axis-order=lat-long'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'axis-order=long-lat,'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,',axis-order=long-lat'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'axis-order='))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'=x'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,NULL))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',0,'axis-order=long-lat'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',3857,'axis-order=long-lat'))
+error 1582
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',NULL))
+  ST_AsText(ST_GeomFromText('POINT(1 2)',NULL))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromText(1))
+error 4079
+> SELECT ST_AsText(ST_GeomFromText('POINT(100 200)',4326))
+  ST_AsText(ST_GeomFromText('POINT(100 200)',4326))
+  "POINT(100 200)"
+> SELECT ST_AsText(ST_GeomFromText('LINESTRING(1 200,100 1)',4326))
+  ST_AsText(ST_GeomFromText('LINESTRING(1 200,100 1)',4326))
+  "LINESTRING(1 200,100 1)"
+> SELECT ST_AsText(ST_GeomFromText('POINT(1 2)',4326,'axis-order=srid-defined'))
+error 1582
+> SELECT ST_AsText(@g7,'axis-order=long-lat'), ST_AsText(@g7,'axis-order=lat-long')
+error 1582
+> SELECT ST_AsText(@g7,'foo')
+error 1582
+> SELECT ST_AsText(@g7,'')
+error 1582
+> SELECT HEX(ST_AsBinary(@g7)), HEX(ST_AsBinary(@g7,'axis-order=long-lat'))
+error 1582
+> SELECT HEX(ST_GeomFromWKB(ST_AsBinary(POINT(1,2)),4326,'axis-order=long-lat')), HEX(ST_GeomFromWKB(ST_AsBinary(POINT(1,2)),4326))
+error 1582
+> SELECT ST_AsText(ST_GeomFromWKB(ST_AsBinary(POINT(1,200)),4326))
+  ST_AsText(ST_GeomFromWKB(ST_AsBinary(POINT(1,200)),4326))
+  "POINT(1 200)"
+> SELECT ST_AsText(ST_GeomFromWKB(ST_AsBinary(POINT(1,2)),99999))
+  ST_AsText(ST_GeomFromWKB(ST_AsBinary(POINT(1,2)),99999))
+  "POINT(1 2)"
+> SELECT ST_GeomFromWKB(1)
+error 4079
+> SELECT ST_AsText(ST_GeomFromWKB(@g7,0))
+  ST_AsText(ST_GeomFromWKB(@g7,0))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(@g7))
+  ST_AsText(ST_GeomFromWKB(@g7))
+  "POINT(1 2)"
+> SELECT ST_SRID(ST_GeomFromWKB(@g7))
+  ST_SRID(ST_GeomFromWKB(@g7))
+  "4326"
+> SELECT ST_AsText(ST_GeomFromText(POINT(1,2)))
+error 4079
+> SELECT ST_AsText('a'), 1
+error 4079
+> SELECT ST_X(ST_AsWKB(POINT(1,2)))
+  ST_X(ST_AsWKB(POINT(1,2)))
+  NULL
+> SELECT ST_X(x'00000000010100000000000000000024400000000000002440')
+  ST_X(x'00000000010100000000000000000024400000000000002440')
+  "10"
+> SELECT ST_X(x'9F86010001010000000000000000002440000000000000F0BF')
+  ST_X(x'9F86010001010000000000000000002440000000000000F0BF')
+  "10"
+> SELECT ST_Distance(x'9F86010001010000000000000000002440000000000000F0BF',POINT(1,2))
+  ST_Distance(x'9F86010001010000000000000000002440000000000000F0BF',POINT(1,2))
+  "9.486832980505138"
+> SELECT ST_Distance(@g7,POINT(1,2))
+  ST_Distance(@g7,POINT(1,2))
+  "0"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"TYPE":"Point","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"TYPE":"Point","coordinates":[1,2]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"POINT","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"POINT","coordinates":[1,2]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":1,"coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":1,"coordinates":[1,2]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":["1",2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":["1",2]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1]}'))
+  "POINT(1 0)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":{}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":{}}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"LineString","coordinates":[[1,2]]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"LineString","coordinates":[[1,2]]}'))
+  "LINESTRING(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"LineString","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"LineString","coordinates":[1,2]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Polygon","coordinates":[[[1,2],[2,3]]]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Polygon","coordinates":[[[1,2],[2,3]]]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Polygon","coordinates":[]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Polygon","coordinates":[]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"MultiPoint","coordinates":[]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"MultiPoint","coordinates":[]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[]}'))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"MultiPoint","coordinates":[[1,2]]}]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"MultiPoint","coordinates":[[1,2]]}]}'))
+  "GEOMETRYCOLLECTION(POINT(1 2),MULTIPOINT(1 2))"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection"}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"GeometryCollection"}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":null,"properties":null}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":null,"properties":null}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]}}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[]}'))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection"}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection"}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('null'))
+  ST_AsText(ST_GeomFromGeoJSON('null'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,200]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,200]}'))
+  "POINT(1 200)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[200,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[200,2]}'))
+  "POINT(200 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}}}'))
+  "POINT(1 2)"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}',1,3857))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}',1,3857))
+  "3857"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}',1,4326))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}',1,4326))
+  "4326"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"foo"}}}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"foo"}}}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:OGC:1.3:CRS84"}}}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:OGC:1.3:CRS84"}}}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"link","properties":{"href":"foo"}}}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"link","properties":{"href":"foo"}}}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":null}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":null}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":1}'))
+  ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":1}'))
+  "0"
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}',0)), 5
+error 1411
+> SELECT ST_SRID(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}',5)), 5
+error 1411
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3,4]}',3))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3,4]}',3))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}',4))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2,3]}',4))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON(CAST('{"type":"Point","coordinates":[1,2]}' AS JSON)))
+error 1064
+> SELECT ST_AsText(ST_GeomFromGeoJSON(1))
+error 4079
+> SELECT ST_AsText(ST_GeomFromGeoJSON(NULL))
+  ST_AsText(ST_GeomFromGeoJSON(NULL))
+  NULL
+> SELECT ST_AsGeoJSON(@g7,5,0),ST_AsGeoJSON(@g7,5,2),ST_AsGeoJSON(@g7,5,4),ST_AsGeoJSON(@g7,5,6),ST_AsGeoJSON(POINT(1,2),5,7)
+  ST_AsGeoJSON(@g7,5,0) | ST_AsGeoJSON(@g7,5,2) | ST_AsGeoJSON(@g7,5,4) | ST_AsGeoJSON(@g7,5,6) | ST_AsGeoJSON(POINT(1,2),5,7)
+  "{\"type\": \"Point\", \"coordinates\": [1, 2]}" | "{\"type\": \"Point\", \"coordinates\": [1, 2]}" | "{\"type\": \"Point\", \"coordinates\": [1, 2]}" | "{\"type\": \"Point\", \"coordinates\": [1, 2]}" | "{\"bbox\": [1, 2, 1, 2], \"type\": \"Point\", \"coordinates\": [1, 2]}"
+> SELECT ST_AsGeoJSON(POINT(1,2),-1)
+  ST_AsGeoJSON(POINT(1,2),-1)
+  "{\"type\": \"Point\", \"coordinates\": [1, 2]}"
+> SELECT ST_AsGeoJSON(POINT(1.55,2),1),ST_AsGeoJSON(POINT(1.55,2),0),ST_AsGeoJSON(POINT(1.555555555,2),500)
+  ST_AsGeoJSON(POINT(1.55,2),1) | ST_AsGeoJSON(POINT(1.55,2),0) | ST_AsGeoJSON(POINT(1.555555555,2),500)
+  "{\"type\": \"Point\", \"coordinates\": [1.6, 2]}" | "{\"type\": \"Point\", \"coordinates\": [2, 2]}" | "{\"type\": \"Point\", \"coordinates\": [1.555555555, 2]}"
+> SELECT ST_AsGeoJSON(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),GEOMETRYCOLLECTION(LINESTRING(0 0,2 2)))',4326),5,5)
+  ST_AsGeoJSON(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),GEOMETRYCOLLECTION(LINESTRING(0 0,2 2)))',4326),5,5)
+  NULL
+> SELECT ST_AsGeoJSON(@g9,5,1)
+  ST_AsGeoJSON(@g9,5,1)
+  "{\"bbox\": [1.7976931348623157e308, 1.7976931348623157e308, -1.7976931348623157e308, -1.7976931348623157e308], \"type\": \"GeometryCollection\", \"geometries\": []}"
+> SELECT ST_GeoHash(1,2,5), ST_GeoHash('1','2',5), ST_GeoHash(1,200,5), ST_GeoHash(1,2,0)
+error 3048
+> SELECT ST_GeoHash(1,200,5)
+error 3048
+> SELECT ST_GeoHash(1,2,0)
+error 3048
+> SELECT ST_GeoHash(@g7,5), ST_GeoHash(ST_GeomFromText('POINT(100 20)',3857),5)
+  ST_GeoHash(@g7,5) | ST_GeoHash(ST_GeomFromText('POINT(100 20)',3857),5)
+  "s02eq" | "w5x1g"
+> SELECT ST_AsText(ST_PointFromGeoHash('u33dbfc',4326)),ST_AsText(ST_PointFromGeoHash('u33dbfc',0)),ST_SRID(ST_PointFromGeoHash('u33dbfc',3857))
+  ST_AsText(ST_PointFromGeoHash('u33dbfc',4326)) | ST_AsText(ST_PointFromGeoHash('u33dbfc',0)) | ST_SRID(ST_PointFromGeoHash('u33dbfc',3857))
+  "POINT(13.394 52.53)" | "POINT(13.394 52.53)" | "3857"
+> SELECT ST_PointFromGeoHash('u33dbfc')
+error 1582
+> SELECT ST_AsText(ST_PointFromGeoHash('',4326))
+error 1411
+> SELECT ST_AsText(ST_PointFromGeoHash('u33dbfc',99999))
+  ST_AsText(ST_PointFromGeoHash('u33dbfc',99999))
+  "POINT(13.394 52.53)"
+> SELECT ST_AsText(ST_X(POINT(1,2),5)),ST_AsText(ST_Y(POINT(1,2),5)),ST_AsText(ST_X(@g7,5)),ST_AsText(ST_Longitude(@g7,5)),ST_AsText(ST_Latitude(@g7,5))
+error 1582
+> SELECT ST_X(@g7,500)
+error 1582
+> SELECT ST_Longitude(@g7,500)
+error 1305
+> SELECT ST_X(POINT(1,2),NULL), ST_X(POINT(1,2),'a')
+error 1582
+> SELECT POINT('a',1)
+  POINT('a',1)
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?"
+> SELECT LINESTRING(POINT(1,2),NULL)
+error 1367
+> SELECT MULTIPOINT(POINT(1,2),1)
+error 4079
+> SELECT ST_AsText(MULTILINESTRING(LINESTRING(POINT(1,2),POINT(2,2)),POINT(1,2)))
+  ST_AsText(MULTILINESTRING(LINESTRING(POINT(1,2),POINT(2,2)),POINT(1,2)))
+  NULL
+> SELECT ST_AsText(GEOMETRYCOLLECTION(POINT(1,2),1))
+error 4079
+> SELECT ST_AsText(POLYGON(LINESTRING(POINT(0,0),POINT(2,2),POINT(0,2),POINT(0,0)))),ST_AsText(GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(),POINT(1,2)))
+error 1305
+> SELECT ST_AsText(POLYGON(POINT(1,2)))
+  ST_AsText(POLYGON(POINT(1,2)))
+  NULL
+> SELECT ST_Distance(POINT(1,2),@g9), ST_Distance(POINT(1,2),NULL)
+  ST_Distance(POINT(1,2),@g9) | ST_Distance(POINT(1,2),NULL)
+  NULL | NULL
+> SELECT ST_Distance(@g28,@g35,'foot')
+error 1582
+> SELECT ST_Distance(@g28,@g35,'degree')
+error 1582
+> SELECT ST_Distance(@g28,@g35,1)
+error 1582
+> SELECT ST_Distance_Sphere(@g7,ST_GeomFromText('POINT(4 6)',4326)),ST_Distance_Sphere(ST_GeomFromText('MULTIPOINT(1 2,3 4)',4326),ST_GeomFromText('POINT(4 6)',4326),10)
+  ST_Distance_Sphere(@g7,ST_GeomFromText('POINT(4 6)',4326)) | ST_Distance_Sphere(ST_GeomFromText('MULTIPOINT(1 2,3 4)',4326),ST_GeomFromText('POINT(4 6)',4326),10)
+  "555445.0399023994" | "0.38996688676648295"
+> SELECT ST_Distance_Sphere(@g28,@g35)
+  ST_Distance_Sphere(@g28,@g35)
+  "555445.0399023994"
+> SELECT ST_Distance_Sphere(ST_GeomFromText('LINESTRING(1 2,3 4)'),ST_GeomFromText('POINT(4 6)'))
+error 3034
+> SELECT ST_Distance_Sphere(ST_GeomFromText('LINESTRING(1 2,3 4)',4326),ST_GeomFromText('POINT(4 6)',4326))
+error 3034
+> SELECT ST_Distance_Sphere(ST_GeomFromText('MULTIPOINT(1 2,3 4)'),ST_GeomFromText('MULTIPOINT(1 2,3 4)'))
+  ST_Distance_Sphere(ST_GeomFromText('MULTIPOINT(1 2,3 4)'),ST_GeomFromText('MULTIPOINT(1 2,3 4)'))
+  "0"
+> SELECT ST_IsValid('a'), 1
+error 4079
+> SELECT ST_IsValid(@g9)
+  ST_IsValid(@g9)
+  "1"
+> SELECT ST_AsText(ST_Union(POINT(1,2),@g7))
+  ST_AsText(ST_Union(POINT(1,2),@g7))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_Union(@g29,@g29)),ST_SRID(ST_Union(@g29,@g29))
+  ST_AsText(ST_Union(@g29,@g29)) | ST_SRID(ST_Union(@g29,@g29))
+  "POLYGON((0 0,0 5,5 5,0 0))" | "0"
+> SELECT ST_AsText(ST_Collect(p)), ST_SRID(ST_Collect(p)) FROM (SELECT @g7 p) t
+  ST_AsText(ST_Collect(p)) | ST_SRID(ST_Collect(p))
+  "MULTIPOINT(1 2)" | "4326"
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT @g7 p UNION ALL SELECT @g1) t
+error 4215
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT @g1 p UNION ALL SELECT NULL UNION ALL SELECT POINT(3,3)) t
+  ST_AsText(ST_Collect(p))
+  "MULTIPOINT(1 2,3 3)"
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT @g1 p UNION ALL SELECT ST_GeomFromText('MULTIPOINT(1 2)')) t
+  ST_AsText(ST_Collect(p))
+  "GEOMETRYCOLLECTION(POINT(1 2),MULTIPOINT(1 2))"
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT ST_GeomFromText('MULTIPOINT(1 2)') p UNION ALL SELECT ST_GeomFromText('MULTIPOINT(1 2)')) t
+  ST_AsText(ST_Collect(p))
+  "GEOMETRYCOLLECTION(MULTIPOINT(1 2),MULTIPOINT(1 2))"
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2))') p ) t
+  ST_AsText(ST_Collect(p))
+  "GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POINT(1 2)))"
+> SELECT ST_AsText(ST_Collect(p)) FROM (SELECT ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))') p UNION ALL SELECT ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))')) t
+  ST_AsText(ST_Collect(p))
+  "MULTIPOLYGON(((0 0,0 5,5 5,0 0)),((0 0,0 5,5 5,0 0)))"
+> SELECT ST_AsText(ST_Collect(DISTINCT p)) FROM (SELECT POINT(1,2) p UNION ALL SELECT POINT(1,2)) t
+  ST_AsText(ST_Collect(DISTINCT p))
+  "MULTIPOINT(1 2)"
+> SELECT ST_Collect(p) FROM (SELECT 1 p) t
+  ST_Collect(p)
+  NULL
+> SELECT ST_Collect(p) FROM (SELECT 1 p) t WHERE p>1
+  ST_Collect(p)
+  NULL
+> SELECT ST_AsText(ST_Collect(p) OVER ()) FROM (SELECT POINT(1,2) p) t
+  ST_AsText(ST_Collect(p) OVER ())
+  "MULTIPOINT(1 2)"
+> SELECT ST_AsText(ST_Collect(p) OVER (ORDER BY p ROWS 1 PRECEDING)) FROM (SELECT POINT(1,2) p UNION ALL SELECT POINT(2,2) UNION ALL SELECT POINT(3,2)) t
+  ST_AsText(ST_Collect(p) OVER (ORDER BY p ROWS 1 PRECEDING))
+  "MULTIPOINT(2 2)"
+  "MULTIPOINT(2 2,3 2)"
+  "MULTIPOINT(3 2,1 2)"
+> SELECT ST_Transform(@g28,4326,1)
+error 1305
+> SELECT ST_AsText(ST_Transform(@g33,3857))
+error 1305
+> SELECT ST_AsText(ST_Transform(@g7,NULL))
+error 1305
+> SELECT ST_AsText(ST_SwapXY(ST_GeomFromText('POINT(1 100)',4326)))
+error 1305
+> SELECT ST_SRID(POINT(1,2),'a'), ST_SRID(POINT(1,2),NULL), ST_SRID(POINT(1,2),4326.4) IS NULL
+error 1582
+> SELECT ST_SRID(POINT(1,2),4294967296)
+error 1582
+> SELECT ST_Area(1), 2
+error 4079
+> SELECT ST_Validate(POINT(1,2)) IS NULL, ST_IsClosed(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)')), ST_IsClosed(ST_GeomFromText('MULTILINESTRING((0 0,1 1,0 0),(0 0,1 1))'))
+  ST_Validate(POINT(1,2)) IS NULL | ST_IsClosed(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)')) | ST_IsClosed(ST_GeomFromText('MULTILINESTRING((0 0,1 1,0 0),(0 0,1 1))'))
+  "0" | "1" | "0"
+> SELECT ST_Buffer(POINT(1,2),'a')
+  ST_Buffer(POINT(1,2),'a')
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT ST_Buffer(POINT(1,2),NULL)
+  ST_Buffer(POINT(1,2),NULL)
+  NULL
+> SELECT ST_IsSimple(@g11)
+  ST_IsSimple(@g11)
+  "0"
+> SELECT ST_AsText(CAST(@g1 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS point))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS linestring))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS polygon))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS multipoint))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS multilinestring))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS multipolygon))
+error 4162
+> SELECT ST_AsText(CAST(@g1 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g14 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g3 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g15 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g16 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g2 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g13 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g17 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g12 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g4 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g18 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g19 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g5 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g20 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g21 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g22 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g6 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g23 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g24 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g11 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g25 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g9 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(@g26 AS geometrycollection))
+error 4162
+> SELECT ST_AsText(CAST(ST_GeomFromText('LINESTRING(0 0,5 0,5 5,0 0)',4326) AS POLYGON))
+error 4162
+> SELECT CAST(1 AS POINT)
+error 4162
+> SELECT CAST('abc' AS POINT)
+error 4162
+> SELECT CAST(NULL AS POINT)
+error 4162
+> SELECT HEX(CAST(x'000000000101000000000000000000F03F0000000000000040' AS POINT))
+error 4162
+> SELECT HEX(CAST(POINT(1,2) AS BINARY)), LENGTH(CAST(POINT(1,2) AS CHAR CHARACTER SET binary))
+  HEX(CAST(POINT(1,2) AS BINARY)) | LENGTH(CAST(POINT(1,2) AS CHAR CHARACTER SET binary))
+  "000000000101000000000000000000F03F0000000000000040" | "25"
+> SELECT CAST(POINT(1,2) AS CHAR)
+error 4079
+> SELECT CAST(POINT(1,2) AS SIGNED)
+error 4079
+> SELECT CAST(POINT(1,2) AS DATE)
+error 4079
+> SELECT CAST(POINT(1,2) AS JSON)
+error 1064
+> SELECT CONVERT(POINT(1,2), LINESTRING)
+error 4162
+> SELECT POINT(1,2)=POINT(1,2), POINT(1,2)<>POINT(1,3), POINT(1,2) IN (POINT(1,2),POINT(2,3)), POINT(1,2) IS NULL, NOT POINT(1,2)
+  POINT(1,2)=POINT(1,2) | POINT(1,2)<>POINT(1,3) | POINT(1,2) IN (POINT(1,2),POINT(2,3)) | POINT(1,2) IS NULL | NOT POINT(1,2)
+  "1" | "1" | "1" | "0" | "1"
+> SELECT POINT(1,2) < POINT(1,2)
+  POINT(1,2) < POINT(1,2)
+  "0"
+> SELECT POINT(1,2) + 1
+error 4078
+> SELECT -POINT(1,2)
+error 4079
+> SELECT SUM(POINT(1,2))
+error 4079
+> SELECT MAX(POINT(1,2))
+  MAX(POINT(1,2))
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT POINT(1,2)=1
+error 4078
+> SELECT POINT(1,2)='a'
+  POINT(1,2)='a'
+  "0"
+> SELECT POINT(1,2) LIKE 'a'
+  POINT(1,2) LIKE 'a'
+  "0"
+> SELECT POINT(1,2) BETWEEN POINT(1,1) AND POINT(2,2)
+  POINT(1,2) BETWEEN POINT(1,1) AND POINT(2,2)
+  "0"
+> SELECT GREATEST(POINT(1,2),POINT(2,3))
+  GREATEST(POINT(1,2),POINT(2,3))
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT ABS(POINT(1,2))
+error 4079
+> SELECT CONCAT(POINT(1,2)), LOWER(POINT(1,2)), HEX(REVERSE(POINT(1,2)))
+  CONCAT(POINT(1,2)) | LOWER(POINT(1,2)) | HEX(REVERSE(POINT(1,2)))
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@" | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@" | "40000000000000003FF0000000000000000000010100000000"
+> SELECT IF(POINT(1,2),1,2)
+  IF(POINT(1,2),1,2)
+  "2"
+> SELECT CASE POINT(1,2) WHEN POINT(1,2) THEN 'y' END
+  CASE POINT(1,2) WHEN POINT(1,2) THEN 'y' END
+  "y"
+> SELECT POINT(1,2) AND 1
+  POINT(1,2) AND 1
+  "0"
+> SELECT POINT('1','2x')
+  POINT('1','2x')
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT HEX(POINT(NULL,2)), POINT('a',1)
+  HEX(POINT(NULL,2)) | POINT('a',1)
+  NULL | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?"
+> SELECT ST_AsText(LINESTRING(POINT(1,2)))
+  ST_AsText(LINESTRING(POINT(1,2)))
+  "LINESTRING(1 2)"
+> SELECT ST_AsText(LINESTRING(POINT(1,2),NULL))
+error 1367
+> SELECT ST_AsText(LINESTRING(POINT(1,2),1))
+error 4079
+> SELECT ST_AsText(LINESTRING(POINT(1,2),LINESTRING(POINT(1,2),POINT(2,3))))
+  ST_AsText(LINESTRING(POINT(1,2),LINESTRING(POINT(1,2),POINT(2,3))))
+  NULL
+> SELECT ST_AsText(POLYGON(LINESTRING(POINT(1,2),POINT(2,3))))
+  ST_AsText(POLYGON(LINESTRING(POINT(1,2),POINT(2,3))))
+  NULL
+> SELECT ST_AsText(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,0))))
+  ST_AsText(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,0))))
+  "POLYGON((0 0,2 3,3 3,0 0))"
+> SELECT ST_AsText(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,1))))
+  ST_AsText(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,1))))
+  NULL
+> SELECT ST_AsText(MULTIPOINT(POINT(1,2),POINT(2,3))), ST_AsText(MULTILINESTRING(LINESTRING(POINT(1,2),POINT(2,3)))), ST_AsText(GEOMETRYCOLLECTION(POINT(1,2),LINESTRING(POINT(1,2),POINT(2,3)))), ST_AsText(GEOMETRYCOLLECTION())
+error 1305
+> SELECT ST_AsText(MULTIPOINT(LINESTRING(POINT(1,2),POINT(2,3))))
+  ST_AsText(MULTIPOINT(LINESTRING(POINT(1,2),POINT(2,3))))
+  NULL
+> SELECT ST_AsText(LINESTRING(ST_SRID(POINT(1,2),4326),POINT(2,3)))
+error 1582
+> SELECT ST_SRID(LINESTRING(ST_SRID(POINT(1,2),4326),ST_SRID(POINT(2,3),4326)))
+error 1582
+> SELECT ST_AsText(MULTIPOLYGON(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,0)))))
+  ST_AsText(MULTIPOLYGON(POLYGON(LINESTRING(POINT(0,0),POINT(2,3),POINT(3,3),POINT(0,0)))))
+  "MULTIPOLYGON(((0 0,2 3,3 3,0 0)))"
+> SELECT MULTIPOINT()
+error 1305
+> SELECT JSON_OBJECT('a', POINT(1,2)), JSON_ARRAY(POINT(1,2)), JSON_ARRAYAGG(POINT(1,2)), JSON_TYPE(CAST(POINT(1,2) AS JSON)), JSON_SET('{}','$.a',POINT(1,2))
+error 1064
+> SELECT GROUP_CONCAT(HEX(POINT(1,2)))
+  GROUP_CONCAT(HEX(POINT(1,2)))
+  "000000000101000000000000000000F03F0000000000000040"
+> SELECT COUNT(DISTINCT POINT(1,2)), BIT_LENGTH(POINT(1,2)), MD5(POINT(1,2)), CRC32(POINT(1,2)), TO_BASE64(POINT(1,2)), ISNULL(POINT(1,2)), COALESCE(NULL,POINT(1,2)) = POINT(1,2), IFNULL(POINT(1,2),1)=1
+error 4078
+> SELECT ST_X(POINT(1,2),5)
+error 1582
+> SELECT ST_AsText(ST_X(POINT(1,2),5)), ST_AsText(ST_Y(POINT(1,2),5)), ST_AsText(ST_Latitude(ST_SRID(POINT(1,2),4326),50)), ST_AsText(ST_X(ST_SRID(POINT(1,2),4326),50))
+error 1582
+> SELECT ST_Latitude(ST_SRID(POINT(1,2),4326),500)
+error 1582
+> SELECT ST_X('a'), 1
+error 4079
+> SELECT ST_X(1)
+error 4079
+> SELECT ST_X()
+error 1582
+> SELECT ST_FOO(1)
+error 1305
+> SELECT ASTEXT(POINT(1,2))
+  ASTEXT(POINT(1,2))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',0)))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))',0)))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))',0)))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,2 2,1 2,1 1))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,2 2,1 2,1 1))',0)))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,1 2,2 2,1 1))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,1 2,2 2,1 1))',0)))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 2,1 2,1 1))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 2,1 2,1 1))',0)))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 2,1 2,1 1))',4326)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 2,1 2,1 1))',4326)))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',4326)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',4326)))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))',4326)))
+  ST_AsText(ST_Validate(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))',4326)))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))',4326)))
+  ST_AsText(ST_Validate(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))',4326)))
+  "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))"
+> SELECT ST_AsText(ST_Validate(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))',0)))
+  ST_AsText(ST_Validate(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))',0)))
+  "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)))"
+> SELECT ST_AsText(POINT('a',1)), ST_AsText(POINT(1,'2x'))
+  ST_AsText(POINT('a',1)) | ST_AsText(POINT(1,'2x'))
+  "POINT(0 1)" | "POINT(1 2)"
+> SELECT NOT POINT(1,2)
+  NOT POINT(1,2)
+  "1"
+> SELECT POINT(1,2) IN (POINT(1,2),POINT(2,3))
+  POINT(1,2) IN (POINT(1,2),POINT(2,3))
+  "1"
+> SELECT CAST(x'F0' AS CHAR), CONVERT(x'F000' USING utf8mb4)
+  CAST(x'F0' AS CHAR) | CONVERT(x'F000' USING utf8mb4)
+  "?" | "?\x00"
+> SELECT CAST(POINT(1,2) AS DATE), CAST(POINT(1,2) AS TIME), CAST(POINT(1,2) AS DATETIME), CAST(POINT(1,2) AS YEAR)
+error 1064
+> SELECT CAST(POINT(1,2) AS DECIMAL(5,2))
+error 4079
+> SELECT CAST(POINT(1,2) AS DOUBLE)
+error 4079
+> SELECT CAST(POINT(1,2) AS FLOAT)
+error 4079
+> SELECT ST_HausdorffDistance(@g1,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g1,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g3,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g2,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g4,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g5,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g8,@g6)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g1)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g3)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g2)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g4)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g5)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g8)
+error 1305
+> SELECT ST_HausdorffDistance(@g6,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g1,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g3,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g2,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g4,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g5,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g8,@g6)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g1)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g3)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g2)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g4)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g5)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g8)
+error 1305
+> SELECT ST_FrechetDistance(@g6,@g6)
+error 1305
+> SELECT ST_X('abcdefgh')
+error 4079
+> SELECT ST_AsText('abcdefgh')
+error 4079
+> SELECT ST_IsValid('abcdefgh')
+error 4079
+> SELECT ST_SRID('abcdefgh')
+error 4079
+> SELECT ST_GeometryType('abcdefgh')
+error 4079
+> SELECT ST_IsEmpty('abcdefgh')
+error 4079
+> SELECT ST_IsSimple('abcdefgh')
+error 4079
+> SELECT ST_Area('abcdefgh')
+error 4079
+> SELECT ST_Distance('abcdefgh','abcdefgh')
+error 4079
+> SELECT ST_Distance(POINT(1,2),'abcdefgh')
+error 4079
+> SELECT ST_Contains('abcdefgh',POINT(1,2))
+error 4079
+> SELECT ST_Buffer('abcdefgh',1)
+error 4079
+> SELECT ST_NumPoints('abcdefgh')
+error 4079
+> SELECT MBRContains('abcdefgh',POINT(1,2))
+error 4079
+> SELECT ST_AsGeoJSON('abcdefgh')
+error 4079
+> SELECT ST_Envelope('abcdefgh')
+error 4079
+> SELECT ST_Union('abcdefgh',POINT(1,2))
+error 4079
+> SELECT ST_Transform('abcdefgh',4326)
+error 1305
+> SELECT ST_Simplify('abcdefgh',1)
+error 4079
+> SELECT ST_Distance_Sphere('abcdefgh',POINT(1,2))
+error 3037
+> SELECT ST_SwapXY('abcdefgh')
+error 1305
+> SELECT ST_AsWKB('abcdefgh')
+error 4079
+> SELECT ST_X('')
+error 4079
+> SELECT ST_X('abcd')
+error 4079
+> SELECT ST_X(x'0000000001')
+  ST_X(x'0000000001')
+  NULL
+> SELECT ST_X(x'E61000000101')
+  ST_X(x'E61000000101')
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"point","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"point","coordinates":[1,2]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"pOint","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"pOint","coordinates":[1,2]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"linestring","coordinates":[[1,2],[3,4]]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"linestring","coordinates":[[1,2],[3,4]]}'))
+  "LINESTRING(1 2,3 4)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"foo","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"foo","coordinates":[1,2]}'))
+  NULL
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","COORDINATES":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","COORDINATES":[1,2]}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}'))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((0 0,1 1,2 2,0 0))')))
+  ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((0 0,1 1,2 2,0 0))')))
+  "POINT(1 1)"
+> SELECT ST_AsText(ST_Centroid(ST_GeomFromText('LINESTRING(3 3,3 3)')))
+  ST_AsText(ST_Centroid(ST_GeomFromText('LINESTRING(3 3,3 3)')))
+  NULL
+> SELECT ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((5 5,5 5,5 5,5 5))')))
+  ST_AsText(ST_Centroid(ST_GeomFromText('POLYGON((5 5,5 5,5 5,5 5))')))
+  "POINT(5 5)"
+> SELECT ST_LongFromGeoHash('a!')
+error 1411
+> SELECT ST_AsText(ST_PointFromGeoHash('a!',0))
+error 1411
+> SELECT ST_LatFromGeoHash('')
+error 1411
+> SELECT ST_GeomFromWKB(POINT(1,2))
+  ST_GeomFromWKB(POINT(1,2))
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT ST_AsText(ST_GeomFromWKB(POINT(1,2),0))
+  ST_AsText(ST_GeomFromWKB(POINT(1,2),0))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(POINT(1,2),4326))
+  ST_AsText(ST_GeomFromWKB(POINT(1,2),4326))
+  "POINT(1 2)"
+> SELECT ST_AsText(ST_GeomFromWKB(ST_SRID(POINT(1,2),4326)))
+error 1582
+> SELECT ST_AsText(ST_PointFromWKB(POINT(1,2)))
+  ST_AsText(ST_PointFromWKB(POINT(1,2)))
+  "POINT(1 2)"
+> SELECT ST_AsText(@g1) , ST_AsText(ST_PointFromGeoHash('s02equ04',4326)), ST_LatFromGeoHash('s02equ04'), ST_LatFromGeoHash('s02equ0'), ST_LatFromGeoHash('u33dbfc'), ST_LongFromGeoHash('u33dbfc'), ST_LatFromGeoHash('u33dbfcp12zz'), ST_LongFromGeoHash('0'), ST_LatFromGeoHash('0')
+  ST_AsText(@g1) | ST_AsText(ST_PointFromGeoHash('s02equ04',4326)) | ST_LatFromGeoHash('s02equ04') | ST_LatFromGeoHash('s02equ0') | ST_LatFromGeoHash('u33dbfc') | ST_LongFromGeoHash('u33dbfc') | ST_LatFromGeoHash('u33dbfcp12zz') | ST_LongFromGeoHash('0') | ST_LatFromGeoHash('0')
+  "POINT(1 2)" | "POINT(1 2)" | "2" | "2" | "52.53" | "13.394" | "52.5309615" | "-158" | "-68"
+> SELECT MBREquals(@g9,@g9)
+  MBREquals(@g9,@g9)
+  NULL
+> SELECT MBREquals(@g9,POINT(1,2))
+  MBREquals(@g9,POINT(1,2))
+  NULL
+> SELECT MBRContains(@g9,POINT(1,2))
+  MBRContains(@g9,POINT(1,2))
+  NULL
+> SELECT MBRDisjoint(@g9,POINT(1,2))
+  MBRDisjoint(@g9,POINT(1,2))
+  NULL
+> SELECT ST_X(ST_SwapXY(ST_GeomFromText('POINT(1 100)',4326)))
+error 1305
+> SELECT ST_AsText(ST_Collect(@g29))
+  ST_AsText(ST_Collect(@g29))
+  "MULTIPOLYGON(((0 0,0 5,5 5,0 0)))"
+> SELECT ST_AsText(ST_Collect(ST_GeomFromText('POLYGON((0 0,5 5,0 5,0 0))',4326)))
+  ST_AsText(ST_Collect(ST_GeomFromText('POLYGON((0 0,5 5,0 5,0 0))',4326)))
+  "MULTIPOLYGON(((0 0,5 5,0 5,0 0)))"
+> SELECT ST_AsText(ST_Collect(ST_GeomFromText('MULTIPOLYGON(((0 0,0 5,5 5,0 0)))')))
+  ST_AsText(ST_Collect(ST_GeomFromText('MULTIPOLYGON(((0 0,0 5,5 5,0 0)))')))
+  "GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,0 5,5 5,0 0))))"
+> SELECT ST_AsText(ST_Collect(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,0 0)))')))
+  ST_AsText(ST_Collect(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,0 0)))')))
+  "GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,0 0))))"
+> SELECT ST_AsText(MULTIPOLYGON(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))')))
+  ST_AsText(MULTIPOLYGON(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))')))
+  "MULTIPOLYGON(((0 0,0 5,5 5,0 0)))"
+> SELECT HEX(ST_Collect(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 2,1 3,2 3,1 2))')))
+  HEX(ST_Collect(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 2,1 3,2 3,1 2))')))
+  "00000000010600000001000000010300000002000000040000000000000000000000000000000000000000000000000000000000000000001440000000000000144000000000000014400000000000000000000000000000000004000000000000000000F03F0000000000000040000000000000F03F000000000000084000000000000000400000000000000840000000000000F03F0000000000000040"
+> SELECT HEX(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 2,1 3,2 3,1 2))'))
+  HEX(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0),(1 2,1 3,2 3,1 2))'))
+  "00000000010300000002000000040000000000000000000000000000000000000000000000000000000000000000001440000000000000144000000000000014400000000000000000000000000000000004000000000000000000F03F0000000000000040000000000000F03F000000000000084000000000000000400000000000000840000000000000F03F0000000000000040"
+> SELECT LINESTRING(POINT(1,2),NULLIF(1,1))
+error 4079
+> SELECT LINESTRING(NULLIF(1,1),1)
+error 4079
+> SELECT LINESTRING(POINT(1,2),@undefined)
+error 1367
+> SELECT MULTIPOINT(NULL)
+error 1367
+> SELECT GEOMETRYCOLLECTION(POINT(1,2),NULL)
+error 1367
+> SELECT POLYGON(NULL)
+error 1367
+> SELECT CAST('F' AS DOUBLE)
+  CAST('F' AS DOUBLE)
+  "0"
+> SELECT CAST('1x' AS FLOAT)
+  CAST('1x' AS FLOAT)
+  "1"
+> SELECT CAST(x'41F0' AS CHAR)
+  CAST(x'41F0' AS CHAR)
+  "A?"
+> SELECT CAST(x'41F0' AS CHAR(1))
+  CAST(x'41F0' AS CHAR(1))
+  "A"
+> SELECT CAST(x'41F0424344' AS CHAR)
+  CAST(x'41F0424344' AS CHAR)
+  "A?BCD"
+> SELECT CONCAT('a',x'F0')
+  CONCAT('a',x'F0')
+  "a\xf0"
+> SELECT CONVERT(x'41F0' USING utf8mb4)
+  CONVERT(x'41F0' USING utf8mb4)
+  "A?"
+> SELECT CAST(x'4142' AS CHAR)
+  CAST(x'4142' AS CHAR)
+  "AB"
+> SELECT CAST(ST_AsWKB(POINT(1,2)) AS CHAR)
+  CAST(ST_AsWKB(POINT(1,2)) AS CHAR)
+  "\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00??\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT ST_AsText(POINT(1,2)) AS q, ST_Distance(POINT(0,0),POINT(1e200,1e200))
+  q | ST_Distance(POINT(0,0),POINT(1e200,1e200))
+  "POINT(1 2)" | "0"
+> SELECT ST_Length(ST_GeomFromText('LINESTRING(0 0,1e200 1e200)'))
+  ST_Length(ST_GeomFromText('LINESTRING(0 0,1e200 1e200)'))
+  "0"

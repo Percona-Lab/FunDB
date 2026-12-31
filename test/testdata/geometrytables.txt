@@ -1,0 +1,605 @@
+> drop table if exists c1,c2,c3,c4
+> create table c1(id int primary key, p point not null srid 4326, g geometry, l linestring not null, spatial index(p))
+> insert into c1 values (1, st_geomfromtext('POINT(1 2)',4326), st_geomfromtext('POINT(1 2)'), st_geomfromtext('LINESTRING(1 2,3 4)'))
+> create table c2 as select * from c1
+> show create table c2
+  Table | Create Table
+  "c2" | "CREATE TABLE `c2` (\n  `id` int NOT NULL,\n  `p` point NOT NULL /*!80003 SRID 4326 */,\n  `g` geometry DEFAULT NULL,\n  `l` linestring NOT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table c3 as select st_srid(p) s, p, st_geomfromtext('POINT(1 2)') q, point(1,2) r, ifnull(g,p) i, coalesce(p,p) co, if(1,p,p) f, max(id) m, st_centroid(g) c, st_buffer(g,1) b, st_srid(g,4326) x, st_astext(g) t, st_asbinary(g) wkb, st_asgeojson(g) js, st_geohash(p,5) gh, st_x(p) xx, st_distance(g,g) d, st_contains(g,g) ct, st_geometrytype(g) gt, st_dimension(g) dd, st_isvalid(g) iv from c1 group by id
+> show create table c3
+  Table | Create Table
+  "c3" | "CREATE TABLE `c3` (\n  `s` int NOT NULL DEFAULT '0',\n  `p` point NOT NULL /*!80003 SRID 4326 */,\n  `q` geometry DEFAULT NULL,\n  `r` point DEFAULT NULL,\n  `i` geometry NOT NULL,\n  `co` geometry NOT NULL,\n  `f` geometry NOT NULL,\n  `m` int,\n  `c` point DEFAULT NULL,\n  `b` geometry DEFAULT NULL,\n  `x` geometry DEFAULT NULL,\n  `t` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,\n  `wkb` longblob,\n  `js` json DEFAULT NULL,\n  `gh` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL DEFAULT '',\n  `xx` double NOT NULL DEFAULT '0',\n  `d` double DEFAULT NULL,\n  `ct` int DEFAULT NULL,\n  `gt` varchar(15) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL,\n  `dd` int DEFAULT NULL,\n  `iv` int DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table c4 as select p from c1 union select g from c1
+> show create table c4
+  Table | Create Table
+  "c4" | "CREATE TABLE `c4` (\n  `p` geometry DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> describe c1
+  Field | Type | Null | Key | Default | Extra
+  "id" | "int" | "NO" | "PRI" | NULL | ""
+  "p" | "point" | "NO" | "MUL" | NULL | ""
+  "g" | "geometry" | "YES" | "" | NULL | ""
+  "l" | "linestring" | "NO" | "" | NULL | ""
+> show index from c1
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+  "c1" | "0" | "PRIMARY" | "1" | "id" | "A" | "1" | NULL | NULL | "" | "BTREE" | "" | "" | "YES" | NULL
+  "c1" | "1" | "p" | "1" | "p" | "A" | "1" | "32" | NULL | "" | "SPATIAL" | "" | "" | "YES" | NULL
+> select column_name, data_type, column_type, character_maximum_length, character_octet_length, numeric_precision, srs_id, column_key from information_schema.columns where table_schema=database() and table_name='c1'
+  COLUMN_NAME | DATA_TYPE | COLUMN_TYPE | CHARACTER_MAXIMUM_LENGTH | CHARACTER_OCTET_LENGTH | NUMERIC_PRECISION | SRS_ID | COLUMN_KEY
+  "g" | "geometry" | "geometry" | NULL | NULL | NULL | NULL | ""
+  "id" | "int" | "int" | NULL | NULL | "10" | NULL | "PRI"
+  "l" | "linestring" | "linestring" | NULL | NULL | NULL | NULL | ""
+  "p" | "point" | "point" | NULL | NULL | NULL | "4326" | "MUL"
+> select * from information_schema.st_geometry_columns where table_schema=database() and table_name in ('c1','c2')
+  TABLE_CATALOG | TABLE_SCHEMA | TABLE_NAME | COLUMN_NAME | SRS_NAME | SRS_ID | GEOMETRY_TYPE_NAME
+  "def" | "test" | "c1" | "g" | NULL | NULL | "geometry"
+  "def" | "test" | "c1" | "l" | NULL | NULL | "linestring"
+  "def" | "test" | "c1" | "p" | "WGS 84" | "4326" | "point"
+  "def" | "test" | "c2" | "g" | NULL | NULL | "geometry"
+  "def" | "test" | "c2" | "l" | NULL | NULL | "linestring"
+  "def" | "test" | "c2" | "p" | "WGS 84" | "4326" | "point"
+> insert into c1 values (2, null, null, st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 3673
+> insert into c1 values (2, point(1,2), null, st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 3643
+> insert into c1 values (2, st_geomfromtext('LINESTRING(1 2,3 4)',4326), null, st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 values (2, 'abc', null, st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 values (2, 5, null, st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 values (2, x'E6100000010100000000000000000000400000000000F03F', 'a', st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 values (2, x'E6100000010100000000000000000000400000000000F03F', x'E6100000010100000000000000000000400000000000F03F', st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 (id, p) values (3, x'E6100000010100000000000000000000400000000000F03F')
+error 1416
+> insert into c1 (id, p) values (3, x'E6100000010100000000000000000000400000000000F0')
+error 1416
+> insert into c1 (id, p) values (3, x'0F270000010100000000000000000000400000000000F03F')
+error 1416
+> insert into c1 (id, g, p,l) values (3, x'0F270000010100000000000000000000400000000000F03F', x'E6100000010100000000000000000000400000000000F03F',st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> insert into c1 (id, g, p,l) values (4, st_srid(point(1,2),4326), x'E6100000010100000000000000004069400000000000F03F',st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> select id, st_astext(p), hex(g), st_astext(l) from c1
+  id | st_astext(p) | hex(g) | st_astext(l)
+  "1" | "POINT(1 2)" | "000000000101000000000000000000F03F0000000000000040" | "LINESTRING(1 2,3 4)"
+> insert ignore into c1 values (5, 'abc', 'abc', st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> show warnings
+  Level | Code | Message
+  "Error" | "1416" | "Cannot get geometry object from data you send to the GEOMETRY field"
+> insert ignore into c1 values (5, st_srid(point(1,2),4326), 'abc', null)
+error 1416
+> show warnings
+  Level | Code | Message
+  "Error" | "1416" | "Cannot get geometry object from data you send to the GEOMETRY field"
+> set sql_mode=''
+> insert into c1 (id, p) values (9, x'E6100000010100000000000000000000400000000000F03F')
+error 1416
+> insert into c1 values (6, st_srid(point(1,2),4326), 'abc', null)
+error 1416
+> insert into c1 values (6, st_srid(point(1,2),4326), 'abc', st_geomfromtext('LINESTRING(1 2,3 4)'))
+error 1416
+> show warnings
+  Level | Code | Message
+  "Error" | "1416" | "Cannot get geometry object from data you send to the GEOMETRY field"
+> select id, hex(p), hex(g), hex(l) from c1
+  id | hex(p) | hex(g) | hex(l)
+  "1" | "E610000001010000000000000000000040000000000000F03F" | "000000000101000000000000000000F03F0000000000000040" | "00000000010200000002000000000000000000F03F000000000000004000000000000008400000000000001040"
+> drop table if exists d1,d2,d3,d4,d5,d6,d7,d8
+> create table d1(p point default 'a')
+error 1101
+> create table d1(p point default (point(1,2)), q point not null default (st_srid(point(1,2),4326)) srid 4326)
+> show create table d1
+  Table | Create Table
+  "d1" | "CREATE TABLE `d1` (\n  `p` point DEFAULT (point(1,2)),\n  `q` point NOT NULL /*!80003 SRID 4326 */ DEFAULT (st_srid(point(1,2),4326))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> insert into d1 values()
+> insert into d1 (p) values (default)
+> select st_astext(p), st_astext(q) from d1
+  st_astext(p) | st_astext(q)
+  "POINT(1 2)" | "POINT(2 1)"
+  "POINT(1 2)" | "POINT(2 1)"
+> create table d2(p point primary key)
+error 3728
+> create table d2(p point, unique(p))
+error 3728
+> create table d2(p point, key(p))
+error 1252
+> create table d2(p point not null, key(p))
+> show create table d2
+  Table | Create Table
+  "d2" | "CREATE TABLE `d2` (\n  `p` point NOT NULL,\n  SPATIAL KEY `p` (`p`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table d3(p point, spatial key(p))
+error 1252
+> create table d3(p int not null, spatial key(p))
+error 1687
+> create table d3(p point not null, q point not null, spatial key(p,q))
+error 1070
+> create table d3(p point not null, spatial key(p desc))
+error 1221
+> create table d3(p point not null, spatial key((st_srid(p,0))))
+error 3760
+> create table d3(p point not null, spatial key(p))
+> show warnings
+  Level | Code | Message
+  "Warning" | "3674" | "The spatial index on column 'p' will not be used by the query optimizer since the column does not have an SRID attribute. Consider adding an SRID attribute to the column."
+> show create table d3
+  Table | Create Table
+  "d3" | "CREATE TABLE `d3` (\n  `p` point NOT NULL,\n  SPATIAL KEY `p` (`p`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create table d4(p point not null srid 999999)
+error 3548
+> create table d4(p int srid 4326)
+error 1221
+> create table d4(p point srid 4326 srid 0)
+> create table d4(p point auto_increment)
+error 1063
+> create table d4(a int, b int, p point as (point(a,b)) virtual, q point as (st_srid(point(a,b),4326)) stored not null srid 4326, spatial key(q))
+error 1050
+> show create table d4
+  Table | Create Table
+  "d4" | "CREATE TABLE `d4` (\n  `p` point /*!80003 SRID 0 */ DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> insert into d4(a,b) values (1,2)
+error 1054
+> select st_astext(p), st_astext(q) from d4
+error 1054
+> create table d5(a int, b int, p point as (point(a,b)) virtual not null, spatial key(p))
+error 3106
+> create table d6(id int primary key, p point not null srid 4326, spatial key k(p) comment 'hello' invisible)
+> show create table d6
+  Table | Create Table
+  "d6" | "CREATE TABLE `d6` (\n  `id` int NOT NULL,\n  `p` point NOT NULL /*!80003 SRID 4326 */,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `k` (`p`) COMMENT 'hello' /*!80000 INVISIBLE */\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> alter table d6 modify p point not null srid 0
+error 3644
+> alter table d6 drop key k
+> alter table d6 modify p point not null
+> alter table d6 add spatial index (p)
+> show warnings
+  Level | Code | Message
+  "Warning" | "3674" | "The spatial index on column 'p' will not be used by the query optimizer since the column does not have an SRID attribute. Consider adding an SRID attribute to the column."
+> alter table d6 modify p geometry not null srid 4326
+error 3644
+> alter table d6 modify p polygon not null srid 4326
+error 3644
+> insert into d6 values (1, st_geomfromtext('POLYGON((0 0,0 1,1 1,0 0))',4326))
+error 1416
+> alter table d6 modify p point not null srid 4326
+error 3644
+> alter table d6 modify p polygon not null srid 0
+error 3644
+> alter table d6 modify p varchar(100)
+error 1687
+> alter table d6 modify p blob
+error 1687
+> alter table d6 modify p polygon not null srid 4326
+error 3644
+> show create table d6
+  Table | Create Table
+  "d6" | "CREATE TABLE `d6` (\n  `id` int NOT NULL,\n  `p` point NOT NULL,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `p` (`p`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop index p on d6
+> show create table d6
+  Table | Create Table
+  "d6" | "CREATE TABLE `d6` (\n  `id` int NOT NULL,\n  `p` point NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> create spatial index xx on d6(p)
+> show create table d6
+  Table | Create Table
+  "d6" | "CREATE TABLE `d6` (\n  `id` int NOT NULL,\n  `p` point NOT NULL,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `xx` (`p`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> alter table d6 rename column p to pp
+> alter table d6 modify pp polygon null srid 4326
+error 3644
+> create table d7(p point not null, spatial index(p)) partition by hash(1) partitions 2
+error 1178
+> create table d8(p point not null, spatial index(p(10)))
+error 1089
+> create unique spatial index xx on d1(q)
+error 1064
+> create table d8(p point collate utf8mb4_bin)
+error 1253
+> create table d8(p point(10))
+error 1064
+> create table d8(p point not null, spatial index(p) using btree)
+error 1064
+> create table d8(p point not null, spatial index(p), foreign key (p) references d3(p))
+error 1821
+> CREATE TEMPORARY TABLE t1 (a INT, g GEOMETRY, h GEOMETRY)
+> INSERT INTO t1 VALUES (1,NULL,POINT(1,2))
+> SELECT ST_AsText(LINESTRING(g,h)) FROM t1
+  ST_AsText(LINESTRING(g,h))
+  NULL
+> SELECT ST_AsText(MULTIPOINT(h,h)) FROM t1
+  ST_AsText(MULTIPOINT(h,h))
+  "MULTIPOINT((1 2),(1 2))"
+> SELECT ST_AsText(GEOMETRYCOLLECTION(g)) FROM t1
+  ST_AsText(GEOMETRYCOLLECTION(g))
+  NULL
+> SELECT NOT POINT(1,2)
+  NOT POINT(1,2)
+  "1"
+> SELECT NOT NOT POINT(1,2), !POINT(1,2)
+  NOT NOT POINT(1,2) | !POINT(1,2)
+  "0" | "1"
+> SELECT 1 FROM t1 WHERE h
+  1
+> SELECT 1 FROM t1 WHERE NOT h
+  1
+  "1"
+> SELECT h AND 1 FROM t1
+  h AND 1
+  "0"
+> SELECT h XOR 1 FROM t1
+  h XOR 1
+  "1"
+> SELECT CASE WHEN h THEN 1 ELSE 2 END FROM t1
+  CASE WHEN h THEN 1 ELSE 2 END
+  "2"
+> SELECT IF(h,1,2) FROM t1
+  IF(h,1,2)
+  "2"
+> SELECT -h FROM t1
+error 1210
+> SELECT ~h FROM t1
+error 1210
+> SELECT h IS TRUE FROM t1
+  h IS TRUE
+  "0"
+> SELECT CAST(h AS YEAR) FROM t1
+error 1210
+> SELECT CAST(h AS DATE) FROM t1
+  CAST(h AS DATE)
+  NULL
+> SELECT CAST(h AS DOUBLE) FROM t1
+  CAST(h AS DOUBLE)
+  "0"
+> SELECT CAST(h AS FLOAT) FROM t1
+  CAST(h AS FLOAT)
+  "0"
+> SELECT CAST(h AS DECIMAL) FROM t1
+  CAST(h AS DECIMAL)
+  "0"
+> SELECT CAST(h AS TIME) FROM t1
+  CAST(h AS TIME)
+  NULL
+> SELECT CAST(h AS DATETIME) FROM t1
+  CAST(h AS DATETIME)
+  NULL
+> SELECT LENGTH(CAST(h AS BINARY)) FROM t1
+  LENGTH(CAST(h AS BINARY))
+  "25"
+> SELECT MULTIPOINT()
+error 1064
+> SELECT LINESTRING()
+error 1064
+> SELECT GEOMETRYCOLLECTION()
+  GEOMETRYCOLLECTION()
+  "\x00\x00\x00\x00\x01\a\x00\x00\x00\x00\x00\x00\x00"
+> SELECT GEOMCOLLECTION()
+  GEOMCOLLECTION()
+  "\x00\x00\x00\x00\x01\a\x00\x00\x00\x00\x00\x00\x00"
+> SELECT POLYGON()
+error 1064
+> SELECT POINT()
+error 1064
+> SELECT POINT(1)
+error 1064
+> SELECT HEX(ST_SRID(POINT(1,2),4326)), HEX(ST_X(POINT(1,2),5))
+  HEX(ST_SRID(POINT(1,2),4326)) | HEX(ST_X(POINT(1,2),5))
+  "E61000000101000000000000000000F03F0000000000000040" | "00000000010100000000000000000014400000000000000040"
+> CREATE TEMPORARY TABLE t2 AS SELECT ST_SRID(POINT(1,2),4326) a, ST_X(POINT(1,2),5) b, ST_Y(POINT(1,2),5) c, ST_Latitude(ST_SRID(POINT(1,2),4326),5) d, ST_SRID(h,4326) e, ST_SRID(h) f, ST_X(h) g FROM t1
+> SHOW CREATE TABLE t2
+  Table | Create Table
+  "t2" | "CREATE TEMPORARY TABLE `t2` (\n  `a` geometry DEFAULT NULL,\n  `b` geometry DEFAULT NULL,\n  `c` geometry DEFAULT NULL,\n  `d` geometry DEFAULT NULL,\n  `e` geometry DEFAULT NULL,\n  `f` int DEFAULT NULL,\n  `g` double DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> SELECT x'F0' + 0
+  x'F0' + 0
+  "240"
+> SELECT x'F041' = 0
+  x'F041' = 0
+  "0"
+> SELECT CAST(x'F041FF00' AS DOUBLE)
+  CAST(x'F041FF00' AS DOUBLE)
+  "4.03085696e+09"
+> SELECT 1 + h FROM t1
+error 1210
+> SELECT x'31F0' + 1
+  x'31F0' + 1
+  "12785"
+> SELECT LINESTRING('a',1)
+error 1367
+> SELECT LINESTRING(1,2)
+error 1367
+> SELECT LINESTRING(x'41F0',2)
+error 1367
+> SELECT LINESTRING(a,h) FROM t1
+error 1367
+> SELECT LINESTRING(h,a+1) FROM t1
+error 1367
+> SELECT LINESTRING(h,CONCAT(a,'x')) FROM t1
+error 1367
+> SELECT ST_AsText(LINESTRING(h,ST_AsBinary(h))) FROM t1
+error 1367
+> SELECT ST_AsText(LINESTRING(h,ST_GeomFromText(NULL))) FROM t1
+  ST_AsText(LINESTRING(h,ST_GeomFromText(NULL)))
+  NULL
+> SELECT ST_AsText(LINESTRING(h,NULL)) FROM t1
+error 1367
+> SELECT ST_AsText(LINESTRING(h,IF(a,h,g))) FROM t1
+  ST_AsText(LINESTRING(h,IF(a,h,g)))
+  "LINESTRING(1 2,1 2)"
+> SELECT ST_AsText(LINESTRING(h,(SELECT h))) FROM t1
+  ST_AsText(LINESTRING(h,(SELECT h)))
+  "LINESTRING(1 2,1 2)"
+> SELECT ST_AsText(LINESTRING(h,(SELECT a))) FROM t1
+error 1367
+> PREPARE s FROM 'SELECT ST_AsText(LINESTRING(?,?))'
+> SET @a=POINT(1,2)
+> SELECT HEX(@a), ST_AsText(@a)
+  HEX(@a) | ST_AsText(@a)
+  "000000000101000000000000000000F03F0000000000000040" | "POINT(1 2)"
+> EXECUTE s USING @a,@a
+  ST_AsText(LINESTRING(?,?))
+  "LINESTRING(1 2,1 2)"
+> SELECT ST_AsText(LINESTRING(@a,@a))
+error 1367
+> SELECT ST_AsText(CAST(h AS POINT)) FROM t1
+  ST_AsText(CAST(h AS POINT))
+  "POINT(1 2)"
+> SELECT CASE WHEN 1 THEN h END FROM t1
+  CASE WHEN 1 THEN h END
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"TYPE":"Point","coordinates":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"TYPE":"Point","coordinates":[1,2]}'))
+  "POINT(2 1)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","COORDINATES":[1,2]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","COORDINATES":[1,2]}'))
+  "POINT(2 1)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}'))
+  "GEOMETRYCOLLECTION(POINT(2 1))"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"NAME","properties":{"name":"EPSG:4326"}}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"NAME","properties":{"name":"EPSG:4326"}}}'))
+  "POINT(2 1)"
+> SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"epsg:4326"}}}'))
+  ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"epsg:4326"}}}'))
+  "POINT(2 1)"
+> SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,10 10)'),ST_GeomFromText('LINESTRING(0 10,10 0)')))
+  ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,10 10)'),ST_GeomFromText('LINESTRING(0 10,10 0)')))
+  "MULTILINESTRING((0 0,10 10),(0 10,10 0))"
+> SELECT ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'),ST_GeomFromText('POLYGON((5 5,15 5,15 15,5 15,5 5))')))
+  ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'),ST_GeomFromText('POLYGON((5 5,15 5,15 15,5 15,5 5))')))
+  "POLYGON((5 10,0 10,0 0,10 0,10 5,15 5,15 15,5 15,5 10))"
+> SELECT ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))'),ST_GeomFromText('POLYGON((5 0,10 0,10 5,5 5,5 0))')))
+  ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))'),ST_GeomFromText('POLYGON((5 0,10 0,10 5,5 5,5 0))')))
+  "POLYGON((10 5,0 5,0 0,5 0,10 0,10 5))"
+> SELECT ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))'),ST_GeomFromText('POLYGON((5 1,10 1,10 2,5 2,5 1))')))
+  ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,5 0,5 5,0 5,0 0))'),ST_GeomFromText('POLYGON((5 1,10 1,10 2,5 2,5 1))')))
+  "POLYGON((5 0,5 5,0 5,0 0,5 0))"
+> SELECT ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 0))')))
+  ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 0))')))
+  "POLYGON((5 5,0 5,0 0,5 5))"
+> SELECT ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('LINESTRING(-5 2,10 2)')))
+  ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('LINESTRING(-5 2,10 2)')))
+  "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-5 2,0 2),LINESTRING(5 2,10 2))"
+> SELECT ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('LINESTRING(-5 2,1 2)')))
+  ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))'),ST_GeomFromText('LINESTRING(-5 2,1 2)')))
+  "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-5 2,0 2))"
+> drop table if exists h1
+> create table h1 (id int, p point, g geometry not null)
+> insert into h1 values (1, 0x000000000101000000000000000000F03F0000000000000040, x'000000000101000000000000000000F03F0000000000000040')
+> insert into h1 values (2, unhex('000000000101000000000000000000F03F0000000000000040'), unhex('000000000101000000000000000000F03F0000000000000040'))
+> insert into h1 values (3, x'E61000000101000000000000000000F03F0000000000000040', point(1,2))
+> insert into h1 values (4, '\0\0\0\0\0\0\0\0\0\0\0\0\0Y@\0\0\0\0\0\0Y@', '\0\0\0\0\0\0\0\0\0\0\0\0\0Y@\0\0\0\0\0\0Y@')
+error 1416
+> insert into h1 values (4, _binary '\0\0\0\0\0\0\0\0\0\0\0\0\0Y@\0\0\0\0\0\0Y@', _binary '\0\0\0\0\0\0\0\0\0\0\0\0\0Y@\0\0\0\0\0\0Y@')
+error 1416
+> insert into h1 values (5, null, st_geomfromtext('POINT(1 1)'))
+> insert into h1 (id) values (6)
+error 1364
+> select id, st_astext(p), st_astext(g) from h1
+  id | st_astext(p) | st_astext(g)
+  "1" | "POINT(1 2)" | "POINT(1 2)"
+  "2" | "POINT(1 2)" | "POINT(1 2)"
+  "3" | "POINT(2 1)" | "POINT(1 2)"
+  "5" | NULL | "POINT(1 1)"
+> insert into h1 values (7, st_geomfromtext('foo'), point(1,1))
+error 3037
+> insert into h1 values (8, point(1,1), st_geomfromtext('foo'))
+error 3037
+> update h1 set p='a' where id=1
+error 1416
+> update h1 set p=null, g=null where id=1
+error 3673
+> update h1 set g=linestring(point(1,1),point(2,2)) where id=1
+> update h1 set p=g
+error 1416
+> update h1 set p=1
+error 1416
+> delete from h1 where g=point(1,2)
+> select id, st_astext(p), st_astext(g) from h1 order by g,id
+  id | st_astext(p) | st_astext(g)
+  "5" | NULL | "POINT(1 1)"
+  "1" | "POINT(1 2)" | "LINESTRING(1 1,2 2)"
+> select g, count(*) from h1 group by g
+  g | count(*)
+  "\x00\x00\x00\x00\x01\x02\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@\x00\x00\x00\x00\x00\x00\x00@" | "1"
+  "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\xf0?" | "1"
+> select distinct st_astext(g) from h1
+  st_astext(g)
+  "LINESTRING(1 1,2 2)"
+  "POINT(1 1)"
+> select count(distinct g) from h1
+  count(distinct g)
+  "2"
+> select max(id) from h1 where g in (point(1,2), point(1,1))
+  max(id)
+  "5"
+> select min(g) from h1
+error 1210
+> select st_astext(min(g)) from h1
+error 1210
+> create table h2 as select id, g from h1
+> alter table h2 add primary key (id)
+> create table h3 (a int, g geometry not null, spatial index(g), index(a)) select id a, g from h1
+> show create table h3
+  Table | Create Table
+  "h3" | "CREATE TABLE `h3` (\n  `a` int DEFAULT NULL,\n  `g` geometry NOT NULL,\n  SPATIAL KEY `g` (`g`),\n  KEY `a` (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> insert into h3 select 1, g from h1 on duplicate key update a=1
+> replace into h2 values (1, point(5,5))
+> insert into h2 values (1, point(5,5)) on duplicate key update g=values(g)
+> select st_astext(g) from h2 where id=1
+  st_astext(g)
+  "POINT(5 5)"
+> alter table h3 add column s varchar(20) as (st_astext(g)) stored
+> select a,s from h3 order by a,s
+  a | s
+  "1" | "LINESTRING(1 1,2 2)"
+  "1" | "LINESTRING(1 1,2 2)"
+  "1" | "POINT(1 1)"
+  "5" | "POINT(1 1)"
+> alter table h3 add column x double as (st_x(point(1,2))) virtual
+> alter table h3 add check (st_isvalid(g))
+> insert into h3 (a,g) values (1, st_geomfromtext('POLYGON((0 0,1 1,2 2,0 0))'))
+error 3819
+> select a,st_astext(g),s,x from h3 order by a
+  a | st_astext(g) | s | x
+  "1" | "LINESTRING(1 1,2 2)" | "LINESTRING(1 1,2 2)" | "1"
+  "1" | "LINESTRING(1 1,2 2)" | "LINESTRING(1 1,2 2)" | "1"
+  "1" | "POINT(1 1)" | "POINT(1 1)" | "1"
+  "5" | "POINT(1 1)" | "POINT(1 1)" | "1"
+> create view hv as select a, st_astext(g) t, st_srid(g) r, st_collect(g) c from h3 group by a, g
+> show create view hv
+  View | Create View | character_set_client | collation_connection
+  "hv" | "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `hv` AS select `h3`.`a` AS `a`,st_astext(`h3`.`g`) AS `t`,st_srid(`h3`.`g`) AS `r`,st_collect(`h3`.`g`) AS `c` from `h3` group by `h3`.`a`,`h3`.`g`" | "utf8mb4" | "utf8mb4_general_ci"
+> select a,t,r,st_astext(c) from hv order by a
+  a | t | r | st_astext(c)
+  "1" | "LINESTRING(1 1,2 2)" | "0" | "MULTILINESTRING((1 1,2 2),(1 1,2 2))"
+  "1" | "POINT(1 1)" | "0" | "MULTIPOINT((1 1))"
+  "5" | "POINT(1 1)" | "0" | "MULTIPOINT((1 1))"
+> select column_name, column_type from information_schema.columns where table_name='hv'
+  COLUMN_NAME | COLUMN_TYPE
+  "a" | "int"
+  "c" | "geometry"
+  "r" | "bigint"
+  "t" | "longtext"
+> drop view hv
+> drop table h1,h2,h3
+> delimiter //
+error 1064
+> create function hf(a point, d double) returns geometry deterministic begin declare q geometry; set q=st_buffer(a,d); if st_area(q)>100 then return a; end if; return st_envelope(q); end//
+error 1064
+> create procedure hp(in a geometry, out b geometry) begin set b=st_centroid(a); select st_astext(a); end//
+error 1064
+> delimiter
+error 1064
+> select st_astext(hf(point(1,1),1)), st_astext(hf(point(1,1),100))
+error 1305
+> select hf(1,1)
+error 1305
+> call hp(st_geomfromtext('LINESTRING(0 0,4 4)'),@x)
+error 1305
+> select st_astext(@x)
+  st_astext(@x)
+  NULL
+> show create function hf
+error 1305
+> drop function hf
+error 1305
+> drop procedure hp
+error 1305
+> set @g=point(1,2)
+> create table h4 as select @g a
+> show create table h4
+  Table | Create Table
+  "h4" | "CREATE TABLE `h4` (\n  `a` longblob\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> drop table h4
+> create table h5 (g geometry not null default (point(1,1)), id int auto_increment primary key)
+> insert into h5 values ()
+> insert into h5 (g) values (default)
+> select st_astext(g), id from h5
+  st_astext(g) | id
+  "POINT(1 1)" | "1"
+  "POINT(1 1)" | "2"
+> alter table h5 add h point after id
+> alter table h5 add k point not null
+error 1138
+> select st_astext(g),hex(h),hex(k) from h5
+error 1054
+> drop table h5
+> drop table if exists r1,r2,r3,r4,r5
+> create table r1(id int, g point not null)
+> insert into r1(id) values(1)
+error 1364
+> insert into r1 values(1,default)
+error 1416
+> insert into r1() values()
+error 1364
+> insert into r1(g) values(default(g))
+error 1364
+> insert ignore into r1(id) values(1)
+error 1364
+> set sql_mode=''
+> insert into r1(id) values(1)
+error 1364
+> insert into r1(id) values(1),(2)
+error 1364
+> set sql_mode=default
+> create table r2(id int, g geometry not null)
+> insert into r2(id) values(1)
+error 1364
+> insert ignore into r2(id) values(1)
+error 1364
+> create table r3(id int, g geometry not null srid 0, spatial key(g))
+> insert into r3(id) values(1)
+error 1364
+> insert ignore into r3(id) values(1)
+error 1364
+> insert into r3 values(1,null)
+error 3673
+> insert into r3 select 1,null
+error 3673
+> update r3 set g=null
+> create table r4(g geometry default(point(1,2)), p point default (st_srid(point(1,2),4326)))
+> show create table r4
+  Table | Create Table
+  "r4" | "CREATE TABLE `r4` (\n  `g` geometry DEFAULT (point(1,2)),\n  `p` point DEFAULT (st_srid(point(1,2),4326))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select column_name,column_default,column_type,srs_id from information_schema.columns where table_schema=database() and table_name in('r3','r4') order by 1
+  COLUMN_NAME | COLUMN_DEFAULT | COLUMN_TYPE | SRS_ID
+  "g" | NULL | "geometry" | "0"
+  "g" | "point(1,2)" | "geometry" | NULL
+  "id" | NULL | "int" | NULL
+  "p" | "st_srid(point(1,2),4326)" | "point" | NULL
+> describe r3
+  Field | Type | Null | Key | Default | Extra
+  "id" | "int" | "YES" | "" | NULL | ""
+  "g" | "geometry" | "NO" | "MUL" | NULL | ""
+> show index from r3
+  Table | Non_unique | Key_name | Seq_in_index | Column_name | Collation | Cardinality | Sub_part | Packed | Null | Index_type | Comment | Index_comment | Visible | Expression
+  "r3" | "1" | "g" | "1" | "g" | "A" | "0" | "32" | NULL | "" | "SPATIAL" | "" | "" | "YES" | NULL
+> create table r5 as select st_srid(g) a, st_dimension(g) b, st_geometrytype(g) c, st_x(point(1,2)) d, st_numpoints(g) e, st_isempty(g) f, st_astext(g) h, st_asgeojson(g) i, st_geohash(1,2,4) j,st_numgeometries(g) k,st_isvalid(g) l,st_contains(g,g) m,st_issimple(g) n,st_asbinary(g) o,st_distance(g,g) q, st_numinteriorrings(g) r, st_isclosed(g) s,mbrequal(g,g) t,st_crosses(g,g) u, st_equals(g,g) v, st_latfromgeohash('a') w from r2
+error 1305
+> show create table r5
+error 1146
+> drop table r1,r2,r3,r4,r5
+error 1051
+> show columns from information_schema.columns
+  Field | Type | Null | Key | Default | Extra
+  "TABLE_CATALOG" | "varchar(64)" | "NO" | "" | NULL | ""
+  "TABLE_SCHEMA" | "varchar(64)" | "NO" | "" | NULL | ""
+  "TABLE_NAME" | "varchar(64)" | "NO" | "" | NULL | ""
+  "COLUMN_NAME" | "varchar(64)" | "YES" | "" | NULL | ""
+  "ORDINAL_POSITION" | "int unsigned" | "NO" | "" | NULL | ""
+  "COLUMN_DEFAULT" | "text" | "YES" | "" | NULL | ""
+  "IS_NULLABLE" | "varchar(3)" | "NO" | "" | "" | ""
+  "DATA_TYPE" | "longtext" | "YES" | "" | NULL | ""
+  "CHARACTER_MAXIMUM_LENGTH" | "bigint" | "YES" | "" | NULL | ""
+  "CHARACTER_OCTET_LENGTH" | "bigint" | "YES" | "" | NULL | ""
+  "NUMERIC_PRECISION" | "bigint unsigned" | "YES" | "" | NULL | ""
+  "NUMERIC_SCALE" | "bigint unsigned" | "YES" | "" | NULL | ""
+  "DATETIME_PRECISION" | "int unsigned" | "YES" | "" | NULL | ""
+  "CHARACTER_SET_NAME" | "varchar(64)" | "YES" | "" | NULL | ""
+  "COLLATION_NAME" | "varchar(64)" | "YES" | "" | NULL | ""
+  "COLUMN_TYPE" | "mediumtext" | "NO" | "" | NULL | ""
+  "COLUMN_KEY" | "enum('','PRI','UNI','MUL')" | "NO" | "" | NULL | ""
+  "EXTRA" | "varchar(256)" | "YES" | "" | NULL | ""
+  "PRIVILEGES" | "varchar(154)" | "YES" | "" | NULL | ""
+  "COLUMN_COMMENT" | "text" | "NO" | "" | NULL | ""
+  "GENERATION_EXPRESSION" | "longtext" | "NO" | "" | NULL | ""
+  "SRS_ID" | "int unsigned" | "YES" | "" | NULL | ""

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,13 +129,15 @@ func testScripts(t *testing.T, mode store.Compat) {
 			}
 			for i := range g {
 				id := fmt.Sprintf("%s:%d", name, i+1)
-				if same := g[i] == w[i]; *relist && !same {
+				if same := g[i] == w[i] || strings.Contains(name, "geometry") && sameNumbers(g[i], w[i]); *relist && !same {
 					still = append(still, id)
 					continue
 				} else if !*relist && known[id] {
 					if same {
 						t.Errorf("statement %d is in %s, but has the expected outcome: %s", i+1, list, w[i])
 					}
+					continue
+				} else if same {
 					continue
 				}
 				a, b := strings.Split(g[i], "\n"), strings.Split(w[i], "\n")
@@ -146,11 +151,29 @@ func testScripts(t *testing.T, mode store.Compat) {
 			}
 		})
 	}
-	if *relist && mode != store.MySQL97 {
+	if *relist {
 		if err := os.WriteFile(list, []byte(strings.Join(still, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+var numberIn = regexp.MustCompile(`-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?`)
+
+// sameNumbers tells whether two texts differ only in the last digits of numbers.
+func sameNumbers(a, b string) bool {
+	x, y := numberIn.FindAllString(a, -1), numberIn.FindAllString(b, -1)
+	if len(x) != len(y) || numberIn.ReplaceAllString(a, "") != numberIn.ReplaceAllString(b, "") {
+		return false
+	}
+	for i := range x {
+		m, _ := strconv.ParseFloat(x[i], 64)
+		n, _ := strconv.ParseFloat(y[i], 64)
+		if math.Abs(m-n) > 1e-9*max(math.Abs(m), math.Abs(n), 1) {
+			return false
+		}
+	}
+	return true
 }
 
 // playScript returns each statement followed by its outcome.
@@ -194,7 +217,7 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			line := make([]string, len(vals))
 			for i, v := range vals {
 				text := strings.NewReplacer("ENGINE=InnoDB", "ENGINE=...", "ENGINE=FoundationDB", "ENGINE=...", "@`localhost`", "@`%`").Replace(v.String)
-				if line[i] = fmt.Sprintf("%q", text); !v.Valid {
+				if line[i] = strings.ReplaceAll(fmt.Sprintf("%q", text), schema, "test"); !v.Valid {
 					line[i] = "NULL"
 				}
 			}

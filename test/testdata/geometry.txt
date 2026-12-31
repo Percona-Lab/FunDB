@@ -1,0 +1,2895 @@
+> SET @g1 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',0)
+> SET @g2 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0))',4326)
+> SET @g3 = ST_GeomFromText('POINT(1 2)',4326)
+> SET @g4 = ST_GeomFromText('POINT(1 2)',0)
+> SET @g5 = ST_GeomFromText('LINESTRING(-1 3,9 3)',0)
+> SET @g6 = ST_GeomFromText('LINESTRING(-1 3,9 3)',4326)
+> SET @g7 = ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))',0)
+> SET @g8 = ST_GeomFromText('GEOMETRYCOLLECTION EMPTY',0)
+> SET @g9 = ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))',4326)
+> SET @g10 = ST_GeomFromText('GEOMETRYCOLLECTION EMPTY',4326)
+> SET @g11 = ST_GeomFromText('POLYGON((3 3,3 8,8 8,8 3,3 3))',0)
+> SET @g12 = ST_GeomFromText('LINESTRING(0 0,5 5)',0)
+> SET @g13 = ST_GeomFromText('LINESTRING(0 5,5 0)',0)
+> SET @g14 = ST_GeomFromText('POLYGON((3 3,3 8,8 8,8 3,3 3))',4326)
+> SET @g15 = ST_GeomFromText('LINESTRING(0 0,5 5)',4326)
+> SET @g16 = ST_GeomFromText('LINESTRING(0 5,5 0)',4326)
+> SET @g17 = ST_GeomFromText('LINESTRING(0 0,3 4,5 1)',0)
+> SET @g18 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))',0)
+> SET @g19 = ST_GeomFromText('MULTIPOINT(1 1,2 3)',0)
+> SET @g20 = ST_GeomFromText('MULTILINESTRING((0 0,1 1),(2 2,3 5))',0)
+> SET @g21 = ST_GeomFromText('MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))',0)
+> SET @g22 = ST_GeomFromText('LINESTRING(0 0,3 4,5 1)',4326)
+> SET @g23 = ST_GeomFromText('POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))',4326)
+> SET @g24 = ST_GeomFromText('MULTIPOINT(1 1,2 3)',4326)
+> SET @g25 = ST_GeomFromText('MULTILINESTRING((0 0,1 1),(2 2,3 5))',4326)
+> SET @g26 = ST_GeomFromText('MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))',4326)
+> SET @g27 = ST_GeomFromText('POINT(8 8)',0)
+> SET @g28 = ST_GeomFromText('LINESTRING(0 8,3 9)',0)
+> SET @g29 = ST_GeomFromText('POLYGON((7 7,7 8,8 8,8 7,7 7))',0)
+> SET @g30 = ST_GeomFromText('MULTIPOINT(3 3,2 2)',0)
+> SET @g31 = ST_GeomFromText('POINT(8 8)',4326)
+> SET @g32 = ST_GeomFromText('LINESTRING(0 8,3 9)',4326)
+> SET @g33 = ST_GeomFromText('POLYGON((7 7,7 8,8 8,8 7,7 7))',4326)
+> SET @g34 = ST_GeomFromText('MULTIPOINT(3 3,2 2)',4326)
+> SET @g35 = ST_GeomFromText('LINESTRING(1 1,1 1)')
+> SET @g36 = ST_GeomFromText('POLYGON((0 0,5 5,5 0,0 5,0 0))')
+> SELECT st_area(@g4)
+error 3516
+> SELECT st_area(@g17)
+error 3516
+> SELECT st_area(@g18)
+  st_area(@g18)
+  "24.5"
+> SELECT st_area(@g19)
+error 3516
+> SELECT st_area(@g20)
+error 3516
+> SELECT st_area(@g21)
+  st_area(@g21)
+  "1"
+> SELECT st_area(@g7)
+error 3516
+> SELECT st_area(@g8)
+error 3516
+> SELECT st_area(@g3)
+error 3516
+> SELECT st_area(@g22)
+error 3516
+> SELECT st_area(@g23)
+  st_area(@g23)
+  "3.013878454856664e+11"
+> SELECT st_area(@g24)
+error 3516
+> SELECT st_area(@g25)
+error 3516
+> SELECT st_area(@g26)
+  st_area(@g26)
+  "1.2301557233749487e+10"
+> SELECT st_area(@g9)
+error 3516
+> SELECT st_area(@g10)
+error 3516
+> SELECT ST_AsText(st_centroid(@g4))
+  ST_AsText(st_centroid(@g4))
+  "POINT(1 2)"
+> SELECT ST_AsText(st_centroid(@g17))
+  ST_AsText(st_centroid(@g17))
+  "POINT(2.547449245274989 2.2094898490549975)"
+> SELECT ST_AsText(st_centroid(@g18))
+  ST_AsText(st_centroid(@g18))
+  "POINT(2.5238095238095237 2.5170068027210886)"
+> SELECT ST_AsText(st_centroid(@g19))
+  ST_AsText(st_centroid(@g19))
+  "POINT(1.5 2)"
+> SELECT ST_AsText(st_centroid(@g20))
+  ST_AsText(st_centroid(@g20))
+  "POINT(1.881966011250105 2.5729490168751576)"
+> SELECT ST_AsText(st_centroid(@g21))
+  ST_AsText(st_centroid(@g21))
+  "POINT(1.8333333333333333 2.1666666666666665)"
+> SELECT ST_AsText(st_centroid(@g7))
+  ST_AsText(st_centroid(@g7))
+  "POINT(1 1)"
+> SELECT ST_AsText(st_centroid(@g8))
+  ST_AsText(st_centroid(@g8))
+  NULL
+> SELECT ST_AsText(st_centroid(@g3))
+error 3618
+> SELECT ST_AsText(st_centroid(@g22))
+error 3618
+> SELECT ST_AsText(st_centroid(@g23))
+error 3618
+> SELECT ST_AsText(st_centroid(@g24))
+error 3618
+> SELECT ST_AsText(st_centroid(@g25))
+error 3618
+> SELECT ST_AsText(st_centroid(@g26))
+error 3618
+> SELECT ST_AsText(st_centroid(@g9))
+error 3618
+> SELECT ST_AsText(st_centroid(@g10))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g4))
+  ST_AsText(st_convexhull(@g4))
+  "POINT(1 2)"
+> SELECT ST_AsText(st_convexhull(@g17))
+  ST_AsText(st_convexhull(@g17))
+  "POLYGON((0 0,5 1,3 4,0 0))"
+> SELECT ST_AsText(st_convexhull(@g18))
+  ST_AsText(st_convexhull(@g18))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT ST_AsText(st_convexhull(@g19))
+  ST_AsText(st_convexhull(@g19))
+  "LINESTRING(1 1,2 3)"
+> SELECT ST_AsText(st_convexhull(@g20))
+  ST_AsText(st_convexhull(@g20))
+  "POLYGON((0 0,2 2,3 5,0 0))"
+> SELECT ST_AsText(st_convexhull(@g21))
+  ST_AsText(st_convexhull(@g21))
+  "POLYGON((0 0,4 4,3 4,0 1,0 0))"
+> SELECT ST_AsText(st_convexhull(@g7))
+  ST_AsText(st_convexhull(@g7))
+  "LINESTRING(0 0,2 2)"
+> SELECT ST_AsText(st_convexhull(@g8))
+  ST_AsText(st_convexhull(@g8))
+  NULL
+> SELECT ST_AsText(st_convexhull(@g3))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g22))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g23))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g24))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g25))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g26))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g9))
+error 3618
+> SELECT ST_AsText(st_convexhull(@g10))
+error 3618
+> SELECT st_dimension(@g4)
+  st_dimension(@g4)
+  "0"
+> SELECT st_dimension(@g17)
+  st_dimension(@g17)
+  "1"
+> SELECT st_dimension(@g18)
+  st_dimension(@g18)
+  "2"
+> SELECT st_dimension(@g19)
+  st_dimension(@g19)
+  "0"
+> SELECT st_dimension(@g20)
+  st_dimension(@g20)
+  "1"
+> SELECT st_dimension(@g21)
+  st_dimension(@g21)
+  "2"
+> SELECT st_dimension(@g7)
+  st_dimension(@g7)
+  "1"
+> SELECT st_dimension(@g8)
+  st_dimension(@g8)
+  NULL
+> SELECT st_dimension(@g3)
+  st_dimension(@g3)
+  "0"
+> SELECT st_dimension(@g22)
+  st_dimension(@g22)
+  "1"
+> SELECT st_dimension(@g23)
+  st_dimension(@g23)
+  "2"
+> SELECT st_dimension(@g24)
+  st_dimension(@g24)
+  "0"
+> SELECT st_dimension(@g25)
+  st_dimension(@g25)
+  "1"
+> SELECT st_dimension(@g26)
+  st_dimension(@g26)
+  "2"
+> SELECT st_dimension(@g9)
+  st_dimension(@g9)
+  "1"
+> SELECT st_dimension(@g10)
+  st_dimension(@g10)
+  NULL
+> SELECT ST_AsText(st_endpoint(@g4))
+  ST_AsText(st_endpoint(@g4))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g17))
+  ST_AsText(st_endpoint(@g17))
+  "POINT(5 1)"
+> SELECT ST_AsText(st_endpoint(@g18))
+  ST_AsText(st_endpoint(@g18))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g19))
+  ST_AsText(st_endpoint(@g19))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g20))
+  ST_AsText(st_endpoint(@g20))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g21))
+  ST_AsText(st_endpoint(@g21))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g7))
+  ST_AsText(st_endpoint(@g7))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g8))
+  ST_AsText(st_endpoint(@g8))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g3))
+  ST_AsText(st_endpoint(@g3))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g22))
+  ST_AsText(st_endpoint(@g22))
+  "POINT(5 1)"
+> SELECT ST_AsText(st_endpoint(@g23))
+  ST_AsText(st_endpoint(@g23))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g24))
+  ST_AsText(st_endpoint(@g24))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g25))
+  ST_AsText(st_endpoint(@g25))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g26))
+  ST_AsText(st_endpoint(@g26))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g9))
+  ST_AsText(st_endpoint(@g9))
+  NULL
+> SELECT ST_AsText(st_endpoint(@g10))
+  ST_AsText(st_endpoint(@g10))
+  NULL
+> SELECT ST_AsText(st_envelope(@g4))
+  ST_AsText(st_envelope(@g4))
+  "POINT(1 2)"
+> SELECT ST_AsText(st_envelope(@g17))
+  ST_AsText(st_envelope(@g17))
+  "POLYGON((0 0,5 0,5 4,0 4,0 0))"
+> SELECT ST_AsText(st_envelope(@g18))
+  ST_AsText(st_envelope(@g18))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT ST_AsText(st_envelope(@g19))
+  ST_AsText(st_envelope(@g19))
+  "POLYGON((1 1,2 1,2 3,1 3,1 1))"
+> SELECT ST_AsText(st_envelope(@g20))
+  ST_AsText(st_envelope(@g20))
+  "POLYGON((0 0,3 0,3 5,0 5,0 0))"
+> SELECT ST_AsText(st_envelope(@g21))
+  ST_AsText(st_envelope(@g21))
+  "POLYGON((0 0,4 0,4 4,0 4,0 0))"
+> SELECT ST_AsText(st_envelope(@g7))
+  ST_AsText(st_envelope(@g7))
+  "POLYGON((0 0,2 0,2 2,0 2,0 0))"
+> SELECT ST_AsText(st_envelope(@g8))
+  ST_AsText(st_envelope(@g8))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(st_envelope(@g3))
+error 3618
+> SELECT ST_AsText(st_envelope(@g22))
+error 3618
+> SELECT ST_AsText(st_envelope(@g23))
+error 3618
+> SELECT ST_AsText(st_envelope(@g24))
+error 3618
+> SELECT ST_AsText(st_envelope(@g25))
+error 3618
+> SELECT ST_AsText(st_envelope(@g26))
+error 3618
+> SELECT ST_AsText(st_envelope(@g9))
+error 3618
+> SELECT ST_AsText(st_envelope(@g10))
+error 3618
+> SELECT ST_AsText(st_exteriorring(@g4))
+  ST_AsText(st_exteriorring(@g4))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g17))
+  ST_AsText(st_exteriorring(@g17))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g18))
+  ST_AsText(st_exteriorring(@g18))
+  "LINESTRING(0 0,0 5,5 5,5 0,0 0)"
+> SELECT ST_AsText(st_exteriorring(@g19))
+  ST_AsText(st_exteriorring(@g19))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g20))
+  ST_AsText(st_exteriorring(@g20))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g21))
+  ST_AsText(st_exteriorring(@g21))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g7))
+  ST_AsText(st_exteriorring(@g7))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g8))
+  ST_AsText(st_exteriorring(@g8))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g3))
+  ST_AsText(st_exteriorring(@g3))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g22))
+  ST_AsText(st_exteriorring(@g22))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g23))
+  ST_AsText(st_exteriorring(@g23))
+  "LINESTRING(0 0,0 5,5 5,5 0,0 0)"
+> SELECT ST_AsText(st_exteriorring(@g24))
+  ST_AsText(st_exteriorring(@g24))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g25))
+  ST_AsText(st_exteriorring(@g25))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g26))
+  ST_AsText(st_exteriorring(@g26))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g9))
+  ST_AsText(st_exteriorring(@g9))
+  NULL
+> SELECT ST_AsText(st_exteriorring(@g10))
+  ST_AsText(st_exteriorring(@g10))
+  NULL
+> SELECT st_geometrytype(@g4)
+  st_geometrytype(@g4)
+  "POINT"
+> SELECT st_geometrytype(@g17)
+  st_geometrytype(@g17)
+  "LINESTRING"
+> SELECT st_geometrytype(@g18)
+  st_geometrytype(@g18)
+  "POLYGON"
+> SELECT st_geometrytype(@g19)
+  st_geometrytype(@g19)
+  "MULTIPOINT"
+> SELECT st_geometrytype(@g20)
+  st_geometrytype(@g20)
+  "MULTILINESTRING"
+> SELECT st_geometrytype(@g21)
+  st_geometrytype(@g21)
+  "MULTIPOLYGON"
+> SELECT st_geometrytype(@g7)
+  st_geometrytype(@g7)
+  "GEOMCOLLECTION"
+> SELECT st_geometrytype(@g8)
+  st_geometrytype(@g8)
+  "GEOMCOLLECTION"
+> SELECT st_geometrytype(@g3)
+  st_geometrytype(@g3)
+  "POINT"
+> SELECT st_geometrytype(@g22)
+  st_geometrytype(@g22)
+  "LINESTRING"
+> SELECT st_geometrytype(@g23)
+  st_geometrytype(@g23)
+  "POLYGON"
+> SELECT st_geometrytype(@g24)
+  st_geometrytype(@g24)
+  "MULTIPOINT"
+> SELECT st_geometrytype(@g25)
+  st_geometrytype(@g25)
+  "MULTILINESTRING"
+> SELECT st_geometrytype(@g26)
+  st_geometrytype(@g26)
+  "MULTIPOLYGON"
+> SELECT st_geometrytype(@g9)
+  st_geometrytype(@g9)
+  "GEOMCOLLECTION"
+> SELECT st_geometrytype(@g10)
+  st_geometrytype(@g10)
+  "GEOMCOLLECTION"
+> SELECT st_isclosed(@g4)
+  st_isclosed(@g4)
+  NULL
+> SELECT st_isclosed(@g17)
+  st_isclosed(@g17)
+  "0"
+> SELECT st_isclosed(@g18)
+  st_isclosed(@g18)
+  NULL
+> SELECT st_isclosed(@g19)
+  st_isclosed(@g19)
+  NULL
+> SELECT st_isclosed(@g20)
+  st_isclosed(@g20)
+  "0"
+> SELECT st_isclosed(@g21)
+  st_isclosed(@g21)
+  NULL
+> SELECT st_isclosed(@g7)
+  st_isclosed(@g7)
+  NULL
+> SELECT st_isclosed(@g8)
+  st_isclosed(@g8)
+  NULL
+> SELECT st_isclosed(@g3)
+error 3618
+> SELECT st_isclosed(@g22)
+error 3618
+> SELECT st_isclosed(@g23)
+error 3618
+> SELECT st_isclosed(@g24)
+error 3618
+> SELECT st_isclosed(@g25)
+error 3618
+> SELECT st_isclosed(@g26)
+error 3618
+> SELECT st_isclosed(@g9)
+error 3618
+> SELECT st_isclosed(@g10)
+error 3618
+> SELECT st_isempty(@g4)
+  st_isempty(@g4)
+  "0"
+> SELECT st_isempty(@g17)
+  st_isempty(@g17)
+  "0"
+> SELECT st_isempty(@g18)
+  st_isempty(@g18)
+  "0"
+> SELECT st_isempty(@g19)
+  st_isempty(@g19)
+  "0"
+> SELECT st_isempty(@g20)
+  st_isempty(@g20)
+  "0"
+> SELECT st_isempty(@g21)
+  st_isempty(@g21)
+  "0"
+> SELECT st_isempty(@g7)
+  st_isempty(@g7)
+  "0"
+> SELECT st_isempty(@g8)
+  st_isempty(@g8)
+  "1"
+> SELECT st_isempty(@g3)
+  st_isempty(@g3)
+  "0"
+> SELECT st_isempty(@g22)
+  st_isempty(@g22)
+  "0"
+> SELECT st_isempty(@g23)
+  st_isempty(@g23)
+  "0"
+> SELECT st_isempty(@g24)
+  st_isempty(@g24)
+  "0"
+> SELECT st_isempty(@g25)
+  st_isempty(@g25)
+  "0"
+> SELECT st_isempty(@g26)
+  st_isempty(@g26)
+  "0"
+> SELECT st_isempty(@g9)
+  st_isempty(@g9)
+  "0"
+> SELECT st_isempty(@g10)
+  st_isempty(@g10)
+  "1"
+> SELECT st_issimple(@g4)
+  st_issimple(@g4)
+  "1"
+> SELECT st_issimple(@g17)
+  st_issimple(@g17)
+  "1"
+> SELECT st_issimple(@g18)
+  st_issimple(@g18)
+  "1"
+> SELECT st_issimple(@g19)
+  st_issimple(@g19)
+  "1"
+> SELECT st_issimple(@g20)
+  st_issimple(@g20)
+  "1"
+> SELECT st_issimple(@g21)
+  st_issimple(@g21)
+  "1"
+> SELECT st_issimple(@g7)
+  st_issimple(@g7)
+  "0"
+> SELECT st_issimple(@g8)
+  st_issimple(@g8)
+  "1"
+> SELECT st_issimple(@g3)
+  st_issimple(@g3)
+  "1"
+> SELECT st_issimple(@g22)
+  st_issimple(@g22)
+  "1"
+> SELECT st_issimple(@g23)
+  st_issimple(@g23)
+  "1"
+> SELECT st_issimple(@g24)
+  st_issimple(@g24)
+  "1"
+> SELECT st_issimple(@g25)
+  st_issimple(@g25)
+  "1"
+> SELECT st_issimple(@g26)
+  st_issimple(@g26)
+  "1"
+> SELECT st_issimple(@g9)
+  st_issimple(@g9)
+  "1"
+> SELECT st_issimple(@g10)
+  st_issimple(@g10)
+  "1"
+> SELECT st_isvalid(@g4)
+  st_isvalid(@g4)
+  "1"
+> SELECT st_isvalid(@g17)
+  st_isvalid(@g17)
+  "1"
+> SELECT st_isvalid(@g18)
+  st_isvalid(@g18)
+  "1"
+> SELECT st_isvalid(@g19)
+  st_isvalid(@g19)
+  "1"
+> SELECT st_isvalid(@g20)
+  st_isvalid(@g20)
+  "1"
+> SELECT st_isvalid(@g21)
+  st_isvalid(@g21)
+  "1"
+> SELECT st_isvalid(@g7)
+  st_isvalid(@g7)
+  "1"
+> SELECT st_isvalid(@g8)
+  st_isvalid(@g8)
+  "1"
+> SELECT st_isvalid(@g3)
+  st_isvalid(@g3)
+  "1"
+> SELECT st_isvalid(@g22)
+  st_isvalid(@g22)
+  "1"
+> SELECT st_isvalid(@g23)
+  st_isvalid(@g23)
+  "1"
+> SELECT st_isvalid(@g24)
+  st_isvalid(@g24)
+  "1"
+> SELECT st_isvalid(@g25)
+  st_isvalid(@g25)
+  "1"
+> SELECT st_isvalid(@g26)
+  st_isvalid(@g26)
+  "1"
+> SELECT st_isvalid(@g9)
+  st_isvalid(@g9)
+  "1"
+> SELECT st_isvalid(@g10)
+  st_isvalid(@g10)
+  "1"
+> SELECT st_latitude(@g4)
+error 3726
+> SELECT st_latitude(@g17)
+error 3516
+> SELECT st_latitude(@g18)
+error 3516
+> SELECT st_latitude(@g19)
+error 3516
+> SELECT st_latitude(@g20)
+error 3516
+> SELECT st_latitude(@g21)
+error 3516
+> SELECT st_latitude(@g7)
+error 3516
+> SELECT st_latitude(@g8)
+error 3516
+> SELECT st_latitude(@g3)
+  st_latitude(@g3)
+  "1"
+> SELECT st_latitude(@g22)
+error 3516
+> SELECT st_latitude(@g23)
+error 3516
+> SELECT st_latitude(@g24)
+error 3516
+> SELECT st_latitude(@g25)
+error 3516
+> SELECT st_latitude(@g26)
+error 3516
+> SELECT st_latitude(@g9)
+error 3516
+> SELECT st_latitude(@g10)
+error 3516
+> SELECT st_length(@g4)
+  st_length(@g4)
+  NULL
+> SELECT st_length(@g17)
+  st_length(@g17)
+  "8.60555127546399"
+> SELECT st_length(@g18)
+  st_length(@g18)
+  NULL
+> SELECT st_length(@g19)
+  st_length(@g19)
+  NULL
+> SELECT st_length(@g20)
+  st_length(@g20)
+  "4.576491222541475"
+> SELECT st_length(@g21)
+  st_length(@g21)
+  NULL
+> SELECT st_length(@g7)
+  st_length(@g7)
+  NULL
+> SELECT st_length(@g8)
+  st_length(@g8)
+  NULL
+> SELECT st_length(@g3)
+  st_length(@g3)
+  NULL
+> SELECT st_length(@g22)
+  st_length(@g22)
+  "954951.7955480574"
+> SELECT st_length(@g23)
+  st_length(@g23)
+  NULL
+> SELECT st_length(@g24)
+  st_length(@g24)
+  NULL
+> SELECT st_length(@g25)
+  st_length(@g25)
+  "508381.7708560908"
+> SELECT st_length(@g26)
+  st_length(@g26)
+  NULL
+> SELECT st_length(@g9)
+  st_length(@g9)
+  NULL
+> SELECT st_length(@g10)
+  st_length(@g10)
+  NULL
+> SELECT st_longitude(@g4)
+error 3726
+> SELECT st_longitude(@g17)
+error 3516
+> SELECT st_longitude(@g18)
+error 3516
+> SELECT st_longitude(@g19)
+error 3516
+> SELECT st_longitude(@g20)
+error 3516
+> SELECT st_longitude(@g21)
+error 3516
+> SELECT st_longitude(@g7)
+error 3516
+> SELECT st_longitude(@g8)
+error 3516
+> SELECT st_longitude(@g3)
+  st_longitude(@g3)
+  "2"
+> SELECT st_longitude(@g22)
+error 3516
+> SELECT st_longitude(@g23)
+error 3516
+> SELECT st_longitude(@g24)
+error 3516
+> SELECT st_longitude(@g25)
+error 3516
+> SELECT st_longitude(@g26)
+error 3516
+> SELECT st_longitude(@g9)
+error 3516
+> SELECT st_longitude(@g10)
+error 3516
+> SELECT st_numgeometries(@g4)
+  st_numgeometries(@g4)
+  NULL
+> SELECT st_numgeometries(@g17)
+  st_numgeometries(@g17)
+  NULL
+> SELECT st_numgeometries(@g18)
+  st_numgeometries(@g18)
+  NULL
+> SELECT st_numgeometries(@g19)
+  st_numgeometries(@g19)
+  "2"
+> SELECT st_numgeometries(@g20)
+  st_numgeometries(@g20)
+  "2"
+> SELECT st_numgeometries(@g21)
+  st_numgeometries(@g21)
+  "2"
+> SELECT st_numgeometries(@g7)
+  st_numgeometries(@g7)
+  "2"
+> SELECT st_numgeometries(@g8)
+  st_numgeometries(@g8)
+  "0"
+> SELECT st_numgeometries(@g3)
+  st_numgeometries(@g3)
+  NULL
+> SELECT st_numgeometries(@g22)
+  st_numgeometries(@g22)
+  NULL
+> SELECT st_numgeometries(@g23)
+  st_numgeometries(@g23)
+  NULL
+> SELECT st_numgeometries(@g24)
+  st_numgeometries(@g24)
+  "2"
+> SELECT st_numgeometries(@g25)
+  st_numgeometries(@g25)
+  "2"
+> SELECT st_numgeometries(@g26)
+  st_numgeometries(@g26)
+  "2"
+> SELECT st_numgeometries(@g9)
+  st_numgeometries(@g9)
+  "2"
+> SELECT st_numgeometries(@g10)
+  st_numgeometries(@g10)
+  "0"
+> SELECT st_numinteriorrings(@g4)
+  st_numinteriorrings(@g4)
+  NULL
+> SELECT st_numinteriorrings(@g17)
+  st_numinteriorrings(@g17)
+  NULL
+> SELECT st_numinteriorrings(@g18)
+  st_numinteriorrings(@g18)
+  "1"
+> SELECT st_numinteriorrings(@g19)
+  st_numinteriorrings(@g19)
+  NULL
+> SELECT st_numinteriorrings(@g20)
+  st_numinteriorrings(@g20)
+  NULL
+> SELECT st_numinteriorrings(@g21)
+  st_numinteriorrings(@g21)
+  NULL
+> SELECT st_numinteriorrings(@g7)
+  st_numinteriorrings(@g7)
+  NULL
+> SELECT st_numinteriorrings(@g8)
+  st_numinteriorrings(@g8)
+  NULL
+> SELECT st_numinteriorrings(@g3)
+  st_numinteriorrings(@g3)
+  NULL
+> SELECT st_numinteriorrings(@g22)
+  st_numinteriorrings(@g22)
+  NULL
+> SELECT st_numinteriorrings(@g23)
+  st_numinteriorrings(@g23)
+  "1"
+> SELECT st_numinteriorrings(@g24)
+  st_numinteriorrings(@g24)
+  NULL
+> SELECT st_numinteriorrings(@g25)
+  st_numinteriorrings(@g25)
+  NULL
+> SELECT st_numinteriorrings(@g26)
+  st_numinteriorrings(@g26)
+  NULL
+> SELECT st_numinteriorrings(@g9)
+  st_numinteriorrings(@g9)
+  NULL
+> SELECT st_numinteriorrings(@g10)
+  st_numinteriorrings(@g10)
+  NULL
+> SELECT st_numpoints(@g4)
+  st_numpoints(@g4)
+  NULL
+> SELECT st_numpoints(@g17)
+  st_numpoints(@g17)
+  "3"
+> SELECT st_numpoints(@g18)
+  st_numpoints(@g18)
+  NULL
+> SELECT st_numpoints(@g19)
+  st_numpoints(@g19)
+  NULL
+> SELECT st_numpoints(@g20)
+  st_numpoints(@g20)
+  NULL
+> SELECT st_numpoints(@g21)
+  st_numpoints(@g21)
+  NULL
+> SELECT st_numpoints(@g7)
+  st_numpoints(@g7)
+  NULL
+> SELECT st_numpoints(@g8)
+  st_numpoints(@g8)
+  NULL
+> SELECT st_numpoints(@g3)
+  st_numpoints(@g3)
+  NULL
+> SELECT st_numpoints(@g22)
+  st_numpoints(@g22)
+  "3"
+> SELECT st_numpoints(@g23)
+  st_numpoints(@g23)
+  NULL
+> SELECT st_numpoints(@g24)
+  st_numpoints(@g24)
+  NULL
+> SELECT st_numpoints(@g25)
+  st_numpoints(@g25)
+  NULL
+> SELECT st_numpoints(@g26)
+  st_numpoints(@g26)
+  NULL
+> SELECT st_numpoints(@g9)
+  st_numpoints(@g9)
+  NULL
+> SELECT st_numpoints(@g10)
+  st_numpoints(@g10)
+  NULL
+> SELECT ST_AsText(st_startpoint(@g4))
+  ST_AsText(st_startpoint(@g4))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g17))
+  ST_AsText(st_startpoint(@g17))
+  "POINT(0 0)"
+> SELECT ST_AsText(st_startpoint(@g18))
+  ST_AsText(st_startpoint(@g18))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g19))
+  ST_AsText(st_startpoint(@g19))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g20))
+  ST_AsText(st_startpoint(@g20))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g21))
+  ST_AsText(st_startpoint(@g21))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g7))
+  ST_AsText(st_startpoint(@g7))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g8))
+  ST_AsText(st_startpoint(@g8))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g3))
+  ST_AsText(st_startpoint(@g3))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g22))
+  ST_AsText(st_startpoint(@g22))
+  "POINT(0 0)"
+> SELECT ST_AsText(st_startpoint(@g23))
+  ST_AsText(st_startpoint(@g23))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g24))
+  ST_AsText(st_startpoint(@g24))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g25))
+  ST_AsText(st_startpoint(@g25))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g26))
+  ST_AsText(st_startpoint(@g26))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g9))
+  ST_AsText(st_startpoint(@g9))
+  NULL
+> SELECT ST_AsText(st_startpoint(@g10))
+  ST_AsText(st_startpoint(@g10))
+  NULL
+> SELECT ST_AsText(st_validate(@g4))
+  ST_AsText(st_validate(@g4))
+  "POINT(1 2)"
+> SELECT ST_AsText(st_validate(@g17))
+  ST_AsText(st_validate(@g17))
+  "LINESTRING(0 0,3 4,5 1)"
+> SELECT ST_AsText(st_validate(@g18))
+  ST_AsText(st_validate(@g18))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(st_validate(@g19))
+  ST_AsText(st_validate(@g19))
+  "MULTIPOINT((1 1),(2 3))"
+> SELECT ST_AsText(st_validate(@g20))
+  ST_AsText(st_validate(@g20))
+  "MULTILINESTRING((0 0,1 1),(2 2,3 5))"
+> SELECT ST_AsText(st_validate(@g21))
+  ST_AsText(st_validate(@g21))
+  "MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))"
+> SELECT ST_AsText(st_validate(@g7))
+  ST_AsText(st_validate(@g7))
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT ST_AsText(st_validate(@g8))
+  ST_AsText(st_validate(@g8))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(st_validate(@g3))
+  ST_AsText(st_validate(@g3))
+  "POINT(1 2)"
+> SELECT ST_AsText(st_validate(@g22))
+  ST_AsText(st_validate(@g22))
+  "LINESTRING(0 0,3 4,5 1)"
+> SELECT ST_AsText(st_validate(@g23))
+  ST_AsText(st_validate(@g23))
+  "POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT ST_AsText(st_validate(@g24))
+  ST_AsText(st_validate(@g24))
+  "MULTIPOINT((1 1),(2 3))"
+> SELECT ST_AsText(st_validate(@g25))
+  ST_AsText(st_validate(@g25))
+  "MULTILINESTRING((0 0,1 1),(2 2,3 5))"
+> SELECT ST_AsText(st_validate(@g26))
+  ST_AsText(st_validate(@g26))
+  "MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))"
+> SELECT ST_AsText(st_validate(@g9))
+  ST_AsText(st_validate(@g9))
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT ST_AsText(st_validate(@g10))
+  ST_AsText(st_validate(@g10))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT st_x(@g4)
+  st_x(@g4)
+  "1"
+> SELECT st_x(@g17)
+error 3516
+> SELECT st_x(@g18)
+error 3516
+> SELECT st_x(@g19)
+error 3516
+> SELECT st_x(@g20)
+error 3516
+> SELECT st_x(@g21)
+error 3516
+> SELECT st_x(@g7)
+error 3516
+> SELECT st_x(@g8)
+error 3516
+> SELECT st_x(@g3)
+  st_x(@g3)
+  "1"
+> SELECT st_x(@g22)
+error 3516
+> SELECT st_x(@g23)
+error 3516
+> SELECT st_x(@g24)
+error 3516
+> SELECT st_x(@g25)
+error 3516
+> SELECT st_x(@g26)
+error 3516
+> SELECT st_x(@g9)
+error 3516
+> SELECT st_x(@g10)
+error 3516
+> SELECT st_y(@g4)
+  st_y(@g4)
+  "2"
+> SELECT st_y(@g17)
+error 3516
+> SELECT st_y(@g18)
+error 3516
+> SELECT st_y(@g19)
+error 3516
+> SELECT st_y(@g20)
+error 3516
+> SELECT st_y(@g21)
+error 3516
+> SELECT st_y(@g7)
+error 3516
+> SELECT st_y(@g8)
+error 3516
+> SELECT st_y(@g3)
+  st_y(@g3)
+  "2"
+> SELECT st_y(@g22)
+error 3516
+> SELECT st_y(@g23)
+error 3516
+> SELECT st_y(@g24)
+error 3516
+> SELECT st_y(@g25)
+error 3516
+> SELECT st_y(@g26)
+error 3516
+> SELECT st_y(@g9)
+error 3516
+> SELECT st_y(@g10)
+error 3516
+> SELECT ST_AsText(st_swapxy(@g4))
+  ST_AsText(st_swapxy(@g4))
+  "POINT(2 1)"
+> SELECT ST_AsText(st_swapxy(@g17))
+  ST_AsText(st_swapxy(@g17))
+  "LINESTRING(0 0,4 3,1 5)"
+> SELECT ST_AsText(st_swapxy(@g18))
+  ST_AsText(st_swapxy(@g18))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 1,2 2,1 1))"
+> SELECT ST_AsText(st_swapxy(@g19))
+  ST_AsText(st_swapxy(@g19))
+  "MULTIPOINT((1 1),(3 2))"
+> SELECT ST_AsText(st_swapxy(@g20))
+  ST_AsText(st_swapxy(@g20))
+  "MULTILINESTRING((0 0,1 1),(2 2,5 3))"
+> SELECT ST_AsText(st_swapxy(@g21))
+  ST_AsText(st_swapxy(@g21))
+  "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((3 3,4 3,4 4,3 3)))"
+> SELECT ST_AsText(st_swapxy(@g7))
+  ST_AsText(st_swapxy(@g7))
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT ST_AsText(st_swapxy(@g8))
+  ST_AsText(st_swapxy(@g8))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT ST_AsText(st_swapxy(@g3))
+  ST_AsText(st_swapxy(@g3))
+  "POINT(2 1)"
+> SELECT ST_AsText(st_swapxy(@g22))
+  ST_AsText(st_swapxy(@g22))
+  "LINESTRING(0 0,4 3,1 5)"
+> SELECT ST_AsText(st_swapxy(@g23))
+  ST_AsText(st_swapxy(@g23))
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 1,2 2,1 1))"
+> SELECT ST_AsText(st_swapxy(@g24))
+  ST_AsText(st_swapxy(@g24))
+  "MULTIPOINT((1 1),(3 2))"
+> SELECT ST_AsText(st_swapxy(@g25))
+  ST_AsText(st_swapxy(@g25))
+  "MULTILINESTRING((0 0,1 1),(2 2,5 3))"
+> SELECT ST_AsText(st_swapxy(@g26))
+  ST_AsText(st_swapxy(@g26))
+  "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((3 3,4 3,4 4,3 3)))"
+> SELECT ST_AsText(st_swapxy(@g9))
+  ST_AsText(st_swapxy(@g9))
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT ST_AsText(st_swapxy(@g10))
+  ST_AsText(st_swapxy(@g10))
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT st_asgeojson(@g4)
+  st_asgeojson(@g4)
+  "{\"type\": \"Point\", \"coordinates\": [1.0, 2.0]}"
+> SELECT st_asgeojson(@g17)
+  st_asgeojson(@g17)
+  "{\"type\": \"LineString\", \"coordinates\": [[0.0, 0.0], [3.0, 4.0], [5.0, 1.0]]}"
+> SELECT st_asgeojson(@g18)
+  st_asgeojson(@g18)
+  "{\"type\": \"Polygon\", \"coordinates\": [[[0.0, 0.0], [0.0, 5.0], [5.0, 5.0], [5.0, 0.0], [0.0, 0.0]], [[1.0, 1.0], [1.0, 2.0], [2.0, 2.0], [1.0, 1.0]]]}"
+> SELECT st_asgeojson(@g19)
+  st_asgeojson(@g19)
+  "{\"type\": \"MultiPoint\", \"coordinates\": [[1.0, 1.0], [2.0, 3.0]]}"
+> SELECT st_asgeojson(@g20)
+  st_asgeojson(@g20)
+  "{\"type\": \"MultiLineString\", \"coordinates\": [[[0.0, 0.0], [1.0, 1.0]], [[2.0, 2.0], [3.0, 5.0]]]}"
+> SELECT st_asgeojson(@g21)
+  st_asgeojson(@g21)
+  "{\"type\": \"MultiPolygon\", \"coordinates\": [[[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]], [[[3.0, 3.0], [3.0, 4.0], [4.0, 4.0], [3.0, 3.0]]]]}"
+> SELECT st_asgeojson(@g7)
+  st_asgeojson(@g7)
+  "{\"type\": \"GeometryCollection\", \"geometries\": [{\"type\": \"Point\", \"coordinates\": [1.0, 1.0]}, {\"type\": \"LineString\", \"coordinates\": [[0.0, 0.0], [2.0, 2.0]]}]}"
+> SELECT st_asgeojson(@g8)
+  st_asgeojson(@g8)
+  "{\"type\": \"GeometryCollection\", \"geometries\": []}"
+> SELECT st_asgeojson(@g3)
+  st_asgeojson(@g3)
+  "{\"type\": \"Point\", \"coordinates\": [2.0, 1.0]}"
+> SELECT st_asgeojson(@g22)
+  st_asgeojson(@g22)
+  "{\"type\": \"LineString\", \"coordinates\": [[0.0, 0.0], [4.0, 3.0], [1.0, 5.0]]}"
+> SELECT st_asgeojson(@g23)
+  st_asgeojson(@g23)
+  "{\"type\": \"Polygon\", \"coordinates\": [[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]], [[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 1.0]]]}"
+> SELECT st_asgeojson(@g24)
+  st_asgeojson(@g24)
+  "{\"type\": \"MultiPoint\", \"coordinates\": [[1.0, 1.0], [3.0, 2.0]]}"
+> SELECT st_asgeojson(@g25)
+  st_asgeojson(@g25)
+  "{\"type\": \"MultiLineString\", \"coordinates\": [[[0.0, 0.0], [1.0, 1.0]], [[2.0, 2.0], [5.0, 3.0]]]}"
+> SELECT st_asgeojson(@g26)
+  st_asgeojson(@g26)
+  "{\"type\": \"MultiPolygon\", \"coordinates\": [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]], [[[3.0, 3.0], [4.0, 3.0], [4.0, 4.0], [3.0, 3.0]]]]}"
+> SELECT st_asgeojson(@g9)
+  st_asgeojson(@g9)
+  "{\"type\": \"GeometryCollection\", \"geometries\": [{\"type\": \"Point\", \"coordinates\": [1.0, 1.0]}, {\"type\": \"LineString\", \"coordinates\": [[0.0, 0.0], [2.0, 2.0]]}]}"
+> SELECT st_asgeojson(@g10)
+  st_asgeojson(@g10)
+  "{\"type\": \"GeometryCollection\", \"geometries\": []}"
+> SELECT LEFT(ST_AsText(st_buffer(@g4,1)),150)
+  LEFT(ST_AsText(st_buffer(@g4,1)),150)
+  "POLYGON((2 2,1.9807852804032313 2.1950903220161244,1.9238795325112883 2.382683432365086,1.8314696123025471 2.5555702330195995,1.70710678118655 2.70710"
+> SELECT LEFT(ST_AsText(st_buffer(@g17,1)),150)
+  LEFT(ST_AsText(st_buffer(@g17,1)),150)
+  "POLYGON((2.9519615396240018 2.269282052832003,4.167949705662156 0.44529980377477085,4.292153958662257 0.29363325264952767,4.443560338066334 0.16911197"
+> SELECT LEFT(ST_AsText(st_buffer(@g18,1)),150)
+  LEFT(ST_AsText(st_buffer(@g18,1)),150)
+  "POLYGON((-1 0,-0.9807852804032305 -0.19509032201612772,-0.9238795325112868 -0.38268343236508945,-0.8314696123025453 -0.5555702330196022,-0.70710678118"
+> SELECT LEFT(ST_AsText(st_buffer(@g19,1)),150)
+  LEFT(ST_AsText(st_buffer(@g19,1)),150)
+  "MULTIPOLYGON(((2 1,1.9807852804032313 1.1950903220161244,1.9238795325112883 1.3826834323650863,1.8314696123025471 1.5555702330195993,1.70710678118655 "
+> SELECT LEFT(ST_AsText(st_buffer(@g20,1)),150)
+  LEFT(ST_AsText(st_buffer(@g20,1)),150)
+  "POLYGON((1.999560898933587 1.00445826794467,2.0708890200906795 1.0025157911873577,2.2641264229504086 1.0355119323187965,2.447213595499958 1.1055728090"
+> SELECT LEFT(ST_AsText(st_buffer(@g21,1)),150)
+  LEFT(ST_AsText(st_buffer(@g21,1)),150)
+  "MULTIPOLYGON(((-1 0,-0.9807852804032305 -0.19509032201612772,-0.9238795325112868 -0.38268343236508945,-0.8314696123025453 -0.5555702330196022,-0.70710"
+> SELECT LEFT(ST_AsText(st_buffer(@g7,1)),150)
+  LEFT(ST_AsText(st_buffer(@g7,1)),150)
+  "POLYGON((-0.7071067811865475 0.7071067811865475,-0.8314696123025445 0.5555702330196034,-0.9238795325112863 0.3826834323650909,-0.9807852804032302 0.19"
+> SELECT LEFT(ST_AsText(st_buffer(@g8,1)),150)
+  LEFT(ST_AsText(st_buffer(@g8,1)),150)
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT LEFT(ST_AsText(st_buffer(@g3,1)),150)
+  LEFT(ST_AsText(st_buffer(@g3,1)),150)
+  "POLYGON((0.9999909563329196 2,0.9999911301044389 2.0000017527913405,0.9999916447410665 2.0000034382238976,0.999992480465609 2.000004991527444,0.999993"
+> SELECT LEFT(ST_AsText(st_buffer(@g22,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g23,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g24,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g25,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g26,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g9,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_buffer(@g10,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g4,1)),150)
+  LEFT(ST_AsText(st_simplify(@g4,1)),150)
+  "POINT(1 2)"
+> SELECT LEFT(ST_AsText(st_simplify(@g17,1)),150)
+  LEFT(ST_AsText(st_simplify(@g17,1)),150)
+  "LINESTRING(0 0,3 4,5 1)"
+> SELECT LEFT(ST_AsText(st_simplify(@g18,1)),150)
+  LEFT(ST_AsText(st_simplify(@g18,1)),150)
+  "POLYGON((5 5,0 5,0 0,5 0,5 5))"
+> SELECT LEFT(ST_AsText(st_simplify(@g19,1)),150)
+  LEFT(ST_AsText(st_simplify(@g19,1)),150)
+  "MULTIPOINT((1 1),(2 3))"
+> SELECT LEFT(ST_AsText(st_simplify(@g20,1)),150)
+  LEFT(ST_AsText(st_simplify(@g20,1)),150)
+  "MULTILINESTRING((0 0,1 1),(2 2,3 5))"
+> SELECT LEFT(ST_AsText(st_simplify(@g21,1)),150)
+  LEFT(ST_AsText(st_simplify(@g21,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_simplify(@g7,1)),150)
+  LEFT(ST_AsText(st_simplify(@g7,1)),150)
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT LEFT(ST_AsText(st_simplify(@g8,1)),150)
+  LEFT(ST_AsText(st_simplify(@g8,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_simplify(@g3,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g22,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g23,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g24,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g25,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g26,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g9,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_simplify(@g10,1)),150)
+error 3618
+> SELECT LEFT(ST_AsText(st_geometryn(@g4,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g4,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g17,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g17,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g18,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g18,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g19,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g19,1)),150)
+  "POINT(1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g20,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g20,1)),150)
+  "LINESTRING(0 0,1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g21,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g21,1)),150)
+  "POLYGON((0 0,0 1,1 1,0 0))"
+> SELECT LEFT(ST_AsText(st_geometryn(@g7,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g7,1)),150)
+  "POINT(1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g8,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g8,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g3,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g3,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g22,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g22,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g23,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g23,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_geometryn(@g24,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g24,1)),150)
+  "POINT(1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g25,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g25,1)),150)
+  "LINESTRING(0 0,1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g26,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g26,1)),150)
+  "POLYGON((0 0,0 1,1 1,0 0))"
+> SELECT LEFT(ST_AsText(st_geometryn(@g9,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g9,1)),150)
+  "POINT(1 1)"
+> SELECT LEFT(ST_AsText(st_geometryn(@g10,1)),150)
+  LEFT(ST_AsText(st_geometryn(@g10,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g4,2)),150)
+  LEFT(ST_AsText(st_pointn(@g4,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g17,2)),150)
+  LEFT(ST_AsText(st_pointn(@g17,2)),150)
+  "POINT(3 4)"
+> SELECT LEFT(ST_AsText(st_pointn(@g18,2)),150)
+  LEFT(ST_AsText(st_pointn(@g18,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g19,2)),150)
+  LEFT(ST_AsText(st_pointn(@g19,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g20,2)),150)
+  LEFT(ST_AsText(st_pointn(@g20,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g21,2)),150)
+  LEFT(ST_AsText(st_pointn(@g21,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g7,2)),150)
+  LEFT(ST_AsText(st_pointn(@g7,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g8,2)),150)
+  LEFT(ST_AsText(st_pointn(@g8,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g3,2)),150)
+  LEFT(ST_AsText(st_pointn(@g3,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g22,2)),150)
+  LEFT(ST_AsText(st_pointn(@g22,2)),150)
+  "POINT(3 4)"
+> SELECT LEFT(ST_AsText(st_pointn(@g23,2)),150)
+  LEFT(ST_AsText(st_pointn(@g23,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g24,2)),150)
+  LEFT(ST_AsText(st_pointn(@g24,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g25,2)),150)
+  LEFT(ST_AsText(st_pointn(@g25,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g26,2)),150)
+  LEFT(ST_AsText(st_pointn(@g26,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g9,2)),150)
+  LEFT(ST_AsText(st_pointn(@g9,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_pointn(@g10,2)),150)
+  LEFT(ST_AsText(st_pointn(@g10,2)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g4,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g4,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g17,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g17,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g18,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g18,1)),150)
+  "LINESTRING(1 1,1 2,2 2,1 1)"
+> SELECT LEFT(ST_AsText(st_interiorringn(@g19,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g19,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g20,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g20,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g21,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g21,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g7,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g7,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g8,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g8,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g3,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g3,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g22,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g22,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g23,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g23,1)),150)
+  "LINESTRING(1 1,1 2,2 2,1 1)"
+> SELECT LEFT(ST_AsText(st_interiorringn(@g24,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g24,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g25,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g25,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g26,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g26,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g9,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g9,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_interiorringn(@g10,1)),150)
+  LEFT(ST_AsText(st_interiorringn(@g10,1)),150)
+  NULL
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g4,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g17,0.5)),150)
+  LEFT(ST_AsText(st_lineinterpolatepoint(@g17,0.5)),150)
+  "POINT(2.581665382639197 3.442220510185596)"
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g18,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g19,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g20,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g21,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g7,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g8,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g3,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g22,0.5)),150)
+  LEFT(ST_AsText(st_lineinterpolatepoint(@g22,0.5)),150)
+  "POINT(2.5810559447873223 3.4398373096012165)"
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g23,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g24,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g25,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g26,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g9,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoint(@g10,0.5)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g4,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g17,0.25)),150)
+  LEFT(ST_AsText(st_lineinterpolatepoints(@g17,0.25)),150)
+  "MULTIPOINT((1.2908326913195984 1.721110255092798),(2.581665382639197 3.442220510185596),(3.8066247547184635 2.790062867922304),(5 1))"
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g18,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g19,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g20,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g21,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g7,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g8,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g3,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g22,0.25)),150)
+  LEFT(ST_AsText(st_lineinterpolatepoints(@g22,0.25)),150)
+  "MULTIPOINT((1.2911199259683936 1.7190513693084915),(2.5810528486663378 3.43983960055864),(3.807196240759387 2.7929020296318097),(4.999986201109683 1.0"
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g23,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g24,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g25,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g26,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g9,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_lineinterpolatepoints(@g10,0.25)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g4,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g17,1)),150)
+  LEFT(ST_AsText(st_pointatdistance(@g17,1)),150)
+  "POINT(0.6000000000000001 0.8)"
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g18,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g19,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g20,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g21,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g7,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g8,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g3,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g22,1)),150)
+  LEFT(ST_AsText(st_pointatdistance(@g22,1)),150)
+  "POINT(0.000005408931144840172 0.000007199367779192689)"
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g23,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g24,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g25,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g26,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g9,1)),150)
+error 3516
+> SELECT LEFT(ST_AsText(st_pointatdistance(@g10,1)),150)
+error 3516
+> SELECT st_geohash(@g4,8)
+  st_geohash(@g4,8)
+  "s02equ04"
+> SELECT st_geohash(@g17,8)
+error 3064
+> SELECT st_geohash(@g18,8)
+error 3064
+> SELECT st_geohash(@g19,8)
+error 3064
+> SELECT st_geohash(@g20,8)
+error 3064
+> SELECT st_geohash(@g21,8)
+error 3064
+> SELECT st_geohash(@g7,8)
+error 3064
+> SELECT st_geohash(@g8,8)
+error 3064
+> SELECT st_geohash(@g3,8)
+  st_geohash(@g3,8)
+  "s01mtw03"
+> SELECT st_geohash(@g22,8)
+error 3064
+> SELECT st_geohash(@g23,8)
+error 3064
+> SELECT st_geohash(@g24,8)
+error 3064
+> SELECT st_geohash(@g25,8)
+error 3064
+> SELECT st_geohash(@g26,8)
+error 3064
+> SELECT st_geohash(@g9,8)
+error 3064
+> SELECT st_geohash(@g10,8)
+error 3064
+> SELECT LEFT(ST_AsText(st_srid(@g4,0)),150)
+  LEFT(ST_AsText(st_srid(@g4,0)),150)
+  "POINT(1 2)"
+> SELECT LEFT(ST_AsText(st_srid(@g17,0)),150)
+  LEFT(ST_AsText(st_srid(@g17,0)),150)
+  "LINESTRING(0 0,3 4,5 1)"
+> SELECT LEFT(ST_AsText(st_srid(@g18,0)),150)
+  LEFT(ST_AsText(st_srid(@g18,0)),150)
+  "POLYGON((0 0,0 5,5 5,5 0,0 0),(1 1,1 2,2 2,1 1))"
+> SELECT LEFT(ST_AsText(st_srid(@g19,0)),150)
+  LEFT(ST_AsText(st_srid(@g19,0)),150)
+  "MULTIPOINT((1 1),(2 3))"
+> SELECT LEFT(ST_AsText(st_srid(@g20,0)),150)
+  LEFT(ST_AsText(st_srid(@g20,0)),150)
+  "MULTILINESTRING((0 0,1 1),(2 2,3 5))"
+> SELECT LEFT(ST_AsText(st_srid(@g21,0)),150)
+  LEFT(ST_AsText(st_srid(@g21,0)),150)
+  "MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((3 3,3 4,4 4,3 3)))"
+> SELECT LEFT(ST_AsText(st_srid(@g7,0)),150)
+  LEFT(ST_AsText(st_srid(@g7,0)),150)
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT LEFT(ST_AsText(st_srid(@g8,0)),150)
+  LEFT(ST_AsText(st_srid(@g8,0)),150)
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT LEFT(ST_AsText(st_srid(@g3,0)),150)
+  LEFT(ST_AsText(st_srid(@g3,0)),150)
+  "POINT(2 1)"
+> SELECT LEFT(ST_AsText(st_srid(@g22,0)),150)
+  LEFT(ST_AsText(st_srid(@g22,0)),150)
+  "LINESTRING(0 0,4 3,1 5)"
+> SELECT LEFT(ST_AsText(st_srid(@g23,0)),150)
+  LEFT(ST_AsText(st_srid(@g23,0)),150)
+  "POLYGON((0 0,5 0,5 5,0 5,0 0),(1 1,2 1,2 2,1 1))"
+> SELECT LEFT(ST_AsText(st_srid(@g24,0)),150)
+  LEFT(ST_AsText(st_srid(@g24,0)),150)
+  "MULTIPOINT((1 1),(3 2))"
+> SELECT LEFT(ST_AsText(st_srid(@g25,0)),150)
+  LEFT(ST_AsText(st_srid(@g25,0)),150)
+  "MULTILINESTRING((0 0,1 1),(2 2,5 3))"
+> SELECT LEFT(ST_AsText(st_srid(@g26,0)),150)
+  LEFT(ST_AsText(st_srid(@g26,0)),150)
+  "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((3 3,4 3,4 4,3 3)))"
+> SELECT LEFT(ST_AsText(st_srid(@g9,0)),150)
+  LEFT(ST_AsText(st_srid(@g9,0)),150)
+  "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))"
+> SELECT LEFT(ST_AsText(st_srid(@g10,0)),150)
+  LEFT(ST_AsText(st_srid(@g10,0)),150)
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT LEFT(ST_AsText(st_transform(@g4,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g17,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g18,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g19,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g20,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g21,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g7,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g8,3857)),150)
+error 3741
+> SELECT LEFT(ST_AsText(st_transform(@g3,3857)),150)
+  LEFT(ST_AsText(st_transform(@g3,3857)),150)
+  "POINT(222638.98158654693 111325.14286638486)"
+> SELECT LEFT(ST_AsText(st_transform(@g22,3857)),150)
+  LEFT(ST_AsText(st_transform(@g22,3857)),150)
+  "LINESTRING(0 -7.081154551613622e-10,445277.96317309386 334111.1714019584,111319.49079327346 557305.2572745753)"
+> SELECT LEFT(ST_AsText(st_transform(@g23,3857)),150)
+  LEFT(ST_AsText(st_transform(@g23,3857)),150)
+  "POLYGON((0 -7.081154551613622e-10,556597.4539663673 -7.081154551613622e-10,556597.4539663673 557305.2572745753,0 557305.2572745753,0 -7.08115455161362"
+> SELECT LEFT(ST_AsText(st_transform(@g24,3857)),150)
+  LEFT(ST_AsText(st_transform(@g24,3857)),150)
+  "MULTIPOINT((111319.49079327346 111325.14286638486),(333958.47237982036 222684.20850554455))"
+> SELECT LEFT(ST_AsText(st_transform(@g25,3857)),150)
+  LEFT(ST_AsText(st_transform(@g25,3857)),150)
+  "MULTILINESTRING((0 -7.081154551613622e-10,111319.49079327346 111325.14286638486),(222638.98158654693 222684.20850554455,556597.4539663673 334111.17140"
+> SELECT LEFT(ST_AsText(st_transform(@g26,3857)),150)
+  LEFT(ST_AsText(st_transform(@g26,3857)),150)
+  "MULTIPOLYGON(((0 -7.081154551613622e-10,111319.49079327346 -7.081154551613622e-10,111319.49079327346 111325.14286638486,0 -7.081154551613622e-10)),((3"
+> SELECT LEFT(ST_AsText(st_transform(@g9,3857)),150)
+  LEFT(ST_AsText(st_transform(@g9,3857)),150)
+  "GEOMETRYCOLLECTION(POINT(111319.49079327346 111325.14286638486),LINESTRING(0 -7.081154551613622e-10,222638.98158654693 222684.20850554455))"
+> SELECT LEFT(ST_AsText(st_transform(@g10,3857)),150)
+  LEFT(ST_AsText(st_transform(@g10,3857)),150)
+  "GEOMETRYCOLLECTION EMPTY"
+> SELECT 1, st_contains(@g1,@g4) /* 1 st_contains(@g1,@g4) */
+  1 | st_contains(@g1,@g4)
+  "1" | "1"
+> SELECT 2, st_contains(@g1,@g5) /* 2 st_contains(@g1,@g5) */
+  2 | st_contains(@g1,@g5)
+  "2" | "0"
+> SELECT 3, st_contains(@g1,@g11) /* 3 st_contains(@g1,@g11) */
+  3 | st_contains(@g1,@g11)
+  "3" | "0"
+> SELECT 4, st_contains(@g5,@g1) /* 4 st_contains(@g5,@g1) */
+  4 | st_contains(@g5,@g1)
+  "4" | "0"
+> SELECT 5, st_contains(@g1,@g7) /* 5 st_contains(@g1,@g7) */
+  5 | st_contains(@g1,@g7)
+  "5" | "1"
+> SELECT 6, st_contains(@g1,@g8) /* 6 st_contains(@g1,@g8) */
+  6 | st_contains(@g1,@g8)
+  "6" | NULL
+> SELECT 7, st_contains(@g4,@g4) /* 7 st_contains(@g4,@g4) */
+  7 | st_contains(@g4,@g4)
+  "7" | "1"
+> SELECT 8, st_contains(@g12,@g13) /* 8 st_contains(@g12,@g13) */
+  8 | st_contains(@g12,@g13)
+  "8" | "0"
+> SELECT 9, st_contains(@g2,@g3) /* 9 st_contains(@g2,@g3) */
+  9 | st_contains(@g2,@g3)
+  "9" | "1"
+> SELECT 10, st_contains(@g2,@g6) /* 10 st_contains(@g2,@g6) */
+  10 | st_contains(@g2,@g6)
+  "10" | "0"
+> SELECT 11, st_contains(@g2,@g14) /* 11 st_contains(@g2,@g14) */
+  11 | st_contains(@g2,@g14)
+  "11" | "0"
+> SELECT 12, st_contains(@g6,@g2) /* 12 st_contains(@g6,@g2) */
+  12 | st_contains(@g6,@g2)
+  "12" | "0"
+> SELECT 13, st_contains(@g2,@g9) /* 13 st_contains(@g2,@g9) */
+  13 | st_contains(@g2,@g9)
+  "13" | "1"
+> SELECT 14, st_contains(@g2,@g10) /* 14 st_contains(@g2,@g10) */
+  14 | st_contains(@g2,@g10)
+  "14" | NULL
+> SELECT 15, st_contains(@g3,@g3) /* 15 st_contains(@g3,@g3) */
+  15 | st_contains(@g3,@g3)
+  "15" | "1"
+> SELECT 16, st_contains(@g15,@g16) /* 16 st_contains(@g15,@g16) */
+  16 | st_contains(@g15,@g16)
+  "16" | "0"
+> SELECT 17, st_within(@g1,@g4) /* 17 st_within(@g1,@g4) */
+  17 | st_within(@g1,@g4)
+  "17" | "0"
+> SELECT 18, st_within(@g1,@g5) /* 18 st_within(@g1,@g5) */
+  18 | st_within(@g1,@g5)
+  "18" | "0"
+> SELECT 19, st_within(@g1,@g11) /* 19 st_within(@g1,@g11) */
+  19 | st_within(@g1,@g11)
+  "19" | "0"
+> SELECT 20, st_within(@g5,@g1) /* 20 st_within(@g5,@g1) */
+  20 | st_within(@g5,@g1)
+  "20" | "0"
+> SELECT 21, st_within(@g1,@g7) /* 21 st_within(@g1,@g7) */
+  21 | st_within(@g1,@g7)
+  "21" | "0"
+> SELECT 22, st_within(@g1,@g8) /* 22 st_within(@g1,@g8) */
+  22 | st_within(@g1,@g8)
+  "22" | NULL
+> SELECT 23, st_within(@g4,@g4) /* 23 st_within(@g4,@g4) */
+  23 | st_within(@g4,@g4)
+  "23" | "1"
+> SELECT 24, st_within(@g12,@g13) /* 24 st_within(@g12,@g13) */
+  24 | st_within(@g12,@g13)
+  "24" | "0"
+> SELECT 25, st_within(@g2,@g3) /* 25 st_within(@g2,@g3) */
+  25 | st_within(@g2,@g3)
+  "25" | "0"
+> SELECT 26, st_within(@g2,@g6) /* 26 st_within(@g2,@g6) */
+  26 | st_within(@g2,@g6)
+  "26" | "0"
+> SELECT 27, st_within(@g2,@g14) /* 27 st_within(@g2,@g14) */
+  27 | st_within(@g2,@g14)
+  "27" | "0"
+> SELECT 28, st_within(@g6,@g2) /* 28 st_within(@g6,@g2) */
+  28 | st_within(@g6,@g2)
+  "28" | "0"
+> SELECT 29, st_within(@g2,@g9) /* 29 st_within(@g2,@g9) */
+  29 | st_within(@g2,@g9)
+  "29" | "0"
+> SELECT 30, st_within(@g2,@g10) /* 30 st_within(@g2,@g10) */
+  30 | st_within(@g2,@g10)
+  "30" | NULL
+> SELECT 31, st_within(@g3,@g3) /* 31 st_within(@g3,@g3) */
+  31 | st_within(@g3,@g3)
+  "31" | "1"
+> SELECT 32, st_within(@g15,@g16) /* 32 st_within(@g15,@g16) */
+  32 | st_within(@g15,@g16)
+  "32" | "0"
+> SELECT 33, st_intersects(@g1,@g4) /* 33 st_intersects(@g1,@g4) */
+  33 | st_intersects(@g1,@g4)
+  "33" | "1"
+> SELECT 34, st_intersects(@g1,@g5) /* 34 st_intersects(@g1,@g5) */
+  34 | st_intersects(@g1,@g5)
+  "34" | "1"
+> SELECT 35, st_intersects(@g1,@g11) /* 35 st_intersects(@g1,@g11) */
+  35 | st_intersects(@g1,@g11)
+  "35" | "1"
+> SELECT 36, st_intersects(@g5,@g1) /* 36 st_intersects(@g5,@g1) */
+  36 | st_intersects(@g5,@g1)
+  "36" | "1"
+> SELECT 37, st_intersects(@g1,@g7) /* 37 st_intersects(@g1,@g7) */
+  37 | st_intersects(@g1,@g7)
+  "37" | "1"
+> SELECT 38, st_intersects(@g1,@g8) /* 38 st_intersects(@g1,@g8) */
+  38 | st_intersects(@g1,@g8)
+  "38" | NULL
+> SELECT 39, st_intersects(@g4,@g4) /* 39 st_intersects(@g4,@g4) */
+  39 | st_intersects(@g4,@g4)
+  "39" | "1"
+> SELECT 40, st_intersects(@g12,@g13) /* 40 st_intersects(@g12,@g13) */
+  40 | st_intersects(@g12,@g13)
+  "40" | "1"
+> SELECT 41, st_intersects(@g2,@g3) /* 41 st_intersects(@g2,@g3) */
+  41 | st_intersects(@g2,@g3)
+  "41" | "1"
+> SELECT 42, st_intersects(@g2,@g6) /* 42 st_intersects(@g2,@g6) */
+  42 | st_intersects(@g2,@g6)
+  "42" | "1"
+> SELECT 43, st_intersects(@g2,@g14) /* 43 st_intersects(@g2,@g14) */
+  43 | st_intersects(@g2,@g14)
+  "43" | "1"
+> SELECT 44, st_intersects(@g6,@g2) /* 44 st_intersects(@g6,@g2) */
+  44 | st_intersects(@g6,@g2)
+  "44" | "1"
+> SELECT 45, st_intersects(@g2,@g9) /* 45 st_intersects(@g2,@g9) */
+  45 | st_intersects(@g2,@g9)
+  "45" | "1"
+> SELECT 46, st_intersects(@g2,@g10) /* 46 st_intersects(@g2,@g10) */
+  46 | st_intersects(@g2,@g10)
+  "46" | NULL
+> SELECT 47, st_intersects(@g3,@g3) /* 47 st_intersects(@g3,@g3) */
+  47 | st_intersects(@g3,@g3)
+  "47" | "1"
+> SELECT 48, st_intersects(@g15,@g16) /* 48 st_intersects(@g15,@g16) */
+  48 | st_intersects(@g15,@g16)
+  "48" | "1"
+> SELECT 49, st_disjoint(@g1,@g4) /* 49 st_disjoint(@g1,@g4) */
+  49 | st_disjoint(@g1,@g4)
+  "49" | "0"
+> SELECT 50, st_disjoint(@g1,@g5) /* 50 st_disjoint(@g1,@g5) */
+  50 | st_disjoint(@g1,@g5)
+  "50" | "0"
+> SELECT 51, st_disjoint(@g1,@g11) /* 51 st_disjoint(@g1,@g11) */
+  51 | st_disjoint(@g1,@g11)
+  "51" | "0"
+> SELECT 52, st_disjoint(@g5,@g1) /* 52 st_disjoint(@g5,@g1) */
+  52 | st_disjoint(@g5,@g1)
+  "52" | "0"
+> SELECT 53, st_disjoint(@g1,@g7) /* 53 st_disjoint(@g1,@g7) */
+  53 | st_disjoint(@g1,@g7)
+  "53" | "0"
+> SELECT 54, st_disjoint(@g1,@g8) /* 54 st_disjoint(@g1,@g8) */
+  54 | st_disjoint(@g1,@g8)
+  "54" | NULL
+> SELECT 55, st_disjoint(@g4,@g4) /* 55 st_disjoint(@g4,@g4) */
+  55 | st_disjoint(@g4,@g4)
+  "55" | "0"
+> SELECT 56, st_disjoint(@g12,@g13) /* 56 st_disjoint(@g12,@g13) */
+  56 | st_disjoint(@g12,@g13)
+  "56" | "0"
+> SELECT 57, st_disjoint(@g2,@g3) /* 57 st_disjoint(@g2,@g3) */
+  57 | st_disjoint(@g2,@g3)
+  "57" | "0"
+> SELECT 58, st_disjoint(@g2,@g6) /* 58 st_disjoint(@g2,@g6) */
+  58 | st_disjoint(@g2,@g6)
+  "58" | "0"
+> SELECT 59, st_disjoint(@g2,@g14) /* 59 st_disjoint(@g2,@g14) */
+  59 | st_disjoint(@g2,@g14)
+  "59" | "0"
+> SELECT 60, st_disjoint(@g6,@g2) /* 60 st_disjoint(@g6,@g2) */
+  60 | st_disjoint(@g6,@g2)
+  "60" | "0"
+> SELECT 61, st_disjoint(@g2,@g9) /* 61 st_disjoint(@g2,@g9) */
+  61 | st_disjoint(@g2,@g9)
+  "61" | "0"
+> SELECT 62, st_disjoint(@g2,@g10) /* 62 st_disjoint(@g2,@g10) */
+  62 | st_disjoint(@g2,@g10)
+  "62" | NULL
+> SELECT 63, st_disjoint(@g3,@g3) /* 63 st_disjoint(@g3,@g3) */
+  63 | st_disjoint(@g3,@g3)
+  "63" | "0"
+> SELECT 64, st_disjoint(@g15,@g16) /* 64 st_disjoint(@g15,@g16) */
+  64 | st_disjoint(@g15,@g16)
+  "64" | "0"
+> SELECT 65, st_equals(@g1,@g4) /* 65 st_equals(@g1,@g4) */
+  65 | st_equals(@g1,@g4)
+  "65" | "0"
+> SELECT 66, st_equals(@g1,@g5) /* 66 st_equals(@g1,@g5) */
+  66 | st_equals(@g1,@g5)
+  "66" | "0"
+> SELECT 67, st_equals(@g1,@g11) /* 67 st_equals(@g1,@g11) */
+  67 | st_equals(@g1,@g11)
+  "67" | "0"
+> SELECT 68, st_equals(@g5,@g1) /* 68 st_equals(@g5,@g1) */
+  68 | st_equals(@g5,@g1)
+  "68" | "0"
+> SELECT 69, st_equals(@g1,@g7) /* 69 st_equals(@g1,@g7) */
+  69 | st_equals(@g1,@g7)
+  "69" | "0"
+> SELECT 70, st_equals(@g1,@g8) /* 70 st_equals(@g1,@g8) */
+  70 | st_equals(@g1,@g8)
+  "70" | "0"
+> SELECT 71, st_equals(@g4,@g4) /* 71 st_equals(@g4,@g4) */
+  71 | st_equals(@g4,@g4)
+  "71" | "1"
+> SELECT 72, st_equals(@g12,@g13) /* 72 st_equals(@g12,@g13) */
+  72 | st_equals(@g12,@g13)
+  "72" | "0"
+> SELECT 73, st_equals(@g2,@g3) /* 73 st_equals(@g2,@g3) */
+  73 | st_equals(@g2,@g3)
+  "73" | "0"
+> SELECT 74, st_equals(@g2,@g6) /* 74 st_equals(@g2,@g6) */
+  74 | st_equals(@g2,@g6)
+  "74" | "0"
+> SELECT 75, st_equals(@g2,@g14) /* 75 st_equals(@g2,@g14) */
+  75 | st_equals(@g2,@g14)
+  "75" | "0"
+> SELECT 76, st_equals(@g6,@g2) /* 76 st_equals(@g6,@g2) */
+  76 | st_equals(@g6,@g2)
+  "76" | "0"
+> SELECT 77, st_equals(@g2,@g9) /* 77 st_equals(@g2,@g9) */
+  77 | st_equals(@g2,@g9)
+  "77" | "0"
+> SELECT 78, st_equals(@g2,@g10) /* 78 st_equals(@g2,@g10) */
+  78 | st_equals(@g2,@g10)
+  "78" | "0"
+> SELECT 79, st_equals(@g3,@g3) /* 79 st_equals(@g3,@g3) */
+  79 | st_equals(@g3,@g3)
+  "79" | "1"
+> SELECT 80, st_equals(@g15,@g16) /* 80 st_equals(@g15,@g16) */
+  80 | st_equals(@g15,@g16)
+  "80" | "0"
+> SELECT 81, st_touches(@g1,@g4) /* 81 st_touches(@g1,@g4) */
+  81 | st_touches(@g1,@g4)
+  "81" | "0"
+> SELECT 82, st_touches(@g1,@g5) /* 82 st_touches(@g1,@g5) */
+  82 | st_touches(@g1,@g5)
+  "82" | "0"
+> SELECT 83, st_touches(@g1,@g11) /* 83 st_touches(@g1,@g11) */
+  83 | st_touches(@g1,@g11)
+  "83" | "0"
+> SELECT 84, st_touches(@g5,@g1) /* 84 st_touches(@g5,@g1) */
+  84 | st_touches(@g5,@g1)
+  "84" | "0"
+> SELECT 85, st_touches(@g1,@g7) /* 85 st_touches(@g1,@g7) */
+  85 | st_touches(@g1,@g7)
+  "85" | "0"
+> SELECT 86, st_touches(@g1,@g8) /* 86 st_touches(@g1,@g8) */
+  86 | st_touches(@g1,@g8)
+  "86" | NULL
+> SELECT 87, st_touches(@g4,@g4) /* 87 st_touches(@g4,@g4) */
+  87 | st_touches(@g4,@g4)
+  "87" | NULL
+> SELECT 88, st_touches(@g12,@g13) /* 88 st_touches(@g12,@g13) */
+  88 | st_touches(@g12,@g13)
+  "88" | "0"
+> SELECT 89, st_touches(@g2,@g3) /* 89 st_touches(@g2,@g3) */
+  89 | st_touches(@g2,@g3)
+  "89" | "0"
+> SELECT 90, st_touches(@g2,@g6) /* 90 st_touches(@g2,@g6) */
+  90 | st_touches(@g2,@g6)
+  "90" | "0"
+> SELECT 91, st_touches(@g2,@g14) /* 91 st_touches(@g2,@g14) */
+  91 | st_touches(@g2,@g14)
+  "91" | "0"
+> SELECT 92, st_touches(@g6,@g2) /* 92 st_touches(@g6,@g2) */
+  92 | st_touches(@g6,@g2)
+  "92" | "0"
+> SELECT 93, st_touches(@g2,@g9) /* 93 st_touches(@g2,@g9) */
+  93 | st_touches(@g2,@g9)
+  "93" | "0"
+> SELECT 94, st_touches(@g2,@g10) /* 94 st_touches(@g2,@g10) */
+  94 | st_touches(@g2,@g10)
+  "94" | NULL
+> SELECT 95, st_touches(@g3,@g3) /* 95 st_touches(@g3,@g3) */
+  95 | st_touches(@g3,@g3)
+  "95" | NULL
+> SELECT 96, st_touches(@g15,@g16) /* 96 st_touches(@g15,@g16) */
+  96 | st_touches(@g15,@g16)
+  "96" | "0"
+> SELECT 97, st_crosses(@g1,@g4) /* 97 st_crosses(@g1,@g4) */
+  97 | st_crosses(@g1,@g4)
+  "97" | NULL
+> SELECT 98, st_crosses(@g1,@g5) /* 98 st_crosses(@g1,@g5) */
+  98 | st_crosses(@g1,@g5)
+  "98" | NULL
+> SELECT 99, st_crosses(@g1,@g11) /* 99 st_crosses(@g1,@g11) */
+  99 | st_crosses(@g1,@g11)
+  "99" | NULL
+> SELECT 100, st_crosses(@g5,@g1) /* 100 st_crosses(@g5,@g1) */
+  100 | st_crosses(@g5,@g1)
+  "100" | "1"
+> SELECT 101, st_crosses(@g1,@g7) /* 101 st_crosses(@g1,@g7) */
+  101 | st_crosses(@g1,@g7)
+  "101" | NULL
+> SELECT 102, st_crosses(@g1,@g8) /* 102 st_crosses(@g1,@g8) */
+  102 | st_crosses(@g1,@g8)
+  "102" | NULL
+> SELECT 103, st_crosses(@g4,@g4) /* 103 st_crosses(@g4,@g4) */
+  103 | st_crosses(@g4,@g4)
+  "103" | NULL
+> SELECT 104, st_crosses(@g12,@g13) /* 104 st_crosses(@g12,@g13) */
+  104 | st_crosses(@g12,@g13)
+  "104" | "1"
+> SELECT 105, st_crosses(@g2,@g3) /* 105 st_crosses(@g2,@g3) */
+  105 | st_crosses(@g2,@g3)
+  "105" | NULL
+> SELECT 106, st_crosses(@g2,@g6) /* 106 st_crosses(@g2,@g6) */
+  106 | st_crosses(@g2,@g6)
+  "106" | NULL
+> SELECT 107, st_crosses(@g2,@g14) /* 107 st_crosses(@g2,@g14) */
+  107 | st_crosses(@g2,@g14)
+  "107" | NULL
+> SELECT 108, st_crosses(@g6,@g2) /* 108 st_crosses(@g6,@g2) */
+  108 | st_crosses(@g6,@g2)
+  "108" | "1"
+> SELECT 109, st_crosses(@g2,@g9) /* 109 st_crosses(@g2,@g9) */
+  109 | st_crosses(@g2,@g9)
+  "109" | NULL
+> SELECT 110, st_crosses(@g2,@g10) /* 110 st_crosses(@g2,@g10) */
+  110 | st_crosses(@g2,@g10)
+  "110" | NULL
+> SELECT 111, st_crosses(@g3,@g3) /* 111 st_crosses(@g3,@g3) */
+  111 | st_crosses(@g3,@g3)
+  "111" | NULL
+> SELECT 112, st_crosses(@g15,@g16) /* 112 st_crosses(@g15,@g16) */
+  112 | st_crosses(@g15,@g16)
+  "112" | "1"
+> SELECT 113, st_overlaps(@g1,@g4) /* 113 st_overlaps(@g1,@g4) */
+  113 | st_overlaps(@g1,@g4)
+  "113" | NULL
+> SELECT 114, st_overlaps(@g1,@g5) /* 114 st_overlaps(@g1,@g5) */
+  114 | st_overlaps(@g1,@g5)
+  "114" | NULL
+> SELECT 115, st_overlaps(@g1,@g11) /* 115 st_overlaps(@g1,@g11) */
+  115 | st_overlaps(@g1,@g11)
+  "115" | "1"
+> SELECT 116, st_overlaps(@g5,@g1) /* 116 st_overlaps(@g5,@g1) */
+  116 | st_overlaps(@g5,@g1)
+  "116" | NULL
+> SELECT 117, st_overlaps(@g1,@g7) /* 117 st_overlaps(@g1,@g7) */
+  117 | st_overlaps(@g1,@g7)
+  "117" | NULL
+> SELECT 118, st_overlaps(@g1,@g8) /* 118 st_overlaps(@g1,@g8) */
+  118 | st_overlaps(@g1,@g8)
+  "118" | NULL
+> SELECT 119, st_overlaps(@g4,@g4) /* 119 st_overlaps(@g4,@g4) */
+  119 | st_overlaps(@g4,@g4)
+  "119" | "0"
+> SELECT 120, st_overlaps(@g12,@g13) /* 120 st_overlaps(@g12,@g13) */
+  120 | st_overlaps(@g12,@g13)
+  "120" | "0"
+> SELECT 121, st_overlaps(@g2,@g3) /* 121 st_overlaps(@g2,@g3) */
+  121 | st_overlaps(@g2,@g3)
+  "121" | NULL
+> SELECT 122, st_overlaps(@g2,@g6) /* 122 st_overlaps(@g2,@g6) */
+  122 | st_overlaps(@g2,@g6)
+  "122" | NULL
+> SELECT 123, st_overlaps(@g2,@g14) /* 123 st_overlaps(@g2,@g14) */
+  123 | st_overlaps(@g2,@g14)
+  "123" | "1"
+> SELECT 124, st_overlaps(@g6,@g2) /* 124 st_overlaps(@g6,@g2) */
+  124 | st_overlaps(@g6,@g2)
+  "124" | NULL
+> SELECT 125, st_overlaps(@g2,@g9) /* 125 st_overlaps(@g2,@g9) */
+  125 | st_overlaps(@g2,@g9)
+  "125" | NULL
+> SELECT 126, st_overlaps(@g2,@g10) /* 126 st_overlaps(@g2,@g10) */
+  126 | st_overlaps(@g2,@g10)
+  "126" | NULL
+> SELECT 127, st_overlaps(@g3,@g3) /* 127 st_overlaps(@g3,@g3) */
+  127 | st_overlaps(@g3,@g3)
+  "127" | "0"
+> SELECT 128, st_overlaps(@g15,@g16) /* 128 st_overlaps(@g15,@g16) */
+  128 | st_overlaps(@g15,@g16)
+  "128" | "0"
+> SELECT 129, mbrcontains(@g1,@g4) /* 129 mbrcontains(@g1,@g4) */
+  129 | mbrcontains(@g1,@g4)
+  "129" | "1"
+> SELECT 130, mbrcontains(@g1,@g5) /* 130 mbrcontains(@g1,@g5) */
+  130 | mbrcontains(@g1,@g5)
+  "130" | "0"
+> SELECT 131, mbrcontains(@g1,@g11) /* 131 mbrcontains(@g1,@g11) */
+  131 | mbrcontains(@g1,@g11)
+  "131" | "0"
+> SELECT 132, mbrcontains(@g5,@g1) /* 132 mbrcontains(@g5,@g1) */
+  132 | mbrcontains(@g5,@g1)
+  "132" | "0"
+> SELECT 133, mbrcontains(@g1,@g7) /* 133 mbrcontains(@g1,@g7) */
+  133 | mbrcontains(@g1,@g7)
+  "133" | "1"
+> SELECT 134, mbrcontains(@g1,@g8) /* 134 mbrcontains(@g1,@g8) */
+  134 | mbrcontains(@g1,@g8)
+  "134" | NULL
+> SELECT 135, mbrcontains(@g4,@g4) /* 135 mbrcontains(@g4,@g4) */
+  135 | mbrcontains(@g4,@g4)
+  "135" | "1"
+> SELECT 136, mbrcontains(@g12,@g13) /* 136 mbrcontains(@g12,@g13) */
+  136 | mbrcontains(@g12,@g13)
+  "136" | "1"
+> SELECT 137, mbrcontains(@g2,@g3) /* 137 mbrcontains(@g2,@g3) */
+  137 | mbrcontains(@g2,@g3)
+  "137" | "1"
+> SELECT 138, mbrcontains(@g2,@g6) /* 138 mbrcontains(@g2,@g6) */
+  138 | mbrcontains(@g2,@g6)
+  "138" | "0"
+> SELECT 139, mbrcontains(@g2,@g14) /* 139 mbrcontains(@g2,@g14) */
+  139 | mbrcontains(@g2,@g14)
+  "139" | "0"
+> SELECT 140, mbrcontains(@g6,@g2) /* 140 mbrcontains(@g6,@g2) */
+  140 | mbrcontains(@g6,@g2)
+  "140" | "0"
+> SELECT 141, mbrcontains(@g2,@g9) /* 141 mbrcontains(@g2,@g9) */
+  141 | mbrcontains(@g2,@g9)
+  "141" | "1"
+> SELECT 142, mbrcontains(@g2,@g10) /* 142 mbrcontains(@g2,@g10) */
+  142 | mbrcontains(@g2,@g10)
+  "142" | NULL
+> SELECT 143, mbrcontains(@g3,@g3) /* 143 mbrcontains(@g3,@g3) */
+  143 | mbrcontains(@g3,@g3)
+  "143" | "1"
+> SELECT 144, mbrcontains(@g15,@g16) /* 144 mbrcontains(@g15,@g16) */
+  144 | mbrcontains(@g15,@g16)
+  "144" | "1"
+> SELECT 145, mbrwithin(@g1,@g4) /* 145 mbrwithin(@g1,@g4) */
+  145 | mbrwithin(@g1,@g4)
+  "145" | "0"
+> SELECT 146, mbrwithin(@g1,@g5) /* 146 mbrwithin(@g1,@g5) */
+  146 | mbrwithin(@g1,@g5)
+  "146" | "0"
+> SELECT 147, mbrwithin(@g1,@g11) /* 147 mbrwithin(@g1,@g11) */
+  147 | mbrwithin(@g1,@g11)
+  "147" | "0"
+> SELECT 148, mbrwithin(@g5,@g1) /* 148 mbrwithin(@g5,@g1) */
+  148 | mbrwithin(@g5,@g1)
+  "148" | "0"
+> SELECT 149, mbrwithin(@g1,@g7) /* 149 mbrwithin(@g1,@g7) */
+  149 | mbrwithin(@g1,@g7)
+  "149" | "0"
+> SELECT 150, mbrwithin(@g1,@g8) /* 150 mbrwithin(@g1,@g8) */
+  150 | mbrwithin(@g1,@g8)
+  "150" | NULL
+> SELECT 151, mbrwithin(@g4,@g4) /* 151 mbrwithin(@g4,@g4) */
+  151 | mbrwithin(@g4,@g4)
+  "151" | "1"
+> SELECT 152, mbrwithin(@g12,@g13) /* 152 mbrwithin(@g12,@g13) */
+  152 | mbrwithin(@g12,@g13)
+  "152" | "1"
+> SELECT 153, mbrwithin(@g2,@g3) /* 153 mbrwithin(@g2,@g3) */
+  153 | mbrwithin(@g2,@g3)
+  "153" | "0"
+> SELECT 154, mbrwithin(@g2,@g6) /* 154 mbrwithin(@g2,@g6) */
+  154 | mbrwithin(@g2,@g6)
+  "154" | "0"
+> SELECT 155, mbrwithin(@g2,@g14) /* 155 mbrwithin(@g2,@g14) */
+  155 | mbrwithin(@g2,@g14)
+  "155" | "0"
+> SELECT 156, mbrwithin(@g6,@g2) /* 156 mbrwithin(@g6,@g2) */
+  156 | mbrwithin(@g6,@g2)
+  "156" | "0"
+> SELECT 157, mbrwithin(@g2,@g9) /* 157 mbrwithin(@g2,@g9) */
+  157 | mbrwithin(@g2,@g9)
+  "157" | "0"
+> SELECT 158, mbrwithin(@g2,@g10) /* 158 mbrwithin(@g2,@g10) */
+  158 | mbrwithin(@g2,@g10)
+  "158" | NULL
+> SELECT 159, mbrwithin(@g3,@g3) /* 159 mbrwithin(@g3,@g3) */
+  159 | mbrwithin(@g3,@g3)
+  "159" | "1"
+> SELECT 160, mbrwithin(@g15,@g16) /* 160 mbrwithin(@g15,@g16) */
+  160 | mbrwithin(@g15,@g16)
+  "160" | "1"
+> SELECT 161, mbrcovers(@g1,@g4) /* 161 mbrcovers(@g1,@g4) */
+  161 | mbrcovers(@g1,@g4)
+  "161" | "1"
+> SELECT 162, mbrcovers(@g1,@g5) /* 162 mbrcovers(@g1,@g5) */
+  162 | mbrcovers(@g1,@g5)
+  "162" | "0"
+> SELECT 163, mbrcovers(@g1,@g11) /* 163 mbrcovers(@g1,@g11) */
+  163 | mbrcovers(@g1,@g11)
+  "163" | "0"
+> SELECT 164, mbrcovers(@g5,@g1) /* 164 mbrcovers(@g5,@g1) */
+  164 | mbrcovers(@g5,@g1)
+  "164" | "0"
+> SELECT 165, mbrcovers(@g1,@g7) /* 165 mbrcovers(@g1,@g7) */
+  165 | mbrcovers(@g1,@g7)
+  "165" | "1"
+> SELECT 166, mbrcovers(@g1,@g8) /* 166 mbrcovers(@g1,@g8) */
+  166 | mbrcovers(@g1,@g8)
+  "166" | NULL
+> SELECT 167, mbrcovers(@g4,@g4) /* 167 mbrcovers(@g4,@g4) */
+  167 | mbrcovers(@g4,@g4)
+  "167" | "1"
+> SELECT 168, mbrcovers(@g12,@g13) /* 168 mbrcovers(@g12,@g13) */
+  168 | mbrcovers(@g12,@g13)
+  "168" | "1"
+> SELECT 169, mbrcovers(@g2,@g3) /* 169 mbrcovers(@g2,@g3) */
+  169 | mbrcovers(@g2,@g3)
+  "169" | "1"
+> SELECT 170, mbrcovers(@g2,@g6) /* 170 mbrcovers(@g2,@g6) */
+  170 | mbrcovers(@g2,@g6)
+  "170" | "0"
+> SELECT 171, mbrcovers(@g2,@g14) /* 171 mbrcovers(@g2,@g14) */
+  171 | mbrcovers(@g2,@g14)
+  "171" | "0"
+> SELECT 172, mbrcovers(@g6,@g2) /* 172 mbrcovers(@g6,@g2) */
+  172 | mbrcovers(@g6,@g2)
+  "172" | "0"
+> SELECT 173, mbrcovers(@g2,@g9) /* 173 mbrcovers(@g2,@g9) */
+  173 | mbrcovers(@g2,@g9)
+  "173" | "1"
+> SELECT 174, mbrcovers(@g2,@g10) /* 174 mbrcovers(@g2,@g10) */
+  174 | mbrcovers(@g2,@g10)
+  "174" | NULL
+> SELECT 175, mbrcovers(@g3,@g3) /* 175 mbrcovers(@g3,@g3) */
+  175 | mbrcovers(@g3,@g3)
+  "175" | "1"
+> SELECT 176, mbrcovers(@g15,@g16) /* 176 mbrcovers(@g15,@g16) */
+  176 | mbrcovers(@g15,@g16)
+  "176" | "1"
+> SELECT 177, mbrcoveredby(@g1,@g4) /* 177 mbrcoveredby(@g1,@g4) */
+  177 | mbrcoveredby(@g1,@g4)
+  "177" | "0"
+> SELECT 178, mbrcoveredby(@g1,@g5) /* 178 mbrcoveredby(@g1,@g5) */
+  178 | mbrcoveredby(@g1,@g5)
+  "178" | "0"
+> SELECT 179, mbrcoveredby(@g1,@g11) /* 179 mbrcoveredby(@g1,@g11) */
+  179 | mbrcoveredby(@g1,@g11)
+  "179" | "0"
+> SELECT 180, mbrcoveredby(@g5,@g1) /* 180 mbrcoveredby(@g5,@g1) */
+  180 | mbrcoveredby(@g5,@g1)
+  "180" | "0"
+> SELECT 181, mbrcoveredby(@g1,@g7) /* 181 mbrcoveredby(@g1,@g7) */
+  181 | mbrcoveredby(@g1,@g7)
+  "181" | "0"
+> SELECT 182, mbrcoveredby(@g1,@g8) /* 182 mbrcoveredby(@g1,@g8) */
+  182 | mbrcoveredby(@g1,@g8)
+  "182" | NULL
+> SELECT 183, mbrcoveredby(@g4,@g4) /* 183 mbrcoveredby(@g4,@g4) */
+  183 | mbrcoveredby(@g4,@g4)
+  "183" | "1"
+> SELECT 184, mbrcoveredby(@g12,@g13) /* 184 mbrcoveredby(@g12,@g13) */
+  184 | mbrcoveredby(@g12,@g13)
+  "184" | "1"
+> SELECT 185, mbrcoveredby(@g2,@g3) /* 185 mbrcoveredby(@g2,@g3) */
+  185 | mbrcoveredby(@g2,@g3)
+  "185" | "0"
+> SELECT 186, mbrcoveredby(@g2,@g6) /* 186 mbrcoveredby(@g2,@g6) */
+  186 | mbrcoveredby(@g2,@g6)
+  "186" | "0"
+> SELECT 187, mbrcoveredby(@g2,@g14) /* 187 mbrcoveredby(@g2,@g14) */
+  187 | mbrcoveredby(@g2,@g14)
+  "187" | "0"
+> SELECT 188, mbrcoveredby(@g6,@g2) /* 188 mbrcoveredby(@g6,@g2) */
+  188 | mbrcoveredby(@g6,@g2)
+  "188" | "0"
+> SELECT 189, mbrcoveredby(@g2,@g9) /* 189 mbrcoveredby(@g2,@g9) */
+  189 | mbrcoveredby(@g2,@g9)
+  "189" | "0"
+> SELECT 190, mbrcoveredby(@g2,@g10) /* 190 mbrcoveredby(@g2,@g10) */
+  190 | mbrcoveredby(@g2,@g10)
+  "190" | NULL
+> SELECT 191, mbrcoveredby(@g3,@g3) /* 191 mbrcoveredby(@g3,@g3) */
+  191 | mbrcoveredby(@g3,@g3)
+  "191" | "1"
+> SELECT 192, mbrcoveredby(@g15,@g16) /* 192 mbrcoveredby(@g15,@g16) */
+  192 | mbrcoveredby(@g15,@g16)
+  "192" | "1"
+> SELECT 193, mbrdisjoint(@g1,@g4) /* 193 mbrdisjoint(@g1,@g4) */
+  193 | mbrdisjoint(@g1,@g4)
+  "193" | "0"
+> SELECT 194, mbrdisjoint(@g1,@g5) /* 194 mbrdisjoint(@g1,@g5) */
+  194 | mbrdisjoint(@g1,@g5)
+  "194" | "0"
+> SELECT 195, mbrdisjoint(@g1,@g11) /* 195 mbrdisjoint(@g1,@g11) */
+  195 | mbrdisjoint(@g1,@g11)
+  "195" | "0"
+> SELECT 196, mbrdisjoint(@g5,@g1) /* 196 mbrdisjoint(@g5,@g1) */
+  196 | mbrdisjoint(@g5,@g1)
+  "196" | "0"
+> SELECT 197, mbrdisjoint(@g1,@g7) /* 197 mbrdisjoint(@g1,@g7) */
+  197 | mbrdisjoint(@g1,@g7)
+  "197" | "0"
+> SELECT 198, mbrdisjoint(@g1,@g8) /* 198 mbrdisjoint(@g1,@g8) */
+  198 | mbrdisjoint(@g1,@g8)
+  "198" | NULL
+> SELECT 199, mbrdisjoint(@g4,@g4) /* 199 mbrdisjoint(@g4,@g4) */
+  199 | mbrdisjoint(@g4,@g4)
+  "199" | "0"
+> SELECT 200, mbrdisjoint(@g12,@g13) /* 200 mbrdisjoint(@g12,@g13) */
+  200 | mbrdisjoint(@g12,@g13)
+  "200" | "0"
+> SELECT 201, mbrdisjoint(@g2,@g3) /* 201 mbrdisjoint(@g2,@g3) */
+  201 | mbrdisjoint(@g2,@g3)
+  "201" | "0"
+> SELECT 202, mbrdisjoint(@g2,@g6) /* 202 mbrdisjoint(@g2,@g6) */
+  202 | mbrdisjoint(@g2,@g6)
+  "202" | "0"
+> SELECT 203, mbrdisjoint(@g2,@g14) /* 203 mbrdisjoint(@g2,@g14) */
+  203 | mbrdisjoint(@g2,@g14)
+  "203" | "0"
+> SELECT 204, mbrdisjoint(@g6,@g2) /* 204 mbrdisjoint(@g6,@g2) */
+  204 | mbrdisjoint(@g6,@g2)
+  "204" | "0"
+> SELECT 205, mbrdisjoint(@g2,@g9) /* 205 mbrdisjoint(@g2,@g9) */
+  205 | mbrdisjoint(@g2,@g9)
+  "205" | "0"
+> SELECT 206, mbrdisjoint(@g2,@g10) /* 206 mbrdisjoint(@g2,@g10) */
+  206 | mbrdisjoint(@g2,@g10)
+  "206" | NULL
+> SELECT 207, mbrdisjoint(@g3,@g3) /* 207 mbrdisjoint(@g3,@g3) */
+  207 | mbrdisjoint(@g3,@g3)
+  "207" | "0"
+> SELECT 208, mbrdisjoint(@g15,@g16) /* 208 mbrdisjoint(@g15,@g16) */
+  208 | mbrdisjoint(@g15,@g16)
+  "208" | "0"
+> SELECT 209, mbrequals(@g1,@g4) /* 209 mbrequals(@g1,@g4) */
+  209 | mbrequals(@g1,@g4)
+  "209" | "0"
+> SELECT 210, mbrequals(@g1,@g5) /* 210 mbrequals(@g1,@g5) */
+  210 | mbrequals(@g1,@g5)
+  "210" | "0"
+> SELECT 211, mbrequals(@g1,@g11) /* 211 mbrequals(@g1,@g11) */
+  211 | mbrequals(@g1,@g11)
+  "211" | "0"
+> SELECT 212, mbrequals(@g5,@g1) /* 212 mbrequals(@g5,@g1) */
+  212 | mbrequals(@g5,@g1)
+  "212" | "0"
+> SELECT 213, mbrequals(@g1,@g7) /* 213 mbrequals(@g1,@g7) */
+  213 | mbrequals(@g1,@g7)
+  "213" | "0"
+> SELECT 214, mbrequals(@g1,@g8) /* 214 mbrequals(@g1,@g8) */
+  214 | mbrequals(@g1,@g8)
+  "214" | "0"
+> SELECT 215, mbrequals(@g4,@g4) /* 215 mbrequals(@g4,@g4) */
+  215 | mbrequals(@g4,@g4)
+  "215" | "1"
+> SELECT 216, mbrequals(@g12,@g13) /* 216 mbrequals(@g12,@g13) */
+  216 | mbrequals(@g12,@g13)
+  "216" | "1"
+> SELECT 217, mbrequals(@g2,@g3) /* 217 mbrequals(@g2,@g3) */
+  217 | mbrequals(@g2,@g3)
+  "217" | "0"
+> SELECT 218, mbrequals(@g2,@g6) /* 218 mbrequals(@g2,@g6) */
+  218 | mbrequals(@g2,@g6)
+  "218" | "0"
+> SELECT 219, mbrequals(@g2,@g14) /* 219 mbrequals(@g2,@g14) */
+  219 | mbrequals(@g2,@g14)
+  "219" | "0"
+> SELECT 220, mbrequals(@g6,@g2) /* 220 mbrequals(@g6,@g2) */
+  220 | mbrequals(@g6,@g2)
+  "220" | "0"
+> SELECT 221, mbrequals(@g2,@g9) /* 221 mbrequals(@g2,@g9) */
+  221 | mbrequals(@g2,@g9)
+  "221" | "0"
+> SELECT 222, mbrequals(@g2,@g10) /* 222 mbrequals(@g2,@g10) */
+  222 | mbrequals(@g2,@g10)
+  "222" | "0"
+> SELECT 223, mbrequals(@g3,@g3) /* 223 mbrequals(@g3,@g3) */
+  223 | mbrequals(@g3,@g3)
+  "223" | "1"
+> SELECT 224, mbrequals(@g15,@g16) /* 224 mbrequals(@g15,@g16) */
+  224 | mbrequals(@g15,@g16)
+  "224" | "1"
+> SELECT 225, mbrintersects(@g1,@g4) /* 225 mbrintersects(@g1,@g4) */
+  225 | mbrintersects(@g1,@g4)
+  "225" | "1"
+> SELECT 226, mbrintersects(@g1,@g5) /* 226 mbrintersects(@g1,@g5) */
+  226 | mbrintersects(@g1,@g5)
+  "226" | "1"
+> SELECT 227, mbrintersects(@g1,@g11) /* 227 mbrintersects(@g1,@g11) */
+  227 | mbrintersects(@g1,@g11)
+  "227" | "1"
+> SELECT 228, mbrintersects(@g5,@g1) /* 228 mbrintersects(@g5,@g1) */
+  228 | mbrintersects(@g5,@g1)
+  "228" | "1"
+> SELECT 229, mbrintersects(@g1,@g7) /* 229 mbrintersects(@g1,@g7) */
+  229 | mbrintersects(@g1,@g7)
+  "229" | "1"
+> SELECT 230, mbrintersects(@g1,@g8) /* 230 mbrintersects(@g1,@g8) */
+  230 | mbrintersects(@g1,@g8)
+  "230" | NULL
+> SELECT 231, mbrintersects(@g4,@g4) /* 231 mbrintersects(@g4,@g4) */
+  231 | mbrintersects(@g4,@g4)
+  "231" | "1"
+> SELECT 232, mbrintersects(@g12,@g13) /* 232 mbrintersects(@g12,@g13) */
+  232 | mbrintersects(@g12,@g13)
+  "232" | "1"
+> SELECT 233, mbrintersects(@g2,@g3) /* 233 mbrintersects(@g2,@g3) */
+  233 | mbrintersects(@g2,@g3)
+  "233" | "1"
+> SELECT 234, mbrintersects(@g2,@g6) /* 234 mbrintersects(@g2,@g6) */
+  234 | mbrintersects(@g2,@g6)
+  "234" | "1"
+> SELECT 235, mbrintersects(@g2,@g14) /* 235 mbrintersects(@g2,@g14) */
+  235 | mbrintersects(@g2,@g14)
+  "235" | "1"
+> SELECT 236, mbrintersects(@g6,@g2) /* 236 mbrintersects(@g6,@g2) */
+  236 | mbrintersects(@g6,@g2)
+  "236" | "1"
+> SELECT 237, mbrintersects(@g2,@g9) /* 237 mbrintersects(@g2,@g9) */
+  237 | mbrintersects(@g2,@g9)
+  "237" | "1"
+> SELECT 238, mbrintersects(@g2,@g10) /* 238 mbrintersects(@g2,@g10) */
+  238 | mbrintersects(@g2,@g10)
+  "238" | NULL
+> SELECT 239, mbrintersects(@g3,@g3) /* 239 mbrintersects(@g3,@g3) */
+  239 | mbrintersects(@g3,@g3)
+  "239" | "1"
+> SELECT 240, mbrintersects(@g15,@g16) /* 240 mbrintersects(@g15,@g16) */
+  240 | mbrintersects(@g15,@g16)
+  "240" | "1"
+> SELECT 241, mbroverlaps(@g1,@g4) /* 241 mbroverlaps(@g1,@g4) */
+  241 | mbroverlaps(@g1,@g4)
+  "241" | "0"
+> SELECT 242, mbroverlaps(@g1,@g5) /* 242 mbroverlaps(@g1,@g5) */
+  242 | mbroverlaps(@g1,@g5)
+  "242" | "1"
+> SELECT 243, mbroverlaps(@g1,@g11) /* 243 mbroverlaps(@g1,@g11) */
+  243 | mbroverlaps(@g1,@g11)
+  "243" | "1"
+> SELECT 244, mbroverlaps(@g5,@g1) /* 244 mbroverlaps(@g5,@g1) */
+  244 | mbroverlaps(@g5,@g1)
+  "244" | "1"
+> SELECT 245, mbroverlaps(@g1,@g7) /* 245 mbroverlaps(@g1,@g7) */
+  245 | mbroverlaps(@g1,@g7)
+  "245" | "0"
+> SELECT 246, mbroverlaps(@g1,@g8) /* 246 mbroverlaps(@g1,@g8) */
+  246 | mbroverlaps(@g1,@g8)
+  "246" | NULL
+> SELECT 247, mbroverlaps(@g4,@g4) /* 247 mbroverlaps(@g4,@g4) */
+  247 | mbroverlaps(@g4,@g4)
+  "247" | "0"
+> SELECT 248, mbroverlaps(@g12,@g13) /* 248 mbroverlaps(@g12,@g13) */
+  248 | mbroverlaps(@g12,@g13)
+  "248" | "0"
+> SELECT 249, mbroverlaps(@g2,@g3) /* 249 mbroverlaps(@g2,@g3) */
+  249 | mbroverlaps(@g2,@g3)
+  "249" | "0"
+> SELECT 250, mbroverlaps(@g2,@g6) /* 250 mbroverlaps(@g2,@g6) */
+  250 | mbroverlaps(@g2,@g6)
+  "250" | "1"
+> SELECT 251, mbroverlaps(@g2,@g14) /* 251 mbroverlaps(@g2,@g14) */
+  251 | mbroverlaps(@g2,@g14)
+  "251" | "1"
+> SELECT 252, mbroverlaps(@g6,@g2) /* 252 mbroverlaps(@g6,@g2) */
+  252 | mbroverlaps(@g6,@g2)
+  "252" | "1"
+> SELECT 253, mbroverlaps(@g2,@g9) /* 253 mbroverlaps(@g2,@g9) */
+  253 | mbroverlaps(@g2,@g9)
+  "253" | "0"
+> SELECT 254, mbroverlaps(@g2,@g10) /* 254 mbroverlaps(@g2,@g10) */
+  254 | mbroverlaps(@g2,@g10)
+  "254" | NULL
+> SELECT 255, mbroverlaps(@g3,@g3) /* 255 mbroverlaps(@g3,@g3) */
+  255 | mbroverlaps(@g3,@g3)
+  "255" | "0"
+> SELECT 256, mbroverlaps(@g15,@g16) /* 256 mbroverlaps(@g15,@g16) */
+  256 | mbroverlaps(@g15,@g16)
+  "256" | "0"
+> SELECT 257, mbrtouches(@g1,@g4) /* 257 mbrtouches(@g1,@g4) */
+  257 | mbrtouches(@g1,@g4)
+  "257" | "0"
+> SELECT 258, mbrtouches(@g1,@g5) /* 258 mbrtouches(@g1,@g5) */
+  258 | mbrtouches(@g1,@g5)
+  "258" | "0"
+> SELECT 259, mbrtouches(@g1,@g11) /* 259 mbrtouches(@g1,@g11) */
+  259 | mbrtouches(@g1,@g11)
+  "259" | "0"
+> SELECT 260, mbrtouches(@g5,@g1) /* 260 mbrtouches(@g5,@g1) */
+  260 | mbrtouches(@g5,@g1)
+  "260" | "0"
+> SELECT 261, mbrtouches(@g1,@g7) /* 261 mbrtouches(@g1,@g7) */
+  261 | mbrtouches(@g1,@g7)
+  "261" | "0"
+> SELECT 262, mbrtouches(@g1,@g8) /* 262 mbrtouches(@g1,@g8) */
+  262 | mbrtouches(@g1,@g8)
+  "262" | NULL
+> SELECT 263, mbrtouches(@g4,@g4) /* 263 mbrtouches(@g4,@g4) */
+  263 | mbrtouches(@g4,@g4)
+  "263" | "0"
+> SELECT 264, mbrtouches(@g12,@g13) /* 264 mbrtouches(@g12,@g13) */
+  264 | mbrtouches(@g12,@g13)
+  "264" | "0"
+> SELECT 265, mbrtouches(@g2,@g3) /* 265 mbrtouches(@g2,@g3) */
+  265 | mbrtouches(@g2,@g3)
+  "265" | "0"
+> SELECT 266, mbrtouches(@g2,@g6) /* 266 mbrtouches(@g2,@g6) */
+  266 | mbrtouches(@g2,@g6)
+  "266" | "0"
+> SELECT 267, mbrtouches(@g2,@g14) /* 267 mbrtouches(@g2,@g14) */
+  267 | mbrtouches(@g2,@g14)
+  "267" | "0"
+> SELECT 268, mbrtouches(@g6,@g2) /* 268 mbrtouches(@g6,@g2) */
+  268 | mbrtouches(@g6,@g2)
+  "268" | "0"
+> SELECT 269, mbrtouches(@g2,@g9) /* 269 mbrtouches(@g2,@g9) */
+  269 | mbrtouches(@g2,@g9)
+  "269" | "0"
+> SELECT 270, mbrtouches(@g2,@g10) /* 270 mbrtouches(@g2,@g10) */
+  270 | mbrtouches(@g2,@g10)
+  "270" | NULL
+> SELECT 271, mbrtouches(@g3,@g3) /* 271 mbrtouches(@g3,@g3) */
+  271 | mbrtouches(@g3,@g3)
+  "271" | "0"
+> SELECT 272, mbrtouches(@g15,@g16) /* 272 mbrtouches(@g15,@g16) */
+  272 | mbrtouches(@g15,@g16)
+  "272" | "0"
+> SELECT 273, st_distance(@g1,@g4) /* 273 st_distance(@g1,@g4) */
+  273 | st_distance(@g1,@g4)
+  "273" | "0"
+> SELECT 274, st_distance(@g4,@g27) /* 274 st_distance(@g4,@g27) */
+  274 | st_distance(@g4,@g27)
+  "274" | "9.219544457292887"
+> SELECT 275, st_distance(@g5,@g28) /* 275 st_distance(@g5,@g28) */
+  275 | st_distance(@g5,@g28)
+  "275" | "5"
+> SELECT 276, st_distance(@g4,@g5) /* 276 st_distance(@g4,@g5) */
+  276 | st_distance(@g4,@g5)
+  "276" | "1"
+> SELECT 277, st_distance(@g1,@g29) /* 277 st_distance(@g1,@g29) */
+  277 | st_distance(@g1,@g29)
+  "277" | "2.8284271247461903"
+> SELECT 278, st_distance(@g4,@g30) /* 278 st_distance(@g4,@g30) */
+  278 | st_distance(@g4,@g30)
+  "278" | "1"
+> SELECT 279, st_distance(@g1,@g7) /* 279 st_distance(@g1,@g7) */
+  279 | st_distance(@g1,@g7)
+  "279" | "0"
+> SELECT 280, st_distance(@g1,@g8) /* 280 st_distance(@g1,@g8) */
+  280 | st_distance(@g1,@g8)
+  "280" | NULL
+> SELECT 281, st_distance(@g2,@g3) /* 281 st_distance(@g2,@g3) */
+  281 | st_distance(@g2,@g3)
+  "281" | "0"
+> SELECT 282, st_distance(@g3,@g31) /* 282 st_distance(@g3,@g31) */
+  282 | st_distance(@g3,@g31)
+  "282" | "1.0207819442831143e+06"
+> SELECT 283, st_distance(@g6,@g32) /* 283 st_distance(@g6,@g32) */
+  283 | st_distance(@g6,@g32)
+  "283" | "556597.453966367"
+> SELECT 284, st_distance(@g3,@g6) /* 284 st_distance(@g3,@g6) */
+  284 | st_distance(@g3,@g6)
+  "284" | "111302.64823863491"
+> SELECT 285, st_distance(@g2,@g33) /* 285 st_distance(@g2,@g33) */
+  285 | st_distance(@g2,@g33)
+  "285" | "312954.25054142956"
+> SELECT 286, st_distance(@g3,@g34) /* 286 st_distance(@g3,@g34) */
+  286 | st_distance(@g3,@g34)
+  "286" | "110573.82008001186"
+> SELECT 287, st_distance(@g2,@g9) /* 287 st_distance(@g2,@g9) */
+  287 | st_distance(@g2,@g9)
+  "287" | "0"
+> SELECT 288, st_distance(@g2,@g10) /* 288 st_distance(@g2,@g10) */
+  288 | st_distance(@g2,@g10)
+  "288" | NULL
+> SELECT 289, st_distance_sphere(@g1,@g4) /* 289 st_distance_sphere(@g1,@g4) */
+error 3704
+> SELECT 290, st_distance_sphere(@g4,@g27) /* 290 st_distance_sphere(@g4,@g27) */
+  290 | st_distance_sphere(@g4,@g27)
+  "290" | "1.0226396047158785e+06"
+> SELECT 291, st_distance_sphere(@g5,@g28) /* 291 st_distance_sphere(@g5,@g28) */
+error 3704
+> SELECT 292, st_distance_sphere(@g4,@g5) /* 292 st_distance_sphere(@g4,@g5) */
+error 3704
+> SELECT 293, st_distance_sphere(@g1,@g29) /* 293 st_distance_sphere(@g1,@g29) */
+error 3704
+> SELECT 294, st_distance_sphere(@g4,@g30) /* 294 st_distance_sphere(@g4,@g30) */
+  294 | st_distance_sphere(@g4,@g30)
+  "294" | "111126.94378442162"
+> SELECT 295, st_distance_sphere(@g1,@g7) /* 295 st_distance_sphere(@g1,@g7) */
+error 3704
+> SELECT 296, st_distance_sphere(@g1,@g8) /* 296 st_distance_sphere(@g1,@g8) */
+error 3704
+> SELECT 297, st_distance_sphere(@g2,@g3) /* 297 st_distance_sphere(@g2,@g3) */
+error 3618
+> SELECT 298, st_distance_sphere(@g3,@g31) /* 298 st_distance_sphere(@g3,@g31) */
+  298 | st_distance_sphere(@g3,@g31)
+  "298" | "1.0235556187774705e+06"
+> SELECT 299, st_distance_sphere(@g6,@g32) /* 299 st_distance_sphere(@g6,@g32) */
+error 3618
+> SELECT 300, st_distance_sphere(@g3,@g6) /* 300 st_distance_sphere(@g3,@g6) */
+error 3618
+> SELECT 301, st_distance_sphere(@g2,@g33) /* 301 st_distance_sphere(@g2,@g33) */
+error 3618
+> SELECT 302, st_distance_sphere(@g3,@g34) /* 302 st_distance_sphere(@g3,@g34) */
+  302 | st_distance_sphere(@g3,@g34)
+  "302" | "111195.07973463146"
+> SELECT 303, st_distance_sphere(@g2,@g9) /* 303 st_distance_sphere(@g2,@g9) */
+error 3618
+> SELECT 304, st_distance_sphere(@g2,@g10) /* 304 st_distance_sphere(@g2,@g10) */
+error 3618
+> SELECT 305, st_hausdorffdistance(@g1,@g4) /* 305 st_hausdorffdistance(@g1,@g4) */
+error 3704
+> SELECT 306, st_hausdorffdistance(@g4,@g27) /* 306 st_hausdorffdistance(@g4,@g27) */
+error 3704
+> SELECT 307, st_hausdorffdistance(@g5,@g28) /* 307 st_hausdorffdistance(@g5,@g28) */
+  307 | st_hausdorffdistance(@g5,@g28)
+  "307" | "8.48528137423857"
+> SELECT 308, st_hausdorffdistance(@g4,@g5) /* 308 st_hausdorffdistance(@g4,@g5) */
+error 3704
+> SELECT 309, st_hausdorffdistance(@g1,@g29) /* 309 st_hausdorffdistance(@g1,@g29) */
+error 3704
+> SELECT 310, st_hausdorffdistance(@g4,@g30) /* 310 st_hausdorffdistance(@g4,@g30) */
+  310 | st_hausdorffdistance(@g4,@g30)
+  "310" | "1"
+> SELECT 311, st_hausdorffdistance(@g1,@g7) /* 311 st_hausdorffdistance(@g1,@g7) */
+error 3704
+> SELECT 312, st_hausdorffdistance(@g1,@g8) /* 312 st_hausdorffdistance(@g1,@g8) */
+  312 | st_hausdorffdistance(@g1,@g8)
+  "312" | NULL
+> SELECT 313, st_hausdorffdistance(@g2,@g3) /* 313 st_hausdorffdistance(@g2,@g3) */
+error 3618
+> SELECT 314, st_hausdorffdistance(@g3,@g31) /* 314 st_hausdorffdistance(@g3,@g31) */
+error 3618
+> SELECT 315, st_hausdorffdistance(@g6,@g32) /* 315 st_hausdorffdistance(@g6,@g32) */
+  315 | st_hausdorffdistance(@g6,@g32)
+  "315" | "938668.3353712934"
+> SELECT 316, st_hausdorffdistance(@g3,@g6) /* 316 st_hausdorffdistance(@g3,@g6) */
+error 3618
+> SELECT 317, st_hausdorffdistance(@g2,@g33) /* 317 st_hausdorffdistance(@g2,@g33) */
+error 3618
+> SELECT 318, st_hausdorffdistance(@g3,@g34) /* 318 st_hausdorffdistance(@g3,@g34) */
+  318 | st_hausdorffdistance(@g3,@g34)
+  "318" | "110573.82008001186"
+> SELECT 319, st_hausdorffdistance(@g2,@g9) /* 319 st_hausdorffdistance(@g2,@g9) */
+error 3618
+> SELECT 320, st_hausdorffdistance(@g2,@g10) /* 320 st_hausdorffdistance(@g2,@g10) */
+  320 | st_hausdorffdistance(@g2,@g10)
+  "320" | NULL
+> SELECT 321, st_frechetdistance(@g1,@g4) /* 321 st_frechetdistance(@g1,@g4) */
+error 3704
+> SELECT 322, st_frechetdistance(@g4,@g27) /* 322 st_frechetdistance(@g4,@g27) */
+error 3704
+> SELECT 323, st_frechetdistance(@g5,@g28) /* 323 st_frechetdistance(@g5,@g28) */
+  323 | st_frechetdistance(@g5,@g28)
+  "323" | "8.48528137423857"
+> SELECT 324, st_frechetdistance(@g4,@g5) /* 324 st_frechetdistance(@g4,@g5) */
+error 3704
+> SELECT 325, st_frechetdistance(@g1,@g29) /* 325 st_frechetdistance(@g1,@g29) */
+error 3704
+> SELECT 326, st_frechetdistance(@g4,@g30) /* 326 st_frechetdistance(@g4,@g30) */
+error 3704
+> SELECT 327, st_frechetdistance(@g1,@g7) /* 327 st_frechetdistance(@g1,@g7) */
+error 3704
+> SELECT 328, st_frechetdistance(@g1,@g8) /* 328 st_frechetdistance(@g1,@g8) */
+  328 | st_frechetdistance(@g1,@g8)
+  "328" | NULL
+> SELECT 329, st_frechetdistance(@g2,@g3) /* 329 st_frechetdistance(@g2,@g3) */
+error 3618
+> SELECT 330, st_frechetdistance(@g3,@g31) /* 330 st_frechetdistance(@g3,@g31) */
+error 3618
+> SELECT 331, st_frechetdistance(@g6,@g32) /* 331 st_frechetdistance(@g6,@g32) */
+  331 | st_frechetdistance(@g6,@g32)
+  "331" | "938668.3353712934"
+> SELECT 332, st_frechetdistance(@g3,@g6) /* 332 st_frechetdistance(@g3,@g6) */
+error 3618
+> SELECT 333, st_frechetdistance(@g2,@g33) /* 333 st_frechetdistance(@g2,@g33) */
+error 3618
+> SELECT 334, st_frechetdistance(@g3,@g34) /* 334 st_frechetdistance(@g3,@g34) */
+error 3618
+> SELECT 335, st_frechetdistance(@g2,@g9) /* 335 st_frechetdistance(@g2,@g9) */
+error 3618
+> SELECT 336, st_frechetdistance(@g2,@g10) /* 336 st_frechetdistance(@g2,@g10) */
+  336 | st_frechetdistance(@g2,@g10)
+  "336" | NULL
+> SELECT 337, LEFT(ST_AsText(st_intersection(@g1,@g4)),200) /* 337 st_intersection(@g1,@g4) */
+  337 | LEFT(ST_AsText(st_intersection(@g1,@g4)),200)
+  "337" | "POINT(1 2)"
+> SELECT 338, LEFT(ST_AsText(st_intersection(@g1,@g5)),200) /* 338 st_intersection(@g1,@g5) */
+  338 | LEFT(ST_AsText(st_intersection(@g1,@g5)),200)
+  "338" | "LINESTRING(0 3,5 3)"
+> SELECT 339, LEFT(ST_AsText(st_intersection(@g1,@g11)),200) /* 339 st_intersection(@g1,@g11) */
+  339 | LEFT(ST_AsText(st_intersection(@g1,@g11)),200)
+  "339" | "POLYGON((3 5,3 3,5 3,5 5,3 5))"
+> SELECT 340, LEFT(ST_AsText(st_intersection(@g5,@g1)),200) /* 340 st_intersection(@g5,@g1) */
+  340 | LEFT(ST_AsText(st_intersection(@g5,@g1)),200)
+  "340" | "LINESTRING(0 3,5 3)"
+> SELECT 341, LEFT(ST_AsText(st_intersection(@g1,@g7)),200) /* 341 st_intersection(@g1,@g7) */
+  341 | LEFT(ST_AsText(st_intersection(@g1,@g7)),200)
+  "341" | "LINESTRING(0 0,2 2)"
+> SELECT 342, LEFT(ST_AsText(st_intersection(@g1,@g8)),200) /* 342 st_intersection(@g1,@g8) */
+  342 | LEFT(ST_AsText(st_intersection(@g1,@g8)),200)
+  "342" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 343, LEFT(ST_AsText(st_intersection(@g4,@g4)),200) /* 343 st_intersection(@g4,@g4) */
+  343 | LEFT(ST_AsText(st_intersection(@g4,@g4)),200)
+  "343" | "POINT(1 2)"
+> SELECT 344, LEFT(ST_AsText(st_intersection(@g12,@g13)),200) /* 344 st_intersection(@g12,@g13) */
+  344 | LEFT(ST_AsText(st_intersection(@g12,@g13)),200)
+  "344" | "POINT(2.5 2.5)"
+> SELECT 345, LEFT(ST_AsText(st_intersection(@g2,@g3)),200) /* 345 st_intersection(@g2,@g3) */
+  345 | LEFT(ST_AsText(st_intersection(@g2,@g3)),200)
+  "345" | "POINT(1 2)"
+> SELECT 346, LEFT(ST_AsText(st_intersection(@g2,@g6)),200) /* 346 st_intersection(@g2,@g6) */
+  346 | LEFT(ST_AsText(st_intersection(@g2,@g6)),200)
+  "346" | "GEOMETRYCOLLECTION(LINESTRING(0 3,5.00458011278425 3.0000000000043965),POINT(5.004580091662493 3.000000000004829))"
+> SELECT 347, LEFT(ST_AsText(st_intersection(@g2,@g14)),200) /* 347 st_intersection(@g2,@g14) */
+  347 | LEFT(ST_AsText(st_intersection(@g2,@g14)),200)
+  "347" | "POLYGON((5.00458011278425 3.0000000000043965,3 3,3.002757125993863 4.999999999995152,5 5,5.00458011278425 3.0000000000043965))"
+> SELECT 348, LEFT(ST_AsText(st_intersection(@g6,@g2)),200) /* 348 st_intersection(@g6,@g2) */
+  348 | LEFT(ST_AsText(st_intersection(@g6,@g2)),200)
+  "348" | "GEOMETRYCOLLECTION(LINESTRING(0 3,5.00458011278425 3.0000000000043965),POINT(5.004580091662493 3.000000000004829))"
+> SELECT 349, LEFT(ST_AsText(st_intersection(@g2,@g9)),200) /* 349 st_intersection(@g2,@g9) */
+  349 | LEFT(ST_AsText(st_intersection(@g2,@g9)),200)
+  "349" | "GEOMETRYCOLLECTION(LINESTRING(0 0,2 2),POINT(1 1))"
+> SELECT 350, LEFT(ST_AsText(st_intersection(@g2,@g10)),200) /* 350 st_intersection(@g2,@g10) */
+  350 | LEFT(ST_AsText(st_intersection(@g2,@g10)),200)
+  "350" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 351, LEFT(ST_AsText(st_intersection(@g3,@g3)),200) /* 351 st_intersection(@g3,@g3) */
+  351 | LEFT(ST_AsText(st_intersection(@g3,@g3)),200)
+  "351" | "POINT(1 2)"
+> SELECT 352, LEFT(ST_AsText(st_intersection(@g15,@g16)),200) /* 352 st_intersection(@g15,@g16) */
+  352 | LEFT(ST_AsText(st_intersection(@g15,@g16)),200)
+  "352" | "POINT(2.5071980477259634 2.4999999999999947)"
+> SELECT 353, LEFT(ST_AsText(st_union(@g1,@g4)),200) /* 353 st_union(@g1,@g4) */
+  353 | LEFT(ST_AsText(st_union(@g1,@g4)),200)
+  "353" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 354, LEFT(ST_AsText(st_union(@g1,@g5)),200) /* 354 st_union(@g1,@g5) */
+  354 | LEFT(ST_AsText(st_union(@g1,@g5)),200)
+  "354" | "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5 3,9 3))"
+> SELECT 355, LEFT(ST_AsText(st_union(@g1,@g11)),200) /* 355 st_union(@g1,@g11) */
+  355 | LEFT(ST_AsText(st_union(@g1,@g11)),200)
+  "355" | "POLYGON((3 5,0 5,0 0,5 0,5 3,8 3,8 8,3 8,3 5))"
+> SELECT 356, LEFT(ST_AsText(st_union(@g5,@g1)),200) /* 356 st_union(@g5,@g1) */
+  356 | LEFT(ST_AsText(st_union(@g5,@g1)),200)
+  "356" | "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5 3,9 3))"
+> SELECT 357, LEFT(ST_AsText(st_union(@g1,@g7)),200) /* 357 st_union(@g1,@g7) */
+  357 | LEFT(ST_AsText(st_union(@g1,@g7)),200)
+  "357" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 358, LEFT(ST_AsText(st_union(@g1,@g8)),200) /* 358 st_union(@g1,@g8) */
+  358 | LEFT(ST_AsText(st_union(@g1,@g8)),200)
+  "358" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 359, LEFT(ST_AsText(st_union(@g4,@g4)),200) /* 359 st_union(@g4,@g4) */
+  359 | LEFT(ST_AsText(st_union(@g4,@g4)),200)
+  "359" | "POINT(1 2)"
+> SELECT 360, LEFT(ST_AsText(st_union(@g12,@g13)),200) /* 360 st_union(@g12,@g13) */
+  360 | LEFT(ST_AsText(st_union(@g12,@g13)),200)
+  "360" | "MULTILINESTRING((0 0,5 5),(0 5,5 0))"
+> SELECT 361, LEFT(ST_AsText(st_union(@g2,@g3)),200) /* 361 st_union(@g2,@g3) */
+  361 | LEFT(ST_AsText(st_union(@g2,@g3)),200)
+  "361" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 362, LEFT(ST_AsText(st_union(@g2,@g6)),200) /* 362 st_union(@g2,@g6) */
+  362 | LEFT(ST_AsText(st_union(@g2,@g6)),200)
+  "362" | "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5.00458011278425 3.0000000000043965,9 3))"
+> SELECT 363, LEFT(ST_AsText(st_union(@g2,@g14)),200) /* 363 st_union(@g2,@g14) */
+  363 | LEFT(ST_AsText(st_union(@g2,@g14)),200)
+  "363" | "POLYGON((5.00458011278425 3.0000000000043965,5 0,0 0,0 5,3.002757125993863 4.999999999995152,3 8,8 8,8 3,5.00458011278425 3.0000000000043965))"
+> SELECT 364, LEFT(ST_AsText(st_union(@g6,@g2)),200) /* 364 st_union(@g6,@g2) */
+  364 | LEFT(ST_AsText(st_union(@g6,@g2)),200)
+  "364" | "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5.00458011278425 3.0000000000043965,9 3))"
+> SELECT 365, LEFT(ST_AsText(st_union(@g2,@g9)),200) /* 365 st_union(@g2,@g9) */
+  365 | LEFT(ST_AsText(st_union(@g2,@g9)),200)
+  "365" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 366, LEFT(ST_AsText(st_union(@g2,@g10)),200) /* 366 st_union(@g2,@g10) */
+  366 | LEFT(ST_AsText(st_union(@g2,@g10)),200)
+  "366" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 367, LEFT(ST_AsText(st_union(@g3,@g3)),200) /* 367 st_union(@g3,@g3) */
+  367 | LEFT(ST_AsText(st_union(@g3,@g3)),200)
+  "367" | "POINT(1 2)"
+> SELECT 368, LEFT(ST_AsText(st_union(@g15,@g16)),200) /* 368 st_union(@g15,@g16) */
+  368 | LEFT(ST_AsText(st_union(@g15,@g16)),200)
+  "368" | "MULTILINESTRING((0 0,5 5),(0 5,5 0))"
+> SELECT 369, LEFT(ST_AsText(st_difference(@g1,@g4)),200) /* 369 st_difference(@g1,@g4) */
+  369 | LEFT(ST_AsText(st_difference(@g1,@g4)),200)
+  "369" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 370, LEFT(ST_AsText(st_difference(@g1,@g5)),200) /* 370 st_difference(@g1,@g5) */
+  370 | LEFT(ST_AsText(st_difference(@g1,@g5)),200)
+  "370" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 371, LEFT(ST_AsText(st_difference(@g1,@g11)),200) /* 371 st_difference(@g1,@g11) */
+  371 | LEFT(ST_AsText(st_difference(@g1,@g11)),200)
+  "371" | "POLYGON((3 5,0 5,0 0,5 0,5 3,3 3,3 5))"
+> SELECT 372, LEFT(ST_AsText(st_difference(@g5,@g1)),200) /* 372 st_difference(@g5,@g1) */
+  372 | LEFT(ST_AsText(st_difference(@g5,@g1)),200)
+  "372" | "MULTILINESTRING((-1 3,0 3),(5 3,9 3))"
+> SELECT 373, LEFT(ST_AsText(st_difference(@g1,@g7)),200) /* 373 st_difference(@g1,@g7) */
+  373 | LEFT(ST_AsText(st_difference(@g1,@g7)),200)
+  "373" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 374, LEFT(ST_AsText(st_difference(@g1,@g8)),200) /* 374 st_difference(@g1,@g8) */
+  374 | LEFT(ST_AsText(st_difference(@g1,@g8)),200)
+  "374" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 375, LEFT(ST_AsText(st_difference(@g4,@g4)),200) /* 375 st_difference(@g4,@g4) */
+  375 | LEFT(ST_AsText(st_difference(@g4,@g4)),200)
+  "375" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 376, LEFT(ST_AsText(st_difference(@g12,@g13)),200) /* 376 st_difference(@g12,@g13) */
+  376 | LEFT(ST_AsText(st_difference(@g12,@g13)),200)
+  "376" | "LINESTRING(0 0,5 5)"
+> SELECT 377, LEFT(ST_AsText(st_difference(@g2,@g3)),200) /* 377 st_difference(@g2,@g3) */
+  377 | LEFT(ST_AsText(st_difference(@g2,@g3)),200)
+  "377" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 378, LEFT(ST_AsText(st_difference(@g2,@g6)),200) /* 378 st_difference(@g2,@g6) */
+  378 | LEFT(ST_AsText(st_difference(@g2,@g6)),200)
+  "378" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 379, LEFT(ST_AsText(st_difference(@g2,@g14)),200) /* 379 st_difference(@g2,@g14) */
+  379 | LEFT(ST_AsText(st_difference(@g2,@g14)),200)
+  "379" | "POLYGON((5.00458011278425 3.0000000000043965,5 0,0 0,0 5,3.002757113154476 4.999999999992766,3 3,5.00458011278425 3.0000000000043965))"
+> SELECT 380, LEFT(ST_AsText(st_difference(@g6,@g2)),200) /* 380 st_difference(@g6,@g2) */
+  380 | LEFT(ST_AsText(st_difference(@g6,@g2)),200)
+  "380" | "MULTILINESTRING((-1 3,0 3),(5.00458011278425 3.0000000000043965,9 3))"
+> SELECT 381, LEFT(ST_AsText(st_difference(@g2,@g9)),200) /* 381 st_difference(@g2,@g9) */
+  381 | LEFT(ST_AsText(st_difference(@g2,@g9)),200)
+  "381" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 382, LEFT(ST_AsText(st_difference(@g2,@g10)),200) /* 382 st_difference(@g2,@g10) */
+  382 | LEFT(ST_AsText(st_difference(@g2,@g10)),200)
+  "382" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 383, LEFT(ST_AsText(st_difference(@g3,@g3)),200) /* 383 st_difference(@g3,@g3) */
+  383 | LEFT(ST_AsText(st_difference(@g3,@g3)),200)
+  "383" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 384, LEFT(ST_AsText(st_difference(@g15,@g16)),200) /* 384 st_difference(@g15,@g16) */
+  384 | LEFT(ST_AsText(st_difference(@g15,@g16)),200)
+  "384" | "LINESTRING(0 0,5 5)"
+> SELECT 385, LEFT(ST_AsText(st_symdifference(@g1,@g4)),200) /* 385 st_symdifference(@g1,@g4) */
+  385 | LEFT(ST_AsText(st_symdifference(@g1,@g4)),200)
+  "385" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 386, LEFT(ST_AsText(st_symdifference(@g1,@g5)),200) /* 386 st_symdifference(@g1,@g5) */
+  386 | LEFT(ST_AsText(st_symdifference(@g1,@g5)),200)
+  "386" | "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5 3,9 3))"
+> SELECT 387, LEFT(ST_AsText(st_symdifference(@g1,@g11)),200) /* 387 st_symdifference(@g1,@g11) */
+  387 | LEFT(ST_AsText(st_symdifference(@g1,@g11)),200)
+  "387" | "MULTIPOLYGON(((5 3,3 3,3 5,0 5,0 0,5 0,5 3)),((5 3,8 3,8 8,3 8,3 5,5 5,5 3)))"
+> SELECT 388, LEFT(ST_AsText(st_symdifference(@g5,@g1)),200) /* 388 st_symdifference(@g5,@g1) */
+  388 | LEFT(ST_AsText(st_symdifference(@g5,@g1)),200)
+  "388" | "GEOMETRYCOLLECTION(POLYGON((0 0,5 0,5 5,0 5,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5 3,9 3))"
+> SELECT 389, LEFT(ST_AsText(st_symdifference(@g1,@g7)),200) /* 389 st_symdifference(@g1,@g7) */
+  389 | LEFT(ST_AsText(st_symdifference(@g1,@g7)),200)
+  "389" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 390, LEFT(ST_AsText(st_symdifference(@g1,@g8)),200) /* 390 st_symdifference(@g1,@g8) */
+  390 | LEFT(ST_AsText(st_symdifference(@g1,@g8)),200)
+  "390" | "POLYGON((0 0,5 0,5 5,0 5,0 0))"
+> SELECT 391, LEFT(ST_AsText(st_symdifference(@g4,@g4)),200) /* 391 st_symdifference(@g4,@g4) */
+  391 | LEFT(ST_AsText(st_symdifference(@g4,@g4)),200)
+  "391" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 392, LEFT(ST_AsText(st_symdifference(@g12,@g13)),200) /* 392 st_symdifference(@g12,@g13) */
+  392 | LEFT(ST_AsText(st_symdifference(@g12,@g13)),200)
+  "392" | "MULTILINESTRING((0 0,5 5),(0 5,5 0))"
+> SELECT 393, LEFT(ST_AsText(st_symdifference(@g2,@g3)),200) /* 393 st_symdifference(@g2,@g3) */
+  393 | LEFT(ST_AsText(st_symdifference(@g2,@g3)),200)
+  "393" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 394, LEFT(ST_AsText(st_symdifference(@g2,@g6)),200) /* 394 st_symdifference(@g2,@g6) */
+  394 | LEFT(ST_AsText(st_symdifference(@g2,@g6)),200)
+  "394" | "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5.00458011278425 3.0000000000043965,9 3))"
+> SELECT 395, LEFT(ST_AsText(st_symdifference(@g2,@g14)),200) /* 395 st_symdifference(@g2,@g14) */
+  395 | LEFT(ST_AsText(st_symdifference(@g2,@g14)),200)
+  "395" | "MULTIPOLYGON(((5.00458011278425 3.0000000000043965,5 0,0 0,0 5,3.002757113154476 4.999999999992766,3 3,5.00458011278425 3.0000000000043965)),((5.004580091662493 3.000000000004829,5 5,3.002757125993863"
+> SELECT 396, LEFT(ST_AsText(st_symdifference(@g6,@g2)),200) /* 396 st_symdifference(@g6,@g2) */
+  396 | LEFT(ST_AsText(st_symdifference(@g6,@g2)),200)
+  "396" | "GEOMETRYCOLLECTION(POLYGON((0 0,0 5,5 5,5 0,0 0)),LINESTRING(-1 3,0 3),LINESTRING(5.00458011278425 3.0000000000043965,9 3))"
+> SELECT 397, LEFT(ST_AsText(st_symdifference(@g2,@g9)),200) /* 397 st_symdifference(@g2,@g9) */
+  397 | LEFT(ST_AsText(st_symdifference(@g2,@g9)),200)
+  "397" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 398, LEFT(ST_AsText(st_symdifference(@g2,@g10)),200) /* 398 st_symdifference(@g2,@g10) */
+  398 | LEFT(ST_AsText(st_symdifference(@g2,@g10)),200)
+  "398" | "POLYGON((0 0,0 5,5 5,5 0,0 0))"
+> SELECT 399, LEFT(ST_AsText(st_symdifference(@g3,@g3)),200) /* 399 st_symdifference(@g3,@g3) */
+  399 | LEFT(ST_AsText(st_symdifference(@g3,@g3)),200)
+  "399" | "GEOMETRYCOLLECTION EMPTY"
+> SELECT 400, LEFT(ST_AsText(st_symdifference(@g15,@g16)),200) /* 400 st_symdifference(@g15,@g16) */
+  400 | LEFT(ST_AsText(st_symdifference(@g15,@g16)),200)
+  "400" | "MULTILINESTRING((0 0,5 5),(0 5,5 0))"
+> SELECT 401, st_contains(POINT(1,1),ST_SRID(POINT(1,1),4326)) /* 401 st_contains(POINT(1,1),ST_SRID(POINT(1,1),4326)) */
+error 3033
+> SELECT 402, st_contains('abc',POINT(1,1)) /* 402 st_contains('abc',POINT(1,1)) */
+error 3037
+> SELECT 403, st_contains(1,POINT(1,1)) /* 403 st_contains(1,POINT(1,1)) */
+error 3037
+> SELECT 404, st_contains(NULL,POINT(1,1)) /* 404 st_contains(NULL,POINT(1,1)) */
+  404 | st_contains(NULL,POINT(1,1))
+  "404" | NULL
+> SELECT 405, st_astext('abc') /* 405 st_astext('abc') */
+error 3037
+> SELECT 406, st_astext(x'00000000010100000000') /* 406 st_astext(x'00000000010100000000') */
+error 3037
+> SELECT 407, st_astext(5) /* 407 st_astext(5) */
+error 3037
+> SELECT 408, st_x('') /* 408 st_x('') */
+error 3037
+> SELECT 409, mbrcontains('a','b') /* 409 mbrcontains('a','b') */
+error 3037
+> SELECT 410, st_astext(ST_GeomFromText('POINT(1 2')) /* 410 st_astext(ST_GeomFromText('POINT(1 2')) */
+error 3037
+> SELECT 411, ST_GeomFromText('POINT(1 2)',99999) /* 411 ST_GeomFromText('POINT(1 2)',99999) */
+error 3548
+> SELECT 412, ST_GeomFromText('POINT(1 2)',-1) /* 412 ST_GeomFromText('POINT(1 2)',-1) */
+error 1690
+> SELECT 413, ST_GeomFromText('POLYGON((0 0,1 1))') /* 413 ST_GeomFromText('POLYGON((0 0,1 1))') */
+error 3037
+> SELECT 414, ST_GeomFromText('POLYGON((0 0,1 1,2 2,3 3))') /* 414 ST_GeomFromText('POLYGON((0 0,1 1,2 2,3 3))') */
+error 3037
+> SELECT 415, ST_GeomFromText('LINESTRING(1 1)') /* 415 ST_GeomFromText('LINESTRING(1 1)') */
+error 3037
+> SELECT 416, st_astext(@g35) /* 416 st_astext(@g35) */
+  416 | st_astext(@g35)
+  "416" | "LINESTRING(1 1,1 1)"
+> SELECT 417, st_isvalid(@g35) /* 417 st_isvalid(@g35) */
+  417 | st_isvalid(@g35)
+  "417" | "0"
+> SELECT 418, st_isvalid(@g36) /* 418 st_isvalid(@g36) */
+  418 | st_isvalid(@g36)
+  "418" | "0"
+> SELECT 419, st_isvalid(ST_GeomFromText('POLYGON((0 0,5 5,5 5,0 0))')) /* 419 st_isvalid(ST_GeomFromText('POLYGON((0 0,5 5,5 5,0 0))')) */
+  419 | st_isvalid(ST_GeomFromText('POLYGON((0 0,5 5,5 5,0 0))'))
+  "419" | "0"
+> SELECT 420, st_validate(@g36) /* 420 st_validate(@g36) */
+  420 | st_validate(@g36)
+  "420" | NULL
+> SELECT 421, st_geomfromtext(NULL) /* 421 st_geomfromtext(NULL) */
+  421 | st_geomfromtext(NULL)
+  "421" | NULL
+> SELECT 422, st_geomfromtext('POINT(1 2)',4326,'axis-order=foo') /* 422 st_geomfromtext('POINT(1 2)',4326,'axis-order=foo') */
+error 3559
+> SELECT 423, st_astext(st_geomfromtext('POINT(1e400 2)')) /* 423 st_astext(st_geomfromtext('POINT(1e400 2)')) */
+error 3037
+> SELECT 424, st_astext(POINT(1,'a')) /* 424 st_astext(POINT(1,'a')) */
+  424 | st_astext(POINT(1,'a'))
+  "424" | "POINT(1 0)"
+> SELECT 425, st_astext(POINT(NULL,1)) /* 425 st_astext(POINT(NULL,1)) */
+  425 | st_astext(POINT(NULL,1))
+  "425" | NULL
+> SELECT 426, st_astext(LINESTRING(POINT(1,1))) /* 426 st_astext(LINESTRING(POINT(1,1))) */
+error 3037
+> SELECT 427, st_astext(LINESTRING(POINT(1,1),POINT(2,2))) /* 427 st_astext(LINESTRING(POINT(1,1),POINT(2,2))) */
+  427 | st_astext(LINESTRING(POINT(1,1),POINT(2,2)))
+  "427" | "LINESTRING(1 1,2 2)"
+> SELECT 428, st_astext(LINESTRING(1,2)) /* 428 st_astext(LINESTRING(1,2)) */
+error 1367
+> SELECT 429, st_astext(POLYGON(LINESTRING(POINT(0,0),POINT(1,1)))) /* 429 st_astext(POLYGON(LINESTRING(POINT(0,0),POINT(1,1)))) */
+error 3037
+> SELECT 430, st_astext(MULTIPOINT(POINT(1,1),POINT(2,2))) /* 430 st_astext(MULTIPOINT(POINT(1,1),POINT(2,2))) */
+  430 | st_astext(MULTIPOINT(POINT(1,1),POINT(2,2)))
+  "430" | "MULTIPOINT((1 1),(2 2))"
+> SELECT 431, st_astext(GEOMETRYCOLLECTION(POINT(1,1),LINESTRING(POINT(1,1),POINT(2,2)))) /* 431 st_astext(GEOMETRYCOLLECTION(POINT(1,1),LINESTRING(POINT(1,1),POINT(2,2)))) */
+  431 | st_astext(GEOMETRYCOLLECTION(POINT(1,1),LINESTRING(POINT(1,1),POINT(2,2))))
+  "431" | "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(1 1,2 2))"
+> SELECT 432, st_astext(LINESTRING(POINT(1,1),ST_SRID(POINT(1,2),4326))) /* 432 st_astext(LINESTRING(POINT(1,1),ST_SRID(POINT(1,2),4326))) */
+  432 | st_astext(LINESTRING(POINT(1,1),ST_SRID(POINT(1,2),4326)))
+  "432" | "LINESTRING(1 1,1 2)"
+> SELECT 433, ST_Collect(POINT(1,1)) /* 433 ST_Collect(POINT(1,1)) */
+  433 | ST_Collect(POINT(1,1))
+  "433" | "\x00\x00\x00\x00\x01\x04\x00\x00\x00\x01\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\xf0?"
+> SELECT 434, st_astext(ST_Collect(POINT(1,1))) /* 434 st_astext(ST_Collect(POINT(1,1))) */
+  434 | st_astext(ST_Collect(POINT(1,1)))
+  "434" | "MULTIPOINT((1 1))"
+> SELECT 435, POINT(1,1)=POINT(1,1) /* 435 POINT(1,1)=POINT(1,1) */
+  435 | POINT(1,1)=POINT(1,1)
+  "435" | "1"
+> SELECT 436, POINT(1,1)<POINT(1,2) /* 436 POINT(1,1)<POINT(1,2) */
+error 1210
+> SELECT 437, POINT(1,1)+1 /* 437 POINT(1,1)+1 */
+error 1210
+> SELECT 438, CONCAT(POINT(1,1),'') /* 438 CONCAT(POINT(1,1),'') */
+  438 | CONCAT(POINT(1,1),'')
+  "438" | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\xf0?"
+> SELECT 439, HEX(CAST(POINT(1,1) AS BINARY)) /* 439 HEX(CAST(POINT(1,1) AS BINARY)) */
+  439 | HEX(CAST(POINT(1,1) AS BINARY))
+  "439" | "000000000101000000000000000000F03F000000000000F03F"
+> SELECT 440, CAST(POINT(1,1) AS CHAR) /* 440 CAST(POINT(1,1) AS CHAR) */
+  440 | CAST(POINT(1,1) AS CHAR)
+  "440" | NULL
+> SELECT 441, st_astext(CAST(POINT(1,1) AS POINT)) /* 441 st_astext(CAST(POINT(1,1) AS POINT)) */
+  441 | st_astext(CAST(POINT(1,1) AS POINT))
+  "441" | "POINT(1 1)"
+> SELECT 442, st_astext(CAST(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))') AS LINESTRING)) /* 442 st_astext(CAST(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))') AS LINESTRING)) */
+  442 | st_astext(CAST(ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))') AS LINESTRING))
+  "442" | "LINESTRING(0 0,5 5,0 5,0 0)"
+> SELECT 443, MAX(POINT(1,1)) /* 443 MAX(POINT(1,1)) */
+error 1210
+> SELECT 444, COUNT(DISTINCT POINT(1,1)) /* 444 COUNT(DISTINCT POINT(1,1)) */
+  444 | COUNT(DISTINCT POINT(1,1))
+  "444" | "1"
+> SELECT 445, IF(1,POINT(1,1),2) /* 445 IF(1,POINT(1,1),2) */
+  445 | IF(1,POINT(1,1),2)
+  "445" | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\xf0?"
+> SELECT 446, LENGTH(POINT(1,1)) /* 446 LENGTH(POINT(1,1)) */
+  446 | LENGTH(POINT(1,1))
+  "446" | "25"
+> SELECT 447, ST_GeometryType(IFNULL(NULL,POINT(1,1))) /* 447 ST_GeometryType(IFNULL(NULL,POINT(1,1))) */
+  447 | ST_GeometryType(IFNULL(NULL,POINT(1,1)))
+  "447" | "POINT"
+> SELECT 448, JSON_OBJECT('a',POINT(1,1)) /* 448 JSON_OBJECT('a',POINT(1,1)) */
+  448 | JSON_OBJECT('a',POINT(1,1))
+  "448" | "{\"a\": {\"crs\": {\"type\": \"name\", \"properties\": {\"name\": \"urn:ogc:def:crs:MySQL::0\"}}, \"type\": \"Point\", \"coordinates\": [1.0, 1.0]}}"
+> SELECT 449, JSON_ARRAY(POINT(1,1)) /* 449 JSON_ARRAY(POINT(1,1)) */
+  449 | JSON_ARRAY(POINT(1,1))
+  "449" | "[{\"crs\": {\"type\": \"name\", \"properties\": {\"name\": \"urn:ogc:def:crs:MySQL::0\"}}, \"type\": \"Point\", \"coordinates\": [1.0, 1.0]}]"
+> SELECT 450, CAST(POINT(1,1) AS JSON) /* 450 CAST(POINT(1,1) AS JSON) */
+  450 | CAST(POINT(1,1) AS JSON)
+  "450" | "{\"crs\": {\"type\": \"name\", \"properties\": {\"name\": \"urn:ogc:def:crs:MySQL::0\"}}, \"type\": \"Point\", \"coordinates\": [1.0, 1.0]}"
+> SELECT 451, st_astext(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}')) /* 451 st_astext(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}')) */
+  451 | st_astext(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}'))
+  "451" | "POINT(1 2)"
+> SELECT 452, st_srid(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}')) /* 452 st_srid(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}')) */
+  452 | st_srid(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[2,1]}'))
+  "452" | "4326"
+> SELECT 453, st_buffer(POINT(0,0),-1) /* 453 st_buffer(POINT(0,0),-1) */
+error 1210
+> SELECT 454, st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_circle',4))) /* 454 st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_circle',4))) */
+  454 | st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_circle',4)))
+  "454" | "POLYGON((1 0,-1.8369701987210297e-16 1,-1 -1.2246467991473532e-16,6.123233995736766e-17 -1,1 0))"
+> SELECT 455, st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_square'))) /* 455 st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_square'))) */
+  455 | st_astext(st_buffer(POINT(0,0),1,ST_Buffer_Strategy('point_square')))
+  "455" | "POLYGON((-1 -1,1 -1,1 1,-1 1,-1 -1))"
+> SELECT 456, hex(ST_Buffer_Strategy('point_square')) /* 456 hex(ST_Buffer_Strategy('point_square')) */
+  456 | hex(ST_Buffer_Strategy('point_square'))
+  "456" | "060000000000000000000000"
+> SELECT 457, st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0)'),1,ST_Buffer_Strategy('end_flat'))) /* 457 st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0)'),1,ST_Buffer_Strategy('end_flat'))) */
+  457 | st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0)'),1,ST_Buffer_Strategy('end_flat')))
+  "457" | "POLYGON((0 1,0 -1,5 -1,5 -1,5 1,0 1))"
+> SELECT 458, st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'),1,ST_Buffer_Strategy('end_flat'),ST_Buffer_Strategy('join_miter',5))) /* 458 st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'),1,ST_Buffer_Strategy('end_flat'),ST_Buffer_Strategy('join_miter',5))) */
+  458 | st_astext(st_buffer(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'),1,ST_Buffer_Strategy('end_flat'),ST_Buffer_Strategy('join_miter',5)))
+  "458" | "POLYGON((4 1,0 1,0 -1,5 -1,6 -1,6 0,6 5,4 5,4 1))"
+> SELECT 459, ST_AsText(ST_PointFromGeoHash('s02equ04',0)) /* 459 ST_AsText(ST_PointFromGeoHash('s02equ04',0)) */
+  459 | ST_AsText(ST_PointFromGeoHash('s02equ04',0))
+  "459" | "POINT(1 2)"
+> SELECT 460, ST_LatFromGeoHash('s02equ04') /* 460 ST_LatFromGeoHash('s02equ04') */
+  460 | ST_LatFromGeoHash('s02equ04')
+  "460" | "2"
+> SELECT 461, ST_LongFromGeoHash('s02equ04') /* 461 ST_LongFromGeoHash('s02equ04') */
+  461 | ST_LongFromGeoHash('s02equ04')
+  "461" | "1"
+> SELECT 462, ST_GeoHash(2,1,10) /* 462 ST_GeoHash(2,1,10) */
+  462 | ST_GeoHash(2,1,10)
+  "462" | "s01mtw037m"
+> SELECT 463, ST_AsText(ST_MakeEnvelope(POINT(0,0),POINT(2,2))) /* 463 ST_AsText(ST_MakeEnvelope(POINT(0,0),POINT(2,2))) */
+  463 | ST_AsText(ST_MakeEnvelope(POINT(0,0),POINT(2,2)))
+  "463" | "POLYGON((0 0,2 0,2 2,0 2,0 0))"
+> SELECT 464, ST_AsBinary(POINT(1,2)) /* 464 ST_AsBinary(POINT(1,2)) */
+  464 | ST_AsBinary(POINT(1,2))
+  "464" | "\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT 465, HEX(ST_AsBinary(@g3)) /* 465 HEX(ST_AsBinary(@g3)) */
+  465 | HEX(ST_AsBinary(@g3))
+  "465" | "0101000000000000000000F03F0000000000000040"
+> SELECT 466, HEX(ST_AsBinary(@g3,'axis-order=long-lat')) /* 466 HEX(ST_AsBinary(@g3,'axis-order=long-lat')) */
+  466 | HEX(ST_AsBinary(@g3,'axis-order=long-lat'))
+  "466" | "01010000000000000000000040000000000000F03F"
+> SELECT 467, ST_X(POINT(1,2),5) /* 467 ST_X(POINT(1,2),5) */
+  467 | ST_X(POINT(1,2),5)
+  "467" | "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x14@\x00\x00\x00\x00\x00\x00\x00@"
+> SELECT 468, ST_AsText(ST_X(POINT(1,2),5)) /* 468 ST_AsText(ST_X(POINT(1,2),5)) */
+  468 | ST_AsText(ST_X(POINT(1,2),5))
+  "468" | "POINT(5 2)"
+> SELECT 469, POINT(1,2) IS NULL /* 469 POINT(1,2) IS NULL */
+  469 | POINT(1,2) IS NULL
+  "469" | "0"
+> SELECT 470, NOT POINT(1,2) /* 470 NOT POINT(1,2) */
+  470 | NOT POINT(1,2)
+  "470" | "1"
+> SELECT 471, POINT(1,2) IN (POINT(1,2)) /* 471 POINT(1,2) IN (POINT(1,2)) */
+  471 | POINT(1,2) IN (POINT(1,2))
+  "471" | "1"
+> SELECT 472, POINT(1,1) LIKE 'a' /* 472 POINT(1,1) LIKE 'a' */
+error 1210
+> SELECT 473, GREATEST(POINT(1,1),POINT(2,2)) /* 473 GREATEST(POINT(1,1),POINT(2,2)) */
+error 1210
