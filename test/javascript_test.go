@@ -201,7 +201,9 @@ func TestScriptWorkers(t *testing.T) {
 	bothProtocols(t, func(t *testing.T, c *sql.DB) {
 		exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, s VARCHAR(40))")
 		exec(t, c, "SET cte_max_recursion_depth=100000")
-		exec(t, c, "INSERT INTO t WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<30000) SELECT i, IF(i%7=0, NULL, i*37%1000), CONCAT('s', i*31%5000) FROM n")
+		for from := 1; from <= 30000; from += 10000 { // with long transactions one would be too large
+			exec(t, c, fmt.Sprintf("INSERT INTO t WITH RECURSIVE n AS (SELECT %d i UNION ALL SELECT i+1 FROM n WHERE i<%d) SELECT i, IF(i%%7=0, NULL, i*37%%1000), CONCAT('s', i*31%%5000) FROM n", from, from+9999))
+		}
 		exec(t, c, "CREATE FUNCTION f(a INT) RETURNS INT DETERMINISTIC LANGUAGE JS AS $$ return a === null ? null : a * 3 + 1 $$")
 		exec(t, c, "CREATE FUNCTION g(s VARCHAR(40)) RETURNS VARCHAR(40) DETERMINISTIC LANGUAGE JS AS $$ return s.toUpperCase().split('').reverse().join('') $$")
 		exec(t, c, "CREATE FUNCTION e(a INT) RETURNS INT DETERMINISTIC LANGUAGE JS AS $$ if (a == 999) throw new Error('no'); return a $$")
