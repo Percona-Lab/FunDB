@@ -620,6 +620,7 @@ func (r *spRun) values(e *spExpr) ([]store.Value, error) {
 }
 
 func (n *spSetElement) run(r *spRun) (spFlow, error) {
+	r.s.forget()
 	var vals []store.Value
 	var err error
 	if n.value != nil {

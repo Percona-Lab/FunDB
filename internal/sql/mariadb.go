@@ -26,6 +26,8 @@ func (p *spParser) fromMariaDB(t token) *custom {
 		return p.executeImmediate()
 	case t.is("EXECUTE"):
 		return p.executeWith()
+	case t.is("PREPARE") && p.at(1).is("FROM"):
+		return p.prepareFrom()
 	case t.is("BEGIN") && p.accept("NOT", "ATOMIC"):
 		return p.notAtomic("BEGIN ", p.peek().at)
 	case p.oracle() && (t.is("DECLARE") || t.is("BEGIN") && p.peek().kind != 0 && p.peek().text != ";" && !p.peek().is("WORK")):
@@ -339,6 +341,41 @@ func (p *spParser) executeImmediate() *custom {
 	})
 }
 
+// prepareFrom parses PREPARE name FROM expression. It leaves texts and user variables
+// to the parser.
+func (p *spParser) prepareFrom() *custom {
+	start := p.i
+	name := p.name()
+	p.expect("FROM")
+	if n := p.at(1); n.kind == 0 || n.kind == 'c' && n.text == ";" || p.peek().text == "@" && (p.at(2).kind == 0 || p.at(2).text == ";") {
+		p.i = start
+		return nil
+	}
+	from, err := p.s.parseWithin(p.s.names, "SELECT "+p.textUntil())
+	if err != nil {
+		p.fail(err)
+	}
+	x, isSelect := from.node.(*ast.SelectStmt)
+	if !isSelect || x.From != nil || from.into != nil || len(x.Fields.Fields) != 1 {
+		p.syntax()
+	}
+	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		if s.inner != nil {
+			return nil, mysql.NewError(1336, "Dynamic SQL is not allowed in stored function or trigger")
+		}
+		text := "NULL"
+		err := s.computeWith(from, nil, func(vals []store.Value) {
+			if !vals[0].IsNull() {
+				text = vals[0].String()
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ok(0, 0), s.prepare(&ast.PrepareStmt{Name: name, SQLText: text})
+	})
+}
+
 // executeWith parses EXECUTE name USING expression, ... It leaves the statement to the
 // parser if there are only user variables.
 func (p *spParser) executeWith() *custom {
@@ -415,8 +452,10 @@ func (p *spParser) notAtomic(start string, at int) *custom {
 		p.i++
 	}
 	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
-		s.refs = nil
-		defer func() { s.refs = nil }()
+		if s.frame == nil {
+			s.refs = nil
+			defer func() { s.refs = nil }()
+		}
 		if s.inner != nil || len(s.calls) > 0 {
 			return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "compound statements are not possible inside a prepared statement of a stored program")
 		}

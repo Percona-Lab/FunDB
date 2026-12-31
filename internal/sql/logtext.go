@@ -25,7 +25,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	collation := s.collation
 	add := func(schema, text string, modes uint64) {
 		id := 255
-		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName {
+		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName && c.ID < 2048 { // others are MariaDB's
 			id = c.ID
 		}
 		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000), Server: s.source})
@@ -82,6 +82,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	case store.RoutineCreated, store.RoutineDropped:
 		r := *d.Routine
 		collation = r.Collation
+		r.Returns = strings.Replace(r.Returns, mariaCollation, collationName, 1)
 		if r.Kind == store.Function && !r.Deterministic && r.Access != "NO SQL" {
 			// MySQL refuses others while it has a binary log itself. It makes no
 			// difference to what the function does.

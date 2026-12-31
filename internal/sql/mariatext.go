@@ -43,7 +43,9 @@ func (s *Session) nowText(c *store.Column) string {
 
 // expression returns a stored expression as it is shown.
 func (s *Session) expression(text string) string {
-	text = shownCasts(text)
+	if text = shownCasts(text); s.logging {
+		return oracleInMySQL(text)
+	}
 	if s.maria() {
 		return fewerParentheses(text)
 	}
@@ -53,7 +55,9 @@ func (s *Session) expression(text string) string {
 // defaultExpression is expression for a DEFAULT, in which MariaDB puts what is
 // neither a function nor a constant in parentheses.
 func (s *Session) defaultExpression(text string) string {
-	text = shownCasts(text)
+	if text = shownCasts(text); s.logging {
+		text = oracleInMySQL(text)
+	}
 	if !s.maria() {
 		return "(" + text + ")"
 	}

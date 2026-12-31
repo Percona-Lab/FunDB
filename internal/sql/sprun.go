@@ -27,6 +27,7 @@ type spFrame struct {
 
 type spRows struct {
 	rows    [][]store.Value
+	columns int
 	next    int
 	fetched bool
 	over    bool // the last FETCH found no row
@@ -108,12 +109,12 @@ func (r *spRun) exec(n spNode) (spFlow, error) {
 		return flow, err2
 	}
 	switch n.(type) {
-	case *spSQL, spSets, *spSignal, *spRaise:
+	case *spSQL, spSets, *spSetRow, *spSetElement, *spSignal, *spRaise:
 		if len(r.f.handlers) == 0 {
 			break
 		}
 		for i := len(r.s.diag) - 1; i >= 0; i-- {
-			if d := r.s.diag[i]; d.level == "Warning" {
+			if d := r.s.diag[i]; d.level == "Warning" || r.s.modes.oracle {
 				if flow, found, err := r.handle(raised{diagnostic: d}); found {
 					return flow, err
 				}
@@ -132,9 +133,7 @@ func (c *spCondition) rank(d raised) int {
 			return 4
 		}
 	case c.class == "OTHERS":
-		if d.err != nil || class == "02" {
-			return 1
-		}
+		return 1 // also for warnings and notes, as in MariaDB
 	case c.code != 0:
 		if c.code == d.code {
 			return 3
@@ -550,6 +549,9 @@ func (n *spFetch) run(r *spRun) (spFlow, error) {
 		return spFlow{}, errNotOpen
 	}
 	r.s.forget()
+	if c.columns != len(n.slots) {
+		return spFlow{}, mysql.NewError(1328, "Incorrect number of FETCH variables")
+	}
 	if c.next == len(c.rows) {
 		if c.over = true; n.quiet {
 			return spFlow{}, nil
@@ -557,9 +559,6 @@ func (n *spFetch) run(r *spRun) (spFlow, error) {
 		return spFlow{}, &mysql.MyError{Code: mysql.ER_SP_FETCH_NO_DATA, Message: noData, State: "02000"}
 	}
 	row := c.rows[c.next]
-	if len(row) != len(n.slots) {
-		return spFlow{}, mysql.NewError(1328, "Incorrect number of FETCH variables")
-	}
 	c.next++
 	c.fetched = true
 	for i, slot := range n.slots {
@@ -1033,11 +1032,15 @@ func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 			return nil, err
 		}
 	}
-	if len(s.calls) == 0 {
+	if s.frame == nil {
 		defer func() { s.refs = nil }()
 	}
 	leave, err := s.within(f, def.Schema, def.Mode, definerOf(def))
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mayKnow(p.anchors); err != nil {
+		leave()
 		return nil, err
 	}
 	s.diag, s.past = nil, diagnostic{}
@@ -1350,6 +1353,9 @@ func (x *execution) program(f *spFrame, schema, mode, definer string) (spFlow, e
 		return spFlow{}, err
 	}
 	defer leave()
+	if err := s.mayKnow(f.anchors); err != nil {
+		return spFlow{}, err
+	}
 	s.diag = nil
 	flow, err := (&spRun{s, f}).exec(f.body)
 	return flow, bare(err)

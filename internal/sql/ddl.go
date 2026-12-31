@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
@@ -1231,13 +1232,30 @@ func currentTime(e ast.ExprNode, c *store.Column) bool {
 	return c.Type.IsTime() && c.Type != store.DateType && scale == c.Scale
 }
 
+// parseDefault parses the expression after DEFAULT.
+func (s *Session) parseDefault(text string) (ast.ExprNode, error) {
+	p := parser.New()
+	p.SetSQLMode(s.modes.parser)
+	n, err := p.ParseOneStmt("SELECT "+text, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if s.modes.oracle {
+		err = s.inOracle([]ast.StmtNode{n})
+	}
+	if s.modes.emptyNull {
+		n.Accept(noEmptyText{})
+	}
+	return n.(*ast.SelectStmt).Fields.Fields[0].Expr, err
+}
+
 // setDefault gives c a default value.
 func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 	c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
 	if v, isValue := e.(*driver.ValueExpr); isValue && v.Kind() == driver.KindString {
 		if text, isMark := strings.CutPrefix(v.GetString(), expressionMark); isMark {
 			b, _ := hex.DecodeString(text)
-			n, err := parseExpression(string(b))
+			n, err := s.parseDefault(string(b))
 			if err != nil {
 				return syntaxError(string(b))
 			}

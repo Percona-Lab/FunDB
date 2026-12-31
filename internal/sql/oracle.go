@@ -176,6 +176,10 @@ func (t tokens) oracleCuts() []cut {
 			replace(i-1, i+2, "CURSOR_ATTRIBUTE('"+strings.ReplaceAll(t.list[i-1].name(), "'", "''")+"','"+t.list[i+1].text+"')")
 		case t.at(i, ":") && i+1 < len(t.list) && t.list[i+1].isOne("NEW", "OLD") && t.at(i+2, "."):
 			replace(i, i+1, "")
+		case t.at(i, "AS", "VARCHAR2") && t.at(i+2, "("):
+			replace(i+1, i+2, "CHAR")
+		case t.list[i].text == pipeName && t.at(i+1, "("):
+			replace(i, i+1, "CONCAT")
 		case alone && t.at(i, "SYSDATE"):
 			replace(i, i+1, "SYSDATE()")
 		case alone && t.at(i, "ROWNUM"):
@@ -285,6 +289,121 @@ type fromOracle struct {
 
 func (v *fromOracle) Enter(n ast.Node) (ast.Node, bool) { return n, v.err != nil }
 
+// pipes arranges expressions with || and other operators, because the parser
+// lets || bind most closely.
+type pipes struct{}
+
+func (pipes) Enter(n ast.Node) (ast.Node, bool) { return n, false }
+
+func (pipes) Leave(n ast.Node) (ast.Node, bool) {
+	e, isExpr := n.(ast.ExprNode)
+	if !isExpr {
+		return n, true
+	}
+	mixed := negated(e) != nil
+	switch x := e.(type) {
+	case *ast.BinaryOperationExpr:
+		mixed = precedence(x) > 0 && (isPipe(x.L) || isPipe(x.R))
+	case *ast.FuncCallExpr:
+		mixed = isPipe(x) && (precedence(x.Args[0]) > 0 && !isPipe(x.Args[0]) || precedence(x.Args[1]) > 0 || negated(x.Args[0]) != nil || negated(x.Args[1]) != nil)
+	}
+	if !mixed {
+		return n, true
+	}
+	c := chain{}
+	c.add(e)
+	return c.build(1), true
+}
+
+// isPipe reports whether e is a || or a sign before one.
+func isPipe(e ast.ExprNode) bool {
+	f, isCall := e.(*ast.FuncCallExpr)
+	return isCall && f.FnName.O == pipeName && len(f.Args) == 2 || negated(e) != nil
+}
+
+// pipeName is the name that the parser gives to the function that || stands for.
+// oracleCuts writes the name of the function CONCAT() differently.
+const pipeName = "concat"
+
+// precedence tells how closely an operator binds in Oracle, where || is one of
+// those that add. It is 0 for other expressions.
+func precedence(e ast.ExprNode) int {
+	switch x := e.(type) {
+	case *ast.BinaryOperationExpr:
+		switch x.Op {
+		case opcode.Plus, opcode.Minus:
+			return 1
+		case opcode.Mul, opcode.Div, opcode.Mod, opcode.IntDiv:
+			return 2
+		}
+	case *ast.FuncCallExpr:
+		if isPipe(x) {
+			return 1
+		}
+	}
+	return 0
+}
+
+// negated returns the || that a sign was applied to by the parser, although the
+// sign belongs to its first operand.
+func negated(e ast.ExprNode) ast.ExprNode {
+	if x, isSign := e.(*ast.UnaryOperationExpr); isSign && x.Op != opcode.Not && x.Op != opcode.Not2 {
+		if _, isCall := x.V.(*ast.FuncCallExpr); isCall && precedence(x.V) > 0 {
+			return x.V
+		}
+	}
+	return nil
+}
+
+// chain is an expression of operands with operators between them.
+type chain struct {
+	operands []ast.ExprNode
+	ops      []ast.ExprNode
+}
+
+func (c *chain) add(e ast.ExprNode) {
+	if v := negated(e); v != nil {
+		at := len(c.operands)
+		c.add(v)
+		sign := *e.(*ast.UnaryOperationExpr)
+		sign.V = c.operands[at]
+		c.operands[at] = &sign
+		return
+	}
+	if precedence(e) == 0 {
+		c.operands = append(c.operands, e)
+		return
+	}
+	switch x := e.(type) {
+	case *ast.BinaryOperationExpr:
+		c.add(x.L)
+		c.ops = append(c.ops, x)
+		c.add(x.R)
+	case *ast.FuncCallExpr:
+		c.add(x.Args[0])
+		c.ops = append(c.ops, x)
+		c.add(x.Args[1])
+	}
+}
+
+// build returns the expression with the operators that bind at least as closely as low.
+func (c *chain) build(low int) ast.ExprNode {
+	left := c.operands[0]
+	c.operands = c.operands[1:]
+	for len(c.ops) > 0 && precedence(c.ops[0]) >= low {
+		op := c.ops[0]
+		c.ops = c.ops[1:]
+		right := c.build(precedence(op) + 1)
+		switch x := op.(type) {
+		case *ast.BinaryOperationExpr:
+			left = &ast.BinaryOperationExpr{Op: x.Op, L: left, R: right}
+		case *ast.FuncCallExpr:
+			left = &ast.FuncCallExpr{FnName: ast.NewCIStr(pipeName), Args: []ast.ExprNode{left, right}}
+		}
+	}
+	return left
+}
+
 func (v *fromOracle) Leave(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
 	case *ast.FuncCallExpr:
@@ -318,6 +437,7 @@ func (v *fromOracle) Leave(n ast.Node) (ast.Node, bool) {
 func (s *Session) inOracle(nodes []ast.StmtNode) error {
 	v := &fromOracle{s: s}
 	for _, n := range nodes {
+		n.Accept(pipes{})
 		n.Accept(v)
 	}
 	return v.err
@@ -667,8 +787,11 @@ func endsAt(n ast.ExprNode) bool {
 
 // oracleNames shows the functions of this mode in a query as they are called.
 func (s *Session) oracleNames(text string) string {
-	if !strings.Contains(text, "_oracle") || s.logging {
+	if !strings.Contains(text, "_oracle") {
 		return text
+	}
+	if s.logging {
+		return oracleInMySQL(text)
 	}
 	schema := "oracle_schema."
 	if s.modes.oracle {

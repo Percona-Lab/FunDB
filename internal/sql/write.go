@@ -107,6 +107,7 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 			return x.keep(vals)
 		})
 		if err == nil {
+			x.session.taken = len(p.fields)
 			err = x.into(rows)
 		}
 		return ok(uint64(len(rows)), 0), nil, err

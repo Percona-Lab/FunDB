@@ -600,7 +600,7 @@ func onlyHere(t *store.Table, text string) bool {
 	for k := l.next(); k.kind != 0; k = l.next() {
 		switch k.kind {
 		case 'w':
-			if name := strings.ToLower(k.text); castAddress[name] != 0 || name == "uuid_v4" || name == "uuid_v7" {
+			if name := strings.ToLower(k.text); castAddress[name] != 0 || name == "uuid_v4" || name == "uuid_v7" || storedOracle[name] && !strings.HasSuffix(name, "_oracle") {
 				return true
 			}
 		case 'q':

@@ -221,6 +221,14 @@ func quoteText(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`, "\n", `\n`, "\r", `\r`, "\x00", `\0`).Replace(s) + "'"
 }
 
+// collationText returns the name of a collation, for the binary log one that MySQL has.
+func (s *Session) collationText(c store.Collation) string {
+	if s.logging {
+		return c.InMySQL()
+	}
+	return c.String()
+}
+
 func (s *Session) createTableText(t *store.Table) string {
 	var lines []string
 	names := func(ix *store.Index, cols []int) string {
@@ -264,7 +272,7 @@ func (s *Session) createTableText(t *store.Table) string {
 				l += " CHARACTER SET " + charsetName
 			}
 			if c.Collation != t.Collation || c.Collation != store.IgnoreCase && !s.maria() {
-				l += " COLLATE " + c.Collation.String()
+				l += " COLLATE " + s.collationText(c.Collation)
 			}
 		}
 		if c.Generated != "" {
@@ -384,7 +392,7 @@ func (s *Session) createTableText(t *store.Table) string {
 		comment += " WITH SYSTEM VERSIONING"
 	}
 	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + t.Collation.String() + comment
+		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + s.collationText(t.Collation) + comment
 }
 
 // ddlError maps storage DDL errors to MySQL ones.

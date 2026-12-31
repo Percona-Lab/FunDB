@@ -335,8 +335,6 @@ func (s *Session) storeInto(targets []string) (func([][]store.Value) error, erro
 func (s *Session) storeIn(targets []string, slots []int) func([][]store.Value) error {
 	return func(rows [][]store.Value) error {
 		switch {
-		case len(rows) > 1:
-			return mysql.NewDefaultError(mysql.ER_TOO_MANY_ROWS)
 		case len(rows) == 0:
 			s.note("Warning", mysql.ER_SP_FETCH_NO_DATA, noData)
 			return nil
@@ -349,6 +347,9 @@ func (s *Session) storeIn(targets []string, slots []int) func([][]store.Value) e
 			} else if err := (&spRun{s, s.frame}).assign(slots[i], rows[0][i]); err != nil {
 				return err
 			}
+		}
+		if len(rows) > 1 {
+			return mysql.NewDefaultError(mysql.ER_TOO_MANY_ROWS)
 		}
 		return nil
 	}

@@ -45,6 +45,7 @@ type spType struct {
 type spAnchor struct {
 	schema, name string
 	table        *store.Table
+	named        bool // by a type of the program, which tells what the columns are
 }
 
 // spGoto is a GOTO whose label may follow later.
@@ -176,11 +177,31 @@ func (p *spParser) anchor(schema, name string) *store.Table {
 		p.fail(err)
 	}
 	t := c.Table(schema, name)
-	p.prog.anchors = append(p.prog.anchors, spAnchor{schema, name, t})
+	p.prog.anchors = append(p.prog.anchors, spAnchor{schema, name, t, true})
 	if t == nil && !p.creating {
 		p.fail(mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name))
 	}
 	return t
+}
+
+// mayKnow checks that who a program runs as may see the tables that its types come from.
+func (s *Session) mayKnow(anchors []spAnchor) error {
+	if len(anchors) == 0 {
+		return nil
+	}
+	a, err := s.rights()
+	if err != nil || a.all {
+		return err
+	}
+	for _, x := range anchors {
+		if !x.named || x.table == nil || x.table.Temporary {
+			continue
+		}
+		if all, columns := a.table(x.schema, x.name); all == 0 && len(columns) == 0 {
+			return a.deniedTable("SELECT", x.name)
+		}
+	}
+	return nil
 }
 
 // moved reports whether a table that the types of a program refer to is another now.
@@ -364,7 +385,7 @@ func (s *Session) columnsOf(q *spSQL, prog *spProgram) ([]*store.Column, error) 
 	}
 	for _, t := range pl.uses {
 		if now := c.Table(t.Schema, t.Name); now != nil {
-			prog.anchors = append(prog.anchors, spAnchor{t.Schema, t.Name, now})
+			prog.anchors = append(prog.anchors, spAnchor{t.Schema, t.Name, now, false})
 		}
 	}
 	var out []*store.Column
@@ -730,7 +751,7 @@ func (p *spParser) variables(b *spBlock, names []string) {
 		for _, name := range names {
 			value = &spFillArray{array: t.array, name: name}
 			if p.i = from; given {
-				value = p.arrayValue(0, name, t.array, ";")
+				p.before(nil, func() { value = p.arrayValue(0, name, t.array, ";") })
 			}
 			slot := p.define(name, t)[0]
 			switch x := value.(type) {
@@ -752,11 +773,7 @@ func (p *spParser) variables(b *spBlock, names []string) {
 			} else {
 				g.slots = []int{-1}
 			}
-			if i > 0 {
-				value = p.setBefore(names[:i], g)
-			} else {
-				value = p.setTo(g, ";")
-			}
+			p.before(names[:i], func() { value = p.setTo(g, ";") })
 		}
 		slots := p.define(name, t)
 		switch x := value.(type) {
@@ -769,8 +786,9 @@ func (p *spParser) variables(b *spBlock, names []string) {
 	}
 }
 
-// setBefore is setTo without the names just declared.
-func (p *spParser) setBefore(hidden []string, g spGroup) spNode {
+// before runs f, which reads an expression, with the names that there are now but
+// the hidden ones. Those declared later do not change what the expression means.
+func (p *spParser) before(hidden []string, f func()) {
 	without := *p.names
 	without.slots, without.records = map[string]int{}, map[string]*spRecord{}
 	isHidden := func(k string) bool {
@@ -789,7 +807,7 @@ func (p *spParser) setBefore(hidden []string, g spGroup) spNode {
 	names := p.names
 	p.names = &without
 	defer func() { p.names = names }()
-	return p.setTo(g, ";")
+	f()
 }
 
 // newCursor declares a cursor and reads its parameters. The query follows, see
@@ -1275,6 +1293,7 @@ func (n spInit) run(r *spRun) (spFlow, error) {
 }
 
 func (n *spSetRow) run(r *spRun) (spFlow, error) {
+	r.s.forget()
 	vals, err := r.evalRow(n.value)
 	if err != nil {
 		return spFlow{}, err
@@ -1440,7 +1459,10 @@ func (r *spRun) openRows(q *spSQL) (*spRows, error) {
 		return nil, err
 	}
 	c := &spRows{}
-	st.into = func(rows [][]store.Value) error { c.rows = rows; return nil }
+	st.into = func(rows [][]store.Value) error {
+		c.rows, c.columns = rows, r.s.taken
+		return nil
+	}
 	defer r.s.withoutSelectLimit()()
 	if _, err := r.s.step(st, r.limitValues(q.limits), false); err != nil {
 		return nil, err

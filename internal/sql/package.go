@@ -40,7 +40,7 @@ type spPackage struct {
 	spec, body *store.Routine
 	types      *spScope   // of the specification
 	public     []string   // kinds and names, see routineKey
-	signatures []string   // of the public ones
+	signatures []int      // of the public ones
 	prog       *spProgram // variables of the body, and its statements
 	scope      *spScope   // of the body
 	subs       map[string]*spSub
@@ -48,23 +48,9 @@ type spPackage struct {
 	ready      bool // the statements of the body have run
 }
 
-// signature returns the types of the parameters and of the result.
-func (u *spSub) signature() string {
-	text := func(t spType) string {
-		if t.what != "" || t.column == nil {
-			return t.text
-		}
-		return columnTypeName(t.column)
-	}
-	var list []string
-	for _, p := range u.prog.params {
-		list = append(list, p.mode+" "+text(p.typ))
-	}
-	if u.prog.kind == store.Function {
-		list = append(list, text(u.prog.result))
-	}
-	return strings.ToLower(strings.Join(list, ","))
-}
+// signature is what the specification and the body have to agree on, which are not the
+// types, as in MariaDB.
+func (u *spSub) signature() int { return len(u.prog.params) }
 
 // spSub is a routine of a package.
 type spSub struct {
@@ -98,6 +84,14 @@ func (p *spParser) packageIn(schema, name string) *spPackage {
 	if err != nil {
 		p.fail(err)
 	}
+	if q != nil {
+		for _, a := range q.types.anchors {
+			if a.table == nil && !p.creating {
+				p.fail(mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, a.schema, a.name))
+			}
+		}
+		p.prog.anchors = append(p.prog.anchors, q.types.anchors...)
+	}
 	return q
 }
 
@@ -109,7 +103,7 @@ func (s *Session) packageOf(c *store.Catalog, schema, name string) (*spPackage, 
 	}
 	key := schema + "." + strings.ToLower(name)
 	same := func(a, b *store.Routine) bool { return a == b || a != nil && b != nil && reflect.DeepEqual(a, b) }
-	if q := s.packages[key]; q != nil && same(q.spec, spec) && same(q.body, body) && (q.prog == nil || !s.moved(q.prog)) {
+	if q := s.packages[key]; q != nil && same(q.spec, spec) && same(q.body, body) && (q.prog == nil || !s.moved(q.prog)) && !s.moved(q.types.spProgram) {
 		return q, nil
 	}
 	q := &spPackage{name: spec.Schema + "." + spec.Name, spec: spec, body: body}
@@ -120,7 +114,11 @@ func (s *Session) packageOf(c *store.Catalog, schema, name string) (*spPackage, 
 	defer func() { s.nested-- }()
 	err := s.under(schema, spec.Mode, func() error {
 		p := newSpParser(s, spec.Body)
-		p.creating = true // for types like those of tables, see below
+		if p.parse(func() { p.specification(q) }) == nil {
+			return nil
+		}
+		p = newSpParser(s, spec.Body)
+		p.creating = true // a table is missing, which only those need that use the type
 		return p.parse(func() { p.specification(q) })
 	})
 	if err == nil && body != nil {
@@ -366,7 +364,10 @@ func (s *Session) findRoutine(c *store.Catalog, a *rights, kind, schema, name st
 		}
 		spec := c.Routine(db, packageSpec, pack)
 		unknown := mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, kind, full+"."+name)
-		if spec == nil || a != nil && !a.all && a.routine(db, packageSpec, pack)|a.routine(db, packageBody, pack) == 0 {
+		if a != nil && !a.all && a.routine(db, packageSpec, pack)|a.routine(db, packageBody, pack) == 0 {
+			return nil, a.needRoutine(store.Execute, db, packageBody, pack)
+		}
+		if spec == nil {
 			return nil, unknown
 		}
 		q, err := s.packageOf(c, db, pack)

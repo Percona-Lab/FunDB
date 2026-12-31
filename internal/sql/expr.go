@@ -1491,6 +1491,9 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	}
 	args, err := s.compileAll(x.Args)
 	if err == nil {
+		if s.session.maria() && name == "regexp_substr" {
+			name = "regexp_substr of mariadb"
+		}
 		if s.session.maria() && strings.HasPrefix(name, "is_ipv4_") && len(args) == 1 && args[0].convertible(store.Inet6) {
 			args[0] = asAddress(store.Inet6, args[0]) // MySQL takes only the bytes
 		}

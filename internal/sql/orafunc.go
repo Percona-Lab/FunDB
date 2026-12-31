@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"cmp"
 	"math"
 	"strconv"
 	"strings"
@@ -23,6 +24,117 @@ func init() {
 		"replace_oracle decode_oracle regexp_replace_oracle rownum trunc months_between to_date to_number sys_guid sqlcode sqlerrm cursor_attribute") {
 		fromMariaDB[n] = true
 	}
+}
+
+// storedOracle has those that the definition of a table can contain.
+var storedOracle = map[string]bool{"concat_operator_oracle": true, "substr_oracle": true, "trim_oracle": true, "ltrim_oracle": true, "rtrim_oracle": true,
+	"lpad_oracle": true, "rpad_oracle": true, "replace_oracle": true, "decode_oracle": true, "regexp_replace_oracle": true, "trunc": true,
+	"months_between": true, "to_number": true}
+
+// oracleInMySQL writes the functions of sql_mode=ORACLE in an expression or query with those
+// that MySQL has.
+func oracleInMySQL(text string) string {
+	if !strings.Contains(text, "_oracle") {
+		return text
+	}
+	t := tokensOf(text, 0)
+	var cuts []cut
+	for i := 0; i < len(t.list); i++ {
+		name := t.list[i].name()
+		if !storedOracle[name] || !strings.HasSuffix(name, "_oracle") || !t.at(i+1, "(") {
+			continue
+		}
+		end := t.closing(i + 1)
+		if end >= len(t.list) {
+			break
+		}
+		var args []string
+		from := t.after(i + 1)
+		for j := i + 2; j <= end; j++ {
+			if j < end && t.at(j, "(") {
+				j = t.closing(j)
+			} else if j == end || t.at(j, ",") {
+				args = append(args, strings.TrimSpace(text[from:t.start(j)]))
+				from = t.after(j)
+			}
+		}
+		if name == "concat_operator_oracle" {
+			args = joined(args)
+		}
+		for k := range args {
+			args[k] = oracleInMySQL(args[k])
+		}
+		cuts = append(cuts, cut{t.start(i), t.after(end), inMySQL(name, args)})
+		i = end
+	}
+	return applied(text, cuts)
+}
+
+// joined puts the arguments of an inner || in the place of this one.
+func joined(args []string) (out []string) {
+	for _, a := range args {
+		t := tokensOf(a, 0)
+		if len(t.list) < 3 || t.list[0].name() != "concat_operator_oracle" || t.closing(1) != len(t.list)-1 {
+			out = append(out, a)
+			continue
+		}
+		var inner []string
+		from := t.after(1)
+		for j := 2; j < len(t.list); j++ {
+			if t.at(j, "(") {
+				j = t.closing(j)
+			} else if j == len(t.list)-1 || t.at(j, ",") {
+				inner = append(inner, strings.TrimSpace(a[from:t.start(j)]))
+				from = t.after(j)
+			}
+		}
+		out = append(out, joined(inner)...)
+	}
+	return out
+}
+
+func inMySQL(name string, args []string) string {
+	call := func(name string, args ...string) string { return name + "(" + strings.Join(args, ",") + ")" }
+	filled := func(s string) string { return call("ifnull", s, "_utf8mb4''") }
+	plain := strings.TrimSuffix(name, "_oracle")
+	switch name {
+	case "concat_operator_oracle":
+		return call("if", "(coalesce("+strings.Join(args, ",")+") is null)", "NULL", call("concat_ws", append([]string{"_utf8mb4''"}, args...)...))
+	case "decode_oracle":
+		var b strings.Builder
+		b.WriteString("(case")
+		for i := 1; i+1 < len(args); i += 2 {
+			b.WriteString(" when (" + args[0] + " <=> " + args[i] + ") then " + args[i+1])
+		}
+		if len(args)%2 == 0 {
+			b.WriteString(" else " + args[len(args)-1])
+		}
+		return b.String() + " end)"
+	case "regexp_replace_oracle":
+		args[2] = filled(args[2])
+		return call(plain, args...)
+	case "replace_oracle":
+		args[1], args[2] = filled(args[1]), filled(args[2])
+	case "substr_oracle":
+		if n, err := strconv.Atoi(args[1]); err != nil {
+			args[1] = "if((" + args[1] + " = 0),1," + args[1] + ")"
+		} else if n == 0 {
+			args[1] = "1"
+		}
+	case "lpad_oracle", "rpad_oracle":
+		if len(args) == 2 {
+			args = append(args, "_utf8mb4' '")
+		}
+	case "trim_oracle":
+		if len(args) > 1 {
+			where := "both "
+			if len(args) == 3 {
+				where = map[string]string{"1": "leading ", "2": "trailing "}[args[2]]
+			}
+			args = []string{cmp.Or(where, "both ") + args[1] + " from " + args[0]}
+		}
+	}
+	return call("nullif", call(plain, args...), "(_utf8mb4'' collate utf8mb4_0900_bin)")
 }
 
 // emptyNull returns e with NULL instead of empty text.

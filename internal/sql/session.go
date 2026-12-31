@@ -111,11 +111,13 @@ type Session struct {
 	returned []store.Value         // the row that a function has returned
 	// returnsRow tells that a function may return a row where one is computed.
 	returnsRow bool
-	modesFor   map[string]*modes
-	binary     bool // the client wants results in the binary format
-	more       func(*mysql.Result) error
-	direct     bool // the result of the next statement goes to the client as it is
-	sent       bool // some of its rows have
+	// taken is the number of columns of the last result that a cursor or INTO took.
+	taken    int
+	modesFor map[string]*modes
+	binary   bool // the client wants results in the binary format
+	more     func(*mysql.Result) error
+	direct   bool // the result of the next statement goes to the client as it is
+	sent     bool // some of its rows have
 	// Cursor tells that the client wants to fetch the result of a prepared statement later.
 	Cursor  bool
 	sending atomic.Bool // rows, see delivery

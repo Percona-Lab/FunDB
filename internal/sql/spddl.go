@@ -10,6 +10,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/auth"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -654,7 +655,7 @@ func routineText(r *store.Routine) string {
 				text += "    COMMENT " + quoteText(r.Comment) + "\n"
 			}
 		}
-		return text + " " + r.Body
+		return text + " " + withoutName(r)
 	}
 	text += "(" + r.Params + ")"
 	if r.Returns != "" && isOracle(r.Mode) {
@@ -675,7 +676,24 @@ func routineText(r *store.Routine) string {
 	if r.Comment != "" {
 		text += "    COMMENT " + quoteText(r.Comment) + "\n"
 	}
-	return text + r.Body
+	return text + withoutName(r)
+}
+
+// withoutName returns the body of a routine without its name after END, which
+// MariaDB does not show.
+func withoutName(r *store.Routine) string {
+	if !isOracle(r.Mode) {
+		return r.Body
+	}
+	t := tokensOf(r.Body, pmysql.ModeANSIQuotes)
+	n := len(t.list)
+	if t.at(n-3, ".") {
+		n -= 2
+	}
+	if n > 1 && t.at(n-2, "END") && !t.at(n-1, ";") {
+		return strings.TrimRight(r.Body[:t.start(n-1)], " \t\r\n")
+	}
+	return r.Body
 }
 
 // updateOf returns the columns of UPDATE OF.

@@ -236,7 +236,7 @@ func (r *restrictions) Enter(n ast.Node) (ast.Node, bool) {
 		case name == "name_const":
 			r.query = true
 		case r.function != "":
-		case x.Schema.L != "" || !isFunction(name) && !native(name) && !slices.Contains(unstable, name) && !slices.Contains(neverStored, name):
+		case x.Schema.L != "" || !isFunction(name) && !storedOracle[name] && !native(name) && !slices.Contains(unstable, name) && !slices.Contains(neverStored, name):
 			r.function = quoteName(x.FnName.O)
 		case slices.Contains(neverStored, name), r.of != 'd' && slices.Contains(unstable, name),
 			(r.of == 'g' || r.of == 'i') && slices.Contains([]string{"sysdate", "random_bytes", "statement_digest"}, name):

@@ -534,7 +534,7 @@ func (p *spParser) parameters() string {
 			}
 			g := spGroup{slots: make([]int, max(1, len(t.fields))), row: t.record, loose: t.loose}
 			from := p.i
-			param.value = p.setTo(g, ",", ")")
+			p.before(nil, func() { param.value = p.setTo(g, ",", ")") })
 			param.text = p.text[p.toks[from].at : p.at(-1).at+len(p.at(-1).text)]
 		} else if n := len(p.prog.params); n > 0 && p.prog.params[n-1].value != nil {
 			if mode == "IN" {
