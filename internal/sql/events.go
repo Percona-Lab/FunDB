@@ -85,7 +85,7 @@ func (u *eventUnit) after(start time.Time, every int64, t time.Time) time.Time {
 			d := min(w.Day(), time.Date(y, m+1, 0, 0, 0, 0, 0, time.UTC).Day())
 			w = time.Date(y, m, d, w.Hour(), w.Minute(), w.Second(), 0, time.UTC)
 		} else {
-			w = w.Add(time.Duration(n*every*u.seconds) * time.Second)
+			w = time.Unix(w.Unix()+n*every*u.seconds, 0).UTC()
 		}
 		return time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), 0, start.Location())
 	}
@@ -97,7 +97,10 @@ func (u *eventUnit) after(start time.Time, every int64, t time.Time) time.Time {
 		n = (wallClock(t).Unix() - wallClock(start).Unix()) / (every * u.seconds)
 	default:
 		step := every * u.seconds
-		return time.Unix(start.Unix()+((t.Unix()-start.Unix())/step+1)*step, 0)
+		if next := time.Unix(start.Unix()+((t.Unix()-start.Unix())/step+1)*step, 0); next.UTC().Year() <= 9999 {
+			return next
+		}
+		return time.Time{}
 	}
 	for n = max(n-1, 0); ; n++ {
 		if next := at(n); next.Year() > 9999 {
