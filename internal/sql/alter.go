@@ -215,6 +215,10 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		if err := a.finishVersioning(&versions); err != nil {
 			return nil, err
 		}
+		a.columns = slices.DeleteFunc(a.columns, func(c *store.Column) bool {
+			// The column of a functional index goes with the last index that uses it.
+			return c.Hidden && c.Generated != "" && !slices.ContainsFunc(a.indexes, func(ix *indexDesign) bool { return slices.Contains(ix.columns, c) })
+		})
 		if len(a.dropped) > 0 && !slices.ContainsFunc(a.columns, func(c *store.Column) bool { return !c.Hidden }) {
 			return nil, mysql.NewDefaultError(mysql.ER_CANT_REMOVE_ALL_FIELDS)
 		}

@@ -362,3 +362,25 @@ func TestAlterAutoIncrement(t *testing.T) {
 		}
 	}
 }
+
+// TestAlterFunctionalIndex: the hidden column of a functional index goes with
+// the last index that uses it, so its columns can be dropped afterwards.
+func TestAlterFunctionalIndex(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "CREATE TABLE fx (a INT, b INT, UNIQUE KEY one ((a + b)), KEY two ((a + b)))")
+	exec(t, c, "INSERT INTO fx VALUES (1, 2), (3, 4)")
+	exec(t, c, "ALTER TABLE fx DROP INDEX one")
+	exec(t, c, "INSERT INTO fx VALUES (2, 1)")
+	if _, err := c.Exec("ALTER TABLE fx DROP COLUMN b"); err == nil {
+		t.Error("a column that a functional index needs was dropped")
+	}
+	exec(t, c, "ALTER TABLE fx DROP INDEX two")
+	exec(t, c, "ALTER TABLE fx RENAME COLUMN a TO c, DROP COLUMN b")
+	exec(t, c, "ALTER TABLE fx ADD CHECK (c > 0)")
+	exec(t, c, "INSERT INTO fx VALUES (5)")
+	exec(t, c, "ALTER TABLE fx ADD KEY again ((c * 2)), ADD PRIMARY KEY (c)")
+	var n int
+	if err := c.QueryRow("SELECT SUM(c) FROM fx WHERE c * 2 > 2").Scan(&n); err != nil || n != 10 {
+		t.Error(n, err)
+	}
+}
