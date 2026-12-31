@@ -171,20 +171,22 @@ func sortBoxes(list []Box) {
 // pathBox returns the box of a line of geodesics.
 func (s *Space) pathBox(list []Point) Box {
 	b := noBox
-	x := list[0].X
+	x, widest := list[0].X, 0.0
 	b.add(list[0])
 	for i := 1; i < len(list); i++ {
-		p, q := list[i-1], list[i]
-		d := s.turn(p.X, q.X)
+		d := s.turn(list[i-1].X, list[i].X)
 		x += d
-		b.add(Point{x, q.Y})
+		widest = max(widest, d, -d)
+		b.add(Point{x, list[i].Y})
 	}
+	most := s.mostBulge(widest)
+	lo, hi := b.MinY+most, b.MaxY-most
 	for i := 1; i < len(list); i++ {
 		p, q := list[i-1], list[i]
-		d := s.turn(p.X, q.X)
-		if most := s.mostBulge(d); max(p.Y, q.Y)+most <= b.MaxY && min(p.Y, q.Y)-most >= b.MinY {
+		if p.Y <= hi && q.Y <= hi && p.Y >= lo && q.Y >= lo { // too far from the edges of the box
 			continue
 		}
+		d := s.turn(p.X, q.X)
 		if lo, hi, ok := s.bulge(p, q, d); ok {
 			b.MinY, b.MaxY = min(b.MinY, lo), max(b.MaxY, hi)
 		}
