@@ -172,6 +172,10 @@ func (t tokens) oracleCuts() []cut {
 				}
 				replace(first, i+2, call)
 			}
+		case t.at(i, "%") && isName(i-1) && i+1 < len(t.list) && t.list[i+1].isOne("FOUND", "NOTFOUND", "ISOPEN", "ROWCOUNT") && !t.at(i+2, "("):
+			replace(i-1, i+2, "CURSOR_ATTRIBUTE('"+strings.ReplaceAll(t.list[i-1].name(), "'", "''")+"','"+t.list[i+1].text+"')")
+		case t.at(i, ":") && i+1 < len(t.list) && t.list[i+1].isOne("NEW", "OLD") && t.at(i+2, "."):
+			replace(i, i+1, "")
 		case alone && t.at(i, "SYSDATE"):
 			replace(i, i+1, "SYSDATE()")
 		case alone && t.at(i, "ROWNUM"):
@@ -729,6 +733,9 @@ func (s *Session) quotesOf(text string) string {
 	for t := l.next(); t.kind != 0; t = l.next() {
 		if t.kind == 'q' {
 			out.WriteString(text[copied:t.at] + `"` + strings.ReplaceAll(t.name(), `"`, `""`) + `"`)
+			copied = l.at
+		} else if t.kind == 'v' && strings.HasPrefix(t.text, "@`") { // the host of a definer
+			out.WriteString(text[copied:t.at+1] + `"` + strings.ReplaceAll(userName(t.text), `"`, `""`) + `"`)
 			copied = l.at
 		}
 	}

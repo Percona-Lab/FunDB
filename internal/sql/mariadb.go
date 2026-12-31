@@ -28,6 +28,10 @@ func (p *spParser) fromMariaDB(t token) *custom {
 		return p.executeWith()
 	case t.is("BEGIN") && p.accept("NOT", "ATOMIC"):
 		return p.notAtomic("BEGIN ", p.peek().at)
+	case p.oracle() && (t.is("DECLARE") || t.is("BEGIN") && p.peek().kind != 0 && p.peek().text != ";" && !p.peek().is("WORK")):
+		return p.notAtomic("", t.at)
+	case p.oracle() && (t.kind == 'w' || t.kind == 'q' || t.kind == 'v') && oracleSet.MatchString(p.text[t.at:]):
+		return p.assignment(t)
 	case t.isOne("IF", "FOR", "LOOP", "WHILE", "REPEAT"):
 		return p.notAtomic("", t.at)
 	case t.is("ALTER") && p.accept("TABLE", "IF", "EXISTS"):
@@ -163,7 +167,7 @@ func (p *spParser) orReplace() *custom {
 			s.diag = nil
 			return err
 		}
-	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "TRIGGER", "DEFINER", "AGGREGATE":
+	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "DEFINER", "AGGREGATE":
 	default:
 		p.syntax()
 	}
@@ -392,12 +396,14 @@ func (p *spParser) notAtomic(start string, at int) *custom {
 		p.i++
 	}
 	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		s.refs = nil
+		defer func() { s.refs = nil }()
 		if s.inner != nil || len(s.calls) > 0 {
 			return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "compound statements are not possible inside a prepared statement of a stored program")
 		}
 		f := &spFrame{spProgram: own.prog}
 		f.start()
-		s.diag = nil
+		s.diag, s.past = nil, diagnostic{}
 		before := s.frame
 		s.frame = f
 		_, err := (&spRun{s, f}).exec(own.prog.body)

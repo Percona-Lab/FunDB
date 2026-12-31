@@ -24,6 +24,8 @@ type changer struct {
 	size    int // of b, as of the last look
 	// found are the parents of rows that the statement has inserted, by foreign key.
 	found []map[string]bool
+	// set are the assignments of the statement, for triggers with UPDATE OF.
+	set []assignment
 	// portion is set if only a part of the period of each row changes.
 	portion *runningPortion
 }
@@ -45,14 +47,24 @@ func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 }
 
 func (c *changer) has(timing, event string) bool {
-	return slices.ContainsFunc(c.t.Triggers, func(g *store.Trigger) bool { return g.Timing == timing && g.Event == event })
+	return slices.ContainsFunc(c.t.Triggers, func(g *store.Trigger) bool { return c.concerns(g, timing, event) })
+}
+
+// concerns tells whether a trigger runs for a row that the statement changes.
+func (c *changer) concerns(g *store.Trigger, timing, event string) bool {
+	if g.Timing != timing || g.Event != event {
+		return false
+	}
+	return len(g.Columns) == 0 || slices.ContainsFunc(c.set, func(a assignment) bool {
+		return slices.ContainsFunc(g.Columns, func(name string) bool { return strings.EqualFold(c.t.Columns[a.col].Name, name) })
+	})
 }
 
 // fire runs the triggers for a row.
 func (c *changer) fire(timing, event string, old, new store.Row) error {
 	s := c.x.session
 	for _, g := range c.t.Triggers {
-		if g.Timing != timing || g.Event != event {
+		if !c.concerns(g, timing, event) {
 			continue
 		}
 		p, err := s.trigger(c.t, g)

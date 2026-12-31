@@ -102,11 +102,17 @@ type Session struct {
 	inner    *caller  // the statement that called the function or trigger
 	calls    []string // programs that are running
 	programs map[any]*spProgram
-	modesFor map[string]*modes
-	binary   bool // the client wants results in the binary format
-	more     func(*mysql.Result) error
-	direct   bool // the result of the next statement goes to the client as it is
-	sent     bool // some of its rows have
+	packages map[string]*spPackage // see package.go
+	refs     []*spRows             // cursors that variables hold, nil for closed ones
+	past     diagnostic            // what the statement before ended with, for SQLCODE
+	returned []store.Value         // the row that a function has returned
+	// returnsRow tells that a function may return a row where one is computed.
+	returnsRow bool
+	modesFor   map[string]*modes
+	binary     bool // the client wants results in the binary format
+	more       func(*mysql.Result) error
+	direct     bool // the result of the next statement goes to the client as it is
+	sent       bool // some of its rows have
 	// Cursor tells that the client wants to fetch the result of a prepared statement later.
 	Cursor  bool
 	sending atomic.Bool // rows, see delivery
@@ -118,6 +124,7 @@ type Session struct {
 	keepVars bool // a statement is running that may have to start over
 
 	assigning bool // a stored program computes a value to keep
+	mayStore  bool // the same for SET, which allows functions with OUT parameters
 
 	// For KILL and SHOW PROCESSLIST, which come from other sessions.
 	Hangup      func()      // closes the connection
@@ -192,7 +199,7 @@ func (s *Session) setUserVar(name string, v store.Value) {
 	name = strings.ToLower(name)
 	if s.inner != nil || s.keepVars {
 		old, known := s.userVars[name]
-		s.oldVars = append(s.oldVars, oldVar{name, old, known})
+		s.oldVars = append(s.oldVars, oldVar{name: name, val: old, known: known})
 	}
 	s.need.variables.Add(int64(len(v.S) - len(s.userVars[name].S)))
 	s.userVars[name] = v
@@ -203,12 +210,22 @@ type oldVar struct {
 	name  string
 	val   store.Value
 	known bool
+	undo  func() // for something else than a user variable
+}
+
+// undo remembers what to do when the running statement has to start over.
+func (s *Session) undo(fn func()) {
+	if s.inner != nil || s.keepVars {
+		s.oldVars = append(s.oldVars, oldVar{undo: fn})
+	}
 }
 
 // resetVars restores the user variables that an earlier try has changed.
 func (s *Session) resetVars() {
 	for i := len(s.oldVars) - 1; i >= 0; i-- {
-		if o := s.oldVars[i]; o.known {
+		if o := s.oldVars[i]; o.undo != nil {
+			o.undo()
+		} else if o.known {
 			s.need.variables.Add(int64(len(o.val.S) - len(s.userVars[o.name].S)))
 			s.userVars[o.name] = o.val
 		} else {
@@ -342,7 +359,13 @@ func (s *Session) parseWithin(names *spScope, query string) (*statement, error) 
 	before := s.names
 	s.names = names
 	defer func() { s.names = before }()
-	return s.parse(query)
+	st, err := s.parse(query)
+	if err == nil && names.hasRecords() {
+		if _, isCustom := st.node.(*custom); !isCustom {
+			st.node.Accept(rowNames{names})
+		}
+	}
+	return st, err
 }
 
 // parseSQL calls the parser library, which panics in some places.
@@ -435,7 +458,7 @@ func (s *Session) parse(query string) (*statement, error) {
 	}
 	var into func([][]store.Value) error
 	if err != nil {
-		if rest, targets, found := splitInto(query); found {
+		if rest, targets, found := splitInto(query, s.modes.parser); found {
 			if nodes, err, wrong = s.parseMore(rest); wrong != nil {
 				return nil, wrong
 			}
@@ -576,7 +599,9 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 				s.last[1]++
 			}
 		}
-		s.diag = nil
+		if s.diag != nil || st.tables {
+			s.forget()
+		}
 	}
 	before := s.names
 	s.names, s.binary = st.names, binary
@@ -1045,7 +1070,10 @@ func (s *Session) HandleMultiQuery(query string, more func(*mysql.Result) error)
 // split divides a query into its statements.
 func (s *Session) split(query string) (list []string) {
 	for strings.Contains(query, ";") {
-		_, end, _ := s.parseCustom(query)
+		_, end, err := s.parseCustom(query)
+		if err != nil { // the statement fails, wherever it ends
+			break
+		}
 		l := &lexer{text: query, at: end, mode: s.modes.parser}
 		t := l.next()
 		for t.kind != 0 && (t.kind != 'c' || t.text != ";") {

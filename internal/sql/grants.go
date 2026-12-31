@@ -126,6 +126,11 @@ func (p *spParser) grantLevel(g *grantSpec) {
 		g.level, g.kind = 'r', store.Procedure
 	case p.accept("FUNCTION"):
 		g.level, g.kind = 'r', store.Function
+	case p.accept("PACKAGE", "BODY"):
+		g.level, g.kind = 'r', packageBody
+	case p.peek().is("PACKAGE") && !p.at(1).isOne("TO", "FROM") && p.at(1).text != ".":
+		p.i++
+		g.level, g.kind = 'r', packageSpec
 	default:
 		g.level = 't'
 		if p.accept("*") {

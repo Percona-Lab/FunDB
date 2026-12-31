@@ -944,6 +944,7 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 	if err != nil {
 		return nil, nil, err
 	}
+	w.set = p.update
 	n.defers = w.has("BEFORE", "INSERT")
 	n.back = p.returning.start(x, binary)
 	affected, last := uint64(0), store.Row(nil) // the last row stored
@@ -1366,6 +1367,10 @@ func (p *updatePlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 			return nil, nil, err
 		}
 		writers[src], active = w, active || w.active
+	}
+	for _, a := range p.set {
+		w := writers[a.src]
+		w.set = append(w.set, a)
 	}
 	b.Later = !p.ignore && !active && p.portion == nil
 	if p.portion != nil {

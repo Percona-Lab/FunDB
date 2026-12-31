@@ -100,8 +100,8 @@ func (s *Session) executeNamed(x *ast.ExecuteStmt, binary bool) (*mysql.Result, 
 
 // splitInto takes "INTO @a, @b" or, inside a stored program, the names of
 // variables out of a SELECT, as the parser does not know that clause.
-func splitInto(query string) (rest string, targets []string, found bool) {
-	l := &lexer{text: query}
+func splitInto(query string, mode pmysql.SQLMode) (rest string, targets []string, found bool) {
+	l := &lexer{text: query, mode: mode}
 	depth := 0
 	first := l.next()
 	for first.text == "(" {
@@ -129,11 +129,21 @@ func splitInto(query string) (rest string, targets []string, found bool) {
 				}
 				name := v.text
 				if v.kind == 'q' {
-					name = strings.Trim(name, "`")
+					name = v.name()
+				}
+				end := l.at
+				next := l.next()
+				if next.text == "." && v.kind != 'v' { // a field of a row
+					field := l.next()
+					if field.kind != 'w' && field.kind != 'q' {
+						return query, nil, false
+					}
+					name += inPackage + field.name()
+					end = l.at
+					next = l.next()
 				}
 				targets = append(targets, name)
-				end := l.at
-				if l.next().text != "," {
+				if next.text != "," {
 					return query[:start] + " " + query[end:], targets, true
 				}
 			}
@@ -237,17 +247,41 @@ func (l *lexer) next() token {
 
 // storeInto returns what puts the only row of a SELECT ... INTO in variables.
 func (s *Session) storeInto(targets []string) (func([][]store.Value) error, error) {
+	if len(targets) == 1 {
+		if r := s.names.record(targets[0]); r != nil {
+			targets = make([]string, len(r.slots))
+			return s.storeIn(targets, r.slots), nil
+		}
+	}
 	slots := make([]int, len(targets))
 	for i, name := range targets {
 		if slots[i] = -1; name[0] == '@' {
 			continue
 		}
+		if row, field, isField := strings.Cut(name, inPackage); isField {
+			slot, known, err := s.names.field(row, field)
+			if err != nil {
+				return nil, err
+			}
+			if !known {
+				return nil, mysql.NewError(1327, "Undeclared variable: "+row)
+			}
+			slots[i] = slot
+			continue
+		}
 		slot, found := s.names.slot(name)
+		if s.names.record(name) != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+		}
 		if !found {
 			return nil, mysql.NewError(1327, "Undeclared variable: "+name)
 		}
 		slots[i] = slot
 	}
+	return s.storeIn(targets, slots), nil
+}
+
+func (s *Session) storeIn(targets []string, slots []int) func([][]store.Value) error {
 	return func(rows [][]store.Value) error {
 		switch {
 		case len(rows) > 1:
@@ -266,5 +300,5 @@ func (s *Session) storeInto(targets []string) (func([][]store.Value) error, erro
 			}
 		}
 		return nil
-	}, nil
+	}
 }

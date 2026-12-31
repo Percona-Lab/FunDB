@@ -25,6 +25,9 @@ var (
 const (
 	Procedure = "PROCEDURE"
 	Function  = "FUNCTION"
+
+	Package     = "PACKAGE"
+	PackageBody = "PACKAGE BODY"
 )
 
 // Routine is a stored procedure or function. Its parts are kept as they were
@@ -54,8 +57,9 @@ type Routine struct {
 // Trigger is run for each row that a statement changes.
 type Trigger struct {
 	Name      string    `json:"name"`
-	Timing    string    `json:"timing"` // BEFORE or AFTER
-	Event     string    `json:"event"`  // INSERT, UPDATE or DELETE
+	Timing    string    `json:"timing"`            // BEFORE or AFTER
+	Event     string    `json:"event"`             // INSERT, UPDATE or DELETE
+	Columns   []string  `json:"columns,omitempty"` // of UPDATE OF
 	Body      string    `json:"body"`
 	Definer   string    `json:"definer"`
 	Mode      string    `json:"sql_mode"`
@@ -100,8 +104,10 @@ func (d *DB) loadRoutines(c *Catalog, kvs []fdb.KeyValue) error {
 		}
 		schema, key := t[0].(string), t[1].(string)
 		r := &Routine{Schema: schema, Kind: Procedure}
-		if key[0] == Function[0] {
-			r.Kind = Function
+		for _, kind := range []string{Function, Package, PackageBody} { // names are in lower case
+			if strings.HasPrefix(key, kind+" ") {
+				r.Kind = kind
+			}
 		}
 		if err := json.Unmarshal(kv.Value, r); err != nil {
 			return fmt.Errorf("definition of %s in %s: %w", key, schema, err)
@@ -136,6 +142,11 @@ func (d *DB) PutRoutine(r Routine, alter, replace bool, creator AccountName) err
 		if err != nil {
 			return err
 		}
+		if r.Kind == Package && replace {
+			if err := t.dropBody(c, r.Schema, r.Name); err != nil {
+				return err
+			}
+		}
 		t.set(d.ks.routine(r.Schema, r.Kind, r.Name), b)
 		t.define(Definition{Kind: RoutineCreated, Schema: r.Schema, Name: r.Name, Routine: &r, Replace: c.Routine(r.Schema, r.Kind, r.Name) != nil})
 		if by := c.Account(creator); alter || by == nil || (by.Global|by.OnSchema(r.Schema))&RoutinePrivileges == RoutinePrivileges {
@@ -155,10 +166,25 @@ func (d *DB) DropRoutine(schema, kind, name string) error {
 		if r == nil {
 			return ErrNoRoutine
 		}
+		if kind == Package {
+			if err := t.dropBody(c, schema, name); err != nil {
+				return err
+			}
+		}
 		t.define(Definition{Kind: RoutineDropped, Schema: schema, Name: name, Routine: r})
 		t.clear(d.ks.routine(schema, kind, name))
 		return t.forgetRoutines(c, schema, routineKey(kind, name))
 	})
+}
+
+// dropBody removes the body of a package, which does not stay without its
+// specification or with a new one.
+func (t *Txn) dropBody(c *Catalog, schema, name string) error {
+	if c.Routine(schema, PackageBody, name) == nil {
+		return nil
+	}
+	t.clear(t.db.ks.routine(schema, PackageBody, name))
+	return t.forgetRoutines(c, schema, routineKey(PackageBody, name))
 }
 
 // CreateTrigger adds a trigger to a table. at gives its position among the

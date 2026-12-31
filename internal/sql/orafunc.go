@@ -20,7 +20,7 @@ import (
 
 func init() {
 	for _, n := range strings.Fields("concat_operator_oracle substr_oracle trim_oracle ltrim_oracle rtrim_oracle lpad_oracle rpad_oracle " +
-		"replace_oracle decode_oracle regexp_replace_oracle rownum trunc months_between to_date to_number sys_guid sqlcode sqlerrm") {
+		"replace_oracle decode_oracle regexp_replace_oracle rownum trunc months_between to_date to_number sys_guid sqlcode sqlerrm cursor_attribute") {
 		fromMariaDB[n] = true
 	}
 }
@@ -44,6 +44,12 @@ func emptyNull(e *expr) *expr {
 func (s *scope) oracleFunction(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
 	low, high := 0, 0
 	switch name {
+	case "cursor_attribute":
+		if s.session.modes.oracle && len(x.Args) == 2 {
+			e, err = s.cursorAttribute(x)
+			return e, true, err
+		}
+		return nil, false, nil
 	case "concat_operator_oracle":
 		low, high = 1, math.MaxInt
 	case "decode_oracle":

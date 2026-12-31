@@ -317,7 +317,8 @@ func (p *spParser) jsonColumn() *jsonColumn {
 		p.expect("ORDINALITY")
 		return &jsonColumn{Column: &store.Column{Name: name, Type: store.BigInt}, kind: 'o'}
 	}
-	def := p.typed(name)
+	def := p.scalar(p.typeText()).column
+	def.Name = name
 	c := &jsonColumn{Column: def, kind: 'p'}
 	if p.accept("EXISTS") {
 		c.kind = 'e'

@@ -278,20 +278,32 @@ func (s *scope) alias(name string) (*expr, error) {
 	return found, nil
 }
 
+// ofProgram returns the value of a variable of the program.
+func (s *scope) ofProgram(slot int) *expr {
+	t := columnType(s.names.column(slot))
+	t.notNull = false
+	if t.kind == store.Int || t.kind == store.Uint {
+		t.width = store.BigInt // which the variables of MySQL are inside
+	}
+	return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return *e.frame.value(slot), nil }}
+}
+
 // local looks up a variable of the stored program that the statement is in, or
 // a column of the row that a trigger is about.
 func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 	if n.Table.O == "" {
 		slot, found := s.names.slot(n.Name.O)
 		if !found {
-			return nil, nil
+			return s.lastCondition(n.Name.O), nil
 		}
-		t := columnType(s.names.vars[slot])
-		t.notNull = false
-		if t.kind == store.Int || t.kind == store.Uint {
-			t.width = store.BigInt // which the variables of MySQL are inside
+		return s.ofProgram(slot), nil
+	}
+	if n.Schema.O == "" {
+		if slot, known, err := s.names.field(n.Table.O, n.Name.O); err != nil {
+			return nil, err
+		} else if known {
+			return s.ofProgram(slot), nil
 		}
-		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.frame.vals[slot], nil }}, nil
 	}
 	isNew := strings.EqualFold(n.Table.O, "NEW")
 	if s.names.table == nil || n.Schema.O != "" || !isNew && !strings.EqualFold(n.Table.O, "OLD") {

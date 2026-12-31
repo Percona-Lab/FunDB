@@ -487,6 +487,9 @@ func (s *Session) evaluate(n ast.ExprNode) (store.Value, error) {
 const binaryName = "binary"
 
 func (s *Session) set(x *ast.SetStmt) error {
+	before := s.mayStore
+	s.mayStore = true
+	defer func() { s.mayStore = before }()
 	for _, v := range x.Variables {
 		name := strings.ToLower(v.Name)
 		if v.Name == ast.SetNames || v.Name == ast.SetCharset {
