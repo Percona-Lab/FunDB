@@ -603,11 +603,12 @@ func (b *block) findClosest() *closest {
 
 // pays compares the search with the plan of the block, as for vectors.
 func (c *closest) pays(b *block, want int) (most int, ok bool) {
-	if c.forced {
-		return math.MaxInt, true
-	}
 	s := b.planner.statistics(b.sources[0].table)
-	if s == nil {
+	if c.forced && s == nil {
+		return math.MaxInt, true
+	} else if c.forced {
+		return int(min(4*max(s.Rows, 1000)+float64(want), 1<<30)), true
+	} else if s == nil {
 		return 0, false
 	}
 	width := costPoint + costEntry + costRow + costByte*s.RowBytes
@@ -775,8 +776,12 @@ func (r *running) closestRows(want uint64) (rows []store.Row, ok bool, err error
 		if n := len(rows); n > 0 {
 			grow = min(max(1.3*math.Sqrt(float64(want)/float64(n)), 1.5), 8)
 		}
+		got := read - start
+		if s := r.planner.statistics(src.table); s != nil && float64(got) > 0.9*s.Rows && got > 100 {
+			break // reading the table is cheaper than reading it again by the index
+		}
 		// Nothing more in a larger area: the rest is far away, or there is none.
-		if got := read - start; got == before {
+		if got == before {
 			leap *= 8
 			leap *= leap
 			grow = leap
