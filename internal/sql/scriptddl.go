@@ -3,6 +3,7 @@ package sql
 import (
 	"cmp"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -357,15 +358,22 @@ func (s *Session) scriptInLog(text, body string) string {
 		return text
 	}
 	head := strings.TrimSuffix(text, dollared(body))
-	return scriptComment + head + strings.ReplaceAll(quoteText(body), "*/", `*\/`) + " */"
+	return scriptComment + commentEnd.ReplaceAllString(head+quoteText(body), `*\$1/`) + " */"
 }
+
+// commentEnd finds what would end a comment, and what already has backslashes there. The
+// log has it with one more.
+var (
+	commentEnd = regexp.MustCompile(`\*(\\*)/`)
+	escapedEnd = regexp.MustCompile(`\*\\(\\*)/`)
+)
 
 const scriptComment = "DO 0 " + ownComment + " "
 
 // fromComment returns the statement that scriptInLog has hidden, or text.
 func fromComment(text string) string {
 	if t := strings.TrimSpace(text); strings.HasPrefix(t, scriptComment) && strings.HasSuffix(t, "*/") {
-		return strings.TrimSpace(t[len(scriptComment) : len(t)-2])
+		return strings.TrimSpace(escapedEnd.ReplaceAllString(t[len(scriptComment):len(t)-2], "*$1/"))
 	}
 	return text
 }

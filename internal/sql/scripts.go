@@ -1149,7 +1149,7 @@ func (c *script) execute(st *statement, params []store.Value, toClient bool, o s
 	}
 	before, client := s.more, s.scriptClient
 	if s.scriptClient == nil {
-		s.scriptClient = s.send
+		s.scriptClient = s.sendNow
 		if before != nil {
 			s.scriptClient = before
 		}

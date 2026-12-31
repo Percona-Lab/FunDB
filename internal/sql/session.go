@@ -619,6 +619,10 @@ func (s *Session) send(res *mysql.Result) error {
 	if s.more != nil {
 		return s.more(res)
 	}
+	return s.sendNow(res)
+}
+
+func (s *Session) sendNow(res *mysql.Result) error {
 	s.conn.SetStatus(mysql.SERVER_MORE_RESULTS_EXISTS)
 	defer s.conn.UnsetStatus(mysql.SERVER_MORE_RESULTS_EXISTS)
 	if err := s.conn.WriteValue(res); err != nil {
