@@ -57,6 +57,7 @@ type aggregate struct {
 	// text is set for JSON functions of MariaDB, whose results have this type.
 	text   bool
 	result typ
+	maria  bool // for ST_Collect
 }
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
@@ -443,7 +444,7 @@ func (t *total) take(a *aggregate, v store.Value, e *env) (err error) {
 			e.release(before - t.size)
 		}
 	case aggCollect:
-		if err := t.collect(v.S, e); err != nil {
+		if err := t.collect(v.S, a.maria); err != nil {
 			return err
 		}
 		if e != nil {

@@ -1013,13 +1013,12 @@ func showCollect(text string) string {
 }
 
 func (s *scope) collect(args []*expr, distinct bool) (*aggregate, typ) {
-	return &aggregate{kind: aggCollect, arg: args[0], args: args[:1], distinct: distinct}, geometryOf(geo.Any)
+	return &aggregate{kind: aggCollect, arg: args[0], args: args[:1], distinct: distinct, maria: s.session.maria()}, geometryOf(geo.Any)
 }
 
 // collect adds a geometry to ST_Collect. What is wrong with it makes the result NULL in
 // MariaDB, where only different SRIDs are an error.
-func (t *total) collect(v string, e *env) error {
-	maria := e != nil && e.session.maria()
+func (t *total) collect(v string, maria bool) error {
 	if _, _, err := geo.Parse(v); err != nil {
 		if maria {
 			t.enough = -1
@@ -1027,8 +1026,13 @@ func (t *total) collect(v string, e *env) error {
 		}
 		return invalidGeometry("st_collect")
 	}
-	if len(t.parts) > 0 {
-		if a, b := geo.SRID(t.parts[0].text), geo.SRID(v); a != b {
+	return t.gather([]part{{text: v}}, maria)
+}
+
+// gather adds geometries that are valid, after those that are there.
+func (t *total) gather(parts []part, maria bool) error {
+	if len(t.parts) > 0 && len(parts) > 0 {
+		if a, b := geo.SRID(t.parts[0].text), geo.SRID(parts[0].text); a != b {
 			text := fmt.Sprintf("Arguments to function st_collect contains geometries with different SRIDs: %d and %d. All geometries must have the same SRID.", a, b)
 			if maria {
 				return mysql.NewError(4215, strings.Replace(text, "st_collect", "st_collect(", 1))
@@ -1036,7 +1040,7 @@ func (t *total) collect(v string, e *env) error {
 			return stated(4034, "22S05", text)
 		}
 	}
-	t.parts = append(t.parts, part{text: v})
+	t.parts = append(t.parts, parts...)
 	return nil
 }
 

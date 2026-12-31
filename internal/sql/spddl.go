@@ -888,7 +888,9 @@ func showTriggers(tables []*store.Table) *listing {
 			rows = append(rows, listed(g.Name, g.Event, t.Name, g.Body, g.Timing, clockText(g.Created), g.Mode, g.Definer, charsetName, cmp.Or(g.Collation, collationName), collationName))
 		}
 	}
-	return fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection Database", rows).rename(10, "Database Collation")
+	l := fixed("Trigger Event Table Statement Timing Created sql_mode Definer character_set_client collation_connection Database", rows).rename(10, "Database Collation")
+	l.like = 2 // the table, as mysqldump expects
+	return l
 }
 
 func sortedTriggers(t *store.Table) []*store.Trigger {

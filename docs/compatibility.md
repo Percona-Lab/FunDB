@@ -231,12 +231,11 @@ On a small machine with about 50 posts, pages took 1.3 to 2.5 times as long as w
 MySQL: 118 ms instead of 93 ms for the front page, 140 ms instead of 80 ms for the
 list of posts in the admin area.
 
-To back up a site or move it, dump it with these options of MySQL's `mysqldump`,
-because FunDB has no histograms and locks tables in one server only:
+To back up a site or move it, use `mysqldump`. It works with its default options; these leave out
+locks, which FunDB has within one server only:
 
 ```bash
-mysqldump --skip-lock-tables --skip-add-locks --no-tablespaces --column-statistics=0 \
-  -h127.0.0.1 -uroot -p wordpress > wordpress.sql
+mysqldump --skip-lock-tables --skip-add-locks -h127.0.0.1 -uroot -p wordpress > wordpress.sql
 ```
 
 Each table is read separately, so nothing should change the site meanwhile, unless

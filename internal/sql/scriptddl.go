@@ -294,7 +294,7 @@ func (s *Session) mayAlter(r *store.Routine) error {
 	if err != nil {
 		return err
 	}
-	if other := c.Account(store.ParseAccountName(r.Definer)); other != nil && other.Name != a.name {
+	if other := definerAccount(c, store.ParseAccountName(r.Definer)); other != nil && other.Name != a.name {
 		if _, system := other.Dynamic["SYSTEM_USER"]; system {
 			return a.needGlobal("SYSTEM_USER", 0, "SYSTEM_USER")
 		}

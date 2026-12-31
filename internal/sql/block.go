@@ -1158,7 +1158,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 	isFixed := func(c int) bool { return slices.Contains(p.columns[:p.eqCols], c) }
 	at := p.eqCols
 	directed := false
-	for _, k := range b.orderBy {
+	for i, k := range b.orderBy {
 		if k.src != src {
 			return false, false
 		}
@@ -1169,7 +1169,9 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 			at++
 		}
 		if at == len(p.columns) {
-			return p.total, reverse // no two rows are equal so far
+			// No two rows of this source are equal so far, but each may meet several of others.
+			own := !slices.ContainsFunc(b.orderBy[i:], func(o orderKey) bool { return o.src != src })
+			return p.total && own, reverse
 		}
 		if p.index.Prefix(at) > 0 || p.columns[at] != k.col || directed && k.desc != reverse {
 			return false, false

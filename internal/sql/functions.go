@@ -406,8 +406,17 @@ func init() { // the table refers to functions that refer to it
 		}),
 		"greatest": {2, many, func(args []*expr) *expr { return extreme(args, opcode.GT) }},
 		"least":    {2, many, func(args []*expr) *expr { return extreme(args, opcode.LT) }},
-		// The text already is utf8mb4.
-		"convert": {2, 2, func(args []*expr) *expr { return asText(characters(args[0])) }},
+		// The result is utf8mb4 too, but without the characters that the other set lacks.
+		"convert": {2, 2, func(args []*expr) *expr {
+			from := asText(characters(args[0]))
+			return applyIn(from.typ, true, []*expr{from, args[1]}, func(_ *env, a []store.Value) (store.Value, error) {
+				if a[0].K != store.String {
+					return a[0], nil
+				}
+				a[0].S = onlyOf(a[0].S, strings.ToLower(a[1].String()))
+				return a[0], nil
+			})
+		}},
 	}
 	defineClockFunctions()
 	defineTextFunctions()

@@ -1185,14 +1185,14 @@ func (n *insertion) finished(ids *autoIDs, affected uint64, last store.Row) (*my
 // affected rows as MySQL counts them.
 func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back *returned) (store.Row, uint64, error) {
 	t, b := p.table, w.b
-	insert := func(row store.Row) error {
+	insert := func(row store.Row, count uint64) (store.Row, uint64, error) {
 		if err := w.insert(row); err != nil {
-			return err
+			return nil, 0, err
 		}
-		return back.add(row)
+		return row, count, back.add(row)
 	}
 	if w.active && !p.ignore && !p.replace && p.update == nil {
-		return row, 1, insert(row)
+		return insert(row, 1)
 	}
 	conflicts, err := b.Conflicts(t, row)
 	if err != nil {
@@ -1200,7 +1200,7 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 	}
 	if len(conflicts) == 0 {
 		if w.active {
-			return row, 1, insert(row)
+			return insert(row, 1)
 		}
 		if err := w.needParents(nil, row); err != nil {
 			return nil, 0, err
@@ -1211,13 +1211,19 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 		return row, 1, back.add(row)
 	}
 	switch {
+	case p.replace && slices.Equal(conflicts[0], row) && w.replaces():
+		return row, 1, back.add(row) // MySQL counts the new row, but not an old one
 	case p.replace:
+		if x.session.compat == store.MySQL97 {
+			w.next = row
+			defer func() { w.next = nil }()
+		}
 		for _, old := range conflicts {
 			if err := w.delete(old); err != nil {
 				return nil, 0, err
 			}
 		}
-		return row, uint64(len(conflicts))*rowsChanged(t) + 1, insert(row)
+		return insert(row, uint64(len(conflicts))*rowsChanged(t)+1)
 	case p.update == nil:
 		x.warnError(toMySQL(t.Duplicate(conflicts[0], row)))
 		return nil, 0, nil

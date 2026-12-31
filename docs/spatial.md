@@ -101,7 +101,37 @@ for them, among them SRID 2154 (France) and many of the US states. A point in Pa
 
 ## Speed
 
-SPEED
+Measured on 2026-12-31 on one machine with 16 cores and 62 GB of memory, which ran the client and one database at a time. One million places as `POINT` with
+SRID 4326, close together around 400 cities in Europe, and 10,000 areas with 40 corners. Statements per second, averages of two rounds of 10 seconds:
+
+| | FunDB, 1 client | MySQL 9.7 | MariaDB 12.3 | FunDB, 16 clients | MySQL 9.7 | MariaDB 12.3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Places in a rectangle of 1 km | 446 | 2,007 | 4,658 | 2,874 | 18,528 | 37,778 |
+| Places in an area of 3 km with 40 corners | 496 | 158 | 570 | 4,060 | 2,232 | 5,981 |
+| Places within 500 m, with a condition for the rectangle around | 376 | 1,636 | 4,225 | 2,430 | 9,415 | 35,704 |
+| Places within 500 m, `ST_Distance_Sphere` alone | 492 | 0.44 | 3.4 | 2,928 | 0.84 | 54 |
+| The 10 nearest places | 272 | 0.26 | 2.1 | 1,702 | 0.43 | 30 |
+| The 10 nearest of one of 20 kinds | 90 | 2.4 | 4.8 | 441 | 8.4 | 73 |
+| Which areas have a point | 114 | 4,562 | 9,042 | 1,322 | 49,472 | 76,521 |
+| Join: places in each of 20 areas | 50 | 8.8 | 0.34 | 290 | 118 | 5.3 |
+| Read a place by its key | 1,493 | 15,032 | 14,082 | 18,941 | 106,301 | 104,460 |
+| Move a place | 342 | 906 | 1,245 | 5,466 | 2,702 | 8,323 |
+| Insert a place | 422 | 966 | 1,366 | 6,080 | 2,555 | 8,811 |
+
+| Rows per second | FunDB | MySQL 9.7 | MariaDB 12.3 |
+|---|---:|---:|---:|
+| Load places with the index, 16 clients, 500 rows per statement | 75,197 | 5,307 | 145,842 |
+| Load areas with the index, 50 rows per statement | 23,146 | 5,131 | 43,666 |
+| Add the index to the places | 41,131 | 4,282 | 160,948 |
+
+* **Distances and nearest places need no tricks.** FunDB uses the index for them, where MySQL and MariaDB read the whole table unless you add a condition for a rectangle yourself.
+* **Searches with a rectangle are 4 to 15 times slower than in MySQL and MariaDB**, as each needs several requests to FoundationDB, while the others find the pages in their own memory.
+* **Which areas have a point is the weakest one**: 37 to 80 times slower.
+* Why MySQL loads and moves places so slowly with a spatial index was not investigated.
+
+Settings that are not the defaults: MySQL `innodb_buffer_pool_size=16G`, `innodb_redo_log_capacity=8G`, no TLS, no X plugin; MariaDB `innodb_buffer_pool_size=16G`, `innodb_log_file_size=8G`, `log_bin`, `sync_binlog=1`, no TLS. FunDB had 4 client threads for
+FoundationDB, which had 9 processes with `ssd-redwood-1` and one copy. All three write each commit safely to disk, MySQL and MariaDB with a binary log, FunDB without one. All data fits in memory.
+[`bench/spatial/compare.sh`](../bench/spatial/compare.sh) runs it, and [every result](../bench/results/2026-12-31-spatial.tsv) is there, with latencies.
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.

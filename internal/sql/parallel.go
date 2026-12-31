@@ -621,6 +621,9 @@ func (t *total) merge(a *aggregate, o *total) (err error) {
 		}
 	case aggConcat:
 		t.parts = append(t.parts, o.parts...)
+	case aggCollect:
+		t.enough = min(t.enough, o.enough)
+		return t.gather(o.parts, a.maria)
 	case aggJSONArray:
 		if t.parts = append(t.parts, o.parts...); a.text {
 			break

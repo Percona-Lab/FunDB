@@ -28,6 +28,9 @@ type changer struct {
 	set []assignment
 	// portion is set if only a part of the period of each row changes.
 	portion *runningPortion
+	// next is the row of REPLACE that takes the place of the deleted one, if rows that refer
+	// to it stay as they are when it has the same key. So it is in MySQL 9.7 only.
+	next store.Row
 }
 
 // maxFound is how many parents a statement remembers.
@@ -44,6 +47,18 @@ func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 	}
 	c.active = len(t.Triggers) > 0 || c.parents || len(c.kids) > 0
 	return c, nil
+}
+
+// replaces tells that REPLACE changes a row in place, as InnoDB does if nothing can notice
+// that the old row goes: there is one unique key, and no trigger or foreign key.
+func (c *changer) replaces() bool {
+	unique := 0
+	for _, ix := range c.t.Indexes {
+		if ix.Unique {
+			unique++
+		}
+	}
+	return unique == 0 && len(c.t.Triggers) == 0 && len(c.kids) == 0 && c.t.Versioning == nil
 }
 
 func (c *changer) has(timing, event string) bool {
@@ -315,7 +330,7 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 		k := kid.Key
 		cols := parentColumns(c.t, k.Parent)
 		key := keyOf(old, cols)
-		if key == nil || row != nil && slices.Equal(key, keyOf(row, cols)) {
+		if key == nil || row != nil && slices.Equal(key, keyOf(row, cols)) || c.next != nil && slices.Equal(key, keyOf(c.next, cols)) {
 			continue
 		}
 		c.b.Flush()

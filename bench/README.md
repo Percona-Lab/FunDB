@@ -366,6 +366,10 @@ processor time with 25 partitions, with one and with none (1.2 million rows, 10 
 `partitions.sh layouts` and `partitions.sh months` run this, with storage engine `ssd-redwood-1`.
 [results/2026-12-31-partitions.tsv](results/2026-12-31-partitions.tsv) has every run of the first table.
 
+## Spatial data
+
+Searches for places on FunDB, MySQL 9.7 and MariaDB 12.3 are [in the guide to spatial data](../docs/spatial.md#speed). `spatial/compare.sh` runs them.
+
 ## MariaDB's types and versioned tables
 
 Measured on 2026-12-31 with 200,000 rows and 16 threads, in 5 rounds that took the tables in turn. Other programs used the machine at the same time, so QPS varied

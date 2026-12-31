@@ -912,6 +912,8 @@ CREATE ROLE reports;  GRANT SELECT ON shop.* TO reports;  GRANT reports TO app@'
   connections with or without TLS. Password hashes from MySQL can be used as they are, with
   `CREATE USER ... IDENTIFIED WITH ... AS`.
 * Locked accounts, expired passwords, `RETAIN CURRENT PASSWORD` and `REQUIRE SSL`.
+* A `DEFINER` at `localhost` that has no account of its own is the user of that name at `%`. So the views and routines in dumps of MySQL, whose definer is
+  often `root@localhost`, work with FunDB's first account `root@'%'`.
 * A change counts from the next statement on every server, also for sessions that are
   open. `FLUSH PRIVILEGES` has nothing to do.
 
@@ -1431,7 +1433,7 @@ It also follows every mistake, so it does not replace a backup of an earlier sta
 [compatibility guide](compatibility.md#wordpress). Each table is read by queries of its own, which have 5 seconds, so large
 tables fail; and the dump is consistent only if nobody writes. For a consistent backup use FoundationDB's.
 
-With [long transactions](#long-transactions), dumps are consistent and can take longer: `mysqldump --single-transaction --set-gtid-purged=OFF --skip-add-locks --no-tablespaces --column-statistics=0`. In a test, that wrote 809 MB
+With [long transactions](#long-transactions), dumps are consistent and can take longer: `mysqldump --single-transaction --set-gtid-purged=OFF --skip-add-locks`. In a test, that wrote 809 MB
 in 10 seconds while TPC-C ran with 16 connections, and the database made from it passed all checks of TPC-C.
 
 ### Test it

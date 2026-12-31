@@ -1,0 +1,138 @@
+system	round	test	threads	per_second	median_ms	p99_ms	rows
+fundb	1	load places, 16 threads		75197			
+fundb	1	load areas of 40 corners		23146			
+fundb	1	add the index again		41131			
+fundb	1	in a rectangle of 1 km	1	419	1.95	7.13	4362
+fundb	1	in a rectangle of 1 km	16	2937	5.10	11.28	4362
+fundb	1	in an area of 3 km, 40 corners	1	494	1.73	5.06	100
+fundb	1	in an area of 3 km, 40 corners	16	4110	3.47	9.48	100
+fundb	1	within 500 m, rectangle first	1	375	2.47	5.09	3381
+fundb	1	within 500 m, rectangle first	16	2416	6.24	13.21	3381
+fundb	1	within 500 m, distance alone	1	494	1.84	4.40	3381
+fundb	1	within 500 m, distance alone	16	2948	5.07	11.36	3381
+fundb	1	the 10 nearest	1	270	3.00	21.66	1000
+fundb	1	the 10 nearest	16	1774	5.96	43.38	1000
+fundb	1	the 10 nearest of one kind	1	90	9.75	28.62	1000
+fundb	1	the 10 nearest of one kind	16	449	30.79	103.10	1000
+fundb	1	which areas have a point	1	115	8.50	11.63	207
+fundb	1	which areas have a point	16	1323	11.76	18.38	207
+fundb	1	places in 20 areas, join	1	51	19.03	32.75	1972
+fundb	1	places in 20 areas, join	16	301	51.99	87.89	1972
+fundb	1	a place by its key	1	1499	0.65	0.86	100
+fundb	1	a place by its key	16	18923	0.83	1.26	100
+fundb	1	move a place	1	334	2.51	5.87	0
+fundb	1	move a place	16	5361	2.61	17.00	0
+fundb	1	insert a place	1	424	2.14	8.82	0
+fundb	1	insert a place	16	6067	2.48	4.99	0
+fundb	2	in a rectangle of 1 km	1	472	1.89	4.93	4696
+fundb	2	in a rectangle of 1 km	16	2811	5.33	11.73	4696
+fundb	2	in an area of 3 km, 40 corners	1	498	1.76	4.88	100
+fundb	2	in an area of 3 km, 40 corners	16	4009	3.55	9.99	100
+fundb	2	within 500 m, rectangle first	1	378	2.42	5.30	3648
+fundb	2	within 500 m, rectangle first	16	2444	6.20	12.87	3648
+fundb	2	within 500 m, distance alone	1	490	1.85	4.83	3648
+fundb	2	within 500 m, distance alone	16	2909	5.15	11.63	3648
+fundb	2	the 10 nearest	1	273	2.90	24.50	1000
+fundb	2	the 10 nearest	16	1631	6.23	52.48	1000
+fundb	2	the 10 nearest of one kind	1	89	10.13	28.55	1000
+fundb	2	the 10 nearest of one kind	16	433	31.98	108.36	1000
+fundb	2	which areas have a point	1	114	8.57	11.88	207
+fundb	2	which areas have a point	16	1322	11.74	18.31	207
+fundb	2	places in 20 areas, join	1	48	20.24	33.13	1976
+fundb	2	places in 20 areas, join	16	278	55.94	97.52	1976
+fundb	2	a place by its key	1	1487	0.66	0.88	100
+fundb	2	a place by its key	16	18959	0.83	1.25	100
+fundb	2	move a place	1	350	2.27	5.92	0
+fundb	2	move a place	16	5571	2.53	14.84	0
+fundb	2	insert a place	1	419	2.17	8.37	0
+fundb	2	insert a place	16	6094	2.46	4.94	0
+mysql	1	load places, 16 threads		5307			
+mysql	1	load areas of 40 corners		5131			
+mysql	1	add the index again		4282			
+mysql	1	in a rectangle of 1 km	1	2080	0.32	2.21	4362
+mysql	1	in a rectangle of 1 km	16	18933	0.54	4.15	4362
+mysql	1	in an area of 3 km, 40 corners	1	173	3.03	32.78	100
+mysql	1	in an area of 3 km, 40 corners	16	2281	3.44	41.76	100
+mysql	1	within 500 m, rectangle first	1	1657	0.38	3.00	3381
+mysql	1	within 500 m, rectangle first	16	9608	0.91	9.61	3381
+mysql	1	within 500 m, distance alone	1	0	2228.80	2231.57	-29
+mysql	1	within 500 m, distance alone	16	1	18518.93	18911.12	-29
+mysql	1	the 10 nearest	1	0	3816.42	3853.45	-20
+mysql	1	the 10 nearest	16	0	36628.05	37278.13	-20
+mysql	1	the 10 nearest of one kind	1	2	402.15	412.34	-130
+mysql	1	the 10 nearest of one kind	16	8	1851.25	2048.73	-130
+mysql	1	which areas have a point	1	4579	0.17	0.76	207
+mysql	1	which areas have a point	16	49585	0.26	0.99	207
+mysql	1	places in 20 areas, join	1	9	111.39	228.27	-790
+mysql	1	places in 20 areas, join	16	121	128.42	254.24	-790
+mysql	1	a place by its key	1	14898	0.06	0.10	100
+mysql	1	a place by its key	16	106202	0.14	0.34	100
+mysql	1	move a place	1	902	0.82	2.44	0
+mysql	1	move a place	16	2678	2.05	44.24	0
+mysql	1	insert a place	1	929	0.76	1.28	0
+mysql	1	insert a place	16	2781	1.92	44.11	0
+mysql	2	in a rectangle of 1 km	1	1934	0.34	2.41	4537
+mysql	2	in a rectangle of 1 km	16	18124	0.57	4.31	4537
+mysql	2	in an area of 3 km, 40 corners	1	144	3.44	38.52	100
+mysql	2	in an area of 3 km, 40 corners	16	2184	3.69	45.42	100
+mysql	2	within 500 m, rectangle first	1	1614	0.40	2.88	3542
+mysql	2	within 500 m, rectangle first	16	9222	0.94	10.09	3542
+mysql	2	within 500 m, distance alone	1	0	2309.75	2330.62	-30
+mysql	2	within 500 m, distance alone	16	1	19630.68	19941.09	-30
+mysql	2	the 10 nearest	1	0	3935.05	4036.04	-20
+mysql	2	the 10 nearest	16	0	38672.39	39139.81	-20
+mysql	2	the 10 nearest of one kind	1	2	446.03	459.35	-120
+mysql	2	the 10 nearest of one kind	16	8	1942.45	2168.45	-120
+mysql	2	which areas have a point	1	4544	0.17	0.77	207
+mysql	2	which areas have a point	16	49358	0.26	1.01	207
+mysql	2	places in 20 areas, join	1	8	116.70	224.34	-730
+mysql	2	places in 20 areas, join	16	115	132.97	245.34	-730
+mysql	2	a place by its key	1	15165	0.06	0.09	100
+mysql	2	a place by its key	16	106400	0.14	0.35	100
+mysql	2	move a place	1	911	0.83	1.31	0
+mysql	2	move a place	16	2725	1.93	44.94	0
+mysql	2	insert a place	1	1003	0.75	1.18	0
+mysql	2	insert a place	16	2329	1.97	44.46	0
+mariadb	1	load places, 16 threads		145842			
+mariadb	1	load areas of 40 corners		43666			
+mariadb	1	add the index again		160948			
+mariadb	1	in a rectangle of 1 km	1	4805	0.16	0.72	4362
+mariadb	1	in a rectangle of 1 km	16	41572	0.29	1.41	4362
+mariadb	1	in an area of 3 km, 40 corners	1	597	0.86	9.86	100
+mariadb	1	in an area of 3 km, 40 corners	16	6774	1.25	13.57	100
+mariadb	1	within 500 m, rectangle first	1	4362	0.17	0.78	3381
+mariadb	1	within 500 m, rectangle first	16	38962	0.31	1.50	3381
+mariadb	1	within 500 m, distance alone	1	4	279.19	283.79	-543
+mariadb	1	within 500 m, distance alone	16	57	276.18	319.90	-543
+mariadb	1	the 10 nearest	1	2	450.29	459.65	-110
+mariadb	1	the 10 nearest	16	34	452.41	514.65	-110
+mariadb	1	the 10 nearest of one kind	1	5	203.47	208.27	-250
+mariadb	1	the 10 nearest of one kind	16	77	205.27	238.97	-250
+mariadb	1	which areas have a point	1	9098	0.10	0.23	207
+mariadb	1	which areas have a point	16	76363	0.19	0.49	207
+mariadb	1	places in 20 areas, join	1	0	2841.14	2849.77	-40
+mariadb	1	places in 20 areas, join	16	6	2834.16	2939.78	-40
+mariadb	1	a place by its key	1	14041	0.07	0.10	100
+mariadb	1	a place by its key	16	104036	0.14	0.35	100
+mariadb	1	move a place	1	1245	0.77	1.13	0
+mariadb	1	move a place	16	8323	1.88	3.13	0
+mariadb	1	insert a place	1	1366	0.70	1.06	0
+mariadb	1	insert a place	16	8811	1.80	3.12	0
+mariadb	2	in a rectangle of 1 km	1	4510	0.17	0.79	4818
+mariadb	2	in a rectangle of 1 km	16	33984	0.33	1.98	4818
+mariadb	2	in an area of 3 km, 40 corners	1	543	0.96	11.12	100
+mariadb	2	in an area of 3 km, 40 corners	16	5188	1.58	18.21	100
+mariadb	2	within 500 m, rectangle first	1	4088	0.19	0.85	3718
+mariadb	2	within 500 m, rectangle first	16	32447	0.35	2.01	3718
+mariadb	2	within 500 m, distance alone	1	3	316.67	325.68	-543
+mariadb	2	within 500 m, distance alone	16	50	312.53	375.98	-543
+mariadb	2	the 10 nearest	1	2	494.65	500.12	-110
+mariadb	2	the 10 nearest	16	27	562.02	922.71	-110
+mariadb	2	the 10 nearest of one kind	1	5	217.34	221.05	-240
+mariadb	2	the 10 nearest of one kind	16	69	225.90	267.00	-240
+mariadb	2	which areas have a point	1	8987	0.10	0.23	207
+mariadb	2	which areas have a point	16	76679	0.18	0.49	207
+mariadb	2	places in 20 areas, join	1	0	3128.37	3137.46	-40
+mariadb	2	places in 20 areas, join	16	5	3182.36	3359.28	-40
+mariadb	2	a place by its key	1	14122	0.07	0.10	100
+mariadb	2	a place by its key	16	104884	0.14	0.35	100

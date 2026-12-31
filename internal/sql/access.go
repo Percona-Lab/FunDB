@@ -86,10 +86,22 @@ func (s *Session) accessOf(c *store.Catalog, who identity) *rights {
 // definer returns the rights of a definer, whose account has to exist.
 func (s *Session) definer(c *store.Catalog, name string) (*rights, error) {
 	n := store.ParseAccountName(name)
-	if c.Account(n) == nil {
+	a := definerAccount(c, n)
+	if a == nil {
 		return nil, mysql.NewError(mysql.ER_NO_SUCH_USER, "The user specified as a definer ("+n.Quoted()+") does not exist")
 	}
-	return s.accessOf(c, identity{name: n}), nil
+	return s.accessOf(c, identity{name: a.Name}), nil
+}
+
+// definerAccount returns the account of a definer, or nil. Dumps of MySQL are full of
+// root@localhost, while the first account here is root@'%'. So a user at localhost without
+// an account of that name is the one at any host, as when that user logs in from there.
+func definerAccount(c *store.Catalog, n store.AccountName) *store.Account {
+	a := c.Account(n)
+	if a == nil && n.Host == "localhost" {
+		a = c.Account(store.AccountName{User: n.User, Host: "%"})
+	}
+	return a
 }
 
 func newAccess(c *store.Catalog, who identity, from string) *rights {
@@ -668,7 +680,10 @@ func (s *Session) mayDefine(definer string) error {
 	if err != nil {
 		return err
 	}
-	other := c.Account(n)
+	other := definerAccount(c, n)
+	if other != nil && other.Name == a.name {
+		return nil
+	}
 	if other == nil {
 		if err := a.needGlobal("SUPER or ALLOW_NONEXISTENT_DEFINER", store.Super, "ALLOW_NONEXISTENT_DEFINER"); err != nil {
 			return err

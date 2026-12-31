@@ -277,6 +277,7 @@ What the integration tests in `test` do:
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `xa_test.go`, `xastorage_test.go`, `xawatch_test.go` | XA transactions: sessions on three servers step by step, compared with MySQL; a coordinator (`test/coordinator`) that breaks off and recovers, with money in two databases; large ones with a failure at each step; definitions, branches, the binary log, sources that use XA. `scripts/xa-crash.sh` kills real processes |
+| `dump_test.go` | a dump of `mysqldump` with its default options, with views and triggers of `root@localhost`, and loading it again |
 | `javascript_test.go` | routines in JavaScript: accounts, `KILL`, limits of memory, all cores, transactions, branches, the binary log to servers with and without the language, `mysqldump`. What a session sees is in the scripts `testdata/percona/javascript.sql`, with the answers of Percona Server, and `testdata/fundb/javascript.sql`, with those of FunDB, which somebody has to read when they change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `events_test.go` | events on several servers: each execution once, servers that die, clocks that differ, tenants, replication from and to MySQL |
