@@ -215,7 +215,7 @@ error 4025
 > SELECT JSON_ARRAYAGG(n), JSON_OBJECTAGG(id,n) FROM jt WHERE id>10
   JSON_ARRAYAGG(n) | JSON_OBJECTAGG(id,n)
   NULL | NULL
-> SELECT id%2, JSON_ARRAYAGG(id ORDER BY id) FROM jt GROUP BY id%2
+> SELECT id%2, JSON_ARRAYAGG(id ORDER BY id) FROM jt GROUP BY id%2 ORDER BY 1
   id%2 | JSON_ARRAYAGG(id ORDER BY id)
   "0" | "[2]"
   "1" | "[1,3]"
@@ -227,8 +227,8 @@ error 1064
 > SELECT JSON_ARRAY(TRUE,FALSE,1=1,NOT 1,EXISTS(SELECT 1),1 AND 1, 5 IN (5), ISNULL(1), 1 XOR 1, 'a' LIKE 'a', IF(1,TRUE,FALSE), COALESCE(TRUE,1), 1 BETWEEN 0 AND 2)
   JSON_ARRAY(TRUE,FALSE,1=1,NOT 1,EXISTS(SELECT 1),1 AND 1, 5 IN (5), ISNULL(1), 1 XOR 1, 'a' LIKE 'a', IF(1,TRUE,FALSE), COALESCE(TRUE,1), 1 BETWEEN 0 AND 2)
   "[true, false, true, false, true, true, true, false, false, true, true, 1, true]"
-> SELECT JSON_ARRAY('é','😀','a/b','tab\t','nul\0x','\b\f\r', '\x1f', '<')
-  JSON_ARRAY('é','?','a/b','tab\t','nul\0x','\b\f\r', '\x1f', '<')
+> SELECT JSON_ARRAY('é','😀','a/b','tab\t','nul\0x','\b\f\r', '\x1f', '<') a
+  a
   "[\"é\", \"😀\", \"a/b\", \"tab\\t\", \"nul\\u0000x\", \"\\bf\\r\", \"x1f\", \"<\"]"
 > SELECT JSON_SET('{}','$.a',TRUE,'$.b',1.0,'$.c',DATE'2020-01-01','$.d',JSON_OBJECT('x',1),'$.e',NULL,'$.f',1=1)
   JSON_SET('{}','$.a',TRUE,'$.b',1.0,'$.c',DATE'2020-01-01','$.d',JSON_OBJECT('x',1),'$.e',NULL,'$.f',1=1)
@@ -260,7 +260,7 @@ error 1064
 > SELECT JSON_VALUE('{"a":"x"}','$.*'), JSON_VALUE('[1,2]','$[*]'), JSON_VALUE('[[1],2]','$[*]'), JSON_QUERY('[1,[2]]','$[*]'), JSON_VALUE('"a\\nb"','$'), JSON_VALUE('[]','$'), JSON_VALUE('1.50','$'),JSON_VALUE('false','$')
   JSON_VALUE('{"a":"x"}','$.*') | JSON_VALUE('[1,2]','$[*]') | JSON_VALUE('[[1],2]','$[*]') | JSON_QUERY('[1,[2]]','$[*]') | JSON_VALUE('"a\\nb"','$') | JSON_VALUE('[]','$') | JSON_VALUE('1.50','$') | JSON_VALUE('false','$')
   NULL | NULL | NULL | "[2]" | "a\nb" | NULL | "1.50" | "0"
-> SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE FROM information_schema.columns WHERE table_schema='gjson' AND table_name='jt' AND column_name='j'
+> SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='jt' AND column_name='j'
   COLUMN_NAME | COLUMN_TYPE | DATA_TYPE
   "j" | "longtext" | "longtext"
 > CREATE OR REPLACE TABLE jt2 AS SELECT JSON_EXTRACT(j,'$.n') a, JSON_ARRAY(1) b, JSON_VALUE(j,'$.s') c, JSON_LENGTH(j) d, JSON_VALID(j) e, JSON_TYPE(j) f, JSON_QUOTE('a') g, JSON_UNQUOTE(j) h, JSON_KEYS(j) i, JSON_ARRAYAGG(1) k, JSON_COMPACT(j) l, JSON_DEPTH(j) m, JSON_CONTAINS(j,'1') n, j o, JSON_OBJECTAGG(1,2) p, JSON_SEARCH(j,'one','a') q FROM jt
@@ -889,3 +889,28 @@ error 1064
 > SELECT * FROM JSON_TABLE(5,'$' COLUMNS(b JSON PATH '$')) t
   b
   "5"
+> CREATE OR REPLACE TABLE z1(j JSON, k JSON, l LONGTEXT CHECK(json_valid(l)))
+> ALTER TABLE z1 MODIFY j LONGTEXT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext DEFAULT NULL,\n  `k` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`k`)),\n  `l` longtext DEFAULT NULL CHECK (json_valid(`l`))\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> ALTER TABLE z1 MODIFY l VARCHAR(100)
+> ALTER TABLE z1 CHANGE k m TEXT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext DEFAULT NULL,\n  `m` text DEFAULT NULL,\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> INSERT INTO z1 VALUES('x','y','z')
+> ALTER TABLE z1 MODIFY j JSON
+error 4025
+> ALTER TABLE z1 MODIFY j JSON, MODIFY m INT CHECK (m>3)
+error 1292
+> DELETE FROM z1
+> ALTER TABLE z1 MODIFY j JSON, MODIFY m INT CHECK (m>3)
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `m` int(11) DEFAULT NULL CHECK (`m` > 3),\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> ALTER TABLE z1 MODIFY m INT
+> SHOW CREATE TABLE z1
+  Table | Create Table
+  "z1" | "CREATE TABLE `z1` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `m` int(11) DEFAULT NULL,\n  `l` varchar(100) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> DROP TABLE z1

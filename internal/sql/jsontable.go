@@ -258,6 +258,9 @@ func (c *jsonColumn) convert(v any) (store.Value, error) {
 	case store.Value:
 		in = x
 	}
+	if text, isText := v.(string); isText && (c.Type.IsInteger() || c.Type == store.YearType) && !entire(text, false) {
+		return store.Value{}, mysql.NewError(3156, "Invalid JSON value for CAST to INTEGER from column "+c.Name+" at row 1")
+	}
 	out, err := assign(c.Column, in, 1)
 	var my *mysql.MyError
 	if errors.As(err, &my) {

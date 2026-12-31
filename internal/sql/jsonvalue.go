@@ -318,9 +318,9 @@ func (o *valueOptions) returning(p *spParser, text string) {
 			c.Length = 10
 		}
 	case pmysql.TypeFloat:
-		c.Type, o.name = store.FloatType, "FLOAT"
+		c.Type, o.name, c.Length = store.FloatType, "FLOAT", 0 // rounded only by FLOAT(M,D)
 	case pmysql.TypeDouble:
-		c.Type, o.name = store.DoubleType, "DOUBLE"
+		c.Type, o.name, c.Length = store.DoubleType, "DOUBLE", 0
 	case pmysql.TypeDate:
 		c.Type, o.name = store.DateType, "DATE"
 	case pmysql.TypeDatetime:
@@ -522,7 +522,7 @@ func (s *scope) jsonValueCall(args []*expr, text string) (*expr, error) {
 	})
 	out.called = "json_value"
 	if t.kind == store.String {
-		return recollated(out, s.session.text), nil
+		return recollated(out, store.Binary), nil
 	}
 	return out, nil
 }

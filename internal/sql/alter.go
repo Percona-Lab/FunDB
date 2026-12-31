@@ -574,6 +574,9 @@ func (a *alteration) usePrimary(parts []keyPart) error {
 }
 
 func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.ColumnPosition) error {
+	if a.maria { // the CHECK of a column is a part of its definition there
+		a.checks = slices.DeleteFunc(a.checks, func(k *store.Check) bool { return strings.EqualFold(k.Column, c.Name) })
+	}
 	def, primary, unique, err := a.session.columnDef(col, a.design)
 	if err != nil {
 		return err

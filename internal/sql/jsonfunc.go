@@ -79,6 +79,9 @@ func (c *jsonCall) path(i int, wild bool) ([]jsonLeg, error) {
 // jsonFunction returns a function whose result is NULL if one of its first
 // strict arguments is.
 func jsonFunction(name string, low, high, strict int, t typ, f func(c *jsonCall) (store.Value, error)) function {
+	if t.kind == store.String {
+		t.coll = store.BinaryPad // so that a = 'A' is false for texts from documents
+	}
 	return function{low, high, func(args []*expr) *expr {
 		return applyIn(t, false, args, func(e *env, a []store.Value) (store.Value, error) {
 			for i, v := range a {

@@ -302,7 +302,11 @@ func textOf(args []*expr) typ {
 		if a.kind == store.Bytes {
 			return typ{kind: store.Bytes}
 		}
-		t.coll, t.firm, _ = mixed(t, a.typ)
+		from := a.typ
+		if a.kind == store.JSON {
+			from = typ{kind: store.String, coll: store.BinaryPad, firm: implicit}
+		}
+		t.coll, t.firm, _ = mixed(t, from)
 	}
 	return t
 }

@@ -991,6 +991,11 @@ func showCollect(text string) string {
 					comma-- // before _utf8mb4
 				}
 				if options, found := shownValue(toks[i-1].text); found {
+					for before := comma - 2; before > from && before >= comma-3; before-- {
+						if toks[before].text == "," {
+							cuts = append(cuts, cut{toks[before].at, toks[before+1].at, ", "}) // MySQL does so here
+						}
+					}
 					cuts = append(cuts, cut{toks[comma].at, t.at, " " + options})
 				}
 			}

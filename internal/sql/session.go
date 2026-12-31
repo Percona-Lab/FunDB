@@ -185,6 +185,9 @@ func (s *Session) userVar(name string) store.Value {
 }
 
 func (s *Session) setUserVar(name string, v store.Value) {
+	if v.K == store.JSON { // a variable has no such type
+		v = store.StringValue(v.String()).Collated(store.BinaryPad)
+	}
 	s.varMu.Lock()
 	defer s.varMu.Unlock()
 	name = strings.ToLower(name)

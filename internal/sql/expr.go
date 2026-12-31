@@ -1384,6 +1384,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 		r.typ = merge(v[1].typ, r.typ)
 		r.deps |= depsOf(v)
 	}
+	r.truth = r.truth && s.session.maria() // otherwise a number
 	r.eval = func(e *env) (store.Value, error) {
 		pick := otherwise
 		for _, a := range arms {
@@ -1614,7 +1615,7 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		}
 		coll, _, _ := mixed(args[0].typ, args[1].typ)
 		t := args[0].typ
-		t.notNull = false
+		t.notNull, t.truth = false, t.truth && s.session.maria()
 		if t.json == extractedDoc {
 			equal, err := comparison(opcode.EQ, args[0], args[1])
 			if err != nil {
@@ -1856,7 +1857,7 @@ func rounding(name string, x *expr, places int, digits *expr) (*expr, error) {
 // connected gives a text that is made of anything but texts the collation of
 // the connection.
 func (s *scope) connected(e *expr, args []*expr) *expr {
-	if e.kind != store.String || e.firm != pliable || e.coll == s.session.text || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
+	if e.kind != store.String || e.firm != pliable || e.coll == s.session.text || e.coll.ByCode() || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
 		return e
 	}
 	return recollated(e, s.session.text)
