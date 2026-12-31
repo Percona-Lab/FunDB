@@ -642,3 +642,22 @@ error 3047
 error 3047
 > SELECT TO_DATE('2','DL')
 error 3047
+> SET sql_mode=ORACLE
+> CREATE TABLE names (a VARCHAR(9))
+> INSERT INTO names VALUES ('abc'), ('é  '), (''), (NULL)
+> SELECT mariadb_schema.substr(a,0,1), substr(a,0,1), mariadb_schema.concat('a',a), 'a'||a, mariadb_schema.replace(a,a,''), replace(a,a,''), mariadb_schema.length(a), length(a) FROM names
+  mariadb_schema.substr(a,0,1) | substr(a,0,1) | mariadb_schema.concat('a',a) | 'a'||a | mariadb_schema.replace(a,a,'') | replace(a,a,'') | mariadb_schema.length(a) | length(a)
+  "" | "a" | "aabc" | "aabc" | "" | NULL | "3" | "3"
+  "" | "é" | "aé  " | "aé  " | "" | NULL | "4" | "3"
+  "" | NULL | "a" | "a" | "" | "" | "0" | "0"
+  NULL | NULL | NULL | "a" | NULL | NULL | NULL | NULL
+> CREATE VIEW named AS SELECT mariadb_schema.substr(a,0,1) a, substr(a,0,1) b, mariadb_schema.concat('a',a) c, 'a'||a d, mariadb_schema.replace(a,a,'') e, replace(a,a,'') f, mariadb_schema.length(a) g, length(a) h, mariadb_schema.trim(LEADING 'x' FROM a) i, trim(LEADING 'x' FROM a) j FROM names
+> SELECT * FROM named
+  a | b | c | d | e | f | g | h | i | j
+  "" | "a" | "aabc" | "aabc" | "" | NULL | "3" | "3" | "abc" | "abc"
+  "" | "é" | "aé  " | "aé  " | "" | NULL | "4" | "3" | "é  " | "é  "
+  "" | NULL | "a" | "a" | "" | "" | "0" | "0" | "" | NULL
+  NULL | NULL | NULL | "a" | NULL | NULL | NULL | NULL | NULL | NULL
+> SHOW CREATE VIEW named
+  View | Create View | character_set_client | collation_connection
+  "named" | "CREATE VIEW \"named\" AS select mariadb_schema.substr(\"names\".\"a\",0,1) AS \"a\",substr(\"names\".\"a\",0,1) AS \"b\",mariadb_schema.concat('a',\"names\".\"a\") AS \"c\",concat('a',\"names\".\"a\") AS \"d\",mariadb_schema.replace(\"names\".\"a\",\"names\".\"a\",'') AS \"e\",replace(\"names\".\"a\",\"names\".\"a\",'') AS \"f\",octet_length(\"names\".\"a\") AS \"g\",char_length(\"names\".\"a\") AS \"h\",mariadb_schema.trim(leading 'x' from \"names\".\"a\") AS \"i\",trim(leading 'x' from \"names\".\"a\") AS \"j\" from \"names\"" | "utf8mb4" | "utf8mb4_uca1400_ai_ci"

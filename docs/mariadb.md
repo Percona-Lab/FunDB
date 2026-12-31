@@ -226,7 +226,7 @@ END;
 | Cursors | with parameters, `REF CURSOR`, `SYS_REFCURSOR`, `OPEN c FOR`, `%FOUND`, `%NOTFOUND`, `%ISOPEN`, `%ROWCOUNT` |
 | Dynamic SQL | `EXECUTE IMMEDIATE ... USING [OUT] x`, `:name` as a placeholder |
 | Types | `VARCHAR2`, `NUMBER`, `RAW`, `CLOB`; `DATE` has a time |
-| Queries | `||` that ignores NULL, `ROWNUM`, `a.x = b.x(+)`, `MINUS`, `s.NEXTVAL`, `s.CURRVAL`, `SELECT UNIQUE`, `DELETE t`, subqueries in `FROM` without a name |
+| Queries | `||` that ignores NULL, `ROWNUM`, `a.x = b.x(+)`, `MINUS`, `s.NEXTVAL`, `s.CURRVAL`, `SELECT UNIQUE`, subqueries in `FROM` without a name |
 | Functions | `DECODE`, `TRUNC`, `TO_DATE`, `TO_NUMBER`, `MONTHS_BETWEEN`, `SYS_GUID`, `SUBSTR`, `TRIM`, `LPAD`, `REPLACE` and others that return NULL instead of an empty text |
 
 `EMPTY_STRING_IS_NULL` and `SIMULTANEOUS_ASSIGNMENT`, which `ORACLE` includes, are `sql_mode`s of their own. `oracle_schema.substr(...)` and `mariadb_schema.substr(...)` choose a function in any mode.
