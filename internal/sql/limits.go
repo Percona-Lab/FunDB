@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -104,10 +105,12 @@ func (s *Session) Busy() time.Duration {
 
 // limited stops a SELECT after max_execution_time, and any statement after
 // max_statement_time.
-func (s *Session) limited(isSelect bool) (cancel func()) {
+func (s *Session) limited(isSelect bool, node ast.StmtNode) (cancel func()) {
 	var limit time.Duration
 	if isSelect {
-		if ms, err := s.number("max_execution_time"); err == nil {
+		if ms, hinted := executionTime(node); hinted {
+			limit = time.Duration(ms) * time.Millisecond
+		} else if ms, err := s.number("max_execution_time"); err == nil {
 			limit = time.Duration(ms) * time.Millisecond
 		}
 	}
@@ -124,6 +127,34 @@ func (s *Session) limited(isSelect bool) (cancel func()) {
 		i.stop(errTimeUp)
 	})
 	return func() { t.Stop() }
+}
+
+// executionTime returns what the hint MAX_EXECUTION_TIME says, which counts
+// instead of the variable. It has to be in the first SELECT of a statement.
+func executionTime(node ast.StmtNode) (ms uint64, hinted bool) {
+	for {
+		switch n := node.(type) {
+		case *ast.SelectStmt:
+			for _, h := range n.TableHints {
+				if h.HintName.L == "max_execution_time" {
+					ms, ok := h.HintData.(uint64)
+					return min(ms, math.MaxUint32), ok
+				}
+			}
+			return 0, false
+		case *ast.SetOprStmt:
+			if n.SelectList == nil || len(n.SelectList.Selects) == 0 {
+				return 0, false
+			}
+			first, ok := n.SelectList.Selects[0].(ast.StmtNode)
+			if !ok {
+				return 0, false
+			}
+			node = first
+		default:
+			return 0, false
+		}
+	}
 }
 
 var errTimeUp = mysql.NewError(3024, "Query execution was interrupted, maximum statement execution time exceeded")

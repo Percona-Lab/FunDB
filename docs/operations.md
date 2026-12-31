@@ -203,7 +203,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `innodb_lock_wait_timeout` | seconds to wait for a row lock, 50 by default |
 | `fundb_compatibility` | global, for all servers and lasting: the [compatibility mode](compatibility.md) |
 | `fundb_lock_mode` | `PESSIMISTIC` (default), `LOCAL` or `OPTIMISTIC`: which transactions a statement waits for, see [row locks](#row-locks) |
-| `max_execution_time` | milliseconds until a `SELECT` is ended |
+| `max_execution_time` | milliseconds until a `SELECT` is ended; the hint `/*+ MAX_EXECUTION_TIME(n) */` sets it for one statement |
 | `slow_query_log`, `long_query_time` | log statements that take longer than so many seconds, see [below](#slow-statements). `Slow_queries` counts them in any case |
 | `fundb_bulk_load` | commits a transaction in parts when it gets near FoundationDB's limits, see [below](#loading-data) |
 | `fundb_load_commit` | when `LOAD DATA` commits: `OFF` (default) for once at the end, see [LOAD DATA](#load-data) |

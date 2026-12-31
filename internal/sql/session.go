@@ -608,7 +608,7 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 	if isDML(st.node) {
 		if s.inner == nil {
 			_, isInsert := st.node.(*ast.InsertStmt)
-			defer s.limited(!isInsert && !st.changes())()
+			defer s.limited(!isInsert && !st.changes(), st.node)()
 		}
 		if st.export != nil {
 			return s.exportDML(st, args)
