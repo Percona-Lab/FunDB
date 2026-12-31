@@ -1094,6 +1094,9 @@ func (s *Session) partitionRows(tables []*store.Table) *listing {
 					if text := partitionValuesText(part, s.maria()); text != "" {
 						values = text
 					}
+					if expr == "" && !s.maria() { // KEY ()
+						expr = nil
+					}
 					comment = part.Comment
 					if s.maria() {
 						group = "default"

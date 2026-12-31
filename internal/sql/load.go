@@ -2,6 +2,7 @@ package sql
 
 import (
 	"cmp"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -67,8 +68,29 @@ type loadSet struct {
 
 // loadCuts changes the parts of LOAD DATA that the parser does not know.
 func loadCuts(t tokens) (cuts []cut, err error) {
+	partitions := ""
 	for i := range t.list {
 		switch {
+		case t.at(i, "INTO", "TABLE"):
+			if i += 3; t.at(i, ".") {
+				i += 2
+			}
+			if !t.at(i, "PARTITION", "(") {
+				continue
+			}
+			last := t.closing(i + 1)
+			if last >= len(t.list) {
+				return nil, syntaxError(t.text[t.start(i):])
+			}
+			var names []string
+			for j := i + 2; j <= last; j += 2 {
+				if j == last || !t.at(j+1, ",") && j+1 != last {
+					return nil, syntaxError(t.text[t.start(j):])
+				}
+				names = append(names, hex.EncodeToString([]byte(t.list[j].name())))
+			}
+			partitions = loadOption + "partitions='" + strings.Join(names, ",") + "'"
+			cuts = append(cuts, cut{t.start(i), t.after(last), ""})
 		case i == 2 && t.at(i, "CONCURRENT"):
 			cuts = append(cuts, cut{t.start(i), t.after(i), ""})
 		case t.at(i, "IGNORE") && t.isCount(i+1) && t.at(i+2, "ROWS"):
@@ -79,8 +101,18 @@ func loadCuts(t tokens) (cuts []cut, err error) {
 				return nil, err
 			}
 			text := " WITH " + loadOption + "rows=" + strconv.Itoa(p.rows) + ", " + loadOption + "micros=" + strconv.FormatInt(p.seconds.Microseconds(), 10)
+			if partitions != "" {
+				text += ", " + partitions
+			}
 			return append(cuts, cut{t.start(i), len(t.text), text}), nil
 		}
+	}
+	if partitions != "" {
+		end := len(t.list)
+		for end > 0 && t.at(end-1, ";") {
+			end--
+		}
+		cuts = append(cuts, cut{t.after(end - 1), len(t.text), " WITH " + partitions})
 	}
 	return cuts, nil
 }
@@ -140,8 +172,27 @@ func (s *Session) loadPartsOf(text string) (loadParts, error) {
 	return parseLoadParts(t, 0)
 }
 
+// loadOptions returns the options of the statement and the partitions that it names, which
+// loadCuts has put there.
+func loadOptions(x *ast.LoadDataStmt) (options []*ast.LoadDataOpt, partitions []ast.CIStr) {
+	for _, o := range x.Options {
+		v, isValue := o.Value.(*driver.ValueExpr)
+		if o.Name != loadOption+"partitions" || !isValue {
+			options = append(options, o)
+			continue
+		}
+		for _, n := range strings.Split(v.GetString(), ",") {
+			if name, err := hex.DecodeString(n); err == nil {
+				partitions = append(partitions, ast.NewCIStr(string(name)))
+			}
+		}
+	}
+	return options, partitions
+}
+
 func (s *Session) partsFor(x *ast.LoadDataStmt) (loadParts, error) {
-	if len(x.Options) == 0 {
+	options, _ := loadOptions(x)
+	if len(options) == 0 {
 		v, err := s.systemVar(loadCommit, false)
 		if err != nil {
 			return loadParts{}, err
@@ -153,7 +204,7 @@ func (s *Session) partsFor(x *ast.LoadDataStmt) (loadParts, error) {
 		return p, err
 	}
 	p := loadParts{split: true}
-	for _, o := range x.Options {
+	for _, o := range options {
 		v, isValue := o.Value.(*driver.ValueExpr)
 		if !strings.HasPrefix(o.Name, loadOption) || !isValue {
 			return p, syntaxError("WITH " + o.Name)
@@ -323,7 +374,7 @@ func (s *Session) loadData(x *ast.LoadDataStmt) (*mysql.Result, error) {
 		return nil, err
 	}
 	if s.txn != nil && !s.bulkLoad {
-		if len(x.Options) > 0 {
+		if options, _ := loadOptions(x); len(options) > 0 {
 			return nil, mysql.NewError(1179, "You are not allowed to execute LOAD DATA with COMMIT EVERY in a transaction")
 		}
 		parts.split = false // the transaction belongs to the client
@@ -335,6 +386,7 @@ func (s *Session) loadData(x *ast.LoadDataStmt) (*mysql.Result, error) {
 	local := x.FileLocRef == ast.FileLocClient
 	insert := &ast.InsertStmt{Table: &ast.TableRefsClause{TableRefs: &ast.Join{Left: &ast.TableSource{Source: x.Table}}},
 		IsReplace: x.OnDuplicate == ast.OnDuplicateKeyHandlingReplace, IgnoreErr: x.OnDuplicate == ast.OnDuplicateKeyHandlingIgnore || local && x.OnDuplicate != ast.OnDuplicateKeyHandlingReplace}
+	_, insert.PartitionNames = loadOptions(x)
 	named := func(n *ast.ColumnName) bool {
 		return slices.ContainsFunc(insert.Columns, func(o *ast.ColumnName) bool { return o.Name.L == n.Name.L })
 	}

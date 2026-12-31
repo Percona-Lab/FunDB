@@ -513,7 +513,7 @@ func (s *Session) rights() (*rights, error) {
 // do not depend on what it does in detail.
 func (s *Session) authorize(n ast.StmtNode) error {
 	switch n.(type) {
-	case ast.DDLNode, *ast.FlushStmt:
+	case ast.DDLNode, *ast.FlushStmt, *ast.AnalyzeTableStmt:
 	default:
 		return nil // the statement itself knows, or needs none
 	}

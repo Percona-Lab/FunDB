@@ -263,6 +263,9 @@ func TestReplicaOfMySQL(t *testing.T) {
 			} {
 				exec(t, my, q)
 			}
+			for _, q := range dividedStatements {
+				exec(t, my, q)
+			}
 			begin := time.Now()
 			caughtUp(t, my, fun, schema)
 			t.Log("caught up in", time.Since(begin))
@@ -292,7 +295,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 			if now := statusOf(t, fun, "Replicating_Server"); now == before {
 				t.Errorf("still %s", now)
 			}
-			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large"} {
+			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large", "divided", "hashed", "listed", "later_divided"} {
 				if _, bad, err := c.db.CheckTable(schema, n); err != nil || len(bad) > 0 {
 					t.Errorf("%s: %v %v", n, err, bad)
 				}
