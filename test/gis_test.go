@@ -509,3 +509,38 @@ func TestSpatialBuild(t *testing.T) {
 		})
 	}
 }
+
+// TestSpatialSystemRights checks who may define reference systems.
+func TestSpatialSystemRights(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "DROP USER IF EXISTS surveyor")
+	exec(t, c, "CREATE USER surveyor IDENTIFIED BY 'x'")
+	defer exec(t, c, "DROP USER surveyor")
+	u, err := sql.Open("mysql", "surveyor:x@tcp("+addr+")/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	const create = `CREATE SPATIAL REFERENCE SYSTEM 990001 NAME 'of the test' DEFINITION 'GEOGCS["x",DATUM["d",SPHEROID["s",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'`
+	fails(t, u, 6427, create)
+	exec(t, c, "GRANT CREATE_SPATIAL_REFERENCE_SYSTEM ON *.* TO surveyor")
+	exec(t, u, create)
+	want(t, c, []string{"990001"}, "SELECT SRS_ID FROM information_schema.ST_SPATIAL_REFERENCE_SYSTEMS WHERE SRS_NAME = 'of the test'")
+	exec(t, u, "DROP SPATIAL REFERENCE SYSTEM 990001")
+	exec(t, c, "REVOKE CREATE_SPATIAL_REFERENCE_SYSTEM ON *.* FROM surveyor")
+	fails(t, u, 6427, "DROP SPATIAL REFERENCE SYSTEM IF EXISTS 990001")
+}
+
+// TestSpatialRoutines uses shapes as parameters, variables and results of routines, and in triggers.
+func TestSpatialRoutines(t *testing.T) {
+	c := open(t, true)
+	exec(t, c, "CREATE TABLE a (id INT PRIMARY KEY, p POINT NOT NULL, g GEOMETRY, SPATIAL KEY (p))")
+	exec(t, c, "CREATE TRIGGER tr BEFORE INSERT ON a FOR EACH ROW BEGIN IF NEW.g IS NULL THEN SET NEW.g = ST_GeomFromText('LINESTRING(0 0,2 6)'); END IF; END")
+	exec(t, c, "CREATE PROCEDURE near(IN x DOUBLE, IN y DOUBLE, IN r DOUBLE) BEGIN DECLARE c POINT; SET c = POINT(x, y); SELECT id, ST_Distance(p, c) AS d FROM a WHERE ST_Distance(p, c) < r ORDER BY d; END")
+	exec(t, c, "CREATE FUNCTION centre(g GEOMETRY) RETURNS POINT DETERMINISTIC BEGIN DECLARE e GEOMETRY; SET e = ST_Envelope(g); RETURN ST_Centroid(e); END")
+	exec(t, c, "INSERT INTO a VALUES (1, POINT(1.25, -2.5), NULL), (2, POINT(3, 4), ST_GeomFromText('LINESTRING(0 0,1 1)')), (3, POINT(90, 9), NULL)")
+	want(t, c, []string{"1|3.5089172119045497", "2|3.605551275463989"}, "CALL near(1, 1, 6)")
+	want(t, c, []string{"1|POINT(1 3)", "2|POINT(0.5 0.5)", "3|POINT(1 3)"}, "SELECT id, ST_AsText(centre(g)) FROM a ORDER BY id")
+	exec(t, c, "CREATE VIEW v AS SELECT id, ST_X(p) AS x, centre(g) AS m FROM a")
+	want(t, c, []string{"3|90|3"}, "SELECT id, x, ST_Y(m) FROM v WHERE x > 50")
+}

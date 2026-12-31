@@ -180,7 +180,7 @@ func limitAzimuth(azi, a, da float64) float64 {
 // Distance returns the distance between two points.
 func (s *Space) Distance(a, b Point) float64 {
 	if !s.Geographic {
-		return math.Hypot(a.X-b.X, a.Y-b.Y)
+		return length(a.X-b.X, a.Y-b.Y)
 	}
 	d, _, _ := s.andoyer(a.X*s.Unit, a.Y*s.Unit, b.X*s.Unit, b.Y*s.Unit, false)
 	return d

@@ -100,6 +100,9 @@ func rowsOf(t *testing.T, q querier, query string) string {
 
 const longRows = 3000
 
+// pointAt2 is POINT(2, 2) without a reference system, as it is stored.
+const pointAt2 = "\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00\x40"
+
 // accounts makes a table in which writers move amounts about.
 func accounts(t *testing.T, c *sql.DB) {
 	t.Helper()
@@ -221,7 +224,7 @@ func TestLongReads(t *testing.T) {
 		exec(t, s, "SAVEPOINT before")
 		exec(t, s, "INSERT INTO a VALUES (-5, 7, 0, 'own', 'word3 own', POINT(2, 2))")
 		exec(t, s, "UPDATE a SET k = 8 WHERE id = -5")
-		if got := rowsOf(t, s, "SELECT * FROM a ORDER BY id"); got != "-5|8|0|own|word3 own|\n"+want[0] {
+		if got := rowsOf(t, s, "SELECT * FROM a ORDER BY id"); got != "-5|8|0|own|word3 own|"+pointAt2+"|\n"+want[0] {
 			t.Error("own rows are not right")
 		}
 		if got := rowsOf(t, s, "SELECT id, k FROM a FORCE INDEX (k) WHERE k = 8 AND id < 0"); got != "-5|8|\n" {

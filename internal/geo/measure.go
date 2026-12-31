@@ -91,7 +91,7 @@ func Centroid(g *Geometry) (Point, bool) {
 	line := func(list []Point) {
 		for i := 1; i < len(list); i++ {
 			p, q := rel(list[i-1]), rel(list[i])
-			add(Point{(p.X + q.X) / 2, (p.Y + q.Y) / 2}, math.Hypot(p.X-q.X, p.Y-q.Y))
+			add(Point{(p.X + q.X) / 2, (p.Y + q.Y) / 2}, length(p.X-q.X, p.Y-q.Y))
 		}
 	}
 	g.Leaves(func(l Geometry) {
@@ -210,14 +210,14 @@ func segmentDistance(p, a, b Point) float64 {
 	px, py := p.X-a.X, p.Y-a.Y
 	c1 := px*dx + py*dy
 	if c1 <= 0 {
-		return math.Hypot(px, py)
+		return length(px, py)
 	}
 	c2 := dx*dx + dy*dy
 	if c2 <= c1 {
-		return math.Hypot(p.X-b.X, p.Y-b.Y)
+		return length(p.X-b.X, p.Y-b.Y)
 	}
 	t := c1 / c2
-	return math.Hypot(p.X-(a.X+t*dx), p.Y-(a.Y+t*dy))
+	return length(p.X-(a.X+t*dx), p.Y-(a.Y+t*dy))
 }
 
 // squareDistance returns the square of the distance of p from the segment a-b.
@@ -321,7 +321,7 @@ func simplifyRing(ring []Point, limit float64, outer bool) []Point {
 	want := sign(planeRing(r))
 	around := 0.0
 	for i := range n {
-		around += math.Hypot(r[i+1].X-r[i].X, r[i+1].Y-r[i].Y)
+		around += length(r[i+1].X-r[i].X, r[i+1].Y-r[i].Y)
 	}
 	at := 0
 	tried := map[int]bool{}
@@ -439,4 +439,12 @@ func (s *Space) between(a, b Point, d, length float64) Point {
 	exact, azi, _ := s.inverse(a, b)
 	p, _ := s.direct(a, azi, exact*(d/length))
 	return p
+}
+
+// length is the length of the vector (x, y), calculated as in MySQL and MariaDB; math.Hypot can differ in the last digit.
+func length(x, y float64) float64 {
+	if s := x*x + y*y; s > 1e-280 && s < 1e300 {
+		return math.Sqrt(s)
+	}
+	return math.Hypot(x, y)
 }
