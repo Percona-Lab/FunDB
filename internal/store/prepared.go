@@ -868,8 +868,10 @@ func (f *finishing) replay(t *Txn, c *Catalog) error {
 		tables[i] = tab
 		t.use(tab)
 		parts[part{kind: 'r', table: tab.ID}], parts[part{kind: 'b', table: tab.ID}] = true, true
+		for _, id := range tab.indexIDs() {
+			parts[part{kind: 'i', table: tab.ID, index: id}] = true
+		}
 		for _, ix := range tab.everyIndex() {
-			parts[part{kind: 'i', table: tab.ID, index: ix.ID}] = true
 			if ix.Vector != nil && ix.built() {
 				t.places(tab)
 			}

@@ -506,7 +506,12 @@ func (d *DB) AlterTable(schema, name string, fn func(*Table) (*Change, error)) e
 		if err := t.freeOfPrepared(c, cur); err != nil {
 			return err
 		}
-		ch, err := fn(cur)
+		from := cur
+		if d.IsBranch() { // the instance may add something with the same id
+			own := *cur
+			own.NextIndexID, from = max(cur.NextIndexID, branchIndexes), &own
+		}
+		ch, err := fn(from)
 		if err != nil {
 			return err
 		}

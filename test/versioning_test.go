@@ -403,6 +403,31 @@ func TestVersionsInBranches(t *testing.T) {
 	want(t, op, []string{"1|10", "1|100", "2|2"}, all)
 	exec(t, dev, "SET system_versioning_alter_history = KEEP")
 	checkAll(t, branchDB(t, system, "dev"), "d")
+
+	// The two get different things with the same id.
+	exec(t, op, "CREATE SNAPSHOT s2")
+	exec(t, op, "CREATE TABLE d.v (id INT PRIMARY KEY, n INT)")
+	exec(t, op, "INSERT INTO d.v VALUES (1, 1), (2, 2)")
+	exec(t, op, "CREATE SNAPSHOT s3")
+	port = freePort(t)
+	exec(t, op, fmt.Sprintf("CREATE BRANCH two FROM SNAPSHOT s3 PORT %d ADMIN 'ann' IDENTIFIED BY 'one'", port))
+	two := tenant(t, "127.0.0.1", port, "ann:one", "d")
+	exec(t, op, "ALTER TABLE d.v ADD KEY (n)")
+	exec(t, op, "UPDATE d.v SET n = n + 5")
+	exec(t, two, "ALTER TABLE v ADD SYSTEM VERSIONING")
+	want(t, two, []string{"2"}, "SELECT COUNT(*) FROM v FOR SYSTEM_TIME ALL")
+	exec(t, two, "UPDATE v SET n = n + 1")
+	exec(t, op, "ALTER TABLE d.v ADD SYSTEM VERSIONING")
+	exec(t, op, "DELETE FROM d.v WHERE id = 1")
+	want(t, two, []string{"1|1", "1|2", "2|2", "2|3"}, "SELECT id, n FROM v FOR SYSTEM_TIME ALL ORDER BY id, n")
+	want(t, op, []string{"1|6", "2|7"}, "SELECT id, n FROM d.v FOR SYSTEM_TIME ALL ORDER BY id, n")
+
+	// The past rows go with a branch that becomes independent.
+	exec(t, two, "DELETE FROM t WHERE id = 1")
+	past := rows(t, two, all)
+	promote(t, op, "two")
+	want(t, two, past, all)
+	want(t, two, []string{"1|1", "1|2", "2|2", "2|3"}, "SELECT id, n FROM v FOR SYSTEM_TIME ALL ORDER BY id, n")
 	checkAll(t, system, "d")
 }
 

@@ -86,9 +86,9 @@ func (d *DB) units(c *Catalog, below int64) (list []unit) {
 				for _, k := range [][]byte{d.ks.big(id), d.ks.counts(id), d.ks.rows(id)} {
 					prefix(id, 0, k)
 				}
-				for _, x := range t.everyIndex() {
-					if x.ID < branchIndexes {
-						prefix(id, x.ID, d.ks.index(id, x.ID))
+				for _, x := range t.indexIDs() {
+					if x < branchIndexes {
+						prefix(id, x, d.ks.index(id, x))
 					}
 				}
 			}
@@ -122,7 +122,7 @@ func (u *unit) in(c *Catalog) bool {
 	for _, s := range c.Schemas {
 		for _, t := range s.Tables {
 			if t.ID == u.tab || t.Rewrite != nil && t.Rewrite.ID == u.tab {
-				return u.index == 0 || slices.ContainsFunc(t.everyIndex(), func(x *Index) bool { return x.ID == u.index })
+				return u.index == 0 || slices.Contains(t.indexIDs(), u.index)
 			}
 		}
 	}

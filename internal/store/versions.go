@@ -168,6 +168,14 @@ func (t *Table) pastParts() (ids []int64) {
 	return ids
 }
 
+// indexIDs lists the ids of all indexes and what is stored like one.
+func (t *Table) indexIDs() (ids []int64) {
+	for _, ix := range t.everyIndex() {
+		ids = append(ids, ix.ID)
+	}
+	return append(ids, t.pastParts()...)
+}
+
 // clearPast removes what def, the new definition of cur, does not have any more.
 func (t *Txn) clearPast(cur, def *Table) {
 	kept := def.pastParts()
