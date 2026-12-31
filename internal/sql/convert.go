@@ -176,6 +176,9 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 
 // fromDocument returns what a document is for a column of another type.
 func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) {
+	if c.Type == store.BitType { // the bytes of its text
+		return store.StringValue(v.String()), nil
+	}
 	doc, err := jsonOf(v)
 	if err != nil {
 		return v, err
@@ -194,7 +197,7 @@ func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) 
 			name = "DATETIME/TIMESTAMP"
 		}
 		doc = nil
-	case c.Type != store.YearType && c.Type != store.BitType && !c.Type.IsInteger():
+	case c.Type != store.YearType && !c.Type.IsInteger():
 		return v, nil
 	}
 	switch d := doc.(type) {
@@ -212,6 +215,9 @@ func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) 
 
 // looksLikeTime tells whether s begins with a date, or with a time of day where that is enough.
 func looksLikeTime(s string, clock bool) bool {
+	if clock && (!strings.Contains(s, ":") || strings.Contains(s, "T")) {
+		return false
+	}
 	if _, _, ok := store.ParseLooseDatetime(s, 6, false); ok || !clock {
 		return ok
 	}

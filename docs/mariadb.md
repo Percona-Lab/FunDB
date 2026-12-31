@@ -292,12 +292,14 @@ Differences from MariaDB:
 | `JSON_EXISTS(doc, path)`, `JSON_QUERY(doc, path)` | whether there is something; the object or array there |
 | `JSON_EQUALS(a, b)` | whether two documents say the same |
 | `JSON_COMPACT(doc)`, `JSON_LOOSE(doc)`, `JSON_DETAILED(doc)` | written without spaces, with some, on several lines |
+| `JSON_NORMALIZE(doc)`, `JSON_ARRAY_INTERSECT(a, b)`, `JSON_OBJECT_TO_ARRAY(doc)`, `JSON_OBJECT_FILTER_KEYS(doc, keys)`, `JSON_KEY_VALUE(doc, path)` | a form to compare; what is in both arrays; the keys and values as arrays; only these keys; keys and values as objects. In the mode `mariadb` |
+| `doc IS JSON`, `IS NOT JSON OBJECT`, `IS JSON WITH UNIQUE KEYS` | whether a text is a document of that kind |
 | `UUID_v4()`, `UUID_v7()` | see above |
 | `GeomFromText`, `AsText`, `ST_Relate` and the other [spatial functions of MariaDB](spatial.md#what-the-mode-changes) | in the mode `mariadb` |
 | `VEC_DISTANCE_EUCLIDEAN(a, b)`, `VEC_DISTANCE_COSINE(a, b)`, `VEC_FromText(s)`, `VEC_ToText(v)` | for [vector search](architecture.md#vector-search), as is `VECTOR INDEX (v) DISTANCE=cosine` in `CREATE TABLE` |
 
 In the MySQL modes JSON is written the way MySQL does it: `JSON_DETAILED` gives the
-same as `JSON_PRETTY`.
+same as `JSON_PRETTY`. [What else depends on the mode](compatibility.md#json).
 
 ## HammerDB
 

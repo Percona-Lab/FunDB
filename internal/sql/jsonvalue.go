@@ -117,13 +117,10 @@ func scalarOf(e *expr, name string, isTime bool) *expr {
 		}
 		s, isString := doc.(string)
 		if isTime {
-			ok := isString
-			if ok && name == "TIME" {
-				_, _, ok = store.ParseTime(s, 6)
-			} else if ok {
-				_, _, ok = store.ParseLooseDatetime(s, 6, false)
-			}
-			if !ok {
+			if !isString || !looksLikeTime(s, name == "TIME") {
+				if name == "DATETIME" {
+					return store.Value{}, x.noJSONFor("DATETIME/TIMESTAMP", e)
+				}
 				return store.Value{}, x.noJSONFor(name, e)
 			}
 			return store.StringValue(s), nil
@@ -403,7 +400,7 @@ func (o *valueOptions) convert(doc any) (store.Value, bool) {
 	case jsonRank(doc) == 3 || jsonRank(doc) == 4:
 		return none, false
 	case c.Type == store.TimeType:
-		if !isString {
+		if !isString || !looksLikeTime(s, true) {
 			return none, false
 		}
 		if d, rest, ok := store.ParseLooseDatetime(s, c.Scale, false); ok && strings.TrimSpace(rest) == "" && strings.ContainsAny(s, "- ") && s[0] != '-' {

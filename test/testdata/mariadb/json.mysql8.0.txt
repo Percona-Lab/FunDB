@@ -857,3 +857,220 @@ error 1146
 error 1146
 > DROP TABLE z1
 error 1051
+> SELECT JSON_SCHEMA_VALID('{"MaxLength":1}','"abc"'),JSON_SCHEMA_VALID('{"TYPE":"string"}','1')
+  JSON_SCHEMA_VALID('{"MaxLength":1}','"abc"') | JSON_SCHEMA_VALID('{"TYPE":"string"}','1')
+  "1" | "1"
+> CREATE TABLE t14 (a JSON, b TEXT CHECK (b IS JSON), c INT GENERATED ALWAYS AS (b IS NOT JSON OBJECT WITH UNIQUE KEYS))
+error 1064
+> SHOW CREATE TABLE t14
+error 1146
+> INSERT INTO t14 (b) VALUES ('x')
+error 1146
+> INSERT INTO t14 (b) VALUES ('{}')
+error 1146
+> SELECT * FROM t14
+error 1146
+> CREATE VIEW v14 AS SELECT a IS JSON VALUE x, b IS JSON SCALAR y, b IS NOT JSON ARRAY WITHOUT UNIQUE KEYS z FROM t14 WHERE b IS JSON
+error 1064
+> SHOW CREATE VIEW v14
+error 1146
+> SELECT * FROM v14
+error 1146
+> DROP VIEW v14; DROP TABLE t14
+error 1064
+> SELECT '{"a":{"b":1,"b":2}}' IS JSON WITH UNIQUE KEYS a, '[{"b":1,"b":2}]' IS JSON ARRAY WITH UNIQUE KEYS b, ' {} ' IS JSON OBJECT c, 'null' IS JSON SCALAR d
+error 1064
+> SELECT DATE'2020-01-01' IS JSON, x'31' IS JSON, 1 IS JSON FOO
+error 1064
+> SELECT 1 json, 1 IS NULL json
+  json | json
+  "1" | "0"
+> SELECT '1' IS JSON VALUE
+error 1064
+> SELECT JSON_SCHEMA_VALID('{"propertyNames":{"pattern":"^I_"}}','{"b":1}')
+  JSON_SCHEMA_VALID('{"propertyNames":{"pattern":"^I_"}}','{"b":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"PropertyNames":{"pattern":"^I_"}}','{"b":1}')
+  JSON_SCHEMA_VALID('{"PropertyNames":{"pattern":"^I_"}}','{"b":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"dependentSchemas":{"a":{"required":["c"]}}}','{"a":1}')
+  JSON_SCHEMA_VALID('{"dependentSchemas":{"a":{"required":["c"]}}}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"dependentSchemas":{"a":{"properties":{"b":{"type":"string"}}}}}','{"a":1,"b":2}')
+  JSON_SCHEMA_VALID('{"dependentSchemas":{"a":{"properties":{"b":{"type":"string"}}}}}','{"a":1,"b":2}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"unevaluatedProperties":false}','{"a":1}')
+  JSON_SCHEMA_VALID('{"unevaluatedProperties":false}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"unevaluatedProperties":false,"additionalProperties":true}','{"a":1}')
+  JSON_SCHEMA_VALID('{"unevaluatedProperties":false,"additionalProperties":true}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":true},"unevaluatedProperties":false}','{"a":1}')
+  JSON_SCHEMA_VALID('{"properties":{"a":true},"unevaluatedProperties":false}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":{}},"unevaluatedProperties":false}','{"a":1}')
+  JSON_SCHEMA_VALID('{"properties":{"a":{}},"unevaluatedProperties":false}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}','{"a":1}')
+  JSON_SCHEMA_VALID('{"allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}','{"a":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}','{"a":1,"b":1}')
+  JSON_SCHEMA_VALID('{"allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}','{"a":1,"b":1}')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"anyOf":[{"properties":{"a":{"type":"string"}}}],"unevaluatedProperties":false}','{"a":1}')
+  JSON_SCHEMA_VALID('{"anyOf":[{"properties":{"a":{"type":"string"}}}],"unevaluatedProperties":false}','{"a":1}')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"unevaluatedItems":false}','[1]')
+  JSON_SCHEMA_VALID('{"unevaluatedItems":false}','[1]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"unevaluatedItems":{"type":"string"}}','[1]')
+  JSON_SCHEMA_VALID('{"unevaluatedItems":{"type":"string"}}','[1]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"prefixItems":[{}],"unevaluatedItems":false}','[1]')
+  JSON_SCHEMA_VALID('{"prefixItems":[{}],"unevaluatedItems":false}','[1]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"prefixItems":[{}],"unevaluatedItems":false}','[1,2]')
+  JSON_SCHEMA_VALID('{"prefixItems":[{}],"unevaluatedItems":false}','[1,2]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":{},"unevaluatedItems":false}','[1,2]')
+  JSON_SCHEMA_VALID('{"items":{},"unevaluatedItems":false}','[1,2]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":[{}],"unevaluatedItems":false}','[1,2]')
+  JSON_SCHEMA_VALID('{"items":[{}],"unevaluatedItems":false}','[1,2]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":[{}],"additionalItems":{"type":"number"},"unevaluatedItems":false}','[1,2]')
+  JSON_SCHEMA_VALID('{"items":[{}],"additionalItems":{"type":"number"},"unevaluatedItems":false}','[1,2]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"prefixItems":[{}],"additionalItems":{"type":"number"}}','[1,"x"]')
+  JSON_SCHEMA_VALID('{"prefixItems":[{}],"additionalItems":{"type":"number"}}','[1,"x"]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"prefixItems":[{}],"additionalItems":{"type":"number"},"unevaluatedItems":{"type":"string"}}','[1,"x"]')
+  JSON_SCHEMA_VALID('{"prefixItems":[{}],"additionalItems":{"type":"number"},"unevaluatedItems":{"type":"string"}}','[1,"x"]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"additionalItems":{"type":"number"}}','["x"]')
+  JSON_SCHEMA_VALID('{"additionalItems":{"type":"number"}}','["x"]')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"multipleOf":2}','9007900000000001')
+  JSON_SCHEMA_VALID('{"multipleOf":2}','9007900000000001')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"multipleOf":0}','1')
+  JSON_SCHEMA_VALID('{"multipleOf":0}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"multipleOf":"x"}','1')
+  JSON_SCHEMA_VALID('{"multipleOf":"x"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"maxLength":-1}','1')
+  JSON_SCHEMA_VALID('{"maxLength":-1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"maxLength":"1"}','1')
+  JSON_SCHEMA_VALID('{"maxLength":"1"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"maxLength":1.5}','1')
+  JSON_SCHEMA_VALID('{"maxLength":1.5}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"maximum":"1"}','1')
+  JSON_SCHEMA_VALID('{"maximum":"1"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"minContains":-1}','1')
+  JSON_SCHEMA_VALID('{"minContains":-1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"required":[1]}','1')
+  JSON_SCHEMA_VALID('{"required":[1]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"required":["a","a"]}','1')
+  JSON_SCHEMA_VALID('{"required":["a","a"]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"required":"a"}','1')
+  JSON_SCHEMA_VALID('{"required":"a"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"required":[]}','1')
+  JSON_SCHEMA_VALID('{"required":[]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"enum":[]}','1')
+  JSON_SCHEMA_VALID('{"enum":[]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"enum":[1,1]}','1')
+  JSON_SCHEMA_VALID('{"enum":[1,1]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"enum":[1,"1",true,true]}','1')
+  JSON_SCHEMA_VALID('{"enum":[1,"1",true,true]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"enum":1}','1')
+  JSON_SCHEMA_VALID('{"enum":1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":["a"]}','1')
+  JSON_SCHEMA_VALID('{"items":["a"]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":1}','1')
+  JSON_SCHEMA_VALID('{"items":1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"items":true}','1')
+  JSON_SCHEMA_VALID('{"items":true}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":"a"}','1')
+  JSON_SCHEMA_VALID('{"properties":"a"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":1}}','1')
+  JSON_SCHEMA_VALID('{"properties":{"a":1}}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"properties":{"a":{"maxLength":-1}}}','1')
+  JSON_SCHEMA_VALID('{"properties":{"a":{"maxLength":-1}}}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"pattern":1}','1')
+  JSON_SCHEMA_VALID('{"pattern":1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"uniqueItems":1}','1')
+  JSON_SCHEMA_VALID('{"uniqueItems":1}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"allOf":{}}','1')
+  JSON_SCHEMA_VALID('{"allOf":{}}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"allOf":[]}','1')
+  JSON_SCHEMA_VALID('{"allOf":[]}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"not":1}','1')
+  JSON_SCHEMA_VALID('{"not":1}','1')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":1}','1')
+  JSON_SCHEMA_VALID('{"type":1}','1')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"type":"foo"}','1')
+  JSON_SCHEMA_VALID('{"type":"foo"}','1')
+  "0"
+> SELECT JSON_SCHEMA_VALID('{"$ref":"x"}','1')
+error 1235
+> SELECT JSON_SCHEMA_VALID('{"$id":"x"}','1')
+  JSON_SCHEMA_VALID('{"$id":"x"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"$anchor":"x"}','1')
+  JSON_SCHEMA_VALID('{"$anchor":"x"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"$defs":"x"}','1')
+  JSON_SCHEMA_VALID('{"$defs":"x"}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('{"definitions":{"a":{}}}','1')
+  JSON_SCHEMA_VALID('{"definitions":{"a":{}}}','1')
+  "1"
+> SELECT JSON_SCHEMA_VALID('','1')
+error 3141
+> SELECT JSON_SCHEMA_VALID('[1]','1')
+error 3853
+> SELECT JSON_CONTAINS('{"key":"A"}', '{"\\u006B\\u0065\\u0079":"A"}'),JSON_CONTAINS('{"\\u006Bey":"A"}', '{"key":"A"}'),JSON_EXTRACT('{"\\u006Bey":"A"}','$.key'),JSON_OVERLAPS('{"\\u006Bey":"A"}', '{"key":"A"}'),JSON_MERGE_PATCH('{"\\u006Bey":"A"}', '{"key":"B"}')
+  JSON_CONTAINS('{"key":"A"}', '{"\\u006B\\u0065\\u0079":"A"}') | JSON_CONTAINS('{"\\u006Bey":"A"}', '{"key":"A"}') | JSON_EXTRACT('{"\\u006Bey":"A"}','$.key') | JSON_OVERLAPS('{"\\u006Bey":"A"}', '{"key":"A"}') | JSON_MERGE_PATCH('{"\\u006Bey":"A"}', '{"key":"B"}')
+  "1" | "1" | "\"A\"" | "1" | "{\"key\": \"B\"}"
+> SELECT JSON_OBJECT('x',MAX(a=4)),JSON_OBJECT('x',MIN(a)),JSON_ARRAY(MAX(a) IS NULL) FROM (SELECT 1 a) t
+  JSON_OBJECT('x',MAX(a=4)) | JSON_OBJECT('x',MIN(a)) | JSON_ARRAY(MAX(a) IS NULL)
+  "{\"x\": 0}" | "{\"x\": 1}" | "[false]"
+> SELECT JSON_ARRAY_INTERSECT('[1, 2, 3, 3, 3.0, "abc", true, true, {"key1":"val1"}]','[3.0, 3, 5, "abc", "abc", true, {"key2":"val2"}, {"key1":"val1"}, {"key1":"val2"}]')
+error 1305
+> SELECT '1' IS JSON a, NULL IS JSON b, NULL IS NOT JSON c, '' IS JSON d, '' IS NOT JSON e, 5 IS JSON f, 'x' IS JSON g, 1.5 IS JSON SCALAR h
+error 1064
+> SELECT '{"a":1,"a":2}' IS JSON WITH UNIQUE KEYS a,'{"a":1,"a":2}' IS JSON WITH UNIQUE b,'{"a":1,"\\u0061":2}' IS JSON OBJECT WITH UNIQUE KEYS c,'[' IS NOT JSON WITH UNIQUE KEYS d, NOT '1' IS JSON e, '1' IS JSON = 1 f, '1' IS JSON IS TRUE g, 1+1 IS JSON h
+error 1064
+> SELECT js, js IS JSON SCALAR "s", js IS NOT JSON OBJECT 'o', js IS JSON ARRAY "a" FROM (SELECT '"string"' js UNION ALL SELECT '1' UNION ALL SELECT 'true' UNION ALL SELECT '[]') t
+error 1064
+> SELECT js, js IS JSON ARRAY a, js IS JSON OBJECT WITH UNIQUE KEYS o, js IS JSON ARRAY WITH UNIQUE KEYS u FROM (SELECT '{"a":1, "a":2, "a":3}' js UNION ALL SELECT '[{"a":"1"},{"c":"2","c":"3"}]' UNION ALL SELECT x'48656C6C6F' UNION ALL SELECT '\n') t
+error 1064
+> SELECT JSON_ARRAY(CASE WHEN 1 THEN NULL END), JSON_ARRAY(CASE WHEN 1 THEN 2 ELSE TRUE END), JSON_ARRAY(IF(1,TRUE,NULL))
+  JSON_ARRAY(CASE WHEN 1 THEN NULL END) | JSON_ARRAY(CASE WHEN 1 THEN 2 ELSE TRUE END) | JSON_ARRAY(IF(1,TRUE,NULL))
+  "[null]" | "[2]" | "[1]"

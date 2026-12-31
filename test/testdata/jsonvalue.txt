@@ -304,3 +304,603 @@ error 3140
   id | j
   "5" | "[]"
 > DROP TABLE dd
+> CREATE TABLE w1(id INT PRIMARY KEY AUTO_INCREMENT, j JSON)
+> INSERT INTO w1(j) VALUES ('1e308'),('-1e308'),('1e307'),('1e100'),('1.5e100'),('99999999999999999999999999999999999999999999999999999999999999999999999999999999'),('1e-300'),('1e-50'),('0'),('-0.0'),('1e65'),('1e66'),('1e64'),('123456789012345678901234567890'),('1.2e29'),('9007199254740993'),('9007199254740992.0'),('9223372036854775807'),('9223372036854775808'),('9.223372036854775807e18'),('-1e-60'),('1e30'),('1e31'),('0.1'),('5e-324')
+> SELECT j FROM w1 ORDER BY j,id
+  j
+  "-1e308"
+  "-1e-60"
+  "0"
+  "-0.0"
+  "5e-324"
+  "1e-300"
+  "1e-50"
+  "0.1"
+  "9.007199254740992e15"
+  "9007199254740993"
+  "9223372036854775807"
+  "9223372036854775808"
+  "9.223372036854776e18"
+  "1.2e29"
+  "1.2345678901234568e29"
+  "1e30"
+  "1e31"
+  "1e64"
+  "1e65"
+  "1e66"
+  "1e80"
+  "1e100"
+  "1.5e100"
+  "1e307"
+  "1e308"
+> SELECT COUNT(DISTINCT j) FROM w1
+  COUNT(DISTINCT j)
+  "24"
+> SELECT a.j,b.j,a.j<b.j,a.j=b.j,a.j>b.j FROM w1 a JOIN w1 b ON a.id<b.id ORDER BY a.id,b.id
+  j | j | a.j<b.j | a.j=b.j | a.j>b.j
+  "1e308" | "-1e308" | "0" | "0" | "1"
+  "1e308" | "1e307" | "0" | "0" | "1"
+  "1e308" | "1e100" | "0" | "0" | "1"
+  "1e308" | "1.5e100" | "0" | "0" | "1"
+  "1e308" | "1e80" | "0" | "0" | "1"
+  "1e308" | "1e-300" | "0" | "0" | "1"
+  "1e308" | "1e-50" | "0" | "0" | "1"
+  "1e308" | "0" | "0" | "0" | "1"
+  "1e308" | "-0.0" | "0" | "0" | "1"
+  "1e308" | "1e65" | "0" | "0" | "1"
+  "1e308" | "1e66" | "0" | "0" | "1"
+  "1e308" | "1e64" | "0" | "0" | "1"
+  "1e308" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e308" | "1.2e29" | "0" | "0" | "1"
+  "1e308" | "9007199254740993" | "0" | "0" | "1"
+  "1e308" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e308" | "9223372036854775807" | "0" | "0" | "1"
+  "1e308" | "9223372036854775808" | "0" | "0" | "1"
+  "1e308" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e308" | "-1e-60" | "0" | "0" | "1"
+  "1e308" | "1e30" | "0" | "0" | "1"
+  "1e308" | "1e31" | "0" | "0" | "1"
+  "1e308" | "0.1" | "0" | "0" | "1"
+  "1e308" | "5e-324" | "0" | "0" | "1"
+  "-1e308" | "1e307" | "1" | "0" | "0"
+  "-1e308" | "1e100" | "1" | "0" | "0"
+  "-1e308" | "1.5e100" | "1" | "0" | "0"
+  "-1e308" | "1e80" | "1" | "0" | "0"
+  "-1e308" | "1e-300" | "1" | "0" | "0"
+  "-1e308" | "1e-50" | "1" | "0" | "0"
+  "-1e308" | "0" | "1" | "0" | "0"
+  "-1e308" | "-0.0" | "1" | "0" | "0"
+  "-1e308" | "1e65" | "1" | "0" | "0"
+  "-1e308" | "1e66" | "1" | "0" | "0"
+  "-1e308" | "1e64" | "1" | "0" | "0"
+  "-1e308" | "1.2345678901234568e29" | "1" | "0" | "0"
+  "-1e308" | "1.2e29" | "1" | "0" | "0"
+  "-1e308" | "9007199254740993" | "1" | "0" | "0"
+  "-1e308" | "9.007199254740992e15" | "1" | "0" | "0"
+  "-1e308" | "9223372036854775807" | "1" | "0" | "0"
+  "-1e308" | "9223372036854775808" | "1" | "0" | "0"
+  "-1e308" | "9.223372036854776e18" | "1" | "0" | "0"
+  "-1e308" | "-1e-60" | "1" | "0" | "0"
+  "-1e308" | "1e30" | "1" | "0" | "0"
+  "-1e308" | "1e31" | "1" | "0" | "0"
+  "-1e308" | "0.1" | "1" | "0" | "0"
+  "-1e308" | "5e-324" | "1" | "0" | "0"
+  "1e307" | "1e100" | "0" | "0" | "1"
+  "1e307" | "1.5e100" | "0" | "0" | "1"
+  "1e307" | "1e80" | "0" | "0" | "1"
+  "1e307" | "1e-300" | "0" | "0" | "1"
+  "1e307" | "1e-50" | "0" | "0" | "1"
+  "1e307" | "0" | "0" | "0" | "1"
+  "1e307" | "-0.0" | "0" | "0" | "1"
+  "1e307" | "1e65" | "0" | "0" | "1"
+  "1e307" | "1e66" | "0" | "0" | "1"
+  "1e307" | "1e64" | "0" | "0" | "1"
+  "1e307" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e307" | "1.2e29" | "0" | "0" | "1"
+  "1e307" | "9007199254740993" | "0" | "0" | "1"
+  "1e307" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e307" | "9223372036854775807" | "0" | "0" | "1"
+  "1e307" | "9223372036854775808" | "0" | "0" | "1"
+  "1e307" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e307" | "-1e-60" | "0" | "0" | "1"
+  "1e307" | "1e30" | "0" | "0" | "1"
+  "1e307" | "1e31" | "0" | "0" | "1"
+  "1e307" | "0.1" | "0" | "0" | "1"
+  "1e307" | "5e-324" | "0" | "0" | "1"
+  "1e100" | "1.5e100" | "1" | "0" | "0"
+  "1e100" | "1e80" | "0" | "0" | "1"
+  "1e100" | "1e-300" | "0" | "0" | "1"
+  "1e100" | "1e-50" | "0" | "0" | "1"
+  "1e100" | "0" | "0" | "0" | "1"
+  "1e100" | "-0.0" | "0" | "0" | "1"
+  "1e100" | "1e65" | "0" | "0" | "1"
+  "1e100" | "1e66" | "0" | "0" | "1"
+  "1e100" | "1e64" | "0" | "0" | "1"
+  "1e100" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e100" | "1.2e29" | "0" | "0" | "1"
+  "1e100" | "9007199254740993" | "0" | "0" | "1"
+  "1e100" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e100" | "9223372036854775807" | "0" | "0" | "1"
+  "1e100" | "9223372036854775808" | "0" | "0" | "1"
+  "1e100" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e100" | "-1e-60" | "0" | "0" | "1"
+  "1e100" | "1e30" | "0" | "0" | "1"
+  "1e100" | "1e31" | "0" | "0" | "1"
+  "1e100" | "0.1" | "0" | "0" | "1"
+  "1e100" | "5e-324" | "0" | "0" | "1"
+  "1.5e100" | "1e80" | "0" | "0" | "1"
+  "1.5e100" | "1e-300" | "0" | "0" | "1"
+  "1.5e100" | "1e-50" | "0" | "0" | "1"
+  "1.5e100" | "0" | "0" | "0" | "1"
+  "1.5e100" | "-0.0" | "0" | "0" | "1"
+  "1.5e100" | "1e65" | "0" | "0" | "1"
+  "1.5e100" | "1e66" | "0" | "0" | "1"
+  "1.5e100" | "1e64" | "0" | "0" | "1"
+  "1.5e100" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1.5e100" | "1.2e29" | "0" | "0" | "1"
+  "1.5e100" | "9007199254740993" | "0" | "0" | "1"
+  "1.5e100" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1.5e100" | "9223372036854775807" | "0" | "0" | "1"
+  "1.5e100" | "9223372036854775808" | "0" | "0" | "1"
+  "1.5e100" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1.5e100" | "-1e-60" | "0" | "0" | "1"
+  "1.5e100" | "1e30" | "0" | "0" | "1"
+  "1.5e100" | "1e31" | "0" | "0" | "1"
+  "1.5e100" | "0.1" | "0" | "0" | "1"
+  "1.5e100" | "5e-324" | "0" | "0" | "1"
+  "1e80" | "1e-300" | "0" | "0" | "1"
+  "1e80" | "1e-50" | "0" | "0" | "1"
+  "1e80" | "0" | "0" | "0" | "1"
+  "1e80" | "-0.0" | "0" | "0" | "1"
+  "1e80" | "1e65" | "0" | "0" | "1"
+  "1e80" | "1e66" | "0" | "0" | "1"
+  "1e80" | "1e64" | "0" | "0" | "1"
+  "1e80" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e80" | "1.2e29" | "0" | "0" | "1"
+  "1e80" | "9007199254740993" | "0" | "0" | "1"
+  "1e80" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e80" | "9223372036854775807" | "0" | "0" | "1"
+  "1e80" | "9223372036854775808" | "0" | "0" | "1"
+  "1e80" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e80" | "-1e-60" | "0" | "0" | "1"
+  "1e80" | "1e30" | "0" | "0" | "1"
+  "1e80" | "1e31" | "0" | "0" | "1"
+  "1e80" | "0.1" | "0" | "0" | "1"
+  "1e80" | "5e-324" | "0" | "0" | "1"
+  "1e-300" | "1e-50" | "1" | "0" | "0"
+  "1e-300" | "0" | "0" | "0" | "1"
+  "1e-300" | "-0.0" | "0" | "0" | "1"
+  "1e-300" | "1e65" | "1" | "0" | "0"
+  "1e-300" | "1e66" | "1" | "0" | "0"
+  "1e-300" | "1e64" | "1" | "0" | "0"
+  "1e-300" | "1.2345678901234568e29" | "1" | "0" | "0"
+  "1e-300" | "1.2e29" | "1" | "0" | "0"
+  "1e-300" | "9007199254740993" | "1" | "0" | "0"
+  "1e-300" | "9.007199254740992e15" | "1" | "0" | "0"
+  "1e-300" | "9223372036854775807" | "1" | "0" | "0"
+  "1e-300" | "9223372036854775808" | "1" | "0" | "0"
+  "1e-300" | "9.223372036854776e18" | "1" | "0" | "0"
+  "1e-300" | "-1e-60" | "0" | "0" | "1"
+  "1e-300" | "1e30" | "1" | "0" | "0"
+  "1e-300" | "1e31" | "1" | "0" | "0"
+  "1e-300" | "0.1" | "1" | "0" | "0"
+  "1e-300" | "5e-324" | "0" | "0" | "1"
+  "1e-50" | "0" | "0" | "0" | "1"
+  "1e-50" | "-0.0" | "0" | "0" | "1"
+  "1e-50" | "1e65" | "1" | "0" | "0"
+  "1e-50" | "1e66" | "1" | "0" | "0"
+  "1e-50" | "1e64" | "1" | "0" | "0"
+  "1e-50" | "1.2345678901234568e29" | "1" | "0" | "0"
+  "1e-50" | "1.2e29" | "1" | "0" | "0"
+  "1e-50" | "9007199254740993" | "1" | "0" | "0"
+  "1e-50" | "9.007199254740992e15" | "1" | "0" | "0"
+  "1e-50" | "9223372036854775807" | "1" | "0" | "0"
+  "1e-50" | "9223372036854775808" | "1" | "0" | "0"
+  "1e-50" | "9.223372036854776e18" | "1" | "0" | "0"
+  "1e-50" | "-1e-60" | "0" | "0" | "1"
+  "1e-50" | "1e30" | "1" | "0" | "0"
+  "1e-50" | "1e31" | "1" | "0" | "0"
+  "1e-50" | "0.1" | "1" | "0" | "0"
+  "1e-50" | "5e-324" | "0" | "0" | "1"
+  "0" | "-0.0" | "0" | "1" | "0"
+  "0" | "1e65" | "1" | "0" | "0"
+  "0" | "1e66" | "1" | "0" | "0"
+  "0" | "1e64" | "1" | "0" | "0"
+  "0" | "1.2345678901234568e29" | "1" | "0" | "0"
+  "0" | "1.2e29" | "1" | "0" | "0"
+  "0" | "9007199254740993" | "1" | "0" | "0"
+  "0" | "9.007199254740992e15" | "1" | "0" | "0"
+  "0" | "9223372036854775807" | "1" | "0" | "0"
+  "0" | "9223372036854775808" | "1" | "0" | "0"
+  "0" | "9.223372036854776e18" | "1" | "0" | "0"
+  "0" | "-1e-60" | "0" | "0" | "1"
+  "0" | "1e30" | "1" | "0" | "0"
+  "0" | "1e31" | "1" | "0" | "0"
+  "0" | "0.1" | "1" | "0" | "0"
+  "0" | "5e-324" | "1" | "0" | "0"
+  "-0.0" | "1e65" | "1" | "0" | "0"
+  "-0.0" | "1e66" | "1" | "0" | "0"
+  "-0.0" | "1e64" | "1" | "0" | "0"
+  "-0.0" | "1.2345678901234568e29" | "1" | "0" | "0"
+  "-0.0" | "1.2e29" | "1" | "0" | "0"
+  "-0.0" | "9007199254740993" | "1" | "0" | "0"
+  "-0.0" | "9.007199254740992e15" | "1" | "0" | "0"
+  "-0.0" | "9223372036854775807" | "1" | "0" | "0"
+  "-0.0" | "9223372036854775808" | "1" | "0" | "0"
+  "-0.0" | "9.223372036854776e18" | "1" | "0" | "0"
+  "-0.0" | "-1e-60" | "0" | "0" | "1"
+  "-0.0" | "1e30" | "1" | "0" | "0"
+  "-0.0" | "1e31" | "1" | "0" | "0"
+  "-0.0" | "0.1" | "1" | "0" | "0"
+  "-0.0" | "5e-324" | "1" | "0" | "0"
+  "1e65" | "1e66" | "1" | "0" | "0"
+  "1e65" | "1e64" | "0" | "0" | "1"
+  "1e65" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e65" | "1.2e29" | "0" | "0" | "1"
+  "1e65" | "9007199254740993" | "0" | "0" | "1"
+  "1e65" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e65" | "9223372036854775807" | "0" | "0" | "1"
+  "1e65" | "9223372036854775808" | "0" | "0" | "1"
+  "1e65" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e65" | "-1e-60" | "0" | "0" | "1"
+  "1e65" | "1e30" | "0" | "0" | "1"
+  "1e65" | "1e31" | "0" | "0" | "1"
+  "1e65" | "0.1" | "0" | "0" | "1"
+  "1e65" | "5e-324" | "0" | "0" | "1"
+  "1e66" | "1e64" | "0" | "0" | "1"
+  "1e66" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e66" | "1.2e29" | "0" | "0" | "1"
+  "1e66" | "9007199254740993" | "0" | "0" | "1"
+  "1e66" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e66" | "9223372036854775807" | "0" | "0" | "1"
+  "1e66" | "9223372036854775808" | "0" | "0" | "1"
+  "1e66" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e66" | "-1e-60" | "0" | "0" | "1"
+  "1e66" | "1e30" | "0" | "0" | "1"
+  "1e66" | "1e31" | "0" | "0" | "1"
+  "1e66" | "0.1" | "0" | "0" | "1"
+  "1e66" | "5e-324" | "0" | "0" | "1"
+  "1e64" | "1.2345678901234568e29" | "0" | "0" | "1"
+  "1e64" | "1.2e29" | "0" | "0" | "1"
+  "1e64" | "9007199254740993" | "0" | "0" | "1"
+  "1e64" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1e64" | "9223372036854775807" | "0" | "0" | "1"
+  "1e64" | "9223372036854775808" | "0" | "0" | "1"
+  "1e64" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1e64" | "-1e-60" | "0" | "0" | "1"
+  "1e64" | "1e30" | "0" | "0" | "1"
+  "1e64" | "1e31" | "0" | "0" | "1"
+  "1e64" | "0.1" | "0" | "0" | "1"
+  "1e64" | "5e-324" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "1.2e29" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "9007199254740993" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "9223372036854775807" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "9223372036854775808" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "-1e-60" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "1e30" | "1" | "0" | "0"
+  "1.2345678901234568e29" | "1e31" | "1" | "0" | "0"
+  "1.2345678901234568e29" | "0.1" | "0" | "0" | "1"
+  "1.2345678901234568e29" | "5e-324" | "0" | "0" | "1"
+  "1.2e29" | "9007199254740993" | "0" | "0" | "1"
+  "1.2e29" | "9.007199254740992e15" | "0" | "0" | "1"
+  "1.2e29" | "9223372036854775807" | "0" | "0" | "1"
+  "1.2e29" | "9223372036854775808" | "0" | "0" | "1"
+  "1.2e29" | "9.223372036854776e18" | "0" | "0" | "1"
+  "1.2e29" | "-1e-60" | "0" | "0" | "1"
+  "1.2e29" | "1e30" | "1" | "0" | "0"
+  "1.2e29" | "1e31" | "1" | "0" | "0"
+  "1.2e29" | "0.1" | "0" | "0" | "1"
+  "1.2e29" | "5e-324" | "0" | "0" | "1"
+  "9007199254740993" | "9.007199254740992e15" | "0" | "0" | "1"
+  "9007199254740993" | "9223372036854775807" | "1" | "0" | "0"
+  "9007199254740993" | "9223372036854775808" | "1" | "0" | "0"
+  "9007199254740993" | "9.223372036854776e18" | "1" | "0" | "0"
+  "9007199254740993" | "-1e-60" | "0" | "0" | "1"
+  "9007199254740993" | "1e30" | "1" | "0" | "0"
+  "9007199254740993" | "1e31" | "1" | "0" | "0"
+  "9007199254740993" | "0.1" | "0" | "0" | "1"
+  "9007199254740993" | "5e-324" | "0" | "0" | "1"
+  "9.007199254740992e15" | "9223372036854775807" | "1" | "0" | "0"
+  "9.007199254740992e15" | "9223372036854775808" | "1" | "0" | "0"
+  "9.007199254740992e15" | "9.223372036854776e18" | "1" | "0" | "0"
+  "9.007199254740992e15" | "-1e-60" | "0" | "0" | "1"
+  "9.007199254740992e15" | "1e30" | "1" | "0" | "0"
+  "9.007199254740992e15" | "1e31" | "1" | "0" | "0"
+  "9.007199254740992e15" | "0.1" | "0" | "0" | "1"
+  "9.007199254740992e15" | "5e-324" | "0" | "0" | "1"
+  "9223372036854775807" | "9223372036854775808" | "1" | "0" | "0"
+  "9223372036854775807" | "9.223372036854776e18" | "1" | "0" | "0"
+  "9223372036854775807" | "-1e-60" | "0" | "0" | "1"
+  "9223372036854775807" | "1e30" | "1" | "0" | "0"
+  "9223372036854775807" | "1e31" | "1" | "0" | "0"
+  "9223372036854775807" | "0.1" | "0" | "0" | "1"
+  "9223372036854775807" | "5e-324" | "0" | "0" | "1"
+  "9223372036854775808" | "9.223372036854776e18" | "1" | "0" | "0"
+  "9223372036854775808" | "-1e-60" | "0" | "0" | "1"
+  "9223372036854775808" | "1e30" | "1" | "0" | "0"
+  "9223372036854775808" | "1e31" | "1" | "0" | "0"
+  "9223372036854775808" | "0.1" | "0" | "0" | "1"
+  "9223372036854775808" | "5e-324" | "0" | "0" | "1"
+  "9.223372036854776e18" | "-1e-60" | "0" | "0" | "1"
+  "9.223372036854776e18" | "1e30" | "1" | "0" | "0"
+  "9.223372036854776e18" | "1e31" | "1" | "0" | "0"
+  "9.223372036854776e18" | "0.1" | "0" | "0" | "1"
+  "9.223372036854776e18" | "5e-324" | "0" | "0" | "1"
+  "-1e-60" | "1e30" | "1" | "0" | "0"
+  "-1e-60" | "1e31" | "1" | "0" | "0"
+  "-1e-60" | "0.1" | "1" | "0" | "0"
+  "-1e-60" | "5e-324" | "1" | "0" | "0"
+  "1e30" | "1e31" | "1" | "0" | "0"
+  "1e30" | "0.1" | "0" | "0" | "1"
+  "1e30" | "5e-324" | "0" | "0" | "1"
+  "1e31" | "0.1" | "0" | "0" | "1"
+  "1e31" | "5e-324" | "0" | "0" | "1"
+  "0.1" | "5e-324" | "0" | "0" | "1"
+> SELECT JSON_CONTAINS('[true,false]','[[true]]'),JSON_CONTAINS('[1,2]','[[1]]'),JSON_CONTAINS('[[1]]','[1]'),JSON_CONTAINS('[1,[2]]','[2]'),JSON_CONTAINS('[1,[2]]','2'),JSON_CONTAINS('[[1,2],3]','[1,3]'),JSON_CONTAINS('[{"a":1}]','{"a":1}'),JSON_CONTAINS('[[[1]]]','1')
+  JSON_CONTAINS('[true,false]','[[true]]') | JSON_CONTAINS('[1,2]','[[1]]') | JSON_CONTAINS('[[1]]','[1]') | JSON_CONTAINS('[1,[2]]','[2]') | JSON_CONTAINS('[1,[2]]','2') | JSON_CONTAINS('[[1,2],3]','[1,3]') | JSON_CONTAINS('[{"a":1}]','{"a":1}') | JSON_CONTAINS('[[[1]]]','1')
+  "0" | "0" | "1" | "1" | "1" | "1" | "1" | "1"
+> SELECT JSON_EXTRACT('[1,2,3,4]','$[last to last]')
+  JSON_EXTRACT('[1,2,3,4]','$[last to last]')
+  "[4]"
+> SELECT JSON_EXTRACT('[1,2,3,4]','$[last-1 to last-1]')
+  JSON_EXTRACT('[1,2,3,4]','$[last-1 to last-1]')
+  "[3]"
+> SELECT JSON_EXTRACT('[1,2,3,4]','$[last to last-1]')
+error 3143
+> SELECT JSON_EXTRACT('[1,2,3,4]','$[2 to 2]')
+  JSON_EXTRACT('[1,2,3,4]','$[2 to 2]')
+  "[3]"
+> SELECT JSON_EXTRACT('[1,2,3,4]','$[2 to 1]')
+error 3143
+> SET @i='123',@s='xyz',@q='"xyz"',@d='3.14',@b='true',@n=123,@a='[1]',@e=''
+> PREPARE p FROM "SELECT JSON_EXTRACT(d,'$.i')=?,JSON_EXTRACT(d,'$.s')=?,JSON_EXTRACT(d,'$.b')=?,JSON_EXTRACT(d,'$.a')=? FROM (SELECT CAST('{\"i\":123,\"s\":\"xyz\",\"b\":true,\"a\":[1]}' AS JSON) d) t"
+> EXECUTE p USING @i,@i,@i,@i
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "0" | "0" | "0"
+> EXECUTE p USING @s,@s,@s,@s
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "1" | "0" | "0"
+> EXECUTE p USING @q,@q,@q,@q
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "0" | "0" | "0"
+> EXECUTE p USING @b,@b,@b,@b
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "0" | "0" | "0"
+> EXECUTE p USING @n,@n,@n,@n
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "1" | "0" | "0" | "0"
+> EXECUTE p USING @a,@a,@a,@a
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "0" | "0" | "0"
+> EXECUTE p USING @e,@e,@e,@e
+  JSON_EXTRACT(d,'$.i')=? | JSON_EXTRACT(d,'$.s')=? | JSON_EXTRACT(d,'$.b')=? | JSON_EXTRACT(d,'$.a')=?
+  "0" | "0" | "0" | "0"
+> SELECT CAST(CAST(CAST(REPEAT('a', 100) AS BINARY) AS JSON) AS CHAR)
+  CAST(CAST(CAST(REPEAT('a', 100) AS BINARY) AS JSON) AS CHAR)
+  "\"base64:type15:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\\nYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==\""
+> SELECT JSON_SET(NULL,NULL,NULL,NULL)
+error 1582
+> SELECT JSON_DEPTH(CONCAT(REPEAT('[',100),REPEAT(']',100))),JSON_DEPTH(CONCAT(REPEAT('[',99),'1',REPEAT(']',99)))
+  JSON_DEPTH(CONCAT(REPEAT('[',100),REPEAT(']',100))) | JSON_DEPTH(CONCAT(REPEAT('[',99),'1',REPEAT(']',99)))
+  "100" | "100"
+> SELECT JSON_DEPTH(CONCAT(REPEAT('[',100),'1',REPEAT(']',100)))
+  JSON_DEPTH(CONCAT(REPEAT('[',100),'1',REPEAT(']',100)))
+  "101"
+> SELECT JSON_DEPTH(CONCAT(REPEAT('[',101),REPEAT(']',101)))
+error 3157
+> SELECT JSON_DEPTH(CONCAT(REPEAT('{"a":',99),'1',REPEAT('}',99)))
+  JSON_DEPTH(CONCAT(REPEAT('{"a":',99),'1',REPEAT('}',99)))
+  "100"
+> SELECT JSON_DEPTH(CONCAT(REPEAT('{"a":',100),'1',REPEAT('}',100)))
+  JSON_DEPTH(CONCAT(REPEAT('{"a":',100),'1',REPEAT('}',100)))
+  "101"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING SIGNED DEFAULT -123 ON EMPTY) a,JSON_VALUE('{}', '$.a' RETURNING SIGNED DEFAULT '-123' ON EMPTY) b
+  a | b
+  "-123" | "-123"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING TIME(6) DEFAULT TIME'09:10:11.22' ON EMPTY) g,JSON_VALUE('{}', '$.a' RETURNING DATE DEFAULT DATE'2020-04-05' ON EMPTY) e
+  g | e
+  "09:10:11.220000" | "2020-04-05"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING DATETIME(6) DEFAULT TIMESTAMP'2020-04-05 09:10:11.22' ON EMPTY) j
+  j
+  "2020-04-05 09:10:11.220000"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING DECIMAL(5, 3) DEFAULT 1.23 ON EMPTY) l
+  l
+  "1.230"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING JSON DEFAULT '"empty"' ON EMPTY) n
+  n
+  "\"empty\""
+> SELECT JSON_VALUE('{}', '$.a' RETURNING FLOAT DEFAULT -1234.5 ON EMPTY) o
+  o
+  "-1234.5"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING DOUBLE DEFAULT -1e308 ON EMPTY) q
+  q
+  "-1e+308"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING DOUBLE DEFAULT 'asdf' ON EMPTY) q
+error 1292
+> SELECT JSON_VALUE('{}', '$.a' RETURNING TIME DEFAULT 'asdf' ON EMPTY) q
+error 1292
+> SELECT JSON_VALUE('{}', '$.a' RETURNING YEAR DEFAULT 1901 ON EMPTY) s
+  s
+  "1901"
+> SELECT JSON_VALUE('{}', '$.a' RETURNING YEAR DEFAULT 1 ON EMPTY) s
+error 1690
+> CREATE TABLE w2(d DATE, t TIME, dt DATETIME, y YEAR)
+> INSERT INTO w2(d) VALUES(CAST('"x"' AS JSON))
+> INSERT INTO w2(t) VALUES(CAST('"x"' AS JSON))
+> INSERT INTO w2(dt) VALUES(CAST('"x"' AS JSON))
+> INSERT INTO w2(dt) VALUES(CAST('true' AS JSON))
+> INSERT INTO w2(t) VALUES(CAST('true' AS JSON))
+> INSERT INTO w2(t) VALUES(CAST('"10:11"' AS JSON))
+> INSERT INTO w2(dt) VALUES(CAST('"2020-02-31"' AS JSON))
+> INSERT INTO w2(dt) VALUES(CAST('"2020-02-21 10:11:12"' AS JSON))
+> SELECT * FROM w2
+  d | t | dt | y
+  NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL
+  NULL | "10:11:00" | NULL | NULL
+  NULL | NULL | NULL | NULL
+  NULL | NULL | "2020-02-21 10:11:12" | NULL
+> SELECT JSON_OBJECT('a'),JSON_SET('{}','$.a')
+error 1582
+> DROP TABLE w2
+> SELECT JSON_EXTRACT('{"a":"x"}','$.a')=JSON_EXTRACT('{"b":"x"}','$.b') a1, JSON_EXTRACT('[1.0]','$[0]')=JSON_EXTRACT('[1]','$[0]') a2, JSON_EXTRACT('["1"]','$[0]')=1 a3
+  a1 | a2 | a3
+  "1" | "1" | "0"
+> SELECT JSON_EXTRACT('["2020-01-01"]','$[0]')=DATE'2020-01-01' a
+  a
+  "0"
+> SET @e=JSON_EXTRACT('["b"]','$[0]')
+> SELECT @e,@e='b',JSON_ARRAY(@e),COLLATION(@e),CHARSET(@e)
+  @e | @e='b' | JSON_ARRAY(@e) | COLLATION(@e) | CHARSET(@e)
+  "\"b\"" | "0" | "[\"\\\"b\\\"\"]" | "utf8mb4_bin" | "utf8mb4"
+> SELECT JSON_ARRAY(CASE WHEN 1 THEN TRUE END),JSON_ARRAY(NULLIF(TRUE,FALSE)),JSON_ARRAY(CASE 1 WHEN 1 THEN TRUE ELSE FALSE END),JSON_ARRAY(CASE WHEN 1 THEN 1=1 END)
+  JSON_ARRAY(CASE WHEN 1 THEN TRUE END) | JSON_ARRAY(NULLIF(TRUE,FALSE)) | JSON_ARRAY(CASE 1 WHEN 1 THEN TRUE ELSE FALSE END) | JSON_ARRAY(CASE WHEN 1 THEN 1=1 END)
+  "[1]" | "[1]" | "[1]" | "[1]"
+> SELECT * FROM JSON_TABLE('{"a":"12.345"}','$' COLUMNS(a DECIMAL(4,1) PATH '$.a', b DOUBLE PATH '$.a', c INT PATH '$.a', d FLOAT PATH '$.a')) t
+  a | b | c | d
+  "12.3" | "12.345" | NULL | "12.345"
+> SELECT * FROM JSON_TABLE('["12", "12.0", "x", "", " 3", "1e1", 12.7, true, "true", "12.345", 300]','$[*]' COLUMNS(c INT PATH '$', d DECIMAL(5,1) PATH '$', t TINYINT PATH '$', y YEAR PATH '$', e DOUBLE PATH '$')) t
+  c | d | t | y | e
+  "12" | "12.0" | "12" | "2012" | "12"
+  NULL | "12.0" | NULL | NULL | "12"
+  NULL | NULL | NULL | NULL | NULL
+  NULL | NULL | NULL | NULL | "0"
+  "3" | "3.0" | "3" | "2003" | "3"
+  NULL | "10.0" | NULL | NULL | "10"
+  "13" | "12.7" | "13" | "2013" | "12.7"
+  "1" | "1.0" | "1" | "2001" | "1"
+  NULL | NULL | NULL | NULL | NULL
+  NULL | "12.3" | NULL | NULL | "12.345"
+  "300" | "300.0" | NULL | NULL | "300"
+> SELECT * FROM JSON_TABLE('["2020-01-02", "2020-01-02 10:11:12.6", "x", 20200102, "10:11:12"]','$[*]' COLUMNS(c DATE PATH '$', d DATETIME PATH '$', t TIME PATH '$', s VARCHAR(5) PATH '$')) t
+  c | d | t | s
+  "2020-01-02" | "2020-01-02 00:00:00" | "00:20:20" | NULL
+  "2020-01-02" | "2020-01-02 10:11:13" | "10:11:13" | NULL
+  NULL | NULL | NULL | "x"
+  "2020-01-02" | "2020-01-02 00:00:00" | NULL | NULL
+  "2010-11-12" | "2010-11-12 00:00:00" | "10:11:12" | NULL
+> SELECT * FROM JSON_TABLE('["12.7"]','$[*]' COLUMNS(c INT PATH '$' ERROR ON ERROR)) t
+error 3156
+> CREATE TABLE jq(j JSON)
+> INSERT INTO jq VALUES('{"s":"abc"}')
+> SELECT 1 FROM jq WHERE JSON_VALUE(j,'$.s')='ABC'
+  1
+> SELECT COLLATION(JSON_VALUE(j,'$.s')),COLLATION(JSON_VALUE('1','$')),COLLATION(j->>'$.s'),j->>'$.s'='ABC' FROM jq
+  COLLATION(JSON_VALUE(j,'$.s')) | COLLATION(JSON_VALUE('1','$')) | COLLATION(j->>'$.s') | j->>'$.s'='ABC'
+  "utf8mb4_0900_bin" | "utf8mb4_0900_bin" | "utf8mb4_bin" | "0"
+> DROP TABLE jq
+> CREATE TABLE jq(j JSON, v VARCHAR(20), b VARCHAR(20) COLLATE utf8mb4_bin)
+> INSERT INTO jq VALUES('{"s":"abc"}','ABC','ABC'),('{"s":"ABC"}','abc','abc')
+> CREATE TABLE jq2(a INT)
+> SELECT COLLATION(JSON_UNQUOTE('"a"')) a,COERCIBILITY(JSON_UNQUOTE('"a"')) b,COLLATION(JSON_UNQUOTE(v)) c,COERCIBILITY(JSON_UNQUOTE(v)) d,COERCIBILITY(j->>'$.s') e,COERCIBILITY(JSON_VALUE(j,'$.s')) f,COERCIBILITY(j) g,COLLATION(j) h FROM jq LIMIT 1
+  a | b | c | d | e | f | g | h
+  "utf8mb4_bin" | "4" | "utf8mb4_bin" | "4" | "4" | "4" | "2" | "binary"
+> SELECT COLLATION(JSON_QUOTE('a')) a,COERCIBILITY(JSON_QUOTE('a')) b,COLLATION(JSON_TYPE('1')) c,COERCIBILITY(JSON_TYPE('1')) d,COLLATION(JSON_PRETTY('1')) e,COERCIBILITY(JSON_PRETTY('1')) f,COLLATION(JSON_EXTRACT('1','$')) g,COERCIBILITY(JSON_EXTRACT('1','$')) h,COLLATION(JSON_ARRAY(1)) i,COERCIBILITY(JSON_ARRAY(1)) k,COLLATION(CAST(JSON_ARRAY(1) AS CHAR)) l,COLLATION(CONCAT(JSON_ARRAY(1))) m, COLLATION(JSON_SCHEMA_VALIDATION_REPORT('{}','1')) n, COLLATION(JSON_KEYS('{}')) o
+  a | b | c | d | e | f | g | h | i | k | l | m | n | o
+  "utf8mb4_bin" | "4" | "utf8mb4_bin" | "4" | "utf8mb4_bin" | "4" | "utf8mb4_bin" | "2" | "utf8mb4_bin" | "2" | "utf8mb4_general_ci" | "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_bin"
+> SELECT j->>'$.s'='ABC' a,j->>'$.s'=v b,JSON_VALUE(j,'$.s')=v c,j->>'$.s' LIKE 'AB%' d,JSON_VALUE(j,'$.s')='abc' e,j->'$.s'='abc' f,j->'$.s'=v g,j->>'$.s' IN ('abc') h,CONCAT(j->>'$.s','')='abc' i,LOWER(j->>'$.s')='abc' k,UPPER(j->>'$.s')=v l FROM jq
+  a | b | c | d | e | f | g | h | i | k | l
+  "0" | "1" | "1" | "0" | "1" | "1" | "0" | "1" | "1" | "1" | "1"
+  "1" | "1" | "1" | "1" | "0" | "0" | "0" | "0" | "0" | "1" | "1"
+> SELECT j->>'$.s'=b FROM jq
+  j->>'$.s'=b
+  "0"
+  "0"
+> SELECT JSON_VALUE(j,'$.s')=b FROM jq
+  JSON_VALUE(j,'$.s')=b
+  "0"
+  "0"
+> SELECT j->>'$.s' x,COUNT(*) FROM jq GROUP BY x
+  x | COUNT(*)
+  "abc" | "1"
+  "ABC" | "1"
+> SELECT DISTINCT JSON_VALUE(j,'$.s') FROM jq
+  JSON_VALUE(j,'$.s')
+  "abc"
+  "ABC"
+> SELECT j->>'$.s' x FROM jq ORDER BY x
+  x
+  "ABC"
+  "abc"
+> SELECT MAX(j->>'$.s') FROM jq
+  MAX(j->>'$.s')
+  "abc"
+> SELECT 1 FROM jq a JOIN jq b ON a.j->>'$.s'=b.v
+  1
+  "1"
+  "1"
+  "1"
+  "1"
+> SELECT x='abc',COLLATION(x),COERCIBILITY(x) FROM (SELECT j->>'$.s' x FROM jq UNION ALL SELECT 'q') t
+  x='abc' | COLLATION(x) | COERCIBILITY(x)
+  "1" | "utf8mb4_bin" | "4"
+  "0" | "utf8mb4_bin" | "4"
+  "0" | "utf8mb4_bin" | "4"
+> SELECT COLLATION(IFNULL(j->>'$.s','a')),COLLATION(IF(1,j->>'$.s','a')),COLLATION(CONCAT(j->>'$.s',v)),COLLATION(COALESCE(JSON_VALUE(j,'$.s'),v)) FROM jq
+  COLLATION(IFNULL(j->>'$.s','a')) | COLLATION(IF(1,j->>'$.s','a')) | COLLATION(CONCAT(j->>'$.s',v)) | COLLATION(COALESCE(JSON_VALUE(j,'$.s'),v))
+  "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_0900_ai_ci" | "utf8mb4_0900_ai_ci"
+  "utf8mb4_bin" | "utf8mb4_bin" | "utf8mb4_0900_ai_ci" | "utf8mb4_0900_ai_ci"
+> CREATE VIEW jqv AS SELECT j->>'$.s' a FROM jq
+> SELECT a='abc' FROM jqv
+  a='abc'
+  "1"
+  "0"
+> ALTER TABLE jq ADD g VARCHAR(20) AS (j->>'$.s'), ADD KEY(g), ADD KEY k((CAST(j->>'$.s' AS CHAR(20)) COLLATE utf8mb4_bin)), ADD KEY k2((CAST(j->>'$.s' AS CHAR(20))))
+> SELECT g='abc' FROM jq
+  g='abc'
+  "1"
+  "1"
+> SELECT 2 FROM jq WHERE CAST(j->>'$.s' AS CHAR(20))='abc'
+  2
+  "2"
+  "2"
+> SELECT 3 FROM jq WHERE g='abc'
+  3
+  "3"
+  "3"
+> SELECT REPLACE(j->>'$.s','a','z'),INSTR(j->>'$.s','B'),LOCATE('b',j->>'$.s'),FIND_IN_SET('abc',j->>'$.s'),STRCMP(j->>'$.s','abc'),j->>'$.s' REGEXP 'abc',FIELD(j->>'$.s','abc') FROM jq
+  REPLACE(j->>'$.s','a','z') | INSTR(j->>'$.s','B') | LOCATE('b',j->>'$.s') | FIND_IN_SET('abc',j->>'$.s') | STRCMP(j->>'$.s','abc') | j->>'$.s' REGEXP 'abc' | FIELD(j->>'$.s','abc')
+  "zbc" | "0" | "2" | "1" | "0" | "1" | "1"
+  "ABC" | "2" | "0" | "0" | "-1" | "0" | "0"
+> DROP VIEW jqv
+> DROP TABLE jq,jq2
+> CREATE TABLE tt(t TIME, b BIT(64))
+> INSERT INTO tt(t) SELECT CAST('"1:2"' AS JSON)
+> INSERT INTO tt(t) SELECT CAST('"10:11:12"' AS JSON)
+> INSERT INTO tt(t) SELECT CAST('"-10:11:12"' AS JSON)
+> INSERT INTO tt(t) SELECT CAST('"2015-01-15 23:24:25"' AS JSON)
+> INSERT INTO tt(b) SELECT CAST('null' AS JSON)
+> INSERT INTO tt(b) SELECT CAST('"abc"' AS JSON)
+> INSERT INTO tt(b) SELECT CAST('12' AS JSON)
+> INSERT INTO tt(b) SELECT CAST('[1]' AS JSON)
+> INSERT INTO tt(b) SELECT CAST('[1,2,3,4]' AS JSON)
+> SELECT t,HEX(b) FROM tt
+  t | HEX(b)
+  "01:02:00" | NULL
+  "10:11:12" | NULL
+  "-10:11:12" | NULL
+  "23:24:25" | NULL
+  NULL | "6E756C6C"
+  NULL | "2261626322"
+  NULL | "3132"
+  NULL | "5B315D"
+  NULL | "FFFFFFFFFFFFFFFF"
+> CREATE TABLE tn SELECT DISTINCT (t), ((b)) FROM tt
+> SHOW COLUMNS FROM tn
+  Field | Type | Null | Key | Default | Extra
+  "t" | "time" | "YES" | "" | NULL | ""
+  "b" | "bit(64)" | "YES" | "" | NULL | ""
+> SELECT JSON_VALUE('["1"]','$[0]' RETURNING TIME),JSON_VALUE('["101112"]','$[0]' RETURNING TIME),JSON_VALUE('["10:11"]','$[0]' RETURNING TIME),JSON_VALUE('["2015-01-15"]','$[0]' RETURNING TIME),JSON_VALUE('["2015-01-15T10:11:12"]','$[0]' RETURNING TIME)
+  JSON_VALUE('["1"]','$[0]' RETURNING TIME) | JSON_VALUE('["101112"]','$[0]' RETURNING TIME) | JSON_VALUE('["10:11"]','$[0]' RETURNING TIME) | JSON_VALUE('["2015-01-15"]','$[0]' RETURNING TIME) | JSON_VALUE('["2015-01-15T10:11:12"]','$[0]' RETURNING TIME)
+  NULL | NULL | "10:11:00" | NULL | NULL
+> SELECT CAST(CAST('"x"' AS JSON) AS TIME),CAST(CAST('"x"' AS JSON) AS DATE),CAST(CAST('"20150115"' AS JSON) AS DATE),CAST(CAST('12' AS JSON) AS DATE),CAST(CAST('20150115' AS JSON) AS DATE),CAST(CAST('101112' AS JSON) AS TIME),CAST(CAST('true' AS JSON) AS DATETIME),CAST(CAST('null' AS JSON) AS DATETIME),CAST(CAST('"2015-01-15"' AS JSON) AS DATETIME),CAST(CAST('"2015-01-15T10:11:12"' AS JSON) AS DATE)
+  CAST(CAST('"x"' AS JSON) AS TIME) | CAST(CAST('"x"' AS JSON) AS DATE) | CAST(CAST('"20150115"' AS JSON) AS DATE) | CAST(CAST('12' AS JSON) AS DATE) | CAST(CAST('20150115' AS JSON) AS DATE) | CAST(CAST('101112' AS JSON) AS TIME) | CAST(CAST('true' AS JSON) AS DATETIME) | CAST(CAST('null' AS JSON) AS DATETIME) | CAST(CAST('"2015-01-15"' AS JSON) AS DATETIME) | CAST(CAST('"2015-01-15T10:11:12"' AS JSON) AS DATE)
+  NULL | NULL | "2015-01-15" | NULL | NULL | NULL | NULL | NULL | "2015-01-15 00:00:00" | "2015-01-15"
+> SELECT CAST(CAST('"2015-02-31"' AS JSON) AS DATE),CAST(CAST('"25:61:61"' AS JSON) AS TIME),CAST(CAST('"2015-01-15 10"' AS JSON) AS DATETIME(2)),CAST(CAST('"999:10:10"' AS JSON) AS TIME)
+  CAST(CAST('"2015-02-31"' AS JSON) AS DATE) | CAST(CAST('"25:61:61"' AS JSON) AS TIME) | CAST(CAST('"2015-01-15 10"' AS JSON) AS DATETIME(2)) | CAST(CAST('"999:10:10"' AS JSON) AS TIME)
+  NULL | NULL | "2015-01-15 10:00:00.00" | NULL

@@ -46,8 +46,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | Default `sql_mode` | without `ONLY_FULL_GROUP_BY`, `NO_ZERO_DATE` and `NO_ZERO_IN_DATE` | with them |
 | Default collation | `utf8mb4_uca1400_ai_ci`, which ignores spaces at the end | `utf8mb4_0900_ai_ci`, which counts them |
 | New accounts log in with | `mysql_native_password` | `caching_sha2_password` |
-| `JSON` columns | text with `CHECK (json_valid(...))`, returned as it was written | a type of its own; keys sorted, spaces normalized |
-| Malformed JSON in a function | `NULL` and a warning | an error |
+| [JSON](#json) | text with `CHECK (json_valid(...))`, returned as it was written | a type of its own; keys sorted, spaces normalized |
 | `SHOW CREATE TABLE`, `information_schema` | in MariaDB's form: `int(11)`, `current_timestamp()`, fewer parentheses, `CONSTRAINT_1`, foreign keys named `1`, `2` | in MySQL's |
 | Fractions of a second that do not fit | cut off, unless `sql_mode` has `TIME_ROUND_FRACTIONAL` | rounded, unless it has `TIME_TRUNCATE_FRACTIONAL` |
 | `&`, `\|`, `^`, `~`, `<<`, `>>` on binary strings | on numbers | on the bytes |
@@ -69,6 +68,34 @@ The differences from 9.7 are small. In `mysql8.0`:
 | Variables such as `query_cache_type`, `check_constraint_checks`, `old_mode` | known | unknown |
 | Comments `/*!50701 ... */` to `/*!99999 ... */` | not run, as they are for MySQL | run up to the version of the mode |
 | Comments `/*M! ... */` | run up to MariaDB 13.1 | not run |
+
+### JSON
+
+| | `mariadb` | MySQL modes |
+|---|---|---|
+| A document in a column | text as it was written, also with a key twice | sorted keys, each once with its last value |
+| `$.a` where the key is there twice | the first value | the last value |
+| Malformed JSON in a function | `NULL` and a warning, 4036 to 4039 | an error, 3141 |
+| Numbers | keep their text: `1.10` | are numbers: `1.1` |
+| `JSON_TYPE('1.5')` | `DOUBLE` | `DOUBLE`; `DECIMAL` if it comes from a decimal number |
+| Functions give | text, which a function that makes JSON takes as a document | values of the type `JSON` |
+| The last item of an array | `$[-1]`, `$[last]` | `$[last]` |
+| `JSON_VALUE` | the scalar as text | also with `RETURNING`, `ON EMPTY`, `ON ERROR` |
+| Text from a document, `JSON_VALUE(j, '$.name') = 'abc'` | compared with the collation of `j`: exactly for a `JSON` column | compared exactly |
+| `JSON_SCHEMA_VALID` | keywords of newer drafts, such as `const`, `if`, `prefixItems`, `dependentRequired`; error 4193 for a keyword with a wrong value | draft 4; such a keyword is ignored |
+| Equal documents | `JSON_EQUALS`; `=` compares text | `=` |
+
+`IS JSON` of MariaDB 13.1 works in every mode, as do `->`, `->>`, `CAST(... AS JSON)` and `MEMBER OF` of MySQL.
+
+Dates, times and binary data in a document are kept as JSON strings, for which `JSON_TYPE` gives `STRING`.
+`JSON_STORAGE_FREE` is always 0, because FunDB writes a changed document anew.
+
+To find rows by a value in a document quickly, put it in a generated column with an index and name that column in the query:
+
+```sql
+ALTER TABLE orders ADD city VARCHAR(50) AS (JSON_VALUE(doc, '$.address.city')), ADD INDEX (city);
+SELECT * FROM orders WHERE city = 'Berlin';
+```
 
 ## What is the same in all modes
 
