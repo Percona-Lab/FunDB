@@ -24,6 +24,8 @@ func (p *spParser) fromMariaDB(t token) *custom {
 		return p.setStatement()
 	case t.is("EXECUTE") && p.accept("IMMEDIATE"):
 		return p.executeImmediate()
+	case t.is("EXECUTE"):
+		return p.executeWith()
 	case t.is("BEGIN") && p.accept("NOT", "ATOMIC"):
 		return p.notAtomic("BEGIN ", p.peek().at)
 	case t.isOne("IF", "FOR", "LOOP", "WHILE", "REPEAT"):
@@ -328,6 +330,48 @@ func (p *spParser) executeImmediate() *custom {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
 		}
 		return s.run(st, args[1:], binary)
+	})
+}
+
+// executeWith parses EXECUTE name USING expression, ... It leaves the statement to the
+// parser if there are only user variables.
+func (p *spParser) executeWith() *custom {
+	start := p.i
+	name := p.name()
+	only := true
+	if p.accept("USING") {
+		for i := 0; ; i++ {
+			t := p.at(i)
+			if t.kind == 0 || t.kind == 'c' && t.text == ";" {
+				break
+			}
+			only = only && (i%2 == 0 && t.kind == 'v' || i%2 == 1 && t.text == ",")
+		}
+	}
+	if only {
+		p.i = start
+		return nil
+	}
+	exprs, err := p.s.parseWithin(p.s.names, "SELECT "+p.textUntil())
+	if err != nil {
+		p.fail(err)
+	}
+	if x, isSelect := exprs.node.(*ast.SelectStmt); !isSelect || x.From != nil {
+		p.syntax()
+	}
+	return customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
+		st := s.named[strings.ToLower(name)]
+		if st == nil {
+			return nil, unknownStatement(name, "EXECUTE")
+		}
+		var args []store.Value
+		if err := s.computeWith(exprs, nil, func(vals []store.Value) { args = slices.Clone(vals) }); err != nil {
+			return nil, err
+		}
+		if len(args) != st.params {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
+		}
+		return s.run(st, args, binary)
 	})
 }
 

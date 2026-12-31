@@ -628,6 +628,8 @@ func fits(a, b *store.Column) bool {
 		return false
 	case b.Type == store.VectorType:
 		return a.Type == b.Type && (a.Length == b.Length || a.Length < b.Length && !b.Exact)
+	case a.Type.IsAddress() || b.Type.IsAddress():
+		return a.Type == b.Type
 	case a.Type.IsList():
 		return a.Type == b.Type && len(a.Members) <= len(b.Members) && slices.Equal(a.Members, b.Members[:len(a.Members)])
 	case a.Type == store.YearType || a.Type == store.BitType || b.Type == store.YearType || b.Type == store.BitType:
@@ -830,6 +832,9 @@ func implicitDefault(c *store.Column) store.Value {
 		return store.TimeValue(0, c.Scale)
 	case c.Type == store.JSONType:
 		return store.Value{K: store.JSON, S: "null"}
+	case c.Type.IsAddress():
+		kind, size, _ := c.Type.AddressKind()
+		return store.Value{K: kind, S: strings.Repeat("\x00", size)}
 	case c.Type == store.DecimalType:
 		return store.Value{K: store.Decimal, Scale: uint8(c.Scale)}
 	case c.Type == store.DateType:

@@ -245,7 +245,9 @@ func nearest(c *store.Column, v store.Value) store.Value {
 			return t
 		}
 		return implicitDefault(c)
-	case c.Type == store.JSONType, c.Type == store.VectorType:
+	case c.Type.IsAddress() && !c.NotNull:
+		return store.Value{}
+	case c.Type == store.JSONType, c.Type == store.VectorType, c.Type.IsAddress():
 		return implicitDefault(c)
 	case c.Type == store.EnumType:
 		return c.Member(0)

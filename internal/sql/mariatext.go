@@ -43,6 +43,7 @@ func (s *Session) nowText(c *store.Column) string {
 
 // expression returns a stored expression as it is shown.
 func (s *Session) expression(text string) string {
+	text = shownCasts(text)
 	if s.maria() {
 		return fewerParentheses(text)
 	}
@@ -52,6 +53,7 @@ func (s *Session) expression(text string) string {
 // defaultExpression is expression for a DEFAULT, in which MariaDB puts what is
 // neither a function nor a constant in parentheses.
 func (s *Session) defaultExpression(text string) string {
+	text = shownCasts(text)
 	if !s.maria() {
 		return "(" + text + ")"
 	}
@@ -250,24 +252,47 @@ func (d *design) foreignPrefix() string {
 }
 
 // forMySQL returns t with names of constraints that are unique in a schema, as
-// MySQL needs them. MariaDB's are unique in a table.
+// MySQL needs them. MariaDB's are unique in a table. Columns of types that MySQL
+// lacks are text there. What is computed from them could differ, so MySQL gets the
+// values of such columns and no checks and indexes of this kind.
 func forMySQL(t *store.Table) *store.Table {
 	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
-	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, func(c *store.Column) bool { return c.Exact }) {
+	lacking := func(c *store.Column) bool {
+		return c.Exact || c.Type.IsAddress() || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
+	}
+	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, lacking) {
 		return t
 	}
 	out := *t
 	out.Checks, out.ForeignKeys = nil, nil
 	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
 	out.Columns = slices.Clone(t.Columns)
+	var gone []int // hidden columns for indexes that MySQL cannot have
 	for i, c := range t.Columns {
-		if c.Exact && c.Default != nil { // rows in the log have all values
-			own := *c
-			own.Default = nil
-			out.Columns[i] = &own
+		if !lacking(c) {
+			continue
 		}
+		own := *c.InMySQL()
+		if c.Exact {
+			own.Default = nil // rows in the log have all values
+		}
+		if onlyHere(t, c.DefaultExpr) {
+			own.DefaultExpr = ""
+		}
+		if c.Generated != "" && (c.Type.IsAddress() || onlyHere(t, c.Generated)) {
+			if own.Generated, own.Stored = "", false; c.Hidden {
+				gone = append(gone, i)
+			}
+		}
+		out.Columns[i] = &own
 	}
+	out.Indexes = slices.DeleteFunc(slices.Clone(t.Indexes), func(ix *store.Index) bool {
+		return slices.ContainsFunc(ix.Columns, func(c int) bool { return slices.Contains(gone, c) })
+	})
 	for _, k := range t.Checks {
+		if onlyHere(t, k.Expr) {
+			continue
+		}
 		own := *k
 		if n, isNumbered := strings.CutPrefix(k.Name, constraintPrefix); isNumbered {
 			own.Name = t.Name + "_chk_" + n

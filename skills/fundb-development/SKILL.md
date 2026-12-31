@@ -61,7 +61,7 @@ A single statement with autocommit repeats itself, so `UPDATE t SET n = n + 1 WH
 ## Tables
 
 * Rows are stored in the order of the primary key and split into ranges that spread over machines. With `AUTO_INCREMENT`, all new rows go to the end, that is to one place. That is fine up to some thousand
-  inserts per second. For more, begin the key with something that varies: `PRIMARY KEY (customer_id, order_id)`, or a random UUID in `BINARY(16)`.
+  inserts per second. For more, begin the key with something that varies: `PRIMARY KEY (customer_id, order_id)`, or a random UUID in a column of the type `UUID`.
 * Rows that are read together belong together: with `PRIMARY KEY (customer_id, order_id)` the orders of a customer are one range, which needs one request.
 * Each secondary index is another write per row and contains the primary key. A query that needs only columns of the index and the key does not read the row.
 * Long texts and documents: `doc JSON COLUMN_FORMAT COMPRESSED USING LZ4` (fast), `USING ZSTD` (small, for some kB and more) or without `USING` (zlib). Such a column cannot be in an index, except in an expression. For short values add `WITH COMPRESSION_DICTIONARY name`, made with `CREATE COMPRESSION_DICTIONARY name ('typical text')`.

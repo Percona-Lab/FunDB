@@ -116,6 +116,15 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		}
 		return v, nil
 	}
+	if c.Type.IsAddress() {
+		return assignAddress(c, v, row)
+	}
+	if v.IsAddress() {
+		var err error
+		if v, err = fromAddress(c, v); err != nil {
+			return v, err
+		}
+	}
 	if v.K == store.Float && (c.Type == store.BitType || c.Type == store.YearType || c.Type.IsList()) {
 		v = store.FloatValue(math.Trunc(v.Float())) // others are rounded
 	}

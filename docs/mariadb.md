@@ -107,10 +107,33 @@ They exist only while the statement runs.
 
 `UUID_v7()` begins with the time. Rows inserted together stay together, unlike
 with `UUID()`, whose first part changes fastest. `UUID_v4()` is completely random.
-Both can be the default: `id CHAR(36) PRIMARY KEY DEFAULT UUID_v7()`.
+Both can be the default: `id UUID PRIMARY KEY DEFAULT UUID_v7()`.
 
 In FoundationDB keys that only grow go to one storage server at a time, whichever
 way they are made. If inserts have to use all servers, random keys spread them.
+
+## Types for UUIDs and addresses
+
+```sql
+CREATE TABLE visits (
+  id UUID PRIMARY KEY DEFAULT UUID_v7(),
+  client INET6,                  -- also has IPv4 addresses, as ::ffff:10.1.2.3
+  gateway INET4 DEFAULT '10.0.0.1',
+  KEY (client));
+INSERT INTO visits (client) VALUES ('2001:db8::1'), ('::ffff:10.1.2.3');
+SELECT id, gateway FROM visits WHERE client BETWEEN '2001:db8::' AND '2001:db8::ffff';
+```
+
+* A `UUID` or `INET6` takes 16 bytes, an `INET4` 4. Clients get and send text; `x'...'` with the bytes works too.
+* Text that is no UUID or address is error 1292. Addresses are sorted by their bytes.
+* UUIDs are stored and sorted as in MariaDB: those of the versions 6 to 8 like their text, those of the versions 1 to 5 from the last part to the first.
+  So the ones with a time in them, which one computer makes with `UUID_v7()` or `UUID()`, are in the order of time.
+* `CAST(x AS UUID)`, `CAST(x AS INET6)` and `CAST(x AS INET4)` convert text and bytes. An `INET4` compared with an `INET6` becomes `::ffff:...`.
+* Numbers and times do not go together with these types, nor do functions such as `ABS` or `YEAR`: errors 4078 and 4079 instead of a meaningless result.
+  FunDB raises 4078 for an assignment when there is a value, MariaDB also for NULL and without any row.
+* `UUID()` and `UUID_v7()` return this type in `mariadb` mode, text in the MySQL modes.
+* `ALTER TABLE t MODIFY id UUID` converts `CHAR(36)` and `BINARY(16)`.
+* A replica that is MySQL has [text instead](replication.md#what-arrives-on-mysql).
 
 ## Limits for one statement
 
@@ -175,4 +198,4 @@ orders as JSON, so that a new order is a few statements instead of dozens.
 `test/testdata/mariadb/` has the statements and the answers that MariaDB 13.1
 gave. FunDB must give the same. The newer `UPDATE ... RETURNING` is in
 `test/testdata/fundb/`. In the code, the additions are in `internal/sql/returning.go`,
-`sequence.go`, `mariadb.go`, `mariarewrite.go` and `mariafunc.go`.
+`sequence.go`, `mariadb.go`, `mariarewrite.go`, `mariafunc.go` and `address.go`.

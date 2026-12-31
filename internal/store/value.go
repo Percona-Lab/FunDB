@@ -26,6 +26,9 @@ const (
 	Enum          // member of a list: its number from 1 in N, its text in S; 0 is the invalid value ''
 	Set           // members of a list: a bit for each in N, their texts in S
 	JSON          // document in MySQL's normal form, see sql/json.go
+	UUID          // see address.go
+	Inet6         // address, see address.go
+	Inet4         // address, see address.go
 )
 
 // Value is a single SQL value. Equal values of one column compare equal with ==.
@@ -86,6 +89,8 @@ func (v Value) String() string {
 		return formatFloat(f)
 	case Datetime, Date:
 		return v.datetimeText()
+	case UUID, Inet6, Inet4:
+		return v.addressText()
 	}
 	return "NULL"
 }
@@ -212,7 +217,7 @@ func (v Value) keyElement() any {
 		return math.Float64frombits(v.N)
 	case String:
 		return AppendWeight(nil, v.S, v.Collation())
-	case Bytes:
+	case Bytes, UUID, Inet6, Inet4:
 		return []byte(v.S)
 	}
 	return nil
@@ -224,6 +229,11 @@ func valueFromKey(e any, c *Column) (Value, error) {
 	switch x := e.(type) {
 	case nil:
 		return Value{}, nil
+	case []byte:
+		if v, ok := StoredAddress(addresses[c.Type].kind, string(x)); ok && c.Type.IsAddress() {
+			return v, nil
+		}
+		return Value{}, fmt.Errorf("unexpected bytes in the key of column %s", c.Name)
 	case float64:
 		if !c.Type.IsFloat() {
 			return Value{}, fmt.Errorf("unexpected floating point key in column %s", c.Name)

@@ -30,6 +30,7 @@ type rowImage struct {
 	columns  []int // the column for each of the source's, or -1
 	texts    []*encoding.Decoder
 	lacks    []bool // columns that the source does not send
+	raw      []bool // columns with the bytes of a UUID or an address
 }
 
 // encodings are the character sets that differ from UTF-8.
@@ -67,7 +68,7 @@ func (a *applier) image(c *store.Catalog, t *replication.TableMapEvent) (*rowIma
 	if table == nil || table.View != nil || table.Sequence != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
 	}
-	m := &rowImage{table: table, kids: c.Children(schema, name), lacks: make([]bool, len(table.Columns)), columns: make([]int, t.ColumnCount), texts: make([]*encoding.Decoder, t.ColumnCount)}
+	m := &rowImage{table: table, kids: c.Children(schema, name), lacks: make([]bool, len(table.Columns)), columns: make([]int, t.ColumnCount), texts: make([]*encoding.Decoder, t.ColumnCount), raw: make([]bool, t.ColumnCount)}
 	var err error
 	if m.program, err = a.session.programFor(table); err != nil {
 		return nil, err
@@ -98,6 +99,10 @@ func (a *applier) image(c *store.Catalog, t *replication.TableMapEvent) (*rowIma
 			return nil, mysql.NewError(1677, fmt.Sprintf("Column %d of table '%s.%s' cannot be converted: the table has no such column here", i, schema, name))
 		}
 		m.lacks[at] = table.Columns[at].Generated != ""
+		if _, size, _ := table.Columns[at].Type.AddressKind(); size > 0 && t.ColumnType[i] == mysql.MYSQL_TYPE_STRING {
+			// A BINARY(16), which MariaDB's own columns are in the log, too
+			m.raw[i] = t.ColumnMeta[i] == uint16(mysql.MYSQL_TYPE_STRING)<<8|uint16(size)
+		}
 	}
 	for i, id := range t.CollationMap() {
 		if m.texts[i], err = decoderFor(id); err != nil {
@@ -128,7 +133,20 @@ func (m *rowImage) row(vals []any, without []int) (store.Row, error) {
 			continue
 		}
 		var err error
-		if row[at], err = m.value(m.table.Columns[at], m.texts[i], v); err != nil {
+		c := m.table.Columns[at]
+		s, isText := v.(string)
+		if b, isBytes := v.([]byte); isBytes {
+			s, isText = string(b), true
+		}
+		if isText && m.raw[i] {
+			kind, size, _ := c.Type.AddressKind()
+			var ok bool // the source leaves out zeros at the end
+			if row[at], ok = store.AddressFromBytes(kind, s+strings.Repeat("\x00", max(size-len(s), 0))); !ok {
+				return nil, incorrect(string(c.Type), c, store.BytesValue(s), 1)
+			}
+			continue
+		}
+		if row[at], err = m.value(c, m.texts[i], v); err != nil {
 			return nil, err
 		}
 	}

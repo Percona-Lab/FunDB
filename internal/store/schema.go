@@ -37,6 +37,9 @@ const (
 	SetType       ColumnType = "set"
 	JSONType      ColumnType = "json"
 	VectorType    ColumnType = "vector" // of up to Length numbers
+	UUIDType      ColumnType = "uuid"
+	Inet6Type     ColumnType = "inet6"
+	Inet4Type     ColumnType = "inet4"
 )
 
 // IsText reports whether the type is one of the text types.
@@ -55,7 +58,7 @@ func (t ColumnType) IsList() bool { return t == EnumType || t == SetType }
 // IsInteger reports whether the type is one of the integer types, to which YEAR
 // and BIT belong here.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType && !t.IsAddress()
 }
 
 // Column describes one table column. ID is stable for the life of the table

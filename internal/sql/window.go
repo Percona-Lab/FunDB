@@ -274,6 +274,9 @@ func (s *scope) windowType(w *window, x *ast.WindowFuncExpr) (typ, error) {
 		}
 		t := w.args[0].typ
 		if len(w.args) == 3 {
+			if err := mergeable(w.name, t, w.args[2].typ); err != nil {
+				return typ{}, err
+			}
 			t = merge(t, w.args[2].typ)
 		}
 		t.notNull = false

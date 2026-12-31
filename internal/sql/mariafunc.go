@@ -61,9 +61,9 @@ func (s *scope) another(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 	case "uuid_v4":
 		return call("uuid")
 	}
-	return &expr{typ: typ{kind: store.String, length: 36, notNull: true}, src: -1, deps: perRow, eval: func(*env) (store.Value, error) {
+	return s.asUUID(&expr{typ: typ{kind: store.String, length: 36, notNull: true}, src: -1, deps: perRow, eval: func(*env) (store.Value, error) {
 		return store.StringValue(uuid7(time.Now())), nil
-	}}, true, nil
+	}}), true, nil
 }
 
 // lastUUID has the time in the last UUID, with 12 bits below the millisecond.

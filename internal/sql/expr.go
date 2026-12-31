@@ -475,6 +475,9 @@ func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		if v, err = betweenAddresses(v); err != nil {
+			return nil, err
+		}
 		low, err := comparison(opcode.GE, v[0], v[1])
 		if err != nil {
 			return nil, err
@@ -727,9 +730,19 @@ func holds(op opcode.Op, c int) bool {
 	return c >= 0
 }
 
+var comparisonNames = map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}
+
 func comparison(op opcode.Op, l, r *expr) (*expr, error) {
-	name := map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}[op]
-	l, r, err := aligned(name, asYear(l, r), asYear(r, l))
+	return comparedAs(comparisonNames[op], op, l, r)
+}
+
+// comparedAs is comparison where errors call it name.
+func comparedAs(name string, op opcode.Op, l, r *expr) (*expr, error) {
+	l, r, err := addressed(name, l, r)
+	if err != nil {
+		return nil, err
+	}
+	l, r, err = aligned(name, asYear(l, r), asYear(r, l))
 	if err != nil {
 		return nil, err
 	}
@@ -978,6 +991,9 @@ func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.operands(x.Op, []*expr{v}); err != nil {
+		return nil, err
+	}
 	switch x.Op {
 	case opcode.Not, opcode.Not2:
 		return not(v), nil
@@ -1051,6 +1067,9 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 	}
 	v, err := s.compileAll([]ast.ExprNode{x.L, x.R})
 	if err != nil {
+		return nil, err
+	}
+	if err := s.operands(x.Op, v); err != nil {
 		return nil, err
 	}
 	switch x.Op {
@@ -1221,6 +1240,15 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 		}
 		list = append(list, r)
 	}
+	for i, l := range left {
+		types := []typ{l.typ}
+		for _, r := range list {
+			types = append(types, r[i].typ)
+		}
+		if err := mergeable("in", types...); err != nil && len(list) > 1 {
+			return nil, nil, err
+		}
+	}
 	for _, r := range list {
 		for i := range r {
 			if err := s.checkCompared(opcode.EQ, left[i], r[i]); err != nil {
@@ -1328,6 +1356,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 	}
 	type arm struct{ when, then *expr }
 	var arms []arm
+	var types []typ
 	r := &expr{typ: otherwise.typ, src: -1, deps: otherwise.deps}
 	for _, w := range x.WhenClauses {
 		v, err := s.compileAll([]ast.ExprNode{w.Expr, w.Result})
@@ -1335,13 +1364,23 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			return nil, err
 		}
 		if value != nil {
-			if v[0], err = comparison(opcode.EQ, value, v[0]); err != nil {
+			if v[0], err = comparedAs("case..when", opcode.EQ, value, v[0]); err != nil {
 				return nil, err
 			}
 		}
 		arms = append(arms, arm{v[0], v[1]})
 		r.typ = merge(v[1].typ, r.typ)
 		r.deps |= depsOf(v)
+		types = append(types, v[1].typ)
+	}
+	if err := mergeable("case", append(types, otherwise.typ)...); err != nil {
+		return nil, err
+	}
+	if r.isAddress() {
+		otherwise = asAddress(r.kind, otherwise)
+		for i := range arms {
+			arms[i].then = asAddress(r.kind, arms[i].then)
+		}
 	}
 	r.eval = func(e *env) (store.Value, error) {
 		pick := otherwise
@@ -1417,6 +1456,12 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		return e, err
 	}
 	args, err := s.compileAll(x.Args)
+	if err == nil {
+		if s.session.maria() && strings.HasPrefix(name, "is_ipv4_") && len(args) == 1 && args[0].convertible(store.Inet6) {
+			args[0] = asAddress(store.Inet6, args[0]) // MySQL takes only the bytes
+		}
+		args, err = addressArguments(name, args)
+	}
 	if err != nil {
 		return nil, err
 	}

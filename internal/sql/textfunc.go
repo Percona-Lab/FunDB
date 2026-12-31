@@ -364,7 +364,11 @@ func defineTextFunctions() {
 			return string(x.AsSlice()), err == nil && x.Zone() == ""
 		}),
 		"inet6_ntoa": nullable(1, 1, text(39), func(a values) store.Value {
-			if x, ok := netip.AddrFromSlice([]byte(a[0].String())); ok && a[0].K == store.Bytes {
+			kind, s := store.Inet6, a[0].String()
+			if len(s) == 4 {
+				kind = store.Inet4
+			}
+			if x, ok := store.AddressFromBytes(kind, s); ok && a[0].K == store.Bytes {
 				return store.StringValue(x.String())
 			}
 			return store.Value{}

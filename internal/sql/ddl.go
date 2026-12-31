@@ -353,7 +353,7 @@ func (s *Session) collationFor(name string) (store.Collation, bool) {
 	if own := s.defaultCollation(); accepted(name) && (own == store.IgnoreCase || name != collationName) {
 		return own, true
 	}
-	if s.maria() && strings.Contains(name, "uca1400") {
+	if strings.Contains(name, "uca1400") {
 		name = strings.Replace(name, "utf8mb3_", "utf8mb4_", 1)
 		if !strings.HasPrefix(name, "utf8mb4_") {
 			name = "utf8mb4_" + name
@@ -893,6 +893,21 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	if !known {
 		return fail(unsupported("the type of column '" + c.Name + "'"))
 	}
+	if name, length, isMark := addressOf(t.GetElems()); isMark {
+		charsets := []string{t.GetCharset(), t.GetCollate()}
+		for _, o := range d.Options {
+			switch o.Tp {
+			case ast.ColumnOptionCollate:
+				charsets = append(charsets, o.StrValue)
+			case ast.ColumnOptionAutoIncrement:
+				return fail(mysql.NewDefaultError(mysql.ER_WRONG_FIELD_SPEC, c.Name))
+			}
+		}
+		if err := addressColumn(name, length, charsets); err != nil {
+			return fail(err)
+		}
+		typ = name
+	}
 	collations, asJSON := []string{t.GetCharset(), t.GetCollate()}, false
 	if typ == store.JSONType && s.maria() { // which is text that has to be JSON
 		typ, collations = store.Text, []string{store.BinaryPad.String()}
@@ -956,7 +971,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
 			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
-	case typ == store.JSONType:
+	case typ == store.JSONType, typ.IsAddress():
 	case typ == store.VectorType:
 		if c.Length, c.Exact = t.GetFlen(), s.maria(); c.Length < 0 && s.maria() {
 			return fail(syntaxError(")"))
@@ -1187,6 +1202,12 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			if err != nil {
 				return syntaxError(string(b))
 			}
+			if x, isInside := n.(*ast.ParenthesesExpr); isInside { // as the parser has it
+				switch x.Expr.(type) {
+				case *ast.FuncCallExpr, *ast.FuncCastExpr:
+					n = x.Expr
+				}
+			}
 			if err := storable('d', c.Name, n); err != nil {
 				return err
 			}
@@ -1259,7 +1280,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		}
 		// Constants must fit in any mode; only the zero date depends on it.
 		zero := v.K == store.String && c.Type.IsTime()
-		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
+		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) && !v.IsAddress() || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
 			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
 		}
 	}

@@ -174,6 +174,13 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 		return v, op, keyFails
 	case c.Type == store.JSONType, c.Type == store.VectorType:
 		return v, op, keyFails
+	case c.Type.IsAddress():
+		kind, _, _ := c.Type.AddressKind()
+		out, ok := toAddress(kind, v)
+		if !ok {
+			return v, op, keyFails
+		}
+		return out, op, keyFits
 	case c.Type == store.TimeType:
 		if v.IsText() {
 			t, exact, ok := store.ParseTime(v.S, 6)

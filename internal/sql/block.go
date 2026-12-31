@@ -304,6 +304,9 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		if v, err = betweenAddresses(v); err != nil {
+			return nil, err
+		}
 		if err := add(opcode.GE, v[0], v[1]); err != nil {
 			return nil, err
 		}
@@ -463,7 +466,11 @@ func (c *cond) ranges(parts [][]*cond) {
 
 // equality returns a comparison that an index may help with.
 func equality(op opcode.Op, l, r *expr) (*cond, error) {
-	l, r, err := aligned(op.String(), l, r)
+	l, r, err := addressed(comparisonNames[op], l, r)
+	if err != nil {
+		return nil, err
+	}
+	l, r, err = aligned(op.String(), l, r)
 	if err != nil {
 		return nil, err
 	}

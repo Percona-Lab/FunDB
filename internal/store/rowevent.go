@@ -28,7 +28,8 @@ const (
 
 // logged is what the binary log says about a table.
 type logged struct {
-	columns  []int // positions of those that MySQL has too
+	columns  []int     // positions of those that MySQL has too
+	as       []*Column // what they are there
 	types    []loggedType
 	tableMap []byte
 	bitmap   []byte // that marks all columns
@@ -53,6 +54,8 @@ func (t *Table) logged() *logged {
 	for i, c := range t.Columns {
 		if !c.Hidden {
 			l.columns = append(l.columns, i)
+			c = c.InMySQL()
+			l.as = append(l.as, c)
 			l.types = append(l.types, c.loggedType())
 		}
 	}
@@ -188,7 +191,7 @@ func (t *Table) mapEvent(l *logged) []byte {
 	}
 	position := map[int]int{}
 	for n, i := range l.columns {
-		c, typ := t.Columns[i], l.types[n]
+		c, typ := l.as[n], l.types[n]
 		position[i] = n
 		b = append(b, typ.typ)
 		meta = append(meta, typ.meta...)
@@ -339,7 +342,11 @@ func (t *Table) appendImage(b []byte, l *logged, columns []byte, row Row) []byte
 		if row[i].IsNull() {
 			b[at+k/8] |= 1 << (k % 8)
 		} else {
-			b = t.Columns[i].appendLogged(b, l.types[n], row[i])
+			v := row[i]
+			if v.IsAddress() {
+				v = StringValue(v.String())
+			}
+			b = l.as[n].appendLogged(b, l.types[n], v)
 		}
 		k++
 	}

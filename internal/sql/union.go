@@ -145,6 +145,9 @@ func unionColumns(members []member) (cols []sourceColumn, err error) {
 			if t.comparesAsText() && m.out[i].comparesAsText() && t.firm > pliable && m.out[i].firm == t.firm && t.coll != m.out[i].coll {
 				return nil, mysql.NewError(mysql.ER_CANT_AGGREGATE_NCOLLATIONS, "Illegal mix of collations for operation 'UNION'")
 			}
+			if err := mergeable("UNION", t, m.out[i].typ); err != nil {
+				return nil, err
+			}
 			t = merge(t, wide(m.out[i].typ))
 		}
 		cols = append(cols, sourceColumn{typ: t, name: o.name, generated: o.generated})
@@ -316,6 +319,9 @@ func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 				}
 				cols = append(cols, sourceColumn{typ: e.typ, name: name})
 			} else {
+				if err := mergeable("TABLE VALUE CONSTRUCTOR", cols[i].typ, e.typ); err != nil {
+					return nil, err
+				}
 				cols[i].typ = merge(cols[i].typ, e.typ)
 			}
 		}

@@ -34,7 +34,7 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 | Percona Server's `COLUMN_FORMAT COMPRESSED` and compression dictionaries | the same, also with `USING LZ4` and `USING ZSTD` |
 | limits per hour of accounts | not there; `MAX_USER_CONNECTIONS` is, and quotas: `ALTER USER name REQUEST_UNITS n` |
 | `HANDLER`, XA | another way |
-| UUID and INET6 columns and Oracle mode of MariaDB | not there |
+| Oracle mode of MariaDB | not there |
 | one row that all requests change | redesign, or `fundb_lock_mode` `PESSIMISTIC` |
 
 Report what does not fit before you move anything.

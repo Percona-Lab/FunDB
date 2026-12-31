@@ -956,6 +956,11 @@ Each value in memory is a `store.Value`: a kind, a number and a string. Expressi
 that take the current rows and return such a value; their types are found while planning, by MySQL's rules, because clients see
 them in the result.
 
+A `UUID`, `INET6` or `INET4` is a value with 16 or 4 bytes, in the order in which it is compared, so that keys and rows hold the same
+(`internal/store/address.go`). The parser does not know these types. `rewrite` puts an `ENUM` with a marked name in their place, and
+`cast_as_uuid(x)` for `CAST(x AS UUID)`; stored expressions keep that name and are shown as the cast. `internal/sql/address.go` has the rest: which types go
+together, and the text or bytes that functions get.
+
 `TIMESTAMP` values and defaults are stored in UTC and shown in the session's
 `time_zone`.
 

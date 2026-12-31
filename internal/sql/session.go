@@ -184,6 +184,9 @@ func (s *Session) userVar(name string) store.Value {
 }
 
 func (s *Session) setUserVar(name string, v store.Value) {
+	if v.IsAddress() {
+		v = store.StringValue(v.String()).Collated(s.text)
+	}
 	s.varMu.Lock()
 	defer s.varMu.Unlock()
 	name = strings.ToLower(name)

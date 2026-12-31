@@ -50,7 +50,7 @@ is, as in MySQL, and FunDB warns about that.
 ### From MariaDB
 
 Use `MASTER_USE_GTID=slave_pos`, or file and position. `gtid_slave_pos` holds the position, and `SET GLOBAL gtid_slave_pos` sets it for data that was
-loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types `UUID` and `INET6` stop replication with an error, as FunDB does not have them.
+loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types `UUID`, `INET6` and `INET4` too.
 
 ### What happens when a server dies
 
@@ -159,6 +159,8 @@ keep the changes since a backup elsewhere.
   create, and its replication stops there. Create it with `sql_log_bin=0`.
 * A function that is neither `DETERMINISTIC` nor `NO SQL` is declared `READS SQL DATA` there, because MySQL demands one of them.
 * [Compressed columns](operations.md#compressed-columns) are normal columns there. Dictionaries stay in FunDB. A replica that is FunDB compresses with the same method, without a dictionary.
+* Columns of MariaDB's types `UUID`, `INET6` and `INET4` are text there: `CHAR(36)`, `VARCHAR(39)` and `VARCHAR(15)`. A generated column that is computed from
+  one of them, or has such a type, is a normal column with the values that FunDB computed. Checks and functional indexes of this kind stay in FunDB. This also holds for a replica that is FunDB or MariaDB.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
 * Transactions that do not touch the same rows are marked so, and MySQL applies them in parallel (`replica_parallel_workers`).

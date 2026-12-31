@@ -73,6 +73,9 @@ func columnType(c *store.Column) typ {
 		}
 	case c.Type.IsFloat():
 		t.kind, t.short = store.Float, c.Type == store.FloatType
+	case c.Type.IsAddress():
+		kind, _, _ := c.Type.AddressKind()
+		return addressType(kind, c.NotNull)
 	case c.Unsigned:
 		t.kind = store.Uint
 	}
@@ -90,6 +93,8 @@ func columnType(c *store.Column) typ {
 func typeOf(v store.Value) typ {
 	t := typ{kind: v.K, scale: int(v.Scale), notNull: !v.IsNull()}
 	switch v.K {
+	case store.UUID, store.Inet6, store.Inet4:
+		return addressType(v.K, true)
 	case store.String:
 		t.length, t.scale, t.coll = len(v.S), 0, v.Collation()
 	case store.Bytes:
@@ -197,6 +202,9 @@ func merge(a, b typ) typ {
 	case b.kind == store.Null:
 		a.notNull = false
 		return a
+	}
+	if a.isAddress() || b.isAddress() {
+		return mergedAddress(a, b)
 	}
 	for _, t := range []*typ{&a, &b} {
 		if t.isList() {
@@ -329,6 +337,9 @@ func (t typ) coerce(v store.Value) store.Value {
 		return store.StringValue(v.String()).Collated(t.coll)
 	case store.Bytes:
 		return store.BytesValue(v.String())
+	case store.UUID, store.Inet6, store.Inet4:
+		v, _ = toAddress(t.kind, v)
+		return v
 	case store.Int, store.Uint:
 		if d, ok := toNumber(v).ToDecimal(); ok {
 			n := d.Rescale(0).Unscaled()
@@ -369,6 +380,8 @@ func (t typ) pass(v store.Value) store.Value {
 // toNumber turns text into a number, exact if it has no exponent.
 func toNumber(v store.Value) store.Value {
 	switch v.K {
+	case store.UUID, store.Inet6, store.Inet4:
+		return store.IntValue(0)
 	case store.Enum, store.Set:
 		return store.UintValue(v.N)
 	case store.Time:
@@ -447,6 +460,16 @@ func compare(a, b store.Value) (int, error) {
 // compareSpecial compares values of which one is a TIME, ENUM, SET or JSON. If
 // it is not done, a and b have become ordinary values to compare.
 func compareSpecial(a, b *store.Value) (c int, done bool, err error) {
+	if a.IsAddress() || b.IsAddress() {
+		if a.K == b.K {
+			return cmp.Compare(a.S, b.S), true, nil
+		}
+		for _, v := range []*store.Value{a, b} { // the types were not known before
+			if v.IsAddress() {
+				*v = store.StringValue(v.String())
+			}
+		}
+	}
 	if a.K == store.JSON || b.K == store.JSON {
 		x, err := jsonOf(*a)
 		if err != nil {
@@ -493,6 +516,8 @@ func truth(v store.Value) bool {
 	switch v.K {
 	case store.Int, store.Uint:
 		return v.N != 0
+	case store.UUID, store.Inet6, store.Inet4:
+		return strings.Trim(v.S, "\x00") != ""
 	}
 	return toNumber(v).Float() != 0
 }
@@ -519,7 +544,7 @@ func arithmeticType(op byte, a, b typ) typ {
 			if *t = (typ{kind: store.Int, notNull: t.notNull}); scales[i] > 0 {
 				*t = typ{kind: store.Decimal, scale: scales[i], length: 7 + scales[i], notNull: t.notNull}
 			}
-		case store.String, store.Bytes, store.Enum, store.Set, store.JSON:
+		case store.String, store.Bytes, store.Enum, store.Set, store.JSON, store.UUID, store.Inet6, store.Inet4:
 			t.kind = store.Float
 		}
 	}
@@ -732,6 +757,8 @@ func appendWeight(b []byte, v store.Value, desc bool) []byte {
 		b = append(b, 0, 0)
 	case store.Bytes:
 		b = appendByteWeight(append(b, 1), v.S)
+	case store.UUID, store.Inet6, store.Inet4: // which all have the same length
+		b = append(append(b, 1), v.S...)
 	case store.Decimal:
 		b = appendDecimalWeight(b, v)
 	case store.Float:

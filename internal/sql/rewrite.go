@@ -68,11 +68,7 @@ var atOnce = regexp.MustCompile(`(?i)\bWITH\s+CONSISTENT\s+SNAPSHOT\b`)
 // rewrite changes what the parser does not know into something it does. It
 // returns the text as it is if there is nothing to change.
 func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
-	var toks []token
-	l := &lexer{text: query, mode: mode, own: true}
-	for t := l.next(); t.kind != 0; t = l.next() {
-		toks = append(toks, t)
-	}
+	toks := tokensOf(query, mode).list
 	at := func(i int, words ...string) bool {
 		for j, w := range words {
 			if i+j >= len(toks) || !toks[i+j].is(w) && toks[i+j].text != w {
@@ -179,6 +175,7 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			}
 			if j < len(toks) {
 				text := query[toks[i+1].at : toks[j].at+1]
+				text = applied(text, addressCuts(tokensOf(text, mode)))
 				cuts = append(cuts, cut{toks[i+1].at, toks[j].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
 				i = j
 			}
@@ -346,10 +343,30 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			cut{toks[comma].at, toks[j-1].at + 1, ", '" + hex.EncodeToString([]byte(spec)) + "'))"})
 	}
 	slices.SortStableFunc(cuts, func(a, b cut) int { return a.from - b.from })
-	for _, c := range slices.Backward(cuts) {
-		query = query[:c.from] + c.text + query[c.to:]
+	done := 0
+	cuts = slices.DeleteFunc(cuts, func(c cut) bool { // those within a part that is replaced
+		inside := c.from < done
+		done = max(done, c.to)
+		return inside
+	})
+	return applied(query, cuts), cuts, nil
+}
+
+func tokensOf(text string, mode pmysql.SQLMode) tokens {
+	t := tokens{text: text}
+	l := &lexer{text: text, mode: mode, own: true}
+	for x := l.next(); x.kind != 0; x = l.next() {
+		t.list = append(t.list, x)
 	}
-	return query, cuts, nil
+	return t
+}
+
+// applied returns the text with the changes, which are in order.
+func applied(text string, cuts []cut) string {
+	for _, c := range slices.Backward(cuts) {
+		text = text[:c.from] + c.text + text[c.to:]
+	}
+	return text
 }
 
 // visibilityMark begins the text that stands for INVISIBLE or VISIBLE of a

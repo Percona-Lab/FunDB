@@ -171,6 +171,12 @@ func aggregateOf(name string, args []*expr, distinct bool) (*aggregate, typ, err
 	a := &aggregate{kind: kind, arg: args[0], args: args, distinct: distinct && kind != aggMin && kind != aggMax}
 	t := args[0].typ
 	t.notNull, t.truth, t.fill = false, false, 0
+	if t.isAddress() && kind != aggCount && kind != aggMin && kind != aggMax && kind != aggJSONArray && kind != aggJSONObject {
+		if name += "("; distinct {
+			name += "distinct "
+		}
+		return nil, t, illegalType(name, t)
+	}
 	switch kind {
 	case aggCount: // COUNT(*) is COUNT(1) to the parser
 		t = intType

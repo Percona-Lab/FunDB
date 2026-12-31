@@ -43,6 +43,9 @@ var wireTypes = map[store.ColumnType]struct {
 	store.JSONType: {mysql.MYSQL_TYPE_JSON, math.MaxUint32},
 
 	store.VectorType: {mysql.MYSQL_TYPE_VAR_STRING, 0},
+	store.UUIDType:   {mysql.MYSQL_TYPE_STRING, 4 * 36},
+	store.Inet6Type:  {mysql.MYSQL_TYPE_STRING, 4 * 39},
+	store.Inet4Type:  {mysql.MYSQL_TYPE_STRING, 4 * 15},
 
 	store.Char:    {mysql.MYSQL_TYPE_STRING, 0},
 	store.Varchar: {mysql.MYSQL_TYPE_VAR_STRING, 0},
@@ -71,6 +74,8 @@ func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 		}
 	case c.Type == store.VectorType:
 		f.ColumnLength = uint32(4 * c.Length)
+	case c.Type.IsAddress():
+		f.Charset, f.Flag = uint16(store.IgnoreCase.ID()), mysql.UNSIGNED_FLAG
 	case c.Type == store.BitType:
 		f.ColumnLength = uint32(c.Length)
 	case c.Type.IsList():
@@ -172,6 +177,9 @@ func typeField(name string, t typ) *mysql.Field {
 		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_JSON, math.MaxUint32
 	case store.String, store.Enum, store.Set:
 		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1)*4, math.MaxUint32)), uint16(t.coll.ID()), 0
+	case store.UUID, store.Inet6, store.Inet4:
+		w := wireTypes[t.kind.AddressType()]
+		f.Type, f.ColumnLength, f.Charset, f.Flag = w.typ, w.length, uint16(store.IgnoreCase.ID()), mysql.UNSIGNED_FLAG
 	case store.Bytes:
 		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1), math.MaxUint32))
 	default:

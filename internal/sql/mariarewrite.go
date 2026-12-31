@@ -138,6 +138,7 @@ func mariaCuts(t tokens) []cut {
 			}
 		}
 	}
+	cuts = append(cuts, addressCuts(t)...)
 	if len(t.list) == 0 || !t.list[0].isOne("CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "OPTIMIZE") {
 		return cuts
 	}
