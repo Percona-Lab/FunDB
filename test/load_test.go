@@ -210,6 +210,7 @@ func TestLoadInParts(t *testing.T) {
 		fmt.Fprintf(&b, "%d\t%s\t1\n", i, strings.Repeat("x", 1000))
 	}
 	loadFile(t, "f", b.String())
+	exec(t, one, "SET fundb_fast_load = OFF")
 	_, err = one.ExecContext(context.Background(), "LOAD DATA INFILE 'f' INTO TABLE t")
 	var my *mysql.MySQLError
 	if !errors.As(err, &my) || my.Number != 1197 && my.Number != 1213 || !strings.Contains(my.Message, "COMMIT EVERY AUTO") {

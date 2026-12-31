@@ -66,6 +66,7 @@ const (
 //	"o", new key          the reverse
 //	"pt", "pn", "po"      the same for past rows, see versions.go
 //	"b"                   sign of life
+//	"c", number           a transaction of a Load that has succeeded
 //	"i", index id         sign of life of building an index, see indexBeat
 //
 // A key is what follows the id of the table, or begins with that of the partition.
@@ -298,22 +299,25 @@ func (w *rewriter) step(fn func(*Txn) error) error {
 	if w.of != nil {
 		return w.of.step(fn)
 	}
-	return w.d.persist(func() error {
-		return w.d.update(func(t *Txn) error {
-			t.Unlogged, t.working, t.LockMode = true, true, LockOptimistic
-			c, err := t.Catalog()
-			if err != nil {
-				return err
-			}
-			if cur := c.byID(w.old.ID); cur == nil || !bytes.Equal(cur.encoded, w.old.encoded) {
-				return ErrTableChanged
-			}
-			if err := t.tr.AddReadConflictKey(w.d.ks.table(w.old.Schema, w.old.Name)); err != nil {
-				return err
-			}
-			t.set(w.d.ks.jobPart(w.new.ID, "b", nil), newMark())
-			return fn(t)
-		})
+	return w.d.persist(func() error { return w.stepOnce(fn) })
+}
+
+// stepOnce is step, but fails if it is not known whether the commit has succeeded.
+func (w *rewriter) stepOnce(fn func(*Txn) error) error {
+	return w.d.update(func(t *Txn) error {
+		t.Unlogged, t.working, t.LockMode = true, true, LockOptimistic
+		c, err := t.Catalog()
+		if err != nil {
+			return err
+		}
+		if cur := c.byID(w.old.ID); cur == nil || !bytes.Equal(cur.encoded, w.old.encoded) {
+			return ErrTableChanged
+		}
+		if err := t.tr.AddReadConflictKey(w.d.ks.table(w.old.Schema, w.old.Name)); err != nil {
+			return err
+		}
+		t.set(w.d.ks.jobPart(w.new.ID, "b", nil), newMark())
+		return fn(t)
 	})
 }
 

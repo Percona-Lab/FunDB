@@ -283,6 +283,7 @@ func init() {
 	for _, n := range []string{mariaZipLevel, mariaThreshold} {
 		sysVars[n].in = []store.Compat{store.MariaDB}
 	}
+	flag(1, fastLoading)
 	flag(0, longTransactions)
 	count(longHistory, store.DefaultMaxHistory, 1<<20, math.MaxInt64)
 	flag(0, largeTransactions)

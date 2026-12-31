@@ -1,0 +1,226 @@
+package test
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fastLoads(t *testing.T, c *sql.DB) string {
+	t.Helper()
+	return rows(t, c, "SHOW GLOBAL STATUS LIKE 'Fundb_fast_loads'")[0]
+}
+
+func intact(t *testing.T, table string) {
+	t.Helper()
+	if _, bad, err := db.CheckTable(strings.ReplaceAll(t.Name(), "/", "_"), table); err != nil || len(bad) > 0 {
+		t.Errorf("%s: %v %v", table, err, bad[:min(len(bad), 5)])
+	}
+}
+
+// TestFastLoad fills tables of all kinds with and without fast loading.
+func TestFastLoad(t *testing.T) {
+	const n = 12000
+	line := func(i int) string {
+		return fmt.Sprintf("%d\t%d\tname %d\t%s\t%d.5\n", i, i%50, i*7919%n, strings.Repeat("word"+fmt.Sprint(i%90)+" ", i%9), i)
+	}
+	var sorted, mixed strings.Builder
+	for i := range n {
+		sorted.WriteString(line(i + 1))
+		mixed.WriteString(line((i*7919)%n + 1))
+	}
+	loadFile(t, "sorted", sorted.String())
+	loadFile(t, "mixed", mixed.String())
+	const cols = "k INT, name VARCHAR(40), words TEXT, d DOUBLE"
+	for kind, def := range map[string]string{
+		"plain":     "id INT PRIMARY KEY, " + cols,
+		"indexes":   "id INT AUTO_INCREMENT PRIMARY KEY, " + cols + ", twice INT AS (k * 2) STORED, UNIQUE (name), KEY (k, name), KEY (twice), KEY ((k + 1)), CHECK (k >= 0)",
+		"no_key":    "id INT, " + cols + ", KEY (id), UNIQUE (name)",
+		"words":     "id INT PRIMARY KEY, " + cols + ", FULLTEXT (words)",
+		"places":    "id INT PRIMARY KEY, " + cols + ", p POINT NOT NULL SRID 0, SPATIAL INDEX (p)",
+		"parts":     "id INT PRIMARY KEY, " + cols + ", KEY (k)",
+		"composite": "id INT, " + cols + ", PRIMARY KEY (k, id)",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			c := open(t, true)
+			c.SetMaxOpenConns(1)
+			set, end := "", ")"
+			if kind == "places" {
+				set = " (id, k, name, words, d) SET p = POINT(id, k)"
+			} else if kind == "indexes" {
+				set = " (id, k, name, words, d)"
+			}
+			if kind == "parts" {
+				end = ") PARTITION BY HASH (id) PARTITIONS 5"
+			}
+			content := func(table string) string {
+				return strings.Join(rows(t, c, "SELECT COUNT(*), SUM(id), SUM(CRC32(CONCAT_WS('/', id, k, name, words, d))) FROM "+table), ";")
+			}
+			exec(t, c, "CREATE TABLE slow ("+def+end)
+			exec(t, c, "SET fundb_fast_load = OFF, fundb_load_commit = 'AUTO'")
+			exec(t, c, "LOAD DATA INFILE 'sorted' INTO TABLE slow"+set)
+			exec(t, c, "SET fundb_fast_load = ON, fundb_load_commit = 'OFF'")
+			for _, file := range []string{"sorted", "mixed"} {
+				exec(t, c, "DROP TABLE IF EXISTS t")
+				exec(t, c, "CREATE TABLE t ("+def+end)
+				affected(t, c, n, "LOAD DATA INFILE '"+file+"' INTO TABLE t"+set)
+				if a, b := content("t"), content("slow"); a != b {
+					t.Errorf("%s: %s, not %s", file, a, b)
+				}
+				intact(t, "t")
+				if kind == "places" {
+					exec(t, c, "INSERT INTO t (id, k, name, p) VALUES (100001, 1, 'more', POINT(1, 1))")
+				} else {
+					exec(t, c, "INSERT INTO t (id, k, name) VALUES (100001, 1, 'more')")
+				}
+				exec(t, c, "ALTER TABLE t ADD last INT DEFAULT 3")
+				want(t, c, []string{"12001"}, "SELECT COUNT(*) FROM t WHERE last = 3")
+				intact(t, "t")
+			}
+			if kind == "indexes" { // goes on after the largest
+				exec(t, c, "INSERT INTO t (k, name) VALUES (1, 'next')")
+				want(t, c, []string{"1"}, "SELECT id > 100001 FROM t WHERE name = 'next'")
+			}
+		})
+	}
+}
+
+// TestFastLoadFails: after an error the table is empty, and as good as before.
+func TestFastLoadFails(t *testing.T) {
+	c := open(t, true)
+	c.SetMaxOpenConns(1)
+	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(20), n INT, UNIQUE (name))")
+	text := manyLines(1, 30000)
+	usable := func() {
+		t.Helper()
+		want(t, c, []string{"0"}, "SELECT COUNT(*) FROM t")
+		exec(t, c, "INSERT INTO t VALUES (1, 'a', 1)")
+		exec(t, c, "ALTER TABLE t ADD x INT, DROP n")
+		exec(t, c, "ALTER TABLE t ADD n INT, DROP x")
+		exec(t, c, "DELETE FROM t")
+		intact(t, "t")
+	}
+	for _, last := range []string{"30000\tb\t1\n", "7\tb\t1\n", "30001\tname 30000\t1\n", "30001\tname 7\t1\n"} { // close to the row with the same key, and far away
+		loadFile(t, "f", text+last)
+		fails(t, c, 1062, "LOAD DATA INFILE 'f' INTO TABLE t")
+		usable()
+	}
+	loadFile(t, "f", text+"x\ty\t1\n")
+	fails(t, c, 1366, "LOAD DATA INFILE 'f' INTO TABLE t")
+	usable()
+	loadFile(t, "f", text)
+	before := fastLoads(t, c)
+	exec(t, c, "LOAD DATA INFILE 'f' INTO TABLE t")
+	if fastLoads(t, c) == before {
+		t.Error("the load was not a fast one")
+	}
+	fails(t, c, 1062, "LOAD DATA INFILE 'f' INTO TABLE t") // not empty any more
+	want(t, c, []string{"30000"}, "SELECT COUNT(*) FROM t")
+}
+
+// inserts returns statements like those of mysqldump for rows from..to of (id, name, n).
+func inserts(from, to int) (out []string) {
+	for from <= to {
+		var b strings.Builder
+		b.WriteString("INSERT INTO `t` VALUES ")
+		for first := true; from <= to && b.Len() < 300<<10; from++ {
+			if !first {
+				b.WriteByte(',')
+			}
+			first = false
+			fmt.Fprintf(&b, "(%d,'name %d',%d)", from, from, from%10)
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// TestFastDump sends what mysqldump writes.
+func TestFastDump(t *testing.T) {
+	servers := both(t)
+	other := servers[1]
+	ctx := context.Background()
+	session := func() *sql.Conn {
+		c, err := servers[0].Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := session()
+	defer c.Close()
+	begin := func(c *sql.Conn) {
+		exec(t, c, "DROP TABLE IF EXISTS t")
+		exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(20), n INT, UNIQUE (name), KEY (n))")
+		exec(t, c, "/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */")
+		exec(t, c, "/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */")
+		exec(t, c, "LOCK TABLES `t` WRITE")
+		exec(t, c, "/*!40000 ALTER TABLE `t` DISABLE KEYS */")
+	}
+	const n = 40000
+	send := func(c *sql.Conn, from, to int) {
+		t.Helper()
+		for _, q := range inserts(from, to) {
+			exec(t, c, q)
+		}
+	}
+	before := fastLoads(t, servers[0])
+	begin(c)
+	send(c, 1, n)
+	want(t, other, []string{"0"}, "SELECT COUNT(*) FROM t")
+	exec(t, c, "/*!40000 ALTER TABLE `t` ENABLE KEYS */")
+	want(t, other, []string{fmt.Sprint(n)}, "SELECT COUNT(*) FROM t")
+	exec(t, c, "UNLOCK TABLES")
+	if fastLoads(t, servers[0]) == before {
+		t.Error("the load was not a fast one")
+	}
+	intact(t, "t")
+
+	// A statement of another kind sees all rows.
+	begin(c)
+	send(c, 1, n)
+	want(t, c, []string{fmt.Sprint(n)}, "SELECT COUNT(*) FROM t")
+	send(c, n+1, n+10)
+	exec(t, c, "INSERT INTO t VALUES (0, 'zero', 0)")
+	exec(t, c, "UNLOCK TABLES")
+	want(t, c, []string{fmt.Sprint(n + 11)}, "SELECT COUNT(*) FROM t")
+	intact(t, "t")
+
+	// The end tells what is wrong.
+	begin(c)
+	send(c, 1, n)
+	send(c, 5, 6)
+	fails(t, c, 1062, "ALTER TABLE t ENABLE KEYS")
+	exec(t, c, "UNLOCK TABLES")
+	want(t, c, []string{"0"}, "SELECT COUNT(*) FROM t")
+
+	// Others have written to the table.
+	begin(c)
+	send(c, 1, n)
+	exec(t, other, "INSERT INTO t VALUES (3, 'other', 1)")
+	fails(t, c, 1412, "ALTER TABLE t ENABLE KEYS")
+	exec(t, c, "UNLOCK TABLES")
+	want(t, c, []string{"3"}, "SELECT id FROM t")
+	intact(t, "t")
+
+	// The client goes away.
+	gone := session()
+	begin(gone)
+	id := rows(t, gone, "SELECT CONNECTION_ID()")[0]
+	send(gone, 1, n)
+	exec(t, servers[0], "KILL "+id)
+	gone.Close()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		_, err := other.Exec("ALTER TABLE t ADD x INT")
+		if err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+	want(t, other, []string{"0"}, "SELECT COUNT(*) FROM t")
+}

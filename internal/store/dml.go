@@ -595,6 +595,9 @@ type Batch struct {
 	// unknown is called after the commit, see putSpatial.
 	unknown []func()
 
+	// quiet tells that nobody else reads or writes there, see Load.
+	quiet bool
+
 	// Given tells that rows come with the time of their version, and past ones by themselves.
 	Given bool
 
@@ -1136,7 +1139,13 @@ func (b *Batch) Apply() {
 			b.tx.log = append(b.tx.log, write{fdb.Bytes(k), v})
 		}
 	}
-	if b.tx.tr.Detached() && b.tx.tr.Take(b.overlay) {
+	if b.quiet {
+		b.tx.dirty = true
+		for k, v := range b.overlay {
+			b.tx.written += len(k) + len(v)
+			b.tx.tr.SetQuietly(fdb.Bytes(k), v)
+		}
+	} else if b.tx.tr.Detached() && b.tx.tr.Take(b.overlay) {
 		b.tx.dirty = true
 		for k, v := range b.overlay {
 			b.tx.written += len(k) + len(v)

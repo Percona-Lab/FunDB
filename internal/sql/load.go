@@ -418,10 +418,13 @@ func (s *Session) loadData(x *ast.LoadDataStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Whoever says after how many rows to commit wants to go on there after an error.
+	fast := parts.rows == 0 && parts.seconds == 0 && s.loadsFast(insert)
+	defer func() { _ = s.endFast(false) }() // unless all has gone well
 	in := &loadInput{chunks: make(chan loadChunk, 4), stop: make(chan struct{})}
 	go in.read(f, format, x.IgnoreLines, n)
 	defer in.close()
-	return s.loadAll(st, l, in, parts)
+	return s.loadAll(st, l, in, parts, fast)
 }
 
 // loadWidth plans the statement and returns how many fields a line should have.
@@ -493,6 +496,10 @@ func (in *loadInput) read(f io.ReadCloser, format loadFormat, skip *uint64, widt
 	c.last, c.err = true, r.err
 	send()
 }
+
+// fastLines is how many lines go to a fast load at once. That is only about the memory: it
+// makes its own transactions.
+const fastLines = 4096
 
 // loadPace finds out how many lines to write at once.
 type loadPace struct {
@@ -568,7 +575,7 @@ func (p *loadPace) failed(n int, err error) bool {
 }
 
 // loadAll writes the lines.
-func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadParts) (*mysql.Result, error) {
+func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadParts, fast bool) (*mysql.Result, error) {
 	total, own := ok(0, 0), s.txn == nil
 	var notes []diagnostic
 	var id uint64 // the first that was generated
@@ -578,24 +585,28 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 	run := func(lines []loadLine) error {
 		for len(lines) > 0 {
 			n := len(lines)
-			if parts.split {
+			if fast {
+				n = min(n, fastLines)
+			} else if parts.split {
 				n = min(n, pace.size())
 			}
 			l.lines = lines[:n]
 			start := time.Now()
 			res, err := s.dml(st, nil, false)
-			if err == nil && parts.split && own {
+			if err == nil && parts.split && own && !fast {
 				err = s.endTxn(true)
 			}
 			if err != nil {
-				if parts.split && own && pace.failed(n, err) {
+				if parts.split && own && !fast && pace.failed(n, err) {
 					if err = s.endTxn(false); err == nil {
 						continue
 					}
 				}
 				return err
 			}
-			pace.took(n, time.Since(start))
+			if !fast {
+				pace.took(n, time.Since(start))
+			}
 			if total.AffectedRows += res.AffectedRows; total.InsertId == 0 && res.InsertId != 0 {
 				total.InsertId, id = res.InsertId, s.lastInsertID
 			}
@@ -606,6 +617,7 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 		return nil
 	}
 	var wait []loadLine
+	size := 0
 	var due <-chan time.Time // what waits is written then, also if it is little
 	for last := false; !last; {
 		full := false
@@ -619,7 +631,14 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 			if err := x.grow(c.size); err != nil {
 				return nil, err
 			}
-			wait, last = append(wait, c.lines...), c.last
+			wait, last, size = append(wait, c.lines...), c.last, size+c.size
+			if fast && last && size < dumpStatement { // not worth it
+				fast, s.fast = false, nil
+			}
+			if fast {
+				full = last || size >= dumpStatement && len(wait) >= fastLines
+				break
+			}
 			full = last || parts.split && len(wait) >= pace.size()
 			if !full && parts.split && !parts.exact() && due == nil {
 				due = time.After(cmp.Or(parts.seconds, loadLimit))
@@ -631,14 +650,26 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 			continue
 		}
 		n := len(wait)
-		if size := pace.size(); n > size && !last {
+		if size := pace.size(); n > size && !last && !fast {
 			n -= n % size
 		}
 		due = nil
-		if err := run(wait[:n]); err != nil {
-			return nil, loadError(err, l, parts)
+		err := run(wait[:n])
+		if err != nil && fast && s.fast != nil && s.fast.refused {
+			if fast, s.fast = false, nil; !last {
+				continue
+			}
+			err = run(wait[:n])
+		}
+		if err != nil {
+			return nil, loadError(err, l, parts, fast)
 		}
 		wait = append([]loadLine(nil), wait[n:]...)
+	}
+	if fast {
+		if err := s.endFast(true); err != nil {
+			return nil, err
+		}
 	}
 	s.diag = notes
 	if id != 0 {
@@ -648,13 +679,14 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 }
 
 // loadError says how much of the file is in the table.
-func loadError(err error, l *loading, parts loadParts) error {
+func loadError(err error, l *loading, parts loadParts, fast bool) error {
 	var my *mysql.MyError
 	if !errors.As(toMySQL(err), &my) {
 		return err
 	}
 	e := *my
 	switch {
+	case fast:
 	case parts.split && l.base > 0:
 		skip := uint64(l.base)
 		if l.stmt.IgnoreLines != nil {

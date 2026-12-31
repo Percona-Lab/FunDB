@@ -826,6 +826,7 @@ type insertion struct {
 	defers bool // NULLs are checked after the triggers
 	given  [][]bool
 	back   *returned
+	fast   *fastLoad // takes the rows, if it is not nil
 }
 
 func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
@@ -960,6 +961,9 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 	if err != nil {
 		return nil, nil, err
 	}
+	if n.fast, err = x.fastFor(p, w); err != nil {
+		return nil, nil, err
+	}
 	w.set = p.update
 	n.defers = w.has("BEFORE", "INSERT")
 	n.back = p.returning.start(x, binary)
@@ -1065,6 +1069,10 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 		affected += ended
 	}
 	if !p.ignore && !p.replace && p.update == nil {
+		if n.fast != nil {
+			n.fast.rows = append(n.fast.rows, valid...)
+			return uint64(len(valid)), nil, nil
+		}
 		if err := b.Insert(t, valid); err != nil {
 			return 0, nil, err
 		}

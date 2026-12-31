@@ -76,6 +76,13 @@ func toMySQL(err error) error {
 	if errors.As(err, &changed) {
 		return mysql.NewError(mysql.ER_CHECKREAD, changed.Error())
 	}
+	var rows *store.DuplicateRowsError
+	if errors.As(err, &rows) {
+		return duplicateRows(rows)
+	}
+	if errors.Is(err, store.ErrLoadDisturbed) {
+		return mysql.NewError(mysql.ER_TABLE_DEF_CHANGED, "Other sessions have written to the table while it was loaded; nothing has been stored. SET fundb_fast_load=OFF loads it together with them")
+	}
 	var dup *store.DuplicateKeyError
 	if errors.As(err, &dup) {
 		return mysql.NewError(mysql.ER_DUP_ENTRY, dup.Error())

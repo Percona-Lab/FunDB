@@ -117,7 +117,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			}
 		case ast.AlterTableForce:
 			force = true
-		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableEnableKeys, ast.AlterTableDisableKeys, ast.AlterTableOrderByColumns:
+		case ast.AlterTableDisableKeys:
+			s.expectDump(schema, name)
+		case ast.AlterTableLock, ast.AlterTableAlgorithm, ast.AlterTableEnableKeys, ast.AlterTableOrderByColumns:
 		default:
 			specs = append(specs, spec)
 		}

@@ -195,6 +195,7 @@ func (x *Metrics) serving(p printer) {
 		{"Connections", "fundb_connections_total", "Attempts to connect."},
 		{"Questions", "fundb_statements_total", "Statements from clients."},
 		{"Fundb_conflicts", "fundb_conflicts_total", "Statements that failed with a conflict, error 1213."},
+		{"Fundb_fast_loads", "fundb_fast_loads_total", "Empty tables filled by a fast load."},
 		{"Fundb_lock_timeouts", "fundb_lock_timeouts_total", "Statements that waited too long for a lock, error 1205."},
 		{"Slow_queries", "fundb_slow_statements_total", "Statements that took longer than long_query_time."},
 		{"Fundb_events", "fundb_events_total", "Executions of events on this server."},

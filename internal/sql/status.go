@@ -29,7 +29,7 @@ var counterNames = []string{
 	"Com_rollback", "Com_rollback_to_savepoint", "Com_savepoint", "Com_select", "Com_set_option", "Com_signal", "Com_stmt_execute",
 	"Com_stmt_prepare", "Com_truncate", "Com_unlock_tables", "Com_update", "Com_update_multi",
 	"Com_xa_commit", "Com_xa_end", "Com_xa_prepare", "Com_xa_recover", "Com_xa_rollback", "Com_xa_start",
-	"Connections", "Fundb_conflicts", "Fundb_event_errors", "Fundb_events", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
+	"Connections", "Fundb_conflicts", "Fundb_event_errors", "Fundb_events", "Fundb_fast_loads", "Fundb_lock_timeouts", "Fundb_retries", "Queries", "Questions", "Slow_queries",
 }
 
 var counterIndex = func() map[string]int {
@@ -45,6 +45,7 @@ var (
 	countConflicts    = counterIndex["Fundb_conflicts"]
 	countEventErrors  = counterIndex["Fundb_event_errors"]
 	countEvents       = counterIndex["Fundb_events"]
+	countFastLoads    = counterIndex["Fundb_fast_loads"]
 	countLockTimeouts = counterIndex["Fundb_lock_timeouts"]
 	countRetries      = counterIndex["Fundb_retries"]
 	countQueries      = counterIndex["Queries"]

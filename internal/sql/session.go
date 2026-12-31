@@ -76,6 +76,8 @@ type Session struct {
 	global       *Settings
 	compat       store.Compat
 	bulkLoad     bool
+	fast         *fastLoad
+	received     ast.StmtNode   // that the client has sent
 	loading      *loading       // LOAD DATA, while it runs
 	lockMode     store.LockMode // of the next transactions
 	replacing    bool           // CREATE OR REPLACE is running
@@ -342,6 +344,9 @@ func (s *Session) Close() {
 	if s.txn != nil {
 		s.txn.Rollback()
 		s.txn = nil
+	}
+	if err := s.endFast(false); err != nil {
+		slog.Warn("a load was not undone", "error", err)
 	}
 	s.setXA(nil)
 	s.unlockTables()
@@ -723,6 +728,12 @@ func (s *Session) sendNow(res *mysql.Result) error {
 
 func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	s.countStatement(st.node)
+	if s.inner == nil {
+		if err := s.beforeStatement(st); err != nil {
+			return nil, err
+		}
+		s.received = st.node
+	}
 	if err := s.interrupted(); err != nil {
 		return nil, err
 	}
@@ -829,6 +840,11 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		res, err := s.runDML(tx, st, args, &ids, binary, direct)
 		if err == nil {
 			err = tx.Commit()
+		}
+		if err == nil {
+			if err = s.stored(); err != nil {
+				return nil, toMySQL(err)
+			}
 		}
 		if err == nil { // this was the transaction that SET TRANSACTION was for
 			s.next, s.nextReadOnly = "", false
