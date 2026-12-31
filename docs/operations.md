@@ -1539,7 +1539,7 @@ It shows the events of databases for which you have the privilege `EVENT`. Times
 **In other places.** [Tenants](#tenants) have events of their own and a switch of their own; tenants with a single user are loaded when one is due. In [branches](#snapshots-and-branches) events are off until you turn them on.
 Events that [replication](replication.md) brings are disabled. `mysqldump --events` writes them, and reads those of MySQL. `event_scheduler = DISABLED` does not exist; use `-events=false`.
 
-**What it costs.** On a shared machine with 16 cores and one FoundationDB process, waiting for events took 2 transactions and about 6 read requests per minute, the same with 1,000 events for later as with none.
+**What it costs.** On a shared machine with 16 cores and one FoundationDB process, waiting for events took no more than 5 transactions and 15 read requests per minute, with no events as with 1,000 for later.
 Events that insert a row every second, all due at the same moment, began this long after the full second:
 
 | Events per second | Average | Latest | Processor time per second |
