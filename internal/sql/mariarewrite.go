@@ -76,7 +76,7 @@ const limitMark = "\x03limit "
 
 // mariaCuts returns the changes for clauses that only MariaDB has.
 func mariaCuts(t tokens) []cut {
-	cuts := slices.Concat(t.mariaGeometryCuts(), t.collectCuts(), t.arrayCuts(), t.valueCuts())
+	cuts := slices.Concat(t.mariaGeometryCuts(), t.collectCuts(), t.arrayCuts(), t.valueCuts(), t.isJSONCuts())
 	replace := func(i, j int, text string) { cuts = append(cuts, cut{t.start(i), t.after(j - 1), text}) }
 	either := func(i int, words ...string) bool { return i < len(t.list) && t.list[i].isOne(words...) }
 	updates := false

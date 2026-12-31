@@ -281,6 +281,9 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 		if _, isKey := mirrored[x.Op]; !isKey {
 			break
 		}
+		if _, found := isJSONKind(x.R); found {
+			break
+		}
 		lv, err := s.compileAll(l)
 		if err != nil {
 			return nil, err

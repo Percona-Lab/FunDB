@@ -1054,6 +1054,9 @@ var arithmeticOps = map[opcode.Op]byte{
 func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 	switch x.Op {
 	case opcode.EQ, opcode.NE, opcode.LT, opcode.LE, opcode.GT, opcode.GE, opcode.NullEQ:
+		if kind, found := isJSONKind(x.R); found {
+			return s.isJSON(x, kind)
+		}
 		l, err := s.row(x.L)
 		if err != nil {
 			return nil, err

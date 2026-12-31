@@ -80,6 +80,9 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	if s.session.maria() && (a.kind == aggJSONArray || a.kind == aggJSONObject) {
 		t = a.asText(s.session)
 	}
+	if a.kind == aggMin || a.kind == aggMax {
+		t.truth = args[0].truth && s.session.maria()
+	}
 	if !a.text { // the largest of documents is a text
 		t.json = noJSON
 	}

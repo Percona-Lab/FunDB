@@ -482,6 +482,25 @@ func (n *jsonNode) normal(b []byte) []byte {
 	return append(b, n.raw...)
 }
 
+// keyIndex finds a key, which may be written with escapes.
+func keyIndex(keys []string, k string) int {
+	if i := slices.Index(keys, k); i >= 0 {
+		return i
+	}
+	k = unescaped(k)
+	return slices.IndexFunc(keys, func(s string) bool { return s == k || strings.Contains(s, `\`) && unescaped(s) == k })
+}
+
+// unique tells whether no object in n has a key twice.
+func (n *jsonNode) unique() bool {
+	for i, k := range n.keys {
+		if keyIndex(n.keys, k) < i {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(n.items, func(x *jsonNode) bool { return !x.unique() })
+}
+
 func hasRepeats(list []string) bool {
 	seen := make(map[string]bool, len(list))
 	for _, s := range list {
@@ -865,8 +884,8 @@ func mergeNodes(a, b *jsonNode) *jsonNode {
 	if a.kind == '{' && b.kind == '{' {
 		out := &jsonNode{kind: '{', keys: slices.Clone(a.keys), items: slices.Clone(a.items)}
 		for i, k := range b.keys {
-			if at := slices.Index(a.keys, k); at >= 0 {
-				if slices.Index(b.keys, k) == i { // of several, the first
+			if at := keyIndex(a.keys, k); at >= 0 {
+				if keyIndex(b.keys, k) == i { // of several, the first
 					out.items[at] = mergeNodes(out.items[at], b.items[i])
 				}
 			} else {
@@ -895,14 +914,14 @@ func patchNode(a, b *jsonNode) *jsonNode {
 	out := &jsonNode{kind: '{'}
 	add := func(k string, v *jsonNode) { out.keys, out.items = append(out.keys, k), append(out.items, v) }
 	for i, k := range a.keys {
-		if at := slices.Index(b.keys, k); at < 0 {
+		if at := keyIndex(b.keys, k); at < 0 {
 			add(k, a.items[i])
 		} else if b.items[at].kind != 'n' {
 			add(k, patchNode(a.items[i], b.items[at]))
 		}
 	}
 	for i, k := range b.keys {
-		if b.items[i].kind != 'n' && !slices.Contains(a.keys, k) {
+		if b.items[i].kind != 'n' && keyIndex(a.keys, k) < 0 {
 			add(k, patchNode(nil, b.items[i]))
 		}
 	}
@@ -922,7 +941,7 @@ func (n *jsonNode) holds(v *jsonNode) bool {
 			return false
 		}
 		for i, k := range v.keys {
-			at := slices.Index(n.keys, k)
+			at := keyIndex(n.keys, k)
 			if at < 0 || !n.items[at].holds(v.items[i]) {
 				return false
 			}
@@ -951,7 +970,7 @@ func (n *jsonNode) overlaps(v *jsonNode) bool {
 		return v.overlaps(n)
 	case n.kind == '{' && v.kind == '{':
 		for i, k := range n.keys {
-			if at := slices.Index(v.keys, k); at >= 0 && same(n.items[i], v.items[at]) {
+			if at := keyIndex(v.keys, k); at >= 0 && same(n.items[i], v.items[at]) {
 				return true
 			}
 		}
