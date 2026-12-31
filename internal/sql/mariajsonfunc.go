@@ -331,7 +331,7 @@ func (c *nodeCall) part(i int) (n *jsonNode, ok bool) {
 }
 
 // mariaJSON has the functions that work on documents the way MariaDB does.
-var mariaJSON map[string]function
+var mariaJSON = map[string]function{}
 
 func init() {
 	truth := typ{kind: store.Int, truth: true, length: 1}
@@ -346,7 +346,7 @@ func init() {
 	add := func(name string, low, high, strict int, t typ, f func(c *nodeCall) store.Value) {
 		mariaJSON[name] = nodeFunction(name, low, high, strict, t, f)
 	}
-	mariaJSON = map[string]function{
+	for name, f := range map[string]function{
 		"json_set":     nodeSetter("json_set", jsonChangeKind{true, true}),
 		"json_insert":  nodeSetter("json_insert", jsonChangeKind{false, true}),
 		"json_replace": nodeSetter("json_replace", jsonChangeKind{true, false}),
@@ -380,6 +380,8 @@ func init() {
 		"json_merge_preserve": nodeMerger("json_merge_preserve", mergeNodes),
 		"json_merge":          nodeMerger("json_merge_preserve", mergeNodes),
 		"json_merge_patch":    nodeMerger("json_merge_patch", patchNode),
+	} {
+		mariaJSON[name] = f
 	}
 	add("json_valid", 1, 1, 1, truth, func(c *nodeCall) store.Value {
 		if f := faultOf(c.vals[0].String()); f != nil {
