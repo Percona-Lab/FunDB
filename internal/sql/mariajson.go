@@ -131,11 +131,16 @@ func (p *nodeParser) value() *jsonNode {
 			}
 			from := p.at + 1
 			if p.text(); p.fault != nil {
+				if p.fault.code == jsonDisallowed {
+					p.fault = &jsonFault{jsonSyntax, p.at}
+				}
 				return nil
 			}
 			key := p.s[from : p.at-1]
 			if c = p.next(); c != ':' {
-				p.wrong(c)
+				if p.wrong(c); p.fault.code == jsonSyntax {
+					p.fault.at = p.at
+				}
 				return nil
 			}
 			p.at++
@@ -251,7 +256,12 @@ func (p *nodeParser) number() {
 		case state == exponent && digit:
 			state = digits
 		default:
-			if state <= minus || state == exponent {
+			switch {
+			case c >= 0x80:
+				p.fail(jsonBroken, p.at)
+			case state <= minus && c != 0:
+				p.fail(jsonSyntax, p.at+1)
+			case state <= minus, state == exponent && strings.IndexByte(",]}", c) < 0:
 				p.fail(jsonSyntax, p.at)
 			}
 			return
@@ -320,6 +330,9 @@ func unescapeJSON(s string) (r rune, size int, code uint16, at int) {
 			return 0, 0, jsonSyntax, 6
 		}
 		if !hex(8) {
+			if ok >= len(s) {
+				return 0, 0, jsonEnds, len(s)
+			}
 			return 0, 0, jsonSyntax, ok
 		}
 		if r = utf16.DecodeRune(r, rune(n)); r == utf8.RuneError {
@@ -384,8 +397,9 @@ func (n *jsonNode) append(b []byte, tab, level int) []byte {
 	if n.scalar() {
 		return append(b, n.raw...)
 	}
+	short := n.kind == '[' && len(n.items) == 1 && n.items[0].scalar()
 	line := func(level int) {
-		if tab >= 0 {
+		if tab >= 0 && !short {
 			b = append(b, '\n')
 			for range tab * level {
 				b = append(b, ' ')
@@ -542,9 +556,22 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 		}
 	}
 	space()
+	// word goes past w if its first letter is there, and tells whether all of it is.
+	word := func(w string) bool {
+		for i := range len(w) {
+			if peek() != w[i] {
+				return false
+			}
+			at++
+		}
+		return true
+	}
 	for _, mode := range []string{"lax", "strict"} {
-		if strings.HasPrefix(s[at:], mode) {
-			if at += len(mode); peek() != ' ' {
+		if peek() == 'l' && mode == "lax" || strings.HasPrefix(s[at:], mode) {
+			if !word(mode) || peek() != ' ' {
+				if at == len(s) {
+					return ends()
+				}
 				return fail(at)
 			}
 			space()
@@ -560,11 +587,16 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 	var legs []jsonLeg
 	for at < len(s) {
 		if s[at] == '*' {
+			if n := len(legs); n > 0 && legs[n-1].kind == '.' && legs[n-1].all {
+				return fail(at)
+			}
 			if at++; peek() != '*' {
 				return fail(at)
 			}
 			at++
-			if c := peek(); c != '.' && c != '[' {
+			if c := peek(); c == '*' {
+				return fail(at + 1)
+			} else if c != '.' && c != '[' {
 				return fail(at)
 			}
 			legs = append(legs, jsonLeg{kind: '*'})
@@ -590,15 +622,20 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 				}
 				legs = append(legs, jsonLeg{kind: '.', key: s[from:at]})
 				at++
-			case strings.IndexByte(".[]\\", c) >= 0:
+			case strings.IndexByte(".[\\", c) >= 0:
 				return fail(at)
 			default:
 				from := at
-				for at < len(s) && s[at] != '.' && s[at] != '[' {
-					if strings.IndexByte("*]", s[at]) >= 0 {
-						return fail(at)
+				for at++; at < len(s) && s[at] != '.' && s[at] != '['; at++ {
+					if s[at] == '*' {
+						if at+1 < len(s) && s[at+1] == '*' {
+							break
+						}
+						return fail(at + 1)
 					}
-					at++
+				}
+				if s[at-1] == '\\' && at == len(s) {
+					return ends()
 				}
 				legs = append(legs, jsonLeg{kind: '.', key: s[from:at]})
 			}
@@ -610,8 +647,11 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 				legs = append(legs, jsonLeg{kind: '[', all: true})
 			} else {
 				index := func() (n int, wrong bool) {
-					if strings.HasPrefix(s[at:], "last") {
-						if at += 4; peek() != '-' {
+					if peek() == 'l' {
+						if !word("last") {
+							return 0, true
+						}
+						if peek() != '-' {
 							return -1, false
 						}
 						at++
@@ -629,6 +669,10 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 						n = 1
 					}
 					from := at
+					if peek() == '0' && at+1 < len(s) && s[at+1] >= '0' && s[at+1] <= '9' {
+						at++
+						return 0, true
+					}
 					for c := peek(); c >= '0' && c <= '9'; c = peek() {
 						at++
 					}
@@ -639,6 +683,9 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 					return m, err != nil
 				}
 				from, wrong := index()
+				if at == len(s) && strings.HasSuffix(s, "last") {
+					return fail(at)
+				}
 				if wrong {
 					if at == len(s) {
 						return ends()
@@ -651,8 +698,13 @@ func parseNodePath(s string) ([]jsonLeg, *jsonFault) {
 				if at > before && strings.HasPrefix(s[at:], "to") {
 					at += 2
 					space()
-					leg.isRange = true
-					if leg.to, wrong = index(); wrong {
+					leg.isRange, leg.to = true, 0
+					if peek() != ']' {
+						leg.to, wrong = index()
+					}
+					if at == len(s) && !strings.HasSuffix(s, "last") {
+						return ends()
+					} else if wrong || at == len(s) {
 						return fail(at)
 					}
 				}
@@ -772,11 +824,11 @@ func (n *jsonNode) set(legs []jsonLeg, v *jsonNode, kind jsonChangeKind) {
 		return
 	}
 	if parent.kind != '[' {
-		if last.from == 0 || last.from == -1 {
-			if kind.existing {
-				*parent = *v
-			}
-		} else if kind.missing {
+		if last.from == 0 && kind.existing || last.from < 0 && kind.existing && kind.missing {
+			at := parent.at
+			*parent = *v
+			parent.at = at
+		} else if last.from != 0 && kind.missing {
 			old := *parent
 			*parent = jsonNode{kind: '[', at: old.at, items: []*jsonNode{&old, v}}
 		}
@@ -814,7 +866,9 @@ func mergeNodes(a, b *jsonNode) *jsonNode {
 		out := &jsonNode{kind: '{', keys: slices.Clone(a.keys), items: slices.Clone(a.items)}
 		for i, k := range b.keys {
 			if at := slices.Index(a.keys, k); at >= 0 {
-				out.items[at] = mergeNodes(out.items[at], b.items[i])
+				if slices.Index(b.keys, k) == i { // of several, the first
+					out.items[at] = mergeNodes(out.items[at], b.items[i])
+				}
 			} else {
 				out.keys, out.items = append(out.keys, k), append(out.items, b.items[i])
 			}
@@ -835,21 +889,21 @@ func patchNode(a, b *jsonNode) *jsonNode {
 	if b.kind != '{' {
 		return b
 	}
+	if a == nil || a.kind != '{' {
+		a = &jsonNode{kind: '{'}
+	}
 	out := &jsonNode{kind: '{'}
-	if a != nil && a.kind == '{' {
-		out.keys, out.items = slices.Clone(a.keys), slices.Clone(a.items)
+	add := func(k string, v *jsonNode) { out.keys, out.items = append(out.keys, k), append(out.items, v) }
+	for i, k := range a.keys {
+		if at := slices.Index(b.keys, k); at < 0 {
+			add(k, a.items[i])
+		} else if b.items[at].kind != 'n' {
+			add(k, patchNode(a.items[i], b.items[at]))
+		}
 	}
 	for i, k := range b.keys {
-		at := slices.Index(out.keys, k)
-		switch v := b.items[i]; {
-		case v.kind == 'n':
-			if at >= 0 {
-				out.keys, out.items = slices.Delete(out.keys, at, at+1), slices.Delete(out.items, at, at+1)
-			}
-		case at >= 0:
-			out.items[at] = patchNode(out.items[at], v)
-		default:
-			out.keys, out.items = append(out.keys, k), append(out.items, patchNode(nil, v))
+		if b.items[i].kind != 'n' && !slices.Contains(a.keys, k) {
+			add(k, patchNode(nil, b.items[i]))
 		}
 	}
 	return out

@@ -684,15 +684,12 @@ func init() {
 		if doc == nil || keys == nil || doc.kind != '{' || keys.kind != '[' {
 			return null
 		}
-		want := map[string]bool{}
-		for _, k := range keys.items {
-			if k.kind == '"' {
-				want[k.raw[1:len(k.raw)-1]] = true
-			}
-		}
+		coll := textOf(c.args).coll
 		out := &jsonNode{kind: '{'}
 		for i, k := range doc.keys {
-			if want[k] {
+			if slices.ContainsFunc(keys.items, func(x *jsonNode) bool {
+				return x.kind == '"' && store.CompareText(x.raw[1:len(x.raw)-1], k, coll) == 0
+			}) {
 				out.keys, out.items = append(out.keys, k), append(out.items, doc.items[i])
 			}
 		}
@@ -716,7 +713,7 @@ func init() {
 		}
 		var pairs []*jsonNode
 		for i, v := range part.items {
-			pairs = append(pairs, &jsonNode{kind: '{', keys: []string{"key", "value"}, items: []*jsonNode{{kind: '"', raw: `"` + part.keys[i] + `"`}, v}})
+			pairs = append(pairs, &jsonNode{kind: '{', keys: []string{"key", "value"}, items: []*jsonNode{{kind: '"', raw: `"` + part.keys[i] + `"`}, {kind: '0', raw: v.raw}}})
 		}
 		return listOf(pairs)
 	})
