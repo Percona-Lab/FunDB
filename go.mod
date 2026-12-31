@@ -14,8 +14,10 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.3
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/peterstace/simplefeatures v0.60.0
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20261228144328-31b56173b7e6
+	github.com/tidwall/geodesic v1.52.4
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.43.0
 	vitess.io/vitess v0.24.6

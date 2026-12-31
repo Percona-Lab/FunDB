@@ -1,0 +1,386 @@
+package geo
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/peterstace/simplefeatures/geom"
+)
+
+// Operation is a set operation on two geometries.
+type Operation uint8
+
+const (
+	Union Operation = iota
+	Intersection
+	Difference
+	SymmetricDifference
+)
+
+var operations = [...]func(a, b geom.Geometry) (geom.Geometry, error){geom.Union, geom.Intersection, geom.Difference, geom.SymmetricDifference}
+
+// Combine returns the result of a set operation.
+func Combine(op Operation, a, b *Shape) (Geometry, error) {
+	nothing := Geometry{Type: Collection}
+	switch {
+	case a.Empty && b.Empty:
+		return nothing, nil
+	case a.Empty && op == Difference, op == Intersection && (a.Empty || b.Empty || !a.Overlap(a.Box, b.Box)):
+		return nothing, nil
+	}
+	m, err := newMap(a, b)
+	if err != nil {
+		return nothing, err
+	}
+	x, y := m.shape(a, b), m.shape(b, a)
+	r, err := operations[op](x, y)
+	if err != nil { // polygons that cross themselves
+		if x, err = repaired(x); err == nil {
+			if y, err = repaired(y); err == nil {
+				r, err = operations[op](x, y)
+			}
+		}
+	}
+	if err != nil {
+		return nothing, fmt.Errorf("%w: %w", ErrData, err)
+	}
+	areas, lines, dots := m.back(r)
+	if len(lines) > 0 && (hasLines(&a.G) || hasLines(&b.G)) && (op != Intersection || a.Dim+b.Dim < 4) {
+		lines = m.cut(op, a, b)
+	}
+	return Join(append(append(areas, lines...), dots...)), nil
+}
+
+func hasLines(g *Geometry) bool {
+	for i := range g.Parts {
+		if hasLines(&g.Parts[i]) {
+			return true
+		}
+	}
+	return g.Type == LineString || g.Type == MultiLineString
+}
+
+// repaired returns g with polygons that are valid.
+func repaired(g geom.Geometry) (geom.Geometry, error) {
+	switch g.Type() {
+	case geom.TypePolygon, geom.TypeMultiPolygon:
+		return geom.Buffer(g, 0)
+	case geom.TypeGeometryCollection:
+		var out []geom.Geometry
+		for _, p := range g.Dump() {
+			p, err := repaired(p)
+			if err != nil {
+				return p, err
+			}
+			out = append(out, p)
+		}
+		return geom.NewGeometryCollection(out).AsGeometry(), nil
+	}
+	return g, nil
+}
+
+// back takes a result from the plane.
+func (m *mapping) back(r geom.Geometry) (areas, lines, dots []Geometry) {
+	for _, p := range r.Dump() {
+		switch p.Type() {
+		case geom.TypePoint:
+			if xy, ok := p.MustAsPoint().XY(); ok {
+				dots = append(dots, NewPoint(m.origin(Point(xy))))
+			}
+		case geom.TypeLineString:
+			if l := m.line(p.MustAsLineString()); len(l) >= 2 {
+				lines = append(lines, Geometry{Type: LineString, Points: l})
+			}
+		case geom.TypePolygon:
+			g := Geometry{Type: Polygon}
+			for i, r := range p.MustAsPolygon().DumpRings() {
+				ring := m.line(r)
+				if len(ring) < 4 {
+					if i == 0 {
+						break
+					}
+					continue
+				}
+				if m.clockwise(ring) == (i == 0) {
+					reverse(ring)
+				}
+				g.Rings = append(g.Rings, ring)
+			}
+			if len(g.Rings) > 0 {
+				areas = append(areas, g)
+			}
+		}
+	}
+	return areas, lines, dots
+}
+
+func (m *mapping) clockwise(ring []Point) bool {
+	if !m.Geographic {
+		return planeRing(ring) < 0
+	}
+	on := make([]Point, len(ring))
+	for i, p := range ring {
+		on[i] = m.to(p)
+	}
+	return planeRing(on) < 0
+}
+
+func reverse(list []Point) {
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+}
+
+func (m *mapping) origin(q Point) Point {
+	if p, ok := m.real[q]; ok {
+		return p
+	}
+	return m.from(q)
+}
+
+func (m *mapping) line(l geom.LineString) []Point {
+	seq := l.Coordinates()
+	var list []Point
+	for i := range seq.Length() {
+		list = append(list, Point(seq.GetXY(i)))
+	}
+	return m.originals(list)
+}
+
+// originals returns the points of a line of the plane without those that were added.
+func (m *mapping) originals(list []Point) []Point {
+	n := len(list)
+	ring := n > 1 && list[0] == list[n-1]
+	if ring && m.extra[list[0]] { // begin at a point that stays
+		for i, p := range list {
+			if !m.extra[p] {
+				list = append(append(append([]Point(nil), list[i:]...), list[1:i]...), p)
+				break
+			}
+		}
+	}
+	out := list[:0]
+	for i, q := range list {
+		if m.extra[q] && i > 0 && i < n-1 {
+			continue
+		}
+		out = append(out, m.origin(q))
+	}
+	return out
+}
+
+// Valid reports whether g is valid by the rules of the OGC.
+func Valid(sh *Shape) (bool, error) {
+	if sh.Empty {
+		return true, nil
+	}
+	bad := false
+	sh.G.Leaves(func(l Geometry) {
+		if l.Type == LineString {
+			bad = bad || allSame(l.Points)
+		}
+	})
+	if bad {
+		return false, nil
+	}
+	if sh.Dim < 2 {
+		return true, nil
+	}
+	m, err := newMap(sh, sh)
+	if err != nil {
+		return false, err
+	}
+	valid := true
+	check := func(g *Geometry) {
+		if g.Type == Polygon || g.Type == MultiPolygon {
+			valid = valid && m.geometry(g, nil).Validate() == nil
+		}
+	}
+	var walk func(g *Geometry)
+	walk = func(g *Geometry) {
+		if g.Type == Collection {
+			for i := range g.Parts {
+				walk(&g.Parts[i])
+			}
+			return
+		}
+		check(g)
+	}
+	walk(&sh.G)
+	return valid, nil
+}
+
+func allSame(list []Point) bool {
+	for _, p := range list[1:] {
+		if !same(p, list[0]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Simple reports whether g has no points where it touches or crosses itself.
+func Simple(sh *Shape) (bool, error) {
+	if sh.Empty {
+		return true, nil
+	}
+	dots, lines := Geometry{Type: MultiPoint}, Geometry{Type: MultiLineString}
+	var areas []*Shape
+	bad := false
+	sh.G.Leaves(func(l Geometry) {
+		switch l.Type {
+		case PointType:
+			dots.Points = append(dots.Points, l.Points[0])
+		case LineString:
+			lines.Rings = append(lines.Rings, l.Points)
+			bad = bad || allSame(l.Points)
+		default:
+			if sh.G.Type == Collection {
+				areas = append(areas, sh.NewShape(l))
+			}
+		}
+	})
+	if bad {
+		return false, nil
+	}
+	seen := map[Point]bool{}
+	for _, p := range dots.Points {
+		if seen[p] {
+			return false, nil
+		}
+		seen[p] = true
+	}
+	// Members of a collection have no inner points in common.
+	apart := func(a, b *Shape) (bool, error) {
+		ok, err := Relate(Intersects, a, b)
+		if !ok || err != nil {
+			return !ok, err
+		}
+		return Relate(Touches, a, b)
+	}
+	for i, a := range areas {
+		for _, p := range dots.Points {
+			if a.locate(p) == inside {
+				return false, nil
+			}
+		}
+		others := areas[:i:i]
+		for _, l := range lines.Rings {
+			others = append(others, sh.NewShape(Geometry{Type: LineString, Points: l}))
+		}
+		for _, o := range others {
+			if ok, err := apart(a, o); !ok {
+				return false, err
+			}
+		}
+	}
+	if len(lines.Rings) == 0 {
+		return true, nil
+	}
+	l := sh.NewShape(lines)
+	for _, p := range dots.Points {
+		if l.locate(p) == inside {
+			return false, nil
+		}
+	}
+	m, err := newMap(l, l)
+	if err != nil {
+		return false, err
+	}
+	simple, _ := m.shape(l, l).IsSimple()
+	return simple, nil
+}
+
+// Caps, joins and points are how a buffer looks at the ends of lines, at their corners,
+// and around points.
+type Style struct {
+	Mitre  float64 // limit for corners, 0 for round ones
+	Join   int     // points of a full circle at corners
+	Flat   bool    // ends
+	End    int     // points of a full circle at ends
+	Square bool    // around points
+	Circle int     // points of a circle around a point
+}
+
+// DefaultStyle is MySQL's.
+var DefaultStyle = Style{Join: 32, End: 32, Circle: 32}
+
+// Buffer returns the area that is not farther than d from g.
+func Buffer(g *Geometry, d float64, style Style) (Geometry, error) {
+	if d == 0 {
+		return *g, nil
+	}
+	var dots, others []Geometry
+	g.Leaves(func(l Geometry) {
+		if l.Type == PointType {
+			dots = append(dots, l)
+		} else {
+			others = append(others, l)
+		}
+	})
+	m, _ := newMap(Plane.NewShape(*g), Plane.NewShape(*g))
+	var parts []geom.Geometry
+	for _, p := range dots {
+		c := Circle(p.Points[0], d, style)
+		if g.Type == PointType {
+			return c, nil
+		}
+		parts = append(parts, m.geometry(&c, nil))
+	}
+	for _, l := range others {
+		options := []geom.BufferOption{geom.BufferQuadSegments(max(style.Join/4, 1))}
+		if style.Mitre > 0 {
+			options = append(options, geom.BufferJoinStyleMitre(style.Mitre))
+		}
+		if style.Flat {
+			options = append(options, geom.BufferEndCapFlat())
+		}
+		b, err := geom.Buffer(m.geometry(&l, nil), d, options...)
+		if err != nil {
+			return *g, ErrData
+		}
+		parts = append(parts, b)
+	}
+	if len(parts) == 0 {
+		return Geometry{Type: Collection}, nil
+	}
+	r := parts[0]
+	if len(parts) > 1 {
+		var err error
+		if r, err = geom.UnionMany(parts); err != nil {
+			return *g, ErrData
+		}
+	}
+	areas, _, _ := m.back(r)
+	return Join(areas), nil
+}
+
+// Circle returns the polygon for a circle, or the square around it.
+func Circle(p Point, d float64, style Style) Geometry {
+	var ring []Point
+	if style.Square {
+		ring = []Point{{p.X - d, p.Y - d}, {p.X + d, p.Y - d}, {p.X + d, p.Y + d}, {p.X - d, p.Y + d}, {p.X - d, p.Y - d}}
+		return Geometry{Type: Polygon, Rings: [][]Point{ring}}
+	}
+	n := max(style.Circle, 3)
+	ring = make([]Point, n+1)
+	step, a := 2*math.Pi/float64(n), 0.0
+	for i := range n {
+		sin, cos := math.Sincos(a)
+		ring[n-i] = Point{p.X + d*cos, p.Y + d*sin}
+		a -= step
+	}
+	ring[0] = ring[n]
+	return Geometry{Type: Polygon, Rings: [][]Point{ring}}
+}
+
+// Around returns the circle of 32 points with the radius d metres on the ellipsoid.
+func (s *Space) Around(p Point, d float64) Geometry {
+	const n = 32
+	ring := make([]Point, n+1)
+	for i := range n {
+		ring[i], _ = s.direct(p, 180-360/n*float64(i), d)
+	}
+	ring[n] = ring[0]
+	return Geometry{Type: Polygon, Rings: [][]Point{ring}}
+}
