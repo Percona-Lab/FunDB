@@ -526,7 +526,11 @@ func fieldName(f *ast.SelectField) string {
 	if f.AsName.O != "" {
 		return strings.TrimLeft(f.AsName.O, " ")
 	}
-	if c, isColumn := f.Expr.(*ast.ColumnNameExpr); isColumn {
+	inner := f.Expr
+	for p, is := inner.(*ast.ParenthesesExpr); is; p, is = inner.(*ast.ParenthesesExpr) {
+		inner = p.Expr
+	}
+	if c, isColumn := inner.(*ast.ColumnNameExpr); isColumn {
 		return c.Name.Name.O
 	}
 	text := withoutLastComment(strings.TrimSpace(f.OriginalText()))
