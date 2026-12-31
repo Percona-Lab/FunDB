@@ -68,7 +68,9 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 		}
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *custom:
-		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+		if c, own := st.node.(*custom); !own || c.kind != store.Library {
+			return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+		}
 	}
 	if isDML(st.node) {
 		if _, err := s.describe(st); err != nil {

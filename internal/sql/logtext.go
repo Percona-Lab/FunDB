@@ -89,7 +89,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		}
 		if d.Replace || d.Kind == store.RoutineDropped {
 			if text := "DROP " + r.Kind + " IF EXISTS " + quoteName(r.Name); r.Language != "" && s.global.value(logScripts).Int() == 0 {
-				add(d.Schema, scriptComment+text+" */", plain)
+				add(d.Schema, hidden(text), plain)
 			} else {
 				add(d.Schema, text, plain)
 			}
@@ -97,7 +97,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		if d.Kind == store.RoutineCreated {
 			text, mode := routineText(&r), modeNumber(r.Mode)
 			if r.Language != "" {
-				text, mode = s.scriptInLog(text, r.Body), mode&^readingModes
+				text, mode = s.scriptInLog(text, &r), mode&^readingModes
 			}
 			add(d.Schema, text, mode)
 		}

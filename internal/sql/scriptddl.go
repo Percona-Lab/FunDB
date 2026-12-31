@@ -64,11 +64,11 @@ func undollared(text string) (string, bool) {
 }
 
 // dollared puts tags around a body.
-func dollared(body string) string {
+func dollared(language, body string) string {
 	tag := "$$"
 	for i := 0; strings.Contains(body+"$", tag) && (i > 0 || strings.Contains(body, tag) || strings.HasSuffix(body, "$")); i++ {
-		if tag = "$JS$"; i > 0 {
-			tag = "$JS" + itoa(i) + "$"
+		if tag = "$" + language + "$"; i > 0 {
+			tag = "$" + language + itoa(i) + "$"
 		}
 	}
 	return tag + body + tag
@@ -96,11 +96,15 @@ func supported(language string) error {
 }
 
 // using reads the libraries after USING.
-func (p *spParser) using() (list []store.LibraryUse) {
-	for p.expect("("); ; p.expect(",") {
+func (p *spParser) using(empty bool) (list []store.LibraryUse) {
+	p.expect("(")
+	if list = []store.LibraryUse{}; empty && p.accept(")") {
+		return list
+	}
+	for ; ; p.expect(",") {
 		schema, name := p.qualified()
 		l := store.LibraryUse{Schema: schema, Name: name}
-		if p.accept("AS") {
+		if p.accept("AS") || p.peek().kind != 'c' {
 			l.Alias = p.shortName()
 		}
 		if list = append(list, l); p.accept(")") {
@@ -194,7 +198,7 @@ func (s *Session) mayUse(a *rights, list []store.LibraryUse) error {
 func (p *spParser) libraryStatement(verb string) *custom {
 	statement := func(ddl bool, run func(s *Session, binary bool) (*mysql.Result, error)) *custom {
 		c := customStatement(run)
-		c.kind, c.ddl, c.create = store.Library, ddl, verb == "CREATE"
+		c.kind, c.ddl = store.Library, ddl
 		return c
 	}
 	if verb == "CREATE" {
@@ -227,7 +231,7 @@ func (p *spParser) libraryStatement(verb string) *custom {
 			if err != nil {
 				return nil, err
 			}
-			if def.Language == "WASM" {
+			if strings.EqualFold(def.Language, "WASM") {
 				return nil, unsupported("libraries in WebAssembly")
 			}
 			if err := supported(def.Language); err != nil {
@@ -271,10 +275,31 @@ func (p *spParser) libraryStatement(verb string) *custom {
 		if old == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Library, schema+"."+name)
 		}
+		if err := s.mayAlter(old); err != nil {
+			return nil, err
+		}
 		def := *old
 		def.Comment, def.Altered = comment, s.now().UTC().Truncate(time.Microsecond)
 		return ok(0, 0), toMySQL(s.db.PutRoutine(def, true, false, s.acting.name))
 	})
+}
+
+// mayAlter keeps the routines and libraries of accounts with SYSTEM_USER from those without.
+func (s *Session) mayAlter(r *store.Routine) error {
+	a, err := s.rights()
+	if err != nil {
+		return err
+	}
+	c, err := s.current()
+	if err != nil {
+		return err
+	}
+	if other := c.Account(store.ParseAccountName(r.Definer)); other != nil && other.Name != a.name {
+		if _, system := other.Dynamic["SYSTEM_USER"]; system {
+			return a.needGlobal("SYSTEM_USER", 0, "SYSTEM_USER")
+		}
+	}
+	return nil
 }
 
 // showLibraries parses SHOW LIBRARY STATUS.
@@ -317,7 +342,7 @@ func libraryText(r *store.Routine) string {
 	if r.Comment != "" {
 		text += "    COMMENT " + quoteText(r.Comment) + "\n"
 	}
-	return text + "    LANGUAGE " + r.Language + "\nAS " + dollared(r.Body)
+	return text + "    LANGUAGE " + r.Language + "\nAS " + dollared(r.Language, r.Body)
 }
 
 func languageOf(r *store.Routine) string { return cmp.Or(r.Language, "SQL") }
@@ -353,12 +378,15 @@ func libraryStatus(c *store.Catalog) *listing {
 // scriptInLog is how the binary log has a routine in JavaScript or a library. A server
 // without the language would stop at it, so unless fundb_binlog_javascript is set it is in
 // a comment that only FunDB reads, after a statement that does nothing.
-func (s *Session) scriptInLog(text, body string) string {
+func (s *Session) scriptInLog(text string, r *store.Routine) string {
 	if v := s.global.value(logScripts); v.Int() != 0 {
 		return text
 	}
-	head := strings.TrimSuffix(text, dollared(body))
-	return scriptComment + commentEnd.ReplaceAllString(head+quoteText(body), `*\$1/`) + " */"
+	return hidden(strings.TrimSuffix(text, dollared(r.Language, r.Body)) + quoteText(r.Body))
+}
+
+func hidden(text string) string {
+	return scriptComment + commentEnd.ReplaceAllString(text, `*\$1/`) + " */"
 }
 
 // commentEnd finds what would end a comment, and what already has backslashes there. The

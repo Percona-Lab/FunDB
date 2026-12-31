@@ -163,6 +163,9 @@ func (p *spParser) custom() *custom {
 				s.note("Error", 1334, "Failed to ALTER "+kind+" "+schema+"."+name)
 				return nil, mysql.NewError(erNoLanguage, "Altering the language of an existing routine is not possible.")
 			}
+			if err := s.mayAlter(old); err != nil {
+				return nil, err
+			}
 			def := *old
 			def.Altered = s.now().UTC().Truncate(time.Second)
 			if given.Libraries != nil {
@@ -242,7 +245,11 @@ func (p *spParser) characteristics(r *characteristics) {
 		case p.accept("LANGUAGE"):
 			r.Language, r.changed = p.language(), true
 		case p.accept("USING"):
-			r.Libraries = p.using()
+			if r.Libraries != nil {
+				p.i--
+				p.failWith(mysql.ER_PARSE_ERROR, "You have an error in your SQL syntax; Multiple USING clauses are not supported near '"+p.text[p.peek().at:]+"' at line 1")
+			}
+			r.Libraries = p.using(r.Kind == "")
 		case p.accept("NOT", "DETERMINISTIC"):
 			r.Deterministic = false
 		case p.accept("DETERMINISTIC"):
@@ -679,7 +686,7 @@ func routineText(r *store.Routine) string {
 		text += "    " + usingText(r.Libraries) + "\n"
 	}
 	if r.Language != "" {
-		return text + "AS " + dollared(r.Body)
+		return text + "AS " + dollared(r.Language, r.Body)
 	}
 	return text + r.Body
 }
