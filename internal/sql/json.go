@@ -1,10 +1,9 @@
 package sql
 
 import (
+	"bytes"
 	"cmp"
-	"encoding/base64"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,13 +114,12 @@ func (p *jsonParser) next(c byte) bool {
 
 func (p *jsonParser) value(depth int) any {
 	p.space()
-	if depth > maxJSONDepth {
-		return p.fail(tooDeep)
-	}
 	if p.at == len(p.s) {
 		return p.fail("Invalid value.")
 	}
 	switch c := p.s[p.at]; {
+	case depth > maxJSONDepth && (c == '{' || c == '['):
+		return p.fail(tooDeep)
 	case c == '{':
 		p.at++
 		o := jsonObject{}
@@ -177,6 +175,32 @@ func (p *jsonParser) value(depth int) any {
 		return p.fail("Invalid value.")
 	}
 	return nil
+}
+
+// tooNested tells whether a document in normal form has more levels than are allowed.
+func tooNested(s string) bool {
+	if len(s) <= 2*maxJSONDepth {
+		return false
+	}
+	depth, quoted := 0, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quoted:
+			if c == '\\' {
+				i++
+			}
+			quoted = c != '"'
+		case c == '"':
+			quoted = true
+		case c == '[' || c == '{':
+			if depth++; depth > maxJSONDepth {
+				return true
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return false
 }
 
 // normalObject sorts members; the last of several with the same key counts.
@@ -435,7 +459,7 @@ func jsonOf(v store.Value) (any, error) {
 	case store.Decimal:
 		return v, nil
 	case store.Bytes:
-		return "base64:type15:" + base64.StdEncoding.EncodeToString([]byte(v.S)), nil
+		return "base64:type15:" + inLines(v.S), nil
 	case store.Datetime, store.Time:
 		if v.Scale < 6 {
 			v.Scale = 6
@@ -524,8 +548,44 @@ func compareJSON(a, b any) int {
 			return cmp.Or(strings.Compare(m.key, n.key), compareJSON(m.val, n.val))
 		}))
 	}
-	c, _ := compare(jsonNumeric(a), jsonNumeric(b))
-	return c
+	m, n := jsonNumeric(a), jsonNumeric(b)
+	if m.K == n.K && m.K != store.Decimal {
+		c, _ := compare(m, n)
+		return c
+	}
+	return bytes.Compare(appendNumberWeight(nil, m), appendNumberWeight(nil, n))
+}
+
+// appendNumberWeight gives numbers of all types keys in the order of their size. A
+// floating-point number counts as what it is written as.
+func appendNumberWeight(b []byte, v store.Value) []byte {
+	text := v.String()
+	if v.K == store.Float {
+		text = strconv.FormatFloat(v.Float(), 'e', -1, 64)
+	}
+	text, negative := strings.CutPrefix(text, "-")
+	mantissa, power, _ := strings.Cut(text, "e")
+	exponent, _ := strconv.Atoi(power)
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	exponent += len(digits) - len(fraction)
+	if digits = strings.TrimRight(digits, "0"); digits == "" {
+		return append(b, 2)
+	}
+	if !negative {
+		b = append(b, 3)
+	} else {
+		b = append(b, 1)
+	}
+	from := len(b)
+	b = append(append(b, byte((exponent+1<<15)>>8), byte(exponent)), digits...)
+	b = append(b, 0)
+	if negative {
+		for i := from; i < len(b); i++ {
+			b[i] = ^b[i]
+		}
+	}
+	return b
 }
 
 func appendJSONWeight(b []byte, v store.Value) []byte {
@@ -554,15 +614,7 @@ func appendJSONWeight(b []byte, v store.Value) []byte {
 				add(m.val)
 			}
 		default:
-			d, ok := jsonNumeric(y).ToDecimal()
-			if !ok { // too large for a decimal: before or after all others
-				d = store.IntValue(math.MaxInt64)
-				if jsonNumeric(y).Float() < 0 {
-					d = store.IntValue(math.MinInt64)
-				}
-				d, _ = d.ToDecimal()
-			}
-			b = appendDecimalWeight(b, d)
+			b = appendNumberWeight(b, jsonNumeric(y))
 		}
 	}
 	add(x)
@@ -653,8 +705,10 @@ func parseJSONPath(s string) ([]jsonLeg, error) {
 				last := strings.HasPrefix(s[at:], "last")
 				if last {
 					at += 4
+					behind := at
 					space()
 					if at == len(s) || s[at] != '-' {
+						at = behind
 						return -1, true
 					}
 					at++
@@ -915,7 +969,15 @@ func jsonContains(a, b any) bool {
 	switch x := a.(type) {
 	case []any:
 		if y, isArray := b.([]any); isArray {
-			return !slices.ContainsFunc(y, func(e any) bool { return !jsonContains(a, e) })
+			return !slices.ContainsFunc(y, func(e any) bool {
+				if _, isArray := e.([]any); isArray { // has to be in one that is an element too
+					return !slices.ContainsFunc(x, func(o any) bool {
+						_, isArray := o.([]any)
+						return isArray && jsonContains(o, e)
+					})
+				}
+				return !jsonContains(a, e)
+			})
 		}
 		return slices.ContainsFunc(x, func(e any) bool { return jsonContains(e, b) })
 	case jsonObject:

@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -914,7 +913,7 @@ func (s *Session) jsonMember(e *expr, v store.Value) (any, error) {
 			b := binary.BigEndian.AppendUint64(nil, v.N)
 			s = string(b[8-max(e.length+7, 8)/8:])
 		}
-		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + base64.StdEncoding.EncodeToString([]byte(s)), nil
+		return "base64:type" + strconv.Itoa(binaryType(e.typ)) + ":" + inLines(s), nil
 	}
 	return jsonItem(v)
 }

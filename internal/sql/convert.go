@@ -178,10 +178,13 @@ func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) 
 	case c.Type.IsFloat():
 		name = "DOUBLE"
 	case c.Type.IsTime(), c.Type == store.TimeType:
-		if s, isString := doc.(string); isString {
+		if s, isString := doc.(string); isString && looksLikeTime(s, c.Type == store.TimeType) {
 			return store.StringValue(s), nil
 		}
-		name = strings.ToUpper(string(c.Type))
+		if name = strings.ToUpper(string(c.Type)); name == "DATETIME" || name == "TIMESTAMP" {
+			name = "DATETIME/TIMESTAMP"
+		}
+		doc = nil
 	case c.Type != store.YearType && c.Type != store.BitType && !c.Type.IsInteger():
 		return v, nil
 	}
@@ -189,15 +192,22 @@ func fromDocument(c *store.Column, v store.Value, row int) (store.Value, error) 
 	case bool:
 		return boolean(d), nil
 	case string:
-		if name != "DATE" && entire(d, name != "INTEGER") {
+		if entire(d, name != "INTEGER") {
 			return store.StringValue(d), nil
 		}
 	case int64, uint64, float64, store.Value:
-		if !c.Type.IsTime() && c.Type != store.TimeType {
-			return jsonNumeric(doc), nil
-		}
+		return jsonNumeric(doc), nil
 	}
 	return v, stated(erInvalidJSONForCast, "22018", "Invalid JSON value for CAST to "+name+" from column "+c.Name+" at row "+strconv.Itoa(row))
+}
+
+// looksLikeTime tells whether s begins with a date, or with a time of day where that is enough.
+func looksLikeTime(s string, clock bool) bool {
+	if _, _, ok := store.ParseLooseDatetime(s, 6, false); ok || !clock {
+		return ok
+	}
+	_, _, ok := store.ParseTime(s, 6)
+	return ok
 }
 
 func assignInteger(c *store.Column, v store.Value, row int) (store.Value, error) {
@@ -483,7 +493,9 @@ func assignMember(c *store.Column, v store.Value, row int) (store.Value, error) 
 func assignJSON(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.K == store.String {
 		x, e := parseJSON(v.S)
-		if e != nil {
+		if e != nil && e.text == tooDeep {
+			return v, mysql.NewError(erJSONTooDeep, tooDeep)
+		} else if e != nil {
 			return v, mysql.NewError(erInvalidJSON, "Invalid JSON text: \""+e.text+"\" at position "+strconv.Itoa(e.at)+" in value for column '"+c.Name+"'.")
 		}
 		return jsonValue(x), nil
@@ -492,6 +504,9 @@ func assignJSON(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return v, mysql.NewError(erInvalidJSONCharset, "Cannot create a JSON value from a string with CHARACTER SET 'binary'.")
 	}
 	if v.K == store.JSON {
+		if tooNested(v.S) { // functions can make what could not be read again
+			return v, mysql.NewError(erJSONTooDeep, tooDeep)
+		}
 		v.N = 0
 		return v, nil
 	}

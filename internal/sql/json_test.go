@@ -131,3 +131,14 @@ func TestJSONSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestTooNested(t *testing.T) {
+	for n := 98; n < 104; n++ {
+		for _, s := range []string{strings.Repeat("[", n) + strings.Repeat("]", n), strings.Repeat(`{"[\"{": `, n) + "1" + strings.Repeat("}", n)} {
+			_, wrong := parseJSON(s)
+			if got := tooNested(s); got != (n > maxJSONDepth) || got != (wrong != nil) {
+				t.Errorf("%d levels: %v, %v", n, got, wrong)
+			}
+		}
+	}
+}
