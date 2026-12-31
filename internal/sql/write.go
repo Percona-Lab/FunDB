@@ -1030,7 +1030,28 @@ func (n *insertion) number(ids *autoIDs) error {
 		}
 		n.explicit = false
 	}
-	if want := uint64(len(n.missing)); want > 0 {
+	if !n.defers {
+		if err := n.give(ids, n.missing); err != nil {
+			return err
+		}
+	}
+	if n.hidden >= 0 && len(n.rows) > 0 {
+		_, rowIDs := t.RowIDs()
+		first, err := db.AllocateIDs(rowIDs, uint64(len(n.rows)))
+		if err != nil {
+			return err
+		}
+		for i, row := range n.rows {
+			row[n.hidden] = store.UintValue(first + uint64(i))
+		}
+	}
+	return nil
+}
+
+// give allocates automatic ids for the rows.
+func (n *insertion) give(ids *autoIDs, rows []store.Row) error {
+	t, db := n.table, n.x.session.db
+	if want := uint64(len(rows)); want > 0 {
 		c := t.Columns[n.auto]
 		first, err := ids.take(n.portions, want, func() (uint64, error) { return db.AllocateIDs(t, want) })
 		if err != nil {
@@ -1042,22 +1063,12 @@ func (n *insertion) number(ids *autoIDs) error {
 		if last > maxInteger(c) || last < first || last == math.MaxUint64 {
 			return mysql.NewDefaultError(mysql.ER_AUTOINC_READ_FAILED)
 		}
-		for i, row := range n.missing {
+		for i, row := range rows {
 			v, err := assign(c, store.UintValue(first+uint64(i)), i+1)
 			if err != nil {
 				return err
 			}
 			row[n.auto] = v
-		}
-	}
-	if n.hidden >= 0 && len(n.rows) > 0 {
-		_, rowIDs := t.RowIDs()
-		first, err := db.AllocateIDs(rowIDs, uint64(len(n.rows)))
-		if err != nil {
-			return err
-		}
-		for i, row := range n.rows {
-			row[n.hidden] = store.UintValue(first + uint64(i))
 		}
 	}
 	return nil
@@ -1146,19 +1157,29 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 // triggers.
 func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) (*mysql.Result, *store.Batch, error) {
 	affected, last := uint64(0), store.Row(nil)
+	// Rows that their triggers refuse take no id: the first one that passes
+	// reserves as many as the statement has rows without an id, as MySQL does.
+	waiting, numbered := n.missing, []store.Row(nil)
 	one := func(i int, row store.Row) error {
 		if n.defers {
 			own := row
 			row = slices.Clone(row)
-			waits := n.auto >= 0 && slices.ContainsFunc(n.missing, func(m store.Row) bool { return &m[0] == &own[0] })
+			waits := len(waiting) > 0 && &waiting[0][0] == &own[0]
 			if waits {
+				waiting = waiting[1:]
 				row[n.auto] = store.IntValue(0)
 			}
 			if err := w.fire("BEFORE", "INSERT", nil, row); err != nil {
 				return err
 			}
 			if waits && (row[n.auto].IsNull() || row[n.auto].N == 0) {
-				row[n.auto] = own[n.auto]
+				if numbered == nil {
+					numbered = n.missing
+					if err := n.give(ids, numbered); err != nil {
+						return err
+					}
+				}
+				row[n.auto], numbered = numbered[0][n.auto], numbered[1:]
 			} else if n.auto >= 0 && (row[n.auto].K == store.Uint || row[n.auto].Int() > 0) {
 				if err := x.session.db.NoteID(p.table, row[n.auto].N); err != nil {
 					return err

@@ -1,0 +1,12 @@
+> CREATE TABLE t (c CHAR(1), v VARCHAR(10), i INT)
+> INSERT INTO t VALUES (_utf8mb4 X'F09F8DBA', 'abcdefghij', -12)
+> CREATE TABLE b AS SELECT CAST(c AS BINARY) c, CAST((SELECT c FROM t) AS BINARY) s, BINARY v v, CAST(i AS BINARY) i FROM t
+> SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'b' ORDER BY ordinal_position
+  COLUMN_NAME | COLUMN_TYPE
+  "c" | "varbinary(4)"
+  "s" | "varbinary(4)"
+  "v" | "varbinary(40)"
+  "i" | "varbinary(11)"
+> SELECT HEX(c), HEX(s), HEX(v), HEX(i) FROM b
+  HEX(c) | HEX(s) | HEX(v) | HEX(i)
+  "F09F8DBA" | "F09F8DBA" | "6162636465666768696A" | "2D3132"

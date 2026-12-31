@@ -193,16 +193,24 @@ func statusOf(t *testing.T, c *sql.DB, column string) string {
 	return vals[slices.Index(names, column)].String
 }
 
-// caughtUp waits until a row that is written to the source now has arrived.
+// caughtUp waits until a row that is written to the source now has arrived, as long as the
+// replica gets further.
 func caughtUp(t *testing.T, source, replica *sql.DB, schema string) {
 	t.Helper()
 	n := rand.Int64()
 	exec(t, source, "CREATE TABLE IF NOT EXISTS `"+schema+"`.caught_up (n BIGINT PRIMARY KEY)")
 	exec(t, source, "INSERT INTO `"+schema+"`.caught_up VALUES (?)", n)
-	for until := time.Now().Add(40 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+	begin, at := time.Now(), ""
+	for until := begin.Add(40 * time.Second); time.Now().Before(until) && time.Since(begin) < 5*time.Minute; time.Sleep(50 * time.Millisecond) {
 		var got int64
 		if replica.QueryRow("SELECT n FROM `"+schema+"`.caught_up WHERE n=?", n).Scan(&got) == nil {
+			if took := time.Since(begin); took > 5*time.Second {
+				t.Logf("caught up after %.1f s", took.Seconds())
+			}
 			return
+		}
+		if now := statusOf(t, replica, "Relay_Source_Log_File") + statusOf(t, replica, "Exec_Source_Log_Pos"); now != at {
+			until, at = time.Now().Add(40*time.Second), now
 		}
 		if e := statusOf(t, replica, "Last_SQL_Error"); e != "" {
 			t.Fatal(e)

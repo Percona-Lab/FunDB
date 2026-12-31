@@ -1,0 +1,22 @@
+-- Rows that a trigger refuses take no AUTO_INCREMENT value. The first row that passes reserves
+-- as many values as the statement has rows.
+CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, a INT);
+CREATE TRIGGER refuse BEFORE INSERT ON t FOR EACH ROW BEGIN IF NEW.a < 0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused'; END IF; IF NEW.a > 100 THEN SET NEW.id = NEW.a; END IF; END;
+INSERT INTO t SET a = 1;
+INSERT INTO t SET a = -1;
+INSERT INTO t SET a = -1;
+INSERT INTO t SET a = 2;
+SELECT LAST_INSERT_ID();
+SELECT * FROM t;
+INSERT INTO t (a) VALUES (-1), (3), (4);
+INSERT INTO t SET a = 5;
+SELECT * FROM t;
+INSERT INTO t (a) VALUES (6), (-1), (7);
+INSERT INTO t SET a = 8;
+SELECT * FROM t;
+INSERT INTO t (a) VALUES (101), (9), (10);
+SELECT LAST_INSERT_ID();
+INSERT IGNORE INTO t (a) VALUES (11), (-1), (12);
+INSERT INTO t SELECT NULL, a + 20 FROM t WHERE a < 4 ORDER BY id;
+SELECT LAST_INSERT_ID();
+SELECT * FROM t;

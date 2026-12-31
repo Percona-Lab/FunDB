@@ -144,6 +144,9 @@ func asBinary(e *expr) *expr {
 	}
 	e = addressBytes(e)
 	t := typ{kind: store.Bytes, length: e.chars(), notNull: e.notNull}
+	if e.kind == store.String && e.known == nil { // characters have up to four bytes
+		t.length = min(4*t.length, math.MaxUint32)
+	}
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
 }
 
