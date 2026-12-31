@@ -56,6 +56,6 @@ for i in $(seq 0 $((N - 1))); do
 done
 wait "${RUNS[@]}"
 cat "$OUT"/s*/d.tsv > "$OUT/diffs.tsv"
-grep -hv '^[0-9]* tests' "$OUT"/s*/run.log | sort > "$OUT/result.log"
+grep -h '^[^ ]* .* of  *[0-9]*[[:space:]]*map' "$OUT"/s*/run.log | grep -v '^[0-9]* tests, ' | sort > "$OUT/result.log"
 awk '{s+=$2; r+=$4; if ($4 > 0) {t++; m+=$2/$4; if ($2==$4) f++}}
   END {printf "%d tests ran, %d without a difference; %.1f%% of the statements of a test the same on average, %.1f%% of all\n", t, f, 100*m/t, 100*s/r}' "$OUT/result.log"

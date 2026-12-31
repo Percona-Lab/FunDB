@@ -1337,9 +1337,16 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 	return e, nil
 }
 
+// errTrial stops trials, for example of the optimizer on sampled rows, which
+// must not have effects and have no transaction.
+var errTrial = errors.New("a stored function in a trial")
+
 // function runs a stored function whose first arguments are set.
 func (x *execution) function(def *store.Routine, f *spFrame, given int) (store.Value, error) {
 	s := x.session
+	if x.trial {
+		return store.Value{}, errTrial
+	}
 	if s.running(store.Function+" "+strings.ToLower(f.name)) > 0 {
 		return store.Value{}, mysql.NewError(1424, "Recursive stored functions and triggers are not allowed.")
 	}

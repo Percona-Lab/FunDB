@@ -465,3 +465,23 @@ func TestExplainSpatial(t *testing.T) {
 		}
 	}
 }
+
+// TestExplainFunctions: the optimizer tries conditions on sampled rows; stored
+// functions are left out of that, also behind a view.
+func TestExplainFunctions(t *testing.T) {
+	c := open(t, true)
+	for _, q := range []string{
+		"CREATE TABLE xf (c1 INT, INDEX (c1))",
+		"INSERT INTO xf VALUES (1), (2), (3), (4), (5)",
+		"CREATE FUNCTION xf1() RETURNS INT DETERMINISTIC RETURN 2",
+		"CREATE VIEW xfv AS SELECT c1 FROM xf",
+		"ANALYZE TABLE xf",
+	} {
+		exec(t, c, q)
+	}
+	for _, q := range []string{"SELECT * FROM xf WHERE c1 = xf1()", "SELECT * FROM xfv WHERE c1 = xf1()", "SELECT * FROM (SELECT c1 + 1 AS c FROM xf) d WHERE c IN (xf1(), 7)"} {
+		for _, how := range []string{"EXPLAIN ", "EXPLAIN FORMAT=TREE ", "EXPLAIN ANALYZE ", ""} {
+			exec(t, c, how+q)
+		}
+	}
+}
