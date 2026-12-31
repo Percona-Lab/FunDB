@@ -361,7 +361,7 @@ func (w *rewriter) copyRange(r fdb.KeyRange) error {
 			}
 			var rows []oldRow
 			size := 0
-			it := t.tr.Snapshot().GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
+			it := w.old.wholeRows(t.tr.Snapshot(), t.tr.Snapshot().GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator(), nil)
 			for done = true; it.Advance(); {
 				kv, err := it.Get()
 				if err != nil {

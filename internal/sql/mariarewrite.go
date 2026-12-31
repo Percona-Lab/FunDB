@@ -135,7 +135,7 @@ func mariaCuts(t tokens) []cut {
 	if len(t.list) == 0 || !t.list[0].isOne("CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "OPTIMIZE") {
 		return cuts
 	}
-	cuts = append(cuts, t.compressionCuts()...)
+	cuts = append(append(cuts, t.compressionCuts()...), t.storageCuts()...)
 	for i := 1; i < len(t.list); i++ {
 		switch {
 		case t.at(i, "PERSISTENT") && t.at(i-1, ")"):

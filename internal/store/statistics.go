@@ -312,16 +312,21 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		}
 		return n
 	}
-	decode := func(kv fdb.KeyValue) (Row, error) {
-		from := t.holding(kv.Key)
-		val, err := from.complete(view, kv.Key, kv.Value)
-		if err != nil {
-			return nil, err
+	add := func(kvs []fdb.KeyValue) error {
+		for rows := t.wholeRows(view, &keyValues{list: kvs}, nil); rows.Advance(); {
+			kv, err := rows.Get()
+			if err != nil {
+				return err
+			}
+			row, err := t.holding(kv.Key).DecodeRow(kv.Key, kv.Value)
+			if err != nil {
+				return err
+			}
+			s.TextBytes += float64(row.textBytes())
+			shorten(row)
+			s.Sample = append(s.Sample, row)
 		}
-		row, err := from.DecodeRow(kv.Key, val)
-		s.TextBytes += float64(row.textBytes())
-		shorten(row)
-		return row, err
+		return nil
 	}
 	var runs [][]fdb.KeyValue
 	complete := false
@@ -340,12 +345,12 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		if complete = len(kvs) < 1<<16; complete {
 			s.Rows = float64(len(kvs))
 			s.RowBytes = bytesOf(kvs) / max(s.Rows, 1)
-			for i, n := 0, min(len(kvs), sampleRows); i < n; i++ {
-				row, err := decode(kvs[i*len(kvs)/n])
-				if err != nil {
-					return nil, err
-				}
-				s.Sample = append(s.Sample, row)
+			some := make([]fdb.KeyValue, min(len(kvs), sampleRows))
+			for i := range some {
+				some[i] = kvs[i*len(kvs)/len(some)]
+			}
+			if err := add(some); err != nil {
+				return nil, err
 			}
 			runs = split(kvs)
 		}
@@ -357,12 +362,8 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		n, read := 0.0, 0.0
 		for _, run := range runs {
 			n, read = n+float64(len(run)), read+bytesOf(run)
-			for _, kv := range run {
-				row, err := decode(kv)
-				if err != nil {
-					return nil, err
-				}
-				s.Sample = append(s.Sample, row)
+			if err := add(run); err != nil {
+				return nil, err
 			}
 		}
 		s.RowBytes = read / max(n, 1)

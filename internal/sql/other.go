@@ -323,6 +323,9 @@ func (s *Session) createTableText(t *store.Table) string {
 		if c.UpdateNow {
 			l += " ON UPDATE " + s.nowText(c)
 		}
+		if c.Storage != "" {
+			l += " " + ownComment + " STORAGE " + strings.ToUpper(c.Storage) + " */"
+		}
 		if c.Unversioned {
 			l += " WITHOUT SYSTEM VERSIONING"
 		}

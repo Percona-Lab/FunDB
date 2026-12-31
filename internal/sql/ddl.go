@@ -1159,6 +1159,10 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 				if c.Compression, err = s.compressionOf(how); err != nil {
 					return fail(err)
 				}
+			} else if how, isMark := strings.CutPrefix(o.StrValue, storageMark); isMark {
+				if c.Storage = how; how != "" && !c.Type.IsText() && c.Type != store.JSONType && c.Type != store.GeometryType && c.Type != store.VectorType {
+					return fail(mysql.NewDefaultError(mysql.ER_WRONG_USAGE, "STORAGE "+strings.ToUpper(how), "column '"+c.Name+"'"))
+				}
 			} else if o.Tp == ast.ColumnOptionColumnFormat {
 				c.Compression = nil // the last one counts
 			}

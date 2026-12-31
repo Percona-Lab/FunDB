@@ -19,7 +19,7 @@ type Row []Value
 
 const (
 	rowFormat = 1
-	bigFormat = 2 // the row's length; its parts are stored under other keys
+	bigFormat = 2 // the row's length; its parts are stored under other keys. See also apartFormat
 
 	// FoundationDB limits a value to 100,000 bytes.
 	partSize = 90000
@@ -88,9 +88,15 @@ func (v Value) keyPrefix(n int) any {
 }
 
 // storedRow splits an encoded row into the value of its row key and further
-// parts if it is too large for one value.
-func storedRow(enc []byte) (val []byte, parts [][]byte) {
-	if len(enc) <= partSize {
+// parts, if it is long or has a column that is kept there.
+func (t *Table) storedRow(enc []byte) (val []byte, parts [][]byte) {
+	if len(enc) <= longRow && !t.external {
+		return enc, nil
+	}
+	if val, parts = t.setApart(enc, false); val != nil {
+		return val, parts
+	}
+	if len(enc) <= partSize { // no value is large
 		return enc, nil
 	}
 	return binary.AppendUvarint([]byte{bigFormat}, uint64(len(enc))), slices.Collect(slices.Chunk(enc, partSize))
@@ -99,63 +105,32 @@ func storedRow(enc []byte) (val []byte, parts [][]byte) {
 // assembled returns the encoding of a row of which val is stored at its key, and the parts
 // are in written if there are any.
 func (t *Table) assembled(key fdb.Key, val []byte, written map[string][]byte) ([]byte, error) {
-	if len(val) == 0 || val[0] != bigFormat {
-		return val, nil
+	n, err := partsOf(val)
+	if err != nil || n == 0 {
+		return val, err
 	}
-	size, _ := binary.Uvarint(val[1:])
-	enc := make([]byte, 0, size)
-	for n := 0; uint64(len(enc)) < size; n++ {
-		part := written[string(t.partKey(key, n))]
-		if len(part) == 0 {
-			return nil, errCorruptRow
-		}
-		enc = append(enc, part...)
+	parts := make([][]byte, n)
+	for i := range parts {
+		parts[i] = written[string(t.partKey(key, i))]
 	}
-	return enc, nil
+	return t.rejoined(val, parts, nil)
 }
 
 func (t *Table) partKey(rowKey fdb.Key, n int) fdb.Key {
 	return appendKey(appendKey(t.bigPrefix, rowKey[len(t.rowPrefix):]...), tuple.Tuple{n}.Pack()...)
 }
 
-// parts returns how many parts row is stored in besides its row key, or could be.
+// parts returns how many parts row is stored in besides its row key, or could be: how it
+// was compressed then is not known, nor whether its large values were set apart.
 func (t *Table) parts(row Row) int {
 	size := 0
 	for _, v := range row {
 		size += 24 + len(v.S)
 	}
-	if size <= partSize {
+	if size <= longRow && !t.external {
 		return 0
 	}
-	if t.packs { // how small it was then is not known, but it was not larger
-		return size/partSize + 1
-	}
-	_, parts := storedRow(t.EncodeRow(row, nil))
-	return len(parts)
-}
-
-// complete returns the encoded row for the value of its row key.
-func (t *Table) complete(view fdb.Snapshot, key fdb.Key, val []byte) ([]byte, error) {
-	if len(val) == 0 || val[0] != bigFormat {
-		return val, nil
-	}
-	size, n := binary.Uvarint(val[1:])
-	if n <= 0 {
-		return nil, errCorruptRow
-	}
-	kvs, err := view.GetRange(fdb.KeyRange{Begin: t.partKey(key, 0), End: t.partKey(key, int((size+partSize-1)/partSize))},
-		fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
-	if err != nil {
-		return nil, err
-	}
-	enc := make([]byte, 0, size)
-	for _, kv := range kvs {
-		enc = append(enc, kv.Value...)
-	}
-	if uint64(len(enc)) != size {
-		return nil, errCorruptRow
-	}
-	return enc, nil
+	return 2*size/partSize + 1 // two that follow each other hold more than partSize
 }
 
 // RowKey returns the key under which row is stored.
@@ -333,10 +308,26 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 			return nil, err
 		}
 	}
-	if len(val) == 0 || val[0] != rowFormat {
+	if len(val) == 0 {
 		return nil, errCorruptRow
 	}
 	b := val[1:]
+	switch val[0] {
+	case rowFormat:
+	case apartFormat: // without the values that are apart, which must not be wanted then
+		_, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, errCorruptRow
+		}
+		b = b[n:]
+	case bigFormat:
+		if wanted != nil && !t.wantsStored(wanted) {
+			return row, nil
+		}
+		return nil, errCorruptRow
+	default:
+		return nil, errCorruptRow
+	}
 	uvarint := func() (uint64, bool) {
 		u, n := binary.Uvarint(b)
 		if n <= 0 {
@@ -365,6 +356,15 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 		id, ok := uvarint()
 		if !ok || len(b) == 0 {
 			return nil, errCorruptRow
+		}
+		if b[0]&isApart != 0 {
+			pos, known := t.byID[int(id)]
+			_, _, text, _, ok := firstColumn(append([]byte{0}, b[:min(len(b), 4+2*binary.MaxVarintLen64)]...))
+			if !ok || known && (wanted == nil || wanted[pos]) {
+				return nil, errCorruptRow
+			}
+			b = b[text-1:]
+			continue
 		}
 		tag := b[0]
 		b = b[1:]

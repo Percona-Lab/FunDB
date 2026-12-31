@@ -111,6 +111,9 @@ type Column struct {
 	Unversioned bool `json:"unversioned,omitempty"`
 	// Compression is nil for columns that are stored as they are.
 	Compression *Compression `json:"compression,omitempty"`
+	// Storage tells where the values of a text column are, see apart.go. Usually that depends
+	// on how long they and the row are.
+	Storage string `json:"storage,omitempty"`
 
 	// Initial is the value of rows stored before the column was added.
 	Initial *Value `json:"initial,omitempty"`
@@ -271,6 +274,7 @@ type Table struct {
 	keyOnly   []bool // stored in the row key alone
 	stored    int    // columns stored in the row value
 	packs     bool   // it has compressed columns
+	external  bool   // some column is
 	partial   []bool // columns whose stored values lack something, see restore
 	initial   Row    // columns' values in rows that lack them, nil if all are NULL
 	autoCol   int
@@ -360,12 +364,13 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	// Keys hold collation weights of text, so text is stored in the value too.
 	t.keyOnly = make([]bool, len(t.Columns))
 	t.stored, t.packs = 0, false
-	t.partial = make([]bool, len(t.Columns))
+	t.partial, t.external = make([]bool, len(t.Columns)), false
 	for i, c := range t.Columns {
 		if t.keyOnly[i] = t.inPK[i] && !c.Type.IsText(); !t.keyOnly[i] {
 			t.stored++
 		}
 		t.packs = t.packs || c.Compression != nil
+		t.external = t.external || c.Storage == External
 		t.partial[i] = c.Collation != 0 || c.Type.IsList()
 	}
 	for _, list := range [][]*Index{t.Indexes, t.FullText} {

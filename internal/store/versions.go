@@ -265,7 +265,7 @@ func (b *Batch) putPast(tab *Table, row Row) {
 	b.tx.use(tab)
 	p := tab.past
 	k := p.RowKey(row)
-	val, parts := storedRow(p.EncodeRow(row, b.tx.packing()))
+	val, parts := p.storedRow(p.EncodeRow(row, b.tx.packing()))
 	b.put(k, val)
 	for i, part := range parts {
 		b.put(p.partKey(k, i), part)
@@ -389,7 +389,7 @@ func (b *Batch) DeletePast(tab *Table, before Value, from fdb.Key, limit int) (n
 	if from != nil {
 		r.Begin = from
 	}
-	it := b.tx.tr.Snapshot().GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: limit}).Iterator()
+	it := p.wholeRows(b.tx.tr.Snapshot(), b.tx.tr.Snapshot().GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll, Limit: limit}).Iterator(), nil)
 	seen := 0
 	for it.Advance() {
 		kv, err := it.Get()
@@ -398,11 +398,7 @@ func (b *Batch) DeletePast(tab *Table, before Value, from fdb.Key, limit int) (n
 		}
 		seen++
 		next = after(kv.Key)
-		enc, err := p.complete(b.tx.tr.Snapshot(), kv.Key, kv.Value)
-		if err != nil {
-			return n, nil, err
-		}
-		row, err := p.DecodeRow(kv.Key, enc)
+		row, err := p.DecodeRow(kv.Key, kv.Value)
 		if err != nil {
 			return n, nil, err
 		}
@@ -483,15 +479,16 @@ func (t *Txn) checkVersions(tab *Table, want map[string][]byte, began map[string
 	var last Row
 	for _, kv := range kvs {
 		want[string(kv.Key)] = kv.Value
-		enc, err := p.complete(view, kv.Key, kv.Value)
+	}
+	for rows := p.wholeRows(view, &keyValues{list: kvs}, nil); rows.Advance(); {
+		kv, err := rows.Get()
 		if err != nil {
 			return nil, err
 		}
-		if kv.Value[0] == bigFormat {
-			_, own := storedRow(enc)
-			parts = parts[min(len(own), len(parts)):]
+		if n, _ := partsOf(want[string(kv.Key)]); n > 0 {
+			parts = parts[min(n, len(parts)):]
 		}
-		r, err := p.DecodeRow(kv.Key, enc)
+		r, err := p.DecodeRow(kv.Key, kv.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -546,14 +543,15 @@ func (t *Txn) rewritePast(cur, def *Table, ch *Change, size int) error {
 	if len(kvs) == maxRewrite/50 {
 		return errTableTooBig
 	}
-	for _, kv := range kvs {
+	for rows := cur.wholeRows(t.tr.Snapshot(), &keyValues{list: kvs}, nil); rows.Advance(); {
 		if t.weight > 2*maxRewrite {
 			return errTableTooBig
 		}
-		enc, err := cur.complete(t.tr.Snapshot(), kv.Key, kv.Value)
+		kv, err := rows.Get()
 		if err != nil {
 			return err
 		}
+		enc := kv.Value
 		row, err := cur.DecodeRow(kv.Key, enc)
 		if err != nil {
 			return err
@@ -565,7 +563,7 @@ func (t *Txn) rewritePast(cur, def *Table, ch *Change, size int) error {
 			return err
 		}
 		k := def.RowKey(row)
-		val, parts := storedRow(def.EncodeRow(row, t.db.packing()))
+		val, parts := def.storedRow(def.EncodeRow(row, t.db.packing()))
 		t.set(k, val)
 		for i, p := range parts {
 			t.set(def.partKey(k, i), p)

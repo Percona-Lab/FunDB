@@ -902,7 +902,7 @@ func sameLayout(a, b *store.Table) bool {
 		return strings.EqualFold(x.Name, y.Name) && x.Type == y.Type && x.Unsigned == y.Unsigned && x.Length == y.Length &&
 			x.Scale == y.Scale && x.Binary == y.Binary && x.NotNull == y.NotNull && x.AutoInc == y.AutoInc && x.Hidden == y.Hidden &&
 			x.Generated == y.Generated && x.Stored == y.Stored && x.Collation == y.Collation && slices.Equal(x.Members, y.Members) &&
-			x.Exact == y.Exact && x.Compression.Same(y.Compression)
+			x.Exact == y.Exact && x.Compression.Same(y.Compression) && x.Storage == y.Storage
 	}) && slices.Equal(a.PrimaryKey, b.PrimaryKey) && !slices.ContainsFunc(a.Indexes, func(ix *store.Index) bool {
 		o := b.Index(ix.Name)
 		return o == nil || ix.Unique != o.Unique || !slices.Equal(ix.Columns, o.Columns) || !slices.Equal(ix.Prefixes, o.Prefixes) || ix.State != o.State

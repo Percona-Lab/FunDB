@@ -607,22 +607,18 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 	var rows []Row
 	size := 0
 	for _, r := range cur.rangesFor(def) {
-		it := t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator()
+		it := cur.wholeRows(t.tr.Snapshot(), t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator(), nil)
 		for it.Advance() {
 			kv, err := it.Get()
 			if err != nil {
 				return err
 			}
 			from := cur.holding(kv.Key)
-			enc, err := from.complete(t.tr.Snapshot(), kv.Key, kv.Value)
+			row, err := from.DecodeRow(kv.Key, kv.Value)
 			if err != nil {
 				return err
 			}
-			row, err := from.DecodeRow(kv.Key, enc)
-			if err != nil {
-				return err
-			}
-			if size += len(kv.Key) + max(len(enc), row.textBytes()); size > maxRewrite {
+			if size += len(kv.Key) + max(len(kv.Value), row.textBytes()); size > maxRewrite {
 				return errTableTooBig
 			}
 			if row, err = ch.Convert(row); err != nil {
@@ -659,7 +655,7 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			return def.duplicate(nil, row)
 		}
 		used[string(k)] = true
-		val, parts := storedRow(def.EncodeRow(row, t.db.packing()))
+		val, parts := def.storedRow(def.EncodeRow(row, t.db.packing()))
 		t.set(k, val)
 		for i, p := range parts {
 			t.set(def.partKey(k, i), p)
@@ -1096,7 +1092,7 @@ func (d *DB) backfillStep(schema, name string, tableID, indexID int64, p *buildP
 			// Not a snapshot read: a concurrent write to these rows must
 			// make one of the two transactions retry.
 			r := fdb.KeyRange{Begin: p.next, End: p.end}
-			it := t.tr.GetRange(r, fdb.RangeOptions{Limit: p.limit, Mode: fdb.StreamingModeWantAll}).Iterator()
+			it := tab.wholeRows(t.tr.Snapshot(), t.tr.GetRange(r, fdb.RangeOptions{Limit: p.limit, Mode: fdb.StreamingModeWantAll}).Iterator(), nil)
 			b := t.NewBatch()
 			var checks []uniqueCheck
 			var rows []Row
@@ -1106,11 +1102,7 @@ func (d *DB) backfillStep(schema, name string, tableID, indexID int64, p *buildP
 				if err != nil {
 					return err
 				}
-				enc, err := tab.complete(t.tr.Snapshot(), kv.Key, kv.Value)
-				if err != nil {
-					return err
-				}
-				row, err := tab.DecodeRow(kv.Key, enc)
+				row, err := tab.DecodeRow(kv.Key, kv.Value)
 				if err != nil {
 					return err
 				}

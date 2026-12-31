@@ -749,7 +749,7 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 			t.snap.Clear(c.key)
 			continue
 		}
-		val, parts := storedRow(c.table.EncodeRow(c.row, t.packing()))
+		val, parts := c.table.storedRow(c.table.EncodeRow(c.row, t.packing()))
 		t.snap.Set(c.key, val)
 		for i, p := range parts {
 			t.snap.Set(c.table.partKey(c.key, i), p)

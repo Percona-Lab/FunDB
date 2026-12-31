@@ -602,13 +602,13 @@ func (l *Load) others(index int, fn func(*Txn, *Table, Row) error) error {
 			stored fdb.FutureByteSlice
 		}
 		var entries []entry
-		for _, kv := range kvs {
-			from := tab.holding(kv.Key)
-			enc, err := from.complete(view, kv.Key, kv.Value)
+		for rows := tab.wholeRows(view, &keyValues{list: kvs}, nil); rows.Advance(); {
+			kv, err := rows.Get()
 			if err != nil {
 				return err
 			}
-			row, err := from.DecodeRow(kv.Key, enc)
+			from := tab.holding(kv.Key)
+			row, err := from.DecodeRow(kv.Key, kv.Value)
 			if err != nil {
 				return err
 			}

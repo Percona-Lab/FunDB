@@ -30,6 +30,42 @@ const compressionMark = "\x05"
 
 const ownComment = "/*F!"
 
+// Where a column is stored is an option that only FunDB has, with words from PostgreSQL:
+//
+//	column type STORAGE {EXTERNAL | INLINE | DEFAULT}
+//
+// storageMark begins the text that stands for it.
+const storageMark = "\x06"
+
+// storageCuts puts an option that the parser knows in the place of STORAGE. DISK and MEMORY are
+// for it: they are about NDB, and mean nothing here as in InnoDB.
+func (t tokens) storageCuts() (cuts []cut) {
+	for i := 1; i+1 < len(t.list); i++ {
+		if !t.at(i, "STORAGE", "EXTERNAL") && !t.at(i, "STORAGE", "INLINE") && !t.at(i, "STORAGE", "DEFAULT") {
+			continue
+		}
+		how := strings.ToLower(t.list[i+1].text)
+		if how == "default" {
+			how = ""
+		}
+		from, to := t.withComment(t.list[i].at, t.after(i+1))
+		cuts = append(cuts, cut{from, to, " SECONDARY_ENGINE_ATTRIBUTE '" + storageMark + how + "' "})
+	}
+	return cuts
+}
+
+// withComment extends a piece of the text to the comment of FunDB's own that it is in.
+func (t tokens) withComment(from, to int) (int, int) {
+	open := strings.Count(t.text[from:to], ownComment) > strings.Count(t.text[from:to], "*/")
+	if before := strings.TrimRight(t.text[:from], " \t\r\n"); strings.HasSuffix(before, ownComment) {
+		from, open = len(before)-len(ownComment), true
+	}
+	if n := strings.Index(t.text[to:], "*/"); open && n >= 0 {
+		to += n + 2 // the comment goes as a whole
+	}
+	return from, to
+}
+
 // compression finds how a column is compressed from token i on, and the token behind that.
 // Method is nothing if none was given.
 func (t tokens) compression(i int) (mark string, end int, found bool) {
@@ -62,14 +98,7 @@ func (t tokens) compressionCuts() (cuts []cut) {
 		if !found {
 			continue
 		}
-		from, to := t.list[i].at, t.after(end-1)
-		open := strings.Count(t.text[from:to], ownComment) > strings.Count(t.text[from:to], "*/")
-		if before := strings.TrimRight(t.text[:from], " \t\r\n"); strings.HasSuffix(before, ownComment) {
-			from, open = len(before)-len(ownComment), true
-		}
-		if n := strings.Index(t.text[to:], "*/"); open && n >= 0 {
-			to += n + 2 // the comment goes as a whole
-		}
+		from, to := t.withComment(t.list[i].at, t.after(end-1))
 		option := " SECONDARY_ENGINE_ATTRIBUTE '" + mark + "' "
 		place := end // MariaDB has it before the character set, which belongs to the type
 		for {

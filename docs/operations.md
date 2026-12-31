@@ -21,6 +21,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Backup](#backup-and-restore) ·
 [Loading data](#loading-data) ·
 [Exporting data](#exporting-data) ·
+[Large values](#large-values) ·
 [Events](#events) ·
 [Schema changes](#schema-changes) ·
 [Upgrades](#upgrades) ·
@@ -1705,6 +1706,25 @@ Only DuckDB itself can write its files. FunDB does not contain it, but loads its
 
 The file is made in a directory for temporary files (`-spool-directory`) and copied to its place at the end, so there has to be room for it twice, or once with S3. All other formats go to their place directly.
 
+## Large values
+
+Long texts, JSON documents and binary values of long rows are stored [apart from the row](architecture.md#large-values), as in InnoDB. Queries that do not name such a column do not read it. That needs no settings. If you know better than the
+rule of 8,000 bytes per row, say it for a column:
+
+```sql
+CREATE TABLE pages (
+  id    BIGINT PRIMARY KEY,
+  title VARCHAR(200),
+  html  MEDIUMTEXT STORAGE EXTERNAL,  -- always apart, except values up to 100 bytes
+  tags  JSON STORAGE INLINE           -- with the row, as long as that fits into 90 kB
+);
+ALTER TABLE pages MODIFY html MEDIUMTEXT;  -- as usual again; writes the table again while it is in use
+```
+
+* `EXTERNAL` is for values that are rarely read, in tables that are often scanned for other columns.
+* `INLINE` is for values that nearly every query needs: it saves a read, about 0.25 ms for a single row.
+* `SHOW CREATE TABLE` has the option in a comment `/*F! ... */`, so that MySQL and MariaDB can load the definition. `STORAGE DISK` and `STORAGE MEMORY` are accepted and mean nothing, as in InnoDB.
+
 ## Compressed columns
 
 A column of long texts, JSON documents or binary data can be stored compressed. The syntax is that of Percona Server, and what FunDB adds is the method:
@@ -1909,6 +1929,9 @@ What to know:
 **FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read the
 commit messages first: as long as FunDB is experimental, a new version may need data to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
+
+Versions from 12/31/2026 on store [large values](#large-values) in another way. They read rows of older versions, but **older versions cannot read theirs** and report a corrupt row. So let old and new servers run together only for as long as
+the restarts take, better without writing rows over 8 kB, and do not go back to an older version without a backup from before. Existing rows change when they are written the next time; `ALTER TABLE ... FORCE` writes all of them.
 
 **FoundationDB.** All servers of a cluster change their version together, and clients have to fit:
 

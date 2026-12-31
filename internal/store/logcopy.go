@@ -220,7 +220,7 @@ func (d *DB) copyRows(epoch, id int64) (n int, done bool, err error) {
 			return err
 		}
 		leaf, r, then := tab.rowsFrom(from)
-		it := t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator()
+		it := leaf.wholeRows(t.tr.Snapshot(), t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator(), nil)
 		var item LogItem
 		var rows rowsBuilder
 		size, to := 0, r.End.FDBKey()
@@ -230,17 +230,13 @@ func (d *DB) copyRows(epoch, id int64) (n int, done bool, err error) {
 			if err != nil {
 				return err
 			}
-			enc, err := leaf.complete(t.tr.Snapshot(), kv.Key, kv.Value)
-			if err != nil {
-				return err
-			}
-			row, err := leaf.DecodeRow(kv.Key, enc)
+			row, err := leaf.DecodeRow(kv.Key, kv.Value)
 			if err != nil {
 				return err
 			}
 			rows.add(&rowChange{table: &plain, key: kv.Key, row: row})
 			n++
-			if size += len(kv.Key) + max(len(enc), row.textBytes()); size > limit {
+			if size += len(kv.Key) + max(len(kv.Value), row.textBytes()); size > limit {
 				done, to = false, after(kv.Key)
 				break
 			}

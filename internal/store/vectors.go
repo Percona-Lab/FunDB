@@ -975,20 +975,25 @@ func (t *Txn) rowsAt(view fdb.Snapshot, tab *Table, keys []fdb.Key, columns []bo
 	}
 	t.countRequests(int64(len(keys)))
 	out := make([]Row, len(keys))
-	size := int64(0)
+	kvs := make([]fdb.KeyValue, len(keys))
 	for i, k := range keys {
 		v, err := reads[i].Get()
 		if err != nil {
 			return nil, err
 		}
-		if v == nil {
+		kvs[i] = fdb.KeyValue{Key: k, Value: v}
+	}
+	if err := tab.completeAll(view, kvs, columns); err != nil {
+		return nil, err
+	}
+	size := int64(0)
+	for i, kv := range kvs {
+		if kv.Value == nil {
 			continue
 		}
-		if v, err = tab.complete(view, k, v); err != nil {
-			return nil, err
-		}
-		size += int64(len(k) + len(v))
-		if out[i], err = tab.decodeRow(make(Row, len(tab.Columns)), k, v, columns); err != nil {
+		size += int64(len(kv.Key) + len(kv.Value))
+		var err error
+		if out[i], err = tab.decodeRow(make(Row, len(tab.Columns)), kv.Key, kv.Value, columns); err != nil {
 			return nil, err
 		}
 	}

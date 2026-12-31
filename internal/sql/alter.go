@@ -232,8 +232,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 				}
 			}
 		}
-		a.rewrite = a.rewrite || temporary && len(a.keys) > 0 ||
-			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return unbuilt(ix) })
+		a.rewrite = a.rewrite || temporary && len(a.keys) > 0 || force
 		change, err := a.checked()
 		if err != nil {
 			return nil, err
@@ -696,7 +695,7 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 			return mysql.NewError(1833, "Cannot change column '"+c.Name+"': used in a foreign key constraint '"+kid.Key.Name+"' of table '"+kid.Table.Schema+"."+kid.Table.Name+"'")
 		}
 	}
-	a.rewrite = a.rewrite || !def.Compression.Same(c.Compression) || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
+	a.rewrite = a.rewrite || !def.Compression.Same(c.Compression) || def.Storage != c.Storage || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
 	def.ID, def.Initial = c.ID, c.Initial
 	def.NotNull = def.NotNull || slices.Contains(a.primary, c)
 	a.rewrite = a.rewrite || a.divides(c, def) || !fits(c, def) || def.Length != c.Length && slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Vector != nil && ix.columns[0] == c })

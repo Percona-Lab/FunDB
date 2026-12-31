@@ -596,21 +596,23 @@ func (s *textSearch) rows(keys []string) ([]Row, error) {
 	}
 	s.tx.countRequests(int64(len(keys)))
 	out := make([]Row, len(keys))
-	size := int64(0)
+	kvs := make([]fdb.KeyValue, len(keys))
 	for i, k := range keys {
-		v, err := reads[i].Get()
-		if err != nil {
+		if kvs[i].Value, err = reads[i].Get(); err != nil {
 			return nil, err
 		}
-		if v == nil {
+		kvs[i].Key = append(slices.Clip(s.tab.rowPrefix), k...)
+	}
+	if err := s.tab.completeAll(view, kvs, nil); err != nil {
+		return nil, err
+	}
+	size := int64(0)
+	for i, kv := range kvs {
+		if kv.Value == nil {
 			continue
 		}
-		key := fdb.Key(append(slices.Clip(s.tab.rowPrefix), k...))
-		if v, err = s.tab.complete(view, key, v); err != nil {
-			return nil, err
-		}
-		size += int64(len(k) + len(v))
-		if out[i], err = s.tab.DecodeRow(key, v); err != nil {
+		size += int64(len(keys[i]) + len(kv.Value))
+		if out[i], err = s.tab.DecodeRow(kv.Key, kv.Value); err != nil {
 			return nil, err
 		}
 	}

@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -147,13 +146,18 @@ func (r *Rows) asked(n int64) {
 // readAhead is how many rows an index scan requests at once.
 const readAhead = 128
 
+type iterator interface {
+	Advance() bool
+	Get() (fdb.KeyValue, error)
+}
+
 // Rows is a running read. Its first request is already on its way when it is
 // created, so several reads can be started before any is awaited.
 type Rows struct {
 	table   *Table
 	index   *Index
 	view    fdb.Snapshot
-	it      *fdb.RangeIterator // nil for a point read
+	it      iterator // nil for a point read
 	opts    ScanOptions
 	pending []pendingRow
 	drained bool
@@ -165,6 +169,7 @@ type Rows struct {
 	seen  int
 	whole *Table // if a scan can go over several parts
 	last  fdb.Key
+	row   fdb.Key // see Key
 
 	space Space[Value] // if all rows are needed
 
@@ -223,7 +228,8 @@ type pendingRow struct {
 	key   fdb.Key
 	val   fdb.FutureByteSlice // nil: got is the value
 	got   []byte
-	lock  *lockAsked // nil if it was not asked for yet
+	rest  func() ([]byte, error) // gives the whole value, if a part of it is stored apart
+	lock  *lockAsked             // nil if it was not asked for yet
 	// locked is set if the row is locked, and the transaction relies on it.
 	locked bool
 }
@@ -343,7 +349,18 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 	}
 	rows.view = view
 	rows.asked(1)
-	rows.it = view.GetRange(r, opts).Iterator()
+	it := view.GetRange(r, opts).Iterator()
+	if rows.it = it; ix == nil {
+		from := tab
+		if whole != nil {
+			from = whole
+		}
+		w := from.wholeRows(view, it, o.Columns)
+		if o.Partial {
+			w.most = 1
+		}
+		rows.it = w
+	}
 	return rows
 }
 
@@ -477,6 +494,9 @@ func (r *Rows) next() (Row, error) {
 		}
 		return nil, nil
 	}
+	if r.index != nil {
+		r.startApart()
+	}
 	p := r.pending[0]
 	r.last, r.pending = p.entry, r.pending[1:]
 	if r.opts.Locking && !p.locked {
@@ -500,7 +520,12 @@ func (r *Rows) next() (Row, error) {
 	v := p.got
 	if p.val != nil {
 		var err error
-		if v, err = p.val.Get(); err != nil {
+		if p.rest != nil {
+			v, err = p.rest()
+		} else {
+			v, err = p.val.Get()
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -546,7 +571,11 @@ func (r *Rows) checkPart(row Row) error {
 	return nil
 }
 
+// Key returns the key of the last row itself, also if an index led to it.
+func (r *Rows) Key() fdb.Key { return r.row }
+
 func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
+	r.row = key
 	if r.whole != nil && !bytes.HasPrefix(key, r.table.rowPrefix) {
 		if r.table = r.whole.leafAt(key); r.table == nil {
 			return nil, errUnknownPart
@@ -563,7 +592,10 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 }
 
 func (r *Rows) decoded(key fdb.Key, val []byte) (Row, error) {
-	val, err := r.table.complete(r.view, key, val)
+	size, err := r.table.lacks(val, r.opts.Columns, nil)
+	if err == nil && size > 0 {
+		val, err = r.table.completing(r.view, key, val, r.opts.Columns)()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +699,7 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 		if cap(enc) > len(enc)*5/4 && large() {
 			enc = bytes.Clone(enc)
 		}
-		val, parts = storedRow(enc)
+		val, parts = tab.storedRow(enc)
 	}
 	b.put(k, val)
 	for i, p := range parts {
@@ -1069,16 +1101,13 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 		if v == nil {
 			continue
 		}
-		if v[0] == bigFormat {
-			if _, own := b.overlay[string(k)]; own {
-				size, _ := binary.Uvarint(v[1:])
-				v = nil
-				for n := 0; uint64(len(v)) < size; n++ {
-					v = append(v, b.overlay[string(tab.partKey(k, n))]...)
-				}
-			} else if v, err = tab.complete(view, k, v); err != nil {
-				return nil, err
-			}
+		if _, own := b.overlay[string(k)]; own {
+			v, err = tab.assembled(k, v, b.overlay)
+		} else {
+			v, err = tab.complete(view, k, v)
+		}
+		if err != nil {
+			return nil, err
 		}
 		old, err := tab.DecodeRow(k, v)
 		if err != nil {
@@ -1205,8 +1234,12 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 				}
 			}
 			rows += inLeaf
-			wrong, err := tx.checkCount(l, inLeaf)
+			wrong, err := tx.checkParts(l)
 			if err != nil {
+				return err
+			}
+			bad = append(bad, wrong...)
+			if wrong, err = tx.checkCount(l, inLeaf); err != nil {
 				return err
 			}
 			bad = append(bad, wrong...)

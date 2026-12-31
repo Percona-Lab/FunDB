@@ -999,22 +999,18 @@ func (d *DB) EachRow(tab *Table, part int, fn func(Row) (bool, error)) error {
 			rows, next, more = nil, nil, false
 			leaf := tab.Leaves()[part]
 			view, size := t.tr.Snapshot(), 0
-			it := view.GetRange(r, fdb.RangeOptions{Limit: maxBackfill, Mode: fdb.StreamingModeWantAll}).Iterator()
+			it := leaf.wholeRows(view, view.GetRange(r, fdb.RangeOptions{Limit: maxBackfill, Mode: fdb.StreamingModeWantAll}).Iterator(), nil)
 			for it.Advance() {
 				kv, err := it.Get()
 				if err != nil {
 					return err
 				}
-				enc, err := leaf.complete(view, kv.Key, kv.Value)
-				if err != nil {
-					return err
-				}
-				row, err := leaf.DecodeRow(kv.Key, enc)
+				row, err := leaf.DecodeRow(kv.Key, kv.Value)
 				if err != nil {
 					return err
 				}
 				rows, next = append(rows, row), after(kv.Key)
-				if size += len(kv.Key) + max(len(enc), row.textBytes()); len(rows) == maxBackfill || size > maxCopy {
+				if size += len(kv.Key) + max(len(kv.Value), row.textBytes()); len(rows) == maxBackfill || size > maxCopy {
 					more = true
 					return nil
 				}
