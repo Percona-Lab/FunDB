@@ -34,8 +34,10 @@ const (
 const erNoMemory = 3170
 
 const (
-	// memoryStep is after how much new data a statement looks at the memory in use.
+	// memoryStep is after how much new data a statement looks at the memory in use, or
+	// after memoryPart of the limit if that is less.
 	memoryStep = 32 << 20
+	memoryPart = 100
 	guardEvery = 100 * time.Millisecond
 	// waitForRoom is how long a statement waits at each step while memory is short, but
 	// still there: the one that goes on may itself wait for a lock of this one.
@@ -79,7 +81,7 @@ func (g *Settings) TransactionLimit() int64 {
 func (x *execution) grow(n int) error {
 	s, g := x.session, x.session.global
 	s.need.statement.Add(int64(n))
-	step := int64(memoryStep)
+	step := min(memoryStep, g.Memory/memoryPart)
 	if g.short.Load() {
 		step /= 32
 	}
