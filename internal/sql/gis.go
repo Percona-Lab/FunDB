@@ -41,6 +41,7 @@ const (
 	erNotGeographic  = 3618
 	erSRIDOfColumn   = 3643
 	erNullGeometry   = 3673
+	erTooManyPoints  = 3134
 	erNotCartesian   = 3704
 	erNotProjected   = 3705
 	erOnlyGeographic = 3726
@@ -451,6 +452,9 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 		name = f.name
 	}
 	maria, catalog := s.session.maria(), s.catalog
+	if !maria && name == "point" && slices.ContainsFunc(args, (*expr).isGeometry) {
+		return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, name)
+	}
 	if maria {
 		word := func(a *expr) string {
 			if a.isGeometry() {
@@ -480,12 +484,20 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	if len(args) == f.high && f.changed.kind != 0 {
 		t = f.changed
 	}
-	noSRID := maria && f.reads && name != "st_geomfromgeojson" // may be NULL there
-	e := applyIn(t, !noSRID, args, func(e *env, a []store.Value) (store.Value, error) {
-		if noSRID && a[0].K == store.Null {
+	optional := maria && f.reads // the arguments after the first may be NULL there
+	e := applyIn(t, !optional, args, func(e *env, a []store.Value) (store.Value, error) {
+		if optional && a[0].K == store.Null {
 			return store.Value{}, nil
-		} else if noSRID && len(a) > 1 && a[1].K == store.Null {
-			a = a[:1]
+		} else if optional && slices.ContainsFunc(a[1:], store.Value.IsNull) {
+			a = slices.Clone(a)
+			for i := 1; i < len(a); i++ {
+				if a[i].IsNull() {
+					a[i] = store.IntValue(0) // the SRID
+				}
+				if i == 1 && a[i].N == 0 && name == "st_geomfromgeojson" {
+					a[i] = store.IntValue(2) // coordinates can have a height
+				}
+			}
 		}
 		c := &geoCall{name: name, maria: maria, catalog: catalog, args: a, last: last, env: e}
 		v, err := f.eval(c)
@@ -603,10 +615,10 @@ func assignGeometry(c *store.Column, v store.Value, row int) (store.Value, error
 		if _, ok := geo.PointOf(v.S); !ok {
 			return v, none
 		}
-	} else if _, _, err := geo.Parse(v.S); err != nil {
+	} else if _, _, err := geo.Parse(v.S); err != nil || t == geo.Any && !c.Exact {
 		return v, none
 	}
-	if c.Shape != geo.Any && t != c.Shape {
+	if !t.Is(c.Shape) && !(c.Exact && c.Shape == geo.Collection) {
 		if c.Exact { // MariaDB
 			_, g, _ := geo.Parse(v.S)
 			return v, stated(mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, "22007", "Incorrect "+strings.ToUpper(geometryName(c, true))+" value: '"+cutText(mariaWKT(&g), 128)+"' for column `"+c.Name+"` at row "+itoa(row))

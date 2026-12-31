@@ -92,6 +92,24 @@ var beforeOperand = []string{"where", "having", "select", "distinct", "when", "t
 // mariaNames are functions that MariaDB shows under another name.
 var mariaNames = map[string]string{"length": "octet_length", "upper": "ucase", "lower": "lcase", "now": "current_timestamp"}
 
+func init() {
+	for name := range strings.FieldsSeq("x y area astext boundary buffer centroid contains convexhull crosses dimension endpoint envelope equals exteriorring geometryn geometrytype " +
+		"interiorringn isclosed isempty isring issimple numgeometries numinteriorrings numpoints pointn pointonsurface startpoint touches within") {
+		mariaNames[name] = "st_" + name
+	}
+	for name := range mariaGeoFunctions {
+		if strings.HasSuffix(name, "fromtext") {
+			mariaNames[name] = "st_geometryfromtext"
+		} else if strings.HasSuffix(name, "fromwkb") {
+			mariaNames[name] = "st_geometryfromwkb"
+		}
+	}
+	for name, shown := range map[string]string{"aswkt": "st_astext", "st_aswkt": "st_astext", "asbinary": "st_aswkb", "aswkb": "st_aswkb", "st_asbinary": "st_aswkb",
+		"st_srid": "srid", "glength": "st_length", "disjoint": "mbrdisjoint", "intersects": "mbrintersects", "overlaps": "mbroverlaps", "mbrequal": "mbrequals", "mbrtouches": "st_touches"} {
+		mariaNames[name] = shown
+	}
+}
+
 // parenthesized is a part of an expression between tokens: what binds least in it.
 type parenthesized struct {
 	open, close int
@@ -218,6 +236,8 @@ func fewerParentheses(text string) string {
 		name := ""
 		if t.kind == 'w' && i+1 < len(toks) && toks[i+1].text == "(" {
 			name = mariaNames[strings.ToLower(t.text)]
+		} else if t.kind == 'w' && i+1 < len(toks) && toks[i+1].kind == 's' && strings.EqualFold(t.text, "_utf8mb4") {
+			continue // the character set of a text
 		}
 		switch {
 		case t.drop:

@@ -669,7 +669,9 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 			col.Type, col.Length, col.Unsigned, col.Members, col.Comment = from.Type, from.Length, from.Unsigned, from.Members, from.Comment
 			col.Default, col.DefaultNow, col.UpdateNow, col.DefaultExpr = from.Default, from.DefaultNow, from.UpdateNow, from.DefaultExpr
 			col.Scale, col.Display, col.ZeroFill = from.Scale, from.Display, from.ZeroFill
-			col.SRID = from.SRID
+			if col.SRID = from.SRID; s.maria() {
+				col.SRID = nil
+			}
 			if s.maria() {
 				col.Compression = from.Compression
 			}
@@ -684,6 +686,9 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 		}
 		if len(col.Name) == 0 {
 			col.Name = s.unnamed() + itoa(i+1)
+		}
+		if col.Type == store.GeometryType {
+			col.Exact = s.maria()
 		}
 		settings.extra = append(settings.extra, col)
 	}

@@ -3,6 +3,7 @@ package geo
 import (
 	"errors"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/peterstace/simplefeatures/geom"
@@ -53,7 +54,10 @@ func Defined(r Relation, a, b *Shape) bool {
 	}
 	switch r {
 	case Touches:
-		return !hasPoints(&a.G) || !hasPoints(&b.G)
+		// Points have no boundary that another shape could touch. MySQL gives no answer
+		// either for a point and a collection that has points of its own.
+		points := func(s *Shape) bool { return s.G.Type == PointType || s.G.Type == MultiPoint }
+		return !(onlyPoints(&a.G) && onlyPoints(&b.G)) && !(points(a) && b.single()) && !(points(b) && a.single())
 	case Crosses:
 		return a.Dim < 2 && b.Dim > 0
 	case Overlaps:
@@ -99,15 +103,6 @@ func grown(b Box) Box {
 	return Box{b.MinX - dx, b.MinY - dy, b.MaxX + dx, b.MaxY + dy}
 }
 
-func hasPoints(g *Geometry) bool {
-	for i := range g.Parts {
-		if hasPoints(&g.Parts[i]) {
-			return true
-		}
-	}
-	return g.Type == PointType || g.Type == MultiPoint
-}
-
 func onlyPoints(g *Geometry) bool {
 	if g.Type == Collection {
 		for i := range g.Parts {
@@ -124,7 +119,11 @@ func onlyPoints(g *Geometry) bool {
 func pointsRelate(r Relation, a, b *Shape) bool {
 	in, on, out := false, false, false
 	look := func(p Point) bool {
-		switch b.locate(p) {
+		at := b.locate(p)
+		if at == border && r == Within && slices.ContainsFunc(b.dots, func(d Point) bool { return same(d, p) }) {
+			at = inside // as in MySQL, though it is the border if it asks for ST_Touches
+		}
+		switch at {
 		case inside:
 			in = true
 		case border:

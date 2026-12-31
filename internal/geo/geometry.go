@@ -66,6 +66,12 @@ func TypeOf(v string) Type {
 	return Type(v[5])
 }
 
+// Is tells whether a geometry of type t can be where one of type want is asked for: the MULTI
+// types are collections as well.
+func (t Type) Is(want Type) bool {
+	return want == Any || t == want || want == Collection && t >= MultiPoint
+}
+
 // PointOf returns the coordinates of a stored point.
 func PointOf(v string) (Point, bool) {
 	if len(v) != pointSize || TypeOf(v) != PointType {

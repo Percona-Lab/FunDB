@@ -155,6 +155,9 @@ func (s *scope) checkVectors(outer ast.ExprNode, list []*expr) error {
 		if e.isVector() {
 			return s.checkVector(outer, e)
 		}
+		if e.isGeometry() {
+			return s.checkGeometry(outer, e)
+		}
 	}
 	return nil
 }

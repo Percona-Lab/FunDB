@@ -2,6 +2,7 @@ package geo
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -361,8 +362,24 @@ func (s *Space) lineBox(list []Point) Box {
 	return b
 }
 
-// locate returns where p is in relation to the shape.
+// locate returns where p is in relation to the shape. A point of a collection that is on one
+// of its lines or polygons does not count.
 func (sh *Shape) locate(p Point) place {
+	at := sh.locateLarge(p)
+	if at == outside && slices.ContainsFunc(sh.dots, func(d Point) bool { return same(d, p) }) {
+		return inside
+	}
+	return at
+}
+
+// single tells whether there are points that are not on lines or polygons of the shape.
+func (sh *Shape) single() bool {
+	sh.init()
+	return slices.ContainsFunc(sh.dots, func(d Point) bool { return sh.locateLarge(d) == outside })
+}
+
+// locateLarge is locate without the points of the shape.
+func (sh *Shape) locateLarge(p Point) place {
 	at := Box{p.X, p.Y, p.X, p.Y}
 	if sh.Empty || !sh.Overlap(sh.Box, at) {
 		return outside
@@ -377,11 +394,6 @@ func (sh *Shape) locate(p Point) place {
 			return inside
 		} else if w == border {
 			found = border
-		}
-	}
-	for _, d := range sh.dots {
-		if same(d, p) {
-			return inside
 		}
 	}
 	for _, l := range sh.lines {

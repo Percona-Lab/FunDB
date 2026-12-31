@@ -179,6 +179,17 @@ func AppendNumber(b []byte, x float64) []byte {
 		}
 		return append(b, exp...)
 	}
+	// Nor does it write long fractions in full.
+	if n := len(b); a > 0 && a < 1e-7 {
+		if b = strconv.AppendFloat(b, x, 'f', -1, 64); len(b)-n <= 25 {
+			return b
+		}
+		b = strconv.AppendFloat(b[:n], x, 'e', -1, 64)
+		if e := len(b) - 2; b[e] == '0' { // 1e-08 is 1e-8
+			b = append(b[:e], b[e+1])
+		}
+		return b
+	}
 	return strconv.AppendFloat(b, x, 'f', -1, 64)
 }
 

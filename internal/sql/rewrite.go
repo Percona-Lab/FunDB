@@ -87,6 +87,18 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 		}
 		return len(query)
 	}
+	closing := func(i int) int { // of the parenthesis at i
+		for depth := 0; i < len(toks); i++ {
+			if at(i, "(") {
+				depth++
+			} else if at(i, ")") {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		return i
+	}
 	cuts := mariaCuts(tokens{toks, query})
 	switch {
 	case at(0, "START", "TRANSACTION"):
@@ -164,20 +176,18 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 	}
 	if at(0, "CREATE") || at(0, "ALTER") {
 		for i := 1; i < len(toks); i++ { // the parser knows only some expressions here
+			if at(i, "DEFAULT") && at(i+2, "(") && isGeoFunction(strings.ToLower(toks[i+1].text)) { // in MariaDB
+				if last := closing(i + 2); last < len(toks) {
+					text := "(" + query[toks[i+1].at:toks[last].at+1] + ")"
+					cuts = append(cuts, cut{toks[i+1].at, toks[last].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
+					i = last
+				}
+				continue
+			}
 			if !at(i, "DEFAULT", "(") || toks[i-1].kind == 'c' && toks[i-1].text != ")" || slices.Contains(afterOperator, strings.ToUpper(toks[i-1].text)) {
 				continue // or the function
 			}
-			depth, j := 0, i+1
-			for ; j < len(toks); j++ {
-				if at(j, "(") {
-					depth++
-				} else if at(j, ")") {
-					if depth--; depth == 0 {
-						break
-					}
-				}
-			}
-			if j < len(toks) {
+			if j := closing(i + 1); j < len(toks) {
 				text := query[toks[i+1].at : toks[j].at+1]
 				cuts = append(cuts, cut{toks[i+1].at, toks[j].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
 				i = j

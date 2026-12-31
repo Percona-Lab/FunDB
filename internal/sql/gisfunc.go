@@ -3,6 +3,7 @@ package sql
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -1210,6 +1211,14 @@ const (
 
 var strategies = map[string]byte{"end_round": endRound, "end_flat": endFlat, "join_round": joinRound, "join_miter": joinMitre, "point_circle": pointCircle, "point_square": pointSquare}
 
+func (c *geoCall) mostPoints() int {
+	if c.env == nil || c.env.execution == nil {
+		return defaultMostPoints
+	}
+	n, _ := c.env.session.number("max_points_in_geometry")
+	return int(n)
+}
+
 func geoStrategy(c *geoCall) (store.Value, error) {
 	kind := strategies[strings.ToLower(c.args[0].String())]
 	without := kind == endFlat || kind == pointSquare
@@ -1220,6 +1229,9 @@ func geoStrategy(c *geoCall) (store.Value, error) {
 	if !without {
 		if n = c.float(1); !(n > 0) {
 			return store.Value{}, c.wrongArguments()
+		}
+		if limit := c.mostPoints(); n > float64(limit) && kind != joinMitre {
+			return store.Value{}, mysql.NewError(erTooManyPoints, "Parameter points_per_circle exceeds the maximum number of points in a geometry ("+strconv.Itoa(limit)+") in function "+c.name+".")
 		}
 	}
 	return store.BytesValue(string(append([]byte{kind, 0, 0, 0}, floatBytes(n)...))), nil

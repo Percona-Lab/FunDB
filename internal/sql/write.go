@@ -298,6 +298,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 		row := make([]*expr, len(list))
 		for i, e := range list {
 			if d, isDefault := e.(*ast.DefaultExpr); isDefault && d.Name == nil {
+				if noGeometry(t.Columns[pl.cols[i]]) {
+					return nil, cannotGetGeometry()
+				}
 				continue
 			}
 			if c := t.Columns[pl.cols[i]]; c.Generated != "" {

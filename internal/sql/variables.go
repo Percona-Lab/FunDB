@@ -162,6 +162,7 @@ func init() {
 	count("cte_max_recursion_depth", maxRecursion, 0, math.MaxUint32)
 	count("max_sp_recursion_depth", 0, 0, 255)
 	count("max_sort_length", 1024, 4, 8388608)
+	count("max_points_in_geometry", defaultMostPoints, 3, 1048576)
 	count("max_length_for_sort_data", 4096, 4, 8388608)
 	count("max_join_size", math.MaxUint64, 1, math.MaxUint64)
 	count("max_seeks_for_key", math.MaxUint64, 1, math.MaxUint64)

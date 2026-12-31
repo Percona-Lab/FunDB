@@ -30,6 +30,9 @@ func floatOf(s string) float64 {
 
 const axisOrder = "axis-order"
 
+// defaultMostPoints is the usual max_points_in_geometry.
+const defaultMostPoints = 65536
+
 // swaps reads the options in argument i, and tells whether the coordinates outside are in
 // the other order than those that are stored.
 func (c *geoCall) swaps(i int, sys *spatialSystem) (bool, error) {
@@ -76,7 +79,7 @@ func (c *geoCall) swaps(i int, sys *spatialSystem) (bool, error) {
 
 // read completes what a function has read from outside.
 func (c *geoCall) read(g geo.Geometry, t geo.Type, what string) (store.Value, error) {
-	if t != geo.Any && g.Type != t && !c.maria {
+	if t != geo.Any && !g.Type.Is(t) && !c.maria {
 		return store.Value{}, c.unexpected(what, g.Type)
 	}
 	srid, sys := uint32(0), noSystem
@@ -114,6 +117,13 @@ func geoFromWKB(t geo.Type) func(*geoCall) (store.Value, error) {
 		s := rawText(c.args[0])
 		if c.maria {
 			if _, _, err := geo.Parse(s); err == nil { // it is a geometry already
+				if len(c.args) > 1 {
+					srid, _, err := c.system(1)
+					if err != nil {
+						return store.Value{}, err
+					}
+					s = string(binary.LittleEndian.AppendUint32(nil, srid)) + s[4:]
+				}
 				return store.BytesValue(s), nil
 			}
 		}

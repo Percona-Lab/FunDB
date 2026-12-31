@@ -784,6 +784,9 @@ func (a *alteration) finish() (*store.Change, error) {
 				continue
 			}
 			var err error
+			if c.Type == store.GeometryType && c.NotNull && old[from[i]].IsNull() {
+				return nil, mysql.NewDefaultError(mysql.ER_INVALID_USE_OF_NULL)
+			}
 			if row[i], err = a.session.assign(c, old[from[i]], number); err != nil {
 				return nil, err
 			}
