@@ -502,7 +502,7 @@ func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
 		return errCorruptRow
 	}
 	for i, c := range cols {
-		if col := t.Columns[c]; !col.Type.IsText() {
+		if col := t.Columns[c]; !col.Type.LostInKeys() {
 			if row[c], err = valueFromKey(tup[i], col); err != nil {
 				return err
 			}
@@ -522,10 +522,10 @@ func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 		key = key[1:]
 		switch {
 		case code == 0: // NULL
-			if !col.Type.IsText() {
+			if !col.Type.LostInKeys() {
 				row[c] = Value{}
 			}
-		case (code == 1 || code == 2) && col.Type.IsText():
+		case (code == 1 || code == 2) && col.Type.LostInKeys():
 			for { // to a 0 without 0xFF after it
 				i := bytes.IndexByte(key, 0)
 				if i < 0 {

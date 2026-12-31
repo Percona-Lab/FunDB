@@ -109,7 +109,11 @@ func Parse(v string) (srid uint32, g Geometry, err error) {
 	if len(v) < 9 {
 		return 0, g, ErrData
 	}
-	g, err = ParseWKB(v[4:])
+	r := wkb{s: v[4:], little: true}
+	g, ok := r.geometry(0)
+	if !ok || r.s != "" {
+		return SRID(v), Geometry{}, ErrData
+	}
 	return SRID(v), g, err
 }
 
@@ -119,8 +123,9 @@ func Stored(srid uint32, g *Geometry) string {
 }
 
 type wkb struct {
-	s   string
-	big bool
+	s      string
+	big    bool
+	little bool // has to be, as in what is stored
 }
 
 func (r *wkb) uint() (uint32, bool) {
@@ -169,7 +174,7 @@ func (r *wkb) points() ([]Point, bool) {
 }
 
 func (r *wkb) header() (Type, bool) {
-	if len(r.s) < 5 || r.s[0] > 1 {
+	if len(r.s) < 5 || r.s[0] > 1 || r.little && r.s[0] == 0 {
 		return 0, false
 	}
 	r.big = r.s[0] == 0

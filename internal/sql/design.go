@@ -9,6 +9,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
+	"github.com/Percona-Lab/FunDB/internal/geo"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -256,6 +257,14 @@ func (d *design) addIndex(k keyDef) error {
 	if err := d.ofGeometry(&k); err != nil {
 		return err
 	}
+	if d.maria && !k.unique && !k.spatial && !k.fullText {
+		k.parts = slices.Clone(k.parts)
+		for i, p := range k.parts {
+			if c := d.find(p.name); p.expr == nil && p.length == 0 && c != nil && c.Type == store.GeometryType {
+				k.parts[i].length = maxKeyBytes
+			}
+		}
+	}
 	if k.spatial {
 		c, err := d.spatialColumn(k)
 		if err != nil {
@@ -375,7 +384,12 @@ func (d *design) keyColumns(parts []keyPart, index string) (cols []*store.Column
 		if slices.Contains(cols, c) {
 			return nil, nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, p.name)
 		}
-		if p.length > 0 {
+		if c.Type == store.GeometryType && d.maria && (p.length > 0 || c.Shape == geo.PointType) {
+			// MariaDB has ordinary keys for the first bytes of geometries.
+			if prefixes[i], cut = min(cmp.Or(p.length, pointBytes), maxKeyBytes), true; c.Shape == geo.PointType {
+				prefixes[i] = min(prefixes[i], pointBytes)
+			}
+		} else if p.length > 0 {
 			if !c.Type.IsText() || c.Type != store.Text && p.length > c.Length {
 				return nil, nil, mysql.NewDefaultError(mysql.ER_WRONG_SUB_KEY)
 			}
@@ -390,6 +404,9 @@ func (d *design) keyColumns(parts []keyPart, index string) (cols []*store.Column
 	}
 	return cols, prefixes, checkKey(cols, prefixes)
 }
+
+// pointBytes is how many bytes a point takes.
+const pointBytes = 25
 
 func checkKey(cols []*store.Column, prefixes []int) error {
 	size := 0
@@ -422,7 +439,7 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 }
 
 func charSize(c *store.Column) int {
-	if c.Binary {
+	if c.Binary || c.Type == store.GeometryType {
 		return 1
 	}
 	return 4

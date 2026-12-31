@@ -51,6 +51,9 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 		for i, c := range k.cols {
 			for _, v := range k.vals {
 				col := t.Columns[c]
+				if col.Type == store.GeometryType && (k.op != opcode.EQ || v[i].kind != store.Bytes && v[i].kind != store.Null) {
+					return false
+				}
 				if col.Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null &&
 					!(col.Binary && v[i].kind == store.Bytes) {
 					return false // compared as numbers, or text by bytes
@@ -141,7 +144,7 @@ func (p *path) finish(src *source, n int, locking bool) {
 	}
 	p.keyOnly = true
 	for c, used := range src.used {
-		if used && (src.table.Columns[c].Type.IsText() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
+		if used && (src.table.Columns[c].Type.LostInKeys() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
 			p.keyOnly = false
 		}
 	}
@@ -177,6 +180,8 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 			}
 		}
 		return v, op, keyFails
+	case c.Type == store.GeometryType && v.K == store.Bytes && op == opcode.EQ:
+		return v, op, keyFits
 	case c.Type == store.JSONType, c.Type == store.VectorType, c.Type == store.GeometryType:
 		return v, op, keyFails
 	case c.Type == store.TimeType:

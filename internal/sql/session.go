@@ -572,6 +572,9 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 		err = inMariaDB(err)
 	}
 	if errors.As(err, &my) {
+		if my.Code == mysql.ER_DUP_ENTRY {
+			err = shortEntry(my, s.maria())
+		}
 		switch my.Code {
 		case mysql.ER_LOCK_DEADLOCK, mysql.ER_CHECKREAD:
 			s.count(countConflicts)

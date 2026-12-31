@@ -122,7 +122,7 @@ func geoFromWKB(t geo.Type) func(*geoCall) (store.Value, error) {
 					if err != nil {
 						return store.Value{}, err
 					}
-					s = string(binary.LittleEndian.AppendUint32(nil, srid)) + s[4:]
+					s = geo.WithSRID(s, srid)
 				}
 				return store.BytesValue(s), nil
 			}

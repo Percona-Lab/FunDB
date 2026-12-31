@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
@@ -14,7 +15,8 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/geo"
 )
 
-// DuplicateKeyError reports a primary or unique key violation.
+// DuplicateKeyError reports a primary or unique key violation. Entry has bytes of
+// binary columns that are not printable as \xNN.
 type DuplicateKeyError struct {
 	Table *Table
 	Index string
@@ -35,7 +37,21 @@ func (t *Table) duplicate(ix *Index, row Row) error {
 		if i > 0 {
 			entry.WriteByte('-')
 		}
-		entry.WriteString(row[c].String())
+		text := row[c].String()
+		if row[c].K != Bytes {
+			entry.WriteString(text)
+			continue
+		}
+		if t.Columns[c].Type == Char { // as the servers do for BINARY
+			text = strings.TrimRight(text, "\x00")
+		}
+		for _, b := range []byte(text[:min(len(text), 100)]) {
+			if b < ' ' || b > '~' {
+				fmt.Fprintf(&entry, "\\x%02X", b)
+			} else {
+				entry.WriteByte(b)
+			}
+		}
 	}
 	return &DuplicateKeyError{Table: t, Index: name, Entry: entry.String()}
 }

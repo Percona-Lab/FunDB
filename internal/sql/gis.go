@@ -475,7 +475,7 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 			return typeWord(a.typ)
 		}
 		if a := args[0]; f.reads && !a.param && !a.variable && (a.isGeometry() && f.geometries == 0 ||
-			a.kind != store.Bytes && a.kind != store.String && a.kind != store.JSON && a.kind != store.Null) {
+			a.kind != store.Bytes && a.kind != store.String && a.kind != store.Enum && a.kind != store.Set && a.kind != store.JSON && a.kind != store.Null) {
 			return nil, mysql.NewError(erVectorArg, "Illegal parameter data type "+word(a)+" for operation '"+name+"'")
 		}
 		if i := slices.IndexFunc(args, (*expr).isGeometry); name == "point" && i >= 0 {

@@ -78,9 +78,9 @@ func (s *Session) setSpatialSystem(c *store.Column, id uint32) error {
 
 // ofGeometry makes a key of a geometry column that is not said to be one a SPATIAL key.
 func (d *design) ofGeometry(k *keyDef) error {
-	if k.spatial || k.fullText || !slices.ContainsFunc(k.parts, func(p keyPart) bool {
+	if d.maria || k.spatial || k.fullText || !slices.ContainsFunc(k.parts, func(p keyPart) bool {
 		c := d.find(p.name)
-		return p.expr == nil && c != nil && c.Type == store.GeometryType && (!d.maria || p.length == 0 && !k.unique)
+		return p.expr == nil && c != nil && c.Type == store.GeometryType
 	}) {
 		return nil
 	}

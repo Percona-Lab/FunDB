@@ -320,6 +320,9 @@ func forMySQL(t *store.Table) *store.Table {
 	out.Checks, out.ForeignKeys = nil, nil
 	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
 	out.Columns = slices.Clone(t.Columns)
+	out.Indexes = slices.DeleteFunc(slices.Clone(t.Indexes), func(ix *store.Index) bool {
+		return ix.Name != "PRIMARY" && slices.ContainsFunc(ix.Columns, func(c int) bool { return t.Columns[c].Type == store.GeometryType })
+	})
 	for i, c := range t.Columns {
 		if c.Exact {
 			own := *c

@@ -174,12 +174,29 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 			cuts = append(cuts, cut{toks[i+1].at, end(i + 2), "DOUBLE"})
 		}
 	}
+	hide := func(from, to int, left, right string) { // an expression from the parser, with the changes inside it
+		var inside []cut
+		cuts = slices.DeleteFunc(cuts, func(c cut) bool {
+			in := c.from >= from && c.to <= to
+			if in {
+				inside = append(inside, c)
+			}
+			return in
+		})
+		slices.SortStableFunc(inside, func(a, b cut) int { return a.from - b.from })
+		text, done := left, from
+		for _, c := range inside {
+			text += query[done:c.from] + c.text
+			done = c.to
+		}
+		text += query[done:to] + right
+		cuts = append(cuts, cut{from, to, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
+	}
 	if at(0, "CREATE") || at(0, "ALTER") {
 		for i := 1; i < len(toks); i++ { // the parser knows only some expressions here
-			if at(i, "DEFAULT") && at(i+2, "(") && isGeoFunction(strings.ToLower(toks[i+1].text)) { // in MariaDB
+			if at(i, "DEFAULT") && at(i+2, "(") && (isGeoFunction(strings.ToLower(toks[i+1].text)) || at(i+1, "SRID")) { // in MariaDB
 				if last := closing(i + 2); last < len(toks) {
-					text := "(" + query[toks[i+1].at:toks[last].at+1] + ")"
-					cuts = append(cuts, cut{toks[i+1].at, toks[last].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
+					hide(toks[i+1].at, toks[last].at+1, "(", ")")
 					i = last
 				}
 				continue
@@ -188,8 +205,7 @@ func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 				continue // or the function
 			}
 			if j := closing(i + 1); j < len(toks) {
-				text := query[toks[i+1].at : toks[j].at+1]
-				cuts = append(cuts, cut{toks[i+1].at, toks[j].at + 1, " '" + expressionMark + hex.EncodeToString([]byte(text)) + "'"})
+				hide(toks[i+1].at, toks[j].at+1, "", "")
 				i = j
 			}
 		}

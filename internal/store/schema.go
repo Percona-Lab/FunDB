@@ -41,6 +41,9 @@ const (
 	GeometryType  ColumnType = "geometry" // see Column.Shape
 )
 
+// LostInKeys tells whether a key does not tell the value, or only its beginning.
+func (t ColumnType) LostInKeys() bool { return t.IsText() || t == VectorType || t == GeometryType }
+
 // IsText reports whether the type is one of the text types.
 func (t ColumnType) IsText() bool { return t == Char || t == Varchar || t == Text }
 

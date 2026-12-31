@@ -3,6 +3,9 @@ package sql
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -30,6 +33,38 @@ func retryable(e fdb.Error) bool {
 
 // erLockNowait is ER_LOCK_NOWAIT, which the protocol library does not define.
 const erLockNowait = 3572
+
+var duplicateEntry = regexp.MustCompile(`(?s)^Duplicate entry '(.*)' for key '(?:([^']*)\.)?([^'.]*)'$`)
+
+// shortEntry limits how much of a value a message about a duplicate shows to 64 bytes.
+// MariaDB shows that there was more, and does not name the table.
+func shortEntry(e *mysql.MyError, maria bool) error {
+	m := duplicateEntry.FindStringSubmatch(e.Message)
+	if m == nil {
+		return e
+	}
+	cutAt := func(text string, n int) string {
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		return text[:n]
+	}
+	const most = 64
+	entry, key := m[1], m[2]+"."+m[3]
+	if maria {
+		if entry, key = strings.ReplaceAll(entry, "\x00", `\0000`), m[3]; len(entry) > most {
+			entry = cutAt(entry, most-3) + "..."
+		}
+	} else {
+		if entry, _, _ = strings.Cut(entry, "\x00"); len(entry) > most {
+			entry = cutAt(entry, most)
+		}
+		if m[2] == "" {
+			key = m[3]
+		}
+	}
+	return &mysql.MyError{Code: e.Code, State: e.State, Message: "Duplicate entry '" + entry + "' for key '" + key + "'"}
+}
 
 // toMySQL maps storage errors to the MySQL errors applications know.
 func toMySQL(err error) error {
