@@ -638,7 +638,7 @@ SELECT xid, user, prepared, age_seconds, tables, `rows`, bytes FROM information_
 | [Snapshots and branches](#snapshots-and-branches), dumps | are without what is prepared, but not committed |
 | [Backups](#backup-and-restore) | contain them. After restoring, finish or roll back what `XA RECOVER` lists |
 | `SET GLOBAL fundb_binlog = ON` or `COPY` | waits until none is prepared |
-| Others | pay nothing if XA is not in use. The first `XA START` of an instance switches it on for all servers, which takes some milliseconds and has transactions repeat that are about to commit. After 10 minutes without XA it is off again |
+| Others | pay nothing if XA is not in use. The first `XA START` of an instance switches it on for all servers, which takes some milliseconds and has transactions repeat that are about to commit. While it is on, each commit also names the rows it changes a second time, for small rows about a third less fits into the 10 MB of a transaction. After 10 minutes without XA it is off again |
 
 ## JavaScript
 
