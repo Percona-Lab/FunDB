@@ -22,14 +22,16 @@ import (
 // Metrics answers HTTP requests for /metrics in the text format of Prometheus. It
 // has numbers of two kinds. Those about this process and the instances that it
 // serves differ from server to server and are to be added up. Those that begin with
-// fundb_tenant are about a tenant on all servers, and every server tells the same.
+// fundb_tenant are about a tenant on all servers, and every server tells the same, as
+// it does about replication.
 type Metrics struct {
 	Server *Server // of the operator's instance, maybe with Tenants
 
 	reports recent[[]store.TenantReport]
 	// snapshots are those of the operator's instance and of all tenants.
-	snapshots recent[[]store.InstanceSnapshots]
-	long      recent[[]store.InstanceLong]
+	snapshots   recent[[]store.InstanceSnapshots]
+	long        recent[[]store.InstanceLong]
+	replication recent[[]store.InstanceReplication]
 }
 
 var escapeLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
@@ -94,6 +96,7 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	x.serving(p)
 	largeMetrics(p, x.instances())
 	accountMetrics(p, x.instances())
+	sourceMetrics(p, x.instances())
 	reports, took, answered := x.reports.get(func() ([]store.TenantReport, error) {
 		return x.Server.DB.TenantReports(store.EveryTenant)
 	})
@@ -118,6 +121,12 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 			return x.Server.DB.LongStates(tenants)
 		}); answered {
 			longMetrics(p, reports, list)
+		}
+		if list, _, answered := x.replication.get(func() ([]store.InstanceReplication, error) {
+			return x.Server.DB.ReplicationStates(tenants)
+		}); answered {
+			replicaMetrics(p, reports, list, x.instances())
+			logMetrics(p, reports, list)
 		}
 	}
 }

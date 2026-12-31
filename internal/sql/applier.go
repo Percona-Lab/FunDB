@@ -47,15 +47,17 @@ type applier struct {
 	missed bool   // something was not applied because of drop
 	own    bool   // it is one of FunDB that the source has replicated
 	origin *store.Origin
-	server uint32 // where it was executed first
-	seen   int    // changes so far
-	tail   int    // the size of those in the group
+	server uint32    // where it was executed first
+	local  time.Time // when the source committed it, by the clock of this server
+	seen   int       // changes so far
+	tail   int       // the size of those in the group
 
 	// The group are changes that will be applied next, and where they lead.
 	group []rowEvent
 	size  int
 	ends  []groupEnd
-	since time.Time // of the first one
+	since time.Time     // of the first one
+	skew  time.Duration // how much the clock of the source is ahead
 }
 
 // groupEnd is the end of a transaction of the source, after so many changes of
@@ -67,6 +69,7 @@ type groupEnd struct {
 	at       time.Time     // when the source committed it
 	origin   *store.Origin // for replicas of FunDB, nil if it has no GTID of MySQL
 	server   uint32        // that has executed it first
+	local    time.Time     // like at, more exact and by the clock of this server
 }
 
 // rowEvent is a changed row.
@@ -152,6 +155,9 @@ func (a *applier) follow() error {
 	a.group, a.ends, a.size, a.tail = nil, nil, 0, 0
 	a.gtid, a.inside, a.seen, a.skip, a.drop, a.missed = "", false, 0, pos.Rows, false, false
 	a.file = pos.File
+	a.mu.Lock()
+	a.progress = progress{}
+	a.mu.Unlock()
 
 	c, config, password, err := a.connect()
 	if err != nil {
@@ -175,6 +181,12 @@ func (a *applier) follow() error {
 		if r, e := c.Execute("SELECT @@server_uuid"); e == nil {
 			uuid, _ = r.GetString(0, 0)
 		}
+	}
+	src := a.channel.Source
+	var end sourceEnd
+	if err == nil {
+		a.skew = skewOf(c)
+		end = endOf(c, a.flavor, src.Auto)
 	}
 	c.Close()
 	if err != nil {
@@ -204,7 +216,6 @@ func (a *applier) follow() error {
 	if a.executed, err = mysql.ParseGTIDSet(a.flavor, pos.GTIDs); err != nil {
 		return applyError{err}
 	}
-	src := a.channel.Source
 	heartbeat := time.Duration(src.Heartbeat * float64(time.Second))
 	if heartbeat <= 0 {
 		heartbeat = 5 * time.Second
@@ -239,11 +250,15 @@ func (a *applier) follow() error {
 	a.say(func(s *store.ReplicaStatus) {
 		s.Connected, s.State, s.SourceID, s.SourceUUD = true, "Waiting for source to send event", uint32(number), uuid
 		s.Error, s.Code, s.ErrorAt = "", 0, 0
+		s.Connects++
+		if a.progress.connected = true; end.reached(known, pos) {
+			a.nothingLeft(time.Now(), true)
+		}
 	})
 	for {
-		// While there is something to apply, wait only a moment for more.
+		// While there is something to apply, or somebody could think so, wait only a moment for more.
 		ctx, cancel := a.ctx, context.CancelFunc(func() {})
-		if len(a.ends) > 0 {
+		if len(a.ends) > 0 || a.unsure() {
 			ctx, cancel = context.WithTimeout(a.ctx, time.Millisecond)
 		}
 		e, err := events.GetEvent(ctx)
@@ -304,6 +319,8 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 		}
 		a.begin()
 		a.server = h.ServerID
+		a.local = a.localTime(h, x)
+		a.arrived(a.local)
 		if a.own = h.ServerID == a.number; a.own {
 			a.drop = true
 		}
@@ -348,9 +365,9 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 	case *replication.GenericEvent:
 		switch h.EventType {
 		case replication.HEARTBEAT_EVENT, replication.HEARTBEAT_LOG_EVENT_V2, replication.STOP_EVENT, replication.IGNORABLE_EVENT, replication.ROWS_QUERY_EVENT:
-			if len(a.group) == 0 && len(a.ends) == 0 {
+			if len(a.group) == 0 && len(a.ends) == 0 && !a.inside {
 				a.mu.Lock()
-				a.caught = !a.inside
+				a.nothingLeft(time.Now(), true)
 				a.mu.Unlock()
 			}
 		case replication.XA_PREPARE_LOG_EVENT:
@@ -392,7 +409,7 @@ func (a *applier) end(h *replication.EventHeader) {
 	if len(a.ends) == 0 && len(a.group) == 0 {
 		a.since = time.Now()
 	}
-	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin, server: a.server})
+	a.ends = append(a.ends, groupEnd{changes: len(a.group), position: next, gtid: a.gtid, at: time.Unix(int64(h.Timestamp), 0), origin: a.origin, server: a.server, local: a.local})
 	a.inside, a.skip, a.tail = false, 0, 0
 	a.gtid, a.seen, a.drop, a.missed, a.own, a.origin = "", 0, false, false, false, nil
 }
@@ -459,6 +476,10 @@ var rowsFollow = regexp.MustCompile(`(?i)\s+START\s+TRANSACTION\s*$`)
 
 func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) error {
 	text := strings.TrimSpace(string(e.Query))
+	if !a.inside && a.gtid == "" {
+		a.local = a.localTime(h, nil)
+		a.arrived(a.local)
+	}
 	switch strings.ToUpper(text) {
 	case "BEGIN":
 		if a.gtid == "" && !a.inside {
@@ -753,7 +774,7 @@ func (a *applier) apply(idle bool) error {
 			return err
 		}
 		for {
-			to, at := a.positionAfter(n)
+			to := a.positionAfter(n)
 			executed := a.executed
 			if len(a.ends) > 0 && a.ends[0].changes <= n {
 				executed = executed.Clone()
@@ -766,6 +787,13 @@ func (a *applier) apply(idle bool) error {
 				}
 			}
 			to.GTIDs = executed.String()
+			to.Changes = a.channel.Position.Changes + int64(n)
+			to.Transactions = a.channel.Position.Transactions
+			for _, e := range a.ends {
+				if e.changes <= n {
+					to.Transactions++
+				}
+			}
 			err := a.commit(to, func(t *store.Txn) error { return a.change(t, a.group[:n], a.ends) })
 			var fe fdb.Error
 			if errors.As(err, &fe) && n > 1 {
@@ -789,17 +817,16 @@ func (a *applier) apply(idle bool) error {
 			case err != nil:
 				return err
 			}
-			if a.executed = executed; !at.IsZero() {
-				a.mu.Lock()
-				a.happened = at
-				a.mu.Unlock()
-			}
+			a.executed = executed
 			break
 		}
 		a.group = a.group[n:]
 		done := 0
 		for done < len(a.ends) && a.ends[done].changes <= n {
 			done++
+		}
+		if done > 0 {
+			a.applied(a.ends[done-1].local, a.ends[done:])
 		}
 		if a.ends = a.ends[done:]; len(a.ends) > 0 {
 			a.ends = slices.Clone(a.ends)
@@ -818,28 +845,29 @@ func (a *applier) apply(idle bool) error {
 		a.tail = 0
 	}
 	a.size, a.since = a.tail, time.Now()
-	a.mu.Lock()
-	a.caught = idle && !a.inside
-	a.mu.Unlock()
+	if idle && !a.inside {
+		a.mu.Lock()
+		a.nothingLeft(time.Now(), false)
+		a.mu.Unlock()
+	}
 	return nil
 }
 
-// positionAfter is the position after n changes of the group, and when the last
-// transaction before it was committed.
-func (a *applier) positionAfter(n int) (to store.ReplicaPosition, at time.Time) {
+// positionAfter is the position after n changes of the group.
+func (a *applier) positionAfter(n int) (to store.ReplicaPosition) {
 	to = a.channel.Position
 	last := 0
 	for _, e := range a.ends {
 		if e.changes > n {
 			break
 		}
-		to, at, last = e.position, e.at, e.changes
+		to, last = e.position, e.changes
 		to.Rows = 0
 	}
 	if n > last { // part of a transaction
 		to.Rows += n - last
 	}
-	return to, at
+	return to
 }
 
 // wait waits as long as SOURCE_DELAY says.

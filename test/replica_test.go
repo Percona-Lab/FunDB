@@ -20,10 +20,11 @@ import (
 
 // cluster is a keyspace of its own with several FunDB servers.
 type cluster struct {
-	db    *store.DB
-	stops []func() // kill the servers
-	conns []*sql.DB
-	addrs []string
+	db      *store.DB
+	stops   []func() // kill the servers
+	conns   []*sql.DB
+	addrs   []string
+	servers []*server.Server
 }
 
 func newCluster(t *testing.T, servers int) *cluster {
@@ -61,7 +62,7 @@ func (c *cluster) start(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.conns, c.addrs = append(c.conns, conn), append(c.addrs, l.Addr().String())
+	c.conns, c.addrs, c.servers = append(c.conns, conn), append(c.addrs, l.Addr().String()), append(c.servers, s)
 	return conn
 }
 
@@ -266,6 +267,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 			begin := time.Now()
 			caughtUp(t, my, fun, schema)
 			t.Log("caught up in", time.Since(begin))
+			c.upToDateSays(t)
 			begin = time.Now()
 			sameTables(t, fun, my, schema)
 			// More rows than fit into one transaction of FoundationDB.

@@ -1,5 +1,6 @@
 global:
   scrape_interval: 15s
+rule_files: [alerts.yml]
 scrape_configs:
   # Every FunDB server, because each counts what it does itself.
   - job_name: fundb

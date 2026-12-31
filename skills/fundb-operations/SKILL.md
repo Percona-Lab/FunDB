@@ -114,6 +114,9 @@ sum(rate(fundb_conflicts_total[5m])) / sum(rate(fundb_statements_total[5m])) > 0
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0
 increase(fundb_memory_failures_total[15m]) > 0
+max without (instance) (fundb_replica_applying) == 0                                       # replication is stopped
+max without (instance) (fundb_replica_lag_seconds) > 60                                    # missing while it is not known
+time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600     # old data, for whatever reason
 foundationdb_database_available == 0
 foundationdb_data_healthy == 0
 foundationdb_limited_by{reason!="workload"} == 1
@@ -122,7 +125,7 @@ foundationdb_process_cpu_cores > 0.8
 foundationdb_backup_lag_seconds > 300
 ```
 
-`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`. `fundb_account_...` is what each server did, so take the `sum`.
+`monitoring/alerts.yml` has them as rules. `fundb_tenant_...` and `fundb_replica_...` are the same on all servers, so take `max`, never `sum`. `fundb_account_...` is what each server did, so take the `sum`.
 
 ## Back up
 

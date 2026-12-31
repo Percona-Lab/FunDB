@@ -54,7 +54,7 @@ loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types 
 
 ### What happens when a server dies
 
-One FunDB server works on a channel; `Replicating_Server` in `SHOW REPLICA STATUS` tells which. It reports every second. If it is silent for
+One FunDB server works on a channel; `Replicating_Server` in `SHOW REPLICA STATUS` tells which, and so do the [metrics](operations.md#metrics-of-replication). It reports every second. If it is silent for
 6 seconds, another server takes over. A server that is stopped in an orderly way hands over at once.
 
 The position is stored **in the same FoundationDB transaction as the changes**, and every transaction checks that its server still has

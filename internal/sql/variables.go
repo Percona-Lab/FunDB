@@ -62,6 +62,8 @@ type Settings struct {
 
 	log      *binlog.Log // see binlog
 	replicas sync.Map    // *Session to replicaHost
+	dumps    sync.Map    // *Session to *binlog.Progress, for those that get the binary log
+	working  sync.Map    // channels that this server replicates, name to *replicaWorker
 }
 
 // Sessions returns the sessions with a connection.

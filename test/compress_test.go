@@ -435,6 +435,7 @@ func TestReplicaOfMariaDB(t *testing.T) {
 		exec(t, d, q)
 	}
 	caughtUp(t, d, fun, schema)
+	cl.upToDateSays(t)
 	for _, q := range []string{"SELECT * FROM t ORDER BY id", "SELECT * FROM plain ORDER BY id"} {
 		want(t, fun, rows(t, d, strings.Replace(q, "FROM ", "FROM "+schema+".", 1)), strings.Replace(q, "FROM ", "FROM "+schema+".", 1))
 	}

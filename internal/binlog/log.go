@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -344,6 +345,14 @@ type Request struct {
 	Checksum  bool
 	Heartbeat time.Duration // 0 for none
 	Wait      bool          // at the end for more
+	Progress  *Progress     // told how far it is, may be nil
+}
+
+// Progress is how far a replica is with receiving the log. What it does with it, only the
+// replica knows.
+type Progress struct {
+	Unsent atomic.Int64 // when the oldest transaction was committed that it lacks, in microseconds since 1970; 0 if it has all
+	Sent   atomic.Int64 // bytes
 }
 
 // Headroom is how many bytes before each event are free for the caller.
@@ -473,7 +482,13 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 	if err != nil {
 		return err
 	}
-	s.send = send
+	if r.Progress == nil {
+		r.Progress = &Progress{}
+	}
+	s.send = func(e []byte) error {
+		r.Progress.Sent.Add(int64(len(e) - Headroom))
+		return send(e)
+	}
 	from := uint32(0) // skip what is before
 	atHead := s.st.Pos == s.st.headSize()
 	pos := uint32(firstPos)
@@ -512,6 +527,7 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 		}
 		for _, e := range list {
 			for i := range e.Items {
+				r.Progress.Unsent.Store(e.Items[i].Time)
 				if err := s.transaction(&e.Items[i], from); err != nil {
 					return err
 				}
@@ -538,6 +554,7 @@ func (l *Log) Dump(ctx context.Context, r Request, send func([]byte) error, flus
 			quiet, wait, idle = time.Now(), time.Millisecond, 0
 			continue
 		}
+		r.Progress.Unsent.Store(0)
 		if !r.Wait {
 			return nil
 		}

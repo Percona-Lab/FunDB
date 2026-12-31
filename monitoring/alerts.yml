@@ -1,0 +1,98 @@
+# Alarms for FunDB and FoundationDB, to begin with. Load the file with rule_files in
+# prometheus.yml, and change the times and limits to what matters to you.
+#
+# All servers of a keyspace tell the same about replication, tenants and the binary log,
+# so "max without (instance)" makes one alarm of them. The numbers of one server can be
+# some seconds older than those of another.
+groups:
+  - name: fundb-servers
+    rules:
+      - alert: FunDBServerDown
+        expr: up{job="fundb"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "FunDB on {{ $labels.instance }} does not answer"}
+      - alert: FunDBWithoutDatabase
+        expr: fundb_database_available == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "FunDB on {{ $labels.instance }} does not reach FoundationDB"}
+      - alert: FunDBMemoryFailures
+        expr: increase(fundb_memory_failures_total[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Statements on {{ $labels.instance }} failed because they needed too much memory"}
+
+  - name: fundb-replica # FunDB is a replica
+    rules:
+      - alert: ReplicationFailed
+        expr: max without (instance) (fundb_replica_state{state="failed"}) == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Replication (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}") was stopped by an error'
+          description: "SHOW REPLICA STATUS has it in Last_SQL_Error. Repair the cause, then START REPLICA."
+      - alert: ReplicationStopped
+        expr: max without (instance) (fundb_replica_state{state="stopped"}) == 1
+        for: 15m # somebody did it, maybe for a while
+        labels: {severity: warning}
+        annotations: {summary: 'Replication (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}") has been stopped by a user for 15 minutes'}
+      - alert: ReplicationUnattended
+        expr: max without (instance) (fundb_replica_state{state="unattended"}) == 1
+        for: 1m # another server takes over within seconds
+        labels: {severity: critical}
+        annotations: {summary: 'No FunDB server works on replication (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}")'}
+      - alert: ReplicationDisconnected
+        expr: max without (instance) (fundb_replica_state{state="connecting"}) == 1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'FunDB does not reach the source of replication (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}")'
+          description: "SHOW REPLICA STATUS has the reason in Last_IO_Error."
+      - alert: ReplicationLags
+        expr: max without (instance) (fundb_replica_lag_seconds) > 60
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: 'Replication (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}") is {{ $value | humanizeDuration }} behind'}
+      # Whatever the reason is: the data is old. It covers all of the above.
+      - alert: ReplicaDataIsOld
+        expr: time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600
+        labels: {severity: critical}
+        annotations: {summary: 'The replica (tenant "{{ $labels.tenant }}", channel "{{ $labels.channel }}") lacks changes of the last {{ $value | humanizeDuration }}'}
+
+  - name: fundb-source # FunDB has replicas
+    rules:
+      - alert: ReplicaReceivesTooSlowly
+        expr: fundb_binlog_replica_lag_seconds > 60
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "The replica {{ $labels.server_id }} at {{ $labels.host }} gets the binary log {{ $value | humanizeDuration }} late"}
+      # With as many replicas as you have instead of 1. Watch replication on them, too:
+      # only they know what they have applied.
+      # - alert: ReplicaMissing
+      #   expr: sum by (tenant) (fundb_binlog_replicas) < 1
+      #   for: 5m
+      #   labels: {severity: critical}
+      #   annotations: {summary: "A replica does not get the binary log. It must be back before binlog_expire_logs_seconds are over"}
+
+  - name: foundationdb
+    rules:
+      - alert: FoundationDBUnavailable
+        expr: max without (instance) (foundationdb_database_available) == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "FoundationDB does not work"}
+      - alert: FoundationDBLacksCopies
+        expr: max without (instance) (foundationdb_data_healthy) == 0
+        for: 10m
+        labels: {severity: critical}
+        annotations: {summary: "FoundationDB does not have all copies of the data"}
+      - alert: FoundationDBLimited
+        expr: max without (instance) (foundationdb_limited_by{reason!="workload"}) == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "FoundationDB slows transactions down: {{ $labels.reason }}"}
+      - alert: FoundationDBDiskFillsUp
+        expr: max without (instance) (foundationdb_process_disk_free_bytes / foundationdb_process_disk_size_bytes) < 0.2
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "The disk of {{ $labels.process }} has less than 20% left. At 5% FoundationDB stops writes"}

@@ -831,6 +831,7 @@ scrape_configs:
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
 | `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
+| `fundb_replica_...`, `fundb_binlog_...` | [replication](#metrics-of-replication) in both directions |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
 
@@ -842,6 +843,45 @@ max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units
 topk(5, sum by (tenant, user, host) (rate(fundb_account_request_units_total[5m])))              # accounts that use most
 ```
+
+### Metrics of replication
+
+What a channel does is stored in FoundationDB, so **every server tells the same**, whichever of them replicates, and also if none does. Take `max without (instance)`, never a sum. Servers look at most every five seconds, so one can be some seconds behind another.
+
+| FunDB as a replica: `tenant`, `channel` | Meaning |
+|---|---|
+| `fundb_replica_state{state}` | 1 for one of: `replicating`; `connecting`, a server tries to reach the source; `unattended`, it should run, but no server has worked on it for 6 seconds; `stopped` by a user; `failed`, stopped by an error |
+| `fundb_replica_receiving`, `fundb_replica_applying` | 1 if this half works, like the two threads of `SHOW REPLICA STATUS` |
+| `fundb_replica_last_error_number{part}` | what keeps `receiving` or `applying` from working, 0 for nothing |
+| `fundb_replica_lag_seconds` | how far FunDB is behind the source, 0 if it has everything. **Missing if that is not known:** when replication is stopped, unattended or without a connection. It grows during a long `ALTER TABLE` or a large transaction, not while the source has nothing to do. Different clocks of source and FunDB do not matter |
+| `fundb_replica_current_until_timestamp_seconds` | FunDB has everything that the source committed before this time. It moves on while FunDB is connected, also if the source is idle, and stands still otherwise. So `time()` minus this is the age of the data in any state |
+| `fundb_replica_transactions_total`, `fundb_replica_rows_total` | what was applied. They are stored with the changes, so they are exact and go on when another server takes over; `RESET REPLICA` sets them to 0 |
+| `fundb_replica_connections_total`, `fundb_replica_connection_errors_total` | connections to the source, and those that failed or broke |
+| `fundb_replica_source_log_file_number`, `fundb_replica_source_log_position_bytes` | the position in the source's log |
+| `fundb_replica_info{source,server}` | the source, and the server that replicates now |
+| `fundb_replica_working` | 1 on the server that does the work, 0 on the others. This one is about the server itself |
+
+If the network to the source goes silent without breaking the connection, FunDB notices after three heartbeats and 5 seconds, 20 seconds by default. Until then it counts as connected and up to date.
+
+| FunDB as the source: `tenant` | Meaning |
+|---|---|
+| `fundb_binlog_replicas` | replicas and other readers of the log that are connected to **this** server. Add up the servers |
+| `fundb_binlog_replica_lag_seconds{server_id,host}` | age of the oldest transaction that this server has not sent to the replica yet, 0 if it has sent all. What the replica has applied, only the replica knows, so watch it there, too |
+| `fundb_binlog_replica_sent_bytes_total{server_id,host}` | bytes since it has connected |
+| `fundb_binlog_size_bytes`, `fundb_binlog_oldest_timestamp_seconds`, `fundb_binlog_expire_seconds` | size of the log, one copy, estimated; from when on it has everything; how long it is kept. The same on all servers |
+| `fundb_binlog_copying` | 1 while `fundb_binlog = COPY` still copies |
+
+```
+max without (instance) (fundb_replica_state{state="failed"}) == 1                              # stopped by an error
+max without (instance) (fundb_replica_applying) == 0                                           # stopped by anything
+max without (instance) (fundb_replica_lag_seconds) > 60
+time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600         # the data is old, for whatever reason
+sum by (tenant) (fundb_binlog_replicas) < 2                                                    # one of two replicas is not connected
+```
+
+### Alarms
+
+[`monitoring/alerts.yml`](../monitoring/alerts.yml) has rules for Prometheus to begin with, about servers, replication and FoundationDB. Name the file under `rule_files` in `prometheus.yml`, as [ours](../monitoring/prometheus.yml) does.
 
 ### FoundationDB's metrics
 
@@ -894,6 +934,7 @@ cd monitoring && docker compose up -d      # http://127.0.0.1:3000
 | FunDB | Which kind of statement is slow? Is the load spread over the servers? Conflicts, waits for locks, rows read in vain, processor and memory |
 | Tenants (closed at first) | Who uses how much, who is near a limit or slowed down |
 | Accounts (closed at first) | Which accounts use most, and which are held back by a [quota](#quotas-for-accounts) |
+| Replication (closed at first) | Does it run, how far is it behind, which server does the work, are the replicas of FunDB connected? |
 | FoundationDB: the cluster | Transactions, time of each step, queues and lag, moving data, copies, backup |
 | FoundationDB: the processes | Which process is full: processor, main thread, disk, memory; hot spots among storage servers |
 
@@ -920,8 +961,8 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Backup | `fdbbackup status` | not running, or "restorable" is too old |
 | FunDB | port 3306 with the health check above; [Prometheus](#prometheus) | `up` is 0; `fundb_database_available` is 0; the 99th percentile rises |
 | Errors | FunDB's log: `panic`; FoundationDB's: `Severity="40"` | any |
-| Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
-| Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
+| Replication from others | [`fundb_replica_state`, `fundb_replica_lag_seconds`](#metrics-of-replication); `SHOW REPLICA STATUS` on any server | any state but `replicating`; the lag grows |
+| Replicas | `SHOW REPLICA STATUS` on them; `fundb_binlog_replicas`, `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
@@ -1042,11 +1083,11 @@ Two FunDB servers are enough for either direction to survive the loss of one.
 
 | Task | How |
 |---|---|
-| Is the replica up to date? | `SHOW REPLICA STATUS` on it: both threads `Yes`, `Seconds_Behind_Source` small |
+| Is the replica up to date? | `SHOW REPLICA STATUS` on it: both threads `Yes`, `Seconds_Behind_Source` small. All the time: [metrics](#metrics-of-replication) and [alarms](#alarms) |
 | Which FunDB server replicates? | `Replicating_Server` in the same output, the same on all servers |
 | Move that work elsewhere | stop that server with `SIGTERM`; another takes over within about a second |
 | Restart or upgrade FunDB servers | one after the other; nothing to do for replication |
-| How large is the log? | add up `SHOW BINARY LOGS` |
+| How large is the log? | `fundb_binlog_size_bytes`, or add up `SHOW BINARY LOGS` |
 | Free its space | `PURGE BINARY LOGS TO 'binlog.000123'`, after a look at `Source_Log_File` on **all** replicas |
 | Pause a replica | `STOP REPLICA`, `START REPLICA`. For longer than the log is kept, it has to be created anew |
 | Add a replica later | from an existing replica, with its tools. Or `fundb_binlog = OFF`, then `COPY`: that ends all existing replicas |
