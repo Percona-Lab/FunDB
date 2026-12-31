@@ -49,6 +49,20 @@ func (o jsonObject) with(key string, val any) jsonObject {
 	return slices.Insert(slices.Clip(o), i, jsonMember{key, val, last + 1})
 }
 
+// gathered makes an object of members in any order, of which the last one with a key counts.
+func gathered(list []jsonMember) jsonObject {
+	slices.SortStableFunc(list, func(a, b jsonMember) int { return compareKeys(a.key, b.key) })
+	out := list[:0]
+	for _, m := range list {
+		if n := len(out); n > 0 && out[n-1].key == m.key {
+			out[n-1].val = m.val
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 const maxJSONDepth = 100
 
 type jsonError struct {

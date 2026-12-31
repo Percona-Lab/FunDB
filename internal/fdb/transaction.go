@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
 // Transaction is a transaction. Several goroutines may use it. It ends with
@@ -234,10 +235,36 @@ func (t Transaction) Set(key KeyConvertible, value []byte) {
 	t.noteSet(k)
 	t.wipe(k)
 	if t.past != nil {
-		t.past.note(k, append([]byte{}, value...))
+		t.past.note(string(k), append([]byte{}, value...))
 	}
 	t.set(k, value)
 }
+
+// Put writes a key, or removes it if value is nil. Neither may change afterwards, so that
+// nothing needs another copy.
+func (t Transaction) Put(key string, value []byte) {
+	k := Bytes(key)
+	if value == nil {
+		t.noteClear(k)
+	} else {
+		t.noteSet(k)
+	}
+	t.wipe(k)
+	if t.past != nil {
+		t.past.note(key, value)
+	}
+	if value == nil {
+		t.clear(k)
+	} else {
+		t.set(k, value)
+	}
+}
+
+// Text is the reverse of Bytes.
+func Text(k Key) string { return unsafe.String(unsafe.SliceData(k), len(k)) }
+
+// Bytes returns a key that is the text itself and must not be changed.
+func Bytes(key string) Key { return unsafe.Slice(unsafe.StringData(key), len(key)) }
 
 func (t *transaction) set(k Key, value []byte) {
 	t.change(func(p *C.FDBTransaction) {
@@ -251,7 +278,7 @@ func (t Transaction) Clear(key KeyConvertible) {
 	t.noteClear(k)
 	t.wipe(k)
 	if t.past != nil {
-		t.past.note(k, nil)
+		t.past.note(string(k), nil)
 	}
 	t.clear(k)
 }
@@ -325,6 +352,9 @@ func (t Transaction) conflict(kind C.FDBConflictRangeType, begin, end Key) error
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.ptr == nil {
+		if t.detached() {
+			return nil // whoever commits it looks at that
+		}
 		return Error{Code: errCancelled}
 	}
 	err := check(C.fdb_transaction_add_conflict_range(t.ptr, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)), kind))
@@ -393,14 +423,19 @@ var MostKept int64 = 64 << 20
 // the version, and the first read of a transaction is not to wait for that; further tells
 // that a read is the continuation of one.
 func (t *transaction) reader(how manner, further bool) *transaction {
-	if how == strict || t.shared != nil {
+	if t.shared != nil {
 		return t
 	}
-	t.mu.Lock()
-	stay := t.changed || t.ptr == nil || how != once && t.held < MostKept
-	t.mu.Unlock()
-	if stay {
-		return t
+	if !t.detached() {
+		if how == strict {
+			return t
+		}
+		t.mu.Lock()
+		stay := t.changed || t.ptr == nil || how != once && t.held < MostKept
+		t.mu.Unlock()
+		if stay {
+			return t
+		}
 	}
 	t.side.Lock()
 	defer t.side.Unlock()
@@ -432,6 +467,14 @@ func (t *transaction) reader(how manner, further bool) *transaction {
 	}
 	t.apart.shared.asked.Add(1)
 	return t.apart
+}
+
+// helper returns the transaction to ask for what does not depend on it.
+func (t *transaction) helper() *transaction {
+	if t.detached() {
+		return t.reader(once, false)
+	}
+	return t
 }
 
 // shared is about a transaction that only reads for another one.
@@ -517,7 +560,7 @@ func (t *transaction) estimate(begin, end Key) FutureInt64 {
 }
 
 func (t *transaction) estimateOwn(begin, end Key) FutureInt64 {
-	return ask(t, takeInt64, func(p *C.FDBTransaction) *C.FDBFuture {
+	return ask(t.helper(), takeInt64, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_get_estimated_range_size_bytes(p, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)))
 	})
 }
@@ -534,7 +577,7 @@ func (s Snapshot) GetRangeSplitPoints(r ExactRange, size int64) FutureKeyArray {
 }
 
 func (t *transaction) points(begin, end Key, size int64) FutureKeyArray {
-	return ask(t, takeKeys, func(p *C.FDBTransaction) *C.FDBFuture {
+	return ask(t.helper(), takeKeys, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_get_range_split_points(p, pointer(begin), C.int(len(begin)), pointer(end), C.int(len(end)), C.int64_t(size))
 	})
 }

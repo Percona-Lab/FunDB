@@ -83,6 +83,9 @@ type future[T any] struct {
 	err     error
 }
 
+// answerSize is about what the C library needs for an answer besides the data.
+const answerSize = 1 << 10
+
 // Get waits for the result.
 func (f *future[T]) Get() (T, error) {
 	f.once.Do(func() {
@@ -102,7 +105,7 @@ func (f *future[T]) Get() (T, error) {
 		case part:
 			size = v.size
 		}
-		f.of.looked(size)
+		f.of.looked(size + answerSize)
 		f.of, f.pending = nil, nil
 	})
 	return f.v, f.err

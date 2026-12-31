@@ -691,6 +691,22 @@ type autoIDs struct {
 	first, count uint64
 	hidden       bool // the ids are not visible to the client
 	unused       bool // no row got them
+	portions     [][2]uint64
+}
+
+// take returns the first of so many ids for a portion of the rows. first and count are
+// about all of them, which follow each other unless there are several portions.
+func (a *autoIDs) take(portion int, count uint64, allocate func() (uint64, error)) (uint64, error) {
+	if portion < len(a.portions) && a.portions[portion][1] >= count {
+		return a.portions[portion][0], nil
+	}
+	first, err := allocate()
+	if err != nil {
+		return 0, err
+	}
+	a.portions = append(a.portions[:min(portion, len(a.portions))], [2]uint64{first, count})
+	a.first, a.count = a.portions[0][0], a.count+count
+	return first, nil
 }
 
 // insertion turns the values of one statement into rows.
@@ -703,10 +719,16 @@ type insertion struct {
 	hidden    int         // hidden key that needs another one, or -1
 	largest   uint64      // largest explicit id
 	explicit  bool
-	base      int // rows of the statement in earlier transactions, for messages
+	base      int // rows of the statement before these, for messages
 	rows      []store.Row
-	x         *execution
-	modes     *modes
+	// full is called when there are many rows, and takes them. It is nil if all are needed
+	// at once.
+	full     func() error
+	size     int // bytes, if there is full
+	done     int // rows written
+	portions int // that needed ids
+	x        *execution
+	modes    *modes
 	// extras are the columns for ON DUPLICATE KEY UPDATE, by the first value of the row.
 	extras map[*store.Value]store.Row
 	adjust bool // store the nearest valid value instead of failing
@@ -794,9 +816,27 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 	return nil
 }
 
+// ready is to be called when the last row is complete.
+func (n *insertion) ready() error {
+	if n.full == nil {
+		return nil
+	}
+	if n.size += rowBytes(n.rows[len(n.rows)-1]); len(n.rows) < mostPortion && n.size < largestPortion {
+		return nil
+	}
+	return n.full()
+}
+
+// The rows of large statements are written in portions, so that they need not be kept both
+// as values and as what is stored.
+const (
+	mostPortion    = 4096
+	largestPortion = 4 << 20
+)
+
 func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result, *store.Batch, error) {
 	t := p.table
-	hidden, rowIDs := t.RowIDs()
+	hidden, _ := t.RowIDs()
 	n := &insertion{insertPlan: p, auto: t.AutoIncrement(), hidden: hidden, constants: make(store.Row, len(t.Columns)),
 		x: x, modes: x.session.modes, adjust: p.ignore || !x.session.modes.strict}
 	for i, c := range t.Columns {
@@ -812,98 +852,136 @@ func (p *insertPlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 		return nil, nil, err
 	}
 	n.defers = w.has("BEFORE", "INSERT")
+	n.back = p.returning.start(x, binary)
+	affected, last := uint64(0), store.Row(nil) // the last row stored
+	write := func() error {
+		if err := n.number(ids); err != nil {
+			return err
+		}
+		count, row, err := p.write(x, b, w, n)
+		if affected += count; row != nil {
+			last = row
+		}
+		n.done += len(n.rows)
+		return err
+	}
+	if (p.from != nil || p.load != nil) && !w.active {
+		n.full = func() error {
+			err := write()
+			n.base += len(n.rows)
+			clear(n.rows)
+			n.rows, n.missing, n.extras, n.size = n.rows[:0], n.missing[:0], nil, 0
+			return err
+		}
+	}
 	if err := p.collect(x, n); err != nil {
 		return nil, nil, err
 	}
-	if n.explicit {
-		if err := x.session.db.NoteID(t, n.largest); err != nil {
+	if w.active {
+		if err := n.number(ids); err != nil {
 			return nil, nil, err
 		}
+		n.done = len(n.rows)
+		return p.each(x, ids, n, w)
+	}
+	if err := write(); err != nil {
+		return nil, nil, err
+	}
+	res, err := n.finished(ids, affected, last)
+	return res, b, err
+}
+
+// number gives the rows the ids that they need.
+func (n *insertion) number(ids *autoIDs) error {
+	t, db := n.table, n.x.session.db
+	if n.explicit {
+		if err := db.NoteID(t, n.largest); err != nil {
+			return err
+		}
+		n.explicit = false
 	}
 	if want := uint64(len(n.missing)); want > 0 {
-		if ids.count < want {
-			first, err := x.session.db.AllocateIDs(t, want)
-			if err != nil {
-				return nil, nil, err
-			}
-			ids.first, ids.count, ids.hidden = first, want, t.Columns[n.auto].Hidden
-		}
 		c := t.Columns[n.auto]
-		last := ids.first + want - 1
-		if last > maxInteger(c) || last < ids.first || last == math.MaxUint64 {
-			return nil, nil, mysql.NewDefaultError(mysql.ER_AUTOINC_READ_FAILED)
+		first, err := ids.take(n.portions, want, func() (uint64, error) { return db.AllocateIDs(t, want) })
+		if err != nil {
+			return err
+		}
+		ids.hidden = c.Hidden
+		n.portions++
+		last := first + want - 1
+		if last > maxInteger(c) || last < first || last == math.MaxUint64 {
+			return mysql.NewDefaultError(mysql.ER_AUTOINC_READ_FAILED)
 		}
 		for i, row := range n.missing {
-			v, err := assign(c, store.UintValue(ids.first+uint64(i)), i+1)
+			v, err := assign(c, store.UintValue(first+uint64(i)), i+1)
 			if err != nil {
-				return nil, nil, err
+				return err
 			}
 			row[n.auto] = v
 		}
 	}
-	if hidden >= 0 && len(n.rows) > 0 {
-		first, err := x.session.db.AllocateIDs(rowIDs, uint64(len(n.rows)))
+	if n.hidden >= 0 && len(n.rows) > 0 {
+		_, rowIDs := t.RowIDs()
+		first, err := db.AllocateIDs(rowIDs, uint64(len(n.rows)))
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		for i, row := range n.rows {
-			row[hidden] = store.UintValue(first + uint64(i))
+			row[n.hidden] = store.UintValue(first + uint64(i))
 		}
 	}
-	n.back = p.returning.start(x, binary)
-	if w.active {
-		return p.each(x, ids, n, w)
-	}
-	valid := n.rows[:0:0]
+	return nil
+}
+
+// write has the batch store the rows. It returns the number of affected rows and the last
+// one stored.
+func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertion) (affected uint64, last store.Row, err error) {
+	t := p.table
+	valid := make([]store.Row, 0, len(n.rows))
 	for i, row := range n.rows {
 		if err := p.program.finish(x, row, n.base+i+1, n.adjust); err != nil {
 			if !p.ignore || !x.warnError(err) {
-				return nil, nil, err
+				return 0, nil, err
 			}
 			continue
 		}
 		valid = append(valid, row)
 	}
-	n.rows = valid
-	affected := uint64(len(n.rows))
-	last := store.Row(nil) // the last row stored
 	if !p.ignore && !p.replace && p.update == nil {
-		if err := b.Insert(t, n.rows); err != nil {
-			return nil, nil, err
+		if err := b.Insert(t, valid); err != nil {
+			return 0, nil, err
 		}
 		if err := w.full(); err != nil {
-			return nil, nil, err
+			return 0, nil, err
 		}
-		if len(n.rows) > 0 {
-			last = n.rows[len(n.rows)-1]
+		if len(valid) > 0 {
+			last = valid[len(valid)-1]
 		}
-		for _, row := range n.rows {
+		for _, row := range valid {
 			if err := n.back.add(row); err != nil {
-				return nil, nil, err
+				return 0, nil, err
 			}
 		}
-	} else {
-		affected = 0
-		if len(n.rows) > 1 {
-			if err := b.Expect(t, n.rows); err != nil {
-				return nil, nil, err
-			}
-		}
-		for _, row := range n.rows {
-			stored, count, err := p.store(x, w, row, n.extras[&row[0]], n.back)
-			if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
-				return nil, nil, err
-			}
-			if err := w.full(); err != nil {
-				return nil, nil, err
-			}
-			if affected += count; stored != nil {
-				last = stored
-			}
+		return uint64(len(valid)), last, nil
+	}
+	if len(valid) > 1 {
+		if err := b.Expect(t, valid); err != nil {
+			return 0, nil, err
 		}
 	}
-	res, err := n.finished(ids, affected, last)
-	return res, b, err
+	for _, row := range valid {
+		stored, count, err := p.store(x, w, row, n.extras[&row[0]], n.back)
+		if err != nil && (!p.ignore || !x.warnError(toMySQL(err))) {
+			return 0, nil, err
+		}
+		if err := w.full(); err != nil {
+			return 0, nil, err
+		}
+		if affected += count; stored != nil {
+			last = stored
+		}
+	}
+	return affected, last, nil
 }
 
 // each stores the rows one after the other, for the sake of foreign keys and
@@ -968,12 +1046,12 @@ func (n *insertion) finished(ids *autoIDs, affected uint64, last store.Row) (*my
 		id = 0
 	case x.newInsertID != 0:
 		id = x.newInsertID
-	case last != nil && (len(n.missing) == 0 || affected == 0 || p.update != nil && len(n.rows) == 1):
+	case last != nil && (n.portions == 0 || affected == 0 || p.update != nil && n.done == 1):
 		id = last[n.auto].N
 	case last == nil:
 		id = 0
 	}
-	if last == nil || p.update != nil && len(n.rows) == 1 && ids.count > 0 && last[max(n.auto, 0)].N != ids.first {
+	if last == nil || p.update != nil && n.done == 1 && ids.count > 0 && last[max(n.auto, 0)].N != ids.first {
 		ids.unused = true
 	}
 	return n.back.result(ok(affected, id))
@@ -1101,9 +1179,15 @@ func (p *insertPlan) collect(x *execution, n *insertion) error {
 					n.extras = map[*store.Value]store.Row{}
 				}
 				n.extras[&n.rows[len(n.rows)-1][0]] = extra
-				return x.keep(vals[own:])
+				if err := x.keep(vals[own:]); err != nil {
+					return err
+				}
+				return n.ready()
 			}
-			return n.add(vals, func(int) bool { return true })
+			if err := n.add(vals, func(int) bool { return true }); err != nil {
+				return err
+			}
+			return n.ready()
 		})
 	}
 	e := &env{execution: x}

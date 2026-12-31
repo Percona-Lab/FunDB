@@ -307,7 +307,7 @@ func (t *Txn) unlock(version int64) {
 
 // lockRow locks a row that the statement is about to read or has just read.
 func (t *Txn) lockRow(key fdb.Key, wait bool) error {
-	_, changed, err := t.acquire(string(key), wait)
+	_, changed, err := t.acquire(fdb.Text(key), wait)
 	if err != nil {
 		return err
 	}
@@ -331,7 +331,7 @@ func (t *Txn) lockNew(keys []fdb.Key) error {
 		return nil
 	}
 	for _, k := range keys {
-		if waited, changed, err := t.acquire(string(k), true); err != nil {
+		if waited, changed, err := t.acquire(fdb.Text(k), true); err != nil {
 			return err
 		} else if waited {
 			if err := t.checkStale(changed, k); err != nil {
@@ -405,8 +405,16 @@ func (t *Txn) readVersion() (int64, error) {
 
 // span is a range of keys whose content the transaction relies on.
 type span struct {
-	begin, end fdb.Key
-	noted      bool // by FoundationDB, when it was read
+	begin, end fdb.Key // a single key if end is nil
+	noted      bool    // by FoundationDB, when it was read
+}
+
+// keys returns what s covers.
+func (s *span) keys() fdb.KeyRange {
+	if s.end == nil {
+		return fdb.KeyRange{Begin: s.begin, End: after(s.begin)}
+	}
+	return fdb.KeyRange{Begin: s.begin, End: s.end}
 }
 
 func (t *Txn) relyOn(s *span) {
@@ -463,7 +471,7 @@ func (t *Txn) KeepReads() error {
 			continue // nothing consumed
 		}
 		if !s.noted {
-			if err := t.tr.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
+			if err := t.tr.AddReadConflictRange(s.keys()); err != nil {
 				return err
 			}
 		}
@@ -508,12 +516,18 @@ func (t *Txn) Refresh() error {
 	} else {
 		t.tr.Cancel()
 	}
+	alone := t.tr.Detached()
 	t.extend(tr)
 	t.tr, t.readAt, t.begun = tr, at, time.Now()
+	if alone && t.Lasts() {
+		if err := tr.Detach(); err != nil {
+			return err
+		}
+	}
 	t.version = tr.Snapshot().Get(metadataVersionKey)
 	t.catalog = nil
 	for _, s := range t.reads {
-		if err := tr.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
+		if err := tr.AddReadConflictRange(s.keys()); err != nil {
 			return err
 		}
 	}
@@ -521,11 +535,7 @@ func (t *Txn) Refresh() error {
 		return err
 	}
 	for _, w := range t.log {
-		if w.val == nil {
-			tr.Clear(w.key)
-		} else {
-			tr.Set(w.key, w.val)
-		}
+		tr.Put(fdb.Text(w.key), w.val)
 	}
 	return nil
 }
@@ -608,7 +618,7 @@ func (t *Txn) unchangedNow(spans []*span, v int64) (int64, error) {
 		if s.begin == nil {
 			continue // nothing consumed
 		}
-		if err := check.AddReadConflictRange(fdb.KeyRange{Begin: s.begin, End: s.end}); err != nil {
+		if err := check.AddReadConflictRange(s.keys()); err != nil {
 			return 0, err
 		}
 	}
@@ -631,9 +641,41 @@ type rowChange struct {
 	table *Table
 	key   fdb.Key
 	row   Row
-	old   Row  // what the transaction found there, nil if nothing; not set in behind
-	added int8 // to the number of rows
+	old   Row // what the transaction found there, nil if nothing; not set in behind
+	added int // to the number of rows
+	count int // how many rows it stands for, 0 is one; key is nil then
+	// Of large transactions there is only the encoding of both, or nothing at all if nobody
+	// needs them.
+	packed *packedRows
 }
+
+type packedRows struct{ row, old []byte }
+
+// unpacked has the rows as such.
+func (c *rowChange) unpacked() (rowChange, error) {
+	x := *c
+	if c.packed == nil {
+		return x, nil
+	}
+	if c.packed == noRows {
+		return x, fdb.Error{Code: ErrNotCommitted}
+	}
+	var err error
+	if c.packed.row != nil {
+		if x.row, err = c.table.DecodeRow(c.key, c.packed.row); err != nil {
+			return x, err
+		}
+	}
+	if c.packed.old != nil {
+		x.old, err = c.table.DecodeRow(c.key, c.packed.old)
+	}
+	x.packed = nil
+	return x, err
+}
+
+// noRows stands for rows that were not needed, unless the instance has got a binary log
+// since then.
+var noRows = &packedRows{}
 
 // snapshot returns the transaction for reads that are not locking. It shows
 // the data as of the first such read plus the transaction's own changes.
@@ -650,7 +692,15 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 	// The snapshot may hold other versions of the changed rows than those
 	// the changes were based on, so replace their index entries as a whole.
 	old := make([]fdb.FutureByteSlice, len(t.behind))
-	for i, c := range t.behind {
+	for i := range t.behind {
+		c := &t.behind[i]
+		if c.packed != nil {
+			x, err := c.unpacked()
+			if err != nil {
+				return fdb.Snapshot{}, err
+			}
+			*c = x
+		}
 		if len(c.table.Indexes)+len(c.table.FullText) > 0 {
 			old[i] = t.snap.Snapshot().Get(c.key)
 		}

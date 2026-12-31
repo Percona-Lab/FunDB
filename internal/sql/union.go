@@ -78,15 +78,24 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 				rows = append(rows, part.rows...)
 			case ast.Union: // applies to everything so far
 				if rows = append(rows, part.rows...); i > 0 {
-					rows = distinctRows(rows, map[string]bool{})
+					if rows, err = distinctRows(x, rows, map[string]bool{}); err != nil {
+						return nil, err
+					}
 				}
 			default:
 				count := map[string]int{}
 				for _, r := range part.rows {
-					count[rowKey(r)]++
+					k := rowKey(r)
+					if count[k]++; count[k] == 1 {
+						if err := x.grow(len(k) + 32); err != nil {
+							return nil, err
+						}
+					}
 				}
 				if m.op == ast.Intersect || m.op == ast.Except {
-					rows = distinctRows(rows, map[string]bool{})
+					if rows, err = distinctRows(x, rows, map[string]bool{}); err != nil {
+						return nil, err
+					}
 				}
 				rows = slices.DeleteFunc(rows, func(r store.Row) bool {
 					k := rowKey(r)
@@ -186,15 +195,18 @@ func rowKey(r store.Row) string {
 	return string(key)
 }
 
-func distinctRows(rows []store.Row, seen map[string]bool) (out []store.Row) {
+func distinctRows(x *execution, rows []store.Row, seen map[string]bool) (out []store.Row, err error) {
 	for _, r := range rows {
 		k := rowKey(r)
 		if !seen[k] {
 			seen[k] = true
+			if err := x.grow(len(k) + 32); err != nil {
+				return nil, err
+			}
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // computed is a SELECT of all rows from a computed source.

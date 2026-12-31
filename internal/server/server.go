@@ -25,9 +25,11 @@ import (
 type Server struct {
 	DB *store.DB
 
-	// Memory is how large the heap may grow before statements that need more
+	// Memory is how much the process may use before statements that need more
 	// fail, 0 for any size.
 	Memory int64
+	// TransactionMemory is how much of it the changes of one transaction may need, 0 for half.
+	TransactionMemory int64
 
 	// LoadDirectory has the files that LOAD DATA may read on this machine and INTO OUTFILE
 	// writes, "" for none.
@@ -102,7 +104,7 @@ func (s *Server) Version() string { return sql.VersionOf(s.settings.Compat()) }
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
-	s.settings.Memory, s.settings.LoadDirectory = s.Memory, s.LoadDirectory
+	s.settings.Memory, s.settings.TransactionMemory, s.settings.LoadDirectory = s.Memory, s.TransactionMemory, s.LoadDirectory
 	s.settings.Spool, s.settings.DuckDB, s.settings.StorageHosts = s.Spool, s.DuckDB, s.StorageHosts
 	s.settings.Start()
 	s.settings.OpenLog(s.DB)
@@ -113,6 +115,7 @@ func (s *Server) Serve(l net.Listener) error {
 	if s.Secret != nil {
 		s.settings.Secret = sql.SecretKey(s.Secret)
 	}
+	wg.Go(func() { s.settings.GuardMemory(done) })
 	wg.Go(func() { s.settings.MaintainLog(done) })
 	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })

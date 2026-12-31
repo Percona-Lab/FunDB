@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Percona-Lab/FunDB/internal/memory"
 	"github.com/Percona-Lab/FunDB/internal/sql"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -147,7 +148,11 @@ func (x *Metrics) process(p printer) {
 		p.print("fundb_gc_cycles_total", "counter", "Garbage collections.", sample{"", float64(gc[0].Value.Uint64())})
 		p.print("fundb_gc_live_bytes", "gauge", "Memory that the last garbage collection left.", sample{"", float64(gc[1].Value.Uint64())})
 	}
-	p.print("fundb_memory_limit_bytes", "gauge", "What -memory allows for all statements.", sample{"", float64(x.Server.Memory)})
+	p.print("fundb_memory_limit_bytes", "gauge", "How much memory the server may use.", sample{"", float64(x.Server.Memory)})
+	use := memory.Now()
+	p.print("fundb_memory_used_bytes", "gauge", "What counts for that limit.", sample{"", float64(use.Used)})
+	p.print("fundb_memory_other_bytes", "gauge", "The part of it that FoundationDB's client and other libraries use.", sample{"", float64(use.Other)})
+	p.print("fundb_memory_failures_total", "counter", "Statements that failed because they needed too much memory.", sample{"", float64(sql.MemoryFailures())})
 }
 
 // serving tells about the instances on this server.

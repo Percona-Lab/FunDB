@@ -89,6 +89,7 @@ internal/server     connections, logins, metrics
 internal/agents     the MCP server: tools for AI agents, which speak to FunDB as a MySQL client
 internal/sql        everything about SQL
 internal/store      everything about keys and transactions
+internal/memory     what the process uses and may use of the memory
 internal/fdb        FoundationDB's C library for Go
 internal/export     files of exports: formats, compression, S3
 test                integration tests; mtr, wordpress, regression below it
@@ -103,7 +104,7 @@ third_party         the FoundationDB submodule, never changed
 
 | Topic | Files |
 |---|---|
-| Sessions | `session.go` (parse, plan, run, retry), `other.go` (all that is not DML), `variables.go`, `modes.go` (`sql_mode`), `prepare.go`, `limits.go` (KILL, timeouts, memory), `tablelocks.go`, `namelock.go` |
+| Sessions | `session.go` (parse, plan, run, retry), `other.go` (all that is not DML), `variables.go`, `modes.go` (`sql_mode`), `prepare.go`, `limits.go` (KILL, timeouts), `memory.go` (what statements and transactions may need), `tablelocks.go`, `namelock.go` |
 | Parsing | `rewrite.go` (text that TiDB's parser lacks), `spparse.go` (own parser), `spddl.go` (statements that use it) |
 | Building a query | `from.go` (tables, joins), `block.go` (the plan of one SELECT), `views.go`, `cte.go`, `union.go`, `jsontable.go`, `window.go`, `dependency.go` (`ONLY_FULL_GROUP_BY`) |
 | Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |

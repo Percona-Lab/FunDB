@@ -518,6 +518,7 @@ type sink struct {
 	seen          map[string]struct{}
 	scratch       []byte
 	kept          []keptRow
+	keptSize      int
 	space         store.Space[store.Value] // for kept
 	joinedSpace   store.Space[store.Row]
 	waiting       []windowRow // for window functions
@@ -527,6 +528,47 @@ type keptRow struct {
 	key  []byte
 	rows []store.Row
 	vals []store.Value
+}
+
+func (k *keptRow) size() int {
+	n := rowBytes(k.vals) + len(k.key) + 64
+	for _, row := range k.rows {
+		n += rowBytes(row)
+	}
+	return n
+}
+
+// most returns how many of the kept rows can be part of the result.
+func (s *sink) most() int {
+	if s.calc || s.limit >= 1<<20 || s.offset >= 1<<20 {
+		return math.MaxInt
+	}
+	return int(s.limit + s.offset)
+}
+
+// keepFirst keeps a row. If only the first ones in ORDER BY's order are needed, it forgets
+// the others from time to time.
+func (s *sink) keepFirst(k keptRow, most int) error {
+	n := k.size()
+	s.keptSize += n
+	if s.kept = append(s.kept, k); most < math.MaxInt/2 && len(s.kept) >= 2*most && (len(s.kept) >= 2*most+1000 || s.keptSize > smallNeed) {
+		before := s.keptSize
+		s.sort(most)
+		s.keptSize = 0
+		for i := range s.kept {
+			s.keptSize += s.kept[i].size()
+		}
+		s.env.release(before - s.keptSize)
+	}
+	return s.env.grow(n)
+}
+
+// sort puts the kept rows in order, and forgets those after so many.
+func (s *sink) sort(most int) {
+	slices.SortStableFunc(s.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
+	n := min(len(s.kept), most)
+	clear(s.kept[n:])
+	s.kept = s.kept[:n]
 }
 
 func (s *sink) add() error {
@@ -593,11 +635,7 @@ func (s *sink) accept(key []byte) error {
 				return err
 			}
 		}
-		s.kept = append(s.kept, keptRow{key, s.joinedSpace.Clone(s.env.rows), s.space.Clone(s.vals)})
-		if err := s.env.keep(s.vals); err != nil {
-			return err
-		}
-		return s.env.keepJoined(s.env.rows)
+		return s.keepFirst(keptRow{key, s.joinedSpace.Clone(s.env.rows), s.space.Clone(s.vals)}, s.most())
 	}
 	return s.pass()
 }
@@ -636,7 +674,7 @@ func (s *sink) finish() error {
 			}
 		}
 	}
-	slices.SortStableFunc(s.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
+	s.sort(math.MaxInt)
 	for _, k := range s.kept {
 		s.env.rows, s.vals = k.rows, k.vals
 		if err := s.pass(); err != nil {

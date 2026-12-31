@@ -105,6 +105,22 @@ All of it can be lost at any time, and a new server starts empty:
 * session state: variables, prepared statements, definitions of temporary tables, the open transaction
 * a hash of each password that has logged in, so that later logins are fast
 
+### Memory
+
+A server has a limit for the memory of the whole process, by default a part of what the machine or its control group has (`internal/memory`). What it uses is what the system says that the process has, less the part of Go's heap that is free for reuse, because
+FoundationDB's client and DuckDB have memory of which Go knows nothing.
+
+* **Results** leave the server while they are read. A query that needs no sorting or grouping has a few blocks of rows in memory, and stops reading while the client does not keep up. FoundationDB's client keeps a copy of all that a transaction has read until it ends. Therefore a long read
+  consists of many short transactions at the same read version, and of reads of the [history](#long-transactions) once that version is too old for FoundationDB.
+* **Changes** have one copy, in sorted order when it is needed, with the old value next to it if somebody will ask for it. A transaction that has read or changed much gives up its transaction in FoundationDB's client, which would have further copies: it reads like a long one from then on.
+* **Statements count** roughly what they keep, for one purpose: to know which of them needs most. The decision that there is too much in use does not depend on it.
+* **Work that is shared among cores** is handed over in portions, in the order of the result. Who is ahead waits until the portions before have been taken, so the rows of a join do not pile up however many there are.
+* **Long values** could fill the memory before anybody has looked. Those of 1 MB and more share a quarter of the limit while they are computed, and wait for each other.
+* **A guard** looks ten times a second (`internal/sql/memory.go`). Near the limit it first collects garbage to see what is really in use, and then lets only the statement with most memory go on; the others wait. A statement that would keep more while the process is above the limit waits until the guard has looked. Above the limit it ends that one, and looks again before it ends the next.
+* **Libraries** do not give all memory back that they have once used. A quarter of the limit is always there for statements, on top of what the libraries hold without using it.
+
+How it looks to users is in the [operations guide](operations.md#memory).
+
 ## Life of a statement
 
 ```mermaid
@@ -518,11 +534,11 @@ FoundationDB commits 10 MB at most at once. With `fundb_large_transactions = ON`
 
 A transaction keeps its changes in the memory of its server until `COMMIT`, as short ones do. What fits into one transaction of FoundationDB is committed by one, as always. For more, the server takes these steps (`internal/store/large.go`):
 
-1. **Store the changes aside**, under keys of their own that nobody reads, in many small transactions at the same time.
+1. **Store the changes aside**, under keys of their own that nobody reads, in many small transactions at the same time. Rows with a `VECTOR` index get their clusters before that. If the binary log is on, its events are stored in the same way, in parts of 90 kB.
 2. **Check** that nobody has changed what the transaction relies on. The history of [long transactions](#long-transactions) tells, therefore these have to be on. The check runs while others go on writing, and is repeated for
-   what was committed during the previous one, until little is left.
+   what was committed during the previous one, until little is left. Vectors whose cluster was split meanwhile get a new one.
 3. **Mark** the tables in the catalog. Others who are about to commit something to them now wait. The last check is short.
-4. **Commit.** One small transaction changes the mark to "committed". From this moment all servers see all of the changes: a server that reads one of these tables puts the changes stored aside over what is in their usual place, row by row and
+4. **Commit.** One small transaction changes the mark to "committed". It also writes the one entry of the binary log, which refers to the events stored before. From this moment all servers see all of the changes: a server that reads one of these tables puts the changes stored aside over what is in their usual place, row by row and
    index entry by index entry. Others write again.
 5. **Move the changes** to their usual place, in the background and in small transactions. A row that somebody changes meanwhile is newer and stays as it is. When everything has moved, the mark goes.
 
@@ -536,6 +552,9 @@ A transaction keeps its changes in the memory of its server until `COMMIT`, as s
 **When a server dies** before step 4, nothing has happened, and another server removes what was stored aside. After it, another server goes on with moving. The client gets the usual answer to a lost connection during `COMMIT`.
 
 **Older transactions** go on seeing the state from before, by means of the history.
+
+**Reading while changes move.** A change is either aside or in its usual place, and moving leaves no history of that. A read that lasts for more than some seconds goes on at newer versions of FoundationDB, and it reads both places. Therefore
+it never reads the usual place at an older version than the changes aside (`internal/fdb/over.go`): a row that was moved in between would be in neither.
 
 **The speed of moving** follows its effect, as for [other work in the background](#snapshots-and-branches): it slows down when reads take longer than without it. If somebody waits for the end, such as an `ALTER TABLE` or the next large transaction on the same table, they
 help, at full speed.
@@ -972,6 +991,8 @@ waits for its end.
 | `(ks, "o", "s")` | settings: on or off, epoch, how long to keep it. They are part of the catalog, so every transaction knows them |
 | `(ks, "o", "e", epoch, "l")` lane, versionstamp, part | what one transaction did, as events of MySQL's binary log without their headers; parts of 90 kB |
 | `(ks, "o", "e", epoch, "k", file, position)` | a mark: the result of counting up to there |
+| `(ks, "o", "e", epoch, "b", id, part)` | the events of a [large transaction](#large-transactions), to which its entry refers |
+| `(ks, "o", "e", epoch, "x", versionstamp)` | which of them belong to an entry, for purging |
 | `(ks, "o", "e", epoch, "f")` | up to where the log was purged |
 | `(ks, "o", "e", epoch, "c", table id)` | up to which row a table has been copied to the log |
 
@@ -1153,15 +1174,14 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | Limit | Reason |
 |---|---|
 | A transaction can read and commit for 5 seconds | FoundationDB keeps old versions that long. [Long transactions](#long-transactions) lift this |
-| It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197. [Large transactions](#large-transactions) lift this for tables without `FULLTEXT` and `VECTOR` indexes, if there is no binary log |
+| It can write 10 MB, including keys and indexes, with an entry for each word in a `FULLTEXT` index | FoundationDB; a statement that needs more fails with error 1197. [Large transactions](#large-transactions) lift this |
 | A definition, such as the text of a procedure, takes 100 kB | it is one value |
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | An export with `FORMAT PARQUET` or to S3 has files of up to 10,000 parts, which is several TB | S3 |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
-| All statements together use 60% of the memory | `-memory`. Sorting and grouping have no files to spill to |
+| A server uses 60% of the machine's memory | `-memory`. Sorting and grouping have no files to spill to |
 
-Statements may use 60% of the machine's memory together (`-memory` changes it). One
-that needs more fails with an error instead of ending the server.
+A server has a [limit for its memory](#memory). A statement that needs more fails with an error instead of ending the server.
 
 ## Where FunDB is more lenient than MySQL
 

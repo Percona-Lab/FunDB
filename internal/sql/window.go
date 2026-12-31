@@ -341,6 +341,9 @@ func (s *sink) windowed() error {
 				}
 				r.key = appendWeight(r.key, k.coerce(v), k.desc)
 			}
+			if err := s.env.grow(len(r.part) + len(r.key) + 48*len(r.wins)); err != nil {
+				return err
+			}
 		}
 		if len(w.partition)+len(w.order) > 0 {
 			slices.SortStableFunc(rows, func(a, b windowRow) int {
@@ -451,6 +454,9 @@ func (s *sink) windowPart(n int, w *window, rows []windowRow, at func(*windowRow
 				return err
 			}
 			rows[i].wins[n] = w.result.coerce(v)
+			if err := s.env.grow(len(rows[i].wins[n].S)); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -483,6 +489,9 @@ func (s *sink) windowPart(n int, w *window, rows []windowRow, at func(*windowRow
 				if rows[i].wins[n], err = arg(j, 0); err != nil {
 					return err
 				}
+				if err := s.env.grow(len(rows[i].wins[n].S)); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -499,6 +508,9 @@ func (s *sink) windowPart(n int, w *window, rows []windowRow, at func(*windowRow
 			}
 		}
 		rows[i].wins[n] = sum.value(w.agg, s.env.execution)
+		if err := s.env.grow(len(rows[i].wins[n].S)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

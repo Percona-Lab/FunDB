@@ -3,10 +3,10 @@ package store
 import "github.com/Percona-Lab/FunDB/internal/fdb"
 
 // Mark is a point in a transaction to which it can go back.
-type Mark struct{ log, changes, written int }
+type Mark struct{ log, changes, written, weight int }
 
 // Mark returns the current point of a transaction with several statements.
-func (t *Txn) Mark() Mark { return Mark{len(t.log), len(t.changes), t.written} }
+func (t *Txn) Mark() Mark { return Mark{len(t.log), len(t.changes), t.written, t.weight} }
 
 // RollbackTo undoes what the transaction has written since m, by writing again
 // what was there. Reads that are under way stay valid.
@@ -23,7 +23,7 @@ func (t *Txn) RollbackTo(m Mark) error {
 	}
 	before := map[string][]byte{}
 	for _, w := range t.log[:m.log] {
-		before[string(w.key)] = w.val
+		before[fdb.Text(w.key)] = w.val
 	}
 	tr, err := t.transaction(t.handle, v)
 	if err != nil {
@@ -31,30 +31,45 @@ func (t *Txn) RollbackTo(m Mark) error {
 	}
 	t.extend(tr)
 	defer tr.Cancel()
-	stored := map[string]fdb.FutureByteSlice{}
-	for _, w := range t.log[m.log:] {
-		k := string(w.key)
-		if _, own := before[k]; !own && stored[k] == nil {
-			stored[k] = tr.Snapshot().Get(w.key)
-		}
+	view := tr.Snapshot().Once()
+	done := make(map[string]bool, len(t.log)-m.log)
+	const ahead = 1000 // reads under way
+	type old struct {
+		key    string
+		stored fdb.FutureByteSlice // nil if the transaction has written it before
 	}
-	for k, f := range stored {
-		if before[k], err = f.Get(); err != nil {
-			return err
+	var list []old
+	undo := func() error {
+		for _, o := range list {
+			val := before[o.key]
+			if o.stored != nil {
+				if val, err = o.stored.Get(); err != nil {
+					return err
+				}
+			}
+			t.tr.Put(o.key, val)
 		}
+		list = list[:0]
+		return nil
 	}
-	done := map[string]bool{}
 	for _, w := range t.log[m.log:] {
-		k := string(w.key)
+		k := fdb.Text(w.key)
 		if done[k] {
 			continue
 		}
 		done[k] = true
-		if val := before[k]; val == nil {
-			t.tr.Clear(w.key)
-		} else {
-			t.tr.Set(w.key, val)
+		o := old{key: k}
+		if _, own := before[k]; !own {
+			o.stored = view.Get(w.key)
 		}
+		if list = append(list, o); len(list) == ahead {
+			if err := undo(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := undo(); err != nil {
+		return err
 	}
 	if t.split {
 		if err := t.undoSnapshot(m); err != nil {
@@ -62,8 +77,10 @@ func (t *Txn) RollbackTo(m Mark) error {
 		}
 	}
 	t.tally(t.changes[m.changes:], -1)
+	clear(t.log[m.log:]) // for their memory
+	clear(t.changes[m.changes:])
 	t.log, t.changes = t.log[:m.log], t.changes[:m.changes]
-	t.written = m.written
+	t.written, t.weight = m.written, m.weight
 	t.dirty = len(t.log) > 0
 	return nil
 }
@@ -81,32 +98,35 @@ func (t *Txn) undoSnapshot(m Mark) error {
 	tr.SetOver(t.snap.Over())
 	t.extend(tr)
 	defer tr.Cancel()
-	before := map[string]Row{}
-	for _, c := range t.changes[:m.changes] {
-		before[string(c.key)] = c.row
+	written := map[string][]byte{}
+	for _, w := range t.log[:m.log] {
+		written[fdb.Text(w.key)] = w.val
 	}
 	t.snapMu.Lock()
 	defer t.snapMu.Unlock()
 	done := map[string]bool{}
 	for _, c := range t.changes[m.changes:] {
+		if c.key == nil {
+			continue // there was no snapshot yet
+		}
 		k := string(c.key)
 		if done[k] {
 			continue
 		}
 		done[k] = true
-		row, own := before[k]
-		if !own {
-			b, err := tr.Snapshot().Get(c.key).Get()
-			if err != nil {
+		b, own := written[k]
+		if own {
+			b, err = c.table.assembled(c.key, b, written)
+		} else if b, err = tr.Snapshot().Get(c.key).Get(); err == nil {
+			b, err = c.table.complete(tr.Snapshot(), c.key, b)
+		}
+		if err != nil {
+			return err
+		}
+		var row Row
+		if b != nil {
+			if row, err = c.table.DecodeRow(c.key, b); err != nil {
 				return err
-			}
-			if b != nil {
-				if b, err = c.table.complete(tr.Snapshot(), c.key, b); err != nil {
-					return err
-				}
-				if row, err = c.table.DecodeRow(c.key, b); err != nil {
-					return err
-				}
 			}
 		}
 		t.behind = append(t.behind, rowChange{table: c.table, key: c.key, row: row})
@@ -130,8 +150,7 @@ func (t *Txn) Inner(fn func() error) error {
 func (b *Batch) Flush() {
 	b.tx.keep = true
 	b.Apply()
-	b.size = 0
-	b.overlay, b.order, b.changes, b.ends = map[string][]byte{}, nil, nil, nil
+	b.size, b.weight, b.overlay, b.ends = 0, 0, map[string][]byte{}, nil
 }
 
 // Renew moves the transaction to a newer read version for a new statement, as

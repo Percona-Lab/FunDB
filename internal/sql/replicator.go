@@ -155,6 +155,7 @@ type replicaWorker struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	finished chan struct{}
+	beats    int64 // since it has begun
 
 	mu     sync.Mutex
 	status store.ReplicaStatus
@@ -200,8 +201,8 @@ func (w *replicaWorker) report() error {
 	}
 	c := &store.Channel{Name: w.channel.Name, Claim: w.channel.Claim}
 	w.mu.Unlock()
-	w.channel.Status.Beat++
-	s.Beat, s.Epoch, s.Server = w.channel.Status.Beat, w.channel.Claim.Epoch, w.r.address
+	w.beats++ // others read w.channel at the same time
+	s.Beat, s.Epoch, s.Server = w.channel.Status.Beat+w.beats, w.channel.Claim.Epoch, w.r.address
 	c.Status = s
 	return w.r.db.Report(c)
 }

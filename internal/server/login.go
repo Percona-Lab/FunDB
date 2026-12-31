@@ -210,6 +210,9 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 	if m := l.server.settings.Meter; m != nil && !m.MayConnect(l.server.settings.Connections()) {
 		return mysql.NewDefaultError(mysql.ER_CON_COUNT_ERROR)
 	}
+	if l.server.settings.Full() {
+		return mysql.NewDefaultError(mysql.ER_OUT_OF_RESOURCES)
+	}
 	l.session.SignIn(sql.Login{User: l.user, Host: l.host, Account: a.Name, Expired: expired})
 	return nil
 }

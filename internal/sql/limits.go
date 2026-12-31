@@ -1,8 +1,6 @@
 package sql
 
 import (
-	"runtime"
-	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -50,9 +48,16 @@ func (s *Session) working(query string) func() {
 	default:
 	}
 	begin := time.Now()
+	s.need.statement.Store(8 * int64(len(query))) // it is about to be parsed
 	s.activity.Store(&activity{query, begin})
 	return func() {
 		s.activity.Store(nil)
+		s.need.statement.Store(0)
+		s.need.latest.Store(0)
+		passing.Add(-s.need.passing.Swap(0))
+		if s.txn == nil {
+			s.need.changes.Store(0)
+		}
 		now := time.Now()
 		s.ended.Store(now.UnixNano())
 		if !s.large.Swap(false) {
@@ -123,39 +128,11 @@ func (s *Session) limited(isSelect bool) (cancel func()) {
 
 var errTimeUp = mysql.NewError(3024, "Query execution was interrupted, maximum statement execution time exceeded")
 
-// erNoMemory is ER_CAPACITY_EXCEEDED.
-const erNoMemory = 3170
-
-// memoryStep is after how much new data a statement looks at the heap.
-const memoryStep = 32 << 20
-
-// grow tells that the statement keeps n more bytes. That is only an estimate,
-// what counts is the size of the server's heap: a statement that adds to it
-// ends when it is too large.
-func (x *execution) grow(n int) error {
-	if x.kept.Add(int64(n)) < memoryStep {
-		return nil
-	}
-	x.kept.Store(0)
-	limit := x.session.global.Memory
-	if limit == 0 || heapSize() < limit {
-		return nil
-	}
-	runtime.GC()
-	if heapSize() < limit {
-		return nil
-	}
-	return mysql.NewError(erNoMemory, "Memory capacity of "+itoa(int(limit))+" bytes for 'the server' exceeded. The statement needs too much of it.")
-}
-
-func heapSize() int64 {
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	metrics.Read(sample)
-	return int64(sample[0].Value.Uint64())
-}
-
 // keep is grow for rows.
 func (x *execution) keep(rows ...[]store.Value) error { return x.grow(rowBytes(rows...)) }
+
+// release tells that n bytes less are kept.
+func (x *execution) release(n int) { x.session.need.statement.Add(-int64(n)) }
 
 func rowBytes(rows ...[]store.Value) (n int) {
 	for _, r := range rows {
@@ -236,6 +213,14 @@ func (l *sessions) size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.byID)
+}
+
+func (l *sessions) each(fn func(*Session)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.byID {
+		fn(s)
+	}
 }
 
 func (l *sessions) remove(s *Session) {

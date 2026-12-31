@@ -162,7 +162,8 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-listen` | `127.0.0.1:3306` | address for clients. On others than the local machine FunDB starts only if the administrator has a password |
 | `-cluster-file` | `$FDB_CLUSTER_FILE`, `./fdb.cluster`, `/etc/foundationdb/fdb.cluster` | how to find FoundationDB |
 | `-keyspace` | `fundb` | name that separates several independent FunDB databases in one cluster |
-| `-memory` | 60% of the machine's memory, or of what the control group allows | bytes that all statements may use together |
+| `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
+| `-transaction-memory` | half of `-memory` | bytes that the changes of one transaction may need |
 | `-fdb-client-threads` | 1 | network threads of FoundationDB's client. More than one need the next option |
 | `-fdb-client-library` | | path of `libfdb_c.so`, which is loaded once per thread |
 | `-tls-cert`, `-tls-key` | | PEM files. They enable TLS 1.2 and higher; clients may still connect without, unless their account has `REQUIRE SSL` |
@@ -186,7 +187,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | Environment | Meaning |
 |---|---|
 | `FUNDB_PASSWORD` | password for the first start and for `-reset-password` |
-| `GOGC`, `GOMEMLIMIT` | Go's garbage collector. If they are not set, FunDB uses 400, down to 100 with a large heap, and the value of `-memory` |
+| `GOGC`, `GOMEMLIMIT` | Go's garbage collector. If they are not set, FunDB adjusts it all the time: garbage takes about 1% of `-memory`, or as much as 50 to 400% of the heap in use allow |
 
 FunDB logs to standard error, so systemd's journal has it. `SIGTERM` ends the server at once: open transactions are rolled back,
 and clients have to connect again.
@@ -209,7 +210,8 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_long_transactions` | global, for all servers and lasting: `ON` lets transactions and queries last longer than 5 seconds, `OFF` by default. [Long transactions](#long-transactions) |
 | `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
 | `fundb_large_transactions` | global, for all servers and lasting: `ON` lets a transaction change more than 10 MB, `OFF` by default. [Large transactions](#large-transactions) |
-| `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 1 GB by default |
+| `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 0 (default) for as many as memory allows |
+| `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_statement_time` | the same in seconds, for all statements |
@@ -239,9 +241,7 @@ threads also carry the reads of large queries. If one of `fundb`'s threads uses 
   allows 64,000. This concerns proxies above all.
 * If many clients connect at the same moment, as after a restart, raise `net.core.somaxconn` and `net.ipv4.tcp_max_syn_backlog` to 16384.
 
-**Memory.** Rows, hash tables and sorted results of all running queries have to fit into `-memory`. Reduce it if FunDB shares
-the machine with FoundationDB, whose processes take up to 8 GB each and 4 GB as a rule. A statement that would exceed it
-fails with error 3170, and the server goes on.
+**Memory.** Reduce `-memory` if FunDB shares the machine with FoundationDB, whose processes take up to 8 GB each and 4 GB as a rule. [What counts and what happens at the limit](#memory).
 
 **Cores.** Large queries use all cores of one FunDB server. For long queries, one large server is better than several small ones; for many
 small transactions, several servers work as well.
@@ -359,14 +359,43 @@ SHOW GLOBAL STATUS LIKE 'Fundb_long%';   -- bytes of history, how far it goes ba
 
 The bytes are an estimate by FoundationDB, and come on top of the size of the database, multiplied by the number of copies.
 
+## Memory
+
+A server has a limit for its memory. If you do not set `-memory`, it is 60% of what the machine or the container has, or 80% of what is available when the server starts if that is less. The log says at the start what it is, and so does `SELECT @@fundb_memory`.
+**When memory gets short, single statements or transactions fail, not the server.**
+
+What counts is the whole process, with FoundationDB's client and other libraries. It consists of:
+
+| | Needs |
+|---|---|
+| Results of queries, dumps, exports | little, whatever their size: rows go to the client while they are read, and a slow client slows the reading down |
+| Sorting, `GROUP BY`, `DISTINCT`, `UNION`, window functions, hash joins, derived tables, a cursor | the rows, groups or hash tables |
+| Open transactions | their changes and locks, see [large transactions](#large-transactions) |
+| Each connection | about 35 KB |
+
+Nothing goes to disk, so a query that needs more than there is fails. It often helps to give it less to keep: `ORDER BY` with a `LIMIT` keeps only the first rows, `GROUP_CONCAT` only as much as `group_concat_max_len` lets through, and with an index in the order of `ORDER BY` or `GROUP BY` nothing has to be sorted.
+
+A table can be many times larger than the memory and still be dumped in one consistent state. With `-memory 400000000`, each of these read a table of 4 GB with 4 million rows and [long transactions](#long-transactions) on, and the process never used more than 313 MB:
+`mysqldump --single-transaction` (21 s), `SELECT * ... INTO OUTFILE` (10 s), `SELECT *` in a transaction with a consistent snapshot (24 s), in descending order (26 s), and with a client that was slow to read (68 s). They ran at the same time on one machine with 16 cores, 12/2026.
+
+At the limit:
+
+1. From 90% on, statements that collect more and more rows wait, except the one that has most. When it is done, there is room for the next.
+2. If that does not help, the server ends the statement that needs most, with error 3170. If it is an idle client whose open transaction needs most, it ends the connection, which rolls the transaction back. Then it looks again.
+3. Until there is memory again, new connections get error 1041.
+
+Apart from that, the changes of one transaction may take half of `-memory` at most, or what `-transaction-memory` says. One that needs more fails with error 1197.
+
+`fundb_memory_used_bytes` and `fundb_memory_limit_bytes` in the [metrics](#prometheus), the panel "Memory" of the [dashboard](#dashboard-for-grafana), and `SHOW GLOBAL STATUS LIKE 'Fundb_memory%'` show how close a server is, and how many statements have failed for it.
+The limit is watched ten times a second, and a statement that is about to keep more waits for the result, so the process can be above it for a moment: in tests with a limit of 400 MB by up to a tenth as a rule, and more with single values of tens of MB. Leave some memory free, as the default does. [Tenants](#tenants) in one process share its limit.
+
 ## Large transactions
 
 A transaction can change 10 MB, including keys and index entries, because FoundationDB commits no more at once. If you cannot divide a larger one, because all of it has to appear at the same moment, lift the limit:
 
 ```sql
-SET GLOBAL fundb_long_transactions = ON;                      -- needed for it, see above for what it costs
-SET GLOBAL fundb_large_transactions = ON;                     -- for all servers, and lasting
-SET GLOBAL fundb_large_transactions_max_size = 2000000000;    -- bytes, 1 GB by default
+SET GLOBAL fundb_long_transactions = ON;     -- needed for it, see above for what it costs
+SET GLOBAL fundb_large_transactions = ON;    -- for all servers, and lasting
 ```
 
 Nothing changes for transactions below 10 MB. Larger ones commit in several steps, but others see all of their changes at one moment or none, also if a server dies; [how](architecture.md#large-transactions). This goes for all statements, also for `LOAD DATA`,
@@ -384,15 +413,18 @@ Next to it, 16 connections ran sysbench's read-write mix on other tables. Their 
 
 **What to know:**
 
-* **Memory.** Changes are in the memory of the server until the commit. The process needed about 10 times their size: 1.5 GB for 105 MB, 4.5 GB for 470 MB. A statement that would need more than `-memory` allows ends with error 3170, but not all of this memory is counted there. `fundb_large_transactions_max_size` is there to protect it. For loading many GB, [`COMMIT EVERY`](#load-data) is the better way.
+* **Memory.** Changes are in the memory of the server until the commit. The server needs about 3 to 4 times their size, and at least 1 to 2 kB for each row: 730 MB more for an `INSERT` of 210 MB, 2.3 GB for 840 MB, 1.6 GB for a million rows of 60 bytes.
+  One transaction may use half of the server's [memory](#memory) at most, or it fails with error 1197 and changes nothing. `fundb_large_transactions_max_size` sets a limit in bytes of changes in addition. For loading many GB, [`COMMIT EVERY`](#load-data) is the better way.
 * **Others on the same tables** can read all the time. They can write, too, except for a moment during the commit: who wants to commit something to these tables then waits, and may get error 1213 afterwards, as after any conflict. The rows
   that the transaction has changed are locked until it ends, as usual.
 * **Two large ones** on the same table at the same time: the second fails with error 1213, even if they change different rows.
 * **After the commit** the changes are moved to their usual place in the background. Reading these tables takes a bit longer until then. `ALTER TABLE` and other DDL on them, `CREATE SNAPSHOT`, `CREATE BRANCH` and turning on the binary log wait for it and speed it up.
 * **Space.** Until the history is cleared, about a minute later, a large `UPDATE` needs about twice the size of its changes in addition. Let `fundb_long_transactions_max_history` be larger than that.
 
-**Where the 10 MB stay:** if the binary log is on (without it for one session: `SET sql_log_bin = 0`; replicas then do not get the changes), if a changed table has a `FULLTEXT` or `VECTOR` index, for temporary tables, and in branches. Error 1197 then says
-why.
+* **With the [binary log](replication.md#what-it-costs)** the events are stored in addition, so the commit takes longer and needs about a third more memory. [Replicas](replication.md#what-it-costs) get it as one transaction.
+* **`FULLTEXT` and `VECTOR` indexes** make the changes larger: there is an entry for each word of a row, and each vector gets its cluster during the commit.
+
+**Where the 10 MB stay:** for temporary tables, in branches, and for tables whose existing rows are still being copied to the binary log. Error 1197 then says why.
 
 ```sql
 SHOW GLOBAL STATUS LIKE 'Fundb_large%';   -- how many, failed ones, bytes, what is still being moved
@@ -748,7 +780,7 @@ scrape_configs:
 | `fundb_rows_examined_total`, `fundb_rows_sent_total`, `fundb_rows_affected_total`, `fundb_read_requests_total`, `fundb_read_bytes_total` | what they read and changed |
 | `fundb_connections`, `fundb_connections_total`, `fundb_statements_running`, `fundb_received_bytes_total`, `fundb_sent_bytes_total` | clients |
 | `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
-| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_memory_used_bytes`, `fundb_memory_other_bytes`, `fundb_memory_failures_total`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process, and its [memory](#memory) |
 | `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
@@ -1080,7 +1112,7 @@ The clause comes at the end of the statement, or before `FROM`. After the name f
 `INTO DUMPFILE 'file'` writes a single row without any separators, such as an image in a `BLOB`.
 
 **What an export sees and takes.** It is a read like any other: one consistent state, with the transaction's own changes. So the 5 seconds of FoundationDB are its limit, and
-[long transactions](#long-transactions) lift that. A query without `ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION` or window functions passes its rows on as it finds them, whatever the size of the result; the others collect them within `-memory` first, as always.
+[long transactions](#long-transactions) lift that. A query without `ORDER BY`, `GROUP BY`, `DISTINCT`, `UNION` or window functions passes its rows on as it finds them, whatever the size of the result; the others collect them within [`-memory`](#memory) first, as always.
 Several cores read and compress, while the rows stay in the order of the query.
 
 **After an error or `KILL`, there are no files.** Those on S3 appear only when all of them are complete. In the directory of the server, a file is there from the beginning and is removed after an error. If the server
@@ -1229,10 +1261,12 @@ FunDB is down between 4 and 5. FoundationDB's
 | 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
-| 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit if there is enough memory |
+| 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit |
+| 1197, "needs more than the ... bytes of memory" | the changes of one transaction need more [memory](#memory) than one may use | portions; more `-memory` or `-transaction-memory` |
+| 1041 | the server has no [memory](#memory) for more connections at the moment | connect again later, or to another server; more `-memory` |
 | 1290, "--secure-file-priv" | a file outside of the directory for them, or a tenant | a name relative to `@@secure_file_priv`; `-load-directory` |
 | 63985, "S3 API returned error" | the storage refused an [export](#s3-storage) or did not answer | its answer is in the text |
-| 3170 | the statement needs more memory than there is | fewer rows, an index for the order; more `-memory` |
+| 3170 | the statement needs more [memory](#memory) than there is, or most of all when it got short | fewer rows, an index for the order; more `-memory` |
 | 1235, "doesn't yet support" | FunDB lacks this | the text names it |
 | 1205, "being copied to the binary log" | the table cannot be rewritten before `SET GLOBAL fundb_binlog = COPY` is done with it | wait until `@@fundb_binlog` is `ON` |
 | 1105, "The snapshot of this branch is gone" | its history exceeded `MAX_HISTORY` | `RESET BRANCH ... TO NOW`, with a larger `MAX_HISTORY` for the next one |

@@ -15,14 +15,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime/debug"
-	"runtime/metrics"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/agents"
+	"github.com/Percona-Lab/FunDB/internal/fdb"
+	"github.com/Percona-Lab/FunDB/internal/memory"
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -50,7 +49,7 @@ func run() error {
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
-	memory := flag.Int64("memory", 0, "bytes of memory that statements may use together (default: 60% of the machine's); those that need more fail")
+	limit := flag.Int64("memory", 0, "bytes of memory that the server may use; a statement fails before the server needs more (default: 60% of the machine's or container's memory, or 80% of what is available at the start if that is less)")
 	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL, and for SELECT ... INTO OUTFILE; tenants cannot use it (default none)")
 	spool := flag.String("spool-directory", "", "directory for DuckDB files while INTO OUTFILE ... FORMAT DUCKDB makes them; tenants can only do that if it is given (default: the system's for temporary files)")
 	duckdb := flag.String("duckdb-library", "", "path of libduckdb.so, 1.2 or later, for FORMAT DUCKDB (default: where the system finds it)")
@@ -60,23 +59,21 @@ func run() error {
 	peerAddress := flag.String("peer-address", "", "address at which they reach this server, if it is not that of -peer-listen")
 	tenants := flag.String("tenants", "", "tenants of the keyspace to serve too: all, or names separated by commas (default none)")
 	slow := flag.Duration("slow-log", 0, "log statements that take longer than this, such as 500ms; the same as SET GLOBAL slow_query_log = ON and long_query_time (default off)")
+	txnLimit := flag.Int64("transaction-memory", 0, "bytes of memory that the changes of one transaction may need (default: half of -memory)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(rareGC)
-		go adaptGC()
+	if *limit == 0 {
+		total, available := memory.Machine()
+		*limit = memory.Automatic(total, available)
+		slog.Info("memory limit", "bytes", *limit, "machine", total, "available", available)
 	}
-
-	if *memory == 0 {
-		*memory = machineMemory() / 10 * 6
-	}
-	// Near the limit Go collects garbage more often.
-	if os.Getenv("GOMEMLIMIT") == "" && *memory > 0 {
-		debug.SetMemoryLimit(*memory)
+	memory.Adapt(*limit)
+	if *limit > 0 {
+		fdb.MostKept = min(max(*limit/256, 4<<20), fdb.MostKept)
 	}
 
 	password := os.Getenv("FUNDB_PASSWORD")
@@ -116,7 +113,7 @@ func run() error {
 			if *storageHosts != "" {
 				s.StorageHosts = strings.Split(*storageHosts, ",")
 			}
-			if s.Memory, s.Secret = *memory, sealing; *slow > 0 {
+			if s.Memory, s.TransactionMemory, s.Secret = *limit, *txnLimit, sealing; *slow > 0 {
 				s.LogSlow(*slow)
 			}
 		}
@@ -215,33 +212,6 @@ func run() error {
 	return err
 }
 
-// FunDB's own heap is small, so Go's default would collect it many times a
-// second. Each cycle releases the handles of FoundationDB that were used since the
-// last one at once, which stalls the client network threads and shows as tail
-// latency. So there should be few cycles, but also not too much for each.
-const (
-	rareGC      = 400     // percent of the heap in use
-	usualGC     = 100     // Go's default
-	mostGarbage = 1 << 30 // bytes per cycle, unless that needs less than usualGC
-)
-
-// adaptGC adjusts the collection of garbage to the heap in use, which is large with
-// many connections.
-func adaptGC() {
-	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	for now := rareGC; ; time.Sleep(time.Second) {
-		metrics.Read(live)
-		if live[0].Value.Kind() != metrics.KindUint64 {
-			return
-		}
-		want := int(min(max(mostGarbage*100/max(live[0].Value.Uint64(), 1), usualGC), rareGC))
-		if want < now*9/10 || want > now*11/10 || want == rareGC && now != rareGC {
-			debug.SetGCPercent(want)
-			now = want
-		}
-	}
-}
-
 // join lets other servers in. They need an address of this machine.
 func join(db *store.DB, listen, address string) error {
 	l, err := net.Listen("tcp", listen)
@@ -255,22 +225,4 @@ func join(db *store.DB, listen, address string) error {
 		address = l.Addr().String()
 	}
 	return db.Join(l, address)
-}
-
-// machineMemory returns how much memory there is, or what the control group
-// allows, and 0 if that is not known.
-func machineMemory() int64 {
-	var total int64
-	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		if _, err := fmt.Sscanf(string(b), "MemTotal: %d kB", &total); err != nil {
-			return 0
-		}
-		total *= 1024
-	}
-	if b, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
-		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n > 0 && (total == 0 || n < total) {
-			total = n
-		}
-	}
-	return total
 }

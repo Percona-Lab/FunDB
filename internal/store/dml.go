@@ -39,16 +39,33 @@ func (t *Table) duplicate(ix *Index, row Row) error {
 	return &DuplicateKeyError{Table: t, Index: name, Entry: entry.String()}
 }
 
+// weigh returns what a write counts for the limit of FoundationDB: each key is also in a
+// conflict range, which has it twice, and in the history.
+func weigh(key, value int) int { return 4*key + value }
+
 func (t *Txn) set(k fdb.Key, v []byte) {
 	t.dirty = true
 	t.written += len(k) + len(v)
+	t.weight += weigh(len(k), len(v))
 	t.touched = append(t.touched, k)
 	t.tr.Set(k, v)
+}
+
+// put is set, or clear if v is nil, for a key and a value that never change.
+func (t *Txn) put(k string, v []byte) {
+	t.dirty = true
+	t.written += len(k) + len(v)
+	t.weight += weigh(len(k), len(v))
+	if !t.tr.Detached() {
+		t.touched = append(t.touched, fdb.Bytes(k))
+	}
+	t.tr.Put(k, v)
 }
 
 func (t *Txn) clear(k fdb.Key) {
 	t.dirty = true
 	t.written += len(k)
+	t.weight += weigh(len(k), 0)
 	t.touched = append(t.touched, k)
 	t.tr.Clear(k)
 }
@@ -216,7 +233,7 @@ func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 	} else if o.Locking {
 		// FoundationDB notes this read by itself, which is cheaper than
 		// telling it afterwards.
-		t.relyOn(&span{begin: k, end: after(k), noted: true})
+		t.relyOn(&span{begin: k, noted: true})
 		rows.pending = []pendingRow{{key: k, val: t.tr.Get(k), locked: true}}
 	} else {
 		rows.pending = []pendingRow{{key: k, val: view.Get(k)}}
@@ -334,7 +351,7 @@ func (r *Rows) next() (Row, error) {
 					return nil, err
 				}
 				if r.opts.Skip {
-					r.tx.relyOn(&span{begin: kv.Key, end: after(kv.Key)})
+					r.tx.relyOn(&span{begin: kv.Key})
 				}
 			}
 			return r.decode(kv.Key, kv.Value)
@@ -387,12 +404,12 @@ func (r *Rows) next() (Row, error) {
 			}
 			if err != nil {
 				if !r.opts.Skip {
-					r.tx.relyOn(&span{begin: p.key, end: after(p.key)})
+					r.tx.relyOn(&span{begin: p.key})
 				}
 				return nil, err
 			}
 		}
-		r.tx.relyOn(&span{begin: p.key, end: after(p.key)})
+		r.tx.relyOn(&span{begin: p.key})
 	}
 	v := p.got
 	if p.val != nil {
@@ -431,9 +448,9 @@ func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 type Batch struct {
 	tx      *Txn
 	overlay map[string][]byte // nil value: cleared
-	order   []string
 	changes []rowChange
 	size    int
+	weight  int
 	ends    []originMark
 	ahead   map[string]fdb.FutureByteSlice // reads for Conflicts that are on their way
 }
@@ -441,14 +458,16 @@ type Batch struct {
 // NewBatch returns an empty batch for one statement.
 func (t *Txn) NewBatch() *Batch { return &Batch{tx: t, overlay: map[string][]byte{}} }
 
+// put notes a write. Neither k nor v may change afterwards.
 func (b *Batch) put(k fdb.Key, v []byte) {
-	s := string(k)
+	s := fdb.Text(k)
 	b.size += len(k) + len(v)
-	if _, seen := b.overlay[s]; !seen {
-		b.order = append(b.order, s)
-	}
+	b.weight += weigh(len(k), len(v))
 	b.overlay[s] = v
 }
+
+// packFrom is from how many bytes on a transaction does not keep rows as such.
+const packFrom = 1 << 20
 
 // putRow stores row under key k, or deletes it if row is nil. old is what was
 // stored there, nil if nothing was.
@@ -456,8 +475,12 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 	b.tx.use(tab)
 	var val []byte
 	var parts [][]byte
+	var enc []byte
 	if row != nil {
-		val, parts = storedRow(tab.EncodeRow(row))
+		if enc = tab.EncodeRow(row); cap(enc) > len(enc)*5/4 && b.tx.written+b.size > packFrom {
+			enc = bytes.Clone(enc)
+		}
+		val, parts = storedRow(enc)
 	}
 	b.put(k, val)
 	for i, p := range parts {
@@ -471,7 +494,26 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 	if tab.Rewrite != nil {
 		b.put(b.tx.db.touched(tab, k), newMark())
 	}
-	b.changes = append(b.changes, rowChange{tab, k, row, old, added(old, row)})
+	c := rowChange{table: tab, key: k, row: row, old: old, added: added(old, row)}
+	if b.tx.written+b.size > packFrom {
+		c.row, c.old, c.packed = nil, nil, noRows
+		if !b.tx.split && b.tx.catalog != nil && !b.tx.logs() {
+			if tab.Counting != CountBuilding {
+				c.key, c.count = nil, 1
+				if n := len(b.changes) - 1; n >= 0 && b.changes[n].table == tab && b.changes[n].count > 0 {
+					b.changes[n].added += c.added
+					b.changes[n].count++
+					return
+				}
+			}
+		} else {
+			c.packed = &packedRows{row: enc}
+			if old != nil {
+				c.packed.old = tab.EncodeRow(old)
+			}
+		}
+	}
+	b.changes = append(b.changes, c)
 }
 
 // taken reports whether key k exists, given the pending read of its stored
@@ -506,7 +548,7 @@ func (b *Batch) duplicate(tab *Table, c uniqueCheck, row Row) error {
 }
 
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
-	b.tx.relyOn(&span{begin: k, end: after(k), noted: true})
+	b.tx.relyOn(&span{begin: k, noted: true})
 	b.tx.countRequests(1)
 	return uniqueCheck{ix, k, b.tx.tr.Get(k)}
 }
@@ -665,7 +707,7 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 		if v, ok := b.overlay[string(k)]; ok {
 			return v, nil
 		}
-		b.tx.relyOn(&span{begin: k, end: after(k)})
+		b.tx.relyOn(&span{begin: k})
 		if f := b.ahead[string(k)]; f != nil {
 			return f.Get()
 		}
@@ -734,10 +776,11 @@ func (t *Table) Duplicate(old, row Row) error {
 // Apply moves the collected writes into the transaction.
 func (b *Batch) Apply() {
 	for i := 0; i < len(b.changes); {
-		from := i
-		for i++; i < len(b.changes) && b.changes[i].table == b.changes[from].table; i++ {
+		tab, n := b.changes[i].table, 0
+		for ; i < len(b.changes) && b.changes[i].table == tab; i++ {
+			n += max(b.changes[i].count, 1)
 		}
-		b.tx.db.noteChanges(b.changes[from].table, i-from)
+		b.tx.db.noteChanges(tab, n)
 	}
 	b.tx.tally(b.changes, 1)
 	if b.tx.split {
@@ -747,18 +790,30 @@ func (b *Batch) Apply() {
 		b.tx.origins = append(b.tx.origins, originMark{len(b.tx.changes) + e.changes, e.origin, e.server})
 	}
 	if b.tx.keep || b.tx.catalog == nil || b.tx.logs() {
-		b.tx.changes = append(b.tx.changes, b.changes...)
-	}
-	for _, k := range b.order {
-		if b.tx.keep {
-			b.tx.log = append(b.tx.log, write{fdb.Key(k), b.overlay[k]})
-		}
-		if v := b.overlay[k]; v == nil {
-			b.tx.clear(fdb.Key(k))
+		if len(b.tx.changes) == 0 {
+			b.tx.changes = b.changes
 		} else {
-			b.tx.set(fdb.Key(k), v)
+			b.tx.changes = append(b.tx.changes, b.changes...)
 		}
 	}
+	if b.tx.keep {
+		b.tx.log = slices.Grow(b.tx.log, len(b.overlay))
+		for k, v := range b.overlay {
+			b.tx.log = append(b.tx.log, write{fdb.Bytes(k), v})
+		}
+	}
+	if b.tx.tr.Detached() && b.tx.tr.Take(b.overlay) {
+		b.tx.dirty = true
+		for k, v := range b.overlay {
+			b.tx.written += len(k) + len(v)
+			b.tx.weight += weigh(len(k), len(v))
+		}
+	} else {
+		for k, v := range b.overlay {
+			b.tx.put(k, v)
+		}
+	}
+	b.overlay, b.changes = nil, nil
 }
 
 // Violation describes an inconsistency found by CheckTable.

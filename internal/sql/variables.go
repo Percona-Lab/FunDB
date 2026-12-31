@@ -26,9 +26,10 @@ type Settings struct {
 	// sessions start with them.
 	values sync.Map // string to store.Value
 	locks  tableLocks
-	// Memory is how large the heap may be before statements that need more
-	// fail, 0 for any size.
-	Memory int64
+	// Memory is how much the process may use before statements that need more fail, and
+	// TransactionMemory what the changes of one transaction may need, see
+	// TransactionLimit. 0 is for any amount.
+	Memory, TransactionMemory int64
 	// LoadDirectory has the files for LOAD DATA without LOCAL and of INTO OUTFILE, "" if
 	// there are none.
 	LoadDirectory string
@@ -37,6 +38,9 @@ type Settings struct {
 	Spool, DuckDB string
 	// StorageHosts are the patterns for hosts to which tenants can export.
 	StorageHosts []string
+
+	short, full atomic.Bool  // there is not much memory left, or none
+	looks       atomic.Int64 // how often the guard has looked
 
 	sessions   sessions
 	held       atomic.Int64  // bytes of results that wait, see delivery
@@ -216,6 +220,10 @@ func init() {
 	text("gtid_slave_pos", "")
 	fixed("gtid_executed", str(""))
 	fixed("server_uuid", str(""))
+	for _, n := range []string{memoryLimit, transactionMemory} {
+		fixed(n, store.IntValue(0))
+		sysVars[n].scope, sysVars[n].kind = 'g', 'n'
+	}
 	text("gtid_next", "AUTOMATIC")
 	sysVars["gtid_next"].scope = 's'
 	fixed("gtid_mode", str("ON"))
@@ -226,7 +234,7 @@ func init() {
 	flag(0, longTransactions)
 	count(longHistory, store.DefaultMaxHistory, 1<<20, math.MaxInt64)
 	flag(0, largeTransactions)
-	count(largeSize, store.DefaultMaxLarge, 1<<20, math.MaxInt64)
+	count(largeSize, 0, 0, math.MaxInt64)
 	for _, n := range []string{longTransactions, longHistory, largeTransactions, largeSize} {
 		sysVars[n].scope = 'g'
 	}
@@ -353,6 +361,10 @@ func (s *Session) systemVar(name string, global bool) (store.Value, error) {
 	case "gtid_slave_pos":
 		text, err := s.mariaPosition()
 		return store.StringValue(text), err
+	case memoryLimit:
+		return store.IntValue(s.global.Memory), nil
+	case transactionMemory:
+		return store.IntValue(s.global.TransactionLimit()), nil
 	case "server_uuid", "server_id":
 		id, number, err := s.db.Identity()
 		if name == "server_uuid" || err != nil {

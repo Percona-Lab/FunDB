@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,8 @@ type Past struct {
 	writes  map[string][]byte // by the transaction, nil: removed
 	sorted  []string          // their keys, nil if not up to date
 	over    bool
+	begun   time.Time
+	alone   atomic.Bool // see Detach
 }
 
 // stage is a transaction that reads for one of the past.
@@ -137,7 +140,7 @@ func (t Transaction) KeepVersion(p *Past) {
 		t.past = nil
 	}
 	if p != nil {
-		p.of = t.transaction
+		p.of, p.begun = t.transaction, time.Now()
 		t.past = p
 	}
 }
@@ -170,13 +173,60 @@ func passed(err error) bool {
 	return gone(err) || ok && e.Code == errCancelled
 }
 
+// Detach has a transaction that can last know its writes by itself. FoundationDB's client,
+// which would need several times their size, has nothing to do with it any more, so it can
+// neither commit nor notice conflicts. It goes on to read its version.
+func (t Transaction) Detach() error {
+	p := t.past
+	if p.alone.Load() {
+		return nil
+	}
+	v, err := p.Version()
+	if err != nil {
+		return err
+	}
+	t.side.Lock()
+	t.version, t.versioned = v, true
+	t.side.Unlock()
+	p.alone.Store(true)
+	t.end()
+	return nil
+}
+
+// Detached tells whether that has happened.
+func (t Transaction) Detached() bool { return t.past != nil && t.past.alone.Load() }
+
+// detached is Detached.
+func (t *transaction) detached() bool { return t.past != nil && t.past.alone.Load() }
+
+// own returns what the transaction has written to a key.
+func (p *Past) own(key Key) (v []byte, ok bool) {
+	p.mu.Lock()
+	v, ok = p.writes[string(key)]
+	p.mu.Unlock()
+	return v, ok
+}
+
+// Take makes writes those of a detached transaction, if it does not have any yet. Nobody
+// may change them afterwards.
+func (t Transaction) Take(writes map[string][]byte) bool {
+	p := t.past
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.writes) > 0 || len(t.over) > 0 {
+		return false
+	}
+	p.writes, p.sorted = writes, nil
+	return true
+}
+
 // note keeps a write of the transaction, to see it later.
-func (p *Past) note(k Key, v []byte) {
+func (p *Past) note(k string, v []byte) {
 	p.mu.Lock()
 	if p.writes == nil {
 		p.writes = map[string][]byte{}
 	}
-	p.writes[string(k)] = v
+	p.writes[k] = v
 	p.sorted = nil
 	p.mu.Unlock()
 }
@@ -201,7 +251,7 @@ func (p *Past) end() {
 func (p *Past) turned() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.stage != nil || EarlyPast
+	return p.stage != nil || EarlyPast || p.alone.Load()
 }
 
 // now returns a stage that is not too old. bad is one that was.
@@ -318,25 +368,20 @@ func (p *Past) get(t *transaction, key Key, how manner) FutureByteSlice {
 	var err error
 	if !p.turned() {
 		direct = t.read(key, how)
+	} else if v, own := p.own(key); own {
+		return computed(func() ([]byte, error) { return v, nil })
+	} else if !EarlyPast && p.alone.Load() && time.Since(p.begun) < Freshness {
+		direct = t.read(key, once)
 	} else {
-		p.mu.Lock()
-		v, own := p.writes[string(key)]
-		p.mu.Unlock()
-		if own {
-			return computed(func() ([]byte, error) { return v, nil })
-		}
 		old, err = p.ask(key, how, nil)
 	}
 	return computed(func() ([]byte, error) {
 		if direct != nil {
 			v, e := direct.Get()
-			if !gone(e) {
+			if !gone(e) && !(passed(e) && p.alone.Load()) {
 				return v, e
 			}
-			p.mu.Lock()
-			v, own := p.writes[string(key)]
-			p.mu.Unlock()
-			if own {
+			if v, own := p.own(key); own {
 				return v, nil
 			}
 			old, err = p.ask(key, how, nil)

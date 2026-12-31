@@ -64,7 +64,7 @@ func (t *Txn) tally(changes []rowChange, sign int64) {
 		if c.table.Counting == Counted {
 			n.rows += sign * int64(c.added)
 		} else {
-			n.single = append(n.single, rowChange{table: c.table, key: c.key, added: int8(sign) * c.added})
+			n.single = append(n.single, rowChange{table: c.table, key: c.key, added: int(sign) * c.added})
 		}
 	}
 }
@@ -244,7 +244,7 @@ func (d *DB) Uncount(schema, name string) error {
 var errCounted = errors.New("the rows are counted already")
 
 // added tells whether a write adds a row (1), removes one (-1) or neither.
-func added(old, row Row) int8 {
+func added(old, row Row) int {
 	switch {
 	case old == nil && row != nil:
 		return 1

@@ -314,7 +314,9 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 		distinct := slices.ContainsFunc(steps, func(m member) bool { return m.op == ast.Union })
 		fresh := all.rows
 		if distinct {
-			fresh = distinctRows(fresh, seen)
+			if fresh, err = distinctRows(x, fresh, seen); err != nil {
+				return nil, err
+			}
 		}
 		limit := "cte_max_recursion_depth"
 		if x.session.maria() {
@@ -346,7 +348,9 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 				}
 			}
 			if fresh = next.rows; distinct {
-				fresh = distinctRows(fresh, seen)
+				if fresh, err = distinctRows(x, fresh, seen); err != nil {
+					return nil, err
+				}
 			}
 			if round >= depth && len(fresh) > 0 && x.session.maria() {
 				x.warn("Warning", 1931, "Query execution was interrupted. The query exceeded max_recursive_iterations = "+itoa(int(depth))+". The query result may be incomplete")

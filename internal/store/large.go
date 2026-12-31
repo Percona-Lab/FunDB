@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -39,9 +40,6 @@ import (
 // If the server ends before 4, nothing has happened, and otherwise the Caretaker of any
 // server goes on with 5.
 
-// DefaultMaxLarge is how large transactions may be, in bytes.
-const DefaultMaxLarge = 1 << 30
-
 // largest is the limit of FoundationDB for one transaction.
 const largest = 10_000_000
 
@@ -69,6 +67,8 @@ type TooLarge struct {
 	Bytes int64
 	Limit int64  // 0 if it is that of FoundationDB
 	Why   string // why it must not be larger, if there is a reason
+	// Memory tells that both are about the memory that the changes need.
+	Memory bool
 }
 
 func (e *TooLarge) Error() string { return "transaction is too large" }
@@ -235,31 +235,40 @@ func (t *Txn) limitLarge() int64 {
 	if c == nil || !t.long || !c.long.On || !c.long.Large || t.db.IsBranch() {
 		return 0
 	}
-	return cmp.Or(c.long.MaxLarge, DefaultMaxLarge)
+	return cmp.Or(c.long.MaxLarge, math.MaxInt64)
 }
 
 // heavy tells whether t is certain to be too large for FoundationDB, or nearly so, if
 // there is another way.
 func (t *Txn) heavy() bool {
-	if t.written < largest/10 || t.limitLarge() == 0 {
-		return false
+	if t.tr.Detached() {
+		return true
 	}
-	// Each key also counts in conflict ranges, which have it twice, and for the history.
-	n := t.written
-	for _, k := range t.touched {
-		n += 3 * len(k)
-	}
-	return n > largest*2/3
+	return t.weight > largest*2/3 && t.limitLarge() > 0
 }
 
 // Full fails if the transaction is larger than it may be with what the batch has. If
 // that is up to FoundationDB, it is not known before the commit.
 func (b *Batch) Full() error {
+	size := int64(b.tx.written + b.size)
+	if b.tx.weight+b.weight <= largest {
+		return nil
+	}
 	most := b.tx.limitLarge()
-	if size := int64(b.tx.written + b.size); most > 0 && size > most {
+	if most > 0 && size > most {
 		return &TooLarge{Bytes: size, Limit: most}
 	}
+	if most > 0 && b.tx.Lasts() {
+		return b.tx.tr.Detach()
+	}
 	return nil
+}
+
+// Footprint estimates how much memory the changes of the transaction need with those that
+// the batch has.
+func (b *Batch) Footprint() int64 {
+	const each = 250 // to find a key, to know what the transaction relies on, and for locks
+	return int64(b.tx.written + b.size + each*(len(b.tx.log)+len(b.overlay)))
 }
 
 // Size returns how many bytes of keys and values the batch has.
@@ -346,22 +355,13 @@ func (l *large) prepare(c *Catalog) error {
 			return fail("the rows of table " + n.table.Name + " are being counted")
 		}
 	}
-	order := make([]int, len(t.log))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(a, b int) int {
-		if x := bytes.Compare(t.log[a].key, t.log[b].key); x != 0 {
-			return x
-		}
-		return a - b
-	})
+	// The log is not needed as it was: whatever happens, the transaction is over.
+	inOrder(t.log)
 	base := len(t.db.ks.key())
 	written := map[int64]bool{}
-	size := 0
-	for i, at := range order {
-		w := t.log[at]
-		if i+1 < len(order) && bytes.Equal(t.log[order[i+1]].key, w.key) {
+	size, kept := 0, t.log[:0]
+	for i, w := range t.log {
+		if i+1 < len(t.log) && bytes.Equal(t.log[i+1].key, w.key) {
 			continue
 		}
 		p, ok := ofRows(w.key[base:])
@@ -371,9 +371,10 @@ func (l *large) prepare(c *Catalog) error {
 			continue
 		}
 		written[p.table] = true
-		l.writes = append(l.writes, w)
+		kept = append(kept, w)
 		l.bytes += int64(len(w.key) + len(w.val))
 	}
+	l.writes, t.log = kept, nil
 	if size > largest/2 {
 		return fail("temporary tables are limited to that in one transaction")
 	}
@@ -388,6 +389,35 @@ func (l *large) prepare(c *Catalog) error {
 		l.entry.Tables = append(l.entry.Tables, pendingTable{tab.ID, tab.Schema, tab.Name, written[tab.ID]})
 	}
 	return l.relies.divide(t.reads, l.writes)
+}
+
+// inOrder sorts writes by key and otherwise keeps the order. It needs little memory.
+func inOrder(list []write) {
+	order := make([]int32, len(list))
+	for i := range order {
+		order[i] = int32(i)
+	}
+	slices.SortFunc(order, func(a, b int32) int {
+		if x := bytes.Compare(list[a].key, list[b].key); x != 0 {
+			return x
+		}
+		return int(a - b)
+	})
+	for i := range list { // along each circle of the permutation
+		if order[i] < 0 {
+			continue
+		}
+		first, at := list[i], i
+		for {
+			from := int(order[at])
+			order[at] = -1
+			if from == i {
+				list[at] = first
+				break
+			}
+			list[at], at = list[from], from
+		}
+	}
 }
 
 func (t *Txn) stopped() error {
@@ -405,7 +435,7 @@ func (l *large) run() error {
 	if err != nil {
 		return err
 	}
-	begin, times := time.Now(), []any{"rows", len(l.t.changes), "bytes", l.bytes}
+	begin, times := time.Now(), []any{"keys", len(l.writes), "bytes", l.bytes}
 	phase := func(name string) {
 		times = append(times, name, time.Since(begin).Round(time.Millisecond))
 		begin = time.Now()

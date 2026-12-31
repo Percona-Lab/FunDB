@@ -46,7 +46,7 @@ func (t Transaction) Wipe(key Key) { t.wipe(key) }
 func (t *transaction) wipe(key Key) {
 	if _, at := t.overOf(key); at != nil {
 		if t.past != nil {
-			t.past.note(at, nil)
+			t.past.note(string(at), nil)
 		}
 		t.clear(at)
 	}

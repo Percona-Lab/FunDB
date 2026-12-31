@@ -83,6 +83,10 @@ type env struct {
 	// stack has the arguments of the functions being evaluated, one after the
 	// other, so that these do not need memory for every row.
 	stack []store.Value
+	// awaited tells whether others wait for the piece of work that this belongs to, and
+	// passing is what its last long value takes of the memory for these.
+	awaited func() bool
+	passing int64
 }
 
 // expr is a compiled expression.
@@ -612,6 +616,15 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 			e.stack = e.stack[:base]
 			return e.tooLong(out.called), nil
 		}
+		if len(e.stack) > base {
+			size = max(size, resultSize(out.called, e.stack[base:]))
+		}
+		if round && size >= longValue && size <= 4*MaxAllowedPacket {
+			if err := e.pass(size); err != nil {
+				e.stack = e.stack[:base]
+				return store.Value{}, err
+			}
+		}
 		v, err := f(e, e.stack[base:len(e.stack):len(e.stack)])
 		e.stack = e.stack[:base]
 		if err == errDivision {
@@ -619,6 +632,9 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 		}
 		if len(v.S) > MaxAllowedPacket && round {
 			return e.tooLong(out.called), err
+		}
+		if len(v.S) >= longValue && err == nil {
+			err = e.pass(len(v.S))
 		}
 		if v.K == store.String {
 			if t.kind == store.Bytes {
@@ -630,6 +646,29 @@ func applyIn(t typ, strict bool, args []*expr, f func(*env, []store.Value) (stor
 		return v, err
 	}
 	return out
+}
+
+// resultSize returns about how long the result of a function gets whose arguments do not
+// have to be long for that, else 0.
+func resultSize(name string, args []store.Value) int {
+	var times store.Value
+	each := 1
+	switch name {
+	case "repeat":
+		times, each = args[len(args)-1], len(args[0].S)
+	case "space":
+		times = args[0]
+	case "lpad", "rpad":
+		if len(args) > 1 {
+			times = args[1]
+		}
+	default:
+		return 0
+	}
+	if n := whole(times); n > 0 && n <= MaxAllowedPacket && each <= MaxAllowedPacket {
+		return int(min(n*int64(each), 4*MaxAllowedPacket+1))
+	}
+	return 0
 }
 
 var errDivision = mysql.NewError(1365, "Division by 0")

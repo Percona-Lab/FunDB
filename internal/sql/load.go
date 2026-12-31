@@ -848,6 +848,9 @@ func (p *loadPlan) collect(x *execution, n *insertion) error {
 				}
 			}
 		}
+		if err := n.ready(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

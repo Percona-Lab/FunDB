@@ -1,8 +1,8 @@
 package sql
 
 import (
-	"cmp"
 	"errors"
+	"strconv"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
@@ -29,7 +29,7 @@ func (s *Session) longSetting(name string) (store.Value, error) {
 	case largeTransactions:
 		return boolean(l.Large), nil
 	case largeSize:
-		return store.IntValue(cmp.Or(l.MaxLarge, store.DefaultMaxLarge)), nil
+		return store.IntValue(l.MaxLarge), nil
 	}
 	return boolean(l.On), nil
 }
@@ -82,7 +82,9 @@ func tooManyChanges(err error) error {
 	text := "Transaction exceeds FoundationDB's 10 MB limit and was rolled back; see " + largeTransactions
 	var e *store.TooLarge
 	if errors.As(err, &e) {
-		if text = "Transaction exceeds " + largeSize + " and was rolled back"; e.Why != "" {
+		if text = "Transaction exceeds " + largeSize + " and was rolled back"; e.Memory {
+			text = "Transaction needs more than the " + strconv.FormatInt(e.Limit, 10) + " bytes of memory that one may use on this server, and was rolled back"
+		} else if e.Why != "" {
 			text = "Transaction exceeds FoundationDB's 10 MB limit and was rolled back; it cannot be larger because " + e.Why
 		}
 	}

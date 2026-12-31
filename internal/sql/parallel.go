@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"runtime"
@@ -149,12 +148,23 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	level := 0
 	for ; level < len(r.order) && (level == 0 || len(batch) < fewestRows); level++ {
 		var next [][]store.Row
+		held := 0
 		one := r.fork(nil, 0)
 		one.last = level
 		err := one.batches(level, batch, func() error {
+			row := one.env.rows[r.order[level]]
 			next = append(next, slices.Clone(one.env.rows))
-			return x.keepJoined(nil)
+			if held += rowBytes(row); x.stream && held > int(x.session.global.share(16)) {
+				return errStop
+			}
+			return x.keep(row)
 		})
+		if err == errStop { // too many to have them all, so there are fewer pieces
+			if len(batch) < 2 {
+				return nil, false, nil
+			}
+			break
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -287,12 +297,14 @@ func (r *running) check() error {
 }
 
 // each runs work for n pieces on all cores and passes the results to merge in
-// the order of the pieces. It does not run far ahead of merge.
-func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T, error), merge func(int, T) error) (err error) {
+// the order of the pieces. It does not run far ahead of merge. A piece can also hand over
+// parts of its result with give, which waits until merge has taken the one before.
+func each[T any](x *execution, n int, stopped *atomic.Bool, work func(p share[T]) (T, error), merge func(int, T) error) (err error) {
 	type result struct {
 		val   T
 		err   error
 		crash string
+		more  bool
 	}
 	results := make([]chan result, n)
 	for i := range results {
@@ -303,15 +315,35 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 		ahead = workers()
 	}
 	slots := make(chan struct{}, ahead) // pieces started and not merged
-	var next atomic.Int64
+	var next, merging atomic.Int64
+	quit := make(chan struct{}) // closed when nobody takes results any more
 	var wg sync.WaitGroup
-	one := func(i int) (res result) {
+	one := func(w, i int) (res result) {
 		defer func() {
 			if p := recover(); p != nil {
 				res.crash = fmt.Sprintf("%v\n%s", p, debug.Stack())
 			}
 		}()
-		res.val, res.err = work(i)
+		res.val, res.err = work(share[T]{at: i, awaited: func() bool { return int(merging.Load()) == i }, give: func(v T) error {
+			r := result{val: v, more: true}
+			select {
+			case results[i] <- r:
+				return nil
+			default:
+			}
+			// Others can have the core. Nobody waits to get one back, as merge may be
+			// about to wait for this piece.
+			if w > 0 {
+				x.session.global.leave()
+				defer processors.used.Add(1)
+			}
+			select {
+			case results[i] <- r:
+				return nil
+			case <-quit:
+				return errStop
+			}
+		}})
 		return res
 	}
 	s := x.session
@@ -338,7 +370,10 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 				i := int(next.Add(1)) - 1
 				more := i < n && !stopped.Load()
 				if more {
-					results[i] <- one(i)
+					select {
+					case results[i] <- one(w, i):
+					case <-quit:
+					}
 				} else {
 					<-slots
 				}
@@ -353,10 +388,13 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 	}
 	crash := ""
 	for i := range n {
-		res := <-results[i]
-		if crash = res.crash; crash == "" {
-			if err = res.err; err == nil {
-				err = merge(i, res.val)
+		merging.Store(int64(i))
+		for more := true; more && err == nil && crash == ""; {
+			res := <-results[i]
+			if more, crash = res.more, res.crash; crash == "" {
+				if err = res.err; err == nil {
+					err = merge(i, res.val)
+				}
 			}
 		}
 		if <-slots; err != nil || crash != "" {
@@ -364,6 +402,7 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 		}
 	}
 	stopped.Store(true)
+	close(quit)
 	wg.Wait()
 	if crash != "" {
 		panic(crash)
@@ -371,23 +410,28 @@ func each[T any](x *execution, n int, stopped *atomic.Bool, work func(i int) (T,
 	return err
 }
 
+// share is what each passes to the work for a piece.
+type share[T any] struct {
+	at      int
+	give    func(T) error
+	awaited func() bool // whether merge waits for this piece
+}
+
 // rowsAtOnce computes the rows of a block that does not group them.
 func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 	r.stopped = &atomic.Bool{}
 	ordered := r.orderBy != nil && !(r.sorted && r.full)
 	most := math.MaxInt // rows of a piece that can be part of the result
-	if ordered && !r.calc && !r.distinct && r.windows == nil && out.limit < 1<<20 && out.offset < 1<<20 {
-		most = int(out.limit + out.offset)
+	if ordered && !r.distinct && r.windows == nil {
+		most = out.most()
 	}
-	return each(r.env.execution, len(pieces), r.stopped, func(i int) ([]keptRow, error) {
-		c := r.fork(&pieces[i], i)
+	return each(r.env.execution, len(pieces), r.stopped, func(p share[[]keptRow]) ([]keptRow, error) {
+		c := r.fork(&pieces[p.at], p.at)
+		c.env.awaited = p.awaited
+		defer c.env.passed()
 		mine := &sink{running: c}
 		stream, held := c.env.stream && c.windows == nil, 0
-		sorted := func() []keptRow {
-			slices.SortStableFunc(mine.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
-			mine.kept = mine.kept[:min(len(mine.kept), most)]
-			return mine.kept
-		}
+		portion := int(c.env.streamPiece())
 		err := c.scan(func() error {
 			if c.having != nil {
 				if v, err := c.having.eval(c.env); err != nil || v.IsNull() || !truth(v) {
@@ -413,27 +457,34 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 				}
 				if stream { // the rows of other pieces are gone soon
 					mine.kept = append(mine.kept, k)
-					if held += rowBytes(k.vals); held >= memoryStep {
-						held = 0
-						return c.env.grow(memoryStep)
+					if held += rowBytes(k.vals); held < portion {
+						return nil
 					}
-					return nil
-				}
-				if err := c.env.keep(k.vals); err != nil {
-					return err
+					err := c.env.grow(held)
+					if held = 0; err != nil || ordered {
+						return err
+					}
+					rows := mine.kept
+					mine.kept = nil
+					c.env.passed()
+					return p.give(rows)
 				}
 			}
-			if mine.kept = append(mine.kept, k); most < math.MaxInt/2 && len(mine.kept) >= 2*most+1000 {
-				sorted()
-			}
-			return c.env.keepJoined(k.rows)
+			return mine.keepFirst(k, most)
 		})
+		if err == nil && held > 0 {
+			err = c.env.grow(held)
+		}
 		if err != nil || !ordered {
 			return mine.kept, err
 		}
-		return sorted(), nil
+		mine.sort(most)
+		return mine.kept, nil
 	}, func(_ int, rows []keptRow) error {
-		for _, k := range rows {
+		for i, k := range rows {
+			if rows[i] = (keptRow{}); r.env.stream && r.windows == nil {
+				r.env.release(rowBytes(k.vals))
+			}
 			r.env.rows = k.rows
 			if r.windows != nil {
 				out.waiting = append(out.waiting, windowRow{rows: k.rows})
@@ -451,8 +502,10 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 // groupsAtOnce aggregates each piece and then puts the groups together.
 func (r *running) groupsAtOnce(pieces []piece, all *grouping) error {
 	r.stopped = &atomic.Bool{}
-	return each(r.env.execution, len(pieces), r.stopped, func(i int) (*grouping, error) {
-		c := r.fork(&pieces[i], i)
+	return each(r.env.execution, len(pieces), r.stopped, func(p share[*grouping]) (*grouping, error) {
+		c := r.fork(&pieces[p.at], p.at)
+		c.env.awaited = p.awaited
+		defer c.env.passed()
 		g := newGrouping(c)
 		return g, c.scan(g.add)
 	}, func(_ int, part *grouping) error {
@@ -633,9 +686,11 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 		}
 	}
 	if len(o.parts) > 1 {
-		return each(r.env.execution, len(o.parts), &atomic.Bool{}, func(i int) (list []hashedRow, err error) {
-			c := r.fork(nil, i)
-			err = read(src.reader(c, o.path, o.parts[i], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
+		return each(r.env.execution, len(o.parts), &atomic.Bool{}, func(p share[[]hashedRow]) (list []hashedRow, err error) {
+			c := r.fork(nil, p.at)
+			c.env.awaited = p.awaited
+			defer c.env.passed()
+			err = read(src.reader(c, o.path, o.parts[p.at], nil, false, false), c, func(h hashedRow) { list = append(list, h) })
 			return list, err
 		}, func(_ int, list []hashedRow) error {
 			for _, h := range list {

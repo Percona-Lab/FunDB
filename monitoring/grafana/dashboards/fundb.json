@@ -2124,7 +2124,7 @@
       "type": "timeseries",
       "id": 25,
       "title": "Memory",
-      "description": "Of FunDB's processes.",
+      "description": "What each server uses, as a share of what it may use (-memory). Near 100% statements wait for each other, and those that need most fail.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2142,7 +2142,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "process_resident_memory_bytes{instance=~\"$server\",cluster=~\"$cluster\"} and on (instance) fundb_info{instance=~\"$server\",cluster=~\"$cluster\"}",
+          "expr": "fundb_memory_used_bytes{instance=~\"$server\",cluster=~\"$cluster\"} / (fundb_memory_limit_bytes{instance=~\"$server\",cluster=~\"$cluster\"} > 0)",
           "legendFormat": "{{instance}}",
           "range": true,
           "editorMode": "code"
@@ -2150,7 +2150,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "percentunit",
           "color": {
             "mode": "palette-classic"
           },

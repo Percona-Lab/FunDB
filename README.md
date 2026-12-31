@@ -58,6 +58,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * [Exports](docs/operations.md#exporting-data) of tables and query results with `SELECT ... INTO OUTFILE`, to files or directly to S3 storage: text as in MySQL, CSV, compressed or not, Parquet and DuckDB
 * [Long transactions](docs/operations.md#long-transactions), if you turn them on: reports, dumps and transactions that take longer than FoundationDB's 5 seconds
 * [Large transactions](docs/operations.md#large-transactions), if you turn them on: more changes than FoundationDB's 10 MB, which still appear all at once or not at all
+* [Memory limits](docs/operations.md#memory): a server sets its own from the memory of the machine or container. When it runs short, single statements wait or fail, and the server goes on. Results of any size are sent while they are read
 * [Monitoring](docs/operations.md#monitoring): metrics for Prometheus, statistics per statement, table and index in
   `performance_schema`, a log of slow statements, who waits for whose lock, `SHOW STATUS`; and a
   [Grafana dashboard](docs/operations.md#dashboard-for-grafana) for FunDB and the FoundationDB cluster below it

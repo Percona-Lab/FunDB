@@ -36,7 +36,7 @@ type Long struct {
 	// MaxHistory is how many bytes are kept at most, whoever may need them.
 	MaxHistory int64 `json:"max_history,omitempty"`
 	// Large allows transactions with more than 10 MB of changes, see large.go, and MaxLarge
-	// limits them, 0 stands for DefaultMaxLarge.
+	// limits them if it is not 0.
 	Large    bool  `json:"large,omitempty"`
 	MaxLarge int64 `json:"max_large,omitempty"`
 }
@@ -169,7 +169,7 @@ func (t *Txn) Lasts() bool { return t.long && t.tr.Kept() }
 
 // aged tells whether the transaction is about to become too old to commit.
 func (t *Txn) aged() bool {
-	return t.Lasts() && (fdb.EarlyPast || time.Since(t.begun) > fdb.Freshness)
+	return t.Lasts() && (fdb.EarlyPast || t.tr.Detached() || time.Since(t.begun) > fdb.Freshness)
 }
 
 // checkPast fails unless tr can read with the history what there was at a version. It

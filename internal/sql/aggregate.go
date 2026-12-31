@@ -293,6 +293,8 @@ type total struct {
 	// ordered has the keys of seen in the order of the rows.
 	ordered []string
 	parts   []part // GROUP_CONCAT
+	size    int    // of parts, and after how much to look which are needed
+	enough  int
 	bits    uint64
 	bytes   []byte
 	mean    float64
@@ -394,7 +396,19 @@ func (t *total) take(a *aggregate, v store.Value, e *env) (err error) {
 			}
 			key = appendWeight(key, o.coerce(k), o.desc)
 		}
-		t.parts = append(t.parts, part{string(key), v.String()})
+		p := part{string(key), v.String()}
+		if e != nil {
+			err = e.grow(len(p.key) + len(p.text) + 32)
+		}
+		if t.parts = append(t.parts, p); a.limited || e == nil {
+			break
+		}
+		if t.size += len(p.key) + len(p.text) + 32; t.size > t.enough {
+			before := t.size
+			t.trim(a, e.session.concatLimit())
+			t.enough = 2*t.size + 4096
+			e.release(before - t.size)
+		}
 	case aggMin, aggMax:
 		op := opcode.LT
 		if a.kind == aggMax {
@@ -406,9 +420,40 @@ func (t *total) take(a *aggregate, v store.Value, e *env) (err error) {
 				return err
 			}
 		}
+		if n := len(v.S) - len(t.best.S); n > 0 && e != nil {
+			err = e.grow(n)
+		}
 		t.best = v
 	}
 	return err
+}
+
+// inOrder sorts what GROUP_CONCAT has.
+func (t *total) inOrder(a *aggregate) {
+	if len(a.order) > 0 {
+		slices.Reverse(t.parts) // MySQL lists equal ones in this order
+	}
+	slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
+}
+
+// trim forgets what GROUP_CONCAT would cut off anyway.
+func (t *total) trim(a *aggregate, limit int) {
+	t.inOrder(a)
+	n, length := 0, 0
+	for t.size = 0; n < len(t.parts) && length <= limit; n++ {
+		p := t.parts[n]
+		length += len(p.text) + len(a.separator)
+		t.size += len(p.key) + len(p.text) + 32
+	}
+	if n < len(t.parts) { // one more, so that it is noticed that something is cut
+		p := t.parts[n]
+		t.size += len(p.key) + len(p.text) + 32
+		n++
+	}
+	clear(t.parts[n:])
+	if t.parts = t.parts[:n]; len(a.order) > 0 {
+		slices.Reverse(t.parts) // as if they had come like that
+	}
 }
 
 func (t *total) addBytes(a *aggregate, b []byte) error {
@@ -448,9 +493,12 @@ func (t *total) addJSON(a *aggregate, e *env, v store.Value) error {
 	if err != nil {
 		return err
 	}
+	if err := e.grow(2 * (len(v.S) + len(last.S) + 64)); err != nil { // once more as text
+		return err
+	}
 	if t.count++; a.kind == aggJSONObject {
 		o, _ := t.json.(jsonObject)
-		t.json = o.with(v.String(), item)
+		t.json = append(o, jsonMember{v.String(), item, len(o)}) // see gathered
 		return nil
 	}
 	list, _ := t.json.([]any)
@@ -499,13 +547,10 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 	case aggJSONArray:
 		return (&jsonCall{env: &env{execution: x}}).value(slices.Clone(t.json.([]any)))
 	case aggJSONObject:
-		return (&jsonCall{env: &env{execution: x}}).value(t.json)
+		return (&jsonCall{env: &env{execution: x}}).value(gathered(slices.Clone(t.json.(jsonObject))))
 	case aggConcat:
 		limit := x.session.concatLimit()
-		if len(a.order) > 0 {
-			slices.Reverse(t.parts) // MySQL lists equal ones in this order
-		}
-		slices.SortStableFunc(t.parts, func(x, y part) int { return strings.Compare(x.key, y.key) })
+		t.inOrder(a)
 		if a.limited {
 			t.parts = t.parts[min(a.offset, uint64(len(t.parts))):]
 			t.parts = t.parts[:min(a.count, uint64(len(t.parts)))]

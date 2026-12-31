@@ -88,9 +88,9 @@ journalctl -u fundb -n 200        # "panic", "slow statement", "replication is i
 | Error | Do |
 |---|---|
 | 1180, "Lost contact during COMMIT" | the change may be there or not: read, then decide |
-| 1197, 10 MB limit | portions by primary key; for loading `SET fundb_bulk_load = ON`; `fundb_large_transactions = ON` if it has to be one transaction. The text says so if that is not possible here, for example because of a `FULLTEXT` index |
+| 1197, 10 MB limit | portions by primary key; for loading `SET fundb_bulk_load = ON`; `fundb_large_transactions = ON` if it has to be one transaction. The text says so if that is not possible here, for example for a temporary table |
 | 1412, definition has changed | somebody altered the table during the transaction: repeat it |
-| 3170, memory | fewer rows, an index that gives the order, or a larger `-memory` |
+| 3170, 1041 or 1197 with "memory" | the server is at its limit: fewer rows, an index that gives the order, smaller transactions, or a larger `-memory`. `SHOW GLOBAL STATUS LIKE 'Fundb_memory%'` |
 | 1235, "doesn't yet support" | FunDB lacks it; look for another way in `docs/compatibility.md` |
 | 2061, "requires secure connection" | TLS, or `--get-server-public-key` for the client |
 | "Internal error; see the server log" | a bug: report the stack from the log at https://github.com/Percona-Lab/FunDB/issues, without data or passwords |

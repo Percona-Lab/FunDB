@@ -51,7 +51,7 @@ def in_transaction(conn, work, attempts=8):
 | 1205, lock wait timeout | only the statement failed; roll back and repeat, or report it |
 | 1180, "Lost contact during COMMIT" | **it may have been applied.** Look first, or make the transaction safe to repeat: a unique key with an id that the client has chosen |
 | broken connection | connect again; the open transaction is gone. The same doubt as with 1180 if it broke during `COMMIT` |
-| 1197 | more than 10 MB, or more than `fundb_large_transactions_max_size`; use portions |
+| 1197 | more than 10 MB, or, with large transactions, more than memory allows; use portions |
 | 1235 | FunDB lacks this |
 
 A single statement with autocommit repeats itself, so `UPDATE t SET n = n + 1 WHERE id = 5` alone needs no such code.

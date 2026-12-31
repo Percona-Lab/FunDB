@@ -302,6 +302,13 @@ func (t *Txn) logChanges(c *Catalog, item *LogItem, changes []rowChange, bounds 
 	r := rowsBuilder{minimal: c.Binlog.Minimal}
 	for i := range changes {
 		ch := &changes[i]
+		if ch.packed != nil {
+			x, err := ch.unpacked()
+			if err != nil {
+				return err
+			}
+			ch = &x
+		}
 		tab := ch.table
 		if tab.Temporary || tab.LogCopy == LogWaiting {
 			continue

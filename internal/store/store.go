@@ -227,6 +227,7 @@ type Txn struct {
 	layers  *fdb.Layers // for as long as the transaction lasts
 	dirty   bool
 	written int       // bytes of keys and values
+	weight  int       // about what that is for FoundationDB, see weigh
 	touched []fdb.Key // for remember
 	started time.Time
 	begun   time.Time // tr
@@ -362,7 +363,7 @@ func (e *engine) versionTime() time.Duration {
 // start requests the metadata version. It is a snapshot read, so that DDL does
 // not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
-	t.catalog, t.dirty, t.written, t.started = nil, false, 0, time.Now()
+	t.catalog, t.dirty, t.written, t.weight, t.started = nil, false, 0, 0, time.Now()
 	t.begun = t.started
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
@@ -526,6 +527,14 @@ func (t *Txn) Close() {
 // Retry waits as FoundationDB advises after err and restarts the transaction.
 // It returns an error if err is not retryable.
 func (t *Txn) Retry(err fdb.Error) error {
+	if t.tr.Detached() { // FoundationDB cannot start it over
+		tr, e := t.handle.CreateTransaction()
+		if e != nil {
+			return e
+		}
+		t.tr.Cancel()
+		t.tr = tr
+	}
 	if t.held.victim {
 		t.unlock(0)
 	}

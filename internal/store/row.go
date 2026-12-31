@@ -88,6 +88,24 @@ func storedRow(enc []byte) (val []byte, parts [][]byte) {
 	return binary.AppendUvarint([]byte{bigFormat}, uint64(len(enc))), slices.Collect(slices.Chunk(enc, partSize))
 }
 
+// assembled returns the encoding of a row of which val is stored at its key, and the parts
+// are in written if there are any.
+func (t *Table) assembled(key fdb.Key, val []byte, written map[string][]byte) ([]byte, error) {
+	if len(val) == 0 || val[0] != bigFormat {
+		return val, nil
+	}
+	size, _ := binary.Uvarint(val[1:])
+	enc := make([]byte, 0, size)
+	for n := 0; uint64(len(enc)) < size; n++ {
+		part := written[string(t.partKey(key, n))]
+		if len(part) == 0 {
+			return nil, errCorruptRow
+		}
+		enc = append(enc, part...)
+	}
+	return enc, nil
+}
+
 func (t *Table) partKey(rowKey fdb.Key, n int) fdb.Key {
 	return appendKey(appendKey(t.bigPrefix, rowKey[len(t.rowPrefix):]...), tuple.Tuple{n}.Pack()...)
 }

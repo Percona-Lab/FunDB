@@ -22,7 +22,12 @@ type changer struct {
 	kids    []store.Child
 	catalog *store.Catalog
 	size    int // of b, as of the last look
+	// found are the parents of rows that the statement has inserted, by foreign key.
+	found []map[string]bool
 }
+
+// maxFound is how many parents a statement remembers.
+const maxFound = 10000
 
 func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 	c := &changer{x: x, b: b, t: t}
@@ -87,7 +92,10 @@ func (s *Session) trigger(t *store.Table, g *store.Trigger) (*spProgram, error) 
 func (c *changer) full() error {
 	n := c.b.Size() - c.size
 	if c.size += n; n > 0 {
-		if err := c.x.grow(4 * n); err != nil { // here, for later statements, and in the client
+		if err := c.x.changed(c.b); err != nil {
+			return err
+		}
+		if err := c.x.grow(n); err != nil {
 			return err
 		}
 	}
@@ -198,7 +206,7 @@ func (c *changer) needParents(old, row store.Row) error {
 	if !c.parents {
 		return nil
 	}
-	for _, k := range c.t.ForeignKeys {
+	for i, k := range c.t.ForeignKeys {
 		key := keyOf(row, k.Columns)
 		if key == nil || old != nil && sameKey(key, keyOf(old, k.Columns)) {
 			continue
@@ -210,12 +218,33 @@ func (c *changer) needParents(old, row store.Row) error {
 		if p.Schema == c.t.Schema && p.Name == c.t.Name && sameKey(key, keyOf(row, parentColumns(p, k.Parent))) {
 			continue // refers to itself
 		}
+		// Only triggers could remove a parent while rows are inserted.
+		var known map[string]bool
+		var name []byte
+		if old == nil && len(c.t.Triggers) == 0 && p.ID != c.t.ID {
+			if c.found == nil {
+				c.found = make([]map[string]bool, len(c.t.ForeignKeys))
+			}
+			if known = c.found[i]; known == nil || len(known) >= maxFound {
+				known = map[string]bool{}
+				c.found[i] = known
+			}
+			for _, v := range key {
+				name = appendWeight(name, v, false)
+			}
+			if known[string(name)] {
+				continue
+			}
+		}
 		found, err := c.x.withKey(p, parentColumns(p, k.Parent), key, 1)
 		if err != nil {
 			return err
 		}
 		if len(found) == 0 {
 			return violated(mysql.ER_NO_REFERENCED_ROW_2, "add or update a child", c.t, k)
+		}
+		if known != nil {
+			known[string(name)] = true
 		}
 	}
 	return nil
@@ -243,6 +272,9 @@ func (x *execution) withKey(t *store.Table, cols []int, key []store.Value, limit
 		}
 		if found || sameKey(keyOf(row, cols), vals) {
 			out = append(out, row)
+			if err := x.keep(row); err != nil {
+				return nil, err
+			}
 		}
 		if limit > 0 && len(out) == limit {
 			return out, nil

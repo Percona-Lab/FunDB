@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -18,8 +19,8 @@ type relied struct {
 	ranges     []reliance
 }
 
-// reliance is a range of keys, or a single one if end is nil.
-type reliance struct{ begin, end fdb.Key }
+// reliance is a range of keys, or a single one if end is "".
+type reliance struct{ begin, end string }
 
 // reliances are what a transaction relies on, divided to be checked at the same time.
 type reliances struct {
@@ -29,69 +30,70 @@ type reliances struct {
 }
 
 func (u *relied) has(key []byte) bool {
-	i, found := slices.BinarySearchFunc(u.ranges, key, func(r reliance, k []byte) int { return bytes.Compare(r.begin, k) })
-	return found || i > 0 && u.ranges[i-1].end != nil && bytes.Compare(key, u.ranges[i-1].end) < 0
+	i, found := slices.BinarySearchFunc(u.ranges, fdb.Text(key), func(r reliance, k string) int { return strings.Compare(r.begin, k) })
+	return found || i > 0 && fdb.Text(key) < u.ranges[i-1].end
 }
 
-// divide sets what the transaction has read and written.
+// divide sets what the transaction has read and written. writes have to be in order.
 func (l *reliances) divide(reads []*span, writes []write) error {
 	base := len(l.t.db.ks.key())
-	list := make([]reliance, 0, len(reads)+len(writes))
+	list := make([]reliance, 0, len(reads))
 	for _, s := range reads {
 		if s.begin == nil {
 			continue
 		}
-		r := reliance{begin: s.begin[base:], end: s.end[base:]}
-		if len(r.end) == len(r.begin)+1 && r.end[len(r.begin)] == 0 && bytes.HasPrefix(r.end, r.begin) {
-			r.end = nil
+		r := reliance{begin: fdb.Text(s.begin[base:])}
+		if s.end != nil && !(len(s.end) == len(s.begin)+1 && s.end[len(s.begin)] == 0 && bytes.HasPrefix(s.end, s.begin)) {
+			r.end = fdb.Text(s.end[base:])
 		}
 		list = append(list, r)
 	}
-	for _, w := range writes {
-		list = append(list, reliance{begin: w.key[base:]})
-	}
-	slices.SortFunc(list, func(a, b reliance) int { return bytes.Compare(a.begin, b.begin) })
-	out := list[:0]
-	for _, r := range list {
-		if n := len(out) - 1; n >= 0 {
-			last := &out[n]
-			if bytes.Equal(last.begin, r.begin) {
-				if r.end != nil && bytes.Compare(r.end, last.end) > 0 {
+	slices.SortFunc(list, func(a, b reliance) int { return strings.Compare(a.begin, b.begin) })
+	l.tables, l.units = map[int64]bool{}, nil
+	most := (len(list) + len(writes)) / 64
+	var of part
+	add := func(r reliance) error {
+		var u *relied
+		if n := len(l.units); n > 0 {
+			u = l.units[n-1]
+			last := &u.ranges[len(u.ranges)-1]
+			if last.begin == r.begin || r.begin < last.end {
+				if r.end > last.end {
 					last.end = r.end
+					u.end = fdb.Bytes(r.end)
 				}
-				continue
-			}
-			if last.end != nil && bytes.Compare(r.begin, last.end) < 0 {
-				if bytes.Compare(r.end, last.end) > 0 {
-					last.end = r.end
-				}
-				continue
+				return nil
 			}
 		}
-		out = append(out, r)
-	}
-	l.tables, l.units = map[int64]bool{}, nil
-	var of part
-	for _, r := range out {
-		p, ok := ofRows(r.begin)
+		p, ok := ofRows(fdb.Bytes(r.begin))
 		if !ok {
 			return fdb.Error{Code: ErrTransactionTooOld} // the history does not have it
 		}
 		if !l.tables[p.table] && l.t.temporary(p.table) {
-			continue
+			return nil
 		}
 		l.tables[p.table] = true
-		end := r.end
-		if end == nil {
-			end = after(r.begin)
+		if u == nil || p != of || len(u.ranges) >= most {
+			of = p
+			u = &relied{begin: fdb.Bytes(r.begin)}
+			l.units = append(l.units, u)
 		}
-		if n := len(l.units) - 1; n >= 0 && p == of && len(l.units[n].ranges) < len(out)/64 {
-			l.units[n].end = end
-			l.units[n].ranges = append(l.units[n].ranges, r)
-			continue
+		if u.end = fdb.Bytes(r.end); r.end == "" {
+			u.end = after(fdb.Bytes(r.begin))
 		}
-		of = p
-		l.units = append(l.units, &relied{begin: r.begin, end: end, ranges: []reliance{r}})
+		u.ranges = append(u.ranges, r)
+		return nil
+	}
+	for len(list)+len(writes) > 0 {
+		var r reliance
+		if len(writes) == 0 || len(list) > 0 && list[0].begin <= fdb.Text(writes[0].key[base:]) {
+			r, list = list[0], list[1:]
+		} else {
+			r, writes = reliance{begin: fdb.Text(writes[0].key[base:])}, writes[1:]
+		}
+		if err := add(r); err != nil {
+			return err
+		}
 	}
 	return nil
 }

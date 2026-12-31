@@ -191,6 +191,7 @@ func (p *selectPlan) deliver(x *execution, binary bool) (*mysql.Result, *store.B
 	res, err, begun := run()
 	if exhausted(err) && !begun && !x.stream && p.block.streams() {
 		x.stream = true
+		x.session.need.statement.Store(0)
 		res, err, _ = run()
 	}
 	return res, nil, err
@@ -219,5 +220,5 @@ func (b *block) volume() float64 {
 
 // streams tells whether rows can be passed on in the order in which they are found.
 func (b *block) streams() bool {
-	return !b.grouped && b.windows == nil && !b.distinct && (b.orderBy == nil || b.sorted) && len(b.order) > 0 && b.sources[b.order[0]].table != nil
+	return !b.grouped && b.windows == nil && !b.distinct && (b.orderBy == nil || b.sorted) && len(b.order) > 0
 }

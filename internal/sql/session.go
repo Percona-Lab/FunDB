@@ -121,6 +121,7 @@ type Session struct {
 	Hangup      func()      // closes the connection
 	Gone        func() bool // reports whether the client has closed it
 	activity    atomic.Pointer[activity]
+	need        need
 	ended       atomic.Int64 // when the last one did
 	interrupt   atomic.Pointer[interrupt]
 	schemas     []*string       // to which the programs that run return
@@ -188,6 +189,7 @@ func (s *Session) setUserVar(name string, v store.Value) {
 		old, known := s.userVars[name]
 		s.oldVars = append(s.oldVars, oldVar{name, old, known})
 	}
+	s.need.variables.Add(int64(len(v.S) - len(s.userVars[name].S)))
 	s.userVars[name] = v
 }
 
@@ -202,8 +204,10 @@ type oldVar struct {
 func (s *Session) resetVars() {
 	for i := len(s.oldVars) - 1; i >= 0; i-- {
 		if o := s.oldVars[i]; o.known {
+			s.need.variables.Add(int64(len(o.val.S) - len(s.userVars[o.name].S)))
 			s.userVars[o.name] = o.val
 		} else {
+			s.need.variables.Add(-int64(len(s.userVars[o.name].S)))
 			delete(s.userVars, o.name)
 		}
 	}
@@ -554,6 +558,11 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 		slog.Warn("temporary tables were not removed", "error", e)
 	}
 	var my *mysql.MyError
+	if errors.As(err, &my) && my.Code == mysql.ER_QUERY_INTERRUPTED {
+		if why := s.interrupted(); why != nil {
+			err = why
+		}
+	}
 	if s.maria() {
 		err = inMariaDB(err)
 	}

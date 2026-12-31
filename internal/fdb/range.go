@@ -145,7 +145,7 @@ func (i *RangeIterator) Advance() bool {
 		return true
 	}
 	p, err := i.next.Get()
-	if i.r.past != nil && gone(err) {
+	if i.r.past != nil && (gone(err) || passed(err) && i.r.t.detached()) {
 		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options, i.r.how)
 		return i.old.advance()
 	}

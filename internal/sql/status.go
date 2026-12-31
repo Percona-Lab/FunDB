@@ -10,6 +10,7 @@ import (
 
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
+	"github.com/Percona-Lab/FunDB/internal/memory"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -251,6 +252,8 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 	number("Uptime", int64(time.Since(g.started).Seconds()))
 	if global {
 		s.usageStatus(number)
+		number("Fundb_memory_used", memory.Now().Used)
+		number("Fundb_memory_failures", MemoryFailures())
 		s.longStatus(number)
 		s.largeStatus(number)
 	}
