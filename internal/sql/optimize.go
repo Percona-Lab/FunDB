@@ -172,6 +172,15 @@ func (e *estimator) rows(n int) float64 {
 	if src.function != "" {
 		return 10
 	}
+	if len(src.parts) > 0 {
+		rows := 0.0
+		for i, m := range src.parts {
+			if i == 0 || m.op == ast.Union || m.op == ast.UnionAll {
+				rows += m.expected()
+			}
+		}
+		return max(rows, 1)
+	}
 	return guessRows / 10
 }
 
@@ -203,7 +212,7 @@ func (e *estimator) test(i, n int) []uint64 {
 	e.tested[i] = true
 	s := e.statsOf(n)
 	c := e.conds[i]
-	if s == nil || len(s.Sample) == 0 || c.unsafe || c.node != nil && !harmless(c.node) || c.node == nil && !c.derived && len(c.keys) == 0 {
+	if s == nil || len(s.Sample) == 0 || c.unsafe || c.node != nil && !harmless(c.node) || c.node == nil && !c.derived && len(c.keys)+len(c.nulls) == 0 {
 		return nil
 	}
 	session := e.planner.session
@@ -245,7 +254,7 @@ func (e *estimator) share(n int, wanted func(*cond) bool) float64 {
 		}
 		m := e.test(i, n)
 		if m == nil {
-			if !c.derived || len(c.keys) > 0 {
+			if !c.derived || len(c.keys)+len(c.nulls) > 0 {
 				guess *= e.guess(n, c)
 			}
 			continue
@@ -591,6 +600,7 @@ func (e *estimator) match(n int, bound uint64) float64 {
 	share := 1.0
 	seen := map[int]bool{}
 	cols := map[int]float64{} // of n, with the other side's number of values
+	from := map[int]uint64{}  // the sources that have the other side
 	for i, c := range list {
 		if c.deps&(1<<n) == 0 || c.deps&^outerRef == 1<<n && !src.left || sourcesOnly(c.deps)&^(bound|1<<n|perRow) != 0 {
 			continue
@@ -598,6 +608,9 @@ func (e *estimator) match(n int, bound uint64) float64 {
 		if c.deps == 1<<n {
 			share *= e.guess(n, c)
 			continue
+		}
+		if inner, outer, isEqual := c.ends(n, bound); isEqual && inner.src >= 0 && outer.src >= 0 {
+			from[inner.col] |= 1 << outer.src
 		}
 		if classes != nil && classes[i] > 0 {
 			if seen[classes[i]] {
@@ -629,15 +642,17 @@ func (e *estimator) match(n int, bound uint64) float64 {
 	if len(cols) == 0 {
 		return share
 	}
-	// Columns of one key are not independent of each other.
+	// Columns of one key are not independent of each other. But if the values come from
+	// different tables, these need not go together.
 	if s := e.statsOf(n); s != nil {
 		keyed, most := 0, 0.0
 		consider := func(columns []int, counts []float64) {
-			k := 0
+			k, same := 0, ^uint64(0)
 			for k < len(columns) && k < len(counts) {
-				if _, has := cols[columns[k]]; !has {
+				if _, has := cols[columns[k]]; !has || same&from[columns[k]] == 0 {
 					break
 				}
+				same &= from[columns[k]]
 				k++
 			}
 			if k > keyed {
@@ -727,8 +742,8 @@ func (e *estimator) readsOfAll(n int, p *path) (rows, ranges float64) {
 	fixed := map[*cond]bool{}
 	uses := func(k keyCond) *cond {
 		for _, c := range slices.Concat(e.conds, src.on) {
-			for i := range c.keys {
-				if own := &c.keys[i]; own.src == k.src && own.op == k.op && slices.Equal(own.cols, k.cols) && len(own.vals) == len(k.vals) && &own.vals[0] == &k.vals[0] {
+			for _, own := range slices.Concat(c.keys, c.nulls) {
+				if own.src == k.src && own.op == k.op && slices.Equal(own.cols, k.cols) && len(own.vals) == len(k.vals) && &own.vals[0] == &k.vals[0] {
 					return c
 				}
 			}
@@ -737,7 +752,7 @@ func (e *estimator) readsOfAll(n int, p *path) (rows, ranges float64) {
 	}
 	local := true
 	for _, k := range slices.Concat(p.eq, p.limits) {
-		if k.op == opcode.EQ {
+		if k.op == opcode.EQ || k.op == opcode.NullEQ {
 			ranges *= float64(len(k.vals))
 		}
 		if c := uses(k); c != nil && c.deps == 1<<n && !src.left && k.deps == 0 {
@@ -765,6 +780,17 @@ func (e *estimator) readsOfAll(n int, p *path) (rows, ranges float64) {
 		}
 	} else if p.eqCols > 0 {
 		different = math.Pow(10, float64(p.eqCols))
+	}
+	if p.ofNull() {
+		rows *= e.share(n, wanted)
+		different = 1
+		for _, k := range p.eq {
+			if k.deps != 0 {
+				for _, col := range k.cols {
+					different *= e.different(n, col)
+				}
+			}
+		}
 	}
 	rows = rows / different * ranges
 	if len(p.limits) > 0 {
@@ -839,6 +865,11 @@ func (e *estimator) paths(n int, bound uint64) (list []*path) {
 // single reports whether p has one value for each column of a unique key.
 func (p *path) single() bool {
 	return p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) && p.deps == 0 && !p.lists
+}
+
+// ofNull tells whether p finds rows by a NULL, which often is the value of most of them.
+func (p *path) ofNull() bool {
+	return slices.ContainsFunc(p.eq, func(k keyCond) bool { return k.op == opcode.NullEQ })
 }
 
 // searches tells whether p is not simply one along a key.
@@ -1215,7 +1246,7 @@ func (e *estimator) obvious(n int, list []*path) *partial {
 		return nil
 	}
 	for _, p := range list {
-		if len(p.limits) > 0 || p.lists || p.deps != 0 || p.either != nil {
+		if len(p.limits) > 0 || p.lists || p.deps != 0 || p.either != nil || p.ofNull() {
 			return nil
 		}
 		if p == best {

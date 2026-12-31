@@ -524,7 +524,8 @@ appearing in a range that was read for writing cause error 1213 at commit.
 `SKIP LOCKED` leaves out rows that are locked in a way the session's mode can see, and the transaction then
 does not depend on the range it searched, so that several workers can take jobs from a
 table without conflicts. Foreign key checks take no row locks: if one transaction adds a
-child while another deletes its parent, the second to commit gets error 1213.
+child while another deletes its parent, the second to commit gets error 1213. An `INSERT` of many rows looks for all their
+parents at the same time, unless the table has triggers or refers to itself.
 
 `LOCK TABLES` and the list of connections are kept per FunDB server. `GET_LOCK()`
 locks are keys in FoundationDB with a lease of 10 seconds that the holder renews, so
@@ -726,7 +727,9 @@ There are five ways to run one, and the planner chooses by cost:
 
 Views are merged into the query where MySQL would merge them, and computed first
 otherwise. Derived tables are blocks of their own, into which conditions of the outer query are moved, so that they
-can use an index there. A `WITH` is computed as it is written, once for all its uses; a condition that is
+can use an index there. The same goes for every member of a `UNION`, `INTERSECT` or `EXCEPT` whose column has the type of the
+result, and a member that has a constant there, like `SELECT 'lift' AS kind, ...`, is not read at all if the constant does not match.
+A `WITH` is computed as it is written, once for all its uses; a condition that is
 to use an index belongs inside it.
 
 `SHOW` and `information_schema` are lists computed from the catalog, which the
@@ -788,6 +791,8 @@ For each table and each set of tables before it there are these ways to join, an
 * look rows up through the primary key or an index, 128 rows at a time
 * read the table once and match rows by hash
 * look up, but be ready to change to the hash join
+
+`IS NULL` and `<=>` are looked up in an index like `=`, except in a unique one, whose entries for NULL have another form.
 
 ### When estimates are wrong
 

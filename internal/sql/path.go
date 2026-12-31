@@ -82,9 +82,13 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 		var found *keyCond
 		var from *cond
 		for _, c := range conds {
-			for i := range c.keys {
-				k := &c.keys[i]
-				if k.op != opcode.EQ || !usable(*k) || len(k.cols) > len(rest) ||
+			keys := c.keys
+			if len(c.nulls) > 0 && ix != nil && !ix.Unique && !t.IsPast() {
+				keys = slices.Concat(keys, c.nulls)
+			}
+			for i := range keys {
+				k := &keys[i]
+				if k.op != opcode.EQ && k.op != opcode.NullEQ || !usable(*k) || len(k.cols) > len(rest) ||
 					slices.ContainsFunc(k.cols, func(c int) bool { return !slices.Contains(rest[:len(k.cols)], c) }) {
 					continue
 				}
@@ -166,6 +170,7 @@ const (
 	keyFits  keyUse = iota
 	keyNever        // no row can match
 	keyFails        // the index cannot express the condition
+	keyNear         // the range has all rows that match, and maybe others
 )
 
 // toKey converts v for comparison with column c in an index, adjusting op if v
@@ -248,6 +253,9 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 		return v, op, keyFails
 	}
 	v = toNumber(v)
+	if v.K == store.Float && c.Type == store.DecimalType && op != opcode.EQ && op != opcode.NullEQ {
+		return nearDecimal(c, op, v)
+	}
 	if c.Type.IsFloat() {
 		return store.FloatValue(v.Float() + 0), op, keyFits
 	}
@@ -270,6 +278,22 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 		d = store.IntValue(d.Int())
 	}
 	return d, op, use
+}
+
+// nearDecimal returns a bound for decimals that are compared with v as floating-point
+// numbers. As the conversion rounds, it is a little wider.
+func nearDecimal(c *store.Column, op opcode.Op, v store.Value) (store.Value, opcode.Op, keyUse) {
+	wide, to := opcode.GE, math.Inf(-1)
+	if op == opcode.LT || op == opcode.LE {
+		wide, to = opcode.LE, math.Inf(1)
+	}
+	near := math.Nextafter(math.Nextafter(v.Float(), to), to)
+	d, ok := store.FloatValue(near).ToDecimal()
+	if !ok {
+		return v, op, keyFails
+	}
+	d, _ = floorDecimal(d, c.Scale) // for a lower bound, too, as it may only be too low
+	return d, wide, keyNear
 }
 
 // ofFloor returns how to compare with the next smaller value that the column can have
@@ -328,6 +352,9 @@ eq:
 					return places{}, err
 				}
 				v, _, use := toKey(e.session, t.Columns[k.cols[i]], opcode.EQ, v)
+				if k.op == opcode.NullEQ && v.IsNull() {
+					use = keyFits
+				}
 				switch use {
 				case keyNever:
 					continue alternatives
@@ -365,6 +392,9 @@ eq:
 			if use == keyFails {
 				full = false
 				continue
+			}
+			if use == keyNear {
+				full = false
 			}
 			if op == opcode.EQ { // of an OR
 				lo, hi = &store.Bound{Value: v, Inclusive: true}, &store.Bound{Value: v, Inclusive: true}

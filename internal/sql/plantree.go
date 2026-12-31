@@ -703,7 +703,7 @@ func (e *explainer) access(b *block, n int, f *sourceFacts, m *measured) *planSt
 	compared := func(k keyCond, v []*expr) (list []string) {
 		for i, c := range k.cols {
 			switch column := t.Columns[c].Name; k.op {
-			case opcode.EQ:
+			case opcode.EQ, opcode.NullEQ:
 				list = append(list, column+" = "+e.exprText(b, v[i]))
 			case opcode.LT, opcode.LE:
 				list = append(list, column+map[bool]string{true: " < ", false: " <= "}[k.op == opcode.LT]+e.exprText(b, v[i]))

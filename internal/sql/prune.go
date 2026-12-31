@@ -108,7 +108,7 @@ func (b *block) pruner(n int, conds []*cond, bound uint64) *pruner {
 	return p
 }
 
-// nullKeys returns what an expression says about NULL in a column, which no index makes use
+// nullKeys returns what an expression says about NULL in a column, which no unique index makes use
 // of.
 func (s *scope) nullKeys(n ast.ExprNode) []keyCond {
 	var x, val ast.ExprNode
@@ -124,7 +124,10 @@ func (s *scope) nullKeys(n ast.ExprNode) []keyCond {
 			}
 		}
 	}
-	if x == nil || !isColumnName(x) || val != nil && isColumnName(val) || !slices.ContainsFunc(s.block.sources, func(src *source) bool { return src.table != nil && src.table.Divided() }) {
+	if x == nil || !isColumnName(x) || val != nil && isColumnName(val) {
+		return nil
+	}
+	if val != nil && !isLiteral(val) && !slices.ContainsFunc(s.block.sources, func(src *source) bool { return src.table != nil && src.table.Divided() }) {
 		return nil
 	}
 	c, err := s.compile(x)
@@ -138,6 +141,11 @@ func (s *scope) nullKeys(n ast.ExprNode) []keyCond {
 		}
 	}
 	return []keyCond{{src: c.src, cols: []int{c.col}, op: opcode.NullEQ, vals: [][]*expr{{v}}}}
+}
+
+func isLiteral(n ast.ExprNode) bool {
+	_, is := unparenthesized(n).(ast.ValueExpr)
+	return is
 }
 
 func isColumnName(n ast.ExprNode) bool {

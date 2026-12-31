@@ -625,27 +625,58 @@ func (b *block) push(n int, conds []*cond) {
 	if src.left {
 		conds = src.on
 	}
-	var more []*cond
-	if d.limit == nil && !d.numbers && len(d.windows) == 0 && !d.rollup && (!d.grouped || d.group != nil) {
-		for _, c := range conds {
-			for _, k := range c.keys {
-				if k.src == n && k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool { return depsOf(v) != 0 }) {
-					if in := d.inner(k); in != nil {
-						more = append(more, in)
-					}
+	pending(d.translated(n, conds, nil))
+}
+
+// translated returns what conditions on source n, which is the result of d, mean for the
+// sources of d. If d is only a part of a UNION, cols are the columns that this returns.
+func (d *block) translated(n int, conds []*cond, cols []sourceColumn) (more []*cond) {
+	if d.limit != nil || d.numbers || len(d.windows) > 0 || d.rollup || d.grouped && d.group == nil {
+		return nil
+	}
+	for _, c := range conds {
+		for _, k := range slices.Concat(c.keys, c.nulls) {
+			if k.src == n && k.deps == 0 && !slices.ContainsFunc(k.vals, func(v []*expr) bool { return depsOf(v) != 0 }) {
+				if in := d.inner(k, cols); in != nil {
+					more = append(more, in)
 				}
 			}
-			more = append(more, d.innerAreas(n, c.areas)...)
 		}
+		areas := c.areas
+		if cols != nil {
+			areas = slices.DeleteFunc(slices.Clone(areas), func(a *area) bool {
+				return a.src == n && (a.col >= len(cols) || !cols[a.col].typ.same(d.out[a.col].typ))
+			})
+		}
+		more = append(more, d.innerAreas(n, areas)...)
 	}
-	pending(more)
+	return more
+}
+
+// same tells whether values of type u, a part of a UNION with the type t, are found by the
+// same conditions there.
+func (t typ) same(u typ) bool {
+	if t.isInteger() && u.isInteger() {
+		return (t.width == store.YearType) == (u.width == store.YearType)
+	}
+	return t.kind == u.kind && !t.isList() && t.coll == u.coll && t.scale == u.scale && t.short == u.short && t.json == u.json &&
+		(t.width == u.width || t.isText())
 }
 
 // inner translates a condition on the result of d to one on its sources.
-func (d *block) inner(k keyCond) *cond {
+func (d *block) inner(k keyCond, cols []sourceColumn) *cond {
 	left := make([]*expr, len(k.cols))
 	for i, c := range k.cols {
 		o := d.out[c].expr
+		if cols != nil && o.known != nil && o.src < 0 { // like the name of a kind of rows
+			t := cols[c].typ
+			left[i] = constant(t.coerce(*o.known))
+			left[i].typ = t
+			continue
+		}
+		if cols != nil && !cols[c].typ.same(o.typ) {
+			return nil
+		}
 		if o.src < 0 || d.sources[o.src].left || d.grouped && !slices.ContainsFunc(d.group, func(g *expr) bool { return g.src == o.src && g.col == o.col }) {
 			return nil
 		}
@@ -661,7 +692,9 @@ func (d *block) inner(k keyCond) *cond {
 		e = compared(k.op, left[0], k.vals[0][0])
 	}
 	c := &cond{expr: e}
-	c.key(k.op, left, k.vals)
+	if c.key(k.op, left, k.vals); k.op == opcode.NullEQ {
+		c.keys, c.nulls = nil, c.keys
+	}
 	return c
 }
 

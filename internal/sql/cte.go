@@ -220,7 +220,7 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 	if x.OrderBy != nil {
 		return unsupported("ORDER BY over UNION in recursive Common Table Expression")
 	}
-	seed, err := p.members(&ast.SetOprSelectList{Selects: selects[:split]}, outer)
+	seed, err := p.members(&ast.SetOprSelectList{Selects: selects[:split]}, outer, false)
 	if err != nil {
 		return err
 	}
@@ -268,7 +268,7 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 			}
 		}
 		c.refs = 0
-		m, err := p.members(&ast.SetOprSelectList{Selects: []ast.Node{n}}, outer)
+		m, err := p.members(&ast.SetOprSelectList{Selects: []ast.Node{n}}, outer, false)
 		if err != nil {
 			return err
 		}
@@ -366,6 +366,7 @@ func (p *planner) recursive(c *cte, outer *scope) error {
 	if c.block, err = p.computed(cols, rows, nil, x.Limit); err != nil {
 		return err
 	}
+	c.block.plan()
 	c.block.sources[0].parts = append(seed, steps...)
 	for _, m := range append(seed, steps...) {
 		if m.correlated {
