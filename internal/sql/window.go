@@ -305,6 +305,9 @@ func (s *scope) windowType(w *window, x *ast.WindowFuncExpr) (typ, error) {
 	var t typ
 	var err error
 	w.agg, t, err = aggregateOf(w.name, w.args, false)
+	if err == nil && s.session.maria() && (kind == aggJSONArray || kind == aggJSONObject) {
+		t = w.agg.asText(s.session)
+	}
 	return t, err
 }
 

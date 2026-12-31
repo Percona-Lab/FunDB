@@ -53,6 +53,9 @@ type aggregate struct {
 	offset    uint64
 	count     uint64
 	order     []orderKey
+	// text is set for JSON functions of MariaDB, whose results have this type.
+	text   bool
+	result typ
 }
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
@@ -73,6 +76,12 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	a, t, err := aggregateOf(name, args, x.Distinct)
 	if err != nil {
 		return nil, err
+	}
+	if s.session.maria() && (a.kind == aggJSONArray || a.kind == aggJSONObject) {
+		t = a.asText(s.session)
+	}
+	if !a.text { // the largest of documents is a text
+		t.json = noJSON
 	}
 	return s.addAggregate(a, s.average(a, t)), nil
 }
@@ -249,8 +258,10 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	offset, count, mark, limited := limitOf(separator.String())
+	asJSON := mark == jsonMark && len(args) == 2
 	arg := args[0]
-	if args = args[:len(args)-1]; len(args) > 1 || arg.kind != store.String {
+	if args = args[:len(args)-1]; !asJSON && len(args) > 1 || !asJSON && arg.kind != store.String {
 		text := textOf(args)
 		text.length = maxGroupConcat
 		arg = apply(text, true, args, func(a []store.Value) (store.Value, error) {
@@ -261,8 +272,7 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 			return store.StringValue(b.String()), nil
 		})
 	}
-	a := &aggregate{kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: separator.String()}
-	a.offset, a.count, a.separator, a.limited = limitOf(a.separator)
+	a := &aggregate{kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: mark, offset: offset, count: count, limited: limited}
 	if x.Order != nil {
 		for _, item := range x.Order.Items {
 			if p, isPosition := item.Expr.(*ast.PositionExpr); isPosition {
@@ -278,6 +288,10 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 			}
 			a.order = append(a.order, orderKey{e, item.Desc})
 		}
+	}
+	if asJSON {
+		a.kind = aggJSONArray
+		return s.addAggregate(a, a.asText(s.session)), nil
 	}
 	t := textOf([]*expr{arg})
 	t.length = s.session.concatLimit()
@@ -313,6 +327,9 @@ func (t *total) add(a *aggregate, e *env) error {
 	v, err := a.arg.eval(e)
 	if err != nil {
 		return err
+	}
+	if a.text {
+		return t.addText(a, e, a.arg.coerce(v))
 	}
 	if a.kind == aggJSONArray || a.kind == aggJSONObject {
 		return t.addJSON(a, e, a.arg.coerce(v))
@@ -558,8 +575,14 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 		}
 		return store.FloatValue(f)
 	case aggJSONArray:
+		if a.text {
+			return t.joined(a)
+		}
 		return (&jsonCall{env: &env{execution: x}}).value(slices.Clone(t.json.([]any)))
 	case aggJSONObject:
+		if a.text {
+			return t.joined(a)
+		}
 		return (&jsonCall{env: &env{execution: x}}).value(gathered(slices.Clone(t.json.(jsonObject))))
 	case aggConcat:
 		limit := x.session.concatLimit()

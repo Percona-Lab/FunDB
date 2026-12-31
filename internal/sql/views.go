@@ -911,6 +911,15 @@ func tableColumns(t *store.Table) (cols []sourceColumn) {
 	for _, c := range t.Columns {
 		cols = append(cols, sourceColumn{typ: columnType(c), name: c.Name, hidden: c.Hidden, invisible: c.Invisible})
 	}
+	for _, k := range t.Checks { // which is how MariaDB marks columns with documents
+		if name, ok := strings.CutPrefix(k.Expr, "json_valid(`"); ok {
+			for i, c := range t.Columns {
+				if name == c.Name+"`)" && c.Type.IsText() {
+					cols[i].json = asDocument
+				}
+			}
+		}
+	}
 	return cols
 }
 

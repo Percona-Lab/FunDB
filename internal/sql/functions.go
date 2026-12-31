@@ -839,7 +839,7 @@ func numeric(e *expr) *expr {
 // have state.
 func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, err error) {
 	wrong := mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
-	if fromMariaDB[name] {
+	if _, own := mariaJSON[name]; fromMariaDB[name] && !(own && s.session.maria()) {
 		return s.another(name, x)
 	}
 	if _, known := vectorFunctions[name]; known {

@@ -208,7 +208,7 @@ func (x *execution) first(e *expr) bool {
 
 // numeric reports a text that is used as a number but is none.
 func (x *execution) numeric(v store.Value) error {
-	if !v.IsText() || v.K == store.Bytes && v.Scale == 1 || entire(v.S, true) {
+	if !v.IsText() || v.K == store.Bytes && v.Scale == 1 || v.K == store.String && v.N == extractedMark || entire(v.S, true) {
 		return nil
 	}
 	return x.truncated("DOUBLE", v)

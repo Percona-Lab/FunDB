@@ -483,6 +483,10 @@ func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		if v[0].json == extractedDoc {
+			whole := *v[0]
+			whole.json, v[0] = asDocument, &whole
+		}
 		low, err := comparison(opcode.GE, v[0], v[1])
 		if err != nil {
 			return nil, err
@@ -757,6 +761,7 @@ func compared(op opcode.Op, l, r *expr) *expr {
 }
 
 func compares(op opcode.Op, l, r *expr) *expr {
+	l, r = asCompared(l, r), asCompared(r, l)
 	l, r = timed(l, r), timed(r, l)
 	l, r = numbered(l, r), numbered(r, l)
 	if op == opcode.NullEQ {
@@ -1242,6 +1247,12 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 	any := &expr{typ: truthType, src: -1}
 	tests := make([]*expr, len(list))
+	if len(list) > 1 && left[0].json == extractedDoc { // which MariaDB does not look into here
+		whole := *left[0]
+		whole.json = asDocument
+		left = slices.Clone(left)
+		left[0] = &whole
+	}
 	if len(list) > 1 { // MySQL takes 20 for 2020 only in a list of one
 		left = slices.Clone(left)
 		for i, l := range left {
@@ -1326,6 +1337,10 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 	if x.Value != nil {
 		if value, err = s.compile(x.Value); err != nil {
 			return nil, err
+		}
+		if value.json == extractedDoc { // which MariaDB does not look into here
+			whole := *value
+			whole.json, value = asDocument, &whole
 		}
 	}
 	otherwise := constant(store.Value{})
@@ -1563,6 +1578,18 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		coll, _, _ := mixed(args[0].typ, args[1].typ)
 		t := args[0].typ
 		t.notNull = false
+		if t.json == extractedDoc {
+			equal, err := comparison(opcode.EQ, args[0], args[1])
+			if err != nil {
+				return nil, err
+			}
+			return apply(t, false, []*expr{args[0], equal}, func(a []store.Value) (store.Value, error) {
+				if a[1].N == 1 {
+					return store.Value{}, nil
+				}
+				return a[0], nil
+			}), nil
+		}
 		return apply(t, false, args, func(a []store.Value) (store.Value, error) {
 			if a[0].IsNull() || a[1].IsNull() {
 				return a[0], nil
@@ -1659,6 +1686,19 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	}
 	if _, locks := nameLockFunctions[name]; locks {
 		s.calls = true // one after the other
+	}
+	if f, known := mariaJSON[name]; known && s.session.maria() {
+		if err := count(f.low, f.high); err != nil {
+			return nil, err
+		}
+		e := f.compile(args)
+		if e.called == "" {
+			e.called = name
+		}
+		if e.kind != store.String || e.coll == store.BinaryPad || slices.ContainsFunc(args, func(a *expr) bool { return a.comparesAsText() }) {
+			return e, nil
+		}
+		return recollated(e, s.session.text), nil
 	}
 	if f, known := functions[name]; known {
 		if err := count(f.low, f.high); err != nil {

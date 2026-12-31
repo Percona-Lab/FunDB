@@ -952,7 +952,7 @@ func (t tokens) collectCuts() (cuts []cut) {
 
 // showCollect undoes that in a text to be shown.
 func showCollect(text string) string {
-	if !strings.Contains(text, collectMark) {
+	if !strings.Contains(text, collectMark) && !strings.Contains(text, jsonMark) {
 		return text
 	}
 	var toks []token
@@ -969,6 +969,13 @@ func showCollect(text string) string {
 		case t.kind == 'c' && t.text == ")" && len(open) > 0:
 			from := open[len(open)-1]
 			open = open[:len(open)-1]
+			if i > 2 && from > 0 && toks[i-1].kind == 's' && strings.Contains(toks[i-1].text, jsonMark) && toks[i-2].is("SEPARATOR") {
+				limit := ""
+				if offset, count, _, limited := limitOf(strings.Trim(toks[i-1].text, "'")); limited {
+					limit = fmt.Sprintf(" limit %d,%d", offset, count)
+				}
+				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "json_arrayagg"}, cut{toks[i-2].at - 1, t.at, limit})
+			}
 			if i > 2 && from > 0 && toks[i-1].kind == 's' && strings.Contains(toks[i-1].text, collectMark) && toks[i-2].is("SEPARATOR") {
 				cuts = append(cuts, cut{toks[from-1].at, toks[from].at, "st_collect"}, cut{toks[i-2].at - 1, t.at, ""})
 			}

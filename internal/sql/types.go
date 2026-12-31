@@ -30,6 +30,7 @@ type typ struct {
 	firm    firmness
 	shape   geo.Type // of a geometry, whose width is store.GeometryType
 	fill    int      // zeros are shown up to this width (ZEROFILL)
+	json    jsonness // of a text, in MariaDB
 }
 
 // firmness tells whose collation wins when two texts are compared.
@@ -216,6 +217,7 @@ func merge(a, b typ) typ {
 		order := []store.ColumnType{store.YearType, store.TinyInt, store.SmallInt, store.MediumInt, store.IntType, store.BigInt}
 		r.width = order[max(slices.Index(order, a.integerWidth()), slices.Index(order, b.integerWidth()), 0)]
 	}
+	r.json = min(a.json, b.json)
 	if r.short = a.short && b.short; a.shape == b.shape {
 		r.shape = a.shape
 	}
@@ -373,6 +375,13 @@ func (t typ) pass(v store.Value) store.Value {
 	return t.coerce(v)
 }
 
+func textNumber(v store.Value) float64 {
+	if v.K == store.String && v.N == extractedMark {
+		return documentNumber(v.S).Float()
+	}
+	return v.Float()
+}
+
 // toNumber turns text into a number, exact if it has no exponent.
 func toNumber(v store.Value) store.Value {
 	switch v.K {
@@ -392,6 +401,9 @@ func toNumber(v store.Value) store.Value {
 	case store.String, store.Bytes:
 		if v.K == store.Bytes && v.Scale == 1 {
 			return store.UintValue(v.Number())
+		}
+		if v.K == store.String && v.N == extractedMark {
+			return documentNumber(v.S)
 		}
 		if d, ok := store.ParseDecimal(v.S); ok {
 			return d
@@ -585,10 +597,10 @@ func arithmetic(op byte, a, b store.Value) (store.Value, error) {
 		return null, nil
 	}
 	if a.IsText() {
-		a = store.FloatValue(a.Float())
+		a = store.FloatValue(textNumber(a))
 	}
 	if b.IsText() {
-		b = store.FloatValue(b.Float())
+		b = store.FloatValue(textNumber(b))
 	}
 	a, b = toNumber(a), toNumber(b)
 	if a.K == store.Float || b.K == store.Float {
