@@ -88,6 +88,7 @@ func TestEventClocks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	new(store.EventRound).Stop() // as after an error
 	var mu sync.Mutex
 	taken := map[string]int{}
 	by := map[int]int{}

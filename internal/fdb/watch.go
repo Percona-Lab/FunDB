@@ -40,8 +40,11 @@ func (w *Watch) Wait() error {
 	return err
 }
 
-// Cancel ends the watch, for which Wait then returns an error.
+// Cancel ends the watch, for which Wait then returns an error. There need not be one.
 func (w *Watch) Cancel() {
+	if w == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	switch {
