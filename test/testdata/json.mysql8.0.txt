@@ -1,0 +1,756 @@
+> SET @j='{"b": 1,"a" :[1, 2.50,"x\\u0041\\/y", null,true , {"c":  1e2}], "a":3}'
+> SELECT JSON_SCHEMA_VALID('{"type":"object","required":["a"]}','{"a":1}'),JSON_SCHEMA_VALID('{"type":"object","required":["a"]}','{"b":1}'),JSON_SCHEMA_VALID('{"type":"integer","maximum":5}','7'),JSON_SCHEMA_VALID('[]','7')
+error 3853
+> SELECT JSON_SCHEMA_VALID('{"type":"integer","maximum":5}','7'),JSON_SCHEMA_VALID('{"type":"integer","maximum":5}',NULL),JSON_SCHEMA_VALID(NULL,'7')
+  JSON_SCHEMA_VALID('{"type":"integer","maximum":5}','7') | JSON_SCHEMA_VALID('{"type":"integer","maximum":5}',NULL) | JSON_SCHEMA_VALID(NULL,'7')
+  "0" | NULL | NULL
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"object","required":["a"]}','{"b":1}'),JSON_SCHEMA_VALIDATION_REPORT('{}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"object","required":["a"]}','{"b":1}') | JSON_SCHEMA_VALIDATION_REPORT('{}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'required' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"required\"}" | "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}}}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}}}','{"a":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/a' failed requirement 'type' at JSON Schema location '#/properties/a'\", \"schema-location\": \"#/properties/a\", \"document-location\": \"#/a\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"items":{"type":"number","minimum":3}}','[5,1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"items":{"type":"number","minimum":3}}','[5,1]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/1' failed requirement 'minimum' at JSON Schema location '#/items'\", \"schema-location\": \"#/items\", \"document-location\": \"#/1\", \"schema-failed-keyword\": \"minimum\"}"
+> SELECT JSON_VALUE(@j,'$.a'),JSON_VALUE(@j,'$.b' RETURNING SIGNED),JSON_VALUE('{"a":"x"}','$.a'),JSON_VALUE('{"a":[1]}','$.a'),JSON_VALUE('{"a":null}','$.a'),JSON_VALUE('{"a":true}','$.a')
+  JSON_VALUE(@j,'$.a') | JSON_VALUE(@j,'$.b' RETURNING SIGNED) | JSON_VALUE('{"a":"x"}','$.a') | JSON_VALUE('{"a":[1]}','$.a') | JSON_VALUE('{"a":null}','$.a') | JSON_VALUE('{"a":true}','$.a')
+  "3" | "1" | "x" | "[1]" | NULL | "true"
+> SELECT JSON_VALUE('{"a":"1.234"}','$.a' RETURNING DECIMAL(4,2)),JSON_VALUE('{"a":"1.234"}','$.b' DEFAULT 'x' ON EMPTY),JSON_VALUE('{"a":"zz"}','$.a' RETURNING SIGNED NULL ON ERROR),JSON_VALUE('{"a":"2020-01-02"}','$.a' RETURNING DATE),JSON_VALUE('{"a":[1]}','$.a' RETURNING JSON),JSON_VALUE('{"a":"q"}','$.a' RETURNING CHAR(1))
+  JSON_VALUE('{"a":"1.234"}','$.a' RETURNING DECIMAL(4,2)) | JSON_VALUE('{"a":"1.234"}','$.b' DEFAULT 'x' ON EMPTY) | JSON_VALUE('{"a":"zz"}','$.a' RETURNING SIGNED NULL ON ERROR) | JSON_VALUE('{"a":"2020-01-02"}','$.a' RETURNING DATE) | JSON_VALUE('{"a":[1]}','$.a' RETURNING JSON) | JSON_VALUE('{"a":"q"}','$.a' RETURNING CHAR(1))
+  "1.23" | "x" | NULL | "2020-01-02" | "[1]" | "q"
+> SELECT JSON_VALUE('{"a":"zz"}','$.a' RETURNING SIGNED ERROR ON ERROR)
+error 1690
+> SELECT JSON_VALUE('{"a":"zz"}','$.b' ERROR ON EMPTY)
+error 3966
+> SELECT JSON_VALUE('{"a":"zz"}','$.a' RETURNING SIGNED DEFAULT 5 ON ERROR), JSON_VALUE('{"a":1.7}','$.a' RETURNING UNSIGNED),JSON_VALUE('{"a":-1}','$.a' RETURNING UNSIGNED),JSON_VALUE('{"a":1.7}','$.a' RETURNING DOUBLE),JSON_VALUE('{"a":1.7}','$.a' RETURNING FLOAT),JSON_VALUE('{"a":"10:11"}','$.a' RETURNING TIME),JSON_VALUE('{"a":"2020-01-01 10:11"}','$.a' RETURNING DATETIME),JSON_VALUE('{"a":2020}','$.a' RETURNING YEAR)
+  JSON_VALUE('{"a":"zz"}','$.a' RETURNING SIGNED DEFAULT 5 ON ERROR) | JSON_VALUE('{"a":1.7}','$.a' RETURNING UNSIGNED) | JSON_VALUE('{"a":-1}','$.a' RETURNING UNSIGNED) | JSON_VALUE('{"a":1.7}','$.a' RETURNING DOUBLE) | JSON_VALUE('{"a":1.7}','$.a' RETURNING FLOAT) | JSON_VALUE('{"a":"10:11"}','$.a' RETURNING TIME) | JSON_VALUE('{"a":"2020-01-01 10:11"}','$.a' RETURNING DATETIME) | JSON_VALUE('{"a":2020}','$.a' RETURNING YEAR)
+  "5" | "2" | NULL | "1.7" | "1.7" | "10:11:00" | "2020-01-01 10:11:00" | "2020"
+> SELECT JSON_EXTRACT(@j,'$.a[2]'), @j->'$.b'
+error 1064
+> SELECT JSON_EXTRACT(@j,'$.a[-1]')
+error 3143
+> SELECT JSON_EXTRACT(@j,'$.a[last]'), JSON_EXTRACT(@j,'$.a[last-1]'), JSON_EXTRACT(@j,'$.a[1 to 2]')
+  JSON_EXTRACT(@j,'$.a[last]') | JSON_EXTRACT(@j,'$.a[last-1]') | JSON_EXTRACT(@j,'$.a[1 to 2]')
+  "3" | NULL | NULL
+> SELECT JSON_SET(@j,'$.b',2), JSON_SET(@j,'$.n','q'), JSON_SET(@j,'$.a[0]',5), JSON_SET(@j,'$.a[9]',5)
+  JSON_SET(@j,'$.b',2) | JSON_SET(@j,'$.n','q') | JSON_SET(@j,'$.a[0]',5) | JSON_SET(@j,'$.a[9]',5)
+  "{\"a\": 3, \"b\": 2}" | "{\"a\": 3, \"b\": 1, \"n\": \"q\"}" | "{\"a\": 5, \"b\": 1}" | "{\"a\": [3, 5], \"b\": 1}"
+> SELECT JSON_ARRAY(1,'a',NULL,1.50,1e3,TRUE,'[1]',JSON_EXTRACT('[1,2]','$')), JSON_OBJECT('a',1,'a',2,'b','x"y\n')
+  JSON_ARRAY(1,'a',NULL,1.50,1e3,TRUE,'[1]',JSON_EXTRACT('[1,2]','$')) | JSON_OBJECT('a',1,'a',2,'b','x"y\n')
+  "[1, \"a\", null, 1.50, 1000.0, true, \"[1]\", [1, 2]]" | "{\"a\": 2, \"b\": \"x\\\"y\\n\"}"
+> SELECT JSON_ARRAY(DATE'2020-01-02', TIME'10:11:12', TIMESTAMP'2020-01-02 03:04:05', x'4142', b'101', 1.0, -0.0, 1e100, 18446744073709551615)
+  JSON_ARRAY(DATE'2020-01-02', TIME'10:11:12', TIMESTAMP'2020-01-02 03:04:05', x'4142', b'101', 1.0, -0.0, 1e100, 18446744073709551615)
+  "[\"2020-01-02\", \"10:11:12.000000\", \"2020-01-02 03:04:05.000000\", \"base64:type15:QUI=\", \"base64:type15:BQ==\", 1.0, 0.0, 1e100, 18446744073709551615]"
+> SELECT JSON_OBJECT(NULL,1)
+error 3158
+> SELECT JSON_VALID('1'),JSON_VALID('a'),JSON_VALID(''),JSON_VALID(NULL),JSON_VALID('{"a":1,}'),JSON_VALID(1),JSON_VALID('"\\q"'),JSON_VALID('01'),JSON_VALID('1.'),JSON_VALID('NULL')
+  JSON_VALID('1') | JSON_VALID('a') | JSON_VALID('') | JSON_VALID(NULL) | JSON_VALID('{"a":1,}') | JSON_VALID(1) | JSON_VALID('"\\q"') | JSON_VALID('01') | JSON_VALID('1.') | JSON_VALID('NULL')
+  "1" | "0" | "0" | NULL | "0" | "0" | "0" | "0" | "0" | "0"
+> SELECT JSON_CONTAINS('[1,2,3]','2'),JSON_CONTAINS('[1,2,3]','[2,1]'),JSON_CONTAINS('{"a":1}','1','$.b'),JSON_CONTAINS('[1.0]','1'),JSON_CONTAINS('["a"]','"A"'),JSON_CONTAINS('{"a":[1,2]}','{"a":2}'),JSON_CONTAINS('[1]','[]')
+  JSON_CONTAINS('[1,2,3]','2') | JSON_CONTAINS('[1,2,3]','[2,1]') | JSON_CONTAINS('{"a":1}','1','$.b') | JSON_CONTAINS('[1.0]','1') | JSON_CONTAINS('["a"]','"A"') | JSON_CONTAINS('{"a":[1,2]}','{"a":2}') | JSON_CONTAINS('[1]','[]')
+  "1" | "1" | NULL | "1" | "0" | "1" | "1"
+> SELECT JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','a%'),JSON_SEARCH('["ABC"]','one','abc'),JSON_SEARCH('[1]','one','1'),JSON_SEARCH('{"a b":"x"}','one','x'),JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*[0]')
+  JSON_SEARCH('["abc","ab",{"x":"abc"}]','all','a%') | JSON_SEARCH('["ABC"]','one','abc') | JSON_SEARCH('[1]','one','1') | JSON_SEARCH('{"a b":"x"}','one','x') | JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*[0]')
+  "[\"$[0]\", \"$[1]\", \"$[2].x\"]" | NULL | NULL | "\"$.\\\"a b\\\"\"" | "[\"$.a[0]\", \"$.b[0]\"]"
+> SELECT JSON_PRETTY('[1,2,{"a":[]}]'),JSON_STORAGE_SIZE('1'),JSON_STORAGE_SIZE('{"a":1000}'),JSON_STORAGE_SIZE('"abc"'),JSON_STORAGE_SIZE('[1,"a",1.5,null,70000,{"b":true}]')
+  JSON_PRETTY('[1,2,{"a":[]}]') | JSON_STORAGE_SIZE('1') | JSON_STORAGE_SIZE('{"a":1000}') | JSON_STORAGE_SIZE('"abc"') | JSON_STORAGE_SIZE('[1,"a",1.5,null,70000,{"b":true}]')
+  "[\n  1,\n  2,\n  {\n    \"a\": []\n  }\n]" | "3" | "13" | "5" | "49"
+> SELECT JSON_MERGE('[1]','2')
+  JSON_MERGE('[1]','2')
+  "[1, 2]"
+> SELECT JSON_MERGE_PATCH('{"a":1, "b":2}','{"a":null,"c":3}'),JSON_MERGE_PATCH(NULL,'2'),JSON_MERGE_PATCH('{"a":1}',NULL),JSON_MERGE_PRESERVE('1',NULL)
+  JSON_MERGE_PATCH('{"a":1, "b":2}','{"a":null,"c":3}') | JSON_MERGE_PATCH(NULL,'2') | JSON_MERGE_PATCH('{"a":1}',NULL) | JSON_MERGE_PRESERVE('1',NULL)
+  "{\"b\": 2, \"c\": 3}" | "2" | NULL | NULL
+> SELECT 1 MEMBER OF('[1]'),'[1]' MEMBER OF('[[1]]'),CAST('[1]' AS JSON) MEMBER OF('[[1]]'),JSON_OVERLAPS('1','[1]'),JSON_OVERLAPS('[1]','x')
+error 3141
+> SELECT JSON_COMPACT('1')
+error 1305
+> SELECT JSON_NORMALIZE('1')
+error 1305
+> SELECT JSON_EXISTS('1','$')
+error 1305
+> SELECT JSON_EQUALS('1','1')
+error 1305
+> SELECT CAST('{"a": 1, "aa":2,"b":3}' AS JSON), CAST('"x"' AS JSON)='x', CAST('1' AS JSON)=1.0, CAST('[1,2]' AS JSON)<CAST('[1,3]' AS JSON), CAST('1.10' AS JSON)
+  CAST('{"a": 1, "aa":2,"b":3}' AS JSON) | CAST('"x"' AS JSON)='x' | CAST('1' AS JSON)=1.0 | CAST('[1,2]' AS JSON)<CAST('[1,3]' AS JSON) | CAST('1.10' AS JSON)
+  "{\"a\": 1, \"b\": 3, \"aa\": 2}" | "1" | "1" | "1" | "1.1"
+> SELECT JSON_ARRAY(CAST(1.5 AS FLOAT), 0.1e0, 1e20,1e15,1e14,123456789012345678e0, 1/3, 2.0, 1e-5,1e-20,-0e0)
+  JSON_ARRAY(CAST(1.5 AS FLOAT), 0.1e0, 1e20,1e15,1e14,123456789012345678e0, 1/3, 2.0, 1e-5,1e-20,-0e0)
+  "[1.5, 0.1, 1e20, 1e15, 100000000000000.0, 1.2345678901234568e17, 0.333333333, 2.0, 0.00001, 1e-20, -0.0]"
+> SELECT CAST(CAST('"12abc"' AS JSON) AS SIGNED), CAST(CAST('[1]' AS JSON) AS SIGNED), CAST(CAST('"x"' AS JSON) AS CHAR), CAST(CAST('"2020-01-01"' AS JSON) AS DATE)
+  CAST(CAST('"12abc"' AS JSON) AS SIGNED) | CAST(CAST('[1]' AS JSON) AS SIGNED) | CAST(CAST('"x"' AS JSON) AS CHAR) | CAST(CAST('"2020-01-01"' AS JSON) AS DATE)
+  "12" | "0" | "\"x\"" | "2020-01-01"
+> SELECT JSON_KEYS('{"b":1,"aa":2,"a":3}'), JSON_DEPTH('{"a":[1]}'), JSON_LENGTH('[1,2]','$[*]')
+  JSON_KEYS('{"b":1,"aa":2,"a":3}') | JSON_DEPTH('{"a":[1]}') | JSON_LENGTH('[1,2]','$[*]')
+  "[\"a\", \"b\", \"aa\"]" | "3" | "2"
+> SELECT JSON_REMOVE('[1]','$')
+error 3153
+> SELECT JSON_QUOTE(1)
+error 3064
+> SELECT JSON_QUOTE('é"\\'), JSON_UNQUOTE('"abc'), JSON_UNQUOTE('"\\u00e9"')
+  JSON_QUOTE('é"\\') | JSON_UNQUOTE('"abc') | JSON_UNQUOTE('"\\u00e9"')
+  "\"é\\\"\\\\\"" | "\"abc" | "é"
+> SELECT JSON_ARRAYAGG(x), JSON_OBJECTAGG(x,x) FROM (SELECT 1 x UNION ALL SELECT 2) t
+  JSON_ARRAYAGG(x) | JSON_OBJECTAGG(x,x)
+  "[1, 2]" | "{\"1\": 1, \"2\": 2}"
+> SELECT JSON_ARRAYAGG(x ORDER BY x DESC) FROM (SELECT 1 x UNION ALL SELECT 2) t
+error 1064
+> SELECT JSON_LENGTH('[[1,2,3]]','$[*]'),JSON_LENGTH('[[1,2,3],4]','$[*]'),JSON_LENGTH('{"a":[1,2,3]}','$.*'),JSON_LENGTH('[1]','$[5]'),JSON_LENGTH('[]','$[*]'),JSON_LENGTH('[1,2,3]','$[0 to 1]'),JSON_LENGTH('{"a":{"b":1,"c":2}}','$**.a')
+  JSON_LENGTH('[[1,2,3]]','$[*]') | JSON_LENGTH('[[1,2,3],4]','$[*]') | JSON_LENGTH('{"a":[1,2,3]}','$.*') | JSON_LENGTH('[1]','$[5]') | JSON_LENGTH('[]','$[*]') | JSON_LENGTH('[1,2,3]','$[0 to 1]') | JSON_LENGTH('{"a":{"b":1,"c":2}}','$**.a')
+  "1" | "2" | "1" | NULL | NULL | "2" | "1"
+> SELECT CAST('-0' AS JSON),CAST('-0.0' AS JSON),CAST('1.50' AS JSON),CAST(1.50 AS JSON),CAST('1e2' AS JSON),CAST('100000000000000000000' AS JSON),CAST('18446744073709551615' AS JSON),CAST('1.7976931348623157e308' AS JSON),CAST(1e0 AS JSON),CAST(1e100 AS JSON),CAST(1.0 AS JSON),CAST(-0e0 AS JSON)
+  CAST('-0' AS JSON) | CAST('-0.0' AS JSON) | CAST('1.50' AS JSON) | CAST(1.50 AS JSON) | CAST('1e2' AS JSON) | CAST('100000000000000000000' AS JSON) | CAST('18446744073709551615' AS JSON) | CAST('1.7976931348623157e308' AS JSON) | CAST(1e0 AS JSON) | CAST(1e100 AS JSON) | CAST(1.0 AS JSON) | CAST(-0e0 AS JSON)
+  "0" | "-0.0" | "1.5" | "1.50" | "100.0" | "1e20" | "18446744073709551615" | "1.7976931348623157e308" | "1.0" | "1e100" | "1.0" | "-0.0"
+> SELECT JSON_KEYS('{"a":1}','$.*')
+error 3149
+> SELECT JSON_KEYS('[1]','$[0]')
+  JSON_KEYS('[1]','$[0]')
+  NULL
+> SELECT JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*[0]'),JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$**[0]'),JSON_SEARCH('{"a":["x"],"b":["x"]}','one','x',NULL,'$.*'),JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*','$.a'),JSON_SEARCH('["x"]','all','x',NULL,'$[0][0]'),JSON_SEARCH('[{"a b":"x"}]','all','x',NULL,'$[0]'),JSON_SEARCH('["x"]','all','x',NULL,'$[last]')
+  JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*[0]') | JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$**[0]') | JSON_SEARCH('{"a":["x"],"b":["x"]}','one','x',NULL,'$.*') | JSON_SEARCH('{"a":["x"],"b":["x"]}','all','x',NULL,'$.*','$.a') | JSON_SEARCH('["x"]','all','x',NULL,'$[0][0]') | JSON_SEARCH('[{"a b":"x"}]','all','x',NULL,'$[0]') | JSON_SEARCH('["x"]','all','x',NULL,'$[last]')
+  "[\"$.a[0]\", \"$.b[0]\"]" | "[\"$.a[0]\", \"$.b[0]\"]" | "\"$.a[0]\"" | "[\"$.a[0]\", \"$.b[0]\"]" | NULL | "\"$[0].\\\"a b\\\"\"" | "\"$[last]\""
+> SELECT JSON_MERGE('1','2')
+  JSON_MERGE('1','2')
+  "[1, 2]"
+> SELECT JSON_TYPE(CAST('2020-01-01' AS JSON))
+error 3141
+> SELECT CAST(CAST('"1"' AS JSON) AS SIGNED),CAST(CAST('1.6' AS JSON) AS SIGNED),CAST(CAST('true' AS JSON) AS SIGNED),CAST(CAST('null' AS JSON) AS SIGNED),CAST(CAST('[1]' AS JSON) AS SIGNED),CAST(CAST('"abc"' AS JSON) AS SIGNED),CAST(CAST('-1' AS JSON) AS UNSIGNED)
+  CAST(CAST('"1"' AS JSON) AS SIGNED) | CAST(CAST('1.6' AS JSON) AS SIGNED) | CAST(CAST('true' AS JSON) AS SIGNED) | CAST(CAST('null' AS JSON) AS SIGNED) | CAST(CAST('[1]' AS JSON) AS SIGNED) | CAST(CAST('"abc"' AS JSON) AS SIGNED) | CAST(CAST('-1' AS JSON) AS UNSIGNED)
+  "1" | "2" | "1" | "0" | "0" | "0" | "18446744073709551615"
+> SELECT CAST(CAST('"1"' AS JSON) AS DECIMAL(5,2)),CAST(CAST('1.6' AS JSON) AS DECIMAL(5,1)),CAST(CAST('true' AS JSON) AS DECIMAL),CAST(CAST('null' AS JSON) AS DECIMAL),CAST(CAST('[1]' AS JSON) AS DECIMAL),CAST(CAST('"abc"' AS JSON) AS DECIMAL),CAST(CAST('1000000' AS JSON) AS DECIMAL(5,2))
+  CAST(CAST('"1"' AS JSON) AS DECIMAL(5,2)) | CAST(CAST('1.6' AS JSON) AS DECIMAL(5,1)) | CAST(CAST('true' AS JSON) AS DECIMAL) | CAST(CAST('null' AS JSON) AS DECIMAL) | CAST(CAST('[1]' AS JSON) AS DECIMAL) | CAST(CAST('"abc"' AS JSON) AS DECIMAL) | CAST(CAST('1000000' AS JSON) AS DECIMAL(5,2))
+  "1.00" | "1.6" | "1" | "0" | "0" | "0" | "999.99"
+> SELECT CAST(CAST('"1"' AS JSON) AS DOUBLE),CAST(CAST('null' AS JSON) AS DOUBLE),CAST(CAST('{}' AS JSON) AS DOUBLE),CAST(CAST('"x"' AS JSON) AS DOUBLE),CAST(CAST('1' AS JSON) AS CHAR),CAST(CAST('"a"' AS JSON) AS CHAR),CAST(CAST('null' AS JSON) AS CHAR),CAST(CAST('[1,2]' AS JSON) AS BINARY(3))
+  CAST(CAST('"1"' AS JSON) AS DOUBLE) | CAST(CAST('null' AS JSON) AS DOUBLE) | CAST(CAST('{}' AS JSON) AS DOUBLE) | CAST(CAST('"x"' AS JSON) AS DOUBLE) | CAST(CAST('1' AS JSON) AS CHAR) | CAST(CAST('"a"' AS JSON) AS CHAR) | CAST(CAST('null' AS JSON) AS CHAR) | CAST(CAST('[1,2]' AS JSON) AS BINARY(3))
+  "1" | "0" | "0" | "0" | "1" | "\"a\"" | "null" | "[1,"
+> SELECT CAST(CAST('"2020-01-01"' AS JSON) AS DATE),CAST(CAST('"2020-01-01 10:11:12.5"' AS JSON) AS DATETIME),CAST(CAST('"10:11:12"' AS JSON) AS TIME),CAST(CAST('1' AS JSON) AS DATE),CAST(CAST('"x"' AS JSON) AS DATE),CAST(CAST('{}' AS JSON) AS TIME),CAST(CAST('"2020-01-01 10:11:12.5"' AS JSON) AS DATE),CAST(CAST('null' AS JSON) AS DATE)
+  CAST(CAST('"2020-01-01"' AS JSON) AS DATE) | CAST(CAST('"2020-01-01 10:11:12.5"' AS JSON) AS DATETIME) | CAST(CAST('"10:11:12"' AS JSON) AS TIME) | CAST(CAST('1' AS JSON) AS DATE) | CAST(CAST('"x"' AS JSON) AS DATE) | CAST(CAST('{}' AS JSON) AS TIME) | CAST(CAST('"2020-01-01 10:11:12.5"' AS JSON) AS DATE) | CAST(CAST('null' AS JSON) AS DATE)
+  "2020-01-01" | "2020-01-01 10:11:13" | "10:11:12" | NULL | NULL | NULL | "2020-01-01" | NULL
+> SELECT CAST(CAST('2020' AS JSON) AS YEAR),CAST(CAST('"2020"' AS JSON) AS YEAR)
+  CAST(CAST('2020' AS JSON) AS YEAR) | CAST(CAST('"2020"' AS JSON) AS YEAR)
+  "2020" | "2020"
+> SELECT CAST('"x"' AS JSON)+1,CAST('"1"' AS JSON)+1,CAST('true' AS JSON)+1,CAST('null' AS JSON)+1,CAST('[1]' AS JSON)+1,-CAST('5' AS JSON)
+  CAST('"x"' AS JSON)+1 | CAST('"1"' AS JSON)+1 | CAST('true' AS JSON)+1 | CAST('null' AS JSON)+1 | CAST('[1]' AS JSON)+1 | -CAST('5' AS JSON)
+  "1" | "2" | "2" | "1" | "1" | "-5"
+> SELECT CAST('1' AS JSON) AND 1,CAST('0' AS JSON) AND 1,CAST('""' AS JSON) IS TRUE,CAST('"a"' AS JSON) IS TRUE,CAST('[]' AS JSON) IS TRUE,CAST('null' AS JSON) IS TRUE,CAST('null' AS JSON) IS NULL,IF(CAST('false' AS JSON),1,0),IF(CAST('"0"' AS JSON),1,0),NOT CAST('0.0' AS JSON)
+  CAST('1' AS JSON) AND 1 | CAST('0' AS JSON) AND 1 | CAST('""' AS JSON) IS TRUE | CAST('"a"' AS JSON) IS TRUE | CAST('[]' AS JSON) IS TRUE | CAST('null' AS JSON) IS TRUE | CAST('null' AS JSON) IS NULL | IF(CAST('false' AS JSON),1,0) | IF(CAST('"0"' AS JSON),1,0) | NOT CAST('0.0' AS JSON)
+  "1" | "0" | "1" | "1" | "1" | "1" | "0" | "0" | "0" | "1"
+> SELECT CONCAT(CAST('"a"' AS JSON),'b'),UPPER(CAST('{"a":"b"}' AS JSON)),LENGTH(CAST('[1,2]' AS JSON)),LOWER(CAST('"A"' AS JSON)),SUBSTRING(CAST('[1,2]' AS JSON),2,1),CAST('"a"' AS JSON) LIKE 'a',CAST('"a"' AS JSON) LIKE '"a"',CAST('[1,2]' AS JSON) REGEXP '1'
+  CONCAT(CAST('"a"' AS JSON),'b') | UPPER(CAST('{"a":"b"}' AS JSON)) | LENGTH(CAST('[1,2]' AS JSON)) | LOWER(CAST('"A"' AS JSON)) | SUBSTRING(CAST('[1,2]' AS JSON),2,1) | CAST('"a"' AS JSON) LIKE 'a' | CAST('"a"' AS JSON) LIKE '"a"' | CAST('[1,2]' AS JSON) REGEXP '1'
+  "\"a\"b" | "{\"A\": \"B\"}" | "6" | "\"a\"" | "1" | "0" | "1" | "1"
+> SELECT CAST('1' AS JSON)=1,CAST('1' AS JSON)='1',CAST('"1"' AS JSON)='1',CAST('"a"' AS JSON)='A',CAST('true' AS JSON)=TRUE,CAST('true' AS JSON)=1,CAST('1' AS JSON)=TRUE,CAST('1.0' AS JSON)=1,CAST('[1]' AS JSON)='[1]',CAST('null' AS JSON)=NULL,CAST('"2020-01-01"' AS JSON)=DATE'2020-01-01',CAST('"1"' AS JSON)=1,CAST('1' AS JSON)<'a',CAST('{}' AS JSON)>1
+  CAST('1' AS JSON)=1 | CAST('1' AS JSON)='1' | CAST('"1"' AS JSON)='1' | CAST('"a"' AS JSON)='A' | CAST('true' AS JSON)=TRUE | CAST('true' AS JSON)=1 | CAST('1' AS JSON)=TRUE | CAST('1.0' AS JSON)=1 | CAST('[1]' AS JSON)='[1]' | CAST('null' AS JSON)=NULL | CAST('"2020-01-01"' AS JSON)=DATE'2020-01-01' | CAST('"1"' AS JSON)=1 | CAST('1' AS JSON)<'a' | CAST('{}' AS JSON)>1
+  "1" | "0" | "1" | "0" | "1" | "0" | "0" | "1" | "0" | NULL | "0" | "0" | "1" | "1"
+> SELECT CAST('1' AS JSON) IN (1,2),CAST('"a"' AS JSON) IN ('a','b'),CAST('1' AS JSON) BETWEEN 0 AND 2,CAST('"b"' AS JSON) BETWEEN 'a' AND 'c',CASE CAST('"a"' AS JSON) WHEN 'a' THEN 1 ELSE 2 END,GREATEST(CAST('1' AS JSON),CAST('2' AS JSON)),COALESCE(NULL,CAST('1' AS JSON)),IFNULL(CAST('1' AS JSON),2),IF(1,CAST('1' AS JSON),'x'),NULLIF(CAST('1' AS JSON),1)
+  CAST('1' AS JSON) IN (1,2) | CAST('"a"' AS JSON) IN ('a','b') | CAST('1' AS JSON) BETWEEN 0 AND 2 | CAST('"b"' AS JSON) BETWEEN 'a' AND 'c' | CASE CAST('"a"' AS JSON) WHEN 'a' THEN 1 ELSE 2 END | GREATEST(CAST('1' AS JSON),CAST('2' AS JSON)) | COALESCE(NULL,CAST('1' AS JSON)) | IFNULL(CAST('1' AS JSON),2) | IF(1,CAST('1' AS JSON),'x') | NULLIF(CAST('1' AS JSON),1)
+  "1" | "1" | "1" | "0" | "2" | "2" | "1" | "1" | "1" | NULL
+> SELECT JSON_ARRAY(DATE'2020-01-02',TIME'10:11:12',TIMESTAMP'2020-01-02 03:04:05.6',x'41',b'1',1.50,1e0,TRUE,NULL,1=1,NOT 0,IF(1,TRUE,FALSE),COALESCE(TRUE,1),18446744073709551615,1/3,CAST(1 AS UNSIGNED))
+  JSON_ARRAY(DATE'2020-01-02',TIME'10:11:12',TIMESTAMP'2020-01-02 03:04:05.6',x'41',b'1',1.50,1e0,TRUE,NULL,1=1,NOT 0,IF(1,TRUE,FALSE),COALESCE(TRUE,1),18446744073709551615,1/3,CAST(1 AS UNSIGNED))
+  "[\"2020-01-02\", \"10:11:12.000000\", \"2020-01-02 03:04:05.600000\", \"base64:type15:QQ==\", \"base64:type15:AQ==\", 1.50, 1.0, true, null, true, true, 1, 1, 18446744073709551615, 0.333333333, 1]"
+> SELECT JSON_ARRAY(DATE'2020-01-02')=JSON_ARRAY('2020-01-02'),JSON_EXTRACT(JSON_ARRAY(DATE'2020-01-02'),'$[0]')=DATE'2020-01-02',JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(DATE'2020-01-02'),'$[0]')),JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(1.50),'$[0]')),JSON_EXTRACT(JSON_ARRAY(1.50),'$[0]'),JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(CAST(1 AS UNSIGNED)),'$[0]')),JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(x'41'),'$[0]')),JSON_UNQUOTE(JSON_EXTRACT(JSON_ARRAY(x'41'),'$[0]'))
+  JSON_ARRAY(DATE'2020-01-02')=JSON_ARRAY('2020-01-02') | JSON_EXTRACT(JSON_ARRAY(DATE'2020-01-02'),'$[0]')=DATE'2020-01-02' | JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(DATE'2020-01-02'),'$[0]')) | JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(1.50),'$[0]')) | JSON_EXTRACT(JSON_ARRAY(1.50),'$[0]') | JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(CAST(1 AS UNSIGNED)),'$[0]')) | JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(x'41'),'$[0]')) | JSON_UNQUOTE(JSON_EXTRACT(JSON_ARRAY(x'41'),'$[0]'))
+  "0" | "1" | "DATE" | "DECIMAL" | "1.50" | "UNSIGNED INTEGER" | "BLOB" | "base64:type15:QQ=="
+> SELECT JSON_QUOTE(1)
+error 3064
+> SELECT JSON_QUOTE(CAST('"a"' AS JSON))
+error 3064
+> SELECT JSON_UNQUOTE(1)
+error 3064
+> SELECT JSON_UNQUOTE('"a')
+  JSON_UNQUOTE('"a')
+  "\"a"
+> SELECT JSON_UNQUOTE('"\\u00"')
+error 3141
+> SELECT JSON_VALID(1),JSON_VALID(CAST('1' AS JSON)),JSON_VALID(x'31'),JSON_VALID(NOW())
+  JSON_VALID(1) | JSON_VALID(CAST('1' AS JSON)) | JSON_VALID(x'31') | JSON_VALID(NOW())
+  "0" | "1" | "0" | "0"
+> SELECT JSON_TYPE(1)
+error 3146
+> SELECT JSON_EXTRACT(1,'$')
+error 3146
+> SELECT JSON_EXTRACT('{"a":1}','a')
+error 3143
+> SELECT JSON_EXTRACT('{"a":1}','$.')
+error 3143
+> SELECT JSON_EXTRACT('{"a":1}','$.a.')
+error 3143
+> SELECT JSON_EXTRACT('{"a":1}','$[a]')
+error 3143
+> SELECT JSON_SET('{"a":1}','$.*',1)
+error 3149
+> SELECT JSON_SET('{"a":1}','$.a')
+error 1582
+> SELECT JSON_SET('{"a":1}',NULL,1),JSON_REMOVE('[1]',NULL),JSON_INSERT(NULL,'$',1),JSON_ARRAY_APPEND('[1]',NULL,1)
+  JSON_SET('{"a":1}',NULL,1) | JSON_REMOVE('[1]',NULL) | JSON_INSERT(NULL,'$',1) | JSON_ARRAY_APPEND('[1]',NULL,1)
+  NULL | NULL | NULL | NULL
+> SELECT JSON_REMOVE('[1]','$')
+error 3153
+> SELECT JSON_ARRAY_INSERT('[1]','$',1)
+error 3165
+> SELECT JSON_ARRAY_INSERT('[1]','$.a',1)
+error 3165
+> SELECT JSON_OBJECT(NULL,1)
+error 3158
+> SELECT JSON_OBJECT('a')
+error 1582
+> SELECT JSON_CONTAINS('[1]','x')
+error 3141
+> SELECT JSON_CONTAINS_PATH('[1]','two','$')
+error 3154
+> SELECT JSON_SEARCH('["a"]','two','a')
+error 3154
+> SELECT JSON_SEARCH('["a%"]','one','a|%','|'),JSON_SEARCH('["a%"]','one','a%','')
+  JSON_SEARCH('["a%"]','one','a|%','|') | JSON_SEARCH('["a%"]','one','a%','')
+  "\"$[0]\"" | "\"$[0]\""
+> SELECT JSON_SEARCH('["a%"]','one','a','xx')
+error 1210
+> SELECT JSON_EXTRACT('[1]','$[4294967296]')
+error 3143
+> SELECT JSON_EXTRACT('[1]','$[4294967295]')
+  JSON_EXTRACT('[1]','$[4294967295]')
+  NULL
+> SELECT JSON_EXTRACT(REPEAT('[',101),'$')
+error 3157
+> SELECT JSON_DEPTH(CONCAT(REPEAT('[',100),REPEAT(']',100)))
+  JSON_DEPTH(CONCAT(REPEAT('[',100),REPEAT(']',100)))
+  "100"
+> SELECT JSON_DEPTH(CONCAT(REPEAT('[',101),REPEAT(']',101)))
+error 3157
+> SELECT JSON_PRETTY('{"a":[1,{"b":[]}],"c":{}}'),JSON_PRETTY('1'),JSON_PRETTY('[]')
+  JSON_PRETTY('{"a":[1,{"b":[]}],"c":{}}') | JSON_PRETTY('1') | JSON_PRETTY('[]')
+  "{\n  \"a\": [\n    1,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": {}\n}" | "1" | "[]"
+> SELECT IF(CAST('"a"' AS JSON),1,0),IF(CAST('[]' AS JSON),1,0),IF(CAST('{}' AS JSON),1,0),IF(CAST('null' AS JSON),1,0),IF(CAST('true' AS JSON),1,0),IF(CAST('0.5' AS JSON),1,0),IF(CAST('"1"' AS JSON),1,0)
+  IF(CAST('"a"' AS JSON),1,0) | IF(CAST('[]' AS JSON),1,0) | IF(CAST('{}' AS JSON),1,0) | IF(CAST('null' AS JSON),1,0) | IF(CAST('true' AS JSON),1,0) | IF(CAST('0.5' AS JSON),1,0) | IF(CAST('"1"' AS JSON),1,0)
+  "0" | "0" | "0" | "0" | "1" | "1" | "1"
+> SELECT CASE WHEN CAST('"a"' AS JSON) THEN 1 ELSE 0 END,CASE WHEN CAST('false' AS JSON) THEN 1 ELSE 0 END,CASE WHEN CAST('"0"' AS JSON) THEN 1 ELSE 0 END
+  CASE WHEN CAST('"a"' AS JSON) THEN 1 ELSE 0 END | CASE WHEN CAST('false' AS JSON) THEN 1 ELSE 0 END | CASE WHEN CAST('"0"' AS JSON) THEN 1 ELSE 0 END
+  "0" | "0" | "0"
+> SELECT CAST('false' AS JSON) OR 0,CAST('false' AS JSON) XOR 0,CAST('"a"' AS JSON) XOR 0,NOT CAST('false' AS JSON),!CAST('"0"' AS JSON),CAST('"0"' AS JSON) IS FALSE,CAST('0.0' AS JSON) IS FALSE,NOT CAST('null' AS JSON),CAST('false' AS JSON) && 1
+  CAST('false' AS JSON) OR 0 | CAST('false' AS JSON) XOR 0 | CAST('"a"' AS JSON) XOR 0 | NOT CAST('false' AS JSON) | !CAST('"0"' AS JSON) | CAST('"0"' AS JSON) IS FALSE | CAST('0.0' AS JSON) IS FALSE | NOT CAST('null' AS JSON) | CAST('false' AS JSON) && 1
+  "1" | "1" | "1" | "0" | "0" | "0" | "1" | "0" | "1"
+> SELECT 1 WHERE CAST('false' AS JSON)
+  1
+  "1"
+> SELECT 2 WHERE CAST('0' AS JSON)
+  2
+> SELECT 3 FROM (SELECT 1 a) t HAVING CAST('""' AS JSON)
+  3
+  "3"
+> SELECT 4 FROM (SELECT 1 a) t JOIN (SELECT 1 b) u ON CAST('false' AS JSON)
+  4
+  "4"
+> SELECT 5 WHERE NOT CAST('false' AS JSON)
+  5
+> SELECT 6 WHERE JSON_EXTRACT('{"a":false}','$.a')
+  6
+  "6"
+> SELECT 7 WHERE JSON_EXTRACT('{"a":false}','$.a')=false
+  7
+  "7"
+> SELECT 8 WHERE JSON_EXTRACT('{"a":false}','$.a')=0
+  8
+> SELECT 9 WHERE JSON_EXTRACT('{"a":true}','$.a') IS TRUE
+  9
+  "9"
+> SELECT 10 WHERE JSON_EXTRACT('{"a":true}','$.a')=(1=1)
+  10
+  "10"
+> SELECT 11 WHERE JSON_EXTRACT('{"a":true}','$.a')<=>TRUE
+  11
+  "11"
+> SELECT 12 WHERE JSON_EXTRACT('{"a":true}','$.a') IN (SELECT TRUE)
+  12
+  "12"
+> SELECT 13 WHERE JSON_EXTRACT('{"a":true}','$.a')!=FALSE
+  13
+  "13"
+> SELECT 14 WHERE JSON_EXTRACT('{"a":true}','$.a')>5
+  14
+  "14"
+> SELECT 15 WHERE JSON_UNQUOTE(JSON_EXTRACT('{"a":true}','$.a'))='true'
+  15
+  "15"
+> PREPARE s FROM 'SELECT 16 WHERE JSON_EXTRACT(\'{"a":true}\',\'$.a\')=?'
+> SET @t=TRUE
+> EXECUTE s USING @t
+  16
+> SELECT JSON_CONTAINS('1','1','$.a'),JSON_CONTAINS('{"a":1}','1','$[0].a'),JSON_CONTAINS_PATH('{"a":1}','one','$[0].a'),JSON_LENGTH('{"a":[1,2]}','$[0].a'),JSON_KEYS('{"a":{"b":1}}','$.a[0]'),JSON_SET('{"a":1}','$[0].a',2),JSON_SET('{"a":1}','$.a[0]',2),JSON_SET('{"a":1}','$.a[1]',2),JSON_REMOVE('{"a":1}','$[0].a'),JSON_REMOVE('{"a":{"b":1}}','$.a[0].b'),JSON_ARRAY_APPEND('{"a":1}','$.a[0]',2),JSON_REPLACE('1','$[last]',2),JSON_INSERT('1','$[last]',2),JSON_SET('[1,2]','$[last-5]',0),JSON_INSERT('[1,2]','$[last-2]',0),JSON_ARRAY_INSERT('[1,2]','$[last]',0),JSON_ARRAY_INSERT('[1,2]','$[last-5]',0),JSON_ARRAY_INSERT('[1,2]','$[9]',0)
+  JSON_CONTAINS('1','1','$.a') | JSON_CONTAINS('{"a":1}','1','$[0].a') | JSON_CONTAINS_PATH('{"a":1}','one','$[0].a') | JSON_LENGTH('{"a":[1,2]}','$[0].a') | JSON_KEYS('{"a":{"b":1}}','$.a[0]') | JSON_SET('{"a":1}','$[0].a',2) | JSON_SET('{"a":1}','$.a[0]',2) | JSON_SET('{"a":1}','$.a[1]',2) | JSON_REMOVE('{"a":1}','$[0].a') | JSON_REMOVE('{"a":{"b":1}}','$.a[0].b') | JSON_ARRAY_APPEND('{"a":1}','$.a[0]',2) | JSON_REPLACE('1','$[last]',2) | JSON_INSERT('1','$[last]',2) | JSON_SET('[1,2]','$[last-5]',0) | JSON_INSERT('[1,2]','$[last-2]',0) | JSON_ARRAY_INSERT('[1,2]','$[last]',0) | JSON_ARRAY_INSERT('[1,2]','$[last-5]',0) | JSON_ARRAY_INSERT('[1,2]','$[9]',0)
+  NULL | "1" | "1" | "2" | NULL | "{\"a\": 2}" | "{\"a\": 2}" | "{\"a\": [1, 2]}" | "{}" | "{\"a\": {}}" | "{\"a\": [1, 2]}" | "2" | "1" | "[0, 1, 2]" | "[0, 1, 2]" | "[1, 0, 2]" | "[0, 1, 2]" | "[1, 2, 0]"
+> SELECT JSON_SET('{"a":1}','$.b.c',1),JSON_SET('{}','$.a',CAST('[1]' AS JSON),'$.a[0]',JSON_OBJECT('x',1)),JSON_SET('[1,[2]]','$[1][0]',NULL,'$[5]','x'),JSON_SET('{"a":1}','$.a',TRUE,'$.b',1=1,'$.c',1.50,'$.d',DATE'2020-01-01')
+  JSON_SET('{"a":1}','$.b.c',1) | JSON_SET('{}','$.a',CAST('[1]' AS JSON),'$.a[0]',JSON_OBJECT('x',1)) | JSON_SET('[1,[2]]','$[1][0]',NULL,'$[5]','x') | JSON_SET('{"a":1}','$.a',TRUE,'$.b',1=1,'$.c',1.50,'$.d',DATE'2020-01-01')
+  "{\"a\": 1}" | "{\"a\": [{\"x\": 1}]}" | "[1, [null], \"x\"]" | "{\"a\": true, \"b\": true, \"c\": 1.50, \"d\": \"2020-01-01\"}"
+> DROP TABLE IF EXISTS o1
+> CREATE TABLE o1(id INT PRIMARY KEY, j JSON)
+> INSERT INTO o1 VALUES(1,'1'),(2,'"a"'),(3,'[1]'),(4,'{"a":1}'),(5,'true'),(6,'null'),(7,NULL),(8,'2.5'),(9,'"B"'),(10,'false'),(11,'10'),(12,'1.0'),(13,'[1,2]'),(14,'{"b":1}'),(15,'{"a":1,"b":2}'),(16,'"b"'),(17,'"a"'),(18,'-1'),(19,'1e30'),(20,'18446744073709551615'),(21,'""')
+> SELECT id,j FROM o1 ORDER BY j,id
+  id | j
+  "7" | NULL
+  "6" | "null"
+  "18" | "-1"
+  "1" | "1"
+  "12" | "1.0"
+  "8" | "2.5"
+  "11" | "10"
+  "20" | "18446744073709551615"
+  "19" | "1e30"
+  "21" | "\"\""
+  "9" | "\"B\""
+  "2" | "\"a\""
+  "17" | "\"a\""
+  "16" | "\"b\""
+  "4" | "{\"a\": 1}"
+  "14" | "{\"b\": 1}"
+  "15" | "{\"a\": 1, \"b\": 2}"
+  "3" | "[1]"
+  "13" | "[1, 2]"
+  "10" | "false"
+  "5" | "true"
+> SELECT id,j FROM o1 ORDER BY j DESC,id
+  id | j
+  "5" | "true"
+  "10" | "false"
+  "13" | "[1, 2]"
+  "3" | "[1]"
+  "15" | "{\"a\": 1, \"b\": 2}"
+  "4" | "{\"a\": 1}"
+  "14" | "{\"b\": 1}"
+  "16" | "\"b\""
+  "2" | "\"a\""
+  "17" | "\"a\""
+  "9" | "\"B\""
+  "21" | "\"\""
+  "19" | "1e30"
+  "20" | "18446744073709551615"
+  "11" | "10"
+  "8" | "2.5"
+  "1" | "1"
+  "12" | "1.0"
+  "18" | "-1"
+  "6" | "null"
+  "7" | NULL
+> SELECT j,COUNT(*) FROM o1 GROUP BY j ORDER BY MIN(id)
+  j | COUNT(*)
+  "1" | "2"
+  "\"a\"" | "2"
+  "[1]" | "1"
+  "{\"a\": 1}" | "1"
+  "true" | "1"
+  "null" | "1"
+  NULL | "1"
+  "2.5" | "1"
+  "\"B\"" | "1"
+  "false" | "1"
+  "10" | "1"
+  "[1, 2]" | "1"
+  "{\"b\": 1}" | "1"
+  "{\"a\": 1, \"b\": 2}" | "1"
+  "\"b\"" | "1"
+  "-1" | "1"
+  "1e30" | "1"
+  "18446744073709551615" | "1"
+  "\"\"" | "1"
+> SELECT COUNT(DISTINCT j) FROM o1
+  COUNT(DISTINCT j)
+  "18"
+> SELECT DISTINCT j->'$[0]' x FROM o1 ORDER BY x
+  x
+  NULL
+  "null"
+  "-1"
+  "1"
+  "2.5"
+  "10"
+  "18446744073709551615"
+  "1e30"
+  "\"\""
+  "\"B\""
+  "\"a\""
+  "\"b\""
+  "{\"a\": 1}"
+  "{\"b\": 1}"
+  "{\"a\": 1, \"b\": 2}"
+  "false"
+  "true"
+> SELECT MIN(j),MAX(j),SUM(j),AVG(j) FROM o1 WHERE id IN (1,8,11,12)
+  MIN(j) | MAX(j) | SUM(j) | AVG(j)
+  "1" | "10" | "14.5" | "3.625"
+> SELECT MIN(j),MAX(j) FROM o1
+  MIN(j) | MAX(j)
+  "null" | "true"
+> SELECT SUM(j) FROM o1
+  SUM(j)
+  "1.0000000000184468e+30"
+> SELECT GROUP_CONCAT(j ORDER BY id) FROM o1
+  GROUP_CONCAT(j ORDER BY id)
+  "1,\"a\",[1],{\"a\": 1},true,null,2.5,\"B\",false,10,1.0,[1, 2],{\"b\": 1},{\"a\": 1, \"b\": 2},\"b\",\"a\",-1,1e30,18446744073709551615,\"\""
+> SELECT JSON_ARRAYAGG(j),JSON_OBJECTAGG(id,j) FROM o1 WHERE id<6
+  JSON_ARRAYAGG(j) | JSON_OBJECTAGG(id,j)
+  "[1, \"a\", [1], {\"a\": 1}, true]" | "{\"1\": 1, \"2\": \"a\", \"3\": [1], \"4\": {\"a\": 1}, \"5\": true}"
+> SELECT id FROM o1 WHERE j='a' ORDER BY id
+  id
+  "2"
+  "17"
+> SELECT id FROM o1 WHERE j=1 ORDER BY id
+  id
+  "1"
+  "12"
+> SELECT id FROM o1 WHERE j=TRUE ORDER BY id
+  id
+  "5"
+> SELECT id FROM o1 WHERE j IN (1,'a',TRUE) ORDER BY id
+  id
+  "1"
+  "2"
+  "5"
+  "12"
+  "17"
+> SELECT id FROM o1 WHERE j ORDER BY id
+  id
+  "1"
+  "2"
+  "3"
+  "4"
+  "5"
+  "6"
+  "8"
+  "9"
+  "10"
+  "11"
+  "12"
+  "13"
+  "14"
+  "15"
+  "16"
+  "17"
+  "18"
+  "19"
+  "20"
+  "21"
+> SELECT id FROM o1 WHERE NOT j ORDER BY id
+  id
+> SELECT id FROM o1 WHERE j LIKE '%a%' ORDER BY id
+  id
+  "2"
+  "4"
+  "10"
+  "15"
+  "17"
+> SELECT id FROM o1 WHERE j IS NOT NULL AND j->'$.a'=1 ORDER BY id
+  id
+  "4"
+  "15"
+> SELECT a.id,b.id FROM o1 a JOIN o1 b ON a.j=b.j AND a.id<b.id ORDER BY 1,2
+  id | id
+  "1" | "12"
+  "2" | "17"
+> SELECT id FROM o1 a WHERE j IN (SELECT j FROM o1 b WHERE b.id<>a.id) ORDER BY id
+  id
+  "1"
+  "2"
+  "12"
+  "17"
+> SELECT id, RANK() OVER (ORDER BY j) r FROM o1 ORDER BY id
+  id | r
+  "1" | "4"
+  "2" | "12"
+  "3" | "18"
+  "4" | "15"
+  "5" | "21"
+  "6" | "2"
+  "7" | "1"
+  "8" | "6"
+  "9" | "11"
+  "10" | "20"
+  "11" | "7"
+  "12" | "4"
+  "13" | "19"
+  "14" | "16"
+  "15" | "17"
+  "16" | "14"
+  "17" | "12"
+  "18" | "3"
+  "19" | "9"
+  "20" | "8"
+  "21" | "10"
+> SELECT j FROM o1 WHERE id<4 UNION SELECT j FROM o1 WHERE id IN(1,2,12,17) ORDER BY 1
+  j
+  "1"
+  "\"a\""
+  "[1]"
+> SELECT j FROM o1 WHERE id=1 UNION ALL SELECT 'x'
+  j
+  "1"
+  "x"
+> SELECT JSON_UNQUOTE(j) FROM o1 WHERE id=2 UNION SELECT 'a'
+  JSON_UNQUOTE(j)
+  "a"
+> UPDATE o1 SET j=JSON_SET(j,'$.a',2) WHERE id=4
+> SELECT j FROM o1 WHERE id=4
+  j
+  "{\"a\": 2}"
+> UPDATE o1 SET j='x' WHERE id=4
+error 3140
+> UPDATE o1 SET j=5 WHERE id=4
+error 3140
+> UPDATE o1 SET j=j->'$.a' WHERE id=4
+> SELECT j FROM o1 WHERE id=4
+  j
+  "2"
+> INSERT INTO o1 SELECT 30,JSON_UNQUOTE('"[1]"')
+> INSERT INTO o1 VALUES(31,CONCAT('[','1',']')),(32,CAST(1 AS JSON)),(33,JSON_QUOTE('x'))
+> INSERT INTO o1 VALUES(34,'')
+error 3140
+> ALTER TABLE o1 ADD k INT
+> UPDATE o1 SET k=j->'$' WHERE id=1
+> UPDATE o1 SET k=j->'$' WHERE id=2
+error 3156
+> UPDATE o1 SET k=j WHERE id=5
+> UPDATE o1 SET k=j WHERE id=13
+error 3156
+> SELECT id,k FROM o1 WHERE k IS NOT NULL
+  id | k
+  "1" | "1"
+  "5" | "1"
+> ALTER TABLE o1 ADD c VARCHAR(20)
+> UPDATE o1 SET c=j WHERE id IN (1,2,3)
+> UPDATE o1 SET c=j->>'$' WHERE id=9
+> SELECT id,c FROM o1 WHERE c IS NOT NULL
+  id | c
+  "1" | "1"
+  "2" | "\"a\""
+  "3" | "[1]"
+  "9" | "B"
+> ALTER TABLE o1 MODIFY j LONGTEXT
+> SHOW CREATE TABLE o1
+  Table | Create Table
+  "o1" | "CREATE TABLE `o1` (\n  `id` int NOT NULL,\n  `j` longtext,\n  `k` int DEFAULT NULL,\n  `c` varchar(20) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> ALTER TABLE o1 MODIFY j JSON
+> CREATE TABLE o2(j JSON DEFAULT ('[]'), k JSON DEFAULT (JSON_OBJECT('a',1)), KEY(j))
+error 3152
+> CREATE TABLE o2(j JSON DEFAULT '[]')
+error 1101
+> CREATE TABLE o2(id INT, j JSON DEFAULT ('[]'), k JSON DEFAULT (JSON_OBJECT('a',1)), g VARCHAR(10) AS (k->>'$.a') STORED, KEY(g))
+> INSERT INTO o2(id) VALUES(1)
+> SELECT * FROM o2
+  id | j | k | g
+  "1" | "[]" | "{\"a\": 1}" | "1"
+> SELECT id FROM o2 WHERE k->>'$.a'='1'
+  id
+  "1"
+> CREATE TABLE o3(j JSON PRIMARY KEY)
+error 3152
+> CREATE TABLE o3(j JSON UNIQUE)
+error 3152
+> DROP TABLE o1,o2
+> SET NAMES utf8mb4
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"integer"}','1.0')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"integer"}','1.0')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"integer"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"integer"}','1')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"number"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"number"}','1')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"number"}','"a"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"number"}','"a"')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":["string","null"]}','null')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":["string","null"]}','null')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":["string","null"]}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":["string","null"]}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"foo"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"foo"}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":5}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":5}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minimum":5}','4')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minimum":5}','4')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'minimum' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"minimum\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minimum":5,"exclusiveMinimum":true}','5')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minimum":5,"exclusiveMinimum":true}','5')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'minimum' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"minimum\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"exclusiveMinimum":5}','5')
+  JSON_SCHEMA_VALIDATION_REPORT('{"exclusiveMinimum":5}','5')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"maximum":5}','6')
+  JSON_SCHEMA_VALIDATION_REPORT('{"maximum":5}','6')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'maximum' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"maximum\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"maximum":5}','"a"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"maximum":5}','"a"')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"multipleOf":2}','3')
+  JSON_SCHEMA_VALIDATION_REPORT('{"multipleOf":2}','3')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'multipleOf' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"multipleOf\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"multipleOf":0.1}','0.3')
+  JSON_SCHEMA_VALIDATION_REPORT('{"multipleOf":0.1}','0.3')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minLength":2}','"é"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minLength":2}','"é"')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'minLength' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"minLength\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"maxLength":2}','"abc"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"maxLength":2}','"abc"')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'maxLength' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"maxLength\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"^a.c$"}','"abd"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"^a.c$"}','"abd"')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'pattern' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"pattern\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"b"}','"abd"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"b"}','"abd"')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"("}','"abd"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"pattern":"("}','"abd"')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1,"a",null,{"a":1}]}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1,"a",null,{"a":1}]}','{"a":1}')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1,"a"]}','2')
+  JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1,"a"]}','2')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'enum' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"enum\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1]}','1.0')
+  JSON_SCHEMA_VALIDATION_REPORT('{"enum":[1]}','1.0')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"const":1}','2')
+  JSON_SCHEMA_VALIDATION_REPORT('{"const":1}','2')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"items":{"type":"number"}}','[1,"a"]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"items":{"type":"number"}}','[1,"a"]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/1' failed requirement 'type' at JSON Schema location '#/items'\", \"schema-location\": \"#/items\", \"document-location\": \"#/1\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"},{"type":"string"}]}','[1,"a",2]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"},{"type":"string"}]}','[1,"a",2]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"}],"additionalItems":false}','[1,2]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"}],"additionalItems":false}','[1,2]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/1' failed requirement 'additionalItems' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#/1\", \"schema-failed-keyword\": \"additionalItems\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"}],"additionalItems":{"type":"string"}}','[1,2]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"items":[{"type":"number"}],"additionalItems":{"type":"string"}}','[1,2]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/1' failed requirement 'type' at JSON Schema location '#/additionalItems'\", \"schema-location\": \"#/additionalItems\", \"document-location\": \"#/1\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minItems":2}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minItems":2}','[1]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'minItems' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"minItems\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"maxItems":0}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"maxItems":0}','[1]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'maxItems' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"maxItems\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"uniqueItems":true}','[1,2,1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"uniqueItems":true}','[1,2,1]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/2' failed requirement 'uniqueItems' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#/2\", \"schema-failed-keyword\": \"uniqueItems\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"uniqueItems":true}','[1,1.0]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"uniqueItems":true}','[1,1.0]')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/1' failed requirement 'uniqueItems' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#/1\", \"schema-failed-keyword\": \"uniqueItems\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"required":["a","b"]}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"required":["a","b"]}','{"a":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'required' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"required\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"required":["a"]}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"required":["a"]}','[1]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}}}','{"a":1,"b":2}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}}}','{"a":1,"b":2}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/a' failed requirement 'type' at JSON Schema location '#/properties/a'\", \"schema-location\": \"#/properties/a\", \"document-location\": \"#/a\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}},"additionalProperties":false}','{"a":"x","b":2}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"type":"string"}},"additionalProperties":false}','{"a":"x","b":2}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/b' failed requirement 'additionalProperties' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#/b\", \"schema-failed-keyword\": \"additionalProperties\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{},"additionalProperties":{"type":"string"}}','{"b":2}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{},"additionalProperties":{"type":"string"}}','{"b":2}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/b' failed requirement 'type' at JSON Schema location '#/additionalProperties'\", \"schema-location\": \"#/additionalProperties\", \"document-location\": \"#/b\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"patternProperties":{"^x":{"type":"string"}}}','{"xy":2}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"patternProperties":{"^x":{"type":"string"}}}','{"xy":2}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/xy' failed requirement 'patternProperties' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#/xy\", \"schema-failed-keyword\": \"patternProperties\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minProperties":1}','{}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minProperties":1}','{}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'minProperties' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"minProperties\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"maxProperties":1}','{"a":1,"b":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"maxProperties":1}','{"a":1,"b":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'maxProperties' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"maxProperties\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"dependencies":{"a":["b"]}}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"dependencies":{"a":["b"]}}','{"a":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'dependencies' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"dependencies\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"dependencies":{"a":{"required":["c"]}}}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"dependencies":{"a":{"required":["c"]}}}','{"a":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'dependencies' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"dependencies\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"allOf":[{"type":"number"},{"minimum":3}]}','2')
+  JSON_SCHEMA_VALIDATION_REPORT('{"allOf":[{"type":"number"},{"minimum":3}]}','2')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'allOf' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"allOf\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"anyOf":[{"type":"string"},{"minimum":3}]}','2')
+  JSON_SCHEMA_VALIDATION_REPORT('{"anyOf":[{"type":"string"},{"minimum":3}]}','2')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'anyOf' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"anyOf\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"oneOf":[{"type":"number"},{"minimum":3}]}','4')
+  JSON_SCHEMA_VALIDATION_REPORT('{"oneOf":[{"type":"number"},{"minimum":3}]}','4')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'oneOf' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"oneOf\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"not":{"type":"number"}}','4')
+  JSON_SCHEMA_VALIDATION_REPORT('{"not":{"type":"number"}}','4')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'not' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"not\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"$ref":"#/definitions/a","definitions":{"a":{"type":"string"}}}','4')
+  JSON_SCHEMA_VALIDATION_REPORT('{"$ref":"#/definitions/a","definitions":{"a":{"type":"string"}}}','4')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#/definitions/a'\", \"schema-location\": \"#/definitions/a\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"properties":{"b":{"items":{"maximum":3}}}}}}','{"a":{"b":[1,9]}}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"a":{"properties":{"b":{"items":{"maximum":3}}}}}}','{"a":{"b":[1,9]}}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/a/b/1' failed requirement 'maximum' at JSON Schema location '#/properties/a/properties/b/items'\", \"schema-location\": \"#/properties/a/properties/b/items\", \"document-location\": \"#/a/b/1\", \"schema-failed-keyword\": \"maximum\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{}','4')
+  JSON_SCHEMA_VALIDATION_REPORT('{}','4')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('true','4')
+error 3853
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('5','4')
+error 3853
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"a"','4')
+error 3141
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{}','{"x')
+error 3141
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"object","properties":{"a/b":{"type":"string"},"é x":{"type":"string"}}}','{"a/b":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"object","properties":{"a/b":{"type":"string"},"é x":{"type":"string"}}}','{"a/b":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/a~1b' failed requirement 'type' at JSON Schema location '#/properties/a~1b'\", \"schema-location\": \"#/properties/a~1b\", \"document-location\": \"#/a~1b\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"é x":{"type":"string"}}}','{"é x":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"properties":{"é x":{"type":"string"}}}','{"é x":1}')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#/%C3%A9%20x' failed requirement 'type' at JSON Schema location '#/properties/%C3%A9%20x'\", \"schema-location\": \"#/properties/%C3%A9%20x\", \"document-location\": \"#/%C3%A9%20x\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"contains":{"type":"string"}}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"contains":{"type":"string"}}','[1]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"propertyNames":{"pattern":"^a"}}','{"b":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"propertyNames":{"pattern":"^a"}}','{"b":1}')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"if":{"type":"string"},"then":{"minLength":3}}','"ab"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"if":{"type":"string"},"then":{"minLength":3}}','"ab"')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"format":"date"}','"x"')
+  JSON_SCHEMA_VALIDATION_REPORT('{"format":"date"}','"x"')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minimum":"x"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minimum":"x"}','1')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"required":"a"}','{}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"required":"a"}','{}')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"dependentRequired":{"a":["b"]}}','{"a":1}')
+  JSON_SCHEMA_VALIDATION_REPORT('{"dependentRequired":{"a":["b"]}}','{"a":1}')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"prefixItems":[{"type":"string"}]}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"prefixItems":[{"type":"string"}]}','[1]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"boolean"}','true')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"boolean"}','true')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"array"}','[]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"array"}','[]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"object"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"object"}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"null"}','null')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"null"}','null')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"type":"string"}','null')
+  JSON_SCHEMA_VALIDATION_REPORT('{"type":"string"}','null')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"unknown":1}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"unknown":1}','1')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"minContains":2,"contains":{"type":"number"}}','[1]')
+  JSON_SCHEMA_VALIDATION_REPORT('{"minContains":2,"contains":{"type":"number"}}','[1]')
+  "{\"valid\": true}"
+> SELECT JSON_SCHEMA_VALIDATION_REPORT('{"title":"x","description":"y","type":"string"}','1')
+  JSON_SCHEMA_VALIDATION_REPORT('{"title":"x","description":"y","type":"string"}','1')
+  "{\"valid\": false, \"reason\": \"The JSON document location '#' failed requirement 'type' at JSON Schema location '#'\", \"schema-location\": \"#\", \"document-location\": \"#\", \"schema-failed-keyword\": \"type\"}"
