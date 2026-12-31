@@ -131,14 +131,14 @@ func (a *area) fixed() bool { return a.deps() == 0 }
 type places struct {
 	boxes []geo.Box
 	space *geo.Space
-	// everywhere tells that nothing is known.
-	everywhere bool
-	relation   geo.Relation
-	exact      bool // the relation holds for the boxes too
+	// everywhere tells that nothing is known, empty that only empty geometries count.
+	everywhere, empty bool
+	relation          geo.Relation
+	exact             bool // the relation holds for the boxes too
 }
 
 func (p *places) near(b geo.Box) bool {
-	if p.everywhere {
+	if p.everywhere || p.empty {
 		return true
 	}
 	for _, o := range p.boxes {
@@ -197,6 +197,7 @@ func (a *area) places(e *env, c *store.Column) (*places, error) {
 	}
 	box, ok := space.BoxOf(&g)
 	if !ok {
+		p.empty = a.relation == geo.Equals && a.span == nil
 		return p, nil
 	}
 	if space.Geographic { // whose boxes are calculated
@@ -266,7 +267,7 @@ type looked struct {
 	places *places
 	near   func(geo.Box) bool
 	ranges []fdb.KeyRange
-	all    bool // every row has an entry
+	all    bool // no geometry is empty
 	err    error
 }
 
@@ -297,6 +298,9 @@ func (e *env) look(p *path, t *store.Table, locking bool) (*looked, error) {
 		if l.places.everywhere {
 			l.ranges, l.near = []fdb.KeyRange{p.index.SpatialRange()}, nil
 			return
+		}
+		if l.places.empty {
+			l.ranges, l.near = []fdb.KeyRange{p.index.EmptyRange()}, nil
 		}
 		if len(l.places.boxes) == 0 {
 			return

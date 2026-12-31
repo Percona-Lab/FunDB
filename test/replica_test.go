@@ -87,6 +87,20 @@ var replicaColumns = []struct {
 	{"ENUM('a','b','ü')", []string{"'a'", "'ü'"}}, {"SET('x','y','z','q')", []string{"'x,z'", "''", "'q'"}},
 	{"BIT(1)", []string{"1", "0"}}, {"BIT(12)", []string{"b'101010101010'"}}, {"BIT(64)", []string{"18446744073709551615"}},
 	{"JSON", []string{`'{"a": [1, -2, 3.5, true, null, "x\\"y"], "b": {"c": 18446744073709551615, "d": 1e100}}'`, "'[]'", "'\"text\"'", "'null'", "'70000'", "CONCAT('[\"',REPEAT('j',70000),'\"]')", "JSON_OBJECT('d', CAST(1.25 AS DECIMAL(10,2)), 't', TIMESTAMP'2026-01-02 03:04:05')"}},
+	{"GEOMETRY", []string{"ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))')", "ST_GeomFromText('POINT(10 20)',4326)", "ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')"}},
+	{"POINT SRID 4326", []string{"ST_GeomFromText('POINT(10 20)',4326)"}}, {"POLYGON", []string{"ST_Buffer(POINT(1,1),5,ST_Buffer_Strategy('point_circle',5000))"}},
+}
+
+// spatialChanges are statements about places, for a replica.
+var spatialChanges = []string{
+	"CREATE TABLE places (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 4326, p POINT DEFAULT (POINT(1,2)), SPATIAL KEY (g))",
+	"INSERT INTO places (id,g) VALUES (1,ST_GeomFromText('POINT(1 2)',4326)),(2,ST_GeomFromText('POLYGON((0 0,0 5,5 5,0 0))',4326)),(3,ST_GeomFromText('GEOMETRYCOLLECTION EMPTY',4326))",
+	"UPDATE places SET g=ST_GeomFromText('POINT(3 2)',4326) WHERE ST_Contains(ST_GeomFromText('POLYGON((0 0,0 3,3 3,3 0,0 0))',4326),g)", "UPDATE places SET p=NULL WHERE id=2",
+	"CREATE TABLE plain (id INT PRIMARY KEY, g POINT NOT NULL)", "INSERT INTO plain VALUES (1,POINT(1,1)),(2,ST_SRID(POINT(2,2),3857))", "DELETE FROM plain WHERE id=2",
+	"ALTER TABLE plain MODIFY g POINT NOT NULL SRID 0", "CREATE SPATIAL INDEX near ON plain (g)", "INSERT INTO plain VALUES (3,POINT(3,3))", "ALTER TABLE plain ADD COLUMN l LINESTRING FIRST, RENAME INDEX near TO nearer",
+	"CREATE SPATIAL REFERENCE SYSTEM IF NOT EXISTS 990099 NAME 'of a test' DEFINITION 'PROJCS[\"x\",GEOGCS[\"y\",DATUM[\"z\",SPHEROID[\"s\",6378137,298.25]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.017453292519943278]],PROJECTION[\"Mercator\"],UNIT[\"metre\",1]]'",
+	"CREATE TABLE own (id INT PRIMARY KEY, g POINT SRID 990099)", "INSERT INTO own VALUES (1,ST_GeomFromText('POINT(5 6)',990099))", "DROP TABLE own", "DROP SPATIAL REFERENCE SYSTEM 990099",
+	"CREATE VIEW near AS SELECT id, ST_AsText(g) t, ST_Distance(g,ST_GeomFromText('POINT(1 1)',4326)) d FROM places",
 }
 
 // replicaTypes fills a table t with these values and changes some rows.
@@ -263,6 +277,9 @@ func TestReplicaOfMySQL(t *testing.T) {
 			} {
 				exec(t, my, q)
 			}
+			for _, q := range spatialChanges {
+				exec(t, my, q)
+			}
 			begin := time.Now()
 			caughtUp(t, my, fun, schema)
 			t.Log("caught up in", time.Since(begin))
@@ -292,7 +309,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 			if now := statusOf(t, fun, "Replicating_Server"); now == before {
 				t.Errorf("still %s", now)
 			}
-			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large"} {
+			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large", "places", "plain"} {
 				if _, bad, err := c.db.CheckTable(schema, n); err != nil || len(bad) > 0 {
 					t.Errorf("%s: %v %v", n, err, bad)
 				}

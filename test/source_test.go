@@ -262,6 +262,7 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"SET timestamp=1700000000", "CREATE TABLE ts (id INT PRIMARY KEY, t TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6))", "INSERT INTO ts (id) VALUES (1)", "SET timestamp=DEFAULT", "UPDATE ts SET id=2",
 		"CREATE TABLE gone (id INT)", "DROP TABLE gone, lk", "CREATE DATABASE gone", "DROP DATABASE gone",
 	)
+	run(spatialChanges...)
 	same()
 	if t.Failed() {
 		return

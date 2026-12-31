@@ -234,7 +234,23 @@ func shapesRelate(r Relation, a, b *Shape) (bool, error) {
 			return false, nil
 		}
 	}
+	da, db := a.Dim, b.Dim
 	m, err := newMap(a, b)
+	left, right := -1, -1
+	if err == ErrLarge {
+		// Members that are far from the other shape make no difference, except that they
+		// are outside of it.
+		if a, left = a.near(b.Box); !a.Empty {
+			b, right = b.near(a.Box)
+		}
+		if a.Empty || b.Empty {
+			return r == Disjoint, nil
+		}
+		if m, err = newMap(a, b); err == ErrLarge && (r == Intersects || r == Disjoint) {
+			yes, err := pairsMeet(a, b)
+			return yes == (r == Intersects), err
+		}
+	}
 	if err != nil {
 		return false, err
 	}
@@ -243,7 +259,78 @@ func shapesRelate(r Relation, a, b *Shape) (bool, error) {
 	if err != nil {
 		return false, ErrData
 	}
-	return matrixOf(r, matrix, a.Dim, b.Dim), nil
+	far := []byte(matrix)
+	if left >= 0 {
+		far[2] = byte('0' + left)
+	}
+	if right >= 0 {
+		far[6] = byte('0' + right)
+	}
+	return matrixOf(r, string(far), da, db), nil
+}
+
+// near returns sh without the members that have nothing in common with a box, and the
+// largest dimension of those, or -1.
+func (sh *Shape) near(b Box) (*Shape, int) {
+	gone := -1
+	var trim func(g Geometry) Geometry
+	keep := func(g Geometry) bool {
+		x, ok := sh.BoxOf(&g)
+		if ok && sh.Overlap(x, b) {
+			return true
+		}
+		gone = max(gone, g.Dimension())
+		return false
+	}
+	trim = func(g Geometry) Geometry {
+		out := Geometry{Type: g.Type}
+		switch g.Type {
+		case MultiPoint:
+			for i := range g.Points {
+				if keep(Geometry{Type: PointType, Points: g.Points[i : i+1 : i+1]}) {
+					out.Points = append(out.Points, g.Points[i])
+				}
+			}
+		case MultiLineString:
+			for _, r := range g.Rings {
+				if keep(Geometry{Type: LineString, Points: r}) {
+					out.Rings = append(out.Rings, r)
+				}
+			}
+		case MultiPolygon, Collection:
+			for _, p := range g.Parts {
+				if keep(p) {
+					out.Parts = append(out.Parts, trim(p))
+				}
+			}
+		default:
+			return g
+		}
+		return out
+	}
+	small := trim(sh.G)
+	if gone < 0 {
+		return sh, gone
+	}
+	return sh.NewShape(small), gone
+}
+
+// pairsMeet tells whether a member of a and one of b have a point in common.
+func pairsMeet(a, b *Shape) (bool, error) {
+	var left, right []*Shape
+	a.G.Leaves(func(g Geometry) { left = append(left, a.NewShape(g)) })
+	b.G.Leaves(func(g Geometry) { right = append(right, b.NewShape(g)) })
+	if len(left)*len(right) == 1 {
+		return false, ErrLarge
+	}
+	for _, x := range left {
+		for _, y := range right {
+			if ok, err := Relate(Intersects, x, y); ok || err != nil {
+				return ok, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // firsts calls f for one point of each member until it returns true.

@@ -16,8 +16,8 @@ import (
 //	levelSpace, level             -> nothing
 //
 // The second kind tells which sizes of cells have entries, or had some, so that a search
-// need not look at the others. The level noPlace says that there are rows without an entry,
-// whose geometry is empty. These keys are never deleted.
+// need not look at the others. An empty geometry has an entry without a bounding box, after
+// all others and with the level noPlace. The keys for levels are never deleted.
 
 // SpatialIndex is what makes an index a SPATIAL index. It says on which earth the
 // coordinates are, as those who write rows do not look up spatial reference systems.
@@ -74,8 +74,7 @@ func (ix *Index) isLevel(k []byte) bool {
 	return ix.Spatial != nil && len(k) == len(ix.prefix)+2 && k[len(ix.prefix)] == levelSpace
 }
 
-// spatialEntry returns the entry of a row, or nil if the row has no place: with NULL, or
-// an empty geometry, for which the level is noPlace.
+// spatialEntry returns the entry of a row, or nil if the value is NULL.
 func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uint8) {
 	if row == nil || row[ix.Columns[0]].IsNull() {
 		return nil, nil, 0
@@ -83,7 +82,7 @@ func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uin
 	space := ix.Spatial.Space()
 	box, ok := space.StoredBox(row[ix.Columns[0]].S)
 	if !ok {
-		return nil, nil, noPlace
+		return append(ix.emptyKey(), packValues(nil, row, t.PrimaryKey)...), []byte{}, noPlace
 	}
 	cell := space.CellOf(box)
 	k = make(fdb.Key, 0, len(ix.prefix)+1+geo.CellSize+20)
@@ -91,6 +90,14 @@ func (t *Table) spatialEntry(ix *Index, row Row) (k fdb.Key, v []byte, level uin
 	k = append(cell.Append(k), packValues(nil, row, t.PrimaryKey)...)
 	return k, geo.AppendBox(nil, box), cell.Level()
 }
+
+// emptyKey begins the entries of empty geometries.
+func (ix *Index) emptyKey() fdb.Key {
+	return append(append(slices.Clip(ix.prefix), entrySpace), bytes.Repeat([]byte{0xFF}, geo.CellSize)...)
+}
+
+// EmptyRange is that of the entries of empty geometries.
+func (ix *Index) EmptyRange() fdb.KeyRange { return prefixRange(ix.emptyKey()) }
 
 // decodeSpatialEntry is decodeIndexEntry for a SPATIAL index. The box of a point is the point.
 func (t *Table) decodeSpatialEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.Key, Row, error) {
@@ -145,11 +152,10 @@ func (b *Batch) putSpatial(tab *Table, ix *Index, old, row Row) {
 	if before != nil && string(before) != string(k) {
 		b.put(before, nil)
 	}
-	if k != nil {
-		b.put(k, v)
-	} else if level != noPlace {
+	if k == nil {
 		return
 	}
+	b.put(k, v)
 	known := b.tx.db.levelsOf(tab, ix)
 	if known.Load()&(1<<level) == 0 {
 		b.put(ix.levelKey(level), []byte{})
@@ -188,7 +194,7 @@ func levelsIn(kvs []fdb.KeyValue) (set geo.LevelSet) {
 }
 
 // SpatialLevels returns the levels that have entries in a SPATIAL index. all is false if
-// some rows have none.
+// some geometries are empty.
 func (t *Txn) SpatialLevels(tab *Table, ix *Index, locking bool) (set geo.LevelSet, all bool, err error) {
 	t.use(tab)
 	view, err := t.view(tab, locking)
