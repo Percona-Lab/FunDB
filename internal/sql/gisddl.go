@@ -338,6 +338,21 @@ func (s *Session) changeSystem(y *store.SpatialSystem, command string, create, r
 	return err
 }
 
+// systemText is the statement that defines or drops a system.
+func systemText(y *store.SpatialSystem) string {
+	if y.Dropped {
+		return fmt.Sprintf("DROP SPATIAL REFERENCE SYSTEM IF EXISTS %d", y.ID)
+	}
+	text := fmt.Sprintf("CREATE OR REPLACE SPATIAL REFERENCE SYSTEM %d NAME %s DEFINITION %s", y.ID, quoteText(y.Name), quoteText(y.Definition))
+	if y.Organization != nil {
+		text += fmt.Sprintf(" ORGANIZATION %s IDENTIFIED BY %d", quoteText(*y.Organization), y.OrganizationID)
+	}
+	if y.Description != nil {
+		text += " DESCRIPTION " + quoteText(*y.Description)
+	}
+	return text
+}
+
 // uniqueSystem checks that no other system has the name or the organization's number of y.
 func uniqueSystem(c *store.Catalog, y *store.SpatialSystem) error {
 	var err error

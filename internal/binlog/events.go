@@ -117,7 +117,11 @@ func (x *transaction) size() uint64 {
 // gtid returns the body of the event with the transaction's identifier.
 // Replicas may apply it at the same time as those after number last.
 func (x *transaction) gtid(last, sequence int64) []byte {
-	b := append([]byte{0}, x.source[:]...) // no statements that might not be undone
+	flags := byte(0) // only rows
+	if x.item.Statement {
+		flags = 1
+	}
+	b := append([]byte{flags}, x.source[:]...)
 	b = binary.LittleEndian.AppendUint64(b, uint64(x.number))
 	b = append(b, 2)
 	b = binary.LittleEndian.AppendUint64(b, uint64(last))

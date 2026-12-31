@@ -64,6 +64,8 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 		if changes := tableChanges(s.logTable(d.Old), s.logTable(d.New), forMySQL(d.Old), forMySQL(d.New)); len(changes) > 0 {
 			add(d.Schema, "ALTER TABLE "+quoteName(d.Name)+" "+strings.Join(changes, ", "), plain)
 		}
+	case store.SystemChanged:
+		add("", systemText(d.System), plain)
 	case store.TableTruncated:
 		add(d.Schema, "TRUNCATE TABLE "+quoteName(d.Name), plain)
 	case store.TablesDropped:
@@ -266,7 +268,7 @@ func tableChanges(oldText, newText string, old, new *store.Table) (out []string)
 	}
 	for _, k := range keys[1] {
 		if !kept[k.ix] {
-			adds = append(adds, "ADD "+cmp.Or(b.named("UNIQUE KEY", k.ix.Name), b.named("KEY", k.ix.Name), b.named("FULLTEXT KEY", k.ix.Name)))
+			adds = append(adds, "ADD "+cmp.Or(b.named("UNIQUE KEY", k.ix.Name), b.named("KEY", k.ix.Name), b.named("FULLTEXT KEY", k.ix.Name), b.named("SPATIAL KEY", k.ix.Name)))
 		}
 	}
 

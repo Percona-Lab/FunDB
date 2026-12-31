@@ -368,6 +368,9 @@ func (w *duckWriter) put(to *duckVector, c *Column, v store.Value) (err error) {
 	case null:
 	case to.unit == 0:
 		s := v.String()
+		if c.Geometry {
+			_, s = wkbOf(v)
+		}
 		if c.Type == Decimal {
 			if d, ok := v.ToDecimal(); ok {
 				s = d.Rescale(c.Scale).String()

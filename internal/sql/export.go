@@ -593,6 +593,8 @@ func exportColumn(f *mysql.Field, t typ) export.Column {
 			c.Type = export.Time
 		case mysql.MYSQL_TYPE_JSON:
 			c.Type = export.JSON
+		case mysql.MYSQL_TYPE_GEOMETRY:
+			c.Type, c.Geometry = export.Binary, true
 		default:
 			if f.Charset == collationBinary && f.Type != mysql.MYSQL_TYPE_NULL {
 				c.Type = export.Binary

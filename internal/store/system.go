@@ -105,6 +105,7 @@ func (d *DB) PutSystem(y *SpatialSystem, replace bool, same func(*Catalog) bool,
 		b, err := json.Marshal(y)
 		if err == nil {
 			t.set(d.ks.system(y.ID), b)
+			t.define(Definition{Kind: SystemChanged, System: y})
 		}
 		return err
 	})
@@ -121,11 +122,13 @@ func (d *DB) DropSystem(id uint32) error {
 		} else if used {
 			return ErrSystemUsed
 		}
+		gone := &SpatialSystem{ID: id, Dropped: true}
+		t.define(Definition{Kind: SystemChanged, System: gone})
 		if !srs.Exists(id) {
 			t.clear(d.ks.system(id))
 			return nil
 		}
-		b, err := json.Marshal(&SpatialSystem{ID: id, Dropped: true})
+		b, err := json.Marshal(gone)
 		if err == nil {
 			t.set(d.ks.system(id), b)
 		}

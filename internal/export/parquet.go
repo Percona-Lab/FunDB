@@ -3,6 +3,7 @@ package export
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"io"
 	"math"
@@ -71,6 +72,7 @@ type parquetWriter struct {
 	err     error // of the writing goroutine; to be read after waiting
 	sent    int64 // the same as at, for size
 	mu      sync.Mutex
+	places  places
 }
 
 type rowGroup struct {
@@ -139,6 +141,11 @@ func (w *parquetWriter) send(b []byte) error {
 func (w *parquetWriter) write(vals []store.Value) error {
 	var held int64
 	for i, v := range vals {
+		if w.columns[i].Geometry && !v.IsNull() {
+			srid, wkb := wkbOf(v)
+			w.places.add(i, srid)
+			v = store.BytesValue(wkb)
+		}
 		lost, err := w.chunks[i].add(v)
 		if err != nil {
 			return err
@@ -265,6 +272,50 @@ func (w *parquetWriter) pack(b []byte) []byte {
 	return b
 }
 
+// places has the SRIDs that were found in the geometries of each column.
+type places map[int]map[uint32]bool
+
+func (p *places) add(column int, srid uint32) {
+	if *p == nil {
+		*p = places{}
+	}
+	if (*p)[column] == nil {
+		(*p)[column] = map[uint32]bool{}
+	}
+	if len((*p)[column]) < 2 {
+		(*p)[column][srid] = true
+	}
+}
+
+// describe returns the metadata of the GeoParquet format, which programs for maps read, or ""
+// without geometries. It names the spatial reference system only for longitudes and latitudes
+// in WGS 84, which is what the format takes for granted; any other is unknown there.
+func (p places) describe(columns []Column) string {
+	first, list := "", map[string]any{}
+	for i, c := range columns {
+		if !c.Geometry {
+			continue
+		}
+		if first == "" {
+			first = c.Name
+		}
+		about := map[string]any{"encoding": "WKB", "geometry_types": []string{}, "crs": nil}
+		if len(p[i]) == 1 {
+			for srid := range p[i] {
+				if about["srid"] = srid; srid == 4326 {
+					delete(about, "crs")
+				}
+			}
+		}
+		list[c.Name] = about
+	}
+	if first == "" {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]any{"version": "1.1.0", "primary_column": first, "columns": list})
+	return string(b)
+}
+
 func (w *parquetWriter) footer() []byte {
 	t := &thrift{}
 	t.begin(0)
@@ -292,6 +343,13 @@ func (w *parquetWriter) footer() []byte {
 		if i <= math.MaxInt16 {
 			t.i16(7, int64(i))
 		}
+		t.end()
+	}
+	if text := w.places.describe(w.columns); text != "" {
+		t.list(5, 1, thriftStruct)
+		t.begin(0)
+		t.text(1, "geo")
+		t.text(2, text)
 		t.end()
 	}
 	t.text(6, "FunDB")

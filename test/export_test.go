@@ -185,6 +185,36 @@ func TestExportFormats(t *testing.T) {
 	}
 }
 
+func TestExportGeometry(t *testing.T) {
+	c := open(t, true)
+	loadFile(t, "x", "") // makes the directory
+	exec(t, c, "CREATE TABLE places (id INT PRIMARY KEY, g GEOMETRY SRID 4326, h GEOMETRY)")
+	exec(t, c, "INSERT INTO places VALUES (1,ST_GeomFromText('POINT(52 13)',4326),POINT(1,2)),(2,NULL,ST_GeomFromText('POINT(3 4)',3857)),(3,ST_GeomFromText('LINESTRING(1 2,3 4)',4326),NULL)")
+	wkb := rows(t, c, "SELECT ST_AsWKB(g,'axis-order=long-lat') FROM places WHERE id=3")[0]
+	for _, x := range []struct{ name, options string }{{"p.parquet", "FORMAT PARQUET COMPRESSION NONE"}, {"p.duckdb", "FORMAT DUCKDB"}} {
+		if strings.HasSuffix(x.name, "duckdb") && os.Getenv("DUCKDB_LIBRARY") == "" {
+			continue
+		}
+		exec(t, c, "SELECT * FROM places INTO OUTFILE '"+x.name+"' "+x.options)
+		got := exported(t, x.name)
+		if at := strings.Index(got, wkb); at < 0 || strings.HasPrefix(got[max(at-4, 0):], "\xe6\x10\x00\x00") {
+			t.Errorf("%s: no WKB without the SRID", x.name)
+		}
+		if geo := `{"columns":{"g":{"encoding":"WKB","geometry_types":[],"srid":4326},"h":{"crs":null,"encoding":"WKB","geometry_types":[]}},"primary_column":"g","version":"1.1.0"}`; strings.HasSuffix(x.name, "parquet") && !strings.Contains(got, geo) {
+			t.Errorf("%s: not the metadata of GeoParquet", x.name)
+		}
+	}
+	// The text is what LOAD DATA reads.
+	exec(t, c, "SELECT * FROM places INTO OUTFILE 'p.txt' CHARACTER SET binary")
+	exec(t, c, "CREATE TABLE again LIKE places")
+	exec(t, c, "LOAD DATA INFILE 'p.txt' INTO TABLE again CHARACTER SET binary")
+	want(t, c, []string{"3"}, "SELECT COUNT(*) FROM places a JOIN again b ON a.id = b.id AND a.g <=> b.g AND a.h <=> b.h")
+	exec(t, c, "SELECT id, ST_AsText(g), ST_SRID(h), ST_AsText(h) FROM places INTO OUTFILE 'wkt.txt'")
+	exec(t, c, "TRUNCATE TABLE again")
+	exec(t, c, "LOAD DATA INFILE 'wkt.txt' INTO TABLE again (id, @g, @s, @h) SET g=ST_GeomFromText(@g,4326), h=ST_GeomFromText(@h,@s)")
+	want(t, c, []string{"3"}, "SELECT COUNT(*) FROM places a JOIN again b ON a.id = b.id AND a.g <=> b.g AND a.h <=> b.h")
+}
+
 // storageServer has a statement make the server s3 for the storage, in the bucket b.
 func storageServer(t *testing.T, c querier, s *fakestorage.Storage, name string) {
 	t.Helper()

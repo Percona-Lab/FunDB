@@ -18,6 +18,14 @@ func wrongValue(c *Column, v store.Value) error {
 	return fmt.Errorf("the value '%.80s' does not fit the type of column '%s'", v.String(), c.Name)
 }
 
+// wkbOf returns the SRID and the WKB of a geometry.
+func wkbOf(v store.Value) (srid uint32, wkb string) {
+	if len(v.S) < 4 {
+		return 0, ""
+	}
+	return binary.LittleEndian.Uint32([]byte(v.S[:4])), v.S[4:]
+}
+
 func integerOf(c *Column, v store.Value) (uint64, error) {
 	n := v
 	if !v.IsInteger() {

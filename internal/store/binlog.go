@@ -157,6 +157,7 @@ type Definition struct {
 	Collation    Collation
 	Routine      *Routine
 	Trigger      *Trigger
+	System       *SpatialSystem
 	Replace      bool // there may be an old one
 }
 
@@ -179,6 +180,7 @@ const (
 	RoutineDropped
 	TriggerCreated
 	TriggerDropped
+	SystemChanged // created, replaced or dropped
 )
 
 // Describe returns the statements for the log that make a replica do the same.
@@ -906,7 +908,10 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
-			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, Dictionaries: c.Dictionaries, snapshots: c.snapshots, long: c.long}
+			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, Systems: c.Systems, Dictionaries: c.Dictionaries, snapshots: c.snapshots, long: c.long}
+			for _, id := range slices.Sorted(maps.Keys(c.Systems)) {
+				t.statements = append(t.statements, d.describe(Definition{Kind: SystemChanged, System: c.Systems[id]})...)
+			}
 			for _, name := range slices.Sorted(maps.Keys(c.Schemas)) {
 				schema := c.Schemas[name]
 				t.statements = append(t.statements, d.describe(Definition{Kind: SchemaCreated, Schema: name, Collation: schema.Collation})...)

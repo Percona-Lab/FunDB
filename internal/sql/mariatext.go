@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Percona-Lab/FunDB/internal/geo"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -47,6 +48,9 @@ func (s *Session) expression(text string) string {
 	if s.maria() {
 		return fewerParentheses(text)
 	}
+	if s.logging {
+		return calledInMySQL(text)
+	}
 	return text
 }
 
@@ -54,6 +58,9 @@ func (s *Session) expression(text string) string {
 // neither a function nor a constant in parentheses.
 func (s *Session) defaultExpression(text string) string {
 	if !s.maria() {
+		if s.logging {
+			text = calledInMySQL(text)
+		}
 		return "(" + text + ")"
 	}
 	if strings.HasPrefix(text, "(") {
@@ -108,6 +115,38 @@ func init() {
 		"st_srid": "srid", "glength": "st_length", "disjoint": "mbrdisjoint", "intersects": "mbrintersects", "overlaps": "mbroverlaps", "mbrequal": "mbrequals", "mbrtouches": "st_touches"} {
 		mariaNames[name] = shown
 	}
+	mariaNames["srid"] = "st_srid" // for the loop only
+	for name := range mariaGeoFunctions {
+		if _, known := geoFunctions[name]; known {
+			continue
+		}
+		if shown := mariaNames[name]; shown != "" {
+			namesInMySQL[name] = shown
+		}
+	}
+	delete(mariaNames, "srid")
+}
+
+// namesInMySQL are the names of MariaDB's spatial functions that MySQL has under others.
+var namesInMySQL = map[string]string{}
+
+// calledInMySQL returns an expression or a query with those names.
+func calledInMySQL(text string) string {
+	var cuts []cut
+	l := &lexer{text: text}
+	last := token{}
+	for t := l.next(); t.kind != 0; t = l.next() {
+		if t.kind == 'c' && t.text == "(" && last.kind == 'w' {
+			if name := namesInMySQL[strings.ToLower(last.text)]; name != "" {
+				cuts = append(cuts, cut{last.at, last.at + len(last.text), name})
+			}
+		}
+		last = t
+	}
+	for _, c := range slices.Backward(cuts) {
+		text = text[:c.from] + c.text + text[c.to:]
+	}
+	return text
 }
 
 // parenthesized is a part of an expression between tokens: what binds least in it.
@@ -282,9 +321,13 @@ func forMySQL(t *store.Table) *store.Table {
 	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
 	out.Columns = slices.Clone(t.Columns)
 	for i, c := range t.Columns {
-		if c.Exact && c.Default != nil { // rows in the log have all values
+		if c.Exact {
 			own := *c
-			own.Default = nil
+			own.Default = nil // rows in the log have all values
+			own.SRID = nil    // it means nothing in MariaDB
+			if own.Shape == geo.Collection {
+				own.Shape = geo.Any
+			}
 			out.Columns[i] = &own
 		}
 	}

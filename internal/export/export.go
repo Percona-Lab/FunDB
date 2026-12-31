@@ -70,6 +70,9 @@ type Column struct {
 	// Number tells that the text formats treat it as a number, which needs no quotes. That
 	// is not so for BIT, which has a text of bytes.
 	Number bool
+	// Geometry tells that the values are geometries as MySQL stores them. The formats with
+	// types have them as WKB, without the SRID before it.
+	Geometry bool
 	// Width is that of a field in a text without separators, or -1 if a column of long
 	// texts needs all the room.
 	Width int
