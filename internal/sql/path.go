@@ -501,9 +501,21 @@ func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points []
 		if by.once != nil && n >= 0 {
 			o = by.once[n]
 		}
-		r.opts.Once = n == by.order[0] || o != nil && o.path == p
+		// what the statement reads in several places comes from memory after the first time
+		r.opts.Once = (n == by.order[0] || o != nil && o.path == p) && !by.env.readsAgain(src.table)
 	}
 	return r
+}
+
+// readsAgain tells whether the statement names a table more than once.
+func (x *execution) readsAgain(t *store.Table) bool {
+	n := 0
+	for _, o := range x.uses {
+		if o == t {
+			n++
+		}
+	}
+	return n > 1
 }
 
 // open starts reading a table. A limit above 0 is how many rows the statement
