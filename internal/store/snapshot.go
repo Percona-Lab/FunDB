@@ -192,7 +192,7 @@ func partOf(suffix []byte) (p part, ok bool) {
 			p.index, _, _ = tupleInt(rest)
 		}
 	case 'm':
-		ok = len(rest) > 2 && rest[0] == 0x02 && rest[2] == 0 && bytes.IndexByte([]byte("stpu"), rest[1]) >= 0 ||
+		ok = len(rest) > 2 && rest[0] == 0x02 && rest[2] == 0 && bytes.IndexByte([]byte("stpud"), rest[1]) >= 0 ||
 			bytes.Equal(rest, []byte{0x02, 'i', 'd', 0})
 	case 'o':
 		ok = bytes.Equal(rest, []byte{0x02, 'c', 0})

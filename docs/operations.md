@@ -190,7 +190,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `GOGC`, `GOMEMLIMIT` | Go's garbage collector. If they are not set, FunDB adjusts it all the time: garbage takes about 1% of `-memory`, or as much as 50 to 400% of the heap in use allow |
 
 FunDB logs to standard error, so systemd's journal has it. `SIGTERM` ends the server at once: open transactions are rolled back,
-and clients have to connect again.
+and clients have to connect again. If FoundationDB does not answer, it takes 6 seconds, as the server first tries to hand over what it was working on.
 
 ## Settings with an effect
 
@@ -213,6 +213,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 0 (default) for as many as memory allows |
 | `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
+| `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
 | `max_statement_time` | the same in seconds, for all statements |
 | `fundb_parallel_workers` | global: how many workers one query may use, 0 for as many as there are CPU cores |
@@ -785,6 +786,7 @@ scrape_configs:
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
+| `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
@@ -1186,6 +1188,77 @@ Only DuckDB itself can write its files. FunDB does not contain it, but loads its
 [DuckDB's releases](https://github.com/duckdb/duckdb/releases), and start `fundb` with `-duckdb-library /opt/duckdb/libduckdb.so`, or put the file into `/usr/local/lib`. We have tested 2.0.1.
 
 The file is made in a directory for temporary files (`-spool-directory`) and copied to its place at the end, so there has to be room for it twice, or once with S3. All other formats go to their place directly.
+
+## Compressed columns
+
+A column of long texts, JSON documents or binary data can be stored compressed. The syntax is that of Percona Server, and what FunDB adds is the method:
+
+```sql
+CREATE TABLE events (
+  id   BIGINT PRIMARY KEY,
+  doc  JSON COLUMN_FORMAT COMPRESSED,                 -- zlib, as in Percona Server
+  page MEDIUMTEXT COLUMN_FORMAT COMPRESSED USING LZ4, -- or ZSTD, or ZLIB
+  raw  BLOB
+);
+ALTER TABLE events MODIFY raw BLOB COLUMN_FORMAT COMPRESSED USING ZSTD;  -- while others read and write
+ALTER TABLE events MODIFY raw BLOB;                                      -- no longer
+```
+
+MariaDB's `raw BLOB COMPRESSED`, also `COMPRESSED=zstd` or `COMPRESSED=lz4`, means the same in all modes. Queries do not change. Only what a query needs is decompressed.
+
+`VARCHAR`, `VARBINARY`, all types of `TEXT` and `BLOB`, and `JSON` can be compressed, stored generated columns too. A compressed column cannot be in an index, as in Percona Server.
+An index on an expression, such as `KEY ((LEFT(page, 20)))`, is possible.
+
+### Dictionaries
+
+Short values have little in them that repeats. A dictionary is a text of up to 32,506 bytes with what is typical for them, such as the names in JSON documents. Several columns and tables can use it:
+
+```sql
+CREATE COMPRESSION_DICTIONARY orders ('"customer": {"name": "", "email": "@example.com"}, "status": "delivered", "items": [{"sku": "SKU-');
+ALTER TABLE events MODIFY doc JSON COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY orders USING LZ4;
+SELECT * FROM information_schema.compression_dictionary;
+SELECT * FROM information_schema.compression_dictionary_tables;   -- who uses it
+DROP COMPRESSION_DICTIONARY orders;                               -- if nobody does, else error 7007
+```
+
+A few real values one after another make a good dictionary; what is most typical goes to the end. It can also come from a variable, as in `CREATE COMPRESSION_DICTIONARY orders (@d)`, and may then be one that
+`zstd --train` has made, which only makes sense with `USING ZSTD`. `CREATE` needs the privilege `CREATE` on something, and `DROP` needs `DROP`. Dictionaries never change. To replace one, create another and `MODIFY` the columns.
+
+### Which method
+
+Measured with JSON documents, on one core. The size is that of the compressed value, compared with the original:
+
+| | 500 bytes: size | read | write | 8 kB: size | read | write | 200 kB: size | read | write |
+|---|---|---|---|---|---|---|---|---|---|
+| `LZ4` | 55% | 0.2 µs | 1 µs | 36% | 3 µs | 11 µs | 31% | 58 µs | 0.3 ms |
+| `ZSTD` | 43% | 3 µs | 10 µs | 20% | 12 µs | 39 µs | 18% | 0.2 ms | 1.1 ms |
+| `ZLIB` | 41% | 6 µs | 12 µs | 21% | 23 µs | 57 µs | 19% | 0.6 ms | 1.5 ms |
+| `LZ4` with a dictionary | 42% | 0.5 µs | 3 µs | 35% | 3 µs | 23 µs | 31% | 74 µs | 0.8 ms |
+| `ZSTD` with a dictionary | 30% | 4 µs | 27 µs | 19% | 17 µs | 84 µs | 18% | 0.3 ms | 1.2 ms |
+| `ZLIB` with a dictionary | 27% | 6 µs | 12 µs | 19% | 23 µs | 57 µs | 19% | 0.6 ms | 1.6 ms |
+
+* `LZ4` for columns that are searched or read all the time.
+* `ZSTD` for values of some kB and more: as small as with `ZLIB`, and read in half the time.
+* `ZLIB` with a dictionary for short values that should be as small as possible, and if the table has to exist on Percona Server too.
+
+For single rows it hardly matters: with 100,000 documents of 530 bytes, all methods answered 23,500 to 24,100 lookups and 8,800 to 9,300 updates per second, against 24,600 and 9,400 without compression.
+Reading the texts of all rows took 82 ms (`LZ4` with a dictionary) to 185 ms (`ZSTD`), against 114 ms. Fewer bytes also mean less network traffic, fewer writes to disk, and more rows in FoundationDB's memory and in a transaction of 10 MB.
+
+| Variable | Effect |
+|---|---|
+| `innodb_compressed_columns_zip_level` | global: level of `ZLIB`, 1 to 9, 6 by default. 0 stores new values as they are |
+| `fundb_compressed_columns_zstd_level` | global: level of `ZSTD`, 1 to 22, 3 by default. From 10 on, writing takes milliseconds per value |
+| `innodb_compressed_columns_threshold` | global: values up to this many bytes are stored as they are, 96 by default |
+| `column_compression_zlib_level`, `column_compression_threshold` | the same in `mariadb` mode, per session |
+
+They count for new values and can differ between servers. Values that would not get smaller stay as they are. `SHOW STATUS LIKE 'Fundb_column%'` and the [metrics](#prometheus) `fundb_column_...` tell how much a server compresses, and with what result.
+
+In dumps the method is in a comment that only FunDB reads, `/*F! USING LZ4 */`, so MySQL and Percona Server can load them. The client `mysql` of MySQL 8.0 leaves comments out unless it gets `--comments`; columns are then compressed with `ZLIB`. `mysqldump`
+of Percona Server has dictionaries only of InnoDB tables. This writes the statements for those of FunDB, to be loaded first:
+
+```sql
+SELECT CONCAT('SET @d = X''', HEX(dict_data), '''; CREATE COMPRESSION_DICTIONARY IF NOT EXISTS `', dict_name, '` (@d);') FROM information_schema.compression_dictionary;
+```
 
 ## Schema changes
 

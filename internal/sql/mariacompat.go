@@ -55,6 +55,8 @@ func inMariaDB(err error) error {
 		return give(mysql.ER_CANT_DROP_FIELD_OR_KEY, "42000", "Can't DROP CONSTRAINT "+name(0)+"; check that it exists")
 	case 3730:
 		return give(mysql.ER_ROW_IS_REFERENCED, "23000", "Cannot delete or update a parent row: a foreign key constraint fails")
+	case 7001:
+		return give(4097, "HY000", "Compressed column "+strings.ReplaceAll(name(0), "`", "'")+" can't be used in key specification")
 	case 3763:
 		what := my.Message[strings.LastIndex(my.Message, ":")+1:]
 		return give(1901, "HY000", "Function or expression '"+strings.Trim(what, " .")+"()' cannot be used in the GENERATED ALWAYS AS clause of "+name(0))

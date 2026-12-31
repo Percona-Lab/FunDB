@@ -37,7 +37,7 @@ func TestRowRoundTrip(t *testing.T) {
 		{IntValue(math.MaxInt64), Value{}, UintValue(0), IntValue(0)},
 		{IntValue(-1), StringValue("naïve\x00é"), UintValue(math.MaxInt64 + 1), IntValue(math.MaxInt32)},
 	} {
-		got, err := tab.DecodeRow(tab.RowKey(row), tab.EncodeRow(row))
+		got, err := tab.DecodeRow(tab.RowKey(row), tab.EncodeRow(row, nil))
 		if err != nil || !reflect.DeepEqual(got, row) {
 			t.Errorf("round trip of %v = %v, %v", row, got, err)
 		}
@@ -53,7 +53,7 @@ func TestTextKeyAndOtherTypes(t *testing.T) {
 	d, _ := ParseDecimal("-12.50")
 	h, _ := ParseDecimal("12345678901234567890123.45")
 	row := Row{StringValue("Žluť"), d, DatetimeValue(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), 0), h}
-	if got, err := tab.DecodeRow(tab.RowKey(row), tab.EncodeRow(row)); err != nil || !reflect.DeepEqual(got, row) {
+	if got, err := tab.DecodeRow(tab.RowKey(row), tab.EncodeRow(row, nil)); err != nil || !reflect.DeepEqual(got, row) {
 		t.Errorf("got %v, %v", got, err)
 	}
 	same := slices.Clone(row)
@@ -66,7 +66,7 @@ func TestTextKeyAndOtherTypes(t *testing.T) {
 func TestCorruptRowsAreErrors(t *testing.T) {
 	tab := testTable()
 	row := Row{IntValue(1), StringValue("hello"), UintValue(2), IntValue(300)}
-	key, val := tab.RowKey(row), tab.EncodeRow(row)
+	key, val := tab.RowKey(row), tab.EncodeRow(row, nil)
 	for n := range val {
 		if _, err := tab.DecodeRow(key, val[:n]); err == nil {
 			t.Errorf("row cut to %d of %d bytes decoded without error", n, len(val))

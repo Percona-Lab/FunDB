@@ -220,8 +220,13 @@ func (a *applier) follow() error {
 		TLSConfig: config, DisableRetrySync: true, HeartbeatPeriod: heartbeat, ReadTimeout: 3*heartbeat + 5*time.Second,
 		VerifyChecksum: true, TimestampStringLocation: time.UTC, RenderJSONAsMySQLText: true, EventCacheCount: 1024,
 		Logger: slog.New(slog.DiscardHandler), DiscardGTIDSet: true,
+		RawModeEnabled: a.flavor == mysql.MariaDBFlavor,
 	})
 	defer s.Close()
+	var maria *mariaEvents
+	if a.flavor == mysql.MariaDBFlavor {
+		maria = newMariaEvents()
+	}
 	var events *replication.BinlogStreamer
 	if src.Auto {
 		events, err = s.StartSyncGTID(known)
@@ -257,6 +262,11 @@ func (a *applier) follow() error {
 				return applyError{err}
 			}
 			return err
+		}
+		if maria != nil {
+			if e, err = maria.read(e); err != nil {
+				return applyError{err}
+			}
 		}
 		if err := a.take(e); err != nil {
 			return err

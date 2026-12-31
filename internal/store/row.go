@@ -40,6 +40,7 @@ const (
 	tagTime       // scale, varint
 	tagMember     // uvarint, of an ENUM or SET column
 	tagJSON       // like tagString
+	tagPacked     // compressed, see compress.go
 )
 
 var errCorruptRow = errors.New("corrupt row encoding")
@@ -53,6 +54,10 @@ func packIndex(prefix []byte, row Row, cols []int, ix *Index) []byte {
 	}
 	return appendKey(prefix, tup.Pack()...)
 }
+
+func unsafeBytes(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+
+func unsafeString(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
 
 // keyPrefix is keyElement cut to n collation weights of text or n bytes, or
 // whole if n is 0. Cutting weights rather than characters keeps equal text equal.
@@ -110,7 +115,7 @@ func (t *Table) partKey(rowKey fdb.Key, n int) fdb.Key {
 	return appendKey(appendKey(t.bigPrefix, rowKey[len(t.rowPrefix):]...), tuple.Tuple{n}.Pack()...)
 }
 
-// parts returns how many parts row is stored in besides its row key.
+// parts returns how many parts row is stored in besides its row key, or could be.
 func (t *Table) parts(row Row) int {
 	size := 0
 	for _, v := range row {
@@ -119,7 +124,10 @@ func (t *Table) parts(row Row) int {
 	if size <= partSize {
 		return 0
 	}
-	_, parts := storedRow(t.EncodeRow(row))
+	if t.packs { // how small it was then is not known, but it was not larger
+		return size/partSize + 1
+	}
+	_, parts := storedRow(t.EncodeRow(row, nil))
 	return len(parts)
 }
 
@@ -214,7 +222,9 @@ func (t *Table) ScanRange(ix *Index, prefix []Value, lo, hi *Bound) fdb.KeyRange
 // EncodeRow encodes the columns that the row key does not hold.
 //
 //	format byte, count, then per column: column id, tag, payload
-func (t *Table) EncodeRow(row Row) []byte {
+//
+// Values of compressed columns are compressed as p tells, or not at all if it is nil.
+func (t *Table) EncodeRow(row Row, p *Packing) []byte {
 	size := 8
 	for _, v := range row {
 		size += 12 + len(v.S)
@@ -244,6 +254,13 @@ func (t *Table) EncodeRow(row Row) []byte {
 				b = append(b, tagJSON)
 			default:
 				b = append(b, tagString)
+			}
+			if p != nil && t.packs && t.Columns[i].Compression != nil {
+				var packed bool
+				if b, packed = t.Columns[i].Compression.pack(b[:len(b)-1], b[len(b)-1], v.S, p); packed {
+					continue
+				}
+				b = b[:len(b)+1] // the tag again
 			}
 			b = binary.AppendUvarint(b, uint64(len(v.S)))
 			b = append(b, v.S...)
@@ -277,6 +294,14 @@ func (t *Table) EncodeRow(row Row) []byte {
 		}
 	}
 	return b
+}
+
+// textBytes is the size of the texts of a row, which is most of what a large one needs.
+func (r Row) textBytes() (n int) {
+	for i := range r {
+		n += len(r[i].S)
+	}
+	return n
 }
 
 // DecodeRow rebuilds a row from its key and value. The row's strings share
@@ -332,6 +357,41 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 		tag := b[0]
 		b = b[1:]
 		var v Value
+		if tag == tagPacked {
+			if len(b) < 2 {
+				return nil, errCorruptRow
+			}
+			method := Method(b[1])
+			tag, b = b[0], b[2:]
+			size, ok := uvarint()
+			small, whole := text()
+			if !ok || !whole || size > math.MaxInt32 {
+				return nil, errCorruptRow
+			}
+			pos, known := t.byID[int(id)]
+			if !known || wanted != nil && !wanted[pos] {
+				continue
+			}
+			var with *Dictionary
+			if c := t.Columns[pos].Compression; c != nil {
+				with = c.with
+			}
+			s, err := with.unpack(method, unsafeBytes(small), int(size))
+			if err != nil {
+				return nil, err
+			}
+			switch v = StringValue(s); tag {
+			case tagBytes:
+				v.K = Bytes
+			case tagJSON:
+				v.K = JSON
+			}
+			if t.partial[pos] {
+				v = t.Columns[pos].restore(tag, v)
+			}
+			row[pos] = v
+			continue
+		}
 		switch tag {
 		case tagNull:
 		case tagInt:

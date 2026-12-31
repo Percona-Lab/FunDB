@@ -505,7 +505,14 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 	var parts [][]byte
 	var enc []byte
 	if row != nil {
-		if enc = tab.EncodeRow(row); cap(enc) > len(enc)*5/4 && b.tx.written+b.size > packFrom {
+		enc = tab.EncodeRow(row, b.tx.packing())
+	}
+	if tab.packs {
+		b.tx.unpacked += max(row.textBytes()+old.textBytes()-len(enc), 0)
+	}
+	large := func() bool { return b.tx.written+b.tx.unpacked+b.size > packFrom }
+	if row != nil {
+		if cap(enc) > len(enc)*5/4 && large() {
 			enc = bytes.Clone(enc)
 		}
 		val, parts = storedRow(enc)
@@ -523,7 +530,7 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 		b.put(b.tx.db.touched(tab, k), newMark())
 	}
 	c := rowChange{table: tab, key: k, row: row, old: old, added: added(old, row)}
-	if b.tx.written+b.size > packFrom {
+	if large() {
 		c.row, c.old, c.packed = nil, nil, noRows
 		if !b.tx.split && b.tx.catalog != nil && !b.tx.logs() {
 			if tab.Counting != CountBuilding {
@@ -537,7 +544,7 @@ func (b *Batch) putRow(tab *Table, k fdb.Key, old, row Row) {
 		} else {
 			c.packed = &packedRows{row: enc}
 			if old != nil {
-				c.packed.old = tab.EncodeRow(old)
+				c.packed.old = tab.EncodeRow(old, b.tx.packing())
 			}
 		}
 	}

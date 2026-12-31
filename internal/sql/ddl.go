@@ -669,6 +669,9 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 			col.Type, col.Length, col.Unsigned, col.Members, col.Comment = from.Type, from.Length, from.Unsigned, from.Members, from.Comment
 			col.Default, col.DefaultNow, col.UpdateNow, col.DefaultExpr = from.Default, from.DefaultNow, from.UpdateNow, from.DefaultExpr
 			col.Scale, col.Display, col.ZeroFill = from.Scale, from.Display, from.ZeroFill
+			if s.maria() {
+				col.Compression = from.Compression
+			}
 			if !col.NotNull && from.NotNull && col.Default != nil { // of an outer join
 				col.Default = nil
 			}
@@ -1067,6 +1070,12 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
 			if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
 				c.Invisible = what == "INVISIBLE"
+			} else if how, isMark := strings.CutPrefix(o.StrValue, compressionMark); isMark {
+				if c.Compression, err = s.compressionOf(how); err != nil {
+					return fail(err)
+				}
+			} else if o.Tp == ast.ColumnOptionColumnFormat {
+				c.Compression = nil // the last one counts
 			}
 		case ast.ColumnOptionOnUpdate:
 			if !currentTime(o.Expr, c) {
@@ -1075,6 +1084,11 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			c.UpdateNow = true
 		default:
 			return fail(unsupported("an option of column '" + c.Name + "'"))
+		}
+	}
+	if c.Compression != nil {
+		if err := compressible(c); err != nil {
+			return fail(err)
 		}
 	}
 	if typ.IsText() && !c.Binary || typ.IsList() {

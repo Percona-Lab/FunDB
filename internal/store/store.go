@@ -95,6 +95,7 @@ type engine struct {
 	leaseTable leaseTable
 	largeStop  atomic.Pointer[func(string) bool] // for tests
 
+	pack       atomic.Pointer[Packing] // see SetPacking
 	statistics sync.Map                // table ID -> *statisticsEntry
 	vectors    sync.Map                // indexID -> *clusters
 	stop       atomic.Pointer[stopper] // of the background work for vectors, in tests
@@ -220,19 +221,20 @@ func (t *Txn) transaction(h fdb.Database, version int64) (fdb.Transaction, error
 
 // Txn is one FoundationDB transaction plus the catalog it runs against.
 type Txn struct {
-	db      *DB
-	tr      fdb.Transaction
-	version fdb.FutureByteSlice
-	catalog *Catalog
-	layers  *fdb.Layers // for as long as the transaction lasts
-	dirty   bool
-	written int       // bytes of keys and values
-	weight  int       // about what that is for FoundationDB, see weigh
-	touched []fdb.Key // for remember
-	started time.Time
-	begun   time.Time // tr
-	long    bool      // see Long
-	readAt  int64     // read version, 0 if not known yet
+	db       *DB
+	tr       fdb.Transaction
+	version  fdb.FutureByteSlice
+	catalog  *Catalog
+	layers   *fdb.Layers // for as long as the transaction lasts
+	dirty    bool
+	written  int       // bytes of keys and values
+	unpacked int       // how much larger rows with compressed columns are than what is stored
+	weight   int       // about what that is for FoundationDB, see weigh
+	touched  []fdb.Key // for remember
+	started  time.Time
+	begun    time.Time // tr
+	long     bool      // see Long
+	readAt   int64     // read version, 0 if not known yet
 
 	handle  fdb.Database
 	working bool   // on a rewrite
@@ -246,6 +248,8 @@ type Txn struct {
 	Stop     <-chan struct{}
 	LockWait time.Duration
 	LockMode LockMode
+	// Packing, if not nil, counts instead of what SetPacking has set.
+	Packing *Packing
 	// Work, if not nil, counts what the transaction does.
 	Work *Work
 	// Session identifies whose transaction it is, for LockWaits.
@@ -363,7 +367,7 @@ func (e *engine) versionTime() time.Duration {
 // start requests the metadata version. It is a snapshot read, so that DDL does
 // not disturb transactions on other tables; see Commit.
 func (t *Txn) start() {
-	t.catalog, t.dirty, t.written, t.weight, t.started = nil, false, 0, 0, time.Now()
+	t.catalog, t.dirty, t.written, t.unpacked, t.weight, t.started = nil, false, 0, 0, 0, time.Now()
 	t.begun = t.started
 	t.dropReaders()
 	t.readAt, t.spans, t.plain = 0, nil, false
@@ -557,6 +561,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
 	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
 	large := tr.Get(d.ks.pending())
+	dictionaries := tr.GetRange(prefixRange(d.ks.dictionaries()), opts)
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
@@ -610,6 +615,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	c.Compat = decodeCompat(b)
+	if kvs, err = dictionaries.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	if err = c.loadDictionaries(kvs, d.CachedCatalog()); err != nil {
+		return nil, err
+	}
 	if b, err = list.Get(); err != nil {
 		return nil, err
 	}

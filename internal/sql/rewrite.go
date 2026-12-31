@@ -69,7 +69,7 @@ var atOnce = regexp.MustCompile(`(?i)\bWITH\s+CONSISTENT\s+SNAPSHOT\b`)
 // returns the text as it is if there is nothing to change.
 func rewrite(query string, mode pmysql.SQLMode) (string, []cut, error) {
 	var toks []token
-	l := &lexer{text: query, mode: mode}
+	l := &lexer{text: query, mode: mode, own: true}
 	for t := l.next(); t.kind != 0; t = l.next() {
 		toks = append(toks, t)
 	}

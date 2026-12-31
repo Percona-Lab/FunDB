@@ -172,6 +172,22 @@ func (a *rights) dynamic(names ...string) bool {
 	})
 }
 
+// anywhere reports whether one of the privileges is there for anything at all.
+func (a *rights) anywhere(p store.Privilege) bool {
+	return a.all || slices.ContainsFunc(a.parts, func(x *store.Account) bool {
+		has := x.Global
+		for _, g := range x.Schemas {
+			has |= g
+		}
+		for _, tables := range x.Tables {
+			for _, g := range tables {
+				has |= g.All
+			}
+		}
+		return has&p != 0
+	})
+}
+
 func (a *rights) mayGrant(dynamic string) bool {
 	return slices.ContainsFunc(a.parts, func(x *store.Account) bool { return x.Dynamic[dynamic] })
 }

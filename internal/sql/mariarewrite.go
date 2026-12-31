@@ -141,16 +141,11 @@ func mariaCuts(t tokens) []cut {
 	if len(t.list) == 0 || !t.list[0].isOne("CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "OPTIMIZE") {
 		return cuts
 	}
+	cuts = append(cuts, t.compressionCuts()...)
 	for i := 1; i < len(t.list); i++ {
 		switch {
 		case t.at(i, "PERSISTENT") && t.at(i-1, ")"):
 			replace(i, i+1, "STORED")
-		case t.at(i, "COMPRESSED") && (t.at(i-1, ")") || t.list[i-1].isOne("TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT")):
-			end := i + 1 // the storage engine decides about compression
-			if t.at(end, "=") {
-				end += 2
-			}
-			replace(i, end, " ")
 		case t.at(i, "WAIT") && t.isCount(i+1):
 			replace(i, i+2, " ")
 		case t.at(i, "NOWAIT"):

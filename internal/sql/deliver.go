@@ -187,7 +187,15 @@ func (p *selectPlan) deliver(x *execution, binary bool) (*mysql.Result, *store.B
 		res, err := d.result()
 		return res, err, d.begun
 	}
-	x.stream = p.block.streams() && x.tx != nil && x.tx.Lasts() && p.block.volume() > float64(x.session.global.share(1024))
+	// Without long transactions there is little time to take the rows, so that the result only
+	// goes on its way at once if there is no room for it.
+	if p.block.streams() && x.tx != nil {
+		most := x.session.global.share(8)
+		if x.tx.Lasts() {
+			most = x.session.global.share(1024)
+		}
+		x.stream = p.block.volume() > float64(most)
+	}
 	res, err, begun := run()
 	if exhausted(err) && !begun && !x.stream && p.block.streams() {
 		x.stream = true
@@ -211,7 +219,7 @@ func (b *block) volume() float64 {
 	for _, src := range b.sources {
 		if src.table != nil {
 			if s := b.planner.statistics(src.table); s != nil {
-				size += s.RowBytes
+				size += max(s.RowBytes, s.TextBytes)
 			}
 		}
 	}

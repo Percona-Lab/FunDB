@@ -583,14 +583,14 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listi
 		}
 		null, key := yesNo(!c.NotNull), columnKey(t, i)
 		if !x.Full {
-			rows = append(rows, listed(c.Name, s.typeName(c), null, key, s.columnDefault(c), s.columnExtra(c)))
+			rows = append(rows, listed(c.Name, s.shownType(c), null, key, s.columnDefault(c), s.columnExtra(c)))
 			continue
 		}
 		var collation any
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			collation = c.Collation.String()
 		}
-		rows = append(rows, listed(c.Name, s.typeName(c), collation, null, key, s.columnDefault(c), s.columnExtra(c), allowed(c.Name), c.Comment))
+		rows = append(rows, listed(c.Name, s.shownType(c), collation, null, key, s.columnDefault(c), s.columnExtra(c), allowed(c.Name), c.Comment))
 	}
 	if x.Full {
 		return fixed("Field Type Collation Null Key Default Extra Privileges Comment", rows)
@@ -752,6 +752,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return s.session.tenantUsage()
 	case "FUNDB_STATEMENTS":
 		return s.session.statementList()
+	case "COMPRESSION_DICTIONARY":
+		return dictionaryRows(c), nil
+	case "COMPRESSION_DICTIONARY_TABLES":
+		return s.session.dictionaryUses(c), nil
 	case "FUNDB_LOCK_WAITS":
 		return s.session.lockWaits()
 	case "PROCESSLIST":
@@ -802,7 +806,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				}
 				position++
 				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.quotedDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
-					s.session.typeName(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment, generated(col))...))
+					s.session.shownType(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment, generated(col))...))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+

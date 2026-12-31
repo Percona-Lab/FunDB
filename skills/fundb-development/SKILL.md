@@ -62,6 +62,7 @@ A single statement with autocommit repeats itself, so `UPDATE t SET n = n + 1 WH
   inserts per second. For more, begin the key with something that varies: `PRIMARY KEY (customer_id, order_id)`, or a random UUID in `BINARY(16)`.
 * Rows that are read together belong together: with `PRIMARY KEY (customer_id, order_id)` the orders of a customer are one range, which needs one request.
 * Each secondary index is another write per row and contains the primary key. A query that needs only columns of the index and the key does not read the row.
+* Long texts and documents: `doc JSON COLUMN_FORMAT COMPRESSED USING LZ4` (fast), `USING ZSTD` (small, for some kB and more) or without `USING` (zlib). Such a column cannot be in an index, except in an expression. For short values add `WITH COMPRESSION_DICTIONARY name`, made with `CREATE COMPRESSION_DICTIONARY name ('typical text')`.
 * `AUTO_INCREMENT` numbers are unique, but have gaps and are not in the order of commits when there are several servers.
 * `utf8mb4` is the only character set. The default collation ignores case and accents; use `utf8mb4_0900_bin` or `VARBINARY` for tokens and hashes.
 * `CREATE INDEX` and `ALTER TABLE` do not block reading and writing. Each definition change makes open transactions that write to the table fail once with 1213.

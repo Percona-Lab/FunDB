@@ -68,7 +68,7 @@ func (d *DB) units(c *Catalog, below int64) (list []unit) {
 	for _, k := range []fdb.Key{d.ks.nextID(), d.ks.compat()} {
 		single(0, k)
 	}
-	for _, k := range []fdb.Key{d.ks.schemas(), d.ks.tables(), d.ks.routines(), d.ks.accounts()} {
+	for _, k := range []fdb.Key{d.ks.schemas(), d.ks.tables(), d.ks.routines(), d.ks.accounts(), d.ks.dictionaries()} {
 		prefix(0, 0, k)
 	}
 	for _, s := range c.Schemas {

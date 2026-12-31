@@ -135,6 +135,9 @@ func (t *Txn) putTable(schema, name string, def *Table) error {
 	if now := t.catalog.Table(schema, name); !t.working && (now != nil && now.Rewrite != nil || def.Rewrite != nil) {
 		return errTableBusy
 	}
+	if err := t.catalog.known(def); err != nil {
+		return err
+	}
 	b, err := json.Marshal(def)
 	if err != nil {
 		return err
@@ -237,20 +240,29 @@ func (d *DB) createTable(schema, name string, def Table, autoStart uint64, repla
 	})
 }
 
-func (t *Txn) newTableID(def *Table) error {
+// allocateID returns an id that no object of the keyspace has had.
+func (t *Txn) allocateID() (int64, error) {
 	b, err := t.tr.Get(t.db.ks.nextID()).Get()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	id := uint64(1)
 	if len(b) == 8 {
 		id = binary.BigEndian.Uint64(b)
 	}
 	t.set(t.db.ks.nextID(), binary.BigEndian.AppendUint64(nil, id+1))
+	return int64(id), nil
+}
+
+func (t *Txn) newTableID(def *Table) error {
+	id, err := t.allocateID()
+	if err != nil {
+		return err
+	}
 	if def.Counting = Counted; def.Sequence != nil {
 		def.Counting = NotCounted
 	}
-	def.ID, def.Created = int64(id), time.Now().UTC().Truncate(time.Second)
+	def.ID, def.Created = id, time.Now().UTC().Truncate(time.Second)
 	return nil
 }
 
@@ -548,12 +560,12 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 		if err != nil {
 			return err
 		}
-		if size += len(kv.Key) + len(enc); size > maxRewrite {
-			return errTableTooBig
-		}
 		row, err := cur.DecodeRow(kv.Key, enc)
 		if err != nil {
 			return err
+		}
+		if size += len(kv.Key) + max(len(enc), row.textBytes()); size > maxRewrite {
+			return errTableTooBig
 		}
 		if row, err = ch.Convert(row); err != nil {
 			return err
@@ -574,7 +586,7 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			return def.duplicate(nil, row)
 		}
 		used[string(k)] = true
-		val, parts := storedRow(def.EncodeRow(row))
+		val, parts := storedRow(def.EncodeRow(row, t.db.packing()))
 		t.set(k, val)
 		for i, p := range parts {
 			t.set(def.partKey(k, i), p)

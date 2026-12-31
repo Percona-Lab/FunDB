@@ -3,9 +3,11 @@ package store
 import (
 	"bytes"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
@@ -17,7 +19,10 @@ import (
 // has changed much. Nothing is stored, so no write has to maintain anything.
 type Statistics struct {
 	Rows     float64
-	RowBytes float64 // average size of a row
+	RowBytes float64 // average size of a row as it is stored
+	// TextBytes is the average size of the texts of a row, which can be more than that
+	// with compressed columns.
+	TextBytes float64
 	// Sample has rows from all over the table.
 	Sample []Row
 	// Primary and Indexes have, for the first 1, 2, ... columns of the key,
@@ -42,7 +47,34 @@ const (
 	sampleBytes = 2 << 20 // tables up to this size are read completely
 	recheck     = 5 * time.Second
 	fewChanges  = 8 // between neighbours in the sample, too few to count rows per value
+	sampleText  = 4 << 10
+	sampleJSON  = 16 << 10
 )
+
+// shorten has a row of a sample, which is kept, not need much memory. The beginning of
+// long texts is enough for estimates. Documents would be broken, so that very long ones
+// count as missing.
+func shorten(row Row) {
+	long := false
+	for i := range row {
+		switch v := &row[i]; {
+		case v.K == JSON && len(v.S) > sampleJSON:
+			*v, long = Value{}, true
+		case v.K != JSON && len(v.S) > sampleText:
+			n := sampleText
+			for v.K == String && !utf8.RuneStart(v.S[n]) {
+				n--
+			}
+			v.S, long = v.S[:n], true
+		}
+	}
+	if !long {
+		return
+	}
+	for i := range row { // they share the memory of the whole row
+		row[i].S = strings.Clone(row[i].S)
+	}
+}
 
 // Stale reports whether plans made with s should be made again.
 func (s *Statistics) Stale() bool { return s.stale.Load() }
@@ -220,7 +252,10 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 		if err != nil {
 			return nil, err
 		}
-		return t.DecodeRow(kv.Key, val)
+		row, err := t.DecodeRow(kv.Key, val)
+		s.TextBytes += float64(row.textBytes())
+		shorten(row)
+		return row, err
 	}
 	var runs [][]fdb.KeyValue
 	complete := false
@@ -268,6 +303,7 @@ func (d *DB) sample(t *Table) (*Statistics, error) {
 			s.Rows = max(float64(rows), 1)
 		}
 	}
+	s.TextBytes /= max(float64(len(s.Sample)), 1)
 	// Neighbours in key order tell how often the first columns change.
 	changes := func(runs [][]fdb.KeyValue, prefix, columns int, unique bool) ([]float64, error) {
 		differ, pairs := make([]float64, columns), 0.0

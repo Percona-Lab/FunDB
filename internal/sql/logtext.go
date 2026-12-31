@@ -107,7 +107,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 
 // inMySQL returns a session that shows definitions as MySQL does.
 func (s *Session) inMySQL() *Session {
-	return &Session{modes: s.modes, settings: s.settings, zone: s.zone}
+	return &Session{logging: true, modes: s.modes, settings: s.settings, zone: s.zone}
 }
 
 // logTable returns CREATE TABLE as MySQL needs it.

@@ -694,13 +694,6 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 	old := make([]fdb.FutureByteSlice, len(t.behind))
 	for i := range t.behind {
 		c := &t.behind[i]
-		if c.packed != nil {
-			x, err := c.unpacked()
-			if err != nil {
-				return fdb.Snapshot{}, err
-			}
-			*c = x
-		}
 		if len(c.table.Indexes)+len(c.table.FullText) > 0 {
 			old[i] = t.snap.Snapshot().Get(c.key)
 		}
@@ -734,11 +727,15 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 			t.snap.Clear(fdb.Key(e))
 			delete(entries[k], e)
 		}
+		c, err := c.unpacked()
+		if err != nil {
+			return fdb.Snapshot{}, err
+		}
 		if c.row == nil {
 			t.snap.Clear(c.key)
 			continue
 		}
-		val, parts := storedRow(c.table.EncodeRow(c.row))
+		val, parts := storedRow(c.table.EncodeRow(c.row, t.packing()))
 		t.snap.Set(c.key, val)
 		for i, p := range parts {
 			t.snap.Set(c.table.partKey(c.key, i), p)

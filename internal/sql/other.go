@@ -245,6 +245,9 @@ func (s *Session) createTableText(t *store.Table) string {
 			continue
 		}
 		l := "  " + quoteName(c.Name) + " " + s.typeName(c)
+		if s.maria() {
+			l += s.compressionText(c)
+		}
 		if c.Type.IsText() && !c.Binary || c.Type.IsList() {
 			if c.Collation != t.Collation {
 				l += " CHARACTER SET " + charsetName
@@ -260,6 +263,9 @@ func (s *Session) createTableText(t *store.Table) string {
 			l += " NOT NULL"
 		} else if c.Type == store.TimestampType {
 			l += " NULL"
+		}
+		if !s.maria() {
+			l += s.compressionText(c)
 		}
 		switch {
 		case c.Generated != "":

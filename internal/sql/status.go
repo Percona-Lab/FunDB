@@ -254,6 +254,13 @@ func (s *Session) statusRows(global bool) (rows []store.Row) {
 		s.usageStatus(number)
 		number("Fundb_memory_used", memory.Now().Used)
 		number("Fundb_memory_failures", MemoryFailures())
+		packed := store.PackingCounts()
+		if s.maria() {
+			number("Column_compressions", packed.Packed)
+			number("Column_decompressions", packed.Unpacked)
+		}
+		number("Fundb_column_compressions", packed.Packed)
+		number("Fundb_column_decompressions", packed.Unpacked)
 		s.longStatus(number)
 		s.largeStatus(number)
 	}

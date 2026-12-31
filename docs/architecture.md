@@ -180,6 +180,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "t", schema, table)` | definition of a table with its triggers, or of a view, JSON |
 | `(ks, "m", "p", schema, routine)` | stored procedure or function, JSON |
 | `(ks, "m", "u", user, host)` | account with its privileges, JSON |
+| `(ks, "m", "d", name)` | [compression dictionary](#compressed-columns), JSON |
 | `(ks, "m", "id")` | next id for tables and other objects |
 | `(ks, "a", table id)` | next AUTO_INCREMENT value |
 | `(ks, "c", table id, n)` | n-th of 16 numbers whose sum is the number of rows, see [below](#row-counts) |
@@ -212,6 +213,32 @@ A FoundationDB value holds 100 kB. A longer row is stored in parts, and its row
 key then holds only the length. An index on a column prefix, such as `name(10)`,
 holds the first 10 collation weights rather than characters, so that texts that
 are equal still share an entry; the condition is checked again on the row.
+
+### Compressed columns
+
+FoundationDB does not compress what it stores, and a row passes through its log and its replicas as it is. So a
+[compressed column](operations.md#compressed-columns) is compressed by the FunDB server, value by value, before the row is written:
+
+| In the row | |
+|---|---|
+| column id | as always |
+| a mark, the type of the value, the method | 1 byte each |
+| size before and after | |
+| the compressed bytes | without checksum, as FoundationDB has its own |
+
+A value says itself whether and how it is compressed. Short ones, and those that would not get smaller, are stored like in any other column. So settings can change at any time, and servers with different ones
+work on the same table. Only the dictionary follows from the definition of the column. Another method or dictionary therefore means that the rows are [written again](#catalog-and-ddl), while the table is in use.
+
+A row is decoded only as far as a query needs it, and columns that it does not name are not decompressed. An index has no compressed columns, but an expression of one can be indexed, as its value is computed before.
+
+Dictionaries are part of the definitions that each server has in memory, along with what each method prepares from them. They never change and have ids, so that a dictionary with the name of an older one cannot
+be mixed up with it. Snapshots and branches have those of their time.
+
+What is stored tells little about how much memory a value needs: 1 MB of the same letter takes 1 kB. Wherever FunDB limits memory, or the size of its own steps, it counts what comes out.
+
+The binary log has the values as they are, as MySQL does it. MariaDB logs them compressed, and FunDB reads that when it replicates from MariaDB.
+
+LZ4 and zstd come from Go libraries. The one for LZ4 can read values with a dictionary but not write them, which `lz4.go` does. Zlib writes the plain deflate format without header.
 
 ### An example
 

@@ -157,6 +157,7 @@ type lexer struct {
 	text string
 	at   int
 	mode pmysql.SQLMode // for quotes
+	own  bool           // see what is in comments for FunDB
 }
 
 func isWord(c byte) bool {
@@ -198,6 +199,8 @@ func (l *lexer) next() token {
 		case strings.HasPrefix(rest, "/*!"):
 			for l.at += 3; l.at < len(s) && s[l.at] >= '0' && s[l.at] <= '9'; l.at++ {
 			}
+		case l.own && strings.HasPrefix(rest, ownComment):
+			l.at += len(ownComment)
 		case strings.HasPrefix(rest, "*/"):
 			l.at += 2
 		case strings.HasPrefix(rest, "/*"):

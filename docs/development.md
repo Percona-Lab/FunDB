@@ -112,6 +112,7 @@ third_party         the FoundationDB submodule, never changed
 | Vector search | `vector.go` (the functions, `VECTOR INDEX`), `nearest.go` (`ORDER BY` a distance as a way to read a table) |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
+| Compressed columns | `compression.go` (syntax, dictionaries, settings), `mariapacked.go` (those in the binary log of MariaDB) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
 | `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
 | Exports | `export.go` (`INTO OUTFILE`), `locations.go` (`CREATE SERVER`); formats, compression and S3 are in `internal/export`, which knows nothing of SQL |
@@ -242,7 +243,8 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 | Unit tests | `make unit` | nothing |
 | Integration tests | `make test` | FoundationDB built |
 | The same against MySQL | `MYSQL_DSN='root@tcp(127.0.0.1:3307)/' make test` | MySQL 9.7 |
-| Isolation also against MariaDB | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later |
+| Isolation also against MariaDB, and replication from it | `MARIADB_DSN='root@tcp(127.0.0.1:3308)/'` along with it | MariaDB 12.3 or later with `--log-bin --binlog-format=ROW` |
+| Replication of compressed columns from Percona Server | `PERCONA_DSN='root@tcp(127.0.0.1:3309)/'` | Percona Server 9.7 |
 | Exports with DuckDB | `DUCKDB_LIBRARY=/path/libduckdb.so` along with any of these. It reads the Parquet files too | [DuckDB's library](operations.md#duckdb) |
 | All queries on several cores | `FUNDB_TEST_PARALLEL=1 make test` | |
 | All reads through the history of long transactions | `FUNDB_TEST_LONG=1 make test`. Slow; tests that depend on the time of things can fail | |

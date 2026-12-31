@@ -377,6 +377,8 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 	size := 0
 	for i, c := range cols {
 		switch {
+		case c.Compression != nil:
+			return compressedKey(c)
 		case prefixes != nil && prefixes[i] > 0:
 			size += prefixes[i] * charSize(c)
 		case c.Type == store.VectorType && c.Exact:
@@ -442,6 +444,11 @@ func (d *design) table() (*store.Table, error) {
 		if ix.Vector != nil {
 			if err := checkVectorColumn(ix.columns[0]); err != nil {
 				return nil, err
+			}
+		}
+		for _, c := range ix.columns {
+			if c.Compression != nil {
+				return nil, compressedKey(c)
 			}
 		}
 		def := ix.Index

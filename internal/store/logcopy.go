@@ -216,7 +216,7 @@ func (d *DB) copyRows(epoch, id int64) (n int, done bool, err error) {
 			}
 			rows.add(&rowChange{table: &plain, key: kv.Key, row: row})
 			n++
-			if size += len(kv.Key) + len(enc); size > limit {
+			if size += len(kv.Key) + max(len(enc), row.textBytes()); size > limit {
 				done, to = false, after(kv.Key)
 				break
 			}

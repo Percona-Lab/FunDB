@@ -257,7 +257,7 @@ func (w *rewriter) read(t *Txn, key fdb.Key, val []byte) (r oldRow, size int, er
 		return r, 0, err
 	}
 	row, err := w.old.DecodeRow(key, enc)
-	return oldRow{key, row}, len(key) + len(enc), err
+	return oldRow{key, row}, len(key) + max(len(enc), row.textBytes()), err
 }
 
 func (w *rewriter) copy() error {

@@ -57,6 +57,10 @@ func (p *spParser) custom() *custom {
 		return c
 	}
 	p.i = start + 1
+	if c := p.dictionary(t); c != nil {
+		return c
+	}
+	p.i = start + 1
 	if c := p.fromMariaDB(t); c != nil {
 		return c
 	}

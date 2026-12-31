@@ -70,6 +70,8 @@ The differences from 9.7 are small. In `mysql8.0`:
 
 * **Features that do not get in the way of the other database.** `RETURNING`, sequences and the other [additions from MariaDB](mariadb.md)
   work in the MySQL modes too; `JSON_TABLE`, `LATERAL`, roles as MySQL has them, functional indexes and invisible primary keys work in `mariadb`.
+* [Compressed columns](operations.md#compressed-columns) and dictionaries as in Percona Server, with its error codes, and the `COMPRESSED` of MariaDB, both with LZ4 and zstd on top. FunDB asks for the privilege `CREATE` or `DROP` to create or drop a dictionary, and shows dictionaries
+  to everybody, as Percona Server does.
 * `MD5()` and `SHA1()`, which MySQL 9.7 has moved to a component, are built in.
 * The collation `utf8mb4_uca1400_ai_ci` orders characters by the Unicode version of `utf8mb4_0900_ai_ci`. Characters added to Unicode
   since then can sort otherwise than in MariaDB.

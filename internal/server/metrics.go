@@ -153,6 +153,12 @@ func (x *Metrics) process(p printer) {
 	p.print("fundb_memory_used_bytes", "gauge", "What counts for that limit.", sample{"", float64(use.Used)})
 	p.print("fundb_memory_other_bytes", "gauge", "The part of it that FoundationDB's client and other libraries use.", sample{"", float64(use.Other)})
 	p.print("fundb_memory_failures_total", "counter", "Statements that failed because they needed too much memory.", sample{"", float64(sql.MemoryFailures())})
+	packed := store.PackingCounts()
+	p.print("fundb_column_compressions_total", "counter", "Values of compressed columns that were stored.", sample{"", float64(packed.Packed)})
+	p.print("fundb_column_compression_input_bytes_total", "counter", "Their size before compression.", sample{"", float64(packed.PackedFrom)})
+	p.print("fundb_column_compression_output_bytes_total", "counter", "Their size after it.", sample{"", float64(packed.PackedTo)})
+	p.print("fundb_column_decompressions_total", "counter", "Compressed values that were read.", sample{"", float64(packed.Unpacked)})
+	p.print("fundb_column_decompression_output_bytes_total", "counter", "Their size after decompression.", sample{"", float64(packed.UnpackedTo)})
 }
 
 // serving tells about the instances on this server.

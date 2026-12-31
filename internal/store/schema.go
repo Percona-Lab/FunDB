@@ -91,6 +91,8 @@ type Column struct {
 	// Exact is set for a VECTOR column in which all values have Length numbers, as in
 	// MariaDB. In MySQL that is only the limit.
 	Exact bool `json:"exact,omitempty"`
+	// Compression is nil for columns that are stored as they are.
+	Compression *Compression `json:"compression,omitempty"`
 
 	// Initial is the value of rows stored before the column was added.
 	Initial *Value `json:"initial,omitempty"`
@@ -228,6 +230,7 @@ type Table struct {
 	inPK      []bool
 	keyOnly   []bool // stored in the row key alone
 	stored    int    // columns stored in the row value
+	packs     bool   // it has compressed columns
 	partial   []bool // columns whose stored values lack something, see restore
 	initial   Row    // columns' values in rows that lack them, nil if all are NULL
 	autoCol   int
@@ -303,12 +306,13 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	}
 	// Keys hold collation weights of text, so text is stored in the value too.
 	t.keyOnly = make([]bool, len(t.Columns))
-	t.stored = 0
+	t.stored, t.packs = 0, false
 	t.partial = make([]bool, len(t.Columns))
 	for i, c := range t.Columns {
 		if t.keyOnly[i] = t.inPK[i] && !c.Type.IsText(); !t.keyOnly[i] {
 			t.stored++
 		}
+		t.packs = t.packs || c.Compression != nil
 		t.partial[i] = c.Collation != 0 || c.Type.IsList()
 	}
 	for _, list := range [][]*Index{t.Indexes, t.FullText} {
@@ -358,14 +362,16 @@ type Catalog struct {
 	own     []byte
 	Schemas map[string]*Schema
 	// Accounts are in the order in which they apply to clients.
-	Accounts  []*Account
-	Binlog    Binlog
-	Compat    Compat
-	snapshots *snapshots
-	long      Long
-	pending   []*pending
-	over      []*fdb.Over // for those of them that are open
-	shared    *Catalog    // see Shared
+	Accounts []*Account
+	Binlog   Binlog
+	Compat   Compat
+	// Dictionaries are those for compressed columns, ordered by name.
+	Dictionaries []*Dictionary
+	snapshots    *snapshots
+	long         Long
+	pending      []*pending
+	over         []*fdb.Over // for those of them that are open
+	shared       *Catalog    // see Shared
 
 	partsOnce sync.Once
 	parts     map[[2]int64]bool // see has
@@ -399,6 +405,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "t", schema, table)           table definition (JSON)
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
 //	(ks, "m", "u", user, host)              account with its privileges (JSON)
+//	(ks, "m", "d", name)                    compression dictionary (JSON)
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
 //	(ks, "o", ...)                          binary log, see binlog.go
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value

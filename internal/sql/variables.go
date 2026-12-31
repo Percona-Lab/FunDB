@@ -231,6 +231,17 @@ func init() {
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
 	text(compatMode, store.MySQL97.String())
+	count(zipLevel, 6, 0, 9)
+	count(zipThreshold, 96, 1, math.MaxUint64)
+	count(zstdLevel, 3, 1, 22)
+	for _, n := range []string{zipLevel, zipThreshold, zstdLevel} {
+		sysVars[n].scope = 'g'
+	}
+	count(mariaZipLevel, 6, 1, 9)
+	count(mariaThreshold, 100, 0, math.MaxUint32)
+	for _, n := range []string{mariaZipLevel, mariaThreshold} {
+		sysVars[n].in = []store.Compat{store.MariaDB}
+	}
 	flag(0, longTransactions)
 	count(longHistory, store.DefaultMaxHistory, 1<<20, math.MaxInt64)
 	flag(0, largeTransactions)
@@ -745,6 +756,10 @@ func (s *Session) setGlobal(name string, val store.Value) error {
 		return unsupported("changing the global variable " + name)
 	}
 	s.global.values.Store(name, val)
+	switch name {
+	case zipLevel, zipThreshold, zstdLevel:
+		s.setPacking()
+	}
 	return nil
 }
 

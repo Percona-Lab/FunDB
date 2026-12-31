@@ -63,6 +63,7 @@ type Session struct {
 	txn          *store.Txn // open explicit transaction
 	temps        *store.Temporaries
 	userVars     map[string]store.Value
+	logging      bool                   // it only makes the text for the binary log
 	settings     map[string]store.Value // system variables this session has changed
 	clock        time.Time              // what SET timestamp made it, or zero
 	global       *Settings
@@ -351,7 +352,7 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
-	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) {
+	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !strings.Contains(query, ownComment) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
@@ -778,6 +779,9 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			return nil, err
 		}
 		tx.Pinned = on != 0
+	}
+	if tx.Packing, err = s.packing(); err != nil {
+		return nil, err
 	}
 	c := s.temps.View(s.db.CachedCatalog())
 	if _, inserts := st.node.(*ast.InsertStmt); inserts || c == nil {

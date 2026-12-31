@@ -130,8 +130,9 @@ way they are made. If inserts have to use all servers, random keys spread them.
   out is in `SHOW WARNINGS`.
 * `WAIT n` and `NOWAIT` are accepted after the table's name in schema changes.
   FunDB's do not wait for transactions that use the table.
-* `PERSISTENT` means `STORED` for generated columns. `COMPRESSED` columns and the table options
-  `TRANSACTIONAL` and `PAGE_CHECKSUM` are accepted; FoundationDB decides how data is stored.
+* `PERSISTENT` means `STORED` for generated columns. `COMPRESSED` columns are [compressed](operations.md#compressed-columns),
+  with zlib as in MariaDB, or with `COMPRESSED=lz4` or `COMPRESSED=zstd`. The table options
+  `TRANSACTIONAL` and `PAGE_CHECKSUM` are accepted without effect.
 
 ## In queries
 
