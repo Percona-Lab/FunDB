@@ -6,6 +6,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -17,7 +18,9 @@ func (s *Session) compute(list []ast.ExprNode, fn func([]store.Value)) error {
 		x.Fields.Fields = append(x.Fields.Fields, &ast.SelectField{Expr: e})
 	}
 	st := &statement{node: x, schema: s.schema, names: s.names}
-	_, st.tables = inspect(x)
+	c := &collector{} // the parameters keep the numbers they have in the statement around
+	x.Accept(c)
+	st.tables = c.tables
 	return s.computeWith(st, nil, fn)
 }
 
@@ -58,7 +61,7 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 			text = "NULL"
 		}
 	}
-	st, err := s.parseWithin(nil, text)
+	st, err := s.parseDynamic(text)
 	if err != nil {
 		return err
 	}
@@ -95,7 +98,55 @@ func (s *Session) executeNamed(x *ast.ExecuteStmt, binary bool) (*mysql.Result, 
 	for i, u := range x.UsingVars {
 		args[i] = s.userVar(u.(*ast.VariableExpr).Name)
 	}
+	return s.runUsing(st, args, x.UsingVars, s.names, binary)
+}
+
+// parseDynamic parses the text of PREPARE.
+func (s *Session) parseDynamic(text string) (*statement, error) {
+	return s.parseWithin(nil, s.markers(text))
+}
+
+// markers changes the parameters :name of sql_mode=ORACLE to those of the parser.
+func (s *Session) markers(text string) string {
+	if !s.modes.oracle || !strings.Contains(text, ":") {
+		return text
+	}
+	t := tokensOf(text, s.modes.parser)
+	var cuts []cut
+	for i := range t.list {
+		if t.at(i, ":") && i+1 < len(t.list) && t.list[i+1].kind != 'c' && t.list[i+1].at == t.list[i].at+1 &&
+			(i == 0 || t.list[i-1].kind == 'c' || t.list[i-1].at+len(t.list[i-1].text) < t.list[i].at) && !(t.list[i+1].isOne("NEW", "OLD") && t.at(i+2, ".")) {
+			cuts = append(cuts, cut{t.start(i), t.after(i + 1), "?"})
+		}
+	}
+	return applied(text, cuts)
+}
+
+// spUsing is what follows USING, with the variables that are known there.
+type spUsing struct {
+	exprs []ast.ExprNode
+	names *spScope
+}
+
+// runUsing runs a prepared statement with parameters that can take the values of OUT
+// parameters if it is a CALL.
+func (s *Session) runUsing(st *statement, args []store.Value, exprs []ast.ExprNode, names *spScope, binary bool) (*mysql.Result, error) {
+	if _, isCall := st.node.(*ast.CallStmt); isCall {
+		s.using = &spUsing{exprs, names}
+		defer func() { s.using = nil }()
+	}
 	return s.run(st, args, binary)
+}
+
+// targetUsing is targetOf for an argument that can be a parameter of a prepared CALL.
+func (s *Session) targetUsing(u *spUsing, a ast.ExprNode, p *spProgram, i int) (spTarget, error) {
+	if m, isParam := a.(*driver.ParamMarkerExpr); isParam && u != nil && m.Order < len(u.exprs) {
+		names := s.names
+		s.names = u.names
+		defer func() { s.names = names }()
+		a = u.exprs[m.Order]
+	}
+	return s.targetOf(a, p, i)
 }
 
 // splitInto takes "INTO @a, @b" or, inside a stored program, the names of

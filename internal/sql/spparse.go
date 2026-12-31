@@ -24,7 +24,8 @@ type spProgram struct {
 	params  []spParam
 	vars    []*store.Column // of all blocks; those of the parameters come first
 	returns *store.Column
-	row     *spType      // that a function returns
+	result  spType       // of a function
+	row     *spType      // the same if it is a row
 	cursors map[int]bool // variables that are SYS_REFCURSOR
 	anchors []spAnchor
 	pack    *spPackage // that the program is in
@@ -40,6 +41,7 @@ type spParam struct {
 	typ   spType
 	slots []int
 	value spNode // sets the default
+	text  string // of the default
 }
 
 // spScope holds the names that are visible at some point of a program.
@@ -56,8 +58,9 @@ type spScope struct {
 }
 
 type spLabel struct {
-	name string
-	loop bool
+	name    string
+	loop    bool
+	program bool // it is the name of the program
 }
 
 func (n *spScope) slot(name string) (int, bool) {
@@ -126,6 +129,7 @@ type (
 		st     *statement
 		row    bool // it is a row with
 		fields int  // so many values
+		loose  bool // it is not known how many
 		query  bool // that a query returns, or
 		single bool // that are not in the text
 	}
@@ -367,10 +371,26 @@ func (p *spParser) until(stop ...string) string {
 
 func (p *spParser) expr(stop ...string) *spExpr {
 	e := &spExpr{text: p.until(stop...), names: p.names}
+	p.cursorsIn(e.text)
 	if _, err := e.statement(p.s); err != nil {
 		p.fail(err)
 	}
 	return e
+}
+
+// cursorsIn checks that the cursors exist whose attributes a statement uses.
+func (p *spParser) cursorsIn(text string) {
+	if !p.oracle() || !strings.Contains(text, "%") {
+		return
+	}
+	t := tokensOf(text, p.s.modes.parser)
+	for i := 1; i+1 < len(t.list); i++ {
+		if c := t.list[i-1]; t.at(i, "%") && t.list[i+1].isOne("FOUND", "NOTFOUND", "ISOPEN", "ROWCOUNT") && (c.kind == 'w' || c.kind == 'q') && !c.is("SQL") && p.names.cursor(c.name()) == nil {
+			if slot, found := p.names.slot(c.name()); !found || !p.names.isCursor(slot) {
+				p.failWith(1324, "Undefined CURSOR: "+c.name())
+			}
+		}
+	}
 }
 
 // typeText reads a data type.
@@ -488,7 +508,9 @@ func (p *spParser) parameters() string {
 		}
 		name := p.shortName()
 		if p.oracle() {
-			direction()
+			if direction(); p.peek().is("NOCOPY") && (p.at(1).kind == 'w' || p.at(1).kind == 'q') {
+				p.i++
+			}
 		}
 		mode = cmp.Or(mode, "IN")
 		t := p.dataType(true)
@@ -506,8 +528,13 @@ func (p *spParser) parameters() string {
 				p.failWith(1230, "Variable '"+name+"' doesn't have a default value")
 			}
 			g := spGroup{slots: make([]int, max(1, len(t.fields))), row: t.record, loose: t.loose}
+			from := p.i
 			param.value = p.setTo(g, ",", ")")
+			param.text = p.text[p.toks[from].at : p.at(-1).at+len(p.at(-1).text)]
 		} else if n := len(p.prog.params); n > 0 && p.prog.params[n-1].value != nil {
+			if mode == "IN" {
+				p.failWith(1230, "Variable '"+name+"' doesn't have a default value")
+			}
 			p.fail(unsupported("a parameter without a default after one that has one"))
 		}
 		param.slots = p.define(name, t)
@@ -529,18 +556,18 @@ func (p *spParser) parameters() string {
 
 // result reads the type that a function returns, and returns its text.
 func (p *spParser) result(name string) string {
-	start := p.peek().at
 	t := p.dataType(true)
+	p.prog.result = t
 	if t.record {
-		p.prog.row = &t
+		p.prog.row = &p.prog.result
 		p.prog.returns = p.scalar("INT").column
-		return strings.TrimSpace(p.text[start:p.peek().at])
+		return t.shown(p)
 	}
 	c := *t.column
 	c.Name = name
 	p.prog.returns = &c
-	if t.cursor || t.text == "" {
-		return strings.TrimSpace(p.text[start:p.peek().at])
+	if t.what != "" {
+		return t.shown(p)
 	}
 	text := columnTypeName(&c)
 	if (c.Type.IsText() || c.Type.IsList()) && !c.Binary {
@@ -866,7 +893,24 @@ func (p *spParser) forLoop(label *spLabel, open, end string) spNode {
 
 func (p *spParser) endLabel(l *spLabel) {
 	if t := p.peek(); t.kind == 'q' || t.kind == 'w' {
-		if !strings.EqualFold(t.name(), l.name) {
+		if schema, name, _ := strings.Cut(p.prog.name, "."); l.program { // END [schema.]name
+			given := t.name()
+			if p.at(1).text == "." {
+				given += "." + p.at(2).name()
+				p.i += 2
+			} else if p.prog.pack == nil {
+				given = schema + "." + given
+			} else {
+				name = l.name
+			}
+			own := p.prog.name
+			if p.prog.pack != nil {
+				own = name
+			}
+			if !strings.EqualFold(given, own) {
+				p.failWith(4083, "END identifier '"+given+"' does not match '"+own+"'")
+			}
+		} else if !strings.EqualFold(t.name(), l.name) {
 			p.failWith(1310, "End-label "+t.name()+" without match")
 		}
 		p.i++
@@ -1200,6 +1244,7 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 		}
 	}
 	n := &spSQL{text: text, names: p.names}
+	p.cursorsIn(text)
 	st, err := n.statement(p.s)
 	if err != nil {
 		p.fail(err)

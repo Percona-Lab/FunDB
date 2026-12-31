@@ -54,6 +54,7 @@ type Session struct {
 	once         bool           // SET TRANSACTION is running, which is about the next one
 	zone         *time.Location // of time_zone, nil: UTC
 	bound        []store.Value  // parameters of a statement that is not DML
+	using        *spUsing       // what they were given as, for OUT parameters
 	readOnly     bool           // new transactions cannot write
 	noWrites     bool           // the open transaction cannot
 	savepoints   []savepoint
@@ -103,6 +104,8 @@ type Session struct {
 	calls    []string // programs that are running
 	programs map[any]*spProgram
 	packages map[string]*spPackage // see package.go
+	replaces bool                  // CREATE OR REPLACE is being read
+	nested   int                   // packages whose text is being read
 	refs     []*spRows             // cursors that variables hold, nil for closed ones
 	past     diagnostic            // what the statement before ended with, for SQLCODE
 	returned []store.Value         // the row that a function has returned
@@ -667,7 +670,7 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return s.exportDML(st, args)
 		}
 		res, err := s.dml(st, args, binary)
-		if err == nil && st.into != nil && res.Resultset != nil {
+		if err == nil && st.into != nil && res.Resultset != nil && len(res.Fields) > 0 {
 			res = ok(1, 0)
 		}
 		return res, err
@@ -1092,7 +1095,7 @@ func (s *Session) split(query string) (list []string) {
 func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	// The protocol library reuses the packet buffer, and the parsed statement
 	// refers to its text.
-	st, err := s.parse(strings.Clone(query))
+	st, err := s.parse(s.markers(strings.Clone(query)))
 	if err != nil {
 		return 0, 0, nil, err
 	}

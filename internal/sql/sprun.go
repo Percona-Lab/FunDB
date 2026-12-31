@@ -422,6 +422,24 @@ func (n *spScope) limitVariables(text string) (string, []int, error) {
 			return false, nil
 		}
 		slot, found := n.slot(t.name())
+		if !found && n.record(t.name()) != nil {
+			from := *l
+			if l.next().text != "." {
+				return false, mysql.NewError(1691, "A variable of a non-integer based type in LIMIT clause")
+			}
+			var err error
+			if slot, found, err = n.field(t.name(), l.next().name()); err != nil {
+				return false, err
+			}
+			if slot < 0 { // not known yet
+				*l = from
+				l.next()
+				l.next()
+				out.WriteString(text[copied:t.at] + "1")
+				copied = l.at
+				return true, nil
+			}
+		}
 		if !found {
 			return false, mysql.NewError(1327, "Undeclared variable: "+t.name())
 		}
@@ -966,11 +984,12 @@ func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 	}
 	f := &spFrame{spProgram: p}
 	f.start()
-	targets := make([]spTarget, len(args))
+	targets, using := make([]spTarget, len(args)), s.using
+	s.using = nil
 	outer, own := &spRun{s, s.frame}, &spRun{s, f}
 	for i, a := range args {
 		if p.params[i].mode != "IN" {
-			if targets[i], err = s.targetOf(a, p, i); err != nil {
+			if targets[i], err = s.targetUsing(using, a, p, i); err != nil {
 				return nil, err
 			}
 		}
@@ -1198,6 +1217,19 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 		} else if f, isCall := a.(*ast.FuncCallExpr); isCall {
 			if err := add(param.slots, true, f); err != nil {
 				return nil, err
+			}
+			continue
+		} else if q, isQuery := a.(*ast.SubqueryExpr); isQuery {
+			fields, err := s.rowSubquery(q)
+			if err != nil {
+				return nil, err
+			}
+			if len(fields) != len(param.slots) {
+				return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(param.slots))
+			}
+			for j, f := range fields {
+				deps |= f.deps
+				args = append(args, argument{param.slots[j : j+1], f, false})
 			}
 			continue
 		}

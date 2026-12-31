@@ -176,6 +176,8 @@ func (p *spParser) orReplace() *custom {
 		p.i++
 	}
 	p.text = own.text
+	p.s.replaces = true
+	defer func() { p.s.replaces = false }()
 	st := p.inside(p.peek().at)
 	if n, isTable := st.node.(*ast.CreateTableStmt); isTable && n.IfNotExists {
 		p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
@@ -307,7 +309,7 @@ func (p *spParser) executeImmediate() *custom {
 		p.fail(err)
 	}
 	x, isSelect := exprs.node.(*ast.SelectStmt)
-	if !isSelect || x.From != nil {
+	if !isSelect || x.From != nil || exprs.into != nil {
 		p.syntax()
 	}
 	return customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
@@ -322,7 +324,7 @@ func (p *spParser) executeImmediate() *custom {
 		if args[0].IsNull() {
 			text = "NULL"
 		}
-		st, err := s.parseWithin(nil, text)
+		st, err := s.parseDynamic(text)
 		if err != nil {
 			return nil, err
 		}
@@ -333,7 +335,7 @@ func (p *spParser) executeImmediate() *custom {
 		if st.params != len(args)-1 {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
 		}
-		return s.run(st, args[1:], binary)
+		return s.runUsing(st, args[1:], given(x)[1:], exprs.names, binary)
 	})
 }
 
@@ -360,7 +362,8 @@ func (p *spParser) executeWith() *custom {
 	if err != nil {
 		p.fail(err)
 	}
-	if x, isSelect := exprs.node.(*ast.SelectStmt); !isSelect || x.From != nil {
+	x, isSelect := exprs.node.(*ast.SelectStmt)
+	if !isSelect || x.From != nil || exprs.into != nil {
 		p.syntax()
 	}
 	return customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
@@ -375,8 +378,16 @@ func (p *spParser) executeWith() *custom {
 		if len(args) != st.params {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
 		}
-		return s.run(st, args, binary)
+		return s.runUsing(st, args, given(x), exprs.names, binary)
 	})
+}
+
+// given returns the expressions of a SELECT that was made of what follows USING.
+func given(x *ast.SelectStmt) (list []ast.ExprNode) {
+	for _, f := range x.Fields.Fields {
+		list = append(list, f.Expr)
+	}
+	return list
 }
 
 // notAtomic parses BEGIN NOT ATOMIC ... END or a loop or IF, which runs without a
@@ -389,6 +400,14 @@ func (p *spParser) notAtomic(start string, at int) *custom {
 	shift := at - len(start)
 	own.prog = &spProgram{kind: store.Procedure}
 	own.push()
+	if p.oracle() { // see orLate
+		first := *own
+		first.creating, first.prog = true, &spProgram{kind: store.Procedure}
+		first.push()
+		if err := first.parse(func() { first.body() }); err != nil {
+			p.fail(err)
+		}
+	}
 	if err := own.parse(func() { own.body() }); err != nil {
 		p.fail(err)
 	}

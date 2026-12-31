@@ -297,7 +297,7 @@ func monthsBetween(a, b time.Time) float64 {
 }
 
 // dateWords are what the format of TO_DATE can have, longer ones first.
-var dateWords = []string{"YYYY", "RRRR", "MONTH", "HH24", "HH12", "A.M.", "P.M.", "MON", "DDD", "DAY", "FF1", "FF2", "FF3", "FF4", "FF5", "FF6", "YY", "RR", "MM", "MI", "DD", "DY", "HH", "SS", "FF", "AM", "PM"}
+var dateWords = []string{"SYYYY", "YYYY", "RRRR", "YYY", "MONTH", "HH24", "HH12", "A.M.", "P.M.", "MON", "DDD", "DAY", "FF1", "FF2", "FF3", "FF4", "FF5", "FF6", "YY", "RR", "MM", "MI", "DD", "DY", "HH", "SS", "FF", "AM", "PM", "A.D.", "B.C.", "AD", "BC", "Y"}
 
 // toDate reads a date by a format. valid is false if the text does not fit it.
 func toDate(text, format string, now time.Time) (t time.Time, scale int, valid bool, err error) {
@@ -360,11 +360,6 @@ func toDate(text, format string, now time.Time) (t time.Time, scale int, valid b
 			}
 		}
 		if name == "" {
-			for _, w := range []string{"SYYYY", "Y", "D", "J", "Q", "WW", "W", "IW", "IYYY", "BC", "AD", "A.D.", "B.C.", "CC", "RM", "TZ", "FM", "FX", "SSSSS", "X", "TS", "E"} {
-				if len(format)-i >= len(w) && strings.EqualFold(format[i:i+len(w)], w) {
-					return t, 0, false, unsupported("the format " + w + " in TO_DATE()")
-				}
-			}
 			return t, 0, false, badFormat(format[i:], "to_date")
 		}
 		i += len(name)
@@ -377,7 +372,10 @@ func toDate(text, format string, now time.Time) (t time.Time, scale int, valid b
 		}
 		ok := true
 		switch name {
-		case "YYYY", "RRRR":
+		case "SYYYY", "YYYY", "RRRR":
+			if name == "SYYYY" && text[at] == '+' {
+				at++
+			}
 			from := at
 			if year, ok = number(4); name == "RRRR" && at-from <= 2 {
 				year = nearYear(year, now)
@@ -385,6 +383,21 @@ func toDate(text, format string, now time.Time) (t time.Time, scale int, valid b
 		case "YY":
 			year, ok = number(2)
 			year += now.Year() / 100 * 100
+		case "YYY":
+			year, ok = number(3)
+			year += now.Year() / 1000 * 1000
+		case "Y":
+			year, ok = number(1)
+			year += now.Year() / 10 * 10
+		case "AD", "A.D.", "BC", "B.C.": // years before the first one have no date
+			ok = false
+			for _, w := range []string{"A.D.", "AD"} {
+				if len(text)-at >= len(w) && strings.EqualFold(text[at:at+len(w)], w) {
+					ok = true
+					at += len(w)
+					break
+				}
+			}
 		case "RR":
 			year, ok = number(2)
 			year = nearYear(year, now)

@@ -992,7 +992,27 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 	case "ROUTINES":
 		return fixed(emptyInformation[name], s.routineRows(c, catalog))
 	case "PARAMETERS":
-		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
+		if !s.session.maria() {
+			rows := s.parameterRows(c, catalog)
+			for i := range rows {
+				rows[i] = rows[i][:len(rows[i])-1]
+			}
+			return fixed(emptyInformation[name], rows)
+		}
+		return fixed(emptyInformation[name]+" PARAMETER_DEFAULT", s.parameterRows(c, catalog))
+	case "TRIGGERED_UPDATE_COLUMNS":
+		if !s.session.maria() {
+			return nil
+		}
+		var rows []store.Row
+		for _, t := range s.session.tablesShown(c) {
+			for _, g := range sortedTriggers(t) {
+				for _, name := range g.Columns {
+					rows = append(rows, listed(catalog, t.Schema, g.Name, catalog, t.Schema, t.Name, name))
+				}
+			}
+		}
+		return fixed("TRIGGER_CATALOG TRIGGER_SCHEMA TRIGGER_NAME EVENT_OBJECT_CATALOG EVENT_OBJECT_SCHEMA EVENT_OBJECT_TABLE EVENT_OBJECT_COLUMN", rows)
 	case "EVENTS", "PARTITIONS", "PLUGINS":
 		return fixed(emptyInformation[name], nil)
 	}

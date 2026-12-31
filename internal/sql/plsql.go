@@ -34,7 +34,9 @@ type spType struct {
 	fields []*store.Column
 	loose  bool
 	cursor bool   // SYS_REFCURSOR
-	text   string // as it was given, for a type that is not a column's
+	what   string // for information_schema, if it is not a column's type
+	text   string // the same with what it refers to
+	open   bool   // text without a length, which can be as long as the argument
 }
 
 // spAnchor is a table that a type refers to with %TYPE or %ROWTYPE. The program is
@@ -131,9 +133,6 @@ func (v rowNames) Leave(n ast.Node) (ast.Node, bool) {
 	for _, f := range r.names {
 		row.Values = append(row.Values, &ast.ColumnNameExpr{Name: &ast.ColumnName{Table: ast.NewCIStr(r.name), Name: ast.NewCIStr(f)}})
 	}
-	if len(row.Values) == 1 {
-		return row.Values[0], true
-	}
 	return row, true
 }
 
@@ -166,15 +165,17 @@ func (p *spParser) anchor(schema, name string) *store.Table {
 }
 
 // moved reports whether a table that the types of a program refer to is another now.
-func (s *Session) moved(p *spProgram) bool {
-	if len(p.anchors) == 0 {
+func (s *Session) moved(p *spProgram) bool { return s.changed(p.anchors) }
+
+func (s *Session) changed(anchors []spAnchor) bool {
+	if len(anchors) == 0 {
 		return false
 	}
 	c, err := s.current()
 	if err != nil {
 		return true
 	}
-	for _, a := range p.anchors {
+	for _, a := range anchors {
 		t := c.Table(a.schema, a.name)
 		if t == a.table {
 			continue
@@ -226,21 +227,20 @@ func (p *spParser) likeColumn(parts []string) spType {
 	}
 	t := p.anchor(parts[0], parts[1])
 	unknown := p.scalar("INT")
-	if t == nil {
+	what, text := p.shownAnchor("TYPE", parts)
+	unknown.what, unknown.text = what, text
+	if t == nil || p.creating {
 		return unknown
 	}
 	i := t.Column(parts[2])
 	if t.View != nil {
 		for _, f := range p.fieldsOf("SELECT * FROM " + quoteName(t.Schema) + "." + quoteName(t.Name)) {
 			if strings.EqualFold(f.Name, parts[2]) {
-				return spType{column: f}
+				return spType{column: f, what: what, text: text}
 			}
 		}
 	} else if i >= 0 {
-		return spType{column: ownColumn(t.Columns[i])}
-	}
-	if p.creating {
-		return unknown
+		return spType{column: ownColumn(t.Columns[i]), what: what, text: text}
 	}
 	p.fail(mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, parts[2], parts[1]))
 	return unknown
@@ -270,13 +270,35 @@ func (p *spParser) likeRow(parts []string) spType {
 		p.syntax()
 	}
 	t := p.anchor(parts[0], parts[1])
+	out := spType{record: true}
+	out.what, out.text = p.shownAnchor("ROWTYPE", parts)
 	switch {
-	case t == nil:
-		return spType{record: true, loose: true}
+	case t == nil || p.creating:
+		out.loose = true
 	case t.View != nil:
-		return spType{record: true, fields: p.fieldsOf("SELECT * FROM " + quoteName(t.Schema) + "." + quoteName(t.Name))}
+		out.fields = p.fieldsOf("SELECT * FROM " + quoteName(t.Schema) + "." + quoteName(t.Name))
+	default:
+		out.fields = columnsLike(t)
 	}
-	return spType{record: true, fields: columnsLike(t)}
+	return out
+}
+
+// shownAnchor returns how a type like a column or row of a table is shown.
+func (p *spParser) shownAnchor(kind string, parts []string) (what, text string) {
+	var names []string
+	for _, n := range parts {
+		if n != "" {
+			names = append(names, quoteName(n))
+		}
+	}
+	text = p.s.quotesOf(strings.Join(names, "."))
+	if what = "TYPE OF"; kind == "ROWTYPE" {
+		what = "ROW TYPE OF"
+	}
+	if p.oracle() {
+		return what, text + "%" + kind
+	}
+	return what, what + " " + text
 }
 
 func (p *spParser) fieldsOf(query string) []*store.Column {
@@ -285,11 +307,11 @@ func (p *spParser) fieldsOf(query string) []*store.Column {
 
 // rowOf returns the type of the rows of a query.
 func (p *spParser) rowOf(q *spSQL) spType {
+	if p.creating {
+		return spType{record: true, loose: true}
+	}
 	fields, err := p.s.columnsOf(q, p.prog)
 	if err != nil {
-		if p.creating && missing(err) {
-			return spType{record: true, loose: true}
-		}
 		p.fail(err)
 	}
 	seen := map[string]bool{}
@@ -354,7 +376,6 @@ func (p *spParser) dotted() []string {
 // dataType reads the type of a variable, parameter or result. free tells that a text
 // needs no length, as for parameters.
 func (p *spParser) dataType(free bool) spType {
-	start := p.peek().at
 	switch {
 	case p.accept("TYPE", "OF"):
 		return p.likeColumn(p.dotted())
@@ -362,10 +383,9 @@ func (p *spParser) dataType(free bool) spType {
 		return p.likeRow(p.dotted())
 	case p.peek().is("ROW") && p.at(1).text == "(":
 		p.i++
-		t := spType{record: true, fields: p.fieldList()}
-		return t
+		return spType{record: true, fields: p.fieldList(), what: "ROW", text: "ROW"}
 	case p.accept("SYS_REFCURSOR"):
-		return spType{cursor: true, column: p.scalar("BIGINT").column, text: "sys_refcursor"}
+		return spType{cursor: true, column: p.scalar("BIGINT").column, what: "sys_refcursor", text: "sys_refcursor"}
 	}
 	if t := p.peek(); t.kind == 'w' || t.kind == 'q' {
 		n := 1 // tokens of the name
@@ -392,20 +412,36 @@ func (p *spParser) dataType(free bool) spType {
 					return *own
 				}
 			}
+			p.failWith(4161, "Unknown data type: '"+quoteName(t.name())+"."+quoteName(p.at(2).name())+"'")
+		} else if n == 5 {
+			if q := p.packageIn(t.name(), p.at(2).name()); q != nil {
+				if own := q.typeNamed(p.at(4).name()); own != nil {
+					p.i += 5
+					return *own
+				}
+			}
+			p.failWith(4161, "Unknown data type: '"+quoteName(t.name())+"."+quoteName(p.at(2).name())+"."+quoteName(p.at(4).name())+"'")
 		}
 	}
-	text := p.typeText()
+	name, text, open := p.peek(), p.typeText(), false
 	if free && p.oracle() && !strings.Contains(text, "(") {
 		word, rest, _ := strings.Cut(text, " ")
-		if size := map[string]string{"VARCHAR": "(4000)", "VARCHAR2": "(4000)", "CHAR": "(2000)", "RAW": "(2000)", "NCHAR": "(2000)", "NVARCHAR": "(4000)"}[strings.ToUpper(word)]; size != "" {
-			text = strings.TrimSpace(word + size + " " + rest)
+		if size := map[string]string{"VARCHAR": "(4000)", "VARCHAR2": "(4000)", "CHAR": "(2000)", "RAW": "(4000)", "NVARCHAR": "(4000)"}[strings.ToUpper(word)]; size != "" {
+			if strings.EqualFold(word, "CHAR") {
+				word = "VARCHAR"
+			}
+			text, open = strings.TrimSpace(word+size+" "+rest), true
 		}
 	}
 	c, err := p.s.columnOfType("x", text)
 	if err != nil {
+		var my *mysql.MyError
+		if p.s.maria() && errors.As(err, &my) && my.Code == mysql.ER_PARSE_ERROR && strings.EqualFold(text, name.text) {
+			p.failWith(4161, "Unknown data type: '"+name.name()+"'")
+		}
 		p.fail(err)
 	}
-	return spType{column: c, text: p.text[start:p.peek().at]}
+	return spType{column: c, open: open}
 }
 
 // fieldList reads the fields of a row in parentheses.
@@ -440,6 +476,11 @@ func (p *spParser) define(name string, t spType) (slots []int) {
 	if !t.record {
 		c := *t.column
 		c.Name = name
+		if t.open {
+			if c.Length = 21844; c.Binary {
+				c.Length = 65532
+			}
+		}
 		slot := p.declare(&c)
 		if t.cursor {
 			if p.prog.cursors == nil {
@@ -481,7 +522,7 @@ type spSetRow struct {
 // setTo returns the assignment of an expression to variables.
 func (p *spParser) setTo(g spGroup, stop ...string) spNode {
 	if g.row {
-		e := &spExpr{text: p.until(stop...), names: p.names, row: true, fields: len(g.slots)}
+		e := &spExpr{text: p.until(stop...), names: p.names, row: true, fields: len(g.slots), loose: g.loose}
 		if _, err := e.statement(p.s); err != nil {
 			p.fail(err)
 		}
@@ -1009,36 +1050,56 @@ type spLate struct {
 	from   *spParser
 }
 
-// orLate runs fn, which reads a statement, and returns a node that does so later if a
-// table is missing.
+// spAnchored is a statement whose types are like tables or queries. If those have
+// changed since it was parsed, it is parsed again.
+type spAnchored struct {
+	node    spNode
+	anchors []spAnchor
+	late    *spLate
+}
+
+func (n *spAnchored) run(r *spRun) (spFlow, error) {
+	if r.s.changed(n.anchors) {
+		return n.late.run(r)
+	}
+	return r.exec(n.node)
+}
+
+// orLate runs fn, which reads a statement. If its types are like tables, they are those
+// of the time when it runs, see spAnchored and spLate.
 func (p *spParser) orLate(label *spLabel, fn func() spNode) (n spNode) {
 	if p.creating {
 		return fn()
 	}
-	start, vars, saved := p.i, len(p.prog.vars), *p
+	start, vars, anchors, saved := p.i, len(p.prog.vars), len(p.prog.anchors), *p
 	err := p.parse(func() { n = fn() })
-	if err == nil {
+	if err == nil && len(p.prog.anchors) == anchors {
 		return n
 	}
-	if !missing(err) {
-		p.fail(err)
+	if err != nil { // what is wrong depends on the types, as it was right when it was created
+		restore := func() {
+			*p = saved
+			p.prog.vars, p.prog.anchors = p.prog.vars[:vars], p.prog.anchors[:anchors]
+		}
+		restore()
+		p.creating = true // to find its end
+		fn()
+		end, returned := p.i, p.returned
+		restore()
+		p.i, p.returned = end, returned
 	}
-	restore := func() {
-		*p = saved
-		p.prog.vars = p.prog.vars[:vars]
+	late := &spLate{text: p.text[p.toks[start].at:p.peek().at], names: p.names, label: label, places: slices.Clone(p.places), from: p}
+	if err != nil {
+		return late
 	}
-	restore()
-	p.creating = true // to find its end
-	fn()
-	end, returned := p.i, p.returned
-	restore()
-	p.i, p.returned = end, returned
-	return &spLate{text: p.text[p.toks[start].at:p.peek().at], names: p.names, label: label, places: slices.Clone(p.places), from: p}
+	own := slices.Clone(p.prog.anchors[anchors:])
+	p.prog.anchors = p.prog.anchors[:anchors]
+	return &spAnchored{n, own, late}
 }
 
 func (n *spLate) run(r *spRun) (spFlow, error) {
 	f, prog := r.f, n.names.spProgram
-	vars := len(prog.vars)
+	vars, anchors := len(prog.vars), len(prog.anchors)
 	p := newSpParser(r.s, n.text)
 	p.prog, p.names, p.places, p.marks = prog, n.names, slices.Clone(n.places), slices.Clone(n.from.marks)
 	var b spNode
@@ -1046,7 +1107,7 @@ func (n *spLate) run(r *spRun) (spFlow, error) {
 		b = p.compound(n.label, false)
 		p.resolve()
 	})
-	defer func() { prog.vars = prog.vars[:vars] }()
+	defer func() { prog.vars, prog.anchors = prog.vars[:vars], prog.anchors[:anchors] }()
 	if err != nil {
 		return spFlow{}, err
 	}
@@ -1073,7 +1134,7 @@ func (p *spParser) oracleBlock(label *spLabel) *spBlock {
 
 // oracleBody reads the body of a program after AS or IS.
 func (p *spParser) oracleBody() spNode {
-	label := &spLabel{name: p.prog.name[strings.LastIndexByte(p.prog.name, '.')+1:]}
+	label := &spLabel{name: p.prog.name[strings.LastIndexByte(p.prog.name, '.')+1:], program: true}
 	p.push()
 	defer p.pop()
 	b := p.oracleBlock(label)
@@ -1228,7 +1289,10 @@ func (e *spExpr) asRow(s *Session, st *statement) error {
 	}
 	switch v := field.Expr.(type) {
 	case *ast.RowExpr:
-		if len(v.Values) != e.fields {
+		if len(v.Values) == 0 { // of a table that is not known yet
+			return nil
+		}
+		if len(v.Values) != e.fields && !e.loose {
 			return mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, e.fields)
 		}
 		x.Fields.Fields = nil
@@ -1243,6 +1307,13 @@ func (e *spExpr) asRow(s *Session, st *statement) error {
 			return nil
 		}
 	case *ast.FuncCallExpr:
+		if t := e.names.typeNamed(v.FnName.O); t != nil && t.record && v.Schema.O == "" && s.modes.oracle {
+			if len(v.Args) != len(t.fields) {
+				return mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(t.fields))
+			}
+			field.Expr = &ast.RowExpr{Values: v.Args}
+			return e.asRow(s, st)
+		}
 		e.single = true
 		return nil
 	case ast.ValueExpr:
@@ -1250,6 +1321,9 @@ func (e *spExpr) asRow(s *Session, st *statement) error {
 			e.single = true
 			return nil
 		}
+	}
+	if e.loose {
+		return nil
 	}
 	return mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, e.fields)
 }
@@ -1271,6 +1345,27 @@ func (s *Session) rowOfArgument(x ast.ExprNode, fields int) (vals []store.Value,
 		err = s.compute([]ast.ExprNode{x}, func([]store.Value) {})
 		vals, s.returnsRow, s.returned = s.returned, before, nil
 		if err != nil {
+			return nil, err
+		}
+	case *ast.SubqueryExpr:
+		n, isStatement := v.Query.(ast.StmtNode)
+		if !isStatement {
+			break
+		}
+		st := &statement{node: n, tables: true, schema: s.schema, names: s.names}
+		st.into = func(rows [][]store.Value) error {
+			switch len(rows) {
+			case 0:
+				vals = make([]store.Value, fields)
+			case 1:
+				vals = rows[0]
+			default:
+				return mysql.NewDefaultError(mysql.ER_SUBQUERY_NO_1_ROW)
+			}
+			return nil
+		}
+		defer s.withoutSelectLimit()()
+		if _, err = s.step(st, nil, false); err != nil {
 			return nil, err
 		}
 	case ast.ValueExpr:
@@ -1558,16 +1653,25 @@ func apart(name string) (schema, pack string) {
 	return name, ""
 }
 
-// likeText returns the text of a type in SHOW CREATE.
-func (t spType) shown() string {
-	if t.record {
+// shown returns the text of a type in SHOW CREATE, where the names of tables have a
+// schema.
+func (t spType) shown(p *spParser) string {
+	switch {
+	case t.what == "ROW" || t.record && t.what == "":
 		var fields []string
 		for _, c := range t.fields {
 			fields = append(fields, c.Name+" "+columnTypeName(c))
 		}
 		return "row(" + strings.Join(fields, ",") + ")"
+	case strings.HasSuffix(t.what, " OF"):
+		schema := p.s.quotesOf(quoteName(p.s.schema)) + "."
+		if rest, plain := strings.CutPrefix(t.text, t.what+" "); plain && strings.Count(rest, ".") < strings.Count(t.what, "ROW")*-1+2 {
+			return t.what + " " + schema + rest
+		} else if !plain && strings.Count(t.text, ".") < strings.Count(t.what, "ROW")*-1+2 {
+			return schema + t.text
+		}
 	}
-	return cmp.Or(t.text, columnTypeName(t.column))
+	return t.text
 }
 
 // oracleSet finds an assignment without SET.

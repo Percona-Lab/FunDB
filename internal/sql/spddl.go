@@ -94,7 +94,11 @@ func (p *spParser) custom() *custom {
 			}
 		}
 		if kind := p.packageKind(); kind != "" {
-			return p.createPackage(kind, definer, p.accept("IF", "NOT", "EXISTS"))
+			quiet := p.accept("IF", "NOT", "EXISTS")
+			if quiet && p.s.replaces {
+				p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
+			}
+			return p.createPackage(kind, definer, quiet)
 		}
 		kind := strings.ToUpper(p.next().text)
 		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" {
@@ -643,14 +647,12 @@ func routineText(r *store.Routine) string {
 	text := quotedIn(r.Mode, "CREATE "+definerText(r.Definer)+" "+r.Kind+" "+quoteName(r.Name))
 	if r.Kind == packageSpec || r.Kind == packageBody {
 		if r.Comment+r.Security != "DEFINER" {
-			text += "\n"
 			if r.Security == "INVOKER" {
 				text += "    SQL SECURITY INVOKER\n"
 			}
 			if r.Comment != "" {
 				text += "    COMMENT " + quoteText(r.Comment) + "\n"
 			}
-			return text + r.Body
 		}
 		return text + " " + r.Body
 	}
@@ -838,14 +840,29 @@ func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Ro
 		if r.Kind == store.Function {
 			if def, err := p.session.routine(r); err == nil {
 				returns, full = typeRow(def.returns), columnTypeName(def.returns)
+				if t := def.result; t.what != "" {
+					returns, full = []any{t.what, nil, nil, nil, nil, nil, nil, nil}, r.Returns
+				}
 			}
 		}
 		row := append([]any{r.Name, catalog, r.Schema, r.Name, r.Kind}, returns...)
-		row = append(row, full, "SQL", routineBody(r), nil, "SQL", "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
+		language := any("SQL")
+		if r.Kind == packageSpec || r.Kind == packageBody {
+			language = nil
+		}
+		row = append(row, full, "SQL", routineBody(r), nil, language, "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
 			r.Mode, r.Comment, r.Definer, charsetName, cmp.Or(r.Collation, collationName), collationName)
 		rows = append(rows, listed(row...))
 	}
 	return rows
+}
+
+// parameterRow adds the default of a parameter, which only MariaDB shows.
+func parameterRow(row store.Row, text string) store.Row {
+	if text == "" || strings.EqualFold(text, "NULL") {
+		return append(row, store.Value{})
+	}
+	return append(row, store.StringValue(text))
 }
 
 func (p *planner) parameterRows(c *store.Catalog, catalog string) (rows []store.Row) {
@@ -862,12 +879,20 @@ func (p *planner) parameterRows(c *store.Catalog, catalog string) (rows []store.
 			rows = append(rows, listed(append(row, columnTypeName(col), r.Kind)...))
 		}
 		if def.returns != nil {
-			add(0, nil, nil, def.returns)
+			if t := def.result; t.what != "" {
+				rows = append(rows, listed(catalog, r.Schema, r.Name, 0, nil, nil, t.what, nil, nil, nil, nil, nil, nil, nil, r.Returns, r.Kind))
+			} else {
+				add(0, nil, nil, def.returns)
+			}
+			rows[len(rows)-1] = parameterRow(rows[len(rows)-1], "")
 		}
 		for i, p := range def.params {
-			if !p.typ.record {
-				add(i+1, p.mode, p.name, def.vars[p.slots[0]])
+			if p.typ.what != "" {
+				rows = append(rows, parameterRow(listed(catalog, r.Schema, r.Name, i+1, p.mode, p.name, p.typ.what, nil, nil, nil, nil, nil, nil, nil, p.typ.text, r.Kind), p.text))
+				continue
 			}
+			add(i+1, p.mode, p.name, p.typ.column)
+			rows[len(rows)-1] = parameterRow(rows[len(rows)-1], p.text)
 		}
 	}
 	return rows

@@ -40,11 +40,30 @@ type spPackage struct {
 	spec, body *store.Routine
 	types      *spScope   // of the specification
 	public     []string   // kinds and names, see routineKey
+	signatures []string   // of the public ones
 	prog       *spProgram // variables of the body, and its statements
 	scope      *spScope   // of the body
 	subs       map[string]*spSub
 	frame      *spFrame
 	ready      bool // the statements of the body have run
+}
+
+// signature returns the types of the parameters and of the result.
+func (u *spSub) signature() string {
+	text := func(t spType) string {
+		if t.what != "" || t.column == nil {
+			return t.text
+		}
+		return columnTypeName(t.column)
+	}
+	var list []string
+	for _, p := range u.prog.params {
+		list = append(list, p.mode+" "+text(p.typ))
+	}
+	if u.prog.kind == store.Function {
+		list = append(list, text(u.prog.result))
+	}
+	return strings.ToLower(strings.Join(list, ","))
 }
 
 // spSub is a routine of a package.
@@ -65,12 +84,17 @@ func (q *spPackage) typeNamed(name string) *spType { return q.types.typeNamed(na
 
 // packageNamed finds a package whose types a declaration uses. Its schema is that of
 // the program.
-func (p *spParser) packageNamed(name string) *spPackage {
+func (p *spParser) packageNamed(name string) *spPackage { return p.packageIn(p.s.schema, name) }
+
+func (p *spParser) packageIn(schema, name string) *spPackage {
+	if q := p.prog.pack; q != nil && strings.EqualFold(q.name, schema+"."+name) {
+		return q
+	}
 	c, err := p.s.current()
 	if err != nil {
 		p.fail(err)
 	}
-	q, err := p.s.packageOf(c, p.s.schema, name)
+	q, err := p.s.packageOf(c, schema, name)
 	if err != nil {
 		p.fail(err)
 	}
@@ -89,6 +113,11 @@ func (s *Session) packageOf(c *store.Catalog, schema, name string) (*spPackage, 
 		return q, nil
 	}
 	q := &spPackage{name: spec.Schema + "." + spec.Name, spec: spec, body: body}
+	if s.nested++; s.nested > 1000 { // types of packages that need each other, created by two servers at once
+		s.nested--
+		return nil, mysql.NewError(1436, "Thread stack overrun: the packages that "+name+" needs are nested too deeply")
+	}
+	defer func() { s.nested-- }()
 	err := s.under(schema, spec.Mode, func() error {
 		p := newSpParser(s, spec.Body)
 		p.creating = true // for types like those of tables, see below
@@ -139,7 +168,7 @@ func (p *spParser) specification(q *spPackage) {
 			if slices.Contains(q.public, key) {
 				p.fail(mysql.NewDefaultError(mysql.ER_SP_ALREADY_EXISTS, sub.prog.kind, q.short()+"."+sub.name))
 			}
-			q.public = append(q.public, key)
+			q.public, q.signatures = append(q.public, key), append(q.signatures, sub.signature())
 		default:
 			p.syntax()
 		}
@@ -154,7 +183,7 @@ func (p *spParser) endPackage(q *spPackage) {
 	p.expect("END")
 	if t := p.peek(); t.kind == 'w' || t.kind == 'q' {
 		if !strings.EqualFold(t.name(), q.short()) {
-			p.failWith(1310, "End-label "+t.name()+" without match")
+			p.failWith(4083, "END identifier '"+t.name()+"' does not match '"+q.short()+"'")
 		}
 		p.i++
 	}
@@ -165,6 +194,9 @@ func (p *spParser) subHeader(q *spPackage) *spSub {
 	sub := &spSub{pack: q, from: p, at: p.i}
 	kind := strings.ToUpper(p.next().text)
 	sub.name = p.shortName()
+	if sub.name == "" || strings.HasSuffix(sub.name, " ") || strings.Contains(sub.name, ".") {
+		p.failWith(1458, "Incorrect routine name '"+sub.name+"'")
+	}
 	sub.prog = &spProgram{name: q.name + "." + sub.name, kind: kind, pack: q}
 	own := *p
 	own.prog, own.names, own.returned = sub.prog, cmp.Or(q.scope, q.types), false
@@ -242,15 +274,15 @@ func (p *spParser) packageBody(q *spPackage) {
 	p.endPackage(q)
 	p.resolve()
 	p.prog.body = b
-	for _, key := range q.public {
-		if q.subs[key] == nil {
+	for i, key := range q.public {
+		if q.subs[key] == nil || q.subs[key].signature() != q.signatures[i] {
 			kind, name, _ := strings.Cut(key, " ")
 			p.failWith(4095, kind+" `"+q.name+"."+name+"` is declared in the package specification but is not defined in the package body")
 		}
 	}
 	for _, sub := range q.subs {
 		if sub.forward {
-			p.failWith(4096, sub.prog.kind+" `"+q.name+"."+sub.name+"` has a forward declaration but is not defined in the package body")
+			p.failWith(4096, sub.prog.kind+" `"+q.name+"."+sub.name+"` has a forward declaration but is not defined")
 		}
 	}
 }
@@ -402,7 +434,7 @@ func (p *spParser) createPackage(kind, definer string, quiet bool) *custom {
 		if err != nil {
 			p.fail(err)
 		}
-		q.spec, q.types, q.public = spec, known.types, known.public
+		q.spec, q.types, q.public, q.signatures = spec, known.types, known.public, known.signatures
 		p.packageBody(q)
 	} else {
 		p.specification(q)
