@@ -188,7 +188,8 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 	case *ast.DropSequenceStmt:
 		return s.dropSequences(x)
 	case *ast.CreateIndexStmt:
-		return s.createIndex(x)
+		res, err := s.createIndex(x)
+		return rebuilt(res), err
 	case *ast.DropIndexStmt:
 		schema, name, err := s.tableName(x.Table)
 		if err != nil {
@@ -221,7 +222,7 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 			}
 			return nil, ddlError(err, schema, name)
 		}
-		return ok(0, 0), nil
+		return rebuilt(ok(0, 0)), nil
 	case *ast.AlterDatabaseStmt:
 		coll, err := s.databaseCollation(x.Options)
 		if err != nil {
@@ -239,7 +240,11 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 		}
 		return ok(1, 0), nil
 	case *ast.AlterTableStmt:
-		return s.alterTable(x)
+		res, err := s.alterTable(x)
+		if len(x.Specs) == 1 && x.Specs[0].Tp == ast.AlterTableRenameTable {
+			return res, err
+		}
+		return rebuilt(res), err
 	case *ast.TruncateTableStmt:
 		if strings.EqualFold(cmp.Or(x.Table.Schema.O, s.schema), "performance_schema") {
 			if known, err := s.forgetStatistics(x.Table.Name.O); known {

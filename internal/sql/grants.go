@@ -912,27 +912,91 @@ func (p *planner) privilegeInformation(name string) *listing {
 			rows = append(rows, listed(x.Name.User, x.Name.Host, attribute))
 		}
 		return fixed("USER HOST ATTRIBUTE", rows)
-	case "ENABLED_ROLES", "APPLICABLE_ROLES":
-		if len(a.parts) == 0 {
-			break
-		}
-		own := a.parts[0]
-		if name == "ENABLED_ROLES" {
-			for _, r := range a.parts[1:] {
-				rows = append(rows, listed(r.Name.User, r.Name.Host, yesNo(slices.Contains(own.DefaultRoles, r.Name)), "NO"))
-			}
-			break
-		}
-		for _, x := range append([]*store.Account{own}, rolesWithin(p.catalog, sortedNames(own.Roles))...) {
-			for _, r := range sortedNames(x.Roles) {
-				rows = append(rows, listed(own.Name.User, own.Name.Host, x.Name.User, x.Name.Host, r.User, r.Host, yesNo(x.Roles[r]), yesNo(slices.Contains(own.DefaultRoles, r)), "NO"))
-			}
-		}
-	default:
+	case "ENABLED_ROLES", "APPLICABLE_ROLES", "ADMINISTRABLE_ROLE_AUTHORIZATIONS", "ROLE_TABLE_GRANTS", "ROLE_COLUMN_GRANTS", "ROLE_ROUTINE_GRANTS":
+		return p.roleInformation(name)
+	}
+	return nil
+}
+
+// roleInformation returns the tables of information_schema about the roles of the
+// current account and about the roles granted to those.
+func (p *planner) roleInformation(name string) *listing {
+	const catalog = "def"
+	columns, ok := informationOf[p.session.compat].columns[name]
+	if !ok {
 		return nil
 	}
-	if name == "ENABLED_ROLES" {
-		return fixed("ROLE_NAME ROLE_HOST IS_DEFAULT IS_MANDATORY", rows)
+	if len(p.access.parts) == 0 {
+		return fixed(columns, nil)
 	}
-	return fixed("USER HOST GRANTEE GRANTEE_HOST ROLE_NAME ROLE_HOST IS_GRANTABLE IS_DEFAULT IS_MANDATORY", rows)
+	own, active := p.access.parts[0], p.access.parts[1:]
+	var rows []store.Row
+	add := func(vals ...any) { rows = append(rows, listed(vals...)) }
+	maria := p.session.maria()
+	grants := func(p store.Privilege) string {
+		var out []string
+		for _, n := range p.Names() {
+			words := strings.Fields(strings.ToLower(n))
+			for i, w := range words {
+				words[i] = strings.ToUpper(w[:1]) + w[1:]
+			}
+			out = append(out, strings.Join(words, " "))
+		}
+		return strings.TrimSuffix(strings.Join(out, ","), " Option")
+	}
+	option := func(p store.Privilege) string { return yesNo(p&store.GrantOption != 0) }
+	switch name {
+	case "ENABLED_ROLES":
+		if maria && len(active) == 0 {
+			add(nil)
+		}
+		for _, r := range active {
+			_, direct := own.Roles[r.Name]
+			switch {
+			case maria:
+				add(r.Name.User)
+			case direct:
+				add(r.Name.User, r.Name.Host, yesNo(slices.Contains(own.DefaultRoles, r.Name)), "NO")
+			}
+		}
+	case "APPLICABLE_ROLES", "ADMINISTRABLE_ROLE_AUTHORIZATIONS":
+		for i, x := range append([]*store.Account{own}, rolesWithin(p.catalog, sortedNames(own.Roles))...) {
+			for _, r := range sortedNames(x.Roles) {
+				isDefault := slices.Contains(own.DefaultRoles, r)
+				switch {
+				case maria && i == 0:
+					add(x.Name.String(), r.User, yesNo(x.Roles[r]), yesNo(isDefault))
+				case maria:
+					add(x.Name.User, r.User, yesNo(x.Roles[r]), nil)
+				case x.Roles[r] || name == "APPLICABLE_ROLES":
+					add(own.Name.User, own.Name.Host, x.Name.User, x.Name.Host, r.User, r.Host, yesNo(x.Roles[r]), yesNo(isDefault), "NO")
+				}
+			}
+		}
+	default: // who granted something is not known
+		for _, r := range active {
+			for _, schema := range sortedKeys(r.Tables) {
+				for _, table := range sortedKeys(r.Tables[schema]) {
+					t := r.Tables[schema][table]
+					if name == "ROLE_TABLE_GRANTS" && t.All != 0 {
+						add(nil, nil, r.Name.User, r.Name.Host, catalog, schema, table, grants(t.All), option(t.All))
+					}
+					for _, c := range sortedKeys(t.Columns) {
+						if name == "ROLE_COLUMN_GRANTS" {
+							add(nil, nil, r.Name.User, r.Name.Host, catalog, schema, table, c, grants(t.Columns[c]), option(t.All))
+						}
+					}
+				}
+			}
+			for _, schema := range sortedKeys(r.Routines) {
+				for _, n := range sortedKeys(r.Routines[schema]) {
+					if _, routine, _ := strings.Cut(n, " "); name == "ROLE_ROUTINE_GRANTS" {
+						g := r.Routines[schema][n]
+						add(nil, nil, r.Name.User, r.Name.Host, catalog, schema, routine, catalog, schema, routine, grants(g), option(g))
+					}
+				}
+			}
+		}
+	}
+	return fixed(columns, rows)
 }

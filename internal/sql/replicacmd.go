@@ -405,6 +405,15 @@ func (s *Session) resetChannels(name string, named, all bool) error {
 }
 
 func (s *Session) replicaStatus(name string, named, binary bool) (*mysql.Result, error) {
+	l, err := s.channelStatus(name, named)
+	if err != nil {
+		return nil, err
+	}
+	return s.list(l, &ast.ShowStmt{}, nil, binary)
+}
+
+// channelStatus has a row for the named channel, or for each.
+func (s *Session) channelStatus(name string, named bool) (*listing, error) {
 	a, err := s.rights()
 	if err != nil {
 		return nil, err
@@ -468,12 +477,11 @@ func (s *Session) replicaStatus(name string, named, binary bool) (*mysql.Result,
 			int(st.Code), st.Error, int(pos.Code), pos.Error, int(st.SourceID), st.SourceUUD, x.Delay, sqlState, stamp(st.ErrorAt), stamp(pos.Failed),
 			st.Received, executedHere, yn01(x.Auto), c.Name, st.Server))
 	}
-	l := fixed(`Replica_IO_State Source_Host Source_User Source_Port# Connect_Retry# Source_Log_File Read_Source_Log_Pos# Relay_Log_File Relay_Log_Pos# Relay_Source_Log_File Replica_IO_Running Replica_SQL_Running
+	return fixed(`Replica_IO_State Source_Host Source_User Source_Port# Connect_Retry# Source_Log_File Read_Source_Log_Pos# Relay_Log_File Relay_Log_Pos# Relay_Source_Log_File Replica_IO_Running Replica_SQL_Running
 		Replicate_Do_DB Replicate_Ignore_DB Replicate_Do_Table Replicate_Ignore_Table Replicate_Wild_Do_Table Replicate_Wild_Ignore_Table
 		Last_Errno# Last_Error Skip_Counter# Exec_Source_Log_Pos# Relay_Log_Space# Until_Condition Until_Log_File Until_Log_Pos# Source_SSL_Allowed Seconds_Behind_Source# Source_SSL_Verify_Server_Cert
 		Last_IO_Errno# Last_IO_Error Last_SQL_Errno# Last_SQL_Error Source_Server_Id# Source_UUID SQL_Delay# Replica_SQL_Running_State Last_IO_Error_Timestamp Last_SQL_Error_Timestamp
-		Retrieved_Gtid_Set Executed_Gtid_Set Auto_Position# Channel_Name Replicating_Server`, rows)
-	return s.list(l, &ast.ShowStmt{}, nil, binary)
+		Retrieved_Gtid_Set Executed_Gtid_Set Auto_Position# Channel_Name Replicating_Server`, rows), nil
 }
 
 func yn01(b bool) int {

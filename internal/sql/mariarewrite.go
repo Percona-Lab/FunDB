@@ -144,6 +144,10 @@ func mariaCuts(t tokens) []cut {
 			replace(i, i+2, " ")
 		case t.at(i, "NOWAIT"):
 			replace(i, i+1, " ")
+		case i == 1 && t.at(0, "ALTER", "ONLINE") && (t.at(2, "TABLE") || t.at(2, "IGNORE", "TABLE")):
+			replace(i, i+1, " ")
+		case t.at(i, "NOCOPY") && (t.at(i-1, "ALGORITHM") || t.at(i-2, "ALGORITHM", "=")):
+			replace(i, i+1, "INPLACE")
 		}
 		if !t.at(0, "ALTER", "TABLE") {
 			continue

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -645,6 +646,9 @@ func (s *Session) execute(st *statement, args []store.Value, binary bool) (res *
 	}
 	if res != nil {
 		res.Warnings = count
+		if strings.HasSuffix(res.StatusMessage, warningsMark) {
+			res.StatusMessage += strconv.Itoa(int(count))
+		}
 	}
 	return res, err
 }

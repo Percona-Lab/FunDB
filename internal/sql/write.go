@@ -40,7 +40,8 @@ type insertPlan struct {
 	replace bool // REPLACE: delete the rows in the way
 	// update holds the assignments of ON DUPLICATE KEY UPDATE, for which source
 	// 0 is the existing row and source 1 the new one.
-	update []assignment
+	update    []assignment
+	oldValues int // VALUES(column) in update, which MySQL wants to get rid of
 	*program
 	returning *returning
 }
@@ -162,9 +163,6 @@ func (s *scope) rowsToChange(conds []*cond, fixed bool, where ast.ExprNode, orde
 
 func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	p.present = true
-	if len(x.ColumnAliases) > 0 {
-		return nil, unsupported("this form of INSERT")
-	}
 	s, _, err := p.target("INSERT", x.Table)
 	if err != nil {
 		return nil, err
@@ -218,7 +216,20 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 	if x.OnDuplicate != nil {
 		own := s.visible
 		added := *s.block.sources[0]
-		added.alias, added.qualified = x.RowAlias.O, true
+		added.alias, added.qualified, added.given = x.RowAlias.O, true, true
+		if len(x.ColumnAliases) > 0 {
+			if added.cols, err = s.renamedRow(x); err != nil {
+				return nil, err
+			}
+			added.qualified = false
+			if s.visible != nil {
+				for i, c := range added.cols {
+					if c.name != "" {
+						s.visible = append(slices.Clip(s.visible), place{1, i})
+					}
+				}
+			}
+		}
 		s.block.sources = append(s.block.sources, &added)
 		if q, isSelect := x.Select.(*ast.SelectStmt); isSelect && q.Kind == ast.SelectStmtKindSelect && q.GroupBy == nil &&
 			!slices.ContainsFunc(q.Fields.Fields, func(f *ast.SelectField) bool { return f.Expr != nil && hasAggregate(f.Expr) }) {
@@ -238,6 +249,9 @@ func (p *planner) insertStmt(x *ast.InsertStmt) (*insertPlan, error) {
 			return nil, err
 		}
 		s.block.sources, s.visible = s.block.sources[:1], own
+		if !p.session.maria() {
+			pl.oldValues = p.oldValues
+		}
 		if pl.replace || slices.ContainsFunc(pl.update, func(a assignment) bool { return a.src != 0 }) {
 			return nil, unsupported("this form of INSERT")
 		}
@@ -817,6 +831,7 @@ type insertion struct {
 	full     func() error
 	size     int // bytes, if there is full
 	done     int // rows written
+	updated  int // of done, by ON DUPLICATE KEY UPDATE
 	portions int // that needed ids
 	x        *execution
 	modes    *modes
@@ -1117,6 +1132,9 @@ func (p *insertPlan) write(x *execution, b *store.Batch, w *changer, n *insertio
 		if err := w.full(); err != nil {
 			return 0, nil, err
 		}
+		if p.update != nil && count > 1 {
+			n.updated++
+		}
 		if affected += count; stored != nil {
 			last = stored
 		}
@@ -1171,6 +1189,9 @@ func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) 
 		if err != nil {
 			return err
 		}
+		if p.update != nil && count > 1 {
+			n.updated++
+		}
 		if affected += count; stored != nil {
 			last = stored
 		}
@@ -1203,7 +1224,20 @@ func (n *insertion) finished(ids *autoIDs, affected uint64, last store.Row) (*my
 	if last == nil || p.update != nil && n.done == 1 && ids.count > 0 && last[max(n.auto, 0)].N != ids.first {
 		ids.unused = true
 	}
-	return n.back.result(ok(affected, id))
+	for n := p.oldValues; n > 0 && !x.session.binary; n-- {
+		x.warn("Warning", mysql.ER_WARN_DEPRECATED_SYNTAX, oldValuesText)
+	}
+	res := ok(affected, id)
+	if p.from != nil || len(p.rows) > 1 {
+		duplicates := int(affected) - n.done // rows deleted
+		if p.ignore && p.update == nil && !p.replace {
+			duplicates = -duplicates
+		} else if p.update != nil {
+			duplicates = n.updated
+		}
+		informed(res, insertedRows, n.done, max(duplicates, 0))
+	}
+	return n.back.result(res)
 }
 
 // store inserts a row that may be in conflict with others. It returns the row
@@ -1267,8 +1301,12 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 	if err := w.fire("AFTER", "UPDATE", conflicts[0], updated); err != nil {
 		return nil, 0, err
 	}
+	count := uint64(0)
+	if x.session.countsFound() {
+		count = 1 // for a row that stays as it is
+	}
 	if err := back.add(updated); err != nil || !changed {
-		return nil, 0, err
+		return nil, count, err
 	}
 	return updated, 1 + rowsChanged(t), nil
 }
@@ -1482,7 +1520,11 @@ func (p *updatePlan) run(x *execution, ids *autoIDs, binary bool) (*mysql.Result
 	if err := b.Checked(); err != nil {
 		return nil, nil, err
 	}
-	res, err := back.result(ok(changed, x.newInsertID))
+	affected := changed
+	if x.session.countsFound() {
+		affected = uint64(matched)
+	}
+	res, err := back.result(informed(ok(affected, x.newInsertID), matchedRows, matched, changed))
 	return res, b, err
 }
 
@@ -1591,7 +1633,7 @@ func (s *rowSet) add(e *env, src int) bool {
 // newValue compiles VALUES(column) in ON DUPLICATE KEY UPDATE. It is NULL
 // anywhere else.
 func (s *scope) newValue(x *ast.ValuesExpr) (*expr, error) {
-	if len(s.block.sources) < 2 || !s.block.sources[1].qualified {
+	if len(s.block.sources) < 2 || !s.block.sources[1].given {
 		src, _, err := s.find(x.Column.Name)
 		if err == nil && src < 0 {
 			err = s.unknown(x.Column.Name.OrigColName())
@@ -1599,11 +1641,46 @@ func (s *scope) newValue(x *ast.ValuesExpr) (*expr, error) {
 		return constant(store.Value{}), err
 	}
 	src := s.block.sources[1]
-	c := src.column(x.Column.Name.Name.O)
+	c := s.block.sources[0].column(x.Column.Name.Name.O)
 	if c < 0 {
 		return nil, s.unknown(x.Column.Name.OrigColName())
 	}
+	s.oldValues++
 	return &expr{typ: src.cols[c].typ, deps: 1 << 1, src: 1, col: c, eval: func(e *env) (store.Value, error) {
 		return e.rows[1][c], nil
 	}}, nil
+}
+
+const oldValuesText = "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) " +
+	"and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+
+// renamedRow returns the columns of the new row of an INSERT ... AS alias (names).
+func (s *scope) renamedRow(x *ast.InsertStmt) ([]sourceColumn, error) {
+	cols, names := slices.Clone(s.block.sources[0].cols), x.ColumnAliases
+	var at []int
+	for i := range cols {
+		if len(x.Columns) == 0 && !cols[i].hidden {
+			at = append(at, i)
+		}
+	}
+	for _, n := range x.Columns {
+		c := s.block.sources[0].column(n.Name.O)
+		if c < 0 {
+			return nil, s.unknown(n.OrigColName())
+		}
+		at = append(at, c)
+	}
+	if len(at) != len(names) {
+		return nil, mysql.NewError(mysql.ER_VIEW_WRONG_LIST, "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts")
+	}
+	for i := range cols {
+		cols[i].name = ""
+	}
+	for i, n := range names {
+		if slices.ContainsFunc(names[:i], func(o ast.CIStr) bool { return o.L == n.L }) {
+			return nil, mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, n.O)
+		}
+		cols[at[i]].name = n.O
+	}
+	return cols, nil
 }

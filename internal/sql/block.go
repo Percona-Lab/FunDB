@@ -138,6 +138,8 @@ type sourceColumn struct {
 // source is a table or derived table in FROM.
 type source struct {
 	alias, schema string
+	asWritten     bool         // MySQL names the columns of this table as the statement does, not as the table
+	given         bool         // the new row of an INSERT, for ON DUPLICATE KEY UPDATE
 	table         *store.Table // nil: derived
 	times         *timeRange   // of FOR SYSTEM_TIME
 	definition    *store.Table // of which expressions are part of, without table
@@ -611,7 +613,7 @@ func (s *scope) selectList(fields []*ast.SelectField) error {
 				return err
 			}
 			name := fieldName(f)
-			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" && !s.session.maria() {
+			if e.src >= 0 && f.AsName.O == "" && b.sources[e.src].schema == "information_schema" && !b.sources[e.src].asWritten && !s.session.maria() {
 				name = b.sources[e.src].cols[e.col].name // whatever case the statement uses
 			}
 			b.out = append(b.out, &output{expr: e, name: name, generated: e.src < 0 && f.AsName.O == "", text: s.canonical(f.Expr), loose: s.loose, window: len(b.windows) > windows, aggregates: len(b.aggs) > aggregates, skippable: e.src < 0 && skippable(f.Expr)})

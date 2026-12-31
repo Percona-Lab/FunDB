@@ -694,7 +694,8 @@ func (s *Session) loadAll(st *statement, l *loading, in *loadInput, parts loadPa
 	if id != 0 {
 		s.lastInsertID = id
 	}
-	return total, nil
+	rows := int(total.AffectedRows)
+	return informed(total, loadedRows, l.base, max(rows-l.base, 0), max(l.base-rows, 0)), nil
 }
 
 // loadError says how much of the file is in the table.

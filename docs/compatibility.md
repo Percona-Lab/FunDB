@@ -192,6 +192,8 @@ Differences that applications notice:
 * `EXPLAIN` shows FunDB's own plan in MySQL's formats, with costs in microseconds.
   "Using parallel workers" in the table format means that the query uses all cores. Index hints such as `FORCE INDEX`, and
   `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
+* `information_schema` has all tables of the mode's server. Those about InnoDB's insides, `PROFILING`, `OPTIMIZER_TRACE` and the statistics of
+  MariaDB's `userstat` are empty, and `GRANTOR` in the `ROLE_..._GRANTS` is `NULL`. FunDB's own tables there begin with `FUNDB_`.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   copies them while the table stays in use.
 * A transaction can last 5 seconds and write 10 MB at most, which are

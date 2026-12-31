@@ -1,0 +1,35 @@
+> create table t(a int primary key, b int, c int)
+> insert into t values (1, 1, 2), (2, 2, 4)
+> alter table t rename column b to c, rename column c to b
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  `c` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select a, b, c from t order by a
+  a | b | c
+  "1" | "2" | "1"
+  "2" | "4" | "2"
+> alter table t change b c int, change c b bigint
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  `b` bigint DEFAULT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> alter table t rename column a to b, rename column b to c, rename column c to a
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `b` int NOT NULL,\n  `c` bigint DEFAULT NULL,\n  `a` int DEFAULT NULL,\n  PRIMARY KEY (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> alter table t rename column a to b, rename column c to d
+error 1060
+> alter table t rename column a to b, drop column b
+> create index i on t(b)
+> alter table t rename column b to c, rename column c to b, rename index i to j
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `b` bigint DEFAULT NULL,\n  `c` int DEFAULT NULL,\n  KEY `j` (`c`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+> select * from t order by 1
+  b | c
+  "1" | "2"
+  "2" | "4"
+> alter table t add z int, algorithm=copying
+error 1800
+> alter table t add z int, lock=many
+error 1801
+> alter table t add z int, algorithm=instant

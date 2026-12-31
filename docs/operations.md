@@ -1543,7 +1543,7 @@ The default options of `mysqldump` are the right ones: FunDB recognizes a table 
 
 A statement of a dump that is too large for a transaction is stored in several ones if its table cannot be filled at once.
 
-**MySQL Shell**: `util.loadDump()` works after `SET GLOBAL local_infile = ON` and `SET GLOBAL fundb_load_commit = 'AUTO'`; set them back afterwards. It loads the pieces of a table with `REPLACE` from several connections, which takes the ordinary way and so much longer than `mysql` with a dump of `mysqldump`.
+**MySQL Shell**: `util.loadDump()` works after `SET GLOBAL local_infile = ON` and `SET GLOBAL fundb_load_commit = 'AUTO'`; set them back afterwards. It loads the pieces of a table with `REPLACE` from several connections, which takes the ordinary way: 4 million rows took more than twice as long as with `mysql` and a dump of `mysqldump`.
 
 ### How fast
 

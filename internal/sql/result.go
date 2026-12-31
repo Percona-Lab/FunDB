@@ -417,3 +417,31 @@ func ok(affected, insertID uint64) *mysql.Result {
 	r.AffectedRows, r.InsertId = affected, insertID
 	return r
 }
+
+// informed adds the message of a statement that has changed rows, for mysql_info() and the
+// like. The number of its warnings is not known yet.
+func informed(res *mysql.Result, format string, counts ...any) *mysql.Result {
+	res.StatusMessage = fmt.Sprintf(format, counts...) + warningsMark
+	return res
+}
+
+// rebuilt is informed for the definition of a table, which changes without a copy of the rows.
+func rebuilt(res *mysql.Result) *mysql.Result {
+	if res == nil || res.Resultset != nil && len(res.Fields) > 0 {
+		return res
+	}
+	return informed(res, insertedRows, 0, 0)
+}
+
+const (
+	insertedRows = "Records: %d  Duplicates: %d"
+	matchedRows  = "Rows matched: %d  Changed: %d"
+	loadedRows   = "Records: %d  Deleted: %d  Skipped: %d"
+	warningsMark = "  Warnings: "
+)
+
+// countsFound reports whether the client wants to know how many rows an UPDATE has found,
+// not how many it has changed.
+func (s *Session) countsFound() bool {
+	return s.conn != nil && s.conn.HasCapability(mysql.CLIENT_FOUND_ROWS)
+}

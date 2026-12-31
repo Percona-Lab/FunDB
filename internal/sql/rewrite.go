@@ -31,6 +31,15 @@ func parseError(query string, err error) error {
 		case code == 1818:
 			return mysql.NewError(1818, "Invalid display width. Use YEAR instead.")
 		case code == 1653 && !tooManyValues(query):
+		case code == 1800 || code == 1801: // the parser names the wrong word
+			word := map[uint16]string{1800: "ALGORITHM", 1801: "LOCK"}[code]
+			if m := regexp.MustCompile(`(?i)\b` + word + `\s*=?\s*(\w+)`).FindStringSubmatch(query); m != nil {
+				message = "Unknown " + word + " '" + m[1] + "'"
+				if code == 1801 {
+					message = "Unknown LOCK type '" + m[1] + "'"
+				}
+			}
+			return mysql.NewError(code, message)
 		case slices.Contains(ownErrors, code):
 			return mysql.NewError(code, message)
 		}

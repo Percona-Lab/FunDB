@@ -32,7 +32,8 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 | transactions and queries longer than 5 seconds | have to be split, or `SET GLOBAL fundb_long_transactions = ON`, which makes writes more expensive |
 | transactions that change more than 10 MB | have to be split, or `SET GLOBAL fundb_large_transactions = ON`, which needs `fundb_long_transactions`, and memory of 3 to 4 times the changes |
 | no code that repeats after a deadlock | has to be written, see the skill `fundb-development` |
-| `LOAD DATA` of more than some MB | add `COMMIT EVERY AUTO`, or `SET GLOBAL fundb_load_commit = 'AUTO'` |
+| `LOAD DATA` of more than some MB | nothing to do for empty tables; for others add `COMMIT EVERY AUTO`, or `SET GLOBAL fundb_load_commit = 'AUTO'` |
+| a driver that counts found instead of changed rows (`CLIENT_FOUND_ROWS`, as Connector/J and SQLAlchemy do) | the same |
 | Percona Server's `COLUMN_FORMAT COMPRESSED` and compression dictionaries | the same, also with `USING LZ4` and `USING ZSTD` |
 | limits per hour of accounts | not there; `MAX_USER_CONNECTIONS` is, and quotas: `ALTER USER name REQUEST_UNITS n` |
 | XA transactions | the same; `XA PREPARE` can fail with 1613 or 1614, then the whole transaction has to be repeated |

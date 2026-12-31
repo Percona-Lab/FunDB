@@ -1,0 +1,33 @@
+> create table t(a int primary key, b int, c int)
+> insert into t values (1, 1, 1), (2, 2, 2)
+> insert into t values (1, 5, 6) as n(x, y, z) on duplicate key update b = y + 1, c = n.z
+> insert into t(b, a) values (5, 2) as n(x, y) on duplicate key update b = x + 1, c = n.y * 10
+> insert into t(b, a) values (5, 2), (7, 3) as n(b, m) on duplicate key update c = t.b + n.b
+> insert into t(b, a) values (5, 2) as n(b, m) on duplicate key update c = b
+error 1052
+> insert into t(b, a) values (5, 2) as n(x, x) on duplicate key update c = 1
+error 1060
+> insert into t(b, a) values (5, 2) as n(x) on duplicate key update c = 1
+error 1353
+> insert into t(b, a) values (5, 2) as n(x, y) on duplicate key update c = n.a
+error 1054
+> insert into t(b, a) values (5, 2) as n(x, y) on duplicate key update c = values(b)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+> insert into t values (1, 5, 6) as n(x, y, z) on duplicate key update b = (select max(y) + sum(q.a) from t q)
+> insert into t set b = 8, a = 2 as n(x, y) on duplicate key update b = x, c = y
+> insert into t values (3, 1, 1) as n(x, y, z)
+error 1062
+> insert into t values (4, 1, 1) as n(x, y, z) on duplicate key update b = 9
+> insert into t values (1, 5, 6), (2, 6, 7) on duplicate key update b = values(b) + values(c)
+> show warnings
+  Level | Code | Message
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+> select * from t order by a
+  a | b | c
+  "1" | "11" | "6"
+  "2" | "13" | "2"
+  "3" | "7" | NULL
+  "4" | "1" | "1"

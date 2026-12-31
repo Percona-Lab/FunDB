@@ -80,7 +80,7 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	for i := range s.protocols {
 		c := store.Compat(i)
 		x := server.NewServerWithAuth(sql.VersionOf(c), 255, s.settings.PluginFor(c), key, tlsConfig, p)
-		if err := x.SetCapability(mysql.CLIENT_LOCAL_FILES | mysql.CLIENT_MULTI_STATEMENTS | mysql.CLIENT_MULTI_RESULTS); err != nil {
+		if err := x.SetCapability(mysql.CLIENT_FOUND_ROWS | mysql.CLIENT_LOCAL_FILES | mysql.CLIENT_MULTI_STATEMENTS | mysql.CLIENT_MULTI_RESULTS); err != nil {
 			return nil, err
 		}
 		if err := x.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {

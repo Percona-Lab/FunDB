@@ -169,6 +169,7 @@ type planner struct {
 	volatile  bool
 	ctes      []*cte // those visible, innermost last
 	viewDepth int
+	oldValues int            // calls of VALUES(column)
 	names     *spScope       // of a stored program
 	uses      []*store.Table // all that were resolved
 	calls     bool           // stored functions are called

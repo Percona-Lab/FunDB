@@ -220,7 +220,10 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		if schema == "" {
 			return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 		}
-		if c.Schemas[schema] == nil {
+		var views []string
+		if strings.EqualFold(schema, "information_schema") {
+			schema, views = "information_schema", s.systemViews()
+		} else if c.Schemas[schema] == nil {
 			return nil, mysql.NewDefaultError(mysql.ER_BAD_DB_ERROR, schema)
 		}
 		tables := tablesOf(c, schema)
@@ -247,11 +250,19 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 				rows[len(rows)-1] = listed(t.Name, kind)
 			}
 		}
+		for _, v := range views {
+			if rows = append(rows, listed(v)); x.Full {
+				rows[len(rows)-1] = listed(v, "SYSTEM VIEW")
+			}
+		}
 		names, title := "name", "Tables_in_"+schema
 		if x.Pattern != nil && x.Pattern.Pattern != nil {
 			p, err := s.evaluate(x.Pattern.Pattern)
 			if err != nil {
 				return nil, err
+			}
+			if views != nil && !s.maria() {
+				p = store.StringValue(strings.ToUpper(p.String()))
 			}
 			title += " (" + p.String() + ")"
 		}
@@ -834,6 +845,13 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				}
 				rows[i] = append(listed(catalog, tables[i].Schema, tables[i].Name, kind), rows[i][1:]...)
 			}
+			for _, v := range s.session.systemViews() {
+				if s.session.maria() {
+					rows = append(rows, listed(catalog, "information_schema", v, "SYSTEM VIEW", "MEMORY", 11, "Fixed", nil, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil, nil, "", ""))
+					continue
+				}
+				rows = append(rows, listed(catalog, "information_schema", v, "SYSTEM VIEW", nil, 10, nil, 0, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil, nil, "", ""))
+			}
 			return rows, err
 		}
 		return l, nil
@@ -898,7 +916,11 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		}
 		return withCardinality(l, 3, 6, 9, 13, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
 	}
-	if l := cmp.Or(s.moreInformation(strings.ToUpper(name), c), s.privilegeInformation(strings.ToUpper(name))); l != nil {
+	name = strings.ToUpper(name)
+	if l := cmp.Or(s.moreInformation(name, c), s.privilegeInformation(name)); l != nil {
+		return l, nil
+	}
+	if l := s.serverInformation(name, c); l != nil {
 		return l, nil
 	}
 	return nil, mysql.NewDefaultError(mysql.ER_UNKNOWN_TABLE, strings.ToUpper(name), "information_schema")

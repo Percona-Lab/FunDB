@@ -87,7 +87,7 @@ func (s *Session) dividable(st *statement, args []store.Value) bool {
 // divided stores the rows of an INSERT that is too large for a transaction in two or more.
 func (s *Session) divided(st *statement) (*mysql.Result, error) {
 	x := *st.node.(*ast.InsertStmt)
-	total, rows := ok(0, 0), x.Lists
+	total, all, rows := ok(0, 0), len(x.Lists), x.Lists
 	var notes []diagnostic
 	for n := (len(rows) + 1) / 2; len(rows) > 0; {
 		n = min(n, len(rows))
@@ -108,7 +108,7 @@ func (s *Session) divided(st *statement) (*mysql.Result, error) {
 		rows = rows[n:]
 	}
 	s.diag = notes
-	return total, nil
+	return informed(total, insertedRows, all, 0), nil
 }
 
 // endFast ends the load. With keep the table gets its rows.

@@ -1,0 +1,19 @@
+> create table t(a int primary key, b int)
+> alter online table t add c int
+> alter online ignore table t add d int
+> alter table t add e int, algorithm=nocopy, lock=none
+> alter table t add f int, algorithm = nocopy
+> create online index i on t(b)
+error 1064
+> create online unique index j on t(b, c) algorithm=nocopy
+error 1064
+> drop online index i on t
+error 1064
+> create table online(online int, nocopy int)
+> alter table online add nocopy2 int, algorithm=instant
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) NOT NULL,\n  `b` int(11) DEFAULT NULL,\n  `c` int(11) DEFAULT NULL,\n  `d` int(11) DEFAULT NULL,\n  `e` int(11) DEFAULT NULL,\n  `f` int(11) DEFAULT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> show create table online
+  Table | Create Table
+  "online" | "CREATE TABLE `online` (\n  `online` int(11) DEFAULT NULL,\n  `nocopy` int(11) DEFAULT NULL,\n  `nocopy2` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"

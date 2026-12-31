@@ -3,6 +3,7 @@ package sql
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -124,7 +125,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			specs = append(specs, spec)
 		}
 	}
-	specs, marked := optional(specs)
+	specs, marked := optional(exchanged(specs))
 	temporary := s.temps.Table(schema, name) != nil
 	alter := s.db.AlterTable
 	if temporary {
@@ -984,4 +985,36 @@ func implicitDefault(c *store.Column) store.Value {
 		return store.UintValue(0)
 	}
 	return store.IntValue(0)
+}
+
+// exchanged orders the renaming of columns so that a name can go to another column that has
+// given it up in the same statement: with a name in between.
+func exchanged(specs []*ast.AlterTableSpec) []*ast.AlterTableSpec {
+	renames := func(x *ast.AlterTableSpec) (from, to string) {
+		switch x.Tp {
+		case ast.AlterTableRenameColumn:
+			return x.OldColumnName.Name.L, x.NewColumnName.Name.L
+		case ast.AlterTableChangeColumn:
+			return x.OldColumnName.Name.L, x.NewColumns[0].Name.Name.L
+		}
+		return "", ""
+	}
+	var first []*ast.AlterTableSpec
+	out := slices.Clone(specs)
+	for i, x := range specs {
+		_, to := renames(x)
+		for j := i + 1; to != "" && j < len(specs); j++ {
+			if from, next := renames(specs[j]); from == to && next != from {
+				between := &ast.ColumnName{Name: ast.NewCIStr("fundb#" + strconv.Itoa(j))}
+				first = append(first, &ast.AlterTableSpec{Tp: ast.AlterTableRenameColumn, OldColumnName: specs[j].OldColumnName, NewColumnName: between})
+				y := *specs[j]
+				y.OldColumnName = between
+				out[j] = &y
+			}
+			if specs[j].Tp == ast.AlterTableDropColumn && specs[j].OldColumnName.Name.L == to {
+				first, out[j] = append(first, specs[j]), nil
+			}
+		}
+	}
+	return append(first, slices.DeleteFunc(out, func(x *ast.AlterTableSpec) bool { return x == nil })...)
 }
