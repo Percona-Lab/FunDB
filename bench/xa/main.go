@@ -4,7 +4,9 @@
 //	go run ./bench/xa -dsn 'root@tcp(127.0.0.1:3306)/' [-threads 32] [-seconds 5] [-rounds 5] [-prepared 1000]
 //
 // A transaction changes one row of a table with 1 million and inserts one into another. The
-// kinds run in turn, and the median of the rounds is what counts.
+// kinds run in turn, and the median of the rounds is what counts. On a machine that has
+// other work, compare servers at the same time: with -align they all begin at the next full
+// minute. -pid tells the processor time of a server as well.
 package main
 
 import (
@@ -14,7 +16,9 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +36,8 @@ var (
 	rounds   = flag.Int("rounds", 5, "how often to repeat all kinds")
 	prepared = flag.Int("prepared", 0, "how many transactions to prepare first, each with 10 rows")
 	kinds    = flag.String("kinds", "ordinary,one-phase,xa,select", "what to measure")
+	pid      = flag.Int("pid", 0, "process of the server, for its processor time")
+	align    = flag.Bool("align", false, "begin at the next full minute")
 	next     atomic.Int64
 )
 
@@ -48,6 +54,21 @@ func run(ctx context.Context, c *sql.Conn, list ...string) {
 			log.Fatal(q, ": ", err)
 		}
 	}
+}
+
+// used returns the milliseconds of processor time that the server has used.
+func used() float64 {
+	if *pid == 0 {
+		return 0
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", *pid))
+	must(err)
+	f := strings.Fields(string(b[strings.LastIndexByte(string(b), ')'):]))
+	user, err := strconv.Atoi(f[12])
+	must(err)
+	system, err := strconv.Atoi(f[13])
+	must(err)
+	return float64(user+system) * 10
 }
 
 // one runs a transaction of a kind.
@@ -111,6 +132,10 @@ func main() {
 	}
 	results := map[string][]float64{}
 	times := map[string][]float64{}
+	cpu := map[string][]float64{}
+	if *align {
+		time.Sleep(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
+	}
 	all := strings.Split(*kinds, ",")
 	for range *rounds {
 		for _, kind := range all {
@@ -118,7 +143,7 @@ func main() {
 			var wg sync.WaitGroup
 			var mu sync.Mutex
 			var took []float64
-			begin := time.Now()
+			begin, before := time.Now(), used()
 			for _, c := range list {
 				wg.Go(func() {
 					var mine []float64
@@ -137,12 +162,17 @@ func main() {
 			slices.Sort(took)
 			results[kind] = append(results[kind], float64(n.Load())/time.Since(begin).Seconds())
 			times[kind] = append(times[kind], took[len(took)/2])
+			cpu[kind] = append(cpu[kind], (used()-before)/float64(n.Load()))
 		}
 	}
 	for _, kind := range all {
 		r, t := results[kind], times[kind]
 		slices.Sort(r)
 		slices.Sort(t)
+		if u := cpu[kind]; *pid != 0 {
+			slices.Sort(u)
+			fmt.Printf("%.3f ms of the processor each (%.3f to %.3f), ", u[len(u)/2], u[0], u[len(u)-1])
+		}
 		fmt.Printf("%-10s prepared=%-6d threads=%-4d %8.0f per second (%.0f to %.0f), median %.2f ms\n", kind, *prepared, *threads, r[len(r)/2], r[0], r[len(r)-1], t[len(t)/2])
 	}
 	for _, x := range names {

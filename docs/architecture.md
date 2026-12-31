@@ -607,6 +607,18 @@ read `FOR UPDATE` are exclusive; what `SERIALIZABLE`, foreign keys and `FOR SHAR
 
 **What it costs others.** Whether XA is in use is a mark in the definitions, which every statement compares anyway. Without the mark nothing of all this happens. The first `XA START` sets it, in the way of an `ALTER TABLE`: transactions that began without it cannot commit. After 10 minutes without use a server removes it.
 
+Processor time of the FunDB server for one transaction that changes a row and adds one, and for a point select, 8 connections, 12/31/2026. The servers ran at the same time on one machine that had other work, so times say more than transactions per second:
+
+| | Before there was XA | XA not in use | In use | 1,000 prepared |
+|---|---:|---:|---:|---:|
+| Ordinary transaction | 1.44 ms | 1.43 ms | 1.75 ms | 1.9 to 2.2 ms |
+| `XA COMMIT ... ONE PHASE` | | | 2.3 ms | 2.5 to 2.8 ms |
+| `XA PREPARE`, then `XA COMMIT` | | | 5.3 ms | 5.5 to 5.8 ms |
+| Point select | 0.48 ms | 0.48 ms | 0.51 ms | 0.49 ms |
+
+The first two columns are from other runs than the last two, in which the version without XA needed 1.54 ms and 0.52 ms. So an ordinary transaction costs an eighth more while XA is in use. An XA transaction in two phases takes three times as long as an ordinary one, because it is two
+transactions of FoundationDB and has more statements. MySQL 9.7 reached between a quarter and a fifth of its ordinary transactions with it, on the same machine. `bench/xa` is the program.
+
 | Key | Content |
 |---|---|
 | `(ks, "j", "o")`, `(ks, "j", "u")` | the mark, and when XA was used last |
