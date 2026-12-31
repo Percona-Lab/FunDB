@@ -157,3 +157,27 @@ func TestStatements(t *testing.T) {
 		}
 	}
 }
+
+// TestReplaceParent: REPLACE deletes the old row, also for rows that refer to it. MySQL 9.7
+// says so too, but with innodb_native_foreign_keys=OFF, its default, it leaves them alone if
+// the new row has the same key. MySQL 8.0, 8.4 and MariaDB do what is tested here.
+func TestReplaceParent(t *testing.T) {
+	c := both(t)[0]
+	exec(t, c, "CREATE TABLE p (id INT PRIMARY KEY, e INT UNIQUE, day DATE)")
+	exec(t, c, "INSERT INTO p VALUES (1, 1, '2026-01-01'), (2, 2, '2026-01-02'), (3, 3, '2026-01-03'), (5, 5, '2026-01-05')")
+	exec(t, c, "CREATE TABLE k (p INT, FOREIGN KEY (p) REFERENCES p (id) ON DELETE CASCADE)")
+	exec(t, c, "CREATE TABLE n (p INT, FOREIGN KEY (p) REFERENCES p (id) ON DELETE SET NULL)")
+	exec(t, c, "CREATE TABLE r (p INT, FOREIGN KEY (p) REFERENCES p (id))")
+	exec(t, c, "INSERT INTO k VALUES (1), (2), (3), (5)")
+	exec(t, c, "INSERT INTO n VALUES (1), (2), (3), (5)")
+	exec(t, c, "INSERT INTO r VALUES (5)")
+	const left = "SELECT (SELECT GROUP_CONCAT(p ORDER BY p) FROM k), (SELECT GROUP_CONCAT(p ORDER BY p) FROM n)"
+	affected(t, c, 2, "REPLACE INTO p VALUES (1, 1, '2026-01-01')")
+	want(t, c, []string{"2,3,5|2,3,5"}, left)
+	affected(t, c, 2, "REPLACE INTO p VALUES (2, 2, '2026-05-05')")
+	want(t, c, []string{"3,5|3,5"}, left)
+	affected(t, c, 2, "REPLACE INTO p VALUES (4, 3, '2026-05-05')")
+	want(t, c, []string{"5|5"}, left)
+	fails(t, c, 1451, "REPLACE INTO p VALUES (5, 5, '2026-01-05')")
+	want(t, c, []string{"5|5"}, left)
+}

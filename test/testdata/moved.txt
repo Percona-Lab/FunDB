@@ -59,10 +59,6 @@
 > SELECT ROW_COUNT(), (SELECT COUNT(*) FROM c)
   ROW_COUNT() | (SELECT COUNT(*) FROM c)
   "2" | "2"
-> REPLACE INTO d VALUES (2, '2026-01-02')
-> SELECT ROW_COUNT()
-  ROW_COUNT()
-  "2"
 > CREATE TABLE f (id INT PRIMARY KEY, pad CHAR(200), p POINT)
 > INSERT INTO f WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i + 1 FROM s WHERE i < 900) SELECT i, 'x', POINT(i, i) FROM s
 > SELECT ST_NumGeometries(ST_Collect(p)), ST_NumGeometries(ST_Collect(DISTINCT p)) FROM f
@@ -78,25 +74,11 @@
   "2" | "300"
 > CREATE TABLE p (id INT PRIMARY KEY, e INT, day DATE, UNIQUE (e))
 > INSERT INTO p VALUES (1, 1, '2026-01-01'), (2, 2, '2026-01-02'), (3, 3, '2026-01-03')
-> CREATE TABLE k (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES p (id) ON DELETE CASCADE)
-> INSERT INTO k VALUES (1, 1), (2, 2), (3, 3)
-> REPLACE INTO p VALUES (1, 1, '2026-01-01')
-> SELECT ROW_COUNT(), (SELECT COUNT(*) FROM k)
-  ROW_COUNT() | (SELECT COUNT(*) FROM k)
-  "2" | "3"
-> REPLACE INTO p VALUES (2, 2, '2026-05-05')
-> SELECT ROW_COUNT(), (SELECT COUNT(*) FROM k)
-  ROW_COUNT() | (SELECT COUNT(*) FROM k)
-  "2" | "3"
-> REPLACE INTO p VALUES (4, 3, '2026-05-05')
-> SELECT ROW_COUNT(), (SELECT COUNT(*) FROM k)
-  ROW_COUNT() | (SELECT COUNT(*) FROM k)
-  "2" | "2"
 > SELECT * FROM p ORDER BY id
   id | e | day
   "1" | "1" | "2026-01-01"
-  "2" | "2" | "2026-05-05"
-  "4" | "3" | "2026-05-05"
+  "2" | "2" | "2026-01-02"
+  "3" | "3" | "2026-01-03"
 > CREATE TRIGGER g BEFORE INSERT ON p FOR EACH ROW SET NEW.e = NEW.e + 0
 > SHOW TRIGGERS LIKE 'g'
   Trigger | Event | Table | Statement | Timing | Created | sql_mode | Definer | character_set_client | collation_connection | Database Collation

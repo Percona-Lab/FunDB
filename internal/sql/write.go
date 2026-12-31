@@ -1214,10 +1214,6 @@ func (p *insertPlan) store(x *execution, w *changer, row, extra store.Row, back 
 	case p.replace && slices.Equal(conflicts[0], row) && w.replaces():
 		return row, 1, back.add(row) // MySQL counts the new row, but not an old one
 	case p.replace:
-		if x.session.compat == store.MySQL97 {
-			w.next = row
-			defer func() { w.next = nil }()
-		}
 		for _, old := range conflicts {
 			if err := w.delete(old); err != nil {
 				return nil, 0, err

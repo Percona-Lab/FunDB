@@ -219,7 +219,10 @@ func TestLoadInParts(t *testing.T) {
 	affected(t, one, 12000, "LOAD DATA INFILE 'f' INTO TABLE t COMMIT EVERY 12000 ROWS")
 	want(t, c, []string{"12000|71994000"}, count)
 	affected(t, one, 0, "LOAD DATA INFILE 'f' IGNORE INTO TABLE t COMMIT EVERY AUTO")
-	affected(t, one, 24000, "LOAD DATA INFILE 'f' REPLACE INTO TABLE t COMMIT EVERY AUTO")
+	// A row that is there already counts once, as in MySQL, and one that differs twice.
+	affected(t, one, 12000, "LOAD DATA INFILE 'f' REPLACE INTO TABLE t COMMIT EVERY AUTO")
+	exec(t, c, "UPDATE t SET n = 2 WHERE id < 100")
+	affected(t, one, 12100, "LOAD DATA INFILE 'f' REPLACE INTO TABLE t COMMIT EVERY AUTO")
 }
 
 // TestFractions: which types round numbers and which cut them off. MySQL and MariaDB do the same.

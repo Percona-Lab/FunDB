@@ -28,9 +28,6 @@ type changer struct {
 	set []assignment
 	// portion is set if only a part of the period of each row changes.
 	portion *runningPortion
-	// next is the row of REPLACE that takes the place of the deleted one, if rows that refer
-	// to it stay as they are when it has the same key. So it is in MySQL 9.7 only.
-	next store.Row
 }
 
 // maxFound is how many parents a statement remembers.
@@ -330,7 +327,7 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 		k := kid.Key
 		cols := parentColumns(c.t, k.Parent)
 		key := keyOf(old, cols)
-		if key == nil || row != nil && slices.Equal(key, keyOf(row, cols)) || c.next != nil && slices.Equal(key, keyOf(c.next, cols)) {
+		if key == nil || row != nil && slices.Equal(key, keyOf(row, cols)) {
 			continue
 		}
 		c.b.Flush()
