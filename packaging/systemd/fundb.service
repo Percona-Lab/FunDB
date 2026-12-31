@@ -5,6 +5,8 @@ After=network-online.target foundationdb.service
 Wants=network-online.target
 
 [Service]
+# It is started once clients can connect.
+Type=notify
 User=fundb
 Group=fundb
 StateDirectory=fundb

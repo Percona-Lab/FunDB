@@ -264,10 +264,28 @@ func run() error {
 		l.Close()
 	}()
 	slog.Info("ready for connections", "listen", *listen, "socket", *socket, "keyspace", *keyspace, "version", s.Version())
+	tellSystemd()
 	err = s.Serve(l, all[1:]...)
 	close(done)
 	<-tenantsDone
 	return err
+}
+
+// tellSystemd reports that clients can connect, so that "systemctl start" and the services that
+// come after this one wait for that. It does nothing if systemd has not started the server.
+func tellSystemd() {
+	to := os.Getenv("NOTIFY_SOCKET")
+	if to == "" {
+		return
+	}
+	c, err := net.Dial("unixgram", to) // a name that starts with @ has no file
+	if err == nil {
+		_, err = c.Write([]byte("READY=1"))
+		c.Close()
+	}
+	if err != nil {
+		slog.Warn("systemd does not know that the server is ready", "error", err.Error())
+	}
 }
 
 // join lets other servers in. They need an address of this machine.
