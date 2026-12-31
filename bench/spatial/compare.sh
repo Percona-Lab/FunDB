@@ -8,6 +8,7 @@
 # the servers are below: caches that hold all data, and each commit safe on disk.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+trap '[ -z "${FUNDB:-}" ] || kill "$FUNDB" 2> /dev/null' EXIT
 OUT=${OUT:-/tmp/spatial} CLUSTER=${CLUSTER:-/root/bench-cluster} ROUNDS=${ROUNDS:-2} SYSTEMS=${SYSTEMS:-fundb mysql mariadb}
 PORT=${PORT:-3399}
 mkdir -p "$OUT" bin
@@ -32,10 +33,10 @@ start() {
   esac
   for _ in $(seq 120); do
     sleep 1
-    mysql -h127.0.0.1 -P"$PORT" -uroot -e "CREATE DATABASE IF NOT EXISTS spatial" > /dev/null 2>&1 && break
+    mysql -h127.0.0.1 -P"$PORT" -uroot -e "CREATE DATABASE IF NOT EXISTS places" > /dev/null 2>&1 && break
   done
   sleep 5 # the images start the server twice
-  mysql -h127.0.0.1 -P"$PORT" -uroot -e "SELECT VERSION()" > /dev/null
+  mysql -h127.0.0.1 -P"$PORT" -uroot -e "USE places" > /dev/null
 }
 stop() {
   if [ "$1" = fundb ]; then
@@ -49,8 +50,8 @@ for ((r = 1; r <= ROUNDS; r++)); do
   for s in $SYSTEMS; do
     start "$s"
     load=true; [ "$r" = 1 ] || load=false
-    [ "$load" = true ] || bin/spatial -dsn "root@tcp(127.0.0.1:$PORT)/spatial" -load=false -threads 16 -seconds 3 > /dev/null # warm up
-    bin/spatial -dsn "root@tcp(127.0.0.1:$PORT)/spatial" -load=$load "$@" | tee "$OUT/$s.$r.txt"
+    [ "$load" = true ] || bin/spatial -dsn "root@tcp(127.0.0.1:$PORT)/places" -load=false -threads 16 -seconds 3 > /dev/null # warm up
+    bin/spatial -dsn "root@tcp(127.0.0.1:$PORT)/places" -load=$load "$@" | tee "$OUT/$s.$r.txt"
     stop "$s"
   done
 done

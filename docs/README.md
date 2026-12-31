@@ -8,6 +8,7 @@
 | [Operations guide](operations.md) | those who run it | Installing, options, sizing, availability, monitoring, backup, upgrades, security, troubleshooting |
 | [Replication](replication.md) | those who run it with MySQL | FunDB as a replica of MySQL or MariaDB, MySQL as a replica of FunDB, failover |
 | [Compatibility modes](compatibility.md) | those who move an application to FunDB | MySQL 9.7, MySQL 8.0 or MariaDB: what the mode changes, how close each is |
+| [Spatial data](spatial.md) | those who work with maps and places | Types, functions, reference systems and indexes, how MySQL and MariaDB differ, speed |
 | [Additions from MariaDB](mariadb.md) | those who write applications | `RETURNING`, sequences, `CREATE OR REPLACE` and more that MySQL lacks |
 | [AI agents](agents.md) | those who let agents work with FunDB | The MCP server with its tools and accounts, skills to install |
 | [Benchmarks](../bench/README.md), [cluster comparison](../bench/cluster/README.md), [scaling, tenants and many connections](../bench/scaling/README.md) | those who compare | Measurements, how they were made, what limits speed |
@@ -15,7 +16,7 @@
 
 **In a hurry?**
 
-* Try it: [build and run](../README.md#build-and-run)
+* Try it: [quick start](../README.md#quick-start)
 * An error you do not understand: [troubleshooting](operations.md#troubleshooting)
-* "Can it do X?": [what works](../README.md#what-works) and [limits](architecture.md#limits-and-where-they-come-from)
+* "Can it do X?": [what works](../README.md#what-works), [what differs](compatibility.md#what-differs-in-all-modes) and [limits](architecture.md#limits-and-where-they-come-from)
 * Your first change: [recipes](development.md#recipes)

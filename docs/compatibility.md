@@ -144,7 +144,7 @@ with it is not free: conversions, names and errors have not been compared with a
 ## What FunDB lacks
 
 An unknown statement is an error in every mode, never a wrong result. Besides what FunDB
-[does not support at all](../README.md#what-works), programs written for MariaDB can meet these:
+[does not support at all](#what-differs-in-all-modes), programs written for MariaDB can meet these:
 
 * some of [`sql_mode=ORACLE`](mariadb.md#sql_modeoracle), and the modes named after other databases
 * `DENY`, `BACKUP STAGE`, `SET PATH`, system versioning by the ids of transactions; system versioning and keys `WITHOUT OVERLAPS` of tables with partitions
@@ -172,3 +172,76 @@ On 2026-12-31, with 30 seconds per test:
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
+
+## What differs in all modes
+
+Not supported in any mode: other character sets, `HANDLER`,
+`FULL OUTER JOIN` (which MySQL does not have either).
+Unsupported statements return an error rather than a wrong result; the few that
+are accepted without full effect are listed here.
+
+Differences that applications notice:
+
+* `latin1` and `ascii` databases, tables and columns are created as `utf8mb4`, with a
+  warning. They hold any character, sort like `utf8mb4_0900_ai_ci` (or `utf8mb4_bin`), and `é` takes 2 bytes.
+* Other Unicode collations that ignore case and accents, such as
+  `utf8mb4_unicode_520_ci` and `utf8mb3_general_ci`, are accepted and treated as
+  `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
+* `MATCH` sees what its own transaction has written, and finds [some rows](architecture.md#differences-from-innodb) that InnoDB
+  misses. Words have 3 to 84 characters and stopwords are InnoDB's; neither can be changed.
+* `EXPLAIN` shows FunDB's own plan in MySQL's formats, with costs in microseconds.
+  "Using parallel workers" in the table format means that the query uses all cores. Index hints such as `FORCE INDEX`, and
+  `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
+* `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
+  copies them while the table stays in use.
+* A transaction can last 5 seconds and write 10 MB at most, which are
+  FoundationDB's limits. A single long query is bound by the 5 seconds too, unless you turn on
+  [long transactions](operations.md#long-transactions), which make writes more expensive.
+  With them, [large transactions](operations.md#large-transactions) can change more than 10 MB.
+* `SET fundb_bulk_load = ON` lets a session load more than that in one
+  transaction: FunDB then commits it in parts, so `ROLLBACK` undoes only the
+  last part.
+* Transactions that change the same rows wait for each other, also across FunDB servers that
+  [share row locks](operations.md#row-locks). With `fundb_lock_mode = OPTIMISTIC` they never wait. In all modes some
+  conflicts show up as error 1213 at `COMMIT`; applications should run the transaction again, as they would after a
+  MySQL deadlock. `LOCK TABLES` works within one server, `GET_LOCK()` across servers.
+
+## WordPress
+
+Use FunDB as the database server in `wp-config.php`; nothing else changes:
+
+```php
+define( 'DB_HOST', '127.0.0.1:3306' );
+define( 'DB_CHARSET', 'utf8mb4' );
+define( 'DB_COLLATE', '' );
+```
+
+The installer, the admin pages, posts with revisions, media uploads, comments,
+search and feeds work. WordPress' own PHPUnit tests, about 30,000, ran against
+FunDB and MySQL 8.4 for comparison. The groups `ajax`, `ms-files`, `ms-required`
+and `external-http` were left out, and so were tests that end PHP. All but 34
+had the same outcome on both; several hundred fail on both in this test setup.
+
+The 34 fail only on FunDB. They test character sets and collations that FunDB
+does not have (33) and spatial columns (1). (The whole run was on 2026-12-28. The groups for
+the database, queries, terms, comments, users and options ran again on 2026-12-29.) Plugins may use SQL
+that FunDB lacks; it then returns an error that names what is missing.
+
+On a small machine with about 50 posts, pages took 1.3 to 2.5 times as long as with
+MySQL: 118 ms instead of 93 ms for the front page, 140 ms instead of 80 ms for the
+list of posts in the admin area.
+
+To back up a site or move it, dump it with these options of MySQL's `mysqldump`,
+because FunDB has no histograms and locks tables in one server only:
+
+```bash
+mysqldump --skip-lock-tables --skip-add-locks --no-tablespaces --column-statistics=0 \
+  -h127.0.0.1 -uroot -p wordpress > wordpress.sql
+```
+
+Each table is read separately, so nothing should change the site meanwhile, unless
+[long transactions](operations.md#logical-dumps) are on and you add `--single-transaction`.
+Dumps of FunDB name `ENGINE=FoundationDB`; replace that with `InnoDB` to load one
+into MySQL. For a dump taken from MySQL and meant for FunDB, `--skip-add-locks` is
+the option that matters. With a password, MySQL's command-line clients also need
+`--get-server-public-key`, or TLS.

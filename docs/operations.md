@@ -328,7 +328,7 @@ variables. `SET PERSIST` is not supported.
 ## Sizing and tuning
 
 **Client threads.** The network thread of FoundationDB's client is the first bottleneck. With one thread a server reached 30,000 point
-selects per second, with six 64,000 ([measurements](../README.md#sysbench)). 4 threads are a good start for a server on 16 cores. The
+selects per second, with six 64,000 ([measurements](../bench/README.md#more-client-threads-for-foundationdb)). 4 threads are a good start for a server on 16 cores. The
 threads also carry the reads of large queries. If one of `fundb`'s threads uses 100% of a core in `top -H`, add some.
 
 **Connections.** One server was tested with [100,000 connections](../bench/scaling/README.md#many-connections) that sent a query every 5 seconds each. A connection takes about
@@ -893,6 +893,41 @@ The operator's accounts can log in at this port too. If it is open to the intern
   to serve all others needs their names, because `all` includes the large one.
 * It is best to have no data of your own in the operator's instance.
 
+## Accounts
+
+Accounts work as in MySQL and are shared by all FunDB servers of a cluster:
+
+```sql
+CREATE USER app@'10.0.%' IDENTIFIED BY '...';
+GRANT SELECT, INSERT, UPDATE (note) ON shop.orders TO app@'10.0.%';
+CREATE ROLE reports;  GRANT SELECT ON shop.* TO reports;  GRANT reports TO app@'10.0.%';
+```
+
+* Privileges on everything, databases (also with patterns), tables, columns and
+  routines; dynamic privileges; roles with default roles; `SQL SECURITY DEFINER`
+  and `INVOKER` for views, routines and triggers; `SHOW GRANTS`, the tables in
+  `mysql` that list accounts, and the views of `information_schema`, which show each
+  user only what they may see.
+* Logins with `caching_sha2_password` (the default) or `mysql_native_password`, on
+  connections with or without TLS. Password hashes from MySQL can be used as they are, with
+  `CREATE USER ... IDENTIFIED WITH ... AS`.
+* Locked accounts, expired passwords, `RETAIN CURRENT PASSWORD` and `REQUIRE SSL`.
+* A change counts from the next statement on every server, also for sessions that are
+  open. `FLUSH PRIVILEGES` has nothing to do.
+
+An account can have a quota, so that a batch job leaves something to others:
+`ALTER USER batch REQUEST_UNITS 500 WITH MAX_USER_CONNECTIONS 20`, see
+[quotas for accounts](#quotas-for-accounts).
+
+Forgotten the password? Start a server with `-reset-password` and the new one in
+`FUNDB_PASSWORD`.
+
+Not supported: proxy users, `REQUIRE X509` and other checks of certificates, limits per
+hour, locking after failed logins, password history, and accounts at host names other
+than `localhost`, because FunDB does not look up names. `CREATE VIEW` needs `SELECT` on the
+columns, where MySQL is content with any privilege on them. `ANALYZE TABLE` needs
+`SELECT` and `INSERT` on the whole table.
+
 ## Quotas for accounts
 
 An account can have a quota of [request units](#tenants) too, in a tenant as well as in an instance without tenants. So a batch job or a report leaves the rest to others:
@@ -1393,7 +1428,7 @@ It also follows every mistake, so it does not replace a backup of an earlier sta
 ### Logical dumps
 
 `mysqldump` works for small databases and to move data to or from MySQL. The options are in the
-[README](../README.md#wordpress). Each table is read by queries of its own, which have 5 seconds, so large
+[compatibility guide](compatibility.md#wordpress). Each table is read by queries of its own, which have 5 seconds, so large
 tables fail; and the dump is consistent only if nobody writes. For a consistent backup use FoundationDB's.
 
 With [long transactions](#long-transactions), dumps are consistent and can take longer: `mysqldump --single-transaction --set-gtid-purged=OFF --skip-add-locks --no-tablespaces --column-statistics=0`. In a test, that wrote 809 MB
@@ -1806,7 +1841,7 @@ What to know:
 * Every unique key must have all columns of the partitioning function, foreign keys and `FULLTEXT` indexes are refused, temporary tables cannot have partitions: all as in MySQL.
   `VECTOR` indexes are refused as well (error 1235).
 * `KEY` puts rows into the same partitions as MySQL for all types and for the collations that FunDB sorts exactly as MySQL (`utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`, `utf8mb4_0900_bin`, `utf8mb4_bin`, `binary`).
-  Text columns that FunDB stores with [another collation](../README.md#what-works) than the original, such as `latin1` or `utf8mb4_general_ci`, can be in other partitions. That matters only for statements that name a partition of such
+  Text columns that FunDB stores with [another collation](compatibility.md#what-differs-in-all-modes) than the original, such as `latin1` or `utf8mb4_general_ci`, can be in other partitions. That matters only for statements that name a partition of such
   a table, also when they arrive by replication: `TRUNCATE PARTITION` or `DROP PARTITION` can then remove other rows than on the source. Dumps are not affected. In `mariadb` mode the same holds for dates and times, and for characters that are newer than Unicode 9.
 * `DATA DIRECTORY`, `INDEX DIRECTORY`, `TABLESPACE`, `MAX_ROWS` and `ROW_FORMAT` of a partition are accepted without effect.
 * `REORGANIZE PARTITION` without names and `OPTIMIZE`, `REPAIR` and `ANALYZE PARTITION` do little or nothing: there is nothing to tidy up. `CHECK PARTITION` looks for rows that are in a wrong partition, as after

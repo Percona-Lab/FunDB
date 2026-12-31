@@ -237,6 +237,8 @@ Settings: the machine described under [Setup](#setup). FoundationDB with 6 stora
 log process, `ssd-redwood-1`, one copy; FunDB with `-fdb-client-threads 4`. MySQL 8.4 with
 `innodb_buffer_pool_size=16G`, `innodb_redo_log_capacity=4G` and without a binary log.
 
+The 103 queries of TPC-DS, counting variants, were tried on a small data set: 99 give MySQL's answer, 2 finish only on FunDB within 10 seconds, and 2 use `FULL OUTER JOIN`.
+
 ## CH-benCHmark
 
 It runs TPC-C's transactions and 22 analytical queries on the same tables at the same time. Measured on 2026-12-29 with go-tpc:
@@ -392,6 +394,47 @@ smaller than what varied.
 
 Statements without these features cost the same as in the version before them (commit `96afcc8`): CPU between 1.00 and 1.02 for selects, updates, a procedure and a function with loops, in the same rounds.
 `mariadb-types.lua` has the statements, and every run is in [results/2026-12-31-mariadb-types.tsv](results/2026-12-31-mariadb-types.tsv): port (17403 is the old version, 17404 the new one, 17405 the new one in `mariadb` mode), table, statement, QPS, average and p99 latency in ms, microseconds of CPU.
+
+## More client threads for FoundationDB
+
+```bash
+bench/sysbench.sh prepare                         # 4 tables of 1M rows
+bench/sysbench.sh run oltp_point_select 64 60     # threads, seconds
+bench/sysbench.sh cleanup
+```
+
+Results of `oltp_point_select` on 2026-12-28, 30 seconds per line, no errors:
+
+| Client threads | QPS, default settings | p99 ms | QPS, 6 FoundationDB client threads | p99 ms |
+|---:|---:|---:|---:|---:|
+| 1 | 1,758 | 0.80 | 1,576 | 0.87 |
+| 16 | 13,992 | 4.41 | 18,768 | 2.14 |
+| 64 | 23,798 | 5.77 | 39,270 | 4.74 |
+| 256 | 29,590 | 10.46 | 64,105 | 9.06 |
+
+One virtual
+machine (16 dedicated AMD EPYC Milan vCPUs, 64 GB) ran sysbench 1.0.20, FunDB
+and FoundationDB together. The cluster had 9 processes (1 log, 4 storage,
+4 stateless), one copy of the data and the `ssd-2` engine;
+`scripts/cluster.sh` sets up the same with `ssd-redwood-1`, which was
+[faster in most tests](#foundationdb-storage-engines). The data (4 tables of 1M rows, uniform access)
+fits in memory. The right-hand columns add only
+`-fdb-client-threads 6 -fdb-client-library build/fdb/dist/lib/libfdb_c.so`.
+
+## Running TPC-C
+
+[bench/tpcc.sh](tpcc.sh) runs [sysbench-tpcc](https://github.com/Percona-Lab/sysbench-tpcc):
+
+```bash
+export SYSBENCH_TPCC=/path/to/sysbench-tpcc SCALE=10   # warehouses
+bench/tpcc.sh prepare
+bench/tpcc.sh run 16 60        # threads, seconds
+bench/tpcc.sh check            # TPC-C's consistency conditions
+```
+
+It also runs go-tpc and [tpcc-mysql](https://github.com/Percona-Lab/tpcc-mysql).
+tpcc-mysql needs a fix of its own: it writes 25 bytes into a client buffer of 24
+(set `MAX_ITEM_LEN` in `tpc.h` to 25).
 
 ## Setup
 
