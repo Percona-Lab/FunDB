@@ -1,0 +1,59 @@
+> create table t (a int)
+> xa start 'a','b',7
+> insert into t values (1)
+> xa end 'a','b',7
+> xa prepare 'a','b',7
+> xa recover
+  formatID | gtrid_length | bqual_length | data
+  "7" | "1" | "1" | "ab"
+> xa recover format='SQL'
+  formatID | gtrid_length | bqual_length | data
+  "7" | "1" | "1" | "'a','b',7"
+> xa recover format='raw'
+  formatID | gtrid_length | bqual_length | data
+  "7" | "1" | "1" | "ab"
+> xa recover format = 'foo'
+error 1791
+> xa recover format=SQL
+error 1064
+> xa recover format
+error 1064
+> xa rollback 'a','b',7
+> xa start x'00ff27','it''s',1
+> insert into t values (1)
+> xa end x'00ff27','it''s',1
+> xa prepare x'00ff27','it''s',1
+> xa recover format='sql'
+  formatID | gtrid_length | bqual_length | data
+  "1" | "3" | "4" | "X'00ff27',X'69742773'"
+> xa rollback X'00ff27',X'69742773'
+> xa start 'a'
+> insert into t values (1)
+> xa end 'a'
+> xa prepare 'a'
+> xa recover format='SQL'
+  formatID | gtrid_length | bqual_length | data
+  "1" | "1" | "0" | "'a'"
+> xa commit 'a'
+> xa recover format='SQL'
+  formatID | gtrid_length | bqual_length | data
+> select * from t
+  a
+  "1"
+> xa start 'tr1#$','b'
+> insert into t values (2)
+> xa end 'tr1#$','b'
+> xa prepare 'tr1#$','b'
+> xa recover format='SQL'
+  formatID | gtrid_length | bqual_length | data
+  "1" | "5" | "1" | "X'7472312324',X'62'"
+> xa rollback 'tr1#$','b'
+> xa start 'a -_9','b',3
+> insert into t values (2)
+> xa end 'a -_9','b',3
+> xa prepare 'a -_9','b',3
+> xa recover format='SQL'
+  formatID | gtrid_length | bqual_length | data
+  "3" | "5" | "1" | "'a -_9','b',3"
+> xa rollback 'a -_9','b',3
+> drop table t

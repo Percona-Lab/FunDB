@@ -307,6 +307,13 @@ func (t *Txn) unlock(version int64) {
 
 // lockRow locks a row that the statement is about to read or has just read.
 func (t *Txn) lockRow(key fdb.Key, wait bool) error {
+	if !wait && t.meets() {
+		if locked, err := t.lockedByPrepared(key); err != nil {
+			return err
+		} else if locked {
+			return ErrLockNoWait
+		}
+	}
 	_, changed, err := t.acquire(fdb.Text(key), wait)
 	if err != nil {
 		return err
@@ -407,6 +414,7 @@ func (t *Txn) readVersion() (int64, error) {
 type span struct {
 	begin, end fdb.Key // a single key if end is nil
 	noted      bool    // by FoundationDB, when it was read
+	firm       bool    // a constraint depends on it, see PrepareOptions
 }
 
 // keys returns what s covers.
@@ -425,7 +433,7 @@ func (t *Txn) relyOn(s *span) {
 
 // guard notes a row that a statement has read FOR UPDATE.
 func (t *Txn) guard(k fdb.Key) {
-	if t.keep {
+	if t.keep || t.meets() {
 		t.spansMu.Lock()
 		t.guards = append(t.guards, k)
 		t.spansMu.Unlock()

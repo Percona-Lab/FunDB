@@ -68,6 +68,13 @@ func (s *Session) switchBinlog(mode string) error {
 	if err != nil {
 		return err
 	}
+	if now, err := s.binlog().Mode(); err != nil {
+		return toMySQL(err)
+	} else if now == binlog.Off && mode != binlog.Off {
+		if err := s.db.AwaitNonePrepared(); err != nil {
+			return toMySQL(err)
+		}
+	}
 	return toMySQL(s.binlog().Switch(mode, executed))
 }
 

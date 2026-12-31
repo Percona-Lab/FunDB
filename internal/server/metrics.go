@@ -93,6 +93,7 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	x.process(p)
 	x.serving(p)
 	largeMetrics(p, x.instances())
+	preparedMetrics(p, x.instances())
 	accountMetrics(p, x.instances())
 	reports, took, answered := x.reports.get(func() ([]store.TenantReport, error) {
 		return x.Server.DB.TenantReports(store.EveryTenant)
@@ -269,6 +270,26 @@ func largeMetrics(p printer, list []instance) {
 	}
 	p.print("fundb_large_moving", "gauge", "Large transactions whose changes are being moved to where they belong.", moving...)
 	p.print("fundb_large_moving_bytes", "gauge", "How much they had at the beginning.", bytes...)
+}
+
+// preparedMetrics tells about XA transactions that wait for their second step, the same
+// on all servers.
+func preparedMetrics(p printer, list []instance) {
+	var count, bytes, oldest []sample
+	for _, i := range list {
+		s, err := i.server.DB.PreparedState()
+		if err != nil {
+			continue
+		}
+		age := 0.0
+		if s.Count > 0 {
+			age = max(0, time.Since(s.Oldest).Seconds())
+		}
+		count, bytes, oldest = append(count, sample{i.labels, float64(s.Count)}), append(bytes, sample{i.labels, float64(s.Bytes)}), append(oldest, sample{i.labels, age})
+	}
+	p.print("fundb_prepared_transactions", "gauge", "XA transactions that are prepared, and neither committed nor rolled back.", count...)
+	p.print("fundb_prepared_bytes", "gauge", "Keys and values that they are going to write.", bytes...)
+	p.print("fundb_prepared_oldest_seconds", "gauge", "How long ago the oldest of them was prepared, 0 if there is none.", oldest...)
 }
 
 // longMetrics tells about long transactions where they are on, the same on all servers.

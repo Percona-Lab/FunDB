@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -61,6 +62,7 @@ type Session struct {
 	lastInsertID uint64
 	gtidNext     string     // of SET gtid_next, unless it is AUTOMATIC
 	txn          *store.Txn // open explicit transaction
+	xa           *xaState   // nil without an XA transaction
 	temps        *store.Temporaries
 	userVars     map[string]store.Value
 	logging      bool                   // it only makes the text for the binary log
@@ -227,7 +229,10 @@ func NewSession(db *store.DB, global *Settings) *Session {
 		settings: map[string]store.Value{}}
 	s.text = s.defaultCollation()
 	s.collation = s.text.String()
-	s.db = db.Logged(s.logged).Stoppable(s.interrupted)
+	s.db = db.Logged(s.logged).Stoppable(s.interrupted, func() time.Duration {
+		seconds, _ := s.number("lock_wait_timeout")
+		return time.Duration(seconds) * time.Second
+	})
 	s.parser.SetSQLMode(modes.parser)
 	s.interrupt.Store(newInterrupt())
 	s.isolation = global.value("transaction_isolation").String()
@@ -301,6 +306,7 @@ func (s *Session) Close() {
 		s.txn.Rollback()
 		s.txn = nil
 	}
+	s.setXA(nil)
 	s.unlockTables()
 	if _, err := s.unlockNames(); err != nil {
 		slog.Warn("locks on names were not released", "error", err)
@@ -407,6 +413,9 @@ func (s *Session) parse(query string) (*statement, error) {
 		return st, err
 	}
 	nodes, err, wrong := s.parseMore(query)
+	if m := workWord.FindStringSubmatchIndex(query); err != nil && m != nil { // the parser does not know BEGIN WORK
+		nodes, err, wrong = s.parseMore(query[:m[2]] + strings.Repeat(" ", m[3]-m[2]) + query[m[3]:])
+	}
 	if wrong != nil {
 		return nil, wrong
 	}
@@ -440,6 +449,8 @@ func (s *Session) parse(query string) (*statement, error) {
 	st.params, st.tables = inspect(st.node)
 	return st, nil
 }
+
+var workWord = regexp.MustCompile(`(?i)^\s*(?:begin|commit|rollback)\s+(work)\b`)
 
 // planFor returns the statement's plan for catalog c and parameters args,
 // which are nil while the statement is being prepared.
@@ -559,6 +570,7 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 	s.names, s.binary = st.names, binary
 	res, err := s.run(st, args, binary)
 	s.names = before
+	s.xaLost(err)
 	if e := s.cleanTemporaries(); e != nil { // of functions
 		slog.Warn("temporary tables were not removed", "error", e)
 	}
@@ -608,6 +620,9 @@ func (s *Session) send(res *mysql.Result) error {
 func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	s.countStatement(st.node)
 	if err := s.interrupted(); err != nil {
+		return nil, err
+	}
+	if err := s.inXA(st); err != nil {
 		return nil, err
 	}
 	if isDML(st.node) {
@@ -738,7 +753,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 // splitBulkLoad continues in a new transaction if the session is loading data
 // and the current one is getting too large or too old.
 func (s *Session) splitBulkLoad() error {
-	if !s.bulkLoad || !s.txn.Spent() {
+	if !s.bulkLoad || s.xa != nil || !s.txn.Spent() {
 		return nil
 	}
 	if err := s.endTxn(true); err != nil {
@@ -797,7 +812,10 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		c = s.temps.View(c)
 	}
-	confirmed := false
+	confirmed, writing := false, writesRows(st)
+	if writing {
+		tx.Expects()
+	}
 	for {
 		var res *mysql.Result
 		var writes *store.Batch
@@ -812,6 +830,9 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			err = s.mayChange(p)
 		}
 		if err == nil {
+			err = s.temporaryInXA(st)
+		}
+		if err == nil {
 			tx.Assume(c.Shared())
 			x := s.execution(tx, args)
 			x.export, x.direct, x.catalog = st.out, direct && !st.serial, c.Shared()
@@ -821,6 +842,11 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			}
 		}
 		sent := direct && s.sent // it cannot start over, and settled has found no reason to
+		if writing {
+			if e := s.meetsPrepared(tx, st, mark, res, writes, err); e != nil {
+				err = e
+			}
+		}
 		if s.txn != nil && !confirmed && !sent && s.doubtful(st, res, err) {
 			confirmed = true
 			if e := tx.Confirm(); e != nil {
@@ -867,15 +893,20 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 	}
 }
 
+// failedOnData tells whether an error can be because of the rows that are there.
+func failedOnData(err error) bool {
+	var fe fdb.Error
+	return !errors.As(err, &fe) && !errors.Is(err, store.ErrStale) && !errors.Is(err, store.ErrLockNoWait) &&
+		!errors.Is(err, store.ErrLockTimeout) && !errors.Is(err, store.ErrInterrupted) && !errors.Is(err, errQueue)
+}
+
 // doubtful reports whether the outcome of a statement in a transaction is worth a
 // second look at the data, which may have changed since the transaction began:
 // it has failed, it was to change or lock rows and has found none, or it has read
 // them FOR SHARE, which takes no locks that would tell.
 func (s *Session) doubtful(st *statement, res *mysql.Result, err error) bool {
 	if err != nil {
-		var fe fdb.Error
-		return !errors.As(err, &fe) && !errors.Is(err, store.ErrStale) && !errors.Is(err, store.ErrLockNoWait) &&
-			!errors.Is(err, store.ErrLockTimeout) && !errors.Is(err, store.ErrInterrupted) && !errors.Is(err, errQueue)
+		return failedOnData(err)
 	}
 	if s.level != "REPEATABLE-READ" || res == nil {
 		return false

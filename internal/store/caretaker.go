@@ -106,6 +106,9 @@ func (k *Caretaker) Look() error {
 	if err := k.lookLarge(seen); err != nil {
 		return err
 	}
+	if err := k.db.tendPrepared(); err != nil {
+		return err
+	}
 	for _, j := range jobs {
 		s := k.seen[j.id]
 		if s == nil || !bytes.Equal(s.value, j.value) {

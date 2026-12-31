@@ -272,7 +272,7 @@ func TestLostServer(t *testing.T) {
 				<-hang
 			}
 			return nil
-		})
+		}, nil)
 	}
 	failed, built := make(chan error, 1), make(chan error, 1)
 	go func() {

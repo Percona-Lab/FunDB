@@ -211,6 +211,8 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `fundb_long_transactions_max_history` | global, for all servers and lasting: bytes of old values that are kept for them at most, 10 GB by default |
 | `fundb_large_transactions` | global, for all servers and lasting: `ON` lets a transaction change more than 10 MB, `OFF` by default. [Large transactions](#large-transactions) |
 | `fundb_large_transactions_max_size` | global, for all servers and lasting: how many bytes, 0 (default) for as many as memory allows |
+| `xa_detach_on_prepare` | `ON` by default, as in MySQL: a session can go on with other work after `XA PREPARE`. Not in `mariadb` mode |
+| `fundb_max_prepared_transactions` | global: how many [XA transactions](#xa-transactions) can be prepared at a time, 10,000 by default |
 | `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
@@ -430,6 +432,56 @@ Next to it, 16 connections ran sysbench's read-write mix on other tables. Their 
 ```sql
 SHOW GLOBAL STATUS LIKE 'Fundb_large%';   -- how many, failed ones, bytes, what is still being moved
 ```
+
+## XA transactions
+
+An XA transaction is one part of a transaction over several databases, for example FunDB and MySQL, or two tenants. A coordinator, usually a part of the application server, has each database prepare its part. Only when all have
+promised that they can, it tells them to commit.
+
+```sql
+XA START 'order-4711', 'stock', 1;       -- global part, name of the branch, number of the format
+UPDATE stock SET n = n - 1 WHERE id = 7;
+XA END 'order-4711', 'stock', 1;
+XA PREPARE 'order-4711', 'stock', 1;     -- from here on it survives everything
+XA COMMIT 'order-4711', 'stock', 1;      -- in any session, on any server, at any time
+```
+
+Statements, states and errors are those of MySQL 9.7. After `XA PREPARE` the transaction is stored in FoundationDB. It survives the end of its session, of all FunDB servers and of the cluster, for days or months. It keeps its row locks: others who want to change these rows wait,
+on all servers and in every [`fundb_lock_mode`](#row-locks), and get error 1205 after `innodb_lock_wait_timeout`. Ordinary reads see the rows as they were, and do not wait. [How it works](architecture.md#prepared-xa-transactions).
+
+For the program that coordinates:
+
+* **`XA PREPARE` can fail** with error 1613 or 1614, because somebody else has changed what the transaction relies on, or because it took too long. It has been rolled back then, and the whole transaction has to be repeated.
+* **When the connection breaks during `XA PREPARE`**, or it fails with error 1180, the outcome is not known. `XA RECOVER` lists what is prepared, for all servers together. Decide to roll back, and repeat `XA ROLLBACK` until it succeeds or says 1397, as with MySQL.
+* **Transactions in several databases can wait for each other** without any of them seeing the deadlock. Only `innodb_lock_wait_timeout` ends this, so give the sessions a small one.
+* Until `XA PREPARE` the limits are those of other transactions: 5 seconds and 10 MB, unless [long](#long-transactions) and [large](#large-transactions) transactions are on. After it there is no limit of time.
+* `XA RECOVER` needs the privilege `XA_RECOVER_ADMIN`, as in MySQL. `FORMAT='SQL'` shows XIDs as the other statements take them, as in MariaDB, and `CONVERT XID` shows them in hexadecimal. Everybody who knows the XID can finish the transaction.
+
+### Forgotten ones
+
+A prepared transaction whose coordinator is gone keeps its locks for ever, and holds up `ALTER TABLE` and `DROP TABLE` for its tables, which fail with error 1205 after `lock_wait_timeout`. Watch for it:
+
+```sql
+SELECT xid, user, prepared, age_seconds, tables, `rows`, bytes FROM information_schema.fundb_prepared_transactions ORDER BY prepared;
+```
+
+`fundb_prepared_oldest_seconds` tells the same to [Prometheus](#prometheus), `Fundb_prepared_oldest_seconds` is a status variable, and `health_check` for [AI agents](agents.md) warns after 10 minutes. What to do:
+
+1. Start the coordinator again. It knows from its log how each transaction ends, and finishes them.
+2. If it will not come back, look whether the other databases have committed their parts of the same transaction (the first part of the XID). If one has, `XA COMMIT`; if none has and all have it still prepared, or do not know it, `XA ROLLBACK`. The XID in the list can be pasted: `XA ROLLBACK X'6f72',X'',1`.
+
+### Limits and side effects
+
+| What | How it is |
+|---|---|
+| Number of prepared transactions | `fundb_max_prepared_transactions`, 10,000 by default, 0 for any. Their locks may need an eighth of a server's memory, because each server has all of them. The next `XA PREPARE` fails with error 1401 and is rolled back |
+| More than 20,000 changed rows | locks also cover the gaps between neighbouring rows |
+| A transaction that has only read | keeps its locks from `FOR UPDATE` and `SERIALIZABLE` until its end. MySQL lets go of them |
+| `DROP TENANT` | refused with error 1210 while the tenant has prepared transactions |
+| [Snapshots and branches](#snapshots-and-branches), dumps | are without what is prepared, but not committed |
+| [Backups](#backup-and-restore) | contain them. After restoring, finish or roll back what `XA RECOVER` lists |
+| `SET GLOBAL fundb_binlog = ON` or `COPY` | waits until none is prepared |
+| Others | pay nothing if XA is not in use. The first `XA START` of an instance switches it on for all servers, which takes some milliseconds and has transactions repeat that are about to commit. After 10 minutes without XA it is off again |
 
 ## Changing the cluster
 
@@ -746,6 +798,7 @@ what tenants use is known for all servers together, because their limits are.
 | Question | Where |
 |---|---|
 | What is going on right now? | `SHOW FULL PROCESSLIST`; `information_schema.FUNDB_LOCK_WAITS` |
+| Which XA transactions are prepared? | `information_schema.FUNDB_PREPARED_TRANSACTIONS`, see [above](#forgotten-ones) |
 | Which statements take the time? | `information_schema.FUNDB_STATEMENTS`, `performance_schema.events_statements_summary_by_digest`; the log of [slow statements](#slow-statements) |
 | Which tables are busy, which indexes unused? | `performance_schema.table_io_waits_summary_by_table`, `table_io_waits_summary_by_index_usage` |
 | How does it develop? | [Prometheus](#prometheus) and the [dashboard](#dashboard-for-grafana), or `SHOW GLOBAL STATUS` |
@@ -829,6 +882,7 @@ scrape_configs:
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
+| `fundb_prepared_transactions`, `fundb_prepared_bytes`, `fundb_prepared_oldest_seconds` | [XA transactions](#xa-transactions) that are prepared: how many, what they will write, age of the oldest. By `tenant`, the same on all servers |
 | `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 
@@ -907,6 +961,7 @@ or queue below. The lists at the top choose servers and tenants; servers apply t
 (error 1205), `Fundb_retries` (statements that ran again by themselves after a conflict), `Fundb_read_requests`, `Fundb_bytes_read` and `Fundb_throttled_milliseconds`.
 With [long transactions](#long-transactions) there are also `Fundb_long_history_bytes`, `Fundb_long_history_seconds` and `Fundb_long_oldest_seconds`, for all servers together.
 `Fundb_large_commits`, `Fundb_large_failed` and `Fundb_large_bytes` count [large transactions](#large-transactions) of the server; `Fundb_large_moving` and `Fundb_large_moving_bytes` tell what is still being moved, by all servers.
+`Fundb_prepared_transactions`, `Fundb_prepared_bytes` and `Fundb_prepared_oldest_seconds` are about [XA transactions](#xa-transactions) that are prepared on any server.
 
 ### What to watch
 
@@ -925,6 +980,7 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
+| XA transactions | `fundb_prepared_oldest_seconds` | longer than your coordinator needs to start again |
 | Statements | `SHOW FULL PROCESSLIST` on each server | long `Time` |
 
 `fdbcli --exec 'status json'` has everything in a form for programs, and
@@ -1378,6 +1434,9 @@ FunDB is down between 4 and 5. FoundationDB's
 | 1105, "FoundationDB error code 1031" | FoundationDB did not answer for 30 seconds, for example while logging in | is the cluster up? `fdbcli --exec status` |
 | 2061, "Authentication requires secure connection" | the client will not send a password without encryption | set up TLS, or give the client `--get-server-public-key` |
 | 1180, "Lost contact during COMMIT" | the network or a process failed at the worst moment; the change may or may not be there | read and decide. Do not repeat blindly |
+| 1613, 1614 at `XA PREPARE` | the same as 1213: a conflict, or it took too long. The branch has been rolled back | run the whole transaction again |
+| 1397, "Unknown XID" | nothing is prepared under this XID: it has been finished, or never got that far | for a coordinator that finishes transactions, this counts as done |
+| 1205 for `ALTER TABLE` and `DROP TABLE` | a prepared [XA transaction](#forgotten-ones) has changed the table | finish it |
 | 1197, "exceeds FoundationDB's 10 MB limit" | too much written in one transaction | portions, [for loading](#loading-data) `COMMIT EVERY` and `fundb_bulk_load`, or [large transactions](#large-transactions) |
 | 1197, "exceeds fundb_large_transactions_max_size" | a [large transaction](#large-transactions) is larger than allowed | portions, or a larger limit |
 | 1197, "needs more than the ... bytes of memory" | the changes of one transaction need more [memory](#memory) than one may use | portions; more `-memory` or `-transaction-memory` |
@@ -1397,6 +1456,7 @@ ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last lo
 
 **Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
 seconds. Without [long transactions](#long-transactions) it can then no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
+If nobody is listed, a prepared [XA transaction](#forgotten-ones) may hold the lock.
 
 **A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
 `rows` far from the truth? `ANALYZE TABLE` takes a new sample. "Using parallel workers" is missing although the query is large? A stored function, `FOR UPDATE` or

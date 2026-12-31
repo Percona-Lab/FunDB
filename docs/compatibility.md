@@ -57,6 +57,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
 | Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
+| `xa_detach_on_prepare` | not there | `ON` |
 | `EXPLAIN` | MariaDB's columns, `SIMPLE` | MySQL's |
 | Columns of `VALUES (1, 'a')` | named `1`, `a` | `column_0`, `column_1` |
 | `information_schema.global_status`, `global_variables` and the like | there | only in `performance_schema` |
@@ -81,6 +82,18 @@ The differences from 9.7 are small. In `mysql8.0`:
 * `SELECT ... INTO OUTFILE` and `INTO DUMPFILE` write the same bytes as MySQL 9.7, with [more formats and S3](operations.md#exporting-data) on top. Where the clause has no place, FunDB always gives an error, while MySQL
   ignores it in `CREATE TABLE ... SELECT` and `INSERT ... SELECT` and accepts it in the last part of a `UNION` in parentheses. With `CHARACTER SET`, bytes of binary columns stay as they are, where MySQL cuts them at the first one that is no
   character. After an error FunDB leaves no file.
+
+## XA transactions
+
+[XA transactions](operations.md#xa-transactions) have the statements, states and errors of MySQL 9.7 in all modes. These things differ, because of the way FunDB keeps them:
+
+* `XA PREPARE` does what `COMMIT` does otherwise: it finds conflicts. So it can fail with 1613 (`XA_RBTIMEOUT`) or 1614 (`XA_RBDEADLOCK`), and the branch is rolled back. In MySQL this happens before.
+* A branch that has only read keeps its row locks until it is finished. MySQL lets go of them at `XA PREPARE`.
+* With `xa_detach_on_prepare = OFF` other sessions can finish the transaction although its session still has it. MySQL says 1397 to them.
+* If two servers have an active transaction with the same XID, the second one to prepare gets 1440 and is rolled back. On the same server `XA START` says so, as in MySQL.
+* `FOR SHARE SKIP LOCKED` also skips rows that a prepared transaction has only read under a lock.
+* `XA PREPARE` cannot be a prepared statement, as in MySQL (1295).
+* In `mariadb` mode a session stays with its transaction after `XA PREPARE`, the format does not count when XIDs are compared, and `SHOW` works after `XA END`, as in MariaDB. Different is that transactions with temporary tables cannot be prepared, that `PREPARE p FROM 'XA ...'` is an error, and that formats go up to 2^64.
 
 ## What FunDB lacks
 

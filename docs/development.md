@@ -261,6 +261,7 @@ What the integration tests in `test` do:
 | `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
+| `xa_test.go`, `xastorage_test.go`, `xawatch_test.go` | XA transactions: sessions on three servers step by step, compared with MySQL; a coordinator (`test/coordinator`) that breaks off and recovers, with money in two databases; large ones with a failure at each step; definitions, branches, the binary log, sources that use XA. `scripts/xa-crash.sh` kills real processes |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
 | `account_test.go` | logins, privileges, roles |
 | `export_test.go`, `exportmysql_test.go` | exports to files and to a small S3 storage inside the test (`internal/export/fakestorage`), which checks signatures and can fail; files byte by byte compared with those of MySQL |

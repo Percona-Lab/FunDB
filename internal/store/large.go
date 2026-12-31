@@ -232,6 +232,9 @@ func (t *Txn) limitLarge() int64 {
 	if c == nil {
 		c = t.db.catalog.Load()
 	}
+	if t.finishing != 0 && !t.db.IsBranch() {
+		return math.MaxInt64 // it has nothing to look up in the history
+	}
 	if c == nil || !t.long || !c.long.On || !c.long.Large || t.db.IsBranch() {
 		return 0
 	}
@@ -308,7 +311,10 @@ type large struct {
 	relies reliances
 	speed  float64     // bytes per second
 	log    *bodyWriter // nil if the binary log is off
-	placed []*placedRows
+	// prepares is the transaction if it is not to be committed, but prepared. The writes are
+	// its record then, and where they belong.
+	prepares *preparing
+	placed   []*placedRows
 }
 
 // commitLarge commits a transaction in steps. If it is not possible, it returns why.
@@ -394,7 +400,50 @@ func (l *large) prepare(c *Catalog) error {
 	for _, tab := range l.used {
 		l.entry.Tables = append(l.entry.Tables, pendingTable{tab.ID, tab.Schema, tab.Name, written[tab.ID]})
 	}
+	if t.finishing != 0 { // nobody could change anything
+		return nil
+	}
 	return l.relies.divide(t.reads, l.writes)
+}
+
+// apart has the transaction wait for prepared ones that have locked what it writes. With
+// marked it does not wait, as nobody can prepare anything any more for its tables.
+func (l *large) apart(marked bool) error {
+	if !l.t.meets() {
+		return nil
+	}
+	tr, err := l.t.handle.CreateTransaction()
+	if err != nil {
+		return err
+	}
+	defer tr.Cancel()
+	v, err := tr.GetReadVersion().Get()
+	if err != nil {
+		return err
+	}
+	base := len(l.d.ks.key())
+	var list []string
+	if l.prepares != nil {
+		for _, k := range l.prepares.keys {
+			list = append(list, fdb.Text(k[base:]))
+		}
+	} else {
+		for _, w := range l.writes {
+			list = append(list, fdb.Text(w.key[base:]))
+		}
+	}
+	for _, k := range l.t.guarded {
+		list = append(list, fdb.Text(k[base:]))
+	}
+	return l.t.unlocked(v, list, !marked)
+}
+
+// validate checks what the transaction relies on, unless it was prepared before.
+func (l *large) validate(v int64) (int64, error) {
+	if l.t.finishing != 0 {
+		return v, nil
+	}
+	return l.relies.validate(v)
 }
 
 // inOrder sorts writes by key and otherwise keeps the order. It needs little memory.
@@ -453,6 +502,9 @@ func (l *large) run() error {
 			stop()
 		}
 	}()
+	if err = l.apart(false); err != nil {
+		return err
+	}
 	if err = l.place(); err != nil {
 		return err
 	}
@@ -467,7 +519,7 @@ func (l *large) run() error {
 	// Each check has less to look at, as long as that is faster than others write.
 	for last := time.Duration(0); ; {
 		begin := time.Now()
-		if v, err = l.relies.validate(v); err != nil {
+		if v, err = l.validate(v); err != nil {
 			return err
 		}
 		if err = l.replace(); err != nil {
@@ -487,10 +539,13 @@ func (l *large) run() error {
 	if err = l.d.stopsAt("marked"); err != nil {
 		return err
 	}
+	if err = l.apart(true); err != nil {
+		return err
+	}
 	if err = l.replace(); err != nil {
 		return err
 	}
-	if _, err = l.relies.validate(v); err != nil {
+	if _, err = l.validate(v); err != nil {
 		return err
 	}
 	if err = l.open(); err != nil {
@@ -505,6 +560,10 @@ func (l *large) run() error {
 		p.x.note(n)
 	}
 	l.writes, l.placed, l.relies = nil, nil, reliances{}
+	if l.prepares != nil {
+		stop()
+		return nil
+	}
 	go func() {
 		defer stop()
 		if l.d.stopsAt("open") != nil {
@@ -626,6 +685,10 @@ func (l *large) put(list []write, log []fdb.KeyValue) error {
 	for try := 1; ; try++ {
 		may := tr.Get(ks.stagedMay(l.id))
 		for _, w := range list {
+			if l.prepares != nil {
+				tr.SetQuietly(w.key, w.val)
+				continue
+			}
 			tr.SetQuietly(appendKey(prefix, w.key[base:]...), fdb.OldValue(w.val))
 		}
 		for _, kv := range log {
@@ -715,6 +778,9 @@ func (l *large) mark() error {
 
 // logsStill tells whether the binary log is as it was when the transaction wrote to it.
 func (l *large) logsStill(c *Catalog) bool {
+	if l.prepares != nil {
+		return c.Binlog.On == l.prepares.c.Binlog.On
+	}
 	if on := c.Binlog.On && !l.t.Unlogged; !on || l.log == nil {
 		return !on && l.log == nil
 	}
@@ -726,6 +792,11 @@ func (l *large) open() error {
 	return l.step(func(t *Txn, c *Catalog) error {
 		at := c.pendingID(l.id)
 		if at < 0 {
+			if l.prepares != nil {
+				if b, err := t.tr.Get(l.d.ks.prepared(l.id)).Get(); err != nil || b != nil {
+					return err // it was done
+				}
+			}
 			return fdb.Error{Code: ErrNotCommitted}
 		}
 		if c.pending[at].Open {
@@ -734,8 +805,21 @@ func (l *large) open() error {
 		if err := l.may(t); err != nil {
 			return err
 		}
+		if l.prepares != nil {
+			if err := l.prepares.write(t, false); err != nil {
+				return err
+			}
+			t.clear(l.d.ks.stagedMay(l.id))
+			t.clear(l.d.ks.stagedSign(l.id))
+			return t.putPending(slices.Delete(slices.Clone(c.pending), at, at+1))
+		}
 		if !l.logsStill(c) {
 			return fdb.Error{Code: ErrNotCommitted}
+		}
+		if l.t.closing != nil {
+			if err := l.t.closing(t); err != nil {
+				return err
+			}
 		}
 		if l.log != nil {
 			t.statements, t.ready = l.t.statements, slices.Clone(l.log.items)
@@ -794,6 +878,12 @@ func (d *DB) dropLarge(id int64) error {
 			}
 		}
 		t.forgetLarge(id)
+		if b, err := t.tr.Get(d.ks.prepared(id)).Get(); err != nil {
+			return err
+		} else if b == nil {
+			t.clearRange(prefixRange(d.ks.key("j", "d", id)))
+			t.clearRange(prefixRange(d.ks.key("j", "l", id)))
+		}
 		// If the log has begun anew since, this one's may be under the number before.
 		for e := range int64(2) {
 			t.clearRange(prefixRange(d.ks.epoch(c.Binlog.Epoch-e, "b", id)))

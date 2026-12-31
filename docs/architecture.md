@@ -193,6 +193,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
 | `(ks, "u", ...)` | changes of [large transactions](#large-transactions) on their way to where they belong, and a list of these transactions |
+| `(ks, "j", ...)` | [prepared XA transactions](#prepared-xa-transactions) |
 | `(ks, "s", name)` | a place in [S3 storage](operations.md#s3-storage) that `CREATE SERVER` made, JSON |
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
@@ -586,6 +587,37 @@ it never reads the usual place at an older version than the changes aside (`inte
 
 **The speed of moving** follows its effect, as for [other work in the background](#snapshots-and-branches): it slows down when reads take longer than without it. If somebody waits for the end, such as an `ALTER TABLE` or the next large transaction on the same table, they
 help, at full speed.
+
+### Prepared XA transactions
+
+After [`XA PREPARE`](operations.md#xa-transactions) a transaction has to be able to commit for any length of time, although a transaction of FoundationDB lives for 5 seconds. So FunDB stores it and protects by itself what it relies on (`internal/store/prepared.go`, `preparedlocks.go`).
+
+**Prepare** is one transaction of FoundationDB. It has the read conflicts of the XA transaction, so it fails if somebody has changed what was read, exactly as `COMMIT` would. Instead of the changes it writes a record with them, and the locks: the keys of changed rows and index entries and of rows
+read `FOR UPDATE` are exclusive; what `SERIALIZABLE`, foreign keys and `FOR SHARE` rely on is shared. Unique keys need nothing special, since the entry is one of the keys.
+
+**Others** meet the locks in two ways:
+
+* Each server has all of them in memory. At the end of a statement that writes or locks, it reads the list of events since the last time, one short range that is mostly empty, and looks whether one of its keys is locked. If so, the statement waits, as for any row lock, and then runs again.
+* A transaction may be prepared between that look and the commit of the other. For this case each lock is also a write conflict on a shadow of the key, `(ks, "j", "c", key)`, and those who commit have a read conflict on the shadows of what they change. No such key is ever stored. FoundationDB then lets
+  only one of the two succeed, and the other starts over.
+
+**Commit** is an ordinary transaction that applies the record and removes it with its locks, at once. The counts of rows, the [history](#long-transactions) and the binary log get what any transaction gives them. A large one takes the [steps of large transactions](#large-transactions).
+
+**Definitions.** The record names tables by id. `ALTER TABLE`, `DROP TABLE` and the like wait until no prepared transaction uses their table. If there is always one, they announce themselves: for half a second in every five, new ones for that table have to wait.
+
+**What it costs others.** Whether XA is in use is a mark in the definitions, which every statement compares anyway. Without the mark nothing of all this happens. The first `XA START` sets it, in the way of an `ALTER TABLE`: transactions that began without it cannot commit. After 10 minutes without use a server removes it.
+
+| Key | Content |
+|---|---|
+| `(ks, "j", "o")`, `(ks, "j", "u")` | the mark, and when XA was used last |
+| `(ks, "j", "x", global part, branch)` | the id of a prepared transaction; the format does not tell them apart, as in MySQL |
+| `(ks, "j", "p", id)` | its record: XID, user, time, tables, sizes |
+| `(ks, "j", "d", id, n)`, `(ks, "j", "l", id, n)` | parts of its changes and of its locks |
+| `(ks, "j", "t", table, id)` | which tables it uses |
+| `(ks, "j", "e", version)` | event: something was prepared or finished |
+| `(ks, "j", "b", id)` | that a transaction whose parts are being stored may go on |
+
+More than 20,000 changed keys do not get a lock each: neighbours are locked together with the gap between them.
 
 
 ## Queries
@@ -1249,6 +1281,7 @@ FunDB and a MySQL server and compare rows, column types and final table contents
 `test/script_test.go` runs the scripts in `test/testdata` and compares every
 outcome with the one recorded from MySQL 9.7, MySQL 8.0 or MariaDB 13.1, whichever the [compatibility mode](compatibility.md) follows. `test/lock_test.go` plays scenarios with several
 sessions. `test/branch_test.go` changes an instance and its branches at random and compares each with a full copy that got the same statements, and
-takes snapshots while sessions move amounts between accounts, whose sum has to be right in each. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
+takes snapshots while sessions move amounts between accounts, whose sum has to be right in each. `test/xa_test.go` has a small coordinator of [XA transactions](#prepared-xa-transactions) that moves money between two databases, FunDB and MySQL too, breaks off at any step and recovers; `scripts/xa-crash.sh` does so
+with separate processes of the coordinator, FunDB and FoundationDB that it kills with `kill -9` at random. [test/mtr](../test/mtr/README.md) does the same with MySQL's own test suite, and
 [test/regression](../test/regression/README.md) runs all of it together with benchmarks. The
 [developer guide](development.md#tests) has the details.

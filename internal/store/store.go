@@ -58,16 +58,20 @@ type DB struct {
 	describe Describe
 	// stopped, if not nil, returns an error once long DDL statements have to end.
 	stopped func() error
+	// patience, if not nil, tells how long DDL statements wait for prepared transactions.
+	patience func() time.Duration
 }
 
 // Guarded returns the same database for somebody whose DDL statements are only
 // allowed while guard has no objections.
-func (d *DB) Guarded(guard func(*Txn) error) *DB { return &DB{d.engine, guard, d.describe, d.stopped} }
+func (d *DB) Guarded(guard func(*Txn) error) *DB {
+	return &DB{d.engine, guard, d.describe, d.stopped, d.patience}
+}
 
 // Stoppable returns the same database for somebody whose DDL statements end when
-// stopped returns an error.
-func (d *DB) Stoppable(stopped func() error) *DB {
-	return &DB{d.engine, d.guard, d.describe, stopped}
+// stopped returns an error, and wait for prepared transactions as long as patience says.
+func (d *DB) Stoppable(stopped func() error, patience func() time.Duration) *DB {
+	return &DB{d.engine, d.guard, d.describe, stopped, patience}
 }
 
 type engine struct {
@@ -94,6 +98,9 @@ type engine struct {
 	uses       uses
 	leaseTable leaseTable
 	largeStop  atomic.Pointer[func(string) bool] // for tests
+
+	prepared      preparedLocks
+	preparesNoted atomic.Int64 // see AllowPrepared
 
 	pack       atomic.Pointer[Packing] // see SetPacking
 	statistics sync.Map                // table ID -> *statisticsEntry
@@ -240,9 +247,14 @@ type Txn struct {
 	working bool   // on a rewrite
 	steps   bool   // one of those of a large transaction
 	moving  []byte // version of the one whose changes are being moved
-	held    lockHolder
-	locked  int     // how many rows were to be locked, also again
-	asked   []*peer // servers that have locks of this transaction
+	// finishing is the prepared transaction whose changes these are, or 0. closing then runs
+	// as part of the commit.
+	finishing int64
+	closing   func(*Txn) error
+	harmless  bool // a change of definitions that does not matter to prepared transactions
+	held      lockHolder
+	locked    int     // how many rows were to be locked, also again
+	asked     []*peer // servers that have locks of this transaction
 
 	// Stop ends waiting for a lock early, as does LockWait, if it is not 0.
 	Stop     <-chan struct{}
@@ -470,6 +482,19 @@ func (t *Txn) Commit() error {
 		if err := t.place(); err != nil {
 			return err
 		}
+		if t.closing != nil {
+			if err := t.closing(t); err != nil {
+				return err
+			}
+		} else if t.moving == nil && !t.steps && t.meets() {
+			if err := t.apart(t.tr, func(add func(fdb.Key)) {
+				for _, k := range t.touched {
+					add(k)
+				}
+			}); err != nil {
+				return err
+			}
+		}
 		err := t.remember()
 		if err == nil {
 			err = t.tr.Commit().Get()
@@ -562,7 +587,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	routines := tr.GetRange(prefixRange(d.ks.routines()), opts)
 	accounts := tr.GetRange(prefixRange(d.ks.accounts()), opts)
 	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
-	large := tr.Get(d.ks.pending())
+	large, prepares := tr.Get(d.ks.pending()), tr.Get(d.ks.prepares())
 	dictionaries := tr.GetRange(prefixRange(d.ks.dictionaries()), opts)
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
@@ -641,6 +666,10 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	if c.pending, c.over, err = d.decodePending(b); err != nil {
 		return nil, err
 	}
+	if b, err = prepares.Get(); err != nil {
+		return nil, err
+	}
+	c.prepares = b != nil
 	if kvs, err = routines.GetSliceWithError(); err != nil {
 		return nil, err
 	}

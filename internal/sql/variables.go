@@ -39,6 +39,7 @@ type Settings struct {
 	// StorageHosts are the patterns for hosts to which tenants can export.
 	StorageHosts []string
 
+	xids        sync.Map     // XID.Key to *Session, of XA transactions that are not prepared yet
 	short, full atomic.Bool  // there is not much memory left, or none
 	looks       atomic.Int64 // how often the guard has looked
 
@@ -171,6 +172,10 @@ func init() {
 	count("optimizer_prune_level", 1, 0, 1)
 	count("optimizer_max_subgraph_pairs", 100000, 1, math.MaxInt32)
 	flag(0, "innodb_snapshot_isolation") // MariaDB's, and there it is on
+	flag(1, detachXA)
+	sysVars[detachXA].in = []store.Compat{store.MySQL97, store.MySQL80}
+	count(maxPrepared, 10000, 0, math.MaxInt64)
+	sysVars[maxPrepared].scope = 'g'
 	count("lock_wait_timeout", 31536000, 1, 31536000)
 	count("innodb_lock_wait_timeout", 50, 1, 1073741824)
 	count("max_execution_time", 0, 0, math.MaxUint32)
@@ -207,7 +212,7 @@ func init() {
 	text(loadCommit, "OFF")
 	sysVars[bulkLoad] = &sysVar{value: store.IntValue(0), kind: 'b'}
 
-	flag(0, `session_track_state_change xa_detach_on_prepare global_connection_memory_tracking
+	flag(0, `session_track_state_change global_connection_memory_tracking
 		general_log slow_query_log log_bin_trust_function_creators innodb_strict_mode offline_mode read_only super_read_only`)
 	flag(1, "session_track_schema show_gipk_in_create_table_and_information_schema innodb_table_locks")
 	text("session_track_system_variables", "time_zone,autocommit,character_set_client,character_set_results,character_set_connection")
@@ -777,8 +782,15 @@ func (s *Session) setSession(name string, val store.Value, dflt bool) error {
 	switch name {
 	case "sql_mode":
 		return s.setModes(modeText(val))
+	case detachXA:
+		if s.xa != nil {
+			return mysql.NewError(erXAVariable, "The system variable "+name+" cannot be set when there is an ongoing transaction.")
+		}
 	case "autocommit":
 		if val.N != 0 && !s.autocommit {
+			if s.xa != nil {
+				return s.xaWrongState()
+			}
 			if err := s.endTxn(true); err != nil {
 				return err
 			}

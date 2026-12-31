@@ -168,7 +168,7 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		return s.list(fixed("Id# User Host db Command Time# State Info", s.processes(x.Full)), x, nil, binary)
 	case ast.ShowEngines:
 		return s.list(fixed("Engine Support Comment Transactions XA Savepoints", []store.Row{
-			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), x, nil, binary)
+			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "YES", "YES")}), x, nil, binary)
 	case ast.ShowOpenTables:
 		return s.list(fixed("Database Table In_use# Name_locked#", nil), x, nil, binary)
 	case ast.ShowPlugins:
@@ -760,6 +760,8 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return dictionaryRows(c), nil
 	case "COMPRESSION_DICTIONARY_TABLES":
 		return s.session.dictionaryUses(c), nil
+	case "FUNDB_PREPARED_TRANSACTIONS":
+		return s.session.preparedList()
 	case "FUNDB_LOCK_WAITS":
 		return s.session.lockWaits()
 	case "PROCESSLIST":
@@ -770,7 +772,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		}
 	case "ENGINES":
 		return fixed("ENGINE SUPPORT COMMENT TRANSACTIONS XA SAVEPOINTS", []store.Row{
-			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "NO", "NO")}), nil
+			listed(engineName, "DEFAULT", "Distributed key-value store", "YES", "YES", "YES")}), nil
 	case "TABLES":
 		tables := s.session.tablesShown(c)
 		status := tableStatus(tables)

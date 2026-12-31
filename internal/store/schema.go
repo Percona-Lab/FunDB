@@ -371,6 +371,7 @@ type Catalog struct {
 	long         Long
 	pending      []*pending
 	over         []*fdb.Over // for those of them that are open
+	prepares     bool        // there can be prepared transactions, see prepared.go
 	shared       *Catalog    // see Shared
 
 	partsOnce sync.Once

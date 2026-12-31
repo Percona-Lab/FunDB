@@ -186,10 +186,10 @@ type Describe func(Definition) []Statement
 
 // Logged returns the same database for somebody whose DDL statements are logged
 // as fn describes them.
-func (d *DB) Logged(fn Describe) *DB { return &DB{d.engine, d.guard, fn, d.stopped} }
+func (d *DB) Logged(fn Describe) *DB { return &DB{d.engine, d.guard, fn, d.stopped, d.patience} }
 
 // quiet is for changes of definitions that replicas need not know about.
-func (d *DB) quiet() *DB { return &DB{d.engine, d.guard, nil, d.stopped} }
+func (d *DB) quiet() *DB { return &DB{d.engine, d.guard, nil, d.stopped, d.patience} }
 
 // logs reports whether the transaction's changes go to the log.
 func (t *Txn) logs() bool { return t.catalog != nil && t.catalog.Binlog.On && !t.Unlogged }
@@ -864,6 +864,12 @@ func decodeBinlog(b []byte) (s Binlog, err error) {
 func (t *Txn) putBinlog(s Binlog) error {
 	if c := t.catalog; s.On && !c.Binlog.On && len(c.pending) > 0 {
 		return errTableBusy // the log would not have all of them
+	} else if s.On && !c.Binlog.On && c.prepares {
+		if any, err := t.anyPrepared(t.db.ks); err != nil {
+			return err
+		} else if any {
+			return preparedBusy{}
+		}
 	}
 	b, err := json.Marshal(s)
 	if err == nil {
@@ -906,7 +912,7 @@ func (d *DB) ChangeBinlog(fn func(*Binlog) (start *LogMark, copy bool, err error
 		if copyAll && s.Epoch != c.Binlog.Epoch {
 			// The transaction's own log is the new one, which it begins with
 			// everything but the tables.
-			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, Dictionaries: c.Dictionaries, snapshots: c.snapshots, long: c.long}
+			t.catalog = &Catalog{Schemas: c.Schemas, Accounts: c.Accounts, Binlog: s, Compat: c.Compat, Dictionaries: c.Dictionaries, snapshots: c.snapshots, long: c.long, prepares: c.prepares}
 			for _, name := range slices.Sorted(maps.Keys(c.Schemas)) {
 				schema := c.Schemas[name]
 				t.statements = append(t.statements, d.describe(Definition{Kind: SchemaCreated, Schema: name, Collation: schema.Collation})...)
