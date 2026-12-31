@@ -34,6 +34,8 @@ func main() {
 }
 
 func run() error {
+	others := map[string]bool{} // of libraries, which mean nothing here
+	flag.VisitAll(func(f *flag.Flag) { others[f.Name] = true })
 	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
 	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics and /metrics/foundationdb in the format of Prometheus; it has no password (default off)")
@@ -61,8 +63,14 @@ func run() error {
 	slow := flag.Duration("slow-log", 0, "log statements that take longer than this, such as 500ms; the same as SET GLOBAL slow_query_log = ON and long_query_time (default off)")
 	txnLimit := flag.Int64("transaction-memory", 0, "bytes of memory that the changes of one transaction may need (default: half of -memory)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\n\n")
-		flag.PrintDefaults()
+		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\nAll about the flags: https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md\n\n")
+		own := flag.NewFlagSet("", flag.ContinueOnError)
+		flag.VisitAll(func(f *flag.Flag) {
+			if !others[f.Name] {
+				own.Var(f.Value, f.Name, f.Usage)
+			}
+		})
+		own.PrintDefaults()
 	}
 	flag.Parse()
 
