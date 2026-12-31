@@ -58,8 +58,9 @@ var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
 
 // TestScripts runs the statements of testdata/*.sql, one per line, in one
 // session per file. The expected outcome in the .txt file next to it is what
-// MySQL 9.7 answered, in testdata/mariadb what MariaDB 13.1 did, and in
-// testdata/fundb what FunDB did for features that neither of them has.
+// MySQL 9.7 answered, in testdata/mariadb what MariaDB 13.1 did, in
+// testdata/percona what Percona Server 9.7 did, and in testdata/fundb what
+// FunDB did for features that none of them has.
 func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 
 // TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the

@@ -88,10 +88,18 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 			r.Access = "READS SQL DATA"
 		}
 		if d.Replace || d.Kind == store.RoutineDropped {
-			add(d.Schema, "DROP "+r.Kind+" IF EXISTS "+quoteName(r.Name), plain)
+			if text := "DROP " + r.Kind + " IF EXISTS " + quoteName(r.Name); r.Language != "" && s.global.value(logScripts).Int() == 0 {
+				add(d.Schema, scriptComment+text+" */", plain)
+			} else {
+				add(d.Schema, text, plain)
+			}
 		}
 		if d.Kind == store.RoutineCreated {
-			add(d.Schema, routineText(&r), modeNumber(r.Mode))
+			text, mode := routineText(&r), modeNumber(r.Mode)
+			if r.Language != "" {
+				text, mode = s.scriptInLog(text, r.Body), mode&^readingModes
+			}
+			add(d.Schema, text, mode)
 		}
 	case store.TriggerCreated, store.TriggerDropped:
 		collation = d.Trigger.Collation

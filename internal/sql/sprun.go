@@ -715,7 +715,10 @@ func (s *Session) routine(r *store.Routine) (*spProgram, error) {
 		if r.Kind == store.Function {
 			text += " RETURNS " + r.Returns
 		}
-		p := newSpParser(s, text+"\n"+r.Body)
+		if r.Language == "" {
+			text += "\n" + r.Body
+		}
+		p := newSpParser(s, text)
 		p.prog = &spProgram{name: r.Schema + "." + r.Name, kind: r.Kind}
 		return p.prog, s.under(r.Schema, r.Mode, func() error {
 			return p.parse(func() {
@@ -725,7 +728,9 @@ func (s *Session) routine(r *store.Routine) (*spProgram, error) {
 					p.expect("RETURNS")
 					p.prog.returns = p.typed(r.Name)
 				}
-				p.body()
+				if r.Language == "" {
+					p.body()
+				}
 			})
 		})
 	})
@@ -848,7 +853,11 @@ func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 		return nil, err
 	}
 	s.diag = nil
-	_, err = (&spRun{s, f}).exec(p.body)
+	if def.Language != "" {
+		err = s.callScript(def, f)
+	} else {
+		_, err = (&spRun{s, f}).exec(p.body)
+	}
 	leave()
 	if err != nil {
 		return nil, bare(err)
@@ -999,9 +1008,10 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 	if len(args) != len(p.params) {
 		return nil, wrongCount(store.Function, p.name, len(p.params), len(args))
 	}
-	s.calls = true
 	t := columnType(p.returns)
 	t.notNull = false
+	script := def.Language != ""
+	s.calls = s.calls || !script || !def.Deterministic
 	e := &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
 		vals := make([]store.Value, len(args))
 		for i, a := range args {
@@ -1009,6 +1019,9 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 			if vals[i], err = a.eval(e); err != nil {
 				return store.Value{}, err
 			}
+		}
+		if script {
+			return e.scriptCall(def, p, vals)
 		}
 		return e.function(def, p, vals)
 	}}

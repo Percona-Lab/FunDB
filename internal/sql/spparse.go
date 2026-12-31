@@ -281,6 +281,14 @@ func (p *spParser) quoted() string {
 		p.i--
 		p.syntax()
 	}
+	if t.text[0] == '$' {
+		text, ok := undollared(t.text)
+		if !ok {
+			p.i--
+			p.syntax()
+		}
+		return text
+	}
 	v, err := p.s.evaluateText(t.text)
 	if err != nil {
 		p.fail(err)

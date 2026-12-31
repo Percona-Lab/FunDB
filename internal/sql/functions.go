@@ -224,7 +224,8 @@ func init() {
 func isFunction(name string) bool {
 	_, known := functions[name]
 	_, ofVectors := vectorFunctions[name]
-	return known || ofVectors || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
+	_, ofScripts := scriptFunctions[name]
+	return known || ofVectors || ofScripts || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
 }
 
 func init() { // the table refers to functions that refer to it

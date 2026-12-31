@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +26,11 @@ var (
 const (
 	Procedure = "PROCEDURE"
 	Function  = "FUNCTION"
+	Library   = "LIBRARY" // of JavaScript, for routines
 )
 
-// Routine is a stored procedure or function. Its parts are kept as they were
-// written.
+// Routine is a stored procedure or function, or a library. Its parts are kept as
+// they were written.
 type Routine struct {
 	Schema string `json:"-"`
 	Kind   string `json:"-"`
@@ -48,7 +50,25 @@ type Routine struct {
 	Created         time.Time `json:"created"`
 	Altered         time.Time `json:"altered"`
 
+	Language  string       `json:"language,omitempty"` // "" for SQL
+	Libraries []LibraryUse `json:"libraries,omitempty"`
+
 	Closed bool `json:"-"` // the reader may know that it exists, but not its body
+}
+
+// LibraryUse is a library that a routine imports, and what it calls it if that is not
+// its name.
+type LibraryUse struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+	Alias  string `json:"alias,omitempty"`
+}
+
+// Version is another number after a change of the text.
+func (r *Routine) Version() uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(r.Body))
+	return h.Sum64()
 }
 
 // Trigger is run for each row that a statement changes.
@@ -100,8 +120,11 @@ func (d *DB) loadRoutines(c *Catalog, kvs []fdb.KeyValue) error {
 		}
 		schema, key := t[0].(string), t[1].(string)
 		r := &Routine{Schema: schema, Kind: Procedure}
-		if key[0] == Function[0] {
+		switch key[0] {
+		case Function[0]:
 			r.Kind = Function
+		case Library[0]:
+			r.Kind = Library
 		}
 		if err := json.Unmarshal(kv.Value, r); err != nil {
 			return fmt.Errorf("definition of %s in %s: %w", key, schema, err)

@@ -1,0 +1,61 @@
+--- a/quickjs.c	2026-12-23 22:57:54.000000000 +0000
++++ b/quickjs.c	2026-12-31 16:28:10.863433122 +0000
+@@ -530,7 +530,7 @@
+ /* Must match the size of short_big_int in JSValueUnion */
+ #define JS_LIMB_BITS 32
+ #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
+-#define JS_BIGINT_MAX_SIZE ((1024 * 1024) / JS_LIMB_BITS) /* in limbs */
++#define JS_BIGINT_MAX_SIZE ((64 * 1024) / JS_LIMB_BITS) /* in limbs */
+ #define JS_SHORT_BIG_INT_MIN INT32_MIN
+ #define JS_SHORT_BIG_INT_MAX INT32_MAX
+ 
+@@ -8986,9 +8986,12 @@
+     }
+ }
+ 
++int js_out_of_memory;
++
+ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
++    js_out_of_memory = 1;
+     if (!rt->in_out_of_memory) {
+         rt->in_out_of_memory = true;
+         JS_ThrowInternalError(ctx, "out of memory");
+@@ -10515,6 +10518,9 @@
+         if (js_get_fast_array_element(ctx, p, idx, pval))
+             return true;
+     }
++    *pval = JS_UNDEFINED;
++    if (js_poll_interrupts(ctx))
++        return -1;
+     val = JS_EXCEPTION;
+     present = -1;
+     prop = JS_NewAtomInt64(ctx, idx);
+@@ -10545,6 +10551,8 @@
+         if (js_get_fast_array_element(ctx, p, idx, &val))
+             return val;
+     }
++    if (js_poll_interrupts(ctx))
++        return JS_EXCEPTION;
+     prop = JS_NewAtomInt64(ctx, idx);
+     if (prop == JS_ATOM_NULL)
+         return JS_EXCEPTION;
+@@ -15807,6 +15815,8 @@
+     op2 = sp[-1];
+     tag1 = JS_VALUE_GET_NORM_TAG(op1);
+     tag2 = JS_VALUE_GET_NORM_TAG(op2);
++    if (tag1 == JS_TAG_BIG_INT || tag2 == JS_TAG_BIG_INT)
++        ctx->interrupt_counter -= 100;
+     /* fast path for float operations */
+     if (tag1 == JS_TAG_FLOAT64 && tag2 == JS_TAG_FLOAT64) {
+         d1 = JS_VALUE_GET_FLOAT64(op1);
+@@ -18271,6 +18281,8 @@
+     int arg_count, i;
+     JSCFunctionEnum cproto;
+ 
++    ctx->interrupt_counter -= 100; /* it may take long */
++
+     p = JS_VALUE_GET_OBJ(func_obj);
+     cproto = p->u.cfunc.cproto;
+     arg_count = p->u.cfunc.length;

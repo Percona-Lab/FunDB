@@ -80,6 +80,7 @@ type sysVar struct {
 	in    []store.Compat // the modes that have it, all if nil
 	// low and high are the limits of a number, which is set to the nearest.
 	low, high uint64
+	step      uint64 // of which it is a multiple, if not 0
 }
 
 func plainNumber(n uint64) store.Value {
@@ -235,6 +236,14 @@ func init() {
 	sysVars["gtid_next"].scope = 's'
 	fixed("gtid_mode", str("ON"))
 	fixed("enforce_gtid_consistency", str("ON"))
+	count(scriptMemory, 8<<20, 3<<20, 1<<30)
+	count(scriptLog, 1<<20, 10<<10, 1<<30)
+	fixed("js_lang.max_mem_size_hard_limit_factor", store.IntValue(0))
+	flag(0, logScripts)
+	sysVars[scriptMemory].step = 1024
+	for _, name := range []string{scriptMemory, scriptLog, logScripts} {
+		sysVars[name].scope = 'g'
+	}
 	flag(1, "sql_log_bin innodb_ft_enable_stopword")
 	text(binlogMode, "OFF")
 	text(compatMode, store.MySQL97.String())
@@ -574,7 +583,7 @@ func (v *sysVar) convert(s *Session, name string, val store.Value) (store.Value,
 		if val.K == store.Int && val.Int() < 0 {
 			n = 0
 		}
-		if fit := min(max(n, v.low), v.high); fit != n || val.K == store.Int && val.Int() < 0 {
+		if fit := min(max(n-n%max(v.step, 1), v.low), v.high); fit != n || val.K == store.Int && val.Int() < 0 {
 			s.note("Warning", mysql.ER_TRUNCATED_WRONG_VALUE, "Truncated incorrect "+name+" value: '"+val.String()+"'")
 			n = fit
 		}

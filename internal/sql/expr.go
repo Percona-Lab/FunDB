@@ -1649,6 +1649,17 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 			return store.IntValue(int64(len(a[0].String()))), nil
 		})), nil
 	}
+	if n, known := scriptFunctions[name]; known {
+		if err := count(n[0], n[1]); err != nil {
+			return nil, err
+		}
+		s.calls = true // one after the other
+		t := typ{kind: store.String, coll: store.IgnoreCase, length: math.MaxUint32 / 4}
+		if strings.HasPrefix(name, "js_clear") {
+			t = typ{kind: store.Int}
+		}
+		return nameLock(t, args, func(e *env, a []store.Value) (store.Value, error) { return e.session.evaluateScriptFunction(name, a) }), nil
+	}
 	if _, locks := nameLockFunctions[name]; locks {
 		s.calls = true // one after the other
 	}

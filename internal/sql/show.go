@@ -209,9 +209,9 @@ func (s *Session) show(x *ast.ShowStmt, binary bool) (*mysql.Result, error) {
 		}
 		return s.list(showTriggers(tablesOf(c, schema)), x, tx, binary)
 	case ast.ShowProcedureStatus:
-		return s.list(routineStatus(c, store.Procedure), x, tx, binary)
+		return s.list(routineStatus(c, store.Procedure, s.compat), x, tx, binary)
 	case ast.ShowFunctionStatus:
-		return s.list(routineStatus(c, store.Function), x, tx, binary)
+		return s.list(routineStatus(c, store.Function, s.compat), x, tx, binary)
 	case ast.ShowDatabases:
 		rows := []store.Row{listed("information_schema")}
 		for name := range c.Schemas {
@@ -964,6 +964,10 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed(emptyInformation[name], rows)
 	case "ROUTINES":
 		return fixed(emptyInformation[name], s.routineRows(c, catalog))
+	case "LIBRARIES":
+		return fixed(emptyInformation[name], libraryRows(c, catalog))
+	case "ROUTINE_LIBRARIES":
+		return fixed(emptyInformation[name], routineLibraryRows(c, catalog))
 	case "PARAMETERS":
 		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
 	case "EVENTS", "PARTITIONS", "PLUGINS":
@@ -988,6 +992,8 @@ var emptyInformation = map[string]string{
 		"DATA_FREE# CREATE_TIME UPDATE_TIME CHECK_TIME CHECKSUM# PARTITION_COMMENT NODEGROUP TABLESPACE_NAME",
 	"PLUGINS": "PLUGIN_NAME PLUGIN_VERSION PLUGIN_STATUS PLUGIN_TYPE PLUGIN_TYPE_VERSION PLUGIN_LIBRARY PLUGIN_LIBRARY_VERSION PLUGIN_AUTHOR PLUGIN_DESCRIPTION " +
 		"PLUGIN_LICENSE LOAD_OPTION",
+	"LIBRARIES":         libraryColumns,
+	"ROUTINE_LIBRARIES": routineLibraryColumns,
 	"REFERENTIAL_CONSTRAINTS": "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME UNIQUE_CONSTRAINT_CATALOG UNIQUE_CONSTRAINT_SCHEMA UNIQUE_CONSTRAINT_NAME " +
 		"MATCH_OPTION UPDATE_RULE DELETE_RULE TABLE_NAME REFERENCED_TABLE_NAME",
 	"PARAMETERS": "SPECIFIC_CATALOG SPECIFIC_SCHEMA SPECIFIC_NAME ORDINAL_POSITION# PARAMETER_MODE PARAMETER_NAME DATA_TYPE CHARACTER_MAXIMUM_LENGTH# " +

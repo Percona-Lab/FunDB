@@ -53,6 +53,7 @@ type need struct {
 	statement atomic.Int64 // for the running statement
 	changes   atomic.Int64 // of the open transaction
 	variables atomic.Int64 // of the user
+	scripts   atomic.Int64 // of contexts for JavaScript
 	passing   atomic.Int64 // for long values that are being computed
 	latest    atomic.Int64 // of these, for the one outside of pieces of work
 }
@@ -60,7 +61,7 @@ type need struct {
 var memoryFailures atomic.Int64
 
 func (s *Session) needs() int64 {
-	return s.need.statement.Load() + s.need.changes.Load() + s.need.variables.Load() + s.need.passing.Load()
+	return s.need.statement.Load() + s.need.changes.Load() + s.need.variables.Load() + s.need.scripts.Load() + s.need.passing.Load()
 }
 
 func (g *Settings) noMemory() error {

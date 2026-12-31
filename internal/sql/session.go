@@ -107,8 +107,14 @@ type Session struct {
 	modesFor map[string]*modes
 	binary   bool // the client wants results in the binary format
 	more     func(*mysql.Result) error
-	direct   bool // the result of the next statement goes to the client as it is
-	sent     bool // some of its rows have
+
+	// For JavaScript, see scripts.go.
+	scriptsMu    sync.Mutex
+	scripts      *scripts
+	scriptModes  map[string]*modes
+	scriptClient func(*mysql.Result) error // takes the results that a script passes on
+	direct       bool                      // the result of the next statement goes to the client as it is
+	sent         bool                      // some of its rows have
 	// Cursor tells that the client wants to fetch the result of a prepared statement later.
 	Cursor  bool
 	sending atomic.Bool // rows, see delivery
@@ -308,6 +314,7 @@ func (s *Session) Close() {
 	}
 	s.setXA(nil)
 	s.unlockTables()
+	s.closeScripts(true)
 	if _, err := s.unlockNames(); err != nil {
 		slog.Warn("locks on names were not released", "error", err)
 	}
@@ -408,6 +415,9 @@ func (s *Session) parse(query string) (*statement, error) {
 			}
 		}
 		return &statement{node: c, schema: s.schema, names: s.names}, nil
+	}
+	if err := s.dollarQuoted(query); err != nil {
+		return nil, err
 	}
 	if st, err := s.parseExport(query); st != nil || err != nil {
 		return st, err

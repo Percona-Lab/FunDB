@@ -126,6 +126,9 @@ func (p *spParser) grantLevel(g *grantSpec) {
 		g.level, g.kind = 'r', store.Procedure
 	case p.accept("FUNCTION"):
 		g.level, g.kind = 'r', store.Function
+	case p.peek().is(store.Library) && p.at(1).text != ".":
+		p.i++
+		g.level, g.kind = 'r', store.Library
 	default:
 		g.level = 't'
 		if p.accept("*") {
@@ -641,7 +644,7 @@ func (s *Session) grantTexts(to *store.Account, parts []*store.Account) (out []s
 			add(text, quoteName(schema)+"."+quoteName(table), t.All&store.GrantOption != 0)
 		}
 	}
-	for _, kind := range []string{store.Procedure, store.Function} {
+	for _, kind := range []string{store.Procedure, store.Function, store.Library} {
 		for _, schema := range sortedKeys(x.Routines) {
 			for _, key := range sortedKeys(x.Routines[schema]) {
 				if name, is := strings.CutPrefix(key, kind+" "); is {
