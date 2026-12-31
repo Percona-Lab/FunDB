@@ -63,7 +63,13 @@ END
 ### In stored programs
 
 * `FOR i IN 1..n DO ... END FOR` counts, with `IN REVERSE` downwards.
+* `FOR r IN (SELECT ...) DO ... END FOR` and `FOR r IN a_cursor(arguments) DO` run for each row, which is `r.column`.
 * `DECLARE price TYPE OF items.price` takes the type of a column or of another variable.
+* `DECLARE r ROW(a INT, b TEXT)`, `ROW TYPE OF items` and `ROW TYPE OF a_cursor` are variables with fields. Whole rows can be
+  assigned, compared, passed to programs and returned by functions, and filled with `SELECT ... INTO r` and `FETCH ... INTO r`.
+* `DECLARE c CURSOR(p INT) FOR SELECT ...` has parameters: `OPEN c(5)`. A `SYS_REFCURSOR` gets its query when it is opened, and can be a parameter.
+* Parameters can have a default, `PROCEDURE p(a INT, b INT DEFAULT 5)`, and those of functions can be `OUT` and `INOUT`.
+* `CREATE PACKAGE` works without `sql_mode=ORACLE` too, see [below](#sql_modeoracle).
 
 ### EXECUTE IMMEDIATE
 
@@ -182,6 +188,61 @@ DELETE FROM rates FOR PORTION OF valid FROM '2027-12-24' TO '2027-12-27';
 * `information_schema.PERIODS` and `KEY_PERIOD_USAGE` exist in `mariadb` mode.
 * `REPLACE` and `ON DUPLICATE KEY UPDATE` do not go together with `WITHOUT OVERLAPS` (error 1235).
 
+## sql_mode=ORACLE
+
+With `SET sql_mode = ORACLE` in the mode `mariadb`, FunDB understands the part of PL/SQL that MariaDB does. The mode belongs to a program: it keeps the one with which it was created.
+
+```sql
+CREATE PACKAGE shop AS
+  PROCEDURE sell(p_item items.id%TYPE, p_count NUMBER);
+  FUNCTION sold RETURN NUMBER;
+END;
+/
+CREATE PACKAGE BODY shop AS
+  total NUMBER := 0;                              -- lives as long as the session
+  PROCEDURE sell(p_item items.id%TYPE, p_count NUMBER) AS
+    r items%ROWTYPE;
+    too_few EXCEPTION;
+  BEGIN
+    SELECT * INTO r FROM items WHERE id = p_item;
+    IF r.stock < p_count THEN RAISE too_few; END IF;
+    UPDATE items SET stock = stock - p_count WHERE id = p_item;
+    total := total + SQL%ROWCOUNT;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN INSERT INTO unknown VALUES (p_item);
+    WHEN too_few THEN INSERT INTO orders VALUES (p_item, p_count);
+  END;
+  FUNCTION sold RETURN NUMBER AS BEGIN RETURN total; END;
+END;
+/
+```
+
+| | |
+|---|---|
+| Programs | anonymous blocks, procedures, functions, triggers with `:NEW` and `:OLD`, packages with private routines, variables, cursors, types and an initialization; `END name` |
+| Variables | `:=`, `%TYPE`, `%ROWTYPE`, `TYPE ... IS RECORD`, `TYPE ... IS TABLE OF ... INDEX BY` with `COUNT`, `FIRST`, `LAST`, `NEXT`, `PRIOR`, `EXISTS`, `DELETE` |
+| Control | `ELSIF`, `LOOP`, `FOR ... IN [REVERSE] 1..n LOOP`, `FOR r IN (query)` or cursor, `EXIT WHEN`, `CONTINUE WHEN`, `GOTO`, `<<labels>>`, `NULL;` |
+| Errors | `EXCEPTION WHEN ... THEN`, `OTHERS`, own exceptions, `RAISE`, `SQLCODE`, `SQLERRM` |
+| Cursors | with parameters, `REF CURSOR`, `SYS_REFCURSOR`, `OPEN c FOR`, `%FOUND`, `%NOTFOUND`, `%ISOPEN`, `%ROWCOUNT` |
+| Dynamic SQL | `EXECUTE IMMEDIATE ... USING [OUT] x`, `:name` as a placeholder |
+| Types | `VARCHAR2`, `NUMBER`, `RAW`, `CLOB`; `DATE` has a time |
+| Queries | `||` that ignores NULL, `ROWNUM`, `a.x = b.x(+)`, `MINUS`, `s.NEXTVAL`, `s.CURRVAL`, `SELECT UNIQUE`, `DELETE t`, subqueries in `FROM` without a name |
+| Functions | `DECODE`, `TRUNC`, `TO_DATE`, `TO_NUMBER`, `MONTHS_BETWEEN`, `SYS_GUID`, `SUBSTR`, `TRIM`, `LPAD`, `REPLACE` and others that return NULL instead of an empty text |
+
+`EMPTY_STRING_IS_NULL` and `SIMULTANEOUS_ASSIGNMENT`, which `ORACLE` includes, are `sql_mode`s of their own. `oracle_schema.substr(...)` and `mariadb_schema.substr(...)` choose a function in any mode.
+
+The variables of a package are those of one session. When another session, on whichever server, replaces the package, they begin anew. If a statement that calls a function of the package has to run again
+because of a conflict, the variables are put back first.
+
+Differences from MariaDB:
+
+* Not there, with the error 1235 or 1064: records as fields of records (MariaDB has none either), an array element as `OUT` argument of a function, `FETCH GROUP NEXT ROW`,
+  the third argument of `TO_DATE` and `DEFAULT ... ON CONVERSION ERROR`, `DECODE(text, password)`, `mysql.proc`, `SHOW PROCEDURE CODE`.
+* The modes `POSTGRESQL`, `MSSQL`, `MAXDB`, `DB2` and `MYSQL40` are error 1231.
+* Some errors have another number: 1241 instead of 4078 where a row or an array stands for a single value, 1054 instead of 1109 or 4081 for `package.variable` outside of the package, which is not visible there either.
+* FunDB accepts some programs that MariaDB refuses, such as a package body that names a type of its own specification without the package.
+* MySQL does not know these programs. If a MySQL server replicates from FunDB, create them with `SET sql_log_bin = 0`; what they change arrives as rows.
+
 ## Limits for one statement
 
 * `SET STATEMENT max_statement_time = 2 FOR SELECT ...` sets variables only while
@@ -245,7 +306,8 @@ orders as JSON, so that a new order is a few statements instead of dozens.
 `test/testdata/mariadb/` has the statements and the answers that MariaDB 13.1
 gave. FunDB must give the same. `test/testdata/mariadb-mode/` is for that mode only. The newer `UPDATE ... RETURNING` is in
 `test/testdata/fundb/`. In the code, the additions are in `internal/sql/returning.go`,
-`sequence.go`, `mariadb.go`, `mariarewrite.go`, `mariafunc.go`, `address.go`, `versioning.go`, `periods.go` and `portion.go`.
+`sequence.go`, `mariadb.go`, `mariarewrite.go`, `mariafunc.go`, `address.go`, `versioning.go`, `periods.go`, `portion.go`, `oracle.go`, `orafunc.go`, `plsql.go`, `package.go` and `assoc.go`.
 
 `test/versioning_test.go` has what one session cannot show: servers whose clocks differ by hours change the same rows, sessions insert periods that overlap, tables are altered while others write, branches
 have a history of their own, and FunDB replicates from MariaDB and to MySQL. After each, every index is compared with the rows, those of the past too.
+`test/oracle_test.go` does the same for packages: other servers, conflicts, privileges, branches and replicas.

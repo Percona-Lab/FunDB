@@ -936,6 +936,17 @@ called. They run inside the server; each of their statements is planned like any
 keeps its plan. A function or trigger belongs to the statement that called it: if that has to run again,
 its effects on tables and variables are undone first. A result set of a procedure goes to the client at once.
 
+A variable is a slot of the running program. A row has one slot per field, and an expression with the name of the row becomes `ROW(field, ...)` when it is
+parsed, so that the rest of FunDB needs no type for rows. An [array](mariadb.md#sql_modeoracle) is a sorted list, whose bytes count as memory of the statement. Types taken from tables (`TYPE OF`, `%ROWTYPE`)
+are looked up when the program is compiled; it is compiled again when they have changed. While a program is only created, such tables may be missing.
+
+A package is two texts in the catalog, the specification and the body. Each session compiles them when it first uses the package, and holds
+the package's variables; they are forgotten when the catalog has another version of either text.
+
+For `sql_mode=ORACLE`, `oracle.go` changes the text of a statement before the parser sees it, for example `ROWNUM` to a function, `MINUS` to `EXCEPT` and `b.x(+)` to a mark,
+and then the tree: marks become outer joins, `||` gets Oracle's place among the operators, and functions that differ get the names with which MariaDB
+stores them, such as `substr_oracle`. Views, defaults and generated columns keep those names, so they work for sessions in other modes.
+
 ## Accounts and privileges
 
 Accounts and their privileges are part of the catalog, one FoundationDB key each. That

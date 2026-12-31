@@ -46,7 +46,9 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   FunDB server dies, another one goes on, without losing or repeating a change
 * [Additions from MariaDB](docs/mariadb.md) that MySQL lacks: `INSERT`, `UPDATE` and `DELETE` with `RETURNING`,
   sequences, tables like `seq_1_to_100`, `CREATE OR REPLACE` and `IF EXISTS` nearly everywhere, `EXECUTE IMMEDIATE`,
-  `BEGIN NOT ATOMIC`, `UUID_v7()` and more. They do not change what MySQL statements do.
+  `BEGIN NOT ATOMIC`, tables that [remember what they were](docs/mariadb.md#tables-that-remember) with queries of any moment in the past, periods,
+  `UUID` and `INET6` columns, `UUID_v7()` and more. They do not change what MySQL statements do.
+  In the mode of MariaDB there is also [`sql_mode=ORACLE`](docs/mariadb.md#sql_modeoracle) with packages
 * All data types except spatial ones. Text is Unicode (utf8mb4) and sorted and compared
   exactly as MySQL's `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_cs`,
   `utf8mb4_0900_bin` or `utf8mb4_bin` do.

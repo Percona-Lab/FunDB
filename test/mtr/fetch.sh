@@ -1,5 +1,5 @@
 #!/bin/bash
-# fetch.sh dir [mysql9.7|mysql8.0|mariadb]: downloads the tests (GPL) of the
+# fetch.sh dir [mysql9.7|mysql8.0|mariadb [more directories]]: downloads the tests (GPL) of the
 # database that a compatibility mode is about from their own repository, and
 # prints the directory for -suite.
 set -eu
@@ -12,6 +12,6 @@ mariadb) tag=mariadb-13.1.2 repo=https://github.com/MariaDB/server tests=mysql-t
 *) echo "unknown mode $2" >&2; exit 1 ;;
 esac
 git -c advice.detachedHead=false clone -q --depth 1 --branch "${TAG:-$tag}" --filter=blob:none --sparse "$repo" "$dir"
-git -C "$dir" sparse-checkout set "$tests" mysql-test/include
+git -C "$dir" sparse-checkout set "$tests" mysql-test/include "${@:3}"
 [ -d "$dir/mysql-test/t" ] || ln -s main "$dir/mysql-test/t"
 echo "$dir/mysql-test"
