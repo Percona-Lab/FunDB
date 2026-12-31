@@ -266,6 +266,8 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 	)
 	same()
 	run(dividedStatements...)
+	run("CREATE TABLE conv (a INT PRIMARY KEY, b INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20), PARTITION p2 VALUES LESS THAN (30))", "INSERT INTO conv VALUES (1,1),(12,2),(22,3)",
+		"ALTER TABLE conv CONVERT PARTITION p2 TO TABLE conv2", "UPDATE conv2 SET b=4", "ALTER TABLE conv CONVERT PARTITION p1 TO TABLE conv1", "ALTER TABLE conv CONVERT TABLE conv1 TO PARTITION p1 VALUES LESS THAN (25)")
 	same()
 	if t.Failed() {
 		return
@@ -367,7 +369,7 @@ func TestReplicaOfFunDB(t *testing.T) {
 	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4", "UPDATE types SET c0=1, c30=NULL", "DELETE FROM types WHERE id=101", "DELETE FROM x WHERE id=2"} {
 		exec(t, conn, q)
 	}
-	for _, q := range dividedStatements {
+	for _, q := range append(slices.Clone(dividedStatements), "CREATE TABLE conv (a INT PRIMARY KEY, b INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1), PARTITION p1 VALUES IN (2))", "INSERT INTO conv VALUES (1,1),(2,2)", "ALTER TABLE conv CONVERT PARTITION p1 TO TABLE conv1") {
 		exec(t, conn, q)
 	}
 	for one(t, a, "SELECT @@fundb_binlog") != "ON" {

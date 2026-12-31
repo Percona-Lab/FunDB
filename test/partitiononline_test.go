@@ -552,6 +552,29 @@ func TestPartitionLoad(t *testing.T) {
 	want(t, c, []string{"120"}, "SELECT COUNT(*) FROM t FORCE INDEX (name)")
 }
 
+// TestPartitionsCompressed has compressed columns, whose dictionary goes with the rows.
+func TestPartitionsCompressed(t *testing.T) {
+	c := both(t)[0]
+	words := dictionary(t, c, "words", "partition range list hash key values less than ")
+	columns := "(id INT, k INT, a TEXT COLUMN_FORMAT COMPRESSED, b VARCHAR(500) COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY " + words + ", PRIMARY KEY (id, k), KEY (k))"
+	exec(t, c, "CREATE TABLE p "+columns+" PARTITION BY RANGE (k) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)")
+	exec(t, c, "CREATE TABLE x "+columns)
+	exec(t, c, "INSERT INTO p WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i + 1 FROM n WHERE i < 400) SELECT i, i % 20, REPEAT(CONCAT('text ', i), 100), REPEAT('partition range values ', 10) FROM n")
+	sum := "SELECT COUNT(*), SUM(CRC32(CONCAT(id, k, a, b))) FROM "
+	all, low := rows(t, c, sum+"p"), rows(t, c, sum+"p PARTITION (p0)")
+	exec(t, c, "ALTER TABLE p EXCHANGE PARTITION p0 WITH TABLE x")
+	want(t, c, low, sum+"x")
+	exec(t, c, "ALTER TABLE p EXCHANGE PARTITION p0 WITH TABLE x")
+	for _, q := range []string{"ALTER TABLE p PARTITION BY KEY (id) PARTITIONS 5", "ALTER TABLE p COALESCE PARTITION 2", "ALTER TABLE p REMOVE PARTITIONING"} {
+		exec(t, c, q)
+		want(t, c, all, sum+"p")
+		want(t, c, []string{"400"}, "SELECT COUNT(*) FROM p FORCE INDEX (k) WHERE k >= 0")
+	}
+	exec(t, c, "ALTER TABLE x MODIFY a TEXT")
+	exec(t, c, "ALTER TABLE p PARTITION BY RANGE (k) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)")
+	fails(t, c, 1736, "ALTER TABLE p EXCHANGE PARTITION p0 WITH TABLE x")
+}
+
 // TestPartitionRights checks which privileges the statements for partitions need.
 func TestPartitionRights(t *testing.T) {
 	check := func(t *testing.T, root *sql.DB, connect func() *sql.DB) (out []string) {
