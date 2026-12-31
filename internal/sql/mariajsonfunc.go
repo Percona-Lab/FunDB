@@ -31,10 +31,14 @@ type nodeCall struct {
 
 // complain adds a warning about argument i.
 func (c *nodeCall) complain(level string, i int, f *jsonFault) {
-	if c.env == nil || c.env.execution == nil {
-		return
+	if c.env != nil && c.env.execution != nil {
+		c.env.warn(level, f.code, f.message(c.name, i))
 	}
-	where, message := "argument "+strconv.Itoa(i+1)+" to function '"+c.name+"'", ""
+}
+
+// message tells what is wrong with argument i of a function.
+func (f *jsonFault) message(function string, i int) string {
+	where, message := "argument "+strconv.Itoa(i+1)+" to function '"+function+"'", ""
 	switch f.code {
 	case jsonBroken:
 		message = "Broken JSON string in " + where
@@ -53,7 +57,7 @@ func (c *nodeCall) complain(level string, i int, f *jsonFault) {
 	case jsonNoWildcard:
 		message = "Wildcards or range in JSON path not allowed in " + where
 	case jsonOneOrAll:
-		message = "Argument " + strconv.Itoa(i+1) + " to function '" + c.name + "' must be \"one\" or \"all\"."
+		message = "Argument " + strconv.Itoa(i+1) + " to function '" + function + "' must be \"one\" or \"all\"."
 	case jsonNoRoot:
 		message = "Path expression '$' is not allowed in " + where + "."
 	}
@@ -61,7 +65,7 @@ func (c *nodeCall) complain(level string, i int, f *jsonFault) {
 	case jsonBroken, jsonDisallowed, jsonSyntax, jsonEscape, jsonPathSyntax:
 		message += " at position " + strconv.Itoa(f.at)
 	}
-	c.env.warn(level, f.code, message)
+	return message
 }
 
 // doc returns argument i as a document, or nil after a warning.
@@ -765,6 +769,17 @@ func documentNumber(s string) store.Value {
 	return toNumber(store.StringValue(n.text()))
 }
 
+// castNode is CAST(... AS JSON), which MariaDB does not know.
+var castNode = nodeFunction("cast_as_json", 1, 1, 1, textJSON, func(c *nodeCall) store.Value {
+	if c.args[0].isText() {
+		if n := c.doc(0); n != nil {
+			return store.StringValue(n.loose())
+		}
+		return store.Value{}
+	}
+	return store.StringValue(string(c.member(nil, 0)))
+})
+
 // jsonMark is the separator of the GROUP_CONCAT that JSON_ARRAYAGG is to the parser if it has
 // DISTINCT, ORDER BY or LIMIT.
 const jsonMark = "\x06"
@@ -880,4 +895,83 @@ func (a *aggregate) asText(s *Session) typ {
 	t.length, t.json, t.notNull = 1<<22-1, asDocument, false
 	a.result = t
 	return t
+}
+
+// addNodes is add for MariaDB.
+func (t *jsonRows) addNodes(plan *jsonPlan, v *jsonNode, row store.Row) (err error) {
+	number := int64(0)
+	v.find(plan.path, func(item *jsonNode) bool {
+		number++
+		row := slices.Clone(row)
+		for _, c := range plan.cols {
+			if row[c.at], err = t.nodeValue(c, item, number); err != nil {
+				return false
+			}
+		}
+		before := len(t.rows)
+		for _, n := range plan.nested {
+			if err = t.addNodes(n, item, row); err != nil {
+				return false
+			}
+		}
+		if len(t.rows) == before {
+			t.rows = append(t.rows, row)
+			if err = t.session.interrupted(); err == nil {
+				err = t.keep(row)
+			}
+		}
+		return err == nil
+	})
+	return err
+}
+
+const (
+	erNodeNotSet      = 4176
+	erNodeAlias       = 4177
+	erNodeNotScalar   = 4178
+	erNodeManyMatches = 4179
+)
+
+// nodeValue is value for MariaDB, where only documents and several matches are errors: other
+// values are changed to fit, with a warning.
+func (t *jsonRows) nodeValue(c *jsonColumn, item *jsonNode, number int64) (store.Value, error) {
+	if c.kind == 'o' {
+		return store.IntValue(number), nil
+	}
+	fit := func(v store.Value) (store.Value, error) {
+		return assignIn(t.execution, c.Column, v, len(t.rows)+1, true)
+	}
+	otherwise := func(o jsonOtherwise, code uint16, message string) (store.Value, error) {
+		switch o.kind {
+		case 'e':
+			return store.Value{}, mysql.NewError(code, strings.ReplaceAll(strings.ReplaceAll(message, "%c", "'"+c.Name+"'"), "%t", "JSON_TABLE '"+t.alias+"'"))
+		case 'd':
+			return fit(store.StringValue(o.text))
+		}
+		return store.Value{}, nil
+	}
+	var found []*jsonNode
+	item.find(c.path, func(v *jsonNode) bool { found = append(found, v); return len(found) < 2 })
+	if c.kind != 'e' && len(found) == 2 && !wildPath(c.path) {
+		found = found[:1]
+	}
+	switch {
+	case c.kind == 'e':
+		return fit(boolean(len(found) > 0))
+	case len(found) == 0:
+		return otherwise(c.onEmpty, erNodeNotSet, "Field %c can't be set for %t.")
+	case len(found) > 1:
+		return otherwise(c.onError, erNodeManyMatches, "Can't store multiple matches of the path in the column %c of %t.")
+	case c.document:
+		return store.StringValue(found[0].raw).Collated(c.Collation), nil
+	case !found[0].scalar():
+		return otherwise(c.onError, erNodeNotScalar, "Can't store an array or an object in the scalar column %c of %t.")
+	case found[0].kind == 'n':
+		return store.Value{}, nil
+	}
+	v := store.StringValue(found[0].text())
+	if !c.Type.IsText() {
+		v = scalarText(found[0]) // 1 for true
+	}
+	return fit(v)
 }

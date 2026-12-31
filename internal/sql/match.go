@@ -180,6 +180,11 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	}
 	if ty := t.GetType(); ty == pmysql.TypeLonglong || ty == pmysql.TypeNewDecimal || ty == pmysql.TypeDouble {
 		e = numeric(e)
+		if e.json == extractedDoc && ty != pmysql.TypeLonglong {
+			e = apply(typ{kind: store.String, length: e.length, coll: e.coll}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+				return store.StringValue(documentNumber(a[0].S).String()), nil
+			})
+		}
 	}
 	c := &store.Column{Length: max(t.GetFlen(), 0), Scale: max(t.GetDecimal(), 0)}
 	switch t.GetType() {
@@ -250,6 +255,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	case pmysql.TypeYear:
 		c.Type, c.Unsigned = store.YearType, true
 	case pmysql.TypeJSON:
+		if s.session.maria() {
+			return castNode.compile([]*expr{e}), nil
+		}
 		c.Type = store.JSONType
 	case pmysql.TypeFloat:
 		return applyIn(typ{kind: store.Float, notNull: e.notNull, short: true}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {

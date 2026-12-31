@@ -360,6 +360,9 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
+	if my, is := wrong.(*mysql.MyError); is && my.Code == erTableFunctionAlias {
+		wrong = s.tableWithoutAlias()
+	}
 	if wrong != nil {
 		return nil, nil, wrong
 	}

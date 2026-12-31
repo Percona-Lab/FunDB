@@ -641,14 +641,14 @@ func geoFromJSON(c *geoCall) (store.Value, error) {
 	if v.K != store.String && v.K != store.JSON && !(c.maria && v.K == store.Bytes) {
 		return store.Value{}, mysql.NewError(erArgumentType, "Incorrect type for argument geojson in function "+c.name+".")
 	}
-	doc, e := parseJSON(v.String())
-	if e != nil {
-		if c.maria {
-			if c.env != nil && c.env.execution != nil {
-				c.env.warn("Warning", 4038, "Syntax error in JSON text in argument 1 to function 'st_geomfromgeojson' at position "+strconv.Itoa(max(e.at, 1)))
-			}
+	if c.maria {
+		if f := faultOf(v.String()); f != nil {
+			(&nodeCall{name: "st_geomfromgeojson", env: c.env}).complain("Warning", 0, f)
 			return store.Value{}, nil
 		}
+	}
+	doc, e := parseJSON(v.String())
+	if e != nil {
 		return store.Value{}, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument 1 to function "+c.name+": \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 	}
 	r := &jsonReader{c: c, flat: c.maria}
