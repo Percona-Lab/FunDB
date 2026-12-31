@@ -1,0 +1,46 @@
+Notices for the package internal/geo/srs
+
+1. EPSG Geodetic Parameter Dataset
+
+systems.txt.gz, units_gen.go and testdata contain data from the EPSG Geodetic Parameter Dataset, version
+12.029, which is owned by the International Association of Oil & Gas Producers (IOGP), https://epsg.org.
+The dataset was taken from proj.db of PROJ 9.8.1. The terms of use (https://epsg.org/terms-of-use.html) allow
+the use and the distribution with this attribution. The data is provided without any warranty.
+
+gen/srsgen.py makes the definitions from the dataset and changes their form, so they are not the EPSG dataset
+itself: angles in degrees, minutes and seconds are decimal degrees, one transformation to WGS 84 is chosen
+per datum and converted to the 7 parameters of TOWGS84, names that are not unique have a suffix, and some
+systems keep an earlier name or base system. The shift of the datum 6280 comes from the Esri part of
+proj.db (Esri projection engine db, Apache License 2.0).
+
+The spatial reference systems of MySQL were not used to make this data. The answers of a MySQL server in
+testdata/server.txt.gz and testdata/definitions.txt.gz are test results for definitions of this package.
+
+2. PROJ
+
+The formulas follow IOGP publication 373-7-2. These parts also follow the code of PROJ, https://proj.org:
+the oblique Mercator, Laborde, New Zealand Map Grid, polyconic, Bonne, near-conformal conic, Colombia Urban
+and Equal Earth projections and the constants of the Modified Krovak projection. testdata/proj.txt.gz has
+results of PROJ. PROJ has this licence:
+
+Copyright (c) 1995, 2003, 2006 Gerald I. Evenden
+Copyright (c) 2001 Thomas Flemming
+Copyright (c) the contributors to PROJ
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
