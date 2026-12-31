@@ -29,7 +29,11 @@ type path struct {
 	either      *cond          // several ranges of the next column
 	search      *search        // the rows are those that it finds, best ones first
 	area        *area          // the index is a SPATIAL one, and gives what may be there
-	prune       *pruner        // which parts of the table to read, nil if it has none
+	// any has several paths, for the parts of an OR: the rows are those of all of them.
+	any []*path
+	// among tells that this is one of them, so that it may find the same rows as others.
+	among bool
+	prune *pruner // which parts of the table to read, nil if it has none
 }
 
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
@@ -148,6 +152,10 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 func (p *path) finish(src *source, n int, locking bool) {
 	if !locking && src.used != nil && !slices.ContainsFunc(src.table.Columns, func(c *store.Column) bool { return c.Generated != "" }) {
 		p.columnsUsed = src.used
+	}
+	for _, q := range p.any {
+		q.finish(src, n, locking)
+		q.keyOnly = false // the keys of the rows tell which are the same
 	}
 	if p.index == nil || locking {
 		return
@@ -509,6 +517,11 @@ type reader struct {
 	hashed          bool // rows are those of a hash table
 	covered         bool // all rows fulfil the conditions that the path used
 	merge           *merger
+	// several are read one after the other, without the rows whose keys have been seen.
+	several []*reader
+	seen    map[string]bool
+	held    int // bytes of seen
+	env     *env
 }
 
 // merger puts the rows of several readers, each of which has them in the order of the keys,
@@ -622,6 +635,9 @@ func (r *reader) next() (store.Row, error) {
 	if r.merge != nil {
 		return r.merge.next(r.opts.Reverse)
 	}
+	if r.several != nil {
+		return r.nextOfSeveral()
+	}
 	if len(r.rows) > 0 {
 		row := r.rows[0]
 		r.rows = r.rows[1:]
@@ -638,6 +654,13 @@ func (r *reader) next() (store.Row, error) {
 		if len(r.running) == 0 {
 			return nil, nil
 		}
+		if n := r.running[0].Ahead(); n > 0 { // others may need theirs too
+			for _, o := range r.running[1:] {
+				if n += o.Ahead(); n >= store.ReadApart {
+					break
+				}
+			}
+		}
 		if row, err := r.running[0].Next(); row != nil || err != nil {
 			if row != nil && r.sieve && r.found.Rank(r.table, row) == 0 {
 				continue
@@ -646,6 +669,35 @@ func (r *reader) next() (store.Row, error) {
 		}
 		r.running = r.running[1:]
 	}
+}
+
+func (r *reader) nextOfSeveral() (store.Row, error) {
+	for len(r.several) > 0 {
+		row, err := r.several[0].next()
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			r.several = r.several[1:]
+			continue
+		}
+		key := fdb.Text(r.several[0].running[0].Key())
+		if r.seen[key] {
+			continue
+		}
+		if len(r.several) > 1 {
+			n := len(key) + 32
+			if err := r.env.grow(n); err != nil {
+				return nil, err
+			}
+			r.held += n
+			r.seen[key] = true
+		}
+		return row, nil
+	}
+	r.env.release(r.held)
+	r.held, r.seen = 0, nil
+	return nil, nil
 }
 
 // reader returns the rows of the table in the given places.
@@ -668,7 +720,7 @@ func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points []
 			o = by.once[n]
 		}
 		// what the statement reads in several places comes from memory after the first time
-		r.opts.Once = (n == by.order[0] || o != nil && o.path == p) && !by.env.readsAgain(src.table)
+		r.opts.Once = (n == by.order[0] || o != nil && o.path == p) && !by.env.readsAgain(src.table) && !p.among
 	}
 	return r
 }
@@ -688,7 +740,21 @@ func (x *execution) readsAgain(t *store.Table) bool {
 // needs, which the read obeys if every row in its range qualifies. ordered tells that the
 // rows have to come in the order of the path.
 func (src *source) open(e *env, by *running, partial, ordered, reverse bool, limit int) (r *reader, full bool, err error) {
-	p := src.path
+	return src.openAlong(src.path, e, by, partial, ordered, reverse, limit)
+}
+
+func (src *source) openAlong(p *path, e *env, by *running, partial, ordered, reverse bool, limit int) (r *reader, full bool, err error) {
+	if p.any != nil {
+		r = &reader{seen: map[string]bool{}, env: by.env}
+		for _, q := range p.any {
+			one, _, err := src.openAlong(q, e, by, partial, false, false, 0)
+			if err != nil {
+				return nil, false, err
+			}
+			r.several = append(r.several, one)
+		}
+		return r, false, nil
+	}
 	if p.search != nil {
 		found, err := e.execution.search(p.search, e, by.locking)
 		if err != nil || found == nil {

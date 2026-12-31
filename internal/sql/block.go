@@ -27,8 +27,8 @@ type block struct {
 	having  *expr
 	// searches are the MATCH in it.
 	searches []*search
-	// late are the conditions with subqueries that depend on the row. They
-	// are checked last, for many rows at a time; so is the select list if
+	// late are the conditions with subqueries that depend on the row, except
+	// for those that a source has as nested. They are checked last, for many rows at a time; so is the select list if
 	// nested is set.
 	late     []*cond
 	nested   bool
@@ -173,6 +173,9 @@ type source struct {
 	// that can be checked once this source has a row.
 	left      bool
 	on, where []*cond
+	// nested are conditions with subqueries that depend on the row. They are checked for
+	// many joined rows at a time before the next source is read.
+	nested []*cond
 
 	selected []bool // the parts of a partitioned table that the statement names, nil for all
 
@@ -436,37 +439,44 @@ func (s *scope) alternatives(c *cond, n ast.ExprNode) (more []*cond) {
 		if c.deps&^outerRef == bit {
 			break // it is about one table anyway
 		}
-		var own [][]*cond
-		for _, part := range parts {
-			var mine []*cond
-			for _, c := range part {
-				if c.deps == bit {
-					mine = append(mine, c)
-				}
-			}
-			if mine == nil {
-				own = nil
-				break
-			}
-			own = append(own, mine)
+		if own := ownParts(parts, bit); own != nil {
+			more = append(more, anyOf(own, bit))
 		}
-		if own == nil {
-			continue
-		}
-		narrow := &cond{derived: true, expr: &expr{typ: truthType, src: -1, deps: bit, eval: func(e *env) (store.Value, error) {
-			for _, part := range own {
-				if ok, err := allHold(part, e); ok || err != nil {
-					return boolean(ok), err
-				}
-			}
-			return boolean(false), nil
-		}}}
-		narrow.ranges(own)
-		more = append(more, narrow)
 	}
 	c.ranges(parts)
 	c.parts = parts
 	return more
+}
+
+// ownParts returns what each part of an OR says about one source alone, nil if one says nothing.
+func ownParts(parts [][]*cond, bit uint64) (own [][]*cond) {
+	for _, part := range parts {
+		var mine []*cond
+		for _, c := range part {
+			if c.deps == bit {
+				mine = append(mine, c)
+			}
+		}
+		if mine == nil {
+			return nil
+		}
+		own = append(own, mine)
+	}
+	return own
+}
+
+// anyOf is the condition that all of one of the parts is true, which are about one source.
+func anyOf(parts [][]*cond, bit uint64) *cond {
+	c := &cond{derived: true, parts: parts, expr: &expr{typ: truthType, src: -1, deps: bit, eval: func(e *env) (store.Value, error) {
+		for _, part := range parts {
+			if ok, err := allHold(part, e); ok || err != nil {
+				return boolean(ok), err
+			}
+		}
+		return boolean(false), nil
+	}}}
+	c.ranges(parts)
+	return c
 }
 
 func unparenthesized(n ast.ExprNode) ast.ExprNode {
@@ -1124,7 +1134,11 @@ func (b *block) assign(conds []*cond, classes []int) {
 		switch {
 		case c.expr == nil || c.hint:
 		case c.deps&perRow != 0:
-			b.late = append(b.late, c)
+			if src := b.fewest(c, at[i]); src != nil {
+				src.nested = append(src.nested, c)
+			} else {
+				b.late = append(b.late, c)
+			}
 		case at[i] < 0:
 			b.always = append(b.always, c)
 		default:
@@ -1141,6 +1155,26 @@ func (b *block) assign(conds []*cond, classes []int) {
 	}
 }
 
+// fewest returns the source after which to check a condition with a subquery, which can be
+// checked from a position on: where there are the fewest rows. It returns nil if that is at
+// the end.
+func (b *block) fewest(c *cond, from int) *source {
+	if from < 0 || c.node == nil || !skippable(c.node) {
+		return nil
+	}
+	var best *source
+	last := len(b.order) - 1
+	for _, n := range b.order[from:last] {
+		if src := b.sources[n]; src.expected > 0 && (best == nil || src.expected < best.expected) {
+			best = src
+		}
+	}
+	if best == nil || best.expected > b.sources[b.order[last]].expected {
+		return nil
+	}
+	return best
+}
+
 // hashable reports whether equal values of the two types have equal hash keys.
 func hashable(a, b typ) bool {
 	exact := func(t typ) bool { return t.isInteger() || t.kind == store.Decimal }
@@ -1153,7 +1187,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 	if p.search != nil {
 		return b.ordersBySearch(p), false
 	}
-	if p.lists || p.area != nil || b.sources[src].table.IsPast() {
+	if p.lists || p.area != nil || p.any != nil || b.sources[src].table.IsPast() {
 		return false, false
 	}
 	isFixed := func(c int) bool { return slices.Contains(p.columns[:p.eqCols], c) }
@@ -1187,7 +1221,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if b.numbers || p.search != nil || p.area != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if b.numbers || p.search != nil || p.area != nil || p.any != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

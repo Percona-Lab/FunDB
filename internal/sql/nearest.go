@@ -129,7 +129,7 @@ func (n *proximity) pays(b *block, want int) (most int, ok bool) {
 	}
 	width := costPoint + costRow + costByte*s.RowBytes
 	plan := b.wall(max(b.cost, 1), scanSpeedup)
-	if p := b.sources[0].path; p.index == nil && p.eqCols == 0 && len(p.limits) == 0 { // a plan without a choice has no cost
+	if p := b.sources[0].path; p.index == nil && p.eqCols == 0 && len(p.limits) == 0 && p.any == nil { // a plan without a choice has no cost
 		plan = b.wall(max(b.cost, s.Rows*(costRow+costByte*s.RowBytes)), scanSpeedup)
 	}
 	read := 4 * float64(want) / n.share

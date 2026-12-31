@@ -694,7 +694,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 				})
 			}
 		}
-		note(len(src.where)+len(src.on) > 0, "Using where")
+		note(len(src.where)+len(src.on)+len(src.nested) > 0, "Using where")
 		note(temporary, "Using temporary")
 		note(sorted, "Using filesort")
 		note(join != "", join)
@@ -718,7 +718,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		if ix != nil && (ix.State != store.IndexPublic || ix.Invisible) || ix == nil && t.Columns[t.PrimaryKey[0]].Hidden {
 			continue
 		}
-		if q := b.pathOn(ix, n, conds, bound); q.eqCols > 0 || len(q.limits) > 0 {
+		if q := b.pathOn(ix, n, conds, bound); q.eqCols > 0 || len(q.limits) > 0 || slices.ContainsFunc(p.any, func(o *path) bool { return o.index == ix }) {
 			possible = append(possible, indexName(ix))
 		}
 	}
@@ -745,6 +745,8 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	access, usesKey := "ALL", p.eqCols > 0 || len(p.limits) > 0 || p.index != nil || at == 0 && b.orderBy != nil && b.sorted || b.extreme
 	whole := p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique)
 	switch {
+	case p.any != nil:
+		access = "index_merge"
 	case p.area != nil:
 		access = "range"
 	case p.search != nil:
@@ -808,6 +810,17 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		}
 	} else if access == "index" {
 		access = "ALL"
+	} else if p.any != nil {
+		var names, sizes []string
+		for _, q := range p.any {
+			size := 0
+			for i, c := range q.columns[:min(q.eqCols+min(len(q.limits), 1), len(q.columns))] {
+				size += keyBytes(t.Columns[c], q.index.Prefix(i))
+			}
+			names, sizes = append(names, indexName(q.index)), append(sizes, itoa(size))
+		}
+		key, keyLen = strings.Join(names, ","), strings.Join(sizes, ",")
+		note(true, "Using union("+key.(string)+")")
 	}
 	if byVector {
 		access, key, keyLen, ref, rows = "index", indexName(b.nearest.index), itoa(4*t.Columns[b.nearest.col].Length), nil, int64(nearest)
@@ -838,7 +851,7 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 		where = true
 	}
 	if known := b.planned; known != nil && known.statsOf(n) != nil && !src.left { // what the planner went by
-		if access == "ref" || access == "range" {
+		if access == "ref" || access == "range" || p.any != nil {
 			read, _ := known.reads(n, p)
 			rows = min(total, max(1, int64(math.Round(read))))
 		}
@@ -879,6 +892,9 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 
 // usesWorkers tells whether several workers read the source at a level of the join.
 func (b *block) usesWorkers(at int) bool {
+	if at == 0 && b.sources[b.order[0]].path != nil && b.sources[b.order[0]].path.any != nil {
+		return false
+	}
 	return at == 0 && b.parallel && b.cost >= ParallelCost && !b.correlated && !b.reverse && !b.locking
 }
 

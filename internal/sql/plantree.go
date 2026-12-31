@@ -435,6 +435,19 @@ func (e *explainer) condText(b *block, c *cond) string {
 	case c.expr != nil:
 		text = e.exprText(b, c.expr)
 	}
+	if text == "?" && c.node == nil && c.parts != nil {
+		var each []string
+		for _, part := range c.parts {
+			var all []string
+			for _, o := range part {
+				if t := e.condText(b, o); !slices.Contains(all, t) {
+					all = append(all, t)
+				}
+			}
+			each = append(each, strings.Join(all, " and "))
+		}
+		return "(" + strings.Join(each, " or ") + ")"
+	}
 	if text == "?" && len(c.keys) > 0 {
 		k := c.keys[0]
 		src := b.sources[k.src]
@@ -563,6 +576,7 @@ func (e *explainer) joined(b *block, m *measured, shown map[*block]bool) *planSt
 			inner = slices.DeleteFunc(slices.Clone(inner), func(c *cond) bool { return slices.Contains(src.where, c) })
 			after = src.where
 		}
+		after = slices.Concat(after, src.nested)
 		hashed := level > 0 && src.once
 		var extra []*cond
 		if hashed { // what is checked before the join, and after that
@@ -713,6 +727,26 @@ func (e *explainer) access(b *block, n int, f *sourceFacts, m *measured) *planSt
 		}
 		return list
 	}
+	over := func(p *path) string {
+		var on []string
+		for _, k := range p.eq {
+			var each []string
+			for _, v := range k.vals[:min(len(k.vals), 3)] {
+				each = append(each, "("+strings.Join(compared(k, v), " AND ")+")")
+			}
+			if text := strings.Join(each, " OR "); len(k.vals) > 3 {
+				on = append(on, "("+text+" OR ("+strconv.Itoa(len(k.vals)-3)+" more))")
+			} else if len(k.vals) > 1 && len(p.eq)+len(p.limits) > 1 {
+				on = append(on, "("+text+")")
+			} else {
+				on = append(on, text)
+			}
+		}
+		for _, k := range p.limits {
+			on = append(on, "("+strings.Join(compared(k, k.vals[0]), " AND ")+")")
+		}
+		return strings.Join(on, " AND ")
+	}
 	switch near := e.vector(b); {
 	case near != nil && (m == nil || m.runs == 0 || m.nearest):
 		s = index("Vector index search on "+name+" using "+near.index.Name, "vector_search")
@@ -720,6 +754,12 @@ func (e *explainer) access(b *block, n int, f *sourceFacts, m *measured) *planSt
 		s = index("Spatial index search on "+name+" using "+b.closest.index.Name+" (nearest to "+e.exprText(b, b.closest.area.other)+")", "spatial_search")
 	case near != nil || f.vector || e.closest(b): // the search had too few rows
 		s = newStep("Table scan on "+name, "table")
+	case p.any != nil:
+		var each []string
+		for _, q := range p.any {
+			each = append(each, indexName(q.index)+" over "+over(q))
+		}
+		s = index("Index lookups on "+name+" using "+strings.Join(each, " or "), "index_merge")
 	case p.area != nil:
 		s = index("Spatial index search on "+name+" using "+f.key+" (at "+e.exprText(b, p.area.other)+")", "spatial_search")
 	case f.access == "fulltext":
@@ -740,24 +780,7 @@ func (e *explainer) access(b *block, n int, f *sourceFacts, m *measured) *planSt
 		s = index(text+name+" using "+f.key+" ("+strings.Join(on, ", ")+")", "index_lookup")
 		s.set("lookup_condition", strings.Join(on, ", ")).set("lookup_references", f.refs)
 	case f.access == "range":
-		var on []string
-		for _, k := range p.eq {
-			var each []string
-			for _, v := range k.vals[:min(len(k.vals), 3)] {
-				each = append(each, "("+strings.Join(compared(k, v), " AND ")+")")
-			}
-			if text := strings.Join(each, " OR "); len(k.vals) > 3 {
-				on = append(on, "("+text+" OR ("+strconv.Itoa(len(k.vals)-3)+" more))")
-			} else if len(k.vals) > 1 && len(p.eq)+len(p.limits) > 1 {
-				on = append(on, "("+text+")")
-			} else {
-				on = append(on, text)
-			}
-		}
-		for _, k := range p.limits {
-			on = append(on, "("+strings.Join(compared(k, k.vals[0]), " AND ")+")")
-		}
-		text := strings.Join(on, " AND ")
+		text := over(p)
 		s = index(covering+"range scan on "+name+" using "+f.key+" over "+text, "index_range_scan").set("ranges", []string{text})
 	case f.access == "index":
 		s = index(covering+"scan on "+name+" using "+f.key, "index_scan")

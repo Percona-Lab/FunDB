@@ -266,7 +266,7 @@ func (r *running) goOn() (pieces []piece, err error) {
 // parts divides what a path reads into at most n parts.
 func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, full bool, err error) {
 	stats := r.planner.statistics(src.table)
-	if stats == nil || p == nil || p.search != nil {
+	if stats == nil || p == nil || p.search != nil || p.any != nil {
 		return nil, false, nil
 	}
 	ordered := r.orderBy != nil && r.sorted && src == r.sources[r.order[0]]
@@ -756,7 +756,11 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 				return err
 			}
 		}
-		if len(o.parts) < 2 {
+		if o.path.any != nil {
+			if o.reader, _, err = src.openAlong(o.path, r.env, r, false, false, false, 0); err != nil {
+				return err
+			}
+		} else if len(o.parts) < 2 {
 			at, err := o.path.places(r.env, src.table, false, false)
 			if err != nil {
 				return err

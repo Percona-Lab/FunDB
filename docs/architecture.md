@@ -217,10 +217,28 @@ invisible one if `sql_generate_invisible_primary_key` is on. An index on an
 expression is an index on a hidden generated column. A definition, such as the text
 of a procedure, must fit into one value of 100 kB.
 
-A FoundationDB value holds 100 kB. A longer row is stored in parts, and its row
-key then holds only the length. An index on a column prefix, such as `name(10)`,
+An index on a column prefix, such as `name(10)`,
 holds the first 10 collation weights rather than characters, so that texts that
 are equal still share an entry; the condition is checked again on the row.
+
+### Large values
+
+InnoDB moves long values of a long row to pages of their own. FunDB does the same with keys: if a row takes more than 8,000 bytes, its texts, JSON documents and binary values of 1,000 bytes and more are stored under
+`(ks, "b", table id, pk..., part)`, in parts of up to 90 kB. The value of the row key has everything else, and the lengths of these values. A value that does not fit into the rest of a part begins with the next one.
+
+* **A statement reads only the parts of columns that it uses**, whether it scans or looks up rows. The planner's statistics count only what is at the row keys. So `SELECT id, status` costs the same whatever documents the rows have.
+* **The parts of many rows are read at once**, about 1 MB at a time, so a scan does not wait for them row by row.
+* **Why 8,000 bytes?** For one row, the second read takes 0.25 ms more. Measured with rows of 1.5 to 48 kB on 4 cores, 12/31/2026:
+
+| Rows of | scan without the value: in the row | apart | scan with it: in the row | apart |
+|---|---|---|---|---|
+| 1.5 kB, 2,000 rows | 7 ms | 3 ms | 7 ms | 33 ms |
+| 6 kB, 2,000 rows | 22 ms | 3 ms | 25 ms | 48 ms |
+| 12 kB, 1,000 rows | 20 ms | 1.5 ms | 20 ms | 29 ms |
+| 24 kB, 500 rows | 20 ms | 1.3 ms | 19 ms | 21 ms |
+
+`STORAGE EXTERNAL` and `STORAGE INLINE` [choose for a column](operations.md#large-values). A row tells itself what is where, so all kinds can be in one table. A row whose many short values together exceed 90 kB is stored in parts
+as a whole, as versions before 12/31/2026 did with all rows of that size.
 
 ### Compressed columns
 
@@ -710,7 +728,8 @@ How a block runs:
 2. The first table is read along its primary key or an index.
 3. Each further table is joined by one of the methods below, for up to 128 rows at a time.
 4. Conditions with subqueries that depend on the row come last, many rows at once, because each of them waits
-   for reads of its own.
+   for reads of its own. If fewer rows are expected before one of the joins than at the end, they are checked there:
+   `DELETE k FROM k JOIN p ON ... WHERE NOT EXISTS (SELECT 1 FROM x WHERE x.p = p.id)` looks for `x` before it reads `k`.
 5. Rows are grouped, sorted and cut to `LIMIT` in memory, unless the order of an index already does that.
 
 Joins look rows up through an index, with the reads for 128 rows in flight
@@ -804,6 +823,9 @@ For each table and each set of tables before it there are these ways to join, an
 * look rows up through the primary key or an index, 128 rows at a time
 * read the table once and match rows by hash
 * look up, but be ready to change to the hash join
+
+An `OR` can use a key for each of its parts: `a = 1 OR b = 2` reads the entries of both indexes and leaves out rows that it has had. Conditions that follow from an equality count too, so in a join with `x.id = y.id`,
+`x.id = 1 OR y.parent = 1` finds the rows of `y` through its primary key and an index on `parent`. All conditions are checked again on the rows. `EXPLAIN` shows `index_merge`. What is not there is the reverse, several indexes for an `AND`.
 
 `IS NULL` and `<=>` are looked up in an index like `=`, except in a unique one, whose entries for NULL have another form.
 

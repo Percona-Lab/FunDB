@@ -117,7 +117,7 @@ third_party         the FoundationDB submodule, never changed
 | Spatial data | `gis.go`, `gisfunc.go`, `gistext.go` (types, functions, texts), `gisindex.go` (`SPATIAL` indexes as a way to read a table); the arithmetic is in `internal/geo`, the reference systems in `internal/geo/srs` |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
 | Expressions | `expr.go` (operators, compiling), `types.go` (types of results), `functions.go`, `textfunc.go`, `times.go`, `clock.go`, `json.go`, `jsonfunc.go`, `match.go` (`LIKE`, `REGEXP`), `aes.go`, `convert.go` (values to columns) |
-| Compressed columns | `compression.go` (syntax, dictionaries, settings), `mariapacked.go` (those in the binary log of MariaDB) |
+| Compressed columns, storage of large values | `compression.go` (syntax, dictionaries, settings), `mariapacked.go` (those in the binary log of MariaDB) |
 | Writing | `write.go` (plans for INSERT, UPDATE, DELETE), `changer.go` (rows with triggers and foreign keys), `computed.go` (defaults, generated columns, `CHECK`), `foreign.go` |
 | `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
 | Empty tables at once | `fastload.go` (which `LOAD DATA` and which statements of a dump); storing them is in `internal/store/load.go` and `sorted.go` |
@@ -138,7 +138,7 @@ third_party         the FoundationDB submodule, never changed
 |---|---|
 | Connection, transactions, loading the catalog | `store.go` |
 | Keys and definitions | `schema.go`: `keyspace` builds every key |
-| Encoding of rows and index entries | `row.go`, `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
+| Encoding of rows and index entries | `row.go`, `apart.go` (large values), `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
 | Reading and writing rows | `dml.go`: `Scan`, `Batch` |
 | Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
 | Vector search | `vectors.go` (index entries, dividing clusters), `vectorsearch.go` (finding rows, how far to look); the arithmetic is in `internal/vector` |
@@ -276,6 +276,7 @@ What the integration tests in `test` do:
 | `script_test.go` | runs `testdata/*.sql`, one statement per line, and compares with what MySQL answered; `testdata/mariadb/` has the answers of MariaDB, for [what comes from there](mariadb.md) |
 | `engine_test.go`, `mysql_test.go` | the same random statements on FunDB and MySQL; rows, types and tables must be equal |
 | `subquery_test.go` | random queries with nested subqueries, compared with MySQL |
+| `ways_test.go` | rows with values of every size, stored apart or not, changed at random; an `OR` over several indexes; joins with subqueries in `WHERE`; all compared with MySQL |
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `xa_test.go`, `xastorage_test.go`, `xawatch_test.go` | XA transactions: sessions on three servers step by step, compared with MySQL; a coordinator (`test/coordinator`) that breaks off and recovers, with money in two databases; large ones with a failure at each step; definitions, branches, the binary log, sources that use XA. `scripts/xa-crash.sh` kills real processes |

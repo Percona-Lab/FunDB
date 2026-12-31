@@ -157,3 +157,6 @@ SELECT count(*) FROM a WHERE n+0 IN (1,2,3,4,5,6,7,8.0,9,'10',11);
 SELECT count(*) FROM a WHERE n IN (-1,18446744073709551615,3,4,5,6,7,8,9,10,11);
 SELECT count(*) FROM a WHERE at IN ('2026-01-05','2026-1-6',20260107,'2026-01-08','2026-01-09','2026-01-10','2026-01-11','2026-01-12','2026-01-13');
 SELECT 5 IN (1,2,3,4,5,6,7,8,9), NULL IN (1,2,3,4,5,6,7,8,9), 'A' IN ('b','a','c','d','e','f','g','h','i'), _binary'A' IN ('b','a','c','d','e','f','g','h','i');
+-- CAST to other character sets
+SELECT CAST('aé€' AS CHAR CHARACTER SET ascii), CAST('aé€ж' AS CHAR CHARACTER SET latin1), CAST('éabc' AS CHAR(2) CHARACTER SET ascii), CAST(12 AS CHAR CHARACTER SET ascii), CAST(NULL AS CHAR CHARACTER SET ascii);
+SELECT id FROM a WHERE name = CAST('N1é' AS CHAR(2) CHARACTER SET ascii);

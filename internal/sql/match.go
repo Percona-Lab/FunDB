@@ -274,7 +274,7 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if byCode {
 			return recollated(asText(out), store.BinaryPad), nil
 		}
-		if !accepted(t.GetCharset()) {
+		if set := strings.ToLower(t.GetCharset()); set != "ascii" && set != "latin1" && !accepted(set) {
 			return nil, unsupported("the character set " + t.GetCharset())
 		}
 		return recollated(inCharset(out, constant(store.StringValue(t.GetCharset()))), s.session.text), nil

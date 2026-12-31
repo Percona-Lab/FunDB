@@ -207,19 +207,66 @@ func (r *running) scanned(fn func() error) error {
 // evaluate runs the subqueries that depend on the row for many rows at a time,
 // as each of them waits for reads. It then calls fn for the rows in order.
 func (r *running) evaluate(window [][]store.Row, fn func() error) error {
+	results := r.evaluated(window, r.late, r.nested)
+	if r.meter != nil {
+		r.meter.lap(&r.meter.late)
+	}
+	for i, res := range results {
+		if res.err != nil {
+			return res.err
+		}
+		if res.ok {
+			if r.meter != nil {
+				r.meter.row(&r.meter.late)
+			}
+			r.env.rows, r.vals = window[i], res.vals
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// sift returns the rows of a batch, joined up to source n, that fulfil the conditions with
+// subqueries that are checked there.
+func (r *running) sift(n int, batch [][]store.Row) ([][]store.Row, error) {
+	m := r.meter
+	kept := batch[:0:0]
+	for i, res := range r.evaluated(batch, r.sources[n].nested, false) {
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.ok {
+			kept = append(kept, batch[i])
+		}
+	}
+	if m != nil {
+		m.lap(&m.afters[n])
+		for range kept {
+			m.passed(&m.afters[n])
+		}
+	}
+	return kept, nil
+}
+
+type evaluation struct {
+	ok   bool
+	vals []store.Value
+	err  error
+}
+
+// evaluated checks conditions for all rows of window and, if asked to, computes the select
+// list.
+func (r *running) evaluated(window [][]store.Row, conds []*cond, outputs bool) []evaluation {
 	size := 128
 	if r.piece != nil { // there are others
 		size = 16
 	}
-	type result struct {
-		ok   bool
-		vals []store.Value
-		err  error
-	}
-	results := make([]result, len(window))
-	one := func(i int) (res result) {
+	results := make([]evaluation, len(window))
+	one := func(i int) (res evaluation) {
 		e := &env{execution: r.env.execution, rows: window[i], outer: r.env.outer}
-		if res.ok, res.err = allHold(r.late, e); res.ok && r.nested {
+		if res.ok, res.err = allHold(conds, e); res.ok && outputs {
 			res.vals = make([]store.Value, len(r.out))
 			res.err = r.outputs(e, res.vals)
 		}
@@ -254,24 +301,7 @@ func (r *running) evaluate(window [][]store.Row, fn func() error) error {
 	if p := crash.Load(); p != nil {
 		panic(p)
 	}
-	if r.meter != nil {
-		r.meter.lap(&r.meter.late)
-	}
-	for i, res := range results {
-		if res.err != nil {
-			return res.err
-		}
-		if res.ok {
-			if r.meter != nil {
-				r.meter.row(&r.meter.late)
-			}
-			r.env.rows, r.vals = window[i], res.vals
-			if err := fn(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return results
 }
 
 func (b *block) outputs(e *env, vals []store.Value) error {
@@ -484,6 +514,12 @@ func appendHashKey(b []byte, v store.Value) []byte {
 // join extends each partial row in batch by the source at the given level.
 // It works on batches so that the reads for many rows are under way at once.
 func (r *running) join(level int, batch [][]store.Row, size int, fn func() error) error {
+	if level > 0 && len(r.sources[r.order[level-1]].nested) > 0 {
+		var err error
+		if batch, err = r.sift(r.order[level-1], batch); err != nil || len(batch) == 0 {
+			return err
+		}
+	}
 	n := r.order[level]
 	src := r.sources[n]
 	last := level == r.last
@@ -570,7 +606,7 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 				if ok, err = allHold(src.where, r.env); err != nil {
 					return err
 				}
-				if m != nil && ok {
+				if m != nil && ok && src.nested == nil {
 					m.row(&m.afters[n])
 				}
 			}
@@ -589,7 +625,7 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 			if err != nil {
 				return err
 			}
-			if m != nil && ok {
+			if m != nil && ok && src.nested == nil {
 				m.row(&m.afters[n])
 			}
 			if ok {

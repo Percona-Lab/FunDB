@@ -206,7 +206,7 @@ func ordered(all map[string]any) *object {
 // are checked at the end.
 func (b *block) checked(level int, f *sourceFacts) []*cond {
 	if level < len(b.order)-1 {
-		return f.rest
+		return slices.Concat(f.rest, b.sources[b.order[level]].nested)
 	}
 	return slices.Concat(f.rest, b.always, b.late)
 }

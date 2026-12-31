@@ -630,15 +630,15 @@ func (b *block) readsAll(targets []int) bool {
 	}
 	return slices.ContainsFunc(targets, func(i int) bool {
 		p := b.sources[i].path
-		if p != nil && p.eqCols == 0 && len(p.limits) == 0 {
+		if p != nil && p.eqCols == 0 && len(p.limits) == 0 && p.any == nil {
 			e := b.estimator(conds) // is there a key that joins it?
 			for _, q := range e.paths(i, (1<<len(b.sources)-1)&^(1<<i)) {
-				if q.eqCols > 0 || len(q.limits) > 0 {
+				if q.eqCols > 0 || len(q.limits) > 0 || q.any != nil {
 					p = q
 				}
 			}
 		}
-		return p == nil || p.eqCols == 0 && len(p.limits) == 0
+		return p == nil || p.eqCols == 0 && len(p.limits) == 0 && p.any == nil
 	})
 }
 

@@ -110,7 +110,7 @@ func (b *block) wall(cost, speedup float64) float64 {
 
 // wallOf is wall for reading source n along p.
 func (e *estimator) wallOf(n int, p *path, cost float64) float64 {
-	if p.index != nil && !e.covers(p, n) {
+	if p.any != nil || p.index != nil && !e.covers(p, n) {
 		return e.wall(cost, lookupSpeedup)
 	}
 	return e.wall(cost, scanSpeedup)
@@ -537,7 +537,11 @@ func (b *block) infer(conds []*cond) []*cond {
 				}
 			}
 		}
-		for _, c := range conds {
+	}
+	// implied returns what a condition on one column says about others that are equal to it.
+	implied := func(c *cond) (out []*cond) {
+		for n := 1; n <= len(conds); n++ {
+			list := members[n]
 			if len(c.keys) != 1 || c.deps&(perRow|outerRef) != 0 {
 				continue
 			}
@@ -567,6 +571,32 @@ func (b *block) infer(conds []*cond) []*cond {
 				out = append(out, more)
 			}
 		}
+		return out
+	}
+	for _, c := range conds {
+		out = append(out, implied(c)...)
+	}
+	for _, c := range conds { // the same for the parts of an OR
+		if c.parts == nil || c.deps&(perRow|outerRef) != 0 {
+			continue
+		}
+		parts, known := slices.Clone(c.parts), len(c.parts) > 100
+		for i, part := range c.parts {
+			more := slices.Clip(part)
+			for _, x := range part {
+				if !known {
+					more = append(more, implied(x)...)
+				}
+			}
+			parts[i] = more
+		}
+		for src := range b.sources {
+			if ownParts(c.parts, 1<<src) == nil {
+				if own := ownParts(parts, 1<<src); own != nil {
+					out = append(out, anyOf(own, 1<<src))
+				}
+			}
+		}
 	}
 	return out
 }
@@ -587,6 +617,30 @@ func (c *cond) ends(n int, bound uint64) (inner, outer *expr, ok bool) {
 		return nil, nil, false
 	}
 	return l, r, true
+}
+
+// matchAny is match for one condition that is no equality. Each part of an OR may have some.
+func (e *estimator) matchAny(n int, bound uint64, c *cond) float64 {
+	if len(c.parts) < 2 {
+		return e.guess(n, c)
+	}
+	none := 1.0
+	for _, part := range c.parts {
+		all := 1.0
+		for _, x := range part {
+			inner, outer, isEqual := x.ends(n, bound)
+			switch about := sourcesOnly(x.deps) &^ perRow; {
+			case isEqual && inner.src == n && outer.src >= 0:
+				all /= max(e.different(n, inner.col), min(e.different(outer.src, outer.col), e.size(outer.src)), 1)
+			case about&(1<<n) == 0 && about != 0 && about&(about-1) == 0:
+				all *= e.guess(mathbits.TrailingZeros64(about), x)
+			default:
+				all *= e.guess(n, x)
+			}
+		}
+		none *= 1 - min(all, 1)
+	}
+	return 1 - none
 }
 
 // match returns the part of all pairs of rows, one of source n and one of the
@@ -622,7 +676,7 @@ func (e *estimator) match(n int, bound uint64) float64 {
 		}
 		inner, outer, isEqual := c.ends(n, bound)
 		if !isEqual {
-			share *= e.guess(n, c)
+			share *= e.matchAny(n, bound, c)
 			continue
 		}
 		other := 1.0
@@ -683,6 +737,13 @@ func (e *estimator) width(n int) float64 {
 
 // reads estimates how many rows path p returns each time and in how many ranges.
 func (e *estimator) reads(n int, p *path) (rows, ranges float64) {
+	if p.any != nil {
+		for _, q := range p.any {
+			r, g := e.reads(n, q)
+			rows, ranges = rows+r, ranges+g
+		}
+		return min(rows, e.rows(n)), ranges
+	}
 	rows, ranges = e.readsOfAll(n, p)
 	if p.prune == nil || p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) {
 		return rows, ranges
@@ -814,6 +875,13 @@ func (e *estimator) scanCost(n int, p *path) (cost, rows float64) {
 
 func (e *estimator) readCost(n int, p *path) (cost, rows float64) {
 	rows, ranges := e.reads(n, p)
+	if p.any != nil {
+		for _, q := range p.any {
+			c, _ := e.readCost(n, q)
+			cost += c
+		}
+		return cost, rows
+	}
 	if p.index == nil {
 		if p.eqCols == len(p.columns) {
 			return ranges*costPoint + rows*e.width(n), rows
@@ -859,7 +927,60 @@ func (e *estimator) paths(n int, bound uint64) (list []*path) {
 			list = append(list, e.pathOf(c, conds))
 		}
 	}
+	for _, c := range conds {
+		if p := e.pathOfAny(n, c, conds, bound); p != nil {
+			list = append(list, p)
+		}
+	}
 	return e.areaPaths(list, n, conds, bound)
+}
+
+// pathOfAny returns the path that finds the rows for each part of the OR c in a key of its
+// own, nil if there is none.
+func (e *estimator) pathOfAny(n int, c *cond, conds []*cond, bound uint64) *path {
+	const most = 100
+	t := e.sources[n].table
+	if len(c.parts) < 2 || len(c.parts) > most || t.IsPast() {
+		return nil
+	}
+	helps := func(part []*cond) bool {
+		return slices.ContainsFunc(part, func(c *cond) bool {
+			return slices.ContainsFunc(c.keys, func(k keyCond) bool { return k.src == n && k.deps&^bound == 0 })
+		})
+	}
+	for _, part := range c.parts {
+		if !helps(part) {
+			return nil
+		}
+	}
+	p := &path{columns: t.PrimaryKey, total: true, used: map[*cond]bool{}, prune: e.pruner(n, conds, bound)}
+	others := slices.DeleteFunc(slices.Clone(conds), func(o *cond) bool { return o == c })
+	for _, part := range c.parts {
+		var best *path
+		least := math.Inf(1)
+		for _, ix := range append([]*store.Index{nil}, t.Indexes...) {
+			if ix != nil && (ix.State != store.IndexPublic || ix.Invisible) {
+				continue
+			}
+			q := e.pathOn(ix, n, slices.Concat(part, others), bound)
+			if q.eqCols == 0 && len(q.limits) == 0 || !slices.ContainsFunc(part, func(c *cond) bool { _, used := q.used[c]; return used }) {
+				continue
+			}
+			if cost, _ := e.readCost(n, q); cost < least {
+				best, least = q, cost
+			}
+		}
+		if best == nil {
+			return nil
+		}
+		best.among = true
+		p.any = append(p.any, best)
+		p.deps |= best.deps
+	}
+	if !slices.ContainsFunc(p.any, func(q *path) bool { return q.index != p.any[0].index }) && c.either != nil && c.col.src == n {
+		return nil // one read of several ranges does it
+	}
+	return p
 }
 
 // single reports whether p has one value for each column of a unique key.
@@ -873,7 +994,7 @@ func (p *path) ofNull() bool {
 }
 
 // searches tells whether p is not simply one along a key.
-func (p *path) searches() bool { return p.search != nil || p.area != nil }
+func (p *path) searches() bool { return p.search != nil || p.area != nil || p.any != nil }
 
 // ways returns the best way to read source n once and, if there is one, the best
 // to look its rows up for each row of the sources in bound.
