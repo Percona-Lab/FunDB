@@ -256,6 +256,9 @@ type Txn struct {
 	Account *Usage
 	// Pace, if not nil, is called after rows were read, and may take its time.
 	Pace func()
+	// Now is the time of the statement, for versioned tables. If it is NULL, that is the
+	// one of the first change.
+	Now Value
 	// Session identifies whose transaction it is, for LockWaits.
 	Session uint64
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -259,6 +260,7 @@ func (t *Txn) newTableID(def *Table) error {
 	if err != nil {
 		return err
 	}
+	def.indexPast()
 	if def.Counting = Counted; def.Sequence != nil {
 		def.Counting = NotCounted
 	}
@@ -538,6 +540,8 @@ func (t *Txn) change(cur *Table, ch *Change) error {
 			t.clearIndex(cur, ix)
 		}
 	}
+	ch.Def.indexPast()
+	t.clearPast(cur, ch.Def)
 	return nil
 }
 
@@ -572,6 +576,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 		}
 		rows = append(rows, row)
 	}
+	if err := def.allApart(rows); err != nil {
+		return err
+	}
 	used := map[string]bool{}
 	largest := uint64(0)
 	if slices.ContainsFunc(def.FullText, func(ix *Index) bool { return ix.Vector != nil }) {
@@ -605,6 +612,11 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			if ix.built() {
 				def.entries(ix, row, t.set)
 			}
+		}
+	}
+	if cur.past != nil && def.past != nil {
+		if err := t.rewritePast(cur.past, def.past, ch, size); err != nil {
+			return err
 		}
 	}
 	if err := t.moveCounters(cur, def, largest); err != nil {
@@ -765,6 +777,10 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			ix.ID = max(ix.ID, branchIndexes) // the instance may add one with the same id
 		}
 		def.NextIndexID = ix.ID + 1
+		if def.Versioning != nil && !ix.built() {
+			ix.Past = def.NextIndexID
+			def.NextIndexID++
+		}
 		added := ix
 		if ix.built() {
 			def.FullText = append(def.FullText, &added)
@@ -848,6 +864,11 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 				if next != nil {
 					r.Begin = next
 				}
+				past := tab.past != nil && bytes.HasPrefix(next, tab.past.rowPrefix)
+				if past { // after the current rows
+					tab, r.End = tab.past, prefixRange(tab.past.rowPrefix).End
+					ix = tab.Indexes[slices.IndexFunc(tab.Indexes, func(x *Index) bool { return x.ID == ix.Past })]
+				}
 				// Not a snapshot read: a concurrent write to these rows must
 				// make one of the two transactions retry.
 				it := t.tr.GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
@@ -878,7 +899,7 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 						b.putVector(tab, ix, nil, row)
 						size += len(row[ix.Columns[0]].S)
 					} else if k, v, unique := tab.indexEntry(ix, row); unique {
-						checks = append(checks, b.check(ix, k))
+						checks = append(checks, b.checkRow(tab, ix, k, row))
 						rows = append(rows, row)
 					} else {
 						b.putIndex(k, v)
@@ -889,8 +910,18 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 						break
 					}
 				}
+				if done && !past && tab.past != nil && ix.Past != 0 {
+					last, done = prefixRange(tab.past.rowPrefix).Begin.FDBKey(), false
+				}
 				for i, c := range checks {
 					pk := packValues(nil, rows[i], tab.PrimaryKey)
+					if c.over != nil {
+						if err := b.apart(c.over, tab.RowKey(rows[i])); err != nil {
+							return err
+						}
+						b.putIndex(c.key, pk)
+						continue
+					}
 					stored, seen := b.overlay[string(c.key)]
 					if !seen {
 						if stored, err = c.val.Get(); err != nil {
@@ -941,6 +972,9 @@ func (d *DB) dropIndex(schema, name string, tableID int64, index string) error {
 		def.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), same)
 		def.FullText = slices.DeleteFunc(slices.Clone(def.FullText), same)
 		t.clearIndex(def, ix)
+		if ix.Past != 0 {
+			t.clearIndex(def, &Index{ID: ix.Past, Epoch: ix.Epoch})
+		}
 		t.clear(d.ks.indexBeat(def.ID, ix.ID))
 		t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before, New: def.Bound(schema, name)})
 		return nil

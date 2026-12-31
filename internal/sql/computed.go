@@ -289,6 +289,8 @@ func (d *design) checkReferences() error {
 			}
 			o := d.columns[at]
 			switch {
+			case o.RowTime != "": // known only when the row is stored
+				return unsupported("an expression with a ROW START or ROW END column in the definition of a table")
 			case c.Hidden && o.AutoInc:
 				for _, ix := range d.indexes {
 					if slices.Contains(ix.columns, c) {
@@ -333,6 +335,9 @@ func (d *design) checkReferences() error {
 			if c == nil {
 				continue
 			}
+			if c.RowTime != "" {
+				return unsupported("an expression with a ROW START or ROW END column in the definition of a table")
+			}
 			if c.AutoInc {
 				return mysql.NewError(3818, "Check constraint '"+k.Name+"' cannot refer to an auto-increment column.")
 			}
@@ -347,7 +352,7 @@ func (d *design) checkReferences() error {
 }
 
 func (d *design) hasCheck(name string) bool {
-	return slices.ContainsFunc(d.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) })
+	return slices.ContainsFunc(d.checks, func(c *store.Check) bool { return !c.Period && strings.EqualFold(c.Name, name) })
 }
 
 // orderChecks puts the constraints in the order in which the statement has them,

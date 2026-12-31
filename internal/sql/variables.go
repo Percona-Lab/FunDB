@@ -653,6 +653,12 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 		name == defaultDistance && !strings.EqualFold(val.String(), "euclidean") && !strings.EqualFold(val.String(), "cosine") {
 		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
 	}
+	if name == alterHistory || name == asOfSetting {
+		var err error
+		if val, err = s.versioningSetting(name, val); err != nil {
+			return err
+		}
+	}
 	if name == loadCommit {
 		if _, err := s.loadPartsOf(val.String()); err != nil {
 			return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())

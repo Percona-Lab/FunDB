@@ -657,7 +657,10 @@ func (s *scope) loadPlan(l *loading, pl *insertPlan) error {
 			return err
 		}
 		if c := t.Columns[pl.cols[i]]; c.Generated != "" {
-			return givenGenerated(c, t)
+			if err := s.session.generatedGiven(c, t); err != nil {
+				return err
+			}
+			continue
 		}
 		set := loadSet{at: i}
 		if d, isDefault := a.Expr.(*ast.DefaultExpr); !isDefault || d.Name != nil {

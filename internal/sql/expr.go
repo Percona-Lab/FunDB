@@ -159,8 +159,10 @@ type planner struct {
 	args      []store.Value  // the parameters' values, for estimates
 	blind     bool           // do without statistics
 	stats     map[*store.Table]*store.Statistics
-	deferJoin bool // the next SELECT gets more conditions, see block.pending
-	existence bool // the next SELECT only has to tell whether there are rows
+	deferJoin bool       // the next SELECT gets more conditions, see block.pending
+	times     *timeRange // of FOR SYSTEM_TIME, for the tables of a view or subquery
+	present   bool       // the statement changes something: system_versioning_asof does not apply
+	existence bool       // the next SELECT only has to tell whether there are rows
 	// origin collects what the column names of a view's query stand for.
 	origin map[*ast.ColumnName]sourceColumn
 	blocks map[*ast.SelectStmt]*block // the plans of its parts

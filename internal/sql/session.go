@@ -769,7 +769,11 @@ func (s *Session) currentLevel() string {
 }
 
 func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
-	return &execution{session: s, tx: tx, args: args, now: s.now(), locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
+	now := s.now()
+	if tx != nil {
+		tx.Now = store.DatetimeValue(now.UTC(), 6)
+	}
+	return &execution{session: s, tx: tx, args: args, now: now, locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
 }
 
 // runDML runs a statement in tx. It starts with the catalog of earlier

@@ -52,7 +52,7 @@ func (t *Table) logged() *logged {
 	}
 	l := &logged{}
 	for i, c := range t.Columns {
-		if !c.Hidden {
+		if !c.Hidden && !c.Implicit {
 			l.columns = append(l.columns, i)
 			c = c.InMySQL()
 			l.as = append(l.as, c)

@@ -150,7 +150,7 @@ func (t *Txn) Inner(fn func() error) error {
 func (b *Batch) Flush() {
 	b.tx.keep = true
 	b.Apply()
-	b.size, b.weight, b.overlay, b.ends = 0, 0, map[string][]byte{}, nil
+	b.size, b.weight, b.overlay, b.ends, b.periods = 0, 0, map[string][]byte{}, nil, nil
 }
 
 // Renew moves the transaction to a newer read version for a new statement, as

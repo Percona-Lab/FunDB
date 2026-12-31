@@ -16,6 +16,7 @@ type alteration struct {
 	*design
 	session  *Session
 	old      *store.Table
+	adds     bool                         // ADD SYSTEM VERSIONING
 	rewrite  bool                         // stored rows do not fit the new definition
 	keys     []keyDef                     // indexes to add
 	optional map[*ast.AlterTableSpec]bool // with IF [NOT] EXISTS
@@ -30,9 +31,10 @@ type alteration struct {
 	// which keep their places in keys. added tells which those are.
 	replaced map[string]*store.Column
 	added    map[string]bool
-	start    uint64 // of the ids for old rows, less one
-	text     string // of the statement
-	zeroDate error  // for old rows, which cannot get a value for a new column
+	start    uint64            // of the ids for old rows, less one
+	text     string            // of the statement
+	periods  []*ast.Constraint // to add
+	zeroDate error             // for old rows, which cannot get a value for a new column
 }
 
 // dropsConstraint tells DROP CONSTRAINT, for any kind, from DROP CHECK, which are
@@ -48,6 +50,9 @@ func (a *alteration) dropsForeign(spec *ast.AlterTableSpec) bool {
 
 // dropConstraint is DROP CONSTRAINT, for a key or a check.
 func (a *alteration) dropConstraint(name string) error {
+	if a.period != nil && strings.EqualFold(a.period.check.Name, name) {
+		return mysql.NewError(erPeriodDrop, "Can't DROP CONSTRAINT `"+name+"`. Use DROP PERIOD `"+a.period.name+"` for this")
+	}
 	var found []*ast.AlterTableSpec
 	add := func(kind ast.AlterTableType) {
 		found = append(found, &ast.AlterTableSpec{Tp: kind, Name: name, Constraint: &ast.Constraint{Name: name}})
@@ -131,6 +136,22 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		a := &alteration{design: s.designOf(t), session: s, old: t, catalog: c, text: x.OriginalText(), optional: marked}
 		settings.apply(a.design)
 		a.start = max(settings.autoStart, 1) - 1
+		versions := settings.versioning
+		versions.altered, a.adds = true, versions.add
+		if err := a.versionedAlter(specs, &versions); err != nil {
+			return nil, err
+		}
+		if versions.add && t.Versioning != nil {
+			return nil, mysql.NewError(erVersAlready, "Table `"+t.Name+"` is already system-versioned")
+		}
+		if temporary && versions.add {
+			return nil, noVersions("CREATE TEMPORARY TABLE")
+		}
+		if versions.drop {
+			if err := a.dropVersioning(specs); err != nil {
+				return nil, err
+			}
+		}
 		if settings.convert {
 			for _, c := range a.columns {
 				if (c.Type.IsText() && !c.Binary || c.Type.IsList()) && c.Collation != a.collation {
@@ -162,6 +183,16 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			if err := a.apply(spec); err != nil {
 				return nil, err
 			}
+		}
+		if err := a.setPeriods(a.periods, &versions); err != nil {
+			return nil, err
+		}
+		if a.period != nil && a.period.check.Name == "" {
+			a.rewrite = true // checks the rows
+		}
+		a.addPeriodCheck()
+		if err := a.finishVersioning(&versions); err != nil {
+			return nil, err
 		}
 		if len(a.dropped) > 0 && !slices.ContainsFunc(a.columns, func(c *store.Column) bool { return !c.Hidden }) {
 			return nil, mysql.NewDefaultError(mysql.ER_CANT_REMOVE_ALL_FIELDS)
@@ -296,6 +327,13 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 	unknown := func(name string) error {
 		return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, name, a.old.Name)
 	}
+	if k := spec.Constraint; k != nil && strings.HasPrefix(k.Name, versionMark) {
+		if spec.Tp == ast.AlterTableAddConstraint {
+			a.periods = append(a.periods, k)
+			return nil
+		}
+		return a.dropPeriodOf(k)
+	}
 	if a.optional[spec] {
 		if why := a.skips(spec); why != nil {
 			a.notes = append(a.notes, why)
@@ -319,7 +357,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			if old := a.replaced[strings.ToLower(c.Name)]; old != nil {
 				a.replace(old, c)
 			}
-			if m := a.session.modes; c.Type.IsTime() && c.NotNull && c.Default == nil && c.DefaultExpr == "" && !c.DefaultNow && c.Generated == "" && m.strict && m.noZeroDate {
+			if m := a.session.modes; c.Type.IsTime() && c.NotNull && c.Default == nil && c.DefaultExpr == "" && !c.DefaultNow && c.Generated == "" && c.RowTime == "" && m.strict && m.noZeroDate {
 				text := "datetime value: '0000-00-00 00:00:00'"
 				if c.Type == store.DateType {
 					text = "date value: '0000-00-00'"
@@ -377,12 +415,15 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		return a.addKey(spec.Constraint)
 	case ast.AlterTableDropColumn:
 		c := a.find(spec.OldColumnName.Name.O)
-		if c == nil {
+		if c == nil || c.Implicit {
 			if spec.IfExists {
 				a.notes = append(a.notes, missing(spec.OldColumnName.Name.O))
 				return nil
 			}
 			return missing(spec.OldColumnName.Name.O)
+		}
+		if p := a.period; p != nil && (c == p.start || c == p.end) {
+			return mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, c.Name, "CHECK")
 		}
 		if own, kid := a.usedBy(c); own != nil {
 			return mysql.NewError(1828, "Cannot drop column '"+c.Name+"': needed in a foreign key constraint '"+own.Name+"'")
@@ -438,17 +479,28 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		if a.isGenerated(c) {
 			return generatedKeyFixed()
 		}
-		if c == nil {
+		if c == nil || c.Implicit {
 			if spec.IfExists {
 				a.notes = append(a.notes, unknown(name))
 				return nil
 			}
 			return unknown(name)
 		}
-		return a.modify(c, col, spec.Position)
+		was := *c
+		if err := a.modify(c, col, spec.Position); err != nil {
+			return err
+		}
+		if now := a.find(col.Name.Name.O); now != nil && was.RowTime != "" && now.RowTime == "" && a.versioning != nil {
+			return mysql.NewError(4130, "Can not change system versioning field `"+was.Name+"`")
+		} else if now != nil && now.RowTime != "" && was.RowTime == now.RowTime {
+			return mysql.NewError(4134, "Duplicate ROW "+strings.ToUpper(now.RowTime)+" column `"+now.Name+"`")
+		} else if now != nil && now.Unversioned && a.old.Versioning == nil && a.versioning == nil && !a.adds {
+			return notVersioned(a.old.Name)
+		}
+		return nil
 	case ast.AlterTableRenameColumn:
 		c := a.find(spec.OldColumnName.Name.O)
-		if c == nil {
+		if c == nil || c.Implicit {
 			return unknown(spec.OldColumnName.Name.O)
 		}
 		if a.isGenerated(c) {
@@ -736,6 +788,9 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 	}
 	x := a.session.execution(nil, nil)
+	past := *program // for past rows: they keep what was valid once
+	past.checks = nil
+	_, end := a.old.RowTimes()
 	from := make([]int, len(def.Columns)) // positions in the old row
 	added := make(store.Row, len(def.Columns))
 	for i, c := range def.Columns {
@@ -787,6 +842,9 @@ func (a *alteration) finish() (*store.Change, error) {
 				largest = max(largest, id.N)
 			}
 			a.largest = largest
+		}
+		if end >= 0 && old[end] != store.EndOfTime {
+			return row, past.finish(x, row, number, false)
 		}
 		return row, program.finish(x, row, number, false)
 	}}, nil

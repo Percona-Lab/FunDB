@@ -243,10 +243,14 @@ func (v *Value) UnmarshalJSON(b []byte) error {
 // InMySQL returns c as a server without these types can have it: as text.
 func (c *Column) InMySQL() *Column {
 	size, isAddress := map[ColumnType]int{UUIDType: 36, Inet6Type: 39, Inet4Type: 15}[c.Type]
+	own := *c
+	if c.RowTime != "" { // later than a TIMESTAMP of MySQL can be
+		own.Type, own.RowTime = DatetimeType, ""
+		return &own
+	}
 	if !isAddress {
 		return c
 	}
-	own := *c
 	own.Type, own.Length = Varchar, size
 	if c.Type == UUIDType {
 		own.Type = Char

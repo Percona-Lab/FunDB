@@ -33,6 +33,12 @@ type path struct {
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
 	t := b.sources[n].table
 	p := &path{index: ix, columns: t.KeyColumns(ix), total: true}
+	fixed := len(p.columns) // how many of the columns can be used
+	if t.IsPast() {
+		if fixed--; ix != nil && t.PresentIndex(ix).Unique {
+			fixed = len(ix.Columns) // the current rows have no others there
+		}
+	}
 	if ix != nil && ix.Unique {
 		// Only entries with a NULL contain the primary key.
 		p.columns = ix.Columns
@@ -48,6 +54,9 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 			return false
 		}
 		for i, c := range k.cols {
+			if at := slices.Index(p.columns, c); at >= fixed {
+				return false
+			}
 			for _, v := range k.vals {
 				col := t.Columns[c]
 				if col.Type.IsText() && v[i].kind != store.String && v[i].kind != store.Null &&
@@ -134,7 +143,7 @@ func (p *path) finish(src *source, n int, locking bool) {
 	if p.index == nil || locking {
 		return
 	}
-	p.keyOnly = true
+	p.keyOnly = !src.table.IsPast()
 	for c, used := range src.used {
 		if used && (src.table.Columns[c].Type.IsText() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
 			p.keyOnly = false
@@ -262,6 +271,17 @@ const maxPrefixes = 20000
 // ranges evaluates the path's conditions. full is false if some could not be
 // expressed, in which case the ranges cover more rows than the path promises.
 func (p *path) ranges(e *env, t *store.Table) (out []fdb.KeyRange, points [][]store.Value, full bool, err error) {
+	if t.IsPast() { // the current rows and then the past ones
+		now, main := *p, t.Main()
+		now.index = t.PresentIndex(p.index)
+		if out, _, full, err = now.ranges(e, main); err != nil {
+			return nil, nil, false, err
+		}
+		for _, r := range slices.Clone(out) {
+			out = append(out, main.PastRange(now.index, r))
+		}
+		return out, nil, full, nil
+	}
 	prefixes := [][]store.Value{nil}
 	full = true
 	done := 0

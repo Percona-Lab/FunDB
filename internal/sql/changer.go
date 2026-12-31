@@ -24,6 +24,8 @@ type changer struct {
 	size    int // of b, as of the last look
 	// found are the parents of rows that the statement has inserted, by foreign key.
 	found []map[string]bool
+	// portion is set if only a part of the period of each row changes.
+	portion *runningPortion
 }
 
 // maxFound is how many parents a statement remembers.
@@ -136,6 +138,9 @@ func (c *changer) update(old, row store.Row) error {
 func (c *changer) delete(row store.Row) error {
 	if !c.active {
 		c.b.Delete(c.t, row)
+		if err := c.portion.leave(c, row); err != nil {
+			return err
+		}
 		return c.full()
 	}
 	if err := c.fire("BEFORE", "DELETE", row, nil); err != nil {
@@ -146,6 +151,9 @@ func (c *changer) delete(row store.Row) error {
 	}
 	c.b.Delete(c.t, row)
 	c.b.Flush()
+	if err := c.portion.leave(c, row); err != nil {
+		return err
+	}
 	return c.fire("AFTER", "DELETE", row, nil)
 }
 
@@ -361,7 +369,7 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 // still replace them.
 func checkNulls(t *store.Table, row store.Row, set []bool) error {
 	for i, c := range t.Columns {
-		if row[i].IsNull() && c.NotNull && c.Generated == "" {
+		if row[i].IsNull() && c.NotNull && c.Generated == "" && c.RowTime == "" {
 			if set == nil || set[i] {
 				return mysql.NewDefaultError(mysql.ER_BAD_NULL_ERROR, c.Name)
 			}

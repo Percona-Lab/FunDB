@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,9 +37,10 @@ type Statistics struct {
 	distinct sync.Map // column -> float64
 	size     int64    // FoundationDB's estimate in bytes
 	taken    time.Time
-	checked  atomic.Int64 // when it was last compared with the table, Unix ms
-	changes  atomic.Int64 // rows that this server has changed since
-	stale    atomic.Bool  // there is a newer one
+	checked  atomic.Int64  // when it was last compared with the table, Unix ms
+	changes  atomic.Int64  // rows that this server has changed since
+	stale    atomic.Bool   // there is a newer one
+	of       []*Statistics // the parts, for past and current rows together
 }
 
 const (
@@ -77,7 +79,9 @@ func shorten(row Row) {
 }
 
 // Stale reports whether plans made with s should be made again.
-func (s *Statistics) Stale() bool { return s.stale.Load() }
+func (s *Statistics) Stale() bool {
+	return s.stale.Load() || slices.ContainsFunc(s.of, (*Statistics).Stale)
+}
 
 // Distinct estimates how many different values column c has.
 func (s *Statistics) Distinct(t *Table, c int) float64 {
@@ -139,6 +143,7 @@ func DistinctOf[T comparable](sample []T, rows float64) float64 {
 type statisticsEntry struct {
 	mu      sync.Mutex // held while a sample is taken
 	current atomic.Pointer[Statistics]
+	both    atomic.Pointer[Statistics] // see withPast
 }
 
 func (d *DB) statisticsOf(id int64) *statisticsEntry {
@@ -154,7 +159,47 @@ func (d *DB) Statistics(t *Table) *Statistics {
 	if t.Temporary || t.ID == 0 {
 		return nil
 	}
-	e := d.statisticsOf(t.ID)
+	if t.main != nil {
+		return d.withPast(t)
+	}
+	return d.statisticsFrom(d.statisticsOf(t.ID), t)
+}
+
+// withPast returns statistics of the current and past rows of a table together.
+func (d *DB) withPast(p *Table) *Statistics {
+	now, then := d.Statistics(p.main), d.statisticsFrom(d.statisticsOf(-p.ID), p)
+	if now == nil || then == nil {
+		return nil
+	}
+	both := d.statisticsOf(-p.ID)
+	if s := both.both.Load(); s != nil && s.of[0] == now && s.of[1] == then {
+		return s
+	}
+	s := &Statistics{Rows: now.Rows + then.Rows, Sample: slices.Concat(now.Sample, then.Sample), Indexes: map[int64][]float64{},
+		splits: map[int64][]fdb.Key{}, size: now.size + then.size, of: []*Statistics{now, then}}
+	share := then.Rows / max(s.Rows, 1)
+	s.RowBytes = now.RowBytes*(1-share) + then.RowBytes*share
+	s.TextBytes = now.TextBytes*(1-share) + then.TextBytes*share
+	larger := func(a, b []float64) []float64 {
+		out := slices.Clone(b)
+		for i := range min(len(a), len(b)) {
+			out[i] = max(a[i], b[i])
+		}
+		return out
+	}
+	s.Primary = larger(now.Primary, then.Primary)
+	s.splits[0] = slices.Concat(now.splits[0], then.splits[0])
+	slices.SortFunc(s.splits[0], func(a, b fdb.Key) int { return bytes.Compare(a, b) })
+	for _, ix := range p.main.Indexes {
+		s.Indexes[ix.Past] = larger(now.Indexes[ix.ID], then.Indexes[ix.Past])
+		s.splits[ix.Past] = slices.Concat(now.splits[ix.ID], then.splits[ix.Past])
+		slices.SortFunc(s.splits[ix.Past], func(a, b fdb.Key) int { return bytes.Compare(a, b) })
+	}
+	both.both.Store(s)
+	return s
+}
+
+func (d *DB) statisticsFrom(e *statisticsEntry, t *Table) *Statistics {
 	s := e.current.Load()
 	if s == nil || float64(s.changes.Load()) > 200+s.Rows/2 {
 		return e.take(d, t, s)

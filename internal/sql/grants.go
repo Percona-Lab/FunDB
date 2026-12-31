@@ -149,6 +149,12 @@ func (p *spParser) grantLevel(g *grantSpec) {
 		g.schema, g.name = p.qualified()
 	}
 	bad := func() { p.fail(mysql.NewDefaultError(mysql.ER_ILLEGAL_GRANT_FOR_TABLE)) }
+	if g.level == 's' || g.level == 't' {
+		n := len(g.dynamic)
+		if g.dynamic = slices.DeleteFunc(g.dynamic, func(d string) bool { return d == "DELETE_HISTORY" }); len(g.dynamic) < n {
+			g.static |= store.DeleteHistory
+		}
+	}
 	if len(g.dynamic) > 0 && g.level != 'g' {
 		p.failWith(erPrivilegeLevel, "Illegal privilege level specified for "+strings.Join(g.dynamic, ","))
 	}
@@ -157,11 +163,11 @@ func (p *spParser) grantLevel(g *grantSpec) {
 		if len(g.columns) > 0 {
 			bad()
 		}
-		if g.level == 's' && g.static&^(store.SchemaPrivileges|store.GrantOption) != 0 {
+		if g.level == 's' && g.static&^(store.SchemaPrivileges|store.GrantOption|store.DeleteHistory) != 0 {
 			p.fail(mysql.NewDefaultError(mysql.ER_WRONG_USAGE, "DB GRANT", "GLOBAL PRIVILEGES"))
 		}
 	case 't':
-		if g.static&^(store.TablePrivileges|store.GrantOption) != 0 {
+		if g.static&^(store.TablePrivileges|store.GrantOption|store.DeleteHistory) != 0 {
 			bad()
 		}
 	case 'r':
@@ -470,6 +476,9 @@ func (s *Session) noteError(level string, err error) {
 
 func (g *grantSpec) remove(x *store.Account) error {
 	n := x.Name
+	if g.all && (g.level == 's' || g.level == 't') {
+		g.static |= store.DeleteHistory
+	}
 	switch g.level {
 	case 'g':
 		x.Global &^= g.static
@@ -629,7 +638,7 @@ func (s *Session) grantTexts(to *store.Account, parts []*store.Account) (out []s
 			text := names(t.All, store.TablePrivileges)
 			if len(t.Columns) > 0 && text != "ALL PRIVILEGES" {
 				var list []string
-				for _, p := range store.TablePrivileges.Each() {
+				for _, p := range (store.TablePrivileges | store.DeleteHistory).Each() {
 					if t.All&p != 0 {
 						list = append(list, p.String())
 					} else if columns := columnsWith(t.Columns, p); columns != nil {

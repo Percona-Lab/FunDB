@@ -537,18 +537,27 @@ func (s *Session) columnExtra(c *store.Column) string {
 	if c.UpdateNow {
 		extra = append(extra, "on update "+s.nowText(c))
 	}
+	if c.RowTime != "" {
+		extra = append(extra, "STORED GENERATED")
+	}
 	if c.Generated != "" {
 		extra = append(extra, map[bool]string{true: "STORED GENERATED", false: "VIRTUAL GENERATED"}[c.Stored])
 	}
 	if c.Invisible {
 		extra = append(extra, "INVISIBLE")
 	}
+	if c.Unversioned {
+		extra = append(extra, "WITHOUT SYSTEM VERSIONING")
+	}
+	if s.maria() {
+		return strings.Join(extra, ", ")
+	}
 	return strings.Join(extra, " ")
 }
 
 // columnKey tells how column i is indexed, as SHOW COLUMNS does.
 func columnKey(t *store.Table, i int) string {
-	if t.InPrimaryKey(i) {
+	if _, end := t.RowTimes(); t.InPrimaryKey(i) || i == end && t.Versioning != nil && !t.Versioning.Implicit && !t.Columns[t.PrimaryKey[0]].Hidden {
 		return "PRI"
 	}
 	key := ""
@@ -559,7 +568,7 @@ func columnKey(t *store.Table, i int) string {
 		if ix.Name == "PRIMARY" {
 			return "PRI"
 		}
-		if ix.Unique && len(ix.Columns) == 1 {
+		if ix.Unique && len(withRowEnd(t, ix.Columns, true)) == 1 {
 			return "UNI"
 		}
 		key = "MUL"
@@ -578,7 +587,7 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listi
 	var rows []store.Row
 	allowed := a.columnPrivileges(t)
 	for i, c := range t.Columns {
-		if c.Hidden || x.Column != nil && !strings.EqualFold(x.Column.Name.O, c.Name) {
+		if c.Hidden || c.Implicit || x.Column != nil && !strings.EqualFold(x.Column.Name.O, c.Name) {
 			continue
 		}
 		null, key := yesNo(!c.NotNull), columnKey(t, i)
@@ -601,12 +610,12 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listi
 // indexParts lists the columns of all keys of a table.
 func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int, c *store.Column, prefix any)) {
 	if t.View == nil && !t.Columns[t.PrimaryKey[0]].Hidden {
-		for i, c := range t.PrimaryKey {
+		for i, c := range withRowEnd(t, t.PrimaryKey, true) {
 			emit("BTREE", &store.Index{Name: "PRIMARY", Unique: true}, i+1, t.Columns[c], nil)
 		}
 	}
 	for _, ix := range t.Indexes {
-		for i, c := range ix.Columns {
+		for i, c := range withRowEnd(t, ix.Columns, ix.Unique) {
 			var prefix any
 			if n := ix.Prefix(i); n > 0 {
 				prefix = n
@@ -783,7 +792,9 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			rows, err := status.rows(x, used[3:])
 			for i := range rows {
 				kind := "BASE TABLE"
-				if tables[i].View != nil {
+				if tables[i].Versioning != nil {
+					kind = "SYSTEM VERSIONED"
+				} else if tables[i].View != nil {
 					kind = "VIEW"
 				} else if tables[i].Sequence != nil {
 					kind = "SEQUENCE"
@@ -795,8 +806,16 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return l, nil
 	case "COLUMNS":
 		var rows []store.Row
+		var more []any
 		maria := s.session.maria()
+		names := "GENERATION_EXPRESSION"
+		if maria {
+			names = "IS_GENERATED GENERATION_EXPRESSION IS_SYSTEM_TIME_PERIOD_START IS_SYSTEM_TIME_PERIOD_END"
+		}
 		generated := func(c *store.Column) any {
+			if c.RowTime != "" {
+				return "ROW " + strings.ToUpper(c.RowTime)
+			}
 			if c.Generated == "" && maria {
 				return nil
 			}
@@ -805,17 +824,22 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		for _, t := range s.session.tablesShown(c) {
 			position, allowed := 0, s.access.columnPrivileges(t)
 			for i, col := range t.Columns {
-				if col.Hidden {
+				if col.Hidden || col.Implicit {
 					continue
 				}
 				position++
-				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.quotedDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
-					s.session.shownType(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment, generated(col))...))
+				if maria {
+					more = []any{map[bool]string{true: "ALWAYS", false: "NEVER"}[col.Generated != "" || col.RowTime != ""], generated(col), yesNo(col.RowTime == store.RowStart), yesNo(col.RowTime == store.RowEnd)}
+				} else {
+					more = []any{generated(col)}
+				}
+				rows = append(rows, listed(append(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.quotedDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
+					s.session.shownType(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment), more...)...))
 			}
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
 			"CHARACTER_MAXIMUM_LENGTH# CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME "+
-			"COLLATION_NAME COLUMN_TYPE COLUMN_KEY EXTRA PRIVILEGES COLUMN_COMMENT GENERATION_EXPRESSION", rows), nil
+			"COLLATION_NAME COLUMN_TYPE COLUMN_KEY EXTRA PRIVILEGES COLUMN_COMMENT "+names, rows), nil
 	case "STATISTICS":
 		var rows []store.Row
 		tables := map[string]*store.Table{}
@@ -949,6 +973,11 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		}
 		return fixed("CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# "+
 			"POSITION_IN_UNIQUE_CONSTRAINT# REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME", columns)
+	case "PERIODS", "KEY_PERIOD_USAGE":
+		if !s.session.maria() {
+			return nil
+		}
+		return fixed(periodInformation(s.session, name, c, catalog))
 	case "REFERENTIAL_CONSTRAINTS":
 		return fixed(emptyInformation[name], s.session.referentialConstraints(c, catalog))
 	case "TRIGGERS":

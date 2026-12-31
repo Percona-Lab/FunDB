@@ -258,13 +258,13 @@ func (d *design) foreignPrefix() string {
 func forMySQL(t *store.Table) *store.Table {
 	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
 	lacking := func(c *store.Column) bool {
-		return c.Exact || c.Type.IsAddress() || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
+		return c.Exact || c.Type.IsAddress() || c.RowTime != "" || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
 	}
-	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, lacking) {
+	if t.Period == nil && len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, lacking) {
 		return t
 	}
 	out := *t
-	out.Checks, out.ForeignKeys = nil, nil
+	out.Checks, out.ForeignKeys, out.Versioning, out.Period, out.KeyPeriod = nil, nil, nil, nil, false
 	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
 	out.Columns = slices.Clone(t.Columns)
 	var gone []int // hidden columns for indexes that MySQL cannot have
@@ -273,6 +273,7 @@ func forMySQL(t *store.Table) *store.Table {
 			continue
 		}
 		own := *c.InMySQL()
+		own.Hidden = own.Hidden || c.Implicit
 		if c.Exact {
 			own.Default = nil // rows in the log have all values
 		}
@@ -296,7 +297,7 @@ func forMySQL(t *store.Table) *store.Table {
 		own := *k
 		if n, isNumbered := strings.CutPrefix(k.Name, constraintPrefix); isNumbered {
 			own.Name = t.Name + "_chk_" + n
-		} else if k.Column != "" {
+		} else if k.Column != "" || k.Period {
 			own.Name = t.Name + "_chk_" + k.Name
 		}
 		out.Checks = append(out.Checks, &own)

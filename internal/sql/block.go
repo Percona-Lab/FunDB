@@ -121,6 +121,7 @@ type sourceColumn struct {
 type source struct {
 	alias, schema string
 	table         *store.Table // nil: derived
+	times         *timeRange   // of FOR SYSTEM_TIME
 	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
@@ -219,8 +220,13 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	if schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
-	if len(n.PartitionNames) > 0 || n.TableSample != nil || n.AsOf != nil {
+	if len(n.PartitionNames) > 0 || n.TableSample != nil {
 		return nil, unsupported("table modifiers")
+	}
+	if n.AsOf != nil {
+		if _, err := timesOf(n.AsOf.TsExpr); err != nil {
+			return nil, err
+		}
 	}
 	catalog := p.catalog
 	if p.session != nil && p.session.filling == n {
@@ -1096,7 +1102,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 	if p.search != nil {
 		return b.ordersBySearch(p), false
 	}
-	if p.lists {
+	if p.lists || b.sources[src].table.IsPast() {
 		return false, false
 	}
 	isFixed := func(c int) bool { return slices.Contains(p.columns[:p.eqCols], c) }
@@ -1128,7 +1134,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.search != nil || p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if p.search != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

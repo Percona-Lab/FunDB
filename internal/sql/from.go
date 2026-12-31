@@ -19,6 +19,7 @@ type place struct{ src, col int }
 // operand is a table or join in FROM.
 type operand struct {
 	conds []*cond // of its inner joins
+	times []*cond // of FOR SYSTEM_TIME
 	fixed bool    // the sources must be joined in the order of block.order
 	cols  []place // what * stands for, and where names without a table are found
 	low   int     // its first source
@@ -32,7 +33,7 @@ func (s *scope) from(n ast.ResultSetNode) (conds []*cond, fixed bool, err error)
 		return nil, false, err
 	}
 	s.visible, s.low = op.cols, 0
-	return op.conds, op.fixed, nil
+	return append(op.conds, op.times...), op.fixed, nil
 }
 
 // tables counts the tables that n joins.
@@ -68,6 +69,13 @@ func (s *scope) operand(n ast.ResultSetNode) (*operand, error) {
 		op := &operand{low: len(b.sources)}
 		if err := s.addSource(x); err != nil {
 			return nil, err
+		}
+		if src := b.sources[op.low]; src.times != nil {
+			times, err := s.readPast(src, src.table, src.times)
+			if err != nil {
+				return nil, err
+			}
+			op.times = times
 		}
 		for c := range b.sources[op.low].cols {
 			op.cols = append(op.cols, place{op.low, c})
@@ -127,7 +135,16 @@ func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 	if err != nil {
 		return nil, err
 	}
-	op := &operand{conds: append(left.conds, right.conds...), fixed: left.fixed || right.fixed || x.StraightJoin, low: left.low}
+	conds, times := append(left.conds, right.conds...), []*cond(nil)
+	switch x.Tp {
+	case ast.LeftJoin:
+		conds, times = append(conds, left.times...), right.times
+	case ast.RightJoin:
+		conds, times = append(conds, right.times...), left.times
+	default:
+		conds = append(append(conds, left.times...), right.times...)
+	}
+	op := &operand{conds: conds, fixed: left.fixed || right.fixed || x.StraightJoin, low: left.low}
 	var on []*cond
 	op.cols = append(slices.Clone(left.cols), right.cols...)
 	s.visible, s.low = op.cols, op.low
@@ -159,7 +176,7 @@ func (s *scope) joinOperands(x *ast.Join) (*operand, error) {
 		op.conds = append(op.conds, on...)
 		return op, nil
 	}
-	optional.left, optional.on = true, on
+	optional.left, optional.on = true, append(on, times...)
 	return op, nil
 }
 
@@ -200,14 +217,14 @@ func (s *scope) using(x *ast.Join, op *operand, left, right []place) (on []*cond
 	taken := map[place]bool{}
 	for _, l := range left {
 		n := name(l)
-		if b.sources[l.src].cols[l.col].hidden || len(x.Using) > 0 && !wanted[n] {
+		if b.sources[l.src].cols[l.col].hidden || len(x.Using) > 0 && !wanted[n] || x.NaturalJoin && b.sources[l.src].cols[l.col].invisible {
 			continue
 		}
 		i, err := find(right, n)
 		if err != nil {
 			return nil, err
 		}
-		if i < 0 {
+		if i < 0 || x.NaturalJoin && b.sources[right[i].src].cols[right[i].col].invisible {
 			continue
 		}
 		if _, err = find(left, n); err != nil {
@@ -300,7 +317,7 @@ func (s *scope) nested(n ast.ResultSetNode) (*operand, error) {
 		}
 	}
 	b.planner = s.planner
-	b.pending = func(more []*cond) { b.join(append(inner.conds, more...), inner.fixed) }
+	b.pending = func(more []*cond) { b.join(append(append(inner.conds, inner.times...), more...), inner.fixed) }
 	op := &operand{low: len(s.block.sources)}
 	for _, p := range inner.cols {
 		op.cols = append(op.cols, place{op.low, at[p]})
@@ -360,12 +377,32 @@ var changeRights = map[string]store.Privilege{"INSERT": store.Insert, "UPDATE": 
 
 var settingTable = regexp.MustCompile("^(global|session)_(status|variables)$")
 
-func (s *scope) addSource(n *ast.TableSource) error {
-	src := &source{alias: n.AsName.O}
+func (s *scope) addSource(n *ast.TableSource) (err error) {
+	alias, times, err := aliasTimes(n.AsName.O)
+	if err != nil {
+		return err
+	}
+	src := &source{alias: alias}
+	if x, isTable := n.Source.(*ast.TableName); isTable && x.AsOf != nil {
+		if times, err = timesOf(x.AsOf.TsExpr); err != nil {
+			return err
+		}
+	}
+	if times != nil {
+		defer func(before *timeRange) {
+			if s.times = before; err == nil && !times.used && src.table == nil {
+				err = notVersioned(src.alias)
+			}
+		}(s.times)
+		s.times = times
+	}
 	switch x := n.Source.(type) {
 	case *ast.TableName:
 		src.alias = cmp.Or(src.alias, x.Name.O)
 		if c := s.cte(x); c != nil {
+			if times != nil {
+				return s.addPastCTE(src, c)
+			}
 			return s.addCTE(src, c)
 		}
 		if schema := cmp.Or(x.Schema.O, s.schema); strings.EqualFold(schema, "information_schema") {
@@ -465,6 +502,9 @@ func (s *scope) addSource(n *ast.TableSource) error {
 		src.table = t
 		src.cols = tableColumns(t)
 		src.protect(g)
+		if src.times, err = s.wantsPast(t, times, src.alias); err != nil {
+			return err
+		}
 	case *ast.SelectStmt, *ast.SetOprStmt:
 		if doc, spec, ok := jsonTableCall(x); ok {
 			if err := s.jsonTable(src, x.(*ast.SelectStmt), doc, spec); err != nil {

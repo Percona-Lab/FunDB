@@ -243,6 +243,9 @@ func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 
 // Scan starts reading a range of tab, or of its index ix, in key order.
 func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
+	if tab.main != nil && !tab.holds(ix, r.Begin.FDBKey()) {
+		tab, ix = tab.main, tab.main.presentIndex(ix)
+	}
 	t.use(tab)
 	rows := &Rows{table: tab, index: ix, opts: o, tx: t, r: r}
 	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
@@ -457,6 +460,15 @@ type Batch struct {
 	// tells whether one is taken.
 	Later bool
 	later []laterCheck
+
+	// For versioned tables: the time of the statement, when rows ended that it has changed,
+	// by their keys, and which tables have no past rows.
+	now   Value
+	ended map[string]Value
+	fresh map[*Table]bool
+
+	// periods are the entries added to keys WITHOUT OVERLAPS, by the columns before the period.
+	periods map[string][]fdb.Key
 }
 
 type laterCheck struct {
@@ -565,6 +577,7 @@ type uniqueCheck struct {
 	index *Index // nil: primary key
 	key   fdb.Key
 	val   fdb.FutureByteSlice
+	over  *overlap // instead of val for a key WITHOUT OVERLAPS
 }
 
 // duplicate returns the error for a key that exists. It waits first for whoever is
@@ -593,7 +606,15 @@ func (b *Batch) stored(tab *Table, c uniqueCheck, row Row) error {
 func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 	b.tx.relyOn(&span{begin: k, noted: true})
 	b.tx.countRequests(1)
-	return uniqueCheck{ix, k, b.tx.tr.Get(k)}
+	return uniqueCheck{index: ix, key: k, val: b.tx.tr.Get(k)}
+}
+
+// checkRow starts to look whether row can have the key k of ix.
+func (b *Batch) checkRow(tab *Table, ix *Index, k fdb.Key, row Row) uniqueCheck {
+	if tab.noOverlaps(ix) {
+		return uniqueCheck{index: ix, key: k, over: b.searchOverlap(tab, ix, row)}
+	}
+	return b.check(ix, k)
 }
 
 // Insert adds rows, failing on the first duplicate key.
@@ -610,22 +631,40 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 	// very many rows, the last ones would otherwise be too old when it is their turn.
 	const ahead = 1000
 	checks := make([][]uniqueCheck, min(len(rows), ahead))
+	var lasts []lastRead
+	if tab.past != nil {
+		lasts = make([]lastRead, len(checks))
+	}
 	sent := 0
 	for i, row := range rows {
 		for ; sent < len(rows) && sent < i+ahead; sent++ {
-			list := append(checks[sent%ahead][:0], b.check(nil, keys[sent]))
+			list := append(checks[sent%ahead][:0], b.checkRow(tab, nil, keys[sent], rows[sent]))
 			for _, ix := range tab.Indexes {
 				if k, _, unique := tab.indexEntry(ix, rows[sent]); unique {
-					list = append(list, b.check(ix, k))
+					list = append(list, b.checkRow(tab, ix, k, rows[sent]))
 				}
 			}
 			checks[sent%ahead] = list
+			if lasts != nil && rows[sent][tab.start].IsNull() {
+				lasts[sent%ahead] = b.lastEnded(tab, keys[sent])
+			}
 		}
 		for _, c := range checks[i%ahead] {
+			if c.over != nil {
+				if err := b.apart(c.over, nil); err != nil {
+					return err
+				}
+				continue
+			}
 			if dup, err := b.taken(c.key, c.val); err != nil {
 				return err
 			} else if dup {
 				return b.duplicate(tab, c, row)
+			}
+		}
+		if lasts != nil {
+			if err := b.beginNew(tab, row, lasts[i%ahead]); err != nil {
+				return err
 			}
 		}
 		b.add(tab, keys[i], row)
@@ -634,7 +673,16 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 }
 
 // InsertNew adds a row for which Conflicts has just found nothing.
-func (b *Batch) InsertNew(tab *Table, row Row) { b.add(tab, tab.RowKey(row), row) }
+func (b *Batch) InsertNew(tab *Table, row Row) error {
+	k := tab.RowKey(row)
+	if tab.past != nil {
+		if err := b.beginNew(tab, row, b.lastEnded(tab, k)); err != nil {
+			return err
+		}
+	}
+	b.add(tab, k, row)
+	return nil
+}
 
 func (b *Batch) add(tab *Table, k fdb.Key, row Row) {
 	b.putRow(tab, k, nil, row)
@@ -658,6 +706,9 @@ func (b *Batch) putIndex(k fdb.Key, v []byte) {
 // Update replaces old by row.
 func (b *Batch) Update(tab *Table, old, row Row) error {
 	unused := func(ix *Index, k fdb.Key) error {
+		if tab.noOverlaps(ix) {
+			return b.apart(b.searchOverlap(tab, ix, row), tab.RowKey(old))
+		}
 		c := b.check(ix, k)
 		if _, own := b.overlay[string(k)]; !own && b.Later {
 			b.later = append(b.later, laterCheck{c, tab, row})
@@ -670,6 +721,11 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		return err
 	}
 	ok, nk := tab.RowKey(old), tab.RowKey(row)
+	if tab.past != nil {
+		if err := b.renewVersion(tab, old, row, nk, !bytes.Equal(ok, nk)); err != nil {
+			return err
+		}
+	}
 	if bytes.Equal(ok, nk) {
 		b.putRow(tab, ok, old, row)
 	} else {
@@ -704,6 +760,14 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 
 // Delete removes a row and its index entries.
 func (b *Batch) Delete(tab *Table, row Row) {
+	if tab.past != nil {
+		b.end(tab, row)
+	}
+	b.remove(tab, row)
+}
+
+// remove is Delete without a trace among the past rows.
+func (b *Batch) remove(tab *Table, row Row) {
 	b.putRow(tab, tab.RowKey(row), row, nil)
 	for _, ix := range tab.Indexes {
 		k, _, _ := tab.indexEntry(ix, row)
@@ -762,6 +826,9 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 	}
 	keys := []fdb.Key{tab.RowKey(row)}
 	for _, ix := range tab.Indexes {
+		if tab.noOverlaps(ix) {
+			continue
+		}
 		if k, _, unique := tab.indexEntry(ix, row); unique {
 			pk, err := read(k)
 			if err != nil {
@@ -770,6 +837,15 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 			if pk != nil {
 				keys = append(keys, appendKey(tab.rowPrefix, pk...))
 			}
+		}
+	}
+	for _, ix := range tab.periodKeys(row) {
+		found, err := b.owners(b.searchOverlap(tab, ix, row), math.MaxInt, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, pk := range found {
+			keys = append(keys, appendKey(tab.rowPrefix, pk...))
 		}
 	}
 	for i, k := range keys {
@@ -808,6 +884,11 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 
 // Duplicate returns the error for row, which cannot be stored because of old.
 func (t *Table) Duplicate(old, row Row) error {
+	for _, ix := range t.periodKeys(row) {
+		if t.overlapping(ix, old, row) {
+			return t.duplicate(ix, row)
+		}
+	}
 	if !bytes.Equal(t.RowKey(old), t.RowKey(row)) {
 		for _, ix := range t.Indexes {
 			if k, _, unique := t.indexEntry(ix, row); unique {
@@ -881,6 +962,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		want := map[string][]byte{}
 		var all []Row // for VECTOR indexes
+		began := map[string]Value{}
 		scan := tx.Scan(tab, nil, tab.ScanRange(nil, nil, nil, nil), ScanOptions{})
 		for {
 			r, err := scan.Next()
@@ -891,6 +973,9 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 				break
 			}
 			rows++
+			if tab.past != nil {
+				began[string(tab.RowKey(r))] = r[tab.start]
+			}
 			for _, ix := range tab.everyIndex() {
 				if ix.Vector != nil {
 					all = append(all, r)
@@ -902,6 +987,15 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		if bad, err = tx.checkCount(tab, rows); err != nil {
 			return err
 		}
+		wrong, err := tx.checkVersions(tab, want, began)
+		if err != nil {
+			return err
+		}
+		bad = append(bad, wrong...)
+		if wrong, err = tx.checkPeriods(tab); err != nil {
+			return err
+		}
+		bad = append(bad, wrong...)
 		kvs, err := tx.tr.Snapshot().GetRange(prefixRange(d.ks.indexes(tab.ID)),
 			fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 		if err != nil {
@@ -931,7 +1025,7 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		for _, kv := range kvs {
 			p, _ := partOf(kv.Key[len(d.ks.key()):])
-			if others[p.index] || d.IsBranch() && !slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
+			if others[p.index] || d.IsBranch() && !slices.Contains(tab.pastParts(), p.index) && !slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
 				continue
 			}
 			v, ok := want[string(kv.Key)]

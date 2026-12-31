@@ -220,6 +220,9 @@ func (c *Catalog) has(table, index int64) bool {
 						c.parts[[2]int64{t.ID, ix.ID}] = true
 					}
 				}
+				for _, id := range t.pastParts() {
+					c.parts[[2]int64{t.ID, id}] = true
+				}
 			}
 		}
 	})
@@ -249,6 +252,9 @@ func (t *Txn) unaltered(tab *Table) error {
 	if tab.Temporary || tab.Schema == "" {
 		return nil
 	}
+	if tab.main != nil {
+		tab = tab.main
+	}
 	t.snapMu.Lock()
 	defer t.snapMu.Unlock()
 	if t.snapCatalog == nil {
@@ -270,7 +276,7 @@ func (t *Txn) unaltered(tab *Table) error {
 
 // essence is the definition without what does not matter to those who read the table.
 func (t *Table) essence() []byte {
-	b, err := json.Marshal(&Table{ID: t.ID, Columns: t.Columns, PrimaryKey: t.PrimaryKey, Indexes: t.Indexes, FullText: t.FullText, View: t.View, Sequence: t.Sequence})
+	b, err := json.Marshal(&Table{ID: t.ID, Columns: t.Columns, PrimaryKey: t.PrimaryKey, Indexes: t.Indexes, FullText: t.FullText, View: t.View, Sequence: t.Sequence, Versioning: t.Versioning})
 	if err != nil {
 		return nil
 	}
