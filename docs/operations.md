@@ -13,6 +13,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Options](#options-of-fundb) ·
 [Settings](#settings-with-an-effect) ·
 [Sizing](#sizing-and-tuning) ·
+[Small servers](#small-servers) ·
 [High availability](#high-availability) ·
 [Changing the cluster](#changing-the-cluster) ·
 [Long transactions](#long-transactions) ·
@@ -165,7 +166,7 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-require-secure-transport` | off | refuse clients that use neither TLS nor the socket (error 3159). The same as `SET GLOBAL require_secure_transport = ON`, but it lasts |
 | `-cluster-file` | `$FDB_CLUSTER_FILE`, `./fdb.cluster`, `/etc/foundationdb/fdb.cluster` | how to find FoundationDB |
 | `-keyspace` | `fundb` | name that separates several independent FunDB databases in one cluster |
-| `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
+| `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less, or what FoundationDB leaves on the same machine | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
 | `-transaction-memory` | half of `-memory` | bytes that the changes of one transaction may need |
 | `-fdb-client-threads` | 1 | network threads of FoundationDB's client. More than one need the next option |
 | `-fdb-client-library` | | path of `libfdb_c.so`, which is loaded once per thread |
@@ -268,7 +269,7 @@ threads also carry the reads of large queries. If one of `fundb`'s threads uses 
   allows 64,000. This concerns proxies above all.
 * If many clients connect at the same moment, as after a restart, raise `net.core.somaxconn` and `net.ipv4.tcp_max_syn_backlog` to 16384.
 
-**Memory.** Reduce `-memory` if FunDB shares the machine with FoundationDB, whose processes take up to 8 GB each and 4 GB as a rule. [What counts and what happens at the limit](#memory).
+**Memory.** If FunDB shares the machine with FoundationDB, whose processes take 4 GB each as a rule and up to 8, it takes only what they leave. With less than about 8 GB in total, FoundationDB needs [other settings](#small-servers). [What counts and what happens at the limit](#memory).
 
 **Cores.** Large queries use all cores of one FunDB server. For long queries, one large server is better than several small ones; for many
 small transactions, several servers work as well.
@@ -292,6 +293,66 @@ their numbers with `configure logs=N commit_proxies=N grv_proxies=N`. Logs shoul
 rows that everyone updates serialize the transactions. Indexes that a query can use are more important than in MySQL, because there is no buffer pool in the server
 and queries have 5 seconds. Drop those that nobody uses: each is one more write per row.
 
+### Small servers
+
+FunDB and FoundationDB run together on a machine with **1 GB of memory and one core**, if FoundationDB gets other settings than its defaults. These are for 4 GB or more for each `fdbserver`: on a machine with 2 GB and 2 cores, the system
+ended FoundationDB three times in one of our tests, because it had no memory left. No data was lost, but everything waited.
+
+`fundb-setup single` and the container image choose the settings [when they are installed](#installing). `fundb-setup show` prints them for any machine:
+
+```bash
+fundb-setup show                          # for this one
+fundb-setup show -memory 2048 -cores 2    # MiB
+fundb-setup write -force                  # after the machine has changed; keeps a copy of the old file
+systemctl restart fundb                   # it takes what FoundationDB leaves
+```
+
+`fdbmonitor` notices the new file and restarts the processes.
+
+**What differs from the defaults**, for one process of FoundationDB that does everything:
+
+| Setting | Default | 1 GB | 2 GB | 4 GB, 2 cores | Is |
+|---|---:|---:|---:|---:|---|
+| `memory` | 8 GiB | 540 MiB | 1164 MiB | 2412 MiB | where `fdbserver` ends itself, to be started again by `fdbmonitor`. It should never get there |
+| `cache-memory` | 2 GiB | 67 MiB | 205 MiB | 530 MiB | cache for data that was read |
+| `knob_target_bytes_per_storage_server` and ten more | 1 GB | 146 MB | 446 MB | default | how much of what was written may be in memory, because it is not in the data files yet. When it gets near that, FoundationDB slows down the writers |
+| FunDB's memory, without an option | 60% of the machine | 300 MB | 650 MB | 1.3 GB | what the others leave, see [Memory](#memory) |
+| processes | | 1 | 1 | 1 | with 4 cores and 4 GB it is one for data and one for the log, which wrote about a third more in our test; with 2 cores that was no gain |
+
+The system keeps 128 MB and a sixteenth of the machine. The other ten settings follow from the queue; `fundb-setup show` prints them all. They are FoundationDB's internal ones, tested with exactly the version that belongs to FunDB, so write the file again after an upgrade.
+The storage engine is `ssd-redwood-1` as everywhere: `ssd-2` was slower and took more memory. A swap file is no replacement for these settings; we have tested without any.
+
+**What to expect.** The container image on 12/31/2026 with one container for both programs, limited to these cores and this memory, no swap. sysbench ran outside, with 4 tables of 250,000 rows, 16 connections (32 for writes and inserts), 20 seconds each.
+Data was on a disk in memory, so real disks can be slower; the last column had one that did 3,000 operations and 125 MB per second. Other tests ran on the same machine, so take the numbers as a rough guide.
+
+| | 1 core, 1 GB | 1 core, 2 GB | 2 cores, 2 GB | 2 cores, 4 GB | 1 core, 1 GB, slow disk |
+|---|---:|---:|---:|---:|---:|
+| loading the tables, 1 million rows with an index each | 108 s | 49 s | 34 s | 30 s | 107 s |
+| point selects per second | 6,300 | 5,900 | 9,300 | 9,200 | 3,100 |
+| `oltp_read_only`, queries per second | 6,000 | 7,000 | 11,900 | 11,700 | 3,000 |
+| `oltp_read_write`, queries per second | 4,700 | 5,300 | 9,600 | 8,700 | 2,600 |
+| `oltp_write_only`, queries per second | 5,600 | 6,200 | 11,500 | 10,700 | 3,500 |
+| inserts per second | 3,600 | 3,200 | 5,100 | 5,100 | 1,700 |
+| `LOAD DATA`, 1.5 million rows, 230 MB, one index | 150 s | 73 s | 56 s | 55 s | 153 s |
+| ready after a restart, or after `kill -9` | 3 s | 3 s | 3 s | 3 s | 3 s |
+
+In each of them, nothing was ended by the system. On the machines with 2 and 4 GB and the one with the slow disk, 90 seconds of writes by 32 connections together with a `LOAD DATA` of 1.5 million rows, sorting, grouping, joining and dumps followed, all at once, then a restart, and a `kill -9` of everything: all loaded rows were there. The highest use of memory was 0.64 GB of 1 GB, 1.2 to 1.5 GB of 2 GB, and 1.8 GB of 4 GB; the rest is for the system.
+
+**Where the limits are:**
+
+* **Large queries.** With 1 GB, FunDB has about 300 MB. Sorting 250,000 rows of 60 bytes failed with error 3170 in one of two runs, while grouping and joining tables of this size worked. New connections may get error 1041 for a moment then. The server goes on.
+* **Loading much.** FoundationDB keeps each change in memory for 5 seconds, at about 1 kB for each row and each index entry, whatever its size. So a queue of 100 MB lets through about 20,000 rows and index entries per second in the long run, and one of 300 MB nearly as much as the default did here.
+  Use `LOAD DATA ... COMMIT EVERY`, and expect statements beside it to wait longer.
+* **The 5 seconds** of FoundationDB for a query are reached earlier with less CPU. While everything ran at once, a dump of 1.5 million rows failed most of the time.
+* **Disk.** FoundationDB took about 3 GB when about 0.5 GB of rows and index entries were loaded, as it keeps old pages for a while, and its logs take up to 100 MB for each process. It stops writing when less than 5% of the disk is free. Have at least 10 GB.
+
+**Too small** is a machine with less than about 750 MB, and `fundb-setup` says so: the queue would be so short that writing nearly stops. If you see any of the following, give the machine more memory, or move FunDB or FoundationDB to another one:
+
+* `Out of memory` in the kernel's log, or `exited` in the log of `fdbmonitor` (`journalctl -u foundationdb`);
+* the warning `FoundationDB's processes may need more memory than this machine has for them` in FunDB's log at the start: they run with the defaults, or with settings for a larger machine;
+* `fdbcli --exec status` reports `storage_server_write_queue_size` as what limits the performance, while the CPU has little to do: writing waits for the short queue.
+
+`status` always warns that 4 GB per process are recommended. With these settings you can ignore that.
 ## High availability
 
 **FunDB servers** are interchangeable. Put a TCP proxy such as HAProxy in front of them, or give the application a list of addresses. When a
@@ -388,7 +449,7 @@ The bytes are an estimate by FoundationDB, and come on top of the size of the da
 
 ## Memory
 
-A server has a limit for its memory. If you do not set `-memory`, it is 60% of what the machine or the container has, or 80% of what is available when the server starts if that is less. The log says at the start what it is, and so does `SELECT @@fundb_memory`.
+A server has a limit for its memory. If you do not set `-memory`, it is 60% of what the machine or the container has, or 80% of what is available when the server starts if that is less. If FoundationDB's processes run on the same machine, it is at most what they may need according to their settings and what the system needs leave, but at least a fifth of the machine; a warning in the log says when that does not fit. The log says at the start what it is, and so does `SELECT @@fundb_memory`.
 **When memory gets short, single statements or transactions fail, not the server.**
 
 What counts is the whole process, with FoundationDB's client and other libraries. It consists of:

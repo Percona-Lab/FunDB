@@ -1221,7 +1221,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | An export with `FORMAT PARQUET` or to S3 has files of up to 10,000 parts, which is several TB | S3 |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
-| A server uses 60% of the machine's memory | `-memory`. Sorting and grouping have no files to spill to |
+| A server uses 60% of the machine's memory, or what FoundationDB leaves on the same machine | `-memory`. Sorting and grouping have no files to spill to |
 
 A server has a [limit for its memory](#memory). A statement that needs more fails with an error instead of ending the server.
 

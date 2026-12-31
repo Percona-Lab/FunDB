@@ -238,13 +238,18 @@ func (g *Settings) neediest(running bool) (found *Session, bytes int64) {
 func (w *memoryGuard) run() {
 	var told time.Time
 	var took time.Duration
+	ended := false
 	for {
-		// To collect garbage must not become the main work.
-		time.Sleep(2 * took)
-		select {
-		case <-w.look:
-		case <-time.After(guardEvery + 2*took):
+		// To collect garbage must not become the main work. But when a statement has just been ended,
+		// clients are refused until this has looked again, and on a single core that took seconds.
+		if !ended {
+			time.Sleep(2 * took)
+			select {
+			case <-w.look:
+			case <-time.After(guardEvery + 2*took):
+			}
 		}
+		ended = false
 		w.mu.Lock()
 		var one *Settings
 		for g := range w.of {
@@ -286,6 +291,7 @@ func (w *memoryGuard) run() {
 			time.Sleep(guardEvery / 10)
 		}
 		memory.Trim()
+		ended = true
 	}
 }
 

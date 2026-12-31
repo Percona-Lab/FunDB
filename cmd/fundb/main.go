@@ -25,6 +25,7 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/memory"
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
+	"github.com/Percona-Lab/FunDB/internal/sizing"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -56,7 +57,7 @@ func run() error {
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
-	limit := flag.Int64("memory", 0, "bytes of memory that the server may use; a statement fails before the server needs more (default: 60% of the machine's or container's memory, or 80% of what is available at the start if that is less)")
+	limit := flag.Int64("memory", 0, "bytes of memory that the server may use; a statement fails before the server needs more (default: 60% of the machine's or container's memory, or 80% of what is available at the start if that is less, or what FoundationDB leaves if it runs on the same machine)")
 	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL, and for SELECT ... INTO OUTFILE; tenants cannot use it (default none)")
 	spool := flag.String("spool-directory", "", "directory for DuckDB files while INTO OUTFILE ... FORMAT DUCKDB makes them; tenants can only do that if it is given (default: the system's for temporary files)")
 	duckdb := flag.String("duckdb-library", "", "path of libduckdb.so, 1.2 or later, for FORMAT DUCKDB (default: where the system finds it)")
@@ -82,6 +83,14 @@ func run() error {
 	if *limit == 0 {
 		total, available := memory.Machine()
 		*limit = memory.Automatic(total, available)
+		if others, n := sizing.Neighbours(); n > 0 && total > 0 {
+			beside, fits := sizing.Beside(total, others)
+			*limit = min(*limit, beside)
+			slog.Info("FoundationDB is on the same machine", "processes", n, "may need", others)
+			if !fits {
+				slog.Warn("FoundationDB's processes may need more memory than this machine has for them, and the system then ends one; see fundb-setup and \"Small servers\" in docs/operations.md", "may need", others, "machine", total)
+			}
+		}
 		slog.Info("memory limit", "bytes", *limit, "machine", total, "available", available)
 	}
 	memory.Adapt(*limit)

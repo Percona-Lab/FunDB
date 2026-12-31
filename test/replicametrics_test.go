@@ -302,10 +302,15 @@ func TestReplicationMetrics(t *testing.T) {
 	if s := scrape(t, watch, "fundb_replica").state(); s != "replicating" {
 		t.Error("a server that has just reported is", s)
 	}
-	time.Sleep(7 * time.Second)
-	m = scrape(t, watch, "fundb_replica")
-	if m.state() != "unattended" {
-		t.Error("a silent server is", m.state())
+	// Without other commits FoundationDB's versions are up to 2 seconds old, and metrics may be as old as 5.
+	time.Sleep(6 * time.Second)
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(time.Second) {
+		if m = scrape(t, watch, "fundb_replica"); m.state() == "unattended" {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("a silent server is", m.state())
+		}
 	}
 	expect(m, "lag_seconds", none)
 	if at, _ := m.channel("current_until_timestamp_seconds"); time.Since(time.UnixMilli(int64(at*1000))) < 5*time.Second {
