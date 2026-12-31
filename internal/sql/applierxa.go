@@ -121,6 +121,9 @@ func (a *applier) xaPrepared(h *replication.EventHeader, b []byte) error {
 		a.end(h) // an ordinary one
 		return nil
 	}
+	if a.copying != nil {
+		return applyError{errors.New("the source has prepared an XA transaction while its tables were copied, so that nobody can tell whether the copy has it. Drop the tables and copy them again")}
+	}
 	if err := a.r.db.AllowPrepared(); err != nil {
 		return err
 	}

@@ -37,16 +37,20 @@ type applier struct {
 	flavor   string
 	executed mysql.GTIDSet // as the stored position has it
 	file     string
-	number   uint32 // the server_id of FunDB
+	number   uint32                 // the server_id of FunDB
+	copying  *copying               // nil once everything is there
+	sent     store.LogPlace         // how far the source is, as it has said
+	charsets map[[2]string][]string // of the columns, as the log of MariaDB does not have them
 
 	// Of the transaction that is being read.
-	gtid   string     // "" if it has none
-	inside bool       // it has begun
-	branch *store.XID // it is one of XA, and not prepared yet
-	skip   int        // changes that were applied already
-	drop   bool       // sql_replica_skip_counter covers it, or it comes from here
-	missed bool       // something was not applied because of drop
-	own    bool       // it is one of FunDB that the source has replicated
+	gtid   string         // "" if it has none
+	inside bool           // it has begun
+	begun  store.LogPlace // after its first event. Others need not have a position of the log
+	branch *store.XID     // it is one of XA, and not prepared yet
+	skip   int            // changes that were applied already
+	drop   bool           // sql_replica_skip_counter covers it, or it comes from here
+	missed bool           // something was not applied because of drop
+	own    bool           // it is one of FunDB that the source has replicated
 	origin *store.Origin
 	server uint32    // where it was executed first
 	local  time.Time // when the source committed it, by the clock of this server
@@ -79,7 +83,8 @@ type rowEvent struct {
 	before, after []any
 	// without are the columns that before and after lack.
 	withoutBefore, withoutAfter []int
-	keys                        bool // foreign keys have to be followed
+	keys                        bool           // foreign keys have to be followed
+	at                          store.LogPlace // where its transaction begins
 }
 
 const (
@@ -148,6 +153,9 @@ func (a *applier) connect() (*client.Conn, *tls.Config, string, error) {
 
 // follow connects to the source and applies what it sends until something fails.
 func (a *applier) follow() error {
+	if err := a.copyFirst(); err != nil {
+		return err
+	}
 	pos, err := a.r.db.PositionOf(&a.channel)
 	if err != nil {
 		return err
@@ -155,7 +163,7 @@ func (a *applier) follow() error {
 	a.channel.Position = pos
 	a.group, a.ends, a.size, a.tail = nil, nil, 0, 0
 	a.gtid, a.inside, a.seen, a.skip, a.drop, a.missed = "", false, 0, pos.Rows, false, false
-	a.branch = nil
+	a.branch, a.sent, a.charsets = nil, store.LogPlace{}, map[[2]string][]string{}
 	a.file = pos.File
 	a.mu.Lock()
 	a.progress = progress{}
@@ -250,11 +258,17 @@ func (a *applier) follow() error {
 		return err
 	}
 	a.say(func(s *store.ReplicaStatus) {
-		s.Connected, s.State, s.SourceID, s.SourceUUD = true, "Waiting for source to send event", uint32(number), uuid
+		s.Connected, s.State, s.SourceID, s.SourceUUD = true, waitsForEvents, uint32(number), uuid
+		if a.copying != nil {
+			s.State = "Applying what has changed while tables were copied"
+		}
 		s.Error, s.Code, s.ErrorAt = "", 0, 0
 		s.Connects++
 		if a.progress.connected = true; end.reached(known, pos) {
 			a.nothingLeft(time.Now(), true)
+			if a.copying != nil {
+				a.sent = a.copying.state.Until
+			}
 		}
 	})
 	for {
@@ -270,6 +284,9 @@ func (a *applier) follow() error {
 			return a.ctx.Err()
 		case errors.Is(err, context.DeadlineExceeded):
 			if err := a.apply(true); err != nil {
+				return err
+			}
+			if err := a.copied(); err != nil {
 				return err
 			}
 			continue
@@ -292,6 +309,9 @@ func (a *applier) follow() error {
 			if err := a.apply(false); err != nil {
 				return err
 			}
+		}
+		if err := a.copied(); err != nil {
+			return err
 		}
 	}
 }
@@ -325,6 +345,7 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 			}
 		}
 		a.begin()
+		a.begun = store.LogPlace{File: a.file, Pos: h.LogPos}
 		a.server = h.ServerID
 		a.local = a.localTime(h, x)
 		a.arrived(a.local)
@@ -372,14 +393,12 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 		a.end(h)
 	case *replication.QueryEvent:
 		return a.query(h, x)
+	case *replication.HeartbeatEvent:
+		a.silent(store.LogPlace{File: cmp.Or(x.Filename, a.file), Pos: cmp.Or(uint32(x.Offset), h.LogPos)})
 	case *replication.GenericEvent:
 		switch h.EventType {
-		case replication.HEARTBEAT_EVENT, replication.HEARTBEAT_LOG_EVENT_V2, replication.STOP_EVENT, replication.IGNORABLE_EVENT, replication.ROWS_QUERY_EVENT:
-			if len(a.group) == 0 && len(a.ends) == 0 && !a.inside {
-				a.mu.Lock()
-				a.nothingLeft(time.Now(), true)
-				a.mu.Unlock()
-			}
+		case replication.HEARTBEAT_EVENT, replication.HEARTBEAT_LOG_EVENT_V2: // of MariaDB
+			a.silent(store.LogPlace{File: a.file, Pos: h.LogPos})
 		case replication.XA_PREPARE_LOG_EVENT:
 			return a.xaPrepared(h, x.Data)
 		case replication.INTVAR_EVENT, replication.RAND_EVENT, replication.USER_VAR_EVENT:
@@ -387,6 +406,18 @@ func (a *applier) take(e *replication.BinlogEvent) error {
 		}
 	}
 	return nil
+}
+
+// silent notes that the source has sent everything up to a position, also what the replica
+// does not get to see.
+func (a *applier) silent(at store.LogPlace) {
+	if len(a.group) > 0 || len(a.ends) > 0 || a.inside {
+		return
+	}
+	a.sent = at
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.nothingLeft(time.Now(), true)
 }
 
 // begin starts another transaction of the source.
@@ -434,6 +465,7 @@ func (a *applier) rows(e *replication.RowsEvent) error {
 		return nil
 	}
 	add := func(r rowEvent) {
+		r.at = a.begun
 		if a.seen++; a.seen <= a.skip {
 			return // applied before
 		}
@@ -491,6 +523,7 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 	if !a.inside && a.gtid == "" {
 		a.local = a.localTime(h, nil)
 		a.arrived(a.local)
+		a.begun = store.LogPlace{File: a.file, Pos: h.LogPos}
 	}
 	switch strings.ToUpper(text) {
 	case "BEGIN":
@@ -529,7 +562,14 @@ func (a *applier) query(h *replication.EventHeader, e *replication.QueryEvent) e
 		return err
 	}
 	text, follows := rowsFollow.ReplaceAllString(text, ""), rowsFollow.MatchString(text)
-	if a.skip == 0 {
+	known := false
+	if a.copying != nil {
+		var err error
+		if known, err = a.redefined(schema, text, a.begun); err != nil {
+			return err
+		}
+	}
+	if a.skip == 0 && !known {
 		a.session.source = h.ServerID
 		if err := a.define(schema, text, h, e); err != nil {
 			return err
@@ -558,6 +598,7 @@ func (a *applier) define(schema, text string, h *replication.EventHeader, e *rep
 			return err
 		}
 	}
+	clear(a.charsets)
 	s := a.session
 	s.useSchema(schema)
 	s.settings = map[string]store.Value{}
@@ -739,6 +780,9 @@ func (f *tableNames) Enter(n ast.Node) (ast.Node, bool) {
 
 func (f *tableNames) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
+// conflict is the error of FoundationDB for a transaction that has to run again.
+var conflict = fdb.Error{Code: 1020}
+
 // advance stores another position without anything else.
 func (a *applier) advance(to store.ReplicaPosition) error {
 	return a.commit(to, func(*store.Txn) error { return nil })
@@ -773,6 +817,9 @@ func (a *applier) commit(to store.ReplicaPosition, fn func(*store.Txn) error) er
 		}
 		if a.ctx.Err() != nil {
 			return a.ctx.Err()
+		}
+		if errors.Is(err, store.ErrStale) {
+			err = conflict
 		}
 		var fe fdb.Error
 		if !errors.As(err, &fe) {
@@ -931,10 +978,17 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 	if err != nil {
 		return err
 	}
-	log := c.Binlog.On
-	if len(list) == 0 && (len(ends) == 0 || !log) {
+	if len(list) == 0 && (len(ends) == 0 || !c.Binlog.On) {
 		return nil
 	}
+	if a.copying != nil {
+		return a.changeCopied(t, c, list)
+	}
+	return a.changeUsual(t, c, list, ends)
+}
+
+func (a *applier) changeUsual(t *store.Txn, c *store.Catalog, list []rowEvent, ends []groupEnd) (err error) {
+	log := c.Binlog.On
 	x := a.session.execution(t, nil)
 	options := store.ScanOptions{Locking: true}
 	t.Several()
@@ -1031,20 +1085,8 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 					now[s.at(row)] = row
 				}
 			}
-			hidden, ids := s.table.RowIDs()
-			if auto := s.table.AutoIncrement(); hidden < 0 && auto >= 0 && s.table.Columns[auto].Hidden {
-				hidden, ids = auto, s.table
-			}
-			if hidden >= 0 {
-				first, err := a.r.db.AllocateIDs(ids, uint64(len(rows)))
-				if err != nil {
-					return err
-				}
-				for i, row := range rows {
-					if row[hidden], err = assign(s.table.Columns[hidden], store.UintValue(first+uint64(i)), 1); err != nil {
-						return err
-					}
-				}
+			if err := numberRows(a.r.db, s.table, rows); err != nil {
+				return err
 			}
 			if s.past(s.new) {
 				for _, row := range rows {

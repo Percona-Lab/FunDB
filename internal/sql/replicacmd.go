@@ -131,7 +131,7 @@ func (p *spParser) changeSource() *custom {
 		switch name {
 		case "SOURCE_HOST", "SOURCE_USER", "SOURCE_PASSWORD", "SOURCE_LOG_FILE", "SOURCE_SSL_CA", "SOURCE_SSL_CERT", "SOURCE_SSL_KEY",
 			"SOURCE_PORT", "SOURCE_LOG_POS", "SOURCE_CONNECT_RETRY", "SOURCE_DELAY", "SOURCE_HEARTBEAT_PERIOD",
-			"SOURCE_AUTO_POSITION", "SOURCE_SSL", "SOURCE_SSL_VERIFY_SERVER_CERT":
+			"SOURCE_AUTO_POSITION", "SOURCE_SSL", "SOURCE_SSL_VERIFY_SERVER_CERT", "FUNDB_COPY_DATA", "FUNDB_COPY_THREADS":
 			set[name] = v
 		case "SOURCE_RETRY_COUNT", "GET_SOURCE_PUBLIC_KEY", "GET_MASTER_PUBLIC_KEY", "SOURCE_PUBLIC_KEY_PATH", "SOURCE_BIND", "SOURCE_COMPRESSION_ALGORITHMS",
 			"SOURCE_ZSTD_COMPRESSION_LEVEL", "SOURCE_TLS_VERSION", "SOURCE_TLS_CIPHERSUITES", "SOURCE_SSL_CIPHER", "SOURCE_SSL_CRL", "SOURCE_SSL_CRLPATH", "SOURCE_SSL_CAPATH",
@@ -222,6 +222,21 @@ func (s *Session) changeSource(channel string, set map[string]string) error {
 		at, hasPos := set["SOURCE_LOG_POS"]
 		if (hasFile || hasPos) && x.Auto {
 			return nil, mysql.NewError(1776, "Parameters SOURCE_LOG_FILE, SOURCE_LOG_POS, RELAY_LOG_FILE and RELAY_LOG_POS cannot be set when SOURCE_AUTO_POSITION is active.")
+		}
+		if _, copies := set["FUNDB_COPY_DATA"]; copies {
+			if hasFile || hasPos {
+				return nil, mysql.NewError(1210, "Incorrect arguments to FUNDB_COPY_DATA: the copy determines the position itself")
+			}
+			if c.Copy = (store.ReplicaCopy{}); set["FUNDB_COPY_DATA"] != "0" {
+				c.Copy.Phase = store.CopyWanted
+			}
+		} else if hasFile || hasPos {
+			c.Copy = store.ReplicaCopy{}
+		}
+		if set["FUNDB_COPY_THREADS"] != "" {
+			if c.Copy.Threads, err = number("FUNDB_COPY_THREADS", 1000); err != nil {
+				return nil, err
+			}
 		}
 		if moved || hasFile || hasPos {
 			c.Position.File, c.Position.Pos = file, 4
@@ -381,6 +396,7 @@ func (s *Session) resetChannels(name string, named, all bool) error {
 		if strings.Contains(c.Position.GTIDs, ":") {
 			*gtids = joinGTIDs(*gtids, c.Position.GTIDs)
 		}
+		c.Copy = store.ReplicaCopy{}
 		if c.Position = (store.ReplicaPosition{Applied: c.Position.Applied}); all {
 			return nil, nil
 		}

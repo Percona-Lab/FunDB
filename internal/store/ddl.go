@@ -1033,8 +1033,8 @@ func (t *Txn) buildPieces(tab *Table, ix *Index, covered map[string]bool) (out [
 
 func (d *DB) backfillPieces(schema, name string, tableID, indexID int64, pieces []*buildPiece, most int) error {
 	var mu sync.Mutex
-	c := newCrowd(most)
-	return c.run(func(int) (bool, error) {
+	c := NewCrowd(most)
+	return c.Run(func(int) (bool, error) {
 		mu.Lock()
 		for len(pieces) > 0 && pieces[0].done {
 			pieces = pieces[1:]
@@ -1057,7 +1057,7 @@ func (d *DB) backfillPieces(schema, name string, tableID, indexID int64, pieces 
 		p.taken = true
 		mu.Unlock()
 		last, n, err := d.backfillStep(schema, name, tableID, indexID, p, beat)
-		c.did.Add(int64(n))
+		c.Did.Add(int64(n))
 		mu.Lock()
 		defer mu.Unlock()
 		p.taken = false

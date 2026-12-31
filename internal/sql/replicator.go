@@ -229,6 +229,8 @@ func (w *replicaWorker) run() {
 		switch {
 		case w.ctx.Err() != nil:
 			return
+		case errors.Is(err, errCopyAgain):
+			continue
 		case errors.Is(err, store.ErrNotClaimed):
 			slog.Warn("replication channel was taken over", "channel", w.channel.Name)
 			return

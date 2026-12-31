@@ -7,14 +7,17 @@ import (
 	"time"
 )
 
-// A crowd does work in many small steps, with as many workers as make it faster. It
+// A Crowd does work in many small steps, with as many workers as make it faster. It
 // begins with few, and adds more while that pays: half as many again have to give a good
 // part of what they could. So it does not need to know how fast the disks and the
 // network are, and it stops before it only makes others wait.
-type crowd struct {
+type Crowd struct {
 	most int // workers
-	// did counts what has been done, in any unit.
-	did atomic.Int64
+	// Did counts what has been done, in any unit.
+	Did atomic.Int64
+	// Strained tells whether others suffer from the work, so that there should be fewer
+	// workers. It can be nil.
+	Strained func() bool
 
 	target  atomic.Int32
 	mu      sync.Mutex
@@ -31,21 +34,21 @@ const (
 	crowdGain  = 0.4                    // of what more workers could give
 )
 
-// newCrowd returns a crowd of at most so many workers, or as many as the cores may be able
+// NewCrowd returns a crowd of at most so many workers, or as many as the cores may be able
 // to keep busy if that is 0.
-func newCrowd(most int) *crowd {
+func NewCrowd(most int) *Crowd {
 	if most == 0 {
 		most = 4 * runtime.GOMAXPROCS(0)
 	}
-	c := &crowd{most: most}
+	c := &Crowd{most: most}
 	c.idle = sync.NewCond(&c.mu)
 	return c
 }
 
-// run has workers that call step until it returns false, as there is nothing left to begin,
-// or until one of them gets an error. step gets the number of the worker. When run returns,
+// Run has workers that call step until it returns false, as there is nothing left to begin,
+// or until one of them gets an error. step gets the number of the worker. When Run returns,
 // all have ended.
-func (c *crowd) run(step func(worker int) (more bool, err error)) error {
+func (c *Crowd) Run(step func(worker int) (more bool, err error)) error {
 	stop := make(chan struct{})
 	c.raise(min(crowdFirst, c.most), step)
 	go func() {
@@ -65,7 +68,7 @@ func (c *crowd) run(step func(worker int) (more bool, err error)) error {
 }
 
 // raise sets the number of workers. Those that are too many end after their step.
-func (c *crowd) raise(n int, step func(int) (bool, error)) {
+func (c *Crowd) raise(n int, step func(int) (bool, error)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.over || c.err != nil {
@@ -79,7 +82,7 @@ func (c *crowd) raise(n int, step func(int) (bool, error)) {
 	}
 }
 
-func (c *crowd) work(worker int, step func(int) (bool, error)) {
+func (c *Crowd) work(worker int, step func(int) (bool, error)) {
 	for {
 		more, err := step(worker)
 		c.mu.Lock()
@@ -98,16 +101,18 @@ func (c *crowd) work(worker int, step func(int) (bool, error)) {
 	}
 }
 
+func (c *Crowd) strained() bool { return c.Strained != nil && c.Strained() }
+
 // steer looks how much is done in each phase and changes the number of workers.
-func (c *crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)) {
+func (c *Crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)) {
 	rate := func() (float64, bool) {
-		before, begin := c.did.Load(), time.Now()
+		before, begin := c.Did.Load(), time.Now()
 		select {
 		case <-stop:
 			return 0, false
 		case <-tick:
 		}
-		return float64(c.did.Load()-before) / time.Since(begin).Seconds(), true
+		return float64(c.Did.Load()-before) / time.Since(begin).Seconds(), true
 	}
 	if _, ok := rate(); !ok { // the first moments tell nothing
 		return
@@ -127,7 +132,7 @@ func (c *crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)
 			if !ok {
 				return
 			}
-			if after > before*(1+crowdGain*float64(more-n)/float64(n)) {
+			if after > before*(1+crowdGain*float64(more-n)/float64(n)) && !c.strained() {
 				n = more
 				continue
 			}
@@ -136,6 +141,10 @@ func (c *crowd) steer(tick <-chan time.Time, stop <-chan struct{}, set func(int)
 		for range crowdHolds {
 			if _, ok := rate(); !ok {
 				return
+			}
+			if n > 1 && c.strained() {
+				n -= (n + 2) / 3
+				set(n)
 			}
 		}
 	}

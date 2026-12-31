@@ -23,6 +23,7 @@ import (
 //	status    what the server reports every second. If that ends, others claim
 //	          the work
 //	beat      when that was, as a version of FoundationDB, for monitoring
+//	copy      how far the copy of the source's data is, if there is one
 
 // ReplicaSource is where a channel replicates from.
 type ReplicaSource struct {
@@ -111,6 +112,7 @@ type Channel struct {
 	Position ReplicaPosition
 	Claim    ReplicaClaim
 	Status   ReplicaStatus
+	Copy     ReplicaCopy
 }
 
 // ErrNotClaimed tells that another server has taken over a channel.
@@ -123,7 +125,7 @@ func (k keyspace) channel(name string, part int) []byte { return k.key("x", "c",
 func (k keyspace) executed() fdb.Key { return k.key("x", "g") }
 
 func (c *Channel) part(i int) any {
-	return [...]any{&c.Source, &c.Position, &c.Claim, &c.Status}[i]
+	return [...]any{&c.Source, &c.Position, &c.Claim, &c.Status, nil, &c.Copy}[i]
 }
 
 // The parts of a channel.
@@ -133,6 +135,7 @@ const (
 	claimPart
 	statusPart
 	beatPart // the versionstamp of the last report, which needs no clocks that agree
+	copyPart // and, with the name of a table after it, how far that is
 )
 
 // Replication returns all channels and the GTIDs that no channel has.
@@ -158,7 +161,7 @@ func (t *Txn) Replication() (list []*Channel, gtids string, err error) {
 		if len(list) == 0 || list[len(list)-1].Name != name {
 			list = append(list, &Channel{Name: name})
 		}
-		if part > statusPart {
+		if part == beatPart || part > copyPart || len(k) > 3 {
 			continue
 		}
 		if err := json.Unmarshal(kv.Value, list[len(list)-1].part(part)); err != nil {
@@ -193,7 +196,7 @@ func (t *Txn) readPart(c *Channel, part int) (found bool, err error) {
 	return true, json.Unmarshal(b, c.part(part))
 }
 
-// ChangeChannel changes a channel's source and position. fn gets nil if there is
+// ChangeChannel changes a channel's source, position and copy. fn gets nil if there is
 // no such channel, and returns what is to be there, or nil. gtids are those that
 // belong to no channel.
 func (d *DB) ChangeChannel(name string, fn func(c *Channel, gtids *string) (*Channel, error)) error {
@@ -209,11 +212,14 @@ func (d *DB) ChangeChannel(name string, fn func(c *Channel, gtids *string) (*Cha
 		if _, err := t.readPart(c, claimPart); err != nil {
 			return err
 		}
+		if _, err := t.readPart(c, copyPart); err != nil {
+			return err
+		}
 		stored, err := t.tr.Get(d.ks.executed()).Get()
 		if err != nil {
 			return err
 		}
-		version, gtids := c.Source.Version, string(stored)
+		version, gtids, copied := c.Source.Version, string(stored), c.Copy.Phase
 		if !found {
 			c = nil
 		}
@@ -230,6 +236,14 @@ func (d *DB) ChangeChannel(name string, fn func(c *Channel, gtids *string) (*Cha
 		c.Source.Version = version + 1
 		if err := t.putPart(c, sourcePart); err != nil {
 			return err
+		}
+		if c.Copy.Phase != copied { // a new one, or none
+			t.ForgetCopied(name)
+		}
+		if copied != CopyNone || c.Copy.Phase != CopyNone {
+			if err := t.putPart(c, copyPart); err != nil {
+				return err
+			}
 		}
 		return t.putPart(c, positionPart)
 	})

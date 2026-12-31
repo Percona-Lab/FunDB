@@ -111,13 +111,49 @@ func (a *applier) image(c *store.Catalog, t *replication.TableMapEvent) (*rowIma
 	if start, end := table.RowTimes(); table.Past() != nil {
 		m.times = !m.lacks[start] && !m.lacks[end]
 	}
-	for i, id := range t.CollationMap() {
+	known := t.CollationMap()
+	for i, id := range known {
 		if m.texts[i], err = decoderFor(id); err != nil {
 			return nil, err
 		}
 	}
+	if len(known) == 0 && a.flavor == mysql.MariaDBFlavor && slices.ContainsFunc(m.columns, func(at int) bool { return table.Columns[at].Type.IsText() && !table.Columns[at].Binary }) {
+		sets, err := a.charsetsOf(schema, name)
+		if err != nil {
+			return nil, err
+		}
+		for i := range m.texts {
+			if len(sets) == len(m.texts) && encodings[sets[i]] != nil {
+				m.texts[i] = encodings[sets[i]].NewDecoder()
+			}
+		}
+	}
 	m.hasKey = !slices.ContainsFunc(table.PrimaryKey, func(c int) bool { return m.lacks[c] })
 	return m, nil
+}
+
+// charsetsOf asks the source for the character sets of a table's columns, "" for those that
+// have none. MariaDB logs them only with binlog_row_metadata=MINIMAL or FULL.
+func (a *applier) charsetsOf(schema, name string) ([]string, error) {
+	at := [2]string{schema, name}
+	if sets, known := a.charsets[at]; known {
+		return sets, nil
+	}
+	c, _, _, err := a.connect()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	r, err := c.Execute("SELECT COALESCE(CHARACTER_SET_NAME, '') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = " + quoteText(schema) + " AND TABLE_NAME = " + quoteText(name) + " ORDER BY ORDINAL_POSITION")
+	if err != nil {
+		return nil, err
+	}
+	sets := make([]string, r.RowNumber())
+	for i := range sets {
+		sets[i], _ = r.GetString(i, 0)
+	}
+	a.charsets[at] = sets
+	return sets, nil
 }
 
 // missing tells which columns have no value if the source left some out.

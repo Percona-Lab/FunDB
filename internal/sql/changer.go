@@ -28,6 +28,9 @@ type changer struct {
 	set []assignment
 	// portion is set if only a part of the period of each row changes.
 	portion *runningPortion
+	// lenient is set if what foreign keys do is done again, perhaps with rows from another
+	// time. They then refuse nothing. It tells which tables to leave alone.
+	lenient func(*store.Table) bool
 }
 
 // maxFound is how many parents a statement remembers.
@@ -325,6 +328,9 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 	}
 	for _, kid := range c.kids {
 		k := kid.Key
+		if c.lenient != nil && c.lenient(kid.Table) {
+			continue
+		}
 		cols := parentColumns(c.t, k.Parent)
 		key := keyOf(old, cols)
 		if key == nil || row != nil && slices.Equal(key, keyOf(row, cols)) {
@@ -347,12 +353,16 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 			action = k.OnUpdate
 		}
 		if action != "CASCADE" && action != "SET NULL" || row != nil && self {
+			if c.lenient != nil {
+				continue
+			}
 			return violated(mysql.ER_ROW_IS_REFERENCED_2, "delete or update a parent", kid.Table, k)
 		}
 		child, err := c.x.changer(c.b, kid.Table)
 		if err != nil {
 			return err
 		}
+		child.lenient = c.lenient
 		program, err := c.x.session.programFor(kid.Table)
 		if err != nil {
 			return err

@@ -23,9 +23,12 @@ import (
 type Load struct {
 	// Charge is called for each transaction.
 	Charge func(*Txn)
+	// Loose tells that rows were read at different times, so that two can have the same
+	// unique key. All but one of them are then left out.
+	Loose bool
 
 	w      *rewriter
-	crowd  *crowd
+	crowd  *Crowd
 	chunks chan *loadChunk
 	next   []Row
 	size   int
@@ -108,9 +111,9 @@ func (d *DB) BeginLoad(tab *Table, most int, unlogged bool) (*Load, error) {
 	if err != nil || w == nil {
 		return nil, err
 	}
-	l := &Load{w: w, crowd: newCrowd(most), chunks: make(chan *loadChunk), ended: make(chan struct{}), stop: make(chan struct{})}
+	l := &Load{w: w, crowd: NewCrowd(most), chunks: make(chan *loadChunk), ended: make(chan struct{}), stop: make(chan struct{})}
 	go func() {
-		l.err = l.crowd.run(l.work)
+		l.err = l.crowd.Run(l.work)
 		close(l.ended)
 	}()
 	go l.tick()
@@ -161,6 +164,23 @@ func (l *Load) Add(rows []Row) error {
 	return nil
 }
 
+// Put stores rows whose keys come in order, sooner or later. Unlike Add, it can be called by
+// several at once.
+func (l *Load) Put(rows []Row) error {
+	for len(rows) > 0 {
+		n, size := 0, 0
+		for n < len(rows) && size < maxCopy {
+			size += rows[n].textBytes() + 16*len(rows[n])
+			n++
+		}
+		if err := l.hand(&loadChunk{rows[:n:n], size}); err != nil {
+			return err
+		}
+		rows = rows[n:]
+	}
+	return nil
+}
+
 // Held returns how many bytes of rows wait to be stored.
 func (l *Load) Held() int64 { return l.held.Load() + int64(l.size) }
 
@@ -170,6 +190,10 @@ func (l *Load) send() error {
 	}
 	c := &loadChunk{l.next, l.size}
 	l.next, l.size = nil, 0
+	return l.hand(c)
+}
+
+func (l *Load) hand(c *loadChunk) error {
 	select {
 	case l.chunks <- c:
 		return nil
@@ -190,7 +214,7 @@ func (l *Load) work(int) (bool, error) {
 			l.quit() // the others wait for chunks
 			return false, err
 		}
-		l.crowd.did.Add(int64(c.size))
+		l.crowd.Did.Add(int64(c.size))
 		return true, nil
 	case <-l.stop:
 		return false, nil
@@ -360,7 +384,14 @@ func (l *Load) verify() error {
 		if n, err := l.count(ranges); err != nil {
 			return err
 		} else if n != l.rows.Load() {
-			return l.find(i)
+			if l.Loose {
+				err = l.thin(i)
+			} else {
+				err = l.find(i)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -402,8 +433,8 @@ func (l *Load) each(ranges []fdb.KeyRange, fn func(*Txn, []fdb.KeyValue) error) 
 		return err
 	}
 	var mu sync.Mutex
-	c := newCrowd(l.crowd.most)
-	return c.run(func(int) (bool, error) {
+	c := NewCrowd(l.crowd.most)
+	return c.Run(func(int) (bool, error) {
 		mu.Lock()
 		if len(pieces) == 0 {
 			mu.Unlock()
@@ -425,7 +456,7 @@ func (l *Load) each(ranges []fdb.KeyRange, fn func(*Txn, []fdb.KeyValue) error) 
 			}); err != nil {
 				return false, err
 			}
-			c.did.Add(int64(len(kvs)))
+			c.Did.Add(int64(len(kvs)))
 			if len(kvs) < 10*maxBackfill {
 				return true, nil
 			}
@@ -446,13 +477,54 @@ func (l *Load) count(ranges []fdb.KeyRange) (int64, error) {
 // find returns the error for a row whose entry in a unique index belongs to another one.
 func (l *Load) find(index int) error {
 	tab := l.w.new
+	err := l.others(index, func(_ *Txn, _ *Table, row Row) error { return tab.duplicate(tab.Indexes[index], row) })
+	if err == nil {
+		err = fmt.Errorf("index %s has another number of entries than there are rows", tab.Indexes[index].Name)
+	}
+	return err
+}
+
+// thin removes such rows.
+func (l *Load) thin(index int) error {
+	var mu sync.Mutex
+	gone := map[string]bool{} // a transaction can run twice
+	err := l.others(index, func(t *Txn, from *Table, row Row) error {
+		key := from.RowKey(row)
+		mu.Lock()
+		gone[string(key)] = true
+		mu.Unlock()
+		b := t.NewBatch()
+		b.putRow(from, key, row, nil)
+		for _, ix := range from.Indexes {
+			k, own, unique := from.indexEntry(ix, row)
+			if unique { // the entry may be that of another row
+				if v, err := t.tr.Get(k).Get(); err != nil {
+					return err
+				} else if !bytes.Equal(v, own) {
+					continue
+				}
+			}
+			b.put(k, nil)
+		}
+		b.putTexts(from, row, nil)
+		b.Apply()
+		return nil
+	})
+	l.rows.Add(-int64(len(gone)))
+	return err
+}
+
+// others calls fn for the rows whose entry in a unique index belongs to another one.
+func (l *Load) others(index int, fn func(*Txn, *Table, Row) error) error {
+	tab := l.w.new
 	var ranges []fdb.KeyRange
 	for _, p := range tab.inOrder() {
 		ranges = append(ranges, prefixRange(p.rowPrefix))
 	}
-	err := l.each(ranges, func(t *Txn, kvs []fdb.KeyValue) error {
+	return l.each(ranges, func(t *Txn, kvs []fdb.KeyValue) error {
 		view := t.tr.Snapshot()
 		type entry struct {
+			from   *Table
 			row    Row
 			owner  []byte
 			stored fdb.FutureByteSlice
@@ -469,20 +541,18 @@ func (l *Load) find(index int) error {
 				return err
 			}
 			if k, v, unique := from.indexEntry(from.Indexes[index], row); unique {
-				entries = append(entries, entry{row, v, view.Get(k)})
+				entries = append(entries, entry{from, row, v, view.Get(k)})
 			}
 		}
 		for _, e := range entries {
 			if v, err := e.stored.Get(); err != nil {
 				return err
 			} else if !bytes.Equal(v, e.owner) {
-				return tab.duplicate(tab.Indexes[index], e.row)
+				if err := fn(t, e.from, e.row); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
-	if err == nil {
-		err = fmt.Errorf("index %s has another number of entries than there are rows", tab.Indexes[index].Name)
-	}
-	return err
 }
