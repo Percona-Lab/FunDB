@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -928,125 +929,247 @@ func (d *DB) buildIndex(schema, name string, tableID int64, ix *Index, next fdb.
 	return err
 }
 
+// backfill indexes the rows from next on, or all if that is nil, several parts of the table
+// at once.
 func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key) error {
-	limit := maxBackfill
-	for done := false; !done; {
-		var last fdb.Key
-		attempts := 0
+	covered := map[string]bool{}
+	for {
+		var pieces []*buildPiece
+		most := 0
 		err := d.persist(func() error {
-			return d.update(func(t *Txn) error {
-				if attempts++; attempts > 1 {
-					limit = max(limit/2, minBackfill)
-				}
-				c, err := t.Catalog()
+			return d.update(func(t *Txn) (err error) {
+				tab, ix, err := t.building(schema, name, tableID, indexID)
 				if err != nil {
 					return err
 				}
-				tab := c.Table(schema, name)
-				if tab == nil || tab.ID != tableID {
-					return ErrTableChanged
+				if most = 0; ix.Vector != nil { // its groups split while it grows
+					most = 1
 				}
-				all := tab.everyIndex()
-				i := slices.IndexFunc(all, func(x *Index) bool { return x.ID == indexID })
-				if i < 0 {
-					return ErrTableChanged
-				}
-				ix := all[i]
-				tab, r, then := tab.rowsFrom(next)
-				ix = tab.indexOf(ix)
-				past := tab.past != nil && bytes.HasPrefix(next, tab.past.rowPrefix)
-				if past { // after the current rows
-					tab, r = tab.past, prefixRange(tab.past.rowPrefix)
-					r.Begin = next
-					ix = tab.Indexes[slices.IndexFunc(tab.Indexes, func(x *Index) bool { return x.ID == ix.Past })]
-				}
-				// Not a snapshot read: a concurrent write to these rows must
-				// make one of the two transactions retry.
-				it := t.tr.GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
-				b := t.NewBatch()
-				var checks []uniqueCheck
-				var rows []Row
-				n, size := 0, 0
-				last, done = then, then == nil
-				for it.Advance() {
-					kv, err := it.Get()
-					if err != nil {
-						return err
-					}
-					enc, err := tab.complete(t.tr.Snapshot(), kv.Key, kv.Value)
-					if err != nil {
-						return err
-					}
-					row, err := tab.DecodeRow(kv.Key, enc)
-					if err != nil {
-						return err
-					}
-					if ix.Text != nil {
-						for k, v := range tab.textEntries(ix, row) {
-							b.put(fdb.Key(k), v)
-							size += len(k) + len(v)
-						}
-					} else if ix.Vector != nil {
-						b.putVector(tab, ix, nil, row)
-						size += len(row[ix.Columns[0]].S)
-					} else if ix.Spatial != nil {
-						b.putSpatial(tab, ix, nil, row)
-						size += 100
-					} else if k, v, unique := tab.indexEntry(ix, row); unique {
-						checks = append(checks, b.checkRow(tab, ix, k, row))
-						rows = append(rows, row)
-					} else {
-						b.putIndex(k, v)
-					}
-					if n++; n == limit || size > maxCopy {
-						last, done = after(kv.Key), false
-						break
-					}
-				}
-				if done && !past && tab.past != nil && ix.Past != 0 {
-					last, done = prefixRange(tab.past.rowPrefix).Begin.FDBKey(), false
-				}
-				for i, c := range checks {
-					pk := packValues(nil, rows[i], tab.PrimaryKey)
-					if c.over != nil {
-						if err := b.apart(c.over, tab.RowKey(rows[i])); err != nil {
-							return err
-						}
-						b.putIndex(c.key, pk)
-						continue
-					}
-					stored, seen := b.overlay[string(c.key)]
-					if !seen {
-						if stored, err = c.val.Get(); err != nil {
-							return err
-						}
-					}
-					// A writer may have indexed this very row already.
-					if stored != nil && string(stored) != string(pk) {
-						return tab.duplicate(ix, rows[i])
-					}
-					b.putIndex(c.key, pk)
-				}
-				t.use(tab)
-				if err := t.KeepReads(); err != nil {
-					return err
-				}
-				b.Apply()
-				if last != nil {
-					t.set(d.ks.indexBeat(tableID, indexID), newBeat(last))
-				}
-				return nil
+				pieces, err = t.buildPieces(tab, ix, covered)
+				return err
 			})
 		})
 		if err != nil {
 			return err
 		}
-		next = last
-		if attempts == 1 {
-			limit = min(limit*2, maxBackfill)
+		if next != nil { // another server has got that far
+			if i := slices.IndexFunc(pieces, func(p *buildPiece) bool {
+				return bytes.Compare(next, p.next) >= 0 && bytes.Compare(next, p.end) < 0
+			}); i >= 0 {
+				pieces = pieces[i:]
+				pieces[0].next = next
+			}
+			next = nil
+		}
+		if len(pieces) == 0 {
+			return nil
+		}
+		for _, p := range pieces {
+			covered[p.part] = true
+		}
+		// Again, for partitions that were added in the meantime.
+		if err := d.backfillPieces(schema, name, tableID, indexID, pieces, most); err != nil {
+			return err
 		}
 	}
-	return nil
+}
+
+// buildPiece is a part of the rows for an index that is being built.
+type buildPiece struct {
+	part        string // the prefix of its rows
+	next, end   fdb.Key
+	limit       int
+	taken, done bool
+}
+
+// pieceSize is about how many bytes of rows a piece has. It only has to be small enough to
+// keep all workers busy to the end.
+const pieceSize = 8 << 20
+
+// building returns a table and its index that is not complete.
+func (t *Txn) building(schema, name string, tableID, indexID int64) (*Table, *Index, error) {
+	c, err := t.Catalog()
+	if err != nil {
+		return nil, nil, err
+	}
+	tab := c.Table(schema, name)
+	if tab == nil || tab.ID != tableID {
+		return nil, nil, ErrTableChanged
+	}
+	all := tab.everyIndex()
+	i := slices.IndexFunc(all, func(x *Index) bool { return x.ID == indexID })
+	if i < 0 {
+		return nil, nil, ErrTableChanged
+	}
+	return tab, all[i], nil
+}
+
+// buildPieces divides the rows of the parts of a table that are not in covered. Past rows
+// come after the current ones.
+func (t *Txn) buildPieces(tab *Table, ix *Index, covered map[string]bool) (out []*buildPiece, err error) {
+	parts := tab.inOrder()
+	if tab.past != nil && ix.Past != 0 {
+		parts = append(slices.Clone(parts), tab.past)
+	}
+	for _, l := range parts {
+		if covered[string(l.rowPrefix)] {
+			continue
+		}
+		r := prefixRange(l.rowPrefix)
+		points, err := t.tr.Snapshot().GetRangeSplitPoints(r, pieceSize).Get()
+		if err != nil {
+			return nil, err
+		}
+		from, end := r.Begin.FDBKey(), r.End.FDBKey()
+		for _, p := range append(points, end) {
+			if bytes.Compare(p, from) > 0 && bytes.Compare(p, end) <= 0 {
+				out = append(out, &buildPiece{part: string(l.rowPrefix), next: from, end: p, limit: maxBackfill})
+				from = p
+			}
+		}
+	}
+	return out, nil
+}
+
+func (d *DB) backfillPieces(schema, name string, tableID, indexID int64, pieces []*buildPiece, most int) error {
+	var mu sync.Mutex
+	c := newCrowd(most)
+	return c.run(func(int) (bool, error) {
+		mu.Lock()
+		for len(pieces) > 0 && pieces[0].done {
+			pieces = pieces[1:]
+		}
+		var p *buildPiece
+		var beat fdb.Key // all rows before it are done
+		for _, x := range pieces {
+			if beat == nil && !x.done {
+				beat = x.next
+			}
+			if !x.done && !x.taken {
+				p = x
+				break
+			}
+		}
+		if p == nil {
+			mu.Unlock()
+			return false, nil // others finish the rest
+		}
+		p.taken = true
+		mu.Unlock()
+		last, n, err := d.backfillStep(schema, name, tableID, indexID, p, beat)
+		c.did.Add(int64(n))
+		mu.Lock()
+		defer mu.Unlock()
+		p.taken = false
+		if p.next = last; last == nil {
+			p.done = true
+		}
+		return true, err
+	})
+}
+
+// backfillStep indexes some rows of p. It returns where to go on, or nil at the end of p.
+func (d *DB) backfillStep(schema, name string, tableID, indexID int64, p *buildPiece, beat fdb.Key) (last fdb.Key, n int, err error) {
+	attempts := 0
+	err = d.persist(func() error {
+		return d.update(func(t *Txn) error {
+			if attempts++; attempts > 1 {
+				p.limit = max(p.limit/2, minBackfill)
+			}
+			last, n = nil, 0
+			tab, ix, err := t.building(schema, name, tableID, indexID)
+			if err != nil {
+				return err
+			}
+			past := tab.past != nil && bytes.HasPrefix(p.next, tab.past.rowPrefix)
+			if past {
+				tab = tab.past
+				ix = tab.Indexes[slices.IndexFunc(tab.Indexes, func(x *Index) bool { return x.ID == ix.Past })]
+			} else {
+				i := slices.IndexFunc(tab.inOrder(), func(l *Table) bool { return bytes.HasPrefix(p.next, l.rowPrefix) })
+				if i < 0 {
+					return nil // the partition is gone
+				}
+				tab = tab.inOrder()[i]
+				ix = tab.indexOf(ix)
+			}
+			// Not a snapshot read: a concurrent write to these rows must
+			// make one of the two transactions retry.
+			r := fdb.KeyRange{Begin: p.next, End: p.end}
+			it := t.tr.GetRange(r, fdb.RangeOptions{Limit: p.limit, Mode: fdb.StreamingModeWantAll}).Iterator()
+			b := t.NewBatch()
+			var checks []uniqueCheck
+			var rows []Row
+			size := 0
+			for it.Advance() {
+				kv, err := it.Get()
+				if err != nil {
+					return err
+				}
+				enc, err := tab.complete(t.tr.Snapshot(), kv.Key, kv.Value)
+				if err != nil {
+					return err
+				}
+				row, err := tab.DecodeRow(kv.Key, enc)
+				if err != nil {
+					return err
+				}
+				if ix.Text != nil {
+					for k, v := range tab.textEntries(ix, row) {
+						b.put(fdb.Key(k), v)
+						size += len(k) + len(v)
+					}
+				} else if ix.Vector != nil {
+					b.putVector(tab, ix, nil, row)
+					size += len(row[ix.Columns[0]].S)
+				} else if ix.Spatial != nil {
+					b.putSpatial(tab, ix, nil, row)
+					size += 100
+				} else if k, v, unique := tab.indexEntry(ix, row); unique {
+					checks = append(checks, b.checkRow(tab, ix, k, row))
+					rows = append(rows, row)
+				} else {
+					b.putIndex(k, v)
+				}
+				if n++; n == p.limit || size > maxCopy {
+					last = after(kv.Key)
+					break
+				}
+			}
+			for i, c := range checks {
+				pk := packValues(nil, rows[i], tab.PrimaryKey)
+				if c.over != nil {
+					if err := b.apart(c.over, tab.RowKey(rows[i])); err != nil {
+						return err
+					}
+					b.putIndex(c.key, pk)
+					continue
+				}
+				stored, seen := b.overlay[string(c.key)]
+				if !seen {
+					if stored, err = c.val.Get(); err != nil {
+						return err
+					}
+				}
+				// A writer may have indexed this very row already.
+				if stored != nil && string(stored) != string(pk) {
+					return tab.duplicate(ix, rows[i])
+				}
+				b.putIndex(c.key, pk)
+			}
+			t.use(tab)
+			if err := t.KeepReads(); err != nil {
+				return err
+			}
+			b.Apply()
+			t.set(d.ks.indexBeat(tableID, indexID), newBeat(beat))
+			return nil
+		})
+	})
+	if attempts == 1 {
+		p.limit = min(p.limit*2, maxBackfill)
+	}
+	return last, n, err
 }
 
 // DropIndex removes a secondary index.
