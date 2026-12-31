@@ -782,6 +782,7 @@ func (x *clusters) tend() {
 type plan struct {
 	id      int64
 	centres [][]float32 // of the clusters that replace it
+	news    []int64     // their ids, once they are there
 	move    bool        // it is closed already
 	known   map[string]*known
 	err     error
@@ -1050,13 +1051,16 @@ func (x *clusters) replace(plans []*plan) error {
 			}
 			var changed []*cluster
 			for _, p := range part {
+				p.news = nil
 				c := list.find(p.id)
 				if c == nil || c.closed != 0 || len(p.centres) == 0 && len(list.open) < 2+len(part) {
 					continue
 				}
 				changed = append(changed, &cluster{id: c.id, centre: c.centre, closed: version})
 				for _, centre := range p.centres {
-					changed = append(changed, &cluster{id: rand.Int64N(math.MaxInt64-1) + 1, centre: centre})
+					id := rand.Int64N(math.MaxInt64-1) + 1
+					p.news = append(p.news, id)
+					changed = append(changed, &cluster{id: id, centre: centre})
 				}
 			}
 			if len(changed) == 0 {
@@ -1096,7 +1100,7 @@ func (x *clusters) empty(p *plan) error {
 				return err
 			}
 			if moved = len(kvs); moved > 0 {
-				return x.move(t, tab, ix, list, c, kvs, p.known)
+				return x.move(t, tab, ix, list, c, kvs, p)
 			}
 			version, err := t.readVersion()
 			if err != nil {
@@ -1127,7 +1131,7 @@ func (x *clusters) empty(p *plan) error {
 // besides those that replace it.
 const neighbours = 32
 
-func (x *clusters) move(t *Txn, tab *Table, ix *Index, list *clusterList, from *cluster, kvs []fdb.KeyValue, read map[string]*known) error {
+func (x *clusters) move(t *Txn, tab *Table, ix *Index, list *clusterList, from *cluster, kvs []fdb.KeyValue, p *plan) error {
 	prefix := len(ix.vectorKey("e", from.id))
 	pks := make([][]byte, len(kvs))
 	homes := make([]fdb.FutureByteSlice, len(kvs))
@@ -1146,7 +1150,7 @@ func (x *clusters) move(t *Txn, tab *Table, ix *Index, list *clusterList, from *
 		if len(b) != 8 || int64(binary.BigEndian.Uint64(b)) != from.id {
 			t.clear(kv.Key) // left behind
 			pks[i] = nil
-		} else if k := read[string(pks[i])]; k != nil && bytes.Equal(k.code, kv.Value) {
+		} else if k := p.known[string(pks[i])]; k != nil && bytes.Equal(k.code, kv.Value) {
 			vectors[i] = k.turned
 		} else {
 			missing, ask = append(missing, i), append(ask, pks[i])
@@ -1159,7 +1163,7 @@ func (x *clusters) move(t *Txn, tab *Table, ix *Index, list *clusterList, from *
 	for i, v := range found {
 		vectors[missing[i]] = v
 	}
-	open := list.open
+	open, reach := list.open, float32(math.Inf(1))
 	if from.centre != nil && len(open) > 4*neighbours {
 		type near struct {
 			c      *cluster
@@ -1174,14 +1178,25 @@ func (x *clusters) move(t *Txn, tab *Table, ix *Index, list *clusterList, from *
 		slices.SortFunc(all, func(a, b near) int { return compareFloat(a.square, b.square) })
 		open = make([]*cluster, 0, neighbours*2)
 		for _, n := range all[:min(len(all), neighbours*2)] {
-			open = append(open, n.c)
+			open, reach = append(open, n.c), n.square
+		}
+		// Without these, the rows of a cluster that has a few far from the others would all
+		// go to the same new one, which would have to be divided again, and so on.
+		for _, id := range p.news {
+			if c := list.find(id); c != nil && c.closed == 0 && !slices.Contains(open, c) {
+				open = append(open, c)
+			}
 		}
 	}
 	to := make([]*cluster, len(kvs))
 	codes := make([][]byte, len(kvs))
 	atOnce(len(kvs), func(i int) {
 		if vectors[i] != nil {
-			to[i] = nearest(vectors[i], open)
+			near := open
+			if len(open) < len(list.open) && vector.Square(vectors[i], from.centre) > reach { // it does not belong here
+				near = list.open
+			}
+			to[i] = nearest(vectors[i], near)
 			codes[i] = vector.Encode(vectors[i], to[i].centre)
 		}
 	})

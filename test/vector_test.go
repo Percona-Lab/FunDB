@@ -66,7 +66,7 @@ func usesVectors(t *testing.T, q querier, query string) bool {
 func orderly(t *testing.T, schema, table, index string) (clusters int) {
 	t.Helper()
 	open, closed, entries := 0, 0, 0
-	for range 180 {
+	for i := range 180 {
 		var err error
 		before := entries
 		if open, closed, entries, err = db.VectorClusters(schema, table, index); err != nil {
@@ -74,6 +74,9 @@ func orderly(t *testing.T, schema, table, index string) (clusters int) {
 		}
 		if closed == 0 && entries == before {
 			return open
+		}
+		if i%20 == 0 {
+			t.Logf("index %s: %d open clusters, %d closed ones, %d entries", index, open, closed, entries)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -196,7 +199,9 @@ func TestVectorSearch(t *testing.T) {
 	if recall := float64(found.Load()) / float64(expected.Load()); recall < 0.93 || done.Load() < int64(rounds)*5/2 {
 		t.Errorf("%d searches, recall %.3f", done.Load(), recall)
 	}
+	t.Log(value(t, c, "SELECT COUNT(*) FROM t"), "rows,", done.Load(), "searches")
 	far, turned := orderly(t, t.Name(), "t", "far"), orderly(t, t.Name(), "t", "turned")
+	t.Log(far, "and", turned, "clusters")
 	if far < 12 || turned < 12 {
 		t.Errorf("%d and %d clusters", far, turned)
 	}
@@ -425,4 +430,40 @@ func TestVectorValues(t *testing.T) {
 		exec(t, c, "INSERT INTO u VALUES (TO_VECTOR(?))", most)
 		want(t, c, []string{strconv.Itoa(4 * 16383)}, "SELECT LENGTH(v) FROM u")
 	})
+}
+
+// TestVectorOutliers has many vectors close together, and then small groups that are far
+// from them. Clusters with such a group have to be divided as well, and only once.
+func TestVectorOutliers(t *testing.T) {
+	c := open(t, true)
+	vectorTable(t, c, 0, ", VECTOR KEY v (v)")
+	r := rand.New(rand.NewPCG(3, 3))
+	add := func(from, n int, distance float32) {
+		t.Helper()
+		var b strings.Builder
+		for id := from; id < from+n; id++ {
+			v := make([]float32, vectorDims)
+			for i := range v {
+				v[i] = float32(r.NormFloat64())
+			}
+			v[from%vectorDims] += distance
+			fmt.Fprintf(&b, ",(%d,%d,x'%x')", id, id%10, vector.Append(nil, v))
+		}
+		exec(t, c, "INSERT INTO t VALUES "+b.String()[1:])
+	}
+	for id := 0; id < 8000; id += 500 {
+		add(id, 500, 0)
+	}
+	orderly(t, t.Name(), "t", "v")
+	for i := range 20 {
+		add(10000+i*11, 10, 50)
+	}
+	for id := 20000; id < 28000; id += 500 {
+		add(id, 500, 0)
+	}
+	if n := orderly(t, t.Name(), "t", "v"); n > 16000/16 {
+		t.Errorf("%d clusters", n)
+	}
+	want(t, c, []string{"10"}, fmt.Sprintf("SELECT COUNT(*) FROM (SELECT id FROM t ORDER BY DISTANCE(v, x'%x', 'EUCLIDEAN') LIMIT 10) x WHERE id BETWEEN 10000 AND 10009",
+		vector.Append(nil, append(append(make([]float32, 10000%vectorDims), 50), make([]float32, vectorDims-10000%vectorDims-1)...))))
 }
