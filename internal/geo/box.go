@@ -178,6 +178,13 @@ func (s *Space) pathBox(list []Point) Box {
 		d := s.turn(p.X, q.X)
 		x += d
 		b.add(Point{x, q.Y})
+	}
+	for i := 1; i < len(list); i++ {
+		p, q := list[i-1], list[i]
+		d := s.turn(p.X, q.X)
+		if most := s.mostBulge(d); max(p.Y, q.Y)+most <= b.MaxY && min(p.Y, q.Y)-most >= b.MinY {
+			continue
+		}
 		if lo, hi, ok := s.bulge(p, q, d); ok {
 			b.MinY, b.MaxY = min(b.MinY, lo), max(b.MaxY, hi)
 		}
@@ -205,6 +212,17 @@ func (s *Space) inRange(b Box) Box {
 		b.MaxX += full
 	}
 	return b
+}
+
+// mostBulge returns more than a geodesic over d degrees of longitude goes beyond the
+// latitudes of its ends. On a sphere, one between two points of latitude b reaches the
+// latitude with the tangent tan(b)/cos(d/2), which is most of all beyond b at 45 degrees.
+func (s *Space) mostBulge(d float64) float64 {
+	c := math.Cos(d * s.Unit / 2)
+	if c < 0.1 {
+		return 2 * s.quarter
+	}
+	return -math.Log(c) / 2 / s.Unit * 1.05
 }
 
 // bulge returns the range of latitudes of a geodesic if it goes beyond those of its ends.

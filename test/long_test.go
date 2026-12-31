@@ -219,7 +219,7 @@ func TestLongReads(t *testing.T) {
 		}
 		// With changes of its own, which others see at the end.
 		exec(t, s, "SAVEPOINT before")
-		exec(t, s, "INSERT INTO a VALUES (-5, 7, 0, 'own', 'word3 own')")
+		exec(t, s, "INSERT INTO a VALUES (-5, 7, 0, 'own', 'word3 own', POINT(2, 2))")
 		exec(t, s, "UPDATE a SET k = 8 WHERE id = -5")
 		if got := rowsOf(t, s, "SELECT * FROM a ORDER BY id"); got != "-5|8|0|own|word3 own|\n"+want[0] {
 			t.Error("own rows are not right")

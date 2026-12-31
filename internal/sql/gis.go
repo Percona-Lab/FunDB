@@ -518,8 +518,21 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	if len(args) == f.high && f.changed.kind != 0 {
 		t = f.changed
 	}
+	// What depends on no row is computed once, as long as the arguments are the same.
+	var before atomic.Pointer[geoResult]
+	keep := depsOf(args) == 0 && !strings.Contains(warnsOfSystem, " "+name+" ")
 	optional := maria && f.reads // the arguments after the first may be NULL there
-	e := applyIn(t, !optional, args, func(e *env, a []store.Value) (store.Value, error) {
+	e := applyIn(t, !optional, args, func(e *env, a []store.Value) (out store.Value, err error) {
+		if r := before.Load(); keep && r != nil && slices.Equal(r.args, a) {
+			return r.value, nil
+		} else if keep {
+			given := slices.Clone(a)
+			defer func() {
+				if err == nil && !out.IsNull() {
+					before.Store(&geoResult{given, out})
+				}
+			}()
+		}
 		if optional && a[0].K == store.Null {
 			return store.Value{}, nil
 		} else if optional && slices.ContainsFunc(a[1:], store.Value.IsNull) {
@@ -547,6 +560,16 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	e.findAreas(name, maria, catalog, args)
 	return s.connected(e, args), nil
 }
+
+// geoResult is what a function has returned for some arguments.
+type geoResult struct {
+	args  []store.Value
+	value store.Value
+}
+
+// warnsOfSystem are the functions whose result alone does not say all: there can be a
+// warning, or it depends on a setting.
+const warnsOfSystem = " st_astext st_aswkt st_asbinary st_aswkb st_srid st_buffer_strategy "
 
 func shownArgument(s *scope, x ast.ExprNode) string {
 	if text := s.session.expression(expressionText(x)); text != "null" {

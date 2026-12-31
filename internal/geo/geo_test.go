@@ -292,3 +292,20 @@ func TestBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestMostBulge(t *testing.T) {
+	s := wgs84
+	r := rand.New(rand.NewPCG(3, 3))
+	for range 200000 {
+		width := math.Pow(10, -4+6*r.Float64())
+		p := Point{0, -89 + 178*r.Float64()}
+		q := Point{min(width, 170), max(min(p.Y+(r.Float64()-0.5)*width, 89), -89)}
+		if r.IntN(4) == 0 {
+			q.Y = p.Y
+		}
+		lo, hi, ok := s.bulge(p, q, q.X)
+		if most := s.mostBulge(q.X); ok && (hi-max(p.Y, q.Y) > most || min(p.Y, q.Y)-lo > most) {
+			t.Fatalf("%v to %v reaches %v to %v, more than %v", p, q, lo, hi, most)
+		}
+	}
+}
