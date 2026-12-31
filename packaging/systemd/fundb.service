@@ -1,0 +1,25 @@
+[Unit]
+Description=FunDB, a MySQL-compatible server on FoundationDB
+Documentation=https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md
+After=network-online.target foundationdb.service
+Wants=network-online.target
+
+[Service]
+User=fundb
+Group=fundb
+StateDirectory=fundb
+RuntimeDirectory=fundb
+EnvironmentFile=/etc/fundb/fundb.env
+EnvironmentFile=-/etc/fundb/first-password
+# FunDB keeps the cluster file up to date when FoundationDB's coordinators change, so it needs a copy of its own.
+ExecStartPre=/bin/sh -c 'test -s /var/lib/fundb/fdb.cluster || cp /etc/foundationdb/fdb.cluster /var/lib/fundb/fdb.cluster'
+ExecStart=/usr/bin/fundb -cluster-file /var/lib/fundb/fdb.cluster $FUNDB_OPTIONS
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=200000
+NoNewPrivileges=true
+ProtectSystem=full
+OOMScoreAdjust=200
+
+[Install]
+WantedBy=multi-user.target

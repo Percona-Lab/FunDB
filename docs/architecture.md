@@ -1175,7 +1175,7 @@ twice, in either direction.
 
 ### From MySQL to FunDB
 
-**Four records per channel** hold everything about it:
+**Five records per channel** hold everything about it:
 
 | Record | Written by | Content |
 |---|---|---|
@@ -1183,6 +1183,7 @@ twice, in either direction.
 | position | the server that applies, with each group of changes | GTIDs or file and position, rows of an unfinished transaction, the last error |
 | claim | whoever takes the channel | the server's random name and an epoch that grows with every claim |
 | status | the server that applies, every second | a beat, state, delay |
+| beat | FoundationDB, with the status | the versionstamp of that commit |
 
 **Taking over.** Every server looks at all channels once a second. A channel without a claim is taken at once. One with a claim is taken if its
 beat has not changed for 6 seconds *by the watcher's own clock*, so the clocks of the servers need not agree. Claiming is a transaction, so
@@ -1200,6 +1201,13 @@ statement again and accepts errors such as "table exists" as proof that it was d
 **Speed.** One worker applies all changes of a channel in order. It puts transactions that arrive together into one, up to 1 MB or 200 ms, requests all old rows at
 once and commits them together. Transactions above 3 MB are applied in parts, and the position counts the rows that are done. Smaller ones are never cut: what has arrived of a transaction
 waits for its end.
+
+**The delay** follows from the commit times of what arrives, corrected by the difference of the clocks, which FunDB asks for when it connects. As long as a transaction waits or is applied, FunDB has
+everything from before it. If nothing more arrives, it has everything up to now. As a slow network makes pauses, too, this takes a second of silence if what came last was old.
+
+**Monitoring** reads the records, so any server can tell about a channel. Whether the server that has the claim still lives follows from the beat: FoundationDB's versions
+grow by a million per second, so the present version minus that of the last report is its age, and needs neither clocks that agree nor a second look. The counters of transactions and rows are in the position,
+which is written anyway.
 
 ### From FunDB to MySQL
 
@@ -1251,11 +1259,12 @@ columns for all its rows, so a new event begins when the next row changed others
 | Part | Where |
 |---|---|
 | Channels, claims, positions | `internal/store/replica.go` |
-| Watching channels, taking over | `internal/sql/replicator.go` |
+| Watching channels, taking over | `internal/sql/replicator.go`; `replicalag.go` for the delay |
 | Applying events | `internal/sql/applier.go` |
 | Writing the log | `internal/store/binlog.go`, `rowevent.go` (rows as events), `logcopy.go` (existing data) |
 | Files, positions, GTIDs, sending | `internal/binlog` |
 | Statements about replication | `internal/sql/replicacmd.go`, `logcmd.go` |
+| Metrics | `internal/store/replicastate.go`, `internal/server/replication.go` |
 
 ## Several servers
 
@@ -1404,7 +1413,7 @@ a socket, and it carries the address of the agent, for accounts that are bound t
 | A `DECIMAL` in a key has up to 18 digits | they are stored as integers |
 | An export with `FORMAT PARQUET` or to S3 has files of up to 10,000 parts, which is several TB | S3 |
 | A query has 61 tables | sets of tables are bits of a number, and MySQL has the same limit |
-| A server uses 60% of the machine's memory | `-memory`. Sorting and grouping have no files to spill to |
+| A server uses 60% of the machine's memory, or what FoundationDB leaves on the same machine | `-memory`. Sorting and grouping have no files to spill to |
 
 A server has a [limit for its memory](#memory). A statement that needs more fails with an error instead of ending the server.
 

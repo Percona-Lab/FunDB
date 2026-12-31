@@ -1,0 +1,52 @@
+# Makes a release from a tag such as v0.1.0: .deb, .rpm, .tar.gz and a container image. packaging/publish.sh
+# sets the tag. Started by hand, it only builds and tests, and publishes nothing.
+name: release
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04 # its glibc is old enough for all systems that the packages are for
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Source of FoundationDB, for its licenses
+        run: git submodule update --init --depth 1
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: The tag is the version of the source
+        if: github.ref_type == 'tag'
+        run: grep -qx "const ownVersion = \"FunDB-${GITHUB_REF_NAME#v}\"" internal/sql/compat.go
+      - name: Programs of FoundationDB, which packaging/publish.sh has published for this commit
+        run: |
+          commit=$(git rev-parse HEAD:third_party/foundationdb)
+          mkdir -p build/fdb
+          gh release download "foundationdb-${commit:0:12}" -p '*-linux-amd64.tar.gz' -O - | tar -C build/fdb -xz
+      - run: packaging/build.sh packages image
+      - run: packaging/test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: build/packages
+      - name: Container image
+        if: github.ref_type == 'tag'
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version=${GITHUB_REF_NAME#v}
+          image=ghcr.io/$(tr A-Z a-z <<< "$GITHUB_REPOSITORY_OWNER")/fundb
+          for tag in "$version" latest; do
+            docker tag "fundb:$version" "$image:$tag"
+            docker push "$image:$tag"
+          done
+      - name: Release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" build/packages/* --verify-tag --title "FunDB ${GITHUB_REF_NAME#v}" --generate-notes

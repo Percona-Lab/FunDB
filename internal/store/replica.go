@@ -22,6 +22,7 @@ import (
 //	position  how far it is, written along with what was applied
 //	status    what the server reports every second. If that ends, others claim
 //	          the work
+//	beat      when that was, as a version of FoundationDB, for monitoring
 
 // ReplicaSource is where a channel replicates from.
 type ReplicaSource struct {
@@ -63,6 +64,11 @@ type ReplicaPosition struct {
 	// Applied counts the changes of this record, so that a server can tell
 	// whether a commit took place whose outcome it does not know.
 	Applied int64 `json:"applied"`
+	// Transactions and Changes count the transactions of the source that are done, also
+	// those that filters leave out, and the changed rows that were applied, ever since
+	// the channel exists.
+	Transactions int64 `json:"transactions,omitempty"`
+	Changes      int64 `json:"changes,omitempty"`
 }
 
 // ReplicaClaim tells which server works on a channel.
@@ -88,6 +94,14 @@ type ReplicaStatus struct {
 	SourceID  uint32 `json:"source_id,omitempty"`
 	SourceUUD string `json:"source_uuid,omitempty"`
 	Applied   int64  `json:"applied,omitempty"` // transactions since it began
+	// Lag is Behind in milliseconds. AsOf is the time, in milliseconds since 1970, up to
+	// which FunDB has everything of the source, 0 if that has never been known. It stays
+	// as it is while nobody replicates. Connects and Failures count connections to the
+	// source and errors of them. The next server goes on with these three.
+	Lag      int64 `json:"lag,omitempty"`
+	AsOf     int64 `json:"as_of,omitempty"`
+	Connects int64 `json:"connects,omitempty"`
+	Failures int64 `json:"failures,omitempty"`
 }
 
 // Channel is everything that is known about one replication channel.
@@ -118,6 +132,7 @@ const (
 	positionPart
 	claimPart
 	statusPart
+	beatPart // the versionstamp of the last report, which needs no clocks that agree
 )
 
 // Replication returns all channels and the GTIDs that no channel has.
@@ -261,6 +276,7 @@ func (d *DB) Report(c *Channel) error {
 		if err := t.HoldClaim(c); err != nil {
 			return err
 		}
+		t.tr.SetVersionstampedValue(fdb.Key(d.ks.channel(c.Name, beatPart)), make([]byte, 14))
 		return t.putPart(c, statusPart)
 	})
 }

@@ -3,6 +3,7 @@ package sql
 import (
 	"cmp"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ type Settings struct {
 
 	log      *binlog.Log  // see binlog
 	replicas sync.Map     // *Session to replicaHost
+	dumps    sync.Map     // *Session to *binlog.Progress, for those that get the binary log
+	working  sync.Map     // channels that this server replicates, name to *replicaWorker
 	eventsAt atomic.Int64 // when events were last executed, in microseconds
 }
 
@@ -218,6 +221,16 @@ func init() {
 	text(lockMode, "PESSIMISTIC")
 	flag(0, "local_infile") // on in MariaDB
 	sysVars["local_infile"].scope = 'g'
+	fixed("port", store.IntValue(0))
+	fixed("socket", str(""))
+	fixed("bind_address", str(""))
+	fixed("skip_networking", store.IntValue(0))
+	sysVars["skip_networking"].kind = 'b'
+	fixed("hostname", str(""))
+	flag(0, "require_secure_transport")
+	for _, n := range []string{"port", "socket", "bind_address", "skip_networking", "hostname", "require_secure_transport"} {
+		sysVars[n].scope = 'g'
+	}
 	fixed("secure_file_priv", store.Value{})
 	sysVars["secure_file_priv"].scope = 'g'
 	text(loadCommit, "OFF")
@@ -469,6 +482,25 @@ func (g *Settings) value(name string) store.Value {
 	}
 	return g.dflt(name)
 }
+
+// Reachable says how clients reach the server: the port and the address of the network, 0
+// and "" if there are none, and the path of the Unix socket, or "".
+func (g *Settings) Reachable(port int, bind, socket string) {
+	host, _ := os.Hostname()
+	g.values.Store("hostname", store.StringValue(host))
+	g.values.Store("port", store.IntValue(int64(port)))
+	g.values.Store("bind_address", store.StringValue(bind))
+	g.values.Store("skip_networking", boolean(port == 0))
+	g.values.Store("socket", store.StringValue(socket))
+}
+
+// RequireSecureTransport sets require_secure_transport.
+func (g *Settings) RequireSecureTransport() {
+	g.values.Store("require_secure_transport", boolean(true))
+}
+
+// SecureTransportRequired tells whether clients need TLS or a Unix socket.
+func (g *Settings) SecureTransportRequired() bool { return g.value("require_secure_transport").N != 0 }
 
 func (s *Session) number(name string) (int64, error) {
 	v, err := s.systemVar(name, false)

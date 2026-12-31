@@ -245,6 +245,9 @@ func TestTenants(t *testing.T) {
 		if slices.Contains([]string{"foundationdb_backup_lag_seconds", "foundationdb_commit_seconds", "foundationdb_start_seconds", "foundationdb_storage_read_seconds"}, name) {
 			continue
 		}
+		if strings.HasPrefix(name, "fundb_replica_") || strings.HasPrefix(name, "fundb_binlog_") {
+			continue // TestReplicationMetrics
+		}
 		base := strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_count")
 		if !strings.Contains(w.Body.String(), "# TYPE "+name+" ") && !strings.Contains(w.Body.String(), "# TYPE "+base+" histogram") {
 			t.Errorf("the dashboard uses %s, which no server has", name)

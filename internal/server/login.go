@@ -171,6 +171,10 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 		return errors.New("a connection without login")
 	}
 	l := v.(*login)
+	_, isTLS := transport(c).(*tls.Conn)
+	if !isTLS && !isInner(transport(c)) && !isSocket(transport(c)) && l.server.settings.SecureTransportRequired() {
+		return mysql.NewError(3159, "Connections using insecure transport are prohibited while --require_secure_transport=ON.")
+	}
 	a := l.account
 	using, valid := !noPassword(data), false
 	hashes := [][]byte{nil}
@@ -197,7 +201,6 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 			return err
 		}
 	}
-	_, isTLS := transport(c).(*tls.Conn)
 	switch {
 	case !valid, a.TLS && !isTLS && !isInner(transport(c)):
 		return l.denied(using)
@@ -259,8 +262,10 @@ func (p *provider) cachingSHA2(c *server.Conn, l *login, hashes [][]byte, scramb
 	if err != nil {
 		return false, err
 	}
-	if _, isTLS := transport(c).(*tls.Conn); !isTLS {
-		if len(password) == 1 && password[0] == askForKey {
+	_, encrypted := transport(c).(*tls.Conn)
+	// Over a socket most clients send the password as it is, but some, such as PHP, encrypt it.
+	if asks := len(password) == 1 && password[0] == askForKey; !encrypted && (asks || !isSocket(transport(c))) {
+		if asks {
 			if err := say(c, p.public...); err != nil {
 				return false, err
 			}

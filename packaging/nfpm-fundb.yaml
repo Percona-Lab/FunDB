@@ -1,0 +1,27 @@
+# The package fundb, for nfpm. build.sh sets the variables.
+name: fundb
+arch: ${ARCH}
+version: ${VERSION}
+section: database
+maintainer: FunDB <https://github.com/Percona-Lab/FunDB>
+description: |
+  MySQL-compatible database server on FoundationDB.
+  FunDB speaks the protocol of MySQL and keeps all data in FoundationDB.
+  For a single server install fundb-foundationdb too and run "fundb-setup single".
+homepage: https://github.com/Percona-Lab/FunDB
+license: Apache-2.0
+recommends: [fundb-foundationdb]
+overrides:
+  deb: {depends: [libc6 (>= 2.34)]}
+  rpm: {depends: [glibc >= 2.34, shadow-utils]}
+contents:
+  - {src: "${STAGE}/bin/fundb", dst: /usr/bin/fundb, file_info: {mode: 0755}, expand: true}
+  - {src: "${STAGE}/bin/fundb-mcp", dst: /usr/bin/fundb-mcp, file_info: {mode: 0755}, expand: true}
+  - {src: "${STAGE}/lib/fundb/libfdb_c.so", dst: /usr/lib/fundb/libfdb_c.so, file_info: {mode: 0644}, expand: true}
+  - {src: packaging/systemd/fundb.service, dst: /usr/lib/systemd/system/fundb.service, file_info: {mode: 0644}}
+  - {src: packaging/systemd/fundb.env, dst: /etc/fundb/fundb.env, type: config|noreplace, file_info: {mode: 0644}}
+  - {src: "${STAGE}/doc/", dst: /usr/share/doc/fundb, type: tree, expand: true}
+scripts:
+  postinstall: packaging/scripts/fundb-postinstall.sh
+  preremove: packaging/scripts/fundb-preremove.sh
+  postremove: packaging/scripts/postremove.sh

@@ -1,0 +1,32 @@
+# The package fundb-foundationdb, for nfpm. build.sh sets the variables.
+name: fundb-foundationdb
+arch: ${ARCH}
+version: ${VERSION}
+section: database
+maintainer: FunDB <https://github.com/Percona-Lab/FunDB>
+description: |
+  FoundationDB as FunDB needs it.
+  FoundationDB ${FDB_VERSION}, built without changes from commit ${FDB_COMMIT},
+  and fundb-setup, which configures it for the machine.
+homepage: https://github.com/apple/foundationdb
+license: Apache-2.0
+conflicts: [foundationdb-server, foundationdb-clients]
+overrides:
+  deb: {depends: [libc6 (>= 2.34), zlib1g]}
+  rpm: {depends: [glibc >= 2.34, zlib, shadow-utils]}
+contents:
+  - {src: "${STAGE}/sbin/fdbserver", dst: /usr/sbin/fdbserver, file_info: {mode: 0755}, expand: true}
+  - {src: "${STAGE}/sbin/fdbmonitor", dst: /usr/sbin/fdbmonitor, file_info: {mode: 0755}, expand: true}
+  - {src: "${STAGE}/bin/fdbcli", dst: /usr/bin/fdbcli, file_info: {mode: 0755}, expand: true}
+  - {src: "${STAGE}/bin/fdbbackup", dst: /usr/bin/fdbbackup, file_info: {mode: 0755}, expand: true}
+  - {src: fdbbackup, dst: /usr/bin/fdbrestore, type: symlink}
+  - {src: fdbbackup, dst: /usr/bin/backup_agent, type: symlink}
+  - {src: fdbbackup, dst: /usr/bin/fdbdr, type: symlink}
+  - {src: fdbbackup, dst: /usr/bin/dr_agent, type: symlink}
+  - {src: "${STAGE}/bin/fundb-setup", dst: /usr/bin/fundb-setup, file_info: {mode: 0755}, expand: true}
+  - {src: packaging/systemd/foundationdb.service, dst: /usr/lib/systemd/system/foundationdb.service, file_info: {mode: 0644}}
+  - {src: "${STAGE}/doc-foundationdb/", dst: /usr/share/doc/fundb-foundationdb, type: tree, expand: true}
+scripts:
+  postinstall: packaging/scripts/foundationdb-postinstall.sh
+  preremove: packaging/scripts/foundationdb-preremove.sh
+  postremove: packaging/scripts/postremove.sh

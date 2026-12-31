@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"errors"
+	"io/fs"
 	"log/slog"
 	rand2 "math/rand/v2"
 	"net"
@@ -21,8 +22,14 @@ import (
 // own or for one user of the instance's port, and follows what CREATE, ALTER and DROP TENANT change.
 type Tenants struct {
 	System *store.DB
-	Host   string   // to listen on
-	Only   []string // names of the tenants to serve, nil for all
+	Host   string // to listen on
+	// NoNetwork tells to listen on sockets only.
+	NoNetwork bool
+	// Socket is the path of the operator's Unix socket, "" if there is none. Tenants with a
+	// port have theirs next to it, see tenantSocket. SocketMode is who may connect.
+	Socket     string
+	SocketMode fs.FileMode
+	Only       []string // names of the tenants to serve, nil for all
 	// New returns the server for the data of a tenant.
 	New func(*store.DB) (*Server, error)
 	// Peers is the address on which row locks are shared, "" if they are not.
@@ -360,9 +367,28 @@ func (x *Tenants) serve(r *running) error {
 		return err
 	}
 	var l net.Listener = &nobody{addr: x.Address, closed: make(chan struct{})}
-	if t.User == "" {
-		if l, err = net.Listen("tcp", net.JoinHostPort(x.Host, strconv.Itoa(t.Port))); err != nil {
-			return err
+	var more []net.Listener
+	if t.User != "" {
+		if x.Socket != "" && !x.NoNetwork { // for its variables
+			more = append(more, &nobody{addr: &net.UnixAddr{Name: x.Socket, Net: "unix"}, closed: make(chan struct{})})
+		}
+	} else {
+		if !x.NoNetwork {
+			if l, err = net.Listen("tcp", net.JoinHostPort(x.Host, strconv.Itoa(t.Port))); err != nil {
+				return err
+			}
+		}
+		if x.Socket != "" {
+			u, err := ListenSocket(tenantSocket(x.Socket, t.Port), x.SocketMode)
+			if err != nil {
+				l.Close()
+				return err
+			}
+			if x.NoNetwork {
+				l = u
+			} else {
+				more = append(more, u)
+			}
 		}
 	}
 	if x.Peers != "" { // any port will do, the others learn it from the database
@@ -371,7 +397,9 @@ func (x *Tenants) serve(r *running) error {
 			err = db.Join(p, p.Addr().String())
 		}
 		if err != nil {
-			l.Close()
+			for _, l := range append(more, l) {
+				l.Close()
+			}
 			return err
 		}
 	}
@@ -380,7 +408,7 @@ func (x *Tenants) serve(r *running) error {
 	s.settings.Meter = m
 	r.server, r.listener, r.stop = s, l, make(chan struct{})
 	r.wg.Go(func() {
-		if err := s.Serve(l); err != nil {
+		if err := s.Serve(l, more...); err != nil {
 			slog.Error("tenant stopped", "tenant", t.Name, "error", err)
 		}
 	})

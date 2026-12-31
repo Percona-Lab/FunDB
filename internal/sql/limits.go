@@ -369,7 +369,7 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 
 // address is where the client comes from, as SHOW PROCESSLIST tells it.
 func (s *Session) address() string {
-	if s.event != nil {
+	if s.event != nil || s.port == "" { // or a Unix socket
 		return s.login.Host
 	}
 	return s.login.Host + ":" + s.port

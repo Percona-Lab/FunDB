@@ -13,6 +13,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Options](#options-of-fundb) ·
 [Settings](#settings-with-an-effect) ·
 [Sizing](#sizing-and-tuning) ·
+[Small servers](#small-servers) ·
 [High availability](#high-availability) ·
 [Changing the cluster](#changing-the-cluster) ·
 [Long transactions](#long-transactions) ·
@@ -46,7 +47,68 @@ network with a low latency to FoundationDB: a small statement waits two or three
 
 ## Installing
 
-FunDB needs FoundationDB 9.0, from the source it was built with. `make fdb` and `make build` give all programs; copy them to the machines:
+FunDB needs FoundationDB 9.0, from the source it was built with. Compiling that takes hours on a small machine, so there are packages and a container image with both.
+
+**What they need:** Linux on x86-64 with glibc 2.34 or later (Debian 12, Ubuntu 22.04, RHEL, Rocky or Alma Linux 9, or later ones), a processor with AVX, and [1 GB of memory](#small-servers). All processors for servers since 2011 have AVX, but
+a virtual machine can hide it. Then the programs end with `Illegal instruction`; give the machine another CPU model, such as `host`. There are no packages for ARM: the scripts would make them on an ARM machine, but FoundationDB has to be compiled there, and nobody has tried.
+
+If the [releases](https://github.com/Percona-Lab/FunDB/releases) have no packages yet, make them from the source: `make fdb`, once, then `packaging/build.sh`. They are in `build/packages`, and the image is `fundb:VERSION`.
+
+### Packages
+
+`fundb` has the server, `fundb-foundationdb` has FoundationDB and `fundb-setup`. The second one takes the place of FoundationDB's own packages and cannot be installed together with them.
+
+```bash
+apt install ./fundb_*_amd64.deb ./fundb-foundationdb_*_amd64.deb        # Debian, Ubuntu
+dnf install ./fundb-*.x86_64.rpm                                        # RHEL, Rocky, Alma
+fundb-setup single                                                      # FunDB with all its data on this machine
+mysql -h 127.0.0.1 -u root -p --get-server-public-key                   # the password is in /etc/fundb/first-password
+```
+
+Nothing starts before `fundb-setup single`, because machines of a cluster need [another setup](#foundationdb-on-three-machines). It does what follows, and doing it again changes nothing:
+
+1. writes `/etc/foundationdb/foundationdb.conf` for the memory and the cores of the machine, unless there is one, and a cluster file;
+2. starts the service `foundationdb`, and creates the database with one copy of the data, unless there is one. **One copy means that the data is lost with the disk**, so make [backups](#backup-and-restore);
+3. starts the service `fundb`. It listens on 127.0.0.1:3306 and on the [socket](#unix-socket) `/run/fundb/fundb.sock`. For other machines change `/etc/fundb/fundb.env`, and use [TLS](#security).
+
+| Path | Is |
+|---|---|
+| `/etc/fundb/fundb.env` | the options of `fundb` |
+| `/etc/fundb/first-password` | the random password that `root` got at the first start, readable only by the system's root. Change it with `ALTER USER`, then delete the file |
+| `/etc/foundationdb/foundationdb.conf`, `fdb.cluster` | FoundationDB's processes, and where its coordinators are |
+| `/var/lib/foundationdb/data`, `/var/log/foundationdb` | the data, FoundationDB's logs |
+| `/var/lib/fundb/fdb.cluster` | FunDB's copy of the cluster file, which it keeps up to date |
+| `journalctl -u fundb` | FunDB's log |
+
+Install a new version in the same way. It keeps all of this and restarts both services if they run, so connections break; see [Upgrades](#upgrades). Removing the packages, also with `apt purge`, never deletes data, cluster file or
+`foundationdb.conf`; after another installation and `fundb-setup single` everything is there again.
+
+The `.tar.gz` has the same programs, for other systems. They find `libfdb_c.so` next to them, wherever you unpack it; the systemd units in it expect them in `/usr`.
+
+### Container
+
+```bash
+echo 'FUNDB_PASSWORD=...' > .env                # of root, for the first start
+docker compose -f packaging/container/compose.yaml up -d
+```
+
+The [compose file](../packaging/container/compose.yaml) starts one container with FoundationDB and FunDB, keeps the data in a volume, and opens port 3306 for this machine only. Without compose:
+
+```bash
+docker run -d --name fundb --restart unless-stopped -e FUNDB_PASSWORD=... -p 127.0.0.1:3306:3306 \
+  -v fundb-data:/var/lib/foundationdb --memory 2g --memory-swap 2g --cpus 2 ghcr.io/percona-lab/fundb
+```
+
+* Both divide what the container may have, at each start: after a change of `--memory` a new container with the same volume fits again. If you change `foundationdb.conf` in the volume yourself, set `KEEP_CONFIGURATION=1`.
+* Options of FunDB go after `single` or into `FUNDB_OPTIONS`.
+* If one of the two processes ends, the container ends, so it needs a restart policy.
+* It does not run as root. A directory of the machine in place of the volume has to belong to user 10001.
+* For a new version take the new image and start a container with the same volume.
+* For a cluster, `fundb-container foundationdb -address ADDRESS -without-fundb` and `fundb-container fundb` run one half each. They need the network of the machine (`--network host`). We have not tested a cluster of containers.
+
+### By hand
+
+`make fdb` and `make build` give all programs; copy them to the machines:
 
 | From | To |
 |---|---|
@@ -56,7 +118,9 @@ FunDB needs FoundationDB 9.0, from the source it was built with. `make fdb` and 
 
 ### FoundationDB on three machines
 
-On each machine, `/etc/foundationdb/foundationdb.conf`, here for 8 cores:
+This is for programs that were copied by hand. With the packages, they are in `/usr/sbin` and `/usr/bin`, users, directories and services exist, and `fundb-setup show -address 10.0.0.1 -without-fundb` prints a configuration to start from.
+
+On each machine, `/etc/foundationdb/foundationdb.conf`, here for 8 cores and 32 GB:
 
 ```ini
 [fdbmonitor]
@@ -160,10 +224,13 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-listen` | `127.0.0.1:3306` | address for clients. On others than the local machine FunDB starts only if the administrator has a password |
+| `-listen` | `127.0.0.1:3306` | address for clients. On others than the local machine FunDB starts only if the administrator has a password. Empty (`-listen ''`) for the socket only |
+| `-socket` | off | path of a [Unix socket](#unix-socket) for clients on the same machine |
+| `-socket-mode` | `0777` | permissions of the socket |
+| `-require-secure-transport` | off | refuse clients that use neither TLS nor the socket (error 3159). The same as `SET GLOBAL require_secure_transport = ON`, but it lasts |
 | `-cluster-file` | `$FDB_CLUSTER_FILE`, `./fdb.cluster`, `/etc/foundationdb/fdb.cluster` | how to find FoundationDB |
 | `-keyspace` | `fundb` | name that separates several independent FunDB databases in one cluster |
-| `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
+| `-memory` | 60% of the memory of the machine or container, or 80% of what is available at the start if that is less, or what FoundationDB leaves on the same machine | bytes that the server may use. A statement fails before the server needs more, see [memory](#memory) |
 | `-transaction-memory` | half of `-memory` | bytes that the changes of one transaction may need |
 | `-fdb-client-threads` | 1 | network threads of FoundationDB's client. More than one need the next option |
 | `-fdb-client-library` | | path of `libfdb_c.so`, which is loaded once per thread |
@@ -185,6 +252,29 @@ GRANT ALL ON shop.* TO shop@'10.0.%';
 | `-mcp-listen`, `-mcp-allow-writes` | off | [AI agents](agents.md) work with the database at this address |
 | `-slow-log` | off | log statements that take longer than this, such as `500ms`; the same as `slow_query_log = ON` and `long_query_time`, but it lasts |
 | `-debug-listen` | off | address for Go's profiler. It has no password, so use 127.0.0.1 only |
+
+### Unix socket
+
+```bash
+fundb -socket /run/fundb/fundb.sock ...
+mysql -S /run/fundb/fundb.sock -uroot -p
+```
+
+It works beside the network or, with `-listen ''`, instead of it, and as in MySQL:
+
+* Clients come from `localhost`. Accounts `...@localhost` and `...@'%'` fit, `...@'127.0.0.1'` does not. `SHOW PROCESSLIST` has `localhost` without a port.
+* A socket counts as secure: `caching_sha2_password` needs neither TLS nor a public key, and `require_secure_transport` lets it pass. Accounts with `REQUIRE SSL` still need TLS.
+* Limits and quotas for connections are the same as for the network.
+* Everybody on the machine may connect and then needs an account and its password, as over `127.0.0.1`. `-socket-mode 0660` leaves out all but the user and group of the server.
+* `@@socket` has the path, `@@port` and `@@skip_networking` tell about the network.
+
+**Programs that connect to `localhost`** mean the socket, and look for it where their MySQL client was told: often `/var/run/mysqld/mysqld.sock`, `/run/mysqld/mysqld.sock` or `/tmp/mysql.sock`. Give FunDB
+that path, or tell the program: in PHP with `mysqli.default_socket` and `pdo_mysql.default_socket`, in WordPress with `DB_HOST` set to `localhost:/run/fundb/fundb.sock`, for `mysql` with `socket=` in `~/.my.cnf`. Clients of MariaDB 11.4 or later expect TLS on a socket, too; without `-tls-cert` they need `--skip-ssl-verify-server-cert`.
+
+A [tenant](#tenants) with a port has a socket of its own with the port at the end of the name, such as `/run/fundb/fundb.sock.3401`. Users of tenants without a port use the socket of the instance.
+
+The file goes when the server ends. If the server was killed, the next one replaces it. It never replaces a socket on which somebody still listens, or a file that is no socket, but does not start.
+Next to it is a file `.lock`, which keeps two servers from starting with the same path. The directory must exist, and the server must be able to write to it.
 
 | Environment | Meaning |
 |---|---|
@@ -250,7 +340,7 @@ threads also carry the reads of large queries. If one of `fundb`'s threads uses 
   allows 64,000. This concerns proxies above all.
 * If many clients connect at the same moment, as after a restart, raise `net.core.somaxconn` and `net.ipv4.tcp_max_syn_backlog` to 16384.
 
-**Memory.** Reduce `-memory` if FunDB shares the machine with FoundationDB, whose processes take up to 8 GB each and 4 GB as a rule. [What counts and what happens at the limit](#memory).
+**Memory.** If FunDB shares the machine with FoundationDB, whose processes take 4 GB each as a rule and up to 8, it takes only what they leave. With less than about 8 GB in total, FoundationDB needs [other settings](#small-servers). [What counts and what happens at the limit](#memory).
 
 **Cores.** Large queries use all cores of one FunDB server. For long queries, one large server is better than several small ones; for many
 small transactions, several servers work as well.
@@ -274,6 +364,66 @@ their numbers with `configure logs=N commit_proxies=N grv_proxies=N`. Logs shoul
 rows that everyone updates serialize the transactions. Indexes that a query can use are more important than in MySQL, because there is no buffer pool in the server
 and queries have 5 seconds. Drop those that nobody uses: each is one more write per row.
 
+### Small servers
+
+FunDB and FoundationDB run together on a machine with **1 GB of memory and one core**, if FoundationDB gets other settings than its defaults. These are for 4 GB or more for each `fdbserver`: on a machine with 2 GB and 2 cores, the system
+ended FoundationDB three times in one of our tests, because it had no memory left. No data was lost, but everything waited.
+
+`fundb-setup single` and the container image choose the settings [when they are installed](#installing). `fundb-setup show` prints them for any machine:
+
+```bash
+fundb-setup show                          # for this one
+fundb-setup show -memory 2048 -cores 2    # MiB
+fundb-setup write -force                  # after the machine has changed; keeps a copy of the old file
+systemctl restart fundb                   # it takes what FoundationDB leaves
+```
+
+`fdbmonitor` notices the new file and restarts the processes.
+
+**What differs from the defaults**, for one process of FoundationDB that does everything:
+
+| Setting | Default | 1 GB | 2 GB | 4 GB, 2 cores | Is |
+|---|---:|---:|---:|---:|---|
+| `memory` | 8 GiB | 540 MiB | 1164 MiB | 2412 MiB | where `fdbserver` ends itself, to be started again by `fdbmonitor`. It should never get there |
+| `cache-memory` | 2 GiB | 67 MiB | 205 MiB | 530 MiB | cache for data that was read |
+| `knob_target_bytes_per_storage_server` and ten more | 1 GB | 146 MB | 446 MB | default | how much of what was written may be in memory, because it is not in the data files yet. When it gets near that, FoundationDB slows down the writers |
+| FunDB's memory, without an option | 60% of the machine | 300 MB | 650 MB | 1.3 GB | what the others leave, see [Memory](#memory) |
+| processes | | 1 | 1 | 1 | with 4 cores and 4 GB it is one for data and one for the log, which wrote about a third more in our test; with 2 cores that was no gain |
+
+The system keeps 128 MB and a sixteenth of the machine. The other ten settings follow from the queue; `fundb-setup show` prints them all. They are FoundationDB's internal ones, tested with exactly the version that belongs to FunDB, so write the file again after an upgrade.
+The storage engine is `ssd-redwood-1` as everywhere: `ssd-2` was slower and took more memory. A swap file is no replacement for these settings; we have tested without any.
+
+**What to expect.** The container image on 12/31/2026 with one container for both programs, limited to these cores and this memory, no swap. sysbench ran outside, with 4 tables of 250,000 rows, 16 connections (32 for writes and inserts), 20 seconds each.
+Data was on a disk in memory, so real disks can be slower; the last column had one that did 3,000 operations and 125 MB per second. Other tests ran on the same machine, so take the numbers as a rough guide.
+
+| | 1 core, 1 GB | 1 core, 2 GB | 2 cores, 2 GB | 2 cores, 4 GB | 1 core, 1 GB, slow disk |
+|---|---:|---:|---:|---:|---:|
+| loading the tables, 1 million rows with an index each | 108 s | 49 s | 34 s | 30 s | 107 s |
+| point selects per second | 6,300 | 5,900 | 9,300 | 9,200 | 3,100 |
+| `oltp_read_only`, queries per second | 6,000 | 7,000 | 11,900 | 11,700 | 3,000 |
+| `oltp_read_write`, queries per second | 4,700 | 5,300 | 9,600 | 8,700 | 2,600 |
+| `oltp_write_only`, queries per second | 5,600 | 6,200 | 11,500 | 10,700 | 3,500 |
+| inserts per second | 3,600 | 3,200 | 5,100 | 5,100 | 1,700 |
+| `LOAD DATA`, 1.5 million rows, 230 MB, one index | 150 s | 73 s | 56 s | 55 s | 153 s |
+| ready after a restart, or after `kill -9` | 3 s | 3 s | 3 s | 3 s | 3 s |
+
+In each of them, nothing was ended by the system. On the machines with 2 and 4 GB and the one with the slow disk, 90 seconds of writes by 32 connections together with a `LOAD DATA` of 1.5 million rows, sorting, grouping, joining and dumps followed, all at once, then a restart, and a `kill -9` of everything: all loaded rows were there. The highest use of memory was 0.64 GB of 1 GB, 1.2 to 1.5 GB of 2 GB, and 1.8 GB of 4 GB; the rest is for the system.
+
+**Where the limits are:**
+
+* **Large queries.** With 1 GB, FunDB has about 300 MB. Sorting 250,000 rows of 60 bytes failed with error 3170 in one of two runs, while grouping and joining tables of this size worked. New connections may get error 1041 for a moment then. The server goes on.
+* **Loading much.** FoundationDB keeps each change in memory for 5 seconds, at about 1 kB for each row and each index entry, whatever its size. So a queue of 100 MB lets through about 20,000 rows and index entries per second in the long run, and one of 300 MB nearly as much as the default did here.
+  Use `LOAD DATA ... COMMIT EVERY`, and expect statements beside it to wait longer.
+* **The 5 seconds** of FoundationDB for a query are reached earlier with less CPU. While everything ran at once, a dump of 1.5 million rows failed most of the time.
+* **Disk.** FoundationDB took about 3 GB when about 0.5 GB of rows and index entries were loaded, as it keeps old pages for a while, and its logs take up to 100 MB for each process. It stops writing when less than 5% of the disk is free. Have at least 10 GB.
+
+**Too small** is a machine with less than about 750 MB, and `fundb-setup` says so: the queue would be so short that writing nearly stops. If you see any of the following, give the machine more memory, or move FunDB or FoundationDB to another one:
+
+* `Out of memory` in the kernel's log, or `exited` in the log of `fdbmonitor` (`journalctl -u foundationdb`);
+* the warning `FoundationDB's processes may need more memory than this machine has for them` in FunDB's log at the start: they run with the defaults, or with settings for a larger machine;
+* `fdbcli --exec status` reports `storage_server_write_queue_size` as what limits the performance, while the CPU has little to do: writing waits for the short queue.
+
+`status` always warns that 4 GB per process are recommended. With these settings you can ignore that.
 ## High availability
 
 **FunDB servers** are interchangeable. Put a TCP proxy such as HAProxy in front of them, or give the application a list of addresses. When a
@@ -370,7 +520,7 @@ The bytes are an estimate by FoundationDB, and come on top of the size of the da
 
 ## Memory
 
-A server has a limit for its memory. If you do not set `-memory`, it is 60% of what the machine or the container has, or 80% of what is available when the server starts if that is less. The log says at the start what it is, and so does `SELECT @@fundb_memory`.
+A server has a limit for its memory. If you do not set `-memory`, it is 60% of what the machine or the container has, or 80% of what is available when the server starts if that is less. If FoundationDB's processes run on the same machine, it is at most what they may need according to their settings and what the system needs leave, but at least a fifth of the machine; a warning in the log says when that does not fit. The log says at the start what it is, and so does `SELECT @@fundb_memory`.
 **When memory gets short, single statements or transactions fail, not the server.**
 
 What counts is the whole process, with FoundationDB's client and other libraries. It consists of:
@@ -1017,6 +1167,7 @@ scrape_configs:
 | `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_events_total`, `fundb_event_errors_total` | executions of [events](#events) on this server, and those that failed |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
+| `fundb_replica_...`, `fundb_binlog_...` | [replication](#metrics-of-replication) in both directions |
 
 Metrics about instances have a label `tenant`, which is empty for the instance itself. Those that begin with `fundb_tenant_` are the same on every server, so take one of them, not the sum:
 
@@ -1028,6 +1179,45 @@ max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units
 topk(5, sum by (tenant, user, host) (rate(fundb_account_request_units_total[5m])))              # accounts that use most
 ```
+
+### Metrics of replication
+
+What a channel does is stored in FoundationDB, so **every server tells the same**, whichever of them replicates, and also if none does. Take `max without (instance)`, never a sum. Servers look at most every five seconds, so one can be some seconds behind another.
+
+| FunDB as a replica: `tenant`, `channel` | Meaning |
+|---|---|
+| `fundb_replica_state{state}` | 1 for one of: `replicating`; `connecting`, a server tries to reach the source; `unattended`, it should run, but no server has worked on it for 6 seconds; `stopped` by a user; `failed`, stopped by an error |
+| `fundb_replica_receiving`, `fundb_replica_applying` | 1 if this half works, like the two threads of `SHOW REPLICA STATUS` |
+| `fundb_replica_last_error_number{part}` | what keeps `receiving` or `applying` from working, 0 for nothing |
+| `fundb_replica_lag_seconds` | how far FunDB is behind the source, 0 if it has everything. **Missing if that is not known:** when replication is stopped, unattended or without a connection. It grows during a long `ALTER TABLE` or a large transaction, not while the source has nothing to do. Different clocks of source and FunDB do not matter |
+| `fundb_replica_current_until_timestamp_seconds` | FunDB has everything that the source committed before this time. It moves on while FunDB is connected, also if the source is idle, and stands still otherwise. So `time()` minus this is the age of the data in any state |
+| `fundb_replica_transactions_total`, `fundb_replica_rows_total` | what was applied. They are stored with the changes, so they are exact and go on when another server takes over; `RESET REPLICA` sets them to 0 |
+| `fundb_replica_connections_total`, `fundb_replica_connection_errors_total` | connections to the source, and those that failed or broke |
+| `fundb_replica_source_log_file_number`, `fundb_replica_source_log_position_bytes` | the position in the source's log |
+| `fundb_replica_info{source,server}` | the source, and the server that replicates now |
+| `fundb_replica_working` | 1 on the server that does the work, 0 on the others. This one is about the server itself |
+
+If the network to the source goes silent without breaking the connection, FunDB notices after three heartbeats and 5 seconds, 20 seconds by default. Until then it counts as connected and up to date.
+
+| FunDB as the source: `tenant` | Meaning |
+|---|---|
+| `fundb_binlog_replicas` | replicas and other readers of the log that are connected to **this** server. Add up the servers |
+| `fundb_binlog_replica_lag_seconds{server_id,host}` | age of the oldest transaction that this server has not sent to the replica yet, 0 if it has sent all. What the replica has applied, only the replica knows, so watch it there, too |
+| `fundb_binlog_replica_sent_bytes_total{server_id,host}` | bytes since it has connected |
+| `fundb_binlog_size_bytes`, `fundb_binlog_oldest_timestamp_seconds`, `fundb_binlog_expire_seconds` | size of the log, one copy, estimated; from when on it has everything; how long it is kept. The same on all servers |
+| `fundb_binlog_copying` | 1 while `fundb_binlog = COPY` still copies |
+
+```
+max without (instance) (fundb_replica_state{state="failed"}) == 1                              # stopped by an error
+max without (instance) (fundb_replica_applying) == 0                                           # stopped by anything
+max without (instance) (fundb_replica_lag_seconds) > 60
+time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600         # the data is old, for whatever reason
+sum by (tenant) (fundb_binlog_replicas) < 2                                                    # one of two replicas is not connected
+```
+
+### Alarms
+
+[`monitoring/alerts.yml`](../monitoring/alerts.yml) has rules for Prometheus to begin with, about servers, replication and FoundationDB. Name the file under `rule_files` in `prometheus.yml`, as [ours](../monitoring/prometheus.yml) does.
 
 ### FoundationDB's metrics
 
@@ -1080,6 +1270,7 @@ cd monitoring && docker compose up -d      # http://127.0.0.1:3000
 | FunDB | Which kind of statement is slow? Is the load spread over the servers? Conflicts, waits for locks, rows read in vain, processor and memory |
 | Tenants (closed at first) | Who uses how much, who is near a limit or slowed down |
 | Accounts (closed at first) | Which accounts use most, and which are held back by a [quota](#quotas-for-accounts) |
+| Replication (closed at first) | Does it run, how far is it behind, which server does the work, are the replicas of FunDB connected? |
 | FoundationDB: the cluster | Transactions, time of each step, queues and lag, moving data, copies, backup |
 | FoundationDB: the processes | Which process is full: processor, main thread, disk, memory; hot spots among storage servers |
 
@@ -1107,8 +1298,8 @@ With [long transactions](#long-transactions) there are also `Fundb_long_history_
 | Backup | `fdbbackup status` | not running, or "restorable" is too old |
 | FunDB | port 3306 with the health check above; [Prometheus](#prometheus) | `up` is 0; `fundb_database_available` is 0; the 99th percentile rises |
 | Errors | FunDB's log: `panic`; FoundationDB's: `Severity="40"` | any |
-| Replication from others | `SHOW REPLICA STATUS` on any server | `Last_SQL_Error` or `Last_IO_Error` is not empty; `Seconds_Behind_Source` grows |
-| Replicas | `SHOW REPLICA STATUS` on them; `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
+| Replication from others | [`fundb_replica_state`, `fundb_replica_lag_seconds`](#metrics-of-replication); `SHOW REPLICA STATUS` on any server | any state but `replicating`; the lag grows |
+| Replicas | `SHOW REPLICA STATUS` on them; `fundb_binlog_replicas`, `SHOW REPLICAS` here | as above. A replica must not be away for longer than `binlog_expire_logs_seconds` |
 | Snapshots | `SHOW SNAPSHOTS`; `fundb_snapshot_history_bytes` | above 80% of `MAX_HISTORY`; state `LOST` |
 | Long transactions | `fundb_long_history_bytes`; `fundb_long_oldest_seconds` | above 80% of `fundb_long_max_history_bytes`; older than your longest job takes |
 | Large transactions | `fundb_large_moving` | stays above 0 for longer than some minutes |
@@ -1233,11 +1424,11 @@ Two FunDB servers are enough for either direction to survive the loss of one.
 
 | Task | How |
 |---|---|
-| Is the replica up to date? | `SHOW REPLICA STATUS` on it: both threads `Yes`, `Seconds_Behind_Source` small |
+| Is the replica up to date? | `SHOW REPLICA STATUS` on it: both threads `Yes`, `Seconds_Behind_Source` small. All the time: [metrics](#metrics-of-replication) and [alarms](#alarms) |
 | Which FunDB server replicates? | `Replicating_Server` in the same output, the same on all servers |
 | Move that work elsewhere | stop that server with `SIGTERM`; another takes over within about a second |
 | Restart or upgrade FunDB servers | one after the other; nothing to do for replication |
-| How large is the log? | add up `SHOW BINARY LOGS` |
+| How large is the log? | `fundb_binlog_size_bytes`, or add up `SHOW BINARY LOGS` |
 | Free its space | `PURGE BINARY LOGS TO 'binlog.000123'`, after a look at `Source_Log_File` on **all** replicas |
 | Pause a replica | `STOP REPLICA`, `START REPLICA`. For longer than the log is kept, it has to be created anew |
 | Add a replica later | from an existing replica, with its tools. Or `fundb_binlog = OFF`, then `COPY`: that ends all existing replicas |
@@ -1627,7 +1818,7 @@ What to know:
 
 ## Upgrades
 
-**FunDB.** Replace the program and restart one server after another. Applications see broken connections, as with any restart. Read the
+**FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read the
 commit messages first: as long as FunDB is experimental, a new version may need data to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
 
@@ -1635,7 +1826,7 @@ table definitions while old and new servers run together, and take the first [sn
 
 1. Make a backup.
 2. Build FunDB with the new FoundationDB, which also gives a new `libfdb_c.so`.
-3. Copy the new programs to all machines, without restarting.
+3. Copy the new programs to all machines, without restarting. The packages restart the services when they are installed; on a cluster, `systemctl mask --runtime foundationdb fundb` prevents that until you `unmask` them.
 4. Restart all FoundationDB processes at once: `fdbcli --exec 'kill; kill all'`. `fdbmonitor` starts the new version, which takes seconds.
 5. Restart the FunDB servers with the new version.
 
@@ -1649,7 +1840,7 @@ FunDB is down between 4 and 5. FoundationDB's
 * FoundationDB can encrypt its connections and check certificates in both directions, see its
   [documentation](https://apple.github.io/foundationdb/tls.html). The client library in FunDB takes the certificates from the variables `FDB_TLS_CERTIFICATE_FILE`,
   `FDB_TLS_KEY_FILE` and `FDB_TLS_CA_FILE`. We have not tested this with FunDB.
-* Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `ALTER USER ... REQUIRE SSL`.
+* Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `-require-secure-transport`, or for an account with `ALTER USER ... REQUIRE SSL`. If all clients are on the same machine, `-listen ''` with a [socket](#unix-socket) leaves nothing open to the network.
 * Backups contain everything, including password hashes, and are not encrypted unless you give `fdbbackup` an `--encryption-key-file` (not tested).
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.
 * FunDB does not lock accounts after failed logins, and limits only the connections of an account that [has a limit](#quotas-for-accounts). A firewall or proxy has to do that.

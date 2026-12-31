@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/memory"
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
+	"github.com/Percona-Lab/FunDB/internal/sizing"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -36,7 +39,10 @@ func main() {
 func run() error {
 	others := map[string]bool{} // of libraries, which mean nothing here
 	flag.VisitAll(func(f *flag.Flag) { others[f.Name] = true })
-	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients")
+	listen := flag.String("listen", "127.0.0.1:3306", "address for MySQL clients; empty for none but -socket")
+	socket := flag.String("socket", "", "path of a Unix socket for clients on this machine, such as /run/fundb/fundb.sock; tenants with a port have theirs next to it, with the port at the end of the name (default none)")
+	socketMode := flag.String("socket-mode", "0777", "permissions of the socket, in octal; who may write can connect, and then needs an account as anywhere")
+	requireSecure := flag.Bool("require-secure-transport", false, "refuse clients that use neither TLS nor the Unix socket; the same as SET GLOBAL require_secure_transport = ON")
 	debugListen := flag.String("debug-listen", "", "address for Go profiling endpoints (default off)")
 	metricsListen := flag.String("metrics-listen", "", "address for http://.../metrics and /metrics/foundationdb in the format of Prometheus; it has no password (default off)")
 	mcpListen := flag.String("mcp-listen", "", "address for http(s)://.../mcp, where AI agents work with the database by the Model Context Protocol; other addresses than this machine's need -tls-cert (default off)")
@@ -51,7 +57,7 @@ func run() error {
 	key := flag.String("tls-key", "", "PEM key of the certificate")
 	threads := flag.Int("fdb-client-threads", 1, "FoundationDB client network threads; more than 1 needs -fdb-client-library")
 	library := flag.String("fdb-client-library", "", "path of libfdb_c, loaded once per client thread")
-	limit := flag.Int64("memory", 0, "bytes of memory that the server may use; a statement fails before the server needs more (default: 60% of the machine's or container's memory, or 80% of what is available at the start if that is less)")
+	limit := flag.Int64("memory", 0, "bytes of memory that the server may use; a statement fails before the server needs more (default: 60% of the machine's or container's memory, or 80% of what is available at the start if that is less, or what FoundationDB leaves if it runs on the same machine)")
 	loads := flag.String("load-directory", "", "directory with files for LOAD DATA INFILE without LOCAL, and for SELECT ... INTO OUTFILE; tenants cannot use it (default none)")
 	spool := flag.String("spool-directory", "", "directory for DuckDB files while INTO OUTFILE ... FORMAT DUCKDB makes them; tenants can only do that if it is given (default: the system's for temporary files)")
 	duckdb := flag.String("duckdb-library", "", "path of libduckdb.so, 1.2 or later, for FORMAT DUCKDB (default: where the system finds it)")
@@ -78,6 +84,14 @@ func run() error {
 	if *limit == 0 {
 		total, available := memory.Machine()
 		*limit = memory.Automatic(total, available)
+		if others, n := sizing.Neighbours(); n > 0 && total > 0 {
+			beside, fits := sizing.Beside(total, others)
+			*limit = min(*limit, beside)
+			slog.Info("FoundationDB is on the same machine", "processes", n, "may need", others)
+			if !fits {
+				slog.Warn("FoundationDB's processes may need more memory than this machine has for them, and the system then ends one; see fundb-setup and \"Small servers\" in docs/operations.md", "may need", others, "machine", total)
+			}
+		}
 		slog.Info("memory limit", "bytes", *limit, "machine", total, "available", available)
 	}
 	memory.Adapt(*limit)
@@ -86,12 +100,24 @@ func run() error {
 	}
 
 	password := os.Getenv("FUNDB_PASSWORD")
-	host, _, err := net.SplitHostPort(*listen)
-	if err != nil {
-		return err
+	host, public := "", false // who can reach a socket is on this machine
+	if *listen != "" {
+		var err error
+		if host, _, err = net.SplitHostPort(*listen); err != nil {
+			return err
+		}
+		ip := net.ParseIP(host)
+		public = host != "localhost" && (ip == nil || !ip.IsLoopback())
+	} else if *socket == "" {
+		return errors.New("there is nothing to listen on; -listen is empty and -socket is not given")
 	}
-	ip := net.ParseIP(host)
-	public := host != "localhost" && (ip == nil || !ip.IsLoopback())
+	mode, err := strconv.ParseUint(*socketMode, 8, 9)
+	if err != nil {
+		return errors.New("-socket-mode: not an octal number up to 0777")
+	}
+	if *requireSecure && *cert == "" && *socket == "" {
+		return errors.New("-require-secure-transport needs -tls-cert or -socket, or nobody could connect")
+	}
 	var tlsConfig *tls.Config
 	if *cert != "" {
 		c, err := tls.LoadX509KeyPair(*cert, *key)
@@ -124,6 +150,9 @@ func run() error {
 			}
 			if s.Memory, s.TransactionMemory, s.Secret = *limit, *txnLimit, sealing; *slow > 0 {
 				s.LogSlow(*slow)
+			}
+			if *requireSecure {
+				s.RequireSecureTransport()
 			}
 		}
 		return s, err
@@ -168,13 +197,27 @@ func run() error {
 	if *debugListen != "" {
 		go func() { slog.Error("debug listener", "error", http.ListenAndServe(*debugListen, nil).Error()) }()
 	}
-	l, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
+	var all []net.Listener
+	if *listen != "" {
+		l, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		all, *listen = append(all, l), l.Addr().String()
 	}
+	if *socket != "" {
+		l, err := fundb.ListenSocket(*socket, fs.FileMode(mode))
+		if err != nil {
+			return fmt.Errorf("-socket: %w", err)
+		}
+		defer l.Close()
+		all = append(all, l)
+		*socket = l.Addr().String()
+	}
+	l := all[0]
 	done, tenantsDone := make(chan struct{}), make(chan struct{})
 	if *tenants != "" {
-		x := &fundb.Tenants{System: db, Host: host, New: serverFor, Address: l.Addr(), NoEvents: !*events}
+		x := &fundb.Tenants{System: db, Host: host, NoNetwork: *listen == "", Socket: *socket, SocketMode: fs.FileMode(mode), New: serverFor, Address: l.Addr(), NoEvents: !*events}
 		s.Tenants = x
 		if *tenants != "all" {
 			x.Only = strings.Split(*tenants, ",")
@@ -220,8 +263,8 @@ func run() error {
 		})
 		l.Close()
 	}()
-	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", s.Version())
-	err = s.Serve(l)
+	slog.Info("ready for connections", "listen", *listen, "socket", *socket, "keyspace", *keyspace, "version", s.Version())
+	err = s.Serve(l, all[1:]...)
 	close(done)
 	<-tenantsDone
 	return err

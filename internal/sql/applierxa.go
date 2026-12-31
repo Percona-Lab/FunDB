@@ -82,7 +82,9 @@ func (a *applier) moveWith(h *replication.EventHeader, fn func(o origin, also fu
 		}
 	}
 	to := last.position
-	to.GTIDs, to.Applied = executed.String(), a.channel.Position.Applied+1
+	was := a.channel.Position
+	to.GTIDs, to.Applied = executed.String(), was.Applied+1
+	to.Changes, to.Transactions = was.Changes+int64(len(a.group)), was.Transactions+1
 	err := fn(origin{last.origin, last.server}, func(t *store.Txn) error {
 		if err := t.HoldClaim(&a.channel); err != nil {
 			return err
@@ -93,9 +95,7 @@ func (a *applier) moveWith(h *replication.EventHeader, fn func(o origin, also fu
 		return err
 	}
 	a.channel.Position, a.executed = to, executed
-	a.mu.Lock()
-	a.happened = last.at
-	a.mu.Unlock()
+	a.applied(last.local, nil)
 	a.group, a.ends, a.size = nil, nil, 0
 	a.say(func(s *store.ReplicaStatus) {
 		s.Applied++

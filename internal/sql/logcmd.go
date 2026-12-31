@@ -222,6 +222,39 @@ type replicaHost struct {
 	port int
 }
 
+// replicaDump is the binary log on its way to a replica.
+type replicaDump struct {
+	id uint32 // its server_id
+	*binlog.Progress
+}
+
+// ReplicaProgress is how far a replica is that gets the binary log from this server.
+type ReplicaProgress struct {
+	ID   uint32 // its server_id
+	Host string // the name that it has told, or else its address
+	// Lag is the age of the oldest transaction that has not been sent to it.
+	Lag  time.Duration
+	Sent int64 // bytes, since it has connected
+}
+
+// Replicas returns the replicas that are connected to this server.
+func (g *Settings) Replicas() (list []ReplicaProgress) {
+	now := time.Now()
+	g.dumps.Range(func(k, v any) bool {
+		s, d := k.(*Session), v.(*replicaDump)
+		r := ReplicaProgress{ID: d.id, Host: s.login.Host, Sent: d.Sent.Load()}
+		if h, known := g.replicas.Load(s); known && h.(replicaHost).host != "" {
+			r.Host = h.(replicaHost).host
+		}
+		if at := d.Unsent.Load(); at > 0 {
+			r.Lag = max(0, now.Sub(time.UnixMicro(at)))
+		}
+		list = append(list, r)
+		return true
+	})
+	return list
+}
+
 // HandleOtherCommand implements server.Handler.
 func (s *Session) HandleOtherCommand(cmd byte, data []byte) error {
 	switch cmd {
@@ -308,6 +341,11 @@ func (s *Session) dump(cmd byte, b []byte) error {
 		r.Heartbeat = time.Duration(ns.Float())
 	}
 	r.Wait = flags&1 == 0
+	if r.Wait {
+		r.Progress = &binlog.Progress{}
+		s.global.dumps.Store(s, &replicaDump{r.Server, r.Progress})
+		defer s.global.dumps.Delete(s)
+	}
 	defer s.working("Binlog Dump")()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)

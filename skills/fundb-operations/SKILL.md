@@ -29,7 +29,9 @@ Do not repair an unavailable cluster with `configure new`. Start the processes t
 
 ## Install
 
-`make fdb && make build` builds everything from the repository. Three machines with FoundationDB in mode `double` survive the loss of one. After `fdbmonitor` runs everywhere, **once**:
+A single machine: install the packages `fundb` and `fundb-foundationdb` (.deb or .rpm, from the releases or from `make fdb && packaging/build.sh`) and run `fundb-setup single`, or use the container image with `packaging/container/compose.yaml`. It needs 1 GB of memory and a processor with AVX. `fundb-setup show` prints a `foundationdb.conf` for the machine; with less than 8 GB never run FoundationDB with its defaults, or the system ends it under load. There is one copy of the data, so set up backups.
+
+A cluster: the same packages, or `make fdb && make build`. Three machines with FoundationDB in mode `double` survive the loss of one. After `fdbmonitor` runs everywhere, **once**:
 
 ```bash
 fdbcli --exec 'configure new double ssd-redwood-1'
@@ -114,6 +116,9 @@ sum(rate(fundb_conflicts_total[5m])) / sum(rate(fundb_statements_total[5m])) > 0
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0
 increase(fundb_memory_failures_total[15m]) > 0
+max without (instance) (fundb_replica_applying) == 0                                       # replication is stopped
+max without (instance) (fundb_replica_lag_seconds) > 60                                    # missing while it is not known
+time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600     # old data, for whatever reason
 foundationdb_database_available == 0
 foundationdb_data_healthy == 0
 foundationdb_limited_by{reason!="workload"} == 1
@@ -122,7 +127,7 @@ foundationdb_process_cpu_cores > 0.8
 foundationdb_backup_lag_seconds > 300
 ```
 
-`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`. `fundb_account_...` is what each server did, so take the `sum`.
+`monitoring/alerts.yml` has them as rules. `fundb_tenant_...` and `fundb_replica_...` are the same on all servers, so take `max`, never `sum`. `fundb_account_...` is what each server did, so take the `sum`.
 
 ## Back up
 

@@ -117,10 +117,12 @@ func (r *Replicator) look() error {
 		}
 		slog.Info("replicating", "channel", c.Name, "source", fmt.Sprintf("%s:%d", c.Source.Host, c.Source.Port), "epoch", claim.Epoch)
 		c.Claim = claim
-		c.Status = store.ReplicaStatus{Beat: c.Status.Beat, Epoch: claim.Epoch, Server: r.address, State: "Connecting to source", Behind: -1}
-		w = &replicaWorker{r: r, channel: *c, finished: make(chan struct{})}
+		c.Status = store.ReplicaStatus{Beat: c.Status.Beat, Epoch: claim.Epoch, Server: r.address, State: "Connecting to source", Behind: -1,
+			AsOf: c.Status.AsOf, Connects: c.Status.Connects, Failures: c.Status.Failures}
+		w = &replicaWorker{r: r, channel: *c, status: c.Status, finished: make(chan struct{})}
 		w.ctx, w.cancel = context.WithCancel(context.Background())
 		r.workers[c.Name] = w
+		r.global.working.Store(c.Name, w)
 		if err := w.report(); err != nil {
 			slog.Warn("cannot report on a replication channel", "error", err)
 		}
@@ -159,10 +161,7 @@ type replicaWorker struct {
 
 	mu     sync.Mutex
 	status store.ReplicaStatus
-	// happened is when the source did what was applied last, caught that there
-	// is nothing left to do.
-	happened time.Time
-	caught   bool
+	progress
 
 	*applier
 }
@@ -179,6 +178,13 @@ func (w *replicaWorker) ended() bool {
 func (w *replicaWorker) stop() {
 	w.cancel()
 	<-w.finished
+	w.r.global.working.CompareAndDelete(w.channel.Name, w)
+}
+
+// Replicates tells whether this server works on a channel.
+func (g *Settings) Replicates(channel string) bool {
+	_, works := g.working.Load(channel)
+	return works
 }
 
 // say changes the status that is reported.
@@ -190,15 +196,8 @@ func (w *replicaWorker) say(fn func(s *store.ReplicaStatus)) {
 
 func (w *replicaWorker) report() error {
 	w.mu.Lock()
+	w.settle(time.Now())
 	s := w.status
-	switch {
-	case !s.Connected:
-		s.Behind = -1
-	case w.caught || w.happened.IsZero():
-		s.Behind = 0
-	default:
-		s.Behind = max(0, int64(time.Since(w.happened)/time.Second))
-	}
 	c := &store.Channel{Name: w.channel.Name, Claim: w.channel.Claim}
 	w.mu.Unlock()
 	w.beats++ // others read w.channel at the same time
@@ -215,6 +214,7 @@ func (e applyError) Unwrap() error { return e.error }
 func (w *replicaWorker) run() {
 	defer close(w.finished)
 	defer w.cancel()
+	defer w.r.global.working.CompareAndDelete(w.channel.Name, w)
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("panic while replicating", "channel", w.channel.Name, "panic", p, "stack", stack())
@@ -236,8 +236,9 @@ func (w *replicaWorker) run() {
 			w.fail(stop.error)
 			return
 		}
-		slog.Warn("replication is interrupted", "channel", w.channel.Name, "error", err)
+		slog.Warn("replication is interrupted", "channel", w.channel.Name, "error", err.Error()) // without the stack
 		w.say(func(s *store.ReplicaStatus) {
+			s.Failures++
 			s.Connected, s.State = false, "Reconnecting after a failed source event read"
 			s.Error, s.Code, s.ErrorAt = err.Error(), errorCode(err, 2003), time.Now().Unix()
 		})
@@ -258,7 +259,7 @@ func errorCode(err error, dflt uint16) uint16 {
 
 // fail stops the channel because of an error.
 func (w *replicaWorker) fail(err error) {
-	slog.Error("replication stopped", "channel", w.channel.Name, "error", err)
+	slog.Error("replication stopped", "channel", w.channel.Name, "error", err.Error())
 	for w.ctx.Err() == nil {
 		e := w.r.db.ChangeChannel(w.channel.Name, func(c *store.Channel, _ *string) (*store.Channel, error) {
 			if c == nil || c.Claim != w.channel.Claim {

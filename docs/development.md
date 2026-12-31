@@ -84,18 +84,21 @@ docker run -d --name my97 --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQ
 
 ```
 cmd/fundb           flags, start and stop
+cmd/fundb-setup     writes foundationdb.conf for a machine, sets up a single server
 cmd/fundb-mcp       the MCP server as a program of its own, for an agent's machine
 internal/server     connections, logins, metrics
 internal/agents     the MCP server: tools for AI agents, which speak to FunDB as a MySQL client
 internal/sql        everything about SQL
 internal/store      everything about keys and transactions
 internal/memory     what the process uses and may use of the memory
+internal/sizing     divides a machine between FoundationDB and FunDB
 internal/fdb        FoundationDB's C library for Go
 internal/export     files of exports: formats, compression, S3
 internal/js         JavaScript: QuickJS in WebAssembly, knows nothing of SQL
 test                integration tests; mtr, wordpress, regression below it
 bench               sysbench, TPC-C, analytical queries, cluster comparison, results
 scripts             FoundationDB: build it, start it
+packaging           .deb, .rpm, .tar.gz, container image, and how they are published
 monitoring          the Grafana dashboard, with a Prometheus and a Grafana to try it
 skills              skills for AI agents that work with FunDB
 third_party         the FoundationDB submodule, never changed
@@ -386,6 +389,21 @@ The build image has to fit the source; `FDB_BUILD_IMAGE` names another one. The 
 
 Servers and client library must come from the same FoundationDB version, except for patch releases. How to do this
 for a running cluster is in the [operations guide](operations.md#upgrades).
+
+If something else is linked into its programs now, add its license to `packaging/licenses`. `internal/sizing` has settings and measurements of
+this version, so measure a [small server](operations.md#small-servers) again.
+
+## Releases
+
+| | |
+|---|---|
+| `packaging/build.sh` | makes the packages and the image of the current source, in `build/packages` and Docker, with the FoundationDB in `build/fdb/dist`. It checks that all programs run with glibc 2.34 |
+| `packaging/test.sh` | installs the packages on Debian 12 and 13, Ubuntu 22.04 and 24.04 and Rocky Linux 9, each in a container with systemd: set up, use, upgrade, remove, purge, install again |
+| `packaging/publish.sh` | says what it would publish; with `-publish` it does |
+
+A release: raise `ownVersion` in `internal/sql/compat.go`, merge, then `packaging/publish.sh -publish` in a clean checkout of `main`. It uploads the
+programs of FoundationDB if that has not been done for its commit yet, because GitHub's machines are too small to compile them, and sets the tag. The [workflow](../.github/workflows/release.yml)
+then builds, tests and publishes packages and image. Started by hand, it publishes nothing.
 
 ## Contributing
 
