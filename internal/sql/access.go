@@ -35,6 +35,9 @@ type Login struct {
 	Account store.AccountName
 	// Expired tells that the password has to be changed before anything else.
 	Expired bool
+	// Meter is that of the account and has counted this client. The session tells it when
+	// the client leaves.
+	Meter *store.AccountMeter
 }
 
 // rights are what an identity may do as of one catalog.
@@ -49,7 +52,15 @@ type rights struct {
 
 // SignIn sets who the session belongs to.
 func (s *Session) SignIn(l Login) {
+	s.signOut()
 	s.login, s.acting, s.accesses, s.lastAccess = l, identity{name: l.Account}, nil, nil
+}
+
+func (s *Session) signOut() {
+	if m := s.login.Meter; m != nil {
+		s.login.Meter = nil
+		m.Disconnect()
+	}
 }
 
 // accessIn returns the rights of whoever runs the current statement.

@@ -252,6 +252,10 @@ type Txn struct {
 	Packing *Packing
 	// Work, if not nil, counts what the transaction does.
 	Work *Work
+	// Account, if not nil, is the usage of the account whose transaction it is.
+	Account *Usage
+	// Pace, if not nil, is called after rows were read, and may take its time.
+	Pace func()
 	// Session identifies whose transaction it is, for LockWaits.
 	Session uint64
 
@@ -481,10 +485,8 @@ func (t *Txn) Commit() error {
 		for _, fn := range t.placed {
 			fn()
 		}
-		if u := t.db.usage; u != nil {
-			u.commits.Add(1)
-			u.written.Add(int64(t.written))
-		}
+		t.db.usage.commit(int64(t.written))
+		t.Account.commit(int64(t.written))
 		if len(t.held.locks) > 0 || len(t.asked) > 0 {
 			var err error
 			if version, err = t.tr.GetCommittedVersion(); err != nil {

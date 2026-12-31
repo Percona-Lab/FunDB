@@ -331,10 +331,8 @@ func (t *Txn) commitLarge() error {
 	}
 	LargeCommits.Add(1)
 	LargeBytes.Add(l.bytes)
-	if u := t.db.usage; u != nil {
-		u.commits.Add(1)
-		u.written.Add(l.bytes)
-	}
+	t.db.usage.commit(l.bytes)
+	t.Account.commit(l.bytes)
 	return nil
 }
 

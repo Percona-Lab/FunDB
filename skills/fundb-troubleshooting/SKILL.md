@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Troubleshooting FunDB
 
-Measure before you change anything, and change one thing at a time. With the MCP server for FunDB: `health_check` first, then `activity`, `statement_statistics` and `explain`.
+Measure before you change anything, and change one thing at a time. With the MCP server for FunDB: `health_check` first, then `activity`, `statement_statistics`, `explain`, and `accounts` or `tenants` for who uses how much.
 Without it, use the SQL below through any MySQL client. The tables with statistics need the privilege `PROCESS`.
 
 **The numbers are those of the one server you are connected to**, since it started. With several servers behind a proxy, ask each of them directly.
@@ -31,7 +31,7 @@ Read the line of the worst statement:
 | `ROWS_EXAMINED` far above `ROWS_SENT + ROWS_AFFECTED` | no fitting index | 2 |
 | `LOCK_WAIT_MS` is a large part of `TOTAL_MS` | another transaction holds the rows | 3 |
 | `CONFLICTS`, `RETRIES` | transactions change or read the same | 4 |
-| `THROTTLED_MS` | the tenant has used up its request units | 5 |
+| `THROTTLED_MS` | the tenant or the account has used up its request units | 5 |
 | none of these, but everything is slow | the cluster or the machine | 6 |
 
 ## 2. A slow query
@@ -58,7 +58,7 @@ It is normal in small numbers: applications have to repeat the transaction. If m
 * The text says "needs older data than there is": long transactions are on, but `fundb_long_transactions_max_history` is too small for this one, or it began before they were turned on. `SHOW GLOBAL STATUS LIKE 'Fundb_long%'` shows how much there is.
 * A definition was changed at that time (`ALTER TABLE`, `CREATE INDEX`): once per transaction, then it is over.
 
-## 5. A tenant that is slowed down
+## 5. A tenant or account that is slowed down
 
 ```sql
 SELECT TENANT_NAME, REQUEST_UNITS, SAVED_REQUEST_UNITS, STORAGE_BYTES, MAX_STORAGE FROM information_schema.FUNDB_TENANTS;
@@ -67,6 +67,15 @@ SELECT * FROM information_schema.FUNDB_TENANT_USAGE ORDER BY HOUR DESC LIMIT 24;
 
 Savings near 0 mean that statements wait until units are earned. First look for wasteful statements in the tenant (2). Only the operator can raise the limit: `ALTER TENANT name REQUEST_UNITS n`.
 Error 1114 is the limit of storage, 1040 that of connections.
+
+An account can have a quota of its own, and then waits although the tenant has units:
+
+```sql
+SELECT USER, MAX_REQUEST_UNITS, SAVED_REQUEST_UNITS, CONNECTIONS, MAX_USER_CONNECTIONS FROM information_schema.FUNDB_ACCOUNTS;
+SELECT USER, SUM(REQUEST_UNITS), SUM(THROTTLED_MILLISECONDS) FROM information_schema.FUNDB_ACCOUNT_USAGE WHERE HOUR >= UTC_TIMESTAMP() - INTERVAL 1 DAY GROUP BY USER ORDER BY 2 DESC;
+```
+
+The second one also shows who uses up the units of a tenant. If that is a batch job, give it a quota: `ALTER USER batch REQUEST_UNITS n`, which needs `CREATE USER`. Error 1226 is the limit `MAX_USER_CONNECTIONS`.
 
 ## 6. Everything is slow or nothing answers
 

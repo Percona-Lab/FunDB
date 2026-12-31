@@ -153,11 +153,15 @@ CREATE ROLE reports;  GRANT SELECT ON shop.* TO reports;  GRANT reports TO app@'
 * A change counts from the next statement on every server, also for sessions that are
   open. `FLUSH PRIVILEGES` has nothing to do.
 
+An account can have a quota, so that a batch job leaves something to others:
+`ALTER USER batch REQUEST_UNITS 500 WITH MAX_USER_CONNECTIONS 20`, see
+[quotas for accounts](docs/operations.md#quotas-for-accounts).
+
 Forgotten the password? Start a server with `-reset-password` and the new one in
 `FUNDB_PASSWORD`.
 
 Not supported: proxy users, `REQUIRE X509` and other checks of certificates, limits per
-account, locking after failed logins, password history, and accounts at host names other
+hour, locking after failed logins, password history, and accounts at host names other
 than `localhost`, because FunDB does not look up names. `CREATE VIEW` needs `SELECT` on the
 columns, where MySQL is content with any privilege on them. `ANALYZE TABLE` needs
 `SELECT` and `INSERT` on the whole table.

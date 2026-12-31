@@ -69,6 +69,7 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	}
 	s := &Server{DB: db}
 	s.settings.AuthPlugin = plugin
+	s.settings.Accounts = db.NewAccountMeters(rand.Text())
 	p, err := newProvider(s, key)
 	if err != nil {
 		return nil, err
@@ -116,6 +117,7 @@ func (s *Server) Serve(l net.Listener) error {
 		s.settings.Secret = sql.SecretKey(s.Secret)
 	}
 	wg.Go(func() { s.settings.GuardMemory(done) })
+	wg.Go(func() { s.meterAccounts(done) })
 	wg.Go(func() { s.settings.MaintainLog(done) })
 	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
 	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
@@ -130,6 +132,26 @@ func (s *Server) Serve(l net.Listener) error {
 			continue
 		}
 		go s.handle(c)
+	}
+}
+
+// meterAccounts looks after what accounts use until done is closed.
+func (s *Server) meterAccounts(done <-chan struct{}) {
+	all := s.settings.Accounts
+	tick := time.NewTicker(meterEvery)
+	defer tick.Stop()
+	var told time.Time
+	for last := false; !last; {
+		select {
+		case <-tick.C:
+		case <-all.Hungry:
+		case <-done:
+			last = true
+		}
+		if err := all.Tick(last); err != nil && time.Since(told) > time.Minute {
+			told = time.Now()
+			slog.Warn("cannot account for what users do", "error", err)
+		}
 	}
 }
 

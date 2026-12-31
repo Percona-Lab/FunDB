@@ -750,6 +750,10 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 		return s.session.branchList()
 	case "FUNDB_TENANT_USAGE":
 		return s.session.tenantUsage()
+	case "FUNDB_ACCOUNTS":
+		return s.session.accountList()
+	case "FUNDB_ACCOUNT_USAGE":
+		return s.session.accountUsage()
 	case "FUNDB_STATEMENTS":
 		return s.session.statementList()
 	case "COMPRESSION_DICTIONARY":

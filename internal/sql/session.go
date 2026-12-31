@@ -85,12 +85,13 @@ type Session struct {
 	work       store.Work // of the running statement
 	retries    int64      // likewise
 	throttled  time.Duration
-	traffic    [2]int64    // bytes from and to the client
-	unseen     [2]int64    // those that the statistics do not have yet
-	large      atomic.Bool // the statement uses several cores, see gate
-	canQueue   bool        // it can start over, so it may have to wait for others
-	turn       bool        // it is its turn to be one of the largest queries
-	hurry      atomic.Bool // it was too slow for the 5 second limit already
+	quotasOf   *store.Catalog // that the quotas of the account are from
+	traffic    [2]int64       // bytes from and to the client
+	unseen     [2]int64       // those that the statistics do not have yet
+	large      atomic.Bool    // the statement uses several cores, see gate
+	canQueue   bool           // it can start over, so it may have to wait for others
+	turn       bool           // it is its turn to be one of the largest queries
+	hurry      atomic.Bool    // it was too slow for the 5 second limit already
 
 	foundRows uint64 // for FOUND_ROWS()
 	rowCount  int64  // for ROW_COUNT()
@@ -263,10 +264,12 @@ func (s *Session) Attach(c *server.Conn) {
 // Renew ends the session and returns a new one for the same connection and
 // account, as after COM_RESET_CONNECTION.
 func (s *Session) Renew() *Session {
+	login := s.login
+	s.login.Meter = nil // the client stays
 	s.Close()
 	n := NewSession(s.db, s.global)
 	n.Hangup, n.Gone, n.Cursor, n.schema, n.port, n.tls = s.Hangup, s.Gone, s.Cursor, s.schema, s.port, s.tls
-	n.SignIn(s.login)
+	n.SignIn(login)
 	n.Attach(s.conn)
 	return n
 }
@@ -289,6 +292,7 @@ var handshakeCollations = map[uint16]string{45: "utf8mb4_general_ci", 46: "utf8m
 
 // Close abandons the open transaction, if any.
 func (s *Session) Close() {
+	s.signOut()
 	if s.conn != nil {
 		s.global.sessions.remove(s)
 		s.global.replicas.Delete(s)
@@ -691,7 +695,8 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	defer tx.Close()
 	tx.Long()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
-	tx.Work, tx.Session = &s.work, s.id()
+	s.charge(tx)
+	tx.Pace = s.pace(tx, st.node)
 	s.canQueue = !st.changes()
 	defer s.endTurn()
 	for try := 1; ; try++ {
@@ -905,7 +910,7 @@ func (s *Session) begin() error {
 	tx.Several()
 	tx.Long()
 	tx.Unlogged, tx.LockMode = s.unlogged, s.lockMode
-	tx.Work, tx.Session = &s.work, s.id()
+	s.charge(tx)
 	s.txn = tx
 	s.level, s.next, s.noWrites = cmp.Or(s.next, s.isolation), "", s.readOnly || s.nextReadOnly
 	s.nextReadOnly = false

@@ -189,6 +189,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "v")` | version of the definitions: every statement compares it with what the server has in memory |
 | `(ks, "w", table id, ...)` | an online change of the table: rows written meanwhile, and signs of life of the server that works on it |
 | `(ks, "z", ...)` | [tenants](#tenants) |
+| `(ks, "k", ...)` | savings, connections and usage of [accounts](#tenants) |
 | `(ks, "m", "e")`, `(ks, "h", ...)`, `(ks, "g", ...)`, `(ks, "y", ...)` | [snapshots and branches](#snapshots-and-branches) |
 | `(ks, "o", "l")`, `(ks, "q", ...)` | setting and history of [long transactions](#long-transactions) |
 | `(ks, "u", ...)` | changes of [large transactions](#large-transactions) on their way to where they belong, and a list of these transactions |
@@ -1127,6 +1128,11 @@ When a server gets less than it asked for, it hands that out little by little un
 until the real number is known. So a tenant at its limit goes on evenly, although FoundationDB sees few requests. A server without units left lets statements wait
 before they start. It does not stop one that runs, so a large query can take more than there is; what follows waits for longer.
 
+**Quotas for accounts** are the same two buckets once more, in the keyspace of the account under `(ks, "k", ...)`: `"b"` savings, `"a"` usage, `"u"` usage per hour,
+`"c"` connections per server, and `"s"` when that server last told. A session asks the bucket of its account first and that of the tenant second, so somebody whose quota is used up takes nothing from the tenant while waiting. Each transaction adds its
+work to counters in memory for the account that has logged in. A query under way looks at its quota after each batch of rows, and pauses if it holds no locks and can last longer than 5 seconds, which
+takes long transactions. All others go on, because a pause would only make them fail or others wait for their locks.
+
 **Users instead of ports.** For a tenant with a single user, the server of the operator's port decides during the login, by the name of the user, in
 which instance the session is to be; `COM_CHANGE_USER` can lead to another one. The instance is started then and ended a minute after its last
 connection, so that thousands of idle tenants cost only their entry in the list, which servers read again when its version changes.
@@ -1185,7 +1191,7 @@ branch reads the list with each transaction.
 
 Every server counts in its own memory what it does itself: statements by their text without values, use of tables and indexes, waits for locks, requests
 to FoundationDB. A tool such as Prometheus adds up the servers. Counters in the database would cost every statement a write, and tell nothing that
-the sum does not. The one exception is what a tenant has used, because its limit applies to all servers together: each server adds its part every
+the sum does not. The one exception is what tenants and accounts have used, because their limits apply to all servers together: each server adds its part every
 five seconds.
 
 Counters that all cores change at once cost more than what they count. Therefore they exist eight times, a session uses one of the

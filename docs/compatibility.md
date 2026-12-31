@@ -93,7 +93,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB
 
-Accounts have no limits per hour and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
+Accounts have `MAX_USER_CONNECTIONS` and [quotas](operations.md#quotas-for-accounts) of FunDB, but no limits per hour, and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
 
 ## How it is tested
 

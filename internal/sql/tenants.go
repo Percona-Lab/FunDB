@@ -465,29 +465,3 @@ func (s *Session) usageStatus(add func(name string, n int64)) {
 		add("Fundb_tenant_saved_request_units", r.Saved)
 	}
 }
-
-// metered applies the limits of a tenant before a statement of a client begins.
-func (s *Session) metered(node ast.StmtNode) error {
-	m := s.global.Meter
-	if m == nil {
-		return nil
-	}
-	s.db.CountStatement()
-	if s.txn == nil && !m.Admit() { // an open transaction has locks and little time
-		begin := time.Now()
-		defer func() { s.throttled = time.Since(begin); s.db.CountWait(s.throttled) }()
-		for again := true; again; again = !m.Admit() {
-			if err := s.interrupted(); err != nil {
-				return err
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	if m.Full() {
-		switch node.(type) {
-		case *ast.InsertStmt, *ast.UpdateStmt, *ast.CreateTableStmt, *ast.CreateIndexStmt, *ast.AlterTableStmt, *ast.LoadDataStmt:
-			return mysql.NewError(erTableFull, "The limit of this tenant's storage is reached. DELETE, DROP and TRUNCATE make space")
-		}
-	}
-	return nil
-}

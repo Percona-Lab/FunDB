@@ -89,9 +89,10 @@ git clone https://github.com/Percona-Lab/FunDB && cd FunDB && make mcp    # bin/
 | `execute` | changes data, if that is allowed. Several statements are one transaction: all or none, repeated after conflicts. `dry_run` shows how many rows would change and undoes it. `UPDATE` and `DELETE` without `WHERE` need `all_rows` |
 | `statement_statistics` | which statements take the most time, or have the most errors, conflicts or rows |
 | `activity` | what runs now, who waits for whose lock |
-| `server_status` | version, mode, account and privileges, load, replication |
+| `server_status` | version, mode, settings for long and large transactions, account and privileges, load, memory, replication |
 | `tenants` | limits, savings, storage and usage; in a tenant only its own |
-| `health_check` | looks for ten kinds of problems and gives advice: locks, forgotten transactions, slow, failing and conflicting statements, unused indexes, tables without a primary key, tenants at their limits, replication |
+| `accounts` | the same for accounts and their [quotas](operations.md#quotas-for-accounts): who uses how much |
+| `health_check` | looks for a dozen kinds of problems and gives advice: locks, forgotten transactions, slow, failing and conflicting statements, unused indexes, tables without a primary key, memory, tenants and accounts at their limits, replication |
 | `documentation` | searches and reads these pages |
 
 All tools but `execute` say that they only read, so that clients can run them without asking. Numbers about statements, activity and indexes are those of [one server](operations.md#monitoring).

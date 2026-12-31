@@ -93,6 +93,7 @@ func (x *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	x.process(p)
 	x.serving(p)
 	largeMetrics(p, x.instances())
+	accountMetrics(p, x.instances())
 	reports, took, answered := x.reports.get(func() ([]store.TenantReport, error) {
 		return x.Server.DB.TenantReports(store.EveryTenant)
 	})
@@ -309,6 +310,58 @@ func snapshotMetrics(p printer, reports []store.TenantReport, list []store.Insta
 	p.print("fundb_snapshot_lost", "gauge", "1 if the snapshot was given up.", lost...)
 }
 
+// usageMetrics are the counters of store.UsageKinds without the storage.
+var usageMetrics = []struct {
+	name, help string
+	unit       float64
+}{
+	{"request_units_total", "Request units used.", 1000},
+	{"statements_total", "Statements from clients.", 1},
+	{"read_requests_total", "Requests to FoundationDB for reading.", 1},
+	{"rows_read_total", "Rows read.", 1},
+	{"read_bytes_total", "Bytes read.", 1},
+	{"write_transactions_total", "Transactions that wrote something.", 1},
+	{"written_bytes_total", "Bytes written, with keys and indexes.", 1},
+	{"throttled_seconds_total", "Time that statements waited because the request units were used up.", 1000},
+}
+
+// accountMetrics tells about accounts that have logged in here, and only what they did
+// on this server.
+func accountMetrics(p printer, list []instance) {
+	type one struct {
+		labels string
+		*store.AccountMeter
+		counts []int64
+	}
+	var all []one
+	for _, x := range list {
+		for _, m := range x.server.settings.Accounts.All() {
+			all = append(all, one{x.labels + "," + label("user", m.Name.User) + "," + label("host", m.Name.Host), m, m.Usage.Counts()})
+		}
+	}
+	print := func(name, kind, help string, value func(one) (float64, bool)) {
+		var out []sample
+		for _, m := range all {
+			if v, has := value(m); has {
+				out = append(out, sample{m.labels, v})
+			}
+		}
+		p.print("fundb_account_"+name, kind, help, out...)
+	}
+	for i, t := range usageMetrics {
+		print(t.name, "counter", t.help, func(m one) (float64, bool) { return float64(m.counts[i]) / t.unit, true })
+	}
+	print("connections", "gauge", "Clients of the account that are connected to this server.", func(m one) (float64, bool) { return float64(m.Connections()), true })
+	print("max_connections", "gauge", "The limit of connections to all servers.", func(m one) (float64, bool) {
+		n := m.Limits().Connections
+		return float64(n), n > 0
+	})
+	print("max_request_units", "gauge", "Request units earned per second, on all servers.", func(m one) (float64, bool) {
+		n := m.Limits().Units
+		return float64(n), n > 0
+	})
+}
+
 // tenantMetrics tells about tenants on all servers.
 func tenantMetrics(p printer, reports []store.TenantReport) {
 	print := func(name, kind, help string, value func(*store.TenantReport) (float64, bool)) {
@@ -323,19 +376,8 @@ func tenantMetrics(p printer, reports []store.TenantReport) {
 		}
 		p.print("fundb_tenant_"+name, kind, help, list...)
 	}
-	for i, t := range []struct {
-		name, help string
-		unit       float64
-	}{ // like store.UsageKinds
-		{"request_units_total", "Request units used.", 1000},
-		{"statements_total", "Statements from clients.", 1},
-		{"read_requests_total", "Requests to FoundationDB for reading.", 1},
-		{"rows_read_total", "Rows read.", 1},
-		{"read_bytes_total", "Bytes read.", 1},
-		{"write_transactions_total", "Transactions that wrote something.", 1},
-		{"written_bytes_total", "Bytes written, with keys and indexes.", 1},
-		{"throttled_seconds_total", "Time that statements waited because the request units were used up.", 1000},
-	} {
+	for i, t := range usageMetrics {
+
 		print(t.name, "counter", t.help, func(r *store.TenantReport) (float64, bool) { return float64(r.Totals[i]) / t.unit, true })
 	}
 	limit := func(n int64) (float64, bool) { return float64(n), n > 0 }

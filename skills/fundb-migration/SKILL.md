@@ -31,6 +31,8 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 | transactions that change more than 10 MB | have to be split, or `SET GLOBAL fundb_large_transactions = ON`, which needs `fundb_long_transactions`, and memory of 3 to 4 times the changes |
 | no code that repeats after a deadlock | has to be written, see the skill `fundb-development` |
 | `LOAD DATA` of more than some MB | add `COMMIT EVERY AUTO`, or `SET GLOBAL fundb_load_commit = 'AUTO'` |
+| Percona Server's `COLUMN_FORMAT COMPRESSED` and compression dictionaries | the same, also with `USING LZ4` and `USING ZSTD` |
+| limits per hour of accounts | not there; `MAX_USER_CONNECTIONS` is, and quotas: `ALTER USER name REQUEST_UNITS n` |
 | `HANDLER`, XA | another way |
 | UUID and INET6 columns and Oracle mode of MariaDB | not there |
 | one row that all requests change | redesign, or `fundb_lock_mode` `PESSIMISTIC` |

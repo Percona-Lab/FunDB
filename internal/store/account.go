@@ -133,6 +133,8 @@ type Account struct {
 	Changed  time.Time `json:"changed"`            // the password
 	TLS      bool      `json:"tls,omitempty"`      // REQUIRE SSL
 	Comment  string    `json:"attribute,omitempty"`
+	// Limits are the quotas of the account, which has none for storage.
+	Limits TenantLimits `json:"limits,omitzero"`
 
 	Global       Privilege                        `json:"global,omitempty"`
 	Dynamic      map[string]bool                  `json:"dynamic,omitempty"` // true: WITH GRANT OPTION
@@ -398,6 +400,7 @@ func (t *Txn) changeAccounts(c *Catalog, fn func(*Catalog, *Accounts) error) err
 		x := a.all[n]
 		if x == nil {
 			t.clear(t.db.ks.account(n))
+			t.forgetUnits(n)
 			continue
 		}
 		b, err := json.Marshal(x)

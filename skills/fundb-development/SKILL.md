@@ -52,6 +52,8 @@ def in_transaction(conn, work, attempts=8):
 | 1180, "Lost contact during COMMIT" | **it may have been applied.** Look first, or make the transaction safe to repeat: a unique key with an id that the client has chosen |
 | broken connection | connect again; the open transaction is gone. The same doubt as with 1180 if it broke during `COMMIT` |
 | 1197 | more than 10 MB, or, with large transactions, more than memory allows; use portions |
+| 3170, 1041 | the server's memory is used up: fewer rows at once, an index that gives the order; repeat later |
+| 1226 | the account has too many connections: a smaller pool |
 | 1235 | FunDB lacks this |
 
 A single statement with autocommit repeats itself, so `UPDATE t SET n = n + 1 WHERE id = 5` alone needs no such code.
@@ -85,6 +87,8 @@ If one busy row is unavoidable, change it **last** in the transaction.
 * Files: `LOAD DATA LOCAL INFILE ... COMMIT EVERY AUTO`. Without `COMMIT EVERY` it is one transaction with the limits of one.
 * Exports: `SELECT ... INTO OUTFILE 'file'`, or `INTO OUTFILE S3 's3://server/file'` with a server of `CREATE SERVER ... FOREIGN DATA WRAPPER s3`; `FORMAT TEXT|CSV|PARQUET|DUCKDB`, `COMPRESSION GZIP|ZSTD`. Never put keys into statements or code.
 * Several statements that depend on each other cost a round trip each: join, or use `IN`.
+* Batch jobs: an account of their own with a quota (`ALTER USER batch REQUEST_UNITS n`) leaves the rest to others. Statements then wait, so timeouts of the client have to allow for that, and short transactions matter even more.
+* Large results: read them row by row (an unbuffered or streaming cursor) if they do not fit into the client's memory. The server sends them as they come.
 * Large `DELETE` and `UPDATE`: `WHERE id BETWEEN ? AND ?`, one range after another, each with its own commit.
 * `INSERT`, `UPDATE` and `DELETE` can have `RETURNING`, also in the MySQL modes. Sequences (`CREATE SEQUENCE s; SELECT NEXTVAL(s)`), `CREATE OR REPLACE TABLE` and `IF EXISTS` nearly everywhere work too.
   They tie the code to FunDB and MariaDB.

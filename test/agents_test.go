@@ -84,7 +84,7 @@ func TestAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for s, want := range map[*mcp.ClientSession]int{root: 11, limited: 10} {
+	for s, want := range map[*mcp.ClientSession]int{root: 12, limited: 11} {
 		if l, err := s.ListTools(context.Background(), nil); err != nil || len(l.Tools) != want {
 			t.Error(l, err)
 		}
@@ -121,6 +121,8 @@ func TestAgents(t *testing.T) {
 		{root, "activity", `{}`, false, `"lock_waits":[`}, // of other tests too
 		{root, "server_status", `{}`, false, `"agent_may_write":true`},
 		{root, "tenants", `{}`, false, `"usage_of_24_hours"`},
+		{root, "accounts", `{"user": "root"}`, false, `"connections":`},
+		{limited, "accounts", `{}`, false, `"accounts":[{"connections":`},
 		{root, "health_check", `{}`, false, `Tables without a primary key`},
 		{root, "documentation", `{"search": "tenant storage limit"}`, false, "MAX_STORAGE"},
 		{root, "execute", `{"statements": ["DELETE FROM t"]}`, true, "all_rows"},

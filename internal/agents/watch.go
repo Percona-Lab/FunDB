@@ -85,7 +85,7 @@ func (a *agent) status(ctx context.Context, _ nothing) (any, error) {
 		return nil, err
 	}
 	defer s.end()
-	t, err := s.read(ctx, 1, "SELECT VERSION() AS version, @@fundb_compatibility AS compatibility, @@fundb_lock_mode AS lock_mode, CURRENT_USER() AS account, @@transaction_isolation AS isolation, @@time_zone AS time_zone, NOW() AS time")
+	t, err := s.read(ctx, 1, "SELECT VERSION() AS version, @@fundb_compatibility AS compatibility, @@fundb_lock_mode AS lock_mode, @@fundb_long_transactions AS long_transactions, @@fundb_large_transactions AS large_transactions, CURRENT_USER() AS account, @@transaction_isolation AS isolation, @@time_zone AS time_zone, NOW() AS time")
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (a *agent) status(ctx context.Context, _ nothing) (any, error) {
 		}
 		out["grants"] = list
 	}
-	if t, err := s.read(ctx, 500, "SHOW GLOBAL STATUS WHERE Variable_name IN ("+statusShown+") OR Variable_name LIKE 'Fundb_tenant%'"); err == nil {
+	if t, err := s.read(ctx, 500, "SHOW GLOBAL STATUS WHERE Variable_name IN ("+statusShown+") OR Variable_name RLIKE '^Fundb_(tenant|memory|long|large)_'"); err == nil {
 		values := map[string]any{}
 		for _, r := range t.Rows {
 			if text, is := r[1].(string); is && text != "" {
@@ -155,6 +155,36 @@ func (a *agent) tenants(ctx context.Context, in tenantsIn) (any, error) {
 	return out, nil
 }
 
+type accountsIn struct {
+	User  string `json:"user,omitempty" jsonschema:"only accounts with this user name"`
+	Hours int    `json:"hours,omitempty" jsonschema:"add up the usage of so many hours, 24 by default"`
+}
+
+func (a *agent) accounts(ctx context.Context, in accountsIn) (any, error) {
+	s, err := a.open(ctx, "", false)
+	if err != nil {
+		return nil, err
+	}
+	defer s.end()
+	list, err := s.read(ctx, 500, `SELECT USER AS user, HOST AS host, MAX_USER_CONNECTIONS AS max_user_connections, CONNECTIONS AS connections, MAX_REQUEST_UNITS AS max_request_units_per_second,
+		BURST_REQUEST_UNITS AS burst_request_units, BURST_SECONDS AS burst_seconds, SAVED_REQUEST_UNITS AS saved_request_units FROM information_schema.FUNDB_ACCOUNTS WHERE ? = '' OR USER = ? ORDER BY USER, HOST`, in.User, in.User)
+	if err != nil {
+		return nil, err
+	}
+	hours := in.Hours
+	if hours <= 0 {
+		hours = 24
+	}
+	used, err := s.read(ctx, 500, `SELECT USER AS user, HOST AS host, SUM(REQUEST_UNITS) AS request_units, MAX(REQUEST_UNITS) AS request_units_in_busiest_hour, SUM(STATEMENTS) AS statements, SUM(ROWS_READ) AS rows_read,
+		SUM(BYTES_READ) AS bytes_read, SUM(BYTES_WRITTEN) AS bytes_written, SUM(THROTTLED_MILLISECONDS) AS throttled_ms
+		FROM information_schema.FUNDB_ACCOUNT_USAGE WHERE (? = '' OR USER = ?) AND HOUR >= UTC_TIMESTAMP() - INTERVAL ? HOUR GROUP BY USER, HOST ORDER BY 3 DESC`, in.User, in.User, hours)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"accounts": list.maps(), fmt.Sprintf("usage_of_%d_hours", hours): used.maps(),
+		"note": "on all servers together. ALTER USER name REQUEST_UNITS n WITH MAX_USER_CONNECTIONS n changes limits, 0 is none"}, nil
+}
+
 // finding is what health_check returns.
 type finding struct {
 	Severity string           `json:"severity"` // problem, warning or hint
@@ -203,6 +233,14 @@ var checks = []struct{ severity, what, advice, query string }{
 		"Their statements are slowed down. Look for wasteful ones in the tenant, or raise REQUEST_UNITS with ALTER TENANT.",
 		`SELECT TENANT_NAME AS tenant_name, SUM(THROTTLED_MILLISECONDS) AS throttled_ms, SUM(REQUEST_UNITS) AS request_units FROM information_schema.FUNDB_TENANT_USAGE WHERE HOUR >= UTC_TIMESTAMP() - INTERVAL 6 HOUR
 		GROUP BY TENANT_ID, TENANT_NAME HAVING SUM(THROTTLED_MILLISECONDS) > 60000 ORDER BY 2 DESC LIMIT 20`},
+	{"hint", "Accounts with a quota waited for request units in the last hours",
+		"That is what the quota is for, if it is a job that may take longer. Otherwise look for wasteful statements of the account, or raise it with ALTER USER ... REQUEST_UNITS.",
+		`SELECT u.USER AS user, u.HOST AS host, a.MAX_REQUEST_UNITS AS max_request_units_per_second, SUM(u.THROTTLED_MILLISECONDS) AS throttled_ms, SUM(u.REQUEST_UNITS) AS request_units
+		FROM information_schema.FUNDB_ACCOUNT_USAGE u JOIN information_schema.FUNDB_ACCOUNTS a ON a.USER = u.USER AND a.HOST = u.HOST WHERE a.MAX_REQUEST_UNITS > 0 AND u.HOUR >= UTC_TIMESTAMP() - INTERVAL 6 HOUR
+		GROUP BY u.USER, u.HOST, a.MAX_REQUEST_UNITS HAVING SUM(u.THROTTLED_MILLISECONDS) > 60000 ORDER BY 4 DESC LIMIT 20`},
+	{"warning", "Statements failed because the memory of this server was used up",
+		"Look for statements that sort, group or join many rows without an index, and for large transactions. Otherwise give the server more with -memory, or start another one.",
+		"SELECT VARIABLE_VALUE AS failed_statements FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Fundb_memory_failures' AND VARIABLE_VALUE > 0"},
 }
 
 func (a *agent) healthCheck(ctx context.Context, _ nothing) (any, error) {

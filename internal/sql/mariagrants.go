@@ -52,7 +52,7 @@ func (p *spParser) mariaGrant(g grantSpec) *custom {
 	}
 	option := false
 	if p.accept("WITH") {
-		for option = p.accept("GRANT", "OPTION"); p.perAccount(); {
+		for option = p.accept("GRANT", "OPTION"); p.perAccount(&o); {
 			option = p.accept("GRANT", "OPTION") || option
 		}
 	}
@@ -64,7 +64,7 @@ func (p *spParser) mariaGrant(g grantSpec) *custom {
 	}
 	return g.statement(names, option, func(s *Session, a *rights, all *store.Accounts, i int) error {
 		x, auth := all.Get(names[i]), specs[i].auth
-		if x != nil && !auth.given && o.tls == nil {
+		if x != nil && !auth.given && o.tls == nil && len(o.limits) == 0 {
 			return nil
 		}
 		if x == nil && !auth.given && s.refusesUsers() {
@@ -125,6 +125,7 @@ func mariaUserText(a *store.Account) string {
 	if a.TLS {
 		text += " REQUIRE SSL"
 	}
+	text += limitText(a)
 	if a.Locked {
 		text += " ACCOUNT LOCK"
 	}
@@ -137,7 +138,7 @@ func mariaUserText(a *store.Account) string {
 	default:
 		text += " PASSWORD EXPIRE INTERVAL " + itoa(*a.Lifetime) + " DAY"
 	}
-	return text
+	return text + quotaText(a)
 }
 
 // mariaGrants are the first lines of SHOW GRANTS: the roles, and in one line all

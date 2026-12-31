@@ -57,6 +57,8 @@ type Settings struct {
 
 	// Meter counts and limits what a tenant uses, nil if the server is not for one.
 	Meter *store.Meter
+	// Accounts do so for the accounts of the instance.
+	Accounts *store.AccountMeters
 
 	log      *binlog.Log // see binlog
 	replicas sync.Map    // *Session to replicaHost

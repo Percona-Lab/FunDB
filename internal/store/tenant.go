@@ -316,11 +316,7 @@ func (d *DB) CountStatement() {
 }
 
 // CountWait adds time that a statement of a tenant had to wait for request units.
-func (d *DB) CountWait(t time.Duration) {
-	if d.usage != nil {
-		d.usage.waited.Add(int64(t))
-	}
-}
+func (d *DB) CountWait(t time.Duration) { d.usage.Wait(t) }
 
 // RemoveDropped removes the data of dropped tenants after a while. Every server
 // may call it.

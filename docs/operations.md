@@ -575,6 +575,8 @@ FROM information_schema.fundb_tenant_usage WHERE hour >= '2026-12-01' GROUP BY t
 
 Servers add to it every 5 seconds. When one is killed, up to 5 seconds of its counts are lost.
 
+**A quota for one account**, so that a batch job cannot use all that its tenant may, is under [quotas for accounts](#quotas-for-accounts).
+
 **Tenants with a single user** share the port and address of the operator's instance, so that there can be any number of them behind one address:
 
 ```sql
@@ -598,6 +600,46 @@ The operator's accounts can log in at this port too. If it is open to the intern
   other machines or in other control groups; the rest can share. A tenant can move from one process to another at any time. A process that is
   to serve all others needs their names, because `all` includes the large one.
 * It is best to have no data of your own in the operator's instance.
+
+## Quotas for accounts
+
+An account can have a quota of [request units](#tenants) too, in a tenant as well as in an instance without tenants. So a batch job or a report leaves the rest to others:
+
+```sql
+CREATE USER batch IDENTIFIED BY '...' WITH MAX_USER_CONNECTIONS 20 REQUEST_UNITS 1000;
+ALTER USER batch REQUEST_UNITS 500 BURST_REQUEST_UNITS 1000 BURST_SECONDS 60;
+ALTER USER batch REQUEST_UNITS 0;           -- no quota
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `REQUEST_UNITS` | 0: no quota | earned per second, for all sessions of the account on all servers together |
+| `BURST_SECONDS` | 900 | what it does not use is saved for so long. A new quota starts with full savings, so choose a small number for a job that is to be slow from the beginning |
+| `BURST_REQUEST_UNITS` | 4 times `REQUEST_UNITS` | the most per second while there are savings |
+| `MAX_USER_CONNECTIONS` | 0: no limit | connections to all servers; one more gets error 1226. Servers tell each other the numbers every 5 seconds, so for that long there can be more |
+
+A statement starts when both the account and its tenant have units left; until then it waits, without an error. Nothing is set aside for the other accounts: they get what the tenant has and the
+account with the quota does not use. If several jobs together must not use more than some part, let them use one account.
+
+* A statement runs to its end, although it may need more than there is. The next ones of the account then wait for longer. With [long transactions](#long-transactions) a large `SELECT` in
+  autocommit slows down on its way instead.
+* Statements inside of an open transaction do not wait, since it may hold locks. They count, and the next transaction waits for them. So let batch jobs commit often.
+* What procedures, triggers and views do counts for the account that has logged in, not for their `DEFINER`.
+* Setting limits needs the privilege `CREATE USER`. An account cannot change its own.
+* It limits the work in FoundationDB. The processor time that a server needs to sort and to group is not part of it.
+* Replication has no account, and so no quota.
+
+`SHOW CREATE USER` has the quota in a comment, `/*F! REQUEST_UNITS 500 ... */`, which FunDB reads and MySQL ignores. `MAX_USER_CONNECTIONS` is the one of MySQL.
+The other limits of MySQL, those per hour, are not there.
+
+```sql
+SELECT user, connections, max_request_units, saved_request_units FROM information_schema.fundb_accounts;
+SELECT user, SUM(request_units), SUM(throttled_milliseconds) FROM information_schema.fundb_account_usage
+WHERE hour >= UTC_TIMESTAMP() - INTERVAL 1 DAY GROUP BY user ORDER BY 2 DESC;      -- who uses how much
+```
+
+The usage is counted for all accounts, also without a quota, on all servers together, per hour for 90 days, and is up to 5 seconds late. Who has neither `CREATE USER` nor `PROCESS` sees only the own
+account. [Prometheus](#prometheus) has the same as `fundb_account_...`.
 * Tenants share the cluster's fate: its version, copies, backups and failures. Those who need other guarantees need another cluster.
 
 **Backup of one tenant.** `mysqldump` through its port works as for any instance, see [logical dumps](#logical-dumps). FoundationDB's backup has all tenants.
@@ -722,7 +764,7 @@ FROM information_schema.fundb_statements ORDER BY total_ms DESC LIMIT 10;
 
 Times are those until the result was there, without sending it. `ROWS_EXAMINED` counts rows and entries of indexes, `READ_REQUESTS` what was asked of
 FoundationDB; many more examined than sent rows call for an index. `RETRIES` tells how often FunDB started over after a conflict, `CONFLICTS` how often the client got error 1213.
-`THROTTLED_MS` is for tenants. Percentiles come from a histogram and may be a fifth too high. `SAMPLE_TEXT` is one of the slowest, with its values but without passwords.
+`THROTTLED_MS` is the time without request units of the tenant or the [account](#quotas-for-accounts). Percentiles come from a histogram and may be a fifth too high. `SAMPLE_TEXT` is one of the slowest, with its values but without passwords.
 
 `performance_schema.events_statements_summary_by_digest` has the same with MySQL's names and units, for tools that know it. The columns about temporary
 tables, sorting, kinds of scans, processor time and memory are 0, because FunDB does not measure them.
@@ -783,6 +825,7 @@ scrape_configs:
 | `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_memory_used_bytes`, `fundb_memory_other_bytes`, `fundb_memory_failures_total`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process, and its [memory](#memory) |
 | `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
+| `fundb_account_...` | what each account that has logged in to this server used here, how long it waited for units, its connections and its [quota](#quotas-for-accounts), by `tenant`, `user` and `host`. Add up the servers |
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
@@ -797,6 +840,7 @@ histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[
 max by (tenant) (rate(fundb_tenant_request_units_total[5m]))                                   # request units per second
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units
+topk(5, sum by (tenant, user, host) (rate(fundb_account_request_units_total[5m])))              # accounts that use most
 ```
 
 ### FoundationDB's metrics
@@ -849,6 +893,7 @@ cd monitoring && docker compose up -d      # http://127.0.0.1:3000
 | Overview | Is everything up? How much work, how fast, how many errors? Does FoundationDB have all copies, and is it at a limit? |
 | FunDB | Which kind of statement is slow? Is the load spread over the servers? Conflicts, waits for locks, rows read in vain, processor and memory |
 | Tenants (closed at first) | Who uses how much, who is near a limit or slowed down |
+| Accounts (closed at first) | Which accounts use most, and which are held back by a [quota](#quotas-for-accounts) |
 | FoundationDB: the cluster | Transactions, time of each step, queues and lag, moving data, copies, backup |
 | FoundationDB: the processes | Which process is full: processor, main thread, disk, memory; hot spots among storage servers |
 
@@ -1312,7 +1357,7 @@ FunDB is down between 4 and 5. FoundationDB's
 * Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `ALTER USER ... REQUIRE SSL`.
 * Backups contain everything, including password hashes, and are not encrypted unless you give `fdbbackup` an `--encryption-key-file` (not tested).
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.
-* FunDB does not lock accounts after failed logins and does not limit connections. A firewall or proxy has to do that.
+* FunDB does not lock accounts after failed logins, and limits only the connections of an account that [has a limit](#quotas-for-accounts). A firewall or proxy has to do that.
 * `-debug-listen` has no password. Keep it on 127.0.0.1.
 * [Exports](#exporting-data) let accounts with `FILE` write files into `-load-directory`, and those with `FILE` or `S3_EXPORT` send data to the storage that `CREATE SERVER` names. Only `SUPER` decides which that is.
 * Forgotten password: start another server with `-listen 127.0.0.1:3399 -reset-password` and the new password in `FUNDB_PASSWORD`, then stop it. The others learn

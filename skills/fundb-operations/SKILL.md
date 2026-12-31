@@ -1,6 +1,6 @@
 ---
 name: fundb-operations
-description: Install, configure, monitor, back up, grow and upgrade FunDB and its FoundationDB cluster, and manage its tenants, branches for development, limits and accounts. Use it for tasks around fundb, fdbcli, fdbserver, fdbbackup, CREATE TENANT, request units, Prometheus metrics of FunDB, or planning a FunDB cluster.
+description: Install, configure, monitor, back up, grow and upgrade FunDB and its FoundationDB cluster, and manage its tenants, branches for development, limits, quotas and accounts. Use it for tasks around fundb, fdbcli, fdbserver, fdbbackup, CREATE TENANT, request units, a user or batch job that takes too much, Prometheus metrics of FunDB, or planning a FunDB cluster.
 license: Apache-2.0
 ---
 
@@ -62,6 +62,30 @@ SHOW TENANTS;
 A request unit is 8 read requests, 64 KiB read, 3,000 rows read, one writing transaction or 1 KiB written. Unused units are saved for up to `BURST_SECONDS`. To choose a limit, watch a week without one:
 `SELECT tenant_name, MAX(request_units) / 3600 FROM information_schema.fundb_tenant_usage GROUP BY tenant_id, tenant_name` is the average of the busiest hour.
 
+## Quotas for accounts
+
+So that one user, such as a batch job, cannot take all of an instance or tenant:
+
+```sql
+CREATE USER batch IDENTIFIED BY '...' WITH MAX_USER_CONNECTIONS 20 REQUEST_UNITS 500 BURST_SECONDS 60;
+ALTER USER batch REQUEST_UNITS 0;   -- none
+SELECT user, SUM(request_units), SUM(throttled_milliseconds) FROM information_schema.fundb_account_usage WHERE hour >= UTC_TIMESTAMP() - INTERVAL 1 DAY GROUP BY user;
+```
+
+It holds for all servers together. Statements without units wait, they do not fail. A new quota starts with savings for `BURST_SECONDS` (900). A single large statement still runs to its end, and open transactions
+do not wait, so jobs should work in portions. To choose a number, look first at what the account uses without a quota.
+
+## Limits that can be changed
+
+| Limit | Setting |
+|---|---|
+| memory of the server | `-memory`, by default 60% of the machine or container; statements fail with 3170, 1041 or 1197 before the process needs more. `-transaction-memory` for one transaction. `SHOW GLOBAL STATUS LIKE 'Fundb_memory%'` |
+| 5 seconds per transaction | `SET GLOBAL fundb_long_transactions = ON`: each write also stores the old value. `fundb_long_transactions_max_history` limits the space |
+| 10 MB per transaction | `SET GLOBAL fundb_large_transactions = ON`, needs the former; memory of 3 to 4 times the changes |
+| exports of tenants | `-tenant-storage-hosts` allows S3 storage, `-spool-directory` DuckDB files. `CREATE SERVER name FOREIGN DATA WRAPPER s3 OPTIONS (...)` needs `SUPER` and, for its keys, `-secret-file` |
+
+Turn these on only when the work needs it, and say what it costs.
+
 ## Branches for development and tests
 
 A branch is a tenant that begins as a copy of an instance, at once and without copying:
@@ -89,6 +113,7 @@ histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[
 sum(rate(fundb_conflicts_total[5m])) / sum(rate(fundb_statements_total[5m])) > 0.01
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0
+increase(fundb_memory_failures_total[15m]) > 0
 foundationdb_database_available == 0
 foundationdb_data_healthy == 0
 foundationdb_limited_by{reason!="workload"} == 1
@@ -97,7 +122,7 @@ foundationdb_process_cpu_cores > 0.8
 foundationdb_backup_lag_seconds > 300
 ```
 
-`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`.
+`fundb_tenant_...` is the same on all servers, so take `max`, never `sum`. `fundb_account_...` is what each server did, so take the `sum`.
 
 ## Back up
 

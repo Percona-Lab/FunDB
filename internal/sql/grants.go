@@ -751,7 +751,7 @@ func (p *planner) accountTable(schema, name string) *listing {
 			if a.Comment != "" {
 				attributes = `{"metadata": ` + a.Comment + "}"
 			}
-			vals = append(append([]any{a.Name.Host, a.Name.User}, vals...), kind, "", "", "", 0, 0, 0, 0, a.Plugin, string(a.Hash), yn(a.Expired), timeOf(a.Changed), lifetime,
+			vals = append(append([]any{a.Name.Host, a.Name.User}, vals...), kind, "", "", "", 0, 0, 0, a.Limits.Connections, a.Plugin, string(a.Hash), yn(a.Expired), timeOf(a.Changed), lifetime,
 				yn(a.Locked), yn(a.Global&store.CreateRole != 0), yn(a.Global&store.DropRole != 0), nil, nil, nil, orNil(attributes))
 			if maria {
 				vals = append(vals, string(a.Hash), yn(a.IsRole()), joinRoleNames(a.DefaultRoles), "0.000000")

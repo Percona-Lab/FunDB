@@ -15,8 +15,8 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 )
 
-// Usage counts what a tenant's statements ask of FoundationDB. A request unit
-// sums that up. It is worth
+// Usage counts what the statements of a tenant or an account ask of FoundationDB. A
+// request unit sums that up. It is worth
 //
 //	8 read requests, or
 //	64 KiB read, or
@@ -60,23 +60,52 @@ type Work struct {
 	Waiting              atomic.Int64 // since when for one, in nanoseconds since 1970, or 0
 }
 
-func (t *Txn) countRequests(n int64) {
-	if u := t.db.usage; u != nil {
-		u.requests.Add(n)
+// add counts something for u, which may be nil: nobody.
+func (u *Usage) add(requests, rows, read int64) {
+	if u == nil {
+		return
 	}
+	if requests > 0 {
+		u.requests.Add(requests)
+	}
+	if rows > 0 {
+		u.rows.Add(rows)
+		u.read.Add(read)
+	}
+}
+
+// commit counts a transaction that has written so many bytes.
+func (u *Usage) commit(written int64) {
+	if u != nil {
+		u.commits.Add(1)
+		u.written.Add(written)
+	}
+}
+
+// Wait counts time that a statement had to wait for units.
+func (u *Usage) Wait(t time.Duration) {
+	if u != nil {
+		u.waited.Add(int64(t))
+	}
+}
+
+func (t *Txn) countRequests(n int64) {
+	t.db.usage.add(n, 0, 0)
+	t.Account.add(n, 0, 0)
 	if t.Work != nil {
 		t.Work.Requests.Add(n)
 	}
 }
 
 func (t *Txn) countRows(rows, size int64) {
-	if u := t.db.usage; u != nil {
-		u.rows.Add(rows)
-		u.read.Add(size)
-	}
+	t.db.usage.add(0, rows, size)
+	t.Account.add(0, rows, size)
 	if t.Work != nil {
 		t.Work.Rows.Add(rows)
 		t.Work.Read.Add(size)
+	}
+	if t.Pace != nil {
+		t.Pace()
 	}
 }
 
@@ -107,14 +136,6 @@ const (
 	reportEvery = 5 * time.Second
 	reportValid = 3 * reportEvery
 	sizeEvery   = 30 * time.Second
-	// grantFor is for how long units from the store should last. It is longer
-	// than the time between two calls of Tick.
-	grantFor = 250 * time.Millisecond
-	// slot is how finely units are given to statements when there are few.
-	slot = 10 * time.Millisecond
-	// versionsPerSecond is how fast FoundationDB's read version grows. It serves
-	// as a clock that all servers share.
-	versionsPerSecond = 1_000_000
 )
 
 // Meter adds up the usage of a tenant on this server and applies its limits.
@@ -124,10 +145,10 @@ type Meter struct {
 	id     int64
 	server string
 
-	limits  atomic.Pointer[TenantLimits]
-	granted atomic.Pointer[grant]
-	others  atomic.Int64 // connections to other servers
-	size    atomic.Int64
+	Allowance
+
+	others atomic.Int64 // connections to other servers
+	size   atomic.Int64
 
 	mu       sync.Mutex // for the rest
 	reported []int64
@@ -135,57 +156,17 @@ type Meter struct {
 	told     int // connections in the last report
 	sized    time.Time
 	last     time.Time
-	before   int64 // units at the last grant
-	since    time.Time
-	rate     float64 // units per second lately, in thousandths
-
-	// Hungry gets something when a statement has to wait although the tenant has
-	// units, only not on this server. Tick is to be called then.
-	Hungry chan struct{}
 
 	reading sync.Mutex // for the rest
 	known   *TenantReport
 	read    time.Time
-
-	admission sync.Mutex // for the rest
-	slot      int64      // the current one
-	ahead     int64      // what statements that were let in during it will take
-}
-
-// grant is how many units a server may use, in thousandths since its start.
-type grant struct {
-	total  int64
-	scarce bool // the tenant has no more
-	// The last part of a scarce total may be used little by little, so that
-	// statements do not wait for long and then start all at once.
-	part  int64
-	begin time.Time
-}
-
-func (g *grant) at(now time.Time) int64 {
-	if left := grantFor - now.Sub(g.begin); g.part > 0 && left > 0 {
-		return g.total - int64(float64(g.part)*float64(left)/float64(grantFor))
-	}
-	return g.total
 }
 
 // NewMeter returns the meter for the tenant that db belongs to. server is unique.
 func (d *DB) NewMeter(db *DB, id int64, server string) *Meter {
-	m := &Meter{db: db, system: d, id: id, server: server, reported: make([]int64, len(UsageKinds)-1), Hungry: make(chan struct{}, 1)}
-	m.limits.Store(&TenantLimits{})
-	m.granted.Store(&grant{})
+	m := &Meter{db: db, system: d, id: id, server: server, reported: make([]int64, len(UsageKinds)-1)}
+	m.Allowance.init(d, d.ks.key("z", "b", id), db.usage, make(chan struct{}, 1))
 	return m
-}
-
-// SetLimits changes the limits.
-func (m *Meter) SetLimits(l TenantLimits) {
-	if m.limits.Load().Units == 0 && l.Units > 0 {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.before, m.since = m.db.usage.units(), time.Now()
-		m.granted.Store(&grant{total: m.before}) // what was used before is free
-	}
-	m.limits.Store(&l)
 }
 
 // MayConnect tells whether a client may connect besides so many on this server.
@@ -200,44 +181,13 @@ func (m *Meter) Full() bool {
 	return l > 0 && m.size.Load() > l
 }
 
-// Admit reports whether a statement may begin. If not, ask again soon.
-func (m *Meter) Admit() bool {
-	if m.limits.Load().Units == 0 {
-		return true
-	}
-	g, used := m.granted.Load(), m.db.usage.units()
-	if !g.scarce {
-		if used < g.total {
-			return true
-		}
-		select {
-		case m.Hungry <- struct{}{}:
-		default: // it is known
-		}
-		return false
-	}
-	// What a statement takes is counted while it runs. Until then it is taken for
-	// an average one, or else all that wait would start together.
-	now := time.Now()
-	m.admission.Lock()
-	defer m.admission.Unlock()
-	if n := now.UnixNano() / int64(slot); n != m.slot {
-		m.slot, m.ahead = n, 0
-	}
-	if used+m.ahead >= g.at(now) {
-		return false
-	}
-	m.ahead += used / max(m.db.usage.Statements.Load(), 1)
-	return true
-}
-
 // Tick does what is due; connections is how many clients there are. It is to be
 // called at least every 200 milliseconds, and when Hungry says so.
 func (m *Meter) Tick(connections int, last bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l := m.limits.Load(); l.Units > 0 && !last {
-		if err := m.earn(l); err != nil {
+	if !last {
+		if err := m.earn(); err != nil {
 			return err
 		}
 	}
@@ -257,79 +207,6 @@ func (m *Meter) Tick(connections int, last bool) error {
 		return nil // an idle tenant costs nothing
 	}
 	return m.report(connections)
-}
-
-// savings are the units a tenant has not used yet, in the store that all servers
-// share. Both numbers are thousandths and grow with time: saved by what the
-// tenant earns, and burst by what it may use at most.
-type savings struct {
-	saved, burst int64
-	version      int64 // when it was written; FoundationDB's version is the clock
-}
-
-func readSavings(b []byte, l *TenantLimits, now int64) savings {
-	most, peak := l.MostSaved()*1000, l.Burst()*1000
-	if len(b) != 24 { // a new tenant can burst right away
-		return savings{most, peak, now}
-	}
-	s := savings{int64(binary.LittleEndian.Uint64(b)), int64(binary.LittleEndian.Uint64(b[8:])), int64(binary.LittleEndian.Uint64(b[16:]))}
-	seconds := float64(max(now-s.version, 0)) / versionsPerSecond
-	return savings{
-		int64(min(float64(most), float64(s.saved)+float64(l.Units*1000)*seconds)),
-		int64(min(float64(peak), float64(s.burst)+float64(peak)*seconds)), now,
-	}
-}
-
-func (s savings) bytes() []byte {
-	b := binary.LittleEndian.AppendUint64(nil, uint64(s.saved))
-	b = binary.LittleEndian.AppendUint64(b, uint64(s.burst))
-	return binary.LittleEndian.AppendUint64(b, uint64(s.version))
-}
-
-// earn gets units for the time until the next call, and some more.
-func (m *Meter) earn(l *TenantLimits) error {
-	used, now := m.db.usage.units(), time.Now()
-	if passed := now.Sub(m.since).Seconds(); passed > 0.05 {
-		m.rate = (m.rate + float64(used-m.before)/min(passed, 1)) / 2
-		m.before, m.since = used, now
-	}
-	old := m.granted.Load()
-	// A server without work keeps enough for the start of a burst.
-	enough := max(int64(2*m.rate*grantFor.Seconds()), l.Burst()*1000/8)
-	want := used + enough - old.total
-	if want <= 0 {
-		if old.scarce {
-			m.granted.Store(&grant{total: old.total})
-		}
-		return nil
-	}
-	key := m.system.ks.key("z", "b", m.id)
-	got := int64(0)
-	err := m.system.update(func(t *Txn) error {
-		version, err := t.tr.GetReadVersion().Get()
-		if err != nil {
-			return err
-		}
-		b, err := t.tr.Get(key).Get()
-		if err != nil {
-			return err
-		}
-		s := readSavings(b, l, version)
-		got = max(min(want, s.saved, s.burst), 0)
-		s.saved -= got
-		s.burst -= got
-		t.set(key, s.bytes())
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	g := &grant{total: old.total + got, scarce: got < want, begin: time.Now()}
-	if g.scarce {
-		g.part = min(got+old.total-old.at(g.begin), g.total-min(used, g.total))
-	}
-	m.granted.Store(g)
-	return nil
 }
 
 // TenantSavings returns the units that tenants with a limit have saved up.

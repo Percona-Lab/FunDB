@@ -14,6 +14,7 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -213,7 +214,11 @@ func (p *provider) Authenticate(c *server.Conn, plugin string, data []byte) erro
 	if l.server.settings.Full() {
 		return mysql.NewDefaultError(mysql.ER_OUT_OF_RESOURCES)
 	}
-	l.session.SignIn(sql.Login{User: l.user, Host: l.host, Account: a.Name, Expired: expired})
+	m := l.server.settings.Accounts.Of(a)
+	if !m.Connect() {
+		return mysql.NewError(mysql.ER_USER_LIMIT_REACHED, "User '"+a.Name.User+"' has exceeded the 'max_user_connections' resource (current value: "+strconv.Itoa(a.Limits.Connections)+")")
+	}
+	l.session.SignIn(sql.Login{User: l.user, Host: l.host, Account: a.Name, Expired: expired, Meter: m})
 	return nil
 }
 

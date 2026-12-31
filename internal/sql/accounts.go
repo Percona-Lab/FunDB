@@ -257,6 +257,7 @@ type accountOptions struct {
 	lifetime  *int
 	setLife   bool
 	attribute *string
+	limits    []func(*store.TenantLimits)
 }
 
 func (p *spParser) accountOptions() (o accountOptions) {
@@ -276,11 +277,12 @@ func (p *spParser) accountOptions() (o accountOptions) {
 	}
 	number := p.wholeNumber
 	if p.accept("WITH") {
-		for p.perAccount() {
+		for p.perAccount(&o) {
 		}
 	}
 	for {
 		switch {
+		case p.perAccount(&o):
 		case p.accept("PASSWORD", "EXPIRE"):
 			switch {
 			case p.accept("NEVER"):
@@ -342,14 +344,30 @@ func (p *spParser) wholeNumber() int {
 	return int(v.N)
 }
 
-// perAccount reads one limit per account, which has to be none.
-func (p *spParser) perAccount() bool {
-	if !p.peek().isOne("MAX_QUERIES_PER_HOUR", "MAX_UPDATES_PER_HOUR", "MAX_CONNECTIONS_PER_HOUR", "MAX_USER_CONNECTIONS", "MAX_STATEMENT_TIME") {
+// perAccount reads one limit per account. FunDB has its own ones for the work of
+// statements, those per hour have to be none.
+func (p *spParser) perAccount(o *accountOptions) bool {
+	limit := func(fn func(*store.TenantLimits)) { o.limits = append(o.limits, fn) }
+	switch t := p.peek(); {
+	case t.isOne("MAX_QUERIES_PER_HOUR", "MAX_UPDATES_PER_HOUR", "MAX_CONNECTIONS_PER_HOUR", "MAX_STATEMENT_TIME"):
+		p.i++
+		if p.wholeNumber() != 0 {
+			p.fail(unsupported(strings.ToUpper(t.text) + " for an account"))
+		}
+	case p.accept("MAX_USER_CONNECTIONS"):
+		n := p.wholeNumber()
+		limit(func(l *store.TenantLimits) { l.Connections = max(n, 0) })
+	case p.accept("REQUEST_UNITS"):
+		n := min(p.amount(), 1e9)
+		limit(func(l *store.TenantLimits) { l.Units = n })
+	case p.accept("BURST_REQUEST_UNITS"):
+		n := min(p.amount(), 1e9)
+		limit(func(l *store.TenantLimits) { l.BurstUnits = n })
+	case p.accept("BURST_SECONDS"):
+		n := max(min(p.amount(), 30*24*3600), 1)
+		limit(func(l *store.TenantLimits) { l.BurstSeconds = n })
+	default:
 		return false
-	}
-	p.i++
-	if p.wholeNumber() != 0 {
-		p.fail(unsupported("limits per account"))
 	}
 	return true
 }
@@ -372,6 +390,12 @@ func (o *accountOptions) apply(a *store.Account) {
 	}
 	if o.attribute != nil {
 		a.Comment = merged(a.Comment, *o.attribute)
+	}
+	for _, fn := range o.limits {
+		fn(&a.Limits)
+	}
+	if a.Limits.Units > 0 && a.Limits.BurstSeconds == 0 {
+		a.Limits.BurstSeconds = store.DefaultBurstSeconds
 	}
 }
 
@@ -661,7 +685,7 @@ func (p *spParser) alterUser() *custom {
 }
 
 func (o *accountOptions) none() bool {
-	return !o.setRoles && o.tls == nil && o.locked == nil && o.expired == nil && !o.setLife && o.attribute == nil
+	return !o.setRoles && o.tls == nil && o.locked == nil && o.expired == nil && !o.setLife && o.attribute == nil && len(o.limits) == 0
 }
 
 func (p *spParser) dropAccounts(what string) *custom {
@@ -1037,7 +1061,7 @@ func (s *Session) createUserText(a *store.Account) string {
 	} else {
 		text += "NONE"
 	}
-	text += " PASSWORD EXPIRE"
+	text += limitText(a) + " PASSWORD EXPIRE"
 	switch {
 	case a.Expired:
 	case a.Lifetime == nil:
@@ -1055,7 +1079,7 @@ func (s *Session) createUserText(a *store.Account) string {
 	if a.Comment != "" {
 		text += " ATTRIBUTE " + quoteText(a.Comment)
 	}
-	return text
+	return text + quotaText(a)
 }
 
 // quotedBinary writes a hash so that it can be used in a statement again.

@@ -167,7 +167,7 @@ type spError struct{ error }
 
 func newSpParser(s *Session, text string) *spParser {
 	p := &spParser{s: s, text: text}
-	l := &lexer{text: text, mode: s.modes.parser}
+	l := &lexer{text: text, mode: s.modes.parser, own: true}
 	for {
 		t := l.next()
 		p.toks = append(p.toks, t)
