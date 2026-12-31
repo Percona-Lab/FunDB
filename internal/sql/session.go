@@ -312,15 +312,17 @@ func (s *Session) Close() {
 
 // statement is a parsed statement and, for DML, its cached plan.
 type statement struct {
-	node   ast.StmtNode
-	params int
-	tables bool // it reads or changes tables
-	schema string
-	shape  *shape                      // for statistics, nil until it has run
-	into   func([][]store.Value) error // SELECT ... INTO: takes the rows
-	names  *spScope                    // of the stored program it is in
-	export *exportClause               // INTO OUTFILE or INTO DUMPFILE
-	out    *exporting                  // while it runs
+	node    ast.StmtNode
+	params  int
+	tables  bool // it reads or changes tables
+	schema  string
+	shape   *shape                      // for statistics, nil until it has run
+	into    func([][]store.Value) error // SELECT ... INTO: takes the rows
+	names   *spScope                    // of the stored program it is in
+	export  *exportClause               // INTO OUTFILE or INTO DUMPFILE
+	out     *exporting                  // while it runs
+	explain *explaining                 // EXPLAIN
+	measure *measure                    // what it does is measured, for EXPLAIN ANALYZE
 
 	catalog *store.Catalog // what the plan was made for
 	access  *rights        // and for whom
@@ -392,6 +394,9 @@ func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong erro
 func (s *Session) parse(query string) (*statement, error) {
 	if strings.Contains(query, "/*") {
 		query = s.versioned(query)
+	}
+	if st, err := s.parseExplain(query); st != nil || err != nil {
+		return st, err
 	}
 	if c, end, err := s.parseCustom(query); err != nil {
 		return nil, err
@@ -496,6 +501,9 @@ func readsDiagnostics(n ast.StmtNode) bool {
 // changes reports whether a statement stores what it computes, and fails if it
 // cannot.
 func (st *statement) changes() bool {
+	if st.measure != nil && !st.measure.writes {
+		return false
+	}
 	switch x := st.node.(type) {
 	case *ast.InsertStmt:
 		return !x.IgnoreErr
@@ -505,6 +513,14 @@ func (st *statement) changes() bool {
 		return !x.IgnoreErr
 	}
 	return false
+}
+
+// perform runs the plan of a statement.
+func (st *statement) perform(p plan, x *execution, ids *autoIDs, binary bool) (*mysql.Result, *store.Batch, error) {
+	if st.measure != nil {
+		return st.measure.perform(p, x, ids, binary)
+	}
+	return p.run(x, ids, binary)
 }
 
 func isDML(n ast.StmtNode) bool {
@@ -610,6 +626,9 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 	if err := s.interrupted(); err != nil {
 		return nil, err
 	}
+	if st.explain != nil {
+		return s.runExplain(st, args, binary)
+	}
 	if isDML(st.node) {
 		if s.inner == nil {
 			_, isInsert := st.node.(*ast.InsertStmt)
@@ -645,13 +664,14 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 		return s.innerDML(st, args, binary)
 	}
 	if !st.tables { // such as SELECT @@version
+		s.does(st, args, noTables)
 		p, err := s.planFor(st, noTables, args)
 		if err != nil {
 			return nil, err
 		}
 		x := s.execution(nil, args)
 		x.into, x.export, x.changing, x.direct = st.into, st.out, s.assigning, direct
-		res, _, err := p.run(x, &ids, binary)
+		res, _, err := st.perform(p, x, &ids, binary)
 		if err == nil {
 			s.foundRows = x.found
 		}
@@ -797,6 +817,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		}
 		c = s.temps.View(c)
 	}
+	s.does(st, args, c)
 	confirmed := false
 	for {
 		var res *mysql.Result
@@ -808,7 +829,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if err == nil {
 			err = s.checkLocks(st, p)
 		}
-		if err == nil {
+		if err == nil && (st.measure == nil || st.measure.writes) {
 			err = s.mayChange(p)
 		}
 		if err == nil {
@@ -816,7 +837,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			x := s.execution(tx, args)
 			x.export, x.direct, x.catalog = st.out, direct && !st.serial, c.Shared()
 			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
-			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
+			if res, writes, err = st.perform(p, x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
 			}
 		}

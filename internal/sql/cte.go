@@ -48,10 +48,10 @@ func (s *scope) addCTE(src *source, c *cte) error {
 		}
 		c.refs++
 		src.cols = c.cols
-		src.round, src.shared = c, false
+		src.round, src.shared, src.common = c, false, c.name
 		return s.append(src)
 	}
-	src.derived = c.block
+	src.derived, src.common = c.block, c.name
 	if c.block.correlated { // the enclosing block may be another one here
 		p := *s.planner
 		p.ctes = p.ctes[:slices.Index(p.ctes, c)]

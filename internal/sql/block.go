@@ -69,6 +69,10 @@ type block struct {
 	scope   *scope   // in which conds were compiled
 	conds   []*cond  // of WHERE and inner joins
 	subs    []*block // subqueries, for EXPLAIN
+	// asked is the subquery in the statement that it is the plan of, and whole the
+	// plan of it for all rows of the enclosing block at once. Both are for EXPLAIN.
+	asked   *ast.SubqueryExpr
+	whole   *block
 	planner *planner // for statistics
 	planned *estimator
 	// estimate is the expected number of rows of the result, cost that of
@@ -165,6 +169,8 @@ type source struct {
 	each, setup float64
 	expected    float64 // rows after joining the source, for EXPLAIN
 	perLoop     float64 // rows read each time
+	cost, total float64 // of reading the source each time, and of the join up to it
+	common      string  // name of the WITH that it stands for
 }
 
 func (s *source) column(name string) int {
@@ -1015,7 +1021,10 @@ func (b *block) follow(e *estimator, p *partial) {
 	for at := p; at != nil; at = at.before {
 		order = append(order, at.last)
 		src, a := b.sources[at.last], at.access
-		src.expected, src.perLoop = at.rows, a.read
+		src.expected, src.perLoop, src.cost, src.total = at.rows, a.read, a.setup, at.cost(1)
+		if !a.once {
+			src.cost = a.each
+		}
 		if src.table != nil {
 			src.path = a.path
 		}

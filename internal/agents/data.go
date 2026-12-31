@@ -240,6 +240,7 @@ func (a *agent) describeTable(ctx context.Context, in describeIn) (any, error) {
 type explainIn struct {
 	SQL      string `json:"sql" jsonschema:"a SELECT, INSERT, UPDATE or DELETE"`
 	Database string `json:"database,omitempty" jsonschema:"the default database"`
+	Analyze  bool   `json:"analyze,omitempty" jsonschema:"run the statement, which must only read, and measure what each step does: rows, loops, milliseconds, requests to FoundationDB"`
 }
 
 func (a *agent) explain(ctx context.Context, in explainIn) (any, error) {
@@ -248,12 +249,17 @@ func (a *agent) explain(ctx context.Context, in explainIn) (any, error) {
 	default:
 		return nil, errors.New("explain is for SELECT, INSERT, UPDATE and DELETE, given without the word EXPLAIN")
 	}
+	if in.Analyze {
+		if err := readsOnly(in.SQL); err != nil {
+			return nil, errors.New("analyze is for statements that only read; without it, explain shows the plan of others")
+		}
+	}
 	s, err := a.open(ctx, in.Database, false)
 	if err != nil {
 		return nil, err
 	}
 	defer s.end()
-	t, err := s.read(ctx, 500, "EXPLAIN "+in.SQL)
+	t, err := s.read(ctx, 500, "EXPLAIN FORMAT=TRADITIONAL "+in.SQL)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +279,15 @@ func (a *agent) explain(ctx context.Context, in explainIn) (any, error) {
 			remarks = append(remarks, fmt.Sprintf("%s: this many rows may take longer than the 5 seconds that a query has.", name))
 		}
 	}
-	return map[string]any{"plan": rows, "remarks": remarks}, nil
+	out := map[string]any{"plan": rows, "remarks": remarks}
+	if in.Analyze {
+		var tree string
+		if err := s.QueryRowContext(ctx, "EXPLAIN ANALYZE FORMAT=TREE "+in.SQL).Scan(&tree); err != nil {
+			return nil, err
+		}
+		out["measured"] = strings.Split(strings.TrimSpace(tree), "\n")
+	}
+	return out, nil
 }
 
 func number(v any) (n float64) {

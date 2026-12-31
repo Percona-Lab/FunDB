@@ -52,6 +52,7 @@ type aggregate struct {
 	offset    uint64
 	count     uint64
 	order     []orderKey
+	node      *ast.AggregateFuncExpr
 }
 
 func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
@@ -73,6 +74,7 @@ func (s *scope) aggregate(x *ast.AggregateFuncExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.node = x
 	return s.addAggregate(a, s.average(a, t)), nil
 }
 
@@ -256,7 +258,7 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 			return store.StringValue(b.String()), nil
 		})
 	}
-	a := &aggregate{kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: separator.String()}
+	a := &aggregate{node: x, kind: aggConcat, arg: arg, args: []*expr{arg}, distinct: x.Distinct, separator: separator.String()}
 	a.offset, a.count, a.separator, a.limited = limitOf(a.separator)
 	if x.Order != nil {
 		for _, item := range x.Order.Items {
@@ -585,21 +587,21 @@ func (s *scope) subselect(n ast.ExprNode) (*block, uint64, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		s.block.subs = append(s.block.subs, b)
+		s.block.subs, b.asked = append(s.block.subs, b), q
 		return b, b.dependence(), nil
 	}
 	b, err := s.selectBlock(x, s)
 	if err != nil {
 		return nil, 0, err
 	}
-	s.block.subs = append(s.block.subs, b)
+	s.block.subs, b.asked = append(s.block.subs, b), q
 	if x.With == nil && x.Kind == ast.SelectStmtKindSelect && b.correlated && len(b.aggs) > 0 && x.GroupBy == nil && x.Having == nil && x.Limit == nil {
 		all, keys, err := s.buildBlock(x, s, groups)
 		if err != nil {
 			return nil, 0, err
 		}
 		if all != nil {
-			b.unnested = &unnested{block: all, keys: keys}
+			b.unnested, b.whole = &unnested{block: all, keys: keys}, all
 		}
 	}
 	return b, b.dependence(), nil

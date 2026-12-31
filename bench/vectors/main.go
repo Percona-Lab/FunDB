@@ -124,7 +124,7 @@ func main() {
 	for i := range plan {
 		to = append(to, &plan[i])
 	}
-	check(db.QueryRow("EXPLAIN " + fmt.Sprintf(query, asks[0])).Scan(to...))
+	check(db.QueryRow("EXPLAIN FORMAT=TRADITIONAL " + fmt.Sprintf(query, asks[0])).Scan(to...))
 	fmt.Println("plan:", plan[4].String, plan[6].String, plan[11].String)
 	for _, r := range strings.Split(*recalls, ",") {
 		exec(db, "SET GLOBAL fundb_vector_recall = "+r)

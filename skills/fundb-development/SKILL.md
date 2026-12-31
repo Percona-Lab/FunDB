@@ -97,7 +97,7 @@ If one busy row is unavoidable, change it **last** in the transaction.
 There are joins, subqueries, CTEs with recursion, window functions, JSON with `JSON_TABLE`, triggers, views, stored procedures, foreign keys and `CHECK`.
 `FULLTEXT` indexes and `MATCH (a, b) AGAINST ('+word -other "a phrase"' IN BOOLEAN MODE)` work as in InnoDB, with `WITH PARSER ngram` for Chinese and Japanese. For the best first, `ORDER BY MATCH ... DESC LIMIT 20`. Each word of a row is an index entry, so long texts make writes larger.
 **Vectors:** `v VECTOR(768) NOT NULL, VECTOR INDEX (v) DISTANCE=cosine` and `SELECT ... ORDER BY DISTANCE(v, TO_VECTOR('[...]'), 'COSINE') LIMIT 10`. The index is used only for ascending order with a `LIMIT` and its own metric
-(`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Using vector index". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
+(`EUCLIDEAN` is the default of an index); check that `EXPLAIN` says "Vector index search". Results are approximate: `SET fundb_vector_recall = 0.99` finds more, 1 finds all. Send vectors as binary (4-byte floats, little endian) rather than as text.
 There are **no** spatial types, partitions, events, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
@@ -106,7 +106,7 @@ There are **no** spatial types, partitions, events, XA or `HANDLER`. Unknown sta
 
 - [ ] every transaction can run again, and does after 1213, with an upper limit and a pause
 - [ ] nothing slow happens between `BEGIN` and `COMMIT`; autocommit is on for single reads
-- [ ] every `WHERE` and `JOIN` on a large table has an index: `EXPLAIN` shows no `ALL` there
+- [ ] every `WHERE` and `JOIN` on a large table has an index: `EXPLAIN` shows no "Table scan" there
 - [ ] no row that every request changes; if there is one, it comes last
 - [ ] primary keys exist, and busy tables do not insert only at the end
 - [ ] batches: below 1 MB per statement, below 10 MB and 5 seconds per transaction

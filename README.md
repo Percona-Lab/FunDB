@@ -27,7 +27,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * Queries: joins, subqueries, `LATERAL` and other derived tables, `WITH` including
   `RECURSIVE`, window functions, `GROUP BY ... WITH ROLLUP`, `UNION`, `INTERSECT`,
   `EXCEPT`, with MySQL's rules for `ONLY_FULL_GROUP_BY`; most of MySQL's built-in
-  functions; `EXPLAIN` in its table format
+  functions; `EXPLAIN` as table, tree and JSON, and [`EXPLAIN ANALYZE`](docs/operations.md#plans)
 * Changes: `INSERT` with `IGNORE`, `ON DUPLICATE KEY UPDATE` and `SELECT`,
   `REPLACE`, `UPDATE` and `DELETE` on one or several tables or through views
 * Stored procedures and functions, triggers, views, prepared statements, user
@@ -83,8 +83,8 @@ Differences that applications notice:
   `utf8mb4_0900_ai_ci`. Unlike them, it counts spaces at the end of a text.
 * `MATCH` sees what its own transaction has written, and finds [some rows](docs/architecture.md#differences-from-innodb) that InnoDB
   misses. Words have 3 to 84 characters and stopwords are InnoDB's; neither can be changed.
-* `EXPLAIN` shows FunDB's own plan, with the row counts that the planner estimated.
-  "Using parallel workers" means that the query uses all cores. Index hints such as `FORCE INDEX`, and
+* `EXPLAIN` shows FunDB's own plan in MySQL's formats, with costs in microseconds.
+  "Using parallel workers" in the table format means that the query uses all cores. Index hints such as `FORCE INDEX`, and
   `ALGORITHM` and `LOCK` in DDL statements, have no effect. `CHECK TABLE` does not read the table.
 * `ALTER TABLE` takes effect at once if the stored rows still fit. Otherwise it
   copies them while the table stays in use.

@@ -70,6 +70,9 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *custom:
 		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
 	}
+	if x := st.explain; x != nil && x.st == nil {
+		return mysql.NewDefaultError(mysql.ER_UNSUPPORTED_PS)
+	}
 	if isDML(st.node) {
 		if _, err := s.describe(st); err != nil {
 			return err

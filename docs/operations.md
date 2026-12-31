@@ -782,6 +782,44 @@ SET GLOBAL long_query_time = 0.5;  -- for new sessions
 writes a line with the text `slow statement` to FunDB's log: how long it took, user, schema, digest, rows, requests, waiting for locks and for request units, the error if there was one,
 and the statement. It contains the values, so protect the log like the data.
 
+### Plans
+
+`EXPLAIN` shows how FunDB would run a statement, `EXPLAIN ANALYZE` runs it and shows what each step did.
+
+```sql
+EXPLAIN SELECT ...;                      -- a tree in mysql9.7, a table in the other modes: SET explain_format
+EXPLAIN FORMAT=TRADITIONAL SELECT ...;   -- the table, with the columns of MySQL or MariaDB
+EXPLAIN FORMAT=JSON SELECT ...;          -- for programs; INTO @v keeps it in a variable
+EXPLAIN ANALYZE SELECT ...;              -- also with FORMAT=JSON
+EXPLAIN FOR CONNECTION 42;               -- of what another connection to this server runs right now
+```
+
+```
+-> Limit: 5 row(s)  (cost=3665 rows=5) (actual time=1.69..1.69 rows=5 loops=1)
+    -> Sort: o.amount, limit input to 5 row(s) per chunk  (cost=3665 rows=5) (actual time=1.66..1.66 rows=40 loops=1)
+        -> Inner hash join (o.cid = c.id)  (cost=3665 rows=193) (actual time=0.937..1.62 rows=193 loops=1)
+            -> Filter: (o.amount > 100)  (cost=2293 rows=1934) (actual time=0.527..0.916 rows=1934 loops=1)
+                -> Table scan on o  (cost=1993 rows=2000) (actual time=0.484..0.822 rows=2000 loops=1) (workers=8 pieces=8 requests=8 bytes=75061)
+            -> Hash
+                -> Filter: (c.city = 'city3')  (cost=521 rows=20) (actual time=0.237..0.237 rows=20 loops=1)
+                    -> Table scan on c  (cost=521 rows=200) (actual time=0.237..0.237 rows=200 loops=1) (requests=1 bytes=6692)
+Statement: time=7.56 requests=9 rows_read=2200 bytes_read=81753 memory=159970 attempts=1
+```
+
+* `cost` is the time in microseconds that the planner expects, `rows` the number of rows. MySQL's costs have another unit.
+* `actual time` are milliseconds until the first and the last row, `rows` the average number of rows, both for one of the
+  `loops`. Times contain the steps below. `EXPLAIN ANALYZE` adds up what several cores do at the same time so that the parts fit
+  the time that passed.
+* What only FunDB has follows in parentheses: requests to FoundationDB, bytes read, and the workers and pieces of a
+  [parallel](architecture.md#parallel-execution) scan. The last line is about the whole statement, with planning: its
+  memory at the highest point in bytes, and the attempts, which are more than one after conflicts. In JSON these are in objects named `fundb`.
+* "Hash, instead of further lookups" tells that a join began to look rows up, and then read the whole table because there were many more than expected.
+* `EXPLAIN ANALYZE` of `INSERT`, `UPDATE` and `DELETE` finds the rows, but changes nothing, as in MySQL. MariaDB's `ANALYZE
+  UPDATE ...` does [make the changes](mariadb.md#in-queries).
+* Look first for a step whose real rows are far from the expected ones, and for steps with many loops and requests.
+
+Measuring costs time only while it is used: [how much](architecture.md#measuring-plans).
+
 ### Who holds the lock
 
 ```sql
@@ -1398,8 +1436,8 @@ ranges `FOR UPDATE`? Anything new in such a range is a conflict. Do they last lo
 **Statements wait for locks.** [`FUNDB_LOCK_WAITS`](#who-holds-the-lock) tells who holds them. Often it is an application that forgot to commit: a transaction keeps its row locks until it ends, even when it is older than 5
 seconds. Without [long transactions](#long-transactions) it can then no longer succeed. `KILL id` releases them. It must run on the server that has the connection.
 
-**A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. `EXPLAIN` it. `type` `ALL` for a large table with a selective condition calls for an index. Is
-`rows` far from the truth? `ANALYZE TABLE` takes a new sample. "Using parallel workers" is missing although the query is large? A stored function, `FOR UPDATE` or
+**A query is slow or takes more than 5 seconds.** [`FUNDB_STATEMENTS`](#statements) tells which ones are. [`EXPLAIN ANALYZE`](#plans) shows where its time goes. "Table scan" of a large table with a selective condition calls for an index. Is
+the expected number of rows far from the real one? `ANALYZE TABLE` takes a new sample. No `workers` although the query is large? A stored function, `FOR UPDATE` or
 a user variable prevents it. `FORCE INDEX` and other hints are accepted but have no effect, except `STRAIGHT_JOIN`, which fixes the order of joins. If it reads most of a very large table by design, keep a table with totals, or turn on [long transactions](#long-transactions).
 
 **Everything is slow.** `fdbcli --exec status` first. "Moving data" after a failure or a large load is normal and passes. Look at the CPU of the processes, then at the

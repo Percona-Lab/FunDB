@@ -107,7 +107,7 @@ third_party         the FoundationDB submodule, never changed
 | Sessions | `session.go` (parse, plan, run, retry), `other.go` (all that is not DML), `variables.go`, `modes.go` (`sql_mode`), `prepare.go`, `limits.go` (KILL, timeouts), `memory.go` (what statements and transactions may need), `tablelocks.go`, `namelock.go` |
 | Parsing | `rewrite.go` (text that TiDB's parser lacks), `spparse.go` (own parser), `spddl.go` (statements that use it) |
 | Building a query | `from.go` (tables, joins), `block.go` (the plan of one SELECT), `views.go`, `cte.go`, `union.go`, `jsontable.go`, `window.go`, `dependency.go` (`ONLY_FULL_GROUP_BY`) |
-| Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go` |
+| Optimizing | `optimize.go` (estimates, join order), `path.go` (key ranges from conditions), `semijoin.go` (`IN` and `EXISTS` as joins), `explain.go`, `measure.go` |
 | Full-text search | `search.go` (`MATCH` as an expression and as a way to read a table) |
 | Vector search | `vector.go` (the functions, `VECTOR INDEX`), `nearest.go` (`ORDER BY` a distance as a way to read a table) |
 | Running a query | `run.go` (joins), `aggregate.go` (grouping, correlated subqueries at once), `parallel.go`, `result.go` |
@@ -229,7 +229,7 @@ meaning. `test/integration_test.go` calls `CheckTable` after every test, which c
 
 ### Teach the optimizer something
 
-1. Find a query whose plan is wrong and look at the estimates: `EXPLAIN`, then the real numbers with `COUNT(*)`.
+1. Find a query whose plan is wrong and look at the estimates beside the real numbers: `EXPLAIN ANALYZE`.
 2. Decide what is wrong: the number of rows (`share`, `different`, `perValue`), the cost (`ways`, `wall`), or a missing kind of plan.
 3. Change it and compare all analytical queries before and after, not only that one:
    `bench/queries` runs them, and `test/regression/run.sh h ch ssb ds` compares with the last accepted times.
@@ -307,8 +307,9 @@ large jumps, not a few percent.
 
 ## Debugging
 
-**The plan.** `EXPLAIN` shows FunDB's own plan in MySQL's format. `rows` is what the planner expects. "Using parallel workers"
-means several cores. A slow query usually has a wrong number in `rows`.
+**The plan.** `EXPLAIN` shows FunDB's own plan in MySQL's formats, `EXPLAIN ANALYZE` with the [real numbers](operations.md#plans)
+beside those that the planner expects. A slow query usually has a step where the two are far apart. `measure.go` counts, `explain.go`
+describes the plan, `plantree.go` and `planjson.go` write it.
 
 **A panic** ends the statement, not the server. The client gets "Internal error; see the server log"; the log has the stack.
 

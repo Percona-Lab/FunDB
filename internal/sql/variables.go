@@ -79,6 +79,7 @@ type sysVar struct {
 	in    []store.Compat // the modes that have it, all if nil
 	// low and high are the limits of a number, which is set to the nearest.
 	low, high uint64
+	one       []string // the only values, which numbers from 0 on stand for as well
 }
 
 func plainNumber(n uint64) store.Value {
@@ -182,7 +183,8 @@ func init() {
 	count("information_schema_stats_expiry", 0, 0, 31536000)
 	count("profiling_history_size", 15, 0, 100)
 	count("preload_buffer_size", 32768, 1024, 1073741824)
-	count("explain_json_format_version", 1, 1, 2)
+	count("explain_json_format_version", 2, 1, 2)
+	sysVars["explain_json_format_version"].in = []store.Compat{store.MySQL97}
 	count("min_examined_row_limit", 0, 0, math.MaxUint64)
 	count("table_open_cache", 4000, 1, 524288)
 	count("connect_timeout", 10, 2, 31536000)
@@ -303,7 +305,9 @@ func init() {
 	text("default_storage_engine", engineName)
 	text("default_tmp_storage_engine", engineName)
 	text("internal_tmp_mem_storage_engine", "TempTable")
-	text("explain_format", "TRADITIONAL")
+	text("explain_format", "TREE")
+	sysVars["explain_format"].one = []string{"TRADITIONAL", "TRADITIONAL_STRICT", "TREE", "JSON"}
+	sysVars["explain_format"].in = []store.Compat{store.MySQL97, store.MySQL80}
 	text("binlog_format", "ROW")
 	text("optimizer_switch", "")
 	text("optimizer_trace", "enabled=off,one_line=off")
@@ -582,6 +586,16 @@ func (v *sysVar) convert(s *Session, name string, val store.Value) (store.Value,
 	}
 	if val.IsNull() {
 		return val, bad()
+	}
+	if v.one != nil {
+		i := slices.IndexFunc(v.one, func(o string) bool { return strings.EqualFold(o, val.String()) })
+		if val.IsInteger() && val.N < uint64(len(v.one)) {
+			i = int(val.N)
+		}
+		if i < 0 {
+			return val, bad()
+		}
+		return store.StringValue(v.one[i]), nil
 	}
 	return val, nil
 }

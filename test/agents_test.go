@@ -115,6 +115,8 @@ func TestAgents(t *testing.T) {
 		{root, "describe_table", `{"table": "` + schema + `.t", "sample_rows": 1}`, false, `"entries_read"`},
 		{root, "describe_table", `{"table": "none"}`, true, "1146"},
 		{root, "explain", `{"sql": "SELECT * FROM t WHERE a = 1"}`, false, `"key":"a"`},
+		{root, "explain", `{"sql": "SELECT * FROM t WHERE a = 1", "analyze": true}`, false, "Index lookup on t using a"},
+		{root, "explain", `{"sql": "DELETE FROM t WHERE a = 1", "analyze": true}`, true, "only read"},
 		{root, "explain", `{"sql": "EXPLAIN SELECT 1"}`, true, "without the word EXPLAIN"},
 		{root, "statement_statistics", `{"order_by": "executions", "like": "INSERT INTO t %", "database": "` + schema + `"}`, false, `"statement":"INSERT INTO t VALUES`},
 		{root, "statement_statistics", `{"order_by": "id; DROP"}`, true, "order_by is one of"},

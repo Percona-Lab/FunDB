@@ -142,6 +142,7 @@ way they are made. If inserts have to use all servers, random keys spread them.
 | `GROUP_CONCAT(name ORDER BY name LIMIT 3)` | only the first values; `LIMIT 1, 3` and `OFFSET` too |
 | `VALUES (1, 'a'), (2, 'b')` | MySQL needs `ROW(...)`. The columns are `column_0`, `column_1` as in MySQL; in `mariadb` mode they are named after the first row |
 | `ON DUPLICATE KEY UPDATE a = VALUE(a)` | the same as `VALUES(a)` |
+| `ANALYZE SELECT ...`, `ANALYZE FORMAT=JSON UPDATE ...` | runs the statement, **also one that changes rows**, and shows the plan with the real numbers of rows beside the expected ones. `EXPLAIN ANALYZE` from MySQL [changes nothing](operations.md#plans) |
 | `CAST(x AS INT)`, `CAST(x AS VARCHAR(10))` | `SIGNED` and `CHAR(10)` |
 
 ## Functions

@@ -37,6 +37,7 @@ type running struct {
 	rest    []fdb.KeyRange // of the first source, for later pieces
 	tx      *store.Txn     // where this worker reads
 	piece   *piece         // what it works on
+	meter   *meter         // for EXPLAIN ANALYZE, else nil
 	stopped *atomic.Bool
 }
 
@@ -52,6 +53,11 @@ type onceRows struct {
 	err     error
 	rows    []store.Row
 	byKey   map[string][]store.Row
+	// For EXPLAIN ANALYZE: the rows read and those of them that are here, and what the
+	// workers have read.
+	read, kept atomic.Int64
+	mu         sync.Mutex
+	took       store.Tally
 }
 
 func rowCount(e *expr, env *env, dflt uint64) (uint64, error) {
@@ -90,6 +96,11 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	}
 	r := &running{block: b, locking: b.locking || x.locking, tx: x.tx, last: len(b.order) - 1,
 		env: &env{execution: x, rows: make([]store.Row, len(b.sources)), outer: outer}}
+	if x.measure != nil {
+		r.meter = newMeter(b)
+		emit = r.meter.passing(emit)
+		defer func() { x.measure.add(b, r.meter) }()
+	}
 	limit, err := rowCount(b.limit, r.env, math.MaxUint64)
 	if err != nil {
 		return err
@@ -116,9 +127,16 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	if err := r.search(); err != nil {
 		return err
 	}
+	if r.meter != nil && len(b.order) > 0 {
+		r.meter.lap(&r.meter.scans[b.order[0]])
+		r.meter.scans[b.order[0]].loops++
+	}
 	if b.grouped {
 		err = r.groups(possible, out)
 	} else if rows, found, e := r.nearestRows(limit + offset); possible && (found || e != nil) {
+		if r.meter != nil {
+			r.meter.found(rows)
+		}
 		if err = e; err == nil {
 			err = r.near(rows, out.add)
 		}
@@ -127,7 +145,10 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		var several bool
 		if pieces, several, err = r.split(); err == nil && several {
 			for err == nil && len(pieces) > 0 {
-				if err = r.rowsAtOnce(pieces, out); err == nil {
+				if err = r.rowsAtOnce(pieces, out); r.meter != nil {
+					r.meter.shared(len(pieces))
+				}
+				if err == nil {
 					pieces, err = r.goOn()
 				}
 			}
@@ -226,11 +247,17 @@ func (r *running) evaluate(window [][]store.Row, fn func() error) error {
 	if p := crash.Load(); p != nil {
 		panic(p)
 	}
+	if r.meter != nil {
+		r.meter.lap(&r.meter.late)
+	}
 	for i, res := range results {
 		if res.err != nil {
 			return res.err
 		}
 		if res.ok {
+			if r.meter != nil {
+				r.meter.row(&r.meter.late)
+			}
 			r.env.rows, r.vals = window[i], res.vals
 			if err := fn(); err != nil {
 				return err
@@ -314,18 +341,33 @@ func (r *running) single(fn func() error) error {
 		return err
 	}
 	where := rd.remaining(r.sources[0].where, r.sources[0].path)
+	m := r.meter
 	for {
 		row, err := rd.next()
 		if row == nil || err != nil {
+			if m != nil {
+				m.lap(&m.scans[0])
+			}
 			return err
+		}
+		if m != nil {
+			m.row(&m.scans[0])
 		}
 		if err := r.check(); err != nil {
 			return err
 		}
 		r.env.rows[0] = row
-		if ok, err := allHold(where, r.env); err != nil {
+		ok, err := allHold(where, r.env)
+		if err != nil {
 			return err
-		} else if ok {
+		}
+		if m != nil {
+			m.lap(&m.filters[0])
+		}
+		if ok {
+			if m != nil {
+				m.passed(&m.filters[0])
+			}
 			if err := fn(); err != nil {
 				return err
 			}
@@ -398,18 +440,21 @@ func (o *onceRows) match(r *running, src *source) (*reader, error) {
 	if err := o.load(r, src); err != nil {
 		return nil, err
 	}
+	if r.meter != nil {
+		r.meter.lap(&r.meter.builds[slices.Index(r.sources, src)])
+	}
 	if o.byKey == nil {
-		return &reader{rows: o.rows}, nil
+		return &reader{rows: o.rows, hashed: true}, nil
 	}
 	var key []byte
 	for _, h := range src.hash {
 		v, err := h.outer.eval(r.env)
 		if err != nil || v.IsNull() {
-			return &reader{}, err
+			return &reader{hashed: true}, err
 		}
 		key = appendHashKey(key, v)
 	}
-	return &reader{rows: o.byKey[string(key)]}, nil
+	return &reader{rows: o.byKey[string(key)], hashed: true}, nil
 }
 
 // appendHashKey encodes equal numbers equally, whatever their exact type.
@@ -426,6 +471,7 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 	n := r.order[level]
 	src := r.sources[n]
 	last := level == r.last
+	m := r.meter
 	readers := make([]*reader, len(batch))
 	for i, rows := range batch {
 		r.env.rows = rows
@@ -448,6 +494,9 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 		size = min(size*2, 128)
 		return r.join(level+1, full, size, fn)
 	}
+	if m != nil {
+		m.lap(m.reading(n, readers[0]))
+	}
 	matching := src.matching()
 	conds, covered := matching, false
 	for i, rows := range batch {
@@ -456,13 +505,29 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 			matching = readers[i].remaining(conds, src.path)
 		}
 		matched := false
+		var reading *step
+		begin, first := int64(0), true
+		if m != nil {
+			m.lap(&m.joins[n])
+			if reading, begin = m.reading(n, readers[i]), m.last; level > 0 && !readers[i].hashed {
+				reading.loops++
+			}
+		}
 		for {
 			row, err := readers[i].next()
 			if err != nil {
 				return err
 			}
 			if row == nil {
+				if m != nil {
+					m.lap(reading)
+				}
 				break
+			}
+			if m != nil && level == 0 {
+				m.row(reading)
+			} else if m != nil && !readers[i].hashed {
+				first = m.looked(reading, begin, first)
 			}
 			if err := r.check(); err != nil {
 				return err
@@ -473,13 +538,24 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 			if err != nil {
 				return err
 			}
+			if m != nil && !readers[i].hashed {
+				if m.lap(&m.filters[n]); ok {
+					m.passed(&m.filters[n])
+				}
+			}
 			if !ok {
 				continue
 			}
 			matched = true
+			if m != nil {
+				m.row(&m.joins[n])
+			}
 			if src.left {
 				if ok, err = allHold(src.where, r.env); err != nil {
 					return err
+				}
+				if m != nil && ok {
+					m.row(&m.afters[n])
 				}
 			}
 			if ok {
@@ -490,9 +566,15 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 		}
 		if src.left && !matched {
 			rows[n], r.env.rows = nil, rows
+			if m != nil {
+				m.row(&m.joins[n])
+			}
 			ok, err := allHold(src.where, r.env)
 			if err != nil {
 				return err
+			}
+			if m != nil && ok {
+				m.row(&m.afters[n])
 			}
 			if ok {
 				if err := push(rows); err != nil {
@@ -574,8 +656,14 @@ func (s *sink) sort(most int) {
 func (s *sink) add() error {
 	if s.having != nil {
 		v, err := s.having.eval(s.env)
+		if s.meter != nil {
+			s.meter.lap(&s.meter.having)
+		}
 		if err != nil || v.IsNull() || !truth(v) {
 			return err
+		}
+		if s.meter != nil {
+			s.meter.row(&s.meter.having)
 		}
 	}
 	if s.windows != nil {
@@ -618,8 +706,15 @@ func (s *sink) accept(key []byte) error {
 		for _, v := range s.vals {
 			s.scratch = appendWeight(s.scratch, v, false)
 		}
-		if _, dup := s.seen[string(s.scratch)]; dup {
+		_, dup := s.seen[string(s.scratch)]
+		if s.meter != nil {
+			s.meter.lap(&s.meter.distinct)
+		}
+		if dup {
 			return nil
+		}
+		if s.meter != nil {
+			s.meter.row(&s.meter.distinct)
 		}
 		s.seen[string(s.scratch)] = struct{}{}
 		if err := s.env.grow(len(s.scratch) + 32); err != nil {
@@ -635,7 +730,11 @@ func (s *sink) accept(key []byte) error {
 				return err
 			}
 		}
-		return s.keepFirst(keptRow{key, s.joinedSpace.Clone(s.env.rows), s.space.Clone(s.vals)}, s.most())
+		err := s.keepFirst(keptRow{key, s.joinedSpace.Clone(s.env.rows), s.space.Clone(s.vals)}, s.most())
+		if s.meter != nil {
+			s.meter.lap(&s.meter.order)
+		}
+		return err
 	}
 	return s.pass()
 }
@@ -667,6 +766,10 @@ func (s *sink) finish() error {
 		if err := s.windowed(); err != nil {
 			return err
 		}
+		if s.meter != nil {
+			s.meter.lap(&s.meter.windows)
+			s.meter.windows.rows, s.meter.windows.at = int64(len(s.waiting)), s.meter.last
+		}
 		for _, w := range s.waiting {
 			s.env.rows, s.env.aggs, s.env.level, s.env.wins = w.rows, w.aggs, w.level, w.wins
 			if err := s.output(); err != nil {
@@ -675,6 +778,10 @@ func (s *sink) finish() error {
 		}
 	}
 	s.sort(math.MaxInt)
+	if m := s.meter; m != nil && len(s.kept) > 0 {
+		m.lap(&m.order)
+		m.order.rows, m.order.at = int64(len(s.kept)), m.last
+	}
 	for _, k := range s.kept {
 		s.env.rows, s.vals = k.rows, k.vals
 		if err := s.pass(); err != nil {
@@ -746,6 +853,9 @@ func (gs *grouping) add() error {
 			return err
 		}
 	}
+	if r.meter != nil {
+		r.meter.lap(&r.meter.group)
+	}
 	return nil
 }
 
@@ -757,12 +867,16 @@ func (r *running) groups(possible bool, out *sink) error {
 		if err != nil {
 			return err
 		}
-		possible = !done
+		if possible = !done; done && r.meter != nil {
+			r.meter.counts = true
+		}
 	}
 	if possible {
 		pieces, several, err := r.split()
 		if err == nil && several {
-			err = r.groupsAtOnce(pieces, all)
+			if err = r.groupsAtOnce(pieces, all); r.meter != nil {
+				r.meter.shared(len(pieces))
+			}
 		} else if err == nil {
 			err = r.scan(all.add)
 		}
@@ -785,6 +899,9 @@ func (r *running) groups(possible bool, out *sink) error {
 		}
 		for i, a := range r.aggs {
 			r.env.aggs[i] = g.totals[i].value(a, r.env.execution)
+		}
+		if r.meter != nil {
+			r.meter.row(&r.meter.group)
 		}
 		if err := out.add(); err != nil {
 			return err

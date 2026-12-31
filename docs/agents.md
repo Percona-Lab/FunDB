@@ -85,7 +85,7 @@ git clone https://github.com/Percona-Lab/FunDB && cd FunDB && make mcp    # bin/
 |---|---|
 | `query` | runs one statement that only reads |
 | `list_tables`, `describe_table` | databases, tables, their size, definition, use of the indexes and some rows |
-| `explain` | the plan of a statement, with remarks about what may be slow |
+| `explain` | the plan of a statement, with remarks about what may be slow; with `analyze`, what each step of a statement that only reads really took |
 | `execute` | changes data, if that is allowed. Several statements are one transaction: all or none, repeated after conflicts. `dry_run` shows how many rows would change and undoes it. `UPDATE` and `DELETE` without `WHERE` need `all_rows` |
 | `statement_statistics` | which statements take the most time, or have the most errors, conflicts or rows |
 | `activity` | what runs now, who waits for whose lock |

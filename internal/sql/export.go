@@ -113,21 +113,14 @@ func (s *Session) parseExport(query string) (*statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	node := st.node
-	explained, isExplain := node.(*ast.ExplainStmt)
-	if isExplain {
-		node = explained.Stmt
-	}
-	switch node.(type) {
+	switch st.node.(type) {
 	case *ast.SelectStmt, *ast.SetOprStmt:
 	case *ast.CreateViewStmt:
 		return nil, mysql.NewError(1350, "View's SELECT contains a 'INTO' clause")
 	default:
 		return nil, syntaxError(query[from:])
 	}
-	if !isExplain { // which only shows the plan
-		st.export = x
-	}
+	st.export = x
 	st.node.SetText(nil, query)
 	return st, nil
 }

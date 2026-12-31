@@ -47,6 +47,7 @@ type execution struct {
 	trial      bool           // conditions are tried on a sample
 	warned     map[*expr]bool // constants that were reported, see first
 	inPieces   atomic.Int64   // blocks that run in pieces, one inside another
+	measure    *measure       // for EXPLAIN ANALYZE, else nil
 	kept       atomic.Int64   // bytes since the last look at the heap, see grow
 	mu         sync.Mutex     // guards the maps, and the session's diagnostics
 }
@@ -121,6 +122,8 @@ type expr struct {
 	within *within
 	// semi is set for a subquery that can become a join.
 	semi *semi
+	// node is what it was compiled from, for EXPLAIN.
+	node ast.ExprNode
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -425,6 +428,9 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	s.around = outer
 	if err == nil && outer != nil && e.isVector() {
 		err = s.checkVector(outer, e)
+	}
+	if err == nil && e.node == nil {
+		e.node = n
 	}
 	return e, err
 }

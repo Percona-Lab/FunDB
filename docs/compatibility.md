@@ -57,7 +57,7 @@ The differences from 9.7 are small. In `mysql8.0`:
 | `WITH RECURSIVE` with too many rounds | a warning and the rows so far, `max_recursive_iterations` | error 3636, `cte_max_recursion_depth` |
 | `TIMESTAMP` columns | up to 2106 | up to 2038 |
 | Statements for accounts | also `IDENTIFIED VIA`, `IDENTIFIED BY PASSWORD`, `SET PASSWORD = PASSWORD('...')`, `GRANT ... IDENTIFIED BY` that creates the user; `SHOW GRANTS` and privilege names in MariaDB's form | MySQL's |
-| `EXPLAIN` | MariaDB's columns, `SIMPLE` | MySQL's |
+| `EXPLAIN` | a table with MariaDB's columns; MariaDB's `FORMAT=JSON`; `SHOW EXPLAIN FOR` | MySQL's: a tree in `mysql9.7`, whose variable `explain_format` is `TREE`, and a table in `mysql8.0`; two versions of `FORMAT=JSON` |
 | Columns of `VALUES (1, 'a')` | named `1`, `a` | `column_0`, `column_1` |
 | `information_schema.global_status`, `global_variables` and the like | there | only in `performance_schema` |
 | `TEXT` and `BLOB` columns | can have constant defaults | need an expression in parentheses |
@@ -93,7 +93,7 @@ An unknown statement is an error in every mode, never a wrong result. Besides wh
 * `GROUP BY a DESC`
 * the ranks of MariaDB's Aria and MyISAM tables: `MATCH` gives those of InnoDB
 
-Accounts have `MAX_USER_CONNECTIONS` and [quotas](operations.md#quotas-for-accounts) of FunDB, but no limits per hour, and no `REQUIRE` beyond `SSL`. `EXPLAIN` has the table format only.
+Accounts have `MAX_USER_CONNECTIONS` and [quotas](operations.md#quotas-for-accounts) of FunDB, but no limits per hour, and no `REQUIRE` beyond `SSL`. `SHOW ANALYZE FOR` does not exist: `SHOW EXPLAIN FOR` shows the plan of a running statement without numbers.
 
 ## How it is tested
 

@@ -34,6 +34,39 @@ func (i *interrupt) stop(reason error) {
 type activity struct {
 	query string
 	since time.Time
+	mu    sync.Mutex
+	doing doing
+}
+
+// doing is the statement that runs, which can be one of a stored program, for EXPLAIN FOR
+// CONNECTION.
+type doing struct {
+	st      *statement
+	args    []store.Value
+	catalog *store.Catalog
+	modes   *modes
+	frame   *spFrame // the variables of the program that it is in, as they were
+}
+
+func (a *activity) now() doing {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.doing
+}
+
+// does notes what runs next.
+func (s *Session) does(st *statement, args []store.Value, c *store.Catalog) {
+	if a := s.activity.Load(); a != nil {
+		var f *spFrame
+		if s.frame != nil {
+			f = &spFrame{}
+			*f = *s.frame
+			f.vals, f.new = slices.Clone(f.vals), slices.Clone(f.new)
+		}
+		a.mu.Lock()
+		a.doing = doing{st, args, c, s.modes, f}
+		a.mu.Unlock()
+	}
 }
 
 // begin notes what the client asked for. The function it returns ends that.
@@ -50,7 +83,7 @@ func (s *Session) working(query string) func() {
 	}
 	begin := time.Now()
 	s.need.statement.Store(8 * int64(len(query))) // it is about to be parsed
-	s.activity.Store(&activity{query, begin})
+	s.activity.Store(&activity{query: query, since: begin})
 	return func() {
 		s.activity.Store(nil)
 		s.need.statement.Store(0)
