@@ -35,6 +35,7 @@ type Past struct {
 	from    int64 // the version, once known
 	stage   *stage
 	older   *stage            // the one before, from which somebody may still read
+	steps   int               // how many there have been
 	writes  map[string][]byte // by the transaction, nil: removed
 	sorted  []string          // their keys, nil if not up to date
 	over    bool
@@ -48,6 +49,7 @@ type stage struct {
 	last  int64 // part of the history
 	has   func(suffix []byte) error
 	begun time.Time
+	step  int // 1 for the first one
 }
 
 const (
@@ -277,6 +279,8 @@ func (p *Past) now(bad *stage) (*stage, error) {
 			if p.older != nil {
 				p.older.Cancel()
 			}
+			p.steps++
+			s.step = p.steps
 			p.older, p.stage = p.stage, s
 			return s, nil
 		}
@@ -302,7 +306,7 @@ func (p *Past) begin() (*stage, error) {
 		t.Cancel()
 		return nil, err
 	}
-	return &stage{t, PastPart(v), has, begun}, nil
+	return &stage{Transaction: t, last: PastPart(v), has: has, begun: begun}, nil
 }
 
 // first returns the first part of the history that can have an entry after the version.
@@ -363,38 +367,52 @@ func (r *read) get() ([]byte, error) {
 // get reads a key for t. The answer comes from FoundationDB's memory of the version, if
 // it is not too late for that.
 func (p *Past) get(t *transaction, key Key, how manner) FutureByteSlice {
+	f := p.getAt(t, key, how)
+	return computed(func() ([]byte, error) {
+		v, _, err := f(0)
+		return v, err
+	})
+}
+
+// getAt is get for when it matters which stage has answered: 0 is the transaction itself.
+// The function that it returns waits for an answer of at least a stage.
+func (p *Past) getAt(t *transaction, key Key, how manner) func(least int) ([]byte, int, error) {
 	var direct FutureByteSlice
 	var old *read
 	var err error
 	if !p.turned() {
 		direct = t.read(key, how)
 	} else if v, own := p.own(key); own {
-		return computed(func() ([]byte, error) { return v, nil })
+		return func(least int) ([]byte, int, error) { return v, least, nil }
 	} else if !EarlyPast && p.alone.Load() && time.Since(p.begun) < Freshness {
 		direct = t.read(key, once)
 	} else {
 		old, err = p.ask(key, how, nil)
 	}
-	return computed(func() ([]byte, error) {
+	return func(least int) ([]byte, int, error) {
 		if direct != nil {
 			v, e := direct.Get()
-			if !gone(e) && !(passed(e) && p.alone.Load()) {
-				return v, e
+			if !gone(e) && !(passed(e) && p.alone.Load()) && (e != nil || least == 0) {
+				return v, 0, e
 			}
 			if v, own := p.own(key); own {
-				return v, nil
+				return v, least, nil
 			}
 			old, err = p.ask(key, how, nil)
 		}
 		for err == nil {
+			if old.stage.step < least {
+				old, err = p.ask(key, how, nil) // there is a later one
+				continue
+			}
 			v, e := old.get()
 			if !passed(e) {
-				return v, e
+				return v, old.stage.step, e
 			}
 			old, err = p.ask(key, how, old.stage)
 		}
-		return nil, err
-	})
+		return nil, 0, err
+	}
 }
 
 // pastSource is what a stage has of a range: the present keys, or those of a part of the
