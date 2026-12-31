@@ -156,11 +156,13 @@ type Rows struct {
 	pending []pendingRow
 	drained bool
 
-	tx   *Txn
-	err  error
-	r    fdb.KeyRange
-	span *span // the part of r consumed so far, for locking reads
-	seen int
+	tx    *Txn
+	err   error
+	r     fdb.KeyRange
+	span  *span // the part of r consumed so far, for locking reads
+	seen  int
+	whole *Table // if a scan can go over several parts
+	last  fdb.Key
 
 	space Space[Value] // if all rows are needed
 
@@ -240,12 +242,34 @@ func (t *Txn) view(tab *Table, locking bool) (fdb.Snapshot, error) {
 
 // Point starts reading the row with the given complete primary key.
 func (t *Txn) Point(tab *Table, pk []Value, o ScanOptions) *Rows {
-	return t.PointAt(tab, tab.keyFor(nil, pk), o)
+	if tab.divided != nil {
+		l, err := tab.leafOfKey(pk)
+		if l == nil {
+			t.use(tab)
+			return &Rows{table: tab, drained: true, tx: t, err: err}
+		}
+		tab = l
+	}
+	return t.pointAt(tab, tab.keyFor(nil, pk), o)
 }
 
 // PointAt is Point for the key of a row.
 func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
+	if tab.divided != nil {
+		l := tab.leafAt(k)
+		if l == nil {
+			return &Rows{table: tab, drained: true, tx: t, err: errUnknownPart}
+		}
+		tab = l
+	}
+	return t.pointAt(tab, k, o)
+}
+
+func (t *Txn) pointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 	t.use(tab)
+	if tab.unchecked && o.Locking {
+		o.Columns = nil // see checkPart
+	}
 	rows := &Rows{table: tab, drained: true, tx: t, opts: o}
 	var asked *lockAsked
 	if o.Lock && !o.NoWait && t.sharesLocks() {
@@ -277,10 +301,22 @@ func (t *Txn) PointAt(tab *Table, k fdb.Key, o ScanOptions) *Rows {
 	return rows
 }
 
-// Scan starts reading a range of tab, or of its index ix, in key order.
+// Scan starts reading a range of tab, or of its index ix, in key order. If tab has parts,
+// the range is that of one of them, see Rebase, or of the rows of several.
 func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 	t.use(tab)
-	rows := &Rows{table: tab, index: ix, opts: o, tx: t, r: r}
+	whole := tab
+	if tab.divided == nil {
+		whole = nil
+	} else if tab = whole.leafAt(r.Begin.FDBKey()); tab == nil {
+		return &Rows{table: whole, tx: t, err: errUnknownPart}
+	} else {
+		ix = tab.indexOf(ix)
+		if whole.divided.checking && o.Locking {
+			o.Columns, o.KeysOnly = nil, false // see checkPart
+		}
+	}
+	rows := &Rows{table: tab, index: ix, opts: o, tx: t, r: r, whole: whole}
 	if bytes.Compare(r.Begin.FDBKey(), r.End.FDBKey()) >= 0 {
 		rows.drained = true
 		return rows
@@ -381,6 +417,7 @@ func (r *Rows) next() (Row, error) {
 			break
 		}
 		if r.index == nil {
+			r.last = kv.Key
 			r.consumed(kv.Key)
 			if r.opts.Lock {
 				if err := r.tx.lockRow(kv.Key, !r.opts.NoWait); err != nil {
@@ -398,6 +435,7 @@ func (r *Rows) next() (Row, error) {
 		}
 		key, row, err := r.table.decodeIndexEntry(r.index, kv, r.opts.KeysOnly)
 		if err != nil || row != nil {
+			r.last = kv.Key
 			r.consumed(kv.Key)
 			r.count(len(kv.Key) + len(kv.Value))
 			return row, err
@@ -435,7 +473,7 @@ func (r *Rows) next() (Row, error) {
 		return nil, nil
 	}
 	p := r.pending[0]
-	r.pending = r.pending[1:]
+	r.last, r.pending = p.entry, r.pending[1:]
 	if r.opts.Locking && !p.locked {
 		r.consumed(p.entry)
 		if r.opts.Lock {
@@ -482,7 +520,44 @@ func (r *Rows) isNear(kv fdb.KeyValue) bool {
 	return ok
 }
 
+// Last returns the key of the last row without what is the same for all of the table, or
+// of the index. So rows of several parts can be put in order.
+func (r *Rows) Last() []byte {
+	if r.index != nil {
+		return r.last[len(r.index.prefix):]
+	}
+	if r.whole != nil && !bytes.HasPrefix(r.last, r.table.rowPrefix) {
+		return r.last[len(r.whole.leafAt(r.last).rowPrefix):]
+	}
+	return r.last[len(r.table.rowPrefix):]
+}
+
+// checkPart fails if a row that was read in order to change it is in the wrong partition:
+// it would not be found there afterwards.
+func (r *Rows) checkPart(row Row) error {
+	if l, err := r.table.whole.leaf(row); err != nil || l != r.table {
+		return ErrWrongPartition
+	}
+	return nil
+}
+
 func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
+	if r.whole != nil && !bytes.HasPrefix(key, r.table.rowPrefix) {
+		if r.table = r.whole.leafAt(key); r.table == nil {
+			return nil, errUnknownPart
+		}
+	}
+	if r.table.unchecked && r.opts.Locking {
+		row, err := r.decoded(key, val)
+		if err == nil {
+			err = r.checkPart(row)
+		}
+		return row, err
+	}
+	return r.decoded(key, val)
+}
+
+func (r *Rows) decoded(key fdb.Key, val []byte) (Row, error) {
 	val, err := r.table.complete(r.view, key, val)
 	if err != nil {
 		return nil, err
@@ -657,8 +732,18 @@ func (b *Batch) check(ix *Index, k fdb.Key) uniqueCheck {
 func (b *Batch) Insert(tab *Table, rows []Row) error {
 	b.tx.use(tab)
 	keys := make([]fdb.Key, len(rows))
+	leaves, err := tab.leavesOf(rows)
+	if err != nil {
+		return err
+	}
+	at := func(i int) *Table {
+		if leaves != nil {
+			return leaves[i]
+		}
+		return tab
+	}
 	for i, row := range rows {
-		keys[i] = tab.RowKey(row)
+		keys[i] = at(i).RowKey(row)
 	}
 	if err := b.tx.lockNew(keys); err != nil {
 		return err
@@ -670,7 +755,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 	sent := 0
 	for i, row := range rows {
 		for ; sent < len(rows) && sent < i+ahead; sent++ {
-			list := append(checks[sent%ahead][:0], b.check(nil, keys[sent]))
+			list, tab := append(checks[sent%ahead][:0], b.check(nil, keys[sent])), at(sent)
 			for _, ix := range tab.Indexes {
 				if k, _, unique := tab.indexEntry(ix, rows[sent]); unique {
 					list = append(list, b.check(ix, k))
@@ -682,16 +767,31 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 			if dup, err := b.taken(c.key, c.val); err != nil {
 				return err
 			} else if dup {
-				return b.duplicate(tab, c, row)
+				return b.duplicate(at(i), c, row)
 			}
 		}
-		b.add(tab, keys[i], row)
+		b.add(at(i), keys[i], row)
 	}
 	return nil
 }
 
 // InsertNew adds a row for which Conflicts has just found nothing.
-func (b *Batch) InsertNew(tab *Table, row Row) { b.add(tab, tab.RowKey(row), row) }
+func (b *Batch) InsertNew(tab *Table, row Row) {
+	if tab = b.leaf(tab, row); tab != nil {
+		b.add(tab, tab.RowKey(row), row)
+	}
+}
+
+// leaf returns the part for a row that is known to have one. Should there be none
+// nevertheless, the transaction cannot commit.
+func (b *Batch) leaf(tab *Table, row Row) *Table {
+	l, err := tab.leaf(row)
+	if err != nil {
+		b.tx.broken = err
+		return nil
+	}
+	return l
+}
 
 func (b *Batch) add(tab *Table, k fdb.Key, row Row) {
 	b.putRow(tab, k, nil, row)
@@ -714,19 +814,43 @@ func (b *Batch) putIndex(k fdb.Key, v []byte) {
 
 // Update replaces old by row.
 func (b *Batch) Update(tab *Table, old, row Row) error {
+	to := tab // the part to which the row goes
+	if tab.divided != nil {
+		var err error
+		if to, err = tab.leaf(row); err != nil {
+			return err
+		}
+		whole := tab
+		if tab = b.leaf(tab, old); tab == nil {
+			return b.tx.broken
+		}
+		// A hidden key may be in use in the other part.
+		if h := tab.hiddenColumn(); h >= 0 && to != tab {
+			ids := whole
+			if whole.rowIDs != nil {
+				ids = whole.rowIDs
+			}
+			id, err := b.tx.db.AllocateIDs(ids, 1)
+			if err != nil {
+				return err
+			}
+			row = slices.Clone(row)
+			row[h].N = id
+		}
+	}
 	unused := func(ix *Index, k fdb.Key) error {
 		c := b.check(ix, k)
 		if _, own := b.overlay[string(k)]; !own && b.Later {
-			b.later = append(b.later, laterCheck{c, tab, row})
+			b.later = append(b.later, laterCheck{c, to, row})
 			return b.checked(checkLater)
 		}
 		dup, err := b.taken(c.key, c.val)
 		if err == nil && dup {
-			err = b.duplicate(tab, c, row)
+			err = b.duplicate(to, c, row)
 		}
 		return err
 	}
-	ok, nk := tab.RowKey(old), tab.RowKey(row)
+	ok, nk := tab.RowKey(old), to.RowKey(row)
 	if bytes.Equal(ok, nk) {
 		b.putRow(tab, ok, old, row)
 	} else {
@@ -734,11 +858,12 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 			return err
 		}
 		b.putRow(tab, ok, old, nil)
-		b.putRow(tab, nk, nil, row)
+		b.putRow(to, nk, nil, row)
 	}
-	for _, ix := range tab.Indexes {
-		ok, ov, _ := tab.indexEntry(ix, old)
-		nk, nv, unique := tab.indexEntry(ix, row)
+	for i, from := range tab.Indexes {
+		ix := to.Indexes[i]
+		ok, ov, _ := tab.indexEntry(from, old)
+		nk, nv, unique := to.indexEntry(ix, row)
 		if bytes.Equal(ok, nk) && bytes.Equal(ov, nv) {
 			continue
 		}
@@ -761,6 +886,9 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 
 // Delete removes a row and its index entries.
 func (b *Batch) Delete(tab *Table, row Row) {
+	if tab = b.leaf(tab, row); tab == nil {
+		return
+	}
 	b.putRow(tab, tab.RowKey(row), row, nil)
 	for _, ix := range tab.Indexes {
 		k, _, _ := tab.indexEntry(ix, row)
@@ -777,7 +905,14 @@ func (b *Batch) Delete(tab *Table, row Row) {
 func (b *Batch) Expect(tab *Table, rows []Row) error {
 	b.tx.use(tab)
 	keys := make([]fdb.Key, len(rows))
+	leaves, err := tab.leavesOf(rows)
+	if err != nil {
+		return err
+	}
 	for i, row := range rows {
+		if leaves != nil {
+			tab = leaves[i]
+		}
 		keys[i] = tab.RowKey(row)
 	}
 	if err := b.tx.lockNew(keys); err != nil {
@@ -793,6 +928,9 @@ func (b *Batch) Expect(tab *Table, rows []Row) error {
 	}
 	for i, row := range rows {
 		read(keys[i])
+		if leaves != nil {
+			tab = leaves[i]
+		}
 		for _, ix := range tab.Indexes {
 			if k, _, unique := tab.indexEntry(ix, row); unique {
 				read(k)
@@ -806,6 +944,9 @@ func (b *Batch) Expect(tab *Table, rows []Row) error {
 // the same primary or unique key, in the order of the keys. They are locked.
 func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 	b.tx.use(tab)
+	if tab, err = tab.leaf(row); err != nil {
+		return nil, err
+	}
 	view := b.tx.tr.Snapshot()
 	read := func(k fdb.Key) ([]byte, error) {
 		if v, ok := b.overlay[string(k)]; ok {
@@ -940,42 +1081,59 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 		}
 		want := map[string][]byte{}
 		var all []Row // for VECTOR indexes
-		scan := tx.Scan(tab, nil, tab.ScanRange(nil, nil, nil, nil), ScanOptions{})
-		for {
-			r, err := scan.Next()
+		var kvs []fdb.KeyValue
+		for _, l := range tab.Leaves() {
+			scan, inLeaf := tx.Scan(l, nil, l.ScanRange(nil, nil, nil, nil), ScanOptions{}), 0
+			for {
+				r, err := scan.Next()
+				if err != nil {
+					return err
+				}
+				if r == nil {
+					break
+				}
+				inLeaf++
+				if o, err := tab.leaf(r); tab.Divided() && !l.unchecked && (err != nil || o != l) {
+					bad = append(bad, Violation(fmt.Sprintf("row %s is not in the partition where it belongs", describe(l.RowKey(r)))))
+				}
+				for _, ix := range l.everyIndex() {
+					if ix.Vector != nil {
+						all = append(all, r)
+						continue
+					}
+					l.entries(ix, r, func(k fdb.Key, v []byte) { want[string(k)] = v })
+				}
+			}
+			rows += inLeaf
+			wrong, err := tx.checkCount(l, inLeaf)
 			if err != nil {
 				return err
 			}
-			if r == nil {
-				break
+			bad = append(bad, wrong...)
+			entries, err := tx.tr.Snapshot().GetRange(prefixRange(d.ks.indexes(l.ID)),
+				fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+			if err != nil {
+				return err
 			}
-			rows++
-			for _, ix := range tab.everyIndex() {
-				if ix.Vector != nil {
-					all = append(all, r)
-					continue
-				}
-				tab.entries(ix, r, func(k fdb.Key, v []byte) { want[string(k)] = v })
+			kvs = append(kvs, entries...)
+		}
+		if tab.Divided() {
+			wrong, err := tx.checkCount(tab, rows)
+			if err != nil {
+				return err
 			}
-		}
-		if bad, err = tx.checkCount(tab, rows); err != nil {
-			return err
-		}
-		kvs, err := tx.tr.Snapshot().GetRange(prefixRange(d.ks.indexes(tab.ID)),
-			fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
-		if err != nil {
-			return err
+			bad = append(bad, wrong...)
 		}
 		// Dropped indexes may still be there for snapshots, and in a branch those that
 		// the instance has added.
-		others := map[int64]bool{}
+		others := map[[2]int64]bool{}
 		buried, err := tx.graves(math.MaxInt64)
 		if err != nil {
 			return err
 		}
 		for _, g := range buried {
-			if len(g) > 2 && g[1] == tab.ID {
-				others[g[2].(int64)] = true
+			if len(g) > 2 {
+				others[[2]int64{g[1].(int64), g[2].(int64)}] = true
 			}
 		}
 		for _, ix := range tab.FullText {
@@ -985,12 +1143,16 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 					return err
 				}
 				bad = append(bad, wrong...)
-				others[ix.ID] = true
+				others[[2]int64{tab.ID, ix.ID}] = true
 			}
 		}
 		for _, kv := range kvs {
 			p, _ := partOf(kv.Key[len(d.ks.key()):])
-			if others[p.index] || d.IsBranch() && !slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
+			own := tab
+			if tab.Divided() {
+				own = tab.leafAt(kv.Key)
+			}
+			if others[[2]int64{p.table, p.index}] || d.IsBranch() && !slices.ContainsFunc(own.everyIndex(), func(x *Index) bool { return x.ID == p.index }) {
 				continue
 			}
 			v, ok := want[string(kv.Key)]
@@ -1036,8 +1198,16 @@ func (d *DB) Orphans() (n int, err error) {
 		for _, s := range c.Schemas {
 			for _, t := range s.Tables {
 				known[t.ID] = true
+				for _, id := range t.Partitioning.ids() {
+					known[id] = true
+				}
 				if t.Rewrite != nil {
 					known[t.Rewrite.ID] = true
+					for _, run := range t.Rewrite.Parts {
+						for id := run[0]; id <= run[1]; id++ {
+							known[id] = true
+						}
+					}
 				}
 			}
 		}

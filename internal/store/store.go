@@ -243,6 +243,7 @@ type Txn struct {
 	working bool   // on a rewrite
 	steps   bool   // one of those of a large transaction
 	moving  []byte // version of the one whose changes are being moved
+	broken  error  // why it must not commit
 	held    lockHolder
 	locked  int     // how many rows were to be locked, also again
 	asked   []*peer // servers that have locks of this transaction
@@ -385,7 +386,7 @@ func (t *Txn) start() {
 	t.log, t.reads, t.changes = nil, nil, nil
 	t.statements, t.origins, t.ready = nil, nil, nil
 	t.touched, t.placing, t.placed = nil, nil, nil
-	t.steps, t.moving = false, nil
+	t.steps, t.moving, t.broken = false, nil, nil
 	if t.db.batch {
 		t.tr.SetBatchPriority()
 	}
@@ -439,6 +440,9 @@ func (t *Txn) Catalog() (*Catalog, error) {
 // transaction can only be retried or rolled back.
 func (t *Txn) Commit() error {
 	version := int64(0)
+	if t.broken != nil {
+		return t.broken
+	}
 	if t.dirty && t.heavy() {
 		return t.commitSteps()
 	}
@@ -610,7 +614,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		}
 		schema, name := t[0].(string), t[1].(string)
 		def := &Table{}
-		if err := json.Unmarshal(kv.Value, def); err != nil {
+		if err := decodeTable(kv.Value, def); err != nil {
 			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
 		}
 		def.encoded = kv.Value

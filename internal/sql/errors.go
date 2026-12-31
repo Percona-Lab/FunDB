@@ -80,7 +80,13 @@ func toMySQL(err error) error {
 	if errors.As(err, &dup) {
 		return mysql.NewError(mysql.ER_DUP_ENTRY, dup.Error())
 	}
+	var none *store.NoPartitionError
+	if errors.As(err, &none) {
+		return mysql.NewError(1526, none.Error())
+	}
 	switch {
+	case errors.Is(err, store.ErrWrongPartition):
+		return mysql.NewError(1863, "Found a row in wrong partition. ALTER TABLE ... REPAIR PARTITION ALL puts it in the right one")
 	case errors.Is(err, store.ErrLockTimeout):
 		return mysql.NewDefaultError(mysql.ER_LOCK_WAIT_TIMEOUT)
 	case errors.Is(err, store.ErrSnapshotLost):

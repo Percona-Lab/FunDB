@@ -424,6 +424,8 @@ type sourceFacts struct {
 	parallel  bool
 	join      string
 	function  string
+	// partitions are the names of those that are read, if the table has any.
+	partitions []string
 }
 
 // table fills the rows.
@@ -451,7 +453,7 @@ func (e *explainer) table() {
 			what = "REPLACE"
 		}
 		if p.from == nil || !e.session.maria() {
-			e.put(nil, -1, 1, what, p.table.Name, nil, "ALL", nil, nil, nil, nil, nil, nil, nil)
+			e.put(nil, -1, 1, what, p.table.Name, p.partitions(e.session.execution(nil, e.args)), "ALL", nil, nil, nil, nil, nil, nil, nil)
 		}
 		if p.from != nil {
 			e.block(p.from, "SIMPLE")
@@ -864,7 +866,14 @@ func (e *explainer) source(b *block, id int, kind string, at, n int) {
 	if possible != nil {
 		candidates = strings.Join(possible, ",")
 	}
-	e.put(b, at, id, kind, src.alias, nil, access, candidates, key, keyLen, ref, rows,
+	var parts any
+	if p.prune != nil {
+		parts = partNames(t, p.prune.constantParts(e.session.execution(nil, e.args)))
+		if names, any := parts.(string); any {
+			f.partitions = strings.Split(names, ",")
+		}
+	}
+	e.put(b, at, id, kind, src.alias, parts, access, candidates, key, keyLen, ref, rows,
 		twoDigits(max(filtered, 0.01)), orNull(strings.Join(extra, "; ")))
 }
 

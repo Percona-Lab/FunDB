@@ -513,7 +513,7 @@ func (s *Session) rights() (*rights, error) {
 // do not depend on what it does in detail.
 func (s *Session) authorize(n ast.StmtNode) error {
 	switch n.(type) {
-	case ast.DDLNode, *ast.FlushStmt:
+	case ast.DDLNode, *ast.FlushStmt, *ast.AnalyzeTableStmt:
 	default:
 		return nil // the statement itself knows, or needs none
 	}
@@ -597,8 +597,11 @@ func (s *Session) authorize(n ast.StmtNode) error {
 		return table(x.Table, store.IndexPrivilege)
 	case *ast.TruncateTableStmt:
 		return table(x.Table, store.Drop)
+	case *ast.AnalyzeTableStmt:
+		return table(x.TableNames[0], store.Select|store.Insert)
 	case *ast.AlterTableStmt:
-		if err := table(x.Table, store.Alter); err != nil {
+		need := partitionPrivileges(x)
+		if err := table(x.Table, need); err != nil {
 			return err
 		}
 		for _, spec := range x.Specs {
@@ -607,6 +610,10 @@ func (s *Session) authorize(n ast.StmtNode) error {
 				if err = table(x.Table, store.Drop); err == nil {
 					err = table(spec.NewTable, store.Create|store.Insert)
 				}
+			} else if spec.Tp == ast.AlterTableExchangePartition {
+				err = table(spec.NewTable, need)
+			} else if with := convertedTable(spec); with != nil {
+				err = table(with, need)
 			} else if spec.Constraint != nil {
 				err = referred([]*ast.Constraint{spec.Constraint})
 			}

@@ -48,9 +48,9 @@ between runs, because tests that reach the time limit end early.
 Only the main suite is used, not the separate ones for InnoDB, replication and so on.
 
 * whole tests about character sets, replication, the binary log, administration,
-  plugins, storage engines and partitioning, and those that restart the server or read its log
+  plugins and storage engines, and those that restart the server or read its log
 * statements such as `ANALYZE TABLE`, `FLUSH`, `LOAD DATA`, `SET GLOBAL`,
-  and those that use other character sets
+  and those that use other character sets. Of `EXPLAIN` errors and column names are compared, and in the tests of partitioning the partitions
 * `COLLATE` clauses, unless FunDB has the collation
 
 Most of `mysqltest`'s own language works, such as loops, variables, `--error` and included files.

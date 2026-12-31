@@ -222,7 +222,7 @@ func (d *DB) ChangeEvent(schema, name string, since time.Time, cal Calendar, fn 
 			}
 			def := *now
 			if now = &def; now.ID == 0 {
-				if now.ID, err = t.allocateID(); err != nil {
+				if now.ID, err = t.allocateIDs(1); err != nil {
 					return err
 				}
 			}

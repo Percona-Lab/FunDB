@@ -128,6 +128,9 @@ way they are made. If inserts have to use all servers, random keys spread them.
 * `IF EXISTS` and `IF NOT EXISTS` in `ALTER TABLE` for columns, indexes, constraints and keys that
   are added, dropped, changed or renamed, and in `ALTER TABLE`, `RENAME TABLE`, `CREATE INDEX` and `DROP INDEX`. What was left
   out is in `SHOW WARNINGS`.
+* `ALTER TABLE t CONVERT PARTITION p TO TABLE x` makes a partition a table of its own, and `CONVERT TABLE x TO PARTITION p VALUES ...` the other way round, in
+  milliseconds. The second one reads the rows of `x` first, unless `WITHOUT VALIDATION` is there. `LIST` partitions can have one that is `DEFAULT`, for all
+  other values. See [partitions](operations.md#partitions).
 * `WAIT n` and `NOWAIT` are accepted after the table's name in schema changes.
   FunDB's do not wait for transactions that use the table.
 * `PERSISTENT` means `STORED` for generated columns. `COMPRESSED` columns are [compressed](operations.md#compressed-columns),

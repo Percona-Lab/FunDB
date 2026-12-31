@@ -127,8 +127,8 @@ func (a *area) deps() uint64 {
 // fixed tells whether the area is the same for the whole statement.
 func (a *area) fixed() bool { return a.deps() == 0 }
 
-// places are boxes, one of which the box of a geometry has to touch.
-type places struct {
+// spots are boxes, one of which the box of a geometry has to touch.
+type spots struct {
 	boxes []geo.Box
 	space *geo.Space
 	// everywhere tells that nothing is known, empty that only empty geometries count.
@@ -137,7 +137,7 @@ type places struct {
 	exact             bool // the relation holds for the boxes too
 }
 
-func (p *places) near(b geo.Box) bool {
+func (p *spots) near(b geo.Box) bool {
 	if p.everywhere || p.empty {
 		return true
 	}
@@ -176,14 +176,14 @@ func sameSpace(a, b *geo.Space) bool {
 }
 
 // places finds out where the geometries of column c can be.
-func (a *area) places(e *env, c *store.Column) (*places, error) {
+func (a *area) places(e *env, c *store.Column) (*spots, error) {
 	space := a.spaceOf(c)
-	p := &places{space: space, relation: a.relation, exact: a.span == nil && !space.Geographic}
+	p := &spots{space: space, relation: a.relation, exact: a.span == nil && !space.Geographic}
 	v, err := a.other.eval(e)
 	if err != nil || v.IsNull() {
 		return p, err
 	}
-	unknown := &places{everywhere: true}
+	unknown := &spots{everywhere: true}
 	srid, g, err := geo.Parse(v.S)
 	if err != nil {
 		return unknown, nil // the condition itself knows what to do
@@ -264,7 +264,7 @@ func numberValue(v store.Value) float64 { return toNumber(v).Float() }
 // looked is where a search has to look.
 type looked struct {
 	once   sync.Once
-	places *places
+	places *spots
 	near   func(geo.Box) bool
 	ranges []fdb.KeyRange
 	all    bool // no geometry is empty

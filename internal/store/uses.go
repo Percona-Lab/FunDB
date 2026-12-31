@@ -58,9 +58,9 @@ func (u *uses) get(k useKey) *useParts {
 
 // usePart returns the counters of a table's primary key, or of its index ix.
 func (t *Txn) usePart(tab *Table, ix *Index) *usePart {
-	k := useKey{table: tab.ID}
+	k := useKey{table: tab.Whole().ID}
 	if ix != nil {
-		k.index = ix.ID
+		k.index = tab.ofWhole(ix).ID
 	}
 	u := &t.db.uses
 	p := u.get(k)

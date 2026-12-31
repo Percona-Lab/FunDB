@@ -165,6 +165,8 @@ type source struct {
 	left      bool
 	on, where []*cond
 
+	selected []bool // the parts of a partitioned table that the statement names, nil for all
+
 	path *path // tables only
 	// once tells that the rows do not depend on sources joined earlier. They
 	// are read a single time and matched by hash, if there is an equality.
@@ -210,6 +212,10 @@ type cond struct {
 	// element of the list have to be true.
 	either [][]keyCond
 	col    place // that column
+	// parts are what an OR consists of: all of one of them is true. nulls is about columns
+	// that are NULL. Both are for finding out which partitions to read.
+	parts [][]*cond
+	nulls []keyCond
 	// share is the expected part of the rows it is true for, if known.
 	share float64
 }
@@ -234,7 +240,7 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	if schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
-	if len(n.PartitionNames) > 0 || n.TableSample != nil || n.AsOf != nil {
+	if n.TableSample != nil || n.AsOf != nil {
 		return nil, unsupported("table modifiers")
 	}
 	catalog := p.catalog
@@ -361,7 +367,7 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &cond{expr: e, search: e.search}
+	c := &cond{expr: e, search: e.search, nulls: s.nullKeys(n)}
 	return append(append(list, c), s.alternatives(c, n)...), nil
 }
 
@@ -439,6 +445,7 @@ func (s *scope) alternatives(c *cond, n ast.ExprNode) (more []*cond) {
 		more = append(more, narrow)
 	}
 	c.ranges(parts)
+	c.parts = parts
 	return more
 }
 

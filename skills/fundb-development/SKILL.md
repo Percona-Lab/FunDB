@@ -101,7 +101,8 @@ There are joins, subqueries, CTEs with recursion, window functions, JSON with `J
 **Places:** `p POINT NOT NULL SRID 4326, SPATIAL INDEX (p)`. The index serves `ST_Contains`, `ST_Within`, `ST_Intersects`, `MBRContains` and the like, `ST_Distance_Sphere(p, @here) < 5000`, joins, and `ORDER BY ST_Distance_Sphere(p, @here) LIMIT 10`.
 In the MySQL modes the column needs the `SRID` attribute for that, and the text of SRID 4326 is `POINT(latitude longitude)`; in `mariadb` mode it is `POINT(x y)`, all calculations are on a plane, and the attribute is `REF_SYSTEM_ID`. `ST_Distance_Sphere` returns metres.
 **Events** work as in MySQL: `CREATE EVENT purge ON SCHEDULE EVERY 1 HOUR DO DELETE FROM log WHERE at < NOW() - INTERVAL 7 DAY LIMIT 10000`. With several servers each execution happens on one of them. The limits of 5 seconds and 10 MB apply to each transaction of the body, so work through large tables in a loop.
-There are **no** partitions, XA or `HANDLER`. Unknown statements give an error, never a wrong result.
+**Partitions** work as in MySQL (`RANGE`, `LIST`, `HASH`, `KEY`, subpartitions, `EXCHANGE PARTITION`). They are not needed for scale: use them where old data is dropped or emptied as a whole, which takes milliseconds, or where queries always name a period.
+There are **no** XA transactions or `HANDLER`. Unknown statements give an error, never a wrong result.
 
 `SELECT @@fundb_compatibility` tells which database the instance follows: `mysql9.7` (default), `mysql8.0` or `mariadb`. That decides `sql_mode`, collation and details of types.
 

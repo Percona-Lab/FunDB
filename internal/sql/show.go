@@ -733,8 +733,12 @@ func tableStatus(tables []*store.Table) *listing {
 			if !t.Created.IsZero() {
 				created = store.DatetimeValue(t.Created, 0)
 			}
+			options := ""
+			if t.Partitioning != nil {
+				options = "partitioned"
+			}
 			rows = append(rows, listed(t.Name, engineName, 10, "Dynamic", n, average, data, 0, indexes,
-				0, next, created, nil, nil, t.Collation.String(), nil, "", t.Comment))
+				0, next, created, nil, nil, t.Collation.String(), nil, options, t.Comment))
 		}
 		return rows, nil
 	}
@@ -1001,7 +1005,9 @@ func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 		return fixed(emptyInformation[name], s.routineRows(c, catalog))
 	case "PARAMETERS":
 		return fixed(emptyInformation[name], s.parameterRows(c, catalog))
-	case "PARTITIONS", "PLUGINS":
+	case "PARTITIONS":
+		return s.session.partitionRows(s.session.tablesShown(c))
+	case "PLUGINS":
 		return fixed(emptyInformation[name], nil)
 	}
 	return nil

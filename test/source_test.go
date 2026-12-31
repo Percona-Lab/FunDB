@@ -149,7 +149,8 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"CREATE TRIGGER t1 AFTER INSERT ON types FOR EACH ROW FOLLOWS t2 INSERT INTO audit (what) VALUES (CONCAT('t1 ',NEW.id))",
 		"CREATE FUNCTION f(x INT) RETURNS INT RETURN x+1", "CREATE PROCEDURE p(OUT x INT) COMMENT 'a ''b''' BEGIN SELECT COUNT(*) INTO x FROM audit; END",
 		"CREATE TABLE parent (id INT PRIMARY KEY)", "CREATE TABLE child (id INT PRIMARY KEY, p INT, CONSTRAINT fk FOREIGN KEY (p) REFERENCES parent(id) ON DELETE CASCADE)",
-		"INSERT INTO parent VALUES (1),(2)", "INSERT INTO child VALUES (1,1),(2,1),(3,2)", "CREATE SEQUENCE sq")
+		"INSERT INTO parent VALUES (1),(2)", "INSERT INTO child VALUES (1,1),(2,1),(3,2)", "CREATE SEQUENCE sq",
+		"CREATE TABLE old_parts (id INT PRIMARY KEY, v INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN MAXVALUE)", "INSERT INTO old_parts SELECT id, n FROM big WHERE id<200")
 	for i := range 8 {
 		run(fmt.Sprintf("CREATE TABLE c%d (id INT PRIMARY KEY, v VARCHAR(300))", i), fmt.Sprintf("INSERT INTO c%d SELECT id, v FROM big WHERE id<=2000", i))
 	}
@@ -201,6 +202,7 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		})
 	}
 	begin := time.Now()
+	run("ALTER TABLE old_parts TRUNCATE PARTITION p0", "ALTER TABLE old_parts REORGANIZE PARTITION p1 INTO (PARTITION p1 VALUES LESS THAN (150), PARTITION pm VALUES LESS THAN MAXVALUE)")
 	run("CREATE TABLE while_copying (id INT PRIMARY KEY)", "INSERT INTO while_copying VALUES (1)", "CREATE DATABASE later", "CREATE TABLE later.x (id INT PRIMARY KEY)")
 	for i := range 8 { // in each state of being copied
 		at := func(q string) string { return strings.ReplaceAll(q, "#", fmt.Sprint(i)) }
@@ -263,6 +265,10 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"CREATE TABLE gone (id INT)", "DROP TABLE gone, lk", "CREATE DATABASE gone", "DROP DATABASE gone",
 	)
 	run(spatialChanges...)
+	same()
+	run(dividedStatements...)
+	run("CREATE TABLE conv (a INT PRIMARY KEY, b INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20), PARTITION p2 VALUES LESS THAN (30))", "INSERT INTO conv VALUES (1,1),(12,2),(22,3)",
+		"ALTER TABLE conv CONVERT PARTITION p2 TO TABLE conv2", "UPDATE conv2 SET b=4", "ALTER TABLE conv CONVERT PARTITION p1 TO TABLE conv1", "ALTER TABLE conv CONVERT TABLE conv1 TO PARTITION p1 VALUES LESS THAN (25)")
 	same()
 	if t.Failed() {
 		return
@@ -362,6 +368,9 @@ func TestReplicaOfFunDB(t *testing.T) {
 	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
 	exec(t, b, "START REPLICA")
 	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4", "UPDATE types SET c0=1, c30=NULL", "DELETE FROM types WHERE id=101", "DELETE FROM x WHERE id=2"} {
+		exec(t, conn, q)
+	}
+	for _, q := range append(slices.Clone(dividedStatements), "CREATE TABLE conv (a INT PRIMARY KEY, b INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1), PARTITION p1 VALUES IN (2))", "INSERT INTO conv VALUES (1,1),(2,2)", "ALTER TABLE conv CONVERT PARTITION p1 TO TABLE conv1") {
 		exec(t, conn, q)
 	}
 	for one(t, a, "SELECT @@fundb_binlog") != "ON" {

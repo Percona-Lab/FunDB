@@ -68,6 +68,7 @@ type estimator struct {
 	access  map[accessKey]*access
 	near    map[*area]float64 // the part of the rows that an area has
 	needs   []uint64          // per source: those that have to come first
+	parts   map[int]pruned
 }
 
 // errUnknown tells that a parameter has no value yet.
@@ -666,6 +667,47 @@ func (e *estimator) width(n int) float64 {
 
 // reads estimates how many rows path p returns each time and in how many ranges.
 func (e *estimator) reads(n int, p *path) (rows, ranges float64) {
+	rows, ranges = e.readsOfAll(n, p)
+	if p.prune == nil || p.eqCols == len(p.columns) && (p.index == nil || p.index.Unique) {
+		return rows, ranges
+	}
+	part, share := e.spreads(n, p)
+	return max(min(rows, e.rows(n)*share), 0.1), ranges * part
+}
+
+// pruned is how many parts of a table a query reads and which share of its rows they have.
+type pruned struct{ parts, share float64 }
+
+// spreads returns the number of parts that p has to read, and their share of the rows.
+func (e *estimator) spreads(n int, p *path) (parts, share float64) {
+	if known, ok := e.parts[n]; ok {
+		return known.parts, known.share
+	}
+	t := e.sources[n].table
+	list := p.prune.constantParts(e.planner.session.execution(nil, e.planner.args))
+	known := pruned{float64(max(len(list), 1)), 1}
+	all := float64(len(t.Leaves()))
+	if s := e.statsOf(n); known.parts < all {
+		found := 0.0
+		if s != nil {
+			for _, row := range s.Sample {
+				if i, err := t.Locate(row); err == nil && slices.Contains(list, i) {
+					found++
+				}
+			}
+		}
+		if known.share = known.parts / all; s != nil && len(s.Sample) > 0 {
+			known.share = max(found, 0.5) / float64(len(s.Sample))
+		}
+	}
+	if e.parts == nil {
+		e.parts = map[int]pruned{}
+	}
+	e.parts[n] = known
+	return known.parts, known.share
+}
+
+func (e *estimator) readsOfAll(n int, p *path) (rows, ranges float64) {
 	src := e.sources[n]
 	rows, ranges = e.rows(n), 1
 	if p.search != nil {

@@ -277,7 +277,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 			} {
 				exec(t, my, q)
 			}
-			for _, q := range spatialChanges {
+			for _, q := range slices.Concat(spatialChanges, dividedStatements) {
 				exec(t, my, q)
 			}
 			begin := time.Now()
@@ -309,7 +309,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 			if now := statusOf(t, fun, "Replicating_Server"); now == before {
 				t.Errorf("still %s", now)
 			}
-			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large", "places", "plain"} {
+			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large", "places", "plain", "divided", "hashed", "listed", "later_divided"} {
 				if _, bad, err := c.db.CheckTable(schema, n); err != nil || len(bad) > 0 {
 					t.Errorf("%s: %v %v", n, err, bad)
 				}

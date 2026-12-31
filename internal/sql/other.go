@@ -128,6 +128,11 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		if describe, isShow := x.Stmt.(*ast.ShowStmt); isShow { // DESCRIBE table
 			return s.show(describe, binary)
 		}
+	case *ast.AnalyzeTableStmt: // ALTER TABLE ... ANALYZE PARTITION
+		if err := s.endTxn(true); err != nil {
+			return nil, err
+		}
+		return s.partitionUpkeep(x.TableNames[0], "analyze", partitionNames(namesOf(x.PartitionNames)), binary)
 	case ast.DDLNode:
 		if err := s.lockedOut(n); err != nil {
 			return nil, err
@@ -137,6 +142,11 @@ func (s *Session) other(n ast.StmtNode, binary bool) (*mysql.Result, error) {
 		}
 		if err := s.endTxn(true); err != nil { // DDL commits implicitly
 			return nil, err
+		}
+		if alter, is := x.(*ast.AlterTableStmt); is {
+			if r, done, err := s.partitionStatement(alter, binary); done {
+				return r, err
+			}
 		}
 		return s.ddl(x)
 	}
@@ -366,8 +376,12 @@ func (s *Session) createTableText(t *store.Table) string {
 	if t.Temporary {
 		kind = "TEMPORARY TABLE "
 	}
+	partitions := ""
+	if t.Partitioning != nil {
+		partitions = s.partitionText(t.Partitioning)
+	}
 	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + s.collationText(t.Collation) + comment
+		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + s.collationText(t.Collation) + comment + partitions
 }
 
 func (s *Session) collationText(c store.Collation) string {

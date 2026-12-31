@@ -153,8 +153,8 @@ func (s *Session) noteUnused(columns []string) {
 // unbuilt tells whether ix is a FULLTEXT index from before FunDB could search.
 func unbuilt(ix *store.Index) bool { return ix.Text == nil && ix.Vector == nil && ix.Spatial == nil }
 
-// moved prepares for a new definition of a geometry column.
-func (a *alteration) moved(c, def *store.Column) error {
+// reshaped prepares for a new definition of a geometry column.
+func (a *alteration) reshaped(c, def *store.Column) error {
 	same := def.Type == c.Type && def.Exact == c.Exact && (def.SRID == nil) == (c.SRID == nil) && (def.SRID == nil || *def.SRID == *c.SRID)
 	if same || !slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Spatial != nil && ix.columns[0] == c }) {
 		return nil

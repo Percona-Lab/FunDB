@@ -2,11 +2,13 @@ package store
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Kind is the runtime type of a Value.
@@ -38,6 +40,35 @@ type Value struct {
 	Scale uint8  `json:"d,omitempty"`
 	N     uint64 `json:"n,omitempty"` // Int, Decimal (two's complement), Uint, Float (bits), Datetime (packed)
 	S     string `json:"s,omitempty"` // String, Bytes; Decimal: unscaled digits if they do not fit N
+}
+
+// plainValue is a Value without methods. The other field of storedValue is for bytes that
+// are not text, which JSON cannot have in a string.
+type plainValue Value
+
+type storedValue struct {
+	*plainValue
+	Raw []byte `json:"b,omitempty"`
+}
+
+// MarshalJSON writes a value as definitions have it.
+func (v Value) MarshalJSON() ([]byte, error) {
+	if v.S == "" || utf8.ValidString(v.S) {
+		return json.Marshal(plainValue(v))
+	}
+	raw := []byte(v.S)
+	v.S = ""
+	return json.Marshal(storedValue{(*plainValue)(&v), raw})
+}
+
+// UnmarshalJSON reads what MarshalJSON has written.
+func (v *Value) UnmarshalJSON(b []byte) error {
+	x := storedValue{plainValue: (*plainValue)(v)}
+	err := json.Unmarshal(b, &x)
+	if x.Raw != nil {
+		v.S = string(x.Raw)
+	}
+	return err
 }
 
 func IntValue(i int64) Value     { return Value{K: Int, N: uint64(i)} }

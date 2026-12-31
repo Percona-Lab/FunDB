@@ -156,7 +156,14 @@ func (t *Table) complete(view fdb.Snapshot, key fdb.Key, val []byte) ([]byte, er
 }
 
 // RowKey returns the key under which row is stored.
-func (t *Table) RowKey(row Row) fdb.Key { return packValues(t.rowPrefix, row, t.PrimaryKey) }
+func (t *Table) RowKey(row Row) fdb.Key {
+	if t.divided != nil {
+		if l, err := t.leaf(row); err == nil {
+			t = l
+		}
+	}
+	return packValues(t.rowPrefix, row, t.PrimaryKey)
+}
 
 // KeyColumns lists the columns that order the entries of ix, or of the table
 // itself if ix is nil.

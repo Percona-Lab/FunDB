@@ -52,6 +52,9 @@ func polished(text string) string {
 			}
 			b.WriteString(text[i:min(end+1, len(text))])
 			i = end
+		case strings.HasPrefix(text[i:], " partition(`"):
+			b.WriteString(" PARTITION (")
+			i += len(" partition(") - 1
 		case strings.HasPrefix(text[i:], " != "):
 			b.WriteString(" <> ")
 			i += 3
@@ -646,6 +649,9 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 		s.uses = p.uses
 	} else {
 		inner.table = t
+		if inner.selected, err = partsNamed(t, name.PartitionNames); err != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_VIEW_INVALID, view.Schema, view.Name)
+		}
 		inner.cols = tableColumns(t)
 		inner.used = make([]bool, len(t.Columns))
 		if g := p.access.guard(t.Schema, t.Name, t); g != nil {
@@ -678,7 +684,7 @@ func (s *scope) base(src *source, view *store.Table, depth int) (conds []*cond, 
 	} else {
 		src.checks = append(src.checks, inner.checks...)
 	}
-	src.table, src.used, src.schema = inner.table, inner.used, view.Schema
+	src.table, src.selected, src.used, src.schema = inner.table, inner.selected, inner.used, view.Schema
 	src.cols = slices.Clone(inner.cols)
 	for i := range src.cols {
 		src.cols[i].hidden = true

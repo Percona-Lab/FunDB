@@ -303,7 +303,7 @@ func (e *explainer) oldText() string {
 			if f == nil {
 				continue
 			}
-			t := (&object{}).set("table_name", f.name).set("access_type", f.access).some("possible_keys", f.possible).
+			t := (&object{}).set("table_name", f.name).some("partitions", f.partitions).set("access_type", f.access).some("possible_keys", f.possible).
 				some("key", f.key).some("used_key_parts", f.parts).some("key_length", f.keyLen).some("ref", f.refs)
 			if f.rows >= 0 {
 				t.set("rows_examined_per_scan", f.rows)
@@ -484,7 +484,11 @@ func (e *explainer) mariaText() string {
 				if changing != "" && len(b.order) == 1 {
 					t.set(changing, 1)
 				}
-				t.set("table_name", f.name).set("access_type", f.access)
+				t.set("table_name", f.name)
+				if f.partitions != nil {
+					t.set("partitions", inline(f.partitions))
+				}
+				t.set("access_type", f.access)
 				if f.possible != nil {
 					t.set("possible_keys", inline(f.possible))
 				}

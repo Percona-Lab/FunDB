@@ -464,6 +464,7 @@ type tableSettings struct {
 	collation *store.Collation // nil: not given
 	comment   *string
 	convert   bool            // CONVERT TO CHARACTER SET
+	engine    string          // its name in lower case, if there is one
 	extra     []*store.Column // of CREATE TABLE ... SELECT
 	// substitute notes that a storage engine is unknown; nil: that is an error.
 	substitute func(engine string)
@@ -473,6 +474,7 @@ func (o *tableSettings) read(options []*ast.TableOption) error {
 	for _, x := range options {
 		switch x.Tp {
 		case ast.TableOptionEngine:
+			o.engine = strings.ToLower(x.StrValue)
 			if !knownEngine(x.StrValue) {
 				if o.substitute == nil {
 					return mysql.NewDefaultError(mysql.ER_UNKNOWN_STORAGE_ENGINE, x.StrValue)
@@ -533,10 +535,6 @@ func (s *Session) keyRequired(t *store.Table) error {
 }
 
 func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
-	switch {
-	case x.Partition != nil:
-		return nil, unsupported("partitioning")
-	}
 	schema, name, err := s.tableName(x.Table)
 	if err != nil {
 		return nil, err
@@ -579,7 +577,9 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if x.Select != nil {
 		def, fill, err = s.tableFrom(x, &settings)
 	} else if x.ReferTable != nil {
-		def, err = s.copyOf(x.ReferTable, name)
+		if def, err = s.copyOf(x.ReferTable, name); err == nil && def.Partitioning != nil && x.TemporaryKeyword != ast.TemporaryNone {
+			err = s.temporaryPartitions()
+		}
 	} else {
 		def, err = s.newTable(x, &settings)
 	}
@@ -764,7 +764,9 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	keyed := s.compat == store.MySQL97 && slices.ContainsFunc(keys, d.identifies)
 	if err == nil && d.primary == nil && d.index("PRIMARY") == nil && s.isOn("sql_generate_invisible_primary_key") &&
 		!keyed {
-		err = d.generateKey()
+		if err = d.generateKey(); x.Partition != nil {
+			err = mysql.NewError(1235, "This version of MySQL doesn't yet support 'generating invisible primary key for the partitioned tables'")
+		}
 	}
 	if err == nil && d.primary == nil {
 		err = d.hide()
@@ -788,6 +790,14 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			if err := d.addIndex(key); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if x.Partition != nil {
+		if x.TemporaryKeyword != ast.TemporaryNone {
+			return nil, s.temporaryPartitions()
+		}
+		if d.partitioning, err = s.partitioned(x.Partition, d, settings.engine, x.Text()); err != nil {
+			return nil, err
 		}
 	}
 	t, err := d.table()

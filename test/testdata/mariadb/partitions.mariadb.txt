@@ -1,0 +1,188 @@
+> create table t (a int, b int, key(b)) partition by range(a) (partition p0 values less than (10), partition p1 values less than (20), partition p2 values less than (30))
+> insert into t values (1,1),(11,2),(21,3)
+> alter table t convert partition p0 to table x
+> show create table x
+  Table | Create Table
+  "x" | "CREATE TABLE `x` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\n(PARTITION `p1` VALUES LESS THAN (20) ENGINE = InnoDB,\n PARTITION `p2` VALUES LESS THAN (30) ENGINE = InnoDB)"
+> select * from x
+  a | b
+  "1" | "1"
+> alter table t convert partition nope to table y
+error 1507
+> alter table t convert partition p1 to table x
+error 1050
+> alter table t convert partition p1, p2 to table x
+error 1064
+> alter table t convert table x to partition p3 values less than (5)
+error 1493
+> alter table t convert table x to partition p3 values less than (40)
+error 1737
+> alter table t convert table x to partition p3 values less than (40) without validation
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\n(PARTITION `p1` VALUES LESS THAN (20) ENGINE = InnoDB,\n PARTITION `p2` VALUES LESS THAN (30) ENGINE = InnoDB,\n PARTITION `p3` VALUES LESS THAN (40) ENGINE = InnoDB)"
+> select * from t
+  a | b
+  "11" | "2"
+  "21" | "3"
+  "1" | "1"
+> select * from t partition(p3)
+  a | b
+  "1" | "1"
+> show tables like 'x'
+  Tables_in_test (x)
+> create table y (a int, b int)
+> alter table t convert table y to partition p4 values less than (50)
+error 1736
+> drop table y
+> create table y (a int, b int, key(b))
+> insert into y values (45,1)
+> alter table t convert table y to partition p4 values less than (50) with validation
+> alter table t convert table y to partition p4
+error 1146
+> alter table t convert table y to partition p5 values in (50)
+error 1146
+> alter table t convert partition p1 to table y, add column c int
+error 1064
+> alter table t convert partition p1 to table y
+> alter table t convert partition p2 to table y
+error 1050
+> alter table t convert partition p3 to table z
+> alter table t convert partition p4 to table w
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  KEY `b` (`b`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`a`)\n(PARTITION `p2` VALUES LESS THAN (30) ENGINE = InnoDB)"
+> alter table y convert partition p2 to table yy
+error 1505
+> drop table if exists t, x, y, z, w
+> create table t (a int, b int) partition by hash(a) partitions 2
+> alter table t convert partition p0 to table x
+error 1512
+> create table x (a int, b int)
+> alter table t convert table x to partition p2
+error 1512
+> drop table t
+> create table t (a int, b int) partition by list(a) (partition p0 values in (1), partition p1 default)
+> insert into t values (1,1),(2,2),(3,3)
+> alter table t convert partition p1 to table y
+> insert into x values (5,5)
+> alter table t convert table x to partition p2 values in (5)
+> create table x (a int, b int)
+> insert into x values (6,6)
+> alter table t convert table x to partition p3 default
+error 1526
+> select * from t partition(p3)
+error 1735
+> drop table if exists t, x, y
+> create table t (a int, b int) partition by range(a) subpartition by hash(b) subpartitions 2 (partition p0 values less than (10), partition p1 values less than (20))
+> alter table t convert partition p0 to table x
+error 4184
+> alter table t convert partition p0sp0 to table x
+error 1507
+> drop table t
+> create table t (a int) partition by key algorithm=mysql55 (a) partitions 2
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY (`a`)\nPARTITIONS 2"
+> alter table t partition by key algorithm=mysql51 (a) partitions 2
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY ALGORITHM = MYSQL51 (`a`)\nPARTITIONS 2"
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY KEY ALGORITHM = MYSQL51 (`a`)\nPARTITIONS 2"
+> drop table t
+> show create table t
+error 1146
+> drop table t
+error 1051
+> create table t (a int auto_increment primary key, b varchar(10), c int default 7, key kb (b)) partition by range(a) (partition p0 values less than (10), partition p1 values less than (maxvalue))
+> insert into t(b) values ('one'),('two')
+> alter table t reorganize partition p1 into (partition p1 values less than (100))
+error 1520
+> alter table t convert partition p0 to table x
+> insert into t(b) values ('three')
+> select * from t
+  a | b | c
+  "1" | "three" | "7"
+> select * from x
+  a | b | c
+  "1" | "one" | "7"
+  "2" | "two" | "7"
+> show create table x
+  Table | Create Table
+  "x" | "CREATE TABLE `x` (\n  `a` int(11) NOT NULL AUTO_INCREMENT,\n  `b` varchar(10) DEFAULT NULL,\n  `c` int(11) DEFAULT 7,\n  PRIMARY KEY (`a`),\n  KEY `kb` (`b`)\n) ENGINE=... AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> alter table x add column d int
+> alter table t convert table x to partition p2 values less than (1000)
+error 1481
+> alter table x drop column d
+> update x set a = a + 500
+> alter table t convert table x to partition p2 values less than (1000)
+error 1481
+> insert into t(b) values ('four')
+> select * from t order by a
+  a | b | c
+  "1" | "three" | "7"
+  "2" | "four" | "7"
+> select * from t where b = 'one'
+  a | b | c
+> alter table t add column d int default 9, drop column c
+> select * from t order by a
+  a | b | d
+  "1" | "three" | "9"
+  "2" | "four" | "9"
+> alter table t convert partition p2 to table x
+error 1050
+> select * from x order by a
+  a | b | c
+  "501" | "one" | "7"
+  "502" | "two" | "7"
+> drop table t, x
+> create table t (a int, b int) partition by list(a) (partition p0 values in (1), partition p1 default)
+> insert into t values (1,1),(2,2),(3,3),(null,4)
+> select * from t partition(p1) order by a
+  a | b
+  NULL | "4"
+  "2" | "2"
+  "3" | "3"
+> delete from t where a = 2 or a is null
+> alter table t add partition (partition p2 values in (2,null))
+> insert into t values (2,2),(null,4)
+> select * from t partition(p1)
+  a | b
+  "3" | "3"
+> select * from t partition(p2) order by a
+  a | b
+  NULL | "4"
+  "2" | "2"
+> alter table t add partition (partition p3 default)
+error 4030
+> alter table t reorganize partition p1 into (partition p4 values in (3), partition p5 default)
+> select * from t partition(p4)
+  a | b
+  "3" | "3"
+> insert into t values (9,9)
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST (`a`)\n(PARTITION `p0` VALUES IN (1) ENGINE = InnoDB,\n PARTITION `p4` VALUES IN (3) ENGINE = InnoDB,\n PARTITION `p5` DEFAULT ENGINE = InnoDB,\n PARTITION `p2` VALUES IN (NULL,2) ENGINE = InnoDB)"
+> alter table t reorganize partition p5 into (partition p6 values in (9))
+> alter table t drop partition p6
+> insert into t values (9,9)
+error 1526
+> drop table t
+> create table t (a int, b varchar(10)) partition by list columns(a,b) (partition p0 values in ((1,'x'),(2,'y')), partition p1 default)
+> insert into t values (1,'x'),(2,'x'),(2,'y')
+> select * from t partition(p0) order by a
+  a | b
+  "1" | "x"
+  "2" | "y"
+> show create table t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY LIST  COLUMNS(`a`,`b`)\n(PARTITION `p0` VALUES IN ((1,'x'),(2,'y')) ENGINE = InnoDB,\n PARTITION `p1` DEFAULT ENGINE = InnoDB)"
+> select * from t where a = 2 and b = 'x'
+  a | b
+  "2" | "x"
+> drop table t

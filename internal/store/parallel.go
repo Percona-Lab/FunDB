@@ -32,32 +32,51 @@ func (s *Statistics) divide(t *Table, view fdb.Snapshot, complete bool) error {
 		keys(0, t.RowKey)
 		for _, ix := range t.Indexes {
 			if ix.State == IndexPublic {
-				keys(ix.ID, func(row Row) fdb.Key { k, _, _ := t.indexEntry(ix, row); return k })
+				keys(ix.ID, func(row Row) fdb.Key {
+					l, err := t.leaf(row)
+					if err != nil {
+						l = t
+					}
+					k, _, _ := l.indexEntry(l.indexOf(ix), row)
+					return k
+				})
 			}
 		}
 		return nil
 	}
 	size := max(s.size/maxParts, 128<<10)
-	reads := map[int64]fdb.FutureKeyArray{0: view.GetRangeSplitPoints(prefixRange(t.rowPrefix), size)}
-	for _, ix := range t.Indexes {
-		if ix.State == IndexPublic {
-			reads[ix.ID] = view.GetRangeSplitPoints(prefixRange(ix.prefix), size)
+	type read struct {
+		id     int64
+		points fdb.FutureKeyArray
+	}
+	var reads []read
+	for _, r := range t.rowRanges() {
+		reads = append(reads, read{0, view.GetRangeSplitPoints(r, size)})
+	}
+	// With many parts, each is small enough to be read by one.
+	if leaves := t.inOrder(); len(leaves) <= maxParts/4 {
+		for _, l := range leaves {
+			for i, ix := range t.Indexes {
+				if ix.State == IndexPublic {
+					reads = append(reads, read{ix.ID, view.GetRangeSplitPoints(prefixRange(l.Indexes[i].prefix), size)})
+				}
+			}
 		}
 	}
-	for id, f := range reads {
-		points, err := f.Get()
+	for _, r := range reads {
+		points, err := r.points.Get()
 		if err != nil {
 			return err
 		}
 		if len(points) > 2 { // the first and last are the ends
-			s.splits[id] = points[1 : len(points)-1]
+			s.splits[r.id] = append(s.splits[r.id], points[1:len(points)-1]...)
 		}
 	}
 	return nil
 }
 
 // Split divides ranges of an index, or of the table if ix is nil, into at most
-// parts lists of about the same size, in order. The ranges have to be in order.
+// parts lists of about the same size, in order.
 func (s *Statistics) Split(ix *Index, ranges []fdb.KeyRange, parts int) (out [][]fdb.KeyRange) {
 	id := int64(0)
 	if ix != nil {

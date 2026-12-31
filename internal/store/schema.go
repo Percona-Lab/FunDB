@@ -227,6 +227,8 @@ type Table struct {
 	Triggers []*Trigger `json:"triggers,omitempty"`
 	// Rewrite is set while the rows are being copied to a new table.
 	Rewrite *Rewrite `json:"rewrite,omitempty"`
+	// Partitioning is nil for tables without partitions, see partition.go.
+	Partitioning *Partitioning `json:"partitioning,omitempty"`
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`
@@ -249,10 +251,18 @@ type Table struct {
 	// AUTO_INCREMENT column too, hidden is their column; else nil and -1.
 	rowIDs *Table
 	hidden int
+
+	divided   *divided // nil without partitions
+	whole     *Table   // of which this is a part, else nil
+	part      int      // which one
+	unchecked bool     // see Partition
 }
 
 // Column returns the position of a column by case-insensitive name, or -1.
 func (t *Table) Column(name string) int {
+	if t.byName == nil { // not stored yet
+		return slices.IndexFunc(t.Columns, func(c *Column) bool { return !c.Hidden && strings.EqualFold(c.Name, name) })
+	}
 	if i, ok := t.byName[strings.ToLower(name)]; ok && !t.Columns[i].Hidden {
 		return i
 	}
@@ -334,9 +344,13 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 			}
 		}
 	}
+	if t.divided = nil; t.Partitioning != nil {
+		t.divided = &divided{ks: ks, base: len(ks.key()), rows: ks.key("r")}
+	}
 }
 
-// Bound returns a new definition so that its columns can be looked up.
+// Bound returns a new definition so that its columns can be looked up. It is not for
+// looking at rows.
 func (t *Table) Bound(schema, name string) *Table {
 	def := t.copied()
 	def.bind("", schema, name)

@@ -108,7 +108,10 @@ func (t *Txn) beforeCounted(n tally) (rows int64, err error) {
 
 // Count returns the number of rows that a scan of the table would find that is
 // not locking. ok is false if only a scan can tell.
-func (t *Txn) Count(tab *Table) (rows int64, ok bool, err error) {
+func (t *Txn) Count(tab *Table) (rows int64, ok bool, err error) { return t.CountOf(tab, nil) }
+
+// CountOf is Count for some of the parts of a table, nil for all.
+func (t *Txn) CountOf(tab *Table, parts []int) (rows int64, ok bool, err error) {
 	if tab.Temporary || tab.Counting != Counted {
 		return 0, false, nil
 	}
@@ -122,7 +125,7 @@ func (t *Txn) Count(tab *Table) (rows int64, ok bool, err error) {
 	if t.split {
 		return 0, false, nil
 	}
-	if rows, err = t.db.stored(view, tab); err != nil {
+	if rows, err = t.db.stored(view, tab, parts); err != nil {
 		var fe fdb.Error
 		if t.tr.Kept() && errors.As(err, &fe) && fe.Code == ErrTransactionTooOld {
 			return 0, false, nil // the history does not have the counts
@@ -130,26 +133,41 @@ func (t *Txn) Count(tab *Table) (rows int64, ok bool, err error) {
 		return 0, false, err
 	}
 	for _, n := range t.tallies {
-		if n.table.ID == tab.ID {
+		if n.table.ID == tab.ID || tab.counts(n.table.ID, parts) {
 			rows += n.rows
 		}
 	}
 	return rows, true, nil
 }
 
-func (d *DB) stored(view fdb.Snapshot, tab *Table) (rows int64, err error) {
+func (d *DB) stored(view fdb.Snapshot, tab *Table, parts []int) (rows int64, err error) {
+	if tab.divided != nil {
+		counts, err := d.storedParts(view, tab, parts)
+		for _, n := range counts {
+			rows += n
+		}
+		return rows, err
+	}
 	kvs, err := view.GetRange(prefixRange(d.ks.counts(tab.ID)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
 	for _, kv := range kvs {
-		if len(kv.Value) != 8 {
-			return 0, errCorruptRow
+		n, err := countOf(kv.Value)
+		if err != nil {
+			return 0, err
 		}
-		rows += int64(binary.LittleEndian.Uint64(kv.Value))
+		rows += n
 	}
 	return rows, err
 }
 
+func countOf(b []byte) (int64, error) {
+	if len(b) != 8 {
+		return 0, errCorruptRow
+	}
+	return int64(binary.LittleEndian.Uint64(b)), nil
+}
+
 // CountRows makes the number of rows known for a table from before there was
-// one. The table stays readable and writable.
+// one. The table stays readable and writable. Those with partitions always have it.
 func (d *DB) CountRows(schema, name string) error {
 	var tableID int64
 	err := d.alter(schema, name, 0, func(t *Txn, def *Table) error {

@@ -32,6 +32,8 @@ type design struct {
 	unnamed    []*store.Check // those whose name was made up
 	foreign    []*foreignDesign
 	triggers   []*store.Trigger
+	// partitioning is shared with the table: whoever changes it takes a copy.
+	partitioning *store.Partitioning
 }
 
 type indexDesign struct {
@@ -81,7 +83,7 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func (s *Session) designOf(t *store.Table) *design {
-	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
+	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers, partitioning: t.Partitioning}
 	for _, c := range t.Checks {
 		own := *c
 		d.checks = append(d.checks, &own)
@@ -447,7 +449,7 @@ func charSize(c *store.Column) int {
 
 // table returns the finished definition.
 func (d *design) table() (*store.Table, error) {
-	t := &store.Table{Collation: d.collation, Comment: d.comment, Checks: d.checks, Triggers: d.triggers, Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1)}
+	t := &store.Table{Collation: d.collation, Comment: d.comment, Checks: d.checks, Triggers: d.triggers, Columns: d.columns, NextColumnID: d.nextColumn, NextIndexID: max(d.nextIndex, 1), Partitioning: d.partitioning}
 	at := func(cols []*store.Column) (out []int) {
 		for _, c := range cols {
 			out = append(out, slices.Index(d.columns, c))
@@ -515,6 +517,11 @@ func (d *design) table() (*store.Table, error) {
 	if auto != nil && d.primary[0] != auto &&
 		!slices.ContainsFunc(d.indexes, func(ix *indexDesign) bool { return ix.columns[0] == auto }) {
 		return nil, mysql.NewDefaultError(mysql.ER_WRONG_AUTO_KEY)
+	}
+	if d.partitioning != nil {
+		if err := d.checkPartitioning(t); err != nil {
+			return nil, err
+		}
 	}
 	return t, d.checkReferences()
 }

@@ -34,6 +34,13 @@ type alteration struct {
 	start    uint64 // of the ids for old rows, less one
 	text     string // of the statement
 	zeroDate error  // for old rows, which cannot get a value for a new column
+	// partly tells that single partitions change, and clause how. last are the positions of
+	// the last one that REORGANIZE PARTITION replaces and of the last new one, and open
+	// tells that it was the last of the table.
+	partly bool
+	clause string
+	last   *[2]int
+	open   bool
 }
 
 // dropsConstraint tells DROP CONSTRAINT, for any kind, from DROP CHECK, which are
@@ -134,8 +141,10 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 		a.start = max(settings.autoStart, 1) - 1
 		if settings.convert {
 			for _, c := range a.columns {
+				old := *c
 				if (c.Type.IsText() && !c.Binary || c.Type.IsList()) && c.Collation != a.collation {
 					c.Collation, a.rewrite = a.collation, true
+					a.rewrite = a.rewrite || a.divides(&old, c)
 				}
 			}
 		}
@@ -156,7 +165,18 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			}
 			rest[i] = nil
 		}
-		for _, spec := range rest {
+		// What divides the table anew can use new columns, and is no reason to keep old ones.
+		var divide *ast.AlterTableSpec
+		for i, spec := range rest {
+			if spec == nil || spec.Tp != ast.AlterTablePartition && spec.Tp != ast.AlterTableRemovePartitioning {
+				continue
+			}
+			if divide != nil || t.Partitioning == nil && spec.Tp == ast.AlterTableRemovePartitioning {
+				return nil, errNotPartitioned()
+			}
+			divide, rest[i], a.partitioning = spec, nil, nil
+		}
+		for _, spec := range append(rest, divide) {
 			if spec == nil {
 				continue
 			}
@@ -307,6 +327,9 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		}
 	}
 	switch spec.Tp {
+	case ast.AlterTablePartition, ast.AlterTableRemovePartitioning, ast.AlterTableAddPartitions, ast.AlterTableDropPartition,
+		ast.AlterTableTruncatePartition, ast.AlterTableCoalescePartitions, ast.AlterTableReorganizePartition, ast.AlterTableRebuildPartition:
+		return a.partition(spec)
 	case ast.AlterTableAddColumns:
 		for _, col := range spec.NewColumns {
 			if spec.IfNotExists && a.find(col.Name.Name.O) != nil {
@@ -388,6 +411,12 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			}
 			return missing(spec.OldColumnName.Name.O)
 		}
+		if a.partitioning != nil && a.session.maria() && slices.Contains(partitionColumns(a.partitioning), strings.ToLower(c.Name)) {
+			return mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, c.Name)
+		}
+		if err := a.needsPartitions(c); err != nil {
+			return err
+		}
 		if own, kid := a.usedBy(c); own != nil {
 			return mysql.NewError(1828, "Cannot drop column '"+c.Name+"': needed in a foreign key constraint '"+own.Name+"'")
 		} else if kid != nil {
@@ -460,6 +489,9 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		}
 		if other := a.find(spec.NewColumnName.Name.O); other != nil && other != c {
 			return mysql.NewDefaultError(mysql.ER_DUP_FIELDNAME, spec.NewColumnName.Name.O)
+		}
+		if err := a.needsPartitions(c); err != nil {
+			return err
 		}
 		return a.renameColumn(c, spec.NewColumnName.Name.O)
 	case ast.AlterTableAlterColumn: // SET DEFAULT or DROP DEFAULT
@@ -588,6 +620,9 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 		return mysql.NewError(3106, "'Changing the STORED status' is not supported for generated columns.")
 	}
 	if !strings.EqualFold(def.Name, c.Name) {
+		if err := a.needsPartitions(c); err != nil {
+			return err
+		}
 		if err := a.renameColumn(c, def.Name); err != nil {
 			return err
 		}
@@ -602,9 +637,9 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 	a.rewrite = a.rewrite || !def.Compression.Same(c.Compression) || def.AutoInc && !c.AutoInc || def.Generated != c.Generated
 	def.ID, def.Initial = c.ID, c.Initial
 	def.NotNull = def.NotNull || slices.Contains(a.primary, c)
-	a.rewrite = a.rewrite || !fits(c, def) || def.Length != c.Length && slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Vector != nil && ix.columns[0] == c })
+	a.rewrite = a.rewrite || a.divides(c, def) || !fits(c, def) || def.Length != c.Length && slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Vector != nil && ix.columns[0] == c })
 	if c.Type == store.GeometryType || def.Type == store.GeometryType {
-		if err := a.moved(c, def); err != nil {
+		if err := a.reshaped(c, def); err != nil {
 			return err
 		}
 	}
@@ -704,6 +739,9 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 		a.columns[len(a.columns)-1].Initial = nil
 	}
+	if a.partly {
+		return a.partitionChange()
+	}
 	if !a.rewrite {
 		def, err := a.table()
 		if err != nil {
@@ -716,8 +754,14 @@ func (a *alteration) finish() (*store.Change, error) {
 				return nil, err
 			}
 		}
-		_, err = a.table()
-		return &store.Change{Def: def}, err
+		if _, err = a.table(); err != nil || !a.choosesOther(def) {
+			return &store.Change{Def: def}, err
+		}
+		a.keys, a.rewrite = nil, true
+	}
+	if a.partitioning != nil {
+		a.partitioning = a.partitioning.Copy()
+		a.partitioning.Anew()
 	}
 	for _, k := range a.keys {
 		if err := a.addIndex(k); err != nil {

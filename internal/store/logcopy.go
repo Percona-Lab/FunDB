@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 
@@ -25,6 +26,9 @@ const maxLogCopy = 1 << 20 // bytes of rows in one transaction
 
 // ErrLogCopying is returned for changes of a table that is being copied.
 var ErrLogCopying = errors.New("the table is being copied to the binary log")
+
+// errMoreParts tells that a table has got more partitions while it was copied.
+var errMoreParts = errors.New("there are partitions that have not been copied")
 
 func (k keyspace) copied(epoch, table int64) fdb.Key { return k.epoch(epoch, "c", table) }
 
@@ -65,7 +69,8 @@ func (d *DB) CopyToLog(epoch int64, order func(*Catalog, []*Table) []*Table, pro
 						return err
 					}
 					def.LogCopy = LogCopying
-					t.set(d.ks.copied(epoch, def.ID), prefixRange(def.rowPrefix).Begin.FDBKey())
+					_, r, _ := def.rowsFrom(nil)
+					t.set(d.ks.copied(epoch, def.ID), r.Begin.FDBKey())
 					// An index that is not complete is logged when it is.
 					known := *def
 					known.Indexes, known.FullText = complete(def.Indexes), complete(def.FullText)
@@ -82,6 +87,11 @@ func (d *DB) CopyToLog(epoch int64, order func(*Catalog, []*Table) []*Table, pro
 			}
 			if err == nil {
 				err = d.copyStep(epoch, tab.ID, func(t *Txn, def *Table) error {
+					if to, err := t.tr.Get(d.ks.copied(epoch, def.ID)).Get(); err != nil {
+						return err
+					} else if _, r, then := def.rowsFrom(to); then != nil || bytes.Compare(to, r.End.FDBKey()) < 0 {
+						return errMoreParts
+					}
 					def.LogCopy = LogComplete
 					t.clear(d.ks.copied(epoch, def.ID))
 					for i, g := range def.Triggers {
@@ -91,7 +101,7 @@ func (d *DB) CopyToLog(epoch int64, order func(*Catalog, []*Table) []*Table, pro
 				})
 			}
 		}
-		if err != nil && !errors.Is(err, ErrNoTable) { // else it was dropped
+		if err != nil && !errors.Is(err, ErrNoTable) && !errors.Is(err, errMoreParts) { // else it was dropped, or got partitions
 			return err
 		}
 	}
@@ -136,6 +146,23 @@ func nextToCopy(c *Catalog, order func(*Catalog, []*Table) []*Table) *Table {
 		return nil
 	}
 	return list[0]
+}
+
+// holder returns the table or the part of one that has keys with an id.
+func (c *Catalog) holder(id int64) *Table {
+	for _, s := range c.Schemas {
+		for _, t := range s.Tables {
+			if t.ID == id {
+				return t
+			}
+			if t.divided != nil {
+				if i, known := t.division().at[id]; known {
+					return t.divided.leaves[i]
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) byID(id int64) *Table {
@@ -192,25 +219,22 @@ func (d *DB) copyRows(epoch, id int64) (n int, done bool, err error) {
 		if err != nil {
 			return err
 		}
-		r := prefixRange(tab.rowPrefix)
-		if from != nil {
-			r.Begin = fdb.Key(from)
-		}
+		leaf, r, then := tab.rowsFrom(from)
 		it := t.tr.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).Iterator()
 		var item LogItem
 		var rows rowsBuilder
 		size, to := 0, r.End.FDBKey()
 		plain := *tab // logged without regard to how much is copied
-		for done = true; it.Advance(); {
+		for done = then == nil; it.Advance(); {
 			kv, err := it.Get()
 			if err != nil {
 				return err
 			}
-			enc, err := tab.complete(t.tr.Snapshot(), kv.Key, kv.Value)
+			enc, err := leaf.complete(t.tr.Snapshot(), kv.Key, kv.Value)
 			if err != nil {
 				return err
 			}
-			row, err := tab.DecodeRow(kv.Key, enc)
+			row, err := leaf.DecodeRow(kv.Key, enc)
 			if err != nil {
 				return err
 			}

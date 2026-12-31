@@ -29,11 +29,12 @@ type path struct {
 	either      *cond          // several ranges of the next column
 	search      *search        // the rows are those that it finds, best ones first
 	area        *area          // the index is a SPATIAL one, and gives what may be there
+	prune       *pruner        // which parts of the table to read, nil if it has none
 }
 
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
 	t := b.sources[n].table
-	p := &path{index: ix, columns: t.KeyColumns(ix), total: true}
+	p := &path{index: ix, columns: t.KeyColumns(ix), total: true, prune: b.pruner(n, conds, bound)}
 	if ix != nil && ix.Unique {
 		// Only entries with a NULL contain the primary key.
 		p.columns = ix.Columns
@@ -218,7 +219,8 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 			return v, op, keyFails
 		}
 		if c.Type == store.DateType && v.N != v.ToDate().N {
-			return v, op, keyFails
+			op, use := ofFloor(op)
+			return v.ToDate(), op, use
 		}
 		if c.Type == store.TimestampType {
 			v = s.utc(v)
@@ -244,34 +246,44 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 	if d.S != "" && c.Type != store.DecimalType { // beyond 64 bits
 		return v, op, keyFails
 	}
+	use := keyFits
 	if !exact {
-		switch op {
-		case opcode.EQ:
-			return v, op, keyNever
-		case opcode.LT:
-			op = opcode.LE
-		case opcode.GE:
-			op = opcode.GT
-		}
+		op, use = ofFloor(op)
 	}
 	if c.Type.IsInteger() {
 		d = store.IntValue(d.Int())
 	}
-	return d, op, keyFits
+	return d, op, use
+}
+
+// ofFloor returns how to compare with the next smaller value that the column can have
+// instead of one that it cannot.
+func ofFloor(op opcode.Op) (opcode.Op, keyUse) {
+	switch op {
+	case opcode.EQ:
+		return op, keyNever
+	case opcode.LT:
+		return opcode.LE, keyFits
+	case opcode.GE:
+		return opcode.GT, keyFits
+	}
+	return op, keyFits
 }
 
 const maxPrefixes = 20000
 
-// ranges evaluates the path's conditions. full is false if some could not be
-// expressed, in which case the ranges cover more rows than the path promises.
-func (p *path) ranges(e *env, t *store.Table) (out []fdb.KeyRange, points [][]store.Value, full bool, err error) {
+// ranges evaluates the path's conditions as if the table had no partitions, see places.
+func (p *path) ranges(e *env, t *store.Table) (places, error) {
 	if p.area != nil {
 		l, err := e.look(p, t, false)
 		if err != nil {
-			return nil, nil, false, err
+			return places{}, err
 		}
-		return l.ranges, nil, true, nil
+		return places{ranges: l.ranges, full: true}, nil
 	}
+	var out []fdb.KeyRange
+	var points [][]store.Value
+	var full bool
 	prefixes := [][]store.Value{nil}
 	full = true
 	done := 0
@@ -285,7 +297,7 @@ eq:
 			for i, x := range vals {
 				v, err := x.eval(e)
 				if err != nil {
-					return nil, nil, false, err
+					return places{}, err
 				}
 				v, _, use := toKey(e.session, t.Columns[k.cols[i]], opcode.EQ, v)
 				switch use {
@@ -351,17 +363,17 @@ eq:
 	}
 	if full && p.either != nil {
 		merged, err := p.union(t, prefixes, bounds)
-		return merged, nil, false, err
+		return places{ranges: merged}, err
 	}
 	var lo, hi *store.Bound
 	if full {
-		never := false
+		never, err := false, error(nil)
 		if lo, hi, never, err = bounds(p.limits); err != nil || never {
-			return nil, nil, true, err
+			return places{full: true}, err
 		}
 	}
 	if p.index == nil && done == len(p.columns) && len(prefixes) <= 1 {
-		return nil, prefixes, full, nil
+		return places{points: prefixes, full: full}, nil
 	}
 	for _, prefix := range prefixes {
 		out = append(out, t.ScanRange(p.index, prefix, lo, hi))
@@ -380,13 +392,14 @@ eq:
 		for i, o := range order {
 			sorted[i], points[i] = out[o], prefixes[o]
 		}
+		prefixes = points
 		if out = sorted; p.index != nil || done < len(p.columns) {
 			points = nil
 		} else {
 			out = nil
 		}
 	}
-	return out, points, full, nil
+	return places{ranges: out, points: points, fixed: prefixes, full: full, all: done == 0 && lo == nil && hi == nil}, nil
 }
 
 // union returns the ranges of an OR in the order of their keys, without overlaps.
@@ -437,6 +450,77 @@ type reader struct {
 	anyOrder, sieve bool
 	hashed          bool // rows are those of a hash table
 	covered         bool // all rows fulfil the conditions that the path used
+	merge           *merger
+}
+
+// merger puts the rows of several readers, each of which has them in the order of the keys,
+// in that order.
+type merger struct {
+	readers []*reader
+	heads   []store.Row // the next one of each
+	started bool
+}
+
+func (m *merger) next(reverse bool) (store.Row, error) {
+	advance := func(i int) error {
+		row, err := m.readers[i].next()
+		if err != nil {
+			return err
+		}
+		if m.heads[i] = row; row == nil {
+			m.readers = slices.Delete(m.readers, i, i+1)
+			m.heads = slices.Delete(m.heads, i, i+1)
+		}
+		return nil
+	}
+	before := func(a, b int) bool {
+		c := bytes.Compare(m.readers[a].running[0].Last(), m.readers[b].running[0].Last())
+		return c < 0 && !reverse || c > 0 && reverse
+	}
+	// The readers are a heap, whose first one has the row that comes next.
+	down := func(i int) {
+		for {
+			least := i
+			for c := 2*i + 1; c <= 2*i+2 && c < len(m.heads); c++ {
+				if before(c, least) {
+					least = c
+				}
+			}
+			if least == i {
+				return
+			}
+			m.readers[i], m.readers[least] = m.readers[least], m.readers[i]
+			m.heads[i], m.heads[least] = m.heads[least], m.heads[i]
+			i = least
+		}
+	}
+	if !m.started {
+		m.started, m.heads = true, make([]store.Row, len(m.readers))
+		for i := len(m.readers) - 1; i >= 0; i-- {
+			if err := advance(i); err != nil {
+				return nil, err
+			}
+		}
+		for i := len(m.heads)/2 - 1; i >= 0; i-- {
+			down(i)
+		}
+	} else if len(m.heads) > 0 {
+		// The row that was the last result is not needed any more.
+		row, err := m.readers[0].next()
+		if err != nil {
+			return nil, err
+		}
+		if m.heads[0] = row; row == nil {
+			end := len(m.heads) - 1
+			m.readers[0], m.heads[0] = m.readers[end], m.heads[end]
+			m.readers, m.heads = m.readers[:end], m.heads[:end]
+		}
+		down(0)
+	}
+	if len(m.heads) == 0 {
+		return nil, nil
+	}
+	return m.heads[0], nil
 }
 
 // remaining returns those of conds that a row from r still has to fulfil.
@@ -477,6 +561,9 @@ func (r *reader) foundKey() fdb.Key {
 }
 
 func (r *reader) next() (store.Row, error) {
+	if r.merge != nil {
+		return r.merge.next(r.opts.Reverse)
+	}
 	if len(r.rows) > 0 {
 		row := r.rows[0]
 		r.rows = r.rows[1:]
@@ -540,8 +627,9 @@ func (x *execution) readsAgain(t *store.Table) bool {
 }
 
 // open starts reading a table. A limit above 0 is how many rows the statement
-// needs, which the read obeys if every row in its range qualifies.
-func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (r *reader, full bool, err error) {
+// needs, which the read obeys if every row in its range qualifies. ordered tells that the
+// rows have to come in the order of the path.
+func (src *source) open(e *env, by *running, partial, ordered, reverse bool, limit int) (r *reader, full bool, err error) {
 	p := src.path
 	if p.search != nil {
 		found, err := e.execution.search(p.search, e, by.locking)
@@ -560,11 +648,26 @@ func (src *source) open(e *env, by *running, partial, reverse bool, limit int) (
 		r.start()
 		return r, true, nil
 	}
-	ranges, points, full, err := p.ranges(e, src.table)
+	at, err := p.places(e, src.table, ordered, reverse)
 	if err != nil {
 		return nil, false, err
 	}
-	r = src.reader(by, p, ranges, points, partial, reverse)
+	if full = at.full; at.groups != nil {
+		r = src.reader(by, p, nil, nil, partial, reverse)
+		r.covered = full && !by.locking
+		r.merge = &merger{}
+		for _, ranges := range at.groups {
+			one := src.reader(by, p, ranges, nil, partial, reverse)
+			if one.opts.All = r.covered; full && p.exact && !by.skip {
+				one.opts.Limit = limit
+			}
+			one.start()
+			r.merge.readers = append(r.merge.readers, one)
+		}
+		return r, full, nil
+	}
+	ranges := at.ranges
+	r = src.reader(by, p, ranges, at.points, partial, reverse)
 	r.covered = full && !by.locking // otherwise rows can change until they are locked
 	r.opts.All = r.covered
 	if full && p.exact && len(ranges) == 1 {

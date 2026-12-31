@@ -40,6 +40,8 @@ branch (9.0.0, `f47553d`), built from unmodified source.
   columns, default expressions, temporary tables, `AUTO_INCREMENT`;
   `CREATE TABLE ... LIKE` and `... SELECT`, `ALTER TABLE`, and index creation while
   the table is being written
+* [Partitions](docs/operations.md#partitions) by `RANGE`, `LIST`, `HASH` and `KEY`, also `COLUMNS`, `LINEAR` and subpartitions, with all of MySQL's `ALTER TABLE ... PARTITION`
+  statements. Dropping, emptying or exchanging one takes milliseconds whatever its size
 * Transactions with row locks at all four isolation levels, [tested for what each has to prevent](docs/architecture.md#what-can-happen-at-each-level) across servers, savepoints, `SELECT ...
   FOR UPDATE [NOWAIT | SKIP LOCKED]`, deadlock detection, `LOCK TABLES` and
   `GET_LOCK()`
@@ -71,7 +73,7 @@ branch (9.0.0, `f47553d`), built from unmodified source.
 * `sql_mode`, warnings and MySQL's error codes and messages, session time zones,
   `SHOW` and the main `information_schema` tables
 
-Not supported: other character sets, partitioning, XA transactions, `HANDLER`,
+Not supported: other character sets, XA transactions, `HANDLER`,
 `FULL OUTER JOIN` (which MySQL does not have either).
 Unsupported statements return an error rather than a wrong result; the few that
 are accepted without full effect are listed here.
@@ -299,7 +301,7 @@ On 2026-12-30, with 30 seconds per test:
 | MariaDB 13.1.2 in `mariadb` | 973 | 371 | 84.1% | 95.2% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
-replication, administration, storage engines and partitioning. [Its README](test/mtr/README.md) tells exactly what is skipped, how
+replication, administration and storage engines. [Its README](test/mtr/README.md) tells exactly what is skipped, how
 to run it and what still differs.
 
 ## License

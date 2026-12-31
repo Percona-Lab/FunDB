@@ -311,6 +311,10 @@ func (d *design) foreignPrefix() string {
 // forMySQL returns t with names of constraints that are unique in a schema, as
 // MySQL needs them. MariaDB's are unique in a table.
 func forMySQL(t *store.Table) *store.Table {
+	if t.Partitioning != nil && slices.ContainsFunc(t.Partitioning.Parts, func(x *store.Partition) bool { return x.Rest }) {
+		own := *t
+		own.Partitioning, t = nil, &own // MySQL has no DEFAULT partitions
+	}
 	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
 	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, func(c *store.Column) bool { return c.Exact }) {
 		return t

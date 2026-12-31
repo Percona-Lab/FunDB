@@ -186,7 +186,7 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "m", "u", user, host)` | account with its privileges, JSON |
 | `(ks, "m", "d", name)` | [compression dictionary](#compressed-columns), JSON |
 | `(ks, "m", "id")` | next id for tables and other objects |
-| `(ks, "a", table id)` | next AUTO_INCREMENT value |
+| `(ks, "a", table id)` | next AUTO_INCREMENT value; a [partition](#partitions) has a table id of its own in the keys below |
 | `(ks, "c", table id, n)` | n-th of 16 numbers whose sum is the number of rows, see [below](#row-counts) |
 | `(ks, "x", ...)` | channels that replicate from other servers, with their positions |
 | `(ks, "o", ...)` | the [binary log](#from-fundb-to-mysql), if it is on |
@@ -320,6 +320,35 @@ read, so a row that changes in the meantime stays marked. While rows are read at
 different times, one can seem to have a unique value that another one has given up
 since. If that other row is marked, the first waits for a later pass; if not, the
 duplicate is real and the statement fails.
+
+### Partitions
+
+Each partition, or each subpartition if there are any, has a table id of its own, taken from the same counter as those of tables. Its rows, index entries, big values and row
+count have keys as if it were a table. Nothing else is different in the data: the definition of the table lists the partitions with their ids.
+The id of the table itself is used for what all partitions share, which is `AUTO_INCREMENT`, hidden row ids and the state of online changes.
+
+| Alternative | Why not |
+|---|---|
+| `(ks, "r", table id, partition id, pk...)`, a partition as a part of the key below the table | `EXCHANGE PARTITION` would have to rewrite all keys of both sides. Snapshots, branches, statistics and the removal of old rows know tables by one id, and would need to know partitions as well |
+| Partitions only in the definition, rows where they would be without | `DROP PARTITION` would be a `DELETE`, and reading one partition would need an index on its columns |
+| Unique indexes over the whole table | not needed: MySQL demands the partitioning columns in every unique key, so that equal rows are in the same partition |
+
+So `DROP` and `TRUNCATE PARTITION` clear one range of keys per kind of key, and `EXCHANGE PARTITION` swaps two ids in two definitions. The table that a partition is exchanged with may have other ids for columns and
+indexes, because the two were altered in different ways. Each partition remembers those of its own keys if they differ (`Layout`), so no row has to change. Before an exchange, the rows of the table are checked in small
+transactions while it stays in use, with the same marks for changed rows as in a copy.
+`REORGANIZE` and its like are online copies as above that read some partitions and write others. A table without partitions has the same keys as ever, and costs one comparison with `nil` where a row is written or read.
+
+**Finding the partitions of a query** (`prune.go`). When a table is read, the conditions that compare a partitioning column with values known by then, constants, parameters, or columns of tables read before, are turned into a set of partitions:
+values are put into the partitioning function; ranges are compared with the bounds of `RANGE` and `LIST` for columns and for `TO_DAYS`, `TO_SECONDS`, `YEAR` and
+`UNIX_TIMESTAMP`, which grow with their argument; short ranges of integers are tried one by one; `OR` and `IN` give the union. A partition is left out only if no row in it can be wanted, and a
+random test compares the results with those of a table without partitions. In joins this happens again for each row of the first table.
+
+**Reading several partitions.** Each needs its own range. Up to 128 are requested at the same time. If the order of an index matters, as for `ORDER BY ... LIMIT`, the
+sorted streams are merged; if not, rows are returned partition by partition. The statistics of the optimizer are the sums of those of the partitions, and
+[parallel scans](#parallel-execution) take pieces of all of them.
+
+**Partition numbers.** `HASH` and `RANGE` depend on values only. `KEY` hashes bytes, and FunDB does that like MySQL 5.5 and later or, with `ALGORITHM=1`, like 5.1: with each type in the form in which InnoDB stores it, and texts
+by their collation weights (`partitionhash.go`). A recorded test has the partition of thousands of values of all types from MySQL.
 
 DDL statements for a table that is being copied wait, except `DROP TABLE`, which ends
 the copying.

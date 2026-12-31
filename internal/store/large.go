@@ -108,9 +108,14 @@ func (d *DB) overOf(p *pending) *fdb.Over {
 			tables = append(tables, t.ID)
 		}
 	}
+	slices.Sort(tables)
 	return &fdb.Over{Base: d.ks.key(), Prefix: d.ks.staged(p.ID), Covers: func(suffix []byte) bool {
 		q, ok := ofRows(suffix)
-		return ok && slices.Contains(tables, q.table)
+		if len(tables) < 8 {
+			return ok && slices.Contains(tables, q.table)
+		}
+		_, covered := slices.BinarySearch(tables, q.table)
+		return ok && covered
 	}}
 }
 
@@ -344,6 +349,9 @@ func (l *large) prepare(c *Catalog) error {
 	for _, tab := range t.used {
 		if !tab.Temporary {
 			tables[tab.ID] = tab
+			for _, part := range tab.Leaves() {
+				tables[part.ID] = part
+			}
 			l.used = append(l.used, tab)
 		}
 	}
@@ -391,10 +399,34 @@ func (l *large) prepare(c *Catalog) error {
 		}
 	}
 	l.entry = &pending{ID: l.id, Bytes: l.bytes}
+	guarded := t.guardedIDs()
 	for _, tab := range l.used {
+		at := len(l.entry.Tables)
 		l.entry.Tables = append(l.entry.Tables, pendingTable{tab.ID, tab.Schema, tab.Name, written[tab.ID]})
+		if tab.divided == nil {
+			continue
+		}
+		for _, part := range tab.Leaves() {
+			if written[part.ID] {
+				l.entry.Tables[at].Written = true
+			} else if !guarded[part.ID] {
+				continue
+			}
+			l.entry.Tables = append(l.entry.Tables, pendingTable{part.ID, tab.Schema, tab.Name, written[part.ID]})
+		}
 	}
 	return l.relies.divide(t.reads, l.writes)
+}
+
+// guardedIDs returns the ids of the tables or parts of tables with guarded rows.
+func (t *Txn) guardedIDs() map[int64]bool {
+	guarded, base := map[int64]bool{}, len(t.db.ks.key())
+	for _, k := range t.guarded {
+		if p, ok := ofRows(k[base:]); ok {
+			guarded[p.table] = true
+		}
+	}
+	return guarded
 }
 
 // inOrder sorts writes by key and otherwise keeps the order. It needs little memory.
@@ -745,12 +777,7 @@ func (l *large) open() error {
 		open.Open = true
 		list[at] = &open
 		ks := l.d.ks
-		guarded := map[int64]bool{}
-		for _, k := range l.t.guarded {
-			if p, ok := ofRows(k[len(ks.key()):]); ok {
-				guarded[p.table] = true
-			}
-		}
+		guarded := l.t.guardedIDs()
 		for _, tab := range open.Tables {
 			if !tab.Written && !guarded[tab.ID] {
 				continue
