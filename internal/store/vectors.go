@@ -457,6 +457,143 @@ func (t *Txn) place() error {
 	return nil
 }
 
+// placedRows are the rows of a large transaction that a VECTOR index has. They are placed
+// before the commit, which may take longer than clusters stay: replace looks after those
+// rows whose cluster is gone.
+type placedRows struct {
+	x     *clusters
+	ix    *Index
+	rows  []write // with the keys and values of the kind "n"
+	homes []int64 // of those that have one
+}
+
+// takeVectors removes from the writes what is about the rows in a VECTOR index.
+func (l *large) takeVectors(tab *Table, ix *Index) {
+	prefix := ix.vectorKey("n")
+	from, _ := slices.BinarySearchFunc(l.writes, prefix, func(w write, k fdb.Key) int { return bytes.Compare(w.key, k) })
+	to := from
+	for to < len(l.writes) && bytes.HasPrefix(l.writes[to].key, prefix) {
+		to++
+	}
+	p := &placedRows{x: l.d.clustersOf(tab, ix), ix: ix}
+	for _, w := range l.writes[from:to] {
+		l.bytes -= int64(len(w.key) + len(w.val))
+		if w.val != nil { // else undone by ROLLBACK TO SAVEPOINT
+			p.rows = append(p.rows, w)
+		}
+	}
+	l.writes = slices.Delete(l.writes, from, to)
+	if len(p.rows) > 0 {
+		l.placed = append(l.placed, p)
+	}
+}
+
+const placeAtOnce = 1000
+
+// place chooses the clusters, and adds the entries to the writes.
+func (l *large) place() error {
+	if len(l.placed) == 0 {
+		return nil
+	}
+	for _, p := range l.placed {
+		prefix := len(p.ix.vectorKey("n"))
+		var with []write
+		for some := range slices.Chunk(p.rows, placeAtOnce) {
+			if err := l.t.stopped(); err != nil {
+				return err
+			}
+			homes, codes := make([]int64, len(some)), make([][]byte, len(some))
+			before := make([][]byte, len(some))
+			if err := l.d.update(func(t *Txn) error {
+				view := t.tr.Snapshot()
+				reads := make([]fdb.FutureByteSlice, len(some))
+				for i, w := range some {
+					reads[i] = view.Get(withKey(p.ix.vectorKey("l"), w.key[prefix:]))
+				}
+				list, err := p.x.at(view, p.ix)
+				if err != nil {
+					return err
+				}
+				for i, f := range reads {
+					if before[i], err = f.Get(); err != nil {
+						return err
+					}
+				}
+				atOnce(len(some), func(i int) {
+					if len(some[i].val) > 0 {
+						homes[i], codes[i] = p.x.home(string(some[i].val), list.open)
+					}
+				})
+				return nil
+			}); err != nil {
+				return err
+			}
+			for i, w := range some {
+				pk := w.key[prefix:]
+				at := withKey(p.ix.vectorKey("l"), pk)
+				if b := before[i]; len(b) == 8 && (codes[i] == nil || int64(binary.BigEndian.Uint64(b)) != homes[i]) {
+					l.writes = append(l.writes, write{key: withKey(p.ix.vectorKey("e", int64(binary.BigEndian.Uint64(b))), pk)})
+				}
+				if codes[i] != nil {
+					l.writes = append(l.writes, write{key: withKey(p.ix.vectorKey("e", homes[i]), pk), val: codes[i]},
+						write{key: at, val: binary.BigEndian.AppendUint64(nil, uint64(homes[i]))})
+					with, p.homes = append(with, w), append(p.homes, homes[i])
+				} else if before[i] != nil {
+					l.writes = append(l.writes, write{key: at})
+				}
+			}
+		}
+		p.rows = with
+	}
+	l.bytes = 0
+	for _, w := range l.writes {
+		l.bytes += int64(len(w.key) + len(w.val))
+	}
+	l.entry.Bytes = l.bytes
+	inOrder(l.writes)
+	return nil
+}
+
+// replace chooses other clusters for rows whose cluster is gone, in what is stored aside.
+// A cluster that is just closed will do: once the rows are there for all, they move on.
+func (l *large) replace() error {
+	for _, p := range l.placed {
+		var list *clusterList
+		if err := l.d.update(func(t *Txn) (err error) {
+			list, err = p.x.at(t.tr.Snapshot(), p.ix)
+			return err
+		}); err != nil {
+			return err
+		}
+		prefix := len(p.ix.vectorKey("n"))
+		var lost []int
+		for i, id := range p.homes {
+			if id != zeroCluster && list.find(id) == nil {
+				lost = append(lost, i)
+			}
+		}
+		for some := range slices.Chunk(lost, placeAtOnce) {
+			if err := l.t.stopped(); err != nil {
+				return err
+			}
+			homes, codes := make([]int64, len(some)), make([][]byte, len(some))
+			atOnce(len(some), func(i int) { homes[i], codes[i] = p.x.home(string(p.rows[some[i]].val), list.open) })
+			var writes []write
+			for i, n := range some {
+				pk := p.rows[n].key[prefix:]
+				writes = append(writes, write{key: withKey(p.ix.vectorKey("e", p.homes[n]), pk)},
+					write{key: withKey(p.ix.vectorKey("e", homes[i]), pk), val: codes[i]},
+					write{key: withKey(p.ix.vectorKey("l"), pk), val: binary.BigEndian.AppendUint64(nil, uint64(homes[i]))})
+				p.homes[n] = homes[i]
+			}
+			if err := l.put(writes, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // home chooses a cluster for a vector, and returns its code there.
 func (x *clusters) home(v string, open []*cluster) (int64, []byte) {
 	var turned []float32

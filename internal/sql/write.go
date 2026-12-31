@@ -1250,6 +1250,7 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 		}
 		writers[src], active = w, active || w.active
 	}
+	b.Later = !p.ignore && !active
 	once := newRowSet(p.block)
 	err := p.block.collected(x, active, func(e *env) error {
 		for _, src := range targets {
@@ -1297,6 +1298,9 @@ func (p *updatePlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 		return nil
 	})
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := b.Checked(); err != nil {
 		return nil, nil, err
 	}
 	res, err := back.result(ok(changed, x.newInsertID))

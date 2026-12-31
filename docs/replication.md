@@ -242,7 +242,11 @@ has about half the size, and updates cost less, as the table shows. Inserts are 
 `FULL`, the default as in MySQL, is for those who read the log themselves: change data capture tools, or a person who wants to undo a mistake with
 `mysqlbinlog`. Tables without a primary key are always logged in full. A replica needs the same primary keys and columns as FunDB, which it has if it was made as described here.
 
-The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it. [Large transactions](operations.md#large-transactions) are not possible while the log is on.
+The log counts towards FoundationDB's limit of 10 MB per transaction, so the largest possible transaction is about half as large as without it. [Large transactions](operations.md#large-transactions) lift this. They are one transaction in the log, too:
+
+* A MySQL or MariaDB replica applies it as one, and needs what MySQL needs for a transaction of this size, such as `max_binlog_cache_size` if it writes a log itself.
+* A FunDB replica applies it in portions of about 3 MB, so others can see parts of it there for a while. If it stops in between, it goes on where it was.
+* The events of one transaction can have up to 4 GB, a limit of the format of the log. A larger one fails with error 1197 and changes nothing.
 
 ### How fast it is
 

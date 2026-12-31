@@ -27,6 +27,8 @@ import (
 //	(ks, "o", "s")                          settings, see Binlog
 //	(ks, "o", "c")                          the name of the compatibility mode
 //	(ks, "o", "e", epoch, "l") lane stamp part   an entry, in parts
+//	(ks, "o", "e", epoch, "b", id) part          events of a large transaction, see LogBody
+//	(ks, "o", "e", epoch, "x") stamp             the id of the large transaction with that entry
 //	(ks, "o", "e", epoch, "k", file, position)   what has been counted up to there, see LogMark
 //	(ks, "o", "e", epoch, "f")              the stamp up to which the log is purged
 //
@@ -38,6 +40,7 @@ const (
 	logPart     = 90 << 10 // bytes of an entry in one value
 	logLaneRead = 1 << 20  // bytes that a reader takes from a lane at once
 	logVersion  = 1
+	logBodies   = 2 // the version if an item has a LogBody
 )
 
 // Binlog are the settings of the binary log. They are part of the catalog, so
@@ -102,6 +105,16 @@ type LogItem struct {
 	// or 0. It has the identity of a transaction of FunDB nevertheless.
 	Server uint32
 	Events []LogEvent
+	Body   *LogBody // instead of Events
+}
+
+// LogBody tells where the events of a large transaction are, which are not read along
+// with the entry.
+type LogBody struct {
+	ID          int64
+	Part, Parts uint32 // the first one, and how many
+	Count       int64  // of events
+	Bytes       int64  // of their bodies
 }
 
 // Origin identifies a transaction that came from another server.
@@ -269,6 +282,13 @@ func (t *Txn) appendLog() error {
 	for i := range t.ready {
 		t.ready[i].Time = now
 		b = appendItem(b, &t.ready[i])
+		if x := t.ready[i].Body; x != nil && b[0] != logBodies {
+			b[0] = logBodies
+			prefix := t.db.ks.epoch(c.Binlog.Epoch, "x")
+			k := append(append(fdb.Key{}, prefix...), make([]byte, 10)...)
+			k = binary.LittleEndian.AppendUint32(k, uint32(len(prefix)))
+			t.tr.SetVersionstampedKey(k, binary.AppendVarint(nil, x.ID))
+		}
 	}
 	bounds := map[int64]fdb.Key{}
 	from := 0
@@ -300,6 +320,15 @@ const maxLoggedKeys = 2000 // of a transaction
 
 func (t *Txn) logChanges(c *Catalog, item *LogItem, changes []rowChange, bounds map[int64]fdb.Key) error {
 	r := rowsBuilder{minimal: c.Binlog.Minimal}
+	if err := t.logRows(c, item, &r, changes, bounds); err != nil {
+		return err
+	}
+	r.close(true)
+	item.Events = r.events
+	return nil
+}
+
+func (t *Txn) logRows(c *Catalog, item *LogItem, r *rowsBuilder, changes []rowChange, bounds map[int64]fdb.Key) error {
 	for i := range changes {
 		ch := &changes[i]
 		if ch.packed != nil {
@@ -351,8 +380,6 @@ func (t *Txn) logChanges(c *Catalog, item *LogItem, changes []rowChange, bounds 
 		}
 		r.add(ch)
 	}
-	r.close(true)
-	item.Events = r.events
 	return nil
 }
 
@@ -378,6 +405,9 @@ func appendItem(b []byte, x *LogItem) []byte {
 	if x.Server != 0 {
 		flags |= 8
 	}
+	if x.Body != nil {
+		flags |= 16
+	}
 	b = append(b, flags)
 	b = binary.AppendVarint(b, x.Time)
 	if o := x.Origin; o != nil {
@@ -389,17 +419,28 @@ func appendItem(b []byte, x *LogItem) []byte {
 	if x.Server != 0 {
 		b = binary.AppendUvarint(b, uint64(x.Server))
 	}
+	if y := x.Body; y != nil {
+		b = binary.AppendVarint(b, y.ID)
+		b = binary.AppendUvarint(b, uint64(y.Part))
+		b = binary.AppendUvarint(b, uint64(y.Parts))
+		b = binary.AppendUvarint(b, uint64(y.Count))
+		b = binary.AppendUvarint(b, uint64(y.Bytes))
+	}
 	b = binary.AppendUvarint(b, uint64(len(x.Keys)))
 	for _, k := range x.Keys {
 		b = binary.LittleEndian.AppendUint64(b, k)
 	}
 	b = binary.AppendUvarint(b, uint64(len(x.Events)))
 	for _, e := range x.Events {
-		b = append(b, e.Type)
-		b = binary.AppendUvarint(b, uint64(len(e.Body)))
-		b = append(b, e.Body...)
+		b = appendEvent(b, e)
 	}
 	return b
+}
+
+func appendEvent(b []byte, e LogEvent) []byte {
+	b = append(b, e.Type)
+	b = binary.AppendUvarint(b, uint64(len(e.Body)))
+	return append(b, e.Body...)
 }
 
 var errCorruptLog = errors.New("an entry of the binary log cannot be read")
@@ -410,7 +451,7 @@ func decodeItems(b []byte) (items []LogItem, err error) {
 			err = errCorruptLog
 		}
 	}()
-	if b[0] != logVersion {
+	if b[0] != logVersion && b[0] != logBodies {
 		return nil, errCorruptLog
 	}
 	b = b[1:]
@@ -442,6 +483,9 @@ func decodeItems(b []byte) (items []LogItem, err error) {
 		}
 		if flags&8 != 0 {
 			x.Server = uint32(number())
+		}
+		if flags&16 != 0 {
+			x.Body = &LogBody{signed(), uint32(number()), uint32(number()), int64(number()), int64(number())}
 		}
 		for n := number(); n > 0; n-- {
 			x.Keys = append(x.Keys, binary.LittleEndian.Uint64(b))
@@ -652,6 +696,135 @@ func (d *DB) LastLogMark(epoch int64) (*LogMark, error) {
 	return d.LastMark(epoch, math.MaxInt32, math.MaxUint32, nil)
 }
 
+func (k keyspace) logBody(epoch, id int64, part uint32) fdb.Key {
+	return binary.BigEndian.AppendUint32(k.epoch(epoch, "b", id), part)
+}
+
+// ReadLogBody calls fn with the events of a large transaction, which must not keep them.
+// They are read in small steps, so that it does not matter how many there are.
+func (d *DB) ReadLogBody(epoch int64, x *LogBody, fn func(LogEvent) error) error {
+	const step = 32 // parts at once
+	var b []byte
+	count := int64(0)
+	for from, end := x.Part, x.Part+x.Parts; from < end; {
+		to := min(from+step, end)
+		var kvs []fdb.KeyValue
+		if err := d.update(func(t *Txn) (err error) {
+			kvs, err = t.tr.Snapshot().GetRange(fdb.KeyRange{Begin: d.ks.logBody(epoch, x.ID, from), End: d.ks.logBody(epoch, x.ID, to)},
+				fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+			return err
+		}); err != nil {
+			return err
+		}
+		if len(kvs) != int(to-from) {
+			return ErrLogPurged
+		}
+		rest := b
+		b = make([]byte, 0, len(rest)+len(kvs)*logPart)
+		b = append(b, rest...)
+		for _, kv := range kvs {
+			b = append(b, kv.Value...)
+		}
+		for len(b) > 1 {
+			size, n := binary.Uvarint(b[1:])
+			if n < 0 {
+				return errCorruptLog
+			}
+			if n == 0 || uint64(len(b)-1-n) < size {
+				break
+			}
+			e := LogEvent{Type: b[0], Body: b[1+n : 1+n+int(size)]}
+			b = b[1+n+int(size):]
+			count++
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+		from = to
+	}
+	if len(b) > 0 || count != x.Count {
+		return errCorruptLog
+	}
+	return nil
+}
+
+// bodyWriter makes the events of a large transaction for the log, piece by piece. The
+// changes are gone afterwards.
+type bodyWriter struct {
+	t       *Txn
+	c       *Catalog
+	id      int64
+	changes []rowChange
+	ends    []originMark
+	at      int // in changes
+	rows    rowsBuilder
+	part    uint32
+	rest    []byte
+	item    *LogItem
+	items   []LogItem // that are complete
+	bytes   int64     // of all events in the files of the log
+}
+
+// maxLoggedLarge is what a large transaction may take in the log. Positions have 32 bits,
+// and it may begin at the end of a file.
+const maxLoggedLarge = 4_000_000_000
+
+func (t *Txn) newBodyWriter(c *Catalog, id int64) *bodyWriter {
+	return &bodyWriter{t: t, c: c, id: id, changes: t.changes, ends: append(t.origins, originMark{changes: len(t.changes)}), rows: rowsBuilder{minimal: c.Binlog.Minimal}}
+}
+
+// next returns more parts, about size bytes, none at the end.
+func (w *bodyWriter) next(size int) (list []fdb.KeyValue, err error) {
+	flush := func(all bool) {
+		for _, e := range w.rows.events {
+			w.item.Body.Count++
+			w.item.Body.Bytes += int64(len(e.Body))
+			w.bytes += int64(len(e.Body)) + 100
+			w.rest = appendEvent(w.rest, e)
+		}
+		w.rows.events = nil
+		for len(w.rest) >= logPart || all && len(w.rest) > 0 {
+			n := min(len(w.rest), logPart)
+			list = append(list, fdb.KeyValue{Key: w.t.db.ks.logBody(w.c.Binlog.Epoch, w.id, w.part), Value: w.rest[:n:n]})
+			w.rest = w.rest[n:]
+			w.part++
+			w.item.Body.Parts++
+			size -= n
+		}
+	}
+	for size > 0 && len(w.ends) > 0 {
+		end := w.ends[0]
+		if w.item == nil {
+			w.item = &LogItem{Alone: true, Origin: end.origin, Server: end.server, Body: &LogBody{ID: w.id, Part: w.part}}
+		}
+		if to := min(w.at+100, end.changes); w.at < to {
+			some := w.changes[w.at:to]
+			if err := w.t.logRows(w.c, w.item, &w.rows, some, nil); err != nil {
+				return nil, err
+			}
+			clear(some)
+			w.at = to
+			flush(false)
+		} else {
+			w.rows.close(true)
+			w.rows.table = nil
+			flush(true)
+			w.rest = nil
+			if w.item.Body.Count == 0 {
+				w.item.Body = nil
+			}
+			if w.item.Body != nil || w.item.Origin != nil {
+				w.items = append(w.items, *w.item)
+			}
+			w.item, w.ends = nil, w.ends[1:]
+		}
+		if w.bytes > maxLoggedLarge {
+			return nil, &TooLarge{Bytes: w.bytes, Why: "the binary log takes transactions of up to 4 GB"}
+		}
+	}
+	return list, nil
+}
+
 // PurgeLog removes the log before a mark.
 func (d *DB) PurgeLog(epoch int64, m *LogMark) error {
 	return d.update(func(t *Txn) error {
@@ -665,6 +838,17 @@ func (d *DB) PurgeLog(epoch int64, m *LogMark) error {
 			lane := d.ks.lane(epoch, i)
 			t.clearRange(fdb.KeyRange{Begin: lane, End: appendKey(appendKey(lane, m.Stamp[:]...), 0xff, 0xff, 0xff)})
 		}
+		stamps := d.ks.epoch(epoch, "x")
+		large := fdb.KeyRange{Begin: stamps, End: appendKey(appendKey(stamps, m.Stamp[:]...), 0xff)}
+		kvs, err := t.tr.GetRange(large, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+		if err != nil {
+			return err
+		}
+		for _, kv := range kvs {
+			id, _ := binary.Varint(kv.Value)
+			t.clearRange(prefixRange(d.ks.epoch(epoch, "b", id)))
+		}
+		t.clearRange(large)
 		t.clearRange(fdb.KeyRange{Begin: prefixRange(d.ks.epoch(epoch, "k")).Begin, End: d.ks.mark(epoch, m.File, m.Pos)})
 		return nil
 	})
@@ -772,4 +956,18 @@ func (d *DB) SwapCopier(old, note []byte) (now []byte, err error) {
 		return nil
 	})
 	return now, err
+}
+
+// LogBodies counts the parts of large transactions that the log has, for tests.
+func (d *DB) LogBodies() (n int, err error) {
+	s, err := d.Binlog()
+	if err != nil {
+		return 0, err
+	}
+	err = d.update(func(t *Txn) error {
+		kvs, err := t.tr.Snapshot().GetRange(prefixRange(d.ks.epoch(s.Epoch, "b")), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceWithError()
+		n = len(kvs)
+		return err
+	})
+	return n, err
 }

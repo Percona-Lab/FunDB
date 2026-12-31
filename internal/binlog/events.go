@@ -94,6 +94,9 @@ func (x *transaction) gtidSize() (size int, length uint64) {
 	for _, e := range x.item.Events {
 		rest += uint64(headerSize + len(e.Body) + checksumSize)
 	}
+	if y := x.item.Body; y != nil {
+		rest += uint64(y.Bytes + y.Count*(headerSize+checksumSize))
+	}
 	if !x.item.Statement {
 		rest += uint64(headerSize + len(beginBody) + checksumSize + headerSize + 8 + checksumSize)
 	}

@@ -1025,6 +1025,9 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 	if c.Binlog.On {
 		b.End(nil, part)
 	}
+	if err := b.Checked(); err != nil {
+		return err
+	}
 	b.Flush()
 	return nil
 }

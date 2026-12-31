@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
+	"net"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +64,19 @@ func settled(t *testing.T, d *store.DB, c querier) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// hurried is settled for when a lot goes on at the same time, which makes moving slow
+// unless somebody waits for it.
+func hurried(t *testing.T, d *store.DB, c querier) {
+	t.Helper()
+	for range 20 {
+		if _, err := c.ExecContext(t.Context(), "CREATE SNAPSHOT hurried"); err == nil {
+			exec(t, c, "DROP SNAPSHOT hurried")
+			break
+		}
+	}
+	settled(t, d, c)
 }
 
 // swap moves amounts between the rows apart until stop is called.
@@ -259,8 +275,8 @@ func TestHugeLimits(t *testing.T) {
 	fill(t, one)
 	big := "UPDATE a SET v = v + 1 WHERE id < 1000000"
 	exec(t, one, "CREATE TABLE f (id INT PRIMARY KEY, pad TEXT, FULLTEXT KEY (pad))")
-	fails(t, one, 1197, "INSERT INTO f SELECT id, pad FROM a")
-	want(t, one, []string{"0"}, "SELECT COUNT(*) FROM f")
+	affected(t, one, largeRows+100, "INSERT INTO f SELECT id, pad FROM a")
+	want(t, one, []string{"100"}, "SELECT COUNT(*) FROM f WHERE id >= 1000000")
 	s := session(t, one)
 	exec(t, s, "CREATE TEMPORARY TABLE tmp (id INT PRIMARY KEY, pad TEXT)")
 	fails(t, s, 1197, "INSERT INTO tmp SELECT id, pad FROM a")
@@ -334,6 +350,7 @@ func TestHugeCrash(t *testing.T) {
 			d, one, two := largeServers(t)
 			fill(t, one)
 			settled(t, d, one)
+			exec(t, one, "SET GLOBAL fundb_binlog = ON")
 			stop, end := swap(t, two), watch(t, one, two)
 			defer end()
 			defer stop()
@@ -362,6 +379,9 @@ func TestHugeCrash(t *testing.T) {
 			want(t, two, []string{value}, "SELECT MIN(v), MAX(v) FROM a WHERE id < 1000000")
 			time.Sleep(20 * time.Second) // until another server has noticed
 			want(t, two, []string{value}, "SELECT MIN(v), MAX(v) FROM a WHERE id < 1000000")
+			if n, err := d.LogBodies(); err != nil || (n > 0) != committed {
+				t.Error("parts in the binary log:", n, err)
+			}
 			affected(t, two, largeRows, "UPDATE a SET v = v + 1 WHERE id < 1000000")
 			end()
 			if n := stop(); n == 0 || !crashed.Load() {
@@ -371,6 +391,232 @@ func TestHugeCrash(t *testing.T) {
 			check(t, d, "test")
 		})
 	}
+}
+
+// TestHugeBinlog has replicas follow large transactions: another FunDB, and a MySQL server
+// if there is one.
+func TestHugeBinlog(t *testing.T) {
+	from, to := newCluster(t, 2), newCluster(t, 1)
+	a, two, b := from.conns[0], from.conns[1], to.conns[0]
+	for _, c := range []*sql.DB{a, b} {
+		exec(t, c, "SET GLOBAL fundb_long_transactions = ON")
+		exec(t, c, "SET GLOBAL fundb_large_transactions = ON")
+		exec(t, c, "SET GLOBAL fundb_binlog = COPY")
+		for one(t, c, "SELECT @@fundb_binlog") != "ON" {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	exec(t, a, "CREATE USER repl IDENTIFIED BY 'repl-secret'")
+	exec(t, a, "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO repl")
+	exec(t, a, "CREATE DATABASE d")
+	host, port, _ := net.SplitHostPort(from.addrs[0])
+	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
+	exec(t, b, "START REPLICA")
+	var my *sql.DB
+	if os.Getenv("REPLICA_DSN") != "" {
+		my = replicaServers(t)[0]
+		follow(t, my, from.addrs[1], "SOURCE_AUTO_POSITION=1")
+	}
+	time.Sleep(2 * tooLate)
+
+	s, err := a.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	exec(t, s, "USE d")
+	exec(t, s, "SET cte_max_recursion_depth = 1000000")
+	exec(t, s, "CREATE TABLE a (id INT PRIMARY KEY, k INT NOT NULL, v INT NOT NULL, u VARCHAR(50), pad TEXT, KEY (k), KEY (v), UNIQUE KEY (u))")
+	exec(t, s, "CREATE TABLE small (id INT PRIMARY KEY, v INT)")
+	exec(t, s, "INSERT INTO small VALUES (1, 0)")
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	number := func() (n int) {
+		t.Helper()
+		_, last, _ := strings.Cut(one(t, a, "SELECT @@gtid_executed"), ":")
+		fmt.Sscanf(last, "1-%d", &n)
+		return n
+	}
+	began := number()
+	for w := range 3 {
+		wg.Go(func() {
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				if _, err := two.Exec("INSERT INTO d.small VALUES (?, ?)", (i+1)*10+w, i); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	count := func() (n int) {
+		t.Helper()
+		fmt.Sscan(one(t, a, "SELECT COUNT(*) FROM d.small"), &n)
+		return n
+	}
+	affected(t, s, largeRows, "INSERT INTO a "+fmt.Sprintf(manyRows, largeRows-1))
+	for i := range 20 {
+		exec(t, two, "UPDATE d.a SET v = v + 1000 WHERE id = ?", i*1000)
+	}
+	exec(t, s, "BEGIN")
+	affected(t, s, largeRows, "UPDATE a SET v = v + 1, u = CONCAT(u, '-x')")
+	exec(t, s, "SAVEPOINT x")
+	exec(t, s, "DELETE FROM a WHERE id > 100")
+	exec(t, s, "ROLLBACK TO x")
+	exec(t, s, "UPDATE small SET v = 5 WHERE id = 1")
+	exec(t, s, "DELETE FROM a WHERE id < 10")
+	exec(t, s, "COMMIT")
+	exec(t, two, "SET GLOBAL binlog_row_image = MINIMAL")
+	exec(t, s, "UPDATE a SET id = id + 100000, pad = REPEAT('n', 600)")
+	exec(t, two, "SET GLOBAL binlog_row_image = FULL")
+	close(stop)
+	wg.Wait()
+	same := func() {
+		t.Helper()
+		begin, set := time.Now(), one(t, a, "SELECT @@gtid_executed")
+		for one(t, b, "SELECT GTID_SUBSET('"+set+"', @@gtid_executed)") != "1" {
+			if e := statusOf(t, b, "Last_SQL_Error") + statusOf(t, b, "Last_IO_Error"); e != "" || time.Since(begin) > 2*time.Minute {
+				t.Fatal("not replicated: ", e, set, one(t, b, "SELECT @@gtid_executed"))
+			}
+		}
+		t.Log("FunDB has it after", time.Since(begin))
+		sameTables(t, a, b, "d")
+		if my != nil {
+			upToDate(t, a, my)
+			t.Log("MySQL has it after", time.Since(begin))
+			sameTables(t, a, my, "d")
+		}
+	}
+	if n, small := number()-began, count()-1; n != 23+small { // 20 updates and three large ones
+		t.Errorf("%d transactions, %d of them small", n, small)
+	}
+	same()
+	want(t, b, []string{"24990|24971|100010"}, "SELECT COUNT(*), SUM(v = 1), MIN(id) FROM d.a")
+
+	// The log grows beyond its first file, which is then removed.
+	for range 5 {
+		exec(t, s, "UPDATE a SET v = v + 1, pad = REPEAT('n', 1000)")
+	}
+	files := rows(t, a, "SHOW BINARY LOGS")
+	if len(files) < 2 {
+		t.Fatal(files)
+	}
+	same()
+	before, err := from.db.LogBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, _, _ := strings.Cut(files[len(files)-1], "|")
+	exec(t, a, "PURGE BINARY LOGS TO '"+last+"'")
+	after, err := from.db.LogBodies()
+	if t.Logf("%d parts before, %d after", before, after); err != nil || after > before/2 {
+		t.Error(err)
+	}
+	exec(t, s, "UPDATE a SET v = v + 1, pad = REPEAT('o', 1000)")
+	same()
+	exec(t, b, "STOP REPLICA")
+	if my != nil {
+		exec(t, my, "STOP REPLICA")
+	}
+}
+
+// TestHugeSearch has large transactions on a table with FULLTEXT and VECTOR indexes, while
+// others change it so that clusters come and go.
+func TestHugeSearch(t *testing.T) {
+	t.Parallel()
+	d, one, two := largeServers(t)
+	const n = 6000
+	exec(t, one, "CREATE TABLE base (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL)")
+	r := rand.New(rand.NewPCG(4, 4))
+	for from := 0; from < n; from += 500 {
+		var b strings.Builder
+		for id := from; id < from+500; id++ {
+			fmt.Fprintf(&b, ",(%d,%d,x'%x')", id, id%10, somewhere(r))
+		}
+		exec(t, one, "INSERT INTO base VALUES "+b.String()[1:])
+	}
+	exec(t, one, "CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, words TEXT, FULLTEXT KEY (words), VECTOR KEY far (v), VECTOR KEY turned (v) DISTANCE=cosine)")
+	exec(t, one, "INSERT INTO t SELECT id + 1000000, c, v, 'other words' FROM base WHERE id < 300")
+	fill := func(at int) string {
+		return fmt.Sprintf("INSERT INTO t SELECT id + %d, c, v, CONCAT('number', id %% 50, ' tens', id %% 10, REPEAT(CONCAT(' filler', id %% 7), 100)) FROM base", at)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range 4 {
+		wg.Go(func() {
+			r := rand.New(rand.NewPCG(uint64(w), 6))
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				id := 2000000 + w*100000 + i
+				_, err := []*sql.DB{one, two}[w%2].Exec(fmt.Sprintf("INSERT INTO t VALUES (%d, 1, x'%x', 'small one'), (%d, 2, x'%x', 'small two')", id, somewhere(r), id+50000, somewhere(r)))
+				if err == nil && i%3 == 0 {
+					_, err = two.Exec(fmt.Sprintf("DELETE FROM t WHERE id = %d", id))
+				}
+				if err != nil && !hasCode(err, 1213) {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	right := func(c querier, when string) {
+		t.Helper()
+		exec(t, c, "SET fundb_vector_recall = 1")
+		for i := range 4 {
+			q := nearestTo(somewhere(r), "", []string{"euclidean", "cosine"}[i%2], 12)
+			if got, exact := rows(t, c, q), rows(t, c, strings.Replace(q, "FROM t", "FROM t IGNORE INDEX (far, turned)", 1)); !slices.Equal(got, exact) {
+				t.Errorf("%s: %v, exactly %v", when, got, exact)
+			}
+		}
+		for _, w := range []string{"number7", "tens3", "filler5"} {
+			got, exact := single(t, c, "SELECT COUNT(*) FROM t WHERE MATCH (words) AGAINST ('"+w+"')"), single(t, c, "SELECT COUNT(*) FROM t WHERE CONCAT(' ', words, ' ') LIKE '% "+w+" %'")
+			if got != exact || got == "0" {
+				t.Errorf("%s: %s of %s rows with %s", when, got, exact, w)
+			}
+		}
+	}
+	reader := func() (c *sql.Conn, end func()) {
+		c = session(t, two)
+		exec(t, c, "BEGIN")
+		return c, func() { exec(t, c, "COMMIT") }
+	}
+	s := session(t, one)
+	affected(t, s, n, fill(0))
+	c, end := reader()
+	right(c, "after an insert")
+	end()
+	exec(t, s, "BEGIN")
+	exec(t, s, fill(10000))
+	exec(t, s, "SAVEPOINT a")
+	exec(t, s, "DELETE FROM t WHERE id < 1000")
+	exec(t, s, "UPDATE t SET words = CONCAT(words, ' tens3') WHERE id < 15000")
+	exec(t, s, "ROLLBACK TO a")
+	exec(t, s, "UPDATE t x JOIN base b ON b.id = 5999 - x.id SET x.v = b.v WHERE x.id < 6000")
+	exec(t, s, "DELETE FROM t WHERE id BETWEEN 10000 AND 10100")
+	right(s, "its own")
+	exec(t, s, "COMMIT")
+	c, end = reader()
+	right(c, "after the second")
+	end()
+	close(stop)
+	wg.Wait()
+	hurried(t, d, one)
+	c, end = reader()
+	right(c, "at the end")
+	end()
+	affected(t, s, 5000, "DELETE FROM t WHERE id < 5000")
+	c, end = reader()
+	right(c, "after a delete")
+	end()
+	exec(t, s, "DELETE FROM t WHERE id >= 2000000 OR id BETWEEN 6000 AND 14000") // the check has 5 seconds
+	hurried(t, d, one)
+	check(t, d, "test")
 }
 
 func TestHugeStatus(t *testing.T) {
@@ -421,4 +667,9 @@ func TestHugeLoad(t *testing.T) {
 	want(t, one, []string{"8571"}, "SELECT COUNT(*) FROM l0 WHERE k = 6")
 	settled(t, d, one)
 	check(t, d, "test")
+}
+
+func single(t *testing.T, c querier, q string) string {
+	t.Helper()
+	return strings.Join(rows(t, c, q), "\n")
 }

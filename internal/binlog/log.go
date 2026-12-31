@@ -601,6 +601,13 @@ func (s *stream) transaction(item *store.LogItem, from uint32) error {
 			return err
 		}
 	}
+	if item.Body != nil {
+		if err := s.db.ReadLogBody(s.epoch, item.Body, func(e store.LogEvent) error { return event(e.Type, e.Body) }); errors.Is(err, store.ErrLogPurged) {
+			return errPurged
+		} else if err != nil {
+			return err
+		}
+	}
 	if item.Statement {
 		return nil
 	}

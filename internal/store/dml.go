@@ -453,6 +453,34 @@ type Batch struct {
 	weight  int
 	ends    []originMark
 	ahead   map[string]fdb.FutureByteSlice // reads for Conflicts that are on their way
+	// Later has Update not wait for the read of each key that has to be unique. Checked
+	// tells whether one is taken.
+	Later bool
+	later []laterCheck
+}
+
+type laterCheck struct {
+	uniqueCheck
+	table *Table
+	row   Row
+}
+
+// checkLater is after how many keys Update waits for the first one.
+const checkLater = 1000
+
+// Checked waits for the keys that Update has looked for.
+func (b *Batch) Checked() error { return b.checked(0) }
+
+func (b *Batch) checked(left int) error {
+	for ; len(b.later) > left; b.later = b.later[1:] {
+		c := b.later[0]
+		if v, err := c.val.Get(); err != nil {
+			return err
+		} else if v != nil {
+			return b.stored(c.table, c.uniqueCheck, c.row)
+		}
+	}
+	return nil
 }
 
 // NewBatch returns an empty batch for one statement.
@@ -535,7 +563,15 @@ type uniqueCheck struct {
 // duplicate returns the error for a key that exists. It waits first for whoever is
 // at work on the row that has it, and who may delete it.
 func (b *Batch) duplicate(tab *Table, c uniqueCheck, row Row) error {
-	if _, own := b.overlay[string(c.key)]; !own && c.index != nil {
+	if _, own := b.overlay[string(c.key)]; own {
+		return tab.duplicate(c.index, row)
+	}
+	return b.stored(tab, c, row)
+}
+
+// stored is duplicate for a key that other statements have written.
+func (b *Batch) stored(tab *Table, c uniqueCheck, row Row) error {
+	if c.index != nil {
 		v, err := c.val.Get()
 		if err != nil {
 			return err
@@ -616,6 +652,10 @@ func (b *Batch) putIndex(k fdb.Key, v []byte) {
 func (b *Batch) Update(tab *Table, old, row Row) error {
 	unused := func(ix *Index, k fdb.Key) error {
 		c := b.check(ix, k)
+		if _, own := b.overlay[string(k)]; !own && b.Later {
+			b.later = append(b.later, laterCheck{c, tab, row})
+			return b.checked(checkLater)
+		}
 		dup, err := b.taken(c.key, c.val)
 		if err == nil && dup {
 			err = b.duplicate(tab, c, row)

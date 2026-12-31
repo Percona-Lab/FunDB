@@ -306,7 +306,9 @@ type large struct {
 	entry  *pending
 	used   []*Table
 	relies reliances
-	speed  float64 // bytes per second
+	speed  float64     // bytes per second
+	log    *bodyWriter // nil if the binary log is off
+	placed []*placedRows
 }
 
 // commitLarge commits a transaction in steps. If it is not possible, it returns why.
@@ -340,15 +342,20 @@ func (t *Txn) commitLarge() error {
 func (l *large) prepare(c *Catalog) error {
 	t := l.t
 	fail := func(why string) error { return &TooLarge{Bytes: int64(t.written), Why: why} }
-	if t.logs() {
-		return fail("the binary log is on")
-	}
 	tables := map[int64]*Table{}
 	for _, tab := range t.used {
 		if !tab.Temporary {
 			tables[tab.ID] = tab
 			l.used = append(l.used, tab)
 		}
+	}
+	if t.logs() {
+		for _, tab := range l.used {
+			if tab.LogCopy == LogCopying {
+				return fail("table " + tab.Name + " is being copied to the binary log")
+			}
+		}
+		l.log = t.newBodyWriter(c, l.id)
 	}
 	for _, n := range t.tallies {
 		if len(n.single) > 0 {
@@ -379,9 +386,10 @@ func (l *large) prepare(c *Catalog) error {
 		return fail("temporary tables are limited to that in one transaction")
 	}
 	for id := range written {
-		tab := tables[id]
-		if slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.Text != nil || x.Vector != nil }) {
-			return fail("table " + tab.Name + " has a FULLTEXT or VECTOR index")
+		for _, ix := range tables[id].FullText {
+			if ix.Vector != nil {
+				l.takeVectors(tables[id], ix)
+			}
 		}
 	}
 	l.entry = &pending{ID: l.id, Bytes: l.bytes}
@@ -447,9 +455,13 @@ func (l *large) run() error {
 			stop()
 		}
 	}()
+	if err = l.place(); err != nil {
+		return err
+	}
 	if err = l.stage(); err != nil {
 		return err
 	}
+	l.t.changes = nil
 	phase("stored")
 	if err = l.d.stopsAt("staged"); err != nil {
 		return err
@@ -458,6 +470,9 @@ func (l *large) run() error {
 	for last := time.Duration(0); ; {
 		begin := time.Now()
 		if v, err = l.relies.validate(v); err != nil {
+			return err
+		}
+		if err = l.replace(); err != nil {
 			return err
 		}
 		took := time.Since(begin)
@@ -474,6 +489,9 @@ func (l *large) run() error {
 	if err = l.d.stopsAt("marked"); err != nil {
 		return err
 	}
+	if err = l.replace(); err != nil {
+		return err
+	}
 	if _, err = l.relies.validate(v); err != nil {
 		return err
 	}
@@ -481,7 +499,14 @@ func (l *large) run() error {
 		return err
 	}
 	phase("open")
-	l.writes, l.relies = nil, reliances{}
+	for _, p := range l.placed {
+		n := map[int64]int{}
+		for _, id := range p.homes {
+			n[id]++
+		}
+		p.x.note(n)
+	}
+	l.writes, l.placed, l.relies = nil, nil, reliances{}
 	go func() {
 		defer stop()
 		if l.d.stopsAt("open") != nil {
@@ -540,28 +565,33 @@ func (l *large) stage() error {
 		fault error
 		wg    sync.WaitGroup
 	)
-	take := func() []write {
+	// First what the transaction writes, then its events for the binary log.
+	take := func() (list []write, log []fdb.KeyValue) {
 		mu.Lock()
 		defer mu.Unlock()
 		if fault == nil {
 			fault = l.t.stopped()
 		}
 		if fault != nil {
-			return nil
+			return nil, nil
+		}
+		if next == len(l.writes) && l.log != nil {
+			log, fault = l.log.next(size)
+			return nil, log
 		}
 		from, n := next, 0
 		for next < len(l.writes) && n < size {
 			n += len(l.writes[next].key) + len(l.writes[next].val) + 100
 			next++
 		}
-		return l.writes[from:next]
+		return l.writes[from:next], nil
 	}
 	begin := time.Now()
 	for range min(8, runtime.GOMAXPROCS(0)) {
 		wg.Go(func() {
-			for list := take(); len(list) > 0; list = take() {
+			for list, log := take(); len(list)+len(log) > 0; list, log = take() {
 				begin := time.Now()
-				err := l.put(list)
+				err := l.put(list, log)
 				took := time.Since(begin)
 				mu.Lock()
 				if err != nil && fault == nil {
@@ -578,12 +608,16 @@ func (l *large) stage() error {
 		})
 	}
 	wg.Wait()
-	l.speed = float64(l.bytes) / time.Since(begin).Seconds()
+	stored := l.bytes
+	if l.log != nil {
+		stored += l.log.bytes
+	}
+	l.speed = float64(stored) / time.Since(begin).Seconds()
 	l.entry.Speed = l.speed
 	return fault
 }
 
-func (l *large) put(list []write) error {
+func (l *large) put(list []write, log []fdb.KeyValue) error {
 	tr, err := l.t.handle.CreateTransaction()
 	if err != nil {
 		return err
@@ -595,6 +629,9 @@ func (l *large) put(list []write) error {
 		may := tr.Get(ks.stagedMay(l.id))
 		for _, w := range list {
 			tr.SetQuietly(appendKey(prefix, w.key[base:]...), fdb.OldValue(w.val))
+		}
+		for _, kv := range log {
+			tr.SetQuietly(kv.Key, kv.Value)
 		}
 		b, err := may.Get()
 		if err == nil && b == nil {
@@ -657,7 +694,7 @@ func (l *large) mark() error {
 		if err := l.may(t); err != nil {
 			return err
 		}
-		if c.Binlog.On && !l.t.Unlogged {
+		if !l.logsStill(c) {
 			return fdb.Error{Code: ErrNotCommitted}
 		}
 		for _, tab := range l.used {
@@ -678,6 +715,14 @@ func (l *large) mark() error {
 	})
 }
 
+// logsStill tells whether the binary log is as it was when the transaction wrote to it.
+func (l *large) logsStill(c *Catalog) bool {
+	if on := c.Binlog.On && !l.t.Unlogged; !on || l.log == nil {
+		return !on && l.log == nil
+	}
+	return c.Binlog.Epoch == l.log.c.Binlog.Epoch
+}
+
 // open commits the transaction.
 func (l *large) open() error {
 	return l.step(func(t *Txn, c *Catalog) error {
@@ -690,6 +735,12 @@ func (l *large) open() error {
 		}
 		if err := l.may(t); err != nil {
 			return err
+		}
+		if !l.logsStill(c) {
+			return fdb.Error{Code: ErrNotCommitted}
+		}
+		if l.log != nil {
+			t.statements, t.ready = l.t.statements, slices.Clone(l.log.items)
 		}
 		list := slices.Clone(c.pending)
 		open := *l.entry
@@ -745,6 +796,10 @@ func (d *DB) dropLarge(id int64) error {
 			}
 		}
 		t.forgetLarge(id)
+		// If the log has begun anew since, this one's may be under the number before.
+		for e := range int64(2) {
+			t.clearRange(prefixRange(d.ks.epoch(c.Binlog.Epoch-e, "b", id)))
+		}
 		return nil
 	})
 }
