@@ -11,6 +11,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
+	"github.com/Percona-Lab/FunDB/internal/geo"
 )
 
 // DuplicateKeyError reports a primary or unique key violation.
@@ -108,6 +109,8 @@ type ScanOptions struct {
 	// Columns marks the columns the caller looks at, nil for all. The others
 	// may be left NULL.
 	Columns []bool
+	// Near tells by the bounding box whether a row may count, for a SPATIAL index.
+	Near func(geo.Box) bool
 }
 
 // readAhead is how many rows an index scan requests at once.
@@ -356,6 +359,10 @@ func (r *Rows) next() (Row, error) {
 			}
 			return r.decode(kv.Key, kv.Value)
 		}
+		if !r.isNear(kv) {
+			r.consumed(kv.Key)
+			continue
+		}
 		key, row, err := r.table.decodeIndexEntry(r.index, kv, r.opts.KeysOnly)
 		if err != nil || row != nil {
 			r.consumed(kv.Key)
@@ -374,6 +381,9 @@ func (r *Rows) next() (Row, error) {
 			}
 			if kv, err = r.it.Get(); err != nil {
 				return nil, err
+			}
+			if !r.isNear(kv) {
+				continue
 			}
 			if key, _, err = r.table.decodeIndexEntry(r.index, kv, false); err != nil {
 				return nil, err
@@ -427,6 +437,18 @@ func (r *Rows) next() (Row, error) {
 	return r.decode(p.key, v)
 }
 
+// isNear tells whether the row of an entry may count.
+func (r *Rows) isNear(kv fdb.KeyValue) bool {
+	if r.opts.Near == nil {
+		return true
+	}
+	box, ok := geo.ReadBox(kv.Value)
+	if ok = !ok || r.opts.Near(box); !ok { // reading it costs something too
+		r.count(len(kv.Key) + len(kv.Value))
+	}
+	return ok
+}
+
 func (r *Rows) decode(key fdb.Key, val []byte) (Row, error) {
 	val, err := r.table.complete(r.view, key, val)
 	if err != nil {
@@ -457,6 +479,8 @@ type Batch struct {
 	// tells whether one is taken.
 	Later bool
 	later []laterCheck
+	// unknown is called after the commit, see putSpatial.
+	unknown []func()
 }
 
 type laterCheck struct {
@@ -830,6 +854,8 @@ func (b *Batch) Apply() {
 		b.tx.db.noteChanges(tab, n)
 	}
 	b.tx.tally(b.changes, 1)
+	b.tx.placed = append(b.tx.placed, b.unknown...)
+	b.unknown = nil
 	if b.tx.split {
 		b.tx.behind = append(b.tx.behind, b.changes...)
 	}
@@ -935,6 +961,9 @@ func (d *DB) CheckTable(schema, name string) (rows int, bad []Violation, err err
 				continue
 			}
 			v, ok := want[string(kv.Key)]
+			if !ok && isLevelOf(tab, kv.Key) {
+				continue // of rows that were there
+			}
 			if !ok || !bytes.Equal(v, kv.Value) {
 				bad = append(bad, Violation(fmt.Sprintf("index entry %s without matching row", describe(kv.Key))))
 			}

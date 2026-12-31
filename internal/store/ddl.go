@@ -877,6 +877,9 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 					} else if ix.Vector != nil {
 						b.putVector(tab, ix, nil, row)
 						size += len(row[ix.Columns[0]].S)
+					} else if ix.Spatial != nil {
+						b.putSpatial(tab, ix, nil, row)
+						size += 100
 					} else if k, v, unique := tab.indexEntry(ix, row); unique {
 						checks = append(checks, b.check(ix, k))
 						rows = append(rows, row)

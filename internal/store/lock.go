@@ -724,6 +724,9 @@ func (t *Txn) snapshot() (fdb.Snapshot, error) {
 	for _, c := range t.behind {
 		k := string(c.key)
 		for e := range entries[k] {
+			if isLevelOf(c.table, fdb.Key(e)) {
+				continue // other rows have it too
+			}
 			t.snap.Clear(fdb.Key(e))
 			delete(entries[k], e)
 		}

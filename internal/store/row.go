@@ -569,6 +569,9 @@ func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 // decodeIndexEntry returns the row's key and those columns that the index
 // entry holds; text columns are left NULL.
 func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.Key, Row, error) {
+	if ix.Spatial != nil {
+		return t.decodeSpatialEntry(ix, kv, columns)
+	}
 	entry := kv.Key[len(ix.prefix):]
 	if len(kv.Value) > 0 { // unique: columns -> primary key
 		if !columns {

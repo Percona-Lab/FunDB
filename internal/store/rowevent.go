@@ -131,6 +131,8 @@ func (c *Column) loggedType() loggedType {
 		return loggedType{245, []byte{4}, 4}
 	case VectorType:
 		return loggedType{242, []byte{4}, 4}
+	case GeometryType:
+		return loggedType{255, []byte{4}, 4}
 	case EnumType:
 		n := 1
 		if len(c.Members) > 255 {
@@ -174,7 +176,7 @@ func (t *Table) mapEvent(l *logged) []byte {
 	b = append(append(append(b, byte(len(t.Schema))), t.Schema...), 0)
 	b = append(append(append(b, byte(len(t.Name))), t.Name...), 0)
 	b = AppendLength(b, uint64(len(l.columns)))
-	var meta, signs, charsets, listCharsets, names, sets, enums, visible, key []byte
+	var meta, signs, charsets, listCharsets, names, sets, enums, shapes, visible, key []byte
 	null := make([]byte, (len(l.columns)+7)/8)
 	numbers, hides := 0, false
 	bit := func(list []byte, i int, set bool) []byte { // from the highest one
@@ -215,6 +217,8 @@ func (t *Table) mapEvent(l *logged) []byte {
 		case c.Type.IsFloat() || c.Type == DecimalType || c.Type.IsInteger() && c.Type != YearType && c.Type != BitType:
 			signs = bit(signs, numbers, c.Unsigned)
 			numbers++
+		case c.Type == GeometryType:
+			shapes = AppendLength(shapes, uint64(c.Shape))
 		}
 		names = appendText(names, c.Name)
 		visible = bit(visible, n, !c.Invisible)
@@ -233,7 +237,7 @@ func (t *Table) mapEvent(l *logged) []byte {
 	for _, f := range []struct {
 		kind byte
 		data []byte
-	}{{1, signs}, {3, charsets}, {4, names}, {5, sets}, {6, enums}, {8, key}, {11, listCharsets}, {12, visible}} {
+	}{{1, signs}, {3, charsets}, {4, names}, {5, sets}, {6, enums}, {7, shapes}, {8, key}, {11, listCharsets}, {12, visible}} {
 		if len(f.data) > 0 {
 			b = appendText(append(b, f.kind), string(f.data))
 		}
@@ -419,7 +423,7 @@ func (c *Column) appendLogged(b []byte, l loggedType, v Value) []byte {
 			s = strings.TrimRight(s, " ")
 		}
 		return append(appendLittle(b, uint64(len(s)), l.bytes), s...)
-	case Varchar, Text, VectorType:
+	case Varchar, Text, VectorType, GeometryType:
 		return append(appendLittle(b, uint64(len(v.S)), l.bytes), v.S...)
 	case JSONType:
 		doc := binaryJSON(v.S)

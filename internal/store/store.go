@@ -98,6 +98,7 @@ type engine struct {
 	pack       atomic.Pointer[Packing] // see SetPacking
 	statistics sync.Map                // table ID -> *statisticsEntry
 	vectors    sync.Map                // indexID -> *clusters
+	levels     sync.Map                // indexID -> *cellLevels, of SPATIAL indexes
 	stop       atomic.Pointer[stopper] // of the background work for vectors, in tests
 
 	autoMu sync.Mutex

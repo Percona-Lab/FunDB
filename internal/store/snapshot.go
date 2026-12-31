@@ -297,7 +297,7 @@ func (t *Txn) remember() error {
 					no = c.byID(p.table) != nil && !c.has(p.table, p.index)
 					unused[p] = no
 					if tab := c.byID(p.table); tab != nil {
-						plain[p] = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !x.Unique && x.Text == nil && x.Vector == nil })
+						plain[p] = slices.ContainsFunc(tab.everyIndex(), func(x *Index) bool { return x.ID == p.index && !x.Unique && !x.built() })
 					}
 				}
 				forLong = !no

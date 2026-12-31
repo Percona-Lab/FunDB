@@ -199,7 +199,7 @@ func (ix *Index) wordKey(weight, rest []byte) []byte {
 }
 
 // built is false for a FULLTEXT index from before FunDB built them.
-func (ix *Index) built() bool { return ix.Text != nil || ix.Vector != nil }
+func (ix *Index) built() bool { return ix.Text != nil || ix.Vector != nil || ix.Spatial != nil }
 
 // everyIndex returns the indexes of t, including those for text and vectors.
 func (t *Table) everyIndex() []*Index {
@@ -226,6 +226,13 @@ func (t *Table) entries(ix *Index, row Row, fn func(k fdb.Key, v []byte)) {
 	if ix.Vector != nil {
 		if k, v := t.vectorEntry(ix, row); k != nil {
 			fn(k, v)
+		}
+		return
+	}
+	if ix.Spatial != nil {
+		if k, v, level := t.spatialEntry(ix, row); k != nil {
+			fn(k, v)
+			fn(ix.levelKey(level), []byte{})
 		}
 		return
 	}
@@ -259,6 +266,8 @@ func (b *Batch) putTexts(tab *Table, old, row Row) {
 			b.putText(tab, ix, old, row)
 		} else if ix.Vector != nil {
 			b.putVector(tab, ix, old, row)
+		} else if ix.Spatial != nil {
+			b.putSpatial(tab, ix, old, row)
 		}
 	}
 }

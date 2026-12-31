@@ -10,6 +10,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
+	"github.com/Percona-Lab/FunDB/internal/geo"
 )
 
 // ColumnType is the storage type of a column.
@@ -36,7 +37,8 @@ const (
 	EnumType      ColumnType = "enum"
 	SetType       ColumnType = "set"
 	JSONType      ColumnType = "json"
-	VectorType    ColumnType = "vector" // of up to Length numbers
+	VectorType    ColumnType = "vector"   // of up to Length numbers
+	GeometryType  ColumnType = "geometry" // see Column.Shape
 )
 
 // IsText reports whether the type is one of the text types.
@@ -55,7 +57,7 @@ func (t ColumnType) IsList() bool { return t == EnumType || t == SetType }
 // IsInteger reports whether the type is one of the integer types, to which YEAR
 // and BIT belong here.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType && t != GeometryType
 }
 
 // Column describes one table column. ID is stable for the life of the table
@@ -91,6 +93,10 @@ type Column struct {
 	// Exact is set for a VECTOR column in which all values have Length numbers, as in
 	// MariaDB. In MySQL that is only the limit.
 	Exact bool `json:"exact,omitempty"`
+	// Shape is what kind of geometries a GEOMETRY column has, 0 for any, and SRID the
+	// spatial reference system that they need to be in, nil for any.
+	Shape geo.Type `json:"shape,omitempty"`
+	SRID  *uint32  `json:"srid,omitempty"`
 	// Compression is nil for columns that are stored as they are.
 	Compression *Compression `json:"compression,omitempty"`
 
@@ -147,6 +153,8 @@ type Index struct {
 	Text *TextIndex `json:"text,omitempty"`
 	// Vector is set for VECTOR indexes, see vectors.go.
 	Vector *VectorIndex `json:"vector,omitempty"`
+	// Spatial is set for SPATIAL indexes, see spatial.go.
+	Spatial *SpatialIndex `json:"spatial,omitempty"`
 
 	prefix []byte
 }
@@ -199,7 +207,7 @@ type Table struct {
 	NextIndexID int64     `json:"next_index_id"`
 	Counting    Counting  `json:"counting,omitempty"`
 	LogCopy     LogCopy   `json:"log_copy,omitempty"`
-	// FullText are the FULLTEXT and VECTOR indexes. Those with neither Text nor Vector
+	// FullText are the FULLTEXT, VECTOR and SPATIAL indexes. Those with none of these fields
 	// are from before FunDB built them, and are only remembered.
 	FullText []*Index `json:"fulltext,omitempty"`
 	// NextColumnID is above every column id used so far, 0 if no column was
@@ -318,6 +326,9 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	for _, list := range [][]*Index{t.Indexes, t.FullText} {
 		for _, ix := range list {
 			ix.prefix = ks.index(t.ID, ix.ID)
+			if ix.Spatial != nil {
+				ix.Spatial = ix.Spatial.bind()
+			}
 		}
 	}
 }
