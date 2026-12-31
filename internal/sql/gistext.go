@@ -144,7 +144,7 @@ func (c *geoCall) outward() (*geo.Geometry, error) {
 	sys := noSystem
 	if !c.maria {
 		var known bool
-		if sys, known = systemOf(c.catalog, g.srid); !known {
+		if sys, known = c.systemOf(g.srid); !known {
 			return nil, noSuchSystem(g.srid)
 		}
 	}
@@ -680,7 +680,7 @@ func geoFromJSON(c *geoCall) (store.Value, error) {
 		if r.found {
 			srid = uint32(r.srid)
 		}
-		if sys, ok = systemOf(c.catalog, srid); !ok {
+		if sys, ok = c.systemOf(srid); !ok {
 			return store.Value{}, noSuchSystem(srid)
 		}
 	}

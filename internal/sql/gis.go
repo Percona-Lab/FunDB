@@ -194,6 +194,18 @@ type geoCall struct {
 	failed  error // of a conversion of an argument
 }
 
+// systemOf looks for a system, again if it could be one that has just been defined.
+func (c *geoCall) systemOf(id uint32) (*spatialSystem, bool) {
+	sys, ok := systemOf(c.catalog, id)
+	if !ok && c.env != nil && c.env.execution != nil {
+		if now, err := c.env.session.catalog(); err == nil {
+			c.catalog = now
+			sys, ok = systemOf(now, id)
+		}
+	}
+	return sys, ok
+}
+
 // errNothing makes the result NULL.
 var errNothing = errors.New("no result")
 
@@ -228,7 +240,7 @@ func (c *geoCall) parsed(i int) (*geometry, error) {
 	srid, g, err := geo.Parse(text)
 	if err != nil {
 		if !c.maria && len(text) >= 4 && !strings.Contains(looksLater, " "+c.name+" ") {
-			if _, known := systemOf(c.catalog, geo.SRID(text)); !known {
+			if _, known := c.systemOf(geo.SRID(text)); !known {
 				return nil, noSuchSystem(geo.SRID(text))
 			}
 		}
@@ -245,7 +257,7 @@ func (c *geoCall) located(i int, g *geometry) error {
 	if c.maria {
 		g.sys = noSystem
 	} else {
-		sys, ok := systemOf(c.catalog, g.srid)
+		sys, ok := c.systemOf(g.srid)
 		if !ok {
 			return noSuchSystem(g.srid)
 		}
@@ -277,7 +289,7 @@ func (c *geoCall) pair() (a, b *geometry, err error) {
 	}
 	if a.srid != b.srid && !c.maria {
 		for _, g := range []*geometry{a, b} {
-			if _, known := systemOf(c.catalog, g.srid); !known {
+			if _, known := c.systemOf(g.srid); !known {
 				return nil, nil, noSuchSystem(g.srid)
 			}
 		}
@@ -344,7 +356,7 @@ func (c *geoCall) system(i int) (uint32, *spatialSystem, error) {
 	if f := v.Float(); n < 0 || n > math.MaxUint32 || f < -0.5 || f > math.MaxUint32+0.5 {
 		return 0, nil, c.outOfRange("SRID")
 	}
-	sys, ok := systemOf(c.catalog, uint32(n))
+	sys, ok := c.systemOf(uint32(n))
 	if !ok {
 		return 0, nil, noSuchSystem(uint32(n))
 	}
