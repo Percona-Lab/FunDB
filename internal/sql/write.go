@@ -677,6 +677,8 @@ func (p *planner) defaultOf(t *store.Table, col int) (*expr, error) {
 			return &expr{typ: columnType(c), src: -1, eval: func(e *env) (store.Value, error) { return e.session.local(v), nil }}, nil
 		}
 		return constant(*c.Default), nil
+	case noGeometry(c):
+		return nil, cannotGetGeometry()
 	case c.NotNull && p.session.modes.strict:
 		return nil, noDefault(c)
 	case c.NotNull:

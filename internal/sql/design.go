@@ -165,6 +165,9 @@ func (d *design) setPrimary(parts []keyPart) error {
 	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) {
 		return mysql.NewError(3756, "The primary key cannot be a functional index")
 	}
+	if err := d.ofGeometry(&keyDef{parts: parts, unique: true}); err != nil {
+		return err
+	}
 	cols, prefixes, err := d.keyColumns(parts, "")
 	if err != nil {
 		return err

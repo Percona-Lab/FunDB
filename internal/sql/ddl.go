@@ -669,6 +669,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 			col.Type, col.Length, col.Unsigned, col.Members, col.Comment = from.Type, from.Length, from.Unsigned, from.Members, from.Comment
 			col.Default, col.DefaultNow, col.UpdateNow, col.DefaultExpr = from.Default, from.DefaultNow, from.UpdateNow, from.DefaultExpr
 			col.Scale, col.Display, col.ZeroFill = from.Scale, from.Display, from.ZeroFill
+			col.SRID = from.SRID
 			if s.maria() {
 				col.Compression = from.Compression
 			}
@@ -1095,6 +1096,9 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			return fail(unsupported("an option of column '" + c.Name + "'"))
 		}
 	}
+	if typ == store.GeometryType && len(collations) > 2 && !s.maria() {
+		return fail(mysql.NewDefaultError(mysql.ER_COLLATION_CHARSET_MISMATCH, collations[2], "binary"))
+	}
 	if c.Compression != nil {
 		if err := compressible(c); err != nil {
 			return fail(err)
@@ -1252,11 +1256,11 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			return nil
 		}
 		if (c.Type == store.VectorType || c.Type == store.GeometryType) && !s.maria() {
-			return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
+			return noDefaultAllowed(c)
 		}
 		if c.Type == store.Text || c.Type == store.JSONType {
 			if s.modes.strict || v.String() != "" {
-				return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
+				return noDefaultAllowed(c)
 			}
 			return nil
 		}
@@ -1277,6 +1281,10 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 	}
 	c.Default = &v
 	return nil
+}
+
+func noDefaultAllowed(c *store.Column) error {
+	return mysql.NewError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, "BLOB, TEXT, GEOMETRY or JSON column '"+c.Name+"' can't have a default value")
 }
 
 func keyParts(list []*ast.IndexPartSpecification) (parts []keyPart, err error) {

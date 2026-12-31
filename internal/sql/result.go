@@ -177,6 +177,9 @@ func typeField(name string, t typ) *mysql.Field {
 		f.Type, f.ColumnLength, f.Charset, f.Flag = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1)*4, math.MaxUint32)), uint16(t.coll.ID()), 0
 	case store.Bytes:
 		f.Type, f.ColumnLength = mysql.MYSQL_TYPE_VAR_STRING, uint32(min(max(t.length, 1), math.MaxUint32))
+		if t.isGeometry() {
+			f.Type, f.ColumnLength, f.Flag = mysql.MYSQL_TYPE_GEOMETRY, math.MaxUint32, f.Flag|mysql.BLOB_FLAG
+		}
 	default:
 		f.Type = mysql.MYSQL_TYPE_NULL
 	}

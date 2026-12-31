@@ -776,7 +776,7 @@ func (a *alteration) finish() (*store.Change, error) {
 					row[i] = v
 				}
 				if noGeometry(c) {
-					return nil, cannotGetGeometry()
+					return nil, mysql.NewDefaultError(mysql.ER_INVALID_USE_OF_NULL)
 				}
 				if c.Name == hiddenKey {
 					row[i] = store.UintValue(uint64(number))

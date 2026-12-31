@@ -26,7 +26,7 @@ func init() {
 	anything := geometryOf(geo.Any)
 	aPoint, aLine, aPolygon := geometryOf(geo.PointType), geometryOf(geo.LineString), geometryOf(geo.Polygon)
 	number := typ{kind: store.Float}
-	count := typ{kind: store.Int, length: 21}
+	count := typ{kind: store.Int, length: 21, width: store.IntType}
 	yes := typ{kind: store.Int, length: 1, truth: true}
 	text := typ{kind: store.String, length: longBytes / 4}
 	raw := typ{kind: store.Bytes, length: longBytes}
@@ -36,13 +36,13 @@ func init() {
 			"st_centroid":         {low: 1, high: 1, typ: aPoint, eval: geoCentroid, geometries: 1},
 			"st_convexhull":       {low: 1, high: 1, typ: anything, eval: geoHull, geometries: 1},
 			"st_dimension":        {low: 1, high: 1, typ: count, eval: geoDimension, geometries: 1},
-			"st_endpoint":         {low: 1, high: 1, typ: aPoint, eval: geoEnd, geometries: 1},
-			"st_startpoint":       {low: 1, high: 1, typ: aPoint, eval: geoStart, geometries: 1},
+			"st_endpoint":         {low: 1, high: 1, typ: anything, eval: geoEnd, geometries: 1},
+			"st_startpoint":       {low: 1, high: 1, typ: anything, eval: geoStart, geometries: 1},
 			"st_envelope":         {low: 1, high: 1, typ: anything, eval: geoEnvelope, geometries: 1},
-			"st_exteriorring":     {low: 1, high: 1, typ: aLine, eval: geoExterior, geometries: 1},
-			"st_interiorringn":    {low: 2, high: 2, typ: aLine, eval: geoInterior, geometries: 1},
+			"st_exteriorring":     {low: 1, high: 1, typ: anything, eval: geoExterior, geometries: 1},
+			"st_interiorringn":    {low: 2, high: 2, typ: anything, eval: geoInterior, geometries: 1},
 			"st_geometryn":        {low: 2, high: 2, typ: anything, eval: geoMember, geometries: 1},
-			"st_pointn":           {low: 2, high: 2, typ: aPoint, eval: geoPointN, geometries: 1},
+			"st_pointn":           {low: 2, high: 2, typ: anything, eval: geoPointN, geometries: 1},
 			"st_geometrytype":     {low: 1, high: 1, typ: typ{kind: store.String, length: 20}, eval: geoTypeName, geometries: 1},
 			"st_isclosed":         {low: 1, high: 1, typ: yes, eval: geoClosed, geometries: 1},
 			"st_isempty":          {low: 1, high: 1, typ: yes, eval: geoEmpty, geometries: 1},
@@ -95,8 +95,8 @@ func init() {
 			{geo.MultiPolygon, "mpoly multipolygon", "mpoly"}, {geo.Collection, "geomcoll geometrycollection", "geomcoll"},
 		} {
 			for _, name := range strings.Fields(r.names) {
-				f["st_"+name+"fromtext"] = geoFunction{low: 1, high: 3, typ: geometryOf(r.t), eval: geoFromText(r.t), name: "st_" + r.short + "fromtext"}
-				f["st_"+name+"fromwkb"] = geoFunction{low: 1, high: 3, typ: geometryOf(r.t), eval: geoFromWKB(r.t), name: "st_" + r.short + "fromwkb"}
+				f["st_"+name+"fromtext"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromText(r.t), name: "st_" + r.short + "fromtext"}
+				f["st_"+name+"fromwkb"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromWKB(r.t), name: "st_" + r.short + "fromwkb"}
 			}
 		}
 		return f
@@ -132,11 +132,11 @@ func init() {
 	m["st_longitude"] = geoFunction{low: 1, high: 2, typ: number, eval: geoLongitude, geometries: 1}
 	m["st_swapxy"] = geoFunction{low: 1, high: 1, typ: anything, eval: geoSwap, geometries: 1}
 	m["st_transform"] = geoFunction{low: 2, high: 2, typ: anything, eval: geoTransform, geometries: 1}
-	m["st_makeenvelope"] = geoFunction{low: 2, high: 2, typ: anything, eval: geoMakeEnvelope, geometries: 2}
+	m["st_makeenvelope"] = geoFunction{low: 2, high: 2, typ: aPolygon, eval: geoMakeEnvelope, geometries: 2}
 	m["st_buffer_strategy"] = geoFunction{low: 1, high: 2, typ: typ{kind: store.Bytes, length: 16}, eval: geoStrategy}
 	m["st_hausdorffdistance"] = geoFunction{low: 2, high: 3, typ: number, eval: geoHausdorff, geometries: 2}
 	m["st_frechetdistance"] = geoFunction{low: 2, high: 3, typ: number, eval: geoFrechet, geometries: 2}
-	m["st_lineinterpolatepoint"] = geoFunction{low: 2, high: 2, typ: aPoint, eval: geoAlong(false), geometries: 1}
+	m["st_lineinterpolatepoint"] = geoFunction{low: 2, high: 2, typ: anything, eval: geoAlong(false), geometries: 1}
 	m["st_lineinterpolatepoints"] = geoFunction{low: 2, high: 2, typ: anything, eval: geoAlong(true), geometries: 1}
 	m["st_pointatdistance"] = geoFunction{low: 2, high: 2, typ: aPoint, eval: geoAt, geometries: 1}
 	for _, name := range strings.Fields("st_x st_y st_latitude st_longitude st_srid") {
@@ -178,6 +178,12 @@ func init() {
 	x := d["st_asgeojson"]
 	x.typ = text
 	d["st_asgeojson"] = x
+	x = d["st_envelope"]
+	x.typ = aPolygon
+	d["st_envelope"] = x
+	x = d["st_pointfromgeohash"]
+	x.typ = anything
+	d["st_pointfromgeohash"] = x
 	d["st_numinteriorrings"] = geoFunction{low: 1, high: 1, typ: count, eval: geoInteriors, geometries: 1}
 	d["st_boundary"] = geoFunction{low: 1, high: 1, typ: anything, eval: geoBoundary, geometries: 1}
 	d["st_isring"] = geoFunction{low: 1, high: 1, typ: yes, eval: geoRing, geometries: 1}

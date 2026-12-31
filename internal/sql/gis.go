@@ -571,6 +571,9 @@ func (s *scope) geometryWord(e *expr) string {
 func assignGeometry(c *store.Column, v store.Value, row int) (store.Value, error) {
 	none := cannotGetGeometry()
 	if v.K != store.Bytes && v.K != store.String {
+		if c.Exact { // MariaDB
+			return v, mysql.NewError(erVectorMix, "Cannot cast '"+typeWord(typ{kind: v.K})+"' as '"+geometryName(c, true)+"' in assignment of `"+c.Name+"`")
+		}
 		return v, none
 	}
 	t := geo.TypeOf(v.S)

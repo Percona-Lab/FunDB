@@ -26,6 +26,14 @@ func cannotGetGeometry() error {
 	return stated(erNoGeometry, "22003", "Cannot get geometry object from data you send to the GEOMETRY field")
 }
 
+// systemShown is the SRID of a column in information_schema.
+func systemShown(c *store.Column) any {
+	if c.SRID == nil {
+		return nil
+	}
+	return int(*c.SRID)
+}
+
 // noGeometry tells whether there is nothing to store in c if no value is given.
 func noGeometry(c *store.Column) bool {
 	return c.Type == store.GeometryType && c.NotNull && c.DefaultExpr == "" && c.Generated == ""
@@ -33,15 +41,12 @@ func noGeometry(c *store.Column) bool {
 
 func badNull(c *store.Column) error {
 	if c.Type == store.GeometryType && !c.Exact {
-		return stated(erNullGeometry, "22004", "Column '"+c.Name+"' cannot be null")
+		return stated(erNullGeometry, "23000", "Column '"+c.Name+"' cannot be null")
 	}
 	return mysql.NewDefaultError(mysql.ER_BAD_NULL_ERROR, c.Name)
 }
 
 func noDefault(c *store.Column) error {
-	if c.Type == store.GeometryType && !c.Exact {
-		return cannotGetGeometry()
-	}
 	return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
 }
 

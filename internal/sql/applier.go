@@ -452,7 +452,7 @@ func sizeOf(row []any) (n int) {
 }
 
 // notReplicated are statements that concern a server, not its data.
-var notReplicated = regexp.MustCompile(`(?is)^\s*(/\*.*?\*/\s*)*((create|alter|drop|rename)\s+(user|role|event|server|tablespace|undo|logfile|instance|resource|spatial|library)\b|(create|alter)\s+definer\s*=\s*\S+\s+event\b|grant\b|revoke\b|set\s|flush\b|analyze\b|optimize\b|repair\b|install\b|uninstall\b|import\b|savepoint\b|release\b)`)
+var notReplicated = regexp.MustCompile(`(?is)^\s*(/\*.*?\*/\s*)*((create|alter|drop|rename)\s+(user|role|event|server|tablespace|undo|logfile|instance|resource|library)\b|(create|alter)\s+definer\s*=\s*\S+\s+event\b|grant\b|revoke\b|set\s|flush\b|analyze\b|optimize\b|repair\b|install\b|uninstall\b|import\b|savepoint\b|release\b)`)
 
 // rowsFollow is what MySQL adds to a CREATE TABLE ... SELECT whose rows follow.
 var rowsFollow = regexp.MustCompile(`(?i)\s+START\s+TRANSACTION\s*$`)

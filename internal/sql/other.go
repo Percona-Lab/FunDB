@@ -313,7 +313,11 @@ func (s *Session) createTableText(t *store.Table) string {
 	if !t.Columns[t.PrimaryKey[0]].Hidden {
 		lines = append(lines, "  PRIMARY KEY "+names(nil, t.PrimaryKey))
 	}
-	for _, ix := range t.Indexes {
+	for _, ix := range sortedIndexes(t) {
+		if ix.Spatial != nil {
+			lines = append(lines, "  SPATIAL KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns)+s.indexNotes(ix))
+			continue
+		}
 		l := "  KEY "
 		if ix.Unique {
 			l = "  UNIQUE KEY "
@@ -334,7 +338,6 @@ func (s *Session) createTableText(t *store.Table) string {
 			continue
 		}
 		if ix.Spatial != nil {
-			lines = append(lines, "  SPATIAL KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns)+s.indexNotes(ix))
 			continue
 		}
 		l := "  FULLTEXT KEY " + quoteName(ix.Name) + " " + names(nil, ix.Columns)

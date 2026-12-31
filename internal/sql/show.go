@@ -566,6 +566,9 @@ func columnKey(t *store.Table, i int) string {
 		}
 		key = "MUL"
 	}
+	if slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return ix.Spatial != nil && ix.Columns[0] == i }) {
+		key = "MUL"
+	}
 	return key
 }
 
@@ -600,6 +603,21 @@ func (s *Session) showColumns(t *store.Table, x *ast.ShowStmt, a *rights) *listi
 	return fixed("Field Type Null Key Default Extra", rows)
 }
 
+// sortedIndexes returns the ordinary and the SPATIAL indexes in the order MySQL has them.
+func sortedIndexes(t *store.Table) []*store.Index {
+	out := t.Indexes
+	for _, ix := range t.FullText {
+		if ix.Spatial != nil {
+			at := len(out)
+			for at > 0 && !out[at-1].Unique && out[at-1].ID > ix.ID {
+				at--
+			}
+			out = slices.Insert(slices.Clip(out), at, ix)
+		}
+	}
+	return out
+}
+
 // indexParts lists the columns of all keys of a table.
 func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int, c *store.Column, prefix any)) {
 	if t.View == nil && !t.Columns[t.PrimaryKey[0]].Hidden {
@@ -607,7 +625,11 @@ func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int,
 			emit("BTREE", &store.Index{Name: "PRIMARY", Unique: true}, i+1, t.Columns[c], nil)
 		}
 	}
-	for _, ix := range t.Indexes {
+	for _, ix := range sortedIndexes(t) {
+		if ix.Spatial != nil {
+			emit("SPATIAL", ix, 1, t.Columns[ix.Columns[0]], 32)
+			continue
+		}
 		for i, c := range ix.Columns {
 			var prefix any
 			if n := ix.Prefix(i); n > 0 {
@@ -622,11 +644,9 @@ func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int,
 			if ix.Vector != nil {
 				kind = "VECTOR"
 			}
-			var prefix any
-			if ix.Spatial != nil {
-				kind, prefix = "SPATIAL", 32
+			if ix.Spatial == nil {
+				emit(kind, ix, i+1, t.Columns[c], nil)
 			}
-			emit(kind, ix, i+1, t.Columns[c], prefix)
 		}
 	}
 }
@@ -647,12 +667,12 @@ func (s *Session) showIndexes(t *store.Table) *listing {
 	if s.maria() { // "Ignored" instead of "Visible"
 		l = fixed("Table Non_unique# Key_name Seq_in_index# Column_name Collation Cardinality# Sub_part# Packed Null Index_type Comment Index_comment Ignored", ignoredKeys(rows, 13))
 	}
-	return withCardinality(l, 1, 3, 6, map[string]*store.Table{t.Name: t}, func(r store.Row) string { return r[0].S })
+	return withCardinality(l, 1, 3, 6, 10, map[string]*store.Table{t.Name: t}, func(r store.Row) string { return r[0].S })
 }
 
 // withCardinality fills in the estimated number of different values where the
 // size of the table tells it: for unique keys and empty tables.
-func withCardinality(l *listing, unique, seq, col int, tables map[string]*store.Table, name func(store.Row) string) *listing {
+func withCardinality(l *listing, unique, seq, col, kind int, tables map[string]*store.Table, name func(store.Row) string) *listing {
 	all := l.rows
 	l.rows = func(x *execution, used []bool) ([]store.Row, error) {
 		rows, err := all(x, used)
@@ -672,7 +692,7 @@ func withCardinality(l *listing, unique, seq, col int, tables map[string]*store.
 			}
 			last := i+1 == len(rows) || name(rows[i+1]) != at || rows[i+1][seq].N <= r[seq].N
 			r = slices.Clone(r)
-			if r[col] = (store.Value{}); n == 0 || last && r[unique].N == 0 {
+			if r[col] = (store.Value{}); n == 0 || r[kind].S == "SPATIAL" && !x.session.maria() || last && r[unique].N == 0 {
 				r[col] = store.IntValue(n)
 			}
 			out = append(out, r)
@@ -817,11 +837,18 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				position++
 				rows = append(rows, listed(append(append([]any{catalog, t.Schema, t.Name, col.Name, position, s.session.quotedDefault(col), yesNo(!col.NotNull)}, typeRow(col)...),
 					s.session.shownType(col), columnKey(t, i), s.session.columnExtra(col), allowed(col.Name), col.Comment, generated(col))...))
+				if !maria {
+					rows[len(rows)-1] = append(rows[len(rows)-1], listed(systemShown(col))...)
+				}
 			}
+		}
+		last := " SRS_ID#"
+		if maria {
+			last = ""
 		}
 		return fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION# COLUMN_DEFAULT IS_NULLABLE DATA_TYPE "+
 			"CHARACTER_MAXIMUM_LENGTH# CHARACTER_OCTET_LENGTH# NUMERIC_PRECISION# NUMERIC_SCALE# DATETIME_PRECISION# CHARACTER_SET_NAME "+
-			"COLLATION_NAME COLUMN_TYPE COLUMN_KEY EXTRA PRIVILEGES COLUMN_COMMENT GENERATION_EXPRESSION", rows), nil
+			"COLLATION_NAME COLUMN_TYPE COLUMN_KEY EXTRA PRIVILEGES COLUMN_COMMENT GENERATION_EXPRESSION"+last, rows), nil
 	case "STATISTICS":
 		var rows []store.Row
 		tables := map[string]*store.Table{}
@@ -845,7 +872,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			l = fixed("TABLE_CATALOG TABLE_SCHEMA TABLE_NAME NON_UNIQUE# INDEX_SCHEMA INDEX_NAME SEQ_IN_INDEX# COLUMN_NAME COLLATION CARDINALITY# "+
 				"SUB_PART# PACKED NULLABLE INDEX_TYPE COMMENT INDEX_COMMENT IGNORED", ignoredKeys(rows, 16))
 		}
-		return withCardinality(l, 3, 6, 9, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
+		return withCardinality(l, 3, 6, 9, 13, tables, func(r store.Row) string { return r[1].S + "." + r[2].S }), nil
 	}
 	if l := cmp.Or(s.moreInformation(strings.ToUpper(name), c), s.privilegeInformation(strings.ToUpper(name))); l != nil {
 		return l, nil
