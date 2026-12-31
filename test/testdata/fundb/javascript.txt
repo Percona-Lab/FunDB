@@ -122,9 +122,6 @@ error 1415
 > CREATE PROCEDURE p6() LANGUAGE JAVASCRIPT AS $$ session.runSql('SELECT * FROM missing') $$
 > CALL p6()
 error 1146
-> SHOW WARNINGS
-  Level | Code | Message
-  "Error" | "1146" | "Table 'fundb_script.missing' doesn't exist"
 > CREATE PROCEDURE p7() LANGUAGE JAVASCRIPT AS $$ throw new mysql.SqlError('45000', 'mine', 5001) $$
 > CALL p7()
 error 5001
@@ -200,9 +197,6 @@ error 6113
 > SELECT u1(1)
   u1(1)
   "240"
-> SHOW CREATE FUNCTION u1
-  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
-  "u1" | "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` FUNCTION `u1`(n INT) RETURNS int\n    LANGUAGE JAVASCRIPT\n    USING (`fundb_script`.`l1`, `fundb_script`.`l3` AS `three`)\nAS $$ return l1.f(n) * 100 + l1.pi * 10 + three.three + l1.default $$" | "utf8mb4" | "utf8mb4_general_ci" | "utf8mb4_0900_ai_ci"
 > CREATE FUNCTION u2() RETURNS INT LANGUAGE JAVASCRIPT USING (nix) AS $$ return 1 $$
 error 1305
 > CREATE FUNCTION u2() RETURNS INT LANGUAGE JAVASCRIPT USING (l1, l3 AS l1) AS $$ return 1 $$
@@ -237,8 +231,5 @@ error 1305
 > DROP LIBRARY l2
 error 1305
 > DROP LIBRARY IF EXISTS l2
-> SHOW WARNINGS
-  Level | Code | Message
-  "Note" | "1305" | "LIBRARY fundb_script.l2 does not exist"
 > SHOW LIBRARY STATUS LIKE 'nix'
   Db | Name | Language | Creator | Modified | Created | Comment

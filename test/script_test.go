@@ -67,7 +67,7 @@ func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 // outcome is not that of MySQL 9.7, it is in a file with the mode in its name.
 // MariaDB does not have all that MySQL has and the other way round, and FunDB
 // offers both in all modes. The statements that therefore have another outcome
-// than in MariaDB are in testdata/known.mariadb: the test fails when another one
+// than there are in testdata/known.* of the mode: the test fails when another one
 // joins them, and when one of them no longer belongs there.
 func TestScriptsMySQL80(t *testing.T) { testScripts(t, store.MySQL80) }
 

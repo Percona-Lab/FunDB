@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/charset"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -43,6 +44,17 @@ var compatDefaults = [...]map[string]store.Value{
 		"lock_wait_timeout": store.IntValue(86400), "innodb_snapshot_isolation": store.IntValue(1), "local_infile": store.IntValue(1), "max_length_for_sort_data": store.IntValue(1024), "optimizer_prune_level": store.IntValue(2), "table_open_cache": store.IntValue(2000),
 		"collation_server": store.StringValue(mariaCollation), "collation_database": store.StringValue(mariaCollation), "collation_connection": store.StringValue(mariaCollation),
 		"default_collation_for_utf8mb4": store.StringValue(mariaCollation)},
+}
+
+// The parser refuses names of collations that it does not know. Which of these mean
+// something here is up to collationFor.
+func init() {
+	for i, weights := range []string{"ai_ci", "ai_cs", "as_ci", "as_cs", "nopad_ai_ci", "nopad_ai_cs", "nopad_as_ci", "nopad_as_cs"} {
+		charset.AddCollation(&charset.Collation{ID: 2048 + i, CharsetName: "utf8", Name: "utf8mb3_uca1400_" + weights, Sortlen: 8})
+		for _, prefix := range []string{"", charsetName + "_"} { // the full name has the number
+			charset.AddCollation(&charset.Collation{ID: 2304 + i, CharsetName: charsetName, Name: prefix + "uca1400_" + weights, Sortlen: 8})
+		}
+	}
 }
 
 func init() {
