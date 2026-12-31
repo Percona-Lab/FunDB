@@ -77,8 +77,9 @@ if wants "unit integration history parallel large"; then
   C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
   F='TestVector|TestText' L=TestLong # slow with the race detector
   M=TestMemory
+  N='TestXA|TestPrepared' P='TestPartition|TestEvent|TestVersion|TestPackage' S='TestGIS|TestSpatial|TestGeo|TestJavaScript|TestScripts'
   G=TestHuge # needs a storage engine that is not limited to memory
-  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L|$G|$M" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
+  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L|$G|$M|$N|$P|$S" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L" "-test.run $N" "-test.run $P" "-test.run $S")
   suite() { # name, first port, binary, FUNDB_TEST_PARALLEL, arguments of each process
     local i=0 args name=$1 port=$2 binary=$3 parallel=$4; shift 4
     for args in "$@"; do
@@ -91,12 +92,12 @@ if wants "unit integration history parallel large"; then
     [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
     FUNDB_TEST_LONG=1 suite history 15800 "$OUT/plain" "" "-test.run $A" "-test.run $B"
   fi
-  if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1 "${ALL[@]}"; fi
+  if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 16000 "$OUT/race" 1 "${ALL[@]}"; fi
   wait "${JOBS[@]}"
-  if wants parallel; then suite parallel.late 15700 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText" "-test.run $M"; wait "${JOBS[@]}"; fi # they need all cores
+  if wants parallel; then suite parallel.late 16000 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText" "-test.run $M"; wait "${JOBS[@]}"; fi # they need all cores
   if wants large; then # transactions with more than 10 MB of changes
     [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
-    FDB_ENGINE=ssd-redwood-1 suite large 15850 "$OUT/plain" "" "-test.run ${G}Statements" "-test.run ${G}Transactions" "-test.run ${G}(Limits|ForeignKeys|Load|Status)" "-test.run ${G}Crash" "-test.run ${G}Scan|${G}Search" "-test.run ${G}Binlog"
+    FDB_ENGINE=ssd-redwood-1 suite large 15850 "$OUT/plain" "" "-test.run ${G}Statements" "-test.run ${G}Transactions" "-test.run ${G}(Limits|ForeignKeys|Load|Status)" "-test.run ${G}Crash" "-test.run ${G}Scan|${G}Search" "-test.run ${G}(Binlog|Partitions)"
     wait "${JOBS[@]}"
   fi
   if wants unit; then tested unit "$OUT/unit.log"; fi

@@ -364,6 +364,35 @@ processor time with 25 partitions, with one and with none (1.2 million rows, 10 
 `partitions.sh layouts` and `partitions.sh months` run this, with storage engine `ssd-redwood-1`.
 [results/2026-12-31-partitions.tsv](results/2026-12-31-partitions.tsv) has every run of the first table.
 
+## MariaDB's types and versioned tables
+
+Measured on 2026-12-31 with 200,000 rows and 16 threads, in 5 rounds that took the tables in turn. Other programs used the machine at the same time, so QPS varied
+by a factor of up to 3 between rounds. The table therefore has the median of the ratios within a round, and the CPU time of the FunDB server per statement, which is steadier.
+
+| Statement | `UUID` key against `CHAR(36)`: QPS | CPU | against `BINARY(16)`: QPS | CPU |
+|---|---:|---:|---:|---:|
+| select a row by its key | 1.00 | 1.00 | 1.03 | 1.01 |
+| `SELECT id ... WHERE k = ? LIMIT 100` with an index on `k` | 8.1 | 0.19 | 7.2 | 0.19 |
+| update a row | 1.02 | 1.01 | 1.07 | 0.99 |
+| insert a row with `UUID_v7()` | 1.01 | 0.99 | 0.91 | 0.95 |
+
+The index alone answers the second query for `UUID` keys, as it does for numbers. `CHAR` and `BINARY` keys are not kept in it as they were written, so FunDB reads the rows.
+
+| Statement | versioned table against a plain one: QPS | CPU |
+|---|---:|---:|
+| select a row by its key | 1.03 | 1.00 |
+| sum over 100 rows by key | 0.92 | 1.03 |
+| 100 rows through an index | 1.01 | 1.02 |
+| update an indexed column | 0.88 | 1.03 |
+| update another column | 1.00 | 1.03 |
+| insert a row | 0.77 | 1.30 |
+
+The versioned table had 5 past versions of each row before the test. The differences for 100 rows and for inserts were there in every round; those for updates are
+smaller than what varied.
+
+Statements without these features cost the same as in the version before them (commit `96afcc8`): CPU between 1.00 and 1.02 for selects, updates, a procedure and a function with loops, in the same rounds.
+`mariadb-types.lua` has the statements, and every run is in [results/2026-12-31-mariadb-types.tsv](results/2026-12-31-mariadb-types.tsv): port (17403 is the old version, 17404 the new one, 17405 the new one in `mariadb` mode), table, statement, QPS, average and p99 latency in ms, microseconds of CPU.
+
 ## Setup
 
 * One virtual machine with 16 dedicated AMD EPYC Milan vCPUs and 64 GB of
