@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-mysql-org/go-mysql/client"
 )
 
 // TestScriptAccounts checks who may create and run scripts, and that what the scripts of one
@@ -246,18 +248,34 @@ func TestScriptSessions(t *testing.T) {
 	exec(t, a, "CREATE FUNCTION u() RETURNS VARCHAR(9) LANGUAGE JS AS $$ return 'new' $$")
 	want(t, b, []string{"new"}, "SELECT u()")
 
-	// COM_RESET_CONNECTION and a new user forget all.
-	one := open(t, true)
-	one.SetMaxOpenConns(1)
-	want(t, one, []string{"1"}, "SELECT n()")
-	want(t, one, []string{"1\n"}, "SELECT js_get_console_log()")
-	x, err := one.Conn(t.Context())
+	// COM_RESET_CONNECTION forgets all.
+	p, err := client.Connect(addr, "root", "secret", t.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.Raw(func(any) error { return nil })
-	x.Close()
-	exec(t, one, "DO 1")
+	defer p.Close()
+	is := func(q, want string) {
+		t.Helper()
+		r, err := p.Execute(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := r.GetString(0, 0); got != want {
+			t.Errorf("%s: got %q, want %q", q, got, want)
+		}
+	}
+	is("SELECT n()", "1")
+	is("SELECT js_get_console_log()", "1\n")
+	is("SELECT n()", "2")
+	p.ResetSequence()
+	if err := p.WritePacket([]byte{0, 0, 0, 0, 31}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ReadOKPacket(); err != nil {
+		t.Fatal(err)
+	}
+	is("SELECT js_get_console_log() IS NULL", "1")
+	is("SELECT n()", "1")
 
 	// Contexts end with their sessions.
 	count := func() (n int) {
