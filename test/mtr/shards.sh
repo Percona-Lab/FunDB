@@ -28,12 +28,12 @@ go build -o "$OUT/fundb" ./cmd/fundb && CGO_ENABLED=0 go build -o "$OUT/mtr" ./t
 PIDS=()
 stop() {
   [ ${#PIDS[@]} = 0 ] || kill "${PIDS[@]}" 2> /dev/null
-  for i in $(seq 0 $((N - 1))); do docker rm -f "fundb-mtr-$i" > /dev/null 2>&1; rm -rf "$OUT/s$i/data"; done
+  for i in $(seq 0 $((N - 1))); do docker rm -fv "fundb-mtr-$i" > /dev/null 2>&1; rm -rf "$OUT/s$i/data"; done
 }
 trap stop EXIT
 for i in $(seq 0 $((N - 1))); do
   D=$OUT/s$i; rm -rf "$D"; mkdir -p "$D/data" "$D/logs" "$D/run"; chmod 777 "$D/run"
-  docker rm -f "fundb-mtr-$i" > /dev/null 2>&1
+  docker rm -fv "fundb-mtr-$i" > /dev/null 2>&1
   docker run -d --name "fundb-mtr-$i" --network host --tmpfs /var/lib/mysql -v "$(realpath "$D")/run:/var/run/mysqld" -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 "$IMAGE" \
     --port=$((13400 + i)) "${OPTIONS[@]}" > /dev/null || exit 1
   echo "m$i:m$i@127.0.0.1:$((14800 + i))" > "$D/fdb.cluster"

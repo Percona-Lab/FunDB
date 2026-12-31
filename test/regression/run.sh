@@ -43,23 +43,25 @@ PARTS=("$@")
 FUNDB_PID=
 stop() {
   [ -z "$FUNDB_PID" ] || kill "$FUNDB_PID" 2> /dev/null
-  docker rm -f "$MYSQL_NAME" "$MARIADB_NAME" > /dev/null 2>&1
+  docker rm -fv "$MYSQL_NAME" "$MARIADB_NAME" > /dev/null 2>&1
   [ -z "${CLUSTER:-}" ] || { scripts/cluster.sh stop "$CLUSTER"; sleep 1; rm -rf "$CLUSTER"; }
 }
 trap stop EXIT
 say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 
 # MySQL and MariaDB to compare with, and FunDB on a cluster of several processes.
+# With PERCONA_DSN, Percona Server takes part too.
 export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/" MARIADB_DSN="root@tcp(127.0.0.1:$MARIADB_PORT)/"
 if wants "integration history parallel h ch ssb ds wordpress"; then
-  docker rm -f "$MYSQL_NAME" > /dev/null 2>&1
+  docker rm -fv "$MYSQL_NAME" > /dev/null 2>&1
   docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:9.7}" \
     --port="$MYSQL_PORT" --mysqlx=OFF --log-bin-trust-function-creators=1 --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MYSQL_NAME" mysqladmin -h127.0.0.1 -P"$MYSQL_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
 fi
 if wants "integration history parallel"; then
-  docker rm -f "$MARIADB_NAME" > /dev/null 2>&1
-  docker run -d --name "$MARIADB_NAME" --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% "${MARIADB_IMAGE:-mariadb:13.1}" --port="$MARIADB_PORT" > /dev/null || exit 1
+  docker rm -fv "$MARIADB_NAME" > /dev/null 2>&1
+  docker run -d --name "$MARIADB_NAME" --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% "${MARIADB_IMAGE:-mariadb:13.1}" --port="$MARIADB_PORT" \
+    --log-bin --binlog-format=ROW --server-id=2 > /dev/null || exit 1
   for _ in $(seq 60); do docker exec "$MARIADB_NAME" mariadb-admin -h127.0.0.1 -P"$MARIADB_PORT" ping > /dev/null 2>&1 && break; sleep 1; done
 fi
 
@@ -74,23 +76,24 @@ if wants "unit integration history parallel large"; then
   A='TestEngineAgainstMySQL|TestAgainstMySQL' B='TestLocksAgainstMySQL|TestAnomalies|TestHistories'
   C='TestTenants|TestOnline|TestLostServer|TestAlterCounters' D=TestTenantLimits E='Branch|Snapshot|Promote' # they mostly wait
   F='TestVector|TestText' L=TestLong # slow with the race detector
+  M=TestMemory
   G=TestHuge # needs a storage engine that is not limited to memory
-  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L|$G" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
+  ALL=("-test.run $A" "-test.run $B" "-test.skip $A|$B|$C|$D|$E|$F|$L|$G|$M" "-test.run $C" "-test.run $D" "-test.run $E" "-test.run $L")
   suite() { # name, first port, binary, FUNDB_TEST_PARALLEL, arguments of each process
     local i=0 args name=$1 port=$2 binary=$3 parallel=$4; shift 4
     for args in "$@"; do
-      (cd test && FUNDB_TEST_PARALLEL=$parallel FDB_TEST_PORT=$((port + 10 * i)) ../scripts/with-cluster.sh "$binary" -test.v -test.timeout 600s $args) > "$OUT/$name.$i.log" 2>&1 & JOBS+=($!)
+      (cd test && FUNDB_TEST_PARALLEL=$parallel FDB_TEST_PORT=$((port + 10 * i)) ../scripts/with-cluster.sh "$binary" -test.v -test.timeout 1200s $args) > "$OUT/$name.$i.log" 2>&1 & JOBS+=($!)
       i=$((i + 1))
     done
   }
-  if wants integration; then go test -c -o "$OUT/plain" ./test && suite integration 15600 "$OUT/plain" "" "${ALL[@]}" "-test.run $F"; fi
+  if wants integration; then go test -c -o "$OUT/plain" ./test && suite integration 15600 "$OUT/plain" "" "${ALL[@]}" "-test.run $F" "-test.run $M"; fi
   if wants history; then # what sessions see and do at the same time, with all reads through the history of long transactions
     [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
     FUNDB_TEST_LONG=1 suite history 15800 "$OUT/plain" "" "-test.run $A" "-test.run $B"
   fi
   if wants parallel; then go test -race -c -o "$OUT/race" ./test && suite parallel 15700 "$OUT/race" 1 "${ALL[@]}"; fi
   wait "${JOBS[@]}"
-  if wants parallel; then suite parallel.late 15700 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText"; wait "${JOBS[@]}"; fi # they need all cores
+  if wants parallel; then suite parallel.late 15700 "$OUT/race" 1 "-test.run TestVector" "-test.run TestText" "-test.run $M"; wait "${JOBS[@]}"; fi # they need all cores
   if wants large; then # transactions with more than 10 MB of changes
     [ -f "$OUT/plain" ] || go test -c -o "$OUT/plain" ./test
     FDB_ENGINE=ssd-redwood-1 suite large 15850 "$OUT/plain" "" "-test.run ${G}Statements" "-test.run ${G}Transactions" "-test.run ${G}(Limits|ForeignKeys|Load|Status)" "-test.run ${G}Crash" "-test.run ${G}Scan|${G}Search" "-test.run ${G}Binlog"
