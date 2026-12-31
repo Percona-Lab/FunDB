@@ -95,6 +95,14 @@ func (f *future[T]) Get() (T, error) {
 		if r, f.err = f.pending.claim(); f.err == nil {
 			f.v, f.err = f.take(r)
 		}
+		size := 0
+		switch v := any(f.v).(type) {
+		case []byte:
+			size = len(v)
+		case part:
+			size = v.size
+		}
+		f.of.looked(size)
 		f.of, f.pending = nil, nil
 	})
 	return f.v, f.err
@@ -183,6 +191,7 @@ func takeKeys(f *C.FDBFuture) ([]Key, error) {
 type part struct {
 	kvs  []KeyValue
 	more bool
+	size int // bytes
 }
 
 func takePart(f *C.FDBFuture) (part, error) {
@@ -193,10 +202,11 @@ func takePart(f *C.FDBFuture) (part, error) {
 	if err := check(C.fdb_future_get_keyvalue_array(f, &first, &n, &more)); err != nil {
 		return part{}, err
 	}
-	out := part{make([]KeyValue, n), more != 0}
+	out := part{kvs: make([]KeyValue, n), more: more != 0}
 	for i := range out.kvs {
 		at := unsafe.Add(unsafe.Pointer(first), i*keyValueSize)
 		out.kvs[i] = KeyValue{Key: text(at), Value: text(unsafe.Add(at, keySize))}
+		out.size += len(out.kvs[i].Key) + len(out.kvs[i].Value)
 	}
 	return out, nil
 }

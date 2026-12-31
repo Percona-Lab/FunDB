@@ -74,7 +74,7 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 	for i := range s.protocols {
 		c := store.Compat(i)
 		x := server.NewServerWithAuth(sql.VersionOf(c), 255, s.settings.PluginFor(c), key, tlsConfig, p)
-		if err := x.SetCapability(mysql.CLIENT_LOCAL_FILES); err != nil {
+		if err := x.SetCapability(mysql.CLIENT_LOCAL_FILES | mysql.CLIENT_MULTI_STATEMENTS | mysql.CLIENT_MULTI_RESULTS); err != nil {
 			return nil, err
 		}
 		if err := x.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
@@ -152,9 +152,11 @@ func (s *Server) handle(nc net.Conn) {
 	}
 	h.conn = conn
 	h.Attach(conn)
+	h.Cursor = true // unless it is known better
 	handle := conn.HandleCommand
 	if l := newLean(conn); l != nil {
 		l.count = h.countTraffic
+		l.cursor = func(on bool) { h.Cursor = on }
 		handle = l.handle
 	}
 	for !conn.Closed() && !l.server.closed.Load() {

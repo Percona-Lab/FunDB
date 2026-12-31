@@ -106,6 +106,9 @@ func (p *selectPlan) run(x *execution, _ *autoIDs, binary bool) (*mysql.Result, 
 		}
 		return ok(uint64(len(rows)), 0), nil, err
 	}
+	if x.direct {
+		return p.deliver(x, binary)
+	}
 	b := &resultBuilder{fields: p.fields, binary: binary}
 	err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
 		b.add(vals)

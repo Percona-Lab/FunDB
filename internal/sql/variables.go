@@ -39,6 +39,8 @@ type Settings struct {
 	StorageHosts []string
 
 	sessions   sessions
+	held       atomic.Int64  // bytes of results that wait, see delivery
+	streams    atomic.Int64  // statements that pass their rows on as they come
 	compat     atomic.Uint32 // store.Compat, see Compat
 	counters   *status       // see status
 	statusOnce sync.Once

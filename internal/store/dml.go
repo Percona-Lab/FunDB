@@ -85,6 +85,9 @@ type ScanOptions struct {
 	// KeysOnly returns only the columns an index entry holds and does not
 	// read the rows.
 	KeysOnly bool
+	// Once tells that the transaction does not read the same again as far as the caller
+	// knows. What it does read twice costs more, the rest does not stay in memory.
+	Once bool
 	// Columns marks the columns the caller looks at, nil for all. The others
 	// may be left NULL.
 	Columns []bool
@@ -240,6 +243,9 @@ func (t *Txn) Scan(tab *Table, ix *Index, r fdb.KeyRange, o ScanOptions) *Rows {
 	if o.Locking && !o.Skip {
 		rows.span = &span{}
 		t.relyOn(rows.span)
+	}
+	if o.Once {
+		view = view.Once()
 	}
 	rows.view = view
 	t.countRequests(1)

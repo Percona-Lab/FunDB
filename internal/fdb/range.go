@@ -9,7 +9,7 @@ type RangeResult struct {
 	t          *transaction
 	begin, end Key
 	options    RangeOptions
-	snapshot   bool
+	how        manner
 	first      *future[part]
 	merged     *merged // of layers, else nil
 	over       *overMerge
@@ -18,42 +18,42 @@ type RangeResult struct {
 
 // request asks for the keys from begin to end. iteration counts the requests of a
 // read, with which the answers of StreamingModeIterator grow.
-func (t *transaction) request(begin, end Key, o RangeOptions, snapshot bool, iteration int) *future[part] {
-	return ask(t, takePart, func(p *C.FDBTransaction) *C.FDBFuture {
+func (t *transaction) request(begin, end Key, o RangeOptions, how manner, iteration int) *future[part] {
+	return ask(t.reader(how, iteration > 1), takePart, func(p *C.FDBTransaction) *C.FDBFuture {
 		// Both ends are what the C library calls "first greater or equal".
 		return C.fdb_transaction_get_range(p, pointer(begin), C.int(len(begin)), 0, 1, pointer(end), C.int(len(end)), 0, 1,
-			C.int(o.Limit), 0, C.FDBStreamingMode(o.Mode-1), C.int(iteration), flag(snapshot), flag(o.Reverse))
+			C.int(o.Limit), 0, C.FDBStreamingMode(o.Mode-1), C.int(iteration), flag(how != strict), flag(o.Reverse))
 	})
 }
 
-func (t *transaction) getRange(r ExactRange, o RangeOptions, snapshot bool) RangeResult {
+func (t *transaction) getRange(r ExactRange, o RangeOptions, how manner) RangeResult {
 	b, e := r.FDBRangeKeys()
-	x := RangeResult{t: t, begin: b.FDBKey(), end: e.FDBKey(), options: o, snapshot: snapshot}
-	if x.merged = t.merge(x.begin, x.end, o, snapshot); x.merged != nil {
+	x := RangeResult{t: t, begin: b.FDBKey(), end: e.FDBKey(), options: o, how: how}
+	if x.merged = t.merge(x.begin, x.end, o, how); x.merged != nil {
 		return x
 	}
-	if x.over = t.mergeOver(x.begin, x.end, o, snapshot); x.over != nil {
+	if x.over = t.mergeOver(x.begin, x.end, o, how); x.over != nil {
 		return x
 	}
-	return t.plainRange(x.begin, x.end, o, snapshot)
+	return t.plainRange(x.begin, x.end, o, how)
 }
 
-func (t *transaction) plainRange(begin, end Key, o RangeOptions, snapshot bool) RangeResult {
-	x := RangeResult{t: t, begin: begin, end: end, options: o, snapshot: snapshot}
+func (t *transaction) plainRange(begin, end Key, o RangeOptions, how manner) RangeResult {
+	x := RangeResult{t: t, begin: begin, end: end, options: o, how: how}
 	if x.past = t.past; x.past != nil && x.past.turned() {
 		return x // Iterator starts
 	}
-	x.first = t.request(x.begin, x.end, o, snapshot, 1)
+	x.first = t.request(x.begin, x.end, o, how, 1)
 	return x
 }
 
 // GetRange reads the keys of a range and their values.
 func (t Transaction) GetRange(r ExactRange, o RangeOptions) RangeResult {
-	return t.getRange(r, o, false)
+	return t.getRange(r, o, strict)
 }
 
 // GetRange reads the keys of a range and their values.
-func (s Snapshot) GetRange(r ExactRange, o RangeOptions) RangeResult { return s.getRange(r, o, true) }
+func (s Snapshot) GetRange(r ExactRange, o RangeOptions) RangeResult { return s.getRange(r, o, s.how) }
 
 // GetSliceWithError waits for all of it.
 func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
@@ -122,7 +122,7 @@ type RangeIterator struct {
 func (r RangeResult) Iterator() *RangeIterator {
 	i := &RangeIterator{r: r, next: r.first, iteration: 1}
 	if r.first == nil && r.past != nil {
-		i.old = r.past.merge(r.begin, r.end, r.options)
+		i.old = r.past.merge(r.begin, r.end, r.options, r.how)
 	}
 	return i
 }
@@ -146,7 +146,7 @@ func (i *RangeIterator) Advance() bool {
 	}
 	p, err := i.next.Get()
 	if i.r.past != nil && gone(err) {
-		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options)
+		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options, i.r.how)
 		return i.old.advance()
 	}
 	i.kvs, i.more, i.err, i.index, i.next = p.kvs, p.more, err, 0, nil
@@ -168,7 +168,7 @@ func (i *RangeIterator) fetch() {
 		i.r.begin = after(last)
 	}
 	i.iteration++
-	i.next = i.r.t.request(i.r.begin, i.r.end, i.r.options, i.r.snapshot, i.iteration)
+	i.next = i.r.t.request(i.r.begin, i.r.end, i.r.options, i.r.how, i.iteration)
 }
 
 // Get returns the next key and value, after Advance has returned true.

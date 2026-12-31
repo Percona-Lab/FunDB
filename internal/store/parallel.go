@@ -83,15 +83,34 @@ func (s *Statistics) Split(ix *Index, ranges []fdb.KeyRange, parts int) (out [][
 	return out
 }
 
-// SplitRange divides a range into parts of about size bytes, or more if there would be
-// more than most of them.
-func (t *Txn) SplitRange(r fdb.KeyRange, size, most int64) (out []fdb.KeyRange, err error) {
-	view := t.tr.Snapshot()
+// SplitRange divides a range into parts of about size bytes. If there would be more than
+// most of them, it divides only the beginning like that, and rest has larger parts of what
+// follows.
+func (t *Txn) SplitRange(r fdb.KeyRange, size, most int64) (out, rest []fdb.KeyRange, err error) {
+	tr := t.tr
+	if t.aged() { // FoundationDB has nothing to do with it any more
+		if tr, err = t.transaction(t.handle, 0); err != nil {
+			return nil, nil, err
+		}
+		defer tr.Cancel()
+	}
+	view := tr.Snapshot()
 	total, err := view.GetEstimatedRangeSizeBytes(r).Get()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	points, err := view.GetRangeSplitPoints(r, max(size, total/most)).Get()
+	if total/size > most {
+		if out, err = pointsIn(view, r, size*most); err != nil {
+			return nil, nil, err
+		}
+		r, rest = out[0], out[1:]
+	}
+	out, err = pointsIn(view, r, size)
+	return out, rest, err
+}
+
+func pointsIn(view fdb.Snapshot, r fdb.KeyRange, size int64) (out []fdb.KeyRange, err error) {
+	points, err := view.GetRangeSplitPoints(r, size).Get()
 	if err != nil {
 		return nil, err
 	}

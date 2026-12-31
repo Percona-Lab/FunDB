@@ -33,6 +33,8 @@ type execution struct {
 	into        func([][]store.Value) error // takes the rows instead of the client
 	export      *exporting                  // the same, for a file
 	stream      bool                        // rows do not stay in memory, so few of them should be read ahead
+	direct      bool                        // rows go to the client, see deliver
+	catalog     *store.Catalog              // with which the plan was made
 	locking     bool                        // SERIALIZABLE: every read conflicts with concurrent writes
 	// subqueries holds the results of subqueries that do not depend on the
 	// row being processed.

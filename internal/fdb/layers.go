@@ -68,7 +68,7 @@ func (t Transaction) SetLayers(l *Layers) {
 		return
 	}
 	t.under = nil
-	t.under = &under{l, t.get(l.Record, true)}
+	t.under = &under{l, t.get(l.Record, loose)}
 }
 
 // OldValue returns what a history stores for a value, nil if there was none.
@@ -134,17 +134,17 @@ func failed[T any](err error) *future[T] {
 }
 
 // layered reads a key that layers cover.
-func (t *transaction) layered(suffix []byte, sums, snapshot bool) FutureByteSlice {
+func (t *transaction) layered(suffix []byte, sums bool, how manner) FutureByteSlice {
 	below, err := t.below()
 	if err != nil {
 		return failed[[]byte](err)
 	}
 	if below == nil {
-		return t.read(join(t.under.Own, suffix), snapshot)
+		return t.read(join(t.under.Own, suffix), how)
 	}
-	reads := []FutureByteSlice{t.read(join(t.under.Own, suffix), snapshot), t.read(join(t.under.Gone, suffix), true)}
+	reads := []FutureByteSlice{t.read(join(t.under.Own, suffix), how), t.read(join(t.under.Gone, suffix), max(how, loose))}
 	for _, p := range below {
-		reads = append(reads, t.read(join(p, suffix), true))
+		reads = append(reads, t.read(join(p, suffix), max(how, loose)))
 	}
 	return computed(func() ([]byte, error) {
 		values := make([][]byte, len(reads))
@@ -211,7 +211,7 @@ func (t *transaction) noteClear(key Key) {
 type source struct {
 	prefix     int
 	begin, end Key
-	snapshot   bool
+	how        manner
 	iteration  int
 	next       *future[part]
 	kvs        []KeyValue
@@ -232,7 +232,7 @@ type merged struct {
 }
 
 // merge starts to read a range that layers cover, or returns nil for others.
-func (t *transaction) merge(begin, end Key, o RangeOptions, snapshot bool) *merged {
+func (t *transaction) merge(begin, end Key, o RangeOptions, how manner) *merged {
 	from, sums, covered := t.suffix(begin)
 	if !covered {
 		return nil
@@ -251,7 +251,10 @@ func (t *transaction) merge(begin, end Key, o RangeOptions, snapshot bool) *merg
 		return nil
 	}
 	for i, p := range append([][]byte{m.own, t.under.Gone}, below...) {
-		s := &source{prefix: len(p), begin: join(p, from), end: join(p, to), snapshot: snapshot || i > 0}
+		s := &source{prefix: len(p), begin: join(p, from), end: join(p, to), how: how}
+		if i > 0 {
+			s.how = max(how, loose)
+		}
 		m.sources = append(m.sources, s)
 		m.ask(s)
 	}
@@ -261,7 +264,7 @@ func (t *transaction) merge(begin, end Key, o RangeOptions, snapshot bool) *merg
 
 func (m *merged) ask(s *source) {
 	s.iteration++
-	s.next = m.t.request(s.begin, s.end, m.options, s.snapshot, s.iteration)
+	s.next = m.t.request(s.begin, s.end, m.options, s.how, s.iteration)
 }
 
 // first returns the next key of a source, nil if there is none.
@@ -378,7 +381,7 @@ func (t Transaction) Adopt(r KeyRange, size int) (next Key, copied int, err erro
 	begin, end := r.Begin.FDBKey(), r.End.FDBKey()
 	_, sums, _ := t.suffix(begin)
 	// Only the keys that get copied may cause a conflict, see below.
-	m := t.merge(begin, end, RangeOptions{Mode: StreamingModeWantAll}, true)
+	m := t.merge(begin, end, RangeOptions{Mode: StreamingModeWantAll}, loose)
 	if m == nil {
 		return nil, 0, nil
 	}
@@ -448,5 +451,5 @@ func (t *transaction) quietly(do func(*C.FDBTransaction)) {
 // SetBatchPriority has the transaction wait when the cluster is busy. It is to be
 // called before the first read and again after OnError.
 func (t Transaction) SetBatchPriority() {
-	t.change(func(p *C.FDBTransaction) { C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_PRIORITY_BATCH, nil, 0) })
+	t.prepare(func(p *C.FDBTransaction) { C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_PRIORITY_BATCH, nil, 0) })
 }

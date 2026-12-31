@@ -78,7 +78,7 @@ func (s *Session) Kill(all bool) {
 	if all {
 		s.killed.Store(true)
 		s.interrupt.Load().stop(reason)
-		if s.Hangup != nil && s.activity.Load() == nil {
+		if s.Hangup != nil && (s.activity.Load() == nil || s.sending.Load()) {
 			s.Hangup()
 		}
 	} else if s.activity.Load() != nil {
@@ -123,6 +123,9 @@ func (s *Session) limited(isSelect bool) (cancel func()) {
 
 var errTimeUp = mysql.NewError(3024, "Query execution was interrupted, maximum statement execution time exceeded")
 
+// erNoMemory is ER_CAPACITY_EXCEEDED.
+const erNoMemory = 3170
+
 // memoryStep is after how much new data a statement looks at the heap.
 const memoryStep = 32 << 20
 
@@ -142,7 +145,7 @@ func (x *execution) grow(n int) error {
 	if heapSize() < limit {
 		return nil
 	}
-	return mysql.NewError(3170, "Memory capacity of "+itoa(int(limit))+" bytes for 'the server' exceeded. The statement needs too much of it.")
+	return mysql.NewError(erNoMemory, "Memory capacity of "+itoa(int(limit))+" bytes for 'the server' exceeded. The statement needs too much of it.")
 }
 
 func heapSize() int64 {
@@ -295,6 +298,8 @@ func (s *Session) processes(full bool) (rows []store.Row) {
 			command, state, seconds = "Query", "executing", int(time.Since(a.since).Seconds())
 			if o.work.Waiting.Load() != 0 {
 				state = "Waiting for row lock"
+			} else if o.sending.Load() {
+				state = "Sending to client"
 			}
 			q := withoutPasswords(a.query)
 			if r := []rune(q); !full && len(r) > 100 {

@@ -103,6 +103,11 @@ type Session struct {
 	modesFor map[string]*modes
 	binary   bool // the client wants results in the binary format
 	more     func(*mysql.Result) error
+	direct   bool // the result of the next statement goes to the client as it is
+	sent     bool // some of its rows have
+	// Cursor tells that the client wants to fetch the result of a prepared statement later.
+	Cursor  bool
+	sending atomic.Bool // rows, see delivery
 
 	prepared map[*stmt.PreparedStmt]*statement
 	named    map[string]*statement // of PREPARE
@@ -255,7 +260,7 @@ func (s *Session) Attach(c *server.Conn) {
 func (s *Session) Renew() *Session {
 	s.Close()
 	n := NewSession(s.db, s.global)
-	n.Hangup, n.Gone, n.schema, n.port, n.tls = s.Hangup, s.Gone, s.schema, s.port, s.tls
+	n.Hangup, n.Gone, n.Cursor, n.schema, n.port, n.tls = s.Hangup, s.Gone, s.Cursor, s.schema, s.port, s.tls
 	n.SignIn(s.login)
 	n.Attach(s.conn)
 	return n
@@ -266,7 +271,7 @@ func (s *Session) Renew() *Session {
 func (s *Session) Move(db *store.DB, global *Settings) *Session {
 	s.Close()
 	n := NewSession(db, global)
-	n.Hangup, n.Gone, n.port, n.tls, n.conn = s.Hangup, s.Gone, s.port, s.tls, s.conn
+	n.Hangup, n.Gone, n.Cursor, n.port, n.tls, n.conn = s.Hangup, s.Gone, s.Cursor, s.port, s.tls, s.conn
 	return n
 }
 
@@ -620,6 +625,8 @@ var noTables = &store.Catalog{}
 // retried when it conflicts with others.
 func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Result, error) {
 	var ids autoIDs
+	direct := s.direct
+	s.direct, s.sent = false, false
 	if s.inner != nil && st.tables {
 		return s.innerDML(st, args, binary)
 	}
@@ -629,7 +636,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return nil, err
 		}
 		x := s.execution(nil, args)
-		x.into, x.export, x.changing = st.into, st.out, s.assigning
+		x.into, x.export, x.changing, x.direct = st.into, st.out, s.assigning, direct
 		res, _, err := p.run(x, &ids, binary)
 		if err == nil {
 			s.foundRows = x.found
@@ -657,7 +664,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 				return nil, toMySQL(err)
 			}
 		}
-		res, err := s.runDML(s.txn, st, args, &ids, binary)
+		res, err := s.runDML(s.txn, st, args, &ids, binary, direct)
 		var fe fdb.Error
 		if errors.As(err, &fe) {
 			s.endTxn(false) // the FoundationDB transaction is unusable now
@@ -678,7 +685,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 	s.canQueue = !st.changes()
 	defer s.endTurn()
 	for try := 1; ; try++ {
-		res, err := s.runDML(tx, st, args, &ids, binary)
+		res, err := s.runDML(tx, st, args, &ids, binary, direct)
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -699,7 +706,7 @@ func (s *Session) dml(st *statement, args []store.Value, binary bool) (*mysql.Re
 			err = fdb.Error{Code: store.ErrNotCommitted}
 		}
 		var fe fdb.Error
-		if err == nil || !errors.As(err, &fe) || !retryable(fe) || try == maxStatementRetries ||
+		if err == nil || direct && s.sent || !errors.As(err, &fe) || !retryable(fe) || try == maxStatementRetries ||
 			// A statement too slow for the 5 second limit will not get faster.
 			fe.Code == store.ErrTransactionTooOld && (try >= 3 || s.loading != nil || errors.Is(err, store.ErrHistoryLost)) {
 			return s.finish(res, &ids, err)
@@ -750,7 +757,7 @@ func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
 // runDML runs a statement in tx. It starts with the catalog of earlier
 // statements, whose check arrives along with the first data that is read, and
 // starts over in the rare case that a DDL statement has changed the catalog.
-func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary bool) (*mysql.Result, error) {
+func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *autoIDs, binary, direct bool) (*mysql.Result, error) {
 	seconds, err := s.number("innodb_lock_wait_timeout")
 	if err != nil {
 		return nil, err
@@ -789,19 +796,20 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if err == nil {
 			tx.Assume(c.Shared())
 			x := s.execution(tx, args)
-			x.export = st.out
+			x.export, x.direct, x.catalog = st.out, direct && !st.serial, c.Shared()
 			x.into, x.serial, x.uses, x.changing = st.into, st.serial, st.uses, st.changes()
 			if res, writes, err = p.run(x, ids, binary); writes == nil && err == nil {
 				s.foundRows = x.found
 			}
 		}
-		if s.txn != nil && !confirmed && s.doubtful(st, res, err) {
+		sent := direct && s.sent // it cannot start over, and settled has found no reason to
+		if s.txn != nil && !confirmed && !sent && s.doubtful(st, res, err) {
 			confirmed = true
 			if e := tx.Confirm(); e != nil {
 				err = e
 			}
 		}
-		if errors.Is(err, store.ErrStale) {
+		if !sent && errors.Is(err, store.ErrStale) {
 			if err = tx.RollbackTo(mark); err == nil {
 				err = tx.Refresh()
 			}
@@ -814,7 +822,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 		if checkErr != nil {
 			return nil, checkErr
 		}
-		if current.Shared() != c.Shared() {
+		if !sent && current.Shared() != c.Shared() {
 			c = s.temps.View(current)
 			tx.ForgetReads()
 			if err := tx.RollbackTo(mark); err != nil {
@@ -858,7 +866,7 @@ func (s *Session) doubtful(st *statement, res *mysql.Result, err error) bool {
 		return res.AffectedRows == 0
 	}
 	q, isSelect := st.node.(*ast.SelectStmt)
-	return res.Resultset != nil && len(res.RowDatas) == 0 || isSelect && q.LockInfo != nil &&
+	return res.Resultset != nil && rowsOf(res) == 0 || isSelect && q.LockInfo != nil &&
 		(q.LockInfo.LockType == ast.SelectLockForShare || q.LockInfo.LockType == ast.SelectLockForShareNoWait)
 }
 
@@ -961,6 +969,7 @@ func (s *Session) HandleQuery(query string) (*mysql.Result, error) {
 		s.observed(begin, s.global.shapes.find(schema, query, s.modes.parser), nil, query, nil, err)
 		return nil, err
 	}
+	s.direct = s.deliverable(st, false)
 	res, err := s.execute(st, nil, false)
 	s.observed(begin, s.global.shapes.find(schema, query, s.modes.parser), st.node, query, res, err)
 	return res, err
@@ -1066,6 +1075,7 @@ func (s *Session) HandleStmtExecute(context any, _ string, params []any) (*mysql
 		args[i] = v
 	}
 	s.count(countExecute)
+	s.direct = s.deliverable(st, true)
 	res, err := s.execute(st, args, true)
 	if st.shape == nil || st.shape.gone.Load() {
 		st.shape = s.global.shapes.find(st.schema, st.node.Text(), s.modes.parser)

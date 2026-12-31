@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Transaction is a transaction. Several goroutines may use it. It ends with
@@ -31,10 +32,19 @@ type Transaction struct{ *transaction }
 
 type transaction struct {
 	*core
+	db        Database
 	forgotten runtime.Cleanup
 	under     *under // nil without layers
 	past      *Past  // nil if the transaction ends after five seconds
 	over      []*Over
+
+	// See reader.
+	side      sync.Mutex
+	versioned bool  // the version is known, or will be before anything else is
+	version   int64 // 0 if it was not needed yet
+	apart     *transaction
+	retired   []*transaction
+	shared    *shared // only of those that read for another one
 }
 
 // core is what the C library has. Its results do not refer to the transaction, or
@@ -43,6 +53,9 @@ type core struct {
 	mu    sync.Mutex
 	ptr   *C.FDBTransaction // nil after Cancel
 	first *pending
+	// changed tells whether something was written.
+	changed bool
+	held    int64 // bytes read
 }
 
 // CreateTransaction begins a transaction.
@@ -51,7 +64,7 @@ func (d Database) CreateTransaction() (Transaction, error) {
 	if err := check(C.fdb_database_create_transaction(d.ptr, &c.ptr)); err != nil {
 		return Transaction{}, err
 	}
-	t := &transaction{core: c}
+	t := &transaction{core: c, db: d}
 	t.forgotten = runtime.AddCleanup(t, (*core).end, c)
 	return Transaction{t}, nil
 }
@@ -64,6 +77,7 @@ func (t Transaction) Exists() bool { return t.transaction != nil }
 func (t Transaction) Cancel() {
 	t.forgotten.Stop()
 	t.end()
+	t.drop()
 	if t.past != nil {
 		t.past.end()
 	}
@@ -118,11 +132,21 @@ func ask[T any](t *transaction, take func(*C.FDBFuture) (T, error), start func(*
 	return &future[T]{of: t, pending: p, take: take}
 }
 
-// change does something that has no result.
+// prepare does something that has no result.
+func (t *transaction) prepare(do func(*C.FDBTransaction)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ptr != nil {
+		do(t.ptr)
+	}
+}
+
+// change writes something.
 func (t *transaction) change(do func(*C.FDBTransaction)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.ptr != nil {
+		t.changed = true
 		do(t.ptr)
 	}
 }
@@ -134,31 +158,31 @@ func flag(b bool) C.fdb_bool_t {
 	return 0
 }
 
-func (t *transaction) get(key Key, snapshot bool) FutureByteSlice {
+func (t *transaction) get(key Key, how manner) FutureByteSlice {
 	if suffix, sums, covered := t.suffix(key); covered {
-		return t.layered(suffix, sums, snapshot)
+		return t.layered(suffix, sums, how)
 	}
 	if _, at := t.overOf(key); at != nil {
-		return t.getOver(key, at, snapshot)
+		return t.getOver(key, at, how)
 	}
-	return t.single(key, snapshot)
+	return t.single(key, how)
 }
 
-func (t *transaction) single(key Key, snapshot bool) FutureByteSlice {
+func (t *transaction) single(key Key, how manner) FutureByteSlice {
 	if t.past != nil {
-		return t.past.get(t, key, snapshot)
+		return t.past.get(t, key, how)
 	}
-	return t.read(key, snapshot)
+	return t.read(key, how)
 }
 
-func (t *transaction) read(key Key, snapshot bool) FutureByteSlice {
-	return ask(t, takeValue, func(p *C.FDBTransaction) *C.FDBFuture {
-		return C.fdb_transaction_get(p, pointer(key), C.int(len(key)), flag(snapshot))
+func (t *transaction) read(key Key, how manner) FutureByteSlice {
+	return ask(t.reader(how, false), takeValue, func(p *C.FDBTransaction) *C.FDBFuture {
+		return C.fdb_transaction_get(p, pointer(key), C.int(len(key)), flag(how != strict))
 	})
 }
 
 // Get reads the value of a key.
-func (t Transaction) Get(key KeyConvertible) FutureByteSlice { return t.get(key.FDBKey(), false) }
+func (t Transaction) Get(key KeyConvertible) FutureByteSlice { return t.get(key.FDBKey(), strict) }
 
 // GetReadVersion returns the version that the transaction reads.
 func (t Transaction) GetReadVersion() FutureInt64 {
@@ -174,7 +198,8 @@ func (t *transaction) readVersion() FutureInt64 {
 
 // SetReadVersion has it read a version that is known already.
 func (t Transaction) SetReadVersion(version int64) {
-	t.change(func(p *C.FDBTransaction) { C.fdb_transaction_set_read_version(p, C.int64_t(version)) })
+	t.versioned, t.version = true, version
+	t.prepare(func(p *C.FDBTransaction) { C.fdb_transaction_set_read_version(p, C.int64_t(version)) })
 }
 
 // Commit makes the changes permanent.
@@ -197,6 +222,7 @@ func (t Transaction) GetCommittedVersion() (int64, error) {
 // OnError waits as long as FoundationDB advises and starts the transaction over. It
 // fails with err if that is not worth a retry.
 func (t Transaction) OnError(err Error) FutureNil {
+	t.drop()
 	return FutureNil{ask(t.transaction, takeNothing, func(p *C.FDBTransaction) *C.FDBFuture {
 		return C.fdb_transaction_on_error(p, C.fdb_error_t(err.Code))
 	})}
@@ -336,13 +362,138 @@ func (t Transaction) AddWriteConflictKey(key KeyConvertible) error {
 func after(k Key) Key { return append(slices.Clip(k), 0) }
 
 // Snapshot reads without conflicts with others who change what was read.
-type Snapshot struct{ *transaction }
+type Snapshot struct {
+	*transaction
+	how manner
+}
+
+// manner is how a transaction reads.
+type manner uint8
+
+const (
+	strict manner = iota // with conflicts
+	loose                // without them
+	once                 // and without keeping what was read
+)
+
+// Once returns a view for reads of what the transaction will hardly read again. The C
+// library keeps all else that a transaction reads in memory until it ends.
+func (s Snapshot) Once() Snapshot { return Snapshot{s.transaction, once} }
+
+// The C library has all answers that a transaction got in memory until the transaction ends,
+// and copies most of them on top of that. So large reads go to other transactions with the
+// same version, one after the other.
+const mostHeld = 4 << 20 // bytes read by each of them
+
+// MostKept is how many bytes a transaction reads itself, from where it gets them faster if
+// it reads them again. It is to be set before anything else happens.
+var MostKept int64 = 64 << 20
+
+// reader returns the transaction to ask for a read, which has to follow. Another one needs
+// the version, and the first read of a transaction is not to wait for that; further tells
+// that a read is the continuation of one.
+func (t *transaction) reader(how manner, further bool) *transaction {
+	if how == strict || t.shared != nil {
+		return t
+	}
+	t.mu.Lock()
+	stay := t.changed || t.ptr == nil || how != once && t.held < MostKept
+	t.mu.Unlock()
+	if stay {
+		return t
+	}
+	t.side.Lock()
+	defer t.side.Unlock()
+	if !t.versioned && !further && how == once && t.apart == nil {
+		return t
+	}
+	if a := t.apart; a != nil && a.shared.retire(a.core, false) {
+		t.retired = append(slices.DeleteFunc(t.retired, func(r *transaction) bool { return r.ended() }), a)
+		t.apart = nil
+	}
+	if t.apart == nil {
+		if t.version == 0 {
+			v, err := t.readVersion().Get()
+			if err != nil {
+				return t // which tells what is wrong
+			}
+			t.version = v
+		}
+		a, err := t.db.CreateTransaction()
+		if err != nil {
+			return t
+		}
+		a.shared = &shared{}
+		a.prepare(func(p *C.FDBTransaction) {
+			C.fdb_transaction_set_option(p, C.FDB_TR_OPTION_READ_YOUR_WRITES_DISABLE, nil, 0)
+		})
+		a.SetReadVersion(t.version)
+		t.apart = a.transaction
+	}
+	t.apart.shared.asked.Add(1)
+	return t.apart
+}
+
+// shared is about a transaction that only reads for another one.
+type shared struct {
+	asked   atomic.Int64 // reads that nobody has looked at
+	retired atomic.Bool  // there will not be more
+	once    sync.Once
+}
+
+// retire tells whether the transaction has read enough, or has it end anyway.
+func (s *shared) retire(c *core, anyway bool) bool {
+	if !anyway && c.size() < mostHeld {
+		return false
+	}
+	s.retired.Store(true)
+	if s.asked.Load() == 0 {
+		s.once.Do(c.end)
+	}
+	return true
+}
+
+// size returns how many bytes the transaction has read.
+func (c *core) size() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.held
+}
+
+func (c *core) ended() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ptr == nil
+}
+
+// looked is called when somebody has an answer.
+func (t *transaction) looked(size int) {
+	t.mu.Lock()
+	t.held += int64(size)
+	t.mu.Unlock()
+	if s := t.shared; s != nil && s.asked.Add(-1) == 0 && s.retired.Load() {
+		s.once.Do(t.end)
+	}
+}
+
+// drop ends the transactions for large reads.
+func (t *transaction) drop() {
+	t.side.Lock()
+	defer t.side.Unlock()
+	if t.apart != nil {
+		t.retired = append(t.retired, t.apart)
+	}
+	for _, r := range t.retired {
+		Transaction{r}.Cancel()
+	}
+	t.apart, t.retired, t.version, t.versioned = nil, nil, 0, false
+}
 
 // Snapshot returns a view for such reads.
-func (t Transaction) Snapshot() Snapshot { return Snapshot{t.transaction} }
+func (t Transaction) Snapshot() Snapshot { return Snapshot{t.transaction, loose} }
 
 // Get reads the value of a key.
-func (s Snapshot) Get(key KeyConvertible) FutureByteSlice { return s.get(key.FDBKey(), true) }
+func (s Snapshot) Get(key KeyConvertible) FutureByteSlice { return s.get(key.FDBKey(), s.how) }
 
 // GetEstimatedRangeSizeBytes estimates how much there is in a range.
 func (s Snapshot) GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64 {

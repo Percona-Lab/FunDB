@@ -635,6 +635,7 @@ func (p *selectPlan) exportRows(x *execution) (*mysql.Result, *store.Batch, erro
 		return nil, nil, err
 	}
 	x.stream = true
+	defer x.streaming()()
 	change := e.typed(p)
 	err := p.block.run(x, nil, func(_ *env, vals []store.Value) error {
 		if change != nil {

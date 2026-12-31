@@ -99,7 +99,9 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 		}
 	}
 	if x.stream && r.env.outer == nil && r.streams() {
-		return r.stream()
+		if pieces, ok, err := r.stream(); ok || err != nil {
+			return pieces, ok, err
+		}
 	}
 	if err := x.session.queue(r.wall(cost, scanSpeedup)); err != nil {
 		return nil, false, err
@@ -171,8 +173,9 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 }
 
 // largestStreamPiece is about how many bytes of the first table a piece reads if the rows
-// do not stay in memory, unless there would be too many pieces. With little memory it is
-// less: rows take about 8 times as much there, and those of all workers get an eighth of it.
+// do not stay in memory. With little memory it is less: rows take about 8 times as much
+// there, and those of all workers of all such statements get an eighth of it. The table is
+// divided into mostStreamPieces at a time.
 const (
 	largestStreamPiece = 1 << 20
 	mostStreamPieces   = 20_000
@@ -181,14 +184,9 @@ const (
 func (x *execution) streamPiece() int64 {
 	size := int64(largestStreamPiece)
 	if m := x.session.global.Memory; m > 0 {
-		size = min(size, max(m/int64(64*workers()), 1<<16))
+		size = min(size, max(m/int64(64*workers())/max(x.session.global.streams.Load(), 1), 1<<16))
 	}
 	return size
-}
-
-// streams tells whether rows can be passed on in the order in which they are found.
-func (r *running) streams() bool {
-	return !r.grouped && r.windows == nil && !r.distinct && (r.orderBy == nil || r.sorted) && r.sources[r.order[0]].table != nil
 }
 
 // stream cuts the work into many small pieces, so that those under way are a small part of
@@ -203,7 +201,7 @@ func (r *running) stream() (pieces []piece, ok bool, err error) {
 	if err != nil || points != nil || len(ranges) != 1 || r.orderBy != nil && !full {
 		return nil, false, err
 	}
-	if ranges, err = r.env.tx.SplitRange(ranges[0], r.env.streamPiece(), mostStreamPieces); err != nil || len(ranges) < 2 {
+	if ranges, r.rest, err = r.env.tx.SplitRange(ranges[0], r.env.streamPiece(), mostStreamPieces); err != nil || len(ranges) < 2 {
 		return nil, false, err
 	}
 	if r.readers, err = r.env.tx.Readers(workers()); err != nil {
@@ -218,6 +216,21 @@ func (r *running) stream() (pieces []piece, ok bool, err error) {
 		pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
 	}
 	return pieces, true, nil
+}
+
+// goOn returns the pieces of the next part of what stream has begun, nil at the end.
+func (r *running) goOn() (pieces []piece, err error) {
+	for len(r.rest) > 0 && len(pieces) == 0 {
+		ranges, more, err := r.env.tx.SplitRange(r.rest[0], r.env.streamPiece(), mostStreamPieces)
+		if err != nil {
+			return nil, err
+		}
+		r.rest = append(more, r.rest[1:]...)
+		for _, one := range ranges {
+			pieces = append(pieces, piece{ranges: []fdb.KeyRange{one}})
+		}
+	}
+	return pieces, nil
 }
 
 // parts divides what a path reads into at most n parts.
@@ -369,7 +382,7 @@ func (r *running) rowsAtOnce(pieces []piece, out *sink) error {
 	return each(r.env.execution, len(pieces), r.stopped, func(i int) ([]keptRow, error) {
 		c := r.fork(&pieces[i], i)
 		mine := &sink{running: c}
-		stream, held := c.env.stream, 0
+		stream, held := c.env.stream && c.windows == nil, 0
 		sorted := func() []keptRow {
 			slices.SortStableFunc(mine.kept, func(a, b keptRow) int { return bytes.Compare(a.key, b.key) })
 			mine.kept = mine.kept[:min(len(mine.kept), most)]

@@ -495,6 +495,14 @@ func (src *source) reader(by *running, p *path, ranges []fdb.KeyRange, points []
 	if !by.locking {
 		r.opts.Columns = p.columnsUsed
 	}
+	if by.env.outer == nil {
+		n := slices.Index(by.sources, src)
+		o := (*onceRows)(nil)
+		if by.once != nil && n >= 0 {
+			o = by.once[n]
+		}
+		r.opts.Once = n == by.order[0] || o != nil && o.path == p
+	}
 	return r
 }
 

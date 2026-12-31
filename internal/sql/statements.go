@@ -337,7 +337,7 @@ func (s *Session) observed(begin time.Time, of *shape, node ast.StmtNode, query 
 	}
 	if res != nil {
 		if res.Resultset != nil && len(res.Fields) > 0 {
-			x.sent = int64(len(res.RowDatas))
+			x.sent = rowsOf(res)
 		} else {
 			x.affected = int64(res.AffectedRows)
 		}

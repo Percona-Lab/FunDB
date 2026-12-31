@@ -34,8 +34,9 @@ type running struct {
 	// For work on several cores, see split:
 	spread  bool // hash tables are filled by several workers
 	readers []*store.Txn
-	tx      *store.Txn // where this worker reads
-	piece   *piece     // what it works on
+	rest    []fdb.KeyRange // of the first source, for later pieces
+	tx      *store.Txn     // where this worker reads
+	piece   *piece         // what it works on
 	stopped *atomic.Bool
 }
 
@@ -125,7 +126,11 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		var pieces []piece
 		var several bool
 		if pieces, several, err = r.split(); err == nil && several {
-			err = r.rowsAtOnce(pieces, out)
+			for err == nil && len(pieces) > 0 {
+				if err = r.rowsAtOnce(pieces, out); err == nil {
+					pieces, err = r.goOn()
+				}
+			}
 		} else if err == nil {
 			err = r.scan(out.add)
 		}

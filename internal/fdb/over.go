@@ -52,8 +52,8 @@ func (t *transaction) wipe(key Key) {
 	}
 }
 
-func (t *transaction) getOver(key, at Key, snapshot bool) FutureByteSlice {
-	above, base := t.single(at, snapshot), t.single(key, snapshot)
+func (t *transaction) getOver(key, at Key, how manner) FutureByteSlice {
+	above, base := t.single(at, how), t.single(key, how)
 	return computed(func() ([]byte, error) {
 		if v, err := above.Get(); err != nil || v != nil {
 			return oldValue(v), err
@@ -95,7 +95,7 @@ func (s *overSource) peek() (*KeyValue, error) {
 			s.ended = true
 			break
 		}
-		s.r = s.r.t.plainRange(s.r.begin, s.r.end, s.r.options, s.r.snapshot)
+		s.r = s.r.t.plainRange(s.r.begin, s.r.end, s.r.options, s.r.how)
 		s.it = nil
 	}
 	return s.kv, nil
@@ -111,7 +111,7 @@ type overMerge struct {
 	err         error
 }
 
-func (t *transaction) mergeOver(begin, end Key, options RangeOptions, snapshot bool) *overMerge {
+func (t *transaction) mergeOver(begin, end Key, options RangeOptions, how manner) *overMerge {
 	o, from := t.overOf(begin)
 	if o == nil || bytes.Compare(begin, end) >= 0 {
 		return nil
@@ -121,8 +121,8 @@ func (t *transaction) mergeOver(begin, end Key, options RangeOptions, snapshot b
 	if m.left == 0 {
 		m.left = -1
 	}
-	m.above = &overSource{r: t.plainRange(from, to, options, snapshot), limit: options.Limit}
-	m.base = &overSource{r: t.plainRange(begin, end, options, snapshot), limit: options.Limit}
+	m.above = &overSource{r: t.plainRange(from, to, options, how), limit: options.Limit}
+	m.base = &overSource{r: t.plainRange(begin, end, options, how), limit: options.Limit}
 	return m
 }
 

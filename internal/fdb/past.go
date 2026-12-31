@@ -33,6 +33,7 @@ type Past struct {
 	asked   sync.Once
 	from    int64 // the version, once known
 	stage   *stage
+	older   *stage            // the one before, from which somebody may still read
 	writes  map[string][]byte // by the transaction, nil: removed
 	sorted  []string          // their keys, nil if not up to date
 	over    bool
@@ -163,6 +164,12 @@ func gone(err error) bool {
 	return ok && (e.Code == errTooOld || e.Code == errTimedOut)
 }
 
+// passed tells whether an error means that a stage is over.
+func passed(err error) bool {
+	e, ok := err.(Error)
+	return gone(err) || ok && e.Code == errCancelled
+}
+
 // note keeps a write of the transaction, to see it later.
 func (p *Past) note(k Key, v []byte) {
 	p.mu.Lock()
@@ -178,10 +185,12 @@ func (p *Past) end() {
 	p.mu.Lock()
 	over := p.over
 	p.over = true
-	if p.stage != nil {
-		p.stage.Cancel()
-		p.stage = nil
+	for _, s := range []*stage{p.stage, p.older} {
+		if s != nil {
+			s.Cancel()
+		}
 	}
+	p.stage, p.older = nil, nil
 	p.mu.Unlock()
 	if !over && p.Closed != nil {
 		p.Closed(p)
@@ -215,7 +224,10 @@ func (p *Past) now(bad *stage) (*stage, error) {
 	for try := 0; ; try++ {
 		s, err := p.begin()
 		if err == nil {
-			p.stage = s // others may still read from the one before
+			if p.older != nil {
+				p.older.Cancel()
+			}
+			p.older, p.stage = p.stage, s
 			return s, nil
 		}
 		if !gone(err) || try == 3 {
@@ -229,6 +241,7 @@ func (p *Past) begin() (*stage, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.versioned = true // it is known below
 	begun := time.Now()
 	var has func([]byte) error
 	v, err := t.GetReadVersion().Get()
@@ -261,7 +274,7 @@ type read struct {
 	base    FutureByteSlice
 }
 
-func (p *Past) ask(key Key, bad *stage) (*read, error) {
+func (p *Past) ask(key Key, how manner, bad *stage) (*read, error) {
 	s, err := p.now(bad)
 	if err != nil {
 		return nil, err
@@ -277,10 +290,10 @@ func (p *Past) ask(key Key, bad *stage) (*read, error) {
 		}
 		for n := p.first(); n <= s.last; n++ {
 			begin, end := pastRange(p.History(n), suffix, p.from)
-			r.history = append(r.history, s.request(begin, end, RangeOptions{Limit: 1, Mode: StreamingModeExact}, true, 1))
+			r.history = append(r.history, s.request(begin, end, RangeOptions{Limit: 1, Mode: StreamingModeExact}, max(how, loose), 1))
 		}
 	}
-	r.base = s.read(key, true)
+	r.base = s.read(key, max(how, loose))
 	return r, nil
 }
 
@@ -299,12 +312,12 @@ func (r *read) get() ([]byte, error) {
 
 // get reads a key for t. The answer comes from FoundationDB's memory of the version, if
 // it is not too late for that.
-func (p *Past) get(t *transaction, key Key, snapshot bool) FutureByteSlice {
+func (p *Past) get(t *transaction, key Key, how manner) FutureByteSlice {
 	var direct FutureByteSlice
 	var old *read
 	var err error
 	if !p.turned() {
-		direct = t.read(key, snapshot)
+		direct = t.read(key, how)
 	} else {
 		p.mu.Lock()
 		v, own := p.writes[string(key)]
@@ -312,7 +325,7 @@ func (p *Past) get(t *transaction, key Key, snapshot bool) FutureByteSlice {
 		if own {
 			return computed(func() ([]byte, error) { return v, nil })
 		}
-		old, err = p.ask(key, nil)
+		old, err = p.ask(key, how, nil)
 	}
 	return computed(func() ([]byte, error) {
 		if direct != nil {
@@ -326,14 +339,14 @@ func (p *Past) get(t *transaction, key Key, snapshot bool) FutureByteSlice {
 			if own {
 				return v, nil
 			}
-			old, err = p.ask(key, nil)
+			old, err = p.ask(key, how, nil)
 		}
 		for err == nil {
 			v, e := old.get()
-			if !gone(e) {
+			if !passed(e) {
 				return v, e
 			}
-			old, err = p.ask(key, old.stage)
+			old, err = p.ask(key, how, old.stage)
 		}
 		return nil, err
 	})
@@ -357,6 +370,7 @@ type pastSource struct {
 // pastMerge reads a range of the past.
 type pastMerge struct {
 	p          *Past
+	how        manner
 	stage      *stage
 	begin, end Key
 	covered    bool
@@ -369,9 +383,9 @@ type pastMerge struct {
 	err        error
 }
 
-func (p *Past) merge(begin, end Key, o RangeOptions) *pastMerge {
+func (p *Past) merge(begin, end Key, o RangeOptions, how manner) *pastMerge {
 	_, covered, err := p.covered(begin)
-	m := &pastMerge{p: p, begin: begin, end: end, covered: covered, options: o, left: o.Limit, err: err}
+	m := &pastMerge{p: p, how: max(how, loose), begin: begin, end: end, covered: covered, options: o, left: o.Limit, err: err}
 	if err != nil {
 		return m
 	}
@@ -442,7 +456,7 @@ func (m *pastMerge) first() error {
 }
 
 func (m *pastMerge) again(err error) error {
-	if gone(err) {
+	if passed(err) {
 		return m.start(m.stage)
 	}
 	return err
@@ -450,7 +464,7 @@ func (m *pastMerge) again(err error) error {
 
 func (m *pastMerge) ask(s *pastSource) {
 	s.iteration++
-	s.next = m.stage.request(s.begin, s.end, m.options, true, s.iteration)
+	s.next = m.stage.request(s.begin, s.end, m.options, m.how, s.iteration)
 }
 
 // entry returns the next one of a source without taking it, nil at the end.

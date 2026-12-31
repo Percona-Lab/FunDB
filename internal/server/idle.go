@@ -40,6 +40,14 @@ func (p *patient) wait() error {
 	return nil
 }
 
+// opensCursor tells whether the command that has begun to arrive executes a prepared
+// statement with a cursor, or may do so.
+func (p *patient) opensCursor() bool {
+	const kind, flags = 4, 9
+	b := p.early[p.at:p.end]
+	return len(b) <= kind || b[kind] == mysql.COM_STMT_EXECUTE && (len(b) <= flags || b[flags] != 0)
+}
+
 func (p *patient) Read(b []byte) (int, error) {
 	if p.at == p.end {
 		if len(b) >= len(p.early) {
@@ -77,6 +85,8 @@ type lean struct {
 	idle *packet.Conn // has no buffers, for the time between commands
 	// count is told how many bytes came and went.
 	count func(in, out int64)
+	// cursor is told before a command whether it is to leave its result for later.
+	cursor func(bool)
 }
 
 // newLean returns nil if the connection has to keep its buffers.
@@ -96,6 +106,7 @@ func (l *lean) handle() error {
 		l.conn.Close()
 		return err
 	}
+	l.cursor(l.wire.opensCursor())
 	b := buffers.Get().(*packet.Conn)
 	b.Conn, b.MaxAllowedPacket = l.wire, sql.MaxAllowedPacket
 	l.conn.Conn = b
