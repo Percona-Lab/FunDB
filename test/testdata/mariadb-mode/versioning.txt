@@ -246,10 +246,10 @@ error 1906
   id
 > select view_definition from information_schema.views where table_schema=database() order by table_name
   view_definition
-  "select `fundb_script`.`t`.`id` AS `id`,`fundb_script`.`t`.`a` AS `a`,`fundb_script`.`t`.`b` AS `b` from `fundb_script`.`t`"
-  "select `fundb_script`.`t`.`id` AS `id`,`fundb_script`.`t`.`a` AS `a` from `fundb_script`.`t` FOR SYSTEM_TIME ALL"
-  "select `x`.`id` AS `id` from `fundb_script`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP TIMESTAMP'2020-01-01 00:00:00' `x`"
-  "select `x`.`id` AS `id` from (`fundb_script`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP current_timestamp(6) `x` join `fundb_script`.`t` `y` on(`x`.`id` = `y`.`id`))"
+  "select `test`.`t`.`id` AS `id`,`test`.`t`.`a` AS `a`,`test`.`t`.`b` AS `b` from `test`.`t`"
+  "select `test`.`t`.`id` AS `id`,`test`.`t`.`a` AS `a` from `test`.`t` FOR SYSTEM_TIME ALL"
+  "select `x`.`id` AS `id` from `test`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP TIMESTAMP'2020-01-01 00:00:00' `x`"
+  "select `x`.`id` AS `id` from (`test`.`t` FOR SYSTEM_TIME AS OF TIMESTAMP current_timestamp(6) `x` join `test`.`t` `y` on(`x`.`id` = `y`.`id`))"
 > create or replace table n (id int)
 > create or replace view nv as select * from n
 > select * from nv for system_time all
@@ -417,6 +417,8 @@ error 4079
 error 4079
 > create procedure p1(x datetime(6)) begin select * from t for system_time as of x; select * from t for system_time all where id=1; end
 > call p1(now(6))
+  id | a
+  "1" | "1"
   id | a
   "1" | "1"
 > select * from t for system_time as of timestamp now(6)

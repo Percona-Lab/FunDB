@@ -1,0 +1,644 @@
+> SET sql_mode=ORACLE
+> CREATE PROCEDURE r1 AS BEGIN RAISE no_data_found; SELECT 'after'; END
+> CREATE PROCEDURE r2 AS a INT; BEGIN SELECT 1 INTO a FROM DUAL WHERE 1=0; SELECT 'after', a; END
+> CREATE PROCEDURE r3 AS e EXCEPTION; BEGIN RAISE e; SELECT 'after'; END
+> CREATE FUNCTION f1 (a INT, b VARCHAR2(20)) RETURN VARCHAR2(30) DETERMINISTIC IS c INT := 5; BEGIN RETURN a||b||c; END
+> CREATE FUNCTION f2 RETURN NUMBER AS BEGIN RETURN 1.5; END f2
+> CREATE PROCEDURE r4 AS BEGIN DELETE FROM nosuch; EXCEPTION WHEN OTHERS THEN SELECT SQLCODE, SQLERRM; END
+> CREATE PROCEDURE r5 AS a INT; BEGIN a:='x'; EXCEPTION WHEN OTHERS THEN SELECT SQLCODE, SQLERRM; END
+> CREATE PROCEDURE r6 AS TYPE t IS RECORD (a INT, b VARCHAR2(10)); r t; BEGIN r.a:=1; SELECT r.a; END
+> CREATE PROCEDURE r7 AS TYPE t IS TABLE OF INT INDEX BY INT; r t; BEGIN r(1):=7; SELECT r(1); END
+> CALL r1
+  after
+  "after"
+> CALL r2
+  after | a
+  "after" | NULL
+> CALL r3
+error 1644
+> SELECT f1(1,'x'), f2(), f2
+error 1054
+> CALL r4
+  SQLCODE | SQLERRM
+  "1146" | "Table 'test.nosuch' doesn't exist"
+> CALL r5
+  SQLCODE | SQLERRM
+  "1366" | "Incorrect integer value: 'x' for column ``.``.`a` at row 0"
+> CALL r6
+  r.a
+  "1"
+> CALL r7
+  r(1)
+  "7"
+> SHOW CREATE FUNCTION f1
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f1" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" FUNCTION \"f1\"(a INT, b VARCHAR2(20)) RETURN varchar(30) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci\n    DETERMINISTIC\nIS c INT := 5; BEGIN RETURN a||b||c; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE FUNCTION f2
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f2" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" FUNCTION \"f2\"() RETURN double\nAS BEGIN RETURN 1.5; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE PROCEDURE r3
+  Procedure | sql_mode | Create Procedure | character_set_client | collation_connection | Database Collation
+  "r3" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" PROCEDURE \"r3\"()\nAS e EXCEPTION; BEGIN RAISE e; SELECT 'after'; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> CREATE TABLE t (a DATE, b NUMBER, c NUMBER(5), d NUMBER(5,2), e VARCHAR2(10), f RAW(10), g CLOB, h BLOB, i VARCHAR(10), j mariadb_schema.date, k INTEGER, primary key(k), key(c))
+> SHOW CREATE TABLE t
+  Table | Create Table
+  "t" | "CREATE TABLE \"t\" (\n  \"a\" datetime DEFAULT NULL,\n  \"b\" double DEFAULT NULL,\n  \"c\" decimal(5,0) DEFAULT NULL,\n  \"d\" decimal(5,2) DEFAULT NULL,\n  \"e\" varchar(10) DEFAULT NULL,\n  \"f\" varbinary(10) DEFAULT NULL,\n  \"g\" longtext DEFAULT NULL,\n  \"h\" longblob DEFAULT NULL,\n  \"i\" varchar(10) DEFAULT NULL,\n  \"j\" mariadb_schema.date DEFAULT NULL,\n  \"k\" int(11) NOT NULL,\n  PRIMARY KEY (\"k\"),\n  KEY \"c\" (\"c\")\n)"
+> SET sql_mode=''
+> SHOW CREATE TABLE t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` datetime DEFAULT NULL,\n  `b` double DEFAULT NULL,\n  `c` decimal(5,0) DEFAULT NULL,\n  `d` decimal(5,2) DEFAULT NULL,\n  `e` varchar(10) DEFAULT NULL,\n  `f` varbinary(10) DEFAULT NULL,\n  `g` longtext DEFAULT NULL,\n  `h` longblob DEFAULT NULL,\n  `i` varchar(10) DEFAULT NULL,\n  `j` date DEFAULT NULL,\n  `k` int(11) NOT NULL,\n  PRIMARY KEY (`k`),\n  KEY `c` (`c`)\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> SHOW CREATE FUNCTION f1
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f1" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" FUNCTION \"f1\"(a INT, b VARCHAR2(20)) RETURN varchar(30) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci\n    DETERMINISTIC\nIS c INT := 5; BEGIN RETURN a||b||c; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE FUNCTION f2
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f2" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" FUNCTION \"f2\"() RETURN double\nAS BEGIN RETURN 1.5; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SELECT ROUTINE_NAME, DTD_IDENTIFIER, ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='devx'
+  ROUTINE_NAME | DTD_IDENTIFIER | ROUTINE_DEFINITION
+> SELECT * FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='devx'
+  SPECIFIC_CATALOG | SPECIFIC_SCHEMA | SPECIFIC_NAME | ORDINAL_POSITION | PARAMETER_MODE | PARAMETER_NAME | DATA_TYPE | CHARACTER_MAXIMUM_LENGTH | CHARACTER_OCTET_LENGTH | NUMERIC_PRECISION | NUMERIC_SCALE | DATETIME_PRECISION | CHARACTER_SET_NAME | COLLATION_NAME | DTD_IDENTIFIER | ROUTINE_TYPE | PARAMETER_DEFAULT
+> SET sql_mode=ORACLE
+> SELECT 'a'||NULL||'b', CONCAT('a',NULL), SUBSTR('abc',0,2), LENGTH(''), TRIM(' '), RPAD('a',0), LPAD('a',NULL), REPLACE('abc','b',NULL), LTRIM(''), DECODE(1,1,'a','b'), SUBSTRING('abc',0,2)
+  'a'||NULL||'b' | CONCAT('a',NULL) | SUBSTR('abc',0,2) | LENGTH('') | TRIM(' ') | RPAD('a',0) | LPAD('a',NULL) | REPLACE('abc','b',NULL) | LTRIM('') | DECODE(1,1,'a','b') | SUBSTRING('abc',0,2)
+  "ab" | "a" | "ab" | "0" | NULL | NULL | NULL | "ac" | NULL | "a" | "ab"
+> SHOW CREATE VIEW v
+error 1146
+> SELECT TO_DATE('2020-01-02','YYYY-MM-DD'), TO_NUMBER('1.5')
+  TO_DATE('2020-01-02','YYYY-MM-DD') | TO_NUMBER('1.5')
+  "2020-01-02 00:00:00" | "1.5"
+> SELECT * FROM (SELECT 1 FROM DUAL)
+  1
+  "1"
+> SELECT USER FROM DUAL
+error 1054
+> SELECT 1 MINUS SELECT 1
+  1
+> SET sql_mode=ORACLE
+> CREATE TABLE t (e VARCHAR2(10), k INT)
+error 1050
+> INSERT INTO t VALUES('b',1),('',2),(NULL,3)
+error 1136
+> SET sql_mode=''
+> SHOW CREATE VIEW v
+error 1146
+> SET sql_mode=ORACLE
+> SELECT ROWNUM, e FROM t
+  ROWNUM | e
+> SELECT ROWNUM, e FROM t WHERE ROWNUM<=2
+  ROWNUM | e
+> SELECT ROWNUM, k FROM t WHERE ROWNUM=2
+  ROWNUM | k
+> SELECT ROWNUM, k FROM t ORDER BY k DESC
+  ROWNUM | k
+> SELECT ROWNUM, k FROM t WHERE k>1 ORDER BY k DESC
+  ROWNUM | k
+> SELECT k FROM t WHERE k>1 AND ROWNUM<2 ORDER BY k DESC
+  k
+> UPDATE t SET k=ROWNUM+10
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> DELETE FROM t WHERE ROWNUM<2
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> DELETE t WHERE k=13
+error 1064
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> SELECT ROWNUM+1 FROM DUAL
+  ROWNUM+1
+  "2"
+> SELECT 1 FROM t WHERE ROWNUM=2 OR k=2
+  1
+> SELECT t.k, ROWNUM FROM t HAVING ROWNUM=1
+  k | ROWNUM
+> INSERT INTO t SELECT 'x',ROWNUM FROM t
+error 1136
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> SELECT MAX(ROWNUM) FROM t
+  MAX(ROWNUM)
+  NULL
+> SELECT ROWNUM()
+  ROWNUM()
+  "1"
+> SELECT t.ROWNUM FROM t
+error 1054
+> SELECT * FROM t a, t b WHERE a.k=b.k(+) AND b.e(+)='x'
+  a | b | c | d | e | f | g | h | i | j | k | a | b | c | d | e | f | g | h | i | j | k
+> SELECT 1 AS a FROM DUAL MINUS SELECT 1 FROM DUAL
+  a
+> SELECT 2 FROM DUAL MINUS SELECT 1 FROM DUAL
+  2
+  "2"
+> CREATE SEQUENCE s
+> SELECT s.nextval, s.nextval
+  s.nextval | s.nextval
+  "1" | "2"
+> SELECT s.nextval, s.currval
+  s.nextval | s.currval
+  "3" | "3"
+> SHOW CREATE SEQUENCE s
+  Table | Create Table
+  "s" | "CREATE SEQUENCE \"s\" start with 1 minvalue 1 maxvalue 9223372036854775806 increment by 1 cache 1000 nocycle"
+> INSERT INTO t VALUES ('s', s.nextval)
+error 1136
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> SELECT s.NEXTVAL AS x
+  x
+  "4"
+> SELECT CAST('1' AS NUMBER), CAST('ab' AS VARCHAR2(1)), CAST('ab' AS CLOB), CAST('2020-01-01 10:10:10' AS DATE), DATE '2020-01-01', DATE('2020-01-01 10:10:10'), CAST(1.567 AS NUMBER(3,1)),CAST('ab' AS RAW(1))
+error 1064
+> SELECT CONCAT('a', 'b' || NULL, 1), 1||2, 'a'||'b'='ab', NULL||NULL, ''||NULL, CONCAT(NULL,NULL), CONCAT_WS(',','a',NULL), CONCAT(NULL,'')
+  CONCAT('a', 'b' || NULL, 1) | 1||2 | 'a'||'b'='ab' | NULL||NULL | ''||NULL | CONCAT(NULL,NULL) | CONCAT_WS(',','a',NULL) | CONCAT(NULL,'')
+  "ab1" | "12" | "1" | NULL | "" | NULL | "a" | ""
+> SELECT SUBSTR('abc',0), SUBSTR('abc',-2,1), SUBSTR('abc',4), SUBSTR('abc',1,0), LPAD('a',0),LPAD('',2,'x'), RPAD('a',2,''), TRIM('a' FROM 'a'), RTRIM(' '), REPLACE('abc',NULL,'x'), REPLACE('abc','b',''), REPLACE(NULL,'a','b'), REPLACE('abc','abc',''), REGEXP_REPLACE('abc','b',NULL), REGEXP_REPLACE('abc','b'), REGEXP_SUBSTR('abc','x'), LENGTH('é'), LENGTHB('é'), NVL('','x'), CHR(233), DECODE(NULL,NULL,1,2)
+error 1582
+> SELECT INSTR('abcabc','b',3), INITCAP('ab cd'), LISTAGG(k) FROM t
+error 1582
+> SELECT SQLCODE, SQLERRM
+error 1054
+> TRUNCATE TABLE t DROP STORAGE
+> SELECT UNIQUE k FROM t
+  k
+> SELECT "k", 'x' "q" FROM t
+  k | q
+> x:=1
+error 1193
+> max_sort_length:=1030
+> SELECT :a
+error 1064
+> SELECT * FROM (SELECT 1 AS a),(SELECT 2 AS b)
+  a | b
+  "1" | "2"
+> SHOW CREATE TABLE t2
+error 1146
+> SET sql_mode=''
+> SHOW CREATE TABLE t2
+error 1146
+> INSERT INTO t2(a) VALUES ('abc')
+error 1146
+> SELECT a,b,c FROM t2
+error 1146
+> SET sql_mode='ORACLE,EMPTY_STRING_IS_NULL'
+> SELECT '' IS NULL, ''||'a', @@sql_mode
+  '' IS NULL | ''||'a' | @@sql_mode
+  "1" | "a" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,EMPTY_STRING_IS_NULL,SIMULTANEOUS_ASSIGNMENT"
+> CREATE TABLE e (a VARCHAR2(10))
+> INSERT INTO e VALUES (''),(TRIM(' '))
+> SELECT * FROM e
+  a
+  NULL
+  NULL
+> SET sql_mode='EMPTY_STRING_IS_NULL'
+> SELECT ''
+  NULL
+  NULL
+> SELECT @@sql_mode
+  @@sql_mode
+  "EMPTY_STRING_IS_NULL"
+> SELECT CHAR_LENGTH(SUBSTR_ORACLE('abc',0)), CONCAT_OPERATOR_ORACLE('a',NULL), TRIM_ORACLE('a ')
+  CHAR_LENGTH(SUBSTR_ORACLE('abc',0)) | CONCAT_OPERATOR_ORACLE('a',NULL) | TRIM_ORACLE('a ')
+  "3" | "a" | "a"
+> SELECT oracle_schema.trim(LEADING 'a' FROM 'ab'), mariadb_schema.concat('a',NULL), oracle_schema.concat('a',NULL), mariadb_schema.trim(' '), oracle_schema.length('é'), oracle_schema.nvl(NULL,1)
+  oracle_schema.trim(LEADING 'a' FROM 'ab') | mariadb_schema.concat('a',NULL) | oracle_schema.concat('a',NULL) | mariadb_schema.trim(' ') | oracle_schema.length('é') | oracle_schema.nvl(NULL,1)
+  "b" | NULL | "a" | "" | "1" | "1"
+> SELECT oracle_schema.substr('abc' FROM 0 FOR 2)
+  oracle_schema.substr('abc' FROM 0 FOR 2)
+  "ab"
+> SELECT oracle_schema.lower('A'), mariadb_schema.sin(0), maxdb_schema.lower('A')
+  oracle_schema.lower('A') | mariadb_schema.sin(0) | maxdb_schema.lower('A')
+  "a" | "0" | "a"
+> CREATE TABLE d (a oracle_schema.date, b mariadb_schema.date, c mariadb_schema.varchar(10), d oracle_schema.raw(3))
+error 1064
+> SHOW CREATE TABLE d
+error 1146
+> SELECT a.x FROM (SELECT 1 x UNION SELECT 2) a WHERE ROWNUM() < 2
+  x
+  "1"
+> SELECT * FROM (SELECT 1)
+error 1064
+> CREATE PROCEDURE p() FOR r IN (SELECT 1 AS a UNION SELECT 2) DO SELECT r.a; END FOR
+> CALL p
+  r.a
+  "1"
+  r.a
+  "2"
+> CREATE TABLE t (a INT, b INT)
+error 1050
+> INSERT INTO t VALUES (1,2)
+error 1136
+> SET sql_mode='SIMULTANEOUS_ASSIGNMENT'
+> UPDATE t SET a=b, b=a
+> SELECT * FROM t
+  a | b | c | d | e | f | g | h | i | j | k
+> SELECT @@sql_mode
+  @@sql_mode
+  "SIMULTANEOUS_ASSIGNMENT"
+> INSERT INTO t VALUES (1,1)
+error 1136
+> UPDATE t SET a=5,a=6
+error 4140
+> SET sql_mode='NO_TABLE_OPTIONS'
+> SHOW CREATE TABLE t
+  Table | Create Table
+  "t" | "CREATE TABLE `t` (\n  `a` datetime DEFAULT NULL,\n  `b` double DEFAULT NULL,\n  `c` decimal(5,0) DEFAULT NULL,\n  `d` decimal(5,2) DEFAULT NULL,\n  `e` varchar(10) DEFAULT NULL,\n  `f` varbinary(10) DEFAULT NULL,\n  `g` longtext DEFAULT NULL,\n  `h` longblob DEFAULT NULL,\n  `i` varchar(10) DEFAULT NULL,\n  `j` date DEFAULT NULL,\n  `k` int(11) NOT NULL,\n  PRIMARY KEY (`k`),\n  KEY `c` (`c`)\n)"
+> SET sql_mode='ANSI_QUOTES'
+> SHOW CREATE TABLE t
+  Table | Create Table
+  "t" | "CREATE TABLE \"t\" (\n  \"a\" datetime DEFAULT NULL,\n  \"b\" double DEFAULT NULL,\n  \"c\" decimal(5,0) DEFAULT NULL,\n  \"d\" decimal(5,2) DEFAULT NULL,\n  \"e\" varchar(10) DEFAULT NULL,\n  \"f\" varbinary(10) DEFAULT NULL,\n  \"g\" longtext DEFAULT NULL,\n  \"h\" longblob DEFAULT NULL,\n  \"i\" varchar(10) DEFAULT NULL,\n  \"j\" date DEFAULT NULL,\n  \"k\" int(11) NOT NULL,\n  PRIMARY KEY (\"k\"),\n  KEY \"c\" (\"c\")\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> SHOW CREATE PROCEDURE p
+  Procedure | sql_mode | Create Procedure | character_set_client | collation_connection | Database Collation
+  "p" | "EMPTY_STRING_IS_NULL" | "CREATE DEFINER=`root`@`%` PROCEDURE `p`()\nFOR r IN (SELECT 1 AS a UNION SELECT 2) DO SELECT r.a; END FOR" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SET sql_mode='ORACLE'
+> SET sql_mode=DEFAULT
+> SET sql_mode=ORACLE
+> SHOW CREATE TABLE t
+  Table | Create Table
+  "t" | "CREATE TABLE \"t\" (\n  \"a\" datetime DEFAULT NULL,\n  \"b\" double DEFAULT NULL,\n  \"c\" decimal(5,0) DEFAULT NULL,\n  \"d\" decimal(5,2) DEFAULT NULL,\n  \"e\" varchar(10) DEFAULT NULL,\n  \"f\" varbinary(10) DEFAULT NULL,\n  \"g\" longtext DEFAULT NULL,\n  \"h\" longblob DEFAULT NULL,\n  \"i\" varchar(10) DEFAULT NULL,\n  \"j\" mariadb_schema.date DEFAULT NULL,\n  \"k\" int(11) NOT NULL,\n  PRIMARY KEY (\"k\"),\n  KEY \"c\" (\"c\")\n)"
+> SET sql_mode=''
+> SHOW CREATE VIEW v
+error 1146
+> CREATE TABLE a (a CLOB)
+error 1064
+> CREATE TABLE b (a VARCHAR2(10))
+error 1064
+> CREATE TABLE c (a NUMBER(10))
+error 1064
+> CREATE TABLE c1 (a NUMBER)
+error 1064
+> CREATE TABLE d (a RAW(10))
+error 1064
+> SELECT CAST(1 AS NUMBER(3))
+error 1064
+> SET sql_mode=ORACLE
+> CREATE TABLE d2 (a NUMBER(10), b RAW(10), c TIMESTAMP(3), d NUMERIC, e DECIMAL, f oracle_schema.date, g VARCHAR2(10 CHAR))
+error 1064
+> SHOW CREATE TABLE d2
+error 1146
+> CREATE TABLE d3 (c INT DEFAULT (1||2))
+> SHOW CREATE TABLE d3
+  Table | Create Table
+  "d3" | "CREATE TABLE \"d3\" (\n  \"c\" int(11) DEFAULT concat_operator_oracle(1,2)\n)"
+> CREATE TABLE d4 (a VARCHAR(10), b VARCHAR(20) AS (a||'x'), c VARCHAR(20) DEFAULT (a||'y'), CHECK (a||'b' <> 'cb'), d INT AS (LENGTH(a)))
+> SHOW CREATE TABLE d4
+  Table | Create Table
+  "d4" | "CREATE TABLE \"d4\" (\n  \"a\" varchar(10) DEFAULT NULL,\n  \"b\" varchar(20) GENERATED ALWAYS AS (concat_operator_oracle(\"a\",'x')) VIRTUAL,\n  \"c\" varchar(20) DEFAULT concat_operator_oracle(\"a\",'y'),\n  \"d\" int(11) GENERATED ALWAYS AS (char_length(\"a\")) VIRTUAL,\n  CONSTRAINT \"CONSTRAINT_1\" CHECK (concat_operator_oracle(\"a\",'b') <> 'cb')\n)"
+> SET sql_mode=''
+> SHOW CREATE TABLE d4
+  Table | Create Table
+  "d4" | "CREATE TABLE `d4` (\n  `a` varchar(10) DEFAULT NULL,\n  `b` varchar(20) GENERATED ALWAYS AS (concat_operator_oracle(`a`,'x')) VIRTUAL,\n  `c` varchar(20) DEFAULT concat_operator_oracle(`a`,'y'),\n  `d` int(11) GENERATED ALWAYS AS (char_length(`a`)) VIRTUAL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (concat_operator_oracle(`a`,'b') <> 'cb')\n) ENGINE=... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+> SET sql_mode=ORACLE
+> INSERT INTO d4(a) VALUES (NULL),('p')
+> SELECT * FROM d4
+  a | b | c | d
+  NULL | "x" | "y" | NULL
+  "p" | "px" | "py" | "1"
+> SELECT CAST('2020-01-01 10:11:12' AS DATE) FROM DUAL
+  CAST('2020-01-01 10:11:12' AS DATE)
+  "2020-01-01"
+> SELECT CAST('a' AS VARCHAR2(10)) FROM DUAL
+  CAST('a' AS VARCHAR2(10))
+  "a"
+> SELECT CAST('a' AS RAW(10)) FROM DUAL
+error 1064
+> SELECT CAST('1' AS NUMBER(10,2)) FROM DUAL
+error 1064
+> SELECT CAST('a' AS CLOB) FROM DUAL
+error 1064
+> CREATE SEQUENCE s
+error 1050
+> CREATE TABLE q (a INT DEFAULT s.nextval, b INT)
+> INSERT INTO q(b) VALUES (1)
+> SELECT * FROM q
+  a | b
+  "5" | "1"
+> SHOW CREATE TABLE q
+  Table | Create Table
+  "q" | "CREATE TABLE \"q\" (\n  \"a\" int(11) DEFAULT nextval(\"test\".\"s\"),\n  \"b\" int(11) DEFAULT NULL\n)"
+> ALTER TABLE q ADD c VARCHAR2(10), MODIFY b NUMBER(5), ADD COLUMN d DATE
+> SHOW CREATE TABLE q
+  Table | Create Table
+  "q" | "CREATE TABLE \"q\" (\n  \"a\" int(11) DEFAULT nextval(\"test\".\"s\"),\n  \"b\" decimal(5,0) DEFAULT NULL,\n  \"c\" varchar(10) DEFAULT NULL,\n  \"d\" datetime DEFAULT NULL\n)"
+> SELECT REGEXP_REPLACE('abc','b',NULL), REGEXP_REPLACE('abc',NULL,'x'), LPAD('a',0),LPAD('',2,'x'), RPAD('a',2,''), TRIM('a' FROM 'a'), RTRIM(' '), REPLACE('abc',NULL,'x'), REPLACE('abc','b',''), REPLACE(NULL,'a','b'), REPLACE('abc','abc','')
+  REGEXP_REPLACE('abc','b',NULL) | REGEXP_REPLACE('abc',NULL,'x') | LPAD('a',0) | LPAD('',2,'x') | RPAD('a',2,'') | TRIM('a' FROM 'a') | RTRIM(' ') | REPLACE('abc',NULL,'x') | REPLACE('abc','b','') | REPLACE(NULL,'a','b') | REPLACE('abc','abc','')
+  "ac" | NULL | NULL | "xx" | NULL | NULL | NULL | "abc" | "ac" | NULL | NULL
+> SELECT SUBSTR('abc',0), SUBSTR('abc',-2,1), SUBSTR('abc',4), SUBSTR('abc',1,0), SUBSTR(NULL,1), REGEXP_SUBSTR('abc','x'), LENGTH('é'), LENGTHB('é'), NVL('','x'), DECODE(NULL,NULL,1,2), LPAD('a',5), LPAD('abc',2), RPAD('a',3), LPAD('a',-1)
+  SUBSTR('abc',0) | SUBSTR('abc',-2,1) | SUBSTR('abc',4) | SUBSTR('abc',1,0) | SUBSTR(NULL,1) | REGEXP_SUBSTR('abc','x') | LENGTH('é') | LENGTHB('é') | NVL('','x') | DECODE(NULL,NULL,1,2) | LPAD('a',5) | LPAD('abc',2) | RPAD('a',3) | LPAD('a',-1)
+  "abc" | "b" | NULL | NULL | NULL | "" | "1" | "2" | "" | "1" | "    a" | "ab" | "a  " | NULL
+> SELECT INSTR('abcabc','b'), LEFT('a',0), UPPER(''), CONCAT('',''), ''||'', CONCAT(1), REVERSE('')
+  INSTR('abcabc','b') | LEFT('a',0) | UPPER('') | CONCAT('','') | ''||'' | CONCAT(1) | REVERSE('')
+  "2" | "" | "" | "" | "" | "1" | ""
+> SELECT 'a' || 'b' AS x, "x" FROM DUAL
+error 1054
+> SELECT 1 || 1 + 1
+  1 || 1 + 1
+  "12"
+> SELECT -1||2
+  -1||2
+  "-12"
+> SELECT 'x'||1*2
+  'x'||1*2
+  "x2"
+> SELECT 1+1||1, 2*3||1, 1||2*3, 6-1||2-1, 2||3+1*2, (1||2)*2, -1||2*2, 1||2||3+4||5, 'a'||-1, -1||-2, 5-2||1*3-1
+  1+1||1 | 2*3||1 | 1||2*3 | 6-1||2-1 | 2||3+1*2 | (1||2)*2 | -1||2*2 | 1||2||3+4||5 | 'a'||-1 | -1||-2 | 5-2||1*3-1
+  "21" | "61" | "16" | "51" | "25" | "24" | "-14" | "1275" | "a-1" | "-1-2" | "32"
+> SELECT CONCAT(1,2)*2, concat(1,2)*2, concat('a','b')||1, 1||concat(2,3)*2
+  CONCAT(1,2)*2 | concat(1,2)*2 | concat('a','b')||1 | 1||concat(2,3)*2
+  "24" | "24" | "ab1" | "146"
+> SET sql_mode=ORACLE
+> create table t1 (a int, k int)
+> create table t2 (b int, k int)
+> create table t3 (c int)
+> insert into t1 values (1,1),(2,2)
+> insert into t2 values (2,2),(3,3)
+> insert into t3 values (2)
+> select * from t1, t2 where t1.a = t2.b(+) and t2.b=t1.a(+)
+error 4232
+> select * from t1, t2 where t1.a in (t2.b(+), t2.k(+))
+error 4235
+> select * from t1, t2, t3 where t1.a = t2.b(+)+t3.c(+)
+error 4234
+> select (select 1 from t2,t3 where u.a(+)=t2.b) from t1 u
+error 4233
+> select * from t1 where t1.a(+)=1
+  a | k
+  "1" | "1"
+> select * from t1,t2 where t1.a(+)=1
+  a | k | b | k
+  "1" | "1" | "2" | "2"
+  "1" | "1" | "3" | "3"
+> select * from t1,t2 where t2.b(+)=2
+  a | k | b | k
+  "1" | "1" | "2" | "2"
+  "2" | "2" | "2" | "2"
+> select * from t1,t2 where a=b(+) order by a
+  a | k | b | k
+  "1" | "1" | NULL | NULL
+  "2" | "2" | "2" | "2"
+> select * from t1,t2 where t1.k=t2.k(+) and b(+)>1 order by a
+  a | k | b | k
+  "1" | "1" | NULL | NULL
+  "2" | "2" | "2" | "2"
+> select * from t2,t1 where t1.k=t2.k(+) order by a
+  b | k | a | k
+  NULL | NULL | "1" | "1"
+  "2" | "2" | "2" | "2"
+> update t1,t2 set t1.a=9 where t1.k=t2.k(+) and t2.k is null
+> select * from t1
+  a | k
+  "9" | "1"
+  "2" | "2"
+> select rownum, x from (select 1 x)
+  rownum | x
+  "1" | "1"
+> select a(+) from t1
+error 1064
+> select * from t1,t2 where t1.a=t9.b(+)
+error 1054
+> CREATE TABLE x (a VARCHAR(10) DEFAULT 'q')
+> INSERT INTO x VALUES (DEFAULT(a)||'x')
+> select * from x
+  a
+  "qx"
+> insert into t3 values (rownum),(rownum)
+> select * from t3
+  c
+  "2"
+  "1"
+  "2"
+> update t3 set c=rownum where c>=1 order by c desc
+> select * from t3
+  c
+  "1"
+  "3"
+  "2"
+> select sqlcode
+error 1054
+> select sqlerrm
+error 1054
+> SET sql_mode=ORACLE
+> SET timestamp=1100000000
+> SELECT TO_DATE('Not a date', 'YYYY-MM-DD') as x
+  x
+  NULL
+> SELECT TO_DATE('2023-01-02', 'YYYY-MM-DD hello')
+error 3047
+> SELECT TO_DATE('2025-02-30', 'YYYY-MM-DD') as x
+  x
+  NULL
+> SELECT TO_DATE('26-OCT-60', 'DD-MON-RR'),TO_DATE('26-OCT-49', 'DD-MON-RR'),TO_DATE('2-3','YY-MM'),TO_DATE('14:30','HH24:MI'),TO_DATE('202210','YYYYMM'),TO_DATE('2025-01-01 08:30:25 PM','YYYY-MM-DD HH:MI:SS AM'),TO_DATE('20220109','YYYY-MM-DD'),TO_DATE('2022/1/9','YYYY-MM-DD'),TO_DATE('2025-300', 'YYYY-DDD'),TO_DATE('October 26, 2025', 'MONTH DD, YYYY'),TO_DATE('2025-10-26 10:30:25.123456', 'YYYY-MM-DD HH:MI:SS.FF')
+  TO_DATE('26-OCT-60', 'DD-MON-RR') | TO_DATE('26-OCT-49', 'DD-MON-RR') | TO_DATE('2-3','YY-MM') | TO_DATE('14:30','HH24:MI') | TO_DATE('202210','YYYYMM') | TO_DATE('2025-01-01 08:30:25 PM','YYYY-MM-DD HH:MI:SS AM') | TO_DATE('20220109','YYYY-MM-DD') | TO_DATE('2022/1/9','YYYY-MM-DD') | TO_DATE('2025-300', 'YYYY-DDD') | TO_DATE('October 26, 2025', 'MONTH DD, YYYY') | TO_DATE('2025-10-26 10:30:25.123456', 'YYYY-MM-DD HH:MI:SS.FF')
+  "1960-10-26 00:00:00" | "2049-10-26 00:00:00" | "2002-03-09 00:00:00" | "2004-11-09 14:30:00" | "2022-10-09 00:00:00" | "2025-01-01 20:30:25" | "2022-01-09 00:00:00" | "2022-01-09 00:00:00" | "2025-10-27 00:00:00" | "2025-10-26 00:00:00" | "2025-10-26 10:30:25.123456"
+> SHOW CREATE TABLE q
+  Table | Create Table
+  "q" | "CREATE TABLE \"q\" (\n  \"a\" int(11) DEFAULT nextval(\"test\".\"s\"),\n  \"b\" decimal(5,0) DEFAULT NULL,\n  \"c\" varchar(10) DEFAULT NULL,\n  \"d\" datetime DEFAULT NULL\n)"
+> SELECT TO_NUMBER('x')
+  TO_NUMBER('x')
+  NULL
+> SELECT TO_NUMBER('1.5e3'), TO_NUMBER(' 12'), TO_NUMBER('$12','$99'), TO_NUMBER('12-','99MI'), TO_NUMBER(5), TO_NUMBER('123','99'), TO_NUMBER('ff','XX')
+  TO_NUMBER('1.5e3') | TO_NUMBER(' 12') | TO_NUMBER('$12','$99') | TO_NUMBER('12-','99MI') | TO_NUMBER(5) | TO_NUMBER('123','99') | TO_NUMBER('ff','XX')
+  "1500" | "12" | "12" | "-12" | "5" | NULL | "255"
+> SELECT TRUNC('2020-08-05 10:11:12','YEAR'),TRUNC('2020-08-05 10:11:12','YY'),TRUNC('2020-08-05 10:11:12','MONTH'),TRUNC('2020-08-05 10:11:12','MON'),TRUNC('2020-08-05 10:11:12','DD'),TRUNC('2020-08-05 10:11:12','HH'),TRUNC('2020-08-05 10:11:12','MI'),TRUNC('x'),TRUNC('2020-08-05 10:11:12','DAY'),TRUNC(5)
+  TRUNC('2020-08-05 10:11:12','YEAR') | TRUNC('2020-08-05 10:11:12','YY') | TRUNC('2020-08-05 10:11:12','MONTH') | TRUNC('2020-08-05 10:11:12','MON') | TRUNC('2020-08-05 10:11:12','DD') | TRUNC('2020-08-05 10:11:12','HH') | TRUNC('2020-08-05 10:11:12','MI') | TRUNC('x') | TRUNC('2020-08-05 10:11:12','DAY') | TRUNC(5)
+  "2020-01-01 00:00:00" | "2020-01-01 00:00:00" | "2020-08-01 00:00:00" | "2020-08-01 00:00:00" | "2020-08-05 00:00:00" | NULL | NULL | NULL | NULL | NULL
+> SELECT MONTHS_BETWEEN('2020-02-29','2020-01-31'),MONTHS_BETWEEN('2020-03-15 12:00:00','2020-01-14'),MONTHS_BETWEEN('2020-01-01','2020-02-15'),MONTHS_BETWEEN('2020-02-15 01:00:00','2020-01-15')
+  MONTHS_BETWEEN('2020-02-29','2020-01-31') | MONTHS_BETWEEN('2020-03-15 12:00:00','2020-01-14') | MONTHS_BETWEEN('2020-01-01','2020-02-15') | MONTHS_BETWEEN('2020-02-15 01:00:00','2020-01-15')
+  "1" | "2.0483870967741935" | "-1.4516129032258065" | "1"
+> SELECT TRUNC(1,2,3)
+error 1582
+> SET sql_mode=ORACLE
+> CREATE TABLE t (a INT, b VARCHAR(10))
+error 1050
+> INSERT INTO t VALUES (1,'x'),(2,'y')
+error 1136
+> DECLARE r t%ROWTYPE; BEGIN r.c:=1; END
+> DECLARE r t%ROWTYPE; BEGIN SELECT r.c; END
+  r.c
+  NULL
+> DECLARE r t%ROWTYPE; BEGIN SELECT r; END
+error 1241
+> DECLARE r t%ROWTYPE; BEGIN r:=1; END
+error 1241
+> DECLARE r t%ROWTYPE; BEGIN r:=ROW(1); END
+error 1064
+> DECLARE r t%ROWTYPE; BEGIN r:=NULL; SELECT r.a; END
+  r.a
+  NULL
+> DECLARE r t%ROWTYPE; BEGIN r:=ROW(1,'abcdefghijklm'); SELECT r.b; END
+error 1241
+> DECLARE r t%ROWTYPE; q ROW(a INT, b VARCHAR(20)):=ROW(5,'z'); BEGIN r:=q; SELECT r.a, r.b, r=q, r IN (q, ROW(1,2)), q=ROW(5,'z'); r:=(SELECT * FROM t WHERE a=2); SELECT r.a; SELECT * INTO r FROM t WHERE a=1; SELECT r.b; SELECT a INTO r FROM t WHERE a=1; END
+error 1241
+> DECLARE x INT; BEGIN x:=ROW(1,2); END
+error 4078
+> DECLARE CURSOR c IS SELECT * FROM t; r c%ROWTYPE; BEGIN FETCH c INTO r; END
+error 1326
+> DECLARE CURSOR c IS SELECT * FROM t; r c%ROWTYPE; BEGIN SELECT c%ISOPEN; OPEN c; SELECT c%ISOPEN, c%FOUND, c%NOTFOUND, c%ROWCOUNT; FETCH c INTO r; SELECT r.a, c%ISOPEN, c%FOUND, c%NOTFOUND, c%ROWCOUNT; FETCH c INTO r; FETCH c INTO r;SELECT r.a, c%ISOPEN, c%FOUND, c%NOTFOUND, c%ROWCOUNT; CLOSE c; SELECT c%FOUND; END
+  c%ISOPEN
+  "0"
+  c%ISOPEN | c%FOUND | c%NOTFOUND | c%ROWCOUNT
+  "1" | NULL | NULL | "0"
+  r.a | c%ISOPEN | c%FOUND | c%NOTFOUND | c%ROWCOUNT
+  NULL | "1" | "0" | "1" | "0"
+  r.a | c%ISOPEN | c%FOUND | c%NOTFOUND | c%ROWCOUNT
+  NULL | "1" | "0" | "1" | "0"
+error 1326
+> DECLARE CURSOR c(p INT, q INT) IS SELECT p+a, b FROM t WHERE a<q; BEGIN FOR r IN c(10,2) LOOP SELECT r.b; END LOOP; OPEN c(1); END
+error 4080
+> DECLARE CURSOR c IS SELECT a, a FROM t; BEGIN FOR r IN c LOOP SELECT r.a, c%ROWCOUNT, c%ISOPEN; END LOOP; SELECT c%ISOPEN; END
+error 1060
+> DECLARE CURSOR c IS SELECT a+1, b FROM t; BEGIN FOR r IN c LOOP SELECT r."a+1"; END LOOP; END
+> BEGIN FOR r IN (SELECT a FROM t) LOOP SELECT r.a; END LOOP; FOR i IN REVERSE 1..2 LOOP SELECT i; END LOOP; END
+  i
+  "2"
+  i
+  "1"
+> DECLARE c SYS_REFCURSOR; a INT; b VARCHAR(10); BEGIN SELECT c%ISOPEN; OPEN c FOR SELECT * FROM t; FETCH c INTO a,b; SELECT a,b,c%ROWCOUNT; CLOSE c; FETCH c INTO a,b; END
+  c%ISOPEN
+  "0"
+error 1328
+> DECLARE c SYS_REFCURSOR; BEGIN SELECT c; OPEN c FOR SELECT 1; SELECT c, c IS NULL; END
+  c
+  NULL
+  c | c IS NULL
+  "0" | "0"
+> DECLARE a INT; BEGIN a:=nosuch.x; END
+error 1327
+> BEGIN nosuch:=1; END
+error 1193
+> BEGIN nosuch.x:=1; END
+error 4081
+> BEGIN nosuch(1); END
+error 1305
+> BEGIN nosuch; END
+error 1305
+> BEGIN RAISE nosuch; END
+error 1319
+> BEGIN GOTO x; END
+error 1308
+> BEGIN IF 1=1 THEN GOTO x; END IF; SELECT 'no'; <<x>> SELECT 'yes'; END
+  yes
+  "yes"
+> BEGIN <<x>> NULL; <<x>> NULL; END
+error 1309
+> BEGIN SELECT SQLCODE, SQLERRM; END
+  SQLCODE | SQLERRM
+  "1309" | "Redefining label x"
+> DECLARE a INT; BEGIN INSERT INTO t VALUES (3,'z'); a:=SQL%ROWCOUNT; SELECT a; SELECT a INTO a FROM t WHERE a=77; SELECT SQL%ROWCOUNT, SQLCODE; END
+error 1136
+> DECLARE a INT := 5; b INT := a+1; c, d INT; BEGIN SELECT a,b; END
+  a | b
+  "5" | "6"
+> DECLARE a INT := 5; b INT := a+1; BEGIN SELECT a,b; END
+  a | b
+  "5" | "6"
+> DECLARE a INT NOT NULL := 5; BEGIN SELECT a; END
+error 1064
+> DECLARE r ROW(a INT, a INT); BEGIN NULL; END
+error 1060
+> DECLARE r nosuch%ROWTYPE; BEGIN NULL; END
+error 1146
+> DECLARE r t.x%TYPE; BEGIN NULL; END
+error 1054
+> CREATE PROCEDURE p AS r nosuch%ROWTYPE; BEGIN r.a:=1; SELECT r.a; END
+error 1304
+> CALL p
+  r.a
+  "1"
+  r.a
+  "2"
+> CREATE TABLE nosuch (a INT)
+> CALL p
+  r.a
+  "1"
+  r.a
+  "2"
+> ALTER TABLE nosuch CHANGE a b INT
+> CALL p
+  r.a
+  "1"
+  r.a
+  "2"
+> CREATE FUNCTION f(a INT) RETURN ROW(x INT, y INT) AS BEGIN RETURN ROW(a,a+1); END
+> SHOW CREATE FUNCTION f
+  Function | sql_mode | Create Function | character_set_client | collation_connection | Database Collation
+  "f" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" FUNCTION \"f\"(a INT) RETURN row(x int(11),y int(11))\nAS BEGIN RETURN ROW(a,a+1); END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SELECT f(1)
+error 1241
+> DECLARE r ROW(x INT, y INT); BEGIN r:=f(3); SELECT r.x, r.y; END
+  r.x | r.y
+  "3" | "4"
+> CREATE FUNCTION g(r t%ROWTYPE) RETURN VARCHAR(20) AS BEGIN RETURN r.a||r.b; END
+> SELECT g(ROW(1,'q')), g((SELECT * FROM t WHERE a=1))
+error 1241
+> SELECT g(1)
+error 1241
+> SELECT g(ROW(1,2,3))
+error 1241
+> DECLARE r t%ROWTYPE; BEGIN r.a:=4; r.b:='n'; SELECT g(r); INSERT INTO t VALUES r; END
+error 1064
+> BEGIN END
+> DECLARE BEGIN END
+> BEGIN RETURN; END
+> <<l>> BEGIN NULL; END
+error 1064
+> <<l>> LOOP EXIT l; END LOOP
+error 1064
+> SET sql_mode=ORACLE
+> SET timestamp=1100000000
+> SELECT TO_DATE('0', 'YYY'),TO_DATE('25', 'YYY'),TO_DATE('0', 'Y'),TO_DATE('7', 'Y')
+  TO_DATE('0', 'YYY') | TO_DATE('25', 'YYY') | TO_DATE('0', 'Y') | TO_DATE('7', 'Y')
+  "2000-11-09 00:00:00" | "2025-11-09 00:00:00" | "2000-11-09 00:00:00" | "2007-11-09 00:00:00"
+> SELECT TO_DATE('26-10-1000 AD', 'DD-MM-YYYY AD'),TO_DATE('26-10-1000 A.D.', 'DD-MM-YYYY A.D.'),TO_DATE('26-10-1000 A.D.', 'DD-MM-YYYY AD')
+  TO_DATE('26-10-1000 AD', 'DD-MM-YYYY AD') | TO_DATE('26-10-1000 A.D.', 'DD-MM-YYYY A.D.') | TO_DATE('26-10-1000 A.D.', 'DD-MM-YYYY AD')
+  "1000-10-26 00:00:00" | "1000-10-26 00:00:00" | "1000-10-26 00:00:00"
+> SELECT TO_DATE('26-10-1000 BC', 'DD-MM-YYYY AD')
+  TO_DATE('26-10-1000 BC', 'DD-MM-YYYY AD')
+  NULL
+> SELECT TO_DATE('26-10-1000 BC', 'DD-MM-YYYY BC')
+  TO_DATE('26-10-1000 BC', 'DD-MM-YYYY BC')
+  NULL
+> SELECT TO_DATE('+1000', 'SYYYY'),TO_DATE('1000', 'SYYYY')
+  TO_DATE('+1000', 'SYYYY') | TO_DATE('1000', 'SYYYY')
+  "1000-11-09 00:00:00" | "1000-11-09 00:00:00"
+> SELECT TO_DATE('-1000', 'SYYYY')
+  TO_DATE('-1000', 'SYYYY')
+  NULL
+> SELECT TO_DATE('201-02','Y-MM-DD'),TO_DATE('2-2-3','Y-MM-DD')
+  TO_DATE('201-02','Y-MM-DD') | TO_DATE('2-2-3','Y-MM-DD')
+  "2002-01-02 00:00:00" | "2002-02-03 00:00:00"
+> SELECT TO_DATE('10000', 'SYYYY'),TO_DATE('10', 'Y'),TO_DATE('1000', 'YYY')
+  TO_DATE('10000', 'SYYYY') | TO_DATE('10', 'Y') | TO_DATE('1000', 'YYY')
+  NULL | NULL | NULL
+> SELECT TO_DATE('2','D')
+error 3047
+> SELECT TO_DATE('2','Q')
+error 3047
+> SELECT TO_DATE('2','WW')
+error 3047
+> SELECT TO_DATE('2','RM')
+error 3047
+> SELECT TO_DATE('2','J')
+error 3047
+> SELECT TO_DATE('2','IYYY')
+error 3047
+> SELECT TO_DATE('2','TZH')
+error 3047
+> SELECT TO_DATE('2','CC')
+error 3047
+> SELECT TO_DATE('2','SSSSS')
+error 3047
+> SELECT TO_DATE('2','X')
+error 3047
+> SELECT TO_DATE('2','E')
+error 3047
+> SELECT TO_DATE('2','FM')
+error 3047
+> SELECT TO_DATE('2','TS')
+error 3047
+> SELECT TO_DATE('2','I')
+error 3047
+> SELECT TO_DATE('2','W')
+error 3047
+> SELECT TO_DATE('2','DL')
+error 3047

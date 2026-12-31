@@ -168,6 +168,7 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 	if err := c.QueryRowContext(context.Background(), "SELECT DATABASE()").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
+	all := strings.HasPrefix(t.Name()[strings.Index(t.Name(), "/")+1:], "mariadb-mode/") // the results of a program too
 	for _, q := range statements {
 		out = append(out, "> "+q)
 		r, err := c.QueryContext(context.Background(), q)
@@ -179,11 +180,12 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			out = append(out, fmt.Sprintf("error %d", e.Number))
 			continue
 		}
+		start := len(out)
+	next:
 		cols, err := r.Columns()
 		if err != nil {
 			t.Fatal(err)
 		}
-		start := len(out)
 		if len(cols) > 0 {
 			out = append(out, "  "+strings.ReplaceAll(strings.Join(cols, " | "), schema, "test"))
 		}
@@ -198,6 +200,12 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			line := make([]string, len(vals))
 			for i, v := range vals {
 				text := strings.NewReplacer("ENGINE=InnoDB", "ENGINE=...", "ENGINE=FoundationDB", "ENGINE=...", "@`localhost`", "@`%`").Replace(v.String)
+				if all {
+					text = strings.NewReplacer(schema, "test", `@"localhost"`, `@"%"`).Replace(text)
+				}
+				if all && cols[i] == "Database Collation" {
+					text = "..."
+				}
 				if line[i] = fmt.Sprintf("%q", text); !v.Valid {
 					line[i] = "NULL"
 				}
@@ -210,6 +218,11 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 				t.Fatalf("%s: %v", q, err)
 			}
 			out = append(out[:start], fmt.Sprintf("error %d", e.Number)) // MySQL can find it after some rows
+		} else if all && r.NextResultSet() {
+			start = len(out)
+			goto next
+		} else if err := r.Err(); all && err != nil {
+			out = append(out, "error "+strings.Fields(err.Error())[1])
 		}
 		r.Close()
 	}
