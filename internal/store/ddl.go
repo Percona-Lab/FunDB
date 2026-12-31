@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"encoding/json"
@@ -292,6 +293,7 @@ func (t *Txn) newTableID(def *Table) error {
 	if err != nil {
 		return err
 	}
+	def.indexPast()
 	if def.Counting = Counted; def.Sequence != nil {
 		def.Counting = NotCounted
 	}
@@ -396,7 +398,7 @@ func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]str
 	add := func(at [2]string, t *Table) {
 		if t != nil && at[0] == schema && at[1] != name {
 			for _, k := range t.Checks {
-				taken[strings.ToLower(k.Name)] = true
+				taken[strings.ToLower(k.Name)] = !k.Period // whose name is that of the period
 			}
 		}
 	}
@@ -411,7 +413,7 @@ func freeChecks(c *Catalog, schema, name string, checks []*Check, now map[[2]str
 		add(at, t)
 	}
 	for _, k := range checks {
-		if long := utf8.RuneCountInString(k.Name) > 64; long || taken[strings.ToLower(k.Name)] {
+		if long := utf8.RuneCountInString(k.Name) > 64; long || !k.Period && taken[strings.ToLower(k.Name)] {
 			return &CheckNameError{k.Name, long}
 		}
 	}
@@ -580,6 +582,8 @@ func (t *Txn) change(cur *Table, ch *Change) error {
 		}
 	}
 	if cur.divided == nil {
+		ch.Def.indexPast()
+		t.clearPast(cur, ch.Def)
 		return nil
 	}
 	t.clearParts(idsOf(goneParts(cur, ch.Def)))
@@ -622,6 +626,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			}
 		}
 	}
+	if err := def.allApart(rows); err != nil {
+		return err
+	}
 	added := map[int64]int64{}
 	used := map[string]bool{}
 	largest := uint64(0)
@@ -629,6 +636,9 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 		t.places(def)
 	}
 	for _, row := range rows {
+		if t.weight > 2*maxRewrite { // there are many indexes
+			return errTableTooBig
+		}
 		if h := def.hiddenColumn(); h >= 0 {
 			largest = numbered(cur, def, row, largest)
 		}
@@ -661,6 +671,11 @@ func (t *Txn) rewrite(cur *Table, ch *Change) error {
 			if ix.built() {
 				def.entries(ix, row, t.set)
 			}
+		}
+	}
+	if cur.past != nil && def.past != nil {
+		if err := t.rewritePast(cur.past, def.past, ch, size); err != nil {
+			return err
 		}
 	}
 	if err := t.moveCounters(cur, def, largest); err != nil {
@@ -848,6 +863,10 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			ix.ID = max(ix.ID, branchIndexes) // the instance may add one with the same id
 		}
 		def.NextIndexID = ix.ID + 1
+		if def.Versioning != nil && !ix.built() {
+			ix.Past = def.NextIndexID
+			def.NextIndexID++
+		}
 		added := ix
 		if ix.built() {
 			def.FullText = append(def.FullText, &added)
@@ -929,6 +948,12 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 				ix := all[i]
 				tab, r, then := tab.rowsFrom(next)
 				ix = tab.indexOf(ix)
+				past := tab.past != nil && bytes.HasPrefix(next, tab.past.rowPrefix)
+				if past { // after the current rows
+					tab, r = tab.past, prefixRange(tab.past.rowPrefix)
+					r.Begin = next
+					ix = tab.Indexes[slices.IndexFunc(tab.Indexes, func(x *Index) bool { return x.ID == ix.Past })]
+				}
 				// Not a snapshot read: a concurrent write to these rows must
 				// make one of the two transactions retry.
 				it := t.tr.GetRange(r, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeWantAll}).Iterator()
@@ -962,7 +987,7 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 						b.putSpatial(tab, ix, nil, row)
 						size += 100
 					} else if k, v, unique := tab.indexEntry(ix, row); unique {
-						checks = append(checks, b.check(ix, k))
+						checks = append(checks, b.checkRow(tab, ix, k, row))
 						rows = append(rows, row)
 					} else {
 						b.putIndex(k, v)
@@ -972,8 +997,18 @@ func (d *DB) backfill(schema, name string, tableID, indexID int64, next fdb.Key)
 						break
 					}
 				}
+				if done && !past && tab.past != nil && ix.Past != 0 {
+					last, done = prefixRange(tab.past.rowPrefix).Begin.FDBKey(), false
+				}
 				for i, c := range checks {
 					pk := packValues(nil, rows[i], tab.PrimaryKey)
+					if c.over != nil {
+						if err := b.apart(c.over, tab.RowKey(rows[i])); err != nil {
+							return err
+						}
+						b.putIndex(c.key, pk)
+						continue
+					}
 					stored, seen := b.overlay[string(c.key)]
 					if !seen {
 						if stored, err = c.val.Get(); err != nil {
@@ -1025,6 +1060,9 @@ func (d *DB) dropIndex(schema, name string, tableID int64, index string) error {
 		def.Indexes = slices.DeleteFunc(slices.Clone(def.Indexes), same)
 		def.FullText = slices.DeleteFunc(slices.Clone(def.FullText), same)
 		t.clearIndex(def, ix)
+		if ix.Past != 0 {
+			t.clearIndex(def, &Index{ID: ix.Past, Epoch: ix.Epoch})
+		}
 		t.clear(d.ks.indexBeat(def.ID, ix.ID))
 		t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: before, New: def.Bound(schema, name)})
 		return nil

@@ -570,9 +570,23 @@ func remembered(f func(string) (store.Value, error)) func([]store.Value) (store.
 
 // typeWord is what MariaDB calls a type in messages.
 func typeWord(t typ) string {
+	switch {
+	case t.isAddress():
+		return string(t.kind.AddressType())
+	case t.isInteger() && t.truth:
+		return "boolean"
+	case t.isInteger():
+		name := string(t.integerWidth())
+		if t.kind == store.Uint && t.width != store.YearType && t.width != store.BitType {
+			name += " unsigned"
+		}
+		return name
+	case t.width == store.TimestampType:
+		return "timestamp"
+	case t.kind == store.Float && t.short:
+		return "float"
+	}
 	switch t.kind {
-	case store.Int, store.Uint:
-		return "int"
 	case store.Decimal:
 		return "decimal"
 	case store.Float:

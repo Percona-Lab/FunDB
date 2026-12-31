@@ -313,7 +313,7 @@ func (e *env) look(p *path, t *store.Table, locking bool) (*looked, error) {
 			l.ranges = append(l.ranges, p.index.SpatialRanges(b, set)...)
 		}
 		if len(l.places.boxes) > 1 {
-			l.ranges = joined(l.ranges)
+			l.ranges = joinedRanges(l.ranges)
 		}
 	})
 	return l, l.err
@@ -544,8 +544,8 @@ func (e *estimator) estimateAreas() {
 	}
 }
 
-// joined sorts ranges and joins those that overlap.
-func joined(list []fdb.KeyRange) (out []fdb.KeyRange) {
+// joinedRanges sorts ranges and joins those that overlap.
+func joinedRanges(list []fdb.KeyRange) (out []fdb.KeyRange) {
 	slices.SortFunc(list, func(a, b fdb.KeyRange) int { return keyOrder(a.Begin, b.Begin) })
 	for _, r := range list {
 		if n := len(out); n > 0 && keyOrder(r.Begin, out[n-1].End) <= 0 {

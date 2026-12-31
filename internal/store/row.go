@@ -41,6 +41,9 @@ const (
 	tagMember     // uvarint, of an ENUM or SET column
 	tagJSON       // like tagString
 	tagPacked     // compressed, see compress.go
+	tagUUID       // 16 bytes, like the next one
+	tagInet6
+	tagInet4 // 4 bytes
 )
 
 var errCorruptRow = errors.New("corrupt row encoding")
@@ -298,6 +301,8 @@ func (t *Table) EncodeRow(row Row, p *Packing) []byte {
 		case Enum, Set:
 			b = append(b, tagMember)
 			b = binary.AppendUvarint(b, v.N)
+		case UUID, Inet6, Inet4:
+			b = append(append(b, tagUUID+byte(v.K-UUID)), v.S...)
 		}
 	}
 	return b
@@ -472,6 +477,16 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 				v.Scale = 1
 			}
 			b = b[8:]
+		case tagUUID, tagInet6, tagInet4:
+			size := 16
+			if tag == tagInet4 {
+				size = 4
+			}
+			if len(b) < size {
+				return nil, errCorruptRow
+			}
+			v = Value{K: UUID + Kind(tag-tagUUID), S: unsafeString(b[:size])}
+			b = b[size:]
 		default:
 			return nil, errCorruptRow
 		}
@@ -518,7 +533,7 @@ func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
 	return nil
 }
 
-// decodeSimpleKey is decodeKey for keys of integers, dates and text. It returns
+// decodeSimpleKey is decodeKey for keys of integers, dates, addresses and text. It returns
 // false for others.
 func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 	for _, c := range cols {
@@ -544,7 +559,27 @@ func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 				}
 				key = key[1:]
 			}
-		case code > 0x0c && code <= 0x1c && !col.Type.IsText() && !col.Type.IsFloat() && !col.Type.IsList() && col.Type != DecimalType:
+		case code == 1 && col.Type.IsAddress():
+			kind, size, _ := col.Type.AddressKind()
+			s := make([]byte, 0, 16)
+			for len(key) > 0 && len(s) <= size {
+				if key[0] == 0 {
+					if len(key) < 2 || key[1] != 0xff {
+						break
+					}
+					s = append(s, 0)
+					key = key[2:]
+					continue
+				}
+				s = append(s, key[0])
+				key = key[1:]
+			}
+			if len(s) != size || len(key) == 0 || key[0] != 0 {
+				return false
+			}
+			key = key[1:]
+			row[c] = Value{K: kind, S: unsafeString(s)}
+		case code > 0x0c && code <= 0x1c && !col.Type.IsAddress() && !col.Type.IsText() && !col.Type.IsFloat() && !col.Type.IsList() && col.Type != DecimalType:
 			size := int(code) - 0x14
 			negative := size < 0
 			if negative {

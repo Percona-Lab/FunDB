@@ -459,7 +459,9 @@ func (t *Txn) ForgetReads() { t.spans, t.using, t.guards = nil, nil, nil }
 
 // use notes that the current statement depends on the definition of tab.
 func (t *Txn) use(tab *Table) {
-	tab = tab.Whole()
+	if tab = tab.Whole(); tab.main != nil {
+		tab = tab.main
+	}
 	t.spansMu.Lock()
 	if !slices.Contains(t.using, tab) {
 		t.using = append(t.using, tab)

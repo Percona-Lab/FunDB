@@ -210,7 +210,7 @@ var functions map[string]function
 var otherFunctions = strings.Fields("version database schema user current_user session_user system_user connection_id last_insert_id found_rows row_count " +
 	"now current_timestamp localtime localtimestamp utc_timestamp coalesce ifnull if nullif abs pow power mod round truncate floor ceil ceiling concat " +
 	"length octet_length char_length character_length trim rand uuid date_add date_sub adddate subdate timestampadd timestampdiff extract unix_timestamp " +
-	"curtime current_time utc_time uuid_short sysdate char_func grouping curdate current_date utc_date")
+	"curtime current_time utc_time uuid_short sysdate char_func grouping curdate current_date utc_date cast_as_uuid cast_as_inet6 cast_as_inet4")
 
 // shortID is the last result of UUID_SHORT(): a random number for the server,
 // when it started and a counter, as in MySQL.
@@ -843,6 +843,13 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 	if fromMariaDB[name] {
 		return s.another(name, x)
 	}
+	if kind, isCast := castAddress[name]; isCast {
+		if len(x.Args) != 1 {
+			return nil, true, wrong
+		}
+		e, err := s.toAddress(kind, x.Args[0])
+		return e, true, err
+	}
 	if _, known := vectorFunctions[name]; known {
 		e, err := s.vectorFunction(name, x)
 		return e, true, err
@@ -861,6 +868,9 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		}
 		where := x.Args[2].(*ast.TrimDirectionExpr).Direction
 		args, err := s.compileAll(x.Args[:2])
+		if err == nil {
+			args, err = addressArguments(name, args)
+		}
 		if err != nil {
 			return nil, true, err
 		}
@@ -881,6 +891,9 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 			return e, true, nil
 		}
 		seed, err := s.compile(x.Args[0])
+		if err == nil && seed.isAddress() {
+			err = illegalType(name, seed.typ)
+		}
 		if err != nil {
 			return nil, true, err
 		}
@@ -935,7 +948,7 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		if s.clause == "where clause" || s.clause == "on clause" {
 			e.deps = perRow
 		}
-		return e, true, nil
+		return s.asUUID(e), true, nil
 	case "date_add", "date_sub", "adddate", "subdate", "timestampadd", "timestampdiff", "extract":
 		if e, err = s.interval(name, x); err == nil && e == nil {
 			err = wrong

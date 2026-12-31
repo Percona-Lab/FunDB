@@ -30,6 +30,10 @@ type rowImage struct {
 	columns  []int // the column for each of the source's, or -1
 	texts    []*encoding.Decoder
 	lacks    []bool // columns that the source does not send
+	raw      []bool // columns with the bytes of a UUID or an address
+	// times tells that the source sends when the versions of rows began and ended. It then
+	// sends all that it writes to the history, too.
+	times bool
 }
 
 // encodings are the character sets that differ from UTF-8.
@@ -67,7 +71,7 @@ func (a *applier) image(c *store.Catalog, t *replication.TableMapEvent) (*rowIma
 	if table == nil || table.View != nil || table.Sequence != nil {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, name)
 	}
-	m := &rowImage{table: table, kids: c.Children(schema, name), lacks: make([]bool, len(table.Columns)), columns: make([]int, t.ColumnCount), texts: make([]*encoding.Decoder, t.ColumnCount)}
+	m := &rowImage{table: table, kids: c.Children(schema, name), lacks: make([]bool, len(table.Columns)), columns: make([]int, t.ColumnCount), texts: make([]*encoding.Decoder, t.ColumnCount), raw: make([]bool, t.ColumnCount)}
 	var err error
 	if m.program, err = a.session.programFor(table); err != nil {
 		return nil, err
@@ -79,25 +83,33 @@ func (a *applier) image(c *store.Catalog, t *replication.TableMapEvent) (*rowIma
 		m.lacks[i] = true
 	}
 	names := t.ColumnNameString() // with binlog_row_metadata=FULL
-	next := 0
+	var order []int               // of the columns of the source. Those that nobody has named are always the last.
+	for _, implicit := range []bool{false, true} {
+		for i, c := range table.Columns {
+			if !c.Hidden && c.Implicit == implicit {
+				order = append(order, i)
+			}
+		}
+	}
 	for i := range m.columns {
 		m.columns[i] = -1
 		if len(names) == len(m.columns) {
 			m.columns[i] = table.Column(names[i])
-		} else {
-			for next < len(table.Columns) && table.Columns[next].Hidden {
-				next++
-			}
-			if next < len(table.Columns) {
-				m.columns[i] = next
-				next++
-			}
+		} else if i < len(order) {
+			m.columns[i] = order[i]
 		}
 		at := m.columns[i]
 		if at < 0 {
 			return nil, mysql.NewError(1677, fmt.Sprintf("Column %d of table '%s.%s' cannot be converted: the table has no such column here", i, schema, name))
 		}
 		m.lacks[at] = table.Columns[at].Generated != ""
+		if _, size, _ := table.Columns[at].Type.AddressKind(); size > 0 && t.ColumnType[i] == mysql.MYSQL_TYPE_STRING {
+			// A BINARY(16), which MariaDB's own columns are in the log, too
+			m.raw[i] = t.ColumnMeta[i] == uint16(mysql.MYSQL_TYPE_STRING)<<8|uint16(size)
+		}
+	}
+	if start, end := table.RowTimes(); table.Past() != nil {
+		m.times = !m.lacks[start] && !m.lacks[end]
 	}
 	for i, id := range t.CollationMap() {
 		if m.texts[i], err = decoderFor(id); err != nil {
@@ -128,7 +140,20 @@ func (m *rowImage) row(vals []any, without []int) (store.Row, error) {
 			continue
 		}
 		var err error
-		if row[at], err = m.value(m.table.Columns[at], m.texts[i], v); err != nil {
+		c := m.table.Columns[at]
+		s, isText := v.(string)
+		if b, isBytes := v.([]byte); isBytes {
+			s, isText = string(b), true
+		}
+		if isText && m.raw[i] {
+			kind, size, _ := c.Type.AddressKind()
+			var ok bool // the source leaves out zeros at the end
+			if row[at], ok = store.AddressFromBytes(kind, s+strings.Repeat("\x00", max(size-len(s), 0))); !ok {
+				return nil, incorrect(string(c.Type), c, store.BytesValue(s), 1)
+			}
+			continue
+		}
+		if row[at], err = m.value(c, m.texts[i], v); err != nil {
 			return nil, err
 		}
 	}
@@ -229,12 +254,21 @@ func (m *rowImage) key(row store.Row, without []int) []store.Value {
 	return key
 }
 
+// past tells whether a row that the source has sent is a version that has ended.
+func (m *rowImage) past(row store.Row) bool {
+	if !m.times || row == nil {
+		return false
+	}
+	_, end := m.table.RowTimes()
+	return !row[end].IsNull() && row[end] != store.EndOfTime
+}
+
 func (m *rowImage) at(row store.Row) string { return string(m.table.RowKey(row)) }
 
 // complete fills in what the source does not send of a new row.
 func (m *rowImage) complete(x *execution, row store.Row, lacks []bool) (store.Row, error) {
 	for i, c := range m.table.Columns {
-		if !lacks[i] || c.Generated != "" || c.Hidden {
+		if !lacks[i] || c.Generated != "" || c.Hidden || c.RowTime != "" {
 			continue
 		}
 		switch e := m.program.defaults[i]; {
@@ -257,12 +291,13 @@ func (m *rowImage) complete(x *execution, row store.Row, lacks []bool) (store.Ro
 	return row, m.program.finish(x, row, 1, false)
 }
 
-// find looks for a row of a table without a primary key.
-func (m *rowImage) find(t *store.Txn, want store.Row, lacks []bool) (store.Row, error) {
+// find looks for a row of table, which is that of the image or that of its past rows,
+// without a primary key.
+func (m *rowImage) find(t *store.Txn, table *store.Table, want store.Row, lacks []bool) (store.Row, error) {
 	// The index with the most columns that have a value makes it quickest.
 	var best *store.Index
 	var prefix []store.Value
-	for _, ix := range m.table.Indexes {
+	for _, ix := range table.Indexes {
 		var vals []store.Value
 		for i, c := range ix.Columns {
 			if lacks[c] || want[c].IsNull() || ix.Prefix(i) > 0 {
@@ -274,23 +309,23 @@ func (m *rowImage) find(t *store.Txn, want store.Row, lacks []bool) (store.Row, 
 			best, prefix = ix, vals
 		}
 	}
-	all := m.table.ScanRange(best, prefix, nil, nil)
-	if !m.table.Divided() {
-		return findIn(t.Scan(m.table, best, all, store.ScanOptions{Locking: true}), want, lacks)
+	all := table.ScanRange(best, prefix, nil, nil)
+	if !table.Divided() {
+		return findIn(t.Scan(table, best, all, store.ScanOptions{Locking: true}), want, lacks)
 	}
 	only := -1 // the part that it is in, if all columns that decide about that were sent
-	if !slices.ContainsFunc(deciding(m.table), func(c int) bool { return lacks[c] }) {
-		i, err := m.table.Locate(want)
+	if !slices.ContainsFunc(deciding(table), func(c int) bool { return lacks[c] }) {
+		i, err := table.Locate(want)
 		if err != nil {
 			return nil, err
 		}
 		only = i
 	}
-	for i := range m.table.Leaves() {
+	for i := range table.Leaves() {
 		if only >= 0 && i != only {
 			continue
 		}
-		row, err := findIn(t.Scan(m.table, best, m.table.Rebase(best, all, i), store.ScanOptions{Locking: true}), want, lacks)
+		row, err := findIn(t.Scan(table, best, table.Rebase(best, all, i), store.ScanOptions{Locking: true}), want, lacks)
 		if row != nil || err != nil {
 			return row, err
 		}

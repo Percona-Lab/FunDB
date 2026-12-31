@@ -63,7 +63,8 @@ var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
 // session per file. The expected outcome in the .txt file next to it is what
 // MySQL 9.7 answered, in testdata/mariadb what MariaDB 13.1 did, in
 // testdata/percona what Percona Server 9.7 did, and in testdata/fundb what
-// FunDB did for features that none of them has.
+// FunDB did for features that none of them has. The scripts in
+// testdata/mariadb-mode are for the mode of MariaDB only.
 func TestScripts(t *testing.T) { testScripts(t, store.MySQL97) }
 
 // TestScriptsMySQL80 and TestScriptsMariaDB do so in the other modes. Where the
@@ -94,6 +95,9 @@ func testScripts(t *testing.T, mode store.Compat) {
 	for _, file := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".sql")
 		t.Run(name, func(t *testing.T) {
+			if mode != store.MariaDB && !*record && strings.HasPrefix(name, "mariadb-mode/") {
+				t.Skip("for the other mode")
+			}
 			script, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
@@ -189,6 +193,7 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 	if err := c.QueryRowContext(context.Background(), "SELECT DATABASE()").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
+	all := strings.HasPrefix(t.Name()[strings.Index(t.Name(), "/")+1:], "mariadb-mode/") // the results of a program too
 	for _, q := range statements {
 		out = append(out, "> "+q)
 		r, err := c.QueryContext(context.Background(), q)
@@ -200,11 +205,12 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			out = append(out, fmt.Sprintf("error %d", e.Number))
 			continue
 		}
+		start := len(out)
+	next:
 		cols, err := r.Columns()
 		if err != nil {
 			t.Fatal(err)
 		}
-		start := len(out)
 		if len(cols) > 0 {
 			out = append(out, "  "+strings.ReplaceAll(strings.Join(cols, " | "), schema, "test"))
 		}
@@ -219,7 +225,14 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 			line := make([]string, len(vals))
 			for i, v := range vals {
 				text := strings.NewReplacer("ENGINE=InnoDB", "ENGINE=...", "ENGINE=FoundationDB", "ENGINE=...", "@`localhost`", "@`%`").Replace(v.String)
-				if line[i] = strings.ReplaceAll(fmt.Sprintf("%q", text), schema, "test"); !v.Valid {
+				text = strings.ReplaceAll(text, schema, "test")
+				if all {
+					text = strings.ReplaceAll(text, `@"localhost"`, `@"%"`)
+				}
+				if all && cols[i] == "Database Collation" {
+					text = "..."
+				}
+				if line[i] = fmt.Sprintf("%q", text); !v.Valid {
 					line[i] = "NULL"
 				}
 			}
@@ -231,6 +244,11 @@ func playScript(t *testing.T, db *sql.DB, statements []string) (out []string) {
 				t.Fatalf("%s: %v", q, err)
 			}
 			out = append(out[:start], fmt.Sprintf("error %d", e.Number)) // MySQL can find it after some rows
+		} else if all && r.NextResultSet() {
+			start = len(out)
+			goto next
+		} else if err := r.Err(); all && err != nil {
+			out = append(out, "error "+strings.Fields(err.Error())[1])
 		}
 		r.Close()
 	}

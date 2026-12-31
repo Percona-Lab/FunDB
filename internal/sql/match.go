@@ -53,6 +53,7 @@ func (s *scope) like(x *ast.PatternLikeOrIlikeExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	v[0], v[1] = addressText(v[0]), addressText(v[1])
 	coll, err := matchCollation("like", v)
 	if err != nil {
 		return nil, err
@@ -69,6 +70,7 @@ func (s *scope) regexp(x *ast.PatternRegexpExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	v[0], v[1] = addressText(v[0]), addressText(v[1])
 	coll, err := matchCollation("regexp", v)
 	if err != nil {
 		return nil, err
@@ -140,6 +142,7 @@ func asBinary(e *expr) *expr {
 	if e.kind == store.Bytes {
 		return e
 	}
+	e = addressBytes(e)
 	t := typ{kind: store.Bytes, length: e.chars(), notNull: e.notNull}
 	return apply(t, true, []*expr{e}, func(a []store.Value) (store.Value, error) { return t.coerce(a[0]), nil })
 }
@@ -149,6 +152,7 @@ func (s *scope) collate(x *ast.SetCollationExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	e = addressText(e)
 	name := strings.ToLower(x.Collate)
 	c, known := s.session.collationFor(name)
 	switch {
@@ -178,6 +182,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	if out, err := s.geometryCast(e, t); out != nil || err != nil {
 		return out, err
 	}
+	if err := castRefused(e, t.GetType(), pmysql.HasUnsignedFlag(t.GetFlag())); err != nil {
+		return nil, err
+	}
 	if ty := t.GetType(); ty == pmysql.TypeLonglong || ty == pmysql.TypeNewDecimal || ty == pmysql.TypeDouble {
 		e = numeric(e)
 	}
@@ -204,8 +211,11 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			return nil, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for 'CAST'. Maximum is 6.")
 		}
 	case pmysql.TypeVarString, pmysql.TypeString:
+		short := false // nobody is told that bytes are cut off
 		if !strings.EqualFold(t.GetCharset(), charset.CharsetBin) {
 			e = characters(e)
+		} else if e.isAddress() {
+			e, short = addressBytes(e), true
 		}
 		out := e
 		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n). The
@@ -218,6 +228,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			}
 			out = applyIn(typ{kind: store.String, length: n, notNull: e.notNull && n <= MaxAllowedPacket}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
 				if s := a[0].String(); binary {
+					if len(s) > n && short {
+						return store.StringValue(s[:n]), nil
+					}
 					if len(s) > n {
 						return store.StringValue(s[:n]), e.truncated("BINARY("+itoa(n)+")", a[0])
 					}

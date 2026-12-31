@@ -85,3 +85,9 @@ select constraint_name n, constraint_type t from information_schema.table_constr
 alter table t6 drop constraint if exists c1, drop constraint if exists u1;
 alter table t6 modify column if exists zz int, change column if exists yy xx int;
 select constraint_name n, constraint_type t from information_schema.table_constraints where table_schema = database() and table_name = 't6' order by 1, 2;
+-- names of collations
+CREATE TABLE collated (a VARCHAR(10), b VARCHAR(10) COLLATE utf8mb4_uca1400_as_cs, c VARCHAR(10) COLLATE uca1400_as_ci) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+INSERT INTO collated VALUES ('a', 'a', 'a'), ('A', 'A', 'A'), ('ä', 'ä', 'ä');
+SELECT COUNT(DISTINCT a), COUNT(DISTINCT b), COUNT(DISTINCT c) FROM collated;
+SELECT a FROM collated WHERE a = 'A' COLLATE utf8mb4_uca1400_as_ci ORDER BY BINARY a;
+DROP TABLE collated;

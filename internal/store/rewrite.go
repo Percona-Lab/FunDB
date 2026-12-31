@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
@@ -63,6 +64,7 @@ const (
 //	"t", old key          mark of a touched row
 //	"n", old key          key of the row in the new table, if keys change
 //	"o", new key          the reverse
+//	"pt", "pn", "po"      the same for past rows, see versions.go
 //	"b"                   sign of life
 //	"i", index id         sign of life of building an index, see indexBeat
 //
@@ -73,7 +75,11 @@ func (k keyspace) jobPart(id int64, part string, key []byte) fdb.Key {
 
 // touched returns the mark for row key k of a table that is being rewritten.
 func (d *DB) touched(tab *Table, k fdb.Key) fdb.Key {
-	return d.ks.jobPart(tab.Rewrite.ID, "t", tab.rowPart(k))
+	part := "t"
+	if tab.main != nil {
+		part = "pt"
+	}
+	return d.ks.jobPart(tab.Rewrite.ID, part, tab.rowPart(k))
 }
 
 func newMark() []byte {
@@ -137,6 +143,17 @@ type rewriter struct {
 	check  func(Row) error
 	ranges []fdb.KeyRange
 	from   [][2]int64
+
+	past *rewriter // of the past rows of a versioned table, or nil
+	of   *rewriter // for that one: the other
+}
+
+// part is jobPart for the rows of w.
+func (w *rewriter) part(name string, key []byte) fdb.Key {
+	if w.of != nil {
+		name = "p" + name
+	}
+	return w.d.ks.jobPart(w.new.ID, name, key)
 }
 
 // rewriteOnline does what AlterTable does for tables of any size.
@@ -171,6 +188,9 @@ func (d *DB) rewriteOnline(schema, name string, fn func(*Table) (*Change, error)
 		}
 		old, err := t.remark(cur, mark)
 		w = &rewriter{d: d, old: old, new: ch.Def, ch: ch, same: sameKeys(cur, ch.Def)}
+		if old != nil && old.past != nil && ch.Def.past != nil {
+			w.past = &rewriter{d: d, old: old.past, new: ch.Def.past, ch: ch, same: w.same, of: w}
+		}
 		return err
 	})
 	if err == nil && w == nil {
@@ -231,8 +251,13 @@ func (w *rewriter) prepare() error {
 	if err := w.copy(); err != nil {
 		return err
 	}
+	if w.past != nil {
+		if err := w.past.copy(); err != nil {
+			return err
+		}
+	}
 	for range maxPasses {
-		n, err := w.catchUp()
+		n, err := w.catchUpAll()
 		if err != nil {
 			return err
 		}
@@ -251,7 +276,7 @@ func (w *rewriter) run() error {
 		return err
 	}
 	for {
-		if n, err := w.catchUp(); err != nil {
+		if n, err := w.catchUpAll(); err != nil {
 			return err
 		} else if n == 0 {
 			return w.finish()
@@ -259,8 +284,20 @@ func (w *rewriter) run() error {
 	}
 }
 
+// catchUpAll is catchUp for the past rows too.
+func (w *rewriter) catchUpAll() (total int, err error) {
+	if total, err = w.catchUp(); err != nil || w.past == nil {
+		return total, err
+	}
+	n, err := w.past.catchUp()
+	return total + n, err
+}
+
 // step runs fn in a transaction that only succeeds while the rewrite is wanted.
 func (w *rewriter) step(fn func(*Txn) error) error {
+	if w.of != nil {
+		return w.of.step(fn)
+	}
 	return w.d.persist(func() error {
 		return w.d.update(func(t *Txn) error {
 			t.Unlogged, t.working, t.LockMode = true, true, LockOptimistic
@@ -363,7 +400,7 @@ func (w *rewriter) copyRange(r fdb.KeyRange) error {
 
 // catchUp copies the rows again that were touched and returns how many.
 func (w *rewriter) catchUp() (total int, err error) {
-	prefix := w.d.ks.jobPart(w.new.ID, "t", nil)
+	prefix := w.part("t", nil)
 	r := prefixRange(prefix)
 	limit := maxCatchUp
 	for done := false; !done; {
@@ -439,8 +476,7 @@ func (w *rewriter) catchUp() (total int, err error) {
 // may have a unique key that belongs to a row that has changed since it was
 // copied. It is then up to a later pass, which later tells.
 func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err error) {
-	ks, view := w.d.ks, b.tx.tr.Snapshot()
-	part := func(name string, key []byte) fdb.Key { return ks.jobPart(w.new.ID, name, key) }
+	view := b.tx.tr.Snapshot()
 	oldPart := func(k fdb.Key) []byte { return w.old.rowPart(k) }
 	if again {
 		if err := w.remove(b, rows); err != nil {
@@ -470,11 +506,11 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 		}
 		if parts[i] = to; !w.same {
 			k := to.RowKey(row)
-			checks[i] = append(checks[i], uniqueCheck{nil, k, view.Get(k)})
+			checks[i] = append(checks[i], b.checkCopy(to, nil, k, row))
 		}
 		for _, ix := range to.Indexes {
 			if k, _, unique := to.indexEntry(ix, row); unique {
-				checks[i] = append(checks[i], uniqueCheck{ix, k, view.Get(k)})
+				checks[i] = append(checks[i], b.checkCopy(to, ix, k, row))
 			}
 		}
 	}
@@ -486,40 +522,52 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 		}
 		to := parts[i]
 		for _, c := range checks[i] {
-			if v, ok := b.overlay[string(c.key)]; ok {
+			var owners [][]byte
+			if c.over != nil {
+				if owners, err = b.owners(c.over, math.MaxInt, true); err != nil {
+					return nil, err
+				}
+			} else if v, ok := b.overlay[string(c.key)]; ok {
 				if v != nil {
 					return nil, w.new.duplicate(c.index, row)
 				}
 				continue
-			}
-			v, err := c.val.Get()
-			if err != nil {
-				return nil, err
-			}
-			if v == nil {
-				continue
-			}
-			owner := to.rowPart(c.key)
-			if c.index != nil {
-				owner = to.rowPart(appendKey(to.rowPrefix, v...))
-			}
-			if !w.same {
-				if owner, err = view.Get(part("o", owner)).Get(); err != nil {
+			} else {
+				v, err := c.val.Get()
+				if err != nil {
 					return nil, err
 				}
+				if v == nil {
+					continue
+				}
+				if c.index != nil {
+					owners = [][]byte{to.rowPart(appendKey(to.rowPrefix, v...))}
+				} else {
+					owners = [][]byte{to.rowPart(c.key)}
+				}
 			}
-			mark, err := view.Get(part("t", owner)).Get()
-			if err != nil {
-				return nil, err
+			for _, owner := range owners {
+				if b.overlay[string(w.new.rowAt(owner))] != nil { // of this very pass
+					return nil, w.new.duplicate(c.index, row)
+				}
+				if !w.same {
+					if owner, err = view.Get(w.part("o", owner)).Get(); err != nil {
+						return nil, err
+					}
+				}
+				mark, err := view.Get(w.part("t", owner)).Get()
+				if err != nil {
+					return nil, err
+				}
+				if mark == nil {
+					return nil, w.new.duplicate(c.index, row)
+				}
+				later[i] = true
 			}
-			if mark == nil {
-				return nil, w.new.duplicate(c.index, row)
-			}
-			later[i] = true
 		}
 		if later[i] {
 			if !again {
-				b.put(part("t", oldPart(r.key)), newMark())
+				b.put(w.part("t", oldPart(r.key)), newMark())
 			}
 			continue
 		}
@@ -532,8 +580,8 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 		b.putTexts(w.new, nil, row)
 		if !w.same {
 			from, to := oldPart(r.key), to.rowPart(k)
-			b.put(part("n", from), to)
-			b.put(part("o", to), from)
+			b.put(w.part("n", from), to)
+			b.put(w.part("o", to), from)
 		}
 	}
 	return later, nil
@@ -541,7 +589,7 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 
 // remove deletes what rows have become so far.
 func (w *rewriter) remove(b *Batch, rows []oldRow) error {
-	ks, view := w.d.ks, b.tx.tr.Snapshot()
+	view := b.tx.tr.Snapshot()
 	at := make([]fdb.Key, len(rows))
 	moved := make([]fdb.FutureByteSlice, len(rows))
 	for i, r := range rows {
@@ -549,7 +597,7 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 		if w.same {
 			at[i] = appendKey(w.new.rowPrefix, from...)
 		} else {
-			moved[i] = view.Get(ks.jobPart(w.new.ID, "n", from))
+			moved[i] = view.Get(w.part("n", from))
 		}
 	}
 	vals := make([]fdb.FutureByteSlice, len(rows))
@@ -563,8 +611,8 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 				continue
 			}
 			at[i] = w.new.rowAt(to)
-			b.put(ks.jobPart(w.new.ID, "n", w.old.rowPart(r.key)), nil)
-			b.put(ks.jobPart(w.new.ID, "o", to), nil)
+			b.put(w.part("n", w.old.rowPart(r.key)), nil)
+			b.put(w.part("o", to), nil)
 		}
 		vals[i] = view.Get(at[i])
 	}
@@ -587,7 +635,7 @@ func (w *rewriter) remove(b *Batch, rows []oldRow) error {
 		if err != nil {
 			return err
 		}
-		b.Delete(w.new, row)
+		b.remove(w.new, row)
 	}
 	return nil
 }
@@ -620,6 +668,9 @@ func (w *rewriter) close() error {
 	})
 	if err == nil {
 		w.old = old // not before: another attempt compares with what is there
+		if w.past != nil {
+			w.past.old = old.past
+		}
 	}
 	return err
 }

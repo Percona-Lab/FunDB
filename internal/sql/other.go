@@ -243,6 +243,14 @@ func (s *Session) indexNotes(ix *store.Index) (l string) {
 	return l
 }
 
+// collationText returns the name of a collation, in the binary log also one that MySQL has.
+func (s *Session) collationText(c store.Collation) string {
+	if s.logging {
+		return loggedCollation(c)
+	}
+	return c.String()
+}
+
 func (s *Session) createTableText(t *store.Table) string {
 	var lines []string
 	names := func(ix *store.Index, cols []int) string {
@@ -263,10 +271,21 @@ func (s *Session) createTableText(t *store.Table) string {
 		return "(" + strings.Join(q, ",") + ")"
 	}
 	for _, c := range t.Columns {
-		if c.Hidden {
+		if c.Hidden || c.Implicit {
 			continue
 		}
 		l := "  " + quoteName(c.Name) + " " + s.typeName(c)
+		if c.RowTime != "" {
+			l += " GENERATED ALWAYS AS ROW " + strings.ToUpper(c.RowTime)
+			if c.Invisible {
+				l += " INVISIBLE"
+			}
+			if c.Comment != "" {
+				l += " COMMENT " + quoteText(c.Comment)
+			}
+			lines = append(lines, l)
+			continue
+		}
 		if s.maria() {
 			l += s.compressionText(c)
 		}
@@ -304,6 +323,9 @@ func (s *Session) createTableText(t *store.Table) string {
 		if c.UpdateNow {
 			l += " ON UPDATE " + s.nowText(c)
 		}
+		if c.Unversioned {
+			l += " WITHOUT SYSTEM VERSIONING"
+		}
 		if c.Invisible && s.maria() {
 			l += " INVISIBLE"
 		} else if c.Invisible {
@@ -319,8 +341,18 @@ func (s *Session) createTableText(t *store.Table) string {
 		}
 		lines = append(lines, l)
 	}
+	if p := t.Period; p != nil {
+		lines = append(lines, "  PERIOD FOR "+quoteName(p.Name)+" ("+quoteName(t.Columns[p.Start].Name)+", "+quoteName(t.Columns[p.End].Name)+")")
+	}
+	key := func(ix *store.Index, cols []int, unique, ofPeriod bool) string {
+		if ofPeriod {
+			text := names(ix, cols[:len(cols)-2])
+			return text[:len(text)-1] + "," + quoteName(t.Period.Name) + " WITHOUT OVERLAPS)"
+		}
+		return names(ix, withRowEnd(t, cols, unique))
+	}
 	if !t.Columns[t.PrimaryKey[0]].Hidden {
-		lines = append(lines, "  PRIMARY KEY "+names(nil, t.PrimaryKey))
+		lines = append(lines, "  PRIMARY KEY "+key(nil, t.PrimaryKey, true, t.KeyPeriod))
 	}
 	for _, ix := range sortedIndexes(t) {
 		if ix.Spatial != nil {
@@ -332,9 +364,9 @@ func (s *Session) createTableText(t *store.Table) string {
 			l = "  UNIQUE KEY "
 		}
 		if ix.Name == "PRIMARY" {
-			l = "  PRIMARY KEY " + names(ix, ix.Columns)
+			l = "  PRIMARY KEY " + key(ix, ix.Columns, true, false)
 		} else {
-			l += quoteName(ix.Name) + " " + names(ix, ix.Columns)
+			l += quoteName(ix.Name) + " " + key(ix, ix.Columns, ix.Unique, ix.Period)
 		}
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
@@ -358,8 +390,12 @@ func (s *Session) createTableText(t *store.Table) string {
 	for _, k := range t.ForeignKeys {
 		lines = append(lines, "  "+s.keyText(k, t.Columns, t.Schema))
 	}
+	if t.Versioning != nil && !t.Versioning.Implicit {
+		start, end := t.RowTimes()
+		lines = append(lines, "  PERIOD FOR SYSTEM_TIME ("+quoteName(t.Columns[start].Name)+", "+quoteName(t.Columns[end].Name)+")")
+	}
 	for _, c := range sortedChecks(t) {
-		if s.maria() && c.Column != "" {
+		if s.maria() && c.Column != "" || c.Period && t.Period != nil {
 			continue
 		}
 		l := "  CONSTRAINT " + quoteName(c.Name) + " CHECK (" + s.expression(c.Expr) + ")"
@@ -376,19 +412,15 @@ func (s *Session) createTableText(t *store.Table) string {
 	if t.Temporary {
 		kind = "TEMPORARY TABLE "
 	}
+	if t.Versioning != nil {
+		comment += " WITH SYSTEM VERSIONING"
+	}
 	partitions := ""
 	if t.Partitioning != nil {
 		partitions = s.partitionText(t.Partitioning)
 	}
 	return "CREATE " + kind + quoteName(t.Name) + " (\n" + strings.Join(lines, ",\n") +
 		"\n) ENGINE=" + engineName + " DEFAULT CHARSET=" + charsetName + " COLLATE=" + s.collationText(t.Collation) + comment + partitions
-}
-
-func (s *Session) collationText(c store.Collation) string {
-	if s.logging {
-		return loggedCollation(c)
-	}
-	return c.String()
 }
 
 // ddlError maps storage DDL errors to MySQL ones.

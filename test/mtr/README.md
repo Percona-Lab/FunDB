@@ -59,8 +59,9 @@ A test ends early where it runs statements at the same time on several connectio
 
 ## What still differs
 
-In MariaDB's suite much is about features that only MariaDB has: packages, `ROW` types, `DENY`,
-`BACKUP STAGE`, `sql_mode=ORACLE`, `VECTOR` and dynamic columns are missing in FunDB.
+In MariaDB's suite much is about features that only MariaDB has: `DENY`, `BACKUP STAGE`, `EXPLAIN EXTENDED` and dynamic
+columns are missing in FunDB. The suites `versioning`, `period` and `compat/oracle` and those of the plugins `type_uuid`,
+`type_inet` and `type_assoc_array` are in other directories, which `fetch.sh` gets when they are named after the mode.
 
 Most tests with many differences use something FunDB does not have: `HANDLER`,
 `EXTRACTVALUE()` and `UPDATEXML()`, proxy users, limits per account, MyISAM's

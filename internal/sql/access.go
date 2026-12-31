@@ -205,7 +205,9 @@ func (a *rights) mayGrant(dynamic string) bool {
 
 func (a *rights) schema(name string) (p store.Privilege) {
 	for _, x := range a.parts {
-		p |= x.Global | x.OnSchema(name)
+		if p |= x.Global | x.OnSchema(name); x.Dynamic["DELETE_HISTORY"] || x.Global&store.TablePrivileges == store.TablePrivileges {
+			p |= store.DeleteHistory
+		}
 	}
 	return p
 }

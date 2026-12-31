@@ -520,7 +520,7 @@ func unknownTables(names [][2]string) error {
 
 // viewQuery is the query of a view as its author wrote it.
 func (s *Session) viewQuery(v *store.View) string {
-	return s.expression(s.jsonTables(namedColumns(v.Query)))
+	return systemTimeText(s.expression(s.jsonTables(namedColumns(v.Query))))
 }
 
 // viewText is the statement that creates a view.
@@ -567,6 +567,9 @@ func namedColumns(query string) string {
 func (s *Session) viewText(t *store.Table) string {
 	v := t.View
 	text := "CREATE ALGORITHM=" + v.Algorithm + " " + definerText(v.Definer) + " SQL SECURITY " + v.Security + " VIEW " + quoteName(t.Name)
+	if s.modes.oracle && !s.logging {
+		text = "CREATE VIEW " + quoteName(t.Name)
+	}
 	if v.Listed {
 		var names []string
 		for _, n := range v.Columns {
@@ -574,7 +577,7 @@ func (s *Session) viewText(t *store.Table) string {
 		}
 		text += " (" + strings.Join(names, ",") + ")"
 	}
-	text += " AS " + s.viewQuery(v)
+	text += " AS " + s.oracleNames(s.viewQuery(v))
 	if v.Check != "" {
 		text += " WITH " + v.Check + " CHECK OPTION"
 	}

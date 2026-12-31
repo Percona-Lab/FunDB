@@ -383,6 +383,12 @@ func (s *scope) interval(name string, x *ast.FuncCallExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i, a := range args {
+		if a.isAddress() && name != "timestampdiff" && name != "extract" && i == 0 {
+			return nil, noInterval(a.typ)
+		}
+		args[i] = addressText(a)
+	}
 	u, known := units[unit.Unit]
 	fields := compoundUnits[unit.Unit]
 	switch {

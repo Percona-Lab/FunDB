@@ -242,7 +242,7 @@ func (r *restrictions) Enter(n ast.Node) (ast.Node, bool) {
 		case name == "name_const":
 			r.query = true
 		case r.function != "":
-		case x.Schema.L != "" || !isFunction(name) && !native(name) && !slices.Contains(unstable, name) && !slices.Contains(neverStored, name):
+		case x.Schema.L != "" || !isFunction(name) && !storedOracle[name] && !native(name) && !slices.Contains(unstable, name) && !slices.Contains(neverStored, name):
 			r.function = quoteName(x.FnName.O)
 		case slices.Contains(neverStored, name), r.of != 'd' && slices.Contains(unstable, name),
 			(r.of == 'g' || r.of == 'i') && slices.Contains([]string{"sysdate", "random_bytes", "statement_digest"}, name):
@@ -295,6 +295,8 @@ func (d *design) checkReferences() error {
 			}
 			o := d.columns[at]
 			switch {
+			case o.RowTime != "": // known only when the row is stored
+				return unsupported("an expression with a ROW START or ROW END column in the definition of a table")
 			case c.Hidden && o.AutoInc:
 				for _, ix := range d.indexes {
 					if slices.Contains(ix.columns, c) {
@@ -339,6 +341,9 @@ func (d *design) checkReferences() error {
 			if c == nil {
 				continue
 			}
+			if c.RowTime != "" {
+				return unsupported("an expression with a ROW START or ROW END column in the definition of a table")
+			}
 			if c.AutoInc {
 				return mysql.NewError(3818, "Check constraint '"+k.Name+"' cannot refer to an auto-increment column.")
 			}
@@ -353,7 +358,7 @@ func (d *design) checkReferences() error {
 }
 
 func (d *design) hasCheck(name string) bool {
-	return slices.ContainsFunc(d.checks, func(c *store.Check) bool { return strings.EqualFold(c.Name, name) })
+	return slices.ContainsFunc(d.checks, func(c *store.Check) bool { return !c.Period && strings.EqualFold(c.Name, name) })
 }
 
 // orderChecks puts the constraints in the order in which the statement has them,
@@ -490,7 +495,7 @@ func rowBlock(name string, columns []*store.Column) *block {
 // withDefault gives a column for an expression that is not NULL the default MySQL
 // chooses.
 func withDefault(m *modes, c *store.Column) *store.Column {
-	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text || c.Type == store.VectorType || c.Type == store.GeometryType {
+	if !c.NotNull || c.Type.IsAddress() || c.Type == store.JSONType || c.Type == store.Text || c.Type == store.VectorType || c.Type == store.GeometryType {
 		return c
 	}
 	zero := implicitDefault(c)
@@ -539,6 +544,8 @@ func columnFor(name string, t typ) *store.Column {
 		c.Type, c.Scale = store.TimeType, t.scale
 	case store.JSON:
 		c.Type = store.JSONType
+	case store.UUID, store.Inet6, store.Inet4:
+		c.Type = t.kind.AddressType()
 	case store.String, store.Bytes, store.Enum, store.Set:
 		if t.isGeometry() {
 			c.Type, c.Shape = store.GeometryType, t.shape

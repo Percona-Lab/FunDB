@@ -1,7 +1,7 @@
 package sql
 
 import (
-	"maps"
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,10 +20,16 @@ import (
 // spProgram is a parsed stored program.
 type spProgram struct {
 	name    string // schema.name
-	kind    string // PROCEDURE, FUNCTION or TRIGGER
+	kind    string // PROCEDURE, FUNCTION, TRIGGER or PACKAGE BODY
 	params  []spParam
 	vars    []*store.Column // of all blocks; those of the parameters come first
 	returns *store.Column
+	result  spType               // of a function
+	row     *spType              // the same if it is a row
+	cursors map[int]bool         // variables that are SYS_REFCURSOR
+	arrays  map[int]*spArrayType // variables that are arrays
+	anchors []spAnchor
+	pack    *spPackage // that the program is in
 	body    spNode
 	table   *store.Table // of a trigger
 	timing  string
@@ -31,8 +37,12 @@ type spProgram struct {
 }
 
 type spParam struct {
-	name string
-	mode string // IN, OUT or INOUT
+	name  string
+	mode  string // IN, OUT or INOUT
+	typ   spType
+	slots []int
+	value spNode // sets the default
+	text  string // of the default
 }
 
 // spScope holds the names that are visible at some point of a program.
@@ -42,20 +52,26 @@ type spScope struct {
 	slots   map[string]int
 	conds   map[string]*spCondition
 	cursors map[string]*spCursor
+	records map[string]*spRecord
+	types   map[string]*spType
 	label   *spLabel
 	handler bool // the body of a handler, which cannot leave the blocks around it
 }
 
 type spLabel struct {
-	name string
-	loop bool
+	name    string
+	loop    bool
+	program bool // it is the name of the program
 }
 
 func (n *spScope) slot(name string) (int, bool) {
 	name = strings.ToLower(name)
-	for ; n != nil; n = n.up {
+	for own := n; n != nil; n = n.up {
 		if i, found := n.slots[name]; found {
-			return i, true
+			return n.seenFrom(own, i), true
+		}
+		if n.records[name] != nil {
+			return 0, false
 		}
 	}
 	return 0, false
@@ -65,12 +81,22 @@ func (n *spScope) slot(name string) (int, bool) {
 type spCondition struct {
 	code  uint16 // or 0
 	state string // SQLSTATE, or
-	class string // SQLWARNING, NOT FOUND, SQLEXCEPTION
+	class string // SQLWARNING, NOT FOUND, SQLEXCEPTION or OTHERS
+	name  string
+	own   bool // an EXCEPTION of the program, which is only equal to itself
 }
 
 type spCursor struct {
-	name string
-	sql  *spSQL
+	name   string
+	names  *spScope // with the parameters
+	params []int    // slots
+	sql    *spSQL
+}
+
+// spCursorRef is a cursor or a variable that holds one.
+type spCursorRef struct {
+	*spCursor
+	slot int
 }
 
 type spHandler struct {
@@ -86,7 +112,7 @@ type (
 	}
 	spBlock struct {
 		label    *spLabel
-		init     []spSet // DEFAULTs
+		init     []spInit
 		cursors  []*spCursor
 		handlers []*spHandler
 		body     []spNode
@@ -102,6 +128,15 @@ type (
 		names  *spScope
 		limits []int
 		st     *statement
+		row    bool // it is a row with
+		fields int  // so many values
+		loose  bool // it is not known how many
+		query  bool // that a query returns, or
+		single bool // that are not in the text
+	}
+	spInit struct {
+		slots []int
+		value spNode // DEFAULT, or nil
 	}
 	spSet struct {
 		slot   int // or
@@ -126,13 +161,27 @@ type (
 		kind  byte
 		label *spLabel
 	}
-	spReturn struct{ value *spExpr }
-	spOpen   struct{ cursor *spCursor }
-	spClose  struct{ cursor *spCursor }
-	spFetch  struct {
-		cursor *spCursor
-		slots  []int
+	spReturn struct{ value *spExpr } // nil for a procedure
+	spOpen   struct {
+		cursor spCursorRef
+		args   []*spExpr
+		query  *spSQL // of a SYS_REFCURSOR
 	}
+	spClose struct{ cursor spCursorRef }
+	spFetch struct {
+		cursor spCursorRef
+		slots  []int
+		quiet  bool // no error at the end
+	}
+	// spEach is a FOR over the rows of a query or cursor.
+	spEach struct {
+		label  *spLabel
+		cursor *spCursor
+		args   []*spExpr
+		slots  []int
+		body   []spNode
+	}
+	spRaise  struct{ cond *spCondition }
 	spSignal struct {
 		again bool // RESIGNAL
 		cond  *spCondition
@@ -160,6 +209,13 @@ type spParser struct {
 	names *spScope
 	// returned tells that a RETURN was seen.
 	returned bool
+	// creating tells that the program is only checked, so that tables may be missing.
+	creating bool
+	places   []int // the lists of statements around this place
+	lastList int
+	marks    []spMarked
+	gotos    []spGoto
+	hidden   int // variables without a name in the text, see intoElements
 }
 
 // spError carries an error out of the parser.
@@ -325,10 +381,26 @@ func (p *spParser) until(stop ...string) string {
 
 func (p *spParser) expr(stop ...string) *spExpr {
 	e := &spExpr{text: p.until(stop...), names: p.names}
+	p.cursorsIn(e.text)
 	if _, err := e.statement(p.s); err != nil {
 		p.fail(err)
 	}
 	return e
+}
+
+// cursorsIn checks that the cursors exist whose attributes a statement uses.
+func (p *spParser) cursorsIn(text string) {
+	if !p.oracle() || !strings.Contains(text, "%") {
+		return
+	}
+	t := tokensOf(text, p.s.modes.parser)
+	for i := 1; i+1 < len(t.list); i++ {
+		if c := t.list[i-1]; t.at(i, "%") && t.list[i+1].isOne("FOUND", "NOTFOUND", "ISOPEN", "ROWCOUNT") && (c.kind == 'w' || c.kind == 'q') && !c.is("SQL") && p.names.cursor(c.name()) == nil {
+			if slot, found := p.names.slot(c.name()); !found || !p.names.isCursor(slot) {
+				p.failWith(1324, "Undefined CURSOR: "+c.name())
+			}
+		}
+	}
 }
 
 // typeText reads a data type.
@@ -372,20 +444,27 @@ func (p *spParser) typeText() string {
 	}
 }
 
-func (p *spParser) typed(name string) *store.Column {
-	if p.accept("TYPE", "OF") {
-		return p.typeOf(name)
-	}
-	c, err := p.s.columnOfType(name, p.typeText())
-	if err != nil {
-		p.fail(err)
-	}
-	return c
-}
-
 // columnOfType returns a column with a type that is given as text.
 func (s *Session) columnOfType(name, text string) (*store.Column, error) {
-	n, err := s.parser.ParseOneStmt("CREATE TABLE t (" + quoteName(name) + " " + text + ")")
+	create := "CREATE TABLE t (" + quoteName(name) + " " + text + ")"
+	var n ast.StmtNode
+	var err error
+	if s.modes.oracle {
+		err = syntaxError(text) // where the types have other names
+	} else {
+		n, err = s.parser.ParseOneStmt(create)
+	}
+	if err != nil {
+		if changed, _, wrong := rewrite(create, s.modes.parser); wrong == nil && changed != create {
+			if again, e := s.parser.ParseOneStmt(changed); e == nil {
+				n, err = again, nil
+			}
+		} else if wrong != nil {
+			return nil, wrong
+		} else if s.modes.oracle {
+			n, err = s.parser.ParseOneStmt(create)
+		}
+	}
 	if err != nil {
 		return nil, parseError(text, err)
 	}
@@ -418,21 +497,67 @@ func (p *spParser) parameters() string {
 	p.expect("(")
 	start := p.peek().at
 	for !p.accept(")") {
-		mode := "IN"
-		if t := p.peek(); t.isOne("IN", "OUT", "INOUT") {
-			if p.prog.kind == store.Function {
+		mode := ""
+		direction := func() {
+			switch {
+			case mode != "":
+			case p.accept("IN", "OUT"), p.accept("INOUT"):
+				mode = "INOUT"
+			case p.accept("IN"):
+				mode = "IN"
+			case p.accept("OUT"):
+				mode = "OUT"
+			}
+			if mode != "" && p.prog.kind == store.Function && !p.s.maria() && !p.oracle() {
+				p.i--
 				p.syntax()
 			}
-			mode = strings.ToUpper(t.text)
-			p.i++
+		}
+		if !p.oracle() {
+			direction()
 		}
 		name := p.shortName()
-		c := p.typed(name)
-		if _, twice := p.names.slots[strings.ToLower(name)]; twice {
+		if p.oracle() {
+			if direction(); p.peek().is("NOCOPY") && (p.at(1).kind == 'w' || p.at(1).kind == 'q') {
+				p.i++
+			}
+		}
+		mode = cmp.Or(mode, "IN")
+		t := p.dataType(true)
+		if t.array != nil {
+			p.fail(illegalFor("associative_array", "<routine parameter>"))
+		}
+		_, twice := p.names.slots[strings.ToLower(name)]
+		if twice || p.names.records[strings.ToLower(name)] != nil {
 			p.failWith(1330, "Duplicate parameter: "+name)
 		}
-		p.declare(c)
-		p.prog.params = append(p.prog.params, spParam{name, mode})
+		param := spParam{name: name, mode: mode, typ: t}
+		assigned := p.oracle() && p.peek().text == ":"
+		if assigned {
+			p.assign()
+		}
+		if assigned || p.accept("DEFAULT") {
+			if mode != "IN" {
+				p.failWith(1230, "Variable '"+name+"' doesn't have a default value")
+			}
+			g := spGroup{slots: make([]int, max(1, len(t.fields))), row: t.record, loose: t.loose}
+			from := p.i
+			p.before(nil, func() { param.value = p.setTo(g, ",", ")") })
+			param.text = p.text[p.toks[from].at : p.at(-1).at+len(p.at(-1).text)]
+		} else if n := len(p.prog.params); n > 0 && p.prog.params[n-1].value != nil {
+			if mode == "IN" {
+				p.failWith(1230, "Variable '"+name+"' doesn't have a default value")
+			}
+			p.fail(unsupported("a parameter without a default after one that has one"))
+		}
+		param.slots = p.define(name, t)
+		switch x := param.value.(type) {
+		case *spSet:
+			x.slot = param.slots[0]
+		case *spSetRow:
+			x.group.slots = param.slots
+		}
+		p.prog.params = append(p.prog.params, param)
 		if p.peek().text != ")" {
 			p.expect(",")
 		} else if p.at(-1).text == "," {
@@ -440,6 +565,33 @@ func (p *spParser) parameters() string {
 		}
 	}
 	return p.text[start:p.at(-1).at]
+}
+
+// result reads the type that a function returns, and returns its text.
+func (p *spParser) result(name string) string {
+	t := p.dataType(true)
+	if t.array != nil {
+		p.fail(illegalFor("associative_array", "RETURN"))
+	}
+	p.prog.result = t
+	if t.record {
+		p.prog.row = &p.prog.result
+		p.prog.returns = p.scalar("INT").column
+		return t.shown(p)
+	}
+	c := *t.column
+	c.Name = name
+	p.prog.returns = &c
+	if t.what != "" {
+		return t.shown(p)
+	}
+	text := columnTypeName(&c)
+	if (c.Type.IsText() || c.Type.IsList()) && !c.Binary {
+		if text += " CHARSET " + charsetName; c.Collation != store.IgnoreCase {
+			text += " COLLATE " + c.Collation.String()
+		}
+	}
+	return text
 }
 
 // labels finds a label that LEAVE or ITERATE can go to.
@@ -455,7 +607,15 @@ func (n *spScope) labelled(name string) *spLabel {
 // body reads the statement that a program consists of.
 func (p *spParser) body() string {
 	start := p.peek().at
-	p.prog.body = p.statement()
+	if p.oracle() && p.prog.name != "" && p.prog.kind != "TRIGGER" {
+		if !p.accept("IS") {
+			p.expect("AS")
+		}
+		p.prog.body = p.oracleBody()
+	} else {
+		p.prog.body = p.statement()
+	}
+	p.resolve()
 	end := p.peek()
 	if end.kind != 0 && end.text != ";" {
 		p.syntax()
@@ -467,11 +627,27 @@ func (p *spParser) body() string {
 }
 
 func (p *spParser) list(stop ...string) (out []spNode) {
+	p.lastList++
+	p.places = append(p.places, p.lastList)
+	defer func() { p.places = p.places[:len(p.places)-1] }()
 	for !p.peek().isOne(stop...) {
 		if p.peek().kind == 0 {
 			p.syntax()
 		}
-		out = append(out, p.statement())
+		label := ""
+		for p.oracle() {
+			name, found := p.angled()
+			if !found {
+				break
+			}
+			label = name
+			out = append(out, p.mark(name))
+		}
+		if label != "" && p.peek().isOne("BEGIN", "DECLARE", "LOOP", "WHILE", "FOR") {
+			out = append(out, p.compound(&spLabel{name: label}, true))
+		} else {
+			out = append(out, p.statement())
+		}
 		p.expect(";")
 	}
 	return out
@@ -480,24 +656,47 @@ func (p *spParser) list(stop ...string) (out []spNode) {
 func (p *spParser) statement() spNode {
 	t := p.peek()
 	var label *spLabel
-	if t.kind != 's' && p.at(1).text == ":" && p.at(1).kind == 'c' && p.at(2).text != "=" {
+	if !p.oracle() && t.kind != 's' && p.at(1).text == ":" && p.at(1).kind == 'c' && p.at(2).text != "=" {
 		label = &spLabel{name: t.name()}
 		p.i += 2
 		if t = p.peek(); !t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT", "FOR") {
 			p.syntax()
 		}
-		if p.names.labelled(label.name) != nil {
-			p.failWith(1309, "Redefining label "+label.name)
+	}
+	if p.oracle() && label == nil {
+		if n := p.oracleStatement(); n != nil {
+			return n
 		}
 	}
-	if t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT", "FOR") {
+	return p.compound(label, true)
+}
+
+// compound reads a statement that can have a label. late tells that it may be parsed
+// later, see orLate.
+func (p *spParser) compound(label *spLabel, late bool) spNode {
+	if late && len(p.places) > 0 && p.peek().isOne("BEGIN", "DECLARE", "FOR") {
+		return p.orLate(label, func() spNode { return p.compound(label, false) })
+	}
+	t := p.peek()
+	if label != nil && label.name != "" && p.names.labelled(label.name) != nil {
+		p.failWith(1309, "Redefining label "+label.name)
+	}
+	if t.isOne("BEGIN", "LOOP", "WHILE", "REPEAT", "FOR") || t.is("DECLARE") && p.oracle() {
 		if label == nil {
 			label = &spLabel{}
 		}
-		label.loop = !t.is("BEGIN")
+		label.loop = !t.isOne("BEGIN", "DECLARE")
 		p.push()
 		p.names.label = label
 		defer p.pop()
+		if p.oracle() && !label.loop {
+			return p.oracleBlock(label)
+		}
+	}
+	// What stands before and after the statements of a loop.
+	open, end := "DO", ""
+	if p.oracle() {
+		open, end = "LOOP", "LOOP"
 	}
 	switch strings.ToUpper(t.text) {
 	case "BEGIN":
@@ -511,15 +710,15 @@ func (p *spParser) statement() spNode {
 		return n
 	case "WHILE":
 		p.i++
-		n := &spLoop{label: label, before: p.expr("DO")}
-		p.expect("DO")
+		n := &spLoop{label: label, before: p.expr(open)}
+		p.expect(open)
 		n.body = p.list("END")
-		p.expect("END", "WHILE")
+		p.expect("END", cmp.Or(end, "WHILE"))
 		p.endLabel(label)
 		return n
 	case "FOR":
 		p.i++
-		return p.forLoop(label)
+		return p.forLoop(label, open, cmp.Or(end, "FOR"))
 	case "REPEAT":
 		p.i++
 		n := &spLoop{label: label, body: p.list("UNTIL")}
@@ -534,8 +733,12 @@ func (p *spParser) statement() spNode {
 		for {
 			n.conds = append(n.conds, p.expr("THEN"))
 			p.expect("THEN")
-			n.then = append(n.then, p.list("ELSEIF", "ELSE", "END"))
-			if !p.accept("ELSEIF") {
+			if p.oracle() {
+				n.then = append(n.then, p.list("ELSIF", "ELSE", "END"))
+			} else {
+				n.then = append(n.then, p.list("ELSEIF", "ELSE", "END"))
+			}
+			if !p.accept("ELSEIF") && !p.accept("ELSIF") {
 				break
 			}
 		}
@@ -581,18 +784,38 @@ func (p *spParser) statement() spNode {
 		}
 		return &spJump{kind: strings.ToLower(t.text)[0], label: to}
 	case "RETURN":
+		if p.oracle() && p.prog.kind == store.Procedure && p.at(1).text == ";" {
+			p.i++
+			return &spReturn{}
+		}
 		if p.prog.kind != store.Function {
 			p.failWith(1313, "RETURN is only allowed in a FUNCTION")
 		}
 		p.i++
 		p.returned = true
+		if r := p.prog.row; r != nil {
+			return &spReturn{p.setTo(spGroup{slots: make([]int, len(r.fields)), row: true, loose: r.loose}, ";").(*spSetRow).value}
+		}
 		return &spReturn{p.expr(";")}
 	case "OPEN":
 		p.i++
-		return &spOpen{p.cursor()}
+		n := &spOpen{cursor: p.cursorRef()}
+		if n.cursor.spCursor != nil {
+			n.args = p.cursorArgs(n.cursor.spCursor)
+			return n
+		}
+		p.expect("FOR")
+		if !p.isQuery(p.peek()) {
+			p.fail(unsupported("OPEN for a prepared statement"))
+		}
+		n.query = p.sqlText(p.statementText(), true)
+		if n.query.st.keeps() {
+			p.failWith(1323, "Cursor SELECT must not have INTO")
+		}
+		return n
 	case "CLOSE":
 		p.i++
-		return &spClose{p.cursor()}
+		return &spClose{p.cursorRef()}
 	case "FETCH":
 		p.i++
 		if p.accept("NEXT") {
@@ -600,14 +823,10 @@ func (p *spParser) statement() spNode {
 		} else {
 			p.accept("FROM")
 		}
-		n := &spFetch{cursor: p.cursor()}
+		n := &spFetch{cursor: p.cursorRef(), quiet: p.oracle()}
 		p.expect("INTO")
-		for {
-			n.slots = append(n.slots, p.variable(p.name()))
-			if !p.accept(",") {
-				return n
-			}
-		}
+		n.slots, _ = p.targets()
+		return n
 	case "SIGNAL", "RESIGNAL":
 		p.i++
 		return p.signal(t.is("RESIGNAL"))
@@ -624,13 +843,14 @@ func (p *spParser) statement() spNode {
 	return p.sql()
 }
 
-// forLoop reads MariaDB's FOR i IN [REVERSE] from .. to DO ... END FOR.
-func (p *spParser) forLoop(label *spLabel) spNode {
+// forLoop reads MariaDB's FOR i IN [REVERSE] from .. to DO ... END FOR, or Oracle's
+// that ends with LOOP ... END LOOP. See eachRow for queries and cursors.
+func (p *spParser) forLoop(label *spLabel, open, end string) spNode {
 	name := p.shortName()
 	p.expect("IN")
 	down := p.accept("REVERSE")
-	at := p.peek().at
-	text := p.until("DO")
+	at, begin := p.peek().at, p.i
+	text := p.until(open)
 	from, to := "", ""
 	for i, depth := at, 0; i < at+len(text); i++ {
 		switch c := p.text[i]; {
@@ -647,10 +867,14 @@ func (p *spParser) forLoop(label *spLabel) spNode {
 			i = at + len(text)
 		}
 	}
-	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
-		p.fail(unsupported("FOR for the rows of a query or cursor"))
+	if from == "" && to == "" && !down {
+		p.i = begin
+		return p.eachRow(label, name, open, end)
 	}
-	p.expect("DO")
+	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
+		p.syntax()
+	}
+	p.expect(open)
 	expr := func(text string) *spExpr {
 		e := &spExpr{text: text, names: p.names}
 		if _, err := e.statement(p.s); err != nil {
@@ -672,53 +896,37 @@ func (p *spParser) forLoop(label *spLabel) spNode {
 	if down {
 		first, last, compare, step = last, first, ">=", "-"
 	}
-	i, end := p.declare(number(name)), p.declare(number(limit))
-	b.init = []spSet{{slot: i, column: -1, value: first, bound: true}, {slot: end, column: -1, value: last, bound: true}}
+	i, till := p.declare(number(name)), p.declare(number(limit))
+	b.init = []spInit{{[]int{i}, &spSet{slot: i, column: -1, value: first, bound: true}}, {[]int{till}, &spSet{slot: till, column: -1, value: last, bound: true}}}
 	quoted := quoteName(name)
 	n := &spLoop{label: label, before: expr(quoted + compare + quoteName(limit)), step: &spSet{slot: i, column: -1, value: expr(quoted + step + "1")}}
 	n.body = p.list("END")
-	p.expect("END", "FOR")
+	p.expect("END", end)
 	p.endLabel(label)
 	b.body = []spNode{n}
 	return b
 }
 
-// typeOf reads the rest of TYPE OF [[schema.]table.]name, a column or variable.
-func (p *spParser) typeOf(name string) *store.Column {
-	parts := []string{p.name()}
-	for len(parts) < 3 && p.accept(".") {
-		parts = append(parts, p.name())
-	}
-	var c store.Column
-	if len(parts) == 1 {
-		c = *p.prog.vars[p.variable(parts[0])]
-	} else {
-		schema, table, column := p.s.schema, parts[len(parts)-2], parts[len(parts)-1]
-		if len(parts) == 3 {
-			schema = parts[0]
-		}
-		catalog, err := p.s.catalog()
-		if err != nil {
-			p.fail(err)
-		}
-		t := catalog.Table(schema, table)
-		if t == nil {
-			p.fail(mysql.NewDefaultError(mysql.ER_NO_SUCH_TABLE, schema, table))
-		}
-		i := t.Column(column)
-		if i < 0 {
-			p.fail(mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, column, table))
-		}
-		from := t.Columns[i]
-		c = store.Column{Type: from.Type, Unsigned: from.Unsigned, Length: from.Length, Scale: from.Scale, Collation: from.Collation, Binary: from.Binary, Members: from.Members}
-	}
-	c.Name = name
-	return &c
-}
-
 func (p *spParser) endLabel(l *spLabel) {
 	if t := p.peek(); t.kind == 'q' || t.kind == 'w' {
-		if !strings.EqualFold(t.name(), l.name) {
+		if schema, name, _ := strings.Cut(p.prog.name, "."); l.program { // END [schema.]name
+			given := t.name()
+			if p.at(1).text == "." {
+				given += "." + p.at(2).name()
+				p.i += 2
+			} else if p.prog.pack == nil {
+				given = schema + "." + given
+			} else {
+				name = l.name
+			}
+			own := p.prog.name
+			if p.prog.pack != nil {
+				own = name
+			}
+			if !strings.EqualFold(given, own) {
+				p.failWith(4083, "END identifier '"+given+"' does not match '"+own+"'")
+			}
+		} else if !strings.EqualFold(t.name(), l.name) {
 			p.failWith(1310, "End-label "+t.name()+" without match")
 		}
 		p.i++
@@ -735,17 +943,35 @@ func (p *spParser) variable(name string) int {
 
 func (p *spParser) cursor() *spCursor {
 	name := p.name()
-	for n := p.names; n != nil; n = n.up {
-		if c := n.cursors[strings.ToLower(name)]; c != nil {
-			return c
-		}
+	if c := p.names.cursor(name); c != nil {
+		return c
 	}
 	p.failWith(1324, "Undefined CURSOR: "+name)
 	return nil
 }
 
+// cursorRef reads the name of a cursor or of a variable that holds one.
+func (p *spParser) cursorRef() spCursorRef {
+	if p.names.cursor(p.peek().name()) == nil {
+		if slot, found := p.names.slot(p.peek().name()); found && p.names.isCursor(slot) {
+			p.i++
+			return spCursorRef{slot: slot}
+		}
+	}
+	return spCursorRef{spCursor: p.cursor()}
+}
+
 func (p *spParser) block(label *spLabel) *spBlock {
 	b := &spBlock{label: label}
+	p.declares(b)
+	b.body = p.list("END")
+	p.expect("END")
+	p.endLabel(label)
+	return b
+}
+
+// declares reads the DECLAREs of a block.
+func (p *spParser) declares(b *spBlock) {
 	n := p.names
 	n.conds, n.cursors = map[string]*spCondition{}, map[string]*spCursor{}
 	stage := 0 // variables and conditions, then cursors, then handlers
@@ -761,27 +987,12 @@ func (p *spParser) block(label *spLabel) *spBlock {
 	for p.accept("DECLARE") {
 		if t := p.peek(); t.isOne("CONTINUE", "EXIT", "UNDO") && p.at(1).is("HANDLER") {
 			stage = 2
-			p.i += 2
-			h := &spHandler{exit: !t.is("CONTINUE")}
-			p.expect("FOR")
-			for {
-				c := p.condition(true)
-				if slices.ContainsFunc(h.conds, func(o *spCondition) bool { return *o == *c }) ||
-					slices.ContainsFunc(b.handlers, func(o *spHandler) bool {
-						return slices.ContainsFunc(o.conds, func(o *spCondition) bool { return *o == *c })
-					}) {
-					p.failWith(1413, "Duplicate handler declared in the same block")
-				}
-				h.conds = append(h.conds, c)
-				if !p.accept(",") {
-					break
-				}
-			}
-			p.push()
-			p.names.handler = true
-			h.body = p.statement()
-			p.pop()
-			b.handlers = append(b.handlers, h)
+			b.handlers = append(b.handlers, p.handler(b))
+			p.expect(";")
+			continue
+		} else if t.is("TYPE") && p.at(2).is("IS") && p.s.maria() {
+			order(0)
+			p.typeDefinition()
 			p.expect(";")
 			continue
 		}
@@ -794,52 +1005,39 @@ func (p *spParser) block(label *spLabel) *spBlock {
 				p.failWith(1332, "Duplicate condition: "+names[0])
 			}
 			n.conds[key] = p.condition(false)
-		case p.accept("CURSOR", "FOR"):
+		case p.peek().is("CURSOR"):
 			order(1)
-			key := strings.ToLower(names[0])
-			if n.cursors[key] != nil {
-				p.failWith(1333, "Duplicate cursor: "+names[0])
-			}
-			at := p.i
-			q := p.sqlText(p.statementText(), true)
-			if q.st.keeps() {
-				p.failWith(1323, "Cursor SELECT must not have INTO")
-			}
-			switch q.st.node.(type) {
-			case *ast.SelectStmt, *ast.SetOprStmt:
-			default:
-				p.i = at
-				p.syntax()
-			}
-			c := &spCursor{names[0], q}
-			n.cursors[key] = c
+			p.i++
+			c := p.newCursor(names[0])
+			p.expect("FOR")
+			p.cursorQuery(c)
 			b.cursors = append(b.cursors, c)
 		default:
 			for p.accept(",") {
 				names = append(names, p.name())
 			}
 			order(0)
-			c := p.typed(names[0])
-			var value *spExpr
-			if p.accept("DEFAULT") { // which does not see the variables themselves
-				names, without := p.names, *p.names
-				without.slots = maps.Clone(names.slots)
-				p.names = &without
-				value = p.expr(";")
-				p.names = names
-			}
-			for _, name := range names {
-				own := *c
-				own.Name = name
-				b.init = append(b.init, spSet{slot: p.declare(&own), column: -1, value: value})
-			}
+			p.variables(b, names)
 		}
 		p.expect(";")
 	}
-	b.body = p.list("END")
-	p.expect("END")
-	p.endLabel(label)
-	return b
+}
+
+// handler reads a handler after DECLARE.
+func (p *spParser) handler(b *spBlock) *spHandler {
+	h := &spHandler{exit: !p.next().is("CONTINUE")}
+	p.expect("HANDLER", "FOR")
+	for {
+		p.addCondition(b, h, p.condition(true))
+		if !p.accept(",") {
+			break
+		}
+	}
+	p.push()
+	p.names.handler = true
+	h.body = p.statement()
+	p.pop()
+	return h
 }
 
 // condition reads what a handler is for or, unless named is set, what a name
@@ -883,6 +1081,9 @@ func (p *spParser) conditionNamed(name string) *spCondition {
 		if c := n.conds[strings.ToLower(name)]; c != nil {
 			return c
 		}
+	}
+	if c := oracleConditions[strings.ToLower(name)]; c != nil && p.oracle() {
+		return c
 	}
 	p.failWith(1319, "Undefined CONDITION: "+name)
 	return nil
@@ -977,43 +1178,20 @@ func (p *spParser) set() spNode {
 	var out spSets
 	for {
 		t := p.peek()
-		if t.kind == 'w' || t.kind == 'q' {
-			assign := 1
-			if row := strings.ToUpper(t.text); (row == "NEW" || row == "OLD") && p.at(1).text == "." && p.prog.kind == "TRIGGER" {
-				col := p.at(2).name()
-				if row == "OLD" {
-					p.failWith(1362, "Updating of OLD row is not allowed in trigger")
-				}
-				if p.prog.event == "DELETE" {
-					p.failWith(1363, "There is no NEW row in on DELETE trigger")
-				}
-				if p.prog.timing == "AFTER" {
-					p.failWith(1362, "Updating of NEW row is not allowed in after trigger")
-				}
-				i := p.prog.table.Column(col)
-				if i < 0 {
-					p.failWith(mysql.ER_BAD_FIELD_ERROR, "Unknown column '"+col+"' in 'NEW'")
-				}
-				if c := p.prog.table.Columns[i]; c.Generated != "" {
-					p.fail(givenGenerated(c, p.prog.table))
-				}
-				p.i += 3
-				p.assign()
-				out = append(out, spSet{column: i, value: p.expr(",", ";")})
-				if !p.accept(",") {
-					return out
-				}
-				continue
+		if t.isOne("NEW", "OLD") && p.at(1).text == "." && p.prog.kind == "TRIGGER" {
+			out = append(out, p.setNew(",", ";"))
+			if !p.accept(",") {
+				return out
 			}
-			if slot, local := p.names.slot(t.name()); local && (p.at(assign).text == "=" || p.at(assign).text == ":" && p.at(assign+1).text == "=") {
-				p.i++
-				p.assign()
-				out = append(out, spSet{slot: slot, column: -1, value: p.expr(",", ";")})
-				if !p.accept(",") {
-					return out
-				}
-				continue
+			continue
+		}
+		if g, found := p.target(); found {
+			p.assign()
+			out = append(out, p.setTo(g, ",", ";"))
+			if !p.accept(",") {
+				return out
 			}
+			continue
 		}
 		out = append(out, p.sqlText("SET "+p.until(",", ";"), false))
 		if !p.accept(",") {
@@ -1028,7 +1206,13 @@ func (p *spParser) assign() {
 }
 
 // sql reads a statement that is executed as it is.
-func (p *spParser) sql() *spSQL { return p.sqlText(p.statementText(), false) }
+func (p *spParser) sql() spNode {
+	text := p.statementText()
+	if n := p.intoElements(text); n != nil {
+		return n
+	}
+	return p.sqlText(text, false)
+}
 
 func (p *spParser) statementText() string {
 	t := p.peek()
@@ -1039,10 +1223,16 @@ func (p *spParser) statementText() string {
 	return strings.TrimSpace(p.text[start:p.peek().at])
 }
 
+// free tells that the program is not run by a statement that uses tables, so that it can
+// send results and commit.
+func (p *spParser) free() bool {
+	return p.prog.kind == store.Procedure || p.prog.kind == "" || p.prog.kind == packageBody
+}
+
 func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	l := &lexer{text: text, mode: p.s.modes.parser}
 	first, second := l.next(), l.next()
-	inner := !p.prog.free()
+	inner := !p.free()
 	commits := func() { p.failWith(1422, "Explicit or implicit commit is not allowed in stored function or trigger.") }
 	switch word := strings.ToUpper(first.text); word {
 	case "HANDLER", "HELP", "CHECK", "LOCK", "UNLOCK":
@@ -1082,6 +1272,7 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 		}
 	}
 	n := &spSQL{text: text, names: p.names}
+	p.cursorsIn(text)
 	st, err := n.statement(p.s)
 	if err != nil {
 		p.fail(err)
@@ -1108,7 +1299,7 @@ func (p *spParser) sqlText(text string, ofCursor bool) *spSQL {
 	if what != "" {
 		p.failWith(1314, what+" is not allowed in stored procedures")
 	}
-	if p.prog.free() {
+	if p.free() {
 		return n
 	}
 	if returnsRows(st.node) && !st.keeps() {

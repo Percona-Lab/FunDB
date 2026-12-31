@@ -1,0 +1,213 @@
+> SET time_zone='+00:00'
+> CREATE TABLE t (id INT PRIMARY KEY, a INT, b VARCHAR(10) WITHOUT SYSTEM VERSIONING, KEY (a)) WITH SYSTEM VERSIONING
+> SET timestamp=UNIX_TIMESTAMP('2020-01-01 00:00:00')
+> INSERT INTO t VALUES (1,10,'x'),(2,20,'y'),(3,30,'z')
+> SET timestamp=UNIX_TIMESTAMP('2020-02-01 00:00:00')
+> UPDATE t SET a=11 WHERE id=1
+> UPDATE t SET b='yy' WHERE id=2
+> SET timestamp=UNIX_TIMESTAMP('2020-03-01 00:00:00')
+> DELETE FROM t WHERE id=3
+> SELECT * FROM t ORDER BY id
+  id | a | b
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+> SELECT *, row_start, row_end FROM t FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | a | b | row_start | row_end
+  "1" | "10" | "x" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "11" | "x" | "2020-02-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "yy" | "2020-01-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "z" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+> SELECT * FROM t FOR SYSTEM_TIME AS OF '2020-01-15' ORDER BY id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP'2020-02-15 00:00:00' ORDER BY id
+  id | a | b
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SELECT * FROM t FOR SYSTEM_TIME FROM '2020-01-01' TO '2020-02-01' ORDER BY id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SELECT * FROM t FOR SYSTEM_TIME BETWEEN '2020-01-01' AND '2020-02-01' ORDER BY id, a
+  id | a | b
+  "1" | "10" | "x"
+  "1" | "11" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SELECT * FROM t FOR SYSTEM_TIME ALL WHERE a=30
+  id | a | b
+  "3" | "30" | "z"
+> SELECT id FROM t FOR SYSTEM_TIME ALL WHERE a>5 ORDER BY a LIMIT 2
+  id
+  "1"
+  "1"
+> SELECT x.id, x.a, y.a FROM t x LEFT JOIN t FOR SYSTEM_TIME AS OF '2020-01-15' y ON x.id=y.id ORDER BY 1, 2, 3
+  id | a | a
+  "1" | "11" | "10"
+  "2" | "20" | "20"
+> SELECT id, COUNT(*), MIN(a), MAX(a) FROM t FOR SYSTEM_TIME ALL GROUP BY id ORDER BY id
+  id | COUNT(*) | MIN(a) | MAX(a)
+  "1" | "2" | "10" | "11"
+  "2" | "1" | "20" | "20"
+  "3" | "1" | "30" | "30"
+> SET timestamp=UNIX_TIMESTAMP('2020-04-01 00:00:00')
+> REPLACE INTO t VALUES (1,12,'r')
+> INSERT INTO t VALUES (2,99,'q') ON DUPLICATE KEY UPDATE a=21
+> INSERT INTO t VALUES (3,31,'zz')
+> SELECT *, row_start, row_end FROM t FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | a | b | row_start | row_end
+  "1" | "10" | "x" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "11" | "x" | "2020-02-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "r" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "yy" | "2020-01-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "yy" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "z" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "zz" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> CREATE VIEW v AS SELECT * FROM t
+> SELECT * FROM v FOR SYSTEM_TIME AS OF '2020-01-15' ORDER BY id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> WITH c AS (SELECT * FROM t) SELECT * FROM c FOR SYSTEM_TIME AS OF '2020-01-15' ORDER BY id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SET system_versioning_asof='2020-01-15 00:00:00'
+> SELECT * FROM t ORDER BY id
+  id | a | b
+  "1" | "10" | "x"
+  "2" | "20" | "yy"
+  "3" | "30" | "z"
+> SET system_versioning_asof=DEFAULT
+> CREATE TABLE parent (id INT PRIMARY KEY) WITH SYSTEM VERSIONING
+> CREATE TABLE child (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES parent(id) ON DELETE CASCADE ON UPDATE CASCADE) WITH SYSTEM VERSIONING
+> INSERT INTO parent VALUES (1),(2)
+> INSERT INTO child VALUES (1,1),(2,1),(3,2)
+> SET timestamp=UNIX_TIMESTAMP('2020-05-01 00:00:00')
+> UPDATE parent SET id=5 WHERE id=1
+> SET timestamp=UNIX_TIMESTAMP('2020-06-01 00:00:00')
+> DELETE FROM parent WHERE id=5
+> SELECT *, row_start, row_end FROM parent FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | row_start | row_end
+  "1" | "2020-04-01 00:00:00.000000" | "2020-05-01 00:00:00.000000"
+  "2" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "5" | "2020-05-01 00:00:00.000000" | "2020-06-01 00:00:00.000000"
+> SELECT id, p, row_start, row_end FROM child FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | p | row_start | row_end
+  "1" | "1" | "2020-04-01 00:00:00.000000" | "2020-05-01 00:00:00.000000"
+  "1" | "5" | "2020-05-01 00:00:00.000000" | "2020-06-01 00:00:00.000000"
+  "2" | "1" | "2020-04-01 00:00:00.000000" | "2020-05-01 00:00:00.000000"
+  "2" | "5" | "2020-05-01 00:00:00.000000" | "2020-06-01 00:00:00.000000"
+  "3" | "2" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> START TRANSACTION
+> UPDATE t SET a=100
+> ROLLBACK
+> SELECT COUNT(*) FROM t FOR SYSTEM_TIME ALL
+  COUNT(*)
+  "7"
+> START TRANSACTION
+> UPDATE t SET a=100 WHERE id=1
+> SAVEPOINT s
+> UPDATE t SET a=200 WHERE id=2
+> ROLLBACK TO s
+> COMMIT
+> SELECT id, a, row_start, row_end FROM t FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | a | row_start | row_end
+  "1" | "10" | "2020-01-01 00:00:00.000000" | "2020-02-01 00:00:00.000000"
+  "1" | "11" | "2020-02-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "2020-04-01 00:00:00.000000" | "2020-06-01 00:00:00.000000"
+  "1" | "100" | "2020-06-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "2020-01-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-02-15 00:00:00'
+> SELECT id, a, row_start, row_end FROM t FOR SYSTEM_TIME ALL ORDER BY id, row_end
+  id | a | row_start | row_end
+  "1" | "11" | "2020-02-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "2020-04-01 00:00:00.000000" | "2020-06-01 00:00:00.000000"
+  "1" | "100" | "2020-06-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "2020-01-01 00:00:00.000000" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "2020-01-01 00:00:00.000000" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "2020-04-01 00:00:00.000000" | "2106-02-07 06:28:15.999999"
+> TRUNCATE TABLE t
+error 4137
+> ALTER TABLE t ADD COLUMN c INT
+error 4119
+> SET system_versioning_alter_history=KEEP
+> ALTER TABLE t ADD COLUMN c INT DEFAULT 5, ADD KEY (c)
+> SELECT id, a, c, row_end FROM t FOR SYSTEM_TIME ALL WHERE c=5 ORDER BY id, row_end
+  id | a | c | row_end
+  "1" | "11" | "5" | "2020-04-01 00:00:00.000000"
+  "1" | "12" | "5" | "2020-06-01 00:00:00.000000"
+  "1" | "100" | "5" | "2106-02-07 06:28:15.999999"
+  "2" | "20" | "5" | "2020-04-01 00:00:00.000000"
+  "2" | "21" | "5" | "2106-02-07 06:28:15.999999"
+  "3" | "30" | "5" | "2020-03-01 00:00:00.000000"
+  "3" | "31" | "5" | "2106-02-07 06:28:15.999999"
+> ALTER TABLE t DROP SYSTEM VERSIONING
+> SELECT * FROM t ORDER BY id
+  id | a | b | c
+  "1" | "100" | "r" | "5"
+  "2" | "21" | "yy" | "5"
+  "3" | "31" | "zz" | "5"
+> SELECT * FROM t FOR SYSTEM_TIME ALL
+error 4124
+> CREATE TABLE p (id INT, s DATE, e DATE, v INT, PERIOD FOR app (s,e), PRIMARY KEY (id, app WITHOUT OVERLAPS))
+> INSERT INTO p VALUES (1,'2020-01-01','2021-01-01',1),(1,'2021-01-01','2022-01-01',2),(2,'2020-01-01','2021-01-01',3)
+> INSERT INTO p VALUES (1,'2020-05-01','2020-06-01',9)
+error 1062
+> UPDATE p FOR PORTION OF app FROM '2020-06-01' TO '2021-06-01' SET v=v*10
+> SELECT * FROM p ORDER BY id, s
+  id | s | e | v
+  "1" | "2020-01-01" | "2020-06-01" | "1"
+  "1" | "2020-06-01" | "2021-01-01" | "10"
+  "1" | "2021-01-01" | "2021-06-01" | "20"
+  "1" | "2021-06-01" | "2022-01-01" | "2"
+  "2" | "2020-01-01" | "2020-06-01" | "3"
+  "2" | "2020-06-01" | "2021-01-01" | "30"
+> DELETE FROM p FOR PORTION OF app FROM '2020-03-01' TO '2020-04-01' WHERE id=1
+> SELECT * FROM p ORDER BY id, s
+  id | s | e | v
+  "1" | "2020-01-01" | "2020-03-01" | "1"
+  "1" | "2020-04-01" | "2020-06-01" | "1"
+  "1" | "2020-06-01" | "2021-01-01" | "10"
+  "1" | "2021-01-01" | "2021-06-01" | "20"
+  "1" | "2021-06-01" | "2022-01-01" | "2"
+  "2" | "2020-01-01" | "2020-06-01" | "3"
+  "2" | "2020-06-01" | "2021-01-01" | "30"
+> UPDATE p SET e='2020-12-01' WHERE id=2 AND s='2020-01-01'
+error 1062
+> UPDATE p SET id=2 WHERE id=1
+error 1062
+> SELECT * FROM p ORDER BY id, s
+  id | s | e | v
+  "1" | "2020-01-01" | "2020-03-01" | "1"
+  "1" | "2020-04-01" | "2020-06-01" | "1"
+  "1" | "2020-06-01" | "2021-01-01" | "10"
+  "1" | "2021-01-01" | "2021-06-01" | "20"
+  "1" | "2021-06-01" | "2022-01-01" | "2"
+  "2" | "2020-01-01" | "2020-06-01" | "3"
+  "2" | "2020-06-01" | "2021-01-01" | "30"
+> ALTER TABLE p DROP PRIMARY KEY
+> INSERT INTO p VALUES (1,'2020-05-01','2020-06-01',9)
+> ALTER TABLE p ADD UNIQUE (id, app WITHOUT OVERLAPS)
+error 1062
+> ALTER TABLE p DROP PERIOD FOR app
+> SELECT * FROM p ORDER BY id, s
+  id | s | e | v
+  "1" | "2020-01-01" | "2020-03-01" | "1"
+  "1" | "2020-04-01" | "2020-06-01" | "1"
+  "1" | "2020-05-01" | "2020-06-01" | "9"
+  "1" | "2020-06-01" | "2021-01-01" | "10"
+  "1" | "2021-01-01" | "2021-06-01" | "20"
+  "1" | "2021-06-01" | "2022-01-01" | "2"
+  "2" | "2020-01-01" | "2020-06-01" | "3"
+  "2" | "2020-06-01" | "2021-01-01" | "30"

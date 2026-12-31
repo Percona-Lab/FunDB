@@ -57,6 +57,7 @@ type Session struct {
 	once         bool           // SET TRANSACTION is running, which is about the next one
 	zone         *time.Location // of time_zone, nil: UTC
 	bound        []store.Value  // parameters of a statement that is not DML
+	using        *spUsing       // what they were given as, for OUT parameters
 	readOnly     bool           // new transactions cannot write
 	noWrites     bool           // the open transaction cannot
 	savepoints   []savepoint
@@ -108,6 +109,16 @@ type Session struct {
 	inner    *caller  // the statement that called the function or trigger
 	calls    []string // programs that are running
 	programs map[any]*spProgram
+	packages map[string]*spPackage // see package.go
+	replaces bool                  // CREATE OR REPLACE is being read
+	nested   int                   // packages whose text is being read
+	refs     []*spRows             // cursors that variables hold, nil for closed ones
+	past     diagnostic            // what the statement before ended with, for SQLCODE
+	returned []store.Value         // the row that a function has returned
+	// returnsRow tells that a function may return a row where one is computed.
+	returnsRow bool
+	// taken is the number of columns of the last result that a cursor or INTO took.
+	taken    int
 	modesFor map[string]*modes
 	binary   bool // the client wants results in the binary format
 	more     func(*mysql.Result) error
@@ -130,6 +141,7 @@ type Session struct {
 	keepVars bool // a statement is running that may have to start over
 
 	assigning bool // a stored program computes a value to keep
+	mayStore  bool // the same for SET, which allows functions with OUT parameters
 
 	// For KILL and SHOW PROCESSLIST, which come from other sessions.
 	Hangup      func()      // closes the connection
@@ -196,12 +208,15 @@ func (s *Session) userVar(name string) store.Value {
 }
 
 func (s *Session) setUserVar(name string, v store.Value) {
+	if v.IsAddress() {
+		v = store.StringValue(v.String()).Collated(s.text)
+	}
 	s.varMu.Lock()
 	defer s.varMu.Unlock()
 	name = strings.ToLower(name)
 	if s.inner != nil || s.keepVars {
 		old, known := s.userVars[name]
-		s.oldVars = append(s.oldVars, oldVar{name, old, known})
+		s.oldVars = append(s.oldVars, oldVar{name: name, val: old, known: known})
 	}
 	s.need.variables.Add(int64(len(v.S) - len(s.userVars[name].S)))
 	s.userVars[name] = v
@@ -212,12 +227,22 @@ type oldVar struct {
 	name  string
 	val   store.Value
 	known bool
+	undo  func() // for something else than a user variable
+}
+
+// undo remembers what to do when the running statement has to start over.
+func (s *Session) undo(fn func()) {
+	if s.inner != nil || s.keepVars {
+		s.oldVars = append(s.oldVars, oldVar{undo: fn})
+	}
 }
 
 // resetVars restores the user variables that an earlier try has changed.
 func (s *Session) resetVars() {
 	for i := len(s.oldVars) - 1; i >= 0; i-- {
-		if o := s.oldVars[i]; o.known {
+		if o := s.oldVars[i]; o.undo != nil {
+			o.undo()
+		} else if o.known {
 			s.need.variables.Add(int64(len(o.val.S) - len(s.userVars[o.name].S)))
 			s.userVars[o.name] = o.val
 		} else {
@@ -358,7 +383,13 @@ func (s *Session) parseWithin(names *spScope, query string) (*statement, error) 
 	before := s.names
 	s.names = names
 	defer func() { s.names = before }()
-	return s.parse(query)
+	st, err := s.parse(names.elementFields(query, s.modes))
+	if err == nil && names.hasRecords() {
+		if _, isCustom := st.node.(*custom); !isCustom {
+			st.node.Accept(rowNames{names})
+		}
+	}
+	return st, err
 }
 
 // parseSQL calls the parser library, which panics in some places.
@@ -375,14 +406,34 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
-	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !hasCollect(query) && !strings.Contains(query, ownComment) {
+	if s.modes.emptyNull {
+		defer func() {
+			for _, n := range nodes {
+				n.Accept(noEmptyText{})
+			}
+		}()
+	}
+	if s.modes.oracle {
+		defer func() {
+			if err == nil && wrong == nil && nodes != nil {
+				wrong = s.inOracle(nodes)
+			}
+		}()
+	} else if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !hasCollect(query) && !strings.Contains(query, ownComment) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)
 	if wrong != nil {
 		return nil, nil, wrong
 	}
-	if changed != query {
+	if s.modes.oracle {
+		nodes, err = s.parseSQL(changed)
+		if err == nil {
+			for _, x := range nodes {
+				x.Accept(oldNames{query, cuts})
+			}
+		}
+	} else if changed != query {
 		if nodes, again := s.parseSQL(changed); again == nil {
 			for _, x := range nodes {
 				x.Accept(oldNames{query, cuts})
@@ -440,7 +491,7 @@ func (s *Session) parse(query string) (*statement, error) {
 	}
 	var into func([][]store.Value) error
 	if err != nil {
-		if rest, targets, found := splitInto(query); found {
+		if rest, targets, found := splitInto(query, s.modes.parser); found {
 			if nodes, err, wrong = s.parseMore(rest); wrong != nil {
 				return nil, wrong
 			}
@@ -594,7 +645,9 @@ func (s *Session) step(st *statement, args []store.Value, binary bool) (*mysql.R
 				s.last[1]++
 			}
 		}
-		s.diag = nil
+		if s.diag != nil || st.tables {
+			s.forget()
+		}
 	}
 	before := s.names
 	s.names, s.binary = st.names, binary
@@ -674,7 +727,7 @@ func (s *Session) run(st *statement, args []store.Value, binary bool) (*mysql.Re
 			return s.exportDML(st, args)
 		}
 		res, err := s.dml(st, args, binary)
-		if err == nil && st.into != nil && res.Resultset != nil {
+		if err == nil && st.into != nil && res.Resultset != nil && len(res.Fields) > 0 {
 			res = ok(1, 0)
 		}
 		return res, err
@@ -825,7 +878,11 @@ func (s *Session) currentLevel() string {
 }
 
 func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
-	return &execution{session: s, tx: tx, args: args, now: s.now(), locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
+	now := s.now()
+	if tx != nil {
+		tx.Now = store.DatetimeValue(now.UTC(), 6)
+	}
+	return &execution{session: s, tx: tx, args: args, now: now, locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
 }
 
 // runDML runs a statement in tx. It starts with the catalog of earlier
@@ -1094,7 +1151,10 @@ func (s *Session) HandleMultiQuery(query string, more func(*mysql.Result) error)
 // split divides a query into its statements.
 func (s *Session) split(query string) (list []string) {
 	for strings.Contains(query, ";") {
-		_, end, _ := s.parseCustom(query)
+		_, end, err := s.parseCustom(query)
+		if err != nil { // the statement fails, wherever it ends
+			break
+		}
 		l := &lexer{text: query, at: end, mode: s.modes.parser}
 		t := l.next()
 		for t.kind != 0 && (t.kind != 'c' || t.text != ";") {
@@ -1113,7 +1173,7 @@ func (s *Session) split(query string) (list []string) {
 func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	// The protocol library reuses the packet buffer, and the parsed statement
 	// refers to its text.
-	st, err := s.parse(strings.Clone(query))
+	st, err := s.parse(s.markers(strings.Clone(query)))
 	if err != nil {
 		return 0, 0, nil, err
 	}

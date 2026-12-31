@@ -667,6 +667,12 @@ func (d *design) checkPartitioning(t *store.Table) error {
 	if len(t.ForeignKeys) > 0 {
 		return d.foreignPartitions()
 	}
+	if t.Versioning != nil {
+		return unsupported("a system-versioned table with partitions")
+	}
+	if t.Overlaps() {
+		return unsupported("a key WITHOUT OVERLAPS of a table with partitions")
+	}
 	if !d.maria && slices.ContainsFunc(t.Columns, func(c *store.Column) bool { return c.Type == store.GeometryType }) {
 		return mysql.NewError(1178, "The storage engine for the table doesn't support GEOMETRY")
 	}

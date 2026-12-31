@@ -39,6 +39,9 @@ const (
 	JSONType      ColumnType = "json"
 	VectorType    ColumnType = "vector"   // of up to Length numbers
 	GeometryType  ColumnType = "geometry" // see Column.Shape
+	UUIDType      ColumnType = "uuid"
+	Inet6Type     ColumnType = "inet6"
+	Inet4Type     ColumnType = "inet4"
 )
 
 // LostInKeys tells whether a key does not tell the value, or only its beginning.
@@ -60,7 +63,7 @@ func (t ColumnType) IsList() bool { return t == EnumType || t == SetType }
 // IsInteger reports whether the type is one of the integer types, to which YEAR
 // and BIT belong here.
 func (t ColumnType) IsInteger() bool {
-	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType && t != GeometryType
+	return !t.IsText() && t != DecimalType && !t.IsTime() && !t.IsFloat() && t != TimeType && !t.IsList() && t != JSONType && t != VectorType && t != GeometryType && !t.IsAddress()
 }
 
 // Column describes one table column. ID is stable for the life of the table
@@ -100,6 +103,12 @@ type Column struct {
 	// spatial reference system that they need to be in, nil for any.
 	Shape geo.Type `json:"shape,omitempty"`
 	SRID  *uint32  `json:"srid,omitempty"`
+	// RowTime tells that the column has the time at which a version of the row began or
+	// ended, see versions.go. Implicit is set if the statement did not name it.
+	RowTime  string `json:"row_time,omitempty"`
+	Implicit bool   `json:"implicit,omitempty"`
+	// Unversioned columns change without making a new version of the row.
+	Unversioned bool `json:"unversioned,omitempty"`
 	// Compression is nil for columns that are stored as they are.
 	Compression *Compression `json:"compression,omitempty"`
 
@@ -152,6 +161,11 @@ type Index struct {
 	State     IndexState `json:"state"`
 	// Epoch is the last one when the index was added, see Snapshot.
 	Epoch int64 `json:"epoch,omitempty"`
+	// Past is the id of the entries for past rows of a versioned table.
+	Past int64 `json:"past,omitempty"`
+	// Period tells that rows with the same values in all columns but the last two, the end
+	// and the start of a period, must not overlap in time.
+	Period bool `json:"period,omitempty"`
 	// Text is set for FULLTEXT indexes, see text.go.
 	Text *TextIndex `json:"text,omitempty"`
 	// Vector is set for VECTOR indexes, see vectors.go.
@@ -199,6 +213,15 @@ type Check struct {
 	Expr        string `json:"expr"`
 	NotEnforced bool   `json:"not_enforced,omitempty"`
 	Column      string `json:"column,omitempty"` // to whose definition it belongs, in MariaDB
+	Period      bool   `json:"period,omitempty"` // it belongs to Table.Period
+}
+
+// Period is an application-time period of MariaDB: the columns Start and End, given by
+// their positions, tell from when until when a row is true.
+type Period struct {
+	Name  string `json:"name"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
 }
 
 // Table is an immutable table definition. DDL replaces it, never edits it.
@@ -229,6 +252,10 @@ type Table struct {
 	Rewrite *Rewrite `json:"rewrite,omitempty"`
 	// Partitioning is nil for tables without partitions, see partition.go.
 	Partitioning *Partitioning `json:"partitioning,omitempty"`
+	// Versioning is nil for tables that do not keep past rows.
+	Versioning *Versioning `json:"versioning,omitempty"`
+	Period     *Period     `json:"period,omitempty"`
+	KeyPeriod  bool        `json:"key_period,omitempty"` // as Index.Period, for the primary key
 
 	Schema    string `json:"-"`
 	Name      string `json:"-"`
@@ -256,6 +283,11 @@ type Table struct {
 	whole     *Table   // of which this is a part, else nil
 	part      int      // which one
 	unchecked bool     // see Partition
+
+	// past is the table of the past rows, main the reverse. start and end are the
+	// columns for the times, or -1.
+	past, main *Table
+	start, end int
 }
 
 // Column returns the position of a column by case-insensitive name, or -1.
@@ -347,6 +379,7 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	if t.divided = nil; t.Partitioning != nil {
 		t.divided = &divided{ks: ks, base: len(ks.key()), rows: ks.key("r")}
 	}
+	t.bindPast(ks)
 }
 
 // Bound returns a new definition so that its columns can be looked up. It is not for

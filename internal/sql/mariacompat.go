@@ -42,6 +42,9 @@ func inMariaDB(err error) error {
 	give := func(code uint16, state, message string) error {
 		return &mysql.MyError{Code: code, State: state, Message: message}
 	}
+	if my.Code >= 4110 && my.Code <= 4171 { // MySQL has others with these numbers
+		return give(my.Code, "HY000", my.Message)
+	}
 	switch my.Code {
 	case mysql.ER_PARSE_ERROR:
 		return give(my.Code, my.State, strings.Replace(my.Message, "your MySQL server version", "your MariaDB server version", 1))

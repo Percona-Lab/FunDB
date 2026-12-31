@@ -10,6 +10,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/auth"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -40,7 +41,8 @@ func (s *Session) parseCustom(text string) (st *custom, end int, err error) {
 		return st, len(text), err
 	}
 	first := (&lexer{text: text}).next()
-	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PROMOTE", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT", "XA") {
+	if !first.isOne("CREATE", "DROP", "ALTER", "SHOW", "SIGNAL", "RESIGNAL", "GET", "LOCK", "UNLOCK", "ANALYZE", "OPTIMIZE", "CHECK", "REPAIR", "GRANT", "REVOKE", "RENAME", "SET", "PREPARE", "EXECUTE", "BEGIN", "KILL", "CHANGE", "START", "STOP", "RESET", "PROMOTE", "PURGE", "IF", "FOR", "LOOP", "WHILE", "REPEAT", "XA") &&
+		!(s.modes.oracle && (first.is("DECLARE") || oracleSet.MatchString(text))) {
 		return nil, 0, nil
 	}
 	p := newSpParser(s, text)
@@ -93,6 +95,13 @@ func (p *spParser) custom() *custom {
 	switch {
 	case t.is("CREATE"):
 		definer := p.definer()
+		if kind := p.packageKind(); kind != "" {
+			quiet := p.accept("IF", "NOT", "EXISTS")
+			if quiet && p.s.replaces {
+				p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
+			}
+			return p.createPackage(kind, definer, quiet)
+		}
 		kind := strings.ToUpper(p.next().text)
 		if kind == store.Library && p.at(-2).is("CREATE") {
 			return p.libraryStatement("CREATE")
@@ -114,8 +123,11 @@ func (p *spParser) custom() *custom {
 	case t.is("SHOW") && p.accept(store.Library):
 		return p.showLibraries()
 	case t.is("DROP"):
-		kind := strings.ToUpper(p.next().text)
-		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
+		kind := p.packageKind()
+		if kind == "" {
+			kind = strings.ToUpper(p.next().text)
+		}
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind && kind != packageSpec && kind != packageBody {
 			return nil
 		}
 		quiet := p.accept("IF", "EXISTS")
@@ -195,13 +207,16 @@ func (p *spParser) custom() *custom {
 		return c
 	case t.is("SHOW"):
 		if !p.accept("CREATE") {
-			return nil
+			return p.packageStatus()
 		}
-		kind := strings.ToUpper(p.next().text)
+		kind := p.packageKind()
+		if kind == "" {
+			kind = strings.ToUpper(p.next().text)
+		}
 		if kind == store.Library {
 			return p.libraryStatement("SHOW")
 		}
-		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind {
+		if kind != store.Procedure && kind != store.Function && kind != "TRIGGER" && kind != eventKind && kind != packageSpec && kind != packageBody {
 			return nil
 		}
 		schema, name := p.qualified()
@@ -491,16 +506,17 @@ func (p *spParser) createRoutine(kind, definer string, quiet bool) *custom {
 	}
 	def := store.Routine{Schema: schema, Kind: kind, Name: name, Definer: definer, Collation: p.s.collation, Security: "DEFINER", Access: "CONTAINS SQL"}
 	p.prog.name, p.prog.kind = schema+"."+name, kind
-	def.Params = p.parameters()
+	p.creating = true
+	if !p.oracle() || p.peek().text == "(" {
+		def.Params = p.parameters()
+	}
 	if kind == store.Function {
-		p.expect("RETURNS")
-		p.prog.returns = p.typed(name)
-		def.Returns = columnTypeName(p.prog.returns)
-		if c := p.prog.returns; (c.Type.IsText() || c.Type.IsList()) && !c.Binary {
-			if def.Returns += " CHARSET " + charsetName; c.Collation != store.IgnoreCase {
-				def.Returns += " COLLATE " + c.Collation.String()
-			}
+		if p.oracle() {
+			p.expect("RETURN")
+		} else {
+			p.expect("RETURNS")
 		}
+		def.Returns = p.result(name)
 	}
 	given := characteristics{Routine: def}
 	p.characteristics(&given)
@@ -556,6 +572,14 @@ func (p *spParser) createTrigger(definer string, quiet bool) *custom {
 		p.i--
 		p.syntax()
 	}
+	if g.Event == "UPDATE" && p.accept("OF") {
+		for {
+			g.Columns = append(g.Columns, p.shortName())
+			if !p.accept(",") {
+				break
+			}
+		}
+	}
 	p.expect("ON")
 	schema, table := p.qualified()
 	if explicit != "" && explicit != schema {
@@ -588,7 +612,13 @@ func (p *spParser) createTrigger(definer string, quiet bool) *custom {
 		p.failWith(1361, "Trigger's '"+table+"' is view or temporary table")
 	}
 	p.prog.name, p.prog.kind, p.prog.table, p.prog.timing, p.prog.event = schema+"."+name, "TRIGGER", t, g.Timing, g.Event
+	for _, name := range g.Columns {
+		if t.Column(name) < 0 {
+			p.fail(mysql.NewDefaultError(mysql.ER_BAD_FIELD_ERROR, name, table))
+		}
+	}
 	from := p.i
+	p.creating = true
 	g.Body = p.body()
 	p.checkRows(from)
 	st := customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
@@ -683,8 +713,22 @@ func routineText(r *store.Routine) string {
 	if r.Kind == store.Library {
 		return libraryText(r)
 	}
-	text := "CREATE " + definerText(r.Definer) + " " + r.Kind + " " + quoteName(r.Name) + "(" + r.Params + ")"
-	if r.Returns != "" {
+	text := quotedIn(r.Mode, "CREATE "+definerText(r.Definer)+" "+r.Kind+" "+quoteName(r.Name))
+	if r.Kind == packageSpec || r.Kind == packageBody {
+		if r.Comment+r.Security != "DEFINER" {
+			if r.Security == "INVOKER" {
+				text += "    SQL SECURITY INVOKER\n"
+			}
+			if r.Comment != "" {
+				text += "    COMMENT " + quoteText(r.Comment) + "\n"
+			}
+		}
+		return text + " " + withoutName(r)
+	}
+	text += "(" + r.Params + ")"
+	if r.Returns != "" && isOracle(r.Mode) {
+		text += " RETURN " + r.Returns
+	} else if r.Returns != "" {
 		text += " RETURNS " + r.Returns
 	}
 	text += "\n"
@@ -709,11 +753,40 @@ func routineText(r *store.Routine) string {
 	if r.Language != "" {
 		return text + "AS " + dollared(r.Language, r.Body)
 	}
-	return text + r.Body
+	return text + withoutName(r)
+}
+
+// withoutName returns the body of a routine without its name after END, which
+// MariaDB does not show.
+func withoutName(r *store.Routine) string {
+	if !isOracle(r.Mode) {
+		return r.Body
+	}
+	t := tokensOf(r.Body, pmysql.ModeANSIQuotes)
+	n := len(t.list)
+	if t.at(n-3, ".") {
+		n -= 2
+	}
+	if n > 1 && t.at(n-2, "END") && !t.at(n-1, ";") {
+		return strings.TrimRight(r.Body[:t.start(n-1)], " \t\r\n")
+	}
+	return r.Body
+}
+
+// updateOf returns the columns of UPDATE OF.
+func updateOf(g *store.Trigger) string {
+	if len(g.Columns) == 0 {
+		return ""
+	}
+	names := make([]string, len(g.Columns))
+	for i, name := range g.Columns {
+		names[i] = quoteName(name)
+	}
+	return " OF " + strings.Join(names, ", ")
 }
 
 func triggerText(t *store.Table, g *store.Trigger) string {
-	return "CREATE " + definerText(g.Definer) + " TRIGGER " + quoteName(g.Name) + " " + g.Timing + " " + g.Event + " ON " + quoteName(t.Name) + " FOR EACH ROW " + g.Body
+	return quotedIn(g.Mode, "CREATE "+definerText(g.Definer)+" TRIGGER "+quoteName(g.Name)+" "+g.Timing+" "+g.Event+updateOf(g)+" ON "+quoteName(t.Name)) + " FOR EACH ROW " + g.Body
 }
 
 func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Result, error) {
@@ -747,12 +820,18 @@ func (s *Session) showProgram(kind, schema, name string, binary bool) (*mysql.Re
 		text = routineText(r)
 	}
 	title := kind[:1] + strings.ToLower(kind[1:])
+	if kind == packageBody {
+		title = "Package body"
+	}
 	if kind == store.Library {
 		return s.list(fixed(title+" sql_mode Create", []store.Row{listed(r.Name, r.Mode, text)}).rename(2, "Create "+title), x, nil, binary)
 	}
-	l := fixed(title+" sql_mode Create character_set_client collation_connection Database", []store.Row{
+	l := fixed("Procedure sql_mode Create character_set_client collation_connection Database", []store.Row{
 		listed(r.Name, r.Mode, text, charsetName, cmp.Or(r.Collation, collationName), collationName)})
-	return s.list(l.rename(2, "Create "+title).rename(5, "Database Collation"), x, nil, binary)
+	if kind == packageBody {
+		return s.list(l.rename(0, title).rename(2, "Create Package Body").rename(5, "Database Collation"), x, nil, binary)
+	}
+	return s.list(l.rename(0, title).rename(2, "Create "+title).rename(5, "Database Collation"), x, nil, binary)
 }
 
 func clockText(t time.Time) string { return t.Format("2006-01-02 15:04:05.00") }
@@ -833,7 +912,7 @@ func typeRow(col *store.Column) []any {
 	case col.Type.IsList():
 		chars = columnType(col).length
 		bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
-	case col.Type == store.JSONType:
+	case col.Type == store.JSONType, col.Type.IsAddress():
 	case col.Type == store.GeometryType:
 		dataType = columnTypeName(col)
 	case col.Type == store.VectorType:
@@ -871,6 +950,9 @@ func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Ro
 		if r.Kind == store.Function {
 			if def, err := p.session.routine(r); err == nil {
 				returns, full = typeRow(def.returns), columnTypeName(def.returns)
+				if t := def.result; t.what != "" {
+					returns, full = []any{t.what, nil, nil, nil, nil, nil, nil, nil}, r.Returns
+				}
 			}
 		}
 		row := append([]any{r.Name, catalog, r.Schema, r.Name, r.Kind}, returns...)
@@ -878,15 +960,30 @@ func (p *planner) routineRows(c *store.Catalog, catalog string) (rows []store.Ro
 		if r.Language != "" {
 			body = "EXTERNAL"
 		}
-		row = append(row, full, body, routineBody(r), nil, languageOf(r), "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
+		language := any(languageOf(r))
+		if r.Kind == packageSpec || r.Kind == packageBody {
+			language = nil
+		}
+		row = append(row, full, body, routineBody(r), nil, language, "SQL", yesNo(r.Deterministic), r.Access, nil, r.Security, timeOf(r.Created), timeOf(r.Altered),
 			r.Mode, r.Comment, r.Definer, charsetName, cmp.Or(r.Collation, collationName), collationName)
 		rows = append(rows, listed(row...))
 	}
 	return rows
 }
 
+// parameterRow adds the default of a parameter, which only MariaDB shows.
+func parameterRow(row store.Row, text string) store.Row {
+	if text == "" || strings.EqualFold(text, "NULL") {
+		return append(row, store.Value{})
+	}
+	return append(row, store.StringValue(text))
+}
+
 func (p *planner) parameterRows(c *store.Catalog, catalog string) (rows []store.Row) {
 	for _, r := range routinesOf(c, "") {
+		if r.Kind == packageSpec || r.Kind == packageBody {
+			continue
+		}
 		def, err := p.session.routine(r)
 		if err != nil {
 			continue
@@ -896,10 +993,20 @@ func (p *planner) parameterRows(c *store.Catalog, catalog string) (rows []store.
 			rows = append(rows, listed(append(row, columnTypeName(col), r.Kind)...))
 		}
 		if def.returns != nil {
-			add(0, nil, nil, def.returns)
+			if t := def.result; t.what != "" {
+				rows = append(rows, listed(catalog, r.Schema, r.Name, 0, nil, nil, t.what, nil, nil, nil, nil, nil, nil, nil, r.Returns, r.Kind))
+			} else {
+				add(0, nil, nil, def.returns)
+			}
+			rows[len(rows)-1] = parameterRow(rows[len(rows)-1], "")
 		}
 		for i, p := range def.params {
-			add(i+1, p.mode, p.name, def.vars[i])
+			if p.typ.what != "" {
+				rows = append(rows, parameterRow(listed(catalog, r.Schema, r.Name, i+1, p.mode, p.name, p.typ.what, nil, nil, nil, nil, nil, nil, nil, p.typ.text, r.Kind), p.text))
+				continue
+			}
+			add(i+1, p.mode, p.name, p.typ.column)
+			rows[len(rows)-1] = parameterRow(rows[len(rows)-1], p.text)
 		}
 	}
 	return rows

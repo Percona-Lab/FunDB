@@ -25,7 +25,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	collation, zone := s.collation, "+00:00"
 	add := func(schema, text string, modes uint64) {
 		id := 255
-		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName && !strings.Contains(c.Name, "uca1400") { // MySQL skips a statement with a number it does not know
+		if c, err := charset.GetCollationByName(cmp.Or(collation, collationName)); err == nil && c.CharsetName == charsetName && c.ID < 2048 { // others are MariaDB's
 			id = c.ID
 		}
 		out = append(out, store.Statement{Body: binlog.QueryBody(schema, text, modes, id, false, now.Nanosecond()/1000, zone), Server: s.source})
@@ -103,6 +103,7 @@ func (s *Session) logged(d store.Definition) (out []store.Statement) {
 	case store.RoutineCreated, store.RoutineDropped:
 		r := *d.Routine
 		collation = r.Collation
+		r.Returns = strings.Replace(r.Returns, mariaCollation, collationName, 1)
 		if r.Kind == store.Function && !r.Deterministic && r.Access != "NO SQL" {
 			// MySQL refuses others while it has a binary log itself. It makes no
 			// difference to what the function does.
@@ -163,7 +164,7 @@ func (s *Session) logTable(t *store.Table) string {
 
 // readingModes change how a statement is read. What the log says is written
 // without them.
-const readingModes = 1<<1 | 1<<2 | 1<<3 | 1<<20 // PIPES_AS_CONCAT, ANSI_QUOTES, IGNORE_SPACE, NO_BACKSLASH_ESCAPES
+const readingModes = 1<<1 | 1<<2 | 1<<3 | 1<<20 | 1<<9 | 1<<13 | 1<<14 | 1<<15 // PIPES_AS_CONCAT, ANSI_QUOTES, IGNORE_SPACE, NO_BACKSLASH_ESCAPES, ORACLE and what belongs to it
 
 func modeNumber(text string) (n uint64) {
 	for _, m := range strings.Split(text, ",") {

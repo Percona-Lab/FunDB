@@ -1,0 +1,213 @@
+> SET sql_mode=ORACLE
+> CREATE PACKAGE pk1 AS a INT; PROCEDURE p1; END
+error 1064
+> CREATE PACKAGE pk1 AS TYPE t IS RECORD(a INT); PROCEDURE p1; END
+> CREATE PACKAGE pk1 AS CURSOR c IS SELECT 1; PROCEDURE p1; END
+error 1064
+> CREATE OR REPLACE PACKAGE pk1 COMMENT 'x' AS PROCEDURE p1; FUNCTION f1(a INT) RETURN INT; PROCEDURE getn; END
+> SELECT pk1.f1(1)
+error 1305
+> CALL pk1.p1
+error 1305
+> CREATE OR REPLACE PACKAGE BODY pk1 AS n INT := 5; TYPE t IS RECORD(a INT); r t; CURSOR cc IS SELECT 7 AS z; PROCEDURE priv(x INT) AS BEGIN n:=n+x; END; PROCEDURE p1 AS BEGIN priv(3); SELECT n; END; FUNCTION f1(a INT) RETURN INT AS BEGIN n:=n+a; RETURN n; END; PROCEDURE getn AS x INT; BEGIN OPEN cc; FETCH cc INTO x; CLOSE cc; r.a:=n; SELECT n, x, r.a; END; BEGIN SELECT 'init'; n:=100; END
+error 1064
+> CREATE OR REPLACE PACKAGE BODY pk1 AS n INT := 5; TYPE t IS RECORD(a INT); r t; PROCEDURE priv(x INT) AS BEGIN n:=n+x; END; PROCEDURE p1 AS BEGIN priv(3); SELECT n; END; FUNCTION f1(a INT) RETURN INT AS BEGIN n:=n+a; RETURN n; END; PROCEDURE getn AS x INT; BEGIN r.a:=n; SELECT n, x, r.a; END; BEGIN SELECT 'init'; n:=100; END
+> CREATE OR REPLACE PACKAGE BODY pk1 AS n INT := 5; PROCEDURE priv(x INT) AS BEGIN n:=n+x; END; PROCEDURE p1 AS BEGIN priv(3); SELECT n; END; FUNCTION f1(a INT) RETURN INT AS BEGIN n:=n+a; RETURN n; END; PROCEDURE getn AS x INT; BEGIN SELECT n, x; END; BEGIN SELECT 'init'; n:=100; END
+> CALL pk1.p1
+  init
+  "init"
+  n
+  "103"
+> CALL pk1.p1()
+  n
+  "106"
+> SELECT pk1.f1(1)
+  pk1.f1(1)
+  "107"
+> CALL pk1.priv(1)
+error 1305
+> SELECT pk1.n
+error 1109
+> BEGIN pk1.n:=1; END
+error 4081
+> SHOW CREATE PACKAGE pk1
+  Package | sql_mode | Create Package | character_set_client | collation_connection | Database Collation
+  "pk1" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" PACKAGE \"pk1\"    COMMENT 'x'\n AS PROCEDURE p1; FUNCTION f1(a INT) RETURN INT; PROCEDURE getn; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE PACKAGE BODY pk1
+  Package body | sql_mode | Create Package Body | character_set_client | collation_connection | Database Collation
+  "pk1" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" PACKAGE BODY \"pk1\" AS n INT := 5; PROCEDURE priv(x INT) AS BEGIN n:=n+x; END; PROCEDURE p1 AS BEGIN priv(3); SELECT n; END; FUNCTION f1(a INT) RETURN INT AS BEGIN n:=n+a; RETURN n; END; PROCEDURE getn AS x INT; BEGIN SELECT n, x; END; BEGIN SELECT 'init'; n:=100; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> DROP PACKAGE BODY pk1
+> CALL pk1.p1
+error 1305
+> DROP PACKAGE BODY pk1
+error 1305
+> DROP PACKAGE BODY IF EXISTS pk1
+> SHOW CREATE PACKAGE BODY pk1
+error 1305
+> DROP PACKAGE pk1
+> DROP PACKAGE pk1
+error 1305
+> CREATE PACKAGE BODY pk1 AS PROCEDURE p1 AS BEGIN NULL; END; END
+error 1305
+> CREATE PACKAGE pk1 AS PROCEDURE p1(a INT); FUNCTION f1 RETURN INT; END
+> CREATE PACKAGE pk1 AS PROCEDURE p1(a INT); FUNCTION f1 RETURN INT; END
+error 1304
+> CREATE PACKAGE BODY pk1 AS PROCEDURE p1(a INT) AS BEGIN NULL; END; END
+error 4095
+> CREATE PACKAGE BODY pk1 AS PROCEDURE p1(b INT) AS BEGIN NULL; END; FUNCTION f1 RETURN INT AS BEGIN RETURN 1; END; END
+> CREATE PACKAGE BODY pk1 AS PROCEDURE p1(a INT) AS BEGIN NULL; END; FUNCTION f1 RETURN VARCHAR AS BEGIN RETURN 1; END; END
+error 1304
+> CREATE PACKAGE BODY pk1 AS PROCEDURE p1(a INT) AS BEGIN p9(); END; FUNCTION f1 RETURN INT AS BEGIN RETURN f9(); END; END pk1
+error 1304
+> CALL pk1.p1(1)
+> SELECT pk1.f1()
+  pk1.f1()
+  "1"
+> SELECT pk1.f1
+error 1109
+> CREATE PROCEDURE f9 AS BEGIN SELECT 1; END
+> DROP PACKAGE pk1
+> CREATE PACKAGE pk1 AS PROCEDURE p1; PROCEDURE p1; END
+error 1304
+> CREATE PACKAGE f9 AS PROCEDURE p1; END
+> DROP PROCEDURE f9
+> DROP PACKAGE f9
+> SET sql_mode=DEFAULT
+> CREATE PACKAGE pk2 PROCEDURE p1(); FUNCTION f1(a INT) RETURNS INT; END
+> SHOW CREATE PACKAGE pk2
+  Package | sql_mode | Create Package | character_set_client | collation_connection | Database Collation
+  "pk2" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` PACKAGE `pk2` PROCEDURE p1(); FUNCTION f1(a INT) RETURNS INT; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> CREATE PACKAGE BODY pk2 DECLARE v INT DEFAULT 3; PROCEDURE p1() SELECT v; FUNCTION f1(a INT) RETURNS INT RETURN a+v; SET v=9; END
+> CALL pk2.p1()
+  v
+  "9"
+> SELECT pk2.f1(1)
+  pk2.f1(1)
+  "10"
+> SHOW CREATE PACKAGE BODY pk2
+  Package body | sql_mode | Create Package Body | character_set_client | collation_connection | Database Collation
+  "pk2" | "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION" | "CREATE DEFINER=`root`@`%` PACKAGE BODY `pk2` DECLARE v INT DEFAULT 3; PROCEDURE p1() SELECT v; FUNCTION f1(a INT) RETURNS INT RETURN a+v; SET v=9; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE PACKAGE f9
+error 1305
+> DROP PACKAGE pk2
+> SET sql_mode=ORACLE
+> CREATE PROCEDURE p1 AS BEGIN NULL; END
+> CREATE PROCEDURE p2() AS BEGIN NULL; END
+> CREATE PROCEDURE p3(a IN INT := 5, b OUT INT, c IN OUT VARCHAR) IS x INT; BEGIN b:=a; c:=c||'x'; END p3
+error 1235
+> SHOW CREATE PROCEDURE p1
+  Procedure | sql_mode | Create Procedure | character_set_client | collation_connection | Database Collation
+  "p1" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" PROCEDURE \"p1\"()\nAS BEGIN NULL; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE PROCEDURE p2
+  Procedure | sql_mode | Create Procedure | character_set_client | collation_connection | Database Collation
+  "p2" | "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT" | "CREATE DEFINER=\"root\"@\"%\" PROCEDURE \"p2\"()\nAS BEGIN NULL; END" | "utf8mb4" | "utf8mb4_uca1400_ai_ci" | "..."
+> SHOW CREATE PROCEDURE p3
+error 1305
+> CREATE FUNCTION f1(a INT, b OUT INT) RETURN INT AS BEGIN b:=a+1; RETURN a; END
+> SELECT f1(1,@x)
+error 4187
+> SET @y=f1(1,@x)
+> SELECT @x,@y
+  @x | @y
+  "2" | "1"
+> DECLARE q INT; w INT; BEGIN w:=f1(4,q); SELECT q,w; END
+  q | w
+  "5" | "4"
+> CREATE FUNCTION f2(r ROW(a INT, b INT)) RETURN ROW(x INT,y INT) AS BEGIN RETURN ROW(r.b,r.a); END
+> DECLARE r ROW(a INT,b INT); BEGIN r:=f2(ROW(1,2)); SELECT r.a,r.b; r:=f2(r); SELECT r.a,r.b; r:=f2(f2(r)); SELECT r.a, r.b; END
+  r.a | r.b
+  "2" | "1"
+  r.a | r.b
+  "1" | "2"
+  r.a | r.b
+  "1" | "2"
+> DECLARE r ROW(a INT,b INT); BEGIN SELECT 1,2 INTO r; r:=(SELECT 3,4); SELECT r.a; END
+  r.a
+  "3"
+> DECLARE r ROW(a INT,b INT); BEGIN r:=ROW(1,2,3); END
+error 1241
+> DECLARE r ROW(a INT,b INT):=ROW(1,2); BEGIN SELECT r=ROW(1,2), r IN ((1,2)); IF r=(1,2) THEN SELECT 'same'; END IF; END
+  r=ROW(1,2) | r IN ((1,2))
+  "1" | "1"
+  same
+  "same"
+> CREATE PROCEDURE p4(r OUT ROW(a INT,b INT)) AS BEGIN r:=ROW(3,4); END
+> DECLARE r ROW(a INT,b INT); BEGIN p4(r); SELECT r.a,r.b; END
+  r.a | r.b
+  "3" | "4"
+> CALL p4(@a)
+error 1241
+> DECLARE a INT; b INT; BEGIN p3(1,a,b); SELECT a,b; END
+error 1305
+> DECLARE a INT; b VARCHAR(10):='q'; BEGIN p3(1,a,b); SELECT a,b; END
+error 1305
+> CREATE TABLE t1(a INT PRIMARY KEY, b VARCHAR(10))
+> INSERT INTO t1 VALUES(1,'a'),(2,'b'),(3,'c')
+> BEGIN FOR r IN (SELECT a, b FROM t1) LOOP SELECT r.a, r.b; EXIT WHEN r.a=2; END LOOP; END
+  r.a | r.b
+  "1" | "a"
+  r.a | r.b
+  "2" | "b"
+> DECLARE CURSOR c(p INT) IS SELECT a, b FROM t1 WHERE a>=p; BEGIN FOR r IN c(2) LOOP INSERT INTO t1 VALUES(r.a+10,r.b); END LOOP; SELECT * FROM t1; END
+  a | b
+  "1" | "a"
+  "2" | "b"
+  "3" | "c"
+  "12" | "b"
+  "13" | "c"
+> DECLARE r t1%ROWTYPE; BEGIN r.a:=50; r.b:='z'; INSERT INTO t1 VALUES (r.a,r.b); SELECT * INTO r FROM t1 WHERE a=1; SELECT r.b; UPDATE t1 SET b='k' WHERE a>10; SELECT SQL%ROWCOUNT; END
+  r.b
+  "a"
+  SQL%ROWCOUNT
+  "3"
+> DECLARE n INT:=0; BEGIN <<top>> LOOP n:=n+1; CONTINUE top WHEN n<3; EXIT top; END LOOP top; SELECT n; GOTO fin; SELECT 'no'; <<fin>> NULL; END
+  n
+  "3"
+> BEGIN GOTO a; <<a>> END
+error 1064
+> DECLARE c SYS_REFCURSOR; x INT; BEGIN OPEN c FOR SELECT a FROM t1 WHERE a<4; LOOP FETCH c INTO x; EXIT WHEN c%NOTFOUND; SELECT x, c%ROWCOUNT; END LOOP; CLOSE c; END
+  x | c%ROWCOUNT
+  "1" | "1"
+  x | c%ROWCOUNT
+  "2" | "2"
+  x | c%ROWCOUNT
+  "3" | "3"
+> BEGIN SELECT x FROM nosuch; EXCEPTION WHEN OTHERS THEN SELECT SQLCODE, SQLERRM; END
+  SQLCODE | SQLERRM
+  "1146" | "Table 'test.nosuch' doesn't exist"
+> BEGIN SELECT 1/0; SELECT SQLCODE, SQLERRM; END
+  1/0
+  NULL
+  SQLCODE | SQLERRM
+  "0" | "normal, successful completion"
+> DECLARE e EXCEPTION; BEGIN RAISE e; EXCEPTION WHEN e THEN SELECT SQLCODE, SQLERRM; RAISE; END
+  SQLCODE | SQLERRM
+  "1644" | "Unhandled user-defined exception condition"
+error 1644
+> CREATE TRIGGER g1 BEFORE INSERT ON t1 FOR EACH ROW DECLARE x INT; BEGIN x:=:NEW.a; :NEW.b:='t'||x; END
+> INSERT INTO t1 VALUES (99,'x')
+> SELECT * FROM t1 WHERE a=99
+  a | b
+  "99" | "t99"
+> CREATE TRIGGER g2 BEFORE UPDATE OF a ON t1 FOR EACH ROW BEGIN :NEW.b:='u'; END
+> UPDATE t1 SET b='n' WHERE a=99
+> SELECT * FROM t1 WHERE a=99
+  a | b
+  "99" | "n"
+> UPDATE t1 SET a=98 WHERE a=99
+> SELECT * FROM t1 WHERE a=98
+  a | b
+  "98" | "u"
+> SET sql_mode=''
+> CREATE PROCEDURE q1() BEGIN DECLARE r ROW(a INT,b INT) DEFAULT (1,2); DECLARE s ROW TYPE OF t1; DECLARE c CURSOR (p INT) FOR SELECT a,b FROM t1 WHERE a<p; SET r.a=5; SET s=(7,'x'); SELECT r.a,r.b,s.a,s.b; FOR x IN c(3) DO SELECT x.a, x.b; END FOR; FOR y IN (SELECT 9 AS z) DO SELECT y.z; END FOR; OPEN c(2); FETCH c INTO r; SELECT r.a,r.b; CLOSE c; END
+> CALL q1()
+  r.a | r.b | s.a | s.b
+  "5" | "2" | "7" | "x"
+  x.a | x.b
+  "1" | "a"
+  x.a | x.b
+  "2" | "b"
+  y.z
+  "9"
+  r.a | r.b
+  "1" | "0"

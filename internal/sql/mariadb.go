@@ -24,8 +24,16 @@ func (p *spParser) fromMariaDB(t token) *custom {
 		return p.setStatement()
 	case t.is("EXECUTE") && p.accept("IMMEDIATE"):
 		return p.executeImmediate()
+	case t.is("EXECUTE"):
+		return p.executeWith()
+	case t.is("PREPARE") && p.at(1).is("FROM"):
+		return p.prepareFrom()
 	case t.is("BEGIN") && p.accept("NOT", "ATOMIC"):
 		return p.notAtomic("BEGIN ", p.peek().at)
+	case p.oracle() && (t.is("DECLARE") || t.is("BEGIN") && p.peek().kind != 0 && p.peek().text != ";" && !p.peek().is("WORK")):
+		return p.notAtomic("", t.at)
+	case p.oracle() && (t.kind == 'w' || t.kind == 'q' || t.kind == 'v') && oracleSet.MatchString(p.text[t.at:]):
+		return p.assignment(t)
 	case t.isOne("IF", "FOR", "LOOP", "WHILE", "REPEAT"):
 		return p.notAtomic("", t.at)
 	case t.is("ALTER") && p.accept("TABLE", "IF", "EXISTS"):
@@ -161,7 +169,7 @@ func (p *spParser) orReplace() *custom {
 			s.diag = nil
 			return err
 		}
-	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT", "DEFINER", "AGGREGATE":
+	case "TABLE", "TEMPORARY", "SEQUENCE", "PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "EVENT", "DEFINER", "AGGREGATE":
 	default:
 		p.syntax()
 	}
@@ -173,6 +181,8 @@ func (p *spParser) orReplace() *custom {
 		p.i++
 	}
 	p.text = own.text
+	p.s.replaces = true
+	defer func() { p.s.replaces = false }()
 	st := p.inside(p.peek().at)
 	if n, isTable := st.node.(*ast.CreateTableStmt); isTable && n.IfNotExists {
 		p.fail(mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of OR REPLACE and IF NOT EXISTS"))
@@ -304,7 +314,7 @@ func (p *spParser) executeImmediate() *custom {
 		p.fail(err)
 	}
 	x, isSelect := exprs.node.(*ast.SelectStmt)
-	if !isSelect || x.From != nil {
+	if !isSelect || x.From != nil || exprs.into != nil {
 		p.syntax()
 	}
 	return customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
@@ -319,7 +329,7 @@ func (p *spParser) executeImmediate() *custom {
 		if args[0].IsNull() {
 			text = "NULL"
 		}
-		st, err := s.parseWithin(nil, text)
+		st, err := s.parseDynamic(text)
 		if err != nil {
 			return nil, err
 		}
@@ -330,8 +340,94 @@ func (p *spParser) executeImmediate() *custom {
 		if st.params != len(args)-1 {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
 		}
-		return s.run(st, args[1:], binary)
+		return s.runUsing(st, args[1:], given(x)[1:], exprs.names, binary)
 	})
+}
+
+// prepareFrom parses PREPARE name FROM expression. It leaves texts and user variables
+// to the parser.
+func (p *spParser) prepareFrom() *custom {
+	start := p.i
+	name := p.name()
+	p.expect("FROM")
+	if n := p.at(1); n.kind == 0 || n.kind == 'c' && n.text == ";" || p.peek().text == "@" && (p.at(2).kind == 0 || p.at(2).text == ";") {
+		p.i = start
+		return nil
+	}
+	from, err := p.s.parseWithin(p.s.names, "SELECT "+p.textUntil())
+	if err != nil {
+		p.fail(err)
+	}
+	x, isSelect := from.node.(*ast.SelectStmt)
+	if !isSelect || x.From != nil || from.into != nil || len(x.Fields.Fields) != 1 {
+		p.syntax()
+	}
+	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		if s.inner != nil {
+			return nil, mysql.NewError(1336, "Dynamic SQL is not allowed in stored function or trigger")
+		}
+		text := "NULL"
+		err := s.computeWith(from, nil, func(vals []store.Value) {
+			if !vals[0].IsNull() {
+				text = vals[0].String()
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ok(0, 0), s.prepare(&ast.PrepareStmt{Name: name, SQLText: text})
+	})
+}
+
+// executeWith parses EXECUTE name USING expression, ... It leaves the statement to the
+// parser if there are only user variables.
+func (p *spParser) executeWith() *custom {
+	start := p.i
+	name := p.name()
+	only := true
+	if p.accept("USING") {
+		for i := 0; ; i++ {
+			t := p.at(i)
+			if t.kind == 0 || t.kind == 'c' && t.text == ";" {
+				break
+			}
+			only = only && (i%2 == 0 && t.kind == 'v' || i%2 == 1 && t.text == ",")
+		}
+	}
+	if only {
+		p.i = start
+		return nil
+	}
+	exprs, err := p.s.parseWithin(p.s.names, "SELECT "+p.textUntil())
+	if err != nil {
+		p.fail(err)
+	}
+	x, isSelect := exprs.node.(*ast.SelectStmt)
+	if !isSelect || x.From != nil || exprs.into != nil {
+		p.syntax()
+	}
+	return customStatement(func(s *Session, binary bool) (*mysql.Result, error) {
+		st := s.named[strings.ToLower(name)]
+		if st == nil {
+			return nil, unknownStatement(name, "EXECUTE")
+		}
+		var args []store.Value
+		if err := s.computeWith(exprs, nil, func(vals []store.Value) { args = slices.Clone(vals) }); err != nil {
+			return nil, err
+		}
+		if len(args) != st.params {
+			return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "EXECUTE")
+		}
+		return s.runUsing(st, args, given(x), exprs.names, binary)
+	})
+}
+
+// given returns the expressions of a SELECT that was made of what follows USING.
+func given(x *ast.SelectStmt) (list []ast.ExprNode) {
+	for _, f := range x.Fields.Fields {
+		list = append(list, f.Expr)
+	}
+	return list
 }
 
 // notAtomic parses BEGIN NOT ATOMIC ... END or a loop or IF, which runs without a
@@ -344,6 +440,14 @@ func (p *spParser) notAtomic(start string, at int) *custom {
 	shift := at - len(start)
 	own.prog = &spProgram{kind: store.Procedure}
 	own.push()
+	if p.oracle() { // see orLate
+		first := *own
+		first.creating, first.prog = true, &spProgram{kind: store.Procedure}
+		first.push()
+		if err := first.parse(func() { first.body() }); err != nil {
+			p.fail(err)
+		}
+	}
 	if err := own.parse(func() { own.body() }); err != nil {
 		p.fail(err)
 	}
@@ -351,12 +455,16 @@ func (p *spParser) notAtomic(start string, at int) *custom {
 		p.i++
 	}
 	return customStatement(func(s *Session, _ bool) (*mysql.Result, error) {
+		if s.frame == nil {
+			s.refs = nil
+			defer func() { s.refs = nil }()
+		}
 		if s.inner != nil || len(s.calls) > 0 {
 			return nil, mysql.NewError(mysql.ER_PARSE_ERROR, "compound statements are not possible inside a prepared statement of a stored program")
 		}
 		f := &spFrame{spProgram: own.prog}
 		f.start()
-		s.diag = nil
+		s.diag, s.past = nil, diagnostic{}
 		before := s.frame
 		s.frame = f
 		_, err := (&spRun{s, f}).exec(own.prog.body)

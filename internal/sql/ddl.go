@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
@@ -263,6 +264,9 @@ func (s *Session) ddl(n ast.DDLNode) (*mysql.Result, error) {
 					return nil, mysql.NewError(1701, "Cannot truncate a table referenced in a foreign key constraint ("+quoteName(kid.Table.Schema)+"."+quoteName(kid.Table.Name)+", CONSTRAINT "+quoteName(kid.Key.Name)+")")
 				}
 			}
+			if t := c.Table(schema, name); t != nil && t.Versioning != nil {
+				return nil, noVersions("TRUNCATE TABLE")
+			}
 			err = s.db.TruncateTable(schema, name)
 		}
 		if err != nil {
@@ -458,14 +462,15 @@ func (s *Session) substitution(o *tableSettings, table string) {
 
 // tableSettings are what the options of a table say.
 type tableSettings struct {
-	session   *Session
-	schema    string           // of the table
-	autoStart uint64           // for AUTO_INCREMENT, or 0
-	collation *store.Collation // nil: not given
-	comment   *string
-	convert   bool            // CONVERT TO CHARACTER SET
-	engine    string          // its name in lower case, if there is one
-	extra     []*store.Column // of CREATE TABLE ... SELECT
+	session    *Session
+	schema     string           // of the table
+	autoStart  uint64           // for AUTO_INCREMENT, or 0
+	collation  *store.Collation // nil: not given
+	comment    *string
+	convert    bool            // CONVERT TO CHARACTER SET
+	engine     string          // its name in lower case, if there is one
+	extra      []*store.Column // of CREATE TABLE ... SELECT
+	versioning versioningOf
 	// substitute notes that a storage engine is unknown; nil: that is an error.
 	substitute func(engine string)
 }
@@ -484,10 +489,18 @@ func (o *tableSettings) read(options []*ast.TableOption) error {
 		case ast.TableOptionRowFormat, ast.TableOptionStatsPersistent, ast.TableOptionStatsAutoRecalc,
 			ast.TableOptionAvgRowLength, ast.TableOptionMaxRows, ast.TableOptionMinRows, ast.TableOptionCheckSum,
 			ast.TableOptionPackKeys, ast.TableOptionDelayKeyWrite, ast.TableOptionKeyBlockSize, ast.TableOptionStatsSamplePages,
-			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull,
-			ast.TableOptionSecondaryEngineAttribute, ast.TableOptionAutoextendSize,
+			ast.TableOptionInsertMethod, ast.TableOptionCompression, ast.TableOptionSecondaryEngine, ast.TableOptionSecondaryEngineNull, ast.TableOptionAutoextendSize,
 			ast.TableOptionTransactional, ast.TableOptionPageChecksum, ast.TableOptionTableCheckSum:
 			// Hints for other storage engines; there is only one here.
+		case ast.TableOptionSecondaryEngineAttribute:
+			switch what, _ := strings.CutPrefix(x.StrValue, versionMark); what {
+			case "WITH":
+				o.versioning.table = true
+			case "ADD":
+				o.versioning.add = true
+			case "DROP":
+				o.versioning.drop = true
+			}
 		case ast.TableOptionEngineAttribute:
 			if x.StrValue != "" {
 				return mysql.NewError(3981, "Storage engine 'InnoDB' does not support ENGINE_ATTRIBUTE.")
@@ -577,7 +590,7 @@ func (s *Session) createTable(x *ast.CreateTableStmt) (*mysql.Result, error) {
 	if x.Select != nil {
 		def, fill, err = s.tableFrom(x, &settings)
 	} else if x.ReferTable != nil {
-		if def, err = s.copyOf(x.ReferTable, name); err == nil && def.Partitioning != nil && x.TemporaryKeyword != ast.TemporaryNone {
+		if def, err = s.copyOf(x.ReferTable, name, x.TemporaryKeyword != ast.TemporaryNone); err == nil && def.Partitioning != nil && x.TemporaryKeyword != ast.TemporaryNone {
 			err = s.temporaryPartitions()
 		}
 	} else {
@@ -644,7 +657,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &planner{session: s, catalog: c, access: s.accessIn(c), schema: s.schema, names: s.names}
+	p := &planner{session: s, catalog: c, access: s.accessIn(c), schema: s.schema, names: s.names, present: true}
 	b, err := p.query(x.Select, nil)
 	if err != nil {
 		return nil, nil, err
@@ -697,7 +710,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 }
 
 func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
-	d := &design{name: x.Table.Name.O, maria: s.maria(), systems: s.systems()}
+	d := &design{name: x.Table.Name.O, maria: s.maria(), systems: s.systems(), now: s.now().UTC()}
 	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
@@ -730,7 +743,25 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 			return nil, err
 		}
 	}
-	for _, k := range x.Constraints {
+	constraints, periods := takePeriods(x.Constraints)
+	if err := d.setPeriods(periods, &settings.versioning); err != nil {
+		return nil, err
+	}
+	if err := d.finishVersioning(&settings.versioning); err != nil {
+		return nil, err
+	}
+	if d.versioning == nil {
+		for _, c := range d.columns {
+			c.Unversioned = false
+		}
+	}
+	if d.versioning != nil && x.TemporaryKeyword != ast.TemporaryNone {
+		return nil, noVersions("CREATE TEMPORARY TABLE")
+	}
+	if d.period != nil && x.TemporaryKeyword != ast.TemporaryNone {
+		return nil, mysql.NewError(erPeriodTemporary, "Application-time period table cannot be temporary")
+	}
+	for _, k := range constraints {
 		if k.Tp == ast.ConstraintCheck {
 			if err := d.addCheck(k.Name, k.Expr, k.Enforced, ""); err != nil {
 				return nil, err
@@ -757,6 +788,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	if len(d.checks) > 1 {
 		d.orderChecks(x.Text())
 	}
+	d.addPeriodCheck()
 	var err error
 	if primary != nil {
 		err = d.setPrimary(primary)
@@ -880,7 +912,7 @@ func (s *Session) snapshot() (*store.Txn, *store.Catalog, error) {
 }
 
 // copyOf returns a new definition like that of an existing table.
-func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
+func (s *Session) copyOf(n *ast.TableName, name string, temporary bool) (*store.Table, error) {
 	c, err := s.catalog()
 	if err != nil {
 		return nil, err
@@ -897,7 +929,13 @@ func (s *Session) copyOf(n *ast.TableName, name string) (*store.Table, error) {
 		c.Initial = nil
 	}
 	d.renameChecks(name)
+	d.addPeriodCheck()
 	d.foreign, d.triggers = nil, nil
+	if temporary {
+		if err := d.withoutVersions(); err != nil {
+			return nil, err
+		}
+	}
 	for _, ix := range d.indexes {
 		ix.State = store.IndexPublic // there is nothing to build
 	}
@@ -911,6 +949,21 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 	typ, known := columnTypes[t.GetType()]
 	if !known {
 		return fail(unsupported("the type of column '" + c.Name + "'"))
+	}
+	if name, length, isMark := addressOf(t.GetElems()); isMark {
+		charsets := []string{t.GetCharset(), t.GetCollate()}
+		for _, o := range d.Options {
+			switch o.Tp {
+			case ast.ColumnOptionCollate:
+				charsets = append(charsets, o.StrValue)
+			case ast.ColumnOptionAutoIncrement:
+				return fail(mysql.NewDefaultError(mysql.ER_WRONG_FIELD_SPEC, c.Name))
+			}
+		}
+		if err := addressColumn(name, length, charsets); err != nil {
+			return fail(err)
+		}
+		typ = name
 	}
 	collations, asJSON := []string{t.GetCharset(), t.GetCollate()}, false
 	if typ == store.JSONType && s.maria() { // which is text that has to be JSON
@@ -975,7 +1028,7 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		if c.Scale = max(t.GetDecimal(), 0); c.Scale > 6 {
 			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
-	case typ == store.JSONType:
+	case typ == store.JSONType, typ.IsAddress():
 	case typ == store.GeometryType:
 		c.Shape, c.Exact = shapeOf(t), s.maria()
 	case typ == store.VectorType:
@@ -1093,7 +1146,9 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 				return fail(err)
 			}
 		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
-			if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
+			if what, isMark := strings.CutPrefix(o.StrValue, versionMark); isMark {
+				of.rowTime(c, what)
+			} else if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
 				c.Invisible = what == "INVISIBLE"
 			} else if how, isMark := strings.CutPrefix(o.StrValue, compressionMark); isMark {
 				if c.Compression, err = s.compressionOf(how); err != nil {
@@ -1205,15 +1260,38 @@ func currentTime(e ast.ExprNode, c *store.Column) bool {
 	return c.Type.IsTime() && c.Type != store.DateType && scale == c.Scale
 }
 
+// parseDefault parses the expression after DEFAULT.
+func (s *Session) parseDefault(text string) (ast.ExprNode, error) {
+	p := parser.New()
+	p.SetSQLMode(s.modes.parser)
+	n, err := p.ParseOneStmt("SELECT "+text, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if s.modes.oracle {
+		err = s.inOracle([]ast.StmtNode{n})
+	}
+	if s.modes.emptyNull {
+		n.Accept(noEmptyText{})
+	}
+	return n.(*ast.SelectStmt).Fields.Fields[0].Expr, err
+}
+
 // setDefault gives c a default value.
 func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 	c.Default, c.DefaultNow, c.DefaultExpr = nil, false, ""
 	if v, isValue := e.(*driver.ValueExpr); isValue && v.Kind() == driver.KindString {
 		if text, isMark := strings.CutPrefix(v.GetString(), expressionMark); isMark {
 			b, _ := hex.DecodeString(text)
-			n, err := parseExpression(string(b))
+			n, err := s.parseDefault(string(b))
 			if err != nil {
 				return syntaxError(string(b))
+			}
+			if x, isInside := n.(*ast.ParenthesesExpr); isInside { // as the parser has it
+				switch x.Expr.(type) {
+				case *ast.FuncCallExpr, *ast.FuncCastExpr:
+					n = x.Expr
+				}
 			}
 			if err := storable('d', c.Name, n); err != nil {
 				return err
@@ -1287,7 +1365,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 		}
 		// Constants must fit in any mode; only the zero date depends on it.
 		zero := v.K == store.String && c.Type.IsTime()
-		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
+		if v, err = assign(c, v, 1); err != nil || !utf8.ValidString(v.S) && !v.IsAddress() || zero && v.IsZeroDate() && s.modes.noZeroDate && s.modes.strict {
 			return mysql.NewDefaultError(mysql.ER_INVALID_DEFAULT, c.Name)
 		}
 	}

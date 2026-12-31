@@ -83,6 +83,11 @@ type block struct {
 	// parallel tells that rows may be computed in any order and at once.
 	parallel bool
 	scripts  []*store.Routine // functions in JavaScript that its expressions call
+	// numbers tells that ROWNUM is in use, numbered are the conditions with it, and
+	// ends that no row follows the first for which they do not hold.
+	numbers  bool
+	numbered []*cond
+	ends     bool
 	// extreme tells that the first row read answers MIN or MAX.
 	extreme bool
 	// counted tells that the number of rows of the only table is all it takes.
@@ -134,6 +139,7 @@ type sourceColumn struct {
 type source struct {
 	alias, schema string
 	table         *store.Table // nil: derived
+	times         *timeRange   // of FOR SYSTEM_TIME
 	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
 	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
@@ -241,8 +247,13 @@ func (p *planner) resolve(n *ast.TableName) (*store.Table, error) {
 	if schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
-	if n.TableSample != nil || n.AsOf != nil {
+	if n.TableSample != nil {
 		return nil, unsupported("table modifiers")
+	}
+	if n.AsOf != nil {
+		if _, err := timesOf(n.AsOf.TsExpr); err != nil {
+			return nil, err
+		}
 	}
 	catalog := p.catalog
 	if p.session != nil && p.session.filling == n {
@@ -327,6 +338,9 @@ func (s *scope) split(list []*cond, n ast.ExprNode) ([]*cond, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		if v, err = betweenAddresses(v); err != nil {
+			return nil, err
+		}
 		if err := add(opcode.GE, v[0], v[1]); err != nil {
 			return nil, err
 		}
@@ -487,7 +501,11 @@ func (c *cond) ranges(parts [][]*cond) {
 
 // equality returns a comparison that an index may help with.
 func equality(op opcode.Op, l, r *expr) (*cond, error) {
-	l, r, err := aligned(op.String(), l, r)
+	l, r, err := addressed(comparisonNames[op], l, r)
+	if err != nil {
+		return nil, err
+	}
+	l, r, err = aligned(op.String(), l, r)
 	if err != nil {
 		return nil, err
 	}
@@ -569,7 +587,7 @@ func fieldName(f *ast.SelectField) string {
 			return unquote(text[:len(t.text)])
 		}
 	}
-	return text
+	return writtenElement(text)
 }
 
 func (s *scope) selectList(fields []*ast.SelectField) error {
@@ -738,6 +756,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			return nil, nil, err
 		}
 	}
+	if conds = b.withoutNumbered(conds); b.numbers && unnest != nested {
+		return nil, nil, nil
+	}
 	if unnest != nested {
 		ok := false
 		if conds, keys, ok = b.unnestConds(conds, unnest); !ok || keys == nil && outer.members == 0 {
@@ -888,7 +909,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		b.out, b.orderBy, b.distinct = nil, nil, false
 		b.onlyExtreme(s)
 	}
-	if unnest != nested && (!b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
+	if unnest != nested && (b.numbers || !b.selfContained() || unnest == matches && depsOf(b.match)&(outerRef|perRow) != 0) {
 		return nil, nil, nil
 	}
 	if unnest != nested && !b.deep { // what referred to the enclosing row is now in keys and residual
@@ -898,6 +919,7 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 		o.field = b.fieldOf(o)
 	}
 	b.parallel, b.scripts = s.steady(x)
+	b.parallel = b.parallel && !b.numbers
 	if !b.grouped && b.windows == nil && b.having != nil {
 		conds = append(conds, conditionsOf(b.having.areas)...)
 	}
@@ -1123,7 +1145,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 	if p.search != nil {
 		return b.ordersBySearch(p), false
 	}
-	if p.lists || p.area != nil {
+	if p.lists || p.area != nil || b.sources[src].table.IsPast() {
 		return false, false
 	}
 	isFixed := func(c int) bool { return slices.Contains(p.columns[:p.eqCols], c) }
@@ -1155,7 +1177,7 @@ func (b *block) pathOrder(p *path, src int) (sorted, reverse bool) {
 // the largest value of the column that follows the fixed ones in the index.
 func (b *block) isExtreme(src *source) bool {
 	p := src.path
-	if p.search != nil || p.area != nil || p.lists || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
+	if b.numbers || p.search != nil || p.area != nil || p.lists || src.table.IsPast() || !p.exact || p.eqCols == len(p.columns) || p.index.Prefix(p.eqCols) > 0 {
 		return false
 	}
 	col := p.columns[p.eqCols]

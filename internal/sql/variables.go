@@ -553,6 +553,9 @@ func (s *Session) evaluate(n ast.ExprNode) (store.Value, error) {
 const binaryName = "binary"
 
 func (s *Session) set(x *ast.SetStmt) error {
+	before := s.mayStore
+	s.mayStore = true
+	defer func() { s.mayStore = before }()
 	for _, v := range x.Variables {
 		name := strings.ToLower(v.Name)
 		if v.Name == ast.SetNames || v.Name == ast.SetCharset {
@@ -728,6 +731,12 @@ func (s *Session) setSystem(name string, val store.Value, dflt, global bool) err
 	if x := val.Float(); name == vectorRecall && (x <= 0 || x > 1) ||
 		name == defaultDistance && !strings.EqualFold(val.String(), "euclidean") && !strings.EqualFold(val.String(), "cosine") {
 		return mysql.NewDefaultError(mysql.ER_WRONG_VALUE_FOR_VAR, name, val.String())
+	}
+	if name == alterHistory || name == asOfSetting {
+		var err error
+		if val, err = s.versioningSetting(name, val); err != nil {
+			return err
+		}
 	}
 	if name == loadCommit {
 		if _, err := s.loadPartsOf(val.String()); err != nil {

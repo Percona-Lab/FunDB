@@ -119,8 +119,8 @@ with it is not free: conversions, names and errors have not been compared with a
 An unknown statement is an error in every mode, never a wrong result. Besides what FunDB
 [does not support at all](../README.md#what-works), programs written for MariaDB can meet these:
 
-* `sql_mode=ORACLE`, packages, `ROW` types, `FOR` over the rows of a query or a cursor, `SYS_REFCURSOR`
-* `DENY`, `BACKUP STAGE`, `SET PATH`, application-time periods and system-versioned tables
+* some of [`sql_mode=ORACLE`](mariadb.md#sql_modeoracle), and the modes named after other databases
+* `DENY`, `BACKUP STAGE`, `SET PATH`, system versioning by the ids of transactions; system versioning and keys `WITHOUT OVERLAPS` of tables with partitions
 * `PARTITION BY SYSTEM_TIME`, `PARTITION BY RANGE ... INTERVAL ... AUTO`, `KEY ALGORITHM=` `BASE31`, `CRC32C`, `XXH32` and `XXH3`, `FULLTEXT`, `SPATIAL` and `VECTOR` indexes on tables with partitions
 * dynamic columns, `UNIQUE` keys on whole `BLOB` and `TEXT` columns
 * `GROUP BY a DESC`

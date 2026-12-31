@@ -24,6 +24,10 @@ type changer struct {
 	size    int // of b, as of the last look
 	// found are the parents of rows that the statement has inserted, by foreign key.
 	found []map[string]bool
+	// set are the assignments of the statement, for triggers with UPDATE OF.
+	set []assignment
+	// portion is set if only a part of the period of each row changes.
+	portion *runningPortion
 }
 
 // maxFound is how many parents a statement remembers.
@@ -43,14 +47,24 @@ func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 }
 
 func (c *changer) has(timing, event string) bool {
-	return slices.ContainsFunc(c.t.Triggers, func(g *store.Trigger) bool { return g.Timing == timing && g.Event == event })
+	return slices.ContainsFunc(c.t.Triggers, func(g *store.Trigger) bool { return c.concerns(g, timing, event) })
+}
+
+// concerns tells whether a trigger runs for a row that the statement changes.
+func (c *changer) concerns(g *store.Trigger, timing, event string) bool {
+	if g.Timing != timing || g.Event != event {
+		return false
+	}
+	return len(g.Columns) == 0 || slices.ContainsFunc(c.set, func(a assignment) bool {
+		return slices.ContainsFunc(g.Columns, func(name string) bool { return strings.EqualFold(c.t.Columns[a.col].Name, name) })
+	})
 }
 
 // fire runs the triggers for a row.
 func (c *changer) fire(timing, event string, old, new store.Row) error {
 	s := c.x.session
 	for _, g := range c.t.Triggers {
-		if g.Timing != timing || g.Event != event {
+		if !c.concerns(g, timing, event) {
 			continue
 		}
 		p, err := s.trigger(c.t, g)
@@ -136,6 +150,9 @@ func (c *changer) update(old, row store.Row) error {
 func (c *changer) delete(row store.Row) error {
 	if !c.active {
 		c.b.Delete(c.t, row)
+		if err := c.portion.leave(c, row); err != nil {
+			return err
+		}
 		return c.full()
 	}
 	if err := c.fire("BEFORE", "DELETE", row, nil); err != nil {
@@ -146,6 +163,9 @@ func (c *changer) delete(row store.Row) error {
 	}
 	c.b.Delete(c.t, row)
 	c.b.Flush()
+	if err := c.portion.leave(c, row); err != nil {
+		return err
+	}
 	return c.fire("AFTER", "DELETE", row, nil)
 }
 
@@ -361,7 +381,7 @@ func (c *changer) follow(old, row store.Row, depth int) error {
 // still replace them.
 func checkNulls(t *store.Table, row store.Row, set []bool) error {
 	for i, c := range t.Columns {
-		if row[i].IsNull() && c.NotNull && c.Generated == "" {
+		if row[i].IsNull() && c.NotNull && c.Generated == "" && c.RowTime == "" {
 			if set == nil || set[i] {
 				return badNull(c)
 			}

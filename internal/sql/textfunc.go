@@ -364,7 +364,11 @@ func defineTextFunctions() {
 			return string(x.AsSlice()), err == nil && x.Zone() == ""
 		}),
 		"inet6_ntoa": nullable(1, 1, text(39), func(a values) store.Value {
-			if x, ok := netip.AddrFromSlice([]byte(a[0].String())); ok && a[0].K == store.Bytes {
+			kind, s := store.Inet6, a[0].String()
+			if len(s) == 4 {
+				kind = store.Inet4
+			}
+			if x, ok := store.AddressFromBytes(kind, s); ok && a[0].K == store.Bytes {
 				return store.StringValue(x.String())
 			}
 			return store.Value{}
@@ -537,6 +541,12 @@ func defineTextFunctions() {
 				return store.StringValue(r.text[m[0]:m[1]])
 			}
 			return store.Value{}
+		}),
+		"regexp_substr of mariadb": regexpFunction(2, 5, 2, 4, text(1<<16), func(r regexpArgs, _ []store.Value) store.Value {
+			if m := r.find(); m != nil {
+				return store.StringValue(r.text[m[0]:m[1]])
+			}
+			return store.StringValue("")
 		}),
 		"regexp_replace": regexpFunction(3, 6, 3, 5, text(1<<16), func(r regexpArgs, a []store.Value) store.Value {
 			by := groupReference.ReplaceAllStringFunc(a[2].String(), func(m string) string {

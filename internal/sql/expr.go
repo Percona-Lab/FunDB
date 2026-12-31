@@ -91,6 +91,7 @@ type env struct {
 	awaited func() bool
 	passing int64
 	script  *script // the context that the last function in JavaScript had
+	number  uint64  // of the row for ROWNUM
 }
 
 // expr is a compiled expression.
@@ -171,8 +172,10 @@ type planner struct {
 	args      []store.Value  // the parameters' values, for estimates
 	blind     bool           // do without statistics
 	stats     map[*store.Table]*store.Statistics
-	deferJoin bool // the next SELECT gets more conditions, see block.pending
-	existence bool // the next SELECT only has to tell whether there are rows
+	deferJoin bool       // the next SELECT gets more conditions, see block.pending
+	times     *timeRange // of FOR SYSTEM_TIME, for the tables of a view or subquery
+	present   bool       // the statement changes something: system_versioning_asof does not apply
+	existence bool       // the next SELECT only has to tell whether there are rows
 	// origin collects what the column names of a view's query stand for.
 	origin map[*ast.ColumnName]sourceColumn
 	blocks map[*ast.SelectStmt]*block // the plans of its parts
@@ -288,20 +291,33 @@ func (s *scope) alias(name string) (*expr, error) {
 	return found, nil
 }
 
+// ofProgram returns the value of a variable of the program.
+func (s *scope) ofProgram(slot int) *expr {
+	return &expr{typ: variableType(s.names.column(slot)), src: -1, eval: func(e *env) (store.Value, error) { return *e.frame.value(slot), nil }}
+}
+
 // local looks up a variable of the stored program that the statement is in, or
 // a column of the row that a trigger is about.
 func (s *scope) local(n *ast.ColumnName) (*expr, error) {
 	if n.Table.O == "" {
 		slot, found := s.names.slot(n.Name.O)
 		if !found {
-			return nil, nil
+			return s.lastCondition(n.Name.O), nil
 		}
-		t := columnType(s.names.vars[slot])
-		t.notNull = false
-		if t.kind == store.Int || t.kind == store.Uint {
-			t.width = store.BigInt // which the variables of MySQL are inside
+		if s.names.arrayType(slot) != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
 		}
-		return &expr{typ: t, src: -1, eval: func(e *env) (store.Value, error) { return e.frame.vals[slot], nil }}, nil
+		return s.ofProgram(slot), nil
+	}
+	if n.Schema.O == "" {
+		if slot, t := s.names.array(n.Table.O); t != nil {
+			return s.arrayMethod(n.Table.O, n.Name.O, nil, slot, t)
+		}
+		if slot, known, err := s.names.field(n.Table.O, n.Name.O); err != nil {
+			return nil, err
+		} else if known {
+			return s.ofProgram(slot), nil
+		}
 	}
 	isNew := strings.EqualFold(n.Table.O, "NEW")
 	if s.names.table == nil || n.Schema.O != "" || !isNew && !strings.EqualFold(n.Table.O, "OLD") {
@@ -496,6 +512,9 @@ func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {
 			return nil, err
 		}
 		betweenTimes(v)
+		if v, err = betweenAddresses(v); err != nil {
+			return nil, err
+		}
 		low, err := comparison(opcode.GE, v[0], v[1])
 		if err != nil {
 			return nil, err
@@ -748,9 +767,19 @@ func holds(op opcode.Op, c int) bool {
 	return c >= 0
 }
 
+var comparisonNames = map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}
+
 func comparison(op opcode.Op, l, r *expr) (*expr, error) {
-	name := map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>", opcode.LT: "<", opcode.LE: "<=", opcode.GT: ">", opcode.GE: ">="}[op]
-	l, r, err := aligned(name, asYear(l, r), asYear(r, l))
+	return comparedAs(comparisonNames[op], op, l, r)
+}
+
+// comparedAs is comparison where errors call it name.
+func comparedAs(name string, op opcode.Op, l, r *expr) (*expr, error) {
+	l, r, err := addressed(name, l, r)
+	if err != nil {
+		return nil, err
+	}
+	l, r, err = aligned(name, asYear(l, r), asYear(r, l))
 	if err != nil {
 		return nil, err
 	}
@@ -999,6 +1028,9 @@ func (s *scope) unary(x *ast.UnaryOperationExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.operands(x.Op, []*expr{v}); err != nil {
+		return nil, err
+	}
 	switch x.Op {
 	case opcode.Not, opcode.Not2:
 		return not(v), nil
@@ -1072,6 +1104,9 @@ func (s *scope) binary(x *ast.BinaryOperationExpr) (*expr, error) {
 	}
 	v, err := s.compileAll([]ast.ExprNode{x.L, x.R})
 	if err != nil {
+		return nil, err
+	}
+	if err := s.operands(x.Op, v); err != nil {
 		return nil, err
 	}
 	switch x.Op {
@@ -1242,6 +1277,15 @@ func (s *scope) inList(x *ast.PatternInExpr) (left []*expr, list [][]*expr, err 
 		}
 		list = append(list, r)
 	}
+	for i, l := range left {
+		types := []typ{l.typ}
+		for _, r := range list {
+			types = append(types, r[i].typ)
+		}
+		if err := mergeable("in", types...); err != nil && len(list) > 1 {
+			return nil, nil, err
+		}
+	}
 	for _, r := range list {
 		for i := range r {
 			if err := s.checkCompared(opcode.EQ, left[i], r[i]); err != nil {
@@ -1349,6 +1393,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 	}
 	type arm struct{ when, then *expr }
 	var arms []arm
+	var types []typ
 	r := &expr{typ: otherwise.typ, src: -1, deps: otherwise.deps}
 	for _, w := range x.WhenClauses {
 		v, err := s.compileAll([]ast.ExprNode{w.Expr, w.Result})
@@ -1356,13 +1401,23 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 			return nil, err
 		}
 		if value != nil {
-			if v[0], err = comparison(opcode.EQ, value, v[0]); err != nil {
+			if v[0], err = comparedAs("case..when", opcode.EQ, value, v[0]); err != nil {
 				return nil, err
 			}
 		}
 		arms = append(arms, arm{v[0], v[1]})
 		r.typ = merge(v[1].typ, r.typ)
 		r.deps |= depsOf(v)
+		types = append(types, v[1].typ)
+	}
+	if err := mergeable("case", append(types, otherwise.typ)...); err != nil {
+		return nil, err
+	}
+	if r.isAddress() {
+		otherwise = asAddress(r.kind, otherwise)
+		for i := range arms {
+			arms[i].then = asAddress(r.kind, arms[i].then)
+		}
 	}
 	r.eval = func(e *env) (store.Value, error) {
 		pick := otherwise
@@ -1420,6 +1475,24 @@ func (s *scope) variable(x *ast.VariableExpr) (*expr, error) {
 
 func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	name := x.FnName.L
+	if s.names != nil && s.session.modes.oracle {
+		if slot, t := s.names.array(x.FnName.O); t != nil && x.Schema.O == "" {
+			return s.element(x, slot, t)
+		}
+		if slot, t := s.names.array(x.Schema.O); t != nil {
+			return s.arrayMethod(x.Schema.O, x.FnName.O, x.Args, slot, t)
+		}
+	}
+	if x.FnName.O == outerMark {
+		return nil, syntaxError(")")
+	}
+	if slices.Contains(typeSchemas, strings.ToUpper(x.Schema.O)) && isFunction(name) {
+		own := *x
+		if own.Schema = ast.NewCIStr(""); x.Schema.L == "oracle_schema" && oracleFunctions[name] != "" {
+			own.FnName = ast.NewCIStr(oracleFunctions[name])
+		}
+		return s.function(&own)
+	}
 	if name == "old_value" && s.returns == "UPDATE" && x.Schema.O == "" {
 		return s.oldValue(x)
 	}
@@ -1438,6 +1511,15 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 		return e, err
 	}
 	args, err := s.compileAll(x.Args)
+	if err == nil {
+		if s.session.maria() && name == "regexp_substr" {
+			name = "regexp_substr of mariadb"
+		}
+		if s.session.maria() && strings.HasPrefix(name, "is_ipv4_") && len(args) == 1 && args[0].convertible(store.Inet6) {
+			args[0] = asAddress(store.Inet6, args[0]) // MySQL takes only the bytes
+		}
+		args, err = addressArguments(name, args)
+	}
 	if err != nil {
 		return nil, err
 	}

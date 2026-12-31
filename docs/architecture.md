@@ -247,6 +247,24 @@ The binary log has the values as they are, as MySQL does it. MariaDB logs them c
 
 LZ4 and zstd come from Go libraries. The one for LZ4 can read values with a dictionary but not write them, which `lz4.go` does. Zlib writes the plain deflate format without header.
 
+### Past rows
+
+A [system-versioned table](mariadb.md#tables-that-remember) keeps its past rows among its own index entries, with one index id for the rows and one for each index:
+
+| Key | Value |
+|---|---|
+| `(ks, "i", table id, id of the history, pk..., end)` | a past row, in the same format as a current one |
+| `(ks, "i", table id, id of an index of it, columns..., pk..., end)` | entry of an index of past rows |
+
+So whoever reads current rows does not meet past ones, and all that works on the keys of a table, such as dropping it, counting its size, snapshots and long transactions, includes them. A current row has its start;
+its end is not stored, as it is the same for all. A query of the past reads both places, current rows only if their start fits. It filters by the times and otherwise plans as usual, with all indexes.
+
+A change writes the version that ends and the one that begins in one transaction. The new one begins when the statement began, but not before the old one: if the clock of this server is behind, it takes the time of the old
+one and a microsecond more. An insert looks up when the last version with its key ended, for the same reason. With an empty history that is one read for the whole statement.
+
+A key `WITHOUT OVERLAPS` has the end of the period before its start: `(columns..., end, start)`. As the rows that are there do not overlap, the first one that ends after a new one begins is the only one to compare with. The transaction
+relies on the range that it has read, so a row that another server puts there makes one of the two repeat.
+
 ### An example
 
 ```sql
@@ -1045,31 +1063,16 @@ called. They run inside the server; each of their statements is planned like any
 keeps its plan. A function or trigger belongs to the statement that called it: if that has to run again,
 its effects on tables and variables are undone first. A result set of a procedure goes to the client at once.
 
-## Events
+A variable is a slot of the running program. A row has one slot per field, and an expression with the name of the row becomes `ROW(field, ...)` when it is
+parsed, so that the rest of FunDB needs no type for rows. An [array](mariadb.md#sql_modeoracle) is a sorted list, whose bytes count as memory of the statement. Types taken from tables (`TYPE OF`, `%ROWTYPE`)
+are looked up when the program is compiled; it is compiled again when they have changed. While a program is only created, such tables may be missing.
 
-Definitions of events are part of the catalog like those of routines. What changes with each execution has keys of its own, so that executing does not make servers load their catalogs again:
+A package is two texts in the catalog, the specification and the body. Each session compiles them when it first uses the package, and holds
+the package's variables; they are forgotten when the catalog has another version of either text.
 
-| Key | Content |
-|---|---|
-| `(ks, "j", "q", due, id)` | queue: when an event is due next |
-| `(ks, "j", "e", id)`, `(ks, "j", "h", id)` | the event's place in its schedule; counters and the last error |
-| `(ks, "j", "r", id, token)` | an execution under way, and its server |
-| `(ks, "j", "s", server)` | sign of life of a server that executes something |
-| `(ks, "j", "o")`, `(ks, "j", "w")` | `event_scheduler`; a key that changes when something is due earlier than before |
-
-**Once.** The queue is in the order of time, so one small range read finds what is due. The server that takes an event removes its entry, writes the one for the next time and the record of the execution, all in
-one transaction. If two servers try, FoundationDB lets one commit, and the other finds the queue changed. Several events that are due go into one transaction.
-
-**Dying servers.** Every transaction of the event's body reads the record of the execution, and fails if that is gone. The first one also marks it as started, in the same commit as its changes. So the record tells for certain whether
-anything was changed. While a server executes something, it renews its sign of life every 5 seconds. Others notice when a sign has not changed for 15 seconds of *their* clock, so clocks need not agree. They remove
-the record, and run the event again if it was not marked. A server that was only slow comes back to find the record gone, and can commit nothing more.
-
-**Idle.** A server waits for the time of the first entry, or for FoundationDB to say that `"w"` has changed, which is one watch and no traffic. It looks once a minute in case that got lost. An instance without executions has no signs of life.
-
-**Tenants.** A tenant that is not in memory has nobody to wait for its events. So the time of its first one is also in the operator's instance, `(ks, "z", "j", tenant)`, and servers wait for the first of all tenants in the same
-way. When it comes, a server loads the tenant, which stays a minute after its last execution.
-
-**Time.** The next time is computed from the last one it was due and not from when it ran, so there is no drift. An execution may begin before another one of the same event has ended, as in MySQL.
+For `sql_mode=ORACLE`, `oracle.go` changes the text of a statement before the parser sees it, for example `ROWNUM` to a function, `MINUS` to `EXCEPT` and `b.x(+)` to a mark,
+and then the tree: marks become outer joins, `||` gets Oracle's place among the operators, and functions that differ get the names with which MariaDB
+stores them, such as `substr_oracle`. Views, defaults and generated columns keep those names, so they work for sessions in other modes.
 
 ### JavaScript
 
@@ -1109,6 +1112,32 @@ Percona Server runs a query on one core. Calls are cheaper in FunDB, also than t
 
 **The binary log** has routines in a comment that only FunDB reads. MySQL parses the text of every statement that it applies, so a comment on its own would be an empty query, and a `DO 0` before it makes it a statement without effect. `*/` in the body gets a backslash, which is taken out again.
 
+## Events
+
+Definitions of events are part of the catalog like those of routines. What changes with each execution has keys of its own, so that executing does not make servers load their catalogs again:
+
+| Key | Content |
+|---|---|
+| `(ks, "j", "q", due, id)` | queue: when an event is due next |
+| `(ks, "j", "e", id)`, `(ks, "j", "h", id)` | the event's place in its schedule; counters and the last error |
+| `(ks, "j", "r", id, token)` | an execution under way, and its server |
+| `(ks, "j", "s", server)` | sign of life of a server that executes something |
+| `(ks, "j", "o")`, `(ks, "j", "w")` | `event_scheduler`; a key that changes when something is due earlier than before |
+
+**Once.** The queue is in the order of time, so one small range read finds what is due. The server that takes an event removes its entry, writes the one for the next time and the record of the execution, all in
+one transaction. If two servers try, FoundationDB lets one commit, and the other finds the queue changed. Several events that are due go into one transaction.
+
+**Dying servers.** Every transaction of the event's body reads the record of the execution, and fails if that is gone. The first one also marks it as started, in the same commit as its changes. So the record tells for certain whether
+anything was changed. While a server executes something, it renews its sign of life every 5 seconds. Others notice when a sign has not changed for 15 seconds of *their* clock, so clocks need not agree. They remove
+the record, and run the event again if it was not marked. A server that was only slow comes back to find the record gone, and can commit nothing more.
+
+**Idle.** A server waits for the time of the first entry, or for FoundationDB to say that `"w"` has changed, which is one watch and no traffic. It looks once a minute in case that got lost. An instance without executions has no signs of life.
+
+**Tenants.** A tenant that is not in memory has nobody to wait for its events. So the time of its first one is also in the operator's instance, `(ks, "z", "j", tenant)`, and servers wait for the first of all tenants in the same
+way. When it comes, a server loads the tenant, which stays a minute after its last execution.
+
+**Time.** The next time is computed from the last one it was due and not from when it ran, so there is no drift. An execution may begin before another one of the same event has ended, as in MySQL.
+
 ## Accounts and privileges
 
 Accounts and their privileges are part of the catalog, one FoundationDB key each. That
@@ -1146,6 +1175,11 @@ and `BLOB` columns hold bytes and are compared as such.
 Each value in memory is a `store.Value`: a kind, a number and a string. Expressions are compiled to Go closures
 that take the current rows and return such a value; their types are found while planning, by MySQL's rules, because clients see
 them in the result.
+
+A `UUID`, `INET6` or `INET4` is a value with 16 or 4 bytes, in the order in which it is compared, so that keys and rows hold the same
+(`internal/store/address.go`). The parser does not know these types. `rewrite` puts an `ENUM` with a marked name in their place, and
+`cast_as_uuid(x)` for `CAST(x AS UUID)`; stored expressions keep that name and are shown as the cast. `internal/sql/address.go` has the rest: which types go
+together, and the text or bytes that functions get.
 
 `TIMESTAMP` values and defaults are stored in UTC and shown in the session's
 `time_zone`.

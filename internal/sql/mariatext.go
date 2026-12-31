@@ -44,12 +44,12 @@ func (s *Session) nowText(c *store.Column) string {
 
 // expression returns a stored expression as it is shown.
 func (s *Session) expression(text string) string {
-	text = showCollect(text)
+	text = shownCasts(showCollect(text))
+	if s.logging {
+		return calledInMySQL(oracleInMySQL(text))
+	}
 	if s.maria() {
 		return fewerParentheses(text)
-	}
-	if s.logging {
-		return calledInMySQL(text)
 	}
 	return text
 }
@@ -57,6 +57,9 @@ func (s *Session) expression(text string) string {
 // defaultExpression is expression for a DEFAULT, in which MariaDB puts what is
 // neither a function nor a constant in parentheses.
 func (s *Session) defaultExpression(text string) string {
+	if text = shownCasts(text); s.logging {
+		text = oracleInMySQL(text)
+	}
 	if !s.maria() {
 		if s.logging {
 			text = calledInMySQL(text)
@@ -309,39 +312,62 @@ func (d *design) foreignPrefix() string {
 }
 
 // forMySQL returns t with names of constraints that are unique in a schema, as
-// MySQL needs them. MariaDB's are unique in a table.
+// MySQL needs them. MariaDB's are unique in a table. Columns of types that MySQL
+// lacks are text there. What is computed from them could differ, so MySQL gets the
+// values of such columns and no checks and indexes of this kind.
 func forMySQL(t *store.Table) *store.Table {
 	if t.Partitioning != nil && slices.ContainsFunc(t.Partitioning.Parts, func(x *store.Partition) bool { return x.Rest }) {
 		own := *t
 		own.Partitioning, t = nil, &own // MySQL has no DEFAULT partitions
 	}
 	ofVectors := func(ix *store.Index) bool { return ix.Vector != nil }
-	if len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, func(c *store.Column) bool { return c.Exact }) {
+	lacking := func(c *store.Column) bool {
+		return c.Exact || c.Unversioned || c.Type.IsAddress() || c.RowTime != "" || onlyHere(t, c.Generated) || onlyHere(t, c.DefaultExpr)
+	}
+	if t.Period == nil && len(t.Checks) == 0 && len(t.ForeignKeys) == 0 && !slices.ContainsFunc(t.FullText, ofVectors) && !slices.ContainsFunc(t.Columns, lacking) {
 		return t
 	}
 	out := *t
-	out.Checks, out.ForeignKeys = nil, nil
+	out.Checks, out.ForeignKeys, out.Versioning, out.Period, out.KeyPeriod = nil, nil, nil, nil, false
 	out.FullText = slices.DeleteFunc(slices.Clone(t.FullText), ofVectors) // MySQL has none
 	out.Columns = slices.Clone(t.Columns)
-	out.Indexes = slices.DeleteFunc(slices.Clone(t.Indexes), func(ix *store.Index) bool {
-		return ix.Name != "PRIMARY" && slices.ContainsFunc(ix.Columns, func(c int) bool { return t.Columns[c].Type == store.GeometryType })
-	})
+	var gone []int // hidden columns for indexes that MySQL cannot have
 	for i, c := range t.Columns {
+		if !lacking(c) && !c.Exact {
+			continue
+		}
+		own := *c.InMySQL()
+		own.Hidden, own.Unversioned = own.Hidden || c.Implicit, false
 		if c.Exact {
-			own := *c
 			own.Default = nil // rows in the log have all values
 			own.SRID = nil    // it means nothing in MariaDB
 			if own.Shape == geo.Collection {
 				own.Shape = geo.Any
 			}
-			out.Columns[i] = &own
 		}
+		if onlyHere(t, c.DefaultExpr) {
+			own.DefaultExpr = ""
+		}
+		if c.Generated != "" && (c.Type.IsAddress() || onlyHere(t, c.Generated)) {
+			if own.Generated, own.Stored = "", false; c.Hidden {
+				gone = append(gone, i)
+			}
+		}
+		out.Columns[i] = &own
 	}
+	out.Indexes = slices.DeleteFunc(slices.Clone(t.Indexes), func(ix *store.Index) bool {
+		return slices.ContainsFunc(ix.Columns, func(c int) bool {
+			return slices.Contains(gone, c) || ix.Name != "PRIMARY" && t.Columns[c].Type == store.GeometryType
+		})
+	})
 	for _, k := range t.Checks {
+		if onlyHere(t, k.Expr) {
+			continue
+		}
 		own := *k
 		if n, isNumbered := strings.CutPrefix(k.Name, constraintPrefix); isNumbered {
 			own.Name = t.Name + "_chk_" + n
-		} else if k.Column != "" {
+		} else if k.Column != "" || k.Period {
 			own.Name = t.Name + "_chk_" + k.Name
 		}
 		out.Checks = append(out.Checks, &own)

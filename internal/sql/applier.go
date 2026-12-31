@@ -597,6 +597,7 @@ func (a *applier) define(schema, text string, h *replication.EventHeader, e *rep
 func (a *applier) settingsOf(b []byte) error {
 	s := a.session
 	s.settings["foreign_key_checks"] = store.IntValue(1)
+	s.settings[alterHistory] = store.StringValue("KEEP") // the source has allowed it
 	s.clock, s.invoker = time.Time{}, ""
 	for len(b) > 0 {
 		code := b[0]
@@ -664,6 +665,7 @@ func prefixed(b []byte) (text string, rest []byte, ok bool) {
 var modeBits = [...]string{0: "REAL_AS_FLOAT", 1: "PIPES_AS_CONCAT", 2: "ANSI_QUOTES", 3: "IGNORE_SPACE", 5: "ONLY_FULL_GROUP_BY",
 	6: "NO_UNSIGNED_SUBTRACTION", 7: "NO_DIR_IN_CREATE", 19: "NO_AUTO_VALUE_ON_ZERO", 20: "NO_BACKSLASH_ESCAPES", 21: "STRICT_TRANS_TABLES",
 	22: "STRICT_ALL_TABLES", 23: "NO_ZERO_IN_DATE", 24: "NO_ZERO_DATE", 25: "ALLOW_INVALID_DATES", 26: "ERROR_FOR_DIVISION_BY_ZERO",
+	9: "ORACLE", 13: "NO_KEY_OPTIONS", 14: "NO_TABLE_OPTIONS", 15: "NO_FIELD_OPTIONS",
 	30: "NO_ENGINE_SUBSTITUTION", 31: "PAD_CHAR_TO_FULL_LENGTH"}
 
 // wants tells whether the filters let a table's changes pass.
@@ -929,13 +931,12 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 	if err != nil {
 		return err
 	}
-	if !c.Binlog.On {
-		ends = nil
-	}
-	if len(list) == 0 && len(ends) == 0 {
+	log := c.Binlog.On
+	if len(list) == 0 && (len(ends) == 0 || !log) {
 		return nil
 	}
 	x := a.session.execution(t, nil)
+	options := store.ScanOptions{Locking: true}
 	t.Several()
 	b := t.NewBatch()
 	images := map[*replication.TableMapEvent]*rowImage{}
@@ -950,6 +951,14 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 		rows        *store.Rows
 	}
 	steps := make([]step, len(list))
+	// point reads the old row of a table with a key.
+	point := func(s *step) *store.Rows {
+		if s.past(s.before) {
+			_, end := s.table.RowTimes()
+			return t.Point(s.table.Past(), append(slices.Clone(s.key), s.before[end]), options)
+		}
+		return t.Point(s.table, s.key, options)
+	}
 	for i, r := range list {
 		m := images[r.table]
 		if m == nil {
@@ -982,11 +991,10 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 			return err
 		}
 	}
-	options := store.ScanOptions{Locking: true}
 	if !one {
 		for i := range steps {
 			if s := &steps[i]; s.key != nil {
-				s.rows = t.Point(s.table, s.key, options)
+				s.rows = point(s)
 			}
 		}
 	}
@@ -1000,7 +1008,10 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 	now := map[string]store.Row{} // rows that were changed before in this transaction
 	end := func(n int) {
 		for ; len(ends) > 0 && ends[0].changes <= n; ends = ends[1:] {
-			b.End(ends[0].origin, ends[0].server)
+			if log {
+				b.End(ends[0].origin, ends[0].server)
+			}
+			b.NewTime()
 		}
 	}
 	for i := 0; i < len(list); i++ {
@@ -1010,13 +1021,13 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 			// Rows of one table are inserted together, as each needs reads.
 			n := i
 			var rows []store.Row
-			for ; n < len(list) && list[n].before == nil && steps[n].table == s.table && (!one || n == i) && (n == i || len(ends) == 0 || ends[0].changes > n); n++ {
+			for ; n < len(list) && list[n].before == nil && steps[n].table == s.table && (!one || n == i) && s.past(s.new) == steps[n].past(steps[n].new) && (n == i || !log || len(ends) == 0 || ends[0].changes > n); n++ {
 				row, err := s.complete(x, steps[n].new, steps[n].missing(list[n].withoutAfter))
 				if err != nil {
 					return err
 				}
 				rows = append(rows, row)
-				if s.hasKey {
+				if s.hasKey && !s.past(row) {
 					now[s.at(row)] = row
 				}
 			}
@@ -1035,27 +1046,42 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 					}
 				}
 			}
-			if err := b.Insert(s.table, rows); err != nil {
+			if s.past(s.new) {
+				for _, row := range rows {
+					b.PutPast(s.table, row)
+				}
+			} else if err := b.Insert(s.table, rows); err != nil {
 				return err
 			}
 			i = n - 1
 			continue
 		}
 		var old store.Row
+		gone := s.past(s.before)
 		if s.key == nil {
 			b.Flush()
-			if old, err = s.find(t, s.before, s.missing(r.withoutBefore)); err != nil {
+			table := s.table
+			if gone {
+				table = table.Past()
+			}
+			if old, err = s.find(t, table, s.before, s.missing(r.withoutBefore)); err != nil {
 				return err
 			}
-		} else if row, changed := now[s.at(s.before)]; changed && !one {
+		} else if row, changed := now[s.at(s.before)]; changed && !one && !gone {
 			old = row
 		} else {
 			if s.rows == nil {
 				b.Flush()
-				s.rows = t.Point(s.table, s.key, options)
+				s.rows = point(s)
 			}
 			if old, err = s.rows.Next(); err != nil {
 				return err
+			}
+			if old == nil && gone { // it may have become a past one just now
+				b.Flush()
+				if old, err = point(s).Next(); err != nil {
+					return err
+				}
 			}
 		}
 		if old == nil {
@@ -1077,12 +1103,25 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 				return err
 			}
 		}
+		if gone {
+			b.RemovePast(s.table, old)
+			if row != nil {
+				b.PutPast(s.table, row)
+			}
+			continue
+		}
+		if s.past(row) { // the row was deleted
+			b.PutPast(s.table, row)
+			row = nil
+		}
 		if r.keys && len(s.kids) > 0 {
+			b.Given = false
 			w := &changer{x: x, b: b, t: s.table, kids: s.kids, catalog: c}
 			if err := w.follow(old, row, 0); err != nil {
 				return err
 			}
 		}
+		b.Given = s.times // but what foreign keys do is not sent
 		if s.key != nil {
 			now[s.at(old)] = nil
 		}
@@ -1098,7 +1137,7 @@ func (a *applier) change(t *store.Txn, list []rowEvent, ends []groupEnd) error {
 		}
 	}
 	end(len(list))
-	if c.Binlog.On {
+	if log {
 		b.End(nil, part)
 	}
 	if err := b.Checked(); err != nil {

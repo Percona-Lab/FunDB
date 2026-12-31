@@ -46,17 +46,6 @@ var compatDefaults = [...]map[string]store.Value{
 		"default_collation_for_utf8mb4": store.StringValue(mariaCollation)},
 }
 
-// The parser refuses names of collations that it does not know. Which of these mean
-// something here is up to collationFor.
-func init() {
-	for i, weights := range []string{"ai_ci", "ai_cs", "as_ci", "as_cs", "nopad_ai_ci", "nopad_ai_cs", "nopad_as_ci", "nopad_as_cs"} {
-		charset.AddCollation(&charset.Collation{ID: 2048 + i, CharsetName: "utf8", Name: "utf8mb3_uca1400_" + weights, Sortlen: 8})
-		for _, prefix := range []string{"", charsetName + "_"} { // the full name has the number
-			charset.AddCollation(&charset.Collation{ID: 2304 + i, CharsetName: charsetName, Name: prefix + "uca1400_" + weights, Sortlen: 8})
-		}
-	}
-}
-
 func init() {
 	// The parser knows only MySQL's collations. MariaDB also takes these names without the character set.
 	for set, first := range map[string]int{"utf8mb3": 2048, "utf8mb4": 2304, "": 4096} {

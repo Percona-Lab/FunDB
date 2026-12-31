@@ -6,6 +6,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
+	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -17,7 +18,9 @@ func (s *Session) compute(list []ast.ExprNode, fn func([]store.Value)) error {
 		x.Fields.Fields = append(x.Fields.Fields, &ast.SelectField{Expr: e})
 	}
 	st := &statement{node: x, schema: s.schema, names: s.names}
-	_, st.tables = inspect(x)
+	c := &collector{} // the parameters keep the numbers they have in the statement around
+	x.Accept(c)
+	st.tables = c.tables
 	return s.computeWith(st, nil, fn)
 }
 
@@ -58,7 +61,7 @@ func (s *Session) prepare(x *ast.PrepareStmt) error {
 			text = "NULL"
 		}
 	}
-	st, err := s.parseWithin(nil, text)
+	st, err := s.parseDynamic(text)
 	if err != nil {
 		return err
 	}
@@ -102,13 +105,61 @@ func (s *Session) executeNamed(x *ast.ExecuteStmt, binary bool) (*mysql.Result, 
 	for i, u := range x.UsingVars {
 		args[i] = s.userVar(u.(*ast.VariableExpr).Name)
 	}
+	return s.runUsing(st, args, x.UsingVars, s.names, binary)
+}
+
+// parseDynamic parses the text of PREPARE.
+func (s *Session) parseDynamic(text string) (*statement, error) {
+	return s.parseWithin(nil, s.markers(text))
+}
+
+// markers changes the parameters :name of sql_mode=ORACLE to those of the parser.
+func (s *Session) markers(text string) string {
+	if !s.modes.oracle || !strings.Contains(text, ":") {
+		return text
+	}
+	t := tokensOf(text, s.modes.parser)
+	var cuts []cut
+	for i := range t.list {
+		if t.at(i, ":") && i+1 < len(t.list) && t.list[i+1].kind != 'c' && t.list[i+1].at == t.list[i].at+1 &&
+			(i == 0 || t.list[i-1].kind == 'c' || t.list[i-1].at+len(t.list[i-1].text) < t.list[i].at) && !(t.list[i+1].isOne("NEW", "OLD") && t.at(i+2, ".")) {
+			cuts = append(cuts, cut{t.start(i), t.after(i + 1), "?"})
+		}
+	}
+	return applied(text, cuts)
+}
+
+// spUsing is what follows USING, with the variables that are known there.
+type spUsing struct {
+	exprs []ast.ExprNode
+	names *spScope
+}
+
+// runUsing runs a prepared statement with parameters that can take the values of OUT
+// parameters if it is a CALL.
+func (s *Session) runUsing(st *statement, args []store.Value, exprs []ast.ExprNode, names *spScope, binary bool) (*mysql.Result, error) {
+	if _, isCall := st.node.(*ast.CallStmt); isCall {
+		s.using = &spUsing{exprs, names}
+		defer func() { s.using = nil }()
+	}
 	return s.run(st, args, binary)
+}
+
+// targetUsing is targetOf for an argument that can be a parameter of a prepared CALL.
+func (s *Session) targetUsing(u *spUsing, a ast.ExprNode, p *spProgram, i int) (spTarget, error) {
+	if m, isParam := a.(*driver.ParamMarkerExpr); isParam && u != nil && m.Order < len(u.exprs) {
+		names := s.names
+		s.names = u.names
+		defer func() { s.names = names }()
+		a = u.exprs[m.Order]
+	}
+	return s.targetOf(a, p, i)
 }
 
 // splitInto takes "INTO @a, @b" or, inside a stored program, the names of
 // variables out of a SELECT, as the parser does not know that clause.
-func splitInto(query string) (rest string, targets []string, found bool) {
-	l := &lexer{text: query}
+func splitInto(query string, mode pmysql.SQLMode) (rest string, targets []string, found bool) {
+	l := &lexer{text: query, mode: mode}
 	depth := 0
 	first := l.next()
 	for first.text == "(" {
@@ -136,11 +187,21 @@ func splitInto(query string) (rest string, targets []string, found bool) {
 				}
 				name := v.text
 				if v.kind == 'q' {
-					name = strings.Trim(name, "`")
+					name = v.name()
+				}
+				end := l.at
+				next := l.next()
+				if next.text == "." && v.kind != 'v' { // a field of a row
+					field := l.next()
+					if field.kind != 'w' && field.kind != 'q' {
+						return query, nil, false
+					}
+					name += inPackage + field.name()
+					end = l.at
+					next = l.next()
 				}
 				targets = append(targets, name)
-				end := l.at
-				if l.next().text != "," {
+				if next.text != "," {
 					return query[:start] + " " + query[end:], targets, true
 				}
 			}
@@ -259,21 +320,43 @@ func (l *lexer) plain() token {
 
 // storeInto returns what puts the only row of a SELECT ... INTO in variables.
 func (s *Session) storeInto(targets []string) (func([][]store.Value) error, error) {
+	if len(targets) == 1 {
+		if r := s.names.record(targets[0]); r != nil {
+			targets = make([]string, len(r.slots))
+			return s.storeIn(targets, r.slots), nil
+		}
+	}
 	slots := make([]int, len(targets))
 	for i, name := range targets {
 		if slots[i] = -1; name[0] == '@' {
 			continue
 		}
+		if row, field, isField := strings.Cut(name, inPackage); isField {
+			slot, known, err := s.names.field(row, field)
+			if err != nil {
+				return nil, err
+			}
+			if !known {
+				return nil, mysql.NewError(1327, "Undeclared variable: "+row)
+			}
+			slots[i] = slot
+			continue
+		}
 		slot, found := s.names.slot(name)
+		if s.names.record(name) != nil {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+		}
 		if !found {
 			return nil, mysql.NewError(1327, "Undeclared variable: "+name)
 		}
 		slots[i] = slot
 	}
+	return s.storeIn(targets, slots), nil
+}
+
+func (s *Session) storeIn(targets []string, slots []int) func([][]store.Value) error {
 	return func(rows [][]store.Value) error {
 		switch {
-		case len(rows) > 1:
-			return mysql.NewDefaultError(mysql.ER_TOO_MANY_ROWS)
 		case len(rows) == 0:
 			s.note("Warning", mysql.ER_SP_FETCH_NO_DATA, noData)
 			return nil
@@ -287,6 +370,9 @@ func (s *Session) storeInto(targets []string) (func([][]store.Value) error, erro
 				return err
 			}
 		}
+		if len(rows) > 1 {
+			return mysql.NewDefaultError(mysql.ER_TOO_MANY_ROWS)
+		}
 		return nil
-	}, nil
+	}
 }

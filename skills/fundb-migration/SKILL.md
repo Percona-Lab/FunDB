@@ -38,7 +38,7 @@ SELECT TABLE_SCHEMA, CHARACTER_SET_NAME, COUNT(*) FROM information_schema.COLUMN
 | XA transactions | the same; `XA PREPARE` can fail with 1613 or 1614, then the whole transaction has to be repeated |
 | routines in JavaScript (Percona Server's `LANGUAGE JS`, MySQL Enterprise's `LANGUAGE JAVASCRIPT`) | the same; the definer needs `CREATE_JS_ROUTINE`. SQL works in procedures, not in functions. Libraries in WebAssembly do not work |
 | `HANDLER` | another way |
-| UUID and INET6 columns and Oracle mode of MariaDB | not there |
+| Oracle mode of MariaDB | works in the mode `mariadb`, with packages; see `docs/mariadb.md` for the few differences |
 | one row that all requests change | redesign, or `fundb_lock_mode` `PESSIMISTIC` |
 
 Report what does not fit before you move anything.

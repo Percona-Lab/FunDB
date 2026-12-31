@@ -68,6 +68,9 @@ func (s *scope) match(x *ast.MatchAgainst) (*expr, error) {
 	if t == nil {
 		return nil, mysql.NewDefaultError(mysql.ER_FT_MATCHING_KEY_NOT_FOUND)
 	}
+	if t.IsPast() {
+		return nil, unsupported("MATCH with FOR SYSTEM_TIME")
+	}
 	var index *store.Index
 	old := false
 	for _, ix := range t.FullText {

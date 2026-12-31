@@ -35,6 +35,12 @@ type path struct {
 func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *path {
 	t := b.sources[n].table
 	p := &path{index: ix, columns: t.KeyColumns(ix), total: true, prune: b.pruner(n, conds, bound)}
+	fixed := len(p.columns) // how many of the columns can be used
+	if t.IsPast() {
+		if fixed--; ix != nil && t.PresentIndex(ix).Unique {
+			fixed = len(ix.Columns) // the current rows have no others there
+		}
+	}
 	if ix != nil && ix.Unique {
 		// Only entries with a NULL contain the primary key.
 		p.columns = ix.Columns
@@ -50,6 +56,9 @@ func (b *block) pathOn(ix *store.Index, n int, conds []*cond, bound uint64) *pat
 			return false
 		}
 		for i, c := range k.cols {
+			if at := slices.Index(p.columns, c); at >= fixed {
+				return false
+			}
 			for _, v := range k.vals {
 				col := t.Columns[c]
 				if col.Type == store.GeometryType && (k.op != opcode.EQ || v[i].kind != store.Bytes && v[i].kind != store.Null) {
@@ -143,7 +152,7 @@ func (p *path) finish(src *source, n int, locking bool) {
 		p.keyOnly = src.areaOnly(p.index)
 		return
 	}
-	p.keyOnly = true
+	p.keyOnly = !src.table.IsPast()
 	for c, used := range src.used {
 		if used && (src.table.Columns[c].Type.LostInKeys() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
 			p.keyOnly = false
@@ -185,6 +194,13 @@ func toKey(s *Session, c *store.Column, op opcode.Op, v store.Value) (store.Valu
 		return v, op, keyFits
 	case c.Type == store.JSONType, c.Type == store.VectorType, c.Type == store.GeometryType:
 		return v, op, keyFails
+	case c.Type.IsAddress():
+		kind, _, _ := c.Type.AddressKind()
+		out, ok := toAddress(kind, v)
+		if !ok {
+			return v, op, keyFails
+		}
+		return out, op, keyFits
 	case c.Type == store.TimeType:
 		if v.IsText() {
 			t, exact, ok := store.ParseTime(v.S, 6)
@@ -280,6 +296,18 @@ func (p *path) ranges(e *env, t *store.Table) (places, error) {
 			return places{}, err
 		}
 		return places{ranges: l.ranges, full: true}, nil
+	}
+	if t.IsPast() { // the current rows and then the past ones
+		now, main := *p, t.Main()
+		now.index = t.PresentIndex(p.index)
+		found, err := now.ranges(e, main)
+		if err != nil {
+			return places{}, err
+		}
+		for _, r := range slices.Clone(found.ranges) {
+			found.ranges = append(found.ranges, main.PastRange(now.index, r))
+		}
+		return places{ranges: found.ranges, full: found.full}, nil
 	}
 	var out []fdb.KeyRange
 	var points [][]store.Value

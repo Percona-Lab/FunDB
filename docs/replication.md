@@ -50,7 +50,7 @@ is, as in MySQL, and FunDB warns about that.
 ### From MariaDB
 
 Use `MASTER_USE_GTID=slave_pos`, or file and position. `gtid_slave_pos` holds the position, and `SET GLOBAL gtid_slave_pos` sets it for data that was
-loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types `UUID` and `INET6` stop replication with an error, as FunDB does not have them.
+loaded from a backup. `COMPRESSED` columns arrive as such. Columns of the types `UUID`, `INET6` and `INET4` too.
 [Geometries](spatial.md#moving-data) and MariaDB's `uca1400` collations work. Use the mode `mariadb` for a source that has geometries.
 
 ### What happens when a server dies
@@ -169,6 +169,11 @@ keep the changes since a backup elsewhere.
 * [Compressed columns](operations.md#compressed-columns) are normal columns there. Dictionaries stay in FunDB. A replica that is FunDB compresses with the same method, without a dictionary.
 * Routines and libraries in [JavaScript](operations.md#javascript) come as `DO 0 /*F! CREATE ... */`, which does nothing on MySQL and creates them in another FunDB. If the replica has the language, as Percona Server with `component_js_lang` does for `LANGUAGE JS`, `SET GLOBAL fundb_binlog_javascript = ON`
   sends the statements as they are; without the language, replication would stop there. Rows that scripts have changed arrive in any case. A trigger that calls such a function cannot work on a MySQL without it, but it does not have to: row events do not run triggers.
+* Columns of MariaDB's types `UUID`, `INET6` and `INET4` are text there: `CHAR(36)`, `VARCHAR(39)` and `VARCHAR(15)`. A generated column that is computed from
+  one of them, or has such a type, is a normal column with the values that FunDB computed. Checks and functional indexes of this kind stay in FunDB. This also holds for a replica that is FunDB or MariaDB.
+* Of [system-versioned tables](mariadb.md#tables-that-remember) the current rows arrive. Named columns for the two times are `DATETIME(6)` in UTC, invisible ones and the history stay in FunDB. A view
+  with `FOR SYSTEM_TIME` stops MySQL, like others with such additions.
+* The columns of a [period](mariadb.md#periods) are normal columns with a check, and `WITHOUT OVERLAPS` is a unique key of the columns and both ends.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
 * An [XA transaction](operations.md#xa-transactions) arrives as an ordinary one, when it is committed. What is only prepared is not in the log. If FunDB itself has replicated it from a source, the log has an empty transaction with the GTID of

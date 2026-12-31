@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -34,6 +35,11 @@ type design struct {
 	triggers   []*store.Trigger
 	// partitioning is shared with the table: whoever changes it takes a copy.
 	partitioning *store.Partitioning
+	versioning   *store.Versioning
+	versioned    []string  // columns that say WITH SYSTEM VERSIONING
+	now          time.Time // of the statement
+	period       *periodDesign
+	keyPeriod    bool // the primary key ends with it
 }
 
 type indexDesign struct {
@@ -83,7 +89,11 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func (s *Session) designOf(t *store.Table) *design {
-	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers, partitioning: t.Partitioning}
+	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers, partitioning: t.Partitioning, now: s.now().UTC()}
+	if t.Versioning != nil {
+		own := *t.Versioning
+		d.versioning = &own
+	}
 	for _, c := range t.Checks {
 		own := *c
 		d.checks = append(d.checks, &own)
@@ -92,6 +102,13 @@ func (s *Session) designOf(t *store.Table) *design {
 		own := *c
 		d.columns = append(d.columns, &own)
 		d.nextColumn = max(d.nextColumn, c.ID+1)
+	}
+	d.keyPeriod = t.KeyPeriod
+	if p := t.Period; p != nil {
+		d.period = &periodDesign{name: p.Name, start: d.columns[p.Start], end: d.columns[p.End]}
+		if i := slices.IndexFunc(d.checks, func(k *store.Check) bool { return k.Period }); i >= 0 {
+			d.period.check = d.checks[i]
+		}
 	}
 	at := func(positions []int) (out []*store.Column) {
 		for _, i := range positions {
@@ -161,12 +178,15 @@ func (d *design) add(c *store.Column, pos *ast.ColumnPosition) error {
 	return d.place(c, pos)
 }
 
-func (d *design) setPrimary(parts []keyPart) error {
+func (d *design) setPrimary(parts []keyPart) (err error) {
 	if d.primary != nil || d.index("PRIMARY") != nil {
 		return mysql.NewDefaultError(mysql.ER_MULTIPLE_PRI_KEY)
 	}
 	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) {
 		return mysql.NewError(3756, "The primary key cannot be a functional index")
+	}
+	if parts, d.keyPeriod, err = d.periodParts(d.withoutRowEnd(parts), "PRIMARY"); err != nil {
+		return err
 	}
 	if err := d.ofGeometry(&keyDef{parts: parts, unique: true}); err != nil {
 		return err
@@ -267,6 +287,14 @@ func (d *design) addIndex(k keyDef) error {
 			}
 		}
 	}
+	ofPeriod := false
+	if k.unique {
+		if k.parts, ofPeriod, err = d.periodParts(d.withoutRowEnd(k.parts), k.name); err != nil {
+			return err
+		}
+	} else if slices.ContainsFunc(k.parts, func(p keyPart) bool { return strings.HasPrefix(p.name, versionMark) }) {
+		return syntaxError("WITHOUT OVERLAPS")
+	}
 	if k.spatial {
 		c, err := d.spatialColumn(k)
 		if err != nil {
@@ -320,7 +348,7 @@ func (d *design) addIndex(k keyDef) error {
 		return mysql.NewDefaultError(mysql.ER_DUP_KEYNAME, name)
 	}
 	d.nextIndex = max(d.nextIndex, 1)
-	ix := store.Index{ID: d.nextIndex, Name: name, Unique: k.unique, Prefixes: prefixes, State: store.IndexPublic, Comment: k.comment, Invisible: k.invisible}
+	ix := store.Index{ID: d.nextIndex, Name: name, Unique: k.unique, Prefixes: prefixes, State: store.IndexPublic, Comment: k.comment, Invisible: k.invisible, Period: ofPeriod}
 	if slices.ContainsFunc(k.parts, func(p keyPart) bool { return p.desc }) {
 		for _, p := range k.parts {
 			ix.Desc = append(ix.Desc, p.desc)
@@ -380,7 +408,7 @@ func (d *design) keyColumns(parts []keyPart, index string) (cols []*store.Column
 				return nil, nil, err
 			}
 		}
-		if c == nil {
+		if c == nil || c.Implicit {
 			return nil, nil, mysql.NewDefaultError(mysql.ER_KEY_COLUMN_DOES_NOT_EXITS, p.name)
 		}
 		if slices.Contains(cols, c) {
@@ -456,6 +484,12 @@ func (d *design) table() (*store.Table, error) {
 		}
 		return out
 	}
+	if v := d.versioning; v != nil && v.ID == 0 {
+		t.AddVersioning(v.Implicit)
+		d.nextIndex, *v = t.NextIndexID, *t.Versioning
+	} else if v != nil {
+		t.Versioning = v
+	}
 	if !slices.ContainsFunc(d.columns, func(c *store.Column) bool { return !c.Hidden && !c.Invisible }) {
 		return nil, mysql.NewError(4028, "A table must have at least one visible column.")
 	}
@@ -497,6 +531,10 @@ func (d *design) table() (*store.Table, error) {
 		def := ix.Index
 		def.Columns = at(ix.columns)
 		t.FullText = append(t.FullText, &def)
+	}
+	if p := d.period; p != nil {
+		t.Period = &store.Period{Name: p.name, Start: slices.Index(d.columns, p.start), End: slices.Index(d.columns, p.end)}
+		t.KeyPeriod = d.keyPeriod
 	}
 	auto := (*store.Column)(nil)
 	for _, c := range d.columns {

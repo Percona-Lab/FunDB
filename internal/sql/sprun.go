@@ -1,7 +1,9 @@
 package sql
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -19,17 +21,23 @@ type spFrame struct {
 	handlers []*spBlock // those in reach, innermost last
 	handling []raised   // what the running handlers were called for
 	result   store.Value
+	fields   []store.Value // the result of a function that returns a row
+	lists    map[int]*spArray
 }
 
 type spRows struct {
-	rows [][]store.Value
-	next int
+	rows    [][]store.Value
+	columns int
+	next    int
+	fetched bool
+	over    bool // the last FETCH found no row
 }
 
 // raised is a condition that a statement ended with.
 type raised struct {
 	diagnostic
-	err error
+	err  error
+	cond *spCondition // that RAISE named
 }
 
 type spRun struct {
@@ -38,7 +46,8 @@ type spRun struct {
 }
 
 // spFlow tells where a program continues: after the statement if kind is 0,
-// after (l) or at the beginning (i) of what has the label, or nowhere (r).
+// after (l) or at the beginning (i) of what has the label, at a mark (g), or
+// nowhere (r).
 type spFlow struct {
 	kind  byte
 	label *spLabel
@@ -56,9 +65,23 @@ type caller struct {
 }
 
 func (r *spRun) list(nodes []spNode) (flow spFlow, err error) {
-	for _, n := range nodes {
-		if flow, err = r.exec(n); err != nil || flow.kind != 0 {
+	for i := 0; i < len(nodes); i++ {
+		if flow, err = r.exec(nodes[i]); err != nil {
 			return flow, err
+		}
+		if flow.kind == 'g' {
+			at := slices.IndexFunc(nodes, func(n spNode) bool { m, isMark := n.(*spMark); return isMark && m.label == flow.label })
+			if at < 0 {
+				return flow, nil
+			}
+			if i, flow = at, (spFlow{}); true {
+				if err := r.s.interrupted(); err != nil {
+					return flow, err
+				}
+			}
+		}
+		if flow.kind != 0 {
+			return flow, nil
 		}
 	}
 	return flow, nil
@@ -74,19 +97,24 @@ func (r *spRun) exec(n spNode) (spFlow, error) {
 		if errors.As(err, &u) || !errors.As(err, &my) {
 			return flow, err
 		}
-		flow, found, err2 := r.handle(raised{diagnostic{level: "Error", code: my.Code, message: my.Message, state: my.State}, err})
+		d := raised{diagnostic: diagnostic{level: "Error", code: my.Code, message: my.Message, state: my.State}, err: err}
+		var named *spRaised
+		if errors.As(err, &named) {
+			d.cond = named.cond
+		}
+		flow, found, err2 := r.handle(d)
 		if !found {
 			return flow, unhandled{err}
 		}
 		return flow, err2
 	}
 	switch n.(type) {
-	case *spSQL, spSets, *spSignal:
+	case *spSQL, spSets, *spSetRow, *spSetElement, *spSignal, *spRaise:
 		if len(r.f.handlers) == 0 {
 			break
 		}
 		for i := len(r.s.diag) - 1; i >= 0; i-- {
-			if d := r.s.diag[i]; d.level == "Warning" {
+			if d := r.s.diag[i]; d.level == "Warning" || r.s.modes.oracle {
 				if flow, found, err := r.handle(raised{diagnostic: d}); found {
 					return flow, err
 				}
@@ -100,6 +128,12 @@ func (r *spRun) exec(n spNode) (spFlow, error) {
 func (c *spCondition) rank(d raised) int {
 	class := d.sqlState()[:2]
 	switch {
+	case c.own:
+		if c == d.cond {
+			return 4
+		}
+	case c.class == "OTHERS":
+		return 1 // also for warnings and notes, as in MariaDB
 	case c.code != 0:
 		if c.code == d.code {
 			return 3
@@ -165,9 +199,7 @@ func (b *spBlock) run(r *spRun) (spFlow, error) {
 		}
 	}()
 	for _, v := range b.init {
-		if v.value == nil {
-			f.vals[v.slot] = store.Value{}
-		} else if _, err := r.exec(v); err != nil {
+		if _, err := r.exec(v); err != nil {
 			return spFlow{}, err
 		}
 	}
@@ -193,7 +225,7 @@ func (n *spLoop) run(r *spRun) (spFlow, error) {
 			return flow, err
 		}
 		if flow.kind != 0 {
-			if flow.label != n.label || flow.kind == 'r' {
+			if flow.label != n.label || flow.kind == 'r' || flow.kind == 'g' {
 				return flow, nil
 			}
 			if flow.kind == 'l' {
@@ -240,6 +272,22 @@ func (n *spJump) run(*spRun) (spFlow, error) { return spFlow{n.kind, n.label}, n
 func (spNothing) run(*spRun) (spFlow, error) { return spFlow{}, nil }
 
 func (n *spReturn) run(r *spRun) (spFlow, error) {
+	if n.value == nil {
+		return spFlow{kind: 'r'}, nil
+	}
+	if t := r.f.row; t != nil {
+		vals, err := r.evalRow(n.value)
+		if err != nil {
+			return spFlow{}, err
+		}
+		for i := range vals {
+			if vals[i], err = r.convert(t.fields[i], vals[i]); err != nil {
+				return spFlow{}, err
+			}
+		}
+		r.f.fields, r.f.result = vals, store.IntValue(1)
+		return spFlow{kind: 'r'}, nil
+	}
 	v, err := r.eval(n.value)
 	if err == nil {
 		v, err = r.convert(r.f.returns, v)
@@ -256,7 +304,7 @@ func (r *spRun) convert(c *store.Column, v store.Value) (store.Value, error) {
 }
 
 func (n spSets) run(r *spRun) (spFlow, error) {
-	r.s.diag = nil
+	r.s.forget()
 	for _, x := range n {
 		if _, err := x.run(r); err != nil {
 			return spFlow{}, err
@@ -288,9 +336,14 @@ func (n spSet) run(r *spRun) (spFlow, error) {
 }
 
 func (r *spRun) assign(slot int, v store.Value) error {
-	v, err := r.convert(r.f.vars[slot], v)
+	v, err := r.convert(r.f.column(slot), v)
 	if err == nil {
-		r.f.vals[slot] = v
+		at := r.f.value(slot)
+		if slot&ofPackage != 0 {
+			old := *at
+			r.s.undo(func() { *at = old })
+		}
+		*at = v
 	}
 	return err
 }
@@ -310,6 +363,11 @@ func (e *spExpr) statement(s *Session) (*statement, error) {
 		}
 		if st.params != len(limits) {
 			return nil, syntaxError("?")
+		}
+		if e.row {
+			if err := e.asRow(s, st); err != nil {
+				return nil, err
+			}
 		}
 		e.st, e.limits = st, limits
 	}
@@ -364,10 +422,28 @@ func (n *spScope) limitVariables(text string) (string, []int, error) {
 			return false, nil
 		}
 		slot, found := n.slot(t.name())
+		if !found && n.record(t.name()) != nil {
+			from := *l
+			if l.next().text != "." {
+				return false, mysql.NewError(1691, "A variable of a non-integer based type in LIMIT clause")
+			}
+			var err error
+			if slot, found, err = n.field(t.name(), l.next().name()); err != nil {
+				return false, err
+			}
+			if slot < 0 { // not known yet
+				*l = from
+				l.next()
+				l.next()
+				out.WriteString(text[copied:t.at] + "1")
+				copied = l.at
+				return true, nil
+			}
+		}
 		if !found {
 			return false, mysql.NewError(1327, "Undeclared variable: "+t.name())
 		}
-		if !n.vars[slot].Type.IsInteger() {
+		if !n.column(slot).Type.IsInteger() {
 			return false, mysql.NewError(mysql.ER_PARSE_ERROR, "The variable \""+t.name()+"\" has a non-integer based type near '"+text[t.at:]+"' at line 1")
 		}
 		out.WriteString(text[copied:t.at] + "?")
@@ -409,7 +485,7 @@ func (n *spScope) limitVariables(text string) (string, []int, error) {
 func (r *spRun) limitValues(slots []int) []store.Value {
 	args := make([]store.Value, len(slots))
 	for i, slot := range slots {
-		args[i] = store.UintValue(r.f.vals[slot].N)
+		args[i] = store.UintValue(r.f.value(slot).N)
 	}
 	return args
 }
@@ -429,51 +505,62 @@ func (n *spSQL) run(r *spRun) (spFlow, error) {
 	return spFlow{}, r.s.send(res)
 }
 
+var errOpen = mysql.NewError(1325, "Cursor is already open")
+
 func (n *spOpen) run(r *spRun) (spFlow, error) {
-	if r.f.open[n.cursor] != nil {
-		return spFlow{}, mysql.NewError(1325, "Cursor is already open")
+	if n.query != nil {
+		return spFlow{}, r.openRef(n.cursor, n.query)
 	}
-	st, err := n.cursor.sql.statement(r.s)
-	if err != nil {
+	c := n.cursor.spCursor
+	if r.f.open[c] != nil {
+		return spFlow{}, errOpen
+	}
+	if err := r.prepareCursor(c, n.args); err != nil {
 		return spFlow{}, err
 	}
-	c := &spRows{}
-	st.into = func(rows [][]store.Value) error { c.rows = rows; return nil }
-	defer r.s.withoutSelectLimit()()
-	if _, err := r.s.step(st, r.limitValues(n.cursor.sql.limits), false); err != nil {
+	rows, err := r.openRows(c.sql)
+	if err != nil {
 		return spFlow{}, err
 	}
 	if r.f.open == nil {
 		r.f.open = map[*spCursor]*spRows{}
 	}
-	r.f.open[n.cursor] = c
+	r.f.open[c] = rows
 	return spFlow{}, nil
 }
 
 var errNotOpen = mysql.NewError(1326, "Cursor is not open")
 
 func (n *spClose) run(r *spRun) (spFlow, error) {
-	if r.f.open[n.cursor] == nil {
+	if r.f.opened(r.s, n.cursor) == nil {
 		return spFlow{}, errNotOpen
 	}
-	delete(r.f.open, n.cursor)
+	if n.cursor.spCursor != nil {
+		delete(r.f.open, n.cursor.spCursor)
+	} else {
+		r.s.refs[r.f.value(n.cursor.slot).N] = nil
+	}
 	return spFlow{}, nil
 }
 
 func (n *spFetch) run(r *spRun) (spFlow, error) {
-	c := r.f.open[n.cursor]
+	c := r.f.opened(r.s, n.cursor)
 	if c == nil {
 		return spFlow{}, errNotOpen
 	}
-	r.s.diag = nil
+	r.s.forget()
+	if c.columns != len(n.slots) {
+		return spFlow{}, mysql.NewError(1328, "Incorrect number of FETCH variables")
+	}
 	if c.next == len(c.rows) {
+		if c.over = true; n.quiet {
+			return spFlow{}, nil
+		}
 		return spFlow{}, &mysql.MyError{Code: mysql.ER_SP_FETCH_NO_DATA, Message: noData, State: "02000"}
 	}
 	row := c.rows[c.next]
-	if len(row) != len(n.slots) {
-		return spFlow{}, mysql.NewError(1328, "Incorrect number of FETCH variables")
-	}
 	c.next++
+	c.fetched = true
 	for i, slot := range n.slots {
 		if err := r.assign(slot, row[i]); err != nil {
 			return spFlow{}, err
@@ -659,6 +746,7 @@ func (s *Session) within(f *spFrame, schema, mode, definer string) (func(), erro
 	s.parser.SetSQLMode(m.parser)
 	s.calls = append(s.calls, f.kind+" "+strings.ToLower(f.name))
 	return func() {
+		f.forgetArrays(s)
 		s.schemas = s.schemas[:len(s.schemas)-1]
 		s.frame, s.schema, s.modes, s.acting = before.frame, before.schema, before.modes, before.acting
 		s.parser.SetSQLMode(s.modes.parser)
@@ -693,7 +781,7 @@ func (s *Session) running(name string) (n int) {
 
 // programOf returns a parsed routine or trigger. key is its definition.
 func (s *Session) programOf(key any, parse func() (*spProgram, error)) (*spProgram, error) {
-	if p := s.programs[key]; p != nil {
+	if p := s.programs[key]; p != nil && !s.moved(p) {
 		return p, nil
 	}
 	p, err := parse()
@@ -711,9 +799,12 @@ func routineName(kind, schema, name string) string { return kind + " " + schema 
 
 func (s *Session) routine(r *store.Routine) (*spProgram, error) {
 	return s.programOf(r, func() (*spProgram, error) {
-		text := "(" + r.Params + ")"
+		text, returns := "("+r.Params+")", "RETURNS"
+		if isOracle(r.Mode) {
+			returns = "RETURN"
+		}
 		if r.Kind == store.Function {
-			text += " RETURNS " + r.Returns
+			text += " " + returns + " " + r.Returns
 		}
 		if r.Language == "" {
 			text += "\n" + r.Body
@@ -725,8 +816,8 @@ func (s *Session) routine(r *store.Routine) (*spProgram, error) {
 				p.push()
 				p.parameters()
 				if r.Kind == store.Function {
-					p.expect("RETURNS")
-					p.prog.returns = p.typed(r.Name)
+					p.expect(returns)
+					p.result(r.Name)
 				}
 				if r.Language == "" {
 					p.body()
@@ -767,112 +858,216 @@ func definerOf(r *store.Routine) string {
 	return r.Definer
 }
 
+// spTarget is where the value of an OUT parameter goes.
+type spTarget struct {
+	element *elementTarget
+	slots   []int
+	column  int // of the NEW row, or -1
+	name    string
+}
+
+// targetOf returns where an argument for an OUT parameter is kept.
+func (s *Session) targetOf(a ast.ExprNode, p *spProgram, i int) (t spTarget, err error) {
+	t.column = -1
+	bad := mysql.NewError(1414, "OUT or INOUT argument "+itoa(i+1)+" for routine "+p.name+" is not a variable or NEW pseudo-variable in BEFORE trigger")
+	row := p.params[i].typ.record
+	switch v := a.(type) {
+	case *ast.VariableExpr:
+		if row {
+			return t, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+		}
+		if !v.IsSystem && v.Value == nil {
+			t.name = v.Name
+			return t, nil
+		}
+	case *ast.RowExpr:
+		for _, f := range v.Values {
+			c, isColumn := f.(*ast.ColumnNameExpr)
+			if !isColumn || s.names == nil {
+				return t, bad
+			}
+			slot, known, err := s.names.field(c.Name.Table.O, c.Name.Name.O)
+			if !known || err != nil {
+				return t, cmp.Or[error](err, bad)
+			}
+			t.slots = append(t.slots, slot)
+		}
+		if row && len(t.slots) == len(p.params[i].slots) {
+			return t, nil
+		}
+		return t, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(p.params[i].slots))
+	case *ast.FuncCallExpr:
+		if s.names == nil {
+			break
+		}
+		if t.element, err = s.elementOf(v); t.element != nil || err != nil {
+			return t, err
+		}
+	case *ast.ColumnNameExpr:
+		if s.names == nil {
+			break
+		}
+		switch n := v.Name; {
+		case strings.EqualFold(n.Table.O, "NEW") && s.names.table != nil && s.names.timing == "BEFORE":
+			if t.column = s.names.table.Column(n.Name.O); t.column >= 0 {
+				return t, nil
+			}
+		case n.Table.O == "":
+			if slot, known := s.names.slot(n.Name.O); known && !row {
+				t.slots = []int{slot}
+				return t, nil
+			}
+		default:
+			if slot, known, err := s.names.field(n.Table.O, n.Name.O); known && err == nil && !row {
+				t.slots = []int{slot}
+				return t, nil
+			}
+		}
+	}
+	return t, bad
+}
+
+// keep puts the values of an OUT parameter where they belong.
+func (t spTarget) keep(r *spRun, vals []store.Value) error {
+	switch {
+	case t.element != nil:
+		e := t.element
+		key, err := r.s.keyNow(e.key)
+		if err != nil {
+			return err
+		}
+		return r.put(e.slot, e.name, e.array, key, e.field, vals)
+	case t.column >= 0:
+		r.f.new[t.column] = vals[0]
+	case len(t.slots) > 0:
+		for i, slot := range t.slots {
+			if err := r.assign(slot, vals[i]); err != nil {
+				return err
+			}
+		}
+	default:
+		r.s.setUserVar(t.name, vals[0])
+	}
+	return nil
+}
+
+// defaults sets the parameters for which there is no argument.
+func (r *spRun) defaults(given int) error {
+	before := r.s.frame
+	r.s.frame = r.f
+	defer func() { r.s.frame = before }()
+	for _, p := range r.f.params[min(given, len(r.f.params)):] {
+		if p.value == nil {
+			return wrongCount(r.f.kind, r.f.name, len(r.f.params), given)
+		}
+		if _, err := p.value.run(r); err != nil {
+			return bare(err)
+		}
+	}
+	return nil
+}
+
+// countArguments checks how many there are.
+func (p *spProgram) countArguments(n int) error {
+	if n > len(p.params) || n < len(p.params) && p.params[n].value == nil {
+		return wrongCount(p.kind, p.name, len(p.params), n)
+	}
+	return nil
+}
+
 // call runs a stored procedure.
 func (s *Session) call(x *ast.CallStmt) (*mysql.Result, error) {
 	schema, name := x.Procedure.Schema.O, x.Procedure.FnName.O
-	if schema == "" {
-		schema = s.schema
-	}
-	if schema == "" {
+	if schema == "" && s.schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}
 	c, err := s.current()
 	if err != nil {
 		return nil, err
 	}
-	if err := s.accessIn(c).needRoutine(store.Execute, schema, store.Procedure, name); err != nil {
-		return nil, err
-	}
-	def := c.Routine(schema, store.Procedure, name)
-	if def == nil {
-		return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Procedure, schema+"."+name)
-	}
-	p, err := s.routine(def)
+	to, err := s.findRoutine(c, s.accessIn(c), store.Procedure, schema, name)
 	if err != nil {
 		return nil, err
 	}
+	def, p := to.def, to.prog
 	args := x.Procedure.Args
-	if len(args) != len(p.params) {
-		return nil, wrongCount(store.Procedure, p.name, len(p.params), len(args))
+	if err := p.countArguments(len(args)); err != nil {
+		return nil, err
 	}
 	if limit, err := s.number("max_sp_recursion_depth"); err != nil {
 		return nil, err
 	} else if n := s.running(store.Procedure + " " + strings.ToLower(p.name)); n > int(limit) {
 		return nil, mysql.NewError(1456, "Recursive limit "+itoa(int(limit))+" (as set by the max_sp_recursion_depth variable) was exceeded for routine "+name)
 	} else if n > 0 { // needs statements of its own
-		delete(s.programs, any(def))
-		again, err := s.routine(def)
-		s.programs[def] = p
-		if p = again; err != nil {
+		if p, err = to.another(s); err != nil {
 			return nil, err
 		}
 	}
 	f := &spFrame{spProgram: p}
 	f.start()
-	type target struct {
-		slot, column int
-		name         string
-	}
-	targets := make([]target, len(args))
-	outer := &spRun{s, s.frame}
+	targets, using := make([]spTarget, len(args)), s.using
+	s.using = nil
+	outer, own := &spRun{s, s.frame}, &spRun{s, f}
 	for i, a := range args {
-		t := target{slot: -1, column: -1}
 		if p.params[i].mode != "IN" {
-			known := false
-			switch v := a.(type) {
-			case *ast.VariableExpr:
-				known, t.name = !v.IsSystem && v.Value == nil, v.Name
-			case *ast.ColumnNameExpr:
-				if s.names != nil {
-					if n := v.Name; strings.EqualFold(n.Table.O, "NEW") && s.frame.table != nil && s.frame.timing == "BEFORE" {
-						t.column = s.frame.table.Column(n.Name.O)
-						known = t.column >= 0
-					} else if n.Table.O == "" {
-						t.slot, known = s.names.slot(n.Name.O)
-					}
-				}
-			}
-			if !known {
-				return nil, mysql.NewError(1414, "OUT or INOUT argument "+itoa(i+1)+" for routine "+p.name+" is not a variable or NEW pseudo-variable in BEFORE trigger")
+			if targets[i], err = s.targetUsing(using, a, p, i); err != nil {
+				return nil, err
 			}
 		}
-		targets[i] = t
 		if p.params[i].mode == "OUT" {
 			continue
 		}
-		var v store.Value
-		if err := s.compute([]ast.ExprNode{a}, func(vals []store.Value) { v = vals[0] }); err != nil {
+		var vals []store.Value
+		if p.params[i].typ.record {
+			vals, err = s.rowOfArgument(a, len(p.params[i].slots))
+		} else {
+			err = s.compute([]ast.ExprNode{a}, func(v []store.Value) { vals = v[:1] })
+		}
+		if err != nil {
 			return nil, err
 		}
-		if err := (&spRun{s, f}).assign(i, v); err != nil {
+		for j, slot := range p.params[i].slots {
+			if err := own.assign(slot, vals[j]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if p.pack != nil {
+		if err := p.pack.begin(s, nil); err != nil {
 			return nil, err
 		}
 	}
-	leave, err := s.within(f, schema, def.Mode, definerOf(def))
+	if s.frame == nil {
+		defer func() { s.refs = nil }()
+	}
+	leave, err := s.within(f, def.Schema, def.Mode, definerOf(def))
 	if err != nil {
 		return nil, err
 	}
-	s.diag = nil
+	if err := s.mayKnow(p.anchors); err != nil {
+		leave()
+		return nil, err
+	}
+	s.diag, s.past = nil, diagnostic{}
 	if def.Language != "" {
 		err = s.callScript(def, f)
-	} else {
-		_, err = (&spRun{s, f}).exec(p.body)
+	} else if err = own.defaults(len(args)); err == nil {
+		_, err = own.exec(p.body)
 	}
 	leave()
 	if err != nil {
 		return nil, bare(err)
 	}
 	for i, t := range targets {
-		switch v := f.vals[i]; {
-		case p.params[i].mode == "IN":
-		case t.column >= 0:
-			s.frame.new[t.column] = v
-		case t.slot >= 0:
-			if err := outer.assign(t.slot, v); err != nil {
-				return nil, err
-			}
-		default:
-			s.setUserVar(t.name, v)
+		if p.params[i].mode == "IN" {
+			continue
+		}
+		vals := make([]store.Value, len(p.params[i].slots))
+		for j, slot := range p.params[i].slots {
+			vals[j] = f.vals[slot]
+		}
+		if err := t.keep(outer, vals); err != nil {
+			return nil, err
 		}
 	}
 	return ok(uint64(max(s.rowCount, 0)), 0), nil
@@ -980,50 +1175,161 @@ func changes(p plan) (out []*store.Table) {
 // storedFunction compiles a call of a stored function. It returns nil if there
 // is none of that name.
 func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
-	schema := x.Schema.O
-	if schema == "" {
-		schema = s.schema
-	}
-	def := s.catalog.Routine(schema, store.Function, x.FnName.O)
-	if s.access != nil && (def != nil || x.Schema.O != "") {
-		if err := s.access.needRoutine(store.Execute, schema, store.Function, x.FnName.O); err != nil {
-			return nil, err
-		}
-	}
-	if def == nil {
-		if x.Schema.O != "" {
-			return nil, mysql.NewDefaultError(mysql.ER_SP_DOES_NOT_EXIST, store.Function, schema+"."+x.FnName.O)
-		}
-		return nil, nil
-	}
 	on := s.session
-	p, err := on.routine(def)
-	if err != nil {
+	schema, names := on.schema, on.names
+	on.schema, on.names = s.schema, s.names
+	defer func() { on.schema, on.names = schema, names }()
+	to, err := on.findRoutine(s.catalog, s.access, store.Function, x.Schema.O, x.FnName.O)
+	if err != nil || to == nil {
 		return nil, err
 	}
-	args, err := s.compileAll(x.Args)
-	if err != nil {
+	def, p := to.def, to.prog
+	if err := p.countArguments(len(x.Args)); err != nil {
 		return nil, err
 	}
-	if len(args) != len(p.params) {
-		return nil, wrongCount(store.Function, p.name, len(p.params), len(args))
+	if p.row != nil && !on.returnsRow {
+		return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, 1)
+	}
+	type argument struct {
+		slots []int
+		*expr
+		row bool // it calls a function that returns one
+	}
+	var args []argument
+	var deps uint64
+	add := func(slots []int, row bool, x ast.ExprNode) error {
+		before := on.returnsRow
+		on.returnsRow = row
+		e, err := s.compile(x)
+		on.returnsRow = before
+		if err != nil {
+			return err
+		}
+		if row && e.typ != rowType {
+			return mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(slots))
+		}
+		deps |= e.deps
+		args = append(args, argument{slots, e, row})
+		return nil
+	}
+	targets := make([]*spTarget, len(x.Args))
+	for i, a := range x.Args {
+		param := p.params[i]
+		if param.mode != "IN" {
+			if !on.assigning && !on.mayStore {
+				return nil, mysql.NewError(4187, "OUT or INOUT argument "+itoa(i+1)+" for function "+def.Name+" is not allowed here")
+			}
+			t, err := on.targetOf(a, p, i)
+			if err != nil {
+				return nil, err
+			}
+			if t.element != nil {
+				return nil, unsupported("an element of an array for an OUT parameter of a function")
+			}
+			targets[i] = &t
+		}
+		if !param.typ.record {
+			if err := add(param.slots, false, a); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		for {
+			inner, isParen := a.(*ast.ParenthesesExpr)
+			if !isParen {
+				break
+			}
+			a = inner.Expr
+		}
+		row, isRow := a.(*ast.RowExpr)
+		if v, isValue := a.(ast.ValueExpr); isValue && v.GetValue() == nil {
+			continue
+		} else if f, isCall := a.(*ast.FuncCallExpr); isCall {
+			if err := add(param.slots, true, f); err != nil {
+				return nil, err
+			}
+			continue
+		} else if q, isQuery := a.(*ast.SubqueryExpr); isQuery {
+			fields, err := s.rowSubquery(q)
+			if err != nil {
+				return nil, err
+			}
+			if len(fields) != len(param.slots) {
+				return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(param.slots))
+			}
+			for j, f := range fields {
+				deps |= f.deps
+				args = append(args, argument{param.slots[j : j+1], f, false})
+			}
+			continue
+		}
+		if !isRow || len(row.Values) != len(param.slots) {
+			return nil, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(param.slots))
+		}
+		for j, v := range row.Values {
+			if err := add(param.slots[j:j+1], false, v); err != nil {
+				return nil, err
+			}
+		}
 	}
 	t := columnType(p.returns)
 	t.notNull = false
+	if p.row != nil {
+		t = rowType
+	}
 	script := def.Language != ""
 	s.calls = s.calls || !script || !def.Deterministic
-	e := &expr{typ: t, src: -1, deps: depsOf(args), eval: func(e *env) (store.Value, error) {
-		vals := make([]store.Value, len(args))
-		for i, a := range args {
-			var err error
-			if vals[i], err = a.eval(e); err != nil {
-				return store.Value{}, err
-			}
-		}
+	e := &expr{typ: t, src: -1, deps: deps, eval: func(e *env) (store.Value, error) {
 		if script {
+			vals := make([]store.Value, len(args))
+			for i, a := range args {
+				var err error
+				if vals[i], err = a.eval(e); err != nil {
+					return store.Value{}, err
+				}
+			}
 			return e.scriptCall(def, p, vals)
 		}
-		return e.function(def, p, vals)
+		f := &spFrame{spProgram: p}
+		f.start()
+		r := &spRun{on, f}
+		for _, a := range args {
+			v, err := a.eval(e)
+			if err != nil {
+				return store.Value{}, err
+			}
+			vals := []store.Value{v}
+			if a.row {
+				if vals = on.returned; len(vals) != len(a.slots) {
+					return store.Value{}, mysql.NewDefaultError(mysql.ER_OPERAND_COLUMNS, len(a.slots))
+				}
+			}
+			for i, slot := range a.slots {
+				if err := r.assign(slot, vals[i]); err != nil {
+					return store.Value{}, err
+				}
+			}
+		}
+		v, err := e.function(def, f, len(x.Args))
+		if err != nil {
+			return v, err
+		}
+		if p.row != nil {
+			on.returned = f.fields
+		}
+		for i, t := range targets {
+			if t == nil {
+				continue
+			}
+			out := make([]store.Value, len(p.params[i].slots))
+			for j, slot := range p.params[i].slots {
+				out[j] = f.vals[slot]
+			}
+			if err := t.keep(&spRun{on, e.frame}, out); err != nil {
+				return v, err
+			}
+		}
+		return v, nil
 	}}
 	if !def.Deterministic && (s.clause == "where clause" || s.clause == "on clause") {
 		e.deps |= perRow
@@ -1031,16 +1337,19 @@ func (s *scope) storedFunction(x *ast.FuncCallExpr) (*expr, error) {
 	return e, nil
 }
 
-func (x *execution) function(def *store.Routine, p *spProgram, args []store.Value) (store.Value, error) {
+// function runs a stored function whose first arguments are set.
+func (x *execution) function(def *store.Routine, f *spFrame, given int) (store.Value, error) {
 	s := x.session
-	if s.running(store.Function+" "+strings.ToLower(p.name)) > 0 {
+	if s.running(store.Function+" "+strings.ToLower(f.name)) > 0 {
 		return store.Value{}, mysql.NewError(1424, "Recursive stored functions and triggers are not allowed.")
 	}
-	f := &spFrame{spProgram: p}
-	f.start()
-	r := &spRun{s, f}
-	for i, v := range args {
-		if err := r.assign(i, v); err != nil {
+	if f.pack != nil {
+		if err := f.pack.begin(s, x); err != nil {
+			return store.Value{}, err
+		}
+	}
+	if given < len(f.params) {
+		if err := (&spRun{s, f}).defaults(given); err != nil {
 			return store.Value{}, err
 		}
 	}
@@ -1062,6 +1371,9 @@ func (x *execution) program(f *spFrame, schema, mode, definer string) (spFlow, e
 		return spFlow{}, err
 	}
 	defer leave()
+	if err := s.mayKnow(f.anchors); err != nil {
+		return spFlow{}, err
+	}
 	s.diag = nil
 	flow, err := (&spRun{s, f}).exec(f.body)
 	return flow, bare(err)
