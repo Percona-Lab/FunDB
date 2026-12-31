@@ -196,6 +196,8 @@ history	TestLocksAgainstMySQL/snapshot_and_own_changes	1	1
 history	TestLocksAgainstMySQL/trigger	1	1
 history	TestLocksAgainstMySQL/work_queue	1	1
 history	completed	1	1
+integration	TestAccountLimits	1	1
+integration	TestAccountQuota	1	1
 integration	TestAccounts	1	1
 integration	TestAgainstMySQL	1	1
 integration	TestAgents	1	1
@@ -216,6 +218,13 @@ integration	TestCRUD/text=true	1	1
 integration	TestChangeUser	1	1
 integration	TestClient	1	1
 integration	TestCompatibility	1	1
+integration	TestCompressOnline	1	1
+integration	TestCompressedBranch	1	1
+integration	TestCompressedDefinitions	1	1
+integration	TestCompressedInMariaDB	1	1
+integration	TestCompressedLarge	1	1
+integration	TestCompressedReplica	1	1
+integration	TestCompressedValues	1	1
 integration	TestCountSnapshot	1	1
 integration	TestCounter	1	1
 integration	TestCounts	1	1
@@ -275,6 +284,7 @@ integration	TestMemory	1	1
 integration	TestMemory/idle_client	1	1
 integration	TestMemory/many_statements	1	1
 integration	TestMemory/one_transaction	1	1
+integration	TestMemoryOfCompressed	1	1
 integration	TestMemoryOfQueries	1	1
 integration	TestMemoryOfQueries/cascade	1	1
 integration	TestMemoryOfQueries/count_distinct	1	1
@@ -354,9 +364,11 @@ integration	TestPromoteUnderLoad	1	1
 integration	TestQueries	1	1
 integration	TestQueries/text=false	1	1
 integration	TestQueries/text=true	1	1
+integration	TestQuotaOfQuery	1	1
 integration	TestReadOnlyOnce	1	1
 integration	TestRecursionPerRow	1	1
 integration	TestReplicaOfFunDB	1	1
+integration	TestReplicaOfMariaDB	1	1
 integration	TestReplicaOfMySQL	1	1
 integration	TestReplicaOfMySQL/gtid=false	1	1
 integration	TestReplicaOfMySQL/gtid=true	1	1
@@ -494,6 +506,7 @@ integration	TestTextLarge	1	1
 integration	TestTextLikeMySQL	1	1
 integration	TestTextOnline	1	1
 integration	TestTextRemembered	1	1
+integration	TestTimeLimits	1	1
 integration	TestTransactions	1	1
 integration	TestTransfers	1	1
 integration	TestTransfers/FunDB	1	1
@@ -507,6 +520,7 @@ integration	TestUniqueIndexUnderLoad	1	1
 integration	TestUnknownInsertColumn	1	1
 integration	TestUnsupported	1	1
 integration	TestVectorDDL	1	1
+integration	TestVectorOutliers	1	1
 integration	TestVectorPlans	1	1
 integration	TestVectorPlans/text=false	1	1
 integration	TestVectorPlans/text=true	1	1
@@ -3136,6 +3150,8 @@ mtr	mysql9.7/year-innodb	31	31
 mtr	mysql9.7/year-memory	26	31
 mtr	mysql9.7/year-merge	30	30
 mtr	mysql9.7/year-myisam	26	31
+parallel	TestAccountLimits	1	1
+parallel	TestAccountQuota	1	1
 parallel	TestAccounts	1	1
 parallel	TestAgainstMySQL	1	1
 parallel	TestAgents	1	1
@@ -3156,6 +3172,13 @@ parallel	TestCRUD/text=true	1	1
 parallel	TestChangeUser	1	1
 parallel	TestClient	1	1
 parallel	TestCompatibility	1	1
+parallel	TestCompressOnline	1	1
+parallel	TestCompressedBranch	1	1
+parallel	TestCompressedDefinitions	1	1
+parallel	TestCompressedInMariaDB	1	1
+parallel	TestCompressedLarge	1	1
+parallel	TestCompressedReplica	1	1
+parallel	TestCompressedValues	1	1
 parallel	TestCountSnapshot	1	1
 parallel	TestCounter	1	1
 parallel	TestCounts	1	1
@@ -3215,6 +3238,7 @@ parallel	TestMemory	1	1
 parallel	TestMemory/idle_client	1	1
 parallel	TestMemory/many_statements	1	1
 parallel	TestMemory/one_transaction	1	1
+parallel	TestMemoryOfCompressed	1	1
 parallel	TestMemoryOfQueries	1	1
 parallel	TestMemoryOfQueries/cascade	1	1
 parallel	TestMemoryOfQueries/count_distinct	1	1
@@ -3294,9 +3318,11 @@ parallel	TestPromoteUnderLoad	1	1
 parallel	TestQueries	1	1
 parallel	TestQueries/text=false	1	1
 parallel	TestQueries/text=true	1	1
+parallel	TestQuotaOfQuery	1	1
 parallel	TestReadOnlyOnce	1	1
 parallel	TestRecursionPerRow	1	1
 parallel	TestReplicaOfFunDB	1	1
+parallel	TestReplicaOfMariaDB	1	1
 parallel	TestReplicaOfMySQL	1	1
 parallel	TestReplicaOfMySQL/gtid=false	1	1
 parallel	TestReplicaOfMySQL/gtid=true	1	1
@@ -3434,6 +3460,7 @@ parallel	TestTextLarge	1	1
 parallel	TestTextLikeMySQL	1	1
 parallel	TestTextOnline	1	1
 parallel	TestTextRemembered	1	1
+parallel	TestTimeLimits	1	1
 parallel	TestTransactions	1	1
 parallel	TestTransfers	1	1
 parallel	TestTransfers/FunDB	1	1
@@ -3447,6 +3474,7 @@ parallel	TestUniqueIndexUnderLoad	1	1
 parallel	TestUnknownInsertColumn	1	1
 parallel	TestUnsupported	1	1
 parallel	TestVectorDDL	1	1
+parallel	TestVectorOutliers	1	1
 parallel	TestVectorPlans	1	1
 parallel	TestVectorPlans/text=false	1	1
 parallel	TestVectorPlans/text=true	1	1
