@@ -289,3 +289,10 @@ SELECT TO_DATE('2','TS')
 SELECT TO_DATE('2','I')
 SELECT TO_DATE('2','W')
 SELECT TO_DATE('2','DL')
+SET sql_mode=ORACLE
+CREATE TABLE names (a VARCHAR(9))
+INSERT INTO names VALUES ('abc'), ('é  '), (''), (NULL)
+SELECT mariadb_schema.substr(a,0,1), substr(a,0,1), mariadb_schema.concat('a',a), 'a'||a, mariadb_schema.replace(a,a,''), replace(a,a,''), mariadb_schema.length(a), length(a) FROM names
+CREATE VIEW named AS SELECT mariadb_schema.substr(a,0,1) a, substr(a,0,1) b, mariadb_schema.concat('a',a) c, 'a'||a d, mariadb_schema.replace(a,a,'') e, replace(a,a,'') f, mariadb_schema.length(a) g, length(a) h, mariadb_schema.trim(LEADING 'x' FROM a) i, trim(LEADING 'x' FROM a) j FROM names
+SELECT * FROM named
+SHOW CREATE VIEW named

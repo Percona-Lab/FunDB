@@ -227,6 +227,8 @@ func (t tokens) schemaCuts() (cuts []cut) {
 			if other := oracleFunctions[strings.ToLower(name)]; other != "" {
 				name = other
 			}
+		} else if t.at(i, "MARIADB_SCHEMA") && oracleFunctions[strings.ToLower(name)] != "" {
+			name = plainSpelling(name)
 		}
 		if name == "trim_oracle" { // whose arguments the parser does not know
 			end, from := t.closing(i+3), 0
@@ -262,6 +264,17 @@ func (t tokens) schemaCuts() (cuts []cut) {
 		}
 	}
 	return cuts
+}
+
+// plainSpelling spells the name of a function so that fromOracle leaves it alone.
+func plainSpelling(name string) string {
+	b := []byte(strings.ToLower(name))
+	for i := 1; i < len(b); i += 2 {
+		if b[i] >= 'a' && b[i] <= 'z' {
+			b[i] -= 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // noEmptyText turns empty literals into NULL for EMPTY_STRING_IS_NULL.
@@ -409,6 +422,10 @@ func (v *fromOracle) Leave(n ast.Node) (ast.Node, bool) {
 	case *ast.FuncCallExpr:
 		other := oracleFunctions[x.FnName.L]
 		if other == "" || x.Schema.O != "" {
+			break
+		}
+		if x.FnName.O == plainSpelling(x.FnName.O) {
+			x.FnName = ast.NewCIStr(x.FnName.L)
 			break
 		}
 		if other == "trim_oracle" {
@@ -787,7 +804,7 @@ func endsAt(n ast.ExprNode) bool {
 
 // oracleNames shows the functions of this mode in a query as they are called.
 func (s *Session) oracleNames(text string) string {
-	if !strings.Contains(text, "_oracle") {
+	if !strings.Contains(text, "_oracle") && (!s.modes.oracle || s.logging) {
 		return text
 	}
 	if s.logging {
@@ -807,6 +824,11 @@ func (s *Session) oracleNames(text string) string {
 		plain := strings.TrimSuffix(name, "_oracle")
 		if name == "concat_operator_oracle" {
 			plain = "concat"
+		} else if s.modes.oracle && name == "length" && t.list[i].kind == 'w' {
+			plain, schema = "octet_length", ""
+		} else if s.modes.oracle && oracleFunctions[name] != "" && t.list[i].kind == 'w' {
+			cuts = append(cuts, cut{t.start(i), t.start(i), "mariadb_schema."})
+			continue
 		} else if oracleFunctions[plain] != name {
 			continue
 		}

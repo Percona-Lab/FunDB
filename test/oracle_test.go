@@ -210,7 +210,7 @@ func TestOracleInMySQL(t *testing.T) {
 				"CREATE TABLE t%s (a NUMBER(5), b VARCHAR2(10) DEFAULT ('x' || 'y'), c DATE, d RAW(3), e CLOB)",
 				"INSERT INTO t%s VALUES (1, 'b' || NULL, '2020-01-01 10:11:12', 'abc', 'e'), (2, '', NULL, NULL, NULL)", "INSERT INTO t%s (a) VALUES (3)",
 				"BEGIN FOR r IN (SELECT a FROM t%s) LOOP UPDATE t%s SET b = b || r.a WHERE a = r.a; END LOOP; END;",
-				"CREATE VIEW v%s AS SELECT a || b || NULL AS x, NULL || c AS n, SUBSTR(b, 0, 1) AS s, TRIM(LEADING 'b' FROM b) AS u, LTRIM(b) AS l, RPAD(b, 5) AS r, REPLACE(b, 'b', NULL) AS p, DECODE(a, 1, 'one', NULL, 'null', 'other') AS d, REGEXP_REPLACE(b, '[xy]', 'z') AS g FROM t%s",
+				"CREATE VIEW v%s AS SELECT a || b || NULL AS x, NULL || c AS n, SUBSTR(b, 0, 1) AS s, TRIM(LEADING 'b' FROM b) AS u, LTRIM(b) AS l, RPAD(b, 5) AS r, REPLACE(b, 'b', NULL) AS p, REPLACE(b, b, NULL) AS o, REPLACE(b, NULL, 'x') AS m, DECODE(a, 1, 'one', NULL, 'null', 'other') AS d, REGEXP_REPLACE(b, '[xy]', 'z') AS g FROM t%s",
 				"CREATE TABLE g%s (a INT PRIMARY KEY, b VARCHAR2(20), c VARCHAR2(30) COLLATE utf8mb4_bin AS (LPAD(b || a, 4, '-')) STORED, d DATE DEFAULT TRUNC(SYSDATE), CHECK (b || a <> '77'))",
 				"INSERT INTO g%s (a, b) VALUES (1, 'x'), (2, NULL)",
 				"SET sql_mode = 'STRICT_ALL_TABLES'", "CREATE FUNCTION f%s (a VARCHAR(20)) RETURNS VARCHAR(20) DETERMINISTIC RETURN CONCAT(a, 'f')", "CREATE PROCEDURE p%s () UPDATE g%s SET b = f%s(b)", "CALL p%s()", "SET sql_mode = ORACLE",

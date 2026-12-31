@@ -174,6 +174,9 @@ keep the changes since a backup elsewhere.
 * Of [system-versioned tables](mariadb.md#tables-that-remember) the current rows arrive. Named columns for the two times are `DATETIME(6)` in UTC, invisible ones and the history stay in FunDB. A view
   with `FOR SYSTEM_TIME` stops MySQL, like others with such additions.
 * The columns of a [period](mariadb.md#periods) are normal columns with a check, and `WITHOUT OVERLAPS` is a unique key of the columns and both ends.
+* The functions of [`sql_mode=ORACLE`](mariadb.md#sql_modeoracle) in views, defaults, checks and generated columns, such as `||` that ignores NULL, are written with those of MySQL. `TRUNC`, `TO_NUMBER`
+  and `MONTHS_BETWEEN` have no counterpart: a column with one gets the values without the expression, a check with one stays in FunDB, and a view with one stops MySQL.
+* The collation `utf8mb4_uca1400_ai_ci` of the mode `mariadb` is `utf8mb4_0900_ai_ci` there, for which spaces at the end count.
 * Sequences, accounts and their privileges stay in FunDB. Create the accounts on MySQL before you need it: triggers and views run as
   the account that created them.
 * An [XA transaction](operations.md#xa-transactions) arrives as an ordinary one, when it is committed. What is only prepared is not in the log. If FunDB itself has replicated it from a source, the log has an empty transaction with the GTID of

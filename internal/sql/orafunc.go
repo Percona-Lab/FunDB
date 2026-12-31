@@ -94,6 +94,7 @@ func joined(args []string) (out []string) {
 }
 
 func inMySQL(name string, args []string) string {
+	const noText = "(_utf8mb4'' collate utf8mb4_0900_bin)"
 	call := func(name string, args ...string) string { return name + "(" + strings.Join(args, ",") + ")" }
 	filled := func(s string) string { return call("ifnull", s, "_utf8mb4''") }
 	plain := strings.TrimSuffix(name, "_oracle")
@@ -114,7 +115,11 @@ func inMySQL(name string, args []string) string {
 		args[2] = filled(args[2])
 		return call(plain, args...)
 	case "replace_oracle":
-		args[1], args[2] = filled(args[1]), filled(args[2])
+		if isText := strings.HasSuffix(args[1], "'") && !strings.HasSuffix(args[1], "''"); !isText {
+			plain := call("replace", args[0], filled(args[1]), filled(args[2]))
+			return call("if", "(length("+filled(args[1])+") = 0)", plain, call("nullif", plain, noText))
+		}
+		args[2] = filled(args[2])
 	case "substr_oracle":
 		if n, err := strconv.Atoi(args[1]); err != nil {
 			args[1] = "if((" + args[1] + " = 0),1," + args[1] + ")"
@@ -134,7 +139,7 @@ func inMySQL(name string, args []string) string {
 			args = []string{cmp.Or(where, "both ") + args[1] + " from " + args[0]}
 		}
 	}
-	return call("nullif", call(plain, args...), "(_utf8mb4'' collate utf8mb4_0900_bin)")
+	return call("nullif", call(plain, args...), noText)
 }
 
 // emptyNull returns e with NULL instead of empty text.
@@ -183,7 +188,7 @@ func (s *scope) oracleFunction(name string, x *ast.FuncCallExpr) (e *expr, known
 		return nil, false, nil
 	}
 	if n := len(x.Args); n < low || n > high {
-		return nil, true, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
+		return nil, true, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, strings.ToUpper(strings.TrimSuffix(x.FnName.O, "_oracle")))
 	}
 	switch name {
 	case "rownum":
@@ -290,7 +295,20 @@ func (s *scope) oracleFunction(name string, x *ast.FuncCallExpr) (e *expr, known
 		return emptyNull(same(strings.TrimSuffix(name, "_oracle"), args...)), true, nil
 	case "replace_oracle":
 		args[1], args[2] = changed(args[1], noText), changed(args[2], noText)
-		return emptyNull(same("replace", args...)), true, nil
+		e, from := same("replace", args...), args[1]
+		out := *emptyNull(e)
+		if from.known != nil && from.known.String() != "" {
+			return &out, true, nil
+		}
+		filled := out.eval
+		out.eval = func(env *env) (store.Value, error) {
+			// Without anything to look for the text is returned as it is.
+			if v, err := from.eval(env); err != nil || v.String() == "" {
+				return e.eval(env)
+			}
+			return filled(env)
+		}
+		return &out, true, nil
 	case "regexp_replace_oracle":
 		args[2] = changed(args[2], noText)
 		return same("regexp_replace", args...), true, nil
