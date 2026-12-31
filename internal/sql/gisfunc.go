@@ -65,7 +65,7 @@ func init() {
 			"st_astext":           {low: 1, high: 2, typ: text, eval: geoAsText, geometries: 1},
 			"st_asbinary":         {low: 1, high: 2, typ: raw, eval: geoAsBinary, geometries: 1},
 			"st_asgeojson":        {low: 1, high: 3, typ: jsonType, eval: geoAsJSON, geometries: 1},
-			"st_geomfromgeojson":  {low: 1, high: 3, typ: anything, eval: geoFromJSON},
+			"st_geomfromgeojson":  {low: 1, high: 3, typ: anything, eval: geoFromJSON, reads: true},
 			"st_geohash":          {low: 2, high: 3, typ: typ{kind: store.String, length: 100}, eval: geoHash},
 			"st_latfromgeohash":   {low: 1, high: 1, typ: number, eval: geoUnhash(true)},
 			"st_longfromgeohash":  {low: 1, high: 1, typ: number, eval: geoUnhash(false)},
@@ -95,8 +95,8 @@ func init() {
 			{geo.MultiPolygon, "mpoly multipolygon", "mpoly"}, {geo.Collection, "geomcoll geometrycollection", "geomcoll"},
 		} {
 			for _, name := range strings.Fields(r.names) {
-				f["st_"+name+"fromtext"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromText(r.t), name: "st_" + r.short + "fromtext"}
-				f["st_"+name+"fromwkb"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromWKB(r.t), name: "st_" + r.short + "fromwkb"}
+				f["st_"+name+"fromtext"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromText(r.t), reads: true, name: "st_" + r.short + "fromtext"}
+				f["st_"+name+"fromwkb"] = geoFunction{low: 1, high: 3, typ: anything, eval: geoFromWKB(r.t), reads: true, name: "st_" + r.short + "fromwkb"}
 			}
 		}
 		return f
@@ -356,7 +356,7 @@ func geoHull(c *geoCall) (store.Value, error) {
 	if c.maria {
 		geo.Clockwise(&h)
 	}
-	return geometryValue(g.srid, &h), nil
+	return c.computed(g.srid, &h), nil
 }
 
 func geoDimension(c *geoCall) (store.Value, error) {
@@ -803,6 +803,14 @@ func (c *geoCall) onEarth(p geo.Point) error {
 // earth is a system for messages.
 var earth = &spatialSystem{System: &srs.System{Geographic: true}, quarter: 90, half: 180}
 
+// computed returns a new geometry. MariaDB does not give it the SRID of the old ones.
+func (c *geoCall) computed(srid uint32, g *geo.Geometry) store.Value {
+	if c.maria {
+		srid = 0
+	}
+	return geometryValue(srid, g)
+}
+
 func geoCombine(op geo.Operation) func(*geoCall) (store.Value, error) {
 	return func(c *geoCall) (store.Value, error) {
 		a, b, err := c.pair()
@@ -819,7 +827,7 @@ func geoCombine(op geo.Operation) func(*geoCall) (store.Value, error) {
 		if c.maria {
 			geo.Clockwise(&out)
 		}
-		return geometryValue(a.srid, &out), nil
+		return c.computed(a.srid, &out), nil
 	}
 }
 
@@ -1276,7 +1284,7 @@ func geoBuffer(c *geoCall) (store.Value, error) {
 	if err != nil {
 		return store.Value{}, c.calculated(err)
 	}
-	return geometryValue(g.srid, &out), nil
+	return c.computed(g.srid, &out), nil
 }
 
 // geoBoundary returns the ends of lines and the rings of polygons.

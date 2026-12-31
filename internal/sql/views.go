@@ -329,8 +329,9 @@ func (p parentheses) Leave(n ast.Node) (ast.Node, bool) {
 			}
 		}
 	case *ast.ParenthesesExpr:
-		if inner, isDouble := x.Expr.(*ast.ParenthesesExpr); isDouble {
-			return inner, true
+		switch x.Expr.(type) { // which need none, or have their own
+		case *ast.ParenthesesExpr, *ast.FuncCallExpr, *ast.FuncCastExpr, *ast.ColumnNameExpr, ast.ValueExpr:
+			return x.Expr, true
 		}
 	case *ast.SelectField:
 		if x.AsName.O != "" {

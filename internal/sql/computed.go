@@ -33,6 +33,11 @@ func expressionText(n ast.ExprNode) string {
 	var joins []*ast.Join
 	whole, _ := n.Accept(parentheses{&joins})
 	n = whole.(ast.ExprNode)
+	if p, isParentheses := n.(*ast.ParenthesesExpr); isParentheses {
+		if u, isUnary := p.Expr.(*ast.UnaryOperationExpr); isUnary && u.Op == opcode.Minus {
+			n = u
+		}
+	}
 	var b strings.Builder
 	flags := format.RestoreStringSingleQuotes | format.RestoreStringEscapeBackslash | format.RestoreKeyWordLowercase |
 		format.RestoreNameBackQuotes | format.RestoreSpacesAroundBinaryOperation

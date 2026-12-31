@@ -230,8 +230,11 @@ func (t *Table) entries(ix *Index, row Row, fn func(k fdb.Key, v []byte)) {
 		return
 	}
 	if ix.Spatial != nil {
-		if k, v, level := t.spatialEntry(ix, row); k != nil {
+		k, v, level := t.spatialEntry(ix, row)
+		if k != nil {
 			fn(k, v)
+		}
+		if k != nil || level == noPlace {
 			fn(ix.levelKey(level), []byte{})
 		}
 		return

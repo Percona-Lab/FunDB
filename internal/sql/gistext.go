@@ -269,17 +269,21 @@ func (w *jsonWriter) geometry(g *geo.Geometry, crs string, boxes bool) {
 	w.b = append(w.b, '}')
 }
 
-// geometryJSON is the document that a geometry becomes as a part of others.
-func geometryJSON(v string) (any, error) {
+// geometryJSON is the document that a geometry becomes as a part of others. MySQL 8.0
+// leaves out the system.
+func geometryJSON(v string, mode store.Compat) (any, error) {
 	srid, g, err := geo.Parse(v)
 	if err != nil {
 		return nil, invalidGeometry("json")
 	}
 	w := &jsonWriter{digits: math.MaxInt64, number: mysqlNumber}
-	w.geometry(&g, "urn:ogc:def:crs:EPSG::"+itoa(int(srid)), false)
-	if srid == 0 {
-		w.b = []byte(strings.Replace(string(w.b), "crs:EPSG::0", "crs:MySQL::0", 1))
+	crs := "urn:ogc:def:crs:EPSG::" + itoa(int(srid))
+	if mode == store.MySQL80 {
+		crs = ""
+	} else if srid == 0 {
+		crs = "urn:ogc:def:crs:MySQL::0"
 	}
+	w.geometry(&g, crs, false)
 	doc, e := parseJSON(string(w.b))
 	if e != nil {
 		return nil, invalidGeometry("json")
@@ -864,8 +868,9 @@ func (s *scope) geometryCast(e *expr, t *types.FieldType) (*expr, error) {
 	}
 	switch t.GetType() {
 	case pmysql.TypeJSON:
+		mode := s.session.compat
 		return apply(jsonType, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
-			doc, err := geometryJSON(a[0].S)
+			doc, err := geometryJSON(a[0].S, mode)
 			if err != nil {
 				return store.Value{}, err
 			}
@@ -888,7 +893,7 @@ func (s *scope) geometryCast(e *expr, t *types.FieldType) (*expr, error) {
 // there for MySQL.
 func (s *Session) jsonMember(e *expr, v store.Value) (any, error) {
 	if !v.IsNull() && e != nil && e.isGeometry() && !s.maria() {
-		return geometryJSON(v.S)
+		return geometryJSON(v.S, s.compat)
 	}
 	return jsonItem(v)
 }

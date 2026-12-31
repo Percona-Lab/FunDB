@@ -409,6 +409,8 @@ type geoFunction struct {
 	// syntax and parts are for what makes geometries: MySQL has their names in its
 	// grammar, and needs the right static types.
 	syntax, parts bool
+	// reads is set if the first argument is a text or a WKB: MariaDB takes no numbers for it.
+	reads bool
 }
 
 // geoFunctionOf finds a spatial function of the compatibility mode.
@@ -450,7 +452,23 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	}
 	maria, catalog := s.session.maria(), s.catalog
 	if maria {
+		word := func(a *expr) string {
+			if a.isGeometry() {
+				return s.geometryWord(a)
+			}
+			return typeWord(a.typ)
+		}
+		if a := args[0]; f.reads && !a.param && !a.variable && (a.isGeometry() && f.geometries == 0 ||
+			a.kind != store.Bytes && a.kind != store.String && a.kind != store.JSON && a.kind != store.Null) {
+			return nil, mysql.NewError(erVectorArg, "Illegal parameter data type "+word(a)+" for operation '"+name+"'")
+		}
+		if i := slices.IndexFunc(args, (*expr).isGeometry); name == "point" && i >= 0 {
+			return nil, mysql.NewError(erVectorArg, "Illegal parameter data type "+word(args[i])+" for operation 'point'")
+		}
 		for i, a := range args[:min(f.geometries, len(args))] {
+			if a.kind == store.Null && f.geometries == many {
+				return nil, stated(erIllegalValue, "22007", "Illegal non geometric '"+shownArgument(s, x.Args[i])+"' value found during parsing")
+			}
 			if a.isGeometry() || a.kind == store.Bytes || a.param || a.variable || a.kind == store.Null || i == 0 && name == "st_geohash" {
 				continue
 			}
@@ -462,7 +480,13 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	if len(args) == f.high && f.changed.kind != 0 {
 		t = f.changed
 	}
-	e := applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+	noSRID := maria && f.reads && name != "st_geomfromgeojson" // may be NULL there
+	e := applyIn(t, !noSRID, args, func(e *env, a []store.Value) (store.Value, error) {
+		if noSRID && a[0].K == store.Null {
+			return store.Value{}, nil
+		} else if noSRID && len(a) > 1 && a[1].K == store.Null {
+			a = a[:1]
+		}
 		c := &geoCall{name: name, maria: maria, catalog: catalog, args: a, last: last, env: e}
 		v, err := f.eval(c)
 		if c.failed != nil {
