@@ -1344,6 +1344,8 @@ func (s *scope) in(x *ast.PatternInExpr) (*expr, error) {
 	return inExpr(left, list, x.Not)
 }
 
+func (e *expr) isTruthOrNull() bool { return e.truth || e.kind == store.Null }
+
 func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 	var value *expr
 	var err error
@@ -1387,7 +1389,7 @@ func (s *scope) caseExpr(x *ast.CaseExpr) (*expr, error) {
 		r.typ = merge(v[1].typ, r.typ)
 		r.deps |= depsOf(v)
 	}
-	r.truth = r.truth && s.session.maria() // otherwise a number
+	r.truth = s.session.maria() && otherwise.isTruthOrNull() && !slices.ContainsFunc(arms, func(a arm) bool { return !a.then.isTruthOrNull() })
 	r.eval = func(e *env) (store.Value, error) {
 		pick := otherwise
 		for _, a := range arms {
