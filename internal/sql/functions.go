@@ -22,6 +22,7 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/parser/opcode"
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
+	"golang.org/x/text/encoding/charmap"
 
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
@@ -407,16 +408,7 @@ func init() { // the table refers to functions that refer to it
 		"greatest": {2, many, func(args []*expr) *expr { return extreme(args, opcode.GT) }},
 		"least":    {2, many, func(args []*expr) *expr { return extreme(args, opcode.LT) }},
 		// The result is utf8mb4 too, but without the characters that the other set lacks.
-		"convert": {2, 2, func(args []*expr) *expr {
-			from := asText(characters(args[0]))
-			return applyIn(from.typ, true, []*expr{from, args[1]}, func(_ *env, a []store.Value) (store.Value, error) {
-				if a[0].K != store.String {
-					return a[0], nil
-				}
-				a[0].S = onlyOf(a[0].S, strings.ToLower(a[1].String()))
-				return a[0], nil
-			})
-		}},
+		"convert": {2, 2, func(args []*expr) *expr { return inCharset(characters(args[0]), args[1]) }},
 	}
 	defineClockFunctions()
 	defineTextFunctions()
@@ -432,6 +424,55 @@ func init() { // the table refers to functions that refer to it
 		"sha": "sha1", "position": "locate", "day": "dayofmonth"} {
 		functions[alias] = functions[name]
 	}
+}
+
+// inCharset replaces what a character set does not have by question marks, as CONVERT(e USING
+// set) does. The result still is utf8mb4.
+func inCharset(e, set *expr) *expr {
+	if set.known != nil && strings.EqualFold(set.known.String(), "binary") {
+		return asBinary(e)
+	}
+	if e = asText(e); set.known == nil {
+		return e
+	}
+	var has func(rune) bool
+	switch name := strings.ToLower(set.known.String()); name {
+	case "ascii":
+		has = func(r rune) bool { return r < utf8.RuneSelf }
+	case "utf8", "utf8mb3", "ucs2":
+		has = func(r rune) bool { return r <= 0xffff }
+	default:
+		to := encodings[name]
+		if to == nil || strings.HasPrefix(name, "utf16") || name == "gb18030" {
+			return e // which has all characters
+		}
+		if table, single := to.(*charmap.Charmap); single {
+			has = func(r rune) bool {
+				_, ok := table.EncodeRune(r)
+				return ok || name == "latin1" && r < 0xa0
+			}
+			break
+		}
+		has = func(r rune) bool {
+			if r < utf8.RuneSelf {
+				return true
+			}
+			_, err := to.NewEncoder().String(string(r))
+			return err == nil
+		}
+	}
+	return apply(e.typ, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
+		s := a[0].String()
+		if !strings.ContainsFunc(s, func(r rune) bool { return !has(r) }) {
+			return a[0], nil
+		}
+		return e.coerce(store.StringValue(strings.Map(func(r rune) rune {
+			if has(r) {
+				return r
+			}
+			return '?'
+		}, s))), nil
+	})
 }
 
 // textLike is for functions that show text or a number in another way.

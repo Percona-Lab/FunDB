@@ -810,27 +810,6 @@ func withoutInvalid(text string) string {
 	return b.String()
 }
 
-// onlyOf returns the text with a question mark for each character that a character set lacks.
-func onlyOf(text, charset string) string {
-	if isASCII(text) || charset != "ascii" && charset != "latin1" && charset != "utf8" && charset != "utf8mb3" {
-		return text
-	}
-	return strings.Map(func(r rune) rune {
-		known := r < utf8.RuneSelf
-		switch charset {
-		case "utf8", "utf8mb3":
-			known = r <= 0xffff
-		case "latin1":
-			_, ok := charmap.Windows1252.EncodeRune(r)
-			known = known || ok || r >= 0x80 && r < 0xa0
-		}
-		if known {
-			return r
-		}
-		return '?'
-	}, text)
-}
-
 func isASCII(text string) bool {
 	for i := range len(text) {
 		if text[i] >= utf8.RuneSelf {
