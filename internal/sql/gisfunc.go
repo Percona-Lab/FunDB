@@ -2,6 +2,7 @@ package sql
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -116,6 +117,16 @@ func init() {
 	m["st_geomcollfromtxt"] = m["st_geomcollfromtext"]
 	alias(m, "st_aswkt", "st_astext")
 	alias(m, "st_aswkb", "st_asbinary")
+	for _, name := range []string{"st_asbinary", "st_aswkb"} {
+		x := m[name]
+		x.name = "st_aswkb"
+		m[name] = x
+	}
+	for _, name := range strings.Fields("point linestring polygon multipoint multilinestring multipolygon geometrycollection") {
+		x := m[name]
+		x.syntax, x.parts = true, name != "point"
+		m[name] = x
+	}
 	alias(m, "geomcollection", "geometrycollection")
 	m["st_latitude"] = geoFunction{low: 1, high: 2, typ: number, eval: geoLatitude, geometries: 1}
 	m["st_longitude"] = geoFunction{low: 1, high: 2, typ: number, eval: geoLongitude, geometries: 1}
@@ -128,6 +139,11 @@ func init() {
 	m["st_lineinterpolatepoint"] = geoFunction{low: 2, high: 2, typ: aPoint, eval: geoAlong(false), geometries: 1}
 	m["st_lineinterpolatepoints"] = geoFunction{low: 2, high: 2, typ: anything, eval: geoAlong(true), geometries: 1}
 	m["st_pointatdistance"] = geoFunction{low: 2, high: 2, typ: aPoint, eval: geoAt, geometries: 1}
+	for _, name := range strings.Fields("st_x st_y st_latitude st_longitude st_srid") {
+		x := m[name]
+		x.changed = anything
+		m[name] = x
+	}
 	geoFunctions = m
 
 	d := common()
@@ -148,6 +164,7 @@ func init() {
 			x.high = 2
 			x.name = "st_geometryfromtext"
 			if strings.HasSuffix(name, "wkb") {
+				x.geometries = 1
 				x.name = "st_geometryfromwkb"
 			}
 			d[name] = x
@@ -204,7 +221,16 @@ func geoRelation(r geo.Relation) func(*geoCall) (store.Value, error) {
 		if err != nil {
 			return store.Value{}, err
 		}
-		if !geo.Defined(r, a.shape(), b.shape()) && (!c.maria || r == geo.Crosses) {
+		x, y := a.shape(), b.shape()
+		if c.maria {
+			if x.Empty || y.Empty {
+				return store.Value{}, nil
+			}
+			if r == geo.Overlaps && x.Dim != y.Dim {
+				return trueIf(false), nil
+			}
+		}
+		if !geo.Defined(r, x, y) && (!c.maria || r == geo.Crosses) {
 			return store.Value{}, nil
 		}
 		yes, err := geo.Relate(r, a.shape(), b.shape())
@@ -220,10 +246,26 @@ func geoBoxes(r geo.Relation) func(*geoCall) (store.Value, error) {
 		}
 		x, y := a.shape(), b.shape()
 		if x.Empty || y.Empty {
+			if r == geo.Equals && !c.maria {
+				return trueIf(x.Empty && y.Empty), nil
+			}
 			return store.Value{}, nil
+		}
+		if r == geo.Overlaps && c.maria && boxDimension(x.Box) != boxDimension(y.Box) {
+			return trueIf(false), nil
 		}
 		return trueIf(a.sys.space.RelateBoxes(r, x.Box, y.Box)), nil
 	}
+}
+
+func boxDimension(b geo.Box) (d int) {
+	if b.MinX < b.MaxX {
+		d++
+	}
+	if b.MinY < b.MaxY {
+		d++
+	}
+	return d
 }
 
 func geoArea(c *geoCall) (store.Value, error) {
@@ -280,6 +322,9 @@ func geoCentroid(c *geoCall) (store.Value, error) {
 	if c.maria && g.Type != geo.Polygon && g.Type != geo.MultiPolygon {
 		return store.Value{}, nil
 	}
+	if !c.maria && g.Dimension() == 2 && leafSum(&g.Geometry, geo.Plane.Area, geo.Polygon) == 0 {
+		return store.Value{}, c.invalid()
+	}
 	p, ok := geo.Centroid(&g.Geometry)
 	if !ok {
 		return store.Value{}, nil
@@ -303,7 +348,7 @@ func geoHull(c *geoCall) (store.Value, error) {
 	}
 	h := geo.Hull(&g.Geometry)
 	if c.maria {
-		h.Reverse()
+		geo.Clockwise(&h)
 	}
 	return geometryValue(g.srid, &h), nil
 }
@@ -356,7 +401,7 @@ func geoPointN(c *geoCall) (store.Value, error) {
 	if err != nil {
 		return store.Value{}, err
 	}
-	n := whole(c.args[1])
+	n := c.whole(1)
 	if n < 1 || n > int64(len(list)) {
 		return store.Value{}, nil
 	}
@@ -427,7 +472,7 @@ func geoInterior(c *geoCall) (store.Value, error) {
 	if err != nil {
 		return store.Value{}, err
 	}
-	n := whole(c.args[1])
+	n := c.whole(1)
 	if n < 1 || n >= int64(len(g.Rings)) {
 		return store.Value{}, nil
 	}
@@ -455,7 +500,7 @@ func geoMember(c *geoCall) (store.Value, error) {
 	if err != nil || g.Type < geo.MultiPoint {
 		return store.Value{}, err
 	}
-	n := whole(c.args[1])
+	n := c.whole(1)
 	if n < 1 || n > int64(g.Len()) {
 		return store.Value{}, nil
 	}
@@ -496,7 +541,7 @@ func geoClosed(c *geoCall) (store.Value, error) {
 		}
 		return trueIf(true), nil
 	}
-	if c.maria && g.Type != geo.MultiPoint {
+	if c.maria {
 		return store.IntValue(-1), nil
 	}
 	return store.Value{}, nil
@@ -532,7 +577,7 @@ func geoRing(c *geoCall) (store.Value, error) {
 	g, _, err := c.line()
 	if err != nil {
 		if err == errNothing {
-			return store.IntValue(-1), nil
+			return trueIf(false), nil
 		}
 		return store.Value{}, err
 	}
@@ -548,11 +593,23 @@ func geoValidate(c *geoCall) (store.Value, error) {
 	if yes, err := geo.Valid(g.shape()); err != nil || !yes {
 		return store.Value{}, c.calculated(err)
 	}
-	if c.maria {
+	if !c.maria {
 		return store.BytesValue(g.text), nil
 	}
-	out := g.Clone()
-	g.sys.space.Orient(&out)
+	out := g.Clone() // with inner rings that are clockwise
+	list := []geo.Geometry{out}
+	if out.Type == geo.MultiPolygon || out.Type == geo.Collection {
+		list = out.Parts
+	}
+	for _, p := range list {
+		if p.Type == geo.Polygon {
+			for _, r := range p.Rings[1:] {
+				if geo.Plane.Counterclockwise(r) {
+					slices.Reverse(r)
+				}
+			}
+		}
+	}
 	return geometryValue(g.srid, &out), nil
 }
 
@@ -577,7 +634,7 @@ func geoSimplify(c *geoCall) (store.Value, error) {
 	if g.Empty() {
 		return store.Value{}, nil
 	}
-	out, ok := geo.Simplify(&g.Geometry, limit)
+	out, ok := geo.Simplify(&g.Geometry, limit, c.maria)
 	if !ok {
 		return store.Value{}, nil
 	}
@@ -610,6 +667,13 @@ func geoLength(c *geoCall) (store.Value, error) {
 	case geo.LineString, geo.MultiLineString:
 	default:
 		if !c.maria || g.Type == geo.Polygon || g.Type == geo.MultiPoint || g.Type == geo.MultiPolygon {
+			return store.Value{}, nil
+		}
+	}
+	if g.Type == geo.Collection {
+		areas := false
+		g.Leaves(func(x geo.Geometry) { areas = areas || x.Type == geo.Polygon })
+		if areas {
 			return store.Value{}, nil
 		}
 	}
@@ -739,24 +803,27 @@ func geoCombine(op geo.Operation) func(*geoCall) (store.Value, error) {
 		if err != nil {
 			return store.Value{}, err
 		}
+		if c.maria && (a.shape().Empty || b.shape().Empty) {
+			return store.Value{}, nil
+		}
 		out, err := geo.Combine(op, a.shape(), b.shape())
 		if err != nil {
 			return store.Value{}, c.calculated(err)
+		}
+		if c.maria {
+			geo.Clockwise(&out)
 		}
 		return geometryValue(a.srid, &out), nil
 	}
 }
 
 func geoSwap(c *geoCall) (store.Value, error) {
-	g, err := c.geometry(0)
+	g, err := c.parsed(0) // the coordinates may be out of range
 	if err != nil {
 		return store.Value{}, err
 	}
 	out := g.Clone()
 	out.Swap()
-	if err := c.inRange(g.sys, &out); err != nil {
-		return store.Value{}, err
-	}
 	return geometryValue(g.srid, &out), nil
 }
 
@@ -946,7 +1013,8 @@ func geoHausdorff(c *geoCall) (store.Value, error) {
 	allowed := false
 	switch {
 	case a.Type == geo.LineString, a.Type == geo.MultiPoint, a.Type == geo.MultiLineString:
-		allowed = b.Type == a.Type
+		allowed = b.Type == a.Type || a.Type == geo.LineString && b.Type == geo.MultiLineString || a.Type == geo.MultiLineString && b.Type == geo.LineString ||
+			a.Type == geo.MultiPoint && b.Type == geo.PointType
 	case a.Type == geo.PointType:
 		allowed = b.Type == geo.MultiPoint
 	}
@@ -1013,7 +1081,7 @@ func geoAlong(repeated bool) func(*geoCall) (store.Value, error) {
 			}
 			return min(d, 1) * length
 		})
-		if repeated && len(list) > 1 {
+		if repeated {
 			return geometryValue(g.srid, &geo.Geometry{Type: geo.MultiPoint, Points: list}), nil
 		}
 		return store.BytesValue(geo.StoredPoint(g.srid, list[0])), nil
@@ -1041,16 +1109,12 @@ func geoAt(c *geoCall) (store.Value, error) {
 
 func geoHash(c *geoCall) (store.Value, error) {
 	var p geo.Point
-	last := c.args[len(c.args)-1]
 	if len(c.args) == 2 {
 		g, err := c.parsed(0)
 		if c.maria && (err != nil || g.Type != geo.PointType) {
 			return store.Value{}, invalidGeometry("ST_GeoHash")
 		}
-		if err != nil {
-			return store.Value{}, err
-		}
-		if g.Type != geo.PointType {
+		if err != nil || g.Type != geo.PointType {
 			return store.Value{}, mysql.NewError(erArgumentType, "Incorrect type for argument point in function "+c.name+".")
 		}
 		if !c.maria && g.srid != 0 && g.srid != 4326 {
@@ -1063,7 +1127,7 @@ func geoHash(c *geoCall) (store.Value, error) {
 	} else {
 		p = geo.Point{X: c.float(0), Y: c.float(1)}
 	}
-	n := whole(last)
+	n := c.whole(len(c.args) - 1)
 	switch {
 	case c.maria && !(math.Abs(p.X) <= 180):
 		return store.Value{}, mysql.NewError(erOutsideRange, "Out of range error: Longitude should be [-180,180] in function ST_GeoHash.")
@@ -1085,7 +1149,11 @@ func (c *geoCall) unhash() (geo.Point, error) {
 	s := c.args[0].String()
 	p, ok := geo.Unhash(s)
 	if !ok {
-		return p, mysql.NewError(erWrongForType, "Incorrect geohash value: '"+s+"' for function "+c.name)
+		name := c.name
+		if name != "st_pointfromgeohash" && !c.maria {
+			name = strings.ToUpper(name)
+		}
+		return p, mysql.NewError(erWrongForType, "Incorrect geohash value: '"+s+"' for function "+name)
 	}
 	return p, nil
 }

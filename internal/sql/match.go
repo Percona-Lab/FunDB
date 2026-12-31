@@ -2,12 +2,14 @@ package sql
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -202,6 +204,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 			return nil, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for 'CAST'. Maximum is 6.")
 		}
 	case pmysql.TypeVarString, pmysql.TypeString:
+		if !strings.EqualFold(t.GetCharset(), charset.CharsetBin) {
+			e = characters(e)
+		}
 		out := e
 		// CHAR(n) BINARY is text with a binary collation, unlike BINARY(n). The
 		// parser cannot tell CHAR BINARY from BINARY, which is far more common.
@@ -247,12 +252,12 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 	case pmysql.TypeJSON:
 		c.Type = store.JSONType
 	case pmysql.TypeFloat:
-		return apply(typ{kind: store.Float, notNull: e.notNull, short: true}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
-			return (&store.Column{Type: store.FloatType}).FloatValue(toNumber(a[0]).Float()), nil
+		return applyIn(typ{kind: store.Float, notNull: e.notNull, short: true}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
+			return (&store.Column{Type: store.FloatType}).FloatValue(toNumber(a[0]).Float()), e.numeric(a[0])
 		}), nil
 	case pmysql.TypeDouble:
-		return apply(typ{kind: store.Float, notNull: e.notNull}, true, []*expr{e}, func(a []store.Value) (store.Value, error) {
-			return store.FloatValue(toNumber(a[0]).Float()), nil
+		return applyIn(typ{kind: store.Float, notNull: e.notNull}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
+			return store.FloatValue(toNumber(a[0]).Float()), e.numeric(a[0])
 		}), nil
 	default:
 		return nil, unsupported("CAST to this type")
@@ -413,6 +418,43 @@ func floorTowardsZero(v store.Value) (store.Value, bool) {
 		whole = store.AddDecimal(whole, store.Value{K: store.Decimal, N: 1}, false)
 	}
 	return whole, true
+}
+
+// characters makes text of bytes, which may be none.
+func characters(e *expr) *expr {
+	if e.kind != store.Bytes {
+		return e
+	}
+	return applyIn(e.typ, true, []*expr{e}, func(x *env, a []store.Value) (store.Value, error) {
+		s := a[0].S
+		if a[0].K != store.Bytes || utf8.ValidString(s) {
+			return a[0], nil
+		}
+		bad := s
+		for bad != "" {
+			r, n := utf8.DecodeRuneInString(bad)
+			if r == utf8.RuneError && n == 1 {
+				break
+			}
+			bad = bad[n:]
+		}
+		if x == nil || x.execution == nil || x.session == nil {
+			return store.Value{}, nil
+		}
+		if !x.session.maria() {
+			x.warn("Warning", 1300, fmt.Sprintf("Invalid utf8mb4 character string: '%X'", bad[:min(len(bad), 3)]))
+			return store.Value{}, nil
+		}
+		x.warn("Warning", 1300, "Invalid utf8mb4 character string: '"+inWarning(store.BytesValue(bad))+"'")
+		var b strings.Builder
+		for _, r := range s {
+			if r == utf8.RuneError {
+				r = '?'
+			}
+			b.WriteRune(r)
+		}
+		return store.BytesValue(b.String()), nil
+	})
 }
 
 func asText(e *expr) *expr {

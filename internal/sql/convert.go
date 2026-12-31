@@ -3,6 +3,7 @@ package sql
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"slices"
@@ -493,6 +494,29 @@ func assignString(c *store.Column, s string, row int) (store.Value, error) {
 }
 
 // printable shortens a rejected value for an error message.
+// inWarning is a value as it is in warnings about it: bytes that are no text are numbers.
+func inWarning(v store.Value) string {
+	s := v.String()
+	if v.K != store.Bytes && (v.K != store.String || utf8.ValidString(s)) {
+		if r := []rune(s); len(r) > 128 {
+			return string(r[:128])
+		}
+		return s
+	}
+	var b strings.Builder
+	for i := range len(s) {
+		if b.Len() >= 125 {
+			break
+		}
+		if c := s[i]; c < ' ' || c >= 0x7f {
+			fmt.Fprintf(&b, `\x%02X`, c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func printable(s string) string {
 	s = strings.ToValidUTF8(s, "?")
 	if r := []rune(s); len(r) > 64 {

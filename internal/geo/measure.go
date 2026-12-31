@@ -236,7 +236,8 @@ func squareDistance(p, a, b Point) float64 {
 
 // Simplify leaves out points that are not farther than limit from the simpler line, by
 // the algorithm of Douglas and Peucker. ok is false if nothing is left.
-func Simplify(g *Geometry, limit float64) (Geometry, bool) {
+// With still, rings keep their direction and first point, as in MariaDB.
+func Simplify(g *Geometry, limit float64, still bool) (Geometry, bool) {
 	out := Geometry{Type: g.Type}
 	switch g.Type {
 	case PointType, MultiPoint:
@@ -255,7 +256,12 @@ func Simplify(g *Geometry, limit float64) (Geometry, bool) {
 		return out, len(out.Rings) > 0
 	case Polygon:
 		for i, r := range g.Rings {
-			ring := simplifyRing(r, limit, i == 0)
+			var ring []Point
+			if still {
+				ring = simplifyLine(r, limit)
+			} else {
+				ring = simplifyRing(r, limit, i == 0)
+			}
 			if len(ring) < 4 || planeRing(ring) == 0 {
 				if i == 0 {
 					return out, false
@@ -266,7 +272,7 @@ func Simplify(g *Geometry, limit float64) (Geometry, bool) {
 		}
 	default:
 		for i := range g.Parts {
-			if p, ok := Simplify(&g.Parts[i], limit); ok {
+			if p, ok := Simplify(&g.Parts[i], limit, still); ok {
 				out.Parts = append(out.Parts, p)
 			}
 		}
@@ -353,6 +359,9 @@ func simplifyRing(ring []Point, limit float64, outer bool) []Point {
 // of lines are compared line by line.
 func (s *Space) Hausdorff(a, b *Geometry) float64 {
 	far := 0.0
+	if a.Type == MultiPoint && b.Type == PointType || a.Type == MultiLineString && b.Type == LineString {
+		a, b = b, a
+	}
 	if a.Type == MultiPoint || b.Type == MultiPoint {
 		return s.hausdorff(a.Points, b.Points)
 	}

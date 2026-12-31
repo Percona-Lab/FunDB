@@ -78,7 +78,7 @@ func Unhash(s string) (p Point, ok bool) {
 func within(lo, hi float64) float64 {
 	x := (lo + hi) / 2
 	decimals := 0
-	if e := (hi - lo) / 2; e > 0 {
+	if e := hi - lo; e > 0 {
 		for ; e <= 0.1 && decimals <= 15; decimals++ {
 			e *= 10
 		}

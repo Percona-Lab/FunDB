@@ -48,7 +48,80 @@ func Combine(op Operation, a, b *Shape) (Geometry, error) {
 	if len(lines) > 0 && (hasLines(&a.G) || hasLines(&b.G)) && (op != Intersection || a.Dim+b.Dim < 4) {
 		lines = m.cut(op, a, b)
 	}
+	if !m.Geographic {
+		t := newTidier(a, b)
+		t.all(areas)
+		t.all(lines)
+	}
 	return Join(append(append(areas, lines...), dots...)), nil
+}
+
+// tidier removes points in the middle of straight lines that the shapes did not have, and
+// which are there only because something else touched the line.
+type tidier struct {
+	known map[Point]bool
+	tiny  float64 // which is nothing in comparison with the coordinates
+}
+
+func newTidier(shapes ...*Shape) *tidier {
+	t := &tidier{known: map[Point]bool{}}
+	for _, sh := range shapes {
+		sh.G.Each(func(p *Point) {
+			t.known[*p] = true
+			t.tiny = max(t.tiny, math.Abs(p.X)*1e-15, math.Abs(p.Y)*1e-15)
+		})
+	}
+	return t
+}
+
+func (t *tidier) all(list []Geometry) {
+	for i := range list {
+		if g := &list[i]; g.Type == LineString {
+			g.Points = t.line(g.Points)
+		} else {
+			for i, r := range g.Rings {
+				g.Rings[i] = t.line(r)
+			}
+		}
+	}
+}
+
+func (t *tidier) line(list []Point) []Point {
+	for i := range list {
+		if p := &list[i]; !t.known[*p] {
+			if math.Abs(p.X) < t.tiny {
+				p.X = 0
+			}
+			if math.Abs(p.Y) < t.tiny {
+				p.Y = 0
+			}
+		}
+	}
+	n := len(list)
+	ring := n > 1 && list[0] == list[n-1]
+	if ring && !t.known[list[0]] { // begin at a point that stays
+		for i, p := range list {
+			if t.known[p] {
+				list = append(append(append([]Point(nil), list[i:]...), list[1:i]...), p)
+				break
+			}
+		}
+	}
+	out := list[:0:0]
+	for i, p := range list {
+		if i > 0 && i < n-1 && !t.known[p] {
+			a, b := out[len(out)-1], list[i+1]
+			u, v := Point{p.X - a.X, p.Y - a.Y}, Point{b.X - p.X, b.Y - p.Y}
+			if cross, dot := u.X*v.Y-u.Y*v.X, u.X*v.X+u.Y*v.Y; dot > 0 && math.Abs(cross) < 1e-12*dot {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	if ring && len(out) < 4 {
+		return list
+	}
+	return out
 }
 
 func hasLines(g *Geometry) bool {

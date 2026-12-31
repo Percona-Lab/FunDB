@@ -395,7 +395,7 @@ func init() { // the table refers to functions that refer to it
 		"greatest": {2, many, func(args []*expr) *expr { return extreme(args, opcode.GT) }},
 		"least":    {2, many, func(args []*expr) *expr { return extreme(args, opcode.LT) }},
 		// The text already is utf8mb4.
-		"convert": {2, 2, func(args []*expr) *expr { return asText(args[0]) }},
+		"convert": {2, 2, func(args []*expr) *expr { return asText(characters(args[0])) }},
 	}
 	defineClockFunctions()
 	defineTextFunctions()

@@ -224,7 +224,7 @@ func compare(p []string) string {
 		return same(BoxGeometry(a.Box), true)
 	case "Simplify":
 		limit, _ := strconv.ParseFloat(p[3], 64)
-		return same(Simplify(&a.G, limit))
+		return same(Simplify(&a.G, limit, false))
 	case "Buffer":
 		d, _ := strconv.ParseFloat(p[3], 64)
 		g, err := Buffer(&a.G, d, DefaultStyle)

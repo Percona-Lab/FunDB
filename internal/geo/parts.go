@@ -21,7 +21,9 @@ func (g *Geometry) Reverse() {
 }
 
 // Counterclockwise tells the direction of a ring.
-func (s *Space) Counterclockwise(ring []Point) bool { return s.signedArea(ring) > 0 }
+func (s *Space) Counterclockwise(ring []Point) bool {
+	return s.signedArea(ring) != 0 && s.signedArea(ring) < 0 == s.Geographic
+}
 
 // Orient makes the outer rings of g counterclockwise and the inner ones clockwise.
 func (s *Space) Orient(g *Geometry) {
@@ -34,6 +36,36 @@ func (s *Space) Orient(g *Geometry) {
 	}
 	for i := range g.Parts {
 		s.Orient(&g.Parts[i])
+	}
+}
+
+// Clockwise gives rings the order that they have in results of MariaDB: the outer ones are
+// clockwise, and begin at the lowest point that is the farthest to the left.
+func Clockwise(g *Geometry) {
+	Plane.Orient(g)
+	g.each(func(r []Point) {
+		reverse(r)
+		at := 0
+		for i, p := range r {
+			if p.Y < r[at].Y || p.Y == r[at].Y && p.X < r[at].X {
+				at = i
+			}
+		}
+		n := len(r) - 1
+		turned := append(append(slices.Clone(r[at:n]), r[:at]...), r[at])
+		copy(r, turned)
+	})
+}
+
+// each calls f for the rings of polygons.
+func (g *Geometry) each(f func([]Point)) {
+	if g.Type == Polygon {
+		for _, r := range g.Rings {
+			f(r)
+		}
+	}
+	for i := range g.Parts {
+		g.Parts[i].each(f)
 	}
 }
 

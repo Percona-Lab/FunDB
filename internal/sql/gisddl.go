@@ -460,8 +460,8 @@ func (s *scope) spatialInformation(name string, c *store.Catalog) *listing {
 		return fixed("F_TABLE_CATALOG F_TABLE_SCHEMA F_TABLE_NAME F_GEOMETRY_COLUMN G_TABLE_CATALOG G_TABLE_SCHEMA G_TABLE_NAME G_GEOMETRY_COLUMN "+
 			"STORAGE_TYPE# GEOMETRY_TYPE# COORD_DIMENSION# MAX_PPR# SRID#", rows)
 	case name == "SPATIAL_REF_SYS" && maria:
-		return fixed("SRID# AUTH_NAME AUTH_SRID# SRTEXT", []store.Row{listed(-1, "Not defined", 0, "LOCAL_CS[\"Spatial reference system wasn't specified\", LOCAL_DATUM[\"Unknown\", 0], UNIT[\"m\", 1.0], AXIS[\"x\", EAST], AXIS[\"y\", NORTH]]"),
-			listed(0, "EPSG", 404000, "LOCAL_CS[\"Wildcard 2D cartesian plane in metric unit\", LOCAL_DATUM[\"Unknown\", 0], UNIT[\"m\", 1.0], AXIS[\"x\", EAST], AXIS[\"y\", NORTH], AUTHORITY[\"EPSG\", \"404000\"]]")})
+		return fixed("SRID# AUTH_NAME AUTH_SRID# SRTEXT", []store.Row{listed(-1, "Not defined", -1, `LOCAL_CS["Spatial reference wasn't specified",LOCAL_DATUM["Unknown",0],UNIT["m",1.0],AXIS["x",EAST],AXIS["y",NORTH]]`),
+			listed(0, "EPSG", 404000, `LOCAL_CS["Wildcard 2D cartesian plane in metric unit",LOCAL_DATUM["Unknown",0],UNIT["m",1.0],AXIS["x",EAST],AXIS["y",NORTH],AUTHORITY["EPSG","404000"]]`)})
 	}
 	return nil
 }

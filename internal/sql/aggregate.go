@@ -580,7 +580,7 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 		}
 		return a.arg.coerce(store.StringValue(b.String()))
 	case aggCollect:
-		return t.collected()
+		return t.collected(x)
 	case aggAvg:
 		v, _ := arithmetic('/', t.sum, store.IntValue(t.count))
 		return v

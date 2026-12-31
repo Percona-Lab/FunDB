@@ -1673,6 +1673,9 @@ func (s *scope) function(x *ast.FuncCallExpr) (*expr, error) {
 	if native(name) {
 		return nil, unsupported("the function " + x.FnName.O + "()")
 	}
+	if s.schema == "" && s.session.maria() {
+		return nil, mysql.NewError(mysql.ER_SP_DOES_NOT_EXIST, "FUNCTION "+x.FnName.O+" does not exist")
+	}
 	if s.schema == "" {
 		return nil, mysql.NewDefaultError(mysql.ER_NO_DB_ERROR)
 	}

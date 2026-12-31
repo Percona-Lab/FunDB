@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	pmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	"github.com/pingcap/tidb/pkg/parser/opcode"
 
 	"github.com/Percona-Lab/FunDB/internal/geo"
@@ -189,6 +190,7 @@ type geoCall struct {
 	args    []store.Value
 	last    []pointerToGeometry // the geometries of the call before
 	env     *env
+	failed  error // of a conversion of an argument
 }
 
 // errNothing makes the result NULL.
@@ -212,6 +214,10 @@ func rawText(v store.Value) string {
 	return v.String()
 }
 
+// looksLater are the functions of MySQL that look at the system after the data.
+const looksLater = " st_astext st_aswkb st_startpoint st_endpoint st_dimension st_exteriorring st_numinteriorrings st_numgeometries st_isclosed st_centroid " +
+	"st_convexhull st_pointn st_interiorringn st_geometryn st_makeenvelope st_srid st_geometrytype st_isempty st_numpoints st_envelope st_swapxy st_asgeojson st_geohash st_aswkt "
+
 // parsed returns argument i without looking at its system.
 func (c *geoCall) parsed(i int) (*geometry, error) {
 	text := rawText(c.args[i])
@@ -220,6 +226,11 @@ func (c *geoCall) parsed(i int) (*geometry, error) {
 	}
 	srid, g, err := geo.Parse(text)
 	if err != nil {
+		if !c.maria && len(text) >= 4 && !strings.Contains(looksLater, " "+c.name+" ") {
+			if _, known := systemOf(c.catalog, geo.SRID(text)); !known {
+				return nil, noSuchSystem(geo.SRID(text))
+			}
+		}
 		return nil, c.invalid()
 	}
 	return &geometry{text: text, srid: srid, Geometry: g}, nil
@@ -264,6 +275,11 @@ func (c *geoCall) pair() (a, b *geometry, err error) {
 		return nil, nil, err
 	}
 	if a.srid != b.srid && !c.maria {
+		for _, g := range []*geometry{a, b} {
+			if _, known := systemOf(c.catalog, g.srid); !known {
+				return nil, nil, noSuchSystem(g.srid)
+			}
+		}
 		return nil, nil, mysql.NewError(erSRIDMix, fmt.Sprintf("Binary geometry function %s given two geometries of different srids: %d and %d, which should have been identical.", c.name, a.srid, b.srid))
 	}
 	if err = c.located(0, a); err == nil {
@@ -300,15 +316,30 @@ func (c *geoCall) badLatitude(sys *spatialSystem, y float64) error {
 	return stated(erLatitude, "22S03", fmt.Sprintf("Latitude %f is out of range in function %s. It must be within [%f, %f].", y, c.name, -sys.quarter, sys.quarter))
 }
 
-func (c *geoCall) float(i int) float64 { return toNumber(c.args[i]).Float() }
+func (c *geoCall) float(i int) float64 {
+	v := c.args[i]
+	if c.env != nil && v.IsText() && c.failed == nil {
+		c.failed = c.env.numeric(v)
+	}
+	return toNumber(v).Float()
+}
+
+// whole returns argument i as an integer.
+func (c *geoCall) whole(i int) int64 {
+	v := c.args[i]
+	if c.env != nil && v.IsText() && !entire(v.S, false) && c.failed == nil {
+		c.failed = c.env.truncated("INTEGER", v)
+	}
+	return whole(v)
+}
 
 // system returns the one whose SRID is argument i.
 func (c *geoCall) system(i int) (uint32, *spatialSystem, error) {
 	v := toNumber(c.args[i])
+	n := c.whole(i)
 	if c.maria {
-		return uint32(whole(v)), noSystem, nil
+		return uint32(n), noSystem, nil
 	}
-	n := whole(v)
 	if f := v.Float(); n < 0 || n > math.MaxUint32 || f < -0.5 || f > math.MaxUint32+0.5 {
 		return 0, nil, c.outOfRange("SRID")
 	}
@@ -370,10 +401,14 @@ func geometryValue(srid uint32, g *geo.Geometry) store.Value {
 type geoFunction struct {
 	low, high int
 	typ       typ
+	changed   typ // the type with all arguments, if it is another one
 	eval      func(c *geoCall) (store.Value, error)
 	name      string // if it has another one in messages
 	// geometries are the arguments, from the first, that have to be geometries.
 	geometries int
+	// syntax and parts are for what makes geometries: MySQL has their names in its
+	// grammar, and needs the right static types.
+	syntax, parts bool
 }
 
 // geoFunctionOf finds a spatial function of the compatibility mode.
@@ -398,6 +433,15 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 	if err != nil {
 		return nil, err
 	}
+	if maria := s.session.maria(); !maria && len(args) < f.low && f.syntax {
+		return nil, syntaxError(")")
+	} else if !maria && f.parts {
+		for i, a := range args {
+			if !a.isGeometry() && !a.param {
+				return nil, stated(erIllegalValue, "22007", "Illegal non geometric '"+shownArgument(s, x.Args[i])+"' value found during parsing")
+			}
+		}
+	}
 	if len(args) < f.low || len(args) > f.high {
 		return nil, mysql.NewDefaultError(mysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, x.FnName.O)
 	}
@@ -414,8 +458,16 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 		}
 	}
 	last := make([]pointerToGeometry, len(args))
-	e := applyIn(f.typ, true, args, func(e *env, a []store.Value) (store.Value, error) {
-		v, err := f.eval(&geoCall{name: name, maria: maria, catalog: catalog, args: a, last: last, env: e})
+	t := f.typ
+	if len(args) == f.high && f.changed.kind != 0 {
+		t = f.changed
+	}
+	e := applyIn(t, true, args, func(e *env, a []store.Value) (store.Value, error) {
+		c := &geoCall{name: name, maria: maria, catalog: catalog, args: a, last: last, env: e}
+		v, err := f.eval(c)
+		if c.failed != nil {
+			return store.Value{}, c.failed
+		}
 		if err == errNothing {
 			return store.Value{}, nil
 		}
@@ -426,6 +478,13 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 		e.area = area
 	}
 	return s.connected(e, args), nil
+}
+
+func shownArgument(s *scope, x ast.ExprNode) string {
+	if text := s.session.expression(expressionText(x)); text != "null" {
+		return text
+	}
+	return "NULL"
 }
 
 // geometryFriends are the functions that take a geometry as an argument though they are
@@ -443,6 +502,14 @@ func (s *scope) checkGeometry(outer ast.ExprNode, e *expr) error {
 	}
 	maria := s.session.maria()
 	name := refusing(outer)
+	if u, unary := outer.(*ast.UnaryOperationExpr); unary && !maria {
+		switch u.Op {
+		case opcode.Not, opcode.Not2:
+			return nil
+		case opcode.BitNeg:
+			name = "~"
+		}
+	}
 	if b, binary := outer.(*ast.BinaryOperationExpr); binary && maria {
 		switch b.Op {
 		case opcode.LT, opcode.LE, opcode.GT, opcode.GE:
@@ -456,6 +523,9 @@ func (s *scope) checkGeometry(outer ast.ExprNode, e *expr) error {
 	if c, isCast := outer.(*ast.FuncCastExpr); isCast {
 		if !maria {
 			return nil // see castGeometry
+		}
+		if c.Tp.GetType() == pmysql.TypeGeometry {
+			return nil // as well
 		}
 		name = castName(c)
 	}
@@ -480,6 +550,8 @@ func castName(c *ast.FuncCastExpr) string {
 		name = "signed"
 	case "bigint unsigned":
 		name = "unsigned"
+	case "decimal", "double", "float":
+		return name + "_typecast"
 	case "binary", "var_string", "varbinary":
 		if name = "char"; c.Tp.GetCharset() == "binary" {
 			return ""

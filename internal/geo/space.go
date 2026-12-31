@@ -186,7 +186,7 @@ func (s *Space) Distance(a, b Point) float64 {
 	return d
 }
 
-// ringArea returns the signed area of a ring, positive if it is counterclockwise.
+// ringArea returns the signed area of a ring, positive if it is clockwise.
 func (s *Space) ringArea(ring []Point) float64 {
 	excess, correction := 0.0, 0.0
 	crossings := 0

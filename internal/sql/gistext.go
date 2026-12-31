@@ -112,15 +112,10 @@ func geoFromText(t geo.Type) func(*geoCall) (store.Value, error) {
 func geoFromWKB(t geo.Type) func(*geoCall) (store.Value, error) {
 	return func(c *geoCall) (store.Value, error) {
 		s := rawText(c.args[0])
-		if c.maria || len(c.args) == 1 {
-			if srid, _, err := geo.Parse(s); err == nil { // it is a geometry already
-				if srid != 0 && !c.maria {
-					return store.Value{}, c.invalid()
-				}
+		if c.maria {
+			if _, _, err := geo.Parse(s); err == nil { // it is a geometry already
 				return store.BytesValue(s), nil
 			}
-		} else if srid, g, err := geo.Parse(s); err == nil && srid == 0 {
-			return c.read(g, t, "WKB")
 		}
 		g, err := geo.ParseWKB(s)
 		if err != nil {
@@ -132,11 +127,18 @@ func geoFromWKB(t geo.Type) func(*geoCall) (store.Value, error) {
 
 // outward returns the first argument with the coordinates in the order for others.
 func (c *geoCall) outward() (*geo.Geometry, error) {
-	g, err := c.geometry(0)
+	g, err := c.parsed(0) // the coordinates may be out of range
 	if err != nil {
 		return nil, err
 	}
-	swap, err := c.swaps(1, g.sys)
+	sys := noSystem
+	if !c.maria {
+		var known bool
+		if sys, known = systemOf(c.catalog, g.srid); !known {
+			return nil, noSuchSystem(g.srid)
+		}
+	}
+	swap, err := c.swaps(1, sys)
 	if err != nil {
 		return nil, err
 	}
@@ -290,13 +292,19 @@ func mysqlNumber(b []byte, x float64) []byte { return append(b, jsonFloatText(x)
 func mariaNumber(b []byte, x float64) []byte { return geo.AppendNumber(b, x) }
 
 func geoAsJSON(c *geoCall) (store.Value, error) {
-	g, err := c.geometry(0)
+	g, err := c.parsed(0)
 	if err != nil {
+		if !c.maria {
+			err = mysql.NewError(erArgumentType, "Incorrect type for argument geometry in function "+c.name+".")
+		}
+		return store.Value{}, err
+	}
+	if err := c.located(0, g); err != nil {
 		return store.Value{}, err
 	}
 	digits, options := int64(math.MaxInt64), int64(0)
 	if len(c.args) > 1 {
-		if digits = whole(c.args[1]); digits < 0 {
+		if digits = c.whole(1); digits < 0 {
 			if !c.maria {
 				return store.Value{}, mysql.NewError(erWrongForType, "Incorrect max decimal digits value: '"+c.args[1].String()+"' for function "+c.name)
 			}
@@ -304,7 +312,7 @@ func geoAsJSON(c *geoCall) (store.Value, error) {
 		}
 	}
 	if len(c.args) > 2 {
-		if options = whole(c.args[2]); !c.maria && (options < 0 || options > jsonBox|jsonShortCRS|jsonLongCRS) {
+		if options = c.whole(2); !c.maria && (options < 0 || options > jsonBox|jsonShortCRS|jsonLongCRS) {
 			return store.Value{}, mysql.NewError(erWrongForType, "Incorrect options value: '"+c.args[2].String()+"' for function "+c.name)
 		}
 	}
@@ -355,6 +363,11 @@ const (
 	erJSONShape      = 3072
 	erJSONDimensions = 3073
 )
+
+// is compares the names of types, in which case counts for MySQL.
+func (r *jsonReader) is(name, known string) bool {
+	return name == known || r.c.maria && strings.EqualFold(name, known)
+}
 
 func (r *jsonReader) bad() error { return r.failed(erJSONShape, "") }
 
@@ -466,7 +479,7 @@ func (r *jsonReader) geometry(v any, inside bool) (g geo.Geometry, ok bool, err 
 		}
 	}
 	switch {
-	case strings.EqualFold(name, "Feature") && !inside:
+	case r.is(name, "Feature") && !inside:
 		x, err := r.member(o, "geometry")
 		if err != nil {
 			return g, false, err
@@ -484,7 +497,7 @@ func (r *jsonReader) geometry(v any, inside bool) (g geo.Geometry, ok bool, err 
 			return g, false, nil
 		}
 		return r.geometry(x, true)
-	case strings.EqualFold(name, "FeatureCollection") && !inside:
+	case r.is(name, "FeatureCollection") && !inside:
 		list, err := r.array(o, "features")
 		if err != nil {
 			return g, false, err
@@ -500,7 +513,7 @@ func (r *jsonReader) geometry(v any, inside bool) (g geo.Geometry, ok bool, err 
 			}
 		}
 		return g, true, nil
-	case strings.EqualFold(name, "GeometryCollection"):
+	case r.is(name, "GeometryCollection"):
 		list, err := r.array(o, "geometries")
 		if err != nil {
 			return g, false, err
@@ -516,7 +529,7 @@ func (r *jsonReader) geometry(v any, inside bool) (g geo.Geometry, ok bool, err 
 		return g, true, nil
 	}
 	for i, known := range jsonNames {
-		if i > 0 && strings.EqualFold(name, known) {
+		if i > 0 && r.is(name, known) {
 			g.Type = geo.Type(i)
 		}
 	}
@@ -622,9 +635,9 @@ func geoFromJSON(c *geoCall) (store.Value, error) {
 		}
 		return store.Value{}, mysql.NewError(erInvalidJSONArgument, "Invalid JSON text in argument 1 to function "+c.name+": \""+e.text+"\" at position "+strconv.Itoa(e.at)+".")
 	}
-	r := &jsonReader{c: c}
+	r := &jsonReader{c: c, flat: c.maria}
 	if len(c.args) > 1 {
-		n := whole(c.args[1])
+		n := c.whole(1)
 		if n < 1 || n > 4 {
 			name := c.name
 			if c.maria {
@@ -648,6 +661,7 @@ func geoFromJSON(c *geoCall) (store.Value, error) {
 			return store.Value{}, err
 		}
 	case c.maria:
+		srid = 0
 	default:
 		if r.found {
 			srid = uint32(r.srid)
@@ -859,10 +873,13 @@ func (s *scope) geometryCast(e *expr, t *types.FieldType) (*expr, error) {
 		}), nil
 	case pmysql.TypeLonglong:
 		return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "cast_as_signed")
-	case pmysql.TypeDate, pmysql.TypeDatetime, pmysql.TypeDuration, pmysql.TypeYear:
-		return apply(typ{kind: columnType(&store.Column{Type: columnTypes[t.GetType()]}).kind}, true, []*expr{e}, func([]store.Value) (store.Value, error) {
-			return store.Value{}, nil
+	case pmysql.TypeDate, pmysql.TypeDatetime, pmysql.TypeDuration:
+		kind := map[byte]string{pmysql.TypeDate: "Truncated incorrect date", pmysql.TypeDuration: "Truncated incorrect time", pmysql.TypeDatetime: "Incorrect datetime"}[t.GetType()]
+		return applyIn(typ{kind: columnType(&store.Column{Type: columnTypes[t.GetType()]}).kind}, true, []*expr{e}, func(e *env, a []store.Value) (store.Value, error) {
+			return store.Value{}, e.conversion(kind + " value: '" + inWarning(a[0]) + "'")
 		}), nil
+	case pmysql.TypeYear:
+		return nil, mysql.NewDefaultError(mysql.ER_WRONG_ARGUMENTS, "cast_as_year")
 	}
 	return nil, nil
 }
@@ -966,7 +983,7 @@ func (t *total) collect(v string, e *env) error {
 		if a, b := geo.SRID(t.parts[0].text), geo.SRID(v); a != b {
 			text := fmt.Sprintf("Arguments to function st_collect contains geometries with different SRIDs: %d and %d. All geometries must have the same SRID.", a, b)
 			if maria {
-				return mysql.NewError(4215, text)
+				return mysql.NewError(4215, strings.Replace(text, "st_collect", "st_collect(", 1))
 			}
 			return stated(4034, "22S05", text)
 		}
@@ -975,7 +992,7 @@ func (t *total) collect(v string, e *env) error {
 	return nil
 }
 
-func (t *total) collected() store.Value {
+func (t *total) collected(x *execution) store.Value {
 	if len(t.parts) == 0 || t.enough < 0 {
 		return store.Value{}
 	}
@@ -989,6 +1006,11 @@ func (t *total) collected() store.Value {
 	out := geo.Geometry{Type: geo.Collection, Parts: list}
 	if kind >= geo.PointType && kind <= geo.Polygon {
 		out = geo.Multi(kind+3, list)
+	}
+	if x != nil && !x.session.maria() {
+		if sys, ok := systemOf(x.session.systems(), srid); ok {
+			sys.space.Orient(&out)
+		}
 	}
 	return geometryValue(srid, &out)
 }

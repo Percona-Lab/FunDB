@@ -161,6 +161,16 @@ func (s *scope) checkVectors(outer ast.ExprNode, list []*expr) error {
 
 // checkCompared does that for l = r.
 func (s *scope) checkCompared(op opcode.Op, l, r *expr) error {
+	if l.isGeometry() != r.isGeometry() && s.session.maria() {
+		g, other := l, r
+		if r.isGeometry() {
+			g, other = r, l
+		}
+		if (other.isInteger() || other.kind == store.Decimal || other.kind == store.Float) && (op == opcode.EQ || op == opcode.NullEQ || op == opcode.NE) {
+			sign := map[opcode.Op]string{opcode.EQ: "=", opcode.NullEQ: "<=>", opcode.NE: "<>"}[op]
+			return mysql.NewError(erVectorMix, "Illegal parameter data types "+s.geometryWord(g)+" and "+typeWord(other.typ)+" for operation '"+sign+"'")
+		}
+	}
 	if l.isVector() == r.isVector() || s.session.maria() || l.param || r.param || l.variable || r.variable {
 		return nil
 	}

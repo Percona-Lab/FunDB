@@ -64,7 +64,7 @@ func (s *Session) setZone(name string) error {
 // truncated reports that only a part of v, or nothing, could be converted. It
 // is an error where the result is stored in strict mode.
 func (x *execution) truncated(kind string, v store.Value) error {
-	return x.conversion("Truncated incorrect " + kind + " value: '" + printable(v.String()) + "'")
+	return x.conversion("Truncated incorrect " + kind + " value: '" + inWarning(v) + "'")
 }
 
 func (x *execution) conversion(message string) error {
