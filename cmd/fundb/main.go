@@ -203,6 +203,12 @@ func run() error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-stop
+		// What it hands over is taken by others after this time anyway. Without
+		// FoundationDB it would wait forever.
+		time.AfterFunc(6*time.Second, func() {
+			slog.Warn("stopped without handing over, as FoundationDB does not answer")
+			os.Exit(1)
+		})
 		l.Close()
 	}()
 	slog.Info("ready for connections", "listen", l.Addr().String(), "keyspace", *keyspace, "version", s.Version())
