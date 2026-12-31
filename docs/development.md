@@ -117,6 +117,7 @@ third_party         the FoundationDB submodule, never changed
 | `LOAD DATA` | `loadfile.go` (lines and fields), `load.go` (rows of an `INSERT` from them, when to commit) |
 | Exports | `export.go` (`INTO OUTFILE`), `locations.go` (`CREATE SERVER`); formats, compression and S3 are in `internal/export`, which knows nothing of SQL |
 | Definitions | `ddl.go`, `alter.go`, `design.go` (a table while it is being defined) |
+| Partitions | `partition.go` (definitions, checks, how they are shown), `partitionalter.go` (statements), `partitionsyntax.go`, `prune.go` (which ones a query reads) |
 | Stored programs | `spparse.go`, `sprun.go`, `spddl.go` |
 | Accounts | `accounts.go`, `grants.go`, `access.go` (checks) |
 | Monitoring | `digest.go` (statements without their values), `statements.go` (statistics, slow log, lock waits, `performance_schema`) |
@@ -133,6 +134,7 @@ third_party         the FoundationDB submodule, never changed
 | Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
 | Vector search | `vectors.go` (index entries, dividing clusters), `vectorsearch.go` (finding rows, how far to look); the arithmetic is in `internal/vector` |
 | Row locks, moving to a newer version | `lock.go`; savepoints in `savepoint.go` |
+| Partitions | `partition.go` (keys), `partitionhash.go` (`KEY`), `partitionprune.go`, `partitionmove.go` (`EXCHANGE`, `CONVERT`) |
 | DDL | `ddl.go`, `view.go`, `routine.go`, `foreign.go`, `temporary.go`, `account.go` |
 | For the optimizer | `statistics.go`, `parallel.go` (pieces of a table) |
 | Ids and names | `autoinc.go`, `namelock.go` |
@@ -262,6 +264,8 @@ What the integration tests in `test` do:
 | `long_test.go` | transactions older than 5 seconds: what they read while others write, conflicts, changed definitions, limits of the history |
 | `lock_test.go` | sessions that wait for each other, step by step, compared with MySQL; money transfers whose sum must not change |
 | `integration_test.go` | protocol, types, transactions, indexes built while others write, two servers |
+| `partition_test.go` | the same random statements, definitions included, on a table with partitions, on one without and on MySQL; which partitions `EXPLAIN` names. `PARTITION_SEEDS=20` runs more |
+| `partitiononline_test.go` | partitions changed while two servers write, a server that stops, branches, large transactions, dumps to MySQL and back, privileges |
 | `account_test.go` | logins, privileges, roles |
 | `export_test.go`, `exportmysql_test.go` | exports to files and to a small S3 storage inside the test (`internal/export/fakestorage`), which checks signatures and can fail; files byte by byte compared with those of MySQL |
 

@@ -25,19 +25,27 @@ func init() { store.PartitionFunction = partitionFunction }
 
 // partitionFunction compiles the expression of a division. It works in the time zone in
 // which timestamps are stored, and does not depend on the session.
-func partitionFunction(t *store.Table, text string) (func(store.Row) (store.Value, error), error) {
+func partitionFunction(t *store.Table, text string) (func(store.Row) (store.Value, error), []int, error) {
 	if c := t.Column(strings.Trim(text, "`")); c >= 0 && t.Columns[c].Type.IsInteger() {
-		return func(row store.Row) (store.Value, error) { return row[c], nil }, nil
+		return func(row store.Row) (store.Value, error) { return row[c], nil }, []int{c}, nil
 	}
 	n, err := parseExpression(text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	none := &Session{modes: &modes{}, global: &Settings{}}
 	s := &scope{planner: &planner{session: none, catalog: &store.Catalog{}}, block: rowBlock(t.Name, t.Columns), clause: "partition function"}
 	e, err := s.compile(n)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	names := &columnNames{}
+	n.Accept(names)
+	var cols []int
+	for _, name := range names.names {
+		if c := t.Column(name); !slices.Contains(cols, c) {
+			cols = append(cols, c)
+		}
 	}
 	x := none.execution(nil, nil)
 	return func(row store.Row) (store.Value, error) {
@@ -51,7 +59,7 @@ func partitionFunction(t *store.Table, text string) (func(store.Row) (store.Valu
 		}
 		d, _ = floorDecimal(d, 0)
 		return store.IntValue(d.Int()), nil
-	}, nil
+	}, cols, nil
 }
 
 var (

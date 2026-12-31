@@ -34,7 +34,7 @@ func (t *Table) PartAt(sub bool, row Row) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, c := range d.reads() {
+	for _, c := range d.cols {
 		row[c] = t.Columns[c].normal(row[c])
 	}
 	n, err := d.find(row)
@@ -44,16 +44,13 @@ func (t *Table) PartAt(sub bool, row Row) (int, error) {
 	return n, err
 }
 
-// reads returns the columns that the division depends on.
-func (d *divider) reads() []int {
-	if d.eval == nil {
-		return d.cols
+// Reads returns the columns that a division depends on.
+func (t *Table) Reads(sub bool) []int {
+	d, err := t.divider(sub)
+	if err != nil || d == nil {
+		return nil
 	}
-	var out []int
-	for i := range d.table.Columns {
-		out = append(out, i)
-	}
-	return out
+	return d.cols
 }
 
 // PartsOfColumns marks the parts by RANGE COLUMNS or LIST COLUMNS that can have rows with

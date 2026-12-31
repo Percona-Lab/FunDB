@@ -214,8 +214,9 @@ var (
 	errUnknownPart    = errors.New("keys of an unknown partition")
 )
 
-// PartitionFunction, set by package sql, returns what computes an expression for a row.
-var PartitionFunction func(t *Table, expr string) (func(Row) (Value, error), error)
+// PartitionFunction, set by package sql, returns what computes an expression for a row, and
+// the columns that it needs.
+var PartitionFunction func(t *Table, expr string) (func(Row) (Value, error), []int, error)
 
 // divided is what follows from the partitioning of a table. It is worked out when it is
 // needed first.
@@ -609,7 +610,7 @@ func newDivider(t *Table, by *Division, parts []*Partition, count int) (*divider
 	d.mask--
 	if by.Expr != "" {
 		var err error
-		if d.eval, err = PartitionFunction(t, by.Expr); err != nil {
+		if d.eval, d.cols, err = PartitionFunction(t, by.Expr); err != nil {
 			return nil, err
 		}
 	} else {

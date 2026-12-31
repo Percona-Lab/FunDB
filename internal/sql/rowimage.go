@@ -279,7 +279,7 @@ func (m *rowImage) find(t *store.Txn, want store.Row, lacks []bool) (store.Row, 
 		return findIn(t.Scan(m.table, best, all, store.ScanOptions{Locking: true}), want, lacks)
 	}
 	only := -1 // the part that it is in, if all columns that decide about that were sent
-	if !slices.ContainsFunc((&pruner{table: m.table}).deciding(), func(c int) bool { return lacks[c] }) {
+	if !slices.ContainsFunc(deciding(m.table), func(c int) bool { return lacks[c] }) {
 		i, err := m.table.Locate(want)
 		if err != nil {
 			return nil, err

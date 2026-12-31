@@ -221,7 +221,7 @@ type colValues struct {
 
 // values evaluates conditions. never tells that they cannot be true.
 func (p *pruner) values(e *env, atoms []keyCond) (out []colValues, never bool, err error) {
-	deciding := p.deciding()
+	deciding := deciding(p.table)
 	for _, k := range atoms {
 		col := k.cols[0]
 		if !slices.Contains(deciding, col) {
@@ -262,16 +262,11 @@ func (p *pruner) values(e *env, atoms []keyCond) (out []colValues, never bool, e
 }
 
 // deciding returns the columns that decide about the part.
-func (p *pruner) deciding() (out []int) {
-	for _, n := range partitionColumns(p.table.Partitioning) {
-		out = append(out, p.table.Column(n))
+func deciding(t *store.Table) []int {
+	if _, each := t.Spread(); each == 1 {
+		return t.Reads(false)
 	}
-	for _, by := range []*store.Division{&p.table.Partitioning.By, p.table.Partitioning.Sub} {
-		if by != nil && by.Expr == "" {
-			out = append(out, p.table.ColumnsOf(by)...)
-		}
-	}
-	return out
+	return slices.Concat(t.Reads(false), t.Reads(true))
 }
 
 // divided returns which of the count parts of one division are possible.
@@ -288,13 +283,7 @@ func (p *pruner) divided(e *env, sub bool, list []colValues, count int) ([]bool,
 		}
 		return in, nil
 	}
-	cols := t.ColumnsOf(by)
-	if by.Expr != "" {
-		cols = nil
-		for _, n := range columnsIn(by.Expr) {
-			cols = append(cols, t.Column(n))
-		}
-	}
+	cols := t.Reads(sub)
 	// The values that each column can have, or between which they are.
 	fixed := map[int][]store.Value{}
 	for _, k := range list {
@@ -594,7 +583,7 @@ func (p *path) places(e *env, t *store.Table, ordered, reverse bool) (at places,
 
 // locates reports whether the columns that the path fixes decide about the part.
 func (p *path) locates(t *store.Table) bool {
-	for _, c := range p.prune.deciding() {
+	for _, c := range deciding(p.prune.table) {
 		if at := slices.Index(p.columns, c); at < 0 || at >= p.eqCols || p.index != nil && p.index.Prefix(at) > 0 {
 			return false
 		}
