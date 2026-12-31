@@ -101,7 +101,7 @@ func (c *jsonCall) val(i int) (any, error) {
 	if c.args[i].truth && v.IsInteger() {
 		return v.N != 0, nil
 	}
-	return jsonOf(v)
+	return c.env.session.jsonMember(c.args[i], v)
 }
 
 // path returns the path in argument i.

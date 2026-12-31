@@ -363,9 +363,9 @@ func checkNulls(t *store.Table, row store.Row, set []bool) error {
 	for i, c := range t.Columns {
 		if row[i].IsNull() && c.NotNull && c.Generated == "" {
 			if set == nil || set[i] {
-				return mysql.NewDefaultError(mysql.ER_BAD_NULL_ERROR, c.Name)
+				return badNull(c)
 			}
-			return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+			return noDefault(c)
 		}
 	}
 	return nil

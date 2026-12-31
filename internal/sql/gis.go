@@ -86,7 +86,7 @@ type spatialSystem struct {
 }
 
 func newSystem(def *srs.System) *spatialSystem {
-	y := &spatialSystem{System: def, space: &geo.Plane}
+	y := &spatialSystem{System: def, space: geo.Plane}
 	if def.Geographic {
 		f := 0.0
 		if def.InvF != 0 {
@@ -179,13 +179,15 @@ func (g *geometry) shape() *geo.Shape {
 	return sh
 }
 
+type pointerToGeometry = atomic.Pointer[geometry]
+
 // geoCall is one call of a spatial function.
 type geoCall struct {
 	name    string // in messages
 	maria   bool
 	catalog *store.Catalog
 	args    []store.Value
-	last    []atomic.Pointer[geometry] // the geometries of the call before
+	last    []pointerToGeometry // the geometries of the call before
 	env     *env
 }
 
@@ -235,10 +237,8 @@ func (c *geoCall) located(i int, g *geometry) error {
 		if !ok {
 			return noSuchSystem(g.srid)
 		}
-		if lon, lat := sys.outside(&g.Geometry); lon != nil {
-			return stated(erParamLongitude, "22S02", fmt.Sprintf("A parameter of function %s contains a geometry with longitude %f, which is out of range. It must be within (%f, %f].", c.name, *lon, -sys.half, sys.half))
-		} else if lat != nil {
-			return stated(erParamLatitude, "22S03", fmt.Sprintf("A parameter of function %s contains a geometry with latitude %f, which is out of range. It must be within [%f, %f].", c.name, *lat, -sys.quarter, sys.quarter))
+		if err := c.fits(sys, &g.Geometry); err != nil {
+			return err
 		}
 		g.sys = sys
 	}
@@ -270,6 +270,16 @@ func (c *geoCall) pair() (a, b *geometry, err error) {
 		err = c.located(1, b)
 	}
 	return a, b, err
+}
+
+// fits complains about coordinates of an argument that are out of range in a system.
+func (c *geoCall) fits(sys *spatialSystem, g *geo.Geometry) error {
+	if lon, lat := sys.outside(g); lon != nil {
+		return stated(erParamLongitude, "22S02", fmt.Sprintf("A parameter of function %s contains a geometry with longitude %f, which is out of range. It must be within (%f, %f].", c.name, *lon, -sys.half, sys.half))
+	} else if lat != nil {
+		return stated(erParamLatitude, "22S03", fmt.Sprintf("A parameter of function %s contains a geometry with latitude %f, which is out of range. It must be within [%f, %f].", c.name, *lat, -sys.quarter, sys.quarter))
+	}
+	return nil
 }
 
 // inRange complains about new coordinates in a system that are out of range.
@@ -403,7 +413,7 @@ func (s *scope) geoFunction(name string, f geoFunction, x *ast.FuncCallExpr) (*e
 			return nil, mysql.NewError(erVectorArg, "Illegal parameter data type "+typeWord(a.typ)+" for operation '"+name+"'")
 		}
 	}
-	last := make([]atomic.Pointer[geometry], len(args))
+	last := make([]pointerToGeometry, len(args))
 	e := applyIn(f.typ, true, args, func(e *env, a []store.Value) (store.Value, error) {
 		v, err := f.eval(&geoCall{name: name, maria: maria, catalog: catalog, args: a, last: last, env: e})
 		if err == errNothing {
@@ -487,7 +497,7 @@ func (s *scope) geometryWord(e *expr) string {
 
 // assignGeometry converts v for a column.
 func assignGeometry(c *store.Column, v store.Value, row int) (store.Value, error) {
-	none := stated(erNoGeometry, "22003", "Cannot get geometry object from data you send to the GEOMETRY field")
+	none := cannotGetGeometry()
 	if v.K != store.Bytes && v.K != store.String {
 		return v, none
 	}
@@ -528,7 +538,7 @@ func (x *execution) checkSystem(c *store.Column, v store.Value) error {
 	if srid == 0 {
 		return nil
 	}
-	none := stated(erNoGeometry, "22003", "Cannot get geometry object from data you send to the GEOMETRY field")
+	none := cannotGetGeometry()
 	sys, ok := systemOf(x.session.systems(), srid)
 	if !ok {
 		return none
@@ -544,3 +554,9 @@ func (x *execution) checkSystem(c *store.Column, v store.Value) error {
 	}
 	return nil
 }
+
+// area is a condition that holds only for geometries near something, which a SPATIAL index
+// can help to find.
+type area struct{}
+
+func areaOf(name string, args []*expr) *area { return nil }

@@ -790,14 +790,14 @@ func (p *loadPlan) collect(x *execution, n *insertion) error {
 				text, err := p.decoded(f.text)
 				if err != nil && x.session.maria() && c != nil { // it is less strict
 					text = f.text
-					if !c.Binary && c.Type != store.VectorType && n.adjust {
+					if !c.Binary && c.Type != store.VectorType && c.Type != store.GeometryType && n.adjust {
 						text = withoutInvalid(text)
 						x.warn("Warning", mysql.ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, "Incorrect string value: '"+printable(f.text)+"' for column '"+c.Name+"' at row "+strconv.Itoa(number))
 					}
 				} else if err != nil {
 					return err
 				}
-				if v = store.StringValue(text); c != nil && (c.Binary || c.Type == store.VectorType) {
+				if v = store.StringValue(text); c != nil && (c.Binary || c.Type == store.VectorType || c.Type == store.GeometryType) {
 					v = store.BytesValue(f.text)
 				}
 			}

@@ -43,6 +43,7 @@ func (s *Session) nowText(c *store.Column) string {
 
 // expression returns a stored expression as it is shown.
 func (s *Session) expression(text string) string {
+	text = showCollect(text)
 	if s.maria() {
 		return fewerParentheses(text)
 	}

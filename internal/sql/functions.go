@@ -224,7 +224,7 @@ func init() {
 func isFunction(name string) bool {
 	_, known := functions[name]
 	_, ofVectors := vectorFunctions[name]
-	return known || ofVectors || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
+	return known || ofVectors || isGeoFunction(name) || strings.Contains(name, "literal") || slices.Contains(otherFunctions, name)
 }
 
 func init() { // the table refers to functions that refer to it
@@ -846,6 +846,10 @@ func (s *scope) special(name string, x *ast.FuncCallExpr) (e *expr, known bool, 
 		e, err := s.vectorFunction(name, x)
 		return e, true, err
 	}
+	if f, known := s.session.geoFunctionOf(name); known {
+		e, err := s.geoFunction(name, f, x)
+		return e, true, err
+	}
 	switch name {
 	case "aes_encrypt", "aes_decrypt":
 		e, err := s.aesFunction(name, x)
@@ -1075,14 +1079,13 @@ func (b *block) groupItem(text string, e *expr) int {
 
 // native reports whether MySQL has a function that FunDB does not.
 func native(name string) bool {
-	for _, prefix := range []string{"st_", "mbr", "wait_for_", "ps_", "validate_password", "asymmetric_", "group_replication_", "gtid_", "statement_digest"} {
+	for _, prefix := range []string{"wait_for_", "ps_", "validate_password", "asymmetric_", "group_replication_", "gtid_", "statement_digest"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
 	}
 	return slices.Contains(strings.Fields("aes_encrypt aes_decrypt benchmark compress uncompress uncompressed_length "+
-		"load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format point linestring polygon "+
-		"multipoint multilinestring multipolygon geometrycollection geomcollection name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
+		"load_file master_pos_wait source_pos_wait sleep random_bytes convert_tz get_format name_const roles_graphml icu_version extractvalue updatexml weight_string"), name)
 }
 
 // intFunctions return numbers that fit into an INT, which CREATE TABLE ... SELECT

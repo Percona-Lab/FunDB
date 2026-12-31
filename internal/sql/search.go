@@ -71,7 +71,7 @@ func (s *scope) match(x *ast.MatchAgainst) (*expr, error) {
 	var index *store.Index
 	old := false
 	for _, ix := range t.FullText {
-		if ix.Vector != nil || len(ix.Columns) != len(cols) || slices.ContainsFunc(ix.Columns, func(c int) bool { return !slices.Contains(cols, c) }) {
+		if ix.Vector != nil || ix.Spatial != nil || len(ix.Columns) != len(cols) || slices.ContainsFunc(ix.Columns, func(c int) bool { return !slices.Contains(cols, c) }) {
 			continue
 		}
 		if ix.Text == nil {

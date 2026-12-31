@@ -378,11 +378,13 @@ type Catalog struct {
 	Compat   Compat
 	// Dictionaries are those for compressed columns, ordered by name.
 	Dictionaries []*Dictionary
-	snapshots    *snapshots
-	long         Long
-	pending      []*pending
-	over         []*fdb.Over // for those of them that are open
-	shared       *Catalog    // see Shared
+	// Systems are the spatial reference systems that differ from those built in.
+	Systems   map[uint32]*SpatialSystem
+	snapshots *snapshots
+	long      Long
+	pending   []*pending
+	over      []*fdb.Over // for those of them that are open
+	shared    *Catalog    // see Shared
 
 	partsOnce sync.Once
 	parts     map[[2]int64]bool // see has
@@ -417,6 +419,7 @@ func (c *Catalog) Table(schema, name string) *Table {
 //	(ks, "m", "p", schema, kind and name)   stored procedure or function (JSON)
 //	(ks, "m", "u", user, host)              account with its privileges (JSON)
 //	(ks, "m", "d", name)                    compression dictionary (JSON)
+//	(ks, "m", "g", SRID)                    spatial reference system (JSON)
 //	(ks, "l", name)                         lock of GET_LOCK (owner, connection, version until which it is valid)
 //	(ks, "o", ...)                          binary log, see binlog.go
 //	(ks, "a", tableID)                      next AUTO_INCREMENT value

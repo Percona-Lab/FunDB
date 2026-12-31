@@ -119,6 +119,8 @@ type expr struct {
 	distance *distance
 	// within is set for a limit on it.
 	within *within
+	// area is set for a condition on where a geometry is.
+	area *area
 	// semi is set for a subquery that can become a join.
 	semi *semi
 }
@@ -425,6 +427,8 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	s.around = outer
 	if err == nil && outer != nil && e.isVector() {
 		err = s.checkVector(outer, e)
+	} else if err == nil && outer != nil && e.isGeometry() {
+		err = s.checkGeometry(outer, e)
 	}
 	return e, err
 }

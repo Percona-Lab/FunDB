@@ -8,6 +8,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
+	"github.com/Percona-Lab/FunDB/internal/geo"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -174,7 +175,7 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 			}
 		}
 		a.rewrite = a.rewrite || temporary && len(a.keys) > 0 ||
-			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return ix.Text == nil && ix.Vector == nil })
+			force && slices.ContainsFunc(t.FullText, func(ix *store.Index) bool { return unbuilt(ix) })
 		change, err := a.checked()
 		if err != nil {
 			return nil, err
@@ -219,6 +220,9 @@ func (s *Session) alterTable(x *ast.AlterTableStmt) (*mysql.Result, error) {
 	}
 	if done.largest > 0 {
 		settings.autoStart = max(settings.autoStart, done.largest+1)
+	}
+	if later == nil {
+		s.noteUnused(done.unused)
 	}
 	for _, k := range later { // while the table stays in use
 		if err := s.buildIndex(schema, name, k, false); err != nil {
@@ -326,7 +330,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 				}
 				a.rewrite, a.zeroDate = true, mysql.NewError(mysql.ER_TRUNCATED_WRONG_VALUE, "Incorrect "+text+" for column '"+c.Name+"' at row 1")
 			}
-			if c.AutoInc || c.Generated != "" || c.DefaultExpr != "" {
+			if c.AutoInc || c.Generated != "" || c.DefaultExpr != "" || noGeometry(c) {
 				a.rewrite = true
 			}
 			if primary {
@@ -409,7 +413,7 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 		})
 		a.columns = slices.DeleteFunc(a.columns, func(x *store.Column) bool { return x == c })
 		for _, ix := range a.fullText {
-			if n := len(ix.columns); ix.Text != nil || ix.Vector != nil {
+			if n := len(ix.columns); !unbuilt(&ix.Index) {
 				ix.columns = slices.DeleteFunc(ix.columns, func(x *store.Column) bool { return x == c })
 				a.rewrite = a.rewrite || len(ix.columns) < n && len(ix.columns) > 0 // it has other places then
 			}
@@ -599,6 +603,11 @@ func (a *alteration) modify(c *store.Column, col *ast.ColumnDef, pos *ast.Column
 	def.ID, def.Initial = c.ID, c.Initial
 	def.NotNull = def.NotNull || slices.Contains(a.primary, c)
 	a.rewrite = a.rewrite || !fits(c, def) || def.Length != c.Length && slices.ContainsFunc(a.fullText, func(ix *indexDesign) bool { return ix.Vector != nil && ix.columns[0] == c })
+	if c.Type == store.GeometryType || def.Type == store.GeometryType {
+		if err := a.moved(c, def); err != nil {
+			return err
+		}
+	}
 	*c = *def // the keys keep referring to it
 	if primary {
 		if err := a.usePrimary([]keyPart{{name: c.Name}}); err != nil {
@@ -626,6 +635,8 @@ func fits(a, b *store.Column) bool {
 	switch {
 	case a.Binary != b.Binary || a.Collation != b.Collation:
 		return false
+	case b.Type == store.GeometryType:
+		return a.Type == b.Type && (a.Shape == b.Shape || b.Shape == geo.Any) && (b.SRID == nil || b.Exact || a.SRID != nil && *a.SRID == *b.SRID)
 	case b.Type == store.VectorType:
 		return a.Type == b.Type && (a.Length == b.Length || a.Length < b.Length && !b.Exact)
 	case a.Type.IsList():
@@ -714,7 +725,7 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 	}
 	for _, ix := range a.fullText {
-		if ix.Text == nil && ix.Vector == nil { // from before they were built
+		if unbuilt(&ix.Index) { // from before they were built
 			ix.Text = &store.TextIndex{}
 		}
 	}
@@ -763,6 +774,9 @@ func (a *alteration) finish() (*store.Change, error) {
 						return nil, err
 					}
 					row[i] = v
+				}
+				if noGeometry(c) {
+					return nil, cannotGetGeometry()
 				}
 				if c.Name == hiddenKey {
 					row[i] = store.UintValue(uint64(number))
@@ -817,6 +831,8 @@ func implicitDefault(c *store.Column) store.Value {
 		return v
 	case c.Type.IsText():
 		return store.StringValue("").Collated(c.Collation)
+	case c.Type == store.GeometryType:
+		return store.BytesValue("")
 	case c.Type == store.VectorType:
 		if !c.Exact {
 			return store.BytesValue("")

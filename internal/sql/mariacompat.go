@@ -231,8 +231,8 @@ func mariaVariables() {
 	}
 	add("wsrep_on", sysVar{value: store.IntValue(0), kind: 'b', fixed: true})
 	add("standard_compliant_cte", sysVar{value: store.IntValue(1), kind: 'b', fixed: true})
-	for name, value := range map[string]string{"have_query_cache": "NO", "have_openssl": "YES", "have_compress": "YES", "have_crypt": "NO", "have_geometry": "NO", "have_profiling": "NO",
-		"have_dynamic_loading": "NO", "have_rtree_keys": "NO", "have_symlink": "DISABLED"} {
+	for name, value := range map[string]string{"have_query_cache": "NO", "have_openssl": "YES", "have_compress": "YES", "have_crypt": "NO", "have_geometry": "YES", "have_profiling": "NO",
+		"have_dynamic_loading": "NO", "have_rtree_keys": "YES", "have_symlink": "DISABLED"} {
 		add(name, sysVar{value: store.StringValue(value), fixed: true, scope: 'g'})
 	}
 }

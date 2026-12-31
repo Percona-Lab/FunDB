@@ -394,6 +394,8 @@ func fullTypeName(c *store.Column) string {
 		name += fmt.Sprintf("(%d)", c.Length)
 	case c.Type == store.Text:
 		name = textTypeName(c)
+	case c.Type == store.GeometryType:
+		return geometryName(c, c.Exact)
 	case c.Type == store.VectorType:
 		return fmt.Sprintf("vector(%d)", c.Length)
 	case (c.Type.IsTime() || c.Type == store.TimeType) && c.Scale > 0:
@@ -620,7 +622,11 @@ func indexParts(t *store.Table, emit func(kind string, ix *store.Index, seq int,
 			if ix.Vector != nil {
 				kind = "VECTOR"
 			}
-			emit(kind, ix, i+1, t.Columns[c], nil)
+			var prefix any
+			if ix.Spatial != nil {
+				kind, prefix = "SPATIAL", 32
+			}
+			emit(kind, ix, i+1, t.Columns[c], prefix)
 		}
 	}
 }
@@ -891,6 +897,9 @@ func partExpr(c *store.Column) any {
 // moreInformation returns further tables of information_schema, or nil.
 func (s *scope) moreInformation(name string, c *store.Catalog) *listing {
 	const catalog = "def"
+	if l := s.spatialInformation(name, c); l != nil {
+		return l
+	}
 	switch name {
 	case "CHARACTER_SETS":
 		return fixed("CHARACTER_SET_NAME DEFAULT_COLLATE_NAME DESCRIPTION MAXLEN#", []store.Row{listed(charsetName, s.session.defaultCollation().String(), "UTF-8 Unicode", 4)})

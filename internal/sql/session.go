@@ -356,7 +356,7 @@ func (s *Session) parseSQL(query string) (nodes []ast.StmtNode, err error) {
 // parseMore parses what the parser knows, and more after changing the text. err is
 // the error of the parser, wrong one that says exactly what is wrong.
 func (s *Session) parseMore(query string) (nodes []ast.StmtNode, err, wrong error) {
-	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !strings.Contains(query, ownComment) {
+	if nodes, err = s.parseSQL(query); err == nil && !vectorIndex.MatchString(query) && !hasCollect(query) && !strings.Contains(query, ownComment) {
 		return nodes, nil, nil
 	}
 	changed, cuts, wrong := rewrite(query, s.modes.parser)

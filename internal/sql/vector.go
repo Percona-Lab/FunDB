@@ -118,6 +118,9 @@ func refusing(n ast.ExprNode) string {
 			return name
 		}
 	case *ast.WindowFuncExpr:
+		if collects(x.Args) {
+			return ""
+		}
 		return strings.ToLower(x.Name)
 	case *ast.FuncCastExpr:
 		if ty := x.Tp.GetType(); x.Tp.GetCharset() == "binary" && (ty == pmysql.TypeVarString || ty == pmysql.TypeString) {

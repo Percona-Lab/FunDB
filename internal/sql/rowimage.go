@@ -175,7 +175,7 @@ func (m *rowImage) value(c *store.Column, text *encoding.Decoder, v any) (store.
 		}
 		in = store.FloatValue(x)
 	case []byte:
-		if c.Type == store.VectorType {
+		if c.Type == store.VectorType || c.Type == store.GeometryType {
 			return store.BytesValue(string(x)), nil
 		}
 		in = store.StringValue(string(x))

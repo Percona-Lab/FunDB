@@ -484,7 +484,7 @@ func rowBlock(name string, columns []*store.Column) *block {
 // withDefault gives a column for an expression that is not NULL the default MySQL
 // chooses.
 func withDefault(m *modes, c *store.Column) *store.Column {
-	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text || c.Type == store.VectorType {
+	if !c.NotNull || c.Type == store.JSONType || c.Type == store.Text || c.Type == store.VectorType || c.Type == store.GeometryType {
 		return c
 	}
 	zero := implicitDefault(c)
@@ -534,6 +534,10 @@ func columnFor(name string, t typ) *store.Column {
 	case store.JSON:
 		c.Type = store.JSONType
 	case store.String, store.Bytes, store.Enum, store.Set:
+		if t.isGeometry() {
+			c.Type, c.Shape = store.GeometryType, t.shape
+			break
+		}
 		if t.isVector() {
 			c.Type, c.Length = store.VectorType, t.length/4
 			break

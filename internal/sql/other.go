@@ -221,6 +221,19 @@ func quoteText(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`, "\n", `\n`, "\r", `\r`, "\x00", `\0`).Replace(s) + "'"
 }
 
+// indexNotes is what follows the columns of an index in SHOW CREATE TABLE.
+func (s *Session) indexNotes(ix *store.Index) (l string) {
+	if ix.Comment != "" {
+		l += " COMMENT " + quoteText(ix.Comment)
+	}
+	if ix.Invisible && s.maria() {
+		l += " IGNORED"
+	} else if ix.Invisible {
+		l += " /*!80000 INVISIBLE */"
+	}
+	return l
+}
+
 func (s *Session) createTableText(t *store.Table) string {
 	var lines []string
 	names := func(ix *store.Index, cols []int) string {
@@ -263,6 +276,9 @@ func (s *Session) createTableText(t *store.Table) string {
 			l += " NOT NULL"
 		} else if c.Type == store.TimestampType {
 			l += " NULL"
+		}
+		if c.SRID != nil && !s.maria() {
+			l += fmt.Sprintf(" /*!80003 SRID %d */", *c.SRID)
 		}
 		if !s.maria() {
 			l += s.compressionText(c)
@@ -310,19 +326,15 @@ func (s *Session) createTableText(t *store.Table) string {
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
 		}
-		if ix.Comment != "" {
-			l += " COMMENT " + quoteText(ix.Comment)
-		}
-		if ix.Invisible && s.maria() {
-			l += " IGNORED"
-		} else if ix.Invisible {
-			l += " /*!80000 INVISIBLE */"
-		}
-		lines = append(lines, l)
+		lines = append(lines, l+s.indexNotes(ix))
 	}
 	for _, ix := range t.FullText {
 		if ix.Vector != nil {
 			lines = append(lines, s.vectorKeyText(ix, t.Columns[ix.Columns[0]]))
+			continue
+		}
+		if ix.Spatial != nil {
+			lines = append(lines, "  SPATIAL KEY "+quoteName(ix.Name)+" "+names(nil, ix.Columns)+s.indexNotes(ix))
 			continue
 		}
 		l := "  FULLTEXT KEY " + quoteName(ix.Name) + " " + names(nil, ix.Columns)

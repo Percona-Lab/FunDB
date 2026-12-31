@@ -42,7 +42,8 @@ var wireTypes = map[store.ColumnType]struct {
 	store.SetType:  {mysql.MYSQL_TYPE_STRING, 0},
 	store.JSONType: {mysql.MYSQL_TYPE_JSON, math.MaxUint32},
 
-	store.VectorType: {mysql.MYSQL_TYPE_VAR_STRING, 0},
+	store.VectorType:   {mysql.MYSQL_TYPE_VAR_STRING, 0},
+	store.GeometryType: {mysql.MYSQL_TYPE_GEOMETRY, longBytes},
 
 	store.Char:    {mysql.MYSQL_TYPE_STRING, 0},
 	store.Varchar: {mysql.MYSQL_TYPE_VAR_STRING, 0},
@@ -69,6 +70,8 @@ func columnField(t *store.Table, pos int, alias string, vt typ) *mysql.Field {
 		if c.Type == store.Text {
 			f.Flag |= mysql.BLOB_FLAG
 		}
+	case c.Type == store.GeometryType:
+		f.Flag |= mysql.BLOB_FLAG
 	case c.Type == store.VectorType:
 		f.ColumnLength = uint32(4 * c.Length)
 	case c.Type == store.BitType:

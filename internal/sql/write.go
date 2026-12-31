@@ -654,7 +654,7 @@ func (s *scope) columnDefault(x *ast.DefaultExpr) (*expr, error) {
 	case c.DefaultExpr != "":
 		return nil, mysql.NewError(3773, "DEFAULT function cannot be used with default value expressions")
 	case c.NotNull && c.Default == nil && !c.DefaultNow:
-		return nil, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+		return nil, noDefault(c)
 	}
 	return s.defaultOf(t, col)
 }
@@ -678,7 +678,7 @@ func (p *planner) defaultOf(t *store.Table, col int) (*expr, error) {
 		}
 		return constant(*c.Default), nil
 	case c.NotNull && p.session.modes.strict:
-		return nil, mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+		return nil, noDefault(c)
 	case c.NotNull:
 		return constant(implicitDefault(c)), nil
 	}
@@ -784,15 +784,15 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 			}
 		}
 		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" && !n.defers { // neither a value nor a default
-			if n.load != nil { // MySQL does not mind here
+			if n.load != nil && !noGeometry(c) { // MySQL does not mind here
 				row[i] = implicitDefault(c)
 				continue
 			}
 			if !n.adjust && n.view != "" {
 				return mysql.NewError(1423, "Field of view '"+n.view+"' underlying table doesn't have a default value")
 			}
-			if !n.adjust {
-				return mysql.NewDefaultError(mysql.ER_NO_DEFAULT_FOR_FIELD, c.Name)
+			if !n.adjust || noGeometry(c) {
+				return noDefault(c)
 			}
 			if n.view != "" {
 				n.x.warn("Warning", 1423, "Field of view '"+n.view+"' underlying table doesn't have a default value")

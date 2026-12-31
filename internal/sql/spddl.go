@@ -57,6 +57,9 @@ func (p *spParser) custom() *custom {
 		return c
 	}
 	p.i = start + 1
+	if c := p.spatialSystem(t); c != nil {
+		return c
+	}
 	if c := p.dictionary(t); c != nil {
 		return c
 	}
@@ -744,6 +747,8 @@ func typeRow(col *store.Column) []any {
 		chars = columnType(col).length
 		bytes, charset, collation = columnType(col).length*4, charsetName, col.Collation.String()
 	case col.Type == store.JSONType:
+	case col.Type == store.GeometryType:
+		dataType = columnTypeName(col)
 	case col.Type == store.VectorType:
 		chars, bytes = 4*col.Length, 4*col.Length
 	case col.Type == store.BitType:

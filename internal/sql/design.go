@@ -25,6 +25,8 @@ type design struct {
 	maria      bool   // names are made up as MariaDB does
 	collation  store.Collation
 	comment    string
+	systems    *store.Catalog // has the spatial reference systems
+	unused     []string       // columns with SPATIAL indexes that MySQL would not use
 	checks     []*store.Check
 	unnamed    []*store.Check // those whose name was made up
 	foreign    []*foreignDesign
@@ -54,6 +56,7 @@ type keyDef struct {
 	allWords  bool   // it has stopwords too
 	vector    bool   // it is a VECTOR key, which the parser takes for a fullText one
 	cosine    bool
+	spatial   bool // it is a SPATIAL key; fullText is set too
 	comment   string
 	invisible bool
 }
@@ -77,7 +80,7 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func (s *Session) designOf(t *store.Table) *design {
-	d := &design{maria: s.maria(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
+	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers}
 	for _, c := range t.Checks {
 		own := *c
 		d.checks = append(d.checks, &own)
@@ -247,7 +250,16 @@ func (d *design) addIndex(k keyDef) error {
 	var cols []*store.Column
 	var prefixes []int
 	var err error
-	if k.vector {
+	if err := d.ofGeometry(&k); err != nil {
+		return err
+	}
+	if k.spatial {
+		c, err := d.spatialColumn(k)
+		if err != nil {
+			return err
+		}
+		cols = []*store.Column{c}
+	} else if k.vector {
 		c, err := d.vectorColumn(k)
 		if err != nil {
 			return err
@@ -301,7 +313,10 @@ func (d *design) addIndex(k keyDef) error {
 		}
 	}
 	d.nextIndex++
-	if k.vector {
+	if k.spatial {
+		ix.Spatial = d.spatialIndex(cols[0])
+		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+	} else if k.vector {
 		ix.Vector = &store.VectorIndex{Cosine: k.cosine}
 		d.fullText = append(d.fullText, &indexDesign{ix, cols})
 	} else if k.fullText {
@@ -387,7 +402,7 @@ func checkKey(cols []*store.Column, prefixes []int) error {
 			return mysql.NewError(6134, "Non-scalar (e.g., vector) column '"+c.Name+"' cannot be used as key.")
 		case c.Type == store.JSONType:
 			return mysql.NewError(3152, "JSON column '"+c.Name+"' supports indexing only via generated columns on a specified JSON path.")
-		case c.Type == store.Text:
+		case c.Type == store.Text, c.Type == store.GeometryType:
 			return mysql.NewDefaultError(mysql.ER_BLOB_KEY_WITHOUT_LENGTH, c.Name)
 		case c.Type.IsText() && c.Length == 0:
 			return mysql.NewError(1167, "The used storage engine can't index column '"+c.Name+"'")
@@ -441,6 +456,12 @@ func (d *design) table() (*store.Table, error) {
 		t.ForeignKeys = append(t.ForeignKeys, &def)
 	}
 	for _, ix := range d.fullText {
+		if ix.Spatial != nil {
+			if err := d.checkSpatialColumn(ix.columns[0]); err != nil {
+				return nil, err
+			}
+			ix.Spatial = d.spatialIndex(ix.columns[0])
+		}
 		if ix.Vector != nil {
 			if err := checkVectorColumn(ix.columns[0]); err != nil {
 				return nil, err
@@ -460,7 +481,7 @@ func (d *design) table() (*store.Table, error) {
 		if !c.AutoInc || c.Hidden {
 			continue
 		}
-		if c.Type == store.VectorType {
+		if c.Type == store.VectorType || c.Type == store.GeometryType {
 			return nil, mysql.NewDefaultError(mysql.ER_WRONG_FIELD_SPEC, c.Name)
 		}
 		if auto != nil || !c.Type.IsInteger() && !c.Type.IsFloat() || c.Default != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 
+	"github.com/Percona-Lab/FunDB/internal/geo"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -27,7 +28,8 @@ type typ struct {
 	short   bool            // a Float with the precision of a FLOAT column
 	coll    store.Collation // String
 	firm    firmness
-	fill    int // zeros are shown up to this width (ZEROFILL)
+	shape   geo.Type // of a geometry, whose width is store.GeometryType
+	fill    int      // zeros are shown up to this width (ZEROFILL)
 }
 
 // firmness tells whose collation wins when two texts are compared.
@@ -59,6 +61,9 @@ func columnType(c *store.Column) typ {
 		t.kind = store.Time
 	case c.Type == store.JSONType:
 		t.kind = store.JSON
+	case c.Type == store.GeometryType:
+		t = geometryOf(c.Shape)
+		t.notNull = c.NotNull
 	case c.Type == store.VectorType:
 		v := vectorOf(c.Length)
 		v.notNull = c.NotNull
@@ -211,7 +216,9 @@ func merge(a, b typ) typ {
 		order := []store.ColumnType{store.YearType, store.TinyInt, store.SmallInt, store.MediumInt, store.IntType, store.BigInt}
 		r.width = order[max(slices.Index(order, a.integerWidth()), slices.Index(order, b.integerWidth()), 0)]
 	}
-	r.short = a.short && b.short
+	if r.short = a.short && b.short; a.shape == b.shape {
+		r.shape = a.shape
+	}
 	if a.kind == store.Float || b.kind == store.Float {
 		r.scale = fixedScale(a, b)
 	}

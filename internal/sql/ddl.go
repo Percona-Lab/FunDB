@@ -331,8 +331,8 @@ var columnTypes = map[byte]store.ColumnType{
 	pmysql.TypeNewDecimal: store.DecimalType, pmysql.TypeDatetime: store.DatetimeType, pmysql.TypeTimestamp: store.TimestampType,
 	pmysql.TypeDuration: store.TimeType, pmysql.TypeYear: store.YearType, pmysql.TypeBit: store.BitType,
 	pmysql.TypeEnum: store.EnumType, pmysql.TypeSet: store.SetType, pmysql.TypeJSON: store.JSONType,
-	pmysql.TypeTiDBVectorFloat32: store.VectorType,
-	pmysql.TypeDate:              store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
+	pmysql.TypeTiDBVectorFloat32: store.VectorType, pmysql.TypeGeometry: store.GeometryType,
+	pmysql.TypeDate: store.DateType, pmysql.TypeFloat: store.FloatType, pmysql.TypeDouble: store.DoubleType,
 }
 
 // textSizes are the lengths of the TEXT types in bytes.
@@ -691,7 +691,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 }
 
 func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
-	d := &design{name: x.Table.Name.O, maria: s.maria()}
+	d := &design{name: x.Table.Name.O, maria: s.maria(), systems: s.systems()}
 	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
@@ -788,6 +788,7 @@ func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*st
 	if err != nil {
 		return nil, err
 	}
+	s.noteUnused(d.unused)
 	if len(t.ForeignKeys) > 0 {
 		if x.TemporaryKeyword != ast.TemporaryNone {
 			return nil, mysql.NewDefaultError(mysql.ER_CANNOT_ADD_FOREIGN)
@@ -816,6 +817,8 @@ func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
 		key.unique = true
 	case ast.ConstraintFulltext:
 		key.fullText = true
+	case ast.ConstraintSpatial:
+		key.fullText, key.spatial = true, true
 	case ast.ConstraintForeignKey:
 		return key, false, unsupported("foreign keys")
 	default:
@@ -957,6 +960,8 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 			return fail(mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for '"+c.Name+"'. Maximum is 6."))
 		}
 	case typ == store.JSONType:
+	case typ == store.GeometryType:
+		c.Shape, c.Exact = shapeOf(t), s.maria()
 	case typ == store.VectorType:
 		if c.Length, c.Exact = t.GetFlen(), s.maria(); c.Length < 0 && s.maria() {
 			return fail(syntaxError(")"))
@@ -1067,6 +1072,10 @@ func (s *Session) columnDef(d *ast.ColumnDef, of *design) (c *store.Column, prim
 		case ast.ColumnOptionCheck:
 			checks = append(checks, o)
 		case ast.ColumnOptionReference: // see references
+		case ast.ColumnOptionSRID:
+			if err := s.setSpatialSystem(c, o.SRID); err != nil {
+				return fail(err)
+			}
 		case ast.ColumnOptionColumnFormat, ast.ColumnOptionStorage, ast.ColumnOptionSecondaryEngineAttribute:
 			if what, isMark := strings.CutPrefix(o.StrValue, visibilityMark); isMark {
 				c.Invisible = what == "INVISIBLE"
@@ -1242,7 +1251,7 @@ func (s *Session) setDefault(c *store.Column, e ast.ExprNode) error {
 			c.DefaultExpr = expressionText(ast.NewValueExpr(v.String(), "", ""))
 			return nil
 		}
-		if c.Type == store.VectorType && !s.maria() {
+		if (c.Type == store.VectorType || c.Type == store.GeometryType) && !s.maria() {
 			return mysql.NewDefaultError(mysql.ER_BLOB_CANT_HAVE_DEFAULT, c.Name)
 		}
 		if c.Type == store.Text || c.Type == store.JSONType {
@@ -1285,7 +1294,7 @@ func keyParts(list []*ast.IndexPartSpecification) (parts []keyPart, err error) {
 }
 
 func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
-	if x.KeyType != ast.IndexKeyTypeNone && x.KeyType != ast.IndexKeyTypeUnique && x.KeyType != ast.IndexKeyTypeFulltext {
+	if x.KeyType != ast.IndexKeyTypeNone && x.KeyType != ast.IndexKeyTypeUnique && x.KeyType != ast.IndexKeyTypeFulltext && x.KeyType != ast.IndexKeyTypeSpatial {
 		return nil, unsupported("this kind of index in CREATE INDEX")
 	}
 	schema, name, err := s.tableName(x.Table)
@@ -1296,7 +1305,8 @@ func (s *Session) createIndex(x *ast.CreateIndexStmt) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts, fullText: x.KeyType == ast.IndexKeyTypeFulltext}
+	k := keyDef{name: x.IndexName, unique: x.KeyType == ast.IndexKeyTypeUnique, parts: parts, spatial: x.KeyType == ast.IndexKeyTypeSpatial}
+	k.fullText = k.spatial || x.KeyType == ast.IndexKeyTypeFulltext
 	k.options(x.IndexOption)
 	s.completeKey(&k)
 	if slices.ContainsFunc(parts, func(p keyPart) bool { return p.expr != nil }) { // needs a column of its own
@@ -1318,6 +1328,7 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 		})
 	}
 	exists := false
+	var unused []string
 	err := s.db.CreateIndex(schema, name, func(t *store.Table) (store.Index, error) {
 		if exists = ifNotExists && t.Index(k.name) != nil; exists {
 			return store.Index{}, store.ErrIndexExists
@@ -1326,10 +1337,12 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 		if err := d.addIndex(k); err != nil {
 			return store.Index{}, err
 		}
+		k.fullText = k.fullText || len(d.fullText) > len(t.FullText)
 		def, err := d.table()
 		if err != nil {
 			return store.Index{}, err
 		}
+		unused = d.unused
 		list := d.indexes
 		if k.fullText {
 			list = d.fullText
@@ -1341,6 +1354,9 @@ func (s *Session) buildIndex(schema, name string, k keyDef, ifNotExists bool) er
 	}
 	if errors.Is(err, store.ErrIndexExists) {
 		return ddlError(err, schema, k.name)
+	}
+	if err == nil {
+		s.noteUnused(unused)
 	}
 	return ddlError(err, schema, name)
 }

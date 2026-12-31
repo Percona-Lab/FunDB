@@ -173,6 +173,9 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		return nil, err
 	}
 	t := x.Tp
+	if out, err := s.geometryCast(e, t); out != nil || err != nil {
+		return out, err
+	}
 	if ty := t.GetType(); ty == pmysql.TypeLonglong || ty == pmysql.TypeNewDecimal || ty == pmysql.TypeDouble {
 		e = numeric(e)
 	}

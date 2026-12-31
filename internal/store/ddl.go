@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -135,7 +136,7 @@ func (t *Txn) putTable(schema, name string, def *Table) error {
 	if now := t.catalog.Table(schema, name); !t.working && (now != nil && now.Rewrite != nil || def.Rewrite != nil) {
 		return errTableBusy
 	}
-	if err := t.catalog.known(def); err != nil {
+	if err := cmp.Or(t.catalog.known(def), t.catalog.systemsOf(def)); err != nil {
 		return err
 	}
 	b, err := json.Marshal(def)

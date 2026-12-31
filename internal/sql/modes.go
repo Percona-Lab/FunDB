@@ -134,6 +134,9 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	if err != nil && c.Type.IsFloat() && v.IsText() {
 		err = x.session.noFloat(c, v, row, err)
 	}
+	if err == nil && c.Type == store.GeometryType {
+		err = x.checkSystem(c, out)
+	}
 	if err == nil && c.Type == store.TimestampType {
 		if out = x.session.utc(out); !out.IsNull() && !out.IsZeroDate() && (out.Time().Unix() <= 0 || out.Time().Unix() > x.session.lastTimestamp()) {
 			err = incorrect("datetime", c, v, row)
@@ -147,7 +150,7 @@ func assignIn(x *execution, c *store.Column, v store.Value, row int, adjust bool
 	}
 	var my *mysql.MyError
 	if errors.As(err, &my) {
-		if my.Code == erNotVector {
+		if my.Code == erNotVector || c.Type == store.GeometryType {
 			return out, err
 		}
 		if my.Code == mysql.ER_DATA_TOO_LONG && c.Type != store.VectorType {
@@ -245,7 +248,7 @@ func nearest(c *store.Column, v store.Value) store.Value {
 			return t
 		}
 		return implicitDefault(c)
-	case c.Type == store.JSONType, c.Type == store.VectorType:
+	case c.Type == store.JSONType, c.Type == store.VectorType, c.Type == store.GeometryType:
 		return implicitDefault(c)
 	case c.Type == store.EnumType:
 		return c.Member(0)

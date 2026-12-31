@@ -293,6 +293,11 @@ func (s *scope) windowType(w *window, x *ast.WindowFuncExpr) (typ, error) {
 		t.notNull = false
 		return t, nil
 	}
+	if collects(x.Args) {
+		var t typ
+		w.agg, t = s.collect(w.args, false)
+		return t, nil
+	}
 	kind, known := aggregateKinds[w.name]
 	if !known || kind == aggConcat {
 		return typ{}, unsupported("the window function " + w.name)

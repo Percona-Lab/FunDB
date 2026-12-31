@@ -112,7 +112,7 @@ func maxInteger(c *store.Column) uint64 {
 func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 	if v.IsNull() {
 		if c.NotNull {
-			return v, mysql.NewDefaultError(mysql.ER_BAD_NULL_ERROR, c.Name)
+			return v, badNull(c)
 		}
 		return v, nil
 	}
@@ -137,6 +137,8 @@ func assign(c *store.Column, v store.Value, row int) (store.Value, error) {
 		return assignMember(c, v, row)
 	case c.Type == store.JSONType:
 		return assignJSON(c, v, row)
+	case c.Type == store.GeometryType:
+		return assignGeometry(c, v, row)
 	case c.Type == store.VectorType:
 		return assignVector(c, v, row)
 	case c.Type == store.YearType:

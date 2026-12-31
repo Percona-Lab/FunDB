@@ -565,6 +565,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	binlog, compat, list, long := tr.Get(d.ks.binlog()), tr.Get(d.ks.compat()), tr.Get(d.ks.snapshots()), tr.Get(d.ks.long())
 	large := tr.Get(d.ks.pending())
 	dictionaries := tr.GetRange(prefixRange(d.ks.dictionaries()), opts)
+	systems := tr.GetRange(prefixRange(d.ks.systems()), opts)
 	loggedTables.Clear()
 	kvs, err := schemas.GetSliceWithError()
 	if err != nil {
@@ -622,6 +623,12 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 		return nil, err
 	}
 	if err = c.loadDictionaries(kvs, d.CachedCatalog()); err != nil {
+		return nil, err
+	}
+	if kvs, err = systems.GetSliceWithError(); err != nil {
+		return nil, err
+	}
+	if err = c.loadSystems(kvs); err != nil {
 		return nil, err
 	}
 	if b, err = list.Get(); err != nil {

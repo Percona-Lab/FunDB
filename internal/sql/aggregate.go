@@ -32,6 +32,7 @@ const (
 	aggStdSamp
 	aggJSONArray
 	aggJSONObject
+	aggCollect // ST_Collect
 )
 
 var aggregateKinds = map[string]aggregateKind{
@@ -240,6 +241,10 @@ func (s *scope) groupConcat(x *ast.AggregateFuncExpr) (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	if collects(x.Args) {
+		a, t := s.collect(args, x.Distinct)
+		return s.addAggregate(a, t), nil
+	}
 	separator, err := args[len(args)-1].eval(&env{})
 	if err != nil {
 		return nil, err
@@ -409,6 +414,13 @@ func (t *total) take(a *aggregate, v store.Value, e *env) (err error) {
 			t.enough = 2*t.size + 4096
 			e.release(before - t.size)
 		}
+	case aggCollect:
+		if err := t.collect(v.S, e); err != nil {
+			return err
+		}
+		if e != nil {
+			err = e.grow(3 * len(v.S))
+		}
 	case aggMin, aggMax:
 		op := opcode.LT
 		if a.kind == aggMax {
@@ -479,8 +491,9 @@ func (t *total) addBytes(a *aggregate, b []byte) error {
 }
 
 func (t *total) addJSON(a *aggregate, e *env, v store.Value) error {
-	last := v
+	last, what := v, a.arg
 	if a.kind == aggJSONObject {
+		what = a.args[1]
 		if v.IsNull() {
 			return mysql.NewError(3158, "JSON documents may not contain NULL member names.")
 		}
@@ -489,7 +502,7 @@ func (t *total) addJSON(a *aggregate, e *env, v store.Value) error {
 			return err
 		}
 	}
-	item, err := jsonItem(last)
+	item, err := e.session.jsonMember(what, last)
 	if err != nil {
 		return err
 	}
@@ -566,6 +579,8 @@ func (t *total) value(a *aggregate, x *execution) store.Value {
 			}
 		}
 		return a.arg.coerce(store.StringValue(b.String()))
+	case aggCollect:
+		return t.collected()
 	case aggAvg:
 		v, _ := arithmetic('/', t.sum, store.IntValue(t.count))
 		return v
