@@ -19,6 +19,9 @@ type changer struct {
 	// go to the transaction at once, since the reads of these must see them.
 	active  bool
 	parents bool
+	// steady tells that the statement only adds rows to a table without triggers, so that no
+	// parent that it has found goes away.
+	steady  bool
 	kids    []store.Child
 	catalog *store.Catalog
 	size    int // of b, as of the last look
@@ -36,6 +39,9 @@ type changer struct {
 // maxFound is how many parents a statement remembers.
 const maxFound = 10000
 
+// parentsAtOnce is how many parents a statement looks for at the same time.
+const parentsAtOnce = 1000
+
 func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 	c := &changer{x: x, b: b, t: t}
 	var err error
@@ -49,16 +55,46 @@ func (x *execution) changer(b *store.Batch, t *store.Table) (*changer, error) {
 	return c, nil
 }
 
-// replaces tells that REPLACE changes a row in place, as InnoDB does if nothing can notice
-// that the old row goes: there is one unique key, and no trigger or foreign key.
-func (c *changer) replaces() bool {
-	unique := 0
+// replaces tells whether REPLACE leaves the row old as it is because the new one is the same.
+// MySQL then counts one row instead of two. It does so only where it may change a row in place:
+// if the table has a single unique key, no other table refers to it and no trigger waits for
+// the DELETE.
+func (c *changer) replaces(old, row store.Row) bool {
+	hidden, keys := -1, 0
+	if pk := c.t.PrimaryKey[0]; c.t.Columns[pk].Hidden {
+		hidden = pk
+	}
+	if hidden < 0 {
+		keys = 1
+	}
 	for _, ix := range c.t.Indexes {
 		if ix.Unique {
-			unique++
+			keys++
 		}
 	}
-	return unique == 0 && len(c.t.Triggers) == 0 && len(c.kids) == 0 && c.t.Versioning == nil
+	if keys != 1 || c.t.Versioning != nil || len(c.kids) > 0 || c.has("BEFORE", "DELETE") || c.has("AFTER", "DELETE") {
+		return false
+	}
+	if hidden >= 0 { // which is new each time
+		row = slices.Clone(row)
+		row[hidden] = old[hidden]
+	}
+	return slices.Equal(old, row)
+}
+
+// alone lets an INSERT keep its changes together: without triggers, references to the table
+// itself and, unless it only adds rows, references of others to it, nothing that the
+// statement reads depends on them.
+func (c *changer) alone(adds bool) {
+	if len(c.t.Triggers) > 0 || len(c.kids) > 0 && !adds {
+		return
+	}
+	for _, k := range c.t.ForeignKeys {
+		if p := c.catalog.Table(k.Schema, k.Table); p == nil || p.ID == c.t.ID {
+			return
+		}
+	}
+	c.active, c.steady = false, true
 }
 
 func (c *changer) has(timing, event string) bool {
@@ -256,7 +292,7 @@ func (c *changer) needParents(old, row store.Row) error {
 		// Only triggers could remove a parent while rows are inserted.
 		var known map[string]bool
 		var name []byte
-		if old == nil && len(c.t.Triggers) == 0 && p.ID != c.t.ID {
+		if (old == nil || c.steady) && len(c.t.Triggers) == 0 && p.ID != c.t.ID {
 			if c.found == nil {
 				c.found = make([]map[string]bool, len(c.t.ForeignKeys))
 			}
@@ -285,13 +321,97 @@ func (c *changer) needParents(old, row store.Row) error {
 	return nil
 }
 
+// expectParents looks for the parents of all rows at once, so that needParents does not have
+// to wait for each of them. It leaves those that are missing to it.
+func (c *changer) expectParents(rows []store.Row) error {
+	if !c.steady || !c.parents || len(rows) < 2 {
+		return nil
+	}
+	if c.found == nil {
+		c.found = make([]map[string]bool, len(c.t.ForeignKeys))
+	}
+	type search struct {
+		name string
+		rows *store.Rows
+	}
+	for i, k := range c.t.ForeignKeys {
+		p := c.catalog.Table(k.Schema, k.Table)
+		if p == nil {
+			continue
+		}
+		cols := parentColumns(p, k.Parent)
+		ix, found := p.Leading(cols)
+		if !found {
+			continue
+		}
+		known := c.found[i]
+		if known == nil {
+			known = map[string]bool{}
+			c.found[i] = known
+		}
+		var open []search
+		finish := func() error {
+			for _, s := range open {
+				row, err := s.rows.Next()
+				if err != nil {
+					return err
+				}
+				if row != nil {
+					known[s.name] = true
+				}
+			}
+			open = open[:0]
+			return nil
+		}
+		asked := map[string]bool{}
+		for _, row := range rows {
+			key := keyOf(row, k.Columns)
+			if key == nil {
+				continue
+			}
+			name := rowKey(key)
+			if known[name] || asked[name] {
+				continue
+			}
+			if len(known)+len(open) >= maxFound {
+				break
+			}
+			asked[name] = true
+			vals, err := keyIn(p, cols, key)
+			if err != nil {
+				continue // no row can have it
+			}
+			o := store.ScanOptions{Locking: true, Firm: true, Limit: 1}
+			if open = append(open, search{name, c.x.tx.Scan(p, ix, p.ScanRange(ix, vals, nil, nil), o)}); len(open) == parentsAtOnce {
+				if err := finish(); err != nil {
+					return err
+				}
+			}
+		}
+		if err := finish(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyIn converts a key to the types of the columns of another table, which can differ in
+// details such as the length.
+func keyIn(t *store.Table, cols []int, key []store.Value) (vals []store.Value, err error) {
+	vals = make([]store.Value, len(key))
+	for i, v := range key {
+		if vals[i], err = assign(t.Columns[cols[i]], v, 1); err != nil {
+			return nil, err
+		}
+	}
+	return vals, nil
+}
+
 // withKey returns up to limit rows (0: all) with the values key in cols.
 func (x *execution) withKey(t *store.Table, cols []int, key []store.Value, limit int) (out []store.Row, err error) {
-	vals := make([]store.Value, len(key))
-	for i, v := range key { // the types can differ in details such as the length
-		if vals[i], err = assign(t.Columns[cols[i]], v, 1); err != nil {
-			return nil, nil // no row can have it
-		}
+	vals, err := keyIn(t, cols, key)
+	if err != nil {
+		return nil, nil // no row can have it
 	}
 	ix, found := t.Leading(cols)
 	o := store.ScanOptions{Locking: true, Firm: true, Limit: limit}

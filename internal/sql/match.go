@@ -274,7 +274,7 @@ func (s *scope) cast(x *ast.FuncCastExpr) (*expr, error) {
 		if !accepted(t.GetCharset()) {
 			return nil, unsupported("the character set " + t.GetCharset())
 		}
-		return recollated(asText(out), s.session.text), nil
+		return recollated(inCharset(out, constant(store.StringValue(t.GetCharset()))), s.session.text), nil
 	case pmysql.TypeDuration:
 		if c.Type = store.TimeType; c.Scale > 6 {
 			return nil, mysql.NewError(mysql.ER_TOO_BIG_PRECISION, "Too-big precision "+itoa(c.Scale)+" specified for 'CAST'. Maximum is 6.")

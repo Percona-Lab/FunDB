@@ -19,6 +19,8 @@ type member struct {
 }
 
 func (p *planner) unionBlock(x *ast.SetOprStmt, outer *scope) (*block, error) {
+	deferred := p.deferJoin
+	p.deferJoin = false
 	forget, err := p.with(x.With, outer)
 	if err != nil {
 		return nil, err
@@ -47,19 +49,21 @@ func (p *planner) unionBlock(x *ast.SetOprStmt, outer *scope) (*block, error) {
 			if x.OrderBy != nil {
 				own.OrderBy = x.OrderBy
 			}
+			p.deferJoin = deferred
 			return p.selectBlock(&own, outer)
 		}
 	}
-	members, err := p.members(x.SelectList, outer)
+	members, err := p.members(x.SelectList, outer, deferred)
 	if err != nil {
 		return nil, err
 	}
-	return p.combined(members, x.OrderBy, x.Limit)
+	return p.combined(members, x.OrderBy, x.Limit, deferred)
 }
 
 // combined plans several queries as a SELECT of all rows from a computed
-// source, so that ORDER BY and LIMIT work as usual.
-func (p *planner) combined(members []member, order *ast.OrderByClause, limit *ast.Limit) (*block, error) {
+// source, so that ORDER BY and LIMIT work as usual. With deferred set, the members still wait
+// for conditions, and so does the result.
+func (p *planner) combined(members []member, order *ast.OrderByClause, limit *ast.Limit, deferred bool) (*block, error) {
 	if len(members) == 1 && order == nil && limit == nil {
 		return members[0].block, nil
 	}
@@ -116,7 +120,22 @@ func (p *planner) combined(members []member, order *ast.OrderByClause, limit *as
 		return nil, err
 	}
 	b.calc = members[0].calc
-	b.sources[0].parts = members
+	src := b.sources[0]
+	src.parts = members
+	b.pending = func(more []*cond) {
+		for _, m := range members {
+			// What is true for a row of the result is true for the rows of the members that
+			// it comes from, or that decide whether it is there.
+			if pending := m.pending; pending != nil {
+				m.pending = nil
+				pending(m.translated(0, more, src.cols))
+			}
+		}
+		b.join(nil, true)
+	}
+	if !deferred {
+		b.plan()
+	}
 	for i, o := range b.out {
 		o.generated = members[0].out[i].generated
 	}
@@ -212,7 +231,7 @@ func distinctRows(x *execution, rows []store.Row, seen map[string]bool) (out []s
 	return out, nil
 }
 
-// computed is a SELECT of all rows from a computed source.
+// computed is a SELECT of all rows from a computed source. It still has to be planned.
 func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]store.Row, error), order *ast.OrderByClause, limit *ast.Limit) (*block, error) {
 	src := &source{cols: cols, used: make([]bool, len(cols)), compute: rows}
 	b := &block{sources: []*source{src}, order: []int{0}}
@@ -234,7 +253,7 @@ func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]s
 	if err := s.limits(limit); err != nil {
 		return nil, err
 	}
-	b.join(nil, true)
+	b.pending = func([]*cond) { b.join(nil, true) }
 	for _, o := range b.out {
 		o.field = typeField(o.name, o.typ)
 	}
@@ -242,12 +261,14 @@ func (p *planner) computed(cols []sourceColumn, rows func(*execution, *env) ([]s
 }
 
 // members plans the SELECTs of a list. INTERSECT binds stronger than the others.
-func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, error) {
+// With deferred set, they wait for more conditions.
+func (p *planner) members(list *ast.SetOprSelectList, outer *scope, deferred bool) ([]member, error) {
 	var out []member
 	for i, n := range list.Selects {
 		var op *ast.SetOprType
 		var b *block
 		var err error
+		p.deferJoin = deferred
 		switch x := n.(type) {
 		case *ast.SelectStmt:
 			op = x.AfterSetOperator
@@ -273,7 +294,7 @@ func (p *planner) members(list *ast.SetOprSelectList, outer *scope) ([]member, e
 		}
 		if len(out) > 0 && (m.op == ast.Intersect || m.op == ast.IntersectAll) {
 			last := &out[len(out)-1]
-			if last.block, err = p.combined([]member{{last.block, ast.UnionAll}, m}, nil, nil); err != nil {
+			if last.block, err = p.combined([]member{{last.block, ast.UnionAll}, m}, nil, nil, deferred); err != nil {
 				return nil, err
 			}
 			continue
@@ -345,10 +366,14 @@ func (p *planner) valuesBlock(x *ast.SelectStmt, outer *scope) (*block, error) {
 		}
 		return rows, nil
 	}, x.OrderBy, x.Limit)
-	if err == nil && s.block.correlated {
+	if err != nil {
+		return nil, err
+	}
+	if s.block.correlated {
 		b.inherit(s.block)
 	}
-	return b, err
+	b.plan()
+	return b, nil
 }
 
 func parseOne(text string) (ast.Node, error) {

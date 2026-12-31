@@ -135,6 +135,8 @@ type expr struct {
 	node ast.ExprNode
 	// late tells that it must not be evaluated while planning.
 	late bool
+	// sides are the two operands of a comparison with =, as they are compared.
+	sides *[2]*expr
 }
 
 // perRow is set in expr.deps if the expression contains a subquery that has to
@@ -818,10 +820,14 @@ func compares(op opcode.Op, l, r *expr) *expr {
 			return boolean(c == 0), err
 		})
 	}
-	return predicate([]*expr{l, r}, false, func(a []store.Value) (store.Value, error) {
+	e := predicate([]*expr{l, r}, false, func(a []store.Value) (store.Value, error) {
 		c, err := compare(a[0], a[1])
 		return boolean(holds(op, c)), err
 	})
+	if op == opcode.EQ {
+		e.sides = &[2]*expr{l, r}
+	}
+	return e
 }
 
 // betweenTimes converts texts of x BETWEEN y AND z if one of them is a date but
@@ -1350,8 +1356,25 @@ func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 		any.deps |= tests[i].deps
 		any.notNull = any.notNull && tests[i].notNull
 	}
+	left0, fast, rest := byWeight(tests)
 	any.eval = func(e *env) (store.Value, error) {
-		null := false
+		null, tests := false, tests
+		if fast != nil {
+			v, err := left0.eval(e)
+			switch {
+			case err != nil:
+				return v, err
+			case v.IsNull():
+				return store.Value{}, nil
+			}
+			if class, ok := listClass(v); ok && class == fast.class {
+				var space [64]byte
+				if fast.has[string(appendWeight(space[:0], v, false))] {
+					return boolean(!negate), nil
+				}
+				tests = rest
+			}
+		}
 		for _, t := range tests {
 			v, err := t.eval(e)
 			switch {
@@ -1369,6 +1392,59 @@ func inExpr(left []*expr, list [][]*expr, negate bool) (*expr, error) {
 		return boolean(negate), nil
 	}
 	return any, nil
+}
+
+// valueList has the constants of an IN list by their weights, so that a value does not
+// have to be compared with each of them.
+type valueList struct {
+	class valueClass
+	has   map[string]bool
+}
+
+// valueClass is what two values have in common that are equal exactly if their weights are.
+type valueClass struct {
+	kind store.Kind
+	coll store.Collation
+}
+
+func listClass(v store.Value) (valueClass, bool) {
+	switch v.K {
+	case store.Int, store.Uint:
+		return valueClass{kind: store.Int}, true
+	case store.String:
+		return valueClass{v.K, v.Collation()}, true
+	case store.Bytes:
+		return valueClass{kind: v.K}, true
+	}
+	return valueClass{}, false
+}
+
+// fewListed is up to how many values it is as fast to compare with each.
+const fewListed = 8
+
+// byWeight returns the left side of the tests of an IN, the constants of a longer list that
+// can be looked up, and the tests that remain. Without such constants, the list is nil.
+func byWeight(tests []*expr) (left *expr, list *valueList, rest []*expr) {
+	if len(tests) <= fewListed {
+		return nil, nil, tests
+	}
+	for _, t := range tests {
+		if t.sides == nil || t.sides[1].known == nil || left != nil && t.sides[0] != left {
+			rest = append(rest, t)
+			continue
+		}
+		v := *t.sides[1].known
+		class, ok := listClass(v)
+		if !ok || list != nil && class != list.class {
+			rest = append(rest, t)
+			continue
+		}
+		if list == nil {
+			left, list = t.sides[0], &valueList{class: class, has: make(map[string]bool, len(tests))}
+		}
+		list.has[string(appendWeight(nil, v, false))] = true
+	}
+	return left, list, rest
 }
 
 // unwrapped makes IN ((SELECT ...)) the same as IN (SELECT ...).

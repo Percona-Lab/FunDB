@@ -707,7 +707,6 @@ func (p *planner) query(n ast.Node, outer *scope) (*block, error) {
 	case *ast.SelectStmt:
 		return p.selectBlock(x, outer)
 	case *ast.SetOprStmt:
-		p.deferJoin = false
 		return p.unionBlock(x, outer)
 	}
 	return nil, unsupported("this kind of query")

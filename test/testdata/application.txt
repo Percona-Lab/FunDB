@@ -1,0 +1,377 @@
+> CREATE TABLE a (id INT PRIMARY KEY, name VARCHAR(20), n INT, at DATE, km DECIMAL(6,1), KEY (n), KEY (km), KEY (at, n))
+> INSERT INTO a WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<900) SELECT i, concat('n',i), if(i%10=0,NULL,i%100), if(i%300=0,NULL,'2026-01-01'+interval i day), i/3 FROM s
+> CREATE TABLE b LIKE a
+> INSERT INTO b SELECT id+500, name, n, at, km FROM a
+> CREATE TABLE d (id INT PRIMARY KEY, day DATE NOT NULL, UNIQUE (day))
+> CREATE TABLE y (day_id INT, k INT, at INT, PRIMARY KEY (day_id, k))
+> INSERT INTO d VALUES (1,'2026-01-01'),(2,'2026-01-02')
+> INSERT INTO y VALUES (1,1,30),(1,2,10),(1,3,20),(2,1,5),(2,2,3)
+> SELECT y.at FROM d JOIN y ON d.id=y.day_id WHERE d.id=1 ORDER BY d.day, y.at
+  at
+  "10"
+  "20"
+  "30"
+> SELECT d.id, y.at FROM d JOIN y ON d.id=y.day_id ORDER BY d.id, d.day, y.at
+  id | at
+  "1" | "10"
+  "1" | "20"
+  "1" | "30"
+  "2" | "3"
+  "2" | "5"
+> SELECT d.id, y.at FROM d JOIN y ON d.id=y.day_id ORDER BY d.day DESC, y.at DESC
+  id | at
+  "2" | "5"
+  "2" | "3"
+  "1" | "30"
+  "1" | "20"
+  "1" | "10"
+> SELECT d.id, y.at FROM d JOIN y ON d.id=y.day_id ORDER BY d.id DESC, d.day, y.at LIMIT 3
+  id | at
+  "2" | "3"
+  "2" | "5"
+  "1" | "10"
+> SELECT CONVERT('Zürich€漢😀' USING ascii) AS a, CONVERT('Zürich€漢😀' USING latin1) AS b, CONVERT('Zürich€漢😀' USING utf8mb3) AS c, CONVERT('Zürich€漢😀' USING utf8mb4) AS d, CONVERT('Žß漢' USING gbk) AS e, CONVERT(NULL USING ascii) AS g
+  a | b | c | d | e | g
+  "Z?rich???" | "Zürich€??" | "Zürich€漢?" | "Zürich€漢😀" | "??漢" | NULL
+> SELECT CONVERT('a' USING binary) = 'A', length(CONVERT('é' USING binary)), CAST('é漢' AS CHAR)
+  CONVERT('a' USING binary) = 'A' | length(CONVERT('é' USING binary)) | CAST('é漢' AS CHAR)
+  "0" | "2" | "é漢"
+> SELECT id FROM a WHERE id < 3 AND name <> CONVERT(concat(name, 'é') USING ascii) ORDER BY id
+  id
+  "1"
+  "2"
+> CREATE TABLE one (id INT PRIMARY KEY, v VARCHAR(10), n INT, KEY (n))
+> REPLACE INTO one VALUES (1,'a',1),(2,'b',2)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> REPLACE INTO one VALUES (1,'a',1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> REPLACE INTO one VALUES (1,'a',1),(2,'c',2),(3,'d',3)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "4"
+> REPLACE INTO one VALUES (1,'A',1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> CREATE TABLE two (id INT PRIMARY KEY, v INT, UNIQUE (v))
+> REPLACE INTO two VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> REPLACE INTO two VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> CREATE TABLE nokey (v INT NOT NULL, w INT, UNIQUE (v))
+> REPLACE INTO nokey VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> REPLACE INTO nokey VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> REPLACE INTO nokey VALUES (1,2)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> SELECT * FROM nokey
+  v | w
+  "1" | "2"
+> CREATE TABLE parent (id INT PRIMARY KEY, v INT)
+> CREATE TABLE child (id INT PRIMARY KEY, p INT, q INT, UNIQUE (q), FOREIGN KEY (p) REFERENCES parent (id))
+> REPLACE INTO parent VALUES (1,1),(2,2),(3,3)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "3"
+> REPLACE INTO parent VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> CREATE TABLE seen (what VARCHAR(20))
+> CREATE TABLE watched (id INT PRIMARY KEY, v INT)
+> CREATE TRIGGER watched_ai AFTER INSERT ON watched FOR EACH ROW INSERT INTO seen VALUES ('insert')
+> REPLACE INTO watched VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> REPLACE INTO watched VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "1"
+> SELECT count(*) FROM seen
+  count(*)
+  "2"
+> CREATE TRIGGER watched_bd BEFORE DELETE ON watched FOR EACH ROW INSERT INTO seen VALUES ('delete')
+> REPLACE INTO watched VALUES (1,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "2"
+> SELECT count(*) FROM seen
+  count(*)
+  "4"
+> INSERT IGNORE INTO child VALUES (1,99,1)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "0"
+> INSERT IGNORE INTO child VALUES (1,1,1),(2,99,2),(3,NULL,3),(4,2,1),(5,3,5)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "3"
+> SELECT * FROM child ORDER BY id
+  id | p | q
+  "1" | "1" | "1"
+  "3" | NULL | "3"
+  "5" | "3" | "5"
+> INSERT INTO child VALUES (10,1,10),(11,98,11),(12,1,10)
+error 1452
+> INSERT INTO child VALUES (10,1,10),(12,1,10),(11,98,11)
+error 1062
+> INSERT INTO child VALUES (1,1,20),(11,98,11)
+error 1062
+> SELECT count(*) FROM child
+  count(*)
+  "3"
+> INSERT INTO child VALUES (1,2,1),(6,1,6),(7,2,7) ON DUPLICATE KEY UPDATE p=VALUES(p)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "4"
+> INSERT INTO child VALUES (1,2,1),(6,3,6) ON DUPLICATE KEY UPDATE p=VALUES(p)+97
+error 1452
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "-1"
+> REPLACE INTO child VALUES (1,2,1),(6,3,7),(8,1,8)
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "6"
+> REPLACE INTO child VALUES (9,2,9),(8,97,8)
+error 1452
+> SELECT ROW_COUNT()
+  ROW_COUNT()
+  "-1"
+> SELECT * FROM child ORDER BY id
+  id | p | q
+  "1" | "2" | "1"
+  "3" | NULL | "3"
+  "5" | "3" | "5"
+  "6" | "3" | "7"
+  "8" | "1" | "8"
+> INSERT INTO child SELECT id, id%3+1, id FROM a WHERE id > 100
+> INSERT INTO child SELECT id+1000, id%4, id+1000 FROM a WHERE id > 100
+error 1452
+> SELECT count(*), sum(p) FROM child
+  count(*) | sum(p)
+  "805" | "1609"
+> CREATE TABLE tree (id INT PRIMARY KEY, up INT, FOREIGN KEY (up) REFERENCES tree (id) ON DELETE CASCADE)
+> INSERT INTO tree VALUES (1,NULL),(2,1),(3,2),(4,4)
+> INSERT INTO tree VALUES (6,5),(5,1)
+error 1452
+> SELECT * FROM tree ORDER BY id
+  id | up
+  "1" | NULL
+  "2" | "1"
+  "3" | "2"
+  "4" | "4"
+> CREATE VIEW v AS SELECT 'a' AS kind, id, name, n, at, km FROM a UNION ALL SELECT 'b', id, name, n, at, km FROM b
+> CREATE VIEW w AS SELECT id, n FROM a UNION SELECT id, n FROM b
+> CREATE VIEW x AS SELECT id, n FROM a EXCEPT SELECT id, n FROM b
+> CREATE VIEW i AS SELECT id, n FROM a UNION ALL (SELECT id, n FROM a INTERSECT SELECT id-500, n FROM b)
+> CREATE VIEW g AS SELECT n, count(*) c FROM a GROUP BY n UNION ALL SELECT id, max(n) FROM b GROUP BY id UNION ALL SELECT count(*), 5 FROM a
+> SELECT * FROM v WHERE id=600 ORDER BY kind
+  kind | id | name | n | at | km
+  "a" | "600" | "n600" | NULL | NULL | "200.0"
+  "b" | "600" | "n100" | NULL | "2026-04-11" | "33.3"
+> SELECT * FROM v WHERE id=600 AND kind='B'
+  kind | id | name | n | at | km
+  "b" | "600" | "n100" | NULL | "2026-04-11" | "33.3"
+> SELECT * FROM v WHERE id IN (3,501,502) AND kind='A' ORDER BY id
+  kind | id | name | n | at | km
+  "a" | "3" | "n3" | "3" | "2026-01-04" | "1.0"
+  "a" | "501" | "n501" | "1" | "2027-05-17" | "167.0"
+  "a" | "502" | "n502" | "2" | "2027-05-18" | "167.3"
+> SELECT * FROM v WHERE id=600 AND kind='c'
+  kind | id | name | n | at | km
+> SELECT count(*), sum(id) FROM v WHERE n IS NULL
+  count(*) | sum(id)
+  "180" | "126900"
+> SELECT count(*), sum(id) FROM v WHERE at <=> '2026-02-02'
+  count(*) | sum(id)
+  "2" | "564"
+> SELECT count(*), sum(id) FROM v WHERE at IS NULL AND n IS NULL
+  count(*) | sum(id)
+  "6" | "5100"
+> SELECT * FROM w WHERE id=600
+  id | n
+  "600" | NULL
+> SELECT count(*) FROM w WHERE n IS NULL
+  count(*)
+  "140"
+> SELECT count(*), sum(id) FROM x WHERE n=5
+  count(*) | sum(id)
+  "5" | "1025"
+> SELECT count(*), sum(id) FROM i WHERE id BETWEEN 100 AND 120
+  count(*) | sum(id)
+  "42" | "4620"
+> SELECT * FROM g WHERE n=900 ORDER BY c
+  n | c
+  "900" | NULL
+  "900" | "5"
+> SELECT * FROM g WHERE n=5 ORDER BY c
+  n | c
+  "5" | "9"
+> SELECT count(*) FROM g WHERE n IS NULL
+  count(*)
+  "1"
+> SELECT count(*) FROM a LEFT JOIN v ON v.id=a.id AND v.kind='b' AND v.n IS NULL WHERE a.id > 890
+  count(*)
+  "10"
+> SELECT count(*) FROM a JOIN v ON v.id=a.id WHERE a.id=600
+  count(*)
+  "2"
+> SELECT * FROM (SELECT id, n FROM a UNION ALL SELECT id, n FROM b ORDER BY id LIMIT 5) q WHERE id > 3 ORDER BY id
+  id | n
+  "4" | "4"
+  "5" | "5"
+> SELECT * FROM ((SELECT id FROM a ORDER BY id LIMIT 3) UNION ALL SELECT id FROM b) q WHERE id IN (3,4,501) ORDER BY id
+  id
+  "3"
+  "501"
+> SELECT * FROM (SELECT 1 AS t, id FROM a UNION ALL SELECT '2', id FROM b) q WHERE t='2' AND id=700
+  t | id
+  "2" | "700"
+> SELECT * FROM (SELECT 1 AS t, id FROM a UNION ALL SELECT 2.5, id FROM b) q WHERE t=2.5 AND id=700
+  t | id
+  "2.5" | "700"
+> SELECT * FROM (SELECT NULL AS t, id FROM a UNION ALL SELECT 2, id FROM b) q WHERE t IS NULL AND id=700
+  t | id
+  NULL | "700"
+> SELECT count(*) FROM (SELECT name AS t FROM a UNION ALL SELECT id FROM b) q WHERE t='0600'
+  count(*)
+  "0"
+> SELECT count(*) FROM (SELECT id AS t FROM a UNION ALL SELECT km FROM b) q WHERE t=20
+  count(*)
+  "2"
+> SELECT q.id FROM (WITH c AS (SELECT id FROM a) SELECT id FROM c UNION ALL SELECT id FROM b) q WHERE q.id=600
+  id
+  "600"
+  "600"
+> CREATE TABLE e1 (id INT PRIMARY KEY, e ENUM('x','y'), s SET('p','q'), yr YEAR, f FLOAT, t VARCHAR(9) COLLATE utf8mb4_bin, KEY (e), KEY (yr), KEY (f), KEY (t))
+> CREATE TABLE e2 (id INT PRIMARY KEY, e ENUM('y','x'), s SET('q','p'), yr YEAR, f FLOAT, t VARCHAR(9) COLLATE utf8mb4_bin)
+> INSERT INTO e1 VALUES (1,'x','p',2020,0.1,'a'),(2,'y','p,q',2021,0.2,'A')
+> INSERT INTO e2 VALUES (3,'x','p',2020,0.1,'a'),(4,'y','q',2021,0.2,'A')
+> CREATE VIEW es AS SELECT * FROM e1 UNION ALL SELECT * FROM e2
+> SELECT id FROM es WHERE e='x' ORDER BY id
+  id
+  "1"
+  "3"
+> SELECT id FROM es WHERE s='p,q' ORDER BY id
+  id
+  "2"
+> SELECT id FROM es WHERE yr=2020 ORDER BY id
+  id
+  "1"
+  "3"
+> SELECT id FROM es WHERE yr=20 ORDER BY id
+  id
+  "1"
+  "3"
+> SELECT id FROM es WHERE f=0.1 ORDER BY id
+  id
+> SELECT id FROM es WHERE f>0.15 ORDER BY id
+  id
+  "2"
+  "4"
+> SELECT id FROM es WHERE t='a' ORDER BY id
+  id
+  "1"
+  "3"
+> SELECT id FROM (SELECT id, yr FROM e1 UNION ALL SELECT id, id FROM e2) q WHERE yr=20 ORDER BY id
+  id
+> SELECT id FROM (SELECT id, t FROM e1 UNION ALL SELECT id, 'b' FROM e2) q WHERE t='B' ORDER BY id
+  id
+> SELECT count(*), sum(id) FROM a WHERE n IS NULL
+  count(*) | sum(id)
+  "90" | "40950"
+> SELECT count(*), sum(id) FROM a WHERE n IS NULL AND at > '2027-01-01'
+  count(*) | sum(id)
+  "52" | "32790"
+> SELECT count(*), sum(id) FROM a WHERE at IS NULL AND n < 50
+  count(*) | sum(id)
+  "0" | NULL
+> SELECT count(*), sum(id) FROM a WHERE n <=> 7
+  count(*) | sum(id)
+  "9" | "3663"
+> SELECT count(*), sum(id) FROM a WHERE n <=> NULL
+  count(*) | sum(id)
+  "90" | "40950"
+> SELECT count(*), sum(id) FROM a WHERE n <=> '7'
+  count(*) | sum(id)
+  "9" | "3663"
+> SELECT id, n FROM a WHERE n IS NULL ORDER BY id LIMIT 3
+  id | n
+  "10" | NULL
+  "20" | NULL
+  "30" | NULL
+> SELECT id, at, n FROM a WHERE at IS NULL ORDER BY n, id DESC
+  id | at | n
+  "900" | NULL | NULL
+  "600" | NULL | NULL
+  "300" | NULL | NULL
+> SELECT count(*) FROM a JOIN child ON child.id=a.id AND a.n IS NULL
+  count(*)
+  "80"
+> UPDATE a SET n=1000 WHERE n IS NULL AND id < 50
+> DELETE FROM a WHERE n IS NULL AND id < 100
+> SELECT count(*) FROM a WHERE n IS NULL
+  count(*)
+  "81"
+> SELECT count(*), sum(id) FROM a WHERE km >= 1e1 AND km < 2.5e1
+  count(*) | sum(id)
+  "42" | "2160"
+> SELECT count(*), sum(id) FROM a WHERE km > 1.01e1 AND km <= 2.03e1
+  count(*) | sum(id)
+  "29" | "1316"
+> SELECT count(*), sum(id) FROM a WHERE km BETWEEN 1.03e1 AND 1.03e1
+  count(*) | sum(id)
+  "1" | "31"
+> SELECT count(*), sum(id) FROM a WHERE km = 1e1
+  count(*) | sum(id)
+  "1" | "30"
+> SELECT count(*), sum(id) FROM a WHERE km < -1e1
+  count(*) | sum(id)
+  "0" | NULL
+> SELECT count(*), sum(id) FROM a WHERE km > 1e300
+  count(*) | sum(id)
+  "0" | NULL
+> SELECT count(*) FROM a WHERE id IN (1,2,3,4,5,6,7,8,9,NULL,11)
+  count(*)
+  "10"
+> SELECT count(*) FROM a WHERE id NOT IN (1,2,3,4,5,6,7,8,9,10,11)
+  count(*)
+  "884"
+> SELECT count(*) FROM a WHERE id NOT IN (1,2,3,4,5,6,7,8,9,NULL,11)
+  count(*)
+  "0"
+> SELECT count(*) FROM a WHERE name IN ('N1','n2 ','n3','N4','n5','n6','n7','n8','n9','n11')
+  count(*)
+  "9"
+> SELECT count(*) FROM a WHERE name IN ('n1','n2','n3','n4','n5','n6','n7','n8','n9',11)
+  count(*)
+  "9"
+> SELECT count(*) FROM a WHERE n+0 IN (1,2,3,4,5,6,7,8.0,9,'10',11)
+  count(*)
+  "90"
+> SELECT count(*) FROM a WHERE n IN (-1,18446744073709551615,3,4,5,6,7,8,9,10,11)
+  count(*)
+  "72"
+> SELECT count(*) FROM a WHERE at IN ('2026-01-05','2026-1-6',20260107,'2026-01-08','2026-01-09','2026-01-10','2026-01-11','2026-01-12','2026-01-13')
+  count(*)
+  "9"
+> SELECT 5 IN (1,2,3,4,5,6,7,8,9), NULL IN (1,2,3,4,5,6,7,8,9), 'A' IN ('b','a','c','d','e','f','g','h','i'), _binary'A' IN ('b','a','c','d','e','f','g','h','i')
+  5 IN (1,2,3,4,5,6,7,8,9) | NULL IN (1,2,3,4,5,6,7,8,9) | 'A' IN ('b','a','c','d','e','f','g','h','i') | _binary'A' IN ('b','a','c','d','e','f','g','h','i')
+  "1" | NULL | "1" | "0"
