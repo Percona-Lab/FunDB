@@ -365,6 +365,10 @@ func (s *Space) lineBox(list []Point) Box {
 // locate returns where p is in relation to the shape. A point of a collection that is on one
 // of its lines or polygons does not count.
 func (sh *Shape) locate(p Point) place {
+	if sh.Empty || !sh.Overlap(sh.Box, Box{p.X, p.Y, p.X, p.Y}) {
+		return outside
+	}
+	sh.init()
 	at := sh.locateLarge(p)
 	if at == outside && slices.ContainsFunc(sh.dots, func(d Point) bool { return same(d, p) }) {
 		return inside
