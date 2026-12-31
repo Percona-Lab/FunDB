@@ -56,6 +56,8 @@ cp packaging/licenses/* "$STAGE/doc-foundationdb/licenses/"
 mkdir "$STAGE/doc/licenses/foundationdb" # libfdb_c is in the package fundb
 cp -r "$STAGE/doc-foundationdb/"{LICENSE,ACKNOWLEDGEMENTS,licenses} "$STAGE/doc/licenses/foundationdb/"
 cp "$(go env GOROOT)/LICENSE" "$STAGE/doc/licenses/go.txt"
+cp internal/js/wasm/LICENSE.quickjs "$STAGE/doc/licenses/quickjs.txt"
+cp internal/geo/srs/NOTICE "$STAGE/doc/licenses/srs.txt"
 CGO_CFLAGS=-I$FDB_DIST/include go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/... | sort -u |
   while read -r module dir; do
     [ "$module" != github.com/apple/foundationdb/bindings/go ] || continue # has that of FoundationDB, see above
