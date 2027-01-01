@@ -1,0 +1,10 @@
+CREATE TABLE n (id INT PRIMARY KEY); INSERT INTO n VALUES (1), (2), (3), (4);
+CREATE TABLE t3 (id INT PRIMARY KEY, k INT, v VARCHAR(10), g BIGINT AS (k*2), UNIQUE KEY (k), KEY (g), KEY ((LOWER(v)))) SELECT x.id+4*y.id+16*z.id+64*u.id AS id, 1000-x.id-4*y.id-16*z.id-64*u.id AS k, 'x' AS v FROM n x, n y, n z, n u;
+UPDATE t3 SET v='A' WHERE id=130; UPDATE t3 SET v='b' WHERE id=129;
+SELECT id,k,g FROM t3 WHERE id in (129,130);
+SELECT id FROM t3 WHERE g IN (1740, 1742);
+SELECT id FROM t3 WHERE g IN (1740, 1742);
+SELECT id FROM t3 WHERE k*2 IN (1740, 1742);
+SELECT id FROM t3 WHERE k IN (870, 871);
+SELECT id FROM t3 WHERE LOWER(v) IN ('a', 'b');
+SELECT id FROM t3 WHERE k+0 IN (870, 871);

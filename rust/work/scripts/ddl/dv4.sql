@@ -1,0 +1,14 @@
+create table t (a int primary key, b varchar(20), n int); create table u (a int primary key, c int);
+insert into t values (1,'x',1),(2,'y',2),(3,null,3); insert into u values (1,1),(2,2);
+create view v1 as select a,n from t; create view c as select count(*) c from t;
+update t x, t y set x.n=1, y.n=2 where x.a=y.a; select * from t;
+update t x join t y on x.a=y.a set x.n=5, y.b='p'; select * from t;
+update v1 x, v1 y set x.n=11, y.n=12 where x.a=y.a; select * from t;
+create view dj as select t.a, x.a b from t join (select a from t) x on t.a=x.a; update dj set a=5 where a=3; select * from t; update dj set b=5; delete from dj;
+create view cu as select t.a from t, c; update cu set a=7 where a=5; delete from cu; select * from t;
+create view ts as select a, t.n from t where n between 1 and 50 with check option; prepare p from 'insert into ts values (?,?)'; set @a=30,@b=60; execute p using @a,@b; set @b=40; execute p using @a,@b; prepare q from 'update ts set n=? where a=?'; set @b=51; execute q using @b,@a; set @b=50; execute q using @b,@a; select * from t;
+create view two as select t.a, t.n, v1.n as m from t join v1 on t.a=v1.a; update two set n=1 where a=30; update two set m=2 where a=30; update two set m=2, n=3 where a=30; insert into two (a,n) values (40,1); insert into two (m) values (40); select * from t;
+begin; update v1 set n=99; select * from ts; select * from v1 order by a; rollback; select * from v1 order by a;
+explain update v1 set n=1 where a=1; explain delete from v1 where a=1; explain insert into v1 values (1,1);
+create table g (a int primary key, b int as (a+1) stored, c timestamp default current_timestamp on update current_timestamp, d int default (5), check (a<100)); create view gv as select a as x, b as y, c, d from g where d < 10 with check option;
+insert into gv (x) values (1); insert into gv (x,y) values (2,2); insert into gv (x,y) values (2,default); insert into gv (x,d) values (200,1); insert into gv (x,d) values (20,11); update gv set y=3; update gv set x=5 where x=1; update gv set d=x+6; select a,b,d from g; select x,y,d from gv;

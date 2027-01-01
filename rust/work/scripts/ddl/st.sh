@@ -1,0 +1,3 @@
+#!/bin/bash
+# st.sh SEED COUNT KINDS [SHOW]: generated statements on my server and my97
+ssh -F ~/fundb-pg-ops/ssh_config rustb1 ". /root/env.sh; cd /root/w/ddl/rust/reference/statements; gofmt -l .; go vet . ; go build -o /root/w/ddl-st . && P=\$(cat /root/secret/ref) && /root/w/ddl-st -seed $1 -count $2 -kinds '$3' -show ${4:-12} 'fundb=root@tcp(127.0.0.1:15110)/' \"my97=root:\$P@tcp(127.0.0.1:3397)/?allowCleartextPasswords=true&tls=skip-verify\" 2>&1" | grep -v 'n DECIMAL(12,3), v VARCHAR' | sed 's/(id INT PRIMARY KEY, ti.*/(@/; s/^.ts TIMESTAMP NULL.*COLLATE utf8mb4_bin,/  /' | cut -c1-1500

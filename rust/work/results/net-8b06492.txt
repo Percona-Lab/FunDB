@@ -1,0 +1,264 @@
+ok TestChangeUser 4s 
+ok TestAccounts 4s 
+FAIL TestPrivileges 4s     account_test.go:32: CREATE PROCEDURE p() SELECT b FROM t: Error 1235 (42000): This version of FunDB doesn't yet support this statement (ProcedureInfo)
+FAIL TestAddressProtocols 4s     address_test.go:60: CREATE TABLE t (id INT NOT NULL, u UUID NOT NULL DEFAULT UUID_v7(), a INET6 DEFAULT '::1', b INET4 DEFAULT '10.0.0.1', PRIMARY KEY (u), UNIQUE KEY (id), KEY (a, b), KEY (b)): E
+FAIL TestAddressFiles 4s     address_test.go:89: CREATE TABLE t (id INT NOT NULL, u UUID NOT NULL DEFAULT UUID_v7(), a INET6 DEFAULT '::1', b INET4 DEFAULT '10.0.0.1', PRIMARY KEY (u), UNIQUE KEY (id), KEY (a, b), KEY (b)): E
+FAIL TestAddressDefinitions 4s     address_test.go:38: CREATE TABLE t (id INT NOT NULL, u UUID NOT NULL DEFAULT UUID_v7(), a INET6 DEFAULT '::1', b INET4 DEFAULT '10.0.0.1', PRIMARY KEY (u), UNIQUE KEY (id), KEY (a, b), KEY (b)): E
+FAIL TestAddressOrder 4s     address_test.go:110: CREATE TABLE t (u UUID PRIMARY KEY, n INT): Error 1064 (42000): You have an error in your SQL syntax; [parser:1149]You have an error in your SQL syntax; check the manual that 
+skip TestAddressSource 4s     address_test.go:128: MARIADB_DSN is not set
+skip TestJoinsAgainstMySQL 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestAddressesInMySQL 4s     address_test.go:169: REPLICA_DSN names no MySQL servers to use as replicas
+FAIL TestAgents 4s     agents_test.go:55: CREATE FUNCTION sneaky() RETURNS INT MODIFIES SQL DATA BEGIN INSERT INTO bare VALUES (1); RETURN 1; END: Error 1235 (42000): This version of FunDB doesn't yet support CREATE FUN
+FAIL TestSmallTableReadOnce 4s     ahead_test.go:136: EXPLAIN ANALYZE SELECT t.id FROM trip t JOIN person p ON p.id=t.person_id WHERE t.n+length(p.name)>100000 ORDER BY t.id LIMIT 1 Error 1235 (42000): This version of FunDB doesn't
+FAIL TestSearchReadOnce 3s     ahead_test.go:278: INSERT INTO doc WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<900) SELECT i, IF(i%3=0, 'green apple', 'yellow lemon') FROM s: Error 1235 (42000): This vers
+FAIL TestNoLateChange 4s     ahead_test.go:162: EXPLAIN ANALYZE SELECT count(t.name) FROM house h JOIN town t ON t.id=h.town_id WHERE h.id<=50 Error 1235 (42000): This version of FunDB doesn't yet support this statement (Expl
+FAIL TestManyBegin 4s     ahead_test.go:219: XA START 'many3-0': Error 1235 (42000): This version of FunDB doesn't yet support XA
+ok TestReadsThatStop 4s 
+FAIL TestBranches 4s     branch_test.go:35: CREATE FUNCTION d.twice(x INT) RETURNS INT DETERMINISTIC RETURN 2 * x: Error 1235 (42000): This version of FunDB doesn't yet support CREATE FUNCTION
+FAIL TestBranchesLikeCopies 4s     branch_test.go:415: seed 1798838313962974733
+FAIL TestTenantBranch 4s     branch_test.go:665: CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT 23947 COMPATIBILITY 'mariadb': Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+skip TestClient 4s     client_test.go:19: looks inside the server
+ok TestCompatibility 4s 
+FAIL TestSnapshotLimit 5s     branch_test.go:629: CREATE SNAPSHOT small MAX_HISTORY 10M: Error 1235 (42000): This version of FunDB doesn't yet support CREATE SNAPSHOT
+FAIL TestSnapshotsUnderLoad 7s     branch_test.go:581: CREATE SNAPSHOT s0: Error 1235 (42000): This version of FunDB doesn't yet support CREATE SNAPSHOT
+FAIL TestCompressedDefinitions 4s     compress_test.go:37: DROP COMPRESSION_DICTIONARY IF EXISTS d1: Error 1235 (42000): This version of FunDB doesn't yet support DROP COMPRESSION_DICTIONARY
+ok TestMariaDBAccounts 4s 
+FAIL TestCompressedValues 4s     compress_test.go:197: CREATE COMPRESSION_DICTIONARY `TestCompressedValues_d` ('{"id":"customer","status":"active"}'): Error 1235 (42000): This version of FunDB doesn't yet support CREATE COMPRESSI
+FAIL TestCompressOnline 4s     compress_test.go:275: CREATE COMPRESSION_DICTIONARY `TestCompressOnline_d` ('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'): Error 1235 (420
+FAIL TestCompressedBranch 4s     compress_test.go:336: CREATE COMPRESSION_DICTIONARY words ('one two three four five six'): Error 1235 (42000): This version of FunDB doesn't yet support CREATE COMPRESSION_DICTIONARY
+skip TestCompressedReplica 4s     compress_test.go:397: PERCONA_DSN is not set
+FAIL TestCompressedInMariaDB 4s     compress_test.go:363: CREATE TABLE t (id INT PRIMARY KEY, a TEXT COMPRESSED, b VARCHAR(100) COMPRESSED CHARACTER SET utf8mb4 NOT NULL DEFAULT 'x', c TEXT COMPRESSED=zlib, z BLOB COMPRESSED=zstd): 
+skip TestReplicaOfMariaDB 4s     compress_test.go:435: MARIADB_DSN is not set
+FAIL TestMemoryOfCompressed 4s     compress_test.go:492: CREATE TABLE tZLIB (id INT PRIMARY KEY, n INT, a LONGTEXT COLUMN_FORMAT COMPRESSED USING ZLIB, KEY (n)): Error 1064 (42000): You have an error in your SQL syntax; check the m
+FAIL TestLongResults 14s     compat_test.go:46: SELECT EXPORT_SET(5, REPEAT('a', 10000000), 'b'): 20000125 bytes
+skip TestCopyMySQL 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestCopyMySQLGTID 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestCopyMariaDB 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestCopyRedefined 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestCopyLostServer 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+ok TestCountSnapshot 4s 
+FAIL TestCompressedLarge 10s     compress_test.go:565: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+ok TestCounts 7s 
+FAIL TestSeveralResults 5s     deliver_test.go:320: Error 1146 (42S02): Table 'TestSeveralResults.nothing' doesn't exist
+FAIL TestDefaultDump 4s     dump_test.go:22: CREATE DEFINER=`root`@`localhost` TRIGGER g BEFORE INSERT ON a FOR EACH ROW SET NEW.name = UPPER(NEW.name): Error 1235 (42000): This version of FunDB doesn't yet support CREATE TR
+skip TestEngineAgainstMySQL 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+ok TestEngine 4s 
+FAIL TestBulkLoad 4s     engine_test.go:346: SET fundb_bulk_load = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_bulk_load
+FAIL TestEventsOnce 5s     events_test.go:54: CREATE EVENT r0 ON SCHEDULE EVERY 1 SECOND STARTS '2027-01-01 21:19:16' ENDS '2027-01-01 21:19:16' + INTERVAL 5 SECOND ON COMPLETION PRESERVE DO INSERT INTO log (n, at) VALUES (
+FAIL TestEventServerDies 4s     events_test.go:110: CREATE EVENT often ON SCHEDULE EVERY 1 SECOND DO INSERT INTO log (n) VALUES ('often'): Error 1235 (42000): This version of FunDB doesn't yet support CREATE EVENT
+FAIL TestEventClocks 4s     events_test.go:89: CREATE EVENT e0 ON SCHEDULE EVERY 1 SECOND STARTS '2027-01-01 21:19:10' ENDS '2027-01-01 21:19:10' + INTERVAL 8 SECOND ON COMPLETION PRESERVE DO INSERT INTO log (n, server) VALU
+skip TestEventClocksInside 3s     events_test.go:141: looks inside the server
+skip TestEventServerDiesInside 4s     events_test.go:194: looks inside the server
+FAIL TestEventServerStops 4s     events_test.go:266: CREATE EVENT late ON SCHEDULE AT NOW() DO BEGIN DO SLEEP(3); INSERT INTO log (n) VALUES ('late'); END: Error 1235 (42000): This version of FunDB doesn't yet support CREATE EVEN
+FAIL TestEventExecution 4s     events_test.go:298: CREATE DEFINER=u@localhost EVENT who ON SCHEDULE AT NOW() DO INSERT INTO log (n,v) VALUES ('who', USER()||' '||CURRENT_USER()||' '||DATABASE()||' '||@@sql_mode||' '||@@time_zon
+ok TestResultsInParts 23s 
+FAIL TestEventLimits 4s     events_test.go:360: CREATE DEFINER=u@localhost EVENT e0 ON SCHEDULE AT '2027-01-01 21:19:15' ON COMPLETION PRESERVE DO BEGIN DO SLEEP(1.5); INSERT INTO log (n) VALUES ('x'); END: Error 1235 (42000
+FAIL TestResultEnds 24s     deliver_test.go:204: CREATE FUNCTION counted(i INT) RETURNS INT BEGIN IF i % 6000 = 0 THEN UPDATE calls SET n = n + 1; END IF; RETURN i; END: Error 1235 (42000): This version of FunDB doesn't yet 
+FAIL TestEventPrivileges 4s     events_test.go:380: CREATE EVENT e ON SCHEDULE AT '2036-01-01' DO SELECT 1: Error 1235 (42000): This version of FunDB doesn't yet support CREATE EVENT
+ok TestResultsWithoutLong 25s 
+FAIL TestTenantEvents 4s     events_test.go:410: CREATE TENANT small USER 'small' IDENTIFIED BY 'pw': Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+skip TestReplicaOfEvents 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestExplainTree 4s     explain_test.go:165: EXPLAIN SELECT * FROM c: Error 1235 (42000): This version of FunDB doesn't yet support this statement (Explain)
+FAIL TestSourceOfEvents 4s     events_test.go:529: SET GLOBAL fundb_binlog=COPY: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+FAIL TestExplainWrites 3s     explain_test.go:266: EXPLAIN ANALYZE UPDATE t SET a=9: Error 1235 (42000): This version of FunDB doesn't yet support this statement (Explain)
+FAIL TestExplainAnalyze 6s     explain_test.go:227: SELECT id FROM big WHERE b=3: Error 1235 (42000): This version of FunDB doesn't yet support this statement (Explain)
+FAIL TestExplainMariaDB 4s     explain_test.go:298: ANALYZE SELECT * FROM t WHERE a=3: Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syn
+FAIL TestExplainConnection 3s     explain_test.go:353: CREATE PROCEDURE p(n INT) BEGIN DO 1; SELECT COUNT(*) FROM t WHERE a=n AND SLEEP(2)=0; END: Error 1235 (42000): This version of FunDB doesn't yet support CREATE PROCEDURE
+FAIL TestExplainOwn 3s     explain_test.go:414: CREATE TABLE v (id INT PRIMARY KEY, txt TEXT, e VECTOR(3) NOT NULL, FULLTEXT KEY txt (txt), VECTOR KEY e (e)): Error 1064 (42000): You have an error in your SQL syntax; check 
+FAIL TestExplainSpatial 3s     explain_test.go:444: CREATE TABLE s (id INT PRIMARY KEY, p POINT NOT NULL SRID 0, SPATIAL KEY places (p)): Error 1235 (42000): This version of FunDB doesn't yet support this kind of index
+FAIL TestExplainFunctions 4s     explain_test.go:484: CREATE FUNCTION xf1() RETURNS INT DETERMINISTIC RETURN 2: Error 1235 (42000): This version of FunDB doesn't yet support CREATE FUNCTION
+FAIL TestFewerThanNearest 4s     explain_test.go:497: CREATE TABLE few (id INT PRIMARY KEY, kind INT, p POINT NOT NULL SRID 0, SPATIAL KEY p (p)): Error 1235 (42000): This version of FunDB doesn't yet support this kind of index
+FAIL TestExportFiles 4s     export_test.go:60: SELECT * FROM t INTO OUTFILE 'TestExportFiles-text=false-all' : Error 1235 (42000): This version of FunDB doesn't yet support SELECT ... INTO OUTFILE
+skip TestExportAgainstMySQL 4s     exportmysql_test.go:83: set MYSQL_DSN to compare with MySQL
+FAIL TestExportFormats 4s     export_test.go:134: LOAD DATA INFILE 'big.in' INTO TABLE big COMMIT EVERY AUTO: Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQL server ver
+FAIL TestExportGeometry 3s     export_test.go:192: INSERT INTO places VALUES (1,ST_GeomFromText('POINT(52 13)',4326),POINT(1,2)),(2,NULL,ST_GeomFromText('POINT(3 4)',3857)),(3,ST_GeomFromText('LINESTRING(1 2,3 4)',4326),NULL): 
+FAIL TestExportStorage 4s     export_test.go:228: LOAD DATA INFILE 'big.in' INTO TABLE big COMMIT EVERY AUTO: Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQL server ver
+FAIL TestExportPrivileges 4s     export_test.go:356: CREATE OR REPLACE SERVER guarded FOREIGN DATA WRAPPER s3 OPTIONS (HOST 'http://127.0.0.1:44015', DATABASE 'b/guarded', USER 'FAKEKEY', PASSWORD 'fake/Secret+Key', REGION 'eu-te
+FAIL TestExportSecrets 4s     export_test.go:410: CREATE SERVER hidden FOREIGN DATA WRAPPER s3 OPTIONS (HOST 'http://127.0.0.1:1', USER 'KEY', PASSWORD 'VERY-secret-8472', SESSION_TOKEN 'VERY-secret-8472') Error 1235 (42000): 
+FAIL TestExportKill 4s     export_test.go:316: CREATE OR REPLACE SERVER killed FOREIGN DATA WRAPPER s3 OPTIONS (HOST 'http://127.0.0.1:36741', DATABASE 'b/killed', USER 'FAKEKEY', PASSWORD 'fake/Secret+Key', REGION 'eu-test
+FAIL TestProbe 4s     external_test.go:592: /keys: there are no keys of "history"
+FAIL TestExportTenants 4s     export_test.go:453: CREATE TENANT exporter ADMIN 'ann' IDENTIFIED BY 'one' PORT 26541: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestFastLoad 3s     fastload_test.go:72: CREATE TABLE slow (id INT PRIMARY KEY, k INT, name VARCHAR(40), words TEXT, d DOUBLE, p POINT NOT NULL SRID 0, SPATIAL INDEX (p)): Error 1235 (42000): This version of FunDB do
+FAIL TestFastLoadLocal 3s     load_test.go:50: SET GLOBAL local_infile = ON: Error 1235 (42000): This version of FunDB doesn't yet support changing the variable local_infile
+FAIL TestFastLoadFails 3s     fastload_test.go:125: LOAD DATA INFILE 'f' INTO TABLE t: got Error 1235 (42000): This version of FunDB doesn't yet support this statement (LoadData), want error 1062
+FAIL TestFastDump 3s     fastload_test.go:263: /*!40000 ALTER TABLE `t` DISABLE KEYS */: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+FAIL TestTablesAsked 4s     frameworks_test.go:56: TABLES WHERE table_schema=database() AND (table_name='alpha' OR table_rows=2 AND table_name='Beta'): ["[{alpha true} { false} { false}]"], want ["[{alpha true} { false} { fa
+FAIL TestLargeInserts 5s     fastload_test.go:210: Error 1197 (HY000): The transaction is larger than the 10 MB that FoundationDB allows; split it up
+FAIL TestKillLoad 4s     load_test.go:50: SET GLOBAL local_infile = ON: Error 1235 (42000): This version of FunDB doesn't yet support changing the variable local_infile
+ok TestSetOption 4s 
+ok TestStatusFlags 3s 
+ok TestParameterTypes 3s 
+FAIL TestIndexOnEmpty 3s     frameworks_test.go:336: ALTER TABLE t ADD INDEX a (a): Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+ok TestEnumDefault 4s 
+ok TestTemporalParameters 4s 
+FAIL TestLockReadOnly 4s     frameworks_test.go:483: CREATE TEMPORARY TABLE tt (id INT) :  ERROR 1235 (42000): This version of FunDB doesn't yet support temporary tables
+ok TestPlacesFromMariaDB 4s 
+FAIL TestPlacesToReplicas 4s     gisreplica_test.go:110: SET GLOBAL fundb_binlog=COPY: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+FAIL TestSpatialIndex 4s     gis_test.go:226: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, g GEOMETRY NOT NULL REF_SYSTEM_ID=4326, SPATIAL KEY places (g), KEY (c)): Error 1064 (42000): You have an error in your SQL syn
+FAIL TestSpatialJoin 4s     gis_test.go:369: CREATE TABLE a (id INT PRIMARY KEY, c INT NOT NULL, g GEOMETRY NOT NULL REF_SYSTEM_ID=4326, SPATIAL KEY places (g)): Error 1064 (42000): You have an error in your SQL syntax; chec
+FAIL TestSpatialBuild 4s     gis_test.go:446: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, g GEOMETRY NOT NULL REF_SYSTEM_ID=4326): Error 1064 (42000): You have an error in your SQL syntax; check the manual that corres
+FAIL TestSpatialSystemRights 3s     gis_test.go:525: CREATE SPATIAL REFERENCE SYSTEM 990001 NAME 'of the test' DEFINITION 'GEOGCS["x",DATUM["d",SPHEROID["s",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199
+FAIL TestSpatialRoutines 4s     gis_test.go:537: CREATE TABLE a (id INT PRIMARY KEY, p POINT NOT NULL, g GEOMETRY, SPATIAL KEY (p)): Error 1235 (42000): This version of FunDB doesn't yet support this kind of index
+FAIL TestGTIDFunctions 4s     gtid_test.go:18: GTID_SUBSET(3e11fa47-71ca-11e1-9e33-c80aa9429562:23) = "", Error 1235 (42000): This version of FunDB doesn't yet support the function gtid_subset(); want "1"
+skip TestIncludeAgainstMySQL 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestIncludeDefinitions 3s     include_test.go:157: CREATE TABLE t (id VARCHAR(20) PRIMARY KEY, a VARCHAR(20), b INT, `c``d` VARCHAR(20), e TEXT, g INT AS (b+1), KEY a (a) INCLUDE (b, `c``d`) COMMENT 'x', UNIQUE KEY b (b) /*F! 
+FAIL TestIncludeElsewhere 4s     include_test.go:218: CREATE TABLE p (id INT, a VARCHAR(20), b INT, PRIMARY KEY (id), KEY a (a) INCLUDE (b)) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (1000), PARTITION p1 VALUES LESS 
+ok TestCRUD 4s 
+ok TestTypes 3s 
+ok TestAutoIncrement 4s 
+ok TestTransactions 4s 
+ok TestUniqueIndex 3s 
+ok TestSession 4s 
+ok TestCounter 4s 
+ok TestCreateIndexUnderLoad 4s 
+ok TestUnsupported 3s 
+ok TestAuthentication 3s 
+ok TestOwnWrites 5s 
+FAIL TestLargeValues 4s     integration_test.go:552: ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 4 FIRST: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+FAIL TestTemporaryTableIsPrivate 4s     integration_test.go:581: CREATE TEMPORARY TABLE x (id INT AUTO_INCREMENT PRIMARY KEY, v INT, KEY v (v)): Error 1235 (42000): This version of FunDB doesn't yet support temporary tables
+FAIL TestDDLAndTransactions 4s     integration_test.go:664: ALTER TABLE b ADD COLUMN w INT: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+ok TestRecursionPerRow 5s 
+FAIL TestReadOnlyOnce 4s     integration_test.go:734: INSERT INTO t VALUES (1): got <nil>, want error 1792
+skip TestSnapshotIsolation 4s     isolation_test.go:308: MARIADB_DSN is not set
+ok TestUniqueIndexUnderLoad 9s 
+FAIL TestScriptAccounts 4s     javascript_test.go:32: CREATE FUNCTION f() RETURNS INT LANGUAGE JS AS $$ return $$: got Error 1235 (42000): This version of FunDB doesn't yet support CREATE FUNCTION, want error 1227
+FAIL TestScriptStopped 3s     javascript_test.go:85: CREATE FUNCTION spin(n INT) RETURNS INT LANGUAGE JS AS $$ if (n < 0) return n; try { for (;;); } catch (e) { return 1 } finally { return 2 } $$: Error 1235 (42000): This ver
+FAIL TestScriptMemory 4s     javascript_test.go:149: CREATE FUNCTION m.eat(mb INT) RETURNS INT LANGUAGE JS AS $$ const l = []; for (let i = 0; i < mb; i++) l.push(new Uint8Array(1 << 20).fill(1)); return l.length $$: Error 12
+FAIL TestScriptSessions 3s     javascript_test.go:245: CREATE FUNCTION n() RETURNS INT LANGUAGE JS AS $$ globalThis.i = (globalThis.i || 0) + 1; console.log(i); return i $$: Error 1235 (42000): This version of FunDB doesn't yet
+FAIL TestScriptTransactions 4s     javascript_test.go:323: CREATE PROCEDURE move(a INT, b INT, n INT) LANGUAGE JAVASCRIPT AS $$
+FAIL TestScriptWorkers 5s     javascript_test.go:207: CREATE FUNCTION f(a INT) RETURNS INT DETERMINISTIC LANGUAGE JS AS $$ return a === null ? null : a * 3 + 1 $$: Error 1235 (42000): This version of FunDB doesn't yet support 
+FAIL TestScriptBranch 4s     javascript_test.go:423: CREATE LIBRARY d.l LANGUAGE JAVASCRIPT AS $$ export const n = 1 $$: Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQ
+FAIL TestScriptBinlog 4s     javascript_test.go:446: SET GLOBAL fundb_binlog = COPY: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+skip TestScriptsToMySQL 4s     javascript_test.go:476: REPLICA_DSN names no MySQL servers to use as replicas
+FAIL TestScriptDump 4s     javascript_test.go:535: CREATE LIBRARY l COMMENT 'it''s' LANGUAGE JAVASCRIPT AS $$ /* a */ export const twice = n => 2 * n $$: Error 1064 (42000): You have an error in your SQL syntax; check the m
+skip TestScriptsFromPercona 3s     javascript_test.go:578: set PERCONA_DSN to a Percona Server with the component js_lang
+FAIL TestHugeScan 11s     largescan_test.go:15: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeStatements 10s     large_test.go:157: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeTransactions 10s     large_test.go:199: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeLimits 10s     large_test.go:272: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeBinlog 4s     large_test.go:397: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+ok TestAnomalies 30s 
+FAIL TestHugeForeignKeys 10s     large_test.go:321: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeCrash 10s     large_test.go:349: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestHugeSearch 11s     large_test.go:521: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestLoadData 3s     load_test.go:78: INTO TABLE t: Error 1235 (42000): This version of FunDB doesn't yet support this statement (LoadData)
+FAIL TestLoadDataRights 4s     load_test.go:135: LOAD DATA INFILE 'f' INTO TABLE t: got Error 1235 (42000): This version of FunDB doesn't yet support this statement (LoadData), want error 1142
+FAIL TestHugeStatus 10s     large_test.go:622: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestLoadInParts 3s     load_test.go:50: SET GLOBAL local_infile = ON: Error 1235 (42000): This version of FunDB doesn't yet support changing the variable local_infile
+FAIL TestHugeLoad 10s     large_test.go:636: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+ok TestFractions 4s 
+FAIL TestUnknownInsertColumn 3s     load_test.go:253: CREATE TEMPORARY TABLE same (a INT): Error 1235 (42000): This version of FunDB doesn't yet support temporary tables
+ok TestIgnoreInOneStatement 3s 
+skip TestLocksAgainstMySQL 4s     lock_test.go:348: MYSQL_DSN is not set
+ok TestDeadlock 4s 
+ok TestJobQueue 4s 
+ok TestTransfers 7s 
+FAIL TestLongReads 10s     long_test.go:186: CREATE TABLE a (id INT PRIMARY KEY, k INT NOT NULL, amount INT NOT NULL, note VARCHAR(100), body TEXT, p POINT NOT NULL SRID 0, SPATIAL KEY (p), KEY (k), UNIQUE KEY (note), FULLT
+FAIL TestLongStatements 10s     long_test.go:235: CREATE TABLE a (id INT PRIMARY KEY, k INT NOT NULL, amount INT NOT NULL, note VARCHAR(100), body TEXT, p POINT NOT NULL SRID 0, SPATIAL KEY (p), KEY (k), UNIQUE KEY (note), FULLT
+FAIL TestLongDefinitions 11s     long_test.go:345: CREATE TEMPORARY TABLE own (id INT PRIMARY KEY, v INT): Error 1235 (42000): This version of FunDB doesn't yet support temporary tables
+FAIL TestMemoryOfQueries 4s     memoryqueries_test.go:24: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestMemory 4s     memory_test.go:96: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+skip TestMessages 3s     message_test.go:19: MYSQL_DSN is not set
+ok TestMetrics 4s 
+ok TestLongConflicts 16s 
+ok TestQueries 4s 
+skip TestAgainstMySQL 4s     mysql_test.go:93: set MYSQL_DSN to compare with MySQL
+FAIL TestOnlineAlterFails 4s     online_test.go:210: ALTER TABLE f DROP PRIMARY KEY, ADD PRIMARY KEY (u): got Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable), want error 1062
+FAIL TestOnlineAlter 5s     online_test.go:161: ALTER TABLE b MODIFY n VARCHAR(20): Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+skip TestLostServerInside 4s     online_test.go:324: looks inside the server
+FAIL TestAlterCounters 4s     online_test.go:393: ALTER TABLE k MODIFY id INT AUTO_INCREMENT: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+FAIL TestAlterAutoIncrement 4s     online_test.go:422: ALTER TABLE a AUTO_INCREMENT = 100: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+FAIL TestAlterFunctionalIndex 4s     online_test.go:436: ALTER TABLE fx DROP INDEX one: Error 1235 (42000): This version of FunDB doesn't yet support this statement (AlterTable)
+FAIL TestLostServer 11s     online_test.go:273: the server never stops in the middle
+ok TestNameLocks 17s 
+FAIL TestPackagesOfSeveralServers 4s     oracle_test.go:43: SET sql_mode = ORACLE: Error 1235 (42000): This version of FunDB doesn't yet support the SQL mode ORACLE
+FAIL TestPackageAfterConflict 4s     oracle_test.go:62: SET sql_mode = ORACLE: Error 1235 (42000): This version of FunDB doesn't yet support the SQL mode ORACLE
+FAIL TestPackageRights 4s     oracle_test.go:87: SET sql_mode = ORACLE: Error 1235 (42000): This version of FunDB doesn't yet support the SQL mode ORACLE
+FAIL TestProgramMemory 4s     oracle_test.go:136: Error 1235 (42000): This version of FunDB doesn't yet support the SQL mode ORACLE
+skip TestOracleSource 4s     versioning_test.go:23: MARIADB_DSN is not set
+FAIL TestPackagesInBranches 4s     oracle_test.go:157: CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT 24900 COMPATIBILITY 'mariadb': Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+skip TestOracleInMySQL 4s     oracle_test.go:198: REPLICA_DSN names no MySQL servers to use as replicas
+skip TestMovedWhileRead 3s     over_test.go:17: looks inside the server
+FAIL TestExchangeUnderLoad 4s     partitiononline_test.go:170: CREATE TABLE p (id INT, k INT, v INT, PRIMARY KEY (id, k), KEY (v), CONSTRAINT c1 CHECK (v < 1000000)) PARTITION BY LIST (k) (PARTITION p0 VALUES IN (0), PARTITION p1 
+FAIL TestPartitionsOnline 4s     partitiononline_test.go:127: ALTER TABLE b PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5000), PARTITION p1 VALUES LESS THAN (10000), PARTITION pm VALUES LESS THAN MAXVALUE): Error 1235
+FAIL TestPartitionsUnderLoad 3s     partitiononline_test.go:234: CREATE TABLE p (id INT AUTO_INCREMENT, k INT, v INT, PRIMARY KEY (id, k), KEY (v)) PARTITION BY RANGE (k) (PARTITION p0 VALUES LESS THAN (1), PARTITION p1 VALUES LESS 
+FAIL TestPartitionsLostServer 4s     partitiononline_test.go:293: CREATE TABLE d.a (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000)) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (6000), PARTITION pm VALUES LESS
+FAIL TestPartitionBranches 4s     partitiononline_test.go:390: CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT 22295: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+skip TestPartitionDump 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestPartitionLoad 4s     load_test.go:50: SET GLOBAL local_infile = ON: Error 1235 (42000): This version of FunDB doesn't yet support changing the variable local_infile
+FAIL TestPartitionsCompressed 3s     partitiononline_test.go:567: CREATE COMPRESSION_DICTIONARY `TestPartitionsCompressed_words` ('partition range list hash key values less than '): Error 1235 (42000): This version of FunDB doesn't y
+skip TestPartitionRights 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestHugePartitions 10s     partitiononline_test.go:440: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+ok TestPartitionsRandom 4s 
+FAIL TestPartitionsWithShapes 4s     partition_test.go:441: CREATE TABLE divided (id INT PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 2: Error 1235 (42000): This version of FunDB doesn't yet support partitions
+skip TestPessimisticAgainstMySQL 4s     peer_test.go:66: MYSQL_DSN is not set
+ok TestOptimistic 4s 
+ok TestPessimisticDeadlock 6s 
+FAIL TestPromoteBranch 4s     promote_test.go:40: CREATE SNAPSHOT x: Error 1235 (42000): This version of FunDB doesn't yet support CREATE SNAPSHOT
+FAIL TestAccountLimits 4s     quota_test.go:18: CREATE TENANT x ADMIN 'a' IDENTIFIED BY 'b' PORT 29300: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestPromoteTwice 4s     promote_test.go:280: CREATE BRANCH dev PORT 25467: Error 1235 (42000): This version of FunDB doesn't yet support CREATE BRANCH
+FAIL TestPromoteUnderLoad 6s     promote_test.go:156: CREATE SNAPSHOT s: Error 1235 (42000): This version of FunDB doesn't yet support CREATE SNAPSHOT
+FAIL TestLongSwitch 58s     long_test.go:442: metrics: map[]
+FAIL TestAccountQuota 4s     quota_test.go:104: CREATE TENANT x ADMIN 'a' IDENTIFIED BY 'b' PORT 24456 REQUEST_UNITS 600 BURST_SECONDS 1: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestQuotaOfQuery 4s     quota_test.go:178: CREATE TENANT x ADMIN 'a' IDENTIFIED BY 'b' PORT 31943: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+ok TestPessimisticTransfers 13s 
+ok TestReplicaOfMySQL 4s 
+FAIL TestReplicationMetrics 4s     replicametrics_test.go:80: nothing is replicated, but there is map[]
+FAIL TestUnixSocket 4s     socket_test.go:71: CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'a' PORT 29825: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+skip TestSourceOfMySQL 4s     source_test.go:121: REPLICA_DSN names no MySQL servers to use as replicas
+ok TestStatements 4s 
+FAIL TestReplicaOfFunDB 4s     source_test.go:370: INSERT INTO types (id) VALUES (0): Error 1235 (42000): This version of FunDB doesn't yet support the type of the column types.c44
+FAIL TestReplaceParent 4s     statements_test.go:172: CREATE TABLE k (p INT, FOREIGN KEY (p) REFERENCES p (id) ON DELETE CASCADE): Error 1235 (42000): This version of FunDB doesn't yet support foreign keys
+FAIL TestStatus 4s     status_test.go:27: CREATE PROCEDURE p() BEGIN INSERT INTO t VALUES (7); COMMIT; END: Error 1235 (42000): This version of FunDB doesn't yet support this statement (ProcedureInfo)
+FAIL TestScripts 13s     script_test.go:200: statement 39: CREATE TABLE child (id INT PRIMARY KEY, p INT, q INT, UNIQUE (q), FOREIGN KEY (p) REFERENCES parent (id))
+FAIL TestScriptsMariaDB 13s     script_test.go:200: statement 39: CREATE TABLE child (id INT PRIMARY KEY, p INT, q INT, UNIQUE (q), FOREIGN KEY (p) REFERENCES parent (id))
+FAIL TestScriptsMySQL80 14s     script_test.go:200: statement 39: CREATE TABLE child (id INT PRIMARY KEY, p INT, q INT, UNIQUE (q), FOREIGN KEY (p) REFERENCES parent (id))
+ok TestLatin1 3s 
+skip TestSubqueriesAgainstMySQL 3s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+ok TestHistories 125s 
+FAIL TestTenants 4s     tenant_test.go:80: CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT 20565: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestTenantLimits 4s     tenant_test.go:256: CREATE TENANT small ADMIN 'a' IDENTIFIED BY 'b' PORT 31610 REQUEST_UNITS 200 BURST_SECONDS 1: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestTenantBurst 4s     tenant_test.go:330: CREATE TENANT burst ADMIN 'a' IDENTIFIED BY 'b' PORT 23568 REQUEST_UNITS 200 BURST_REQUEST_UNITS 1000 BURST_SECONDS 25: Error 1235 (42000): This version of FunDB doesn't yet su
+skip TestTextLikeMySQL 4s     text_test.go:107: set MYSQL_DSN to compare with MySQL
+FAIL TestSingleUserTenants 4s     tenant_test.go:403: CREATE TENANT blog USER 'blog' IDENTIFIED BY 'one' MAX_CONNECTIONS 20: Error 1235 (42000): This version of FunDB doesn't yet support CREATE TENANT
+FAIL TestText 4s     text_test.go:242: INSERT INTO a (title, body, kind) VALUES ('MySQL Tutorial', 'DBMS stands for DataBase ...', 1), ('How To Use MySQL Well', 'After you went through a ...', 1),
+FAIL TestTextLarge 4s     text_test.go:339: INSERT INTO l VALUES (0,'common  word0', 0),(1,'common often  word1', 1),(2,'common often often  word2', 2),(3,'common often often often  word3', 3),(4,'common often often often 
+FAIL TestTextOnline 4s     text_test.go:422: CREATE FULLTEXT INDEX ft ON o (a): Error 1235 (42000): This version of FunDB doesn't yet support this kind of index
+FAIL TestTextConsistent 4s     text_test.go:445: INSERT INTO m VALUES (?, ?): Error 1235 (42000): This version of FunDB doesn't yet support changes of tables with FULLTEXT indexes
+skip TestTextRemembered 4s     text_test.go:499: looks inside the server
+ok TestTLS 3s 
+ok TestTimeLimits 5s 
+FAIL TestVectorSearch 4s     vector_test.go:93: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, VECTOR KEY far (v), VECTOR KEY turned (v) DISTANCE=cosine): Error 1064 (42000): You have an error in y
+FAIL TestVectorPlans 3s     vector_test.go:236: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, KEY (c), VECTOR KEY (v)): Error 1064 (42000): You have an error in your SQL syntax; check the manual 
+FAIL TestFeaturesTogether 4s     together_test.go:13: SET GLOBAL fundb_binlog = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+FAIL TestVectorDDL 3s     vector_test.go:317: INSERT INTO t VALUES (0,0,x'40f713be1289c6be90a899c07e54a540f39655c0ccd4294038744fc02ea5d1bf0c1ea6bdd0458740d9931a3e46c28ac019197f40bbdc924077ca3dc020df34bff99eae3f35b77cc0c7cb
+FAIL TestVectorTakeOver 4s     vector_test.go:379: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, VECTOR KEY (v)): Error 1064 (42000): You have an error in your SQL syntax; check the manual that corr
+FAIL TestVectorValues 3s     vector_test.go:409: INSERT INTO t VALUES (1, TO_VECTOR('[1, 2.5, -3e2]')), (2, NULL), (3, TO_VECTOR('[7]')): Error 1235 (42000): This version of FunDB doesn't yet support the type of the column t.
+FAIL TestVectorOutliers 4s     vector_test.go:434: CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(24) NOT NULL, VECTOR KEY v (v)): Error 1064 (42000): You have an error in your SQL syntax; check the manual that co
+skip TestVersionsAreOwn 4s     versioning_test.go:23: MARIADB_DSN is not set
+skip TestVersionsFromMariaDB 4s     versioning_test.go:23: MARIADB_DSN is not set
+skip TestVersionsInMySQL 4s     versioning_test.go:126: REPLICA_DSN names no MySQL servers to use as replicas
+FAIL TestVersionsOfSeveralServers 4s     versioning_test.go:195: CREATE TABLE d.t (id INT PRIMARY KEY, n INT, u INT UNIQUE, w INT WITHOUT SYSTEM VERSIONING DEFAULT 0, KEY (n)) WITH SYSTEM VERSIONING: Error 1064 (42000): You have an error
+FAIL TestPeriodsTogether 4s     versioning_test.go:266: CREATE TABLE d.p (id INT, s DATE, e DATE, v INT, PERIOD FOR app (s, e), PRIMARY KEY (id, app WITHOUT OVERLAPS)): Error 1064 (42000): You have an error in your SQL syntax; c
+FAIL TestLongHistory 4s     versioning_test.go:441: CREATE TABLE t (id INT PRIMARY KEY, n INT, b VARCHAR(500), KEY (n)) WITH SYSTEM VERSIONING: Error 1064 (42000): You have an error in your SQL syntax; check the manual that 
+FAIL TestVersionsInBranches 4s     versioning_test.go:379: CREATE TABLE d.t (id INT PRIMARY KEY, n INT, KEY (n)) WITH SYSTEM VERSIONING: Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to
+FAIL TestVersionsOnline 5s     versioning_test.go:350: SET system_versioning_alter_history = KEEP: Error 1193 (HY000): Unknown system variable 'system_versioning_alter_history'
+ok TestWideRowsAgainstMySQL 4s 
+skip TestAnyOfAgainstMySQL 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+skip TestNestedConditionsAgainstMySQL 4s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestColumnStorage 3s     ways_test.go:426: CREATE TABLE t (id INT PRIMARY KEY, a VARCHAR(500) NOT NULL STORAGE EXTERNAL COMMENT 'x', b BLOB COLUMN_FORMAT COMPRESSED STORAGE INLINE, d JSON STORAGE DISK, e TEXT STORAGE DEFA
+FAIL TestXADefinitions 4s     xastorage_test.go:152: XA START 'x': Error 1235 (42000): This version of FunDB doesn't yet support XA
+FAIL TestXABranches 4s     xastorage_test.go:227: XA START 'x': Error 1235 (42000): This version of FunDB doesn't yet support XA
+FAIL TestXABinlog 5s     xastorage_test.go:276: SET GLOBAL fundb_binlog = COPY: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+FAIL TestXAHuge 10s     xastorage_test.go:24: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+ok TestXAFromSource 3s 
+FAIL TestXAHugeRollback 10s     xastorage_test.go:88: SET GLOBAL fundb_large_transactions = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_large_transactions
+FAIL TestXAOfParts 4s     xastorage_test.go:415: SET GLOBAL fundb_binlog = ON: Error 1235 (42000): This version of FunDB doesn't yet support the variable fundb_binlog
+FAIL TestXALong 10s     xastorage_test.go:119: XA START 'l': Error 1235 (42000): This version of FunDB doesn't yet support XA
+FAIL TestXALeftAlone 4s     xa_test.go:328: XA START 'one': Error 1235 (42000): This version of FunDB doesn't yet support XA
+FAIL TestXARollsBack 3s     xa_test.go:365: XA START 'x': Error 1235 (42000): This version of FunDB doesn't yet support XA
+ok TestXAAgainstMySQL 7s 
+FAIL TestXAWatched 3s     xawatch_test.go:42: SELECT XID, USER, TABLES, `ROWS`, BYTES > 0, AGE_SECONDS < 60, PREPARED > UTC_TIMESTAMP() - INTERVAL 1 MINUTE FROM information_schema.FUNDB_PREPARED_TRANSACTIONS: Error 1235 (4
+FAIL TestXATransfers 6s     engine_test.go:208: set MYSQL_DSN to compare with MySQL
+FAIL TestXAAmongOthers 15s     xa_test.go:531: Error 1235 (42000): This version of FunDB doesn't yet support XA
+52 passed, 172 failed, 39 skipped

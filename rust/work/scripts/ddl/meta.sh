@@ -1,0 +1,3 @@
+#!/bin/bash
+# meta.sh < SELECT: types and lengths of the columns, MySQL beside the Rust server
+ssh -F ~/fundb-pg-ops/ssh_config rustb1 'cat > /root/w/ddl-m.sql; f() { mysql "$@" -t --column-type-info -uroot -f ddl < /root/w/ddl-m.sql 2>&1 | awk "/^Field /{sub(/^Field *[0-9]*: */,\"\");printf \"%-34s\", \$0} /^Type:/{printf \" %-10s\",\$2} /^Length:/{printf \" %3s\",\$2} /^Flags:/{\$1=\"\";print \" \" \$0} /ERR/"; }; export MYSQL_PWD=$(cat /root/secret/ref); f -h127.0.0.1 -P3397 > /root/w/ddl-ma; unset MYSQL_PWD; f -h127.0.0.1 -P15110 > /root/w/ddl-mb; diff -y -W 200 /root/w/ddl-ma /root/w/ddl-mb'

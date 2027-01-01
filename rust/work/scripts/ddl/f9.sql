@@ -1,0 +1,18 @@
+drop database if exists ddlv; create database ddlv; use ddlv;
+create table p(id int primary key, u int unique, w int unique); create table c(id int primary key, x int, foreign key(x) references p(id)); create table d(id int primary key, x int, foreign key(x) references p(id) on delete cascade);
+insert into p values(1,1,1),(2,2,2),(3,3,3); insert into d values(1,1),(2,2);
+select 1; replace into p values(1,2,1); select row_count(); select * from p; select * from d;
+insert ignore into p values(1,1,1),(2,2,2); update p set u=1 where id=1;  insert ignore into p values(2,2,2); insert ignore into d values(1,1),(2,2); select * from p; select * from d;
+select 2; replace into p values(2,1,2); select row_count(); select * from p; select * from d;
+insert ignore into p values(1,1,1),(2,2,2); update p set u=2 where id=2;  insert ignore into p values(1,1,1); insert ignore into d values(1,1),(2,2); select * from p; select * from d; insert into c values(1,1);
+select 3; replace into p values(1,2,1); select row_count(); select * from p; select * from d;
+insert ignore into p values(2,2,2); insert ignore into d values(1,1),(2,2); update p set u=1 where id=1; insert ignore into p values(2,2,2);  select * from p; select * from d;
+select 4; replace into p values(2,1,2); select row_count(); select * from p; select * from d;
+select 5; replace into p values(7,1,2); select row_count(); select * from p; select * from d;
+create table s(id int primary key, par int, v int, foreign key(par) references s(id) on delete cascade); insert into s values(1,null,0),(2,1,0),(3,2,0);
+select 6; replace into s values(1,null,1); select * from s; replace into s values(1,1,1); select * from s; replace into s values(1,3,1); select * from s;
+create table t(id int primary key, par int, v int unique, foreign key(par) references t(id) on delete cascade); insert into t values(1,null,0),(2,1,1),(3,2,2);
+select 7; replace into t values(4,1,0); select * from t; insert ignore into t values(1,null,0),(2,1,1),(3,2,2); replace into t values(4,null,0); select * from t;
+create table t2(id int primary key, par int, v int unique, foreign key(par) references t2(id) on delete set null); insert into t2 values(1,null,0),(2,1,1),(3,2,2);
+select 8; replace into t2 values(2,1,0); select * from t2; 
+drop database ddlv;

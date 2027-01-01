@@ -1,0 +1,3 @@
+#!/bin/bash
+# gt.sh RUN-REGEX: Go tests on rustb1 against the Rust server, on port 15120
+ssh -F $HOME/fundb-pg-ops/ssh_config rustb1 ". /root/env.sh; cd /root/w/ddl; mkdir -p build third_party; ln -sfn /root/fundb/build/fdb build/fdb; rm -rf third_party/foundationdb; ln -sfn /root/w/ddl-tp third_party/foundationdb; [ -x /root/w/ddl-it.test -a -z \"$BUILD\" ] || GOFLAGS='-buildvcs=false -p=4' go test -vet=off -c -o /root/w/ddl-it.test ./test || exit; cd test; FDB_TEST_PORT=15120 FUNDB_SERVER=/root/w/ddl-target/release/fundb timeout 1200 /root/w/wc.sh /root/w/ddl-it.test -test.v -test.run '$1' > /root/w/ddl-it.out 2>&1; grep -E '^ *--- |^panic' /root/w/ddl-it.out | head -80"

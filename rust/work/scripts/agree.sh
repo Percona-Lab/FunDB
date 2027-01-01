@@ -1,0 +1,1 @@
+ssh -F ~/fundb-pg-ops/ssh_config rustgate '. /root/env.sh; cd /root/w/main; export CARGO_TARGET_DIR=/root/w/check-target CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=1; cargo test --release -p fundb-parser --test agree 2>&1 | grep -E -A3 "not as in Go|left:|test result|panicked" | cut -c1-500 | head -30'

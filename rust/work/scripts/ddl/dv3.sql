@@ -1,0 +1,10 @@
+create table t (a int primary key, b varchar(20), n int);
+insert into t values (1,'x',1),(2,'y',2),(3,null,3);
+create view v as select a, b as bb from t; create view v2 as select a,n from t;
+insert into t values ((select max(a) from t)+1,'a',1); insert into t values ((select max(a) from t x)+1,'a',1); insert into t values ((select max(a) from v)+1,'b',1); insert into v values ((select max(a) from t)+1,'c'); insert into v values ((select max(a) from t x)+1,'c'); insert into v values ((select max(a) from v)+1,'d'); insert into v values ((select max(a) from v x)+1,'d'); insert into v values ((select max(a) from v2)+1,'e');
+select * from t;
+delete from t where a=(select max(a) from v); delete from v where a=(select max(a) from v); delete from v where a=(select max(a) from t); delete from v where a=(select max(a) from v2); delete from v where a=(select max(a) from v x);update v set bb='k' where a=(select max(a) from v x); update v set bb='k' where a=(select max(a) from v2);update v set bb='k' where a=(select max(a) from t x); update t set b='k' where a=(select max(a) from t x);
+insert into v values (2,'dup') as new on duplicate key update bb=new.bb; insert into v values (2,'dup') as new on duplicate key update bb=new.b; insert into v values (2,'dup') as new(x,y) on duplicate key update bb=new.y; insert into v values (3,'dup') as new on duplicate key update bb=new.nosuch;
+select * from t;
+insert into v select a+100, b from t; insert into t select a+200, bb, 1 from v; insert into v select a+1000, bb from v; select * from t;
+insert into v () values (); insert into v2 () values (); create view v3 as select n from t; insert into v3 () values (); 

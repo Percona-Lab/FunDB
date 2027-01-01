@@ -1,0 +1,15 @@
+create table t (a int primary key, b varchar(20), n int); 
+insert into t values (1,'x',1),(2,'y',2),(3,null,3); 
+create view v5 as select a, n from t where a < 10 with check option; 
+create view w as select * from v5; insert into w values (20,1); update w set a=20 where a=1; 
+create view v1 as select a,n from t where a<100; 
+create view w1 as select * from v1 where a>0 with local check option; create view w2 as select * from w1; create view w3 as select * from w2 with cascaded check option; 
+insert into w1 values (200,1); insert into w2 values (-1,1); insert into w3 values (300,1); insert into w3 values (-2,1); 
+create view c as select count(*) c from t; update t set n=(select c from c) where a=1; select * from t; 
+create view dt as select * from (select a from t) x; update dt set a=5; insert into dt values (3); delete from dt; 
+create view dj as select t.a, x.a b from t join (select a from t) x on t.a=x.a; update dj set a=5 where a=3; update dj set b=5; 
+create view cu as select t.a from t, c; update cu set a=7 where a=5; delete from cu; 
+set sql_mode=''; create view nd as select b from t; insert into nd values ('q'); show warnings;  
+select table_name,is_updatable from information_schema.views where table_schema=database() order by 1; 
+update t set n = default(n) where a=1; update v1 set n=default where a=1; update v1 set n=default(n) where a=1; insert into v1 values (70,default); 
+update v1 as x set x.n=5 where x.a=70; update v1 as x set v1.n=5; delete from v1 as x where x.a=70; delete x from v1 as x where x.a=70; 
