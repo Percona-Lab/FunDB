@@ -103,22 +103,19 @@ pub(super) fn copy_left<'a>(
     (width, pairs): (usize, &[Pair]),
     values: &mut [fundb_store::Value<'a>],
 ) -> Result<()> {
-    if width == 0 {
-        return Ok(()); // only the number of rows matters
-    }
     match left {
         None => {
             let Some(left) = held.chunks.first() else {
                 return Ok(());
             };
             let n = left.width();
-            for (row, p) in values.chunks_mut(width).zip(pairs) {
+            for (row, p) in values.chunks_mut(width.max(1)).zip(pairs) {
                 row[..n].copy_from_slice(left.row(p.left));
             }
         }
         Some(left) => {
             let n = left.width();
-            for (row, p) in values.chunks_mut(width).zip(pairs) {
+            for (row, p) in values.chunks_mut(width.max(1)).zip(pairs) {
                 copy_row(&held.arena, left.row(p.left), &mut row[..n])?;
             }
         }
