@@ -7,3 +7,38 @@ crates/collate contains collation weights and letter case tables generated from 
 The encoding of keys in crates/store follows the tuple layer of FoundationDB
 (https://github.com/apple/foundationdb), Copyright Apple Inc. and the FoundationDB project
 authors, Apache License 2.0.
+
+crates/parser: The grammar, its tables and actions, the lexer, the syntax tree, the functions that write statements and the digests follow
+TiDB's parser (https://github.com/pingcap/tidb/tree/master/pkg/parser), Copyright PingCAP, Inc., Apache License 2.0.
+crates/parser/src/{actions,ast,errs,mysql,nodes,restore_nodes,tables,tokens,vals}.rs are generated from its source.
+crates/parser/testdata/tidb.sql has the statements of its tests.
+
+Parts of TiDB's parser come from ql (https://github.com/cznic/ql), under this license:
+
+Copyright (c) 2014 The ql Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the names of the authors nor the names of the
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

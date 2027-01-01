@@ -6,3 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Runs recursive code on a stack that grows.
+stacker = "0.1"
+sha2 = "0.10"
+
+[[bench]]
+name = "speed"
+harness = false
