@@ -463,7 +463,7 @@ impl Planner<'_> {
             match &s.what {
                 What::Table(_) => {}
                 What::Rows(rows) => sizes[i].0 = rows.len() as f64,
-                What::Recent(_) => sizes[i].0 = 1.0,
+                What::Recent(_) | What::Row(_) => sizes[i].0 = 1.0,
                 What::Derived(parts) | What::Recursive(Recursion { parts, .. }) => {
                     let once = s.with.as_ref().is_some_and(|w| w.once);
                     for p in parts {

@@ -2,6 +2,7 @@
 
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
+use fundb_store::catalog::Table as Definition;
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
 use std::cell::Cell;
@@ -118,6 +119,8 @@ pub enum What {
     Recent(usize),
     /// Rows that are known.
     Rows(Vec<Vec<OwnedValue>>),
+    /// The row of a table that the expressions in its definition read.
+    Row(Arc<Definition>),
 }
 
 /// A part of a UNION.
@@ -339,6 +342,14 @@ impl Source {
     pub fn table(&self) -> Option<&Arc<Table>> {
         match &self.what {
             What::Table(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn definition(&self) -> Option<&Definition> {
+        match &self.what {
+            What::Table(t) => Some(&t.def),
+            What::Row(d) => Some(d),
             _ => None,
         }
     }

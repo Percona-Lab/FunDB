@@ -4,8 +4,8 @@ use crate::error::{code, error};
 use crate::front::{Cx, Front};
 use crate::types::Type;
 use crate::value::{
-    self, bits, date_digits, number_in, parse_float, printable, round_decimal, to_decimal,
-    to_number, trim, truth,
+    self, bits, date_digits, in_warning, number_in, parse_float, printable, round_decimal,
+    to_decimal, to_number, trim, truth,
 };
 use fundb_engine::{Error, Result};
 use fundb_store::catalog::{Column, ColumnType};
@@ -57,7 +57,7 @@ fn incorrect(what: &str, c: &Column, v: &Value, row: u64) -> Error {
     } else {
         code::WRONG_FOR_FIELD
     };
-    let text = printable(&text);
+    let text = in_warning(v);
     error(
         code,
         format!(
@@ -198,7 +198,10 @@ fn float<'a>(c: &Column, v: &Value<'a>, row: u64) -> Result<Value<'a>> {
     if v.is_time() {
         f = to_number(v, &Arena::new(1024)).as_float();
     } else if v.is_text() && !(v.kind == Kind::Bytes && v.scale == 1) {
-        f = parse_float(v.s).ok_or_else(|| truncated(c, row))?;
+        f = parse_float(v.s).ok_or_else(|| {
+            let name = c.kind.name().to_uppercase();
+            incorrect(&name, c, v, row)
+        })?;
     }
     if c.length > 0 {
         let unit = 10f64.powi(c.scale as i32); // FLOAT(M,D)
@@ -387,16 +390,15 @@ fn string<'a>(c: &Column, mut s: &'a [u8], row: u64, arena: &'a Arena) -> Result
         }
         return Ok(Value::bytes(s));
     }
-    let Ok(text) = std::str::from_utf8(s) else {
-        return Err(error(
-            code::WRONG_FOR_FIELD,
-            format!(
-                "Incorrect string value: '{}' for column '{}' at row {row}",
-                printable(s),
-                c.name
-            ),
-        ));
-    };
+    let text = std::str::from_utf8(s).map_err(|e| {
+        let wrong = &s[e.valid_up_to()..];
+        let more = if wrong.len() > 6 { "..." } else { "" };
+        let shown = printable(&wrong[..wrong.len().min(6)]);
+        let name = &c.name;
+        let text =
+            format!("Incorrect string value: '{shown}{more}' for column '{name}' at row {row}");
+        error(code::WRONG_FOR_FIELD, text)
+    })?;
     if c.kind == ColumnType::Char {
         s = fundb_collate::trim_spaces(s); // CHAR never returns spaces at the end
     }
@@ -645,6 +647,12 @@ pub fn assign_in<'a>(
             "datetime"
         };
         out = Err(incorrect(kind, c, &v, row));
+    }
+    if c.kind.is_time() && matches!(v.kind, Kind::Decimal | Kind::Float) {
+        let n = v.as_float();
+        if n.abs() < 1e8 && n.fract() != 0.0 {
+            out = Err(incorrect(c.kind.name(), c, &v, row)); // a fraction of a day
+        }
     }
     let e = match out {
         Err(Error::Raised(e)) if adjust => e,

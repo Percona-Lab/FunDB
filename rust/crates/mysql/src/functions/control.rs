@@ -55,7 +55,10 @@ pub const TABLE: &[Entry] = &[
         0,
         0,
         Returns::Session(NAME.always()),
-        |_, _, _| Ok(Value::string(crate::VERSION.as_bytes())),
+        |cx, _, _| {
+            let compat = cx.front::<Front>()?.modes.compat;
+            Ok(Value::string(crate::version(compat).as_bytes()))
+        },
     ),
     entry("found_rows", 0, 0, Returns::Session(NUMBER), |cx, _, _| {
         Ok(Value::int(cx.front::<Front>()?.shared().found_rows as i64))
