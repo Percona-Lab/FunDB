@@ -73,6 +73,7 @@ pub mod text;
 pub mod types;
 pub mod value;
 pub mod variables;
+pub mod views;
 pub mod window;
 mod with;
 pub mod write;

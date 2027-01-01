@@ -11,8 +11,9 @@ use crate::shape::Shape;
 use crate::statistics::Slot;
 use crate::tuple::Pack;
 use crate::value::Value;
-use std::sync::Arc;
+use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 /// A table, or the past rows of a versioned one. It never changes. A table without partitions
 /// has one part.
@@ -36,6 +37,8 @@ pub struct Table {
     /// What the keys of all rows begin with.
     rows: Vec<u8>,
     pub(crate) statistics: Slot,
+    /// What the front end has made of the query of a view.
+    pub parsed: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 /// A part of a table with keys of its own.
@@ -196,6 +199,7 @@ impl Table {
             end: time(RowTime::End),
             rows: crate::key!(ks, "r"),
             statistics: Slot::default(),
+            parsed: OnceLock::new(),
             def,
         })
     }
