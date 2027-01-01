@@ -3,8 +3,9 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
-use crate::query::{Block, Output, Part, Source};
+use crate::query::{Block, Combined, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
+use crate::types::Type;
 use crate::value::trim;
 use fundb_engine::{Raised, Result};
 use fundb_parser::{
@@ -12,7 +13,7 @@ use fundb_parser::{
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
     deep,
 };
-use fundb_store::{Kind, RowLock};
+use fundb_store::{Arena, Kind, RowLock, Value};
 use std::sync::Arc;
 
 impl Binder<'_> {
@@ -49,10 +50,20 @@ impl Binder<'_> {
         let text = format!(
             "{what} is deprecated and will be removed in a future release. Consider using {instead} instead."
         );
-        self.notes.push(Raised {
-            code: 1287,
-            text: text.into(),
-        });
+        self.warn(1287, text);
+    }
+
+    /// Notes that something should be written in another way.
+    pub fn old_word(&mut self, what: &str, instead: &str) {
+        self.warn(
+            1287,
+            format!("'{what}' is deprecated and will be removed in a future release. Please use {instead} instead"),
+        );
+    }
+
+    pub fn warn(&mut self, code: u32, text: impl Into<Box<str>>) {
+        let text = text.into();
+        self.notes.push(Raised { code, text });
     }
 
     /// Makes one query of a UNION, so that it can be sorted, for example.
@@ -145,6 +156,27 @@ impl Binder<'_> {
             let p = self.union_part(s, parts.first())?;
             parts.push(p);
         }
+        // INTERSECT comes before the others.
+        let mut runs: Vec<Vec<Part>> = vec![];
+        for p in parts {
+            match runs.last_mut() {
+                Some(run) if p.how == Combined::Intersect => run.push(p),
+                _ => runs.push(vec![p]),
+            }
+        }
+        if runs.len() > 1 {
+            for run in runs.iter_mut().filter(|r| r.len() > 1) {
+                let (distinct, how) = (run[0].distinct, run[0].how);
+                self.even_types(run);
+                let block = self.whole(std::mem::take(run))?;
+                run.push(Part {
+                    block,
+                    distinct,
+                    how,
+                });
+            }
+        }
+        let mut parts = runs.into_iter().flatten().collect::<Vec<_>>();
         self.even_types(&mut parts);
         Ok(parts)
     }
@@ -176,10 +208,13 @@ impl Binder<'_> {
         let Some(first) = first else {
             return Ok(block.into());
         };
-        let distinct = match how {
-            Some(SetOprType::UnionAll) => false,
-            Some(SetOprType::Union) | None => true,
-            _ => return Err(unsupported("EXCEPT and INTERSECT")),
+        let (how, distinct) = match how {
+            Some(SetOprType::UnionAll) => (Combined::Union, false),
+            Some(SetOprType::Union) | None => (Combined::Union, true),
+            Some(SetOprType::Except) => (Combined::Except, true),
+            Some(SetOprType::ExceptAll) => (Combined::Except, false),
+            Some(SetOprType::Intersect) => (Combined::Intersect, true),
+            Some(SetOprType::IntersectAll) => (Combined::Intersect, false),
         };
         if first.block.out.len() != block.out.len() {
             return Err(error(
@@ -187,7 +222,11 @@ impl Binder<'_> {
                 "The used SELECT statements have a different number of columns",
             ));
         }
-        Ok(Part { block, distinct })
+        Ok(Part {
+            block,
+            distinct,
+            how,
+        })
     }
 
     /// Has all parts of a UNION return the same types.
@@ -198,10 +237,23 @@ impl Binder<'_> {
                 t = t.merge(p.block.out[c].e.t);
             }
             t.truth = false;
+            let fields = || parts.iter().map(|p| &p.block.out[c].e);
+            t.varying = fields().any(|e| e.t.varying || e.column().is_none());
+            let text = matches!(t.kind, Kind::String | Kind::Bytes);
+            let room = |t: &Type| if t.short { 12 } else { t.chars() };
+            let room = fields().map(|e| room(&e.t)).max().unwrap_or(0);
             for p in &mut *parts {
                 let mut e = std::mem::replace(&mut p.block.out[c].e, Expr::null());
                 if e.t.is_year() {
                     e.t.width = None; // as text it has no zeros here
+                }
+                if text && e.t.short && e.t.scale == 0 && room <= TEXT {
+                    let text = Type {
+                        collation: t.collation,
+                        ..Type::of(Kind::String)
+                    };
+                    let most = Expr::info(room as i64);
+                    e = self.build.strict(text, double_text, vec![e, most]);
                 }
                 let mut e = self.build.given(e, t);
                 if t.kind == Kind::Decimal {
@@ -367,8 +419,9 @@ impl Binder<'_> {
             self.scope().loose.clear();
             let e = self.by_item(&o.expr)?;
             let text = self.canonical(&o.expr);
-            let known = !text.is_empty() && group_texts.contains(&text);
-            let e = self.build.sorted(e);
+            // What a number stands for is checked as a field.
+            let known = matches!(bare(&o.expr), Ast::Position(_))
+                || !text.is_empty() && group_texts.contains(&text);
             self.scope().block.order.push((e, o.desc));
             by_order.push(if known {
                 vec![]
@@ -394,6 +447,11 @@ impl Binder<'_> {
                 inner,
             )?;
         }
+        let order = std::mem::take(&mut self.scope().block.order);
+        let order = order
+            .into_iter()
+            .map(|(e, desc)| (self.build.sorted(e), desc));
+        self.scope().block.order = order.collect();
         if one_row {
             let b = &mut self.scope().block;
             b.order.clear();
@@ -617,6 +675,28 @@ fn one_select(x: &SetOprStmt) -> Option<SelectStmt> {
         (s.limit, s.with) = (x.limit.clone(), x.with.clone());
         s
     })
+}
+
+/// Longer results of a UNION are TEXT in MySQL.
+const TEXT: u32 = 512;
+
+/// The text of a FLOAT in a UNION with texts: all digits that it has as a DOUBLE, if there is room.
+fn double_text<'a>(
+    _: &mut fundb_engine::Context,
+    arena: &'a Arena,
+    a: &[Value<'a>],
+) -> Result<Value<'a>> {
+    let (f, most) = (a[0].as_float(), a[1].as_int() as usize);
+    let mut text = vec![];
+    for digits in (0..17).rev() {
+        let rounded = format!("{f:.digits$e}").parse().unwrap_or(f);
+        text.clear();
+        Value::float(rounded).write_text(&mut text);
+        if text.len() <= most {
+            break;
+        }
+    }
+    Ok(Value::string(arena.copy(&text)?))
 }
 
 /// The error for ORDER BY or LIMIT before the next query of a UNION.

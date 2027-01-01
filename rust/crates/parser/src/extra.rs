@@ -6,7 +6,6 @@
 //! | `JSON_VALUE(d, p RETURNING ...)` | `JSON_VALUE(d, p, 'RETURNING ...')` |
 //! | `JSON_TABLE(d, p COLUMNS (...)) t` | `LATERAL (SELECT JSON_TABLE(d, 'p COLUMNS (...)')) t` |
 //! | `a IS NOT JSON ARRAY` | `a <> 'JSON ARRAY'` |
-//! | `a SOUNDS LIKE b` | `a = 'SOUNDS' = b` |
 
 use crate::base::Str;
 use crate::lexer::{Lexer, Lit, Token};
@@ -15,6 +14,12 @@ use std::collections::VecDeque;
 
 /// The first character of a text that nobody wrote.
 pub const MARK: char = '\u{1}';
+
+/// What can follow a JSON_TABLE that has no alias. The binder has the error for it.
+const NO_ALIAS: [&str; 14] = [
+    "", ",", ")", ";", "JOIN", "INNER", "LEFT", "RIGHT", "CROSS", "ON", "WHERE", "GROUP", "ORDER",
+    "LIMIT",
+];
 
 /// Terminals that take the place of a part of the text.
 struct Cut {
@@ -58,14 +63,6 @@ impl<'a> Extra<'a> {
                 }
             }
             t::IS => self.is_json(lexer, token.offset),
-            t::IDENTIFIER if word("sounds") => {
-                let (words, end) = words::<1>(lexer);
-                if words[0].eq_ignore_ascii_case(b"LIKE") {
-                    let is = |tok, s: &str| (tok, s.to_string());
-                    let tokens = vec![is(t::EQ, "="), marked(b"SOUNDS"), is(t::EQ, "=")];
-                    self.cut(token.offset, end, tokens);
-                }
-            }
             _ => {}
         }
         match self.cuts.front() {
@@ -120,11 +117,15 @@ impl<'a> Extra<'a> {
         let behind = lexer.at;
         self.cut(at, behind, begin);
         let spec = marked(&lexer.s[comma + 1..end]);
-        self.cut(
-            comma,
-            end + 1,
-            vec![sign(b','), spec, sign(b')'), sign(b')')],
-        );
+        let mut close = vec![sign(b','), spec, sign(b')'), sign(b')')];
+        lexer.at = end + 1;
+        let after = words::<1>(lexer).0[0];
+        lexer.at = behind;
+        let follows = |w: &&str| after.eq_ignore_ascii_case(w.as_bytes());
+        if NO_ALIAS.iter().any(follows) {
+            close.push(word(t::IDENTIFIER, &MARK.to_string()));
+        }
+        self.cut(comma, end + 1, close);
     }
 
     fn is_json(&mut self, lexer: &mut Lexer<'a>, at: usize) {
@@ -252,11 +253,7 @@ mod tests {
             ),
             (
                 "SELECT a IS JSON, a IS NOT JSON ARRAY WITH UNIQUE KEYS b, a IS NULL, a IS NOT TRUE",
-                "SELECT `a`='~JSON', `a`!='~JSON ARRAY WITH UNIQUE KEYS' AS `b`, `a` IS NULL, `a` IS NOT TRUE",
-            ),
-            (
-                "SELECT a SOUNDS LIKE 'b' AND c, sounds FROM t sounds",
-                "SELECT `a`='~SOUNDS'='b' AND `c`, `sounds` FROM `t` AS `sounds`",
+                "SELECT `a`='~JSON',`a`!='~JSON ARRAY WITH UNIQUE KEYS' AS `b`,`a` IS NULL,`a` IS NOT TRUE",
             ),
         ] {
             let s = Parser::new().parse(from.as_bytes()).expect(from);

@@ -24,6 +24,8 @@ pub struct Shared {
     pub found_rows: u64,
     pub row_count: i64,
     pub schema: Option<Arc<str>>,
+    /// Why JSON_SCHEMA_VALID last was false.
+    pub unfit: String,
     pub user: String,
     pub host: String,
     pub id: u64,
@@ -77,7 +79,7 @@ pub struct Front {
     pub settings: Arc<Settings>,
     /// The state of the random numbers of each RAND(n), by the number of its call.
     pub random: Mutex<HashMap<i64, (u32, u32)>>,
-    /// The statement stores what it computes, for which strict mode has rules.
+    /// The statement stores what it computes, for which strict mode has rules, and has no IGNORE.
     pub changing: bool,
     pub shared: Arc<Mutex<Shared>>,
     /// The tables that the statement changes, which functions name by their numbers.

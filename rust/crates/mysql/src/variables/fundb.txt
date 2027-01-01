@@ -59,7 +59,6 @@ all	!	rand_seed2
 all	!	sql_auto_is_null
 all	!	sql_require_primary_key
 all	!	sql_generate_invisible_primary_key
-all	!	sql_safe_updates
 all	!	sql_quote_show_create
 all	!	explicit_defaults_for_timestamp
 all	!	windowing_use_high_precision

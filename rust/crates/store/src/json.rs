@@ -25,7 +25,7 @@ mod text;
 pub use build::{Builder, Mark};
 pub use mysql::write_mysql;
 pub use parse::{Fault, TOO_DEEP, parse};
-pub use path::{Cell, Leg, Path, Step, at, exactly_at, write_path};
+pub use path::{Cell, Leg, Path, Step, at, exactly_at, write_path, write_steps};
 pub use text::{base64, write_quoted};
 
 use crate::arena::Arena;

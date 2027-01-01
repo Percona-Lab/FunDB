@@ -9,7 +9,7 @@ pub const VISIBLE: &str = "\u{1}visible";
 pub const INVISIBLE: &str = "\u{1}invisible";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub enum Kind {
     Word,
     /// A name in quotes.
     Name,
@@ -19,22 +19,22 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Token<'s> {
-    kind: Kind,
-    text: &'s [u8],
-    at: usize,
+pub struct Token<'s> {
+    pub kind: Kind,
+    pub text: &'s [u8],
+    pub at: usize,
 }
 
 impl Token<'_> {
-    fn is(&self, word: &str) -> bool {
+    pub fn is(&self, word: &str) -> bool {
         self.kind == Kind::Word && self.text.eq_ignore_ascii_case(word.as_bytes())
     }
 
-    fn is_one(&self, words: &[&str]) -> bool {
+    pub fn is_one(&self, words: &[&str]) -> bool {
         words.iter().any(|w| self.is(w))
     }
 
-    fn is_sign(&self, c: u8) -> bool {
+    pub fn is_sign(&self, c: u8) -> bool {
         self.kind == Kind::Sign && self.text[0] == c
     }
 }
@@ -62,7 +62,7 @@ fn quoted(s: &[u8], from: usize, escapes: bool) -> usize {
 }
 
 /// The tokens of a text, with what is in comments for certain versions.
-fn tokens(s: &[u8], ansi_quotes: bool, no_escapes: bool) -> Vec<Token<'_>> {
+pub fn tokens(s: &[u8], ansi_quotes: bool, no_escapes: bool) -> Vec<Token<'_>> {
     let mut out = vec![];
     let mut i = 0;
     let end_of = |i: usize, what: &[u8]| {

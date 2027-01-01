@@ -288,7 +288,11 @@ impl Source {
                         && (place(&o.e).is_none_or(|p| fixed.contains(&p)))
                 })
             }
-            What::Row(_) | What::Recursive(_) | What::Recent(_) | What::Rows(_) => false,
+            What::Row(_)
+            | What::Recursive(_)
+            | What::Recent(_)
+            | What::Rows(_)
+            | What::Function(..) => false,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Expressions of the syntax tree become typed ones.
 
-use crate::aggregates::{BitOp, Bits, Joined, Masks, Spread};
+use crate::aggregates::{BitOp, Bits, Gathered, Joined, Masks, Spread};
 use crate::compare::{Place, name_of};
 use crate::error::{error, operand_columns, unsupported};
 use crate::expr::{Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY};
@@ -12,7 +12,7 @@ use crate::value;
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Result};
 use fundb_parser::{
-    self as parser, AggregateFuncExpr, BinaryOperationExpr, CaseExpr, ColumnName,
+    self as parser, AggregateFuncExpr, BinaryOperationExpr, CaseExpr, CastFunctionType, ColumnName,
     CompareSubqueryExpr, Expr as Ast, FuncCallExpr, NodeRef, Op, PatternInExpr, TimeUnitType,
     TrimDirectionType, UnaryOperationExpr, VariableExpr, deep,
 };
@@ -80,6 +80,14 @@ pub fn literal(x: &parser::ValueExpr, text: Collation) -> Result<(OwnedValue, bo
     };
     Ok((v.to_owned(), false))
 }
+
+const ASSIGNED: &str = "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'.";
+
+const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
+    release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) \
+    in the ON DUPLICATE KEY UPDATE clause with alias.col instead";
+
+const OLD_VALUES_INSIDE: &str = "The VALUES function is deprecated and will be removed in a future release. It always returns NULL in this context. If you meant to access a value from the VALUES clause of the INSERT statement, consider using an alias (INSERT INTO ... VALUES (...) AS alias) and reference alias.col instead of VALUES(col) in the ON DUPLICATE KEY UPDATE clause.";
 
 impl Binder<'_> {
     pub fn expr(&mut self, e: &Ast) -> Result<Expr> {
@@ -173,6 +181,9 @@ impl Binder<'_> {
                 Ok(if x.not { self.build.not(e) } else { e })
             }
             Ast::FuncCast(x) => {
+                if x.function_type == CastFunctionType::BinaryOperator {
+                    self.old_word("BINARY expr", "CAST");
+                }
                 let e = self.expr(&x.expr)?;
                 let Some(to) = &x.tp else {
                     return Err(unsupported("this CAST"));
@@ -186,13 +197,7 @@ impl Binder<'_> {
             }
             Ast::Values(x) => self.new_value(&x.column.name),
             Ast::Row(_) => Err(operand_columns(1)),
-            Ast::Default(x) => match &x.name {
-                Some(n) => {
-                    let of = self.column(n)?;
-                    self.default_of(&of)
-                }
-                None => Err(unsupported("DEFAULT at this place")),
-            },
+            Ast::Default(x) => self.default_named(x),
             Ast::WindowFunc(x) => self.window_function(x),
             Ast::PatternRegexp(x) => {
                 let (of, pattern) = (self.expr(&x.expr)?, self.expr(&x.pattern)?);
@@ -278,7 +283,11 @@ impl Binder<'_> {
     fn unary(&mut self, x: &UnaryOperationExpr) -> Result<Expr> {
         let e = self.expr(&x.v)?;
         match x.op {
-            Op::Not | Op::Not2 => Ok(self.build.not(e)),
+            Op::Not => Ok(self.build.not(e)),
+            Op::Not2 => {
+                self.old_word("!", "NOT");
+                Ok(self.build.not(e))
+            }
             Op::Plus => Ok(e),
             Op::Minus => Ok(functions::negated(&mut self.build, e)),
             Op::BitNeg if e.t.kind == Kind::Bytes && e.known().is_none_or(|v| v.scale == 0) => {
@@ -298,6 +307,9 @@ impl Binder<'_> {
     }
 
     fn binary(&mut self, x: &BinaryOperationExpr) -> Result<Expr> {
+        if let Some(kind) = crate::clause::marked(&x.r) {
+            return self.is_json(&x.l, kind, x.op == Op::NE);
+        }
         if let Some(op) = comparison(x.op) {
             let (l, r) = (members(&x.l), members(&x.r));
             if l.len() != r.len() {
@@ -487,6 +499,10 @@ impl Binder<'_> {
                         let [v, when] = sides;
                         b.compare("case..when", (Cmp::Eq, false), v, when, Place::Alone)?
                     }
+                    None if when.t.kind == Kind::Json => {
+                        let n = b.as_number(when, false);
+                        b.condition(n)
+                    }
                     None => b.condition(when),
                 };
                 out.push(Arm {
@@ -518,6 +534,7 @@ impl Binder<'_> {
         }
         let name = name.to_lowercase();
         if let Some(v) = &x.value {
+            self.warn(1287, ASSIGNED);
             let v = self.expr(v)?;
             self.volatile = true;
             return Ok(self.build.set_user_variable(&name, v));
@@ -600,6 +617,9 @@ impl Binder<'_> {
             "dateliteral" | "timestampliteral" | "timeliteral" => {
                 return self.time_literal(name, x);
             }
+            "json_value" if self.build.modes.compat != Compat::MariaDb => {
+                return self.json_value(&x.fn_name.o().as_str(), &x.args);
+            }
             "values" if x.args.len() == 1 => {
                 if let Ast::ColumnName(c) = &x.args[0] {
                     return self.new_value(&c.name);
@@ -629,7 +649,23 @@ impl Binder<'_> {
             "statement_digest_text",
             "uuid_to_bin",
         ];
-        self.build.modes.compat == Compat::MariaDb && NOT_IN_MARIADB.contains(&name)
+        const ONLY_IN_MARIADB: [&str; 11] = [
+            "json_array_intersect",
+            "json_compact",
+            "json_detailed",
+            "json_equals",
+            "json_exists",
+            "json_key_value",
+            "json_loose",
+            "json_normalize",
+            "json_object_filter_keys",
+            "json_object_to_array",
+            "json_query",
+        ];
+        match self.build.modes.is_maria() {
+            true => NOT_IN_MARIADB.contains(&name),
+            false => ONLY_IN_MARIADB.contains(&name),
+        }
     }
 
     /// The error for a function that is not in the tables.
@@ -683,8 +719,12 @@ impl Binder<'_> {
         let Some(source) = self.new_row else {
             return Err(unsupported("VALUES() at this place"));
         };
+        if self.scopes.len() > 1 {
+            self.warn(1287, OLD_VALUES_INSIDE);
+            return Ok(Expr::null());
+        }
         let c = self.target_column(n)? as u32;
-        self.old_values += 1;
+        self.warn(1287, OLD_VALUES);
         let mut e = self.scope().take(source, c);
         e.t.not_null = false;
         Ok(e)
@@ -807,7 +847,7 @@ impl Binder<'_> {
         match e.node {
             Node::Const(_) => e,
             Node::Param(_) if e.deps & OUTER == 0 => e,
-            _ => self.from_outside(at, e),
+            _ => self.brought_in(at, e),
         }
     }
 
@@ -871,7 +911,7 @@ impl Binder<'_> {
             let inner = self.scopes.split_off(top - up + 1);
             let e = self.own_aggregate(x);
             self.scopes.extend(inner);
-            return Ok(self.from_outside(top - up, e?));
+            return Ok(self.brought_in(top - up, e?));
         }
         self.own_aggregate(x)
     }
@@ -968,6 +1008,20 @@ impl Binder<'_> {
             let args = args.collect();
             let kind = AggregateKind::Own(Arc::new(Bits(op)));
             return Ok(self.add_aggregate(kind, args, false, t));
+        }
+        if let "json_arrayagg" | "json_objectagg" = name {
+            let object = args.len() == 2;
+            if let Some(v) = args.pop() {
+                args.push(self.build.as_json(v));
+            }
+            if object && args[0].t.kind != Kind::Null {
+                args[0] = self
+                    .build
+                    .as_text(std::mem::replace(&mut args[0], Expr::null()));
+            }
+            args.insert(0, Expr::info(1));
+            let kind = AggregateKind::Own(Arc::new(Gathered { object }));
+            return Ok(self.add_aggregate(kind, args, false, Type::of(Kind::Json)));
         }
         let spread = match name {
             "std" | "stddev" | "stddev_pop" => Some((false, true)),

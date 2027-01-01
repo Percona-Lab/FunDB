@@ -5,7 +5,8 @@ use crate::ddl::{row_of, stored};
 use crate::emit::{Layout, Leaf};
 use crate::error::error;
 use crate::expr::{Arm, Build, Column, Expr, Node};
-use crate::front::Cx;
+use crate::front::{Cx, Front};
+use crate::listing::ERROR;
 use crate::scope::{Binder, Scope};
 use crate::types::Type;
 use crate::value::truth;
@@ -266,7 +267,10 @@ impl Rules {
             }
             let name = Expr::constant(&Value::string(c.name.as_bytes()));
             let flag = Expr::info(row.ignore as i64);
-            let e = b.session(Type::TRUTH, violated, vec![c.e.clone(), name, flag], 0);
+            let schema = matches!(&c.e.node, Node::Call(c) if c.ready.as_ref()
+                .is_some_and(|r| r.name() == "json_schema_valid"));
+            let args = vec![c.e.clone(), name, flag, Expr::info(schema as i64)];
+            let e = b.session(Type::TRUTH, violated, args, 0);
             let (program, o) = Self::within(layout, row, stamps, |l| l.program(&e))?;
             out.push(match row.ignore {
                 true => Work::Filter(program, o),
@@ -309,6 +313,10 @@ fn violated<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>>
     }
     let name = String::from_utf8_lossy(a[1].s);
     let text = format!("Check constraint '{name}' is violated.");
+    if a[3].n != 0 {
+        let why = format!("{}.", cx.front::<Front>()?.shared().unfit);
+        cx.warn(3934 | ERROR, why);
+    }
     if a[2].n == 0 {
         return Err(error(3819, text));
     }

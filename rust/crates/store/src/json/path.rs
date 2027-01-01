@@ -49,16 +49,22 @@ pub enum Step<'a> {
 /// Appends a place as a path.
 pub fn write_path(steps: &[Step], out: &mut Vec<u8>) {
     out.push(b'$');
+    write_steps(steps, out);
+}
+
+fn write_key(k: &[u8], out: &mut Vec<u8>) {
+    out.push(b'.');
+    if is_name(k) {
+        out.extend_from_slice(k);
+    } else {
+        write_quoted(k, out);
+    }
+}
+
+pub fn write_steps(steps: &[Step], out: &mut Vec<u8>) {
     for s in steps {
         match s {
-            Step::Key(k) => {
-                out.push(b'.');
-                if is_name(k) {
-                    out.extend_from_slice(k);
-                } else {
-                    write_quoted(k, out);
-                }
-            }
+            Step::Key(k) => write_key(k, out),
             Step::Index(i) => {
                 out.push(b'[');
                 crate::datetime::write_digits(out, *i as u64, 1);
@@ -228,6 +234,30 @@ impl Path {
     pub fn is_wild(&self) -> bool {
         let one = |l: &Leg| matches!(l, Leg::Member(_) | Leg::Cell(_));
         !self.legs.iter().all(one)
+    }
+
+    /// Appends a path that is not wild.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        out.push(b'$');
+        for l in &self.legs {
+            match l {
+                Leg::Member(k) => write_key(k, out),
+                Leg::Cell(c) => {
+                    out.push(b'[');
+                    if c.last {
+                        out.extend_from_slice(b"last");
+                    }
+                    if c.last && c.n > 0 {
+                        out.push(b'-');
+                    }
+                    if !c.last || c.n > 0 {
+                        crate::datetime::write_digits(out, c.n as u64, 1);
+                    }
+                    out.push(b']');
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The value at a path that leads to one place.

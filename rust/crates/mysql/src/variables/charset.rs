@@ -6,7 +6,7 @@
 
 use crate::error::{error, unsupported};
 use fundb_collate::Collation;
-use fundb_engine::Result;
+use fundb_engine::{Raised, Result};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -107,6 +107,31 @@ pub fn used_for(c: &Named) -> Result<Collation> {
             Collation::named(c.name).ok_or_else(|| unsupported(format!("the collation {}", c.name)))
         }
     }
+}
+
+/// The collation that a statement means for what it stores. What latin1 and ascii have fits into
+/// utf8mb4, which stands in for them.
+pub fn stored_as(name: &str, maria: bool, notes: &mut Vec<Raised>) -> Result<Collation> {
+    let found = match name.contains('_') {
+        true => collation(name, maria).ok_or_else(|| unknown_collation(name)),
+        false => charset(name, maria).ok_or_else(|| unknown_charset(name)),
+    }?;
+    let (c, instead) = match found.name {
+        "latin1_swedish_ci" | "latin1_general_ci" | "ascii_general_ci" => {
+            (Collation::IgnoreCase, super::DEFAULT_COLLATION)
+        }
+        "latin1_bin" | "ascii_bin" => (Collation::BinaryPad, "utf8mb4_bin"),
+        "binary" => {
+            let what = format!("the character set or collation {name}");
+            return Err(unsupported(what));
+        }
+        _ => return used_for(found),
+    };
+    notes.push(Raised {
+        code: crate::error::code::UNKNOWN,
+        text: format!("FunDB uses {instead} instead of {name}").into(),
+    });
+    Ok(c)
 }
 
 #[cfg(test)]

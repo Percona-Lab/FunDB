@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 /// The longest text of a document.
-const LONG: u32 = u32::MAX / 4;
+pub const LONG: u32 = u32::MAX / 4;
 
 const JSON: Type = Type::of(Kind::Json);
 const NUMBER: Type = Type::of(Kind::Int);
@@ -290,8 +290,8 @@ type Body = for<'a> fn(&Call<'_, 'a>) -> Result<Value<'a>>;
 
 /// A function with the paths that are the same for all rows.
 #[derive(Debug)]
-struct Json {
-    name: &'static str,
+pub struct Json {
+    pub name: &'static str,
     /// It is NULL if one of so many arguments is.
     strict: usize,
     members: Box<[Member]>,
@@ -300,10 +300,42 @@ struct Json {
 }
 
 /// One call of a function.
-struct Call<'c, 'a> {
+pub struct Call<'c, 'a> {
     of: &'c Json,
     args: &'c [Value<'a>],
     arena: &'a Arena,
+}
+
+impl Json {
+    /// Reads constant documents and paths, each once.
+    pub fn new(name: &'static str, mut args: Vec<Expr>) -> (Json, Vec<Expr>) {
+        let documents = documents(name);
+        for (i, a) in args.iter_mut().enumerate().take(64) {
+            if documents >> i & 1 != 0
+                && let Some(v) = a.value().filter(|v| v.kind == Kind::String)
+                && let Ok(d) = with_builder(|b| json::parse(v.s, b).map(|_| b.doc().0.to_vec()))
+            {
+                *a = Expr::constant(&Value::text_of(Kind::Json, &d));
+            }
+        }
+        let path = |e: &Expr| Path::parse(e.value().filter(Value::is_text)?.s).ok();
+        let f = Json {
+            name,
+            strict: 0,
+            members: args.iter().map(|a| Member::of(&a.t)).collect(),
+            paths: args.iter().map(path).collect(),
+            body: |_| Ok(Value::NULL),
+        };
+        (f, args)
+    }
+
+    pub fn with<'c, 'a>(&'c self, args: &'c [Value<'a>], arena: &'a Arena) -> Call<'c, 'a> {
+        Call {
+            of: self,
+            args,
+            arena,
+        }
+    }
 }
 
 impl Ready for Json {
@@ -311,11 +343,7 @@ impl Ready for Json {
         if args.iter().take(self.strict).any(Value::is_null) {
             return Ok(Value::NULL);
         }
-        (self.body)(&Call {
-            of: self,
-            args,
-            arena,
-        })
+        (self.body)(&self.with(args, arena))
     }
 
     fn name(&self) -> &'static str {
@@ -328,6 +356,7 @@ fn documents(name: &str) -> u64 {
     match name {
         "json_array" | "json_object" | "json_quote" | "json_unquote" | "json" => 0,
         "json_contains" | "json_overlaps" => 3,
+        _ if name.starts_with("json_schema") => 3,
         "member of" => 2,
         _ if name.starts_with("json_merge") => u64::MAX,
         _ => 1,
@@ -338,28 +367,12 @@ fn json(
     b: &mut Build,
     name: &'static str,
     t: Type,
-    mut args: Vec<Expr>,
+    args: Vec<Expr>,
     strict: usize,
     body: Body,
 ) -> Expr {
-    // Constant documents and paths are read once.
-    let documents = documents(name);
-    for (i, a) in args.iter_mut().enumerate().take(64) {
-        if documents >> i & 1 != 0
-            && let Some(v) = a.value().filter(|v| v.kind == Kind::String)
-            && let Ok(d) = with_builder(|b| json::parse(v.s, b).map(|_| b.doc().0.to_vec()))
-        {
-            *a = Expr::constant(&Value::text_of(Kind::Json, &d));
-        }
-    }
-    let path = |e: &Expr| Path::parse(e.value().filter(Value::is_text)?.s).ok();
-    let f = Json {
-        name,
-        strict,
-        members: args.iter().map(|a| Member::of(&a.t)).collect(),
-        paths: args.iter().map(path).collect(),
-        body,
-    };
+    let (f, args) = Json::new(name, args);
+    let f = Json { strict, body, ..f };
     let all = args.iter().take(strict).all(|a| a.t.not_null);
     let t = Type {
         not_null: t.not_null && all,
@@ -405,11 +418,19 @@ fn with_buffer<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
     out
 }
 
-fn closed(fits: bool) -> Result<()> {
+pub fn closed(fits: bool) -> Result<()> {
     match fits {
         true => Ok(()),
         false => Err(error(3157, TOO_DEEP)),
     }
+}
+
+/// The text that `write` makes, in the arena.
+pub fn written<'a>(arena: &'a Arena, write: impl FnOnce(&mut Vec<u8>)) -> Result<Value<'a>> {
+    Ok(Value::string(with_buffer(|out| {
+        write(out);
+        arena.copy(out)
+    })?))
 }
 
 /// What `write` makes, in the arena.
@@ -426,19 +447,39 @@ pub fn made<'a>(
 /// Reads argument `i`, counted from 0, of the function `name`.
 fn parsed<'a>(s: &[u8], i: usize, name: &str, arena: &'a Arena) -> Result<Doc<'a>> {
     let v = made(arena, |b| {
-        json::parse(s, b).map_err(|e| match e.text {
-            TOO_DEEP => error(3157, TOO_DEEP),
-            text => error(
-                3141,
-                format!(
-                    "Invalid JSON text in argument {} to function {name}: \"{text}\" at position {}.",
-                    i + 1,
-                    e.at
-                ),
-            ),
-        })
+        json::parse(s, b).map_err(|e| no_document(e, i, name))
     })?;
     Ok(Doc(v.s))
+}
+
+/// The error for a text in argument `i` that is no document.
+pub fn no_document(e: json::Fault, i: usize, name: &str) -> Error {
+    if e.text == TOO_DEEP {
+        return error(3157, TOO_DEEP);
+    }
+    let text = format!(
+        "Invalid JSON text in argument {} to function {name}: \"{}\" at position {}.",
+        i + 1,
+        e.text,
+        e.at
+    );
+    error(3141, text)
+}
+
+/// The error for a value in argument `i` that is neither.
+pub fn no_json(i: usize, name: &str) -> Error {
+    let text = format!(
+        "Invalid data type for JSON data in argument {} to function {name}; a JSON string or JSON type is required.",
+        i + 1
+    );
+    error(3146, text)
+}
+
+pub fn parse_path(s: &[u8]) -> Result<Path> {
+    Path::parse(s).map_err(|at| {
+        let text = "Invalid JSON path expression. The error is around character position";
+        error(3143, format!("{text} {at}."))
+    })
 }
 
 pub fn from_bytes() -> Error {
@@ -471,20 +512,13 @@ fn no_text(name: &str) -> Error {
 
 impl<'a> Call<'_, 'a> {
     /// Argument `i` as a document: a text is parsed.
-    fn doc(&self, i: usize) -> Result<Doc<'a>> {
+    pub fn doc(&self, i: usize) -> Result<Doc<'a>> {
         let v = self.args[i];
         match v.kind {
             Kind::Json => Ok(Doc(v.s)),
             Kind::String | Kind::Enum | Kind::Set => parsed(v.s, i, self.of.name, self.arena),
             Kind::Bytes => Err(from_bytes()),
-            _ => Err(error(
-                3146,
-                format!(
-                    "Invalid data type for JSON data in argument {} to function {}; a JSON string or JSON type is required.",
-                    i + 1,
-                    self.of.name
-                ),
-            )),
+            _ => Err(no_json(i, self.of.name)),
         }
     }
 
@@ -493,13 +527,10 @@ impl<'a> Call<'_, 'a> {
         self.of.members[i].add(&self.args[i], b);
     }
 
-    fn path(&self, i: usize, wild: bool) -> Result<Cow<'_, Path>> {
+    pub fn path(&self, i: usize, wild: bool) -> Result<Cow<'_, Path>> {
         let path = match &self.of.paths[i] {
             Some(p) => Cow::Borrowed(p),
-            None => Cow::Owned(Path::parse(self.args[i].text(self.arena)).map_err(|at| {
-                let text = "Invalid JSON path expression. The error is around character position";
-                error(3143, format!("{text} {at}."))
-            })?),
+            None => Cow::Owned(parse_path(self.args[i].text(self.arena))?),
         };
         if !wild && path.is_wild() {
             let text = "In this situation, path expressions may not contain the * and ** tokens or an array range.";
@@ -513,10 +544,7 @@ impl<'a> Call<'_, 'a> {
     }
 
     fn write(&self, write: impl FnOnce(&mut Vec<u8>)) -> Result<Value<'a>> {
-        Ok(Value::string(with_buffer(|out| {
-            write(out);
-            self.arena.copy(out)
-        })?))
+        written(self.arena, write)
     }
 
     /// Document 0, or the part of it that the path in argument `i` leads to, if there is one.
@@ -928,12 +956,18 @@ fn search<'a>(c: &Call<'_, 'a>) -> Result<Value<'a>> {
     let mut count = 0;
     let mut list = c.make(|c, b| {
         let m = b.open();
-        let mut found = |s: &[u8], steps: &[Step]| {
+        // A path without wildcards is shown as it is, also with `last`.
+        let mut found = |path: &Path, s: &[u8], steps: &[Step]| {
             if !like.matches(s) {
                 return true;
             }
             let mut place = vec![];
-            json::write_path(steps, &mut place);
+            if path.is_wild() {
+                json::write_path(steps, &mut place);
+            } else {
+                path.write(&mut place);
+                json::write_steps(&steps[path.legs.len()..], &mut place);
+            }
             if seen.insert(place.clone()) {
                 b.text(&place);
                 count += 1;
@@ -953,7 +987,9 @@ fn search<'a>(c: &Call<'_, 'a>) -> Result<Value<'a>> {
             };
             let mut more = true;
             path.each(d, false, &mut |d, steps| {
-                more = texts(d, &mut steps.to_vec(), &mut found);
+                more = texts(d, &mut steps.to_vec(), &mut |s, steps| {
+                    found(&path, s, steps)
+                });
                 more
             });
             if !more {

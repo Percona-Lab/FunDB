@@ -11,6 +11,7 @@ pub mod rewrite;
 mod run;
 pub mod stored;
 
+pub use column::column_alone;
 pub use design::row_of;
 
 use crate::convert::NOTE;

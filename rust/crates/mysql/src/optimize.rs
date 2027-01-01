@@ -18,6 +18,7 @@ use fundb_store::table::Table;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What the parts of a plan cost, in microseconds.
 #[derive(Clone, Debug)]
@@ -71,6 +72,8 @@ pub enum How<'e> {
     Lookup,
     /// Read once and kept. The sides of these conditions are its keys.
     Once(Vec<&'e Expr>),
+    /// Its rows are made for each row.
+    Expand,
     /// It stands for a subquery, and its different values are the first rows.
     Values,
     /// The subquery runs for each row.
@@ -254,7 +257,7 @@ impl<'e> Optimizer<'e> {
         let index = |o: &Order| {
             let c = o.choices.first();
             c.and_then(|c| c.path.as_ref())
-                .map(|p| (p.index, c.map(|c| c.reverse)))
+                .map(|p| (p.index, p.others.len(), c.map(|c| c.reverse)))
         };
         [1.0, 1e-3, 0.0].into_iter().all(|share| {
             self.known.assuming(share, || {
@@ -319,12 +322,8 @@ impl<'e> Optimizer<'e> {
                 });
             };
             let facts = self.known.facts(n as u32, t, &only);
-            let every = paths(n as u32, t, &only, 0).into_iter();
-            let every = every.map(|p| {
-                let found = self.found(n, &facts, &p);
-                let cost = self.costs.trip + self.read(n, &facts, &p, found);
-                (Some(p), cost)
-            });
+            let every = self.ways(n, t, &facts, &only).into_iter();
+            let every = every.map(|(p, cost)| (Some(p), self.costs.trip + cost));
             let alone = every.min_by(|a, b| a.1.total_cmp(&b.1));
             Rc::new(About {
                 kept: facts.rows * facts.share(only.iter().map(|(i, _)| *i)),
@@ -335,6 +334,45 @@ impl<'e> Optimizer<'e> {
             })
         };
         self.sources[n].get_or_init(make).clone()
+    }
+
+    /// The ways to read a table on its own, and what they cost without waiting.
+    fn ways(
+        &self,
+        n: usize,
+        t: &Arc<Table>,
+        f: &Facts,
+        conditions: &[(usize, &'e Expr)],
+    ) -> Vec<(Path<'e>, f64)> {
+        let with_cost = |p: Path<'e>, f: &Facts| {
+            let cost = self.read(n, f, &p, self.found(n, f, &p));
+            (p, cost)
+        };
+        let all = paths(n as u32, t, conditions, 0).into_iter();
+        let mut all: Vec<_> = all.map(|p| with_cost(p, f)).collect();
+        if all.len() == 1 {
+            return all;
+        }
+        // Each part of an OR can have a path of its own.
+        for (i, e) in conditions {
+            let Node::Or(parts) = &e.node else { continue };
+            let arms = parts.iter().map(|e| {
+                let of: Vec<(usize, &Expr)> = match &e.node {
+                    Node::And(l) => l.iter().enumerate().collect(),
+                    _ => vec![(0, e)],
+                };
+                let f = self.known.facts(n as u32, t, &of);
+                let all = paths(n as u32, t, &of, 0).into_iter();
+                let narrow = all.filter(Path::is_narrow).map(|p| with_cost(p, &f));
+                narrow.min_by(|a, b| a.1.total_cmp(&b.1))
+            });
+            if let Some(arms) = arms.collect::<Option<Vec<_>>>() {
+                let cost = arms.iter().map(|a| a.1).sum();
+                let arms = arms.into_iter().map(|a| a.0).collect();
+                all.push((Path::union(arms, *i), cost));
+            }
+        }
+        all
     }
 
     /// The rows that a path finds for one row of the sources before it.
@@ -586,7 +624,8 @@ impl<'e> Optimizer<'e> {
         };
         for first in 0..n {
             let is_after = (0..first).any(|i| !self.is_apart(i));
-            if self.block.sources[first].left || self.block.straight && is_after {
+            let source = &self.block.sources[first];
+            if source.left || source.needs() != 0 || self.block.straight && is_after {
                 continue;
             }
             self.first(first, &mut |choice, way| {
@@ -692,7 +731,9 @@ impl<'e> Optimizer<'e> {
             let each = self.stands(*i).and_then(|s| s.each.as_ref());
             let needs = self.on[*i].iter().chain(each);
             let needs = needs.fold(0, |d, e| d | e.deps & SOURCES) & !(1 << i);
-            bound & (1 << i) == 0 && (!self.is_apart(*i) || needs & !bound == 0)
+            bound & (1 << i) == 0
+                && self.block.sources[*i].needs() & !bound == 0
+                && (!self.is_apart(*i) || needs & !bound == 0)
         };
         let mut next: Vec<usize> = (0..n).filter(ready).collect();
         if self.block.straight {
@@ -700,7 +741,11 @@ impl<'e> Optimizer<'e> {
             next.retain(|i| self.stands(*i).is_some() || Some(*i) == first);
         }
         // Sources without a condition that links them come last.
-        let linked = |i: &usize| self.stands(*i).is_some() || self.joined(*i, bound).linked;
+        let linked = |i: &usize| {
+            self.stands(*i).is_some()
+                || self.block.sources[*i].needs() != 0
+                || self.joined(*i, bound).linked
+        };
         if next.iter().any(linked) {
             next.retain(linked);
         }
@@ -738,9 +783,7 @@ impl<'e> Optimizer<'e> {
         };
         let own = |(_, e): &(usize, &Expr)| e.deps & SOURCES & !(1 << n) == 0;
         let only: Vec<_> = a.conditions.iter().copied().filter(own).collect();
-        for p in paths(n as u32, t, &only, 0) {
-            let found = self.found(n, &a.facts, &p);
-            let cost = self.read(n, &a.facts, &p, found);
+        for (p, cost) in self.ways(n, t, &a.facts, &only) {
             let (sorted, grouped, reverse) = self.brought(&p, t, n as u32);
             let total = self.costs.trip + cost;
             f(
@@ -803,7 +846,9 @@ impl<'e> Optimizer<'e> {
             }
         };
         let stands = self.stands(n);
-        if stands.is_none_or(|s| s.once) {
+        if self.block.sources[n].needs() != 0 {
+            offer((0.0, w.rows * self.sizes[n].1), None, &|| How::Expand);
+        } else if stands.is_none_or(|s| s.once) {
             let (a, j) = (self.about(n), self.joined(n, bound));
             let pairs = if j.hashed.is_empty() {
                 a.kept

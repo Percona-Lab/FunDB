@@ -2,10 +2,12 @@
 
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
+use fundb_engine::steps::Rows;
 use fundb_store::catalog::Table as Definition;
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A SELECT, or a part of FROM that is joined on its own.
@@ -70,6 +72,20 @@ pub struct Source {
     /// Its rows are read without locks although the query locks others.
     pub plain: bool,
     pub stands: Option<Stands>,
+    /// It is a query of WITH.
+    pub with: Option<Shared>,
+}
+
+/// A query of WITH that several sources can read.
+#[derive(Clone)]
+pub struct Shared {
+    /// How many sources read it. It is the same for all of them.
+    pub readers: Rc<Cell<usize>>,
+    /// It runs once for all of them.
+    pub once: bool,
+    /// The query without the conditions that have moved into it, if some have, and these.
+    pub whole: Vec<Part>,
+    pub moved: Vec<Expr>,
 }
 
 /// What a source does that stands for a subquery. Its condition is that of `on`.
@@ -104,6 +120,8 @@ pub enum What {
     Recent(usize),
     /// Rows that are known.
     Rows(Vec<Vec<OwnedValue>>),
+    /// The rows that a function returns for these values.
+    Function(Arc<dyn Rows>, Vec<Expr>),
     /// The row of a table that the expressions in its definition read.
     Row(Arc<Definition>),
 }
@@ -114,6 +132,16 @@ pub struct Part {
     pub block: Block,
     /// No row comes twice, in this part and those before.
     pub distinct: bool,
+    pub how: Combined,
+}
+
+/// What happens to the rows of a part and those of all parts before it.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Combined {
+    #[default]
+    Union,
+    Except,
+    Intersect,
 }
 
 /// The parts after the `first` ones read the result of all.
@@ -277,6 +305,7 @@ impl From<Block> for Part {
         Part {
             block,
             distinct: false,
+            how: Combined::Union,
         }
     }
 }
@@ -313,6 +342,7 @@ impl Source {
             joined: false,
             plain: false,
             stands: None,
+            with: None,
         }
     }
 
@@ -328,6 +358,19 @@ impl Source {
             What::Table(t) => Some(t),
             _ => None,
         }
+    }
+
+    /// The values that the rows depend on.
+    pub fn args(&self) -> &[Expr] {
+        match &self.what {
+            What::Function(_, args) => args,
+            _ => &[],
+        }
+    }
+
+    /// The sources that can only come before it, since its rows depend on theirs.
+    pub fn needs(&self) -> Deps {
+        self.args().iter().fold(0, |d, e| d | e.deps & SOURCES)
     }
 
     pub fn definition(&self) -> Option<&Definition> {
@@ -357,7 +400,7 @@ impl Block {
     pub fn before_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
         self.conditions.iter().for_each(&mut *f);
         for s in &self.sources {
-            s.on.iter().for_each(&mut *f);
+            s.args().iter().chain(&s.on).for_each(&mut *f);
             if let Some(s) = &s.stands {
                 s.each.iter().for_each(&mut *f);
                 if let Role::Value(_, e) = &s.role {
@@ -390,6 +433,9 @@ impl Block {
 
     fn each_own(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for s in &mut self.sources {
+            if let What::Function(_, args) = &mut s.what {
+                args.iter_mut().for_each(&mut *f);
+            }
             s.on.iter_mut().for_each(&mut *f);
         }
         self.conditions.iter_mut().for_each(&mut *f);

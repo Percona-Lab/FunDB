@@ -13,7 +13,7 @@ hashbrown = "0.17"
 num-bigint = { version = "0.4", default-features = false }
 self_cell = "1"
 smallvec = "1"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

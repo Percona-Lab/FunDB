@@ -2,6 +2,7 @@
 
 use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
+use crate::json_table::ARGUMENT;
 use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
 use crate::types::Type;
 use crate::with::With;
@@ -77,7 +78,6 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
-    pub old_values: u32,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
 }
@@ -327,6 +327,15 @@ impl Binder<'_> {
             {
                 return Ok(e);
             }
+            if let Found::Column(src, c) = found
+                && bare
+                && at == top
+                && s.clause == GROUP
+                && let Ok(Some(e)) = s.alias(&name)
+                && e.column().map(|x| (x.source, x.column)) != Some((src, c))
+            {
+                self.warn(1052, format!("Column '{name}' in {GROUP} is ambiguous"));
+            }
             let Found::Column(src, c) = found else {
                 if at < top
                     && let Some(e) = self.outer_alias(at, n)?
@@ -346,11 +355,7 @@ impl Binder<'_> {
                     item: None,
                 });
             }
-            return Ok(if at < top {
-                self.from_outside(at, e)
-            } else {
-                e
-            });
+            return Ok(if at < top { self.brought_in(at, e) } else { e });
         }
         let here = &self.scopes[top];
         if bare
@@ -372,6 +377,10 @@ impl Binder<'_> {
         let clause = here.clause;
         if bare {
             self.lost = Some((name.into_owned(), top));
+        }
+        if clause == ARGUMENT && !bare {
+            let table = n.table.o().as_str();
+            return Err(error(1109, format!("Unknown table '{table}' in {clause}")));
         }
         Err(unknown_column(&written(n), clause))
     }
@@ -417,11 +426,11 @@ impl Binder<'_> {
             ));
         }
         let e = o.e.clone();
-        Ok(Some(self.from_outside(at, e)))
+        Ok(Some(self.brought_in(at, e)))
     }
 
     /// Makes a value of the query number `at` available in the innermost one.
-    pub fn from_outside(&mut self, at: usize, e: Expr) -> Expr {
+    pub fn brought_in(&mut self, at: usize, e: Expr) -> Expr {
         for s in &mut self.scopes[at + 2..] {
             s.block.deep = true;
         }
@@ -620,6 +629,11 @@ impl Binder<'_> {
                 check_hints(&n.index_hints, &t, &alias)?;
                 self.source_of(&t, &alias)
             }
+            _ if s.lateral
+                && let Some(s) = self.json_table(s)? =>
+            {
+                Ok(s)
+            }
             q @ (ResultSet::Select(_) | ResultSet::SetOpr(_) | ResultSet::Subquery(_)) => {
                 if alias.is_empty() {
                     return Err(error(1248, "Every derived table must have its own alias"));
@@ -681,6 +695,15 @@ impl Binder<'_> {
         (self.scope().visible, self.scope().low) = before;
         if outer {
             let at = if turned { l.low } else { r.low };
+            let sources = &self.scope().block.sources;
+            let needs = sources[r.low].needs();
+            if turned && needs != 0 {
+                let alias = &sources[needs.trailing_zeros() as usize].alias;
+                return Err(error(
+                    1109,
+                    format!("Unknown table '{alias}' in {ARGUMENT}"),
+                ));
+            }
             let s = &mut self.scope().block.sources[at];
             (s.left, s.on) = (true, on);
         } else {
@@ -712,6 +735,11 @@ impl Binder<'_> {
             return op;
         };
         let op = op?;
+        if !s.block.outer.is_empty() {
+            return Err(unsupported(
+                "values of a table before an outer join for a table in it",
+            ));
+        }
         s.block.conditions.extend(op.conditions);
         s.block.straight |= op.straight;
         let mut at = HashMap::new();
@@ -745,10 +773,7 @@ impl Binder<'_> {
                 });
             }
         }
-        let part = crate::query::Part {
-            block: s.block,
-            distinct: false,
-        };
+        let part = crate::query::Part::from(s.block);
         let mut source = Source::new("", "", What::Derived(vec![part]), columns);
         source.joined = true;
         let mut all = self.add(source)?;
@@ -896,10 +921,7 @@ pub fn derived(
 ) -> Result<Source> {
     let first = &parts[0].block.out;
     if !names.is_empty() && names.len() != first.len() {
-        return Err(error(
-            1353,
-            "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
-        ));
+        return Err(other_names());
     }
     let mut columns: Vec<SourceColumn> = vec![];
     for (i, o) in first.iter().enumerate() {
@@ -911,12 +933,21 @@ pub fn derived(
         if t.is_null() {
             t.kind = fundb_store::Kind::Bytes;
         }
+        t.varying |= o.e.column().is_none();
         if t.compares_as_text() {
             t.firm = crate::types::Firm::Implicit;
         }
         columns.push(SourceColumn::new(name, t));
     }
     Ok(Source::new(alias, "", What::Derived(parts), columns))
+}
+
+/// The error for a list of names that does not have one for each column.
+pub fn other_names() -> fundb_engine::Error {
+    error(
+        1353,
+        "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
+    )
 }
 
 fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {

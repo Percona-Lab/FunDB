@@ -6,6 +6,7 @@ use fundb_collate::Collation;
 use fundb_engine::key::{Index, append_all, append_ordered};
 use fundb_engine::steps::{Aggregate, Totals};
 use fundb_engine::{Chunk, Operand, Result};
+use fundb_store::json::Doc;
 use fundb_store::{Arena, Value};
 use std::cell::Cell;
 
@@ -430,5 +431,97 @@ impl Totals for JoinedTotals {
 
     fn size(&self) -> usize {
         self.bytes + self.lists.capacity() * size_of::<List>() + self.seen.size()
+    }
+}
+
+/// JSON_ARRAYAGG and JSON_OBJECTAGG. The first operand is a constant, as they count NULL too. Then
+/// come the name of a member, if it is an object, and the value as a document.
+#[derive(Clone, Copy, Debug)]
+pub struct Gathered {
+    pub object: bool,
+}
+
+impl Aggregate for Gathered {
+    fn start(&self) -> Box<dyn Totals> {
+        Box::new(Gathering {
+            object: self.object,
+            groups: vec![],
+            bytes: 0,
+        })
+    }
+}
+
+/// For each group the names and values, each behind its length. A group has none before its first
+/// row.
+struct Gathering {
+    object: bool,
+    groups: Vec<Option<Vec<u8>>>,
+    bytes: usize,
+}
+
+const NULL_DOCUMENT: &[u8] = &[0];
+
+impl Totals for Gathering {
+    fn add(
+        &mut self,
+        cx: &mut Cx<'_>,
+        of: &[Operand],
+        chunk: &Chunk,
+        rows: &[u32],
+        groups: &[u32],
+        count: usize,
+    ) -> Result<()> {
+        self.groups.resize(count, None);
+        for (&i, &g) in rows.iter().zip(groups) {
+            let row = chunk.row(i);
+            let out = self.groups[g as usize].get_or_insert_default();
+            let before = out.capacity();
+            for (i, o) in of[1..].iter().enumerate() {
+                let v = o.value(&cx.params, row);
+                let s = match v.is_null() {
+                    true if self.object && i == 0 => {
+                        let text = "JSON documents may not contain NULL member names.";
+                        return Err(error(3158, text));
+                    }
+                    true => NULL_DOCUMENT,
+                    false => v.s,
+                };
+                out.extend_from_slice(&(s.len() as u32).to_ne_bytes());
+                out.extend_from_slice(s);
+            }
+            self.bytes += out.capacity() - before;
+        }
+        Ok(())
+    }
+
+    fn value<'a>(&self, _: &mut Cx<'_>, group: u32, arena: &'a Arena) -> Result<Value<'a>> {
+        let Some(Some(all)) = self.groups.get(group as usize) else {
+            return Ok(Value::NULL);
+        };
+        crate::functions::made_json(arena, |b| {
+            let m = b.open();
+            let mut rest = &all[..];
+            let mut key = self.object;
+            while let Some((n, after)) = rest.split_first_chunk() {
+                let (s, after) = after.split_at(u32::from_ne_bytes(*n) as usize);
+                rest = after;
+                match key {
+                    true => b.key(s),
+                    false => b.add(Doc(s)),
+                }
+                key = self.object && !key;
+            }
+            crate::functions::closed(b.close(m, self.object))
+        })
+    }
+
+    fn keep(&mut self, group: u32) {
+        self.groups.swap(0, group as usize);
+        self.groups.truncate(1);
+        self.bytes = self.groups.iter().flatten().map(Vec::capacity).sum();
+    }
+
+    fn size(&self) -> usize {
+        self.bytes + self.groups.capacity() * size_of::<Option<Vec<u8>>>()
     }
 }

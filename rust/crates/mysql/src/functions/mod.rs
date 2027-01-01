@@ -15,7 +15,9 @@ mod maria;
 mod number;
 mod pattern;
 mod regexp;
+mod schema;
 mod text;
+mod value;
 mod words;
 
 pub use aes::BLOCK_MODES;
@@ -24,7 +26,10 @@ pub use date::format_time;
 pub use encode::{as_bits, integer};
 pub use interval::text_of_time;
 pub use interval::{add_interval, difference, extract};
-pub use json::{Member, from_bytes, made as made_json, to_json};
+pub use json::{
+    Json, Member, closed, from_bytes, made as made_json, no_json, parse_path, to_json,
+    written as written_json,
+};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
     integer_divide, negated, round_to, shift_left, shift_right,
@@ -32,6 +37,7 @@ pub use number::{
 pub use pattern::Pattern;
 pub use regexp::matching;
 pub use text::trimmed;
+pub use value::{Otherwise, clauses};
 pub use words::using;
 
 use crate::error::wrong_arguments;
@@ -140,9 +146,6 @@ const NOT_YET: &[&str] = &[
     "js_get_last_error",
     "js_get_last_error_info",
     "js_get_memory_usage_json",
-    "json_schema_valid",
-    "json_schema_validation_report",
-    "json_value",
     "mle_session_reset",
     "mle_session_state",
     "mle_set_session_state",
@@ -198,6 +201,7 @@ pub fn find(name: &str) -> Option<&'static Entry> {
         encode::TABLE,
         aes::TABLE,
         json::TABLE,
+        schema::TABLE,
     ]
     .into_iter()
     .flatten();
@@ -228,7 +232,7 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     let all = args.iter().all(|a| a.t.not_null);
     let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
     let in_numbers = is_in(number::TABLE);
-    let of_json = is_in(json::TABLE);
+    let of_json = is_in(json::TABLE) || is_in(schema::TABLE);
     let of_value = [
         "charset",
         "collation",
