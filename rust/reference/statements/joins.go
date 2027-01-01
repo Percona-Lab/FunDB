@@ -199,6 +199,9 @@ func (j *joins) query() string {
 			order = append(order, fmt.Sprint(len(columns)))
 		}
 	}
+	for _, x := range of {
+		order = append(order, "HEX("+x+".s)") // texts can be equal and not the same
+	}
 	limit := j.pick("", "", "", " LIMIT 5")
 	return fmt.Sprintf("%sSELECT %s FROM %s WHERE %s ORDER BY %s%s", head, strings.Join(columns, ", "), from, where, strings.Join(order, ", "), limit)
 }
