@@ -17,7 +17,7 @@ const FLOAT: Returns = Returns::Maybe(Type::of(Kind::Float));
 pub const TABLE: &[Entry] = &[
     special("abs", 1, 1, |b, args| {
         let mut t = args[0].t;
-        (t.truth, t.fill) = (false, 0);
+        (t.truth, t.fill, t.short) = (false, 0, false);
         if !t.is_number() {
             t = types::arithmetic(b'+', t, Type::of(Kind::Int).always());
             if t.kind != Kind::Decimal {
@@ -132,6 +132,9 @@ fn logarithm<'a>(cx: &mut Cx, a: &[Value<'a>], f: fn(f64) -> f64) -> Result<Valu
 
 fn abs<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let v = to_number(&a[0], arena);
+    if v.kind == Kind::Float {
+        return Ok(Value::float(v.as_float().abs()));
+    }
     if v.as_float() >= 0.0 {
         return Ok(v);
     }

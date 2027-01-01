@@ -533,6 +533,50 @@ async fn recursion_and_rows() {
     }
 }
 
+/// ON DUPLICATE KEY UPDATE with columns of the query, and warnings that stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn values_of_the_query() {
+    let server = server("more").await;
+    let mut c = client(&server);
+    c.run(TABLES).await;
+    c.run("CREATE TABLE t (a INT PRIMARY KEY, c INT); INSERT INTO t VALUES (1, 0), (2, 0)")
+        .await;
+    let add = "INSERT INTO t SELECT id, 1 FROM a ON DUPLICATE KEY UPDATE c = t.c + k + a.n * 2";
+    c.run(add).await;
+    c.is("SELECT * FROM t", &["1|13", "2|14", "3|1", "4|1"])
+        .await;
+    // DISTINCT does not see the values that only the change needs.
+    let distinct =
+        "INSERT INTO t SELECT DISTINCT 1, 2 FROM a WHERE id < 3 ON DUPLICATE KEY UPDATE c = id + 5";
+    c.run(distinct).await;
+    c.is("SELECT c FROM t WHERE a=1", &["6"]).await;
+    c.fails(
+        "INSERT INTO t SELECT id, 1 FROM b ON DUPLICATE KEY UPDATE a = c + id + nope",
+        1054,
+    )
+    .await;
+    c.fails(
+        "INSERT INTO t SELECT id, k c FROM a ON DUPLICATE KEY UPDATE c = id + c + b",
+        1054,
+    )
+    .await;
+    let group = "INSERT INTO t SELECT k, 1 FROM a GROUP BY k ON DUPLICATE KEY UPDATE c = a.k";
+    c.fails(group, 1054).await;
+    c.run("SET @v = 'x'; PREPARE s FROM 'SELECT ? + 1'; EXECUTE s USING @v")
+        .await;
+    for _ in 0..2 {
+        assert_eq!(c.rows("SHOW WARNINGS").await.len(), 1);
+    }
+    // A unique key tells rows apart where its columns are not NULL.
+    c.is(
+        "SELECT d FROM b WHERE k > 10 GROUP BY k ORDER BY k",
+        &["NULL", "2024-02-29"],
+    )
+    .await;
+    c.fails("SELECT d FROM b WHERE k > 10 OR d IS NULL GROUP BY k", 1055)
+        .await;
+}
+
 /// A panic ends the statement and its transaction, and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn panics() {

@@ -832,7 +832,7 @@ impl Session {
         }
         let done = Box::pin(self.command(s, answer, more)).await;
         self.facts.plan = None; // that of a statement within this one
-        if done.is_ok() {
+        if done.is_ok() && !matches!(s, Stmt::Execute(_)) {
             self.end_notes();
         }
         done
@@ -1075,7 +1075,13 @@ impl Session {
                                 });
                                 self.vars.notes.extend(old);
                             }
+                            let before = std::mem::take(&mut self.vars.warnings);
+                            let before = (before, self.vars.warned);
                             let o = ended(&mut self.vars, about, &ran, &numbers, said);
+                            if matches!(task, Task::Show(x) if crate::listing::is_about_warnings(x))
+                            {
+                                (self.vars.warnings, self.vars.warned) = before;
+                            }
                             self.facts.counts = ran.counts;
                             self.facts.rows += ran.rows;
                             self.facts.affected += o.affected;

@@ -7,15 +7,17 @@ use crate::error::{error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front, first};
 use crate::plan::{Aim, Needs, Planner};
-use crate::query::{Block, Source, What};
+use crate::query::{Block, Source, SourceColumn, What};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
+use crate::statement::output;
 use crate::types::Type;
 use crate::value::{number_in, truth};
 use fundb_engine::steps::{self, Clash, OnDuplicate, Target};
 use fundb_engine::{Error, Node as Plan, Op, Operand, Pipe, Program, Raised, Reg, Result, Work};
 use fundb_parser::{
-    Assignment, ByItem, DeleteStmt, Expr as Ast, InsertStmt, Limit, TableRefsClause, UpdateStmt,
+    Assignment, ByItem, ColumnName, DeleteStmt, Expr as Ast, InsertStmt, Limit, ResultSet,
+    SelectStmtKind, TableRefsClause, UpdateStmt,
 };
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::table::Table;
@@ -64,9 +66,13 @@ enum How {
     Fail,
     Ignore,
     Replace,
-    /// What the columns get, with the row that is there as source 0 and the new one as source 1.
-    Update(Vec<(usize, Expr)>),
+    /// What the columns get, with the row that is there as source 0, the new one as source 1, and
+    /// the values that the query has behind those of the row as the columns of source 2.
+    Update(Set, Vec<u32>),
 }
+
+/// Columns and their new values.
+type Set = Vec<(usize, Expr)>;
 
 pub struct Update {
     block: Block,
@@ -85,7 +91,7 @@ impl Change {
             single: matches!(&x.from, From::Rows(r) if r.len() == 1),
             ignore: x.ignore,
             replace: matches!(x.clash, How::Replace),
-            update: matches!(x.clash, How::Update(_)),
+            update: matches!(x.clash, How::Update(..)),
             old_values: x.old_values,
         })
     }
@@ -391,7 +397,15 @@ impl Binder<'_> {
             let text = format!("Column count doesn't match value count at row {row}");
             error(1136, text)
         };
-        let from = if let Some(q) = &x.select {
+        // VALUES ROW(...) is the same as VALUES (...). MySQL takes no notice of ORDER BY and LIMIT.
+        let rows = match &x.select {
+            Some(ResultSet::Select(s)) if s.kind == SelectStmtKind::Values && s.with.is_none() => {
+                Some(s.lists.iter().map(|r| &r.values[..]).collect::<Vec<_>>())
+            }
+            Some(_) => None,
+            None => Some(x.lists.iter().map(|l| &l[..]).collect()),
+        };
+        let mut from = if let (Some(q), None) = (&x.select, &rows) {
             let parts = self.in_from(|b| b.query(q))?;
             let block = self.whole(parts)?;
             if block.out.len() != columns.len() {
@@ -399,11 +413,12 @@ impl Binder<'_> {
             }
             From::Query(Box::new(block))
         } else {
+            let lists = rows.unwrap_or_default();
             let mut rows = vec![];
-            if x.lists.iter().all(Vec::is_empty) && x.columns.is_empty() {
+            if lists.iter().all(|l| l.is_empty()) && x.columns.is_empty() {
                 columns.clear();
             }
-            for (i, list) in x.lists.iter().enumerate() {
+            for (i, list) in lists.iter().enumerate() {
                 if list.len() != columns.len() {
                     return Err(miscount(i + 1));
                 }
@@ -426,13 +441,14 @@ impl Binder<'_> {
         let clash = if x.is_replace {
             How::Replace
         } else if !x.on_duplicate.is_empty() {
-            How::Update(self.on_duplicate(x, &table)?)
+            let (set, more) = self.on_duplicate(x, &table, &mut from)?;
+            How::Update(set, more)
         } else if x.ignore_err {
             How::Ignore
         } else {
             How::Fail
         };
-        if x.ignore_err && matches!(clash, How::Update(_)) {
+        if x.ignore_err && matches!(clash, How::Update(..)) {
             return Err(unsupported("INSERT IGNORE ... ON DUPLICATE KEY UPDATE"));
         }
         Ok(Insert {
@@ -453,7 +469,23 @@ impl Binder<'_> {
         done
     }
 
-    fn on_duplicate(&mut self, x: &InsertStmt, table: &Arc<Table>) -> Result<Vec<(usize, Expr)>> {
+    /// A column of the table that an INSERT changes.
+    pub fn target_column(&mut self, n: &ColumnName) -> Result<usize> {
+        let name = n.name.l().as_str();
+        let (table, schema) = (n.table.o().as_str(), n.schema.o().as_str());
+        let s = &self.scope().block.sources[0];
+        let of = table.is_empty() || s.is_named(None, &table, &schema);
+        let same = |c: &SourceColumn| of && !c.hidden && c.name.to_lowercase() == name;
+        let found = s.columns.iter().position(same);
+        found.ok_or_else(|| unknown_column(&written(n), FIELDS))
+    }
+
+    fn on_duplicate(
+        &mut self,
+        x: &InsertStmt,
+        table: &Arc<Table>,
+        from: &mut From,
+    ) -> Result<(Set, Vec<u32>)> {
         // Nobody can name the new row if it has no alias.
         let alias = match x.row_alias.is_empty() {
             true => "\0".into(),
@@ -474,24 +506,42 @@ impl Binder<'_> {
                 visible.push((1, c));
             }
         }
+        // The columns of the query, if each row of it is one of its tables.
+        let query = match from {
+            From::Query(b) if !b.grouped => Some(b),
+            _ => None,
+        };
+        let read: Vec<(Expr, SourceColumn)> = query.iter().flat_map(|b| b.columns()).collect();
+        visible.extend((0..read.len() as u32).map(|c| (2, c)));
+        let columns = read.iter().map(|r| r.1.clone()).collect();
         let s = self.scope();
         s.block.sources.push(added);
+        s.block.sources.push(Source::joined(columns));
         s.visible = Some(visible);
         self.new_row = Some(1);
         let mut set = vec![];
         for a in &x.on_duplicate {
-            let (s, c, t) = self.assigned(a)?;
-            if s != 0 {
-                return Err(unknown_column(&written(&a.column), FIELDS));
-            }
-            let e = self.value_for(&t.def.columns[c], &a.expr)?;
+            let c = self.target_column(&a.column)?;
+            let e = self.value_for(&table.def.columns[c], &a.expr)?;
             if e.deps & SUBQUERY != 0 {
                 return Err(unsupported("subqueries in ON DUPLICATE KEY UPDATE"));
             }
             set.push((c, e));
         }
         self.new_row = None;
-        Ok(set)
+        let used = &self.scope().block.sources[2].used;
+        let used: Vec<u32> = (0..).zip(used).filter(|u| *u.1).map(|u| u.0).collect();
+        if let Some(b) = query {
+            for &c in &used {
+                let (e, column) = &read[c as usize];
+                if let Some(c) = e.column() {
+                    b.sources[c.source as usize].used[c.column as usize] = true;
+                }
+                b.out.push(output(e.clone(), column.name.clone()));
+                b.apart += 1;
+            }
+        }
+        Ok((set, used))
     }
 }
 
@@ -545,16 +595,7 @@ impl Planner<'_> {
         for &i in targets {
             let source = &b.sources[i];
             for (c, column) in source.columns.iter().enumerate() {
-                every.push(Expr {
-                    t: column.t,
-                    deps: 1 << i,
-                    origin: Default::default(),
-                    node: Node::Column(crate::expr::Column {
-                        source: i as u32,
-                        column: c as u32,
-                        name: column.name.clone(),
-                    }),
-                });
+                every.push(Expr::column_of(i as u32, c as u32, column));
             }
         }
         let kept: Vec<&Expr> = every.iter().chain(values.iter().copied()).collect();
@@ -674,8 +715,13 @@ impl Planner<'_> {
             }
             From::Rows(rows) => self.values(x, rows)?,
         };
-        let row = stage.layout.registers(t.def.columns.len());
+        let more = given.len() - x.columns.len();
+        let row = stage.layout.registers(t.def.columns.len() + more);
         let mut ops = vec![];
+        let behind = given[x.columns.len()..].iter().cloned();
+        for (from, to) in behind.zip(row + t.def.columns.len() as Reg..) {
+            ops.push(Op::Move { from, to });
+        }
         for (c, column) in t.def.columns.iter().enumerate() {
             let to = row + c as Reg;
             if let Some(i) = x.columns.iter().position(|o| *o == c) {
@@ -714,7 +760,7 @@ impl Planner<'_> {
             How::Fail => Clash::Fail,
             How::Ignore => Clash::LeaveOut(left_out),
             How::Replace => Clash::Replace,
-            How::Update(set) => Clash::Update(Box::new(self.on_duplicate(t, set)?)),
+            How::Update(set, more) => Clash::Update(Box::new(self.on_duplicate(t, set, more)?)),
         };
         let every: Vec<usize> = (0..t.def.columns.len()).collect();
         let access = Access::of_rows(t, &every, &self.catalog.packing);
@@ -739,18 +785,25 @@ impl Planner<'_> {
         })
     }
 
-    fn on_duplicate(&mut self, t: &Arc<Table>, set: &[(usize, Expr)]) -> Result<OnDuplicate> {
+    fn on_duplicate(
+        &mut self,
+        t: &Arc<Table>,
+        set: &[(usize, Expr)],
+        more: &[u32],
+    ) -> Result<OnDuplicate> {
         let n = t.def.columns.len();
         let mut layout = Layout::default();
         for s in 0..2 {
             layout = layout.with(s, &(0..n as u32).collect());
         }
+        layout = layout.with(2, &more.iter().copied().collect());
         let set: Vec<(usize, &Expr)> = set.iter().map(|(c, e)| (*c, e)).collect();
         let adjust = !self.build.modes.strict;
         let (program, new, stamps) = changed(self.build, &mut layout, t, (0, 0, 0), &set, adjust)?;
         Ok(OnDuplicate {
             pipe: Pipe(vec![Work::Compute(program)]),
             width: layout.width(),
+            more: more.len(),
             new,
             stamps,
         })
