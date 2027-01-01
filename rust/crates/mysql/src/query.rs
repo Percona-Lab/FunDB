@@ -196,12 +196,14 @@ pub enum Bound {
     Value(Expr, Expr),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum AggregateKind {
     Count,
     Sum,
     Min,
     Max,
+    /// One that only MySQL has.
+    Own(Arc<dyn fundb_engine::steps::Aggregate>),
 }
 
 #[derive(Clone)]

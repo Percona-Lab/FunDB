@@ -190,11 +190,17 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             f.length = t.length.max(1).saturating_mul(4);
             f.typ = match t.width {
                 Some(ColumnType::Char) => typ::STRING,
+                Some(ColumnType::Text) => typ::LONG_BLOB,
                 _ => text_type(f.length),
             };
             (f.collation, f.flags) = (collation_id(t.collation), 0);
         }
-        Kind::Bytes => (f.typ, f.length) = (text_type(t.length), t.length.max(1)),
+        Kind::Bytes => {
+            (f.typ, f.length) = (text_type(t.length), t.length.max(1));
+            if t.width == Some(ColumnType::Text) {
+                f.typ = typ::LONG_BLOB;
+            }
+        }
         _ => {}
     }
     if t.not_null {

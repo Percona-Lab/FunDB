@@ -77,7 +77,10 @@ fn build(b: &mut Build, args: Vec<Expr>, task: Task) -> Result<Expr> {
     let args = args.into_iter().enumerate();
     let texts = |i: usize| i < 2 || i == task.flags() || i == 2 && task == Task::Replace;
     let args: Vec<_> = args
-        .map(|(i, a)| if texts(i) { b.as_text(a) } else { a })
+        .map(|(i, a)| match texts(i) && a.t.kind != Kind::Bytes {
+            true => b.as_text(a),
+            false => a,
+        })
         .collect();
     let subjects = match task {
         Task::Replace => &args[..3],
@@ -145,7 +148,7 @@ fn build(b: &mut Build, args: Vec<Expr>, task: Task) -> Result<Expr> {
         Task::Substr => text_of(&args[..1]).length(args[0].t.chars()),
         Task::Replace => text_of(&args[..3]).length(1 << 30),
     };
-    Ok(b.ready(t, regexp, args, true))
+    Ok(b.ready(t, regexp, args, maria))
 }
 
 /// The most patterns of a statement that are kept, if they are not constants.
@@ -226,6 +229,9 @@ fn after(s: &str, (from, to): (usize, usize)) -> usize {
 
 impl Ready for Regexp {
     fn call<'a>(&self, cx: &mut Cx<'_>, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+        if !self.maria && self.is_null(a, arena)? {
+            return Ok(Value::NULL);
+        }
         let control = a.get(self.task.flags()).map_or(&b""[..], |v| v.s);
         let pattern = a[1].text(arena);
         let Some(p) = self.pattern(cx, pattern, control)? else {
@@ -240,15 +246,6 @@ impl Ready for Regexp {
         let first = if self.task == Task::Replace { 3 } else { 2 };
         let start = || {
             let n = number(first);
-            if n < 1 && self.task != Task::Instr {
-                return Err(error(
-                    1583,
-                    format!(
-                        "Incorrect parameters in the call to native function '{}'",
-                        self.task.name()
-                    ),
-                ));
-            }
             let mut places = s.char_indices().map(|c| c.0).chain([s.len()]);
             let at = (n > 0).then(|| places.nth(n as usize - 1)).flatten();
             let at = at.filter(|&at| self.task != Task::Instr || at < s.len() || n == 1);
@@ -269,19 +266,7 @@ impl Ready for Regexp {
         match self.task {
             Task::Like => Ok(Value::int(p.matches(&s)? as i64)),
             Task::Instr => {
-                let end = match a.get(4) {
-                    None => false,
-                    Some(v) => match whole(v, arena) {
-                        0 => false,
-                        1 => true,
-                        _ => {
-                            return Err(error(
-                                1210,
-                                "Incorrect arguments to regexp_instr: return_option must be 1 or 0.",
-                            ));
-                        }
-                    },
-                };
+                let end = a.get(4).is_some_and(|v| whole(v, arena) == 1);
                 Ok(Value::int(match found(start()?)? {
                     Some((from, to)) => {
                         let at = if end { to } else { from };
@@ -305,6 +290,41 @@ impl Ready for Regexp {
 }
 
 impl Regexp {
+    /// Whether an argument is NULL, unless others are wrong, which counts first.
+    fn is_null(&self, a: &[Value], arena: &Arena) -> Result<bool> {
+        let wrong = || {
+            Err(error(
+                1210,
+                format!("Incorrect arguments to {}", self.task.name()),
+            ))
+        };
+        let number = |i: usize| {
+            a.get(i)
+                .filter(|v| !v.is_null())
+                .map_or(1, |v| whole(v, arena))
+        };
+        let first = match self.task {
+            Task::Like => 1,
+            Task::Instr if !(0..=1).contains(&number(4)) => {
+                let text = "Incorrect arguments to regexp_instr: return_option must be 1 or 0.";
+                return Err(error(1210, text));
+            }
+            Task::Instr => 1,
+            Task::Substr => number(2),
+            Task::Replace => number(3),
+        };
+        if first < 1 {
+            let name = self.task.name();
+            let text = format!("Incorrect parameters in the call to native function '{name}'");
+            return Err(error(1583, text));
+        }
+        let control = a.get(self.task.flags()).filter(|v| !v.is_null());
+        if control.is_some_and(|c| self.flags.with(c.s).is_none()) {
+            return wrong();
+        }
+        Ok(a.iter().any(Value::is_null))
+    }
+
     /// Replaces the match with this number from a place on, or all for 0.
     fn replaced<'a>(
         &self,
