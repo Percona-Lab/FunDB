@@ -18,6 +18,7 @@ use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, 
 use fundb_parser::deep;
 use fundb_store::table::Table;
 use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -206,6 +207,9 @@ impl Planner<'_> {
                 });
             }
             stage = self.grouped(stage, b, &after, found.grouped)?;
+            if let Some(t) = self.only_counts(b) {
+                stage = counted(stage, t);
+            }
             for e in &b.having {
                 self.ready(&mut stage, b, e)?;
                 stage.filter(e)?;
@@ -261,6 +265,23 @@ impl Planner<'_> {
         });
         let every = every.collect();
         Ok((stage, every))
+    }
+
+    /// The table of a query that wants nothing but the number of its rows.
+    fn only_counts(&self, b: &Block) -> Option<Arc<Table>> {
+        let [s] = &b.sources[..] else { return None };
+        let every = |a: &Aggregate| {
+            a.kind == AggregateKind::Count
+                && !a.distinct
+                && a.same_as.is_none()
+                && (a.args.iter()).all(|e| e.column().is_some() && e.t.not_null)
+        };
+        let all = b.group.is_empty() && b.conditions.is_empty() && !b.aggregates.is_empty();
+        let plain = !b.locking && !self.serializable;
+        let mut loose = false;
+        b.after_groups(&mut |e| loose |= e.deps & SOURCES != 0);
+        let fits = all && plain && !loose && b.aggregates.iter().all(every);
+        s.table().filter(|_| fits).cloned()
     }
 
     /// A number of rows of LIMIT.
@@ -575,12 +596,18 @@ impl Planner<'_> {
         let n = c.source as u32;
         let rows = match (&source.what, &c.path) {
             (What::Table(t), Some(p)) => {
-                let access = self.access(t, p, reads);
-                let seek = self.seek(t, p, &Layout::default(), c.reverse)?;
-                let options = self.options(b, c, early);
-                return Ok(Stage::new(
-                    Layout::default().with(n, reads),
-                    move |width, pipe| {
+                let mut reads = Cow::Borrowed(reads);
+                if p.arms().len() > 1 {
+                    let key = t.def.primary_key.iter().map(|c| *c as u32);
+                    reads.to_mut().extend(key);
+                }
+                let layout = Layout::default().with(n, &reads);
+                let mut arms = vec![];
+                for p in p.arms() {
+                    let access = self.access(t, p, &reads);
+                    let seek = self.seek(t, p, &Layout::default(), c.reverse)?;
+                    let options = self.options(b, c, early);
+                    arms.push(move |width, pipe| {
                         Box::new(steps::Scan {
                             access,
                             seek,
@@ -589,8 +616,28 @@ impl Planner<'_> {
                             width,
                             pipe,
                         })
-                    },
-                ));
+                    });
+                }
+                if p.arms().len() == 1
+                    && let Some(one) = arms.pop()
+                {
+                    return Ok(Stage::new(layout, move |width, pipe| one(width, pipe)));
+                }
+                // A row that several of them find comes once.
+                let key = t.def.primary_key.iter();
+                let key = key.map(|c| layout.at.get(&Leaf::Column(n, *c as u32)).cloned());
+                let of: Option<Vec<Operand>> = key.collect();
+                let of = of.ok_or(Error::Plan("rows without their keys"))?;
+                return Ok(Stage::new(layout, move |width, pipe| {
+                    let arms = arms.into_iter();
+                    let arms = arms.map(|a| a(width, Pipe::default()) as Box<dyn Plan>);
+                    let below = Box::new(steps::Append(arms.collect()));
+                    Box::new(steps::Through {
+                        below: Box::new(steps::Distinct { below, of }),
+                        pipe,
+                        counts: false,
+                    })
+                }));
             }
             (What::Derived(parts), _) => return self.derived(source, n, parts, reads),
             (What::Recursive(r), _) => return self.recursive(source, n, r, reads),
@@ -1097,6 +1144,23 @@ fn one_row() -> Stage {
             width,
             pipe,
             ..steps::Values::default()
+        })
+    })
+}
+
+/// Takes the number of rows from the store instead of counting them.
+fn counted(stage: Stage, table: Arc<Table>) -> Stage {
+    let below = stage.finish();
+    let mut layout = Layout::after(below.width);
+    layout.at = below.layout.at;
+    let (columns, below) = (below.width as u32, below.node);
+    Stage::new(layout, move |width, pipe| {
+        Box::new(steps::RowCount {
+            table,
+            below,
+            columns,
+            width,
+            pipe,
         })
     })
 }
