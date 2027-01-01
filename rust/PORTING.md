@@ -30,6 +30,7 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 | A dropped tenant in the list, `(ks, "z", "t", id)` | It has neither port nor user (`"port": 0`) | 27.1.1 stored the negative number of the tenant as its port |
 | How much a tenant stores, `(ks, "z", "m", id)` and `(ks, "z", "g", id, hour)` | Two keys of their own: the last estimate, and the largest one of an hour | Request units and sizes are not added up in the same way |
 | What accounts and tenants have used, `(ks, "k", ...)` and `(ks, "z", ...)` | One value has all numbers of an hour, or of all time; request units are computed from them. The time of a server's last report is a read version of FoundationDB | One key for each number before. Clocks of machines do not matter. What 27.1.1 has counted is not read |
+| Definitions of views | The query names every table with its database, and with a space after the name of the database: `` `d` .`t` `` | `SHOW CREATE VIEW` leaves out the name of the current database, as MySQL does, without reading the query |
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
@@ -90,6 +91,13 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * If a row violates two rules, such as a default and a generated column, another one of them may be reported.
 * `SHOW CREATE TABLE` names `FoundationDB` as the engine.
 * `CREATE TABLE ... SELECT` makes an `INT` column of `(SELECT MAX(a) FROM t)` and of `SELECT 1 UNION ALL SELECT 2`, where MySQL makes `BIGINT`.
+
+* **Texts of views** are MySQL's for nearly all queries that were compared. Others mean the same: `count(1)` is shown as `count(0)`, `N'x'` as
+  `_utf8mb3'x'`, and EXCEPT and INTERSECT without the conditions that MySQL adds.
+* **Views whose tables have changed** do not say so in `TABLES.TABLE_COMMENT` and are not `IS_UPDATABLE`. Queries and `DESC` fail as in
+  MySQL (1356).
+* **INSERT through a view** that names a column twice is an error (1110). MySQL takes it. Without strict mode, a column without a default
+  gives warning 1364 instead of 1423. Warnings of `INSERT IGNORE` count the rows before them that the view has left out.
 
 ## Transactions in `store`
 
