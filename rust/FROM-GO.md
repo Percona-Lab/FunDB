@@ -134,6 +134,8 @@ Writing code again means reading each line of it. This alone found mistakes that
 
 ## Observations
 
+* **Freed memory is not always given back in Rust either.** After 100,000 connections had left, 0.1 MB was in use, but the system's allocator kept 26 to 144 MB, depending on chance and the number of threads. The next connections
+  used it again, and it did not grow from round to round. One call, `malloc_trim`, gave it back: 144 MB became 10 MB in 17 ms, without a visible delay for others.
 * **The first benchmark was wrong, in favor of Go.** The Rust kernel made a new text searcher for each row. Once that was fixed, the result was reversed.
 * **The allocator matters as much as the loops.** Most parts that became much faster had allocated something for each row or value in Go. They can be written without that in Go too, but there
   it takes constant attention. In Rust, borrowing from the answer of the database is the natural way, and the compiler checks it.
