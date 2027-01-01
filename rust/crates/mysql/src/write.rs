@@ -9,11 +9,14 @@ use crate::front::{Cx, Front, first};
 use crate::functions::{at_start, to_session};
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
-use crate::query::{Block, Source, SourceColumn, Subquery};
+use crate::query::{Block, Source, SourceColumn};
 use crate::rules::{COMPUTED, Given, Row, Rules, computed, is_computed};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
 use crate::statement::output;
+use crate::through::{
+    Base, Checks, Made, Reader, deleted, is_open, not_updatable, open_view, reader,
+};
 use crate::types::Type;
 use crate::value::{number_in, truth};
 use fundb_engine::steps::{self, Clash, Counts, OnDuplicate, Target};
@@ -47,6 +50,8 @@ pub struct Insert {
     block: Block,
     ignore: bool,
     rules: Rules,
+    /// Of the view that it names.
+    checks: Option<Checks>,
 }
 
 /// What the answer to an INSERT depends on besides the numbers of rows.
@@ -86,6 +91,8 @@ pub struct Update {
     set: Vec<(usize, usize, Expr)>,
     /// Of the sources that change.
     rules: BTreeMap<usize, Rules>,
+    /// Of sources that were views.
+    checks: BTreeMap<usize, Checks>,
 }
 
 /// Whether a row of a target can come several times.
@@ -106,12 +113,14 @@ impl Change {
                 if let How::Update(set, _) = &mut x.clash {
                     values.extend(set.iter_mut().map(|s| &mut s.1));
                 }
+                values.extend(x.checks.iter_mut().flat_map(|c| &mut c.list));
                 if !x.block.subqueries.is_empty() {
                     build.rewrite(&mut x.block, &mut values);
                 }
             }
             Change::Update(x) => {
                 let mut values: Vec<&mut Expr> = x.set.iter_mut().map(|s| &mut s.2).collect();
+                values.extend(x.checks.values_mut().flat_map(|c| &mut c.list));
                 build.rewrite(&mut x.block, &mut values);
             }
             Change::Delete(b, _) => build.rewrite(b, &mut []),
@@ -255,10 +264,7 @@ fn left_out(cx: &mut Cx, e: &Failure) {
 fn check_table(t: &Table, alias: &str, what: &str) -> Result<()> {
     let d = &t.def;
     if d.view.is_some() || d.sequence.is_some() {
-        return Err(error(
-            1288,
-            format!("The target table {alias} of the {what} is not updatable"),
-        ));
+        return Err(not_updatable(alias, what));
     }
     let lacks = [
         (!d.foreign_keys.is_empty(), "foreign keys"),
@@ -343,11 +349,14 @@ impl Binder<'_> {
         let (s, c) = place.ok_or_else(|| unknown_column(&written(name), self.scope().clause))?;
         self.found(self.scopes.len() - 1, (s, c));
         self.note_name(x.pos);
-        let source = self.scope().block.sources[s as usize].definition().cloned();
-        let Some(def) = source else {
+        let source = &self.scope().block.sources[s as usize];
+        let found = match source.definition() {
+            Some(d) => Some(d.columns[c as usize].clone()),
+            None => Base::of(source, c).map(|b| b.table.def.columns[b.column].clone()),
+        };
+        let Some(c) = &found else {
             return Err(unsupported("DEFAULT() for this column"));
         };
-        let c = &def.columns[c as usize];
         if !c.default_expr.is_empty() {
             let text = "DEFAULT function cannot be used with default value expressions";
             return Err(error(3773, text));
@@ -394,23 +403,21 @@ impl Binder<'_> {
         self.limits(limit)
     }
 
-    /// The source and the column that a name in SET is for.
-    fn assigned(&mut self, a: &Assignment) -> Result<(usize, usize, Arc<Table>)> {
+    /// The source and the column that a name in SET is for, and what that is of a table.
+    fn assigned(
+        &mut self,
+        a: &Assignment,
+        before: &[(usize, u32, Base)],
+    ) -> Result<(usize, u32, Base)> {
         let Some((s, c)) = self.place_of(&a.column) else {
             self.column(&a.column)?; // for the error
             return Err(unknown_column(&written(&a.column), FIELDS));
         };
         let source = &self.scope().block.sources[s as usize];
-        let Some(t) = source.table() else {
-            return Err(error(
-                1288,
-                format!(
-                    "The target table {} of the UPDATE is not updatable",
-                    source.alias
-                ),
-            ));
-        };
-        Ok((s as usize, c as usize, t.clone()))
+        let same = before.iter().filter(|b| b.0 == s as usize).map(|b| &b.2);
+        let name = a.column.name.o().as_str();
+        let base = Base::changed(source, (&name, c), same)?;
+        Ok((s as usize, c, base))
     }
 
     fn value_for(&mut self, c: &catalog::Column, e: &Ast) -> Result<Expr> {
@@ -447,30 +454,60 @@ impl Binder<'_> {
             Some(w) => self.with(w)?,
             None => self.with.len(),
         };
-        let (mut set, mut rules) = (vec![], BTreeMap::new());
+        let (mut places, mut values, mut rules) = (vec![], vec![], BTreeMap::new());
         let done = self.target(&x.table_refs).and_then(|()| {
+            if let [s] = &self.scope().block.sources[..]
+                && !is_open(s)
+            {
+                return Err(not_updatable(&s.alias, "UPDATE"));
+            }
             for a in &x.list {
-                let (s, c, t) = self.assigned(a)?;
-                check_table(&t, &t.name, "UPDATE")?;
-                allow_generated(&t, c, is_default(&a.expr))?;
-                let e = self.value_for(&t.def.columns[c], &a.expr)?;
-                set.push((s, c, e));
+                let place = self.assigned(a, &places)?;
+                let (s, t, c) = (place.0, &place.2.table, place.2.column);
+                check_table(t, &t.name, "UPDATE")?;
+                allow_generated(t, c, is_default(&a.expr))?;
+                values.push(self.value_for(&t.def.columns[c], &a.expr)?);
                 if let Entry::Vacant(v) = rules.entry(s) {
                     v.insert(self.rules(&t.name, &t.def)?);
                 }
+                places.push(place);
             }
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
         self.with.truncate(before);
-        let block = self.popped(done)?;
-        check_reads(&block, &set.iter().map(|s| s.0).collect())?;
+        let mut block = self.popped(done)?;
+        for p in &places {
+            check_reads(&block, p.0, &p.2.table, "UPDATE")?;
+        }
+        // What the views read takes their place.
+        let (mut now, mut checks) = (BTreeMap::new(), BTreeMap::<usize, Checks>::new());
+        for &i in rules.keys() {
+            if block.sources[i].view.is_none() {
+                continue;
+            }
+            let others = checks.values_mut().flat_map(|c| &mut c.list);
+            let mut more: Vec<&mut Expr> = values.iter_mut().chain(others).collect();
+            let (columns, check) = open_view(&mut block, i, &mut more)?;
+            let place = places.iter().find(|p| p.0 == i);
+            let source = place.and_then(|p| columns[p.1 as usize].column());
+            let source = source.ok_or(Error::Plan("a target that is no table"))?;
+            now.insert(i, source.source as usize);
+            if let Some(c) = check {
+                checks.insert(source.source as usize, c);
+            }
+        }
+        let source = |i: usize| now.get(&i).copied().unwrap_or(i);
+        let rules = rules.into_iter().map(|(i, r)| (source(i), r)).collect();
+        let places = places.iter().map(|p| (source(p.0), p.2.column));
+        let set = places.zip(values).map(|((s, c), e)| (s, c, e)).collect();
         let ignore = x.ignore_err;
         Ok(Change::Update(Box::new(Update {
             block,
             ignore,
             set,
             rules,
+            checks,
         })))
     }
 
@@ -500,19 +537,22 @@ impl Binder<'_> {
             }
             for &i in &from {
                 let s = &self.scope().block.sources[i];
-                let Some(t) = s.table() else {
-                    let alias = &s.alias;
-                    let text = format!("The target table {alias} of the DELETE is not updatable");
-                    return Err(error(1288, text));
-                };
-                check_table(t, &s.alias, "DELETE")?;
+                check_table(deleted(s)?, &s.alias, "DELETE")?;
             }
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
         self.with.truncate(before);
-        let block = self.popped(done)?;
-        check_reads(&block, &from.iter().copied().collect())?;
+        let mut block = self.popped(done)?;
+        for &i in &from {
+            let t = deleted(&block.sources[i])?.clone();
+            check_reads(&block, i, &t, "DELETE")?;
+        }
+        for &i in &from {
+            if block.sources[i].view.is_some() {
+                open_view(&mut block, i, &mut [])?;
+            }
+        }
         Ok(Change::Delete(Box::new(block), from))
     }
 
@@ -536,12 +576,24 @@ impl Binder<'_> {
     }
 
     fn insert_into(&mut self, x: &InsertStmt) -> Result<Insert> {
+        let mut view = None;
+        if self.scope().block.sources.iter().any(|s| s.view.is_some()) {
+            let mut given = vec![];
+            for n in &x.columns {
+                let place = self.place_of(n);
+                given.push(place.ok_or_else(|| unknown_column(&written(n), FIELDS))?.1);
+            }
+            let b = std::mem::take(&mut self.scope().block);
+            let listed = !x.columns.is_empty() || x.lists.iter().any(|l| l.is_empty());
+            let mut made = self.inserted(b, listed.then_some(&given))?;
+            self.scope().block = std::mem::take(&mut made.block);
+            self.scope().block.sources.push(made.source.clone());
+            self.scope().visible = None;
+            view = Some(made);
+        }
         let source = self.scope().block.sources.first();
         let Some(table) = source.and_then(|s| s.table()).cloned() else {
-            return Err(error(
-                1288,
-                "The target table of the INSERT is not updatable",
-            ));
+            return Err(Error::Plan("an INSERT without a table"));
         };
         check_table(&table, &table.name, "INSERT")?;
         if *x.row_alias.o().as_str() == *table.name {
@@ -559,7 +611,9 @@ impl Binder<'_> {
             }
             columns.push(c as usize);
         }
-        if x.columns.is_empty() {
+        if let (true, Some(v)) = (x.columns.is_empty(), &view) {
+            columns.clone_from(&v.columns);
+        } else if x.columns.is_empty() {
             let all = table.def.columns.iter().enumerate();
             columns.extend(
                 all.filter(|(_, c)| !c.hidden && !c.invisible)
@@ -635,8 +689,21 @@ impl Binder<'_> {
         if x.ignore_err && matches!(clash, How::Update(..)) {
             return Err(unsupported("INSERT IGNORE ... ON DUPLICATE KEY UPDATE"));
         }
+        if let Some(v) = view
+            .as_ref()
+            .filter(|_| self.build.modes.strict && !x.ignore_err)
+        {
+            for (i, c) in table.def.columns.iter().enumerate() {
+                let given = columns.contains(&i) || c.auto_increment || c.hidden;
+                let usual = c.kind == ColumnType::Enum;
+                if !given && !usual && default_of(&self.build, c)?.is_none() {
+                    return Err(v.lacks());
+                }
+            }
+        }
         let rules = self.rules(&table.name, &table.def)?;
         Ok(Insert {
+            checks: view.and_then(|v| v.checks),
             rules,
             table,
             columns,
@@ -727,42 +794,28 @@ impl Binder<'_> {
     }
 }
 
-/// Whether a subquery has a source like this. Queries in FROM do not count.
-fn reads(b: &Block, is: &dyn Fn(&Source) -> bool) -> bool {
-    let inside = |q: &Subquery| q.block.sources.iter().any(is) || reads(&q.block, is);
-    b.subqueries.iter().any(inside)
-}
-
-fn changed_and_read(alias: &str) -> Error {
-    let text = format!("You can't specify target table '{alias}' for update in FROM clause");
-    error(1093, text)
-}
-
 /// MySQL does not let a statement read a table in a subquery that it changes.
-fn check_reads(b: &Block, targets: &BTreeSet<usize>) -> Result<()> {
-    for &i in targets {
-        let is = |s: &Source, t: &Table| s.table().is_some_and(|x| x.def.id == t.def.id);
-        if let Some(t) = b.sources[i].table()
-            && reads(b, &|s| is(s, t))
-        {
-            return Err(changed_and_read(&b.sources[i].alias));
-        }
+fn check_reads(b: &Block, source: usize, t: &Table, what: &str) -> Result<()> {
+    match reader(b, t) {
+        Some(r) => Err(r.refused(&b.sources[source], what)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The same for the values of INSERT, where the table can be read with another name. Then each
 /// row sees those before it in MySQL.
 fn check_own_reads(b: &Block, t: &Table, several: bool) -> Result<()> {
-    let own = |s: &Source| s.table().is_some_and(|x| x.def.id == t.def.id);
-    if reads(b, &|s| own(s) && *s.alias == *t.name) {
-        return Err(changed_and_read(&t.name));
+    match reader(b, t) {
+        None => Ok(()),
+        Some(Reader::Table(alias)) if *alias != *t.name => match several {
+            true => {
+                let what = "values of several rows that are read from the table that they go to";
+                Err(unsupported(what))
+            }
+            false => Ok(()),
+        },
+        Some(r) => Err(r.refused(&b.sources[0], "INSERT")),
     }
-    if several && reads(b, &own) {
-        let what = "values of several rows that are read from the table that they go to";
-        return Err(unsupported(what));
-    }
-    Ok(())
 }
 
 /// Whether all rows of a target have to be read to find those to change.
@@ -899,6 +952,16 @@ impl Planner<'_> {
             let of = (i as u32, tables.len(), old);
             let on = (table, &x.rules[&i], x.ignore);
             let (new, stamps) = self.changed(&mut stage, b, on, of, &set, adjust)?;
+            if let Some(c) = x.checks.get(&i) {
+                let row = Made {
+                    source: i as u32,
+                    columns: table.def.columns.len(),
+                    first: new,
+                    stamps: &stamps,
+                    ignore: x.ignore,
+                };
+                self.check_view(&mut stage, b, c, &row)?;
+            }
             tables.push(table.clone());
             targets.push(Target {
                 table: table.clone(),
@@ -1020,6 +1083,16 @@ impl Planner<'_> {
         for w in (x.rules).check(self.build, &mut stage.layout, &made, None, &none)? {
             stage.push(w);
         }
+        if let Some(c) = &x.checks {
+            let row = Made {
+                source: 0,
+                columns: t.def.columns.len(),
+                first: row,
+                stamps: &[],
+                ignore: x.ignore,
+            };
+            self.check_view(&mut stage, &x.block, c, &row)?;
+        }
         let clash = match &x.clash {
             How::Fail => Clash::Fail,
             How::Ignore => Clash::LeaveOut(left_out),
@@ -1073,6 +1146,16 @@ impl Planner<'_> {
         let mut stage = Stage::new(layout, |_, pipe| Box::new(steps::Given { pipe }));
         let on = (t, &x.rules, false);
         let (new, stamps) = self.changed(&mut stage, &x.block, on, (0, 0, 0), &set, adjust)?;
+        if let Some(c) = &x.checks {
+            let row = Made {
+                source: 0,
+                columns: n,
+                first: new,
+                stamps: &stamps,
+                ignore: false,
+            };
+            self.check_view(&mut stage, &x.block, c, &row)?;
+        }
         let done = stage.finish();
         Ok(OnDuplicate {
             node: done.node,

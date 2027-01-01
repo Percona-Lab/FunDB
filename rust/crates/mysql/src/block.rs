@@ -736,9 +736,7 @@ pub fn field_name(f: &SelectField) -> String {
     loop {
         match e {
             Ast::Parentheses(p)
-                if text.starts_with('(')
-                    && text.ends_with(')')
-                    && inside(&p.expr) =>
+                if text.starts_with('(') && text.ends_with(')') && inside(&p.expr) =>
             {
                 (e, text) = (&p.expr, text[1..text.len() - 1].trim());
             }

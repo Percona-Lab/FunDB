@@ -736,71 +736,76 @@ fn missing(b: &mut Block) {
 fn merge(b: &mut Block, more: &mut [&mut Expr]) {
     let mut i = 0;
     while i < b.sources.len() {
-        if !is_simple(b, i) {
-            i += 1;
-            continue;
+        match is_simple(b, i) {
+            true => drop(take_in(b, i, more)),
+            false => i += 1,
         }
-        let What::Derived(parts) = &mut b.sources[i].what else {
-            return;
-        };
-        let mut d = parts.remove(0).block;
-        // Its first source takes the place of the query, and the others come last.
-        let (sources, subqueries) = (b.sources.len() as u32, b.subqueries.len() as u32);
-        let to = |n: u32| if n == 0 { i as u32 } else { sources + n - 1 };
-        d.change(&mut |e| {
-            if let Node::Column(c) = &mut e.node {
-                c.source = to(c.source);
-            }
-        });
-        d.each(&mut |e| {
-            e.change(&mut |e| {
-                if let Node::Subquery(n) = &mut e.node {
-                    *n += subqueries;
-                }
-            });
-        });
-        let mut put = |e: &mut Expr| {
-            if let Some(c) = e.column().filter(|c| c.source as usize == i) {
-                let of = &d.out[c.column as usize].e;
-                (e.node, e.deps, e.origin) = (of.node.clone(), of.deps, Origin::Computed);
-            }
-        };
-        b.change(&mut put);
-        for e in more.iter_mut() {
-            e.change(&mut put);
-            let deps: Vec<_> = b.subqueries.iter().map(|q| q.deps).collect();
-            e.renew(&deps);
-        }
-        let bare = !b.grouped
-            && !b.distinct
-            && b.order.is_empty()
-            && b.windows.is_empty()
-            && b.sources.len() == 1;
-        if bare && !b.out.iter().any(|o| o.aggregates) {
-            b.order = d.order;
-        }
-        for s in &mut d.sources {
-            s.plain |= b.locking && !d.locking;
-        }
-        let mut rest = d.sources.into_iter();
-        if let Some(mut first) = rest.next() {
-            let old = &mut b.sources[i];
-            if old.left {
-                first.left = true;
-                first.on = std::mem::take(&mut old.on);
-                first.on.append(&mut d.conditions);
-            }
-            *old = first;
-        }
-        b.sources.extend(rest);
-        b.conditions.append(&mut d.conditions);
-        b.subqueries.append(&mut d.subqueries);
-        b.deep |= d.deep;
     }
 }
 
+/// Puts the tables of a query in FROM in its place. Its first source gets its number, and the
+/// others come last. Returns the fields that the query had, as expressions about them.
+pub fn take_in(b: &mut Block, i: usize, more: &mut [&mut Expr]) -> Vec<Output> {
+    let What::Derived(parts) = &mut b.sources[i].what else {
+        return vec![];
+    };
+    let mut d = parts.remove(0).block;
+    let (sources, subqueries) = (b.sources.len() as u32, b.subqueries.len() as u32);
+    let to = |n: u32| if n == 0 { i as u32 } else { sources + n - 1 };
+    d.change(&mut |e| {
+        if let Node::Column(c) = &mut e.node {
+            c.source = to(c.source);
+        }
+    });
+    d.each(&mut |e| {
+        e.change(&mut |e| {
+            if let Node::Subquery(n) = &mut e.node {
+                *n += subqueries;
+            }
+        });
+    });
+    let mut put = |e: &mut Expr| {
+        if let Some(c) = e.column().filter(|c| c.source as usize == i) {
+            let of = &d.out[c.column as usize].e;
+            (e.node, e.deps, e.origin) = (of.node.clone(), of.deps, Origin::Computed);
+        }
+    };
+    b.change(&mut put);
+    for e in more.iter_mut() {
+        e.change(&mut put);
+        let deps: Vec<_> = b.subqueries.iter().map(|q| q.deps).collect();
+        e.renew(&deps);
+    }
+    let bare = !b.grouped
+        && !b.distinct
+        && b.order.is_empty()
+        && b.windows.is_empty()
+        && b.sources.len() == 1;
+    if bare && !b.out.iter().any(|o| o.aggregates) {
+        b.order = d.order;
+    }
+    for s in &mut d.sources {
+        s.plain |= b.locking && !d.locking;
+    }
+    let mut rest = d.sources.into_iter();
+    if let Some(mut first) = rest.next() {
+        let old = &mut b.sources[i];
+        if old.left {
+            first.left = true;
+            first.on = std::mem::take(&mut old.on);
+            first.on.append(&mut d.conditions);
+        }
+        *old = first;
+    }
+    b.sources.extend(rest);
+    b.conditions.append(&mut d.conditions);
+    b.subqueries.append(&mut d.subqueries);
+    b.deep |= d.deep;
+    d.out
+}
+
 /// Whether the definition of a view says that its rows are stored first.
-fn is_stored(t: &Arc<Table>) -> bool {
+pub fn is_stored(t: &Arc<Table>) -> bool {
     let algorithm = t.def.view.as_ref().map(|v| &v.algorithm);
     algorithm.is_some_and(|a| a.eq_ignore_ascii_case("temptable"))
 }

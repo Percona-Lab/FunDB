@@ -27,6 +27,7 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 | Ids of tables and partitions | A server takes ten at a time in a transaction of their own | `CREATE TABLE` of different tables do not conflict on the counter. Ids have gaps, and a smaller id does not tell that a table is older |
 | Generated columns | `VIRTUAL` ones are stored like `STORED` ones | As in Go. A row is read without computing anything; adding one writes the rows anew |
 | Definitions of tables | New fields: `collated` of a column (the statement named the collation), `btree` of an index, and `options`, `key_comment`, `key_btree`, `key_desc` of a table | `SHOW CREATE TABLE` gives what MySQL shows. They change nothing else |
+| Definitions of views | The query names every table with its database, and with a space after the name of the database: `` `d` .`t` `` | `SHOW CREATE VIEW` leaves out the name of the current database, as MySQL does, without reading the query |
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
@@ -87,6 +88,14 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * If a row violates two rules, such as a default and a generated column, another one of them may be reported.
 * `SHOW CREATE TABLE` names `FoundationDB` as the engine.
 * `CREATE TABLE ... SELECT` makes an `INT` column of `(SELECT MAX(a) FROM t)` and of `SELECT 1 UNION ALL SELECT 2`, where MySQL makes `BIGINT`.
+
+* **Texts of views** are MySQL's for about 230 of 240 queries that were compared. Others mean the same: `count(1)` is shown as `count(0)`,
+  `a NOT IN (SELECT ...)` not as `a in (...) is false`, `TIME'10:00'` as it was written, `N'x'` as `_utf8mb3'x'`, and EXCEPT and
+  INTERSECT without the conditions that MySQL adds.
+* **Views whose tables have changed** do not say so in `TABLES.TABLE_COMMENT` and are not `IS_UPDATABLE`. Queries and `DESC` fail as in
+  MySQL (1356).
+* **INSERT through a view** that names a column twice is an error (1110). MySQL takes it. Without strict mode, a column without a default
+  gives warning 1364 instead of 1423.
 
 ## Transactions in `store`
 

@@ -454,7 +454,7 @@ fn views(_: &Vars, c: &Catalog) -> Result<Listing> {
             &t.name[..],
             view::shown(&v.query, None),
             check,
-            yes_no(view::can_change(v, c)),
+            yes_no(view::can_change(t, v, c)),
             &v.definer[..],
             &v.security[..],
             CHARSET,

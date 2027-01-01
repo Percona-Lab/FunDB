@@ -483,16 +483,7 @@ impl Binder<'_> {
         }
     }
 
-    /// A table that is none of a view.
-    pub fn table(&mut self, n: &TableName) -> Result<Arc<Table>> {
-        let t = self.table_or_view(n)?;
-        match t.def.view {
-            Some(_) => Err(unsupported("changes of views")),
-            None => Ok(t),
-        }
-    }
-
-    fn table_or_view(&mut self, n: &TableName) -> Result<Arc<Table>> {
+    fn table(&mut self, n: &TableName) -> Result<Arc<Table>> {
         let schema = match (n.schema.is_empty(), &self.schema) {
             (true, None) => return Err(error(1046, "No database selected")),
             (true, Some(s)) => s.to_string(),
@@ -630,7 +621,7 @@ impl Binder<'_> {
                     s.alias = alias.into();
                     return Ok(s);
                 }
-                let t = self.table_or_view(n)?;
+                let t = self.table(n)?;
                 if let Some(v) = &t.def.view {
                     return self.view(&t, v, &alias);
                 }
