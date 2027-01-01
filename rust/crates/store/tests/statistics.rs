@@ -109,7 +109,9 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
         "the first quarter",
         x.between(0, None, Some(&quarter)),
         0.25,
-        1.35,
+        // FoundationDB only guesses where the 16 places of a sample are: 2 more or less of them can
+        // be in the first quarter.
+        if factor > 2.0 { 2.0 } else { 1.35 },
     );
     near("the others", x.between(0, Some(&quarter), None), 0.75, 1.35);
     assert!(Arc::ptr_eq(&x, &db.known_statistics(t).unwrap()));

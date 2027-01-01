@@ -415,11 +415,18 @@ impl Runs {
             runs.complete = false;
             let mut starts = vec![range.begin.clone()];
             if size >= SMALL && n > 1 {
-                let step = (size / n as i64).max(100_000);
+                let step = size / (4 * n as i64) + 1;
                 let points = view.split_points(&range.begin, &range.end, step).await?;
-                let pieces = points.len().saturating_sub(1).min(n);
-                let inner = (1..pieces).map(|i| &points[i * (points.len() - 1) / pieces]);
-                starts.extend(inner.filter(|p| **p < range.end).cloned());
+                let (all, pieces) = (
+                    points.len().saturating_sub(1),
+                    points.len().min(n + 1).saturating_sub(1),
+                );
+                // In the middle of each piece, so that no place counts more than others.
+                let inner = (0..pieces).map(|i| &points[(2 * i + 1) * all / (2 * pieces)]);
+                let inner = inner.filter(|p| **p < range.end).cloned();
+                if pieces > 1 {
+                    starts = inner.collect();
+                }
             }
             // Without places to begin at, the two ends have to do.
             let few = starts.len() < n.min(4);
