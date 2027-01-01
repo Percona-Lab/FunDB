@@ -2,9 +2,11 @@
 
 use super::encode::integer;
 use super::{Entry, Returns, entry, special};
+use crate::error::error;
 use crate::expr::{Build, Expr};
-use crate::front::{Cx, truncated};
-use crate::types::Type;
+use crate::front::{Cx, Front, truncated};
+use crate::stats::{digest_text, hash};
+use crate::types::{MAX_PACKET, Type};
 use crate::value::{bits, trim};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value};
@@ -14,6 +16,28 @@ use std::fmt::Write;
 const INT: Returns = Returns::Maybe(Type::of(Kind::Int));
 
 pub const TABLE: &[Entry] = &[
+    special("statement_digest", 1, 1, |b, args| {
+        let t = Type::of(Kind::String).length(64);
+        Ok(b.strict(
+            Type {
+                collation: b.text,
+                ..t
+            },
+            digest::<true>,
+            args,
+        ))
+    }),
+    special("statement_digest_text", 1, 1, |b, args| {
+        let t = Type::of(Kind::String).length(MAX_PACKET as u32);
+        Ok(b.strict(
+            Type {
+                collation: b.text,
+                ..t
+            },
+            digest::<false>,
+            args,
+        ))
+    }),
     entry("md5", 1, 1, Returns::Ascii(32), |_, arena, a| {
         hexadecimal(&md5::Md5::digest(a[0].text(arena)), arena)
     }),
@@ -155,4 +179,30 @@ fn convert<'a>(
         out[at] = b'-';
     }
     Ok(Value::string(arena.copy(&out[at..])?))
+}
+
+/// What statements have in common that differ only in their values, or the hash of it.
+fn digest<'a, const HASH: bool>(
+    cx: &mut Cx,
+    arena: &'a Arena,
+    a: &[Value<'a>],
+) -> Result<Value<'a>> {
+    let (s, modes) = (a[0].text(arena), &cx.front::<Front>()?.modes);
+    let mut p = fundb_parser::Parser::new();
+    p.sql_mode = modes.flags;
+    let wrong = match p.parse(s) {
+        Ok(found) if found.is_empty() => Some("Query was empty".into()),
+        Ok(_) => None,
+        Err(e) => Some(match crate::statement::syntax(&e, false) {
+            fundb_engine::Error::Raised(r) => r.text.to_string(),
+            e => e.to_string(),
+        }),
+    };
+    if let Some(wrong) = wrong {
+        let text = format!("Could not parse argument to digest function: \"{wrong}\".");
+        return Err(error(3676, text));
+    }
+    let text = digest_text(s, modes.reading());
+    let out = if HASH { hash(&text) } else { text };
+    Ok(Value::string(arena.copy(out.as_bytes())?))
 }

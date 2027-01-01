@@ -2,7 +2,7 @@
 
 use crate::emit::Layout;
 use crate::expr::Expr;
-use fundb_engine::steps::Through;
+use fundb_engine::steps::{Counts, Through};
 use fundb_engine::{Node, Operand, Pipe, Program, Result, Work};
 
 /// Makes a step that gives its rows this many registers and does this work on them.
@@ -98,19 +98,19 @@ impl Stage {
             Box::new(Through {
                 below: node,
                 pipe,
-                counts: false,
+                counts: Counts::No,
             })
         });
         self
     }
 
-    /// Has row numbers count the rows that come here.
-    pub fn count(&mut self) {
-        self.attach(|below, pipe| {
+    /// Has row numbers count rows from here on.
+    pub fn count(&mut self, counts: Counts) {
+        self.attach(move |below, pipe| {
             Box::new(Through {
                 below,
                 pipe,
-                counts: true,
+                counts,
             })
         });
     }

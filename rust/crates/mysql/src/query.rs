@@ -6,6 +6,7 @@ use fundb_store::catalog::Table as Definition;
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A SELECT, or a part of FROM that is joined on its own.
@@ -70,6 +71,20 @@ pub struct Source {
     /// Its rows are read without locks although the query locks others.
     pub plain: bool,
     pub stands: Option<Stands>,
+    /// It is a query of WITH.
+    pub with: Option<Shared>,
+}
+
+/// A query of WITH that several sources can read.
+#[derive(Clone)]
+pub struct Shared {
+    /// How many sources read it. It is the same for all of them.
+    pub readers: Rc<Cell<usize>>,
+    /// It runs once for all of them.
+    pub once: bool,
+    /// The query without the conditions that have moved into it, if some have, and these.
+    pub whole: Vec<Part>,
+    pub moved: Vec<Expr>,
 }
 
 /// What a source does that stands for a subquery. Its condition is that of `on`.
@@ -114,6 +129,16 @@ pub struct Part {
     pub block: Block,
     /// No row comes twice, in this part and those before.
     pub distinct: bool,
+    pub how: Combined,
+}
+
+/// What happens to the rows of a part and those of all parts before it.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Combined {
+    #[default]
+    Union,
+    Except,
+    Intersect,
 }
 
 /// The parts after the `first` ones read the result of all.
@@ -277,6 +302,7 @@ impl From<Block> for Part {
         Part {
             block,
             distinct: false,
+            how: Combined::Union,
         }
     }
 }
@@ -313,6 +339,7 @@ impl Source {
             joined: false,
             plain: false,
             stands: None,
+            with: None,
         }
     }
 

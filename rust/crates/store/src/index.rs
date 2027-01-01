@@ -133,7 +133,7 @@ impl IndexShape {
     }
 
     /// All columns that decide what an entry is.
-    pub(crate) fn columns(&self) -> impl Iterator<Item = usize> {
+    pub fn columns(&self) -> impl Iterator<Item = usize> {
         self.key.iter().chain(&self.holds).copied()
     }
 

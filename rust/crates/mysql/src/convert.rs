@@ -665,6 +665,11 @@ pub fn assign_in<'a>(
                     cx.warn(code::DATA_TRUNCATED | NOTE, text);
                 }
             }
+            // Only spaces can have been left out.
+            if c.kind == ColumnType::Varchar && !c.binary && v.is_text() && d.s.len() < v.s.len() {
+                let text = format!("Data truncated for column '{}' at row {row}", c.name);
+                cx.warn(code::DATA_TRUNCATED | NOTE, text);
+            }
             return Ok(d);
         }
         out => return out,

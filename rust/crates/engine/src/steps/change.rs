@@ -1,13 +1,14 @@
 //! Changes and removes rows that the steps below have read and locked.
 
+use super::insert::Warn;
 use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::key::{Index, append};
 use crate::memory::Charge;
 use crate::program::Reg;
 use crate::run::{Next, Node, Run, Step};
-use fundb_store::Value;
 use fundb_store::table::Table;
+use fundb_store::{Access, Value, duplicate_of};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -23,11 +24,46 @@ pub struct Target {
     pub stamps: Vec<(u32, Reg)>,
     /// A row can come several times, of which the first one counts.
     pub repeats: bool,
+    /// Rows stay as they are if another one has their new key. This reads that one, with all
+    /// columns, and notes a warning.
+    pub leave_out: Option<(Arc<Access>, Warn)>,
 }
 
 impl Target {
     fn old<'c, 'a>(&self, row: &'c [Value<'a>]) -> &'c [Value<'a>] {
         &row[self.old as usize..][..self.table.def.columns.len()]
+    }
+
+    /// Whether a changed row has a key that another row has.
+    async fn is_taken(
+        &self,
+        run: &mut Run<'_>,
+        (access, warn): &(Arc<Access>, Warn),
+        (old, new): (&[Value<'_>], &[Value<'_>]),
+    ) -> Result<bool> {
+        let t = &self.table;
+        let differs = |c: usize| old[c] != new[c];
+        let own = |row: &[Value<'_>]| t.def.primary_key.iter().all(|&c| row[c] == old[c]);
+        let indexes = t.parts[0].indexes.iter().zip(&t.def.indexes);
+        let mut unique = indexes.filter(|(_, d)| d.unique);
+        if !t.def.primary_key.iter().any(|&c| differs(c))
+            && !unique.any(|(ix, _)| ix.shape.columns().any(differs))
+        {
+            return Ok(false);
+        }
+        let (txn, batch) = run.changes()?;
+        let conflicts = batch.conflicts(txn, t, new).await?;
+        let arena = run.pool.arena();
+        let mut row = vec![Value::NULL; new.len()];
+        for c in &conflicts {
+            c.read(access, &arena, &mut row)?;
+            if !own(&row) {
+                warn(&mut run.cx, &duplicate_of(t, c.part, &row, new));
+                run.cx.pass(u32::MAX);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether there is a row that has not come before.
@@ -153,6 +189,11 @@ impl<'p> State<'p> {
                         }
                         &stamped[..]
                     };
+                    if let Some(l) = &t.leave_out
+                        && t.is_taken(run, l, (old, new)).await?
+                    {
+                        continue;
+                    }
                     let (txn, batch) = run.changes()?;
                     batch.update(txn, &t.table, old, new).await?;
                     run.counts.updated += 1;

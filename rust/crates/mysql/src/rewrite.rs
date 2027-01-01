@@ -36,7 +36,11 @@ impl Build {
     /// Without `inward`, queries in FROM get no conditions with values of the queries around `b`.
     fn rewrite_all(&mut self, b: &mut Block, more: &mut [&mut Expr], inward: bool) {
         inner_joins(b);
+        let before = b.sources.len();
         merge(b, more);
+        if b.sources.len() != before {
+            inner_joins(b); // the conditions of the queries in FROM count too
+        }
         if b.sources.len() > 1 || b.conditions.iter().any(|c| matches!(c.node, Node::Or(_))) {
             self.factor(b);
             if more.is_empty() {
@@ -46,10 +50,10 @@ impl Build {
         }
         for i in 0..b.sources.len() {
             push_down(b, i, inward);
-            if let What::Derived(parts) | What::Recursive(Recursion { parts, .. }) =
-                &mut b.sources[i].what
-            {
-                for p in parts {
+            let s = &mut b.sources[i];
+            let whole = s.with.iter_mut().flat_map(|w| &mut w.whole);
+            if let What::Derived(parts) | What::Recursive(Recursion { parts, .. }) = &mut s.what {
+                for p in parts.iter_mut().chain(whole) {
                     deep(|| self.rewrite_all(&mut p.block, &mut [], inward));
                 }
             }
@@ -574,13 +578,7 @@ fn nothing() -> Source {
 fn derived(block: Block) -> Source {
     let columns = block.out.iter().map(|o| SourceColumn::new("", o.e.t));
     let columns = columns.collect();
-    let distinct = false;
-    Source::new(
-        "",
-        "",
-        What::Derived(vec![Part { block, distinct }]),
-        columns,
-    )
+    Source::new("", "", What::Derived(vec![block.into()]), columns)
 }
 
 fn of_outer<'o>(e: &Expr, outer: &'o [Outer]) -> Option<&'o Outer> {
@@ -641,7 +639,7 @@ fn split(b: &mut Block, outer: &[Outer]) -> Option<Vec<Expr>> {
 }
 
 /// Whether something in a query fulfils a condition.
-fn mentions(b: &Block, is: &dyn Fn(&Expr) -> bool) -> bool {
+pub fn mentions(b: &Block, is: &dyn Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     b.before_groups(&mut |e| found |= is(e));
     b.after_groups(&mut |e| found |= is(e));
@@ -815,24 +813,36 @@ fn push_down(b: &mut Block, i: usize, inward: bool) {
     let What::Derived(parts) = &mut s.what else {
         return;
     };
+    let with = s.with.as_mut().filter(|w| w.readers.get() > 1);
+    let whole = with.as_ref().map(|_| parts.clone());
     let is_own =
         |e: &Expr| is_plain(e) && e.deps & SOURCES == 1 << i && (inward || e.deps & OUTER == 0);
+    let (mut gone, mut some) = (vec![], false);
     let mut push = |e: &Expr| {
         let mut all = is_own(e);
         for p in parts.iter_mut().filter(|_| is_own(e)) {
             match moved(&p.block, e) {
-                Some(e) => p.block.conditions.push(e),
+                Some(e) => {
+                    p.block.conditions.push(e);
+                    some = true;
+                }
                 None => all = false,
             }
+        }
+        if all {
+            gone.push(e.clone());
         }
         all
     };
     if s.left || s.stands.is_some() {
         s.on.retain(|e| !push(e));
-        return;
+    } else {
+        b.conditions.retain(|e| !push(e));
+        b.implied.retain(|e| !push(e));
     }
-    b.conditions.retain(|e| !push(e));
-    b.implied.retain(|e| !push(e));
+    if let (Some(w), Some(whole), true) = (with, whole, some) {
+        (w.whole, w.moved) = (whole, gone);
+    }
 }
 
 /// A condition on the result of a query as one on its rows.

@@ -708,3 +708,7 @@ Ok(Val::TableSample(P::new(TableSample {
     sample_clause_unit: *p.peek(b + 4)?,
     repeatable_seed: p.get_opt(b + 6)?,
 })))
+//@ LikeOrIlikeEscapeOpt: escape hexLit
+escape_of(p, b + 1)
+//@ LikeOrIlikeEscapeOpt: escape bitLit
+escape_of(p, b + 1)

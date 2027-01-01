@@ -3,13 +3,10 @@ package test
 import (
 	"context"
 	"database/sql"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/server"
 )
 
 var statisticsMu sync.Mutex
@@ -24,7 +21,6 @@ func statistics(t *testing.T, c *sql.DB) {
 
 // TestStatements checks the statistics about statements, tables and lock waits.
 func TestStatements(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	statistics(t, c)
@@ -149,11 +145,10 @@ func TestStatements(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
-	w := httptest.NewRecorder()
-	(&server.Metrics{Server: servers[0]}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	told := metrics(t)
 	for _, line := range []string{`fundb_statement_seconds_bucket{tenant="",kind="select",le="+Inf"} `, `fundb_statement_seconds_bucket{tenant="",kind="insert",le="0.001024"} `,
 		`fundb_statement_seconds_count{tenant="",kind="update"} `, `fundb_rows_examined_total{tenant="",kind="select"} `, `fundb_lock_wait_seconds_total{tenant="",kind="update"} `, `fundb_sent_bytes_total{tenant=""} `} {
-		if !strings.Contains(w.Body.String(), "\n"+line) {
+		if !strings.Contains(told, "\n"+line) {
 			t.Errorf("metrics have no %s", line)
 		}
 	}
