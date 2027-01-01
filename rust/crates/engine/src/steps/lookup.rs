@@ -30,6 +30,7 @@ impl LookupJoin {
             chunk: None,
             next: 0,
             reads: VecDeque::new(),
+            asked: VecDeque::new(),
             matches: Matches::default(),
         }))
     }
@@ -67,11 +68,31 @@ struct State<'p> {
     next: usize,
     /// What is being read for which rows, in their order.
     reads: VecDeque<(u32, Reading<'p>)>,
+    /// How many of these have asked for the rows that an index led to, and for how many each.
+    asked: VecDeque<usize>,
     matches: Matches,
 }
 
 /// For how many rows of the left side the join reads at once.
 const AHEAD: usize = 128;
+/// The most rows that it asks for by the entries of an index, before those that come next.
+const ROWS_AHEAD: usize = 1024;
+
+/// Has the reads whose entries of an index have arrived ask for their rows, so that requests travel
+/// together. It waits for the entries of the first one.
+async fn ask(
+    run: &mut Run<'_>,
+    reads: &mut VecDeque<(u32, Reading<'_>)>,
+    asked: &mut VecDeque<usize>,
+) -> Result<()> {
+    while asked.iter().sum::<usize>() < ROWS_AHEAD
+        && let Some((_, reading)) = reads.get_mut(asked.len())
+        && let Some(n) = reading.ahead(run, asked.is_empty()).await?
+    {
+        asked.push_back(n);
+    }
+    Ok(())
+}
 
 impl State<'_> {
     async fn rows(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
@@ -95,6 +116,7 @@ impl State<'_> {
                     self.reads.push_back((i, reading));
                     self.next += 1;
                 }
+                ask(run, &mut self.reads, &mut self.asked).await?;
                 let Some((i, reading)) = self.reads.front_mut() else {
                     break;
                 };
@@ -112,6 +134,7 @@ impl State<'_> {
                     });
                 }
                 self.reads.pop_front();
+                self.asked.pop_front();
             }
             let last = self.reads.is_empty() && self.next == left.selection.len();
             let failed = if last { left.failed.take() } else { None };

@@ -120,6 +120,14 @@ impl Scan {
 }
 
 impl Reading<'_> {
+    /// Asks for rows to which an index leads, see `store::Scan::ahead`.
+    pub(super) async fn ahead(&mut self, run: &mut Run<'_>, wait: bool) -> Result<Option<usize>> {
+        match self {
+            Reading::Ranges(scan) => Ok(scan.ahead(run.txn()?, wait).await?),
+            _ => Ok(Some(0)),
+        }
+    }
+
     /// The next rows that came together.
     pub(super) async fn next(
         &mut self,

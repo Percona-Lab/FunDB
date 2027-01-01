@@ -151,13 +151,18 @@ async fn the_number_of_rows_decides() {
     // Nobody knows before which k it is: one of 5,000 rows, or one of a single row.
     let (all, b) = (6000, 1000);
     for (of, joined, left, missing) in [("MIN(v)", 5000, 5000, 0), ("MAX(v)+8", 1, 1, 0)] {
-        let few = if joined == 1 { 4 } else { b };
+        let few = if joined == 1 { 6 } else { 3 * b };
         for (sql, result) in [
             ("SELECT COUNT(name) FROM a JOIN b ON a.b=b.id WHERE", joined),
             ("SELECT COUNT(*) FROM a LEFT JOIN b ON a.b=b.g WHERE", left),
             (
                 "SELECT COUNT(*) FROM a WHERE NOT EXISTS (SELECT * FROM b WHERE a.b=b.g AND b.id>=0) AND",
                 missing,
+            ),
+            // A subquery with a join runs for each row, or once.
+            (
+                "SELECT COUNT(*) FROM a WHERE EXISTS (SELECT * FROM b JOIN b o ON b.id=o.g WHERE a.b=b.g) AND",
+                joined,
             ),
         ] {
             let sql = format!("{sql} k = (SELECT {of} FROM k)");

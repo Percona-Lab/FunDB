@@ -1027,10 +1027,20 @@ impl Planner<'_> {
         let width = Rc::default();
         let one = go_on(stage.branch(&width), &c.how, &c.path)?;
         let two = go_on(stage.branch(&width), &other.how, &other.path)?;
-        let (few, many) = match c.how {
+        let (mut few, mut many) = match c.how {
             How::Once(_) => (two, one),
             _ => (one, two),
         };
+        if let Some(stands) = &b.sources[c.source].stands {
+            // Nobody reads the rows that were found, only the value.
+            let other = |l: &Leaf| !matches!(l, Leaf::Column(s, _) if *s as usize == c.source);
+            many.layout.at.retain(|l, _| other(l));
+            if let Role::Value(n, _) = stands.role {
+                let free = few.layout.next().max(many.layout.next());
+                few.move_to(Leaf::Subquery(n), free)?;
+                many.move_to(Leaf::Subquery(n), free)?;
+            }
+        }
         let same = |(l, o): (&Leaf, &Operand)| few.layout.at.get(l) == Some(o);
         if many.layout.at.iter().all(same) {
             return Ok(stage.either((few, many), other.most, width));

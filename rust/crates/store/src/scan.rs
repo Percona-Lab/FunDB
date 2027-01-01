@@ -16,7 +16,7 @@ use fundb_fdb as fdb;
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -542,6 +542,25 @@ impl Scan<'_> {
             at.batch = Some((batch, to));
         }
         Ok(())
+    }
+
+    /// Asks for the rows of the first entries of an index, so that those of many scans come
+    /// together. Returns for how many rows it has asked, or nothing if there are no entries yet
+    /// and it was not to wait for them.
+    pub async fn ahead(&mut self, t: &mut Txn, wait: bool) -> Result<Option<usize>> {
+        if self.at.as_ref().is_none_or(|at| !self.looks_up(at.part)) {
+            return Ok(Some(0));
+        }
+        let ready = {
+            let mut fill = pin!(self.fill(t));
+            poll_fn(|cx| match fill.as_mut().poll(cx) {
+                Poll::Pending if !wait => Poll::Ready(Ok(false)),
+                p => p.map_ok(|()| true),
+            })
+            .await?
+        };
+        let asked = self.at.as_ref().map_or(0, |at| at.pending.len());
+        Ok((ready || asked > 0).then_some(asked))
     }
 
     /// Ends the scan early: of the last batch the caller has looked at `used` rows only. The

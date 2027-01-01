@@ -1,9 +1,9 @@
 //! Parts of a plan while it is made.
 
-use crate::emit::Layout;
+use crate::emit::{Layout, Leaf};
 use crate::expr::Expr;
 use fundb_engine::steps::{Counts, Either, Left, Through};
-use fundb_engine::{Node, Operand, Pipe, Program, Result, Work};
+use fundb_engine::{Error, Node, Op, Operand, Pipe, Program, Reg, Result, Work};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -41,6 +41,18 @@ impl Stage {
             width,
             layout: self.layout,
         }
+    }
+
+    /// Puts a value into a register that is free, as those after it are.
+    pub fn move_to(&mut self, l: Leaf, to: Reg) -> Result<()> {
+        let Some(from) = self.layout.at.insert(l, Operand::Reg(to)) else {
+            return Err(Error::Plan("no value to move"));
+        };
+        self.layout.back(to);
+        self.layout.register();
+        self.work
+            .push(Work::Compute(Program(vec![Op::Move { from, to }])));
+        Ok(())
     }
 
     /// Begins a way to go on with these rows. `width` collects how many registers they need.

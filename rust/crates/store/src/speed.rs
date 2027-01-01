@@ -367,10 +367,22 @@ mod tests {
             scan: 0.8,
             ..busy
         };
-        assert_eq!(other.possible(), Speed { fetch: 200.0, ..other });
+        assert_eq!(
+            other.possible(),
+            Speed {
+                fetch: 200.0,
+                ..other
+            }
+        );
         let s = Speeds::default();
         s.add([busy, other, other].map(|s| (Some(s), OFTEN)).into());
         let used = s.state().used;
-        assert_eq!(used, Some(Speed { fetch: 200.0, ..other }));
+        assert_eq!(
+            used,
+            Some(Speed {
+                fetch: 200.0,
+                ..other
+            })
+        );
     }
 }
