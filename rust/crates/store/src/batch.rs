@@ -9,6 +9,7 @@ use crate::failure::{Duplicate, Failure, Result};
 use crate::index::IndexShape;
 use crate::isolation::decode;
 use crate::keys::put_value;
+use crate::locks::Hold;
 use crate::locks::LockMode;
 use crate::log::Overlay;
 use crate::row::{Encoder, LONG_ROW, PART_SIZE, parts_of};
@@ -219,7 +220,7 @@ impl Batch {
             if let Err(e) = found {
                 return e.into();
             }
-            if let Err(e) = t.lock_key(&owner, true).await {
+            if let Err(e) = t.lock_key(&owner, Hold::Alone, true).await {
                 return e;
             }
         }
@@ -267,7 +268,7 @@ impl Batch {
         }
         if t.settings.lock_mode != LockMode::Optimistic {
             let keys = self.checks.iter().map(|c| &self.keys[c.key.clone()]);
-            t.lock_keys(keys, true).await?;
+            t.lock_keys(keys, Hold::Alone, true).await?;
         }
         Ok(())
     }
@@ -366,7 +367,7 @@ impl Batch {
         key: &[u8],
         row: &[Value<'_>],
     ) -> Result<()> {
-        t.lock_key(key, true).await?;
+        t.lock_key(key, Hold::Alone, true).await?;
         match self.overlay.get(key) {
             Some(Some(_)) => return Err(duplicate(at.0, index, row)),
             Some(None) => return Ok(()),
@@ -567,7 +568,7 @@ impl Batch {
         }
         let mut list = vec![];
         for key in owners {
-            t.lock_key(&key, true).await?;
+            t.lock_key(&key, Hold::Alone, true).await?;
             let Some(value) = Self::look(&self.overlay, &mut self.ahead, t, &key).await? else {
                 continue;
             };

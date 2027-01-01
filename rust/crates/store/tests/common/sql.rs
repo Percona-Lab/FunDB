@@ -8,7 +8,7 @@ use fundb_store::batch::duplicate_of;
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::ids::Counter;
 use fundb_store::keys::{Bound, KeyRange};
-use fundb_store::locks::{Holder, Locks, SharedLocks, Stop};
+use fundb_store::locks::{Hold, Holder, Locks, SharedLocks, Stop};
 use fundb_store::scan::{ReadOptions, RowLock};
 use fundb_store::table::Table;
 use fundb_store::{
@@ -670,7 +670,7 @@ impl Session {
         }
         let change = !matches!(p.peek(), "SELECT");
         let (writes, exact) = (
-            change || sql.contains("FOR UPDATE"),
+            change || sql.contains(" FOR ") || sql.contains(" LOCK IN "),
             sql.starts_with("INSERT"),
         );
         if !self.open && !self.autocommit {
@@ -739,20 +739,20 @@ async fn execute(
         } else {
             0
         };
-        let mut o = ReadOptions {
-            locking: level == Level::Serializable,
-            ..ReadOptions::default()
-        };
+        let mut o = ReadOptions::default();
         let share = p.take("LOCK IN SHARE MODE") || p.take("FOR SHARE");
-        o.locking |= share;
-        if p.take("FOR UPDATE") {
+        let update = p.take("FOR UPDATE");
+        if share || update || level == Level::Serializable {
             o = locking;
-            o.guard = true;
-            if p.take("NOWAIT") {
-                o.lock = RowLock::NoWait;
-            } else if p.take("SKIP LOCKED") {
-                o.lock = RowLock::Skip;
-            }
+            o.guard = update;
+            o.lock = match (update, p.take("NOWAIT"), p.take("SKIP LOCKED")) {
+                (true, false, false) => RowLock::Wait,
+                (true, true, _) => RowLock::NoWait,
+                (true, ..) => RowLock::Skip,
+                (false, false, false) => RowLock::Share,
+                (false, true, _) => RowLock::ShareNoWait,
+                (false, ..) => RowLock::ShareSkip,
+            };
         }
         assert_eq!(p.peek(), "");
         let rows = find(t, c, &table, &conditions, &order_by, limit, o).await?;
@@ -768,7 +768,8 @@ async fn execute(
         };
         let rows: Vec<Row> = rows.iter().map(chosen).collect();
         let mut done = Done::new(Answer::Rows(vec![]));
-        done.doubtful = share || rows.is_empty();
+        let unlocked = t.settings.lock_mode == LockMode::Optimistic;
+        done.doubtful = share && unlocked || rows.is_empty();
         done.value = Answer::Rows(rows);
         return Ok(done);
     }
@@ -1081,7 +1082,7 @@ async fn stored_below(t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 /// A table of locks for several servers in this process.
 pub struct Together {
-    locks: Locks,
+    pub locks: Locks,
     holders: Mutex<HashMap<u64, Holder>>,
 }
 
@@ -1092,7 +1093,40 @@ impl Together {
             holders: Mutex::default(),
         })
     }
+
+    async fn get(
+        &self,
+        holder: u64,
+        names: &[u64],
+        how: Hold,
+        wait: Option<Instant>,
+        stop: &Stop,
+    ) -> Result<i64, Failure> {
+        let own = self.holders.lock().unwrap().remove(&holder);
+        let mut h = own.unwrap_or_else(|| Holder::new(holder));
+        let (mut done, mut changed) = (Ok(0), 0);
+        for &name in names {
+            if !self.locks.take(&mut h, name, how) {
+                done = match wait {
+                    Some(until) => self
+                        .locks
+                        .wait(&mut h, b"?", name, how, until, stop)
+                        .await
+                        .map(|_| 0),
+                    None => Err(Failure::NoWait),
+                };
+                if done.is_err() {
+                    break;
+                }
+            }
+            changed = changed.max(self.locks.changed(name));
+        }
+        self.holders.lock().unwrap().insert(holder, h);
+        done.map(|_| changed)
+    }
 }
+
+type Got<'a> = Pin<Box<dyn Future<Output = Result<i64, Failure>> + Send + 'a>>;
 
 impl SharedLocks for Together {
     fn acquire<'a>(
@@ -1101,30 +1135,18 @@ impl SharedLocks for Together {
         names: &'a [u64],
         wait: Option<Instant>,
         stop: &'a Stop,
-    ) -> Pin<Box<dyn Future<Output = Result<i64, Failure>> + Send + 'a>> {
-        Box::pin(async move {
-            let own = self.holders.lock().unwrap().remove(&holder);
-            let mut h = own.unwrap_or_else(|| Holder::new(holder));
-            let (mut done, mut changed) = (Ok(0), 0);
-            for &name in names {
-                if !self.locks.take(&mut h, name) {
-                    done = match wait {
-                        Some(until) => self
-                            .locks
-                            .wait(&mut h, b"?", name, until, stop)
-                            .await
-                            .map(|_| 0),
-                        None => Err(Failure::NoWait),
-                    };
-                    if done.is_err() {
-                        break;
-                    }
-                }
-                changed = changed.max(self.locks.changed(name));
-            }
-            self.holders.lock().unwrap().insert(holder, h);
-            done.map(|_| changed)
-        })
+    ) -> Got<'a> {
+        Box::pin(self.get(holder, names, Hold::Alone, wait, stop))
+    }
+
+    fn acquire_shared<'a>(
+        &'a self,
+        holder: u64,
+        names: &'a [u64],
+        wait: Option<Instant>,
+        stop: &'a Stop,
+    ) -> Got<'a> {
+        Box::pin(self.get(holder, names, Hold::Shared, wait, stop))
     }
 
     fn release(&self, holder: u64, version: i64) {
@@ -1136,6 +1158,11 @@ impl SharedLocks for Together {
 
 /// Servers of an instance that share their locks.
 pub fn servers(name: &str, n: usize) -> Vec<Database> {
+    servers_and_locks(name, n).0
+}
+
+pub fn servers_and_locks(name: &str, n: usize) -> (Vec<Database>, Arc<Together>) {
     let (one, shared) = (database(name), Together::new());
-    (0..n).map(|_| one.beside(Some(shared.clone()))).collect()
+    let all = (0..n).map(|_| one.beside(Some(shared.clone()))).collect();
+    (all, shared)
 }

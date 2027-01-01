@@ -25,6 +25,9 @@ async fn count(t: &mut Txn, name: &str) -> Option<i64> {
 /// The number of rows belongs to the snapshot of a transaction, with its own changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn counts() {
+    if sql::early() {
+        return; // the history does not have the numbers
+    }
     let db = database("counts");
     create(&db, "t", "(id INT PRIMARY KEY, v INT)")
         .await

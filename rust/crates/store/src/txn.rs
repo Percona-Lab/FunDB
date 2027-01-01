@@ -85,6 +85,8 @@ impl<T> Alone<T> {
 
 /// The metadata version of a transaction.
 enum Metadata {
+    /// It was not asked for yet.
+    Unasked,
     Asked(Alone<fdb::Reply<Option<fdb::Value>>>),
     Known(Stamp),
 }
@@ -107,6 +109,19 @@ pub(crate) struct Statement {
     pub using: Vec<Arc<Table>>,
     /// Rows that it has read to lock them.
     pub guards: Spans,
+    /// Where it has looked for rows that it can leave out. It does not rely on that.
+    pub looked: Spans,
+    /// It has looked where rows can appear.
+    pub open: bool,
+}
+
+impl Statement {
+    pub fn clear(&mut self) {
+        self.spans.clear();
+        self.guards.clear();
+        self.looked.clear();
+        self.open = false;
+    }
 }
 
 /// A point in a transaction to which it can go back.
@@ -135,6 +150,10 @@ pub struct Txn {
     /// The read version, 0 if it is not known yet.
     pub(crate) read_at: i64,
     started: Instant,
+    /// How often it was started over, and whether `tr` does not know that because `refresh` has
+    /// replaced it.
+    again: u32,
+    pub(crate) replaced: bool,
     /// When `tr` began.
     pub(crate) begun: Instant,
     pub(crate) dirty: bool,
@@ -170,12 +189,17 @@ pub struct Txn {
     pub(crate) spare: Option<Box<crate::batch::Batch>>,
 }
 
+/// How long a transaction waits at most before it starts over, for the first time and later.
+const SHORTEST_WAIT: Duration = Duration::from_millis(10);
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
+
 static HOLDERS: AtomicU64 = AtomicU64::new(1);
 
 /// The most bytes that a transaction can have, which FoundationDB decides.
 pub(crate) const LARGEST: usize = 10_000_000;
 
 impl Txn {
+    /// Begins a transaction, whose version is asked for now.
     pub(crate) async fn begin(db: &Database) -> Result<Txn> {
         let home = db.pick();
         let now = Instant::now();
@@ -183,7 +207,7 @@ impl Txn {
             db: db.clone(),
             home,
             tr: db.0.handles[home].begin()?,
-            metadata: Metadata::Known(Stamp::default()),
+            metadata: Metadata::Unasked,
             catalog: None,
             settings: Settings::default(),
             work: Work::default(),
@@ -192,6 +216,8 @@ impl Txn {
             locked: 0,
             read_at: 0,
             started: now,
+            again: 0,
+            replaced: false,
             begun: now,
             dirty: false,
             written: 0,
@@ -212,7 +238,7 @@ impl Txn {
             batched: 0,
             spare: None,
         };
-        t.start().await?;
+        t.ask().await?;
         Ok(t)
     }
 
@@ -225,35 +251,63 @@ impl Txn {
     }
 
     /// Ends the transaction, if it has not ended, and begins another one with the same settings.
-    /// A session that does so needs less memory and time than with a new one each time.
+    /// A session that does so needs less memory and time than with a new one each time. Its
+    /// version is asked for when it is first used.
     pub async fn renew(&mut self) -> Result<()> {
         self.end();
         self.home = self.db.pick();
         self.tr = self.handle().begin()?;
         self.keep = false;
-        self.start().await
+        self.again = 0;
+        self.start();
+        Ok(())
     }
 
-    /// Forgets everything and asks for the metadata version, which comes with the read version.
-    /// It is a snapshot read, so that changes of definitions do not disturb transactions on other
-    /// tables, see `commit`.
-    async fn start(&mut self) -> Result<()> {
+    /// Forgets everything.
+    fn start(&mut self) {
         self.forget();
+        self.holder.session = self.settings.session;
+        self.metadata = Metadata::Unasked;
+        self.replaced = false;
+        self.started = Instant::now();
+    }
+
+    /// Asks for what every transaction needs, unless that was done already. It may get a version
+    /// that others get too. So this is only for one that has not read anything yet.
+    pub(crate) async fn ask(&mut self) -> Result<()> {
+        if !matches!(self.metadata, Metadata::Unasked) {
+            return Ok(());
+        }
+        if self.read_at != 0 || !self.db.0.versions.crowded(&self.db) {
+            self.ask_alone();
+            return Ok(());
+        }
+        let (version, metadata) = self.db.0.versions.get(&self.db, self.home).await?;
+        self.tr.set_read_version(version);
+        self.read_at = version;
+        self.ask_alone();
+        self.metadata = Metadata::Known(metadata);
+        Ok(())
+    }
+
+    /// Asks for the metadata version, which comes with the read version, unless that was done
+    /// already. It is a snapshot read, so that changes of definitions do not disturb transactions
+    /// on other tables, see `commit`.
+    fn ask_alone(&mut self) {
+        if !matches!(self.metadata, Metadata::Unasked) {
+            return;
+        }
         self.started = Instant::now();
         self.begun = self.started;
-        self.holder.session = self.settings.session;
-        self.metadata = if self.db.0.versions.crowded(&self.db) {
-            let (version, metadata) = self.db.0.versions.get(&self.db, self.home).await?;
-            self.tr.set_read_version(version);
-            self.read_at = version;
-            Metadata::Known(metadata)
-        } else {
-            Metadata::Asked(Alone::new(self.tr.snapshot().get(METADATA_VERSION)))
-        };
-        if self.settings.long {
+        if self.settings.long && !self.tr.is_kept() {
             self.lengthen();
         }
-        Ok(())
+        self.ask_metadata();
+    }
+
+    /// Nothing was done in the transaction yet, except that its version may have been asked for.
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.catalog.is_none() && !self.plain && self.reads.is_empty() && self.log.is_empty()
     }
 
     fn forget(&mut self) {
@@ -283,29 +337,22 @@ impl Txn {
     /// the first one.
     pub fn several(&mut self) {
         self.keep = true;
-        if self.settings.long && !self.tr.is_kept() {
+        let asked = !matches!(self.metadata, Metadata::Unasked);
+        if asked && self.settings.long && !self.tr.is_kept() {
             self.lengthen();
         }
     }
 
-    /// Is called before the first statement of a transaction that has begun earlier. It has
-    /// asked for its version already, which spares the statement the wait. But if it was idle for
-    /// longer than that takes, it gets a new version, so as to see what others did meanwhile.
-    ///
-    /// A long transaction whose first statements are far back gets one too if the statement
-    /// writes, to see what is there now. That fails if what it relies on has changed.
-    pub async fn arrive(&mut self, writes: bool) -> Result<()> {
-        let fresh =
-            self.catalog.is_none() && !self.plain && self.reads.is_empty() && self.log.is_empty();
-        if writes && self.aged() && !fresh {
-            return self.refresh().await;
+    /// Asks for the version of the first statement, no matter how long ago the transaction has
+    /// begun: a statement has to see everything that was committed before it.
+    pub(crate) async fn ask_anew(&mut self) -> Result<()> {
+        if self.read_at != 0 || !matches!(self.metadata, Metadata::Unasked) {
+            self.tr.cancel();
+            self.tr = self.handle().begin()?;
+            self.read_at = 0;
+            self.metadata = Metadata::Unasked;
         }
-        if !fresh || self.started.elapsed() < self.db.0.versions.time(&self.db) {
-            return Ok(());
-        }
-        self.tr.cancel();
-        self.tr = self.handle().begin()?;
-        self.start().await
+        self.ask().await
     }
 
     /// Returns the definitions as of the read version.
@@ -313,6 +360,7 @@ impl Txn {
         if let Some(c) = &self.catalog {
             return Ok(c.clone());
         }
+        self.ask_alone();
         if let Metadata::Asked(r) = &mut self.metadata {
             self.metadata = Metadata::Known(stamp(r.get().await?.as_deref()));
         }
@@ -335,6 +383,7 @@ impl Txn {
     /// Returns the last definitions that the server has seen, without waiting. What was done with
     /// them counts only if `catalog` returns the same ones afterwards.
     pub async fn assumed_catalog(&mut self) -> Result<Arc<Catalog>> {
+        self.ask_alone();
         match (&self.catalog, self.db.cached_catalog()) {
             (None, Some(c)) => Ok(c),
             _ => self.catalog().await,
@@ -355,6 +404,7 @@ impl Txn {
 
     /// Makes the present version that of all reads that are not locking.
     pub async fn fix_snapshot(&mut self) -> Result<()> {
+        self.ask_alone();
         self.plain = true;
         self.read_version().await.map(|_| ())
     }
@@ -398,6 +448,7 @@ impl Txn {
         let now = self.batched
             + self.statement.spans.memory()
             + self.statement.guards.memory()
+            + self.statement.looked.memory()
             + self.reads.memory()
             + self.guarded.memory()
             + self.listed
@@ -488,7 +539,15 @@ impl Txn {
             .on_error(&fdb::Error::Code(code))
             .await
             .map_err(|_| why.clone())?;
-        self.start().await
+        if self.replaced {
+            // It waits longer each time, as FoundationDB would have it.
+            let most = LONGEST_WAIT.min(SHORTEST_WAIT * 2u32.pow(self.again.min(10)));
+            let part = (crate::locks::random() % 1000) as u32;
+            tokio::time::sleep(most * part / 1000).await;
+        }
+        self.again += 1;
+        self.start();
+        self.ask().await
     }
 
     /// Commits if `done` is good. It returns nothing if everything has to be done again, which it

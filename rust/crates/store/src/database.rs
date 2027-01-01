@@ -193,6 +193,12 @@ impl Database {
         });
     }
 
+    /// Has the server believe that FoundationDB takes that long for a read version, for tests.
+    #[doc(hidden)]
+    pub fn assume_time_for_versions(&self, time: std::time::Duration) {
+        self.0.versions.assume(time);
+    }
+
     /// Begins a transaction.
     pub async fn begin(&self) -> Result<Txn> {
         Txn::begin(self).await

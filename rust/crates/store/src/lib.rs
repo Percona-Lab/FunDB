@@ -3,6 +3,38 @@
 //! `value`, `row`, `index`, `keys`, `catalog` and `compress` tell what is stored. `database` and
 //! the modules that it leads to read and write it: a `Txn` reads with `scan`, writes with a
 //! `Batch`, and `run` has it behave as a statement of SQL. Nothing here knows SQL itself.
+//!
+//! # What a statement sees
+//!
+//! The first statement of a transaction sees everything that was committed before it began. So
+//! `Txn::renew` and `Txn::several` ask for no version, but `Txn::enter` does, along with the first
+//! read. `begin` asks at once, which is right inside a statement, and `enter` asks again if the
+//! transaction has done nothing since. No measured time matters for that, nor do versions that
+//! transactions share.
+//!
+//! Reads at REPEATABLE READ that are not locking show one version, that of the first statement. In
+//! MySQL it is that of the first such read: if changes or locks come before it, it also shows
+//! there what others have committed meanwhile. Here that would take a check that nothing has
+//! changed that the transaction relies on, which is as slow as a commit.
+//!
+//! Reads that are locking see what is there now: a row that has changed is noticed when it is
+//! locked, and for rows that have appeared in a range, `Txn::leave` asks FoundationDB. That is one
+//! more small commit for a locking read of a range after the first statement, and none if the whole
+//! key of a unique index was given. Changes of other servers to rows are noticed when they are
+//! locked with `LockMode::Pessimistic`, and otherwise at the commit.
+//!
+//! # Locks that are shared
+//!
+//! | statement | `locking` | `lock` | `guard` |
+//! |---|---|---|---|
+//! | FOR UPDATE | true | `Wait`, `NoWait`, `Skip` | true |
+//! | FOR SHARE | true | `Share`, `ShareNoWait`, `ShareSkip` | false |
+//! | a plain read at SERIALIZABLE, unless it is alone | true | `Share` | false |
+//! | UPDATE, DELETE | true | `Wait` | false |
+//!
+//! `StatementKind::writes` is for all of them but the plain read. There are no locks for gaps
+//! between rows: an INSERT into a range that somebody relies on does not wait. If it commits first,
+//! the other transaction fails at its commit, if that has changed anything.
 
 pub mod access;
 pub mod address;

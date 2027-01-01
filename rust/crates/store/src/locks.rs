@@ -4,10 +4,15 @@
 //! whether a transaction may commit is decided by FoundationDB. So nothing is wrong if a lock is
 //! lost or held twice. That is why a lock is known by a hash of its key, which takes little
 //! memory, and why transactions go on without more locks once there are too many.
+//!
+//! A lock has one owner who may change the row, or any number of them who share it. Those who wait
+//! get it in the order in which they came. Nobody joins owners who share a lock while somebody
+//! waits for it, so a writer does not wait for readers who come after it. An owner who shares a
+//! lock and then wants it alone waits only for the other owners.
 
 use crate::failure::{Failure, Result};
 use foldhash::quality::FixedState;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::{Future, poll_fn};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use std::pin::{Pin, pin};
@@ -29,6 +34,15 @@ pub enum LockMode {
     Pessimistic,
 }
 
+/// How a transaction wants a lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    #[default]
+    Alone,
+    /// Others can have it too, if they also share it.
+    Shared,
+}
+
 /// Locks that servers share. What servers tell each other for that is up to who implements it.
 pub trait SharedLocks: Send + Sync {
     /// Gets the locks with these names for a transaction of this server, all at once. With `wait`
@@ -43,7 +57,20 @@ pub trait SharedLocks: Send + Sync {
         stop: &'a Stop,
     ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
 
-    /// Gives up all locks of a transaction. `version` is that of its commit, or 0.
+    /// Does the same for locks that others may share. `acquire` turns one that the holder has in
+    /// this way into one that it has alone. Without an implementation all are had alone.
+    fn acquire_shared<'a>(
+        &'a self,
+        holder: u64,
+        names: &'a [u64],
+        wait: Option<Instant>,
+        stop: &'a Stop,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
+        self.acquire(holder, names, wait, stop)
+    }
+
+    /// Gives up all locks of a transaction. `version` is that of its commit, or 0. It tells
+    /// nothing about locks that were shared, as their owners did not change the rows.
     fn release(&self, holder: u64, version: i64);
 }
 
@@ -78,6 +105,7 @@ impl Stop {
 /// A transaction as the locks see it.
 #[derive(Debug, Default)]
 pub struct Holder {
+    /// From 1 on, and less than 2^63.
     pub id: u64,
     /// Whose it is, for `Locks::waits`.
     pub session: u64,
@@ -104,6 +132,7 @@ impl Holder {
 pub struct LockWait {
     /// Sessions.
     pub waiting: u64,
+    /// One of those who have the lock.
     pub blocking: u64,
     pub since: Instant,
     pub key: Box<[u8]>,
@@ -129,20 +158,134 @@ impl Hasher for Same {
     }
 }
 
+/// Is set in `Lock::owner` if the lock is shared.
+const SHARED: u64 = 1 << 63;
+
 struct Lock {
     owner: u64,
     session: u64,
     // In a box because most locks have none, and there can be millions of them.
-    #[allow(clippy::box_collection)]
-    queue: Option<Box<VecDeque<Waiter>>>,
+    more: Option<Box<More>>,
+}
+
+// There is one for each row that is locked.
+const _: () = assert!(size_of::<Lock>() == 24);
+
+/// What few locks have.
+#[derive(Default)]
+struct More {
+    /// Those who share the lock with `Lock::owner`, and their sessions.
+    others: Vec<(u64, u64)>,
+    queue: VecDeque<Waiter>,
 }
 
 struct Waiter {
     holder: u64,
     session: u64,
+    how: Hold,
     since: Instant,
     key: Box<[u8]>,
     granted: oneshot::Sender<()>,
+}
+
+impl Lock {
+    fn new(h: &Holder, how: Hold) -> Lock {
+        let mut k = Lock {
+            owner: 0,
+            session: 0,
+            more: None,
+        };
+        k.add(h.id, h.session, how);
+        k
+    }
+
+    fn is_shared(&self) -> bool {
+        self.owner & SHARED != 0
+    }
+
+    /// The owners and their sessions.
+    fn owners(&self) -> impl Iterator<Item = (u64, u64)> {
+        let first = (self.owner & !SHARED, self.session);
+        let others = self.more.iter().flat_map(|m| m.others.iter().copied());
+        std::iter::once(first).filter(|o| o.0 != 0).chain(others)
+    }
+
+    fn others(&self) -> usize {
+        self.more.as_ref().map_or(0, |m| m.others.len())
+    }
+
+    fn is_awaited(&self) -> bool {
+        self.more.as_ref().is_some_and(|m| !m.queue.is_empty())
+    }
+
+    /// Whether a transaction has the lock in this way or a stronger one.
+    fn is_had(&self, holder: u64, how: Hold) -> bool {
+        match (self.is_shared(), how) {
+            (false, _) => self.owner == holder,
+            (true, Hold::Alone) => false,
+            (true, Hold::Shared) => self.owners().any(|o| o.0 == holder),
+        }
+    }
+
+    /// Whether the owners allow that a transaction gets the lock.
+    fn allows(&self, holder: u64, how: Hold) -> bool {
+        self.owner == 0
+            || how == Hold::Shared && self.is_shared()
+            || self.owner == holder | SHARED && self.others() == 0
+    }
+
+    /// Makes a transaction an owner, which has to be allowed.
+    fn add(&mut self, holder: u64, session: u64, how: Hold) {
+        if how == Hold::Shared && self.owner != 0 {
+            let more = self.more.get_or_insert_default();
+            more.others.push((holder, session));
+            return;
+        }
+        let shared = if how == Hold::Shared { SHARED } else { 0 };
+        (self.owner, self.session) = (holder | shared, session);
+    }
+
+    /// Takes an owner away.
+    fn remove(&mut self, holder: u64) {
+        let others = self.more.as_mut().map(|m| &mut m.others);
+        if self.owner & !SHARED == holder {
+            (self.owner, self.session) = match others.and_then(|o| o.pop()) {
+                Some((holder, session)) => (holder | SHARED, session),
+                None => (0, 0),
+            };
+        } else if let Some(others) = others
+            && let Some(i) = others.iter().position(|o| o.0 == holder)
+        {
+            others.swap_remove(i);
+        }
+    }
+
+    /// Gives the lock to those who wait and can have it now.
+    fn pass(&mut self, waits: &mut HashMap<u64, u64>) {
+        while let Some(w) = self.more.as_ref().and_then(|m| m.queue.front())
+            && self.allows(w.holder, w.how)
+            && let Some(w) = self.more.as_mut().and_then(|m| m.queue.pop_front())
+        {
+            self.add(w.holder, w.session, w.how);
+            waits.remove(&w.holder);
+            // If nobody listens any more, `Turn` finds out that the lock is there.
+            _ = w.granted.send(());
+        }
+        self.tidy();
+    }
+
+    fn tidy(&mut self) {
+        let empty = |m: &mut Box<More>| m.others.is_empty() && m.queue.is_empty();
+        self.more.take_if(empty);
+    }
+}
+
+/// Some of the locks.
+#[derive(Default)]
+struct Shard {
+    locks: HashMap<u64, Lock, BuildHasherDefault<Same>>,
+    /// How many owners there are in `More::others`.
+    others: usize,
 }
 
 const SHARDS: usize = 64;
@@ -152,13 +295,13 @@ const SLOTS: usize = 1 << 20;
 
 /// The locks of a server.
 pub struct Locks {
-    shards: [Mutex<HashMap<u64, Lock, BuildHasherDefault<Same>>>; SHARDS],
+    shards: [Mutex<Shard>; SHARDS],
     /// Which lock a transaction waits for. Whoever changes a queue has it, and takes it before a
     /// shard.
     waits: Mutex<HashMap<u64, u64>>,
-    /// The version of the last commit that held a lock on any of the keys that share a slot.
+    /// The version of the last commit that had a lock alone on any of the keys that share a slot.
     changed: Arc<[AtomicI64]>,
-    /// The most locks of a shard.
+    /// The most owners of locks of a shard.
     most: usize,
 }
 
@@ -179,7 +322,8 @@ pub(crate) fn random() -> u64 {
 }
 
 impl Locks {
-    /// `most` is how many locks there can be. They take about 40 bytes each.
+    /// `most` is how many locks there can be. They take about 40 bytes each, and about 120 more
+    /// while several share one or somebody waits for it.
     pub fn new(most: usize) -> Locks {
         Locks {
             shards: std::array::from_fn(|_| Mutex::default()),
@@ -200,7 +344,7 @@ impl Locks {
         }
     }
 
-    fn shard(&self, name: u64) -> MutexGuard<'_, HashMap<u64, Lock, BuildHasherDefault<Same>>> {
+    fn shard(&self, name: u64) -> MutexGuard<'_, Shard> {
         locked(&self.shards[(name >> 32) as usize % SHARDS])
     }
 
@@ -210,28 +354,38 @@ impl Locks {
         self.changed[name as usize % SLOTS].load(Acquire)
     }
 
-    /// Gets a lock if nobody else has it.
+    /// Gets a lock if that is possible at once.
     #[inline]
-    pub fn take(&self, h: &mut Holder, name: u64) -> bool {
-        let mut shard = self.shard(name);
-        let full = shard.len() >= self.most;
-        match shard.get(&name) {
-            Some(k) => k.owner == h.id,
-            None if full => true,
-            None => {
-                let (owner, session) = (h.id, h.session);
-                shard.insert(
-                    name,
-                    Lock {
-                        owner,
-                        session,
-                        queue: None,
-                    },
-                );
+    pub fn take(&self, h: &mut Holder, name: u64, how: Hold) -> bool {
+        self.take_from(&mut self.shard(name), h, name, how)
+    }
+
+    #[inline]
+    fn take_from(&self, shard: &mut Shard, h: &mut Holder, name: u64, how: Hold) -> bool {
+        let full = shard.locks.len() + shard.others >= self.most;
+        let Some(k) = shard.locks.get_mut(&name) else {
+            if !full {
+                shard.locks.insert(name, Lock::new(h, how));
                 h.locks.push(name);
-                true
             }
+            return true;
+        };
+        if k.is_had(h.id, how) {
+            return true;
         }
+        if k.owner == h.id | SHARED && k.allows(h.id, how) {
+            k.add(h.id, h.session, how); // those who wait do so for this owner
+            return true;
+        }
+        if !k.allows(h.id, how) || k.is_awaited() {
+            return false;
+        }
+        if !full {
+            k.add(h.id, h.session, how);
+            shard.others += 1;
+            h.locks.push(name);
+        }
+        true
     }
 
     /// Gets a lock, for which it waits until then. It returns how long that took.
@@ -240,17 +394,20 @@ impl Locks {
         h: &mut Holder,
         key: &[u8],
         name: u64,
+        how: Hold,
         until: Instant,
         stop: &Stop,
     ) -> Result<std::time::Duration> {
         let since = Instant::now();
-        let Some(granted) = self.queue(h, key, name, since)? else {
+        let Some((granted, had)) = self.queue(h, key, name, how, since)? else {
             return Ok(since.elapsed());
         };
         let mut turn = Turn {
             locks: self,
             h,
             name,
+            how,
+            had,
             granted,
             over: false,
         };
@@ -273,98 +430,148 @@ impl Locks {
         }
     }
 
-    /// Joins the queue for a lock, unless it is free.
+    /// Joins the queue for a lock, unless it can have it. It also returns whether it is an owner
+    /// already.
     fn queue(
         &self,
         h: &mut Holder,
         key: &[u8],
         name: u64,
+        how: Hold,
         since: Instant,
-    ) -> Result<Option<oneshot::Receiver<()>>> {
+    ) -> Result<Option<(oneshot::Receiver<()>, bool)>> {
         let mut waits = locked(&self.waits);
         let (granted, turn) = oneshot::channel();
-        let mut owner = {
-            let mut shard = self.shard(name);
-            let Some(k) = shard.get_mut(&name) else {
-                drop(shard);
-                self.take(h, name);
-                return Ok(None);
-            };
-            if k.owner == h.id {
-                return Ok(None);
-            }
-            k.queue.get_or_insert_default().push_back(Waiter {
-                holder: h.id,
-                session: h.session,
-                since,
-                key: key.into(),
-                granted,
-            });
-            k.owner
+        let mut shard = self.shard(name);
+        if self.take_from(&mut shard, h, name, how) {
+            return Ok(None);
+        }
+        let Some(k) = shard.locks.get_mut(&name) else {
+            return Ok(None); // it is there if it was not to be had
         };
+        let had = k.is_had(h.id, Hold::Shared);
+        let queue = &mut k.more.get_or_insert_default().queue;
+        let waiter = Waiter {
+            holder: h.id,
+            session: h.session,
+            how,
+            since,
+            key: key.into(),
+            granted,
+        };
+        match had {
+            true => queue.push_front(waiter),
+            false => queue.push_back(waiter),
+        }
+        drop(shard);
         waits.insert(h.id, name);
-        // Each owner waits for at most one lock. Nobody can change that meanwhile.
-        while let Some(&next) = waits.get(&owner) {
-            owner = match self.shard(next).get(&next) {
-                Some(k) => k.owner,
-                None => break,
+        if self.is_circle(&waits, h.id, name) {
+            self.leave(&mut waits, h.id, name);
+            h.victim = true;
+            return Err(Failure::Deadlock);
+        }
+        Ok(Some((turn, had)))
+    }
+
+    /// Whether a transaction that waits for a lock waits for itself. Everybody waits for the
+    /// owners of at most one lock, and for those who are ahead in its queue. Those wait for the
+    /// same owners, so they matter only if the transaction is one of them.
+    fn is_circle(&self, waits: &HashMap<u64, u64>, holder: u64, wanted: u64) -> bool {
+        let owners = |name: u64, list: &mut Vec<u64>| {
+            let shard = self.shard(name);
+            let owners = shard.locks.get(&name).into_iter().flat_map(Lock::owners);
+            list.extend(owners.map(|o| o.0));
+        };
+        let (mut next, mut seen) = (vec![], HashSet::new());
+        owners(wanted, &mut next);
+        next.retain(|&o| o != holder);
+        while let Some(o) = next.pop() {
+            if o == holder {
+                return true;
+            }
+            let Some(&name) = waits.get(&o) else {
+                continue;
             };
-            if owner == h.id {
-                self.leave(&mut waits, h.id, name);
-                h.victim = true;
-                return Err(Failure::Deadlock);
+            if name == wanted && self.is_ahead(name, holder, o) {
+                return true;
+            }
+            if seen.insert(name) {
+                owners(name, &mut next);
             }
         }
-        Ok(Some(turn))
+        false
+    }
+
+    /// Whether one of two who wait for a lock gets it first.
+    fn is_ahead(&self, name: u64, first: u64, second: u64) -> bool {
+        let shard = self.shard(name);
+        let queue = shard.locks.get(&name).and_then(|k| k.more.as_ref());
+        let mut queue = queue.into_iter().flat_map(|m| &m.queue);
+        let next = queue.find(|w| w.holder == first || w.holder == second);
+        next.is_some_and(|w| w.holder == first)
     }
 
     /// Takes somebody out of a queue.
     fn leave(&self, waits: &mut HashMap<u64, u64>, holder: u64, name: u64) {
         waits.remove(&holder);
-        if let Some(k) = self.shard(name).get_mut(&name)
-            && let Some(q) = &mut k.queue
-        {
-            q.retain(|w| w.holder != holder);
-            if q.is_empty() {
-                k.queue = None;
+        let mut shard = self.shard(name);
+        let shard = &mut *shard;
+        if let Some(k) = shard.locks.get_mut(&name) {
+            let others = k.others();
+            if let Some(m) = &mut k.more {
+                m.queue.retain(|w| w.holder != holder);
             }
+            k.pass(waits);
+            shard.others = shard.others - others + k.others();
         }
     }
 
     /// Passes the locks of a transaction on. `version` is that of its commit, or 0.
     pub fn release(&self, h: &mut Holder, version: i64) {
         for &name in &h.locks {
-            if version > 0 {
-                self.changed[name as usize % SLOTS].fetch_max(version, AcqRel);
+            if !self.give_up(h.id, name, version, None) {
+                self.give_up(h.id, name, version, Some(&mut locked(&self.waits)));
             }
-            let mut shard = self.shard(name);
-            if shard.get(&name).is_some_and(|k| k.queue.is_none()) {
-                shard.remove(&name);
-                continue;
-            }
-            drop(shard);
-            let mut waits = locked(&self.waits);
-            let mut shard = self.shard(name);
-            let Some(k) = shard.get_mut(&name) else {
-                continue;
-            };
-            let next = k.queue.as_mut().and_then(|q| q.pop_front());
-            if k.queue.as_ref().is_some_and(|q| q.is_empty()) {
-                k.queue = None;
-            }
-            let Some(next) = next else {
-                shard.remove(&name);
-                continue;
-            };
-            (k.owner, k.session) = (next.holder, next.session);
-            waits.remove(&next.holder);
-            // If nobody listens any more, `Turn` finds out that the lock is there.
-            _ = next.granted.send(());
         }
         if h.locks.capacity() > 1024 {
             h.locks = vec![];
         }
         h.locks.clear();
+    }
+
+    /// Passes a lock on. It does nothing and returns false if `waits` is needed for that.
+    fn give_up(
+        &self,
+        holder: u64,
+        name: u64,
+        version: i64,
+        waits: Option<&mut HashMap<u64, u64>>,
+    ) -> bool {
+        let mut shard = self.shard(name);
+        let shard = &mut *shard;
+        let Some(k) = shard.locks.get_mut(&name) else {
+            return true;
+        };
+        if version > 0 && k.owner == holder {
+            self.changed[name as usize % SLOTS].fetch_max(version, AcqRel);
+        }
+        let others = k.others();
+        match waits {
+            None if k.is_awaited() => return false,
+            None => {
+                k.remove(holder);
+                k.tidy();
+            }
+            Some(waits) => {
+                k.remove(holder);
+                k.pass(waits);
+            }
+        }
+        shard.others = shard.others - others + k.others();
+        if k.owner == 0 {
+            shard.locks.remove(&name);
+        }
+        true
     }
 
     /// Lists who waits for a lock.
@@ -375,21 +582,33 @@ impl Locks {
         names.dedup();
         let mut list = vec![];
         for name in names {
-            if let Some(k) = self.shard(name).get(&name) {
-                list.extend(k.queue.iter().flat_map(|q| q.iter()).map(|w| LockWait {
+            let shard = self.shard(name);
+            let Some(k) = shard.locks.get(&name) else {
+                continue;
+            };
+            let queue = k.more.iter().flat_map(|m| m.queue.iter());
+            list.extend(queue.map(|w| {
+                LockWait {
                     waiting: w.session,
-                    blocking: k.session,
+                    blocking: k
+                        .owners()
+                        .find(|o| o.0 != w.holder)
+                        .map_or(k.session, |o| o.1),
                     since: w.since,
                     key: w.key.clone(),
-                }));
-            }
+                }
+            }));
         }
         list
     }
 
-    /// How many locks there are.
+    /// How many locks there are. One that is shared counts for each owner.
     pub fn len(&self) -> usize {
-        self.shards.iter().map(|s| locked(s).len()).sum()
+        let of = |s: &Mutex<Shard>| {
+            let s = locked(s);
+            s.locks.len() + s.others
+        };
+        self.shards.iter().map(of).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -402,6 +621,9 @@ struct Turn<'a> {
     locks: &'a Locks,
     h: &'a mut Holder,
     name: u64,
+    how: Hold,
+    /// It is an owner already, which shares the lock.
+    had: bool,
     granted: oneshot::Receiver<()>,
     over: bool,
 }
@@ -411,9 +633,14 @@ impl Turn<'_> {
     fn end(&mut self) -> bool {
         self.over = true;
         let mut waits = locked(&self.locks.waits);
-        let owner = self.locks.shard(self.name).get(&self.name).map(|k| k.owner);
-        if owner == Some(self.h.id) {
-            self.h.locks.push(self.name);
+        let has = |s: &Shard| {
+            let k = s.locks.get(&self.name);
+            k.is_some_and(|k| k.is_had(self.h.id, self.how))
+        };
+        if has(&self.locks.shard(self.name)) {
+            if !self.had {
+                self.h.locks.push(self.name);
+            }
             return true;
         }
         self.locks.leave(&mut waits, self.h.id, self.name);

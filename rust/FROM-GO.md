@@ -129,6 +129,7 @@ Writing code again means reading each line of it. This alone found mistakes that
 * `2026-02-30 23:59:59.9999995` was accepted as a date.
 * After the last number of a `BIGINT UNSIGNED AUTO_INCREMENT`, new rows got the numbers 0, 1, 2 … instead of an error.
 * Large `TIME` parameters overflowed, and JSON parameters were refused.
+* `SELECT ... FOR UPDATE` on a range, later in a transaction, did not see rows that others had added since it began. An `UPDATE` of such a range failed only at `COMMIT`.
 * The first `SELECT` after `START TRANSACTION` may miss what another session has just committed, if the server is very busy. The port had copied this rule, and a test found it there; in Go it
   was found by reading and not seen in a test.
 

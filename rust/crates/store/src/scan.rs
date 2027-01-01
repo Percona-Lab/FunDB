@@ -7,7 +7,9 @@ use crate::Error;
 use crate::access::{Access, Apart, Key, RowBatch, Rows};
 use crate::failure::{Failure, Result};
 use crate::keys::{KeyRange, joined};
+use crate::locks::Hold;
 use crate::row::{READ_APART, parts_of};
+use crate::spans::Spans;
 use crate::txn::Txn;
 use crate::value::Value;
 use fundb_fdb as fdb;
@@ -30,6 +32,28 @@ pub enum RowLock {
     /// It leaves out rows that others have. The transaction then relies only on the rows it gets
     /// and not on the range, in which others are at work.
     Skip,
+    /// As `Wait`, but it shares the locks with others who also share them. So readers do not wait
+    /// for each other, but for those who change the rows, and these for them.
+    Share,
+    ShareNoWait,
+    ShareSkip,
+}
+
+impl RowLock {
+    fn hold(self) -> Hold {
+        match self {
+            RowLock::Share | RowLock::ShareNoWait | RowLock::ShareSkip => Hold::Shared,
+            _ => Hold::Alone,
+        }
+    }
+
+    fn waits(self) -> bool {
+        matches!(self, RowLock::Wait | RowLock::Share)
+    }
+
+    fn skips(self) -> bool {
+        matches!(self, RowLock::Skip | RowLock::ShareSkip)
+    }
 }
 
 /// How to read.
@@ -52,6 +76,16 @@ pub struct ReadOptions {
     /// The transaction does not read the same again as far as the caller knows. What it does read
     /// twice costs more, the rest does not stay in memory.
     pub once: bool,
+}
+
+impl ReadOptions {
+    /// Where the ranges belong that it reads.
+    fn spans<'t>(&self, t: &'t mut Txn) -> &'t mut Spans {
+        match self.lock.skips() {
+            true => &mut t.statement.looked,
+            false => &mut t.statement.spans,
+        }
+    }
 }
 
 /// A row that is being read.
@@ -93,14 +127,9 @@ impl Txn {
             key,
         };
         if o.lock != RowLock::None {
-            match self
-                .lock_key(
-                    &point.key,
-                    o.lock != RowLock::NoWait && o.lock != RowLock::Skip,
-                )
-                .await
-            {
-                Err(Failure::NoWait) if o.lock == RowLock::Skip => return Ok(point),
+            let wait = o.lock.waits();
+            match self.lock_key(&point.key, o.lock.hold(), wait).await {
+                Err(Failure::NoWait) if o.lock.skips() => return Ok(point),
                 r => r?,
             }
         }
@@ -267,7 +296,7 @@ impl Scan<'_> {
         let view = if o.once { view.once() } else { view };
         let how = fdb::RangeOptions {
             // Rows that are left out do not count.
-            limit: if o.lock == RowLock::Skip { 0 } else { left },
+            limit: if o.lock.skips() { 0 } else { left },
             mode: if o.partial {
                 fdb::Mode::Iterator
             } else {
@@ -276,7 +305,6 @@ impl Scan<'_> {
             reverse: o.reverse,
         };
         t.work.requests += 1;
-        let relies = o.locking && o.lock != RowLock::Skip;
         self.at = Some(Current {
             part,
             rows: view.get_range(&range.begin, &range.end, how),
@@ -285,7 +313,7 @@ impl Scan<'_> {
             batch: None,
             drained: false,
             pending: VecDeque::new(),
-            span: relies.then(|| (t.statement.spans.add_range(), t.number)),
+            span: o.locking.then(|| (o.spans(t).add_range(), t.number)),
             limit: how.limit,
             total: 0,
             last: Given::Keys(vec![]),
@@ -327,7 +355,7 @@ impl Scan<'_> {
                 if self.divided {
                     fetch_apart(t, self.access, &at.view, &mut batch).await?;
                 }
-                if self.o.lock == RowLock::Skip && self.o.limit > 0 && self.given >= self.o.limit {
+                if self.o.lock.skips() && self.o.limit > 0 && self.given >= self.o.limit {
                     self.ranges.clear();
                     self.at = None;
                 }
@@ -340,7 +368,8 @@ impl Scan<'_> {
                 && whole
             {
                 let r = &at.range;
-                t.statement.spans.set_range(span, &r.begin, &r.end);
+                self.o.spans(t).set_range(span, &r.begin, &r.end);
+                t.statement.open |= at.total == 0;
             }
             self.open(t).await?;
         }
@@ -367,7 +396,7 @@ impl Scan<'_> {
         let entries = self.access.index.is_some();
         self.divided = !entries;
         let locks = self.o.lock != RowLock::None;
-        if locks && (self.o.partial || self.o.lock == RowLock::Skip) {
+        if locks && (self.o.partial || self.o.lock.skips()) {
             to = from + 1;
         } else if !entries {
             let n;
@@ -383,11 +412,17 @@ impl Scan<'_> {
             apart: vec![],
         };
         if locks {
-            let keys: Vec<Key> = (from..to)
-                .filter_map(|i| batch.get(i))
-                .map(|kv| row_key(self.access, at.part, kv.key, kv.value, entries))
-                .collect::<Result<_>>()?;
-            if !lock(t, &keys, &self.o).await? {
+            let found = (from..to).filter_map(|i| batch.get(i));
+            let locked = if entries {
+                let mut keys = Vec::with_capacity(to - from);
+                for kv in found {
+                    keys.push(row_key(self.access, at.part, kv.key, kv.value)?);
+                }
+                lock(t, keys.iter().map(|k| &k[..]), &self.o).await?
+            } else {
+                lock(t, found.map(|kv| kv.key), &self.o).await?
+            };
+            if !locked {
                 return Ok(Some(nothing(at.part)));
             }
         }
@@ -405,7 +440,7 @@ impl Scan<'_> {
             return Ok(None);
         }
         // A locking read relies on each row that it returns, see `stop`.
-        let single = self.o.locking && (self.o.partial || self.o.lock == RowLock::Skip);
+        let single = self.o.locking && (self.o.partial || self.o.lock.skips());
         let most = if single { 1 } else { usize::MAX };
         let (pending, plan) = (&mut at.pending, &self.access.plan(at.part).rows);
         let mut list: Vec<(Key, fdb::Value)> = Vec::with_capacity(pending.len().min(most));
@@ -444,8 +479,8 @@ impl Scan<'_> {
         .await?;
         if self.o.lock != RowLock::None {
             let keys: SmallVec<[&Key; 8]> = list.iter().map(|(k, _)| k).collect();
-            let locked = lock(t, &keys, &self.o).await;
-            if self.o.lock != RowLock::Skip {
+            let locked = lock(t, keys.iter().map(|k| &k[..]), &self.o).await;
+            if !self.o.lock.skips() {
                 keys.iter()
                     .for_each(|k| t.statement.spans.add_key(k, false));
             }
@@ -493,7 +528,7 @@ impl Scan<'_> {
             };
             let to = batch.len().min(used + self.ahead - at.pending.len());
             for kv in (used..to).filter_map(|i| batch.get(i)) {
-                let key = row_key(self.access, at.part, kv.key, kv.value, true)?;
+                let key = row_key(self.access, at.part, kv.key, kv.value)?;
                 let reply = at.view.get(&key);
                 let entry = if at.span.is_some() {
                     Key::from_slice(kv.key)
@@ -524,7 +559,7 @@ impl Scan<'_> {
         };
         match last {
             Some(key) => at.rely(t, &self.o, span, key),
-            None => t.statement.spans.unset_range(span),
+            None => self.o.spans(t).unset_range(span),
         }
     }
 }
@@ -542,6 +577,9 @@ impl Current {
             && let Some(key) = self.last.last()
         {
             self.rely(t, o, span, key);
+            // No other row can have a key that is complete.
+            let r = &self.range;
+            t.statement.open |= key != r.begin || KeyRange::below(key).end != r.end;
         }
     }
 
@@ -549,10 +587,10 @@ impl Current {
     fn rely(&self, t: &mut Txn, o: &ReadOptions, span: usize, key: &[u8]) {
         let r = &self.range;
         if o.reverse {
-            t.statement.spans.set_range(span, key, &r.end);
+            o.spans(t).set_range(span, key, &r.end);
         } else {
             let end = joined(key, &[0]);
-            t.statement.spans.set_range(span, &r.begin, &end);
+            o.spans(t).set_range(span, &r.begin, &end);
         }
     }
 }
@@ -566,9 +604,9 @@ fn nothing(part: usize) -> RowBatch {
     }
 }
 
-/// The key of the row that has a key or an entry.
-fn row_key(access: &Access, part: usize, key: &[u8], value: &[u8], entry: bool) -> Result<Key> {
-    let Some(ix) = access.index.filter(|_| entry) else {
+/// The key of the row that has an entry in the index.
+fn row_key(access: &Access, part: usize, key: &[u8], value: &[u8]) -> Result<Key> {
+    let Some(ix) = access.index else {
         return Ok(Key::from_slice(key));
     };
     let p = &access.table.parts[part];
@@ -586,18 +624,22 @@ fn row_key(access: &Access, part: usize, key: &[u8], value: &[u8], entry: bool) 
 }
 
 /// Locks rows, and returns whether that was possible for those that can be left out.
-async fn lock<K: AsRef<[u8]>>(t: &mut Txn, keys: &[K], o: &ReadOptions) -> Result<bool> {
-    let wait = o.lock == RowLock::Wait;
-    match t.lock_keys(keys.iter().map(|k| k.as_ref()), wait).await {
-        Err(Failure::NoWait) if o.lock == RowLock::Skip => return Ok(false),
+async fn lock<'k>(
+    t: &mut Txn,
+    keys: impl Iterator<Item = &'k [u8]> + Clone,
+    o: &ReadOptions,
+) -> Result<bool> {
+    let wait = o.lock.waits();
+    match t.lock_keys(keys.clone(), o.lock.hold(), wait).await {
+        Err(Failure::NoWait) if o.lock.skips() => return Ok(false),
         r => r?,
     }
     for k in keys {
-        if o.lock == RowLock::Skip {
-            t.statement.spans.add_key(k.as_ref(), false);
+        if o.lock.skips() {
+            t.statement.spans.add_key(k, false);
         }
         if o.guard {
-            t.guard(k.as_ref());
+            t.guard(k);
         }
     }
     Ok(true)

@@ -59,7 +59,10 @@ A crate knows only those before it. `parser` is used only by `mysql`.
   commits while it runs: with 4 clients and 5,000 tables the slowest took 14 s, and some failed with error 1213.
 * **Character sets:** connections and columns in latin1, ascii and the others that drivers use, converted at the edge.
 * **Collations of languages,** such as `utf8mb4_swedish_ci`. Django asks for them.
-* **Reads with locks:** `FOR SHARE` and reads under `SERIALIZABLE` wait for writers instead of failing at `COMMIT`.
+* **Reads with locks:** `FOR SHARE` and reads under `SERIALIZABLE` wait for writers instead of failing at `COMMIT`. Locking reads of a range and
+  changes of one see rows that others have added since the transaction began, as in MySQL, instead of failing at `COMMIT`.
+* **The first statement after `START TRANSACTION`** sees everything that was committed before it. Go keeps the version of `START TRANSACTION`
+  if the statement comes soon after it, and how soon depends on a measured time.
 * **Prepared statements:** parameters have the types that MySQL gives them, and JSON parameters are accepted.
 * **LIKE:** a pattern with many `%` takes time in proportion to the text, not to the number of ways to match.
 * **SET with 64 members in a key:** the last member is read back.
@@ -73,6 +76,7 @@ A crate knows only those before it. `parser` is used only by `mysql`.
   then read in a plain loop.
 * FoundationDB decides conflicts, and locks are only a courtesy: they spare transactions that would fail. So a lost lock, or two
   keys with the same name of 64 bits, cost time but no correctness.
+* `testdata/scenarios.txt` has sessions side by side with the answers of Go, and `testdata/mysql.txt` with those of MySQL 9.7.
 * Tests read the history of long transactions from the first statement on with `FUNDB_TEST_LONG=1`. That finds what would otherwise need a
   transaction older than 3.5 seconds at the right moment.
 * `crates/store/benches/transactions.rs` and `reference/store/transactions_test.go` do the same work and print the same lines.

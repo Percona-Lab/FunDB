@@ -5,7 +5,7 @@ use crate::txn::{Mark, Txn};
 use fundb_fdb as fdb;
 
 /// How many old values are read at the same time.
-const AHEAD: usize = 1000;
+pub(crate) const AHEAD: usize = 1000;
 
 impl Txn {
     /// Returns the present point of a transaction with several statements.

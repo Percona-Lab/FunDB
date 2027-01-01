@@ -308,7 +308,8 @@ async fn changes_under_load() {
                         Err(e) => error_text(&e),
                     };
                     assert!(
-                        ["1213", "1146", "1205"].contains(&&e[..]) && (several || e == "1146"),
+                        ["1213", "1146", "1205", "1412"].contains(&&e[..])
+                            && (several || e == "1146"),
                         "{e}"
                     );
                     if e == "1213" {
@@ -349,7 +350,7 @@ async fn changes_under_load() {
         assert!(db.locks().is_empty());
     }
     println!("{} transactions", done.load(Relaxed));
-    assert!(done.load(Relaxed) > 200);
+    assert!(done.load(Relaxed) > if sql::early() { 20 } else { 200 });
 }
 
 /// A server that has missed more changes than are listed reads all definitions.

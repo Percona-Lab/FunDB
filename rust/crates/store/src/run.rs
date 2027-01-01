@@ -30,7 +30,8 @@ pub enum Level {
     ReadCommitted,
     #[default]
     RepeatableRead,
-    /// As in MySQL: plain reads have to be locking ones, which is up to whoever makes the plan.
+    /// As in MySQL: plain reads have to be locking ones that share their locks, which is up to
+    /// whoever makes the plan.
     Serializable,
     /// The statement is a transaction of its own, which may read a snapshot at any level. It
     /// commits at the end.
@@ -51,8 +52,9 @@ pub struct Kind {
 pub struct Done<T> {
     pub value: T,
     pub writes: Option<Box<Batch>>,
-    /// It was to find rows and has found none, or it has read some that it does not lock. Then
-    /// it is worth a second look whether others have changed them since the transaction began.
+    /// It was to find rows and has found none, or it has read some that it does not lock, as in
+    /// `LockMode::Optimistic`. Then it is worth a second look whether others have changed them
+    /// since the transaction began. Ranges get that anyway if it is needed.
     pub doubtful: bool,
 }
 
@@ -80,6 +82,8 @@ pub struct Running {
     level: Level,
     kind: Kind,
     mark: Mark,
+    /// The version was asked for after the statement began.
+    new: bool,
     confirmed: bool,
     tries: usize,
 }
@@ -103,18 +107,34 @@ impl Txn {
     /// Begins with a statement. Those of a transaction with several of them, see `several`, come
     /// one after the other. One that is alone needs a transaction that has just begun.
     pub async fn enter(&mut self, level: Level, kind: Kind) -> Result<Running> {
-        if level != Level::Alone {
-            self.arrive(kind.writes || level == Level::Serializable)
-                .await?;
-        }
-        if matches!(level, Level::ReadUncommitted | Level::ReadCommitted) {
-            self.read_newly().await?;
-        }
+        let writes = kind.writes || level == Level::Serializable;
+        let new = match level {
+            Level::Alone => {
+                self.ask().await?;
+                true
+            }
+            _ if self.is_fresh() => {
+                self.ask_anew().await?;
+                true
+            }
+            Level::ReadUncommitted | Level::ReadCommitted => {
+                self.read_newly().await?;
+                true
+            }
+            // What a long transaction has read long ago is too old to commit. This fails if it
+            // has changed.
+            _ if writes && self.aged() => {
+                self.refresh().await?;
+                true
+            }
+            _ => false,
+        };
         Ok(Running {
             catalog: self.definitions(kind).await?,
             level,
             kind,
             mark: self.mark(),
+            new,
             confirmed: false,
             tries: 0,
         })
@@ -153,8 +173,11 @@ impl Txn {
 
     async fn settle<T>(&mut self, r: &mut Running, done: Result<Done<T>>) -> Result<Option<T>> {
         let mut done = done;
+        // Rows that have appeared since an earlier statement have no lock that would tell it.
+        let late = self.statement.open && !r.new;
         let doubtful = match &done {
-            Ok(d) => d.doubtful && r.level == Level::RepeatableRead,
+            Ok(_) if r.level == Level::Serializable => late && r.kind.writes,
+            Ok(d) => d.doubtful && r.level == Level::RepeatableRead || late,
             Err(e) => e.on_data(),
         };
         if doubtful && r.level != Level::Alone && !r.confirmed {
@@ -166,6 +189,7 @@ impl Txn {
         if matches!(done, Err(Failure::Stale)) {
             self.rollback_to(r.mark).await?;
             self.refresh().await?;
+            r.new = true;
             return Ok(None);
         }
         let now = self.catalog().await?;

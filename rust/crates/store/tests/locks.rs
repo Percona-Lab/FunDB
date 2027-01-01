@@ -5,7 +5,7 @@ mod common {
 }
 
 use common::sql::*;
-use fundb_store::locks::{Holder, LockMode, Locks, Stop, lock_name};
+use fundb_store::locks::{Hold, Holder, LockMode, Locks, Stop, lock_name};
 use fundb_store::{Database, Failure, Level};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -44,8 +44,25 @@ fn actor(mut s: Session) -> Actor {
     Actor { todo, done }
 }
 
+/// Servers, and the locks that they share.
+type Servers = (Vec<Database>, Option<Arc<Together>>);
+
+fn one_server() -> Servers {
+    (vec![database("scenario")], None)
+}
+
+fn two_servers() -> Servers {
+    let (all, locks) = servers_and_locks("scenario", 2);
+    (all, Some(locks))
+}
+
 /// Plays a scenario, whose lines are: session, statement, answer. It returns what was different.
-async fn play(servers: &[Database], name: &str, lines: &[&str], mode: LockMode) -> Vec<String> {
+async fn play(at: &Servers, name: &str, lines: &[&str]) -> Vec<String> {
+    let (servers, together) = at;
+    let (locks, mode) = match together {
+        Some(t) => (&t.locks, LockMode::Pessimistic),
+        None => (servers[0].locks(), LockMode::Local),
+    };
     let mut first = Session::new(&servers[0]);
     for sql in FILL {
         first.ok(sql).await;
@@ -67,12 +84,20 @@ async fn play(servers: &[Database], name: &str, lines: &[&str], mode: LockMode) 
             actor(s)
         });
         if what == "waits" {
+            let before = locks.waits().len();
             a.todo.send(want.into()).unwrap();
-            if let Ok(r) = timeout(Duration::from_millis(150), a.done.recv()).await {
-                wrong.push(format!("{name}: {want} did not wait: {r:?}"));
-                return wrong;
+            let waits = async {
+                while locks.waits().len() == before {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::select! {
+                _ = waits => continue,
+                r = a.done.recv() => {
+                    wrong.push(format!("{name}: {want} did not wait: {r:?}"));
+                    return wrong;
+                }
             }
-            continue;
         }
         if what != "done" {
             a.todo.send(what.into()).unwrap();
@@ -80,7 +105,8 @@ async fn play(servers: &[Database], name: &str, lines: &[&str], mode: LockMode) 
         let got = timeout(Duration::from_secs(20), a.done.recv()).await;
         let got = got.map_or("hangs".into(), |r| r.unwrap_or("died".into()));
         if got != want {
-            wrong.push(format!("{name}: {line}\n    got {got}"));
+            let waits = locks.waits();
+            wrong.push(format!("{name}: {line}\n    got {got} {waits:?}"));
         }
         if got == "hangs" || got == "died" {
             break;
@@ -90,18 +116,21 @@ async fn play(servers: &[Database], name: &str, lines: &[&str], mode: LockMode) 
     wrong
 }
 
-/// The file has what the Go version answers.
-async fn scenarios(servers: impl Fn() -> Vec<Database>, mode: LockMode) {
-    let all = include_str!("../testdata/scenarios.txt");
+/// One file has what the Go version answers, except that new rows in a range that a transaction
+/// wants to change are noticed at once if it is pinned to its snapshot, as MariaDB does. The other
+/// one has answers of MySQL 9.7, about locks that are shared and rows that appear.
+async fn scenarios(servers: impl Fn() -> Servers) {
+    let all = concat!(
+        include_str!("../testdata/scenarios.txt"),
+        include_str!("../testdata/mysql.txt")
+    );
     let mut tasks = vec![];
-    // A transaction that is old already looks at its snapshot before it writes, and fails earlier.
-    let other = |s: &str| common::sql::early() && s.starts_with("snapshot: new row in the range");
-    for s in all.split("# ").filter(|s| !s.is_empty() && !other(s)) {
+    for s in all.split("# ").filter(|s| !s.is_empty()) {
         let servers = servers();
         tasks.push(tokio::spawn(async move {
             let mut lines = s.lines();
             let name = lines.next().unwrap();
-            play(&servers, name, &lines.collect::<Vec<_>>(), mode).await
+            play(&servers, name, &lines.collect::<Vec<_>>()).await
         }));
     }
     let mut wrong = vec![];
@@ -109,18 +138,18 @@ async fn scenarios(servers: impl Fn() -> Vec<Database>, mode: LockMode) {
     for t in tasks {
         wrong.extend(t.await.unwrap());
     }
-    assert!(n > 49);
+    assert!(n > 75, "{n}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn scenarios_on_one_server() {
-    scenarios(|| vec![database("scenario")], LockMode::Local).await;
+    scenarios(one_server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn scenarios_on_two_servers() {
-    scenarios(|| servers("scenario", 2), LockMode::Pessimistic).await;
+    scenarios(two_servers).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -152,14 +181,12 @@ async fn deadlocks_and_phantoms() {
         "a|done|1",
         "a|COMMIT|0",
     ];
-    for (servers, mode) in [
-        (vec![database("deadlock")], LockMode::Local),
-        (servers("deadlock", 2), LockMode::Pessimistic),
-    ] {
-        let wrong = play(&servers, "deadlock", &lines, mode).await;
+    for at in [one_server(), two_servers()] {
+        let wrong = play(&at, "deadlock", &lines).await;
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        check(&servers[0], "t").await;
-        assert!(servers[0].locks().is_empty());
+        check(&at.0[0], "t").await;
+        assert!(at.0[0].locks().is_empty());
+        assert!(at.1.is_none_or(|t| t.locks.is_empty()));
     }
 }
 
@@ -371,21 +398,21 @@ async fn locks_are_given_in_order() {
     let locks = Arc::new(Locks::new(128));
     let name = lock_name(b"a");
     let mut first = Holder::new(1000);
-    assert!(locks.take(&mut first, name));
+    assert!(locks.take(&mut first, name, Hold::Alone));
     let order = Arc::new(Mutex::new(vec![]));
     let mut tasks = vec![];
-    for i in 0..20 {
+    for i in 1..21 {
         let (own, order) = (locks.clone(), order.clone());
         tasks.push(tokio::spawn(async move {
             let mut h = Holder::new(i);
             let until = Instant::now() + Duration::from_secs(10);
-            own.wait(&mut h, b"a", name, until, &Stop::default())
+            own.wait(&mut h, b"a", name, Hold::Alone, until, &Stop::default())
                 .await
                 .unwrap();
             order.lock().unwrap().push(i);
             own.release(&mut h, i as i64);
         }));
-        while locks.waits().len() <= i as usize {
+        while locks.waits().len() < i as usize {
             sleep(Duration::from_millis(1)).await;
         }
     }
@@ -393,17 +420,185 @@ async fn locks_are_given_in_order() {
     for t in tasks {
         t.await.unwrap();
     }
-    assert_eq!(*order.lock().unwrap(), (0..20).collect::<Vec<_>>());
-    assert_eq!(locks.changed(name), 19);
+    assert_eq!(*order.lock().unwrap(), (1..21).collect::<Vec<_>>());
+    assert_eq!(locks.changed(name), 20);
     assert!(locks.is_empty());
     // More than there may be are not kept, and nobody fails because of that.
     let mut h = Holder::new(1);
     for i in 0..200u64 {
-        assert!(locks.take(&mut h, lock_name(&i.to_be_bytes())));
+        assert!(locks.take(&mut h, lock_name(&i.to_be_bytes()), Hold::Alone));
     }
     assert!(locks.len() <= 128);
     locks.release(&mut h, 0);
     assert!(locks.is_empty());
+}
+
+/// Many tasks want a few locks in both ways and give up at any point. Nobody who has one alone is
+/// beside others, and nobody is forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn locks_that_are_shared() {
+    const NAMES: usize = 5;
+    /// Who has a lock: 1 for each who shares it, `ALONE` for one who does not.
+    const ALONE: usize = 1 << 32;
+    let locks = Arc::new(Locks::new(1 << 20));
+    let had: Arc<[AtomicUsize; NAMES]> = Arc::default();
+    let seen: Arc<[AtomicUsize; 4]> = Arc::default();
+    let mut tasks = vec![];
+    for id in 1..=16 {
+        let (locks, had, seen) = (locks.clone(), had.clone(), seen.clone());
+        tasks.push(tokio::spawn(async move {
+            let mut r = Random::new(id);
+            for _ in 0..1500 {
+                let mut h = Holder::new(id);
+                let mut own = [0; NAMES];
+                for _ in 0..1 + r.below(3) {
+                    let i = r.below(NAMES);
+                    let (name, how) = match r.below(3) {
+                        0 => (i as u64, Hold::Alone),
+                        _ => (i as u64, Hold::Shared),
+                    };
+                    if !locks.take(&mut h, name, how) {
+                        let short = r.below(8) == 0;
+                        let long = Duration::from_micros(if short { 50 } else { 20_000_000 });
+                        let (until, stop) = (Instant::now() + long, Stop::default());
+                        match locks.wait(&mut h, b"", name, how, until, &stop).await {
+                            Err(Failure::LockTimeout) if short => {
+                                seen[1].fetch_add(1, Relaxed);
+                                break;
+                            }
+                            Err(Failure::Deadlock) => {
+                                seen[2].fetch_add(1, Relaxed);
+                                break;
+                            }
+                            r => _ = r.unwrap(),
+                        }
+                        seen[0].fetch_add(1, Relaxed);
+                    }
+                    let now = match how {
+                        Hold::Alone => ALONE,
+                        Hold::Shared => own[i].max(1),
+                    };
+                    let before = had[i].fetch_add(now - own[i], Relaxed);
+                    assert_eq!(before / ALONE, own[i] / ALONE);
+                    assert!(now < ALONE || before == own[i], "{before} {}", own[i]);
+                    seen[3].fetch_max(before, Relaxed);
+                    own[i] = now;
+                    if r.below(2) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                for i in 0..NAMES {
+                    had[i].fetch_sub(own[i], Relaxed);
+                }
+                locks.release(&mut h, 1);
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    assert!(locks.is_empty() && locks.waits().is_empty());
+    let seen: Vec<usize> = seen.iter().map(|n| n.load(Relaxed)).collect();
+    println!("waited, too long, circles, most beside: {seen:?}");
+    assert!(seen.iter().all(|&n| n > 0));
+}
+
+/// Readers who came after a writer go on once it does not want the lock any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_writer_gives_up_waiting() {
+    let locks = Arc::new(Locks::new(1000));
+    let mut first = Holder::new(1);
+    assert!(locks.take(&mut first, 7, Hold::Shared));
+    let wait = |id, how, millis| {
+        let locks = locks.clone();
+        tokio::spawn(async move {
+            let mut h = Holder::new(id);
+            let until = Instant::now() + Duration::from_millis(millis);
+            let stop = Stop::default();
+            let r = locks.wait(&mut h, b"", 7, how, until, &stop).await;
+            let r = r.map(|_| ());
+            (h, r)
+        })
+    };
+    let writer = wait(2, Hold::Alone, 300);
+    while locks.waits().is_empty() {
+        sleep(Duration::from_millis(1)).await;
+    }
+    let readers = [3, 4].map(|id| wait(id, Hold::Shared, 20_000));
+    let (_, r) = writer.await.unwrap();
+    assert!(matches!(r, Err(Failure::LockTimeout)));
+    let mut all = vec![];
+    for t in readers {
+        let (h, r) = t.await.unwrap();
+        r.unwrap();
+        all.push(h);
+    }
+    assert_eq!(locks.len(), 3);
+    for mut h in all {
+        locks.release(&mut h, 0);
+    }
+    // The only one left can have it alone.
+    assert!(locks.take(&mut first, 7, Hold::Alone));
+    locks.release(&mut first, 9);
+    assert_eq!(locks.changed(7), 9);
+    assert!(locks.is_empty());
+}
+
+/// Counts with a read and a write for each step at SERIALIZABLE, while others only read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn serializable_counter() {
+    for shared in [false, true] {
+        let all = match shared {
+            true => servers("serial", 2),
+            false => vec![database("serial")],
+        };
+        let mut s = Session::new(&all[0]);
+        s.ok("CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL)")
+            .await;
+        s.ok("INSERT INTO t VALUES (1,0),(2,0)").await;
+        let mut tasks = vec![];
+        for i in 0..6 {
+            let mode = [LockMode::Local, LockMode::Pessimistic][shared as usize];
+            let mut s = Session::new(&all[i % all.len()]).with_mode(mode);
+            s.level = Level::Serializable;
+            tasks.push(tokio::spawn(async move {
+                let mut again = 0;
+                for _ in 0..20 {
+                    loop {
+                        let done: Result<(), Failure> = async {
+                            s.begin().await?;
+                            let q = "SELECT v FROM t WHERE id IN (1,2)";
+                            let Answer::Rows(r) = s.run(q).await? else {
+                                panic!()
+                            };
+                            assert_eq!(r[0], r[1]);
+                            if i < 4 {
+                                let v = r[0][0].n + 1;
+                                s.run(&format!("UPDATE t SET v={v} WHERE id=1")).await?;
+                                s.run(&format!("UPDATE t SET v={v} WHERE id=2")).await?;
+                            }
+                            s.commit().await
+                        }
+                        .await;
+                        match done {
+                            Ok(()) => break,
+                            Err(e) => assert_eq!(error_text(&e), "1213"),
+                        }
+                        s.rollback();
+                        again += 1;
+                    }
+                }
+                again
+            }));
+        }
+        let mut again = 0;
+        for t in tasks {
+            again += t.await.unwrap();
+        }
+        println!("again: {again}");
+        assert_eq!(show_rows(&s.rows("SELECT v FROM t").await), "80; 80");
+        assert!(all[0].locks().is_empty());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

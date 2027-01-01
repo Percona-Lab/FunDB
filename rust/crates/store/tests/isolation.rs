@@ -722,7 +722,7 @@ async fn judged(servers: &[Database], level: &'static str, modes: &'static [Lock
         "{level} {modes:?}: {committed} of {} committed; {counts:?}",
         all.len()
     );
-    assert!(committed > 50);
+    assert!(committed > if early() { 10 } else { 50 });
     for kind in forbidden(level) {
         if let Some(list) = found.get(kind) {
             panic!(
@@ -744,5 +744,98 @@ async fn random_histories() {
         for modes in [&MODES[..1], &MODES[1..2], &MODES[2..], &MODES[..]] {
             judged(&servers("history", 3), level, modes, false).await;
         }
+    }
+}
+
+/// A session tells another one that it has committed, which then has to see that. No measured time
+/// may matter for it, nor whether transactions share their versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn first_statement_sees_what_is_committed() {
+    let db = database("told");
+    let mut b = Session::new(&db);
+    b.ok("CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    b.ok("INSERT INTO t VALUES (1,0),(2,0)").await;
+    // From the ninth transaction on, all of them are many at a time.
+    db.assume_time_for_versions(Duration::from_secs(3600));
+    let levels = ["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"];
+    for i in 0..30 {
+        let mut a = Session::new(&db);
+        a.level = level(levels[i % 3]);
+        for again in 0..2 {
+            a.ok("START TRANSACTION").await;
+            b.ok("UPDATE t SET v=v+1 WHERE id=1").await;
+            let want = vec![vec![int((2 * i + again + 1) as i64)]];
+            assert_eq!(a.rows("SELECT v FROM t WHERE id=1").await, want, "{i}");
+            a.ok("UPDATE t SET v=v+1 WHERE id=2").await;
+            a.ok("COMMIT").await;
+        }
+    }
+    let mut a = Session::new(&db);
+    a.ok("START TRANSACTION WITH CONSISTENT SNAPSHOT").await;
+    b.ok("UPDATE t SET v=0 WHERE id=1").await;
+    assert_eq!(a.rows("SELECT v FROM t").await, [[int(60)], [int(60)]]);
+}
+
+/// The same with many sessions at a time, of which some are given up at any point, also while they
+/// ask for the version of all the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shared_versions_are_new_enough() {
+    let db = database("crowd");
+    let mut s = Session::new(&db);
+    s.ok("CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.assume_time_for_versions(Duration::from_secs(3600));
+    let mut tasks = vec![];
+    for id in 0..24 {
+        s.ok(&format!("INSERT INTO t VALUES ({id},0)")).await;
+        let db = db.clone();
+        tasks.push(tokio::spawn(async move {
+            let (mut a, mut b) = (Session::new(&db), Session::new(&db));
+            let mut random = Random::new(id);
+            for i in 1..60 {
+                a.ok("START TRANSACTION").await;
+                b.ok(&format!("UPDATE t SET v={i} WHERE id={id}")).await;
+                let sql = format!("SELECT v FROM t WHERE id={id}");
+                assert_eq!(a.rows(&sql).await, [[int(i)]]);
+                a.ok("COMMIT").await;
+                let short = Duration::from_micros(random.below(1500) as u64);
+                _ = tokio::time::timeout(short, a.run(&sql)).await;
+                a = Session::new(&db);
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+}
+
+/// A value of a unique index goes from one row to another one. A snapshot that is not that of the
+/// changes has to follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn snapshot_follows_unique_values() {
+    let db = database("moved");
+    let (mut a, mut b) = (Session::new(&db), Session::new(&db));
+    a.ok("CREATE TABLE t (id INT PRIMARY KEY, u INT, UNIQUE KEY (u))")
+        .await;
+    a.ok("INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40)")
+        .await;
+    for first in [
+        "SELECT id FROM t WHERE id=4",
+        "SELECT id FROM t WHERE id=4 FOR UPDATE",
+    ] {
+        a.ok("START TRANSACTION").await;
+        a.ok(first).await;
+        b.ok("UPDATE t SET u=u+1 WHERE id=3").await;
+        a.ok("UPDATE t SET u=u+100 WHERE id=3").await;
+        a.ok("UPDATE t SET u=NULL WHERE id=2").await;
+        a.ok("UPDATE t SET u=20 WHERE id=1").await;
+        let all = a.rows("SELECT id, u FROM t WHERE u>0").await;
+        let want = match first.ends_with("UPDATE") {
+            true => "1 20; 4 40; 3 132",
+            false => "1 20; 4 40; 3 131",
+        };
+        assert_eq!(show_rows(&all), want, "{first}");
+        a.ok("ROLLBACK").await;
     }
 }

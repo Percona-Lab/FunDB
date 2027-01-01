@@ -3,7 +3,7 @@
 //!
 //! SECONDS is for how long each part runs, TASKS how many sessions there are, and WORKERS how
 //! many threads they have. REPEAT does everything several times, to see whether memory grows.
-//! Arguments choose parts whose names contain one of them.
+//! UNLOCKED has reads at SERIALIZABLE go without locks. Arguments choose parts whose names contain one of them.
 
 #[path = "../../fdb/tests/common/counting.rs"]
 mod counting;
@@ -82,6 +82,8 @@ struct Session {
     db: Database,
     t: Txn,
     arena: Arena,
+    /// How it reads rows that it does not change.
+    reads: ReadOptions,
     r: u64,
     seen: u64,
 }
@@ -142,6 +144,7 @@ impl Session {
             db: db.clone(),
             t: db.begin().await.unwrap(),
             arena: Arena::new(64 << 20),
+            reads: ReadOptions::default(),
             r,
             seen: 0,
         }
@@ -151,7 +154,7 @@ impl Session {
         let id = [Value::int(random(&mut self.r) as i64)];
         let (t, arena) = (&mut self.t, &mut self.arena);
         statement!(t, p, level, false, {
-            let read = t.point(&p.c, 0, &id, &ReadOptions::default()).await?;
+            let read = t.point(&p.c, 0, &id, &self.reads).await?;
             let rows = read.row(t, &p.c).await?;
             arena.reset();
             let mut row = [Value::NULL];
@@ -172,8 +175,7 @@ impl Session {
         statement!(t, p, level, false, {
             let (low, high) = (limit(id), limit(id + RANGE as i64 - 1));
             let range = access.range(0, &[], Some(&low), Some(&high));
-            let o = ReadOptions::default();
-            let mut scan = t.scan(access, [(0, range)], &o).await?;
+            let mut scan = t.scan(access, [(0, range)], &self.reads).await?;
             let mut n = 0;
             while let Some(rows) = scan.next_batch(t).await? {
                 arena.reset();
@@ -242,8 +244,14 @@ impl Session {
     }
 
     /// The transaction of sysbench's oltp_read_write.
-    async fn sysbench(&mut self, p: &Plans) -> Result {
-        let level = Level::RepeatableRead;
+    async fn sysbench(&mut self, p: &Plans, level: Level) -> Result {
+        if level == Level::Serializable {
+            let lock = match std::env::var("UNLOCKED") {
+                Ok(_) => RowLock::None,
+                Err(_) => RowLock::Share,
+            };
+            self.reads = ReadOptions { lock, ..LOCKS };
+        }
         self.t.several();
         for _ in 0..10 {
             self.point(p, level).await?;
@@ -256,6 +264,16 @@ impl Session {
         self.change(p, level, ids[1], 2).await?;
         self.change(p, level, ids[2], 0).await?;
         self.insert(p, level, Some(ids[2])).await?;
+        self.t.commit().await
+    }
+
+    async fn mixed(&mut self, p: &Plans) -> Result {
+        let level = Level::RepeatableRead;
+        self.t.several();
+        let ids: [u64; 2] = std::array::from_fn(|_| random(&mut self.r));
+        self.change(p, level, ids[0], 2).await?;
+        self.point(p, level).await?;
+        self.change(p, level, ids[1], 2).await?;
         self.t.commit().await
     }
 
@@ -281,6 +299,10 @@ enum Part {
     Index,
     Insert,
     Sysbench,
+    /// The same with this level.
+    Serializable,
+    /// A change, a read of another row, and a change.
+    Mixed,
 }
 
 /// Runs a part with all sessions until the time is over and prints what it takes.
@@ -320,7 +342,9 @@ async fn measure(db: &Database, p: &Arc<Plans>, part: Part) {
                             s.change(&p, alone, id, 1).await
                         }
                         Part::Insert => s.insert(&p, alone, None).await,
-                        Part::Sysbench => s.sysbench(&p).await,
+                        Part::Sysbench => s.sysbench(&p, Level::RepeatableRead).await,
+                        Part::Serializable => s.sysbench(&p, Level::Serializable).await,
+                        Part::Mixed => s.mixed(&p).await,
                     };
                     match ok {
                         Ok(()) => done += 1,
@@ -443,7 +467,16 @@ async fn run() {
     memory("with the rows written");
     use Part::*;
     for i in 1..=number("REPEAT", 1.0) as usize {
-        for part in [Bare, Point, Range, Index, Insert, Sysbench] {
+        for part in [
+            Bare,
+            Point,
+            Range,
+            Index,
+            Insert,
+            Sysbench,
+            Serializable,
+            Mixed,
+        ] {
             measure(&db, &plans, part).await;
         }
         memory(&format!("after round {i}"));

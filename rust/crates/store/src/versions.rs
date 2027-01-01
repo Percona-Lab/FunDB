@@ -68,15 +68,17 @@ impl Versions {
         i >= 2 * CROWD && now - before < took
     }
 
-    /// How long it takes to get a version, as measured within the last second or before the last
-    /// call.
-    pub fn time(&self, db: &Database) -> Duration {
-        Duration::from_nanos(self.took(db, self.now()) as u64)
+    /// Has it go by a time that was not measured, for tests.
+    pub fn assume(&self, time: Duration) {
+        self.measured.store(i64::MAX, Relaxed);
+        self.took.store(time.as_nanos() as i64, Relaxed);
     }
 
+    /// How long it takes to get a version, as measured within the last second or before the last
+    /// call. This decides only whether transactions share versions, and never what they see.
     fn took(&self, db: &Database, now: i64) -> i64 {
         let last = self.measured.load(Relaxed);
-        if now - last > MEASURED
+        if now.saturating_sub(last) > MEASURED
             && self
                 .measured
                 .compare_exchange(last, now, Relaxed, Relaxed)

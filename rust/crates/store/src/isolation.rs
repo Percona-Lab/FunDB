@@ -8,8 +8,9 @@
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
 use crate::index::IndexShape;
-use crate::locks::{LockMode, lock_name};
+use crate::locks::{Hold, LockMode, lock_name};
 use crate::row::{NoParts, PartsFrom, Projection, is_cut, join, parts_of};
+use crate::savepoint::AHEAD;
 use crate::schemas::Catalog;
 use crate::spans::Spans;
 use crate::table::{Part, Table};
@@ -17,6 +18,7 @@ use crate::txn::Txn;
 use crate::value::Value;
 use crate::{Arena, catalog};
 use fundb_fdb as fdb;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -50,14 +52,15 @@ impl Drop for Split {
 impl Txn {
     /// Locks a key that the statement is about to read or has just read, or to insert. It fails
     /// with `Stale` if the key was changed after the read version.
-    pub(crate) async fn lock_key(&mut self, key: &[u8], wait: bool) -> Result<()> {
-        self.lock_keys(std::iter::once(key), wait).await
+    pub(crate) async fn lock_key(&mut self, key: &[u8], how: Hold, wait: bool) -> Result<()> {
+        self.lock_keys(std::iter::once(key), how, wait).await
     }
 
     /// Does the same for several keys.
     pub(crate) async fn lock_keys<'k>(
         &mut self,
         keys: impl Iterator<Item = &'k [u8]> + Clone,
+        how: Hold,
         wait: bool,
     ) -> Result<()> {
         if self.settings.lock_mode == LockMode::Optimistic {
@@ -70,22 +73,24 @@ impl Txn {
             let names: Vec<u64> = keys.clone().map(lock_name).collect();
             let until = wait.then(|| Instant::now() + self.settings.lock_wait);
             self.shares = true;
-            let changed = shared
-                .acquire(self.holder.id, &names, until, &self.settings.stop)
-                .await?;
+            let (id, stop) = (self.holder.id, &self.settings.stop);
+            let changed = match how {
+                Hold::Alone => shared.acquire(id, &names, until, stop).await?,
+                Hold::Shared => shared.acquire_shared(id, &names, until, stop).await?,
+            };
             self.locked += names.len();
             return self.check_stale(changed, keys).await;
         }
         let locks = &db.0.locks;
         for key in keys {
             let name = lock_name(key);
-            if !locks.take(&mut self.holder, name) {
+            if !locks.take(&mut self.holder, name, how) {
                 if !wait {
                     return Err(Failure::NoWait);
                 }
                 let until = Instant::now() + self.settings.lock_wait;
                 let waited = locks
-                    .wait(&mut self.holder, key, name, until, &self.settings.stop)
+                    .wait(&mut self.holder, key, name, how, until, &self.settings.stop)
                     .await?;
                 self.work.waits += 1;
                 self.work.waited += waited;
@@ -146,9 +151,8 @@ impl Txn {
     pub fn forget_reads(&mut self) {
         self.number += 1;
         self.batched = 0;
-        self.statement.spans.clear();
-        self.statement.guards.clear();
         self.statement.using.clear();
+        self.statement.clear();
     }
 
     /// Makes the transaction depend on what the statement has read. This ends the statement.
@@ -169,8 +173,7 @@ impl Txn {
             self.guarded.append(&mut self.statement.guards);
             self.note_memory()?;
         }
-        self.statement.spans.clear();
-        self.statement.guards.clear();
+        self.statement.clear();
         Ok(())
     }
 
@@ -214,6 +217,7 @@ impl Txn {
             old.cancel();
         }
         (self.read_at, self.begun) = (at, Instant::now());
+        self.replaced = true;
         self.ask_metadata();
         self.reads.conflict(&self.tr, true)?;
         for (key, ..) in self.guarded.iter() {
@@ -261,11 +265,16 @@ impl Txn {
     /// Rows that others have changed are mostly noticed when they are locked, but not that there
     /// are more or fewer of them.
     pub async fn confirm(&mut self) -> Result<()> {
-        if self.statement.spans.is_empty() {
+        if self.statement.spans.is_empty() && self.statement.looked.is_empty() {
             return Ok(());
         }
         let version = self.read_version().await?;
-        stale_if_conflict(self.unchanged(&self.statement.spans, version).await)
+        for spans in [&self.statement.spans, &self.statement.looked] {
+            if !spans.is_empty() {
+                stale_if_conflict(self.unchanged(spans, version).await)?;
+            }
+        }
+        Ok(())
     }
 
     /// Fails if what the spans contain has changed since a version, and returns one as of which
@@ -347,9 +356,24 @@ impl Txn {
         let packing = self.db.cached_catalog().map(|c| c.packing.clone());
         let packing = packing.unwrap_or_default();
         let (now, first) = (snap.snapshot(), original.snapshot());
+        let mut reads = VecDeque::new();
+        for (i, (table, part, key)) in behind.iter().enumerate() {
+            if reads.is_empty() {
+                let some = behind[i..].iter().take(AHEAD);
+                reads.extend(some.map(|(.., key)| now.get(key)));
+            }
+            let Some(old) = reads.pop_front() else { break };
+            let part = &table.parts[*part as usize];
+            let old = Stored::of(part, key, old.await?, |k| now.get(k)).await?;
+            old.entries(part, key, &packing, |k, _| snap.clear(k))?;
+            snap.clear(key);
+            for i in 0..old.parts.len() {
+                snap.clear(&part.part_key(key, i));
+            }
+        }
+        // Only now, because one row can have got the value of another one in a unique index.
         for (table, part, key) in &behind {
             let part = &table.parts[*part as usize];
-            let old = Stored::read(part, key, |k| now.get(k)).await?;
             let new = match self.log.get(key) {
                 Some(v) => {
                     let part_of = |k: &[u8]| {
@@ -361,16 +385,11 @@ impl Txn {
                 }
                 None => Stored::read(part, key, |k| first.get(k)).await?,
             };
-            old.entries(part, key, &packing, |k, _| snap.clear(k))?;
-            match &new.value {
-                Some(v) => snap.set(key, v),
-                None => snap.clear(key),
+            if let Some(v) = &new.value {
+                snap.set(key, v);
             }
             for (i, p) in new.parts.iter().enumerate() {
                 snap.set(&part.part_key(key, i), p);
-            }
-            for i in new.parts.len()..old.parts.len() {
-                snap.clear(&part.part_key(key, i));
             }
             new.entries(part, key, &packing, |k, v| snap.set(k, v))?;
         }
