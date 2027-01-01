@@ -29,7 +29,7 @@ Names of commits are those at the pause. Read the message of the last commit of 
 | `rust-ddl` | WIP 17266b1: foreign keys with all actions. The merge passes clippy; its tests have not run, and `tests/foreign.rs` was never compiled |
 | `rust-ddl-alter` | First version of ALTER TABLE, to be taken up after foreign keys |
 | `rust-optimizer` | WIP 65b5521: real row numbers pick lookups or a hash join, lookups of many ranges together. Compiles, clippy is clean; the full tests have not run since the merge |
-| `rust-functions` | See its message |
+| `rust-functions` | WIP f2e5132: functions, operators, aggregates and JSON are in, without multi-valued indexes and GTID functions. The merge of `rust` is neither built nor tested. Crate `geo` (spatial) is written in part and never compiled; vectors are not started |
 | `rust-tests` | Go's integration tests against any server program (`test/each.sh`); already in `rust` |
 
 ## Defects to fix before a release
