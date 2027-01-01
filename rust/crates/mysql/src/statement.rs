@@ -348,15 +348,13 @@ pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
 }
 
 /// Objects that CREATE, ALTER, DROP and SHOW know in MySQL or FunDB, but the parser does not.
-const OBJECTS: [&str; 16] = [
+const OBJECTS: [&str; 14] = [
     "FUNCTION",
     "PROCEDURE",
     "TRIGGER",
     "TRIGGERS",
     "EVENT",
     "EVENTS",
-    "TENANT",
-    "TENANTS",
     "SNAPSHOT",
     "SNAPSHOTS",
     "BRANCH",
@@ -461,6 +459,7 @@ impl Statements {
         let key = &mut s.key;
         key.clear();
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
+        key.extend_from_slice(&vars.globals.instance.to_le_bytes());
         key.extend_from_slice(sql);
         if sql.len() > LONGEST {
             return Ok(Arc::new(self.parse(sql, vars)?));
@@ -577,6 +576,7 @@ impl Statements {
     ) {
         key.clear();
         key.extend_from_slice(&shape.id.to_le_bytes());
+        key.extend_from_slice(&vars.globals.instance.to_le_bytes());
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
         key.extend_from_slice(&vars.access.rights().id.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);

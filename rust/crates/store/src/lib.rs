@@ -90,6 +90,7 @@ pub mod speed;
 pub mod spread;
 pub mod statistics;
 pub mod table;
+pub mod tenants;
 pub mod tuple;
 pub mod txn;
 pub mod usage;

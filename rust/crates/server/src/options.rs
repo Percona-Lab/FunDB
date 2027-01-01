@@ -14,7 +14,8 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     (
         "socket",
         true,
-        "path of a Unix socket for clients on this machine",
+        "path of a Unix socket for clients on this machine; tenants with a port have theirs next to \
+         it, with the port at the end of the name",
     ),
     (
         "socket-mode",
@@ -97,7 +98,11 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("secret-file", true, ""),
     ("peer-listen", true, ""),
     ("peer-address", true, ""),
-    ("tenants", true, ""),
+    (
+        "tenants",
+        true,
+        "tenants of the keyspace to serve too: all, or names separated by commas (default none)",
+    ),
     (
         "slow-log",
         true,
@@ -224,7 +229,7 @@ mod tests {
         let o = read("-slow-log 1m1.5s").unwrap();
         assert_eq!(o.time("slow-log"), Ok(Some(Duration::from_millis(61500))));
         assert!(read("-slow-log 5x").unwrap().time("slow-log").is_err());
-        for bad in ["x", "-nothing", "-listen", "-tenants all"] {
+        for bad in ["x", "-nothing", "-listen", "-mcp-listen :1"] {
             assert!(read(bad).is_err(), "{bad}");
         }
     }

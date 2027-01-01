@@ -12,6 +12,7 @@ use serde::{
 };
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Longer definitions are compressed.
 const LONG_DEFINITION: usize = 16 << 10;
@@ -79,6 +80,14 @@ pub struct Moment(pub i64);
 
 /// The first of January of the year 1.
 const NEVER: i64 = -62_135_596_800_000_000;
+
+impl Moment {
+    /// The present second.
+    pub fn now() -> Moment {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Moment(now.map_or(0, |d| d.as_secs() as i64) * 1_000_000)
+    }
+}
 
 impl Default for Moment {
     fn default() -> Self {

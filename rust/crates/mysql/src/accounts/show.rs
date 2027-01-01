@@ -26,6 +26,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, text: &[u8]) -> Resu
     let compat = vars.modes.compat;
     let maria = compat.is_maria();
     match parse::read(text, &vars.surroundings(schema))? {
+        Statement::Tenants => crate::tenants::tenants(vars, c),
         Statement::Grants { of, using } => {
             let n = &of.name;
             may_see(of.own || *n == rights.name)?;

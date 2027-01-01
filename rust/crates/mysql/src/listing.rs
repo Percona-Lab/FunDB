@@ -161,6 +161,8 @@ const TABLES: &[(&str, Make)] = &[
     ("FUNDB_LOCK_WAITS", tables::lock_waits),
     ("FUNDB_ACCOUNTS", crate::usage::accounts),
     ("FUNDB_ACCOUNT_USAGE", crate::usage::account_hours),
+    ("FUNDB_TENANTS", crate::tenants::tenants),
+    ("FUNDB_TENANT_USAGE", crate::tenants::tenant_hours),
     ("USER_PRIVILEGES", show::user_privileges),
     ("SCHEMA_PRIVILEGES", show::schema_privileges),
     ("TABLE_PRIVILEGES", show::table_privileges),

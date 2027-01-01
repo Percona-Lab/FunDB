@@ -52,6 +52,8 @@ pub enum Failure {
     TableChanged,
     /// More than one transaction can change at once.
     TableTooBig,
+    /// The instance is that of a tenant that was dropped.
+    TenantGone,
     /// It is a view or a sequence.
     NotATable,
     /// A definition that cannot be read.
@@ -159,6 +161,7 @@ impl fmt::Display for Failure {
             Failure::NoIndex => "no such index",
             Failure::TableChanged => "another statement has replaced the table",
             Failure::TableTooBig => "the table is too large for one transaction",
+            Failure::TenantGone => "the tenant has been dropped",
             Failure::NotATable => "it is not a base table",
         };
         f.write_str(text)

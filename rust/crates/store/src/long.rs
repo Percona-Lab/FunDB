@@ -430,6 +430,11 @@ impl Database {
         })
     }
 
+    /// Where all of the history is.
+    pub(crate) fn past_keys(&self) -> KeyRange {
+        KeyRange::below(&self.0.ks.pasts())
+    }
+
     pub async fn long_state(&self) -> Result<LongState> {
         let ks = &self.0.ks;
         crate::update!(self, t, {

@@ -299,7 +299,7 @@ impl Txn {
 
     /// Who pays: an account, and the tenant that the instance belongs to.
     fn payers(&self) -> impl Iterator<Item = &Arc<Meter>> {
-        self.settings.payer.iter().chain(self.db.0.payer.get())
+        self.settings.payer.iter().chain(self.db.payer())
     }
 
     /// Has the payers pay for what was done since the last time, and for `more`.

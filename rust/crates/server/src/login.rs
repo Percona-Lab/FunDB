@@ -7,7 +7,6 @@ use fundb_store::{Database, Failure};
 use fundb_wire::{Digest, Link, Plugin, hash_password, matches_password};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What logins have left, so that the next one with the same password is checked quickly. It is
 /// kept with the hash for which it is right.
@@ -42,16 +41,10 @@ pub fn hosts(link: &Link) -> (String, Vec<String>) {
     }
 }
 
-/// Seconds since 1970, in microseconds.
-fn now() -> Moment {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    Moment(now.map_or(0, |d| d.as_secs() as i64) * 1_000_000)
-}
-
 /// Whether the password has to be changed.
 pub fn is_expired(a: &Account) -> bool {
     const DAY: i64 = 86_400_000_000;
-    let old = |days: i64| days > 0 && now().0 - a.changed.0 > days.saturating_mul(DAY);
+    let old = |days: i64| days > 0 && Moment::now().0 - a.changed.0 > days.saturating_mul(DAY);
     a.expired || a.lifetime.is_some_and(old)
 }
 
@@ -100,7 +93,7 @@ pub async fn prepare(server: &Server, x: First<'_>) -> Result<Option<Arc<Account
             retained: Base64::default(),
             locked: false,
             expired: false,
-            changed: now(),
+            changed: Moment::now(),
             ..old
         };
         all.put(name.clone(), a);

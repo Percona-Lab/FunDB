@@ -55,7 +55,7 @@ const HOURS_AT_ONCE: usize = 50_000;
 /// How long somebody waits before the next try to get units, if there are not many who wait.
 const AGAIN: Duration = Duration::from_millis(5);
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -148,7 +148,7 @@ fn numbers<const N: usize>(b: &[u8]) -> Option<[i64; N]> {
 impl TenantLimits {
     /// The most units that can be saved. With less than those of a second not all that is earned
     /// could be used.
-    fn most_saved(&self) -> i64 {
+    pub fn most_saved(&self) -> i64 {
         self.units * self.burst_seconds.max(1)
     }
 }
@@ -486,7 +486,7 @@ fn read_hour<S: Subject>(key: &[u8]) -> Option<(S, i64)> {
 }
 
 /// Hours since 1970.
-fn hour() -> i64 {
+pub(crate) fn hour() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |d| d.as_secs() as i64 / 3600)
 }

@@ -3,6 +3,7 @@
 
 use super::DYNAMIC;
 use crate::error::{error, unsupported};
+use crate::tenants;
 use fundb_engine::{Error, Result};
 use fundb_store::accounts::privilege as p;
 use fundb_store::catalog::{AccountName, Compat, TenantLimits};
@@ -73,6 +74,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug)]
 pub enum Limit {
     Connections,
+    Storage,
     Units,
     BurstUnits,
     BurstSeconds,
@@ -82,6 +84,7 @@ impl Limit {
     pub fn set(self, l: &mut TenantLimits, n: i64) {
         *match self {
             Limit::Connections => &mut l.connections,
+            Limit::Storage => &mut l.storage,
             Limit::Units => &mut l.units,
             Limit::BurstUnits => &mut l.burst_units,
             Limit::BurstSeconds => &mut l.burst_seconds,
@@ -198,6 +201,8 @@ pub enum Statement {
     },
     CreateText(AccountName),
     Privileges,
+    Tenant(tenants::Statement),
+    Tenants,
 }
 
 /// The privileges that only MariaDB has or calls so, in the order of SHOW GRANTS. Those with the
@@ -281,6 +286,7 @@ pub fn like(text: &[u8], of: &Surroundings) -> Option<&'static str> {
         return match () {
             _ if p.accept("USER") => Some("CREATE USER a"),
             _ if p.accept("ROLE") => Some("CREATE ROLE a"),
+            _ if p.accept("TENANT") => Some("CREATE ROLE a"),
             _ => None,
         };
     }
@@ -294,6 +300,9 @@ pub fn like(text: &[u8], of: &Surroundings) -> Option<&'static str> {
         ("SET ROLE", "SET ROLE NONE"),
         ("SET DEFAULT ROLE", "SET DEFAULT ROLE NONE TO a"),
         ("SHOW GRANTS", "SHOW GRANTS"),
+        ("SHOW TENANTS", "SHOW PRIVILEGES"),
+        ("ALTER TENANT", "DROP ROLE a"),
+        ("DROP TENANT", "DROP ROLE a"),
         ("SHOW CREATE USER", "SHOW CREATE USER a"),
         ("SHOW PRIVILEGES", "SHOW PRIVILEGES"),
         ("GRANT", "GRANT SELECT ON *.* TO a"),
@@ -320,7 +329,7 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || b >= 0x80
 }
 
-fn too_long(text: &str, what: &str, most: usize) -> Error {
+pub(crate) fn too_long(text: &str, what: &str, most: usize) -> Error {
     let text: String = text.chars().take(70).collect();
     let text = format!("String '{text}' is too long for {what} (should be no longer than {most})");
     error(1470, text)
@@ -353,8 +362,8 @@ impl<'t> Parser<'t> {
             i = match &t[i..] {
                 [b'#', ..] => find(i, b"\n"),
                 [b'-', b'-', b, ..] if b.is_ascii_whitespace() => find(i, b"\n"),
-                // What only MySQL reads is read here, too.
-                [b'/', b'*', b'!', ..] | [b'/', b'*', b'M', b'!', ..] => {
+                // What only MySQL, MariaDB or FunDB reads is read here, too.
+                [b'/', b'*', b'!', ..] | [b'/', b'*', b'M' | b'F', b'!', ..] => {
                     i += find(i, b"!") - i;
                     i + t[i..].iter().take_while(|b| b.is_ascii_digit()).count()
                 }
@@ -427,7 +436,7 @@ impl<'t> Parser<'t> {
     }
 
     /// Goes on if these words or signs are next.
-    fn accept(&mut self, words: &str) -> bool {
+    pub(crate) fn accept(&mut self, words: &str) -> bool {
         let before = self.at;
         let all = words.split(' ').all(|w| self.next().is(w));
         if !all {
@@ -436,7 +445,7 @@ impl<'t> Parser<'t> {
         all
     }
 
-    fn expect(&mut self, words: &str) -> Result<()> {
+    pub(crate) fn expect(&mut self, words: &str) -> Result<()> {
         match self.accept(words) {
             true => Ok(()),
             false => Err(self.syntax()),
@@ -444,7 +453,7 @@ impl<'t> Parser<'t> {
     }
 
     /// The error for what comes next.
-    fn syntax(&self) -> Error {
+    pub(crate) fn syntax(&self) -> Error {
         let (near, line) = self.near();
         crate::error::syntax(self.of.compat, Some((&near, line)))
     }
@@ -461,7 +470,7 @@ impl<'t> Parser<'t> {
     }
 
     /// A text in quotes.
-    fn string(&mut self) -> Result<Vec<u8>> {
+    pub(crate) fn string(&mut self) -> Result<Vec<u8>> {
         match self.peek() {
             t if t.kind == Kind::Text => {
                 self.at = t.to;
@@ -489,7 +498,21 @@ impl<'t> Parser<'t> {
         }
     }
 
-    fn name(&mut self) -> Result<String> {
+    /// Whether the statement ends here.
+    pub(crate) fn is_done(&self) -> bool {
+        let t = self.peek();
+        t.kind == Kind::End || t.is(";")
+    }
+
+    /// A word, such as a number, or a text in quotes.
+    pub(crate) fn word_or_string(&mut self) -> Result<String> {
+        match self.peek().kind {
+            Kind::Word | Kind::Text => Ok(self.next().string()),
+            _ => Err(self.syntax()),
+        }
+    }
+
+    pub(crate) fn name(&mut self) -> Result<String> {
         let t = self.peek();
         if !matches!(t.kind, Kind::Word | Kind::Name) {
             return Err(self.syntax());
@@ -797,6 +820,14 @@ impl<'t> Parser<'t> {
     }
 
     fn statement(&mut self) -> Result<Statement> {
+        if self.accept("SHOW TENANTS") {
+            return Ok(Statement::Tenants);
+        }
+        for command in ["CREATE", "ALTER", "DROP"] {
+            if self.accept(&format!("{command} TENANT")) {
+                return Ok(Statement::Tenant(tenants::read(self, command)?));
+            }
+        }
         let replace = self.accept("CREATE OR REPLACE");
         if replace && !self.of.compat.is_maria() {
             return Err(self.syntax());

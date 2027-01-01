@@ -51,6 +51,9 @@ impl Server {
                 self.meters.follow(limits);
                 known = Some(c);
             }
+            if let Err(e) = self.db.measure_tenant().await {
+                eprintln!("cannot tell how much a tenant has: {e}");
+            }
             if let Err(e) = self.meters.tick(last).await {
                 eprintln!("cannot account for what accounts use: {e:?}");
             }
@@ -94,18 +97,22 @@ pub struct Reports {
 }
 
 #[derive(Default)]
-struct Known {
+pub(crate) struct Known {
     accounts: Vec<(AccountName, TenantLimits, Report)>,
     account_hours: Vec<Hour<AccountName>>,
+    pub tenants: Vec<crate::tenants::Known>,
+    pub tenant_hours: Vec<crate::tenants::KnownHour>,
 }
 
 /// Bits of `Reports::wanted`, and that all of these were read.
 const ACCOUNTS: u8 = 1;
 const ACCOUNT_HOURS: u8 = 2;
+pub const TENANTS: u8 = 4;
+pub const TENANT_HOURS: u8 = 8;
 const READ: u8 = 1 << 7;
 
 impl Reports {
-    fn want(&self, which: u8) -> MutexGuard<'_, Known> {
+    pub(crate) fn want(&self, which: u8) -> MutexGuard<'_, Known> {
         self.wanted.fetch_or(which, Relaxed);
         lock(&self.known)
     }
@@ -145,21 +152,27 @@ pub(crate) async fn read_reports(db: &Database, vars: &Vars, c: &Catalog) -> Res
     if wanted & ACCOUNT_HOURS != 0 {
         known.account_hours = db.hours(only).await?;
     }
+    if wanted & TENANTS != 0 {
+        known.tenants = crate::tenants::read_tenants(db, vars).await?;
+    }
+    if wanted & TENANT_HOURS != 0 {
+        known.tenant_hours = crate::tenants::read_hours(db, vars).await?;
+    }
     *lock(&vars.reports.known) = known;
     Ok(())
 }
 
-const USE: &str = "REQUEST_UNITS# STATEMENTS# READ_REQUESTS# ROWS_READ# BYTES_READ# \
+pub const USE: &str = "REQUEST_UNITS# STATEMENTS# READ_REQUESTS# ROWS_READ# BYTES_READ# \
     WRITE_TRANSACTIONS# BYTES_WRITTEN# THROTTLED_MILLISECONDS#";
 
-fn of_use(u: &Use) -> Vec<Cell> {
+pub(crate) fn of_use(u: &Use) -> Vec<Cell> {
     let units = (u.units() + 500) / 1000;
     let mut row = row![units, u.statements, u.requests, u.rows, u.read, u.commits];
     row.extend(row![u.written, u.waited / 1000]);
     row
 }
 
-fn limit(n: i64) -> Cell {
+pub(crate) fn limit(n: i64) -> Cell {
     match n {
         0 => Cell::Null,
         n => Cell::Number(n),
@@ -167,7 +180,7 @@ fn limit(n: i64) -> Cell {
 }
 
 /// The limits of units and what is saved.
-fn of_units(l: &TenantLimits, saved: i64) -> Vec<Cell> {
+pub(crate) fn of_units(l: &TenantLimits, saved: i64) -> Vec<Cell> {
     match l.units {
         0 => (0..4).map(|_| Cell::Null).collect(),
         n => [n, l.burst(), l.burst_seconds, saved]
@@ -193,7 +206,7 @@ pub fn accounts(vars: &Vars, _: &Catalog) -> Result<Listing> {
 }
 
 /// The time at which an hour since 1970 begins.
-fn hour(n: i64) -> Cell {
+pub(crate) fn hour(n: i64) -> Cell {
     Cell::Value(datetime::from_micros(n * 3_600_000_000, 0).to_owned())
 }
 

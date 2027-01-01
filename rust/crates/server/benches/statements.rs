@@ -23,14 +23,14 @@ use counting::{ALL, ALL_BYTES, Counting, LIVE, SIZES, TELL};
 use fundb_mysql::session::{Limits, Server};
 use fundb_mysql::stats::waited::Waited;
 use fundb_mysql::stats::{About, Counter, One, Own, Slot};
-use fundb_server::handler::Connection;
-use fundb_server::login::{First, Logins, prepare};
+use fundb_server::login::{First, prepare};
+use fundb_server::serving::Service;
 use fundb_store::waits::Wait;
 use fundb_wire::protocol::{capability, command};
-use fundb_wire::{Config, Link, LoginKey, Plugin, Timeouts, serve};
+use fundb_wire::{Config, Link, LoginKey, Plugin, Timeouts};
 use raw::{Client, USUAL};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -247,9 +247,7 @@ enum Way {
 struct Inside {
     runtime: tokio::runtime::Runtime,
     server: Arc<Server>,
-    logins: Arc<Logins>,
-    config: Arc<Config>,
-    next: AtomicU32,
+    service: Arc<Service>,
 }
 
 impl Way {
@@ -263,13 +261,8 @@ impl Way {
             Way::Memory(i) => i,
         };
         let (link, stream) = Link::memory(None);
-        let (link, id) = (Arc::new(link), inside.next.fetch_add(1, Relaxed));
-        let (server, logins) = (inside.server.clone(), inside.logins.clone());
-        let connection = Connection::new(server, logins, link.clone(), id);
-        let config = inside.config.clone();
-        inside.runtime.spawn(async move {
-            let _ = serve(link, config, id, connection).await;
-        });
+        let _inside = inside.runtime.enter();
+        inside.service.welcome(link);
         Box::new(stream)
     }
 }
@@ -303,25 +296,24 @@ fn inside() -> Inside {
         reset: false,
     };
     runtime.block_on(prepare(&server, first)).unwrap();
+    let config = Config {
+        version: fundb_mysql::version(Default::default()).into(),
+        capabilities: capability::MYSQL,
+        collation: 255,
+        plugin: Plugin::Native,
+        tls: None,
+        key: Arc::new(LoginKey::generate().unwrap()),
+        extended: 0,
+        max_packet: fundb_mysql::types::MAX_PACKET,
+        max_kept: fundb_mysql::types::MAX_PACKET,
+        timeouts: Timeouts {
+            read: Duration::from_secs(30),
+            write: Duration::from_secs(60),
+        },
+    };
     Inside {
+        service: Arc::new(Service::new(server.clone(), config)),
         server,
-        logins: Arc::default(),
-        config: Arc::new(Config {
-            version: fundb_mysql::version(Default::default()).into(),
-            capabilities: capability::MYSQL,
-            collation: 255,
-            plugin: Plugin::Native,
-            tls: None,
-            key: Arc::new(LoginKey::generate().unwrap()),
-            extended: 0,
-            max_packet: fundb_mysql::types::MAX_PACKET,
-            max_kept: fundb_mysql::types::MAX_PACKET,
-            timeouts: Timeouts {
-                read: Duration::from_secs(30),
-                write: Duration::from_secs(60),
-            },
-        }),
-        next: AtomicU32::new(1),
         runtime,
     }
 }

@@ -43,7 +43,7 @@ async fn queries() {
         &["10", "NULL"],
     )
     .await;
-    c.fails("CREATE TENANT x", 1235).await;
+    c.fails("CREATE SNAPSHOT x", 1235).await;
     c.is(
         "SELECT table_name FROM information_schema.tables WHERE table_name='nope'",
         &[],
@@ -1058,18 +1058,6 @@ async fn zero_dates_and_nulls() {
         .await;
 }
 
-/// Accounts of their own for a test, as sessions that have logged in.
-async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
-    let mut c = client(server);
-    let name = AccountName {
-        user: user.into(),
-        host: "%".into(),
-    };
-    let catalog = server.db.catalog().await.unwrap();
-    c.0.sign_in(name, &catalog, false).unwrap();
-    c
-}
-
 #[tokio::test]
 async fn privileges() {
     let server = server("privileges").await;
@@ -1211,7 +1199,7 @@ async fn limits_of_accounts() {
             .0
             .sign_in(AccountName::parse("u"), &catalog, false)
             .unwrap_err();
-        assert_eq!(sent(&e).code, 1226);
+        assert_eq!(fundb_mysql::error::sent(&e).code, 1226);
     };
     tokio::time::sleep(Duration::from_secs(11)).await; // until both have told the other
     refused(&one).await;

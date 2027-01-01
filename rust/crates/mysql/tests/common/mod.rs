@@ -4,6 +4,7 @@
 use fundb_engine::Error;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{Limits, Server, Session};
+use fundb_store::catalog::AccountName;
 use fundb_store::{Database, Options};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -36,6 +37,18 @@ pub fn client(server: &Arc<Server>) -> Client {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Relaxed);
     Client(Session::new(server, id, "root", "localhost", Arc::new(|| {})).unwrap())
+}
+
+/// Accounts of their own for a test, as sessions that have logged in.
+pub async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
+    let mut c = client(server);
+    let name = AccountName {
+        user: user.into(),
+        host: "%".into(),
+    };
+    let catalog = server.db.catalog().await.unwrap();
+    c.0.sign_in(name, &catalog, false).unwrap();
+    c
 }
 
 impl Client {

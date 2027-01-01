@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 pub struct Server {
     pub db: Database,
     pub globals: Arc<Globals>,
-    pub statements: Statements,
+    pub statements: Arc<Statements>,
     /// The memory of all sessions.
     pub account: Arc<Account>,
     /// The most that one session may use, 0 for no limit.
@@ -50,7 +50,7 @@ pub struct Server {
     pub stats: Arc<Stats>,
     /// What accounts use.
     pub meters: Meters<AccountName>,
-    tools: Mutex<Vec<Tools>>,
+    tools: Arc<Mutex<Vec<Tools>>>,
     most_tools: usize,
 }
 
@@ -113,12 +113,29 @@ impl Server {
             meters: Meters::new(db.clone()),
             db,
             globals: Arc::default(),
-            statements: Statements::new(limits.trees, limits.plans),
+            statements: Arc::new(Statements::new(limits.trees, limits.plans)),
             account,
             session_memory: limits.session_memory,
             plugin: limits.plugin,
-            tools: Mutex::default(),
+            tools: Arc::default(),
             most_tools: 2 * std::thread::available_parallelism().map_or(1, |n| n.get()),
+        }
+    }
+
+    /// The server for the instance of a tenant. It shares with this one the memory for statements
+    /// and the limits of that.
+    pub fn for_tenant(&self, db: Database) -> Server {
+        Server {
+            stats: Arc::new(Stats::new(db.clone(), self.account.clone())),
+            meters: Meters::new(db.clone()),
+            globals: Arc::new(Globals::of(db.owner().map_or(0, |o| o.id))),
+            db,
+            statements: self.statements.clone(),
+            account: self.account.clone(),
+            session_memory: self.session_memory,
+            plugin: self.plugin,
+            tools: self.tools.clone(),
+            most_tools: self.most_tools,
         }
     }
 
@@ -941,6 +958,7 @@ impl Session {
         tools: &mut Tools,
     ) -> Result<()> {
         self.wait_for_units().await?;
+        self.may_grow(s)?;
         let task = match s {
             _ if needs_rows(s) => Some(Task::Query(s)),
             _ if is_change(s) => Some(Task::Change(s)),
@@ -1208,7 +1226,6 @@ impl Session {
         let noted = literals || matches!(task, Task::Values(_));
         let mut numbers = Numbers::default();
         lock(&self.vars.shared).new_insert_id = None;
-        self.vars.reports.forget();
         if let Some(t) = &mut self.txn {
             t.settings.patient = matches!(task, Task::Query(_)) && !writes;
         }
@@ -1220,6 +1237,7 @@ impl Session {
             None => None,
         };
         let done = loop {
+            self.vars.reports.forget();
             let catalog = match &running {
                 Some(r) => r.catalog().clone(),
                 None => NOTHING.clone(),

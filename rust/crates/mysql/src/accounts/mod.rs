@@ -942,6 +942,9 @@ impl Session {
             self.vars.tell_access();
             return Ok(());
         }
+        if let Statement::Tenant(t) = s {
+            return self.tenant_statement(t).await;
+        }
         self.may_write()?;
         self.commit().await?;
         let own = own_password(&s);
@@ -1018,7 +1021,9 @@ impl Session {
                 Statement::SetRole(_)
                 | Statement::Grants { .. }
                 | Statement::CreateText(_)
-                | Statement::Privileges => Err(Error::Plan("a statement that changes no account")),
+                | Statement::Privileges
+                | Statement::Tenant(_)
+                | Statement::Tenants => Err(Error::Plan("a statement that changes no account")),
             }
         });
         let done = done.await.map_err(|e| match e {

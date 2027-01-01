@@ -73,6 +73,7 @@ pub mod session;
 pub mod stage;
 pub mod statement;
 pub mod stats;
+pub mod tenants;
 pub mod text;
 pub mod types;
 pub mod usage;

@@ -25,7 +25,6 @@ use fundb_fdb as fdb;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How many bytes of names an entry of the list of changes has at most.
 const ENTRY: usize = 50_000;
@@ -180,8 +179,20 @@ impl Ddl<'_> {
         for ix in &mut def.indexes {
             ix.state = IndexState::Public; // no row is missing in it
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        def.created = Moment(now.map_or(0, |d| d.as_secs() as i64 * 1_000_000));
+        def.created = Moment::now();
+        Ok(())
+    }
+
+    /// Stores global values of system variables, or removes them.
+    pub(crate) fn change_settings(
+        &mut self,
+        all: &[(&str, Option<catalog::Setting>)],
+    ) -> Result<()> {
+        for (name, value) in all {
+            let key = self.keyspace().setting(name);
+            let value = value.as_ref().map(catalog::encode).transpose()?;
+            self.put(&key, value.as_deref())?;
+        }
         Ok(())
     }
 
@@ -240,7 +251,9 @@ impl<'t> Ddl<'t> {
     #[doc(hidden)]
     pub async fn new(t: &'t mut Txn) -> Result<Ddl<'t>> {
         let catalog = t.catalog().await?;
-        // Here is the place to ask whether a tenant may do this.
+        if let Some(o) = t.db.owner() {
+            o.is_active(&t.tr).await?;
+        }
         Ok(Ddl {
             t,
             catalog,
@@ -258,14 +271,7 @@ impl Database {
 
     /// Stores global values of system variables, or removes them.
     pub async fn change_settings(&self, all: &[(&str, Option<catalog::Setting>)]) -> Result<()> {
-        crate::change!(self, d, {
-            for (name, value) in all {
-                let key = d.keyspace().setting(name);
-                let value = value.as_ref().map(catalog::encode).transpose()?;
-                d.put(&key, value.as_deref())?;
-            }
-            Ok(())
-        })
+        crate::change!(self, d, d.change_settings(all))
     }
 
     /// Gives the instance what tells it from others, unless it has that already.

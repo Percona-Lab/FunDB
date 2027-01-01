@@ -321,6 +321,9 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
         add("Fundb_column_compressions", packed.packed);
         add("Fundb_column_decompressions", packed.unpacked);
     }
+    if stats.db.owner().is_some() {
+        crate::tenants::status(&vars.reports, &mut add);
+    }
     let (cipher, version) = match &vars.cipher {
         Some(c) if !global => (c.0.clone(), c.1.clone()),
         _ => Default::default(),

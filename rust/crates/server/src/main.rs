@@ -3,26 +3,25 @@
 mod options;
 
 use fundb_mysql::session::{Limits, Server, Session};
-use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::{COMPATIBILITY, SECURE};
-use fundb_server::handler::Connection;
-use fundb_server::login::{First, Logins, prepare};
+use fundb_server::login::{First, prepare};
 use fundb_server::metrics::Metrics;
+use fundb_server::serving::{Service, bind};
+use fundb_server::tenants::{self, Tenants};
 use fundb_server::{http, memory};
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
-use fundb_wire::{Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve};
+use fundb_wire::{Config, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig};
 use options::{Options, usage};
-use std::borrow::Cow;
-use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+
+/// For how long a tenant without a port stays when nobody is connected.
+const KEEP: Duration = Duration::from_secs(60);
 
 type Failure = Box<dyn Error + Send + Sync>;
 
@@ -58,59 +57,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Everybody who is connected, and what they are served with.
-struct Service {
-    server: Arc<Server>,
-    logins: Arc<Logins>,
-    config: Mutex<Arc<Config>>,
-    next: AtomicU32,
-    links: Mutex<HashMap<u32, Weak<Link>>>,
-}
-
-/// Forgets a connection when it ends, however it does.
-struct Left(Arc<Service>, u32);
-
-impl Drop for Left {
-    fn drop(&mut self) {
-        self.0.links().remove(&self.1);
-    }
-}
-
-impl Service {
-    fn links(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Weak<Link>>> {
-        self.links.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// What the next client is told, which depends on the mode.
-    fn config(&self) -> Arc<Config> {
-        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
-        let compat = self.server.globals.compat();
-        let version = fundb_mysql::version(compat);
-        if config.version != version {
-            *config = Arc::new(Config {
-                version: version.into(),
-                plugin: self.server.usual_plugin(compat.is_maria()),
-                ..(**config).clone()
-            });
-        }
-        config.clone()
-    }
-
-    fn welcome(self: &Arc<Service>, link: Link) {
-        let (service, link) = (self.clone(), Arc::new(link));
-        let id = self.next.fetch_add(1, Relaxed);
-        self.server.stats.count(Counter::Connections);
-        self.links().insert(id, Arc::downgrade(&link));
-        tokio::spawn(async move {
-            let (server, logins) = (service.server.clone(), service.logins.clone());
-            let connection = Connection::new(server, logins, link.clone(), id);
-            // An error here is that of a client that has gone away.
-            let _left = Left(service.clone(), id);
-            let _ = serve(link, service.config(), id, connection).await;
-        });
-    }
-}
-
 /// The bytes that statements may use: 60% of the machine's memory, or 80% of what is available
 /// if that is less.
 fn memory() -> i64 {
@@ -131,14 +77,6 @@ fn is_local(address: &str) -> bool {
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
-}
-
-/// An address without a host is one of all networks.
-fn on_all(address: &str) -> Cow<'_, str> {
-    match address.strip_prefix(':') {
-        Some(port) => format!("[::]:{port}").into(),
-        None => address.into(),
-    }
 }
 
 async fn run(o: &Options) -> Result<(), Failure> {
@@ -193,11 +131,15 @@ async fn run(o: &Options) -> Result<(), Failure> {
     };
     let server = Arc::new(Server::new(db, limits));
     let (address, port) = listen.rsplit_once(':').unwrap_or((listen, ""));
-    let (address, port) = (if address.is_empty() { "*" } else { address }, port.parse());
+    let address = match address {
+        "" if !listen.is_empty() => "*",
+        a => a,
+    };
+    let port = port.parse().unwrap_or(0);
     let path = socket.unwrap_or_default();
     server
         .globals
-        .reached_at(port.unwrap_or(0), address, path, tls.is_some());
+        .reached_at(port, address, path, tls.is_some());
     server.db.identify().await.map_err(|e| format!("{e:?}"))?;
     server.refresh().await.map_err(|e| format!("{e:?}"))?;
     let user = o.get("user").unwrap_or("root");
@@ -230,40 +172,62 @@ async fn run(o: &Options) -> Result<(), Failure> {
         );
         return Err(text.into());
     }
-    let service = Arc::new(Service {
-        server: server.clone(),
-        logins: Arc::default(),
-        config: Mutex::new(Arc::new(Config {
-            version: fundb_mysql::version(server.globals.compat()).into(),
-            capabilities: capability::MYSQL,
-            collation: 255,
-            plugin,
-            tls,
-            key: Arc::new(LoginKey::generate()?),
-            extended: 0,
-            max_packet: fundb_mysql::types::MAX_PACKET,
-            max_kept: fundb_mysql::types::MAX_PACKET,
-            timeouts: Timeouts {
-                read: Duration::from_secs(30),
-                write: Duration::from_secs(60),
-            },
-        })),
-        next: AtomicU32::new(1),
-        links: Mutex::default(),
-    });
-
-    let server = &service.server;
+    let config = Config {
+        version: fundb_mysql::version(server.globals.compat()).into(),
+        capabilities: capability::MYSQL,
+        collation: 255,
+        plugin,
+        tls,
+        key: Arc::new(LoginKey::generate()?),
+        extended: 0,
+        max_packet: fundb_mysql::types::MAX_PACKET,
+        max_kept: fundb_mysql::types::MAX_PACKET,
+        timeouts: Timeouts {
+            read: Duration::from_secs(30),
+            write: Duration::from_secs(60),
+        },
+    };
+    let mut globals = vec![];
     if let Some(limit) = o.time("slow-log")?.filter(|t| !t.is_zero()) {
-        let globals = &server.globals;
-        globals.begin_with("slow_query_log", Value::int(1).to_owned());
         let limit = Value::float(limit.as_secs_f64()).to_owned();
-        globals.begin_with("long_query_time", limit);
+        globals.push(("slow_query_log", Value::int(1).to_owned()));
+        globals.push(("long_query_time", limit));
+    }
+    for (name, v) in &globals {
+        server.globals.begin_with(name, v.clone());
+    }
+    // The tests do not wait for a minute.
+    let keep = match std::env::var_os("FUNDB_TEST_SMALL") {
+        Some(_) => Duration::from_secs(2),
+        None => KEEP,
+    };
+    let has_tls = config.tls.is_some();
+    let service = Arc::new(Service::new(server.clone(), config));
+    let tenants = o.get("tenants").filter(|t| !t.is_empty()).map(|names| {
+        let options = tenants::Options {
+            only: (names != "all").then(|| names.split(',').map(String::from).collect()),
+            host: (!listen.is_empty())
+                .then(|| listen.rsplit_once(':').map_or(listen, |l| l.0).into()),
+            port,
+            socket: socket.map(|s| (s.into(), mode)),
+            tls: has_tls,
+            keep,
+            globals,
+        };
+        Arc::new(Tenants::new(service.clone(), options))
+    });
+    if let Some(t) = &tenants {
+        let _ = service.tenants.set(t.clone());
     }
     if let Some(address) = o.get("metrics-listen").filter(|a| !a.is_empty()) {
-        let listener = TcpListener::bind(&*on_all(address)).await;
+        let listener = bind(address).await;
         let listener = listener.map_err(|e| format!("-metrics-listen: {e}"))?;
         eprintln!("metrics at http://{}/metrics", listener.local_addr()?);
-        let metrics = Arc::new(Metrics::new(server.clone(), env!("CARGO_PKG_VERSION")));
+        let metrics = Arc::new(Metrics::new(
+            server.clone(),
+            tenants.clone(),
+            env!("CARGO_PKG_VERSION"),
+        ));
         tokio::spawn(http::serve(listener, move |r| {
             let metrics = metrics.clone();
             async move { metrics.answer(r.uri().path()).await }
@@ -271,32 +235,13 @@ async fn run(o: &Options) -> Result<(), Failure> {
     }
 
     if let Some(path) = socket {
-        let (socket, service) = (SocketFile::listen(path.as_ref(), mode)?, service.clone());
-        tokio::spawn(async move {
-            loop {
-                match socket.accept().await {
-                    Ok(link) => service.welcome(link),
-                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-                }
-            }
-        });
+        let socket = SocketFile::listen(path.as_ref(), mode)?;
+        tokio::spawn(service.clone().listen_at_socket(socket));
     }
     if !listen.is_empty() {
-        let listener = TcpListener::bind(&*on_all(listen)).await?;
+        let listener = bind(listen).await?;
         eprintln!("ready for connections on {}", listener.local_addr()?);
-        let service = service.clone();
-        tokio::spawn(async move {
-            loop {
-                // Such as too many open files, or a client that has left again.
-                let Ok((stream, _)) = listener.accept().await else {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                };
-                if let Ok(link) = Link::tcp(stream) {
-                    service.welcome(link);
-                }
-            }
-        });
+        tokio::spawn(service.clone().listen(listener));
     }
     tokio::spawn({
         let server = server.clone();
@@ -307,6 +252,8 @@ async fn run(o: &Options) -> Result<(), Failure> {
         let server = server.clone();
         async move { server.keep_books(async { _ = stopped.await }).await }
     });
+    let (stop_tenants, stopped) = tokio::sync::oneshot::channel::<()>();
+    let tenants_done = tenants.map(|t| tokio::spawn(t.run(async { _ = stopped.await })));
     let (mut interrupt, mut end) = (
         signal(SignalKind::interrupt())?,
         signal(SignalKind::terminate())?,
@@ -315,17 +262,11 @@ async fn run(o: &Options) -> Result<(), Failure> {
         _ = interrupt.recv() => {}
         _ = end.recv() => {}
     }
-    // Clients learn that the server ends, and their transactions are rolled back.
-    let links: Vec<_> = service.links().values().filter_map(Weak::upgrade).collect();
-    for l in links {
-        l.hang_up(None);
+    drop(stop_tenants);
+    if let Some(t) = tenants_done {
+        let _ = t.await;
     }
-    for _ in 0..50 {
-        if service.links().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    service.close().await;
     drop(stop);
     // FoundationDB may be away.
     let _ = tokio::time::timeout(Duration::from_secs(5), books).await;

@@ -6,8 +6,9 @@ use crate::text::is_word;
 const HIDDEN: &[u8] = b"<secret>";
 
 /// Words before texts that are no secret in statements about accounts and replication.
-const HARMLESS: [&str; 18] = [
+const HARMLESS: [&str; 19] = [
     "USER",
+    "ADMIN",
     "ROLE",
     "FOR",
     "TO",
@@ -131,6 +132,10 @@ mod tests {
             (
                 "ALTER USER a IDENTIFIED WITH caching_sha2_password AS 0x2441 REPLACE \"old\"",
                 "ALTER USER a IDENTIFIED WITH caching_sha2_password AS <secret> REPLACE <secret>",
+            ),
+            (
+                "ALTER TENANT t ADMIN 'a' IDENTIFIED BY 'b' MAX_STORAGE '1G'",
+                "ALTER TENANT t ADMIN 'a' IDENTIFIED BY <secret> MAX_STORAGE <secret>",
             ),
             (
                 "SET PASSWORD FOR 'a'@'b' = 'c'",

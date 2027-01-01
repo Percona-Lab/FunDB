@@ -82,6 +82,9 @@ pub type Stored = BTreeMap<Arc<str>, Setting>;
 /// The global values.
 #[derive(Default)]
 pub struct Globals {
+    /// The number of the tenant to whom the instance belongs, or 0. What is kept of statements is
+    /// not shared, as tenants have the same names for different things.
+    pub instance: i64,
     /// What only this server has, such as its port.
     own: Mutex<HashMap<&'static str, OwnedValue>>,
     last: Mutex<Seen>,
@@ -95,6 +98,13 @@ struct Seen {
 }
 
 impl Globals {
+    pub fn of(instance: i64) -> Globals {
+        Globals {
+            instance,
+            ..Globals::default()
+        }
+    }
+
     /// Takes over what the definitions say.
     pub fn follow(&self, c: &Catalog) {
         let mut last = lock(&self.last);

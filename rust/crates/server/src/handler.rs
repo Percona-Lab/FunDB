@@ -1,12 +1,14 @@
 //! Connects sessions with the protocol.
 
-use crate::login::{Logins, hosts, is_expired};
+use crate::login::{hosts, is_expired};
+use crate::serving::{Service, Stay};
 use fundb_mysql::answer::Answer;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{self, Server, Session};
 use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::SECURE;
 use fundb_store::catalog::{self as store, AccountName};
+use fundb_store::usage::Client;
 use fundb_store::{OwnedValue, Value};
 use fundb_wire::protocol::{capability, typ};
 use fundb_wire::{
@@ -20,10 +22,14 @@ use std::sync::Arc;
 
 /// A connection.
 pub struct Connection {
-    pub server: Arc<Server>,
-    pub logins: Arc<Logins>,
-    pub link: Arc<Link>,
-    pub id: u32,
+    /// The instance at whose port the client is.
+    home: Arc<Service>,
+    /// That of a tenant to which the user belongs, if it has no port of its own.
+    stay: Option<Stay>,
+    link: Arc<Link>,
+    id: u32,
+    /// Counts the client for the tenant.
+    client: Option<Client>,
     /// Of whoever logs in.
     account: Option<(AccountName, Arc<store::Account>)>,
     session: Option<Session>,
@@ -54,21 +60,58 @@ fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
 }
 
 impl Connection {
-    pub fn new(server: Arc<Server>, logins: Arc<Logins>, link: Arc<Link>, id: u32) -> Connection {
+    pub fn new(home: Arc<Service>, link: Arc<Link>, id: u32) -> Connection {
         Connection {
-            server,
-            logins,
+            home,
+            stay: None,
             link,
             id,
+            client: None,
             account: None,
             session: None,
             values: vec![],
         }
     }
 
+    fn service(&self) -> &Arc<Service> {
+        self.stay.as_ref().map_or(&self.home, |s| &s.service)
+    }
+
+    fn server(&self) -> &Arc<Server> {
+        &self.service().server
+    }
+
+    /// Goes to the instance of a user.
+    async fn go_to(&mut self, user: &str) -> Result<(), Error> {
+        let Some(tenants) = self.home.tenants.get() else {
+            return Ok(());
+        };
+        // What the last user had must not stay.
+        (self.session, self.client, self.account) = (None, None, None);
+        self.stay = None;
+        self.stay = match tenants.enter(user, self.id, &self.link).await {
+            None => None,
+            Some(Ok(stay)) => Some(stay),
+            Some(Err(e)) => {
+                eprintln!("cannot serve the tenant of {user}: {e}");
+                let text = "The server of this tenant cannot start";
+                return Err(self.refused(1040, text).into());
+            }
+        };
+        Ok(())
+    }
+
+    /// Whether clients have to use TLS or the socket. What the operator wants is so for tenants
+    /// too.
+    fn is_strict(&self) -> bool {
+        let operator = self.service().operator.as_ref();
+        let mut all = operator.into_iter().chain([self.server()]);
+        all.any(|s| s.globals.is_on(SECURE))
+    }
+
     /// An error that refuses a client.
     fn refused(&self, code: u16, text: impl Into<Cow<'static, str>>) -> SqlError {
-        self.server.stats.failed(code);
+        self.server().stats.failed(code);
         SqlError::new(code, text)
     }
 
@@ -100,26 +143,27 @@ impl Handler for Connection {
     fn status(&self) -> u16 {
         match &self.session {
             Some(s) => s.status(),
-            None => self.server.status(),
+            None => self.server().status(),
         }
     }
 
     async fn account(&mut self, login: &Login<'_>) -> Result<Account, Error> {
-        if !login.is_secure() && self.server.globals.is_on(SECURE) {
+        let user = String::from_utf8_lossy(login.user);
+        self.go_to(&user).await?;
+        if !login.is_secure() && self.is_strict() {
             let text = "Connections using insecure transport are prohibited while \
                 --require_secure_transport=ON.";
             return Err(self.refused(3159, text).into());
         }
-        let c = self.server.db.catalog().await;
+        let c = self.server().db.catalog().await;
         let c = c.map_err(|e| told(e.into()))?;
         let (_, hosts) = hosts(&self.link);
         let hosts: Vec<_> = hosts.iter().map(|h| &h[..]).collect();
-        let user = String::from_utf8_lossy(login.user);
         let found = c.accounts.login(&user, &hosts);
         self.account = found.map(|(n, a)| (n.clone(), a.clone()));
         let usual = || {
-            self.server
-                .usual_plugin(self.server.globals.compat().is_maria())
+            let server = self.server();
+            server.usual_plugin(server.globals.compat().is_maria())
         };
         let Some((name, a)) = &self.account else {
             return Ok(Account {
@@ -135,7 +179,7 @@ impl Handler for Connection {
             plugin: Plugin::from_name(&a.plugin).unwrap_or_else(usual),
             stored: a.hash.0.clone(),
             older: a.retained.0.clone(),
-            digest: self.logins.digest(name, &a.hash.0),
+            digest: self.service().logins.digest(name, &a.hash.0),
         })
     }
 
@@ -148,7 +192,7 @@ impl Handler for Connection {
     }
 
     async fn sign_in(&mut self, login: &Login<'_>, digest: Option<Digest>) -> Result<(), Error> {
-        let c = self.server.db.catalog().await;
+        let c = self.server().db.catalog().await;
         let c = c.map_err(|e| told(e.into()))?;
         let Some((name, a)) = self.account.take() else {
             return Err(self.denied(login, true).into());
@@ -157,15 +201,15 @@ impl Handler for Connection {
             return Err(self.denied(login, !a.hash.0.is_empty()).into());
         }
         if let Some(d) = digest {
-            self.logins.keep(&name, d, &c.accounts);
+            self.service().logins.keep(&name, d, &c.accounts);
         }
         self.session = None;
         let user = String::from_utf8_lossy(login.user);
         let link = self.link.clone();
         let end = Arc::new(move || link.hang_up(None));
-        self.server.refresh().await.map_err(told)?;
+        self.server().refresh().await.map_err(told)?;
         let host = hosts(&self.link).0;
-        if a.locked && self.server.globals.compat().is_maria() {
+        if a.locked && self.server().globals.compat().is_maria() {
             let text = "Access denied, this account is locked";
             return Err(self.refused(4151, text).into());
         }
@@ -183,7 +227,12 @@ impl Handler for Connection {
         if let Some(a) = self.link.from() {
             address += &format!(":{}", a.port());
         }
-        let session = Session::at(&self.server, self.id as u64, &user, &host, address, end);
+        if let Some(m) = self.service().meter().cloned() {
+            self.client = None;
+            let client = m.connect();
+            self.client = Some(client.map_err(|_| self.refused(1040, "Too many connections"))?);
+        }
+        let session = Session::at(self.server(), self.id as u64, &user, &host, address, end);
         let mut session = session.map_err(told)?;
         session.sign_in(name, &c, expired).map_err(|e| {
             let e = sent(&e);
@@ -264,7 +313,7 @@ impl Handler for Connection {
     }
 
     fn statistics(&mut self) -> String {
-        let s = &self.server.stats;
+        let s = &self.server().stats;
         let of = |name| {
             let all = s.counters();
             all.iter().find(|c| c.0 == name).map_or(0, |c| c.1)

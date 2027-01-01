@@ -13,13 +13,14 @@ use crate::speed::Speeds;
 use crate::spread::Spread;
 use crate::statistics::Sampled;
 use crate::table::Table;
+use crate::tenants::Owner;
 use crate::txn::Txn;
 use crate::usage::Meter;
 use crate::value::Value;
 use crate::versions::Versions;
 use fundb_fdb as fdb;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Finds the part of a partitioned table for a row. Expressions decide that, which this crate
 /// does not know.
@@ -76,8 +77,8 @@ pub(crate) struct Engine {
     /// Statements that change definitions wait here for each other.
     pub line: tokio::sync::Mutex<()>,
     pub packing: Mutex<Arc<Packing>>,
-    /// Bytes that transactions note, and how many there may be.
-    pub noted: AtomicI64,
+    /// Bytes that transactions note, those of tenants included, and how many there may be.
+    pub noted: Arc<AtomicI64>,
     pub most_noted: i64,
     most_locks: usize,
     pub sampled: Mutex<Sampled>,
@@ -86,8 +87,8 @@ pub(crate) struct Engine {
     /// How often something began again, for each of `REASONS`.
     pub again: [AtomicU64; REASONS.len()],
     pub most_sampled: usize,
-    /// That of the tenant to which the instance belongs.
-    pub payer: OnceLock<Arc<Meter>>,
+    /// The tenant to which the instance belongs.
+    pub owner: Option<Owner>,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -102,10 +103,10 @@ impl Database {
             h.reach().await?;
         }
         let locks = Locks::new(o.most_locks);
-        Ok(Self::of(handles, o, locks))
+        Ok(Self::of(handles, o, locks, None))
     }
 
-    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks) -> Database {
+    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks, owner: Option<Owner>) -> Database {
         Database(Arc::new(Engine {
             handles,
             next: AtomicU64::new(0),
@@ -119,7 +120,10 @@ impl Database {
             leases: Leases::default(),
             line: tokio::sync::Mutex::default(),
             packing: Mutex::default(),
-            noted: AtomicI64::new(0),
+            noted: owner
+                .as_ref()
+                .map(|x| x.operator.0.noted.clone())
+                .unwrap_or_default(),
             most_noted: o.most_noted,
             most_locks: o.most_locks,
             sampled: Mutex::default(),
@@ -127,25 +131,33 @@ impl Database {
             commits: Spread::default(),
             again: Default::default(),
             most_sampled: o.most_sampled,
-            payer: OnceLock::new(),
+            owner,
         }))
     }
 
     /// Returns another server for an instance with other keys, which shares little more than the
-    /// connections. It is for tenants and for tests.
+    /// connections.
     pub fn other(&self, keyspace: &str) -> Database {
+        self.owned(keyspace, None)
+    }
+
+    /// The same for the instance of a tenant.
+    pub(crate) fn owned(&self, keyspace: &str, owner: Option<Owner>) -> Database {
+        // There can be many tenants.
+        let share = if owner.is_some() { 16 } else { 1 };
         Self::of(
             self.0.handles.clone(),
             Options {
                 keyspace: keyspace.into(),
                 most_locks: self.0.most_locks,
                 most_noted: self.0.most_noted,
-                most_sampled: self.0.most_sampled,
+                most_sampled: self.0.most_sampled / share,
                 locate: self.0.locate.clone(),
                 shared_locks: self.0.shared_locks.clone(),
                 ..Options::default()
             },
             self.0.locks.for_others(),
+            owner,
         )
     }
 
@@ -163,6 +175,7 @@ impl Database {
                 ..Options::default()
             },
             Locks::new(self.0.most_locks),
+            None,
         )
     }
 
@@ -172,7 +185,12 @@ impl Database {
 
     /// Who pays for everything that is done in this instance, if it belongs to a tenant.
     pub fn payer(&self) -> Option<&Arc<Meter>> {
-        self.0.payer.get()
+        self.0.owner.as_ref().map(|o| &o.meter)
+    }
+
+    /// The tenant to which the instance belongs.
+    pub fn owner(&self) -> Option<&Owner> {
+        self.0.owner.as_ref()
     }
 
     pub fn locks(&self) -> &Locks {

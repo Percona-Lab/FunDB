@@ -143,6 +143,7 @@ fn failure(f: &Failure) -> SqlError {
             3572,
             "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.",
         ),
+        Failure::TenantGone => at(1053, "Server shutdown in progress"),
         Failure::Interrupted => at(1317, "Query execution was interrupted"),
         Failure::Deadlock => at(1213, DEADLOCK),
         Failure::Duplicate(d) => at(1062, &duplicate_row(d)),

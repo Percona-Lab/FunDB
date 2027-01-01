@@ -3,9 +3,11 @@
 
 use crate::cluster;
 use crate::http::{Answer, text};
+use crate::tenants::Tenants;
 use fundb_mysql::session::Server;
 use fundb_mysql::stats::waited::{PARTS, SHORTEST};
 use fundb_mysql::stats::{FAILURES, GROUPS, STATES, Tally, bound, resident};
+use fundb_mysql::tenants::{Known, known};
 use fundb_store::measures::{REASONS, Sizes};
 use fundb_store::{Database, packing_counts};
 use hyper::StatusCode;
@@ -137,17 +139,25 @@ pub type Instance = (String, Arc<Server>);
 pub struct Metrics {
     /// The operator's instance.
     server: Arc<Server>,
+    tenants: Option<Arc<Tenants>>,
     version: &'static str,
     answers: Recent<()>,
+    known: Recent<Arc<Vec<Known>>>,
     cluster: Recent<Arc<serde_json::Value>>,
 }
 
 impl Metrics {
-    pub fn new(server: Arc<Server>, version: &'static str) -> Metrics {
+    pub fn new(
+        server: Arc<Server>,
+        tenants: Option<Arc<Tenants>>,
+        version: &'static str,
+    ) -> Metrics {
         Metrics {
             server,
+            tenants,
             version,
             answers: Recent::default(),
+            known: Recent::default(),
             cluster: Recent::default(),
         }
     }
@@ -169,7 +179,9 @@ impl Metrics {
     }
 
     fn instances(&self) -> Vec<Instance> {
-        vec![(label("tenant", ""), self.server.clone())]
+        let mut all = vec![(label("tenant", ""), self.server.clone())];
+        all.extend(self.tenants.iter().flat_map(|t| t.instances()));
+        all
     }
 
     async fn page(&self) -> Page {
@@ -181,6 +193,12 @@ impl Metrics {
         database(&mut p, &all);
         crate::usage::accounts(&mut p, &all);
         let db = &self.server.db;
+        if self.tenants.is_some() {
+            let read = async { known(db, None).await.ok().map(Arc::new) };
+            if let Some((all, _)) = self.known.get(read).await {
+                crate::usage::tenants(&mut p, &all);
+            }
+        }
         let asked = async { db.begin().await.ok()?.version().await.ok().map(|_| ()) };
         let answer = self.answers.get(asked).await;
         let help = "Whether FoundationDB answers.";

@@ -2,6 +2,7 @@
 
 use crate::catalog::{self, Account, AccountName, TableGrant, TenantLimits};
 use crate::database::Database;
+use crate::ddl::Ddl;
 use crate::failure::Result;
 use crate::keys::KeyRange;
 use crate::schemas::Catalog;
@@ -315,6 +316,10 @@ impl Changes {
         self.all.is_empty()
     }
 
+    pub fn names(&self) -> Vec<AccountName> {
+        self.all.keys().cloned().collect()
+    }
+
     /// An account to be changed.
     pub fn edit(&mut self, name: &AccountName) -> Option<&mut Account> {
         let a = self.all.get_mut(name)?;
@@ -368,28 +373,35 @@ impl Database {
         &self,
         mut f: impl FnMut(&Arc<Catalog>, &mut Changes) -> Result<(), E>,
     ) -> Result<Result<(), E>> {
-        crate::change!(self, d, {
-            let ks = d.keyspace().clone();
-            let all = KeyRange::below(&ks.definitions("u"));
-            d.rely_on_all(&all)?;
-            let c = d.catalog().clone();
-            let mut x = Changes {
-                all: c.accounts.0.clone(),
-                changed: BTreeSet::new(),
-            };
-            if let Err(e) = f(&c, &mut x) {
-                return Ok(Err(e));
+        crate::change!(self, d, d.change_accounts(&mut f))
+    }
+}
+
+impl Ddl<'_> {
+    /// Stores what `f` changes, or nothing if it fails.
+    pub(crate) fn change_accounts<E>(
+        &mut self,
+        f: &mut impl FnMut(&Arc<Catalog>, &mut Changes) -> Result<(), E>,
+    ) -> Result<Result<(), E>> {
+        let ks = self.keyspace().clone();
+        self.rely_on_all(&KeyRange::below(&ks.definitions("u")))?;
+        let c = self.catalog().clone();
+        let mut x = Changes {
+            all: c.accounts.0.clone(),
+            changed: BTreeSet::new(),
+        };
+        if let Err(e) = f(&c, &mut x) {
+            return Ok(Err(e));
+        }
+        for name in &x.changed {
+            let value = x.all.get(name).map(|a| catalog::encode(&**a));
+            let value = value.transpose()?;
+            self.put(&ks.account(name), value.as_deref())?;
+            if value.is_none() {
+                forget_savings(self.txn(), name);
             }
-            for name in &x.changed {
-                let value = x.all.get(name).map(|a| catalog::encode(&**a));
-                let value = value.transpose()?;
-                d.put(&ks.account(name), value.as_deref())?;
-                if value.is_none() {
-                    forget_savings(d.txn(), name);
-                }
-            }
-            Ok(Ok(()))
-        })
+        }
+        Ok(Ok(()))
     }
 }
 
