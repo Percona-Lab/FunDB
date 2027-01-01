@@ -62,3 +62,25 @@ a slow client makes the steps wait.
 ## Stopping
 
 `KILL`, a limit of time and a client that has gone are looked at once for each chunk, and end every wait.
+
+## Fairness
+
+Long queries do not slow down short ones: the work of a statement is done in short turns, and a statement that has used much processor time
+gets its next turn after those that have used little.
+
+## Ideas of others
+
+pgrust rewrites PostgreSQL in Rust. Its license is AGPL, so its code is neither copied nor read for this. What its public articles describe
+was weighed for FunDB:
+
+| Idea | Here |
+|---|---|
+| In `GROUP BY`, look into the hash table only when the key differs from that of the row before | To try. Costs one comparison, and keys of FoundationDB arrive in order |
+| Short queries before long ones | Taken, see above |
+| One limit for all memory; the statement with the most is ended when it is reached | Taken: accounts for statement, session and server |
+| Statistics on the parts of JSON documents | To try with PostgreSQL's `jsonb` |
+| Thousands of statements of drivers and applications that nobody looks at while fixing | Taken: a part of the test statements is set apart and only counted |
+| One definition of each interface that several people or agents build on | Taken. Theirs was written twice and differed in thousands of places |
+| Machine code for each query | Not now. Loops for whole chunks get most of the gain, and reading from FoundationDB takes more time than computing. Measured again after the first version |
+| Correcting estimates with what earlier runs have seen | Not by itself. It made one of their queries 10 times slower. A plan may change while it runs instead |
+| Own columnar storage, sums of floats in another order | No. The first is another product, the second changes results |
