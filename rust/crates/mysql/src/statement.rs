@@ -15,7 +15,7 @@ use crate::query::{Block, Output};
 use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
-use crate::variables::{Vars, reworded};
+use crate::variables::{COMPATIBILITY, Vars, reworded};
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
@@ -88,7 +88,14 @@ impl Shape {
     fn note(&mut self, n: NodeRef) {
         walk(n, &mut |n| match n {
             NodeRef::ParamMarkerExpr(x) => self.markers.push(x.offset),
-            NodeRef::TableName(_) => self.tables = true,
+            NodeRef::TableName(x) => {
+                self.tables = true;
+                let name = x.name.l().as_str();
+                if name.ends_with("variables") || name == "variables_info" {
+                    // It has global values.
+                    self.system.push((COMPATIBILITY.into(), true));
+                }
+            }
             NodeRef::VariableExpr(x) if x.is_system => {
                 let name = x.name.as_str().to_ascii_lowercase();
                 self.system.push((name.into(), x.is_global));
@@ -222,14 +229,17 @@ const OWN: [u32; 20] = [
 ];
 
 /// An error of the parser with the number and text that MySQL has for it.
-fn syntax(e: &parser::Error) -> fundb_engine::Error {
+fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
     match code {
         1115 => unsupported(String::from_utf8_lossy(e.message())),
         c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
         _ => {
             let text = e.full();
-            let text = String::from_utf8_lossy(&text);
+            let mut text = String::from_utf8_lossy(&text).into_owned();
+            if maria {
+                text = text.replacen("MySQL server version", "MariaDB server version", 1);
+            }
             error(
                 1064,
                 format!("You have an error in your SQL syntax; {text}"),
@@ -315,7 +325,7 @@ impl Statements {
             let own = OWN.contains(&(e.code() as u32));
             match known_statement(sql).filter(|_| !own) {
                 Some(what) => unsupported(what),
-                None => syntax(&e),
+                None => syntax(&e, vars.modes.is_maria()),
             }
         });
         let mut shape = Shape::of(tree?);

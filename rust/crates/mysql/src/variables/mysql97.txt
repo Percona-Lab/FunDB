@@ -29,7 +29,7 @@ binlog_error_action	g	enum	ABORT_SERVER	IGNORE_ERROR,ABORT_SERVER
 binlog_expire_logs_auto_purge	g	flag	1
 binlog_expire_logs_seconds	g	int	2592000	0 4294967295 1
 binlog_format	b	enum	ROW	MIXED,STATEMENT,ROW	1287 '@@@' is deprecated and will be removed in a future release.
-binlog_group_commit_sync_delay	g	int	0	0 1000000 1
+binlog_group_commit_sync_delay	gn	int	0	0 1000000 1
 binlog_group_commit_sync_no_delay_count	g	int	0	0 100000 1
 binlog_gtid_simple_recovery	gr	flag	1
 binlog_max_flush_queue_time	g	int	0	0 100000 1	1287 '@@@' is deprecated and will be removed in a future release.
@@ -154,7 +154,7 @@ innodb_api_enable_binlog	gr	flag	0
 innodb_api_enable_mdl	gr	flag	0
 innodb_api_trx_level	g	int	0	0 3 1
 innodb_autoextend_increment	g	int	64	1 1000 1
-innodb_autoinc_lock_mode	gr	int	2	0 2 1
+innodb_autoinc_lock_mode	grn	int	2	0 2 1
 innodb_buffer_pool_chunk_size	gr	int	134217728	1048576 144115188075855871 1
 innodb_buffer_pool_dump_at_shutdown	g	flag	1
 innodb_buffer_pool_dump_now	g	flag	0
@@ -165,7 +165,7 @@ innodb_buffer_pool_instances	gr	int	1	0 64 1
 innodb_buffer_pool_load_abort	g	flag	0
 innodb_buffer_pool_load_at_startup	gr	flag	1
 innodb_buffer_pool_load_now	g	flag	0
-innodb_buffer_pool_size	g	int	134217728	5242880 9223372036854775807 1
+innodb_buffer_pool_size	gn	int	134217728	5242880 9223372036854775807 1
 innodb_change_buffer_max_size	g	int	5	0 50 1
 innodb_change_buffering	g	enum	all	none,inserts,deletes,changes,purges,all
 innodb_checksum_algorithm	g	enum	crc32	crc32,strict_crc32,innodb,strict_innodb,none,strict_none
@@ -192,7 +192,7 @@ innodb_doublewrite_pages	gr	int	128	1 512 1
 innodb_extend_and_initialize	g	flag	1
 innodb_fast_shutdown	g	int	1	0 2 1
 innodb_file_per_table	g	flag	1
-innodb_fill_factor	g	int	100	10 100 1
+innodb_fill_factor	gn	int	100	10 100 1
 innodb_flush_log_at_timeout	g	int	1	0 2700 1
 innodb_flush_log_at_trx_commit	g	int	1	0 2 1
 innodb_flush_method	gr	text	O_DIRECT
@@ -241,7 +241,7 @@ innodb_native_foreign_keys	gr	flag	0
 innodb_old_blocks_pct	g	int	37	5 95 1
 innodb_old_blocks_time	g	int	1000	0 4294967295 1
 innodb_online_alter_log_max_size	g	int	134217728	65536 18446744073709551615 1
-innodb_open_files	gr	int	4000	0 2147483647 1
+innodb_open_files	grn	int	4000	0 2147483647 1
 innodb_optimize_fulltext_only	g	flag	0
 innodb_page_cleaners	gr	int	1	1 64 1
 innodb_page_size	gr	int	16384	4096 65536 1
@@ -345,7 +345,7 @@ max_binlog_stmt_cache_size	g	int	18446744073709547520	4096 18446744073709547520 
 max_connect_errors	g	int	100	1 18446744073709551615 1
 max_connections	g	int	151	1 100000 1
 max_delayed_threads	b	int	20	0 16384 1	1287 '@@@' is deprecated and will be removed in a future release.
-max_digest_length	gr	int	1024	0 1048576 1
+max_digest_length	grn	int	1024	0 1048576 1
 max_error_count	bh	int	1024	0 65535 1
 max_execution_time	bh	int	0	0 18446744073709551615 1
 max_heap_table_size	bh	int	16777216	16384 18446744073709550592 1024
@@ -371,16 +371,16 @@ myisam_use_mmap	g	flag	0
 mysqlx_bind_address	gr	text	*
 mysqlx_compression_algorithms	g	text	DEFLATE_STREAM,LZ4_MESSAGE,ZSTD_STREAM
 mysqlx_connect_timeout	g	int	30	1 1000000000 1
-mysqlx_deflate_default_compression_level	g	int	3	1 9 1
-mysqlx_deflate_max_client_compression_level	g	int	5	1 9 1
+mysqlx_deflate_default_compression_level	gn	int	3	1 9 1
+mysqlx_deflate_max_client_compression_level	gn	int	5	1 9 1
 mysqlx_document_id_unique_prefix	g	int	0	0 65535 1
 mysqlx_enable_hello_notice	g	flag	1
 mysqlx_idle_worker_thread_timeout	g	int	60	0 3600 1
 mysqlx_interactive_timeout	g	int	28800	1 2147483 1
-mysqlx_lz4_default_compression_level	g	int	2	0 16 1
-mysqlx_lz4_max_client_compression_level	g	int	8	0 16 1
+mysqlx_lz4_default_compression_level	gn	int	2	0 16 1
+mysqlx_lz4_max_client_compression_level	gn	int	8	0 16 1
 mysqlx_max_allowed_packet	g	int	67108864	512 1073741824 1
-mysqlx_max_connections	g	int	100	1 65535 1
+mysqlx_max_connections	gn	int	100	1 65535 1
 mysqlx_min_worker_threads	g	int	2	1 100 1
 mysqlx_port	gr	int	33060	1 65535 1
 mysqlx_port_open_timeout	gr	int	0	0 120 1
@@ -395,13 +395,13 @@ mysqlx_ssl_crlpath	gr	text	\N
 mysqlx_ssl_key	gr	text	\N
 mysqlx_wait_timeout	b	int	28800	1 2147483 1
 mysqlx_write_timeout	b	int	60	1 2147483 1
-mysqlx_zstd_default_compression_level	g	int	3	-131072 22 1
-mysqlx_zstd_max_client_compression_level	g	int	11	-131072 22 1
+mysqlx_zstd_default_compression_level	gn	int	3	-131072 22 1
+mysqlx_zstd_max_client_compression_level	gn	int	11	-131072 22 1
 net_buffer_length	bp	int	16384	1024 1048576 1024
 net_read_timeout	b	int	30	1 31536000 1
 net_retry_count	b	int	10	1 18446744073709551615 1
 net_write_timeout	b	int	60	1 31536000 1
-ngram_token_size	gr	int	2	1 10 1
+ngram_token_size	grn	int	2	1 10 1
 offline_mode	g	flag	0
 old_alter_table	b	flag	0
 open_files_limit	gr	int	8161	0 4294967295 1
@@ -411,9 +411,9 @@ optimizer_search_depth	bh	int	62	0 62 1
 optimizer_switch	bh	switches	index_merge=on,index_merge_union=on,index_merge_sort_union=on,index_merge_intersection=on,engine_condition_pushdown=on,index_condition_pushdown=on,mrr=on,mrr_cost_based=on,block_nested_loop=on,batched_key_access=off,materialization=on,semijoin=on,loosescan=on,firstmatch=on,duplicateweedout=on,subquery_materialization_cost_based=on,use_index_extensions=on,condition_fanout_filter=on,derived_merge=on,use_invisible_indexes=off,skip_scan=on,hash_join=on,subquery_to_derived=off,prefer_ordering_index=on,hypergraph_optimizer=off,derived_condition_pushdown=on,hash_set_operations=on	index_merge,index_merge_union,index_merge_sort_union,index_merge_intersection,engine_condition_pushdown,index_condition_pushdown,mrr,mrr_cost_based,block_nested_loop,batched_key_access,materialization,semijoin,loosescan,firstmatch,duplicateweedout,subquery_materialization_cost_based,use_index_extensions,condition_fanout_filter,derived_merge,use_invisible_indexes,skip_scan,hash_join,subquery_to_derived,prefer_ordering_index,hypergraph_optimizer,derived_condition_pushdown,hash_set_operations
 optimizer_trace	b	switches	enabled=off,one_line=off	enabled,one_line
 optimizer_trace_features	b	switches	greedy_search=on,range_optimizer=on,dynamic_range=on,repeated_subselect=on	greedy_search,range_optimizer,dynamic_range,repeated_subselect
-optimizer_trace_limit	b	int	1	0 9223372036854775807 1
+optimizer_trace_limit	bn	int	1	0 9223372036854775807 1
 optimizer_trace_max_mem_size	b	int	1048576	0 18446744073709551615 1
-optimizer_trace_offset	b	int	-1	-9223372036854775808 9223372036854775807 1
+optimizer_trace_offset	bn	int	-1	-9223372036854775808 9223372036854775807 1
 original_commit_timestamp	s	int	36028797018963968	0 36028797018963967 1
 original_server_version	s	int	999999	0 999999 1
 parser_max_mem_size	b	int	18446744073709551615	10000000 18446744073709551615 1
@@ -422,53 +422,53 @@ password_history	g	int	0	0 4294967295 1
 password_require_current	g	flag	0
 password_reuse_interval	g	int	0	0 4294967295 1
 performance_schema	gr	flag	1
-performance_schema_accounts_size	gr	int	-1	-1 1048576 1
-performance_schema_digests_size	gr	int	10000	-1 1048576 1
-performance_schema_error_size	gr	int	5814	0 1048576 1
-performance_schema_events_stages_history_long_size	gr	int	10000	-1 1048576 1
-performance_schema_events_stages_history_size	gr	int	10	-1 1024 1
-performance_schema_events_statements_history_long_size	gr	int	10000	-1 1048576 1
-performance_schema_events_statements_history_size	gr	int	10	-1 1024 1
-performance_schema_events_transactions_history_long_size	gr	int	10000	-1 1048576 1
-performance_schema_events_transactions_history_size	gr	int	10	-1 1024 1
-performance_schema_events_waits_history_long_size	gr	int	10000	-1 1048576 1
-performance_schema_events_waits_history_size	gr	int	10	-1 1024 1
-performance_schema_hosts_size	gr	int	-1	-1 1048576 1
+performance_schema_accounts_size	grn	int	-1	-1 1048576 1
+performance_schema_digests_size	grn	int	10000	-1 1048576 1
+performance_schema_error_size	grn	int	5814	0 1048576 1
+performance_schema_events_stages_history_long_size	grn	int	10000	-1 1048576 1
+performance_schema_events_stages_history_size	grn	int	10	-1 1024 1
+performance_schema_events_statements_history_long_size	grn	int	10000	-1 1048576 1
+performance_schema_events_statements_history_size	grn	int	10	-1 1024 1
+performance_schema_events_transactions_history_long_size	grn	int	10000	-1 1048576 1
+performance_schema_events_transactions_history_size	grn	int	10	-1 1024 1
+performance_schema_events_waits_history_long_size	grn	int	10000	-1 1048576 1
+performance_schema_events_waits_history_size	grn	int	10	-1 1024 1
+performance_schema_hosts_size	grn	int	-1	-1 1048576 1
 performance_schema_max_cond_classes	gr	int	150	0 1024 1
-performance_schema_max_cond_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_digest_length	gr	int	1024	0 1048576 1
+performance_schema_max_cond_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_digest_length	grn	int	1024	0 1048576 1
 performance_schema_max_digest_sample_age	g	int	60	0 1048576 1
 performance_schema_max_file_classes	gr	int	80	0 1024 1
 performance_schema_max_file_handles	gr	int	32768	0 1048576 1
-performance_schema_max_file_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_index_stat	gr	int	-1	-1 1048576 1
+performance_schema_max_file_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_index_stat	grn	int	-1	-1 1048576 1
 performance_schema_max_logger_classes	gr	int	80	0 200 1
 performance_schema_max_memory_classes	gr	int	470	0 1024 1
-performance_schema_max_metadata_locks	gr	int	-1	-1 104857600 1
+performance_schema_max_metadata_locks	grn	int	-1	-1 104857600 1
 performance_schema_max_meter_classes	gr	int	30	0 64 1
 performance_schema_max_metric_classes	gr	int	600	0 11000 1
 performance_schema_max_mutex_classes	gr	int	350	0 1024 1
-performance_schema_max_mutex_instances	gr	int	-1	-1 104857600 1
-performance_schema_max_prepared_statements_instances	gr	int	-1	-1 4194304 1
-performance_schema_max_program_instances	gr	int	-1	-1 1048576 1
+performance_schema_max_mutex_instances	grn	int	-1	-1 104857600 1
+performance_schema_max_prepared_statements_instances	grn	int	-1	-1 4194304 1
+performance_schema_max_program_instances	grn	int	-1	-1 1048576 1
 performance_schema_max_rwlock_classes	gr	int	100	0 1024 1
-performance_schema_max_rwlock_instances	gr	int	-1	-1 104857600 1
+performance_schema_max_rwlock_instances	grn	int	-1	-1 104857600 1
 performance_schema_max_socket_classes	gr	int	10	0 1024 1
-performance_schema_max_socket_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_sql_text_length	gr	int	1024	0 1048576 1
+performance_schema_max_socket_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_sql_text_length	grn	int	1024	0 1048576 1
 performance_schema_max_stage_classes	gr	int	175	0 1024 1
 performance_schema_max_statement_classes	gr	int	234	0 256 1
 performance_schema_max_statement_stack	gr	int	10	1 256 1
-performance_schema_max_table_handles	gr	int	-1	-1 1048576 1
-performance_schema_max_table_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_table_lock_stat	gr	int	-1	-1 1048576 1
+performance_schema_max_table_handles	grn	int	-1	-1 1048576 1
+performance_schema_max_table_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_table_lock_stat	grn	int	-1	-1 1048576 1
 performance_schema_max_thread_classes	gr	int	100	0 1024 1
-performance_schema_max_thread_instances	gr	int	-1	-1 1048576 1
-performance_schema_session_connect_attrs_size	gr	int	512	-1 1048576 1
-performance_schema_setup_actors_size	gr	int	-1	-1 1048576 1
-performance_schema_setup_objects_size	gr	int	-1	-1 1048576 1
+performance_schema_max_thread_instances	grn	int	-1	-1 1048576 1
+performance_schema_session_connect_attrs_size	grn	int	512	-1 1048576 1
+performance_schema_setup_actors_size	grn	int	-1	-1 1048576 1
+performance_schema_setup_objects_size	grn	int	-1	-1 1048576 1
 performance_schema_show_processlist	g	flag	0		4166 '@@@' is deprecated and will be removed in a future release. When it is removed, SHOW PROCESSLIST will always use the performance schema implementation.
-performance_schema_users_size	gr	int	-1	-1 1048576 1
+performance_schema_users_size	grn	int	-1	-1 1048576 1
 persist_only_admin_x509_subject	gr	text
 persist_sensitive_variables_in_plaintext	gr	flag	1
 persisted_globals_load	gr	flag	1
@@ -606,7 +606,7 @@ ssl_crlpath	g	text	\N	null
 ssl_fips_mode	gr	enum	OFF	OFF
 ssl_key	g	text	\N	null
 ssl_session_cache_mode	g	flag	1
-ssl_session_cache_timeout	g	int	300	0 86400 1
+ssl_session_cache_timeout	gn	int	300	0 86400 1
 statement_id	sr	int	28015	0 9223372036854775807 1
 stored_program_cache	g	int	256	16 524288 1
 stored_program_definition_cache	g	int	256	256 524288 1

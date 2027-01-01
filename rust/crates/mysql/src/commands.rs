@@ -17,6 +17,7 @@ use fundb_parser::{
     VariableAssignment,
 };
 use fundb_store::catalog::{self, Moment, Setting};
+use fundb_store::ddl::IDENTITY;
 use fundb_store::{Failure, Level, OwnedValue, Value};
 use std::sync::Arc;
 
@@ -301,6 +302,16 @@ impl Session {
         }
     }
 
+    /// SET GLOBAL, for the server itself.
+    pub async fn set_global(&mut self, name: &str, v: &str) -> Result<()> {
+        let value = Value::string(v.as_bytes());
+        let change = self.vars.checked(name, Some(&value), Scope::Global)?;
+        match self.vars.change(change)? {
+            Some(all) => self.store_settings(all).await,
+            None => Ok(()),
+        }
+    }
+
     /// Gives global variables new values, for all servers of the instance.
     async fn store_settings(&mut self, all: Vec<(&'static str, OwnedValue)>) -> Result<()> {
         let db = self.server.db.clone();
@@ -344,7 +355,10 @@ impl Session {
         let c = db.catalog().await?;
         let name = name.to_lowercase();
         let all: Vec<_> = match &name[..] {
-            "" => c.settings.keys().map(|n| (&**n, None)).collect(),
+            "" => {
+                let all = c.settings.keys().filter(|n| &***n != IDENTITY);
+                all.map(|n| (&**n, None)).collect()
+            }
             name => vec![(name, None)],
         };
         if !name.is_empty() && !c.settings.contains_key(&name[..]) {

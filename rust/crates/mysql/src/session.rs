@@ -614,6 +614,12 @@ impl Session {
         let mut wanted: Vec<(String, &HintSetVar)> = vec![];
         for h in hints {
             let name = h.var_name.as_str();
+            if self.vars.modes.is_maria() {
+                let hint = format!("SET_VAR({name}={})", h.value.as_str());
+                let text = format!("Optimizer hint syntax error near '{hint}' at line 1");
+                self.vars.note(1064, text);
+                continue;
+            }
             match self.vars.find(&name.to_lowercase()) {
                 Err(_) => {
                     let text = format!("Unresolved name '{name}' for SET_VAR hint");

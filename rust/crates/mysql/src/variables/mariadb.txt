@@ -165,7 +165,7 @@ innodb_adaptive_hash_index_cells	g	int	16381	16381 4294967295 1
 innodb_adaptive_hash_index_parts	gr	int	8	1 512 1
 innodb_alter_copy_bulk	g	flag	1
 innodb_autoextend_increment	g	int	64	1 1000 1
-innodb_autoinc_lock_mode	gr	int	2	0 2 1
+innodb_autoinc_lock_mode	grn	int	2	0 2 1
 innodb_binlog_state_interval	gr	int	2097152	32768 18446744073709551615 1
 innodb_buf_dump_status_frequency	g	int	0	0 100 1
 innodb_buffer_pool_chunk_size	gr	int	0	0 18446744073709551615 1
@@ -379,7 +379,7 @@ max_sp_recursion_depth	bh	int	0	0 255 1
 max_statement_time	bh	float	0.0	0.0 31536000.0
 max_tmp_session_space_usage	bh	int	1099511627776	0 18446744073709551615 65536
 max_tmp_total_space_usage	g	int	1099511627776	0 18446744073709551615 65536
-max_user_connections	bph	int	0	-1 2147483647 1
+max_user_connections	bphn	int	0	-1 2147483647 1
 max_write_lock_count	g	int	4294967295	1 4294967295 1
 metadata_locks_cache_size	gr	int	1024	1 1048576 1
 metadata_locks_hash_instances	gr	int	8	1 1024 1
@@ -439,47 +439,47 @@ optimizer_use_condition_selectivity	bh	int	4	1 5 1
 optimizer_where_cost	bh	float	0.032	0.0 100000.0
 path	bh	text	CURRENT_SCHEMA
 performance_schema	gr	flag	0
-performance_schema_accounts_size	gr	int	-1	-1 1048576 1
-performance_schema_digests_size	gr	int	-1	-1 1048576 1
-performance_schema_events_stages_history_long_size	gr	int	-1	-1 1048576 1
-performance_schema_events_stages_history_size	gr	int	-1	-1 1024 1
-performance_schema_events_statements_history_long_size	gr	int	-1	-1 1048576 1
-performance_schema_events_statements_history_size	gr	int	-1	-1 1024 1
-performance_schema_events_transactions_history_long_size	gr	int	-1	-1 1048576 1
-performance_schema_events_transactions_history_size	gr	int	-1	-1 1024 1
-performance_schema_events_waits_history_long_size	gr	int	-1	-1 1048576 1
-performance_schema_events_waits_history_size	gr	int	-1	-1 1024 1
-performance_schema_hosts_size	gr	int	-1	-1 1048576 1
+performance_schema_accounts_size	grn	int	-1	-1 1048576 1
+performance_schema_digests_size	grn	int	-1	-1 1048576 1
+performance_schema_events_stages_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_stages_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_statements_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_statements_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_transactions_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_transactions_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_waits_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_waits_history_size	grn	int	-1	-1 1024 1
+performance_schema_hosts_size	grn	int	-1	-1 1048576 1
 performance_schema_max_cond_classes	gr	int	90	0 256 1
-performance_schema_max_cond_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_digest_length	gr	int	1024	0 1048576 1
+performance_schema_max_cond_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_digest_length	grn	int	1024	0 1048576 1
 performance_schema_max_file_classes	gr	int	80	0 256 1
 performance_schema_max_file_handles	gr	int	32768	0 1048576 1
-performance_schema_max_file_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_index_stat	gr	int	-1	-1 1048576 1
+performance_schema_max_file_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_index_stat	grn	int	-1	-1 1048576 1
 performance_schema_max_memory_classes	gr	int	320	0 1024 1
-performance_schema_max_metadata_locks	gr	int	-1	-1 104857600 1
+performance_schema_max_metadata_locks	grn	int	-1	-1 104857600 1
 performance_schema_max_mutex_classes	gr	int	210	0 256 1
-performance_schema_max_mutex_instances	gr	int	-1	-1 104857600 1
-performance_schema_max_prepared_statements_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_program_instances	gr	int	-1	-1 1048576 1
+performance_schema_max_mutex_instances	grn	int	-1	-1 104857600 1
+performance_schema_max_prepared_statements_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_program_instances	grn	int	-1	-1 1048576 1
 performance_schema_max_rwlock_classes	gr	int	50	0 256 1
-performance_schema_max_rwlock_instances	gr	int	-1	-1 104857600 1
+performance_schema_max_rwlock_instances	grn	int	-1	-1 104857600 1
 performance_schema_max_socket_classes	gr	int	10	0 256 1
-performance_schema_max_socket_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_sql_text_length	gr	int	1024	0 1048576 1
+performance_schema_max_socket_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_sql_text_length	grn	int	1024	0 1048576 1
 performance_schema_max_stage_classes	gr	int	170	0 256 1
 performance_schema_max_statement_classes	gr	int	227	0 256 1
 performance_schema_max_statement_stack	gr	int	10	1 256 1
-performance_schema_max_table_handles	gr	int	-1	-1 1048576 1
-performance_schema_max_table_instances	gr	int	-1	-1 1048576 1
-performance_schema_max_table_lock_stat	gr	int	-1	-1 1048576 1
+performance_schema_max_table_handles	grn	int	-1	-1 1048576 1
+performance_schema_max_table_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_table_lock_stat	grn	int	-1	-1 1048576 1
 performance_schema_max_thread_classes	gr	int	50	0 256 1
-performance_schema_max_thread_instances	gr	int	-1	-1 1048576 1
-performance_schema_session_connect_attrs_size	gr	int	-1	-1 1048576 1
-performance_schema_setup_actors_size	gr	int	-1	-1 1024 1
-performance_schema_setup_objects_size	gr	int	-1	-1 1048576 1
-performance_schema_users_size	gr	int	-1	-1 1048576 1
+performance_schema_max_thread_instances	grn	int	-1	-1 1048576 1
+performance_schema_session_connect_attrs_size	grn	int	-1	-1 1048576 1
+performance_schema_setup_actors_size	grn	int	-1	-1 1024 1
+performance_schema_setup_objects_size	grn	int	-1	-1 1048576 1
+performance_schema_users_size	grn	int	-1	-1 1048576 1
 pid_file	gr	text
 plugin_dir	gr	text
 plugin_maturity	gr	enum	gamma	unknown,experimental,alpha,beta,gamma,stable
@@ -620,9 +620,9 @@ system_versioning_insert_history	bh	flag	0
 table_definition_cache	g	int	400	400 2097152 1
 table_open_cache	g	int	2000	10 1048576 1
 table_open_cache_instances	gr	int	8	1 64 1
-tcp_keepalive_interval	g	int	0	0 2147483 1
-tcp_keepalive_probes	g	int	0	0 2147483 1
-tcp_keepalive_time	g	int	0	0 2147483 1
+tcp_keepalive_interval	gn	int	0	0 2147483 1
+tcp_keepalive_probes	gn	int	0	0 2147483 1
+tcp_keepalive_time	gn	int	0	0 2147483 1
 tcp_nodelay	brh	flag	1
 thread_cache_size	g	int	256	0 16384 1
 thread_handling	gr	enum	one-thread-per-connection	one-thread-per-connection,no-threads,pool-of-threads

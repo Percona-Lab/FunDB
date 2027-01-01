@@ -93,6 +93,8 @@ for n, v in sorted(found.items()):
         flags += "p"
     if any("3637" not in str(x) and x != [] or x == [] for x in v.get("hint", {}).values()) and "3637" not in str(v.get("hint")) and "hint" in v:
         flags += "h"
+    if v.get("signed"):
+        flags += "n"
     if str(first[main]).startswith("E1230"):
         flags += "d"
     value = first[main][0] if isinstance(first[main], list) else both[0][2]

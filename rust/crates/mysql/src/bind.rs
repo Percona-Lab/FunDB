@@ -477,11 +477,10 @@ impl Binder<'_> {
                 true => self.variables.of_session(&name)?,
                 false => self.variables.system(&name, x.is_global)?,
             };
-            let mut e = Expr::constant(&v.get());
-            if v.kind == Kind::String {
-                e.t.length = e.t.length.max(1);
-            }
-            return Ok(e);
+            return Ok(Expr {
+                t: self.variables.system_type(&name, &v.get()),
+                ..Expr::constant(&v.get())
+            });
         }
         let name = name.to_lowercase();
         if let Some(v) = &x.value {

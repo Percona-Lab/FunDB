@@ -23,6 +23,7 @@ use crate::txn::{LARGEST, Txn, weigh};
 use crate::value::Value;
 use fundb_fdb as fdb;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,6 +41,9 @@ pub struct Ddl<'t> {
     /// The keys of definitions that it has written, without the prefix of the keyspace.
     changed: Vec<Vec<u8>>,
 }
+
+/// The setting that `Database::identify` makes.
+pub const IDENTITY: &str = "server_uuid";
 
 /// The schema and the name of a table.
 pub type TableName<'a> = (&'a str, &'a str);
@@ -249,6 +253,34 @@ impl Database {
                 let key = d.keyspace().setting(name);
                 let value = value.as_ref().map(catalog::encode).transpose()?;
                 d.put(&key, value.as_deref())?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives the instance what tells it from others, unless it has that already.
+    pub async fn identify(&self) -> Result<()> {
+        let (a, b) = (
+            RandomState::new().hash_one(0),
+            RandomState::new().hash_one(1),
+        );
+        let (a, b) = (a & !0xf000 | 0x4000, b >> 2 | 1 << 63);
+        let id = format!(
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            a >> 32,
+            a >> 16 & 0xffff,
+            a & 0xffff,
+            b >> 48,
+            b & 0xffff_ffff_ffff
+        );
+        crate::change!(self, d, {
+            if !d.catalog().settings.contains_key(IDENTITY) {
+                let key = d.keyspace().setting(IDENTITY);
+                let set = catalog::Setting {
+                    value: id.clone(),
+                    ..Default::default()
+                };
+                d.put(&key, Some(&catalog::encode(&set)?))?;
             }
             Ok(())
         })

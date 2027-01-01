@@ -9,6 +9,7 @@
 pub mod charset;
 mod persist;
 mod table;
+pub mod tables;
 
 pub use persist::{RESET, RESET_IF_EXISTS, reworded};
 pub use table::{Form, Reach, Table, Variable};
@@ -20,10 +21,12 @@ use crate::listing;
 use crate::modes::{Modes, wrong_value};
 use crate::query::Source;
 use crate::scope::{Binder, Variables};
+use crate::types::Type;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
 use fundb_store::catalog::{Compat, Long, Setting};
-use fundb_store::{Catalog, LockMode, OwnedValue, Value};
+use fundb_store::ddl::IDENTITY;
+use fundb_store::{Catalog, Kind, LockMode, OwnedValue, Value};
 use fundb_wire::protocol::status;
 use jiff::tz::TimeZone;
 use std::collections::{BTreeMap, HashMap};
@@ -31,6 +34,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_COLLATION: &str = "utf8mb4_0900_ai_ci";
+
+/// The characters that MySQL says a text has at most.
+const LONGEST: u32 = 21845;
 
 const LEVELS: [&str; 4] = [
     "READ-UNCOMMITTED",
@@ -47,11 +53,7 @@ fn text(s: &str) -> OwnedValue {
 }
 
 fn number(n: u64) -> OwnedValue {
-    let v = match i64::try_from(n) {
-        Ok(n) => Value::int(n),
-        Err(_) => Value::uint(n),
-    };
-    v.to_owned()
+    Value::uint(n).to_owned()
 }
 
 fn truth(b: bool) -> OwnedValue {
@@ -95,9 +97,36 @@ impl Globals {
         }
     }
 
+    /// Whether only this server has the value.
+    fn is_own(&self, v: &Variable) -> bool {
+        lock(&self.own).contains_key(v.base)
+    }
+
+    /// The stored values.
+    fn stored(&self) -> Arc<Stored> {
+        lock(&self.last).stored.clone()
+    }
+
     /// Gives a variable a value that only this server has.
     pub fn begin_with(&self, name: &'static str, v: OwnedValue) {
         lock(&self.own).insert(name, v);
+    }
+
+    /// Says how clients reach this server.
+    pub fn reached_at(&self, port: u16, address: &str, socket: &str, tls: bool) {
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let have = if tls { "YES" } else { "DISABLED" };
+        for (name, v) in [
+            ("hostname", text(host.trim())),
+            ("port", number(port as u64)),
+            ("bind_address", text(address)),
+            ("skip_networking", truth(port == 0)),
+            ("socket", text(socket)),
+            ("have_ssl", text(have)),
+            ("have_openssl", text(have)),
+        ] {
+            self.begin_with(name, v);
+        }
     }
 
     /// The mode of sessions that begin now.
@@ -115,6 +144,12 @@ impl Globals {
         match v.name {
             "fundb_long_transactions" => return truth(last.long.on),
             "fundb_long_transactions_max_history" => return number(last.long.max_history as u64),
+            "server_id" if !last.stored.contains_key("server_id") => {
+                // Unlike the small ones that people choose.
+                let id = last.stored.get(IDENTITY).and_then(|s| s.value.get(..8));
+                let id = id.and_then(|id| u64::from_str_radix(id, 16).ok());
+                return number(id.map_or(1, |id| id >> 2 | 1 << 30));
+            }
             "version" => return text(crate::version(compat)),
             "innodb_version" => {
                 let version = crate::version(compat).split('-').next();
@@ -491,8 +526,7 @@ impl Vars {
                 None => match x.form {
                     Form::Switches(list) => {
                         let now = self.system(name, global)?;
-                        let called = if maria { x.name } else { x.base };
-                        text(&x.switched_from(list, &text_of(&now.get()), v, called)?)
+                        text(&x.switched_from(list, &text_of(&now.get()), v, x.name)?)
                     }
                     _ => x.convert(v, maria, &mut self.notes)?,
                 },
@@ -750,6 +784,23 @@ impl Variables for Vars {
             return Err(error(1238, text));
         }
         Ok(self.value(v, global))
+    }
+
+    fn system_type(&self, name: &str, v: &Value) -> Type {
+        let maria = self.modes.is_maria();
+        let t = Type::of_value(v);
+        match self.find(name).map(|v| v.form) {
+            Ok(Form::Flag) => t.length(1),
+            Ok(Form::Int { .. }) => t.length(21),
+            Ok(Form::Float { .. }) => Type { scale: 6, ..t }.length(if maria { 21 } else { 23 }),
+            _ => {
+                let length = if maria { t.length.max(1) } else { LONGEST };
+                Type {
+                    not_null: false,
+                    ..Type::of(Kind::String).length(length)
+                }
+            }
+        }
     }
 
     fn of_session(&self, name: &str) -> Result<OwnedValue> {

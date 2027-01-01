@@ -7,7 +7,7 @@ use crate::error::{error, no_such_table, unknown_schema, unsupported};
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
 use crate::types::Type;
-use crate::variables::{DEFAULT_COLLATION, Vars};
+use crate::variables::{DEFAULT_COLLATION, Vars, tables};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{ShowStmt, ShowStmtType};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub const SCHEMA: &str = "information_schema";
 
 /// A value of a listing.
-enum Cell {
+pub(crate) enum Cell {
     Null,
     Text(String),
     Number(i64),
@@ -44,6 +44,12 @@ impl From<usize> for Cell {
     }
 }
 
+impl From<u64> for Cell {
+    fn from(n: u64) -> Cell {
+        Cell::Number(n.min(i64::MAX as u64) as i64)
+    }
+}
+
 impl From<u32> for Cell {
     fn from(n: u32) -> Cell {
         Cell::Number(n as i64)
@@ -59,6 +65,7 @@ impl<T: Into<Cell>> From<Option<T>> for Cell {
 macro_rules! row {
     ($($v:expr),* $(,)?) => { vec![$(Cell::from($v)),*] };
 }
+pub(crate) use row;
 
 /// Rows with their columns. The names of columns with integers end in `#`, those of times in `@`.
 pub struct Listing {
@@ -67,7 +74,7 @@ pub struct Listing {
 }
 
 impl Listing {
-    fn new(names: &str, rows: Vec<Vec<Cell>>) -> Listing {
+    pub(crate) fn new(names: &str, rows: Vec<Vec<Cell>>) -> Listing {
         let names = names.split_whitespace().map(str::to_string).collect();
         Listing { names, rows }
     }
@@ -134,8 +141,24 @@ const TABLES: [(&str, Make); 9] = [
     ("CHARACTER_SETS", charsets),
 ];
 
+/// The tables of `performance_schema`.
+const PERFORMANCE: [(&str, Make); 5] = [
+    ("global_variables", tables::global_variables),
+    ("session_variables", tables::session_variables),
+    ("variables_info", tables::info),
+    ("variables_metadata", tables::metadata),
+    ("persisted_variables", tables::persisted),
+];
+
 /// A table that is not stored, if `schema` has such tables.
 pub fn table(vars: &Vars, b: &Binder, schema: &str, name: &str) -> Result<Option<Source>> {
+    if schema.eq_ignore_ascii_case("performance_schema") {
+        let found = PERFORMANCE.iter().find(|t| t.0.eq_ignore_ascii_case(name));
+        let Some((name, make)) = found else {
+            return Err(unsupported(format!("the table {schema}.{name}")));
+        };
+        return Ok(Some(make(vars, &b.catalog)?.source(schema, name)));
+    }
     if !schema.eq_ignore_ascii_case(SCHEMA) {
         return Ok(None);
     }

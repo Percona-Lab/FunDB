@@ -40,6 +40,7 @@ class Server:
                 cur.execute(sql)
                 self.warned = cur._result.warning_count
                 self.types = cur.description
+                self.flags = cur._result.fields[0].flags if self.types else 0
                 return [[v.decode("latin1") if isinstance(v, bytes) else v if v is None or isinstance(v, int) else str(v) for v in r]
                         for r in cur.fetchall()]
         except (pymysql.err.OperationalError, pymysql.err.InterfaceError) as e:
@@ -54,6 +55,7 @@ class Server:
         rows = self.ask(f"SELECT {name}")
         if isinstance(rows, str):
             return rows
+        self.signed = self.types[0][1] == 8 and not self.flags & 32 and self.types[0][3] > 1
         return [self.types[0][1], self.types[0][3], rows[0][0]] if rows else "no row"
 
 
@@ -77,6 +79,7 @@ for i, (n, about) in enumerate(sorted(names.items())):
     s.c = connect()
     q = ".".join(f"`{p}`" for p in n.split(".")) if "." in n else n
     about["plain"] = s.value(f"@@{q}")
+    about["signed"] = not isinstance(about["plain"], str) and s.signed
     for scope in "session", "global":
         name = f"@@{scope}.{q}"
         was = about[scope] = s.value(name)

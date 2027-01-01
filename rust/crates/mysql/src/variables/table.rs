@@ -14,7 +14,7 @@
 //!
 //! `fundb.txt` has what is different in FunDB.
 
-use super::text;
+use super::{text, truth};
 use crate::describe::text_of;
 use crate::error::error;
 use crate::modes::wrong_value;
@@ -40,6 +40,8 @@ pub enum Form {
         low: i128,
         high: i128,
         step: i128,
+        /// @@x is no unsigned number.
+        signed: bool,
     },
     Float {
         low: f64,
@@ -160,7 +162,7 @@ fn variable(line: &'static str) -> Variable {
     let mut fields = line.split('\t');
     let mut next = || fields.next().unwrap_or_default();
     let (name, flags, form, default, args, note) = (next(), next(), next(), next(), next(), next());
-    let form = form_of(form, args);
+    let form = form_of(form, args, flags.contains('n'));
     let note = note.split_once(' ');
     let note = note.and_then(|(code, text)| Some((code.parse().ok()?, text)));
     let instead = note.and_then(|(_, t)| {
@@ -189,7 +191,7 @@ fn variable(line: &'static str) -> Variable {
     }
 }
 
-fn form_of(form: &str, args: &'static str) -> Form {
+fn form_of(form: &str, args: &'static str, signed: bool) -> Form {
     let mut numbers = args.split(' ');
     let mut next = || numbers.next().unwrap_or_default();
     match form {
@@ -200,6 +202,7 @@ fn form_of(form: &str, args: &'static str) -> Form {
                 low: next(0),
                 high: next(u64::MAX as i128),
                 step: next(1),
+                signed,
             }
         }
         "float" => {
@@ -220,19 +223,19 @@ fn form_of(form: &str, args: &'static str) -> Form {
     }
 }
 
-fn number(n: i128) -> OwnedValue {
+fn number(n: i128, signed: bool) -> OwnedValue {
     match i64::try_from(n) {
-        Ok(n) => Value::int(n).to_owned(),
-        Err(_) => Value::uint(n as u64).to_owned(),
+        Ok(n) if signed => Value::int(n).to_owned(),
+        _ => Value::uint(n as u64).to_owned(),
     }
 }
 
 /// The text of a value in a warning or an error.
 fn told(v: &Value) -> String {
-    if v.is_null() {
-        return "NULL".into();
+    match v.is_null() {
+        true => "NULL".into(),
+        false => text_of(v),
     }
-    text_of(v)
 }
 
 fn wrong_type(name: &str) -> Error {
@@ -255,7 +258,7 @@ impl Form {
         match self {
             _ if t == "\\N" => Value::NULL.to_owned(),
             Form::Flag => Value::int((t == "1") as i64).to_owned(),
-            Form::Int { .. } => number(t.parse().unwrap_or(0)),
+            Form::Int { signed, .. } => number(t.parse().unwrap_or(0), *signed),
             Form::Float { .. } => Value::float(t.parse().unwrap_or(0.0)).to_owned(),
             _ => text(t),
         }
@@ -281,6 +284,15 @@ impl Form {
 }
 
 impl Variable {
+    /// The smallest and the largest value, if it is a number.
+    pub fn range(&self) -> Option<(String, String)> {
+        match self.form {
+            Form::Int { low, high, .. } => Some((low.to_string(), high.to_string())),
+            Form::Float { low, high } => Some((low.to_string(), high.to_string())),
+            _ => None,
+        }
+    }
+
     /// The warning that each SET gives.
     pub fn note(&self) -> Option<Raised> {
         let (code, text) = self.note?;
@@ -297,8 +309,13 @@ impl Variable {
     /// The value that the variable gets when it is set to `v`. MySQL calls the variable `name`
     /// in errors and warnings.
     pub fn convert(&self, v: &Value, maria: bool, notes: &mut Vec<Raised>) -> Result<OwnedValue> {
-        let name = if maria { self.name } else { self.base };
-        let bad = || wrong_value(name, &told(v));
+        // That of warnings.
+        let base = if maria { self.name } else { self.base };
+        let name = self.name;
+        let bad = || match v.kind {
+            Kind::Uint if !maria => wrong_value(name, &(v.n as i64).to_string()),
+            _ => wrong_value(name, &told(v)),
+        };
         let whole = v.is_integer();
         let negative = v.kind == Kind::Int && v.as_int() < 0;
         let in_list = |list: &'static str| -> Result<&'static str> {
@@ -313,7 +330,12 @@ impl Variable {
         let fraction = !v.is_null() && !v.is_text() && !whole;
         Ok(match self.form {
             Form::Int { .. } if v.is_null() || v.is_text() => return Err(wrong_type(name)),
-            Form::Int { low, high, step } => {
+            Form::Int {
+                low,
+                high,
+                step,
+                signed,
+            } => {
                 let (mut n, mut fits) = match whole {
                     true if negative => (v.as_int() as i128, true),
                     true => (v.n as i128, true),
@@ -338,9 +360,9 @@ impl Variable {
                 }
                 fits &= n == given;
                 if !fits {
-                    notes.push(truncated(name, maria, &told(v)));
+                    notes.push(truncated(base, maria, &told(v)));
                 }
-                number(n)
+                number(n, signed)
             }
             Form::Float { .. } if v.is_null() || v.is_text() => return Err(wrong_type(name)),
             Form::Float { low, high } => {
@@ -351,17 +373,17 @@ impl Variable {
                         true => told(v),
                         false => text_of(&Value::float(given)),
                     };
-                    notes.push(truncated(name, maria, &t));
+                    notes.push(truncated(base, maria, &t));
                 }
                 Value::float(x).to_owned()
             }
             _ if fraction => return Err(wrong_type(name)),
             Form::Flag => match &text_of(v).to_ascii_uppercase()[..] {
                 _ if v.is_null() => return Err(bad()),
-                "1" if whole => number(1),
-                "0" if whole => number(0),
-                "ON" | "TRUE" => number(1),
-                "OFF" | "FALSE" => number(0),
+                "1" if whole => truth(true),
+                "0" if whole => truth(false),
+                "ON" | "TRUE" => truth(true),
+                "OFF" | "FALSE" => truth(false),
                 _ => return Err(bad()),
             },
             _ if v.is_null() => match self.form {

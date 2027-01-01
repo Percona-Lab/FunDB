@@ -2,7 +2,8 @@
 
 mod options;
 
-use fundb_mysql::session::{Limits, Server};
+use fundb_mysql::session::{Limits, Server, Session};
+use fundb_mysql::variables::COMPATIBILITY;
 use fundb_server::handler::{Administrator, Connection};
 use fundb_store::{Database, Options as StoreOptions};
 use fundb_wire::protocol::capability;
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
 struct Service {
     server: Arc<Server>,
     administrator: Arc<Administrator>,
-    config: Arc<Config>,
+    config: Mutex<Arc<Config>>,
     next: AtomicU32,
     links: Mutex<HashMap<u32, Weak<Link>>>,
 }
@@ -66,6 +67,19 @@ struct Service {
 impl Service {
     fn links(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Weak<Link>>> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the next client is told, which depends on the mode.
+    fn config(&self) -> Arc<Config> {
+        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let version = fundb_mysql::version(self.server.globals.compat());
+        if config.version != version {
+            *config = Arc::new(Config {
+                version: version.into(),
+                ..(**config).clone()
+            });
+        }
+        config.clone()
     }
 
     fn welcome(self: &Arc<Service>, link: Link) {
@@ -76,7 +90,7 @@ impl Service {
             let (server, administrator) = (service.server.clone(), service.administrator.clone());
             let connection = Connection::new(server, administrator, link.clone(), id);
             // An error here is that of a client that has gone away.
-            let _ = serve(link, service.config.clone(), id, connection).await;
+            let _ = serve(link, service.config(), id, connection).await;
             service.links().remove(&id);
         });
     }
@@ -157,16 +171,31 @@ async fn run(o: &Options) -> Result<(), Failure> {
     };
     let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
     let server = Arc::new(Server::new(db, limits));
+    let (address, port) = listen.rsplit_once(':').unwrap_or((listen, ""));
+    let (address, port) = (if address.is_empty() { "*" } else { address }, port.parse());
+    let path = socket.unwrap_or_default();
+    server
+        .globals
+        .reached_at(port.unwrap_or(0), address, path, tls.is_some());
+    server.db.identify().await.map_err(|e| format!("{e:?}"))?;
     server.refresh().await.map_err(|e| format!("{e:?}"))?;
+    let user = o.get("user").unwrap_or("root");
+    if let Some(mode) = o
+        .get("compatibility")
+        .filter(|m| *m != server.globals.compat().name())
+    {
+        let mut session = Session::new(&server, 0, user, "localhost", Arc::new(|| ()))?;
+        session.set_global(COMPATIBILITY, mode).await?;
+    }
     let service = Arc::new(Service {
         server: server.clone(),
         administrator: Arc::new(Administrator {
-            name: o.get("user").unwrap_or("root").into(),
+            name: user.into(),
             plugin,
             stored,
             digest: Mutex::default(),
         }),
-        config: Arc::new(Config {
+        config: Mutex::new(Arc::new(Config {
             version: fundb_mysql::version(server.globals.compat()).into(),
             capabilities: capability::MYSQL,
             collation: 255,
@@ -180,7 +209,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
                 read: Duration::from_secs(30),
                 write: Duration::from_secs(60),
             },
-        }),
+        })),
         next: AtomicU32::new(1),
         links: Mutex::default(),
     });
