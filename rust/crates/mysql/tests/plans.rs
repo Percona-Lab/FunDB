@@ -111,3 +111,26 @@ async fn index_hints() {
     }
     c.fails("SELECT 1 FROM t USE INDEX (nope)", 1176).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_calendar_that_is_longer_than_the_sales() {
+    let server = server("calendar").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE day (id INT PRIMARY KEY, m INT);
+         CREATE TABLE customer (id INT PRIMARY KEY, name VARCHAR(20));
+         INSERT INTO customer WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<999)
+             SELECT i, CONCAT('c', i) FROM n;
+         INSERT INTO day SELECT a.id*1000+b.id, (a.id*1000+b.id) DIV 30 FROM customer a JOIN customer b
+             WHERE a.id<20;
+         CREATE TABLE sale (id INT PRIMARY KEY, day INT, customer INT);
+         INSERT INTO sale SELECT id, 10000+id*7%600, id*3%1000 FROM day WHERE id<12000",
+    )
+    .await;
+    // 180 of 20,000 days, but almost a third of those with sales: too many for a lookup each.
+    let sql = "SELECT COUNT(*), COUNT(DISTINCT name) FROM sale JOIN day ON day=day.id
+        JOIN customer ON customer=customer.id WHERE m BETWEEN 340 AND 345";
+    let n = read(&mut c, sql).await;
+    assert!(n <= 12_000 + 20_000 + 1000, "{n}");
+    c.is(sql, &["3600|900"]).await;
+}

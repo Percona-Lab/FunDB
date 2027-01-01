@@ -114,6 +114,18 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
         if factor > 2.0 { 2.0 } else { 1.35 },
     );
     near("the others", x.between(0, Some(&quarter), None), 0.75, 1.35);
+    if partitions.is_empty() {
+        // Few rows in one place, where the sample has none or many.
+        for part in 3..13 {
+            let (from, to) = (
+                int((rows * part / 16) as i64),
+                int((rows * part / 16) as i64 + 99),
+            );
+            let (from, to) = (Bound::new(from.get(), true), Bound::new(to.get(), true));
+            let found = x.between(0, Some(&from), Some(&to));
+            near("100 rows", found * n, 100.0, factor.max(1.2));
+        }
+    }
     assert!(Arc::ptr_eq(&x, &db.known_statistics(t).unwrap()));
     assert!(!x.is_stale());
     // Once the table has changed much, others come.
