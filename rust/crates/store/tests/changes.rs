@@ -545,6 +545,10 @@ fn kill_one(dir: &str, r: &mut Random) -> bool {
     let line = String::from_utf8(line).unwrap();
     let words: Vec<&str> = line.trim_end_matches('\0').split('\0').collect();
     let killed = Command::new("kill").args(["-9", victim]).status();
+    // On a busy machine it takes a while until its port is free.
+    while std::path::Path::new(&format!("/proc/{victim}")).exists() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     std::thread::sleep(Duration::from_millis(200));
     // `setsid` has it live longer than this process.
     let started = Command::new("setsid")
