@@ -434,7 +434,9 @@ impl<'e> Optimizer<'e> {
         let here: Vec<_> = a.conditions.iter().copied().filter(fits).collect();
         let linking = here.iter().filter(|(_, e)| e.deps & with != 0);
         let (mut hashed, mut share) = (vec![], 1.0);
-        let (mut own, mut others): (Vec<&Expr>, Vec<(u32, &Expr)>) = (vec![], vec![]);
+        let mut own: Vec<&Expr> = vec![];
+        // For each of `own`, what it is equal to.
+        let mut others: Vec<Vec<&Expr>> = vec![];
         // A column that is equal to others, or to a constant, is so only once.
         let place = |e: &Expr| e.column().map(|c| (c.source, c.column));
         let constant = |e: &Expr| {
@@ -452,13 +454,15 @@ impl<'e> Optimizer<'e> {
                 share *= crate::estimate::guess(e);
                 continue;
             };
-            if place(mine).is_some() && own.iter().any(|o| place(o) == place(mine)) {
+            let known = own.iter().position(|o| place(o) == place(mine));
+            if let Some(i) = known.filter(|_| place(mine).is_some()) {
+                others[i].push(other);
                 continue;
             }
             hashed.push(*e);
             if !constant(mine) {
                 own.push(mine);
-                others.push((other.deps.trailing_zeros(), other));
+                others.push(vec![other]);
             }
         }
         let rows = a.facts.rows.max(1.0);
@@ -466,12 +470,7 @@ impl<'e> Optimizer<'e> {
         let mut found = 1.0 - (1.0 - kept).powf(rows);
         if !own.is_empty() {
             let here = self.distinct(n, &own).max(1.0);
-            let mut there = 1.0;
-            others.sort_by_key(|o| o.0);
-            for of in others.chunk_by(|a, b| a.0 == b.0) {
-                let of_one: Vec<&Expr> = of.iter().map(|o| o.1).collect();
-                there *= self.distinct(of[0].0 as usize, &of_one);
-            }
+            let there = self.different_together(others);
             share /= here.max(there);
             found = (here / f64::max(here, there)) * (1.0 - (1.0 - kept).powf(rows / here));
         }
@@ -494,6 +493,32 @@ impl<'e> Optimizer<'e> {
         });
         self.joins.borrow_mut().insert((n, with), j.clone());
         j
+    }
+
+    /// How many different values some keys have together. Each is one of several expressions that
+    /// are equal; those of the same source tell more, since their values depend on each other.
+    fn different_together(&self, mut keys: Vec<Vec<&'e Expr>>) -> f64 {
+        let mut all = 1.0;
+        while !keys.is_empty() {
+            let sources = keys.iter().flatten().map(|e| e.deps & SOURCES);
+            let count = |s: Deps| {
+                let has = |k: &&Vec<&Expr>| k.iter().any(|e| e.deps & SOURCES == s);
+                keys.iter().filter(has).count()
+            };
+            let Some(best) = sources.max_by_key(|s| (count(*s), std::cmp::Reverse(*s))) else {
+                break;
+            };
+            let mut of_one = vec![];
+            keys.retain(|k| match k.iter().find(|e| e.deps & SOURCES == best) {
+                Some(e) => {
+                    of_one.push(*e);
+                    false
+                }
+                None => true,
+            });
+            all *= self.distinct(best.trailing_zeros() as usize, &of_one);
+        }
+        all
     }
 
     /// The sides of a condition that a hash join can use: that of source `n`, and the other.
