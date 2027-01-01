@@ -56,6 +56,12 @@ pub enum Failure {
     NotATable,
     /// A definition that cannot be read.
     Definition(Arc<str>),
+    /// Somebody is at work on the table, and its definition cannot change meanwhile.
+    TableBusy,
+    /// The rows of a table were converted, and writers have to wait for its new definition.
+    Closing(Arc<Table>),
+    /// What a front end has against a change of definitions.
+    Other(Arc<dyn std::error::Error + Send + Sync>),
 }
 
 /// A row that cannot be stored because another one has the same key.
@@ -94,6 +100,7 @@ impl Failure {
                     | Failure::NoWait
                     | Failure::LockTimeout
                     | Failure::Interrupted
+                    | Failure::Closing(_)
             )
     }
 
@@ -141,6 +148,9 @@ impl fmt::Display for Failure {
                 return write!(f, "index {index} of {} refers to a missing row", t.name);
             }
             Failure::Definition(e) => return write!(f, "bad definition: {e}"),
+            Failure::Other(e) => return e.fmt(f),
+            Failure::Closing(t) => return write!(f, "the definition of {} changes", t.name),
+            Failure::TableBusy => "somebody is at work on the table",
             Failure::Stale => "a row has changed after the read version",
             Failure::LockTimeout => "lock wait timeout",
             Failure::NoWait => "the row is locked",

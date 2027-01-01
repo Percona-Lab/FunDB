@@ -153,10 +153,9 @@ async fn indexes() {
         s.ok(&format!("INSERT INTO big VALUES {}", rows.join(",")))
             .await;
     }
-    let big = db
-        .create_index(("s", "big"), |_| Ok(index("v", 1, false)))
-        .await;
-    assert!(matches!(big, Err(Failure::TableTooBig)), "{big:?}");
+    db.create_index(("s", "big"), |_| Ok(index("v", 1, false)))
+        .await
+        .unwrap();
     check(&db, "big").await;
 }
 

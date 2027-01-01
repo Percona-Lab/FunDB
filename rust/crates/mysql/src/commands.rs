@@ -14,8 +14,10 @@ use fundb_parser::{
     ExecuteStmt, Expr as Ast, IndexKeyType, PrepareStmt, SetStmt, Stmt, TableName, Text,
     VariableAssignment,
 };
+use fundb_store::ddl::Requester;
 use fundb_store::{Failure, Level, OwnedValue, Value, catalog};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Whether a text begins with these words.
 fn begins(text: &Text, words: &[&str]) -> bool {
@@ -447,7 +449,11 @@ impl Session {
             option: x.index_option.as_deref(),
         };
         let (mut own, vars) = (None, &self.vars);
-        let done = (self.server.db)
+        let session = Requester {
+            patience: Duration::from_secs(self.vars.number("lock_wait_timeout")),
+            stop: self.stop.clone(),
+        };
+        let done = (self.server.db.for_session(session))
             .create_index((&schema, &name), |t| {
                 ddl::index(vars, t, &key).map_err(|e| {
                     own = Some(e);

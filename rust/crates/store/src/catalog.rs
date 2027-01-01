@@ -1062,6 +1062,20 @@ impl Column {
         self.kind.is_text() && (self.binary || self.collation() == Collation::Binary)
     }
 
+    /// The largest value of an integer column.
+    pub fn largest(&self) -> u64 {
+        let bits = match self.kind {
+            ColumnType::TinyInt => 8,
+            ColumnType::SmallInt => 16,
+            ColumnType::MediumInt => 24,
+            ColumnType::Int => 32,
+            ColumnType::Year => return 2155,
+            ColumnType::Bit => return u64::MAX >> (64 - self.length.clamp(1, 64)),
+            _ => 64,
+        };
+        u64::MAX >> (64 - bits + !self.unsigned as u32)
+    }
+
     /// The value of an ENUM column with the number `n`.
     pub fn member(&self, n: u64) -> Value<'_> {
         let text = (n as usize)
@@ -1134,6 +1148,12 @@ impl Table {
         self.columns
             .iter()
             .position(|c| !c.hidden && equal_names(&c.name, name))
+    }
+
+    /// Whether somebody is at work on the table, so that nobody else can change it.
+    pub fn is_busy(&self) -> bool {
+        let building = |ix: &Index| ix.state == IndexState::Building;
+        self.rewrite.is_some() || self.indexes.iter().chain(&self.fulltext).any(building)
     }
 
     /// Finds an index by its name.

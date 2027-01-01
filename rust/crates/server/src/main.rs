@@ -148,6 +148,8 @@ async fn run(o: &Options) -> Result<(), Failure> {
         ..StoreOptions::default()
     });
     let db = db.await.map_err(|e| format!("{e:?}"))?;
+    let house = db.clone();
+    tokio::spawn(async move { house.keep_house().await });
     let limits = Limits {
         memory: most,
         session_memory: session_memory.unwrap_or(most / 2),

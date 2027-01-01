@@ -17,8 +17,10 @@
 
 use crate::batch::Batch;
 use crate::database::TRIES;
+use crate::ddl::Patience;
 use crate::failure::{Failure, Result};
 use crate::schemas::Catalog;
+use crate::table::Table;
 use crate::txn::{Mark, Txn};
 use fundb_fdb as fdb;
 use std::sync::Arc;
@@ -172,6 +174,19 @@ impl Txn {
         Ok(v)
     }
 
+    /// Waits for the new definition of a table whose rows were converted.
+    async fn await_definition(&self, old: &Table) -> Result<()> {
+        let mut patience = Patience::new(Some(self.settings.lock_wait), self.settings.stop.clone());
+        loop {
+            let c = self.db.catalog().await?;
+            let now = c.table(&old.schema, &old.name);
+            if now.is_none_or(|t| t.def.rewrite.as_ref().is_none_or(|r| !r.closing)) {
+                return Ok(());
+            }
+            patience.wait().await?;
+        }
+    }
+
     async fn settle<T>(&mut self, r: &mut Running, done: Result<Done<T>>) -> Result<Option<T>> {
         let mut done = done;
         // Rows that have appeared since an earlier statement have no lock that would tell it.
@@ -186,6 +201,14 @@ impl Txn {
             if let Err(e) = self.confirm().await {
                 done = Err(e);
             }
+        }
+        if let Err(Failure::Closing(t)) = &done {
+            let t = t.clone();
+            self.rollback_to(r.mark).await?;
+            self.await_definition(&t).await?;
+            self.refresh().await?;
+            (r.new, r.catalog) = (true, self.catalog().await?);
+            return Ok(None);
         }
         if matches!(done, Err(Failure::Stale)) {
             self.rollback_to(r.mark).await?;

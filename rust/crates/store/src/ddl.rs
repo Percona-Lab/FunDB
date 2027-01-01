@@ -5,26 +5,22 @@
 //! cannot commit any more.
 //!
 //! The changes of one server wait in line for each other. Those of several servers meet in
-//! FoundationDB, where they conflict only if they use the same definitions.
+//! FoundationDB, where they conflict only if they use the same definitions. A change of a table
+//! that somebody is at work on for longer, see `build` and `rewrite`, waits until that has ended.
 
-use crate::Arena;
-use crate::access::Access;
-use crate::catalog::{self, Counting, Index, IndexState, LogCopy, Moment};
+use crate::catalog::{self, Counting, Index, LogCopy, Moment};
 use crate::database::Database;
-use crate::failure::{Duplicate, Failure, Result};
+use crate::failure::{Failure, Result};
 use crate::key;
 use crate::keys::{KeyRange, Keyspace};
-use crate::row::READ_APART;
-use crate::scan::ReadOptions;
+use crate::locks::Stop;
 use crate::schemas::{Catalog, METADATA_VERSION, Schema};
 use crate::table::Table;
 use crate::tuple::Pack;
-use crate::txn::{LARGEST, Txn, weigh};
-use crate::value::Value;
-use fundb_fdb as fdb;
-use std::collections::{HashMap, HashSet};
+use crate::txn::Txn;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How many bytes of names an entry of the list of changes has at most.
 const ENTRY: usize = 50_000;
@@ -68,7 +64,7 @@ impl Ddl<'_> {
     }
 
     /// Begins again if somebody changes a definition meanwhile.
-    fn rely_on(&mut self, key: &[u8]) -> Result<()> {
+    pub fn rely_on(&mut self, key: &[u8]) -> Result<()> {
         Ok(self.t.tr.add_read_conflict_key(key)?)
     }
 
@@ -122,8 +118,18 @@ impl Ddl<'_> {
         Ok(())
     }
 
-    /// The table that has a name. The change relies on its definition.
-    fn table(&mut self, (schema, name): TableName) -> Result<Arc<Table>> {
+    /// The table that has a name. The change relies on its definition. If somebody is at work on
+    /// the table, the change begins again when that has ended.
+    pub fn table(&mut self, name: TableName) -> Result<Arc<Table>> {
+        let t = self.any_table(name)?;
+        if t.def.is_busy() {
+            return Err(Failure::TableBusy);
+        }
+        Ok(t)
+    }
+
+    /// The same for a change that is part of that work.
+    pub(crate) fn any_table(&mut self, (schema, name): TableName) -> Result<Arc<Table>> {
         let key = self.keyspace().table(schema, name);
         self.rely_on(&key)?;
         let found = self.catalog.table(schema, name);
@@ -131,7 +137,7 @@ impl Ddl<'_> {
     }
 
     /// Fails if there is no such schema, and begins again if it changes.
-    fn schema(&mut self, name: &str) -> Result<Arc<Schema>> {
+    pub fn schema(&mut self, name: &str) -> Result<Arc<Schema>> {
         let key = self.keyspace().schema(name);
         self.rely_on(&key)?;
         let found = self.catalog.schemas.get(name);
@@ -140,9 +146,22 @@ impl Ddl<'_> {
 
     /// Stores the definition of a table under its name.
     pub fn put_table(&mut self, (schema, name): TableName, def: &catalog::Table) -> Result<()> {
-        // While the table is being rewritten, this has to wait here.
         let key = self.keyspace().table(schema, name);
         self.put(&key, Some(&catalog::encode(def)?))
+    }
+
+    /// Gives new parts of a table ids under which nothing is stored.
+    pub(crate) async fn name_parts(&mut self, def: &mut catalog::Table) -> Result<()> {
+        let leaves = def.partitioning.iter_mut().flat_map(|p| p.leaves_mut());
+        let new: Vec<_> = leaves.filter(|x| x.id == 0).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let first = self.t.db.new_ids(new.len() as u64).await?;
+        for (x, id) in new.into_iter().zip(first..) {
+            x.id = id;
+        }
+        Ok(())
     }
 
     /// Gives a new table and its parts ids under which nothing is stored.
@@ -150,13 +169,8 @@ impl Ddl<'_> {
         if let Some(p) = &mut def.partitioning {
             p.anew();
         }
-        let parts = def.partitioning.as_ref().map_or(0, |p| p.leaves().count());
-        let first = self.t.db.new_ids(1 + parts as u64).await?;
-        def.id = first;
-        let leaves = def.partitioning.iter_mut().flat_map(|p| p.leaves_mut());
-        for (x, id) in leaves.zip(first + 1..) {
-            x.id = id;
-        }
+        def.id = self.t.db.new_ids(1).await?;
+        self.name_parts(def).await?;
         // All of its rows will be in the last layout.
         def.layouts.clear();
         def.lay_out()?;
@@ -183,7 +197,7 @@ impl Ddl<'_> {
     }
 
     /// Removes what is stored under an id. Snapshots that need it will have to be asked here.
-    fn clear_id(&mut self, id: i64) {
+    pub(crate) fn clear_id(&mut self, id: i64) {
         let ks = self.keyspace().clone();
         for key in [
             ks.auto_increment(id),
@@ -206,20 +220,77 @@ impl Ddl<'_> {
 }
 
 /// Runs a block as a change of definitions of a database, for which it gets a `Ddl` with the
-/// name given. It may run several times. The value is a `Result`, which the block has too.
+/// name given. It may run several times. The value is a `Result`, which the block has too. If it
+/// meets a table that somebody is at work on, it waits for the end of that, see
+/// `Database::for_session`.
 #[macro_export]
 macro_rules! change {
-    ($db:expr, $d:ident, $body:expr) => {{
-        let _turn = $db.turn().await;
-        $crate::update!($db, t, {
-            let mut made = $crate::ddl::Ddl::new(t).await?;
-            let $d = &mut made;
-            let v: $crate::failure::Result<_> = async { $body }.await;
-            let v = v?;
-            made.announce()?;
-            Ok(v)
-        })
-    }};
+    ($db:expr, $d:ident, $body:expr) => {
+        async {
+            let mut patience = $db.patience();
+            loop {
+                let done: $crate::failure::Result<_> = {
+                    let _turn = $db.turn().await;
+                    $crate::update!($db, t, {
+                        let mut made = $crate::ddl::Ddl::new(t).await?;
+                        let $d = &mut made;
+                        let v: $crate::failure::Result<_> = async { $body }.await;
+                        let v = v?;
+                        made.announce()?;
+                        Ok(v)
+                    })
+                };
+                match done {
+                    Err($crate::failure::Failure::TableBusy) => patience.wait().await?,
+                    done => break done,
+                }
+            }
+        }
+        .await
+    };
+}
+
+/// For whom definitions change.
+#[derive(Clone, Debug)]
+pub struct Requester {
+    /// How long a change waits for a table, as `lock_wait_timeout` of MySQL tells.
+    pub patience: Duration,
+    /// Ends the wait, and also work that takes long.
+    pub stop: Stop,
+}
+
+/// Waits for others.
+#[doc(hidden)]
+pub struct Patience {
+    until: Option<Instant>,
+    next: Duration,
+    stop: Stop,
+}
+
+impl Patience {
+    pub(crate) fn new(time: Option<Duration>, stop: Stop) -> Patience {
+        Patience {
+            until: time.and_then(|t| Instant::now().checked_add(t)),
+            next: Duration::from_millis(5),
+            stop,
+        }
+    }
+
+    /// Waits a little, and longer each time. It fails if there was time enough.
+    pub async fn wait(&mut self) -> Result<()> {
+        let left = self
+            .until
+            .map(|u| u.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return Err(Failure::LockTimeout);
+        }
+        let time = self.next.min(left.unwrap_or(self.next));
+        self.next = (self.next * 3 / 2).min(Duration::from_millis(50));
+        match tokio::time::timeout(time, self.stop.stopped()).await {
+            Ok(()) => Err(Failure::Interrupted),
+            Err(_) => Ok(()),
+        }
+    }
 }
 
 impl<'t> Ddl<'t> {
@@ -236,6 +307,23 @@ impl<'t> Ddl<'t> {
 }
 
 impl Database {
+    /// The same instance for the changes of a session. Without that they wait for as long as it
+    /// takes.
+    pub fn for_session(&self, r: Requester) -> Database {
+        Database(self.0.clone(), Some(Arc::new(r)))
+    }
+
+    #[doc(hidden)]
+    pub fn patience(&self) -> Patience {
+        let r = self.1.as_ref();
+        let stop = r.map(|r| r.stop.clone()).unwrap_or_default();
+        Patience::new(r.map(|r| r.patience), stop)
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.1.as_ref().is_some_and(|r| r.stop.is_stopped())
+    }
+
     /// Waits until the other changes of this server are done.
     #[doc(hidden)]
     pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -269,8 +357,9 @@ impl Database {
             // Nobody may add a table meanwhile.
             let all = KeyRange::below(&key!(d.keyspace(), "m", "t", name));
             d.t.tr.add_read_conflict_range(&all.begin, &all.end)?;
-            for t in s.tables.values() {
-                d.drop_table(t)?;
+            for table in s.tables.keys() {
+                let t = d.table((name, table))?;
+                d.drop_table(&t)?;
             }
             // Its routines and events have to go here too.
             let key = d.keyspace().schema(name);
@@ -386,139 +475,13 @@ impl Database {
             Ok(())
         })
     }
-
-    /// Changes a definition in a way that leaves the stored rows as they are.
-    pub async fn alter_table(
-        &self,
-        name: TableName<'_>,
-        mut f: impl FnMut(&mut catalog::Table) -> Result<()>,
-    ) -> Result<()> {
-        crate::change!(self, d, {
-            let mut def = (*d.table(name)?.def).clone();
-            f(&mut def)?;
-            def.lay_out()?;
-            d.put_table(name, &def)
-        })
-    }
-
-    /// Adds an index, which `build` makes for the present definition of the table. The entries
-    /// for the rows are part of the same transaction, so the table must not be large. An index
-    /// that is built while others write the table will begin here with `IndexState::Building`.
-    pub async fn create_index(
-        &self,
-        name: TableName<'_>,
-        mut build: impl FnMut(&catalog::Table) -> Result<Index>,
-    ) -> Result<()> {
-        let done: Result<()> = crate::change!(self, d, {
-            let old = d.table(name)?;
-            if old.def.view.is_some() || old.def.sequence.is_some() {
-                return Err(Failure::NotATable);
-            }
-            let mut ix = build(&old.def)?;
-            if old.def.index(&ix.name).is_some() {
-                return Err(Failure::IndexExists);
-            }
-            let mut def = (*old.def).clone();
-            ix.id = 0;
-            add_id(&mut def, &mut ix);
-            def.choose_holds(&mut ix);
-            ix.state = IndexState::Public;
-            let id = ix.id;
-            def.indexes.push(ix);
-            def.sort_indexes();
-            d.put_table(name, &def)?;
-            let t = Table::new(Arc::new(def), d.keyspace(), name.0, name.1)?;
-            d.fill_index(&old, &Arc::new(t), id).await
-        });
-        match done {
-            // It did not fit, or was too slow.
-            Err(Failure::TooLarge) => Err(Failure::TableTooBig),
-            Err(e) if e.code() == Some(fdb::Error::TOO_OLD) => Err(Failure::TableTooBig),
-            r => r,
-        }
-    }
-
-    pub async fn drop_index(&self, name: TableName<'_>, index: &str) -> Result<()> {
-        crate::change!(self, d, {
-            let old = d.table(name)?;
-            let id = match old.def.index(index) {
-                Some(ix) if ix.is_ordinary() => ix.id,
-                _ => return Err(Failure::NoIndex),
-            };
-            let mut def = (*old.def).clone();
-            def.indexes.retain(|ix| ix.id != id);
-            d.put_table(name, &def)?;
-            for p in &old.parts {
-                for (ix, _) in p
-                    .indexes
-                    .iter()
-                    .zip(&old.def.indexes)
-                    .filter(|(_, x)| x.id == id)
-                {
-                    d.clear_range(&KeyRange::below(&ix.prefix));
-                }
-            }
-            Ok(())
-        })
-    }
 }
 
 /// Gives an index an id, unless it has one.
-fn add_id(def: &mut catalog::Table, ix: &mut Index) {
+pub(crate) fn add_id(def: &mut catalog::Table, ix: &mut Index) {
     if ix.id == 0 {
         def.next_index_id = def.next_index_id.max(1);
         ix.id = def.next_index_id;
     }
     def.next_index_id = def.next_index_id.max(ix.id + 1);
-}
-
-impl Ddl<'_> {
-    /// Writes the entries of an index for all rows. Whoever changes one meanwhile conflicts.
-    async fn fill_index(&mut self, old: &Arc<Table>, t: &Arc<Table>, id: i64) -> Result<()> {
-        let Some(n) = t.def.indexes.iter().position(|ix| ix.id == id) else {
-            return Err(Failure::NoIndex);
-        };
-        let every: Vec<usize> = (0..t.def.columns.len()).collect();
-        let packing = self.catalog.packing.clone();
-        let access = Access::of_rows(old, &every, &packing);
-        let o = ReadOptions {
-            locking: true,
-            once: true,
-            ..ReadOptions::default()
-        };
-        let mut arena = Arena::new(4 * READ_APART);
-        let (mut key, mut value) = (vec![], vec![]);
-        for (part, p) in t.parts.iter().enumerate() {
-            let ix = &p.indexes[n];
-            let mut seen: HashSet<Vec<u8>> = HashSet::new();
-            let ranges = [(part, access.all(part))];
-            let mut scan = self.t.scan(&access, ranges, &o).await?;
-            while let Some(batch) = scan.next_batch(self.t).await? {
-                for i in 0..batch.len() {
-                    arena.reset();
-                    let mut row = vec![Value::NULL; every.len()];
-                    batch.read(&access, i, &arena, &mut row)?;
-                    let unique = ix
-                        .shape
-                        .encode(&p.shape, &ix.prefix, &row, &mut key, &mut value);
-                    if unique && !seen.insert(key.clone()) {
-                        let columns = t.def.indexes[n].columns.iter();
-                        return Err(Failure::Duplicate(Box::new(Duplicate {
-                            table: t.clone(),
-                            index: Some(n),
-                            values: columns.map(|&c| row[c].to_owned()).collect(),
-                        })));
-                    }
-                    // Nobody knows the index yet, so nobody can be in the way.
-                    self.t.tr.set_quietly(&key, &value);
-                    self.t.written += key.len() + value.len();
-                    self.t.weight += weigh(key.len(), value.len());
-                }
-                if self.t.weight > LARGEST {
-                    return Err(Failure::TableTooBig);
-                }
-            }
-        }
-        self.t.keep_reads()
-    }
 }
