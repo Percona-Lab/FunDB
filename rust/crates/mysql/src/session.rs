@@ -888,10 +888,12 @@ impl Session {
             return self.failed(error(1820, text));
         }
         let stop = self.stop.clone();
-        let work = self.perform(shape, s, values, literals, answer, more, tools);
-        let done = match limit {
-            Duration::ZERO => work.await,
-            limit => Box::pin(limited(work, limit, &stop)).await,
+        let done = {
+            let work = pin!(self.perform(shape, s, values, literals, answer, more, tools));
+            match limit {
+                Duration::ZERO => work.await,
+                limit => limited(work, limit, &stop).await,
+            }
         };
         for c in kept {
             self.vars.change(c)?;
@@ -1361,11 +1363,10 @@ fn hinted(t: &str) -> OwnedValue {
 
 /// Ends a statement that takes longer than it may.
 async fn limited(
-    work: impl Future<Output = Result<()>>,
+    mut work: Pin<&mut impl Future<Output = Result<()>>>,
     limit: Duration,
     stop: &Stop,
 ) -> Result<()> {
-    let mut work = pin!(work);
     tokio::select! {
         biased;
         done = &mut work => return done,

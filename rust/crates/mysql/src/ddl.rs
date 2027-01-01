@@ -1,15 +1,17 @@
 //! Definitions of databases, tables and everything in them, from statements.
 //!
 //! `design` has a definition while it is made or changed, `column` reads the definitions of
-//! columns, `stored` the expressions, which `print` writes as MySQL does. `run` carries the
-//! statements out. `rewrite` changes what the grammar does not know before it is parsed.
+//! columns, `stored` the expressions, which `print` writes as MySQL does, and `spell`
+//! whole queries, for `view`. `run` carries the statements out. `rewrite` changes what the grammar does not know before it is parsed.
 
 mod column;
 mod design;
 pub mod print;
 pub mod rewrite;
 mod run;
+mod spell;
 pub mod stored;
+pub mod view;
 
 pub use design::row_of;
 
@@ -441,8 +443,8 @@ fn is_wide(t: &Type) -> bool {
     t.is_integer() && t.width.is_none() && t.chars() > 10
 }
 
-/// The columns of a table that gets the result of a query.
-fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet) -> Result<Vec<Column>> {
+/// The columns of a table that gets the result of a query, or of a view.
+fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet, view: bool) -> Result<Vec<Column>> {
     let parts = b.query(query)?;
     let block = b.whole(parts)?;
     let mut out = vec![];
@@ -466,6 +468,8 @@ fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet) -> Result<Vec<Col
             };
             if !not_null && from.not_null {
                 c.default = None; // of an outer join
+            } else if from.auto_increment {
+                c.default = Some(crate::convert::usual(&c)?);
             }
         } else {
             let small = matches!(
@@ -481,7 +485,7 @@ fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet) -> Result<Vec<Col
             if c.kind == ColumnType::Varchar && c.length > 512 {
                 (c.kind, c.length) = (ColumnType::Text, u16::MAX as u32);
             }
-            let timed = c.kind.is_time() && b.build.modes.no_zero_date;
+            let timed = c.kind.is_time() && b.build.modes.no_zero_date && !view;
             let without = matches!(
                 c.kind,
                 ColumnType::Text | ColumnType::Json | ColumnType::Vector | ColumnType::Geometry

@@ -3,6 +3,7 @@
 //! A new table of `information_schema` is an entry in `TABLES`.
 
 use crate::accounts::show;
+use crate::ddl::view;
 use crate::describe::{
     self, CHARSET, ENGINE, KeyPart, escaped, has_collation, key_parts, type_name,
 };
@@ -141,10 +142,11 @@ pub(crate) fn tables_of<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 26] = [
+const TABLES: [(&str, Make); 27] = [
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
+    ("VIEWS", views),
     ("STATISTICS", statistics),
     ("TABLE_CONSTRAINTS", constraints),
     ("CHECK_CONSTRAINTS", checks),
@@ -471,6 +473,29 @@ fn key_usage(_: &Vars, c: &Catalog) -> Result<Listing> {
     Ok(Listing::new(names, rows))
 }
 
+fn views(_: &Vars, c: &Catalog) -> Result<Listing> {
+    let mut rows = vec![];
+    for t in tables_of(c, None) {
+        let Some(v) = &t.def.view else { continue };
+        let check = if v.check.is_empty() { "NONE" } else { &v.check };
+        rows.push(row![
+            "def",
+            &t.schema[..],
+            &t.name[..],
+            view::shown(&v.query, None),
+            check,
+            yes_no(view::can_change(v, c)),
+            &v.definer[..],
+            &v.security[..],
+            CHARSET,
+            &v.collation[..]
+        ]);
+    }
+    let names = "TABLE_CATALOG TABLE_SCHEMA TABLE_NAME VIEW_DEFINITION CHECK_OPTION \
+        IS_UPDATABLE DEFINER SECURITY_TYPE CHARACTER_SET_CLIENT COLLATION_CONNECTION";
+    Ok(Listing::new(names, rows))
+}
+
 fn engines(_: &Vars, _: &Catalog) -> Result<Listing> {
     let row = row![
         ENGINE,
@@ -563,7 +588,6 @@ pub fn show(
             }
         }
         match c.table(&schema, &name) {
-            Some(t) if t.def.view.is_some() => Err(unsupported("views")),
             Some(t) => Ok(t),
             None if c.schemas.contains_key(&schema[..]) => Err(no_such_table(&schema, &name)),
             None => Err(unknown_schema(&schema)),
@@ -696,6 +720,21 @@ pub fn show(
                 s.def.collation.0.name()
             );
             Listing::new("Database Create", vec![row![&*given, text]]).rename(1, "Create Database")
+        }
+        S::CreateView if shown()?.def.view.is_none() => {
+            let t = shown()?;
+            let text = format!("'{}.{}' is not VIEW", t.schema, t.name);
+            return Err(error(1347, text));
+        }
+        S::CreateTable | S::CreateView if let Some(v) = &shown()?.def.view => {
+            let t = shown()?;
+            let text = view::create_view(&t.schema, &t.name, v, schema);
+            let row = row![&t.name[..], text, CHARSET, &v.collation[..]];
+            Listing::new(
+                "View Create character_set_client collation_connection",
+                vec![row],
+            )
+            .rename(1, "Create View")
         }
         S::CreateTable => {
             let t = shown()?;
