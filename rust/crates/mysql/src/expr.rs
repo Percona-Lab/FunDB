@@ -1,7 +1,7 @@
 //! Expressions with their types: what the binder makes and the emitter turns into programs.
 
 use crate::error::error;
-use crate::front::{Cx, Front};
+use crate::front::{Cx, Front, first};
 use crate::modes::Modes;
 use crate::types::{Firm, Type, mixed};
 use crate::value::{self, check_number};
@@ -65,6 +65,8 @@ pub enum Node {
     /// The value of the first arm whose condition holds.
     Case(Vec<Arm>, Box<Expr>),
     Like(Box<Like>),
+    /// The number of a window function of the block.
+    Windowed(u32),
     /// The result of a subquery of the block.
     Subquery(u32),
     /// Computes a value once for the places in `body` that use it, as the first thing.
@@ -93,9 +95,34 @@ pub struct Call {
     pub args: Vec<Expr>,
     /// NULL if an argument is NULL, without calling the function.
     pub strict: bool,
+    pub turns: Turns,
     pub kernel: Kernel,
     /// What takes the place of `f`.
     pub ready: Option<Arc<dyn Ready>>,
+}
+
+/// In which order the arguments of a function are computed. It shows in errors and warnings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turns {
+    /// One after the other. A strict function computes none after one that is NULL.
+    #[default]
+    InOrder,
+    /// These ones first, and then the others, in the same way.
+    First(&'static [usize]),
+    /// All of them, also if one is NULL.
+    All,
+}
+
+impl Turns {
+    /// The numbers of `n` arguments in the order in which they are computed.
+    pub fn of(self, n: usize) -> impl Iterator<Item = usize> {
+        let first = match self {
+            Turns::First(l) => l,
+            _ => &[],
+        };
+        let early = first.iter().copied().filter(move |i| *i < n);
+        early.chain((0..n).filter(move |i| !first.contains(i)))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +202,27 @@ impl Expr {
         self.deps & !(OUTER | SESSION) == 0
     }
 
+    /// The same call with its arguments computed in another order.
+    pub fn turned(mut self, turns: Turns) -> Expr {
+        if let Node::Call(c) = &mut self.node {
+            c.turns = turns;
+        }
+        self
+    }
+
+    /// Whether nobody can tell if it was computed: it cannot fail, warn or change something, and
+    /// takes no query.
+    pub fn is_quiet(&self) -> bool {
+        let mut quiet = self.deps & SUBQUERY == 0;
+        self.walk(&mut |x| {
+            if let Node::Call(c) = &x.node {
+                let plain = [same as *const (), give as *const ()].contains(&(c.f as *const ()));
+                quiet &= plain && c.ready.is_none();
+            }
+        });
+        quiet
+    }
+
     /// Calls `f` for the expressions in this one.
     pub fn children<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
         match &self.node {
@@ -197,6 +245,7 @@ impl Expr {
             | Node::Param(_)
             | Node::Column(_)
             | Node::Aggregate(_)
+            | Node::Windowed(_)
             | Node::Held(_)
             | Node::Subquery(_) => {}
             Node::Let(l) => {
@@ -206,66 +255,61 @@ impl Expr {
         }
     }
 
-    fn children_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+    /// Calls `f` for everything in it and then for it.
+    pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        let mut each = |e: &mut Expr| deep(|| e.change(f));
         match &mut self.node {
-            Node::Call(c) => c.args.iter_mut().for_each(f),
-            Node::Compare(c) => c.sides.iter_mut().for_each(f),
-            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(f),
-            Node::Not(x) | Node::IsNull(x, _) => f(x),
+            Node::Call(c) => c.args.iter_mut().for_each(each),
+            Node::Compare(c) => c.sides.iter_mut().for_each(each),
+            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(each),
+            Node::Not(x) | Node::IsNull(x, _) => each(x),
             Node::Case(arms, other) => {
                 for a in arms {
-                    f(&mut a.when);
-                    a.then.iter_mut().for_each(&mut *f);
+                    each(&mut a.when);
+                    a.then.iter_mut().for_each(&mut each);
                 }
-                f(other);
+                each(other);
             }
             Node::Like(l) => {
-                f(&mut l.of);
-                f(&mut l.pattern);
+                each(&mut l.of);
+                each(&mut l.pattern);
             }
             Node::Let(l) => {
-                f(&mut l.value);
-                f(&mut l.body);
+                each(&mut l.value);
+                each(&mut l.body);
             }
             Node::Const(_)
             | Node::Param(_)
             | Node::Column(_)
             | Node::Aggregate(_)
+            | Node::Windowed(_)
             | Node::Held(_)
             | Node::Subquery(_) => {}
         }
-    }
-
-    /// Calls `f` for the leaves in it, which it can change.
-    pub fn change_leaves(&mut self, f: &mut dyn FnMut(&mut Expr)) {
-        let mut is_leaf = true;
-        self.children_mut(&mut |x| {
-            is_leaf = false;
-            deep(|| x.change_leaves(f));
-        });
-        if is_leaf {
-            f(self);
-        }
+        f(self);
     }
 
     /// Finds out again what it needs, after something in it was changed. `subqueries` has that for
     /// those of the block.
     pub fn renew(&mut self, subqueries: &[Deps]) {
-        let mut all = 0;
-        self.children_mut(&mut |x| {
-            deep(|| x.renew(subqueries));
-            all |= x.deps;
+        self.change(&mut |e| {
+            let mut all = 0;
+            e.children(&mut |x| all |= x.deps);
+            e.deps = match &e.node {
+                Node::Column(c) if c.source as usize <= MOST_SOURCES => 1 << c.source,
+                Node::Subquery(n) => subqueries.get(*n as usize).copied().unwrap_or(e.deps),
+                Node::Param(_)
+                | Node::Aggregate(_)
+                | Node::Windowed(_)
+                | Node::Const(_)
+                | Node::Column(_) => e.deps,
+                // What is held comes with the value of the `Let` around it.
+                Node::Held(_) => 0,
+                // A function that reads the session may be one that differs from row to row.
+                Node::Call(_) if e.deps & SESSION != 0 => all | e.deps & (SESSION | PER_ROW),
+                _ => all,
+            };
         });
-        self.deps = match &self.node {
-            Node::Column(c) if c.source as usize <= MOST_SOURCES => 1 << c.source,
-            Node::Subquery(n) => subqueries.get(*n as usize).copied().unwrap_or(self.deps),
-            Node::Param(_) | Node::Aggregate(_) | Node::Const(_) | Node::Column(_) => self.deps,
-            // What is held comes with the value of the `Let` around it.
-            Node::Held(_) => 0,
-            // A function that reads the session may be one that differs from row to row.
-            Node::Call(_) if self.deps & SESSION != 0 => all | self.deps & (SESSION | PER_ROW),
-            _ => all,
-        };
     }
 
     /// Calls `f` for it and everything in it.
@@ -323,6 +367,7 @@ impl Build {
                 f,
                 args,
                 strict: false,
+                turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: None,
             })),
@@ -379,6 +424,7 @@ impl Build {
                 f: same,
                 args,
                 strict,
+                turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: Some(Arc::new(f)),
             })),
@@ -400,6 +446,7 @@ impl Build {
                 f,
                 args,
                 strict,
+                turns: Turns::InOrder,
                 kernel,
                 ready: None,
             })),
@@ -582,6 +629,19 @@ impl Build {
         self.call(t, give, args)
     }
 
+    /// An argument that is only computed for rows where `of` is not NULL.
+    pub fn unless_null(&self, of: &Expr, e: Expr) -> Expr {
+        if of.t.not_null || e.is_quiet() {
+            return e;
+        }
+        let t = e.t.nullable();
+        let arm = Arm {
+            when: self.is_null(of.clone(), true),
+            then: Some(e),
+        };
+        self.case(vec![arm], Expr::null(), t)
+    }
+
     /// The value of the first arm whose condition holds.
     pub fn case(&self, arms: Vec<Arm>, other: Expr, t: Type) -> Expr {
         let of = |a: &Arm| a.when.deps | a.then.as_ref().map_or(0, |t| t.deps);
@@ -617,7 +677,7 @@ fn truth<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     if a[0].is_null() {
         return Ok(Value::NULL);
     }
-    if a[0].is_text() && cx.front::<Front>()?.first(a[1].as_int()) {
+    if a[0].is_text() && first(cx, a[1].as_int())? {
         check_number(cx, &a[0])?;
     }
     Ok(Value::int(value::truth(&a[0]) as i64))

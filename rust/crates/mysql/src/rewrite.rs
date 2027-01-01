@@ -7,7 +7,7 @@ use crate::expr::{Arm, Build, Column, Compare, Expr, MOST_SOURCES, Node, Origin}
 use crate::expr::{OUTER, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::grouping::{is_same, rejected};
 use crate::optimize::is_plain;
-use crate::query::{AggregateKind, Block, Outer, Output, Part, RESULT, Role};
+use crate::query::{AggregateKind, Block, Outer, Output, Part, RESULT, Recursion, Role};
 use crate::query::{Source, SourceColumn, Stands, Subquery, SubqueryKind, What};
 use crate::types::Type;
 use fundb_engine::Cmp;
@@ -46,7 +46,9 @@ impl Build {
         }
         for i in 0..b.sources.len() {
             push_down(b, i, inward);
-            if let What::Derived(parts) = &mut b.sources[i].what {
+            if let What::Derived(parts) | What::Recursive(Recursion { parts, .. }) =
+                &mut b.sources[i].what
+            {
                 for p in parts {
                     deep(|| self.rewrite_all(&mut p.block, &mut [], inward));
                 }
@@ -167,7 +169,7 @@ impl Build {
                     .filter(|o| of.is_some_and(|of| of.deps != o.deps))
                 {
                     let mut c = c.clone();
-                    c.change_leaves(&mut |e| {
+                    c.change(&mut |e| {
                         if e.column().is_some() {
                             *e = other.clone();
                         }
@@ -237,7 +239,7 @@ impl Build {
             mut block,
             kind,
             outer,
-        } = self.apart(q);
+        } = self.apart(q)?;
         if let (SubqueryKind::Exists, Some(l)) = (&kind, &block.limit) {
             let some = l.value().is_some_and(|v| v.is_integer() && v.n != 0);
             if some && block.offset.is_none() {
@@ -259,7 +261,9 @@ impl Build {
             _ => vec![],
         };
         // A subquery without any of both runs only once.
-        if on.is_empty() && tests.is_empty() || block.grouped && !on.is_empty() {
+        if on.is_empty() && tests.is_empty()
+            || (block.grouped || !block.windows.is_empty()) && !on.is_empty()
+        {
             return None;
         }
         let mut conditions = Conditions {
@@ -310,9 +314,14 @@ impl Build {
         }
         let Apart {
             mut block, outer, ..
-        } = self.apart(q);
+        } = self.apart(q)?;
         let b = &mut block;
-        if b.limit.is_some() || b.distinct || !b.group.is_empty() || !b.having.is_empty() {
+        if b.limit.is_some()
+            || !b.windows.is_empty()
+            || b.distinct
+            || !b.group.is_empty()
+            || !b.having.is_empty()
+        {
             return None;
         }
         b.order.clear();
@@ -382,7 +391,7 @@ impl Build {
         if matches!(value.node, Node::Aggregate(n) if !is_count(n)) {
             return Some(found);
         }
-        value.change_leaves(&mut |e| {
+        value.change(&mut |e| {
             if let Node::Aggregate(n) = e.node {
                 let v = if is_count(n) {
                     Value::int(0)
@@ -420,13 +429,17 @@ impl Build {
         fixed
     }
 
-    fn apart(&mut self, q: &Subquery) -> Apart {
+    /// Nothing if it cannot run anywhere else.
+    fn apart(&mut self, q: &Subquery) -> Option<Apart> {
+        if reads_recent(&q.block) {
+            return None;
+        }
         let Subquery {
             mut block, kind, ..
         } = q.clone();
         let outer = std::mem::take(&mut block.outer);
         deep(|| self.rewrite_all(&mut block, &mut [], false));
-        Apart { block, kind, outer }
+        Some(Apart { block, kind, outer })
     }
 }
 
@@ -445,7 +458,7 @@ impl Conditions {
     fn of_table(&mut self, b: &mut Block) -> Option<()> {
         self.on.append(&mut b.conditions);
         for t in &mut self.tests {
-            t.change_leaves(&mut |e| {
+            t.change(&mut |e| {
                 if let Some(c) = e.column().filter(|c| c.source == RESULT) {
                     *e = b.out[c.column as usize].e.clone();
                 }
@@ -454,7 +467,7 @@ impl Conditions {
         }
         self.on.append(&mut self.tests);
         for e in &mut self.on {
-            e.change_leaves(&mut |e| {
+            e.change(&mut |e| {
                 if let Node::Column(c) = &mut e.node {
                     c.source = self.to;
                 }
@@ -471,7 +484,7 @@ impl Conditions {
         }
         let first = b.out.len();
         for e in &mut self.on {
-            e.change_leaves(&mut |e| {
+            e.change(&mut |e| {
                 if e.column().is_none() {
                     return;
                 }
@@ -485,7 +498,7 @@ impl Conditions {
             });
         }
         for t in &mut self.tests {
-            t.change_leaves(&mut |e| {
+            t.change(&mut |e| {
                 if let Some(c) = e.column().filter(|c| c.source == RESULT) {
                     *e = column(self.to, c.column, e.t);
                 }
@@ -497,7 +510,7 @@ impl Conditions {
     /// Puts the values of the query around it in.
     fn finish(mut self, outer: &[Outer]) -> Vec<Expr> {
         for e in &mut self.on {
-            e.change_leaves(&mut |e| {
+            e.change(&mut |e| {
                 if let Some(o) = of_outer(e, outer) {
                     *e = o.e.clone();
                 }
@@ -545,6 +558,7 @@ fn output(e: Expr) -> Output {
         name: "".into(),
         loose: vec![],
         aggregates: false,
+        windowed: false,
         text: String::new(),
     }
 }
@@ -598,6 +612,15 @@ fn values(e: &Expr, list: &mut Vec<u32>) -> bool {
     all
 }
 
+/// Whether a query reads what came last of a recursive one.
+fn reads_recent(b: &Block) -> bool {
+    b.sources.iter().any(|s| match &s.what {
+        What::Recent(_) => true,
+        What::Derived(parts) => parts.iter().any(|p| deep(|| reads_recent(&p.block))),
+        _ => false,
+    })
+}
+
 /// Takes the conditions with values of the query around a subquery out of it. Nothing if it needs
 /// these values for something else.
 fn split(b: &mut Block, outer: &[Outer]) -> Option<Vec<Expr>> {
@@ -622,7 +645,9 @@ fn mentions(b: &Block, is: &dyn Fn(&Expr) -> bool) -> bool {
     b.implied.iter().for_each(|e| found |= is(e));
     found
         || b.sources.iter().any(|s| match &s.what {
-            What::Derived(parts) => parts.iter().any(|p| deep(|| mentions(&p.block, is))),
+            What::Derived(parts) | What::Recursive(Recursion { parts, .. }) => {
+                parts.iter().any(|p| deep(|| mentions(&p.block, is)))
+            }
             _ => false,
         })
         || b.subqueries
@@ -635,7 +660,8 @@ fn whole_table(b: &mut Block) -> Option<Source> {
     let [s] = &b.sources[..] else { return None };
     let simple = s.table().is_some() && s.stands.is_none() && !s.left;
     let plain = b.conditions.iter().all(is_plain) && b.out.iter().all(|o| is_plain(&o.e));
-    (simple && plain && !b.grouped && !b.distinct && !b.locking).then(|| b.sources.remove(0))
+    (simple && plain && !b.grouped && !b.distinct && !b.locking && b.windows.is_empty())
+        .then(|| b.sources.remove(0))
 }
 
 /// Makes inner joins of outer ones if a condition rejects rows that were not found.
@@ -671,7 +697,7 @@ fn missing(b: &mut Block) {
         };
         b.conditions.remove(at);
         let on = std::mem::take(&mut b.sources[i].on);
-        b.change_leaves(&mut |e| {
+        b.change(&mut |e| {
             if e.column().is_some_and(|c| c.source as usize == i) {
                 (e.node, e.deps) = (Node::Const(Value::NULL.to_owned()), 0);
             }
@@ -701,13 +727,13 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
         // Its first source takes the place of the query, and the others come last.
         let (sources, subqueries) = (b.sources.len() as u32, b.subqueries.len() as u32);
         let to = |n: u32| if n == 0 { i as u32 } else { sources + n - 1 };
-        d.change_leaves(&mut |e| {
+        d.change(&mut |e| {
             if let Node::Column(c) = &mut e.node {
                 c.source = to(c.source);
             }
         });
         d.each(&mut |e| {
-            e.change_leaves(&mut |e| {
+            e.change(&mut |e| {
                 if let Node::Subquery(n) = &mut e.node {
                     *n += subqueries;
                 }
@@ -719,13 +745,17 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
                 (e.node, e.deps, e.origin) = (of.node.clone(), of.deps, Origin::Computed);
             }
         };
-        b.change_leaves(&mut put);
+        b.change(&mut put);
         for e in more.iter_mut() {
-            e.change_leaves(&mut put);
+            e.change(&mut put);
             let deps: Vec<_> = b.subqueries.iter().map(|q| q.deps).collect();
             e.renew(&deps);
         }
-        let bare = !b.grouped && !b.distinct && b.order.is_empty() && b.sources.len() == 1;
+        let bare = !b.grouped
+            && !b.distinct
+            && b.order.is_empty()
+            && b.windows.is_empty()
+            && b.sources.len() == 1;
         if bare && !b.out.iter().any(|o| o.aggregates) {
             b.order = d.order;
         }
@@ -760,6 +790,9 @@ fn is_simple(b: &Block, i: usize) -> bool {
     };
     let simple = |o: &Output| is_plain(&o.e) && o.e.deps & SESSION == 0;
     !d.grouped
+        && d.windows.is_empty()
+        && !d.counted
+        && !reads_recent(d)
         && !d.distinct
         && !d.locking
         && !d.straight
@@ -805,11 +838,12 @@ fn moved(b: &Block, e: &Expr) -> Option<Expr> {
         return None;
     }
     let (mut e, mut fits) = (e.clone(), true);
-    e.change_leaves(&mut |e| {
+    e.change(&mut |e| {
         let Some(c) = e.column() else { return };
         let of = &b.out[c.column as usize].e;
         let same = (of.t.kind, of.t.collation, of.t.scale) == (e.t.kind, e.t.collation, e.t.scale);
-        let whole = !b.grouped || b.group.iter().any(|g| is_same(g, of));
+        let whole = (!b.grouped || b.group.iter().any(|g| is_same(g, of)))
+            && (b.windows.iter()).all(|w| w.partition.iter().any(|p| is_same(p, of)));
         fits &= same && whole && is_plain(of) && of.deps & SESSION == 0;
         (e.node, e.deps) = (of.node.clone(), of.deps);
     });

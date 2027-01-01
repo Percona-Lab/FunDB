@@ -4,7 +4,8 @@ use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Column, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
 use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
 use crate::types::Type;
-use fundb_engine::Result;
+use crate::with::With;
+use fundb_engine::{Raised, Result};
 use fundb_parser::{
     ColumnName, IndexHint, Join, JoinType, OnCondition, ResultSet, TableName, TableSource,
     WildCardField, deep,
@@ -34,15 +35,6 @@ pub struct Given {
     pub fixed: bool,
 }
 
-/// A query of WITH.
-#[derive(Clone)]
-pub struct With {
-    pub name: Box<str>,
-    pub query: Arc<fundb_parser::CommonTableExpression>,
-    /// How many of them it can see itself.
-    pub sees: usize,
-}
-
 /// Looks up names and types. It works on one statement.
 pub struct Binder<'s> {
     pub build: Build,
@@ -68,6 +60,14 @@ pub struct Binder<'s> {
     /// The queries around the present place, innermost last.
     pub scopes: Vec<Scope>,
     pub with: Vec<With>,
+    /// The next query may have SQL_CALC_FOUND_ROWS.
+    pub may_count: bool,
+    /// The statement had it.
+    pub counted: bool,
+    /// Warnings about the text of the statement.
+    pub notes: Vec<Raised>,
+    /// How many recursive queries there are.
+    pub recursions: usize,
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
@@ -88,6 +88,8 @@ pub struct Scope {
     pub aggregates: bool,
     /// In the argument of an aggregate.
     pub inside: bool,
+    /// The windows that have names.
+    pub named: crate::window::Named,
     /// The columns outside of aggregates since somebody has cleared this.
     pub loose: Vec<Loose>,
     /// Where names without a table are found. Nothing for all columns.
@@ -193,7 +195,15 @@ impl Scope {
                     ));
                 }
             }
-            if o.aggregates && self.clause == GROUP {
+            if self.clause == HAVING && o.windowed {
+                return Err(error(
+                    3594,
+                    format!(
+                        "You cannot use the alias '{name}' of an expression containing a window function in this context.'"
+                    ),
+                ));
+            }
+            if (o.aggregates || o.windowed) && self.clause == GROUP {
                 return Err(error(1056, format!("Can't group on '{name}'")));
             }
             if o.aggregates && self.inside {
@@ -619,32 +629,6 @@ impl Binder<'_> {
         }
     }
 
-    fn source_with(&mut self, i: usize, alias: &str) -> Result<Source> {
-        let w = self.with[i].clone();
-        let Some(q) = &w.query.query else {
-            return Err(unsupported("this WITH"));
-        };
-        let hidden = self.with.split_off(w.sees);
-        let closed: Vec<bool> = self
-            .scopes
-            .iter_mut()
-            .map(|s| std::mem::replace(&mut s.closed, true))
-            .collect();
-        let parts = self.query(&q.query);
-        for (s, c) in self.scopes.iter_mut().zip(closed) {
-            s.closed = c;
-        }
-        self.with.truncate(w.sees);
-        self.with.extend(hidden);
-        let names: Vec<_> = w
-            .query
-            .col_name_list
-            .iter()
-            .map(|n| n.o().as_str())
-            .collect();
-        derived(alias, self.even(parts?), &names)
-    }
-
     fn join(&mut self, j: &Join) -> Result<Operand> {
         let Some(left) = &j.left else {
             return Err(unsupported("this join"));
@@ -748,6 +732,7 @@ impl Binder<'_> {
                     e,
                     loose: vec![],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 });
             }
@@ -877,7 +862,7 @@ impl Binder<'_> {
 
     /// Gives all values of a DECIMAL column of a query in FROM the same number of digits. Keys
     /// made of them rely on it.
-    fn even(&self, mut parts: Vec<crate::query::Part>) -> Vec<crate::query::Part> {
+    pub fn even(&self, mut parts: Vec<crate::query::Part>) -> Vec<crate::query::Part> {
         for o in parts.iter_mut().flat_map(|p| &mut p.block.out) {
             if o.e.t.kind == fundb_store::Kind::Decimal {
                 let scale = o.e.t.scale;

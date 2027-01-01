@@ -6,7 +6,7 @@ use crate::error::{Error, Raised, Result};
 use crate::key::{Index, append_all};
 use crate::memory::Charge;
 use crate::pipe::Pipe;
-use crate::program::{Operand, Program, Reg, holds};
+use crate::program::{Operand, Reg, holds};
 use crate::run::{Next, Node, Run, Step};
 use fundb_store::{OwnedValue, Value};
 
@@ -27,7 +27,7 @@ pub enum Reduce {
 pub struct Apply {
     pub below: Box<dyn Node>,
     /// Only rows for which this holds need the value. The others get NULL.
-    pub when: Option<(Program, Operand)>,
+    pub when: Option<Operand>,
     /// Outer values, and the parameters through which the subquery reads them.
     pub outer: Vec<(Operand, u32)>,
     pub inner: Box<dyn Node>,
@@ -106,19 +106,12 @@ async fn reduced(run: &mut Run<'_>, inner: &dyn Node, how: &Reduce) -> Result<Ow
 }
 
 /// Selects the rows that need a value.
-fn needy(
-    run: &mut Run<'_>,
-    when: &Option<(Program, Operand)>,
-    chunk: &mut Chunk,
-) -> Result<Vec<u32>> {
-    let Some((program, test)) = when else {
-        return Ok(chunk.selection.clone());
+fn needy(run: &Run<'_>, when: &Option<Operand>, chunk: &Chunk) -> Vec<u32> {
+    let needs = |i: &&u32| match when {
+        Some(test) => holds(&test.value(&run.cx.params, chunk.row(**i))),
+        None => true,
     };
-    chunk.compute(&mut run.cx, |cx, arena, t, selection| {
-        program.run(cx, arena, t, selection)
-    })?;
-    let needs = |i: &&u32| holds(&test.value(&run.cx.params, chunk.row(**i)));
-    Ok(chunk.selection.iter().filter(needs).copied().collect())
+    chunk.selection.iter().filter(needs).copied().collect()
 }
 
 /// Has the chunk end before a row because of an error, if it is one of a row.
@@ -137,7 +130,7 @@ impl State<'_> {
         let Some(mut chunk) = self.below.next(run).await? else {
             return Ok(None);
         };
-        let rows = needy(run, &n.when, &mut chunk)?;
+        let rows = needy(run, &n.when, &chunk);
         let mut found: Vec<(u32, u32)> = Vec::with_capacity(rows.len());
         let mut key = vec![];
         for i in rows {
@@ -205,7 +198,8 @@ impl Step for State<'_> {
 /// the first row needs it.
 pub struct Member {
     pub below: Box<dyn Node>,
-    pub when: Option<(Program, Operand)>,
+    /// As in `Apply`.
+    pub when: Option<Operand>,
     /// The values on both sides have the same types.
     pub of: Vec<Operand>,
     pub inner: Box<dyn Node>,
@@ -267,7 +261,7 @@ impl Members<'_> {
         let Some(mut chunk) = self.below.next(run).await? else {
             return Ok(None);
         };
-        let rows = needy(run, &n.when, &mut chunk)?;
+        let rows = needy(run, &n.when, &chunk);
         if let Some(&first) = rows.first() {
             if self.set.is_none() {
                 match self.collect(run).await {

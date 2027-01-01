@@ -21,6 +21,9 @@ pub struct Block {
     pub grouped: bool,
     pub group: Vec<Expr>,
     pub aggregates: Vec<Aggregate>,
+    /// The functions of windows, and the windows that they name.
+    pub windowed: Vec<Windowed>,
+    pub windows: Vec<Window>,
     /// The conditions of HAVING.
     pub having: Vec<Expr>,
     pub out: Vec<Output>,
@@ -29,6 +32,8 @@ pub struct Block {
     pub order: Vec<(Expr, bool)>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
+    /// The rows without the limit are counted, for FOUND_ROWS().
+    pub counted: bool,
     pub lock: RowLock,
     /// FOR SHARE or FOR UPDATE.
     pub locking: bool,
@@ -90,6 +95,10 @@ pub enum What {
     /// The rows of one query after the other. All of them are different from each other up to the
     /// last one that says so.
     Derived(Vec<Part>),
+    /// A query that reads its own result.
+    Recursive(Recursion),
+    /// The rows that came last of the recursive query with this number.
+    Recent(usize),
     /// Rows that are known.
     Rows(Vec<Vec<OwnedValue>>),
 }
@@ -100,6 +109,14 @@ pub struct Part {
     pub block: Block,
     /// No row comes twice, in this part and those before.
     pub distinct: bool,
+}
+
+/// The parts after the `first` ones read the result of all.
+#[derive(Clone)]
+pub struct Recursion {
+    pub parts: Vec<Part>,
+    pub first: usize,
+    pub slot: usize,
 }
 
 #[derive(Clone)]
@@ -126,6 +143,59 @@ pub struct Aggregate {
     pub t: Type,
 }
 
+/// How the rows of a window are divided and sorted.
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub partition: Vec<Expr>,
+    pub order: Vec<(Expr, bool)>,
+}
+
+/// A function of a window.
+#[derive(Clone)]
+pub struct Windowed {
+    pub over: Over,
+    pub args: Vec<Expr>,
+    pub frame: Frame,
+    /// The number of the window.
+    pub window: u32,
+}
+
+/// See `fundb_engine::steps::Over`.
+#[derive(Clone)]
+pub enum Over {
+    RowNumber,
+    Rank,
+    DenseRank,
+    CumulativeShare,
+    PercentRank,
+    Tile,
+    Shifted {
+        after: bool,
+    },
+    First,
+    Last,
+    Nth,
+    /// The arguments are those of the function.
+    Aggregate(Aggregate),
+}
+
+#[derive(Clone)]
+pub struct Frame {
+    pub first: Bound,
+    pub last: Bound,
+}
+
+/// See `fundb_engine::steps::Bound`.
+#[derive(Clone)]
+pub enum Bound {
+    Unbounded,
+    /// This many rows before or after the present one.
+    Rows(Expr, bool),
+    Peers,
+    /// The value that the order is by, and its limit.
+    Value(Expr, Expr),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AggregateKind {
     Count,
@@ -142,6 +212,8 @@ pub struct Output {
     pub loose: Vec<Loose>,
     /// There are aggregates in it.
     pub aggregates: bool,
+    /// There are window functions in it.
+    pub windowed: bool,
     /// What other clauses can name it by: its text without regard to how columns are written.
     pub text: String,
 }
@@ -190,6 +262,15 @@ pub enum SubqueryKind {
 
 /// The number of the source that stands for the result of a query itself.
 pub const RESULT: u32 = u32::MAX;
+
+impl From<Block> for Part {
+    fn from(block: Block) -> Part {
+        Part {
+            block,
+            distinct: false,
+        }
+    }
+}
 
 impl Source {
     pub fn new(alias: &str, schema: &str, what: What, columns: Vec<SourceColumn>) -> Source {
@@ -252,6 +333,7 @@ impl Block {
         self.having.iter().for_each(&mut *f);
         self.out.iter().for_each(|o| f(&o.e));
         self.order.iter().for_each(|o| f(&o.0));
+        self.in_windows(0, f);
     }
 
     /// Calls `f` for all expressions of the block, which it can change. Those in its subqueries
@@ -276,20 +358,37 @@ impl Block {
         self.having.iter_mut().for_each(&mut *f);
         self.out.iter_mut().for_each(|o| f(&mut o.e));
         self.order.iter_mut().for_each(|o| f(&mut o.0));
+        for w in &mut self.windows {
+            w.partition.iter_mut().for_each(&mut *f);
+            w.order.iter_mut().for_each(|o| f(&mut o.0));
+        }
+        for w in &mut self.windowed {
+            w.args.iter_mut().for_each(&mut *f);
+            for b in [&mut w.frame.first, &mut w.frame.last] {
+                match b {
+                    Bound::Value(value, limit) => {
+                        f(value);
+                        f(limit);
+                    }
+                    Bound::Rows(by, _) => f(by),
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Changes leaves in all its expressions.
-    pub fn change_leaves(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+    pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for q in &mut self.subqueries {
             q.each(&mut |e| {
-                e.change_leaves(f);
+                e.change(f);
                 e.renew(&[]);
             });
             q.renew();
         }
         let deps: Vec<Deps> = self.subqueries.iter().map(|q| q.deps).collect();
         self.each_own(&mut |e| {
-            e.change_leaves(f);
+            e.change(f);
             e.renew(&deps);
         });
     }

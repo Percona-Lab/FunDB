@@ -12,9 +12,11 @@ mod join;
 mod limit;
 mod lookup;
 mod project;
+mod recursive;
 mod scan;
 mod sort;
 mod values;
+mod window;
 
 pub use aggregates::{Count, Extreme, Sum};
 pub use append::Append;
@@ -25,12 +27,15 @@ pub use group::{Aggregate, Group, Output, Totals};
 pub use hash::HashJoin;
 pub use insert::{Clash, Insert, OnDuplicate};
 pub use join::JoinKind;
-pub use limit::Limit;
+pub use limit::{Limit, Tally};
 pub use lookup::LookupJoin;
 pub use project::{Project, Through};
+pub(crate) use recursive::Log;
+pub use recursive::{Recent, Recursive};
 pub use scan::{Place, Scan, Seek};
 pub use sort::{Sort, SortKey};
 pub use values::Values;
+pub use window::{Bound, Frame, Over, Window};
 
 use crate::chunk::Chunk;
 use crate::error::Result;

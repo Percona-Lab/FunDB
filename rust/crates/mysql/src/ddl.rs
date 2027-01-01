@@ -155,6 +155,10 @@ fn constant(vars: &Vars, e: &Ast) -> Result<Option<OwnedValue>> {
         assigns: false,
         scopes: vec![Scope::default()],
         with: vec![],
+        may_count: false,
+        counted: false,
+        notes: vec![],
+        recursions: 0,
         new_row: None,
         old_values: 0,
     };
