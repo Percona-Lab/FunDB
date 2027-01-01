@@ -19,7 +19,7 @@ Each release has the same parts, and leaves out those with nothing to say:
 An AI agent that is connected to FunDB reads the notes up to the version of its server with the tool `documentation`, page `releases`, section `27.1.1`. Those of later releases are in
 [this file on GitHub](https://github.com/Percona-Lab/FunDB/blob/main/docs/releases.md).
 
-## 27.1.1 (not released yet)
+## 27.1.1 (2027-01-01)
 
 The first release with a number. FunDB is experimental and not for production.
 
