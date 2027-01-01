@@ -811,6 +811,11 @@ async fn queries_in_changes() {
     c.run("UPDATE t SET a = 1, b = (SELECT SUM(n) FROM s WHERE k <= a) WHERE id = 1")
         .await;
     c.is("SELECT * FROM t", &["1|1|10", "2|20|21"]).await;
+    c.fails(
+        "UPDATE t SET b = (SELECT CAST('2026-01-01' AS DATE) FROM s LIMIT 1)",
+        1265,
+    )
+    .await;
     c.fails("INSERT INTO t VALUES (3, (SELECT MAX(a) FROM t), 1)", 1093)
         .await;
     c.fails("INSERT INTO t VALUES (3, 1, 1) AS n(x, y)", 1353)
@@ -840,7 +845,7 @@ async fn sets_of_rows() {
         .await;
     c.run("INSERT INTO b VALUES ('y', 3), (NULL, 2), ('z', 9)")
         .await;
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 7] = [
         ("TABLE a EXCEPT TABLE b", &["x|1"]),
         (
             "TABLE a EXCEPT ALL TABLE b ORDER BY n",
@@ -853,6 +858,11 @@ async fn sets_of_rows() {
         ),
         // INTERSECT comes before UNION.
         ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", &["1"]),
+        ("SELECT 1 EXCEPT SELECT 1 INTERSECT SELECT 1", &[]),
+        (
+            "VALUES ROW(1), ROW(1) EXCEPT ALL VALUES ROW(1) INTERSECT ALL VALUES ROW(1)",
+            &["1"],
+        ),
     ];
     for (sql, rows) in cases {
         c.is(sql, rows).await;

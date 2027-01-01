@@ -55,7 +55,8 @@ pub struct Numbers {
     pub portions: Vec<(u64, u64)>,
     /// The next portion that this run uses.
     pub next: usize,
-    /// The number of the last row, whether it was given or not.
+    /// The number of the last row, whether it was given or not, and whether the row was stored
+    /// or left out.
     pub last: Option<u64>,
     /// The first of them that a stored row got.
     pub used: Option<u64>,
