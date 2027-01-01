@@ -5,6 +5,7 @@ use fundb_mysql::answer::Answer;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{self, Server, Session};
 use fundb_mysql::stats::Counter;
+use fundb_mysql::variables::SECURE;
 use fundb_store::catalog::{self as store, AccountName};
 use fundb_store::{OwnedValue, Value};
 use fundb_wire::protocol::{capability, typ};
@@ -14,6 +15,7 @@ use fundb_wire::{
 };
 use std::borrow::Cow;
 use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 /// A connection.
@@ -36,11 +38,14 @@ fn told(e: fundb_engine::Error) -> Error {
 /// Parameters as the session wants them.
 fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
     out.clear();
-    for (v, t) in params.values.iter().zip(params.types) {
-        let blob = matches!(
-            t.typ,
-            typ::TINY_BLOB | typ::MEDIUM_BLOB | typ::LONG_BLOB | typ::BLOB
-        );
+    for (i, v) in params.values.iter().enumerate() {
+        // A client whose values are all NULL may send no types.
+        let blob = params.types.get(i).is_some_and(|t| {
+            matches!(
+                t.typ,
+                typ::TINY_BLOB | typ::MEDIUM_BLOB | typ::LONG_BLOB | typ::BLOB
+            )
+        });
         out.push(match v.kind {
             fundb_store::Kind::String if blob => Value::bytes(v.s).to_owned(),
             _ => v.to_owned(),
@@ -73,9 +78,13 @@ impl Connection {
     }
 }
 
-/// Runs something for a client, and stops it if the client goes away.
-async fn while_there<T>(link: &Link, stop: &fundb_store::Stop, work: impl Future<Output = T>) -> T {
-    let mut work = std::pin::pin!(work);
+/// Runs something for a client, and stops it if the client goes away. It is pinned by the caller,
+/// as a future that is given away takes its place twice.
+async fn while_there<T>(
+    link: &Link,
+    stop: &fundb_store::Stop,
+    mut work: Pin<&mut impl Future<Output = T>>,
+) -> T {
     tokio::select! {
         biased;
         done = &mut work => return done,
@@ -96,7 +105,7 @@ impl Handler for Connection {
     }
 
     async fn account(&mut self, login: &Login<'_>) -> Result<Account, Error> {
-        if !login.is_secure() && self.server.globals.is_on("require_secure_transport") {
+        if !login.is_secure() && self.server.globals.is_on(SECURE) {
             let text = "Connections using insecure transport are prohibited while \
                 --require_secure_transport=ON.";
             return Err(self.refused(3159, text).into());
@@ -191,8 +200,14 @@ impl Handler for Connection {
         let link = self.link.clone();
         let session = self.session()?;
         let stop = session.stop.clone();
-        let work = session.query(query.text, several, Answer::Client(reply));
-        while_there(&link, &stop, work).await.map_err(told)
+        let answer = Answer::Client(reply);
+        while_there(
+            &link,
+            &stop,
+            pin!(session.query(query.text, several, answer)),
+        )
+        .await
+        .map_err(told)
     }
 
     async fn prepare(&mut self, text: &[u8]) -> Result<Prepared<session::Prepared>, Error> {
@@ -218,8 +233,13 @@ impl Handler for Connection {
         let link = self.link.clone();
         let session = self.session()?;
         let stop = session.stop.clone();
-        let work = session.execute(statement, &mut values, Answer::Client(reply));
-        let done = while_there(&link, &stop, work).await;
+        let answer = Answer::Client(reply);
+        let done = while_there(
+            &link,
+            &stop,
+            pin!(session.execute(statement, &mut values, answer)),
+        )
+        .await;
         values.clear();
         self.values = values;
         done.map_err(told)

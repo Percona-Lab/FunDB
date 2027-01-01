@@ -3,12 +3,13 @@
 use super::clock::{beyond, global, local, of_today, scale_of, seconds};
 use super::encode::integer;
 use super::{Entry, Returns, entry, special};
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Node};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::Type;
 use crate::value::{date_digits, in_warning, trim};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
+use jiff::tz::TimeZone;
 use std::io::Write;
 
 const INT: Returns = Returns::Maybe(Type::of(Kind::Int));
@@ -117,7 +118,10 @@ pub const TABLE: &[Entry] = &[
         Ok(b.call(t, |cx, arena, a| week_or_year(cx, arena, a, true), args))
     }),
     entry("date", 1, 1, DATE, |cx, _, a| {
-        Ok(dated(cx, &a[0], true)?.map_or(Value::NULL, |v| datetime::to_date(&v)))
+        let d = dated(cx, &a[0], true)?;
+        let m = &cx.front::<Front>()?.modes;
+        let d = d.filter(|d| !(a[0].is_time() && m.refuse(d)));
+        Ok(d.map_or(Value::NULL, |v| datetime::to_date(&v)))
     }),
     entry("last_day", 1, 1, DATE, |cx, _, a| {
         let Some(v) = as_time(cx, &a[0], Called::Date)? else {
@@ -557,7 +561,13 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
         Type::of(Kind::Int)
     };
     let mut args = args;
+    // A TIMESTAMP column has the moment itself, which its time in the session may not tell.
+    let mut utc = false;
+    if let Node::Column(c) = &mut args[0].node {
+        utc = std::mem::take(&mut c.local);
+    }
     args.push(Expr::info(scale as i64));
+    args.push(Expr::info(utc as i64));
     let t = if args[0].t.not_null { t.always() } else { t };
     Ok(b.session(
         t,
@@ -567,7 +577,10 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
             }
             let scale = a[1].n as u8;
             let v = real_time(cx, &a[0], Called::Datetime)?;
-            let zone = &cx.front::<Front>()?.zone;
+            let zone = match a[2].n {
+                0 => &cx.front::<Front>()?.zone,
+                _ => &TimeZone::UTC,
+            };
             let us = v
                 .map(|v| global(zone, datetime::to_micros(&v)))
                 .filter(|us| (0..=LAST_UNIX_TIME).contains(&us.div_euclid(SECOND)))

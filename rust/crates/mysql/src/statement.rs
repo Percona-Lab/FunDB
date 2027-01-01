@@ -24,12 +24,13 @@ use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
     self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
-    ShowStmt, Stmt, deep,
+    ShowStmt, Stmt, TableOptimizerHint, deep,
 };
 use fundb_store::accounts::privilege;
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -97,6 +98,12 @@ impl Shape {
         }
     }
 
+    fn hint(&mut self, h: &TableOptimizerHint) {
+        if let HintData::SetVar(v) = &h.hint_data {
+            self.hints.push((**v).clone());
+        }
+    }
+
     /// Notes what matters about a part of the tree.
     fn note(&mut self, n: NodeRef) {
         walk(n, &mut |n| match n {
@@ -113,11 +120,11 @@ impl Shape {
                 let name = x.name.as_str().to_ascii_lowercase();
                 self.system.push((name.into(), x.is_global));
             }
-            NodeRef::TableOptimizerHint(x) => {
-                if let HintData::SetVar(v) = &x.hint_data {
-                    self.hints.push((**v).clone());
-                }
-            }
+            NodeRef::TableOptimizerHint(x) => self.hint(x),
+            // The hints of a change are no children of it.
+            NodeRef::InsertStmt(x) => x.table_hints.iter().for_each(|h| self.hint(h)),
+            NodeRef::UpdateStmt(x) => x.table_hints.iter().for_each(|h| self.hint(h)),
+            NodeRef::DeleteStmt(x) => x.table_hints.iter().for_each(|h| self.hint(h)),
             NodeRef::SelectStmt(x) => {
                 let how = x.lock_info.as_ref().map(|l| l.lock_type);
                 match how.unwrap_or_default() {
@@ -281,6 +288,22 @@ const OWN: [u32; 20] = [
     1504, 1653, 1657, 1818,
 ];
 
+/// MySQL's words for what the parser writes as `line 1 column 2 near "text" `.
+fn near(text: &str) -> Option<String> {
+    let (line, rest) = text.strip_prefix("line ")?.split_once(" column ")?;
+    let (_, rest) = rest.split_once(" near \"")?;
+    let rest = match rest.strip_suffix("\" ") {
+        Some(rest) => rest,
+        None => rest.rsplit_once("\" (total length ")?.0,
+    };
+    let rest = &rest[..rest.floor_char_boundary(80)];
+    let rest = rest.replace(|c| c > '\u{ffff}', "?");
+    Some(format!(
+        "check the manual that corresponds to your MySQL server version for the right syntax to \
+         use near '{rest}' at line {line}"
+    ))
+}
+
 /// An error of the parser with the number and text that MySQL has for it.
 pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
@@ -289,7 +312,8 @@ pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
         c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
         _ => {
             let text = e.full();
-            let mut text = String::from_utf8_lossy(&text).into_owned();
+            let text = String::from_utf8_lossy(&text);
+            let mut text = near(&text).unwrap_or_else(|| text.into_owned());
             if maria {
                 text = text.replacen("MySQL server version", "MariaDB server version", 1);
             }
@@ -533,7 +557,8 @@ impl Statements {
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
         key.extend_from_slice(&vars.access.rights().id.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);
-        key.push(serializable as u8 | (given.literals as u8) << 1);
+        let zoned = vars.zone != TimeZone::UTC;
+        key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
         for v in given.values {
             let v = v.get();
             key.extend_from_slice(&[v.kind as u8, v.scale]);
@@ -587,7 +612,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         .collect();
     drop(users);
     Binder {
-        build: Build::new(vars.modes.clone(), vars.text),
+        build: Build::new(vars.modes.clone(), vars.text, vars.zone != TimeZone::UTC),
         catalog: catalog.clone(),
         schema: schema.cloned(),
         variables: vars,

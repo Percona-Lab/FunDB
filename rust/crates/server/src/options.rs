@@ -34,7 +34,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
         "how new accounts log in: caching_sha2_password or mysql_native_password (default: as in \
          MySQL or MariaDB, whatever the compatibility mode says)",
     ),
-    ("tls-cert", true, "PEM certificate; enables TLS"),
+    (
+        "tls-cert",
+        true,
+        "PEM certificate for TLS; none for no TLS (default: one that the server makes itself at each \
+         start and that clients cannot verify)",
+    ),
     ("tls-key", true, "PEM key of the certificate"),
     (
         "fdb-client-threads",
@@ -63,7 +68,8 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     (
         "require-secure-transport",
         false,
-        "only TLS and the socket are allowed; the same as SET GLOBAL require_secure_transport = ON",
+        "refuse clients that use neither TLS nor the socket; the same as SET GLOBAL \
+         require_secure_transport = ON",
     ),
     ("debug-listen", true, ""),
     (
