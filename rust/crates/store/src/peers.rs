@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Nothing here has to be reliable, see `locks.rs`. If a server cannot be reached, transactions go
-//! on without its locks. If two servers disagree about the list, a lock can be had twice. Some
+//! on without its locks, and the next ones get them from the server that would have them if the
+//! first one was not there. If two servers disagree about the list, a lock can be had twice. Some
 //! transactions fail then that could have waited.
 //!
 //! A server finds most deadlocks by itself, in its own locks. For others, whoever waits follows
@@ -29,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -42,8 +43,6 @@ const RENEWAL: Duration = Duration::from_secs(1);
 const LEASE: i64 = 10_000_000;
 /// The longest time to connect, and for answers that need no waiting.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
-/// How long a server that could not be reached is left alone.
-const PAUSE: Duration = Duration::from_secs(1);
 /// The time between two searches for a deadlock.
 const LOOKS: Duration = Duration::from_secs(1);
 /// How many transactions one of them looks at.
@@ -78,8 +77,10 @@ struct Way {
     address: String,
     token: Token,
     conn: Mutex<Option<Arc<Conn>>>,
-    /// Held by whoever connects, with the time before which nobody is to try again.
-    line: tokio::sync::Mutex<Option<Instant>>,
+    /// Held by whoever connects.
+    line: tokio::sync::Mutex<()>,
+    /// It could not be reached. This is tried again from time to time.
+    down: AtomicBool,
 }
 
 impl Way {
@@ -91,16 +92,20 @@ impl Way {
         if let Some(c) = self.open() {
             return Some(c);
         }
-        let mut pause = self.line.lock().await;
+        let _line = self.line.lock().await;
         if let Some(c) = self.open() {
             return Some(c);
         }
-        if pause.is_some_and(|t| Instant::now() < t) {
+        if self.down.load(Relaxed) {
             return None;
         }
+        self.try_to_connect(own).await
+    }
+
+    async fn try_to_connect(&self, own: u64) -> Option<Arc<Conn>> {
         let way = Conn::connect(&self.address, &self.token, own);
         let conn = timeout(PATIENCE, way).await.ok().and_then(|c| c.ok());
-        *pause = conn.is_none().then(|| Instant::now() + PAUSE);
+        self.down.store(conn.is_none(), Relaxed);
         locked(&self.conn).clone_from(&conn);
         conn
     }
@@ -190,6 +195,15 @@ async fn keep(peers: &Weak<Peers>) {
         let Some(p) = peers.upgrade() else { return };
         // If that fails for long, others take the server for gone, and nothing else happens.
         let _ = p.renew().await;
+        tokio::spawn(async move {
+            let members = p.members();
+            let ways = members.iter().filter_map(|m| m.way.as_ref());
+            for way in ways.filter(|w| w.down.load(Relaxed)) {
+                if let Ok(_line) = way.line.try_lock() {
+                    way.try_to_connect(p.id).await;
+                }
+            }
+        });
     }
 }
 
@@ -305,7 +319,9 @@ impl Peers {
         }];
         for (id, (token, address)) in found {
             let old = members.iter().find(|m| m.id == id);
-            let conn = old.and_then(|m| m.way.as_ref()?.open());
+            let old = old.and_then(|m| m.way.as_ref());
+            let conn = old.and_then(Way::open);
+            let down = old.is_some_and(|w| w.down.load(Relaxed));
             list.push(Member {
                 id,
                 way: Some(Way {
@@ -313,6 +329,7 @@ impl Peers {
                     token,
                     conn: Mutex::new(conn),
                     line: tokio::sync::Mutex::default(),
+                    down: AtomicBool::new(down),
                 }),
             });
         }
@@ -398,7 +415,7 @@ impl Peers {
                 () = stop.stopped() => return Err(Failure::Interrupted),
                 () = tokio::time::sleep_until(until.into()) => return Err(Failure::LockTimeout),
                 () = own.look.notified() => {}
-                () = sleep(next) => next = LOOKS,
+                () = sleep(next) => next = (4 * next).min(LOOKS),
             }
             let me = Id {
                 number: who.id,
@@ -660,7 +677,7 @@ pub(crate) async fn take(
     Ok(latest)
 }
 
-/// The server that a lock belongs to: the one whose id has the highest hash together with the
+/// The server that a lock belongs to: of those that can be reached, the one whose id has the highest hash together with the
 /// name. So only the locks of a server that comes or goes change their owner.
 fn owner(members: &[Member], name: u64) -> usize {
     let hash = |m: &Member| {
@@ -669,7 +686,9 @@ fn owner(members: &[Member], name: u64) -> usize {
         h = h.wrapping_mul(0xD6E8_FEB8_6659_FD93);
         h ^ h >> 32
     };
+    let is_up = |w: &Way| !w.down.load(Relaxed);
     (0..members.len())
+        .filter(|&i| members[i].way.as_ref().is_none_or(is_up))
         .max_by_key(|&i| hash(&members[i]))
         .unwrap_or(0)
 }

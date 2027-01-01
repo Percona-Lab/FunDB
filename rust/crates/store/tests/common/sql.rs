@@ -1029,7 +1029,8 @@ pub async fn create(db: &Database, name: &str, sql: &str) -> Result<(), Failure>
         .await
 }
 
-/// Checks that the indexes of a table have what its rows have, and the count is right.
+/// Checks that the indexes of a table have what its rows have, and the count is right, while
+/// nobody writes it: this takes several transactions on a slow machine.
 pub async fn check(db: &Database, name: &str) {
     let mut t = db.begin().await.unwrap();
     let c = t.catalog().await.unwrap();
@@ -1044,7 +1045,23 @@ pub async fn check(db: &Database, name: &str) {
             .scan(&access, [(part, access.all(part))], &o)
             .await
             .unwrap();
-        while let Some(batch) = scan.next_batch(&mut t).await.unwrap() {
+        let mut last = vec![];
+        loop {
+            let batch = match scan.next_batch(&mut t).await {
+                Ok(Some(batch)) => batch,
+                Ok(None) => break,
+                Err(e) if e.code() == Some(fdb::Error::TOO_OLD) => {
+                    t = db.begin().await.unwrap();
+                    let mut rest = access.all(part);
+                    if !last.is_empty() {
+                        rest.begin = after(&last);
+                    }
+                    scan = t.scan(&access, [(part, rest)], &o).await.unwrap();
+                    continue;
+                }
+                Err(e) => panic!("{e:?}"),
+            };
+            last = batch.key(batch.len() - 1).unwrap().to_vec();
             for row in rows_of(&batch, &access).unwrap() {
                 rows += 1;
                 let row: Vec<Value> = row.iter().map(OwnedValue::get).collect();
@@ -1056,29 +1073,46 @@ pub async fn check(db: &Database, name: &str) {
                 }
             }
         }
-        for (_, v) in stored_below(&mut t, &p.rows).await {
+        for (_, v) in stored_below(db, &p.rows).await {
             parts_of_rows += fundb_store::row::parts_of(&v).unwrap();
         }
     }
     let mut stored = vec![];
     for p in &table.parts {
         for ix in &p.indexes {
-            stored.extend(stored_below(&mut t, &ix.prefix).await);
+            stored.extend(stored_below(db, &ix.prefix).await);
         }
-        parts_of_rows -= stored_below(&mut t, &p.big).await.len();
+        parts_of_rows -= stored_below(db, &p.big).await.len();
     }
     entries.sort();
     stored.sort();
     assert_eq!(entries.len(), stored.len(), "entries of {name}");
     assert!(entries == stored, "entries of {name}");
     assert_eq!(parts_of_rows, 0, "parts of rows of {name}");
+    let mut t = db.begin().await.unwrap();
     let count = t.count(&table, None).await.unwrap();
     assert_eq!(count, Some(rows), "count of {name}");
 }
 
 /// Everything below a prefix.
-async fn stored_below(t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    t.stored(&KeyRange::below(prefix)).await.unwrap()
+async fn stored_below(db: &Database, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    const STEP: usize = 5000;
+    let mut r = KeyRange::below(prefix);
+    let mut all = vec![];
+    loop {
+        let mut t = db.begin().await.unwrap();
+        let some = t.stored(&r, STEP).await.unwrap();
+        let n = some.len();
+        all.extend(some);
+        if n < STEP {
+            return all;
+        }
+        r.begin = after(&all[all.len() - 1].0);
+    }
+}
+
+fn after(key: &[u8]) -> Vec<u8> {
+    [key, &[0]].concat()
 }
 
 /// A table of locks for several servers in this process.

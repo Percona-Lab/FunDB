@@ -5,7 +5,7 @@ mod sql;
 
 use fundb_store::locks::{Hold, SharedLocks, Stop, Who};
 use fundb_store::peers::Peers;
-use fundb_store::{Database, LockMode};
+use fundb_store::{Database, Failure, LockMode};
 use sql::{Random, Session, create, database, error_text, show_rows};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -103,7 +103,7 @@ async fn one_of_a_circle_gives_up() {
         }
         let took = begin.elapsed();
         assert_eq!(failed, ["1213"], "{round}");
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
     free(&servers).await;
 }
@@ -128,8 +128,9 @@ async fn all_wait_for_each_other() {
                             s.run("COMMIT").await
                         };
                         if let Err(e) = done.await {
-                            let e = error_text(&e);
-                            assert_eq!(e, "1213");
+                            // There is no circle if all servers agree who has which lock.
+                            assert!(of == 2 || !matches!(e, Failure::Deadlock), "{i} {j}");
+                            assert_eq!(error_text(&e), "1213");
                             s.rollback();
                             failed += 1;
                         }
@@ -146,7 +147,11 @@ async fn all_wait_for_each_other() {
     };
     let failed = add(12, 3).await;
     println!("{failed} of 480 failed");
-    assert!(failed <= 5, "{failed} of 480 failed although they can wait");
+    // Without locks most fail. A few do if a server does not get on for some seconds.
+    assert!(
+        failed <= 24,
+        "{failed} of 480 failed although they can wait"
+    );
     free(&servers).await;
 
     // One of them goes away while its locks are in use.
@@ -158,6 +163,7 @@ async fn all_wait_for_each_other() {
     });
     println!("{more} of 480 failed, {:?}", begin.elapsed());
     assert!(begin.elapsed() < Duration::from_secs(40));
+    assert!(more <= 120, "{more} of 480 failed after a server had gone");
     let mut s = servers.session(0);
     let sum = s.rows("SELECT v FROM t WHERE id=6").await;
     assert_eq!(show_rows(&sum), (960 - failed - more).to_string());

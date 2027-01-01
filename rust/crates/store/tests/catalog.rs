@@ -96,7 +96,7 @@ async fn names() {
     // Only the counters of ids and the definitions' version are left.
     let mut t = db.begin().await.unwrap();
     let all = fundb_store::keys::KeyRange::below(db.keyspace().prefix());
-    let left = t.stored(&all).await.unwrap();
+    let left = t.stored(&all, 0).await.unwrap();
     let rows = left.iter().filter(|(k, _)| {
         let p = fundb_store::keys::place_of(&k[db.keyspace().prefix().len()..]);
         p.is_some_and(|p| p.table != 0)

@@ -151,8 +151,8 @@ impl Txn {
     }
 
     /// Returns all keys and values in a range as they are stored, which is for checks.
-    pub async fn stored(&mut self, r: &KeyRange) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let all = fdb::RangeOptions::all();
+    pub async fn stored(&mut self, r: &KeyRange, limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let all = fdb::RangeOptions::first(limit);
         let all = self.tr.snapshot().get_range(&r.begin, &r.end, all);
         let all = all.collect().await?;
         let copy = |kv: fdb::KeyValue| (kv.key.to_vec(), kv.value.to_vec());
