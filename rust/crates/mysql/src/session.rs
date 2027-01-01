@@ -1221,19 +1221,16 @@ fn ended(
             if found && i.update {
                 o.affected += c.found - c.updated;
             }
-            let last = numbers.last;
+            let last = numbers.last.unwrap_or(0);
             let alone = i.update && done == 1;
-            o.insert_id = match (given, last, numbers.first()) {
+            o.insert_id = match (given, numbers.used) {
                 _ if !i.numbered => 0,
-                (Some(n), _, _) => n,
-                (_, None, _) => 0,
-                (_, Some(n), None) => n,
-                (_, Some(n), _) if o.affected == 0 || alone => n,
-                (_, _, Some(first)) => first,
+                (Some(n), _) => n,
+                (_, Some(first)) if o.affected > 0 && !alone => first,
+                _ => last,
             };
             if given.is_none()
-                && numbers.used
-                && let Some(first) = numbers.first()
+                && let Some(first) = numbers.used
             {
                 shared.last_insert_id = first;
             }

@@ -57,20 +57,15 @@ pub struct Numbers {
     pub next: usize,
     /// The number of the last row, whether it was given or not.
     pub last: Option<u64>,
-    /// Whether a stored row got one of them.
-    pub used: bool,
+    /// The first of them that a stored row got.
+    pub used: Option<u64>,
 }
 
 impl Numbers {
-    /// The first number that was taken.
-    pub fn first(&self) -> Option<u64> {
-        self.portions.first().map(|p| p.0)
-    }
-
     pub fn again(&mut self) {
         self.next = 0;
         self.last = None;
-        self.used = false;
+        self.used = None;
     }
 }
 
