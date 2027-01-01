@@ -4,9 +4,7 @@ use crate::convert::{assign_in, column_for};
 use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr};
 use crate::front::{Cx, Front};
-use crate::query::{
-    Block, Combined, Part, Recursion, Shared, Source, SourceColumn, What,
-};
+use crate::query::{Block, Combined, Part, Recursion, Shared, Source, SourceColumn, What};
 use crate::scope::{Binder, derived};
 use crate::types::{Firm, Type};
 use fundb_engine::{Raised, Ready, Result};
