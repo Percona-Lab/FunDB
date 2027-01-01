@@ -105,6 +105,17 @@ pub fn early() -> bool {
     })
 }
 
+/// Whether transactions commit in steps from so many bytes on, with FUNDB_TEST_LARGE.
+pub fn large() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let bytes = std::env::var("FUNDB_TEST_LARGE").ok();
+        let bytes = bytes.map(|b| b.parse().unwrap());
+        bytes.inspect(|&b| fundb_store::txn::LARGEST.store(b, Relaxed));
+        bytes.is_some()
+    })
+}
+
 /// Is for random numbers that are the same each time. SEED changes them.
 pub struct Random(u64);
 
@@ -567,7 +578,7 @@ impl Session {
             level: Level::RepeatableRead,
             next: None,
             settings: Settings {
-                long: early(),
+                long: early() || large(),
                 ..Settings::default()
             },
             savepoints: vec![],
@@ -1048,8 +1059,9 @@ pub fn definition(sql: &str) -> catalog::Table {
 
 pub async fn create(db: &Database, name: &str, sql: &str) -> Result<(), Failure> {
     match db.create_schema("s", &catalog::Schema::default()).await {
-        Ok(()) if early() => {
-            db.change_long(|l| l.on = true).await?;
+        Ok(()) if early() || large() => {
+            db.change_long(|l| (l.on, l.large) = (true, large()))
+                .await?;
             tokio::time::sleep(std::time::Duration::from_millis(5300)).await;
         }
         Ok(()) | Err(Failure::SchemaExists) => {}

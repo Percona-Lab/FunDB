@@ -9,11 +9,14 @@ use crate::build::{self, Build};
 use crate::catalog::IndexState;
 use crate::database::Database;
 use crate::failure::{Failure, Result};
+use crate::keys::KeyRange;
 use crate::namelocks::SWEEP;
 use crate::pieces::{Job, SIGN, sign};
 use crate::rewrite;
 use crate::table::Table;
 use crate::tablelocks;
+use crate::tuple::Reader;
+use fundb_fdb as fdb;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,6 +41,8 @@ enum What {
     Change(Arc<Table>),
     /// Its sessions have locked tables.
     Locks(u64),
+    /// It commits a large transaction, or moves its changes.
+    Large(i64),
 }
 
 impl Housekeeper {
@@ -75,6 +80,15 @@ impl Housekeeper {
                 let key = tablelocks::sign_key(self.db.keyspace(), server);
                 list.push((key, vec![], What::Locks(server)));
             }
+            let prefix = self.db.keyspace().signs_of_large();
+            let all = KeyRange::below(&prefix);
+            let view = t.tr.snapshot();
+            let all = view.get_range(&all.begin, &all.end, fdb::RangeOptions::all());
+            for kv in all.collect().await?.iter() {
+                if let Some((id, _)) = Reader::new(&kv.key[prefix.len()..]).integer()? {
+                    list.push((kv.key.to_vec(), vec![], What::Large(id as i64)));
+                }
+            }
             for (key, sign, _) in &mut list {
                 let now = t.tr.snapshot().get(key).await?;
                 *sign = now.map_or(vec![], |s| s.to_vec());
@@ -99,6 +113,7 @@ impl Housekeeper {
             match what {
                 What::Change(table) => self.take_over(key, sign, table).await?,
                 What::Locks(server) => self.unlock(key, sign, server).await?,
+                What::Large(id) => self.db.end_large(id).await?,
             }
         }
         Ok(())

@@ -169,7 +169,12 @@ fn failure(f: &Failure) -> SqlError {
         ),
         Failure::TooLarge => at(
             1197,
-            "The transaction is larger than the 10 MB that FoundationDB allows; split it up",
+            "Transaction exceeds FoundationDB's 10 MB limit and was rolled back; see \
+             fundb_large_transactions",
+        ),
+        Failure::OverLimit => at(
+            1197,
+            "Transaction exceeds fundb_large_transactions_max_size and was rolled back",
         ),
         Failure::Fdb(e) => match f.code() {
             Some(1020) => at(1213, DEADLOCK),

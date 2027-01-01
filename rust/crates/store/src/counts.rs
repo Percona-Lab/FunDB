@@ -27,6 +27,7 @@ pub(crate) fn sum(all: &fdb::Collected) -> Result<i64, Error> {
 }
 
 /// What a transaction adds to the number of rows of a part.
+#[derive(Clone)]
 pub(crate) struct Tally {
     part: i64,
     rows: i64,

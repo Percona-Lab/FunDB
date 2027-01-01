@@ -317,6 +317,12 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
             stats.account.used().max(0) as u64,
         );
         add("Fundb_memory_failures", stats.lacked_memory());
+        let large = stats.db.large_state();
+        add("Fundb_large_commits", large.commits);
+        add("Fundb_large_failed", large.failed);
+        add("Fundb_large_bytes", large.bytes);
+        add("Fundb_large_moving", large.moving as u64);
+        add("Fundb_large_moving_bytes", large.moving_bytes);
         let packed = packing_counts();
         add("Fundb_column_compressions", packed.packed);
         add("Fundb_column_decompressions", packed.unpacked);

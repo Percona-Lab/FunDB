@@ -17,6 +17,9 @@ struct Write {
     before: At,
 }
 
+/// A key, and what was written to it or nothing if it was removed.
+pub(crate) type Written<'a> = (&'a [u8], Option<&'a [u8]>);
+
 /// Where a log has a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct At {
@@ -221,6 +224,12 @@ impl Log {
     /// All writes in their order.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
         self.chunks.iter().flat_map(Chunk::iter)
+    }
+
+    /// The last write of each key, if they are looked up.
+    pub fn latest(&self) -> impl Iterator<Item = Written<'_>> {
+        let all = self.last.iter().map(|&at| self.at(at));
+        all.map(|(c, w)| (c.key(w), c.value(w)))
     }
 
     /// Returns the last write of a key. `Some(None)` tells that it was removed.

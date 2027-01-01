@@ -6,7 +6,7 @@
 //! begins is at (ks, "m", "y").
 
 use crate::accounts::Accounts;
-use crate::catalog::{self, AccountName, Long};
+use crate::catalog::{self, AccountName, Long, Pending};
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
 use crate::key;
@@ -43,6 +43,9 @@ pub struct Catalog {
     dictionaries: BTreeMap<Vec<u8>, catalog::Dictionary>,
     pub packing: Arc<Dictionaries>,
     pub long: Long,
+    /// Large transactions that have not ended, and what has to be seen of them, see `large.rs`.
+    pub(crate) pending: Arc<[Pending]>,
+    pub(crate) over: Arc<[Arc<fdb::Over>]>,
     /// The global values of system variables that were set.
     pub settings: Arc<BTreeMap<Arc<str>, catalog::Setting>>,
     pub accounts: Arc<Accounts>,
@@ -174,6 +177,11 @@ impl Catalog {
                 Arc::make_mut(&mut self.accounts).set(name, a);
             }
             Some(["o", "l"]) => self.long = Long::read(value).map_err(bad)?,
+            Some(["u", "p"]) => {
+                let list: Vec<Pending> = value.map_or(Ok(vec![]), catalog::decode).map_err(bad)?;
+                self.over = list.iter().filter(|p| p.open).map(|p| p.over(ks)).collect();
+                self.pending = list.into();
+            }
             _ => {}
         }
         Ok(())
@@ -186,7 +194,10 @@ impl Catalog {
         before: Option<&Catalog>,
     ) -> Result<Catalog> {
         let own = view.get(&ks.version());
-        let long = view.get(&ks.long());
+        let others = [ks.long(), ks.pending()].map(|key| {
+            let read = view.get(&key);
+            (key, read)
+        });
         let ranges = ["s", "t", "d", "o", "u"].map(|kind| {
             let r = KeyRange::below(&ks.definitions(kind));
             view.get_range(&r.begin, &r.end, fdb::RangeOptions::all())
@@ -202,7 +213,14 @@ impl Catalog {
                 }
             }
         }
-        c.long = Long::read(long.await?.as_deref()).map_err(|e| Failure::Definition(e.into()))?;
+        for (key, read) in others {
+            c.apply(
+                ks,
+                &key[ks.prefix().len()..],
+                read.await?.as_deref(),
+                before,
+            )?;
+        }
         c.own = stamp(own.await?.as_deref());
         Ok(c)
     }
@@ -240,6 +258,8 @@ impl Catalog {
             dictionaries: self.dictionaries.clone(),
             packing: self.packing.clone(),
             long: self.long.clone(),
+            pending: self.pending.clone(),
+            over: self.over.clone(),
             settings: self.settings.clone(),
             accounts: self.accounts.clone(),
             own,

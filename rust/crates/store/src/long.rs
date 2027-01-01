@@ -22,6 +22,7 @@ use crate::database::Database;
 use crate::failure::{Failure, Result};
 use crate::key;
 use crate::keys::{KeyRange, Keyspace, place_of};
+use crate::large::of_large;
 use crate::schemas::{Catalog, stamp};
 use crate::txn::Txn;
 use fundb_fdb as fdb;
@@ -66,6 +67,9 @@ pub(crate) fn early() -> bool {
 
 /// Whether the history has a key. Numbers of rows cannot be had of the past.
 fn in_past(suffix: &[u8]) -> fdb::Result<bool> {
+    if of_large(suffix) {
+        return Ok(true);
+    }
     match place_of(suffix).map(|p| p.kind) {
         Some(b'c') => Err(fdb::Error::Code(fdb::Error::TOO_OLD)),
         Some(b'a' | b'o') | None => Ok(false),
@@ -187,11 +191,13 @@ impl Txn {
         old.set_read_version(version);
         let view = old.snapshot();
         let past = ks.past(fdb::past_part(version));
-        let written = self.log.iter().map(|(k, _)| (k, true));
+        let written = self.log.iter().map(|(k, _)| k);
+        let written = written.chain(self.restored.iter().map(|k| &k[..]));
+        let written = written.map(|k| (k, true));
         // Others may rely on rows that were only locked.
         let guarded = self.guarded.iter().map(|(k, ..)| (k, false));
         let mut seen = HashSet::new();
-        let (mut kinds, mut reads) = (HashMap::new(), vec![]);
+        let (mut kinds, mut reads, mut aside) = (HashMap::new(), vec![], vec![]);
         for (key, written) in written.chain(guarded) {
             let suffix = &key[ks.prefix().len()..];
             let Some(place) = place_of(suffix) else {
@@ -211,6 +217,18 @@ impl Txn {
             });
             if open {
                 reads.push((key, view.get(key), written && sure));
+                // What a large transaction has stored for it goes too.
+                let stored = written.then(|| c.over.iter().find_map(|o| o.key(key)));
+                aside.extend(stored.flatten().map(|at| (view.get(&at), at)));
+            }
+        }
+        for (read, key) in aside {
+            if let Some(v) = read.await? {
+                let at = fdb::past_key(&past, &key[ks.prefix().len()..]);
+                let value = fdb::old_value(Some(&v));
+                self.written += at.len() + value.len();
+                self.tr.add_read_conflict_key(&key)?;
+                self.tr.set_past(&at, &value);
             }
         }
         for (key, read, sure) in reads {

@@ -95,6 +95,7 @@ pub(crate) struct Engine {
     /// How often something began again, for each of `REASONS`.
     pub again: [AtomicU64; REASONS.len()],
     pub most_sampled: usize,
+    pub large: crate::large::Counters,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -137,6 +138,7 @@ impl Database {
             commits: Spread::default(),
             again: Default::default(),
             most_sampled: o.most_sampled,
+            large: Default::default(),
         };
         Database(Arc::new(engine), None)
     }

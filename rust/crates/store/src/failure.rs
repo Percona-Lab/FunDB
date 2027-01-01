@@ -40,6 +40,8 @@ pub enum Failure {
     MissingRow(Arc<Table>, i64),
     /// The transaction has more changes than it may have.
     TooLarge,
+    /// The same for the limit that `Long::max_large` sets.
+    OverLimit,
     /// All numbers of a counter are used up.
     NoNumbers,
     SchemaExists,
@@ -58,6 +60,8 @@ pub enum Failure {
     Definition(Arc<str>),
     /// Somebody is at work on the table, and its definition cannot change meanwhile.
     TableBusy,
+    /// So is a large transaction, whose id this is.
+    LargeBusy(i64),
     /// The rows of a table were converted, and writers have to wait for its new definition.
     Closing(Arc<Table>),
     /// Another session has locked the table with LOCK TABLES. It tells whether the statement has
@@ -155,7 +159,7 @@ impl fmt::Display for Failure {
             Failure::Other(e) => return e.fmt(f),
             Failure::Closing(t) => return write!(f, "the definition of {} changes", t.name),
             Failure::Locked(t, _) => return write!(f, "{} is locked", t.name),
-            Failure::TableBusy => "somebody is at work on the table",
+            Failure::TableBusy | Failure::LargeBusy(_) => "somebody is at work on the table",
             Failure::Stale => "a row has changed after the read version",
             Failure::LockTimeout => "lock wait timeout",
             Failure::NoWait => "the row is locked",
@@ -164,7 +168,7 @@ impl fmt::Display for Failure {
             Failure::DefinitionChanged => "a table was changed after the snapshot",
             Failure::HistoryLost => "the history that the transaction needs is gone",
             Failure::NoPartition => "no partition can have the row",
-            Failure::TooLarge => "the transaction is too large",
+            Failure::TooLarge | Failure::OverLimit => "the transaction is too large",
             Failure::NoNumbers => "all numbers are used up",
             Failure::SchemaExists => "the schema exists",
             Failure::NoSchema => "no such schema",

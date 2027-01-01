@@ -141,7 +141,16 @@ impl Ddl<'_> {
         if t.def.is_busy() {
             return Err(Failure::TableBusy);
         }
+        self.check_large(t.def.id)?;
         Ok(t)
+    }
+
+    /// Nobody changes a table whose rows a large transaction has in two places.
+    fn check_large(&self, id: i64) -> Result<()> {
+        match self.catalog.pending_on(id) {
+            Some(p) => Err(Failure::LargeBusy(p.id)),
+            None => Ok(()),
+        }
     }
 
     /// The same for a change that is part of that work.
@@ -164,6 +173,7 @@ impl Ddl<'_> {
     pub fn put_table(&mut self, (schema, name): TableName, def: &catalog::Table) -> Result<()> {
         // One that nobody can read would make the whole catalog unreadable.
         Table::new(Arc::new(def.clone()), self.keyspace(), schema, name)?;
+        self.check_large(def.id)?;
         let key = self.keyspace().table(schema, name);
         let me = self.t.lock_owner();
         let waited = |l: &catalog::TableLock| l.waits && l.owner() == me;
@@ -244,6 +254,7 @@ impl Ddl<'_> {
             ks.auto_increment(id),
             ks.auto_increment(-id),
             ks.counted(id),
+            ks.flipped(id),
         ] {
             self.t.tr.clear(&key);
         }
@@ -284,6 +295,7 @@ macro_rules! change {
                 match done {
                     Err(
                         why @ ($crate::failure::Failure::TableBusy
+                        | $crate::failure::Failure::LargeBusy(_)
                         | $crate::failure::Failure::Locked(..)),
                     ) => line.wait(&why).await?,
                     done => break done,

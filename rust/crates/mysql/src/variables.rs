@@ -153,6 +153,8 @@ impl Globals {
         match v.name {
             "fundb_long_transactions" => return truth(last.long.on),
             "fundb_long_transactions_max_history" => return number(last.long.max_history as u64),
+            "fundb_large_transactions" => return truth(last.long.large),
+            "fundb_large_transactions_max_size" => return number(last.long.max_large as u64),
             "server_id" if !last.stored.contains_key("server_id") => {
                 // Unlike the small ones that people choose.
                 let id = last.stored.get(IDENTITY).and_then(|s| s.value.get(..8));

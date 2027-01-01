@@ -240,7 +240,13 @@ impl Txn {
         }
         self.check_snapshot().await?;
         self.keep_reads()?;
-        let failed = match done {
+        let room = match &done {
+            Ok(Done {
+                writes: Some(w), ..
+            }) => self.make_room(w.weight()).await,
+            _ => Ok(()),
+        };
+        let failed = match room.and(done) {
             Ok(d) => match d.writes.map_or(Ok(()), |w| w.apply(self)) {
                 Ok(()) => return Ok(Some(d.value)),
                 Err(e) => e,

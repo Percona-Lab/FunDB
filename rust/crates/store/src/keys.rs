@@ -31,7 +31,7 @@
 //! (ks, "r", table, primary key)           row
 //! (ks, "s", name)                         location for files
 //! (ks, "t", ...)                          prepared transactions
-//! (ks, "u", ...)                          large transactions
+//! (ks, "u", ...)                          large transactions, see `large.rs`
 //! (ks, "v", ...)                          servers
 //! (ks, "w", table, ...)                   work on a table
 //! (ks, "x", ...)                          replication

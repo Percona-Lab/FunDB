@@ -17,7 +17,7 @@ use crate::spans::Spans;
 use crate::table::Table;
 use fundb_fdb as fdb;
 use fundb_fdb::waits::{Wait, during};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -190,6 +190,10 @@ pub struct Txn {
     pub(crate) plain: bool,
     /// Where they go if the rest of the transaction has moved to a newer version.
     pub(crate) split: Option<Box<Split>>,
+    /// `tr` may see large transactions.
+    pub(crate) over: bool,
+    /// Keys that were written again with what they had, while there were large transactions.
+    pub(crate) restored: Vec<Vec<u8>>,
     /// Bytes that `Engine::noted` has of this transaction.
     noted: i64,
     /// Bytes that the batch of the statement has.
@@ -202,8 +206,13 @@ pub struct Txn {
 const SHORTEST_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
-/// The most bytes that a transaction can have, which FoundationDB decides.
-pub(crate) const LARGEST: usize = 10_000_000;
+/// The most bytes that a transaction can have, which FoundationDB decides. Only tests change it.
+#[doc(hidden)]
+pub static LARGEST: AtomicUsize = AtomicUsize::new(10_000_000);
+
+pub(crate) fn largest() -> usize {
+    LARGEST.load(Relaxed)
+}
 
 impl Txn {
     /// Begins a transaction, whose version is asked for now.
@@ -253,6 +262,8 @@ impl Txn {
             repeatable: false,
             plain: false,
             split: None,
+            over: false,
+            restored: vec![],
             noted: 0,
             batched: 0,
             spare: None,
@@ -264,6 +275,9 @@ impl Txn {
         let mut r = Txn::of(&self.db, home, tr);
         r.settings = self.settings.clone();
         r.catalog = self.catalog.clone();
+        if !lent && self.over {
+            r.tr.set_over(self.tr.over());
+        }
         (r.read_at, r.started, r.begun, r.lent) = (at, self.started, self.begun, lent);
         r
     }
@@ -356,6 +370,7 @@ impl Txn {
         self.changes.clear();
         self.listed = 0;
         self.tallies.clear();
+        self.restored.clear();
         self.db.0.noted.fetch_sub(self.noted, Relaxed);
         self.noted = 0;
     }
@@ -410,6 +425,7 @@ impl Txn {
                 return Err(conflict());
             }
         }
+        self.look_over(&c);
         self.catalog = Some(c.clone());
         Ok(c)
     }
@@ -419,7 +435,10 @@ impl Txn {
     pub async fn assumed_catalog(&mut self) -> Result<Arc<Catalog>> {
         self.ask_alone();
         match (&self.catalog, self.db.cached_catalog()) {
-            (None, Some(c)) => Ok(c),
+            (None, Some(c)) => {
+                self.look_over(&c);
+                Ok(c)
+            }
             _ => self.catalog().await,
         }
     }
@@ -503,13 +522,16 @@ impl Txn {
     /// tried again or given up.
     pub async fn commit(&mut self) -> Result<()> {
         let (mut version, mut rest) = (0, 0);
-        if self.dirty {
+        if self.dirty && self.is_large() {
+            version = self.commit_large().await?;
+        } else if self.dirty {
             if self.aged() {
                 self.refresh().await?;
             }
-            self.catalog().await?;
-            if self.written > LARGEST {
-                return Err(Failure::TooLarge); // large transactions will begin here
+            let c = self.catalog().await?;
+            self.check_size(0)?;
+            if let Some(id) = self.large_before(&c) {
+                self.await_large(id).await?;
             }
             // Whoever changes the definition of a table that was used wins.
             for t in &self.used {
@@ -521,14 +543,19 @@ impl Txn {
             // Here is the place for the binary log and for the history of snapshots.
             self.remember().await?;
             match during(Wait::Commit, self.tr.commit()).await {
-                Err(e) if e.is(fdb::Error::TOO_LARGE) => return Err(Failure::TooLarge),
-                r => r?,
+                // There can be more old values than was to be expected.
+                Err(e) if e.is(fdb::Error::TOO_LARGE) => version = self.commit_large().await?,
+                r => {
+                    r?;
+                    if self.has_locks() {
+                        version = self.tr.committed_version()?;
+                    }
+                }
             }
+        }
+        if self.dirty {
             self.work.written += self.written as u64;
             self.db.committed(self.written, self.started.elapsed());
-            if self.has_locks() {
-                version = self.tr.committed_version()?;
-            }
         }
         self.unlock(version);
         self.close();

@@ -2,11 +2,13 @@
 
 use crate::failure::{Failure, Result};
 use crate::keys::place_of;
+use crate::large::of_rows;
 use crate::locks::Stop;
 use crate::long::{check_past, past_range};
 use crate::spans::Spans;
 use crate::txn::{Txn, conflict};
 use fundb_fdb as fdb;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Ranges of one table or index that are looked up together. Keys are without the prefix of the
@@ -73,7 +75,19 @@ impl Txn {
             let t = self.handle().begin()?;
             t.read_version().await?
         };
-        // Here is the place for large transactions, which change many rows with one key.
+        // Large transactions change many rows at once.
+        let parts: BTreeSet<i64> = ranges.iter().filter_map(|r| of_rows(r.0)).collect();
+        let look = self.handle().begin()?;
+        let view = look.snapshot();
+        let flips: Vec<_> = (parts.into_iter())
+            .map(|p| view.get(&self.db.0.ks.flipped(p)))
+            .collect();
+        for f in flips {
+            let at = f.await?.and_then(|v| v.first_chunk().copied());
+            if at.is_some_and(|v| i64::from_be_bytes(v) > version) {
+                return Err(conflict());
+            }
+        }
         let has = |u: &Unit, key: &[u8]| {
             let list = &ranges[u.ranges.clone()];
             let i = list.partition_point(|(begin, _)| *begin <= key);

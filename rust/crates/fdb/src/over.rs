@@ -24,6 +24,12 @@ pub struct Over {
     covers: Covers,
 }
 
+impl std::fmt::Debug for Over {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Over({})", self.prefix.escape_ascii())
+    }
+}
+
 type Covers = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
 impl Over {
@@ -117,7 +123,7 @@ impl Part {
 
     /// Reads what is left from the beginning, at a later stage.
     fn again(&mut self, begin: &[u8], end: &[u8]) {
-        self.rows.again(begin, end);
+        self.rows.again(begin, end, self.o.limit);
         if self.o.limit > 0 {
             (self.begin, self.end) = (begin.to_vec(), end.to_vec());
         }
@@ -151,7 +157,7 @@ impl Part {
                 self.ended = true;
             } else {
                 // The other part has removed some of these, so more are needed.
-                self.rows.again(&self.begin, &self.end);
+                self.rows.again(&self.begin, &self.end, self.o.limit);
                 self.count = 0;
             }
         }

@@ -167,8 +167,10 @@ impl Database {
     async fn take_sample(&self, t: &Arc<Table>) -> Result<Statistics> {
         let uses: Vec<_> = t.parts.iter().map(|p| p.uses.clone()).collect();
         let changes = changes(&uses);
-        let dictionaries = self.catalog().await?.packing.clone();
+        let c = self.catalog().await?;
+        let dictionaries = c.packing.clone();
         let tr = self.0.handles[self.pick()].begin()?;
+        tr.set_over(c.over.clone());
         let view = tr.snapshot();
         let counted = self.counted(&view, t).await?;
         let shares = shares(&counted);

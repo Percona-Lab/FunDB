@@ -259,6 +259,10 @@ impl Line {
             self.noted = true;
             self.db.wait_in_line(t).await?;
         }
+        if let Failure::LargeBusy(id) = why {
+            // Somebody waits for it, so it may be noticed.
+            self.db.help_large(*id).await?;
+        }
         self.patience.wait().await
     }
 }

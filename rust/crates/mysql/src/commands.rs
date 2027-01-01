@@ -483,6 +483,21 @@ impl Session {
                 "fundb_long_transactions_max_history" => {
                     db.change_long(|l| l.max_history = v.n as i64).await?;
                 }
+                "fundb_large_transactions" => {
+                    let (on, mut lacks) = (v.n != 0, false);
+                    db.change_long(|l| {
+                        lacks = on && !l.on;
+                        l.large = on && l.on;
+                    })
+                    .await?;
+                    if lacks {
+                        let text = "fundb_large_transactions needs fundb_long_transactions";
+                        return Err(error(1210, text));
+                    }
+                }
+                "fundb_large_transactions_max_size" => {
+                    db.change_long(|l| l.max_large = v.n as i64).await?;
+                }
                 _ => {
                     let set = Setting {
                         value: Form::kept(&v),

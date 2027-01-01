@@ -19,7 +19,7 @@ use crate::rewrite::mark;
 use crate::row::{Encoder, LONG_ROW, PART_SIZE, parts_of};
 use crate::shape::Shape;
 use crate::table::{Part, Table};
-use crate::txn::{Alone, Change, LARGEST, Txn};
+use crate::txn::{Alone, Change, Txn, weigh};
 use crate::value::{OwnedValue, Value};
 use crate::{Arena, Error};
 use fundb_fdb as fdb;
@@ -97,6 +97,7 @@ pub struct Batch {
     changes: Vec<Change>,
     /// Bytes of keys and values that were added.
     size: usize,
+    weight: usize,
     /// Has `update` not wait for the read of each key that has to be unique. `checked` tells
     /// whether one is taken.
     pub later: bool,
@@ -179,7 +180,7 @@ impl Batch {
     pub fn clear(&mut self) {
         self.overlay.clear();
         self.changes.clear();
-        self.size = 0;
+        (self.size, self.weight) = (0, 0);
         (self.later, self.owned) = (false, false);
         self.waiting.get().clear();
         self.ahead.clear();
@@ -191,23 +192,28 @@ impl Batch {
         self.changes.is_empty()
     }
 
+    /// What it is for the limit of FoundationDB.
+    pub(crate) fn weight(&self) -> usize {
+        self.weight
+    }
+
     /// How many rows it has written or removed.
     pub fn rows(&self) -> usize {
         self.changes.len()
     }
 
     pub(crate) fn put(&mut self, key: &[u8], value: Option<&[u8]>) -> u32 {
-        self.size += key.len() + value.map_or(0, <[u8]>::len);
+        let size = value.map_or(0, <[u8]>::len);
+        self.size += key.len() + size;
+        self.weight += weigh(key.len(), size);
         self.overlay.put(key, value)
     }
 
     /// Fails if the transaction is larger than it may be with what the batch has.
     fn check_size(&self, t: &mut Txn) -> Result<()> {
-        // Large transactions will begin here. Nobody knows before the commit whether one that
-        // is a little smaller is too large for FoundationDB.
-        if t.written + self.size > LARGEST {
-            return Err(Failure::TooLarge);
-        }
+        // Nobody knows before the commit whether one that is a little smaller is too large for
+        // FoundationDB.
+        t.check_size(self.size)?;
         t.batched = self.overlay.memory();
         t.note_memory()
     }

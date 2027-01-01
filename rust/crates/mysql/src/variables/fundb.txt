@@ -9,6 +9,8 @@ all	+	fundb_lock_mode	b	enum	PESSIMISTIC	LOCAL,OPTIMISTIC,PESSIMISTIC
 all	+	fundb_index_texts	b	flag	1
 all	+	fundb_long_transactions	g	flag	0
 all	+	fundb_long_transactions_max_history	g	int	10737418240	1048576 9223372036854775807 1
+all	+	fundb_large_transactions	g	flag	0
+all	+	fundb_large_transactions_max_size	g	int	0	0 9223372036854775807 1
 # 
 # What the server says about itself
 all	=	version_comment	FunDB, a MySQL-compatible layer on FoundationDB

@@ -75,6 +75,7 @@ pub mod ids;
 pub mod index;
 mod isolation;
 pub mod keys;
+pub mod large;
 pub mod locks;
 mod log;
 pub mod long;

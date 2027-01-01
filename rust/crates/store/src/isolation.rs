@@ -233,6 +233,10 @@ impl Txn {
             at = self.unchanged(&self.reads, version).await? - 1;
         }
         let tr = self.aside(at)?;
+        if self.over {
+            // The statement goes by the same definitions until `catalog` returns others.
+            tr.set_over(self.tr.over());
+        }
         let old = std::mem::replace(&mut self.tr, tr);
         if self.plain && self.split.is_none() {
             let version = match self.read_at {
@@ -385,6 +389,7 @@ impl Txn {
         behind.dedup_by(|a, b| a.2 == b.2);
         let snap = split.tr.clone();
         let original = self.aside(self.split.as_ref().map_or(0, |s| s.version))?;
+        original.set_over(snap.over());
         let packing = self.db.cached_catalog().map(|c| c.packing.clone());
         let packing = packing.unwrap_or_default();
         let (now, first) = (snap.snapshot(), original.snapshot());

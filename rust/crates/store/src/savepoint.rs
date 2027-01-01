@@ -41,6 +41,9 @@ impl Txn {
             None => stored.push(key.to_vec()),
         });
         let old = self.aside(version)?;
+        if self.over {
+            old.set_over(self.tr.over());
+        }
         let view = old.snapshot().once();
         for some in stored.chunks(AHEAD) {
             let reads: Vec<fdb::Reply<_>> = some.iter().map(|k| view.get(k)).collect();
@@ -50,6 +53,9 @@ impl Txn {
                     None => self.tr.clear(key),
                 }
             }
+        }
+        if self.over {
+            self.restored.append(&mut stored);
         }
         old.cancel();
         for c in self.changes.split_off(m.chunks).iter().flatten() {

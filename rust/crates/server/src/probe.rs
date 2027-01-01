@@ -83,10 +83,20 @@ impl Probe {
             "GET /keys" => match q.get("of") {
                 "past" => self.db.past_entries().await.map_err(wrong),
                 "orphans" => self.db.orphans().await.map_err(wrong),
+                "large" => self.db.large_keys().await.map_err(wrong),
                 of => Err(format!("there are no keys of {of:?}")),
             }
             .map(|n| n.to_string()),
             "GET /peers" => Ok(self.peers.as_ref().map_or(0, |p| p.count()).to_string()),
+            "GET /fault" => Ok(self.db.has_failed_large().to_string()),
+            "POST /fault" => match q.get("at").strip_prefix("large.") {
+                Some(at) => {
+                    let after = q.get("after").parse().unwrap_or(0);
+                    self.db.fail_large(Some(at), after);
+                    Ok(String::new())
+                }
+                None => Err(format!("nothing can fail at {:?}", q.get("at"))),
+            },
             "POST /leave" => {
                 if let Some(p) = &self.peers {
                     p.vanish();
