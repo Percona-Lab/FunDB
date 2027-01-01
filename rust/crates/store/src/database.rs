@@ -15,7 +15,7 @@ use crate::value::Value;
 use crate::versions::Versions;
 use fundb_fdb as fdb;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Finds the part of a partitioned table for a row. Expressions decide that, which this crate
 /// does not know.
@@ -37,7 +37,6 @@ pub struct Options {
     /// The most bytes that the samples of all tables take together.
     pub most_sampled: usize,
     pub locate: Option<Arc<dyn Locate>>,
-    pub shared_locks: Option<Arc<dyn SharedLocks>>,
 }
 
 impl Default for Options {
@@ -49,7 +48,6 @@ impl Default for Options {
             most_noted: i64::MAX,
             most_sampled: 64 << 20,
             locate: None,
-            shared_locks: None,
         }
     }
 }
@@ -61,13 +59,16 @@ pub struct Database(
     pub(crate) Option<Arc<crate::ddl::Requester>>,
 );
 
+type Shared = Arc<OnceLock<Arc<dyn SharedLocks>>>;
+
 pub(crate) struct Engine {
     pub handles: Vec<fdb::Database>,
     next: AtomicU64,
     pub ks: Keyspace,
     pub catalogs: Catalogs,
-    pub locks: Locks,
-    pub shared_locks: Option<Arc<dyn SharedLocks>>,
+    pub locks: Arc<Locks>,
+    /// Set when the server joins others, also for instances that were made from this one before.
+    pub shared_locks: Shared,
     pub locate: Option<Arc<dyn Locate>>,
     pub versions: Versions,
     pub blocks: Blocks,
@@ -97,17 +98,17 @@ impl Database {
             h.reach().await?;
         }
         let locks = Locks::new(o.most_locks);
-        Ok(Self::of(handles, o, locks))
+        Ok(Self::of(handles, o, locks, Shared::default()))
     }
 
-    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks) -> Database {
+    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks, shared: Shared) -> Database {
         let engine = Engine {
             handles,
             next: AtomicU64::new(0),
             ks: Keyspace::new(&o.keyspace),
             catalogs: Catalogs::default(),
-            locks,
-            shared_locks: o.shared_locks,
+            locks: Arc::new(locks),
+            shared_locks: shared,
             locate: o.locate,
             versions: Versions::default(),
             blocks: Blocks::default(),
@@ -135,10 +136,10 @@ impl Database {
                 most_noted: self.0.most_noted,
                 most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
-                shared_locks: self.0.shared_locks.clone(),
                 ..Options::default()
             },
             self.0.locks.for_others(),
+            self.0.shared_locks.clone(),
         )
     }
 
@@ -152,10 +153,10 @@ impl Database {
                 most_noted: self.0.most_noted,
                 most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
-                shared_locks,
                 ..Options::default()
             },
             Locks::new(self.0.most_locks),
+            Arc::new(shared_locks.map_or_else(OnceLock::new, OnceLock::from)),
         )
     }
 

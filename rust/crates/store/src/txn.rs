@@ -10,13 +10,13 @@ use crate::counts::Tally;
 use crate::database::{Database, TRIES};
 use crate::failure::{Failure, Result};
 use crate::isolation::Split;
-use crate::locks::{Holder, LockMode, Stop};
+use crate::locks::{Holder, LockMode, Stop, new_holder};
 use crate::log::Log;
 use crate::schemas::{Catalog, METADATA_VERSION, Stamp, stamp};
 use crate::spans::Spans;
 use crate::table::Table;
 use fundb_fdb as fdb;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -197,8 +197,6 @@ pub struct Txn {
 const SHORTEST_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
-static HOLDERS: AtomicU64 = AtomicU64::new(1);
-
 /// The most bytes that a transaction can have, which FoundationDB decides.
 pub(crate) const LARGEST: usize = 10_000_000;
 
@@ -222,7 +220,7 @@ impl Txn {
             catalog: None,
             settings: Settings::default(),
             work: Work::default(),
-            holder: Holder::new(HOLDERS.fetch_add(1, Relaxed)),
+            holder: Holder::new(new_holder()),
             shares: false,
             locked: 0,
             read_at: 0,

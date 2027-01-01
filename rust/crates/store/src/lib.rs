@@ -79,6 +79,8 @@ pub mod long;
 mod lz4;
 mod pace;
 pub mod parallel;
+mod peering;
+pub mod peers;
 mod pieces;
 mod reliance;
 mod rewrite;

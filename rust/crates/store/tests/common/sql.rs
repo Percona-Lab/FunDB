@@ -8,7 +8,7 @@ use fundb_store::batch::duplicate_of;
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::ids::Counter;
 use fundb_store::keys::{Bound, KeyRange};
-use fundb_store::locks::{Hold, Holder, Latest, Locks, SharedLocks, Stop};
+use fundb_store::locks::{Hold, Holder, Latest, Locks, SharedLocks, Stop, Who};
 use fundb_store::scan::{ReadOptions, RowLock};
 use fundb_store::table::Table;
 use fundb_store::{
@@ -1128,27 +1128,16 @@ impl Together {
     }
 }
 
-type Got<'a> = Pin<Box<dyn Future<Output = Result<Latest, Failure>> + Send + 'a>>;
-
 impl SharedLocks for Together {
     fn acquire<'a>(
         &'a self,
-        holder: u64,
+        who: Who,
         names: &'a [u64],
+        how: Hold,
         wait: Option<Instant>,
         stop: &'a Stop,
-    ) -> Got<'a> {
-        Box::pin(self.get(holder, names, Hold::Alone, wait, stop))
-    }
-
-    fn acquire_shared<'a>(
-        &'a self,
-        holder: u64,
-        names: &'a [u64],
-        wait: Option<Instant>,
-        stop: &'a Stop,
-    ) -> Got<'a> {
-        Box::pin(self.get(holder, names, Hold::Shared, wait, stop))
+    ) -> Pin<Box<dyn Future<Output = Result<Latest, Failure>> + Send + 'a>> {
+        Box::pin(self.get(who.id, names, how, wait, stop))
     }
 
     fn release(&self, holder: u64, version: i64) {

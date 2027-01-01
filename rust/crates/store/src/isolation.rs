@@ -8,7 +8,7 @@
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
 use crate::index::IndexShape;
-use crate::locks::{Hold, LockMode, lock_name};
+use crate::locks::{Hold, LockMode, Who, lock_name};
 use crate::row::{NoParts, PartsFrom, Projection, is_cut, join, parts_of};
 use crate::savepoint::AHEAD;
 use crate::schemas::Catalog;
@@ -68,16 +68,19 @@ impl Txn {
         }
         let db = self.db.clone();
         if self.settings.lock_mode == LockMode::Pessimistic
-            && let Some(shared) = &db.0.shared_locks
+            && let Some(shared) = db.0.shared_locks.get()
         {
             let names: Vec<u64> = keys.clone().map(lock_name).collect();
             let until = wait.then(|| Instant::now() + self.settings.lock_wait);
             self.shares = true;
-            let (id, stop) = (self.holder.id, &self.settings.stop);
-            let latest = match how {
-                Hold::Alone => shared.acquire(id, &names, until, stop).await?,
-                Hold::Shared => shared.acquire_shared(id, &names, until, stop).await?,
+            let who = Who {
+                id: self.holder.id,
+                session: self.holder.session,
             };
+            let got = shared.acquire(who, &names, how, until, &self.settings.stop);
+            let latest = got.await.inspect_err(|e| {
+                self.holder.victim |= matches!(e, Failure::Deadlock);
+            })?;
             self.locked += names.len();
             let mut version = latest.alone;
             if self.heeds_shared(how) {
@@ -153,7 +156,7 @@ impl Txn {
             self.db.0.locks.release(&mut self.holder, version);
         }
         if self.shares
-            && let Some(shared) = &self.db.0.shared_locks
+            && let Some(shared) = self.db.0.shared_locks.get()
         {
             shared.release(self.holder.id, version);
         }
