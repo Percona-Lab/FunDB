@@ -6,7 +6,7 @@ use crate::modes::Modes;
 use crate::types::{Firm, Type, mixed};
 use crate::value::{self, check_number};
 use fundb_collate::Collation;
-use fundb_engine::{Cmp, Context, Function, Kernel, Result};
+use fundb_engine::{Cmp, Context, Function, Kernel, Ready, Result};
 use fundb_parser::deep;
 use fundb_store::{Arena, Kind, OwnedValue, Value};
 use std::sync::Arc;
@@ -94,6 +94,8 @@ pub struct Call {
     /// NULL if an argument is NULL, without calling the function.
     pub strict: bool,
     pub kernel: Kernel,
+    /// What takes the place of `f`.
+    pub ready: Option<Arc<dyn Ready>>,
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +262,7 @@ impl Build {
                 args,
                 strict: false,
                 kernel: Kernel::None,
+                ready: None,
             })),
         }
     }
@@ -303,6 +306,23 @@ impl Build {
         self.made(t, f, args, true, Kernel::None)
     }
 
+    /// A function of which a part was prepared from constant arguments. `args` are the others.
+    pub fn ready(&self, t: Type, f: impl Ready + 'static, args: Vec<Expr>, strict: bool) -> Expr {
+        let deps = args.iter().fold(0, |d, a| d | a.deps);
+        self.folded(Expr {
+            t,
+            deps,
+            origin: Origin::Computed,
+            node: Node::Call(Box::new(Call {
+                f: same,
+                args,
+                strict,
+                kernel: Kernel::None,
+                ready: Some(Arc::new(f)),
+            })),
+        })
+    }
+
     /// A function of two values that is NULL if one is NULL.
     pub fn pair(&self, t: Type, f: Function, kernel: Kernel, l: Expr, r: Expr) -> Expr {
         self.made(t, f, vec![l, r], true, kernel)
@@ -319,6 +339,7 @@ impl Build {
                 args,
                 strict,
                 kernel,
+                ready: None,
             })),
         };
         self.folded(e)
@@ -339,7 +360,11 @@ impl Build {
             Value::NULL
         } else {
             let copied: Result<Vec<_>, _> = args.iter().map(|a| a.copied_to(&arena)).collect();
-            match copied.map(|a| (c.f)(&mut cx, &arena, &a)) {
+            let value = copied.map(|a| match &c.ready {
+                Some(r) => r.call(&mut cx, &arena, &a),
+                None => (c.f)(&mut cx, &arena, &a),
+            });
+            match value {
                 Ok(Ok(v)) if cx.warned == 0 => v,
                 _ => return e,
             }

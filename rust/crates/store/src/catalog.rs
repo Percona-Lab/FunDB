@@ -1008,7 +1008,7 @@ impl Long {
 }
 
 /// Which server FunDB behaves like. It is stored by its name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Compat {
     #[default]
     MySql97,

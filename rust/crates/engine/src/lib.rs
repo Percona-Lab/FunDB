@@ -8,6 +8,7 @@
 //! |---|---|
 //! | [`Chunk`] (`chunk`) | Rows, each with a value for every register. It owns what the values borrow. `selection` has the rows that count. |
 //! | [`Function`] (`context`) | A function of a dialect: values of a row in, a value or an error out. Texts that it makes go into the arena. |
+//! | [`Ready`] (`context`) | A function that has prepared something for the plan, such as a pattern or a format. |
 //! | [`Op`], [`Program`] (`program`) | An expression as a list of operations on registers. |
 //! | [`Kernel`] (`kernels`) | The fast path of an operation with two arguments. It may leave any row to the function, so it cannot change a result. |
 //! | [`Pipe`] (`pipe`) | Filters and computed values behind a step. |
@@ -40,7 +41,7 @@ pub mod steps;
 
 pub use cache::Cache;
 pub use chunk::{Chunk, Pool};
-pub use context::{Context, Function};
+pub use context::{Context, Function, Ready};
 pub use error::{Error, Raised, Result};
 pub use kernels::{Cmp, Kernel};
 pub use memory::{Account, Charge};

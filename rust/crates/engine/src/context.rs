@@ -3,11 +3,23 @@
 use crate::error::{Error, Raised, Result};
 use fundb_store::{Arena, OwnedValue, Value};
 use std::any::Any;
+use std::fmt::Debug;
 
 /// A function that is called for each row. Its arguments and its result borrow from the chunk, and
 /// the arena is that of the chunk.
 pub type Function =
     for<'a> fn(&mut Context<'_>, &'a Arena, &[Value<'a>]) -> Result<Value<'a>, Error>;
+
+/// A function with what it has prepared from constant arguments when the plan was made.
+pub trait Ready: Send + Sync + Debug {
+    /// As `Function`, without the arguments that were prepared.
+    fn call<'a>(
+        &self,
+        cx: &mut Context<'_>,
+        arena: &'a Arena,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>>;
+}
 
 /// The state of a statement as functions see it.
 pub struct Context<'r> {
