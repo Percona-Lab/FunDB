@@ -1,8 +1,13 @@
 # FunDB documentation
 
+These pages are also a [website](https://percona-lab.github.io/FunDB/).
+
 | Document | For whom | Answers |
 |---|---|---|
 | [README](../README.md) | everyone | What works, what does not, how to try it, how fast it is |
+| [Design](design.md) | everyone who wants the idea in ten minutes | Goals, decisions with their price, limits, what happens when something fails |
+| [Deployment](deployment.md) | those who plan an installation | Diagrams from one machine to many, what can be connected, ports |
+| [Comparison](compare.md) | those who choose | FunDB beside Vitess, TiDB, OceanBase, NDB Cluster, Galera and InnoDB Cluster |
 | [Architecture](architecture.md) | those who judge or change the design | How a statement travels, how data is stored, how transactions, locks, the optimizer and parallel queries work |
 | [Developer guide](development.md) | those who change the code | How to build, where things are, rules and recipes, tests, debugging |
 | [Operations guide](operations.md) | those who run it | Installing, options, sizing, availability, monitoring, backup, upgrades, security, troubleshooting |

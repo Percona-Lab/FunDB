@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 190" width="800" height="190" role="img" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif"><title>One machine with FunDB and FoundationDB</title><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4a5365"/></marker></defs><rect width="800" height="190" rx="12" fill="#ffffff"/><rect x="20" y="74" width="130" height="56" rx="6" fill="#eef1f5" stroke="#7a8699" stroke-width="1.4"/>
+<text x="85.0" y="106.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Application</text>
+<rect x="230" y="20" width="550" height="150" rx="10" fill="#f8f9fb" stroke="#b6bdc9" stroke-dasharray="5 4"/>
+<text x="242" y="39" font-size="12" font-weight="600" text-anchor="start" fill="#4a5365">One machine, from 1 GB of memory</text>
+<path d="M150 102 L268 102" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="162" y="94" font-size="11.5" font-weight="400" text-anchor="start" fill="#3b4353">port 3306</text>
+<rect x="270" y="62" width="140" height="80" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="340.0" y="98.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">fundb</text>
+<text x="340.0" y="114.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">SQL</text>
+<path d="M410 102 L478 102" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="430" y="94" font-size="11.5" font-weight="400" text-anchor="start" fill="#3b4353">4500</text>
+<rect x="480" y="62" width="140" height="80" rx="6" fill="#e0f2ee" stroke="#1f7a68" stroke-width="1.4"/>
+<text x="550.0" y="90.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">fdbserver</text>
+<text x="550.0" y="106.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">one process</text>
+<text x="550.0" y="122.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">does everything</text>
+<path d="M620 102 L658 102" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="660" y="62" width="100" height="80" rx="6" fill="#ffffff" stroke="#9aa3b2" stroke-width="1.4"/>
+<text x="710.0" y="98.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Disk</text>
+<text x="710.0" y="114.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">one copy</text></svg>

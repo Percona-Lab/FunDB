@@ -1,0 +1,59 @@
+# The website https://percona-lab.github.io/FunDB/, made from docs/ by .github/workflows/pages.yml.
+#   pip install -r site/requirements.txt && mkdocs serve
+site_name: FunDB
+site_description: A distributed database that speaks MySQL, built on FoundationDB
+site_url: https://percona-lab.github.io/FunDB/
+repo_url: https://github.com/Percona-Lab/FunDB
+repo_name: Percona-Lab/FunDB
+edit_uri: edit/main/docs/
+copyright: Made with an AI assistant and only spot-checked by a person. It may contain mistakes; corrections are welcome as issues.
+exclude_docs: |
+  README.md
+  docs.go
+theme:
+  name: material
+  font: false
+  icon:
+    logo: material/database
+  features: [navigation.tabs, navigation.top, navigation.indexes, content.code.copy, content.tooltips, search.highlight, toc.follow]
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/weather-night, name: Dark}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/weather-sunny, name: Light}
+extra_css: [assets/site.css]
+plugins: [search]
+hooks: [site/hooks.py]
+markdown_extensions:
+  - tables
+  - attr_list
+  - md_in_html
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - {name: mermaid, class: mermaid, format: !!python/name:pymdownx.superfences.fence_code_format }
+  - toc: {permalink: true}
+validation:
+  links: {anchors: warn, unrecognized_links: warn}
+nav:
+  - Home: index.md
+  - Design:
+      - Design: design.md
+      - Architecture in detail: architecture.md
+      - Performance findings: performance.md
+  - Comparison: compare.md
+  - Run it:
+      - Deployment: deployment.md
+      - Operations guide: operations.md
+      - Replication: replication.md
+      - AI agents: agents.md
+  - Use it:
+      - Compatibility: compatibility.md
+      - Additions from MariaDB: mariadb.md
+      - Spatial data: spatial.md
+  - Develop: development.md
+  - Releases: releases.md

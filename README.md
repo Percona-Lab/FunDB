@@ -115,8 +115,11 @@ to run it and what still differs.
 
 ## Documentation
 
+Also as a website: **[percona-lab.github.io/FunDB](https://percona-lab.github.io/FunDB/)**
+
 | | |
 |---|---|
+| [Design](docs/design.md), [deployment](docs/deployment.md), [comparison](docs/compare.md) | the decisions and their price, what runs where, FunDB beside Vitess, TiDB, OceanBase, NDB Cluster, Galera and InnoDB Cluster |
 | [Operations guide](docs/operations.md) | installing, options, sizing, monitoring, backup, upgrades, troubleshooting |
 | [Compatibility](docs/compatibility.md), [additions from MariaDB](docs/mariadb.md), [spatial data](docs/spatial.md) | for those who move or write applications |
 | [Replication](docs/replication.md) | with MySQL and MariaDB, moving to FunDB and back |

@@ -1,0 +1,9 @@
+.md-grid { max-width: 76rem; }
+.md-typeset table:not([class]) { font-size: .68rem; }
+.md-typeset table:not([class]) th { min-width: 4rem; }
+.md-typeset table thead:not(:has(th:not(:empty))) { display: none; }
+.md-typeset td[style*="right"] { white-space: nowrap; }
+.md-typeset figure { width: 100%; margin: 1em 0; }
+.md-typeset figure p { overflow-x: auto; }
+.md-typeset figure img { width: 100%; min-width: 34rem; max-width: 46rem; height: auto; display: block; }
+.md-typeset figcaption { max-width: 46rem; text-align: left; margin: .5em 0 0; font-style: normal; }

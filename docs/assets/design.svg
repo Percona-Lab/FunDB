@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" width="800" height="520" role="img" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif"><title>An application talks to FunDB, which turns SQL into transactions of FoundationDB</title><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4a5365"/></marker></defs><rect width="800" height="520" rx="12" fill="#ffffff"/><rect x="250" y="20" width="300" height="44" rx="6" fill="#eef1f5" stroke="#7a8699" stroke-width="1.4"/>
+<text x="400.0" y="38.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Application</text>
+<text x="400.0" y="54.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">any MySQL or MariaDB driver</text>
+<path d="M400 64 L400 112" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="410" y="92" font-size="11.5" font-weight="400" text-anchor="start" fill="#3b4353">MySQL protocol</text>
+<rect x="40" y="114" width="720" height="176" rx="10" fill="#f8f9fb" stroke="#b6bdc9" stroke-dasharray="5 4"/>
+<text x="52" y="133" font-size="12" font-weight="600" text-anchor="start" fill="#4a5365">FunDB server: keeps no data of its own</text>
+<rect x="60" y="146" width="205" height="56" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="162.5" y="170.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Connections</text>
+<text x="162.5" y="186.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">logins, TLS, protocol</text>
+<rect x="297" y="146" width="205" height="56" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="399.5" y="170.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">SQL</text>
+<text x="399.5" y="186.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">parser, optimizer, execution</text>
+<rect x="535" y="146" width="205" height="56" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="637.5" y="170.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Tables</text>
+<text x="637.5" y="186.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">rows, indexes, definitions</text>
+<rect x="60" y="220" width="442" height="52" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="281.0" y="242.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Row locks</text>
+<text x="281.0" y="258.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">shared with the other FunDB servers</text>
+<rect x="535" y="220" width="205" height="52" rx="6" fill="#e3e8fb" stroke="#3f51b5" stroke-width="1.4"/>
+<text x="637.5" y="242.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Client of FoundationDB</text>
+<text x="637.5" y="258.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">many requests at the same time</text>
+<path d="M265 174 L295 174" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M502 174 L533 174" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M637 202 L637 218" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="40" y="342" width="720" height="158" rx="10" fill="#f8f9fb" stroke="#b6bdc9" stroke-dasharray="5 4"/>
+<text x="52" y="361" font-size="12" font-weight="600" text-anchor="start" fill="#4a5365">FoundationDB cluster, unmodified</text>
+<rect x="60" y="376" width="205" height="104" rx="6" fill="#e0f2ee" stroke="#1f7a68" stroke-width="1.4"/>
+<text x="162.5" y="408.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Proxies, resolvers</text>
+<text x="162.5" y="424.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">give out versions,</text>
+<text x="162.5" y="440.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">check for conflicts</text>
+<text x="162.5" y="456.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">at commit</text>
+<rect x="297" y="376" width="205" height="104" rx="6" fill="#e0f2ee" stroke="#1f7a68" stroke-width="1.4"/>
+<text x="399.5" y="408.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Transaction logs</text>
+<text x="399.5" y="424.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">a commit is done</text>
+<text x="399.5" y="440.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">when it is on the disks</text>
+<text x="399.5" y="456.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">of several machines</text>
+<rect x="535" y="376" width="205" height="104" rx="6" fill="#e0f2ee" stroke="#1f7a68" stroke-width="1.4"/>
+<text x="637.5" y="416.5" font-size="13" font-weight="600" text-anchor="middle" fill="#1d2330">Storage servers</text>
+<text x="637.5" y="432.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">ordered keys in shards,</text>
+<text x="637.5" y="448.5" font-size="11.5" font-weight="400" text-anchor="middle" fill="#3b4353">each on 2 or 3 machines</text>
+<path d="M560 272 L560 316 L245 316 L245 374" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="255" y="311" font-size="11.5" font-weight="400" text-anchor="start" fill="#3b4353">versions, commits</text>
+<path d="M690 272 L690 374" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="698" y="320" font-size="11.5" font-weight="400" text-anchor="start" fill="#3b4353">reads</text>
+<path d="M265 428 L295 428" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M502 428 L533 428" fill="none" stroke="#4a5365" stroke-width="1.5" marker-end="url(#a)"/></svg>
