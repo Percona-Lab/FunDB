@@ -88,6 +88,21 @@ impl Stage {
         self.make = Box::new(move |width, pipe| f(make(width, work), pipe));
     }
 
+    /// Has the steps so far measured, as step `step` of the plan that is shown.
+    pub fn measure(&mut self, step: u32) {
+        self.attach(move |below, pipe| {
+            let below = Box::new(fundb_engine::steps::Measured { below, step });
+            match pipe.is_empty() {
+                true => below,
+                false => Box::new(Through {
+                    below,
+                    pipe,
+                    counts: Counts::No,
+                }),
+            }
+        });
+    }
+
     /// The same for a step without a pipe.
     pub fn wrap(mut self, f: impl FnOnce(Box<dyn Node>) -> Box<dyn Node> + 'static) -> Stage {
         self.attach(|below, pipe| {

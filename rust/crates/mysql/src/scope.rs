@@ -89,6 +89,8 @@ pub struct Binder<'s> {
     pub nested: usize,
     /// How many queries have INTO.
     pub intos: usize,
+    /// How many SELECTs there are so far.
+    pub selects: u32,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
     /// Set for the query of a view: what its names are.
@@ -279,6 +281,8 @@ impl Source {
         **alias == *table && (schema.is_empty() || **of == *schema)
     }
 }
+
+const LACKING: &str = "EXPLAIN/SHOW can not be issued; lacking privileges for underlying table";
 
 impl Binder<'_> {
     pub fn scope(&mut self) -> &mut Scope {
@@ -664,6 +668,12 @@ impl Binder<'_> {
                     // A view has no keys.
                     check_hints(&n.index_hints, &t, &t.name)?;
                     // Whoever reads a view needs rights for it and for the tables that it reads.
+                    if self.build.explains
+                        && let Some(g) = self.guard(&t.schema, &t.name)
+                        && (g.need(privilege::SHOW_VIEW)).is_err()
+                    {
+                        return Err(error(1345, LACKING));
+                    }
                     let mut s = self.view(&t, v, &alias)?;
                     self.protect(&mut s, &t);
                     return Ok(s);

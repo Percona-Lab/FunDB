@@ -878,11 +878,12 @@ impl Planner<'_> {
     /// The rows to change, with all columns of the targets.
     fn rows_to_change(
         &mut self,
+        kind: &'static str,
         b: &Block,
         targets: &BTreeSet<usize>,
         values: &[&Expr],
     ) -> Result<Stage> {
-        let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(e)).collect();
+        let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(b, e)).collect();
         let mut every = vec![];
         for &i in targets {
             let source = &b.sources[i];
@@ -901,6 +902,8 @@ impl Planner<'_> {
             limit: b.limit.as_ref(),
             grouped: false,
         };
+        self.comes(kind, b);
+        self.begin(b)?;
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
         let limit = match &b.limit {
             Some(l) => Some((self.rows(None)?, self.rows(Some(l))?)),
@@ -918,12 +921,13 @@ impl Planner<'_> {
                     all: false,
                 })
             });
+            self.note_limit(&mut stage, b, false);
         }
         Ok(stage)
     }
 
     fn plan_delete(&mut self, b: &Block, from: &[usize]) -> Result<Changing> {
-        let stage = self.rows_to_change(b, &from.iter().copied().collect(), &[])?;
+        let stage = self.rows_to_change("DELETE", b, &from.iter().copied().collect(), &[])?;
         let repeats = repeats(b);
         let unsafe_rows = has_no_key(b, from.iter().copied());
         let mut targets = vec![];
@@ -942,8 +946,9 @@ impl Planner<'_> {
             });
         }
         let below = stage.finish().node;
+        let node = Box::new(steps::Delete { below, targets });
         Ok(Changing {
-            node: Box::new(steps::Delete { below, targets }),
+            node: self.note_change(node, "Delete from", "delete", b, from),
             tables: vec![],
             unsafe_rows,
         })
@@ -953,7 +958,7 @@ impl Planner<'_> {
         let b = &x.block;
         let sources: BTreeSet<usize> = x.set.iter().map(|s| s.0).collect();
         let values: Vec<&Expr> = x.set.iter().map(|s| &s.2).collect();
-        let mut stage = self.rows_to_change(b, &sources, &values)?;
+        let mut stage = self.rows_to_change("UPDATE", b, &sources, &values)?;
         // MySQL counts what it reads, unless the rows were sorted or joined.
         let as_read = b.sources.len() == 1 && b.order.is_empty();
         stage.count(if as_read {
@@ -992,8 +997,10 @@ impl Planner<'_> {
             });
         }
         let below = stage.finish().node;
+        let node = Box::new(steps::Update { below, targets });
+        let changed: Vec<usize> = sources.iter().copied().collect();
         Ok(Changing {
-            node: Box::new(steps::Update { below, targets }),
+            node: self.note_change(node, "Update", "update", b, &changed),
             tables,
             unsafe_rows: has_no_key(b, sources.iter().copied()),
         })
@@ -1013,10 +1020,13 @@ impl Planner<'_> {
             .iter()
             .position(|c| c.auto_increment && !c.hidden);
         let single = matches!(&x.from, From::Rows(r) if r.len() == 1);
+        let replaces = matches!(x.clash, How::Replace);
+        self.begin_insert(if replaces { "REPLACE" } else { "INSERT" }, &t.name);
         let (mut stage, given) = match &x.from {
             From::Query(b) => {
                 let wanted = vec![true; b.out.len()];
                 self.depth += 1; // it may read what it has written in a transaction
+                self.comes("SIMPLE", b);
                 let made = self.block(b, &wanted);
                 self.depth -= 1;
                 let (mut stage, given) = made?;
@@ -1119,15 +1129,16 @@ impl Planner<'_> {
             (c as u32, largest(&t.def.columns[c]), failed)
         });
         let below = stage.finish().node;
+        let node = Box::new(steps::Insert {
+            below,
+            table: t.clone(),
+            row,
+            auto,
+            clash,
+            access: self.all_columns(t),
+        });
         Ok(Changing {
-            node: Box::new(steps::Insert {
-                below,
-                table: t.clone(),
-                row,
-                auto,
-                clash,
-                access: self.all_columns(t),
-            }),
+            node: self.note_stored(node, replaces, &t.name),
             tables: vec![t.clone()],
             unsafe_rows: false,
         })
@@ -1181,7 +1192,7 @@ impl Planner<'_> {
         }
         let rows = rows.len();
         let given = (0..columns as u32).map(Operand::Reg).collect();
-        let stage = Stage::new(layout, move |width, pipe| {
+        let mut stage = Stage::new(layout, move |width, pipe| {
             Box::new(steps::Values {
                 rows,
                 columns,
@@ -1192,6 +1203,7 @@ impl Planner<'_> {
                 pipe,
             })
         });
+        self.note_rows(&mut stage, rows);
         Ok((stage, given))
     }
 
@@ -1243,6 +1255,7 @@ impl Planner<'_> {
         }
         let columns = x.columns.len();
         let mut stage = appended(Layout::after(columns), parts, columns as u32);
+        self.note_rows(&mut stage, rows.len());
         stage.count(Counts::Selected);
         Ok((stage, (0..columns as u32).map(Operand::Reg).collect()))
     }

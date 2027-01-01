@@ -9,6 +9,7 @@ use crate::accounts::rights::Access;
 use crate::answer::{Answer, Kept, Outcome, Sink};
 use crate::convert::NOTE;
 use crate::error::{error, sent, unsupported};
+use crate::explain::{Explain, Total, Traced};
 use crate::fields;
 use crate::front::{Front, lock};
 use crate::listing::{self, ERROR};
@@ -16,6 +17,7 @@ use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task,
 use crate::stats::waited::Waited;
 use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
+use fundb_engine::steps::Measure;
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
 use fundb_store::waits::{Wait, during, waited_for};
@@ -53,7 +55,7 @@ pub struct Server {
 /// Memory that statements use while they run. Sessions that are idle have none.
 pub(crate) struct Tools {
     pool: Pool,
-    scratch: Scratch,
+    pub scratch: Scratch,
 }
 
 /// Tools in the hands of a statement.
@@ -227,6 +229,8 @@ pub struct Session {
 #[derive(Default)]
 struct Facts {
     plan: Option<Arc<Planned>>,
+    /// Of its steps, for EXPLAIN.
+    measures: Vec<Measure>,
     counts: Counts,
     /// For the client.
     rows: u64,
@@ -256,6 +260,8 @@ static NOTHING: LazyLock<Arc<Catalog>> = LazyLock::new(Arc::default);
 struct Said {
     warnings: Vec<Raised>,
     count: u64,
+    /// Not a warning, but it comes the same way.
+    measures: Vec<Measure>,
 }
 
 /// What a run has done.
@@ -317,6 +323,7 @@ impl Attempt<'_> {
         *self.values = params;
         self.said.count = run.cx.warned;
         self.said.warnings = std::mem::take(&mut run.cx.warnings);
+        self.said.measures = std::mem::take(&mut run.measures);
         let rows = done?;
         let found = self.noted.then(|| run.passed.unwrap_or(rows));
         let counts = run.counts;
@@ -926,6 +933,17 @@ impl Session {
             let run = self.select_into(shape, (s, into), values, (answer, more), tools);
             return Box::pin(run).await;
         }
+        match s {
+            Stmt::Explain(x) => {
+                let run = self.explain(shape, x, values, (answer, more), tools);
+                return Box::pin(run).await;
+            }
+            Stmt::ExplainFor(x) => {
+                let run = self.explain_other(x, (answer, more), tools);
+                return Box::pin(run).await;
+            }
+            _ => {}
+        }
         if let Some(task) = task {
             return self
                 .run(shape, task, values, literals, answer, more, tools)
@@ -1139,6 +1157,40 @@ impl Session {
         Ok(kept.rows.pop().unwrap_or_default())
     }
 
+    /// Plans something that is to be explained, and perhaps runs it.
+    pub(crate) async fn trace(
+        &mut self,
+        shape: &Shape,
+        task: Task<'_>,
+        values: &mut Vec<OwnedValue>,
+        tools: &mut Tools,
+    ) -> Result<Traced> {
+        let begin = Instant::now();
+        let account = Account::below(&self.account, "statement", 0);
+        let whole = std::mem::replace(&mut self.account, account);
+        let mut kept = Kept::default();
+        let mut answer = Answer::Kept(&mut kept);
+        let done = self
+            .run(shape, task, values, false, &mut answer, false, tools)
+            .await;
+        let account = std::mem::replace(&mut self.account, whole);
+        done?;
+        let work = self.txn.as_ref().filter(|_| shape.tables).map(|t| t.work);
+        let work = work.unwrap_or_default();
+        Ok(Traced {
+            plan: (self.facts.plan.take()).ok_or(Error::Plan("nothing to explain"))?,
+            measures: std::mem::take(&mut self.facts.measures),
+            total: Total {
+                time: begin.elapsed(),
+                requests: work.requests,
+                rows: work.rows,
+                read: work.read,
+                memory: account.most().max(0) as u64,
+                attempts: 1 + self.facts.retries,
+            },
+        })
+    }
+
     /// Plans and runs something, and answers. What is rarely awaited is in boxes, as the
     /// future of each statement has the size of the largest thing that it awaits.
     #[expect(clippy::too_many_arguments)]
@@ -1152,8 +1204,13 @@ impl Session {
         more: bool,
         tools: &mut Tools,
     ) -> Result<()> {
-        let change = matches!(task, Task::Change(_));
-        if change || shape.locks {
+        let explains = match task {
+            Task::Explain(s, how) => Some((is_change(s), how)),
+            _ => None,
+        };
+        let finds = explains == Some((true, Explain::Analyze));
+        let change = matches!(task, Task::Change(_)) || explains == Some((true, Explain::Run));
+        if change || shape.locks && explains.is_none() {
             self.may_write()?;
         }
         if !shape.system.is_empty() {
@@ -1161,7 +1218,7 @@ impl Session {
         } else if matches!(task, Task::Show(x) if x.tp == ShowStmtType::Variables) {
             Box::pin(self.server.refresh()).await?;
         }
-        let writes = change || shape.locks || shape.shares;
+        let writes = change || finds || shape.locks || shape.shares;
         let tables = shape.tables || matches!(task, Task::Show(_));
         if tables && !self.open {
             match self.vars.autocommit {
@@ -1253,7 +1310,7 @@ impl Session {
                 Ok(plan) => {
                     let mut front = self.vars.front(now, change && !plan.ignore);
                     front.tables = plan.tables.clone();
-                    let rows = matches!(plan.purpose, Purpose::Rows);
+                    let rows = matches!(plan.purpose, Purpose::Rows) && explains.is_none();
                     let found = answer.counts_found();
                     let mut sink = rows.then(|| answer.rows(&plan.fields));
                     let attempt = Attempt {
@@ -1289,12 +1346,14 @@ impl Session {
                             }
                             let before = std::mem::take(&mut self.vars.warnings);
                             let before = (before, self.vars.warned);
+                            let measures = std::mem::take(&mut said.measures);
                             let o = ended(&mut self.vars, about, &ran, &numbers, said);
                             if matches!(task, Task::Show(x) if crate::listing::is_about_warnings(x))
                             {
                                 (self.vars.warnings, self.vars.warned) = before;
                             }
                             self.facts.counts = ran.counts;
+                            self.facts.measures = measures;
                             self.facts.rows += ran.rows;
                             self.facts.affected += o.affected;
                             match sink {

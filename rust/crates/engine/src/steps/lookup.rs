@@ -1,6 +1,7 @@
 //! Joins that look rows up for each row of the left side.
 
 use super::join::{JoinKind, Matches, NOBODY, Pair, copy_left, joined};
+use super::measured::Since;
 use super::scan::Reading;
 use super::{ROWS, Scan};
 use crate::chunk::Chunk;
@@ -39,7 +40,7 @@ impl Node for LookupJoin {
     }
 
     fn below(&self) -> Vec<&dyn Node> {
-        vec![&*self.left]
+        vec![&*self.left, &self.right]
     }
 }
 
@@ -75,14 +76,27 @@ impl State<'_> {
                 while self.reads.len() < AHEAD
                     && let Some(&i) = left.selection.get(self.next)
                 {
+                    let since = n.right.step.map(|s| (s, Since::now(run)));
                     let reading = n.right.read(run, left.row(i)).await?;
+                    if let Some((step, since)) = since {
+                        since.add(run, step);
+                        run.measure(step).loops += 1;
+                    }
                     self.reads.push_back((i, reading));
                     self.next += 1;
                 }
                 let Some((i, reading)) = self.reads.front_mut() else {
                     break;
                 };
-                if let Some(batch) = reading.next(run, &n.right.access).await? {
+                let since = n.right.step.map(|s| (s, Since::now(run)));
+                let batch = reading.next(run, &n.right.access).await?;
+                if let Some((step, since)) = since {
+                    let time = since.add(run, step);
+                    let m = run.measure(step);
+                    m.first += time;
+                    m.rows += batch.as_ref().map_or(0, |b| b.len()) as u64;
+                }
+                if let Some(batch) = batch {
                     let rows = count..count + batch.len() as u32;
                     count = rows.end;
                     pairs.extend(rows.map(|right| Pair { left: *i, right }));

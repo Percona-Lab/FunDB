@@ -8,6 +8,7 @@ use crate::accounts;
 use crate::ddl::rewrite::rewritten;
 use crate::error::{error, unsupported};
 use crate::estimate::{Known, Test};
+use crate::explain::{self, Explain, Explained};
 use crate::expr::{Build, Expr};
 use crate::fields;
 use crate::front::lock;
@@ -148,6 +149,8 @@ pub enum Task<'s> {
     /// One row with these values.
     Values(&'s [Ast]),
     Show(&'s ShowStmt),
+    /// Something of the first two kinds.
+    Explain(&'s Stmt, Explain),
 }
 
 /// What a plan is for.
@@ -194,6 +197,8 @@ pub struct Planned {
     packing: Arc<fundb_store::compress::Dictionaries>,
     /// For statistics.
     pub pattern: OnceLock<Arc<Pattern>>,
+    /// What its steps are, if it is to be shown.
+    pub explained: Option<Explained>,
 }
 
 impl Planned {
@@ -408,11 +413,21 @@ impl Statements {
         {
             tree = p.parse(other.as_bytes());
         }
+        let mut runs = false;
+        if tree.is_err()
+            && let Some(other) = explain::reworded(sql)?
+        {
+            tree = p.parse(other.as_bytes());
+            runs = true;
+        }
         let mut tree = match tree {
             Ok(t) => t,
             Err(e) => accounts::parsed(sql, vars, &mut p)?.ok_or_else(|| unread(sql, &e, vars))?,
         };
         for s in &mut tree {
+            if let (true, Stmt::Explain(x)) = (runs, &mut *s) {
+                x.column = explain::RUNS.into();
+            }
             // DESCRIBE of a table is another name of SHOW COLUMNS.
             if let Stmt::Explain(x) = s
                 && let Some(Stmt::Show(_)) = &x.stmt
@@ -633,6 +648,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         notes: vec![],
         recursions: 0,
         intos: 0,
+        selects: 0,
         nested: 0,
         new_row: None,
         lost: None,
@@ -714,6 +730,14 @@ fn make(
         })
         .collect();
     b.next_param = b.params.len() as u32;
+    let (task, explain) = match task {
+        Task::Explain(s, how) if matches!(s, Stmt::Select(_) | Stmt::SetOpr(_)) => {
+            (Task::Query(s), Some(how))
+        }
+        Task::Explain(s, how) => (Task::Change(s), Some(how)),
+        task => (task, None),
+    };
+    b.build.explains = explain.is_some();
     let mut change = None;
     let mut block = match task {
         Task::Query(q) => {
@@ -733,6 +757,7 @@ fn make(
             b.check_into(s, None)?;
             None
         }
+        Task::Explain(..) => None,
     };
     let ignore = match task {
         Task::Change(Stmt::Insert(x)) => x.ignore_err,
@@ -760,6 +785,7 @@ fn make(
         serializable,
         depth: 0,
         shared: vec![],
+        explain: explain.map(|how| Explained::of(how, given.values)),
     };
     let of_change = change.as_mut().and_then(Change::query);
     if let Some(block) = block.as_mut().or(of_change) {
@@ -772,7 +798,7 @@ fn make(
             limited = block.limit.is_some();
             let q = p.query(block)?;
             out = q.out;
-            q.node
+            p.only_planned(q.node)
         }
         (_, Some(c)) => {
             let made = p.change(c)?;
@@ -793,6 +819,7 @@ fn make(
     let fixed = (0..).zip(&b.params).filter(|(_, p)| p.fixed);
     let fixed = fixed.map(|(i, _)| i).collect();
     let (before, numbers, params) = (p.before, p.numbers, p.next_param as usize);
+    let explained = p.explain;
     let missing = known.missing();
     let (statistics, tests) = known.used();
     let planned = Planned {
@@ -817,6 +844,7 @@ fn make(
         missing,
         packing: catalog.packing.clone(),
         pattern: OnceLock::new(),
+        explained,
     };
     Ok((planned, fixed))
 }

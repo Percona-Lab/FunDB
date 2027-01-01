@@ -50,6 +50,8 @@ pub struct Scan {
     pub base: u32,
     pub width: usize,
     pub pipe: Pipe,
+    /// For joins that are measured, see `Run::measures`.
+    pub step: Option<u32>,
 }
 
 /// What is read.
@@ -153,6 +155,10 @@ impl Node for Scan {
 
     fn name(&self) -> &'static str {
         "scan"
+    }
+
+    fn step(&self) -> Option<u32> {
+        self.step
     }
 }
 

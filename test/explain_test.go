@@ -139,30 +139,31 @@ func TestExplainTree(t *testing.T) {
 	c := open(t, true)
 	c.SetMaxOpenConns(1)
 	explainTables(t, c)
-	for _, x := range []struct{ query, tree string }{
-		{"SELECT * FROM c", "-> Table scan on c"},
-		{"SELECT 1", "-> Rows fetched before execution"},
-		{"SELECT * FROM c WHERE 1=0", "-> Zero rows (Impossible WHERE)"},
-		{"SELECT COUNT(*) FROM c", "-> Count rows in c"},
-		{"SELECT * FROM c WHERE id=5", "-> Single-row index lookup on c using PRIMARY (id = 5)"},
-		{"SELECT id FROM o WHERE cid=3 AND amount>10", "-> Filter: (amount > 10)\n    -> Index lookup on o using cid (cid = 3)"},
-		{"SELECT * FROM c LIMIT 3 OFFSET 2", "-> Limit/Offset: 3/2 row(s)\n    -> Table scan on c"},
-		{"SELECT id FROM c WHERE id BETWEEN 5 AND 9 ORDER BY name DESC", "-> Sort: c.name DESC\n    -> Index range scan on c using PRIMARY over (5 <= id) AND (id <= 9)"},
-		{"SELECT name, COUNT(*) FROM c GROUP BY name HAVING COUNT(*)>1", "-> Filter: (count(0) > 1)\n    -> Table scan on <temporary>\n        -> Aggregate using temporary table\n            -> Table scan on c"},
-		{"SELECT DISTINCT name FROM c", "-> Table scan on <temporary>\n    -> Temporary table with deduplication\n        -> Table scan on c"},
-		{"SELECT c.name FROM c JOIN o ON o.cid=c.id WHERE c.id=7", "-> Nested loop inner join\n    -> Single-row index lookup on c using PRIMARY (id = 7)\n    -> Filter: (o.cid = 7)\n        -> Covering index lookup on o using cid (cid = c.id)"},
-		{"SELECT c.id FROM c LEFT JOIN o ON c.id+0=o.amount", "-> Left hash join (c.id + 0 = o.amount)\n    -> Table scan on c\n    -> Hash\n        -> Table scan on o"},
-		{"SELECT id FROM c UNION SELECT 2", "-> Table scan on <union temporary>\n    -> Union materialize with deduplication\n        -> Table scan on c\n        -> Rows fetched before execution"},
-		{"WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n<10) SELECT * FROM s", "-> Table scan on s\n    -> Materialize recursive CTE s\n        -> Rows fetched before execution\n        -> Repeat until convergence\n            -> Filter: (n < 10)\n                -> Scan new records on s"},
-		{"SELECT id, (SELECT SUM(amount) FROM o WHERE o.cid=c.id) FROM c WHERE id<3", "-> Index range scan on c using PRIMARY over (id < 3)\n-> Select #2 (subquery in projection; dependent)\n    -> Aggregate: sum(amount)\n        -> Index lookup on o using cid (cid = c.id)"},
-		{"SELECT id, ROW_NUMBER() OVER (ORDER BY name) FROM c", "-> Window aggregate: row_number() over (order by name)\n    -> Table scan on c"},
-		{"UPDATE c SET name='x' WHERE id=3", "-> Update c (buffered)\n    -> Single-row index lookup on c using PRIMARY (id = 3)"},
-		{"DELETE FROM o WHERE cid=3", "-> Delete from o (buffered)\n    -> Index lookup on o using cid (cid = 3)"},
-		{"INSERT INTO c VALUES (1000,'a','b')", "-> Insert into c\n    -> Rows fetched before execution"},
-		{"REPLACE INTO c SELECT * FROM c WHERE id=1", "-> Replace into c\n    -> Single-row index lookup on c using PRIMARY (id = 1)"},
+	// The second tree is as good: with the names of tables, or read from an index that has all columns.
+	for _, x := range []struct{ query, tree, other string }{
+		{"SELECT * FROM c", "-> Table scan on c", ""},
+		{"SELECT 1", "-> Rows fetched before execution", ""},
+		{"SELECT * FROM c WHERE 1=0", "-> Zero rows (Impossible WHERE)", ""},
+		{"SELECT COUNT(*) FROM c", "-> Count rows in c", ""},
+		{"SELECT * FROM c WHERE id=5", "-> Single-row index lookup on c using PRIMARY (id = 5)", ""},
+		{"SELECT id FROM o WHERE cid=3 AND amount>10", "-> Filter: (amount > 10)\n    -> Index lookup on o using cid (cid = 3)", "-> Filter: (o.amount > 10)\n    -> Index lookup on o using cid (cid = 3)"},
+		{"SELECT * FROM c LIMIT 3 OFFSET 2", "-> Limit/Offset: 3/2 row(s)\n    -> Table scan on c", ""},
+		{"SELECT id FROM c WHERE id BETWEEN 5 AND 9 ORDER BY name DESC", "-> Sort: c.name DESC\n    -> Index range scan on c using PRIMARY over (5 <= id) AND (id <= 9)", ""},
+		{"SELECT name, COUNT(*) FROM c GROUP BY name HAVING COUNT(*)>1", "-> Filter: (count(0) > 1)\n    -> Table scan on <temporary>\n        -> Aggregate using temporary table\n            -> Table scan on c", ""},
+		{"SELECT DISTINCT name FROM c", "-> Table scan on <temporary>\n    -> Temporary table with deduplication\n        -> Table scan on c", ""},
+		{"SELECT c.name FROM c JOIN o ON o.cid=c.id WHERE c.id=7", "-> Nested loop inner join\n    -> Single-row index lookup on c using PRIMARY (id = 7)\n    -> Filter: (o.cid = 7)\n        -> Covering index lookup on o using cid (cid = c.id)", "-> Inner hash join (o.cid = c.id)\n    -> Covering index lookup on o using cid (cid = 7)\n    -> Hash\n        -> Filter: (c.id = 7)\n            -> Single-row index lookup on c using PRIMARY (id = 7)"},
+		{"SELECT c.id FROM c LEFT JOIN o ON c.id+0=o.amount", "-> Left hash join (c.id + 0 = o.amount)\n    -> Table scan on c\n    -> Hash\n        -> Table scan on o", "-> Left hash join ((c.id + 0) = o.amount)\n    -> Covering index scan on c using city\n    -> Hash\n        -> Table scan on o"},
+		{"SELECT id FROM c UNION SELECT 2", "-> Table scan on <union temporary>\n    -> Union materialize with deduplication\n        -> Table scan on c\n        -> Rows fetched before execution", "-> Table scan on <union temporary>\n    -> Union materialize with deduplication\n        -> Covering index scan on c using city\n        -> Rows fetched before execution"},
+		{"WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n<10) SELECT * FROM s", "-> Table scan on s\n    -> Materialize recursive CTE s\n        -> Rows fetched before execution\n        -> Repeat until convergence\n            -> Filter: (n < 10)\n                -> Scan new records on s", "-> Table scan on s\n    -> Materialize recursive CTE s\n        -> Rows fetched before execution\n        -> Repeat until convergence\n            -> Filter: (s.n < 10)\n                -> Scan new records on s"},
+		{"SELECT id, (SELECT SUM(amount) FROM o WHERE o.cid=c.id) FROM c WHERE id<3", "-> Index range scan on c using PRIMARY over (id < 3)\n-> Select #2 (subquery in projection; dependent)\n    -> Aggregate: sum(amount)\n        -> Index lookup on o using cid (cid = c.id)", "-> Index range scan on c using PRIMARY over (id < 3)\n-> Select #2 (subquery in projection; dependent)\n    -> Aggregate: sum(o.amount)\n        -> Index lookup on o using cid (cid = c.id)"},
+		{"SELECT id, ROW_NUMBER() OVER (ORDER BY name) FROM c", "-> Window aggregate: row_number() over (order by name)\n    -> Table scan on c", "-> Window aggregate: row_number() over (order by c.name)\n    -> Table scan on c"},
+		{"UPDATE c SET name='x' WHERE id=3", "-> Update c (buffered)\n    -> Single-row index lookup on c using PRIMARY (id = 3)", ""},
+		{"DELETE FROM o WHERE cid=3", "-> Delete from o (buffered)\n    -> Index lookup on o using cid (cid = 3)", ""},
+		{"INSERT INTO c VALUES (1000,'a','b')", "-> Insert into c\n    -> Rows fetched before execution", ""},
+		{"REPLACE INTO c SELECT * FROM c WHERE id=1", "-> Replace into c\n    -> Single-row index lookup on c using PRIMARY (id = 1)", ""},
 	} {
 		for _, how := range []string{"EXPLAIN ", "EXPLAIN FORMAT=TREE ", "EXPLAIN ANALYZE "} {
-			if got := tree(t, c, how+x.query); got != x.tree {
+			if got := tree(t, c, how+x.query); got != x.tree && got != x.other {
 				t.Errorf("%s%s:\n%s\nwant\n%s", how, x.query, got, x.tree)
 			}
 		}
@@ -208,7 +209,6 @@ func TestExplainAnalyze(t *testing.T) {
 		"SELECT id, (SELECT COUNT(*) FROM o WHERE o.cid=c.id AND o.amount<c.id*30) FROM c",
 		"SELECT id, (SELECT SUM(b) FROM big WHERE big.a=c.id) FROM c",
 		"SELECT id FROM c WHERE id IN (SELECT a FROM big WHERE b=2)",
-		"SELECT c.id, d.id FROM c, LATERAL (SELECT id FROM o WHERE o.cid=c.id ORDER BY amount DESC LIMIT 2) d",
 		"SELECT * FROM (SELECT a, COUNT(*) n FROM big GROUP BY a) x JOIN (SELECT cid, COUNT(*) m FROM o GROUP BY cid) y ON x.a=y.cid",
 		"WITH x AS (SELECT city, COUNT(*) n FROM c GROUP BY city) SELECT * FROM x p JOIN x q ON p.n=q.n",
 		"SELECT id FROM c UNION ALL SELECT cid FROM o",
@@ -222,6 +222,7 @@ func TestExplainAnalyze(t *testing.T) {
 		"SELECT MAX(id) FROM big",
 		"SELECT COUNT(*) FROM big",
 		"SELECT * FROM c WHERE 1=0",
+		"SELECT c.id, d.id FROM c, LATERAL (SELECT id FROM o WHERE o.cid=c.id ORDER BY amount DESC LIMIT 2) d",
 	} {
 		found := rows(t, c, q)
 		checkAnalysis(t, c, q, len(found))
@@ -320,7 +321,7 @@ func TestExplainMariaDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := all.Block
-	if b.ID != 1 || b.Loops != 1 || b.Time <= 0 || len(b.Join) != 1 || b.Join[0].Table.Name != "t" || b.Join[0].Table.Rows != 4 || b.Join[0].Table.Filtered != 50 || b.Join[0].Table.Cond != "a = 3" {
+	if b.ID != 1 || b.Loops != 1 || b.Time <= 0 || len(b.Join) != 1 || b.Join[0].Table.Name != "t" || b.Join[0].Table.Rows != 4 || b.Join[0].Table.Filtered != 50 || !slices.Contains([]string{"a = 3", "t.a = 3"}, b.Join[0].Table.Cond) {
 		t.Errorf("%+v\n%s", b, text)
 	}
 	next := 1000

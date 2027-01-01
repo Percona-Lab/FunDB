@@ -4,7 +4,7 @@ use crate::chunk::{Chunk, Pool};
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
-use crate::steps::Log;
+use crate::steps::{Log, Measure};
 use fundb_store::waits::{Wait, during};
 use fundb_store::{Batch, Stop, Txn};
 use std::future::Future;
@@ -22,6 +22,11 @@ pub trait Node: Send + Sync {
     /// The steps below it.
     fn below(&self) -> Vec<&dyn Node> {
         vec![]
+    }
+
+    /// Its place in `Run::measures`, if it is measured.
+    fn step(&self) -> Option<u32> {
+        None
     }
 }
 
@@ -93,6 +98,8 @@ pub struct Run<'r> {
     pub(crate) logs: Vec<Log>,
     /// The rows of queries that several steps read.
     pub(crate) shared: Vec<Option<Vec<Chunk>>>,
+    /// What was measured, for EXPLAIN ANALYZE.
+    pub measures: Vec<Measure>,
     /// It has had a turn before.
     pub(crate) turned: bool,
 }
@@ -119,6 +126,7 @@ impl<'r> Run<'r> {
             given: None,
             logs: vec![],
             shared: vec![],
+            measures: vec![],
             turned: false,
         }
     }

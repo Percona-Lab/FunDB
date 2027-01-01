@@ -4,9 +4,10 @@ use crate::compare::{key, keys};
 use crate::emit::{Layout, Leaf};
 use crate::error::unsupported;
 use crate::estimate::{Known, guess};
+use crate::explain::Explained;
 use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::guard::subqueries;
-use crate::optimize::{Choice, Costs, How, Optimizer, Order, is_plain};
+use crate::optimize::{Choice, Costs, How, Looked, ON, Optimizer, Order, is_plain};
 use crate::path::{Equal, Limit, Path, Places, To, Wanted, key_columns};
 use crate::query::{
     Aggregate, AggregateKind, Block, Combined, Part, Recursion, Role, Size, Source, Stands,
@@ -49,6 +50,8 @@ pub struct Planner<'a> {
     pub depth: usize,
     /// The queries of WITH that run once for all sources that read them.
     pub shared: Vec<Common>,
+    /// What is noted of the plan if it is to be shown.
+    pub explain: Option<Explained>,
 }
 
 /// A query that is ready to run.
@@ -202,11 +205,14 @@ impl Planner<'_> {
 
     /// Plans a block. The result has the values of those fields that are wanted.
     pub fn block(&mut self, b: &Block, wanted: &[bool]) -> Result<(Stage, Vec<Operand>)> {
-        deep(|| self.make_block(b, wanted))
+        self.begin(b)?;
+        let made = deep(|| self.make_block(b, wanted));
+        self.end();
+        made
     }
 
     fn make_block(&mut self, b: &Block, wanted: &[bool]) -> Result<(Stage, Vec<Operand>)> {
-        let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(e)).collect();
+        let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(b, e)).collect();
         let every = b.distinct || wanted.iter().all(|w| *w);
         let outs = b.out.iter().zip(wanted).filter(|(_, w)| every || **w);
         let outs: Vec<&Expr> = outs.map(|(o, _)| &o.e).collect();
@@ -248,15 +254,24 @@ impl Planner<'_> {
                         all: false,
                     })
                 });
+                self.note_first(&mut stage);
             }
             stage = self.grouped(stage, b, &after, found.grouped)?;
-            if let Some(t) = self.only_counts(b) {
-                stage = counted(stage, t);
+            match self.only_counts(b) {
+                Some(t) => {
+                    let name = b.sources[0].alias.clone();
+                    stage = counted(stage, t);
+                    self.note_count(&mut stage, &name);
+                }
+                None => self.note_groups(&mut stage, b, found.grouped),
             }
+            let before = self.placed("condition");
             for e in &b.having {
                 self.ready(&mut stage, b, e)?;
                 stage.filter(e)?;
             }
+            self.placed(before);
+            self.note_having(&mut stage, b);
         }
         if !b.windows.is_empty() {
             stage = self.windows(stage, b, &last, found.sorted && !b.grouped)?;
@@ -277,6 +292,7 @@ impl Planner<'_> {
                 of.push(stage.compute(&key(self.build, e))?);
             }
             stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
+            self.note_distinct(&mut stage);
         }
         let all = b.counted && limit.is_some();
         if all {
@@ -294,6 +310,7 @@ impl Planner<'_> {
                     all,
                 })
             });
+            self.note_limit(&mut stage, b, all);
         }
         if !b.distinct {
             for e in &outs {
@@ -344,27 +361,27 @@ impl Planner<'_> {
     }
 
     /// Replaces what is the same for all rows by parameters that are computed before.
-    pub fn fixed(&mut self, e: &Expr) -> Expr {
+    pub fn fixed(&mut self, b: &Block, e: &Expr) -> Expr {
         let mut e = e.clone();
-        self.fix(&mut e);
+        self.fix(b, &mut e);
         e
     }
 
-    fn fix(&mut self, e: &mut Expr) {
+    fn fix(&mut self, b: &Block, e: &mut Expr) {
         match &mut e.node {
-            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(|e| deep(|| self.fix(e))),
-            Node::Not(e) => deep(|| self.fix(e)),
-            Node::Compare(c) => c.sides.iter_mut().for_each(|e| self.fix_value(e)),
-            Node::Like(l) => self.fix_value(&mut l.pattern),
+            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(|e| deep(|| self.fix(b, e))),
+            Node::Not(e) => deep(|| self.fix(b, e)),
+            Node::Compare(c) => c.sides.iter_mut().for_each(|e| self.fix_value(b, e)),
+            Node::Like(l) => self.fix_value(b, &mut l.pattern),
             Node::Let(l) => {
-                self.fix_value(&mut l.value);
-                deep(|| self.fix(&mut l.body));
+                self.fix_value(b, &mut l.value);
+                deep(|| self.fix(b, &mut l.body));
             }
             _ => {}
         }
     }
 
-    fn fix_value(&mut self, e: &mut Expr) {
+    fn fix_value(&mut self, b: &Block, e: &mut Expr) {
         let mut held = false;
         e.walk(&mut |x| held |= matches!(x.node, Node::Held(_)));
         let simple = matches!(e.node, Node::Const(_) | Node::Param(_));
@@ -383,6 +400,7 @@ impl Planner<'_> {
             param,
             width: layout.width(),
         });
+        self.name_param(param, b, e);
         e.node = Node::Param(param);
         e.deps = 0;
     }
@@ -392,7 +410,7 @@ impl Planner<'_> {
         let mut all: Vec<&Expr> = conditions.iter().collect();
         let mut done = vec![];
         if b.sources.is_empty() {
-            let mut stage = one_row();
+            let mut stage = self.one_row();
             self.checked(&mut stage, b, &all, &mut done, 0, true)?;
             return Ok((stage, Found::default()));
         }
@@ -406,7 +424,7 @@ impl Planner<'_> {
         if b.sources.iter().any(|s| s.on.iter().any(has_subquery)) {
             return Err(unsupported("subqueries in the condition of an outer join"));
         }
-        let mut fixed = |l: &[Expr]| l.iter().map(|e| self.fixed(e)).collect::<Vec<_>>();
+        let mut fixed = |l: &[Expr]| l.iter().map(|e| self.fixed(b, e)).collect::<Vec<_>>();
         let implied = fixed(&b.implied);
         let on: Vec<Vec<Expr>> = b.sources.iter().map(|s| fixed(&s.on)).collect();
         // What follows for a single source makes it smaller before it is joined.
@@ -421,11 +439,21 @@ impl Planner<'_> {
         let (known, costs) = (self.known, self.costs);
         let mut o = Optimizer::new((self.build, b), conditions, &reads, (known, costs), sizes);
         (o.order, o.limit, o.grouped) = (aim.order, aim.limit, aim.grouped);
+        o.shown = self.explains();
         let Order {
             choices,
             sorted,
             grouped,
         } = o.choose();
+        let mut looks = vec![];
+        if o.shown {
+            let mut before = 0;
+            for c in &choices {
+                looks.push(o.look(c, before));
+                before |= 1 << c.source;
+            }
+        }
+        let mut looks = looks.into_iter();
         if choices.len() != b.sources.len() {
             return Err(Error::Plan("no order of joins"));
         }
@@ -433,22 +461,46 @@ impl Planner<'_> {
         let mut bound: Deps = 0;
         let mut stage: Option<Stage> = None;
         let last = choices.len() - 1;
+        // Conditions that the path of a source fulfils are not shown.
+        let (mut hidden, count) = (vec![], all.len());
         for (i, c) in choices.into_iter().enumerate() {
             let (n, reads) = (c.source, &reads[c.source]);
+            let look = looks.next().unwrap_or_default();
+            if let (Some(p), Some(t)) = (&c.path, b.sources[n].table())
+                && p.is_exact(t)
+            {
+                hidden.extend(p.uses.iter().copied().filter(|u| *u < count));
+            }
+            if !matches!(c.how, How::Each) {
+                self.expect_read(&b.sources[n]);
+            }
             let mut next = match (stage, &c.how) {
                 (stage, How::Each) => self.each(stage, b, n)?,
                 (None, How::Values) => {
                     all.extend(&on[n]);
-                    self.first_values(b, &c, &on[n], reads)?
+                    self.first_values(b, (&c, look), &on[n], reads)?
                 }
-                (None, _) => self.first(b, &c, reads, early)?,
-                (Some(s), _) => self.join(s, b, &c, (&all, &on[n]), reads)?,
+                (None, _) => {
+                    let mut s = self.first(b, &c, reads, early)?;
+                    if let Some(step) = self.note_read(b, &c, look, reads) {
+                        s.measure(step);
+                    }
+                    s
+                }
+                (Some(s), _) => self.join(s, b, (&c, look), (&all, &mut done, &on[n]), reads)?,
             };
             bound |= 1 << n;
-            self.checked(&mut next, b, &all, &mut done, bound, i == last)?;
+            let checked = self.checked(&mut next, b, &all, &mut done, bound, i == last)?;
+            let shown = checked
+                .iter()
+                .filter(|i| !hidden.contains(i))
+                .map(|i| all[*i]);
+            let shown: Vec<&Expr> = shown.collect();
+            self.note_filter(&mut next, b, &shown, Some(c.rows));
             stage = Some(next);
         }
         let stage = stage.ok_or(Error::Plan("no sources"))?;
+        let stage = self.gated(stage, b, &all[..count])?;
         Ok((stage, Found { sorted, grouped }))
     }
 
@@ -489,7 +541,7 @@ impl Planner<'_> {
     }
 
     /// Estimates how many rows a query has, and what it costs.
-    fn size(&mut self, b: &Block) -> Result<Size> {
+    pub fn size(&mut self, b: &Block) -> Result<Size> {
         if let Some(s) = b.size.get() {
             return Ok(s);
         }
@@ -532,7 +584,35 @@ impl Planner<'_> {
         Ok((rows, cost))
     }
 
-    /// Adds the conditions that can be checked now, and with `last` all others.
+    /// Has the steps run only if the conditions hold that are the same for all rows.
+    fn gated(&mut self, stage: Stage, b: &Block, all: &[&Expr]) -> Result<Stage> {
+        let fixed = |e: &&Expr| is_plain(e) && e.deps & !SESSION == 0;
+        let now: Vec<Expr> = all.iter().copied().filter(fixed).cloned().collect();
+        if now.is_empty() {
+            return Ok(stage);
+        }
+        let mut layout = Layout::default();
+        let (program, holds) = layout.program(&Expr::every(now))?;
+        let width = layout.width();
+        let closed = self.explains() && {
+            let fixed = b.conditions.iter().filter(fixed).cloned().collect();
+            let mut layout = Layout::default();
+            let (program, holds) = layout.program(&Expr::every(fixed))?;
+            self.known.is_false((&program, &holds), layout.width())
+        };
+        let mut stage = stage.wrap(move |below| {
+            Box::new(steps::Gate {
+                below,
+                program,
+                holds,
+                width,
+            })
+        });
+        self.note_gate(&mut stage, closed);
+        Ok(stage)
+    }
+
+    /// Adds the conditions that can be checked now, and with `last` all others. Returns which.
     fn checked(
         &mut self,
         stage: &mut Stage,
@@ -541,7 +621,8 @@ impl Planner<'_> {
         done: &mut Vec<usize>,
         bound: Deps,
         last: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<usize>> {
+        let first = done.len();
         for (i, e) in all.iter().enumerate() {
             if is_plain(e) && e.deps & SOURCES & !bound == 0 && !done.contains(&i) {
                 stage.filter(e)?;
@@ -549,14 +630,17 @@ impl Planner<'_> {
             }
         }
         if last {
+            let before = self.placed("condition");
             for (i, e) in all.iter().enumerate() {
                 if !done.contains(&i) {
                     self.ready(stage, b, e)?;
                     stage.filter(e)?;
+                    done.push(i);
                 }
             }
+            self.placed(before);
         }
-        Ok(())
+        Ok(done[first..].to_vec())
     }
 
     fn options(&self, b: &Block, c: &Choice, early: bool) -> ReadOptions {
@@ -663,6 +747,7 @@ impl Planner<'_> {
                             base: 0,
                             width,
                             pipe,
+                            step: None,
                         })
                     });
                 }
@@ -819,7 +904,11 @@ impl Planner<'_> {
                     _ => Err(Error::Plan("no query")),
                 }?;
                 self.depth = depth;
-                let below = stage.finish();
+                let mut below = stage.finish();
+                if let (What::Derived(_), Some(w)) = (&source.what, &source.with) {
+                    let text = format!("Materialize CTE {}", w.name);
+                    below.node = self.note_made(below.node, text);
+                }
                 let of = used
                     .iter()
                     .map(|c| below.layout.at.get(&Leaf::Column(n, *c)).cloned());
@@ -862,6 +951,7 @@ impl Planner<'_> {
         let is_wanted = |c| whole || reads.contains(&c);
         let wanted: Vec<bool> = (0..columns).map(is_wanted).collect();
         if let [one] = parts {
+            self.comes("DERIVED", &one.block);
             let (mut stage, out) = self.block(&one.block, &wanted)?;
             let at = (0..).map(|c| Leaf::Column(n, c)).zip(out);
             stage.layout.at = at.collect();
@@ -870,13 +960,17 @@ impl Planner<'_> {
         // The steps whose rows follow each other. Those of the first `distinct` come once.
         let (mut list, mut distinct) = (vec![], 0);
         let of = || (0..columns).map(Operand::Reg).collect();
-        let once = |list: &mut Vec<Box<dyn Plan>>, distinct: usize| {
+        let once = |x: &mut Self, list: &mut Vec<Box<dyn Plan>>, distinct: usize| {
             if distinct > 0 {
                 let below = Box::new(steps::Append(list.drain(..distinct).collect()));
-                list.insert(0, Box::new(steps::Distinct { below, of: of() }));
+                let node = Box::new(steps::Distinct { below, of: of() });
+                let text = "Union materialize with deduplication".into();
+                list.insert(0, x.note_kept(node, "union", text));
             }
         };
-        for p in parts {
+        let new = self.combines(parts, false);
+        for (i, p) in parts.iter().enumerate() {
+            self.comes_part(i, &p.block);
             let (stage, take) = self.block(&p.block, &wanted)?;
             let below = stage.finish().node;
             let node: Box<dyn Plan> = Box::new(steps::Project { below, take });
@@ -887,19 +981,38 @@ impl Planner<'_> {
                 }
                 continue;
             }
-            once(&mut list, std::mem::take(&mut distinct));
+            once(self, &mut list, std::mem::take(&mut distinct));
             let left = Box::new(steps::Append(std::mem::take(&mut list)));
-            list.push(Box::new(steps::Sets {
+            let node = Box::new(steps::Sets {
                 left,
                 right: node,
                 of: of(),
                 except: p.how == Combined::Except,
                 all: !p.distinct,
-            }));
+            });
+            let word = match p.how {
+                Combined::Except => "Except",
+                _ => "Intersect",
+            };
+            let how = if p.distinct {
+                " with deduplication"
+            } else {
+                ""
+            };
+            let text = format!("{word} materialize{how}");
+            list.push(self.note_kept(node, word, text));
         }
-        once(&mut list, distinct);
+        once(self, &mut list, distinct);
         let all = (0..columns).collect();
-        Ok(appended(Layout::default().with(n, &all), list, columns))
+        let several = list.len() > 1;
+        let mut stage = appended(Layout::default().with(n, &all), list, columns);
+        if several {
+            self.note_append(&mut stage);
+        }
+        if new {
+            self.end();
+        }
+        Ok(stage)
     }
 
     fn recursive(
@@ -911,8 +1024,13 @@ impl Planner<'_> {
     ) -> Result<Stage> {
         let columns = source.columns.len();
         let mut parts: Vec<Box<dyn Plan>> = vec![];
-        for p in &r.parts {
-            let Query { node, out } = self.query(&p.block)?;
+        let new = self.combines(&r.parts, true);
+        for (i, p) in r.parts.iter().enumerate() {
+            self.comes_part(i, &p.block);
+            let Query { mut node, out } = self.query(&p.block)?;
+            if i >= r.first {
+                node = self.headed(node, "Repeat until convergence");
+            }
             parts.push(Box::new(steps::Project {
                 below: node,
                 take: out,
@@ -921,8 +1039,11 @@ impl Planner<'_> {
         let distinct = r.parts.iter().rposition(|p| p.distinct);
         let (first, slot) = (r.first, r.slot);
         let take = reads.iter().copied().collect();
+        if new {
+            self.end();
+        }
         let layout = Layout::default().with(n, reads);
-        Ok(Stage::new(layout, move |width, pipe| {
+        let mut stage = Stage::new(layout, move |width, pipe| {
             Box::new(steps::Recursive {
                 parts,
                 first,
@@ -934,7 +1055,9 @@ impl Planner<'_> {
                 width,
                 pipe,
             })
-        }))
+        });
+        self.note_recursion(&mut stage, &source.alias);
+        Ok(stage)
     }
 
     /// Runs the subquery for which source `n` stands for each row.
@@ -947,10 +1070,17 @@ impl Planner<'_> {
         else {
             return Err(Error::Plan("no subquery"));
         };
-        let mut stage = stage.unwrap_or_else(one_row);
+        let mut stage = stage.unwrap_or_else(|| self.one_row());
+        let place = match role {
+            Role::Value(..) => "projection",
+            _ => "condition",
+        };
+        let before = self.placed(place);
         self.ready(&mut stage, b, e)?;
+        self.placed(before);
         if !matches!(role, Role::Value(..)) {
             stage.filter(e)?;
+            self.note_filter(&mut stage, b, &[e], None);
         }
         Ok(stage)
     }
@@ -959,15 +1089,20 @@ impl Planner<'_> {
     fn first_values(
         &mut self,
         b: &Block,
-        c: &Choice,
+        (c, look): (&Choice, Looked),
         on: &[Expr],
         reads: &BTreeSet<u32>,
     ) -> Result<Stage> {
         let mut stage = self.first(b, c, reads, false)?;
+        if let Some(step) = self.note_read(b, c, look, reads) {
+            stage.measure(step);
+        }
         let own = |e: &&Expr| e.deps & SOURCES == 1 << c.source;
         for e in on.iter().filter(own) {
             stage.filter(e)?;
         }
+        let shown: Vec<&Expr> = on.iter().filter(own).collect();
+        self.note_filter(&mut stage, b, &shown, None);
         let mut of = vec![];
         for e in on.iter().filter(|e| !own(e)) {
             let Node::Compare(x) = &e.node else { continue };
@@ -977,7 +1112,9 @@ impl Planner<'_> {
             };
             of.push(stage.compute(if l.deps & 1 << c.source != 0 { &l } else { &r })?);
         }
-        Ok(stage.wrap(|below| Box::new(steps::Distinct { below, of })))
+        let mut stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
+        self.note_distinct(&mut stage);
+        Ok(stage)
     }
 
     /// Joins a source to the rows of those before it. `on` is its own condition.
@@ -985,8 +1122,8 @@ impl Planner<'_> {
         &mut self,
         mut stage: Stage,
         b: &Block,
-        c: &Choice,
-        (all, on): (&[&Expr], &[Expr]),
+        (c, look): (&Choice, Looked),
+        (all, done, on): (&[&Expr], &mut Vec<usize>, &[Expr]),
         reads: &BTreeSet<u32>,
     ) -> Result<Stage> {
         let (n, source) = (c.source, &b.sources[c.source]);
@@ -1006,9 +1143,11 @@ impl Planner<'_> {
             let left = stage.finish();
             let mut layout = Layout::after(left.width);
             layout.at = left.layout.at;
+            let rest = rest_of_lookup(t, c, kind, on);
             let (on, layout) = on_pipe(layout.with(n as u32, reads), on.iter())?;
             let (below, base) = (left.node, left.width as u32);
-            let stage = Stage::new(layout, move |width, pipe| {
+            let step = self.note_read(b, c, look, reads);
+            let mut stage = Stage::new(layout, move |width, pipe| {
                 let right = steps::Scan {
                     access,
                     seek,
@@ -1016,6 +1155,7 @@ impl Planner<'_> {
                     base,
                     width,
                     pipe: Pipe::default(),
+                    step,
                 };
                 Box::new(steps::LookupJoin {
                     left: below,
@@ -1025,17 +1165,26 @@ impl Planner<'_> {
                     pipe,
                 })
             });
+            self.note_join(&mut stage, b, c, (kind, &rest));
             return value_of(stage, source);
         };
         let mut right = self.first(b, c, reads, false)?;
+        if let Some(step) = self.note_read(b, c, look, reads) {
+            right.measure(step);
+        }
         let only = |e: &Expr| is_plain(e) && e.deps & SOURCES == 1 << n;
         let own: Vec<&Expr> = match kind {
-            JoinKind::Inner => all.iter().copied().filter(|e| only(e)).collect(),
+            JoinKind::Inner => {
+                let now = |e: &Expr| only(e) || hashed.iter().any(|h| std::ptr::eq(*h, e));
+                done.extend((0..all.len()).filter(|i| now(all[*i])));
+                all.iter().copied().filter(|e| only(e)).collect()
+            }
             _ => on.iter().filter(|e| only(e)).collect(),
         };
-        for e in own {
+        for e in &own {
             right.filter(e)?;
         }
+        self.note_filter(&mut right, b, &own, None);
         let (mut left_keys, mut right_keys) = (vec![], vec![]);
         for e in hashed {
             let Node::Compare(c) = &e.node else { continue };
@@ -1048,6 +1197,7 @@ impl Planner<'_> {
             left_keys.push(stage.compute(&l)?);
             right_keys.push(right.compute(&r)?);
         }
+        self.note_heading(&mut right, "Hash");
         let (left, right) = (stage.finish(), right.finish());
         let leaves = reads.iter().map(|c| Leaf::Column(n as u32, *c)).collect();
         let (mut take, mut layout) = moved(&right.layout, &leaves, left.width)?;
@@ -1065,9 +1215,10 @@ impl Planner<'_> {
         let rest = on
             .iter()
             .filter(|e| !only(e) && !hashed.iter().any(|h| std::ptr::eq(*h, *e)));
-        let (on, layout) = on_pipe(layout, rest)?;
+        let rest: Vec<&Expr> = rest.collect();
+        let (on, layout) = on_pipe(layout, rest.iter().copied())?;
         let (base, left, right) = (left.width as u32, left.node, right.node);
-        let stage = Stage::new(layout, move |width, pipe| {
+        let mut stage = Stage::new(layout, move |width, pipe| {
             Box::new(steps::HashJoin {
                 left,
                 right,
@@ -1081,6 +1232,7 @@ impl Planner<'_> {
                 pipe,
             })
         });
+        self.note_join(&mut stage, b, c, (kind, &rest));
         value_of(stage, source)
     }
 
@@ -1106,7 +1258,7 @@ impl Planner<'_> {
             }
             let when = guard.map(|g| stage.test(g)).transpose()?;
             self.depth += 1;
-            let made = self.subquery(stage, &b.subqueries[n as usize], when.as_ref());
+            let made = self.subquery(stage, b, &b.subqueries[n as usize], when.as_ref());
             self.depth -= 1;
             let made = made?;
             let to = stage.layout.register();
@@ -1138,15 +1290,20 @@ impl Planner<'_> {
     fn subquery(
         &mut self,
         stage: &mut Stage,
+        b: &Block,
         q: &Subquery,
         when: Option<&Operand>,
     ) -> Result<Made> {
         let mut outer = vec![];
         for o in &q.block.outer {
             outer.push((stage.compute_for(when, &o.e)?, o.param));
+            self.name_param(o.param, b, &o.e);
         }
         let wanted = vec![!matches!(q.kind, SubqueryKind::Exists); q.block.out.len()];
+        let number = self.queries();
+        self.comes("SUBQUERY", &q.block);
         let (mut inner, out) = self.block(&q.block, &wanted)?;
+        self.note_subquery(&mut inner, number);
         Ok(match &q.kind {
             SubqueryKind::Value => {
                 let many = Raised {
@@ -1259,7 +1416,10 @@ impl Planner<'_> {
             return Ok((stage, out));
         }
         let after = if b.distinct { &[] } else { outs };
-        self.resorted(stage, b, by, after, out, most)
+        let limited = most.is_some();
+        let (mut stage, out) = self.resorted(stage, b, by, after, out, most)?;
+        self.note_sort(&mut stage, b, limited);
+        Ok((stage, out))
     }
 
     /// Sorts the rows and keeps what `after` needs and the values `out`.
@@ -1399,6 +1559,14 @@ fn value_of(mut stage: Stage, s: &Source) -> Result<Stage> {
         stage.layout.at.insert(Leaf::Subquery(*n), o);
     }
     Ok(stage)
+}
+
+/// The conditions of an outer join that a lookup does not fulfil.
+fn rest_of_lookup<'e>(t: &Table, c: &Choice, kind: JoinKind, on: &'e [Expr]) -> Vec<&'e Expr> {
+    let exact = c.path.as_ref().filter(|p| p.is_exact(t));
+    let uses = exact.map_or(&[][..], |p| &p.uses);
+    let shown = |i: &usize| kind != JoinKind::Inner && !uses.contains(&(ON * (c.source + 1) + i));
+    (0..on.len()).filter(shown).map(|i| &on[i]).collect()
 }
 
 /// The program that checks the condition of an outer join.

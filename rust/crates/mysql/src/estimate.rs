@@ -10,7 +10,7 @@ use crate::convert::{Fit, fit};
 use crate::emit::Layout;
 use crate::expr::{AGGREGATE, Expr, Node, OUTER, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::front::Front;
-use fundb_engine::{Cmp, Context};
+use fundb_engine::{Cmp, Context, Operand, Program};
 use fundb_store::keys::Bound;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Database, OwnedValue, Statistics, Value};
@@ -235,6 +235,14 @@ impl<'a> Known<'a> {
             tests: RefCell::default(),
             assumed: Cell::new(None),
         }
+    }
+
+    /// Whether a condition without columns does not hold. Nobody knows that of one that cannot be
+    /// computed.
+    pub fn is_false(&self, (program, holds): (&Program, &Operand), width: usize) -> bool {
+        let mut cx = Context::new(self.front, self.params.borrow().clone());
+        let v = program.once(&mut cx, holds, width);
+        v.is_ok_and(|v| v.get().is_null() || v.get().n == 0)
     }
 
     fn statistics(&self, t: &Arc<Table>) -> Option<Arc<Statistics>> {

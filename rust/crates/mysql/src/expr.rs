@@ -102,7 +102,13 @@ pub struct Call {
     pub kernel: Kernel,
     /// What takes the place of `f`.
     pub ready: Option<Arc<dyn Ready>>,
+    /// For EXPLAIN. What was made from the same part of the statement has it only once.
+    pub shown: Option<Arc<Shown>>,
 }
+
+/// How a call looks in the statement: texts, and the arguments between them.
+#[derive(Debug)]
+pub struct Shown(pub Vec<(Box<str>, Option<usize>)>);
 
 /// In which order the arguments of a function are computed. It shows in errors and warnings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,6 +218,21 @@ impl Expr {
         match &self.node {
             Node::Column(c) => Some(c),
             _ => None,
+        }
+    }
+
+    /// That all conditions hold.
+    pub fn every(mut list: Vec<Expr>) -> Expr {
+        if list.len() == 1
+            && let Some(one) = list.pop()
+        {
+            return one;
+        }
+        Expr {
+            t: Type::TRUTH,
+            deps: list.iter().fold(0, |d, e| d | e.deps),
+            node: Node::And(list),
+            origin: Origin::Computed,
         }
     }
 
@@ -344,6 +365,8 @@ pub struct Build {
     pub text: Collation,
     /// The time zone of the session is not UTC.
     pub zoned: bool,
+    /// Calls are to know how they look in the statement.
+    pub explains: bool,
     front: Front,
     /// The last number of a constant about which there can be a warning.
     warnings: i64,
@@ -358,6 +381,7 @@ impl Build {
             modes,
             text,
             zoned,
+            explains: false,
             warnings: 0,
             held: 0,
         }
@@ -391,6 +415,7 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: None,
+                shown: None,
             })),
         }
     }
@@ -448,6 +473,7 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: Some(Arc::new(f)),
+                shown: None,
             })),
         })
     }
@@ -470,6 +496,7 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel,
                 ready: None,
+                shown: None,
             })),
         };
         self.folded(e)

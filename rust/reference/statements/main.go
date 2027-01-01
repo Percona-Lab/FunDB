@@ -53,6 +53,7 @@ func main() {
 	each := flag.Int("each", 0, "how many differences of the same kind are shown; 0: all")
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
 	database := flag.String("database", "statements", "the database, which is made anew")
+	explain := flag.Bool("explain", false, "check the plans of the first server instead, which has to be FunDB")
 	file := flag.String("file", "", "the statements, one in a line")
 	flag.Parse()
 	var all []server
@@ -95,6 +96,27 @@ func main() {
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
 		q := k.make(g)
+		if *explain {
+			s := all[0]
+			if k.name == "define" {
+				continue
+			}
+			s.run("BEGIN")
+			a, d := s.run(q), ""
+			s.run("ROLLBACK")
+			if a.code == 0 {
+				d = s.explained(q, a, k.changes)
+			}
+			if d == "" {
+				same[k.name]++
+				continue
+			}
+			wrong[k.name]++
+			if shown++; shown <= *show {
+				fmt.Printf("%s\n  %s\n", q, d)
+			}
+			continue
+		}
 		answers := make([]answer, len(all))
 		for i, s := range all {
 			if k.name == "define" {
@@ -103,6 +125,14 @@ func main() {
 			}
 			if !k.changes {
 				answers[i] = s.run(q)
+				if k.name == "joins" && strings.Contains(q, " LIMIT ") {
+					// Which of the texts that are equal come first is open.
+					for _, r := range answers[i].rows {
+						for c, v := range r {
+							r[c] = strings.ToLower(v)
+						}
+					}
+				}
 				continue
 			}
 			s.run("BEGIN")
@@ -223,6 +253,11 @@ func check(err error) {
 	}
 }
 
+var (
+	hasRows    = regexp.MustCompile(`(?i)^\(*(SELECT|WITH)\b`)
+	withChange = regexp.MustCompile(`^WITH .*\) (UPDATE|DELETE|INSERT) `)
+)
+
 func (s server) run(q string) (a answer) {
 	ctx := context.Background()
 	failed := func(err error) answer {
@@ -234,7 +269,7 @@ func (s server) run(q string) (a answer) {
 		a.code, a.text = e.Number, expression(e.Message)
 		return a
 	}
-	if first := strings.ToUpper(strings.TrimLeft(q, "(")); !strings.HasPrefix(first, "SELECT") {
+	if !hasRows.MatchString(q) || withChange.MatchString(q) {
 		r, err := s.c.ExecContext(ctx, q)
 		if err != nil {
 			return failed(err)

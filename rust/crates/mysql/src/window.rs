@@ -206,7 +206,9 @@ impl Binder<'_> {
         (window, frame): (u32, Frame),
     ) -> Result<Expr> {
         let others = std::mem::take(&mut self.scope().block.aggregates);
+        let count = args.len();
         let made = self.made_aggregate(name, args, false);
+        self.name_aggregates(0, name, count);
         let own = std::mem::replace(&mut self.scope().block.aggregates, others);
         let mut e = made?;
         let args: Vec<Vec<Expr>> = own.iter().map(|a| a.args.clone()).collect();
@@ -473,6 +475,7 @@ impl Planner<'_> {
             }
             self.window(&mut stage, b, (i, w))?;
         }
+        self.note_windows(&mut stage, b);
         Ok(stage)
     }
 

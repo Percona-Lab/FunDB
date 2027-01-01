@@ -91,6 +91,18 @@ pub struct Choice<'e> {
     pub cost: f64,
 }
 
+/// More about a choice.
+#[derive(Default)]
+pub struct Looked {
+    /// The keys that could find its rows.
+    pub possible: Vec<String>,
+    /// How many rows are read for each of those before it, and how many percent are left.
+    pub rows: f64,
+    pub filtered: f64,
+    /// Of reading it once.
+    pub cost: f64,
+}
+
 /// How a block is read.
 #[derive(Clone, Default)]
 pub struct Order<'e> {
@@ -124,6 +136,8 @@ pub struct Optimizer<'e> {
     pub grouped: bool,
     /// The number of rows matters.
     pub counted: bool,
+    /// The choices are shown, so that the estimates matter although they decide nothing.
+    pub shown: bool,
     sources: Vec<OnceCell<Rc<About<'e>>>>,
     joins: RefCell<HashMap<(usize, Deps), Rc<Joined<'e>>>>,
 }
@@ -173,7 +187,7 @@ pub fn is_plain(e: &Expr) -> bool {
 }
 
 /// The numbers of the conditions of outer joins begin here, with so many for each source.
-const ON: usize = 1 << 16;
+pub const ON: usize = 1 << 16;
 
 impl<'e> Optimizer<'e> {
     pub fn new(
@@ -198,6 +212,7 @@ impl<'e> Optimizer<'e> {
             limit: None,
             grouped: block.grouped,
             counted: false,
+            shown: false,
             joins: RefCell::default(),
         }
     }
@@ -234,7 +249,14 @@ impl<'e> Optimizer<'e> {
             None if all.len() == 1 => all[0].clone(),
             None => return None,
         };
-        p.uses.clear();
+        let (mut rows, mut cost) = (1.0, 0.0);
+        if self.shown {
+            let a = self.about(0);
+            rows = a.kept;
+            cost = self.costs.trip + self.read(0, &a.facts, &p, self.found(0, &a.facts, &p));
+        } else {
+            p.uses.clear();
+        }
         let (sorted, grouped, reverse) = self.brought(&p, t, 0);
         Some(Order {
             choices: vec![Choice {
@@ -242,12 +264,52 @@ impl<'e> Optimizer<'e> {
                 path: Some(p),
                 how: How::First,
                 reverse,
-                rows: 1.0,
-                cost: 0.0,
+                rows,
+                cost,
             }],
             sorted,
             grouped,
         })
+    }
+
+    /// Tells more about a choice, for EXPLAIN.
+    pub fn look(&self, c: &Choice, bound: Deps) -> Looked {
+        let (n, a) = (c.source, self.about(c.source));
+        let all = a.facts.rows.max(1.0);
+        let What::Table(t) = &self.block.sources[n].what else {
+            let (rows, cost) = self.sizes[n];
+            return Looked {
+                possible: vec![],
+                filtered: 100.0 * a.kept / all,
+                rows,
+                cost,
+            };
+        };
+        let mut possible = vec![];
+        for p in paths(n as u32, t, &a.conditions, a.links) {
+            let name = p.index.map_or("PRIMARY", |i| &*t.def.indexes[i].name);
+            if p.is_narrow() && !possible.iter().any(|o| o == name) {
+                possible.push(name.to_string());
+            }
+        }
+        let Some(p) = &c.path else {
+            return Looked::default();
+        };
+        let arms = p.arms().iter().map(|p| self.found(n, &a.facts, p));
+        let rows = match p.arms().len() {
+            1 => arms.sum::<f64>(),
+            _ => self.found(n, &a.facts, p),
+        };
+        let (share, trip) = match c.how {
+            How::Lookup => (self.joined(n, bound).share, 0.0),
+            _ => (1.0, self.costs.trip),
+        };
+        Looked {
+            possible,
+            filtered: (100.0 * a.kept * share / rows.max(1.0 / all)).min(100.0),
+            cost: trip + self.read(n, &a.facts, p, rows),
+            rows,
+        }
     }
 
     /// Whether the best way is the same for any values of the parameters.

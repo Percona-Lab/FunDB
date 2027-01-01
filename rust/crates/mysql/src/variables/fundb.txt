@@ -131,8 +131,6 @@ all	!	admin_ssl_crlpath
 all	!	admin_ssl_key
 all	!	admin_tls_ciphersuites
 all	!	admin_tls_version
-all	!	explain_format
-all	!	explain_json_format_version
 all	!	min_examined_row_limit
 all	!	check_constraint_checks
 all	!	system_versioning_asof

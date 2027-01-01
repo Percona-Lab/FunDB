@@ -151,6 +151,7 @@ impl Binder<'_> {
         let mut done = done?;
         w.readers.set(w.readers.get() + 1);
         done.with = Some(Shared {
+            name: (&*w.name).into(),
             readers: w.readers,
             once: false,
             whole: vec![],

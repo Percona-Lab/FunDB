@@ -91,7 +91,14 @@ const OLD_VALUES_INSIDE: &str = "The VALUES function is deprecated and will be r
 
 impl Binder<'_> {
     pub fn expr(&mut self, e: &Ast) -> Result<Expr> {
-        deep(|| self.bind(e))
+        let mut made = deep(|| self.bind(e))?;
+        if self.build.explains
+            && let Node::Call(c) = &mut made.node
+            && c.shown.is_none()
+        {
+            c.shown = Some(Arc::new(crate::explain::looks(e, &c.args)));
+        }
+        Ok(made)
     }
 
     pub fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
@@ -911,14 +918,28 @@ impl Binder<'_> {
         let args = self.all(&x.args);
         self.scope().inside = false;
         let args = args?;
+        let (first, count) = (self.scope().block.aggregates.len(), args.len());
         if name == "group_concat" {
-            return self.group_concat(x, args);
+            let made = self.group_concat(x, args);
+            self.name_aggregates(first, &name, count);
+            return made;
         }
         if x.distinct && !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
             let text = format!("You have an error in your SQL syntax; {name}() has no DISTINCT");
             return Err(error(1064, text));
         }
-        self.made_aggregate(&name, args, x.distinct)
+        let made = self.made_aggregate(&name, args, x.distinct);
+        self.name_aggregates(first, &name, count);
+        made
+    }
+
+    /// Notes what the aggregates from number `first` on are in the statement.
+    pub fn name_aggregates(&mut self, first: usize, name: &str, count: usize) {
+        if self.build.explains {
+            for a in &mut self.scope().block.aggregates[first..] {
+                a.shown = Some((name.into(), count));
+            }
+        }
     }
 
     pub fn made_aggregate(&mut self, name: &str, args: Vec<Expr>, distinct: bool) -> Result<Expr> {
@@ -1119,7 +1140,7 @@ impl Binder<'_> {
         let sum_number = self.scope().block.aggregates.len() as u32 - 1;
         let count = self.add_aggregate(AggregateKind::Count, vec![], distinct, n);
         if let Some(a) = self.scope().block.aggregates.last_mut() {
-            a.same_as = Some(sum_number);
+            (a.same_as, a.second) = (Some(sum_number), true);
         }
         let mut t = sum;
         t.scale = match sum.kind {
@@ -1147,6 +1168,8 @@ impl Binder<'_> {
             same_as: None,
             distinct,
             t,
+            shown: None,
+            second: false,
         });
         Expr {
             t,

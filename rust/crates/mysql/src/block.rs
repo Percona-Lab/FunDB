@@ -171,6 +171,7 @@ impl Binder<'_> {
                 let (distinct, how) = (run[0].distinct, run[0].how);
                 (run[0].distinct, run[0].how) = (false, Combined::Union); // nothing is before it
                 self.even_types(run);
+                self.selects += 1;
                 let block = self.whole(std::mem::take(run))?;
                 run.push(Part {
                     block,
@@ -181,6 +182,7 @@ impl Binder<'_> {
         }
         let mut parts = runs.into_iter().flatten().collect::<Vec<_>>();
         self.even_types(&mut parts);
+        self.selects += 1; // what combines them counts as well
         Ok(parts)
     }
 
@@ -274,10 +276,12 @@ impl Binder<'_> {
             Some(w) => self.with(w)?,
             None => self.with.len(),
         };
-        let inner = Scope {
+        let mut inner = Scope {
             clause: FIELDS,
             ..Scope::default()
         };
+        self.selects += 1;
+        inner.block.number = self.selects;
         self.scopes.push(inner);
         let need = std::mem::replace(&mut self.need, privilege::SELECT);
         let done = if x.kind == SelectStmtKind::Values {
@@ -327,7 +331,9 @@ impl Binder<'_> {
         if rows.len() > 1 {
             self.even_types(&mut rows);
         }
+        let number = self.scope().block.number;
         self.scope().block = self.whole(rows)?;
+        self.scope().block.number = number;
         self.order_and_limit(
             x.order_by.as_ref().map_or(&[], |o| &o.items),
             x.limit.as_deref(),

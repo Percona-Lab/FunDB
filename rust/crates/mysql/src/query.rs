@@ -34,6 +34,8 @@ pub struct Block {
     pub distinct: bool,
     /// How many of the last fields DISTINCT does not compare.
     pub apart: usize,
+    /// Of the SELECT in the statement, counted from 1. What combines others has 0.
+    pub number: u32,
     /// With whether it descends.
     pub order: Vec<(Expr, bool)>,
     pub limit: Option<Expr>,
@@ -82,6 +84,7 @@ pub struct Source {
 /// A query of WITH that several sources can read.
 #[derive(Clone)]
 pub struct Shared {
+    pub name: Arc<str>,
     /// How many sources read it. It is the same for all of them.
     pub readers: Rc<Cell<usize>>,
     /// It runs once for all of them.
@@ -179,6 +182,10 @@ pub struct Aggregate {
     pub same_as: Option<u32>,
     pub distinct: bool,
     pub t: Type,
+    /// For EXPLAIN: its name in the statement, and how many of its arguments are written there.
+    pub shown: Option<(Arc<str>, usize)>,
+    /// It was added to compute another one.
+    pub second: bool,
 }
 
 /// How the rows of a window are divided and sorted.

@@ -307,6 +307,15 @@ impl<'e> Path<'e> {
         columns.into_iter().take(one.count()).collect()
     }
 
+    /// Whether all rows that it finds fulfil the conditions that it uses.
+    pub fn is_exact(&self, t: &Table) -> bool {
+        let whole = |i: usize| self.index.is_none_or(|x| t.def.indexes[x].prefix(i) == 0);
+        let limits = || self.limits.iter().flat_map(|l| l.iter());
+        self.others.is_empty()
+            && (0..self.equal.len() + 1).all(whole)
+            && !limits().any(|l| matches!(l, Limit::Like(_)))
+    }
+
     /// Whether it reads only a part of the table.
     pub fn is_narrow(&self) -> bool {
         !self.equal.is_empty() || !self.limits.is_empty()
