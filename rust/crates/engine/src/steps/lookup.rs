@@ -7,7 +7,7 @@ use super::{ROWS, Scan};
 use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::pipe::Pipe;
-use crate::run::{Next, Node, Run, Step};
+use crate::run::{Next, Node, Prepared, Run, Step};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 
@@ -41,6 +41,14 @@ impl Node for LookupJoin {
 
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.left, &self.right]
+    }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.left.spread().filter(|_| !self.right.options.locking)
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        self.left.prepare(run)
     }
 }
 

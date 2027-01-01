@@ -1,14 +1,16 @@
 //! Joins that keep one side in a hash table.
 
 use super::join::{JoinKind, Matches, NOBODY, Pair, copy_left, joined};
-use super::{ROWS, copied, copy_row};
-use crate::chunk::Chunk;
+use super::team::address;
+use super::{ROWS, Scan, copy_row};
+use crate::chunk::{Chunk, Copies};
 use crate::error::{Error, Result};
 use crate::key::{Index, append_all};
 use crate::memory::Charge;
 use crate::pipe::Pipe;
 use crate::program::Operand;
-use crate::run::{Next, Node, Run, Step};
+use crate::run::{Next, Node, Prepared, Run, Step};
+use std::sync::Arc;
 
 /// Reads the right side first and keeps what is wanted of it. Without keys each row of the left
 /// side meets all rows of the right one. The result has the order of the left side.
@@ -33,8 +35,7 @@ impl Node for HashJoin {
         Ok(Box::new(State {
             node: self,
             left: self.left.start(run)?,
-            right: Some(self.right.start(run)?),
-            kept: Kept::new(run),
+            kept: run.built.get(&address(self)).and_then(|k| k.clone().downcast().ok()),
             chunk: None,
             next: 0,
             follow: NOBODY,
@@ -49,30 +50,65 @@ impl Node for HashJoin {
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.left, &*self.right]
     }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.left.spread()
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        Box::pin(async move {
+            let kept = Kept::of(self, run).await?;
+            let some = !kept.next.is_empty() || !self.needs_right();
+            run.built.insert(address(self), Arc::new(kept));
+            Ok(some && self.left.prepare(run).await?)
+        })
+    }
+}
+
+impl HashJoin {
+    /// Whether rows of the left side are nothing without one of the right side.
+    fn needs_right(&self) -> bool {
+        matches!(self.kind, JoinKind::Inner | JoinKind::Semi)
+    }
 }
 
 /// The rows of the right side.
 struct Kept {
-    chunks: Vec<Chunk>,
+    rows: Vec<Copies>,
     /// The first and the last row of each key.
     index: Index,
     ends: Vec<(u32, u32)>,
     /// The next row with the same key, or `NOBODY`. Each row is found by its number.
     next: Vec<u32>,
     places: Vec<(u32, u32)>,
+    /// The bytes of `rows`.
+    texts: usize,
     charge: Charge,
 }
 
 impl Kept {
     fn new(run: &Run<'_>) -> Kept {
         Kept {
-            chunks: vec![],
+            rows: vec![],
             index: Index::default(),
             ends: vec![],
             next: vec![],
             places: vec![],
+            texts: 0,
             charge: Charge::new(&run.account),
         }
+    }
+
+    /// Reads the right side of a join.
+    async fn of(n: &HashJoin, run: &mut Run<'_>) -> Result<Kept> {
+        let mut kept = Kept::new(run);
+        let mut right = n.right.start(run)?;
+        while let Some(mut c) = right.next(run).await? {
+            kept.add(run, n, &c)?;
+            c.check()?;
+            c.recycle(run.pool);
+        }
+        Ok(kept)
     }
 
     fn add(&mut self, run: &mut Run<'_>, n: &HashJoin, chunk: &Chunk) -> Result<()> {
@@ -101,24 +137,26 @@ impl Kept {
             }
             self.next.push(NOBODY);
             self.places
-                .push((self.chunks.len() as u32, rows.len() as u32));
+                .push((self.rows.len() as u32, rows.len() as u32));
             rows.push(i);
         }
         if !rows.is_empty() {
-            self.chunks.push(copied(run, chunk, &rows, &n.take)?);
+            let copies = Copies::of(chunk, &rows, &n.take, &run.cx.params);
+            self.texts += copies.size();
+            self.rows.push(copies);
         }
         run.cx.give_list(rows);
         let lists = self.ends.capacity() + self.places.capacity();
         self.charge
-            .set(self.index.size() + lists * 8 + self.next.capacity() * 4)
+            .set(self.texts + self.index.size() + lists * 8 + self.next.capacity() * 4)
     }
 }
 
 struct State<'p> {
     node: &'p HashJoin,
     left: Box<dyn Step + 'p>,
-    right: Option<Box<dyn Step + 'p>>,
-    kept: Kept,
+    /// Nothing until the right side was read.
+    kept: Option<Arc<Kept>>,
     chunk: Option<Chunk>,
     /// The next selected row of `chunk`, and the row of the right side that comes next for it
     /// if it has had some already.
@@ -129,7 +167,7 @@ struct State<'p> {
 
 impl State<'_> {
     /// Finds the next pairs for the rows of a chunk.
-    fn pairs(&mut self, run: &Run<'_>, left: &Chunk) -> Vec<Pair> {
+    fn pairs(&mut self, run: &Run<'_>, kept: &Kept, left: &Chunk) -> Vec<Pair> {
         let n = self.node;
         let mut pairs = Vec::with_capacity(left.selection.len().min(ROWS));
         let mut key = vec![];
@@ -138,9 +176,9 @@ impl State<'_> {
             if right == NOBODY {
                 key.clear();
                 if append_all(&mut key, &n.left_keys, &run.cx.params, left.row(i))
-                    && let Some(number) = self.kept.index.find(&key)
+                    && let Some(number) = kept.index.find(&key)
                 {
-                    right = self.kept.ends[number as usize].0;
+                    right = kept.ends[number as usize].0;
                 }
             }
             while right != NOBODY {
@@ -149,7 +187,7 @@ impl State<'_> {
                     return pairs;
                 }
                 pairs.push(Pair { left: i, right });
-                right = self.kept.next[right as usize];
+                right = kept.next[right as usize];
             }
             if n.kind.needs_end() {
                 pairs.push(Pair {
@@ -167,20 +205,15 @@ impl State<'_> {
 
     async fn rows(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
         let n = self.node;
-        if let Some(mut right) = self.right.take() {
-            while let Some(mut c) = right.next(run).await? {
-                self.kept.add(run, n, &c)?;
-                c.check()?;
-                c.recycle(run.pool);
-            }
-        }
+        let kept = match &self.kept {
+            Some(k) => k.clone(),
+            None => self.kept.insert(Arc::new(Kept::of(n, run).await?)).clone(),
+        };
         loop {
             let Some(mut left) = (match self.chunk.take() {
                 Some(c) => Some(c),
                 None => {
-                    if self.kept.next.is_empty()
-                        && matches!(n.kind, JoinKind::Inner | JoinKind::Semi)
-                    {
+                    if kept.next.is_empty() && n.needs_right() {
                         return Ok(None); // the left side cannot find anything
                     }
                     self.next = 0;
@@ -189,7 +222,7 @@ impl State<'_> {
             }) else {
                 return Ok(None);
             };
-            let pairs = self.pairs(run, &left);
+            let pairs = self.pairs(run, &kept, &left);
             let last = self.next == left.selection.len();
             let failed = if last { left.failed.take() } else { None };
             let mut held = run.pool.held(Default::default());
@@ -198,7 +231,6 @@ impl State<'_> {
             } else {
                 self.chunk = Some(left);
             }
-            let kept = &self.kept;
             let size = (pairs.len(), n.width);
             let mut out = Chunk::new(run.pool, &run.account, held, size, |held, values| {
                 copy_left(held, self.chunk.as_ref(), (n.width, &pairs), values)?;
@@ -206,7 +238,7 @@ impl State<'_> {
                 for (row, p) in values.chunks_mut(n.width.max(1)).zip(&pairs) {
                     if p.right != NOBODY {
                         let (chunk, i) = kept.places[p.right as usize];
-                        let from = kept.chunks[chunk as usize].row(i);
+                        let from = kept.rows[chunk as usize].row(i);
                         copy_row(&held.arena, from, &mut row[base..base + from.len()])?;
                     }
                 }

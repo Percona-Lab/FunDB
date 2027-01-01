@@ -1,7 +1,8 @@
 //! Steps for EXPLAIN: they measure others, or keep them from running.
 
 use crate::error::Result;
-use crate::run::{Next, Node, Run, Step};
+use super::Scan;
+use crate::run::{Next, Node, Prepared, Run, Step};
 use std::time::{Duration, Instant};
 
 /// What a step has done in all its runs, along with the steps below it.
@@ -16,6 +17,30 @@ pub struct Measure {
     /// To FoundationDB, and the bytes that came.
     pub requests: u64,
     pub bytes: u64,
+    /// In how many pieces several tasks have read it.
+    pub pieces: u64,
+}
+
+impl Measure {
+    /// Adds what a task has done. `once` is for a step that all tasks have run together.
+    pub(crate) fn add(&mut self, o: &Measure, once: bool) {
+        self.rows += o.rows;
+        self.requests += o.requests;
+        self.bytes += o.bytes;
+        self.pieces += o.pieces;
+        if once {
+            self.first = match self.loops {
+                0 => o.first,
+                _ => self.first.min(o.first),
+            };
+            self.time = self.time.max(o.time);
+            self.loops = self.loops.max(o.loops);
+        } else {
+            self.loops += o.loops;
+            self.first += o.first;
+            self.time += o.time;
+        }
+    }
 }
 
 /// Measures the step below it. `step` is the place in `Run::measures`.
@@ -91,6 +116,14 @@ impl Node for Measured {
 
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.below]
+    }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.below.spread()
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        self.below.prepare(run)
     }
 
     fn step(&self) -> Option<u32> {

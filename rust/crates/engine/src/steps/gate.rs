@@ -3,7 +3,8 @@
 use super::measured::Nothing;
 use crate::error::Result;
 use crate::program::{Operand, Program, holds};
-use crate::run::{Node, Run, Step};
+use super::Scan;
+use crate::run::{Node, Prepared, Run, Step};
 
 /// Runs the steps below it only if a condition holds.
 pub struct Gate {
@@ -29,5 +30,16 @@ impl Node for Gate {
 
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.below]
+    }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.below.spread()
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        Box::pin(async move {
+            let v = self.program.once(&mut run.cx, &self.holds, self.width)?;
+            Ok(holds(&v.get()) && self.below.prepare(run).await?)
+        })
     }
 }

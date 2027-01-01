@@ -3,7 +3,8 @@
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::{Account, Charge};
-use fundb_store::{Access, Arena, RowBatch, Value};
+use crate::program::Operand;
+use fundb_store::{Access, Arena, OwnedValue, RowBatch, Value};
 use self_cell::self_cell;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -36,6 +37,54 @@ pub struct Chunk {
     /// chunk until the last one has to look at it.
     pub failed: Option<Error>,
     charge: Charge,
+}
+
+self_cell! {
+    struct Texts {
+        owner: Vec<u8>,
+        #[covariant]
+        dependent: Rows,
+    }
+}
+
+/// Copies of some values of some rows, which several tasks can read.
+pub(crate) struct Copies {
+    cell: Texts,
+    width: usize,
+}
+
+impl Copies {
+    pub fn of(chunk: &Chunk, rows: &[u32], of: &[Operand], params: &[OwnedValue]) -> Copies {
+        let values = || {
+            let rows = rows.iter().map(|i| chunk.row(*i));
+            rows.flat_map(|r| of.iter().map(move |o| o.value(params, r)))
+        };
+        let mut texts = vec![];
+        values().for_each(|v| texts.extend_from_slice(v.s));
+        let cell = Texts::new(texts, |texts| {
+            let mut rest = &texts[..];
+            let copy = |v: Value<'_>| {
+                let (s, after) = rest.split_at(v.s.len());
+                rest = after;
+                Value { s, ..v }
+            };
+            values().map(copy).collect()
+        });
+        Copies {
+            cell,
+            width: of.len(),
+        }
+    }
+
+    #[inline]
+    pub fn row(&self, i: u32) -> &[Value<'_>] {
+        let at = i as usize * self.width;
+        &self.cell.borrow_dependent()[at..at + self.width]
+    }
+
+    pub fn size(&self) -> usize {
+        size_of_val(&self.cell.borrow_dependent()[..]) + self.cell.borrow_owner().len()
+    }
 }
 
 /// The values of a chunk while they are computed.
@@ -92,6 +141,11 @@ impl Pool {
             selections: vec![],
             arenas: vec![],
         }
+    }
+
+    /// The most bytes of the arena of a chunk.
+    pub(crate) fn most(&self) -> usize {
+        self.most
     }
 
     fn take(&mut self) -> Vec<Value<'static>> {

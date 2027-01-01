@@ -4,9 +4,12 @@ use crate::chunk::{Chunk, Pool};
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
-use crate::steps::{Log, Measure};
+use crate::steps::{Cores, Log, Measure, Portion, Scan};
 use fundb_store::waits::{Wait, during};
+use fundb_store::table::Table;
 use fundb_store::{Batch, Stop, Txn};
+use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -28,6 +31,38 @@ pub trait Node: Send + Sync {
     fn step(&self) -> Option<u32> {
         None
     }
+
+    /// The table that the step itself reads.
+    fn table(&self) -> Option<&Arc<Table>> {
+        None
+    }
+
+    /// The scan that several tasks can share when each of them runs this step: all rows come from
+    /// it, and what becomes of one does not depend on others.
+    fn spread(&self) -> Option<&Scan> {
+        None
+    }
+
+    /// Makes what these tasks have in common, for steps with `spread`. It returns false if there
+    /// are no rows anyway.
+    fn prepare<'s>(&'s self, _run: &'s mut Run<'_>) -> Prepared<'s> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+pub type Prepared<'s> = Pin<Box<dyn Future<Output = Result<bool>> + Send + 's>>;
+
+/// What steps have made for all tasks, by their addresses.
+pub(crate) type Built = HashMap<usize, Arc<dyn Any + Send + Sync>>;
+
+/// What a statement needs to read with several tasks.
+#[derive(Clone)]
+pub struct Crew {
+    /// As in `Context::new`.
+    pub front: Arc<dyn Any + Send + Sync>,
+    pub cores: Arc<Cores>,
+    /// How many tasks a step has, 0 for as many as there are cores for.
+    pub wanted: usize,
 }
 
 pub type Next<'s> = Pin<Box<dyn Future<Output = Result<Option<Chunk>>> + Send + 's>>;
@@ -100,6 +135,11 @@ pub struct Run<'r> {
     pub(crate) shared: Vec<Option<Vec<Chunk>>>,
     /// What was measured, for EXPLAIN ANALYZE.
     pub measures: Vec<Measure>,
+    /// Nothing if the statement has a single task, as the tasks of others have.
+    pub crew: Option<Crew>,
+    /// What this task does for a team.
+    pub(crate) portion: Option<Portion>,
+    pub(crate) built: Built,
     /// It has had a turn before.
     pub(crate) turned: bool,
 }
@@ -127,6 +167,9 @@ impl<'r> Run<'r> {
             logs: vec![],
             shared: vec![],
             measures: vec![],
+            crew: None,
+            portion: None,
+            built: Built::default(),
             turned: false,
         }
     }

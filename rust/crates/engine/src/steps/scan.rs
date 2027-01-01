@@ -6,7 +6,9 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::pipe::Pipe;
 use crate::run::{Next, Node, Run, Step};
-use fundb_store::keys::Bound;
+use fundb_store::keys::{Bound, KeyRange};
+use fundb_store::parallel::Ranges;
+use fundb_store::table::Table;
 use fundb_store::{self as store, Access, Arena, Point, ReadOptions, RowBatch, Value};
 use smallvec::{SmallVec, smallvec};
 use std::collections::VecDeque;
@@ -108,16 +110,39 @@ impl Scan {
                 }
             }
             Ok(()) => {
-                ranges.extend(places.iter().map(|p| {
-                    let (low, high) = (p.low.as_ref(), p.high.as_ref());
-                    (p.part, self.access.range(p.part, &p.equal, low, high))
-                }));
+                ranges.extend(places.iter().map(|p| self.range(p)));
                 let txn = run.txn()?;
                 let scan = txn.scan(&self.access, ranges, &self.options).await;
                 scan.map(|s| Reading::Ranges(Box::new(s)))
                     .map_err(Error::from)
             }
         }
+    }
+}
+
+impl Scan {
+    fn range(&self, p: &Place<'_>) -> (usize, KeyRange) {
+        let (low, high) = (p.low.as_ref(), p.high.as_ref());
+        (p.part, self.access.range(p.part, &p.equal, low, high))
+    }
+
+    /// What is read if that can be divided.
+    pub(super) fn ranges(&self, run: &mut Run<'_>) -> Result<Option<Ranges>> {
+        if self.options.reverse || self.options.locking {
+            return Ok(None);
+        }
+        let Some(seek) = &self.seek else {
+            let parts = 0..self.access.table.parts.len();
+            return Ok(Some(parts.map(|p| (p, self.access.all(p))).collect()));
+        };
+        let arena = run.pool.arena();
+        let mut places = vec![];
+        // Who reads the ranges looks for them again if there is a single one, with the warnings.
+        let sought = run.cx.quietly(|cx| seek.seek(cx, &arena, &[], &mut places));
+        if sought.is_err() || places.iter().all(|p| p.point) {
+            return Ok(None);
+        }
+        Ok(Some(places.iter().map(|p| self.range(p)).collect()))
     }
 }
 
@@ -160,6 +185,14 @@ impl Node for Scan {
     fn step(&self) -> Option<u32> {
         self.step
     }
+
+    fn table(&self) -> Option<&Arc<Table>> {
+        Some(&self.access.table)
+    }
+
+    fn spread(&self) -> Option<&Scan> {
+        Some(self)
+    }
 }
 
 struct State<'p> {
@@ -170,15 +203,29 @@ struct State<'p> {
 impl State<'_> {
     async fn chunk(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
         let n = self.node;
-        if self.reading.is_none() {
-            self.reading = Some(n.read(run, &[]).await?);
-        }
-        let Some(reading) = &mut self.reading else {
-            return Ok(None);
-        };
-        let Some(first) = reading.next(run, &n.access).await? else {
-            self.reading = Some(Reading::None);
-            return Ok(None);
+        let divided = run.portion.as_ref().is_some_and(|p| p.is_of(n));
+        let (reading, first) = loop {
+            let reading = match &mut self.reading {
+                Some(r) => r,
+                None if divided => {
+                    let piece = run.portion.as_mut().and_then(|p| p.take_ranges(&run.cx));
+                    let Some(ranges) = piece else {
+                        self.reading = Some(Reading::None);
+                        return Ok(None);
+                    };
+                    let scan = run.txn()?.scan(&n.access, ranges, &n.options).await?;
+                    self.reading.insert(Reading::Ranges(Box::new(scan)))
+                }
+                None => self.reading.insert(n.read(run, &[]).await?),
+            };
+            match reading.next(run, &n.access).await? {
+                Some(first) => break (reading, first),
+                None if divided => self.reading = None,
+                None => {
+                    self.reading = Some(Reading::None);
+                    return Ok(None);
+                }
+            }
         };
         let mut batches = smallvec![(n.access.clone(), first)];
         if let Reading::Points(_) = reading {

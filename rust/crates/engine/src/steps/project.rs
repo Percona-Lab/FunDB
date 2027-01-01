@@ -1,11 +1,11 @@
 //! Gives rows another shape.
 
-use super::copied;
+use super::{Scan, copied};
 use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::pipe::Pipe;
 use crate::program::Operand;
-use crate::run::{Next, Node, Run, Step};
+use crate::run::{Next, Node, Prepared, Run, Step};
 
 /// Computes something more for the rows of a step that has no pipe of its own. They stay in
 /// their chunks.
@@ -54,6 +54,14 @@ impl Node for Through {
 
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.below]
+    }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.below.spread().filter(|_| self.counts == Counts::No)
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        self.below.prepare(run)
     }
 }
 

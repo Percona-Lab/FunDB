@@ -1,14 +1,17 @@
 //! Subqueries whose result an expression needs.
 
+use super::Scan;
 use super::group::append_exact;
+use super::team::address;
 use crate::chunk::Chunk;
 use crate::error::{Error, Raised, Result};
 use crate::key::{Index, append_all};
 use crate::memory::Charge;
 use crate::pipe::Pipe;
 use crate::program::{Operand, Reg, holds};
-use crate::run::{Next, Node, Run, Step};
+use crate::run::{Next, Node, Prepared, Run, Step};
 use fundb_store::{OwnedValue, Value};
+use std::sync::Arc;
 
 /// What a subquery stands for.
 #[derive(Clone, Debug)]
@@ -213,8 +216,7 @@ impl Node for Member {
         Ok(Box::new(Members {
             node: self,
             below: self.below.start(run)?,
-            set: None,
-            charge: Charge::new(&run.account),
+            set: run.built.get(&address(self)).and_then(|s| s.clone().downcast().ok()),
         }))
     }
 
@@ -225,19 +227,37 @@ impl Node for Member {
     fn below(&self) -> Vec<&dyn Node> {
         vec![&*self.below, &*self.inner]
     }
+
+    fn spread(&self) -> Option<&Scan> {
+        self.below.spread()
+    }
+
+    fn prepare<'s>(&'s self, run: &'s mut Run<'_>) -> Prepared<'s> {
+        Box::pin(async move {
+            let set = Set::of(self, run).await?;
+            run.built.insert(address(self), Arc::new(set));
+            self.below.prepare(run).await
+        })
+    }
 }
 
 struct Members<'p> {
     node: &'p Member,
     below: Box<dyn Step + 'p>,
-    /// The keys of the subquery, and whether there is a NULL among them.
-    set: Option<(Index, bool)>,
-    charge: Charge,
+    /// Nothing until a row has needed it.
+    set: Option<Arc<Set>>,
 }
 
-impl Members<'_> {
-    async fn collect(&mut self, run: &mut Run<'_>) -> Result<(Index, bool)> {
-        let n = self.node;
+/// The keys of a subquery.
+struct Set {
+    keys: Index,
+    has_null: bool,
+    _charge: Charge,
+}
+
+impl Set {
+    async fn of(n: &Member, run: &mut Run<'_>) -> Result<Set> {
+        let mut charge = Charge::new(&run.account);
         let (mut set, mut has_null, mut key) = (Index::default(), false, vec![]);
         let mut step = n.inner.start(run)?;
         while let Some(mut c) = step.next(run).await? {
@@ -249,13 +269,19 @@ impl Members<'_> {
                     has_null = true;
                 }
             }
-            self.charge.set(set.size())?;
+            charge.set(set.size())?;
             c.check()?;
             c.recycle(run.pool);
         }
-        Ok((set, has_null))
+        Ok(Set {
+            keys: set,
+            has_null,
+            _charge: charge,
+        })
     }
+}
 
+impl Members<'_> {
     async fn rows(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
         let n = self.node;
         let Some(mut chunk) = self.below.next(run).await? else {
@@ -264,17 +290,18 @@ impl Members<'_> {
         let rows = needy(run, &n.when, &chunk);
         if let Some(&first) = rows.first() {
             if self.set.is_none() {
-                match self.collect(run).await {
-                    Ok(s) => self.set = Some(s),
+                match Set::of(n, run).await {
+                    Ok(s) => self.set = Some(Arc::new(s)),
                     Err(e) => {
                         end_at(&mut chunk, first, e)?;
                         return Ok(Some(chunk));
                     }
                 }
             }
-            let Some((set, has_null)) = &self.set else {
+            let Some(set) = &self.set else {
                 return Ok(None);
             };
+            let (set, has_null) = (&set.keys, &set.has_null);
             let mut key = vec![];
             chunk.compute(&mut run.cx, |cx, _, t, _| {
                 for &i in &rows {
