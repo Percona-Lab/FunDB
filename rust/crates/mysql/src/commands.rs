@@ -99,6 +99,9 @@ impl Session {
                 if !self.server.kill(id, x.query) {
                     return Err(error(1094, format!("Unknown thread id: {id}")));
                 }
+                if self.stop.is_stopped() {
+                    return Err(Error::Stopped); // it was this session
+                }
             }
             _ => match self.define(s, answer).await? {
                 Some(n) => o.affected = n,
@@ -160,6 +163,7 @@ impl Session {
         }
         self.schema = Some(name.into());
         lock(&self.vars.shared).schema = self.schema.clone();
+        self.slot.uses(self.schema.clone());
         Ok(())
     }
 

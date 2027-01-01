@@ -2,8 +2,10 @@
 // rows, the types of columns, warnings, errors, and the tables after changes.
 //
 //	statements [-seed N] [-count N] [-kinds LIST] [-show N] NAME=DSN NAME=DSN...
+//	statements -file PATH [-show N] NAME=DSN NAME=DSN...
 //
-// The first server is the one that is tested. The last one is right where they disagree. What
+// With a file it runs the statements that are its lines instead, where a line that begins with no
+// word of SQL is an expression. With one server it shows the answers. The first server is the one that is tested. The last one is right where they disagree. What
 // the first one does not support yet is only counted.
 package main
 
@@ -46,6 +48,7 @@ func main() {
 	count := flag.Int("count", 1000, "how many statements")
 	show := flag.Int("show", 40, "how many differences are shown")
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
+	file := flag.String("file", "", "the statements, one in a line")
 	flag.Parse()
 	var all []server
 	for _, a := range flag.Args() {
@@ -55,6 +58,10 @@ func main() {
 		c, err := db.Conn(context.Background())
 		check(err)
 		all = append(all, server{name, c})
+	}
+	if *file != "" {
+		fromFile(*file, all, *show)
+		return
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
@@ -139,6 +146,53 @@ func main() {
 	fmt.Println("different:", wrong)
 }
 
+var words = []string{"SELECT", "SET", "CREATE", "DROP", "INSERT", "UPDATE", "DELETE", "(SELECT", "ALTER", "DO", "TRUNCATE", "USE", "REPLACE"}
+
+func fromFile(path string, all []server, show int) {
+	text, err := os.ReadFile(path)
+	check(err)
+	count := map[string]int{}
+	for q := range strings.Lines(string(text)) {
+		q = strings.TrimSpace(q)
+		if q == "" || strings.HasPrefix(q, "#") {
+			continue
+		}
+		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, first) {
+			q = "SELECT " + q
+		}
+		answers := make([]answer, len(all))
+		for i, s := range all {
+			answers[i] = s.run(q)
+		}
+		got, right := answers[0], answers[len(all)-1]
+		d := difference(got, right)
+		switch {
+		case len(all) == 1:
+			fmt.Printf("%s\n  ", strings.TrimPrefix(q, "SELECT "))
+			if got.code != 0 {
+				fmt.Println(got.code, got.text)
+				continue
+			}
+			fmt.Println(got.rows, got.done, strings.Join(got.warnings, "; "))
+			if *types {
+				fmt.Println(" ", strings.Join(got.columns, "; "))
+			}
+		case d == "":
+			count["same"]++
+		case got.code == 1235:
+			count["unsupported"]++
+			fmt.Printf("unsupported: %s\n  %s\n", q, got.text)
+		default:
+			if count["different"]++; count["different"] <= show {
+				fmt.Printf("%s\n  %s\n", q, d)
+			}
+		}
+	}
+	if len(all) > 1 {
+		fmt.Println(count)
+	}
+}
+
 func check(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -219,6 +273,9 @@ func difference(got, right answer) string {
 	}
 	if got.text != right.text && right.code != 1064 && right.code != 1235 {
 		return fmt.Sprintf("text %q, right is %q", got.text, right.text)
+	}
+	if got.code != 0 {
+		return ""
 	}
 	if got.done != right.done {
 		return fmt.Sprintf("done %q, right is %q", got.done, right.done)

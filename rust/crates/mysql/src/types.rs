@@ -342,6 +342,11 @@ impl Type {
             r.short = (a.short || small(&a)) && (b.short || small(&b));
         } else {
             r.kind = Kind::Decimal;
+            let before = |t: &Type| match t.kind {
+                Kind::Decimal => t.length.saturating_sub(t.scale as u32),
+                _ => t.digits(),
+            };
+            r.length = before(&a).max(before(&b)) + r.scale as u32;
         }
         r
     }

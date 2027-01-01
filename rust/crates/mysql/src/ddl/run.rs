@@ -6,6 +6,7 @@ use crate::answer::Answer;
 use crate::front::lock;
 use crate::session::{Prepared, Session, not_supported};
 use crate::statement::binder;
+use crate::stats::tables;
 use fundb_parser::{
     CiStr, ColumnName, CreateIndexStmt, DropIndexStmt, DropTableStmt, IndexKeyType, InsertStmt,
     Join, OnDuplicateKeyHandlingType, P, ResultSet, Stmt, Str, TableName, TableRefsClause,
@@ -79,6 +80,7 @@ impl Session {
                 if self.schema.as_deref() == Some(&*name) {
                     self.schema = None;
                     lock(&self.vars.shared).schema = None;
+                    self.slot.uses(None);
                 }
                 n as u64
             }
@@ -92,6 +94,10 @@ impl Session {
             }
             Stmt::TruncateTable(x) => {
                 let (schema, name) = (self.schema_of(&x.table)?, x.table.name.o().as_str());
+                let known = db.cached_catalog();
+                if tables::forget(&self.server.stats, known.as_deref(), &schema, &name)? {
+                    return Ok(Some(0));
+                }
                 let done = db.truncate_table((&schema, &name)).await;
                 done.map_err(|e| explain(e, &schema, &name))?;
                 0

@@ -553,6 +553,7 @@ impl Design {
     }
 
     /// The error of dropping or renaming a column that something else is computed from.
+    #[expect(dead_code, reason = "for ALTER TABLE")]
     pub fn needed_by(&self, c: &Column) -> Result<()> {
         for x in &self.def.columns {
             if x.id == c.id || x.generated.is_empty() || !stored::uses(&x.generated, &c.name) {

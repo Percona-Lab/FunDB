@@ -191,7 +191,11 @@ impl Binder<'_> {
                 None => Err(unsupported("DEFAULT at this place")),
             },
             Ast::WindowFunc(_) => Err(unsupported("window functions")),
-            Ast::PatternRegexp(_) => Err(unsupported("REGEXP")),
+            Ast::PatternRegexp(x) => {
+                let (of, pattern) = (self.expr(&x.expr)?, self.expr(&x.pattern)?);
+                let e = functions::matching(&mut self.build, of, pattern)?;
+                Ok(if x.not { self.build.not(e) } else { e })
+            }
             Ast::MatchAgainst(_) => Err(unsupported("MATCH ... AGAINST")),
             _ => Err(unsupported("this expression")),
         }
@@ -531,6 +535,23 @@ impl Binder<'_> {
                 let unit = interval(&x.args)?;
                 let negative = name.contains("sub");
                 return functions::add_interval(&mut self.build, e, n, unit, negative);
+            }
+            "adddate" | "subdate" if x.args.len() == 2 => {
+                let (e, n) = (self.expr(&x.args[0])?, self.expr(&x.args[1])?);
+                let (unit, negative) = (TimeUnitType::Day, name == "subdate");
+                return functions::add_interval(&mut self.build, e, n, unit, negative);
+            }
+            "timestampadd" => {
+                if let [Ast::TimeUnit(u), n, e] = &x.args[..] {
+                    let (n, e) = (self.expr(n)?, self.expr(e)?);
+                    return functions::add_interval(&mut self.build, e, n, u.unit, false);
+                }
+            }
+            "get_format" => {
+                if let [Ast::GetFormatSelector(s), e] = &x.args[..] {
+                    let e = self.expr(e)?;
+                    return Ok(functions::get_format(&mut self.build, s.selector, e));
+                }
             }
             "extract" => {
                 if let [Ast::TimeUnit(u), e] = &x.args[..] {
