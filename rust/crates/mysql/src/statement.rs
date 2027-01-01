@@ -662,7 +662,12 @@ fn make(
         numbers: vec![],
         serializable,
         depth: 0,
+        shared: vec![],
     };
+    let of_change = change.as_mut().and_then(Change::query);
+    if let Some(block) = block.as_mut().or(of_change) {
+        p.share(block)?;
+    }
     let (mut tables, mut out, mut limited) = (vec![], vec![], false);
     let mut purpose = Purpose::Rows;
     let node = match (&block, &change) {

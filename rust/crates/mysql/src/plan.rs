@@ -12,6 +12,7 @@ use crate::query::{
     Aggregate, AggregateKind, Block, Part, Recursion, Role, Size, Source, Stands, Subquery,
     SubqueryKind, What,
 };
+use crate::rewrite::mentions;
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
 use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
@@ -19,7 +20,9 @@ use fundb_parser::deep;
 use fundb_store::table::Table;
 use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A value that is the same for all rows, and the parameter that gets it before the plan runs.
@@ -44,12 +47,26 @@ pub struct Planner<'a> {
     pub serializable: bool,
     /// How many queries there are around the present one.
     pub depth: usize,
+    /// The queries of WITH that run once for all sources that read them.
+    pub shared: Vec<Common>,
 }
 
 /// A query that is ready to run.
 pub struct Query {
     pub node: Box<dyn Plan>,
     pub out: Vec<Operand>,
+}
+
+/// A planned query and what is kept of its rows.
+type Runs = (Arc<dyn Plan>, Arc<[Operand]>);
+
+/// A query of WITH that runs once.
+pub struct Common {
+    readers: Rc<Cell<usize>>,
+    /// The columns that somebody reads.
+    used: BTreeSet<u32>,
+    /// What it is once it was planned, and the values of these columns.
+    made: Option<Runs>,
 }
 
 /// How the rows of a join come.
@@ -142,6 +159,32 @@ fn moved(from: &Layout, leaves: &BTreeSet<Leaf>, base: usize) -> Result<(Vec<Ope
         to.at.insert(*l, at);
     }
     Ok((take, to))
+}
+
+/// Goes through the sources that are queries of WITH, those around others first. The last argument
+/// of `f` says whether they are in a subquery that can run several times.
+fn each_with(
+    b: &mut Block,
+    inside: bool,
+    f: &mut dyn FnMut(&mut Block, usize, bool) -> Result<()>,
+) -> Result<()> {
+    for i in 0..b.sources.len() {
+        if b.sources[i].with.is_some() {
+            f(b, i, inside)?;
+        }
+        if let What::Derived(parts) | What::Recursive(Recursion { parts, .. }) =
+            &mut b.sources[i].what
+        {
+            for p in parts {
+                deep(|| each_with(&mut p.block, inside, f))?;
+            }
+        }
+    }
+    for q in &mut b.subqueries {
+        let inside = inside || !q.block.outer.is_empty();
+        deep(|| each_with(&mut q.block, inside, f))?;
+    }
+    Ok(())
 }
 
 fn int(n: i64) -> OwnedValue {
@@ -422,8 +465,10 @@ impl Planner<'_> {
                 What::Rows(rows) => sizes[i].0 = rows.len() as f64,
                 What::Recent(_) => sizes[i].0 = 1.0,
                 What::Derived(parts) | What::Recursive(Recursion { parts, .. }) => {
+                    let once = s.with.as_ref().is_some_and(|w| w.once);
                     for p in parts {
                         let (rows, cost) = deep(|| self.size(&p.block))?;
+                        let cost = if once { rows * self.costs.row } else { cost };
                         sizes[i] = (sizes[i].0 + rows, sizes[i].1 + cost);
                     }
                 }
@@ -642,6 +687,9 @@ impl Planner<'_> {
                     })
                 }));
             }
+            _ if source.with.as_ref().is_some_and(|w| w.once) => {
+                return self.common(source, n, reads);
+            }
             (What::Derived(parts), _) => return self.derived(source, n, parts, reads),
             (What::Recursive(r), _) => return self.recursive(source, n, r, reads),
             (What::Recent(slot), _) => {
@@ -675,6 +723,130 @@ impl Planner<'_> {
                 pipe,
             })
         }))
+    }
+
+    /// Chooses which queries of WITH run once for all sources that read them: those for which that
+    /// costs less than running them for each with its conditions, and those that return something
+    /// else each time.
+    pub fn share(&mut self, b: &mut Block) -> Result<()> {
+        let is_random = |e: &Expr| e.deps & PER_ROW != 0;
+        loop {
+            let mut next: Option<Common> = None;
+            let (mut apart, mut whole, mut count, mut often) = (0.0, 0.0, 0, false);
+            each_with(b, false, &mut |b, i, inside| {
+                let s = &b.sources[i];
+                let Some(w) = &s.with else { return Ok(()) };
+                if next.is_none()
+                    && self
+                        .shared
+                        .iter()
+                        .all(|c| !Rc::ptr_eq(&c.readers, &w.readers))
+                {
+                    next = Some(Common {
+                        readers: w.readers.clone(),
+                        used: BTreeSet::new(),
+                        made: None,
+                    });
+                }
+                let Some(c) = next.as_mut().filter(|c| Rc::ptr_eq(&c.readers, &w.readers)) else {
+                    return Ok(());
+                };
+                let (What::Derived(parts) | What::Recursive(Recursion { parts, .. })) = &s.what
+                else {
+                    return Ok(());
+                };
+                c.used
+                    .extend((0..).zip(&s.used).filter(|(_, u)| **u).map(|(i, _)| i));
+                let mut cost = |of: &[Part]| {
+                    of.iter().try_fold(0.0, |n, p| {
+                        Ok::<_, Error>(n + deep(|| self.size(&p.block))?.1)
+                    })
+                };
+                apart += cost(parts)?;
+                whole = cost(if w.whole.is_empty() { parts } else { &w.whole })?;
+                count += 1;
+                often |= inside || parts.iter().any(|p| mentions(&p.block, &is_random));
+                Ok(())
+            })?;
+            let Some(c) = next else { return Ok(()) };
+            let once = count > 1 && (often || whole < apart);
+            each_with(b, false, &mut |b, i, _| {
+                let s = &mut b.sources[i];
+                let Some(w) = s
+                    .with
+                    .as_mut()
+                    .filter(|w| Rc::ptr_eq(&w.readers, &c.readers))
+                else {
+                    return Ok(());
+                };
+                w.once = once;
+                let moved = std::mem::take(&mut w.moved);
+                let whole = std::mem::take(&mut w.whole);
+                if once && !whole.is_empty() {
+                    s.what = What::Derived(whole);
+                    match s.left || s.stands.is_some() {
+                        true => s.on.extend(moved),
+                        false => b.conditions.extend(moved),
+                    }
+                }
+                Ok(())
+            })?;
+            self.shared.push(c);
+        }
+    }
+
+    /// The rows of a query that runs once for several sources.
+    fn common(&mut self, source: &Source, n: u32, reads: &BTreeSet<u32>) -> Result<Stage> {
+        let is_it = |c: &Common| {
+            source
+                .with
+                .as_ref()
+                .is_some_and(|w| Rc::ptr_eq(&c.readers, &w.readers))
+        };
+        let slot = self
+            .shared
+            .iter()
+            .position(is_it)
+            .ok_or(Error::Plan("a query that nobody has counted"))?;
+        let used = self.shared[slot].used.clone();
+        let (below, of) = match &self.shared[slot].made {
+            Some(m) => m.clone(),
+            None => {
+                let depth = std::mem::take(&mut self.depth);
+                let stage = match &source.what {
+                    What::Derived(parts) => self.derived(source, n, parts, &used),
+                    What::Recursive(r) => self.recursive(source, n, r, &used),
+                    _ => Err(Error::Plan("no query")),
+                }?;
+                self.depth = depth;
+                let below = stage.finish();
+                let of = used
+                    .iter()
+                    .map(|c| below.layout.at.get(&Leaf::Column(n, *c)).cloned());
+                let of: Option<Arc<[Operand]>> = of.collect();
+                let of = of.ok_or(Error::Plan("a column that is not there"))?;
+                let made = (Arc::from(below.node), of);
+                self.shared[slot].made = Some(made.clone());
+                made
+            }
+        };
+        let take = reads
+            .iter()
+            .map(|c| used.range(..c).count() as u32)
+            .collect();
+        Ok(Stage::new(
+            Layout::default().with(n, reads),
+            move |width, pipe| {
+                Box::new(steps::Shared {
+                    slot,
+                    below,
+                    of,
+                    take,
+                    width,
+                    pipe,
+                })
+            },
+        ))
     }
 
     /// The rows of a query in FROM.

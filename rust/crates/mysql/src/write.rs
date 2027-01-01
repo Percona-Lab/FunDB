@@ -102,6 +102,18 @@ impl Change {
         }
     }
 
+    /// The query whose rows it works on.
+    pub fn query(&mut self) -> Option<&mut Block> {
+        match self {
+            Change::Insert(x) => match &mut x.from {
+                From::Rows(_) => None,
+                From::Query(b) => Some(b),
+            },
+            Change::Update(x) => Some(&mut x.block),
+            Change::Delete(b, _) => Some(b),
+        }
+    }
+
     pub fn inserts(&self) -> Option<Inserts> {
         let Change::Insert(x) = self else {
             return None;
