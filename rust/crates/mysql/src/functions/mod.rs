@@ -20,6 +20,7 @@ mod words;
 pub use aes::BLOCK_MODES;
 pub use clock::{at_start, get_format, local, zone_named};
 pub use date::format_time;
+pub use encode::as_bits;
 pub use interval::{add_interval, difference, extract};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,

@@ -764,7 +764,8 @@ impl Planner<'_> {
                     stage.compute(e)?
                 });
             }
-            let aggregate: Box<dyn steps::Aggregate> = match a.kind {
+            let aggregate: Box<dyn steps::Aggregate> = match &a.kind {
+                AggregateKind::Own(a) => Box::new(a.clone()),
                 AggregateKind::Count => Box::new(steps::Count),
                 AggregateKind::Sum => Box::new(steps::Sum {
                     scale: (a.t.kind == Kind::Decimal).then_some(a.t.scale),

@@ -18,6 +18,12 @@ pub trait Aggregate: Send + Sync {
     fn start(&self) -> Box<dyn Totals>;
 }
 
+impl<T: Aggregate + ?Sized> Aggregate for std::sync::Arc<T> {
+    fn start(&self) -> Box<dyn Totals> {
+        (**self).start()
+    }
+}
+
 /// What an aggregate has seen of each group. Groups have numbers from 0.
 pub trait Totals: Send {
     /// Adds rows of a chunk, of which the i-th one belongs to `groups[i]`. `of` are the operands
@@ -283,6 +289,7 @@ impl State<'_> {
             Ok(())
         })?
         .counted()?;
+        run.cx.pass(u32::MAX);
         n.pipe.run(&mut run.cx, &mut out)?;
         Ok(Some(out))
     }

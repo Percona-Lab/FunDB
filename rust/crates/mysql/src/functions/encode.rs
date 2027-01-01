@@ -281,6 +281,19 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
     })
 }
 
+/// A value as an integer without a sign.
+pub fn as_bits(b: &Build, e: Expr) -> Expr {
+    let t = Type::of(Kind::Uint);
+    if e.t.is_integer() {
+        return e;
+    }
+    b.strict(
+        t,
+        |cx, arena, a| Ok(Value::uint(integer(cx, &a[0], arena)?)),
+        vec![e],
+    )
+}
+
 fn inet_aton<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let s = a[0].text(arena);
     let (mut n, mut part, mut dots, mut last) = (0u64, 0u64, 0, b'.');

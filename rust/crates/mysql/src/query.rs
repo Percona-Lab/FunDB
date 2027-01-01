@@ -90,12 +90,14 @@ pub struct Aggregate {
     pub t: Type,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum AggregateKind {
     Count,
     Sum,
     Min,
     Max,
+    /// One that only MySQL has.
+    Own(Arc<dyn fundb_engine::steps::Aggregate>),
 }
 
 pub struct Output {
