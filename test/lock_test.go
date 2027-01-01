@@ -213,6 +213,45 @@ var lockScenarios = map[string][]step{
 	},
 }
 
+// Transactions that want the same key of a unique index wait for each other. They begin
+// with the definition of the table.
+func init() {
+	const plain = "id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))"
+	const x = "INSERT INTO u (email,c) VALUES ('x',1)"
+	all := "SELECT email, c FROM u ORDER BY email, c"
+	end := []step{{"b", "COMMIT", false}, {"a", all, false}, {"a", "COMMIT", false}, {"b", all, false}, {"b", "COMMIT", false}}
+	for name, s := range map[string]struct {
+		table string
+		steps []step
+	}{
+		"committed":    {plain, []step{{"a", x, false}, {"b", x, true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"case":         {plain, []step{{"a", x, false}, {"b", "INSERT INTO u (email,c) VALUES ('X',2)", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"rolled back":  {plain, []step{{"a", x, false}, {"b", x, true}, {"a", "ROLLBACK", false}, {"b", done, false}}},
+		"after a read": {plain, []step{{"b", all, false}, {"a", x, false}, {"a", "COMMIT", false}, {"b", x, false}, {"b", all, false}}},
+		"after a locking read": {plain, []step{{"b", "SELECT id FROM u WHERE email='x'", false}, {"a", x, false}, {"a", "COMMIT", false},
+			{"b", "SELECT c FROM u WHERE email='x' FOR UPDATE", false}, {"b", x, false}}},
+		"update": {plain, []step{{"a", "INSERT INTO u (email,c) VALUES ('v',1),('w',1)", false}, {"a", "COMMIT", false},
+			{"a", "UPDATE u SET email='x' WHERE email='v'", false}, {"b", "UPDATE u SET email='x' WHERE email='w'", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"update, rolled back": {plain, []step{{"a", "INSERT INTO u (email,c) VALUES ('v',1),('w',1)", false}, {"a", "COMMIT", false},
+			{"a", "UPDATE u SET email='x' WHERE email='v'", false}, {"b", "UPDATE u SET email='x' WHERE email='w'", true}, {"a", "ROLLBACK", false}, {"b", done, false}}},
+		"update of the primary key": {plain, []step{{"a", "INSERT INTO u (id,email,c) VALUES (1,'v',1),(2,'w',1)", false}, {"a", "COMMIT", false},
+			{"a", "UPDATE u SET id=9 WHERE id=1", false}, {"b", "UPDATE u SET id=9 WHERE id=2", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"upsert":  {plain, []step{{"a", x + " ON DUPLICATE KEY UPDATE c=c+1", false}, {"b", x + " ON DUPLICATE KEY UPDATE c=c+1", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"ignore":  {plain, []step{{"a", x, false}, {"b", "INSERT IGNORE INTO u (email,c) VALUES ('x',2)", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"replace": {plain, []step{{"a", x, false}, {"b", "REPLACE INTO u (email,c) VALUES ('x',2)", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"several rows": {plain, []step{{"a", "INSERT INTO u (email,c) VALUES ('w',1),('x',1)", false}, {"b", "INSERT INTO u (email,c) VALUES ('v',1),('x',1),('y',1)", true},
+			{"a", "COMMIT", false}, {"b", done, false}}},
+		"others": {plain, []step{{"a", x, false}, {"b", "INSERT INTO u (email,c) VALUES ('y',1),(NULL,1)", false}, {"a", "INSERT INTO u (email,c) VALUES (NULL,1)", false}, {"a", "COMMIT", false}}},
+		"two columns": {"id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email, c))", []step{{"a", x, false},
+			{"b", "INSERT INTO u (email,c) VALUES ('x',2)", false}, {"b", x, true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"partitions": {"id INT, email INT, c INT, UNIQUE (email)) PARTITION BY HASH(email) PARTITIONS 3", []step{{"a", "INSERT INTO u VALUES (1,7,1)", false},
+			{"b", "INSERT INTO u VALUES (2,8,1)", false}, {"b", "INSERT INTO u VALUES (2,7,1)", true}, {"a", "COMMIT", false}, {"b", done, false}}},
+		"deleted": {plain, []step{{"a", x, false}, {"a", "COMMIT", false}, {"a", "DELETE FROM u", false}, {"b", x, true}, {"a", "COMMIT", false}, {"b", done, false}}},
+	} {
+		lockScenarios["unique key, "+name] = slices.Concat([]step{{"a", "DROP TABLE IF EXISTS u", false}, {"a", "CREATE TABLE u (" + s.table, false}}, s.steps, end)
+	}
+}
+
 func fillLocks(t *testing.T, c *sql.DB) {
 	exec(t, c, "DROP TABLE IF EXISTS t")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT NOT NULL, w INT, KEY (v), KEY (w, v))")

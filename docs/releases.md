@@ -50,6 +50,8 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Fixed
 
+* Transactions that insert the same key of a unique index at the same time wait for each other, as in MySQL: the second gets error 1062
+  at its `INSERT`. It used to get error 1213 at `COMMIT`.
 * **FoundationDB's log process did not start** where `fundb-setup single` was used on a machine with at least 4 cores and about 4 to 11 GB. The storage process did the work of both, so writes were slower; no data is at risk. `ps -C fdbserver -o args` shows
   two processes if all is well. To repair it, run `fundb-setup write -force`, which also keeps the old file, then `systemctl restart fundb`.
 

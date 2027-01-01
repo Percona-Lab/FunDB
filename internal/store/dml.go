@@ -707,6 +707,11 @@ func (b *Batch) Checked() error { return b.checked(0) }
 func (b *Batch) checked(left int) error {
 	for ; len(b.later) > left; b.later = b.later[1:] {
 		c := b.later[0]
+		if c.lock != nil {
+			if err := b.tx.awaitLock(*c.lock, c.key); err != nil {
+				return err
+			}
+		}
 		if v, err := c.val.Get(); err != nil {
 			return err
 		} else if v != nil {
@@ -798,7 +803,8 @@ type uniqueCheck struct {
 	index *Index // nil: primary key
 	key   fdb.Key
 	val   fdb.FutureByteSlice
-	over  *overlap // instead of val for a key WITHOUT OVERLAPS
+	over  *overlap   // instead of val for a key WITHOUT OVERLAPS
+	lock  *lockAsked // if it was asked for and is not there yet
 }
 
 // duplicate returns the error for a key that exists. It waits first for whoever is
@@ -859,7 +865,7 @@ func (b *Batch) Insert(tab *Table, rows []Row) error {
 	for i, row := range rows {
 		keys[i] = at(i).RowKey(row)
 	}
-	if err := b.tx.lockNew(keys); err != nil {
+	if err := b.tx.lockNew(b.tx.newKeys(tab, leaves, keys, rows)); err != nil {
 		return err
 	}
 	// The reads for uniqueness run in parallel, but not further ahead than necessary: with
@@ -983,10 +989,22 @@ func (b *Batch) Update(tab *Table, old, row Row) error {
 		if tab.noOverlaps(ix) {
 			return b.apart(b.searchOverlap(tab, ix, row), tab.RowKey(old))
 		}
+		var lock *lockAsked
+		if b.tx.sharesLocks() {
+			lock = &b.tx.askLocks([]fdb.Key{k})[0]
+		} else if err := b.tx.lockNew([]fdb.Key{k}); err != nil {
+			return err
+		}
 		c := b.check(ix, k)
+		c.lock = lock
 		if _, own := b.overlay[string(k)]; !own && b.Later {
 			b.later = append(b.later, laterCheck{c, to, row})
 			return b.checked(checkLater)
+		}
+		if lock != nil {
+			if err := b.tx.awaitLock(*lock, k); err != nil {
+				return err
+			}
 		}
 		dup, err := b.taken(c.key, c.val)
 		if err == nil && dup {
@@ -1073,7 +1091,7 @@ func (b *Batch) Expect(tab *Table, rows []Row) error {
 		}
 		keys[i] = tab.RowKey(row)
 	}
-	if err := b.tx.lockNew(keys); err != nil {
+	if err := b.tx.lockNew(b.tx.newKeys(tab, leaves, keys, rows)); err != nil {
 		return err
 	}
 	view := b.tx.tr.Snapshot()
@@ -1117,6 +1135,11 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 		return view.Get(k).Get()
 	}
 	keys := []fdb.Key{tab.RowKey(row)}
+	if b.ahead[string(keys[0])] == nil { // else Expect has the locks
+		if err := b.tx.lockNew(b.tx.newKeys(tab, nil, keys, []Row{row})); err != nil {
+			return nil, err
+		}
+	}
 	for _, ix := range tab.Indexes {
 		if tab.noOverlaps(ix) {
 			continue

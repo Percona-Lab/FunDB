@@ -687,6 +687,19 @@ func (t *Table) KeyRow(k fdb.Key) (Row, error) {
 	return row, t.decodeKey(row, k[len(t.rowPrefix):], t.PrimaryKey, nil)
 }
 
+// uniqueEntry returns the key of row's entry in ix if no other row can have the same, or nil.
+func (t *Table) uniqueEntry(ix *Index, row Row) fdb.Key {
+	if !ix.Unique || t.noOverlaps(ix) {
+		return nil
+	}
+	for _, c := range ix.Columns {
+		if row[c].IsNull() {
+			return nil
+		}
+	}
+	return packIndex(ix.prefix, row, ix.Columns, ix)
+}
+
 // indexEntry returns the key and value of row's entry in ix. unique is true
 // when no other row may have the same key (NULLs never collide in MySQL).
 func (t *Table) indexEntry(ix *Index, row Row) (key fdb.Key, val []byte, unique bool) {

@@ -544,6 +544,9 @@ Each session chooses with `fundb_lock_mode` how it locks:
 All modes can be used at the same time, but a transaction waits only for those that
 lock too: one that is `OPTIMISTIC` can make others fail.
 
+Locked are rows and, when a statement adds them, entries of unique indexes. So of two transactions that insert
+the same key, the second waits at its `INSERT` and then gets error 1062, or succeeds if the first rolls back.
+
 A transaction that has waited holds a read version from before the other's
 commit, and could no longer commit itself. It therefore moves on:
 

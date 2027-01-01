@@ -238,13 +238,19 @@ func (d *DB) LockWaits(c *Catalog) (list []LockWait) {
 	for _, s := range c.Schemas {
 		for _, t := range s.Tables {
 			for i, key := range keys {
-				if len(t.rowPrefix) > 0 && strings.HasPrefix(key, string(t.rowPrefix)) || t.divided != nil && t.has(fdb.Bytes(key)) {
+				if slices.ContainsFunc(t.Leaves(), func(l *Table) bool { return l.locksAt(key) }) {
 					list[i].Table = t
 				}
 			}
 		}
 	}
 	return list
+}
+
+// locksAt reports whether key is that of a row of t or of an entry in one of its unique indexes.
+func (t *Table) locksAt(key string) bool {
+	return len(t.rowPrefix) > 0 && strings.HasPrefix(key, string(t.rowPrefix)) ||
+		slices.ContainsFunc(t.Indexes, func(ix *Index) bool { return ix.Unique && strings.HasPrefix(key, string(ix.prefix)) })
 }
 
 // release passes on h's locks. version is that of its commit, or 0.
@@ -321,32 +327,48 @@ func (t *Txn) lockRow(key fdb.Key, wait bool) error {
 	return t.checkStale(changed, key)
 }
 
-// lockNew locks the rows with the given keys, which are to be inserted: whoever
-// has just written one of them decides whether it is a duplicate.
+// lockNew locks keys that are to be inserted, those of rows and of entries in unique
+// indexes: whoever has just written one of them decides whether it is a duplicate.
 func (t *Txn) lockNew(keys []fdb.Key) error {
-	if t.sharesLocks() && len(keys) > 1 {
+	if t.LockMode == LockOptimistic {
+		return nil
+	}
+	if t.sharesLocks() {
 		for i, a := range t.askLocks(keys) {
-			if !a.taken(t.Stop) {
-				continue
-			}
-			if _, changed, err := t.db.peers.acquire(t, a.name, true); err != nil {
-				return err
-			} else if err := t.checkStale(changed, keys[i]); err != nil {
+			if err := t.awaitLock(a, keys[i]); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	for _, k := range keys {
-		if waited, changed, err := t.acquire(fdb.Text(k), true); err != nil {
+		if err := t.lockRow(k, true); err != nil {
 			return err
-		} else if waited {
-			if err := t.checkStale(changed, k); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
+}
+
+// newKeys returns what an INSERT of rows has to lock: for each the key of the row, which is
+// in keys, and those of its entries in unique indexes. leaves has the part for each row if
+// tab has parts.
+func (t *Txn) newKeys(tab *Table, leaves []*Table, keys []fdb.Key, rows []Row) []fdb.Key {
+	if t.LockMode == LockOptimistic || !slices.ContainsFunc(tab.Indexes, func(ix *Index) bool { return ix.Unique }) {
+		return keys
+	}
+	all := make([]fdb.Key, 0, 2*len(keys))
+	for i, row := range rows {
+		if leaves != nil {
+			tab = leaves[i]
+		}
+		all = append(all, keys[i])
+		for _, ix := range tab.Indexes {
+			if k := tab.uniqueEntry(ix, row); k != nil {
+				all = append(all, k)
+			}
+		}
+	}
+	return all
 }
 
 // sharesLocks reports whether t's row locks are those of all servers.
