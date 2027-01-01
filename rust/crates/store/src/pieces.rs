@@ -63,6 +63,7 @@ pub(crate) struct Piece {
 pub(crate) type At = (usize, Vec<u8>);
 
 /// What a step has done.
+#[derive(Default)]
 pub(crate) struct Progress {
     pub rows: usize,
     pub bytes: usize,
@@ -166,8 +167,9 @@ impl Pieces {
                     piece.limit = (4 * piece.limit).min(ROWS);
                 }
                 _ => {
-                    piece.limit = (piece.limit / 2).max(piece.limit.min(SOME));
-                    piece.before = Some(time);
+                    let less = (piece.limit / 2).max(piece.limit.min(SOME));
+                    piece.before = (less < piece.limit).then_some(time);
+                    piece.limit = less;
                 }
             }
         } else if first {
