@@ -1,0 +1,76 @@
+DROP TABLE IF EXISTS fa
+CREATE TABLE fa (id int primary key, g int, a int, d decimal(10,3), f double, s varchar(20), b varbinary(4), e enum('z','y','x'), st set('q','p'), dt date, ts datetime(3), t time, u bigint unsigned, j tinyint)
+INSERT INTO fa VALUES (1,1,5,1.5,0.1,'b',x'0f01','z','q','2020-01-01','2020-01-01 10:00:00.123','10:00:00',18446744073709551615,1),(2,1,6,2.5,0.2,'a',x'f001','y','p','2021-01-01','2021-01-01 10:00:00','11:00:00',1,2),(3,1,null,null,null,null,null,null,null,null,null,null,null,null),(4,2,7,-1.25,1e10,'B',x'ffff','x','q,p','2019-05-05','2019-05-05 00:00:00','-01:00:00',3,-3),(5,2,7,1,3.5,'12abc',x'0000','x','','2019-05-05','2019-05-05 00:00:00','00:00:01',3,4),(6,3,null,null,null,null,null,null,null,null,null,null,null,null)
+SELECT bit_and(a),bit_or(a),bit_xor(a) FROM fa
+SELECT g,bit_and(a),bit_or(a),bit_xor(a) FROM fa GROUP BY g ORDER BY g
+SELECT bit_and(a),bit_or(a),bit_xor(a) FROM fa WHERE id>100
+SELECT bit_and(d),bit_or(f),bit_xor(u) FROM fa
+SELECT bit_and(s),bit_or(s),bit_xor(s) FROM fa
+SELECT hex(bit_and(b)),hex(bit_or(b)),hex(bit_xor(b)) FROM fa
+SELECT hex(bit_and(b)),hex(bit_or(b)),hex(bit_xor(b)) FROM fa WHERE id>100
+SELECT bit_and(b) FROM fa WHERE id=3
+SELECT bit_or(x'0f') FROM fa
+SELECT bit_or(binary 'abc') FROM fa
+SELECT bit_xor(s) FROM fa WHERE id=5
+SELECT bit_or(dt) FROM fa
+SELECT std(a),stddev(a),stddev_pop(a),var_pop(a),variance(a),stddev_samp(a),var_samp(a) FROM fa
+SELECT g,std(a),stddev_samp(a),var_samp(a),variance(a) FROM fa GROUP BY g ORDER BY g
+SELECT std(d),var_samp(d) FROM fa
+SELECT std(f),var_samp(f) FROM fa
+SELECT std(s),var_samp(s) FROM fa
+SELECT variance(a) FROM fa WHERE id>100
+SELECT var_samp(a) FROM fa WHERE id=1
+SELECT var_pop(a) FROM fa WHERE id=1
+SELECT std(dt) FROM fa
+SELECT std(u) FROM fa
+SELECT variance(id) FROM fa
+SELECT group_concat(a) FROM fa
+SELECT group_concat(a ORDER BY a DESC) FROM fa
+SELECT group_concat(distinct a ORDER BY a DESC SEPARATOR ';') FROM fa
+SELECT group_concat(a,'-',s ORDER BY s, id) FROM fa
+SELECT group_concat(s ORDER BY s SEPARATOR '') FROM fa
+SELECT group_concat(distinct s ORDER BY s) FROM fa
+SELECT g,group_concat(id ORDER BY id DESC) FROM fa GROUP BY g ORDER BY g
+SELECT g,group_concat(distinct a,s ORDER BY id DESC) FROM fa GROUP BY g ORDER BY g
+SELECT group_concat(s ORDER BY 1) FROM fa
+SELECT group_concat(a,s ORDER BY 2,1) FROM fa
+SELECT group_concat(s ORDER BY 3) FROM fa
+SELECT group_concat(a) FROM fa WHERE id>100
+SELECT group_concat(b) FROM fa WHERE id=1
+SELECT group_concat(b,s) FROM fa WHERE id=2
+SELECT group_concat(d ORDER BY id),group_concat(f ORDER BY id),group_concat(dt ORDER BY id),group_concat(ts ORDER BY id),group_concat(t ORDER BY id) FROM fa
+SELECT group_concat(e ORDER BY e),group_concat(st ORDER BY st),group_concat(e ORDER BY id) FROM fa
+SELECT group_concat(null) FROM fa
+SELECT group_concat(repeat('ab',400) ORDER BY id) FROM fa
+SELECT group_concat(repeat('é',400) ORDER BY id) FROM fa
+SELECT g,group_concat(repeat('ab',300) ORDER BY id) FROM fa GROUP BY g ORDER BY g
+SELECT length(group_concat(repeat('ab',400))) FROM fa
+SELECT group_concat(s ORDER BY s) AS x FROM fa HAVING x LIKE 'a%'
+SELECT group_concat(a ORDER BY a)+1 FROM fa
+SELECT group_concat(a+1,'x' ORDER BY a+0 DESC, id ASC SEPARATOR ' | ') FROM fa
+SELECT upper(group_concat(s ORDER BY s)) FROM fa
+SELECT group_concat(s ORDER BY id SEPARATOR 0x2C) FROM fa
+SELECT min(e),max(e),min(st),max(st) FROM fa
+SELECT g,min(e),max(st) FROM fa GROUP BY g ORDER BY g
+SELECT min(t),max(t),min(ts),max(dt) FROM fa
+SELECT sum(e),avg(e),sum(st) FROM fa
+SELECT count(distinct a,s) FROM fa
+SELECT sum(t),avg(t),sum(dt) FROM fa
+SELECT any_value(a) FROM fa WHERE id=1
+SELECT max(j),bit_or(j),sum(j) FROM fa
+SELECT std(distinct a) FROM fa
+SELECT bit_xor(distinct a) FROM fa
+SELECT group_concat(a,b) FROM fa
+SELECT group_concat() FROM fa
+SELECT group_concat(j ORDER BY j), group_concat(u ORDER BY u) FROM fa
+SELECT group_concat(1)
+SELECT group_concat('a' ORDER BY 'b')
+SELECT (SELECT group_concat(s ORDER BY s) FROM fa WHERE g=x.g) FROM fa x ORDER BY id
+SET SESSION group_concat_max_len=10
+SELECT group_concat(a) FROM fa
+SELECT group_concat(s ORDER BY id) FROM fa
+SELECT g,group_concat(s,'xxxxx' ORDER BY id) FROM fa GROUP BY g ORDER BY g
+SET SESSION group_concat_max_len=1000000
+SELECT group_concat(s ORDER BY id) FROM fa
+SET SESSION group_concat_max_len=1024
+SELECT group_concat(s ORDER BY id) FROM fa

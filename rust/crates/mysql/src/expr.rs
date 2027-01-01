@@ -3,6 +3,7 @@
 use crate::error::error;
 use crate::front::{Cx, Front, first};
 use crate::modes::Modes;
+use crate::query::SourceColumn;
 use crate::types::{Firm, Type, mixed};
 use crate::value::{self, check_number};
 use fundb_collate::Collation;
@@ -153,6 +154,20 @@ impl Expr {
             t: Type::of_value(v),
             node: Node::Const(v.to_owned()),
             deps: 0,
+            origin: Origin::Computed,
+        }
+    }
+
+    /// Column `c` of source `s`.
+    pub fn column_of(s: u32, c: u32, column: &SourceColumn) -> Expr {
+        Expr {
+            t: column.t,
+            deps: 1 << s,
+            node: Node::Column(Column {
+                source: s,
+                column: c,
+                name: column.name.clone(),
+            }),
             origin: Origin::Computed,
         }
     }

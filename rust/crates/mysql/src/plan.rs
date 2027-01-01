@@ -225,9 +225,12 @@ impl Planner<'_> {
         let mut out = vec![];
         if b.distinct {
             let mut of = vec![];
-            for e in &outs {
+            for (i, e) in outs.iter().enumerate() {
                 self.ready(&mut stage, b, e)?;
                 out.push(stage.compute(e)?);
+                if i + b.apart >= outs.len() {
+                    continue;
+                }
                 of.push(stage.compute(&key(self.build, e))?);
             }
             stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
@@ -1167,7 +1170,8 @@ fn counted(stage: Stage, table: Arc<Table>) -> Stage {
 
 /// How an aggregate is computed.
 pub fn aggregate_of(a: &Aggregate) -> Box<dyn steps::Aggregate> {
-    match a.kind {
+    match &a.kind {
+        AggregateKind::Own(a) => Box::new(a.clone()),
         AggregateKind::Count => Box::new(steps::Count),
         AggregateKind::Sum => Box::new(steps::Sum {
             scale: (a.t.kind == Kind::Decimal).then_some(a.t.scale),

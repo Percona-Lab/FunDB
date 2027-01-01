@@ -390,7 +390,7 @@ impl Build {
         }
         let t = value.t.nullable();
         let found = column(to, 0, t);
-        let is_count = |n: u32| b.aggregates[n as usize].kind == AggregateKind::Count;
+        let is_count = |n: u32| matches!(b.aggregates[n as usize].kind, AggregateKind::Count);
         if matches!(value.node, Node::Aggregate(n) if !is_count(n)) {
             return Some(found);
         }

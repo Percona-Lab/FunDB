@@ -22,9 +22,12 @@ use fundb_store::{
 };
 use fundb_wire::{Columns, protocol::status};
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// What the sessions of a server share.
@@ -397,6 +400,17 @@ fn needs_rows(s: &Stmt) -> bool {
     matches!(s, Stmt::Select(_) | Stmt::SetOpr(_))
 }
 
+/// Runs something and returns nothing if it panics.
+async fn caught<T>(work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    poll_fn(|cx| {
+        // What it leaves behind is put in order by who gets nothing.
+        let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)));
+        polled.map_or(Poll::Ready(None), |p| p.map(Some))
+    })
+    .await
+}
+
 fn is_change(s: &Stmt) -> bool {
     matches!(s, Stmt::Insert(_) | Stmt::Update(_) | Stmt::Delete(_))
 }
@@ -489,7 +503,8 @@ impl Session {
         self.slot.begins(sql, false, begin);
         self.vars.own.count(Counter::Questions);
         let mut end = begin;
-        let done = self.texts(sql, several, &mut answer, &mut end).await;
+        let done = caught(self.texts(sql, several, &mut answer, &mut end)).await;
+        let done = self.recovered(done);
         if end == begin {
             end = self.observe(begin, sql, None, None, &done);
         }
@@ -548,6 +563,11 @@ impl Session {
     }
 
     pub async fn prepare(&mut self, sql: &[u8]) -> Result<Prepared> {
+        let done = caught(self.prepare_now(sql)).await;
+        self.recovered(done)
+    }
+
+    async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
         let server = self.server.clone();
         let shape = server
             .statements
@@ -599,7 +619,8 @@ impl Session {
         self.slot.begins(text_of(s), true, begin);
         self.vars.own.count(Counter::Questions);
         self.vars.own.count(Counter::Com_stmt_execute);
-        let done = self.execute_now(p, values, &mut answer).await;
+        let done = caught(self.execute_now(p, values, &mut answer)).await;
+        let done = self.recovered(done);
         let end = self.observe(begin, text_of(s), Some(s), Some(&p.shape), &done);
         self.slot.ends(end);
         done
@@ -619,6 +640,23 @@ impl Session {
         let mut tools = server.tools();
         self.statement(&p.shape, s, values, false, answer, false, &mut tools)
             .await
+    }
+
+    /// The result of something, or an error after a panic. The transaction is over then, as nobody
+    /// knows what it has done.
+    fn recovered<T>(&mut self, done: Option<Result<T>>) -> Result<T> {
+        if let Some(done) = done {
+            return done;
+        }
+        if let Some(mut t) = self.txn.take() {
+            t.rollback();
+        }
+        self.open = false;
+        self.savepoints.clear();
+        self.account.settle();
+        eprintln!("a statement of connection {} ended with a panic", self.id);
+        let e = Error::Plan("the statement has met a defect, and the transaction was rolled back");
+        self.failed(e)
     }
 
     /// Adds a statement to the statistics and returns when it has ended.
@@ -794,14 +832,14 @@ impl Session {
         }
         let done = Box::pin(self.command(s, answer, more)).await;
         self.facts.plan = None; // that of a statement within this one
-        if done.is_ok() {
+        if done.is_ok() && !matches!(s, Stmt::Execute(_)) {
             self.end_notes();
         }
         done
     }
 
     /// Keeps an error for SHOW WARNINGS and passes it on.
-    fn failed(&mut self, e: Error) -> Result<()> {
+    fn failed<T>(&mut self, e: Error) -> Result<T> {
         let told = sent(&e);
         let mut all = std::mem::take(&mut self.vars.notes);
         all.push(Raised {
@@ -1047,7 +1085,13 @@ impl Session {
                                 });
                                 self.vars.notes.extend(old);
                             }
+                            let before = std::mem::take(&mut self.vars.warnings);
+                            let before = (before, self.vars.warned);
                             let o = ended(&mut self.vars, about, &ran, &numbers, said);
+                            if matches!(task, Task::Show(x) if crate::listing::is_about_warnings(x))
+                            {
+                                (self.vars.warnings, self.vars.warned) = before;
+                            }
                             self.facts.counts = ran.counts;
                             self.facts.rows += ran.rows;
                             self.facts.affected += o.affected;

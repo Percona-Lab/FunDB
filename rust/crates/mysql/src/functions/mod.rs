@@ -20,6 +20,7 @@ mod words;
 pub use aes::BLOCK_MODES;
 pub use clock::{at_start, get_format, local, zone_named};
 pub use date::format_time;
+pub use encode::as_bits;
 pub use interval::{add_interval, difference, extract};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
@@ -254,12 +255,30 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
         return Err(wrong_arguments(shown));
     }
     let all = args.iter().all(|a| a.t.not_null);
-    let args = match text::TABLE.iter().any(|e| std::ptr::eq(e, f)) {
-        true => args.into_iter().map(|a| year_as_text(b, a)).collect(),
-        false => args,
-    };
+    let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
+    let in_numbers = is_in(number::TABLE);
+    let as_is = in_numbers
+        || [date::TABLE, clock::TABLE, control::TABLE]
+            .into_iter()
+            .any(is_in);
+    let whole = whole_arguments(f.name);
+    let args = args.into_iter().enumerate();
+    let args: Vec<Expr> = args
+        .map(|(i, a)| match () {
+            _ if whole.contains(&i) => b.as_whole(a),
+            _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
+            _ if as_is => a,
+            _ => year_as_text(b, a),
+        })
+        .collect();
     let t = match f.returns {
-        Returns::Special(build) => return Ok(build(b, args)?.turned(turns_of(f.name))),
+        Returns::Special(build) => {
+            let e = build(b, args)?;
+            return Ok(match turns_of(f.name) {
+                Turns::InOrder => e, // or as `build` has it
+                turns => e.turned(turns),
+            });
+        }
         Returns::Text | Returns::TextOrNull => {
             let mut t = text_of(&args);
             t.length = length_of(f.name, &args);
@@ -300,17 +319,33 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     };
     let turns = turns_of(f.name);
     // A TIME is one of today for most functions of dates.
-    if date::TABLE.iter().any(|e| std::ptr::eq(e, f)) {
+    if is_in(date::TABLE) {
         return Ok(clock::timed(b, t, f.f, args).turned(turns));
     }
     Ok(b.strict(t, f.f, args).turned(turns))
+}
+
+/// The arguments of a function that are whole numbers.
+fn whole_arguments(name: &str) -> &'static [usize] {
+    match name {
+        "left" | "right" | "repeat" | "lpad" | "rpad" => &[1],
+        "substring" | "insert_func" => &[1, 2],
+        "substring_index" | "locate" => &[2],
+        "export_set" => &[4],
+        "space" | "elt" | "benchmark" | "random_bytes" => &[0],
+        "regexp_substr" => &[2, 3],
+        "regexp_instr" => &[2, 3, 4],
+        "regexp_replace" => &[3, 4],
+        _ => &[],
+    }
 }
 
 /// In which order MySQL computes the arguments of a function.
 fn turns_of(name: &str) -> Turns {
     match name {
         "datediff" => Turns::All,
-        "locate" | "makedate" => Turns::First(&[1, 0]),
+        "makedate" | "format" => Turns::First(&[1, 0]),
+        "convert_tz" => Turns::First(&[1, 2, 0]),
         "lpad" | "rpad" | "substring_index" => Turns::First(&[0, 2, 1]),
         _ => Turns::InOrder,
     }
