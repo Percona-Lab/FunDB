@@ -168,6 +168,10 @@ pub struct Planned {
     pub tables: Vec<Arc<Table>>,
     /// The query has a LIMIT, so that `sql_select_limit` does not count.
     pub limited: bool,
+    /// A change with IGNORE, for which what would be errors in strict mode are warnings.
+    pub ignore: bool,
+    /// See `Changing::unsafe_rows`.
+    pub unsafe_rows: bool,
     /// Warnings about the text of the statement.
     pub notes: Vec<fundb_engine::Raised>,
     /// It can be used once only.
@@ -298,7 +302,7 @@ const OWN: [u32; 20] = [
 ];
 
 /// An error of the parser with the number and text that MySQL has for it.
-fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
+pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
     match code {
         1115 => unsupported(String::from_utf8_lossy(e.message())),
@@ -621,9 +625,9 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         counted: false,
         notes: vec![],
         recursions: 0,
+        intos: 0,
         new_row: None,
         lost: None,
-        old_values: 0,
     }
 }
 
@@ -705,6 +709,7 @@ fn make(
     let mut block = match task {
         Task::Query(q) => {
             let block = b.statement(q)?;
+            b.check_into(q, block.as_ref())?;
             Some(block.ok_or_else(|| unsupported("this statement"))?)
         }
         Task::Values(list) => Some(values(&mut b, list)?),
@@ -716,8 +721,15 @@ fn make(
                 Stmt::Delete(x) => b.delete(x)?,
                 _ => return Err(unsupported("this statement")),
             });
+            b.check_into(s, None)?;
             None
         }
+    };
+    let ignore = match task {
+        Task::Change(Stmt::Insert(x)) => x.ignore_err,
+        Task::Change(Stmt::Update(x)) => x.ignore_err,
+        Task::Change(Stmt::Delete(x)) => x.ignore_err,
+        _ => false,
     };
     let fields = block.as_ref().map(fields::of_block);
     if let Some(block) = &mut block {
@@ -747,7 +759,7 @@ fn make(
         p.share(block)?;
     }
     let (mut tables, mut out, mut limited) = (vec![], vec![], false);
-    let mut purpose = Purpose::Rows;
+    let (mut purpose, mut unsafe_rows) = (Purpose::Rows, false);
     let node = match (&block, &change) {
         (Some(block), _) => {
             limited = block.limit.is_some();
@@ -766,6 +778,7 @@ fn make(
                 Change::Delete(..) => Purpose::Delete,
             };
             tables = made.tables;
+            unsafe_rows = made.unsafe_rows;
             made.node
         }
         _ => return Err(fundb_engine::Error::Plan("nothing to plan")),
@@ -786,6 +799,8 @@ fn make(
         purpose,
         tables,
         limited,
+        ignore,
+        unsafe_rows,
         notes: b.notes,
         volatile: b.volatile,
         uses: b.uses,
@@ -812,14 +827,23 @@ fn registers(out: &[Operand]) -> Option<(usize, usize)> {
         .then_some((first, first + out.len()))
 }
 
-/// What is known of a statement that is only prepared: the columns of its result if it has one,
-/// and which parameters are numbers of rows.
+/// What is known of a statement that is only prepared.
+#[derive(Default)]
+pub struct Described {
+    /// Those of its result, if it has one.
+    pub columns: Option<Columns>,
+    /// The parameters that are numbers of rows.
+    pub limits: Vec<u32>,
+    /// Warnings about its text. They do not come again when it runs.
+    pub notes: Vec<fundb_engine::Raised>,
+}
+
 pub fn describe(
     shape: &Shape,
     vars: &Vars,
     schema: Option<&Arc<str>>,
     catalog: &Arc<Catalog>,
-) -> Result<(Option<Columns>, Vec<u32>)> {
+) -> Result<Described> {
     let mut b = binder(vars, schema, catalog);
     b.markers = shape.markers.clone();
     let unknown = Given {
@@ -830,7 +854,7 @@ pub fn describe(
     b.params = vec![unknown; shape.markers.len()];
     b.next_param = b.params.len() as u32;
     let Some(s) = shape.statements.first() else {
-        return Ok((None, vec![]));
+        return Ok(Described::default());
     };
     let block = match s {
         Stmt::Show(x) => Some(show(&mut b, vars, schema, x)?),
@@ -848,5 +872,11 @@ pub fn describe(
         }
         s => b.statement(s)?,
     };
-    Ok((block.as_ref().map(fields::of_block), b.limits))
+    b.check_into(s, block.as_ref())?;
+    let shown = block.filter(|_| crate::into::of(s).is_none());
+    Ok(Described {
+        columns: shown.as_ref().map(fields::of_block),
+        limits: b.limits,
+        notes: b.notes,
+    })
 }

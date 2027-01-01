@@ -4,7 +4,7 @@ use crate::convert::{assign_in, column_for};
 use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr};
 use crate::front::{Cx, Front};
-use crate::query::{Block, Part, Recursion, Shared, Source, SourceColumn, What};
+use crate::query::{Block, Combined, Part, Recursion, Shared, Source, SourceColumn, What};
 use crate::scope::{Binder, derived};
 use crate::types::{Firm, Type};
 use fundb_engine::{Raised, Ready, Result};
@@ -190,6 +190,7 @@ impl Binder<'_> {
         for (n, how) in &nodes[..first] {
             let mut p = self.union_part(n, parts.first())?;
             p.distinct &= !is_all(*how);
+            only_unions(&p)?;
             parts.push(p);
         }
         self.even_types(&mut parts);
@@ -227,6 +228,7 @@ impl Binder<'_> {
             }
             check(&p.block, about)?;
             p.distinct &= !is_all(*how);
+            only_unions(&p)?;
             for ((o, c), s) in p.block.out.iter_mut().zip(&own).zip(&source.columns) {
                 let e = std::mem::replace(&mut o.e, Expr::null());
                 o.e = kept(&self.build, e, c, &s.name, s.t)?;
@@ -296,6 +298,13 @@ fn check(b: &Block, about: &CommonTableExpression) -> Result<()> {
         return Err(recursive(3576, about));
     }
     Ok(())
+}
+
+fn only_unions(p: &Part) -> Result<()> {
+    match p.how {
+        Combined::Union => Ok(()),
+        _ => Err(unsupported("EXCEPT and INTERSECT in a recursive query")),
+    }
 }
 
 /// The column that holds what the first parts return.

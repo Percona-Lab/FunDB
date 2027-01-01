@@ -684,7 +684,7 @@ pub fn is_as(from: &Type, t: &Type) -> bool {
     from.kind == t.kind
         && match t.kind {
             Kind::String => from.collation == t.collation,
-            Kind::Datetime => from.scale >= t.scale,
+            Kind::Datetime | Kind::Time => from.scale >= t.scale,
             Kind::Float => from.short == t.short,
             _ => true,
         }

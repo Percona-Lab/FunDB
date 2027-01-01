@@ -1,18 +1,23 @@
 //! Tables of `information_schema` and `performance_schema` about statements and sessions, and the
 //! rows of SHOW STATUS and SHOW PROCESSLIST.
 
-use super::{Counter, Own, Pattern, Slot, Stats, Tally, shown};
+use super::waited::WORK;
+use super::{Counter, Own, Pattern, Slot, Stats, Tally, resident, shown};
 use crate::error::error;
 use crate::listing::{Cell, Listing, row, tables_of};
 use crate::variables::Vars;
 use fundb_engine::Result;
 use fundb_store::keys::place_of;
 use fundb_store::table::{Table, Uses};
+use fundb_store::waits::Wait;
 use fundb_store::{Catalog, datetime, packing_counts};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
+
+/// Among the parts of a time.
+const LOCK: usize = Wait::Lock as usize;
 
 /// How much of a statement is kept as a sample.
 pub const SAMPLE: usize = 1024;
@@ -51,8 +56,12 @@ pub fn statements(vars: &Vars, _: &Catalog) -> Result<Listing> {
         row.extend(row![t.count, t.errors, t.warnings, t.conflicts, t.retries]);
         row.extend([millis(t.time), millis(t.time / t.count), millis(t.min)]);
         row.extend([0.5, 0.95, 0.99].map(|q| millis(t.quantile(q))));
-        row.extend([millis(t.max), millis(t.locked), millis(t.throttled)]);
+        row.extend([millis(t.max), millis(t.parts[LOCK]), millis(t.throttled)]);
+        let parts = [WORK, Wait::Version as usize, Wait::Read as usize];
+        row.extend(parts.map(|i| millis(t.parts[i])));
+        row.push(millis(t.parts[Wait::Commit as usize]));
         row.extend(row![t.sent, t.affected, t.examined, t.requests, t.read]);
+        row.push(t.written.into());
         row.extend([
             when(t.first),
             when(t.last),
@@ -63,8 +72,8 @@ pub fn statements(vars: &Vars, _: &Catalog) -> Result<Listing> {
     };
     let names = "SCHEMA_NAME DIGEST DIGEST_TEXT EXECUTIONS# ERRORS# WARNINGS# CONFLICTS# RETRIES# \
         TOTAL_MS~ AVG_MS~ MIN_MS~ P50_MS~ P95_MS~ P99_MS~ MAX_MS~ LOCK_WAIT_MS~ THROTTLED_MS~ \
-        ROWS_SENT# ROWS_AFFECTED# ROWS_EXAMINED# READ_REQUESTS# BYTES_READ# FIRST_SEEN@ \
-        LAST_SEEN@ SAMPLE_TEXT SAMPLE_SEEN@";
+        WORK_MS~ VERSION_WAIT_MS~ READ_WAIT_MS~ COMMIT_WAIT_MS~ ROWS_SENT# ROWS_AFFECTED# \
+        ROWS_EXAMINED# READ_REQUESTS# BYTES_READ# BYTES_WRITTEN# FIRST_SEEN@ LAST_SEEN@ SAMPLE_TEXT SAMPLE_SEEN@";
     let all = vars.stats()?.patterns();
     Ok(Listing::new(names, all.into_iter().map(of).collect()))
 }
@@ -86,13 +95,14 @@ pub fn digests(vars: &Vars, _: &Catalog) -> Result<Listing> {
         ]);
         row.extend(row![
             pico(t.max),
-            pico(t.locked),
+            pico(t.parts[LOCK]),
             t.errors,
             t.warnings,
             t.affected
         ]);
         row.extend(row![t.sent, t.examined]);
-        row.extend((0..17).map(|_| Cell::from(0_u64)));
+        let other = (0..17).map(|i| if i == 13 { pico(t.parts[WORK]) } else { 0 });
+        row.extend(other.map(Cell::from));
         row.extend([when(t.first), when(t.last)]);
         row.extend([0.95, 0.99, 0.999].map(|q| Cell::from(pico(t.quantile(q)))));
         row.extend([t.sample.into(), when(t.sampled), pico(t.max).into()]);
@@ -263,7 +273,7 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
         false => (own.received, own.sent),
     };
     let rows = stats.rows();
-    let locked = Duration::from_nanos(sum.locked).as_millis() as u64;
+    let locked = Duration::from_nanos(sum.parts[LOCK]).as_millis() as u64;
     let waiting = stats.db.locks().waits().len() as u64;
     for (name, n) in [
         ("Bytes_received", received),
@@ -287,8 +297,12 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
         add(name, n);
     }
     if global {
-        add("Fundb_memory_used", stats.account.used().max(0) as u64);
-        add("Fundb_memory_failures", stats.too_large.load(Relaxed));
+        add("Fundb_memory_used", resident().unwrap_or_default());
+        add(
+            "Fundb_memory_statements",
+            stats.account.used().max(0) as u64,
+        );
+        add("Fundb_memory_failures", stats.lacked_memory());
         let packed = packing_counts();
         add("Fundb_column_compressions", packed.packed);
         add("Fundb_column_decompressions", packed.unpacked);

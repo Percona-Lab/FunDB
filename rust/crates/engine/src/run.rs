@@ -5,6 +5,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
 use crate::steps::Log;
+use fundb_store::waits::{Wait, during};
 use fundb_store::{Batch, Stop, Txn};
 use std::future::Future;
 use std::pin::Pin;
@@ -55,22 +56,18 @@ pub struct Numbers {
     pub portions: Vec<(u64, u64)>,
     /// The next portion that this run uses.
     pub next: usize,
-    /// The number of the last row, whether it was given or not.
+    /// The number of the last row, whether it was given or not, and whether the row was stored
+    /// or left out.
     pub last: Option<u64>,
-    /// Whether a stored row got one of them.
-    pub used: bool,
+    /// The first of them that a stored row got.
+    pub used: Option<u64>,
 }
 
 impl Numbers {
-    /// The first number that was taken.
-    pub fn first(&self) -> Option<u64> {
-        self.portions.first().map(|p| p.0)
-    }
-
     pub fn again(&mut self) {
         self.next = 0;
         self.last = None;
-        self.used = false;
+        self.used = None;
     }
 }
 
@@ -90,6 +87,8 @@ pub struct Run<'r> {
     pub numbers: &'r mut Numbers,
     /// How often a part of a recursive query may run.
     pub most_rounds: u64,
+    /// What the step `Given` returns.
+    pub(crate) given: Option<Chunk>,
     /// The rows of recursive queries.
     pub(crate) logs: Vec<Log>,
     /// The rows of queries that several steps read.
@@ -117,6 +116,7 @@ impl<'r> Run<'r> {
             passed: None,
             numbers,
             most_rounds: 1000,
+            given: None,
             logs: vec![],
             shared: vec![],
             turned: false,
@@ -143,13 +143,26 @@ impl<'r> Run<'r> {
     /// Is called once for each chunk. It looks whether somebody has stopped the statement, and
     /// from the second chunk on lets others run.
     pub async fn turn(&mut self) -> Result<()> {
-        if self.stop.is_stopped() {
+        if self.stop.is_stopped() && !self.cx.cut {
             return Err(Error::Stopped);
         }
+        self.pause().await?;
         if self.turned {
-            tokio::task::yield_now().await;
+            during(Wait::Turn, tokio::task::yield_now()).await;
         }
         self.turned = true;
         Ok(())
+    }
+
+    /// Waits as long as functions have asked for.
+    pub async fn pause(&mut self) -> Result<()> {
+        let time = std::mem::take(&mut self.cx.pause);
+        if time.is_zero() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = self.stop.stopped() => Err(Error::Stopped),
+            _ = tokio::time::sleep(time) => Ok(()),
+        }
     }
 }

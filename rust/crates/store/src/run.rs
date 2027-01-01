@@ -18,6 +18,7 @@
 use crate::batch::Batch;
 use crate::database::TRIES;
 use crate::failure::{Failure, Result};
+use crate::measures::{DEFINITION_CHANGED, ROW_CHANGED};
 use crate::schemas::Catalog;
 use crate::txn::{Mark, Txn};
 use fundb_fdb as fdb;
@@ -191,6 +192,7 @@ impl Txn {
             self.rollback_to(r.mark).await?;
             self.refresh().await?;
             r.new = true;
+            self.db.again(ROW_CHANGED);
             return Ok(None);
         }
         let now = self.catalog().await?;
@@ -198,6 +200,7 @@ impl Txn {
             r.catalog = now;
             self.forget_reads();
             self.rollback_to(r.mark).await?;
+            self.db.again(DEFINITION_CHANGED);
             return Ok(None);
         }
         self.check_snapshot().await?;

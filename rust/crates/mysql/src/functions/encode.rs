@@ -5,7 +5,7 @@ use crate::error::{error, out_of_range};
 use crate::expr::{Build, Expr, PER_ROW};
 use crate::front::{Cx, Front, truncated};
 use crate::types::{MAX_PACKET, Type};
-use crate::value::{bits, in_warning, trim, truth, whole};
+use crate::value::{self, bits, in_warning, leading, truth, whole};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value, address};
 use std::io::{Read, Write};
@@ -264,22 +264,6 @@ pub fn wrong_text<'a>(cx: &mut Cx, s: &[u8], function: &str) -> Result<Value<'a>
     Ok(Value::NULL)
 }
 
-/// The integer at the start of a text, and whether there is nothing else.
-fn leading(s: &[u8]) -> (u64, bool) {
-    let s = trim(s);
-    let digits = s.strip_prefix(b"-").or(s.strip_prefix(b"+")).unwrap_or(s);
-    let negative = s.first() == Some(&b'-');
-    let size = digits.iter().take_while(|c| c.is_ascii_digit()).count();
-    let n = digits[..size].iter().try_fold(0u64, |n, c| {
-        n.checked_mul(10)?.checked_add((c - b'0') as u64)
-    });
-    let most = if negative { 1 << 63 } else { u64::MAX };
-    let fits = n.is_some_and(|n| n <= most);
-    let n = n.unwrap_or(most).min(most);
-    let n = if negative { n.wrapping_neg() } else { n };
-    (n, fits && size > 0 && size == digits.len())
-}
-
 /// The whole number that a value is, with a warning about what of it is lost.
 pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
     match v.kind {
@@ -294,7 +278,12 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
         Kind::Decimal => {
             let n = bits(v, arena);
             let negative = v.as_float() < 0.0;
-            if negative == ((n as i64) < 0) || n == 0 {
+            let doubtful = n == 1 << 63 || negative != ((n as i64) < 0) && n != 0;
+            let same = |n: i64| {
+                let v = value::round_decimal(v, 0, true, arena);
+                value::compare(&v, &Value::int(n), arena)
+            };
+            if !doubtful || same(n as i64)?.is_eq() {
                 return Ok(n);
             }
             truncated(cx, "DECIMAL", v)?;
@@ -306,6 +295,7 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
 
 /// A value as an integer without a sign.
 pub fn as_bits(b: &Build, e: Expr) -> Expr {
+    let e = b.in_range(b.unwritten(e));
     let t = Type::of(Kind::Uint);
     if e.t.is_integer() {
         return e;

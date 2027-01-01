@@ -1,0 +1,1393 @@
+> drop table if exists s1,s2
+> create table s1(a int primary key, b int, c int)
+> create table s2(a int primary key, b int)
+> insert into s2 values (1,10),(2,20),(3,30)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values (1,1,1),(2,2,2)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1(b,a) values (5,1) as n on duplicate key update c=b
+error 1052
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1052" | "Column 'b' in field list is ambiguous"
+> insert into s1(b,a) values (5,1) as n on duplicate key update c=n.b
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1(b,a) values (5,1) as n on duplicate key update c=n.c
+error 1054
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1054" | "Unknown column 'n.c' in 'field list'"
+> insert into s1(b,a) values (5,2) as n(x,y) on duplicate key update b = x + 1, c = n.y * 10
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1(b,a) values (5,2),(7,3) as n(b,m) on duplicate key update c = s1.b + n.b
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1(b,a) values (5,2) as n(b,m) on duplicate key update c = b
+error 1052
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1052" | "Column 'b' in field list is ambiguous"
+> insert into s1(b,a) values (5,2) as n(x,x) on duplicate key update c = 1
+error 1060
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1060" | "Duplicate column name 'x'"
+> insert into s1(b,a) values (5,2) as n(x) on duplicate key update c = 1
+error 1353
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1353" | "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+> insert into s1(b,a) values (5,2) as n(x,y) on duplicate key update c = n.a
+error 1054
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1054" | "Unknown column 'n.a' in 'field list'"
+> insert into s1(b,a) values (5,2) as n(x,y) on duplicate key update c = values(b)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+> insert into s1(b,a) values (5,2) as n(X,x) on duplicate key update c = 1
+error 1060
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1060" | "Duplicate column name 'X'"
+> insert into s1(b,a) values (5,2) as n(x,y)
+error 1062
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1062" | "Duplicate entry '2' for key 's1.PRIMARY'"
+> insert into s1(b,a) values (5,9) as n(x)
+error 1353
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1353" | "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+> insert into s1 values (1,5,6) as s1 on duplicate key update b=1
+error 1066
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1066" | "Not unique table/alias: 's1'"
+> select * from s1
+  a | b | c
+  "1" | "1" | "5"
+  "2" | "6" | "5"
+  "3" | "7" | NULL
+> insert into s1 values (1,5,6) as n(x,y,z) on duplicate key update b = (select max(y) + sum(q.a) from s1 q)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values (1,5,6) as n(x,y,z) on duplicate key update b = (select max(y) + sum(q.a) from s2 q)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values (1,5,6),(2,7,8),(3,9,9) as n(x,y,z) on duplicate key update b = (select b from s2 where a=x), c=b+(select count(*) from s2 where b>s1.b)
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from s1
+  a | b | c
+  "1" | "10" | "12"
+  "2" | "20" | "21"
+  "3" | "30" | "30"
+> insert into s1 values (1,5,6) on duplicate key update b = exists(select * from s2 where a=values(b)-4), c=values(c) in (select b-4 from s2)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "The VALUES function is deprecated and will be removed in a future release. It always returns NULL in this context. If you meant to access a value from the VALUES clause of the INSERT statement, consider using an alias (INSERT INTO ... VALUES (...) AS alias) and reference alias.col instead of VALUES(col) in the ON DUPLICATE KEY UPDATE clause."
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+> select * from s1
+  a | b | c
+  "1" | "0" | "1"
+  "2" | "20" | "21"
+  "3" | "30" | "30"
+> insert into s1 values (1,5,6) on duplicate key update b = (select a from s2)
+error 1242
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1242" | "Subquery returns more than 1 row"
+> insert into s1 set b = 8, a = 2 as n(x, y) on duplicate key update b = x, c = y
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select max(a)+1 from s2), (select b from s2 where a=1), 3)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select max(a)+10 from s1), 7, 3)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> insert into s1 values (20,(select a from s2),1)
+error 1242
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1242" | "Subquery returns more than 1 row"
+> insert into s1 values (20,(select max(b) from s2)+1,1),(21, exists(select 1 from s2 where a>2),(select b from s2 where a=99)),(22,5 in (select a from s2),default)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 set a=30, b=(select min(b) from s2)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select a from s2 where a=1),(select b from s2 where a=3),0) on duplicate key update c=(select sum(b) from s2)
+> SHOW WARNINGS
+  Level | Code | Message
+> replace into s1 values (1,(select max(b) from s2),-1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values (41,(select 'abc'),1)
+error 1366
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1366" | "Incorrect integer value: 'abc' for column 'b' at row 1"
+> insert into s1 values (42,(select 1,2),1)
+error 1241
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1241" | "Operand should contain 1 column(s)"
+> select * from s1
+  a | b | c
+  "1" | "30" | "-1"
+  "2" | "8" | "2"
+  "3" | "30" | "30"
+  "4" | "10" | "3"
+  "20" | "31" | "1"
+  "21" | "1" | NULL
+  "22" | "0" | NULL
+  "30" | "10" | NULL
+> prepare p from 'insert into s1 values (?, (select b from s2 where a=?), ?) on duplicate key update c=c+(select b from s2 where a=?)'
+> SHOW WARNINGS
+  Level | Code | Message
+> set @a=50,@b=2,@c=7
+> SHOW WARNINGS
+  Level | Code | Message
+> execute p using @a,@b,@c,@b
+> SHOW WARNINGS
+  Level | Code | Message
+> execute p using @a,@b,@c,@b
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from s1 where a=50
+  a | b | c
+  "50" | "20" | "27"
+> insert into s1 select a+60,b,1 from s2 on duplicate key update c=1
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 select a+60,b,1 from s2 on duplicate key update c=(select count(*) from s2 x where x.a<=s2.a)
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from s1 where a>60
+  a | b | c
+  "61" | "10" | "1"
+  "62" | "20" | "2"
+  "63" | "30" | "3"
+> insert into s1 with q as (select 70 x) select x,x,x from q
+> SHOW WARNINGS
+  Level | Code | Message
+> update s1 set b=(select b from s2 where a=s1.a), c=b where a<4
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from s1
+  a | b | c
+  "1" | "10" | "10"
+  "2" | "20" | "20"
+  "3" | "30" | "30"
+  "4" | "10" | "3"
+  "20" | "31" | "1"
+  "21" | "1" | NULL
+  "22" | "0" | NULL
+  "30" | "10" | NULL
+  "50" | "20" | "27"
+  "61" | "10" | "1"
+  "62" | "20" | "2"
+  "63" | "30" | "3"
+  "70" | "70" | "70"
+> drop table s1,s2
+> drop table if exists s1,s2
+> create table s1(a int primary key, b int, c int)
+> insert into s1 values (1,1,1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select max(a)+10 from s1), 7, 3)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> insert into s1 values ((select max(x.a)+20 from s1 x), 7, 3)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select x.a+30 from s1 x where x.a=1), 7, 3)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into s1 values ((select s1.a+40 from s1 where s1.a=1), 7, 3)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> insert into s1 values (50+(select count(*) from s1), 7, 3),(60+(select count(*) from s1), 7, 3)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> insert into s1 values (1,1,1) on duplicate key update b=(select count(*) from s1)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> insert into s1 values (1,1,1) on duplicate key update b=(select count(*) from s1 y)
+> SHOW WARNINGS
+  Level | Code | Message
+> replace into s1 values (1,(select b+1 from s1 x where a=1),1)
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from s1
+  a | b | c
+  "1" | "4" | "1"
+  "21" | "7" | "3"
+  "31" | "7" | "3"
+> update s1 set b=(select count(*) from s1 x)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> delete from s1 where a=(select max(a) from s1 x)
+error 1093
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1093" | "You can't specify target table 's1' for update in FROM clause"
+> select @a:=1, @b:=2
+  @a:=1 | @b:=2
+  "1" | "2"
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> select @a:=@a+1 from (select 1 union select 2) t
+  @a:=@a+1
+  "2"
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> prepare s from 'select @a:=5'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> execute s
+  @a:=5
+  "5"
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+  @a:=5
+  "5"
+> SHOW WARNINGS
+  Level | Code | Message
+> set @x = (@y:=3)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> select !1, !0, not 1
+  !1 | !0 | not 1
+  "0" | "1" | "0"
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "'!' is deprecated and will be removed in a future release. Please use NOT instead"
+  "Warning" | "1287" | "'!' is deprecated and will be removed in a future release. Please use NOT instead"
+> drop table if exists v1,v2
+> create table v1(a int primary key,b int default 7,c varchar(5) not null default 'q', d int not null, k int, key(k))
+> create table v2(a int, b int)
+> insert into v1(a,d,k) values (1,1,1),(2,2,2),(3,3,3)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into v2 values (1,1),(2,2),(2,2),(4,4),(null,null),(null,null)
+> SHOW WARNINGS
+  Level | Code | Message
+> select default(b), default(c), default(a) from v1
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'a' doesn't have a default value"
+> select default(b), default(v1.c), default(k) from v1 where a<3
+  default(b) | default(v1.c) | default(k)
+  "7" | "q" | NULL
+  "7" | "q" | NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select default(d) from v1
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'd' doesn't have a default value"
+> insert into v1 values (default(b),1,default(c),4,default(k))
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into v1 values (9,default,default(c),default(d),5)
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'd' doesn't have a default value"
+> insert into v1(a,d,b) values (10,1,default(b)+1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into v1 set a=11, d=5, c=default(c), b=default(a)
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'a' doesn't have a default value"
+> update v1 set b=default(b)+a, c=default where a=1
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=default(d) where a=2
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'd' doesn't have a default value"
+> select * from v1
+  a | b | c | d | k
+  "1" | "8" | "q" | "1" | "1"
+  "2" | "7" | "q" | "2" | "2"
+  "3" | "7" | "q" | "3" | "3"
+  "7" | "1" | "q" | "4" | NULL
+  "10" | "8" | "q" | "1" | NULL
+> set sql_safe_updates=1
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 set b=1 limit 1
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1 where a=1
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1 where a>1 and b=5
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1 where b=3
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 set b=1 where k=3
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1 where a in (1,2)
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1 set b=1 where a=1 or k=2
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 set b=1 where a+1=2
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 set b=1 where a is not null
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 set b=1 where a=a
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1,v2 set v1.b=3 where v1.a=v2.a
+> SHOW WARNINGS
+  Level | Code | Message
+> update v1,v2 set v2.b=3 where v1.a=v2.a
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> update v1 join v2 using (a) set v2.b=3 where v2.a=1
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> delete v1 from v1 join v2 using(a)
+> SHOW WARNINGS
+  Level | Code | Message
+> delete from v1 where b=1
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> delete from v1 where 0
+> SHOW WARNINGS
+  Level | Code | Message
+> delete from v1 where b=100 limit 5
+> SHOW WARNINGS
+  Level | Code | Message
+> delete from v1 where a=100
+> SHOW WARNINGS
+  Level | Code | Message
+> delete from v2
+error 1175
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1175" | "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. "
+> set sql_safe_updates=0
+> SHOW WARNINGS
+  Level | Code | Message
+> delete from v1 where a>3
+> SHOW WARNINGS
+  Level | Code | Message
+> select a,b from v1 except select a,b from v2
+  a | b
+  "3" | "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 except select a from v1
+  a
+  "1"
+  "2"
+  "4"
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 except all select a from v1
+  a
+  "1"
+  "2"
+  "2"
+  "4"
+  NULL
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 intersect select a from v1 order by 1
+  a
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 intersect all select a from v2 order by 1
+  a
+  NULL
+  NULL
+  "1"
+  "2"
+  "2"
+  "4"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 intersect all (select 2 union all select 2 union all select null)
+  a
+  "2"
+  "2"
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v1 union select a from v2 intersect select 4
+  a
+  "3"
+  "4"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v1 union all select a from v2 except select 1 order by 1 limit 3
+  a
+  NULL
+  "2"
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v1 except (select 1 union select 2)
+  a
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v1 except select 1 union all select 77
+  a
+  "3"
+  "77"
+> SHOW WARNINGS
+  Level | Code | Message
+> (select a from v1 order by a desc limit 2) intersect select 3
+  a
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+> select count(*) from (select a from v1 except select a from v2) q
+  count(*)
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v1 except select 1,2
+error 1222
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1222" | "The used SELECT statements have a different number of columns"
+> select 'a' intersect select 'A'
+  a
+  "a"
+> SHOW WARNINGS
+  Level | Code | Message
+> select 1 intersect select '1'
+  1
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from v1 where a in (select a from v2 intersect select 2)
+  a | b | c | d | k
+> select a, exists(select v1.a except select 2) x from v1
+  a | x
+  "3" | "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> (select a from v2) except (select 4) union (select 9) order by a desc
+  a
+  "9"
+  "2"
+  "1"
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select a from v2 except all select 2 except all select null
+  a
+  "1"
+  "2"
+  "4"
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table v1,v2
+> prepare s from 'select found_rows()'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "FOUND_ROWS() is deprecated and will be removed in a future release. Consider using COUNT(*) instead."
+> execute s
+  found_rows()
+  "4"
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+  found_rows()
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select sql_calc_found_rows 1 limit 1'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "SQL_CALC_FOUND_ROWS is deprecated and will be removed in a future release. Consider using two separate queries instead."
+> execute s
+  1
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+  1
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select !1'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "'!' is deprecated and will be removed in a future release. Please use NOT instead"
+> execute s
+  !1
+  "0"
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select @a:=?'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> set @b=3
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s using @b
+  @a:=?
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table if exists p1
+> create table p1(a int primary key, b int)
+> prepare s from 'insert into p1 values (1,1) on duplicate key update b=values(b)'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead"
+> execute s
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select binary 1'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead"
+> execute s
+  binary 1
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select 1 union select @a:=2'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> execute s
+  1
+  "1"
+  "2"
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+  1
+  "1"
+  "2"
+> SHOW WARNINGS
+  Level | Code | Message
+> prepare s from 'select 1/0'
+> SHOW WARNINGS
+  Level | Code | Message
+> execute s
+  1/0
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1365" | "Division by 0"
+> execute s
+  1/0
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1365" | "Division by 0"
+> set @z = (select @q:=4)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> do @q:=5
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1287" | "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'."
+> drop table p1
+> drop table if exists r1,r2
+> create table r1(id int primary key auto_increment, a int default 7, b int not null, c varchar(3), d enum('x','y') not null, e datetime default current_timestamp)
+> create table r2(k int primary key, n int)
+> insert into r2 values (1,10),(2,20)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (1,a+1),(5,a*2)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(b,a) values (a,3)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (b,5)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(id,a,b) values (null,id+1,a+id)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(id,a,b) values (50,id+1,a+id)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(c,b) values ('abcd',length(c))
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'c' at row 1"
+> insert ignore into r1(c,b) values ('abcd',length(c))
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'c' at row 1"
+> insert into r1(b,c) values (1,d)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(b,c) values (1,'b'),(2,c),(length(c),'zz')
+error 1048
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1048" | "Column 'b' cannot be null"
+> insert into r1(a,b) values ('1.6',a+1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (2,(select n from r2 where k=a))
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1 set a=4, b=a+4, c=b
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (default, a),(default(a),a+1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (null,a)
+error 1048
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1048" | "Column 'b' cannot be null"
+> insert into r1(a,b) values (1,x.a)
+error 1054
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1054" | "Unknown column 'x.a' in 'field list'"
+> insert into r1(a,b) values (1,r1.a)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (1,rand()*0+a) on duplicate key update b=3
+> SHOW WARNINGS
+  Level | Code | Message
+> replace into r1(id,a,b) values (1,id+1,a+id)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into r1(a,b) values (1,1),('x',a)
+error 1366
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1366" | "Incorrect integer value: 'x' for column 'a' at row 2"
+> select a,b,c,d from r1 order by id
+  a | b | c | d
+  "2" | "3" | NULL | "x"
+  "5" | "10" | NULL | "x"
+  "3" | "7" | NULL | "x"
+  "0" | "5" | NULL | "x"
+  "1" | "1" | NULL | "x"
+  "51" | "101" | NULL | "x"
+  "7" | "3" | "abc" | "x"
+  "7" | "1" | "x" | "x"
+  "2" | "3" | NULL | "x"
+  "2" | "20" | NULL | "x"
+  "4" | "8" | "8" | "x"
+  "7" | "7" | NULL | "x"
+  "7" | "8" | NULL | "x"
+  "1" | "1" | NULL | "x"
+  "1" | "1" | NULL | "x"
+> SHOW WARNINGS
+  Level | Code | Message
+> select count(e)=count(*) from r1
+  count(e)=count(*)
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table r1,r2
+> drop table if exists m1,m2
+> create table m1(a int primary key, b int check (b < 10), c int as (b*2) stored, d int default (a+5), e int as (b+d) virtual, f timestamp null default null on update current_timestamp)
+> create table m2(k int primary key, n int)
+> insert into m2 values (1,3),(2,50),(3,7)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b) values (1,1),(2,(select n from m2 where k=1)),(3,a+1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b) values (4,(select n from m2 where k=2))
+error 3819
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> insert ignore into m1(a,b) values (4,(select n from m2 where k=2)),(5,a)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> insert into m1(a,b,d) values (6,1,default),(7,a-1,default),(8,(select 2),default)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b,d) values (9,default(b),default(c))
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'c' doesn't have a default value"
+> insert into m1(a,b,d) values (10,default(b),default(d))
+error 3773
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3773" | "DEFAULT function cannot be used with default value expressions"
+> select a,b,c,d,e from m1 order by a
+  a | b | c | d | e
+  "1" | "1" | "2" | "6" | "7"
+  "2" | "3" | "6" | "7" | "10"
+  "3" | "4" | "8" | "8" | "12"
+  "5" | "5" | "10" | "10" | "15"
+  "6" | "1" | "2" | "11" | "12"
+  "7" | "6" | "12" | "12" | "18"
+  "8" | "2" | "4" | "13" | "15"
+> SHOW WARNINGS
+  Level | Code | Message
+> update m1 set b=(select n from m2 where k=a) where a<=3
+error 3819
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> update ignore m1 set b=(select n from m2 where k=a) where a<=3
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> update ignore m1 set b=b+5
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "3819" | "Check constraint 'm1_chk_1' is violated."
+  "Warning" | "3819" | "Check constraint 'm1_chk_1' is violated."
+  "Warning" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> select a,b,c,d,e from m1 order by a
+  a | b | c | d | e
+  "1" | "8" | "16" | "6" | "14"
+  "2" | "8" | "16" | "7" | "15"
+  "3" | "7" | "14" | "8" | "15"
+  "5" | "5" | "10" | "10" | "15"
+  "6" | "6" | "12" | "11" | "17"
+  "7" | "6" | "12" | "12" | "18"
+  "8" | "7" | "14" | "13" | "20"
+> SHOW WARNINGS
+  Level | Code | Message
+> update m1 set b=(select min(n) from m2), d=default where a in (1,2)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b) values (1,1) on duplicate key update b=(select n from m2 where k=3), d=b+1
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b) values (1,1) on duplicate key update b=(select n from m2 where k=2)
+error 3819
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3819" | "Check constraint 'm1_chk_1' is violated."
+> insert into m1(a,b) values (1,1) as q on duplicate key update d=default, b=q.b+1
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,c) values (20,1)
+error 3105
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3105" | "The value specified for generated column 'c' in table 'm1' is not allowed."
+> insert into m1(a,c) values (20,default)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into m1(a,b) values (21,c),(22,d),(23,a-20)
+> SHOW WARNINGS
+  Level | Code | Message
+> select a,b,c,d,e from m1 order by a
+  a | b | c | d | e
+  "1" | "2" | "4" | "6" | "8"
+  "2" | "3" | "6" | "7" | "10"
+  "3" | "7" | "14" | "8" | "15"
+  "5" | "5" | "10" | "10" | "15"
+  "6" | "6" | "12" | "11" | "17"
+  "7" | "6" | "12" | "12" | "18"
+  "8" | "7" | "14" | "13" | "20"
+  "20" | NULL | NULL | "25" | NULL
+  "21" | NULL | NULL | "26" | NULL
+  "22" | NULL | NULL | "27" | NULL
+  "23" | "3" | "6" | "28" | "31"
+> SHOW WARNINGS
+  Level | Code | Message
+> with q as (select 3 k) update m1 set b=2 where a in (select k from q)
+> SHOW WARNINGS
+  Level | Code | Message
+> select a,b,c,d,e, f is null from m1 order by a
+  a | b | c | d | e | f is null
+  "1" | "2" | "4" | "6" | "8" | "0"
+  "2" | "3" | "6" | "7" | "10" | "0"
+  "3" | "2" | "4" | "8" | "10" | "0"
+  "5" | "5" | "10" | "10" | "15" | "1"
+  "6" | "6" | "12" | "11" | "17" | "0"
+  "7" | "6" | "12" | "12" | "18" | "1"
+  "8" | "7" | "14" | "13" | "20" | "0"
+  "20" | NULL | NULL | "25" | NULL | "1"
+  "21" | NULL | NULL | "26" | NULL | "1"
+  "22" | NULL | NULL | "27" | NULL | "1"
+  "23" | "3" | "6" | "28" | "31" | "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> select default(b), default(a) from m1 limit 1
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'a' doesn't have a default value"
+> select default(b) from m1 limit 1
+  default(b)
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> select default(d) from m1 limit 1
+error 3773
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "3773" | "DEFAULT function cannot be used with default value expressions"
+> select default(c) from m1 limit 1
+error 1364
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1364" | "Field 'c' doesn't have a default value"
+> (select a,b from m1) except (select k,n from m2) order by a limit 3
+  a | b
+  "1" | "2"
+  "2" | "3"
+  "3" | "2"
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table m1,m2
+> drop table if exists c2
+> create table c2(id int auto_increment primary key, v varchar(4), k int, unique(k))
+> insert into c2(id,v,k) values (1,'a',1),(2,'b',2),(3,'c',3),(4,'d',4)
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2 set v='abcdefgh'
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v='abcdefgh' where id=2
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v='abcdefgh' where id>1
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v='abcdefgh' where k=3
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v='abcdefgh' where v='c'
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 3"
+> update c2 set v='abcdefgh' order by id desc limit 1
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v='abcdefgh' where v>'a' order by k desc limit 1
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 1"
+> update c2 set v=if(id=2,'abcdefgh','x')
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 2"
+> update c2 set v=if(id=3,'abcdefgh','x') where v<>'a'
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 3"
+> update c2 set v=if(id=3,'abcdefgh','x') order by id desc
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 2"
+> update c2 set v=if(id=1,'abcdefgh','x') order by id desc
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 4"
+> update c2 set k=if(id=3,'x',k+10) where v<>'a'
+error 1366
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1366" | "Incorrect integer value: 'x' for column 'k' at row 3"
+> update c2 set k=if(id=4,'x',k+10) where v>'b' order by k
+error 1366
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1366" | "Incorrect integer value: 'x' for column 'k' at row 2"
+> update c2 set v='abcdefgh' where id=(select max(id) from c1 where id<4)
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> update c2 set v=if(id=4,'abcdefgh','x') where id in (2,4)
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 2"
+> update c2 set v=if(id=4,'abcdefgh','x') where v in ('b','d')
+error 1406
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1406" | "Data too long for column 'v' at row 4"
+> update c2, c1 set c2.v=c1.v where c1.id=c2.id
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> update c2, c1 set c2.v=concat(c1.v) where c1.id=c2.id and c2.v<>'a'
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> update c2 join c1 using(id) set c2.v='abcdefgh' where c2.v='c'
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> set sql_mode=''
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2 set v=if(id>2,'abcdefgh','x') where v<>'a'
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'v' at row 3"
+  "Warning" | "1265" | "Data truncated for column 'v' at row 4"
+> update c2 set v=if(id>2,'abcdefgh','y') where id>1
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'v' at row 2"
+  "Warning" | "1265" | "Data truncated for column 'v' at row 3"
+> update c2 set v='a '
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2 set v='a ' where id>2
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2 set v='a ' where v>''
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2, c1 set c2.v='abcdefgh' where c1.id=c2.id and c1.v<>'ab'
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> set sql_mode=default
+> SHOW WARNINGS
+  Level | Code | Message
+> update c2 set v='b ' where v>''
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into c2 select 11,concat(v),20 from c1 where id=3
+error 1146
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1146" | "Table 'test.c1' doesn't exist"
+> insert into c2 values (12,'a ',21),(13,'b ',22)
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table if exists i1,i2
+> create table i1(id int primary key, u int, v varchar(4), unique(u))
+> insert into i1 values (1,1,'a'),(2,2,'b'),(3,3,'c'),(4,null,'d')
+> SHOW WARNINGS
+  Level | Code | Message
+> update ignore i1 set u=2
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '2' for key 'i1.u'"
+  "Warning" | "1062" | "Duplicate entry '2' for key 'i1.u'"
+  "Warning" | "1062" | "Duplicate entry '2' for key 'i1.u'"
+> select * from i1
+  id | u | v
+  "1" | "1" | "a"
+  "2" | "2" | "b"
+  "3" | "3" | "c"
+  "4" | NULL | "d"
+> update ignore i1 set u=u+1
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '2' for key 'i1.u'"
+  "Warning" | "1062" | "Duplicate entry '3' for key 'i1.u'"
+> select * from i1
+  id | u | v
+  "1" | "1" | "a"
+  "2" | "2" | "b"
+  "3" | "4" | "c"
+  "4" | NULL | "d"
+> update ignore i1 set id=id+1 order by id
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '2' for key 'i1.PRIMARY'"
+  "Warning" | "1062" | "Duplicate entry '3' for key 'i1.PRIMARY'"
+  "Warning" | "1062" | "Duplicate entry '4' for key 'i1.PRIMARY'"
+> select * from i1
+  id | u | v
+  "1" | "1" | "a"
+  "2" | "2" | "b"
+  "3" | "4" | "c"
+  "5" | NULL | "d"
+> update ignore i1 set id=id+1 order by id desc
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from i1
+  id | u | v
+  "2" | "1" | "a"
+  "3" | "2" | "b"
+  "4" | "4" | "c"
+  "6" | NULL | "d"
+> update ignore i1 set v='abcdefgh', u=u where id>2
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1265" | "Data truncated for column 'v' at row 1"
+  "Warning" | "1265" | "Data truncated for column 'v' at row 2"
+  "Warning" | "1265" | "Data truncated for column 'v' at row 3"
+> select * from i1
+  id | u | v
+  "2" | "1" | "a"
+  "3" | "2" | "abcd"
+  "4" | "4" | "abcd"
+  "6" | NULL | "abcd"
+> update ignore i1 set v=1/0
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1365" | "Division by 0"
+  "Warning" | "1365" | "Division by 0"
+  "Warning" | "1365" | "Division by 0"
+  "Warning" | "1365" | "Division by 0"
+> update ignore i1 set u=null, id=5
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '5' for key 'i1.PRIMARY'"
+  "Warning" | "1062" | "Duplicate entry '5' for key 'i1.PRIMARY'"
+  "Warning" | "1062" | "Duplicate entry '5' for key 'i1.PRIMARY'"
+> select * from i1
+  id | u | v
+  "3" | "2" | NULL
+  "4" | "4" | NULL
+  "5" | NULL | NULL
+  "6" | NULL | NULL
+> create table i2(id int primary key, u int unique)
+> insert into i2 values (1,7),(2,8)
+> SHOW WARNINGS
+  Level | Code | Message
+> update ignore i1, i2 set i1.u=9, i2.u=10 where i1.id>1
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '10' for key 'i2.u'"
+  "Warning" | "1062" | "Duplicate entry '9' for key 'i1.u'"
+  "Warning" | "1062" | "Duplicate entry '9' for key 'i1.u'"
+  "Warning" | "1062" | "Duplicate entry '9' for key 'i1.u'"
+> select * from i1
+  id | u | v
+  "3" | "9" | NULL
+  "4" | "4" | NULL
+  "5" | NULL | NULL
+  "6" | NULL | NULL
+> select * from i2
+  id | u
+  "2" | "8"
+  "1" | "10"
+> with q as (select 3 x) update i1 set v='q' where id=(select x from q)
+> SHOW WARNINGS
+  Level | Code | Message
+> with q as (select 3 x union select 4) update i1, q set v='r' where id=x
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from i1
+  id | u | v
+  "3" | "9" | "r"
+  "4" | "4" | "r"
+  "5" | NULL | NULL
+  "6" | NULL | NULL
+> with q as (select 3 x) delete from i1 where id in (select x from q)
+> SHOW WARNINGS
+  Level | Code | Message
+> with q as (select 3 x) update q set x=1
+error 1288
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1288" | "The target table q of the UPDATE is not updatable"
+> with i1 as (select 3 x) update i1 set x=1
+error 1288
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1288" | "The target table i1 of the UPDATE is not updatable"
+> with q as (select 4 x) delete i1 from i1 join q on id=x
+> SHOW WARNINGS
+  Level | Code | Message
+> select * from i1
+  id | u | v
+  "5" | NULL | NULL
+  "6" | NULL | NULL
+> delete ignore from i1
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table i1,i2
+> drop table if exists i3
+> create table i3(id int auto_increment primary key, v varchar(4), n int, d date)
+> insert ignore into i3(n) values (1/0),('1x'+1)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1365" | "Division by 0"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> insert ignore into i3(n) select v+1 from (select '1x' v) q
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> update ignore i3 set n='1x'+1
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> update ignore i3 set n=4 where '1x'+0=1
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> update i3 set n=5 where '1x'+0=1
+error 1292
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> delete ignore from i3 where '1x'+0=1 and id=2
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> delete from i3 where '1x'+0=1
+error 1292
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1292" | "Truncated incorrect DOUBLE value: '1x'"
+> select * from i3
+  id | v | n | d
+  "1" | NULL | "4" | NULL
+  "3" | NULL | "4" | NULL
+> select lower(v) l from i3 group by l
+  l
+  NULL
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table if exists i5
+> create table i5(id int auto_increment primary key, k int unique)
+> insert into i5 values (null,1),(null,2)
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert ignore into i5 values (null,1),(20,3)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert ignore into i5 values (null,1)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert ignore into i5 values (null,1),(null,5),(null,6)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+> insert ignore into i5 values (40,1)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+> insert into i5 values (50,7),(null,8),(null,9)
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id()
+  last_insert_id()
+  "51"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5 values (null,1) on duplicate key update k=1
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5 values (null,1) on duplicate key update k=100
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5 values (null,2),(null,22) on duplicate key update k=200
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id()-(select max(id) from i5)
+  last_insert_id()-(select max(id) from i5)
+  "0"
+> SHOW WARNINGS
+  Level | Code | Message
+> replace into i5 values (null,22)
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id()-(select max(id) from i5)
+  last_insert_id()-(select max(id) from i5)
+  "0"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5 values (1,1) on duplicate key update id=last_insert_id(id), k=7
+error 1062
+> SHOW WARNINGS
+  Level | Code | Message
+  "Error" | "1062" | "Duplicate entry '7' for key 'i5.k'"
+> insert into i5 values (1,1) on duplicate key update id=last_insert_id(id), k=77
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id()
+  last_insert_id()
+  "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id(3)
+  last_insert_id(3)
+  "3"
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5 values (null,101),(300,102)
+> SHOW WARNINGS
+  Level | Code | Message
+> select last_insert_id() < 300, last_insert_id()>3
+  last_insert_id() < 300 | last_insert_id()>3
+  "1" | "1"
+> SHOW WARNINGS
+  Level | Code | Message
+> drop table if exists i5
+> create table i5(id int auto_increment primary key, k int unique)
+> insert into i5 values (100,1)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert ignore into i5 values (null,1),(20,2)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+> insert ignore into i5 values (null,1),(20,2),(null,3),(300,4),(null,5),(null,6),(0,7),(500,8)
+> SHOW WARNINGS
+  Level | Code | Message
+  "Warning" | "1062" | "Duplicate entry '1' for key 'i5.k'"
+  "Warning" | "1062" | "Duplicate entry '20' for key 'i5.PRIMARY'"
+> select last_insert_id()
+  last_insert_id()
+  "103"
+> SHOW WARNINGS
+  Level | Code | Message
+> select k from i5 order by k
+  k
+  "1"
+  "2"
+  "3"
+  "4"
+  "5"
+  "6"
+  "7"
+  "8"
+> insert into i5 values (600,11),(null,12),(590,13),(null,14)
+> SHOW WARNINGS
+  Level | Code | Message
+> insert into i5(k) select k+20 from i5 order by k
+> SHOW WARNINGS
+  Level | Code | Message
+> select k from i5 order by k
+  k
+  "1"
+  "2"
+  "3"
+  "4"
+  "5"
+  "6"
+  "7"
+  "8"
+  "11"
+  "12"
+  "13"
+  "14"
+  "21"
+  "22"
+  "23"
+  "24"
+  "25"
+  "26"
+  "27"
+  "28"
+  "31"
+  "32"
+  "33"
+  "34"

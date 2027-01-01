@@ -6,7 +6,7 @@ use crate::error::{error, wrong_arguments};
 use crate::expr::{Build, Expr};
 use crate::front::{Cx, Front, lock};
 use crate::types::{MAX_PACKET, Type};
-use crate::value::whole;
+use crate::value::bits;
 use fundb_engine::{Ready, Result};
 use fundb_store::catalog::ColumnType;
 use fundb_store::{Arena, Kind, Value};
@@ -127,6 +127,7 @@ fn build(b: &mut Build, args: Vec<Expr>, task: Task) -> Result<Expr> {
         && !p.is_null()
         && !c.is_null()
         && !maria
+        && flags.with(c.s).is_some()
     {
         regexp.pattern = Some(regexp.compiled(p.s, c.s)?);
     }
@@ -212,6 +213,11 @@ impl Regexp {
     }
 }
 
+/// A number as MySQL keeps it for the library, which is in 32 bits.
+fn small(v: &Value, arena: &Arena) -> i64 {
+    bits(v, arena) as i32 as i64
+}
+
 fn outside() -> fundb_engine::Error {
     error(3686, "Index out of bounds in regular expression search.")
 }
@@ -241,7 +247,7 @@ impl Ready for Regexp {
             });
         };
         let s = self.text(a[0].text(arena));
-        let number = |i: usize| a.get(i).map_or(1, |v| whole(v, arena));
+        let number = |i: usize| a.get(i).map_or(1, |v| small(v, arena));
         // The position and the number of the match follow the text that replaces.
         let first = if self.task == Task::Replace { 3 } else { 2 };
         let start = || {
@@ -266,7 +272,7 @@ impl Ready for Regexp {
         match self.task {
             Task::Like => Ok(Value::int(p.matches(&s)? as i64)),
             Task::Instr => {
-                let end = a.get(4).is_some_and(|v| whole(v, arena) == 1);
+                let end = a.get(4).is_some_and(|v| small(v, arena) == 1);
                 Ok(Value::int(match found(start()?)? {
                     Some((from, to)) => {
                         let at = if end { to } else { from };
@@ -282,7 +288,7 @@ impl Ready for Regexp {
             },
             Task::Replace => {
                 let by = self.text(a[2].text(arena));
-                let (at, which) = (start()?, a.get(4).map_or(0, |v| whole(v, arena)));
+                let (at, which) = (start()?, a.get(4).map_or(0, |v| small(v, arena)));
                 self.replaced(cx, &p, &s, &by, (at, which), arena)
             }
         }
@@ -301,7 +307,7 @@ impl Regexp {
         let number = |i: usize| {
             a.get(i)
                 .filter(|v| !v.is_null())
-                .map_or(1, |v| whole(v, arena))
+                .map_or(1, |v| small(v, arena))
         };
         let first = match self.task {
             Task::Like => 1,
@@ -313,6 +319,11 @@ impl Regexp {
             Task::Substr => number(2),
             Task::Replace => number(3),
         };
+        // A NULL behind the texts counts first.
+        let texts = if self.task == Task::Replace { 3 } else { 2 };
+        if self.task != Task::Instr && a.iter().skip(texts).any(Value::is_null) {
+            return Ok(true);
+        }
         if first < 1 {
             let name = self.task.name();
             let text = format!("Incorrect parameters in the call to native function '{name}'");

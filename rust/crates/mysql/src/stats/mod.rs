@@ -11,15 +11,15 @@ mod digest;
 mod secrets;
 pub mod tables;
 mod tally;
+pub mod waited;
 
 pub use counters::Counter;
-pub use digest::Reading;
+pub use digest::{Reading, digest_text, hash};
 pub use secrets::shown;
 pub use tally::{One, SLOTS, Tally, bound};
 
 use crate::front::lock;
 use counters::{COUNTERS, command_of};
-use digest::digest_text;
 use fundb_engine::{Account, Charge, Counts};
 use fundb_parser::Stmt;
 use fundb_store::spread::Spread;
@@ -29,9 +29,31 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+use waited::{TIMED, Times};
 
 /// What the numbers of all statements are divided by.
 pub const GROUPS: [&str; 6] = ["select", "insert", "update", "delete", "commit", "other"];
+
+/// Why statements fail. What is wrong with the statements themselves or their rows is `other`.
+pub const FAILURES: [&str; 8] = [
+    "conflict",
+    "lock_timeout",
+    "time_limit",
+    "killed",
+    "memory",
+    "too_large",
+    "refused",
+    "other",
+];
+
+/// What sessions do.
+pub const STATES: [&str; 5] = [
+    "idle",
+    "idle_in_transaction",
+    "running",
+    "waiting_for_lock",
+    "sending",
+];
 
 /// The group of a statement.
 fn group_of(s: Option<&Stmt>) -> usize {
@@ -80,6 +102,7 @@ struct Worker {
     counters: [u64; COUNTERS],
     groups: [Tally; GROUPS.len()],
     rows: Counts,
+    waits: [Times; TIMED],
 }
 
 impl Default for Worker {
@@ -88,6 +111,7 @@ impl Default for Worker {
             counters: [0; COUNTERS],
             groups: Default::default(),
             rows: Counts::default(),
+            waits: Default::default(),
         }
     }
 }
@@ -104,8 +128,7 @@ pub struct Stats {
     charge: Mutex<Charge>,
     sessions: Mutex<BTreeMap<u64, Arc<Slot>>>,
     most_sessions: AtomicUsize,
-    /// Statements that needed too much memory.
-    pub too_large: AtomicU64,
+    failures: [AtomicU64; FAILURES.len()],
 }
 
 /// A session as others see it.
@@ -133,6 +156,8 @@ pub struct Doing {
     /// When this began.
     pub since: Instant,
     pub schema: Option<Arc<str>>,
+    /// When the open transaction was there first.
+    pub open: Option<Instant>,
 }
 
 /// How much of a statement others can see.
@@ -162,6 +187,7 @@ impl Slot {
                 prepared: false,
                 since: Instant::now(),
                 schema: None,
+                open: None,
             }),
             sending: AtomicBool::new(false),
         }
@@ -173,10 +199,14 @@ impl Slot {
         (d.busy, d.prepared, d.since) = (true, prepared, now);
     }
 
-    pub fn ends(&self, now: Instant) {
+    /// The statement is over. `open` tells whether a transaction goes on.
+    pub fn ends(&self, now: Instant, open: bool) {
         let mut d = lock(&self.doing);
         d.text.clear();
         d.text.shrink_to(KEPT);
+        if d.open.is_some() != open {
+            d.open = open.then_some(now);
+        }
         (d.busy, d.since) = (false, now);
     }
 
@@ -250,7 +280,7 @@ impl Stats {
             rest: Arc::default(),
             sessions: Mutex::default(),
             most_sessions: AtomicUsize::new(0),
-            too_large: AtomicU64::new(0),
+            failures: Default::default(),
         }
     }
 
@@ -275,7 +305,7 @@ impl Stats {
         }
         let p = Arc::new(Pattern {
             schema: schema.map(Into::into),
-            digest: digest::hash(&text),
+            digest: hash(&text),
             text,
             tally: Spread::default(),
         });
@@ -324,6 +354,48 @@ impl Stats {
                 .drain(..)
                 .for_each(|c| w.counters[c as usize] += 1);
         });
+    }
+
+    /// Adds a wait for the part `i` of `PARTS`.
+    fn waited(&self, i: usize, nanos: u64) {
+        let first = waited::SHORTEST.as_nanos() as u64;
+        self.workers.with(|w| w.waits[i].count(nanos, first));
+    }
+
+    /// How long each wait for the first of `PARTS` took, in nanoseconds.
+    pub fn waits(&self) -> [Times; TIMED] {
+        let mut sums = [Times::default(); TIMED];
+        self.workers.each(|w| {
+            for (s, t) in sums.iter_mut().zip(&w.waits) {
+                s.add(t);
+            }
+        });
+        sums
+    }
+
+    /// Counts a statement or a connection that has failed with this error.
+    pub fn failed(&self, code: u16) {
+        let why = match code {
+            1213 | 1020 => 0,
+            1205 | 3572 => 1,
+            3024 | 1969 => 2,
+            1317 => 3,
+            1037 | 1038 | 1041 => 4,
+            1197 => 5,
+            1040 | 1203 | 1226 => 6,
+            _ => 7,
+        };
+        self.failures[why].fetch_add(1, Relaxed);
+    }
+
+    /// How many have failed for each of `FAILURES`.
+    pub fn failures(&self) -> [u64; FAILURES.len()] {
+        std::array::from_fn(|i| self.failures[i].load(Relaxed))
+    }
+
+    /// Statements that needed too much memory.
+    pub fn lacked_memory(&self) -> u64 {
+        self.failures()[4]
     }
 
     pub fn count(&self, c: Counter) {
@@ -426,6 +498,28 @@ impl Stats {
         all.values().filter(|s| lock(&s.doing).busy).count()
     }
 
+    /// How many sessions are in each of `STATES`, and since when the oldest statement runs and the
+    /// oldest transaction is open.
+    pub fn states(&self) -> ([usize; STATES.len()], [Option<Instant>; 2]) {
+        let waiting: Vec<u64> = self.db.locks().waits().iter().map(|w| w.waiting).collect();
+        let (mut counts, mut oldest) = ([0; STATES.len()], [None, None]);
+        for s in lock(&self.sessions).values() {
+            let d = lock(&s.doing);
+            let state = match (d.busy, d.open) {
+                (false, None) => 0,
+                (false, _) => 1,
+                _ if s.sending.load(Relaxed) => 4,
+                _ if waiting.contains(&s.id) => 3,
+                _ => 2,
+            };
+            counts[state] += 1;
+            for (o, t) in oldest.iter_mut().zip([d.busy.then_some(d.since), d.open]) {
+                *o = [*o, t].into_iter().flatten().min();
+            }
+        }
+        (counts, oldest)
+    }
+
     /// The most sessions at the same time.
     pub fn most_connections(&self) -> usize {
         self.most_sessions.load(Relaxed)
@@ -434,4 +528,12 @@ impl Stats {
     pub fn uptime(&self) -> Duration {
         self.started.elapsed()
     }
+}
+
+/// The bytes of memory that this process has.
+pub fn resident() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes * 1024)
 }

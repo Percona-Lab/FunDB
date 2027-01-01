@@ -2894,7 +2894,7 @@ fn r271<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     )))
 }
 
-/// `BeginTransactionStmt: begin`
+/// `BeginTransactionStmt: begin WorkOpt`
 #[inline(always)]
 fn r272<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(BeginStmt::default()))))
@@ -2918,27 +2918,27 @@ fn r274<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     }))))
 }
 
-/// `BeginTransactionStmt: start transaction with causal consistency only`
+/// `BeginTransactionStmt: start transaction with consistent snapshot ',' read only`
 #[inline(always)]
 fn r278<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
-    Ok(Val::Stmt(Stmt::from(P::new(BeginStmt {
-        causal_consistency_only: true,
-        ..Default::default()
-    }))))
-}
-
-/// `BeginTransactionStmt: start transaction read only`
-#[inline(always)]
-fn r279<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(BeginStmt {
         read_only: true,
         ..Default::default()
     }))))
 }
 
+/// `BeginTransactionStmt: start transaction with causal consistency only`
+#[inline(always)]
+fn r282<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::Stmt(Stmt::from(P::new(BeginStmt {
+        causal_consistency_only: true,
+        ..Default::default()
+    }))))
+}
+
 /// `BeginTransactionStmt: start transaction read only AsOfClause`
 #[inline(always)]
-fn r280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(BeginStmt {
         read_only: true,
         as_of: Some(p.get::<P<AsOfClause>>(b + 4)?),
@@ -2948,7 +2948,7 @@ fn r280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BinlogStmt: binlog stringLit`
 #[inline(always)]
-fn r281<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r285<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(BinlogStmt {
         str: p.ident(b + 1)?,
         ..Default::default()
@@ -2957,7 +2957,7 @@ fn r281<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnDef: ColumnName Type ColumnOptionListOpt`
 #[inline(always)]
-fn r282<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r286<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut col_def = P::new(ColumnDef {
         name: p.get::<P<ColumnName>>(b)?,
         tp: Some(p.get::<P<FieldType>>(b + 1)?),
@@ -2973,7 +2973,7 @@ fn r282<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnDef: ColumnName serial ColumnOptionListOpt`
 #[inline(always)]
-fn r283<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_LONGLONG));
     let mut options = vec![
         ColumnOption {
@@ -3006,7 +3006,7 @@ fn r283<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnName: Identifier`
 #[inline(always)]
-fn r284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnName(P::new(ColumnName {
         name: p.ci(b)?,
         ..Default::default()
@@ -3015,7 +3015,7 @@ fn r284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnName: Identifier '.' Identifier`
 #[inline(always)]
-fn r285<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r289<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnName(P::new(ColumnName {
         table: p.ci(b)?,
         name: p.ci(b + 2)?,
@@ -3025,7 +3025,7 @@ fn r285<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnName: Identifier '.' Identifier '.' Identifier`
 #[inline(always)]
-fn r286<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r290<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnName(P::new(ColumnName {
         schema: p.ci(b)?,
         table: p.ci(b + 2)?,
@@ -3035,7 +3035,7 @@ fn r286<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameList: ColumnName`
 #[inline(always)]
-fn r287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameList(vec![
         p.get::<P<ColumnName>>(b)?.into_inner(),
     ]))
@@ -3043,7 +3043,7 @@ fn r287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameList: ColumnNameList ',' ColumnName`
 #[inline(always)]
-fn r288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r292<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameList(pushed(
         p.get::<Vec<ColumnName>>(b)?,
         p.get::<P<ColumnName>>(b + 2)?.into_inner(),
@@ -3052,25 +3052,25 @@ fn r288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameListOpt: `
 #[inline(always)]
-fn r289<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r293<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameList(Vec::new()))
 }
 
 /// `IdentListWithParenOpt: `
 #[inline(always)]
-fn r291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r295<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CiStrList(Vec::new()))
 }
 
 /// `ColumnNameOrUserVarListOpt: `
 #[inline(always)]
-fn r295<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVarList(Vec::new()))
 }
 
 /// `ColumnNameOrUserVariableList: ColumnNameOrUserVariable`
 #[inline(always)]
-fn r297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r301<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVarList(vec![
         p.get::<P<ColumnNameOrUserVar>>(b)?.into_inner(),
     ]))
@@ -3078,7 +3078,7 @@ fn r297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameOrUserVariableList: ColumnNameOrUserVariableList ',' ColumnNameOrUserVariable`
 #[inline(always)]
-fn r298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVarList(pushed(
         p.get::<Vec<ColumnNameOrUserVar>>(b)?,
         p.get::<P<ColumnNameOrUserVar>>(b + 2)?.into_inner(),
@@ -3087,7 +3087,7 @@ fn r298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameOrUserVariable: ColumnName`
 #[inline(always)]
-fn r299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVar(P::new(ColumnNameOrUserVar {
         column_name: Some(p.get::<P<ColumnName>>(b)?),
         ..Default::default()
@@ -3096,7 +3096,7 @@ fn r299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameOrUserVariable: UserVariable`
 #[inline(always)]
-fn r300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r304<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVar(P::new(ColumnNameOrUserVar {
         user_var: Some(p.get::<P<VariableExpr>>(b)?),
         ..Default::default()
@@ -3105,42 +3105,42 @@ fn r300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnNameOrUserVarListOptWithBrackets: '(' ColumnNameOrUserVarListOpt ')'`
 #[inline(always)]
-fn r302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnNameOrUserVarList(
         p.get::<Vec<ColumnNameOrUserVar>>(b + 1)?,
     ))
 }
 
-/// `CommitStmt: commit`
+/// `CommitStmt: commit WorkOpt`
 #[inline(always)]
-fn r303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CommitStmt::default()))))
 }
 
-/// `CommitStmt: commit CompletionTypeWithinTransaction`
+/// `CommitStmt: commit WorkOpt CompletionTypeWithinTransaction`
 #[inline(always)]
-fn r304<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CommitStmt {
-        completion_type: *p.peek::<CompletionType>(b + 1)?,
+        completion_type: *p.peek::<CompletionType>(b + 2)?,
         ..Default::default()
     }))))
 }
 
 /// `NotSym: not2`
 #[inline(always)]
-fn r308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("NOT".as_bytes()))
 }
 
 /// `EnforcedOrNotOrNotNullOpt: NotSym null`
 #[inline(always)]
-fn r313<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r321<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(0))
 }
 
 /// `EnforcedOrNotOrNotNullOpt: EnforcedOrNotOpt`
 #[inline(always)]
-fn r314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if *p.peek::<bool>(b)? {
         yy = Val::Int(1);
@@ -3152,7 +3152,7 @@ fn r314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: NotSym null`
 #[inline(always)]
-fn r315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::NotNull,
         ..Default::default()
@@ -3161,7 +3161,7 @@ fn r315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: null`
 #[inline(always)]
-fn r316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::Null,
         ..Default::default()
@@ -3170,7 +3170,7 @@ fn r316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: autoIncrement`
 #[inline(always)]
-fn r317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::AutoIncrement,
         ..Default::default()
@@ -3179,7 +3179,7 @@ fn r317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: PrimaryOpt key GlobalOrLocalOpt`
 #[inline(always)]
-fn r318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::PrimaryKey,
         str_value: p.ident(b + 2)?,
@@ -3189,7 +3189,7 @@ fn r318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: PrimaryOpt key WithClustered GlobalOrLocalOpt`
 #[inline(always)]
-fn r319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::PrimaryKey,
         primary_key_tp: *p.peek::<PrimaryKeyType>(b + 2)?,
@@ -3200,7 +3200,7 @@ fn r319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: unique global`
 #[inline(always)]
-fn r320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::UniqKey,
         str_value: Str::from_static("Global"),
@@ -3210,7 +3210,7 @@ fn r320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: unique local`
 #[inline(always)]
-fn r321<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::UniqKey,
         ..Default::default()
@@ -3219,7 +3219,7 @@ fn r321<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: unique key GlobalOrLocalOpt`
 #[inline(always)]
-fn r323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::UniqKey,
         str_value: p.ident(b + 2)?,
@@ -3229,7 +3229,7 @@ fn r323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: defaultKwd DefaultValueExpr`
 #[inline(always)]
-fn r324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::DefaultValue,
         expr: Some(p.get::<Expr>(b + 1)?),
@@ -3239,7 +3239,7 @@ fn r324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: serial defaultKwd value`
 #[inline(always)]
-fn r325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOptionList(P::new(ColumnOptionList {
         options: vec![
             ColumnOption {
@@ -3261,7 +3261,7 @@ fn r325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: on update NowSymOptionFraction`
 #[inline(always)]
-fn r326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::OnUpdate,
         expr: Some(p.get::<Expr>(b + 2)?),
@@ -3271,7 +3271,7 @@ fn r326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: comment stringLit`
 #[inline(always)]
-fn r327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::Comment,
@@ -3286,7 +3286,7 @@ fn r327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: ConstraintKeywordOpt check '(' Expression ')' EnforcedOrNotOrNotNullOpt`
 #[inline(always)]
-fn r328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut keep = true;
     let mut option_check = P::new(ColumnOption {
@@ -3330,7 +3330,7 @@ fn r328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: GeneratedAlways as '(' Expression ')' VirtualOrStored`
 #[inline(always)]
-fn r329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 3);
     let mut end_offset = p.end_offset(b + 4);
     let mut expr = p.get::<Expr>(b + 3)?;
@@ -3344,7 +3344,7 @@ fn r329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: ReferDef`
 #[inline(always)]
-fn r330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::Reference,
         refer: Some(p.get::<P<ReferenceDef>>(b)?),
@@ -3354,7 +3354,7 @@ fn r330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: collate CollationName`
 #[inline(always)]
-fn r331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::Collate,
         str_value: p.ident(b + 1)?,
@@ -3364,7 +3364,7 @@ fn r331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: columnFormat ColumnFormat`
 #[inline(always)]
-fn r332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::ColumnFormat,
         str_value: p.ident(b + 1)?,
@@ -3374,7 +3374,7 @@ fn r332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: storage StorageMedia`
 #[inline(always)]
-fn r333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::Storage,
@@ -3392,7 +3392,7 @@ fn r333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: autoRandom AutoRandomOpt`
 #[inline(always)]
-fn r334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::AutoRandom,
         auto_rand_opt: p.get::<AutoRandomOption>(b + 1)?,
@@ -3402,7 +3402,7 @@ fn r334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: secondaryEngineAttribute EqOpt stringLit`
 #[inline(always)]
-fn r335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOption(P::new(ColumnOption {
         tp: ColumnOptionType::SecondaryEngineAttribute,
         str_value: p.ident(b + 2)?,
@@ -3412,7 +3412,7 @@ fn r335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: GeneratedAlways as row start`
 #[inline(always)]
-fn r336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r344<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !p.options.enable_maria_db {
         let e = errs::ERR_SYNTAX.plain();
         p.append_error(e);
@@ -3426,7 +3426,7 @@ fn r336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: GeneratedAlways as row end`
 #[inline(always)]
-fn r337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r345<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !p.options.enable_maria_db {
         let e = errs::ERR_SYNTAX.plain();
         p.append_error(e);
@@ -3440,7 +3440,7 @@ fn r337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: srid NUM`
 #[inline(always)]
-fn r338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut srid = get_uint64_from_num(p.raw(b + 1));
     if srid > 4294967295 {
         let e = errs::ERR_DATA_OUT_OF_RANGE.with(&[Arg::S(bytes("SRID")), Arg::S(bytes("SRID"))]);
@@ -3456,7 +3456,7 @@ fn r338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOption: srid hexLit`
 #[inline(always)]
-fn r339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // Zeros before the number do not count.
     let v = p.get::<Value>(b + 1)?;
     let n = v
@@ -3477,7 +3477,7 @@ fn r339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AutoRandomOpt: `
 #[inline(always)]
-fn r340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AutoRandomOption(P::new(AutoRandomOption {
         shard_bits: -1,
         range_bits: -1,
@@ -3486,7 +3486,7 @@ fn r340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AutoRandomOpt: '(' LengthNum ')'`
 #[inline(always)]
-fn r341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r349<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AutoRandomOption(P::new(AutoRandomOption {
         shard_bits: ((*p.peek::<u64>(b + 1)?) as i64),
         range_bits: -1,
@@ -3495,7 +3495,7 @@ fn r341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AutoRandomOpt: '(' LengthNum ',' LengthNum ')'`
 #[inline(always)]
-fn r342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r350<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AutoRandomOption(P::new(AutoRandomOption {
         shard_bits: ((*p.peek::<u64>(b + 1)?) as i64),
         range_bits: ((*p.peek::<u64>(b + 3)?) as i64),
@@ -3504,25 +3504,25 @@ fn r342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnFormat: defaultKwd`
 #[inline(always)]
-fn r346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("DEFAULT".as_bytes()))
 }
 
 /// `ColumnFormat: fixed`
 #[inline(always)]
-fn r347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("FIXED".as_bytes()))
 }
 
 /// `ColumnFormat: dynamic`
 #[inline(always)]
-fn r348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("DYNAMIC".as_bytes()))
 }
 
 /// `ColumnOptionList: ColumnOption`
 #[inline(always)]
-fn r354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if p.is::<P<ColumnOption>>(b) {
         let mut column_option = p.get::<P<ColumnOption>>(b)?;
@@ -3542,7 +3542,7 @@ fn r354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOptionList: ColumnOptionList ColumnOption`
 #[inline(always)]
-fn r355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut column_option_list = p.get::<ColumnOptionList>(b)?;
     if p.is::<P<ColumnOption>>(b + 1) {
         let mut column_option = p.get::<P<ColumnOption>>(b + 1)?;
@@ -3575,13 +3575,13 @@ fn r355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnOptionListOpt: `
 #[inline(always)]
-fn r356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnOptionList(P::new(ColumnOptionList::default())))
 }
 
 /// `ConstraintElem: primary key IndexNameAndTypeOpt '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r358<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         tp: ConstraintType::PrimaryKey,
         keys: p.get::<Vec<IndexPartSpecification>>(b + 4)?,
@@ -3615,7 +3615,7 @@ fn r358<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: fulltext KeyOrIndexOpt IndexName '(' FullTextIndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let parts = p.get::<Vec<FullTextIndexPartSpecification>>(b + 4)?;
     let name = p.get::<P<NullString>>(b + 2)?.into_inner();
     Ok(Val::Constraint(P::new(Constraint {
@@ -3631,7 +3631,7 @@ fn r359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: spatial KeyOrIndexOpt IndexName '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         tp: ConstraintType::Spatial,
         keys: p.get::<Vec<IndexPartSpecification>>(b + 4)?,
@@ -3649,7 +3649,7 @@ fn r360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: KeyOrIndex IfNotExists IndexNameAndTypeOpt '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         if_not_exists: *p.peek::<bool>(b + 1)?,
         tp: ConstraintType::Index,
@@ -3684,7 +3684,7 @@ fn r361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: unique KeyOrIndexOpt IndexNameAndTypeOpt '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         tp: ConstraintType::Uniq,
         keys: p.get::<Vec<IndexPartSpecification>>(b + 4)?,
@@ -3718,7 +3718,7 @@ fn r362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: foreign key IfNotExists IndexName '(' IndexPartSpecificationList ')' ReferDef`
 #[inline(always)]
-fn r363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Constraint(P::new(Constraint {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         tp: ConstraintType::ForeignKey,
@@ -3732,7 +3732,7 @@ fn r363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintElem: check '(' Expression ')' EnforcedOrNotOpt`
 #[inline(always)]
-fn r364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Constraint(P::new(Constraint {
         tp: ConstraintType::Check,
         expr: Some(p.get::<Expr>(b + 2)?),
@@ -3743,31 +3743,31 @@ fn r364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Match: match full`
 #[inline(always)]
-fn r365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MatchType(MatchType::Full))
 }
 
 /// `Match: match partial`
 #[inline(always)]
-fn r366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MatchType(MatchType::Partial))
 }
 
 /// `Match: match simple`
 #[inline(always)]
-fn r367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MatchType(MatchType::Simple))
 }
 
 /// `MatchOpt: `
 #[inline(always)]
-fn r368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MatchType(MatchType::None))
 }
 
 /// `MatchOpt: Match`
 #[inline(always)]
-fn r369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r377<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = p.take(b);
     let e = p.errorf(
@@ -3781,7 +3781,7 @@ fn r369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ReferDef: references TableName IndexPartSpecificationListOpt MatchOpt OnDeleteUpdateOpt`
 #[inline(always)]
-fn r370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r378<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut on_delete_update = p.get::<Vec<Val>>(b + 4)?;
     Ok(Val::ReferenceDef(P::new(ReferenceDef {
         table: p.get::<P<TableName>>(b + 1)?,
@@ -3794,7 +3794,7 @@ fn r370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDelete: on deleteKwd ReferOpt`
 #[inline(always)]
-fn r371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OnDeleteOpt(P::new(OnDeleteOpt {
         refer_opt: *p.peek::<ReferOptionType>(b + 2)?,
     })))
@@ -3802,7 +3802,7 @@ fn r371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnUpdate: on update ReferOpt`
 #[inline(always)]
-fn r372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OnUpdateOpt(P::new(OnUpdateOpt {
         refer_opt: *p.peek::<ReferOptionType>(b + 2)?,
     })))
@@ -3810,7 +3810,7 @@ fn r372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDeleteUpdateOpt: `
 #[inline(always)]
-fn r373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r381<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![
         Val::OnDeleteOpt(P::new(OnDeleteOpt::default())),
         Val::OnUpdateOpt(P::new(OnUpdateOpt::default())),
@@ -3819,7 +3819,7 @@ fn r373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDeleteUpdateOpt: OnDelete`
 #[inline(always)]
-fn r374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![
         p.take(b),
         Val::OnUpdateOpt(P::new(OnUpdateOpt::default())),
@@ -3828,7 +3828,7 @@ fn r374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDeleteUpdateOpt: OnUpdate`
 #[inline(always)]
-fn r375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![
         Val::OnDeleteOpt(P::new(OnDeleteOpt::default())),
         p.take(b),
@@ -3837,43 +3837,43 @@ fn r375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDeleteUpdateOpt: OnDelete OnUpdate`
 #[inline(always)]
-fn r376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![p.take(b), p.take(b + 1)]))
 }
 
 /// `OnDeleteUpdateOpt: OnUpdate OnDelete`
 #[inline(always)]
-fn r377<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![p.take(b + 1), p.take(b)]))
 }
 
 /// `ReferOpt: restrict`
 #[inline(always)]
-fn r378<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ReferOptionType(ReferOptionType::Restrict))
 }
 
 /// `ReferOpt: cascade`
 #[inline(always)]
-fn r379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ReferOptionType(ReferOptionType::Cascade))
 }
 
 /// `ReferOpt: set null`
 #[inline(always)]
-fn r380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ReferOptionType(ReferOptionType::SetNull))
 }
 
 /// `ReferOpt: no action`
 #[inline(always)]
-fn r381<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ReferOptionType(ReferOptionType::NoAction))
 }
 
 /// `ReferOpt: set defaultKwd`
 #[inline(always)]
-fn r382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ReferOptionType(ReferOptionType::SetDefault);
     let e = p.errorf(
@@ -3887,7 +3887,7 @@ fn r382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DefaultValueExpr: '(' Identifier ')'`
 #[inline(always)]
-fn r387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r395<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(ColumnNameExpr {
         name: P::new(ColumnName {
             name: p.ci(b + 1)?,
@@ -3899,13 +3899,13 @@ fn r387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BuiltinFunction: '(' BuiltinFunction ')'`
 #[inline(always)]
-fn r389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r397<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(p.get::<P<FuncCallExpr>>(b + 1)?)))
 }
 
 /// `BuiltinFunction: identifier '(' ')'`
 #[inline(always)]
-fn r390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r398<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         ..Default::default()
@@ -3914,7 +3914,7 @@ fn r390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BuiltinFunction: identifier '(' ExpressionList ')'`
 #[inline(always)]
-fn r391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r399<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -3924,7 +3924,7 @@ fn r391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NowSymOptionFraction: NowSym`
 #[inline(always)]
-fn r408<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r416<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("CURRENT_TIMESTAMP"),
         ..Default::default()
@@ -3933,7 +3933,7 @@ fn r408<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NowSymOptionFraction: NowSymFunc '(' NUM ')'`
 #[inline(always)]
-fn r410<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r418<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("CURRENT_TIMESTAMP"),
@@ -3948,7 +3948,7 @@ fn r410<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NowSymOptionFraction: CurdateSym '(' ')'`
 #[inline(always)]
-fn r411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r419<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("CURRENT_DATE"),
         ..Default::default()
@@ -3957,7 +3957,7 @@ fn r411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NextValueForSequence: next value forKwd TableName`
 #[inline(always)]
-fn r415<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r423<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut obj_name_expr = P::new(TableNameExpr {
         name: p.get::<P<TableName>>(b + 3)?,
         pos: 0,
@@ -3971,7 +3971,7 @@ fn r415<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NextValueForSequence: nextval '(' TableName ')'`
 #[inline(always)]
-fn r416<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r424<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut obj_name_expr = P::new(TableNameExpr {
         name: p.get::<P<TableName>>(b + 2)?,
         pos: 0,
@@ -3985,7 +3985,7 @@ fn r416<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SignedLiteral: Literal`
 #[inline(always)]
-fn r426<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r434<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Expr(p.get::<Expr>(b)?);
@@ -3996,7 +3996,7 @@ fn r426<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SignedLiteral: '+' NumLiteral`
 #[inline(always)]
-fn r427<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r435<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::Plus,
@@ -4011,7 +4011,7 @@ fn r427<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SignedLiteral: '-' NumLiteral`
 #[inline(always)]
-fn r428<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r436<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::Minus,
@@ -4026,37 +4026,37 @@ fn r428<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsType: cardinality`
 #[inline(always)]
-fn r432<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(0))
 }
 
 /// `StatsType: dependency`
 #[inline(always)]
-fn r433<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r441<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(1))
 }
 
 /// `StatsType: correlation`
 #[inline(always)]
-fn r434<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r442<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(2))
 }
 
 /// `BindingStatusType: enabled`
 #[inline(always)]
-fn r435<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BindingStatusType(BindingStatusType::Enabled))
 }
 
 /// `BindingStatusType: disabled`
 #[inline(always)]
-fn r436<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BindingStatusType(BindingStatusType::Disabled))
 }
 
 /// `CreateStatisticsStmt: create statistics IfNotExists Identifier '(' StatsType ')' on TableName '(' ColumnNameList ')'`
 #[inline(always)]
-fn r437<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreateStatisticsStmt {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         stats_name: p.ident(b + 3)?,
@@ -4069,7 +4069,7 @@ fn r437<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropStatisticsStmt: drop statistics Identifier`
 #[inline(always)]
-fn r438<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r446<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropStatisticsStmt {
         stats_name: p.ident(b + 2)?,
         ..Default::default()
@@ -4078,7 +4078,7 @@ fn r438<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateIndexStmt: create IndexKeyTypeOpt index IfNotExists Identifier IndexTypeOpt on TableName '(' IndexPartSpecificationList ')' IndexOptionList IndexLockAndAlgorithmOpt`
 #[inline(always)]
-fn r439<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut index_option: Option<P<IndexOption>> = Default::default();
     if !p.is_nil(b + 11) {
         index_option = Some(p.get::<P<IndexOption>>(b + 11)?);
@@ -4117,7 +4117,7 @@ fn r439<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateIndexStmt: create fulltext index IfNotExists Identifier IndexTypeOpt on TableName '(' FullTextIndexPartSpecificationList ')' IndexOptionList IndexLockAndAlgorithmOpt`
 #[inline(always)]
-fn r440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r448<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let parts = p.get::<Vec<FullTextIndexPartSpecification>>(b + 9)?;
     let mut option = p.get_opt::<P<IndexOption>>(b + 11)?.unwrap_or_default();
     if let Some(tp) = p.get_opt::<IndexType>(b + 5)?
@@ -4142,13 +4142,13 @@ fn r440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexPartSpecificationListOpt: `
 #[inline(always)]
-fn r441<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r449<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexPartSpecificationList(Vec::new()))
 }
 
 /// `IndexPartSpecificationList: IndexPartSpecification`
 #[inline(always)]
-fn r443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r451<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexPartSpecificationList(vec![
         p.get::<P<IndexPartSpecification>>(b)?.into_inner(),
     ]))
@@ -4156,7 +4156,7 @@ fn r443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexPartSpecificationList: IndexPartSpecificationList ',' IndexPartSpecification`
 #[inline(always)]
-fn r444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r452<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexPartSpecificationList(pushed(
         p.get::<Vec<IndexPartSpecification>>(b)?,
         p.get::<P<IndexPartSpecification>>(b + 2)?.into_inner(),
@@ -4165,7 +4165,7 @@ fn r444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexPartSpecification: ColumnName OptFieldLen OptOrder`
 #[inline(always)]
-fn r445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r453<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexPartSpecification(P::new(
         IndexPartSpecification {
             column: Some(p.get::<P<ColumnName>>(b)?),
@@ -4178,7 +4178,7 @@ fn r445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexPartSpecification: '(' Expression ')' OptOrder`
 #[inline(always)]
-fn r446<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r454<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexPartSpecification(P::new(
         IndexPartSpecification {
             expr: Some(p.get::<Expr>(b + 1)?),
@@ -4190,7 +4190,7 @@ fn r446<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextIndexPartSpecificationList: FullTextIndexPartSpecification`
 #[inline(always)]
-fn r447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r455<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextIndexPartSpecificationList(vec![
         p.get::<P<FullTextIndexPartSpecification>>(b)?.into_inner(),
     ]))
@@ -4198,7 +4198,7 @@ fn r447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextIndexPartSpecificationList: FullTextIndexPartSpecificationList ',' FullTextIndexPartSpecification`
 #[inline(always)]
-fn r448<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r456<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextIndexPartSpecificationList(pushed(
         p.get::<Vec<FullTextIndexPartSpecification>>(b)?,
         p.get::<P<FullTextIndexPartSpecification>>(b + 2)?
@@ -4208,7 +4208,7 @@ fn r448<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextIndexPartSpecification: ColumnName FullTextParserSpecListOpt`
 #[inline(always)]
-fn r449<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r457<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextIndexPartSpecification(P::new(
         FullTextIndexPartSpecification {
             column: p.get::<P<ColumnName>>(b)?,
@@ -4219,13 +4219,13 @@ fn r449<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserSpecListOpt: `
 #[inline(always)]
-fn r450<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r458<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextParserSpecList(Vec::new()))
 }
 
 /// `FullTextParserSpecList: FullTextParserSpec`
 #[inline(always)]
-fn r452<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r460<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextParserSpecList(vec![
         p.get::<P<FullTextParserSpec>>(b)?.into_inner(),
     ]))
@@ -4233,7 +4233,7 @@ fn r452<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserSpecList: FullTextParserSpecList ',' FullTextParserSpec`
 #[inline(always)]
-fn r453<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r461<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextParserSpecList(pushed(
         p.get::<Vec<FullTextParserSpec>>(b)?,
         p.get::<P<FullTextParserSpec>>(b + 2)?.into_inner(),
@@ -4242,7 +4242,7 @@ fn r453<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexLockAndAlgorithmOpt: LockClause`
 #[inline(always)]
-fn r455<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r463<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexLockAndAlgorithm(P::new(IndexLockAndAlgorithm {
         lock_tp: *p.peek::<LockType>(b)?,
         algorithm_tp: AlgorithmType::Default,
@@ -4251,7 +4251,7 @@ fn r455<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexLockAndAlgorithmOpt: AlgorithmClause`
 #[inline(always)]
-fn r456<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r464<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexLockAndAlgorithm(P::new(IndexLockAndAlgorithm {
         lock_tp: LockType::Default,
         algorithm_tp: *p.peek::<AlgorithmType>(b)?,
@@ -4260,7 +4260,7 @@ fn r456<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexLockAndAlgorithmOpt: LockClause AlgorithmClause`
 #[inline(always)]
-fn r457<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r465<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexLockAndAlgorithm(P::new(IndexLockAndAlgorithm {
         lock_tp: *p.peek::<LockType>(b)?,
         algorithm_tp: *p.peek::<AlgorithmType>(b + 1)?,
@@ -4269,7 +4269,7 @@ fn r457<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexLockAndAlgorithmOpt: AlgorithmClause LockClause`
 #[inline(always)]
-fn r458<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r466<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexLockAndAlgorithm(P::new(IndexLockAndAlgorithm {
         lock_tp: *p.peek::<LockType>(b + 1)?,
         algorithm_tp: *p.peek::<AlgorithmType>(b)?,
@@ -4278,37 +4278,37 @@ fn r458<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexKeyTypeOpt: `
 #[inline(always)]
-fn r459<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r467<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexKeyType(IndexKeyType::None))
 }
 
 /// `IndexKeyTypeOpt: unique`
 #[inline(always)]
-fn r460<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r468<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexKeyType(IndexKeyType::Unique))
 }
 
 /// `IndexKeyTypeOpt: spatial`
 #[inline(always)]
-fn r461<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r469<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexKeyType(IndexKeyType::Spatial))
 }
 
 /// `IndexKeyTypeOpt: vectorType`
 #[inline(always)]
-fn r462<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r470<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexKeyType(IndexKeyType::Vector))
 }
 
 /// `IndexKeyTypeOpt: columnar`
 #[inline(always)]
-fn r463<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r471<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexKeyType(IndexKeyType::Columnar))
 }
 
 /// `AlterDatabaseStmt: alter DatabaseSym DBName AlterDatabaseOptionList`
 #[inline(always)]
-fn r464<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r472<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterDatabaseStmt {
         name: p.ci(b + 2)?,
         alter_default_database: false,
@@ -4319,7 +4319,7 @@ fn r464<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterDatabaseStmt: alter DatabaseSym AlterDatabaseOptionList`
 #[inline(always)]
-fn r465<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r473<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterDatabaseStmt {
         name: CiStr::from_static(""),
         alter_default_database: true,
@@ -4330,7 +4330,7 @@ fn r465<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterDatabaseOptionList: read only EqOpt DatabaseReadOnlyOpt`
 #[inline(always)]
-fn r467<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r475<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOptionList(vec![DatabaseOption {
         tp: DatabaseOptionType::ReadOnly,
         value: p.get::<Str>(b + 3)?,
@@ -4340,13 +4340,13 @@ fn r467<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseReadOnlyOpt: defaultKwd`
 #[inline(always)]
-fn r468<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r476<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Str(Str::from_static("DEFAULT")))
 }
 
 /// `DatabaseReadOnlyOpt: NUM`
 #[inline(always)]
-fn r469<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r477<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     {
         let tag = get_uint64_from_num(p.raw(b));
@@ -4365,7 +4365,7 @@ fn r469<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateDatabaseStmt: create DatabaseSym IfNotExists DBName DatabaseOptionListOpt`
 #[inline(always)]
-fn r470<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r478<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreateDatabaseStmt {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         name: p.ci(b + 3)?,
@@ -4376,7 +4376,7 @@ fn r470<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: DefaultKwdOpt CharsetKw EqOpt CharsetName`
 #[inline(always)]
-fn r475<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r483<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOption(P::new(DatabaseOption {
         tp: DatabaseOptionType::Charset,
         value: p.ident(b + 3)?,
@@ -4386,7 +4386,7 @@ fn r475<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: DefaultKwdOpt collate EqOpt CollationName`
 #[inline(always)]
-fn r476<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r484<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOption(P::new(DatabaseOption {
         tp: DatabaseOptionType::Collate,
         value: p.ident(b + 3)?,
@@ -4396,7 +4396,7 @@ fn r476<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: DefaultKwdOpt encryption EqOpt EncryptionOpt`
 #[inline(always)]
-fn r477<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r485<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOption(P::new(DatabaseOption {
         tp: DatabaseOptionType::Encryption,
         value: p.ident(b + 3)?,
@@ -4406,7 +4406,7 @@ fn r477<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: DefaultKwdOpt PlacementPolicyOption`
 #[inline(always)]
-fn r478<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r486<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut placement_options = p.get::<P<PlacementOption>>(b + 1)?;
     Ok(Val::DatabaseOption(P::new(DatabaseOption {
         tp: DatabaseOptionType::from_number((placement_options.tp) as i64),
@@ -4418,7 +4418,7 @@ fn r478<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: PlacementPolicyOption`
 #[inline(always)]
-fn r479<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r487<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut placement_options = p.get::<P<PlacementOption>>(b)?;
     Ok(Val::DatabaseOption(P::new(DatabaseOption {
         tp: DatabaseOptionType::from_number((placement_options.tp) as i64),
@@ -4430,7 +4430,7 @@ fn r479<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOption: set tiFlash replica LengthNum LocationLabelList`
 #[inline(always)]
-fn r480<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r488<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tiflash_replica_spec = P::new(TiFlashReplicaSpec {
         count: *p.peek::<u64>(b + 3)?,
         labels: p.get::<Vec<Str>>(b + 4)?,
@@ -4445,13 +4445,13 @@ fn r480<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOptionListOpt: `
 #[inline(always)]
-fn r481<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r489<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOptionList(Vec::new()))
 }
 
 /// `DatabaseOptionList: DatabaseOption`
 #[inline(always)]
-fn r483<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r491<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOptionList(vec![
         p.get::<P<DatabaseOption>>(b)?.into_inner(),
     ]))
@@ -4459,7 +4459,7 @@ fn r483<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DatabaseOptionList: DatabaseOptionList DatabaseOption`
 #[inline(always)]
-fn r484<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r492<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DatabaseOptionList(pushed(
         p.get::<Vec<DatabaseOption>>(b)?,
         p.get::<P<DatabaseOption>>(b + 1)?.into_inner(),
@@ -4468,7 +4468,7 @@ fn r484<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableStmt: create OptTemporary tableKwd IfNotExists TableName TableElementListOpt CreateTableOptionListOpt PartitionOpt SplitIndexListOpt DuplicateOpt AsOpt CreateTableSelectOpt OnCommitOpt`
 #[inline(always)]
-fn r485<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r493<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = p.get::<P<CreateTableStmt>>(b + 5)?;
     stmt.table = Some(p.get::<P<TableName>>(b + 4)?);
     stmt.if_not_exists = *p.peek::<bool>(b + 3)?;
@@ -4500,7 +4500,7 @@ fn r485<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableStmt: create OptTemporary tableKwd IfNotExists TableName LikeTableWithOrWithoutParen OnCommitOpt`
 #[inline(always)]
-fn r486<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r494<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tmp = P::new(CreateTableStmt {
         table: Some(p.get::<P<TableName>>(b + 4)?),
         refer_table: Some(p.get::<P<TableName>>(b + 5)?),
@@ -4526,7 +4526,7 @@ fn r486<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionOpt: partition by PartitionMethod PartitionNumOpt SubPartitionOpt PartitionDefinitionListOpt UpdateIndexesOpt`
 #[inline(always)]
-fn r493<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r501<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut method = p.get::<P<PartitionMethod>>(b + 2)?;
     method.num = *p.peek::<u64>(b + 3)?;
     let mut sub = p.get_opt::<P<PartitionMethod>>(b + 4)?;
@@ -4550,7 +4550,7 @@ fn r493<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateIndexElem: Identifier GlobalOrLocal`
 #[inline(always)]
-fn r496<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r504<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(IndexOption {
         global: *p.peek::<bool>(b + 1)?,
         ..Default::default()
@@ -4564,7 +4564,7 @@ fn r496<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateIndexesList: UpdateIndexElem`
 #[inline(always)]
-fn r497<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r505<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ConstraintList(vec![
         p.get::<P<Constraint>>(b)?.into_inner(),
     ]))
@@ -4572,7 +4572,7 @@ fn r497<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateIndexesList: UpdateIndexesList ',' UpdateIndexElem`
 #[inline(always)]
-fn r498<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r506<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ConstraintList(pushed(
         p.get::<Vec<Constraint>>(b)?,
         p.get::<P<Constraint>>(b + 2)?.into_inner(),
@@ -4581,13 +4581,13 @@ fn r498<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateIndexesOpt: update indexes '(' UpdateIndexesList ')'`
 #[inline(always)]
-fn r500<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r508<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(p.take(b + 3))
 }
 
 /// `SubPartitionMethod: LinearOpt key PartitionKeyAlgorithmOpt '(' ColumnNameListOpt ')'`
 #[inline(always)]
-fn r501<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r509<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut key_algorithm = p.get_opt::<P<PartitionKeyAlgorithm>>(b + 2)?;
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::Key,
@@ -4600,7 +4600,7 @@ fn r501<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartitionMethod: LinearOpt hash '(' BitExpr ')'`
 #[inline(always)]
-fn r502<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r510<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::Hash,
         linear: p.ident_ref(b)?.len() != 0,
@@ -4611,7 +4611,7 @@ fn r502<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionKeyAlgorithmOpt: algorithm eq NUM`
 #[inline(always)]
-fn r504<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r512<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = get_uint64_from_num(p.raw(b + 2));
     if tp != 1 && tp != 2 {
         let e = errs::ERR_SYNTAX.plain();
@@ -4625,7 +4625,7 @@ fn r504<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: rangeKwd '(' BitExpr ')' PartitionIntervalOpt`
 #[inline(always)]
-fn r506<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r514<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut partition_interval = p.get_opt::<P<PartitionInterval>>(b + 4)?;
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::Range,
@@ -4637,7 +4637,7 @@ fn r506<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: rangeKwd FieldsOrColumns '(' ColumnNameList ')' PartitionIntervalOpt`
 #[inline(always)]
-fn r507<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r515<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut partition_interval = p.get_opt::<P<PartitionInterval>>(b + 5)?;
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::Range,
@@ -4649,7 +4649,7 @@ fn r507<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: list '(' BitExpr ')'`
 #[inline(always)]
-fn r508<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r516<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::List,
         expr: Some(p.get::<Expr>(b + 2)?),
@@ -4659,7 +4659,7 @@ fn r508<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: list FieldsOrColumns '(' ColumnNameList ')'`
 #[inline(always)]
-fn r509<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r517<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::List,
         column_names: p.get::<Vec<ColumnName>>(b + 3)?,
@@ -4669,7 +4669,7 @@ fn r509<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: systemTime interval Expression TimeUnit`
 #[inline(always)]
-fn r510<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r518<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::SystemTime,
         expr: Some(p.get::<Expr>(b + 2)?),
@@ -4680,7 +4680,7 @@ fn r510<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: systemTime limit LengthNum`
 #[inline(always)]
-fn r511<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r519<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::SystemTime,
         limit: *p.peek::<u64>(b + 2)?,
@@ -4690,7 +4690,7 @@ fn r511<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionMethod: systemTime`
 #[inline(always)]
-fn r512<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r520<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionMethod(P::new(PartitionMethod {
         tp: PartitionType::SystemTime,
         ..Default::default()
@@ -4699,7 +4699,7 @@ fn r512<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionIntervalOpt: interval '(' IntervalExpr ')' FirstAndLastPartOpt NullPartOpt MaxValPartOpt`
 #[inline(always)]
-fn r514<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r522<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut partition_interval = P::new(PartitionInterval {
         interval_expr: p.get::<PartitionIntervalExpr>(b + 2)?,
         first_range_end: p.peek::<PartitionInterval>(b + 4)?.first_range_end.clone(),
@@ -4714,7 +4714,7 @@ fn r514<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IntervalExpr: BitExpr`
 #[inline(always)]
-fn r515<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r523<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionIntervalExpr(P::new(PartitionIntervalExpr {
         expr: Some(p.get::<Expr>(b)?),
         time_unit: TimeUnitType::Invalid,
@@ -4723,7 +4723,7 @@ fn r515<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IntervalExpr: BitExpr TimeUnit`
 #[inline(always)]
-fn r516<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r524<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionIntervalExpr(P::new(PartitionIntervalExpr {
         expr: Some(p.get::<Expr>(b)?),
         time_unit: *p.peek::<TimeUnitType>(b + 1)?,
@@ -4732,13 +4732,13 @@ fn r516<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FirstAndLastPartOpt: `
 #[inline(always)]
-fn r521<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r529<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionInterval(P::new(PartitionInterval::default())))
 }
 
 /// `FirstAndLastPartOpt: first partition less than '(' BitExpr ')' last partition less than '(' BitExpr ')'`
 #[inline(always)]
-fn r522<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r530<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut first = p.get::<Expr>(b + 5)?;
     let mut last = p.get::<Expr>(b + 12)?;
     Ok(Val::PartitionInterval(P::new(PartitionInterval {
@@ -4750,7 +4750,7 @@ fn r522<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartitionOpt: subpartition by SubPartitionMethod SubPartitionNumOpt`
 #[inline(always)]
-fn r526<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r534<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut method = p.get::<P<PartitionMethod>>(b + 2)?;
     method.num = *p.peek::<u64>(b + 3)?;
     Ok(Val::PartitionMethod(method))
@@ -4758,13 +4758,13 @@ fn r526<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartitionNumOpt: `
 #[inline(always)]
-fn r527<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r535<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(0))
 }
 
 /// `SubPartitionNumOpt: subpartitions LengthNum`
 #[inline(always)]
-fn r528<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r536<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut res = *p.peek::<u64>(b + 1)?;
     if res == 0 {
         let e = errs::AST_ERR_NO_PARTS.with(&[Arg::S(bytes("subpartitions"))]);
@@ -4776,7 +4776,7 @@ fn r528<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionNumOpt: partitions LengthNum`
 #[inline(always)]
-fn r530<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r538<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut res = *p.peek::<u64>(b + 1)?;
     if res == 0 {
         let e = errs::AST_ERR_NO_PARTS.with(&[Arg::S(bytes("partitions"))]);
@@ -4788,7 +4788,7 @@ fn r530<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionDefinitionListOpt: '(' PartitionDefinitionList ')'`
 #[inline(always)]
-fn r532<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r540<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionList(
         p.get::<Vec<PartitionDefinition>>(b + 1)?,
     ))
@@ -4796,7 +4796,7 @@ fn r532<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionDefinitionList: PartitionDefinition`
 #[inline(always)]
-fn r533<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r541<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionList(vec![
         p.get::<P<PartitionDefinition>>(b)?.into_inner(),
     ]))
@@ -4804,7 +4804,7 @@ fn r533<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionDefinitionList: PartitionDefinitionList ',' PartitionDefinition`
 #[inline(always)]
-fn r534<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r542<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionList(pushed(
         p.get::<Vec<PartitionDefinition>>(b)?,
         p.get::<P<PartitionDefinition>>(b + 2)?.into_inner(),
@@ -4813,7 +4813,7 @@ fn r534<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartitionDefinition: partition Identifier PartDefValuesOpt PartDefOptionList SubPartDefinitionListOpt`
 #[inline(always)]
-fn r535<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r543<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinition(P::new(PartitionDefinition {
         name: p.ci(b + 1)?,
         clause: p.get::<PartitionDefinitionClause>(b + 2)?,
@@ -4824,13 +4824,13 @@ fn r535<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartDefinitionListOpt: `
 #[inline(always)]
-fn r536<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r544<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SubPartitionDefinitionList(Vec::new()))
 }
 
 /// `SubPartDefinitionList: SubPartDefinition`
 #[inline(always)]
-fn r538<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r546<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SubPartitionDefinitionList(vec![
         p.get::<P<SubPartitionDefinition>>(b)?.into_inner(),
     ]))
@@ -4838,7 +4838,7 @@ fn r538<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartDefinitionList: SubPartDefinitionList ',' SubPartDefinition`
 #[inline(always)]
-fn r539<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r547<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut list = p.get::<Vec<SubPartitionDefinition>>(b)?;
     Ok(Val::SubPartitionDefinitionList(pushed(
         list,
@@ -4848,7 +4848,7 @@ fn r539<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubPartDefinition: subpartition Identifier PartDefOptionList`
 #[inline(always)]
-fn r540<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r548<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SubPartitionDefinition(P::new(
         SubPartitionDefinition {
             name: p.ci(b + 1)?,
@@ -4859,13 +4859,13 @@ fn r540<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOptionList: `
 #[inline(always)]
-fn r541<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r549<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOptionList(Vec::new()))
 }
 
 /// `PartDefOptionList: PartDefOptionList PartDefOption`
 #[inline(always)]
-fn r542<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r550<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut list = p.get::<Vec<TableOption>>(b)?;
     Ok(Val::TableOptionList(pushed(
         list,
@@ -4875,7 +4875,7 @@ fn r542<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: comment EqOpt stringLit`
 #[inline(always)]
-fn r543<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r551<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Comment,
         str_value: p.ident(b + 2)?,
@@ -4885,7 +4885,7 @@ fn r543<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: engine EqOpt StringName`
 #[inline(always)]
-fn r544<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r552<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Engine,
         str_value: p.ident(b + 2)?,
@@ -4895,7 +4895,7 @@ fn r544<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: storage engine EqOpt StringName`
 #[inline(always)]
-fn r545<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r553<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Engine,
         str_value: p.ident(b + 3)?,
@@ -4905,7 +4905,7 @@ fn r545<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: engine_attribute EqOpt StringName`
 #[inline(always)]
-fn r546<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r554<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::EngineAttribute,
         str_value: p.ident(b + 2)?,
@@ -4915,7 +4915,7 @@ fn r546<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: secondaryEngineAttribute EqOpt stringLit`
 #[inline(always)]
-fn r547<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r555<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::SecondaryEngineAttribute,
         str_value: p.ident(b + 2)?,
@@ -4925,7 +4925,7 @@ fn r547<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: insertMethod EqOpt StringName`
 #[inline(always)]
-fn r548<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r556<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::InsertMethod,
         str_value: p.ident(b + 2)?,
@@ -4935,7 +4935,7 @@ fn r548<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: data directory EqOpt stringLit`
 #[inline(always)]
-fn r549<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r557<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::DataDirectory,
         str_value: p.ident(b + 3)?,
@@ -4945,7 +4945,7 @@ fn r549<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: index directory EqOpt stringLit`
 #[inline(always)]
-fn r550<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r558<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::IndexDirectory,
         str_value: p.ident(b + 3)?,
@@ -4955,7 +4955,7 @@ fn r550<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: maxRows EqOpt LengthNum`
 #[inline(always)]
-fn r551<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r559<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::MaxRows,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -4965,7 +4965,7 @@ fn r551<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: minRows EqOpt LengthNum`
 #[inline(always)]
-fn r552<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r560<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::MinRows,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -4975,7 +4975,7 @@ fn r552<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: tablespace EqOpt Identifier`
 #[inline(always)]
-fn r553<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r561<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Tablespace,
         str_value: p.ident(b + 2)?,
@@ -4985,7 +4985,7 @@ fn r553<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: nodegroup EqOpt LengthNum`
 #[inline(always)]
-fn r554<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r562<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Nodegroup,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -4995,7 +4995,7 @@ fn r554<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefOption: PlacementPolicyOption`
 #[inline(always)]
-fn r555<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r563<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut placement_options = p.get::<P<PlacementOption>>(b)?;
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::from_number((placement_options.tp) as i64),
@@ -5007,7 +5007,7 @@ fn r555<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: `
 #[inline(always)]
-fn r556<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r564<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseNone(P::new(
         PartitionDefinitionClauseNone {},
     )))
@@ -5015,7 +5015,7 @@ fn r556<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: values less than maxValue`
 #[inline(always)]
-fn r557<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r565<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseLessThan(P::new(
         PartitionDefinitionClauseLessThan {
             exprs: vec![Expr::from(P::new(MaxValueExpr::default()))],
@@ -5025,7 +5025,7 @@ fn r557<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: values less than '(' MaxValueOrExpressionList ')'`
 #[inline(always)]
-fn r558<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r566<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseLessThan(P::new(
         PartitionDefinitionClauseLessThan {
             exprs: p.get::<Vec<Expr>>(b + 4)?,
@@ -5035,7 +5035,7 @@ fn r558<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: defaultKwd`
 #[inline(always)]
-fn r559<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r567<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseIn(P::new(
         PartitionDefinitionClauseIn {
             values: vec![vec![Expr::from(P::new(DefaultExpr::default()))]],
@@ -5045,7 +5045,7 @@ fn r559<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: values in '(' DefaultOrExpressionList ')'`
 #[inline(always)]
-fn r560<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r568<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let values = p
         .get::<Vec<Expr>>(b + 3)?
         .into_iter()
@@ -5061,7 +5061,7 @@ fn r560<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: history`
 #[inline(always)]
-fn r561<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r569<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseHistory(P::new(
         PartitionDefinitionClauseHistory { current: false },
     )))
@@ -5069,7 +5069,7 @@ fn r561<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PartDefValuesOpt: current`
 #[inline(always)]
-fn r562<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r570<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionDefinitionClauseHistory(P::new(
         PartitionDefinitionClauseHistory { current: true },
     )))
@@ -5077,7 +5077,7 @@ fn r562<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DuplicateOpt: `
 #[inline(always)]
-fn r563<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r571<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OnDuplicateKeyHandlingType(
         OnDuplicateKeyHandlingType::Error,
     ))
@@ -5085,7 +5085,7 @@ fn r563<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DuplicateOpt: ignore`
 #[inline(always)]
-fn r564<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r572<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OnDuplicateKeyHandlingType(
         OnDuplicateKeyHandlingType::Ignore,
     ))
@@ -5093,7 +5093,7 @@ fn r564<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DuplicateOpt: replace`
 #[inline(always)]
-fn r565<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r573<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OnDuplicateKeyHandlingType(
         OnDuplicateKeyHandlingType::Replace,
     ))
@@ -5101,13 +5101,13 @@ fn r565<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableSelectOpt: `
 #[inline(always)]
-fn r568<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r576<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CreateTableStmt(P::new(CreateTableStmt::default())))
 }
 
 /// `CreateTableSelectOpt: SetOprStmt`
 #[inline(always)]
-fn r569<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r577<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CreateTableStmt(P::new(CreateTableStmt {
         select: Some(p.get::<ResultSet>(b)?),
         ..Default::default()
@@ -5116,7 +5116,7 @@ fn r569<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableSelectOpt: SubSelect`
 #[inline(always)]
-fn r572<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r580<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<ResultSet> = Default::default();
     match p.get::<P<SubqueryExpr>>(b)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -5137,7 +5137,7 @@ fn r572<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateViewSelectOpt: SubSelect`
 #[inline(always)]
-fn r576<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r584<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<Stmt> = Default::default();
     match p.get::<P<SubqueryExpr>>(b)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -5155,7 +5155,7 @@ fn r576<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateViewStmt: create OrReplace ViewAlgorithm ViewDefiner ViewSQLSecurity view ViewName ViewFieldList as CreateViewSelectOpt ViewCheckOption`
 #[inline(always)]
-fn r579<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r587<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // Without WITH CHECK OPTION the text goes up to the next token.
     let (check_option, end) = match p.peek_opt::<ViewCheckOption>(b + 10)? {
         Some(o) => (*o, p.start_offset(b + 10)),
@@ -5183,25 +5183,25 @@ fn r579<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ViewAlgorithm: `
 #[inline(always)]
-fn r582<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r590<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewAlgorithm(ViewAlgorithm::Undefined))
 }
 
 /// `ViewAlgorithm: algorithm eq merge`
 #[inline(always)]
-fn r584<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r592<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewAlgorithm(ViewAlgorithm::Merge))
 }
 
 /// `ViewAlgorithm: algorithm eq temptable`
 #[inline(always)]
-fn r585<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r593<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewAlgorithm(ViewAlgorithm::Temptable))
 }
 
 /// `ViewDefiner: `
 #[inline(always)]
-fn r586<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r594<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentity(P::new(UserIdentity {
         current_user: true,
         ..Default::default()
@@ -5210,37 +5210,37 @@ fn r586<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ViewSQLSecurity: `
 #[inline(always)]
-fn r588<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r596<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewSecurity(ViewSecurity::Definer))
 }
 
 /// `ViewSQLSecurity: sql security invoker`
 #[inline(always)]
-fn r590<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r598<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewSecurity(ViewSecurity::Invoker))
 }
 
 /// `ViewFieldList: '(' ColumnList ')'`
 #[inline(always)]
-fn r593<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r601<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CiStrList(p.get::<Vec<CiStr>>(b + 1)?))
 }
 
 /// `ViewCheckOption: with check option`
 #[inline(always)]
-fn r597<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r605<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewCheckOption(ViewCheckOption::Cascaded))
 }
 
 /// `ViewCheckOption: with local check option`
 #[inline(always)]
-fn r599<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r607<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ViewCheckOption(ViewCheckOption::Local))
 }
 
 /// `CreateMaterializedViewStmt: create materialized view TableName '(' ColumnList ')' MViewTableOptionListOpt MViewRefreshClauseOpt MViewAttributesOpt as CreateViewSelectOpt`
 #[inline(always)]
-fn r600<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r608<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opts = p.get::<P<MviewCreateOptions>>(b + 7)?;
     Ok(Val::Stmt(Stmt::from(P::new(CreateMaterializedViewStmt {
         view_name: p.get::<P<TableName>>(b + 3)?,
@@ -5257,7 +5257,7 @@ fn r600<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateMaterializedViewStmt: create materialized view ifKwd NotSym exists TableName '(' ColumnList ')' MViewTableOptionListOpt MViewRefreshClauseOpt MViewAttributesOpt as CreateViewSelectOpt`
 #[inline(always)]
-fn r601<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r609<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opts = p.get::<P<MviewCreateOptions>>(b + 10)?;
     Ok(Val::Stmt(Stmt::from(P::new(CreateMaterializedViewStmt {
         if_not_exists: true,
@@ -5274,7 +5274,7 @@ fn r601<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewTableOptionListOpt: `
 #[inline(always)]
-fn r602<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r610<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MviewCreateOptions(P::new(
         MviewCreateOptions::default(),
     )))
@@ -5282,7 +5282,7 @@ fn r602<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewTableOptionList: MViewTableOptionList MViewTableOption`
 #[inline(always)]
-fn r605<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r613<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opts = p.get::<P<MviewCreateOptions>>(b)?;
     let mut opt = p.get::<P<MviewCreateOptions>>(b + 1)?;
     if opt.has_comment {
@@ -5322,7 +5322,7 @@ fn r605<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewTableOption: comment EqOpt stringLit`
 #[inline(always)]
-fn r606<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r614<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MviewCreateOptions(P::new(MviewCreateOptions {
         has_comment: true,
         comment: p.ident(b + 2)?,
@@ -5332,7 +5332,7 @@ fn r606<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewTableOption: shardRowIDBits EqOpt LengthNum`
 #[inline(always)]
-fn r607<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r615<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MviewCreateOptions(P::new(MviewCreateOptions {
         has_shard_row_id_bits: true,
         options: vec![TableOption {
@@ -5346,7 +5346,7 @@ fn r607<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewTableOption: preSplitRegions EqOpt LengthNum`
 #[inline(always)]
-fn r608<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r616<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MviewCreateOptions(P::new(MviewCreateOptions {
         has_pre_split_region: true,
         options: vec![TableOption {
@@ -5360,13 +5360,13 @@ fn r608<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewRefreshClauseOpt: `
 #[inline(always)]
-fn r609<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r617<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::MViewRefreshClause))
 }
 
 /// `MViewRefreshClause: refresh fast MViewStartWithOrNextOpt`
 #[inline(always)]
-fn r613<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r621<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(MViewRefreshClause::default());
     if !p.is_nil(b + 2) {
         x = p.get::<P<MViewRefreshClause>>(b + 2)?;
@@ -5377,7 +5377,7 @@ fn r613<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewStartWithOrNext: start with Expression next Expression`
 #[inline(always)]
-fn r616<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MViewRefreshClause(P::new(MViewRefreshClause {
         start_with: Some(p.get::<Expr>(b + 2)?),
         next: Some(p.get::<Expr>(b + 4)?),
@@ -5387,7 +5387,7 @@ fn r616<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MViewStartWithOrNext: next Expression`
 #[inline(always)]
-fn r617<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r625<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MViewRefreshClause(P::new(MViewRefreshClause {
         next: Some(p.get::<Expr>(b + 1)?),
         ..Default::default()
@@ -5396,7 +5396,7 @@ fn r617<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateMaterializedViewLogStmt: create materialized view log IfNotExists on TableName '(' ColumnList ')' MLogCreateOptionListOpt MLogPurgeClauseOpt MLogAccumulationAlertClauseOpt`
 #[inline(always)]
-fn r618<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r626<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opts = p.get::<P<MlogCreateOptions>>(b + 10)?;
     Ok(Val::Stmt(Stmt::from(P::new(
         CreateMaterializedViewLogStmt {
@@ -5413,13 +5413,13 @@ fn r618<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogCreateOptionListOpt: `
 #[inline(always)]
-fn r619<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MlogCreateOptions(P::new(MlogCreateOptions::default())))
 }
 
 /// `MLogCreateOptionList: MLogCreateOptionList MLogCreateOption`
 #[inline(always)]
-fn r622<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r630<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opts = p.get::<P<MlogCreateOptions>>(b)?;
     let mut opt = p.get::<P<MlogCreateOptions>>(b + 1)?;
     if opt.has_shard_row_id_bits {
@@ -5448,7 +5448,7 @@ fn r622<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogCreateOption: shardRowIDBits EqOpt LengthNum`
 #[inline(always)]
-fn r623<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r631<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MlogCreateOptions(P::new(MlogCreateOptions {
         has_shard_row_id_bits: true,
         options: vec![TableOption {
@@ -5462,7 +5462,7 @@ fn r623<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogCreateOption: preSplitRegions EqOpt LengthNum`
 #[inline(always)]
-fn r624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r632<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MlogCreateOptions(P::new(MlogCreateOptions {
         has_pre_split_region: true,
         options: vec![TableOption {
@@ -5476,13 +5476,13 @@ fn r624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogPurgeClauseOpt: `
 #[inline(always)]
-fn r625<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::MLogPurgeClause))
 }
 
 /// `MLogPurgeClause: purge immediate`
 #[inline(always)]
-fn r627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MLogPurgeClause(P::new(MLogPurgeClause {
         immediate: true,
         ..Default::default()
@@ -5491,7 +5491,7 @@ fn r627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogPurgeClause: purge MLogStartWithOpt next Expression`
 #[inline(always)]
-fn r628<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_with: Option<Expr> = Default::default();
     if !p.is_nil(b + 1) {
         start_with = Some(p.get::<Expr>(b + 1)?);
@@ -5505,19 +5505,19 @@ fn r628<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MLogStartWithOpt: start with Expression`
 #[inline(always)]
-fn r630<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r638<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(p.get::<Expr>(b + 2)?))
 }
 
 /// `MLogAccumulationAlertClauseOpt: `
 #[inline(always)]
-fn r631<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r639<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::MLogAccumulationAlertClause))
 }
 
 /// `MLogAccumulationAlertClause: alert rows SignedNum`
 #[inline(always)]
-fn r633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r641<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MLogAccumulationAlertClause(P::new(
         MLogAccumulationAlertClause {
             rows: *p.peek::<i64>(b + 2)?,
@@ -5527,7 +5527,7 @@ fn r633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewStmt: alter materialized view TableName AlterMaterializedViewActionList`
 #[inline(always)]
-fn r634<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r642<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterMaterializedViewStmt {
         view_name: p.get::<P<TableName>>(b + 3)?,
         actions: p.get::<Vec<AlterMaterializedViewAction>>(b + 4)?,
@@ -5537,7 +5537,7 @@ fn r634<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewActionList: AlterMaterializedViewAction`
 #[inline(always)]
-fn r635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r643<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewActionList(vec![
         p.get::<P<AlterMaterializedViewAction>>(b)?.into_inner(),
     ]))
@@ -5545,7 +5545,7 @@ fn r635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewActionList: AlterMaterializedViewActionList ',' AlterMaterializedViewAction`
 #[inline(always)]
-fn r636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r644<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewActionList(pushed(
         p.get::<Vec<AlterMaterializedViewAction>>(b)?,
         p.get::<P<AlterMaterializedViewAction>>(b + 2)?.into_inner(),
@@ -5554,7 +5554,7 @@ fn r636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewAction: comment EqOpt stringLit`
 #[inline(always)]
-fn r637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r645<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewAction(P::new(
         AlterMaterializedViewAction {
             tp: AlterMaterializedViewActionType::Comment,
@@ -5566,7 +5566,7 @@ fn r637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewAction: refresh MViewStartWithOrNextOpt`
 #[inline(always)]
-fn r638<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut refresh = P::new(MViewRefreshClause {
         method: MViewRefreshMethod::Fast,
         ..Default::default()
@@ -5587,7 +5587,7 @@ fn r638<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewAction: attributes EqOpt stringLit`
 #[inline(always)]
-fn r639<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewAction(P::new(
         AlterMaterializedViewAction {
             tp: AlterMaterializedViewActionType::Attributes,
@@ -5599,7 +5599,7 @@ fn r639<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewLogStmt: alter materialized view log on TableName AlterMaterializedViewLogActionList`
 #[inline(always)]
-fn r640<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(
         AlterMaterializedViewLogStmt {
             table: p.get::<P<TableName>>(b + 5)?,
@@ -5611,7 +5611,7 @@ fn r640<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewLogActionList: AlterMaterializedViewLogAction`
 #[inline(always)]
-fn r641<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewLogActionList(vec![
         p.get::<P<AlterMaterializedViewLogAction>>(b)?.into_inner(),
     ]))
@@ -5619,7 +5619,7 @@ fn r641<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewLogActionList: AlterMaterializedViewLogActionList ',' AlterMaterializedViewLogAction`
 #[inline(always)]
-fn r642<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewLogActionList(pushed(
         p.get::<Vec<AlterMaterializedViewLogAction>>(b)?,
         p.get::<P<AlterMaterializedViewLogAction>>(b + 2)?
@@ -5629,7 +5629,7 @@ fn r642<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewLogAction: AlterMLogPurgeClause`
 #[inline(always)]
-fn r643<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewLogAction(P::new(
         AlterMaterializedViewLogAction {
             tp: AlterMaterializedViewLogActionType::Purge,
@@ -5641,7 +5641,7 @@ fn r643<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMaterializedViewLogAction: add ColumnKeywordOpt '(' ColumnList ')'`
 #[inline(always)]
-fn r644<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterMaterializedViewLogAction(P::new(
         AlterMaterializedViewLogAction {
             tp: AlterMaterializedViewLogActionType::AddColumn,
@@ -5653,13 +5653,13 @@ fn r644<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterMLogPurgeClause: purge`
 #[inline(always)]
-fn r646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MLogPurgeClause(P::new(MLogPurgeClause::default())))
 }
 
 /// `DropMaterializedViewStmt: drop materialized view TableName`
 #[inline(always)]
-fn r647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropMaterializedViewStmt {
         view_name: p.get::<P<TableName>>(b + 3)?,
         if_exists: Default::default(),
@@ -5669,7 +5669,7 @@ fn r647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropMaterializedViewStmt: drop materialized view ifKwd exists TableName`
 #[inline(always)]
-fn r648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropMaterializedViewStmt {
         if_exists: true,
         view_name: p.get::<P<TableName>>(b + 5)?,
@@ -5679,7 +5679,7 @@ fn r648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropMaterializedViewLogStmt: drop materialized view log IfExists on TableName`
 #[inline(always)]
-fn r649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropMaterializedViewLogStmt {
         if_exists: *p.peek::<bool>(b + 4)?,
         table: p.get::<P<TableName>>(b + 6)?,
@@ -5689,7 +5689,7 @@ fn r649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PurgeMaterializedViewLogStmt: purge materialized view log on TableName`
 #[inline(always)]
-fn r650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(
         PurgeMaterializedViewLogStmt {
             table: p.get::<P<TableName>>(b + 5)?,
@@ -5700,7 +5700,7 @@ fn r650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CancelMaterializedViewJobStmt: cancel materialized view refresh job Int64Num`
 #[inline(always)]
-fn r651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(
         CancelMaterializedViewJobStmt {
             tp: CancelMaterializedViewJobType::Refresh,
@@ -5712,7 +5712,7 @@ fn r651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CancelMaterializedViewJobStmt: cancel materialized view log purge job Int64Num`
 #[inline(always)]
-fn r652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(
         CancelMaterializedViewJobStmt {
             tp: CancelMaterializedViewJobType::LogPurge,
@@ -5724,7 +5724,7 @@ fn r652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CompareMaterializedViewStmt: compare materialized view TableName AsOfClause CompareMaterializedViewOutputOpt`
 #[inline(always)]
-fn r653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r661<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CompareMaterializedViewStmt {
         view_name: p.get::<P<TableName>>(b + 3)?,
         as_of: p.get::<P<AsOfClause>>(b + 4)?,
@@ -5735,19 +5735,19 @@ fn r653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CompareMaterializedViewOutputOpt: `
 #[inline(always)]
-fn r654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r662<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::TableName))
 }
 
 /// `CompareMaterializedViewOutputOpt: output into tableKwd TableName`
 #[inline(always)]
-fn r655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableName(p.get::<P<TableName>>(b + 3)?))
 }
 
 /// `RefreshMaterializedViewStmt: refresh materialized view TableName RefreshWithAsyncModeOpt complete RefreshCompleteMode RefreshMaterializedViewObserveOpt`
 #[inline(always)]
-fn r656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RefreshMaterializedViewStmt {
         view_name: p.get::<P<TableName>>(b + 3)?,
         with_async_mode: *p.peek::<bool>(b + 4)?,
@@ -5761,7 +5761,7 @@ fn r656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshMaterializedViewStmt: refresh materialized view TableName RefreshWithAsyncModeOpt fast AsOfClauseOpt RefreshMaterializedViewObserveOpt`
 #[inline(always)]
-fn r657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut as_of: Option<P<AsOfClause>> = Default::default();
     if !p.is_nil(b + 6) {
         as_of = Some(p.get::<P<AsOfClause>>(b + 6)?);
@@ -5779,7 +5779,7 @@ fn r657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshMaterializedViewObserveOpt: `
 #[inline(always)]
-fn r658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewObserveType(
         RefreshMaterializedViewObserveType::None,
     ))
@@ -5787,7 +5787,7 @@ fn r658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshMaterializedViewObserveOpt: dry run`
 #[inline(always)]
-fn r659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewObserveType(
         RefreshMaterializedViewObserveType::DryRun,
     ))
@@ -5795,7 +5795,7 @@ fn r659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshMaterializedViewObserveOpt: with profile`
 #[inline(always)]
-fn r660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewObserveType(
         RefreshMaterializedViewObserveType::Profile,
     ))
@@ -5803,7 +5803,7 @@ fn r660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshCompleteMode: in place`
 #[inline(always)]
-fn r663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r671<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewCompleteType(
         RefreshMaterializedViewCompleteType::InPlace,
     ))
@@ -5811,7 +5811,7 @@ fn r663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshCompleteMode: out of place`
 #[inline(always)]
-fn r664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewCompleteType(
         RefreshMaterializedViewCompleteType::OutOfPlace,
     ))
@@ -5819,7 +5819,7 @@ fn r664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshCompleteMode: delta apply`
 #[inline(always)]
-fn r665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshMaterializedViewCompleteType(
         RefreshMaterializedViewCompleteType::DeltaApply,
     ))
@@ -5827,7 +5827,7 @@ fn r665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DoStmt: do ExpressionList`
 #[inline(always)]
-fn r666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DoStmt {
         exprs: p.get::<Vec<Expr>>(b + 1)?,
         ..Default::default()
@@ -5836,7 +5836,7 @@ fn r666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DeleteWithoutUsingStmt: deleteKwd TableOptimizerHintsOpt PriorityOpt QuickOptional IgnoreOptional from TableName PartitionNameListOpt TableAsNameOptDelete IndexHintListOpt WhereClauseOptional OrderByOptional LimitClause ReturningClause`
 #[inline(always)]
-fn r667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tn = p.get::<P<TableName>>(b + 6)?;
     tn.index_hints = p.get::<Vec<IndexHint>>(b + 9)?;
     tn.partition_names = p.get::<Vec<CiStr>>(b + 7)?;
@@ -5888,7 +5888,7 @@ fn r667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DeleteWithoutUsingStmt: deleteKwd TableOptimizerHintsOpt PriorityOpt QuickOptional IgnoreOptional TableAliasRefList from TableRefs WhereClauseOptional`
 #[inline(always)]
-fn r668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(DeleteStmt {
         priority: *p.peek::<PriorityEnum>(b + 2)?,
         quick: *p.peek::<bool>(b + 3)?,
@@ -5920,7 +5920,7 @@ fn r668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DeleteWithUsingStmt: deleteKwd TableOptimizerHintsOpt PriorityOpt QuickOptional IgnoreOptional from TableAliasRefList using TableRefs WhereClauseOptional`
 #[inline(always)]
-fn r669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(DeleteStmt {
         priority: *p.peek::<PriorityEnum>(b + 2)?,
         quick: *p.peek::<bool>(b + 3)?,
@@ -5952,7 +5952,7 @@ fn r669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DeleteFromStmt: WithClause DeleteWithoutUsingStmt`
 #[inline(always)]
-fn r672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut d = p.get::<P<DeleteStmt>>(b + 1)?;
     d.with = Some(p.get::<P<WithClause>>(b)?);
     Ok(Val::Stmt(Stmt::from(d)))
@@ -5960,7 +5960,7 @@ fn r672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropDatabaseStmt: drop DatabaseSym IfExists DBName`
 #[inline(always)]
-fn r675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropDatabaseStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         name: p.ci(b + 3)?,
@@ -5970,7 +5970,7 @@ fn r675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropIndexStmt: drop index IfExists Identifier on TableName IndexLockAndAlgorithmOpt`
 #[inline(always)]
-fn r676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut index_lock_and_algorithm: Option<P<IndexLockAndAlgorithm>> = Default::default();
     if !p.is_nil(b + 6) {
         index_lock_and_algorithm = Some(p.get::<P<IndexLockAndAlgorithm>>(b + 6)?);
@@ -5992,7 +5992,7 @@ fn r676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropIndexStmt: drop hypo index IfExists Identifier on TableName`
 #[inline(always)]
-fn r677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropIndexStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         index_name: p.ident(b + 4)?,
@@ -6005,7 +6005,7 @@ fn r677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropTableStmt: drop OptTemporary TableOrTables IfExists TableNameList RestrictOrCascadeOpt`
 #[inline(always)]
-fn r678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropTableStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         tables: p.get::<Vec<TableName>>(b + 4)?,
@@ -6017,25 +6017,25 @@ fn r678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptTemporary: `
 #[inline(always)]
-fn r679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TemporaryKeyword(TemporaryKeyword::None))
 }
 
 /// `OptTemporary: temporary`
 #[inline(always)]
-fn r680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TemporaryKeyword(TemporaryKeyword::Local))
 }
 
 /// `OptTemporary: global temporary`
 #[inline(always)]
-fn r681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TemporaryKeyword(TemporaryKeyword::Global))
 }
 
 /// `DropViewStmt: drop view TableNameList RestrictOrCascadeOpt`
 #[inline(always)]
-fn r682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropTableStmt {
         tables: p.get::<Vec<TableName>>(b + 2)?,
         is_view: true,
@@ -6045,7 +6045,7 @@ fn r682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropViewStmt: drop view ifKwd exists TableNameList RestrictOrCascadeOpt`
 #[inline(always)]
-fn r683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r691<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropTableStmt {
         if_exists: true,
         tables: p.get::<Vec<TableName>>(b + 4)?,
@@ -6056,7 +6056,7 @@ fn r683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropUserStmt: drop user UsernameList`
 #[inline(always)]
-fn r684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropUserStmt {
         is_drop_role: false,
         if_exists: false,
@@ -6067,7 +6067,7 @@ fn r684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropUserStmt: drop user ifKwd exists UsernameList`
 #[inline(always)]
-fn r685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropUserStmt {
         is_drop_role: false,
         if_exists: true,
@@ -6078,7 +6078,7 @@ fn r685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropRoleStmt: drop role RolenameList`
 #[inline(always)]
-fn r686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tmp = Vec::new();
     let mut role_list = p.get::<Vec<RoleIdentity>>(b + 2)?;
     for mut r in role_list {
@@ -6098,7 +6098,7 @@ fn r686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropRoleStmt: drop role ifKwd exists RolenameList`
 #[inline(always)]
-fn r687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tmp = Vec::new();
     let mut role_list = p.get::<Vec<RoleIdentity>>(b + 4)?;
     for mut r in role_list {
@@ -6118,7 +6118,7 @@ fn r687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropStatsStmt: drop stats TableNameList`
 #[inline(always)]
-fn r688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r696<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropStatsStmt {
         tables: p.get::<Vec<TableName>>(b + 2)?,
         ..Default::default()
@@ -6127,7 +6127,7 @@ fn r688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropStatsStmt: drop stats TableName partition PartitionNameList`
 #[inline(always)]
-fn r689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r697<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let e = errs::ERR_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT.with(&[
         Arg::S(bytes("'DROP STATS ... PARTITION ...'")),
         Arg::S(bytes("")),
@@ -6143,7 +6143,7 @@ fn r689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropStatsStmt: drop stats TableName global`
 #[inline(always)]
-fn r690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r698<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let e = errs::ERR_WARN_DEPRECATED_SYNTAX.with(&[
         Arg::S(bytes("DROP STATS ... GLOBAL")),
         Arg::S(bytes("DROP STATS ...")),
@@ -6159,7 +6159,7 @@ fn r690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TraceStmt: trace TraceableStmt`
 #[inline(always)]
-fn r699<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     traced(p, b + 1, |_| {
         Ok(TraceStmt {
             format: Str::from_static("row"),
@@ -6170,7 +6170,7 @@ fn r699<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TraceStmt: trace format eq stringLit TraceableStmt`
 #[inline(always)]
-fn r700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     traced(p, b + 4, |p| {
         Ok(TraceStmt {
             format: p.ident(b + 3)?,
@@ -6181,7 +6181,7 @@ fn r700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TraceStmt: trace plan TraceableStmt`
 #[inline(always)]
-fn r701<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     traced(p, b + 2, |_| {
         Ok(TraceStmt {
             trace_plan: true,
@@ -6192,7 +6192,7 @@ fn r701<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TraceStmt: trace plan target eq stringLit TraceableStmt`
 #[inline(always)]
-fn r702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     traced(p, b + 5, |p| {
         Ok(TraceStmt {
             trace_plan: true,
@@ -6204,7 +6204,7 @@ fn r702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym explore SelectStmt`
 #[inline(always)]
-fn r706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 2);
     let mut stmt = p.get::<Stmt>(b + 2)?;
     let src = p.src_at(start_offset, p.src.len() as i64)?.trim();
@@ -6221,7 +6221,7 @@ fn r706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym explore stringLit`
 #[inline(always)]
-fn r707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r715<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         sql_digest: p.ident(b + 2)?,
         explore: true,
@@ -6231,7 +6231,7 @@ fn r707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym explore replayer stringLit`
 #[inline(always)]
-fn r708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         replayer_file: p.ident(b + 3)?,
         explore: true,
@@ -6241,7 +6241,7 @@ fn r708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym explore analyze SelectStmt`
 #[inline(always)]
-fn r709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 3);
     let mut stmt = p.get::<Stmt>(b + 3)?;
     let src = p.src_at(start_offset, p.src.len() as i64)?.trim();
@@ -6259,7 +6259,7 @@ fn r709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym explore analyze stringLit`
 #[inline(always)]
-fn r710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r718<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         sql_digest: p.ident(b + 3)?,
         explore: true,
@@ -6270,7 +6270,7 @@ fn r710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym TableName`
 #[inline(always)]
-fn r711<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r719<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: Some(Stmt::from(P::new(ShowStmt {
             tp: ShowStmtType::Columns,
@@ -6283,7 +6283,7 @@ fn r711<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym TableName ColumnName`
 #[inline(always)]
-fn r712<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r720<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: Some(Stmt::from(P::new(ShowStmt {
             tp: ShowStmtType::Columns,
@@ -6297,7 +6297,7 @@ fn r712<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym ExplainableStmt`
 #[inline(always)]
-fn r713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r721<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: p.get_opt::<Stmt>(b + 1)?,
         format: Str::from_static("row"),
@@ -6307,7 +6307,7 @@ fn r713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym stringLit`
 #[inline(always)]
-fn r714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r722<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         plan_digest: p.ident(b + 1)?,
         format: Str::from_static("row"),
@@ -6317,7 +6317,7 @@ fn r714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym forKwd connection NUM`
 #[inline(always)]
-fn r715<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r723<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainForStmt {
         format: Str::from_static("row"),
         connection_id: get_uint64_from_num(p.raw(b + 3)),
@@ -6327,7 +6327,7 @@ fn r715<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym format eq stringLit forKwd connection NUM`
 #[inline(always)]
-fn r716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainForStmt {
         format: p.ident(b + 3)?,
         connection_id: get_uint64_from_num(p.raw(b + 6)),
@@ -6337,7 +6337,7 @@ fn r716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym format eq stringLit ExplainableStmt`
 #[inline(always)]
-fn r717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: p.get_opt::<Stmt>(b + 4)?,
         format: p.ident(b + 3)?,
@@ -6347,7 +6347,7 @@ fn r717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym format eq ExplainFormatType stringLit`
 #[inline(always)]
-fn r720<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r728<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         plan_digest: p.ident(b + 4)?,
         format: p.ident(b + 3)?,
@@ -6357,7 +6357,7 @@ fn r720<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym analyze ExplainableStmt`
 #[inline(always)]
-fn r722<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r730<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: p.get_opt::<Stmt>(b + 2)?,
         format: Str::from_static("row"),
@@ -6368,7 +6368,7 @@ fn r722<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym analyze stringLit`
 #[inline(always)]
-fn r723<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r731<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         plan_digest: p.ident(b + 2)?,
         format: Str::from_static("row"),
@@ -6379,7 +6379,7 @@ fn r723<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym analyze format eq ExplainFormatType ExplainableStmt`
 #[inline(always)]
-fn r724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r732<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         stmt: p.get_opt::<Stmt>(b + 5)?,
         format: p.ident(b + 4)?,
@@ -6390,7 +6390,7 @@ fn r724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExplainStmt: ExplainSym analyze format eq ExplainFormatType stringLit`
 #[inline(always)]
-fn r725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r733<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExplainStmt {
         plan_digest: p.ident(b + 5)?,
         format: p.ident(b + 4)?,
@@ -6401,7 +6401,7 @@ fn r725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SavepointStmt: savepoint Identifier`
 #[inline(always)]
-fn r738<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r746<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SavepointStmt {
         name: p.ident(b + 1)?,
         ..Default::default()
@@ -6410,7 +6410,7 @@ fn r738<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ReleaseSavepointStmt: release savepoint Identifier`
 #[inline(always)]
-fn r739<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r747<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ReleaseSavepointStmt {
         name: p.ident(b + 2)?,
         ..Default::default()
@@ -6419,7 +6419,7 @@ fn r739<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: backup BRIETables to stringLit BRIEOptions`
 #[inline(always)]
-fn r740<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r748<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = p.get::<P<BRIEStmt>>(b + 1)?;
     stmt.kind = BRIEKind::Backup;
     stmt.storage = p.ident(b + 3)?;
@@ -6429,7 +6429,7 @@ fn r740<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: backup logs to stringLit BRIEOptions`
 #[inline(always)]
-fn r741<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r749<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamStart;
     stmt.storage = p.ident(b + 3)?;
@@ -6439,7 +6439,7 @@ fn r741<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: stop backup logs`
 #[inline(always)]
-fn r742<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r750<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamStop;
     Ok(Val::Stmt(Stmt::from(stmt)))
@@ -6447,7 +6447,7 @@ fn r742<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: pause backup logs BRIEOptions`
 #[inline(always)]
-fn r743<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r751<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamPause;
     stmt.options = p.get::<Vec<BRIEOption>>(b + 3)?;
@@ -6456,7 +6456,7 @@ fn r743<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: resume backup logs`
 #[inline(always)]
-fn r744<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r752<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamResume;
     Ok(Val::Stmt(Stmt::from(stmt)))
@@ -6464,7 +6464,7 @@ fn r744<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: purge backup logs from stringLit BRIEOptions`
 #[inline(always)]
-fn r745<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r753<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamPurge;
     stmt.storage = p.ident(b + 4)?;
@@ -6474,7 +6474,7 @@ fn r745<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: show backup logs status`
 #[inline(always)]
-fn r746<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r754<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamStatus;
     Ok(Val::Stmt(Stmt::from(stmt)))
@@ -6482,7 +6482,7 @@ fn r746<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: show backup logs metadata from stringLit`
 #[inline(always)]
-fn r747<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r755<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::StreamMetaData;
     stmt.storage = p.ident(b + 5)?;
@@ -6491,7 +6491,7 @@ fn r747<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: show br job Int64Num`
 #[inline(always)]
-fn r748<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r756<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::ShowJob;
     stmt.job_id = *p.peek::<i64>(b + 3)?;
@@ -6500,7 +6500,7 @@ fn r748<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: show br job query Int64Num`
 #[inline(always)]
-fn r749<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r757<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::ShowQuery;
     stmt.job_id = *p.peek::<i64>(b + 4)?;
@@ -6509,7 +6509,7 @@ fn r749<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: cancel br job Int64Num`
 #[inline(always)]
-fn r750<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r758<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::CancelJob;
     stmt.job_id = *p.peek::<i64>(b + 3)?;
@@ -6518,7 +6518,7 @@ fn r750<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: show backup metadata from stringLit`
 #[inline(always)]
-fn r751<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r759<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::ShowBackupMeta;
     stmt.storage = p.ident(b + 4)?;
@@ -6527,7 +6527,7 @@ fn r751<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: restore BRIETables from stringLit BRIEOptions`
 #[inline(always)]
-fn r752<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r760<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = p.get::<P<BRIEStmt>>(b + 1)?;
     stmt.kind = BRIEKind::Restore;
     stmt.storage = p.ident(b + 3)?;
@@ -6537,7 +6537,7 @@ fn r752<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEStmt: restore point from stringLit BRIEOptions`
 #[inline(always)]
-fn r753<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r761<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(BRIEStmt::default());
     stmt.kind = BRIEKind::RestorePIT;
     stmt.storage = p.ident(b + 3)?;
@@ -6547,13 +6547,13 @@ fn r753<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIETables: DatabaseSym '*'`
 #[inline(always)]
-fn r754<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r762<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEStmt(P::new(BRIEStmt::default())))
 }
 
 /// `BRIETables: DatabaseSym DBNameList`
 #[inline(always)]
-fn r755<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r763<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEStmt(P::new(BRIEStmt {
         schemas: p.get::<Vec<Str>>(b + 1)?,
         ..Default::default()
@@ -6562,7 +6562,7 @@ fn r755<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIETables: tableKwd TableNameList`
 #[inline(always)]
-fn r756<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r764<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEStmt(P::new(BRIEStmt {
         tables: p.get::<Vec<TableName>>(b + 1)?,
         ..Default::default()
@@ -6571,25 +6571,25 @@ fn r756<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DBNameList: DBName`
 #[inline(always)]
-fn r757<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r765<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StrList(vec![p.ident(b)?]))
 }
 
 /// `DBNameList: DBNameList ',' DBName`
 #[inline(always)]
-fn r758<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r766<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StrList(pushed(p.get::<Vec<Str>>(b)?, p.ident(b + 2)?)))
 }
 
 /// `BRIEOptions: `
 #[inline(always)]
-fn r759<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r767<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionList(Vec::new()))
 }
 
 /// `BRIEOptions: BRIEOptions BRIEOption`
 #[inline(always)]
-fn r760<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r768<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionList(pushed(
         p.get::<Vec<BRIEOption>>(b)?,
         p.get::<P<BRIEOption>>(b + 1)?.into_inner(),
@@ -6598,157 +6598,157 @@ fn r760<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEIntegerOptionName: concurrency`
 #[inline(always)]
-fn r761<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r769<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Concurrency))
 }
 
 /// `BRIEIntegerOptionName: resume`
 #[inline(always)]
-fn r762<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r770<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Resume))
 }
 
 /// `BRIEIntegerOptionName: checksumConcurrency`
 #[inline(always)]
-fn r763<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r771<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::ChecksumConcurrency))
 }
 
 /// `BRIEIntegerOptionName: compressionLevel`
 #[inline(always)]
-fn r764<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r772<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CompressionLevel))
 }
 
 /// `BRIEBooleanOptionName: sendCredentialsToTiKV`
 #[inline(always)]
-fn r765<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r773<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::SendCreds))
 }
 
 /// `BRIEBooleanOptionName: online`
 #[inline(always)]
-fn r766<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r774<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Online))
 }
 
 /// `BRIEBooleanOptionName: checkpoint`
 #[inline(always)]
-fn r767<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r775<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Checkpoint))
 }
 
 /// `BRIEBooleanOptionName: skipSchemaFiles`
 #[inline(always)]
-fn r768<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r776<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::SkipSchemaFiles))
 }
 
 /// `BRIEBooleanOptionName: strictFormat`
 #[inline(always)]
-fn r769<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r777<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::StrictFormat))
 }
 
 /// `BRIEBooleanOptionName: csvNotNull`
 #[inline(always)]
-fn r770<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r778<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVNotNull))
 }
 
 /// `BRIEBooleanOptionName: csvBackslashEscape`
 #[inline(always)]
-fn r771<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r779<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVBackslashEscape))
 }
 
 /// `BRIEBooleanOptionName: csvTrimLastSeparators`
 #[inline(always)]
-fn r772<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r780<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVTrimLastSeparators))
 }
 
 /// `BRIEBooleanOptionName: waitTiflashReady`
 #[inline(always)]
-fn r773<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r781<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::WaitTiflashReady))
 }
 
 /// `BRIEBooleanOptionName: withSysTable`
 #[inline(always)]
-fn r774<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r782<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::WithSysTable))
 }
 
 /// `BRIEBooleanOptionName: ignoreStats`
 #[inline(always)]
-fn r775<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r783<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::IgnoreStats))
 }
 
 /// `BRIEBooleanOptionName: loadStats`
 #[inline(always)]
-fn r776<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r784<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::LoadStats))
 }
 
 /// `BRIEStringOptionName: tikvImporter`
 #[inline(always)]
-fn r777<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r785<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::TiKVImporter))
 }
 
 /// `BRIEStringOptionName: csvSeparator`
 #[inline(always)]
-fn r778<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r786<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVSeparator))
 }
 
 /// `BRIEStringOptionName: csvDelimiter`
 #[inline(always)]
-fn r779<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r787<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVDelimiter))
 }
 
 /// `BRIEStringOptionName: csvNull`
 #[inline(always)]
-fn r780<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::CSVNull))
 }
 
 /// `BRIEStringOptionName: compressionType`
 #[inline(always)]
-fn r781<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Compression))
 }
 
 /// `BRIEStringOptionName: encryptionMethod`
 #[inline(always)]
-fn r782<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r790<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::EncryptionMethod))
 }
 
 /// `BRIEStringOptionName: encryptionKeyFile`
 #[inline(always)]
-fn r783<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r791<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::EncryptionKeyFile))
 }
 
 /// `BRIEKeywordOptionName: backend`
 #[inline(always)]
-fn r784<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r792<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::Backend))
 }
 
 /// `BRIEKeywordOptionName: onDuplicate`
 #[inline(always)]
-fn r785<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionType(BRIEOptionType::OnDuplicate))
 }
 
 /// `BRIEOption: BRIEIntegerOptionName EqOpt LengthNum`
 #[inline(always)]
-fn r787<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: *p.peek::<BRIEOptionType>(b)?,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -6758,7 +6758,7 @@ fn r787<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: BRIEBooleanOptionName EqOpt Boolean`
 #[inline(always)]
-fn r788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = 0;
     if *p.peek::<bool>(b + 2)? {
         value = 1;
@@ -6772,7 +6772,7 @@ fn r788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: BRIEStringOptionName EqOpt stringLit`
 #[inline(always)]
-fn r789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: *p.peek::<BRIEOptionType>(b)?,
         str_value: p.ident(b + 2)?,
@@ -6782,7 +6782,7 @@ fn r789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: BRIEKeywordOptionName EqOpt StringNameOrBRIEOptionKeyword`
 #[inline(always)]
-fn r790<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: *p.peek::<BRIEOptionType>(b)?,
         str_value: to_lower(p.ident_ref(b + 2)?),
@@ -6792,7 +6792,7 @@ fn r790<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: snapshot EqOpt LengthNum TimestampUnit ago`
 #[inline(always)]
-fn r791<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut unit = match p.peek::<TimeUnitType>(b + 3)?.duration() {
         Ok(v) => v,
         Err(err) => {
@@ -6810,7 +6810,7 @@ fn r791<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: snapshot EqOpt stringLit`
 #[inline(always)]
-fn r792<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::BackupTS,
         str_value: p.ident(b + 2)?,
@@ -6820,7 +6820,7 @@ fn r792<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: snapshot EqOpt LengthNum`
 #[inline(always)]
-fn r793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::BackupTSO,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -6830,7 +6830,7 @@ fn r793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: lastBackup EqOpt stringLit`
 #[inline(always)]
-fn r794<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::LastBackupTS,
         str_value: p.ident(b + 2)?,
@@ -6840,7 +6840,7 @@ fn r794<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: lastBackup EqOpt LengthNum`
 #[inline(always)]
-fn r795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::LastBackupTSO,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -6850,7 +6850,7 @@ fn r795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: rateLimit EqOpt LengthNum mb '/' second`
 #[inline(always)]
-fn r796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r804<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::RateLimit,
         uint_value: (*p.peek::<u64>(b + 2)? * 1048576),
@@ -6860,7 +6860,7 @@ fn r796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: csvHeader EqOpt FieldsOrColumns`
 #[inline(always)]
-fn r797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r805<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::CSVHeader,
         uint_value: 18446744073709551615,
@@ -6870,7 +6870,7 @@ fn r797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: csvHeader EqOpt LengthNum`
 #[inline(always)]
-fn r798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r806<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::CSVHeader,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -6880,7 +6880,7 @@ fn r798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: checksum EqOpt Boolean`
 #[inline(always)]
-fn r799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = 0;
     if *p.peek::<bool>(b + 2)? {
         value = 1;
@@ -6894,7 +6894,7 @@ fn r799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: checksum EqOpt OptionLevel`
 #[inline(always)]
-fn r800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r808<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::Checksum,
         uint_value: ((*p.peek::<BRIEOptionLevel>(b + 2)?) as u64),
@@ -6904,7 +6904,7 @@ fn r800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: analyze EqOpt Boolean`
 #[inline(always)]
-fn r801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = 0;
     if *p.peek::<bool>(b + 2)? {
         value = 1;
@@ -6918,7 +6918,7 @@ fn r801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: analyze EqOpt OptionLevel`
 #[inline(always)]
-fn r802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r810<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::Analyze,
         uint_value: ((*p.peek::<BRIEOptionLevel>(b + 2)?) as u64),
@@ -6928,7 +6928,7 @@ fn r802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: fullBackupStorage EqOpt stringLit`
 #[inline(always)]
-fn r803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::FullBackupStorage,
         str_value: p.ident(b + 2)?,
@@ -6938,7 +6938,7 @@ fn r803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: restoredTS EqOpt stringLit`
 #[inline(always)]
-fn r804<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r812<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::RestoredTS,
         str_value: p.ident(b + 2)?,
@@ -6948,7 +6948,7 @@ fn r804<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: startTS EqOpt stringLit`
 #[inline(always)]
-fn r805<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r813<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::StartTS,
         str_value: p.ident(b + 2)?,
@@ -6958,7 +6958,7 @@ fn r805<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: untilTS EqOpt stringLit`
 #[inline(always)]
-fn r806<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::UntilTS,
         str_value: p.ident(b + 2)?,
@@ -6968,7 +6968,7 @@ fn r806<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BRIEOption: gcTTL EqOpt stringLit`
 #[inline(always)]
-fn r807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r815<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOption(P::new(BRIEOption {
         tp: BRIEOptionType::GCTTL,
         str_value: p.ident(b + 2)?,
@@ -6978,13 +6978,13 @@ fn r807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LengthNum: NUM`
 #[inline(always)]
-fn r808<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r816<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(get_uint64_from_num(p.raw(b))))
 }
 
 /// `Int64Num: NUM`
 #[inline(always)]
-fn r809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r817<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let (mut v, mut range_err_msg) = get_int64_from_num(p.raw(b));
     if range_err_msg.len() != 0 {
         let e = p.errorf("%s", &[Arg::S(bytes(&range_err_msg))]);
@@ -6996,7 +6996,7 @@ fn r809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Boolean: NUM`
 #[inline(always)]
-fn r811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r819<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let (mut v, mut range_err_msg) = get_int64_from_num(p.raw(b));
     if range_err_msg.len() != 0 {
         let e = p.errorf("%s", &[Arg::S(bytes(&range_err_msg))]);
@@ -7008,25 +7008,25 @@ fn r811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptionLevel: off`
 #[inline(always)]
-fn r814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r822<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionLevel(BRIEOptionLevel::Off))
 }
 
 /// `OptionLevel: optional`
 #[inline(always)]
-fn r815<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionLevel(BRIEOptionLevel::Optional))
 }
 
 /// `OptionLevel: required`
 #[inline(always)]
-fn r816<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BRIEOptionLevel(BRIEOptionLevel::Required))
 }
 
 /// `CancelImportStmt: cancel importKwd job Int64Num`
 #[inline(always)]
-fn r817<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r825<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ImportIntoActionStmt {
         tp: ImportIntoActionTp::ImportIntoCancel,
         job_id: *p.peek::<i64>(b + 3)?,
@@ -7036,7 +7036,7 @@ fn r817<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: singleAtIdentifier assignmentEq Expression`
 #[inline(always)]
-fn r818<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r826<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = p.ident(b)?;
     v = trim_prefix(&v, "@");
     Ok(Val::Expr(Expr::from(P::new(VariableExpr {
@@ -7050,7 +7050,7 @@ fn r818<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: Expression logOr Expression`
 #[inline(always)]
-fn r819<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r827<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::LogicOr,
         l: p.get::<Expr>(b)?,
@@ -7061,7 +7061,7 @@ fn r819<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: Expression xor Expression`
 #[inline(always)]
-fn r820<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::LogicXor,
         l: p.get::<Expr>(b)?,
@@ -7072,7 +7072,7 @@ fn r820<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: Expression logAnd Expression`
 #[inline(always)]
-fn r821<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r829<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::LogicAnd,
         l: p.get::<Expr>(b)?,
@@ -7083,7 +7083,7 @@ fn r821<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: not Expression`
 #[inline(always)]
-fn r822<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r830<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     match p.get::<Expr>(b + 1)? {
         Expr::ExistsSubquery(mut e) => {
             e.not = !e.not;
@@ -7097,20 +7097,9 @@ fn r822<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     }
 }
 
-/// `Expression: match '(' ColumnNameList ')' against '(' BitExpr FulltextSearchModifierOpt ')'`
-#[inline(always)]
-fn r823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
-    Ok(Val::Expr(Expr::from(P::new(MatchAgainst {
-        column_names: p.get::<Vec<ColumnName>>(b + 2)?,
-        against: p.get::<Expr>(b + 6)?,
-        modifier: FulltextSearchModifier((*p.peek::<i64>(b + 7)?) as u64),
-        pos: 0,
-    }))))
-}
-
 /// `Expression: BoolPri IsOrNotOp trueKwd`
 #[inline(always)]
-fn r824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r831<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(IsTruthExpr {
         expr: p.get::<Expr>(b)?,
         not: !*p.peek::<bool>(b + 1)?,
@@ -7121,7 +7110,7 @@ fn r824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: BoolPri IsOrNotOp falseKwd`
 #[inline(always)]
-fn r825<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r832<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(IsTruthExpr {
         expr: p.get::<Expr>(b)?,
         not: !*p.peek::<bool>(b + 1)?,
@@ -7132,7 +7121,7 @@ fn r825<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Expression: BoolPri IsOrNotOp unknown`
 #[inline(always)]
-fn r826<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r833<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(IsNullExpr {
         expr: p.get::<Expr>(b)?,
         not: !*p.peek::<bool>(b + 1)?,
@@ -7142,37 +7131,37 @@ fn r826<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DefaultOrExpression: defaultKwd`
 #[inline(always)]
-fn r828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(DefaultExpr::default()))))
 }
 
 /// `MaxValueOrExpression: maxValue`
 #[inline(always)]
-fn r830<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(MaxValueExpr::default()))))
 }
 
 /// `FulltextSearchModifierOpt: in natural language mode with query expansion`
 #[inline(always)]
-fn r834<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r841<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(16))
 }
 
 /// `FulltextSearchModifierOpt: in booleanType mode`
 #[inline(always)]
-fn r835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(1))
 }
 
 /// `ExpressionList: Expression`
 #[inline(always)]
-fn r841<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r848<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ExprList(vec![p.get::<Expr>(b)?]))
 }
 
 /// `ExpressionList: ExpressionList ',' Expression`
 #[inline(always)]
-fn r842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r849<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ExprList(pushed(
         p.get::<Vec<Expr>>(b)?,
         p.get::<Expr>(b + 2)?,
@@ -7181,13 +7170,13 @@ fn r842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExpressionListOpt: `
 #[inline(always)]
-fn r847<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ExprList(Vec::new()))
 }
 
 /// `FuncDatetimePrecList: intLit`
 #[inline(always)]
-fn r851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r858<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = p.take(b);
         p.value_expr(v)?
@@ -7197,7 +7186,7 @@ fn r851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BoolPri: BoolPri CompareOp PredicateExpr`
 #[inline(always)]
-fn r853<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: *p.peek::<Op>(b + 1)?,
         l: p.get::<Expr>(b)?,
@@ -7208,7 +7197,7 @@ fn r853<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BoolPri: BoolPri CompareOp AnyOrAll SubSelect`
 #[inline(always)]
-fn r854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r861<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sq = p.get::<P<SubqueryExpr>>(b + 3)?;
     sq.multi_rows = true;
     Ok(Val::Expr(Expr::from(P::new(CompareSubqueryExpr {
@@ -7222,7 +7211,7 @@ fn r854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BoolPri: BoolPri CompareOp singleAtIdentifier assignmentEq PredicateExpr`
 #[inline(always)]
-fn r855<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r862<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = p.ident(b + 2)?;
     v = trim_prefix(&v, "@");
     let mut variable = P::new(VariableExpr {
@@ -7242,49 +7231,49 @@ fn r855<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CompareOp: ge`
 #[inline(always)]
-fn r857<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r864<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::GE))
 }
 
 /// `CompareOp: '>'`
 #[inline(always)]
-fn r858<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r865<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::GT))
 }
 
 /// `CompareOp: le`
 #[inline(always)]
-fn r859<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r866<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::LE))
 }
 
 /// `CompareOp: '<'`
 #[inline(always)]
-fn r860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r867<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::LT))
 }
 
 /// `CompareOp: neq`
 #[inline(always)]
-fn r861<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r868<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::NE))
 }
 
 /// `CompareOp: eq`
 #[inline(always)]
-fn r863<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::EQ))
 }
 
 /// `CompareOp: nulleq`
 #[inline(always)]
-fn r864<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Op(Op::NullEQ))
 }
 
 /// `PredicateExpr: BitExpr InOrNotOp '(' ExpressionList ')'`
 #[inline(always)]
-fn r880<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r887<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(PatternInExpr {
         expr: p.get::<Expr>(b)?,
         not: !*p.peek::<bool>(b + 1)?,
@@ -7296,7 +7285,7 @@ fn r880<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PredicateExpr: BitExpr InOrNotOp SubSelect`
 #[inline(always)]
-fn r881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r888<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sq = p.get::<P<SubqueryExpr>>(b + 2)?;
     sq.multi_rows = true;
     Ok(Val::Expr(Expr::from(P::new(PatternInExpr {
@@ -7310,7 +7299,7 @@ fn r881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PredicateExpr: BitExpr BetweenOrNotOp BitExpr and PredicateExpr`
 #[inline(always)]
-fn r882<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r889<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BetweenExpr {
         expr: p.get::<Expr>(b)?,
         left: p.get::<Expr>(b + 2)?,
@@ -7320,9 +7309,29 @@ fn r882<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     }))))
 }
 
+/// `PredicateExpr: BitExpr sounds like BitExpr`
+#[inline(always)]
+fn r890<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    let mut soundex = CiStr::from_static("SOUNDEX");
+    Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
+        op: Op::EQ,
+        l: Expr::from(P::new(FuncCallExpr {
+            fn_name: soundex.clone(),
+            args: vec![p.get::<Expr>(b)?],
+            ..Default::default()
+        })),
+        r: Expr::from(P::new(FuncCallExpr {
+            fn_name: soundex,
+            args: vec![p.get::<Expr>(b + 3)?],
+            ..Default::default()
+        })),
+        pos: 0,
+    }))))
+}
+
 /// `PredicateExpr: BitExpr LikeOrNotOp SimpleExpr LikeOrIlikeEscapeOpt`
 #[inline(always)]
-fn r883<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut escape_spec = p.get::<P<LikeEscapeSpec>>(b + 3)?;
     let mut escape = escape_spec.escape.clone();
     let mut explicit = escape_spec.explicit;
@@ -7348,7 +7357,7 @@ fn r883<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PredicateExpr: BitExpr IlikeOrNotOp SimpleExpr LikeOrIlikeEscapeOpt`
 #[inline(always)]
-fn r884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut escape_spec = p.get::<P<LikeEscapeSpec>>(b + 3)?;
     let mut escape = escape_spec.escape.clone();
     let mut explicit = escape_spec.explicit;
@@ -7374,7 +7383,7 @@ fn r884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PredicateExpr: BitExpr RegexpOrNotOp SimpleExpr`
 #[inline(always)]
-fn r885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(PatternRegexpExpr {
         expr: p.get::<Expr>(b)?,
         pattern: p.get::<Expr>(b + 2)?,
@@ -7385,7 +7394,7 @@ fn r885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PredicateExpr: BitExpr memberof '(' SimpleExpr ')'`
 #[inline(always)]
-fn r886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r894<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("json_memberof"),
         args: vec![p.get::<Expr>(b)?, p.get::<Expr>(b + 3)?],
@@ -7393,9 +7402,21 @@ fn r886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     }))))
 }
 
+/// `LikeOrIlikeEscapeOpt: escape hexLit`
+#[inline(always)]
+fn r898<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    escape_of(p, b + 1)
+}
+
+/// `LikeOrIlikeEscapeOpt: escape bitLit`
+#[inline(always)]
+fn r899<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    escape_of(p, b + 1)
+}
+
 /// `LikeOrIlikeEscapeOpt: `
 #[inline(always)]
-fn r890<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LikeEscapeSpec(P::new(LikeEscapeSpec {
         escape: Str::from_static("\\"),
         explicit: false,
@@ -7404,7 +7425,7 @@ fn r890<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LikeOrIlikeEscapeOpt: escape stringLit`
 #[inline(always)]
-fn r891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LikeEscapeSpec(P::new(LikeEscapeSpec {
         escape: p.ident(b + 1)?,
         explicit: true,
@@ -7413,7 +7434,7 @@ fn r891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Field: '*'`
 #[inline(always)]
-fn r892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectField(P::new(SelectField {
         wild_card: Some(P::new(WildCardField::default())),
         ..Default::default()
@@ -7422,7 +7443,7 @@ fn r892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Field: Identifier '.' '*'`
 #[inline(always)]
-fn r893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut wild_card = P::new(WildCardField {
         table: p.ci(b)?,
         ..Default::default()
@@ -7435,7 +7456,7 @@ fn r893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Field: Identifier '.' Identifier '.' '*'`
 #[inline(always)]
-fn r894<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut wild_card = P::new(WildCardField {
         schema: p.ci(b)?,
         table: p.ci(b + 2)?,
@@ -7448,7 +7469,7 @@ fn r894<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Field: Expression FieldAsNameOpt`
 #[inline(always)]
-fn r895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r905<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = p.get::<Expr>(b)?;
     let mut as_name = p.ident(b + 1)?;
     Ok(Val::SelectField(P::new(SelectField {
@@ -7460,14 +7481,14 @@ fn r895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldList: Field`
 #[inline(always)]
-fn r902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r912<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let field = select_field(p, b)?;
     Ok(Val::SelectFieldList(vec![field]))
 }
 
 /// `FieldList: FieldList ',' Field`
 #[inline(always)]
-fn r903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r913<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let field = select_field(p, b + 2)?;
     p.peek_mut::<Vec<SelectField>>(b)?.push(field);
     Ok(p.take(b))
@@ -7475,7 +7496,7 @@ fn r903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GroupByClause: group by ByList WithRollupClause`
 #[inline(always)]
-fn r906<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GroupByClause(P::new(GroupByClause {
         items: p.get::<Vec<ByItem>>(b + 2)?,
         rollup: *p.peek::<bool>(b + 3)?,
@@ -7484,7 +7505,7 @@ fn r906<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `HavingClause: having Expression`
 #[inline(always)]
-fn r908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::HavingClause(P::new(HavingClause {
         expr: p.get::<Expr>(b + 1)?,
     })))
@@ -7492,7 +7513,7 @@ fn r908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AsOfClause: asof timestampType Expression`
 #[inline(always)]
-fn r911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AsOfClause(P::new(AsOfClause {
         ts_expr: p.get::<Expr>(b + 2)?,
     })))
@@ -7500,7 +7521,7 @@ fn r911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexName: `
 #[inline(always)]
-fn r918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::NullString(P::new(NullString {
         string: Str::new(),
         empty: false,
@@ -7509,7 +7530,7 @@ fn r918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexName: Identifier`
 #[inline(always)]
-fn r919<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::NullString(P::new(NullString {
         string: Str::new_from(p.ident_ref(b)?),
         empty: p.ident_ref(b)?.len() == 0,
@@ -7518,7 +7539,7 @@ fn r919<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOptionList: IndexOptionList IndexOption`
 #[inline(always)]
-fn r921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if p.is_nil(b) {
         yy = p.take(b + 1);
@@ -7560,7 +7581,7 @@ fn r921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: keyBlockSize EqOpt LengthNum`
 #[inline(always)]
-fn r922<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         key_block_size: *p.peek::<u64>(b + 2)?,
         ..Default::default()
@@ -7569,7 +7590,7 @@ fn r922<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: addColumnarReplicaOnDemand`
 #[inline(always)]
-fn r923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         add_columnar_replica_on_demand: 1,
         ..Default::default()
@@ -7578,7 +7599,7 @@ fn r923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: IndexType`
 #[inline(always)]
-fn r924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         tp: *p.peek::<IndexType>(b)?,
         ..Default::default()
@@ -7587,7 +7608,7 @@ fn r924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: with parser FullTextParserSpec`
 #[inline(always)]
-fn r925<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         full_text_parser: Some(p.get::<P<FullTextParserSpec>>(b + 2)?),
         ..Default::default()
@@ -7596,7 +7617,7 @@ fn r925<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: comment stringLit`
 #[inline(always)]
-fn r926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         comment: p.ident(b + 1)?,
         ..Default::default()
@@ -7605,7 +7626,7 @@ fn r926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: IndexInvisible`
 #[inline(always)]
-fn r927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         visibility: *p.peek::<IndexVisibility>(b)?,
         ..Default::default()
@@ -7614,7 +7635,7 @@ fn r927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: WithClustered`
 #[inline(always)]
-fn r928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         primary_key_tp: *p.peek::<PrimaryKeyType>(b)?,
         ..Default::default()
@@ -7623,7 +7644,7 @@ fn r928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: global`
 #[inline(always)]
-fn r929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         global: true,
         ..Default::default()
@@ -7632,7 +7653,7 @@ fn r929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: local`
 #[inline(always)]
-fn r930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         global: false,
         ..Default::default()
@@ -7641,7 +7662,7 @@ fn r930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: preSplitRegions EqOpt '(' SplitOption ')'`
 #[inline(always)]
-fn r931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         split_opt: Some(p.get::<P<SplitOption>>(b + 3)?),
         ..Default::default()
@@ -7650,7 +7671,7 @@ fn r931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: preSplitRegions EqOpt Int64Num`
 #[inline(always)]
-fn r932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         split_opt: Some(P::new(SplitOption {
             num: *p.peek::<i64>(b + 2)?,
@@ -7662,7 +7683,7 @@ fn r932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: preSplitRegions EqOpt auto`
 #[inline(always)]
-fn r933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         auto_pre_split: true,
         ..Default::default()
@@ -7671,7 +7692,7 @@ fn r933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: secondaryEngineAttribute EqOpt stringLit`
 #[inline(always)]
-fn r934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r944<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         secondary_engine_attr: p.ident(b + 2)?,
         ..Default::default()
@@ -7680,7 +7701,7 @@ fn r934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexOption: where Expression`
 #[inline(always)]
-fn r935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexOption(P::new(IndexOption {
         condition: Some(p.get::<Expr>(b + 1)?),
         ..Default::default()
@@ -7689,7 +7710,7 @@ fn r935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserSpec: Identifier FullTextParserParamListOpt`
 #[inline(always)]
-fn r936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r946<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut parser_name = p.ident(b)?;
     let mut spec = p.get::<P<FullTextParserSpec>>(b + 1)?;
     spec.parser_type = full_text_parser_type(&parser_name);
@@ -7710,7 +7731,7 @@ fn r936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParamListOpt: `
 #[inline(always)]
-fn r937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r947<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FullTextParserSpec(P::new(
         FullTextParserSpec::default(),
     )))
@@ -7718,7 +7739,7 @@ fn r937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParamList: FullTextParserParamList ',' FullTextParserParam`
 #[inline(always)]
-fn r940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r950<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut params = p.get::<P<FullTextParserSpec>>(b)?;
     let more = p.get::<P<FullTextParserSpec>>(b + 2)?;
     let twice = merge_full_text_parser_params(&mut params, more.into_inner());
@@ -7734,7 +7755,7 @@ fn r940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParam: minGram EqOpt LengthNum`
 #[inline(always)]
-fn r941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r951<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = *p.peek::<u64>(b + 2)?;
     Ok(Val::FullTextParserSpec(P::new(FullTextParserSpec {
         ngram: Some(P::new(FullTextNgramParserParams {
@@ -7747,7 +7768,7 @@ fn r941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParam: maxGram EqOpt LengthNum`
 #[inline(always)]
-fn r942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r952<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = *p.peek::<u64>(b + 2)?;
     Ok(Val::FullTextParserSpec(P::new(FullTextParserSpec {
         ngram: Some(P::new(FullTextNgramParserParams {
@@ -7760,7 +7781,7 @@ fn r942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParam: granularity EqOpt stringLit`
 #[inline(always)]
-fn r943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r953<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = p.ident(b + 2)?;
     Ok(Val::FullTextParserSpec(P::new(FullTextParserSpec {
         ngram: Some(P::new(FullTextNgramParserParams {
@@ -7773,7 +7794,7 @@ fn r943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParam: lowerCase EqOpt Boolean`
 #[inline(always)]
-fn r944<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r954<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = *p.peek::<bool>(b + 2)?;
     Ok(Val::FullTextParserSpec(P::new(FullTextParserSpec {
         ngram: Some(P::new(FullTextNgramParserParams {
@@ -7786,7 +7807,7 @@ fn r944<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FullTextParserParam: delimiter EqOpt stringLit`
 #[inline(always)]
-fn r945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut value = p.ident(b + 2)?;
     Ok(Val::FullTextParserSpec(P::new(FullTextParserSpec {
         path_hierarchy: Some(P::new(FullTextPathHierarchyParserParams {
@@ -7798,19 +7819,19 @@ fn r945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexNameAndTypeOpt: IndexName`
 #[inline(always)]
-fn r946<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![p.take(b), Val::None]))
 }
 
 /// `IndexNameAndTypeOpt: IndexName using IndexTypeName`
 #[inline(always)]
-fn r947<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![p.take(b), p.take(b + 2)]))
 }
 
 /// `IndexNameAndTypeOpt: Identifier tp IndexTypeName`
 #[inline(always)]
-fn r948<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Any(vec![
         Val::NullString(P::new(NullString {
             string: Str::new_from(p.ident_ref(b)?),
@@ -7822,55 +7843,55 @@ fn r948<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexTypeName: btree`
 #[inline(always)]
-fn r953<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r963<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::Btree))
 }
 
 /// `IndexTypeName: hash`
 #[inline(always)]
-fn r954<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r964<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::Hash))
 }
 
 /// `IndexTypeName: rtree`
 #[inline(always)]
-fn r955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r965<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::Rtree))
 }
 
 /// `IndexTypeName: hypo`
 #[inline(always)]
-fn r956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r966<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::Hypo))
 }
 
 /// `IndexTypeName: hnsw`
 #[inline(always)]
-fn r957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r967<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::HNSW))
 }
 
 /// `IndexTypeName: inverted`
 #[inline(always)]
-fn r958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r968<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexType(IndexType::Inverted))
 }
 
 /// `IndexInvisible: visible`
 #[inline(always)]
-fn r959<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r969<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexVisibility(IndexVisibility::Visible))
 }
 
 /// `IndexInvisible: invisible`
 #[inline(always)]
-fn r960<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r970<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexVisibility(IndexVisibility::Invisible))
 }
 
 /// `CallStmt: call ProcedureCall`
 #[inline(always)]
-fn r1582<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1594<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CallStmt {
         procedure: p.get::<P<FuncCallExpr>>(b + 1)?,
         text: Text::default(),
@@ -7879,7 +7900,7 @@ fn r1582<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureCall: ProcedureIdentifier`
 #[inline(always)]
-fn r1583<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1595<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         tp: FuncCallExprType::Generic,
         fn_name: p.ci(b)?,
@@ -7890,7 +7911,7 @@ fn r1583<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureCall: Identifier '.' Identifier`
 #[inline(always)]
-fn r1584<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1596<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         tp: FuncCallExprType::Generic,
         schema: p.ci(b)?,
@@ -7902,7 +7923,7 @@ fn r1584<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureCall: ProcedureIdentifier '(' ExpressionListOpt ')'`
 #[inline(always)]
-fn r1585<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1597<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         tp: FuncCallExprType::Generic,
         fn_name: p.ci(b)?,
@@ -7913,7 +7934,7 @@ fn r1585<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureCall: Identifier '.' Identifier '(' ExpressionListOpt ')'`
 #[inline(always)]
-fn r1586<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1598<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         tp: FuncCallExprType::Generic,
         schema: p.ci(b)?,
@@ -7925,7 +7946,7 @@ fn r1586<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertIntoStmt: insert TableOptimizerHintsOpt PriorityOpt IgnoreOptional IntoOpt TableName PartitionNameListOpt InsertValues OnDuplicateKeyUpdate ReturningClause`
 #[inline(always)]
-fn r1599<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1611<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<InsertStmt>>(b + 7)?;
     x.priority = *p.peek::<PriorityEnum>(b + 2)?;
     x.ignore_err = *p.peek::<bool>(b + 3)?;
@@ -7956,7 +7977,7 @@ fn r1599<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: '(' ColumnNameListOpt ')' ValueSym ValuesList InsertRowAliasOpt`
 #[inline(always)]
-fn r1602<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1614<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(InsertStmt {
         no_columns: p.peek::<Vec<ColumnName>>(b + 1)?.is_empty(),
         columns: p.get::<Vec<ColumnName>>(b + 1)?,
@@ -7973,7 +7994,7 @@ fn r1602<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: '(' ColumnNameListOpt ')' SetOprStmt`
 #[inline(always)]
-fn r1603<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1615<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::InsertStmt(P::new(InsertStmt {
         no_columns: p.peek::<Vec<ColumnName>>(b + 1)?.is_empty(),
         columns: p.get::<Vec<ColumnName>>(b + 1)?,
@@ -7984,7 +8005,7 @@ fn r1603<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: '(' ColumnNameListOpt ')' SubSelect`
 #[inline(always)]
-fn r1606<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1618<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<ResultSet> = Default::default();
     match p.get::<P<SubqueryExpr>>(b + 3)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -8007,7 +8028,7 @@ fn r1606<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: ValueSym ValuesList InsertRowAliasOpt`
 #[inline(always)]
-fn r1607<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1619<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(InsertStmt {
         lists: p.get::<Vec<Vec<Expr>>>(b + 1)?,
         ..Default::default()
@@ -8022,7 +8043,7 @@ fn r1607<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: SetOprStmt`
 #[inline(always)]
-fn r1608<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1620<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::InsertStmt(P::new(InsertStmt {
         select: Some(p.get::<ResultSet>(b)?),
         ..Default::default()
@@ -8031,7 +8052,7 @@ fn r1608<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: SubSelect`
 #[inline(always)]
-fn r1611<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1623<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<ResultSet> = Default::default();
     match p.get::<P<SubqueryExpr>>(b)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -8052,7 +8073,7 @@ fn r1611<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertValues: set ColumnSetValueList InsertRowAliasOpt`
 #[inline(always)]
-fn r1612<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<InsertStmt>>(b + 1)?;
     if !p.is_nil(b + 2) {
         let mut alias = p.get::<P<InsertRowAlias>>(b + 2)?;
@@ -8064,13 +8085,13 @@ fn r1612<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ValuesList: RowValue`
 #[inline(always)]
-fn r1615<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ExprListList(vec![p.get::<Vec<Expr>>(b)?]))
 }
 
 /// `ValuesList: ValuesList ',' RowValue`
 #[inline(always)]
-fn r1616<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1628<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ExprListList(pushed(
         p.get::<Vec<Vec<Expr>>>(b)?,
         p.get::<Vec<Expr>>(b + 2)?,
@@ -8079,7 +8100,7 @@ fn r1616<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnSetValueList: ColumnName EqOrAssignmentEq ExprOrDefault`
 #[inline(always)]
-fn r1624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::InsertStmt(P::new(InsertStmt {
         columns: vec![p.get::<P<ColumnName>>(b)?.into_inner()],
         lists: vec![vec![p.get::<Expr>(b + 2)?]],
@@ -8090,7 +8111,7 @@ fn r1624<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ColumnSetValueList: ColumnSetValueList ',' ColumnName EqOrAssignmentEq ExprOrDefault`
 #[inline(always)]
-fn r1625<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ins = p.get::<P<InsertStmt>>(b)?;
     ins.columns
         .push(p.get::<P<ColumnName>>(b + 2)?.into_inner());
@@ -8100,7 +8121,7 @@ fn r1625<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertRowAliasOpt: as Identifier`
 #[inline(always)]
-fn r1627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1639<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::InsertRowAlias(P::new(InsertRowAlias {
         row_alias: p.ci(b + 1)?,
         ..Default::default()
@@ -8109,7 +8130,7 @@ fn r1627<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InsertRowAliasOpt: as Identifier '(' IdentList ')'`
 #[inline(always)]
-fn r1628<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1640<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::InsertRowAlias(P::new(InsertRowAlias {
         row_alias: p.ci(b + 1)?,
         column_aliases: p.get::<Vec<CiStr>>(b + 3)?,
@@ -8118,13 +8139,13 @@ fn r1628<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OnDuplicateKeyUpdate: on duplicate key update AssignmentList`
 #[inline(always)]
-fn r1630<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1642<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(p.take(b + 4))
 }
 
 /// `ReplaceIntoStmt: replace TableOptimizerHintsOpt PriorityOpt IntoOpt TableName PartitionNameListOpt InsertValues`
 #[inline(always)]
-fn r1633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1645<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<InsertStmt>>(b + 6)?;
     if !x.row_alias.o().is_empty() || x.column_aliases.len() > 0 {
         let e = errs::ERR_SYNTAX.plain();
@@ -8154,7 +8175,7 @@ fn r1633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: falseKwd`
 #[inline(always)]
-fn r1634<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Bool(false);
@@ -8165,7 +8186,7 @@ fn r1634<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: null`
 #[inline(always)]
-fn r1635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::None;
@@ -8176,7 +8197,7 @@ fn r1635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: trueKwd`
 #[inline(always)]
-fn r1636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Bool(true);
@@ -8187,7 +8208,7 @@ fn r1636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: floatLit`
 #[inline(always)]
-fn r1637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = p.take(b);
@@ -8198,7 +8219,7 @@ fn r1637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: underscoreCS stringLit`
 #[inline(always)]
-fn r1641<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut co = match charset::default_collation_legacy(p.ident_ref(b)?) {
         Ok(v) => v,
         Err(err) => {
@@ -8226,7 +8247,7 @@ fn r1641<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Literal: underscoreCS hexLit`
 #[inline(always)]
-fn r1644<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut co = match charset::default_collation_legacy(p.ident_ref(b)?) {
         Ok(v) => v,
         Err(err) => {
@@ -8254,7 +8275,7 @@ fn r1644<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLiteral: stringLit`
 #[inline(always)]
-fn r1646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b)?);
         p.value_expr(v)?
@@ -8264,7 +8285,7 @@ fn r1646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLiteral: StringLiteral stringLit`
 #[inline(always)]
-fn r1647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut val_expr = p.get::<ValueExpr>(b)?;
     let mut str_lit = Str::new_from(val_expr.get_string());
     let mut expr = {
@@ -8282,7 +8303,7 @@ fn r1647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterOrderList: AlterOrderItem`
 #[inline(always)]
-fn r1648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterOrderItemList(vec![
         p.get::<P<AlterOrderItem>>(b)?.into_inner(),
     ]))
@@ -8290,7 +8311,7 @@ fn r1648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterOrderList: AlterOrderList ',' AlterOrderItem`
 #[inline(always)]
-fn r1649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1661<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterOrderItemList(pushed(
         p.get::<Vec<AlterOrderItem>>(b)?,
         p.get::<P<AlterOrderItem>>(b + 2)?.into_inner(),
@@ -8299,7 +8320,7 @@ fn r1649<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterOrderItem: ColumnName OptOrder`
 #[inline(always)]
-fn r1650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1662<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterOrderItem(P::new(AlterOrderItem {
         column: p.get::<P<ColumnName>>(b)?,
         desc: *p.peek::<bool>(b + 1)?,
@@ -8308,7 +8329,7 @@ fn r1650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OrderBy: order by ByList`
 #[inline(always)]
-fn r1651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OrderByClause(P::new(OrderByClause {
         items: p.get::<Vec<ByItem>>(b + 2)?,
         ..Default::default()
@@ -8317,13 +8338,13 @@ fn r1651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ByList: ByItem`
 #[inline(always)]
-fn r1652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ByItemList(vec![p.get::<P<ByItem>>(b)?.into_inner()]))
 }
 
 /// `ByList: ByList ',' ByItem`
 #[inline(always)]
-fn r1653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ByItemList(pushed(
         p.get::<Vec<ByItem>>(b)?,
         p.get::<P<ByItem>>(b + 2)?.into_inner(),
@@ -8332,7 +8353,7 @@ fn r1653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ByItem: Expression`
 #[inline(always)]
-fn r1654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ByItem(P::new(ByItem {
         expr: position(p.get(b)?),
         desc: false,
@@ -8342,7 +8363,7 @@ fn r1654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ByItem: Expression Order`
 #[inline(always)]
-fn r1655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ByItem(P::new(ByItem {
         expr: position(p.get(b)?),
         desc: p.get(b + 1)?,
@@ -8352,7 +8373,7 @@ fn r1655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '|' BitExpr`
 #[inline(always)]
-fn r1663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Or,
         l: p.get::<Expr>(b)?,
@@ -8363,7 +8384,7 @@ fn r1663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '&' BitExpr`
 #[inline(always)]
-fn r1664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::And,
         l: p.get::<Expr>(b)?,
@@ -8374,7 +8395,7 @@ fn r1664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr lsh BitExpr`
 #[inline(always)]
-fn r1665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::LeftShift,
         l: p.get::<Expr>(b)?,
@@ -8385,7 +8406,7 @@ fn r1665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr rsh BitExpr`
 #[inline(always)]
-fn r1666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::RightShift,
         l: p.get::<Expr>(b)?,
@@ -8396,7 +8417,7 @@ fn r1666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '+' BitExpr`
 #[inline(always)]
-fn r1667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Plus,
         l: p.get::<Expr>(b)?,
@@ -8407,7 +8428,7 @@ fn r1667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '-' BitExpr`
 #[inline(always)]
-fn r1668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Minus,
         l: p.get::<Expr>(b)?,
@@ -8418,7 +8439,7 @@ fn r1668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '+' interval Expression TimeUnit`
 #[inline(always)]
-fn r1669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("DATE_ADD"),
         args: vec![
@@ -8435,7 +8456,7 @@ fn r1669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '-' interval Expression TimeUnit`
 #[inline(always)]
-fn r1670<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("DATE_SUB"),
         args: vec![
@@ -8452,7 +8473,7 @@ fn r1670<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: interval Expression TimeUnit '+' BitExpr`
 #[inline(always)]
-fn r1671<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("DATE_ADD"),
         args: vec![
@@ -8469,7 +8490,7 @@ fn r1671<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '*' BitExpr`
 #[inline(always)]
-fn r1672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Mul,
         l: p.get::<Expr>(b)?,
@@ -8480,7 +8501,7 @@ fn r1672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '/' BitExpr`
 #[inline(always)]
-fn r1673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Div,
         l: p.get::<Expr>(b)?,
@@ -8491,7 +8512,7 @@ fn r1673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '%' BitExpr`
 #[inline(always)]
-fn r1674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Mod,
         l: p.get::<Expr>(b)?,
@@ -8502,7 +8523,7 @@ fn r1674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr div BitExpr`
 #[inline(always)]
-fn r1675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::IntDiv,
         l: p.get::<Expr>(b)?,
@@ -8513,7 +8534,7 @@ fn r1675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BitExpr: BitExpr '^' BitExpr`
 #[inline(always)]
-fn r1677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Xor,
         l: p.get::<Expr>(b)?,
@@ -8524,7 +8545,7 @@ fn r1677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleIdent: Identifier`
 #[inline(always)]
-fn r1679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1691<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(ColumnNameExpr {
         name: P::new(ColumnName {
             name: p.ci(b)?,
@@ -8536,7 +8557,7 @@ fn r1679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleIdent: Identifier '.' Identifier`
 #[inline(always)]
-fn r1680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(ColumnNameExpr {
         name: P::new(ColumnName {
             table: p.ci(b)?,
@@ -8549,7 +8570,7 @@ fn r1680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleIdent: Identifier '.' Identifier '.' Identifier`
 #[inline(always)]
-fn r1681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(ColumnNameExpr {
         name: P::new(ColumnName {
             schema: p.ci(b)?,
@@ -8560,9 +8581,31 @@ fn r1681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     }))))
 }
 
+/// `SimpleExpr: match '(' ColumnNameList ')' against '(' BitExpr FulltextSearchModifierOpt ')'`
+#[inline(always)]
+fn r1695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::Expr(Expr::from(P::new(MatchAgainst {
+        column_names: p.get::<Vec<ColumnName>>(b + 2)?,
+        against: p.get::<Expr>(b + 6)?,
+        modifier: FulltextSearchModifier((*p.peek::<i64>(b + 7)?) as u64),
+        pos: 0,
+    }))))
+}
+
+/// `SimpleExpr: match ColumnNameList against '(' BitExpr FulltextSearchModifierOpt ')'`
+#[inline(always)]
+fn r1696<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::Expr(Expr::from(P::new(MatchAgainst {
+        column_names: p.get::<Vec<ColumnName>>(b + 1)?,
+        against: p.get::<Expr>(b + 4)?,
+        modifier: FulltextSearchModifier((*p.peek::<i64>(b + 5)?) as u64),
+        pos: 0,
+    }))))
+}
+
 /// `SimpleExpr: SimpleExpr collate CollationName`
 #[inline(always)]
-fn r1686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(SetCollationExpr {
         expr: p.get::<Expr>(b)?,
         collate: p.ident(b + 2)?,
@@ -8572,7 +8615,7 @@ fn r1686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: paramMarker`
 #[inline(always)]
-fn r1689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(ParamMarkerExpr::new(
         p.start_offset(b),
     ))))
@@ -8580,7 +8623,7 @@ fn r1689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '!' SimpleExpr`
 #[inline(always)]
-fn r1692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::Not2,
         v: p.get::<Expr>(b + 1)?,
@@ -8590,7 +8633,7 @@ fn r1692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '~' SimpleExpr`
 #[inline(always)]
-fn r1693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::BitNeg,
         v: p.get::<Expr>(b + 1)?,
@@ -8600,7 +8643,7 @@ fn r1693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '-' SimpleExpr`
 #[inline(always)]
-fn r1694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::Minus,
         v: p.get::<Expr>(b + 1)?,
@@ -8610,7 +8653,7 @@ fn r1694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '+' SimpleExpr`
 #[inline(always)]
-fn r1695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(UnaryOperationExpr {
         op: Op::Plus,
         v: p.get::<Expr>(b + 1)?,
@@ -8620,7 +8663,7 @@ fn r1695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: SimpleExpr pipes SimpleExpr`
 #[inline(always)]
-fn r1696<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("concat"),
         args: vec![p.get::<Expr>(b)?, p.get::<Expr>(b + 2)?],
@@ -8630,7 +8673,7 @@ fn r1696<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '(' Expression ')'`
 #[inline(always)]
-fn r1699<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 1);
     let mut end_offset = p.end_offset(b + 2);
     let mut expr = p.get::<Expr>(b + 1)?;
@@ -8642,7 +8685,7 @@ fn r1699<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '(' ExpressionList ',' Expression ')'`
 #[inline(always)]
-fn r1700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut values = pushed(p.get::<Vec<Expr>>(b + 1)?, p.get::<Expr>(b + 3)?);
     Ok(Val::Expr(Expr::from(P::new(RowExpr {
         values: values,
@@ -8652,7 +8695,7 @@ fn r1700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: row '(' ExpressionList ',' Expression ')'`
 #[inline(always)]
-fn r1701<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1715<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut values = pushed(p.get::<Vec<Expr>>(b + 2)?, p.get::<Expr>(b + 4)?);
     Ok(Val::Expr(Expr::from(P::new(RowExpr {
         values: values,
@@ -8662,7 +8705,7 @@ fn r1701<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: exists SubSelect`
 #[inline(always)]
-fn r1702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sq = p.get::<P<SubqueryExpr>>(b + 1)?;
     sq.exists = true;
     Ok(Val::Expr(Expr::from(P::new(ExistsSubqueryExpr {
@@ -8674,7 +8717,7 @@ fn r1702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: '{' Identifier Expression '}'`
 #[inline(always)]
-fn r1703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // The syntax of ODBC: dates and times.
     let name = match p.ident_ref(b + 1)? {
         b"d" => "'tidb`.(dateliteral",
@@ -8697,7 +8740,7 @@ fn r1703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: binaryType SimpleExpr`
 #[inline(always)]
-fn r1704<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1718<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_STRING));
     tp.set_charset("binary");
     tp.set_collate("binary");
@@ -8713,7 +8756,7 @@ fn r1704<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: builtinCast '(' Expression as CastType ArrayKwdOpt ')'`
 #[inline(always)]
-fn r1705<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1719<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = p.get_opt::<P<FieldType>>(b + 4)?;
     let (mut default_flen, mut default_decimal) =
         default_length_for_cast(nn!(tp.as_ref()).get_type());
@@ -8742,7 +8785,7 @@ fn r1705<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: jsonSumCrc32 '(' Expression as CastType array ')'`
 #[inline(always)]
-fn r1706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1720<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = p.get_opt::<P<FieldType>>(b + 4)?;
     let (mut default_flen, mut default_decimal) =
         default_length_for_cast(nn!(tp.as_ref()).get_type());
@@ -8769,7 +8812,7 @@ fn r1706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: caseKwd ExpressionOpt WhenClauseList ElseOpt end`
 #[inline(always)]
-fn r1707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1721<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(CaseExpr {
         when_clauses: p.get::<Vec<WhenClause>>(b + 2)?,
         ..Default::default()
@@ -8785,7 +8828,7 @@ fn r1707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: convert '(' Expression ',' CastType ')'`
 #[inline(always)]
-fn r1708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1722<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = p.get_opt::<P<FieldType>>(b + 4)?;
     let (mut default_flen, mut default_decimal) =
         default_length_for_cast(nn!(tp.as_ref()).get_type());
@@ -8808,7 +8851,7 @@ fn r1708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: convert '(' Expression using CharsetName ')'`
 #[inline(always)]
-fn r1709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1723<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut charset1 = {
         let v = Val::Str(p.ident(b + 4)?);
         value_expr_with(v, "", "")?
@@ -8822,7 +8865,7 @@ fn r1709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: defaultKwd '(' SimpleIdent ')'`
 #[inline(always)]
-fn r1710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(DefaultExpr {
         name: Some(p.get::<P<ColumnNameExpr>>(b + 2)?.into_inner().name),
         ..Default::default()
@@ -8831,7 +8874,7 @@ fn r1710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: values '(' SimpleIdent ')'`
 #[inline(always)]
-fn r1711<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(ValuesExpr {
         column: p.get::<P<ColumnNameExpr>>(b + 2)?,
         pos: 0,
@@ -8840,7 +8883,7 @@ fn r1711<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: SimpleIdent jss stringLit`
 #[inline(always)]
-fn r1712<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1726<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b + 2)?);
         p.value_expr(v)?
@@ -8854,7 +8897,7 @@ fn r1712<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleExpr: SimpleIdent juss stringLit`
 #[inline(always)]
-fn r1713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1727<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b + 2)?);
         p.value_expr(v)?
@@ -8873,7 +8916,7 @@ fn r1713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: interval '(' Expression ',' Expression ')'`
 #[inline(always)]
-fn r1788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("interval"),
         args: vec![p.get::<Expr>(b + 2)?, p.get::<Expr>(b + 4)?],
@@ -8883,7 +8926,7 @@ fn r1788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: interval '(' Expression ',' Expression ',' ExpressionList ')'`
 #[inline(always)]
-fn r1789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("interval"),
         args: extended(
@@ -8896,7 +8939,7 @@ fn r1789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: FunctionNameDatetimePrecision FuncDatetimePrec`
 #[inline(always)]
-fn r1793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut args = Vec::new();
     if !p.is_nil(b + 1) {
         args.push(p.get::<Expr>(b + 1)?);
@@ -8910,7 +8953,7 @@ fn r1793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: charType '(' ExpressionList ')'`
 #[inline(always)]
-fn r1794<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1808<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut nil_val = {
         let v = Val::None;
         p.value_expr(v)?
@@ -8925,7 +8968,7 @@ fn r1794<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: charType '(' ExpressionList using CharsetName ')'`
 #[inline(always)]
-fn r1795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut charset1 = {
         let v = Val::Str(p.ident(b + 4)?);
         value_expr_with(v, "", "")?
@@ -8940,7 +8983,7 @@ fn r1795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: dateType stringLit`
 #[inline(always)]
-fn r1796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1810<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b + 1)?);
         value_expr_with(v, "", "")?
@@ -8954,7 +8997,7 @@ fn r1796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: timeType stringLit`
 #[inline(always)]
-fn r1797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b + 1)?);
         value_expr_with(v, "", "")?
@@ -8968,7 +9011,7 @@ fn r1797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: timestampType stringLit`
 #[inline(always)]
-fn r1798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1812<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = Val::Str(p.ident(b + 1)?);
         value_expr_with(v, "", "")?
@@ -8982,7 +9025,7 @@ fn r1798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: insert '(' ExpressionListOpt ')'`
 #[inline(always)]
-fn r1799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1813<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("insert_func"),
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -8992,7 +9035,7 @@ fn r1799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: mod '(' Expression ',' Expression ')'`
 #[inline(always)]
-fn r1800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(BinaryOperationExpr {
         op: Op::Mod,
         l: p.get::<Expr>(b + 2)?,
@@ -9003,7 +9046,7 @@ fn r1800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallKeyword: password '(' ExpressionListOpt ')'`
 #[inline(always)]
-fn r1801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1815<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("password"),
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -9013,7 +9056,7 @@ fn r1801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinFTSMatchWord '(' ')'`
 #[inline(always)]
-fn r1802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1816<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("fts_match_word"),
         ..Default::default()
@@ -9022,7 +9065,7 @@ fn r1802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinFTSMatchWord '(' FTSMatchWordArgs ')'`
 #[inline(always)]
-fn r1803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1817<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: CiStr::from_static("fts_match_word"),
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -9032,7 +9075,7 @@ fn r1803<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: FunctionNameDateArithMultiForms '(' Expression ',' Expression ')'`
 #[inline(always)]
-fn r1806<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1820<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![
@@ -9049,7 +9092,7 @@ fn r1806<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: FunctionNameDateArithMultiForms '(' Expression ',' interval Expression TimeUnit ')'`
 #[inline(always)]
-fn r1807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1821<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![
@@ -9066,7 +9109,7 @@ fn r1807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinExtract '(' TimeUnit from Expression ')'`
 #[inline(always)]
-fn r1809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut time_unit = P::new(TimeUnitExpr {
         unit: *p.peek::<TimeUnitType>(b + 2)?,
         ..Default::default()
@@ -9080,7 +9123,7 @@ fn r1809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: getFormat '(' GetFormatSelector ',' Expression ')'`
 #[inline(always)]
-fn r1810<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![
@@ -9096,7 +9139,7 @@ fn r1810<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinPosition '(' BitExpr in Expression ')'`
 #[inline(always)]
-fn r1811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1825<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![p.get::<Expr>(b + 2)?, p.get::<Expr>(b + 4)?],
@@ -9106,7 +9149,7 @@ fn r1811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinSubstring '(' Expression ',' Expression ',' Expression ')'`
 #[inline(always)]
-fn r1814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![
@@ -9120,7 +9163,7 @@ fn r1814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: timestampAdd '(' TimestampUnit ',' Expression ',' Expression ')'`
 #[inline(always)]
-fn r1816<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1830<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![
@@ -9137,7 +9180,7 @@ fn r1816<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinTrim '(' Expression ')'`
 #[inline(always)]
-fn r1818<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1832<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![p.get::<Expr>(b + 2)?],
@@ -9147,7 +9190,7 @@ fn r1818<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinTrim '(' Expression from Expression ')'`
 #[inline(always)]
-fn r1819<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1833<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
         args: vec![p.get::<Expr>(b + 4)?, p.get::<Expr>(b + 2)?],
@@ -9157,7 +9200,7 @@ fn r1819<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinTrim '(' TrimDirection from Expression ')'`
 #[inline(always)]
-fn r1820<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1834<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut space_val = {
         let v = Val::Str(Str::from_static(" "));
         p.value_expr(v)?
@@ -9179,7 +9222,7 @@ fn r1820<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: builtinTrim '(' TrimDirection Expression from Expression ')'`
 #[inline(always)]
-fn r1821<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut direction = P::new(TrimDirectionExpr {
         direction: *p.peek::<TrimDirectionType>(b + 2)?,
         ..Default::default()
@@ -9197,7 +9240,7 @@ fn r1821<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: weightString '(' Expression as Char FieldLen ')'`
 #[inline(always)]
-fn r1823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
@@ -9219,7 +9262,7 @@ fn r1823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallNonKeyword: weightString '(' Expression as binaryType FieldLen ')'`
 #[inline(always)]
-fn r1824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1838<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from(P::new(FuncCallExpr {
         fn_name: p.ci(b)?,
@@ -9241,43 +9284,43 @@ fn r1824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GetFormatSelector: dateType`
 #[inline(always)]
-fn r1828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GetFormatSelectorType(GetFormatSelectorType::Date))
 }
 
 /// `GetFormatSelector: datetimeType`
 #[inline(always)]
-fn r1829<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1843<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GetFormatSelectorType(GetFormatSelectorType::Datetime))
 }
 
 /// `GetFormatSelector: timeType`
 #[inline(always)]
-fn r1830<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GetFormatSelectorType(GetFormatSelectorType::Time))
 }
 
 /// `TrimDirection: both`
 #[inline(always)]
-fn r1836<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1850<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrimDirectionType(TrimDirectionType::Both))
 }
 
 /// `TrimDirection: leading`
 #[inline(always)]
-fn r1837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrimDirectionType(TrimDirectionType::Leading))
 }
 
 /// `TrimDirection: trailing`
 #[inline(always)]
-fn r1838<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1852<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrimDirectionType(TrimDirectionType::Trailing))
 }
 
 /// `FunctionNameSequence: lastval '(' TableName ')'`
 #[inline(always)]
-fn r1839<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1853<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut obj_name_expr = P::new(TableNameExpr {
         name: p.get::<P<TableName>>(b + 2)?,
         pos: 0,
@@ -9291,7 +9334,7 @@ fn r1839<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionNameSequence: setval '(' TableName ',' SignedNum ')'`
 #[inline(always)]
-fn r1840<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut obj_name_expr = P::new(TableNameExpr {
         name: p.get::<P<TableName>>(b + 2)?,
         pos: 0,
@@ -9309,7 +9352,7 @@ fn r1840<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: avg '(' BuggyDefaultFalseDistinctOpt Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1856<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 5) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9332,7 +9375,7 @@ fn r1842<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinApproxCountDistinct '(' ExpressionList ')'`
 #[inline(always)]
-fn r1843<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1857<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(AggregateFuncExpr {
         f: p.ident(b)?,
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -9343,7 +9386,7 @@ fn r1843<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinApproxPercentile '(' ExpressionList ')'`
 #[inline(always)]
-fn r1844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1858<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(AggregateFuncExpr {
         f: p.ident(b)?,
         args: p.get::<Vec<Expr>>(b + 2)?,
@@ -9353,7 +9396,7 @@ fn r1844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinBitAnd '(' Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1845<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1859<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 4) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9374,7 +9417,7 @@ fn r1845<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinBitAnd '(' all Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1846<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 5) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9395,7 +9438,7 @@ fn r1846<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinCount '(' DistinctKwd ExpressionList ')'`
 #[inline(always)]
-fn r1851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1865<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(AggregateFuncExpr {
         f: p.ident(b)?,
         args: p.get::<Vec<Expr>>(b + 3)?,
@@ -9406,7 +9449,7 @@ fn r1851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinCount '(' '*' ')' OptWindowingClause`
 #[inline(always)]
-fn r1854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1868<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut args = vec![Expr::from({
         let v = Val::Int(1);
@@ -9431,7 +9474,7 @@ fn r1854<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinGroupConcat '(' BuggyDefaultFalseDistinctOpt ExpressionList OrderByOptional OptGConcatSeparator ')' OptWindowingClause`
 #[inline(always)]
-fn r1855<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1869<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut args = p.get::<Vec<Expr>>(b + 3)?;
     args.push(p.get::<Expr>(b + 5)?);
@@ -9460,7 +9503,7 @@ fn r1855<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinStddevPop '(' BuggyDefaultFalseDistinctOpt Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1864<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1878<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 5) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9483,7 +9526,7 @@ fn r1864<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: builtinVarPop '(' BuggyDefaultFalseDistinctOpt Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1866<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1880<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 5) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9506,7 +9549,7 @@ fn r1866<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: jsonObjectAgg '(' Expression ',' Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 6) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9527,7 +9570,7 @@ fn r1870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: jsonObjectAgg '(' all Expression ',' Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 7) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9548,7 +9591,7 @@ fn r1871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: jsonObjectAgg '(' Expression ',' all Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1872<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 7) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9569,7 +9612,7 @@ fn r1872<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SumExpr: jsonObjectAgg '(' all Expression ',' all Expression ')' OptWindowingClause`
 #[inline(always)]
-fn r1873<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1887<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 8) {
         yy = Val::Expr(Expr::from(P::new(WindowFuncExpr {
@@ -9590,7 +9633,7 @@ fn r1873<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptGConcatSeparator: `
 #[inline(always)]
-fn r1874<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1888<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ValueExpr({
         let v = Val::Str(Str::from_static(","));
@@ -9601,7 +9644,7 @@ fn r1874<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptGConcatSeparator: separator stringLit`
 #[inline(always)]
-fn r1875<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1889<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ValueExpr({
         let v = Val::Str(p.ident(b + 1)?);
@@ -9612,7 +9655,7 @@ fn r1875<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FTSQueryField: ColumnName with parser Identifier`
 #[inline(always)]
-fn r1879<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut parser_type = full_text_parser_type(p.ident_ref(b + 3)?);
     if parser_type == FullTextParserType::Invalid {
         let e = p.errorf(
@@ -9634,7 +9677,7 @@ fn r1879<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FunctionCallGeneric: Identifier '.' Identifier '(' ExpressionListOpt ')'`
 #[inline(always)]
-fn r1881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp: FuncCallExprType = Default::default();
     if is_in_token_map(p.ident_ref(b + 2)?) {
         tp = FuncCallExprType::Keyword;
@@ -9652,7 +9695,7 @@ fn r1881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FuncDatetimePrec: '(' intLit ')'`
 #[inline(always)]
-fn r1884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1898<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut expr = {
         let v = p.take(b + 1);
         p.value_expr(v)?
@@ -9662,127 +9705,127 @@ fn r1884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TimeUnit: secondMicrosecond`
 #[inline(always)]
-fn r1886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::SecondMicrosecond))
 }
 
 /// `TimeUnit: minuteMicrosecond`
 #[inline(always)]
-fn r1887<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::MinuteMicrosecond))
 }
 
 /// `TimeUnit: minuteSecond`
 #[inline(always)]
-fn r1888<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::MinuteSecond))
 }
 
 /// `TimeUnit: hourMicrosecond`
 #[inline(always)]
-fn r1889<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::HourMicrosecond))
 }
 
 /// `TimeUnit: hourSecond`
 #[inline(always)]
-fn r1890<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::HourSecond))
 }
 
 /// `TimeUnit: hourMinute`
 #[inline(always)]
-fn r1891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1905<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::HourMinute))
 }
 
 /// `TimeUnit: dayMicrosecond`
 #[inline(always)]
-fn r1892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1906<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::DayMicrosecond))
 }
 
 /// `TimeUnit: daySecond`
 #[inline(always)]
-fn r1893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1907<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::DaySecond))
 }
 
 /// `TimeUnit: dayMinute`
 #[inline(always)]
-fn r1894<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::DayMinute))
 }
 
 /// `TimeUnit: dayHour`
 #[inline(always)]
-fn r1895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1909<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::DayHour))
 }
 
 /// `TimeUnit: yearMonth`
 #[inline(always)]
-fn r1896<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1910<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::YearMonth))
 }
 
 /// `TimestampUnit: microsecond`
 #[inline(always)]
-fn r1897<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Microsecond))
 }
 
 /// `TimestampUnit: second`
 #[inline(always)]
-fn r1898<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1912<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Second))
 }
 
 /// `TimestampUnit: minute`
 #[inline(always)]
-fn r1899<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1913<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Minute))
 }
 
 /// `TimestampUnit: hour`
 #[inline(always)]
-fn r1900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1914<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Hour))
 }
 
 /// `TimestampUnit: day`
 #[inline(always)]
-fn r1901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1915<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Day))
 }
 
 /// `TimestampUnit: week`
 #[inline(always)]
-fn r1902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Week))
 }
 
 /// `TimestampUnit: month`
 #[inline(always)]
-fn r1903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Month))
 }
 
 /// `TimestampUnit: quarter`
 #[inline(always)]
-fn r1904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Quarter))
 }
 
 /// `TimestampUnit: yearType`
 #[inline(always)]
-fn r1905<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1919<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TimeUnitType(TimeUnitType::Year))
 }
 
 /// `WhenClauseList: WhenClause`
 #[inline(always)]
-fn r1916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WhenClauseList(vec![
         p.get::<P<WhenClause>>(b)?.into_inner(),
     ]))
@@ -9790,7 +9833,7 @@ fn r1916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WhenClauseList: WhenClauseList WhenClause`
 #[inline(always)]
-fn r1917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WhenClauseList(pushed(
         p.get::<Vec<WhenClause>>(b)?,
         p.get::<P<WhenClause>>(b + 1)?.into_inner(),
@@ -9799,7 +9842,7 @@ fn r1917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WhenClause: when Expression then Expression`
 #[inline(always)]
-fn r1918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WhenClause(P::new(WhenClause {
         expr: p.get::<Expr>(b + 1)?,
         result: p.get::<Expr>(b + 3)?,
@@ -9808,13 +9851,13 @@ fn r1918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ElseOpt: elseKwd Expression`
 #[inline(always)]
-fn r1920<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(p.get::<Expr>(b + 1)?))
 }
 
 /// `CastType: binaryType OptFieldLen`
 #[inline(always)]
-fn r1921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_VAR_STRING));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     if tp.get_flen() != -1 {
@@ -9828,7 +9871,7 @@ fn r1921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: Char OptFieldLen OptBinary`
 #[inline(always)]
-fn r1922<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_VAR_STRING));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 2)?.charset);
@@ -9859,7 +9902,7 @@ fn r1922<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: dateType`
 #[inline(always)]
-fn r1923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DATE));
     tp.set_charset("binary");
     tp.set_collate("binary");
@@ -9869,7 +9912,7 @@ fn r1923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: yearType`
 #[inline(always)]
-fn r1924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_YEAR));
     tp.set_charset("binary");
     tp.set_collate("binary");
@@ -9879,7 +9922,7 @@ fn r1924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: datetimeType OptFieldLen`
 #[inline(always)]
-fn r1925<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DATETIME));
     let (mut flen, _) = default_length_for_cast(mysql::TYPE_DATETIME);
     tp.set_flen(flen);
@@ -9896,7 +9939,7 @@ fn r1925<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: decimalType FloatOpt`
 #[inline(always)]
-fn r1926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut fopt = p.get::<P<FloatOpt>>(b + 1)?;
     let mut tp = P::new(FieldType::new(mysql::TYPE_NEW_DECIMAL));
     tp.set_flen(fopt.flen);
@@ -9909,7 +9952,7 @@ fn r1926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: timeType OptFieldLen`
 #[inline(always)]
-fn r1927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DURATION));
     let (mut flen, _) = default_length_for_cast(mysql::TYPE_DURATION);
     tp.set_flen(flen);
@@ -9926,7 +9969,7 @@ fn r1927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: signed OptInteger`
 #[inline(always)]
-fn r1928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_LONGLONG));
     tp.set_charset("binary");
     tp.set_collate("binary");
@@ -9936,7 +9979,7 @@ fn r1928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: unsigned OptInteger`
 #[inline(always)]
-fn r1929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_LONGLONG));
     tp.add_flag(160);
     tp.set_charset("binary");
@@ -9946,7 +9989,7 @@ fn r1929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: jsonType`
 #[inline(always)]
-fn r1930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1944<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_JSON));
     tp.add_flag(262272);
     tp.set_charset("utf8mb4");
@@ -9954,9 +9997,9 @@ fn r1930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldType(tp))
 }
 
-/// `CastType: doubleType`
+/// `CastType: doubleType PrecisionOpt`
 #[inline(always)]
-fn r1931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DOUBLE));
     let (mut flen, mut decimal) = default_length_for_cast(mysql::TYPE_DOUBLE);
     tp.set_flen(flen);
@@ -9969,7 +10012,7 @@ fn r1931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: floatType FloatOpt`
 #[inline(always)]
-fn r1932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1946<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_FLOAT));
     let mut fopt = p.get::<P<FloatOpt>>(b + 1)?;
     if fopt.flen >= 54 {
@@ -9993,7 +10036,7 @@ fn r1932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: realType`
 #[inline(always)]
-fn r1933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1947<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp: Option<P<FieldType>> = Default::default();
     if p.sql_mode().has_real_as_float_mode() {
         tp = Some(P::new(FieldType::new(mysql::TYPE_FLOAT)));
@@ -10011,7 +10054,7 @@ fn r1933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: vectorType OptVectorElementType OptFieldLen`
 #[inline(always)]
-fn r1934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1948<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut element_type = p.get::<P<VectorElementType>>(b + 1)?;
     if element_type.tp != mysql::TYPE_FLOAT {
         let e = p.errorf("Only VECTOR is supported for now", &[]);
@@ -10027,7 +10070,7 @@ fn r1934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CastType: GeometrySubtypeName`
 #[inline(always)]
-fn r1935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1949<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_GEOMETRY));
     tp.set_geometry_type(*p.peek::<GeometryType>(b)?);
     tp.add_flag(mysql::BINARY_FLAG);
@@ -10038,31 +10081,31 @@ fn r1935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Priority: lowPriority`
 #[inline(always)]
-fn r1936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1950<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PriorityEnum(PriorityEnum::LowPriority))
 }
 
 /// `Priority: highPriority`
 #[inline(always)]
-fn r1937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1951<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PriorityEnum(PriorityEnum::HighPriority))
 }
 
 /// `Priority: delayed`
 #[inline(always)]
-fn r1938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1952<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PriorityEnum(PriorityEnum::DelayedPriority))
 }
 
 /// `PriorityOpt: `
 #[inline(always)]
-fn r1939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1953<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PriorityEnum(PriorityEnum::NoPriority))
 }
 
 /// `TableName: Identifier`
 #[inline(always)]
-fn r1941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableName(P::new(TableName {
         name: p.ci(b)?,
         ..Default::default()
@@ -10071,7 +10114,7 @@ fn r1941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableName: Identifier '.' Identifier`
 #[inline(always)]
-fn r1942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut schema = p.ident(b)?;
     if is_incorrect_identifier_name(&schema) {
         let e = errs::ERR_WRONG_DB_NAME.with(&[Arg::S(bytes(&schema))]);
@@ -10087,7 +10130,7 @@ fn r1942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableName: '*' '.' Identifier`
 #[inline(always)]
-fn r1943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableName(P::new(TableName {
         schema: CiStr::from_static("*"),
         name: p.ci(b + 2)?,
@@ -10097,14 +10140,14 @@ fn r1943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableNameList: TableName`
 #[inline(always)]
-fn r1944<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tbl = vec![p.get::<P<TableName>>(b)?.into_inner()];
     Ok(Val::TableNameList(tbl))
 }
 
 /// `TableNameList: TableNameList ',' TableName`
 #[inline(always)]
-fn r1945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1959<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableNameList(pushed(
         p.get::<Vec<TableName>>(b)?,
         p.get::<P<TableName>>(b + 2)?.into_inner(),
@@ -10113,7 +10156,7 @@ fn r1945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableNameOptWild: Identifier '.' Identifier OptWild`
 #[inline(always)]
-fn r1947<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1961<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableName(P::new(TableName {
         schema: p.ci(b)?,
         name: p.ci(b + 2)?,
@@ -10123,7 +10166,7 @@ fn r1947<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PreparedStmt: prepare Identifier from PrepareSQL`
 #[inline(always)]
-fn r1954<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1968<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sql_text: Str = Default::default();
     let mut sql_var: Option<P<VariableExpr>> = Default::default();
     match p.take(b + 3) {
@@ -10148,19 +10191,19 @@ fn r1954<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrepareSQL: stringLit`
 #[inline(always)]
-fn r1955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1969<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Str(p.ident(b)?))
 }
 
 /// `PrepareSQL: UserVariable`
 #[inline(always)]
-fn r1956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1970<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(p.get::<Expr>(b)?))
 }
 
 /// `ExecuteStmt: execute Identifier`
 #[inline(always)]
-fn r1957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1971<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExecuteStmt {
         name: p.ident(b + 1)?,
         ..Default::default()
@@ -10169,7 +10212,7 @@ fn r1957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExecuteStmt: execute Identifier using UserVariableList`
 #[inline(always)]
-fn r1958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1972<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ExecuteStmt {
         name: p.ident(b + 1)?,
         using_vars: p.get::<Vec<Expr>>(b + 3)?,
@@ -10179,88 +10222,124 @@ fn r1958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DeallocateStmt: DeallocateSym prepare Identifier`
 #[inline(always)]
-fn r1961<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1975<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DeallocateStmt {
         name: p.ident(b + 2)?,
         ..Default::default()
     }))))
 }
 
-/// `RollbackStmt: rollback`
+/// `RollbackStmt: rollback WorkOpt`
 #[inline(always)]
-fn r1964<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RollbackStmt::default()))))
 }
 
-/// `RollbackStmt: rollback CompletionTypeWithinTransaction`
+/// `RollbackStmt: rollback WorkOpt CompletionTypeWithinTransaction`
 #[inline(always)]
-fn r1965<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1979<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RollbackStmt {
-        completion_type: *p.peek::<CompletionType>(b + 1)?,
+        completion_type: *p.peek::<CompletionType>(b + 2)?,
         ..Default::default()
     }))))
 }
 
-/// `RollbackStmt: rollback to Identifier`
+/// `RollbackStmt: rollback WorkOpt to Identifier`
 #[inline(always)]
-fn r1966<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
-    Ok(Val::Stmt(Stmt::from(P::new(RollbackStmt {
-        savepoint_name: p.ident(b + 2)?,
-        ..Default::default()
-    }))))
-}
-
-/// `RollbackStmt: rollback to savepoint Identifier`
-#[inline(always)]
-fn r1967<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1980<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RollbackStmt {
         savepoint_name: p.ident(b + 3)?,
         ..Default::default()
     }))))
 }
 
+/// `RollbackStmt: rollback WorkOpt to savepoint Identifier`
+#[inline(always)]
+fn r1981<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::Stmt(Stmt::from(P::new(RollbackStmt {
+        savepoint_name: p.ident(b + 4)?,
+        ..Default::default()
+    }))))
+}
+
 /// `CompletionTypeWithinTransaction: and chain no release`
 #[inline(always)]
-fn r1968<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1982<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CompletionType(CompletionType::Chain))
 }
 
 /// `CompletionTypeWithinTransaction: and no chain release`
 #[inline(always)]
-fn r1969<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1983<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CompletionType(CompletionType::Release))
 }
 
 /// `CompletionTypeWithinTransaction: and no chain no release`
 #[inline(always)]
-fn r1970<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1984<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CompletionType(CompletionType::Default))
 }
 
 /// `ShutdownStmt: shutdown`
 #[inline(always)]
-fn r1975<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1989<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShutdownStmt::default()))))
 }
 
 /// `RestartStmt: restart`
 #[inline(always)]
-fn r1976<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1990<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RestartStmt::default()))))
 }
 
 /// `HelpStmt: help stringLit`
 #[inline(always)]
-fn r1977<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1991<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(HelpStmt {
         topic: p.ident(b + 1)?,
         ..Default::default()
     }))))
 }
 
+/// `SelectStmtBasic: selectKwd SelectStmtOpts SelectStmtFieldList HavingClause SelectInto`
+#[inline(always)]
+fn r1992<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    let mut st = P::new(SelectStmt {
+        select_stmt_opts: Some(p.peek::<P<SelectStmtOpts>>(b + 1)?.clone()),
+        distinct: p.peek::<P<SelectStmtOpts>>(b + 1)?.distinct,
+        fields: p.get::<P<FieldList>>(b + 2)?,
+        kind: SelectStmtKind::Select,
+        select_into_opt: Some(p.get::<P<SelectIntoOption>>(b + 4)?),
+        from: Default::default(),
+        where_: Default::default(),
+        group_by: Default::default(),
+        having: Default::default(),
+        window_specs: Default::default(),
+        order_by: Default::default(),
+        limit: Default::default(),
+        lock_info: Default::default(),
+        table_hints: Default::default(),
+        is_in_braces: Default::default(),
+        with_before_braces: Default::default(),
+        query_block_offset: Default::default(),
+        after_set_operator: Default::default(),
+        lists: Default::default(),
+        with: Default::default(),
+        as_view_schema: Default::default(),
+        text: Text::default(),
+    });
+    if !nn!(st.select_stmt_opts.as_ref()).table_hints.is_empty() {
+        st.table_hints = nn!(st.select_stmt_opts.as_ref()).table_hints.clone();
+    }
+    if !p.is_nil(b + 3) {
+        st.having = Some(p.get::<P<HavingClause>>(b + 3)?);
+    }
+    Ok(Val::SelectStmt(st))
+}
+
 /// `SelectStmtBasic: selectKwd SelectStmtOpts SelectStmtFieldList HavingClause`
 #[inline(always)]
-fn r1978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let opts = p.get::<P<SelectStmtOpts>>(b + 1)?;
     let mut s = P::new(select_stmt(p.get(b + 2)?, SelectStmtKind::Select));
     s.distinct = opts.distinct;
@@ -10272,7 +10351,7 @@ fn r1978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtFromDualTable: SelectStmtBasic FromDual WhereClauseOptional`
 #[inline(always)]
-fn r1979<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut s = p.get::<P<SelectStmt>>(b)?;
     let end = p.start_offset(b + 1) - 1;
     last_field_text(p, &mut s, end)?;
@@ -10284,7 +10363,7 @@ fn r1979<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtFromTable: SelectStmtBasic from TableRefsClause WhereClauseOptional SelectStmtGroup HavingClause WindowClauseOptional`
 #[inline(always)]
-fn r1980<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1995<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut s = p.get::<P<SelectStmt>>(b)?;
     s.from = Some(p.get(b + 2)?);
     let end = p.end_offset(b + 1);
@@ -10300,7 +10379,7 @@ fn r1980<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableSampleOpt: tableSample TableSampleMethodOpt '(' Expression TableSampleUnitOpt ')' RepeatableOpt`
 #[inline(always)]
-fn r1982<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1997<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // TiDB makes a literal without a value of expressions that are not literals.
     Ok(Val::TableSample(P::new(TableSample {
         sample_method: *p.peek(b + 1)?,
@@ -10312,7 +10391,7 @@ fn r1982<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableSampleOpt: tableSample TableSampleMethodOpt '(' ')' RepeatableOpt`
 #[inline(always)]
-fn r1983<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1998<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut rep_seed: Option<Expr> = Default::default();
     if !p.is_nil(b + 4) {
         rep_seed = Some(Expr::from({
@@ -10329,49 +10408,49 @@ fn r1983<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableSampleMethodOpt: `
 #[inline(always)]
-fn r1984<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r1999<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleMethodType(SampleMethodType::None))
 }
 
 /// `TableSampleMethodOpt: system`
 #[inline(always)]
-fn r1985<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2000<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleMethodType(SampleMethodType::System))
 }
 
 /// `TableSampleMethodOpt: bernoulli`
 #[inline(always)]
-fn r1986<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2001<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleMethodType(SampleMethodType::Bernoulli))
 }
 
 /// `TableSampleMethodOpt: regions`
 #[inline(always)]
-fn r1987<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2002<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleMethodType(SampleMethodType::TiDBRegion))
 }
 
 /// `TableSampleUnitOpt: `
 #[inline(always)]
-fn r1988<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2003<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleClauseUnitType(SampleClauseUnitType::Default))
 }
 
 /// `TableSampleUnitOpt: rows`
 #[inline(always)]
-fn r1989<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2004<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleClauseUnitType(SampleClauseUnitType::Row))
 }
 
 /// `TableSampleUnitOpt: percent`
 #[inline(always)]
-fn r1990<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2005<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SampleClauseUnitType(SampleClauseUnitType::Percent))
 }
 
 /// `SelectStmt: SelectStmtBasic WhereClauseOptional SelectStmtGroup OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption`
 #[inline(always)]
-fn r1993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2008<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = p.get::<P<SelectStmt>>(b)?;
     if !p.is_nil(b + 5) {
         st.lock_info = Some(p.get::<P<SelectLockInfo>>(b + 5)?);
@@ -10389,14 +10468,16 @@ fn r1993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
         st.limit = Some(p.get::<P<Limit>>(b + 4)?);
     }
     if !p.is_nil(b + 6) {
-        st.select_into_opt = Some(p.get::<P<SelectIntoOption>>(b + 6)?);
+        let mut x = p.get::<P<SelectIntoOption>>(b + 6)?;
+        x.twice = st.select_into_opt.is_some();
+        st.select_into_opt = Some(x);
     }
     Ok(Val::Stmt(Stmt::from(st)))
 }
 
 /// `SelectStmt: SelectStmtFromDualTable SelectStmtGroup OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption`
 #[inline(always)]
-fn r1994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2009<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = p.get::<P<SelectStmt>>(b)?;
     if !p.is_nil(b + 1) {
         st.group_by = Some(p.get::<P<GroupByClause>>(b + 1)?);
@@ -10411,14 +10492,16 @@ fn r1994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
         st.lock_info = Some(p.get::<P<SelectLockInfo>>(b + 4)?);
     }
     if !p.is_nil(b + 5) {
-        st.select_into_opt = Some(p.get::<P<SelectIntoOption>>(b + 5)?);
+        let mut x = p.get::<P<SelectIntoOption>>(b + 5)?;
+        x.twice = st.select_into_opt.is_some();
+        st.select_into_opt = Some(x);
     }
     Ok(Val::Stmt(Stmt::from(st)))
 }
 
 /// `SelectStmt: SelectStmtFromTable OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption`
 #[inline(always)]
-fn r1995<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2010<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = p.get::<P<SelectStmt>>(b)?;
     if !p.is_nil(b + 3) {
         st.lock_info = Some(p.get::<P<SelectLockInfo>>(b + 3)?);
@@ -10430,14 +10513,16 @@ fn r1995<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
         st.limit = Some(p.get::<P<Limit>>(b + 2)?);
     }
     if !p.is_nil(b + 4) {
-        st.select_into_opt = Some(p.get::<P<SelectIntoOption>>(b + 4)?);
+        let mut x = p.get::<P<SelectIntoOption>>(b + 4)?;
+        x.twice = st.select_into_opt.is_some();
+        st.select_into_opt = Some(x);
     }
     Ok(Val::Stmt(Stmt::from(st)))
 }
 
 /// `SelectStmt: tableKwd TableName OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption`
 #[inline(always)]
-fn r1996<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2011<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = P::new(SelectStmt {
         kind: SelectStmtKind::Table,
         fields: P::new(FieldList {
@@ -10496,7 +10581,7 @@ fn r1996<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmt: values ValuesStmtList OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption`
 #[inline(always)]
-fn r1997<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2012<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = P::new(SelectStmt {
         kind: SelectStmtKind::Values,
         fields: P::new(FieldList {
@@ -10543,7 +10628,7 @@ fn r1997<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtWithClause: WithClause SelectStmt`
 #[inline(always)]
-fn r1998<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2013<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel = p.get::<P<SelectStmt>>(b + 1)?;
     sel.with = Some(p.get::<P<WithClause>>(b)?);
     Ok(Val::Stmt(Stmt::from(sel)))
@@ -10551,7 +10636,7 @@ fn r1998<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtWithClause: WithClause SubSelect`
 #[inline(always)]
-fn r1999<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2014<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<Stmt> = Default::default();
     match p.get::<P<SubqueryExpr>>(b + 1)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -10572,7 +10657,7 @@ fn r1999<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WithClause: with recursive WithList`
 #[inline(always)]
-fn r2001<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2016<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ws = p.get::<P<WithClause>>(b + 2)?;
     ws.is_recursive = true;
     for cte in &mut ws.ct_es {
@@ -10583,7 +10668,7 @@ fn r2001<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WithList: WithList ',' CommonTableExpr`
 #[inline(always)]
-fn r2002<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2017<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ws = p.get::<P<WithClause>>(b)?;
     ws.ct_es
         .push(p.get::<P<CommonTableExpression>>(b + 2)?.into_inner());
@@ -10592,7 +10677,7 @@ fn r2002<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WithList: CommonTableExpr`
 #[inline(always)]
-fn r2003<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2018<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ws = P::new(WithClause::default());
     ws.ct_es = Vec::new();
     ws.ct_es
@@ -10602,7 +10687,7 @@ fn r2003<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CommonTableExpr: Identifier IdentListWithParenOpt as SubSelect`
 #[inline(always)]
-fn r2004<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2019<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut cte = P::new(CommonTableExpression::default());
     cte.name = p.ci(b)?;
     cte.col_name_list = p.get::<Vec<CiStr>>(b + 1)?;
@@ -10612,19 +10697,19 @@ fn r2004<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowClauseOptional: window WindowDefinitionList`
 #[inline(always)]
-fn r2007<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2022<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WindowSpecList(p.get::<Vec<WindowSpec>>(b + 1)?))
 }
 
 /// `WindowDefinitionList: WindowDefinition`
 #[inline(always)]
-fn r2008<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2023<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WindowSpecList(vec![p.get::<WindowSpec>(b)?]))
 }
 
 /// `WindowDefinitionList: WindowDefinitionList ',' WindowDefinition`
 #[inline(always)]
-fn r2009<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2024<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WindowSpecList(pushed(
         p.get::<Vec<WindowSpec>>(b)?,
         p.get::<WindowSpec>(b + 2)?,
@@ -10633,7 +10718,7 @@ fn r2009<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowDefinition: WindowName as WindowSpec`
 #[inline(always)]
-fn r2010<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2025<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut spec = p.get::<WindowSpec>(b + 2)?;
     spec.name = p.get::<CiStr>(b)?;
     Ok(Val::WindowSpec(P::new(spec)))
@@ -10641,19 +10726,19 @@ fn r2010<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowName: Identifier`
 #[inline(always)]
-fn r2011<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2026<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CiStr(p.ci(b)?))
 }
 
 /// `WindowSpec: '(' WindowSpecDetails ')'`
 #[inline(always)]
-fn r2012<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2027<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WindowSpec(P::new(p.get::<WindowSpec>(b + 1)?)))
 }
 
 /// `WindowSpecDetails: OptExistingWindowName OptPartitionClause OptWindowOrderByClause OptWindowFrameClause`
 #[inline(always)]
-fn r2013<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2028<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut spec = WindowSpec {
         ref_: p.get::<CiStr>(b)?,
         ..Default::default()
@@ -10672,13 +10757,13 @@ fn r2013<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptExistingWindowName: `
 #[inline(always)]
-fn r2014<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2029<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CiStr(CiStr::default()))
 }
 
 /// `OptPartitionClause: partition by ByList`
 #[inline(always)]
-fn r2017<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2032<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PartitionByClause(P::new(PartitionByClause {
         items: p.get::<Vec<ByItem>>(b + 2)?,
     })))
@@ -10686,7 +10771,7 @@ fn r2017<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptWindowFrameClause: WindowFrameUnits WindowFrameExtent`
 #[inline(always)]
-fn r2021<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2036<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameClause(P::new(FrameClause {
         type_: *p.peek::<FrameType>(b)?,
         extent: p.get::<FrameExtent>(b + 1)?,
@@ -10695,25 +10780,25 @@ fn r2021<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameUnits: rows`
 #[inline(always)]
-fn r2022<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2037<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameType(FrameType::Rows))
 }
 
 /// `WindowFrameUnits: rangeKwd`
 #[inline(always)]
-fn r2023<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2038<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameType(FrameType::Ranges))
 }
 
 /// `WindowFrameUnits: groups`
 #[inline(always)]
-fn r2024<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2039<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameType(FrameType::Groups))
 }
 
 /// `WindowFrameExtent: WindowFrameStart`
 #[inline(always)]
-fn r2025<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2040<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameExtent(P::new(FrameExtent {
         start: p.get::<FrameBound>(b)?,
         end: FrameBound {
@@ -10725,7 +10810,7 @@ fn r2025<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameStart: unbounded preceding`
 #[inline(always)]
-fn r2027<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2042<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Preceding,
         un_bounded: true,
@@ -10735,7 +10820,7 @@ fn r2027<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameStart: NumLiteral preceding`
 #[inline(always)]
-fn r2028<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2043<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Preceding,
@@ -10750,7 +10835,7 @@ fn r2028<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameStart: paramMarker preceding`
 #[inline(always)]
-fn r2029<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2044<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Preceding,
         expr: Some(Expr::from(ParamMarkerExpr::new(p.start_offset(b + 1)))),
@@ -10760,7 +10845,7 @@ fn r2029<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameStart: interval Expression TimeUnit preceding`
 #[inline(always)]
-fn r2030<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2045<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Preceding,
         expr: Some(p.get::<Expr>(b + 1)?),
@@ -10771,7 +10856,7 @@ fn r2030<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameStart: current row`
 #[inline(always)]
-fn r2031<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2046<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::CurrentRow,
         ..Default::default()
@@ -10780,7 +10865,7 @@ fn r2031<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameBetween: between WindowFrameBound and WindowFrameBound`
 #[inline(always)]
-fn r2032<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2047<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameExtent(P::new(FrameExtent {
         start: p.get::<FrameBound>(b + 1)?,
         end: p.get::<FrameBound>(b + 3)?,
@@ -10789,7 +10874,7 @@ fn r2032<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameBound: unbounded following`
 #[inline(always)]
-fn r2034<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2049<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Following,
         un_bounded: true,
@@ -10799,7 +10884,7 @@ fn r2034<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameBound: NumLiteral following`
 #[inline(always)]
-fn r2035<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2050<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Following,
@@ -10814,7 +10899,7 @@ fn r2035<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameBound: paramMarker following`
 #[inline(always)]
-fn r2036<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2051<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Following,
         expr: Some(Expr::from(ParamMarkerExpr::new(p.start_offset(b + 1)))),
@@ -10824,7 +10909,7 @@ fn r2036<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFrameBound: interval Expression TimeUnit following`
 #[inline(always)]
-fn r2037<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2052<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FrameBound(P::new(FrameBound {
         type_: BoundType::Following,
         expr: Some(p.get::<Expr>(b + 1)?),
@@ -10835,14 +10920,14 @@ fn r2037<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptWindowingClause: WindowingClause`
 #[inline(always)]
-fn r2039<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2054<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut spec = p.get::<WindowSpec>(b)?;
     Ok(Val::WindowSpecPtr(P::new(spec)))
 }
 
 /// `WindowNameOrSpec: WindowName`
 #[inline(always)]
-fn r2041<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2056<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::WindowSpec(P::new(WindowSpec {
         name: p.get::<CiStr>(b)?,
         only_alias: true,
@@ -10852,7 +10937,7 @@ fn r2041<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFuncCall: rowNumber '(' ')' WindowingClause`
 #[inline(always)]
-fn r2043<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2058<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(WindowFuncExpr {
         name: p.ident(b)?,
         spec: p.get::<WindowSpec>(b + 3)?,
@@ -10862,7 +10947,7 @@ fn r2043<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFuncCall: ntile '(' SimpleExpr ')' WindowingClause`
 #[inline(always)]
-fn r2048<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2063<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(WindowFuncExpr {
         name: p.ident(b)?,
         args: vec![p.get::<Expr>(b + 2)?],
@@ -10873,7 +10958,7 @@ fn r2048<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFuncCall: lead '(' Expression OptLeadLagInfo ')' OptNullTreatment WindowingClause`
 #[inline(always)]
-fn r2049<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2064<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut args = vec![p.get::<Expr>(b + 2)?];
     if !p.is_nil(b + 3) {
         args.extend(p.get::<Vec<Expr>>(b + 3)?);
@@ -10889,7 +10974,7 @@ fn r2049<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFuncCall: firstValue '(' Expression ')' OptNullTreatment WindowingClause`
 #[inline(always)]
-fn r2051<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2066<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(WindowFuncExpr {
         name: p.ident(b)?,
         args: vec![p.get::<Expr>(b + 2)?],
@@ -10901,7 +10986,7 @@ fn r2051<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `WindowFuncCall: nthValue '(' Expression ',' SimpleExpr ')' OptFromFirstLast OptNullTreatment WindowingClause`
 #[inline(always)]
-fn r2053<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2068<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Expr(Expr::from(P::new(WindowFuncExpr {
         name: p.ident(b)?,
         args: vec![p.get::<Expr>(b + 2)?, p.get::<Expr>(b + 4)?],
@@ -10914,7 +10999,7 @@ fn r2053<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptLeadLagInfo: ',' NumLiteral OptLLDefault`
 #[inline(always)]
-fn r2055<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2070<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut args = vec![Expr::from({
         let v = p.take(b + 1);
         p.value_expr(v)?
@@ -10927,7 +11012,7 @@ fn r2055<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptLeadLagInfo: ',' paramMarker OptLLDefault`
 #[inline(always)]
-fn r2056<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2071<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut args = vec![Expr::from(ParamMarkerExpr::new(p.start_offset(b + 1)))];
     if !p.is_nil(b + 2) {
         args.push(p.get::<Expr>(b + 2)?);
@@ -10937,7 +11022,7 @@ fn r2056<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableRefsClause: TableRefs`
 #[inline(always)]
-fn r2065<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2080<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableRefsClause(P::new(TableRefsClause {
         table_refs: Some(p.get::<P<Join>>(b)?),
     })))
@@ -10945,13 +11030,13 @@ fn r2065<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableRefs: EscapedTableRef`
 #[inline(always)]
-fn r2066<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2081<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(table_refs(p.get(b)?)))
 }
 
 /// `TableRefs: TableRefs ',' EscapedTableRef`
 #[inline(always)]
-fn r2067<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2082<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 2)?),
@@ -10962,7 +11047,7 @@ fn r2067<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableFactor: TableName PartitionNameListOpt TableAsNameOpt AsOfClauseOpt IndexHintListOpt TableSampleOpt`
 #[inline(always)]
-fn r2072<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2087<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tn = p.get::<P<TableName>>(b)?;
     tn.partition_names = p.get::<Vec<CiStr>>(b + 1)?;
     tn.index_hints = p.get::<Vec<IndexHint>>(b + 4)?;
@@ -10982,7 +11067,7 @@ fn r2072<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableFactor: SubSelect TableAsNameOpt`
 #[inline(always)]
-fn r2073<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2088<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut result_node = p.get::<P<SubqueryExpr>>(b)?.into_inner().query;
     Ok(Val::TableSource(P::new(TableSource {
         source: result_node,
@@ -10992,9 +11077,21 @@ fn r2073<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     })))
 }
 
+/// `TableFactor: SubSelect TableAsName '(' IdentList ')'`
+#[inline(always)]
+fn r2089<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    let mut result_node = p.get::<P<SubqueryExpr>>(b)?.into_inner().query;
+    Ok(Val::TableSource(P::new(TableSource {
+        source: result_node,
+        as_name: p.get::<CiStr>(b + 1)?,
+        column_names: p.get::<Vec<CiStr>>(b + 3)?,
+        lateral: Default::default(),
+    })))
+}
+
 /// `TableFactor: lateral SubSelect TableAsName IdentListWithParenOpt`
 #[inline(always)]
-fn r2074<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2090<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut result_node = p.get::<P<SubqueryExpr>>(b + 1)?.into_inner().query;
     let mut ts = P::new(TableSource {
         source: result_node,
@@ -11009,7 +11106,7 @@ fn r2074<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableFactor: '(' TableRefs ')'`
 #[inline(always)]
-fn r2075<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut j = p.get::<P<Join>>(b + 1)?;
     j.explicit_parens = true;
     Ok(Val::Join(j))
@@ -11017,55 +11114,55 @@ fn r2075<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableAsName: as Identifier`
 #[inline(always)]
-fn r2083<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2099<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CiStr(p.ci(b + 1)?))
 }
 
 /// `IndexHintType: use KeyOrIndex`
 #[inline(always)]
-fn r2084<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2100<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintType(IndexHintType::Use))
 }
 
 /// `IndexHintType: ignore KeyOrIndex`
 #[inline(always)]
-fn r2085<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2101<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintType(IndexHintType::Ignore))
 }
 
 /// `IndexHintType: force KeyOrIndex`
 #[inline(always)]
-fn r2086<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2102<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintType(IndexHintType::Force))
 }
 
 /// `IndexHintScope: `
 #[inline(always)]
-fn r2087<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2103<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintScope(IndexHintScope::Scan))
 }
 
 /// `IndexHintScope: forKwd join`
 #[inline(always)]
-fn r2088<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2104<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintScope(IndexHintScope::Join))
 }
 
 /// `IndexHintScope: forKwd order by`
 #[inline(always)]
-fn r2089<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2105<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintScope(IndexHintScope::OrderBy))
 }
 
 /// `IndexHintScope: forKwd group by`
 #[inline(always)]
-fn r2090<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2106<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintScope(IndexHintScope::GroupBy))
 }
 
 /// `IndexHint: IndexHintType IndexHintScope '(' IndexNameList ')'`
 #[inline(always)]
-fn r2091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2107<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHint(P::new(IndexHint {
         index_names: p.get::<Vec<CiStr>>(b + 3)?,
         hint_type: *p.peek::<IndexHintType>(b)?,
@@ -11075,14 +11172,14 @@ fn r2091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexNameList: `
 #[inline(always)]
-fn r2092<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut name_list: Vec<CiStr> = Default::default();
     Ok(Val::CiStrList(name_list))
 }
 
 /// `IndexHintList: IndexHint`
 #[inline(always)]
-fn r2097<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2113<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintList(vec![
         p.get::<P<IndexHint>>(b)?.into_inner(),
     ]))
@@ -11090,7 +11187,7 @@ fn r2097<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexHintList: IndexHintList IndexHint`
 #[inline(always)]
-fn r2098<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2114<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintList(pushed(
         p.get::<Vec<IndexHint>>(b)?,
         p.get::<P<IndexHint>>(b + 1)?.into_inner(),
@@ -11099,20 +11196,20 @@ fn r2098<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IndexHintListOpt: `
 #[inline(always)]
-fn r2099<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2115<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IndexHintList(Vec::new()))
 }
 
 /// `JoinTable: TableRef CrossOpt TableRef`
 #[inline(always)]
-fn r2101<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2117<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let (left, right) = (p.get(b)?, p.get(b + 2)?);
     Ok(Val::Join(cross_join(p, left, right)?))
 }
 
 /// `JoinTable: TableRef CrossOpt TableRef on Expression`
 #[inline(always)]
-fn r2102<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2118<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut on = P::new(OnCondition {
         expr: p.get::<Expr>(b + 4)?,
     });
@@ -11127,7 +11224,7 @@ fn r2102<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef CrossOpt TableRef using '(' ColumnNameList ')'`
 #[inline(always)]
-fn r2103<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2119<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 2)?),
@@ -11139,7 +11236,7 @@ fn r2103<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef JoinType OuterOpt join TableRef on Expression`
 #[inline(always)]
-fn r2104<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2120<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut on = P::new(OnCondition {
         expr: p.get::<Expr>(b + 6)?,
     });
@@ -11154,7 +11251,7 @@ fn r2104<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef JoinType OuterOpt join TableRef using '(' ColumnNameList ')'`
 #[inline(always)]
-fn r2105<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2121<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 4)?),
@@ -11166,7 +11263,7 @@ fn r2105<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef natural join TableRef`
 #[inline(always)]
-fn r2106<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 3)?),
@@ -11177,7 +11274,7 @@ fn r2106<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef natural JoinType OuterOpt join TableRef`
 #[inline(always)]
-fn r2107<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2123<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 5)?),
@@ -11189,7 +11286,7 @@ fn r2107<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef straightJoin TableRef`
 #[inline(always)]
-fn r2108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2124<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 2)?),
@@ -11200,7 +11297,7 @@ fn r2108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef straightJoin TableRef on Expression`
 #[inline(always)]
-fn r2109<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2125<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut on = P::new(OnCondition {
         expr: p.get::<Expr>(b + 4)?,
     });
@@ -11215,7 +11312,7 @@ fn r2109<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinTable: TableRef straightJoin TableRef using '(' ColumnNameList ')'`
 #[inline(always)]
-fn r2110<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2126<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Join(P::new(Join {
         left: Some(p.get::<ResultSet>(b)?),
         right: Some(p.get::<ResultSet>(b + 2)?),
@@ -11227,25 +11324,25 @@ fn r2110<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `JoinType: left`
 #[inline(always)]
-fn r2111<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2127<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::JoinType(JoinType::LeftJoin))
 }
 
 /// `JoinType: right`
 #[inline(always)]
-fn r2112<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2128<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::JoinType(JoinType::RightJoin))
 }
 
 /// `JoinType: fullJoinType`
 #[inline(always)]
-fn r2113<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2129<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::JoinType(JoinType::FullJoin))
 }
 
 /// `LimitClause: limit LimitOption`
 #[inline(always)]
-fn r2120<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2136<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Limit(P::new(Limit {
         count: Expr::from(p.get::<ValueExpr>(b + 1)?),
         offset: Default::default(),
@@ -11254,7 +11351,7 @@ fn r2120<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LimitOption: LengthNum`
 #[inline(always)]
-fn r2121<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2137<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ValueExpr({
         let v = p.take(b);
@@ -11265,7 +11362,7 @@ fn r2121<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LimitOption: paramMarker`
 #[inline(always)]
-fn r2122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2138<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ParamMarkerExpr(ParamMarkerExpr::new(
         p.start_offset(b),
     )))
@@ -11273,7 +11370,7 @@ fn r2122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FetchFirstOpt: `
 #[inline(always)]
-fn r2127<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2143<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::ValueExpr({
         let v = Val::Uint64(1);
@@ -11284,7 +11381,7 @@ fn r2127<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtLimit: limit LimitOption`
 #[inline(always)]
-fn r2129<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2145<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Limit(P::new(Limit {
         count: p.get::<Expr>(b + 1)?,
         offset: Default::default(),
@@ -11293,7 +11390,7 @@ fn r2129<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtLimit: limit LimitOption ',' LimitOption`
 #[inline(always)]
-fn r2130<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Limit(P::new(Limit {
         offset: Some(p.get::<Expr>(b + 1)?),
         count: p.get::<Expr>(b + 3)?,
@@ -11302,7 +11399,7 @@ fn r2130<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtLimit: limit LimitOption offset LimitOption`
 #[inline(always)]
-fn r2131<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2147<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Limit(P::new(Limit {
         offset: Some(p.get::<Expr>(b + 3)?),
         count: p.get::<Expr>(b + 1)?,
@@ -11311,7 +11408,7 @@ fn r2131<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtLimit: fetch FirstOrNext FetchFirstOpt RowOrRows only`
 #[inline(always)]
-fn r2132<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2148<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Limit(P::new(Limit {
         count: p.get::<Expr>(b + 2)?,
         offset: Default::default(),
@@ -11320,7 +11417,7 @@ fn r2132<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: TableOptimizerHints`
 #[inline(always)]
-fn r2135<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2151<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.table_hints = p.get::<Vec<TableOptimizerHint>>(b)?;
@@ -11329,7 +11426,7 @@ fn r2135<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: DistinctOpt`
 #[inline(always)]
-fn r2136<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2152<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     if *p.peek::<bool>(b)? {
@@ -11343,7 +11440,7 @@ fn r2136<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: Priority`
 #[inline(always)]
-fn r2137<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2153<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.priority = *p.peek::<PriorityEnum>(b)?;
@@ -11352,7 +11449,7 @@ fn r2137<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: sqlSmallResult`
 #[inline(always)]
-fn r2138<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2154<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.sql_small_result = true;
@@ -11361,7 +11458,7 @@ fn r2138<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: sqlBigResult`
 #[inline(always)]
-fn r2139<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2155<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.sql_big_result = true;
@@ -11370,7 +11467,7 @@ fn r2139<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: sqlBufferResult`
 #[inline(always)]
-fn r2140<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2156<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.sql_buffer_result = true;
@@ -11379,7 +11476,7 @@ fn r2140<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: SelectStmtSQLCache`
 #[inline(always)]
-fn r2141<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2157<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = *p.peek::<bool>(b)?;
     Ok(Val::SelectStmtOpts(opt))
@@ -11387,7 +11484,7 @@ fn r2141<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: sqlCalcFoundRows`
 #[inline(always)]
-fn r2142<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2158<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.calc_found_rows = true;
@@ -11396,7 +11493,7 @@ fn r2142<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpt: straightJoin`
 #[inline(always)]
-fn r2143<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2159<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     opt.straight_join = true;
@@ -11405,7 +11502,7 @@ fn r2143<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOpts: `
 #[inline(always)]
-fn r2144<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2160<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = P::new(SelectStmtOpts::default());
     opt.sql_cache = true;
     Ok(Val::SelectStmtOpts(opt))
@@ -11413,7 +11510,7 @@ fn r2144<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtOptsList: SelectStmtOptsList SelectStmtOpt`
 #[inline(always)]
-fn r2146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2162<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut opt = p.get::<P<SelectStmtOpts>>(b + 1)?;
     let opts = p.peek_mut::<P<SelectStmtOpts>>(b)?;
     if opts.table_hints.is_empty() {
@@ -11439,7 +11536,7 @@ fn r2146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOptimizerHints: hintComment`
 #[inline(always)]
-fn r2148<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2164<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let at = p.lexer.line_col(p.lexer.last_hint);
     let (hints, warnings) = crate::hint::parse(p.ident_ref(b)?, p.sql_mode(), at);
     p.lexer.warns.extend(warnings);
@@ -11448,15 +11545,25 @@ fn r2148<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectStmtFieldList: FieldList`
 #[inline(always)]
-fn r2153<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldList(P::new(FieldList {
         fields: p.get::<Vec<SelectField>>(b)?,
     })))
 }
 
-/// `SelectStmtIntoOption: into outfile stringLit Fields Lines`
+/// `SelectInto: into ColumnNameOrUserVariableList`
 #[inline(always)]
-fn r2157<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2174<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::SelectIntoOption(P::new(SelectIntoOption {
+        tp: SelectIntoType::Vars,
+        vars: p.get::<Vec<ColumnNameOrUserVar>>(b + 1)?,
+        ..Default::default()
+    })))
+}
+
+/// `SelectInto: into outfile stringLit Fields Lines`
+#[inline(always)]
+fn r2175<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(SelectIntoOption {
         tp: SelectIntoType::Outfile,
         file_name: p.ident(b + 2)?,
@@ -11473,13 +11580,13 @@ fn r2157<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SubSelect: '(' SelectStmt ')'`
 #[inline(always)]
-fn r2158<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2176<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     subquery(p, b)
 }
 
 /// `SelectLockOpt: forKwd update OfTablesOpt`
 #[inline(always)]
-fn r2163<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForUpdate,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11489,7 +11596,7 @@ fn r2163<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd share OfTablesOpt`
 #[inline(always)]
-fn r2164<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2182<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForShare,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11499,7 +11606,7 @@ fn r2164<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd update OfTablesOpt nowait`
 #[inline(always)]
-fn r2165<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2183<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForUpdateNoWait,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11509,7 +11616,7 @@ fn r2165<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd update OfTablesOpt wait NUM`
 #[inline(always)]
-fn r2166<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForUpdateWaitN,
         wait_sec: get_uint64_from_num(p.raw(b + 4)),
@@ -11519,7 +11626,7 @@ fn r2166<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd share OfTablesOpt nowait`
 #[inline(always)]
-fn r2167<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2185<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForShareNoWait,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11529,7 +11636,7 @@ fn r2167<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd update OfTablesOpt skip locked`
 #[inline(always)]
-fn r2168<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForUpdateSkipLocked,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11539,7 +11646,7 @@ fn r2168<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: forKwd share OfTablesOpt skip locked`
 #[inline(always)]
-fn r2169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2187<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForShareSkipLocked,
         tables: p.get::<Vec<TableName>>(b + 2)?,
@@ -11549,7 +11656,7 @@ fn r2169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SelectLockOpt: lock in share mode`
 #[inline(always)]
-fn r2170<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2188<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SelectLockInfo(P::new(SelectLockInfo {
         lock_type: SelectLockType::ForShare,
         tables: Vec::new(),
@@ -11559,19 +11666,19 @@ fn r2170<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OfTablesOpt: `
 #[inline(always)]
-fn r2171<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableNameList(Vec::new()))
 }
 
 /// `OfTablesOpt: of TableNameList`
 #[inline(always)]
-fn r2172<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableNameList(p.get::<Vec<TableName>>(b + 1)?))
 }
 
 /// `SetOprStmt: WithClause SetOprStmtWithLimitOrderBy`
 #[inline(always)]
-fn r2175<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut set_opr = p.get::<P<SetOprStmt>>(b + 1)?;
     set_opr.with = Some(p.get::<P<WithClause>>(b)?);
     Ok(Val::Stmt(Stmt::from(set_opr)))
@@ -11579,7 +11686,7 @@ fn r2175<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprStmtWoutLimitOrderBy: SetOprClauseList SetOpr SelectStmt`
 #[inline(always)]
-fn r2177<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2195<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut selects = p.get::<Vec<SetOprNode>>(b)?;
     end_last_select(p, b + 1, &mut selects)?;
     let mut s = p.get::<P<SelectStmt>>(b + 2)?;
@@ -11591,28 +11698,28 @@ fn r2177<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprStmtWoutLimitOrderBy: SetOprClauseList SetOpr SubSelect`
 #[inline(always)]
-fn r2178<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2196<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = with_last_subquery(p, b)?;
     Ok(Val::Stmt(set_operation(selects, None, None)))
 }
 
 /// `SetOprStmtWithLimitOrderBy: SetOprClauseList SetOpr SubSelect OrderBy`
 #[inline(always)]
-fn r2179<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2197<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = with_last_subquery(p, b)?;
     Ok(Val::Stmt(set_operation(selects, Some(p.get(b + 3)?), None)))
 }
 
 /// `SetOprStmtWithLimitOrderBy: SetOprClauseList SetOpr SubSelect SelectStmtLimit`
 #[inline(always)]
-fn r2180<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = with_last_subquery(p, b)?;
     Ok(Val::Stmt(set_operation(selects, None, Some(p.get(b + 3)?))))
 }
 
 /// `SetOprStmtWithLimitOrderBy: SetOprClauseList SetOpr SubSelect OrderBy SelectStmtLimit`
 #[inline(always)]
-fn r2181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = with_last_subquery(p, b)?;
     Ok(Val::Stmt(set_operation(
         selects,
@@ -11623,21 +11730,21 @@ fn r2181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprStmtWithLimitOrderBy: SubSelect OrderBy`
 #[inline(always)]
-fn r2182<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2200<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = vec![operand(p.get(b)?, true)];
     Ok(Val::Stmt(set_operation(selects, Some(p.get(b + 1)?), None)))
 }
 
 /// `SetOprStmtWithLimitOrderBy: SubSelect SelectStmtLimit`
 #[inline(always)]
-fn r2183<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = vec![operand(p.get(b)?, true)];
     Ok(Val::Stmt(set_operation(selects, None, Some(p.get(b + 1)?))))
 }
 
 /// `SetOprStmtWithLimitOrderBy: SubSelect OrderBy SelectStmtLimit`
 #[inline(always)]
-fn r2184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2202<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let selects = vec![operand(p.get(b)?, true)];
     Ok(Val::Stmt(set_operation(
         selects,
@@ -11648,7 +11755,7 @@ fn r2184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprClauseList: SetOprClauseList SetOpr SetOprClause`
 #[inline(always)]
-fn r2186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut selects = p.get::<Vec<SetOprNode>>(b)?;
     end_last_select(p, b + 1, &mut selects)?;
     let mut more = p.get::<Vec<SetOprNode>>(b + 2)?;
@@ -11664,7 +11771,7 @@ fn r2186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprClause: SelectStmt`
 #[inline(always)]
-fn r2187<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2205<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetOprNodeList(vec![SetOprNode::from(
         p.get::<P<SelectStmt>>(b)?,
     )]))
@@ -11672,13 +11779,13 @@ fn r2187<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOprClause: SubSelect`
 #[inline(always)]
-fn r2188<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetOprNodeList(vec![operand(p.get(b)?, false)]))
 }
 
 /// `SetOpr: union SetOprOpt`
 #[inline(always)]
-fn r2189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp: SetOprType = Default::default();
     tp = SetOprType::Union;
     if !*nn!(bool::peek(p.raw(b + 1))) {
@@ -11689,7 +11796,7 @@ fn r2189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOpr: except SetOprOpt`
 #[inline(always)]
-fn r2190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2208<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp: SetOprType = Default::default();
     tp = SetOprType::Except;
     if !*nn!(bool::peek(p.raw(b + 1))) {
@@ -11700,7 +11807,7 @@ fn r2190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetOpr: intersect SetOprOpt`
 #[inline(always)]
-fn r2191<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp: SetOprType = Default::default();
     tp = SetOprType::Intersect;
     if !*nn!(bool::peek(p.raw(b + 1))) {
@@ -11711,7 +11818,7 @@ fn r2191<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set VariableAssignmentList`
 #[inline(always)]
-fn r2193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2211<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetStmt {
         variables: p.get::<Vec<VariableAssignment>>(b + 1)?,
         ..Default::default()
@@ -11720,7 +11827,7 @@ fn r2193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set password EqOrAssignmentEq PasswordOpt`
 #[inline(always)]
-fn r2194<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetPwdStmt {
         password: p.ident(b + 3)?,
         ..Default::default()
@@ -11729,7 +11836,7 @@ fn r2194<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set password EqOrAssignmentEq PasswordOpt retain current password`
 #[inline(always)]
-fn r2195<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetPwdStmt {
         password: p.ident(b + 3)?,
         retain_current_password: true,
@@ -11739,7 +11846,7 @@ fn r2195<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set password forKwd Username EqOrAssignmentEq PasswordOpt`
 #[inline(always)]
-fn r2196<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2214<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetPwdStmt {
         user: Some(p.get::<P<UserIdentity>>(b + 3)?),
         password: p.ident(b + 5)?,
@@ -11749,7 +11856,7 @@ fn r2196<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set password forKwd Username EqOrAssignmentEq PasswordOpt retain current password`
 #[inline(always)]
-fn r2197<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2215<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetPwdStmt {
         user: Some(p.get::<P<UserIdentity>>(b + 3)?),
         password: p.ident(b + 5)?,
@@ -11760,7 +11867,7 @@ fn r2197<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set global transaction TransactionChars`
 #[inline(always)]
-fn r2198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2216<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut vars = p.get::<Vec<VariableAssignment>>(b + 3)?;
     for v in &mut vars {
         v.is_global = true;
@@ -11773,7 +11880,7 @@ fn r2198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set session transaction TransactionChars`
 #[inline(always)]
-fn r2199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetStmt {
         variables: p.get::<Vec<VariableAssignment>>(b + 3)?,
         ..Default::default()
@@ -11782,7 +11889,7 @@ fn r2199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set transaction TransactionChars`
 #[inline(always)]
-fn r2200<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2218<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut variables = p.get::<Vec<VariableAssignment>>(b + 2)?;
     for v in &mut variables {
         if v.name == "tx_isolation" {
@@ -11798,7 +11905,7 @@ fn r2200<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set config Identifier ConfigItemName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2219<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetConfigStmt {
         type_: to_lower(p.ident_ref(b + 2)?),
         name: p.ident(b + 3)?,
@@ -11810,7 +11917,7 @@ fn r2201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set config stringLit ConfigItemName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2202<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2220<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetConfigStmt {
         instance: p.ident(b + 2)?,
         name: p.ident(b + 3)?,
@@ -11822,7 +11929,7 @@ fn r2202<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set sessionStates stringLit`
 #[inline(always)]
-fn r2203<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2221<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetSessionStatesStmt {
         session_states: p.ident(b + 2)?,
         ..Default::default()
@@ -11831,7 +11938,7 @@ fn r2203<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetStmt: set resource group ResourceGroupName`
 #[inline(always)]
-fn r2204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2222<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SetResourceGroupStmt {
         name: p.ci(b + 3)?,
         ..Default::default()
@@ -11840,13 +11947,13 @@ fn r2204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetRoleStmt: set role SetRoleOpt`
 #[inline(always)]
-fn r2205<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(p.get::<P<SetRoleStmt>>(b + 2)?)))
 }
 
 /// `SetDefaultRoleStmt: set defaultKwd role SetDefaultRoleOpt to UsernameList`
 #[inline(always)]
-fn r2206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2224<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tmp = p.get::<P<SetRoleStmt>>(b + 3)?;
     Ok(Val::Stmt(Stmt::from(P::new(SetDefaultRoleStmt {
         set_role_opt: tmp.set_role_opt,
@@ -11858,7 +11965,7 @@ fn r2206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetDefaultRoleOpt: none`
 #[inline(always)]
-fn r2207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2225<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetRoleStmt(P::new(SetRoleStmt {
         set_role_opt: SetRoleStmtType::None,
         role_list: Vec::new(),
@@ -11868,7 +11975,7 @@ fn r2207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetDefaultRoleOpt: all`
 #[inline(always)]
-fn r2208<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2226<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetRoleStmt(P::new(SetRoleStmt {
         set_role_opt: SetRoleStmtType::All,
         role_list: Vec::new(),
@@ -11878,7 +11985,7 @@ fn r2208<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetDefaultRoleOpt: RolenameList`
 #[inline(always)]
-fn r2209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2227<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetRoleStmt(P::new(SetRoleStmt {
         set_role_opt: SetRoleStmtType::Regular,
         role_list: p.get::<Vec<RoleIdentity>>(b)?,
@@ -11888,7 +11995,7 @@ fn r2209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetRoleOpt: all except RolenameList`
 #[inline(always)]
-fn r2210<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2228<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetRoleStmt(P::new(SetRoleStmt {
         set_role_opt: SetRoleStmtType::AllExcept,
         role_list: p.get::<Vec<RoleIdentity>>(b + 2)?,
@@ -11898,7 +12005,7 @@ fn r2210<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetRoleOpt: defaultKwd`
 #[inline(always)]
-fn r2212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2230<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SetRoleStmt(P::new(SetRoleStmt {
         set_role_opt: SetRoleStmtType::Default,
         role_list: Vec::new(),
@@ -11908,7 +12015,7 @@ fn r2212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChars: TransactionChar`
 #[inline(always)]
-fn r2213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2231<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b) {
         yy = p.take(b);
@@ -11920,7 +12027,7 @@ fn r2213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChars: TransactionChars ',' TransactionChar`
 #[inline(always)]
-fn r2214<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 2) {
         let mut var_assigns = p.get::<Vec<VariableAssignment>>(b + 2)?;
@@ -11936,7 +12043,7 @@ fn r2214<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChar: isolation level IsolationLevel`
 #[inline(always)]
-fn r2215<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2233<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut var_assigns = Vec::new();
     let mut expr = {
         let v = Val::Str(p.ident(b + 2)?);
@@ -11955,7 +12062,7 @@ fn r2215<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChar: read write`
 #[inline(always)]
-fn r2216<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut var_assigns = Vec::new();
     let mut expr = {
         let v = Val::Str(Str::from_static("0"));
@@ -11974,7 +12081,7 @@ fn r2216<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChar: read only`
 #[inline(always)]
-fn r2217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut var_assigns = Vec::new();
     let mut expr = {
         let v = Val::Str(Str::from_static("1"));
@@ -11993,7 +12100,7 @@ fn r2217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TransactionChar: read only AsOfClause`
 #[inline(always)]
-fn r2218<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2236<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut var_assigns = Vec::new();
     let mut asof = p.get::<P<AsOfClause>>(b + 2)?;
     {
@@ -12011,31 +12118,31 @@ fn r2218<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IsolationLevel: repeatable read`
 #[inline(always)]
-fn r2219<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2237<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("REPEATABLE-READ".as_bytes()))
 }
 
 /// `IsolationLevel: read committed`
 #[inline(always)]
-fn r2220<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2238<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("READ-COMMITTED".as_bytes()))
 }
 
 /// `IsolationLevel: read uncommitted`
 #[inline(always)]
-fn r2221<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("READ-UNCOMMITTED".as_bytes()))
 }
 
 /// `IsolationLevel: serializable`
 #[inline(always)]
-fn r2222<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("SERIALIZABLE".as_bytes()))
 }
 
 /// `SetExpr: on`
 #[inline(always)]
-fn r2223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2241<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Str(Str::from_static("ON"));
@@ -12046,7 +12153,7 @@ fn r2223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetExpr: binaryType`
 #[inline(always)]
-fn r2224<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2242<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Str(Str::from_static("BINARY"));
@@ -12057,7 +12164,7 @@ fn r2224<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableName: Identifier '.' Identifier`
 #[inline(always)]
-fn r2229<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2247<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Str(concat(&[
         bytes(&(concat(&[bytes(p.ident_ref(b)?), bytes(".")]))),
         bytes(p.ident_ref(b + 2)?),
@@ -12066,7 +12173,7 @@ fn r2229<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConfigItemName: Identifier '-' ConfigItemName`
 #[inline(always)]
-fn r2232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2250<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Str(concat(&[
         bytes(&(concat(&[bytes(p.ident_ref(b)?), bytes("-")]))),
         bytes(p.ident_ref(b + 2)?),
@@ -12075,7 +12182,7 @@ fn r2232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: VariableName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2233<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: p.ident(b)?,
         value: p.get::<Expr>(b + 2)?,
@@ -12088,7 +12195,7 @@ fn r2233<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: global VariableName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2252<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: p.ident(b + 1)?,
         value: p.get::<Expr>(b + 3)?,
@@ -12101,7 +12208,7 @@ fn r2234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: instance VariableName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2253<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: p.ident(b + 1)?,
         value: p.get::<Expr>(b + 3)?,
@@ -12114,7 +12221,7 @@ fn r2235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: session VariableName EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2236<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2254<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: p.ident(b + 1)?,
         value: p.get::<Expr>(b + 3)?,
@@ -12127,7 +12234,7 @@ fn r2236<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: doubleAtIdentifier EqOrAssignmentEq SetExpr`
 #[inline(always)]
-fn r2238<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = to_lower(p.ident_ref(b)?);
     let mut is_global: bool = Default::default();
     let mut is_instance: bool = Default::default();
@@ -12156,7 +12263,7 @@ fn r2238<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: singleAtIdentifier EqOrAssignmentEq Expression`
 #[inline(always)]
-fn r2239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = p.ident(b)?;
     v = trim_prefix(&v, "@");
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
@@ -12171,7 +12278,7 @@ fn r2239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: names CharsetName`
 #[inline(always)]
-fn r2240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2258<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::VariableAssignment(P::new(VariableAssignment {
         name: Str::from_static("SetNAMES"),
@@ -12189,7 +12296,7 @@ fn r2240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: names CharsetName collate StringName`
 #[inline(always)]
-fn r2242<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2260<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::VariableAssignment(P::new(VariableAssignment {
         name: Str::from_static("SetNAMES"),
@@ -12210,7 +12317,7 @@ fn r2242<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: names defaultKwd`
 #[inline(always)]
-fn r2243<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = P::new(DefaultExpr::default());
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: Str::from_static("SetNAMES"),
@@ -12224,7 +12331,7 @@ fn r2243<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignment: CharsetKw CharsetNameOrDefault`
 #[inline(always)]
-fn r2244<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignment(P::new(VariableAssignment {
         name: Str::from_static("SetCharset"),
         value: p.get::<Expr>(b + 1)?,
@@ -12237,7 +12344,7 @@ fn r2244<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CharsetNameOrDefault: CharsetName`
 #[inline(always)]
-fn r2245<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2263<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::Expr(Expr::from({
         let v = Val::Str(p.ident(b)?);
@@ -12248,7 +12355,7 @@ fn r2245<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CharsetName: StringName`
 #[inline(always)]
-fn r2247<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2265<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     match charset::supported_name(p.ident_ref(b)?) {
         Ok(s) => Ok(Val::Str(Str::from_static(s))),
         Err(_) => {
@@ -12260,13 +12367,13 @@ fn r2247<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CharsetName: binaryType`
 #[inline(always)]
-fn r2248<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2266<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Ident("binary".as_bytes()))
 }
 
 /// `CollationName: StringName`
 #[inline(always)]
-fn r2249<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2267<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     match charset::collation_by_name(p.ident_ref(b)?) {
         Ok(s) => Ok(Val::Str(Str::from_static(s))),
         Err(e) => {
@@ -12278,7 +12385,7 @@ fn r2249<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignmentList: VariableAssignment`
 #[inline(always)]
-fn r2251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2269<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignmentList(vec![
         p.get::<P<VariableAssignment>>(b)?.into_inner(),
     ]))
@@ -12286,7 +12393,7 @@ fn r2251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `VariableAssignmentList: VariableAssignmentList ',' VariableAssignment`
 #[inline(always)]
-fn r2252<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2270<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VariableAssignmentList(pushed(
         p.get::<Vec<VariableAssignment>>(b)?,
         p.get::<P<VariableAssignment>>(b + 2)?.into_inner(),
@@ -12295,7 +12402,7 @@ fn r2252<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SystemVariable: doubleAtIdentifier`
 #[inline(always)]
-fn r2255<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2273<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = to_lower(p.ident_ref(b)?);
     let mut is_global: bool = Default::default();
     let mut is_instance: bool = Default::default();
@@ -12326,7 +12433,7 @@ fn r2255<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UserVariable: singleAtIdentifier`
 #[inline(always)]
-fn r2256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2274<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = p.ident(b)?;
     v = trim_prefix(&v, "@");
     Ok(Val::Expr(Expr::from(P::new(VariableExpr {
@@ -12339,7 +12446,7 @@ fn r2256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Username: StringName`
 #[inline(always)]
-fn r2257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2275<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentity(P::new(UserIdentity {
         username: p.ident(b)?,
         hostname: Str::from_static("%"),
@@ -12349,7 +12456,7 @@ fn r2257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Username: StringName '@' StringName`
 #[inline(always)]
-fn r2258<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2276<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentity(P::new(UserIdentity {
         username: p.ident(b)?,
         hostname: to_lower(p.ident_ref(b + 2)?),
@@ -12359,7 +12466,7 @@ fn r2258<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Username: StringName singleAtIdentifier`
 #[inline(always)]
-fn r2259<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2277<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentity(P::new(UserIdentity {
         username: p.ident(b)?,
         hostname: to_lower(&trim_prefix(p.ident_ref(b + 1)?, "@")),
@@ -12369,7 +12476,7 @@ fn r2259<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UsernameList: Username`
 #[inline(always)]
-fn r2261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2279<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentityList(vec![
         p.get::<P<UserIdentity>>(b)?.into_inner(),
     ]))
@@ -12377,7 +12484,7 @@ fn r2261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UsernameList: UsernameList ',' Username`
 #[inline(always)]
-fn r2262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserIdentityList(pushed(
         p.get::<Vec<UserIdentity>>(b)?,
         p.get::<P<UserIdentity>>(b + 2)?.into_inner(),
@@ -12386,7 +12493,7 @@ fn r2262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RolenameComposed: StringName '@' StringName`
 #[inline(always)]
-fn r2278<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2296<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentity(P::new(RoleIdentity {
         username: p.ident(b)?,
         hostname: to_lower(p.ident_ref(b + 2)?),
@@ -12395,7 +12502,7 @@ fn r2278<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RolenameComposed: StringName singleAtIdentifier`
 #[inline(always)]
-fn r2279<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentity(P::new(RoleIdentity {
         username: p.ident(b)?,
         hostname: to_lower(&trim_prefix(p.ident_ref(b + 1)?, "@")),
@@ -12404,7 +12511,7 @@ fn r2279<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RolenameWithoutIdent: stringLit`
 #[inline(always)]
-fn r2280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentity(P::new(RoleIdentity {
         username: p.ident(b)?,
         hostname: Str::from_static("%"),
@@ -12413,7 +12520,7 @@ fn r2280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RolenameList: Rolename`
 #[inline(always)]
-fn r2284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentityList(vec![
         p.get::<P<RoleIdentity>>(b)?.into_inner(),
     ]))
@@ -12421,7 +12528,7 @@ fn r2284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RolenameList: RolenameList ',' Rolename`
 #[inline(always)]
-fn r2285<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentityList(pushed(
         p.get::<Vec<RoleIdentity>>(b)?,
         p.get::<P<RoleIdentity>>(b + 2)?.into_inner(),
@@ -12430,7 +12537,7 @@ fn r2285<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmtLimitOpt: limit LengthNum`
 #[inline(always)]
-fn r2286<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2304<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LimitSimple(P::new(LimitSimple {
         offset: 0,
         count: *p.peek::<u64>(b + 1)?,
@@ -12439,7 +12546,7 @@ fn r2286<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmtLimitOpt: limit LengthNum ',' LengthNum`
 #[inline(always)]
-fn r2287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2305<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LimitSimple(P::new(LimitSimple {
         offset: *p.peek::<u64>(b + 1)?,
         count: *p.peek::<u64>(b + 3)?,
@@ -12448,7 +12555,7 @@ fn r2287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmtLimitOpt: limit LengthNum offset LengthNum`
 #[inline(always)]
-fn r2288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LimitSimple(P::new(LimitSimple {
         offset: *p.peek::<u64>(b + 3)?,
         count: *p.peek::<u64>(b + 1)?,
@@ -12457,19 +12564,19 @@ fn r2288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BDRRole: primary`
 #[inline(always)]
-fn r2289<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BDRRole(BDRRole::Primary))
 }
 
 /// `BDRRole: secondary`
 #[inline(always)]
-fn r2290<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::BDRRole(BDRRole::Secondary))
 }
 
 /// `AdminStmt: admin show ddl`
 #[inline(always)]
-fn r2291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2309<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ShowDDL,
         ..Default::default()
@@ -12478,7 +12585,7 @@ fn r2291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show ddl jobs WhereClauseOptional`
 #[inline(always)]
-fn r2292<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2310<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(AdminStmt {
         tp: AdminStmtType::ShowDDLJobs,
         ..Default::default()
@@ -12491,7 +12598,7 @@ fn r2292<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show ddl jobs Int64Num WhereClauseOptional`
 #[inline(always)]
-fn r2293<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2311<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(AdminStmt {
         tp: AdminStmtType::ShowDDLJobs,
         job_number: *p.peek::<i64>(b + 4)?,
@@ -12505,7 +12612,7 @@ fn r2293<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show TableName next_row_id`
 #[inline(always)]
-fn r2294<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2312<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ShowNextRowID,
         tables: vec![p.get::<P<TableName>>(b + 2)?.into_inner()],
@@ -12515,7 +12622,7 @@ fn r2294<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin check tableKwd TableNameList`
 #[inline(always)]
-fn r2295<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2313<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CheckTable,
         tables: p.get::<Vec<TableName>>(b + 3)?,
@@ -12525,7 +12632,7 @@ fn r2295<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin check index TableName Identifier`
 #[inline(always)]
-fn r2296<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CheckIndex,
         tables: vec![p.get::<P<TableName>>(b + 3)?.into_inner()],
@@ -12536,7 +12643,7 @@ fn r2296<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin recover index TableName Identifier`
 #[inline(always)]
-fn r2297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::RecoverIndex,
         tables: vec![p.get::<P<TableName>>(b + 3)?.into_inner()],
@@ -12547,7 +12654,7 @@ fn r2297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin create workload snapshot`
 #[inline(always)]
-fn r2298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::WorkloadRepoCreate,
         ..Default::default()
@@ -12556,7 +12663,7 @@ fn r2298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin cleanup index TableName Identifier`
 #[inline(always)]
-fn r2299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CleanupIndex,
         tables: vec![p.get::<P<TableName>>(b + 3)?.into_inner()],
@@ -12567,7 +12674,7 @@ fn r2299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin check index TableName Identifier HandleRangeList`
 #[inline(always)]
-fn r2300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CheckIndexRange,
         tables: vec![p.get::<P<TableName>>(b + 3)?.into_inner()],
@@ -12579,7 +12686,7 @@ fn r2300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin checksum tableKwd TableNameList`
 #[inline(always)]
-fn r2301<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ChecksumTable,
         tables: p.get::<Vec<TableName>>(b + 3)?,
@@ -12589,7 +12696,7 @@ fn r2301<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin cancel ddl jobs NumList`
 #[inline(always)]
-fn r2302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CancelDDLJobs,
         job_ids: p.get::<Vec<i64>>(b + 4)?,
@@ -12599,7 +12706,7 @@ fn r2302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin pause ddl jobs NumList`
 #[inline(always)]
-fn r2303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2321<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::PauseDDLJobs,
         job_ids: p.get::<Vec<i64>>(b + 4)?,
@@ -12609,7 +12716,7 @@ fn r2303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin resume ddl jobs NumList`
 #[inline(always)]
-fn r2304<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ResumeDDLJobs,
         job_ids: p.get::<Vec<i64>>(b + 4)?,
@@ -12619,7 +12726,7 @@ fn r2304<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show ddl job queries NumList`
 #[inline(always)]
-fn r2305<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ShowDDLJobQueries,
         job_ids: p.get::<Vec<i64>>(b + 5)?,
@@ -12629,7 +12736,7 @@ fn r2305<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show ddl job queries AdminStmtLimitOpt`
 #[inline(always)]
-fn r2306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ret = P::new(AdminStmt {
         tp: AdminStmtType::ShowDDLJobQueriesWithRange,
         ..Default::default()
@@ -12641,7 +12748,7 @@ fn r2306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show slow AdminShowSlow`
 #[inline(always)]
-fn r2307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ShowSlow,
         show_slow: Some(p.get::<P<ShowSlow>>(b + 3)?),
@@ -12651,7 +12758,7 @@ fn r2307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin reload exprPushdownBlacklist`
 #[inline(always)]
-fn r2308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ReloadExprPushdownBlacklist,
         ..Default::default()
@@ -12660,7 +12767,7 @@ fn r2308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin reload optRuleBlacklist`
 #[inline(always)]
-fn r2309<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ReloadOptRuleBlacklist,
         ..Default::default()
@@ -12669,7 +12776,7 @@ fn r2309<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin plugins enable PluginNameList`
 #[inline(always)]
-fn r2310<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::PluginEnable,
         plugins: p.get::<Vec<Str>>(b + 3)?,
@@ -12679,7 +12786,7 @@ fn r2310<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin plugins disable PluginNameList`
 #[inline(always)]
-fn r2311<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::PluginDisable,
         plugins: p.get::<Vec<Str>>(b + 3)?,
@@ -12689,7 +12796,7 @@ fn r2311<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin cleanup tableKwd lock TableNameList`
 #[inline(always)]
-fn r2312<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CleanupTableLockStmt {
         tables: p.get::<Vec<TableName>>(b + 4)?,
         ..Default::default()
@@ -12698,7 +12805,7 @@ fn r2312<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin repair tableKwd TableName CreateTableStmt`
 #[inline(always)]
-fn r2313<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(RepairTableStmt {
         table: p.get::<P<TableName>>(b + 3)?,
         create_stmt: p.get::<P<CreateTableStmt>>(b + 4)?,
@@ -12708,7 +12815,7 @@ fn r2313<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin repair affinity tableKwd group Identifier ForceOpt`
 #[inline(always)]
-fn r2314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(
         RepairAffinityTableGroupStmt {
             group_name: p.ci(b + 5)?,
@@ -12720,7 +12827,7 @@ fn r2314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin flush bindings`
 #[inline(always)]
-fn r2315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::FlushBindings,
         ..Default::default()
@@ -12729,7 +12836,7 @@ fn r2315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin capture bindings`
 #[inline(always)]
-fn r2316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::CaptureBindings,
         ..Default::default()
@@ -12738,7 +12845,7 @@ fn r2316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin evolve bindings`
 #[inline(always)]
-fn r2317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::EvolveBindings,
         ..Default::default()
@@ -12747,7 +12854,7 @@ fn r2317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin reload bindings`
 #[inline(always)]
-fn r2318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ReloadBindings,
         ..Default::default()
@@ -12756,7 +12863,7 @@ fn r2318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin reload cluster bindings`
 #[inline(always)]
-fn r2319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ReloadClusterBindings,
         ..Default::default()
@@ -12765,7 +12872,7 @@ fn r2319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin reload statsExtended`
 #[inline(always)]
-fn r2320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ReloadStatistics,
         ..Default::default()
@@ -12774,7 +12881,7 @@ fn r2320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin flush StatementScope planCache`
 #[inline(always)]
-fn r2322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::FlushPlanCache,
         statement_scope: *p.peek::<StatementScope>(b + 2)?,
@@ -12784,7 +12891,7 @@ fn r2322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin set bdr role BDRRole`
 #[inline(always)]
-fn r2323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::SetBDRRole,
         bdr_role: *p.peek::<BDRRole>(b + 4)?,
@@ -12794,7 +12901,7 @@ fn r2323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin show bdr role`
 #[inline(always)]
-fn r2324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::ShowBDRRole,
         ..Default::default()
@@ -12803,7 +12910,7 @@ fn r2324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin unset bdr role`
 #[inline(always)]
-fn r2325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::UnsetBDRRole,
         ..Default::default()
@@ -12812,7 +12919,7 @@ fn r2325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminStmt: admin alter ddl jobs Int64Num AlterJobOptionList`
 #[inline(always)]
-fn r2326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2344<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AdminStmt {
         tp: AdminStmtType::AlterDDLJob,
         job_number: *p.peek::<i64>(b + 4)?,
@@ -12823,7 +12930,7 @@ fn r2326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterJobOptionList: AlterJobOption`
 #[inline(always)]
-fn r2327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2345<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterJobOptionList(vec![
         p.get::<P<AlterJobOption>>(b)?.into_inner(),
     ]))
@@ -12831,7 +12938,7 @@ fn r2327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterJobOptionList: AlterJobOptionList ',' AlterJobOption`
 #[inline(always)]
-fn r2328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterJobOptionList(pushed(
         p.get::<Vec<AlterJobOption>>(b)?,
         p.get::<P<AlterJobOption>>(b + 2)?.into_inner(),
@@ -12840,7 +12947,7 @@ fn r2328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterJobOption: identifier eq SignedLiteral`
 #[inline(always)]
-fn r2329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterJobOption(P::new(AlterJobOption {
         name: to_lower(p.ident_ref(b)?),
         value: p.get::<Expr>(b + 2)?,
@@ -12849,7 +12956,7 @@ fn r2329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminShowSlow: recent NUM`
 #[inline(always)]
-fn r2330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowSlow(P::new(ShowSlow {
         tp: ShowSlowType::Recent,
         count: get_uint64_from_num(p.raw(b + 1)),
@@ -12859,7 +12966,7 @@ fn r2330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminShowSlow: top NUM`
 #[inline(always)]
-fn r2331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2349<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowSlow(P::new(ShowSlow {
         tp: ShowSlowType::Top,
         kind: ShowSlowKind::Default,
@@ -12869,7 +12976,7 @@ fn r2331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminShowSlow: top internal NUM`
 #[inline(always)]
-fn r2332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2350<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowSlow(P::new(ShowSlow {
         tp: ShowSlowType::Top,
         kind: ShowSlowKind::Internal,
@@ -12879,7 +12986,7 @@ fn r2332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AdminShowSlow: top all NUM`
 #[inline(always)]
-fn r2333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2351<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowSlow(P::new(ShowSlow {
         tp: ShowSlowType::Top,
         kind: ShowSlowKind::All,
@@ -12889,13 +12996,13 @@ fn r2333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `HandleRangeList: HandleRange`
 #[inline(always)]
-fn r2334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2352<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::HandleRangeList(vec![p.get::<HandleRange>(b)?]))
 }
 
 /// `HandleRangeList: HandleRangeList ',' HandleRange`
 #[inline(always)]
-fn r2335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2353<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::HandleRangeList(pushed(
         p.get::<Vec<HandleRange>>(b)?,
         p.get::<HandleRange>(b + 2)?,
@@ -12904,7 +13011,7 @@ fn r2335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `HandleRange: '(' Int64Num ',' Int64Num ')'`
 #[inline(always)]
-fn r2336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::HandleRange(P::new(HandleRange {
         begin: *p.peek::<i64>(b + 1)?,
         end: *p.peek::<i64>(b + 3)?,
@@ -12913,13 +13020,13 @@ fn r2336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NumList: Int64Num`
 #[inline(always)]
-fn r2337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int64List(vec![*p.peek::<i64>(b)?]))
 }
 
 /// `NumList: NumList ',' Int64Num`
 #[inline(always)]
-fn r2338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int64List(pushed(
         p.get::<Vec<i64>>(b)?,
         *p.peek::<i64>(b + 2)?,
@@ -12928,14 +13035,14 @@ fn r2338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show ShowTargetFilterable ShowLikeOrWhereOpt`
 #[inline(always)]
-fn r2339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2357<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let s = p.get::<P<ShowStmt>>(b + 1)?;
     show_filter(p, b + 2, s)
 }
 
 /// `ShowStmt: show materialized views ShowDatabaseNameOpt ShowLikeOrWhereOpt`
 #[inline(always)]
-fn r2340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2358<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let s = ShowStmt {
         tp: ShowStmtType::MaterializedViews,
         db_name: p.ident(b + 3)?,
@@ -12946,7 +13053,7 @@ fn r2340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show materialized view logs ShowDatabaseNameOpt ShowLikeOrWhereOpt`
 #[inline(always)]
-fn r2341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let s = ShowStmt {
         tp: ShowStmtType::MaterializedViewLogs,
         db_name: p.ident(b + 4)?,
@@ -12957,7 +13064,7 @@ fn r2341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show materialized view TableName identifier`
 #[inline(always)]
-fn r2342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !(equal_fold(p.ident_ref(b + 4)?, "remain_logs")) {
         let e = p.errorf("syntax error: expected REMAIN_LOGS", &[]);
         p.append_error(e);
@@ -12972,7 +13079,7 @@ fn r2342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show materialized view log on TableName identifier`
 #[inline(always)]
-fn r2343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !(equal_fold(p.ident_ref(b + 6)?, "wait_purge")) {
         let e = p.errorf("syntax error: expected WAIT_PURGE", &[]);
         p.append_error(e);
@@ -12987,7 +13094,7 @@ fn r2343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create tableKwd TableName`
 #[inline(always)]
-fn r2344<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateTable,
         table: Some(p.get::<P<TableName>>(b + 3)?),
@@ -12997,7 +13104,7 @@ fn r2344<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create view TableName`
 #[inline(always)]
-fn r2345<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateView,
         table: Some(p.get::<P<TableName>>(b + 3)?),
@@ -13007,7 +13114,7 @@ fn r2345<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create materialized view TableName`
 #[inline(always)]
-fn r2346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateMaterializedView,
         table: Some(p.get::<P<TableName>>(b + 4)?),
@@ -13017,7 +13124,7 @@ fn r2346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create materialized view log on TableName`
 #[inline(always)]
-fn r2347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateMaterializedViewLog,
         table: Some(p.get::<P<TableName>>(b + 6)?),
@@ -13027,7 +13134,7 @@ fn r2347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create database IfNotExists DBName`
 #[inline(always)]
-fn r2348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateDatabase,
         if_not_exists: *p.peek::<bool>(b + 3)?,
@@ -13038,7 +13145,7 @@ fn r2348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create sequence TableName`
 #[inline(always)]
-fn r2349<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateSequence,
         table: Some(p.get::<P<TableName>>(b + 3)?),
@@ -13048,7 +13155,7 @@ fn r2349<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create placement policy PolicyName`
 #[inline(always)]
-fn r2350<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreatePlacementPolicy,
         db_name: p.ident(b + 4)?,
@@ -13058,7 +13165,7 @@ fn r2350<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create resource group ResourceGroupName`
 #[inline(always)]
-fn r2351<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateResourceGroup,
         resource_group_name: p.ident(b + 4)?,
@@ -13068,7 +13175,7 @@ fn r2351<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create affinity tableKwd group Identifier`
 #[inline(always)]
-fn r2352<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateAffinityTableGroup,
         affinity_table_group_name: p.ident(b + 5)?,
@@ -13078,7 +13185,7 @@ fn r2352<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show affinity tableKwd group status Identifier WhereClauseOptional`
 #[inline(always)]
-fn r2353<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(ShowStmt {
         tp: ShowStmtType::AffinityTableGroupStatus,
         affinity_table_group_name: p.ident(b + 5)?,
@@ -13092,7 +13199,7 @@ fn r2353<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create user Username`
 #[inline(always)]
-fn r2354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateUser,
         user: Some(p.get::<P<UserIdentity>>(b + 3)?),
@@ -13102,7 +13209,7 @@ fn r2354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show masking policies forKwd TableName WhereClauseOptional`
 #[inline(always)]
-fn r2355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(ShowStmt {
         tp: ShowStmtType::MaskingPolicies,
         table: Some(p.get::<P<TableName>>(b + 4)?),
@@ -13116,7 +13223,7 @@ fn r2355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show tableKwd TableName PartitionNameListOpt regions WhereClauseOptional`
 #[inline(always)]
-fn r2356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(ShowStmt {
         tp: ShowStmtType::Regions,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13131,7 +13238,7 @@ fn r2356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show tableKwd TableName next_row_id`
 #[inline(always)]
-fn r2357<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::TableNextRowId,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13141,7 +13248,7 @@ fn r2357<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show tableKwd TableName PartitionNameListOpt index Identifier regions WhereClauseOptional`
 #[inline(always)]
-fn r2358<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(ShowStmt {
         tp: ShowStmtType::Regions,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13157,7 +13264,7 @@ fn r2358<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show grants`
 #[inline(always)]
-fn r2359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2377<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::Grants,
         ..Default::default()
@@ -13166,7 +13273,7 @@ fn r2359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show grants forKwd Username UsingRoles`
 #[inline(always)]
-fn r2360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2378<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 4) {
         yy = Val::Stmt(Stmt::from(P::new(ShowStmt {
@@ -13188,7 +13295,7 @@ fn r2360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show master status`
 #[inline(always)]
-fn r2361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::MasterStatus,
         ..Default::default()
@@ -13197,7 +13304,7 @@ fn r2361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show binaryType log status`
 #[inline(always)]
-fn r2362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::BinlogStatus,
         ..Default::default()
@@ -13206,7 +13313,7 @@ fn r2362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show Replica status`
 #[inline(always)]
-fn r2363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2381<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::ReplicaStatus,
         ..Default::default()
@@ -13215,7 +13322,7 @@ fn r2363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show OptFull processlist`
 #[inline(always)]
-fn r2364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::ProcessList,
         full: *p.peek::<bool>(b + 1)?,
@@ -13225,7 +13332,7 @@ fn r2364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show profiles`
 #[inline(always)]
-fn r2365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::Profiles,
         ..Default::default()
@@ -13234,7 +13341,7 @@ fn r2365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show profile ShowProfileTypesOpt ShowProfileArgsOpt SelectStmtLimitOpt`
 #[inline(always)]
-fn r2366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = P::new(ShowStmt {
         tp: ShowStmtType::Profile,
         ..Default::default()
@@ -13253,7 +13360,7 @@ fn r2366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show privileges`
 #[inline(always)]
-fn r2367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::Privileges,
         ..Default::default()
@@ -13262,7 +13369,7 @@ fn r2367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show builtins`
 #[inline(always)]
-fn r2368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::Builtins,
         ..Default::default()
@@ -13271,13 +13378,13 @@ fn r2368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show placement forKwd ShowPlacementTarget`
 #[inline(always)]
-fn r2369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(p.get::<P<ShowStmt>>(b + 3)?)))
 }
 
 /// `ShowStmt: show ShowImportJobTarget Int64Num`
 #[inline(always)]
-fn r2370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = *p.peek::<i64>(b + 2)?;
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::ImportJobs,
@@ -13289,7 +13396,7 @@ fn r2370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show distribution job Int64Num`
 #[inline(always)]
-fn r2371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = *p.peek::<i64>(b + 3)?;
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::DistributionJobs,
@@ -13300,7 +13407,7 @@ fn r2371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show create procedure TableName`
 #[inline(always)]
-fn r2372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ShowStmt {
         tp: ShowStmtType::CreateProcedure,
         procedure: Some(p.get::<P<TableName>>(b + 3)?),
@@ -13310,7 +13417,7 @@ fn r2372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowStmt: show tableKwd TableName PartitionNameListOpt distributions WhereClauseOptional`
 #[inline(always)]
-fn r2373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(ShowStmt {
         tp: ShowStmtType::Distributions,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13325,7 +13432,7 @@ fn r2373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowPlacementTarget: DatabaseSym DBName`
 #[inline(always)]
-fn r2374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2392<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::PlacementForDatabase,
         db_name: p.ident(b + 1)?,
@@ -13335,7 +13442,7 @@ fn r2374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowPlacementTarget: tableKwd TableName`
 #[inline(always)]
-fn r2375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2393<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::PlacementForTable,
         table: Some(p.get::<P<TableName>>(b + 1)?),
@@ -13345,7 +13452,7 @@ fn r2375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowPlacementTarget: tableKwd TableName partition Identifier`
 #[inline(always)]
-fn r2376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2394<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::PlacementForPartition,
         table: Some(p.get::<P<TableName>>(b + 1)?),
@@ -13356,13 +13463,13 @@ fn r2376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowProfileTypes: ShowProfileType`
 #[inline(always)]
-fn r2379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2397<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::IntList(vec![*p.peek::<i64>(b)?]))
 }
 
 /// `ShowProfileTypes: ShowProfileTypes ',' ShowProfileType`
 #[inline(always)]
-fn r2380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2398<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<i64>>(b)?;
     l.push(*p.peek::<i64>(b + 2)?);
     Ok(Val::IntList(l))
@@ -13370,68 +13477,68 @@ fn r2380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowProfileType: memory`
 #[inline(always)]
-fn r2382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2400<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(2))
 }
 
 /// `ShowProfileType: block io`
 #[inline(always)]
-fn r2383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2401<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(3))
 }
 
 /// `ShowProfileType: context switchesSym`
 #[inline(always)]
-fn r2384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2402<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(4))
 }
 
 /// `ShowProfileType: pageSym faultsSym`
 #[inline(always)]
-fn r2385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2403<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(5))
 }
 
 /// `ShowProfileType: ipc`
 #[inline(always)]
-fn r2386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2404<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(6))
 }
 
 /// `ShowProfileType: swaps`
 #[inline(always)]
-fn r2387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2405<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(7))
 }
 
 /// `ShowProfileType: source`
 #[inline(always)]
-fn r2388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2406<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(8))
 }
 
 /// `ShowProfileType: all`
 #[inline(always)]
-fn r2389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2407<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(9))
 }
 
 /// `ShowProfileArgsOpt: forKwd query Int64Num`
 #[inline(always)]
-fn r2391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2409<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = *p.peek::<i64>(b + 2)?;
     Ok(Val::OptInt64(Some(v)))
 }
 
 /// `UsingRoles: using RolenameList`
 #[inline(always)]
-fn r2393<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleIdentityList(p.get::<Vec<RoleIdentity>>(b + 1)?))
 }
 
-/// `ShowTargetFilterable: engines`
+/// `ShowTargetFilterable: storage engines`
 #[inline(always)]
-fn r2399<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2417<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Engines,
         ..Default::default()
@@ -13440,7 +13547,7 @@ fn r2399<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: storageClass transitions`
 #[inline(always)]
-fn r2400<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2419<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StorageClassTransitions,
         ..Default::default()
@@ -13449,7 +13556,7 @@ fn r2400<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: databases`
 #[inline(always)]
-fn r2401<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2420<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Databases,
         ..Default::default()
@@ -13458,7 +13565,7 @@ fn r2401<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: config`
 #[inline(always)]
-fn r2402<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2421<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Config,
         ..Default::default()
@@ -13467,7 +13574,7 @@ fn r2402<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: CharsetKw`
 #[inline(always)]
-fn r2403<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2422<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Charset,
         ..Default::default()
@@ -13476,7 +13583,7 @@ fn r2403<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: OptFull tables ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2404<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2423<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Tables,
         db_name: p.ident(b + 2)?,
@@ -13487,7 +13594,7 @@ fn r2404<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: open tables ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2405<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2424<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::OpenTables,
         db_name: p.ident(b + 2)?,
@@ -13497,7 +13604,7 @@ fn r2405<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: tableKwd status ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2406<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2425<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::TableStatus,
         db_name: p.ident(b + 2)?,
@@ -13507,7 +13614,7 @@ fn r2406<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: ShowIndexKwd FromOrIn TableName`
 #[inline(always)]
-fn r2407<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2426<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Index,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13517,7 +13624,7 @@ fn r2407<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: ShowIndexKwd FromOrIn Identifier FromOrIn Identifier`
 #[inline(always)]
-fn r2408<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2427<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut show = P::new(ShowStmt {
         tp: ShowStmtType::Index,
         table: Some(P::new(TableName {
@@ -13532,7 +13639,7 @@ fn r2408<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: OptFull FieldsOrColumns ShowTableAliasOpt ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2409<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2428<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Columns,
         table: Some(p.get::<P<TableName>>(b + 2)?),
@@ -13544,7 +13651,7 @@ fn r2409<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: extended OptFull FieldsOrColumns ShowTableAliasOpt ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2410<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2429<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Columns,
         table: Some(p.get::<P<TableName>>(b + 3)?),
@@ -13557,7 +13664,7 @@ fn r2410<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: builtinCount '(' '*' ')' warnings`
 #[inline(always)]
-fn r2411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2430<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Warnings,
         count_warnings_or_errors: true,
@@ -13565,9 +13672,19 @@ fn r2411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     })))
 }
 
+/// `ShowTargetFilterable: warnings SelectStmtLimit`
+#[inline(always)]
+fn r2431<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::ShowStmt(P::new(ShowStmt {
+        tp: ShowStmtType::Warnings,
+        show_profile_limit: Some(p.get::<P<Limit>>(b + 1)?),
+        ..Default::default()
+    })))
+}
+
 /// `ShowTargetFilterable: warnings`
 #[inline(always)]
-fn r2412<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2432<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Warnings,
         ..Default::default()
@@ -13576,7 +13693,7 @@ fn r2412<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: builtinCount '(' '*' ')' identSQLErrors`
 #[inline(always)]
-fn r2413<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2433<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Errors,
         count_warnings_or_errors: true,
@@ -13584,9 +13701,19 @@ fn r2413<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     })))
 }
 
+/// `ShowTargetFilterable: identSQLErrors SelectStmtLimit`
+#[inline(always)]
+fn r2434<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+    Ok(Val::ShowStmt(P::new(ShowStmt {
+        tp: ShowStmtType::Errors,
+        show_profile_limit: Some(p.get::<P<Limit>>(b + 1)?),
+        ..Default::default()
+    })))
+}
+
 /// `ShowTargetFilterable: identSQLErrors`
 #[inline(always)]
-fn r2414<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2435<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Errors,
         ..Default::default()
@@ -13595,7 +13722,7 @@ fn r2414<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: GlobalScope variables`
 #[inline(always)]
-fn r2415<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2436<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Variables,
         global_scope: *p.peek::<bool>(b)?,
@@ -13605,7 +13732,7 @@ fn r2415<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: GlobalScope status`
 #[inline(always)]
-fn r2416<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2437<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Status,
         global_scope: *p.peek::<bool>(b)?,
@@ -13615,7 +13742,7 @@ fn r2416<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: GlobalScope bindings`
 #[inline(always)]
-fn r2417<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2438<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Bindings,
         global_scope: *p.peek::<bool>(b)?,
@@ -13625,7 +13752,7 @@ fn r2417<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: collation`
 #[inline(always)]
-fn r2418<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2439<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Collation,
         ..Default::default()
@@ -13634,7 +13761,7 @@ fn r2418<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: triggers ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2419<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Triggers,
         db_name: p.ident(b + 1)?,
@@ -13644,7 +13771,7 @@ fn r2419<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: bindingCache status`
 #[inline(always)]
-fn r2420<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2441<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::BindingCacheStatus,
         ..Default::default()
@@ -13653,7 +13780,7 @@ fn r2420<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: procedure status`
 #[inline(always)]
-fn r2421<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2442<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::ProcedureStatus,
         ..Default::default()
@@ -13662,7 +13789,7 @@ fn r2421<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: function status`
 #[inline(always)]
-fn r2422<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::FunctionStatus,
         ..Default::default()
@@ -13671,7 +13798,7 @@ fn r2422<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: events ShowDatabaseNameOpt`
 #[inline(always)]
-fn r2423<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Events,
         db_name: p.ident(b + 1)?,
@@ -13681,7 +13808,7 @@ fn r2423<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: plugins`
 #[inline(always)]
-fn r2424<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Plugins,
         ..Default::default()
@@ -13690,7 +13817,7 @@ fn r2424<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: sessionStates`
 #[inline(always)]
-fn r2425<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2446<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::SessionStates,
         ..Default::default()
@@ -13699,7 +13826,7 @@ fn r2425<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsExtended`
 #[inline(always)]
-fn r2426<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsExtended,
         ..Default::default()
@@ -13708,7 +13835,7 @@ fn r2426<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsMeta`
 #[inline(always)]
-fn r2427<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2448<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsMeta,
         table: Some(P::new(TableName {
@@ -13722,7 +13849,7 @@ fn r2427<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsHistograms`
 #[inline(always)]
-fn r2428<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2449<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsHistograms,
         table: Some(P::new(TableName {
@@ -13736,7 +13863,7 @@ fn r2428<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsTopN`
 #[inline(always)]
-fn r2429<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2450<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsTopN,
         ..Default::default()
@@ -13745,7 +13872,7 @@ fn r2429<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsBuckets`
 #[inline(always)]
-fn r2430<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2451<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsBuckets,
         table: Some(P::new(TableName {
@@ -13759,7 +13886,7 @@ fn r2430<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsHealthy`
 #[inline(always)]
-fn r2431<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2452<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsHealthy,
         ..Default::default()
@@ -13768,7 +13895,7 @@ fn r2431<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: statsLocked`
 #[inline(always)]
-fn r2432<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2453<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::StatsLocked,
         table: Some(P::new(TableName {
@@ -13782,7 +13909,7 @@ fn r2432<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: histogramsInFlight`
 #[inline(always)]
-fn r2433<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2454<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::HistogramsInFlight,
         ..Default::default()
@@ -13791,7 +13918,7 @@ fn r2433<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: columnStatsUsage`
 #[inline(always)]
-fn r2434<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2455<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::ColumnStatsUsage,
         ..Default::default()
@@ -13800,7 +13927,7 @@ fn r2434<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: affinity`
 #[inline(always)]
-fn r2435<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2456<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Affinity,
         ..Default::default()
@@ -13809,7 +13936,7 @@ fn r2435<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: affinity tableKwd AffinityTableGroupsKwd`
 #[inline(always)]
-fn r2436<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2457<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::AffinityTableGroups,
         ..Default::default()
@@ -13818,7 +13945,7 @@ fn r2436<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: analyze status`
 #[inline(always)]
-fn r2437<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2458<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::AnalyzeStatus,
         ..Default::default()
@@ -13827,7 +13954,7 @@ fn r2437<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: backups`
 #[inline(always)]
-fn r2438<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2459<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Backups,
         ..Default::default()
@@ -13836,7 +13963,7 @@ fn r2438<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: restores`
 #[inline(always)]
-fn r2439<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2460<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Restores,
         ..Default::default()
@@ -13845,7 +13972,7 @@ fn r2439<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: placement`
 #[inline(always)]
-fn r2440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2461<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::Placement,
         ..Default::default()
@@ -13854,7 +13981,7 @@ fn r2440<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: placement labels`
 #[inline(always)]
-fn r2441<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2462<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::PlacementLabels,
         ..Default::default()
@@ -13863,7 +13990,7 @@ fn r2441<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: importKwd groups`
 #[inline(always)]
-fn r2442<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2463<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::ImportGroups,
         ..Default::default()
@@ -13872,7 +13999,7 @@ fn r2442<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: importKwd group stringLit`
 #[inline(always)]
-fn r2443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2464<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::ImportGroups,
         show_group_key: p.ident(b + 2)?,
@@ -13882,7 +14009,7 @@ fn r2443<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: ShowImportJobsTarget`
 #[inline(always)]
-fn r2444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2465<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::ImportJobs,
         raw_import_job: *p.peek::<bool>(b)?,
@@ -13892,7 +14019,7 @@ fn r2444<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowTargetFilterable: distribution jobs`
 #[inline(always)]
-fn r2445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2466<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ShowStmt(P::new(ShowStmt {
         tp: ShowStmtType::DistributionJobs,
         ..Default::default()
@@ -13901,7 +14028,7 @@ fn r2445<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ShowLikeOrWhereOpt: like SimpleExpr`
 #[inline(always)]
-fn r2447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2468<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PatternLikeOrIlikeExpr(P::new(
         PatternLikeOrIlikeExpr {
             pattern: p.get::<Expr>(b + 1)?,
@@ -13917,31 +14044,31 @@ fn r2447<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatementScope: `
 #[inline(always)]
-fn r2456<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2478<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatementScope(StatementScope::Session))
 }
 
 /// `StatementScope: global`
 #[inline(always)]
-fn r2457<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2479<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatementScope(StatementScope::Global))
 }
 
 /// `StatementScope: instance`
 #[inline(always)]
-fn r2458<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2480<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatementScope(StatementScope::Instance))
 }
 
 /// `ShowTableAliasOpt: FromOrIn TableName`
 #[inline(always)]
-fn r2464<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2486<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableName(p.get::<P<TableName>>(b + 1)?))
 }
 
 /// `FlushStmt: flush NoWriteToBinLogAliasOpt FlushOption`
 #[inline(always)]
-fn r2467<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2489<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tmp = p.get::<P<FlushStmt>>(b + 2)?;
     tmp.no_write_to_bin_log = *p.peek::<bool>(b + 1)?;
     Ok(Val::Stmt(Stmt::from(tmp)))
@@ -13949,7 +14076,7 @@ fn r2467<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: privileges`
 #[inline(always)]
-fn r2470<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2492<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::Privileges,
         ..Default::default()
@@ -13958,7 +14085,7 @@ fn r2470<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: status`
 #[inline(always)]
-fn r2471<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2493<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::Status,
         ..Default::default()
@@ -13967,7 +14094,7 @@ fn r2471<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: tidb plugins PluginNameList`
 #[inline(always)]
-fn r2472<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2494<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::TiDBPlugin,
         plugins: p.get::<Vec<Str>>(b + 2)?,
@@ -13977,7 +14104,7 @@ fn r2472<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: hosts`
 #[inline(always)]
-fn r2473<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2495<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::Hosts,
         ..Default::default()
@@ -13986,7 +14113,7 @@ fn r2473<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: LogTypeOpt logs`
 #[inline(always)]
-fn r2474<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2496<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::Logs,
         log_type: *p.peek::<LogType>(b)?,
@@ -13996,7 +14123,7 @@ fn r2474<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: TableOrTables TableNameListOpt WithReadLockOpt`
 #[inline(always)]
-fn r2475<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2497<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::Tables,
         tables: p.get::<Vec<TableName>>(b + 1)?,
@@ -14007,7 +14134,7 @@ fn r2475<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: clientErrorsSummary`
 #[inline(always)]
-fn r2476<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2498<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::ClientErrorsSummary,
         ..Default::default()
@@ -14016,7 +14143,7 @@ fn r2476<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FlushOption: statsDelta StatsObjectList ClusterOpt`
 #[inline(always)]
-fn r2477<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2499<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FlushStmt(P::new(FlushStmt {
         tp: FlushStmtType::StatsDelta,
         flush_objects: p.get::<Vec<StatsObject>>(b + 1)?,
@@ -14027,55 +14154,55 @@ fn r2477<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LogTypeOpt: `
 #[inline(always)]
-fn r2478<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2500<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::Default))
 }
 
 /// `LogTypeOpt: binaryType`
 #[inline(always)]
-fn r2479<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2501<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::Binary))
 }
 
 /// `LogTypeOpt: engine`
 #[inline(always)]
-fn r2480<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2502<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::Engine))
 }
 
 /// `LogTypeOpt: errorKwd`
 #[inline(always)]
-fn r2481<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2503<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::Error))
 }
 
 /// `LogTypeOpt: general`
 #[inline(always)]
-fn r2482<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2504<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::General))
 }
 
 /// `LogTypeOpt: slow`
 #[inline(always)]
-fn r2483<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2505<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LogType(LogType::Slow))
 }
 
 /// `StatementList: Statement`
 #[inline(always)]
-fn r2633<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(p.get_opt(b)?.map_or(Val::None, Val::Done))
 }
 
 /// `StatementList: StatementList ';' Statement`
 #[inline(always)]
-fn r2634<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(p.get_opt(b + 2)?.map_or(Val::None, Val::Done))
 }
 
 /// `Constraint: ConstraintKeywordOpt ConstraintElem`
 #[inline(always)]
-fn r2635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut cst = p.get::<P<Constraint>>(b + 1)?;
     if !p.is_nil(b) {
         cst.name = p.get::<Str>(b)?;
@@ -14086,7 +14213,7 @@ fn r2635<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintVectorIndex: vectorType index IfNotExists IndexNameAndTypeOpt '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r2636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         tp: ConstraintType::Vector,
@@ -14120,7 +14247,7 @@ fn r2636<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintColumnarIndex: columnar index IfNotExists IndexNameAndTypeOpt '(' IndexPartSpecificationList ')' IndexOptionList`
 #[inline(always)]
-fn r2637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut c = P::new(Constraint {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         tp: ConstraintType::Columnar,
@@ -14154,13 +14281,13 @@ fn r2637<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConstraintWithColumnarIndex: ConstraintColumnarIndex`
 #[inline(always)]
-fn r2640<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2662<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Constraint(p.get::<P<Constraint>>(b)?))
 }
 
 /// `TableElementList: TableElement`
 #[inline(always)]
-fn r2645<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b) {
         yy = Val::Any(vec![p.get::<Val>(b)?]);
@@ -14172,7 +14299,7 @@ fn r2645<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableElementList: TableElementList ',' TableElement`
 #[inline(always)]
-fn r2646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if !p.is_nil(b + 2) {
         yy = Val::Any(pushed(p.get::<Vec<Val>>(b)?, p.take(b + 2)));
@@ -14184,7 +14311,7 @@ fn r2646<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableElementListOpt: `
 #[inline(always)]
-fn r2647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut column_defs: Vec<ColumnDef> = Default::default();
     let mut constraints: Vec<Constraint> = Default::default();
     Ok(Val::CreateTableStmt(P::new(CreateTableStmt {
@@ -14196,7 +14323,7 @@ fn r2647<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableElementListOpt: '(' TableElementList ')'`
 #[inline(always)]
-fn r2648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2670<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tes = p.get::<Vec<Val>>(b + 1)?;
     let mut column_defs: Vec<ColumnDef> = Default::default();
     let mut constraints: Vec<Constraint> = Default::default();
@@ -14220,7 +14347,7 @@ fn r2648<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: storageClass EqOpt StringName`
 #[inline(always)]
-fn r2650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StorageClass,
         str_value: to_upper(p.ident_ref(b + 2)?),
@@ -14230,7 +14357,7 @@ fn r2650<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: DefaultKwdOpt CharsetKw EqOpt CharsetName`
 #[inline(always)]
-fn r2651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Charset,
         str_value: p.ident(b + 3)?,
@@ -14241,7 +14368,7 @@ fn r2651<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: DefaultKwdOpt collate EqOpt CollationName`
 #[inline(always)]
-fn r2652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Collate,
         str_value: p.ident(b + 3)?,
@@ -14252,7 +14379,7 @@ fn r2652<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ForceOpt autoIncrement EqOpt LengthNum`
 #[inline(always)]
-fn r2653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AutoIncrement,
         uint_value: *p.peek::<u64>(b + 3)?,
@@ -14263,7 +14390,7 @@ fn r2653<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: autoIdCache EqOpt LengthNum`
 #[inline(always)]
-fn r2654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AutoIdCache,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14273,7 +14400,7 @@ fn r2654<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ForceOpt autoRandomBase EqOpt LengthNum`
 #[inline(always)]
-fn r2655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AutoRandomBase,
         uint_value: *p.peek::<u64>(b + 3)?,
@@ -14284,7 +14411,7 @@ fn r2655<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: avgRowLength EqOpt LengthNum`
 #[inline(always)]
-fn r2656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AvgRowLength,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14294,7 +14421,7 @@ fn r2656<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: connection EqOpt stringLit`
 #[inline(always)]
-fn r2657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Connection,
         str_value: p.ident(b + 2)?,
@@ -14304,7 +14431,7 @@ fn r2657<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: checksum EqOpt LengthNum`
 #[inline(always)]
-fn r2658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::CheckSum,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14314,7 +14441,7 @@ fn r2658<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: tableChecksum EqOpt LengthNum`
 #[inline(always)]
-fn r2659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::TableCheckSum,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14324,7 +14451,7 @@ fn r2659<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: password EqOpt stringLit`
 #[inline(always)]
-fn r2660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Password,
@@ -14342,7 +14469,7 @@ fn r2660<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: compression EqOpt stringLit`
 #[inline(always)]
-fn r2661<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Compression,
         str_value: p.ident(b + 2)?,
@@ -14352,7 +14479,7 @@ fn r2661<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: keyBlockSize EqOpt LengthNum`
 #[inline(always)]
-fn r2662<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::KeyBlockSize,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14362,7 +14489,7 @@ fn r2662<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: delayKeyWrite EqOpt LengthNum`
 #[inline(always)]
-fn r2663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::DelayKeyWrite,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14372,7 +14499,7 @@ fn r2663<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: RowFormat`
 #[inline(always)]
-fn r2664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::RowFormat,
         uint_value: *p.peek::<u64>(b)?,
@@ -14382,7 +14509,7 @@ fn r2664<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsPersistent EqOpt StatsPersistentVal`
 #[inline(always)]
-fn r2665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsPersistent,
         ..Default::default()
@@ -14391,7 +14518,7 @@ fn r2665<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsAutoRecalc EqOpt LengthNum`
 #[inline(always)]
-fn r2666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut n = *p.peek::<u64>(b + 2)?;
     if n != 0 && n != 1 {
@@ -14418,7 +14545,7 @@ fn r2666<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsAutoRecalc EqOpt defaultKwd`
 #[inline(always)]
-fn r2667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsAutoRecalc,
@@ -14436,7 +14563,7 @@ fn r2667<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsSamplePages EqOpt LengthNum`
 #[inline(always)]
-fn r2668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsSamplePages,
@@ -14454,7 +14581,7 @@ fn r2668<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsSamplePages EqOpt defaultKwd`
 #[inline(always)]
-fn r2669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2691<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsSamplePages,
@@ -14472,7 +14599,7 @@ fn r2669<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsBuckets EqOpt LengthNum`
 #[inline(always)]
-fn r2670<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsBuckets,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14482,7 +14609,7 @@ fn r2670<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsTopN EqOpt LengthNum`
 #[inline(always)]
-fn r2671<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsTopN,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14492,7 +14619,7 @@ fn r2671<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsSampleRate EqOpt NumLiteral`
 #[inline(always)]
-fn r2672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsSampleRate,
@@ -14507,7 +14634,7 @@ fn r2672<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsColChoice EqOpt stringLit`
 #[inline(always)]
-fn r2673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsColsChoice,
         str_value: p.ident(b + 2)?,
@@ -14517,7 +14644,7 @@ fn r2673<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: statsColList EqOpt stringLit`
 #[inline(always)]
-fn r2674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2696<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StatsColList,
         str_value: p.ident(b + 2)?,
@@ -14527,7 +14654,7 @@ fn r2674<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: shardRowIDBits EqOpt LengthNum`
 #[inline(always)]
-fn r2675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2697<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::ShardRowID,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14537,7 +14664,7 @@ fn r2675<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: preSplitRegions EqOpt LengthNum`
 #[inline(always)]
-fn r2676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2698<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::PreSplitRegion,
         uint_value: *p.peek::<u64>(b + 2)?,
@@ -14547,7 +14674,7 @@ fn r2676<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: packKeys EqOpt StatsPersistentVal`
 #[inline(always)]
-fn r2677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2699<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::PackKeys,
         ..Default::default()
@@ -14556,7 +14683,7 @@ fn r2677<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: storage memory`
 #[inline(always)]
-fn r2678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2700<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StorageMedia,
@@ -14574,7 +14701,7 @@ fn r2678<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: storage disk`
 #[inline(always)]
-fn r2679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2701<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::StorageMedia,
@@ -14592,7 +14719,7 @@ fn r2679<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: secondaryEngine EqOpt null`
 #[inline(always)]
-fn r2680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::SecondaryEngineNull,
@@ -14609,7 +14736,7 @@ fn r2680<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: secondaryEngine EqOpt StringName`
 #[inline(always)]
-fn r2681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::SecondaryEngine,
@@ -14627,7 +14754,7 @@ fn r2681<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: union EqOpt '(' TableNameListOpt ')'`
 #[inline(always)]
-fn r2682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2704<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Union,
@@ -14645,7 +14772,7 @@ fn r2682<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: encryption EqOpt EncryptionOpt`
 #[inline(always)]
-fn r2683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2705<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Encryption,
@@ -14663,7 +14790,7 @@ fn r2683<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ttl EqOpt Identifier '+' interval Literal TimeUnit`
 #[inline(always)]
-fn r2684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::TTL,
@@ -14686,7 +14813,7 @@ fn r2684<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ttlEnable EqOpt stringLit`
 #[inline(always)]
-fn r2685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2707<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut on_or_off = to_lower(p.ident_ref(b + 2)?);
     if same(&on_or_off, "on") {
@@ -14711,7 +14838,7 @@ fn r2685<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ttlJobInterval EqOpt stringLit`
 #[inline(always)]
-fn r2686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2708<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let _ = match parse_duration(p.ident_ref(b + 2)?) {
         Ok(v) => v,
         Err(err) => {
@@ -14732,7 +14859,7 @@ fn r2686<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: autoextendSize EqOpt StringName`
 #[inline(always)]
-fn r2687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2709<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AutoextendSize,
@@ -14750,7 +14877,7 @@ fn r2687<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: affinity EqOpt StringName`
 #[inline(always)]
-fn r2688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2710<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Affinity,
         str_value: p.ident(b + 2)?,
@@ -14760,7 +14887,7 @@ fn r2688<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: affinity tableKwd group EqOpt StringName`
 #[inline(always)]
-fn r2689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2711<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOption(P::new(TableOption {
         tp: TableOptionType::AffinityTableGroup,
         str_value: p.ident(b + 4)?,
@@ -14770,7 +14897,7 @@ fn r2689<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: pageChecksum EqOpt LengthNum`
 #[inline(always)]
-fn r2690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2712<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::PageChecksum,
@@ -14788,7 +14915,7 @@ fn r2690<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: pageCompressed EqOpt LengthNum`
 #[inline(always)]
-fn r2691<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2713<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::PageCompressed,
@@ -14806,7 +14933,7 @@ fn r2691<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: pageCompressionLevel EqOpt LengthNum`
 #[inline(always)]
-fn r2692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::PageCompressionLevel,
@@ -14824,7 +14951,7 @@ fn r2692<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: transactional EqOpt LengthNum`
 #[inline(always)]
-fn r2693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2715<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Transactional,
@@ -14842,7 +14969,7 @@ fn r2693<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: sequence EqOpt LengthNum`
 #[inline(always)]
-fn r2694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::Sequence,
@@ -14857,7 +14984,7 @@ fn r2694<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableOption: ietfQuotes EqOpt StringName`
 #[inline(always)]
-fn r2695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TableOption(P::new(TableOption {
         tp: TableOptionType::IetfQuotes,
@@ -14875,7 +15002,7 @@ fn r2695<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableOptionList: CreateTableOption`
 #[inline(always)]
-fn r2702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOptionList(vec![
         p.get::<P<TableOption>>(b)?.into_inner(),
     ]))
@@ -14883,7 +15010,7 @@ fn r2702<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableOptionList: CreateTableOptionList CreateTableOption`
 #[inline(always)]
-fn r2703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOptionList(pushed(
         p.get::<Vec<TableOption>>(b)?,
         p.get::<P<TableOption>>(b + 1)?.into_inner(),
@@ -14892,7 +15019,7 @@ fn r2703<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableOptionList: CreateTableOptionList ',' CreateTableOption`
 #[inline(always)]
-fn r2704<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2726<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableOptionList(pushed(
         p.get::<Vec<TableOption>>(b)?,
         p.get::<P<TableOption>>(b + 2)?.into_inner(),
@@ -14901,7 +15028,7 @@ fn r2704<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateTableOption: start transaction`
 #[inline(always)]
-fn r2706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2728<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !p.options.enable_unsupported_mysql_syntax {
         let e = errs::ERR_SYNTAX.plain();
         p.append_error(e);
@@ -14915,7 +15042,7 @@ fn r2706<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TruncateTableStmt: truncate OptTable TableName`
 #[inline(always)]
-fn r2714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2736<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(TruncateTableStmt {
         table: p.get::<P<TableName>>(b + 2)?,
         text: Text::default(),
@@ -14924,85 +15051,85 @@ fn r2714<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RowFormat: rowFormat EqOpt dynamic`
 #[inline(always)]
-fn r2716<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2738<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(2))
 }
 
 /// `RowFormat: rowFormat EqOpt fixed`
 #[inline(always)]
-fn r2717<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2739<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(3))
 }
 
 /// `RowFormat: rowFormat EqOpt compressed`
 #[inline(always)]
-fn r2718<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2740<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(4))
 }
 
 /// `RowFormat: rowFormat EqOpt redundant`
 #[inline(always)]
-fn r2719<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2741<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(5))
 }
 
 /// `RowFormat: rowFormat EqOpt compact`
 #[inline(always)]
-fn r2720<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2742<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(6))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbDefault`
 #[inline(always)]
-fn r2721<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2743<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(7))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbSmall`
 #[inline(always)]
-fn r2723<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2745<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(9))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbZlib`
 #[inline(always)]
-fn r2724<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2746<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(10))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbZstd`
 #[inline(always)]
-fn r2725<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2747<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(15))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbQuickLZ`
 #[inline(always)]
-fn r2726<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2748<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(11))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbLzma`
 #[inline(always)]
-fn r2727<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2749<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(12))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbSnappy`
 #[inline(always)]
-fn r2728<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2750<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(13))
 }
 
 /// `RowFormat: rowFormat EqOpt tokudbUncompressed`
 #[inline(always)]
-fn r2729<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2751<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Uint64(14))
 }
 
 /// `NumericType: IntegerType OptFieldLen FieldOpts`
 #[inline(always)]
-fn r2733<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2755<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(*p.peek::<u8>(b)?));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     for mut o in p.get::<Vec<TypeOpt>>(b + 2)? {
@@ -15018,7 +15145,7 @@ fn r2733<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NumericType: BooleanType FieldOpts`
 #[inline(always)]
-fn r2734<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2756<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(*p.peek::<u8>(b)?));
     tp.set_flen(1);
     for mut o in p.get::<Vec<TypeOpt>>(b + 1)? {
@@ -15034,7 +15161,7 @@ fn r2734<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NumericType: FixedPointType FloatOpt FieldOpts`
 #[inline(always)]
-fn r2735<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2757<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut fopt = p.get::<P<FloatOpt>>(b + 1)?;
     let mut tp = P::new(FieldType::new(*p.peek::<u8>(b)?));
     tp.set_flen(fopt.flen);
@@ -15052,7 +15179,7 @@ fn r2735<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NumericType: FloatingPointType FloatOpt FieldOpts`
 #[inline(always)]
-fn r2736<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2758<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut fopt = p.get::<P<FloatOpt>>(b + 1)?;
     let mut tp = P::new(FieldType::new(*p.peek::<u8>(b)?));
     if tp.get_type() == mysql::TYPE_DOUBLE && p.options.strict_double_field_type {
@@ -15083,7 +15210,7 @@ fn r2736<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NumericType: BitValueType OptFieldLen`
 #[inline(always)]
-fn r2737<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2759<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(*p.peek::<u8>(b)?));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     if tp.get_flen() == -1 {
@@ -15094,49 +15221,49 @@ fn r2737<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `IntegerType: tinyIntType`
 #[inline(always)]
-fn r2738<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2760<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_TINY))
 }
 
 /// `IntegerType: smallIntType`
 #[inline(always)]
-fn r2739<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2761<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_SHORT))
 }
 
 /// `IntegerType: mediumIntType`
 #[inline(always)]
-fn r2740<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2762<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_INT24))
 }
 
 /// `IntegerType: intType`
 #[inline(always)]
-fn r2742<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2764<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_LONG))
 }
 
 /// `IntegerType: int8Type`
 #[inline(always)]
-fn r2747<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2769<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_LONGLONG))
 }
 
 /// `FixedPointType: decimalType`
 #[inline(always)]
-fn r2755<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2777<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_NEW_DECIMAL))
 }
 
 /// `FloatingPointType: floatType`
 #[inline(always)]
-fn r2758<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2780<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_FLOAT))
 }
 
 /// `FloatingPointType: realType`
 #[inline(always)]
-fn r2759<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2781<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if p.sql_mode().has_real_as_float_mode() {
         yy = Val::Byte(mysql::TYPE_FLOAT);
@@ -15148,19 +15275,19 @@ fn r2759<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FloatingPointType: doubleType`
 #[inline(always)]
-fn r2760<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2782<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_DOUBLE))
 }
 
 /// `BitValueType: bitType`
 #[inline(always)]
-fn r2764<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2786<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Byte(mysql::TYPE_BIT))
 }
 
 /// `StringType: Char FieldLen OptBinary`
 #[inline(always)]
-fn r2765<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2787<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_STRING));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 2)?.charset);
@@ -15172,7 +15299,7 @@ fn r2765<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: Char OptBinary`
 #[inline(always)]
-fn r2766<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_STRING));
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 1)?.charset);
     if p.peek::<P<OptBinary>>(b + 1)?.is_binary {
@@ -15183,7 +15310,7 @@ fn r2766<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: Varchar FieldLen OptBinary`
 #[inline(always)]
-fn r2769<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2791<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_VARCHAR));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 2)?.charset);
@@ -15195,7 +15322,7 @@ fn r2769<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: binaryType OptFieldLen`
 #[inline(always)]
-fn r2771<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2793<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_STRING));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     tp.set_charset("binary");
@@ -15206,7 +15333,7 @@ fn r2771<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: varbinaryType FieldLen`
 #[inline(always)]
-fn r2772<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2794<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_VARCHAR));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     tp.set_charset("binary");
@@ -15217,7 +15344,7 @@ fn r2772<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: BlobType`
 #[inline(always)]
-fn r2773<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2795<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = p.get::<P<FieldType>>(b)?;
     tp.set_charset("binary");
     tp.set_collate("binary");
@@ -15227,7 +15354,7 @@ fn r2773<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: TextType OptCharsetWithOptBinary`
 #[inline(always)]
-fn r2774<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2796<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = p.get::<P<FieldType>>(b)?;
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 1)?.charset);
     if same(&p.peek::<P<OptBinary>>(b + 1)?.charset, "binary") {
@@ -15242,19 +15369,19 @@ fn r2774<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: enum '(' TextStringList ')' OptCharsetWithOptBinary`
 #[inline(always)]
-fn r2775<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2797<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     elements(p, b, FieldType::new(mysql::TYPE_ENUM))
 }
 
 /// `StringType: set '(' TextStringList ')' OptCharsetWithOptBinary`
 #[inline(always)]
-fn r2776<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2798<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     elements(p, b, FieldType::new(mysql::TYPE_SET))
 }
 
 /// `StringType: jsonType`
 #[inline(always)]
-fn r2777<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2799<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_JSON));
     tp.set_decimal(0);
     tp.set_charset("binary");
@@ -15264,7 +15391,7 @@ fn r2777<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: uuid`
 #[inline(always)]
-fn r2778<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2800<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if !p.options.enable_maria_db {
         let e = errs::ERR_SYNTAX.plain();
         p.append_error(e);
@@ -15277,7 +15404,7 @@ fn r2778<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: long Varchar OptCharsetWithOptBinary`
 #[inline(always)]
-fn r2779<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2801<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_MEDIUM_BLOB));
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 2)?.charset);
     if same(&p.peek::<P<OptBinary>>(b + 2)?.charset, "binary") {
@@ -15292,7 +15419,7 @@ fn r2779<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringType: long OptCharsetWithOptBinary`
 #[inline(always)]
-fn r2780<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2802<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_MEDIUM_BLOB));
     tp.set_charset(&p.peek::<P<OptBinary>>(b + 1)?.charset);
     if same(&p.peek::<P<OptBinary>>(b + 1)?.charset, "binary") {
@@ -15307,62 +15434,62 @@ fn r2780<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GeometryTypeName: geometry`
 #[inline(always)]
-fn r2783<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2805<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::Geometry))
 }
 
 /// `GeometrySubtypeName: point`
 #[inline(always)]
-fn r2785<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2807<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::Point))
 }
 
 /// `GeometrySubtypeName: lineString`
 #[inline(always)]
-fn r2786<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2808<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::LineString))
 }
 
 /// `GeometrySubtypeName: polygon`
 #[inline(always)]
-fn r2787<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2809<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::Polygon))
 }
 
 /// `GeometrySubtypeName: multiPoint`
 #[inline(always)]
-fn r2788<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2810<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::MultiPoint))
 }
 
 /// `GeometrySubtypeName: multiLineString`
 #[inline(always)]
-fn r2789<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2811<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::MultiLineString))
 }
 
 /// `GeometrySubtypeName: multiPolygon`
 #[inline(always)]
-fn r2790<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2812<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::MultiPolygon))
 }
 
 /// `GeometrySubtypeName: geometryCollection`
 #[inline(always)]
-fn r2791<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2813<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GeometryType(GeometryType::GeometryCollection))
 }
 
 /// `BlobType: tinyblobType`
 #[inline(always)]
-fn r2812<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2834<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_TINY_BLOB));
     Ok(Val::FieldType(tp))
 }
 
 /// `BlobType: blobType OptFieldLen`
 #[inline(always)]
-fn r2813<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_BLOB));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     Ok(Val::FieldType(tp))
@@ -15370,21 +15497,21 @@ fn r2813<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `BlobType: mediumblobType`
 #[inline(always)]
-fn r2814<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2836<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_MEDIUM_BLOB));
     Ok(Val::FieldType(tp))
 }
 
 /// `BlobType: longblobType`
 #[inline(always)]
-fn r2815<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_LONG_BLOB));
     Ok(Val::FieldType(tp))
 }
 
 /// `OptCharsetWithOptBinary: ascii`
 #[inline(always)]
-fn r2822<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptBinary(P::new(OptBinary {
         is_binary: false,
         charset: Str::from_static("latin1"),
@@ -15393,7 +15520,7 @@ fn r2822<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptCharsetWithOptBinary: unicodeSym`
 #[inline(always)]
-fn r2823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2845<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // The character set ucs2 is known, but not supported.
     p.append_error(errs::ERR_UNKNOWN_CHARACTER_SET.with(&[Arg::S(b"ucs2")]));
     Err(Abort)
@@ -15401,7 +15528,7 @@ fn r2823<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptCharsetWithOptBinary: byteType`
 #[inline(always)]
-fn r2824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2846<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptBinary(P::new(OptBinary {
         is_binary: false,
         charset: Str::from_static("binary"),
@@ -15410,14 +15537,14 @@ fn r2824<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DateAndTimeType: dateType`
 #[inline(always)]
-fn r2825<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2847<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DATE));
     Ok(Val::FieldType(tp))
 }
 
 /// `DateAndTimeType: datetimeType OptFieldLen`
 #[inline(always)]
-fn r2826<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2848<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DATETIME));
     tp.set_flen(19);
     tp.set_decimal(*p.peek::<i64>(b + 1)?);
@@ -15430,7 +15557,7 @@ fn r2826<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DateAndTimeType: timestampType OptFieldLen`
 #[inline(always)]
-fn r2827<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2849<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_TIMESTAMP));
     tp.set_flen(19);
     tp.set_decimal(*p.peek::<i64>(b + 1)?);
@@ -15443,7 +15570,7 @@ fn r2827<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DateAndTimeType: timeType OptFieldLen`
 #[inline(always)]
-fn r2828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2850<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_DURATION));
     tp.set_flen(10);
     tp.set_decimal(*p.peek::<i64>(b + 1)?);
@@ -15456,7 +15583,7 @@ fn r2828<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DateAndTimeType: Year OptFieldLen FieldOpts`
 #[inline(always)]
-fn r2829<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2851<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut tp = P::new(FieldType::new(mysql::TYPE_YEAR));
     tp.set_flen(*p.peek::<i64>(b + 1)?);
     if tp.get_flen() != -1 && tp.get_flen() != 4 {
@@ -15469,19 +15596,19 @@ fn r2829<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldLen: '(' LengthNum ')'`
 #[inline(always)]
-fn r2830<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2852<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(((*p.peek::<u64>(b + 1)?) as i64)))
 }
 
 /// `OptFieldLen: `
 #[inline(always)]
-fn r2831<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2853<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Int(-1))
 }
 
 /// `FieldOpt: unsigned`
 #[inline(always)]
-fn r2833<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2855<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TypeOpt(P::new(TypeOpt {
         is_unsigned: true,
         ..Default::default()
@@ -15490,7 +15617,7 @@ fn r2833<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldOpt: signed`
 #[inline(always)]
-fn r2834<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2856<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TypeOpt(P::new(TypeOpt {
         is_unsigned: false,
         ..Default::default()
@@ -15499,7 +15626,7 @@ fn r2834<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldOpt: zerofill`
 #[inline(always)]
-fn r2835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2857<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TypeOpt(P::new(TypeOpt {
         is_zerofill: true,
         is_unsigned: true,
@@ -15508,13 +15635,13 @@ fn r2835<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldOpts: `
 #[inline(always)]
-fn r2836<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2858<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TypeOptList(Vec::new()))
 }
 
 /// `FieldOpts: FieldOpts FieldOpt`
 #[inline(always)]
-fn r2837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2859<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TypeOptList(pushed(
         p.get::<Vec<TypeOpt>>(b)?,
         p.get::<P<TypeOpt>>(b + 1)?.into_inner(),
@@ -15523,7 +15650,7 @@ fn r2837<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FloatOpt: `
 #[inline(always)]
-fn r2838<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FloatOpt(P::new(FloatOpt {
         flen: -1,
         decimal: -1,
@@ -15532,7 +15659,7 @@ fn r2838<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FloatOpt: FieldLen`
 #[inline(always)]
-fn r2839<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2861<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FloatOpt(P::new(FloatOpt {
         flen: *p.peek::<i64>(b)?,
         decimal: -1,
@@ -15541,7 +15668,7 @@ fn r2839<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Precision: '(' LengthNum ',' LengthNum ')'`
 #[inline(always)]
-fn r2841<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2863<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FloatOpt(P::new(FloatOpt {
         flen: ((*p.peek::<u64>(b + 1)?) as i64),
         decimal: ((*p.peek::<u64>(b + 3)?) as i64),
@@ -15550,7 +15677,7 @@ fn r2841<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptVectorElementType: `
 #[inline(always)]
-fn r2844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2866<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VectorElementType(P::new(VectorElementType {
         tp: mysql::TYPE_FLOAT,
     })))
@@ -15558,7 +15685,7 @@ fn r2844<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptVectorElementType: '<' doubleType '>'`
 #[inline(always)]
-fn r2846<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2868<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::VectorElementType(P::new(VectorElementType {
         tp: mysql::TYPE_DOUBLE,
     })))
@@ -15566,7 +15693,7 @@ fn r2846<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptBinary: `
 #[inline(always)]
-fn r2847<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2869<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptBinary(P::new(OptBinary {
         is_binary: false,
         charset: Str::new(),
@@ -15575,7 +15702,7 @@ fn r2847<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptBinary: binaryType OptCharset`
 #[inline(always)]
-fn r2848<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptBinary(P::new(OptBinary {
         is_binary: true,
         charset: p.ident(b + 1)?,
@@ -15584,7 +15711,7 @@ fn r2848<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptBinary: CharsetKw CharsetName OptBinMod`
 #[inline(always)]
-fn r2849<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptBinary(P::new(OptBinary {
         is_binary: *p.peek::<bool>(b + 2)?,
         charset: p.ident(b + 1)?,
@@ -15593,7 +15720,7 @@ fn r2849<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TextString: stringLit`
 #[inline(always)]
-fn r2859<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TextString(P::new(TextString {
         value: p.ident(b)?,
         ..Default::default()
@@ -15602,7 +15729,7 @@ fn r2859<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TextString: hexLit`
 #[inline(always)]
-fn r2860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2882<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TextString(P::new(TextString {
         value: Str::new_from(p.peek::<Value>(b)?.to_bytes()),
         is_binary_literal: true,
@@ -15611,7 +15738,7 @@ fn r2860<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TextStringList: TextString`
 #[inline(always)]
-fn r2862<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TextStringList(vec![
         p.get::<P<TextString>>(b)?.into_inner(),
     ]))
@@ -15619,7 +15746,7 @@ fn r2862<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TextStringList: TextStringList ',' TextString`
 #[inline(always)]
-fn r2863<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TextStringList(pushed(
         p.get::<Vec<TextString>>(b)?,
         p.get::<P<TextString>>(b + 2)?.into_inner(),
@@ -15628,7 +15755,7 @@ fn r2863<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateStmt: WithClause UpdateStmtNoWith`
 #[inline(always)]
-fn r2870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut u = p.get::<P<UpdateStmt>>(b + 1)?;
     u.with = Some(p.get::<P<WithClause>>(b)?);
     Ok(Val::Stmt(Stmt::from(u)))
@@ -15636,7 +15763,7 @@ fn r2870<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateStmtNoWith: update TableOptimizerHintsOpt PriorityOpt IgnoreOptional TableRef set AssignmentList WhereClauseOptional OrderByOptional LimitClause ReturningClause`
 #[inline(always)]
-fn r2871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2893<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(UpdateStmt {
         priority: p.get(b + 2)?,
         table_refs: P::new(TableRefsClause {
@@ -15657,7 +15784,7 @@ fn r2871<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UpdateStmtNoWith: update TableOptimizerHintsOpt PriorityOpt IgnoreOptional TableRefs set AssignmentList WhereClauseOptional ReturningClause`
 #[inline(always)]
-fn r2872<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2894<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = P::new(UpdateStmt {
         priority: *p.peek::<PriorityEnum>(b + 2)?,
         table_refs: P::new(TableRefsClause {
@@ -15688,7 +15815,7 @@ fn r2872<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UseStmt: use DBName`
 #[inline(always)]
-fn r2873<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(UseStmt {
         db_name: p.ident(b + 1)?,
         ..Default::default()
@@ -15697,7 +15824,7 @@ fn r2873<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateUserStmt: create user IfNotExists UserSpecList RequireClauseOpt ConnectionOptions PasswordOrLockOptions CommentOrAttributeOption ResourceGroupNameOption`
 #[inline(always)]
-fn r2877<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2899<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ret = P::new(CreateUserStmt {
         is_create_role: false,
         if_not_exists: *p.peek::<bool>(b + 2)?,
@@ -15718,7 +15845,7 @@ fn r2877<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateRoleStmt: create role IfNotExists RoleSpecList`
 #[inline(always)]
-fn r2878<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreateUserStmt {
         is_create_role: true,
         if_not_exists: *p.peek::<bool>(b + 2)?,
@@ -15729,7 +15856,7 @@ fn r2878<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserStmt: alter user IfExists AlterUserSpecList RequireClauseOpt ConnectionOptions AlterPasswordOrLockOptions CommentOrAttributeOption ResourceGroupNameOption`
 #[inline(always)]
-fn r2879<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut ret = P::new(AlterUserStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         specs: p.get::<Vec<UserSpec>>(b + 3)?,
@@ -15749,7 +15876,7 @@ fn r2879<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserStmt: alter user IfExists user '(' ')' identified by AuthString`
 #[inline(always)]
-fn r2880<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut auth = P::new(AuthOption {
         auth_string: p.ident(b + 8)?,
         by_auth_string: true,
@@ -15764,7 +15891,7 @@ fn r2880<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserStmt: alter user IfExists user '(' ')' identified by AuthString retain current password`
 #[inline(always)]
-fn r2881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut auth = P::new(AuthOption {
         auth_string: p.ident(b + 8)?,
         by_auth_string: true,
@@ -15780,7 +15907,7 @@ fn r2881<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserStmt: alter user IfExists user '(' ')' discard old password`
 #[inline(always)]
-fn r2882<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterUserStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         current_dual_password_option: DualPasswordOptionType::DiscardOld,
@@ -15790,13 +15917,13 @@ fn r2882<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterInstanceStmt: alter instance InstanceOption`
 #[inline(always)]
-fn r2883<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2905<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(p.get::<P<AlterInstanceStmt>>(b + 2)?)))
 }
 
 /// `AlterRangeStmt: alter rangeKwd Identifier PlacementPolicyOption`
 #[inline(always)]
-fn r2884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2906<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut option = p.get::<P<PlacementOption>>(b + 3)?;
     Ok(Val::Stmt(Stmt::from(P::new(AlterRangeStmt {
         range_name: p.ci(b + 2)?,
@@ -15807,7 +15934,7 @@ fn r2884<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InstanceOption: reload tls`
 #[inline(always)]
-fn r2885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2907<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterInstanceStmt(P::new(AlterInstanceStmt {
         reload_tls: true,
         ..Default::default()
@@ -15816,7 +15943,7 @@ fn r2885<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `InstanceOption: reload tls no rollback on errorKwd`
 #[inline(always)]
-fn r2886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AlterInstanceStmt(P::new(AlterInstanceStmt {
         reload_tls: true,
         no_rollback_on_error: true,
@@ -15826,7 +15953,7 @@ fn r2886<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UserSpec: Username AuthOption`
 #[inline(always)]
-fn r2887<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2909<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut user_spec = P::new(UserSpec {
         user: p.get::<P<UserIdentity>>(b)?,
         auth_opt: Default::default(),
@@ -15841,7 +15968,7 @@ fn r2887<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UserSpecList: UserSpec`
 #[inline(always)]
-fn r2888<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2910<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserSpecList(vec![
         p.get::<P<UserSpec>>(b)?.into_inner(),
     ]))
@@ -15849,7 +15976,7 @@ fn r2888<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UserSpecList: UserSpecList ',' UserSpec`
 #[inline(always)]
-fn r2889<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserSpecList(pushed(
         p.get::<Vec<UserSpec>>(b)?,
         p.get::<P<UserSpec>>(b + 2)?.into_inner(),
@@ -15858,7 +15985,7 @@ fn r2889<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserSpec: Username AuthOptionWithPassword retain current password`
 #[inline(always)]
-fn r2891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2913<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserSpec(P::new(UserSpec {
         user: p.get::<P<UserIdentity>>(b)?,
         auth_opt: Some(p.get::<P<AuthOption>>(b + 1)?),
@@ -15869,7 +15996,7 @@ fn r2891<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterUserSpec: Username discard old password`
 #[inline(always)]
-fn r2892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2914<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::UserSpec(P::new(UserSpec {
         user: p.get::<P<UserIdentity>>(b)?,
         dual_password_option: DualPasswordOptionType::DiscardOld,
@@ -15880,7 +16007,7 @@ fn r2892<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AuthOptionWithPassword: identified by AuthString`
 #[inline(always)]
-fn r2895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthOption(P::new(AuthOption {
         auth_string: p.ident(b + 2)?,
         by_auth_string: true,
@@ -15890,7 +16017,7 @@ fn r2895<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AuthOptionWithPassword: identified with AuthPlugin by AuthString`
 #[inline(always)]
-fn r2896<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthOption(P::new(AuthOption {
         auth_plugin: p.ident(b + 2)?,
         auth_string: p.ident(b + 4)?,
@@ -15901,14 +16028,14 @@ fn r2896<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOptions: `
 #[inline(always)]
-fn r2897<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2919<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = Vec::new();
     Ok(Val::ResourceOptionList(l))
 }
 
 /// `ConnectionOptions: with ConnectionOptionList`
 #[inline(always)]
-fn r2898<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2920<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = p.raw(b + 1).clone();
     let mut need_warning = false;
@@ -15931,7 +16058,7 @@ fn r2898<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOptionList: ConnectionOption`
 #[inline(always)]
-fn r2899<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceOptionList(vec![
         p.get::<P<ResourceOption>>(b)?.into_inner(),
     ]))
@@ -15939,7 +16066,7 @@ fn r2899<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOptionList: ConnectionOptionList ConnectionOption`
 #[inline(always)]
-fn r2900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2922<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<ResourceOption>>(b)?;
     l.push(p.get::<P<ResourceOption>>(b + 1)?.into_inner());
     Ok(Val::ResourceOptionList(l))
@@ -15947,7 +16074,7 @@ fn r2900<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOption: maxQueriesPerHour Int64Num`
 #[inline(always)]
-fn r2901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceOption(P::new(ResourceOption {
         type_: 1,
         count: *p.peek::<i64>(b + 1)?,
@@ -15956,7 +16083,7 @@ fn r2901<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOption: maxUpdatesPerHour Int64Num`
 #[inline(always)]
-fn r2902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceOption(P::new(ResourceOption {
         type_: 2,
         count: *p.peek::<i64>(b + 1)?,
@@ -15965,7 +16092,7 @@ fn r2902<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOption: maxConnectionsPerHour Int64Num`
 #[inline(always)]
-fn r2903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2925<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceOption(P::new(ResourceOption {
         type_: 3,
         count: *p.peek::<i64>(b + 1)?,
@@ -15974,7 +16101,7 @@ fn r2903<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ConnectionOption: maxUserConnections Int64Num`
 #[inline(always)]
-fn r2904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceOption(P::new(ResourceOption {
         type_: 4,
         count: *p.peek::<i64>(b + 1)?,
@@ -15983,13 +16110,13 @@ fn r2904<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireClauseOpt: `
 #[inline(always)]
-fn r2905<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOptionList(Vec::new()))
 }
 
 /// `RequireClause: require none`
 #[inline(always)]
-fn r2907<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut t = P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::TlsNone,
         ..Default::default()
@@ -15999,7 +16126,7 @@ fn r2907<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireClause: require ssl`
 #[inline(always)]
-fn r2908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut t = P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::Ssl,
         ..Default::default()
@@ -16009,7 +16136,7 @@ fn r2908<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireClause: require x509`
 #[inline(always)]
-fn r2909<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut t = P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::X509,
         ..Default::default()
@@ -16019,7 +16146,7 @@ fn r2909<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireList: RequireListElement`
 #[inline(always)]
-fn r2911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOptionList(vec![
         p.get::<P<AuthTokenOrTLSOption>>(b)?.into_inner(),
     ]))
@@ -16027,7 +16154,7 @@ fn r2911<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireList: RequireList and RequireListElement`
 #[inline(always)]
-fn r2912<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<AuthTokenOrTLSOption>>(b)?;
     l.push(p.get::<P<AuthTokenOrTLSOption>>(b + 2)?.into_inner());
     Ok(Val::AuthTokenOrTLSOptionList(l))
@@ -16035,7 +16162,7 @@ fn r2912<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireList: RequireList RequireListElement`
 #[inline(always)]
-fn r2913<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<AuthTokenOrTLSOption>>(b)?;
     l.push(p.get::<P<AuthTokenOrTLSOption>>(b + 1)?.into_inner());
     Ok(Val::AuthTokenOrTLSOptionList(l))
@@ -16043,7 +16170,7 @@ fn r2913<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireListElement: issuer stringLit`
 #[inline(always)]
-fn r2914<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOption(P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::Issuer,
         value: p.ident(b + 1)?,
@@ -16052,7 +16179,7 @@ fn r2914<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireListElement: subject stringLit`
 #[inline(always)]
-fn r2915<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOption(P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::Subject,
         value: p.ident(b + 1)?,
@@ -16061,7 +16188,7 @@ fn r2915<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireListElement: cipher stringLit`
 #[inline(always)]
-fn r2916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOption(P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::Cipher,
         value: p.ident(b + 1)?,
@@ -16070,7 +16197,7 @@ fn r2916<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireListElement: san stringLit`
 #[inline(always)]
-fn r2917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOption(P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::SAN,
         value: p.ident(b + 1)?,
@@ -16079,7 +16206,7 @@ fn r2917<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RequireListElement: tokenIssuer stringLit`
 #[inline(always)]
-fn r2918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthTokenOrTLSOption(P::new(AuthTokenOrTLSOption {
         type_: AuthTokenOrTLSOptionType::TokenIssuer,
         value: p.ident(b + 1)?,
@@ -16088,7 +16215,7 @@ fn r2918<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CommentOrAttributeOption: comment stringLit`
 #[inline(always)]
-fn r2920<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2942<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CommentOrAttributeOption(P::new(
         CommentOrAttributeOption {
             type_: 14,
@@ -16099,7 +16226,7 @@ fn r2920<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CommentOrAttributeOption: attribute stringLit`
 #[inline(always)]
-fn r2921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2943<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CommentOrAttributeOption(P::new(
         CommentOrAttributeOption {
             type_: 15,
@@ -16110,7 +16237,7 @@ fn r2921<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ResourceGroupNameOption: resource group ResourceGroupName`
 #[inline(always)]
-fn r2923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2945<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ResourceGroupNameOption(P::new(
         ResourceGroupNameOption {
             value: p.ident(b + 2)?,
@@ -16120,13 +16247,13 @@ fn r2923<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOptions: `
 #[inline(always)]
-fn r2924<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2946<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOptionList(Vec::new()))
 }
 
 /// `AlterPasswordOrLockOptionList: AlterPasswordOrLockOption`
 #[inline(always)]
-fn r2926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2948<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOptionList(vec![
         p.get::<P<PasswordOrLockOption>>(b)?.into_inner(),
     ]))
@@ -16134,7 +16261,7 @@ fn r2926<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOptionList: AlterPasswordOrLockOptionList AlterPasswordOrLockOption`
 #[inline(always)]
-fn r2927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2949<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<PasswordOrLockOption>>(b)?;
     l.push(p.get::<P<PasswordOrLockOption>>(b + 1)?.into_inner());
     Ok(Val::PasswordOrLockOptionList(l))
@@ -16142,7 +16269,7 @@ fn r2927<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: account unlock`
 #[inline(always)]
-fn r2928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2950<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 10,
         ..Default::default()
@@ -16151,7 +16278,7 @@ fn r2928<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: account lock`
 #[inline(always)]
-fn r2929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2951<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 9,
         ..Default::default()
@@ -16160,7 +16287,7 @@ fn r2929<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password history defaultKwd`
 #[inline(always)]
-fn r2930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2952<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 6,
         ..Default::default()
@@ -16169,7 +16296,7 @@ fn r2930<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password history NUM`
 #[inline(always)]
-fn r2931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2953<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 5,
         count: *p.peek::<i64>(b + 2)?,
@@ -16178,7 +16305,7 @@ fn r2931<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password reuse interval defaultKwd`
 #[inline(always)]
-fn r2932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2954<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 8,
         ..Default::default()
@@ -16187,7 +16314,7 @@ fn r2932<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password reuse interval NUM day`
 #[inline(always)]
-fn r2933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 7,
         count: *p.peek::<i64>(b + 3)?,
@@ -16196,7 +16323,7 @@ fn r2933<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password expire`
 #[inline(always)]
-fn r2934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 1,
         ..Default::default()
@@ -16205,7 +16332,7 @@ fn r2934<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password expire interval Int64Num day`
 #[inline(always)]
-fn r2935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2957<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 4,
         count: *p.peek::<i64>(b + 3)?,
@@ -16214,7 +16341,7 @@ fn r2935<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password expire never`
 #[inline(always)]
-fn r2936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2958<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 3,
         ..Default::default()
@@ -16223,7 +16350,7 @@ fn r2936<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password expire defaultKwd`
 #[inline(always)]
-fn r2937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2959<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 2,
         ..Default::default()
@@ -16232,7 +16359,7 @@ fn r2937<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: failedLoginAttempts Int64Num`
 #[inline(always)]
-fn r2938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2960<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 11,
         count: *p.peek::<i64>(b + 1)?,
@@ -16241,7 +16368,7 @@ fn r2938<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: passwordLockTime Int64Num`
 #[inline(always)]
-fn r2939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2961<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 12,
         count: *p.peek::<i64>(b + 1)?,
@@ -16250,7 +16377,7 @@ fn r2939<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: passwordLockTime unbounded`
 #[inline(always)]
-fn r2940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2962<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 13,
         ..Default::default()
@@ -16259,7 +16386,7 @@ fn r2940<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPasswordOrLockOption: password require current defaultKwd`
 #[inline(always)]
-fn r2941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2963<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PasswordOrLockOption(P::new(PasswordOrLockOption {
         type_: 16,
         ..Default::default()
@@ -16268,7 +16395,7 @@ fn r2941<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AuthOption: identified with AuthPlugin`
 #[inline(always)]
-fn r2949<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2971<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthOption(P::new(AuthOption {
         auth_plugin: p.ident(b + 2)?,
         ..Default::default()
@@ -16277,7 +16404,7 @@ fn r2949<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AuthOption: identified with AuthPlugin as HashString`
 #[inline(always)]
-fn r2951<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2973<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthOption(P::new(AuthOption {
         auth_plugin: p.ident(b + 2)?,
         hash_string: p.ident(b + 4)?,
@@ -16288,7 +16415,7 @@ fn r2951<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AuthOption: identified by password HashString`
 #[inline(always)]
-fn r2952<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2974<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AuthOption(P::new(AuthOption {
         auth_plugin: Str::from_static("mysql_native_password"),
         hash_string: p.ident(b + 3)?,
@@ -16299,13 +16426,13 @@ fn r2952<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `HashString: hexLit`
 #[inline(always)]
-fn r2955<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2977<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Str(Str::new_from(p.peek::<Value>(b)?.to_bytes())))
 }
 
 /// `RoleSpec: Rolename`
 #[inline(always)]
-fn r2956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut role = p.get::<P<RoleIdentity>>(b)?;
     let mut role_spec = P::new(UserSpec {
         user: P::new(UserIdentity {
@@ -16322,7 +16449,7 @@ fn r2956<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateBindingStmt: create GlobalScope binding forKwd BindableStmt using BindableStmt`
 #[inline(always)]
-fn r2967<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2989<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 4);
     let mut end_offset = p.start_offset(b + 5);
     let mut origin_stmt = p.get_opt::<Stmt>(b + 4)?;
@@ -16349,7 +16476,7 @@ fn r2967<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateBindingStmt: create GlobalScope binding using BindableStmt`
 #[inline(always)]
-fn r2968<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2990<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     // Both nodes are the same in Go, so both have the text.
     let mut hinted_stmt = p.get::<Stmt>(b + 4)?;
     let src = p.src_at(p.start_offset(b + 4), p.src.len() as i64)?.trim();
@@ -16367,7 +16494,7 @@ fn r2968<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateBindingStmt: create GlobalScope binding from history using plan digest StringLitOrUserVariableList`
 #[inline(always)]
-fn r2969<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2991<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(CreateBindingStmt {
         global_scope: *p.peek::<bool>(b + 1)?,
         plan_digests: p.get::<Vec<StringOrUserVar>>(b + 8)?,
@@ -16378,7 +16505,7 @@ fn r2969<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLitOrUserVariableList: StringLitOrUserVariable`
 #[inline(always)]
-fn r2970<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2992<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StringOrUserVarList(vec![
         p.get::<P<StringOrUserVar>>(b)?.into_inner(),
     ]))
@@ -16386,7 +16513,7 @@ fn r2970<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLitOrUserVariableList: StringLitOrUserVariableList ',' StringLitOrUserVariable`
 #[inline(always)]
-fn r2971<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StringOrUserVarList(pushed(
         p.get::<Vec<StringOrUserVar>>(b)?,
         p.get::<P<StringOrUserVar>>(b + 2)?.into_inner(),
@@ -16395,7 +16522,7 @@ fn r2971<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLitOrUserVariable: stringLit`
 #[inline(always)]
-fn r2972<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StringOrUserVar(P::new(StringOrUserVar {
         string_lit: p.ident(b)?,
         ..Default::default()
@@ -16404,7 +16531,7 @@ fn r2972<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StringLitOrUserVariable: UserVariable`
 #[inline(always)]
-fn r2973<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2995<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StringOrUserVar(P::new(StringOrUserVar {
         user_var: Some(p.get::<P<VariableExpr>>(b)?),
         ..Default::default()
@@ -16413,7 +16540,7 @@ fn r2973<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropBindingStmt: drop GlobalScope binding forKwd BindableStmt`
 #[inline(always)]
-fn r2974<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2996<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 4);
     let mut origin_stmt = p.get_opt::<Stmt>(b + 4)?;
     let src = p.src_at(start_offset, p.src.len() as i64)?.trim();
@@ -16431,7 +16558,7 @@ fn r2974<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropBindingStmt: drop GlobalScope binding forKwd BindableStmt using BindableStmt`
 #[inline(always)]
-fn r2975<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2997<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 4);
     let mut end_offset = p.start_offset(b + 5);
     let mut origin_stmt = p.get_opt::<Stmt>(b + 4)?;
@@ -16458,7 +16585,7 @@ fn r2975<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropBindingStmt: drop GlobalScope binding forKwd sql digest StringLitOrUserVariableList`
 #[inline(always)]
-fn r2976<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2998<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(DropBindingStmt {
         global_scope: *p.peek::<bool>(b + 1)?,
         sql_digests: p.get::<Vec<StringOrUserVar>>(b + 6)?,
@@ -16469,7 +16596,7 @@ fn r2976<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetBindingStmt: set binding BindingStatusType forKwd BindableStmt`
 #[inline(always)]
-fn r2977<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r2999<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 4);
     let mut origin_stmt = p.get_opt::<Stmt>(b + 4)?;
     let src = p.src_at(start_offset, p.src.len() as i64)?.trim();
@@ -16487,7 +16614,7 @@ fn r2977<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetBindingStmt: set binding BindingStatusType forKwd BindableStmt using BindableStmt`
 #[inline(always)]
-fn r2978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3000<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut start_offset = p.start_offset(b + 4);
     let mut end_offset = p.start_offset(b + 5);
     let mut origin_stmt = p.get_opt::<Stmt>(b + 4)?;
@@ -16514,7 +16641,7 @@ fn r2978<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SetBindingStmt: set binding BindingStatusType forKwd sql digest stringLit`
 #[inline(always)]
-fn r2979<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3001<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(SetBindingStmt {
         binding_status_type: *p.peek::<BindingStatusType>(b + 2)?,
         sql_digest: p.ident(b + 6)?,
@@ -16525,7 +16652,7 @@ fn r2979<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index returnKwd result forKwd stringLit RecommendIndexOptionListOpt`
 #[inline(always)]
-fn r2980<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3002<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("return"),
         sql: p.ident(b + 5)?,
@@ -16537,7 +16664,7 @@ fn r2980<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index run forKwd stringLit RecommendIndexOptionListOpt`
 #[inline(always)]
-fn r2981<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3003<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("run"),
         sql: p.ident(b + 4)?,
@@ -16549,7 +16676,7 @@ fn r2981<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index run RecommendIndexOptionListOpt`
 #[inline(always)]
-fn r2982<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3004<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("run"),
         options: p.get::<Vec<RecommendIndexOption>>(b + 3)?,
@@ -16560,7 +16687,7 @@ fn r2982<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index show option`
 #[inline(always)]
-fn r2983<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3005<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("show"),
         ..Default::default()
@@ -16570,7 +16697,7 @@ fn r2983<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index apply NUM`
 #[inline(always)]
-fn r2984<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3006<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("apply"),
         id: *p.peek::<i64>(b + 3)?,
@@ -16581,7 +16708,7 @@ fn r2984<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index ignore NUM`
 #[inline(always)]
-fn r2985<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3007<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("ignore"),
         id: *p.peek::<i64>(b + 3)?,
@@ -16592,7 +16719,7 @@ fn r2985<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexStmt: recommend index set RecommendIndexOptionList`
 #[inline(always)]
-fn r2986<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3008<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(RecommendIndexStmt {
         action: Str::from_static("set"),
         options: p.get::<Vec<RecommendIndexOption>>(b + 3)?,
@@ -16603,13 +16730,13 @@ fn r2986<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexOptionListOpt: `
 #[inline(always)]
-fn r2987<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3009<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RecommendIndexOptionList(Vec::new()))
 }
 
 /// `RecommendIndexOptionListOpt: with RecommendIndexOptionList`
 #[inline(always)]
-fn r2988<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3010<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RecommendIndexOptionList(
         p.get::<Vec<RecommendIndexOption>>(b + 1)?,
     ))
@@ -16617,7 +16744,7 @@ fn r2988<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexOptionList: RecommendIndexOption`
 #[inline(always)]
-fn r2989<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3011<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RecommendIndexOptionList(vec![
         p.get::<RecommendIndexOption>(b)?,
     ]))
@@ -16625,7 +16752,7 @@ fn r2989<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexOptionList: RecommendIndexOptionList ',' RecommendIndexOption`
 #[inline(always)]
-fn r2990<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3012<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RecommendIndexOptionList(pushed(
         p.get::<Vec<RecommendIndexOption>>(b)?,
         p.get::<RecommendIndexOption>(b + 2)?,
@@ -16634,7 +16761,7 @@ fn r2990<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RecommendIndexOption: Identifier eq Literal`
 #[inline(always)]
-fn r2991<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3013<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::RecommendIndexOption(P::new(RecommendIndexOption {
         option: p.ident(b)?,
@@ -16648,7 +16775,7 @@ fn r2991<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GrantStmt: grant RoleOrPrivElemList on ObjectType PrivLevel to UserSpecList RequireClauseOpt WithGrantOptionOpt`
 #[inline(always)]
-fn r2992<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3014<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut p_ = match convert_to_priv(p.get::<Vec<RoleOrPriv>>(b + 1)?) {
         Ok(v) => v,
         Err(err) => {
@@ -16670,7 +16797,7 @@ fn r2992<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GrantProxyStmt: grant proxy on Username to UsernameList WithGrantOptionOpt`
 #[inline(always)]
-fn r2993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3015<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(GrantProxyStmt {
         local_user: p.get::<P<UserIdentity>>(b + 3)?,
         external_users: p.get::<Vec<UserIdentity>>(b + 5)?,
@@ -16681,7 +16808,7 @@ fn r2993<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `GrantRoleStmt: grant RoleOrPrivElemList to UsernameList`
 #[inline(always)]
-fn r2994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3016<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut r = match convert_to_role(p.get::<Vec<RoleOrPriv>>(b + 1)?) {
         Ok(v) => v,
         Err(err) => {
@@ -16699,13 +16826,13 @@ fn r2994<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ExtendedPriv: ExtendedPriv ExtendedPrivName`
 #[inline(always)]
-fn r3002<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3024<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StrList(pushed(p.get::<Vec<Str>>(b)?, p.ident(b + 1)?)))
 }
 
 /// `RoleOrPrivElem: create masking policy`
 #[inline(always)]
-fn r3014<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3036<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: Str::from_static("CREATE MASKING POLICY"),
         ..Default::default()
@@ -16714,7 +16841,7 @@ fn r3014<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: alter masking policy`
 #[inline(always)]
-fn r3015<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3037<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: Str::from_static("ALTER MASKING POLICY"),
         ..Default::default()
@@ -16723,7 +16850,7 @@ fn r3015<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: drop masking policy`
 #[inline(always)]
-fn r3016<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3038<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: Str::from_static("DROP MASKING POLICY"),
         ..Default::default()
@@ -16732,7 +16859,7 @@ fn r3016<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: PrivElem`
 #[inline(always)]
-fn r3017<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3039<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         node: Some(role_node(p.take(b))?),
         ..Default::default()
@@ -16741,7 +16868,7 @@ fn r3017<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: ExtendedPriv`
 #[inline(always)]
-fn r3019<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3041<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: join(p.peek::<Vec<Str>>(b)?, " "),
         ..Default::default()
@@ -16750,7 +16877,7 @@ fn r3019<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: load from s3`
 #[inline(always)]
-fn r3020<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3042<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: Str::from_static("LOAD FROM S3"),
         ..Default::default()
@@ -16759,7 +16886,7 @@ fn r3020<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElem: selectKwd into s3`
 #[inline(always)]
-fn r3021<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3043<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPriv(P::new(RoleOrPriv {
         symbols: Str::from_static("SELECT INTO S3"),
         ..Default::default()
@@ -16768,7 +16895,7 @@ fn r3021<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElemList: RoleOrPrivElem`
 #[inline(always)]
-fn r3022<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3044<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPrivList(vec![
         p.get::<P<RoleOrPriv>>(b)?.into_inner(),
     ]))
@@ -16776,7 +16903,7 @@ fn r3022<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RoleOrPrivElemList: RoleOrPrivElemList ',' RoleOrPrivElem`
 #[inline(always)]
-fn r3023<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3045<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RoleOrPrivList(pushed(
         p.get::<Vec<RoleOrPriv>>(b)?,
         p.get::<P<RoleOrPriv>>(b + 2)?.into_inner(),
@@ -16785,7 +16912,7 @@ fn r3023<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivElem: PrivType`
 #[inline(always)]
-fn r3024<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3046<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivElem(P::new(PrivElem {
         priv_: *p.peek::<PrivilegeType>(b)?,
         ..Default::default()
@@ -16794,7 +16921,7 @@ fn r3024<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivElem: PrivType '(' ColumnNameList ')'`
 #[inline(always)]
-fn r3025<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3047<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivElem(P::new(PrivElem {
         priv_: *p.peek::<PrivilegeType>(b)?,
         cols: p.get::<Vec<ColumnName>>(b + 2)?,
@@ -16804,127 +16931,127 @@ fn r3025<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivType: all`
 #[inline(always)]
-fn r3026<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3048<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::AllPriv))
 }
 
 /// `PrivType: alter`
 #[inline(always)]
-fn r3028<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3050<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::AlterPriv))
 }
 
 /// `PrivType: create`
 #[inline(always)]
-fn r3029<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3051<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreatePriv))
 }
 
 /// `PrivType: create user`
 #[inline(always)]
-fn r3030<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3052<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateUserPriv))
 }
 
 /// `PrivType: create tablespace`
 #[inline(always)]
-fn r3031<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3053<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateTablespacePriv))
 }
 
 /// `PrivType: trigger`
 #[inline(always)]
-fn r3032<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3054<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::TriggerPriv))
 }
 
 /// `PrivType: deleteKwd`
 #[inline(always)]
-fn r3033<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3055<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::DeletePriv))
 }
 
 /// `PrivType: drop`
 #[inline(always)]
-fn r3034<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3056<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::DropPriv))
 }
 
 /// `PrivType: process`
 #[inline(always)]
-fn r3035<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3057<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ProcessPriv))
 }
 
 /// `PrivType: execute`
 #[inline(always)]
-fn r3036<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3058<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ExecutePriv))
 }
 
 /// `PrivType: index`
 #[inline(always)]
-fn r3037<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3059<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::IndexPriv))
 }
 
 /// `PrivType: insert`
 #[inline(always)]
-fn r3038<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3060<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::InsertPriv))
 }
 
 /// `PrivType: selectKwd`
 #[inline(always)]
-fn r3039<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3061<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::SelectPriv))
 }
 
 /// `PrivType: super`
 #[inline(always)]
-fn r3040<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3062<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::SuperPriv))
 }
 
 /// `PrivType: show databases`
 #[inline(always)]
-fn r3041<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3063<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ShowDBPriv))
 }
 
 /// `PrivType: update`
 #[inline(always)]
-fn r3042<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3064<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::UpdatePriv))
 }
 
 /// `PrivType: grant option`
 #[inline(always)]
-fn r3043<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3065<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::GrantPriv))
 }
 
 /// `PrivType: references`
 #[inline(always)]
-fn r3044<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3066<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ReferencesPriv))
 }
 
 /// `PrivType: replication slave`
 #[inline(always)]
-fn r3045<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3067<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ReplicationSlavePriv))
 }
 
 /// `PrivType: replication client`
 #[inline(always)]
-fn r3046<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3068<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ReplicationClientPriv))
 }
 
 /// `PrivType: binlog monitor`
 #[inline(always)]
-fn r3047<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3069<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if p.options.enable_maria_db {
         yy = Val::PrivilegeType(PrivilegeType::ReplicationClientPriv);
@@ -16938,121 +17065,121 @@ fn r3047<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivType: usage`
 #[inline(always)]
-fn r3048<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3070<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::UsagePriv))
 }
 
 /// `PrivType: reload`
 #[inline(always)]
-fn r3049<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3071<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ReloadPriv))
 }
 
 /// `PrivType: file`
 #[inline(always)]
-fn r3050<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3072<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::FilePriv))
 }
 
 /// `PrivType: config`
 #[inline(always)]
-fn r3051<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3073<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ConfigPriv))
 }
 
 /// `PrivType: create temporary tables`
 #[inline(always)]
-fn r3052<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3074<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateTMPTablePriv))
 }
 
 /// `PrivType: lock tables`
 #[inline(always)]
-fn r3053<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3075<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::LockTablesPriv))
 }
 
 /// `PrivType: create view`
 #[inline(always)]
-fn r3054<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3076<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateViewPriv))
 }
 
 /// `PrivType: show view`
 #[inline(always)]
-fn r3055<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3077<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ShowViewPriv))
 }
 
 /// `PrivType: operate view`
 #[inline(always)]
-fn r3056<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3078<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::OperateViewPriv))
 }
 
 /// `PrivType: create role`
 #[inline(always)]
-fn r3057<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3079<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateRolePriv))
 }
 
 /// `PrivType: drop role`
 #[inline(always)]
-fn r3058<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3080<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::DropRolePriv))
 }
 
 /// `PrivType: create routine`
 #[inline(always)]
-fn r3059<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3081<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::CreateRoutinePriv))
 }
 
 /// `PrivType: alter routine`
 #[inline(always)]
-fn r3060<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3082<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::AlterRoutinePriv))
 }
 
 /// `PrivType: event`
 #[inline(always)]
-fn r3061<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3083<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::EventPriv))
 }
 
 /// `PrivType: shutdown`
 #[inline(always)]
-fn r3062<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3084<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::PrivilegeType(PrivilegeType::ShutdownPriv))
 }
 
 /// `ObjectType: `
 #[inline(always)]
-fn r3063<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3085<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ObjectTypeType(ObjectTypeType::None))
 }
 
 /// `ObjectType: tableKwd`
 #[inline(always)]
-fn r3064<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3086<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ObjectTypeType(ObjectTypeType::Table))
 }
 
 /// `ObjectType: function`
 #[inline(always)]
-fn r3065<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3087<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ObjectTypeType(ObjectTypeType::Function))
 }
 
 /// `ObjectType: procedure`
 #[inline(always)]
-fn r3066<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3088<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ObjectTypeType(ObjectTypeType::Procedure))
 }
 
 /// `PrivLevel: '*'`
 #[inline(always)]
-fn r3067<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3089<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GrantLevel(P::new(GrantLevel {
         level: GrantLevelType::DB,
         ..Default::default()
@@ -17061,7 +17188,7 @@ fn r3067<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivLevel: '*' '.' '*'`
 #[inline(always)]
-fn r3068<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3090<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GrantLevel(P::new(GrantLevel {
         level: GrantLevelType::Global,
         ..Default::default()
@@ -17070,7 +17197,7 @@ fn r3068<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivLevel: Identifier '.' '*'`
 #[inline(always)]
-fn r3069<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GrantLevel(P::new(GrantLevel {
         level: GrantLevelType::DB,
         db_name: p.ident(b)?,
@@ -17080,7 +17207,7 @@ fn r3069<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivLevel: Identifier '.' Identifier`
 #[inline(always)]
-fn r3070<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3092<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GrantLevel(P::new(GrantLevel {
         level: GrantLevelType::Table,
         db_name: p.ident(b)?,
@@ -17090,7 +17217,7 @@ fn r3070<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PrivLevel: Identifier`
 #[inline(always)]
-fn r3071<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3093<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::GrantLevel(P::new(GrantLevel {
         level: GrantLevelType::Table,
         table_name: p.ident(b)?,
@@ -17100,7 +17227,7 @@ fn r3071<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RevokeStmt: revoke RoleOrPrivElemList on ObjectType PrivLevel from UserSpecList`
 #[inline(always)]
-fn r3072<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3094<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut p_ = match convert_to_priv(p.get::<Vec<RoleOrPriv>>(b + 1)?) {
         Ok(v) => v,
         Err(err) => {
@@ -17120,7 +17247,7 @@ fn r3072<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RevokeRoleStmt: revoke RoleOrPrivElemList from UsernameList`
 #[inline(always)]
-fn r3073<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3095<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     if is_revoke_all_grant(p.peek::<Vec<RoleOrPriv>>(b + 1)?) {
         let mut users: Vec<UserSpec> = Default::default();
@@ -17171,7 +17298,7 @@ fn r3073<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataStmt: load data LowPriorityOpt LocalOpt infile stringLit FormatOpt DuplicateOpt into tableKwd TableName CharsetOpt Fields Lines IgnoreLines ColumnNameOrUserVarListOptWithBrackets LoadDataSetSpecOpt LoadDataOptionListOpt`
 #[inline(always)]
-fn r3074<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3096<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(LoadDataStmt {
         low_priority: *p.peek::<bool>(b + 2)?,
         file_loc_ref: FileLocRefTp::ServerOrRemote,
@@ -17207,46 +17334,46 @@ fn r3074<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FormatOpt: `
 #[inline(always)]
-fn r3077<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3099<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptStr(None))
 }
 
 /// `FormatOpt: format stringLit`
 #[inline(always)]
-fn r3078<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3100<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut str = p.ident(b + 1)?;
     Ok(Val::OptStr(Some(str)))
 }
 
 /// `IgnoreLines: `
 #[inline(always)]
-fn r3079<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3101<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::OptUint64(None))
 }
 
 /// `IgnoreLines: ignore NUM lines`
 #[inline(always)]
-fn r3080<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3102<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = get_uint64_from_num(p.raw(b + 1));
     Ok(Val::OptUint64(Some(v)))
 }
 
 /// `CharsetOpt: character set CharsetName`
 #[inline(always)]
-fn r3082<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3104<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut v = p.ident(b + 2)?;
     Ok(Val::OptStr(Some(v)))
 }
 
 /// `Fields: `
 #[inline(always)]
-fn r3085<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3107<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::FieldsClause))
 }
 
 /// `Fields: FieldsOrColumns FieldItemList`
 #[inline(always)]
-fn r3086<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut fields_clause = P::new(FieldsClause::default());
     let mut field_items = p.get::<Vec<FieldItem>>(b + 1)?;
     for mut item in field_items {
@@ -17270,7 +17397,7 @@ fn r3086<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItemList: FieldItemList FieldItem`
 #[inline(always)]
-fn r3089<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3111<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut field_items = p.get::<Vec<FieldItem>>(b)?;
     Ok(Val::FieldItemList(pushed(
         field_items,
@@ -17280,7 +17407,7 @@ fn r3089<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItemList: FieldItem`
 #[inline(always)]
-fn r3090<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3112<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldItemList(vec![
         p.get::<P<FieldItem>>(b)?.into_inner(),
     ]))
@@ -17288,7 +17415,7 @@ fn r3090<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: terminated by FieldTerminator`
 #[inline(always)]
-fn r3091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3113<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldItem(P::new(FieldItem {
         type_: 0,
         value: p.ident(b + 2)?,
@@ -17298,7 +17425,7 @@ fn r3091<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: optionallyEnclosedBy FieldTerminator`
 #[inline(always)]
-fn r3092<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3114<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut str = p.ident(b + 1)?;
     if !same(&str, "\\") && str.len() > 1 {
         let e = errs::ERR_WRONG_FIELD_TERMINATORS.with(&[]);
@@ -17314,7 +17441,7 @@ fn r3092<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: enclosed by FieldTerminator`
 #[inline(always)]
-fn r3093<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3115<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut str = p.ident(b + 2)?;
     if !same(&str, "\\") && str.len() > 1 {
         let e = errs::ERR_WRONG_FIELD_TERMINATORS.with(&[]);
@@ -17330,7 +17457,7 @@ fn r3093<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: escaped by FieldTerminator`
 #[inline(always)]
-fn r3094<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3116<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut str = p.ident(b + 2)?;
     if !same(&str, "\\") && str.len() > 1 {
         let e = errs::ERR_WRONG_FIELD_TERMINATORS.with(&[]);
@@ -17346,7 +17473,7 @@ fn r3094<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: defined null by TextString`
 #[inline(always)]
-fn r3095<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3117<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldItem(P::new(FieldItem {
         type_: 3,
         value: p.get::<P<TextString>>(b + 3)?.into_inner().value,
@@ -17356,7 +17483,7 @@ fn r3095<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `FieldItem: defined null by TextString optionally enclosed`
 #[inline(always)]
-fn r3096<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3118<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::FieldItem(P::new(FieldItem {
         type_: 3,
         value: p.get::<P<TextString>>(b + 3)?.into_inner().value,
@@ -17366,13 +17493,13 @@ fn r3096<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Lines: `
 #[inline(always)]
-fn r3100<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::LinesClause))
 }
 
 /// `Lines: lines Starting LinesTerminated`
 #[inline(always)]
-fn r3101<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3123<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LinesClause(P::new(LinesClause {
         starting: p.get_opt::<Option<Str>>(b + 1)?.flatten(),
         terminated: p.get_opt::<Option<Str>>(b + 2)?.flatten(),
@@ -17381,20 +17508,20 @@ fn r3101<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `Starting: starting by FieldTerminator`
 #[inline(always)]
-fn r3103<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3125<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut s = p.ident(b + 2)?;
     Ok(Val::OptStr(Some(s)))
 }
 
 /// `LoadDataSetSpecOpt: `
 #[inline(always)]
-fn r3106<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3128<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AssignmentList(Vec::new()))
 }
 
 /// `LoadDataSetList: LoadDataSetList ',' LoadDataSetItem`
 #[inline(always)]
-fn r3108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3130<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<Assignment>>(b)?;
     Ok(Val::AssignmentList(pushed(
         l,
@@ -17404,7 +17531,7 @@ fn r3108<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataSetItem: SimpleIdent eq ExprOrDefault`
 #[inline(always)]
-fn r3110<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3132<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Assignment(P::new(Assignment {
         column: p.get::<P<ColumnNameExpr>>(b)?.into_inner().name,
         expr: p.get::<Expr>(b + 2)?,
@@ -17413,19 +17540,19 @@ fn r3110<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataOptionListOpt: `
 #[inline(always)]
-fn r3111<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3133<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOptList(Vec::new()))
 }
 
 /// `LoadDataOptionListOpt: with LoadDataOptionList`
 #[inline(always)]
-fn r3112<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3134<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOptList(p.get::<Vec<LoadDataOpt>>(b + 1)?))
 }
 
 /// `LoadDataOptionList: LoadDataOption`
 #[inline(always)]
-fn r3113<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3135<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOptList(vec![
         p.get::<P<LoadDataOpt>>(b)?.into_inner(),
     ]))
@@ -17433,7 +17560,7 @@ fn r3113<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataOptionList: LoadDataOptionList ',' LoadDataOption`
 #[inline(always)]
-fn r3114<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3136<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOptList(pushed(
         p.get::<Vec<LoadDataOpt>>(b)?,
         p.get::<P<LoadDataOpt>>(b + 2)?.into_inner(),
@@ -17442,7 +17569,7 @@ fn r3114<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataOption: identifier`
 #[inline(always)]
-fn r3115<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3137<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOpt(P::new(LoadDataOpt {
         name: to_lower(p.ident_ref(b)?),
         ..Default::default()
@@ -17451,7 +17578,7 @@ fn r3115<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadDataOption: identifier eq SignedLiteral`
 #[inline(always)]
-fn r3116<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3138<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::LoadDataOpt(P::new(LoadDataOpt {
         name: to_lower(p.ident_ref(b)?),
         value: Some(p.get::<Expr>(b + 2)?),
@@ -17460,7 +17587,7 @@ fn r3116<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ImportIntoStmt: importKwd into TableName ColumnNameOrUserVarListOptWithBrackets LoadDataSetSpecOpt from stringLit FormatOpt LoadDataOptionListOpt`
 #[inline(always)]
-fn r3117<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3139<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ImportIntoStmt {
         table: p.get::<P<TableName>>(b + 2)?,
         columns_and_user_vars: p.get::<Vec<ColumnNameOrUserVar>>(b + 3)?,
@@ -17475,7 +17602,7 @@ fn r3117<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ImportIntoStmt: importKwd into TableName ColumnNameOrUserVarListOptWithBrackets LoadDataSetSpecOpt from ImportFromSelectStmt LoadDataOptionListOpt`
 #[inline(always)]
-fn r3118<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3140<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut st = P::new(ImportIntoStmt {
         table: p.get::<P<TableName>>(b + 2)?,
         columns_and_user_vars: p.get::<Vec<ColumnNameOrUserVar>>(b + 3)?,
@@ -17509,7 +17636,7 @@ fn r3118<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ImportFromSelectStmt: SubSelect`
 #[inline(always)]
-fn r3122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3144<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut sel: Option<ResultSet> = Default::default();
     match p.get::<P<SubqueryExpr>>(b)?.into_inner().query {
         ResultSet::Select(mut x) => {
@@ -17527,13 +17654,13 @@ fn r3122<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UnlockTablesStmt: unlock TablesTerminalSym`
 #[inline(always)]
-fn r3123<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3145<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(UnlockTablesStmt::default()))))
 }
 
 /// `LockTablesStmt: lock TablesTerminalSym TableLockList`
 #[inline(always)]
-fn r3124<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(LockTablesStmt {
         table_locks: p.get::<Vec<TableLock>>(b + 2)?,
         ..Default::default()
@@ -17542,7 +17669,7 @@ fn r3124<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TableLock: TableName LockType`
 #[inline(always)]
-fn r3127<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3149<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLock(P::new(TableLock {
         table: p.get::<P<TableName>>(b)?,
         type_: *p.peek::<TableLockType>(b + 1)?,
@@ -17551,37 +17678,37 @@ fn r3127<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LockType: read`
 #[inline(always)]
-fn r3128<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3150<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockType(TableLockType::Read))
 }
 
 /// `LockType: read local`
 #[inline(always)]
-fn r3129<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3151<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockType(TableLockType::ReadLocal))
 }
 
 /// `LockType: write`
 #[inline(always)]
-fn r3130<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3152<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockType(TableLockType::Write))
 }
 
 /// `LockType: write local`
 #[inline(always)]
-fn r3131<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3153<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockType(TableLockType::WriteLocal))
 }
 
 /// `TableLockList: TableLock`
 #[inline(always)]
-fn r3132<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3154<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockList(vec![p.get::<TableLock>(b)?]))
 }
 
 /// `TableLockList: TableLockList ',' TableLock`
 #[inline(always)]
-fn r3133<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3155<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TableLockList(pushed(
         p.get::<Vec<TableLock>>(b)?,
         p.get::<TableLock>(b + 2)?,
@@ -17590,7 +17717,7 @@ fn r3133<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `NonTransactionalDMLStmt: batch OptionalShardColumn limit NUM DryRunOptions ShardableStmt`
 #[inline(always)]
-fn r3134<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3156<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(NonTransactionalDMLStmt {
         dry_run: *p.peek::<i64>(b + 4)?,
         shard_column: p.get_opt::<P<ColumnName>>(b + 1)?,
@@ -17602,19 +17729,19 @@ fn r3134<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptionalShardColumn: `
 #[inline(always)]
-fn r3142<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3164<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(None.map_or(Val::None, Val::ColumnName))
 }
 
 /// `OptionalShardColumn: on ColumnName`
 #[inline(always)]
-fn r3143<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3165<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ColumnName(p.get::<P<ColumnName>>(b + 1)?))
 }
 
 /// `OptimizeTableStmt: optimize NoWriteToBinLogAliasOpt TableOrTables TableNameList`
 #[inline(always)]
-fn r3144<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3166<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(OptimizeTableStmt {
         tables: p.get::<Vec<TableName>>(b + 3)?,
         no_write_to_bin_log: *p.peek::<bool>(b + 1)?,
@@ -17624,7 +17751,7 @@ fn r3144<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `KillStmt: KillOrKillTiDB NUM`
 #[inline(always)]
-fn r3145<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3167<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(KillStmt {
         connection_id: get_uint64_from_num(p.raw(b + 1)),
         tidb_extension: *p.peek::<bool>(b)?,
@@ -17634,7 +17761,7 @@ fn r3145<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `KillStmt: KillOrKillTiDB connection NUM`
 #[inline(always)]
-fn r3146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3168<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(KillStmt {
         connection_id: get_uint64_from_num(p.raw(b + 2)),
         tidb_extension: *p.peek::<bool>(b)?,
@@ -17644,7 +17771,7 @@ fn r3146<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `KillStmt: KillOrKillTiDB query NUM`
 #[inline(always)]
-fn r3147<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(KillStmt {
         connection_id: get_uint64_from_num(p.raw(b + 2)),
         query: true,
@@ -17655,7 +17782,7 @@ fn r3147<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `KillStmt: KillOrKillTiDB BuiltinFunction`
 #[inline(always)]
-fn r3148<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3170<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(KillStmt {
         tidb_extension: *p.peek::<bool>(b)?,
         expr: Some(p.get::<Expr>(b + 1)?),
@@ -17665,7 +17792,7 @@ fn r3148<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LoadStatsStmt: load stats stringLit`
 #[inline(always)]
-fn r3151<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3173<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(LoadStatsStmt {
         path: p.ident(b + 2)?,
         ..Default::default()
@@ -17674,7 +17801,7 @@ fn r3151<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LockStatsStmt: lock stats TableNameList`
 #[inline(always)]
-fn r3152<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3174<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(LockStatsStmt {
         tables: p.get::<Vec<TableName>>(b + 2)?,
         ..Default::default()
@@ -17683,7 +17810,7 @@ fn r3152<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LockStatsStmt: lock stats TableName partition PartitionNameList`
 #[inline(always)]
-fn r3153<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3175<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<TableName>>(b + 2)?;
     x.partition_names = p.get::<Vec<CiStr>>(b + 4)?;
     Ok(Val::Stmt(Stmt::from(P::new(LockStatsStmt {
@@ -17694,7 +17821,7 @@ fn r3153<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `LockStatsStmt: lock stats TableName partition '(' PartitionNameList ')'`
 #[inline(always)]
-fn r3154<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3176<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<TableName>>(b + 2)?;
     x.partition_names = p.get::<Vec<CiStr>>(b + 5)?;
     Ok(Val::Stmt(Stmt::from(P::new(LockStatsStmt {
@@ -17705,7 +17832,7 @@ fn r3154<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UnlockStatsStmt: unlock stats TableNameList`
 #[inline(always)]
-fn r3155<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3177<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(UnlockStatsStmt {
         tables: p.get::<Vec<TableName>>(b + 2)?,
         ..Default::default()
@@ -17714,7 +17841,7 @@ fn r3155<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UnlockStatsStmt: unlock stats TableName partition PartitionNameList`
 #[inline(always)]
-fn r3156<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3178<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<TableName>>(b + 2)?;
     x.partition_names = p.get::<Vec<CiStr>>(b + 4)?;
     Ok(Val::Stmt(Stmt::from(P::new(UnlockStatsStmt {
@@ -17725,7 +17852,7 @@ fn r3156<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `UnlockStatsStmt: unlock stats TableName partition '(' PartitionNameList ')'`
 #[inline(always)]
-fn r3157<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3179<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = p.get::<P<TableName>>(b + 2)?;
     x.partition_names = p.get::<Vec<CiStr>>(b + 5)?;
     Ok(Val::Stmt(Stmt::from(P::new(UnlockStatsStmt {
@@ -17736,7 +17863,7 @@ fn r3157<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshStatsStmt: refresh stats StatsObjectList RefreshStatsModeOpt RefreshStatsClusterOpt`
 #[inline(always)]
-fn r3158<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3180<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(RefreshStatsStmt {
         refresh_objects: p.get::<Vec<StatsObject>>(b + 2)?,
         ..Default::default()
@@ -17751,7 +17878,7 @@ fn r3158<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsObjectList: StatsObject`
 #[inline(always)]
-fn r3159<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObjectList(vec![
         p.get::<P<StatsObject>>(b)?.into_inner(),
     ]))
@@ -17759,7 +17886,7 @@ fn r3159<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsObjectList: StatsObjectList ',' StatsObject`
 #[inline(always)]
-fn r3160<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3182<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObjectList(pushed(
         p.get::<Vec<StatsObject>>(b)?,
         p.get::<P<StatsObject>>(b + 2)?.into_inner(),
@@ -17768,26 +17895,26 @@ fn r3160<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RefreshStatsModeOpt: RefreshStatsMode`
 #[inline(always)]
-fn r3162<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut mode = *p.peek::<RefreshStatsMode>(b)?;
     Ok(Val::OptRefreshStatsMode(Some(mode)))
 }
 
 /// `RefreshStatsMode: full`
 #[inline(always)]
-fn r3163<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3185<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshStatsMode(RefreshStatsMode::Full))
 }
 
 /// `RefreshStatsMode: lite`
 #[inline(always)]
-fn r3164<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RefreshStatsMode(RefreshStatsMode::Lite))
 }
 
 /// `StatsObject: '*' '.' '*'`
 #[inline(always)]
-fn r3167<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObject(P::new(StatsObject {
         stats_object_scope: StatsObjectScopeType::Global,
         ..Default::default()
@@ -17796,7 +17923,7 @@ fn r3167<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsObject: Identifier '.' '*'`
 #[inline(always)]
-fn r3168<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObject(P::new(StatsObject {
         stats_object_scope: StatsObjectScopeType::Database,
         db_name: p.ci(b)?,
@@ -17806,7 +17933,7 @@ fn r3168<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsObject: Identifier '.' Identifier`
 #[inline(always)]
-fn r3169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3191<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObject(P::new(StatsObject {
         stats_object_scope: StatsObjectScopeType::Table,
         db_name: p.ci(b)?,
@@ -17816,7 +17943,7 @@ fn r3169<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `StatsObject: Identifier`
 #[inline(always)]
-fn r3170<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3192<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StatsObject(P::new(StatsObject {
         stats_object_scope: StatsObjectScopeType::Table,
         table_name: p.ci(b)?,
@@ -17826,7 +17953,7 @@ fn r3170<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateAffinityTableGroupStmt: create affinity tableKwd group IfNotExists Identifier partitions LengthNum AffinityTableGroupMemberSlotsOpt`
 #[inline(always)]
-fn r3171<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut stmt = P::new(CreateAffinityTableGroupStmt {
         if_not_exists: *p.peek::<bool>(b + 4)?,
         group_name: p.ci(b + 5)?,
@@ -17842,7 +17969,7 @@ fn r3171<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AffinityTableGroupMemberSlotsKwd: identifier`
 #[inline(always)]
-fn r3174<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3196<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut first = byte_at(&p.src, (p.begin as i64));
     if !(equal_fold(p.ident_ref(b)?, "member_slots")) || first == b'`' || first == b'"' {
         let e = p.errorf("syntax error: expected MEMBER_SLOTS", &[]);
@@ -17854,7 +17981,7 @@ fn r3174<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AffinityTableGroupsKwd: identifier`
 #[inline(always)]
-fn r3176<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut first = byte_at(&p.src, (p.begin as i64));
     if !(equal_fold(p.ident_ref(b)?, "groups")) || first == b'`' || first == b'"' {
         let e = p.errorf("syntax error: expected GROUPS", &[]);
@@ -17866,7 +17993,7 @@ fn r3176<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropAffinityTableGroupStmt: drop affinity tableKwd group IfExists Identifier`
 #[inline(always)]
-fn r3177<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropAffinityTableGroupStmt {
         if_exists: *p.peek::<bool>(b + 4)?,
         group_name: p.ci(b + 5)?,
@@ -17876,7 +18003,7 @@ fn r3177<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropPolicyStmt: drop placement policy IfExists PolicyName`
 #[inline(always)]
-fn r3178<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3200<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropPlacementPolicyStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         policy_name: p.ci(b + 4)?,
@@ -17886,7 +18013,7 @@ fn r3178<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateResourceGroupStmt: create resource group IfNotExists ResourceGroupName ResourceGroupOptionList`
 #[inline(always)]
-fn r3179<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreateResourceGroupStmt {
         if_not_exists: *p.peek::<bool>(b + 3)?,
         resource_group_name: p.ci(b + 4)?,
@@ -17897,7 +18024,7 @@ fn r3179<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterResourceGroupStmt: alter resource group IfExists ResourceGroupName ResourceGroupOptionList`
 #[inline(always)]
-fn r3180<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3202<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterResourceGroupStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         resource_group_name: p.ci(b + 4)?,
@@ -17908,7 +18035,7 @@ fn r3180<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropResourceGroupStmt: drop resource group IfExists ResourceGroupName`
 #[inline(always)]
-fn r3181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3203<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropResourceGroupStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         resource_group_name: p.ci(b + 4)?,
@@ -17918,7 +18045,7 @@ fn r3181<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreatePolicyStmt: create OrReplace placement policy IfNotExists PolicyName PlacementOptionList`
 #[inline(always)]
-fn r3182<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreatePlacementPolicyStmt {
         or_replace: *p.peek::<bool>(b + 1)?,
         if_not_exists: *p.peek::<bool>(b + 4)?,
@@ -17930,7 +18057,7 @@ fn r3182<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyStateOpt: `
 #[inline(always)]
-fn r3183<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3205<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyState(P::new(MaskingPolicyState {
         enabled: true,
         explicit: false,
@@ -17939,7 +18066,7 @@ fn r3183<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyStateOpt: enable`
 #[inline(always)]
-fn r3184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyState(P::new(MaskingPolicyState {
         enabled: true,
         explicit: true,
@@ -17948,7 +18075,7 @@ fn r3184<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyStateOpt: disable`
 #[inline(always)]
-fn r3185<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyState(P::new(MaskingPolicyState {
         enabled: false,
         explicit: true,
@@ -17957,7 +18084,7 @@ fn r3185<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyRestrictOnOpt: `
 #[inline(always)]
-fn r3186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3208<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyRestrictOps(
         MaskingPolicyRestrictOps::NONE,
     ))
@@ -17965,7 +18092,7 @@ fn r3186<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyRestrictOnOpt: restrict on '(' MaskingPolicyRestrictOperationList ')'`
 #[inline(always)]
-fn r3187<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyRestrictOps(
         *p.peek::<MaskingPolicyRestrictOps>(b + 3)?,
     ))
@@ -17973,7 +18100,7 @@ fn r3187<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyRestrictOperationList: MaskingPolicyRestrictOperation`
 #[inline(always)]
-fn r3189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3211<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyRestrictOps(
         *p.peek::<MaskingPolicyRestrictOps>(b)?,
     ))
@@ -17981,7 +18108,7 @@ fn r3189<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyRestrictOperationList: MaskingPolicyRestrictOperationList ',' MaskingPolicyRestrictOperation`
 #[inline(always)]
-fn r3190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::MaskingPolicyRestrictOps(
         (*p.peek::<MaskingPolicyRestrictOps>(b)? | *p.peek::<MaskingPolicyRestrictOps>(b + 2)?),
     ))
@@ -17989,7 +18116,7 @@ fn r3190<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `MaskingPolicyRestrictOperation: Identifier`
 #[inline(always)]
-fn r3191<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     match masking_policy_restrict_op(p.ident_ref(b)?) {
         Some(op) => Ok(Val::MaskingPolicyRestrictOps(op)),
         None => {
@@ -18004,7 +18131,7 @@ fn r3191<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateMaskingPolicyStmt: create OrReplace masking policy IfNotExists PolicyName on TableName '(' Identifier ')' as Expression MaskingPolicyRestrictOnOpt MaskingPolicyStateOpt`
 #[inline(always)]
-fn r3192<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3214<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if *p.peek::<bool>(b + 1)? && *p.peek::<bool>(b + 4)? {
         let e = p.errorf(
             "'OR REPLACE' and 'IF NOT EXISTS' are mutually exclusive",
@@ -18032,7 +18159,7 @@ fn r3192<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterPolicyStmt: alter placement policy IfExists PolicyName PlacementOptionList`
 #[inline(always)]
-fn r3193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3215<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterPlacementPolicyStmt {
         if_exists: *p.peek::<bool>(b + 3)?,
         policy_name: p.ci(b + 4)?,
@@ -18043,7 +18170,7 @@ fn r3193<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateSequenceStmt: create sequence IfNotExists TableName CreateSequenceOptionListOpt CreateSequenceTableOptionListOpt`
 #[inline(always)]
-fn r3194<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3216<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(CreateSequenceStmt {
         if_not_exists: *p.peek::<bool>(b + 2)?,
         name: p.get::<P<TableName>>(b + 3)?,
@@ -18055,13 +18182,13 @@ fn r3194<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateSequenceOptionListOpt: `
 #[inline(always)]
-fn r3195<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOptionList(Vec::new()))
 }
 
 /// `SequenceOptionList: SequenceOption`
 #[inline(always)]
-fn r3197<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3219<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOptionList(vec![
         p.get::<P<SequenceOption>>(b)?.into_inner(),
     ]))
@@ -18069,7 +18196,7 @@ fn r3197<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOptionList: SequenceOptionList SequenceOption`
 #[inline(always)]
-fn r3198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3220<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOptionList(pushed(
         p.get::<Vec<SequenceOption>>(b)?,
         p.get::<P<SequenceOption>>(b + 1)?.into_inner(),
@@ -18078,7 +18205,7 @@ fn r3198<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: increment EqOpt SignedNum`
 #[inline(always)]
-fn r3199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3221<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::IncrementBy,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18087,7 +18214,7 @@ fn r3199<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: start EqOpt SignedNum`
 #[inline(always)]
-fn r3201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::StartWith,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18096,7 +18223,7 @@ fn r3201<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: minValue EqOpt SignedNum`
 #[inline(always)]
-fn r3203<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3225<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::MinValue,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18105,7 +18232,7 @@ fn r3203<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: nominvalue`
 #[inline(always)]
-fn r3204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3226<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::NoMinValue,
         ..Default::default()
@@ -18114,7 +18241,7 @@ fn r3204<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: maxValue EqOpt SignedNum`
 #[inline(always)]
-fn r3206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3228<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::MaxValue,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18123,7 +18250,7 @@ fn r3206<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: nomaxvalue`
 #[inline(always)]
-fn r3207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3229<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::NoMaxValue,
         ..Default::default()
@@ -18132,7 +18259,7 @@ fn r3207<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: cache EqOpt SignedNum`
 #[inline(always)]
-fn r3209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3231<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::Cache,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18141,7 +18268,7 @@ fn r3209<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: nocache`
 #[inline(always)]
-fn r3210<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::NoCache,
         ..Default::default()
@@ -18150,7 +18277,7 @@ fn r3210<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: cycle`
 #[inline(always)]
-fn r3212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::Cycle,
         ..Default::default()
@@ -18159,7 +18286,7 @@ fn r3212<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SequenceOption: nocycle`
 #[inline(always)]
-fn r3213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::NoCycle,
         ..Default::default()
@@ -18168,7 +18295,7 @@ fn r3213<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SignedNum: '-' NUM`
 #[inline(always)]
-fn r3217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     let mut unsigned_num = get_uint64_from_num(p.raw(b + 1));
     if unsigned_num > 9223372036854775808 {
@@ -18186,7 +18313,7 @@ fn r3217<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropSequenceStmt: drop sequence IfExists TableNameList`
 #[inline(always)]
-fn r3218<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropSequenceStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         sequences: p.get::<Vec<TableName>>(b + 3)?,
@@ -18196,7 +18323,7 @@ fn r3218<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterSequenceStmt: alter sequence IfExists TableName AlterSequenceOptionList`
 #[inline(always)]
-fn r3219<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3241<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AlterSequenceStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         name: p.get::<P<TableName>>(b + 3)?,
@@ -18207,7 +18334,7 @@ fn r3219<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterSequenceOption: restart`
 #[inline(always)]
-fn r3223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3245<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::Restart,
         ..Default::default()
@@ -18216,7 +18343,7 @@ fn r3223<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `AlterSequenceOption: restart EqOpt SignedNum`
 #[inline(always)]
-fn r3224<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3246<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SequenceOption(P::new(SequenceOption {
         tp: SequenceOptionType::RestartWith,
         int_value: *p.peek::<i64>(b + 2)?,
@@ -18225,7 +18352,7 @@ fn r3224<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `EncryptionOpt: stringLit`
 #[inline(always)]
-fn r3226<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3248<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     'sw: {
         let tag = p.ident_ref(b)?;
         if same(tag, "Y") || same(tag, "y") {
@@ -18251,7 +18378,7 @@ fn r3226<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ValuesStmtList: RowStmt`
 #[inline(always)]
-fn r3227<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3249<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RowExprList(pushed(
         Vec::new(),
         p.get::<P<RowExpr>>(b)?.into_inner(),
@@ -18260,7 +18387,7 @@ fn r3227<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ValuesStmtList: ValuesStmtList ',' RowStmt`
 #[inline(always)]
-fn r3228<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3250<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RowExprList(pushed(
         p.get::<Vec<RowExpr>>(b)?,
         p.get::<P<RowExpr>>(b + 2)?.into_inner(),
@@ -18269,7 +18396,7 @@ fn r3228<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `RowStmt: row RowValue`
 #[inline(always)]
-fn r3229<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::RowExpr(P::new(RowExpr {
         values: p.get::<Vec<Expr>>(b + 1)?,
         ..Default::default()
@@ -18278,7 +18405,7 @@ fn r3229<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain ExplainableStmt`
 #[inline(always)]
-fn r3230<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3252<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: p.peek_opt::<Stmt>(b + 5)?.cloned(),
         analyze: false,
@@ -18303,7 +18430,7 @@ fn r3230<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain analyze ExplainableStmt`
 #[inline(always)]
-fn r3231<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3253<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: p.peek_opt::<Stmt>(b + 6)?.cloned(),
         analyze: true,
@@ -18328,7 +18455,7 @@ fn r3231<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain slow query WhereClauseOptional OrderByOptional SelectStmtLimitOpt`
 #[inline(always)]
-fn r3232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3254<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18353,7 +18480,7 @@ fn r3232<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain analyze slow query WhereClauseOptional OrderByOptional SelectStmtLimitOpt`
 #[inline(always)]
-fn r3233<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3255<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: true,
@@ -18378,7 +18505,7 @@ fn r3233<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain stringLit`
 #[inline(always)]
-fn r3234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18394,7 +18521,7 @@ fn r3234<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain analyze stringLit`
 #[inline(always)]
-fn r3235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: true,
@@ -18410,7 +18537,7 @@ fn r3235<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain '(' StringList ')'`
 #[inline(always)]
-fn r3236<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3258<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18427,7 +18554,7 @@ fn r3236<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer dump PlanReplayerDumpOpt explain analyze '(' StringList ')'`
 #[inline(always)]
-fn r3237<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3259<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: true,
@@ -18444,7 +18571,7 @@ fn r3237<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer load stringLit`
 #[inline(always)]
-fn r3238<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3260<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18460,7 +18587,7 @@ fn r3238<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer capture stringLit stringLit`
 #[inline(always)]
-fn r3239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18477,7 +18604,7 @@ fn r3239<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerStmt: plan replayer capture remove stringLit stringLit`
 #[inline(always)]
-fn r3240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(PlanReplayerStmt {
         stmt: None,
         analyze: false,
@@ -18494,13 +18621,13 @@ fn r3240<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `PlanReplayerDumpOpt: with stats AsOfClause`
 #[inline(always)]
-fn r3242<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3264<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::AsOfClause(p.get::<P<AsOfClause>>(b + 2)?))
 }
 
 /// `TrafficStmt: traffic capture to stringLit TrafficCaptureOptList`
 #[inline(always)]
-fn r3243<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3265<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(TrafficStmt {
         op_type: TrafficOpType::Capture,
         dir: p.ident(b + 3)?,
@@ -18514,7 +18641,7 @@ fn r3243<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficStmt: traffic replay from stringLit TrafficReplayOptList`
 #[inline(always)]
-fn r3244<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3266<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(TrafficStmt {
         op_type: TrafficOpType::Replay,
         dir: p.ident(b + 3)?,
@@ -18528,7 +18655,7 @@ fn r3244<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficStmt: show traffic jobs`
 #[inline(always)]
-fn r3245<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3267<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(TrafficStmt {
         op_type: TrafficOpType::Show,
         ..Default::default()
@@ -18537,7 +18664,7 @@ fn r3245<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficStmt: cancel traffic jobs`
 #[inline(always)]
-fn r3246<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3268<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(TrafficStmt {
         op_type: TrafficOpType::Cancel,
         ..Default::default()
@@ -18546,7 +18673,7 @@ fn r3246<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficCaptureOptList: TrafficCaptureOpt`
 #[inline(always)]
-fn r3247<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3269<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOptionList(vec![
         p.get::<P<TrafficOption>>(b)?.into_inner(),
     ]))
@@ -18554,7 +18681,7 @@ fn r3247<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficCaptureOptList: TrafficCaptureOptList TrafficCaptureOpt`
 #[inline(always)]
-fn r3248<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3270<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOptionList(pushed(
         p.get::<Vec<TrafficOption>>(b)?,
         p.get::<P<TrafficOption>>(b + 1)?.into_inner(),
@@ -18563,7 +18690,7 @@ fn r3248<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficCaptureOpt: timeDuration EqOpt stringLit`
 #[inline(always)]
-fn r3249<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3271<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let _ = match parse_go_duration(p.ident_ref(b + 2)?) {
         Ok(v) => v,
         Err(err) => {
@@ -18584,7 +18711,7 @@ fn r3249<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficCaptureOpt: encryptionMethod EqOpt stringLit`
 #[inline(always)]
-fn r3250<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3272<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::EncryptionMethod,
         str_value: p.ident(b + 2)?,
@@ -18594,7 +18721,7 @@ fn r3250<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficCaptureOpt: compress EqOpt Boolean`
 #[inline(always)]
-fn r3251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3273<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::Compress,
         bool_value: *p.peek::<bool>(b + 2)?,
@@ -18604,7 +18731,7 @@ fn r3251<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficReplayOpt: user EqOpt stringLit`
 #[inline(always)]
-fn r3254<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3276<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::Username,
         str_value: p.ident(b + 2)?,
@@ -18614,7 +18741,7 @@ fn r3254<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficReplayOpt: password EqOpt stringLit`
 #[inline(always)]
-fn r3255<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3277<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::Password,
         str_value: p.ident(b + 2)?,
@@ -18624,7 +18751,7 @@ fn r3255<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficReplayOpt: speed EqOpt NumLiteral`
 #[inline(always)]
-fn r3256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3278<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut yy = Val::None;
     yy = Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::Speed,
@@ -18639,7 +18766,7 @@ fn r3256<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `TrafficReplayOpt: readOnly EqOpt Boolean`
 #[inline(always)]
-fn r3257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3279<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::TrafficOption(P::new(TrafficOption {
         option_type: TrafficOptionType::ReadOnly,
         bool_value: *p.peek::<bool>(b + 2)?,
@@ -18649,13 +18776,13 @@ fn r3257<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `OptSpPdparams: `
 #[inline(always)]
-fn r3258<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3280<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StoreParameterList(Vec::new()))
 }
 
 /// `SpPdparams: SpPdparams ',' SpPdparam`
 #[inline(always)]
-fn r3260<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3282<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<StoreParameter>>(b)?;
     l.push(p.get::<P<StoreParameter>>(b + 2)?.into_inner());
     Ok(Val::StoreParameterList(l))
@@ -18663,7 +18790,7 @@ fn r3260<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SpPdparams: SpPdparam`
 #[inline(always)]
-fn r3261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3283<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StoreParameterList(vec![
         p.get::<P<StoreParameter>>(b)?.into_inner(),
     ]))
@@ -18671,7 +18798,7 @@ fn r3261<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SpPdparam: SpOptInout Identifier Type`
 #[inline(always)]
-fn r3262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3284<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(StoreParameter {
         paramstatus: *p.peek::<i64>(b)?,
         param_type: p.get::<P<FieldType>>(b + 2)?,
@@ -18682,13 +18809,13 @@ fn r3262<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureDeclIdents: Identifier`
 #[inline(always)]
-fn r3287<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3309<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StrList(vec![to_lower(p.ident_ref(b)?)]))
 }
 
 /// `ProcedureDeclIdents: ProcedureDeclIdents ',' Identifier`
 #[inline(always)]
-fn r3288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3310<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<Str>>(b)?;
     l.push(to_lower(p.ident_ref(b + 2)?));
     Ok(Val::StrList(l))
@@ -18696,7 +18823,7 @@ fn r3288<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureDecl: declare ProcedureDeclIdents Type ProcedureOptDefault`
 #[inline(always)]
-fn r3291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3313<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(ProcedureDecl {
         decl_names: p.get::<Vec<Str>>(b + 1)?,
         decl_type: p.get::<P<FieldType>>(b + 2)?,
@@ -18711,7 +18838,7 @@ fn r3291<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureDecl: declare ProcedureIdentifier cursor forKwd ProcedureCursorSelectStmt`
 #[inline(always)]
-fn r3292<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut name = to_lower(p.ident_ref(b + 1)?);
     Ok(Val::ProcedureCursor(P::new(ProcedureCursor {
         cur_name: name,
@@ -18722,7 +18849,7 @@ fn r3292<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureDecl: declare ProcedureHandlerType handler forKwd ProcedureHcondList ProcedureProcStmt`
 #[inline(always)]
-fn r3293<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3315<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ProcedureErrorControl(P::new(ProcedureErrorControl {
         control_handle: *p.peek::<i64>(b + 1)?,
         error_con: p.get::<Vec<ErrNode>>(b + 4)?,
@@ -18733,13 +18860,13 @@ fn r3293<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureHcondList: ProcedureHcond`
 #[inline(always)]
-fn r3296<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::ErrNodeList(vec![p.get::<ErrNode>(b)?]))
 }
 
 /// `ProcedureHcondList: ProcedureHcondList ',' ProcedureHcond`
 #[inline(always)]
-fn r3297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<ErrNode>>(b)?;
     l.push(p.get::<ErrNode>(b + 2)?);
     Ok(Val::ErrNodeList(l))
@@ -18747,13 +18874,13 @@ fn r3297<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureHcond: ProcedurceCond`
 #[inline(always)]
-fn r3298<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(p.get::<ErrNode>(b)?)))
 }
 
 /// `ProcedureHcond: sqlwarning`
 #[inline(always)]
-fn r3299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3321<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureErrorCon {
         error_con: 0,
         ..Default::default()
@@ -18762,7 +18889,7 @@ fn r3299<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureHcond: not found`
 #[inline(always)]
-fn r3300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureErrorCon {
         error_con: 1,
         ..Default::default()
@@ -18771,7 +18898,7 @@ fn r3300<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureHcond: sqlexception`
 #[inline(always)]
-fn r3301<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureErrorCon {
         error_con: 2,
         ..Default::default()
@@ -18780,7 +18907,7 @@ fn r3301<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedurceCond: NUM`
 #[inline(always)]
-fn r3302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureErrorVal {
         error_num: get_uint64_from_num(p.raw(b)),
         ..Default::default()
@@ -18789,7 +18916,7 @@ fn r3302<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedurceCond: sqlstate optValue stringLit`
 #[inline(always)]
-fn r3303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3325<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureErrorState {
         code_status: p.ident(b + 2)?,
         ..Default::default()
@@ -18798,7 +18925,7 @@ fn r3303<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureOpenCur: open ProcedureIdentifier`
 #[inline(always)]
-fn r3306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3328<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut name = to_lower(p.ident_ref(b + 1)?);
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureOpenCur {
         cur_name: name,
@@ -18808,7 +18935,7 @@ fn r3306<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureFetchInto: fetch ProcedureOptFetchNo ProcedureIdentifier into ProcedureFetchList`
 #[inline(always)]
-fn r3307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3329<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut name = to_lower(p.ident_ref(b + 2)?);
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureFetchInto {
         cur_name: name,
@@ -18819,7 +18946,7 @@ fn r3307<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureCloseCur: close ProcedureIdentifier`
 #[inline(always)]
-fn r3308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut name = to_lower(p.ident_ref(b + 1)?);
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureCloseCur {
         cur_name: name,
@@ -18829,19 +18956,19 @@ fn r3308<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureDeclsOpt: `
 #[inline(always)]
-fn r3314<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3336<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DeclNodeList(Vec::new()))
 }
 
 /// `ProcedureDecls: ProcedureDecl ';'`
 #[inline(always)]
-fn r3316<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DeclNodeList(vec![p.get::<DeclNode>(b)?]))
 }
 
 /// `ProcedureDecls: ProcedureDecls ProcedureDecl ';'`
 #[inline(always)]
-fn r3317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<DeclNode>>(b)?;
     l.push(p.get::<DeclNode>(b + 1)?);
     Ok(Val::DeclNodeList(l))
@@ -18849,13 +18976,13 @@ fn r3317<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureProcStmts: `
 #[inline(always)]
-fn r3318<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3340<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StmtList(Vec::new()))
 }
 
 /// `ProcedureProcStmts: ProcedureProcStmts ProcedureProcStmt ';'`
 #[inline(always)]
-fn r3319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<Stmt>>(b)?;
     l.push(p.get::<Stmt>(b + 1)?);
     Ok(Val::StmtList(l))
@@ -18863,13 +18990,13 @@ fn r3319<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureProcStmt1s: ProcedureProcStmt ';'`
 #[inline(always)]
-fn r3320<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StmtList(vec![p.get::<Stmt>(b)?]))
 }
 
 /// `ProcedureBlockContent: begin ProcedureDeclsOpt ProcedureProcStmts end`
 #[inline(always)]
-fn r3322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3344<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut x = P::new(ProcedureBlock {
         procedure_vars: p.get::<Vec<DeclNode>>(b + 1)?,
         procedure_proc_stmts: p.get::<Vec<Stmt>>(b + 2)?,
@@ -18880,7 +19007,7 @@ fn r3322<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureIfstmt: ifKwd ProcedureIf end ifKwd`
 #[inline(always)]
-fn r3323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3345<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureIfInfo {
         if_body: p.get::<P<ProcedureIfBlock>>(b + 1)?,
         text: Text::default(),
@@ -18889,7 +19016,7 @@ fn r3323<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureIf: Expression then ProcedureProcStmt1s procedurceElseIfs`
 #[inline(always)]
-fn r3324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut if_block = P::new(ProcedureIfBlock {
         if_expr: p.get::<Expr>(b)?,
         procedure_if_stmts: p.get::<Vec<Stmt>>(b + 2)?,
@@ -18904,7 +19031,7 @@ fn r3324<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `procedurceElseIfs: elseIfKwd ProcedureIf`
 #[inline(always)]
-fn r3326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureElseIfBlock {
         procedure_if_stmt: p.get::<P<ProcedureIfBlock>>(b + 1)?,
         text: Text::default(),
@@ -18913,7 +19040,7 @@ fn r3326<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `procedurceElseIfs: elseKwd ProcedureProcStmt1s`
 #[inline(always)]
-fn r3327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3349<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureElseBlock {
         procedure_if_stmts: p.get::<Vec<Stmt>>(b + 1)?,
         ..Default::default()
@@ -18922,7 +19049,7 @@ fn r3327<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleWhenThenList: SimpleWhenThen`
 #[inline(always)]
-fn r3330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3352<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SimpleWhenThenStmtList(vec![
         p.get::<P<SimpleWhenThenStmt>>(b)?.into_inner(),
     ]))
@@ -18930,7 +19057,7 @@ fn r3330<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleWhenThenList: SimpleWhenThenList SimpleWhenThen`
 #[inline(always)]
-fn r3331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3353<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<SimpleWhenThenStmt>>(b)?;
     l.push(p.get::<P<SimpleWhenThenStmt>>(b + 1)?.into_inner());
     Ok(Val::SimpleWhenThenStmtList(l))
@@ -18938,7 +19065,7 @@ fn r3331<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SearchedWhenThenList: SearchWhenThen`
 #[inline(always)]
-fn r3332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3354<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::SearchWhenThenStmtList(vec![
         p.get::<P<SearchWhenThenStmt>>(b)?.into_inner(),
     ]))
@@ -18946,7 +19073,7 @@ fn r3332<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SearchedWhenThenList: SearchedWhenThenList SearchWhenThen`
 #[inline(always)]
-fn r3333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3355<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut l = p.get::<Vec<SearchWhenThenStmt>>(b)?;
     l.push(p.get::<P<SearchWhenThenStmt>>(b + 1)?.into_inner());
     Ok(Val::SearchWhenThenStmtList(l))
@@ -18954,7 +19081,7 @@ fn r3333<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SimpleWhenThen: when Expression then ProcedureProcStmt1s`
 #[inline(always)]
-fn r3334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3356<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SimpleWhenThenStmt {
         expr: p.get::<Expr>(b + 1)?,
         procedure_stmts: p.get::<Vec<Stmt>>(b + 3)?,
@@ -18964,7 +19091,7 @@ fn r3334<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `SearchWhenThen: when Expression then ProcedureProcStmt1s`
 #[inline(always)]
-fn r3335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3357<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(SearchWhenThenStmt {
         expr: p.get::<Expr>(b + 1)?,
         procedure_stmts: p.get::<Vec<Stmt>>(b + 3)?,
@@ -18974,13 +19101,13 @@ fn r3335<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ElseCaseOpt: elseKwd ProcedureProcStmt1s`
 #[inline(always)]
-fn r3337<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3359<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::StmtList(p.get::<Vec<Stmt>>(b + 1)?))
 }
 
 /// `ProcedureSimpleCase: caseKwd Expression SimpleWhenThenList ElseCaseOpt end caseKwd`
 #[inline(always)]
-fn r3338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3360<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut case_stmt = P::new(SimpleCaseStmt {
         condition: p.get::<Expr>(b + 1)?,
         when_cases: p.get::<Vec<SimpleWhenThenStmt>>(b + 2)?,
@@ -18995,7 +19122,7 @@ fn r3338<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureSearchedCase: caseKwd SearchedWhenThenList ElseCaseOpt end caseKwd`
 #[inline(always)]
-fn r3339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut case_stmt = P::new(SearchCaseStmt {
         when_cases: p.get::<Vec<SearchWhenThenStmt>>(b + 1)?,
         ..Default::default()
@@ -19008,7 +19135,7 @@ fn r3339<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureUnlabelLoopStmt: while Expression do ProcedureProcStmt1s end while`
 #[inline(always)]
-fn r3341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureWhileStmt {
         condition: p.get::<Expr>(b + 1)?,
         body: p.get::<Vec<Stmt>>(b + 3)?,
@@ -19018,7 +19145,7 @@ fn r3341<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureUnlabelLoopStmt: repeat ProcedureProcStmt1s until Expression end repeat`
 #[inline(always)]
-fn r3342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureRepeatStmt {
         body: p.get::<Vec<Stmt>>(b + 1)?,
         condition: p.get::<Expr>(b + 3)?,
@@ -19028,7 +19155,7 @@ fn r3342<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureLabeledBlock: ProcedureIdentifier ':' ProcedureBlockContent ProcedurceLabelOpt`
 #[inline(always)]
-fn r3343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut label_block = P::new(ProcedureLabelBlock {
         label_name: Str::new_from(p.ident_ref(b)?),
         block: p.get::<P<ProcedureBlock>>(b + 2)?,
@@ -19045,7 +19172,7 @@ fn r3343<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedurelabeledLoopStmt: ProcedureIdentifier ':' ProcedureUnlabelLoopStmt ProcedurceLabelOpt`
 #[inline(always)]
-fn r3346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut label_loop = P::new(ProcedureLabelLoop {
         label_name: Str::new_from(p.ident_ref(b)?),
         block: p.get::<Stmt>(b + 2)?,
@@ -19062,7 +19189,7 @@ fn r3346<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureIterate: iterate ProcedureIdentifier`
 #[inline(always)]
-fn r3347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureJump {
         name: p.ident(b + 1)?,
         is_leave: false,
@@ -19072,7 +19199,7 @@ fn r3347<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `ProcedureLeave: leave ProcedureIdentifier`
 #[inline(always)]
-fn r3348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(ProcedureJump {
         name: p.ident(b + 1)?,
         is_leave: true,
@@ -19082,7 +19209,7 @@ fn r3348<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CreateProcedureStmt: create procedure IfNotExists TableName '(' OptSpPdparams ')' ProcedureProcStmt`
 #[inline(always)]
-fn r3361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let mut body = p.get::<Stmt>(b + 7)?;
     let s = p.src_at(p.start_offset(b + 7), p.look as i64)?.trim();
     let text = p.text_of(s);
@@ -19103,7 +19230,7 @@ fn r3361<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropProcedureStmt: drop procedure IfExists TableName`
 #[inline(always)]
-fn r3362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropProcedureStmt {
         if_exists: *p.peek::<bool>(b + 2)?,
         procedure_name: p.get::<P<TableName>>(b + 3)?,
@@ -19113,7 +19240,7 @@ fn r3362<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateResourceStmt: calibrate resource CalibrateOption`
 #[inline(always)]
-fn r3363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(
         p.get::<P<CalibrateResourceStmt>>(b + 2)?,
     )))
@@ -19121,7 +19248,7 @@ fn r3363<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateOption: `
 #[inline(always)]
-fn r3364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceStmt(P::new(
         CalibrateResourceStmt::default(),
     )))
@@ -19129,7 +19256,7 @@ fn r3364<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateOption: DynamicCalibrateOptionList`
 #[inline(always)]
-fn r3365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceStmt(P::new(CalibrateResourceStmt {
         dynamic_calibrate_resource_option_list: p.get::<Vec<DynamicCalibrateResourceOption>>(b)?,
         ..Default::default()
@@ -19138,7 +19265,7 @@ fn r3365<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateOption: CalibrateResourceWorkloadOption`
 #[inline(always)]
-fn r3366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceStmt(P::new(CalibrateResourceStmt {
         tp: *p.peek::<CalibrateResourceType>(b)?,
         ..Default::default()
@@ -19147,7 +19274,7 @@ fn r3366<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateOptionList: DynamicCalibrateResourceOption`
 #[inline(always)]
-fn r3367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DynamicCalibrateResourceOptionList(vec![
         p.get::<P<DynamicCalibrateResourceOption>>(b)?.into_inner(),
     ]))
@@ -19155,7 +19282,7 @@ fn r3367<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateOptionList: DynamicCalibrateOptionList DynamicCalibrateResourceOption`
 #[inline(always)]
-fn r3368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if nn!(item(&p.peek::<Vec<DynamicCalibrateResourceOption>>(b)?, 0)).tp
         == p.peek::<P<DynamicCalibrateResourceOption>>(b + 1)?.tp
         || (p.peek::<Vec<DynamicCalibrateResourceOption>>(b)?.len() > 1
@@ -19175,7 +19302,7 @@ fn r3368<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateOptionList: DynamicCalibrateOptionList ',' DynamicCalibrateResourceOption`
 #[inline(always)]
-fn r3369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     if nn!(item(&p.peek::<Vec<DynamicCalibrateResourceOption>>(b)?, 0)).tp
         == p.peek::<P<DynamicCalibrateResourceOption>>(b + 2)?.tp
         || (p.peek::<Vec<DynamicCalibrateResourceOption>>(b)?.len() > 1
@@ -19195,7 +19322,7 @@ fn r3369<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateResourceOption: startTime EqOpt Expression`
 #[inline(always)]
-fn r3370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3392<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DynamicCalibrateResourceOption(P::new(
         DynamicCalibrateResourceOption {
             tp: DynamicCalibrateType::StartTime,
@@ -19207,7 +19334,7 @@ fn r3370<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateResourceOption: endTime EqOpt Expression`
 #[inline(always)]
-fn r3371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3393<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DynamicCalibrateResourceOption(P::new(
         DynamicCalibrateResourceOption {
             tp: DynamicCalibrateType::EndTime,
@@ -19219,7 +19346,7 @@ fn r3371<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateResourceOption: timeDuration EqOpt stringLit`
 #[inline(always)]
-fn r3372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3394<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     let _ = match parse_duration(p.ident_ref(b + 2)?) {
         Ok(v) => v,
         Err(err) => {
@@ -19242,7 +19369,7 @@ fn r3372<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DynamicCalibrateResourceOption: timeDuration EqOpt interval Expression TimeUnit`
 #[inline(always)]
-fn r3373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3395<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::DynamicCalibrateResourceOption(P::new(
         DynamicCalibrateResourceOption {
             tp: DynamicCalibrateType::Duration,
@@ -19255,13 +19382,13 @@ fn r3373<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateResourceWorkloadOption: workload tpcc`
 #[inline(always)]
-fn r3374<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3396<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceType(CalibrateResourceType::TPCC))
 }
 
 /// `CalibrateResourceWorkloadOption: workload oltpReadWrite`
 #[inline(always)]
-fn r3375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3397<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceType(
         CalibrateResourceType::OLTPREADWRITE,
     ))
@@ -19269,7 +19396,7 @@ fn r3375<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateResourceWorkloadOption: workload oltpReadOnly`
 #[inline(always)]
-fn r3376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3398<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceType(
         CalibrateResourceType::OLTPREADONLY,
     ))
@@ -19277,7 +19404,7 @@ fn r3376<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateResourceWorkloadOption: workload oltpWriteOnly`
 #[inline(always)]
-fn r3377<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3399<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceType(
         CalibrateResourceType::OLTPWRITEONLY,
     ))
@@ -19285,13 +19412,13 @@ fn r3377<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `CalibrateResourceWorkloadOption: workload tpch10`
 #[inline(always)]
-fn r3378<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3400<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::CalibrateResourceType(CalibrateResourceType::TPCH10))
 }
 
 /// `AddQueryWatchStmt: query watch add QueryWatchOptionList`
 #[inline(always)]
-fn r3379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3401<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(AddQueryWatchStmt {
         query_watch_option_list: p.get::<Vec<QueryWatchOption>>(b + 3)?,
         ..Default::default()
@@ -19300,7 +19427,7 @@ fn r3379<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOptionList: QueryWatchOption`
 #[inline(always)]
-fn r3380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3402<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchOptionList(vec![
         p.get::<P<QueryWatchOption>>(b)?.into_inner(),
     ]))
@@ -19308,7 +19435,7 @@ fn r3380<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOptionList: QueryWatchOptionList QueryWatchOption`
 #[inline(always)]
-fn r3381<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3403<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     add_option::<QueryWatchOption>(
         p,
         b,
@@ -19320,7 +19447,7 @@ fn r3381<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOptionList: QueryWatchOptionList ',' QueryWatchOption`
 #[inline(always)]
-fn r3382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3404<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     add_option::<QueryWatchOption>(
         p,
         b,
@@ -19332,7 +19459,7 @@ fn r3382<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOption: resource group ResourceGroupName`
 #[inline(always)]
-fn r3383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3405<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchOption(P::new(QueryWatchOption {
         tp: QueryWatchOptionType::ResourceGroup,
         resource_group_option: Some(P::new(QueryWatchResourceGroupOption {
@@ -19345,7 +19472,7 @@ fn r3383<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOption: resource group UserVariable`
 #[inline(always)]
-fn r3384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3406<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchOption(P::new(QueryWatchOption {
         tp: QueryWatchOptionType::ResourceGroup,
         resource_group_option: Some(P::new(QueryWatchResourceGroupOption {
@@ -19358,7 +19485,7 @@ fn r3384<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOption: action EqOpt ResourceGroupRunawayActionOption`
 #[inline(always)]
-fn r3385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3407<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchOption(P::new(QueryWatchOption {
         tp: QueryWatchOptionType::Action,
         action_option: Some(p.get::<P<ResourceGroupRunawayActionOption>>(b + 2)?),
@@ -19368,7 +19495,7 @@ fn r3385<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchOption: QueryWatchTextOption`
 #[inline(always)]
-fn r3386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3408<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchOption(P::new(QueryWatchOption {
         tp: QueryWatchOptionType::Type,
         text_option: Some(p.get::<P<QueryWatchTextOption>>(b)?),
@@ -19378,7 +19505,7 @@ fn r3386<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchTextOption: sql digest SimpleExpr`
 #[inline(always)]
-fn r3387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3409<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchTextOption(P::new(QueryWatchTextOption {
         type_: RunawayWatchType::Similar,
         pattern_expr: p.get::<Expr>(b + 2)?,
@@ -19388,7 +19515,7 @@ fn r3387<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchTextOption: plan digest SimpleExpr`
 #[inline(always)]
-fn r3388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3410<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchTextOption(P::new(QueryWatchTextOption {
         type_: RunawayWatchType::Plan,
         pattern_expr: p.get::<Expr>(b + 2)?,
@@ -19398,7 +19525,7 @@ fn r3388<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `QueryWatchTextOption: sql textType ResourceGroupRunawayWatchOption to SimpleExpr`
 #[inline(always)]
-fn r3389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3411<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::QueryWatchTextOption(P::new(QueryWatchTextOption {
         type_: *p.peek::<RunawayWatchType>(b + 2)?,
         pattern_expr: p.get::<Expr>(b + 4)?,
@@ -19408,7 +19535,7 @@ fn r3389<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropQueryWatchStmt: query watch remove NUM`
 #[inline(always)]
-fn r3390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3412<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropQueryWatchStmt {
         int_value: *p.peek::<i64>(b + 3)?,
         ..Default::default()
@@ -19417,7 +19544,7 @@ fn r3390<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropQueryWatchStmt: query watch remove resource group ResourceGroupName`
 #[inline(always)]
-fn r3391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3413<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropQueryWatchStmt {
         group_name_str: p.ci(b + 5)?,
         ..Default::default()
@@ -19426,7 +19553,7 @@ fn r3391<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 
 /// `DropQueryWatchStmt: query watch remove resource group UserVariable`
 #[inline(always)]
-fn r3392<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
+fn r3414<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
     Ok(Val::Stmt(Stmt::from(P::new(DropQueryWatchStmt {
         group_name_expr: Some(p.get::<Expr>(b + 5)?),
         ..Default::default()
@@ -19434,7 +19561,7 @@ fn r3392<'a>(p: &mut Run<'a>, b: usize) -> Action<'a> {
 }
 
 /// The action of each rule.
-pub(crate) static ACTIONS: [for<'a> fn(&mut Run<'a>, usize) -> Result<(), Abort>; 3393] = actions![
+pub(crate) static ACTIONS: [for<'a> fn(&mut Run<'a>, usize) -> Result<(), Abort>; 3415] = actions![
     pass, pass, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19,
     r20, r21, r22, r23, r24, r25, r26, r27, r28, r29, r30, r31, r32, r33, r34, r35, r36, r37, r38,
     r37, r40, r41, r42, r43, r43, r45, r46, r47, r48, r48, r50, r51, r51, r53, r54, r55, r56, r57,
@@ -19451,50 +19578,51 @@ pub(crate) static ACTIONS: [for<'a> fn(&mut Run<'a>, usize) -> Result<(), Abort>
     r223, r175, r225, r226, r227, r228, r229, r230, r231, r232, r233, r234, r235, r236, r237, r238,
     r239, r240, r241, r242, r243, r244, r245, r246, r247, r248, r249, r250, r251, r252, r253, r254,
     r255, r256, r257, r258, r259, r260, r261, r262, r263, r264, r265, r266, r267, r268, r269, r270,
-    r271, r272, r273, r274, r272, r272, r272, r278, r279, r280, r281, r282, r283, r284, r285, r286,
-    r287, r288, r289, pass, r291, r225, r200, r201, r295, pass, r297, r298, r299, r300, r295, r302,
-    r303, r304, nothing, pass, pass, r308, r169, r172, r169, pass, r313, r314, r315, r316, r317,
-    r318, r319, r320, r321, r321, r323, r324, r325, r326, r327, r328, r329, r330, r331, r332, r333,
-    r334, r335, r336, r337, r338, r339, r340, r341, r342, pass, pass, pass, r346, r347, r348,
-    nothing, pass, r172, r172, r169, r354, r355, r356, pass, r358, r359, r360, r361, r362, r363,
-    r364, r365, r366, r367, r368, r369, r370, r371, r372, r373, r374, r375, r376, r377, r378, r379,
-    r380, r381, r382, pass, pass, pass, pass, r387, r225, r389, r390, r391, r390, r391, r390, r391,
-    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r389, pass, r408, r408, r410, r411,
-    r411, r389, pass, r415, r416, pass, pass, pass, pass, pass, pass, pass, pass, pass, r426, r427,
-    r428, pass, pass, pass, r432, r433, r434, r435, r436, r437, r438, r439, r440, r441, r225, r443,
-    r444, r445, r446, r447, r448, r449, r450, r93, r452, r453, r9, r455, r456, r457, r458, r459,
-    r460, r461, r462, r463, r464, r465, pass, r467, r468, r469, r470, pass, pass, pass, pass, r475,
-    r476, r477, r478, r479, r480, r481, pass, r483, r484, r485, r486, r9, r169, r172, nothing,
-    pass, r9, r493, r172, r169, r496, r497, r498, r9, r500, r501, r502, r9, r504, pass, r506, r507,
-    r508, r509, r510, r511, r512, r9, r514, r515, r516, r172, r169, r172, r169, r521, r522, r175,
-    pass, r9, r526, r527, r528, r527, r530, r9, r532, r533, r534, r535, r536, r225, r538, r539,
-    r540, r541, r542, r543, r544, r545, r546, r547, r548, r549, r550, r551, r552, r553, r554, r555,
-    r556, r557, r558, r559, r560, r561, r562, r563, r564, r565, nothing, pass, r568, r569, r569,
-    r569, r572, pass, pass, pass, r576, r225, r93, r579, r172, r169, r582, r582, r584, r585, r586,
-    r93, r588, r588, r590, pass, r9, r593, r200, r201, r9, r597, r597, r599, r600, r601, r602,
-    r233, r233, r605, r606, r607, r608, r609, r233, r37, r38, r613, r9, r233, r616, r617, r618,
-    r619, r233, r233, r622, r623, r624, r625, r233, r627, r628, r9, r630, r631, r233, r633, r634,
-    r635, r636, r637, r638, r639, r640, r641, r642, r643, r644, r233, r646, r647, r648, r649, r650,
-    r651, r652, r653, r654, r655, r656, r657, r658, r659, r660, r172, r169, r663, r664, r665, r666,
-    r667, r668, r669, pass, pass, r672, r672, pass, r675, r676, r677, r678, r679, r680, r681, r682,
-    r683, r684, r685, r686, r687, r688, r689, r690, nothing, pass, pass, pass, pass, nothing, pass,
-    r9, r699, r700, r701, r702, pass, pass, pass, r706, r707, r708, r709, r710, r711, r712, r713,
-    r714, r715, r716, r717, r716, r717, r720, r720, r722, r723, r724, r725, r725, r724, pass, pass,
-    pass, pass, pass, pass, pass, pass, pass, pass, r738, r739, r740, r741, r742, r743, r744, r745,
+    r271, r272, r273, r274, r272, r272, r272, r278, r278, r272, r272, r282, r278, r284, r285, r286,
+    r287, r288, r289, r290, r291, r292, r293, pass, r295, r225, r200, r201, r299, pass, r301, r302,
+    r303, r304, r299, r306, r307, r308, nothing, pass, nothing, pass, nothing, pass, pass, r316,
+    r169, r172, r169, pass, r321, r322, r323, r324, r325, r326, r327, r328, r329, r329, r331, r332,
+    r333, r334, r335, r336, r337, r338, r339, r340, r341, r342, r343, r344, r345, r346, r347, r348,
+    r349, r350, pass, pass, pass, r354, r355, r356, nothing, pass, r172, r172, r169, r362, r363,
+    r364, pass, r366, r367, r368, r369, r370, r371, r372, r373, r374, r375, r376, r377, r378, r379,
+    r380, r381, r382, r383, r384, r385, r386, r387, r388, r389, r390, pass, pass, pass, pass, r395,
+    r225, r397, r398, r399, r398, r399, r398, r399, pass, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, r397, pass, r416, r416, r418, r419, r419, r397, pass, r423, r424, pass, pass, pass,
+    pass, pass, pass, pass, pass, pass, r434, r435, r436, pass, pass, pass, r440, r441, r442, r443,
+    r444, r445, r446, r447, r448, r449, r225, r451, r452, r453, r454, r455, r456, r457, r458, r93,
+    r460, r461, r9, r463, r464, r465, r466, r467, r468, r469, r470, r471, r472, r473, pass, r475,
+    r476, r477, r478, pass, pass, pass, pass, r483, r484, r485, r486, r487, r488, r489, pass, r491,
+    r492, r493, r494, r9, r169, r172, nothing, pass, r9, r501, r172, r169, r504, r505, r506, r9,
+    r508, r509, r510, r9, r512, pass, r514, r515, r516, r517, r518, r519, r520, r9, r522, r523,
+    r524, r172, r169, r172, r169, r529, r530, r175, pass, r9, r534, r535, r536, r535, r538, r9,
+    r540, r541, r542, r543, r544, r225, r546, r547, r548, r549, r550, r551, r552, r553, r554, r555,
+    r556, r557, r558, r559, r560, r561, r562, r563, r564, r565, r566, r567, r568, r569, r570, r571,
+    r572, r573, nothing, pass, r576, r577, r577, r577, r580, pass, pass, pass, r584, r225, r93,
+    r587, r172, r169, r590, r590, r592, r593, r594, r93, r596, r596, r598, pass, r9, r601, r200,
+    r201, r9, r605, r605, r607, r608, r609, r610, r233, r233, r613, r614, r615, r616, r617, r233,
+    r37, r38, r621, r9, r233, r624, r625, r626, r627, r233, r233, r630, r631, r632, r633, r233,
+    r635, r636, r9, r638, r639, r233, r641, r642, r643, r644, r645, r646, r647, r648, r649, r650,
+    r651, r652, r233, r654, r655, r656, r657, r658, r659, r660, r661, r662, r663, r664, r665, r666,
+    r667, r668, r172, r169, r671, r672, r673, r674, r675, r676, r677, pass, pass, r680, r680, pass,
+    r683, r684, r685, r686, r687, r688, r689, r690, r691, r692, r693, r694, r695, r696, r697, r698,
+    nothing, pass, pass, pass, pass, nothing, pass, r9, r707, r708, r709, r710, pass, pass, pass,
+    r714, r715, r716, r717, r718, r719, r720, r721, r722, r723, r724, r725, r724, r725, r728, r728,
+    r730, r731, r732, r733, r733, r732, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     r746, r747, r748, r749, r750, r751, r752, r753, r754, r755, r756, r757, r758, r759, r760, r761,
     r762, r763, r764, r765, r766, r767, r768, r769, r770, r771, r772, r773, r774, r775, r776, r777,
-    r778, r779, r780, r781, r782, r783, r784, r785, r785, r787, r788, r789, r790, r791, r792, r793,
-    r794, r795, r796, r797, r798, r799, r800, r801, r802, r803, r804, r805, r806, r807, r808, r809,
-    pass, r811, r172, r169, r814, r815, r816, r817, r818, r819, r820, r821, r822, r823, r824, r825,
-    r826, pass, r828, pass, r830, pass, r313, r313, r834, r835, r834, pass, pass, pass, pass, r841,
-    r842, r841, r842, r841, r842, r847, pass, r847, pass, r851, r826, r853, r854, r855, pass, r857,
-    r858, r859, r860, r861, r861, r863, r864, r169, r172, r169, r172, r169, r172, r169, r172, r169,
-    r172, r169, r172, r172, r172, r169, r880, r881, r882, r883, r884, r885, r886, pass, pass, pass,
-    r890, r891, r892, r893, r894, r895, r175, pass, pass, r225, pass, r225, r902, r903, r172, r169,
-    r906, r9, r908, r9, pass, r911, r172, r169, r172, r169, r172, r169, r918, r919, r9, r921, r922,
-    r923, r924, r925, r926, r927, r928, r929, r930, r931, r932, r933, r934, r935, r936, r937, r225,
-    r233, r940, r941, r942, r943, r944, r945, r946, r947, r948, r9, pass, r225, r225, r953, r954,
-    r955, r956, r957, r958, r959, r960, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
+    r778, r779, r780, r781, r782, r783, r784, r785, r786, r787, r788, r789, r790, r791, r792, r793,
+    r793, r795, r796, r797, r798, r799, r800, r801, r802, r803, r804, r805, r806, r807, r808, r809,
+    r810, r811, r812, r813, r814, r815, r816, r817, pass, r819, r172, r169, r822, r823, r824, r825,
+    r826, r827, r828, r829, r830, r831, r832, r833, pass, r835, pass, r837, pass, r321, r321, r841,
+    r842, r841, pass, pass, pass, pass, r848, r849, r848, r849, r848, r849, r854, pass, r854, pass,
+    r858, r833, r860, r861, r862, pass, r864, r865, r866, r867, r868, r868, r870, r871, r169, r172,
+    r169, r172, r169, r172, r169, r172, r169, r172, r169, r172, r172, r172, r169, r887, r888, r889,
+    r890, r891, r892, r893, r894, pass, pass, pass, r898, r899, r900, r901, r902, r903, r904, r905,
+    r175, pass, pass, r225, pass, r225, r912, r913, r172, r169, r916, r9, r918, r9, pass, r921,
+    r172, r169, r172, r169, r172, r169, r928, r929, r9, r931, r932, r933, r934, r935, r936, r937,
+    r938, r939, r940, r941, r942, r943, r944, r945, r946, r947, r225, r233, r950, r951, r952, r953,
+    r954, r955, r956, r957, r958, r9, pass, r225, r225, r963, r964, r965, r966, r967, r968, r969,
+    r970, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
@@ -19533,134 +19661,135 @@ pub(crate) static ACTIONS: [for<'a> fn(&mut Run<'a>, usize) -> Result<(), Abort>
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, pass, r1582, r1583, r1584, r1585, r1586, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, pass, pass, pass, r1599, nothing, pass, r1602, r1603, r1603, r1603, r1606, r1607,
-    r1608, r1608, r1608, r1611, r1612, pass, pass, r1615, r1616, r225, r847, pass, r842, r841,
-    pass, r828, r1624, r1625, r9, r1627, r1628, r9, r1630, r9, r225, r1633, r1634, r1635, r1636,
-    r1637, r1637, r1637, pass, r1641, r1637, r1637, r1644, r1644, r1646, r1647, r1648, r1649,
-    r1650, r1651, r1652, r1653, r1654, r1655, r172, r169, r172, r172, r169, r9, pass, r1663, r1664,
-    r1665, r1666, r1667, r1668, r1669, r1670, r1671, r1672, r1673, r1674, r1675, r1674, r1677,
-    pass, r1679, r1680, r1681, pass, pass, pass, pass, r1686, pass, pass, r1689, pass, pass, r1692,
-    r1693, r1694, r1695, r1696, r1692, pass, r1699, r1700, r1701, r1702, r1703, r1704, r1705,
-    r1706, r1707, r1708, r1709, r1710, r1711, r1712, r1713, r172, r169, pass, pass, r172, r169,
+    r1594, r1595, r1596, r1597, r1598, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, r1611, nothing, pass, r1614, r1615, r1615, r1615, r1618, r1619, r1620, r1620,
+    r1620, r1623, r1624, pass, pass, r1627, r1628, r225, r854, pass, r849, r848, pass, r835, r1636,
+    r1637, r9, r1639, r1640, r9, r1642, r9, r225, r1645, r1646, r1647, r1648, r1649, r1649, r1649,
+    pass, r1653, r1649, r1649, r1656, r1656, r1658, r1659, r1660, r1661, r1662, r1663, r1664,
+    r1665, r1666, r1667, r172, r169, r172, r172, r169, r9, pass, r1675, r1676, r1677, r1678, r1679,
+    r1680, r1681, r1682, r1683, r1684, r1685, r1686, r1687, r1686, r1689, pass, r1691, r1692,
+    r1693, pass, r1695, r1696, pass, pass, pass, r1700, pass, pass, r1703, pass, pass, r1706,
+    r1707, r1708, r1709, r1710, r1706, pass, r1713, r1714, r1715, r1716, r1717, r1718, r1719,
+    r1720, r1721, r1722, r1723, r1724, r1725, r1726, r1727, r172, r169, pass, pass, r172, r169,
     r172, pass, r169, pass, pass, r169, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, nothing, pass, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, pass, pass, r391, r1788, r1789, r391, r390, r390, r1793, r1794, r1795, r1796,
-    r1797, r1798, r1799, r1800, r1801, r1802, r1803, r391, r391, r1806, r1807, r1807, r1809, r1810,
-    r1811, r1811, r1811, r1814, r1814, r1816, r1816, r1818, r1819, r1820, r1821, r1818, r1823,
-    r1824, pass, r1814, r391, r1828, r1829, r1830, r1829, pass, pass, pass, pass, r1836, r1837,
-    r1838, r1839, r1840, pass, r1842, r1843, r1844, r1845, r1846, r1845, r1846, r1845, r1846,
-    r1851, r1846, r1845, r1854, r1855, r1842, r1845, r1846, r1842, r1845, r1846, r1842, r1842,
-    r1864, r1842, r1866, r1842, r1845, r1846, r1870, r1871, r1872, r1873, r1874, r1875, r841, r842,
-    r233, r1879, r391, r1881, r9, r9, r1884, pass, r1886, r1887, r1888, r1889, r1890, r1891, r1892,
-    r1893, r1894, r1895, r1896, r1897, r1898, r1899, r1900, r1901, r1902, r1903, r1904, r1905,
-    r1898, r1899, r1900, r1901, r1902, r1903, r1904, r1905, r9, pass, r1916, r1917, r1918, r9,
-    r1920, r1921, r1922, r1923, r1924, r1925, r1926, r1927, r1928, r1929, r1930, r1931, r1932,
-    r1933, r1934, r1935, r1936, r1937, r1938, r1939, pass, r1941, r1942, r1943, r1944, r1945,
-    r1941, r1947, r1944, r1945, nothing, pass, r172, r169, r1954, r1955, r1956, r1957, r1958, r841,
-    r842, r1961, pass, pass, r1964, r1965, r1966, r1967, r1968, r1969, r1970, r1968, r1970, r1969,
-    r1970, r1975, r1976, r1977, r1978, r1979, r1980, r9, r1982, r1983, r1984, r1985, r1986, r1987,
-    r1988, r1989, r1990, r9, r93, r1993, r1994, r1995, r1996, r1997, r1998, r1999, r225, r2001,
-    r2002, r2003, r2004, pass, r9, r2007, r2008, r2009, r2010, r2011, r2012, r2013, r2014, pass,
-    r9, r2017, r9, r1651, r9, r2021, r2022, r2023, r2024, r2025, pass, r2027, r2028, r2029, r2030,
-    r2031, r2032, pass, r2034, r2035, r2036, r2037, r9, r2039, r2012, r2041, pass, r2043, r2043,
-    r2043, r2043, r2043, r2048, r2049, r2049, r2051, r2051, r2053, r9, r2055, r2056, r9, r1920,
-    r172, r172, r169, r172, r172, r169, r2065, r2066, r2067, pass, r93, pass, pass, r2072, r2073,
-    r2074, r2075, r291, r93, r2014, pass, r2014, pass, r2011, r2083, r2084, r2085, r2086, r2087,
-    r2088, r2089, r2090, r2091, r2092, r200, r201, r200, r201, r2097, r2098, r2099, pass, r2101,
-    r2102, r2103, r2104, r2105, r2106, r2107, r2108, r2109, r2110, r2111, r2112, r2113, nothing,
-    pass, pass, pass, pass, r9, r2120, r2121, r2122, pass, pass, pass, pass, r2127, pass, r2129,
-    r2130, r2131, r2132, r9, pass, r2135, r2136, r2137, r2138, r2139, r2140, r2141, r2142, r2143,
-    r2144, pass, r2146, pass, r2148, r9, pass, r169, r172, r2153, r9, pass, r9, r2157, r2158,
-    r2158, r2158, r2158, r9, r2163, r2164, r2165, r2166, r2167, r2168, r2169, r2170, r2171, r2172,
-    pass, pass, r2175, r2175, r2177, r2178, r2179, r2180, r2181, r2182, r2183, r2184, pass, r2186,
-    r2187, r2188, r2189, r2190, r2191, pass, r2193, r2194, r2195, r2196, r2197, r2198, r2199,
-    r2200, r2201, r2202, r2203, r2204, r2205, r2206, r2207, r2208, r2209, r2210, pass, r2212,
-    r2213, r2214, r2215, r2216, r2217, r2218, r2219, r2220, r2221, r2222, r2223, r2224, pass, pass,
-    pass, pass, r2229, pass, r2229, r2232, r2233, r2234, r2235, r2236, r2236, r2238, r2239, r2240,
-    r2240, r2242, r2243, r2244, r2245, r828, r2247, r2248, r2249, r2248, r2251, r2252, pass, pass,
-    r2255, r2256, r2257, r2258, r2259, r586, r2261, r2262, pass, r93, pass, pass, pass, pass, pass,
-    pass, pass, pass, pass, pass, pass, pass, pass, r2278, r2279, r2280, r233, r2280, r233, r2284,
-    r2285, r2286, r2287, r2288, r2289, r2290, r2291, r2292, r2293, r2294, r2295, r2296, r2297,
-    r2298, r2299, r2300, r2301, r2302, r2303, r2304, r2305, r2306, r2307, r2308, r2309, r2310,
-    r2311, r2312, r2313, r2314, r2315, r2316, r2317, r2318, r2319, r2320, r2320, r2322, r2323,
-    r2324, r2325, r2326, r2327, r2328, r2329, r2330, r2331, r2332, r2333, r2334, r2335, r2336,
-    r2337, r2338, r2339, r2340, r2341, r2342, r2343, r2344, r2345, r2346, r2347, r2348, r2349,
-    r2350, r2351, r2352, r2353, r2354, r2355, r2356, r2357, r2358, r2359, r2360, r2361, r2362,
-    r2363, r2364, r2365, r2366, r2367, r2368, r2369, r2370, r2371, r2372, r2373, r2374, r2375,
-    r2376, r9, pass, r2379, r2380, r835, r2382, r2383, r2384, r2385, r2386, r2387, r2388, r2389,
-    r9, r2391, r9, r2393, pass, pass, pass, pass, pass, r2399, r2400, r2401, r2402, r2403, r2404,
-    r2405, r2406, r2407, r2408, r2409, r2410, r2411, r2412, r2413, r2414, r2415, r2416, r2417,
-    r2418, r2419, r2420, r2421, r2422, r2423, r2424, r2425, r2426, r2427, r2428, r2429, r2430,
-    r2431, r2432, r2433, r2434, r2435, r2436, r2437, r2438, r2439, r2440, r2441, r2442, r2443,
-    r2444, r2445, r9, r2447, r1920, r172, r169, r172, r169, r172, r169, r172, r2456, r2457, r2458,
-    r2456, r172, r169, r175, r225, r2464, pass, pass, r2467, r757, r758, r2470, r2471, r2472,
-    r2473, r2474, r2475, r2476, r2477, r2478, r2479, r2480, r2481, r2482, r2483, r172, r169, r172,
-    r169, r169, r2171, pass, r172, r169, pass, pass, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, pass, pass, r399, r1802, r1803, r399, r398, r398, r1807, r1808, r1809, r1810,
+    r1811, r1812, r1813, r1814, r1815, r1816, r1817, r399, r399, r1820, r1821, r1821, r1823, r1824,
+    r1825, r1825, r1825, r1828, r1828, r1830, r1830, r1832, r1833, r1834, r1835, r1832, r1837,
+    r1838, pass, r1828, r399, r1842, r1843, r1844, r1843, pass, pass, pass, pass, r1850, r1851,
+    r1852, r1853, r1854, pass, r1856, r1857, r1858, r1859, r1860, r1859, r1860, r1859, r1860,
+    r1865, r1860, r1859, r1868, r1869, r1856, r1859, r1860, r1856, r1859, r1860, r1856, r1856,
+    r1878, r1856, r1880, r1856, r1859, r1860, r1884, r1885, r1886, r1887, r1888, r1889, r848, r849,
+    r233, r1893, r399, r1895, r9, r9, r1898, pass, r1900, r1901, r1902, r1903, r1904, r1905, r1906,
+    r1907, r1908, r1909, r1910, r1911, r1912, r1913, r1914, r1915, r1916, r1917, r1918, r1919,
+    r1912, r1913, r1914, r1915, r1916, r1917, r1918, r1919, r9, pass, r1930, r1931, r1932, r9,
+    r1934, r1935, r1936, r1937, r1938, r1939, r1940, r1941, r1942, r1943, r1944, r1945, r1946,
+    r1947, r1948, r1949, r1950, r1951, r1952, r1953, pass, r1955, r1956, r1957, r1958, r1959,
+    r1955, r1961, r1958, r1959, nothing, pass, r172, r169, r1968, r1969, r1970, r1971, r1972, r848,
+    r849, r1975, pass, pass, r1978, r1979, r1980, r1981, r1982, r1983, r1984, r1982, r1984, r1983,
+    r1984, r1989, r1990, r1991, r1992, r1993, r1994, r1995, r9, r1997, r1998, r1999, r2000, r2001,
+    r2002, r2003, r2004, r2005, r9, r93, r2008, r2009, r2010, r2011, r2012, r2013, r2014, r225,
+    r2016, r2017, r2018, r2019, pass, r9, r2022, r2023, r2024, r2025, r2026, r2027, r2028, r2029,
+    pass, r9, r2032, r9, r1663, r9, r2036, r2037, r2038, r2039, r2040, pass, r2042, r2043, r2044,
+    r2045, r2046, r2047, pass, r2049, r2050, r2051, r2052, r9, r2054, r2027, r2056, pass, r2058,
+    r2058, r2058, r2058, r2058, r2063, r2064, r2064, r2066, r2066, r2068, r9, r2070, r2071, r9,
+    r1934, r172, r172, r169, r172, r172, r169, r2080, r2081, r2082, pass, r93, pass, pass, r2087,
+    r2088, r2089, r2090, r2091, r295, r93, r2029, pass, r2029, pass, r2026, r2099, r2100, r2101,
+    r2102, r2103, r2104, r2105, r2106, r2107, r2108, r200, r201, r200, r201, r2113, r2114, r2115,
+    pass, r2117, r2118, r2119, r2120, r2121, r2122, r2123, r2124, r2125, r2126, r2127, r2128,
+    r2129, nothing, pass, pass, pass, pass, r9, r2136, r2137, r2138, pass, pass, pass, pass, r2143,
+    pass, r2145, r2146, r2147, r2148, r9, pass, r2151, r2152, r2153, r2154, r2155, r2156, r2157,
+    r2158, r2159, r2160, pass, r2162, pass, r2164, r9, pass, r169, r172, r2169, r9, pass, r9, pass,
+    r2174, r2175, r2176, r2176, r2176, r2176, r9, r2181, r2182, r2183, r2184, r2185, r2186, r2187,
+    r2188, r2189, r2190, pass, pass, r2193, r2193, r2195, r2196, r2197, r2198, r2199, r2200, r2201,
+    r2202, pass, r2204, r2205, r2206, r2207, r2208, r2209, pass, r2211, r2212, r2213, r2214, r2215,
+    r2216, r2217, r2218, r2219, r2220, r2221, r2222, r2223, r2224, r2225, r2226, r2227, r2228,
+    pass, r2230, r2231, r2232, r2233, r2234, r2235, r2236, r2237, r2238, r2239, r2240, r2241,
+    r2242, pass, pass, pass, pass, r2247, pass, r2247, r2250, r2251, r2252, r2253, r2254, r2254,
+    r2256, r2257, r2258, r2258, r2260, r2261, r2262, r2263, r835, r2265, r2266, r2267, r2266,
+    r2269, r2270, pass, pass, r2273, r2274, r2275, r2276, r2277, r594, r2279, r2280, pass, r93,
+    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r2296, r2297,
+    r2298, r233, r2298, r233, r2302, r2303, r2304, r2305, r2306, r2307, r2308, r2309, r2310, r2311,
+    r2312, r2313, r2314, r2315, r2316, r2317, r2318, r2319, r2320, r2321, r2322, r2323, r2324,
+    r2325, r2326, r2327, r2328, r2329, r2330, r2331, r2332, r2333, r2334, r2335, r2336, r2337,
+    r2338, r2338, r2340, r2341, r2342, r2343, r2344, r2345, r2346, r2347, r2348, r2349, r2350,
+    r2351, r2352, r2353, r2354, r2355, r2356, r2357, r2358, r2359, r2360, r2361, r2362, r2363,
+    r2364, r2365, r2366, r2367, r2368, r2369, r2370, r2371, r2372, r2373, r2374, r2375, r2376,
+    r2377, r2378, r2379, r2380, r2381, r2382, r2383, r2384, r2385, r2386, r2387, r2388, r2389,
+    r2390, r2391, r2392, r2393, r2394, r9, pass, r2397, r2398, r842, r2400, r2401, r2402, r2403,
+    r2404, r2405, r2406, r2407, r9, r2409, r9, r2411, pass, pass, pass, pass, pass, r2417, r2417,
+    r2419, r2420, r2421, r2422, r2423, r2424, r2425, r2426, r2427, r2428, r2429, r2430, r2431,
+    r2432, r2433, r2434, r2435, r2436, r2437, r2438, r2439, r2440, r2441, r2442, r2443, r2444,
+    r2445, r2446, r2447, r2448, r2449, r2450, r2451, r2452, r2453, r2454, r2455, r2456, r2457,
+    r2458, r2459, r2460, r2461, r2462, r2463, r2464, r2465, r2466, r9, r2468, r1934, r172, r169,
+    r172, r169, r172, r172, r169, r172, r2478, r2479, r2480, r2478, r172, r169, r175, r225, r2486,
+    pass, pass, r2489, r765, r766, r2492, r2493, r2494, r2495, r2496, r2497, r2498, r2499, r2500,
+    r2501, r2502, r2503, r2504, r2505, r172, r169, r172, r169, r169, r2189, pass, r172, r169, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, pass, pass, r576, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r584, pass, pass, pass,
     pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
-    r576, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
-    r576, pass, pass, r2633, r2634, r2635, r2636, r2637, pass, pass, r2640, pass, pass, pass, pass,
-    r2645, r2646, r2647, r2648, pass, r2650, r2651, r2652, r2653, r2654, r2655, r2656, r2657,
-    r2658, r2659, r2660, r2661, r2662, r2663, r2664, r2665, r2666, r2667, r2668, r2669, r2670,
-    r2671, r2672, r2673, r2674, r2675, r2676, r2677, r2678, r2679, r2680, r2681, r2682, r2683,
-    r2684, r2685, r2686, r2687, r2688, r2689, r2690, r2691, r2692, r2693, r2694, r2695, r172, r169,
-    pass, pass, r541, pass, r2702, r2703, r2704, pass, r2706, r2702, r2703, r2704, r541, pass,
-    nothing, pass, r2714, r19, r2716, r2717, r2718, r2719, r2720, r2721, r20, r2723, r2724, r2725,
-    r2726, r2727, r2728, r2729, pass, pass, pass, r2733, r2734, r2735, r2736, r2737, r2738, r2739,
-    r2740, r2740, r2742, r2738, r2739, r2740, r2742, r2747, r2742, r2747, r2738, r2738, nothing,
-    pass, pass, r2755, r2755, r2755, r2758, r2759, r2760, r2760, r2758, r2760, r2764, r2765, r2766,
-    r2765, r2766, r2769, r2769, r2771, r2772, r2773, r2774, r2775, r2776, r2777, r2778, r2779,
-    r2780, r1934, r1935, r2783, pass, r2785, r2786, r2787, r2788, r2789, r2790, r2791, r2791, pass,
-    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, r2812, r2813, r2814, r2815, r2814, r2812, r2813, r2814, r2815, pass, r2822, r2823,
-    r2824, r2825, r2826, r2827, r2828, r2829, r2830, r2831, pass, r2833, r2834, r2835, r2836,
-    r2837, r2838, r2839, pass, r2841, r172, r169, r2844, r2844, r2846, r2847, r2848, r2849, r175,
-    r225, pass, pass, pass, r175, r225, r757, r758, r2859, r2860, r2860, r2862, r2863, pass, pass,
-    pass, pass, pass, pass, r2870, r2871, r2872, r2873, r1920, r9, pass, r2877, r2878, r2879,
-    r2880, r2881, r2882, r2883, r2884, r2885, r2886, r2887, r2888, r2889, r2887, r2891, r2892,
-    r2888, r2889, r2895, r2896, r2897, r2898, r2899, r2900, r2901, r2902, r2903, r2904, r2905,
-    pass, r2907, r2908, r2909, r225, r2911, r2912, r2913, r2914, r2915, r2916, r2917, r2918, r9,
-    r2920, r2921, r9, r2923, r2924, r233, r2926, r2927, r2928, r2929, r2930, r2931, r2932, r2933,
-    r2934, r2935, r2936, r2937, r2938, r2939, r2940, r2941, r2924, r233, r2926, r2927, r233, r9,
-    r2895, r2949, r2896, r2951, r2952, pass, pass, r2955, r2956, r2888, r2889, pass, pass, pass,
-    r576, pass, pass, pass, pass, r2967, r2968, r2969, r2970, r2971, r2972, r2973, r2974, r2975,
-    r2976, r2977, r2978, r2979, r2980, r2981, r2982, r2983, r2984, r2985, r2986, r2987, r2988,
-    r2989, r2990, r2991, r2992, r2993, r2994, r172, r169, r172, r172, r172, r172, r757, r3002,
-    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r3014, r3015, r3016, r3017,
-    r3017, r3019, r3020, r3021, r3022, r3023, r3024, r3025, r3026, r3026, r3028, r3029, r3030,
-    r3031, r3032, r3033, r3034, r3035, r3036, r3037, r3038, r3039, r3040, r3041, r3042, r3043,
-    r3044, r3045, r3046, r3047, r3048, r3049, r3050, r3051, r3052, r3053, r3054, r3055, r3056,
-    r3057, r3058, r3059, r3060, r3061, r3062, r3063, r3064, r3065, r3066, r3067, r3068, r3069,
-    r3070, r3071, r3072, r3073, r3074, r172, r169, r3077, r3078, r3079, r3080, r3077, r3082, r9,
-    r1955, r3085, r3086, pass, pass, r3089, r3090, r3091, r3092, r3093, r3094, r3095, r3096, pass,
-    r2955, r2955, r3100, r3101, r3077, r3103, r3077, r3103, r3106, r225, r3108, r270, r3110, r3111,
-    r3112, r3113, r3114, r3115, r3116, r3117, r3118, r233, r233, r233, r3122, r3123, r3124, pass,
-    pass, r3127, r3128, r3129, r3130, r3131, r3132, r3133, r3134, pass, pass, pass, pass, r313,
-    r2382, r835, r3142, r3143, r3144, r3145, r3146, r3147, r3148, r172, r169, r3151, r3152, r3153,
-    r3154, r3155, r3156, r3157, r3158, r3159, r3160, r9, r3162, r3163, r3164, r172, r169, r3167,
-    r3168, r3169, r3170, r3171, r9, r93, r3174, pass, r3176, r3177, r3178, r3179, r3180, r3181,
-    r3182, r3183, r3184, r3185, r3186, r3187, r3186, r3189, r3190, r3191, r3192, r3193, r3194,
-    r3195, pass, r3197, r3198, r3199, r3199, r3201, r3201, r3203, r3204, r3204, r3206, r3207,
-    r3207, r3209, r3210, r3210, r3212, r3213, r3213, pass, r225, r3217, r3218, r3219, r3197, r3198,
-    pass, r3223, r3224, r3224, r3226, r3227, r3228, r3229, r3230, r3231, r3232, r3233, r3234,
-    r3235, r3236, r3237, r3238, r3239, r3240, r9, r3242, r3243, r3244, r3245, r3246, r3247, r3248,
-    r3249, r3250, r3251, r3247, r3248, r3254, r3255, r3256, r3257, r3258, r233, r3260, r3261,
-    r3262, r313, r313, r835, r2382, pass, pass, r576, pass, pass, pass, pass, pass, pass, pass,
-    pass, pass, pass, pass, pass, pass, pass, r576, pass, r233, r3287, r3288, r9, r1920, r3291,
-    r3292, r3293, r313, r835, r3296, r3297, r3298, r3299, r3300, r3301, r3302, r3303, nothing,
-    pass, r3306, r3307, r3308, nothing, pass, pass, r3287, r3288, r3314, r233, r3316, r3317, r3318,
-    r3319, r3320, r3319, r3322, r3323, r3324, r9, r3326, r3327, r233, r233, r3330, r3331, r3332,
-    r3333, r3334, r3335, r9, r3337, r3338, r3339, r233, r3341, r3342, r3343, r175, r233, r3346,
-    r3347, r3348, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r3361,
-    r3362, r3363, r3364, r3365, r3366, r3367, r3368, r3369, r3370, r3371, r3372, r3373, r3374,
-    r3375, r3376, r3377, r3378, r3379, r3380, r3381, r3382, r3383, r3384, r3385, r3386, r3387,
-    r3388, r3389, r3390, r3391, r3392,
+    pass, pass, pass, pass, pass, pass, pass, pass, r584, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, pass, pass, pass, pass, pass, pass, r584, pass, pass, r2655, r2656, r2657, r2658,
+    r2659, pass, pass, r2662, pass, pass, pass, pass, r2667, r2668, r2669, r2670, pass, r2672,
+    r2673, r2674, r2675, r2676, r2677, r2678, r2679, r2680, r2681, r2682, r2683, r2684, r2685,
+    r2686, r2687, r2688, r2689, r2690, r2691, r2692, r2693, r2694, r2695, r2696, r2697, r2698,
+    r2699, r2700, r2701, r2702, r2703, r2704, r2705, r2706, r2707, r2708, r2709, r2710, r2711,
+    r2712, r2713, r2714, r2715, r2716, r2717, r172, r169, pass, pass, r549, pass, r2724, r2725,
+    r2726, pass, r2728, r2724, r2725, r2726, r549, pass, nothing, pass, r2736, r19, r2738, r2739,
+    r2740, r2741, r2742, r2743, r20, r2745, r2746, r2747, r2748, r2749, r2750, r2751, pass, pass,
+    pass, r2755, r2756, r2757, r2758, r2759, r2760, r2761, r2762, r2762, r2764, r2760, r2761,
+    r2762, r2764, r2769, r2764, r2769, r2760, r2760, nothing, pass, pass, r2777, r2777, r2777,
+    r2780, r2781, r2782, r2782, r2780, r2782, r2786, r2787, r2788, r2787, r2788, r2791, r2791,
+    r2793, r2794, r2795, r2796, r2797, r2798, r2799, r2800, r2801, r2802, r1948, r1949, r2805,
+    pass, r2807, r2808, r2809, r2810, r2811, r2812, r2813, r2813, pass, pass, pass, pass, pass,
+    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r2834,
+    r2835, r2836, r2837, r2836, r2834, r2835, r2836, r2837, pass, r2844, r2845, r2846, r2847,
+    r2848, r2849, r2850, r2851, r2852, r2853, pass, r2855, r2856, r2857, r2858, r2859, r2860,
+    r2861, pass, r2863, r172, r169, r2866, r2866, r2868, r2869, r2870, r2871, r175, r225, pass,
+    pass, pass, r175, r225, r765, r766, r2881, r2882, r2882, r2884, r2885, pass, pass, pass, pass,
+    pass, pass, r2892, r2893, r2894, r2895, r1934, r9, pass, r2899, r2900, r2901, r2902, r2903,
+    r2904, r2905, r2906, r2907, r2908, r2909, r2910, r2911, r2909, r2913, r2914, r2910, r2911,
+    r2917, r2918, r2919, r2920, r2921, r2922, r2923, r2924, r2925, r2926, r2927, pass, r2929,
+    r2930, r2931, r225, r2933, r2934, r2935, r2936, r2937, r2938, r2939, r2940, r9, r2942, r2943,
+    r9, r2945, r2946, r233, r2948, r2949, r2950, r2951, r2952, r2953, r2954, r2955, r2956, r2957,
+    r2958, r2959, r2960, r2961, r2962, r2963, r2946, r233, r2948, r2949, r233, r9, r2917, r2971,
+    r2918, r2973, r2974, pass, pass, r2977, r2978, r2910, r2911, pass, pass, pass, r584, pass,
+    pass, pass, pass, r2989, r2990, r2991, r2992, r2993, r2994, r2995, r2996, r2997, r2998, r2999,
+    r3000, r3001, r3002, r3003, r3004, r3005, r3006, r3007, r3008, r3009, r3010, r3011, r3012,
+    r3013, r3014, r3015, r3016, r172, r169, r172, r172, r172, r172, r765, r3024, pass, pass, pass,
+    pass, pass, pass, pass, pass, pass, pass, pass, r3036, r3037, r3038, r3039, r3039, r3041,
+    r3042, r3043, r3044, r3045, r3046, r3047, r3048, r3048, r3050, r3051, r3052, r3053, r3054,
+    r3055, r3056, r3057, r3058, r3059, r3060, r3061, r3062, r3063, r3064, r3065, r3066, r3067,
+    r3068, r3069, r3070, r3071, r3072, r3073, r3074, r3075, r3076, r3077, r3078, r3079, r3080,
+    r3081, r3082, r3083, r3084, r3085, r3086, r3087, r3088, r3089, r3090, r3091, r3092, r3093,
+    r3094, r3095, r3096, r172, r169, r3099, r3100, r3101, r3102, r3099, r3104, r9, r1969, r3107,
+    r3108, pass, pass, r3111, r3112, r3113, r3114, r3115, r3116, r3117, r3118, pass, r2977, r2977,
+    r3122, r3123, r3099, r3125, r3099, r3125, r3128, r225, r3130, r270, r3132, r3133, r3134, r3135,
+    r3136, r3137, r3138, r3139, r3140, r233, r233, r233, r3144, r3145, r3146, pass, pass, r3149,
+    r3150, r3151, r3152, r3153, r3154, r3155, r3156, pass, pass, pass, pass, r321, r2400, r842,
+    r3164, r3165, r3166, r3167, r3168, r3169, r3170, r172, r169, r3173, r3174, r3175, r3176, r3177,
+    r3178, r3179, r3180, r3181, r3182, r9, r3184, r3185, r3186, r172, r169, r3189, r3190, r3191,
+    r3192, r3193, r9, r93, r3196, pass, r3198, r3199, r3200, r3201, r3202, r3203, r3204, r3205,
+    r3206, r3207, r3208, r3209, r3208, r3211, r3212, r3213, r3214, r3215, r3216, r3217, pass,
+    r3219, r3220, r3221, r3221, r3223, r3223, r3225, r3226, r3226, r3228, r3229, r3229, r3231,
+    r3232, r3232, r3234, r3235, r3235, pass, r225, r3239, r3240, r3241, r3219, r3220, pass, r3245,
+    r3246, r3246, r3248, r3249, r3250, r3251, r3252, r3253, r3254, r3255, r3256, r3257, r3258,
+    r3259, r3260, r3261, r3262, r9, r3264, r3265, r3266, r3267, r3268, r3269, r3270, r3271, r3272,
+    r3273, r3269, r3270, r3276, r3277, r3278, r3279, r3280, r233, r3282, r3283, r3284, r321, r321,
+    r842, r2400, pass, pass, r584, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass,
+    pass, pass, pass, pass, r584, pass, r233, r3309, r3310, r9, r1934, r3313, r3314, r3315, r321,
+    r842, r3318, r3319, r3320, r3321, r3322, r3323, r3324, r3325, nothing, pass, r3328, r3329,
+    r3330, nothing, pass, pass, r3309, r3310, r3336, r233, r3338, r3339, r3340, r3341, r3342,
+    r3341, r3344, r3345, r3346, r9, r3348, r3349, r233, r233, r3352, r3353, r3354, r3355, r3356,
+    r3357, r9, r3359, r3360, r3361, r233, r3363, r3364, r3365, r175, r233, r3368, r3369, r3370,
+    pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, pass, r3383, r3384, r3385,
+    r3386, r3387, r3388, r3389, r3390, r3391, r3392, r3393, r3394, r3395, r3396, r3397, r3398,
+    r3399, r3400, r3401, r3402, r3403, r3404, r3405, r3406, r3407, r3408, r3409, r3410, r3411,
+    r3412, r3413, r3414,
 ];

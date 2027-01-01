@@ -16,6 +16,7 @@
 
 use crate::failure::{Failure, Result};
 use foldhash::quality::FixedState;
+use fundb_fdb::waits::{Wait, during};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::{Future, poll_fn};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
@@ -105,7 +106,7 @@ impl Stop {
         self.0.0.load(Relaxed)
     }
 
-    async fn stopped(&self) {
+    pub async fn stopped(&self) {
         let mut told = pin!(self.0.1.notified());
         told.as_mut().enable();
         if !self.0.0.load(SeqCst) {
@@ -447,8 +448,8 @@ impl Locks {
                 return Poll::Ready(Some(Failure::Interrupted));
             }
             late.as_mut().poll(cx).map(|()| Some(Failure::LockTimeout))
-        })
-        .await;
+        });
+        let why = during(Wait::Lock, why).await;
         // It may have been granted in the last moment.
         match (turn.end(), why) {
             (false, Some(why)) => Err(why),

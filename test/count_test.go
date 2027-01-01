@@ -12,7 +12,6 @@ import (
 // TestCounts checks the number of rows that tables keep while many sessions
 // change them, and that it can be found out for a table without one meanwhile.
 func TestCounts(t *testing.T) {
-	inside(t)
 	c := open(t, false)
 	ctx := context.Background()
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -28,8 +27,10 @@ func TestCounts(t *testing.T) {
 			}
 			exec(t, c, q)
 		}
-		if err := db.Uncount(t.Name(), "t"); err != nil {
-			t.Fatal(err)
+		if db.inner != nil { // the table is as one from before there were counts
+			if err := db.store().Uncount(t.Name(), "t"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var wg sync.WaitGroup
 		stop := make(chan struct{})
@@ -85,15 +86,19 @@ func TestCounts(t *testing.T) {
 		exec(t, c, "ANALYZE TABLE t")
 		close(stop)
 		wg.Wait()
-		n, bad, err := checkTable(db, t.Name(), "t")
-		if err != nil || len(bad) > 0 {
-			t.Fatalf("round %d: %v %v", round, err, bad)
+		n := one(t, c, "SELECT SUM(id > -100) FROM t")
+		if db.open() {
+			got, err := db.examine(t.Name(), "t")
+			if err != nil || len(got.bad) > 0 {
+				t.Fatalf("round %d: %v %v", round, err, got.bad)
+			}
+			if got.uncounted > 0 {
+				t.Errorf("round %d: not counted", round)
+			}
+			n = fmt.Sprint(got.rows)
 		}
-		if tab := db.CachedCatalog().Table(t.Name(), "t"); tab.Counting != 2 {
-			t.Errorf("round %d: not counted", round)
-		}
-		want(t, c, []string{fmt.Sprint(n)}, "SELECT COUNT(*) FROM t")
-		want(t, c, []string{fmt.Sprint(n)}, "SELECT COUNT(*) FROM t FORCE INDEX (PRIMARY) WHERE id > -100")
+		want(t, c, []string{n}, "SELECT COUNT(*) FROM t")
+		want(t, c, []string{n}, "SELECT COUNT(*) FROM t FORCE INDEX (PRIMARY) WHERE id > -100")
 	}
 }
 

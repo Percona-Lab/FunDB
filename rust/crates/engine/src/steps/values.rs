@@ -33,6 +33,35 @@ impl Node for Values {
     }
 }
 
+/// Returns the chunk that somebody has left in the `Run`.
+pub struct Given {
+    pub pipe: Pipe,
+}
+
+impl Node for Given {
+    fn start<'p>(&'p self, _: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        Ok(Box::new(GivenStep(&self.pipe)))
+    }
+
+    fn name(&self) -> &'static str {
+        "given"
+    }
+}
+
+struct GivenStep<'p>(&'p Pipe);
+
+impl Step for GivenStep<'_> {
+    fn next<'s>(&'s mut self, run: &'s mut Run<'_>) -> Next<'s> {
+        Box::pin(async move {
+            let mut given = run.given.take();
+            if let Some(chunk) = &mut given {
+                self.0.run(&mut run.cx, chunk)?;
+            }
+            Ok(given)
+        })
+    }
+}
+
 struct State<'p> {
     node: &'p Values,
     at: usize,

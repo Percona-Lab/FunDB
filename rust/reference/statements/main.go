@@ -42,6 +42,8 @@ type answer struct {
 	warnings []string
 }
 
+var atRow = regexp.MustCompile(` at row [0-9]+`)
+
 var types = flag.Bool("types", false, "compare the types of columns too")
 
 func main() {
@@ -112,6 +114,13 @@ func main() {
 				"j": "SELECT 1 AS t, id, b FROM j1 UNION ALL SELECT 2, id, b FROM j2 UNION ALL SELECT 3, id, b FROM j3 ORDER BY t, id",
 			}[k.name[:1]])
 			s.run("ROLLBACK")
+			if strings.Contains(q, "(SELECT") {
+				// MySQL counts from the rows of the query that it has read last.
+				a.text = atRow.ReplaceAllString(a.text, "")
+				for i, w := range a.warnings {
+					a.warnings[i] = atRow.ReplaceAllString(w, "")
+				}
+			}
 			a.columns, a.rows, a.floats = after.columns, after.rows, after.floats
 			answers[i] = a
 		}
@@ -170,7 +179,7 @@ func fromFile(path string, all []server, show int) {
 		if q == "" || strings.HasPrefix(q, "#") {
 			continue
 		}
-		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, first) {
+		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, strings.ToUpper(first)) {
 			q = "SELECT " + q
 		}
 		answers := make([]answer, len(all))
@@ -224,7 +233,7 @@ func (s server) run(q string) (a answer) {
 		a.code, a.text = e.Number, expression(e.Message)
 		return a
 	}
-	if !strings.HasPrefix(q, "SELECT") && !strings.HasPrefix(q, "(SELECT") {
+	if first := strings.ToUpper(strings.TrimLeft(q, "(")); !strings.HasPrefix(first, "SELECT") {
 		r, err := s.c.ExecContext(ctx, q)
 		if err != nil {
 			return failed(err)

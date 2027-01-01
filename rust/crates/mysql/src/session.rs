@@ -12,10 +12,12 @@ use crate::fields;
 use crate::front::{Front, lock};
 use crate::listing::{self, ERROR};
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
-use crate::stats::{About, Counter, One, Reading, Slot, Stats, shown};
+use crate::stats::waited::Waited;
+use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
+use fundb_store::waits::{Wait, during, waited_for};
 use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
@@ -24,7 +26,7 @@ use fundb_wire::{Columns, protocol::status};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::task::Poll;
@@ -46,7 +48,7 @@ pub struct Server {
 }
 
 /// Memory that statements use while they run. Sessions that are idle have none.
-struct Tools {
+pub(crate) struct Tools {
     pool: Pool,
     scratch: Scratch,
 }
@@ -201,6 +203,7 @@ pub struct Session {
     pub slot: Arc<Slot>,
     /// What is known so far of the statement that runs.
     facts: Facts,
+    waited: Arc<Waited>,
     id: u64,
 }
 
@@ -345,10 +348,20 @@ async fn drive(
             c.check()?;
             c.recycle(run.pool);
         }
+        run.pause().await?;
         return Ok(0);
     };
     let (mut rows, mut confirmed) = (0, run.txn.is_none());
     while let Some(mut c) = step.next(run).await? {
+        if let Err(e) = run.pause().await {
+            if run.txn.is_some() || run.cx.cut {
+                return Err(e);
+            }
+            // SELECT SLEEP(10) gives 1 then.
+            run.cx.cut = true;
+            step = p.node.start(run)?;
+            continue;
+        }
         let full = rows + c.selection.len() as u64 >= limit;
         let used = match full {
             true => &c.selection[..(limit - rows) as usize],
@@ -382,7 +395,7 @@ async fn drive(
             }
             confirmed = true;
             slot.sending.store(true, Relaxed);
-            let sent = sink.flush().await;
+            let sent = during(Wait::Client, sink.flush()).await;
             slot.sending.store(false, Relaxed);
             sent?;
         }
@@ -417,13 +430,20 @@ fn needs_rows(s: &Stmt) -> bool {
     matches!(s, Stmt::Select(_) | Stmt::SetOpr(_))
 }
 
-/// Runs something and returns nothing if it panics.
-async fn caught<T>(work: impl Future<Output = T>) -> Option<T> {
-    let mut work = pin!(work);
+/// Runs something and returns nothing if it panics. It adds up what it waits for.
+async fn caught<T>(waited: &Waited, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+    let mut waits = None;
     poll_fn(|cx| {
+        if let Some((what, since)) = waits.take() {
+            waited.add(what, Instant::now() - since);
+        }
         // What it leaves behind is put in order by who gets nothing.
         let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)));
-        polled.map_or(Poll::Ready(None), |p| p.map(Some))
+        let polled = polled.map_or(Poll::Ready(None), |p| p.map(Some));
+        if polled.is_pending() {
+            waits = Some((waited_for(), Instant::now()));
+        }
+        polled
     })
     .await
 }
@@ -477,6 +497,7 @@ impl Session {
             stop,
             slot,
             facts: Facts::default(),
+            waited: Arc::new(Waited::new(server.stats.clone())),
             id,
         })
     }
@@ -524,12 +545,17 @@ impl Session {
         self.slot.begins(sql, false, begin);
         self.vars.own.count(Counter::Questions);
         let mut end = begin;
-        let done = caught(self.texts(sql, several, &mut answer, &mut end)).await;
+        let waited = self.waited.clone();
+        let done = caught(
+            &waited,
+            pin!(self.texts(sql, several, &mut answer, &mut end)),
+        )
+        .await;
         let done = self.recovered(done);
         if end == begin {
             end = self.observe(begin, sql, None, None, &done);
         }
-        self.slot.ends(end);
+        self.slot.ends(end, self.open);
         done
     }
 
@@ -584,11 +610,15 @@ impl Session {
     }
 
     pub async fn prepare(&mut self, sql: &[u8]) -> Result<Prepared> {
-        let done = caught(self.prepare_now(sql)).await;
+        self.vars.notes.clear();
+        let waited = self.waited.clone();
+        let done = caught(&waited, pin!(self.prepare_now(sql))).await;
+        waited.take(); // that of the statement begins later
+        self.end_notes();
         self.recovered(done)
     }
 
-    async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
+    pub(crate) async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
         let server = self.server.clone();
         let shape = server
             .statements
@@ -605,7 +635,7 @@ impl Session {
         let describe = |vars: &Vars, schema: Option<&Arc<str>>, c: &Arc<Catalog>| {
             statement::describe(&shape, vars, schema, c)
         };
-        let (columns, limits) = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
+        let about = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
             false => describe(&self.vars, self.schema.as_ref(), &NOTHING)?,
             true => {
                 // What the server knows is right nearly always, and errors deserve a second look.
@@ -620,10 +650,11 @@ impl Session {
                 }
             }
         };
+        self.vars.notes.extend(about.notes);
         Ok(Prepared {
             shape,
-            columns,
-            limits,
+            columns: about.columns,
+            limits: about.limits,
         })
     }
 
@@ -640,10 +671,11 @@ impl Session {
         self.slot.begins(text_of(s), true, begin);
         self.vars.own.count(Counter::Questions);
         self.vars.own.count(Counter::Com_stmt_execute);
-        let done = caught(self.execute_now(p, values, &mut answer)).await;
+        let waited = self.waited.clone();
+        let done = caught(&waited, pin!(self.execute_now(p, values, &mut answer))).await;
         let done = self.recovered(done);
         let end = self.observe(begin, text_of(s), Some(s), Some(&p.shape), &done);
-        self.slot.ends(end);
+        self.slot.ends(end, self.open);
         done
     }
 
@@ -695,15 +727,14 @@ impl Session {
         let own = &mut self.vars.own;
         let mut conflict = false;
         if let Err(e) = done {
-            match sent(e).code {
+            let code = sent(e).code;
+            stats.failed(code);
+            match code {
                 1213 | 1020 => {
                     conflict = true;
                     own.count(Counter::Fundb_conflicts);
                 }
                 1205 => own.count(Counter::Fundb_lock_timeouts),
-                _ if matches!(e, Error::Memory(_)) => {
-                    stats.too_large.fetch_add(1, Relaxed);
-                }
                 _ => {}
             }
         }
@@ -720,6 +751,7 @@ impl Session {
             sent: facts.rows,
             affected: facts.affected,
             work: work.unwrap_or_default(),
+            parts: self.waited.take(),
             throttled: Duration::ZERO,
             received: 0,
             returned: 0,
@@ -733,10 +765,7 @@ impl Session {
             known,
             schema: self.schema.as_deref(),
             text,
-            reading: Reading {
-                ansi_quotes: self.vars.modes.ansi_quotes,
-                no_escapes: self.vars.modes.no_escapes,
-            },
+            reading: self.vars.modes.reading(),
             statement,
         };
         let slow = one.time() >= self.vars.slow_after;
@@ -853,6 +882,11 @@ impl Session {
             Stmt::Show(x) => Some(Task::Show(x)),
             _ => None,
         };
+        if let Some(into) = crate::into::of(s) {
+            let values = (values, literals);
+            let run = self.select_into(shape, (s, into), values, (answer, more), tools);
+            return Box::pin(run).await;
+        }
         if let Some(task) = task {
             return self
                 .run(shape, task, values, literals, answer, more, tools)
@@ -967,7 +1001,7 @@ impl Session {
             }
             None => {
                 let mut t = self.server.db.begin().await?;
-                t.settings = settings;
+                t.behave(settings);
                 t
             }
         };
@@ -1068,7 +1102,7 @@ impl Session {
 
     /// Plans and runs something, and answers.
     #[expect(clippy::too_many_arguments)]
-    async fn run(
+    pub(crate) async fn run(
         &mut self,
         shape: &Shape,
         task: Task<'_>,
@@ -1103,6 +1137,8 @@ impl Session {
         answer.set_status(self.status() | follows);
         let server = self.server.clone();
         let exact = matches!(task, Task::Change(Stmt::Insert(_)));
+        // Notes about the text of a prepared statement came when it was prepared.
+        let noted = literals || matches!(task, Task::Values(_));
         let mut numbers = Numbers::default();
         lock(&self.vars.shared).new_insert_id = None;
 
@@ -1155,6 +1191,11 @@ impl Session {
                 )
             };
             let mut plan_made = deep(&mut plan);
+            if plan_made.as_ref().is_ok_and(|p| p.unsafe_rows)
+                && self.vars.is_on("sql_safe_updates")
+            {
+                plan_made = Err(error(1175, UNSAFE));
+            }
             if let Ok(p) = &plan_made
                 && !p.missing().is_empty()
             {
@@ -1169,7 +1210,7 @@ impl Session {
                     _ => Err(e),
                 },
                 Ok(plan) => {
-                    let mut front = self.vars.front(now, change);
+                    let mut front = self.vars.front(now, change && !plan.ignore);
                     front.tables = plan.tables.clone();
                     let rows = matches!(plan.purpose, Purpose::Rows);
                     let found = answer.counts_found();
@@ -1202,15 +1243,8 @@ impl Session {
                     let left = match left {
                         Ok(Some(ran)) => {
                             let about = (&plan.purpose, found);
-                            self.vars.notes.extend_from_slice(&plan.notes);
-                            if let Purpose::Insert(i) = plan.purpose
-                                && literals
-                            {
-                                let old = (0..i.old_values).map(|_| Raised {
-                                    code: 1287,
-                                    text: OLD_VALUES.into(),
-                                });
-                                self.vars.notes.extend(old);
+                            if noted {
+                                self.vars.notes.extend_from_slice(&plan.notes);
                             }
                             let before = std::mem::take(&mut self.vars.warnings);
                             let before = (before, self.vars.warned);
@@ -1312,9 +1346,7 @@ fn text_of(s: &Stmt) -> &[u8] {
     s.text().map_or(&[], |t| t.original())
 }
 
-const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
-    release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) \
-    in the ON DUPLICATE KEY UPDATE clause with alias.col instead";
+const UNSAFE: &str = "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. ";
 
 /// Notes what functions and SHOW WARNINGS tell about the last statement, and makes its answer.
 fn ended(
@@ -1369,19 +1401,16 @@ fn ended(
             if found && i.update {
                 o.affected += c.found - c.updated;
             }
-            let last = numbers.last;
+            let last = numbers.last.unwrap_or(0);
             let alone = i.update && done == 1;
-            o.insert_id = match (given, last, numbers.first()) {
-                _ if !i.numbered => 0,
-                (Some(n), _, _) => n,
-                (_, None, _) => 0,
-                (_, Some(n), None) => n,
-                (_, Some(n), _) if o.affected == 0 || alone => n,
-                (_, _, Some(first)) => first,
+            o.insert_id = match (given, numbers.used) {
+                _ if !i.numbered || o.affected == 0 && !i.update => 0,
+                (Some(n), _) => n,
+                (_, Some(first)) if o.affected > 0 && !alone => first,
+                _ => last,
             };
             if given.is_none()
-                && numbers.used
-                && let Some(first) = numbers.first()
+                && let Some(first) = numbers.used
             {
                 shared.last_insert_id = first;
             }

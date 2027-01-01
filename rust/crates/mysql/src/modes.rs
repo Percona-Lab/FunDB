@@ -109,6 +109,14 @@ pub struct Modes {
 }
 
 impl Modes {
+    /// How they change the way the digest of a statement is made.
+    pub fn reading(&self) -> crate::stats::Reading {
+        crate::stats::Reading {
+            ansi_quotes: self.ansi_quotes,
+            no_escapes: self.no_escapes,
+        }
+    }
+
     /// Reads a list of names as SET takes it.
     pub fn parse(text: &str, compat: Compat) -> Result<Modes> {
         let mut bits = 0;

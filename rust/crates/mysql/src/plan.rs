@@ -9,8 +9,8 @@ use crate::guard::subqueries;
 use crate::optimize::{Choice, Costs, How, Optimizer, Order, is_plain};
 use crate::path::{Equal, Limit, Path, Places, To, Wanted, key_columns};
 use crate::query::{
-    Aggregate, AggregateKind, Block, Part, Recursion, Role, Size, Source, Stands, Subquery,
-    SubqueryKind, What,
+    Aggregate, AggregateKind, Block, Combined, Part, Recursion, Role, Size, Source, Stands,
+    Subquery, SubqueryKind, What,
 };
 use crate::rewrite::mentions;
 use crate::stage::Stage;
@@ -693,7 +693,7 @@ impl Planner<'_> {
                     Box::new(steps::Through {
                         below: Box::new(steps::Distinct { below, of }),
                         pipe,
-                        counts: false,
+                        counts: steps::Counts::No,
                     })
                 }));
             }
@@ -867,9 +867,9 @@ impl Planner<'_> {
         parts: &[Part],
         reads: &BTreeSet<u32>,
     ) -> Result<Stage> {
-        let distinct = parts.iter().rposition(|p| p.distinct);
+        let whole = parts.iter().any(|p| p.distinct || p.how != Combined::Union);
         let columns = source.columns.len() as u32;
-        let is_wanted = |c| distinct.is_some() || reads.contains(&c);
+        let is_wanted = |c| whole || reads.contains(&c);
         let wanted: Vec<bool> = (0..columns).map(is_wanted).collect();
         if let [one] = parts {
             let (mut stage, out) = self.block(&one.block, &wanted)?;
@@ -877,42 +877,39 @@ impl Planner<'_> {
             stage.layout.at = at.collect();
             return Ok(stage);
         }
-        let (mut before, mut behind) = (vec![], vec![]);
-        for (i, p) in parts.iter().enumerate() {
+        // The steps whose rows follow each other. Those of the first `distinct` come once.
+        let (mut list, mut distinct) = (vec![], 0);
+        let of = || (0..columns).map(Operand::Reg).collect();
+        let once = |list: &mut Vec<Box<dyn Plan>>, distinct: usize| {
+            if distinct > 0 {
+                let below = Box::new(steps::Append(list.drain(..distinct).collect()));
+                list.insert(0, Box::new(steps::Distinct { below, of: of() }));
+            }
+        };
+        for p in parts {
             let (stage, take) = self.block(&p.block, &wanted)?;
             let below = stage.finish().node;
             let node: Box<dyn Plan> = Box::new(steps::Project { below, take });
-            if distinct.is_some_and(|d| i <= d) {
-                before.push(node);
-            } else {
-                behind.push(node);
+            if p.how == Combined::Union {
+                list.push(node);
+                if p.distinct {
+                    distinct = list.len();
+                }
+                continue;
             }
+            once(&mut list, std::mem::take(&mut distinct));
+            let left = Box::new(steps::Append(std::mem::take(&mut list)));
+            list.push(Box::new(steps::Sets {
+                left,
+                right: node,
+                of: of(),
+                except: p.how == Combined::Except,
+                all: !p.distinct,
+            }));
         }
-        if !before.is_empty() {
-            let of = (0..columns).map(Operand::Reg).collect();
-            let below = Box::new(steps::Append(before));
-            behind.insert(0, Box::new(steps::Distinct { below, of }));
-        }
+        once(&mut list, distinct);
         let all = (0..columns).collect();
-        let node: Box<dyn Plan> = Box::new(steps::Append(behind));
-        let mut take: Vec<Operand> = (0..columns).map(Operand::Reg).collect();
-        let layout = Layout::default().with(n, &all);
-        Ok(Stage::new(layout, move |width, pipe| {
-            let below = if width > take.len() {
-                take.resize(width, Operand::null());
-                Box::new(steps::Project { below: node, take })
-            } else {
-                node
-            };
-            if pipe.is_empty() {
-                return below;
-            }
-            Box::new(steps::Through {
-                below,
-                pipe,
-                counts: false,
-            })
-        }))
+        Ok(appended(Layout::default().with(n, &all), list, columns))
     }
 
     fn recursive(
@@ -1314,15 +1311,37 @@ impl Planner<'_> {
             Box::new(steps::Through {
                 below: sort,
                 pipe,
-                counts: false,
+                counts: steps::Counts::No,
             })
         });
         Ok((stage, after))
     }
 }
 
+/// The rows of several steps, which have this many values each.
+pub fn appended(layout: Layout, parts: Vec<Box<dyn Plan>>, columns: u32) -> Stage {
+    let node = Box::new(steps::Append(parts));
+    let mut take: Vec<Operand> = (0..columns).map(Operand::Reg).collect();
+    Stage::new(layout, move |width, pipe| {
+        let below: Box<dyn Plan> = if width > take.len() {
+            take.resize(width, Operand::null());
+            Box::new(steps::Project { below: node, take })
+        } else {
+            node
+        };
+        if pipe.is_empty() {
+            return below;
+        }
+        Box::new(steps::Through {
+            below,
+            pipe,
+            counts: steps::Counts::No,
+        })
+    })
+}
+
 /// A row without columns.
-fn one_row() -> Stage {
+pub fn one_row() -> Stage {
     Stage::new(Layout::default(), |width, pipe| {
         Box::new(steps::Values {
             rows: 1,

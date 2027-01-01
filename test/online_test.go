@@ -196,9 +196,7 @@ func TestOnlineAlter(t *testing.T) {
 
 func noOrphans(t *testing.T) {
 	t.Helper()
-	if n, err := db.Orphans(); err != nil || n != 0 {
-		t.Errorf("%d keys of no table (%v)", n, err)
-	}
+	db.none(t, "orphans")
 }
 
 // TestOnlineAlterFails checks that a table remains as it was if a change cannot
@@ -258,6 +256,71 @@ func TestOnlineAlterFails(t *testing.T) {
 // TestLostServer checks what becomes of the work on tables of a server that is
 // gone: another one completes indexes and undoes changes of tables.
 func TestLostServer(t *testing.T) {
+	c := both(t)
+	lost := started(t, keyspace, "secret", how{outside: true})
+	d := beside(t, c[0], lost)
+	exec(t, c[0], "CREATE TABLE a (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
+	exec(t, c[0], "CREATE TABLE i (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
+	const count = 40000
+	fillBig(t, c[0], "a", count)
+	fillBig(t, c[0], "i", count)
+	definition := rows(t, c[0], "SHOW CREATE TABLE a")
+	var failed, built chan error
+	begin := time.Now()
+	// The server stops in the middle of both. How long they take depends on the machine.
+	for _, after := range []time.Duration{300, 150, 600, 75, 1200, 40, 0} {
+		if after == 0 {
+			t.Fatal("the server never stops in the middle")
+		}
+		failed, built = make(chan error, 1), make(chan error, 1)
+		go func() { _, err := d.Exec("ALTER TABLE a FORCE"); failed <- err }()
+		go func() { _, err := d.Exec("CREATE INDEX n ON i (n)"); built <- err }()
+		time.Sleep(after * time.Millisecond)
+		lost.pause(t)
+		if len(failed)+len(built) == 0 {
+			exec(t, c[1], "UPDATE a SET n = 1000 WHERE id < 50") // both remain in use
+			exec(t, c[1], "UPDATE i SET n = 1000 WHERE id < 50")
+			begin = time.Now()
+			exec(t, c[1], "ALTER TABLE a COMMENT = 'waits until the change is undone'")
+			if time.Since(begin) > 2*time.Second {
+				break
+			}
+			exec(t, c[1], "ALTER TABLE a COMMENT = ''")
+		}
+		lost.goOn(t)
+		<-failed
+		<-built
+		c[0].Exec("DROP INDEX n ON i")
+	}
+	t.Logf("undone after %v", time.Since(begin).Round(time.Second))
+	for len(rows(t, c[1], "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'i' AND index_name = 'n'")) == 0 ||
+		!strings.Contains(fmt.Sprint(rows(t, c[1], "EXPLAIN FORMAT=TRADITIONAL SELECT id FROM i WHERE n = 1000")), "n") {
+		if time.Sleep(200 * time.Millisecond); time.Since(begin) > 60*time.Second {
+			t.Fatal("the index is not built")
+		}
+	}
+	time.Sleep(3 * time.Second)
+	lost.goOn(t) // the server was only slow
+	if err := <-failed; err == nil {
+		t.Error("ALTER TABLE of the lost server succeeded")
+	} else {
+		t.Log("ALTER TABLE of the lost server:", err)
+	}
+	if err := <-built; err != nil {
+		t.Errorf("CREATE INDEX of the lost server: %v", err)
+	}
+	exec(t, c[0], "ALTER TABLE a COMMENT = ''")
+	want(t, c[0], definition, "SHOW CREATE TABLE a")
+	for _, table := range []string{"a", "i"} {
+		want(t, c[0], []string{fmt.Sprintf("%d|50", count)}, "SELECT COUNT(*), SUM(n = 1000) FROM "+table)
+	}
+	want(t, c[0], []string{"50"}, "SELECT COUNT(*) FROM i FORCE INDEX (n) WHERE n = 1000")
+	noOrphans(t)
+}
+
+// TestLostServerInside checks what becomes of the work on tables of a server that is
+// gone at a certain step: another one completes indexes and undoes changes of tables.
+func TestLostServerInside(t *testing.T) {
 	inside(t)
 	c := both(t)
 	exec(t, c[0], "CREATE TABLE a (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
@@ -268,7 +331,7 @@ func TestLostServer(t *testing.T) {
 	hang := make(chan struct{})
 	// after returns a server that hangs before it takes a further step.
 	after := func(steps int) *store.DB {
-		return db.Peer().Stoppable(func() error {
+		return db.store().Peer().Stoppable(func() error {
 			if steps--; steps < 0 {
 				<-hang
 			}
