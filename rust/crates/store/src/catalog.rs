@@ -608,6 +608,8 @@ stored! {
         triggers: Vec<Trigger>,
         /// The rows are being copied to a new table.
         rewrite: Option<Rewrite>,
+        /// How many microseconds writers rest after each commit, so that work on the table gets on.
+        brake: u64,
         /// Those of LOCK TABLES, see `tablelocks.rs`.
         locks: Vec<TableLock>,
         partitioning: Option<Partitioning>,
@@ -695,8 +697,6 @@ stored! {
         id: i64,
         /// Writers wait for the end of it.
         closing: bool,
-        /// How many microseconds writers rest after each commit, so that the change catches up.
-        brake: u64,
         parts: Vec<(i64, i64)>,
         from: Vec<(i64, i64)>,
     }

@@ -78,9 +78,7 @@ impl catalog::Table {
         let bare = |t: &catalog::Table| {
             let mut t = t.clone();
             t.locks.clear();
-            if let Some(r) = &mut t.rewrite {
-                r.brake = 0;
-            }
+            t.brake = 0;
             t
         };
         self == before || !self.is_locked_for(me, true) && bare(self) == bare(before)

@@ -5,6 +5,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
 use crate::steps::Log;
+use fundb_store::waits::{Wait, during};
 use fundb_store::{Batch, Stop, Txn};
 use std::future::Future;
 use std::pin::Pin;
@@ -55,7 +56,8 @@ pub struct Numbers {
     pub portions: Vec<(u64, u64)>,
     /// The next portion that this run uses.
     pub next: usize,
-    /// The number of the last row, whether it was given or not.
+    /// The number of the last row, whether it was given or not, and whether the row was stored
+    /// or left out.
     pub last: Option<u64>,
     /// The first of them that a stored row got.
     pub used: Option<u64>,
@@ -146,7 +148,7 @@ impl<'r> Run<'r> {
         }
         self.pause().await?;
         if self.turned {
-            tokio::task::yield_now().await;
+            during(Wait::Turn, tokio::task::yield_now()).await;
         }
         self.turned = true;
         Ok(())

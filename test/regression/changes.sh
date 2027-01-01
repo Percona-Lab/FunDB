@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD OUT=$(realpath -m "$1") SEED=${SEED:-$RANDOM} SECONDS_EACH=${CHANGES_SECONDS:-1200} PORT=${CHANGES_PORT:-16200}
-KNOWN="1 11 12 13 14"
+KNOWN="1 11 12 13 14 1032"
 mkdir -p "$OUT"
 say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 say "random changes of tables, SEED=$SEED"

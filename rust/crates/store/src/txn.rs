@@ -16,6 +16,7 @@ use crate::schemas::{Catalog, METADATA_VERSION, Stamp, stamp};
 use crate::spans::Spans;
 use crate::table::Table;
 use fundb_fdb as fdb;
+use fundb_fdb::waits::{Wait, during};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -158,6 +159,8 @@ pub struct Txn {
     /// How often it was started over, and whether `tr` does not know that because `refresh` has
     /// replaced it.
     again: u32,
+    /// It began again because of a conflict the last time.
+    pub(crate) conflicted: bool,
     pub(crate) replaced: bool,
     /// When `tr` began.
     pub(crate) begun: Instant,
@@ -232,6 +235,7 @@ impl Txn {
             read_at: 0,
             started: now,
             again: 0,
+            conflicted: false,
             replaced: false,
             begun: now,
             dirty: false,
@@ -311,7 +315,8 @@ impl Txn {
             self.ask_alone();
             return Ok(());
         }
-        let (version, metadata) = self.db.0.versions.get(&self.db, self.home).await?;
+        let version = self.db.0.versions.get(&self.db, self.home);
+        let (version, metadata) = during(Wait::Version, version).await?;
         self.tr.set_read_version(version);
         self.read_at = version;
         self.ask_alone();
@@ -422,7 +427,7 @@ impl Txn {
 
     pub(crate) async fn read_version(&mut self) -> Result<i64> {
         if self.read_at == 0 {
-            self.read_at = self.tr.read_version().await?;
+            self.read_at = during(Wait::Version, self.tr.read_version()).await?;
         }
         Ok(self.read_at)
     }
@@ -509,18 +514,19 @@ impl Txn {
             }
             // Whoever changes the definition of a table that was used wins.
             for t in &self.used {
-                rest = rest.max(t.def.rewrite.as_ref().map_or(0, |r| r.brake));
+                rest = rest.max(t.def.brake);
                 let key = self.db.0.ks.table(&t.schema, &t.name);
                 self.tr.add_read_conflict_key(&key)?;
             }
             self.add_tallies();
             // Here is the place for the binary log and for the history of snapshots.
             self.remember().await?;
-            match self.tr.commit().await {
+            match during(Wait::Commit, self.tr.commit()).await {
                 Err(e) if e.is(fdb::Error::TOO_LARGE) => return Err(Failure::TooLarge),
                 r => r?,
             }
             self.work.written += self.written as u64;
+            self.db.committed(self.written, self.started.elapsed());
             if self.has_locks() {
                 version = self.tr.committed_version()?;
             }
@@ -571,17 +577,17 @@ impl Txn {
         self.split = None;
         // Else the first reads of the next try would be those of a past that ends.
         self.tr.keep_version(None);
-        self.tr
-            .on_error(&fdb::Error::Code(code))
-            .await
-            .map_err(|_| why.clone())?;
+        let pause = self.tr.on_error(&fdb::Error::Code(code));
+        during(Wait::Retry, pause).await.map_err(|_| why.clone())?;
+        self.db.again_after(why);
         if self.replaced {
             // It waits longer each time, as FoundationDB would have it.
             let most = LONGEST_WAIT.min(SHORTEST_WAIT * 2u32.pow(self.again.min(10)));
             let part = (crate::locks::random() % 1000) as u32;
-            tokio::time::sleep(most * part / 1000).await;
+            during(Wait::Retry, tokio::time::sleep(most * part / 1000)).await;
         }
         self.again += 1;
+        self.conflicted = code == fdb::Error::NOT_COMMITTED;
         self.start();
         self.ask().await
     }

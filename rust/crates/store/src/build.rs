@@ -16,8 +16,8 @@ use crate::key;
 use crate::keys::{KeyRange, Keyspace};
 use crate::parallel::Ranges;
 use crate::pieces::{
-    FULL, Job, PIECE, PIECES, Pieces, Progress, STEP, after, next_key, persist, persist_change,
-    sign,
+    BRAKE, FULL, Job, LONGEST_BRAKE, PIECE, PIECES, Pieces, Progress, STEP, after, next_key,
+    persist, persist_change, sign,
 };
 use crate::row::READ_APART;
 use crate::scan::ReadOptions;
@@ -29,7 +29,11 @@ use fundb_fdb as fdb;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
+
+/// After so many steps and conflicts it looks whether writers are to rest.
+const ENOUGH: usize = 8;
 
 /// Where indexes of a table that are being built have a sign of life. Its first byte after that
 /// tells whether others can complete them, and the rest is the key before which all rows are done.
@@ -238,6 +242,10 @@ pub(crate) struct Build {
     sign: Vec<u8>,
     /// Another server could complete them.
     alone: bool,
+    /// Steps since the brake was looked at, and how often one has met somebody who writes.
+    steps: AtomicUsize,
+    conflicts: AtomicUsize,
+    brake: AtomicU64,
 }
 
 impl Build {
@@ -261,6 +269,9 @@ impl Build {
             filler,
             pieces: Pieces::new(pieces),
             alone,
+            steps: AtomicUsize::new(0),
+            conflicts: AtomicUsize::new(0),
+            brake: AtomicU64::new(table.def.brake),
         })
     }
 
@@ -268,6 +279,31 @@ impl Build {
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         pace::run(&self.job.db, self, 0, false).await?;
         self.pieces.check()
+    }
+
+    /// Has writers rest longer if most steps meet them, and less if few do, so that it gets on
+    /// however much is written.
+    async fn slow_writers(&self) -> Result<()> {
+        let steps = self.steps.load(Relaxed);
+        let met = self.conflicts.load(Relaxed);
+        if steps + met < ENOUGH {
+            return Ok(());
+        }
+        self.steps.store(0, Relaxed);
+        self.conflicts.store(0, Relaxed);
+        let now = self.brake.load(Relaxed);
+        let next = match (met > steps, 4 * met < steps) {
+            (true, _) => (4 * now).clamp(BRAKE, LONGEST_BRAKE),
+            (_, true) if now > BRAKE => now / 2,
+            _ => now,
+        };
+        if next == now || self.brake.swap(next, Relaxed) == next {
+            return Ok(());
+        }
+        match self.job.slow_writers(next).await {
+            Err(Failure::TableChanged) => Ok(()), // another server was faster
+            done => done,
+        }
     }
 
     fn is_mine(&self, ix: &Index) -> bool {
@@ -311,6 +347,7 @@ impl Build {
             if open == 0 {
                 return Ok(()); // the last try has succeeded, or another server was faster
             }
+            def.brake = 0;
             self.check(d.txn()).await?;
             d.end_work(self.job.id);
             if finish(d)? {
@@ -331,7 +368,9 @@ impl pace::Steps for Build {
         let done = persist!(self.job, t, {
             tries += 1;
             if tries > 1 {
-                self.pieces.failed(&mut piece);
+                self.pieces.failed(&mut piece, t.conflicted);
+                self.conflicts.fetch_add(t.conflicted as usize, Relaxed);
+                self.slow_writers().await?;
             }
             self.job.table(t).await?;
             let filled = self.filler.fill(t, piece.ranges.clone(), piece.limit, None);
@@ -341,6 +380,8 @@ impl pace::Steps for Build {
             t.dirty = true;
             Ok(done)
         })?;
+        self.steps.fetch_add(1, Relaxed);
+        self.slow_writers().await?;
         let bytes = done.bytes;
         self.pieces.done(piece, done, begin.elapsed());
         Ok(Some(bytes))
@@ -360,6 +401,7 @@ impl Database {
             if def.indexes.len() == old.def.indexes.len() {
                 return Ok(());
             }
+            def.brake = 0;
             d.clear_indexes(&old, |id| !def.indexes.iter().any(|ix| ix.id == id));
             d.end_work(job.id);
             d.put_table((&job.schema, &job.name), &def)

@@ -7,8 +7,10 @@ use crate::ids::Blocks;
 use crate::keys::Keyspace;
 use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
+use crate::measures::{Commits, REASONS};
 use crate::namelocks::NameLocks;
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
+use crate::spread::Spread;
 use crate::statistics::Sampled;
 use crate::table::Table;
 use crate::txn::Txn;
@@ -89,6 +91,9 @@ pub(crate) struct Engine {
     /// What work in the background may cost others.
     pub slowdown: crate::pace::Slowdown,
     pub sampled: Mutex<Sampled>,
+    pub commits: Spread<Commits>,
+    /// How often something began again, for each of `REASONS`.
+    pub again: [AtomicU64; REASONS.len()],
     pub most_sampled: usize,
 }
 
@@ -129,6 +134,8 @@ impl Database {
             most_locks: o.most_locks,
             slowdown: Default::default(),
             sampled: Mutex::default(),
+            commits: Spread::default(),
+            again: Default::default(),
             most_sampled: o.most_sampled,
         };
         Database(Arc::new(engine), None)

@@ -30,6 +30,17 @@ const LONG: Duration = Duration::from_millis(100);
 /// Bytes of changes after which a step ends. See `weigh` for what counts.
 pub(crate) const FULL: usize = 3_000_000;
 
+/// How long writers rest at first and at most if the work does not get on, in microseconds.
+pub(crate) const BRAKE: u64 = 500;
+pub(crate) const LONGEST_BRAKE: u64 = 1_000_000;
+
+/// Steps do not get smaller than that because they take long, which is little work for anybody: if the machine is the
+/// reason that they take long, many small ones with rests between them would never end.
+const SOME: usize = 256;
+
+/// Nor do they get smaller than that because of writers.
+const FEW: usize = 32;
+
 /// How often a step is repeated that fails because of the state of the cluster, besides what
 /// every transaction does.
 pub(crate) const PERSIST: u32 = 10;
@@ -120,9 +131,11 @@ impl Pieces {
         Some((piece, done))
     }
 
-    /// Makes the step smaller that is to follow one that has failed.
-    pub fn failed(&self, piece: &mut Piece) {
-        piece.limit = (piece.limit / 2).max(1);
+    /// Makes the step smaller that is to follow one that has failed, perhaps because somebody
+    /// has written the same rows.
+    pub fn failed(&self, piece: &mut Piece, conflicted: bool) {
+        let least = if conflicted { piece.limit.min(FEW) } else { 1 };
+        piece.limit = (piece.limit / 2).max(least);
         (piece.again, piece.failed) = (true, true);
     }
 
@@ -153,12 +166,17 @@ impl Pieces {
                     piece.limit = (4 * piece.limit).min(ROWS);
                 }
                 _ => {
-                    piece.limit = (piece.limit / 2).max(1);
+                    piece.limit = (piece.limit / 2).max(piece.limit.min(SOME));
                     piece.before = Some(time);
                 }
             }
-        } else if first && time < LONG / 3 {
-            piece.limit = (2 * piece.limit).min(ROWS);
+        } else if first {
+            // It grows at any speed: few rows at a time would take for ever where all is slow.
+            let more = match time < LONG / 3 {
+                true => piece.limit,
+                false => piece.limit / 8 + 1,
+            };
+            piece.limit = (piece.limit + more).min(ROWS);
         }
         list[i].begin = at.1;
         list[i].piece = Some(piece);
@@ -206,6 +224,19 @@ impl Job {
             Some(t) if t.def.id == self.id => Ok(t.clone()),
             _ => Err(Failure::TableChanged),
         }
+    }
+
+    /// Has whoever writes the table rest after each commit. Transactions do not conflict with that.
+    pub async fn slow_writers(&self, brake: u64) -> Result<()> {
+        persist_change!(self, d, {
+            let old = self.own(d)?;
+            if !old.def.is_busy() {
+                return Err(Failure::TableChanged);
+            }
+            let mut def = (*old.def).clone();
+            def.brake = brake;
+            d.put_table_quietly((&self.schema, &self.name), &def)
+        })
     }
 
     /// The same for a change that belongs to the work.
@@ -323,5 +354,13 @@ mod tests {
         // Everything takes long.
         assert!(rows(|n| 500.0 + n as f64 / 10.0) >= 2048);
         assert_eq!(rows(|_| 500.0), ROWS);
+        assert_eq!(rows(|_| 60.0), ROWS);
+        // The test of random changes found that a change does not end with SEED=1032.
+        let n = std::cell::Cell::new(0);
+        let any = |_| {
+            n.set(n.get() + 1);
+            [270.0, 125.0, 3590.0, 320.0, 155.0, 765.0, 130.0][n.get() % 7]
+        };
+        assert!(rows(any) >= SOME);
     }
 }

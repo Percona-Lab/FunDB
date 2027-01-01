@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 const (
@@ -23,7 +21,7 @@ const (
 )
 
 // largeServers is longServers for transactions with more than 10 MB of changes.
-func largeServers(t *testing.T) (d *store.DB, one, two *sql.DB) {
+func largeServers(t *testing.T) (d *instance, one, two *sql.DB) {
 	t.Helper()
 	d, one, two = longServers(t)
 	exec(t, one, "SET GLOBAL fundb_large_transactions = ON")
@@ -48,31 +46,29 @@ func fill(t *testing.T, c *sql.DB) {
 }
 
 // settled waits until the changes of all large transactions have been moved.
-func settled(t *testing.T, d *store.DB, c querier) {
+func settled(t *testing.T, d *instance, c querier) {
 	t.Helper()
-	if d == nil {
+	if !d.open() {
 		time.Sleep(10 * time.Second)
 		return
 	}
-	begin := time.Now()
-	for {
-		n, err := d.LargeKeys()
-		if err != nil {
-			t.Fatal(err)
-		}
+	for begin := time.Now(); ; time.Sleep(50 * time.Millisecond) {
+		n := d.keys(t, "large")
 		if n == 0 {
 			return
 		}
 		if time.Since(begin) > 200*time.Second {
 			t.Fatalf("%d keys are left", n)
 		}
-		time.Sleep(50 * time.Millisecond)
+		if n > 1000 { // counting them is work, too
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
 }
 
 // hurried is settled for when a lot goes on at the same time, which makes moving slow
 // unless somebody waits for it.
-func hurried(t *testing.T, d *store.DB, c querier) {
+func hurried(t *testing.T, d *instance, c querier) {
 	t.Helper()
 	for range 20 {
 		if _, err := c.ExecContext(t.Context(), "CREATE SNAPSHOT hurried"); err == nil {
@@ -157,7 +153,6 @@ func watch(t *testing.T, list ...*sql.DB) (stop func()) {
 }
 
 func TestHugeStatements(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	d, one, two := largeServers(t)
 	fill(t, one)
@@ -196,9 +191,7 @@ func TestHugeStatements(t *testing.T) {
 	exec(t, one, "DROP TABLE b") // waits
 	settled(t, d, one)
 	check(t, d, "test")
-	if n, err := d.Orphans(); n != 0 || err != nil {
-		t.Errorf("%d orphans, %v", n, err)
-	}
+	d.none(t, "orphans")
 }
 
 func TestHugeTransactions(t *testing.T) {
@@ -349,7 +342,7 @@ func TestHugeForeignKeys(t *testing.T) {
 
 // TestHugeCrash ends a server at different points of a large transaction.
 func TestHugeCrash(t *testing.T) {
-	inside(t)
+	db.needed(t)
 	for _, stage := range []string{"staged", "marked", "open", "moving"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
@@ -360,19 +353,7 @@ func TestHugeCrash(t *testing.T) {
 			stop, end := swap(t, two), watch(t, one, two)
 			defer end()
 			defer stop()
-			steps, crashed := 0, &atomic.Bool{}
-			var mu sync.Mutex
-			d.StopLarge(func(at string) bool {
-				mu.Lock()
-				defer mu.Unlock()
-				if at == stage && !crashed.Load() {
-					if steps++; stage != "moving" || steps > 5 {
-						crashed.Store(true)
-						return true
-					}
-				}
-				return false
-			})
+			crashed := d.fail(t, "large."+stage, map[string]int{"moving": 5}[stage])
 			_, err := one.Exec("UPDATE a SET v = v + 1 WHERE id < 1000000")
 			committed := stage == "open" || stage == "moving"
 			if (err == nil) != committed {
@@ -386,19 +367,18 @@ func TestHugeCrash(t *testing.T) {
 			time.Sleep(20 * time.Second) // until another server has noticed
 			want(t, two, []string{value}, "SELECT MIN(v), MAX(v) FROM a WHERE id < 1000000")
 			for try := 0; ; try++ { // a busy machine needs longer
-				n, err := d.LogBodies()
-				if err == nil && (n > 0) == committed {
+				if n := d.keys(t, "log"); (n > 0) == committed {
 					break
 				} else if try > 60 {
-					t.Error("parts in the binary log:", n, err)
+					t.Error("parts in the binary log:", n)
 					break
 				}
 				time.Sleep(time.Second)
 			}
 			affected(t, two, largeRows, "UPDATE a SET v = v + 1 WHERE id < 1000000")
 			end()
-			if n := stop(); n == 0 || !crashed.Load() {
-				t.Errorf("%d small transactions, crashed: %v", n, crashed.Load())
+			if n := stop(); n == 0 || !crashed() {
+				t.Errorf("%d small transactions, crashed: %v", n, crashed())
 			}
 			settled(t, d, two)
 			check(t, d, "test")
@@ -409,7 +389,7 @@ func TestHugeCrash(t *testing.T) {
 // TestHugeBinlog has replicas follow large transactions: another FunDB, and a MySQL server
 // if there is one.
 func TestHugeBinlog(t *testing.T) {
-	inside(t)
+	db.needed(t)
 	from, to := newCluster(t, 2), newCluster(t, 1)
 	a, two, b := from.conns[0], from.conns[1], to.conns[0]
 	for _, c := range []*sql.DB{a, b} {
@@ -519,15 +499,12 @@ func TestHugeBinlog(t *testing.T) {
 		t.Fatal(files)
 	}
 	same()
-	before, err := from.db.LogBodies()
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := from.db.keys(t, "log")
 	last, _, _ := strings.Cut(files[len(files)-1], "|")
 	exec(t, a, "PURGE BINARY LOGS TO '"+last+"'")
-	after, err := from.db.LogBodies()
-	if t.Logf("%d parts before, %d after", before, after); err != nil || after > before/2 {
-		t.Error(err)
+	after := from.db.keys(t, "log")
+	if t.Logf("%d parts before, %d after", before, after); before == 0 || after > before/2 {
+		t.Error("the parts of files that are gone remain")
 	}
 	exec(t, s, "UPDATE a SET v = v + 1, pad = REPEAT('o', 1000)")
 	same()

@@ -413,7 +413,7 @@ async fn changes_catch_up_under_load() {
             let mut most = 0;
             while !stop.load(Relaxed) {
                 let t = db.catalog().await.unwrap().table("s", "t").unwrap().clone();
-                most = most.max(t.def.rewrite.as_ref().map_or(0, |r| r.brake));
+                most = most.max(t.def.brake);
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             most

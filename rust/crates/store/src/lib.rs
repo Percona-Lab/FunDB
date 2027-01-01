@@ -55,6 +55,7 @@
 //! the other transaction fails at its commit, if that has changed anything.
 
 pub mod access;
+pub mod accounts;
 pub mod address;
 pub mod alter;
 pub mod arena;
@@ -77,6 +78,7 @@ pub mod locks;
 mod log;
 pub mod long;
 mod lz4;
+pub mod measures;
 pub mod namelocks;
 mod pace;
 pub mod parallel;
@@ -107,6 +109,7 @@ pub use batch::{Batch, Conflict, duplicate_of};
 pub use compress::packing_counts;
 pub use database::{Database, Locate, Options};
 pub use failure::{Duplicate, Failure};
+pub use fundb_fdb::waits;
 pub use ids::Counter;
 pub use locks::{LockMode, SharedLocks, Stop};
 pub use run::{Done, Kind as StatementKind, Level, Running};

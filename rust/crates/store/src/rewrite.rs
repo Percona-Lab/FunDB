@@ -37,7 +37,8 @@ use crate::keys::{KeyRange, Keyspace};
 use crate::locks::{LockMode, random};
 use crate::parallel::Ranges;
 use crate::pieces::{
-    Job, PIECE, PIECES, Pieces, Progress, STEP, next_key, persist, persist_change, row_of_job, sign,
+    BRAKE, Job, LONGEST_BRAKE, PIECE, PIECES, Pieces, Progress, STEP, next_key, persist,
+    persist_change, row_of_job, sign,
 };
 use crate::row::READ_APART;
 use crate::scan::ReadOptions;
@@ -53,10 +54,6 @@ use std::time::Instant;
 
 /// Writers have to wait for the last marked rows, so there should be few.
 const FEW: usize = 500;
-
-/// How long writers rest at first and at most if it does not catch up, in microseconds.
-const BRAKE: u64 = 500;
-const LONGEST_BRAKE: u64 = 1_000_000;
 
 /// So many passes are enough with the longest rest, whatever the writers do.
 const PASSES: usize = 40;
@@ -556,8 +553,8 @@ impl Rewriter {
                 break;
             }
             if met > before / 2 {
-                brake = (2 * brake).clamp(BRAKE, LONGEST_BRAKE);
-                self.slow_writers(brake).await?;
+                brake = (4 * brake).clamp(BRAKE, LONGEST_BRAKE);
+                self.job.slow_writers(brake).await?;
             }
             before = met;
         }
@@ -572,19 +569,6 @@ impl Rewriter {
         })?;
         while self.catch_up().await? > 0 {}
         Ok(())
-    }
-
-    /// Has whoever writes the table rest after each commit. Transactions do not conflict with that.
-    async fn slow_writers(&self, brake: u64) -> Result<()> {
-        persist_change!(self.job, d, {
-            let old = self.job.own(d)?;
-            let mut def = (*old.def).clone();
-            match &mut def.rewrite {
-                Some(r) if r.id == self.rewrite.id => r.brake = brake,
-                _ => return Err(Failure::TableChanged),
-            }
-            d.put_table_quietly((&self.job.schema, &self.job.name), &def)
-        })
     }
 
     /// Puts the new table in the place of the old one. `finish` makes the rest of the change.
@@ -626,7 +610,7 @@ impl pace::Steps for Rewriter {
         let done = persist!(self.job, t, {
             tries += 1;
             if tries > 1 {
-                pieces.failed(&mut piece);
+                pieces.failed(&mut piece, false);
             }
             let now = self.job.table(t).await?;
             if now
@@ -705,6 +689,7 @@ impl Database {
             let Some(r) = def.rewrite.take_if(|r| r.id == new) else {
                 return Ok(());
             };
+            def.brake = 0;
             d.clear_id(r.id);
             for id in r.parts.iter().flat_map(|&(a, b)| a..=b) {
                 d.clear_id(id);

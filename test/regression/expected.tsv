@@ -4369,6 +4369,17 @@ parallel	TestXATransfers/PESSIMISTIC	1	1
 parallel	TestXAWatched	1	1
 parallel	completed	1	1
 random	same as MySQL	1	1
+random	changes of tables, seed 1	1	1
+random	changes of tables, seed 11	1	1
+random	changes of tables, seed 12	1	1
+random	changes of tables, seed 13	1	1
+random	changes of tables, seed 14	1	1
+random	changes of tables, seed 1032	1	1
+random	changes of tables, new seed	1	1
+random	changes of tables, another new seed	1	1
+random	changes of tables, reads from the history	1	1
+random	changes of tables, busy machine	1	1
+random	changes of tables, killed processes	1	1
 server	no panics	1	1
 server	still runs	1	1
 ssb	Star Schema Benchmark	1	1

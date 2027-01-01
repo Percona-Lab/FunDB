@@ -812,6 +812,11 @@ async fn queries_in_changes() {
     c.run("UPDATE t SET a = 1, b = (SELECT SUM(n) FROM s WHERE k <= a) WHERE id = 1")
         .await;
     c.is("SELECT * FROM t", &["1|1|10", "2|20|21"]).await;
+    c.fails(
+        "UPDATE t SET b = (SELECT CAST('2026-01-01' AS DATE) FROM s LIMIT 1)",
+        1265,
+    )
+    .await;
     c.fails("INSERT INTO t VALUES (3, (SELECT MAX(a) FROM t), 1)", 1093)
         .await;
     c.fails("INSERT INTO t VALUES (3, 1, 1) AS n(x, y)", 1353)
@@ -841,7 +846,7 @@ async fn sets_of_rows() {
         .await;
     c.run("INSERT INTO b VALUES ('y', 3), (NULL, 2), ('z', 9)")
         .await;
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 7] = [
         ("TABLE a EXCEPT TABLE b", &["x|1"]),
         (
             "TABLE a EXCEPT ALL TABLE b ORDER BY n",
@@ -854,9 +859,41 @@ async fn sets_of_rows() {
         ),
         // INTERSECT comes before UNION.
         ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", &["1"]),
+        ("SELECT 1 EXCEPT SELECT 1 INTERSECT SELECT 1", &[]),
+        (
+            "VALUES ROW(1), ROW(1) EXCEPT ALL VALUES ROW(1) INTERSECT ALL VALUES ROW(1)",
+            &["1"],
+        ),
     ];
     for (sql, rows) in cases {
         c.is(sql, rows).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn into_variables() {
+    let server = server("into").await;
+    let mut c = client(&server);
+    c.run("CREATE DATABASE v; USE v; CREATE TABLE t (a INT PRIMARY KEY, b VARCHAR(5)); INSERT INTO t VALUES (1, 'x'), (2, 'y')")
+        .await;
+    c.run("SELECT a, b INTO @a, @b FROM t WHERE a = 1").await;
+    c.is("SELECT ROW_COUNT(), @a, @b", &["1|1|x"]).await;
+    c.run("SELECT a FROM t WHERE a = 9 INTO @a").await;
+    let none = "Warning|1329|No data - zero rows fetched, selected, or processed";
+    c.is("SHOW WARNINGS", &[none]).await;
+    c.run("PREPARE s FROM 'SELECT a FROM t WHERE b = ? UNION SELECT 9 LIMIT 1 INTO @c'; SET @y = 'y'; EXECUTE s USING @y")
+        .await;
+    c.is("SELECT @a, @c", &["1|2"]).await;
+    let cases = [
+        ("SELECT a FROM t INTO @a", 1172),
+        ("SELECT a, b FROM t INTO @a", 1222),
+        ("SELECT a INTO x FROM t", 1327),
+        ("SELECT a INTO @a FROM t INTO @b", 3953),
+        ("SELECT * FROM (SELECT 1 INTO @a) q", 3954),
+        ("SELECT 1 INTO @a UNION SELECT 2", 3954),
+    ];
+    for (sql, code) in cases {
+        c.fails(sql, code).await;
     }
 }
 
