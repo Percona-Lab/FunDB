@@ -314,6 +314,8 @@ impl Binder<'_> {
         };
         let place = self.place_of(name);
         let (s, c) = place.ok_or_else(|| unknown_column(&written(name), self.scope().clause))?;
+        self.found(self.scopes.len() - 1, (s, c));
+        self.note_name(x.pos);
         let source = self.scope().block.sources[s as usize].definition().cloned();
         let Some(def) = source else {
             return Err(unsupported("DEFAULT() for this column"));

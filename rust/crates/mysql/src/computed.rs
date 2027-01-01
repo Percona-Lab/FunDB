@@ -69,11 +69,7 @@ impl Binder<'_> {
             literals.borrow_mut().push(n);
             constant(&v.get())
         };
-        let mut p = Printer {
-            name: &name,
-            marker: &marker,
-            out: String::new(),
-        };
+        let mut p = Printer::new(&name, &marker);
         let printed = p.expr(e).is_ok();
         let text = p.out;
         let Some(at) = source.get().filter(|_| printed && !mixed.get()) else {

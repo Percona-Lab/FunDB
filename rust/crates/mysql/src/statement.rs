@@ -605,6 +605,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         intos: 0,
         new_row: None,
         lost: None,
+        origins: None,
     }
 }
 

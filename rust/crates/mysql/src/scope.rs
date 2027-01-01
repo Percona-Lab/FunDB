@@ -81,6 +81,8 @@ pub struct Binder<'s> {
     pub intos: usize,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
+    /// Set for the query of a view: what its names are.
+    pub origins: Option<crate::origins::Origins>,
 }
 
 /// The names of one query.
@@ -345,6 +347,7 @@ impl Binder<'_> {
                 }
                 continue;
             };
+            self.found(at, (src, c));
             let e = self.scopes[at].take(src, c);
             let s = &mut self.scopes[at];
             if !s.inside {
@@ -799,7 +802,7 @@ impl Binder<'_> {
             }
             wanted.push(n.into_owned());
         }
-        let (mut on, mut common, mut taken) = (vec![], vec![], vec![]);
+        let (mut on, mut common, mut taken, mut pairs) = (vec![], vec![], vec![], vec![]);
         for &l in left {
             let (n, hidden, invisible) = of(self, l);
             let skip = if j.natural_join {
@@ -825,9 +828,11 @@ impl Binder<'_> {
                 b,
                 Default::default(),
             )?);
+            pairs.push([l, r]);
             taken.extend([l, r]);
             common.push(if j.tp == JoinType::RightJoin { r } else { l });
         }
+        self.note_join(&pairs);
         let all = if j.tp == JoinType::RightJoin {
             [right, left].concat()
         } else {
