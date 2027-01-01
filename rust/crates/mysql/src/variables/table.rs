@@ -100,7 +100,9 @@ static TABLES: [LazyLock<Table>; 3] = [
 const OWN: &str = include_str!("fundb.txt");
 
 /// The same variable by another name, where no warning tells.
-const SAME: [(&str, &str); 4] = [
+const SAME: [(&str, &str); 6] = [
+    ("log_slow_query", "slow_query_log"),
+    ("log_slow_query_file", "slow_query_log_file"),
     ("identity", "last_insert_id"),
     ("tx_isolation", "transaction_isolation"),
     ("tx_read_only", "transaction_read_only"),

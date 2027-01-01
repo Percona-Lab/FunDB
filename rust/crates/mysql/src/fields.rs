@@ -136,6 +136,15 @@ fn of_table<'a>(table: &'a Table, at: usize, alias: &'a str, name: &'a str, t: &
     f
 }
 
+/// The type of a computed text of up to so many bytes.
+fn text_type(length: u32) -> u8 {
+    match length {
+        0..=0xffff => typ::VAR_STRING,
+        0x1_0000..=0xff_ffff => typ::MEDIUM_BLOB,
+        _ => typ::LONG_BLOB,
+    }
+}
+
 /// A value that was computed.
 pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
     let mut f = Field {
@@ -178,11 +187,14 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             f.decimals = t.scale;
         }
         Kind::String | Kind::Enum | Kind::Set => {
-            f.typ = typ::VAR_STRING;
             f.length = t.length.max(1).saturating_mul(4);
+            f.typ = match t.width {
+                Some(ColumnType::Char) => typ::STRING,
+                _ => text_type(f.length),
+            };
             (f.collation, f.flags) = (collation_id(t.collation), 0);
         }
-        Kind::Bytes => (f.typ, f.length) = (typ::VAR_STRING, t.length.max(1)),
+        Kind::Bytes => (f.typ, f.length) = (text_type(t.length), t.length.max(1)),
         _ => {}
     }
     if t.not_null {

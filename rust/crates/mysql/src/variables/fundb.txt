@@ -53,7 +53,6 @@ mariadb	+	binlog_format	bh	enum	ROW	MIXED,STATEMENT,ROW
 all	!	auto_increment_increment
 all	!	auto_increment_offset
 all	!	div_precision_increment
-all	!	default_week_format
 all	!	insert_id
 all	!	rand_seed1
 all	!	rand_seed2
@@ -64,7 +63,6 @@ all	!	sql_safe_updates
 all	!	sql_quote_show_create
 all	!	explicit_defaults_for_timestamp
 all	!	windowing_use_high_precision
-all	!	block_encryption_mode
 all	!	lc_time_names
 all	!	lc_messages
 all	!	default_collation_for_utf8mb4

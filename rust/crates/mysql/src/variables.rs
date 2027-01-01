@@ -16,11 +16,13 @@ pub use table::{Form, Reach, Table, Variable};
 
 use crate::describe::text_of;
 use crate::error::{error, unsupported};
-use crate::front::{Front, Shared, lock};
+use crate::front::{Front, Settings, Shared, lock};
+use crate::functions::zone_named;
 use crate::listing;
 use crate::modes::{Modes, wrong_value};
 use crate::query::Source;
 use crate::scope::{Binder, Variables};
+use crate::stats::{Own, Stats};
 use crate::types::Type;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
@@ -211,6 +213,8 @@ pub struct Vars {
     pub modes: Arc<Modes>,
     /// The time zone of the session.
     pub zone: TimeZone,
+    /// What functions read of the variables.
+    functions: Arc<Settings>,
     /// What SET timestamp has given, in microseconds.
     clock: Option<i64>,
     pub lock_mode: LockMode,
@@ -232,10 +236,27 @@ pub struct Vars {
     pub last: (u64, u64),
     /// Warnings of the present statement that come before those of its plan.
     pub notes: Vec<Raised>,
+    /// Statements that take longer are slow.
+    pub slow_after: Duration,
+    /// How long a SELECT may take, and how long any statement, or 0.
+    pub select_time: Duration,
+    pub statement_time: Duration,
+    /// The statistics of the server, which a session without a server has not.
+    pub stats: Option<Arc<Stats>>,
+    /// What the session has counted.
+    pub own: Own,
+    /// The cipher and the version of TLS.
+    pub cipher: Option<(String, String)>,
 }
 
 /// The variables that have fields in `Vars`.
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 21] = [
+    "group_concat_max_len",
+    "default_week_format",
+    "block_encryption_mode",
+    "long_query_time",
+    "max_statement_time",
+    "max_execution_time",
     "sql_mode",
     "autocommit",
     "transaction_isolation",
@@ -253,6 +274,11 @@ const FIELDS: [&str; 15] = [
     "last_insert_id",
 ];
 
+/// A number of seconds.
+fn seconds(v: &Value) -> Duration {
+    Duration::from_secs_f64(v.as_float())
+}
+
 fn level_of(name: &str) -> Option<u8> {
     let at = LEVELS.iter().position(|l| l.eq_ignore_ascii_case(name))?;
     Some(at as u8)
@@ -262,35 +288,6 @@ fn level_of(name: &str) -> Option<u8> {
 pub fn clock() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |d| d.as_micros() as i64)
-}
-
-/// A time zone by its name or its distance from UTC.
-pub fn zone_named(name: &str) -> Option<TimeZone> {
-    if matches!(&name.to_ascii_uppercase()[..], "SYSTEM" | "UTC" | "ETC/UTC") {
-        return Some(TimeZone::UTC);
-    }
-    let Some(rest) = name.strip_prefix(['+', '-']) else {
-        return TimeZone::get(name).ok().filter(|z| z.iana_name().is_some());
-    };
-    let (h, m) = rest.split_once(':')?;
-    let digits = |s: &str, most| s.len() <= most && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(h, 2) || m.len() != 2 || !digits(m, 2) {
-        return None;
-    }
-    let minutes = h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok().filter(|m| *m < 60)?;
-    let minutes = if name.starts_with('-') {
-        -minutes
-    } else {
-        minutes
-    };
-    if !(-839..=840).contains(&minutes) {
-        return None;
-    }
-    let offset = jiff::tz::Offset::from_seconds(minutes * 60).ok()?;
-    Some(match minutes {
-        0 => TimeZone::UTC,
-        _ => TimeZone::fixed(offset),
-    })
 }
 
 /// A value for a variable that is right.
@@ -343,6 +340,7 @@ impl Vars {
             schema_collation: None,
             modes: Arc::new(Modes::default().of(compat)),
             zone: TimeZone::UTC,
+            functions: Arc::default(),
             clock: None,
             lock_mode: LockMode::Pessimistic,
             lock_wait: Duration::from_secs(50),
@@ -355,6 +353,12 @@ impl Vars {
             warned: 0,
             last: (0, 0),
             notes: vec![],
+            slow_after: Duration::from_secs(10),
+            select_time: Duration::ZERO,
+            statement_time: Duration::ZERO,
+            stats: None,
+            own: Own::default(),
+            cipher: None,
         };
         for name in FIELDS {
             if let Some(x) = v.table().find(name) {
@@ -374,6 +378,11 @@ impl Vars {
         self.table().find(name).ok_or_else(|| unknown(name))
     }
 
+    pub fn stats(&self) -> Result<&Arc<Stats>> {
+        let stats = self.stats.as_ref();
+        stats.ok_or(fundb_engine::Error::Plan("no statistics"))
+    }
+
     /// The time at which a statement that begins now begins.
     pub fn now(&self) -> i64 {
         self.clock.unwrap_or_else(clock)
@@ -383,6 +392,7 @@ impl Vars {
     pub fn front(&self, now: i64, changing: bool) -> Front {
         let mut front = Front::new(now, self.modes.clone(), changing, self.shared.clone());
         front.zone = self.zone.clone();
+        front.settings = self.functions.clone();
         front
     }
 
@@ -566,7 +576,7 @@ impl Vars {
                 text(&m.text)
             }
             "time_zone" if by_name => {
-                if zone_named(&words).is_none() {
+                if zone_named(words.as_bytes()).is_none() {
                     let text = format!("Unknown or incorrect time zone: '{words}'");
                     return Err(error(1298, text));
                 }
@@ -639,6 +649,7 @@ impl Vars {
         let v = value.get();
         let words = text_of(&v);
         let maria = self.modes.is_maria();
+        Arc::make_mut(&mut self.functions).change(x.base, &v);
         match x.base {
             "sql_mode" => {
                 self.modes = Arc::new(Modes::parse(&words, self.modes.compat)?);
@@ -681,10 +692,13 @@ impl Vars {
             }
             "innodb_lock_wait_timeout" => self.lock_wait = Duration::from_secs(v.n),
             "innodb_snapshot_isolation" => self.snapshot = v.n != 0,
+            "long_query_time" => self.slow_after = seconds(&v),
+            "max_statement_time" => self.statement_time = seconds(&v),
+            "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             "sql_select_limit" => self.select_limit = v.n,
             "max_error_count" => self.most_warnings = v.n as usize,
             "sql_notes" => self.with_notes = v.n != 0,
-            "time_zone" => self.zone = zone_named(&words).unwrap_or(TimeZone::UTC),
+            "time_zone" => self.zone = zone_named(words.as_bytes()).unwrap_or(TimeZone::UTC),
             "character_set_connection" => {
                 let c = charset::charset(&words, maria);
                 return self.set_collation(c.ok_or_else(|| charset::unknown_charset(&words))?);
@@ -897,7 +911,7 @@ mod tests {
     #[test]
     fn zones() {
         let known = ["SYSTEM", "+05:30", "-3:00", "Europe/Paris", "utc", "+14:00"];
-        assert!(known.iter().all(|z| zone_named(z).is_some()));
+        assert!(known.iter().all(|z| zone_named(z.as_bytes()).is_some()));
         let unknown = [
             "+14:01",
             "-14:00",
@@ -907,6 +921,6 @@ mod tests {
             "+05:60",
             "+ 5:00",
         ];
-        assert!(unknown.iter().all(|z| zone_named(z).is_none()));
+        assert!(unknown.iter().all(|z| zone_named(z.as_bytes()).is_none()));
     }
 }

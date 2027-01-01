@@ -3,6 +3,7 @@
 use fundb_mysql::answer::Answer;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{self, Server, Session};
+use fundb_mysql::stats::Counter;
 use fundb_store::{OwnedValue, Value};
 use fundb_wire::protocol::{capability, typ};
 use fundb_wire::{
@@ -133,8 +134,13 @@ impl Handler for Connection {
         let link = self.link.clone();
         let end = Arc::new(move || link.hang_up(None));
         self.server.refresh().await.map_err(told)?;
-        let session = Session::new(&self.server, self.id as u64, &user, &self.host(), end);
+        let (host, mut address) = (self.host(), self.host());
+        if let Some(a) = self.link.from() {
+            address += &format!(":{}", a.port());
+        }
+        let session = Session::at(&self.server, self.id as u64, &user, &host, address, end);
         let mut session = session.map_err(told)?;
+        session.vars.cipher = login.tls.map(|(v, c)| (c.into(), v.into()));
         if !login.database.is_empty() {
             let name = String::from_utf8_lossy(login.database);
             session.use_database(&name).await.map_err(told)?;
@@ -153,7 +159,9 @@ impl Handler for Connection {
     }
 
     async fn prepare(&mut self, text: &[u8]) -> Result<Prepared<session::Prepared>, Error> {
-        let mut statement = self.session()?.prepare(text).await.map_err(told)?;
+        let session = self.session()?;
+        session.vars.own.count(Counter::Com_stmt_prepare);
+        let mut statement = session.prepare(text).await.map_err(told)?;
         Ok(Prepared {
             params: statement.fields(),
             columns: statement.columns.take().unwrap_or_else(|| Columns::new([])),
@@ -183,6 +191,12 @@ impl Handler for Connection {
     async fn use_database(&mut self, name: &[u8], _: &mut Reply<'_>) -> Result<(), Error> {
         let name = String::from_utf8_lossy(name);
         self.session()?.use_database(&name).await.map_err(told)
+    }
+
+    fn rests(&mut self, received: u64, sent: u64) {
+        if let Some(s) = &mut self.session {
+            s.vars.own.traffic(received, sent);
+        }
     }
 
     async fn reset(&mut self) -> Result<(), Error> {

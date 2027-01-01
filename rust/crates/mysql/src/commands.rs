@@ -8,6 +8,7 @@ use crate::error::{error, unknown_schema, unsupported};
 use crate::front::lock;
 use crate::session::{Session, not_supported};
 use crate::statement::Shape;
+use crate::stats::tables;
 use crate::variables::{Change, Form, RESET, RESET_IF_EXISTS, Scope, clock};
 use crate::{convert, ddl};
 use fundb_engine::{Error, Result};
@@ -117,6 +118,9 @@ impl Session {
                 if !self.server.kill(id, x.query) {
                     return Err(error(1094, format!("Unknown thread id: {id}")));
                 }
+                if self.stop.is_stopped() {
+                    return Err(Error::Stopped); // it was this session
+                }
             }
             _ => o.affected = self.define(s).await?,
         }
@@ -197,6 +201,7 @@ impl Session {
         self.vars.schema_collation = def.map(|s| s.def.collation.0.name());
         self.schema = Some(name.into());
         lock(&self.vars.shared).schema = self.schema.clone();
+        self.slot.uses(self.schema.clone());
         Ok(())
     }
 
@@ -449,10 +454,9 @@ impl Session {
             return Err(not_supported(s));
         }
         self.may_write()?;
-        let known = self.server.db.cached_catalog();
-        known.map_or(Ok(()), |c| self.vars.may_change(&c))?;
-        self.commit().await?;
         let db = self.server.db.clone();
+        self.vars.may_change(&*db.catalog().await?)?;
+        self.commit().await?;
         match s {
             Stmt::CreateDatabase(x) => {
                 let name = x.name.o().as_str();
@@ -487,6 +491,7 @@ impl Session {
                     self.schema = None;
                     lock(&self.vars.shared).schema = None;
                     self.vars.schema_collation = None;
+                    self.slot.uses(None);
                 }
                 Ok(n as u64)
             }
@@ -494,6 +499,14 @@ impl Session {
             Stmt::DropTable(x) => self.drop_tables(x).await.map(|()| 0),
             Stmt::TruncateTable(x) => {
                 let (schema, name) = (self.schema_of(&x.table)?, x.table.name.o().as_str());
+                if tables::forget(
+                    &self.server.stats,
+                    db.cached_catalog().as_deref(),
+                    &schema,
+                    &name,
+                )? {
+                    return Ok(0);
+                }
                 let done = db.truncate_table((&schema, &name)).await;
                 done.map_err(|e| ddl::explain(e, &schema, &name))?;
                 Ok(0)

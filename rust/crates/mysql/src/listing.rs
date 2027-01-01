@@ -6,8 +6,9 @@ use crate::describe::{self, CHARSET, ENGINE, KeyPart, has_collation, key_parts, 
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
+use crate::stats::tables;
 use crate::types::Type;
-use crate::variables::{DEFAULT_COLLATION, Vars, tables};
+use crate::variables::{DEFAULT_COLLATION, Vars, tables as settings};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{ShowStmt, ShowStmtType};
@@ -23,6 +24,7 @@ pub(crate) enum Cell {
     Null,
     Text(String),
     Number(i64),
+    Float(f64),
     Value(OwnedValue),
 }
 
@@ -67,7 +69,8 @@ macro_rules! row {
 }
 pub(crate) use row;
 
-/// Rows with their columns. The names of columns with integers end in `#`, those of times in `@`.
+/// Rows with their columns. The names of columns with integers end in `#`, those of floating
+/// point numbers in `~`, those of times in `@`.
 pub struct Listing {
     names: Vec<String>,
     rows: Vec<Vec<Cell>>,
@@ -94,10 +97,11 @@ impl Listing {
             });
             let t = match n.chars().last() {
                 Some('#') => Type::of(Kind::Int),
+                Some('~') => Type::of(Kind::Float),
                 Some('@') => Type::of(Kind::Datetime),
                 _ => Type::of(Kind::String).length(longest.max().unwrap_or(0).max(64)),
             };
-            columns.push(SourceColumn::new(n.trim_end_matches(['#', '@']), t));
+            columns.push(SourceColumn::new(n.trim_end_matches(['#', '~', '@']), t));
         }
         let owned = |c: Cell| match c {
             Cell::Null => Value::NULL.to_owned(),
@@ -105,6 +109,7 @@ impl Listing {
                 .collated(Collation::IgnoreCase)
                 .to_owned(),
             Cell::Number(n) => Value::int(n).to_owned(),
+            Cell::Float(n) => Value::float(n).to_owned(),
             Cell::Value(v) => v,
         };
         let rows = self.rows.into_iter();
@@ -118,7 +123,7 @@ fn yes_no(b: bool) -> &'static str {
 }
 
 /// The tables of a database, or of all, in the order of their names.
-fn tables<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc<Table>> {
+pub(crate) fn tables_of<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc<Table>> {
     let wanted = |t: &&Arc<Table>| schema.is_none_or(|s| t.schema == s);
     let all = c.schemas.values().flat_map(|s| s.tables.values());
     let mut out: Vec<_> = all.filter(wanted).collect();
@@ -129,7 +134,7 @@ fn tables<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc<Table>> {
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 9] = [
+const TABLES: [(&str, Make); 14] = [
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
@@ -139,15 +144,26 @@ const TABLES: [(&str, Make); 9] = [
     ("ENGINES", engines),
     ("COLLATIONS", collations),
     ("CHARACTER_SETS", charsets),
+    ("PROCESSLIST", tables::process_rows),
+    ("GLOBAL_STATUS", tables::global_status),
+    ("SESSION_STATUS", tables::session_status),
+    ("FUNDB_STATEMENTS", tables::statements),
+    ("FUNDB_LOCK_WAITS", tables::lock_waits),
 ];
 
 /// The tables of `performance_schema`.
-const PERFORMANCE: [(&str, Make); 5] = [
-    ("global_variables", tables::global_variables),
-    ("session_variables", tables::session_variables),
-    ("variables_info", tables::info),
-    ("variables_metadata", tables::metadata),
-    ("persisted_variables", tables::persisted),
+const PERFORMANCE: [(&str, Make); 11] = [
+    ("global_variables", settings::global_variables),
+    ("session_variables", settings::session_variables),
+    ("variables_info", settings::info),
+    ("variables_metadata", settings::metadata),
+    ("persisted_variables", settings::persisted),
+    (tables::DIGESTS, tables::digests),
+    ("table_io_waits_summary_by_table", tables::table_uses),
+    ("table_io_waits_summary_by_index_usage", tables::index_uses),
+    ("processlist", tables::process_rows),
+    ("global_status", tables::global_status),
+    ("session_status", tables::session_status),
 ];
 
 /// A table that is not stored, if `schema` has such tables.
@@ -222,7 +238,7 @@ fn kind_of(t: &Table) -> &'static str {
 
 fn table_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
-    for t in tables(c, None) {
+    for t in tables_of(c, None) {
         let mut row = row!["def", &t.schema[..], &t.name[..], kind_of(t)];
         row.extend(status_of(t));
         rows.push(row);
@@ -283,7 +299,7 @@ const PRIVILEGES: &str = "select,insert,update,references";
 
 fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
-    for t in tables(c, None) {
+    for t in tables_of(c, None) {
         let mut position = 0;
         for (i, col) in t.def.columns.iter().enumerate().filter(|(_, c)| !c.hidden) {
             position += 1;
@@ -334,7 +350,7 @@ fn key_cells(k: &KeyPart) -> Vec<Cell> {
 
 fn statistics(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
-    for t in tables(c, None) {
+    for t in tables_of(c, None) {
         for k in key_parts(&t.def) {
             let schema = &t.schema[..];
             let not_unique = !k.unique as u32;
@@ -352,7 +368,7 @@ fn statistics(_: &Vars, c: &Catalog) -> Result<Listing> {
 
 fn constraints(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
-    for t in tables(c, None) {
+    for t in tables_of(c, None) {
         for k in key_parts(&t.def) {
             if k.unique && k.number == 1 {
                 let kind = match k.index {
@@ -380,7 +396,7 @@ fn constraints(_: &Vars, c: &Catalog) -> Result<Listing> {
 fn key_usage(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
     let none = || Option::<&str>::None;
-    for t in tables(c, None) {
+    for t in tables_of(c, None) {
         for k in key_parts(&t.def).iter().filter(|k| k.unique) {
             let schema = &t.schema[..];
             let mut row = row!["def", schema, k.index, "def", schema, &t.name[..]];
@@ -499,7 +515,12 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             let rows = all.into_iter().map(|(n, v)| row![n, v]).collect();
             Listing::new("Variable_name Value", rows)
         }
-        S::Status => Listing::new("Variable_name Value", vec![]),
+        S::Status => tables::status_rows(vars, x.global_scope)?
+            .rename(0, "Variable_name")
+            .rename(1, "Value"),
+        S::ProcessList => {
+            tables::processes(vars, "Id# User Host db Command Time# State Info", x.full)?
+        }
         S::Engines => Listing {
             names: "Engine Support Comment Transactions XA Savepoints"
                 .split(' ')
@@ -531,7 +552,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             if !own && !c.schemas.contains_key(schema) {
                 return Err(unknown_schema(schema));
             }
-            let list = tables(c, Some(schema));
+            let list = tables_of(c, Some(schema));
             if x.tp == S::TableStatus {
                 let mut rows = vec![];
                 for t in list {

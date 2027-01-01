@@ -511,8 +511,13 @@ impl Build {
         if t.kind == Kind::String && e.t.is_year() {
             return self.recollated(self.as_text(e), t.collation);
         }
-        let to = Expr::info(t.packed());
-        self.call(t, give, vec![e, to])
+        // A time is one of the day on which the statement runs.
+        let day = e.t.kind == Kind::Time && t.is_time();
+        let args = vec![e, Expr::info(t.packed())];
+        if day {
+            return self.session(t, give, args, 0);
+        }
+        self.call(t, give, args)
     }
 
     /// The value of the first arm whose condition holds.
