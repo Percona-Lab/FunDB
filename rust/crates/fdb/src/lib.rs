@@ -21,6 +21,7 @@ mod range;
 mod transaction;
 mod value;
 mod wait;
+pub mod waits;
 mod watch;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

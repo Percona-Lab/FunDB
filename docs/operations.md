@@ -551,7 +551,7 @@ At the limit:
 
 Apart from that, the changes of one transaction may take half of `-memory` at most, or what `-transaction-memory` says. One that needs more fails with error 1197.
 
-`fundb_memory_used_bytes` and `fundb_memory_limit_bytes` in the [metrics](#prometheus), the panel "Memory" of the [dashboard](#dashboard-for-grafana), and `SHOW GLOBAL STATUS LIKE 'Fundb_memory%'` show how close a server is, and how many statements have failed for it.
+`fundb_memory_bytes{part="statements"}` and `fundb_memory_limit_bytes` in the [metrics](#prometheus), the panel "Memory for statements" of the [dashboard](#dashboard-for-grafana), and `SHOW GLOBAL STATUS LIKE 'Fundb_memory%'` show how close a server is, and how many statements have failed for it.
 The limit is watched ten times a second, and a statement that is about to keep more waits for the result, so the process can be above it for a moment: in tests with a limit of 400 MB by up to a tenth as a rule, and more with single values of tens of MB. Leave some memory free, as the default does. [Tenants](#tenants) in one process share its limit.
 
 ## Large transactions
@@ -1191,22 +1191,44 @@ scrape_configs:
       - targets: ['10.0.0.5:9306']
 ```
 
-| Metrics | Meaning |
+| About statements and clients | What it tells | When to worry |
+|---|---|---|
+| `fundb_statement_seconds{kind}` | histogram of the time of statements, by select, insert, update, delete, commit, other | the 99th percentile rises |
+| `fundb_statement_time_seconds_total{kind,part}` | where this time went: `work` of this server; FoundationDB's `read` and `commit`; `version`, if a statement asks for the version of its transaction alone, otherwise that is part of `read`; `lock`, a row lock; `retry`, the pause before it begins again; `client`, which is slow to take the result; `turn`, others had the processor; `other`, such as `SLEEP()` | one part grows faster than the number of statements |
+| `fundb_wait_seconds{for}` | histogram of single waits for a `version`, a `read`, a `commit`, a `lock` | the 99th percentile of reads or commits is above 10 to 20 ms: FoundationDB or the network is slow |
+| `fundb_statements_total`, `fundb_commands_total{command}` | statements from clients; the same and those inside of others by command, as `Com_...` in `SHOW STATUS` | |
+| `fundb_slow_statements_total` | took longer than `long_query_time` | [the log](#slow-statements) has them |
+| `fundb_statement_errors_total{kind}` | failed statements | |
+| `fundb_failures_total{reason}` | why: `conflict` (1213), `lock_timeout` (1205), `time_limit`, `killed`, `memory`, `too_large` for FoundationDB (1197), `refused` by a limit, `other`: wrong statements, duplicate keys and the like | `memory`, `too_large` and `refused` are not 0; conflicts are more than 1% of the statements |
+| `fundb_retries_total{reason}` | what began again by itself: `conflict`, `deadlock`, `too_old` (5 seconds), `row_changed` while the statement waited for its lock, `definition_changed`, `other` | `too_old` is not 0: a statement needs an index or a smaller range |
+| `fundb_rows_examined_total`, `fundb_rows_sent_total`, `fundb_rows_affected_total`, by `kind` | rows read, sent and changed | many more rows examined than sent: an index is missing |
+| `fundb_read_requests_total`, `fundb_read_bytes_total`, `fundb_written_bytes_total`, by `kind` | work for FoundationDB; bytes written count with keys and indexes when a transaction commits | |
+| `fundb_transaction_bytes` | histogram of what transactions have written, up to 8 MiB | some are above 4 MiB: 10 MB is the limit |
+| `fundb_transaction_seconds` | histogram of how long those took that have written | some are above 2 seconds: 5 is the limit without [long transactions](#long-transactions) |
+| `fundb_sessions{state}` | connected clients: `idle`, `idle_in_transaction`, `running`, `waiting_for_lock`, `sending` a result to a slow client | many wait for locks, or are idle in a transaction |
+| `fundb_oldest_transaction_seconds`, `fundb_oldest_statement_seconds` | age of the oldest open transaction and running statement, 0 for none | minutes: a client has forgotten its transaction, whose locks stop others |
+| `fundb_connections_total` | attempts to connect | thousands per second: the application needs a pool |
+| `fundb_received_bytes_total`, `fundb_sent_bytes_total` | bytes from and to clients | |
+
+| About the server | What it tells | When to worry |
+|---|---|---|
+| `fundb_info{version}`, `process_start_time_seconds` | version and start | servers have different versions, or restart |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes` | processor and memory of the process | |
+| `fundb_workers`, `fundb_workers_busy_seconds_total` | threads that run statements, and how long they were busy | busy for more than 80% of the time: add servers |
+| `fundb_memory_bytes{part}` | who has the memory of the process: `statements`, `plans` (texts and plans that are kept), `transactions` (what they note about rows), `read_results` of FoundationDB, `fdb_client` (changes that are not committed), and `other`: connections, libraries and what was freed but is kept for reuse. Together it is `process_resident_memory_bytes` | |
+| `fundb_memory_limit_bytes` | what statements may use | the part `statements` is near it |
+| `fundb_plan_cache_total{result}` | `hit`, a plan was there; `miss`, it had to be made | many misses: texts differ in more than values |
+| `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast | 0 |
+| `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after | the output is not much smaller than the input: do not compress |
+
+| About parts of FunDB | Meaning |
 |---|---|
-| `fundb_statement_seconds` | histogram of the time that statements took, by `kind`: select, insert, update, delete, commit, other |
-| `fundb_statements_total`, `fundb_commands_total`, `fundb_statement_errors_total`, `fundb_slow_statements_total` | statements |
-| `fundb_conflicts_total`, `fundb_retries_total`, `fundb_lock_timeouts_total`, `fundb_lock_waits_total`, `fundb_lock_wait_seconds_total`, `fundb_lock_waiting` | how statements get in each other's way |
-| `fundb_rows_examined_total`, `fundb_rows_sent_total`, `fundb_rows_affected_total`, `fundb_read_requests_total`, `fundb_read_bytes_total` | what they read and changed |
-| `fundb_connections`, `fundb_connections_total`, `fundb_statements_running`, `fundb_received_bytes_total`, `fundb_sent_bytes_total` | clients |
-| `fundb_database_available`, `fundb_database_answer_seconds` | whether FoundationDB answers this server, and how fast |
-| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `fundb_memory_limit_bytes`, `fundb_memory_used_bytes`, `fundb_memory_other_bytes`, `fundb_memory_failures_total`, `fundb_gc_live_bytes`, `fundb_gc_cycles_total`, `go_goroutines` | the process, and its [memory](#memory) |
 | `fundb_tenant_...` | what each tenant and branch uses, saves and may use, on all servers together |
 | `fundb_account_...` | what each account that has logged in to this server used here, how long it waited for units, its connections and its [quota](#quotas-for-accounts), by `tenant`, `user` and `host`. Add up the servers |
 | `fundb_long_history_bytes`, `fundb_long_max_history_bytes`, `fundb_long_history_seconds`, `fundb_long_oldest_seconds` | [long transactions](#long-transactions), if they are on: size of the history, its limit, how far back it goes, age of the oldest transaction that needs it. By `tenant`, the same on all servers |
 | `fundb_large_commits_total`, `fundb_large_failed_total`, `fundb_large_bytes_total` | [large transactions](#large-transactions) of this server |
 | `fundb_large_moving`, `fundb_large_moving_bytes` | those whose changes are still being moved, by `tenant`, the same on all servers |
 | `fundb_prepared_transactions`, `fundb_prepared_bytes`, `fundb_prepared_oldest_seconds` | [XA transactions](#xa-transactions) that are prepared: how many, what they will write, age of the oldest. By `tenant`, the same on all servers |
-| `fundb_column_compressions_total`, `fundb_column_compression_input_bytes_total`, `fundb_column_compression_output_bytes_total`, `fundb_column_decompressions_total`, `fundb_column_decompression_output_bytes_total` | [compressed columns](#compressed-columns): how many values, and their size before and after |
 | `fundb_events_total`, `fundb_event_errors_total` | executions of [events](#events) on this server, and those that failed |
 | `fundb_snapshot_history_bytes`, `fundb_snapshot_max_history_bytes`, `fundb_snapshot_lost` | [snapshots](#snapshots-and-branches), by `tenant` and `snapshot`, the same on all servers |
 | `fundb_replica_...`, `fundb_binlog_...` | [replication](#metrics-of-replication) in both directions |
@@ -1216,6 +1238,7 @@ Metrics about instances have a label `tenant`, which is empty for the instance i
 ```
 sum(rate(fundb_statements_total[1m]))                                                          # statements per second
 histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[5m])))         # 99th percentile
+sum by (part) (rate(fundb_statement_time_seconds_total[5m]))                                   # where the time goes
 max by (tenant) (rate(fundb_tenant_request_units_total[5m]))                                   # request units per second
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0                           # tenants that need more units

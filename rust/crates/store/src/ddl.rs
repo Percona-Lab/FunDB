@@ -76,6 +76,11 @@ impl Ddl<'_> {
         Ok(self.t.tr.add_read_conflict_key(key)?)
     }
 
+    /// Begins again if somebody changes anything in a range meanwhile.
+    pub(crate) fn rely_on_all(&mut self, r: &KeyRange) -> Result<()> {
+        Ok(self.t.tr.add_read_conflict_range(&r.begin, &r.end)?)
+    }
+
     /// Removes everything in a range, which the history does not get to know.
     pub(crate) fn clear_range(&mut self, r: &KeyRange) {
         self.t.tr.clear_range(&r.begin, &r.end);

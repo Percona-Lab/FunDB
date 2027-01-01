@@ -5,7 +5,8 @@
 //! read only those that have changed since then. The list is cut off from time to time; where it
 //! begins is at (ks, "m", "y").
 
-use crate::catalog::{self, Long};
+use crate::accounts::Accounts;
+use crate::catalog::{self, AccountName, Long};
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
 use crate::key;
@@ -44,6 +45,7 @@ pub struct Catalog {
     pub long: Long,
     /// The global values of system variables that were set.
     pub settings: Arc<BTreeMap<Arc<str>, catalog::Setting>>,
+    pub accounts: Arc<Accounts>,
     /// The version of the last change.
     pub(crate) own: Stamp,
     /// The tables and indexes that exist, see `has`.
@@ -53,6 +55,29 @@ pub struct Catalog {
 impl Catalog {
     pub fn table(&self, schema: &str, name: &str) -> Option<&Arc<Table>> {
         self.schemas.get(schema)?.tables.get(name)
+    }
+
+    /// The part of it that somebody may know. `table` returns what there is to know of a table,
+    /// and nothing if that is not even its name.
+    pub fn visible(
+        &self,
+        schema: impl Fn(&str) -> bool,
+        table: impl Fn(&Arc<Table>) -> Option<Arc<Table>>,
+    ) -> Catalog {
+        let shown = self.schemas.iter().filter(|(name, _)| schema(name));
+        let schemas = shown.map(|(name, s)| {
+            let tables = s.tables.values().filter_map(&table);
+            let tables = tables.map(|t| (Arc::from(&t.name[..]), t)).collect();
+            let def = s.def.clone();
+            (name.clone(), Arc::new(Schema { def, tables }))
+        });
+        Catalog {
+            schemas: schemas.collect(),
+            packing: self.packing.clone(),
+            accounts: self.accounts.clone(),
+            own: self.own,
+            ..Catalog::default()
+        }
     }
 
     /// How many tables there are.
@@ -153,6 +178,14 @@ impl Catalog {
                     None => _ = all.remove(name),
                 }
             }
+            Some(&["m", "u", user, host]) => {
+                let name = AccountName {
+                    user: user.into(),
+                    host: host.into(),
+                };
+                let a = value.map(catalog::decode).transpose().map_err(bad)?;
+                Arc::make_mut(&mut self.accounts).set(name, a);
+            }
             Some(["o", "l"]) => self.long = Long::read(value).map_err(bad)?,
             _ => {}
         }
@@ -167,7 +200,7 @@ impl Catalog {
     ) -> Result<Catalog> {
         let own = view.get(&ks.version());
         let long = view.get(&ks.long());
-        let ranges = ["s", "t", "d", "o"].map(|kind| {
+        let ranges = ["s", "t", "d", "o", "u"].map(|kind| {
             let r = KeyRange::below(&ks.definitions(kind));
             view.get_range(&r.begin, &r.end, fdb::RangeOptions::all())
         });
@@ -221,6 +254,7 @@ impl Catalog {
             packing: self.packing.clone(),
             long: self.long.clone(),
             settings: self.settings.clone(),
+            accounts: self.accounts.clone(),
             own,
             stored: OnceLock::new(),
         };
