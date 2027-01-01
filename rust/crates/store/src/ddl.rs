@@ -55,12 +55,16 @@ impl Ddl<'_> {
 
     /// Stores a definition, or removes it.
     pub fn put(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
+        self.note(key);
+        self.t.set(key, value);
+        Ok(())
+    }
+
+    fn note(&mut self, key: &[u8]) {
         let suffix = &key[self.keyspace().prefix().len()..];
         if !self.changed.iter().any(|k| k == suffix) {
             self.changed.push(suffix.to_vec());
         }
-        self.t.set(key, value);
-        Ok(())
     }
 
     /// Begins again if somebody changes a definition meanwhile.
@@ -119,9 +123,12 @@ impl Ddl<'_> {
     }
 
     /// The table that has a name. The change relies on its definition. If somebody is at work on
-    /// the table, the change begins again when that has ended.
+    /// the table or has locked it, the change begins again when that has ended.
     pub fn table(&mut self, name: TableName) -> Result<Arc<Table>> {
         let t = self.any_table(name)?;
+        if t.def.is_kept_from(self.t.lock_owner()) {
+            return Err(Failure::Locked(t, true));
+        }
         if t.def.is_busy() {
             return Err(Failure::TableBusy);
         }
@@ -147,7 +154,27 @@ impl Ddl<'_> {
     /// Stores the definition of a table under its name.
     pub fn put_table(&mut self, (schema, name): TableName, def: &catalog::Table) -> Result<()> {
         let key = self.keyspace().table(schema, name);
+        let me = self.t.lock_owner();
+        let waited = |l: &catalog::TableLock| l.waits && l.owner() == me;
+        if def.locks.iter().any(waited) {
+            let mut def = def.clone();
+            def.locks.retain(|l| !waited(l));
+            return self.put(&key, Some(&catalog::encode(&def)?));
+        }
         self.put(&key, Some(&catalog::encode(def)?))
+    }
+
+    /// Does the same without a conflict with transactions that use the table.
+    pub(crate) fn put_table_quietly(
+        &mut self,
+        (schema, name): TableName,
+        def: &catalog::Table,
+    ) -> Result<()> {
+        let key = self.keyspace().table(schema, name);
+        self.note(&key);
+        self.t.tr.set_quietly(&key, &catalog::encode(def)?);
+        self.t.dirty = true;
+        Ok(())
     }
 
     /// Gives new parts of a table ids under which nothing is stored.
@@ -230,7 +257,7 @@ impl Ddl<'_> {
 macro_rules! change {
     ($db:expr, $d:ident, $body:expr) => {
         async {
-            let mut patience = $db.patience();
+            let mut line = $db.line();
             loop {
                 let done: $crate::failure::Result<_> = {
                     let _turn = $db.turn().await;
@@ -244,7 +271,10 @@ macro_rules! change {
                     })
                 };
                 match done {
-                    Err($crate::failure::Failure::TableBusy) => patience.wait().await?,
+                    Err(
+                        why @ ($crate::failure::Failure::TableBusy
+                        | $crate::failure::Failure::Locked(..)),
+                    ) => line.wait(&why).await?,
                     done => break done,
                 }
             }
@@ -254,8 +284,10 @@ macro_rules! change {
 }
 
 /// For whom definitions change.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Requester {
+    /// The same as in `Settings`. The locks of its tables are not in its own way.
+    pub session: u64,
     /// How long a change waits for a table, as `lock_wait_timeout` of MySQL tells.
     pub patience: Duration,
     /// Ends the wait, and also work that takes long.
@@ -396,6 +428,7 @@ impl Database {
                 def.indexes[i] = ix;
             }
             def.sort_indexes();
+            def.locks.clear();
             d.name_table(&mut def).await?;
             if first > 1 {
                 let key = d.keyspace().auto_increment(def.id);

@@ -598,6 +598,8 @@ stored! {
         triggers: Vec<Trigger>,
         /// The rows are being copied to a new table.
         rewrite: Option<Rewrite>,
+        /// Those of LOCK TABLES, see `tablelocks.rs`.
+        locks: Vec<TableLock>,
         partitioning: Option<Partitioning>,
         /// Nothing for tables that do not keep past rows.
         versioning: Option<Versioning>,
@@ -606,6 +608,17 @@ stored! {
         key_period: bool,
         /// How rows are stored, see `shape.rs`. New ones are as the last of them tells.
         layouts: Vec<Layout>,
+    }
+
+    /// A lock of a whole table.
+    TableLock {
+        server: u64,
+        session: u64,
+        /// Nobody else may read the table, and the session may write it.
+        write: bool,
+        /// It is no lock yet: the session waits for the others to change the definition, and
+        /// whoever has none has to wait until it has done that.
+        waits: bool,
     }
 
     View {
@@ -672,6 +685,8 @@ stored! {
         id: i64,
         /// Writers wait for the end of it.
         closing: bool,
+        /// How many microseconds writers rest after each commit, so that the change catches up.
+        brake: u64,
         parts: Vec<(i64, i64)>,
         from: Vec<(i64, i64)>,
     }

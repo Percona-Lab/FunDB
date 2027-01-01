@@ -399,6 +399,7 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
             let own = server.for_session(Requester {
                 patience: Duration::from_secs(30),
                 stop: stop.clone(),
+                ..Default::default()
             });
             let task = tokio::spawn(plan.clone().run(own));
             tokio::time::sleep(after).await;

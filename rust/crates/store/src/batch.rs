@@ -221,6 +221,9 @@ impl Batch {
         old: Option<&[Value]>,
         row: Option<&[Value]>,
     ) -> Result<()> {
+        if table.def.is_locked_for(t.lock_owner(), true) {
+            return Err(Failure::Locked(table.clone(), true));
+        }
         let p = &table.parts[part];
         let mut parts = 0;
         let write;

@@ -14,7 +14,7 @@ use crate::txn::Txn;
 use crate::value::Value;
 use crate::versions::Versions;
 use fundb_fdb as fdb;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Finds the part of a partitioned table for a row. Expressions decide that, which this crate
@@ -62,6 +62,10 @@ pub struct Database(
 type Shared = Arc<OnceLock<Arc<dyn SharedLocks>>>;
 
 pub(crate) struct Engine {
+    /// Of this server, which no other one has.
+    pub id: u64,
+    /// It gives signs of life for its locks of tables.
+    pub signs: AtomicBool,
     pub handles: Vec<fdb::Database>,
     next: AtomicU64,
     pub ks: Keyspace,
@@ -103,6 +107,8 @@ impl Database {
 
     fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks, shared: Shared) -> Database {
         let engine = Engine {
+            id: crate::locks::random(),
+            signs: AtomicBool::new(false),
             handles,
             next: AtomicU64::new(0),
             ks: Keyspace::new(&o.keyspace),

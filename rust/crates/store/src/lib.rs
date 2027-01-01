@@ -94,6 +94,7 @@ mod spans;
 pub mod spread;
 pub mod statistics;
 pub mod table;
+pub mod tablelocks;
 pub mod tuple;
 pub mod txn;
 pub mod value;

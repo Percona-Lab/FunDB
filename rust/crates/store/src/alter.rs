@@ -213,6 +213,7 @@ impl Planned {
         catalog::Rewrite {
             id: self.def.id,
             closing: false,
+            brake: 0,
             parts: of(&self.def, &self.old.def),
             from: of(&self.old.def, &self.def),
         }

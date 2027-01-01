@@ -184,7 +184,7 @@ pub struct Session {
     pub slot: Arc<Slot>,
     /// What is known so far of the statement that runs.
     facts: Facts,
-    id: u64,
+    pub(crate) id: u64,
 }
 
 /// What a statement has done, for statistics.
@@ -868,6 +868,7 @@ impl Session {
         fundb_store::Settings {
             lock_mode: self.vars.lock_mode,
             lock_wait: Duration::from_secs(self.vars.number("innodb_lock_wait_timeout")),
+            table_wait: Duration::from_secs(self.vars.number("lock_wait_timeout")),
             stop: self.stop.clone(),
             session: self.id,
             ..Default::default()

@@ -178,7 +178,7 @@ async fn clean(db: &Database) {
         .flat_map(|s| s.tables.values())
         .flat_map(|t| t.parts.iter().map(|p| p.id).chain([t.def.id]))
         .collect();
-    for (k, _) in t.stored(&KeyRange::below(&ks)).await.unwrap() {
+    for (k, _) in t.stored(&KeyRange::below(&ks), 0).await.unwrap() {
         let k = &k[ks.len()..];
         assert!(!k.starts_with(b"\x02w\0"), "{}", k.escape_ascii());
         if let Some(p) = place_of(k).filter(|p| p.table.abs() > 0) {
@@ -380,12 +380,111 @@ async fn rewrites_while_others_write() {
     }
 }
 
+/// However much is written on a machine that is busy, a change catches up. Writers get slower for
+/// that, but go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_catch_up_under_load() {
+    const ROWS: usize = 4000;
+    let db = database("load");
+    fill(&db, ROWS, "").await;
+    db.set_slowdown(20);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let burners: Vec<_> = (0..cores)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || while !stop.load(Relaxed) {})
+        })
+        .collect();
+    let writers: Vec<_> = (0..48)
+        .map(|me| {
+            let (db, stop) = (db.clone(), stop.clone());
+            tokio::spawn(async move {
+                let (mut s, mut r) = (Session::new(&db), Random::new(me + 1));
+                let mut n = 0;
+                while !stop.load(Relaxed) {
+                    let id = r.below(ROWS / 4) * 4;
+                    let sql = format!("UPDATE t SET v=v+1 WHERE id BETWEEN {id} AND {}", id + 3);
+                    s.ok(&sql).await;
+                    n += 4;
+                }
+                n
+            })
+        })
+        .collect();
+    let brake = {
+        let (db, stop) = (db.clone(), stop.clone());
+        tokio::spawn(async move {
+            let mut most = 0;
+            while !stop.load(Relaxed) {
+                let t = db.catalog().await.unwrap().table("s", "t").unwrap().clone();
+                most = most.max(t.def.rewrite.as_ref().map_or(0, |r| r.brake));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            most
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let begin = std::time::Instant::now();
+    let changes = async {
+        let plan = |_: &Catalog, old: &Arc<Table>| Ok(changed(&old.def, false, Arc::new(Same)));
+        db.change_table(T, plan).await.unwrap();
+        println!("rewritten after {:?}", begin.elapsed());
+        let v = |_: &catalog::Table| Ok(index("again", &[1], false));
+        db.create_index(T, v).await.unwrap();
+        println!("index after {:?}", begin.elapsed());
+    };
+    let done = tokio::time::timeout(Duration::from_secs(90), changes).await;
+    stop.store(true, Relaxed);
+    let mut written = 0;
+    for w in writers {
+        written += w.await.unwrap();
+    }
+    for b in burners {
+        b.join().unwrap();
+    }
+    println!("{written} rows written, brake {} us", brake.await.unwrap());
+    done.expect("the changes did not end in time");
+    // Each write counted once.
+    let first: usize = (0..ROWS).map(|i| i % 10).sum();
+    let rows = show_rows(&Session::new(&db).rows("SELECT v FROM t").await);
+    let sum: usize = rows.split("; ").map(|v| v.parse::<usize>().unwrap()).sum();
+    assert_eq!(sum, first + written);
+    check(&db, "t").await;
+    clean(&db).await;
+}
+
+/// Rows that take little room, but whose entries of an index take much. The random test found this
+/// with SEED=1: a step of the change had more than one transaction can take, each time again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_rows_with_large_entries() {
+    let db = database("large");
+    let columns = "(id INT PRIMARY KEY, v INT, u INT NOT NULL, w VARCHAR(8000), KEY (w))";
+    create(&db, "t", columns).await.unwrap();
+    db.set_slowdown(-1);
+    let mut s = Session::new(&db);
+    let w = "long".repeat(1900);
+    for from in (0..3000).step_by(100) {
+        let row = |i: usize| format!("({i}, 0, {i}, '{w}')");
+        let rows: Vec<String> = (from..from + 100).map(row).collect();
+        s.ok(&format!("INSERT INTO t VALUES {}", rows.join(",")))
+            .await;
+    }
+    let plan = |_: &Catalog, old: &Arc<Table>| Ok(changed(&old.def, true, Arc::new(Same)));
+    let change = db.change_table(T, plan);
+    let done = tokio::time::timeout(Duration::from_secs(60), change).await;
+    done.expect("it does not end").unwrap();
+    check(&db, "t").await;
+    clean(&db).await;
+}
+
 /// The instance for a session that can be stopped.
 fn stoppable(db: &Database) -> (Database, Stop) {
     let stop = Stop::default();
     let r = Requester {
         patience: Duration::from_secs(1),
         stop: stop.clone(),
+        ..Default::default()
     };
     (db.for_session(r), stop)
 }
@@ -441,6 +540,7 @@ async fn changes_end_early() {
             let r = other.beside(None).for_session(Requester {
                 patience: Duration::from_millis(50),
                 stop: Stop::default(),
+                ..Default::default()
             });
             let v = |_: &catalog::Table| Ok(index("v", &[1], false));
             let waited = r.create_index(T, v).await;

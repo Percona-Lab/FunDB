@@ -60,6 +60,9 @@ pub enum Failure {
     TableBusy,
     /// The rows of a table were converted, and writers have to wait for its new definition.
     Closing(Arc<Table>),
+    /// Another session has locked the table with LOCK TABLES. It tells whether the statement has
+    /// written it.
+    Locked(Arc<Table>, bool),
     /// What a front end has against a change of definitions.
     Other(Arc<dyn std::error::Error + Send + Sync>),
 }
@@ -101,6 +104,7 @@ impl Failure {
                     | Failure::LockTimeout
                     | Failure::Interrupted
                     | Failure::Closing(_)
+                    | Failure::Locked(..)
             )
     }
 
@@ -150,6 +154,7 @@ impl fmt::Display for Failure {
             Failure::Definition(e) => return write!(f, "bad definition: {e}"),
             Failure::Other(e) => return e.fmt(f),
             Failure::Closing(t) => return write!(f, "the definition of {} changes", t.name),
+            Failure::Locked(t, _) => return write!(f, "{} is locked", t.name),
             Failure::TableBusy => "somebody is at work on the table",
             Failure::Stale => "a row has changed after the read version",
             Failure::LockTimeout => "lock wait timeout",

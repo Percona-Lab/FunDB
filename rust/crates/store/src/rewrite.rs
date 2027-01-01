@@ -5,7 +5,9 @@
 //!  1. The definition gets a `catalog::Rewrite`. From then on whoever writes a row also marks its
 //!     key. Those who have not seen this definition cannot commit.
 //!  2. The rows are copied in small transactions.
-//!  3. Marked rows are copied again until few are left.
+//!  3. Marked rows are copied again until few are left. Each pass has to leave fewer than the
+//!     one before. If it does not, writers rest after each commit, and longer after each such
+//!     pass, so it catches up however much is written.
 //!  4. With `closing` set, writers wait. The last marked rows are copied and the new definition
 //!     replaces the old one, which takes some ten milliseconds.
 //!
@@ -49,10 +51,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-/// Writers have to wait for the last marked rows, so there should be few. If they do not get
-/// fewer, it goes on nevertheless after so many passes.
+/// Writers have to wait for the last marked rows, so there should be few.
 const FEW: usize = 500;
-const PASSES: usize = 20;
+
+/// How long writers rest at first and at most if it does not catch up, in microseconds.
+const BRAKE: u64 = 500;
+const LONGEST_BRAKE: u64 = 1_000_000;
+
+/// So many passes are enough with the longest rest, whatever the writers do.
+const PASSES: usize = 40;
 
 /// Bytes of marks that a worker takes at least.
 const MARKS: i64 = 50_000;
@@ -542,10 +549,17 @@ impl Rewriter {
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         self.all(self.converter.everything(&self.rewrite), PIECE)
             .await?;
+        let (mut before, mut brake) = (usize::MAX, 0);
         for _ in 0..PASSES {
-            if self.catch_up().await? <= FEW {
+            let met = self.catch_up().await?;
+            if met <= FEW {
                 break;
             }
+            if met > before / 2 {
+                brake = (2 * brake).clamp(BRAKE, LONGEST_BRAKE);
+                self.slow_writers(brake).await?;
+            }
+            before = met;
         }
         persist_change!(self.job, d, {
             let old = self.job.own(d)?;
@@ -558,6 +572,19 @@ impl Rewriter {
         })?;
         while self.catch_up().await? > 0 {}
         Ok(())
+    }
+
+    /// Has whoever writes the table rest after each commit. Transactions do not conflict with that.
+    async fn slow_writers(&self, brake: u64) -> Result<()> {
+        persist_change!(self.job, d, {
+            let old = self.job.own(d)?;
+            let mut def = (*old.def).clone();
+            match &mut def.rewrite {
+                Some(r) if r.id == self.rewrite.id => r.brake = brake,
+                _ => return Err(Failure::TableChanged),
+            }
+            d.put_table_quietly((&self.job.schema, &self.job.name), &def)
+        })
     }
 
     /// Puts the new table in the place of the old one. `finish` makes the rest of the change.

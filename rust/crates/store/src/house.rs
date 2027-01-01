@@ -2,7 +2,8 @@
 //!
 //! Servers that change a table give a sign of life with every step. If there is none for a while,
 //! another server completes the indexes that were being built, and undoes what it cannot
-//! complete: it does not know how to convert rows.
+//! complete: it does not know how to convert rows. In the same way it unlocks the tables that
+//! sessions of a server had locked.
 
 use crate::build::{self, Build};
 use crate::catalog::IndexState;
@@ -11,7 +12,8 @@ use crate::failure::{Failure, Result};
 use crate::pieces::{Job, SIGN, sign};
 use crate::rewrite;
 use crate::table::Table;
-use std::collections::HashMap;
+use crate::tablelocks;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,8 +29,15 @@ pub struct Housekeeper {
     seen: HashMap<Vec<u8>, (Vec<u8>, Instant)>,
 }
 
-/// Work on a table: the key of its sign, what this is, and the table.
-type Work = (Vec<u8>, Vec<u8>, Arc<Table>);
+/// What needs a server that is there: the key of its sign, what this is, and what it does.
+type Work = (Vec<u8>, Vec<u8>, What);
+
+enum What {
+    /// It changes a table.
+    Change(Arc<Table>),
+    /// Its sessions have locked tables.
+    Locks(u64),
+}
 
 impl Housekeeper {
     pub fn new(db: &Database) -> Housekeeper {
@@ -48,42 +57,65 @@ impl Housekeeper {
     /// Looks once, and does what it finds. This is to be called every few seconds.
     pub async fn look(&mut self) -> Result<()> {
         let all: Result<Vec<Work>> = crate::update!(self.db, t, {
-            let mut list = vec![];
+            let mut list: Vec<Work> = vec![];
+            let mut servers = BTreeSet::new();
             let c = t.catalog().await?;
             for table in c.schemas.values().flat_map(|s| s.tables.values()) {
                 let def = &table.def;
+                servers.extend(def.locks.iter().map(|l| l.server));
                 let key = match &def.rewrite {
                     Some(r) => rewrite::sign_key(self.db.keyspace(), r.id),
                     None if def.is_busy() => build::sign_key(self.db.keyspace(), def.id),
                     None => continue,
                 };
-                let sign = t.tr.snapshot().get(&key).await?;
-                let sign = sign.map_or(vec![], |s| s.to_vec());
-                list.push((key, sign, table.clone()));
+                list.push((key, vec![], What::Change(table.clone())));
+            }
+            for server in servers {
+                let key = tablelocks::sign_key(self.db.keyspace(), server);
+                list.push((key, vec![], What::Locks(server)));
+            }
+            for (key, sign, _) in &mut list {
+                let now = t.tr.snapshot().get(key).await?;
+                *sign = now.map_or(vec![], |s| s.to_vec());
             }
             Ok(list)
         });
         // If FoundationDB cannot be reached, nobody could give a sign either.
         let before = std::mem::take(&mut self.seen);
         let mut silent = vec![];
-        for (key, sign, table) in all? {
+        for (key, sign, what) in all? {
             let since = match before.get(&key) {
                 Some((last, since)) if *last == sign => *since,
                 _ => Instant::now(),
             };
             self.seen.insert(key.clone(), (sign.clone(), since));
             if since.elapsed() >= self.silence {
-                silent.push((key, sign, table));
+                silent.push((key, sign, what));
             }
         }
-        for work in silent {
-            self.seen.remove(&work.0);
-            self.take_over(work).await?;
+        for (key, sign, what) in silent {
+            self.seen.remove(&key);
+            match what {
+                What::Change(table) => self.take_over(key, sign, table).await?,
+                What::Locks(server) => self.unlock(key, sign, server).await?,
+            }
         }
         Ok(())
     }
 
-    async fn take_over(&self, (key, last, table): Work) -> Result<()> {
+    async fn unlock(&self, key: Vec<u8>, last: Vec<u8>, server: u64) -> Result<()> {
+        crate::change!(self.db, d, {
+            d.rely_on(&key)?;
+            let now = d.txn().tr.get(&key).await?;
+            if now.as_deref().unwrap_or_default() == last {
+                d.unlock_tables(|l| l.server == server)?;
+                d.txn().set(&key, None);
+            }
+            Ok(())
+        })
+    }
+
+    async fn take_over(&self, key: Vec<u8>, last: Vec<u8>, table: Arc<Table>) -> Result<()> {
         let more = last.get(SIGN..).unwrap_or_default();
         let (alone, from) = more
             .split_first()

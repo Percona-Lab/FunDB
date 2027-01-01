@@ -77,20 +77,6 @@ impl Catalog {
         self.stored.get_or_init(list).contains(&(table, index))
     }
 
-    /// Whether there is an index that is not complete.
-    pub(crate) fn is_built(&self, table: i64, index: i64) -> bool {
-        let of_part = |t: &Arc<Table>| {
-            let part = t.part_with(table);
-            part.is_some_and(|p| t.parts[p].indexes.iter().any(|ix| ix.id == index))
-        };
-        !self.has(table, index)
-            && self
-                .schemas
-                .values()
-                .flat_map(|s| s.tables.values())
-                .any(of_part)
-    }
-
     /// Takes a definition over, or its absence. `suffix` is its key without the prefix of the
     /// keyspace. Keys of other kinds are ignored.
     fn apply(

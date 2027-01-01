@@ -527,6 +527,7 @@ impl Session {
         };
         let (mut own, vars) = (None, &self.vars);
         let session = Requester {
+            session: self.id,
             patience: Duration::from_secs(self.vars.number("lock_wait_timeout")),
             stop: self.stop.clone(),
         };

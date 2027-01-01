@@ -26,6 +26,8 @@ pub struct Settings {
     pub lock_mode: LockMode,
     /// How long it waits for a lock.
     pub lock_wait: Duration,
+    /// How long it waits for a table, as `lock_wait_timeout` of MySQL tells.
+    pub table_wait: Duration,
     /// Ends waits for locks.
     pub stop: Stop,
     /// Whose transaction it is, for `Locks::waits`.
@@ -45,6 +47,7 @@ impl Default for Settings {
         Settings {
             lock_mode: LockMode::Local,
             lock_wait: Duration::from_secs(50),
+            table_wait: Duration::from_secs(365 * 86_400),
             stop: Stop::default(),
             session: 0,
             pinned: false,
@@ -218,7 +221,10 @@ impl Txn {
             lent: false,
             metadata: Metadata::Unasked,
             catalog: None,
-            settings: Settings::default(),
+            settings: Settings {
+                session: db.1.as_ref().map_or(0, |r| r.session),
+                ..Settings::default()
+            },
             work: Work::default(),
             holder: Holder::new(new_holder()),
             shares: false,
@@ -387,9 +393,10 @@ impl Txn {
         let e = &self.db.0;
         let c = e.catalogs.get(&e.ks, &self.tr, metadata).await?;
         // After `refresh` it may be newer than what was used so far.
+        let me = self.lock_owner();
         for t in &self.used {
             let now = c.table(&t.schema, &t.name);
-            if !now.is_some_and(|now| Arc::ptr_eq(now, t) || now.def == t.def) {
+            if !now.is_some_and(|now| Arc::ptr_eq(now, t) || now.def.is_as_before(&t.def, me)) {
                 return Err(conflict());
             }
         }
@@ -485,7 +492,7 @@ impl Txn {
     /// Makes the changes permanent, if there are any. After a failure the transaction can only be
     /// tried again or given up.
     pub async fn commit(&mut self) -> Result<()> {
-        let mut version = 0;
+        let (mut version, mut rest) = (0, 0);
         if self.dirty {
             if self.aged() {
                 self.refresh().await?;
@@ -496,6 +503,7 @@ impl Txn {
             }
             // Whoever changes the definition of a table that was used wins.
             for t in &self.used {
+                rest = rest.max(t.def.rewrite.as_ref().map_or(0, |r| r.brake));
                 let key = self.db.0.ks.table(&t.schema, &t.name);
                 self.tr.add_read_conflict_key(&key)?;
             }
@@ -514,6 +522,9 @@ impl Txn {
         self.unlock(version);
         self.close();
         self.forget();
+        if rest > 0 {
+            tokio::time::sleep(Duration::from_micros(rest)).await;
+        }
         Ok(())
     }
 

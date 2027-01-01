@@ -134,9 +134,8 @@ async fn check(db: &Database, t: &fdb::Transaction, version: i64) -> Result<fdb:
         };
         if p.table == 0 || c.has(p.table, p.index) {
             Ok(())
-        } else if c.is_built(p.table, p.index) {
-            Err(fdb::Error::Code(fdb::Error::NOT_COMMITTED))
         } else {
+            // This includes indexes that are being built, whose history is not complete.
             Err(Failure::DefinitionChanged.passed_on())
         }
     }))

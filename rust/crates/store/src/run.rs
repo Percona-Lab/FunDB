@@ -16,6 +16,7 @@
 //! ```
 
 use crate::batch::Batch;
+use crate::catalog;
 use crate::database::TRIES;
 use crate::ddl::Patience;
 use crate::failure::{Failure, Result};
@@ -174,13 +175,20 @@ impl Txn {
         Ok(v)
     }
 
-    /// Waits for the new definition of a table whose rows were converted.
-    async fn await_definition(&self, old: &Table) -> Result<()> {
-        let mut patience = Patience::new(Some(self.settings.lock_wait), self.settings.stop.clone());
+    /// Waits until a table can be used after the failure of a statement, if that is because its
+    /// rows were converted or somebody has locked it.
+    async fn await_table(&self, old: &Table, why: &Failure) -> Result<()> {
+        let most = Some(self.settings.table_wait);
+        let mut patience = Patience::new(most, self.settings.stop.clone());
+        let me = self.lock_owner();
+        let is_free = |t: &catalog::Table| match why {
+            Failure::Locked(_, write) => !t.is_locked_for(me, *write),
+            _ => t.rewrite.as_ref().is_none_or(|r| !r.closing),
+        };
         loop {
             let c = self.db.catalog().await?;
             let now = c.table(&old.schema, &old.name);
-            if now.is_none_or(|t| t.def.rewrite.as_ref().is_none_or(|r| !r.closing)) {
+            if now.is_none_or(|t| is_free(&t.def)) {
                 return Ok(());
             }
             patience.wait().await?;
@@ -202,10 +210,14 @@ impl Txn {
                 done = Err(e);
             }
         }
-        if let Err(Failure::Closing(t)) = &done {
-            let t = t.clone();
+        if done.is_ok()
+            && let Err(e) = self.check_table_locks()
+        {
+            done = Err(e);
+        }
+        if let Err(why @ (Failure::Closing(t) | Failure::Locked(t, _))) = &done {
             self.rollback_to(r.mark).await?;
-            self.await_definition(&t).await?;
+            self.await_table(t, why).await?;
             self.refresh().await?;
             (r.new, r.catalog) = (true, self.catalog().await?);
             return Ok(None);

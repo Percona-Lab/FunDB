@@ -41,7 +41,7 @@ const REST: Duration = Duration::from_secs(2);
 /// Fewer small transactions or steps than that tell nothing.
 const FEW: u64 = 10;
 const FEW_STEPS: u64 = 4;
-/// How many of the last pauses count. The fastest one does.
+/// How many of the last pauses count.
 const PAUSES: usize = 3;
 
 /// What the workers go by.
@@ -289,7 +289,10 @@ async fn steer(db: &Database, tell: &watch::Sender<Tempo>, gauge: &Gauge, most: 
         }
         known = known.saturating_sub(1);
         let phase = gauge.watch(PHASE, FEW_STEPS).await;
-        let usual = without.iter().copied().reduce(f64::min);
+        // The middle one: the fastest was perhaps a lucky moment, which the work would pay for.
+        let mut sorted: Vec<f64> = without.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        let usual = sorted.get(sorted.len() / 2).copied();
         let strain = match (phase.took, usual) {
             _ if allowed.is_infinite() => 0.0,
             _ if limited => 2.0,
