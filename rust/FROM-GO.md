@@ -44,6 +44,19 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 | Parse a decimal | 321 ns | 32 ns |
 | Network part, CPU per command, 256 connections | 20–23 µs | 14 µs |
 
+**Transactions.** One process that runs them, without SQL and network between, with 16 sessions. CPU includes FoundationDB's client library and the kernel, which are the same for
+both:
+
+| | CPU, Go | CPU, Rust | Memory allocated, Go | Memory allocated, Rust |
+|---|---|---|---|---|
+| Point read | 64 µs | 56 µs | 2.4 KB | 0.2 KB |
+| 100 rows of a range | 154 µs | 86 µs | 42.8 KB | 0.6 KB |
+| Update of a row with an index | 149 µs | 114 µs | 5.3 KB | 1.2 KB |
+| Insert | 130 µs | 113 µs | 4.5 KB | 1.4 KB |
+| sysbench read-write | 1,085 µs | 832 µs | 191 KB | 4.6 KB |
+
+The gain for a point read is only 12%, as most of its time is spent outside our code. It grows with the number of rows.
+
 ### Equal
 
 | Part | |
@@ -79,6 +92,15 @@ slowly. Rust frees memory at once, and the program decides who pays for it.
 | Allocations to read a table definition | 39–145, 4.3–10.5 KB | 48–112, 4.8–14.9 KB |
 | 10,000 open transactions | 344–349 MB | 340–341 MB |
 
+Resident memory of the process that runs transactions:
+
+| | Go | Rust |
+|---|---|---|
+| At the start | 45 MB | 40 MB |
+| After the first of 8 rounds / after the last | 103 / 108 MB | 80 / 81 MB |
+| Peak with 1,000 sessions of sysbench | 296 MB | 213 MB |
+| Peak with 3,000 sessions of point reads | 172 MB | 129 MB |
+
 * **Where Rust does not help:** memory of FoundationDB's library, which is nearly all that open transactions need, and definitions of tables, where it is larger.
 * **Why fewer allocations matter twice in Go:** each costs time at once, and again when the garbage collector looks at it.
 * **Leaks are possible in both.** Each part runs many rounds of the same work, and its memory must stay the same: 40 rounds for the client layer, 6 rounds over all
@@ -103,6 +125,7 @@ Writing code again means reading each line of it. This alone found mistakes that
 * `LIKE` with very many `%` took exponential time.
 * A `SET` with 64 members in an index lost its last member.
 * `2026-02-30 23:59:59.9999995` was accepted as a date.
+* After the last number of a `BIGINT UNSIGNED AUTO_INCREMENT`, new rows got the numbers 0, 1, 2 … instead of an error.
 * Large `TIME` parameters overflowed, and JSON parameters were refused.
 
 ## Observations
@@ -112,6 +135,8 @@ Writing code again means reading each line of it. This alone found mistakes that
   it takes constant attention. In Rust, borrowing from the answer of the database is the natural way, and the compiler checks it.
 * **Changing the format at the same time** was allowed, as FunDB is experimental. It makes the comparison of the languages less clean and the result better: rows of 14 columns are 19% smaller, entries of an index
   on names 47%.
+* **Async functions have rough edges.** The compiler could not prove that functions that take async closures may move between threads, so blocks that run again after a conflict are
+  macros.
 * **Generated code stays generated.** The grammar has 19,000 lines. A program translates its actions and the syntax tree from the Go source, so they have no typing mistakes and can be made again.
 
 ## Effort
@@ -123,6 +148,7 @@ Agents work on several parts at once. This is the time from the order to the rep
 | Parser | 81,600, most of them generated | 2 h 7 min |
 | Values, rows, keys, collations | 8,400 | 1 h 30 min |
 | Network protocol | 4,900 | 51 min |
+| Transactions, locks, definitions | 6,200 | 1 h 24 min |
 
 ## To be added
 
