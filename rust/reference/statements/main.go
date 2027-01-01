@@ -95,6 +95,10 @@ func main() {
 		q := k.make(g)
 		answers := make([]answer, len(all))
 		for i, s := range all {
+			if k.name == "define" {
+				answers[i] = s.runDefinition(q)
+				continue
+			}
 			if !k.changes {
 				answers[i] = s.run(q)
 				continue
@@ -298,6 +302,13 @@ func difference(got, right answer) string {
 	}
 	if got.code != 0 {
 		return ""
+	}
+	if g, r := strings.Split(got.done, "\n"), strings.Split(right.done, "\n"); len(g) > 1 && len(g) == len(r) {
+		for i, l := range g {
+			if l != r[i] {
+				return fmt.Sprintf("line %q, right is %q", l, r[i])
+			}
+		}
 	}
 	if got.done != right.done {
 		return fmt.Sprintf("done %q, right is %q", got.done, right.done)

@@ -113,7 +113,7 @@ impl State<'_> {
                 let base = n.right.base as usize;
                 let found = held.batches.iter();
                 let found = found.flat_map(|(a, b)| (0..b.len()).map(move |i| (a, b, i)));
-                let rows = values.chunks_mut(width).zip(&pairs);
+                let rows = values.chunks_mut(width.max(1)).zip(&pairs);
                 let rows = rows.filter(|(_, p)| p.right != NOBODY);
                 for ((row, _), (access, batch, i)) in rows.zip(found) {
                     let to = &mut row[base..base + access.columns()];
