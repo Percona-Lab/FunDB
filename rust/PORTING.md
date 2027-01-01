@@ -27,12 +27,10 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 | Ids of tables and partitions | A server takes ten at a time in a transaction of their own | `CREATE TABLE` of different tables do not conflict on the counter. Ids have gaps, and a smaller id does not tell that a table is older |
 | Generated columns | `VIRTUAL` ones are stored like `STORED` ones | As in Go. A row is read without computing anything; adding one writes the rows anew |
 | Definitions of tables | New fields: `collated` of a column (the statement named the collation), `btree` of an index, and `options`, `key_comment`, `key_btree`, `key_desc` of a table | `SHOW CREATE TABLE` gives what MySQL shows. They change nothing else |
+| What accounts and tenants have used, `(ks, "k", ...)` and `(ks, "z", ...)` | One value has all numbers of an hour, or of all time; request units are computed from them. The time of a server's last report is a read version of FoundationDB | One key for each number before. Clocks of machines do not matter. What 27.1.1 has counted is not read |
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
-* **What accounts and tenants have used** (`"k"` and `"z"`): one value has all numbers of an hour, or of all time, instead of a key for each number, and request
-  units are computed from the others. The time of a server's last report is the read version of FoundationDB and not the clock of its machine. See
-  `store/src/usage.rs`. What 27.1.1 has counted is not read.
 
 ## Steps
 
