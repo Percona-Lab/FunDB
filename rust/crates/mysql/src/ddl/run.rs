@@ -46,6 +46,8 @@ impl Session {
             return Err(not_supported(s));
         }
         self.may_write()?;
+        self.learn_rights().await?;
+        self.may_define(s)?;
         let db = self.server.db.clone();
         self.vars.may_change(&*db.catalog().await?)?;
         self.commit().await?;

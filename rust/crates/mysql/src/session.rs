@@ -5,6 +5,7 @@
 //! statement has worked with old definitions or has met a conflict. What is not a query or a
 //! change of rows is in `commands`.
 
+use crate::accounts::rights::Access;
 use crate::answer::{Answer, Kept, Outcome, Sink};
 use crate::convert::NOTE;
 use crate::error::{error, sent, unsupported};
@@ -22,7 +23,7 @@ use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
 };
-use fundb_wire::{Columns, protocol::status};
+use fundb_wire::{Columns, Plugin, protocol::status};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -41,6 +42,8 @@ pub struct Server {
     pub account: Arc<Account>,
     /// The most that one session may use, 0 for no limit.
     pub session_memory: i64,
+    /// How new accounts log in, if the server was told.
+    plugin: Option<Plugin>,
     /// What statements took, and who is connected.
     pub stats: Arc<Stats>,
     tools: Mutex<Vec<Tools>>,
@@ -94,6 +97,8 @@ pub struct Limits {
     /// Bytes for syntax trees, and for plans.
     pub trees: usize,
     pub plans: usize,
+    /// How new accounts log in. None: as in MySQL or MariaDB, whatever the server is to be.
+    pub plugin: Option<Plugin>,
 }
 
 impl Server {
@@ -106,9 +111,18 @@ impl Server {
             statements: Statements::new(limits.trees, limits.plans),
             account,
             session_memory: limits.session_memory,
+            plugin: limits.plugin,
             tools: Mutex::default(),
             most_tools: 2 * std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
+    }
+
+    /// How new accounts log in.
+    pub fn usual_plugin(&self, maria: bool) -> Plugin {
+        self.plugin.unwrap_or(match maria {
+            true => Plugin::Native,
+            false => Plugin::CachingSha2,
+        })
     }
 
     fn tools(&self) -> Borrowed<'_> {
@@ -198,6 +212,8 @@ pub struct Session {
     pub(crate) reads_only: bool,
     pub(crate) savepoints: Vec<(Box<str>, Mark)>,
     pub(crate) named: HashMap<String, Arc<Prepared>>,
+    /// The password has expired: nothing can be done before there is another one.
+    pub(crate) expired: bool,
     account: Arc<Account>,
     pub stop: Stop,
     pub slot: Arc<Slot>,
@@ -481,6 +497,8 @@ impl Session {
             let mut shared = lock(&vars.shared);
             (shared.id, shared.user, shared.host) = (id, user.into(), host.into());
         }
+        vars.access = Access::everything(user, host);
+        vars.tell_access();
         let stop = Stop::default();
         let slot = Arc::new(Slot::new(id, user, host, address, stop.clone(), end));
         server.stats.enter(slot.clone());
@@ -494,6 +512,7 @@ impl Session {
             reads_only: false,
             savepoints: vec![],
             named: HashMap::new(),
+            expired: false,
             account: Account::below(&server.account, "session", server.session_memory),
             stop,
             slot,
@@ -516,11 +535,14 @@ impl Session {
         let mut vars = Vars::new(&self.server.globals)?;
         (vars.stats, vars.cipher) = (self.vars.stats.take(), self.vars.cipher.take());
         vars.schema_collation = before;
+        std::mem::swap(&mut vars.access, &mut self.vars.access);
+        vars.access.reset();
         self.vars = vars;
         {
             let mut s = lock(&self.vars.shared);
             (s.id, s.user, s.host, s.schema) = (self.id, user, host, self.schema.clone());
         }
+        self.vars.tell_access();
         self.named.clear();
         Ok(())
     }
@@ -633,6 +655,9 @@ impl Session {
                 return Err(error(1064, text));
             }
         }
+        if let Some(c) = server.db.cached_catalog() {
+            self.vars.follow(&c);
+        }
         let describe = |vars: &Vars, schema: Option<&Arc<str>>, c: &Arc<Catalog>| {
             statement::describe(&shape, vars, schema, c)
         };
@@ -646,6 +671,7 @@ impl Session {
                     Some(Ok(c)) => c,
                     _ => {
                         let c = server.db.catalog().await.map_err(Error::from)?;
+                        self.vars.follow(&c);
                         describe(&self.vars, self.schema.as_ref(), &c)?
                     }
                 }
@@ -851,6 +877,16 @@ impl Session {
             (Duration::ZERO, b) => b,
             (a, b) => a.min(b),
         };
+        if self.expired && !self.changes_own_password(s) {
+            let text = match self.vars.modes.is_maria() {
+                true => "You must SET PASSWORD before executing this statement",
+                false => {
+                    "You must reset your password using ALTER USER statement before executing this \
+                     statement."
+                }
+            };
+            return self.failed(error(1820, text));
+        }
         let stop = self.stop.clone();
         let done = {
             let work = pin!(self.perform(shape, s, values, literals, answer, more, tools));
@@ -1157,6 +1193,9 @@ impl Session {
                 Some(r) => r.catalog().clone(),
                 None => NOTHING.clone(),
             };
+            if running.is_some() {
+                self.vars.follow(&catalog);
+            }
             let mut looked: Result<()> = Ok(());
             if let (Task::Show(x), Some(t)) = (task, txn.as_deref_mut()) {
                 let schema = self.schema.as_deref().unwrap_or_default();
