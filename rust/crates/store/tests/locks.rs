@@ -118,7 +118,8 @@ async fn play(at: &Servers, name: &str, lines: &[&str]) -> Vec<String> {
 
 /// One file has what the Go version answers, except that new rows in a range that a transaction
 /// wants to change are noticed at once if it is pinned to its snapshot, as MariaDB does. The other
-/// one has answers of MySQL 9.7, about locks that are shared and rows that appear.
+/// one has answers of MySQL 9.7, about locks that are shared, rows that appear, and rows that
+/// serve as a mutex for others.
 async fn scenarios(servers: impl Fn() -> Servers) {
     let all = concat!(
         include_str!("../testdata/scenarios.txt"),
@@ -138,7 +139,7 @@ async fn scenarios(servers: impl Fn() -> Servers) {
     for t in tasks {
         wrong.extend(t.await.unwrap());
     }
-    assert!(n > 75, "{n}");
+    assert!(n > 100, "{n}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -290,6 +291,96 @@ async fn money_stays_the_same() {
     assert!(local < 480 && shared < 480);
 }
 
+/// Tasks protect rows by a lock of another row, which nobody changes. Some have it alone and count
+/// with a plain read, others share it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_row_as_a_mutex() {
+    for at in [one_server(), two_servers()] {
+        let (servers, together) = at;
+        let mode = match together {
+            Some(_) => LockMode::Pessimistic,
+            None => LockMode::Local,
+        };
+        let mut first = Session::new(&servers[0]);
+        for sql in FILL {
+            first.ok(sql).await;
+        }
+        let committed = Arc::new(AtomicUsize::new(0));
+        let mut tasks = vec![];
+        for i in 0..6 {
+            let mut s = Session::new(&servers[i / 2 % servers.len()]).with_mode(mode);
+            let committed = committed.clone();
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..40 {
+                    s.begin().await.unwrap();
+                    if i % 2 == 0 {
+                        s.rows("SELECT v FROM t WHERE id=1 FOR SHARE").await;
+                        s.ok("UPDATE t SET v=v+1 WHERE id=2").await;
+                        s.commit().await.unwrap();
+                        committed.fetch_add(1, Relaxed);
+                        continue;
+                    }
+                    s.rows("SELECT v FROM t WHERE id=1 FOR UPDATE").await;
+                    let least = 20 + committed.load(Relaxed) as i128;
+                    let found = s.rows("SELECT v FROM t WHERE id IN (2,3)").await;
+                    assert!(found[0][0].n as i128 >= least, "{found:?} {least}");
+                    let next = found[1][0].n + 1;
+                    s.ok(&format!("UPDATE t SET v={next} WHERE id=3")).await;
+                    s.commit().await.unwrap();
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let found = first.rows("SELECT v FROM t").await;
+        assert_eq!(show_rows(&found), "10; 140; 150; 40");
+    }
+}
+
+/// What holds for a mutex if servers do not know of each other's locks, or nobody uses any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_row_as_a_mutex_without_waiting() {
+    for mode in [LockMode::Local, LockMode::Optimistic] {
+        // How the other one locks, whether it commits first, whether this one changes anything,
+        // and the answers to both commits.
+        for (how, first, changes, other, own) in [
+            ("UPDATE", true, true, "", "1213"),
+            ("UPDATE", false, true, "1213", ""),
+            ("SHARE", true, true, "", ""),
+            ("SHARE", false, true, "1213", ""),
+            ("UPDATE", true, false, "", ""),
+        ] {
+            let db = database("mutex");
+            let mut a = Session::new(&db.beside(None)).with_mode(mode);
+            let mut b = Session::new(&db).with_mode(mode);
+            for sql in FILL {
+                b.ok(sql).await;
+            }
+            a.begin().await.unwrap();
+            b.begin().await.unwrap();
+            b.rows(&format!("SELECT v FROM t WHERE id=1 FOR {how}"))
+                .await;
+            b.ok("UPDATE t SET v=21 WHERE id=2").await;
+            a.rows("SELECT v FROM t WHERE id=1 FOR UPDATE").await;
+            if changes {
+                a.ok("UPDATE t SET v=31 WHERE id=3").await;
+            }
+            let text = |r: Result<(), Failure>| r.map_or_else(|e| error_text(&e), |_| "".into());
+            let (x, y) = if first {
+                let x = text(b.commit().await);
+                let seen = a.rows("SELECT v FROM t WHERE id=2").await;
+                assert_eq!(show_rows(&seen), "20");
+                (x, text(a.commit().await))
+            } else {
+                let y = text(a.commit().await);
+                (text(b.commit().await), y)
+            };
+            assert_eq!((&x[..], &y[..]), (other, own), "{mode:?} {how} {first}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn each_job_is_done_once() {
     let db = database("jobs");
@@ -421,7 +512,7 @@ async fn locks_are_given_in_order() {
         t.await.unwrap();
     }
     assert_eq!(*order.lock().unwrap(), (1..21).collect::<Vec<_>>());
-    assert_eq!(locks.changed(name), 20);
+    assert_eq!(locks.latest(name, Hold::Alone), 20);
     assert!(locks.is_empty());
     // More than there may be are not kept, and nobody fails because of that.
     let mut h = Holder::new(1);
@@ -540,7 +631,11 @@ async fn a_writer_gives_up_waiting() {
     // The only one left can have it alone.
     assert!(locks.take(&mut first, 7, Hold::Alone));
     locks.release(&mut first, 9);
-    assert_eq!(locks.changed(7), 9);
+    assert_eq!(locks.latest(7, Hold::Alone), 9);
+    assert!(locks.take(&mut first, 7, Hold::Shared));
+    locks.release(&mut first, 11);
+    assert_eq!(locks.latest(7, Hold::Alone), 9);
+    assert_eq!(locks.latest(7, Hold::Shared), 11);
     assert!(locks.is_empty());
 }
 

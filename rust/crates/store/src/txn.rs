@@ -177,6 +177,8 @@ pub struct Txn {
     listed: usize,
     pub(crate) tallies: Vec<Tally>,
 
+    /// Reads that are not locking stay with one version, as the level of the statement demands.
+    pub(crate) repeatable: bool,
     /// There were reads that are not locking. They show the version of the first one.
     pub(crate) plain: bool,
     /// Where they go if the rest of the transaction has moved to a newer version.
@@ -232,6 +234,7 @@ impl Txn {
             changes: vec![],
             listed: 0,
             tallies: vec![],
+            repeatable: false,
             plain: false,
             split: None,
             noted: 0,

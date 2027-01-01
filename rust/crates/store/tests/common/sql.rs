@@ -8,7 +8,7 @@ use fundb_store::batch::duplicate_of;
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::ids::Counter;
 use fundb_store::keys::{Bound, KeyRange};
-use fundb_store::locks::{Hold, Holder, Locks, SharedLocks, Stop};
+use fundb_store::locks::{Hold, Holder, Latest, Locks, SharedLocks, Stop};
 use fundb_store::scan::{ReadOptions, RowLock};
 use fundb_store::table::Table;
 use fundb_store::{
@@ -1101,10 +1101,10 @@ impl Together {
         how: Hold,
         wait: Option<Instant>,
         stop: &Stop,
-    ) -> Result<i64, Failure> {
+    ) -> Result<Latest, Failure> {
         let own = self.holders.lock().unwrap().remove(&holder);
         let mut h = own.unwrap_or_else(|| Holder::new(holder));
-        let (mut done, mut changed) = (Ok(0), 0);
+        let (mut done, mut latest) = (Ok(()), Latest::default());
         for &name in names {
             if !self.locks.take(&mut h, name, how) {
                 done = match wait {
@@ -1112,21 +1112,22 @@ impl Together {
                         .locks
                         .wait(&mut h, b"?", name, how, until, stop)
                         .await
-                        .map(|_| 0),
+                        .map(|_| ()),
                     None => Err(Failure::NoWait),
                 };
                 if done.is_err() {
                     break;
                 }
             }
-            changed = changed.max(self.locks.changed(name));
+            latest.alone = latest.alone.max(self.locks.latest(name, Hold::Alone));
+            latest.shared = latest.shared.max(self.locks.latest(name, Hold::Shared));
         }
         self.holders.lock().unwrap().insert(holder, h);
-        done.map(|_| changed)
+        done.map(|_| latest)
     }
 }
 
-type Got<'a> = Pin<Box<dyn Future<Output = Result<i64, Failure>> + Send + 'a>>;
+type Got<'a> = Pin<Box<dyn Future<Output = Result<Latest, Failure>> + Send + 'a>>;
 
 impl SharedLocks for Together {
     fn acquire<'a>(

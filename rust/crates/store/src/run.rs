@@ -107,6 +107,7 @@ impl Txn {
     /// Begins with a statement. Those of a transaction with several of them, see `several`, come
     /// one after the other. One that is alone needs a transaction that has just begun.
     pub async fn enter(&mut self, level: Level, kind: Kind) -> Result<Running> {
+        self.repeatable = level == Level::RepeatableRead;
         let writes = kind.writes || level == Level::Serializable;
         let new = match level {
             Level::Alone => {

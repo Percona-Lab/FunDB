@@ -9,6 +9,10 @@
 //! get it in the order in which they came. Nobody joins owners who share a lock while somebody
 //! waits for it, so a writer does not wait for readers who come after it. An owner who shares a
 //! lock and then wants it alone waits only for the other owners.
+//!
+//! Locks also tell their next owner at which version an earlier one has committed. Whoever had a
+//! lock alone may have changed what is locked. Those who shared it have not, but like the others
+//! they may have used the lock to protect other rows.
 
 use crate::failure::{Failure, Result};
 use foldhash::quality::FixedState;
@@ -43,19 +47,27 @@ pub enum Hold {
     Shared,
 }
 
+/// The versions of the last commits of those who had a lock, 0 if none is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Latest {
+    /// Of those who had it alone.
+    pub alone: i64,
+    /// Of those who shared it.
+    pub shared: i64,
+}
+
 /// Locks that servers share. What servers tell each other for that is up to who implements it.
 pub trait SharedLocks: Send + Sync {
     /// Gets the locks with these names for a transaction of this server, all at once. With `wait`
-    /// it waits for their owners until then. It returns the version of the last commit that is
-    /// known to have changed any of them. Locks that it got before it fails stay those of the
-    /// holder.
+    /// it waits for their owners until then. It returns the last commits of any of them. Locks
+    /// that it got before it fails stay those of the holder.
     fn acquire<'a>(
         &'a self,
         holder: u64,
         names: &'a [u64],
         wait: Option<Instant>,
         stop: &'a Stop,
-    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Latest>> + Send + 'a>>;
 
     /// Does the same for locks that others may share. `acquire` turns one that the holder has in
     /// this way into one that it has alone. Without an implementation all are had alone.
@@ -65,12 +77,12 @@ pub trait SharedLocks: Send + Sync {
         names: &'a [u64],
         wait: Option<Instant>,
         stop: &'a Stop,
-    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Latest>> + Send + 'a>> {
         self.acquire(holder, names, wait, stop)
     }
 
-    /// Gives up all locks of a transaction. `version` is that of its commit, or 0. It tells
-    /// nothing about locks that were shared, as their owners did not change the rows.
+    /// Gives up all locks of a transaction. `version` is that of its commit, or 0. It has to be
+    /// known to the others before they get the locks.
     fn release(&self, holder: u64, version: i64);
 }
 
@@ -289,9 +301,12 @@ struct Shard {
 }
 
 const SHARDS: usize = 64;
-/// How many slots there are for the versions of the last changes. If two keys share one, a
-/// statement may run again without need.
+/// How many slots there are for the versions of the last commits that had a lock alone. If two
+/// locks use the same one, a statement may run again without need.
 const SLOTS: usize = 1 << 20;
+/// Those for commits that shared a lock come after them. They are apart because one transaction
+/// can share very many locks, and fewer because few statements look at them.
+const SHARED_SLOTS: usize = 1 << 18;
 
 /// The locks of a server.
 pub struct Locks {
@@ -299,8 +314,8 @@ pub struct Locks {
     /// Which lock a transaction waits for. Whoever changes a queue has it, and takes it before a
     /// shard.
     waits: Mutex<HashMap<u64, u64>>,
-    /// The version of the last commit that had a lock alone on any of the keys that share a slot.
-    changed: Arc<[AtomicI64]>,
+    /// The version of the last commit for each `slot`.
+    latest: Arc<[AtomicI64]>,
     /// The most owners of locks of a shard.
     most: usize,
 }
@@ -321,6 +336,15 @@ pub(crate) fn random() -> u64 {
     std::hash::RandomState::new().hash_one(std::process::id())
 }
 
+/// Where the version is of the last commit that had a lock in this way.
+#[inline]
+fn slot(name: u64, how: Hold) -> usize {
+    match how {
+        Hold::Alone => name as usize % SLOTS,
+        Hold::Shared => SLOTS + name as usize % SHARED_SLOTS,
+    }
+}
+
 impl Locks {
     /// `most` is how many locks there can be. They take about 40 bytes each, and about 120 more
     /// while several share one or somebody waits for it.
@@ -328,18 +352,20 @@ impl Locks {
         Locks {
             shards: std::array::from_fn(|_| Mutex::default()),
             waits: Mutex::default(),
-            changed: (0..SLOTS).map(|_| AtomicI64::new(0)).collect(),
+            latest: (0..SLOTS + SHARED_SLOTS)
+                .map(|_| AtomicI64::new(0))
+                .collect(),
             most: most.div_ceil(SHARDS),
         }
     }
 
     /// Returns a table for other keys of the same cluster. It shares the versions, which take
-    /// 8 MB, so that each of many tenants needs little.
+    /// 10 MB, so that each of many tenants needs little.
     pub fn for_others(&self) -> Locks {
         Locks {
             shards: std::array::from_fn(|_| Mutex::default()),
             waits: Mutex::default(),
-            changed: self.changed.clone(),
+            latest: self.latest.clone(),
             most: self.most,
         }
     }
@@ -348,10 +374,10 @@ impl Locks {
         locked(&self.shards[(name >> 32) as usize % SHARDS])
     }
 
-    /// The version of the last commit that is known to have changed what has the name.
+    /// The version of the last commit of somebody who had a lock in this way.
     #[inline]
-    pub fn changed(&self, name: u64) -> i64 {
-        self.changed[name as usize % SLOTS].load(Acquire)
+    pub fn latest(&self, name: u64, how: Hold) -> i64 {
+        self.latest[slot(name, how)].load(Acquire)
     }
 
     /// Gets a lock if that is possible at once.
@@ -552,8 +578,12 @@ impl Locks {
         let Some(k) = shard.locks.get_mut(&name) else {
             return true;
         };
-        if version > 0 && k.owner == holder {
-            self.changed[name as usize % SLOTS].fetch_max(version, AcqRel);
+        if version > 0 {
+            let how = match k.is_shared() {
+                true => Hold::Shared,
+                false => Hold::Alone,
+            };
+            self.latest[slot(name, how)].fetch_max(version, AcqRel);
         }
         let others = k.others();
         match waits {

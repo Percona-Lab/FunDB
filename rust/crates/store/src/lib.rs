@@ -23,6 +23,24 @@
 //! key of a unique index was given. Changes of other servers to rows are noticed when they are
 //! locked with `LockMode::Pessimistic`, and otherwise at the commit.
 //!
+//! # Waiting for a lock
+//!
+//! Applications use a row as a mutex: they lock it, change other rows, and never change the row
+//! itself. So a statement that gets a lock sees everything that its last owner has committed, and
+//! so do the plain reads after it, unless one came before. This holds if either of the two had the
+//! lock alone, and whether or not anybody had to wait. Only if a transaction locks more than 1000
+//! rows, it can miss commits of owners who did not change what they had locked. On one server that
+//! does not happen to one who had to wait.
+//!
+//! It takes servers that know of each other's locks: one server, or several with
+//! `LockMode::Pessimistic`. Otherwise, and with `LockMode::Optimistic`, nobody waits:
+//!
+//! - If both lock the row with FOR UPDATE and change anything, the second to commit fails.
+//! - If one of them uses FOR SHARE, that one fails if it is the second to commit. If it is the
+//!   first, both commit, and the other one may not have seen its changes.
+//! - One that changes nothing never fails. Its plain reads show the version of its first
+//!   statement.
+//!
 //! # Locks that are shared
 //!
 //! | statement | `locking` | `lock` | `guard` |

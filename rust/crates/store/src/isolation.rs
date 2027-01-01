@@ -74,16 +74,21 @@ impl Txn {
             let until = wait.then(|| Instant::now() + self.settings.lock_wait);
             self.shares = true;
             let (id, stop) = (self.holder.id, &self.settings.stop);
-            let changed = match how {
+            let latest = match how {
                 Hold::Alone => shared.acquire(id, &names, until, stop).await?,
                 Hold::Shared => shared.acquire_shared(id, &names, until, stop).await?,
             };
             self.locked += names.len();
-            return self.check_stale(changed, keys).await;
+            let mut version = latest.alone;
+            if self.heeds_shared(how) {
+                version = version.max(latest.shared);
+            }
+            return self.check_stale(version, keys, false).await;
         }
         let locks = &db.0.locks;
         for key in keys {
             let name = lock_name(key);
+            let mut has_waited = false;
             if !locks.take(&mut self.holder, name, how) {
                 if !wait {
                     return Err(Failure::NoWait);
@@ -94,27 +99,43 @@ impl Txn {
                     .await?;
                 self.work.waits += 1;
                 self.work.waited += waited;
+                has_waited = true;
             }
             self.locked += 1;
-            let changed = locks.changed(name);
-            if changed != 0 {
-                self.check_stale(changed, std::iter::once(key)).await?;
+            let mut latest = locks.latest(name, Hold::Alone);
+            if self.heeds_shared(how) {
+                latest = latest.max(locks.latest(name, Hold::Shared));
+            }
+            if latest != 0 {
+                let keys = std::iter::once(key);
+                self.check_stale(latest, keys, has_waited).await?;
             }
         }
         Ok(())
     }
 
-    /// Tells whether what was changed at a version is too new.
+    /// Whether somebody who gets a lock must not miss what those have committed who shared it. They
+    /// have not changed what is locked, so that matters only to plain reads that come later and do
+    /// not have a version of their own.
+    fn heeds_shared(&self, how: Hold) -> bool {
+        self.repeatable && !self.plain && how == Hold::Alone
+    }
+
+    /// Fails with `Stale` if the last owner of a lock has committed at a version that is too new.
+    /// What is locked can still be the same, but the owner may have changed other rows under the
+    /// protection of the lock. That is ignored only with very many locks for which nobody is known
+    /// to have waited.
     async fn check_stale<'k>(
         &mut self,
-        changed: i64,
+        latest: i64,
         keys: impl Iterator<Item = &'k [u8]>,
+        has_waited: bool,
     ) -> Result<()> {
         let version = self.read_version().await?;
-        if changed <= version {
+        if latest <= version {
             return Ok(());
         }
-        if self.locked > MANY_LOCKS {
+        if self.locked > MANY_LOCKS && !has_waited {
             let mut spans = Spans::default();
             keys.for_each(|k| spans.add_key(k, false));
             return stale_if_conflict(self.unchanged(&spans, version).await);
