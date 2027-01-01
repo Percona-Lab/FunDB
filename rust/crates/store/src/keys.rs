@@ -22,6 +22,7 @@
 //! (ks, "i", table, index, columns, primary key)  entry of an index
 //! (ks, "i", table, index, columns)        entry of a unique index, its value has the primary key
 //! (ks, "j", ...)                          when events are due
+//! (ks, "k", ...)                          what accounts have used, see `usage.rs`
 //! (ks, "l", name)                         lock of GET_LOCK
 //! (ks, "n")                               never read or set
 //! (ks, "o", ...)                          binary log and settings

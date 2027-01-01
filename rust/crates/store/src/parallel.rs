@@ -95,6 +95,9 @@ impl Txn {
         w.requests += r.requests;
         w.rows += r.rows;
         w.read += r.read;
+        // They wait at the same time.
+        w.throttled = w.throttled.max(r.throttled);
+        self.paid.add(&reader.paid);
     }
 }
 

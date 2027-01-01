@@ -142,7 +142,7 @@ pub(crate) fn tables_of<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 27] = [
+const TABLES: &[(&str, Make)] = &[
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
@@ -159,6 +159,8 @@ const TABLES: [(&str, Make); 27] = [
     ("SESSION_STATUS", tables::session_status),
     ("FUNDB_STATEMENTS", tables::statements),
     ("FUNDB_LOCK_WAITS", tables::lock_waits),
+    ("FUNDB_ACCOUNTS", crate::usage::accounts),
+    ("FUNDB_ACCOUNT_USAGE", crate::usage::account_hours),
     ("USER_PRIVILEGES", show::user_privileges),
     ("SCHEMA_PRIVILEGES", show::schema_privileges),
     ("TABLE_PRIVILEGES", show::table_privileges),
@@ -176,7 +178,7 @@ const TABLES: [(&str, Make); 27] = [
 ];
 
 /// The tables of `performance_schema`.
-const PERFORMANCE: [(&str, Make); 11] = [
+const PERFORMANCE: &[(&str, Make)] = &[
     ("global_variables", settings::global_variables),
     ("session_variables", settings::session_variables),
     ("variables_info", settings::info),
@@ -283,7 +285,7 @@ fn table_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
         rows.push(row);
     }
     for (name, _) in TABLES {
-        let mut row = row!["def", SCHEMA, name, "SYSTEM VIEW"];
+        let mut row = row!["def", SCHEMA, *name, "SYSTEM VIEW"];
         row.extend((0..17).map(|_| Cell::Null));
         rows.push(row);
     }
@@ -484,7 +486,7 @@ fn views(_: &Vars, c: &Catalog) -> Result<Listing> {
             &t.name[..],
             view::shown(&v.query, None),
             check,
-            yes_no(view::can_change(v, c)),
+            yes_no(view::can_change(t, v, c)),
             &v.definer[..],
             &v.security[..],
             CHARSET,

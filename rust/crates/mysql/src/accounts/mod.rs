@@ -891,12 +891,24 @@ impl Vars {
 }
 
 impl Session {
-    /// Makes the session one of an account.
-    pub fn sign_in(&mut self, name: AccountName, c: &Catalog, expired: bool) {
+    /// Makes the session one of an account. It fails if that has too many already.
+    pub fn sign_in(&mut self, name: AccountName, c: &Catalog, expired: bool) -> Result<()> {
+        if let Some(a) = c.accounts.get(&name) {
+            let meter = self.server.meters.of(&name, &a.limits);
+            let Ok(client) = meter.connect() else {
+                let text = format!(
+                    "User '{}' has exceeded the 'max_user_connections' resource (current value: {})",
+                    name.user, a.limits.connections
+                );
+                return Err(error(1226, text));
+            };
+            (self.payer, self.client) = (Some(meter), Some(client));
+        }
         let from = crate::front::lock(&self.vars.shared).host.clone();
         self.vars.access = Access::of(name, &from, &c.accounts, self.vars.modes.is_maria());
         self.vars.tell_access();
         self.expired = expired;
+        Ok(())
     }
 
     /// Whether a statement may run although the password has expired.

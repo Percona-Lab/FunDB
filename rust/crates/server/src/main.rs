@@ -6,9 +6,9 @@ use fundb_mysql::session::{Limits, Server, Session};
 use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::{COMPATIBILITY, SECURE};
 use fundb_server::handler::Connection;
-use fundb_server::http;
 use fundb_server::login::{First, Logins, prepare};
 use fundb_server::metrics::Metrics;
+use fundb_server::{http, memory};
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve};
@@ -298,6 +298,15 @@ async fn run(o: &Options) -> Result<(), Failure> {
             }
         });
     }
+    tokio::spawn({
+        let server = server.clone();
+        async move { memory::give_back(&server).await }
+    });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let books = tokio::spawn({
+        let server = server.clone();
+        async move { server.keep_books(async { _ = stopped.await }).await }
+    });
     let (mut interrupt, mut end) = (
         signal(SignalKind::interrupt())?,
         signal(SignalKind::terminate())?,
@@ -317,5 +326,8 @@ async fn run(o: &Options) -> Result<(), Failure> {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    drop(stop);
+    // FoundationDB may be away.
+    let _ = tokio::time::timeout(Duration::from_secs(5), books).await;
     Ok(())
 }

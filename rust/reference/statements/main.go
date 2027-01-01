@@ -10,6 +10,7 @@
 package main
 
 import (
+	"maps"
 	"context"
 	"database/sql"
 	"errors"
@@ -54,6 +55,7 @@ func main() {
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
 	database := flag.String("database", "statements", "the database, which is made anew")
 	file := flag.String("file", "", "the statements, one in a line")
+	results := flag.String("results", "", "a file for the kinds, each with how many were the same, of how many")
 	flag.Parse()
 	var all []server
 	for _, a := range flag.Args() {
@@ -70,7 +72,7 @@ func main() {
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
-		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))})) {
+		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))}), viewsSetup) {
 			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
 				q = strings.ReplaceAll(q, "statements", *database)
 			}
@@ -90,15 +92,20 @@ func main() {
 		}
 	}
 	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
-	wrong := map[string]int{}
+	wrong, made := map[string]int{}, map[string]int{}
 	why, seen := map[string]int{}, map[string]int{}
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
 		q := k.make(g)
+		made[k.name]++
 		answers := make([]answer, len(all))
 		for i, s := range all {
 			if k.name == "define" {
 				answers[i] = s.runDefinition(q)
+				continue
+			}
+			if k.name == "views" {
+				answers[i] = s.runView(q)
 				continue
 			}
 			if !k.changes {
@@ -113,10 +120,11 @@ func main() {
 				"d": "SELECT * FROM d1 ORDER BY id",
 				"j": "SELECT 1 AS t, id, b FROM j1 UNION ALL SELECT 2, id, b FROM j2 UNION ALL SELECT 3, id, b FROM j3 ORDER BY t, id",
 				"z": "SELECT id, ts + 0, t3 + 0, dt, d + 0, k FROM z1 UNION ALL SELECT -1, ts + 0, 0, 0, g, n FROM z2",
-			}[k.name[:1]])
+			}[changed(k.name, q)])
 			s.run("ROLLBACK")
-			if strings.Contains(q, "(SELECT") {
-				// MySQL counts from the rows of the query that it has read last.
+			if strings.Contains(q, "(SELECT") || k.name[0] == 'v' && strings.Contains(q, "IGNORE") {
+				// MySQL counts from the rows of the query that it has read last, and does not count
+				// those that a view leaves out.
 				a.text = atRow.ReplaceAllString(a.text, "")
 				for i, w := range a.warnings {
 					a.warnings[i] = atRow.ReplaceAllString(w, "")
@@ -164,9 +172,27 @@ func main() {
 			fmt.Printf("%s: %s\n  %s\n", who, q, d)
 		}
 	}
+	if *results != "" {
+		var out strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(made)) {
+			fmt.Fprintf(&out, "%s\t%d\t%d\n", name, same[name], made[name])
+		}
+		if err := os.WriteFile(*results, []byte(out.String()), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	fmt.Println("same:", same)
 	fmt.Println("unsupported:", unsupported, why)
 	fmt.Println("different:", wrong)
+}
+
+// changed tells which tables a statement changes.
+func changed(kind, q string) string {
+	if t := changedTable.FindString(strings.ReplaceAll(q, "v_", "")); kind[0] == 'v' && t != "" {
+		return t[:1]
+	}
+	return kind[:1]
 }
 
 var words = []string{"SELECT", "SET", "CREATE", "DROP", "INSERT", "UPDATE", "DELETE", "(SELECT", "ALTER", "DO", "TRUNCATE", "USE", "REPLACE"}
