@@ -66,14 +66,11 @@ pub const TABLE: &[Entry] = &[
     special("timestamp", 1, 2, |b, mut args| {
         let scale = args.iter().map(scale_of).max().unwrap_or(0);
         let t = Type::of(Kind::Datetime).scale(scale);
-        let first = as_date(
-            b,
-            args.remove(0),
-            Type::of(Kind::Datetime).scale(6),
-            true,
-            None,
-        );
-        args.insert(0, first);
+        if args.len() > 1 || !args[0].t.is_time() {
+            let t = Type::of(Kind::Datetime).scale(6);
+            let first = args.remove(0);
+            args.insert(0, as_date(b, first, t, true, None));
+        }
         Ok(b.ready(t, Stamp(scale), args, true))
     }),
     special("addtime", 2, 2, |b, args| Ok(add_time(b, args, 1))),

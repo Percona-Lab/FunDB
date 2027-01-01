@@ -935,6 +935,129 @@ async fn sleeping() {
     );
 }
 
+/// The answers are those of MySQL 9.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_zones() {
+    let server = server("zones").await;
+    let mut c = client(&server);
+    c.run("USE s; SET time_zone='Europe/Berlin'").await;
+    c.run(
+        "CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, t3 TIMESTAMP(3) NULL, dt DATETIME, \
+         d TIMESTAMP NOT NULL DEFAULT '2026-07-01 12:00:00', KEY (ts)); \
+         INSERT INTO z (id, ts, dt) VALUES (1, '2026-10-25 02:30:00', '2026-10-25 02:30:00'), \
+         (2, '2026-07-01 00:00:00', '2026-07-01 00:00:00'), (3, NULL, NULL)",
+    )
+    .await;
+    // An hour that there is twice: both moments are found, whether by index or not.
+    c.run("SET time_zone='UTC'; INSERT INTO z (id, ts) VALUES (4, '2026-10-25 01:30:00')")
+        .await;
+    c.is(
+        "SELECT id, ts, d, unix_timestamp(ts) FROM z WHERE id <> 3 ORDER BY id",
+        &[
+            "1|2026-10-25 00:30:00|2026-07-01 10:00:00|1792888200",
+            "2|2026-06-30 22:00:00|2026-07-01 10:00:00|1782856800",
+            "4|2026-10-25 01:30:00|2026-07-01 10:00:00|1792891800",
+        ],
+    )
+    .await;
+    c.run("SET time_zone='Europe/Berlin'").await;
+    for hint in ["", "IGNORE INDEX (ts)"] {
+        let q = format!("SELECT id FROM z {hint} WHERE ts = '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts > '2026-10-25 02:29:59' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts < '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["2"]).await;
+    }
+    c.is("SELECT id FROM z WHERE ts = dt ORDER BY id", &["1", "2"])
+        .await;
+    c.is(
+        "SELECT min(ts), (SELECT max(ts) FROM z) FROM z",
+        &["2026-07-01 00:00:00|2026-10-25 02:30:00"],
+    )
+    .await;
+    // Clocks were set forward at 2:00.
+    c.fails(
+        "INSERT INTO z (id, ts) VALUES (5, '2026-03-29 02:30:00')",
+        1292,
+    )
+    .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, t3) VALUES (5, '2026-03-29 02:30:00.886')")
+        .await;
+    c.is(
+        "SHOW WARNINGS",
+        &["Warning|1299|Invalid TIMESTAMP value in column 't3' at row 1"],
+    )
+    .await;
+    c.is(
+        "SELECT t3 FROM z WHERE id = 5",
+        &["2026-03-29 03:00:00.886"],
+    )
+    .await;
+    // Changes, and columns that get the values of others.
+    c.run("INSERT INTO z (id, ts, dt, t3) VALUES (6, '2026-01-01 00:00:00', ts, dt)")
+        .await;
+    c.run("UPDATE z SET ts = ts + INTERVAL 1 HOUR, dt = ts WHERE id = 6")
+        .await;
+    c.run("INSERT INTO z (id) VALUES (6) ON DUPLICATE KEY UPDATE d = ts")
+        .await;
+    c.is(
+        "SELECT ts, dt, t3, d, default(d) FROM z WHERE id = 6",
+        &["2026-01-01 01:00:00|2026-01-01 01:00:00|2026-01-01 00:00:00.000|2026-01-01 01:00:00|2026-07-01 12:00:00"],
+    )
+    .await;
+    // Hints of changes too, and the default of a column is a moment.
+    c.run("INSERT /*+ SET_VAR(time_zone='+05:00') */ INTO z (id, ts) VALUES (7, '2026-01-01 05:00:00')")
+        .await;
+    c.run(
+        "UPDATE /*+ SET_VAR(time_zone='+05:00') */ z SET t3 = '2026-01-01 05:00:00' WHERE id = 7",
+    )
+    .await;
+    c.run("SET time_zone='+00:00'").await;
+    c.is(
+        "SELECT ts, t3, d FROM z WHERE id = 7",
+        &["2026-01-01 00:00:00|2026-01-01 00:00:00.000|2026-07-01 10:00:00"],
+    )
+    .await;
+    let made = c.rows("SHOW CREATE TABLE z").await.concat();
+    assert!(made.contains("DEFAULT '2026-07-01 10:00:00'"), "{made}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_dates_and_nulls() {
+    let server = server("zeros").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, d DATE, a INT NOT NULL DEFAULT 5)")
+        .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, ts, d) VALUES (1, 0, '2026-00-01')")
+        .await;
+    let q = "SELECT date(ts), cast(ts AS DATE), cast(ts AS DATETIME), date(d), timestamp(d) FROM z";
+    c.is(
+        q,
+        &["0000-00-00|0000-00-00|0000-00-00 00:00:00|2026-00-01|2026-00-01 00:00:00"],
+    )
+    .await;
+    c.run("SET sql_mode='NO_ZERO_DATE'").await;
+    c.is(q, &["NULL|NULL|NULL|2026-00-01|2026-00-01 00:00:00"])
+        .await;
+    c.run("SET sql_mode='NO_ZERO_IN_DATE'").await;
+    c.is(
+        "SELECT date(d), cast(d AS DATE), timestamp(d) FROM z",
+        &["NULL|NULL|NULL"],
+    )
+    .await;
+    // NULL for a column without is an error for a single row, and after ON DUPLICATE KEY UPDATE of a query.
+    let set = "ON DUPLICATE KEY UPDATE a = nullif(1, 1)";
+    c.fails(&format!("INSERT INTO z (id) VALUES (1) {set}"), 1048)
+        .await;
+    c.fails(&format!("INSERT INTO z (id) SELECT 1 {set}"), 1048)
+        .await;
+    c.run(&format!("INSERT INTO z (id) VALUES (1), (2) {set}"))
+        .await;
+    c.is("SELECT id, a FROM z ORDER BY id", &["1|0", "2|5"])
+        .await;
+}
+
 /// Accounts of their own for a test, as sessions that have logged in.
 async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
     let mut c = client(server);

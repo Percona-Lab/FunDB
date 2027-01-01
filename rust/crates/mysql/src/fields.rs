@@ -183,12 +183,13 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             (f.typ, f.length) = t
                 .width
                 .map_or((typ::LONGLONG, 21), |w| sent_as(w, t.kind == Kind::Uint));
-            if t.width == Some(ColumnType::Bit) {
+            let counted = t.width.is_none() || t.width == Some(ColumnType::BigInt);
+            if t.truth || t.width == Some(ColumnType::Bit) {
                 f.length = t.length;
-            } else if t.length > 0 {
+            } else if counted && t.length > 0 {
                 f.length = t.chars();
             }
-            if t.kind == Kind::Uint {
+            if t.kind == Kind::Uint || t.is_year() {
                 f.flags |= flag::UNSIGNED;
             }
             if t.fill > 0 {
@@ -206,7 +207,9 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             f.decimals = if t.scale > 0 { t.scale } else { 31 };
         }
         Kind::Datetime => {
-            (f.typ, f.length) = (typ::DATETIME, 19 + fraction(t.scale));
+            let stamp = t.width == Some(ColumnType::Timestamp);
+            f.typ = if stamp { typ::TIMESTAMP } else { typ::DATETIME };
+            f.length = 19 + fraction(t.scale);
             f.decimals = t.scale;
         }
         Kind::Date => (f.typ, f.length) = (typ::DATE, 10),
@@ -215,7 +218,8 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             f.decimals = t.scale;
         }
         Kind::String | Kind::Enum | Kind::Set => {
-            f.length = t.length.max(1).saturating_mul(4);
+            f.length = t.length.saturating_mul(4);
+            f.decimals = 31;
             f.typ = match t.width {
                 Some(ColumnType::Char) => typ::STRING,
                 Some(ColumnType::Text) => typ::LONG_BLOB,
@@ -256,6 +260,14 @@ fn stored((s, at): (&Source, usize)) -> Option<(&Table, usize)> {
     }
 }
 
+/// What only columns have that are read from their table.
+const OF_KEYS: u16 = flag::AUTO_INCREMENT
+    | flag::PRI_KEY
+    | flag::UNIQUE_KEY
+    | flag::MULTIPLE_KEY
+    | flag::PART_KEY
+    | flag::NO_DEFAULT_VALUE;
+
 /// The columns of the result of a query.
 pub fn of_block(b: &Block) -> Columns {
     Columns::new(b.out.iter().map(|o| {
@@ -266,6 +278,9 @@ pub fn of_block(b: &Block) -> Columns {
             Some((t, at)) => of_table(t, at, &from.0.alias, &o.name, &o.e.t),
             None => of_type(&o.name, &o.e.t),
         };
+        if !b.windowed.is_empty() {
+            f.flags &= !OF_KEYS; // the values come from a temporary table
+        }
         f.table = &from.0.alias;
         if let Some(v) = &from.0.view {
             f.org_table = &v.name;
