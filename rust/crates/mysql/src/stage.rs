@@ -3,7 +3,7 @@
 use crate::emit::Layout;
 use crate::expr::Expr;
 use fundb_engine::steps::Through;
-use fundb_engine::{Node, Operand, Pipe, Result, Work};
+use fundb_engine::{Node, Operand, Pipe, Program, Result, Work};
 
 /// Makes a step that gives its rows this many registers and does this work on them.
 type Make = Box<dyn FnOnce(usize, Pipe) -> Box<dyn Node>>;
@@ -43,11 +43,32 @@ impl Stage {
 
     /// Computes a value for all rows.
     pub fn compute(&mut self, e: &Expr) -> Result<Operand> {
-        let (p, o) = self.layout.program(e)?;
+        let made = self.layout.program(e)?;
+        Ok(self.computed(made))
+    }
+
+    /// Computes a value for the rows for which `test` holds.
+    pub fn compute_for(&mut self, test: Option<&Operand>, e: &Expr) -> Result<Operand> {
+        match test {
+            Some(test) if !e.is_quiet() => {
+                let made = self.layout.program_for(test, e)?;
+                Ok(self.computed(made))
+            }
+            _ => self.compute(e),
+        }
+    }
+
+    /// Finds out for which rows a condition holds, see `Layout::test`.
+    pub fn test(&mut self, e: &Expr) -> Result<Operand> {
+        let made = self.layout.test(e)?;
+        Ok(self.computed(made))
+    }
+
+    fn computed(&mut self, (p, o): (Program, Operand)) -> Operand {
         if !p.is_empty() {
             self.work.push(Work::Compute(p));
         }
-        Ok(o)
+        o
     }
 
     /// Keeps the rows for which a condition holds.

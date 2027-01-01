@@ -61,11 +61,12 @@ impl Front {
     pub fn shared(&self) -> MutexGuard<'_, Shared> {
         lock(&self.shared)
     }
+}
 
-    /// Whether a warning about the constant with this number is new. 0 is for what is none.
-    pub fn first(&self, constant: i64) -> bool {
-        constant == 0 || lock(&self.warned).insert(constant)
-    }
+/// Whether a warning about the constant with this number is new. 0 is for what is none.
+pub fn first(cx: &Cx, constant: i64) -> Result<bool> {
+    let f = cx.front::<Front>()?;
+    Ok(constant == 0 || cx.is_quiet() || lock(&f.warned).insert(constant))
 }
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

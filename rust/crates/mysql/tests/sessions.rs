@@ -276,3 +276,99 @@ async fn memory() {
     c.fails(sorted, 1041).await;
     c.is("SELECT COUNT(*)>1000 FROM t", &["1"]).await;
 }
+
+/// Errors and warnings tell which parts of an expression were computed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_computed() {
+    let server = server("computed").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE p (id INT PRIMARY KEY, n INT, x VARCHAR(5), y VARCHAR(5)); \
+         INSERT INTO p VALUES (1, NULL, '1x', '2y')",
+    )
+    .await;
+    let (x, y) = ("CAST(x AS SIGNED)", "CAST(y AS SIGNED)");
+    // An expression with X and Y for two values that warn, and the values that do.
+    for (e, warn) in [
+        ("X + Y", "1x 2y"),
+        ("n + X", "1x"),
+        ("CAST(n AS DECIMAL) + X", ""),
+        ("n / X", ""),
+        ("n DIV X", "1x"),
+        ("n = X", ""),
+        ("n <=> X", "1x"),
+        ("n & X", ""),
+        ("x + n", "1x"),
+        ("x + y", "1x 2y"),
+        ("-x", "1x"),
+        ("x & 1", "1x"),
+        ("x DIV 1", "1x"),
+        ("x IN (1, 2, 3)", "1x"),
+        ("x BETWEEN 1 AND 2", "1x"),
+        ("X IN (1, Y)", "1x"),
+        ("NULLIF(X, 5)", "1x 1x"),
+        ("NULLIF(X, 1)", "1x"),
+        ("IFNULL(X, Y)", "1x"),
+        ("IF(n, X, Y)", "2y"),
+        ("CASE X WHEN 1 THEN 2 WHEN Y THEN 3 END", "1x"),
+        ("n AND X", "1x"),
+        ("X OR Y", "1x"),
+        ("CONCAT(X, n, Y)", "1x"),
+        ("CONCAT_WS(n, X, Y)", ""),
+        ("CONCAT_WS(',', n, X, Y)", "1x 2y"),
+        ("GREATEST(n, X)", ""),
+        ("ELT(2, X, Y)", "2y"),
+        ("ELT(n, X, Y)", ""),
+        ("FIELD(1, X, Y)", "1x"),
+        ("FIELD(2, X, Y)", "1x 2y"),
+        ("FIELD(n, X, Y)", ""),
+        ("LOCATE(X, n)", ""),
+        ("LOCATE(n, X)", "1x"),
+        ("LPAD(n, X, Y)", ""),
+        ("LPAD('a', X, Y)", "2y 1x"),
+        ("LPAD('a', X, n)", ""),
+        ("TRUNCATE(id DIV n, 3) / X", ""),
+    ] {
+        c.rows(&format!(
+            "SELECT {} FROM p",
+            e.replace('X', x).replace('Y', y)
+        ))
+        .await;
+        let warnings = c.rows("SHOW WARNINGS").await;
+        let of = |w: &String| w.split('\'').nth(1).map(str::to_owned);
+        let found: Vec<String> = warnings.iter().filter_map(of).collect();
+        assert_eq!(found.join(" "), warn, "{e}");
+    }
+    // Two rows for a value are an error, if somebody reads the value.
+    let two = "(SELECT 1 UNION ALL SELECT 2)";
+    for e in [
+        "IF(id = 1, 7, TWO)",
+        "CASE WHEN id = 2 THEN TWO ELSE 7 END",
+        "CASE id WHEN 1 THEN 7 WHEN TWO THEN 8 END",
+        "COALESCE(id + 6, TWO)",
+        "7 - (id = 2 AND TWO)",
+        "6 + (id = 1 OR TWO)",
+        "IFNULL(n = TWO, 7)",
+        "6 + (id = 1 OR EXISTS (SELECT TWO))",
+        "IF(id = 2, 1 IN (SELECT 1 WHERE TWO), 7)",
+        "IF(id = 2, CAST(1 + 9223372036854775807 * id AS CHAR) IN (SELECT 'a'), 7)",
+    ] {
+        let e = e.replace("TWO", two);
+        c.is(&format!("SELECT {e} FROM p ORDER BY {e}"), &["7"])
+            .await;
+        c.is(&format!("SELECT id, n FROM p HAVING {e} = 7"), &["1|NULL"])
+            .await;
+    }
+    for e in ["IF(id = 1, TWO, 7)", "id = 1 AND TWO", "n + TWO"] {
+        let e = e.replace("TWO", two);
+        c.fails(&format!("SELECT {e} FROM p"), 1242).await;
+    }
+    // One that was computed for some rows is computed again for the others.
+    c.run("INSERT INTO p VALUES (2, 1, '3', '4')").await;
+    c.is(
+        "SELECT s FROM (SELECT id, (SELECT COUNT(*) FROM p q WHERE q.id <= p.id) AS s FROM p) t \
+         ORDER BY IF(id = 1, s, 0)",
+        &["2", "1"],
+    )
+    .await;
+}

@@ -239,7 +239,7 @@ impl Binder<'_> {
 
     fn between(&mut self, of: Expr, low: Expr, high: Expr) -> Result<Expr> {
         let b = &mut self.build;
-        let [of, low, high] = b.timed_range([of, low, high]);
+        let [of, low, high] = b.range([of, low, high]);
         b.with(of, |b, of| {
             let low = b.compare("between", (Cmp::Ge, false), of.clone(), low, Place::Lenient)?;
             let high = b.compare("between", (Cmp::Le, false), of, high, Place::Lenient)?;
@@ -272,6 +272,7 @@ impl Binder<'_> {
                     not_null: e.t.not_null,
                     ..Type::of(Kind::Uint)
                 };
+                let e = self.build.as_whole(e);
                 Ok(self.build.strict(t, functions::bit_not, vec![e]))
             }
             _ => Err(unsupported("this operator")),
@@ -364,7 +365,7 @@ impl Binder<'_> {
                     Op::LeftShift => functions::shift_left,
                     _ => functions::shift_right,
                 };
-                return Ok(b.strict(t, f, vec![l, r]));
+                return Ok(b.strict(t, f, vec![b.as_whole(l), b.as_whole(r)]));
             }
             _ => return Err(unsupported("this operator")),
         };
@@ -406,6 +407,14 @@ impl Binder<'_> {
             Place::Lenient
         };
         let b = &mut self.build;
+        let left = match (
+            <[Expr; 1]>::try_from(left),
+            rows.iter().all(|r| r[0].t.is_number()),
+        ) {
+            (Ok([l]), true) => vec![b.numbered(l, &rows[0][0].t)],
+            (Ok(l), _) => l.into(),
+            (Err(l), _) => l,
+        };
         let tests = |b: &mut Build, left: &[Expr]| {
             let tests: Result<Vec<Expr>> = rows
                 .iter()
@@ -976,7 +985,7 @@ fn inverted<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'
 fn as_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let v = &a[0];
     if v.is_text() {
-        if cx.front::<crate::front::Front>()?.first(a[1].as_int()) {
+        if crate::front::first(cx, a[1].as_int())? {
             value::check_number(cx, v)?;
         }
         return Ok(Value::float(v.as_float()));

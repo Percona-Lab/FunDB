@@ -509,11 +509,16 @@ pub fn pass<'a>(v: &Value<'a>, t: &Type, now: i64, arena: &'a Arena) -> Value<'a
 
 /// Reports a text that is used as a number but is none.
 pub fn check_number(cx: &mut Cx, v: &Value) -> Result<()> {
-    let whole = |s: &[u8]| trim(s).is_empty() || entire(s, true);
+    check_as(cx, "DOUBLE", v)
+}
+
+pub fn check_as(cx: &mut Cx, kind: &str, v: &Value) -> Result<()> {
+    let empty = kind == "DOUBLE"; // is no wrong number then
+    let whole = |s: &[u8]| empty && trim(s).is_empty() || entire(s, true);
     if !v.is_text() || v.kind == Kind::Bytes && v.scale == 1 || whole(v.s) {
         return Ok(());
     }
-    front::truncated(cx, "DOUBLE", v)
+    front::truncated(cx, kind, v)
 }
 
 /// The text of a value to read as a date. Numbers may lack zeros at the start: 10101 is

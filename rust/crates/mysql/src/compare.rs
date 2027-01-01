@@ -2,7 +2,7 @@
 
 use crate::error::{code, error};
 use crate::expr::{Build, Compare, Expr, Like, Node, Origin};
-use crate::front::{Cx, Front, conversion, truncated};
+use crate::front::{Cx, Front, conversion, first, truncated};
 use crate::types::{Type, mixed};
 use crate::value::{self, check_number, date_digits, of_whole, printable, to_number, trim};
 use fundb_collate::Collation;
@@ -271,7 +271,7 @@ impl Build {
     }
 
     /// Converts the texts of x BETWEEN y AND z if y or z is a date, but x is not.
-    pub fn timed_range(&mut self, mut list: [Expr; 3]) -> [Expr; 3] {
+    pub fn range(&mut self, mut list: [Expr; 3]) -> [Expr; 3] {
         if list[0].t.is_text()
             && let Some(when) = list.iter().find(|e| e.t.is_time()).map(side)
         {
@@ -279,12 +279,14 @@ impl Build {
                 let text = std::mem::replace(e, Expr::null());
                 *e = self.timed(text, &when, Place::Lenient);
             }
+        } else if let Some(t) = list.iter().map(|e| e.t).find(Type::is_number) {
+            list = list.map(|e| self.numbered(e, &t));
         }
         list
     }
 
     /// Has a text that is compared with a number warn if it is none.
-    fn numbered(&mut self, e: Expr, other: &Type) -> Expr {
+    pub fn numbered(&mut self, e: Expr, other: &Type) -> Expr {
         if !other.is_number() || !e.t.is_text() {
             return e;
         }
@@ -422,7 +424,7 @@ fn today<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
 
 /// Warns that a constant compared with a TIME is none.
 fn no_clock<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    if cx.front::<Front>()?.first(a[2].as_int()) {
+    if first(cx, a[2].as_int())? {
         let (text, name) = (printable(a[0].s), String::from_utf8_lossy(a[1].s));
         let text = format!("Incorrect time value: '{text}' for column '{name}' at row 1");
         cx.warn(code::TRUNCATED_WRONG, text);
@@ -517,7 +519,7 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
             Ok(parsed.map_or(zero, |p| p.0))
         }
         None if is(FIXED) && !is(VARIABLE) => {
-            if f.first(once) && !name.is_empty() {
+            if first(cx, once)? && !name.is_empty() {
                 cx.warn(code::TRUNCATED_WRONG, wrong_for());
             }
             if is(LENIENT) {
@@ -529,7 +531,7 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
             ))
         }
         Some((t, _)) if is(FIXED) => {
-            if f.first(once) {
+            if first(cx, once)? {
                 if is(LISTED) {
                     truncated(cx, &lower, v)?;
                 } else if !name.is_empty() {
@@ -559,7 +561,7 @@ fn number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
     if !v.is_text() {
         return Ok(*v);
     }
-    if once >= 0 && cx.front::<Front>()?.first(once) {
+    if once >= 0 && first(cx, once)? {
         check_number(cx, v)?;
     }
     let n = to_number(v, arena);

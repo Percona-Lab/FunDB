@@ -4,6 +4,7 @@ use crate::compare::{key, keys};
 use crate::emit::{Layout, Leaf};
 use crate::error::unsupported;
 use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
+use crate::guard::subqueries;
 use crate::optimize::{Choice, Estimates, How, Optimizer, Order, is_plain};
 use crate::path::{Equal, Path, Places, Wanted, key_columns};
 use crate::query::{AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
@@ -66,13 +67,15 @@ pub struct Aim<'e> {
 
 /// What the expressions of a block need.
 pub struct Needs<'e> {
+    build: &'e Build,
     block: &'e Block,
     pub leaves: BTreeSet<Leaf>,
 }
 
 impl<'e> Needs<'e> {
-    pub fn of(block: &'e Block) -> Needs<'e> {
+    pub fn of(build: &'e Build, block: &'e Block) -> Needs<'e> {
         Needs {
+            build,
             block,
             leaves: BTreeSet::new(),
         }
@@ -87,36 +90,35 @@ impl<'e> Needs<'e> {
             Node::Aggregate(n) => {
                 self.leaves.insert(Leaf::Aggregate(*n));
             }
-            Node::Subquery(n) => {
-                let leaf = Leaf::Subquery(*n);
-                if have.is_some_and(|l| l.at.contains_key(&leaf)) {
-                    self.leaves.insert(leaf);
-                    return;
-                }
-                let block = self.block;
-                for e in inputs(block, *n) {
-                    deep(|| self.add(e, have));
-                }
-            }
             _ => {}
         });
+        let (build, block) = (self.build, self.block);
+        let found = subqueries(build, e, None, &mut |n, guard| {
+            if have.is_some_and(|l| l.answers(n, guard)) {
+                self.leaves.insert(Leaf::Subquery(n));
+            } else {
+                inputs(block, n).for_each(|e| deep(|| self.add(e, have)));
+            }
+            Ok(())
+        });
+        debug_assert!(found.is_ok());
     }
 }
 
 /// What a subquery needs of the block that it is in.
-fn inputs(b: &Block, n: u32) -> Vec<&Expr> {
+fn inputs(b: &Block, n: u32) -> impl Iterator<Item = &Expr> {
     let q = &b.subqueries[n as usize];
-    let mut all: Vec<&Expr> = q.block.outer.iter().map(|o| &o.e).collect();
-    if let SubqueryKind::Member { of, .. } = &q.kind {
-        all.extend(of);
-    }
-    all
+    let of = match &q.kind {
+        SubqueryKind::Member { of, .. } => &of[..],
+        _ => &[],
+    };
+    q.block.outer.iter().map(|o| &o.e).chain(of)
 }
 
 /// What has to be copied so that other rows have these leaves from register `base` on, and the
 /// layout of the other rows.
 fn moved(from: &Layout, leaves: &BTreeSet<Leaf>, base: usize) -> Result<(Vec<Operand>, Layout)> {
-    let (mut take, mut to) = (vec![], Layout::after(base));
+    let (mut take, mut to) = (vec![], Layout::after(base).guarded_as(from));
     for l in leaves {
         let Some(o) = from.at.get(l) else {
             return Err(Error::Plan("a value is not there any more"));
@@ -160,7 +162,7 @@ impl Planner<'_> {
         let after: Vec<&Expr> = after.chain(b.order.iter().map(|o| &o.0)).collect();
         let first = first_value(b).filter(|_| conditions.iter().all(is_plain));
         let of_first: Vec<(Expr, bool)> = first.iter().cloned().collect();
-        let mut needs = Needs::of(b);
+        let mut needs = Needs::of(self.build, b);
         for e in conditions.iter().chain(&b.group) {
             needs.add(e, None);
         }
@@ -652,33 +654,35 @@ impl Planner<'_> {
 
     /// Runs the subqueries that an expression needs.
     pub fn ready(&mut self, stage: &mut Stage, b: &Block, e: &Expr) -> Result<()> {
-        if e.deps & SUBQUERY == 0 {
-            return Ok(());
-        }
-        let mut list = vec![];
-        e.walk(&mut |x| {
-            if let Node::Subquery(n) = x.node {
-                list.push(n);
-            }
-        });
-        for n in list {
-            let leaf = Leaf::Subquery(n);
-            if stage.layout.at.contains_key(&leaf) {
-                continue;
+        self.ready_for(stage, b, e, None)
+    }
+
+    /// `ready` for an expression that is only read for rows for which `guard` holds.
+    fn ready_for(
+        &mut self,
+        stage: &mut Stage,
+        b: &Block,
+        e: &Expr,
+        guard: Option<&Expr>,
+    ) -> Result<()> {
+        subqueries(self.build, e, guard, &mut |n, guard| {
+            if stage.layout.answers(n, guard) {
+                return Ok(());
             }
             for e in inputs(b, n) {
-                self.ready(stage, b, e)?;
+                deep(|| self.ready_for(stage, b, e, guard))?;
             }
+            let when = guard.map(|g| stage.test(g)).transpose()?;
             self.depth += 1;
-            let made = self.subquery(stage, &b.subqueries[n as usize]);
+            let made = self.subquery(stage, &b.subqueries[n as usize], when.as_ref());
             self.depth -= 1;
             let made = made?;
             let to = stage.layout.register();
-            stage.layout.at.insert(leaf, Operand::Reg(to));
+            stage.layout.answer(n, Operand::Reg(to), guard);
             stage.attach(move |below, pipe| match made {
                 Made::Apply(outer, inner, reduce) => Box::new(steps::Apply {
                     below,
-                    when: None,
+                    when,
                     outer,
                     inner,
                     reduce,
@@ -687,7 +691,7 @@ impl Planner<'_> {
                 }),
                 Made::Member(of, inner, values) => Box::new(steps::Member {
                     below,
-                    when: None,
+                    when,
                     of,
                     inner,
                     values,
@@ -695,14 +699,19 @@ impl Planner<'_> {
                     pipe,
                 }),
             });
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
-    fn subquery(&mut self, stage: &mut Stage, q: &Subquery) -> Result<Made> {
+    fn subquery(
+        &mut self,
+        stage: &mut Stage,
+        q: &Subquery,
+        when: Option<&Operand>,
+    ) -> Result<Made> {
         let mut outer = vec![];
         for o in &q.block.outer {
-            outer.push((stage.compute(&o.e)?, o.param));
+            outer.push((stage.compute_for(when, &o.e)?, o.param));
         }
         let wanted = vec![!matches!(q.kind, SubqueryKind::Exists); q.block.out.len()];
         let (mut inner, out) = self.block(&q.block, &wanted)?;
@@ -722,7 +731,7 @@ impl Planner<'_> {
                 Made::Apply(outer, inner.finish().node, Reduce::Any(o))
             }
             SubqueryKind::Member { of, values } => {
-                let of: Result<Vec<_>> = of.iter().map(|e| stage.compute(e)).collect();
+                let of: Result<Vec<_>> = of.iter().map(|e| stage.compute_for(when, e)).collect();
                 inner.layout.result = out;
                 let values: Result<Vec<_>> = values.iter().map(|e| inner.compute(e)).collect();
                 Made::Member(of?, inner.finish().node, values?)
@@ -778,7 +787,7 @@ impl Planner<'_> {
                 distinct: a.distinct,
             });
         }
-        let mut needs = Needs::of(b);
+        let mut needs = Needs::of(self.build, b);
         after.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
         needs.leaves.retain(|l| !matches!(l, Leaf::Aggregate(_)));
         let below = stage.finish();
@@ -825,7 +834,7 @@ impl Planner<'_> {
         if by.is_empty() {
             return Ok((stage, out));
         }
-        let mut needs = Needs::of(b);
+        let mut needs = Needs::of(self.build, b);
         if !b.distinct {
             outs.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
         }

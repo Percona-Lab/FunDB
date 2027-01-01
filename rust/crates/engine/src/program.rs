@@ -2,8 +2,8 @@
 //!
 //! An expression is a list of operations. Each one reads registers of a row and fills another
 //! one, for all selected rows of a chunk before the next one begins. Operands that are only
-//! needed for some rows are lists of their own, see `Op::And`, `Op::Or`, `Op::Case` and
-//! `Op::Present`.
+//! needed for some rows are lists of their own, see `Op::And`, `Op::Or`, `Op::Case`,
+//! `Op::Present` and `Op::Test`.
 
 use crate::chunk::Table;
 use crate::context::{Context, Function, Ready};
@@ -161,6 +161,12 @@ pub enum Op {
     Present {
         of: Box<[Operand]>,
         rest: Box<Program>,
+        to: Reg,
+    },
+    /// 1 for the rows for which a condition holds, and 0 for the others and for those for which
+    /// it cannot be computed, without errors and warnings.
+    Test {
+        of: Box<(Program, Operand)>,
         to: Reg,
     },
     /// IF, CASE, COALESCE and their like.
@@ -327,6 +333,17 @@ impl Op {
                 to,
             } => logic((left, rest, right, *to), true, cx, arena, t, selection)?,
             Op::Present { of, rest, to } => present(of, rest, *to, cx, arena, t, selection)?,
+            Op::Test { of, to } => {
+                let (end, failed) = (t.end, t.failed.take());
+                cx.quietly(|cx| of.0.run(cx, arena, t, selection))?;
+                let sure = std::mem::replace(&mut t.end, end);
+                t.failed = failed;
+                let of = of.1.get(cx, arena)?;
+                for &i in selection.iter().take_while(|&&i| i < end) {
+                    let row = t.row(i);
+                    row[*to as usize] = Value::int((i < sure && holds(of.of(row))) as i64);
+                }
+            }
             Op::Case { arms, other, to } => case(arms, other, *to, cx, arena, t, selection)?,
             Op::Among { of, set, to } => {
                 let of = of.get(cx, arena)?;

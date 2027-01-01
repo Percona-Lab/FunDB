@@ -10,7 +10,7 @@
 //! | `scope`, `block`, `bind`, `grouping` | Look names up and make a [`query::Block`] of each query, with an [`expr::Expr`] for each expression. |
 //! | `compare`, `cast`, `convert`, `value`, `types` | MySQL's rules for comparing, casting, storing, computing and for the types of results. |
 //! | `optimize`, `path` | Choose the order of the joins and how each table is read. |
-//! | `plan`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
+//! | `plan`, `guard`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
 //! | `ddl`, `commands`, `listing`, `variables` | Definitions, statements without a plan, `SHOW` and `information_schema`, system variables. |
 //!
 //! # What to add where
@@ -49,6 +49,7 @@ pub mod fields;
 pub mod front;
 pub mod functions;
 pub mod grouping;
+pub mod guard;
 pub mod listing;
 pub mod modes;
 pub mod optimize;

@@ -2,7 +2,7 @@
 
 use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Turns};
 use crate::front::{Cx, Front, by_zero, undefined};
 use crate::types::{self, Type};
 use crate::value::{
@@ -152,11 +152,11 @@ fn pow<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
 /// l op r, where op is one of + - * / %.
 pub fn arithmetic(b: &mut Build, op: u8, l: Expr, r: Expr) -> Expr {
     let t = types::arithmetic(op, l.t, r.t);
-    let text = l.t.is_text() || r.t.is_text();
+    let (l, r) = (b.as_number(l, false), b.as_number(r, false));
     if op == b'/' {
         // Since MySQL 9 a quotient has only the digits that its type tells.
         let args = vec![l, r, Expr::info(t.scale as i64)];
-        return b.strict(t, if text { divide_texts } else { divide }, args);
+        return b.strict(t, divide, args).turned(turns_for(&t));
     }
     let ints = l.t.kind == Kind::Int && r.t.kind == Kind::Int;
     let decimals = l.t.kind == Kind::Decimal && r.t.kind == Kind::Decimal;
@@ -170,17 +170,22 @@ pub fn arithmetic(b: &mut Build, op: u8, l: Expr, r: Expr) -> Expr {
         b'*' if decimals => Kernel::MultiplyDecimals,
         _ => Kernel::None,
     };
-    let f = match (op, text) {
-        (b'+', false) => computed::<b'+'>,
-        (b'-', false) => computed::<b'-'>,
-        (b'*', false) => computed::<b'*'>,
-        (_, false) => computed::<b'%'>,
-        (b'+', true) => of_texts::<b'+'>,
-        (b'-', true) => of_texts::<b'-'>,
-        (b'*', true) => of_texts::<b'*'>,
-        (_, true) => of_texts::<b'%'>,
+    let f = match op {
+        b'+' => computed::<b'+'>,
+        b'-' => computed::<b'-'>,
+        b'*' => computed::<b'*'>,
+        _ => computed::<b'%'>,
     };
-    b.pair(t, f, kernel, l, r)
+    b.pair(t, f, kernel, l, r).turned(turns_for(&t))
+}
+
+/// Only DECIMAL arithmetic is done as soon as one side is NULL.
+fn turns_for(t: &Type) -> Turns {
+    if t.kind == Kind::Decimal {
+        Turns::InOrder
+    } else {
+        Turns::All
+    }
 }
 
 fn computed<'a, const OP: u8>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -189,12 +194,6 @@ fn computed<'a, const OP: u8>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) ->
         return by_zero(cx);
     }
     Ok(v)
-}
-
-fn of_texts<'a, const OP: u8>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    check_number(cx, &a[0])?;
-    check_number(cx, &a[1])?;
-    computed::<OP>(cx, arena, a)
 }
 
 fn divide<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -209,12 +208,6 @@ fn divide<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
     Ok(v)
 }
 
-fn divide_texts<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    check_number(cx, &a[0])?;
-    check_number(cx, &a[1])?;
-    divide(cx, arena, a)
-}
-
 /// l DIV r
 pub fn integer_divide(b: &mut Build, l: Expr, r: Expr) -> Expr {
     let unsigned = l.t.kind == Kind::Uint || r.t.kind == Kind::Uint;
@@ -222,7 +215,13 @@ pub fn integer_divide(b: &mut Build, l: Expr, r: Expr) -> Expr {
     if l.t.is_integer() {
         t.length = l.t.digits();
     }
-    b.strict(t, div, vec![l, r])
+    let turns = if l.t.is_integer() && r.t.is_integer() {
+        Turns::All
+    } else {
+        Turns::InOrder
+    };
+    let args = vec![b.as_number(l, true), b.as_number(r, true)];
+    b.strict(t, div, args).turned(turns)
 }
 
 fn div<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -254,6 +253,7 @@ pub fn negated(b: &mut Build, e: Expr) -> Expr {
     } else if t.kind != Kind::Decimal {
         t = types::arithmetic(b'-', Type::of(Kind::Int).always(), t);
     }
+    let e = b.as_number(e, false);
     b.strict(t, negative, vec![e])
 }
 

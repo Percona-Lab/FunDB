@@ -17,7 +17,7 @@ pub use number::{
 pub use text::trimmed;
 
 use crate::error::wrong_arguments;
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Turns};
 use crate::types::{Type, mixed};
 use fundb_engine::{Function, Result};
 use fundb_store::Kind;
@@ -311,7 +311,7 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
         false => args,
     };
     let t = match f.returns {
-        Returns::Special(build) => return build(b, args),
+        Returns::Special(build) => return Ok(build(b, args)?.turned(turns_of(f.name))),
         Returns::Text | Returns::TextOrNull => {
             let mut t = text_of(&args);
             t.length = length_of(f.name, &args);
@@ -350,7 +350,17 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
             return Ok(b.session(t, f.f, args, 0));
         }
     };
-    Ok(b.strict(t, f.f, args))
+    Ok(b.strict(t, f.f, args).turned(turns_of(f.name)))
+}
+
+/// In which order MySQL computes the arguments of a function.
+fn turns_of(name: &str) -> Turns {
+    match name {
+        "datediff" => Turns::All,
+        "locate" | "makedate" => Turns::First(&[1, 0]),
+        "lpad" | "rpad" | "substring_index" => Turns::First(&[0, 2, 1]),
+        _ => Turns::InOrder,
+    }
 }
 
 /// How long a text made by a function may be, as MySQL tells it.
