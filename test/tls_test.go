@@ -4,24 +4,22 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"math/big"
-	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/client"
-
-	"github.com/Percona-Lab/FunDB/internal/server"
 )
 
 // TestTLS uses an encrypted connection for commands of many sizes and for
 // several users.
 func TestTLS(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, "CREATE USER tls1 IDENTIFIED BY 'a', tls2 IDENTIFIED BY 'b'")
@@ -36,18 +34,19 @@ func TestTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := server.New(db.Peer(), "caching_sha2_password", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}})
+	private, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	h := how{cert: filepath.Join(t.TempDir(), "cert.pem"), key: filepath.Join(t.TempDir(), "key.pem")}
+	for name, b := range map[string]*pem.Block{h.cert: {Type: "CERTIFICATE", Bytes: cert}, h.key: {Type: "PRIVATE KEY", Bytes: private}} {
+		if err := os.WriteFile(name, pem.EncodeToMemory(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	defer l.Close()
-	go s.Serve(l)
+	at := started(t, keyspace, "secret", h).addr
 	for range 2 { // the second time the password is known already
-		p, err := client.Connect(l.Addr().String(), "tls1", "a", "", func(c *client.Conn) error {
+		p, err := client.Connect(at, "tls1", "a", "", func(c *client.Conn) error {
 			c.UseSSL(true)
 			return nil
 		})
@@ -79,7 +78,7 @@ func TestTLS(t *testing.T) {
 		one("SHOW STATUS LIKE 'Ssl_version'", "TLSv1.3")
 		p.Close()
 	}
-	if p, err := client.Connect(l.Addr().String(), "tls1", "a", ""); err == nil {
+	if p, err := client.Connect(at, "tls1", "a", ""); err == nil {
 		p.Close()
 		t.Error("REQUIRE SSL let a client in without")
 	}

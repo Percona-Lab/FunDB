@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	mrand "math/rand/v2"
-	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -27,11 +26,11 @@ import (
 )
 
 var (
-	addr  string
-	addr2 string // another server for the same data
-	db    *store.DB
-
-	servers []*server.Server // at addr and addr2
+	addr     string
+	addr2    string // another server for the same data
+	keyspace = fmt.Sprintf("test-%d", time.Now().UnixNano())
+	db       *instance // at addr
+	metricsAt [2]string // URLs of both
 )
 
 func TestMain(m *testing.M) {
@@ -52,55 +51,40 @@ func TestMain(m *testing.M) {
 	if os.Getenv("FUNDB_TEST_LONG") != "" { // have all transactions read by means of the history
 		fdb.EarlyPast = true
 	}
-	var err error
-	if external != "" {
-		keyspace := fmt.Sprintf("test-%d", time.Now().UnixNano())
-		var stop, stop2 func()
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	if external == "" {
+		first, err := store.Open(store.Options{Keyspace: keyspace})
 		must(err)
-		metricsAddr = l.Addr().String()
-		l.Close()
-		addr, stop, err = launch(keyspace, "secret", "-metrics-listen", metricsAddr)
-		must(err)
-		addr2, stop2, err = launch(keyspace, "secret")
-		if err != nil {
-			stop()
-		}
-		must(err)
-		code := m.Run()
-		leaveModes()
-		stop()
-		stop2()
-		os.Exit(code)
+		db = &instance{inner: &server.Probe{DB: first}}
 	}
-	db, err = store.Open(store.Options{Keyspace: fmt.Sprintf("test-%d", time.Now().UnixNano())})
+	one, err := start(keyspace, "secret", how{metrics: true})
 	must(err)
-	const plugin = "caching_sha2_password"
-	_, err = server.Prepare(db, "root", "secret", plugin, false)
-	must(err)
+	two, err := start(keyspace, "secret", how{metrics: true})
+	if err != nil {
+		one.stop()
+		panic(err)
+	}
+	addr, addr2, db = one.addr, two.addr, one.db
+	metricsAt = [2]string{one.metrics + "/metrics", two.metrics + "/metrics"}
 	if fdb.EarlyPast {
-		must(db.ChangeLong(func(l *store.Long) { l.On = true }))
+		c, err := sql.Open("mysql", "root:secret@tcp("+addr+")/")
+		must(err)
+		_, err = c.Exec("SET GLOBAL fundb_long_transactions = ON")
+		c.Close()
+		must(err)
 		time.Sleep(6 * time.Second)
 	}
-	serve := func(db *store.DB) string {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		must(err)
-		s, err := server.New(db, plugin, nil)
-		must(err)
-		s.LoadDirectory = loadDirectory
-		s.DuckDB = os.Getenv("DUCKDB_LIBRARY")
-		servers = append(servers, s)
-		go s.Serve(l)
-		return l.Addr().String()
-	}
-	addr, addr2 = serve(db), serve(db.Peer())
-	os.Exit(m.Run())
+	code := m.Run()
+	leaveModes()
+	one.stop()
+	two.stop()
+	removeProgram()
+	os.Exit(code)
 }
 
 // open connects to a fresh database. text selects the text protocol.
 func open(t *testing.T, text bool) *sql.DB { return openAt(t, addr, db, text) }
 
-func openAt(t *testing.T, addr string, db *store.DB, text bool) *sql.DB {
+func openAt(t *testing.T, addr string, db *instance, text bool) *sql.DB {
 	t.Helper()
 	name := strings.NewReplacer("/", "_", "=", "_").Replace(t.Name())
 	dsn := func(schema string) string {
@@ -118,34 +102,9 @@ func openAt(t *testing.T, addr string, db *store.DB, text bool) *sql.DB {
 	}
 	t.Cleanup(func() {
 		c.Close()
-		if external != "" {
-			checkTables(t, addr, name)
-			return
-		}
 		check(t, db, name)
 	})
 	return c
-}
-
-// check verifies the indexes of every table in a schema after a test.
-func check(t *testing.T, db *store.DB, schema string) {
-	t.Helper()
-	if db == nil {
-		return // see checkTables
-	}
-	c := db.CachedCatalog()
-	if c == nil || c.Schemas[schema] == nil {
-		return
-	}
-	for table := range c.Schemas[schema].Tables {
-		_, bad, err := db.CheckTable(schema, table)
-		if errors.Is(err, store.ErrNoTable) { // dropped; the cache learns of it later
-			continue
-		}
-		if err != nil || len(bad) > 0 {
-			t.Errorf("table %s: %v %v", table, err, bad[:min(len(bad), 5)])
-		}
-	}
 }
 
 type querier interface {
@@ -467,10 +426,14 @@ func TestCounter(t *testing.T) {
 
 // Not parallel: DDL of other tests would abort its transactions.
 func TestSession(t *testing.T) {
-	inside(t)
 	c := open(t, true)
 	c.SetMaxOpenConns(1)
-	want(t, c, []string{fsql.VersionOf(0)}, "SELECT VERSION()")
+	if external == "" {
+		want(t, c, []string{fsql.VersionOf(0)}, "SELECT VERSION()")
+	}
+	if v := rows(t, c, "SELECT VERSION()")[0]; !strings.HasPrefix(v, "9.7.") {
+		t.Error("version", v)
+	}
 	want(t, c, []string{"1|TestSession"}, "SELECT 1, DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
 	want(t, c, []string{"t"}, "SHOW TABLES")
@@ -601,7 +564,7 @@ func TestLargeValues(t *testing.T) {
 // TestTemporaryTableIsPrivate checks that other sessions see nothing of a
 // temporary table, and that nothing remains of it.
 func TestTemporaryTableIsPrivate(t *testing.T) {
-	inside(t)
+	db.needed(t)
 	c := open(t, true)
 	c.SetMaxOpenConns(2)
 	ctx := context.Background()
@@ -625,10 +588,7 @@ func TestTemporaryTableIsPrivate(t *testing.T) {
 	fails(t, b, 1146, "SELECT * FROM x")
 	a.Raw(func(any) error { return driver.ErrBadConn }) // closes the connection
 	for try := 0; ; try++ {
-		n, err := db.Orphans()
-		if err != nil {
-			t.Fatal(err)
-		}
+		n := db.keys(t, "orphans")
 		if n == 0 {
 			break
 		}

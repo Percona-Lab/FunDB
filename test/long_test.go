@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
-	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -22,46 +20,13 @@ const tooLate = 6 * time.Second
 
 // longServers starts two servers for a keyspace of their own in which transactions can be
 // long, and returns connections to a new schema.
-func longServers(t *testing.T) (d *store.DB, one, two *sql.DB) {
+func longServers(t *testing.T) (d *instance, one, two *sql.DB) {
 	t.Helper()
 	keyspace := fmt.Sprintf("long-%d", rand.Uint64())
-	if external != "" {
-		connect := func() func(schema string) *sql.DB {
-			a, _ := launched(t, keyspace, "secret")
-			return func(schema string) *sql.DB {
-				c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s", a, schema))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { c.Close() })
-				return c
-			}
-		}
-		first := connect()
-		second := connect()
-		exec(t, first(""), "CREATE DATABASE test")
-		exec(t, first(""), "SET GLOBAL fundb_long_transactions = ON")
-		time.Sleep(tooLate)
-		return nil, first("test"), second("test")
-	}
-	d = db.Within(keyspace)
-	const plugin = "caching_sha2_password"
-	if _, err := server.Prepare(d, "root", "secret", plugin, false); err != nil {
-		t.Fatal(err)
-	}
-	connect := func(d *store.DB) func(schema string) *sql.DB {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := server.New(d, plugin, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.LoadDirectory = loadDirectory
-		go s.Serve(l)
-		return func(schema string) *sql.DB {
-			c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s", l.Addr(), schema))
+	connect := func() (*instance, func(schema string) *sql.DB) {
+		p := started(t, keyspace, "secret", how{})
+		return p.db, func(schema string) *sql.DB {
+			c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s", p.addr, schema))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +34,8 @@ func longServers(t *testing.T) (d *store.DB, one, two *sql.DB) {
 			return c
 		}
 	}
-	first, second := connect(d), connect(d.Peer())
+	d, first := connect()
+	_, second := connect()
 	exec(t, first(""), "CREATE DATABASE test")
 	exec(t, first(""), "SET GLOBAL fundb_long_transactions = ON")
 	time.Sleep(tooLate)
@@ -447,44 +413,36 @@ func TestLongDefinitions(t *testing.T) {
 
 // TestLongSwitch turns the option off and on, and has servers forget what is too old.
 func TestLongSwitch(t *testing.T) {
-	inside(t)
 	d, one, two := longServers(t)
 	exec(t, one, "CREATE TABLE a (id INT PRIMARY KEY, v VARCHAR(1000))")
 	exec(t, one, "INSERT INTO a VALUES (1, 'old'), (2, 'old')")
-	entries := func() int {
-		t.Helper()
-		n, err := d.PastKeys()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if entries() == 0 {
+	if d.open() && d.keys(t, "past") == 0 {
 		t.Error("there is no history")
 	}
+	// The servers look for what is too old every 10 seconds.
+	gone := func(what string) {
+		t.Helper()
+		for until := time.Now().Add(5 * tooLate); d.keys(t, "past") > 0; time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(until) {
+				t.Fatalf("%d entries %s", d.keys(t, "past"), what)
+			}
+		}
+	}
+	watch := started(t, d.keyspace, "secret", how{metrics: true})
 	s := session(t, one)
 	exec(t, s, "START TRANSACTION WITH CONSISTENT SNAPSHOT")
 	exec(t, two, "UPDATE a SET v = 'new'")
 	// The server keeps what the transaction needs, the caretakers remove the rest.
 	time.Sleep(3 * tooLate)
-	if err := d.TrimPast(); err != nil {
-		t.Fatal(err)
-	}
 	if got := rowsOf(t, s, "SELECT * FROM a"); got != "1|old|\n2|old|\n" {
 		t.Errorf("a transaction for which the history was kept: %q", got)
 	}
-	l, err := d.LongState()
-	if err != nil || !l.On || l.Oldest < 2*tooLate || l.Reach < l.Oldest {
-		t.Errorf("state: %+v %v", l, err)
+	m := scrape(t, watch, "fundb_long")
+	if oldest, reach := m[`fundb_long_oldest_seconds{tenant=""}`], m[`fundb_long_history_seconds{tenant=""}`]; oldest < 2*tooLate.Seconds() || reach < oldest {
+		t.Errorf("metrics: %v", m)
 	}
 	exec(t, s, "COMMIT")
-	time.Sleep(3 * tooLate)
-	if err := d.TrimPast(); err != nil {
-		t.Fatal(err)
-	}
-	if n := entries(); n != 0 {
-		t.Errorf("%d entries that nobody needs", n)
-	}
+	gone("that nobody needs")
 
 	// Too much of it.
 	exec(t, one, "SET GLOBAL fundb_long_transactions_max_history = 1048576")
@@ -494,9 +452,6 @@ func TestLongSwitch(t *testing.T) {
 		exec(t, two, "UPDATE a SET v = REPEAT(?, 1000)", string(rune('a'+i)))
 	}
 	for i := 0; ; i++ {
-		if err := d.TrimPast(); err != nil {
-			t.Fatal(err)
-		}
 		_, err := s.ExecContext(context.Background(), "SELECT * FROM a")
 		if err != nil {
 			wantCode(t, err, 1213, "too much history")
@@ -505,7 +460,7 @@ func TestLongSwitch(t *testing.T) {
 			}
 			break
 		}
-		if i == 30 {
+		if i == 60 {
 			t.Fatal("the limit of the history does not count")
 		}
 		time.Sleep(time.Second)
@@ -517,14 +472,13 @@ func TestLongSwitch(t *testing.T) {
 		t.Errorf("settings: %s", got)
 	}
 	time.Sleep(tooLate)
-	_, err = s.ExecContext(context.Background(), "SELECT * FROM a")
+	_, err := s.ExecContext(context.Background(), "SELECT * FROM a")
+	for until := time.Now().Add(2 * tooLate); err == nil && time.Now().Before(until); { // FoundationDB may remember a little more
+		time.Sleep(200 * time.Millisecond)
+		_, err = s.ExecContext(context.Background(), "SELECT * FROM a")
+	}
 	wantCode(t, err, 1213, "after the option was turned off")
-	if err := d.TrimPast(); err != nil {
-		t.Fatal(err)
-	}
-	if n := entries(); n != 0 {
-		t.Errorf("%d entries although it is off", n)
-	}
+	gone("although it is off")
 }
 
 func init() {

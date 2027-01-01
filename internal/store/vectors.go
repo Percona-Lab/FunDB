@@ -1361,9 +1361,23 @@ func (t *Txn) checkVectors(tab *Table, ix *Index, rows []Row) (bad []Violation, 
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		pk := packValues(nil, row, tab.PrimaryKey)
-		b, err := view.Get(withKey(ix.vectorKey("l"), pk)).Get()
+	pks, places := make([][]byte, len(rows)), make([]fdb.FutureByteSlice, len(rows)) // all at once, as there are 5 seconds
+	for i, row := range rows {
+		pks[i] = packValues(nil, row, tab.PrimaryKey)
+		places[i] = view.Get(withKey(ix.vectorKey("l"), pks[i]))
+	}
+	codes := make([]fdb.FutureByteSlice, len(rows))
+	for i := range rows {
+		b, err := places[i].Get()
+		if err != nil {
+			return nil, err
+		}
+		if len(b) == 8 {
+			codes[i] = view.Get(withKey(ix.vectorKey("e", int64(binary.BigEndian.Uint64(b))), pks[i]))
+		}
+	}
+	for i, row := range rows {
+		b, err := places[i].Get()
 		if err != nil {
 			return nil, err
 		}
@@ -1372,7 +1386,7 @@ func (t *Txn) checkVectors(tab *Table, ix *Index, rows []Row) (bad []Violation, 
 			continue
 		}
 		id := int64(binary.BigEndian.Uint64(b))
-		code, err := view.Get(withKey(ix.vectorKey("e", id), pk)).Get()
+		code, err := codes[i].Get()
 		if err != nil {
 			return nil, err
 		}
