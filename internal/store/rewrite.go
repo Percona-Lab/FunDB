@@ -545,7 +545,11 @@ func (w *rewriter) put(b *Batch, rows []oldRow, again bool) (later []bool, err e
 					continue
 				}
 				if c.index != nil {
-					owners = [][]byte{to.rowPart(appendKey(to.rowPrefix, v...))}
+					owner, err := to.ownerKey(v)
+					if err != nil {
+						return nil, err
+					}
+					owners = [][]byte{to.rowPart(owner)}
 				} else {
 					owners = [][]byte{to.rowPart(c.key)}
 				}

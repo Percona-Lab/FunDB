@@ -166,7 +166,7 @@ func (p *path) finish(src *source, n int, locking bool) {
 	}
 	p.keyOnly = !src.table.IsPast()
 	for c, used := range src.used {
-		if used && (src.table.Columns[c].Type.LostInKeys() || src.table.Columns[c].Generated != "" || !slices.Contains(p.columns, c)) {
+		if used && !p.index.Has(c) {
 			p.keyOnly = false
 		}
 	}

@@ -21,6 +21,7 @@ How to install, run, watch, back up and repair FunDB with its FoundationDB clust
 [Backup](#backup-and-restore) ·
 [Loading data](#loading-data) ·
 [Exporting data](#exporting-data) ·
+[Covering indexes](#covering-indexes) ·
 [Large values](#large-values) ·
 [Events](#events) ·
 [Schema changes](#schema-changes) ·
@@ -310,6 +311,7 @@ FunDB accepts most of MySQL's system variables, because clients set them. These 
 | `js_lang.max_mem_size`, `js_lang.max_console_log_size` | global: bytes that a context of [JavaScript](#javascript) may have, 8 MB by default, and lines of its console, 1 MB by default |
 | `fundb_binlog_javascript` | global: `ON` puts routines in JavaScript into the binary log as they are, for [replicas](replication.md#what-arrives-on-mysql) that have the language |
 | `fundb_memory`, `fundb_transaction_memory` | read only: what [`-memory` and `-transaction-memory`](#memory) are on this server |
+| `fundb_index_texts` | `ON` by default: new indexes hold the texts of their columns, see [covering indexes](#covering-indexes) |
 | `local_infile` | global: allows `LOAD DATA LOCAL` |
 | `innodb_compressed_columns_zip_level`, `innodb_compressed_columns_threshold`, `fundb_compressed_columns_zstd_level` | global: how [compressed columns](#compressed-columns) are stored |
 | `fundb_vector_recall` | which part of the nearest rows a [vector search](architecture.md#vector-search) should find, 0.95 by default. 1 finds all, but takes longer |
@@ -1706,6 +1708,30 @@ Only DuckDB itself can write its files. FunDB does not contain it, but loads its
 
 The file is made in a directory for temporary files (`-spool-directory`) and copied to its place at the end, so there has to be room for it twice, or once with S3. All other formats go to their place directly.
 
+## Covering indexes
+
+A query that finds all its columns in an index does not read the rows. In FunDB every row that is looked up is a read over the network, so this is worth more than in MySQL. An index has its own columns and those of the primary key, as in InnoDB.
+`INCLUDE` adds others, as in PostgreSQL and SQL Server:
+
+```sql
+CREATE TABLE orders (
+  id       BIGINT PRIMARY KEY,
+  customer VARCHAR(100),
+  placed   DATETIME,
+  total    DECIMAL(10,2),
+  KEY customer (customer, placed) INCLUDE (total)
+);
+CREATE INDEX placed ON orders (placed) INCLUDE (customer, total);
+SELECT placed, total FROM orders WHERE customer = 'Ann';  -- reads the index only
+```
+
+* **Included columns do not order the index** and do not count for `UNIQUE`. A condition on them is checked before rows are read. They can have any type except `TEXT`, `BLOB`, `JSON`, `VECTOR` and spatial ones, and together up to 65,535 bytes. Generated columns cannot be included.
+* **They cost space and writes**: the values are stored once more, and changing one changes the index too.
+* **Texts of the index itself need no `INCLUDE`.** They are stored in it unless they [follow from the key](architecture.md#covering-indexes). `INCLUDE NONE` after an index turns that off for one that is never read for its texts, and
+  `fundb_index_texts = OFF` for all indexes that the session creates.
+* `SHOW CREATE TABLE` has both in a comment `/*F! ... */`, so that MySQL and MariaDB can load the definition. Replicas get it in this form too.
+* **Indexes from versions before 1/1/2027** hold no texts until they are built again: `ALTER TABLE ... FORCE` does that while the table is in use. Those on binary strings and `utf8mb4_0900_bin` need nothing.
+
 ## Large values
 
 Long texts, JSON documents and binary values of long rows are stored [apart from the row](architecture.md#large-values), as in InnoDB. Queries that do not name such a column do not read it. That needs no settings. If you know better than the
@@ -1932,6 +1958,9 @@ table definitions while old and new servers run together, and take the first [sn
 
 Versions from 12/31/2026 on store [large values](#large-values) in another way. They read rows of older versions, but **older versions cannot read theirs** and report a corrupt row. So let old and new servers run together only for as long as
 the restarts take, better without writing rows over 8 kB, and do not go back to an older version without a backup from before. Existing rows change when they are written the next time; `ALTER TABLE ... FORCE` writes all of them.
+
+Versions from 1/1/2027 on store texts and [included columns](#covering-indexes) in new indexes. An older server cannot maintain such an index: what it writes leads to an error when the index is read, until `ALTER TABLE ... FORCE` builds it again.
+So create tables and indexes only when all servers have the new version.
 
 **FoundationDB.** All servers of a cluster change their version together, and clients have to fit:
 

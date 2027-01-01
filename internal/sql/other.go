@@ -371,6 +371,7 @@ func (s *Session) createTableText(t *store.Table) string {
 		} else {
 			l += quoteName(ix.Name) + " " + key(ix, ix.Columns, ix.Unique, ix.Period)
 		}
+		l += includeText(t, ix)
 		if ix.State != store.IndexPublic {
 			l += " /* being built */"
 		}

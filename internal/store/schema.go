@@ -176,7 +176,16 @@ type Index struct {
 	// Spatial is set for SPATIAL indexes, see spatial.go.
 	Spatial *SpatialIndex `json:"spatial,omitempty"`
 
+	// Include are the columns that INCLUDE names, and Bare tells that the index is not to hold
+	// the texts of its key. Holds is what its entries do hold, see holds.go.
+	Include []int `json:"include,omitempty"`
+	Bare    bool  `json:"bare,omitempty"`
+	Holds   []int `json:"holds,omitempty"`
+
 	prefix []byte
+	texts  []bool // places in the key from which texts can be taken
+	given  []bool // the columns there
+	has    []bool // columns of which entries have the values
 }
 
 // SortIndexes puts the indexes in the order that MySQL gives them: unique ones
@@ -376,6 +385,7 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	for _, list := range [][]*Index{t.Indexes, t.FullText} {
 		for _, ix := range list {
 			ix.prefix = ks.index(t.ID, ix.ID)
+			t.bindHolds(ix)
 			if ix.Spatial != nil {
 				ix.Spatial = ix.Spatial.bind()
 			}

@@ -40,11 +40,16 @@ type design struct {
 	now          time.Time // of the statement
 	period       *periodDesign
 	keyPeriod    bool // the primary key ends with it
+	bare         bool // new indexes do not hold the texts of their keys
+	anew         bool // the entries of all indexes are going to be written
 }
 
 type indexDesign struct {
 	store.Index
-	columns []*store.Column
+	columns  []*store.Column
+	includes []*store.Column // of INCLUDE
+	holds    []*store.Column // what its entries hold now
+	fresh    bool            // it has none yet
 }
 
 // keyPart is a column of a key as it is written in a statement.
@@ -68,6 +73,8 @@ type keyDef struct {
 	spatial   bool // it is a SPATIAL key; fullText is set too
 	comment   string
 	invisible bool
+	includes  []string
+	bare      bool // INCLUDE NONE
 }
 
 func (k *keyDef) options(o *ast.IndexOption) {
@@ -79,6 +86,7 @@ func (k *keyDef) options(o *ast.IndexOption) {
 			k.vector, k.cosine, k.parser = true, distance == "cosine", distance
 		}
 		k.comment, k.invisible = o.Comment, o.Visibility == ast.IndexVisibilityInvisible
+		k.include(o.SecondaryEngineAttr)
 	}
 }
 
@@ -89,7 +97,7 @@ const hiddenKey = "(row id)"
 const maxKeyBytes = 3072
 
 func (s *Session) designOf(t *store.Table) *design {
-	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers, partitioning: t.Partitioning, now: s.now().UTC()}
+	d := &design{maria: s.maria(), systems: s.systems(), nextColumn: t.NextColumnID, nextIndex: t.NextIndexID, name: t.Name, collation: t.Collation, comment: t.Comment, triggers: t.Triggers, partitioning: t.Partitioning, now: s.now().UTC(), bare: !s.isOn(indexTexts)}
 	if t.Versioning != nil {
 		own := *t.Versioning
 		d.versioning = &own
@@ -118,13 +126,13 @@ func (s *Session) designOf(t *store.Table) *design {
 	}
 	d.primary = at(t.PrimaryKey)
 	for _, ix := range t.Indexes {
-		d.indexes = append(d.indexes, &indexDesign{*ix, at(ix.Columns)})
+		d.indexes = append(d.indexes, &indexDesign{Index: *ix, columns: at(ix.Columns), includes: at(ix.Include), holds: at(ix.Holds)})
 	}
 	for _, k := range t.ForeignKeys {
 		d.foreign = append(d.foreign, &foreignDesign{ForeignKey: *k, columns: at(k.Columns)})
 	}
 	for _, ix := range t.FullText {
-		d.fullText = append(d.fullText, &indexDesign{*ix, at(ix.Columns)})
+		d.fullText = append(d.fullText, &indexDesign{Index: *ix, columns: at(ix.Columns)})
 	}
 	return d
 }
@@ -199,7 +207,7 @@ func (d *design) setPrimary(parts []keyPart) (err error) {
 		c.NotNull = true
 	}
 	if prefixes != nil { // rows are found by a hidden key, as the prefixes do not tell all of it
-		ix := &indexDesign{store.Index{ID: max(d.nextIndex, 1), Name: "PRIMARY", Unique: true, Prefixes: prefixes, State: store.IndexPublic}, cols}
+		ix := &indexDesign{Index: store.Index{ID: max(d.nextIndex, 1), Name: "PRIMARY", Unique: true, Prefixes: prefixes, State: store.IndexPublic, Bare: d.bare}, columns: cols, fresh: true}
 		d.nextIndex = ix.ID + 1
 		d.indexes = slices.Insert(d.indexes, 0, ix)
 		return nil
@@ -331,6 +339,10 @@ func (d *design) addIndex(k keyDef) error {
 			}
 		}
 	}
+	includes, err := d.included(k)
+	if err != nil {
+		return err
+	}
 	name := k.name
 	for n := 1; name == ""; n++ { // named after the first column, then _2, _3, ...
 		name = cols[0].Name
@@ -357,18 +369,19 @@ func (d *design) addIndex(k keyDef) error {
 	d.nextIndex++
 	if k.spatial {
 		ix.Spatial = d.spatialIndex(cols[0])
-		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+		d.fullText = append(d.fullText, &indexDesign{Index: ix, columns: cols})
 	} else if k.vector {
 		ix.Vector = &store.VectorIndex{Cosine: k.cosine}
-		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+		d.fullText = append(d.fullText, &indexDesign{Index: ix, columns: cols})
 	} else if k.fullText {
 		ix.Text = &store.TextIndex{Ngram: strings.EqualFold(k.parser, "ngram"), AllWords: k.allWords}
 		if k.parser != "" && !ix.Text.Ngram {
 			return mysql.NewError(1128, "Function '"+k.parser+"' is not defined")
 		}
-		d.fullText = append(d.fullText, &indexDesign{ix, cols})
+		d.fullText = append(d.fullText, &indexDesign{Index: ix, columns: cols})
 	} else {
-		d.indexes = append(d.indexes, &indexDesign{ix, cols})
+		ix.Bare = k.bare || d.bare
+		d.indexes = append(d.indexes, &indexDesign{Index: ix, columns: cols, includes: includes, fresh: true})
 	}
 	return nil
 }
@@ -501,8 +514,15 @@ func (d *design) table() (*store.Table, error) {
 		if err := checkKey(ix.columns, ix.Prefixes); err != nil {
 			return nil, err
 		}
+		if err := checkIncluded(ix.includes); err != nil {
+			return nil, err
+		}
 		def := ix.Index
-		def.Columns = at(ix.columns)
+		def.Columns, def.Include, def.Holds = at(ix.columns), at(ix.includes), at(ix.holds)
+		if ix.fresh || d.anew {
+			def.Bare = def.Bare || d.bare && len(ix.holds) == 0 // from before there was a choice
+			t.LayOut(&def)
+		}
 		t.Indexes = append(t.Indexes, &def)
 	}
 	t.SortIndexes()

@@ -203,8 +203,8 @@ Keys use FoundationDB's tuple encoding, under one prefix per `-keyspace`.
 | `(ks, "l", name)` | holder of a `GET_LOCK()` lock and when its lease ends |
 | `(ks, "r", table id, pk...)` | row: all other columns, each with its column id |
 | `(ks, "b", table id, pk..., n)` | n-th part of a row above 90 kB |
-| `(ks, "i", table id, index id, columns..., pk...)` | index entry, empty |
-| `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key |
+| `(ks, "i", table id, index id, columns..., pk...)` | index entry: [texts and included columns](#covering-indexes), or empty |
+| `(ks, "i", table id, index id, columns...)` | entry of a unique index: the primary key, then the same |
 | `(ks, "i", table id, index id, word, pk...)` | entry of a [`FULLTEXT` index](#full-text-search): how often the word is in the row, and where |
 | `(ks, "i", table id, index id, "e", cluster, pk...)` and others | a [`VECTOR` index](#vector-search): the rows of each cluster with short codes, the cluster of each row, the centres |
 | `(ks, "i", table id, index id, 0x01, square, pk...)` → box, `(…, 0x02, size)` | a [`SPATIAL` index](#spatial-data) |
@@ -220,6 +220,18 @@ of a procedure, must fit into one value of 100 kB.
 An index on a column prefix, such as `name(10)`,
 holds the first 10 collation weights rather than characters, so that texts that
 are equal still share an entry; the condition is checked again on the row.
+
+### Covering indexes
+
+The key of an index entry has the weights of a text, and from those one cannot tell `Oslo` from `oslo`. InnoDB keeps the text in its indexes, and FunDB does the same: what the key does not tell is in the value of the entry.
+So a query whose columns are all in the index does not read rows, which `EXPLAIN` shows as "Covering index" or "Using index". Each row that it need not look up is a read less.
+
+* **Nothing is stored twice without need.** `utf8mb4_0900_bin` and binary strings are in the key as they are. The other texts are left out of the value if they follow from the weights: in `utf8mb4_bin` and the like, those without a space at the end;
+  in `utf8mb4_0900_ai_ci`, `utf8mb4_uca1400_ai_ci` and `utf8mb4_general_ci`, those of ASCII characters without capital letters, such as `order-1234` or `ann@example.com`.
+* **The texts of the primary key** are treated in the same way, as they are part of every index.
+* **`INCLUDE (columns)`** [adds other columns](operations.md#covering-indexes) that do not count for the order.
+* Only whole columns count. An index on `name(10)` does not have the text of `name`, and a query reads the row for it.
+* The value begins with a byte that marks the format, so an entry written by a server that does not know it leads to an error, and never to a wrong text.
 
 ### Large values
 
@@ -298,12 +310,12 @@ If the table got id 42, the row is stored as three pairs, written in one transac
 |---|---|
 | `("fundb", "r", 42, 7)` | the version of the format, then column id, type and value of `email` and `city` |
 | `("fundb", "i", 42, 1, weights of "ann@example.com")` | the encoded primary key, 7 |
-| `("fundb", "i", 42, 2, weights of "Oslo", 7)` | empty |
+| `("fundb", "i", 42, 2, weights of "Oslo", 7)` | a mark of the format, then column id, type and value of `city` |
 
 Some consequences:
 
-* An index holds weights, not text. A query that needs the text of an indexed column still reads the row;
-  one that needs only numbers, dates or the primary key can be answered from the index alone.
+* `ann@example.com` follows from its weights, and "Oslo" does not, because of its capital letter. So the value of the second entry has the text too, and
+  a query for `city` and the primary key can be [answered from the index alone](#covering-indexes).
 * A unique index allows several NULLs, as in MySQL, so entries with a NULL have the primary key in the key.
 * Every row names its columns by id. This is why adding, dropping and renaming columns leaves rows alone.
 * Rows of a table are neighbours, sorted by primary key, as in InnoDB. Reading a range is one request that

@@ -66,7 +66,7 @@ func (t *Table) bindPast(ks keyspace) {
 	p.Indexes = nil
 	for _, ix := range t.Indexes {
 		x := *ix
-		x.ID, x.Unique, x.Past = ix.Past, false, 0
+		x.ID, x.Unique, x.Past, x.Holds = ix.Past, false, 0, nil
 		x.prefix = ks.index(t.ID, x.ID)
 		p.Indexes = append(p.Indexes, &x)
 	}

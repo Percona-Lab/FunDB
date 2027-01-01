@@ -74,7 +74,7 @@ func (o *overlap) starts(k fdb.Key) (early, late bool, err error) {
 		at = o.index.prefix
 	}
 	other := make(Row, len(o.table.Columns))
-	if err := o.table.decodeKey(other, k[len(at):], cols); err != nil {
+	if err := o.table.decodeKey(other, k[len(at):], cols, nil); err != nil {
 		return false, false, err
 	}
 	end, start := cols[n], cols[n+1]
@@ -92,7 +92,8 @@ func (b *Batch) owners(o *overlap, limit int, add bool) (out [][]byte, err error
 		if o.index == nil {
 			return k[len(o.table.rowPrefix):]
 		}
-		return v
+		pk, _, _ := splitEntry(v)
+		return pk
 	}
 	seen := false
 	for len(out) < limit {

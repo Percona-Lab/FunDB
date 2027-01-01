@@ -715,7 +715,7 @@ func (s *Session) tableFrom(x *ast.CreateTableStmt, settings *tableSettings) (*s
 }
 
 func (s *Session) newTable(x *ast.CreateTableStmt, settings *tableSettings) (*store.Table, error) {
-	d := &design{name: x.Table.Name.O, maria: s.maria(), systems: s.systems(), now: s.now().UTC()}
+	d := &design{name: x.Table.Name.O, maria: s.maria(), systems: s.systems(), now: s.now().UTC(), bare: !s.isOn(indexTexts)}
 	settings.apply(d)
 	var primary []keyPart
 	var keys []keyDef
@@ -882,7 +882,9 @@ func constraint(k *ast.Constraint) (key keyDef, primary bool, err error) {
 	}
 	key.name = k.Name
 	key.options(k.Option)
-	key.parts, err = keyParts(k.Keys)
+	if key.parts, err = keyParts(k.Keys); err == nil && primary && (key.includes != nil || key.bare) {
+		err = mysql.NewError(mysql.ER_WRONG_USAGE, "Incorrect usage of INCLUDE and PRIMARY KEY, whose entries are the rows")
+	}
 	return key, primary, err
 }
 
@@ -944,6 +946,7 @@ func (s *Session) copyOf(n *ast.TableName, name string, temporary bool) (*store.
 	for _, ix := range d.indexes {
 		ix.State = store.IndexPublic // there is nothing to build
 	}
+	d.anew = true
 	return d.table()
 }
 

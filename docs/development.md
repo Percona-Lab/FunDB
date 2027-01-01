@@ -138,7 +138,7 @@ third_party         the FoundationDB submodule, never changed
 |---|---|
 | Connection, transactions, loading the catalog | `store.go` |
 | Keys and definitions | `schema.go`: `keyspace` builds every key |
-| Encoding of rows and index entries | `row.go`, `apart.go` (large values), `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
+| Encoding of rows and index entries | `row.go`, `apart.go` (large values), `holds.go` (texts and included columns in indexes), `value.go`, `decimal.go`, `datetime.go`, `time.go`, `collate.go` |
 | Reading and writing rows | `dml.go`: `Scan`, `Batch` |
 | Full-text search | `text.go` (words and index entries), `textquery.go` (the language of searches), `textsearch.go` (finding and ranking rows) |
 | Vector search | `vectors.go` (index entries, dividing clusters), `vectorsearch.go` (finding rows, how far to look); the arithmetic is in `internal/vector` |

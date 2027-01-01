@@ -1129,12 +1129,12 @@ func (d *DB) backfillStep(schema, name string, tableID, indexID int64, p *buildP
 				}
 			}
 			for i, c := range checks {
-				pk := packValues(nil, rows[i], tab.PrimaryKey)
+				_, v, _ := tab.indexEntry(ix, rows[i])
 				if c.over != nil {
 					if err := b.apart(c.over, tab.RowKey(rows[i])); err != nil {
 						return err
 					}
-					b.putIndex(c.key, pk)
+					b.putIndex(c.key, v)
 					continue
 				}
 				stored, seen := b.overlay[string(c.key)]
@@ -1144,10 +1144,14 @@ func (d *DB) backfillStep(schema, name string, tableID, indexID int64, p *buildP
 					}
 				}
 				// A writer may have indexed this very row already.
-				if stored != nil && string(stored) != string(pk) {
-					return tab.duplicate(ix, rows[i])
+				if stored != nil {
+					if owner, err := tab.ownerKey(stored); err != nil {
+						return err
+					} else if string(owner) != string(tab.RowKey(rows[i])) {
+						return tab.duplicate(ix, rows[i])
+					}
 				}
-				b.putIndex(c.key, pk)
+				b.putIndex(c.key, v)
 			}
 			t.use(tab)
 			if err := t.KeepReads(); err != nil {

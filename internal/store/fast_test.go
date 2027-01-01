@@ -41,7 +41,7 @@ func TestDecodeSimpleKey(t *testing.T) {
 			u := uint64(n)
 			key := tuple.Tuple{text, n, u, nil}.Pack()
 			fast, slow := make(Row, 4), make(Row, 4)
-			if !table.decodeSimpleKey(fast, key, cols) && n > -1<<56 {
+			if !table.decodeSimpleKey(fast, key, cols, nil) && n > -1<<56 {
 				t.Errorf("%d is not simple", n)
 			}
 			tup, err := tuple.Unpack(key)
@@ -56,7 +56,7 @@ func TestDecodeSimpleKey(t *testing.T) {
 				}
 			}
 			got := make(Row, 4)
-			if err := table.decodeKey(got, key, cols); err != nil {
+			if err := table.decodeKey(got, key, cols, nil); err != nil {
 				t.Fatal(err)
 			}
 			for c := range got {

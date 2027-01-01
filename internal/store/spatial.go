@@ -121,7 +121,7 @@ func (t *Table) decodeSpatialEntry(ix *Index, kv fdb.KeyValue, columns bool) (fd
 		}
 		row[ix.Columns[0]] = BytesValue(geo.StoredPoint(*c.SRID, geo.Point{X: box.MinX, Y: box.MinY}))
 	}
-	return nil, row, t.decodeKey(row, pk, t.PrimaryKey)
+	return nil, row, t.decodeKey(row, pk, t.PrimaryKey, nil)
 }
 
 // HasAll tells whether the entries of a SPATIAL index have the whole value of its column.

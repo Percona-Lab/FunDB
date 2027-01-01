@@ -506,6 +506,11 @@ func (a *alteration) apply(spec *ast.AlterTableSpec) error {
 			}
 			a.rewrite = a.rewrite || len(ix.columns) > 0
 		}
+		for _, ix := range a.indexes {
+			if i := slices.Index(ix.includes, c); i >= 0 {
+				ix.includes, a.rewrite = slices.Delete(ix.includes, i, i+1), true
+			}
+		}
 		a.indexes = slices.DeleteFunc(a.indexes, func(ix *indexDesign) bool { return len(ix.columns) == 0 })
 		return nil
 	case ast.AlterTableModifyColumn, ast.AlterTableChangeColumn:
@@ -822,6 +827,7 @@ func (a *alteration) finish() (*store.Change, error) {
 		}
 		a.keys, a.rewrite = nil, true
 	}
+	a.anew = true
 	if a.partitioning != nil {
 		a.partitioning = a.partitioning.Copy()
 		a.partitioning.Anew()

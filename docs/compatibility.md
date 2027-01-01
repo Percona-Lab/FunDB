@@ -104,6 +104,7 @@ SELECT * FROM orders WHERE city = 'Berlin';
 * [Compressed columns](operations.md#compressed-columns) and dictionaries as in Percona Server, with its error codes, and the `COMPRESSED` of MariaDB, both with LZ4 and zstd on top. FunDB asks for the privilege `CREATE` or `DROP` to create or drop a dictionary, and shows dictionaries
   to everybody, as Percona Server does.
 * `STORAGE EXTERNAL` and `STORAGE INLINE` for a column tell whether [large values](operations.md#large-values) are stored apart from the row.
+* `INCLUDE (columns)` after the columns of an index adds columns to it [that do not order it](operations.md#covering-indexes).
 * `MD5()`, `SHA1()` and `SHA()` are built in. MySQL 9.7 has them only after `INSTALL COMPONENT 'file://component_classic_hashing'`; without it they are unknown functions there, so a
   program that uses them on FunDB in `mysql9.7` needs the component to run on MySQL 9.7.
 * MariaDB's collations `utf8mb4_uca1400_ai_ci`, `_as_ci` and `_as_cs`, also with `nopad`, so that dumps of MariaDB load in every mode.

@@ -216,7 +216,10 @@ func tableChanges(oldText, newText string, old, new *store.Table) (out []string)
 	a, b := tableParts(oldText), tableParts(newText)
 	names := func(t *store.Table, ix *store.Index) string {
 		// By number, so that renaming a column does not count.
-		key := fmt.Sprint(ix.Unique, ix.Prefixes, ix.Desc, ix.Comment)
+		key := fmt.Sprint(ix.Unique, ix.Prefixes, ix.Desc, ix.Comment, t.LacksTexts(ix))
+		for _, c := range ix.Include {
+			key += fmt.Sprint(" +", t.Columns[c].ID)
+		}
 		for _, c := range ix.Columns {
 			if key += fmt.Sprint(" ", t.Columns[c].ID); t.Columns[c].Hidden {
 				key += t.Columns[c].Generated

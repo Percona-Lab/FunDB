@@ -221,64 +221,70 @@ func (t *Table) EncodeRow(row Row, p *Packing) []byte {
 		if t.keyOnly[i] {
 			continue
 		}
-		b = binary.AppendUvarint(b, uint64(t.Columns[i].ID))
+		b = t.appendColumn(b, i, v, p)
+	}
+	return b
+}
+
+// appendColumn adds the value v of column i.
+func (t *Table) appendColumn(b []byte, i int, v Value, p *Packing) []byte {
+	b = binary.AppendUvarint(b, uint64(t.Columns[i].ID))
+	switch v.K {
+	case Null:
+		b = append(b, tagNull)
+	case Int:
+		b = append(b, tagInt)
+		b = binary.AppendVarint(b, int64(v.N))
+	case Uint:
+		b = append(b, tagUint)
+		b = binary.AppendUvarint(b, v.N)
+	case String, Bytes, JSON:
 		switch v.K {
-		case Null:
-			b = append(b, tagNull)
-		case Int:
-			b = append(b, tagInt)
-			b = binary.AppendVarint(b, int64(v.N))
-		case Uint:
-			b = append(b, tagUint)
-			b = binary.AppendUvarint(b, v.N)
-		case String, Bytes, JSON:
-			switch v.K {
-			case Bytes:
-				b = append(b, tagBytes)
-			case JSON:
-				b = append(b, tagJSON)
-			default:
-				b = append(b, tagString)
+		case Bytes:
+			b = append(b, tagBytes)
+		case JSON:
+			b = append(b, tagJSON)
+		default:
+			b = append(b, tagString)
+		}
+		if p != nil && t.packs && t.Columns[i].Compression != nil {
+			var packed bool
+			if b, packed = t.Columns[i].Compression.pack(b[:len(b)-1], b[len(b)-1], v.S, p); packed {
+				return b
 			}
-			if p != nil && t.packs && t.Columns[i].Compression != nil {
-				var packed bool
-				if b, packed = t.Columns[i].Compression.pack(b[:len(b)-1], b[len(b)-1], v.S, p); packed {
-					continue
-				}
-				b = b[:len(b)+1] // the tag again
-			}
+			b = b[:len(b)+1] // the tag again
+		}
+		b = binary.AppendUvarint(b, uint64(len(v.S)))
+		b = append(b, v.S...)
+	case Decimal:
+		if v.S != "" {
+			b = append(b, tagBigDecimal, v.Scale)
 			b = binary.AppendUvarint(b, uint64(len(v.S)))
 			b = append(b, v.S...)
-		case Decimal:
-			if v.S != "" {
-				b = append(b, tagBigDecimal, v.Scale)
-				b = binary.AppendUvarint(b, uint64(len(v.S)))
-				b = append(b, v.S...)
-			} else {
-				b = append(b, tagDecimal, v.Scale)
-				b = binary.AppendVarint(b, int64(v.N))
-			}
-		case Float:
-			b = append(b, tagFloat)
-			if v.Scale == 1 {
-				b[len(b)-1] = tagSingle
-			}
-			b = binary.BigEndian.AppendUint64(b, v.N)
-		case Datetime:
-			b = append(b, tagDatetime, v.Scale)
-			b = binary.AppendUvarint(b, v.N)
-		case Date:
-			b = append(b, tagDate)
-			b = binary.AppendUvarint(b, v.N)
-		case Time:
-			b = append(b, tagTime, v.Scale)
-			b = binary.AppendVarint(b, v.Int())
-		case Enum, Set:
-			b = append(b, tagMember)
-			b = binary.AppendUvarint(b, v.N)
-		case UUID, Inet6, Inet4:
-			b = append(append(b, tagUUID+byte(v.K-UUID)), v.S...)
+		} else {
+			b = append(b, tagDecimal, v.Scale)
+			b = binary.AppendVarint(b, int64(v.N))
 		}
+	case Float:
+		b = append(b, tagFloat)
+		if v.Scale == 1 {
+			b[len(b)-1] = tagSingle
+		}
+		b = binary.BigEndian.AppendUint64(b, v.N)
+	case Datetime:
+		b = append(b, tagDatetime, v.Scale)
+		b = binary.AppendUvarint(b, v.N)
+	case Date:
+		b = append(b, tagDate)
+		b = binary.AppendUvarint(b, v.N)
+	case Time:
+		b = append(b, tagTime, v.Scale)
+		b = binary.AppendVarint(b, v.Int())
+	case Enum, Set:
+		b = append(b, tagMember)
+		b = binary.AppendUvarint(b, v.N)
+	case UUID, Inet6, Inet4:
+		b = append(append(b, tagUUID+byte(v.K-UUID)), v.S...)
 	}
 	return b
 }
@@ -304,7 +310,7 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 		return nil, errCorruptRow
 	}
 	if wanted == nil || slices.ContainsFunc(t.PrimaryKey, func(c int) bool { return wanted[c] }) {
-		if err := t.decodeKey(row, key[len(t.rowPrefix):], t.PrimaryKey); err != nil {
+		if err := t.decodeKey(row, key[len(t.rowPrefix):], t.PrimaryKey, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -328,6 +334,11 @@ func (t *Table) decodeRow(row Row, key fdb.Key, val []byte, wanted []bool) (Row,
 	default:
 		return nil, errCorruptRow
 	}
+	return t.decodeColumns(row, b, wanted)
+}
+
+// decodeColumns fills in the columns that appendColumn has written, after their number.
+func (t *Table) decodeColumns(row Row, b []byte, wanted []bool) (Row, error) {
 	uvarint := func() (uint64, bool) {
 		u, n := binary.Uvarint(b)
 		if n <= 0 {
@@ -511,9 +522,10 @@ func (c *Column) restore(tag byte, v Value) Value {
 	return v
 }
 
-// decodeKey fills row with the key columns that keys can give back.
-func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
-	if t.decodeSimpleKey(row, key, cols) {
+// decodeKey fills row with the key columns that keys can give back. texts marks the places of
+// texts that are to be taken too if the row does not have them yet, see fromWeights.
+func (t *Table) decodeKey(row Row, key []byte, cols []int, texts []bool) error {
+	if t.decodeSimpleKey(row, key, cols, texts) {
 		return nil
 	}
 	tup, err := tuple.Unpack(key)
@@ -528,6 +540,10 @@ func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
 			if row[c], err = valueFromKey(tup[i], col); err != nil {
 				return err
 			}
+		} else if w, isText := tup[i].([]byte); isText && texts != nil && texts[i] && row[c].IsNull() {
+			if row[c], err = col.fromWeights(w); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -535,8 +551,8 @@ func (t *Table) decodeKey(row Row, key []byte, cols []int) error {
 
 // decodeSimpleKey is decodeKey for keys of integers, dates, addresses and text. It returns
 // false for others.
-func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
-	for _, c := range cols {
+func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int, texts []bool) bool {
+	for i, c := range cols {
 		if len(key) == 0 {
 			return false
 		}
@@ -547,6 +563,24 @@ func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 			if !col.Type.LostInKeys() {
 				row[c] = Value{}
 			}
+		case code == 1 && texts != nil && texts[i] && row[c].IsNull():
+			w := make([]byte, 0, len(key))
+			for {
+				at := bytes.IndexByte(key, 0)
+				if at < 0 {
+					return false
+				}
+				w, key = append(w, key[:at]...), key[at+1:]
+				if len(key) == 0 || key[0] != 0xff {
+					break
+				}
+				w, key = append(w, 0), key[1:]
+			}
+			v, err := col.fromWeights(w)
+			if err != nil {
+				return false // decodeKey tells why
+			}
+			row[c] = v
 		case (code == 1 || code == 2) && col.Type.LostInKeys():
 			for { // to a 0 without 0xFF after it
 				i := bytes.IndexByte(key, 0)
@@ -608,26 +642,37 @@ func (t *Table) decodeSimpleKey(row Row, key []byte, cols []int) bool {
 	return len(key) == 0
 }
 
-// decodeIndexEntry returns the row's key and those columns that the index
-// entry holds; text columns are left NULL.
+// decodeIndexEntry returns the row's key or, with columns, a row with those columns that the
+// index entry has; others are left NULL.
 func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.Key, Row, error) {
 	if ix.Spatial != nil {
 		return t.decodeSpatialEntry(ix, kv, columns)
 	}
 	entry := kv.Key[len(ix.prefix):]
-	if len(kv.Value) > 0 { // unique: columns -> primary key
-		if !columns {
-			return appendKey(t.rowPrefix, kv.Value...), nil, nil
-		}
-		row := make(Row, len(t.Columns))
-		if err := t.decodeKey(row, entry, ix.Columns); err != nil {
-			return nil, nil, err
-		}
-		return nil, row, t.decodeKey(row, kv.Value, t.PrimaryKey)
+	pk, held, err := splitEntry(kv.Value)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(pk) > 0 && !columns { // unique: columns -> primary key
+		return appendKey(t.rowPrefix, pk...), nil, nil
 	}
 	if columns {
+		if len(ix.Holds) > 0 && held == nil {
+			return nil, nil, fmt.Errorf("index %s of table %s: %w", ix.Name, t.Name, errOldEntry)
+		}
 		row := make(Row, len(t.Columns))
-		return nil, row, t.decodeKey(row, entry, t.KeyColumns(ix))
+		if held != nil { // first, as a text follows from the key only if it is not here
+			if _, err := t.decodeColumns(row, held, nil); err != nil {
+				return nil, nil, err
+			}
+		}
+		if len(pk) == 0 {
+			return nil, row, t.decodeKey(row, entry, t.KeyColumns(ix), ix.texts)
+		}
+		if err := t.decodeKey(row, entry, ix.Columns, ix.texts); err != nil {
+			return nil, nil, err
+		}
+		return nil, row, t.decodeKey(row, pk, t.PrimaryKey, ix.texts[len(ix.Columns):])
 	}
 	tup, err := tuple.Unpack(entry)
 	if err != nil || len(tup) != len(ix.Columns)+len(t.PrimaryKey) {
@@ -639,7 +684,7 @@ func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.
 // KeyRow returns a row with only the columns of its key k.
 func (t *Table) KeyRow(k fdb.Key) (Row, error) {
 	row := make(Row, len(t.Columns))
-	return row, t.decodeKey(row, k[len(t.rowPrefix):], t.PrimaryKey)
+	return row, t.decodeKey(row, k[len(t.rowPrefix):], t.PrimaryKey, nil)
 }
 
 // indexEntry returns the key and value of row's entry in ix. unique is true
@@ -650,8 +695,8 @@ func (t *Table) indexEntry(ix *Index, row Row) (key fdb.Key, val []byte, unique 
 		unique = unique && !row[c].IsNull()
 	}
 	if unique {
-		return packIndex(ix.prefix, row, ix.Columns, ix), packValues(nil, row, t.PrimaryKey), true
+		return packIndex(ix.prefix, row, ix.Columns, ix), t.entryValue(ix, row, packValues(nil, row, t.PrimaryKey)), true
 	}
 	cols := append(append(make([]int, 0, len(ix.Columns)+len(t.PrimaryKey)), ix.Columns...), t.PrimaryKey...)
-	return packIndex(ix.prefix, row, cols, ix), nil, false
+	return packIndex(ix.prefix, row, cols, ix), t.entryValue(ix, row, nil), false
 }

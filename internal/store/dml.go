@@ -768,7 +768,11 @@ func (b *Batch) stored(tab *Table, c uniqueCheck, row Row) error {
 		if err != nil {
 			return err
 		}
-		if err := b.tx.lockRow(appendKey(tab.rowPrefix, v...), true); err != nil {
+		owner, err := tab.ownerKey(v)
+		if err != nil {
+			return err
+		}
+		if err := b.tx.lockRow(owner, true); err != nil {
 			return err
 		}
 	}
@@ -1069,12 +1073,16 @@ func (b *Batch) Conflicts(tab *Table, row Row) (out []Row, err error) {
 			continue
 		}
 		if k, _, unique := tab.indexEntry(ix, row); unique {
-			pk, err := read(k)
+			v, err := read(k)
 			if err != nil {
 				return nil, err
 			}
-			if pk != nil {
-				keys = append(keys, appendKey(tab.rowPrefix, pk...))
+			if v != nil {
+				owner, err := tab.ownerKey(v)
+				if err != nil {
+					return nil, err
+				}
+				keys = append(keys, owner)
 			}
 		}
 	}

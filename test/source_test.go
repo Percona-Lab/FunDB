@@ -76,9 +76,13 @@ func name(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`"
 
 var ownWords = regexp.MustCompile(`ENGINE=\w+| AUTO_INCREMENT=\d+|    READS SQL DATA\n`)
 
+// ownInclude is what other servers take for a comment.
+var ownInclude = regexp.MustCompile(` /\*F! INCLUDE [^*]*\*/`)
+
 // sameDefinitions compares what SHOW CREATE says.
 func sameDefinitions(t *testing.T, a, b *sql.DB, schema string) {
 	t.Helper()
+	inFunDB := strings.Contains(one(t, b, "SELECT VERSION()"), "FunDB")
 	for _, x := range []struct{ kind, list string }{
 		{"TABLE", "SELECT table_name FROM information_schema.tables WHERE table_type='BASE TABLE' AND table_schema=? ORDER BY 1"},
 		{"VIEW", "SELECT table_name FROM information_schema.views WHERE table_schema=? ORDER BY 1"},
@@ -101,6 +105,9 @@ func sameDefinitions(t *testing.T, a, b *sql.DB, schema string) {
 					s = strings.ReplaceAll(s, name(schema)+".", "")
 				}
 				s = strings.NewReplacer(`\'`, "''", " CHARACTER SET utf8mb4", "", `"`, "`").Replace(s) // different ways to say the same
+				if !inFunDB {
+					s = ownInclude.ReplaceAllString(s, "")
+				}
 				return ownWords.ReplaceAllString(s, "")
 			}
 			if g, w := show(a), show(b); g != w {
@@ -150,6 +157,7 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"CREATE FUNCTION f(x INT) RETURNS INT RETURN x+1", "CREATE PROCEDURE p(OUT x INT) COMMENT 'a ''b''' BEGIN SELECT COUNT(*) INTO x FROM audit; END",
 		"CREATE TABLE parent (id INT PRIMARY KEY)", "CREATE TABLE child (id INT PRIMARY KEY, p INT, CONSTRAINT fk FOREIGN KEY (p) REFERENCES parent(id) ON DELETE CASCADE)",
 		"INSERT INTO parent VALUES (1),(2)", "INSERT INTO child VALUES (1,1),(2,1),(3,2)", "CREATE SEQUENCE sq",
+		"CREATE TABLE covering (id INT PRIMARY KEY, a VARCHAR(20), b INT, KEY a (a) INCLUDE (b))", "INSERT INTO covering VALUES (1,'One',1),(2,'two',2)",
 		"CREATE TABLE old_parts (id INT PRIMARY KEY, v INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN MAXVALUE)", "INSERT INTO old_parts SELECT id, n FROM big WHERE id<200")
 	for i := range 8 {
 		run(fmt.Sprintf("CREATE TABLE c%d (id INT PRIMARY KEY, v VARCHAR(300))", i), fmt.Sprintf("INSERT INTO c%d SELECT id, v FROM big WHERE id<=2000", i))
@@ -253,7 +261,7 @@ func testSource(t *testing.T, my *sql.DB, long bool) {
 		"ALTER TABLE a1 RENAME COLUMN n1 TO n2x, RENAME COLUMN n2 TO n1", "ALTER TABLE a1 ALTER CHECK c2 ENFORCED", "ALTER TABLE a1 ADD FULLTEXT KEY ft (w)",
 		"INSERT INTO a1 (u,w) VALUES (9,'full text')", "ALTER TABLE a1 DROP KEY ft, CHANGE n1 z DATE", "ALTER TABLE a1 CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
 		"ALTER TABLE a1 MODIFY id BIGINT NOT NULL, DROP PRIMARY KEY, ADD PRIMARY KEY (u, id)", "ALTER TABLE a1 RENAME TO a2, ADD COLUMN last INT",
-		"CREATE INDEX i1 ON a2 (z)", "DROP INDEX i1 ON a2", "ALTER TABLE child DROP FOREIGN KEY fk", "ALTER TABLE child ADD CONSTRAINT fk2 FOREIGN KEY (p) REFERENCES parent(id) ON UPDATE SET NULL",
+		"CREATE INDEX i1 ON a2 (z) INCLUDE (u)", "DROP INDEX i1 ON a2", "ALTER TABLE child DROP FOREIGN KEY fk", "ALTER TABLE child ADD CONSTRAINT fk2 FOREIGN KEY (p) REFERENCES parent(id) ON UPDATE SET NULL",
 		"RENAME TABLE while_copying TO later.moved, a2 TO a1, audit TO audit2", "CREATE OR REPLACE TABLE a1 (x INT)", "INSERT INTO a1 VALUES (1),(1),(2)", "DELETE FROM a1 WHERE x=1 LIMIT 1", "ALTER TABLE a1 ADD PRIMARY KEY (x)", "ALTER TABLE a1 DROP PRIMARY KEY",
 		"CREATE TABLE cs AS SELECT id, n FROM big WHERE id<50", "CREATE TABLE lk LIKE types", "INSERT INTO lk SELECT * FROM types", "TRUNCATE TABLE cs",
 		"CREATE OR REPLACE VIEW a AS SELECT 1 one", "ALTER VIEW a AS SELECT 'x\\'y' AS `two ``2`", "DROP VIEW z", "DROP TRIGGER t2", "DROP FUNCTION f", "CREATE FUNCTION f(x VARCHAR(10)) RETURNS VARCHAR(20) DETERMINISTIC RETURN CONCAT(x,'\\n')",
@@ -367,7 +375,7 @@ func TestReplicaOfFunDB(t *testing.T) {
 	host, port, _ := net.SplitHostPort(from.addrs[0])
 	exec(t, b, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='repl', SOURCE_PASSWORD='repl-secret', SOURCE_CONNECT_RETRY=1, SOURCE_AUTO_POSITION=1", host, port))
 	exec(t, b, "START REPLICA")
-	for _, q := range []string{"CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4", "UPDATE types SET c0=1, c30=NULL", "DELETE FROM types WHERE id=101", "DELETE FROM x WHERE id=2"} {
+	for _, q := range []string{"CREATE TABLE y (id INT PRIMARY KEY, a VARCHAR(20), b INT, KEY a (a) INCLUDE (b), KEY none (a) INCLUDE NONE)", "INSERT INTO y VALUES (1,'One',1)", "UPDATE y SET b=2", "ALTER TABLE y DROP KEY a, ADD KEY a (a), ADD KEY b (b) INCLUDE (a)", "CREATE TABLE x (id INT PRIMARY KEY, v INT)", "BEGIN", "INSERT INTO x VALUES (1,1),(2,2)", "UPDATE x SET v=3 WHERE id=1", "COMMIT", "ALTER TABLE x ADD w INT DEFAULT 4 FIRST", "UPDATE types SET id=id+100 WHERE id<4", "UPDATE types SET c0=1, c30=NULL", "DELETE FROM types WHERE id=101", "DELETE FROM x WHERE id=2"} {
 		exec(t, conn, q)
 	}
 	for _, q := range append(slices.Clone(dividedStatements), "CREATE TABLE conv (a INT PRIMARY KEY, b INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1), PARTITION p1 VALUES IN (2))", "INSERT INTO conv VALUES (1,1),(2,2)", "ALTER TABLE conv CONVERT PARTITION p1 TO TABLE conv1") {
