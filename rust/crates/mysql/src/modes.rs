@@ -1,8 +1,9 @@
-//! Values of `sql_mode`.
+//! Values of `sql_mode`, and the server that the session behaves like.
 
 use crate::error::{error, unsupported};
 use fundb_engine::Result;
 use fundb_parser::SqlMode;
+use fundb_store::catalog::Compat;
 use std::collections::BTreeSet;
 
 pub const DEFAULT: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
@@ -65,8 +66,10 @@ pub struct Modes {
     pub no_escapes: bool,
     /// For the parser.
     pub flags: SqlMode,
-    /// A bit for each mode, in the order of `NAMES`.
+    /// A bit for each mode, in the order of `NAMES`, and behind them the number of `compat`.
+    /// It is part of the keys of plans.
     pub bits: u32,
+    pub compat: Compat,
 }
 
 impl Modes {
@@ -99,6 +102,7 @@ impl Modes {
             .collect();
         let on = NAMES.iter().enumerate().filter(|(_, n)| has(n));
         Ok(Modes {
+            compat: Compat::default(),
             bits: on.fold(0, |bits, (i, _)| bits | 1 << i),
             text: names.join(","),
             strict: has("STRICT_TRANS_TABLES") || has("STRICT_ALL_TABLES"),
@@ -114,6 +118,20 @@ impl Modes {
             no_escapes: has("NO_BACKSLASH_ESCAPES"),
             flags: SqlMode::from_names(&parsed.join(",")).unwrap_or_default(),
         })
+    }
+
+    /// The same modes for a session that behaves like this server.
+    pub fn of(self, compat: Compat) -> Modes {
+        let modes = self.bits & ((1 << NAMES.len()) - 1);
+        Modes {
+            bits: modes | (compat as u32) << NAMES.len(),
+            compat,
+            ..self
+        }
+    }
+
+    pub fn is_maria(&self) -> bool {
+        self.compat == Compat::MariaDb
     }
 }
 
