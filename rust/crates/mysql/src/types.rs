@@ -336,12 +336,18 @@ impl Type {
             (r.kind, r.length) = (Kind::String, a.chars().max(b.chars()));
         } else if either(|t| t.kind == Kind::Float) {
             r.kind = Kind::Float;
-            // A FLOAT holds the smaller integers, and stays one with them.
-            let small =
-                |t: &Type| t.is_year() || t.is_integer() && t.width.is_some() && t.digits() < 10;
-            r.short = (a.short || small(&a)) && (b.short || small(&b));
+            // A FLOAT stays one with smaller integers, and with what may be larger behind it.
+            let wide = Some(ColumnType::BigInt);
+            let keeps = |t: &Type| t.is_integer() && t.width != Some(ColumnType::Int);
+            r.short = a.short && (b.short || keeps(&b))
+                || b.short && keeps(&a) && a.width.is_some() && a.width != wide;
         } else {
             r.kind = Kind::Decimal;
+            let before = |t: &Type| match t.kind {
+                Kind::Decimal => t.length.saturating_sub(t.scale as u32),
+                _ => t.digits(),
+            };
+            r.length = before(&a).max(before(&b)) + r.scale as u32;
         }
         r
     }

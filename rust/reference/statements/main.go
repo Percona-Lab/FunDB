@@ -2,8 +2,10 @@
 // rows, the types of columns, warnings, errors, and the tables after changes.
 //
 //	statements [-seed N] [-count N] [-kinds LIST] [-show N] NAME=DSN NAME=DSN...
+//	statements -file PATH [-show N] NAME=DSN NAME=DSN...
 //
-// The first server is the one that is tested. The last one is right where they disagree. What
+// With a file it runs the statements that are its lines instead, where a line that begins with no
+// word of SQL is an expression. With one server it shows the answers. The first server is the one that is tested. The last one is right where they disagree. What
 // the first one does not support yet is only counted.
 package main
 
@@ -16,6 +18,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,7 +48,10 @@ func main() {
 	seed := flag.Uint64("seed", 1, "of the random numbers")
 	count := flag.Int("count", 1000, "how many statements")
 	show := flag.Int("show", 40, "how many differences are shown")
+	each := flag.Int("each", 0, "how many differences of the same kind are shown; 0: all")
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
+	database := flag.String("database", "statements", "the database, which is made anew")
+	file := flag.String("file", "", "the statements, one in a line")
 	flag.Parse()
 	var all []server
 	for _, a := range flag.Args() {
@@ -56,9 +62,16 @@ func main() {
 		check(err)
 		all = append(all, server{name, c})
 	}
+	if *file != "" {
+		fromFile(*file, all, *show)
+		return
+	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
 		for _, q := range slices.Concat(setup, fill) {
+			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
+				q = strings.ReplaceAll(q, "statements", *database)
+			}
 			if a := s.run(q); a.code != 0 {
 				fmt.Printf("%s: %s\n  %d %s\n", s.name, q, a.code, a.text)
 				os.Exit(1)
@@ -76,7 +89,7 @@ func main() {
 	}
 	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
 	wrong := map[string]int{}
-	why := map[string]int{}
+	why, seen := map[string]int{}, map[string]int{}
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
 		q := k.make(g)
@@ -126,6 +139,12 @@ func main() {
 			}
 		}
 		wrong[k.name+": "+who]++
+		if first, _, _ := strings.Cut(strings.TrimPrefix(q, "SELECT id, "), "("); *each > 0 {
+			kind := first + " " + d[:strings.Index(d, " ")]
+			if seen[kind]++; seen[kind] > *each {
+				continue
+			}
+		}
 		if shown++; shown <= *show {
 			fmt.Printf("%s: %s\n  %s\n", who, q, d)
 		}
@@ -133,6 +152,53 @@ func main() {
 	fmt.Println("same:", same)
 	fmt.Println("unsupported:", unsupported, why)
 	fmt.Println("different:", wrong)
+}
+
+var words = []string{"SELECT", "SET", "CREATE", "DROP", "INSERT", "UPDATE", "DELETE", "(SELECT", "ALTER", "DO", "TRUNCATE", "USE", "REPLACE"}
+
+func fromFile(path string, all []server, show int) {
+	text, err := os.ReadFile(path)
+	check(err)
+	count := map[string]int{}
+	for q := range strings.Lines(string(text)) {
+		q = strings.TrimSpace(q)
+		if q == "" || strings.HasPrefix(q, "#") {
+			continue
+		}
+		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, first) {
+			q = "SELECT " + q
+		}
+		answers := make([]answer, len(all))
+		for i, s := range all {
+			answers[i] = s.run(q)
+		}
+		got, right := answers[0], answers[len(all)-1]
+		d := difference(got, right)
+		switch {
+		case len(all) == 1:
+			fmt.Printf("%s\n  ", strings.TrimPrefix(q, "SELECT "))
+			if got.code != 0 {
+				fmt.Println(got.code, got.text)
+				continue
+			}
+			fmt.Println(got.rows, got.done, strings.Join(got.warnings, "; "))
+			if *types {
+				fmt.Println(" ", strings.Join(got.columns, "; "))
+			}
+		case d == "":
+			count["same"]++
+		case got.code == 1235:
+			count["unsupported"]++
+			fmt.Printf("unsupported: %s\n  %s\n", q, got.text)
+		default:
+			if count["different"]++; count["different"] <= show {
+				fmt.Printf("%s\n  %s\n", q, d)
+			}
+		}
+	}
+	if len(all) > 1 {
+		fmt.Println(count)
+	}
 }
 
 func check(err error) {
@@ -150,7 +216,7 @@ func (s server) run(q string) (a answer) {
 			fmt.Printf("%s: %s\n  %v\n", s.name, q, err)
 			os.Exit(1)
 		}
-		a.code, a.text = e.Number, e.Message
+		a.code, a.text = e.Number, expression(e.Message)
 		return a
 	}
 	if !strings.HasPrefix(q, "SELECT") && !strings.HasPrefix(q, "(SELECT") {
@@ -203,9 +269,23 @@ func (s server) run(q string) (a answer) {
 	for r.Next() {
 		var level, code, text string
 		check(r.Scan(&level, &code, &text))
-		a.warnings = append(a.warnings, level+" "+code+" "+text)
+		if !slices.Contains(advice, code) {
+			a.warnings = append(a.warnings, level+" "+code+" "+expression(text))
+		}
 	}
 	return a
+}
+
+// advice are warnings about what will not be there in future versions.
+var advice = []string{"1287", "4095", "4096"}
+
+var shownExpression = regexp.MustCompile(`out of range in '.*'|Out of range value for column '.*'|'.*' for function (inet_ntoa|.*_pico_time)`)
+
+// expression leaves out how an expression is shown in a message, which is not compared.
+func expression(text string) string {
+	return shownExpression.ReplaceAllStringFunc(text, func(s string) string {
+		return s[:strings.Index(s, "'")+1] + "...'"
+	})
 }
 
 // difference describes the first difference between what a server says and what is right.
@@ -215,6 +295,9 @@ func difference(got, right answer) string {
 	}
 	if got.text != right.text && right.code != 1064 && right.code != 1235 {
 		return fmt.Sprintf("text %q, right is %q", got.text, right.text)
+	}
+	if got.code != 0 {
+		return ""
 	}
 	if got.done != right.done {
 		return fmt.Sprintf("done %q, right is %q", got.done, right.done)

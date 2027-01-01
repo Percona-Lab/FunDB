@@ -89,6 +89,8 @@ pub mod scan;
 pub mod schemas;
 pub mod shape;
 mod spans;
+pub mod spread;
+pub mod statistics;
 pub mod table;
 pub mod tuple;
 pub mod txn;
@@ -105,6 +107,7 @@ pub use locks::{LockMode, SharedLocks, Stop};
 pub use run::{Done, Kind as StatementKind, Level, Running};
 pub use scan::{Point, ReadOptions, RowLock, Scan};
 pub use schemas::{Catalog, Schema};
+pub use statistics::Statistics;
 pub use txn::{Mark, Settings, Txn, Work};
 pub use value::{Kind, OwnedValue, Value};
 

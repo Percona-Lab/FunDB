@@ -3,21 +3,36 @@
 //! A new one is a Rust function of the type `fundb_engine::Function` and an entry in the table
 //! of its module. The entry tells how many arguments it takes and which type it returns.
 
+mod aes;
+mod clock;
 mod code;
 mod control;
 mod date;
+mod encode;
+mod interval;
+mod maria;
 mod number;
+mod pattern;
+mod regexp;
 mod text;
+mod words;
 
-pub use date::{add_interval, difference, extract, format_time, now};
+pub use aes::BLOCK_MODES;
+pub use clock::{at_start, get_format, local, zone_named};
+pub use date::format_time;
+pub use encode::as_bits;
+pub use interval::{add_interval, difference, extract};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
     integer_divide, negated, round_to, shift_left, shift_right,
 };
+pub use pattern::Pattern;
+pub use regexp::matching;
 pub use text::trimmed;
+pub use words::using;
 
 use crate::error::wrong_arguments;
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Turns};
 use crate::types::{Type, mixed};
 use fundb_engine::{Function, Result};
 use fundb_store::Kind;
@@ -103,51 +118,18 @@ const ALIASES: [(&str, &str); 16] = [
 
 /// Functions that are not there yet, in lower case. Other names do not exist.
 const NOT_YET: &[&str] = &[
-    "add_months",
-    "addtime",
-    "benchmark",
-    "bin_to_uuid",
     "cast",
     "cast_as_inet4",
     "cast_as_inet6",
     "cast_as_uuid",
-    "char",
-    "charset",
-    "chr",
-    "coercibility",
-    "collation",
-    "compress",
-    "convert",
-    "convert_tz",
-    "crc32c",
-    "current_time",
-    "curtime",
     "distance",
-    "export_set",
-    "format",
-    "format_bytes",
-    "format_pico_time",
-    "from_base64",
     "from_vector",
-    "get_format",
     "get_lock",
     "grouping",
     "gtid_subset",
     "gtid_subtract",
-    "inet6_aton",
-    "inet6_ntoa",
-    "inet_aton",
-    "inet_ntoa",
-    "insert",
-    "insert_func",
-    "interval",
     "is_free_lock",
-    "is_ipv4",
-    "is_ipv4_compat",
-    "is_ipv4_mapped",
-    "is_ipv6",
     "is_used_lock",
-    "is_uuid",
     "js_clear_console_log",
     "js_clear_last_error",
     "js_get_console_log",
@@ -191,50 +173,13 @@ const NOT_YET: &[&str] = &[
     "json_unquote",
     "json_valid",
     "json_value",
-    "lengthb",
-    "make_set",
-    "maketime",
     "mle_session_reset",
     "mle_session_state",
     "mle_set_session_state",
-    "name_const",
-    "natural_sort_key",
-    "nvl",
-    "nvl2",
-    "password",
-    "period_add",
-    "period_diff",
-    "rand",
-    "random_bytes",
-    "regexp_instr",
-    "regexp_like",
-    "regexp_replace",
-    "regexp_substr",
     "release_all_locks",
     "release_lock",
-    "sec_to_time",
-    "soundex",
-    "str_to_date",
     "string_to_vector",
-    "subtime",
-    "sysdate",
-    "time",
-    "time_format",
-    "timediff",
-    "timestamp",
-    "timestampadd",
-    "to_base64",
-    "to_char",
     "to_vector",
-    "uncompress",
-    "uncompressed_length",
-    "utc_date",
-    "utc_time",
-    "uuid",
-    "uuid_short",
-    "uuid_to_bin",
-    "uuid_v4",
-    "uuid_v7",
     "vec_distance",
     "vec_distance_cosine",
     "vec_distance_euclidean",
@@ -244,11 +189,10 @@ const NOT_YET: &[&str] = &[
     "vector_distance",
     "vector_to_string",
     "wait_for_executed_gtid_set",
-    "weight_string",
 ];
 
 /// What the names of functions for geometry, AES and JSON begin with.
-const FAMILIES: [&str; 9] = [
+const FAMILIES: [&str; 8] = [
     "st_",
     "mbr",
     "point",
@@ -256,7 +200,6 @@ const FAMILIES: [&str; 9] = [
     "polygon",
     "multi",
     "geom",
-    "aes_",
     "json_",
 ];
 
@@ -276,8 +219,14 @@ pub fn find(name: &str) -> Option<&'static Entry> {
         text::TABLE,
         number::TABLE,
         date::TABLE,
+        clock::TABLE,
+        maria::TABLE,
         control::TABLE,
         code::TABLE,
+        regexp::TABLE,
+        words::TABLE,
+        encode::TABLE,
+        aes::TABLE,
     ]
     .into_iter()
     .flatten();
@@ -306,12 +255,30 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
         return Err(wrong_arguments(shown));
     }
     let all = args.iter().all(|a| a.t.not_null);
-    let args = match text::TABLE.iter().any(|e| std::ptr::eq(e, f)) {
-        true => args.into_iter().map(|a| year_as_text(b, a)).collect(),
-        false => args,
-    };
+    let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
+    let in_numbers = is_in(number::TABLE);
+    let as_is = in_numbers
+        || [date::TABLE, clock::TABLE, control::TABLE]
+            .into_iter()
+            .any(is_in);
+    let whole = whole_arguments(f.name);
+    let args = args.into_iter().enumerate();
+    let args: Vec<Expr> = args
+        .map(|(i, a)| match () {
+            _ if whole.contains(&i) => b.as_whole(a),
+            _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
+            _ if as_is => a,
+            _ => year_as_text(b, a),
+        })
+        .collect();
     let t = match f.returns {
-        Returns::Special(build) => return build(b, args),
+        Returns::Special(build) => {
+            let e = build(b, args)?;
+            return Ok(match turns_of(f.name) {
+                Turns::InOrder => e, // or as `build` has it
+                turns => e.turned(turns),
+            });
+        }
         Returns::Text | Returns::TextOrNull => {
             let mut t = text_of(&args);
             t.length = length_of(f.name, &args);
@@ -350,7 +317,38 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
             return Ok(b.session(t, f.f, args, 0));
         }
     };
-    Ok(b.strict(t, f.f, args))
+    let turns = turns_of(f.name);
+    // A TIME is one of today for most functions of dates.
+    if is_in(date::TABLE) {
+        return Ok(clock::timed(b, t, f.f, args).turned(turns));
+    }
+    Ok(b.strict(t, f.f, args).turned(turns))
+}
+
+/// The arguments of a function that are whole numbers.
+fn whole_arguments(name: &str) -> &'static [usize] {
+    match name {
+        "left" | "right" | "repeat" | "lpad" | "rpad" => &[1],
+        "substring" | "insert_func" => &[1, 2],
+        "substring_index" | "locate" => &[2],
+        "export_set" => &[4],
+        "space" | "elt" | "benchmark" | "random_bytes" => &[0],
+        "regexp_substr" => &[2, 3],
+        "regexp_instr" => &[2, 3, 4],
+        "regexp_replace" => &[3, 4],
+        _ => &[],
+    }
+}
+
+/// In which order MySQL computes the arguments of a function.
+fn turns_of(name: &str) -> Turns {
+    match name {
+        "datediff" => Turns::All,
+        "makedate" | "format" => Turns::First(&[1, 0]),
+        "convert_tz" => Turns::First(&[1, 2, 0]),
+        "lpad" | "rpad" | "substring_index" => Turns::First(&[0, 2, 1]),
+        _ => Turns::InOrder,
+    }
 }
 
 /// How long a text made by a function may be, as MySQL tells it.

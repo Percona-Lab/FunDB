@@ -218,6 +218,7 @@ fn rows_are_like_in_go() {
             let bound = |i: usize| Bound {
                 value: vals[equal + i],
                 inclusive: how[i] == 2,
+                begins: false,
             };
             let (low, high) = (bound(0), bound(1));
             let prefix = if at == 0 {

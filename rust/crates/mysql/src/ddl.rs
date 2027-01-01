@@ -14,7 +14,7 @@ use fundb_parser::{
     DatabaseOption, DatabaseOptionType, Expr as Ast, FieldType, IndexOption,
     IndexPartSpecification, IndexVisibility, TableOption, TableOptionType, mysql,
 };
-use fundb_store::catalog::{Collated, Column, ColumnType, Index, Table as Definition};
+use fundb_store::catalog::{Collated, Column, ColumnType, Index, IndexState, Table as Definition};
 use fundb_store::{Arena, Catalog, Failure, OwnedValue, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -155,7 +155,12 @@ fn constant(vars: &Vars, e: &Ast) -> Result<Option<OwnedValue>> {
         assigns: false,
         scopes: vec![Scope::default()],
         with: vec![],
+        may_count: false,
+        counted: false,
+        notes: vec![],
+        recursions: 0,
         new_row: None,
+        lost: None,
         old_values: 0,
     };
     let e = b.expr(e)?;
@@ -631,6 +636,7 @@ pub fn index(vars: &Vars, t: &Definition, k: &Key) -> Result<Index> {
         columns,
         prefixes,
         bare: !vars.is_on("fundb_index_texts"),
+        state: IndexState::Public,
         ..Index::default()
     };
     if k.parts.iter().any(|p| p.desc) {
@@ -810,6 +816,7 @@ pub fn table(vars: &mut Vars, x: &CreateTableStmt, collation: Collation) -> Resu
                 columns,
                 prefixes,
                 bare: !vars.is_on("fundb_index_texts"),
+                state: IndexState::Public,
                 ..Index::default()
             });
         }

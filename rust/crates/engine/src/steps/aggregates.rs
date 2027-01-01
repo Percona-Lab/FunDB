@@ -37,6 +37,20 @@ impl Totals for Counts {
         Ok(())
     }
 
+    fn remove(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[Operand],
+        _: &Chunk,
+        _: &[u32],
+        groups: &[u32],
+    ) -> Result<bool> {
+        for &g in groups {
+            self.0[g as usize] -= 1;
+        }
+        Ok(true)
+    }
+
     fn value<'a>(&self, _: &mut Context<'_>, group: u32, _: &'a Arena) -> Result<Value<'a>> {
         Ok(Value::int(self.0[group as usize]))
     }
@@ -111,8 +125,8 @@ impl Totals for Floats {
 
 struct Exact {
     scale: u8,
-    /// The sums, and whether there was a value.
-    sums: Vec<(i128, bool)>,
+    /// The sums, and of how many values.
+    sums: Vec<(i128, u64)>,
     /// What does not fit there, by the number of the group.
     large: Vec<(u32, BigInt)>,
 }
@@ -127,17 +141,15 @@ impl Exact {
     }
 }
 
-impl Totals for Exact {
-    fn add(
+impl Exact {
+    fn change(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &Context<'_>,
         of: &[Operand],
-        chunk: &Chunk,
-        rows: &[u32],
+        (chunk, rows): (&Chunk, &[u32]),
         groups: &[u32],
-        count: usize,
-    ) -> Result<()> {
-        self.sums.resize(count, (0, false));
+        adds: bool,
+    ) {
         for (&i, &g) in rows.iter().zip(groups) {
             let v = of[0].value(&cx.params, chunk.row(i));
             let n = match v.kind {
@@ -150,29 +162,59 @@ impl Totals for Exact {
                     match decimal::unscaled(&decimal::rescale(&v, self.scale, &arena)) {
                         Num::Small(n) => n,
                         Num::Big(n) => {
-                            self.sums[g as usize].1 = true;
-                            self.add_large(g, *n);
-                            continue;
+                            self.add_large(g, if adds { *n } else { -*n });
+                            0
                         }
                     }
                 }
             };
             let sum = &mut self.sums[g as usize];
-            sum.1 = true;
-            match sum.0.checked_add(n) {
+            let (count, next) = match adds {
+                true => (sum.1 + 1, sum.0.checked_add(n)),
+                false => (sum.1 - 1, sum.0.checked_sub(n)),
+            };
+            sum.1 = count;
+            match next {
                 Some(s) => sum.0 = s,
                 None => {
-                    let old = std::mem::replace(&mut sum.0, n);
+                    let old = std::mem::replace(&mut sum.0, if adds { n } else { -n });
                     self.add_large(g, old.into());
                 }
             }
         }
+    }
+}
+
+impl Totals for Exact {
+    fn add(
+        &mut self,
+        cx: &mut Context<'_>,
+        of: &[Operand],
+        chunk: &Chunk,
+        rows: &[u32],
+        groups: &[u32],
+        count: usize,
+    ) -> Result<()> {
+        self.sums.resize(count, (0, 0));
+        self.change(cx, of, (chunk, rows), groups, true);
         Ok(())
     }
 
+    fn remove(
+        &mut self,
+        cx: &mut Context<'_>,
+        of: &[Operand],
+        chunk: &Chunk,
+        rows: &[u32],
+        groups: &[u32],
+    ) -> Result<bool> {
+        self.change(cx, of, (chunk, rows), groups, false);
+        Ok(true)
+    }
+
     fn value<'a>(&self, _: &mut Context<'_>, group: u32, arena: &'a Arena) -> Result<Value<'a>> {
-        let (sum, any) = self.sums[group as usize];
-        if !any {
+        let (sum, count) = self.sums[group as usize];
+        if count == 0 {
             return Ok(Value::NULL);
         }
         let large = self.large.iter().find(|(g, _)| *g == group);
@@ -193,7 +235,7 @@ impl Totals for Exact {
     }
 
     fn size(&self) -> usize {
-        self.sums.capacity() * size_of::<(i128, bool)>() + self.large.len() * 64
+        self.sums.capacity() * size_of::<(i128, u64)>() + self.large.len() * 64
     }
 }
 
@@ -215,6 +257,10 @@ impl Aggregate for Extreme {
             values: vec![],
             texts: 0,
         })
+    }
+
+    fn extreme(&self) -> Option<bool> {
+        Some(self.largest)
     }
 }
 

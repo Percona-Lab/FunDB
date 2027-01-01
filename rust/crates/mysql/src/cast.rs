@@ -5,7 +5,9 @@ use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr, Node, same};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::{Firm, MAX_PACKET, Type};
-use crate::value::{self, bits, check_number, entire, number_in, printable, to_number, trim};
+use crate::value::{
+    self, bits, check_as, check_number, entire, number_in, printable, to_number, trim,
+};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{FieldType, mysql};
@@ -74,7 +76,62 @@ impl Build {
         self.strict(t, |_, arena, a| Ok(Value::bytes(a[0].text(arena))), vec![e])
     }
 
+    /// A text that is used as an integer: the one at its start, with a warning about the rest.
+    pub fn as_whole(&self, e: Expr) -> Expr {
+        if !e.t.is_text() {
+            return e;
+        }
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(Kind::Int)
+        };
+        self.strict(t, whole_of, vec![e])
+    }
+
+    /// A text that is used as a number, with a warning if it is none. With `exact` it counts as
+    /// a DECIMAL.
+    pub fn as_number(&self, e: Expr, exact: bool) -> Expr {
+        if !e.t.is_text() {
+            return e;
+        }
+        let f = if exact {
+            checked::<true>
+        } else {
+            checked::<false>
+        };
+        self.strict(e.t, f, vec![e])
+    }
+
     /// `text` is the expression in the statement, for errors.
+    /// Bytes as the text that they are in utf8mb4, or NULL if they are none.
+    pub fn valid_text(&self, e: Expr) -> Expr {
+        let t = Type {
+            kind: Kind::String,
+            collation: self.text,
+            ..e.t.nullable()
+        };
+        self.strict(t, characters, vec![e])
+    }
+
+    /// Bytes as the text that they are in utf8mb4, which is an error if they are none.
+    pub fn must_be_text(&self, e: Expr) -> Expr {
+        let t = Type {
+            kind: Kind::String,
+            collation: self.text,
+            ..e.t
+        };
+        self.strict(t, must_be_text, vec![e])
+    }
+
+    /// The first bytes of a value, with zeros after them if there are not so many.
+    pub fn fixed_bytes(&self, e: Expr, n: u32) -> Expr {
+        let t = Type {
+            not_null: e.t.not_null && n as usize <= MAX_PACKET,
+            ..Type::of(Kind::Bytes).length(n)
+        };
+        self.strict(t, fixed_bytes, vec![e, Expr::info(n as i64)])
+    }
+
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));
         let unsigned = to.has_flag(mysql::UNSIGNED_FLAG);
@@ -173,19 +230,21 @@ impl Build {
                 format!("Display width out of range for column '{text}' (max = 4294967295)"),
             ));
         }
-        if n >= 0 {
+        if n >= 0 && binary {
+            e = self.fixed_bytes(e, n as u32);
+        } else if n >= 0 {
             let t = Type {
                 not_null: e.t.not_null && n as usize <= MAX_PACKET,
-                ..Type::of(if binary { Kind::Bytes } else { Kind::String }).length(n as u32)
+                ..Type::of(Kind::String).length(n as u32)
             };
-            let f = if binary { fixed_bytes } else { fixed_text };
-            e = self.strict(t, f, vec![e, Expr::info(n)]);
+            e = self.strict(t, fixed_text, vec![e, Expr::info(n)]);
         }
         if binary {
             return Ok(self.as_bytes(e));
         }
         if !matches!(&set[..], "" | "binary" | "utf8mb4" | "utf8" | "utf8mb3") {
-            return Err(unsupported(format!("the character set {set}")));
+            let set = Expr::constant(&Value::string(set.as_bytes()));
+            return crate::functions::using(self, e, set);
         }
         let e = self.as_text(e);
         let c = if by_code {
@@ -231,6 +290,15 @@ fn characters<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
         .collect();
     cx.warn(1300, format!("Invalid utf8mb4 character string: '{bad}'"));
     Ok(Value::NULL)
+}
+
+fn must_be_text<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    if std::str::from_utf8(a[0].s).is_ok() {
+        return Ok(Value::string(a[0].s));
+    }
+    let bytes = value::in_warning(&a[0]);
+    let text = format!("Cannot convert string '{bytes}' from binary to utf8mb4");
+    Err(error(3854, text))
 }
 
 fn fixed_text<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -337,10 +405,12 @@ fn date<'a>(cx: &mut Cx, c: &Column, v: &Value<'a>) -> Result<Value<'a>> {
             || m.no_zero_in_date && !zero && !m.invalid_dates && !datetime::is_real_date(d))
     });
     let Some((d, rest)) = parsed else {
-        conversion(
-            cx,
-            format!("Incorrect datetime value: '{}'", printable(v.s)),
-        )?;
+        if c.kind == ColumnType::Date {
+            truncated(cx, "date", v)?;
+        } else {
+            let text = format!("Incorrect datetime value: '{}'", printable(v.s));
+            conversion(cx, text)?;
+        }
         return Ok(Value::NULL);
     };
     let only_date = c.kind == ColumnType::Date;
@@ -377,6 +447,19 @@ fn year<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Result<V
             Ok(Value::NULL)
         }
     }
+}
+
+fn whole_of<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(match integer(cx, &Column::default(), a[0], arena)? {
+        Whole::Done(v) => v,
+        Whole::Rest(v) => Value::int(bits(&v, arena) as i64),
+    })
+}
+
+fn checked<'a, const EXACT: bool>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let kind = if EXACT { "DECIMAL" } else { "DOUBLE" };
+    check_as(cx, kind, &a[0])?;
+    Ok(a[0])
 }
 
 enum Whole<'a> {

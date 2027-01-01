@@ -67,6 +67,15 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * **LIKE:** a pattern with many `%` takes time in proportion to the text, not to the number of ways to match.
 * **SET with 64 members in a key:** the last member is read back.
 
+## Different from MySQL in queries
+
+* **Better:** `VALUES ROW(...), ... ORDER BY` sorts, which MySQL 9.7 does not. Its rows have one type, as in `UNION`: 1 beside 2.5 is shown as 1.0.
+  A recursive query returns rows while it runs, so with `LIMIT` around it it may end well where MySQL gives error 3636.
+* **Warnings:** `BETWEEN` and comparisons of rows stop as soon as the result is known, so that there can be fewer.
+* Errors name `expression` where MySQL writes the expression out.
+* `FOUND_ROWS()` after `LIMIT offset, n` without `SQL_CALC_FOUND_ROWS` does not count the rows of the offset.
+* A recursive query converts to the types of its first part, but not to `ENUM`, `SET` or `JSON`: that gives error 1235.
+
 ## Transactions in `store`
 
 * A statement is a loop around `Txn::enter` and `Txn::leave`, and blocks that may run again are given to the macros `update!` and

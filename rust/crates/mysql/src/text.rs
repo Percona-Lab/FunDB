@@ -32,7 +32,7 @@ fn effect(word: &[u8]) -> Option<bool> {
     }
 }
 
-fn is_word(c: u8) -> bool {
+pub(crate) fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80
 }
 
@@ -57,8 +57,13 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
         return false;
     }
     let mut on = false;
-    // `on` of what is around the present parentheses.
-    let mut around: Vec<bool> = vec![];
+    // `on` and `query` of what is around the present parentheses.
+    let mut around: Vec<(bool, bool)> = vec![];
+    // How many of them are around a list of fields. Their text is the name of a field.
+    let mut listed: Option<usize> = None;
+    let mut fields = false;
+    // Whether FROM is that of a statement or subquery, and not the one in TRIM(.. FROM ..).
+    let mut query = true;
     let (mut i, mut copied) = (start, 0);
     while i < sql.len() {
         let c = sql[i];
@@ -69,8 +74,11 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
                 while i < sql.len() && (is_word(sql[i]) || sql[i] == b'.' || sql[i] == b'@') {
                     i += 1;
                 }
-                if let Some(to) = effect(&sql[from..i]) {
-                    on = to;
+                let word = &sql[from..i];
+                query |= word.eq_ignore_ascii_case(b"SELECT");
+                if let Some(to) = effect(word) {
+                    on = if query { to && listed.is_none() } else { on };
+                    fields = query && word.eq_ignore_ascii_case(b"SELECT");
                 } else if i < sql.len() && sql[i] == b'\'' {
                     return false; // _utf8mb4'...', N'...', x'...'
                 }
@@ -123,11 +131,18 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
                 i += n + 2;
             }
             b'(' => {
-                around.push(on);
+                if fields && listed.is_none() {
+                    listed = Some(around.len());
+                }
+                around.push((on, query));
+                query = false;
                 i += 1;
             }
             b')' => {
-                on = around.pop().unwrap_or(false);
+                (on, query) = around.pop().unwrap_or_default();
+                if listed == Some(around.len()) {
+                    (listed, fields) = (None, true);
+                }
                 i += 1;
             }
             // Comments, double quotes, parameters, several statements.
@@ -142,6 +157,47 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
     }
     out.text.extend_from_slice(&sql[copied..]);
     !out.literals.is_empty()
+}
+
+/// A text without the spaces and comments at its end.
+pub fn without_comment(s: &[u8]) -> &[u8] {
+    let (mut i, mut end) = (0, 0);
+    let after = |from: usize, what: &[u8]| {
+        let rest = s.get(from..).unwrap_or(&[]);
+        let n = rest.windows(what.len()).position(|w| w == what);
+        n.map_or(s.len(), |n| from + n + what.len())
+    };
+    while i < s.len() {
+        let next = s.get(i + 1).copied().unwrap_or(b' ');
+        i = match s[i] {
+            b' ' | b'\t'..=b'\r' => {
+                i += 1;
+                continue;
+            }
+            b'/' if next == b'*' && s.get(i + 2) != Some(&b'!') => {
+                i = after(i + 2, b"*/");
+                continue;
+            }
+            b'-' if next == b'-' && s.get(i + 2).is_none_or(|c| *c <= b' ') => {
+                i = after(i, b"\n");
+                continue;
+            }
+            b'#' => {
+                i = after(i, b"\n");
+                continue;
+            }
+            q @ (b'\'' | b'"' | b'`') => {
+                i += 1;
+                while i < s.len() && s[i] != q {
+                    i += if s[i] == b'\\' && q != b'`' { 2 } else { 1 };
+                }
+                (i + 1).min(s.len())
+            }
+            _ => i + 1,
+        };
+        end = i;
+    }
+    &s[..end]
 }
 
 #[cfg(test)]
@@ -177,8 +233,13 @@ mod tests {
             ),
             (
                 "SELECT (SELECT a FROM t WHERE b = 1), 5 FROM t WHERE c = 2",
-                "SELECT (SELECT a FROM t WHERE b = ?), 5 FROM t WHERE c = ?",
-                "1 2",
+                "SELECT (SELECT a FROM t WHERE b = 1), 5 FROM t WHERE c = ?",
+                "2",
+            ),
+            (
+                "SELECT EXTRACT(DAY FROM '2026-01-02') FROM t WHERE TRIM('x' FROM a) = 2",
+                "SELECT EXTRACT(DAY FROM '2026-01-02') FROM t WHERE TRIM(?  FROM a) = ?",
+                "x 2",
             ),
             (
                 "UPDATE `t5` SET a = a + 1 WHERE d.5x = 1e-3 AND t2.a5 = 7",

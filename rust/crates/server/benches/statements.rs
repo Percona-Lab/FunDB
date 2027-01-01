@@ -9,6 +9,7 @@
 //! other), SECONDS for how long each case runs, ROWS how many rows the tables have, and REPEAT
 //! how often all is done.
 //! With SIZES=1 it compares what trees and plans take with the estimates of their caches.
+//! With COUNTING=n it says what the statistics of a statement cost, with n threads at once.
 //! With IDLE=n,... it opens n sessions instead, and says what memory they take and leave behind.
 
 mod counting;
@@ -18,6 +19,7 @@ mod raw;
 
 use counting::{ALL, ALL_BYTES, Counting, LIVE};
 use fundb_mysql::session::{Limits, Server};
+use fundb_mysql::stats::{About, Counter, One, Own, Slot};
 use fundb_server::handler::{Administrator, Connection};
 use fundb_wire::protocol::{capability, command};
 use fundb_wire::{Config, Link, LoginKey, Plugin, Timeouts, serve};
@@ -83,6 +85,8 @@ struct Player {
     prepared: [u32; 2],
     /// The transaction met another one and has to begin again.
     conflict: bool,
+    /// Its error.
+    told: String,
 }
 
 impl Player {
@@ -96,6 +100,7 @@ impl Player {
             rows: number("ROWS", 100_000),
             prepared: [0; 2],
             conflict: false,
+            told: String::new(),
         }
     }
 
@@ -138,6 +143,7 @@ impl Player {
                 packets += 1;
                 if p[0] == 0xff && matches!(u16::from_le_bytes([p[1], p[2]]), 1205 | 1213) {
                     self.conflict = true;
+                    self.told = String::from_utf8_lossy(&p[3..]).into_owned();
                     return 0;
                 }
                 if p[0] == 0xff {
@@ -365,17 +371,17 @@ const CASES: [&str; 16] = [
 async fn step(c: &mut Player, case: &str) {
     let id = c.id();
     match case {
-        "point text" => assert_eq!(
-            c.sql(&format!("SELECT c FROM sbtest1 WHERE id={id}")).await,
-            1
-        ),
+        "point text" => {
+            let sql = format!("SELECT c FROM sbtest1 WHERE id={id}");
+            assert_eq!(c.sql(&sql).await, 1, "{}", c.told);
+        }
         // No other statement has this name for the column, so nothing is known of it.
         "point unseen text" => {
             let name = c.random();
             let sql = format!("SELECT c AS c{name} FROM sbtest1 WHERE id={id}");
-            assert_eq!(c.sql(&sql).await, 1);
+            assert_eq!(c.sql(&sql).await, 1, "{}", c.told);
         }
-        "point prepared" => assert_eq!(c.execute(id).await, 1),
+        "point prepared" => assert_eq!(c.execute(id).await, 1, "{}", c.told),
         "range 100 text" => {
             c.sql(&format!(
                 "SELECT c FROM sbtest1 WHERE id BETWEEN {id} AND {}",
@@ -433,6 +439,7 @@ async fn step(c: &mut Player, case: &str) {
             c.ask(command::PING, b"").await;
         }
     }
+    assert!(!c.conflict, "{case}: {}", c.told);
 }
 
 async fn run(way: &Arc<Way>, pid: &str, case: &'static str, clients: u64, seconds: u64) {
@@ -581,6 +588,66 @@ async fn sizes(way: &Arc<Way>) {
     }
 }
 
+/// What it costs to count a statement, apart from running it.
+fn counting_costs(way: &Way, threads: u64) {
+    let Way::Memory(inside) = way else {
+        return;
+    };
+    let stats = &inside.server.stats;
+    let known = std::sync::OnceLock::new();
+    let text = b"SELECT c FROM sbtest1 WHERE id=?";
+    let n = 1_000_000;
+    let one = || {
+        let slot = Slot::new(
+            0,
+            "",
+            "",
+            String::new(),
+            Default::default(),
+            Arc::new(|| {}),
+        );
+        let mut own = Own::default();
+        let start = Instant::now();
+        for _ in 0..n {
+            let begin = Instant::now();
+            slot.begins(text, true, begin);
+            own.count(Counter::Questions);
+            own.count(Counter::Queries);
+            own.count(Counter::Com_select);
+            own.count(Counter::Com_stmt_execute);
+            let about = About {
+                known: Some(&known),
+                schema: Some("bench"),
+                text,
+                reading: Default::default(),
+                statement: None,
+            };
+            let mut one = One {
+                begin,
+                end: Instant::now(),
+                failed: false,
+                conflict: false,
+                retries: 0,
+                warnings: 0,
+                sent: 1,
+                affected: 0,
+                work: Default::default(),
+                throttled: Duration::ZERO,
+                received: 0,
+                returned: 0,
+            };
+            stats.add(&mut own, about, &mut one, &Default::default());
+            slot.ends(one.end);
+        }
+        start.elapsed().as_nanos() as u64 / n
+    };
+    let all: Vec<u64> = std::thread::scope(|s| {
+        let running: Vec<_> = (0..threads).map(|_| s.spawn(one)).collect();
+        running.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    println!("{threads} threads: {all:?} ns for each statement");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
@@ -609,6 +676,9 @@ fn main() {
                 idle(&way, &pid, n.parse().unwrap()).await;
             }
             return;
+        }
+        if number("COUNTING", 0) > 0 {
+            return counting_costs(&way, number("COUNTING", 0));
         }
         if number("SIZES", 0) > 0 {
             return sizes(&way).await;

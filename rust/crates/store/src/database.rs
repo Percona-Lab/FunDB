@@ -8,6 +8,7 @@ use crate::keys::Keyspace;
 use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
+use crate::statistics::Sampled;
 use crate::table::Table;
 use crate::txn::Txn;
 use crate::value::Value;
@@ -33,6 +34,8 @@ pub struct Options {
     /// The most bytes that all transactions together note about what they have read and written.
     /// What FoundationDB's client has is not part of it, see `fdb::Meter`.
     pub most_noted: i64,
+    /// The most bytes that the samples of all tables take together.
+    pub most_sampled: usize,
     pub locate: Option<Arc<dyn Locate>>,
     pub shared_locks: Option<Arc<dyn SharedLocks>>,
 }
@@ -44,6 +47,7 @@ impl Default for Options {
             keyspace: "fundb".into(),
             most_locks: 1 << 24,
             most_noted: i64::MAX,
+            most_sampled: 64 << 20,
             locate: None,
             shared_locks: None,
         }
@@ -77,6 +81,8 @@ pub(crate) struct Engine {
     most_locks: usize,
     /// What work in the background may cost others.
     pub slowdown: crate::pace::Slowdown,
+    pub sampled: Mutex<Sampled>,
+    pub most_sampled: usize,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -112,6 +118,8 @@ impl Database {
             most_noted: o.most_noted,
             most_locks: o.most_locks,
             slowdown: Default::default(),
+            sampled: Mutex::default(),
+            most_sampled: o.most_sampled,
         };
         Database(Arc::new(engine), None)
     }
@@ -125,6 +133,7 @@ impl Database {
                 keyspace: keyspace.into(),
                 most_locks: self.0.most_locks,
                 most_noted: self.0.most_noted,
+                most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
                 shared_locks: self.0.shared_locks.clone(),
                 ..Options::default()
@@ -141,6 +150,7 @@ impl Database {
                 keyspace: self.0.ks.name().into(),
                 most_locks: self.0.most_locks,
                 most_noted: self.0.most_noted,
+                most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
                 shared_locks,
                 ..Options::default()

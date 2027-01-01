@@ -76,6 +76,7 @@ impl Kept {
     }
 
     fn add(&mut self, run: &mut Run<'_>, n: &HashJoin, chunk: &Chunk) -> Result<()> {
+        let first_only = matches!(n.kind, JoinKind::Semi | JoinKind::Anti) && n.on.is_empty();
         let mut key = vec![];
         let mut rows = run.cx.list();
         for &i in &chunk.selection {
@@ -88,6 +89,9 @@ impl Kept {
                 return Err(Error::Memory("statement"));
             }
             let (number, new) = self.index.number(&key);
+            if !new && first_only {
+                continue;
+            }
             if new {
                 self.ends.push((row, row));
             } else {

@@ -16,6 +16,17 @@ use hashbrown::HashTable;
 pub trait Aggregate: Send + Sync {
     /// Begins without rows.
     fn start(&self) -> Box<dyn Totals>;
+
+    /// Whether it is the largest value, or the smallest one. Nothing for others.
+    fn extreme(&self) -> Option<bool> {
+        None
+    }
+}
+
+impl<T: Aggregate + ?Sized> Aggregate for std::sync::Arc<T> {
+    fn start(&self) -> Box<dyn Totals> {
+        (**self).start()
+    }
 }
 
 /// What an aggregate has seen of each group. Groups have numbers from 0.
@@ -31,6 +42,18 @@ pub trait Totals: Send {
         groups: &[u32],
         count: usize,
     ) -> Result<()>;
+
+    /// Takes rows out that were added before. It returns false if it cannot do that.
+    fn remove(
+        &mut self,
+        _cx: &mut Context<'_>,
+        _of: &[Operand],
+        _chunk: &Chunk,
+        _rows: &[u32],
+        _groups: &[u32],
+    ) -> Result<bool> {
+        Ok(false)
+    }
 
     /// The result for a group.
     fn value<'a>(&self, cx: &mut Context<'_>, group: u32, arena: &'a Arena) -> Result<Value<'a>>;
@@ -283,6 +306,7 @@ impl State<'_> {
             Ok(())
         })?
         .counted()?;
+        run.cx.pass(u32::MAX);
         n.pipe.run(&mut run.cx, &mut out)?;
         Ok(Some(out))
     }

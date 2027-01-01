@@ -7,10 +7,11 @@
 //! | `session` | [`session::Session::ask`] takes a text, `execute` a prepared statement. It opens transactions, tries again after conflicts, and answers through [`answer::Answer`]. |
 //! | `text` | Takes the literals out of a text, so that texts that differ only in them share tree and plan. |
 //! | `statement` | The two caches: text to syntax tree, and tree with types to plan. |
-//! | `scope`, `block`, `bind`, `grouping` | Look names up and make a [`query::Block`] of each query, with an [`expr::Expr`] for each expression. |
+//! | `scope`, `block`, `bind`, `grouping`, `window`, `with` | Look names up and make a [`query::Block`] of each query, with an [`expr::Expr`] for each expression. |
 //! | `compare`, `cast`, `convert`, `value`, `types` | MySQL's rules for comparing, casting, storing, computing and for the types of results. |
 //! | `optimize`, `path` | Choose the order of the joins and how each table is read. |
-//! | `plan`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
+//! | `plan`, `guard`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
+//! | `stats` | What statements take and do, and who is connected. |
 //! | `ddl`, `commands`, `listing`, `variables` | Definitions, statements without a plan, `SHOW` and `information_schema`, system variables. |
 //!
 //! # What to add where
@@ -18,7 +19,7 @@
 //! * **A function:** an entry in the `TABLE` of a file in `functions`, and its name out of `NOT_YET`. `entry` is for functions of
 //!   values. They never get NULL, unless the entry says so, and return the value for one row. `special` is for those that are
 //!   made of other expressions, or whose type depends on the arguments.
-//! * **An aggregate:** an [`query::AggregateKind`], and a step's `Aggregate` in `fundb_engine`.
+//! * **An aggregate:** an `Aggregate` of `fundb_engine::steps` in `aggregates`, made in `Binder::other_aggregate`.
 //! * **A system variable:** a line in one of the tables of `variables`. What it does is in `Vars::change`.
 //! * **A statement without rows:** an arm in `commands`. **With rows from memory:** a function in `listing`.
 //! * **A kind of table in FROM:** a [`query::What`], bound in `scope` and planned in `plan`.
@@ -33,6 +34,7 @@
 //!   All others are parameters, whose values a plan does not see.
 //! * Recursion over syntax trees and expressions goes through `fundb_parser::deep`.
 
+pub mod aggregates;
 pub mod answer;
 pub mod bind;
 pub mod block;
@@ -44,25 +46,31 @@ pub mod ddl;
 pub mod describe;
 pub mod emit;
 pub mod error;
+pub mod estimate;
 pub mod expr;
 pub mod fields;
 pub mod front;
 pub mod functions;
 pub mod grouping;
+pub mod guard;
 pub mod listing;
 pub mod modes;
 pub mod optimize;
 pub mod path;
 pub mod plan;
 pub mod query;
-pub mod scope;
+pub mod rewrite;
+mod scope;
 pub mod session;
 pub mod stage;
 pub mod statement;
+pub mod stats;
 pub mod text;
 pub mod types;
 pub mod value;
 pub mod variables;
+pub mod window;
+mod with;
 pub mod write;
 
 /// The version that clients see.

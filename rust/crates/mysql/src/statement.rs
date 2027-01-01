@@ -5,33 +5,41 @@
 //! finds the plan (`Planned`).
 
 use crate::error::{error, unsupported};
+use crate::estimate::{Known, Test};
 use crate::expr::{Build, Expr};
 use crate::fields;
 use crate::front::lock;
 use crate::listing;
-use crate::optimize::Unknown;
+use crate::optimize::Costs;
 use crate::plan::{Before, Planner};
 use crate::query::{Block, Output};
 use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
+use crate::stats::Pattern;
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
 use crate::variables::Vars;
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
-    self as parser, Expr as Ast, NodeRef, Parser, SelectLockType, ShowStmt, Stmt, deep,
+    self as parser, Expr as Ast, HintData, NodeRef, Parser, SelectLockType, SetOprNode, ShowStmt,
+    Stmt, deep,
 };
 use fundb_store::table::Table;
-use fundb_store::{Catalog, OwnedValue, Value};
+use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 /// The syntax tree of a text.
 pub struct Shape {
     id: u64,
     pub statements: Vec<Stmt>,
+    /// For statistics, if it is one statement without a plan.
+    pub pattern: OnceLock<Arc<Pattern>>,
+    /// How long the hint MAX_EXECUTION_TIME allows it to take. 0 is for ever.
+    pub time: Option<Duration>,
     /// Where the parameters are in the text.
     pub markers: Vec<u32>,
     /// It names tables. Without them a statement needs no transaction.
@@ -53,6 +61,7 @@ impl Shape {
             shape.note(s.into());
         }
         shape.markers.sort_unstable();
+        shape.time = statements.first().and_then(time_of);
         shape.statements = statements;
         shape
     }
@@ -68,6 +77,8 @@ impl Shape {
         Shape {
             id: 0,
             statements: vec![],
+            pattern: OnceLock::new(),
+            time: None,
             markers: vec![],
             tables: false,
             locks: false,
@@ -133,10 +144,20 @@ pub struct Planned {
     pub tables: Vec<Arc<Table>>,
     /// The query has a LIMIT, so that `sql_select_limit` does not count.
     pub limited: bool,
+    /// Warnings about the text of the statement.
+    pub notes: Vec<fundb_engine::Raised>,
     /// It can be used once only.
     volatile: bool,
     uses: Vec<Arc<Table>>,
+    statistics: Vec<Weak<Statistics>>,
+    /// What tells whether it is right for other values, and what that says for its own.
+    tests: Vec<Test>,
+    buckets: Vec<u8>,
+    /// Tables of which it was made without statistics.
+    missing: Vec<Arc<Table>>,
     packing: Arc<fundb_store::compress::Dictionaries>,
+    /// For statistics.
+    pub pattern: OnceLock<Arc<Pattern>>,
 }
 
 impl Planned {
@@ -146,7 +167,15 @@ impl Planned {
             c.table(&t.schema, &t.name)
                 .is_some_and(|now| Arc::ptr_eq(now, t))
         };
-        self.uses.iter().all(same) && Arc::ptr_eq(&self.packing, &c.packing)
+        let fresh = |s: &Weak<Statistics>| s.upgrade().is_some_and(|s| !s.is_stale());
+        self.uses.iter().all(same)
+            && Arc::ptr_eq(&self.packing, &c.packing)
+            && self.statistics.iter().all(fresh)
+    }
+
+    /// Tables whose statistics would make a better plan, if they can be had.
+    pub fn missing(&self) -> &[Arc<Table>] {
+        &self.missing
     }
 }
 
@@ -192,6 +221,24 @@ fn looks_up(s: &Stmt) -> bool {
             | Stmt::Commit(_)
             | Stmt::Rollback(_)
     )
+}
+
+/// What the hint MAX_EXECUTION_TIME says in the first SELECT of a statement.
+fn time_of(s: &Stmt) -> Option<Duration> {
+    let hints = match s {
+        Stmt::Select(x) => &x.table_hints,
+        Stmt::SetOpr(x) => match x.select_list.selects.first()? {
+            SetOprNode::Select(x) => &x.table_hints,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    hints.iter().find_map(|h| match h.hint_data {
+        HintData::Uint(ms) if h.hint_name.l().as_bytes() == b"max_execution_time" => {
+            Some(Duration::from_millis(ms.min(u32::MAX as u64)))
+        }
+        _ => None,
+    })
 }
 
 fn walk(n: NodeRef, f: &mut dyn FnMut(NodeRef)) {
@@ -358,6 +405,7 @@ impl Statements {
     #[expect(clippy::too_many_arguments)]
     pub fn plan(
         &self,
+        db: &Database,
         shape: &Shape,
         task: Task,
         vars: &Vars,
@@ -373,12 +421,23 @@ impl Statements {
             if let Some(p) = self.plans.get(&*key)
                 && p.fits(catalog)
             {
-                return Ok(p);
+                let bucket = |t: &Test| t.bucket(given.values);
+                if p.tests.iter().map(bucket).eq(p.buckets.iter().copied()) {
+                    return Ok(p);
+                }
+                // These values want a plan of their own.
+                key.push(u8::MAX);
+                key.extend(p.tests.iter().map(bucket));
+                if let Some(p) = self.plans.get(&*key)
+                    && p.fits(catalog)
+                {
+                    return Ok(p);
+                }
             }
         }
-        let (planned, fixed) = make(shape, task, vars, schema, serializable, given, catalog)?;
+        let (planned, fixed) = make(db, shape, task, vars, schema, serializable, given, catalog)?;
         let planned = Arc::new(planned);
-        if kept && !planned.volatile {
+        if kept && !planned.volatile && planned.missing.is_empty() {
             let known = shape.has_fixed.load(Relaxed);
             if !fixed.is_empty() || known {
                 let mut all = lock(&shape.fixed);
@@ -482,17 +541,23 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         assigns: false,
         scopes: vec![],
         with: vec![],
+        may_count: false,
+        counted: false,
+        notes: vec![],
+        recursions: 0,
         new_row: None,
+        lost: None,
         old_values: 0,
     }
 }
 
-fn output(e: Expr, name: Arc<str>) -> Output {
+pub fn output(e: Expr, name: Arc<str>) -> Output {
     Output {
         e,
         name,
         loose: vec![],
         aggregates: false,
+        windowed: false,
         text: String::new(),
     }
 }
@@ -539,7 +604,9 @@ fn show(b: &mut Binder, vars: &Vars, schema: Option<&Arc<str>>, x: &ShowStmt) ->
 }
 
 /// Looks the names of a statement up and plans it. Also returns which literals matter.
+#[expect(clippy::too_many_arguments)]
 fn make(
+    db: &Database,
     shape: &Shape,
     task: Task,
     vars: &Vars,
@@ -559,7 +626,7 @@ fn make(
         .collect();
     b.next_param = b.params.len() as u32;
     let mut change = None;
-    let block = match task {
+    let mut block = match task {
         Task::Query(q) => {
             let block = b.statement(q)?;
             Some(block.ok_or_else(|| unsupported("this statement"))?)
@@ -576,21 +643,30 @@ fn make(
             None
         }
     };
+    let fields = block.as_ref().map(fields::of_block);
+    if let Some(block) = &mut block {
+        b.build.rewrite(block, &mut []);
+    }
+    if let Some(change) = &mut change {
+        change.rewrite(&mut b.build);
+    }
+    let front = vars.front(vars.now(), false);
+    let known = Known::new(Some(db), &front, given.values);
     let mut p = Planner {
         build: &b.build,
         catalog,
-        estimates: &Unknown,
+        known: &known,
+        costs: &Costs::default(),
         next_param: b.next_param,
         before: vec![],
         numbers: vec![],
         serializable,
         depth: 0,
     };
-    let (mut tables, mut out, mut limited, mut fields) = (vec![], vec![], false, None);
+    let (mut tables, mut out, mut limited) = (vec![], vec![], false);
     let mut purpose = Purpose::Rows;
     let node = match (&block, &change) {
         (Some(block), _) => {
-            fields = Some(fields::of_block(block));
             limited = block.limit.is_some();
             let q = p.query(block)?;
             out = q.out;
@@ -613,20 +689,29 @@ fn make(
     };
     let fixed = (0..).zip(&b.params).filter(|(_, p)| p.fixed);
     let fixed = fixed.map(|(i, _)| i).collect();
+    let (before, numbers, params) = (p.before, p.numbers, p.next_param as usize);
+    let missing = known.missing();
+    let (statistics, tests) = known.used();
     let planned = Planned {
         node,
         range: registers(&out),
         out,
         fields: fields.unwrap_or_else(|| Columns::new([])),
-        before: p.before,
-        numbers: p.numbers,
-        params: p.next_param as usize,
+        before,
+        numbers,
+        params,
         purpose,
         tables,
         limited,
+        notes: b.notes,
         volatile: b.volatile,
         uses: b.uses,
+        statistics,
+        buckets: tests.iter().map(|t| t.bucket(given.values)).collect(),
+        tests,
+        missing,
         packing: catalog.packing.clone(),
+        pattern: OnceLock::new(),
     };
     Ok((planned, fixed))
 }

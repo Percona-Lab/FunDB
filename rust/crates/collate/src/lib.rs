@@ -17,7 +17,7 @@ pub use like::Like;
 pub use sortkey::{
     Folding, append_sort_key, append_sort_key_prefix, folds_to_sort_key, text_of_sort_key,
 };
-pub use weights::{compare, equal};
+pub use weights::{append_weights, compare, equal};
 
 /// How text is compared. The numbers are stored.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
