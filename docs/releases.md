@@ -48,6 +48,11 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 * **Packages** for Debian, Ubuntu and RHEL-like systems, and a container image: [installing](operations.md#installing). `fundb-setup single` sets up a machine.
 * **Metrics, a dashboard, an [MCP server and skills](agents.md)** for AI agents.
 
+### Fixed
+
+* **FoundationDB's log process did not start** where `fundb-setup single` was used on a machine with at least 4 cores and about 4 to 11 GB. The storage process did the work of both, so writes were slower; no data is at risk. `ps -C fdbserver -o args` shows
+  two processes if all is well. To repair it, run `fundb-setup write -force`, which also keeps the old file, then `systemctl restart fundb`.
+
 ### Security
 
 * **OpenSSL 3.5.10 in FoundationDB's programs and client library**, instead of the 1.1.1m of FoundationDB's build image. 1.1.1 gets no public security fixes any more; 3.5 gets them until April 2030. It is used for TLS between FoundationDB's processes and for backups to S3.

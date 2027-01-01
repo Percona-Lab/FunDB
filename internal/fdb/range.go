@@ -98,9 +98,8 @@ func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 		} else {
 			out = append(out, i.kvs...)
 		}
-		if i.index = len(i.kvs); !i.asked {
-			i.fetch()
-		}
+		i.index = len(i.kvs)
+		i.fetch()
 	}
 	return out, nil
 }
@@ -115,7 +114,6 @@ type RangeIterator struct {
 	kvs       []KeyValue
 	more      bool
 	index     int
-	asked     bool // for what follows kvs, if anything does
 	done      bool
 	err       error
 }
@@ -140,42 +138,31 @@ func (i *RangeIterator) Advance() bool {
 	if i.old != nil {
 		return i.old.advance()
 	}
-	if i.index < len(i.kvs) || i.err != nil {
-		return true
-	}
 	if i.done {
 		return false
+	}
+	if i.next == nil {
+		return true
 	}
 	p, err := i.next.Get()
 	if i.r.past != nil && (gone(err) || passed(err) && i.r.t.detached()) {
 		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options, i.r.how)
 		return i.old.advance()
 	}
-	i.kvs, i.more, i.err, i.index, i.next, i.asked = p.kvs, p.more, err, 0, nil, false
-	if i.ahead() {
-		i.fetch()
-	}
+	i.kvs, i.more, i.err, i.index, i.next = p.kvs, p.more, err, 0, nil
 	return i.err != nil || len(i.kvs) > 0
 }
 
-// ahead tells whether to ask for more as soon as there is an answer, and not only after it was used:
-// it is all needed anyway, or the caller did not stop after the first answers. Strict reads
-// do not, as they conflict with changes of all they have asked for.
-func (i *RangeIterator) ahead() bool {
-	return i.err == nil && i.more && len(i.kvs) > 0 && i.r.how != strict && (i.r.options.Mode != StreamingModeIterator || i.iteration > 1)
-}
-
-// fetch asks for what follows the last answer.
+// fetch asks for more once all of an answer was used.
 func (i *RangeIterator) fetch() {
-	n := len(i.kvs)
-	if i.asked = true; !i.more || n == i.r.options.Limit {
+	if !i.more || i.index == i.r.options.Limit {
 		i.done = true
 		return
 	}
 	if i.r.options.Limit > 0 {
-		i.r.options.Limit -= n
+		i.r.options.Limit -= i.index
 	}
-	if last := i.kvs[n-1].Key; i.r.options.Reverse {
+	if last := i.kvs[i.index-1].Key; i.r.options.Reverse {
 		i.r.end = last
 	} else {
 		i.r.begin = after(last)
@@ -211,7 +198,7 @@ func (i *RangeIterator) Get() (kv KeyValue, err error) {
 		return kv, i.err
 	}
 	kv = i.kvs[i.index]
-	if i.index++; i.index == len(i.kvs) && !i.asked {
+	if i.index++; i.index == len(i.kvs) {
 		i.fetch()
 	}
 	return kv, nil

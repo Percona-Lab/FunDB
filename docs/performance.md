@@ -94,7 +94,10 @@ InnoDB needs about 1 µs. This is the largest remaining gap for queries that loo
 ## Ranges
 
 * **The first step of a range was too small.** The C library's iterator mode begins with 4 kB and grows slowly: 69 kB took 7 round trips. FunDB now asks for about 31 kB in its second request,
-  and then for as much as possible. It asks for the next part as soon as one is there.
+  and then for as much as possible.
+* **Large reads push small ones aside.** FoundationDB's client has one thread, and the storage server one for each process. We tried to ask for the next part of a range as soon as one
+  arrives, instead of after its rows were used. Scans on an idle machine A took 1 to 7% less time. But in a test with 12 scans and joins beside large updates, small transactions fell by a third
+  (3,500 to 2,300 in the same time). So FunDB does not do it. With a network between the servers the gain may be larger: measure again there.
 * **Scans are as fast as FoundationDB sends.** The C library alone reads 150 to 250 MB/s of small rows with one request at a time and up to 500 MB/s with eight. Less work per row in FunDB lowered its
   processor time but not the time of a scan.
 * **Recently rewritten ranges are slow.** See below: 10 to 20 times slower if the keys were cleared and written again within about 5 seconds. **Wait some seconds after a load before you measure anything**, or the numbers are wrong.
@@ -119,7 +122,7 @@ Version 9.0. FunDB uses FoundationDB without changes, so these are for its devel
 3. **A read version that nobody else asks for** waits for company, [see above](#versions-and-commits).
 4. **A commit from idle** waits half a millisecond, likewise.
 
-What it means for FunDB: `TRUNCATE` and `DROP` are no problem, because a new table gets new keys. `DELETE` of many rows and `INSERT` of the same keys is the case to avoid just before a scan.
+What it means for FunDB: whoever scans rows that were just deleted also pays for each gap. `TRUNCATE` and `DROP` are no problem, because a new table gets new keys. `DELETE` of many rows and `INSERT` of the same keys is the case to avoid just before a scan.
 
 ## Ideas not built
 
@@ -139,6 +142,7 @@ Fixed today. Each was the best or within noise of the best on the machines named
 | `joinBatch` = 512 | `sql/run.go` | rows that a join takes in at once | the same |
 | `together` = 512 bytes | `fdb/future.go` | up to which key and value share an allocation | nothing, it is about Go |
 | second request for 31 kB | `fdb/range.go` | size of a range's second part | latency times throughput of ranges, both can be measured while it runs |
+| no reading ahead in ranges | `fdb/range.go` | the next part is asked for when the rows are used up | the wait for a part, against how busy the client's thread and the storage servers are |
 | `worthWaiting` = 4 round trips | `sql/optimize.go` | what a plan that can change to reading once has to save | the measured round trip |
 | `costTrip` = 300 µs, `costPoint` = 11, `costRow` = 0.8 and others | `sql/optimize.go` | [costs of the optimizer](architecture.md#what-things-cost) | measured on the cluster in use. With a network between them a round trip is longer and a row by key the same, which moves the point where a scan is cheaper |
 
