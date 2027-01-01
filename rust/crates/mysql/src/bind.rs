@@ -152,17 +152,13 @@ impl Binder<'_> {
                 })?;
                 Ok(if x.not { self.build.not(e) } else { e })
             }
-            Ast::Subquery(_) => {
-                let mut e = self.subquery(e, |b| {
-                    let n = b.scope().block.out.len();
-                    if n != 1 {
-                        return Err(operand_columns(1));
-                    }
-                    Ok(SubqueryKind::Value)
-                })?;
-                e.t.not_null = false;
-                Ok(e)
-            }
+            Ast::Subquery(_) => self.subquery(e, |b| {
+                let n = b.scope().block.out.len();
+                if n != 1 {
+                    return Err(operand_columns(1));
+                }
+                Ok(SubqueryKind::Value)
+            }),
             Ast::CompareSubquery(x) => self.quantified(x),
             Ast::Case(x) => self.case(x),
             Ast::AggregateFunc(x) => self.aggregate(x),
@@ -256,7 +252,19 @@ impl Binder<'_> {
     pub fn stored(&mut self, e: &Ast) -> Result<Expr> {
         match bare(e) {
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| true)),
-            _ => self.expr(e),
+            _ => {
+                let e = self.expr(e)?;
+                let read = matches!(e.node, Node::Subquery(_));
+                // Times and the names of ENUM and SET come as texts from a query.
+                Ok(
+                    match read
+                        && (e.t.is_time() || e.t.kind == Kind::Time || e.t.compares_as_text())
+                    {
+                        true => self.build.as_text(e),
+                        false => e,
+                    },
+                )
+            }
         }
     }
 
@@ -760,7 +768,13 @@ impl Binder<'_> {
             _ => Type::TRUTH.nullable(),
         };
         if let SubqueryKind::Value = kind {
-            (t.not_null, t.truth) = (false, false);
+            let b = &s.block;
+            let always = b.sources.is_empty()
+                && b.conditions.is_empty()
+                && b.having.is_empty()
+                && b.limit.is_none()
+                && b.offset.is_none();
+            (t.not_null, t.truth) = (t.not_null && always, false);
         }
         let mut deps: Deps = Self::deps_of(&s.block) | SUBQUERY;
         if let SubqueryKind::Member { of, .. } = &kind {

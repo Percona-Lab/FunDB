@@ -72,18 +72,82 @@ func everySecond(e *store.Event, after time.Time) time.Time {
 	return time.Time{}
 }
 
-// TestEventClocks has servers whose clocks differ take events.
+// TestEventClocks has servers whose clocks differ execute events. What is due has to be
+// executed once.
 func TestEventClocks(t *testing.T) {
+	t.Parallel()
+	c := &cluster{keyspace: fmt.Sprintf("clocks-%d", time.Now().UnixNano())}
+	for _, ahead := range []time.Duration{0, 1700 * time.Millisecond, -900 * time.Millisecond} {
+		c.startAs(t, how{clock: ahead, outside: true})
+	}
+	schemaIn(t, c)
+	fun := c.conns[0]
+	exec(t, fun, "CREATE TABLE log (id BIGINT AUTO_INCREMENT PRIMARY KEY, n INT, server INT)")
+	const events, due = 5, 9 // at the start, the end and the seconds between them
+	at := one(t, fun, "SELECT NOW() + INTERVAL 4 SECOND")
+	for i := range events {
+		exec(t, fun, fmt.Sprintf("CREATE EVENT e%d ON SCHEDULE EVERY 1 SECOND STARTS '%s' ENDS '%s' + INTERVAL 8 SECOND ON COMPLETION PRESERVE DO INSERT INTO log (n, server) VALUES (%d, @@port)", i, at, at, i))
+	}
+	eventually(t, fun, 40*time.Second, []string{"5"}, "SELECT SUM(status='DISABLED') FROM information_schema.events")
+	eventually(t, fun, 5*time.Second, []string{"0"}, "SELECT SUM(running) FROM information_schema.fundb_events")
+	// The clock that is ahead may find that the first one or two are over already.
+	want(t, fun, []string{fmt.Sprintf("%d|1|1|0|0", events)}, fmt.Sprintf("SELECT COUNT(*), MIN(executions) >= %d, MAX(executions + missed) <= %d, SUM(repeated), SUM(errors) FROM information_schema.fundb_events", due-2, due))
+	for i := range events {
+		want(t, fun, rows(t, fun, fmt.Sprintf("SELECT executions FROM information_schema.fundb_events WHERE event_name='e%d'", i)), fmt.Sprintf("SELECT COUNT(*) FROM log WHERE n=%d", i))
+	}
+	t.Log("by server", rows(t, fun, "SELECT server, COUNT(*) FROM log GROUP BY server"), rows(t, fun, "SELECT executions, missed FROM information_schema.fundb_events"))
+}
+
+// TestEventServerDies has a server execute events and not be heard of for a while. Others
+// start over with what has not changed anything, and when the server goes on, it cannot do
+// it once more.
+func TestEventServerDies(t *testing.T) {
+	t.Parallel()
+	c := newClusterOf(t, 1, how{outside: true})
+	schemaIn(t, c)
+	fun := c.conns[0]
+	exec(t, fun, "CREATE TABLE log (id BIGINT AUTO_INCREMENT PRIMARY KEY, n VARCHAR(10), server INT)")
+	exec(t, fun, "CREATE EVENT often ON SCHEDULE EVERY 1 SECOND DO INSERT INTO log (n) VALUES ('often')")
+	exec(t, fun, "CREATE EVENT fresh ON SCHEDULE AT NOW() DO BEGIN DO SLEEP(6); INSERT INTO log (n, server) VALUES ('fresh', @@port); END")
+	exec(t, fun, "CREATE EVENT hourly ON SCHEDULE EVERY 1 HOUR DO BEGIN DO SLEEP(6); INSERT INTO log (n, server) VALUES ('hourly', @@port); END")
+	exec(t, fun, "CREATE EVENT begun ON SCHEDULE AT NOW() DO BEGIN INSERT INTO log (n) VALUES ('begun'); DO SLEEP(6); INSERT INTO log (n) VALUES ('again'); END")
+	exec(t, fun, "CREATE EVENT kept ON SCHEDULE AT NOW() ON COMPLETION PRESERVE DO BEGIN INSERT INTO log (n) VALUES ('kept'); DO SLEEP(6); INSERT INTO log (n) VALUES ('again'); END")
+	const others = "SELECT n FROM d.log WHERE n<>'often' ORDER BY n"
+	eventually(t, fun, 5*time.Second, []string{"2"}, "SELECT SUM(running) FROM information_schema.fundb_events WHERE event_name IN ('fresh', 'hourly')")
+	eventually(t, fun, 3*time.Second, []string{"begun", "kept"}, others)
+	lost := c.programs[0]
+	lost.pause(t)
+	begin := time.Now()
+	fun = c.startAs(t, how{})
+	exec(t, fun, "USE d")
+	before := one(t, fun, "SELECT COUNT(*) FROM d.log WHERE n='often'")
+	// Others go on at once.
+	eventually(t, fun, 5*time.Second, []string{"1"}, "SELECT COUNT(*)>="+before+"+2 FROM d.log WHERE n='often'")
+	want(t, fun, []string{"begun", "kept"}, others)
+	eventually(t, fun, 50*time.Second, []string{"begun", "fresh", "hourly", "kept"}, others)
+	t.Log("taken over after", time.Since(begin))
+	eventually(t, fun, 5*time.Second, []string{"hourly|ENABLED", "kept|DISABLED", "often|ENABLED"}, "SELECT event_name, status FROM information_schema.events ORDER BY 1")
+	eventually(t, fun, 5*time.Second, []string{"hourly|0|0|1|NULL", "kept|1|0|0|The server that executed the event is gone"}, "SELECT event_name, errors, running, repeated, last_error FROM information_schema.fundb_events WHERE event_name<>'often' ORDER BY 1")
+	// The old server goes on where it was, and must not do them once more.
+	lost.goOn(t)
+	time.Sleep(8 * time.Second)
+	want(t, c.conns[0], []string{"begun", "fresh", "hourly", "kept"}, others) // it serves its clients
+	_, port, _ := net.SplitHostPort(c.addrs[1])
+	want(t, fun, []string{port, port}, "SELECT server FROM d.log WHERE n IN ('fresh', 'hourly')")
+}
+
+// TestEventClocksInside has servers whose clocks differ take events, and looks at each execution.
+func TestEventClocksInside(t *testing.T) {
 	inside(t)
 	t.Parallel()
-	c := newCluster(t, 0)
-	if err := c.db.CreateSchema("d", 0); err != nil {
+	here := db.store().Within(fmt.Sprintf("clocks-%d", time.Now().UnixNano()))
+	if err := here.CreateSchema("d", 0); err != nil {
 		t.Fatal(err)
 	}
 	starts := time.Now().Add(time.Second).Truncate(time.Second)
 	ends := starts.Add(8 * time.Second)
 	for i := range 5 {
-		if err := c.db.ChangeEvent("d", fmt.Sprint("e", i), time.Now(), everySecond, func(*store.Catalog, *store.Event) (*store.Event, error) {
+		if err := here.ChangeEvent("d", fmt.Sprint("e", i), time.Now(), everySecond, func(*store.Catalog, *store.Event) (*store.Event, error) {
 			return &store.Event{Schema: "d", Name: fmt.Sprint("e", i), Every: 1, Unit: "SECOND", Starts: &starts, Ends: &ends}, nil
 		}); err != nil {
 			t.Fatal(err)
@@ -96,7 +160,7 @@ func TestEventClocks(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, ahead := range []time.Duration{0, 1700 * time.Millisecond, -900 * time.Millisecond} {
 		wg.Go(func() {
-			d, w := c.db.Peer(), store.EventWork{Server: fmt.Sprint("s", i), Room: 100, Calendar: everySecond, Ahead: ahead, Mine: map[string]bool{}}
+			d, w := here.Peer(), store.EventWork{Server: fmt.Sprint("s", i), Room: 100, Calendar: everySecond, Ahead: ahead, Mine: map[string]bool{}}
 			for time.Now().Before(ends.Add(3 * time.Second)) {
 				r, err := d.EventRound(w)
 				if err != nil {
@@ -125,8 +189,8 @@ func TestEventClocks(t *testing.T) {
 	t.Log("by server", by)
 }
 
-// TestEventServerDies has a server take events and never be heard of again.
-func TestEventServerDies(t *testing.T) {
+// TestEventServerDiesInside has a server take events and never be heard of again.
+func TestEventServerDiesInside(t *testing.T) {
 	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
@@ -144,7 +208,7 @@ func TestEventServerDies(t *testing.T) {
 	exec(t, fun, "CREATE EVENT often ON SCHEDULE EVERY 1 SECOND DO INSERT INTO log (n) VALUES ('often')")
 	time.Sleep(1200 * time.Millisecond)
 	c.stops[0]()
-	d := c.db.Peer()
+	d := c.db.store().Peer()
 	cal := func(*store.Event, time.Time) time.Time { return time.Now().Add(time.Second) }
 	if err := d.SwitchEvents(true, cal); err != nil {
 		t.Fatal(err)
@@ -216,7 +280,6 @@ func TestEventServerStops(t *testing.T) {
 
 // TestEventExecution is about what an event sees and what becomes of errors.
 func TestEventExecution(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
 	schemaIn(t, c)
@@ -280,9 +343,7 @@ func TestEventExecution(t *testing.T) {
 	eventually(t, conn, 5*time.Second, []string{"1"}, "SELECT COUNT(*)>=3 FROM log")
 	exec(t, conn, "DROP DATABASE d")
 	time.Sleep(1500 * time.Millisecond)
-	if n, err := c.db.EventStates(); err != nil || len(n) != 0 {
-		t.Errorf("left of dropped events: %v %v", n, err)
-	}
+	c.db.none(t, "events")
 }
 
 // TestEventLimits is about the limits of the definer's account.
@@ -344,11 +405,10 @@ func TestEventPrivileges(t *testing.T) {
 
 // TestTenantEvents has tenants with and without a port, whose events nobody else sees.
 func TestTenantEvents(t *testing.T) {
-	inside(t)
-	ops, _, addresses := operators(t)
+	ops, _, servers := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE TENANT small USER 'small' IDENTIFIED BY 'pw'")
-	c := tenant(t, "127.0.0.1", addresses[0].Port, "small:pw", "")
+	c := tenant(t, "127.0.0.1", servers[0].port(), "small:pw", "")
 	exec(t, c, "CREATE DATABASE d")
 	exec(t, c, "CREATE TABLE d.log (id INT AUTO_INCREMENT PRIMARY KEY, at DATETIME(6), x INT)")
 	exec(t, c, "CREATE EVENT d.once ON SCHEDULE AT NOW() + INTERVAL 10 SECOND DO INSERT INTO d.log (at) VALUES (NOW(6))")
@@ -358,7 +418,7 @@ func TestTenantEvents(t *testing.T) {
 	time.Sleep(6 * time.Second) // It is no longer in memory then.
 	want(t, op, []string{}, "SELECT * FROM information_schema.events")
 	time.Sleep(7 * time.Second)
-	c = tenant(t, "127.0.0.1", addresses[0].Port, "small:pw", "")
+	c = tenant(t, "127.0.0.1", servers[0].port(), "small:pw", "")
 	want(t, c, []string{"1"}, "SELECT COUNT(*) FROM d.log")
 	t.Log("late by", one(t, c, "SELECT TIMESTAMPDIFF(MICROSECOND, '"+due+"', at)/1000 FROM d.log"), "ms")
 	want(t, c, []string{"gone"}, "SELECT event_name FROM information_schema.events")

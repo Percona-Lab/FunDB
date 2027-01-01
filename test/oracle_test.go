@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // mariaCluster has servers in the mode of MariaDB, each with a session in a schema d and
@@ -17,9 +15,7 @@ import (
 func mariaCluster(t *testing.T, servers int) (c *cluster, list []*sql.DB) {
 	t.Helper()
 	c = newCluster(t, 1)
-	if err := c.db.SetCompat(store.MariaDB); err != nil {
-		t.Fatal(err)
-	}
+	exec(t, c.conns[0], "SET GLOBAL fundb_compatibility = 'mariadb'")
 	for len(c.conns) < servers+1 {
 		c.start(t)
 	}

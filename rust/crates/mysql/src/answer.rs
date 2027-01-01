@@ -18,6 +18,8 @@ pub struct Outcome {
 pub struct Kept {
     pub rows: Vec<Vec<OwnedValue>>,
     pub outcome: Outcome,
+    /// A second row is an error.
+    pub one: bool,
     /// It counts the rows that an UPDATE finds, not those that it changes.
     pub counts_found: bool,
 }
@@ -103,6 +105,10 @@ impl Sink<'_, '_> {
     pub fn push(&mut self, row: &[Value]) -> Result<()> {
         match self {
             Sink::Client(r) => r.push(row).map_err(lost),
+            Sink::Kept(k) if k.one && !k.rows.is_empty() => {
+                let text = "Result consisted of more than one row";
+                Err(crate::error::error(1172, text))
+            }
             Sink::Kept(k) => {
                 k.rows.push(row.iter().map(Value::to_owned).collect());
                 Ok(())

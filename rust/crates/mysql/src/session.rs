@@ -12,10 +12,12 @@ use crate::fields;
 use crate::front::{Front, lock};
 use crate::listing::{self, ERROR};
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
+use crate::stats::waited::Waited;
 use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
+use fundb_store::waits::{Wait, during, waited_for};
 use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
@@ -24,7 +26,7 @@ use fundb_wire::{Columns, protocol::status};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::task::Poll;
@@ -46,7 +48,7 @@ pub struct Server {
 }
 
 /// Memory that statements use while they run. Sessions that are idle have none.
-struct Tools {
+pub(crate) struct Tools {
     pool: Pool,
     scratch: Scratch,
 }
@@ -201,6 +203,7 @@ pub struct Session {
     pub slot: Arc<Slot>,
     /// What is known so far of the statement that runs.
     facts: Facts,
+    waited: Arc<Waited>,
     id: u64,
 }
 
@@ -392,7 +395,7 @@ async fn drive(
             }
             confirmed = true;
             slot.sending.store(true, Relaxed);
-            let sent = sink.flush().await;
+            let sent = during(Wait::Client, sink.flush()).await;
             slot.sending.store(false, Relaxed);
             sent?;
         }
@@ -427,13 +430,21 @@ fn needs_rows(s: &Stmt) -> bool {
     matches!(s, Stmt::Select(_) | Stmt::SetOpr(_))
 }
 
-/// Runs something and returns nothing if it panics.
-async fn caught<T>(work: impl Future<Output = T>) -> Option<T> {
-    let mut work = pin!(work);
+/// Runs something and returns nothing if it panics. It adds up what it waits for. The
+/// caller pins it, as a future that is given away takes its place twice.
+async fn caught<T>(waited: &Waited, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+    let mut waits = None;
     poll_fn(|cx| {
+        if let Some((what, since)) = waits.take() {
+            waited.add(what, Instant::now() - since);
+        }
         // What it leaves behind is put in order by who gets nothing.
         let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)));
-        polled.map_or(Poll::Ready(None), |p| p.map(Some))
+        let polled = polled.map_or(Poll::Ready(None), |p| p.map(Some));
+        if polled.is_pending() {
+            waits = Some((waited_for(), Instant::now()));
+        }
+        polled
     })
     .await
 }
@@ -487,6 +498,7 @@ impl Session {
             stop,
             slot,
             facts: Facts::default(),
+            waited: Arc::new(Waited::new(server.stats.clone())),
             id,
         })
     }
@@ -494,7 +506,7 @@ impl Session {
     /// Starts anew, as COM_RESET_CONNECTION wants it.
     pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
-        self.server.refresh().await?;
+        Box::pin(self.server.refresh()).await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
             (s.user.clone(), s.host.clone())
@@ -534,12 +546,17 @@ impl Session {
         self.slot.begins(sql, false, begin);
         self.vars.own.count(Counter::Questions);
         let mut end = begin;
-        let done = caught(self.texts(sql, several, &mut answer, &mut end)).await;
+        let waited = self.waited.clone();
+        let done = caught(
+            &waited,
+            pin!(self.texts(sql, several, &mut answer, &mut end)),
+        )
+        .await;
         let done = self.recovered(done);
         if end == begin {
             end = self.observe(begin, sql, None, None, &done);
         }
-        self.slot.ends(end);
+        self.slot.ends(end, self.open);
         done
     }
 
@@ -595,7 +612,9 @@ impl Session {
 
     pub async fn prepare(&mut self, sql: &[u8]) -> Result<Prepared> {
         self.vars.notes.clear();
-        let done = caught(self.prepare_now(sql)).await;
+        let waited = self.waited.clone();
+        let done = caught(&waited, pin!(self.prepare_now(sql))).await;
+        waited.take(); // that of the statement begins later
         self.end_notes();
         self.recovered(done)
     }
@@ -653,10 +672,11 @@ impl Session {
         self.slot.begins(text_of(s), true, begin);
         self.vars.own.count(Counter::Questions);
         self.vars.own.count(Counter::Com_stmt_execute);
-        let done = caught(self.execute_now(p, values, &mut answer)).await;
+        let waited = self.waited.clone();
+        let done = caught(&waited, pin!(self.execute_now(p, values, &mut answer))).await;
         let done = self.recovered(done);
         let end = self.observe(begin, text_of(s), Some(s), Some(&p.shape), &done);
-        self.slot.ends(end);
+        self.slot.ends(end, self.open);
         done
     }
 
@@ -708,15 +728,14 @@ impl Session {
         let own = &mut self.vars.own;
         let mut conflict = false;
         if let Err(e) = done {
-            match sent(e).code {
+            let code = sent(e).code;
+            stats.failed(code);
+            match code {
                 1213 | 1020 => {
                     conflict = true;
                     own.count(Counter::Fundb_conflicts);
                 }
                 1205 => own.count(Counter::Fundb_lock_timeouts),
-                _ if matches!(e, Error::Memory(_)) => {
-                    stats.too_large.fetch_add(1, Relaxed);
-                }
                 _ => {}
             }
         }
@@ -733,6 +752,7 @@ impl Session {
             sent: facts.rows,
             affected: facts.affected,
             work: work.unwrap_or_default(),
+            parts: self.waited.take(),
             throttled: Duration::ZERO,
             received: 0,
             returned: 0,
@@ -863,6 +883,11 @@ impl Session {
             Stmt::Show(x) => Some(Task::Show(x)),
             _ => None,
         };
+        if let Some(into) = crate::into::of(s) {
+            let values = (values, literals);
+            let run = self.select_into(shape, (s, into), values, (answer, more), tools);
+            return Box::pin(run).await;
+        }
         if let Some(task) = task {
             return self
                 .run(shape, task, values, literals, answer, more, tools)
@@ -1051,7 +1076,7 @@ impl Session {
             }
         }
         match global {
-            true => self.server.refresh().await,
+            true => Box::pin(self.server.refresh()).await,
             false => Ok(()),
         }
     }
@@ -1076,9 +1101,10 @@ impl Session {
         Ok(kept.rows.pop().unwrap_or_default())
     }
 
-    /// Plans and runs something, and answers.
+    /// Plans and runs something, and answers. What is rarely awaited is in boxes, as the
+    /// future of each statement has the size of the largest thing that it awaits.
     #[expect(clippy::too_many_arguments)]
-    async fn run(
+    pub(crate) async fn run(
         &mut self,
         shape: &Shape,
         task: Task<'_>,
@@ -1093,9 +1119,9 @@ impl Session {
             self.may_write()?;
         }
         if !shape.system.is_empty() {
-            self.read_variables(shape).await?;
+            Box::pin(self.read_variables(shape)).await?;
         } else if matches!(task, Task::Show(x) if x.tp == ShowStmtType::Variables) {
-            self.server.refresh().await?;
+            Box::pin(self.server.refresh()).await?;
         }
         let writes = change || shape.locks || shape.shares;
         let tables = shape.tables || matches!(task, Task::Show(_));
@@ -1135,10 +1161,8 @@ impl Session {
                 let of = listing::auto_table(&catalog, schema, x);
                 let next = match of {
                     Some(of) => {
-                        server
-                            .db
-                            .next_number(t, of, fundb_store::Counter::Auto)
-                            .await
+                        let counter = fundb_store::Counter::Auto;
+                        Box::pin(server.db.next_number(t, of, counter)).await
                     }
                     None => Ok(0),
                 };
@@ -1176,7 +1200,7 @@ impl Session {
                 && !p.missing().is_empty()
             {
                 for t in p.missing() {
-                    server.db.statistics(t).await;
+                    Box::pin(server.db.statistics(t)).await;
                 }
                 plan_made = deep(&mut plan);
             }
@@ -1380,7 +1404,7 @@ fn ended(
             let last = numbers.last.unwrap_or(0);
             let alone = i.update && done == 1;
             o.insert_id = match (given, numbers.used) {
-                _ if !i.numbered => 0,
+                _ if !i.numbered || o.affected == 0 && !i.update => 0,
                 (Some(n), _) => n,
                 (_, Some(first)) if o.affected > 0 && !alone => first,
                 _ => last,

@@ -101,6 +101,10 @@ func run() error {
 		slog.Info("memory limit", "bytes", *limit, "machine", total, "available", available)
 	}
 
+	forTests, err := readTestEnvironment()
+	if err != nil {
+		return err
+	}
 	memory.Adapt(*limit)
 	if *limit > 0 {
 		fdb.MostKept = min(max(*limit/256, 4<<20), fdb.MostKept)
@@ -159,6 +163,7 @@ func run() error {
 			if s.Memory, s.TransactionMemory, s.Secret = *limit, *txnLimit, sealing; *slow > 0 {
 				s.LogSlow(*slow)
 			}
+			s.Idle = forTests.idle
 			if *requireSecure {
 				s.RequireSecureTransport()
 			}
@@ -225,7 +230,7 @@ func run() error {
 	l := all[0]
 	done, tenantsDone := make(chan struct{}), make(chan struct{})
 	if *tenants != "" {
-		x := &fundb.Tenants{System: db, Host: host, NoNetwork: *listen == "", Socket: *socket, SocketMode: fs.FileMode(mode), New: serverFor, Address: l.Addr(), NoEvents: !*events}
+		x := &fundb.Tenants{System: db, Host: host, NoNetwork: *listen == "", Socket: *socket, SocketMode: fs.FileMode(mode), New: serverFor, Address: l.Addr(), NoEvents: !*events, Keep: forTests.keep}
 		s.Tenants = x
 		if *tenants != "all" {
 			x.Only = strings.Split(*tenants, ",")
@@ -238,6 +243,9 @@ func run() error {
 		go func() { x.Run(done); close(tenantsDone) }()
 	} else {
 		close(tenantsDone)
+	}
+	if err := forTests.listen(db); err != nil {
+		return err
 	}
 	if *metricsListen != "" {
 		m, err := net.Listen("tcp", *metricsListen)

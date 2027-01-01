@@ -159,6 +159,8 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             (f.typ, f.length) = t.width.map_or((typ::LONGLONG, 21), sent_as);
             if t.width == Some(ColumnType::Bit) {
                 f.length = t.length;
+            } else if t.length > 0 {
+                f.length = t.chars();
             }
             if t.kind == Kind::Uint {
                 f.flags |= flag::UNSIGNED;

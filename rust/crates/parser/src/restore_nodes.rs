@@ -6165,6 +6165,17 @@ impl SelectField {
 
 impl SelectIntoOption {
     pub fn restore(&self, ctx: &mut RestoreCtx) -> Result<(), Error> {
+        if self.tp == SelectIntoType::Vars {
+            ctx.write_key_word("INTO ");
+            for (i, v) in self.vars.iter().enumerate() {
+                let i = i as i64;
+                if i > 0 {
+                    ctx.write_plain(",");
+                }
+                v.restore(ctx)?;
+            }
+            return Ok(());
+        }
         if self.tp != SelectIntoType::Outfile {
             return Err(Error::plain("Unsupported SelectionInto type"));
         }

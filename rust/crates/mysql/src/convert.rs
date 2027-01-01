@@ -890,12 +890,7 @@ pub fn column_for(name: &str, t: &Type) -> Column {
     match t.kind {
         Kind::Int | Kind::Uint => {
             c.unsigned = t.kind == Kind::Uint;
-            c.kind = match t.width {
-                _ if t.truth => ColumnType::Int,
-                Some(w) => w,
-                None if t.length > 0 && t.length < 10 => ColumnType::Int,
-                None => ColumnType::BigInt,
-            };
+            c.kind = t.integer_width();
             if c.kind == ColumnType::Bit {
                 c.length = t.length;
             }

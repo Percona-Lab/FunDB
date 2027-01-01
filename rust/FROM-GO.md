@@ -159,6 +159,12 @@ The old program is the best test of the new one. Each part had to give the same 
   not. Drivers for Java, Node, PHP, Python, C and Go work. Nonsense from 90,000 connections causes no panic.
 * **The whole server** will run the tests of the Go version unchanged, over the network. That took some work first: many of these tests started the server inside their own process
   or looked at its data. Tests that only use the network would have been better from the beginning.
+* **Random statements** run on both versions and on MySQL 9.7 at the same time, before each merge. Of 3,000 statements, the version in Rust answers 2,945 as MySQL does, to the type, warning and error
+  number. About 300 of these are wrong in Go: a second look at the same problem, with MySQL beside it, finds more than the first. In the other direction there are 3.
+* **Random changes of tables while others write them** found three mistakes in the new online DDL that planned tests had passed: changes that were too large for a transaction, a unique index that failed by rows
+  which only took the place of others, and steps that became smaller and smaller on a busy machine until nothing got on. Each idea that finds a mistake is now part of the long regression.
+* **A busy machine is a test of its own.** A task that waited for a result of FoundationDB asked again and again while the thread that announces it was stopped. Only a loaded machine showed that.
+* **The dashboard needs a real Prometheus.** Its queries were correct and used existing names, but one panel would never have shown anything, as Prometheus 3 writes the limits of histograms in another form.
 
 ### Mistakes in Go that the port has found
 
@@ -173,6 +179,7 @@ Writing code again means reading each line of it. This alone found mistakes that
 * `SELECT ... FOR UPDATE` on a range, later in a transaction, did not see rows that others had added since it began. An `UPDATE` of such a range failed only at `COMMIT`.
 * The first `SELECT` after `START TRANSACTION` may miss what another session has just committed, if the server is very busy. The port had copied this rule, and a test found it there; in Go it
   was found by reading and not seen in a test.
+* `ROUND(x, -1)` of the largest `BIGINT UNSIGNED` sends a number that its type cannot hold, and clients fail to read the row.
 
 ## Observations
 
@@ -185,9 +192,16 @@ Writing code again means reading each line of it. This alone found mistakes that
   on names 47%.
 * **Async functions have rough edges.** The compiler could not prove that functions that take async closures may move between threads, so blocks that run again after a conflict are
   macros.
+* **Futures are values, and values are copied.** The state of each statement was a block of 24 KB, as two helpers took a future by value, and the compiler keeps the argument and the pinned copy
+  apart: each helper doubled the size. Nothing in the code shows it, a count of allocated bytes did. Passing a pinned reference, and boxes for what is rarely awaited, brought it to a quarter.
 * **Porting finds what was never used.** The Go version maintains functional indexes with each write, but no query reads them: in Rust a lookup in 100,000 rows takes
   1.0 ms with the index and 9.6 ms without. No test had looked, as the results were right.
 * **Generated code stays generated.** The grammar has 19,000 lines. A program translates its actions and the syntax tree from the Go source, so they have no typing mistakes and can be made again.
+* **Planning can be nearly free.** Finding a plan, making keys and parsing are together 1% of the CPU of a read-write transaction. In Go planning with statistics alone was 12%.
+* **Less CPU is not less time.** With TPC-H at scale 0.05, 21 of 22 queries need less CPU than in Go, often half, but all of them take 3.6 s instead of 2.6 s, as Go reads several ranges at the same time and
+  the new version does not yet.
+* **A missing feature looks like speed.** The first whole server had no statistics of statements and no metrics. With them, a read-write transaction of sysbench needs 2,734 µs instead of 2,641, 3.5% more, and a point
+  select 156 instead of 150. Profiles of both show that nearly all of this is the new work. Go, which does the same work, needs 4,041 and 193 µs (medians of 5 runs in turns).
 
 ## Effort
 
@@ -207,3 +221,29 @@ Memory with 100,000 sessions, after large loads, and over days; how much time th
 
 The regression suites, TPC-C and TPC-H, with a cluster of several machines.
 The size of the program, the time to compile, and what was harder in Rust.
+
+## Metrics for Prometheus: changes from 27.1.1
+
+They were built anew around the questions that operators ask. The dashboard and the alarms in `monitoring/` are for the new ones; own dashboards need changes.
+
+| 27.1.1 | Now |
+|---|---|
+| `fundb_connections`, `fundb_statements_running`, `fundb_lock_waiting` | `fundb_sessions{state}`; all states together are the connections |
+| `fundb_conflicts_total`, `fundb_lock_timeouts_total`, `fundb_memory_failures_total` | `fundb_failures_total{reason}`, with more reasons |
+| `fundb_retries_total` | has a label `reason` |
+| `fundb_lock_waits_total`, `fundb_lock_wait_seconds_total` | `fundb_wait_seconds_count{for="lock"}`, and `fundb_statement_time_seconds_total{part="lock"}` by `kind` |
+| `fundb_memory_used_bytes`, `fundb_memory_other_bytes` | `process_resident_memory_bytes`, and `fundb_memory_bytes{part}`, whose sum it is. The limit is now for the part `statements`, no longer for the process |
+| `fundb_info{go}`, `go_goroutines`, `fundb_gc_cycles_total`, `fundb_gc_live_bytes` | gone, as there is no Go and no garbage collector |
+| `fundb_events_total`, `fundb_event_errors_total`, `fundb_fast_loads_total` | not there until events and fast loads are |
+
+New: where the time of statements goes (`fundb_statement_time_seconds_total`), how long single waits for FoundationDB and locks take (`fundb_wait_seconds`), how close transactions are to the
+limits of FoundationDB (`fundb_transaction_bytes`, `fundb_transaction_seconds`), `fundb_written_bytes_total`, `fundb_oldest_transaction_seconds`, `fundb_oldest_statement_seconds`, `fundb_workers`,
+`fundb_workers_busy_seconds_total`, `fundb_plan_cache_total`.
+
+`FUNDB_STATEMENTS` has new columns `WORK_MS`, `VERSION_WAIT_MS`, `READ_WAIT_MS`, `COMMIT_WAIT_MS`, `BYTES_WRITTEN`, and `SUM_CPU_TIME` in `performance_schema` is no longer 0. In `SHOW STATUS`,
+`Fundb_memory_used` is the memory of the process as before, and `Fundb_memory_statements` what counts for the limit.
+
+**What it costs:** 0.3 to 0.6 µs for each statement, all statistics included, of which 0.2 µs are for the parts of the time. Go needed 4 to 13 µs. In whole point selects the difference is smaller than the noise.
+
+**What we learned:** an `async fn` that gets a future and waits for it has room for it twice, once as an argument and once as its own variable. Each level doubles that. Passing it pinned made the memory
+allocated for a point select 29% smaller (33 to 24 KB).

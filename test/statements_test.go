@@ -22,8 +22,8 @@ func statistics(t *testing.T, c *sql.DB) {
 // TestStatements checks the statistics about statements, tables and lock waits.
 func TestStatements(t *testing.T) {
 	t.Parallel()
-	c := open(t, true)
-	statistics(t, c)
+	server := started(t, keyspace, "secret", how{metrics: true})
+	c := beside(t, open(t, true), server)
 	schema := one(t, c, "SELECT DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, KEY a (a), KEY unused (b))")
 	exec(t, c, "INSERT INTO t VALUES (1,1,1),(2,2,2),(3,3,3)")
@@ -133,7 +133,11 @@ func TestStatements(t *testing.T) {
 	if got := one(t, c, "SELECT COUNT(*) FROM information_schema.FUNDB_STATEMENTS WHERE SAMPLE_TEXT LIKE '%Hidden%' AND SAMPLE_TEXT NOT LIKE '%FUNDB_STATEMENTS%'"); got != "0" {
 		t.Error("a password is shown")
 	}
-	w1 := as(t, "watcher_"+schema, "Hidden-123", "")
+	w1, err := sql.Open("mysql", "watcher_"+schema+":Hidden-123@tcp("+server.addr+")/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w1.Close()
 	for _, table := range []string{"information_schema.FUNDB_STATEMENTS", "information_schema.FUNDB_LOCK_WAITS", "performance_schema.events_statements_summary_by_digest"} {
 		if _, err := w1.Exec("SELECT * FROM " + table); err == nil || !strings.Contains(err.Error(), "1227") {
 			t.Error(table, err)
@@ -146,8 +150,12 @@ func TestStatements(t *testing.T) {
 		}
 	}
 	told := metrics(t)
+	waited := `fundb_lock_wait_seconds_total{tenant="",kind="update"} `
+	if external != "" {
+		waited = `fundb_statement_time_seconds_total{tenant="",kind="update",part="lock"} 0.0`
+	}
 	for _, line := range []string{`fundb_statement_seconds_bucket{tenant="",kind="select",le="+Inf"} `, `fundb_statement_seconds_bucket{tenant="",kind="insert",le="0.001024"} `,
-		`fundb_statement_seconds_count{tenant="",kind="update"} `, `fundb_rows_examined_total{tenant="",kind="select"} `, `fundb_lock_wait_seconds_total{tenant="",kind="update"} `, `fundb_sent_bytes_total{tenant=""} `} {
+		`fundb_statement_seconds_count{tenant="",kind="update"} `, `fundb_rows_examined_total{tenant="",kind="select"} `, waited, `fundb_sent_bytes_total{tenant=""} `} {
 		if !strings.Contains(told, "\n"+line) {
 			t.Errorf("metrics have no %s", line)
 		}

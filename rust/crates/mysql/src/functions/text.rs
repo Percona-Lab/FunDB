@@ -520,7 +520,7 @@ fn searching(b: &mut Build, mut args: Vec<Expr>, f: fundb_engine::Function) -> R
     args.push(Expr::info(c as i64));
     let t = Type {
         not_null,
-        width: Some(fundb_store::catalog::ColumnType::Int),
+        length: 10,
         ..Type::of(Kind::Int)
     };
     Ok(b.strict(t, f, args))
@@ -585,7 +585,7 @@ fn located_in(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     };
     let t = Type {
         not_null: args.iter().all(|a| a.t.not_null),
-        width: Some(fundb_store::catalog::ColumnType::Int),
+        length: 10,
         ..Type::of(Kind::Int)
     };
     args.push(Expr::info(c as i64));

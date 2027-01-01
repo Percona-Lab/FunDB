@@ -5,11 +5,15 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Percona-Lab/FunDB/internal/server"
+	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // promote has a branch become independent and waits for that.
@@ -63,7 +67,14 @@ func TestPromoteBranch(t *testing.T) {
 	fails(t, op, 1210, "PROMOTE BRANCH nobody")
 	fails(t, op, 1064, "PROMOTE BRANCH")
 	fails(t, op, 1064, "PROMOTE BRANCH dev now")
-	stale := branchDB(t, system, "dev")
+	var stale *store.DB
+	if external == "" {
+		list, err := system.store().Tenants()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale = system.store().Tenant(list[slices.IndexFunc(list, func(x *store.Tenant) bool { return x.Name == "dev" })])
+	}
 
 	promote(t, op, "dev")
 	same := func(c *sql.DB) {
@@ -79,7 +90,10 @@ func TestPromoteBranch(t *testing.T) {
 	}
 	same(dev) // the same connections as before
 	same(other)
-	checkAll(t, stale, "d") // a server that has not noticed yet
+	checkAll(t, branchDB(t, system, "dev"), "d")
+	if stale != nil { // a server that has not noticed yet
+		checkAll(t, &instance{inner: &server.Probe{DB: stale}}, "d")
+	}
 	fails(t, op, 1210, "PROMOTE BRANCH dev")
 	fails(t, op, 1210, "DROP BRANCH dev")
 	fails(t, op, 1210, "RESET BRANCH dev")
@@ -90,9 +104,7 @@ func TestPromoteBranch(t *testing.T) {
 		exec(t, op, "DROP SNAPSHOT "+name)
 	}
 	exec(t, op, "DROP DATABASE d")
-	if n, err := system.HistoryKeys(); err != nil || n != 0 {
-		t.Errorf("%d keys of history are left, %v", n, err)
-	}
+	system.none(t, "history")
 	time.Sleep(2500 * time.Millisecond) // servers look every second
 	same(dev)
 	same(other)
@@ -103,9 +115,7 @@ func TestPromoteBranch(t *testing.T) {
 	want(t, dev, []string{"1", "2", "3"}, "SELECT * FROM plain ORDER BY v")
 	exec(t, dev, "DELETE FROM plain WHERE v = 3")
 	checkAll(t, branchDB(t, system, "dev"), "d")
-	if n, err := branchDB(t, system, "dev").Orphans(); err != nil || n != 0 {
-		t.Errorf("%d keys belong to nothing, %v", n, err)
-	}
+	branchDB(t, system, "dev").none(t, "orphans")
 
 	// It can have snapshots and branches of its own.
 	exec(t, op, "CREATE SNAPSHOT s OF TENANT dev")
@@ -128,7 +138,7 @@ func TestPromoteBranch(t *testing.T) {
 // TestPromoteUnderLoad promotes a branch while sessions at two servers change it.
 func TestPromoteUnderLoad(t *testing.T) {
 	const accounts, amount = 60000, 100
-	ops, system, _ := operators(t)
+	ops, system, servers := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
 	exec(t, op, "CREATE TABLE d.t (id INT PRIMARY KEY, n INT, pad VARCHAR(300), KEY (n))")
@@ -222,15 +232,16 @@ func TestPromoteUnderLoad(t *testing.T) {
 		}
 	})
 	time.Sleep(time.Second)
-	// Somebody who stops in the middle, so that others have to go on.
+	// Servers that stop in the middle, so that others have to go on.
 	wg.Go(func() {
 		for range 3 {
-			done := make(chan struct{})
-			time.AfterFunc(1500*time.Millisecond, func() { close(done) })
-			if err := system.PromoteBranches(done); err != nil {
+			p, err := start(servers[0].keyspace, "secret", how{host: "127.0.0.3", tenants: true})
+			if err != nil {
 				t.Error(err)
+				return
 			}
-			<-done
+			time.Sleep(1500 * time.Millisecond)
+			p.stop()
 		}
 	})
 	before := moves.Load()
@@ -253,6 +264,7 @@ func TestPromoteUnderLoad(t *testing.T) {
 // TestPromoteTwice has several servers copy the same at the same time, as if the
 // lease did not work.
 func TestPromoteTwice(t *testing.T) {
+	db.needed(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -273,7 +285,7 @@ func TestPromoteTwice(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
-			if err := branchDB(t, system, "dev").AdoptAll(); err != nil {
+			if _, err := branchDB(t, system, "dev").ask("POST", "/adopt", nil); err != nil {
 				t.Error(err)
 			}
 		})

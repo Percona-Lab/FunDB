@@ -14,13 +14,15 @@ pub mod stored;
 pub use column::column_alone;
 pub use design::row_of;
 
-use crate::convert::NOTE;
+use crate::convert::{NOTE, column_for};
 use crate::describe::text_of;
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
+use crate::expr::Node;
 use crate::scope::Binder;
+use crate::types::Type;
 use crate::variables::Vars;
 use column::{Also, column};
-use design::{Design, Key, KeyKind, column_for, several_primary};
+use design::{Design, Key, KeyKind, several_primary};
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
@@ -435,6 +437,11 @@ fn table_like(vars: &Vars, name: &str, of: &Definition) -> Result<Definition> {
     d.finish(vars)
 }
 
+/// Whether the column of a derived table for an integer that is computed is a BIGINT.
+fn is_wide(t: &Type) -> bool {
+    t.is_integer() && t.width.is_none() && t.chars() > 10
+}
+
 /// The columns of a table that gets the result of a query.
 fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet) -> Result<Vec<Column>> {
     let parts = b.query(query)?;
@@ -462,6 +469,16 @@ fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet) -> Result<Vec<Col
                 c.default = None; // of an outer join
             }
         } else {
+            let small = matches!(
+                c.kind,
+                ColumnType::TinyInt | ColumnType::SmallInt | ColumnType::MediumInt
+            );
+            let as_is = place.is_some() || matches!(o.e.node, Node::Aggregate(_));
+            if small && !as_is {
+                c.kind = ColumnType::Int;
+            } else if place.is_some() && is_wide(&o.e.t) {
+                c.kind = ColumnType::BigInt; // as the table that holds the rows in between has it
+            }
             if c.kind == ColumnType::Varchar && c.length > 512 {
                 (c.kind, c.length) = (ColumnType::Text, u16::MAX as u32);
             }
