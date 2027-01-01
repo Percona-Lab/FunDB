@@ -8,7 +8,7 @@ use crate::memory::Charge;
 use crate::program::Reg;
 use crate::run::{Next, Node, Run, Step};
 use fundb_store::table::Table;
-use fundb_store::{Access, Value, duplicate_of};
+use fundb_store::{Access, OwnedValue, Value, duplicate_of};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -27,6 +27,84 @@ pub struct Target {
     /// Rows stay as they are if another one has their new key. This reads that one, with all
     /// columns, and notes a warning.
     pub leave_out: Option<(Arc<Access>, Warn)>,
+    /// The columns that it sets, if another target is the same table. A row can be one of each
+    /// then, and gets the values of all of them, those of the last one at last.
+    pub sets: Option<Vec<u32>>,
+}
+
+/// Changes of several targets that are the same table.
+#[derive(Default)]
+struct Joint {
+    rows: Index,
+    /// For each row what it is, and what each of the targets makes of it.
+    changes: Vec<(Vec<OwnedValue>, Vec<Change>)>,
+    bytes: usize,
+}
+
+/// The number of a target, and new values for some columns.
+type Change = (usize, Vec<(u32, OwnedValue)>);
+
+impl Joint {
+    fn size(&self) -> usize {
+        self.rows.size() + self.bytes
+    }
+
+    /// Notes what target `n` makes of a row.
+    fn note(&mut self, n: usize, t: &Target, sets: &[u32], row: &[Value<'_>]) {
+        let (old, new) = (t.old(row), &row[t.new as usize..]);
+        if sets.iter().all(|&c| old[c as usize] == new[c as usize]) {
+            return;
+        }
+        let set = sets.iter().map(|&c| (c, new[c as usize].to_owned()));
+        let stamps = t
+            .stamps
+            .iter()
+            .map(|(c, r)| (*c, row[*r as usize].to_owned()));
+        let set: Vec<_> = set.chain(stamps).collect();
+        let (i, is_new) = self.rows.number(&t.key(old));
+        if is_new {
+            let old: Vec<OwnedValue> = old.iter().map(Value::to_owned).collect();
+            self.bytes += old.iter().map(bytes_of).sum::<usize>();
+            self.changes.push((old, vec![]));
+        }
+        self.bytes += set.iter().map(|(_, v)| bytes_of(v)).sum::<usize>();
+        self.changes[i as usize].1.push((n, set));
+    }
+
+    /// Changes the rows.
+    async fn apply(&mut self, run: &mut Run<'_>, targets: &[Target]) -> Result<()> {
+        for (old, mut changes) in std::mem::take(&mut self.changes) {
+            changes.sort_by_key(|c| c.0);
+            let old: Vec<Value> = old.iter().map(OwnedValue::get).collect();
+            let mut now = old.clone();
+            for (n, set) in &changes {
+                let mut new = now.clone();
+                for (c, v) in set {
+                    new[*c as usize] = v.get();
+                }
+                if new == now {
+                    continue;
+                }
+                if let Some(l) = &targets[*n].leave_out
+                    && targets[*n].is_taken(run, l, (&old, &new)).await?
+                {
+                    continue;
+                }
+                now = new;
+                run.counts.updated += 1;
+            }
+            if let Some((n, _)) = changes.first().filter(|_| now != old) {
+                let (txn, batch) = run.changes()?;
+                batch.update(txn, &targets[*n].table, &old, &now).await?;
+            }
+        }
+        let (txn, batch) = run.changes()?;
+        Ok(batch.checked(txn).await?)
+    }
+}
+
+fn bytes_of(v: &OwnedValue) -> usize {
+    std::mem::size_of::<OwnedValue>() + v.get().s.len()
 }
 
 impl Target {
@@ -66,20 +144,20 @@ impl Target {
         Ok(false)
     }
 
+    fn key(&self, row: &[Value<'_>]) -> Vec<u8> {
+        let mut k = vec![];
+        for &c in &self.table.def.primary_key {
+            append(&mut k, &row[c]);
+        }
+        k
+    }
+
     /// Whether there is a row that has not come before.
     fn counts(&self, old: &[Value<'_>], seen: &mut Index) -> bool {
-        let key = &self.table.def.primary_key;
-        if old[key[0]].is_null() {
+        if old[self.table.def.primary_key[0]].is_null() {
             return false;
         }
-        if !self.repeats {
-            return true;
-        }
-        let mut k = vec![];
-        for &c in key {
-            append(&mut k, &old[c]);
-        }
-        seen.number(&k).1
+        !self.repeats || seen.number(&self.key(old)).1
     }
 }
 
@@ -137,6 +215,9 @@ struct State<'p> {
     below: Box<dyn Step + 'p>,
     targets: &'p [Target],
     seen: Vec<Index>,
+    /// For each target the first one that is the same table.
+    first: Vec<usize>,
+    joint: Vec<Joint>,
     updates: bool,
     charge: Charge,
 }
@@ -148,10 +229,13 @@ impl<'p> State<'p> {
         targets: &'p [Target],
         updates: bool,
     ) -> Result<State<'p>> {
+        let place = |t: &Target| targets.iter().position(|o| Arc::ptr_eq(&o.table, &t.table));
         Ok(State {
             below: below.start(run)?,
             targets,
             seen: targets.iter().map(|_| Index::default()).collect(),
+            first: targets.iter().filter_map(place).collect(),
+            joint: targets.iter().map(|_| Joint::default()).collect(),
             updates,
             charge: Charge::new(&run.account),
         })
@@ -162,10 +246,11 @@ impl<'p> State<'p> {
         while let Some(mut chunk) = self.below.next(run).await? {
             for n in 0..chunk.selection.len() {
                 let i = chunk.selection[n];
-                for (t, seen) in self.targets.iter().zip(&mut self.seen) {
+                for (n, t) in self.targets.iter().enumerate() {
                     let row = chunk.row(i);
                     let old = t.old(row);
-                    if !t.counts(old, seen) {
+                    let same = if self.updates { n } else { self.first[n] };
+                    if !t.counts(old, &mut self.seen[same]) {
                         continue;
                     }
                     run.counts.found += 1;
@@ -173,6 +258,10 @@ impl<'p> State<'p> {
                         let (txn, batch) = run.changes()?;
                         batch.delete(txn, &t.table, old)?;
                         run.counts.deleted += 1;
+                        continue;
+                    }
+                    if let Some(sets) = &t.sets {
+                        self.joint[self.first[n]].note(n, t, sets, row);
                         continue;
                     }
                     let new = &row[t.new as usize..][..old.len()];
@@ -201,9 +290,14 @@ impl<'p> State<'p> {
             }
             let (txn, batch) = run.changes()?;
             batch.checked(txn).await?;
-            self.charge.set(self.seen.iter().map(Index::size).sum())?;
+            let seen: usize = self.seen.iter().map(Index::size).sum();
+            self.charge
+                .set(seen + self.joint.iter().map(Joint::size).sum::<usize>())?;
             chunk.check()?;
             chunk.recycle(run.pool);
+        }
+        for j in self.joint.iter_mut().filter(|j| !j.changes.is_empty()) {
+            j.apply(run, self.targets).await?;
         }
         Ok(None)
     }

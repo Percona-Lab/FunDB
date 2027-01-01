@@ -1391,3 +1391,78 @@ error 1062
   "32"
   "33"
   "34"
+> create table tw (id int primary key, a int, n int, b varchar(10), u int unique, s timestamp null on update current_timestamp)
+> insert into tw values (1,1,10,'x',100,null),(2,1,20,'y',200,null),(3,2,30,'z',300,null)
+> update tw x join tw y on x.a=y.a set x.n=5, y.b='p'
+> select row_count()
+  row_count()
+  "6"
+> select id,a,n,b,u,s is null from tw
+  id | a | n | b | u | s is null
+  "1" | "1" | "5" | "p" | "100" | "0"
+  "2" | "1" | "5" | "p" | "200" | "0"
+  "3" | "2" | "5" | "p" | "300" | "0"
+> update tw x join tw y on y.id=x.id+1 set x.n=1, y.n=2
+> select row_count()
+  row_count()
+  "4"
+> select id,n from tw
+  id | n
+  "1" | "1"
+  "2" | "2"
+  "3" | "2"
+> update tw x join tw y on y.id=x.id+1 set y.n=7, x.n=8
+> select row_count()
+  row_count()
+  "4"
+> select id,n from tw
+  id | n
+  "1" | "8"
+  "2" | "7"
+  "3" | "7"
+> update tw x join tw y on y.id=x.id+1 set x.n=x.n+1, y.n=y.n+100
+> select row_count()
+  row_count()
+  "4"
+> select id,n from tw
+  id | n
+  "1" | "9"
+  "2" | "107"
+  "3" | "107"
+> update tw x join tw y on x.id=y.id set x.n=x.n+1, y.b='p'
+> select row_count()
+  row_count()
+  "3"
+> select id,n,b from tw
+  id | n | b
+  "1" | "10" | "p"
+  "2" | "108" | "p"
+  "3" | "108" | "p"
+> update tw x join tw y on x.id=y.id set x.id=x.id+10, y.b='q'
+error 1706
+> update tw x join tw y on x.id=y.id set x.a=x.id+10, y.a=3
+> select row_count()
+  row_count()
+  "6"
+> select id,a from tw
+  id | a
+  "1" | "3"
+  "2" | "3"
+  "3" | "3"
+> update ignore tw x join tw y on x.id=y.id set x.u=300, y.b='r'
+> select row_count()
+  row_count()
+  "3"
+> select id,u,b from tw
+  id | u | b
+  "1" | "100" | "r"
+  "2" | "200" | "r"
+  "3" | "300" | "r"
+> update tw x join tw y on x.id=y.id set x.u=x.u+1, y.b='s' where x.id=1
+> update tw x join tw y on x.id=y.id set x.u=300, y.b='t' where x.id=1
+error 1062
+> select id,u,b from tw
+  id | u | b
+  "1" | "101" | "s"
+  "2" | "200" | "r"
+  "3" | "300" | "r"
