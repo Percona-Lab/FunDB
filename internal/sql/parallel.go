@@ -93,7 +93,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 				return nil, false, err
 			}
 			if found != nil {
-				read, _, _ := r.readSearch(first, found)
+				read, _, _ := r.readSearch(first, first.path, found)
 				cost = max(cost, read)
 			}
 		}
@@ -125,7 +125,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	most := piecesPerCore * runtime.GOMAXPROCS(0)
 	first := r.sources[r.order[0]]
 	if found != nil {
-		if _, _, sieve := r.readSearch(first, found); sieve {
+		if _, _, sieve := r.readSearch(first, first.path, found); sieve {
 			for _, ranges := range r.planner.statistics(first.table).Split(nil, found.Range(first.table), most) {
 				pieces = append(pieces, piece{ranges: ranges})
 			}
@@ -768,7 +768,7 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 				return err
 			}
 		}
-		if o.path.any != nil {
+		if o.path.any != nil || o.path.search != nil {
 			if o.reader, _, err = src.openAlong(o.path, r.env, r, false, false, false, 0); err != nil {
 				return err
 			}

@@ -787,7 +787,7 @@ func (src *source) openAlong(p *path, e *env, by *running, partial, ordered, rev
 		if err != nil || found == nil {
 			return &reader{}, true, err
 		}
-		return src.openSearch(by, found, nil, partial), true, nil
+		return src.openSearch(by, p, found, nil, partial), true, nil
 	}
 	if p.area != nil {
 		l, err := e.look(p, src.table, by.locking)

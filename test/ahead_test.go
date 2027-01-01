@@ -238,3 +238,40 @@ func TestReadsThatStop(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchReadOnce has joins change to reading once what a MATCH finds.
+func TestSearchReadOnce(t *testing.T) {
+	db := open(t, true)
+	exec(t, db, "CREATE TABLE doc (id INT PRIMARY KEY, body VARCHAR(100), FULLTEXT KEY (body))")
+	exec(t, db, "CREATE TABLE ref (id INT PRIMARY KEY, doc INT)")
+	exec(t, db, "INSERT INTO doc WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<900) SELECT i, IF(i%3=0, 'green apple', 'yellow lemon') FROM s")
+	exec(t, db, "INSERT INTO ref WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<900) SELECT i, 1+i*7%900 FROM s")
+	for _, n := range []int{1, 3, 30, 200, 900} {
+		for _, join := range []string{"JOIN doc ON doc.id=ref.doc AND MATCH (body) AGAINST ('apple')", "JOIN doc ON doc.id=ref.doc WHERE MATCH (body) AGAINST ('+green' IN BOOLEAN MODE)",
+			"LEFT JOIN doc ON doc.id=ref.doc AND MATCH (body) AGAINST ('apple')", "STRAIGHT_JOIN doc ON doc.id=ref.doc AND MATCH (body) AGAINST ('apple')"} {
+			where := " AND "
+			if !strings.Contains(join, "WHERE") {
+				where = " WHERE "
+			}
+			want := 0
+			for i := 1; i <= n; i++ {
+				if (1+i*7%900)%3 == 0 {
+					want++
+				}
+			}
+			for _, order := range []string{"", " ORDER BY ref.id LIMIT 1000"} {
+				got := 0
+				for _, v := range rowsIn(t, db, "SELECT ref.id, doc.id, body FROM ref "+join+where+fmt.Sprintf("ref.id<=%d", n)+order) {
+					if strings.Contains(v, "green apple") {
+						got++
+					} else if strings.Contains(v, "yellow") || !strings.HasPrefix(join, "LEFT") {
+						t.Fatalf("%s: %s", join, v)
+					}
+				}
+				if got != want {
+					t.Errorf("%s%s, %d rows: %d instead of %d", join, order, n, got, want)
+				}
+			}
+		}
+	}
+}

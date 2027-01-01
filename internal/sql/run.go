@@ -447,7 +447,7 @@ func (r *running) open(level, n int) (*reader, error) {
 	}
 	if level == 0 && r.piece != nil && src.table != nil && src.path.search != nil {
 		found, err := r.env.search(src.path.search, r.env, r.locking)
-		return src.openSearch(r, found, r.piece, false), err
+		return src.openSearch(r, src.path, found, r.piece, false), err
 	}
 	if level == 0 && r.piece != nil {
 		return src.readPiece(r, src.path, r.piece.ranges)
