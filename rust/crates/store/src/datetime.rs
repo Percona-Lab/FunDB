@@ -427,18 +427,19 @@ pub fn parse_clock(s: &[u8], scale: u8) -> Option<(Value<'static>, bool)> {
     let body = s.strip_prefix(b"-").unwrap_or(s);
     let negative = body.len() < s.len();
     if s.len() >= 12 && has_date(s) {
-        let after = s
-            .iter()
-            .skip_while(|c| !is_space(**c))
-            .find(|c| !is_space(**c));
-        if after.is_some_and(|c| !c.is_ascii_digit()) {
+        let space = s.iter().position(|&c| is_space(c));
+        let time = space.map_or(&b""[..], |at| trim(&s[at..]));
+        if time.first().is_some_and(|c| !c.is_ascii_digit()) {
             return None;
         }
-        let (d, rest) = match parse_time_text(s, scale) {
-            Ok(p) | Err(Some(p)) => p,
+        match parse_time_text(s, scale) {
+            Ok((d, rest)) | Err(Some((d, rest))) => {
+                return Some((time_of_day(&d), trim(rest).is_empty()));
+            }
+            // A wrong offset makes it no date.
+            Err(None) if time.iter().any(|c| matches!(c, b'+' | b'-')) => {}
             Err(None) => return None,
-        };
-        return Some((time_of_day(&d), trim(rest).is_empty()));
+        }
     }
     let digit = |i: usize| {
         body.get(i)

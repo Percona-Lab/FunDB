@@ -139,6 +139,7 @@ fn dates_are_like_in_go() {
 }
 
 /// Texts that MySQL 9.7 reads otherwise than Go: as the number of the year, or not at all.
+/// (The last second of the year 9999, rounded up, is 24:00:00 there and 00:00:00 here.)
 const OTHER_IN_MYSQL: &[&str] = &[
     " 0364-01-23\n",
     " 1991-06-01\n",
