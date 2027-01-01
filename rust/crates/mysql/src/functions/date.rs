@@ -247,7 +247,8 @@ pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static
 
 fn field<'a>(cx: &mut Cx, a: &[Value<'a>], i: usize) -> Result<Value<'a>> {
     let v = dated(cx, &a[0], false)?;
-    if i == 0 && v.is_some_and(|v| datetime::is_zero_date(&v)) && !a[0].is_text() && !a[0].is_time() {
+    if i == 0 && v.is_some_and(|v| datetime::is_zero_date(&v)) && !a[0].is_text() && !a[0].is_time()
+    {
         return Ok(Value::int(2000)); // YEAR(0)
     }
     Ok(v.map_or(Value::NULL, |v| Value::int(datetime::fields(&v)[i])))

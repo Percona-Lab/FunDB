@@ -1,6 +1,6 @@
 //! INTERVAL, EXTRACT and the difference of two times.
 
-use super::clock::{Moment, beyond, in_calendar, moment_of, overflow, seconds, timed};
+use super::clock::{beyond, has_date, in_calendar, overflow, seconds, timed};
 use super::date::{Called, DAY, SECOND, as_clock, as_time, day_of, real_time, usual_week};
 use super::encode::integer;
 use crate::error::unsupported;

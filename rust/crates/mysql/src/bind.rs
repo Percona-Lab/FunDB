@@ -85,7 +85,7 @@ impl Binder<'_> {
         deep(|| self.bind(e))
     }
 
-    fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
+    pub fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
         list.iter().map(|e| self.expr(e)).collect()
     }
 
@@ -181,7 +181,7 @@ impl Binder<'_> {
             Ast::Values(x) => self.new_value(&x.column.name),
             Ast::Row(_) => Err(operand_columns(1)),
             Ast::Default(_) => Err(unsupported("DEFAULT at this place")),
-            Ast::WindowFunc(_) => Err(unsupported("window functions")),
+            Ast::WindowFunc(x) => self.window_function(x),
             Ast::PatternRegexp(x) => {
                 let (of, pattern) = (self.expr(&x.expr)?, self.expr(&x.pattern)?);
                 let e = functions::matching(&mut self.build, of, pattern)?;
@@ -245,7 +245,7 @@ impl Binder<'_> {
 
     fn between(&mut self, of: Expr, low: Expr, high: Expr) -> Result<Expr> {
         let b = &mut self.build;
-        let [of, low, high] = b.timed_range([of, low, high]);
+        let [of, low, high] = b.range([of, low, high]);
         b.with(of, |b, of| {
             let low = b.compare("between", (Cmp::Ge, false), of.clone(), low, Place::Lenient)?;
             let high = b.compare("between", (Cmp::Le, false), of, high, Place::Lenient)?;
@@ -278,6 +278,7 @@ impl Binder<'_> {
                     not_null: e.t.not_null,
                     ..Type::of(Kind::Uint)
                 };
+                let e = self.build.as_whole(e);
                 Ok(self.build.strict(t, functions::bit_not, vec![e]))
             }
             _ => Err(unsupported("this operator")),
@@ -370,7 +371,7 @@ impl Binder<'_> {
                     Op::LeftShift => functions::shift_left,
                     _ => functions::shift_right,
                 };
-                return Ok(b.strict(t, f, vec![l, r]));
+                return Ok(b.strict(t, f, vec![b.as_whole(l), b.as_whole(r)]));
             }
             _ => return Err(unsupported("this operator")),
         };
@@ -412,6 +413,14 @@ impl Binder<'_> {
             Place::Lenient
         };
         let b = &mut self.build;
+        let left = match (
+            <[Expr; 1]>::try_from(left),
+            rows.iter().all(|r| r[0].t.is_number()),
+        ) {
+            (Ok([l]), true) => vec![b.numbered(l, &rows[0][0].t)],
+            (Ok(l), _) => l.into(),
+            (Err(l), _) => l,
+        };
         let tests = |b: &mut Build, left: &[Expr]| {
             let tests: Result<Vec<Expr>> = rows
                 .iter()
@@ -521,6 +530,7 @@ impl Binder<'_> {
             _ => Ok::<_, fundb_engine::Error>(TimeUnitType::Invalid),
         };
         match name {
+            "found_rows" => self.deprecated("FOUND_ROWS()", "COUNT(*)"),
             "date_add" | "adddate" | "date_sub" | "subdate" if x.args.len() == 3 => {
                 let (e, n) = (self.expr(&x.args[0])?, self.expr(&x.args[1])?);
                 let unit = interval(&x.args)?;
@@ -830,15 +840,21 @@ impl Binder<'_> {
         let args = self.all(&x.args);
         self.scope().inside = false;
         let args = args?;
-        if !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
-            if x.distinct && &*name != "group_concat" {
-                let text =
-                    format!("You have an error in your SQL syntax; {name}() has no DISTINCT");
-                return Err(error(1064, text));
-            }
-            return self.other_aggregate(&name, x, args);
+        if name == "group_concat" {
+            return self.group_concat(x, args);
         }
-        let many = args.len() != 1 && !(name == "count" && x.distinct);
+        if x.distinct && !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
+            let text = format!("You have an error in your SQL syntax; {name}() has no DISTINCT");
+            return Err(error(1064, text));
+        }
+        self.made_aggregate(&name, args, x.distinct)
+    }
+
+    pub fn made_aggregate(&mut self, name: &str, args: Vec<Expr>, distinct: bool) -> Result<Expr> {
+        if !matches!(name, "count" | "sum" | "avg" | "min" | "max") {
+            return self.other_aggregate(name, args);
+        }
+        let many = args.len() != 1 && !(name == "count" && distinct);
         if many {
             return Err(unsupported(format!("the aggregate function {name}()")));
         }
@@ -848,16 +864,16 @@ impl Binder<'_> {
             not_null: false,
             ..args[0].t
         };
-        match &name[..] {
+        match name {
             "count" => {
                 let t = Type::of(Kind::Int).length(21).always();
                 // COUNT(*) is COUNT(1) to the parser.
-                let args = if args.iter().all(|a| a.t.not_null) && !x.distinct {
+                let args = if args.iter().all(|a| a.t.not_null) && !distinct {
                     vec![]
                 } else {
                     args
                 };
-                Ok(self.add_aggregate(AggregateKind::Count, args, x.distinct, t))
+                Ok(self.add_aggregate(AggregateKind::Count, args, distinct, t))
             }
             "min" | "max" => {
                 let kind = if name == "min" {
@@ -877,17 +893,12 @@ impl Binder<'_> {
                 }
                 Ok(self.add_aggregate(kind, args, false, of))
             }
-            _ => self.sum(args, x.distinct, name == "avg"),
+            _ => self.sum(args, distinct, name == "avg"),
         }
     }
 
-    /// Aggregates of bits, variances and GROUP_CONCAT.
-    fn other_aggregate(
-        &mut self,
-        name: &str,
-        x: &AggregateFuncExpr,
-        mut args: Vec<Expr>,
-    ) -> Result<Expr> {
+    /// Aggregates of bits and variances.
+    fn other_aggregate(&mut self, name: &str, mut args: Vec<Expr>) -> Result<Expr> {
         let bits = match name {
             "bit_and" => Some(BitOp::And),
             "bit_or" => Some(BitOp::Or),
@@ -928,10 +939,7 @@ impl Binder<'_> {
             let kind = AggregateKind::Own(Arc::new(Spread { sample, root }));
             return Ok(self.add_aggregate(kind, vec![e], false, t));
         }
-        if name != "group_concat" {
-            return Err(unsupported(format!("the aggregate function {name}()")));
-        }
-        self.group_concat(x, args)
+        Err(unsupported(format!("the aggregate function {name}()")))
     }
 
     fn group_concat(&mut self, x: &AggregateFuncExpr, mut args: Vec<Expr>) -> Result<Expr> {
@@ -1126,7 +1134,7 @@ fn inverted<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'
 fn as_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let v = &a[0];
     if v.is_text() {
-        if cx.front::<crate::front::Front>()?.first(a[1].as_int()) {
+        if crate::front::first(cx, a[1].as_int())? {
             value::check_number(cx, v)?;
         }
         return Ok(Value::float(v.as_float()));

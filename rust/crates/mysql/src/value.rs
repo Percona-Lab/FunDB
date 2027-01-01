@@ -377,6 +377,13 @@ pub fn integer_division<'a>(
         return Ok(Value::NULL);
     }
     let unsigned = a.kind == Kind::Uint || b.kind == Kind::Uint;
+    let too_large = || {
+        out_of_range(if unsigned {
+            "BIGINT UNSIGNED"
+        } else {
+            "BIGINT"
+        })
+    };
     if a.is_integer() && b.is_integer() {
         let whole = |v: &Value| match v.kind {
             Kind::Uint => v.n as i128,
@@ -390,14 +397,14 @@ pub fn integer_division<'a>(
         } else {
             i64::try_from(n).ok().map(Value::int)
         };
-        return n.ok_or_else(|| out_of_range("BIGINT"));
+        return n.ok_or_else(too_large);
     }
     // A DOUBLE can be larger than any DECIMAL.
     let Some(y) = to_decimal(b, arena) else {
         return Ok(Value::int(0));
     };
     let Some(x) = to_decimal(a, arena) else {
-        return Err(out_of_range("BIGINT"));
+        return Err(too_large());
     };
     if !truth(&y) {
         return Ok(Value::NULL);
@@ -413,7 +420,7 @@ pub fn integer_division<'a>(
     } else {
         i64::try_from(&q).ok().map(Value::int)
     };
-    n.ok_or_else(|| out_of_range("BIGINT"))
+    n.ok_or_else(too_large)
 }
 
 /// Cuts a Decimal to the given digits after the point, or before it if `places` is negative, and
@@ -511,11 +518,16 @@ pub fn pass<'a>(v: &Value<'a>, t: &Type, now: i64, arena: &'a Arena) -> Value<'a
 
 /// Reports a text that is used as a number but is none.
 pub fn check_number(cx: &mut Cx, v: &Value) -> Result<()> {
-    let whole = |s: &[u8]| trim(s).is_empty() || entire(s, true);
+    check_as(cx, "DOUBLE", v)
+}
+
+pub fn check_as(cx: &mut Cx, kind: &str, v: &Value) -> Result<()> {
+    let empty = kind == "DOUBLE"; // is no wrong number then
+    let whole = |s: &[u8]| empty && trim(s).is_empty() || entire(s, true);
     if !v.is_text() || v.kind == Kind::Bytes && v.scale == 1 || whole(v.s) {
         return Ok(());
     }
-    front::truncated(cx, "DOUBLE", v)
+    front::truncated(cx, kind, v)
 }
 
 /// The text of a value to read as a date. Numbers may lack the century and zeros at the start:
@@ -557,11 +569,9 @@ pub fn number_in<'a>(v: &Value<'a>, arena: &'a Arena) -> Value<'a> {
         c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E') || sign && matches!(c, b'-' | b'+')
     };
     let end = s.iter().enumerate().take_while(|&p| digit(p)).count();
-    let found = (1..=end)
-        .rev()
-        .find_map(|end| {
-            let float = || parse_float(&s[..end]).map(Value::float);
-            decimal::parse(&s[..end], arena).or_else(float)
-        });
+    let found = (1..=end).rev().find_map(|end| {
+        let float = || parse_float(&s[..end]).map(Value::float);
+        decimal::parse(&s[..end], arena).or_else(float)
+    });
     found.unwrap_or(Value::int(0))
 }

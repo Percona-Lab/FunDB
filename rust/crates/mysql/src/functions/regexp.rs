@@ -292,8 +292,17 @@ impl Ready for Regexp {
 impl Regexp {
     /// Whether an argument is NULL, unless others are wrong, which counts first.
     fn is_null(&self, a: &[Value], arena: &Arena) -> Result<bool> {
-        let wrong = || Err(error(1210, format!("Incorrect arguments to {}", self.task.name())));
-        let number = |i: usize| a.get(i).filter(|v| !v.is_null()).map_or(1, |v| whole(v, arena));
+        let wrong = || {
+            Err(error(
+                1210,
+                format!("Incorrect arguments to {}", self.task.name()),
+            ))
+        };
+        let number = |i: usize| {
+            a.get(i)
+                .filter(|v| !v.is_null())
+                .map_or(1, |v| whole(v, arena))
+        };
         let first = match self.task {
             Task::Like => 1,
             Task::Instr if !(0..=1).contains(&number(4)) => {

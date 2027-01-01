@@ -1,13 +1,14 @@
 //! Expressions become programs of the engine.
 
 use crate::compare::{function_of, kernel_of};
-use crate::expr::{Arm, Compare, Expr, Node, give, is_as, same};
+use crate::expr::{Arm, Compare, Expr, Node, Turns, give, is_as, same};
 use crate::query::RESULT;
 use crate::types::Type;
 use fundb_engine::{self as engine, Among, Cmp, Error, Kernel, Op, Operand, Program, Reg, Result};
 use fundb_parser::deep;
 use fundb_store::{Kind, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Something that a chunk has: what an expression can take from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -15,6 +16,7 @@ pub enum Leaf {
     /// A column of a source.
     Column(u32, u32),
     Aggregate(u32),
+    Windowed(u32),
     Subquery(u32),
 }
 
@@ -25,6 +27,8 @@ pub struct Layout {
     /// The result of a query, for expressions about it.
     pub result: Vec<Operand>,
     held: HashMap<u32, Operand>,
+    /// For which rows those subqueries have run that did not run for all, as text.
+    guards: HashMap<u32, Arc<str>>,
     /// The first free register.
     next: Reg,
     /// How many registers there are.
@@ -50,6 +54,30 @@ impl Layout {
             let r = Operand::Reg(self.register());
             self.at.insert(Leaf::Column(source, c), r);
         }
+        self
+    }
+
+    /// Notes where the result of a subquery is, and for which rows it has one.
+    pub fn answer(&mut self, n: u32, at: Operand, guard: Option<&Expr>) {
+        self.at.insert(Leaf::Subquery(n), at);
+        match guard {
+            Some(g) => self.guards.insert(n, format!("{g:?}").into()),
+            None => self.guards.remove(&n),
+        };
+    }
+
+    /// Whether the result of a subquery is there for all rows for which `guard` holds.
+    pub fn answers(&self, n: u32, guard: Option<&Expr>) -> bool {
+        self.at.contains_key(&Leaf::Subquery(n))
+            && self
+                .guards
+                .get(&n)
+                .is_none_or(|has| guard.is_some_and(|g| **has == *format!("{g:?}")))
+    }
+
+    /// Has the guards of another layout whose results were moved here.
+    pub fn guarded_as(mut self, other: &Layout) -> Layout {
+        self.guards = other.guards.clone();
         self
     }
 
@@ -86,6 +114,32 @@ impl Layout {
         Ok((Program(ops), o))
     }
 
+    /// 1 for the rows for which `e` holds, and 0 for all others.
+    pub fn test(&mut self, e: &Expr) -> Result<(Program, Operand)> {
+        let of = Box::new(self.program(e)?);
+        let to = self.register();
+        Ok((Program(vec![Op::Test { of, to }]), Operand::Reg(to)))
+    }
+
+    /// Computes a value only for the rows for which `test` holds, and NULL for the others.
+    pub fn program_for(&mut self, test: &Operand, e: &Expr) -> Result<(Program, Operand)> {
+        let (then, value) = self.program(e)?;
+        let arm = engine::Arm {
+            when: Program::default(),
+            test: test.clone(),
+            present: false,
+            then,
+            value,
+        };
+        let to = self.register();
+        let op = Op::Case {
+            arms: [arm].into(),
+            other: Box::new((Program::default(), Operand::null())),
+            to,
+        };
+        Ok((Program(vec![op]), Operand::Reg(to)))
+    }
+
     pub fn emit(&mut self, e: &Expr, ops: &mut Vec<Op>) -> Result<Operand> {
         deep(|| self.make(e, ops))
     }
@@ -107,6 +161,7 @@ impl Layout {
             }
             Node::Column(c) => return self.leaf(Leaf::Column(c.source, c.column)),
             Node::Aggregate(n) => return self.leaf(Leaf::Aggregate(*n)),
+            Node::Windowed(n) => return self.leaf(Leaf::Windowed(*n)),
             Node::Subquery(n) => return self.leaf(Leaf::Subquery(*n)),
             Node::Held(n) => {
                 let o = self.held.get(n).cloned();
@@ -118,45 +173,49 @@ impl Layout {
                 return self.emit(&l.body, ops);
             }
             Node::Call(c) => {
-                let args: Result<Vec<Operand>> = c.args.iter().map(|a| self.emit(a, ops)).collect();
-                let args = args?;
-                let to = self.register();
-                if let Some(f) = &c.ready {
-                    ops.push(Op::Ready {
-                        f: f.clone(),
-                        strict: c.strict,
-                        args: args.into(),
-                        text: e.t.is_text().then_some((e.t.kind, e.t.collation)),
-                        to,
-                    });
-                    return Ok(Operand::Reg(to));
-                }
-                match <[Operand; 2]>::try_from(args) {
-                    Ok(args) if c.kernel != Kernel::None => Op::Pair {
-                        kernel: c.kernel,
-                        f: c.f,
-                        strict: c.strict,
-                        args,
-                        to,
-                    },
-                    args => call(c.f, c.strict, args.map_or_else(|a| a, Vec::from), &e.t, to),
-                }
+                let finish = |args: Vec<Operand>, to| {
+                    if let Some(f) = &c.ready {
+                        return Op::Ready {
+                            f: f.clone(),
+                            strict: c.strict,
+                            args: args.into(),
+                            text: e.t.is_text().then_some((e.t.kind, e.t.collation)),
+                            to,
+                        };
+                    }
+                    match <[Operand; 2]>::try_from(args) {
+                        Ok(args) if c.kernel != Kernel::None => Op::Pair {
+                            kernel: c.kernel,
+                            f: c.f,
+                            strict: c.strict,
+                            args,
+                            to,
+                        },
+                        args => call(c.f, c.strict, args.map_or_else(|a| a, Vec::from), &e.t, to),
+                    }
+                };
+                let how = (c.strict, c.turns);
+                return self.arguments(&c.args, how, ops, Box::new(finish));
             }
             Node::Compare(c) => {
-                let args = [self.emit(&c.sides[0], ops)?, self.emit(&c.sides[1], ops)?];
-                let to = self.register();
                 let kernel = if c.null_safe {
                     Kernel::None
                 } else {
                     kernel_of(c.op, &c.sides[0].t, &c.sides[1].t)
                 };
-                Op::Pair {
-                    kernel,
-                    f: function_of(c.op, c.null_safe),
-                    strict: !c.null_safe,
-                    args,
-                    to,
-                }
+                let finish = move |args: Vec<Operand>, to| {
+                    let mut args = args.into_iter();
+                    let mut next = || args.next().unwrap_or_else(Operand::null);
+                    Op::Pair {
+                        kernel,
+                        f: function_of(c.op, c.null_safe),
+                        strict: !c.null_safe,
+                        args: [next(), next()],
+                        to,
+                    }
+                };
+                let how = (!c.null_safe, Turns::InOrder);
+                return self.arguments(&c.sides, how, ops, Box::new(finish));
             }
             Node::And(l) => return self.list(l, false, ops),
             Node::Or(l) => return self.either(l, ops),
@@ -180,22 +239,25 @@ impl Layout {
                     to,
                 }
             }
-            Node::Like(l) => {
+            Node::Like(l) if matches!(l.pattern.node, Node::Const(_) | Node::Param(_)) => {
                 let (of, pattern) = (self.emit(&l.of, ops)?, self.emit(&l.pattern, ops)?);
-                let to = self.register();
-                if let Operand::Reg(_) = pattern {
-                    let info = |n: i64| Operand::Const(Value::int(n).to_owned());
-                    let args = vec![of, pattern, info(l.escape as i64), info(l.collation as i64)];
-                    call(crate::compare::like, false, args, &e.t, to)
-                } else {
-                    Op::Like {
-                        of,
-                        pattern,
-                        escape: l.escape,
-                        collation: l.collation,
-                        to,
-                    }
+                Op::Like {
+                    of,
+                    pattern,
+                    escape: l.escape,
+                    collation: l.collation,
+                    to: self.register(),
                 }
+            }
+            Node::Like(l) => {
+                let sides = [l.of.clone(), l.pattern.clone()];
+                let more = [l.escape as i64, l.collation as i64];
+                let finish = |mut args: Vec<Operand>, to| {
+                    args.extend(more.map(|n| Operand::Const(Value::int(n).to_owned())));
+                    call(crate::compare::like, true, args, &e.t, to)
+                };
+                let how = (true, Turns::InOrder);
+                return self.arguments(&sides, how, ops, Box::new(finish));
             }
         };
         let to = match &op {
@@ -208,6 +270,46 @@ impl Layout {
             _ => return Err(Error::Plan("an operation without result")),
         };
         ops.push(op);
+        Ok(Operand::Reg(to))
+    }
+
+    /// Computes arguments and then what `finish` makes of them. If NULL is `strict`, arguments
+    /// that could fail or warn are computed only for rows where those before them are not NULL.
+    fn arguments(
+        &mut self,
+        args: &[Expr],
+        (strict, turns): (bool, Turns),
+        ops: &mut Vec<Op>,
+        finish: Finish<'_>,
+    ) -> Result<Operand> {
+        // Each list but the first one is for the rows where the operands before it are there.
+        let mut lists = vec![];
+        let (mut now, mut nullable) = (std::mem::take(ops), vec![]);
+        let mut have = vec![Operand::null(); args.len()];
+        let stops = strict && turns != Turns::All;
+        for i in turns.of(args.len()) {
+            let e = &args[i];
+            let quiet = matches!(e.node, Node::Subquery(_)) || e.is_quiet();
+            if stops && !nullable.is_empty() && !quiet {
+                lists.push((std::mem::take(&mut now), std::mem::take(&mut nullable)));
+            }
+            let o = self.emit(e, &mut now)?;
+            if !e.t.not_null {
+                nullable.push(o.clone());
+            }
+            have[i] = o;
+        }
+        let to = self.register();
+        now.push(finish(have, to));
+        for (mut before, of) in lists.into_iter().rev() {
+            before.push(Op::Present {
+                of: of.into(),
+                rest: Box::new(Program(now)),
+                to,
+            });
+            now = before;
+        }
+        *ops = now;
         Ok(Operand::Reg(to))
     }
 
@@ -310,6 +412,9 @@ impl Layout {
         Ok(Operand::Reg(to))
     }
 }
+
+/// Makes the operation that fills a register from its arguments.
+type Finish<'f> = Box<dyn FnOnce(Vec<Operand>, Reg) -> Op + 'f>;
 
 fn call(f: engine::Function, strict: bool, args: Vec<Operand>, t: &Type, to: Reg) -> Op {
     let text = t.is_text().then_some((t.kind, t.collation));

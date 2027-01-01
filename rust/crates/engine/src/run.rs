@@ -4,6 +4,7 @@ use crate::chunk::{Chunk, Pool};
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
+use crate::steps::Log;
 use fundb_store::{Batch, Stop, Txn};
 use std::future::Future;
 use std::pin::Pin;
@@ -84,7 +85,13 @@ pub struct Run<'r> {
     pub pool: &'r mut Pool,
     pub stop: Stop,
     pub counts: Counts,
+    /// The rows that a `Tally` has seen, if there is one.
+    pub passed: Option<u64>,
     pub numbers: &'r mut Numbers,
+    /// How often a part of a recursive query may run.
+    pub most_rounds: u64,
+    /// The rows of recursive queries.
+    pub(crate) logs: Vec<Log>,
     /// It has had a turn before.
     pub(crate) turned: bool,
 }
@@ -105,7 +112,10 @@ impl<'r> Run<'r> {
             pool,
             stop,
             counts: Counts::default(),
+            passed: None,
             numbers,
+            most_rounds: 1000,
+            logs: vec![],
             turned: false,
         }
     }

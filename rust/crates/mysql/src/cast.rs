@@ -5,7 +5,9 @@ use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr, Node, same};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::{Firm, MAX_PACKET, Type};
-use crate::value::{self, bits, check_number, entire, number_in, printable, to_number, trim};
+use crate::value::{
+    self, bits, check_as, check_number, entire, number_in, printable, to_number, trim,
+};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{FieldType, mysql};
@@ -72,6 +74,32 @@ impl Build {
             ..Type::of(Kind::Bytes).length(length)
         };
         self.strict(t, |_, arena, a| Ok(Value::bytes(a[0].text(arena))), vec![e])
+    }
+
+    /// A text that is used as an integer: the one at its start, with a warning about the rest.
+    pub fn as_whole(&self, e: Expr) -> Expr {
+        if !e.t.is_text() {
+            return e;
+        }
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(Kind::Int)
+        };
+        self.strict(t, whole_of, vec![e])
+    }
+
+    /// A text that is used as a number, with a warning if it is none. With `exact` it counts as
+    /// a DECIMAL.
+    pub fn as_number(&self, e: Expr, exact: bool) -> Expr {
+        if !e.t.is_text() {
+            return e;
+        }
+        let f = if exact {
+            checked::<true>
+        } else {
+            checked::<false>
+        };
+        self.strict(e.t, f, vec![e])
     }
 
     /// `text` is the expression in the statement, for errors.
@@ -264,6 +292,15 @@ fn characters<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
     Ok(Value::NULL)
 }
 
+fn must_be_text<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    if std::str::from_utf8(a[0].s).is_ok() {
+        return Ok(Value::string(a[0].s));
+    }
+    let bytes = value::in_warning(&a[0]);
+    let text = format!("Cannot convert string '{bytes}' from binary to utf8mb4");
+    Err(error(3854, text))
+}
+
 fn fixed_text<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let (s, n) = (a[0].text(arena), a[1].n as usize);
     let end = (0..s.len()).filter(|&i| s[i] & 0xc0 != 0x80).nth(n);
@@ -410,6 +447,19 @@ fn year<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Result<V
             Ok(Value::NULL)
         }
     }
+}
+
+fn whole_of<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(match integer(cx, &Column::default(), a[0], arena)? {
+        Whole::Done(v) => v,
+        Whole::Rest(v) => Value::int(bits(&v, arena) as i64),
+    })
+}
+
+fn checked<'a, const EXACT: bool>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let kind = if EXACT { "DECIMAL" } else { "DOUBLE" };
+    check_as(cx, kind, &a[0])?;
+    Ok(a[0])
 }
 
 enum Whole<'a> {

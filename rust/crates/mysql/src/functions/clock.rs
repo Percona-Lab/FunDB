@@ -433,9 +433,7 @@ fn moment_of(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Moment>> {
     let v = match v.kind {
         Kind::Time => return Ok(Some(Moment::Time(v.as_int()))),
         Kind::Date | Kind::Datetime => {
-            return Ok(
-                real_time(cx, v, called)?.map(|v| Moment::Date(datetime::to_micros(&v)))
-            );
+            return Ok(real_time(cx, v, called)?.map(|v| Moment::Date(datetime::to_micros(&v))));
         }
         Kind::String | Kind::Bytes => v,
         _ => {
