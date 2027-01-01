@@ -36,7 +36,7 @@ pub(crate) const LONGEST_BRAKE: u64 = 1_000_000;
 
 /// Steps do not get smaller than that because they take long, which is little work for anybody: if the machine is the
 /// reason that they take long, many small ones with rests between them would never end.
-const SOME: usize = 256;
+const SOME: usize = 1024;
 
 /// Nor do they get smaller than that because of writers.
 const FEW: usize = 32;
