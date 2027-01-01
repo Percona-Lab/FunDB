@@ -5,6 +5,8 @@
 //! free.
 
 use crate::access::{Access, Key};
+use crate::build::duplicate_key;
+use crate::catalog::IndexState;
 use crate::failure::{Duplicate, Failure, Result};
 use crate::index::IndexShape;
 use crate::isolation::decode;
@@ -12,11 +14,13 @@ use crate::keys::put_value;
 use crate::locks::Hold;
 use crate::locks::LockMode;
 use crate::log::Overlay;
+use crate::pieces::row_of_job;
+use crate::rewrite::mark;
 use crate::row::{Encoder, LONG_ROW, PART_SIZE, parts_of};
 use crate::shape::Shape;
 use crate::table::{Part, Table};
 use crate::txn::{Alone, Change, LARGEST, Txn};
-use crate::value::Value;
+use crate::value::{OwnedValue, Value};
 use crate::{Arena, Error};
 use fundb_fdb as fdb;
 use smallvec::SmallVec;
@@ -46,7 +50,7 @@ struct Later {
     part: u32,
     index: Option<usize>,
     /// What an error needs: the values of the key.
-    values: Vec<crate::OwnedValue>,
+    values: Vec<OwnedValue>,
     reply: fdb::Reply<Option<fdb::Value>>,
 }
 
@@ -72,6 +76,18 @@ impl Conflict {
     }
 }
 
+impl Conflict {
+    /// The key of the row.
+    pub(crate) fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// The bytes that it takes as it is stored.
+    pub(crate) fn size(&self) -> usize {
+        self.key.len() + self.value.len() + self.parts.iter().map(|p| p.len()).sum::<usize>()
+    }
+}
+
 type Ahead = HashMap<Key, Option<fdb::Value>>;
 
 /// Collects the writes of one statement.
@@ -85,8 +101,13 @@ pub struct Batch {
     /// whether one is taken.
     pub later: bool,
     waiting: Alone<VecDeque<Later>>,
+    /// Nobody else can have the primary keys of rows that `insert` gets.
+    pub(crate) owned: bool,
     /// What `expect` has read for `conflicts`, until it is used.
     ahead: Ahead,
+    /// The keys in indexes that are not complete which `conflicts` has found in use, and the
+    /// indexes. They do not matter if the row is not added, or the other one is removed before.
+    doubts: Vec<(usize, Key)>,
 
     // Memory that is used again.
     encoder: Encoder,
@@ -98,6 +119,40 @@ pub struct Batch {
 }
 
 impl Txn {
+    /// Reads rows by their keys as they are in the snapshot, without what the transaction has
+    /// written.
+    pub(crate) async fn stored_rows(
+        &self,
+        table: &Arc<Table>,
+        at: Vec<(usize, Vec<u8>)>,
+    ) -> Result<Vec<Option<Conflict>>> {
+        let view = self.tr.snapshot();
+        let replies: Vec<_> = at.iter().map(|(_, key)| view.get(key)).collect();
+        let mut rows = vec![];
+        for ((part, key), reply) in at.into_iter().zip(replies) {
+            let Some(value) = reply.await? else {
+                rows.push(None);
+                continue;
+            };
+            let p = &table.parts[part];
+            let mut parts = vec![];
+            for i in 0..parts_of(&value)? {
+                parts.push(view.get(&p.part_key(&key, i)));
+            }
+            let mut row = Conflict {
+                part,
+                key: Key::from_vec(key),
+                value,
+                parts: vec![],
+            };
+            for p in parts {
+                row.parts.push(p.await?.ok_or(Error::Missing)?);
+            }
+            rows.push(Some(row));
+        }
+        Ok(rows)
+    }
+
     /// Returns an empty batch for a statement.
     pub fn batch(&mut self) -> Box<Batch> {
         self.spare.take().unwrap_or_default()
@@ -125,9 +180,10 @@ impl Batch {
         self.overlay.clear();
         self.changes.clear();
         self.size = 0;
-        self.later = false;
+        (self.later, self.owned) = (false, false);
         self.waiting.get().clear();
         self.ahead.clear();
+        self.doubts.clear();
         self.replies.get().clear();
     }
 
@@ -140,7 +196,7 @@ impl Batch {
         self.changes.len()
     }
 
-    fn put(&mut self, key: &[u8], value: Option<&[u8]>) -> u32 {
+    pub(crate) fn put(&mut self, key: &[u8], value: Option<&[u8]>) -> u32 {
         self.size += key.len() + value.map_or(0, <[u8]>::len);
         self.overlay.put(key, value)
     }
@@ -165,6 +221,9 @@ impl Batch {
         old: Option<&[Value]>,
         row: Option<&[Value]>,
     ) -> Result<()> {
+        if table.def.is_locked_for(t.lock_owner(), true) {
+            return Err(Failure::Locked(table.clone(), true));
+        }
         let p = &table.parts[part];
         let mut parts = 0;
         let write;
@@ -194,7 +253,14 @@ impl Batch {
                 self.put(&p.part_key(key, i), None);
             }
         }
-        // While a table is being rewritten, the mark for it belongs here.
+        if let Some(r) = table.def.rewrite.as_ref().filter(|r| r.covers(p.id)) {
+            if r.closing {
+                return Err(Failure::Closing(table.clone()));
+            }
+            let row = table.row_part(key).ok_or(Error::Corrupt("key"))?;
+            let key = row_of_job(&t.db.0.ks, r.id, "t", row);
+            self.put(&key, Some(&mark()));
+        }
         self.changes.push(Change {
             table: table.clone(),
             part: part as u32,
@@ -225,6 +291,15 @@ impl Batch {
             }
         }
         duplicate(table, index, row)
+    }
+
+    /// Notes that an index which is not complete cannot be completed, as two rows have the same
+    /// key. The statement does not know of the index, so it does not fail.
+    fn spoil(&mut self, t: &Txn, table: &Table, index: usize, values: &[OwnedValue]) -> Result<()> {
+        let key = duplicate_key(&t.db.0.ks, table.def.id, table.def.indexes[index].id);
+        let values = serde_json::to_vec(values).map_err(|_| Error::Definition)?;
+        self.put(&key, Some(&values));
+        Ok(())
     }
 
     /// Notes which keys a row needs for itself: its own one and those in unique indexes.
@@ -286,28 +361,41 @@ impl Batch {
         let checks = std::mem::take(&mut self.checks);
         let keys = std::mem::take(&mut self.keys);
         self.replies.get().clear();
+        let owned = self.owned;
+        let asks = |c: &Check| !(owned && c.index.is_none());
         let mut sent = 0;
         let mut own = 0; // where the key of the row is
         for (i, c) in checks.iter().enumerate() {
             while sent < checks.len() && sent < i + AHEAD {
+                if !asks(&checks[sent]) {
+                    sent += 1;
+                    continue;
+                }
                 let key = &keys[checks[sent].key.clone()];
                 t.statement.spans.add_key(key, true);
                 self.replies.get().push_back(t.tr.get(key));
                 t.work.requests += 1;
                 sent += 1;
             }
-            let Some(reply) = self.replies.get().pop_front() else {
-                break;
-            };
             let row = &rows[c.row * width..][..width];
             let at = (table, c.part as usize);
-            match self.overlay.get(&keys[c.key.clone()]) {
-                Some(Some(_)) => return Err(duplicate(table, c.index, row)),
-                Some(None) => {}
-                None => {
-                    if let Some(v) = reply.await? {
-                        return Err(Self::duplicate(t, at, c.index, Some(&v), row).await);
-                    }
+            let reply = match asks(c) {
+                true => self.replies.get().pop_front(),
+                false => None,
+            };
+            let taken = match (self.overlay.get(&keys[c.key.clone()]), reply) {
+                (Some(Some(_)), _) => Some(None),
+                (None, Some(reply)) => reply.await?.map(Some),
+                _ => None,
+            };
+            match (taken, unfinished(table, c.index)) {
+                (None, _) => {}
+                (Some(_), Some(index)) => {
+                    self.spoil(t, table, index, &key_values(table, c.index, row))?;
+                }
+                (Some(None), None) => return Err(duplicate(table, c.index, row)),
+                (Some(Some(v)), None) => {
+                    return Err(Self::duplicate(t, at, c.index, Some(&v), row).await);
                 }
             }
             if c.index.is_none() {
@@ -323,6 +411,11 @@ impl Batch {
 
     /// Adds a row for which `conflicts` has just found nothing.
     pub fn insert_new(&mut self, t: &mut Txn, table: &Arc<Table>, row: &[Value]) -> Result<()> {
+        for (i, key) in std::mem::take(&mut self.doubts) {
+            if self.overlay.get(&key).is_none_or(|v| v.is_some()) {
+                self.spoil(t, table, i, &key_values(table, Some(i), row))?;
+            }
+        }
         let part = t.db.part_of(table, row)?;
         let mut key = std::mem::take(&mut self.keys);
         table.parts[part].row_key(row, &mut key);
@@ -368,10 +461,14 @@ impl Batch {
         row: &[Value<'_>],
     ) -> Result<()> {
         t.lock_key(key, Hold::Alone, true).await?;
-        match self.overlay.get(key) {
-            Some(Some(_)) => return Err(duplicate(at.0, index, row)),
-            Some(None) => return Ok(()),
-            None => {}
+        let unfinished = unfinished(at.0, index);
+        match (self.overlay.get(key).map(|v| v.is_some()), unfinished) {
+            (Some(true), Some(i)) => {
+                return self.spoil(t, at.0, i, &key_values(at.0, index, row));
+            }
+            (Some(true), None) => return Err(duplicate(at.0, index, row)),
+            (Some(false), _) => return Ok(()),
+            (None, _) => {}
         }
         t.statement.spans.add_key(key, true);
         t.work.requests += 1;
@@ -386,9 +483,10 @@ impl Batch {
             });
             return self.check_waiting(t, AHEAD).await;
         }
-        match reply.await? {
-            Some(v) => Err(Self::duplicate(t, at, index, Some(&v), row).await),
-            None => Ok(()),
+        match (reply.await?, unfinished) {
+            (None, _) => Ok(()),
+            (Some(_), Some(i)) => self.spoil(t, at.0, i, &key_values(at.0, index, row)),
+            (Some(v), None) => Err(Self::duplicate(t, at, index, Some(&v), row).await),
         }
     }
 
@@ -403,6 +501,10 @@ impl Batch {
                 break;
             };
             if let Some(v) = w.reply.await? {
+                if let Some(i) = unfinished(&w.table, w.index) {
+                    self.spoil(t, &w.table, i, &w.values)?;
+                    continue;
+                }
                 let at = (&w.table, w.part as usize);
                 let mut e = Self::duplicate(t, at, w.index, Some(&v), &[]).await;
                 if let Failure::Duplicate(d) = &mut e {
@@ -552,6 +654,7 @@ impl Batch {
         self.prepare(t, table, row).await?;
         let p = &table.parts[part];
         let mut owners: SmallVec<[Key; 4]> = SmallVec::new();
+        self.doubts.clear();
         for c in &self.checks {
             let key = &self.keys[c.key.clone()];
             let Some(i) = c.index else {
@@ -559,6 +662,10 @@ impl Batch {
                 continue;
             };
             if let Some(v) = Self::look(&self.overlay, &mut self.ahead, t, key).await? {
+                if unfinished(table, c.index).is_some() {
+                    self.doubts.push((i, Key::from_slice(key)));
+                    continue;
+                }
                 let mut owner = p.rows.clone();
                 p.indexes[i].shape.primary_key(&[], &v, &mut owner)?;
                 if !owners.iter().any(|o| o[..] == owner[..]) {
@@ -620,8 +727,13 @@ impl Batch {
     }
 }
 
+/// The index if it is not complete yet.
+fn unfinished(table: &Table, index: Option<usize>) -> Option<usize> {
+    index.filter(|&i| table.def.indexes[i].state == IndexState::Building)
+}
+
 /// The values of a key that exists already.
-fn key_values(table: &Table, index: Option<usize>, row: &[Value]) -> Vec<crate::OwnedValue> {
+fn key_values(table: &Table, index: Option<usize>, row: &[Value]) -> Vec<OwnedValue> {
     let columns = match index {
         Some(i) => &table.def.indexes[i].columns,
         None => &table.def.primary_key,

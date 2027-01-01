@@ -128,6 +128,11 @@ Rust has no garbage collector, but memory can still leak (cycles of `Arc`, tasks
   has to become flat.
 * **Limit test:** queries and results much larger than the limit, many at once. The process must stay below its limit and alive.
 
+## Defects to fix before a release
+
+- Online schema changes: one rewrite of a table sometimes does not end within 180 s (random changes, seeds 12 and 24249). Whether it is stuck or slow is not known. Rows stay right and the change can be stopped.
+- Online schema changes with long transactions on: an UPDATE can end with error 1412 while an index is added (`indexes_while_others_write`).
+
 ## Tests that find mistakes stay
 
 A way of testing that finds a mistake becomes part of the suite, not only the case that it found:

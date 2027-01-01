@@ -207,6 +207,12 @@ impl RowBatch {
         }
     }
 
+    /// The bytes of the parts of its rows that are stored apart.
+    pub(crate) fn size_apart(&self) -> usize {
+        let parts = self.apart.iter().flat_map(|a| &a.parts);
+        parts.map(|(_, p)| p.len()).sum()
+    }
+
     /// The key of a row, or of its entry if only an index was read.
     pub fn key(&self, i: usize) -> Option<&[u8]> {
         self.stored(i).map(|(k, _)| k)

@@ -11,6 +11,7 @@ mod date;
 mod encode;
 mod interval;
 mod json;
+mod locks;
 mod maria;
 mod maria_json;
 mod node;
@@ -142,12 +143,9 @@ const NOT_YET: &[&str] = &[
     "cast_as_uuid",
     "distance",
     "from_vector",
-    "get_lock",
     "grouping",
     "gtid_subset",
     "gtid_subtract",
-    "is_free_lock",
-    "is_used_lock",
     "js_clear_console_log",
     "js_clear_last_error",
     "js_get_console_log",
@@ -158,8 +156,6 @@ const NOT_YET: &[&str] = &[
     "mle_session_reset",
     "mle_session_state",
     "mle_set_session_state",
-    "release_all_locks",
-    "release_lock",
     "string_to_vector",
     "to_vector",
     "vec_distance",
@@ -217,6 +213,7 @@ pub fn find(name: &str) -> Option<&'static Entry> {
         aes::TABLE,
         json::TABLE,
         schema::TABLE,
+        locks::TABLE,
     ]
     .into_iter()
     .flatten();

@@ -3,11 +3,13 @@
 use crate::error::{error, unsupported};
 use crate::query::{Block, Source, What};
 use crate::scope::{Binder, Scope, derived};
+use crate::statement::walk;
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
-use fundb_parser::{Parser, ResultSet, Stmt, deep};
+use fundb_parser::{NodeRef, Parser, ResultSet, Stmt, deep};
 use fundb_store::RowLock;
 use fundb_store::catalog::View;
+use fundb_store::schemas::Catalog;
 use fundb_store::table::Table;
 use std::sync::Arc;
 
@@ -27,6 +29,31 @@ pub fn parsed(t: &Table, v: &View) -> Option<Arc<ResultSet>> {
     };
     let kept = t.parsed.get_or_init(|| Arc::new(parse()));
     kept.downcast_ref::<Option<Arc<ResultSet>>>()?.clone()
+}
+
+/// The tables and views that a view reads, also by means of others. It is empty for a table.
+pub(crate) fn read_by(c: &Catalog, t: &Arc<Table>) -> Vec<Arc<Table>> {
+    let mut all = vec![t.clone()];
+    let mut i = 0;
+    while let Some(t) = all.get(i).cloned() {
+        i += 1;
+        let Some(v) = &t.def.view else { continue };
+        let Some(query) = parsed(&t, v) else { continue };
+        walk((&*query).into(), &mut |n| {
+            let NodeRef::TableName(x) = n else { return };
+            let schema = match x.schema.is_empty() {
+                true => v.schema.as_str().into(),
+                false => x.schema.o().as_str(),
+            };
+            // Names of common table expressions are of no harm here.
+            if let Some(t) = c.table(&schema, &x.name.o().as_str())
+                && !all.iter().any(|o| Arc::ptr_eq(o, t))
+            {
+                all.push(t.clone());
+            }
+        });
+    }
+    all.split_off(1)
 }
 
 /// Errors that say that the query of a view does not fit what is there now.
