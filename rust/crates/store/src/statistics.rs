@@ -128,6 +128,10 @@ impl Database {
 
     /// Statistics of a table. This waits for a sample if there is none, or if the table has
     /// changed too much since. It returns nothing if the rows cannot be read.
+    ///
+    /// They tell of the moment when the sample was taken, which the server also does by itself
+    /// for tables in use. Changes of up to half the rows since then are not in them, not even in
+    /// the number of rows: who needs that exactly has to take `Txn::count`.
     pub async fn statistics(&self, t: &Arc<Table>) -> Option<Arc<Statistics>> {
         match self.known_statistics(t) {
             Some(s) => Some(s),
