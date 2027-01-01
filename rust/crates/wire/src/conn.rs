@@ -20,6 +20,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// What a server tells all its clients, and what it allows them.
+#[derive(Clone)]
 pub struct Config {
     /// The version in the greeting.
     pub version: String,

@@ -1,0 +1,715 @@
+allow_suspicious_udfs	gr	flag	0
+alter_algorithm	bh	enum	DEFAULT	DEFAULT,COPY,INPLACE,NOCOPY,INSTANT	4200 The setting '@' is ignored. It only exists for compatibility with old installations and will be removed in a future release
+analyze_max_length	bh	int	4294967295	32 4294967295 1
+analyze_sample_percentage	bh	float	100.0	0.0 100.0
+aria_block_size	gr	int	8192	4096 32768 1
+aria_checkpoint_interval	g	int	30	0 4294967295 1
+aria_checkpoint_log_activity	g	int	1048576	0 4294967295 1
+aria_encrypt_tables	g	flag	0
+aria_force_start_after_recovery_failures	gr	int	0	0 255 1
+aria_group_commit	g	enum	none	none,hard,soft
+aria_group_commit_interval	g	int	0	0 4294967295 1
+aria_log_dir_path	gr	text
+aria_log_file_size	g	int	1073741824	8388608 4294967295 8192
+aria_log_purge_type	g	enum	immediate	immediate,external,at_flush
+aria_max_sort_file_size	g	int	9223372036853727232	0 9223372036854775807 1048576
+aria_page_checksum	g	flag	1
+aria_pagecache_age_threshold	g	int	300	100 18446744073709551615 100
+aria_pagecache_buffer_size	gr	int	134217728	131072 18446744073709551615 1
+aria_pagecache_division_limit	g	int	100	1 100 1
+aria_pagecache_file_hash_size	gr	int	512	128 16384 1
+aria_pagecache_segments	gr	int	1	1 128 1
+aria_recover_options	g	set	BACKUP,QUICK	NORMAL,BACKUP,FORCE,QUICK,OFF
+aria_repair_threads	bh	int	1	1 128 1
+aria_sort_buffer_size	bh	int	268434432	16352 1152921504606846975 1
+aria_stats_method	bh	enum	nulls_unequal	nulls_unequal,nulls_equal,nulls_ignored
+aria_sync_log_dir	g	enum	NEWFILE	NEVER,NEWFILE,ALWAYS
+aria_used_for_temp_tables	gr	flag	1
+auto_increment_increment	bh	int	1	1 65535 1
+auto_increment_offset	bh	int	1	1 65535 1
+autocommit	bh	flag	1
+automatic_sp_privileges	g	flag	1
+back_log	gr	int	80	0 65535 1
+basedir	gr	text
+bind_address	gr	text	\N
+binlog_alter_two_phase	bh	flag	0
+binlog_annotate_row_events	bh	flag	1
+binlog_cache_size	g	int	32768	4096 18446744073709551615 4096
+binlog_checksum	g	enum	CRC32	NONE,CRC32
+binlog_commit_wait_count	g	int	0	0 18446744073709551615 1
+binlog_commit_wait_usec	g	int	100000	0 18446744073709551615 1
+binlog_direct_non_transactional_updates	bh	flag	0
+binlog_directory	gr	text	\N
+binlog_do_db	gr	text
+binlog_expire_logs_seconds	g	int	0	0 8553600 1
+binlog_file_cache_size	g	int	16384	8192 18446744073709551615 4096
+binlog_format	bh	enum	MIXED	MIXED,STATEMENT,ROW
+binlog_gtid_index	g	flag	1
+binlog_gtid_index_page_size	g	int	4096	64 16777216 1
+binlog_gtid_index_span_min	g	int	65536	1 1073741824 1
+binlog_ignore_db	gr	text
+binlog_large_commit_threshold	g	int	134217728	10485760 18446744073709551615 1
+binlog_legacy_event_pos	g	flag	0
+binlog_optimize_thread_scheduling	gr	flag	1
+binlog_row_event_fragment_threshold	g	int	1073741824	1024 1073741824 1024
+binlog_row_event_max_size	gr	int	8192	256 4294967040 1
+binlog_row_image	bh	enum	FULL	MINIMAL,NOBLOB,FULL,FULL_NODUP
+binlog_row_metadata	g	enum	NO_LOG	NO_LOG,MINIMAL,FULL
+binlog_space_limit	g	int	0	0 18446744073709551615 1
+binlog_stmt_cache_size	g	int	32768	4096 18446744073709551615 4096
+binlog_storage_engine	gr	text	\N
+block_encryption_mode	bh	enum	aes-128-ecb	aes-128-ecb,aes-192-ecb,aes-256-ecb,aes-128-cbc,aes-192-cbc,aes-256-cbc,aes-128-ctr,aes-192-ctr,aes-256-ctr
+bulk_insert_buffer_size	bh	int	8388608	0 18446744073709551615 1
+character_set_client	bh	text	utf8mb4
+character_set_collations	bh	text
+character_set_connection	bh	text	utf8mb4
+character_set_database	bh	text	utf8mb4
+character_set_filesystem	bh	text	binary
+character_set_results	bh	text	utf8mb4	null
+character_set_server	bh	text	utf8mb4
+character_set_system	gr	text	utf8mb3
+character_sets_dir	gr	text
+check_constraint_checks	bh	flag	1
+collation_connection	bh	text	utf8mb4_uca1400_ai_ci
+collation_database	bh	text	utf8mb4_uca1400_ai_ci
+collation_server	bh	text	utf8mb4_uca1400_ai_ci
+column_compression_threshold	bh	int	100	0 4294967295 1
+column_compression_zlib_level	bh	int	6	0 9 1
+column_compression_zlib_strategy	bh	enum	DEFAULT_STRATEGY	DEFAULT_STRATEGY,FILTERED,HUFFMAN_ONLY,RLE,FIXED
+column_compression_zlib_wrap	bh	flag	0
+completion_type	bh	enum	NO_CHAIN	NO_CHAIN,CHAIN,RELEASE
+concurrent_insert	g	enum	AUTO	NEVER,AUTO,ALWAYS
+connect_timeout	g	int	10	2 31536000 1
+core_file	gr	flag	0
+create_tmp_table_binlog_formats	bh	set	STATEMENT	MIXED,STATEMENT
+datadir	gr	text
+deadlock_search_depth_long	bh	int	15	0 33 1
+deadlock_search_depth_short	bh	int	4	0 32 1
+deadlock_timeout_long	bh	int	50000000	0 4294967295 1
+deadlock_timeout_short	bh	int	10000	0 4294967295 1
+default_master_connection	sh	text
+default_password_lifetime	g	int	0	0 4294967295 1
+default_regex_flags	bh	set		DOTALL,DUPNAMES,EXTENDED,EXTENDED_MORE,EXTRA,MULTILINE,UNGREEDY
+default_storage_engine	bh	text	InnoDB
+default_tmp_storage_engine	bh	text	\N	null
+default_week_format	bh	int	0	0 7 1
+delay_key_write	g	enum	ON	OFF,ON,ALL
+delayed_insert_limit	g	int	100	1 4294967295 1
+delayed_insert_timeout	g	int	300	1 31536000 1
+delayed_queue_size	g	int	1000	1 4294967295 1
+disconnect_on_expired_password	g	flag	0
+div_precision_increment	bh	int	4	0 38 1
+encrypt_binlog	gr	flag	0
+encrypt_tmp_disk_tables	g	flag	0
+encrypt_tmp_files	gr	flag	0
+enforce_storage_engine	bh	text	\N	null
+eq_range_index_dive_limit	bh	int	200	0 4294967295 1
+error_count	srh	int	0	0 18446744073709551615 1
+event_scheduler	g	enum	OFF	OFF,ON,DISABLED,ORIGINAL
+expensive_subquery_limit	bh	int	100	0 18446744073709551615 1
+expire_logs_days	g	float	0.0	0.0 99.0
+explicit_defaults_for_timestamp	bh	flag	1
+external_user	srh	text	\N
+extra_max_connections	g	int	1	1 100000 1
+extra_port	gr	int	0	0 65535 1
+flush	g	flag	0
+flush_time	g	int	0	0 31536000 1
+foreign_key_checks	bh	flag	1
+ft_boolean_syntax	g	text	+ -><()~*:""&|
+ft_max_word_len	gr	int	84	10 84 1
+ft_min_word_len	gr	int	4	1 84 1
+ft_query_expansion_limit	gr	int	20	0 1000 1
+ft_stopword_file	gr	text	(built-in)
+general_log	g	flag	0
+general_log_file	g	text
+group_concat_max_len	bh	int	1048576	4 1073741824 1
+gtid_binlog_pos	gr	text
+gtid_binlog_state	gd	text
+gtid_cleanup_batch_size	g	int	64	0 2147483647 1
+gtid_current_pos	gr	text
+gtid_domain_id	bh	int	0	0 4294967295 1
+gtid_ignore_duplicates	g	flag	0
+gtid_pos_auto_engines	g	text
+gtid_seq_no	sh	int	0	0 18446744073709551615 1
+gtid_slave_pos	gd	text
+gtid_strict_mode	g	flag	0
+have_compress	gr	text	YES
+have_crypt	gr	text	YES
+have_dynamic_loading	gr	text	YES
+have_geometry	gr	text	YES
+have_openssl	gr	text	YES
+have_profiling	gr	text	YES
+have_query_cache	gr	text	YES
+have_rtree_keys	gr	text	YES
+have_ssl	gr	text	YES
+have_symlink	gr	text	YES
+histogram_size	bh	int	254	0 255 1
+histogram_type	bh	enum	JSON_HB	SINGLE_PREC_HB,DOUBLE_PREC_HB,JSON_HB
+host_cache_size	g	int	128	0 65536 1
+hostname	gr	text
+identity	shd	int	0	0 18446744073709551615 1
+idle_readonly_transaction_timeout	bh	int	0	0 31536000 1
+idle_transaction_timeout	bh	int	0	0 31536000 1
+idle_write_transaction_timeout	bh	int	0	0 31536000 1
+ignore_builtin_innodb	gr	flag	0
+ignore_db_dirs	gr	text
+in_predicate_conversion_threshold	bh	int	1000	0 4294967295 1
+in_transaction	srh	int	0	0 1 1
+init_connect	g	text		empty
+init_file	gr	text	\N
+init_slave	g	text		empty
+innodb_adaptive_flushing	g	flag	1
+innodb_adaptive_flushing_lwm	g	float	10.0	0.0 70.0
+innodb_adaptive_hash_index	g	flag	0
+innodb_adaptive_hash_index_cells	g	int	16381	16381 4294967295 1
+innodb_adaptive_hash_index_parts	gr	int	8	1 512 1
+innodb_alter_copy_bulk	g	flag	1
+innodb_autoextend_increment	g	int	64	1 1000 1
+innodb_autoinc_lock_mode	grn	int	2	0 2 1
+innodb_binlog_state_interval	gr	int	2097152	32768 18446744073709551615 1
+innodb_buf_dump_status_frequency	g	int	0	0 100 1
+innodb_buffer_pool_chunk_size	gr	int	0	0 18446744073709551615 1
+innodb_buffer_pool_dump_at_shutdown	g	flag	1
+innodb_buffer_pool_dump_now	g	flag	0
+innodb_buffer_pool_dump_pct	g	int	25	1 100 1
+innodb_buffer_pool_filename	gr	text	ib_buffer_pool
+innodb_buffer_pool_in_core_dump	g	flag	0
+innodb_buffer_pool_load_abort	g	flag	0
+innodb_buffer_pool_load_at_startup	gr	flag	1
+innodb_buffer_pool_load_now	g	flag	0
+innodb_buffer_pool_size	g	int	134217728	2097152 18446744073701163008 1048576
+innodb_buffer_pool_size_auto_min	g	int	0	0 18446744073701163008 8388608
+innodb_buffer_pool_size_max	gr	int	8796093022208	8388608 18446744073701163008 1
+innodb_checksum_algorithm	g	enum	full_crc32	crc32,strict_crc32,full_crc32,strict_full_crc32
+innodb_cmp_per_index_enabled	g	flag	0
+innodb_compression_algorithm	g	enum	zlib	none,zlib,lz4,lzo,lzma,bzip2,snappy
+innodb_compression_default	bh	flag	0
+innodb_compression_failure_threshold_pct	g	int	5	0 100 1
+innodb_compression_level	g	int	6	0 9 1
+innodb_compression_pad_pct_max	g	int	50	0 75 1
+innodb_data_file_buffering	g	flag	0
+innodb_data_file_path	gr	text	ibdata1:12M:autoextend
+innodb_data_file_write_through	g	flag	0
+innodb_data_home_dir	gr	text	\N
+innodb_deadlock_detect	g	flag	1
+innodb_deadlock_report	g	enum	full	off,basic,full
+innodb_default_encryption_key_id	bh	int	1	1 4294967295 1
+innodb_default_row_format	g	enum	dynamic	redundant,compact,dynamic
+innodb_disable_sort_file_cache	g	flag	0
+innodb_doublewrite	g	enum	ON	OFF,ON,fast
+innodb_encrypt_log	gr	flag	0
+innodb_encrypt_tables	g	enum	OFF	OFF,ON,FORCE
+innodb_encrypt_temporary_tables	gr	flag	0
+innodb_encryption_rotate_key_age	g	int	1	0 4294967295 1
+innodb_encryption_rotation_iops	g	int	100	0 4294967295 1
+innodb_encryption_threads	g	int	0	0 255 1
+innodb_fast_shutdown	g	int	1	0 3 1
+innodb_fatal_semaphore_wait_threshold	gr	int	600	1 4294967295 1
+innodb_file_per_table	g	flag	1		1287 '@@@' is deprecated and will be removed in a future release
+innodb_fill_factor	g	int	100	10 100 1
+innodb_flush_log_at_timeout	g	int	1	0 2700 1
+innodb_flush_log_at_trx_commit	g	int	1	0 3 1
+innodb_flush_method	gr	enum	O_DIRECT	fsync,O_DSYNC,littlesync,nosync,O_DIRECT,O_DIRECT_NO_FSYNC
+innodb_flush_neighbors	g	int	1	0 2 1
+innodb_flush_sync	g	flag	1
+innodb_flushing_avg_loops	g	int	30	1 1000 1
+innodb_force_primary_key	g	flag	0
+innodb_force_recovery	gr	int	0	0 6 1
+innodb_ft_aux_table	g	text	\N	null
+innodb_ft_cache_size	g	int	8000000	1600000 1099511627776 1
+innodb_ft_enable_diag_print	g	flag	0		1287 '@@@' is deprecated and will be removed in a future release
+innodb_ft_enable_stopword	bh	flag	1
+innodb_ft_max_token_size	gr	int	84	10 84 1
+innodb_ft_min_token_size	gr	int	3	1 16 1
+innodb_ft_num_word_optimize	g	int	2000	1000 10000 1
+innodb_ft_result_cache_limit	g	int	2000000000	1000000 18446744073709551615 1
+innodb_ft_server_stopword_table	g	text	\N	null
+innodb_ft_sort_pll_degree	gr	int	2	1 16 1
+innodb_ft_total_cache_size	g	int	640000000	32000000 1099511627776 1
+innodb_ft_user_stopword_table	bh	text	\N	null
+innodb_immediate_scrub_data_uncompressed	g	flag	0
+innodb_index_shrink	g	flag	1
+innodb_instant_alter_column_allowed	g	enum	add_drop_reorder	never,add_last,add_drop_reorder
+innodb_io_capacity	g	int	200	100 4294967295 1
+innodb_io_capacity_max	g	int	4294967295	100 4294967295 1
+innodb_linux_aio	gr	enum	auto	auto,io_uring,aio
+innodb_lock_wait_timeout	bh	int	50	0 100000000 1
+innodb_log_buffer_size	gr	int	16777216	2097152 2147479552 1
+innodb_log_checkpoint_now	g	flag	0
+innodb_log_file_buffering	g	flag	0
+innodb_log_file_mmap	gr	flag	0
+innodb_log_file_size	g	int	100663296	4194304 18446744073709551615 4096
+innodb_log_file_write_through	g	flag	0
+innodb_log_group_home_dir	gr	text
+innodb_log_spin_wait_delay	g	int	0	0 6000 1	1287 '@@@' is deprecated and will be removed in a future release
+innodb_log_write_ahead_size	gr	int	512	512 4096 1
+innodb_lru_flush_size	g	int	32	1 18446744073709551615 1	4200 The setting '@' is ignored. It only exists for compatibility with old installations and will be removed in a future release
+innodb_lru_scan_depth	g	int	1536	100 18446744073709551615 1
+innodb_max_dirty_pages_pct	g	float	90.0	0.0 99.999
+innodb_max_dirty_pages_pct_lwm	g	float	0.0	0.0 99.999
+innodb_max_purge_lag	g	int	0	0 18446744073709551615 1
+innodb_max_purge_lag_delay	g	int	0	0 10000000 1
+innodb_max_purge_lag_wait	g	int	4294967295	0 4294967295 1
+innodb_max_undo_log_size	g	int	10485760	10485760 281474976710656 1
+innodb_monitor_disable	g	text	\N
+innodb_monitor_enable	g	text	\N
+innodb_monitor_reset	g	text	\N
+innodb_monitor_reset_all	g	text	\N
+innodb_old_blocks_pct	g	int	37	5 95 1
+innodb_old_blocks_time	g	int	1000	0 4294967295 1
+innodb_online_alter_log_max_size	g	int	134217728	65536 18446744073709551615 1
+innodb_open_files	gr	int	2000	0 9223372036854775807 1
+innodb_optimize_fulltext_only	g	flag	0
+innodb_page_size	gr	int	16384	4096 65536 1
+innodb_prefix_index_cluster_optimization	g	flag	0		4200 The setting '@' is ignored. It only exists for compatibility with old installations and will be removed in a future release
+innodb_print_all_deadlocks	g	flag	0
+innodb_purge_batch_size	g	int	127	1 5000 1
+innodb_purge_rseg_truncate_frequency	g	int	128	1 128 1	4200 The setting '@' is ignored. It only exists for compatibility with old installations and will be removed in a future release
+innodb_purge_threads	g	int	4	1 32 1
+innodb_random_read_ahead	g	flag	0
+innodb_read_ahead_threshold	g	int	56	0 64 1
+innodb_read_io_threads	g	int	4	1 64 1
+innodb_read_only	gr	flag	0
+innodb_read_only_compressed	g	flag	0
+innodb_rollback_on_timeout	gr	flag	0
+innodb_snapshot_isolation	bh	flag	1
+innodb_sort_buffer_size	gr	int	1048576	65536 67108864 1
+innodb_spin_wait_delay	g	int	4	0 6000 1
+innodb_stats_auto_recalc	g	flag	1
+innodb_stats_include_delete_marked	g	flag	0
+innodb_stats_method	g	enum	nulls_equal	nulls_equal,nulls_unequal,nulls_ignored
+innodb_stats_modified_counter	g	int	0	0 18446744073709551615 1
+innodb_stats_on_metadata	g	flag	0
+innodb_stats_persistent	g	flag	1
+innodb_stats_persistent_sample_pages	g	int	20	1 4294967295 1
+innodb_stats_traditional	g	flag	1
+innodb_stats_transient_sample_pages	g	int	8	1 4294967295 1
+innodb_status_output	g	flag	0
+innodb_status_output_locks	g	flag	0
+innodb_strict_mode	bh	flag	1
+innodb_sync_spin_loops	g	int	30	0 18446744073709551615 1
+innodb_table_locks	bh	flag	1
+innodb_temp_data_file_path	gr	text	ibtmp1:12M:autoextend
+innodb_tmpdir	bh	text	\N	null
+innodb_truncate_temporary_tablespace_now	g	flag	0
+innodb_undo_directory	gr	text
+innodb_undo_log_truncate	g	flag	0
+innodb_undo_tablespaces	gr	int	3	0 127 1
+innodb_use_atomic_writes	gr	flag	1
+innodb_use_native_aio	gr	flag	1
+innodb_write_io_threads	g	int	4	2 64 1
+insert_id	sh	int	0	0 18446744073709551615 1
+interactive_timeout	bh	int	28800	1 31536000 1
+join_buffer_size	bh	int	262144	128 18446744073709551615 128
+join_buffer_space_limit	bh	int	2097152	2048 18446744073709551615 2048
+join_cache_level	bh	int	2	0 8 1
+keep_files_on_create	bh	flag	0		1287 '@@@' is deprecated and will be removed in a future release
+key_buffer_size	g	int	134217728	0 18446744073709551615 4096
+key_cache_age_threshold	g	int	300	100 4294967295 100
+key_cache_block_size	g	int	1024	512 16384 512
+key_cache_division_limit	g	int	100	1 100 1
+key_cache_file_hash_size	g	int	512	128 16384 1
+key_cache_segments	g	int	0	0 64 1
+large_files_support	gr	flag	1
+large_pages	gr	flag	0
+last_gtid	srh	text
+last_insert_id	shd	int	0	0 18446744073709551615 1
+lc_messages	bh	text	en_US
+lc_messages_dir	gr	text	\N
+lc_time_names	bh	text	en_US
+license	gr	text	GPL
+local_infile	g	flag	1
+lock_wait_timeout	bh	int	86400	0 31536000 1
+locked_in_memory	gr	flag	0
+log_bin	gr	flag	0
+log_bin_basename	gr	text	\N
+log_bin_compress	g	flag	0
+log_bin_compress_min_len	g	int	256	10 1024 1
+log_bin_index	gr	text	\N
+log_bin_trust_function_creators	g	flag	0
+log_disabled_statements	bh	set	sp	slave,sp
+log_error	gr	text
+log_output	g	set	FILE	NONE,FILE,TABLE
+log_queries_not_using_indexes	bh	flag	0
+log_slave_updates	gr	flag	0
+log_slow_admin_statements	bh	flag	1		1287 '@@@' is deprecated and will be removed in a future release. Please use '@@log_slow_filter' instead
+log_slow_always_query_time	bh	float	31536000.0	0.0 31536000.0
+log_slow_disabled_statements	bh	set	sp	admin,call,slave,sp
+log_slow_filter	bh	set	admin,filesort,filesort_on_disk,filesort_priority_queue,full_join,full_scan,query_cache,query_cache_miss,tmp_table,tmp_table_on_disk	admin,filesort,filesort_on_disk,filesort_priority_queue,full_join,full_scan,not_using_index,query_cache,query_cache_miss,tmp_table,tmp_table_on_disk
+log_slow_max_warnings	bh	int	10	0 1000 1
+log_slow_min_examined_row_limit	bh	int	0	0 4294967295 1
+log_slow_query	bh	flag	0
+log_slow_query_file	g	text
+log_slow_query_time	bh	float	10.0	0.0 31536000.0
+log_slow_rate_limit	bh	int	1	1 4294967295 1
+log_slow_slave_statements	bh	flag	1
+log_slow_verbosity	bh	set		innodb,query_plan,explain,engine,warnings,full
+log_tc_size	gr	int	24576	12288 18446744073709551615 1
+log_warnings	bh	int	2	0 4294967295 1
+long_query_time	bh	float	10.0	0.0 31536000.0
+low_priority_updates	bh	flag	0
+lower_case_file_system	gr	flag	0
+lower_case_table_names	gr	int	0	0 2 1
+master_info_file	gr	text	master.info
+master_verify_checksum	g	flag	0
+max_allowed_packet	bph	int	16777216	1024 1073741824 1024
+max_binlog_cache_size	g	int	18446744073709547520	4096 18446744073709551615 4096
+max_binlog_size	g	int	1073741824	4096 1073741824 4096
+max_binlog_stmt_cache_size	g	int	18446744073709547520	4096 18446744073709551615 4096
+max_binlog_total_size	g	int	0	0 18446744073709551615 1
+max_connect_errors	g	int	100	1 4294967295 1
+max_connections	g	int	151	10 100000 1
+max_delayed_threads	bh	int	20	0 16384 1
+max_digest_length	gr	int	1024	0 1048576 1
+max_error_count	bh	int	64	0 65535 1
+max_heap_table_size	bh	int	16777216	16384 18446744073709551615 1024
+max_insert_delayed_threads	bh	int	20	0 16384 1
+max_join_size	bh	int	18446744073709551615	1 18446744073709551615 1
+max_length_for_sort_data	bh	int	1024	4 8388608 1
+max_open_cursors	bh	int	50	0 65536 1
+max_password_errors	g	int	4294967295	1 4294967295 1
+max_prepared_stmt_count	g	int	16382	0 4294967295 1
+max_recursive_iterations	bh	int	1000	0 4294967295 1
+max_relay_log_size	bh	int	1073741824	4096 1073741824 4096
+max_rowid_filter_size	bh	int	131072	1024 18446744073709551615 1
+max_seeks_for_key	bh	int	4294967295	1 4294967295 1
+max_session_mem_used	bh	int	9223372036854775807	8192 18446744073709551615 1
+max_sort_length	bh	int	1024	64 8388608 1
+max_sp_recursion_depth	bh	int	0	0 255 1
+max_statement_time	bh	float	0.0	0.0 31536000.0
+max_tmp_session_space_usage	bh	int	1099511627776	0 18446744073709551615 65536
+max_tmp_total_space_usage	g	int	1099511627776	0 18446744073709551615 65536
+max_user_connections	bphn	int	0	-1 2147483647 1
+max_write_lock_count	g	int	4294967295	1 4294967295 1
+metadata_locks_cache_size	gr	int	1024	1 1048576 1
+metadata_locks_hash_instances	gr	int	8	1 1024 1
+metadata_locks_instances	gr	int	8	1 256 1
+mhnsw_default_distance	bh	enum	euclidean	euclidean,cosine
+mhnsw_default_m	bh	int	6	3 127 1
+mhnsw_ef_search	bh	int	20	1 10000 1
+mhnsw_max_cache_size	g	int	16777216	1048576 18446744073709551615 1
+min_examined_row_limit	bh	int	0	0 4294967295 1
+mrr_buffer_size	bh	int	262144	8192 2147483647 1
+myisam_block_size	gr	int	1024	1024 16384 1
+myisam_data_pointer_size	g	int	6	2 7 1
+myisam_max_sort_file_size	g	int	9223372036853727232	0 9223372036854775807 1048576
+myisam_mmap_size	gr	int	18446744073709551615	7 18446744073709551615 1
+myisam_recover_options	gr	set	BACKUP,QUICK	DEFAULT,BACKUP,FORCE,QUICK,BACKUP_ALL,OFF
+myisam_repair_threads	bh	int	1	1 18446744073709551615 1
+myisam_sort_buffer_size	bh	int	134216704	4096 1152921504606846975 1
+myisam_stats_method	bh	enum	NULLS_UNEQUAL	NULLS_UNEQUAL,NULLS_EQUAL,NULLS_IGNORED
+myisam_use_mmap	g	flag	0
+mysql56_temporal_format	g	flag	1
+net_buffer_length	bph	int	16384	1024 1048576 1024
+net_read_timeout	bh	int	30	1 31536000 1
+net_retry_count	bh	int	10	1 4294967295 1
+net_write_timeout	bh	int	60	1 31536000 1
+new_mode	bh	set
+note_verbosity	bh	set	basic,explain	basic,unusable_keys,explain
+old	bh	flag	0		1287 '@@@' is deprecated and will be removed in a future release. Please use '@@@_mode' instead
+old_mode	bh	set	UTF8_IS_UTF8MB3	NO_DUP_KEY_WARNINGS_WITH_IGNORE,NO_PROGRESS_INFO,ZERO_DATE_TIME_CAST,UTF8_IS_UTF8MB3,IGNORE_INDEX_ONLY_FOR_JOIN,COMPAT_5_1_CHECKSUM,NO_NULL_COLLATION_IDS,LOCK_ALTER_TABLE_COPY,OLD_FLUSH_STATUS,SESSION_USER_IS_USER,X509_LENIENT_COMPARE
+old_passwords	bh	flag	0
+open_files_limit	gr	int	32198	0 4294967295 1
+optimizer_adjust_secondary_key_costs	bh	int	0	0 2 1	4200 The setting '@' is ignored. It only exists for compatibility with old installations and will be removed in a future release
+optimizer_disk_read_cost	g	float	10.24	0.0 10000.0
+optimizer_disk_read_ratio	g	float	0.02	0.0 1.0
+optimizer_extra_pruning_depth	bh	int	8	0 62 1
+optimizer_index_block_copy_cost	g	float	0.0356	0.0 1000.0
+optimizer_join_limit_pref_ratio	bh	int	0	0 4294967295 1
+optimizer_key_compare_cost	g	float	0.011361	0.0 1000.0
+optimizer_key_copy_cost	g	float	0.015685	0.0 1000.0
+optimizer_key_lookup_cost	g	float	0.435777	0.0 1000.0
+optimizer_key_next_find_cost	g	float	0.082347	0.0 1000.0
+optimizer_max_sel_arg_weight	bh	int	32000	0 4294967295 1
+optimizer_max_sel_args	bh	int	16000	0 4294967295 1
+optimizer_prune_level	bh	int	2	0 2 1
+optimizer_record_context	bh	flag	0
+optimizer_row_copy_cost	g	float	0.060866	0.0 1000.0
+optimizer_row_lookup_cost	g	float	0.130839	0.0 1000.0
+optimizer_row_next_find_cost	g	float	0.045916	0.0 1000.0
+optimizer_rowid_compare_cost	g	float	0.002653	0.0 1000.0
+optimizer_rowid_copy_cost	g	float	0.002653	0.0 1000.0
+optimizer_scan_setup_cost	bh	float	10.0	0.0 100000000.0
+optimizer_search_depth	bh	int	62	0 62 1
+optimizer_selectivity_sampling_limit	bh	int	100	10 4294967295 1
+optimizer_switch	bh	switches	index_merge=on,index_merge_union=on,index_merge_sort_union=on,index_merge_intersection=on,index_merge_sort_intersection=off,index_condition_pushdown=on,derived_merge=on,derived_with_keys=on,firstmatch=on,loosescan=on,duplicateweedout=on,materialization=on,in_to_exists=on,semijoin=on,partial_match_rowid_merge=on,partial_match_table_scan=on,subquery_cache=on,mrr=off,mrr_cost_based=off,mrr_sort_keys=off,outer_join_with_cache=on,semijoin_with_cache=on,join_cache_incremental=on,join_cache_hashed=on,join_cache_bka=on,optimize_join_buffer_size=on,table_elimination=on,extended_keys=on,exists_to_in=on,orderby_uses_equalities=on,condition_pushdown_for_derived=on,split_materialized=on,condition_pushdown_for_subquery=on,rowid_filter=on,condition_pushdown_from_having=on,not_null_range_scan=off,hash_join_cardinality=on,cset_narrowing=on,sargable_casefold=on,reorder_outer_joins=off	index_merge,index_merge_union,index_merge_sort_union,index_merge_intersection,index_merge_sort_intersection,index_condition_pushdown,derived_merge,derived_with_keys,firstmatch,loosescan,duplicateweedout,materialization,in_to_exists,semijoin,partial_match_rowid_merge,partial_match_table_scan,subquery_cache,mrr,mrr_cost_based,mrr_sort_keys,outer_join_with_cache,semijoin_with_cache,join_cache_incremental,join_cache_hashed,join_cache_bka,optimize_join_buffer_size,table_elimination,extended_keys,exists_to_in,orderby_uses_equalities,condition_pushdown_for_derived,split_materialized,condition_pushdown_for_subquery,rowid_filter,condition_pushdown_from_having,not_null_range_scan,hash_join_cardinality,cset_narrowing,sargable_casefold,reorder_outer_joins
+optimizer_trace	bh	switches	enabled=off	enabled
+optimizer_trace_max_mem_size	bh	int	1048576	0 18446744073709551615 1
+optimizer_use_condition_selectivity	bh	int	4	1 5 1
+optimizer_where_cost	bh	float	0.032	0.0 100000.0
+path	bh	text	CURRENT_SCHEMA
+performance_schema	gr	flag	0
+performance_schema_accounts_size	grn	int	-1	-1 1048576 1
+performance_schema_digests_size	grn	int	-1	-1 1048576 1
+performance_schema_events_stages_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_stages_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_statements_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_statements_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_transactions_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_transactions_history_size	grn	int	-1	-1 1024 1
+performance_schema_events_waits_history_long_size	grn	int	-1	-1 1048576 1
+performance_schema_events_waits_history_size	grn	int	-1	-1 1024 1
+performance_schema_hosts_size	grn	int	-1	-1 1048576 1
+performance_schema_max_cond_classes	gr	int	90	0 256 1
+performance_schema_max_cond_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_digest_length	grn	int	1024	0 1048576 1
+performance_schema_max_file_classes	gr	int	80	0 256 1
+performance_schema_max_file_handles	gr	int	32768	0 1048576 1
+performance_schema_max_file_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_index_stat	grn	int	-1	-1 1048576 1
+performance_schema_max_memory_classes	gr	int	320	0 1024 1
+performance_schema_max_metadata_locks	grn	int	-1	-1 104857600 1
+performance_schema_max_mutex_classes	gr	int	210	0 256 1
+performance_schema_max_mutex_instances	grn	int	-1	-1 104857600 1
+performance_schema_max_prepared_statements_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_program_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_rwlock_classes	gr	int	50	0 256 1
+performance_schema_max_rwlock_instances	grn	int	-1	-1 104857600 1
+performance_schema_max_socket_classes	gr	int	10	0 256 1
+performance_schema_max_socket_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_sql_text_length	grn	int	1024	0 1048576 1
+performance_schema_max_stage_classes	gr	int	170	0 256 1
+performance_schema_max_statement_classes	gr	int	227	0 256 1
+performance_schema_max_statement_stack	gr	int	10	1 256 1
+performance_schema_max_table_handles	grn	int	-1	-1 1048576 1
+performance_schema_max_table_instances	grn	int	-1	-1 1048576 1
+performance_schema_max_table_lock_stat	grn	int	-1	-1 1048576 1
+performance_schema_max_thread_classes	gr	int	50	0 256 1
+performance_schema_max_thread_instances	grn	int	-1	-1 1048576 1
+performance_schema_session_connect_attrs_size	grn	int	-1	-1 1048576 1
+performance_schema_setup_actors_size	grn	int	-1	-1 1024 1
+performance_schema_setup_objects_size	grn	int	-1	-1 1048576 1
+performance_schema_users_size	grn	int	-1	-1 1048576 1
+pid_file	gr	text
+plugin_dir	gr	text
+plugin_maturity	gr	enum	gamma	unknown,experimental,alpha,beta,gamma,stable
+port	gr	int	3306	0 65535 1
+preload_buffer_size	bh	int	32768	1024 1073741824 1
+profiling	bh	flag	0
+profiling_history_size	bh	int	15	0 100 1
+progress_report_time	bh	int	5	0 4294967295 1
+protocol_version	gr	int	10	0 4294967295 1
+proxy_protocol_networks	g	text		null
+proxy_user	srh	text	\N
+pseudo_slave_mode	sh	flag	0
+pseudo_thread_id	sh	int	0	0 4294967295 1
+query_alloc_block_size	bh	int	32768	1024 4294967295 1024
+query_cache_limit	g	int	1048576	0 4294967295 1
+query_cache_min_res_unit	g	int	4096	0 4294967295 8
+query_cache_size	g	int	1048576	0 18446744073709551615 1024
+query_cache_strip_comments	bh	flag	0
+query_cache_type	bh	enum	OFF	OFF,ON,DEMAND
+query_cache_wlock_invalidate	bh	flag	0
+query_prealloc_size	bh	int	32768	1024 4294967295 1024
+rand_seed1	shd	int	134590134	0 18446744073709551615 1
+rand_seed2	shd	int	543714694	0 18446744073709551615 1
+range_alloc_block_size	bh	int	4096	4096 4294967295 1024
+read_binlog_speed_limit	g	int	0	0 18446744073709551615 1
+read_buffer_size	bh	int	131072	8192 2147483647 4096
+read_only	g	enum	OFF	OFF,ON,NO_LOCK,NO_LOCK_NO_ADMIN,FALSE,TRUE
+read_rnd_buffer_size	bh	int	262144	1 2147483647 1
+redirect_url	bh	text
+relay_log	gr	text	\N
+relay_log_basename	gr	text	\N
+relay_log_index	gr	text	\N
+relay_log_info_file	gr	text	relay-log.info
+relay_log_purge	g	flag	1
+relay_log_recovery	g	flag	0
+relay_log_space_limit	gr	int	0	0 18446744073709551615 1
+replicate_annotate_row_events	gr	flag	1
+replicate_do_db	g	text		empty
+replicate_do_table	g	text		empty
+replicate_events_marked_for_skip	g	enum	REPLICATE	REPLICATE,FILTER_ON_SLAVE,FILTER_ON_MASTER
+replicate_ignore_db	g	text		empty
+replicate_ignore_table	g	text		empty
+replicate_rewrite_db	g	text		empty
+replicate_same_server_id	gr	flag	0
+replicate_wild_do_table	g	text		empty
+replicate_wild_ignore_table	g	text		empty
+report_host	gr	text	\N
+report_password	gr	text	\N
+report_port	gr	int	3306	0 4294967295 1
+report_user	gr	text	\N
+require_secure_transport	g	flag	0
+rowid_merge_buff_size	bh	int	8388608	0 9223372036854775807 1
+rpl_semi_sync_master_enabled	g	flag	0
+rpl_semi_sync_master_timeout	g	int	10000	0 18446744073709551615 1
+rpl_semi_sync_master_trace_level	g	int	32	0 18446744073709551615 1
+rpl_semi_sync_master_wait_no_slave	g	flag	1
+rpl_semi_sync_master_wait_point	g	enum	AFTER_COMMIT	AFTER_SYNC,AFTER_COMMIT
+rpl_semi_sync_slave_delay_master	g	flag	0
+rpl_semi_sync_slave_enabled	g	flag	0
+rpl_semi_sync_slave_kill_conn_timeout	g	int	5	0 4294967295 1
+rpl_semi_sync_slave_trace_level	g	int	32	0 18446744073709551615 1
+secure_auth	g	flag	1		1287 '@@@' is deprecated and will be removed in a future release
+secure_file_priv	gr	text	\N
+secure_timestamp	gr	enum	NO	NO,SUPER,REPLICATION,YES
+server_id	bh	int	1	1 4294967295 1
+server_uid	gr	text	rxYUDmcbduOSoxb9uf2zW234SoY=
+session_track_schema	bh	flag	1
+session_track_state_change	bh	flag	0
+session_track_system_variables	bh	text	autocommit,character_set_client,character_set_connection,character_set_results,redirect_url,time_zone
+session_track_transaction_info	bh	enum	OFF	OFF,STATE,CHARACTERISTICS
+show_slave_auth_info	gr	flag	0
+skip_external_locking	gr	flag	1
+skip_grant_tables	gr	flag	0
+skip_name_resolve	gr	flag	1
+skip_networking	gr	flag	0
+skip_parallel_replication	sh	flag	0
+skip_replication	sh	flag	0
+skip_show_database	gr	flag	0
+slave_abort_blocking_timeout	g	float	31536000.0	0.0 31536000.0
+slave_compressed_protocol	g	flag	0
+slave_connections_needed_for_purge	g	int	0	0 4294967295 1
+slave_ddl_exec_mode	g	enum	IDEMPOTENT	STRICT,IDEMPOTENT
+slave_domain_parallel_threads	g	int	0	0 16383 1
+slave_exec_mode	g	enum	STRICT	STRICT,IDEMPOTENT
+slave_load_tmpdir	gr	text
+slave_max_allowed_packet	g	int	1073741824	1024 1073741824 1024
+slave_max_statement_time	g	float	0.0	0.0 31536000.0
+slave_net_timeout	g	int	60	1 31536000 1
+slave_parallel_max_queued	g	int	131072	0 2147483647 1
+slave_parallel_mode	g	enum	optimistic	none,minimal,conservative,optimistic,aggressive
+slave_parallel_threads	g	int	0	0 16383 1
+slave_parallel_workers	g	int	0	0 16383 1
+slave_run_triggers_for_rbr	g	enum	NO	NO,YES,LOGGING,ENFORCE
+slave_skip_errors	gr	text	OFF
+slave_sql_verify_checksum	g	flag	1
+slave_transaction_retries	g	int	10	0 4294967295 1
+slave_transaction_retry_errors	gr	text	1158,1159,1160,1161,1205,1213,1020,1429,2013,12701
+slave_transaction_retry_interval	g	int	0	0 3600 1
+slave_type_conversions	g	set		ALL_LOSSY,ALL_NON_LOSSY,ERROR_IF_MISSING_FIELD
+slow_launch_time	g	int	2	0 31536000 1
+slow_query_log	bh	flag	0
+slow_query_log_file	g	text
+socket	gr	text
+sort_buffer_size	bh	int	2097152	1024 18446744073709551615 1
+sql_auto_is_null	bh	flag	0
+sql_big_selects	bh	flag	0
+sql_buffer_result	bh	flag	0
+sql_if_exists	bh	flag	0
+sql_log_bin	brh	flag	1
+sql_log_off	bh	flag	0
+sql_mode	bh	set	STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION	REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,IGNORE_BAD_TABLE_OPTIONS,ONLY_FULL_GROUP_BY,NO_UNSIGNED_SUBTRACTION,NO_DIR_IN_CREATE,POSTGRESQL,ORACLE,MSSQL,DB2,MAXDB,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS,MYSQL323,MYSQL40,ANSI,NO_AUTO_VALUE_ON_ZERO,NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ALLOW_INVALID_DATES,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_AUTO_CREATE_USER,HIGH_NOT_PRECEDENCE,NO_ENGINE_SUBSTITUTION,PAD_CHAR_TO_FULL_LENGTH,EMPTY_STRING_IS_NULL,SIMULTANEOUS_ASSIGNMENT,TIME_ROUND_FRACTIONAL
+sql_notes	bh	flag	1		1287 '@@@' is deprecated and will be removed in a future release. Please use '@@note_verbosity' instead
+sql_quote_show_create	bh	flag	1
+sql_safe_updates	bh	flag	0
+sql_select_limit	bh	int	18446744073709551615	0 18446744073709551615 1
+sql_slave_skip_counter	bh	int	0	0 4294967295 1
+sql_warnings	bh	flag	0
+ssl_ca	gr	text	\N
+ssl_capath	gr	text	\N
+ssl_cert	gr	text	\N
+ssl_cipher	gr	text	\N
+ssl_crl	gr	text	\N
+ssl_crlpath	gr	text	\N
+ssl_key	gr	text	\N
+ssl_passphrase	gr	text	\N
+standard_compliant_cte	bh	flag	1
+stored_program_cache	g	int	256	0 524288 1
+strict_password_validation	g	flag	1
+sync_binlog	g	int	0	0 4294967295 1
+sync_frm	g	flag	1
+sync_master_info	g	int	10000	0 4294967295 1
+sync_relay_log	g	int	10000	0 4294967295 1
+sync_relay_log_info	g	int	10000	0 4294967295 1
+system_time_zone	gr	text	UTC
+system_versioning_alter_history	bh	enum	ERROR	ERROR,KEEP
+system_versioning_asof	bh	text	DEFAULT
+system_versioning_insert_history	bh	flag	0
+table_definition_cache	g	int	400	400 2097152 1
+table_open_cache	g	int	2000	10 1048576 1
+table_open_cache_instances	gr	int	8	1 64 1
+tcp_keepalive_interval	gn	int	0	0 2147483 1
+tcp_keepalive_probes	gn	int	0	0 2147483 1
+tcp_keepalive_time	gn	int	0	0 2147483 1
+tcp_nodelay	brh	flag	1
+thread_cache_size	g	int	256	0 16384 1
+thread_handling	gr	enum	one-thread-per-connection	one-thread-per-connection,no-threads,pool-of-threads
+thread_pool_dedicated_listener	g	flag	0
+thread_pool_exact_stats	g	flag	0
+thread_pool_idle_timeout	g	int	60	1 4294967295 1
+thread_pool_max_threads	g	int	65536	1 65536 1
+thread_pool_oversubscribe	g	int	3	1 1000 1
+thread_pool_prio_kickup_timer	g	int	1000	0 4294967295 1
+thread_pool_priority	bh	enum	auto	high,low,auto
+thread_pool_size	g	int	0	1 100000 1
+thread_pool_stall_limit	g	int	500	1 4294967295 1
+thread_stack	gr	int	299008	131072 18446744073709551615 1
+time_zone	bh	text	SYSTEM
+timestamp	sh	float	1798824325.962272	1798824325.963881 4294967295.0
+tls_version	gr	set	TLSv1.2,TLSv1.3	TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3
+tmp_disk_table_size	bh	int	18446744073709551615	1024 18446744073709551615 1
+tmp_memory_table_size	bh	int	16777216	0 18446744073709551615 16384
+tmp_table_size	bh	int	16777216	0 18446744073709551615 16384
+tmpdir	gr	text
+transaction_alloc_block_size	bh	int	8192	1024 134217728 1024
+transaction_isolation	bh	enum	REPEATABLE-READ	READ-UNCOMMITTED,READ-COMMITTED,REPEATABLE-READ,SERIALIZABLE
+transaction_prealloc_size	bh	int	4096	1024 134217728 1024
+transaction_read_only	bh	flag	0
+tx_isolation	bh	enum	REPEATABLE-READ	READ-UNCOMMITTED,READ-COMMITTED,REPEATABLE-READ,SERIALIZABLE	1287 '@@@' is deprecated and will be removed in a future release. Please use '@@transaction_isolation' instead
+tx_read_only	bh	flag	0		1287 '@@@' is deprecated and will be removed in a future release. Please use '@@transaction_read_only' instead
+unique_checks	bh	flag	1
+updatable_views_with_limit	bh	enum	YES	NO,YES
+use_stat_tables	bh	enum	PREFERABLY_FOR_QUERIES	NEVER,COMPLEMENTARY,PREFERABLY,COMPLEMENTARY_FOR_QUERIES,PREFERABLY_FOR_QUERIES
+userstat	g	flag	0
+version	gr	text
+version_comment	gr	text
+version_compile_machine	gr	text	x86_64
+version_compile_os	gr	text	debian-linux-gnu
+version_malloc_library	gr	text	system
+version_source_revision	gr	text
+version_ssl_library	gr	text	OpenSSL 3.0.13 30 Jan 2024
+wait_timeout	bh	int	28800	1 31536000 1
+warning_count	srh	int	0	0 18446744073709551615 1
+wsrep_allowlist	gr	text
+wsrep_applier_retry_count	g	int	0	0 4294967295 1
+wsrep_auto_increment_control	g	flag	1
+wsrep_certification_rules	g	enum	strict	strict,optimized
+wsrep_certify_nonpk	g	flag	1
+wsrep_cluster_address	g	text
+wsrep_cluster_name	g	text	my_wsrep_cluster
+wsrep_convert_lock_to_trx	g	flag	0
+wsrep_data_home_dir	gr	text
+wsrep_dbug_option	g	text		null
+wsrep_debug	g	enum	NONE	NONE,SERVER,TRANSACTION,STREAMING,CLIENT
+wsrep_desync	g	flag	0
+wsrep_dirty_reads	bh	flag	0
+wsrep_drupal_282555_workaround	g	flag	0
+wsrep_forced_binlog_format	g	enum	NONE	MIXED,STATEMENT,ROW,NONE
+wsrep_gtid_domain_id	g	int	0	0 4294967295 1
+wsrep_gtid_mode	g	flag	0
+wsrep_gtid_seq_no	sh	int	0	0 18446744073709551615 1
+wsrep_ignore_apply_errors	g	int	7	0 7 1
+wsrep_log_conflicts	g	flag	0
+wsrep_max_ws_rows	g	int	0	0 1048576 1
+wsrep_max_ws_size	g	int	2147483647	1024 2147483647 1
+wsrep_mode	g	set		STRICT_REPLICATION,BINLOG_ROW_FORMAT_ONLY,REQUIRED_PRIMARY_KEY,REPLICATE_MYISAM,REPLICATE_ARIA,DISALLOW_LOCAL_GTID,BF_ABORT_MARIABACKUP,APPLIER_SKIP_FK_CHECKS_IN_IST
+wsrep_mysql_replication_bundle	g	int	0	0 1000 1
+wsrep_node_address	g	text
+wsrep_node_incoming_address	g	text	AUTO	null
+wsrep_node_name	g	text
+wsrep_notify_cmd	gr	text
+wsrep_on	bh	flag	0
+wsrep_osu_method	bh	enum	TOI	TOI,RSU
+wsrep_patch_version	gr	text	wsrep_26.22
+wsrep_provider	gr	text
+wsrep_provider_options	g	text
+wsrep_recover	gr	flag	0
+wsrep_reject_queries	g	enum	NONE	NONE,ALL,ALL_KILL
+wsrep_restart_slave	g	flag	0
+wsrep_retry_autocommit	bh	int	1	0 10000 1
+wsrep_slave_fk_checks	g	flag	1		1287 '@@wsrep_slave_FK_checks' is deprecated and will be removed in a future release
+wsrep_slave_threads	g	int	1	1 512 1
+wsrep_slave_uk_checks	g	flag	0
+wsrep_sr_store	gr	enum	table	none,table
+wsrep_sst_auth	g	text	\N	null
+wsrep_sst_donor	g	text
+wsrep_sst_donor_rejects_queries	g	flag	0
+wsrep_sst_method	g	text	rsync
+wsrep_sst_receive_address	g	text	AUTO	null
+wsrep_start_position	g	text	00000000-0000-0000-0000-000000000000:-1
+wsrep_status_file	gr	text
+wsrep_sync_wait	bh	int	0	0 15 1
+wsrep_trx_fragment_size	bh	int	0	0 2147483647 1
+wsrep_trx_fragment_unit	bh	enum	bytes	bytes,rows,statements

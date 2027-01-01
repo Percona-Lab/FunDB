@@ -70,7 +70,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("mcp-listen", true, ""),
     ("mcp-allow-writes", false, ""),
     ("reset-password", false, ""),
-    ("compatibility", true, ""),
+    (
+        "compatibility",
+        true,
+        "change the mode of the instance: mysql9.7, mysql8.0, mariadb; the same as SET GLOBAL \
+         fundb_compatibility",
+    ),
     ("spool-directory", true, ""),
     ("duckdb-library", true, ""),
     ("tenant-storage-hosts", true, ""),

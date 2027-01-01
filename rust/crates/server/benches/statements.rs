@@ -298,7 +298,7 @@ fn inside() -> Inside {
             digest: Default::default(),
         }),
         config: Arc::new(Config {
-            version: fundb_mysql::VERSION.into(),
+            version: fundb_mysql::version(Default::default()).into(),
             capabilities: capability::MYSQL,
             collation: 255,
             plugin: Plugin::Native,

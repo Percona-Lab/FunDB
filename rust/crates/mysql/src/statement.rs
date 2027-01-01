@@ -17,12 +17,12 @@ use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
 use crate::stats::Pattern;
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
-use crate::variables::Vars;
+use crate::variables::{COMPATIBILITY, Vars, reworded};
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
-    self as parser, Expr as Ast, HintData, NodeRef, Parser, SelectLockType, SetOprNode, ShowStmt,
-    Stmt, deep,
+    self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
+    ShowStmt, Stmt, deep,
 };
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
@@ -48,6 +48,10 @@ pub struct Shape {
     pub locks: bool,
     /// A query shares the locks of the rows that it reads.
     pub shares: bool,
+    /// The system variables that it reads, and whether it asks for the global values.
+    pub system: Vec<(Box<str>, bool)>,
+    /// The hints SET_VAR.
+    pub hints: Vec<HintSetVar>,
     /// Parameters that stand for literals on which the plan depends.
     fixed: Mutex<Vec<u32>>,
     has_fixed: AtomicBool,
@@ -83,6 +87,8 @@ impl Shape {
             tables: false,
             locks: false,
             shares: false,
+            system: vec![],
+            hints: vec![],
             fixed: Mutex::default(),
             has_fixed: AtomicBool::new(false),
         }
@@ -92,7 +98,23 @@ impl Shape {
     fn note(&mut self, n: NodeRef) {
         walk(n, &mut |n| match n {
             NodeRef::ParamMarkerExpr(x) => self.markers.push(x.offset),
-            NodeRef::TableName(_) => self.tables = true,
+            NodeRef::TableName(x) => {
+                self.tables = true;
+                let name = x.name.l().as_str();
+                if name.ends_with("variables") || name == "variables_info" {
+                    // It has global values.
+                    self.system.push((COMPATIBILITY.into(), true));
+                }
+            }
+            NodeRef::VariableExpr(x) if x.is_system => {
+                let name = x.name.as_str().to_ascii_lowercase();
+                self.system.push((name.into(), x.is_global));
+            }
+            NodeRef::TableOptimizerHint(x) => {
+                if let HintData::SetVar(v) = &x.hint_data {
+                    self.hints.push((**v).clone());
+                }
+            }
             NodeRef::SelectStmt(x) => {
                 let how = x.lock_info.as_ref().map(|l| l.lock_type);
                 match how.unwrap_or_default() {
@@ -253,14 +275,17 @@ const OWN: [u32; 20] = [
 ];
 
 /// An error of the parser with the number and text that MySQL has for it.
-fn syntax(e: &parser::Error) -> fundb_engine::Error {
+fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
     match code {
         1115 => unsupported(String::from_utf8_lossy(e.message())),
         c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
         _ => {
             let text = e.full();
-            let text = String::from_utf8_lossy(&text);
+            let mut text = String::from_utf8_lossy(&text).into_owned();
+            if maria {
+                text = text.replacen("MySQL server version", "MariaDB server version", 1);
+            }
             error(
                 1064,
                 format!("You have an error in your SQL syntax; {text}"),
@@ -335,11 +360,18 @@ impl Statements {
     fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
         let mut p = Parser::new();
         p.sql_mode = vars.modes.flags;
-        let tree = p.parse(sql).map_err(|e| {
+        let mut tree = p.parse(sql);
+        if tree.is_err()
+            && !vars.modes.is_maria()
+            && let Some(other) = reworded(sql)?
+        {
+            tree = p.parse(other.as_bytes());
+        }
+        let tree = tree.map_err(|e| {
             let own = OWN.contains(&(e.code() as u32));
             match known_statement(sql).filter(|_| !own) {
                 Some(what) => unsupported(what),
-                None => syntax(&e),
+                None => syntax(&e, vars.modes.is_maria()),
             }
         });
         let mut shape = Shape::of(tree?);

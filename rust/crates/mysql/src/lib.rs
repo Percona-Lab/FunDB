@@ -73,5 +73,12 @@ pub mod window;
 mod with;
 pub mod write;
 
-/// The version that clients see.
-pub const VERSION: &str = "9.7.4-FunDB-27.1.1";
+/// The version that clients see: that of the server with which the results were compared, and that
+/// of FunDB.
+pub fn version(compat: fundb_store::catalog::Compat) -> &'static str {
+    [
+        concat!("9.7.4-FunDB-", env!("CARGO_PKG_VERSION")),
+        concat!("8.0.46-FunDB-", env!("CARGO_PKG_VERSION")),
+        concat!("12.3.4-MariaDB-FunDB-", env!("CARGO_PKG_VERSION")),
+    ][compat as usize]
+}
