@@ -19,8 +19,9 @@
 #   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
 #                Star Schema Benchmark, TPC-DS
 #   random       new random statements of all kinds compared with MySQL: queries in
-#                each other, changes, definitions, views, functions, time zones.
-#                SEED repeats a run
+#                each other, changes, definitions, views, functions, time zones; and
+#                random changes of tables while others write them, about 25 minutes,
+#                which needs cargo. SEED repeats a run
 #   drivers      what drivers of applications get from FunDB and from MySQL,
 #                see test/drivers
 #   wordpress    WordPress' own tests that use the database
@@ -121,6 +122,13 @@ if wants kills; then
   tested kills "$OUT/kills.log"
 fi
 
+if wants random; then
+  SEED=${SEED:-$RANDOM}
+  say "random changes of tables, SEED=$SEED"
+  SEED=$SEED test/regression/changes.sh "$OUT/changes" 2>&1 | tee "$OUT/changes.log"
+  sed 's/^/random\t/' "$OUT/changes/changes.tsv" >> "$RESULTS"
+fi
+
 if wants "sysbench tpcc gotpcc h ch ssb ds random drivers wordpress"; then
   CLUSTER=$WORK/cluster
   scripts/cluster.sh stop "$CLUSTER"; rm -rf "$CLUSTER"; scripts/cluster.sh start "$CLUSTER" > "$OUT/cluster.log" 2>&1 || { cat "$OUT/cluster.log"; exit 1; }
@@ -134,7 +142,6 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random drivers wordpress"; then
     FUNDB=127.0.0.1:$PORT MYSQL=127.0.0.1:$MYSQL_PORT test/wordpress/run.sh "$WORK/wordpress" "$OUT/wordpress" 2> "$OUT/wordpress.log" | sed 's/^/wordpress\t/' >> "$RESULTS"
   fi
   if wants random; then
-    SEED=${SEED:-$RANDOM}
     say "random statements, SEED=$SEED"
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
     "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -results "$OUT/random.tsv" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1

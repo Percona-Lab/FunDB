@@ -4369,6 +4369,18 @@ parallel	TestXATransfers/PESSIMISTIC	1	1
 parallel	TestXAWatched	1	1
 parallel	completed	1	1
 random	aggregates	759	795
+random	changes of tables, another new seed	1	1
+random	changes of tables, busy machine	1	1
+random	changes of tables, killed processes	1	1
+random	changes of tables, new seed	1	1
+random	changes of tables, reads from the history	1	1
+random	changes of tables, seed 1	1	1
+random	changes of tables, seed 1032	1	1
+random	changes of tables, seed 11	1	1
+random	changes of tables, seed 12	1	1
+random	changes of tables, seed 12441	1	1
+random	changes of tables, seed 13	1	1
+random	changes of tables, seed 14	1	1
 random	define	735	790
 random	delete	774	774
 random	derived	769	779

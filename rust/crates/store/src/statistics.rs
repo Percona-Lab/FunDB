@@ -273,7 +273,7 @@ impl Database {
     async fn watch(engine: Weak<Engine>) {
         loop {
             tokio::time::sleep(CHECK).await;
-            let Some(db) = engine.upgrade().map(Database) else {
+            let Some(db) = engine.upgrade().map(|e| Database(e, None)) else {
                 return;
             };
             let tables: Vec<Weak<Table>> = {
