@@ -3,7 +3,7 @@
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
 use fundb_engine::steps::Rows;
-use fundb_store::catalog::Table as Definition;
+use fundb_store::catalog::{Column, ColumnType, Table as Definition};
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
 use std::cell::Cell;
@@ -163,6 +163,8 @@ pub struct SourceColumn {
     /// The table that it comes from, if the source is a join.
     pub alias: Arc<str>,
     pub schema: Arc<str>,
+    /// As in `expr::Column`.
+    pub local: bool,
 }
 
 #[derive(Clone)]
@@ -262,8 +264,19 @@ pub struct Loose {
     pub name: Box<str>,
     /// In a subquery.
     pub nested: bool,
+    /// In something of the select list that is meant by its name, place or text.
+    pub listed: bool,
     /// The text of what has it in the specification of a window.
     pub item: Option<Arc<str>>,
+}
+
+impl Loose {
+    pub fn listed(self) -> Loose {
+        Loose {
+            listed: true,
+            ..self
+        }
+    }
 }
 
 /// A value that a query gets from the one around it, and the parameter for it.
@@ -347,10 +360,19 @@ impl Source {
     }
 
     /// A source whose columns keep the names of their tables.
-    pub fn joined(columns: Vec<SourceColumn>) -> Source {
+    pub fn joined(mut columns: Vec<SourceColumn>) -> Source {
+        columns.iter_mut().for_each(|c| c.local = false);
         let mut s = Source::new("", "", What::Rows(vec![]), columns);
         s.joined = true;
         s
+    }
+
+    /// Marks the columns that have UTC in the rows of a table and not in the session.
+    pub fn zoned(mut self, of: &[Column], zoned: bool) -> Source {
+        for (c, stored) in self.columns.iter_mut().zip(of) {
+            c.local = zoned && stored.kind == ColumnType::Timestamp;
+        }
+        self
     }
 
     pub fn table(&self) -> Option<&Arc<Table>> {
@@ -391,6 +413,7 @@ impl SourceColumn {
             hidden: false,
             alias: "".into(),
             schema: "".into(),
+            local: false,
         }
     }
 }

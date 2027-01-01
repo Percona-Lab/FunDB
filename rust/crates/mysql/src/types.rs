@@ -189,7 +189,8 @@ impl Type {
         };
         match v.kind {
             Kind::String => {
-                (t.length, t.scale, t.collation) = (v.s.len() as u32, 0, v.collation());
+                let chars = String::from_utf8_lossy(v.s).chars().count();
+                (t.length, t.scale, t.collation) = (chars as u32, 0, v.collation());
             }
             Kind::Bytes => (t.length, t.scale) = (v.s.len() as u32, 0),
             Kind::Decimal => t.length = decimal::digits(v).max(v.scale as usize) as u32,

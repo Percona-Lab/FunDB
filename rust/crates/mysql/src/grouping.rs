@@ -31,10 +31,11 @@ impl Binder<'_> {
         if b.distinct && !one_row && !inner {
             for (i, loose) in by_order.iter().enumerate() {
                 for l in loose {
-                    if !b
-                        .out
-                        .iter()
-                        .any(|o| place(&o.e) == Some((l.source, l.column)))
+                    if !l.listed
+                        && !b
+                            .out
+                            .iter()
+                            .any(|o| place(&o.e) == Some((l.source, l.column)))
                     {
                         return Err(error(
                             3065,

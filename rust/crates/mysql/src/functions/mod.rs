@@ -23,7 +23,9 @@ mod value;
 mod words;
 
 pub use aes::BLOCK_MODES;
-pub use clock::{at_start, get_format, local, zone_named};
+pub use clock::{
+    at_start, get_format, limit_in_utc, local, local_value, to_session, to_utc, zone_named,
+};
 pub use date::format_time;
 pub use encode::{as_bits, integer};
 pub use interval::text_of_time;

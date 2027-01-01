@@ -322,7 +322,15 @@ pub fn set_default(vars: &Vars, c: &mut Column, e: &Ast, inside: bool) -> Result
     if zero && vars.modes.no_zero_date && vars.modes.strict {
         return Err(invalid_default(c));
     }
-    c.default = Some(v.to_owned());
+    let mut stored = v;
+    if c.kind == ColumnType::Timestamp {
+        let known;
+        (stored, known) = crate::functions::to_utc(&vars.zone, &v);
+        if !known {
+            return Err(invalid_default(c));
+        }
+    }
+    c.default = Some(stored.to_owned());
     Ok(())
 }
 

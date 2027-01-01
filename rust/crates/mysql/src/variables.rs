@@ -26,6 +26,7 @@ use crate::stats::{Own, Stats};
 use crate::types::Type;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
+use fundb_store::catalog::ColumnType;
 use fundb_store::catalog::{Compat, Long, Setting};
 use fundb_store::ddl::IDENTITY;
 use fundb_store::{Catalog, Kind, LockMode, OwnedValue, Value};
@@ -49,6 +50,9 @@ const LEVELS: [&str; 4] = [
 
 /// The mode of new sessions, a `Compat`.
 pub const COMPATIBILITY: &str = "fundb_compatibility";
+
+/// Clients have to use TLS or the socket.
+pub const SECURE: &str = "require_secure_transport";
 
 fn text(s: &str) -> OwnedValue {
     Value::string(s.as_bytes()).to_owned()
@@ -799,6 +803,7 @@ impl Variables for Vars {
                 let length = if maria { t.length.max(1) } else { LONGEST };
                 Type {
                     not_null: false,
+                    width: Some(ColumnType::Varchar),
                     ..Type::of(Kind::String).length(length)
                 }
             }

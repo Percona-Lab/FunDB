@@ -1,11 +1,12 @@
 //! INSERT, REPLACE, UPDATE and DELETE.
 
 use crate::bind::bare;
-use crate::convert::{assign_in, default_in, largest, usual};
+use crate::convert::{assign_in, bad_null, default_in, largest, usual};
 use crate::emit::{Layout, Leaf};
 use crate::error::{code, error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front, first};
+use crate::functions::{at_start, to_session};
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
 use crate::query::{Block, Source, SourceColumn, Subquery};
@@ -149,6 +150,9 @@ pub const ADJUST: i64 = 1;
 const NUMBERED: i64 = 2;
 /// The value comes unchanged from a VARCHAR column to another one.
 const COPIED: i64 = 4;
+/// It is of the only row of an INSERT, or of ON DUPLICATE KEY UPDATE after that or after a query.
+/// MySQL never replaces a NULL there.
+const ALONE: i64 = 8;
 
 /// The scale of the NULL that stands for DEFAULT if the column has none. The error is that of the
 /// column, after those of the columns before it.
@@ -185,6 +189,9 @@ pub fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
         if v.is_null() || zero {
             return Ok(Value::NULL);
         }
+    }
+    if v.is_null() && flags & ALONE != 0 && c.not_null {
+        return Err(bad_null(c));
     }
     let row = cx.row_number();
     if flags & COPIED != 0
@@ -300,6 +307,11 @@ fn allow_generated(t: &Table, column: usize, default: bool) -> Result<()> {
     ))
 }
 
+/// The time of the statement as a column stores it.
+fn now_for(b: &Build, c: &catalog::Column) -> Expr {
+    at_start(b, c.scale, c.kind == ColumnType::Timestamp)
+}
+
 fn no_default(c: &catalog::Column) -> Error {
     error(
         1364,
@@ -307,13 +319,28 @@ fn no_default(c: &catalog::Column) -> Error {
     )
 }
 
-/// The DEFAULT of a column, or nothing if it has none.
+/// The DEFAULT of a column as expressions have it, or nothing if it has none.
+fn default_value(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
+    let e = default_of(b, c)?;
+    Ok(match e {
+        Some(e)
+            if b.zoned
+                && c.kind == ColumnType::Timestamp
+                && !e.value().is_some_and(|v| is_computed(&v)) =>
+        {
+            Some(b.session(e.t, to_session, vec![e], 0))
+        }
+        e => e,
+    })
+}
+
+/// The DEFAULT of a column as it is stored, or nothing if it has none.
 fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
     if !c.default_expr.is_empty() || !c.generated.is_empty() {
         return Ok(Some(computed()));
     }
     if c.default_now {
-        return Ok(Some(crate::functions::at_start(b, c.scale)));
+        return Ok(Some(now_for(b, c)));
     }
     Ok(match &c.default {
         Some(v) => Some(Expr::constant(&v.get())),
@@ -342,7 +369,7 @@ impl Binder<'_> {
         if !c.generated.is_empty() {
             return Err(no_default(c));
         }
-        default_of(&self.build, c)?.ok_or_else(|| no_default(c))
+        default_value(&self.build, c)?.ok_or_else(|| no_default(c))
     }
 
     /// Adds the tables that a statement changes or reads to a new query.
@@ -405,7 +432,7 @@ impl Binder<'_> {
             let e = self.stored(e)?;
             return Ok(self.build.for_column(e, c.kind));
         }
-        match default_of(&self.build, c)? {
+        match default_value(&self.build, c)? {
             Some(e) => Ok(e),
             None if self.build.modes.strict && c.kind != ColumnType::Enum => Err(no_default(c)),
             None => Ok(Expr::constant(&usual(c)?.get())),
@@ -417,7 +444,7 @@ impl Binder<'_> {
         if c.auto_increment {
             return Ok(Expr::null());
         }
-        match default_of(&self.build, c)? {
+        match default_value(&self.build, c)? {
             Some(e) => Ok(e),
             None if self.build.modes.strict && c.kind != ColumnType::Enum => {
                 let v = Value::number_of(Kind::Null, LACKING, 0);
@@ -875,7 +902,11 @@ impl Planner<'_> {
         });
         let repeats = repeats(b);
         let (mut targets, mut tables) = (vec![], vec![]);
-        let adjust = x.ignore || !self.build.modes.strict;
+        let adjust = if x.ignore || !self.build.modes.strict {
+            ADJUST
+        } else {
+            0
+        };
         for &i in &sources {
             let Some(table) = b.sources[i].table() else {
                 return Err(Error::Plan("a target that is no table"));
@@ -959,11 +990,11 @@ impl Planner<'_> {
                 if let From::Query(b) = &x.from {
                     flags |= copies(column, &b.out[i].e);
                 }
-                let null = |r: &[Expr]| r[i].t.is_null();
-                let only_null = matches!(&x.from, From::Rows(r) if r.iter().all(|r| null(r)));
-                // MySQL never replaces the NULL of a single row.
-                if adjust && !(single && only_null && !x.ignore) {
+                if adjust {
                     flags |= ADJUST;
+                }
+                if single && !x.ignore {
+                    flags |= ALONE;
                 }
                 ops.push(storing(given[i].clone(), about(0, c, flags), to)?);
                 continue;
@@ -1011,7 +1042,12 @@ impl Planner<'_> {
             How::Fail => Clash::Fail,
             How::Ignore => Clash::LeaveOut(left_out),
             How::Replace => Clash::Replace,
-            How::Update(set, more) => Clash::Update(Box::new(self.on_duplicate(x, set, more)?)),
+            How::Update(set, more) => Clash::Update(Box::new(self.on_duplicate(
+                x,
+                set,
+                more,
+                single || matches!(x.from, From::Query(_)),
+            )?)),
         };
         let auto = auto.map(|c| {
             let failed = Raised {
@@ -1040,6 +1076,7 @@ impl Planner<'_> {
         x: &Insert,
         set: &[(usize, Expr)],
         more: &[u32],
+        single: bool,
     ) -> Result<OnDuplicate> {
         let t = &x.table;
         let n = t.def.columns.len();
@@ -1049,7 +1086,8 @@ impl Planner<'_> {
         }
         layout = layout.with(2, &more.iter().copied().collect());
         let set: Vec<(usize, &Expr)> = set.iter().map(|(c, e)| (*c, e)).collect();
-        let adjust = !self.build.modes.strict;
+        let adjust = if self.build.modes.strict { 0 } else { ADJUST };
+        let adjust = adjust | if single { ALONE } else { 0 };
         let mut stage = Stage::new(layout, |_, pipe| Box::new(steps::Given { pipe }));
         let on = (t, &x.rules, false);
         let (new, stamps) = self.changed(&mut stage, &x.block, on, (0, 0, 0), &set, adjust)?;
@@ -1132,6 +1170,10 @@ impl Planner<'_> {
                     let leaf = Leaf::Column(0, c as u32);
                     stage.layout.at.insert(leaf, v.clone());
                 }
+                if refers && !columns[c].auto_increment {
+                    let of = &x.block.sources[0].columns[c];
+                    v = stage.compute(&Expr::column_of(0, c as u32, of))?;
+                }
                 take.push(v);
             }
             let below = stage.finish().node;
@@ -1153,7 +1195,7 @@ impl Planner<'_> {
         (t, rules, ignore): (&Arc<Table>, &Rules, bool),
         (source, number, old): (u32, usize, Reg),
         set: &[(usize, &Expr)],
-        adjust: bool,
+        flags: i64,
     ) -> Result<(Reg, Vec<(u32, Reg)>)> {
         let columns = &t.def.columns;
         let new = stage.layout.registers(columns.len());
@@ -1176,7 +1218,7 @@ impl Planner<'_> {
             }
             let v = stage.layout.emit(e, &mut ops)?;
             let to = new + *c as Reg;
-            let flags = if adjust { ADJUST } else { 0 } | copies(&columns[*c], e);
+            let flags = flags | copies(&columns[*c], e);
             ops.push(storing(v, about(number, *c, flags), to)?);
             let leaf = Leaf::Column(source, *c as u32);
             stage.layout.at.insert(leaf, Operand::Reg(to));
@@ -1185,7 +1227,7 @@ impl Planner<'_> {
         let mut stamps = BTreeMap::new();
         for (c, column) in columns.iter().enumerate() {
             if column.update_now && !given(c) {
-                let now = crate::functions::at_start(self.build, column.scale);
+                let now = now_for(self.build, column);
                 let from = stage.layout.emit(&now, &mut ops)?;
                 let r = stage.layout.register();
                 ops.push(Op::Move { from, to: r });
@@ -1196,7 +1238,7 @@ impl Planner<'_> {
             table: t,
             number,
             first: new,
-            adjust,
+            adjust: flags & ADJUST != 0,
             ignore,
         };
         let given = set.iter().map(|s| s.0).collect();

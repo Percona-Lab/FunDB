@@ -19,7 +19,8 @@
 #   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
 #                Star Schema Benchmark, TPC-DS
 #   random       new random statements compared with MySQL: joins, subqueries and
-#                queries in FROM and WITH in each other. SEED repeats a run
+#                queries in FROM and WITH in each other, and TIMESTAMP columns in
+#                all time zones. SEED repeats a run
 #   wordpress    WordPress' own tests that use the database
 #   mtr          the test suites of MySQL 9.7, MySQL 8.0 and MariaDB, each in the
 #                mode for it, about 12 minutes
@@ -134,7 +135,7 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random wordpress"; then
     SEED=${SEED:-$RANDOM}
     say "random statements, SEED=$SEED"
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
-    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
+    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
     printf 'random\tsame as MySQL\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/random.log")" >> "$RESULTS"
   fi
   # ch uses the tables of gotpcc

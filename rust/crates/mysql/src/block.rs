@@ -3,7 +3,7 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
-use crate::query::{Block, Combined, Output, Part, Source};
+use crate::query::{Block, Combined, Loose, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::types::Type;
 use crate::value::trim;
@@ -521,11 +521,12 @@ impl Binder<'_> {
                 let out = Output {
                     name: column.name.clone(),
                     e,
-                    loose: vec![crate::query::Loose {
+                    loose: vec![Loose {
                         source: s,
                         column: c,
                         name: name.into(),
                         nested: false,
+                        listed: false,
                         item: None,
                     }],
                     aggregates: false,
@@ -586,7 +587,9 @@ impl Binder<'_> {
                 return Err(crate::error::unknown_column(&n.to_string(), clause));
             };
             let (e, loose) = (o.e.clone(), o.loose.clone());
-            self.scope().loose.extend(loose);
+            self.scope()
+                .loose
+                .extend(loose.into_iter().map(Loose::listed));
             return Ok(e);
         }
         if !matches!(item, Ast::ColumnName(_)) {
@@ -596,7 +599,9 @@ impl Binder<'_> {
                 && let Some(o) = out.iter().find(|o| o.text == text)
             {
                 let (e, loose) = (o.e.clone(), o.loose.clone());
-                self.scope().loose.extend(loose);
+                self.scope()
+                    .loose
+                    .extend(loose.into_iter().map(Loose::listed));
                 return Ok(e);
             }
         }

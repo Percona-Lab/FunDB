@@ -780,7 +780,8 @@ impl Binder<'_> {
                 && b.having.is_empty()
                 && b.limit.is_none()
                 && b.offset.is_none();
-            (t.not_null, t.truth) = (t.not_null && always, false);
+            t.not_null &= always;
+            t.truth &= b.sources.is_empty();
         }
         let mut deps: Deps = Self::deps_of(&s.block) | SUBQUERY;
         if let SubqueryKind::Member { of, .. } = &kind {
@@ -814,6 +815,7 @@ impl Binder<'_> {
                 source: RESULT,
                 column: i as u32,
                 name: o.name.clone(),
+                local: false,
             }),
             deps: 0,
             origin: Origin::Computed,

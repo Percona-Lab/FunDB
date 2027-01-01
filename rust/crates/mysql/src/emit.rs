@@ -2,6 +2,7 @@
 
 use crate::compare::{function_of, kernel_of};
 use crate::expr::{Arm, Compare, Expr, Node, Turns, give, is_as, same};
+use crate::functions::to_session;
 use crate::query::RESULT;
 use crate::types::Type;
 use fundb_engine::{self as engine, Among, Cmp, Error, Kernel, Op, Operand, Program, Reg, Result};
@@ -159,7 +160,13 @@ impl Layout {
                 let o = self.result.get(c.column as usize);
                 return o.cloned().ok_or(Error::Plan("a result is not there"));
             }
-            Node::Column(c) => return self.leaf(Leaf::Column(c.source, c.column)),
+            Node::Column(c) => {
+                let of = self.leaf(Leaf::Column(c.source, c.column))?;
+                if !c.local {
+                    return Ok(of);
+                }
+                call(to_session, true, vec![of], &e.t, self.register())
+            }
             Node::Aggregate(n) => return self.leaf(Leaf::Aggregate(*n)),
             Node::Windowed(n) => return self.leaf(Leaf::Windowed(*n)),
             Node::Subquery(n) => return self.leaf(Leaf::Subquery(*n)),
