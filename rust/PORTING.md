@@ -86,6 +86,8 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * Constant dates that do not exist in a `CHECK ... NOT ENFORCED` are accepted. MySQL gives error 1292.
 * If a row violates two rules, such as a default and a generated column, another one of them may be reported.
 * `SHOW CREATE TABLE` names `FoundationDB` as the engine.
+* `CREATE TABLE ... SELECT` makes `BIGINT` columns of computed integers in cases where MySQL finds that `INT` is wide enough, such as
+  `LENGTH(a)` and `-a`, and `SMALLINT` where MySQL makes `INT`, such as `ABS(a)` of a `SMALLINT`.
 
 ## Transactions in `store`
 
