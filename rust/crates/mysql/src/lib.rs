@@ -7,10 +7,10 @@
 //! | `session` | [`session::Session::ask`] takes a text, `execute` a prepared statement. It opens transactions, tries again after conflicts, and answers through [`answer::Answer`]. |
 //! | `text` | Takes the literals out of a text, so that texts that differ only in them share tree and plan. |
 //! | `statement` | The two caches: text to syntax tree, and tree with types to plan. |
-//! | `scope`, `block`, `bind`, `grouping` | Look names up and make a [`query::Block`] of each query, with an [`expr::Expr`] for each expression. |
+//! | `scope`, `block`, `bind`, `grouping`, `window`, `with` | Look names up and make a [`query::Block`] of each query, with an [`expr::Expr`] for each expression. |
 //! | `compare`, `cast`, `convert`, `value`, `types` | MySQL's rules for comparing, casting, storing, computing and for the types of results. |
 //! | `optimize`, `path` | Choose the order of the joins and how each table is read. |
-//! | `plan`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
+//! | `plan`, `guard`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
 //! | `stats` | What statements take and do, and who is connected. |
 //! | `ddl`, `commands`, `listing`, `variables` | Definitions, statements without a plan, `SHOW` and `information_schema`, system variables. |
 //!
@@ -50,6 +50,7 @@ pub mod fields;
 pub mod front;
 pub mod functions;
 pub mod grouping;
+pub mod guard;
 pub mod listing;
 pub mod modes;
 pub mod optimize;
@@ -65,6 +66,8 @@ pub mod text;
 pub mod types;
 pub mod value;
 pub mod variables;
+pub mod window;
+mod with;
 pub mod write;
 
 /// The version that clients see.

@@ -1,12 +1,13 @@
 //! Functions of texts.
 
 use super::{Entry, MANY, Returns, entry, special, text_of};
-use crate::expr::{Build, Expr};
+use crate::compare::Place;
+use crate::expr::{Arm, Build, Expr};
 use crate::front::Cx;
 use crate::types::{MAX_PACKET, Type};
 use crate::value::{self, bits, to_number, whole};
 use fundb_collate::{self as collate, Collation};
-use fundb_engine::Result;
+use fundb_engine::{Cmp, Result};
 use fundb_store::{Arena, Kind, Value};
 
 const INT: Returns = Returns::Maybe(Type::of(Kind::Int));
@@ -19,7 +20,15 @@ pub const TABLE: &[Entry] = &[
     special("concat_ws", 2, MANY, |b, args| {
         let separators = (args.len() - 2) as u32;
         let t = joined(b, &args[1..], args[0].t.chars().saturating_mul(separators));
-        Ok(b.call(t.nullable(), concat_ws, args))
+        let mut args = args.into_iter();
+        let separator = args.next().unwrap_or_else(Expr::null);
+        b.with(separator, |b, separator| {
+            let rest = args
+                .map(|a| b.unless_null(&separator, a))
+                .collect::<Vec<_>>();
+            let args = [vec![separator.clone()], rest].concat();
+            Ok(b.call(t.nullable(), concat_ws, args))
+        })
     }),
     entry("lower", 1, 1, Returns::Text, |_, arena, a| {
         changed(&a[0], arena, collate::append_lower)
@@ -139,19 +148,56 @@ pub const TABLE: &[Entry] = &[
     }),
     special("locate", 2, 3, |b, args| searching(b, args, locate)),
     special("instr", 2, 2, |b, args| searching(b, args, instr)),
-    special("strcmp", 2, 2, |b, args| searching(b, args, strcmp)),
+    special("strcmp", 2, 2, |b, args| {
+        let mut e = searching(b, args, strcmp)?;
+        e.t.width = None;
+        Ok(e)
+    }),
     special("find_in_set", 2, 2, |b, args| {
         searching(b, args, find_in_set)
     }),
     special("field", 2, MANY, |b, args| {
         let text = args.iter().all(|a| a.t.is_text() || a.t.is_list());
         let t = Type::of(Kind::Int).always();
-        Ok(b.call(t, if text { field::<true> } else { field::<false> }, args))
+        let f = if text { field::<true> } else { field::<false> };
+        if args[1..].iter().all(Expr::is_quiet) {
+            return Ok(b.call(t, f, args));
+        }
+        // Those after one that is equal are not computed.
+        let mut rest = args.into_iter();
+        let of = rest.next().unwrap_or_else(Expr::null);
+        b.with(of, |b, of| {
+            let arms = rest.enumerate().map(|(i, a)| {
+                let a = b.unless_null(&of, a);
+                Arm {
+                    when: b.call(t, f, vec![of.clone(), a]),
+                    then: Some(Expr::info(i as i64 + 1)),
+                }
+            });
+            Ok(b.case(arms.collect(), Expr::info(0), t))
+        })
     }),
     special("elt", 2, MANY, |b, args| {
         let mut t = text_of(&args[1..]);
         t.length = args[1..].iter().map(|a| a.t.chars()).max().unwrap_or(0);
-        Ok(b.call(t, elt, args))
+        if args[1..].iter().all(Expr::is_quiet) {
+            return Ok(b.call(t, elt, args));
+        }
+        let mut args = args.into_iter();
+        let index = args.next().unwrap_or_else(Expr::null);
+        let index = b.strict(Type::of(Kind::Int), number_of, vec![index]);
+        b.with(index, |b, n| {
+            let arms = args.enumerate().map(|(i, a)| {
+                let i = Expr::info(i as i64 + 1);
+                let when = b.compare("elt", (Cmp::Eq, false), n.clone(), i, Place::Alone)?;
+                Ok(Arm {
+                    when,
+                    then: Some(b.strict(t, chosen, vec![a])),
+                })
+            });
+            let arms = arms.collect::<Result<_>>()?;
+            Ok(b.case(arms, Expr::null(), t))
+        })
     }),
 ];
 
@@ -166,7 +212,7 @@ fn joined(b: &Build, args: &[Expr], more: u32) -> Type {
     t
 }
 
-fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
+pub fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
     cx.warn(
         1301,
         format!("Result of {name}() was larger than max_allowed_packet ({MAX_PACKET}) - truncated"),
@@ -174,7 +220,7 @@ fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
     Ok(Value::NULL)
 }
 
-fn together<'a>(
+pub fn together<'a>(
     cx: &mut Cx,
     name: &str,
     arena: &'a Arena,
@@ -254,7 +300,7 @@ pub fn trimmed(b: &mut Build, of: Expr, what: Expr, start: bool, end: bool) -> E
     )
 }
 
-fn characters(v: &Value, arena: &Arena) -> usize {
+pub fn characters(v: &Value, arena: &Arena) -> usize {
     let s = v.text(arena);
     if v.kind == Kind::Bytes {
         s.len()
@@ -264,7 +310,7 @@ fn characters(v: &Value, arena: &Arena) -> usize {
 }
 
 /// Where the i-th character of a text begins, or its end.
-fn start_of(s: &[u8], i: usize) -> usize {
+pub fn start_of(s: &[u8], i: usize) -> usize {
     let mut starts = (0..s.len()).filter(|&at| s[at] & 0xc0 != 0x80);
     starts.nth(i).unwrap_or(s.len())
 }
@@ -488,6 +534,14 @@ fn field<'a, const TEXT: bool>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) ->
         }
     }
     Ok(Value::int(0))
+}
+
+fn number_of<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::int(whole(&a[0], arena)))
+}
+
+fn chosen<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::string(a[0].text(arena)))
 }
 
 fn elt<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {

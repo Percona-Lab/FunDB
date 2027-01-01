@@ -5,7 +5,7 @@ use crate::convert::{assign_in, default_in, largest, usual};
 use crate::emit::{Layout, Leaf};
 use crate::error::{error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
-use crate::front::{Cx, Front};
+use crate::front::{Cx, Front, first};
 use crate::plan::{Aim, Needs, Planner};
 use crate::query::{Block, Source, What};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
@@ -140,7 +140,7 @@ fn lacking<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'
     if a[0].n as i64 & ADJUST == 0 {
         return Err(error(1364, text));
     }
-    if f.first(-1 - a[0].n as i64) {
+    if first(cx, -1 - a[0].n as i64)? {
         cx.warn(1364, text);
     }
     default_in(c, arena)
@@ -193,7 +193,7 @@ fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
         return Err(unsupported("expressions as DEFAULT"));
     }
     if c.default_now {
-        return Ok(Some(crate::functions::now(b, c.scale)));
+        return Ok(Some(crate::functions::at_start(b, c.scale)));
     }
     Ok(match &c.default {
         Some(v) => Some(Expr::constant(&v.get())),
@@ -500,7 +500,7 @@ fn check_reads(b: &Block, targets: &BTreeSet<usize>) -> Result<()> {
     fn reads(b: &Block, t: &Table, direct: bool) -> bool {
         let of = |s: &Source| match &s.what {
             What::Table(x) => direct && x.def.id == t.def.id,
-            What::Derived(_) | What::Rows(_) => false,
+            _ => false,
         };
         b.sources.iter().any(of) || b.subqueries.iter().any(|q| reads(&q.block, t, true))
     }
@@ -558,7 +558,7 @@ impl Planner<'_> {
             }
         }
         let kept: Vec<&Expr> = every.iter().chain(values.iter().copied()).collect();
-        let mut needs = Needs::of(b);
+        let mut needs = Needs::of(self.build, b);
         let on = b.sources.iter().flat_map(|s| &s.on);
         for e in conditions.iter().chain(on).chain(kept.iter().copied()) {
             needs.add(e, None);
@@ -579,7 +579,14 @@ impl Planner<'_> {
             (stage, _) = self.sorted(stage, b, &kept, vec![], limit.clone())?;
         }
         if let Some((skip, count)) = limit {
-            stage = stage.wrap(|below| Box::new(steps::Limit { below, skip, count }));
+            stage = stage.wrap(|below| {
+                Box::new(steps::Limit {
+                    below,
+                    skip,
+                    count,
+                    all: false,
+                })
+            });
         }
         Ok(stage)
     }
@@ -847,7 +854,7 @@ fn changed(
     let mut stamps = vec![];
     for (c, column) in columns.iter().enumerate() {
         if column.update_now && !given(c) {
-            let now = crate::functions::now(b, column.scale);
+            let now = crate::functions::at_start(b, column.scale);
             let from = layout.emit(&now, &mut ops)?;
             let r = layout.register();
             ops.push(Op::Move { from, to: r });

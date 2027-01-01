@@ -5,7 +5,7 @@
 
 use crate::describe::{CHARSET, ENGINE, text_of};
 use crate::error::{error, unsupported};
-use crate::front::{Front, Shared, lock};
+use crate::front::{Front, Settings, Shared, lock};
 use crate::listing;
 use crate::modes::{self, Modes, wrong_value};
 use crate::query::Source;
@@ -139,7 +139,7 @@ const FIXED: [(&str, &str); 4] = [
     ("lc_messages", "en_US"),
 ];
 
-const TEXTS: [(&str, &str); 21] = [
+const TEXTS: [(&str, &str); 22] = [
     ("character_set_server", CHARSET),
     ("collation_server", DEFAULT_COLLATION),
     ("sql_mode", modes::DEFAULT),
@@ -147,6 +147,7 @@ const TEXTS: [(&str, &str); 21] = [
     ("transaction_isolation", "REPEATABLE-READ"),
     ("tx_isolation", "REPEATABLE-READ"),
     ("completion_type", "NO_CHAIN"),
+    ("block_encryption_mode", "aes-128-ecb"),
     ("collation_connection", DEFAULT_COLLATION),
     ("collation_database", DEFAULT_COLLATION),
     ("default_collation_for_utf8mb4", DEFAULT_COLLATION),
@@ -221,6 +222,9 @@ fn table() -> Table {
     for (name, v) in TEXTS {
         t.add(Both, Form::Text, name, text(v));
     }
+    if let Some(v) = t.0.get_mut("block_encryption_mode") {
+        v.one = &crate::functions::BLOCK_MODES;
+    }
     t.add(Both, Form::Text, LOCK_MODE, text("PESSIMISTIC")).one = &LOCK_MODES;
     t.flags(
         Both,
@@ -272,10 +276,9 @@ fn table() -> Table {
 pub const LOCK_MODE: &str = "fundb_lock_mode";
 
 /// Variables that would change results but have no effect yet, so they stay as they are.
-const NOT_YET: [&str; 7] = [
+const NOT_YET: [&str; 6] = [
     "div_precision_increment",
     "sql_auto_is_null",
-    "default_week_format",
     "insert_id",
     "rand_seed1",
     "rand_seed2",
@@ -352,12 +355,16 @@ pub struct Vars {
     pub modes: Arc<Modes>,
     /// The time zone of the session.
     pub zone: TimeZone,
+    /// What functions read of the variables.
+    functions: Arc<Settings>,
     /// What SET timestamp has given, in microseconds.
     clock: Option<i64>,
     pub lock_mode: LockMode,
     pub select_limit: u64,
     /// Of warnings that are kept.
     pub most_warnings: usize,
+    /// How often a part of a recursive query may run.
+    pub most_rounds: u64,
     pub shared: Arc<Mutex<Shared>>,
     /// What SHOW WARNINGS shows.
     pub warnings: Vec<Raised>,
@@ -486,10 +493,12 @@ impl Vars {
             text: Collation::IgnoreCase,
             modes: MODES.clone(),
             zone: TimeZone::UTC,
+            functions: Arc::default(),
             clock: None,
             lock_mode: LockMode::Pessimistic,
             select_limit: MAX,
             most_warnings: 1024,
+            most_rounds: 1000,
             shared: Arc::default(),
             warnings: vec![],
             warned: 0,
@@ -528,6 +537,7 @@ impl Vars {
     pub fn front(&self, now: i64, changing: bool) -> Front {
         let mut front = Front::new(now, self.modes.clone(), changing, self.shared.clone());
         front.zone = self.zone.clone();
+        front.settings = self.functions.clone();
         front
     }
 
@@ -649,6 +659,7 @@ impl Vars {
         let v = value.get();
         let words = text_of(&v);
         let upper = words.to_ascii_uppercase();
+        Arc::make_mut(&mut self.functions).change(name, &v);
         match name {
             "sql_mode" => {
                 let named = match v.is_integer() {
@@ -687,6 +698,7 @@ impl Vars {
             "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             LOCK_MODE => self.lock_mode = lock_mode_of(&upper),
             "sql_select_limit" => self.select_limit = v.n,
+            "cte_max_recursion_depth" => self.most_rounds = v.n,
             "max_error_count" => self.most_warnings = v.n as usize,
             "collation_connection" => return self.set_collation(&words),
             "collation_database" | "default_collation_for_utf8mb4" => {

@@ -3,14 +3,14 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
-use crate::query::{Block, Output, Part};
-use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, With, derived};
+use crate::query::{Block, Output, Part, Source};
+use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::value::trim;
-use fundb_engine::Result;
+use fundb_engine::{Raised, Result};
 use fundb_parser::{
     self as parser, ByItem, CiStr, Expr as Ast, Limit, NodeMut, ResultSet, SelectField,
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
-    WithClause, deep,
+    deep,
 };
 use fundb_store::{Kind, RowLock};
 use std::sync::Arc;
@@ -28,6 +28,7 @@ impl Binder<'_> {
 
     /// The query that a statement is, or nothing if it is something else.
     pub fn statement(&mut self, s: &Stmt) -> Result<Option<Block>> {
+        self.may_count = true;
         let parts = deep(|| match s {
             Stmt::Select(s) => self.select(s).map(one),
             Stmt::SetOpr(s) => self.union(s),
@@ -35,8 +36,23 @@ impl Binder<'_> {
         })?;
         match parts.is_empty() {
             true => Ok(None),
-            false => self.whole(parts).map(Some),
+            false => {
+                let mut block = self.whole(parts)?;
+                block.counted = self.counted;
+                Ok(Some(block))
+            }
         }
+    }
+
+    /// Warns about something that MySQL is going to remove.
+    pub fn deprecated(&mut self, what: &str, instead: &str) {
+        let text = format!(
+            "{what} is deprecated and will be removed in a future release. Consider using {instead} instead."
+        );
+        self.notes.push(Raised {
+            code: 1287,
+            text: text.into(),
+        });
     }
 
     /// Makes one query of a UNION, so that it can be sorted, for example.
@@ -61,37 +77,9 @@ impl Binder<'_> {
         for (c, n) in source.columns.iter_mut().zip(&names) {
             c.name = n.clone();
         }
-        let mut s = Scope::default();
-        s.block.outer = outer;
-        s.block.deep = deep;
-        let columns = source.columns.len() as u32;
-        s.block.sources.push(source);
-        for c in 0..columns {
-            let e = s.take(0, c);
-            s.block.out.push(Output {
-                name: names[c as usize].clone(),
-                e,
-                loose: vec![],
-                aggregates: false,
-                text: String::new(),
-            });
-        }
-        Ok(s.block)
-    }
-
-    fn with(&mut self, w: &WithClause) -> Result<usize> {
-        let before = self.with.len();
-        if w.is_recursive && w.ct_es.iter().any(|c| c.is_recursive) {
-            return Err(unsupported("WITH RECURSIVE"));
-        }
-        for c in &w.ct_es {
-            self.with.push(With {
-                name: c.name.l().as_str().into(),
-                query: Arc::new(c.clone()),
-                sees: self.with.len(),
-            });
-        }
-        Ok(before)
+        let mut block = Block::of(source);
+        (block.outer, block.deep) = (outer, deep);
+        Ok(block)
     }
 
     fn union(&mut self, x: &SetOprStmt) -> Result<Vec<Part>> {
@@ -106,19 +94,30 @@ impl Binder<'_> {
             return Ok(parts);
         }
         let block = self.whole(parts)?;
+        self.sorted(
+            block,
+            x.order_by.as_ref().map_or(&[], |o| &o.items),
+            x.limit.as_deref(),
+        )
+        .map(one)
+    }
+
+    /// Sorts and limits a query that has neither yet.
+    pub fn sorted(
+        &mut self,
+        block: Block,
+        order: &[ByItem],
+        limit: Option<&Limit>,
+    ) -> Result<Block> {
         self.scopes.push(Scope {
             block,
             clause: ORDER,
             global: true,
             ..Scope::default()
         });
-        let done = self.order_and_limit(
-            x.order_by.as_ref().map_or(&[], |o| &o.items),
-            x.limit.as_deref(),
-        );
+        let done = self.order_and_limit(order, limit);
         let s = self.scopes.pop().unwrap_or_default();
-        done?;
-        Ok(one(s.block))
+        done.map(|()| s.block)
     }
 
     fn union_parts(&mut self, x: &SetOprStmt) -> Result<Vec<Part>> {
@@ -127,53 +126,64 @@ impl Binder<'_> {
             return Err(unsupported("this form of UNION"));
         }
         let mut parts: Vec<Part> = vec![];
-        for (i, s) in list.selects.iter().enumerate() {
-            let (block, how) = match s {
-                SetOprNode::Select(s) => (self.select(s)?, s.after_set_operator),
-                SetOprNode::SetOpr(s) => {
-                    let inner = self.union(s)?;
-                    (self.whole(inner)?, None)
-                }
-                SetOprNode::SetOprSelectList(l) => {
-                    let mut inner = (**l).clone();
-                    inner.after_set_operator = None;
-                    let inner = SetOprStmt {
-                        is_in_braces: true,
-                        select_list: parser::P::new(inner),
-                        order_by: None,
-                        limit: None,
-                        with: None,
-                        text: x.text.clone(),
-                    };
-                    let parts = self.union(&inner)?;
-                    (self.whole(parts)?, l.after_set_operator)
-                }
-                _ => return Err(unsupported("this form of UNION")),
-            };
-            let distinct = match how {
-                _ if i == 0 => false,
-                Some(SetOprType::UnionAll) => false,
-                Some(SetOprType::Union) | None => true,
-                _ => return Err(unsupported("EXCEPT and INTERSECT")),
-            };
-            if let Some(first) = parts.first()
-                && first.block.out.len() != block.out.len()
-            {
-                return Err(error(
-                    1222,
-                    "The used SELECT statements have a different number of columns",
-                ));
-            }
-            parts.push(Part { block, distinct });
+        for s in &list.selects {
+            let p = self.union_part(s, parts.first())?;
+            parts.push(p);
         }
-        // All parts have to return the same types.
+        self.even_types(&mut parts);
+        Ok(parts)
+    }
+
+    /// A part of a UNION. `first` is the first part, if there is one before this.
+    pub fn union_part(&mut self, s: &SetOprNode, first: Option<&Part>) -> Result<Part> {
+        let (block, how) = match s {
+            SetOprNode::Select(s) => (self.select(s)?, s.after_set_operator),
+            SetOprNode::SetOpr(s) => {
+                let inner = self.union(s)?;
+                (self.whole(inner)?, None)
+            }
+            SetOprNode::SetOprSelectList(l) => {
+                let mut inner = (**l).clone();
+                inner.after_set_operator = None;
+                let inner = SetOprStmt {
+                    is_in_braces: true,
+                    select_list: parser::P::new(inner),
+                    order_by: None,
+                    limit: None,
+                    with: None,
+                    text: Default::default(),
+                };
+                let parts = self.union(&inner)?;
+                (self.whole(parts)?, l.after_set_operator)
+            }
+            _ => return Err(unsupported("this form of UNION")),
+        };
+        let Some(first) = first else {
+            return Ok(block.into());
+        };
+        let distinct = match how {
+            Some(SetOprType::UnionAll) => false,
+            Some(SetOprType::Union) | None => true,
+            _ => return Err(unsupported("EXCEPT and INTERSECT")),
+        };
+        if first.block.out.len() != block.out.len() {
+            return Err(error(
+                1222,
+                "The used SELECT statements have a different number of columns",
+            ));
+        }
+        Ok(Part { block, distinct })
+    }
+
+    /// Has all parts of a UNION return the same types.
+    pub fn even_types(&self, parts: &mut [Part]) {
         for c in 0..parts[0].block.out.len() {
             let mut t = parts[0].block.out[c].e.t;
             for p in &parts[1..] {
                 t = t.merge(p.block.out[c].e.t);
             }
             t.truth = false;
-            for p in &mut parts {
+            for p in &mut *parts {
                 let mut e = std::mem::replace(&mut p.block.out[c].e, Expr::null());
                 if e.t.is_year() {
                     e.t.width = None; // as text it has no zeros here
@@ -186,10 +196,10 @@ impl Binder<'_> {
                 p.block.out[c].e = e;
             }
         }
-        Ok(parts)
     }
 
     fn select(&mut self, x: &SelectStmt) -> Result<Block> {
+        let may_count = std::mem::take(&mut self.may_count);
         let before = match &x.with {
             Some(w) => self.with(w)?,
             None => self.with.len(),
@@ -202,7 +212,7 @@ impl Binder<'_> {
         let done = if x.kind == SelectStmtKind::Values {
             self.values(x)
         } else {
-            self.select_parts(x)
+            self.select_parts(x, may_count)
         };
         let s = self.scopes.pop().unwrap_or_default();
         self.with.truncate(before);
@@ -215,6 +225,12 @@ impl Binder<'_> {
         let mut rows: Vec<Part> = vec![];
         for (i, r) in x.lists.iter().enumerate() {
             let mut block = Block::default();
+            if r.values.is_empty() {
+                return Err(error(
+                    3942,
+                    "Each row of a VALUES clause must have at least one column, unless when used as source in an INSERT statement.",
+                ));
+            }
             for (c, e) in r.values.iter().enumerate() {
                 let e = self.expr(e)?;
                 block.out.push(Output {
@@ -222,6 +238,7 @@ impl Binder<'_> {
                     name: format!("column_{c}").into(),
                     loose: vec![],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 });
             }
@@ -233,13 +250,10 @@ impl Binder<'_> {
                     format!("Column count doesn't match value count at row {}", i + 1),
                 ));
             }
-            rows.push(Part {
-                block,
-                distinct: false,
-            });
+            rows.push(block.into());
         }
         if rows.len() > 1 {
-            return Err(unsupported("VALUES with several rows at this place"));
+            self.even_types(&mut rows);
         }
         self.scope().block = self.whole(rows)?;
         self.order_and_limit(
@@ -248,13 +262,12 @@ impl Binder<'_> {
         )
     }
 
-    fn select_parts(&mut self, x: &SelectStmt) -> Result<()> {
+    fn select_parts(&mut self, x: &SelectStmt, may_count: bool) -> Result<()> {
         if x.select_into_opt.is_some() {
             return Err(unsupported("SELECT ... INTO"));
         }
-        if !x.window_specs.is_empty() {
-            return Err(unsupported("window functions"));
-        }
+        crate::window::check(&x.window_specs)?;
+        self.scope().named.specs = x.window_specs[..].into();
         let first = self.scopes.len() == 1;
         if let Some(l) = &x.lock_info {
             use SelectLockType as L;
@@ -275,7 +288,14 @@ impl Binder<'_> {
         }
         let options = x.select_stmt_opts.as_deref();
         if options.is_some_and(|o| o.calc_found_rows) {
-            return Err(unsupported("SQL_CALC_FOUND_ROWS"));
+            if !may_count {
+                return Err(error(
+                    1234,
+                    "Incorrect usage/placement of 'SQL_CALC_FOUND_ROWS'",
+                ));
+            }
+            self.deprecated("SQL_CALC_FOUND_ROWS", "two separate queries");
+            self.counted = true;
         }
         self.scope().block.straight = options.is_some_and(|o| o.straight_join);
         self.scope().block.distinct = x.distinct;
@@ -417,6 +437,7 @@ impl Binder<'_> {
                         nested: false,
                     }],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 };
                 scope.block.out.push(out);
@@ -424,7 +445,8 @@ impl Binder<'_> {
             return Ok(());
         };
         self.scope().loose.clear();
-        let before = self.scope().block.aggregates.len();
+        let b = &self.scope().block;
+        let (before, windowed) = (b.aggregates.len(), b.windowed.len());
         let bound = self.expr(e)?;
         let text = if texts {
             self.canonical(e)
@@ -446,6 +468,7 @@ impl Binder<'_> {
             name: own.unwrap_or_else(|| field_name(f).into()),
             loose: std::mem::take(&mut s.loose),
             aggregates: s.block.aggregates.len() > before,
+            windowed: s.block.windowed.len() > windowed,
             text,
         };
         s.block.out.push(out);
@@ -519,11 +542,28 @@ impl Binder<'_> {
     }
 }
 
+impl Block {
+    /// A query for all columns of a source.
+    pub fn of(source: Source) -> Block {
+        let mut s = Scope::default();
+        s.block.sources.push(source);
+        for c in 0..s.block.sources[0].columns.len() as u32 {
+            let e = s.take(0, c);
+            s.block.out.push(Output {
+                name: s.block.sources[0].columns[c as usize].name.clone(),
+                e,
+                loose: vec![],
+                aggregates: false,
+                windowed: false,
+                text: String::new(),
+            });
+        }
+        s.block
+    }
+}
+
 fn one(block: Block) -> Vec<Part> {
-    vec![Part {
-        block,
-        distinct: false,
-    }]
+    vec![block.into()]
 }
 
 /// What MySQL calls a field.
