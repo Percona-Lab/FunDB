@@ -252,7 +252,10 @@ impl Build {
         block.order.clear();
         let on = split(&mut block, &outer)?;
         let tests = match kind {
-            SubqueryKind::Any(test) => vec![test],
+            SubqueryKind::Any(test) => match test.node {
+                Node::And(l) => l,
+                _ => vec![test],
+            },
             SubqueryKind::Member { of, values } => of
                 .into_iter()
                 .zip(values)
