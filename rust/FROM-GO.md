@@ -42,7 +42,8 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 | All index entries of a row | 202–1,371 ns | 32–288 ns |
 | `LIKE '%77-1%'` on 119 characters | 2,044 ns | 67 ns |
 | Parse a decimal | 321 ns | 32 ns |
-| Network part, CPU per command, 256 connections | 20–23 µs | 14 µs |
+| Network part, CPU per command, 256 connections | 19–20 µs | 13 µs |
+| The same with 16 connections | 26 µs | 21–22 µs |
 
 **Transactions.** One process that runs them, without SQL and network between, with 16 sessions. CPU includes FoundationDB's client library and the kernel, which are the same for
 both:
@@ -113,7 +114,8 @@ The old program is the best test of the new one. Each part had to give the same 
 
 * **Parser:** 14,616 statements of FunDB's tests without a difference. Of 106,756 statements of MySQL's tests, 27 differ, and in 24 of these the Go parser stops with a panic.
 * **Collations, values, rows:** more than 10 million comparisons, with every character of Unicode.
-* **Protocol:** the same bytes as the Go library for common commands, and nonsense from 90,000 connections without a panic.
+* **Protocol:** first compared with the Go library, then with recorded answers of MySQL 9.7 and MariaDB 12.3, which the tests replay. The recordings found three mistakes that reading the documentation and the Go code had
+  not. Drivers for Java, Node, PHP, Python, C and Go work. Nonsense from 90,000 connections causes no panic.
 * **The whole server** will run the tests of the Go version unchanged, over the network. That took some work first: many of these tests started the server inside their own process
   or looked at its data. Tests that only use the network would have been better from the beginning.
 
@@ -127,6 +129,8 @@ Writing code again means reading each line of it. This alone found mistakes that
 * `2026-02-30 23:59:59.9999995` was accepted as a date.
 * After the last number of a `BIGINT UNSIGNED AUTO_INCREMENT`, new rows got the numbers 0, 1, 2 … instead of an error.
 * Large `TIME` parameters overflowed, and JSON parameters were refused.
+* The first `SELECT` after `START TRANSACTION` may miss what another session has just committed, if the server is very busy. The port had copied this rule, and a test found it there; in Go it
+  was found by reading and not seen in a test.
 
 ## Observations
 
@@ -147,7 +151,7 @@ Agents work on several parts at once. This is the time from the order to the rep
 |---|---|---|
 | Parser | 81,600, most of them generated | 2 h 7 min |
 | Values, rows, keys, collations | 8,400 | 1 h 30 min |
-| Network protocol | 4,900 | 51 min |
+| Network protocol, and its comparison with real servers and drivers | 4,600 | 51 min + 53 min |
 | Transactions, locks, definitions | 6,200 | 1 h 24 min |
 
 ## To be added
