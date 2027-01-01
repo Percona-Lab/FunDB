@@ -44,6 +44,8 @@ pub(crate) struct Piece {
     pub again: bool,
     /// The last step has failed at first.
     failed: bool,
+    /// How long a step took before they became smaller because of that.
+    before: Option<Duration>,
 }
 
 /// A place in a table: a part and a key.
@@ -88,6 +90,7 @@ impl Pieces {
                 limit: ROWS / 8,
                 again: false,
                 failed: false,
+                before: None,
             }),
         };
         Pieces {
@@ -144,7 +147,16 @@ impl Pieces {
         };
         piece.ranges = after(std::mem::take(&mut piece.ranges), &at);
         if time > LONG {
-            piece.limit = (piece.limit / 2).max(1);
+            match piece.before.take() {
+                // Where everything takes long, few rows take as long as many.
+                Some(before) if time > before.mul_f64(0.75) => {
+                    piece.limit = (4 * piece.limit).min(ROWS);
+                }
+                _ => {
+                    piece.limit = (piece.limit / 2).max(1);
+                    piece.before = Some(time);
+                }
+            }
         } else if first && time < LONG / 3 {
             piece.limit = (2 * piece.limit).min(ROWS);
         }
@@ -278,3 +290,38 @@ macro_rules! persist_change {
 }
 
 pub(crate) use {persist, persist_change};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows of the last of many steps, if one takes so many milliseconds.
+    fn rows(time: impl Fn(usize) -> f64) -> usize {
+        let all = crate::keys::KeyRange {
+            begin: vec![],
+            end: vec![9],
+        };
+        let pieces = Pieces::new(vec![vec![(0, all)]]);
+        for _ in 0..100 {
+            let (piece, _) = pieces.take().unwrap();
+            let rows = piece.limit;
+            let step = Progress {
+                rows,
+                bytes: 0,
+                weight: 0,
+                next: Some((0, vec![1])),
+            };
+            pieces.done(piece, step, Duration::from_secs_f64(time(rows) / 1e3));
+        }
+        pieces.take().unwrap().0.limit
+    }
+
+    #[test]
+    fn steps_are_as_large_as_time_allows() {
+        assert_eq!(rows(|_| 5.0), ROWS);
+        assert!((100..2000).contains(&rows(|n| n as f64 / 10.0)));
+        // Everything takes long.
+        assert!(rows(|n| 500.0 + n as f64 / 10.0) >= 2048);
+        assert_eq!(rows(|_| 500.0), ROWS);
+    }
+}

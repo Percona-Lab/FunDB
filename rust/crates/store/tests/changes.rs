@@ -522,7 +522,8 @@ async fn random_changes(partitions: &str, seed: u64) {
     let mut ends: BTreeMap<&str, usize> = BTreeMap::new();
     let begin = Instant::now();
     while begin.elapsed() < Duration::from_secs(seconds) {
-        let how = change(&db, &mut r, &world).await;
+        let how = tokio::time::timeout(Duration::from_secs(180), change(&db, &mut r, &world));
+        let how = how.await.expect("a change does not end");
         world.note(format!("# {how}"));
         *ends.entry(how).or_default() += 1;
         compare(&db, &world).await;
