@@ -51,6 +51,9 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Fixed
 
+* A parameter that a client sends as `DATE` stays a date: `CAST(? AS CHAR)` gave `2025-09-19 00:00:00.000000` instead of `2025-09-19`.
+* An `INSERT` can leave out an `ENUM` column that is `NOT NULL` and has no default: it gets the first member, as in MySQL. It used to fail with error 1364.
+* `SHOW CREATE TABLE` lists foreign keys by name, as MySQL does.
 * If the global `sql_mode` has `NO_BACKSLASH_ESCAPES`, clients are told when they connect, so that they quote texts in the right way.
 * `LIMIT ?` in prepared statements works with clients that send numbers as the server asks for them, such as new versions of node-mysql2.
 * Clients can turn several statements per query on and off while connected (`COM_SET_OPTION`), as Rails does to load fixtures and Diesel for migrations.

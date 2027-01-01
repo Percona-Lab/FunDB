@@ -204,8 +204,14 @@ func wire(t *testing.T, f func(address string, connect func() *client.Conn) []st
 		if err != nil {
 			t.Fatal(err)
 		}
-		if my := on(c.Addr, c.User, c.Passwd); !slices.Equal(got, my) {
-			t.Errorf("FunDB %q\nMySQL %q", got, my)
+		my := on(c.Addr, c.User, c.Passwd)
+		if len(got) != len(my) {
+			t.Fatalf("FunDB %q\nMySQL %q", got, my)
+		}
+		for i := range got {
+			if got[i] != my[i] {
+				t.Errorf("FunDB %s\nMySQL %s", got[i], my[i])
+			}
 		}
 	}
 	return got
@@ -366,4 +372,103 @@ func TestIndexOnEmpty(t *testing.T) {
 		}
 	}
 	t.Logf("the unique index was added in %d of 20 rounds", complete)
+}
+
+// TestEnumDefault checks what a column ENUM NOT NULL without a default gets, and the order of
+// foreign keys, beside MySQL if there is one.
+func TestEnumDefault(t *testing.T) {
+	db := open(t, true)
+	play := func(c *sql.DB) (log []string) {
+		for _, q := range []string{
+			"CREATE TABLE a (id INT PRIMARY KEY, b INT, UNIQUE (b))",
+			"CREATE TABLE z (id INT PRIMARY KEY, x INT, y INT, w INT, CONSTRAINT zz FOREIGN KEY (x) REFERENCES a (id), CONSTRAINT aa FOREIGN KEY (y) REFERENCES a (b), FOREIGN KEY (w) REFERENCES a (id))",
+			"SHOW CREATE TABLE z",
+			"CREATE TABLE e (id INT PRIMARY KEY, e ENUM('q','r') NOT NULL, s SET('m','n') NOT NULL DEFAULT 'n', f ENUM('u','v'))",
+			"INSERT INTO e (id) VALUES (1)", "SHOW WARNINGS", "INSERT INTO e (id, e) VALUES (2, DEFAULT), (3, 'r')", "INSERT INTO e VALUES (4, NULL, 'm', NULL)", "INSERT INTO e (id) SELECT 5",
+			"UPDATE e SET e=DEFAULT WHERE id=3", "SELECT DEFAULT(e) FROM e", "REPLACE INTO e (id) VALUES (1)", "INSERT INTO e (id, e) VALUES (1, 'r') ON DUPLICATE KEY UPDATE e=DEFAULT, f='v'",
+			"CREATE VIEW v AS SELECT id FROM e", "INSERT INTO v VALUES (7)",
+			"CREATE TRIGGER tr BEFORE INSERT ON e FOR EACH ROW SET NEW.f=IF(NEW.e='q','u','v')", "INSERT INTO e (id) VALUES (8)", "INSERT INTO e (id, e) VALUES (9, NULL)",
+			"CREATE TABLE s (id INT, s SET('m') NOT NULL)", "INSERT INTO s (id) VALUES (1)", "SELECT * FROM e ORDER BY id",
+		} {
+			if !strings.HasPrefix(q, "S") {
+				if _, err := c.Exec(q); err != nil {
+					q += ": " + err.Error()
+				}
+				log = append(log, q)
+				continue
+			}
+			r, err := c.Query(q)
+			if err != nil {
+				log = append(log, q+": "+err.Error())
+				continue
+			}
+			r.Close()
+			log = append(log, append([]string{q}, rows(t, c, q)...)...)
+		}
+		return log
+	}
+	got := play(db)
+	all := strings.ReplaceAll(strings.Join(got, "\n"), "FoundationDB", "InnoDB")
+	if !strings.Contains(all, "1 q n v") && !strings.Contains(all, "[1 q n v]") {
+		t.Log(all)
+	}
+	if os.Getenv("MYSQL_DSN") != "" {
+		if my := strings.Join(play(mysqlForTest(t, scratch("fundb_enum"))), "\n"); my != all {
+			t.Errorf("FunDB:\n%s\nMySQL:\n%s", all, my)
+		}
+	}
+	want(t, db, []string{"6"}, "SELECT count(*) FROM e WHERE e='q'")
+}
+
+// TestTemporalParameters sends dates and times in binary and looks at what they become.
+func TestTemporalParameters(t *testing.T) {
+	db := open(t, true)
+	date := []byte{0xe9, 0x07, 9, 19} // 2025-09-19
+	second := append(slices.Clone(date), 10, 1, 42)
+	micro := append(slices.Clone(second), 0x20, 0xa1, 7, 0) // .5
+	day := []byte{0, 0, 0, 0, 0, 10, 1, 42}
+	values := []struct {
+		name string
+		mysql.TypedBytes
+	}{
+		{"DATE", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATE, Bytes: date}},
+		{"DATE with a time", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATE, Bytes: second}},
+		{"no DATE", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATE}},
+		{"DATETIME without a time", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATETIME, Bytes: date}},
+		{"DATETIME", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATETIME, Bytes: second}},
+		{"DATETIME(6)", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATETIME, Bytes: micro}},
+		{"TIMESTAMP", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_TIMESTAMP, Bytes: second}},
+		{"TIME", mysql.TypedBytes{Type: mysql.MYSQL_TYPE_TIME, Bytes: day}},
+	}
+	got := wire(t, func(_ string, connect func() *client.Conn) (log []string) {
+		p := connect()
+		for _, q := range []string{"SELECT CAST(? AS CHAR)", "SELECT CONCAT(?, '')", "SELECT CONCAT(? = '2025-09-19', '')", "SELECT CONCAT(CAST('2025-09-19' AS DATE) = ?, '')",
+			"SELECT CONCAT(CAST(? AS DATE), '')", "SELECT CONCAT(CAST(? AS DATETIME), '')", "SELECT CONCAT(DATE_ADD(?, INTERVAL 1 DAY), '')", "SELECT CONCAT(COALESCE(?, 1), '')"} {
+			st, err := p.Prepare(q)
+			if err != nil {
+				t.Fatal(q, ": ", err)
+			}
+			for _, v := range values {
+				// MySQL 9.7.4 writes 31 digits after the seconds here, in the wrong places, and has NULL for no date.
+				if strings.Contains(q, "AS CHAR") && v.Type != mysql.MYSQL_TYPE_DATE || strings.Contains(q, "? AS DATE)") && v.name == "no DATE" {
+					continue
+				}
+				line := q + " " + v.name + ": "
+				if r, err := st.Execute(v.TypedBytes); err != nil {
+					line += err.Error()
+				} else if s, err := r.GetString(0, 0); err != nil {
+					t.Fatal(err)
+				} else {
+					line += s
+				}
+				log = append(log, line)
+			}
+			st.Close()
+		}
+		return log
+	})
+	if got[0] != "SELECT CAST(? AS CHAR) DATE: 2025-09-19" {
+		t.Error(got[0])
+	}
+	want(t, db, []string{"1"}, "SELECT 1")
 }

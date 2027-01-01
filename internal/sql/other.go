@@ -398,7 +398,9 @@ func (s *Session) createTableText(t *store.Table) string {
 		}
 		lines = append(lines, l)
 	}
-	for _, k := range t.ForeignKeys {
+	keys := slices.Clone(t.ForeignKeys)
+	slices.SortFunc(keys, func(a, b *store.ForeignKey) int { return strings.Compare(a.Name, b.Name) })
+	for _, k := range keys {
 		lines = append(lines, "  "+s.keyText(k, t.Columns, t.Schema))
 	}
 	if t.Versioning != nil && !t.Versioning.Implicit {
