@@ -103,7 +103,8 @@ SELECT * FROM orders WHERE city = 'Berlin';
   work in the MySQL modes too; `JSON_TABLE`, `LATERAL`, roles as MySQL has them, functional indexes and invisible primary keys work in `mariadb`.
 * [Compressed columns](operations.md#compressed-columns) and dictionaries as in Percona Server, with its error codes, and the `COMPRESSED` of MariaDB, both with LZ4 and zstd on top. FunDB asks for the privilege `CREATE` or `DROP` to create or drop a dictionary, and shows dictionaries
   to everybody, as Percona Server does.
-* `MD5()` and `SHA1()`, which MySQL 9.7 has moved to a component, are built in.
+* `MD5()`, `SHA1()` and `SHA()` are built in. MySQL 9.7 has them only after `INSTALL COMPONENT 'file://component_classic_hashing'`; without it they are unknown functions there, so a
+  program that uses them on FunDB in `mysql9.7` needs the component to run on MySQL 9.7.
 * MariaDB's collations `utf8mb4_uca1400_ai_ci`, `_as_ci` and `_as_cs`, also with `nopad`, so that dumps of MariaDB load in every mode.
 * The collation `utf8mb4_uca1400_ai_ci` orders characters by the Unicode version of `utf8mb4_0900_ai_ci`. Characters added to Unicode
   since then can sort otherwise than in MariaDB.
@@ -162,13 +163,13 @@ come from MySQL 9.7.4, MySQL 8.0.46 and MariaDB 13.1.2, and with the
 [test suites of the three servers](../test/mtr/README.md), statement by statement. What the tests leave out, such as other character sets, is
 listed there.
 
-On 2026-12-31, with 30 seconds per test:
+On 2027-01-01, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 941 | 426 | 92.0% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 854 | 392 | 92.3% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 1,057 | 417 | 85.9% | 95.8% |
+| MySQL 9.7.4 in `mysql9.7` | 945 | 439 | 92.3% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 859 | 400 | 92.5% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 1,057 | 424 | 86.2% | 95.9% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
@@ -220,13 +221,14 @@ define( 'DB_COLLATE', '' );
 
 The installer, the admin pages, posts with revisions, media uploads, comments,
 search and feeds work. WordPress' own PHPUnit tests, about 30,000, ran against
-FunDB and MySQL 8.4 for comparison. The groups `ajax`, `ms-files`, `ms-required`
-and `external-http` were left out, and so were tests that end PHP. All but 34
+FunDB and MySQL for comparison. The groups `ajax`, `ms-files`, `ms-required`
+and `external-http` were left out, and so were tests that end PHP. All but 37
 had the same outcome on both; several hundred fail on both in this test setup.
 
-The 34 fail only on FunDB. They test character sets and collations that FunDB
-does not have (33) and spatial columns (1). (The whole run was on 2026-12-28. The groups for
-the database, queries, terms, comments, users and options ran again on 2026-12-29.) Plugins may use SQL
+Of the 37, 32 test character sets and collations that FunDB does not have. Three expect a certain order of posts that were
+created in the same second, which their queries do not ask for. Two choose posts at random and fail now and then on either server.
+(The groups for the database, queries, terms, comments, users, options, posts, media and the REST API ran on 2027-01-01 beside MySQL 9.7,
+the others on 2026-12-28 beside MySQL 8.4.) Plugins may use SQL
 that FunDB lacks; it then returns an error that names what is missing.
 
 On a small machine with about 50 posts, pages took 1.3 to 2.5 times as long as with

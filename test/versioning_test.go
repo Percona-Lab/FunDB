@@ -31,13 +31,13 @@ func followMariaDB(t *testing.T, schema string) (d, fun *sql.DB) {
 		t.Fatal(err)
 	}
 	host, port, _ := net.SplitHostPort(source.Addr)
-	exec(t, d, "CREATE OR REPLACE USER repl IDENTIFIED BY 'repl-secret'")
-	t.Cleanup(func() { d.ExecContext(context.Background(), "DROP USER repl") })
-	exec(t, d, "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO repl")
+	exec(t, d, "CREATE OR REPLACE USER "+schema+" IDENTIFIED BY 'repl-secret'")
+	t.Cleanup(func() { d.ExecContext(context.Background(), "DROP USER "+schema) })
+	exec(t, d, "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO "+schema)
 	fun = newCluster(t, 1).conns[0]
 	exec(t, fun, "CREATE DATABASE "+schema)
 	exec(t, fun, "SET GLOBAL gtid_slave_pos = '"+value(t, d, "SELECT @@gtid_binlog_pos")+"'")
-	exec(t, fun, fmt.Sprintf("CHANGE MASTER TO MASTER_HOST='%s', MASTER_PORT=%s, MASTER_USER='repl', MASTER_PASSWORD='repl-secret', MASTER_CONNECT_RETRY=1, MASTER_USE_GTID=slave_pos", host, port))
+	exec(t, fun, fmt.Sprintf("CHANGE MASTER TO MASTER_HOST='%s', MASTER_PORT=%s, MASTER_USER='%s', MASTER_PASSWORD='repl-secret', MASTER_CONNECT_RETRY=1, MASTER_USE_GTID=slave_pos", host, port, schema))
 	exec(t, fun, "CHANGE REPLICATION FILTER REPLICATE_DO_DB=("+schema+")")
 	exec(t, fun, "START SLAVE")
 	exec(t, d, "USE "+schema)

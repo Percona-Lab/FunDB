@@ -100,13 +100,13 @@ In the last two, FunDB uses all 16 cores for a query and MySQL one: they compare
 and MariaDB 13.1.2 on FunDB, in the [mode](docs/compatibility.md) for each, and on the real server side by
 side. It compares every result, error and column name.
 
-On 2026-12-31, with 30 seconds per test:
+On 2027-01-01, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 941 | 426 | 92.0% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 854 | 392 | 92.3% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 1,057 | 417 | 85.9% | 95.8% |
+| MySQL 9.7.4 in `mysql9.7` | 945 | 439 | 92.3% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 859 | 400 | 92.5% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 1,057 | 424 | 86.2% | 95.9% |
 
 Tests of areas FunDB does not aim at are left out: other character sets,
 replication, administration and storage engines. [Its README](test/mtr/README.md) tells exactly what is skipped, how

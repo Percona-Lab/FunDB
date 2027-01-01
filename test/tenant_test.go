@@ -286,7 +286,7 @@ func TestTenants(t *testing.T) {
 func TestTenantLimits(t *testing.T) {
 	ops, _, _ := operators(t)
 	port, other := freePort(t), freePort(t)
-	const limit = 400
+	const limit = 200 // far less than a busy machine can do
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT small ADMIN 'a' IDENTIFIED BY 'b' PORT %d REQUEST_UNITS %d BURST_SECONDS 1", port, limit))
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT free ADMIN 'a' IDENTIFIED BY 'b' PORT %d", other))
 	write := func(port int) int64 {

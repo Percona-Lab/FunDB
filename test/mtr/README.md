@@ -27,13 +27,13 @@ repository.
 
 ## Results
 
-On 2026-12-31, with 30 seconds per test:
+On 2027-01-01, with 30 seconds per test:
 
 | Suite and mode | Tests that ran | Without any difference | Statements with the same outcome, average per test | Of all statements |
 |---|---:|---:|---:|---:|
-| MySQL 9.7.4 in `mysql9.7` | 941 | 426 | 92.0% | 99.3% |
-| MySQL 8.0.46 in `mysql8.0` | 854 | 392 | 92.3% | 99.3% |
-| MariaDB 13.1.2 in `mariadb` | 1,057 | 417 | 85.9% | 95.8% |
+| MySQL 9.7.4 in `mysql9.7` | 945 | 439 | 92.3% | 99.4% |
+| MySQL 8.0.46 in `mysql8.0` | 859 | 400 | 92.5% | 99.3% |
+| MariaDB 13.1.2 in `mariadb` | 1,057 | 424 | 86.2% | 95.9% |
 
 > The tests, measurements and this text were produced with an AI assistant and only
 > spot-checked by a person. They may contain mistakes.
