@@ -18,6 +18,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +48,9 @@ func main() {
 	seed := flag.Uint64("seed", 1, "of the random numbers")
 	count := flag.Int("count", 1000, "how many statements")
 	show := flag.Int("show", 40, "how many differences are shown")
+	each := flag.Int("each", 0, "how many differences of the same kind are shown; 0: all")
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
+	database := flag.String("database", "statements", "the database, which is made anew")
 	file := flag.String("file", "", "the statements, one in a line")
 	flag.Parse()
 	var all []server
@@ -66,6 +69,9 @@ func main() {
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
 		for _, q := range slices.Concat(setup, fill) {
+			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
+				q = strings.ReplaceAll(q, "statements", *database)
+			}
 			if a := s.run(q); a.code != 0 {
 				fmt.Printf("%s: %s\n  %d %s\n", s.name, q, a.code, a.text)
 				os.Exit(1)
@@ -83,7 +89,7 @@ func main() {
 	}
 	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
 	wrong := map[string]int{}
-	why := map[string]int{}
+	why, seen := map[string]int{}, map[string]int{}
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
 		q := k.make(g)
@@ -133,6 +139,12 @@ func main() {
 			}
 		}
 		wrong[k.name+": "+who]++
+		if first, _, _ := strings.Cut(strings.TrimPrefix(q, "SELECT id, "), "("); *each > 0 {
+			kind := first + " " + d[:strings.Index(d, " ")]
+			if seen[kind]++; seen[kind] > *each {
+				continue
+			}
+		}
 		if shown++; shown <= *show {
 			fmt.Printf("%s: %s\n  %s\n", who, q, d)
 		}
@@ -204,7 +216,7 @@ func (s server) run(q string) (a answer) {
 			fmt.Printf("%s: %s\n  %v\n", s.name, q, err)
 			os.Exit(1)
 		}
-		a.code, a.text = e.Number, e.Message
+		a.code, a.text = e.Number, expression(e.Message)
 		return a
 	}
 	if !strings.HasPrefix(q, "SELECT") && !strings.HasPrefix(q, "(SELECT") {
@@ -257,9 +269,23 @@ func (s server) run(q string) (a answer) {
 	for r.Next() {
 		var level, code, text string
 		check(r.Scan(&level, &code, &text))
-		a.warnings = append(a.warnings, level+" "+code+" "+text)
+		if !slices.Contains(advice, code) {
+			a.warnings = append(a.warnings, level+" "+code+" "+expression(text))
+		}
 	}
 	return a
+}
+
+// advice are warnings about what will not be there in future versions.
+var advice = []string{"1287", "4095", "4096"}
+
+var shownExpression = regexp.MustCompile(`out of range in '.*'|Out of range value for column '.*'|'.*' for function (inet_ntoa|.*_pico_time)`)
+
+// expression leaves out how an expression is shown in a message, which is not compared.
+func expression(text string) string {
+	return shownExpression.ReplaceAllStringFunc(text, func(s string) string {
+		return s[:strings.Index(s, "'")+1] + "...'"
+	})
 }
 
 // difference describes the first difference between what a server says and what is right.

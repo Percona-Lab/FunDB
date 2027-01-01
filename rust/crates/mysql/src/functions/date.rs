@@ -6,7 +6,7 @@ use super::{Entry, Returns, entry, special};
 use crate::expr::{Build, Expr};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::Type;
-use crate::value::{in_warning, trim};
+use crate::value::{date_digits, in_warning, trim};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
 use std::io::Write;
@@ -172,18 +172,22 @@ pub fn since_zero(days: i64) -> i64 {
 pub enum Called {
     Date,
     Datetime,
+    /// By whether it has a time.
+    Either,
 }
 
 fn complain(cx: &mut Cx, v: &Value, called: Called) -> Result<()> {
-    if called == Called::Date && v.is_text() {
-        return truncated(cx, "date", v);
+    match called {
+        Called::Either if v.s.contains(&b':') => return truncated(cx, "datetime", v),
+        Called::Date | Called::Either if v.is_text() => return truncated(cx, "date", v),
+        _ => {}
     }
     conversion(cx, format!("Incorrect datetime value: '{}'", in_warning(v)))
 }
 
 /// The date that a value is, which may be the zero date.
 pub fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
-    let (mut written, mut cut) = (vec![], false);
+    let written;
     let text = match v.kind {
         Kind::Null => return Ok(None),
         Kind::Date | Kind::Datetime => {
@@ -192,15 +196,8 @@ pub fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'s
         Kind::Time => return of_today(cx, v).map(Some),
         Kind::String | Kind::Bytes => v.s,
         _ => {
-            v.write_text(&mut written);
-            // What follows the point of a number without a time is nothing.
-            match written.iter().position(|&c| c == b'.') {
-                Some(p) if p <= 8 => {
-                    cut = written[p..].iter().any(|c| matches!(c, b'1'..=b'9'));
-                    &written[..p]
-                }
-                _ => &written,
-            }
+            written = date_digits(v);
+            &written
         }
     };
     let parsed = datetime::parse_loose_datetime(text, 6, false);
@@ -212,7 +209,7 @@ pub fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'s
                 return Ok(None);
             }
         }
-        Some((_, rest)) if cut || !trim(rest).is_empty() => {
+        Some((_, rest)) if !trim(rest).is_empty() => {
             let only_date = called == Called::Date || !text.contains(&b':');
             truncated(cx, if only_date { "date" } else { "datetime" }, v)?;
         }
@@ -225,7 +222,7 @@ pub fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'s
 pub fn real_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
     match as_time(cx, v, called)? {
         Some(t) if !datetime::is_real_date(&t) => {
-            if v.is_text() {
+            if !v.is_time() {
                 complain(cx, v, called)?;
             }
             Ok(None)
@@ -240,7 +237,7 @@ pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static
     let Some(t) = as_time(cx, v, Called::Date)? else {
         return Ok(None);
     };
-    let strict = v.is_text() && cx.front::<Front>()?.modes.no_zero_date;
+    let strict = !v.is_time() && cx.front::<Front>()?.modes.no_zero_date;
     if strict && whole && !datetime::is_real_date(&t) {
         complain(cx, v, Called::Date)?;
         return Ok(None);
@@ -250,6 +247,10 @@ pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static
 
 fn field<'a>(cx: &mut Cx, a: &[Value<'a>], i: usize) -> Result<Value<'a>> {
     let v = dated(cx, &a[0], false)?;
+    if i == 0 && v.is_some_and(|v| datetime::is_zero_date(&v)) && !a[0].is_text() && !a[0].is_time()
+    {
+        return Ok(Value::int(2000)); // YEAR(0)
+    }
     Ok(v.map_or(Value::NULL, |v| Value::int(datetime::fields(&v)[i])))
 }
 
@@ -271,13 +272,20 @@ fn week_or_year<'a>(
     a: &[Value<'a>],
     year: bool,
 ) -> Result<Value<'a>> {
+    if a[0].is_null() {
+        return Ok(Value::NULL);
+    }
     let mode = match a.get(1) {
         Some(m) if m.is_null() => return Ok(Value::int(0)),
-        Some(m) => integer(cx, m, arena)? as i64 & 7,
+        Some(m) => integer(cx, m, arena)? as i64,
         _ => 0,
     };
+    let mode = match mode {
+        ..0 => 4,
+        m => m & 7 | (year as i64) << 1,
+    };
     calendar(cx, a, |d| {
-        let (y, w) = week_of(d, mode | (year as i64) << 1);
+        let (y, w) = week_of(d, mode);
         if year { y * 100 + w } else { w }
     })
 }
@@ -303,7 +311,7 @@ fn number_as_clock(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
     let (n, part) = (us.abs() / SECOND, us.abs() % SECOND);
     let (h, m, s) = (n / 10_000, n / 100 % 100, n % 100);
     if n >= 10_000_000_000 {
-        let text = crate::value::date_digits(v);
+        let text = date_digits(v);
         let parsed = datetime::parse_loose_datetime(&text, 6, false);
         return match parsed {
             Some((v, _)) => Ok(Some(datetime::time_of_day(&v))),

@@ -1,12 +1,13 @@
 //! Functions of numbers.
 
+use super::encode::integer;
 use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
 use crate::expr::{Build, Expr, Turns};
 use crate::front::{Cx, Front, by_zero, undefined};
 use crate::types::{self, Type};
 use crate::value::{
-    self, bits, check_number, floor_decimal, round_decimal, to_decimal, to_number, whole,
+    self, check_number, floor_decimal, round_decimal, to_decimal, to_number, whole,
 };
 use fundb_engine::{Cmp, Kernel, Result};
 use fundb_store::catalog::ColumnType;
@@ -49,48 +50,47 @@ pub const TABLE: &[Entry] = &[
             Ok(Value::int((f > 0.0) as i64 - (f < 0.0) as i64))
         },
     ),
-    entry("sqrt", 1, 1, FLOAT, |_, _, a| {
-        finite(a[0].as_float().sqrt())
+    entry("sqrt", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::sqrt)),
+    entry("exp", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::exp)),
+    entry("sin", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::sin)),
+    entry("cos", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::cos)),
+    entry("tan", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::tan)),
+    entry("cot", 1, 1, FLOAT, |_, arena, a| {
+        real(a, arena, |x| 1.0 / x.tan())
     }),
-    entry("exp", 1, 1, FLOAT, |_, _, a| finite(a[0].as_float().exp())),
-    entry("sin", 1, 1, FLOAT, |_, _, a| finite(a[0].as_float().sin())),
-    entry("cos", 1, 1, FLOAT, |_, _, a| finite(a[0].as_float().cos())),
-    entry("tan", 1, 1, FLOAT, |_, _, a| finite(a[0].as_float().tan())),
-    entry("cot", 1, 1, FLOAT, |_, _, a| {
-        finite(1.0 / a[0].as_float().tan())
+    entry("asin", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::asin)),
+    entry("acos", 1, 1, FLOAT, |_, arena, a| real(a, arena, f64::acos)),
+    entry("atan", 1, 2, FLOAT, |_, arena, a| match a.get(1) {
+        Some(x) => {
+            let x = as_real(x, arena);
+            real(a, arena, |y| y.atan2(x))
+        }
+        None => real(a, arena, f64::atan),
     }),
-    entry("asin", 1, 1, FLOAT, |_, _, a| {
-        finite(a[0].as_float().asin())
-    }),
-    entry("acos", 1, 1, FLOAT, |_, _, a| {
-        finite(a[0].as_float().acos())
-    }),
-    entry("atan", 1, 2, FLOAT, |_, _, a| {
-        finite(match a.get(1) {
-            Some(x) => a[0].as_float().atan2(x.as_float()),
-            None => a[0].as_float().atan(),
-        })
-    }),
-    entry("log", 1, 2, FLOAT, |cx, _, a| {
+    entry("log", 1, 2, FLOAT, |cx, arena, a| {
         let Some(x) = a.get(1) else {
-            return logarithm(cx, a, f64::ln);
+            return logarithm(cx, a, arena, f64::ln);
         };
-        let base = a[0].as_float();
-        if base <= 0.0 || base == 1.0 || x.as_float() <= 0.0 {
+        let (base, x) = (as_real(&a[0], arena), as_real(x, arena));
+        if base <= 0.0 || base == 1.0 || x <= 0.0 {
             return undefined(cx, 3020, "Invalid argument for logarithm");
         }
-        finite(x.as_float().ln() / base.ln())
+        finite(x.ln() / base.ln())
     }),
-    entry("radians", 1, 1, FLOAT, |_, _, a| {
-        finite(a[0].as_float() * std::f64::consts::PI / 180.0)
+    entry("radians", 1, 1, FLOAT, |_, arena, a| {
+        real(a, arena, |x| x * std::f64::consts::PI / 180.0)
     }),
-    entry("degrees", 1, 1, FLOAT, |_, _, a| {
-        finite(a[0].as_float() * 180.0 / std::f64::consts::PI)
+    entry("degrees", 1, 1, FLOAT, |_, arena, a| {
+        real(a, arena, |x| x * 180.0 / std::f64::consts::PI)
     }),
-    entry("ln", 1, 1, FLOAT, |cx, _, a| logarithm(cx, a, f64::ln)),
-    entry("log2", 1, 1, FLOAT, |cx, _, a| logarithm(cx, a, f64::log2)),
-    entry("log10", 1, 1, FLOAT, |cx, _, a| {
-        logarithm(cx, a, f64::log10)
+    entry("ln", 1, 1, FLOAT, |cx, arena, a| {
+        logarithm(cx, a, arena, f64::ln)
+    }),
+    entry("log2", 1, 1, FLOAT, |cx, arena, a| {
+        logarithm(cx, a, arena, f64::log2)
+    }),
+    entry("log10", 1, 1, FLOAT, |cx, arena, a| {
+        logarithm(cx, a, arena, f64::log10)
     }),
     entry(
         "pi",
@@ -106,6 +106,18 @@ fn two(args: Vec<Expr>) -> [Expr; 2] {
         .unwrap_or_else(|_| [Expr::null(), Expr::null()])
 }
 
+fn as_real(v: &Value, arena: &Arena) -> f64 {
+    match v.copied_to(arena) {
+        Ok(v) if v.kind != Kind::Float => to_number(&v, arena).as_float(),
+        _ => v.as_float(),
+    }
+}
+
+/// A function of one real number.
+fn real<'a>(a: &[Value], arena: &Arena, f: impl Fn(f64) -> f64) -> Result<Value<'a>> {
+    finite(f(as_real(&a[0], arena)))
+}
+
 fn finite<'a>(f: f64) -> Result<Value<'a>> {
     if f.is_infinite() {
         return Err(out_of_range("DOUBLE"));
@@ -117,8 +129,8 @@ fn finite<'a>(f: f64) -> Result<Value<'a>> {
     })
 }
 
-fn logarithm<'a>(cx: &mut Cx, a: &[Value<'a>], f: fn(f64) -> f64) -> Result<Value<'a>> {
-    let x = a[0].as_float();
+fn logarithm<'a>(cx: &mut Cx, a: &[Value], arena: &Arena, f: fn(f64) -> f64) -> Result<Value<'a>> {
+    let x = as_real(&a[0], arena);
     if x <= 0.0 {
         return undefined(cx, 3020, "Invalid argument for logarithm");
     }
@@ -141,8 +153,8 @@ fn abs<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     value::arithmetic(b'-', &Value::int(0), &v, arena)
 }
 
-fn pow<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let f = a[0].as_float().powf(a[1].as_float());
+fn pow<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let f = as_real(&a[0], arena).powf(as_real(&a[1], arena));
     if !f.is_finite() {
         return Err(crate::error::error(
             crate::error::code::OUT_OF_RANGE,
@@ -275,6 +287,9 @@ const CUT: i64 = 1;
 const FLOOR: i64 = 2;
 const CEIL: i64 = 3;
 
+/// Beyond these places no DOUBLE changes when it is rounded.
+const FLOAT_PLACES: i64 = 400;
+
 const MOST_PLACES: i64 = decimal::MAX_SCALE as i64;
 const LEAST_PLACES: i64 = -(decimal::MAX_DIGITS as i64);
 
@@ -297,21 +312,17 @@ fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
     // The number of digits is part of the type if it is a constant.
     let places = match args.get(1) {
         None => Some(0),
-        Some(p) => p.value().filter(Value::is_integer).map(|v| {
-            let n = if v.kind == Kind::Uint {
-                MOST_PLACES
-            } else {
-                v.as_int()
-            };
-            n.clamp(LEAST_PLACES, MOST_PLACES)
-        }),
+        Some(p) => p
+            .value()
+            .filter(|v| !v.is_null())
+            .map(|v| whole(&v, &Arena::new(1 << 10)).clamp(-FLOAT_PLACES, FLOAT_PLACES)),
     };
     let to_places = how == ROUND || how == CUT;
     if t.kind == Kind::Decimal
         && let Some(n) = places
     {
         if to_places {
-            let scale = t.scale.min(n.max(0) as u8);
+            let scale = t.scale.min(n.clamp(0, MOST_PLACES) as u8);
             if scale < t.scale {
                 t.length = t.length - (t.scale - scale) as u32 + (how == ROUND) as u32;
                 t.scale = scale;
@@ -328,7 +339,7 @@ fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
     }
     if t.kind == Kind::Float && places.is_some() && to_places {
         t.scale = match (x.kind, places) {
-            (Kind::Float, Some(n)) => x.scale.min(n.max(0) as u8),
+            (Kind::Float, Some(n)) => x.scale.min(n.clamp(0, MOST_PLACES) as u8),
             _ => 0,
         };
     }
@@ -344,6 +355,29 @@ fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
     b.strict(t, round, args)
 }
 
+/// Cuts a number after so many places, or before the point if they are negative, with `cut`.
+fn at_place(f: f64, places: i64, cut: fn(f64) -> f64) -> f64 {
+    let unit = 10f64.powi(places.unsigned_abs().min(FLOAT_PLACES as u64) as i32);
+    if places < 0 {
+        return if unit.is_finite() {
+            cut(f / unit) * unit
+        } else {
+            0.0
+        };
+    }
+    let moved = f * unit;
+    if moved.is_finite() {
+        cut(moved) / unit
+    } else {
+        f
+    }
+}
+
+/// Rounds a number to so many places after the point.
+pub fn rounded(f: f64, places: u8) -> f64 {
+    at_place(f, places as i64, f64::round_ties_even)
+}
+
 /// The number of digits is not a constant, so that a Decimal keeps its scale.
 const COMPUTED: i64 = 8;
 
@@ -353,10 +387,8 @@ fn round<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
     let how = a[2].as_int() & 7;
     check_number(cx, &a[0])?;
     let mut v = to_number(&a[0], arena);
-    let places = match &a[1] {
-        n if n.kind == Kind::Uint && n.n > 1000 => MOST_PLACES,
-        n => whole(n, arena).clamp(LEAST_PLACES, MOST_PLACES),
-    } as i32;
+    let far = whole(&a[1], arena);
+    let places = far.clamp(LEAST_PLACES, MOST_PLACES) as i32;
     if computed && t.kind == Kind::Decimal {
         let d = to_decimal(&v, arena).unwrap_or(Value::NULL);
         let d = round_decimal(&d, places, how == ROUND, arena);
@@ -365,14 +397,12 @@ fn round<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
     if v.is_integer() && places >= 0 {
     } else if v.kind == Kind::Float {
         let f = v.as_float();
-        let unit = 10f64.powi(places);
-        let r = match how {
+        v = Value::float(match how {
             FLOOR => f.floor(),
             CEIL => f.ceil(),
-            ROUND => (f * unit).round_ties_even() / unit,
-            _ => (f * unit).trunc() / unit,
-        };
-        v = Value::float(if r.is_finite() { r } else { f });
+            ROUND => at_place(f, far, f64::round_ties_even),
+            _ => at_place(f, far, f64::trunc),
+        });
     } else if let Some(d) = to_decimal(&v, arena) {
         v = if how == ROUND || how == CUT {
             round_decimal(&d, places, how == ROUND, arena)
@@ -387,10 +417,10 @@ fn round<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
     }
     let out = value::coerce(&v, &t, cx.front::<Front>()?.now, arena);
     if t.is_integer() && out.kind != t.kind && !out.is_null() {
-        return Err(crate::error::error(
-            crate::error::code::OUT_OF_RANGE,
-            "BIGINT value is out of range in 'expression'",
-        ));
+        return Err(out_of_range(match t.kind {
+            Kind::Uint => "BIGINT UNSIGNED",
+            _ => "BIGINT",
+        }));
     }
     Ok(out)
 }
@@ -461,8 +491,8 @@ fn most<'a, const LARGEST: bool>(
 
 macro_rules! bit_operations {
     ($($name:ident: |$x:ident, $y:ident| $of:expr;)*) => {$(
-        pub fn $name<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-            let ($x, $y) = (bits(&a[0], arena), bits(&a[1], arena));
+        pub fn $name<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+            let ($x, $y) = (integer(cx, &a[0], arena)?, integer(cx, &a[1], arena)?);
             Ok(Value::uint($of))
         }
     )*};
@@ -504,11 +534,11 @@ byte_operations! {
 
 /// A binary string moved by a number of bits, with zeros from the other side.
 pub fn bytes_shifted<'a, const LEFT: bool>(
-    _: &mut Cx,
+    cx: &mut Cx,
     arena: &'a Arena,
     a: &[Value<'a>],
 ) -> Result<Value<'a>> {
-    let (s, n) = (a[0].text(arena), bits(&a[1], arena));
+    let (s, n) = (a[0].text(arena), integer(cx, &a[1], arena)?);
     let out = arena.zeroed(s.len())?;
     let (bytes, rest) = ((n / 8).min(s.len() as u64) as usize, n as u32 % 8);
     let at = |i: Option<usize>| i.and_then(|i| s.get(i)).map_or(0, |&b| b as u32);
@@ -525,6 +555,6 @@ pub fn bytes_shifted<'a, const LEFT: bool>(
     Ok(Value::bytes(out))
 }
 
-pub fn bit_not<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    Ok(Value::uint(!bits(&a[0], arena)))
+pub fn bit_not<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::uint(!integer(cx, &a[0], arena)?))
 }

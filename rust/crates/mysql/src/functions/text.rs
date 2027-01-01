@@ -1,11 +1,12 @@
 //! Functions of texts.
 
-use super::{Entry, MANY, Returns, entry, special, text_of};
+use super::encode::{integer, wrong_text};
+use super::{Entry, MANY, Returns, entry, length_of, special, text_of, year_as_text};
 use crate::compare::Place;
 use crate::expr::{Arm, Build, Expr};
 use crate::front::Cx;
 use crate::types::{MAX_PACKET, Type};
-use crate::value::{self, bits, to_number, whole};
+use crate::value::{self, to_number, whole};
 use fundb_collate::{self as collate, Collation};
 use fundb_engine::{Cmp, Result};
 use fundb_store::{Arena, Kind, Value};
@@ -59,8 +60,16 @@ pub const TABLE: &[Entry] = &[
         let n = a.get(2).map_or(i64::MAX, |n| whole(n, arena));
         Ok(Value::string(part(&a[0], whole(&a[1], arena), n, arena)))
     }),
-    entry("substring_index", 3, 3, Returns::Text, substring_index),
-    entry("replace", 3, 3, Returns::Text, replace),
+    special("substring_index", 3, 3, |b, args| {
+        let n = args[0].t.chars();
+        Ok(of_subject(b, args, &[1], n, substring_index))
+    }),
+    special("replace", 3, 3, |b, args| {
+        let n = args
+            .iter()
+            .fold(0, |n: u32, a| n.saturating_add(a.t.chars()));
+        Ok(of_subject(b, args, &[1, 2], n, replace))
+    }),
     entry("reverse", 1, 1, Returns::Text, |_, arena, a| {
         let s = a[0].text(arena);
         let out: Vec<u8> = if a[0].kind == Kind::Bytes {
@@ -82,16 +91,18 @@ pub const TABLE: &[Entry] = &[
         }
         Ok(Value::string(out))
     }),
-    entry("lpad", 3, 3, Returns::TextOrNull, |cx, arena, a| {
-        pad(cx, arena, a, true)
+    special("lpad", 3, 3, |b, args| {
+        let n = length_of("lpad", &args);
+        Ok(of_subject(b, args, &[2], n, pad::<true>))
     }),
-    entry("rpad", 3, 3, Returns::TextOrNull, |cx, arena, a| {
-        pad(cx, arena, a, false)
+    special("rpad", 3, 3, |b, args| {
+        let n = length_of("rpad", &args);
+        Ok(of_subject(b, args, &[2], n, pad::<false>))
     }),
     entry("hex", 1, 1, Returns::Ascii(1 << 10), |cx, arena, a| {
         let number = a[0].is_integer() || matches!(a[0].kind, Kind::Decimal | Kind::Float);
         let text = if number {
-            format!("{:X}", bits(&a[0], arena))
+            format!("{:X}", integer(cx, &a[0], arena)?)
         } else {
             let s = a[0].text(arena);
             if s.len() * 2 > MAX_PACKET {
@@ -146,8 +157,11 @@ pub const TABLE: &[Entry] = &[
             a[0].text(arena).first().map_or(0, |&b| b as i64),
         ))
     }),
-    special("locate", 2, 3, |b, args| searching(b, args, locate)),
-    special("instr", 2, 2, |b, args| searching(b, args, instr)),
+    special("locate", 2, 3, |b, mut args| {
+        args.swap(0, 1);
+        located_in(b, args)
+    }),
+    special("instr", 2, 2, located_in),
     special("strcmp", 2, 2, |b, args| {
         let mut e = searching(b, args, strcmp)?;
         e.t.width = None;
@@ -284,20 +298,44 @@ fn cut<'a>(mut s: &'a [u8], what: &[u8], start: bool, end: bool) -> &'a [u8] {
     s
 }
 
+/// Arguments of a function whose result is in the character set and collation of the first one.
+/// Bytes among the others become texts, which is an error if they are none.
+fn for_subject(b: &Build, mut args: Vec<Expr>, others: &[usize]) -> Vec<Expr> {
+    args[0] = year_as_text(b, args[0].clone());
+    for &i in others {
+        let bytes = args[i].t.kind == Kind::Bytes && args[0].t.kind != Kind::Bytes;
+        args[i] = match bytes {
+            true => b.must_be_text(args[i].clone()),
+            false => year_as_text(b, args[i].clone()),
+        };
+    }
+    args
+}
+
+pub fn of_subject(
+    b: &Build,
+    args: Vec<Expr>,
+    others: &[usize],
+    length: u32,
+    f: fundb_engine::Function,
+) -> Expr {
+    let args = for_subject(b, args, others);
+    let mut t = text_of(&args[..1]);
+    if t.kind == Kind::String && !args[0].t.compares_as_text() {
+        t.collation = b.text;
+    }
+    b.strict(t.length(length), f, args)
+}
+
 /// TRIM with a direction: from the start, the end or both.
 pub fn trimmed(b: &mut Build, of: Expr, what: Expr, start: bool, end: bool) -> Expr {
-    let mut t = text_of(&[of.clone(), what.clone()]);
-    (t.length, t.not_null) = (of.t.chars(), of.t.not_null && what.t.not_null);
     let sides = Expr::info(start as i64 | (end as i64) << 1);
-    b.strict(
-        t,
-        |_, arena, a| {
-            let (start, end) = (a[2].n & 1 != 0, a[2].n & 2 != 0);
-            let (s, what) = (a[0].text(arena), a[1].text(arena));
-            Ok(Value::string(cut(s, what, start, end)))
-        },
-        vec![of, what, sides],
-    )
+    let n = of.t.chars();
+    of_subject(b, vec![of, what, sides], &[1], n, |_, arena, a| {
+        let (start, end) = (a[2].n & 1 != 0, a[2].n & 2 != 0);
+        let (s, what) = (a[0].text(arena), a[1].text(arena));
+        Ok(Value::string(cut(s, what, start, end)))
+    })
 }
 
 pub fn characters(v: &Value, arena: &Arena) -> usize {
@@ -397,11 +435,15 @@ fn replace<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'
     Ok(Value::string(arena.copy(&out)?))
 }
 
-fn pad<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>], left: bool) -> Result<Value<'a>> {
+fn pad<'a, const LEFT: bool>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let name = if LEFT { "lpad" } else { "rpad" };
     let (s, n, fill) = (a[0].text(arena), whole(&a[1], arena), a[2].text(arena));
     let have = characters(&a[0], arena) as i64;
     if n < 0 {
         return Ok(Value::NULL);
+    }
+    if n as usize > MAX_PACKET {
+        return too_long(cx, name);
     }
     if n <= have {
         return Ok(Value::string(part(&a[0], 1, n, arena)));
@@ -418,7 +460,7 @@ fn pad<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>], left: bool) -> Result
     let missing = n - have;
     let times = (missing / each) as usize;
     if times.saturating_mul(fill.len()) > MAX_PACKET {
-        return too_long(cx, if left { "lpad" } else { "rpad" });
+        return too_long(cx, name);
     }
     let rest = part(&filler, 1, missing % each, arena);
     let more = arena.zeroed(fill.len() * times + rest.len())?;
@@ -426,18 +468,18 @@ fn pad<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>], left: bool) -> Result
         part.copy_from_slice(&fill[..part.len()]);
     }
     let more: &[u8] = more;
-    let parts = if left { [more, s] } else { [s, more] };
-    together(cx, "lpad", arena, parts.into_iter())
+    let parts = if LEFT { [more, s] } else { [s, more] };
+    together(cx, name, arena, parts.into_iter())
 }
 
-fn unhex<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+fn unhex<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let s = a[0].text(arena);
     let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let out = arena.zeroed(s.len().div_ceil(2))?;
     let odd = s.len() % 2;
     for (i, &b) in s.iter().enumerate() {
         let Some(d) = digit(b) else {
-            return Ok(Value::NULL);
+            return wrong_text(cx, s, "unhex");
         };
         let at = (i + odd) / 2;
         out[at] = out[at] << 4 | d;
@@ -491,20 +533,29 @@ fn located(s: &[u8], what: &[u8], from: i64, c: Collation) -> i64 {
     (from..last).find(same).map_or(0, |i| i as i64 + 1)
 }
 
+/// LOCATE and INSTR: a text, what is looked for, maybe from where on.
+fn located_in(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
+    let mut args = for_subject(b, args, &[1]);
+    let t = text_of(&args[..1]);
+    let c = match t.kind {
+        Kind::Bytes => Collation::Binary,
+        _ if args[0].t.compares_as_text() => t.collation,
+        _ => b.text,
+    };
+    let t = Type {
+        not_null: args.iter().all(|a| a.t.not_null),
+        width: Some(fundb_store::catalog::ColumnType::Int),
+        ..Type::of(Kind::Int)
+    };
+    args.push(Expr::info(c as i64));
+    Ok(b.strict(t, locate, args))
+}
+
 fn locate<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let from = if a.len() == 4 { whole(&a[2], arena) } else { 1 };
     let c = collation_of(&a[a.len() - 1]);
-    Ok(Value::int(located(
-        a[1].text(arena),
-        a[0].text(arena),
-        from,
-        c,
-    )))
-}
-
-fn instr<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let n = located(a[0].text(arena), a[1].text(arena), 1, collation_of(&a[2]));
-    Ok(Value::int(n))
+    let (s, what) = (a[0].text(arena), a[1].text(arena));
+    Ok(Value::int(located(s, what, from, c)))
 }
 
 fn strcmp<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
