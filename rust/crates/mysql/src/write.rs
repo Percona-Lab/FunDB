@@ -74,7 +74,28 @@ pub struct Update {
     set: Vec<(usize, usize, Expr)>,
 }
 
+/// Whether a row of a target can come several times.
+fn repeats(b: &Block) -> bool {
+    b.sources.iter().filter(|s| s.stands.is_none()).count() > 1
+}
+
 impl Change {
+    /// Changes the queries in it into equal ones with better plans.
+    pub fn rewrite(&mut self, build: &mut Build) {
+        match self {
+            Change::Insert(x) => {
+                if let From::Query(b) = &mut x.from {
+                    build.rewrite(b, &mut []);
+                }
+            }
+            Change::Update(x) => {
+                let mut values: Vec<&mut Expr> = x.set.iter_mut().map(|s| &mut s.2).collect();
+                build.rewrite(&mut x.block, &mut values);
+            }
+            Change::Delete(b, _) => build.rewrite(b, &mut []),
+        }
+    }
+
     pub fn inserts(&self) -> Option<Inserts> {
         let Change::Insert(x) = self else {
             return None;
@@ -559,15 +580,13 @@ impl Planner<'_> {
         }
         let kept: Vec<&Expr> = every.iter().chain(values.iter().copied()).collect();
         let mut needs = Needs::of(self.build, b);
-        let on = b.sources.iter().flat_map(|s| &s.on);
-        for e in conditions.iter().chain(on).chain(kept.iter().copied()) {
-            needs.add(e, None);
-        }
+        b.before_groups(&mut |e| needs.add(e, None));
+        kept.iter().for_each(|e| needs.add(e, None));
         b.order.iter().for_each(|o| needs.add(&o.0, None));
         let aim = Aim {
             needs: &needs.leaves,
             order: &b.order,
-            limited: b.limit.is_some(),
+            limit: b.limit.as_ref(),
             grouped: false,
         };
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
@@ -593,7 +612,7 @@ impl Planner<'_> {
 
     fn plan_delete(&mut self, b: &Block, from: &[usize]) -> Result<Changing> {
         let stage = self.rows_to_change(b, &from.iter().copied().collect(), &[])?;
-        let repeats = b.sources.len() > 1;
+        let repeats = repeats(b);
         let mut targets = vec![];
         for &i in from {
             let Some(table) = b.sources[i].table() else {
@@ -623,7 +642,7 @@ impl Planner<'_> {
             self.ready(&mut stage, b, e)?;
         }
         stage.count();
-        let repeats = b.sources.len() > 1;
+        let repeats = repeats(b);
         let (mut targets, mut tables) = (vec![], vec![]);
         let adjust = !self.build.modes.strict;
         for &i in &sources {

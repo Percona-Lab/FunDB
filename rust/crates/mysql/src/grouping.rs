@@ -217,13 +217,13 @@ pub fn rejected(c: &Expr, found: &mut Columns) {
     }
 }
 
-fn is_same(a: &Expr, b: &Expr) -> bool {
+pub fn is_same(a: &Expr, b: &Expr) -> bool {
     format!("{:?}", a.node) == format!("{:?}", b.node)
 }
 
 impl Source {
     /// Whether rows with the same values in `own` are the same.
-    fn determines(&self, own: &HashSet<u32>, not_null: &mut dyn FnMut(u32) -> bool) -> bool {
+    pub fn determines(&self, own: &HashSet<u32>, not_null: &mut dyn FnMut(u32) -> bool) -> bool {
         match &self.what {
             What::Table(t) => {
                 let has = |c: &usize| own.contains(&(*c as u32));

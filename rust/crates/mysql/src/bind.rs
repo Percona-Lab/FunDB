@@ -751,7 +751,10 @@ impl Binder<'_> {
                     values.push(r);
                 }
             }
-            if simple && of.len() == left.len() {
+            // A row with a NULL can still differ from all others by its other values.
+            let known = |e: &Expr| e.t.not_null;
+            let exact = left.len() == 1 || of.iter().chain(&values).all(known);
+            if simple && exact && of.len() == left.len() {
                 return Ok(SubqueryKind::Member { of, values });
             }
             let at = b.scopes.len() - 2;

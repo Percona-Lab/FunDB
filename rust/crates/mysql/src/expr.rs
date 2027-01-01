@@ -289,6 +289,29 @@ impl Expr {
         f(self);
     }
 
+    /// Finds out again what it needs, after something in it was changed. `subqueries` has that for
+    /// those of the block.
+    pub fn renew(&mut self, subqueries: &[Deps]) {
+        self.change(&mut |e| {
+            let mut all = 0;
+            e.children(&mut |x| all |= x.deps);
+            e.deps = match &e.node {
+                Node::Column(c) if c.source as usize <= MOST_SOURCES => 1 << c.source,
+                Node::Subquery(n) => subqueries.get(*n as usize).copied().unwrap_or(e.deps),
+                Node::Param(_)
+                | Node::Aggregate(_)
+                | Node::Windowed(_)
+                | Node::Const(_)
+                | Node::Column(_) => e.deps,
+                // What is held comes with the value of the `Let` around it.
+                Node::Held(_) => 0,
+                // A function that reads the session may be one that differs from row to row.
+                Node::Call(_) if e.deps & SESSION != 0 => all | e.deps & (SESSION | PER_ROW),
+                _ => all,
+            };
+        });
+    }
+
     /// Calls `f` for it and everything in it.
     pub fn walk<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
         f(self);

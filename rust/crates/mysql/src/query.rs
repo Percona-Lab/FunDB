@@ -1,17 +1,20 @@
 //! Queries after the names in them were looked up: what the binder makes and the planner reads.
 
-use crate::expr::{Deps, Expr};
+use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// A SELECT, or a part of FROM that is joined on its own.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Block {
     pub sources: Vec<Source>,
     /// The conditions of WHERE and of inner joins, which all have to hold.
     pub conditions: Vec<Expr>,
+    /// Conditions that follow from the others. Nobody has to check them.
+    pub implied: Vec<Expr>,
     /// The sources are joined in the order in which they are written.
     pub straight: bool,
     /// The rows are grouped, all together if `group` is empty.
@@ -40,8 +43,14 @@ pub struct Block {
     pub outer: Vec<Outer>,
     /// It or a query in it reads from further out than the next query around it.
     pub deep: bool,
+    /// How many rows it has and what it costs, once that was estimated.
+    pub size: Cell<Option<Size>>,
 }
 
+/// A number of rows, and the microseconds that it takes to find them.
+pub type Size = (f64, f64);
+
+#[derive(Clone)]
 pub struct Source {
     pub alias: Arc<str>,
     /// The database, or nothing for a derived table.
@@ -55,8 +64,32 @@ pub struct Source {
     pub on: Vec<Expr>,
     /// A join that is a source of its own. Its columns keep the names of their tables.
     pub joined: bool,
+    /// Its rows are read without locks although the query locks others.
+    pub plain: bool,
+    pub stands: Option<Stands>,
 }
 
+/// What a source does that stands for a subquery. Its condition is that of `on`.
+#[derive(Clone)]
+pub struct Stands {
+    /// The value or the condition with the subquery itself, which can run for each row instead.
+    pub each: Option<Expr>,
+    /// The source has rows that can be read once. Otherwise there is only `each`.
+    pub once: bool,
+    pub role: Role,
+}
+
+#[derive(Clone)]
+pub enum Role {
+    /// Rows stay if the source has one for them.
+    Exists,
+    /// Rows stay if the source has none for them.
+    Missing,
+    /// It gives the value of the subquery with this number, by this expression if it is read once.
+    Value(u32, Expr),
+}
+
+#[derive(Clone)]
 pub enum What {
     Table(Arc<Table>),
     /// The rows of one query after the other. All of them are different from each other up to the
@@ -71,6 +104,7 @@ pub enum What {
 }
 
 /// A part of a UNION.
+#[derive(Clone)]
 pub struct Part {
     pub block: Block,
     /// No row comes twice, in this part and those before.
@@ -78,6 +112,7 @@ pub struct Part {
 }
 
 /// The parts after the `first` ones read the result of all.
+#[derive(Clone)]
 pub struct Recursion {
     pub parts: Vec<Part>,
     pub first: usize,
@@ -97,6 +132,7 @@ pub struct SourceColumn {
     pub schema: Arc<str>,
 }
 
+#[derive(Clone)]
 pub struct Aggregate {
     pub kind: AggregateKind,
     /// None for COUNT(*).
@@ -108,13 +144,14 @@ pub struct Aggregate {
 }
 
 /// How the rows of a window are divided and sorted.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Window {
     pub partition: Vec<Expr>,
     pub order: Vec<(Expr, bool)>,
 }
 
 /// A function of a window.
+#[derive(Clone)]
 pub struct Windowed {
     pub over: Over,
     pub args: Vec<Expr>,
@@ -124,6 +161,7 @@ pub struct Windowed {
 }
 
 /// See `fundb_engine::steps::Over`.
+#[derive(Clone)]
 pub enum Over {
     RowNumber,
     Rank,
@@ -166,6 +204,7 @@ pub enum AggregateKind {
     Max,
 }
 
+#[derive(Clone)]
 pub struct Output {
     pub e: Expr,
     pub name: Arc<str>,
@@ -191,11 +230,13 @@ pub struct Loose {
 }
 
 /// A value that a query gets from the one around it, and the parameter for it.
+#[derive(Clone)]
 pub struct Outer {
     pub e: Expr,
     pub param: u32,
 }
 
+#[derive(Clone)]
 pub struct Subquery {
     pub block: Block,
     pub kind: SubqueryKind,
@@ -203,6 +244,7 @@ pub struct Subquery {
     pub deps: Deps,
 }
 
+#[derive(Clone)]
 pub enum SubqueryKind {
     /// The value of its only row.
     Value,
@@ -241,6 +283,8 @@ impl Source {
             left: false,
             on: vec![],
             joined: false,
+            plain: false,
+            stands: None,
         }
     }
 
@@ -262,5 +306,111 @@ impl SourceColumn {
             alias: "".into(),
             schema: "".into(),
         }
+    }
+}
+
+impl Block {
+    /// Calls `f` for the expressions that are computed before rows are grouped.
+    pub fn before_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
+        self.conditions.iter().for_each(&mut *f);
+        for s in &self.sources {
+            s.on.iter().for_each(&mut *f);
+            if let Some(s) = &s.stands {
+                s.each.iter().for_each(&mut *f);
+                if let Role::Value(_, e) = &s.role {
+                    f(e);
+                }
+            }
+        }
+        self.group.iter().for_each(&mut *f);
+        for a in &self.aggregates {
+            a.args.iter().for_each(&mut *f);
+        }
+    }
+
+    /// Calls `f` for the others.
+    pub fn after_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
+        self.having.iter().for_each(&mut *f);
+        self.out.iter().for_each(|o| f(&o.e));
+        self.order.iter().for_each(|o| f(&o.0));
+        self.in_windows(0, f);
+    }
+
+    /// Calls `f` for all expressions of the block, which it can change. Those in its subqueries
+    /// are not among them, but what these read of the block is.
+    pub fn each(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for q in &mut self.subqueries {
+            q.each(f);
+        }
+        self.each_own(f);
+    }
+
+    fn each_own(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for s in &mut self.sources {
+            s.on.iter_mut().for_each(&mut *f);
+        }
+        self.conditions.iter_mut().for_each(&mut *f);
+        self.implied.iter_mut().for_each(&mut *f);
+        self.group.iter_mut().for_each(&mut *f);
+        for a in &mut self.aggregates {
+            a.args.iter_mut().for_each(&mut *f);
+        }
+        self.having.iter_mut().for_each(&mut *f);
+        self.out.iter_mut().for_each(|o| f(&mut o.e));
+        self.order.iter_mut().for_each(|o| f(&mut o.0));
+        for w in &mut self.windows {
+            w.partition.iter_mut().for_each(&mut *f);
+            w.order.iter_mut().for_each(|o| f(&mut o.0));
+        }
+        for w in &mut self.windowed {
+            w.args.iter_mut().for_each(&mut *f);
+            for b in [&mut w.frame.first, &mut w.frame.last] {
+                match b {
+                    Bound::Value(value, limit) => {
+                        f(value);
+                        f(limit);
+                    }
+                    Bound::Rows(by, _) => f(by),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Changes leaves in all its expressions.
+    pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for q in &mut self.subqueries {
+            q.each(&mut |e| {
+                e.change(f);
+                e.renew(&[]);
+            });
+            q.renew();
+        }
+        let deps: Vec<Deps> = self.subqueries.iter().map(|q| q.deps).collect();
+        self.each_own(&mut |e| {
+            e.change(f);
+            e.renew(&deps);
+        });
+    }
+}
+
+impl Subquery {
+    /// Calls `f` for what it reads of the block that it is in.
+    fn each(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        self.block.outer.iter_mut().for_each(|o| f(&mut o.e));
+        if let SubqueryKind::Member { of, .. } = &mut self.kind {
+            of.iter_mut().for_each(f);
+        }
+    }
+
+    /// Finds out again which sources it reads.
+    fn renew(&mut self) {
+        let of: &[Expr] = match &self.kind {
+            SubqueryKind::Member { of, .. } => of,
+            _ => &[],
+        };
+        let outer = self.block.outer.iter().map(|o| &o.e);
+        let sources = outer.chain(of).fold(0, |d, e| d | e.deps & SOURCES);
+        self.deps = self.deps & !SOURCES | sources;
     }
 }

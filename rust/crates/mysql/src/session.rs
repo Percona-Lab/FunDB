@@ -976,8 +976,9 @@ impl Session {
             };
             let mut said = Said::default();
             let given = Values { values, literals };
-            let plan = deep(|| {
+            let mut plan = || {
                 server.statements.plan(
+                    &server.db,
                     shape,
                     task,
                     &self.vars,
@@ -987,8 +988,17 @@ impl Session {
                     &catalog,
                     &mut tools.scratch.key,
                 )
-            });
-            let left = match plan {
+            };
+            let mut plan_made = deep(&mut plan);
+            if let Ok(p) = &plan_made
+                && !p.missing().is_empty()
+            {
+                for t in p.missing() {
+                    server.db.statistics(t).await;
+                }
+                plan_made = deep(&mut plan);
+            }
+            let left = match plan_made {
                 Err(e) => match (&mut txn, &mut running) {
                     (Some(t), Some(r)) => leave::<Ran>(t, r, Err(e)).await.map(|_| ()),
                     _ => Err(e),
