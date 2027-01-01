@@ -404,6 +404,22 @@ pub fn clock_number(v: &Value) -> Value<'static> {
     Value::number_of(Kind::Decimal, v.scale, d)
 }
 
+/// Whether a text is a date and a time: digits and nothing else, or a space after the third
+/// number.
+fn has_date(s: &[u8]) -> bool {
+    let space = s.iter().position(|&c| is_space(c));
+    match space {
+        None => s.iter().all(u8::is_ascii_digit),
+        Some(at) => {
+            s[..at]
+                .split(|c| !c.is_ascii_digit())
+                .filter(|n| !n.is_empty())
+                .count()
+                == 3
+        }
+    }
+}
+
 /// Converts text like -101:59:30.5, 3 12:30, 1012 (ten minutes and twelve seconds) or a date and
 /// time, rounded to `scale` digits. The second result tells that nothing was left over and
 /// nothing had to be cut.
@@ -411,14 +427,12 @@ pub fn parse_clock(s: &[u8], scale: u8) -> Option<(Value<'static>, bool)> {
     let s = trim(s);
     let body = s.strip_prefix(b"-").unwrap_or(s);
     let negative = body.len() < s.len();
-    if !negative {
-        let dashes = s.iter().filter(|&&c| c == b'-').count();
-        if let Ok((d, rest)) = parse_time_text(s, scale)
-            && (s.len() > 12 || dashes >= 2)
-            && (dashes >= 2 || !s.contains(&b':'))
-        {
-            return Some((time_of_day(&d), trim(rest).is_empty()));
-        }
+    if s.len() >= 12 && has_date(s) {
+        let (d, rest) = match parse_time_text(s, scale) {
+            Ok(p) | Err(Some(p)) => p,
+            Err(None) => return None,
+        };
+        return Some((time_of_day(&d), trim(rest).is_empty()));
     }
     let digit = |i: usize| {
         body.get(i)

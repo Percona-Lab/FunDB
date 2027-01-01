@@ -359,14 +359,11 @@ fn time_with_day(cx: &mut Cx, v: &Value) -> Result<Option<([i64; 7], i64)>> {
             *v
         }
     };
-    if v.is_text() && trim(v.s).len() > 10 {
-        match moment_of(cx, &v)? {
-            Some(Moment::Date(us)) => {
-                return Ok(Some((datetime::fields(&datetime::from_micros(us, 6)), 1)));
-            }
-            Some(Moment::Time(us)) => return Ok(Some(hours(us))),
-            None => return Ok(None),
-        }
+    if v.is_text()
+        && has_date(v.s)
+        && let Some((d, _)) = datetime::parse_loose_datetime(v.s, 6, false)
+    {
+        return Ok(Some((datetime::fields(&d), 1)));
     }
     Ok(as_clock(cx, &v)?.map(|t| hours(t.as_int())))
 }

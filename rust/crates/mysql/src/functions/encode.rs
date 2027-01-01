@@ -1,11 +1,11 @@
 //! Functions that encode bytes and addresses: Base64, compression, UUIDs and network addresses.
 
 use super::{Entry, Returns, entry, special};
-use crate::error::error;
+use crate::error::{error, out_of_range};
 use crate::expr::{Build, Expr, PER_ROW};
 use crate::front::{Cx, Front, truncated};
 use crate::types::{MAX_PACKET, Type};
-use crate::value::{bits, entire, floor_decimal, in_warning, number_in, trim, truth, whole};
+use crate::value::{bits, in_warning, trim, truth, whole};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value, address};
 use std::io::{Read, Write};
@@ -255,8 +255,8 @@ fn uncompress<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
     Ok(Value::bytes(&out[..size]))
 }
 
-fn wrong_text<'a>(cx: &mut Cx, s: &[u8], function: &str) -> Result<Value<'a>> {
-    let s = in_warning(&Value::string(s));
+pub fn wrong_text<'a>(cx: &mut Cx, s: &[u8], function: &str) -> Result<Value<'a>> {
+    let s = in_warning(&Value::string(s)).replace(|c: char| c as u32 > 0xffff, "????");
     cx.warn(
         1411,
         format!("Incorrect string value: ''{s}'' for function {function}"),
@@ -264,21 +264,44 @@ fn wrong_text<'a>(cx: &mut Cx, s: &[u8], function: &str) -> Result<Value<'a>> {
     Ok(Value::NULL)
 }
 
-/// The whole number that a value is. Of a text it is what it begins with, with a warning if
-/// there is more.
+/// The integer at the start of a text, and whether there is nothing else.
+fn leading(s: &[u8]) -> (u64, bool) {
+    let s = trim(s);
+    let digits = s.strip_prefix(b"-").or(s.strip_prefix(b"+")).unwrap_or(s);
+    let negative = s.first() == Some(&b'-');
+    let size = digits.iter().take_while(|c| c.is_ascii_digit()).count();
+    let n = digits[..size].iter().try_fold(0u64, |n, c| {
+        n.checked_mul(10)?.checked_add((c - b'0') as u64)
+    });
+    let most = if negative { 1 << 63 } else { u64::MAX };
+    let fits = n.is_some_and(|n| n <= most);
+    let n = n.unwrap_or(most).min(most);
+    let n = if negative { n.wrapping_neg() } else { n };
+    (n, fits && size > 0 && size == digits.len())
+}
+
+/// The whole number that a value is, with a warning about what of it is lost.
 pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
-    if !v.is_text() || v.kind == Kind::Bytes && v.scale == 1 {
-        return Ok(bits(v, arena));
+    match v.kind {
+        Kind::String | Kind::Bytes if v.scale == 0 || v.kind == Kind::String => {
+            let (n, all) = leading(v.s);
+            if !all {
+                truncated(cx, "INTEGER", v)?;
+            }
+            Ok(n)
+        }
+        Kind::Float if v.as_float() < i64::MIN as f64 => Err(out_of_range("BIGINT")),
+        Kind::Decimal => {
+            let n = bits(v, arena);
+            let negative = v.as_float() < 0.0;
+            if negative == ((n as i64) < 0) || n == 0 {
+                return Ok(n);
+            }
+            truncated(cx, "DECIMAL", v)?;
+            Ok(if negative { i64::MIN } else { i64::MAX } as u64)
+        }
+        _ => Ok(bits(v, arena)),
     }
-    if trim(v.s).is_empty() || !entire(v.s, false) {
-        truncated(cx, "INTEGER", v)?;
-    }
-    let v = v.copied_to(arena)?;
-    let n = number_in(&v, arena);
-    Ok(match n.is_integer() {
-        true => n.n,
-        false => bits(&floor_decimal(&n, arena).0, arena),
-    })
 }
 
 /// A value as an integer without a sign.

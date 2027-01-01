@@ -154,22 +154,18 @@ pub fn bits(v: &Value, arena: &Arena) -> u64 {
         Ok(v) => v,
         Err(_) => return 0,
     };
+    if v.kind == Kind::Datetime && v.scale > 0 && datetime::is_real_date(&v) {
+        // The fraction rounds the second, which may be the last one of a day.
+        let v = datetime::from_micros(datetime::to_micros(&v) + 500_000, 0);
+        return to_number(&v, arena).n;
+    }
     let n = to_number(&v, arena);
-    let d = if n.kind == Kind::Float {
-        // Half goes to the even number.
-        decimal::from_number(&Value::float(n.as_float().round_ties_even()), arena)
-    } else {
-        decimal::from_number(&n, arena)
-    };
-    let Some(d) = d else {
-        let f = n.as_float();
-        return if f > 0.0 {
-            u64::MAX
-        } else if f < 0.0 {
-            1 << 63
-        } else {
-            0
-        };
+    if n.kind == Kind::Float {
+        // Half goes to the even number, and what is too large to the largest.
+        return n.as_float().round_ties_even() as i64 as u64;
+    }
+    let Some(d) = decimal::from_number(&n, arena) else {
+        return 0;
     };
     let n = decimal::unscaled(&decimal::rescale(&d, 0, arena));
     match of_whole(&n) {
@@ -522,20 +518,33 @@ pub fn check_number(cx: &mut Cx, v: &Value) -> Result<()> {
     front::truncated(cx, "DOUBLE", v)
 }
 
-/// The text of a value to read as a date. Numbers may lack zeros at the start: 10101 is
-/// 2001-01-01.
+/// The text of a value to read as a date. Numbers may lack the century and zeros at the start:
+/// 10101 is 2001-01-01.
 pub fn date_digits(v: &Value) -> Vec<u8> {
     let mut s = vec![];
     v.write_text(&mut s);
-    if !v.is_integer() && v.kind != Kind::Decimal {
+    if !v.is_integer() && !matches!(v.kind, Kind::Decimal | Kind::Float) {
         return s;
     }
     let whole = s.iter().position(|&c| c == b'.').unwrap_or(s.len());
-    let width = [6, 8, 12, 14]
-        .into_iter()
-        .find(|&n| whole <= n && whole > 2);
-    if let Some(n) = width {
-        s.splice(0..0, std::iter::repeat_n(b'0', n - whole));
+    let fraction = s.split_off(whole);
+    let n: Option<u64> = std::str::from_utf8(&s).ok().and_then(|s| s.parse().ok());
+    const DAY: u64 = 1_000_000; // what a date is moved by if a time follows
+    let century = |n: u64| match n {
+        101..=691_231 => 20_000_000,
+        700_101..=991_231 => 19_000_000,
+        _ => 0,
+    };
+    match n {
+        Some(0) => s = b"00000000".to_vec(),
+        Some(n @ (101..=691_231 | 700_101..=991_231 | 1_000_101..=99_991_231)) => {
+            s = format!("{:08}", n + century(n)).into_bytes();
+        }
+        Some(n) if n >= 101 * DAY => {
+            s = format!("{:014}", n + century(n / DAY) * DAY).into_bytes();
+            s.extend(fraction);
+        }
+        _ => s.clear(), // no date
     }
     s
 }
@@ -544,11 +553,15 @@ pub fn date_digits(v: &Value) -> Vec<u8> {
 pub fn number_in<'a>(v: &Value<'a>, arena: &'a Arena) -> Value<'a> {
     let s = trim(v.text(arena));
     let digit = |(i, c): (usize, &u8)| {
-        c.is_ascii_digit() || *c == b'.' || i == 0 && matches!(c, b'-' | b'+')
+        let sign = i == 0 || matches!(s[i - 1], b'e' | b'E');
+        c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E') || sign && matches!(c, b'-' | b'+')
     };
     let end = s.iter().enumerate().take_while(|&p| digit(p)).count();
     let found = (1..=end)
         .rev()
-        .find_map(|end| decimal::parse(&s[..end], arena));
+        .find_map(|end| {
+            let float = || parse_float(&s[..end]).map(Value::float);
+            decimal::parse(&s[..end], arena).or_else(float)
+        });
     found.unwrap_or(Value::int(0))
 }

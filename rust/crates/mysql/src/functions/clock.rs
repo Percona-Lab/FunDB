@@ -101,13 +101,20 @@ pub const TABLE: &[Entry] = &[
         2,
         Returns::Maybe(Type::of(Kind::String).length(64)),
         |cx, arena, a| {
-            let Some(us) = clock_or_date(cx, &a[0])? else {
-                return Ok(Value::NULL);
-            };
-            let n = us.abs();
-            let s = n / SECOND;
-            let f = [0, 0, 0, s / 3600, s / 60 % 60, s % 60, n % SECOND];
-            format_parts(f, us < 0, a[1].text(arena), arena)
+            let format = a[1].text(arena);
+            match moment_of(cx, &a[0], Called::Datetime)? {
+                None => Ok(Value::NULL),
+                Some(Moment::Date(us)) => {
+                    let f = datetime::fields(&datetime::from_micros(us, 6));
+                    format_parts(f, false, format, arena)
+                }
+                Some(Moment::Time(us)) => {
+                    let n = us.abs();
+                    let s = n / SECOND;
+                    let f = [0, 0, 0, s / 3600, s / 60 % 60, s % 60, n % SECOND];
+                    format_parts(f, us < 0, format, arena)
+                }
+            }
         },
     ),
     special("convert_tz", 3, 3, |b, args| {
@@ -408,7 +415,7 @@ impl Ready for Stamp {
 }
 
 /// Whether a text begins with a date, and not with hours.
-fn has_date(s: &[u8]) -> bool {
+pub fn has_date(s: &[u8]) -> bool {
     let s = trim(s);
     s.iter().skip(1).take(10).any(|&c| c == b'-')
         || s.len() >= 12 && datetime::parse_loose_datetime(s, 6, false).is_some()
@@ -420,25 +427,28 @@ pub enum Moment {
     Time(i64),
 }
 
-pub fn moment_of(cx: &mut Cx, v: &Value) -> Result<Option<Moment>> {
-    let text;
+fn moment_of(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Moment>> {
+    let (text, arena) = (&mut vec![], Arena::new(1 << 10));
     let mut large = false; // too large for a time
     let v = match v.kind {
         Kind::Time => return Ok(Some(Moment::Time(v.as_int()))),
         Kind::Date | Kind::Datetime => {
             return Ok(
-                real_time(cx, v, Called::Datetime)?.map(|v| Moment::Date(datetime::to_micros(&v)))
+                real_time(cx, v, called)?.map(|v| Moment::Date(datetime::to_micros(&v)))
             );
         }
         Kind::String | Kind::Bytes => v,
         _ => {
-            text = date_digits(v);
-            large = v.as_float().abs() > 8_385_959.0;
-            &Value::string(&text)
+            large = v.as_float() > 8_385_959.0;
+            *text = match large {
+                true => date_digits(v),
+                false => v.text(&arena).to_vec(),
+            };
+            &Value::string(text)
         }
     };
     if has_date(v.s) || large {
-        let v = real_time(cx, v, Called::Datetime)?;
+        let v = real_time(cx, v, called)?;
         return Ok(v.map(|v| Moment::Date(datetime::to_micros(&v))));
     }
     if !v.s.iter().any(u8::is_ascii_digit) {
@@ -449,14 +459,6 @@ pub fn moment_of(cx: &mut Cx, v: &Value) -> Result<Option<Moment>> {
         return Ok(None);
     }
     Ok(as_clock(cx, v)?.map(|v| Moment::Time(v.as_int())))
-}
-
-/// The time of a value that may have a date too.
-fn clock_or_date(cx: &mut Cx, v: &Value) -> Result<Option<i64>> {
-    Ok(moment_of(cx, v)?.map(|m| match m {
-        Moment::Date(us) => us.rem_euclid(DAY),
-        Moment::Time(us) => us,
-    }))
 }
 
 /// ADDTIME, and SUBTIME with -1.
@@ -473,7 +475,7 @@ fn add_time(b: &Build, mut args: Vec<Expr>, sign: i64) -> Expr {
 
 fn time_added<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let t = Type::unpacked(a[3].n);
-    let Some(from) = moment_of(cx, &a[0])? else {
+    let Some(from) = moment_of(cx, &a[0], Called::Either)? else {
         return Ok(Value::NULL);
     };
     let Some(more) = as_clock(cx, &a[1])? else {
@@ -491,7 +493,10 @@ fn time_added<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
         Moment::Time(us) => {
             let us = us + more;
             if us.abs() > LONGEST {
-                return beyond(cx, "TIME");
+                let none = beyond(cx, "TIME")?;
+                if t.kind != Kind::String {
+                    return Ok(none);
+                }
             }
             datetime::time_value(us, t.scale.max(6 * (t.kind == Kind::String) as u8))
         }
@@ -503,10 +508,10 @@ fn time_added<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
 }
 
 fn time_difference<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let Some(x) = moment_of(cx, &a[0])? else {
+    let Some(x) = moment_of(cx, &a[0], Called::Datetime)? else {
         return Ok(Value::NULL);
     };
-    let Some(y) = moment_of(cx, &a[1])? else {
+    let Some(y) = moment_of(cx, &a[1], Called::Datetime)? else {
         return Ok(Value::NULL);
     };
     let us = match (x, y) {

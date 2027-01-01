@@ -85,6 +85,16 @@ impl Build {
         self.strict(t, characters, vec![e])
     }
 
+    /// Bytes as the text that they are in utf8mb4, which is an error if they are none.
+    pub fn must_be_text(&self, e: Expr) -> Expr {
+        let t = Type {
+            kind: Kind::String,
+            collation: self.text,
+            ..e.t
+        };
+        self.strict(t, must_be_text, vec![e])
+    }
+
     /// The first bytes of a value, with zeros after them if there are not so many.
     pub fn fixed_bytes(&self, e: Expr, n: u32) -> Expr {
         let t = Type {
@@ -358,10 +368,12 @@ fn date<'a>(cx: &mut Cx, c: &Column, v: &Value<'a>) -> Result<Value<'a>> {
             || m.no_zero_in_date && !zero && !m.invalid_dates && !datetime::is_real_date(d))
     });
     let Some((d, rest)) = parsed else {
-        conversion(
-            cx,
-            format!("Incorrect datetime value: '{}'", printable(v.s)),
-        )?;
+        if c.kind == ColumnType::Date {
+            truncated(cx, "date", v)?;
+        } else {
+            let text = format!("Incorrect datetime value: '{}'", printable(v.s));
+            conversion(cx, text)?;
+        }
         return Ok(Value::NULL);
     };
     let only_date = c.kind == ColumnType::Date;
