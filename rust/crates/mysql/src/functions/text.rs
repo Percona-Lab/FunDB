@@ -171,11 +171,18 @@ pub const TABLE: &[Entry] = &[
         searching(b, args, find_in_set)
     }),
     special("field", 2, MANY, |b, args| {
-        let text = args.iter().all(|a| a.t.is_text() || a.t.is_list());
+        let text = args.iter().all(|a| !a.t.is_number() && !a.t.is_null());
         let args = match text {
             true => {
                 let others: Vec<usize> = (1..args.len()).collect();
-                for_subject(b, args, &others)
+                let args = args.into_iter().map(|a| {
+                    if a.t.is_text() || a.t.is_list() {
+                        a
+                    } else {
+                        b.as_text(a)
+                    }
+                });
+                for_subject(b, args.collect(), &others)
             }
             false => args.into_iter().map(|a| b.as_number(a, false)).collect(),
         };

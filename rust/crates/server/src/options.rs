@@ -64,7 +64,11 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("mcp-listen", true, ""),
     ("mcp-allow-writes", false, ""),
     ("reset-password", false, ""),
-    ("compatibility", true, ""),
+    (
+        "compatibility",
+        true,
+        "what sessions behave like: mysql9.7 (default), mysql8.0 or mariadb",
+    ),
     ("spool-directory", true, ""),
     ("duckdb-library", true, ""),
     ("tenant-storage-hosts", true, ""),

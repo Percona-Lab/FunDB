@@ -13,13 +13,12 @@ pub mod tables;
 mod tally;
 
 pub use counters::Counter;
-pub use digest::Reading;
+pub use digest::{Reading, digest_text, hash};
 pub use secrets::shown;
 pub use tally::{One, SLOTS, Tally, bound};
 
 use crate::front::lock;
 use counters::{COUNTERS, command_of};
-use digest::digest_text;
 use fundb_engine::{Account, Charge, Counts};
 use fundb_parser::Stmt;
 use fundb_store::spread::Spread;
@@ -275,7 +274,7 @@ impl Stats {
         }
         let p = Arc::new(Pattern {
             schema: schema.map(Into::into),
-            digest: digest::hash(&text),
+            digest: hash(&text),
             text,
             tally: Spread::default(),
         });

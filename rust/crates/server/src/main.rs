@@ -4,6 +4,7 @@ mod options;
 
 use fundb_mysql::session::{Limits, Server};
 use fundb_server::handler::{Administrator, Connection};
+use fundb_store::catalog::Compat;
 use fundb_store::{Database, Options as StoreOptions};
 use fundb_wire::protocol::capability;
 use fundb_wire::{
@@ -165,8 +166,13 @@ async fn run(o: &Options) -> Result<(), Failure> {
         plans: (most / 256) as usize,
     };
     let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
+    let server = Server::new(db, limits);
+    if let Some(name) = o.get("compatibility").filter(|n| !n.is_empty()) {
+        let compat = Compat::named(name).ok_or(format!("unknown compatibility {name}"))?;
+        server.globals.behave_like(compat);
+    }
     let service = Arc::new(Service {
-        server: Arc::new(Server::new(db, limits)),
+        server: Arc::new(server),
         administrator: Arc::new(Administrator {
             name: o.get("user").unwrap_or("root").into(),
             plugin,

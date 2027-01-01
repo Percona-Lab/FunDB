@@ -595,9 +595,22 @@ impl Binder<'_> {
         self.call(f, &x.fn_name.o().as_str(), args)
     }
 
-    /// Whether the version of MySQL no longer has a function.
+    /// Whether the server that the session behaves like does not have a function.
     fn is_gone(&self, name: &str) -> bool {
-        self.build.modes.compat == Compat::MySql97 && matches!(name, "md5" | "sha" | "sha1")
+        let names: &[&str] = match self.build.modes.compat {
+            Compat::MySql97 => &["md5", "sha", "sha1"],
+            Compat::MySql80 => &[],
+            Compat::MariaDb => &[
+                "bin_to_uuid",
+                "icu_version",
+                "is_uuid",
+                "regexp_like",
+                "statement_digest",
+                "statement_digest_text",
+                "uuid_to_bin",
+            ],
+        };
+        names.contains(&name)
     }
 
     /// The error for a function that is not in the tables.
@@ -962,6 +975,14 @@ impl Binder<'_> {
             return Err(unsupported("a SEPARATOR that is not constant"));
         };
         let parts = args.len();
+        let args_of_years = |a: Expr| {
+            if a.t.is_year() {
+                self.build.as_text(a)
+            } else {
+                a
+            }
+        };
+        let mut args: Vec<Expr> = args.into_iter().map(args_of_years).collect();
         let mut order = vec![];
         let mut descends = vec![];
         for item in x.order.iter().flat_map(|o| &o.items) {

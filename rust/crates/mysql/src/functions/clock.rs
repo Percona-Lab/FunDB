@@ -66,7 +66,13 @@ pub const TABLE: &[Entry] = &[
     special("timestamp", 1, 2, |b, mut args| {
         let scale = args.iter().map(scale_of).max().unwrap_or(0);
         let t = Type::of(Kind::Datetime).scale(scale);
-        let first = as_date(b, args.remove(0), Type::of(Kind::Datetime).scale(6), true);
+        let first = as_date(
+            b,
+            args.remove(0),
+            Type::of(Kind::Datetime).scale(6),
+            true,
+            None,
+        );
         args.insert(0, first);
         Ok(b.ready(t, Stamp(scale), args, true))
     }),
@@ -106,7 +112,7 @@ pub const TABLE: &[Entry] = &[
                 None => Ok(Value::NULL),
                 Some(Moment::Date(us)) => {
                     let f = datetime::fields(&datetime::from_micros(us, 6));
-                    format_parts(f, None, format, arena)
+                    format_parts(f, Some(false), format, arena)
                 }
                 Some(Moment::Time(us)) => {
                     let n = us.abs();
@@ -795,6 +801,9 @@ impl Read {
             }
             self.f[3] = self.f[3] % 12 + if self.afternoon { 12 } else { 0 };
         }
+        if self.day_of_year > 0 && self.f[0] == 0 {
+            return None;
+        }
         let mut day = (self.day_of_year > 0).then(|| first_day(self.f[0]) + self.day_of_year - 1);
         if let Some((week, monday, strict)) = self.week
             && self.weekday > 0
@@ -907,12 +916,17 @@ pub fn timed(b: &Build, t: Type, f: fundb_engine::Function, args: Vec<Expr>) -> 
 }
 
 /// A value read as a DATE or DATETIME.
-/// `exact` asks for a day of the calendar.
-pub fn as_date(b: &Build, e: Expr, t: Type, exact: bool) -> Expr {
+/// `exact` asks for a day of the calendar. What is no date becomes `other`.
+pub fn as_date(b: &Build, e: Expr, t: Type, exact: bool, other: Option<Value>) -> Expr {
     if e.t.is_time() && e.t.kind == t.kind {
         return e;
     }
-    let args = vec![e, Expr::info(t.packed()), Expr::info(exact as i64)];
+    let args = vec![
+        e,
+        Expr::info(t.packed()),
+        Expr::info(exact as i64),
+        other.map_or(Expr::info(0), |v| Expr::literal(&v)),
+    ];
     let f: fundb_engine::Function = |cx, arena, a| {
         let t = Type::unpacked(a[1].n);
         let v = match a[2].n {
@@ -920,7 +934,9 @@ pub fn as_date(b: &Build, e: Expr, t: Type, exact: bool) -> Expr {
             _ => real_time(cx, &a[0], Called::Datetime)?,
         };
         Ok(match v {
-            None => Value::NULL,
+            None if a[0].is_null() => Value::NULL,
+            None if a[3].kind == Kind::Int => Value::NULL,
+            None => a[3],
             Some(v) if t.kind == Kind::Date => datetime::to_date(&v),
             Some(v) => round_time(
                 Value::number_of(Kind::Datetime, v.scale, v.n),

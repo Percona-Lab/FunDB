@@ -295,6 +295,7 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
 
 /// A value as an integer without a sign.
 pub fn as_bits(b: &Build, e: Expr) -> Expr {
+    let e = b.in_range(b.unwritten(e));
     let t = Type::of(Kind::Uint);
     if e.t.is_integer() {
         return e;

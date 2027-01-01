@@ -77,6 +77,7 @@ impl Build {
 
     /// A text that is used as an integer: the one at its start, with a warning about the rest.
     pub fn as_whole(&self, e: Expr) -> Expr {
+        let e = self.in_range(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
@@ -87,9 +88,48 @@ impl Build {
         self.strict(t, whole_of, vec![e])
     }
 
+    /// A date or time that a function wrote as text counts as the number of its digits.
+    pub fn unwritten(&self, e: Expr) -> Expr {
+        let text = crate::functions::text_of_time(self);
+        let is_time = (e.t.kind, e.t.width, e.t.length) == (text.kind, text.width, text.length);
+        if !is_time || e.column().is_some() {
+            return e;
+        }
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(Kind::Float)
+        };
+        let f: fundb_engine::Function = |_, arena, a| {
+            let s = a[0].text(arena);
+            let time = match s.contains(&b'-') && !s.starts_with(b"-") {
+                true => datetime::parse_loose_datetime(s, 6, true).map(|p| match s.len() {
+                    ..=10 => datetime::to_date(&p.0),
+                    _ => p.0,
+                }),
+                false => datetime::parse_clock(s, 6).map(|p| p.0),
+            };
+            let n = time.map_or(0.0, |v| to_number(&v, arena).as_float());
+            Ok(Value::float(n))
+        };
+        self.strict(t, f, vec![e])
+    }
+
+    /// A DOUBLE that was computed has to fit where an integer is needed.
+    pub fn in_range(&self, e: Expr) -> Expr {
+        if e.t.kind != Kind::Float || e.column().is_some() || e.known().is_some() {
+            return e;
+        }
+        let f: fundb_engine::Function = |_, _, a| match a[0].as_float() {
+            f if f.abs() > i64::MAX as f64 => Err(crate::error::out_of_range("BIGINT")),
+            _ => Ok(a[0]),
+        };
+        self.strict(e.t, f, vec![e])
+    }
+
     /// A text that is used as a number, with a warning if it is none. With `exact` it counts as
     /// a DECIMAL.
     pub fn as_number(&self, e: Expr, exact: bool) -> Expr {
+        let e = self.unwritten(e);
         if !e.t.is_text() {
             return e;
         }
@@ -124,6 +164,7 @@ impl Build {
 
     /// The first bytes of a value, with zeros after them if there are not so many.
     pub fn fixed_bytes(&self, e: Expr, n: u32) -> Expr {
+        let e = if e.t.is_year() { self.as_text(e) } else { e };
         let t = Type {
             not_null: e.t.not_null && n as usize <= MAX_PACKET,
             ..Type::of(Kind::Bytes).length(n)
@@ -132,6 +173,10 @@ impl Build {
     }
 
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
+        let e = match to.get_type() {
+            mysql::TYPE_LONGLONG => self.in_range(self.unwritten(e)),
+            _ => e,
+        };
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));
         let unsigned = to.has_flag(mysql::UNSIGNED_FLAG);
         let precise = || {
@@ -273,7 +318,11 @@ fn float<'a, const SHORT: bool>(
 ) -> Result<Value<'a>> {
     check_number(cx, &a[0])?;
     let f = to_number(&a[0], arena).as_float();
-    Ok(Value::float_of_column(f, SHORT))
+    let v = Value::float_of_column(f, SHORT);
+    if f.is_finite() && !v.as_float().is_finite() {
+        return Err(crate::error::out_of_range("DOUBLE"));
+    }
+    Ok(v)
 }
 
 /// Bytes that are to be text, unless they are none.
@@ -376,16 +425,20 @@ fn converted<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
         ColumnType::Date if v.kind == Kind::Datetime => return Ok(datetime::to_date(&v)),
         _ => {}
     }
-    if let Ok(v) = assign(&c, &v, 1, arena) {
+    let is_number = v.is_integer() || matches!(v.kind, Kind::Decimal | Kind::Float);
+    let zero = is_date && f.modes.no_zero_date && is_number && !value::truth(&v);
+    if !zero && let Ok(v) = assign(&c, &v, 1, arena) {
         return Ok(v);
+    }
+    if is_date && is_number {
+        let text = format!("Incorrect datetime value: '{}'", value::in_warning(&v));
+        conversion(cx, text)?;
     }
     if is_date || c.kind == ColumnType::Time {
         return Ok(Value::NULL);
     }
-    match c.kind {
-        ColumnType::Decimal => out_of_range(cx, a[3].s)?,
-        ColumnType::Float | ColumnType::Double => return Err(crate::error::out_of_range("DOUBLE")),
-        _ => {}
+    if c.kind == ColumnType::Decimal {
+        out_of_range(cx, a[3].s)?;
     }
     nearest(&c, &v, arena)
 }
@@ -492,9 +545,15 @@ fn integer<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Resul
             false => Value::int(n as i64),
         }));
     }
+    if v.kind == Kind::Float {
+        let n = crate::functions::integer(cx, &v, arena)?;
+        return Ok(Whole::Done(match c.unsigned {
+            true => Value::uint(n),
+            false => Value::int(n as i64),
+        }));
+    }
     if c.unsigned && to_number(&v, arena).as_float() < 0.0 {
         return Ok(Whole::Done(Value::uint(bits(&v, arena))));
     }
     Ok(Whole::Rest(v))
 }
-

@@ -73,6 +73,14 @@ pub struct Modes {
 }
 
 impl Modes {
+    /// How they change the way the digest of a statement is made.
+    pub fn reading(&self) -> crate::stats::Reading {
+        crate::stats::Reading {
+            ansi_quotes: self.ansi_quotes,
+            no_escapes: self.no_escapes,
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Modes> {
         let text = if text.eq_ignore_ascii_case("DEFAULT") {
             DEFAULT.into()

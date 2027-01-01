@@ -543,7 +543,12 @@ pub fn check_as(cx: &mut Cx, kind: &str, v: &Value) -> Result<()> {
     if !v.is_text() || v.kind == Kind::Bytes && v.scale == 1 || whole(v.s) {
         return Ok(());
     }
-    front::truncated(cx, kind, v)
+    // Of bytes only those before a zero are shown.
+    let mut shown = *v;
+    if v.kind == Kind::Bytes {
+        shown.s = v.s.split(|&c| c == 0).next().unwrap_or_default();
+    }
+    front::truncated(cx, kind, &shown)
 }
 
 /// The text of a value to read as a date. Numbers may lack the century and zeros at the start:

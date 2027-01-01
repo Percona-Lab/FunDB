@@ -14,6 +14,7 @@ use crate::stats::{Own, Stats};
 use crate::types::MAX_PACKET;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
+use fundb_store::catalog::Compat;
 use fundb_store::{Kind, LockMode, OwnedValue, Value};
 use fundb_wire::protocol::status;
 use jiff::tz::TimeZone;
@@ -317,9 +318,12 @@ pub fn collation_for(name: &str) -> Option<Collation> {
     }
 }
 
-/// The global values, which all sessions begin with.
+/// The global values, which all sessions begin with, and the server that they behave like.
 #[derive(Default)]
-pub struct Globals(Mutex<HashMap<&'static str, OwnedValue>>);
+pub struct Globals(
+    Mutex<HashMap<&'static str, OwnedValue>>,
+    std::sync::OnceLock<Compat>,
+);
 
 impl Globals {
     fn value(&self, name: &str) -> Result<OwnedValue> {
@@ -329,6 +333,15 @@ impl Globals {
 
     pub fn is_on(&self, name: &str) -> bool {
         self.value(name).is_ok_and(|v| v.get().n != 0)
+    }
+
+    /// Has all sessions behave like this server, from the start.
+    pub fn behave_like(&self, c: Compat) {
+        self.1.get_or_init(|| c);
+        if c == Compat::MariaDb {
+            let modes = b"STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
+            self.begin_with("sql_mode", Value::string(modes).to_owned());
+        }
     }
 
     /// Gives a variable another value from the start.
@@ -491,7 +504,10 @@ impl Vars {
             next_read_only: None,
             collation: DEFAULT_COLLATION.into(),
             text: Collation::IgnoreCase,
-            modes: MODES.clone(),
+            modes: match globals.1.get() {
+                Some(c) => Arc::new(Modes::clone(&MODES).of(*c)),
+                None => MODES.clone(),
+            },
             zone: TimeZone::UTC,
             functions: Arc::default(),
             clock: None,

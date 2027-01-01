@@ -445,7 +445,8 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
         .iter()
         .all(|a| a.t.is_time() || a.t.kind == Kind::Time || a.t.is_null());
     if dates && !only_times {
-        // Other values are read as dates, and the result is the text of one.
+        // Other values are read as dates, and the result is the text of one. What is no date
+        // is never the result.
         let t = match has(Kind::Datetime) {
             true => Type::of(Kind::Datetime).scale(args.iter().fold(0, |n, a| n.max(a.t.scale))),
             false => Type::of(Kind::Date),
@@ -455,9 +456,11 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
         } else {
             t
         };
+        let last = if largest { 0 } else { u64::MAX >> 1 };
+        let last = Value::number_of(t.kind, t.scale, last);
         let args = args
             .into_iter()
-            .map(|a| super::clock::as_date(b, a, t, false));
+            .map(|a| super::clock::as_date(b, a, t, false, Some(last)));
         let e = b.strict(t, f, args.collect());
         return Ok(b.as_text(e));
     }

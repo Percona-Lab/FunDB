@@ -245,12 +245,12 @@ pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static
     Ok(Some(t))
 }
 
+/// The year, month or day. The numbers up to 31 are days without a month of the year 2000.
 fn field<'a>(cx: &mut Cx, a: &[Value<'a>], i: usize) -> Result<Value<'a>> {
-    let v = dated(cx, &a[0], false)?;
-    if i == 0 && v.is_some_and(|v| datetime::is_zero_date(&v)) && !a[0].is_text() && !a[0].is_time()
-    {
-        return Ok(Value::int(2000)); // YEAR(0)
+    if a[0].is_integer() && a[0].n <= 31 {
+        return Ok(Value::int([2000, 0, a[0].as_int()][i]));
     }
+    let v = dated(cx, &a[0], false)?;
     Ok(v.map_or(Value::NULL, |v| Value::int(datetime::fields(&v)[i])))
 }
 
@@ -277,7 +277,7 @@ fn week_or_year<'a>(
     }
     let mode = match a.get(1) {
         Some(m) if m.is_null() => return Ok(Value::int(0)),
-        Some(m) => integer(cx, m, arena)? as i64,
+        Some(m) => integer(cx, m, arena)? as i32 as i64,
         _ => 0,
     };
     // A negative one counts as 0, also for YEARWEEK.
@@ -367,11 +367,17 @@ pub fn first_day(year: i64) -> i64 {
 /// Monday, bit 1 counts the days before week 1 to the previous year, and bit 2 selects how week 1
 /// is found, see WEEK() in the MySQL manual.
 pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
+    week_in(year_of(days), days, mode)
+}
+
+/// The same for a day whose year is known. One without a month is before its year, where MySQL
+/// has numbers that are too large.
+fn week_in(year: i64, days: i64, mode: i64) -> (i64, i64) {
     let (monday, mut week_year, mut full) = (mode & 1 != 0, mode & 2 != 0, mode & 4 != 0);
     if !monday {
         full = !full;
     }
-    let mut year = year_of(days);
+    let mut year = year;
     let start_of_year = first_day(year);
     let mut first = (start_of_year + 4).rem_euclid(7); // the day of the week, from Sunday
     if monday {
@@ -380,7 +386,7 @@ pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
     let day = days - start_of_year;
     let mut start = 0;
     let short = |weekday: i64| full && weekday != 0 || !full && weekday >= 4;
-    if day < 7 - first {
+    if (0..7 - first).contains(&day) {
         if !week_year && short(first) {
             return (year, 0);
         }
@@ -395,6 +401,7 @@ pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
     } else {
         day - (start - first)
     };
+    let passed = passed as u32 as i64; // negative ones are large in MySQL
     if week_year && passed >= 52 * 7 {
         let length = first_day(year + 1) - first_day(year);
         if !short((first + length) % 7) {
@@ -457,6 +464,7 @@ pub fn format_parts<'a>(
         return Ok(Value::NULL);
     }
     let days = day_of(f[0], f[1], f[2]);
+    let week_of = |days, mode| week_in(f[0], days, mode);
     let weekday = weekday_of(days) as usize;
     let hour = (f[3] + 11) % 12 + 1;
     let half = if f[3] % 24 >= 12 { "PM" } else { "AM" };
@@ -472,12 +480,8 @@ pub fn format_parts<'a>(
         };
         at.next();
         let no_date = f[..3] == [0; 3];
-        let only_dates: &[u8] = if negative.is_some() {
-            b"aDWjUuVvXxw"
-        } else {
-            b"aWw"
-        };
-        if f[1] == 0 && b"bM".contains(&c) || no_date && only_dates.contains(&c) {
+        let only_dates = negative.is_some() && b"aDWjUuVvXxw".contains(&c);
+        if only_dates || f[1] == 0 && b"bM".contains(&c) || no_date && b"aWw".contains(&c) {
             return Ok(Value::NULL); // there is no such day
         }
         if no_date && let Some(text) = of_no_date(c) {

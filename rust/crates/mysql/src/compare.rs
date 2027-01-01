@@ -258,7 +258,8 @@ impl Build {
             | ((e.origin == Origin::Variable) as i64 * VARIABLE)
             | (e.is_fixed() as i64 * FIXED)
             | ((place != Place::Alone) as i64 * LENIENT)
-            | ((place == Place::Listed) as i64 * LISTED);
+            | ((place == Place::Listed) as i64 * LISTED)
+            | ((other.t.width == Some(ColumnType::Timestamp)) as i64 * STAMP);
         let once = self.once(&e);
         let name = other.column.as_deref().unwrap_or("");
         let args = vec![
@@ -288,6 +289,10 @@ impl Build {
     /// Has a text that is compared with a number warn if it is none.
     pub fn numbered(&mut self, e: Expr, other: &Type) -> Expr {
         if !other.is_number() || !e.t.is_text() {
+            return e;
+        }
+        let e = self.unwritten(e);
+        if !e.t.is_text() {
             return e;
         }
         let once = if e.t.kind == Kind::Bytes && e.value().is_some() {
@@ -469,6 +474,7 @@ const VARIABLE: i64 = 4;
 const FIXED: i64 = 8;
 const LENIENT: i64 = 16;
 const LISTED: i64 = 32;
+const STAMP: i64 = 64;
 
 /// Converts a text for a comparison with a DATE or DATETIME.
 fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -525,6 +531,7 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
             if is(LENIENT) {
                 return Ok(Value::number_of(Kind::Bytes, NO_DATE, 0));
             }
+            let kind = if is(STAMP) { "TIMESTAMP" } else { kind };
             Err(error(
                 code::WRONG_VALUE,
                 format!("Incorrect {kind} value: '{}'", printable(v.s)),
