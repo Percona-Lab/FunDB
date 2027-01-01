@@ -5,9 +5,9 @@ use super::date::{Called, DAY, SECOND, as_clock, as_time, day_of, real_time, usu
 use super::encode::integer;
 use crate::error::unsupported;
 use crate::expr::{Build, Expr};
-use crate::front::{Cx, truncated};
+use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::Type;
-use crate::value::trim;
+use crate::value::{printable, trim};
 use fundb_engine::Result;
 use fundb_parser::TimeUnitType as Unit;
 use fundb_store::catalog::ColumnType;
@@ -143,21 +143,12 @@ fn amount_of(cx: &mut Cx, v: &Value, unit: Unit, arena: &Arena) -> Result<Option
             let us = seconds(cx, v, arena)?;
             return Ok((us.abs() < 1 << 60).then_some(us as i128));
         }
-        let n = integer(cx, v, arena)?;
-        let far = v.kind == Kind::Uint && n > i64::MAX as u64;
-        if far
-            || !v.is_integer()
-                && matches!(n as i64, i64::MIN | i64::MAX | -1)
-                && v.as_float().abs() > 2.0
-        {
+        let n = integer(cx, v, arena)? as i64;
+        let far = matches!(n, i64::MIN | i64::MAX | -1) && v.as_float().abs() > 2.0;
+        if far && !v.is_integer() || n == i64::MIN {
             return Ok(None);
         }
-        let n = if v.kind == Kind::Uint {
-            n as i128
-        } else {
-            n as i64 as i128
-        };
-        return Ok(Some(n * size as i128));
+        return Ok(Some(n as i128 * size as i128));
     }
     // The numbers in a text are those of the last parts.
     let text = trim(v.text(arena));
@@ -348,8 +339,11 @@ fn time_with_day(cx: &mut Cx, v: &Value) -> Result<Option<([i64; 7], i64)>> {
         Kind::Date | Kind::Datetime => return Ok(Some((datetime::fields(v), 1))),
         Kind::String | Kind::Bytes | Kind::Time | Kind::Null => *v,
         _ => {
-            // Numbers are dates if they can be.
-            let text = crate::value::date_digits(v);
+            // Numbers of five digits and more are dates if they can be.
+            let text = match v.as_float() < 10_000.0 {
+                true => vec![],
+                false => crate::value::date_digits(v),
+            };
             if let Some((d, rest)) = datetime::parse_loose_datetime(&text, 6, false) {
                 if !trim(rest).is_empty() {
                     truncated(cx, "date", v)?;
@@ -359,11 +353,15 @@ fn time_with_day(cx: &mut Cx, v: &Value) -> Result<Option<([i64; 7], i64)>> {
             *v
         }
     };
-    if v.is_text()
-        && has_date(v.s)
-        && let Some((d, _)) = datetime::parse_loose_datetime(v.s, 6, false)
-    {
-        return Ok(Some((datetime::fields(&d), 1)));
+    if v.is_text() && has_date(v.s) && v.s.iter().any(u8::is_ascii_digit) {
+        let zero = cx.front::<Front>()?.modes.no_zero_date;
+        let parsed = datetime::parse_loose_datetime(v.s, 6, false);
+        let d = parsed.filter(|(d, _)| !zero || !datetime::is_zero_date(d));
+        if d.is_none() {
+            let text = format!("Incorrect datetime value: '{}'", printable(v.s));
+            conversion(cx, text)?;
+        }
+        return Ok(d.map(|(d, _)| (datetime::fields(&d), 1)));
     }
     Ok(as_clock(cx, &v)?.map(|t| hours(t.as_int())))
 }

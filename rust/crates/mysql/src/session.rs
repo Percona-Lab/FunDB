@@ -12,7 +12,7 @@ use crate::fields;
 use crate::front::{Front, lock};
 use crate::listing::{self, ERROR};
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
-use crate::stats::{About, Counter, One, Reading, Slot, Stats, shown};
+use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
@@ -736,10 +736,7 @@ impl Session {
             known,
             schema: self.schema.as_deref(),
             text,
-            reading: Reading {
-                ansi_quotes: self.vars.modes.ansi_quotes,
-                no_escapes: self.vars.modes.no_escapes,
-            },
+            reading: self.vars.modes.reading(),
             statement,
         };
         let slow = one.time() >= self.vars.slow_after;
