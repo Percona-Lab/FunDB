@@ -12,8 +12,18 @@ use crate::run::{Next, Node, Run, Step};
 pub struct Through {
     pub below: Box<dyn Node>,
     pub pipe: Pipe,
-    /// `Context::row_number` is to count the rows that come here.
-    pub counts: bool,
+    pub counts: Counts,
+}
+
+/// What `Context::row_number` counts.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Counts {
+    /// Nothing of its own.
+    No,
+    /// The rows that come here.
+    Selected,
+    /// Also the rows of their chunks that a condition has left out.
+    Read,
 }
 
 /// Copies some values of each row into chunks with other registers, from the first one on.
@@ -47,7 +57,7 @@ impl Node for Project {
         Ok(Box::new(State {
             below: self.below.start(run)?,
             pipe: None,
-            counts: false,
+            counts: Counts::No,
             count: 0,
             take: &self.take,
         }))
@@ -65,7 +75,7 @@ impl Node for Project {
 struct State<'p> {
     below: Box<dyn Step + 'p>,
     pipe: Option<&'p Pipe>,
-    counts: bool,
+    counts: Counts,
     count: u64,
     take: &'p [Operand],
 }
@@ -76,9 +86,10 @@ impl State<'_> {
             return Ok(None);
         };
         if let Some(p) = self.pipe {
-            if self.counts {
-                let rows = chunk.selection.clone();
-                let count = rows.len() as u64;
+            if self.counts != Counts::No {
+                let all = chunk.rows() as u64;
+                let rows = (self.counts == Counts::Selected).then(|| chunk.selection.clone());
+                let count = rows.as_ref().map_or(all, |r| r.len() as u64);
                 run.cx
                     .counted(self.count, rows, |cx| p.run(cx, &mut chunk))?;
                 self.count += count;

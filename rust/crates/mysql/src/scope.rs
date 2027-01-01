@@ -321,6 +321,18 @@ impl Binder<'_> {
             {
                 return Ok(e);
             }
+            if let Found::Column(src, c) = found
+                && bare
+                && at == top
+                && s.clause == GROUP
+                && let Ok(Some(e)) = s.alias(&name)
+                && e.column().map(|x| (x.source, x.column)) != Some((src, c))
+            {
+                self.notes.push(Raised {
+                    code: 1052,
+                    text: format!("Column '{name}' in {GROUP} is ambiguous").into(),
+                });
+            }
             let Found::Column(src, c) = found else {
                 if at < top
                     && let Some(e) = self.outer_alias(at, n)?
@@ -340,11 +352,7 @@ impl Binder<'_> {
                     item: None,
                 });
             }
-            return Ok(if at < top {
-                self.from_outside(at, e)
-            } else {
-                e
-            });
+            return Ok(if at < top { self.brought_in(at, e) } else { e });
         }
         let here = &self.scopes[top];
         if bare
@@ -411,11 +419,11 @@ impl Binder<'_> {
             ));
         }
         let e = o.e.clone();
-        Ok(Some(self.from_outside(at, e)))
+        Ok(Some(self.brought_in(at, e)))
     }
 
     /// Makes a value of the query number `at` available in the innermost one.
-    pub fn from_outside(&mut self, at: usize, e: Expr) -> Expr {
+    pub fn brought_in(&mut self, at: usize, e: Expr) -> Expr {
         for s in &mut self.scopes[at + 2..] {
             s.block.deep = true;
         }
@@ -905,6 +913,7 @@ pub fn derived(
         if t.is_null() {
             t.kind = fundb_store::Kind::Bytes;
         }
+        t.varying |= o.e.column().is_none();
         if t.compares_as_text() {
             t.firm = crate::types::Firm::Implicit;
         }

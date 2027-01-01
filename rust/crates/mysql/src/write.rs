@@ -13,7 +13,7 @@ use crate::stage::Stage;
 use crate::statement::output;
 use crate::types::Type;
 use crate::value::{number_in, truth};
-use fundb_engine::steps::{self, Clash, OnDuplicate, Target};
+use fundb_engine::steps::{self, Clash, Counts, OnDuplicate, Target};
 use fundb_engine::{Error, Node as Plan, Op, Operand, Pipe, Program, Raised, Reg, Result, Work};
 use fundb_parser::{
     Assignment, ByItem, ColumnName, DeleteStmt, Expr as Ast, InsertStmt, Limit, ResultSet,
@@ -76,6 +76,7 @@ type Set = Vec<(usize, Expr)>;
 
 pub struct Update {
     block: Block,
+    ignore: bool,
     /// The source, the column and its value.
     set: Vec<(usize, usize, Expr)>,
 }
@@ -121,6 +122,8 @@ impl Change {
 /// What a function needs to know of a column that gets a value.
 const ADJUST: i64 = 1;
 const NUMBERED: i64 = 2;
+/// The value comes unchanged from a VARCHAR column to another one.
+const COPIED: i64 = 4;
 
 /// The scale of the NULL that stands for DEFAULT if the column has none. The error is that of the
 /// column, after those of the columns before it.
@@ -156,7 +159,41 @@ fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
         }
     }
     let row = cx.row_number();
+    if flags & COPIED != 0
+        && let Some(s) = cut(c, &v)
+    {
+        let text = format!("Data truncated for column '{}' at row {row}", c.name);
+        if flags & ADJUST == 0 {
+            return Err(error(1265, text));
+        }
+        cx.warn(1265, text);
+        v.s = s;
+    }
     assign_in(cx, c, &v, (row, flags & ADJUST != 0), arena)
+}
+
+/// The part of a text that there is room for, if that is not all.
+fn cut<'a>(c: &catalog::Column, v: &Value<'a>) -> Option<&'a [u8]> {
+    let most = c.length as usize;
+    if v.s.len() <= most {
+        return None;
+    }
+    if c.binary {
+        return Some(&v.s[..most]);
+    }
+    let (end, _) = std::str::from_utf8(v.s).ok()?.char_indices().nth(most)?;
+    Some(&v.s[..end])
+}
+
+/// COPIED, if a value is one of a column like this one.
+fn copies(c: &catalog::Column, e: &Expr) -> i64 {
+    let kind = if c.binary { Kind::Bytes } else { Kind::String };
+    let copied = c.kind == ColumnType::Varchar && e.t.varying && e.t.kind == kind;
+    if copied && e.column().is_some() {
+        COPIED
+    } else {
+        0
+    }
 }
 
 /// The value of a column for which neither the statement nor the definition has one.
@@ -312,12 +349,13 @@ impl Binder<'_> {
     }
 
     pub fn update(&mut self, x: &UpdateStmt) -> Result<Change> {
-        if x.ignore_err {
-            return Err(unsupported("UPDATE IGNORE"));
-        }
-        if x.with.is_some() || !x.returning.is_empty() {
+        if !x.returning.is_empty() {
             return Err(unsupported("this form of UPDATE"));
         }
+        let before = match &x.with {
+            Some(w) => self.with(w)?,
+            None => self.with.len(),
+        };
         let mut set = vec![];
         let done = self.target(&x.table_refs).and_then(|()| {
             for a in &x.list {
@@ -329,15 +367,21 @@ impl Binder<'_> {
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
+        self.with.truncate(before);
         let block = self.popped(done)?;
         check_reads(&block, &set.iter().map(|s| s.0).collect())?;
-        Ok(Change::Update(Box::new(Update { block, set })))
+        let ignore = x.ignore_err;
+        Ok(Change::Update(Box::new(Update { block, ignore, set })))
     }
 
     pub fn delete(&mut self, x: &DeleteStmt) -> Result<Change> {
-        if x.with.is_some() || !x.returning.is_empty() {
+        if !x.returning.is_empty() {
             return Err(unsupported("this form of DELETE"));
         }
+        let before = match &x.with {
+            Some(w) => self.with(w)?,
+            None => self.with.len(),
+        };
         let mut from = vec![0];
         let done = self.target(&x.table_refs).and_then(|()| {
             if let (true, Some(list)) = (x.is_multi_table, &x.tables) {
@@ -366,6 +410,7 @@ impl Binder<'_> {
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
+        self.with.truncate(before);
         let block = self.popped(done)?;
         check_reads(&block, &from.iter().copied().collect())?;
         Ok(Change::Delete(Box::new(block), from))
@@ -665,6 +710,7 @@ impl Planner<'_> {
                 new: 0,
                 stamps: vec![],
                 repeats,
+                leave_out: None,
             });
         }
         let below = stage.finish().node;
@@ -682,10 +728,16 @@ impl Planner<'_> {
         for e in &values {
             self.ready(&mut stage, b, e)?;
         }
-        stage.count();
+        // MySQL counts what it reads, unless the rows were sorted or joined.
+        let as_read = b.sources.len() == 1 && b.order.is_empty();
+        stage.count(if as_read {
+            Counts::Read
+        } else {
+            Counts::Selected
+        });
         let repeats = repeats(b);
         let (mut targets, mut tables) = (vec![], vec![]);
-        let adjust = !self.build.modes.strict;
+        let adjust = x.ignore || !self.build.modes.strict;
         for &i in &sources {
             let Some(table) = b.sources[i].table() else {
                 return Err(Error::Plan("a target that is no table"));
@@ -704,6 +756,9 @@ impl Planner<'_> {
                 new,
                 stamps,
                 repeats,
+                leave_out: x
+                    .ignore
+                    .then(|| (self.all_columns(table), left_out as steps::Warn)),
             });
         }
         let below = stage.finish().node;
@@ -711,6 +766,11 @@ impl Planner<'_> {
             node: Box::new(steps::Update { below, targets }),
             tables,
         })
+    }
+
+    fn all_columns(&self, t: &Arc<Table>) -> Arc<Access> {
+        let every: Vec<usize> = (0..t.def.columns.len()).collect();
+        Arc::new(Access::of_rows(t, &every, &self.catalog.packing))
     }
 
     fn plan_insert(&mut self, x: &Insert) -> Result<Changing> {
@@ -729,7 +789,7 @@ impl Planner<'_> {
                 let made = self.block(b, &wanted);
                 self.depth -= 1;
                 let (mut stage, given) = made?;
-                stage.count();
+                stage.count(Counts::Selected);
                 (stage, given)
             }
             From::Rows(rows) => self.values(x, rows)?,
@@ -747,6 +807,9 @@ impl Planner<'_> {
                 let mut flags = 0;
                 if auto == Some(c) {
                     flags |= NUMBERED;
+                }
+                if let From::Query(b) = &x.from {
+                    flags |= copies(column, &b.out[i].e);
                 }
                 let null = |r: &[Expr]| r[i].t.is_null();
                 let only_null = matches!(&x.from, From::Rows(r) if r.iter().all(|r| null(r)));
@@ -781,8 +844,6 @@ impl Planner<'_> {
             How::Replace => Clash::Replace,
             How::Update(set, more) => Clash::Update(Box::new(self.on_duplicate(t, set, more)?)),
         };
-        let every: Vec<usize> = (0..t.def.columns.len()).collect();
-        let access = Access::of_rows(t, &every, &self.catalog.packing);
         let auto = auto.map(|c| {
             let failed = Raised {
                 code: 1467,
@@ -798,7 +859,7 @@ impl Planner<'_> {
                 row,
                 auto,
                 clash,
-                access: Arc::new(access),
+                access: self.all_columns(t),
             }),
             tables: vec![t.clone()],
         })
@@ -917,7 +978,7 @@ fn changed(
     for (c, e) in set {
         let v = layout.emit(e, &mut ops)?;
         let to = new + *c as Reg;
-        let flags = if adjust { ADJUST } else { 0 };
+        let flags = if adjust { ADJUST } else { 0 } | copies(&columns[*c], e);
         ops.push(storing(v, about(number, *c, flags), to)?);
         let leaf = Leaf::Column(source, *c as u32);
         layout.at.insert(leaf, Operand::Reg(to));

@@ -144,6 +144,8 @@ pub struct Planned {
     pub tables: Vec<Arc<Table>>,
     /// The query has a LIMIT, so that `sql_select_limit` does not count.
     pub limited: bool,
+    /// A change with IGNORE, for which what would be errors in strict mode are warnings.
+    pub ignore: bool,
     /// Warnings about the text of the statement.
     pub notes: Vec<fundb_engine::Raised>,
     /// It can be used once only.
@@ -643,6 +645,12 @@ fn make(
             None
         }
     };
+    let ignore = match task {
+        Task::Change(Stmt::Insert(x)) => x.ignore_err,
+        Task::Change(Stmt::Update(x)) => x.ignore_err,
+        Task::Change(Stmt::Delete(x)) => x.ignore_err,
+        _ => false,
+    };
     let fields = block.as_ref().map(fields::of_block);
     if let Some(block) = &mut block {
         b.build.rewrite(block, &mut []);
@@ -703,6 +711,7 @@ fn make(
         purpose,
         tables,
         limited,
+        ignore,
         notes: b.notes,
         volatile: b.volatile,
         uses: b.uses,

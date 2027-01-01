@@ -10,11 +10,14 @@ use fundb_store::table::Table;
 use fundb_store::{Access, Counter, Kind, Value, duplicate_of};
 use std::sync::Arc;
 
+/// Notes that a row was left out because of another one.
+pub type Warn = fn(&mut Context<'_>, &fundb_store::Failure);
+
 /// What happens to a row whose key exists already.
 pub enum Clash {
     Fail,
     /// It is left out, and the function notes a warning.
-    LeaveOut(fn(&mut Context<'_>, &fundb_store::Failure)),
+    LeaveOut(Warn),
     /// The rows in the way are removed.
     Replace,
     Update(Box<OnDuplicate>),
@@ -54,6 +57,7 @@ impl Node for Insert {
         Ok(Box::new(State {
             node: self,
             below: self.below.start(run)?,
+            stored: 0,
         }))
     }
 
@@ -69,6 +73,8 @@ impl Node for Insert {
 struct State<'p> {
     node: &'p Insert,
     below: Box<dyn Step + 'p>,
+    /// The rows that had to be looked up first so far.
+    stored: u64,
 }
 
 /// How many rows are looked up ahead when rows can be in the way.
@@ -169,6 +175,7 @@ impl State<'_> {
             }
             for (row, more) in rows.chunks(columns).zip(&mut more) {
                 self.store(run, row, more).await?;
+                self.stored += 1;
             }
         }
         Ok(())
@@ -252,7 +259,8 @@ impl State<'_> {
             super::copy_row(&held.arena, row, &mut values[columns..])?;
             super::copy_row(&held.arena, more, &mut values[2 * columns..])
         })?;
-        how.pipe.run(&mut run.cx, &mut c)?;
+        run.cx
+            .counted(self.stored, None, |cx| how.pipe.run(cx, &mut c))?;
         c.check()?;
         run.counts.found += 1;
         let all = c.row(0);

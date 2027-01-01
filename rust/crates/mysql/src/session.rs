@@ -1042,7 +1042,7 @@ impl Session {
                     _ => Err(e),
                 },
                 Ok(plan) => {
-                    let mut front = self.vars.front(now, change);
+                    let mut front = self.vars.front(now, change && !plan.ignore);
                     front.tables = plan.tables.clone();
                     let rows = matches!(plan.purpose, Purpose::Rows);
                     let found = answer.counts_found();

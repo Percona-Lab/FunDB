@@ -774,7 +774,7 @@ impl Binder<'_> {
         match e.node {
             Node::Const(_) => e,
             Node::Param(_) if e.deps & OUTER == 0 => e,
-            _ => self.from_outside(at, e),
+            _ => self.brought_in(at, e),
         }
     }
 
@@ -838,7 +838,7 @@ impl Binder<'_> {
             let inner = self.scopes.split_off(top - up + 1);
             let e = self.own_aggregate(x);
             self.scopes.extend(inner);
-            return Ok(self.from_outside(top - up, e?));
+            return Ok(self.brought_in(top - up, e?));
         }
         self.own_aggregate(x)
     }

@@ -681,7 +681,7 @@ impl Planner<'_> {
             Box::new(steps::Through {
                 below,
                 pipe,
-                counts: false,
+                counts: steps::Counts::No,
             })
         }))
     }
@@ -1085,7 +1085,7 @@ impl Planner<'_> {
             Box::new(steps::Through {
                 below: sort,
                 pipe,
-                counts: false,
+                counts: steps::Counts::No,
             })
         });
         Ok((stage, after))

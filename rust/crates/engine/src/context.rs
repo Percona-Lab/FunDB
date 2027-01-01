@@ -80,14 +80,14 @@ impl<'r> Context<'r> {
         self.before + row + 1
     }
 
-    /// Runs `f` with row numbers that count only `rows`, after `before` others.
+    /// Runs `f` with row numbers that count only `rows`, if given, after `before` others.
     pub(crate) fn counted<T>(
         &mut self,
         before: u64,
-        rows: Vec<u32>,
+        rows: Option<Vec<u32>>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let was = (self.before, self.counted.replace(rows));
+        let was = (self.before, std::mem::replace(&mut self.counted, rows));
         self.before = before;
         let t = f(self);
         (self.before, self.counted) = was;

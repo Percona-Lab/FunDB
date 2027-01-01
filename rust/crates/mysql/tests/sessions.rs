@@ -577,6 +577,74 @@ async fn values_of_the_query() {
         .await;
 }
 
+/// UPDATE IGNORE leaves rows out, WITH stands before changes, and errors name the right row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changes_in_part() {
+    let server = server("part").await;
+    let mut c = client(&server);
+    c.run(
+        "CREATE DATABASE p; USE p; CREATE TABLE t (id INT PRIMARY KEY, u INT UNIQUE, v VARCHAR(4))",
+    )
+    .await;
+    c.run("INSERT INTO t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, NULL, 'd')")
+        .await;
+    c.run("UPDATE IGNORE t SET u = u + 1").await;
+    c.is(
+        "SHOW WARNINGS",
+        &[
+            "Warning|1062|Duplicate entry '2' for key 't.u'",
+            "Warning|1062|Duplicate entry '3' for key 't.u'",
+        ],
+    )
+    .await;
+    c.is(
+        "SHOW WARNINGS LIMIT 1, 5",
+        &["Warning|1062|Duplicate entry '3' for key 't.u'"],
+    )
+    .await;
+    c.run("UPDATE IGNORE t SET id = id + 1 ORDER BY id DESC; UPDATE IGNORE t SET v = 1/0 WHERE id = 5").await;
+    c.is(
+        "SELECT * FROM t",
+        &["2|1|a", "3|2|b", "4|4|c", "5|NULL|NULL"],
+    )
+    .await;
+    c.run("WITH q AS (SELECT 3 x) UPDATE t SET v = 'q' WHERE id = (SELECT x FROM q)")
+        .await;
+    c.run("WITH q AS (SELECT 2 x) DELETE t FROM t JOIN q ON id = x")
+        .await;
+    c.is("SELECT id, v FROM t", &["3|q", "4|c", "5|NULL"]).await;
+
+    // A text that comes as it is from another VARCHAR column has its own error.
+    c.run("CREATE TABLE s (id INT PRIMARY KEY, v VARCHAR(20)); INSERT INTO s VALUES (1, 'x'), (2, 'longer')").await;
+    let cases = [
+        ("REPLACE INTO t (id, v) SELECT id, v FROM s", 1265, 2),
+        (
+            "REPLACE INTO t (id, v) SELECT id, CONCAT(v) FROM s",
+            1406,
+            2,
+        ),
+        ("UPDATE t SET v = 'longer' WHERE v = 'c'", 1406, 2),
+        (
+            "UPDATE t SET v = IF(id = 4, 'longer', '') ORDER BY id DESC",
+            1406,
+            2,
+        ),
+        (
+            "INSERT INTO t (id) SELECT id + 2 FROM s ON DUPLICATE KEY UPDATE v = s.v",
+            1265,
+            2,
+        ),
+    ];
+    for (text, code, row) in cases {
+        c.fails(text, code).await;
+        let all = c.rows("SHOW WARNINGS").await;
+        assert!(
+            all[0].ends_with(&format!(" at row {row}")),
+            "{text}: {all:?}"
+        );
+    }
+}
+
 /// A panic ends the statement and its transaction, and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn panics() {
