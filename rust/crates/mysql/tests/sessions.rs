@@ -286,6 +286,53 @@ async fn memory() {
     c.is("SELECT COUNT(*)>1000 FROM t", &["1"]).await;
 }
 
+/// The rows come in the order of an index if a condition uses it, as nothing else orders them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indexes_of_new_tables() {
+    let server = server("indexes").await;
+    let mut c = client(&server);
+    let columns =
+        "k INT, v VARCHAR(10), g BIGINT AS (k*2), UNIQUE KEY (k), KEY (g), KEY ((LOWER(v)))";
+    c.run("USE s; CREATE TABLE n (id INT PRIMARY KEY); INSERT INTO n VALUES (1), (2), (3), (4)")
+        .await;
+    c.run(&format!(
+        "CREATE TABLE t1 (id INT PRIMARY KEY, {columns}); CREATE TABLE t2 LIKE t1; \
+         CREATE TABLE t3 (id INT PRIMARY KEY, {columns}) \
+         SELECT x.id+4*y.id+16*z.id+64*u.id AS id, 1000-x.id-4*y.id-16*z.id-64*u.id AS k, \
+         'x' AS v FROM n x, n y, n z, n u"
+    ))
+    .await;
+    for t in ["t1", "t2"] {
+        c.run(&format!(
+            "INSERT INTO {t} (id, k, v) SELECT id, k, v FROM t3"
+        ))
+        .await;
+    }
+    for t in ["t1", "t2", "t3"] {
+        c.run(&format!(
+            "UPDATE {t} SET v='A' WHERE id=130; UPDATE {t} SET v='b' WHERE id=129"
+        ))
+        .await;
+        for condition in [
+            "k IN (870, 871)",
+            "g IN (1740, 1742)",
+            "k*2 IN (1740, 1742)",
+            "LOWER(v) IN ('a', 'b')",
+        ] {
+            c.is(
+                &format!("SELECT id FROM {t} WHERE {condition}"),
+                &["130", "129"],
+            )
+            .await;
+        }
+        c.is(
+            &format!("SELECT id FROM {t} WHERE v IN ('A', 'b')"),
+            &["129", "130"],
+        )
+        .await;
+    }
+}
+
 /// Global values are for all servers, and for the sessions that begin after them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_variables() {

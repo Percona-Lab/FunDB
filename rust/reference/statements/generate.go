@@ -339,4 +339,5 @@ var statements = []kind{
 		where := g.pick("", " WHERE id=2", " WHERE k=1", " WHERE v IS NULL", " WHERE v='x'", " WHERE k IN (SELECT i FROM a1)", " WHERE id>2 OR k=1", " WHERE k+0=2")
 		return "DELETE FROM d1" + where + g.pick("", "", " ORDER BY id DESC LIMIT 1", " LIMIT 2")
 	}, true},
+	{"define", definition, true},
 }
