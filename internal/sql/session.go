@@ -378,13 +378,14 @@ type statement struct {
 	explain *explaining                 // EXPLAIN
 	measure *measure                    // what it does is measured, for EXPLAIN ANALYZE
 
-	catalog *store.Catalog // what the plan was made for
-	access  *rights        // and for whom
-	types   []typ
-	plan    plan
-	uses    []*store.Table
-	stats   []*store.Statistics // that the plan relies on
-	serial  bool                // it calls stored functions
+	catalog   *store.Catalog // what the plan was made for
+	access    *rights        // and for whom
+	types     []typ
+	plan      plan
+	uses      []*store.Table
+	stats     []*store.Statistics // that the plan relies on
+	serial    bool                // it calls stored functions
+	exclusive bool                // it locks rows as if to change them
 }
 
 // keeps tells that the client gets no rows, as they go to variables or a file.
@@ -573,7 +574,8 @@ func (s *Session) planFor(st *statement, c *store.Catalog, args []store.Value) (
 	if err != nil {
 		return nil, err
 	}
-	st.uses, st.serial = pl.uses, pl.calls
+	_, explains := st.node.(*ast.ExplainStmt)
+	st.uses, st.serial, st.exclusive = pl.uses, pl.calls, pl.exclusive && !explains
 	if pl.volatile {
 		st.plan = nil
 		return p, nil
@@ -970,7 +972,7 @@ func (s *Session) runDML(tx *store.Txn, st *statement, args []store.Value, ids *
 			err = s.checkLocks(st, p)
 		}
 		if err == nil && (st.measure == nil || st.measure.writes) {
-			err = s.mayChange(p)
+			err = s.mayChange(p, st.exclusive)
 		}
 		if err == nil {
 			err = s.temporaryInXA(st)
@@ -1068,9 +1070,11 @@ func locksRows(st *statement) bool {
 	return isSelect && q.LockInfo != nil && q.LockInfo.LockType != ast.SelectLockNone
 }
 
-// mayChange fails if p changes tables although the transaction is only for reading.
-func (s *Session) mayChange(p plan) error {
-	if (s.txn != nil && s.noWrites || s.txn == nil && (s.readOnly || s.nextReadOnly)) && slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary }) {
+// mayChange fails if p changes tables, or locks them as if to change them, although
+// the transaction is only for reading.
+func (s *Session) mayChange(p plan, exclusive bool) error {
+	if (s.txn != nil && s.noWrites || s.txn == nil && (s.readOnly || s.nextReadOnly)) &&
+		(exclusive || slices.ContainsFunc(changes(p), func(t *store.Table) bool { return !t.Temporary })) {
 		return mysql.NewDefaultError(mysql.ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION)
 	}
 	return nil

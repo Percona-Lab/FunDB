@@ -174,6 +174,7 @@ type planner struct {
 	names     *spScope       // of a stored program
 	uses      []*store.Table // all that were resolved
 	calls     bool           // stored functions are called
+	exclusive bool           // FOR UPDATE is used on stored tables
 	args      []store.Value  // the parameters' values, for estimates
 	blind     bool           // do without statistics
 	stats     map[*store.Table]*store.Statistics

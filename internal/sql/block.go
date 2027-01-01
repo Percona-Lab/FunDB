@@ -771,6 +771,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			return nil, nil, err
 		}
 		conds, fixed = c, fixed || f
+		if b.guard && x.LockInfo.LockType != ast.SelectLockForShareSkipLocked && b.stores(x.LockInfo.Tables) {
+			p.exclusive = true
+		}
 	}
 	if x.Where != nil {
 		s.clause = "where clause"
@@ -1270,4 +1273,18 @@ func withoutLastComment(text string) string {
 		end = l.at
 	}
 	return text[:end]
+}
+
+// stores reports whether b reads stored tables in FROM, itself or through views.
+// If of is not empty, only the tables that it names count.
+func (b *block) stores(of []*ast.TableName) bool {
+	return slices.ContainsFunc(b.sources, func(src *source) bool {
+		if src.joined {
+			return src.derived.stores(of)
+		}
+		if len(of) > 0 && !slices.ContainsFunc(of, func(n *ast.TableName) bool { return strings.EqualFold(n.Name.O, src.alias) }) {
+			return false
+		}
+		return src.table != nil && !src.table.Temporary || src.view != nil && src.derived.stores(nil)
+	})
 }

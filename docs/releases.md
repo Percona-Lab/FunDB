@@ -51,6 +51,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Fixed
 
+* `SELECT ... FOR UPDATE` fails with error 1792 in a read-only transaction, as in MySQL. It used to run.
 * A parameter that a client sends as `DATE` stays a date: `CAST(? AS CHAR)` gave `2025-09-19 00:00:00.000000` instead of `2025-09-19`.
 * An `INSERT` can leave out an `ENUM` column that is `NOT NULL` and has no default: it gets the first member, as in MySQL. It used to fail with error 1364.
 * `SHOW CREATE TABLE` lists foreign keys by name, as MySQL does.

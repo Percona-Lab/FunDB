@@ -442,7 +442,7 @@ func (s *Session) loadWidth(st *statement) (int, error) {
 		return 0, toMySQL(err)
 	}
 	pl := p.(*insertPlan)
-	return len(pl.load.targets), s.mayChange(pl)
+	return len(pl.load.targets), s.mayChange(pl, false)
 }
 
 type loadChunk struct {

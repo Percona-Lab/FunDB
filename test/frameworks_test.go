@@ -472,3 +472,44 @@ func TestTemporalParameters(t *testing.T) {
 	}
 	want(t, db, []string{"1"}, "SELECT 1")
 }
+
+// TestLockReadOnly checks where FOR UPDATE is refused in transactions that only read.
+func TestLockReadOnly(t *testing.T) {
+	open(t, true)
+	got := wire(t, func(_ string, connect func() *client.Conn) (log []string) {
+		p := connect()
+		must := func(q string) {
+			if _, err := p.Execute(q); err != nil {
+				t.Fatal(q, ": ", err)
+			}
+		}
+		for _, q := range []string{"DROP DATABASE IF EXISTS lockro", "CREATE DATABASE lockro", "USE lockro", "CREATE TABLE t (id INT PRIMARY KEY)", "CREATE TABLE u (id INT PRIMARY KEY)",
+			"INSERT INTO t VALUES (1)", "CREATE VIEW v AS SELECT * FROM t", "CREATE VIEW w AS SELECT id, COUNT(*) FROM t GROUP BY id", "CREATE TEMPORARY TABLE tt (id INT)"} {
+			must(q)
+		}
+		for _, mode := range [][2]string{{"START TRANSACTION READ ONLY", "COMMIT"}, {"SET SESSION TRANSACTION READ ONLY", "SET SESSION TRANSACTION READ WRITE"}, {"START TRANSACTION", "COMMIT"}} {
+			must(mode[0])
+			for _, q := range []string{"SELECT * FROM t FOR UPDATE", "SELECT * FROM t WHERE 0 FOR UPDATE", "SELECT * FROM t WHERE id = 7 FOR UPDATE", "SELECT * FROM t FOR UPDATE SKIP LOCKED", "SELECT * FROM t FOR UPDATE NOWAIT",
+				"SELECT * FROM t FOR SHARE", "SELECT * FROM t FOR SHARE SKIP LOCKED", "SELECT * FROM tt FOR UPDATE", "SELECT 1 FOR UPDATE", "SELECT * FROM v FOR UPDATE", "SELECT * FROM w FOR UPDATE",
+				"SELECT * FROM t, tt FOR UPDATE", "SELECT * FROM t, tt FOR UPDATE OF tt", "SELECT * FROM t, tt FOR UPDATE OF t", "SELECT * FROM tt LEFT JOIN (t JOIN u USING (id)) ON 1 FOR UPDATE OF u",
+				"SELECT * FROM (SELECT * FROM t) x FOR UPDATE", "SELECT * FROM (SELECT * FROM t FOR UPDATE) x", "SELECT (SELECT COUNT(*) FROM t FOR UPDATE)", "WITH c AS (SELECT * FROM t) SELECT * FROM c FOR UPDATE",
+				"EXPLAIN SELECT * FROM t FOR UPDATE", "EXPLAIN ANALYZE SELECT * FROM t FOR UPDATE"} {
+				line := mode[0] + ": " + q + ": "
+				if r, err := p.Execute(q); err != nil {
+					line += err.Error()
+				} else if strings.HasPrefix(q, "EXPLAIN") {
+					line += "a plan"
+				} else {
+					line += fmt.Sprint(r.RowNumber(), " rows")
+				}
+				log = append(log, line)
+			}
+			must(mode[1])
+		}
+		must("DROP DATABASE lockro")
+		return log
+	})
+	if !strings.Contains(got[0], "ERROR 1792 (25006)") {
+		t.Error(got[0])
+	}
+}
