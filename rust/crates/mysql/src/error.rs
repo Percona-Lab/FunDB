@@ -20,6 +20,7 @@ pub mod code {
     pub const WRONG_FOR_FIELD: u32 = 1366;
     pub const DIVISION_BY_ZERO: u32 = 1365;
     pub const BAD_NULL: u32 = 1048;
+    pub const INVALID_JSON: u32 = 3140;
 }
 
 /// An error with this number and text.

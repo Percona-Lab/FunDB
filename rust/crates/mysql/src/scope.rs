@@ -507,8 +507,7 @@ impl Binder<'_> {
             self.indexed |= !c.generated.is_empty();
             let strange = matches!(
                 c.kind,
-                ColumnType::Json
-                    | ColumnType::Geometry
+                ColumnType::Geometry
                     | ColumnType::Vector
                     | ColumnType::Uuid
                     | ColumnType::Inet4

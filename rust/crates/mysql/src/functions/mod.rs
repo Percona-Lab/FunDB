@@ -10,6 +10,7 @@ mod control;
 mod date;
 mod encode;
 mod interval;
+mod json;
 mod maria;
 mod number;
 mod pattern;
@@ -23,6 +24,7 @@ pub use date::format_time;
 pub use encode::{as_bits, integer};
 pub use interval::text_of_time;
 pub use interval::{add_interval, difference, extract};
+pub use json::{Member, from_bytes, made as made_json, to_json};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
     integer_divide, negated, round_to, shift_left, shift_right,
@@ -138,41 +140,8 @@ const NOT_YET: &[&str] = &[
     "js_get_last_error",
     "js_get_last_error_info",
     "js_get_memory_usage_json",
-    "json_array",
-    "json_array_append",
-    "json_array_insert",
-    "json_compact",
-    "json_contains",
-    "json_contains_path",
-    "json_depth",
-    "json_detailed",
-    "json_equals",
-    "json_exists",
-    "json_extract",
-    "json_insert",
-    "json_keys",
-    "json_length",
-    "json_loose",
-    "json_memberof",
-    "json_merge",
-    "json_merge_patch",
-    "json_merge_preserve",
-    "json_object",
-    "json_overlaps",
-    "json_pretty",
-    "json_query",
-    "json_quote",
-    "json_remove",
-    "json_replace",
     "json_schema_valid",
     "json_schema_validation_report",
-    "json_search",
-    "json_set",
-    "json_storage_free",
-    "json_storage_size",
-    "json_type",
-    "json_unquote",
-    "json_valid",
     "json_value",
     "mle_session_reset",
     "mle_session_state",
@@ -228,6 +197,7 @@ pub fn find(name: &str) -> Option<&'static Entry> {
         words::TABLE,
         encode::TABLE,
         aes::TABLE,
+        json::TABLE,
     ]
     .into_iter()
     .flatten();
@@ -258,6 +228,7 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     let all = args.iter().all(|a| a.t.not_null);
     let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
     let in_numbers = is_in(number::TABLE);
+    let of_json = is_in(json::TABLE);
     let of_value = [
         "charset",
         "collation",
@@ -275,10 +246,16 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     let args = args.into_iter().enumerate();
     let args: Vec<Expr> = args
         .map(|(i, a)| match () {
+            _ if of_json || f.name == "coercibility" => a,
             _ if whole.contains(&i) => b.as_whole(a),
             _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
+            _ if a.t.kind == Kind::Json && is_in(date::TABLE) => b.from_json(a, ColumnType::Date),
+            _ if a.t.kind == Kind::Json && is_in(clock::TABLE) => {
+                b.from_json(a, ColumnType::Datetime)
+            }
             _ if as_is => a,
+            _ if a.t.kind == Kind::Json => b.as_text(a),
             _ => year_as_text(b, a),
         })
         .collect();

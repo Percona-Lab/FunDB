@@ -744,6 +744,8 @@ fn make(
     let fixed = fixed.map(|(i, _)| i).collect();
     let (before, numbers, params) = (p.before, p.numbers, p.next_param as usize);
     let missing = known.missing();
+    let mut notes = b.notes;
+    notes.append(&mut b.build.notes);
     let (statistics, tests) = known.used();
     let planned = Planned {
         node,
@@ -756,7 +758,7 @@ fn make(
         purpose,
         tables,
         limited,
-        notes: b.notes,
+        notes,
         volatile: b.volatile,
         uses: b.uses,
         statistics,

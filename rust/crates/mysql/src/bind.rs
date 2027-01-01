@@ -481,13 +481,12 @@ impl Binder<'_> {
             let mut out = vec![];
             for (when, then) in arms {
                 let when = match &value {
-                    Some(v) => b.compare(
-                        "case..when",
-                        (Cmp::Eq, false),
-                        v.clone(),
-                        b.same_bits(when, &v.t),
-                        Place::Alone,
-                    )?,
+                    Some(v) => {
+                        let mut sides = [v.clone(), b.same_bits(when, &v.t)];
+                        b.without_json(&mut sides, true);
+                        let [v, when] = sides;
+                        b.compare("case..when", (Cmp::Eq, false), v, when, Place::Alone)?
+                    }
                     None => b.condition(when),
                 };
                 out.push(Arm {
@@ -611,7 +610,11 @@ impl Binder<'_> {
         let Some(f) = functions::find(name).filter(|_| !self.is_gone(name)) else {
             return Err(self.no_function(name, &x.fn_name.o().as_str()));
         };
+        let loose = self.scope().loose.len();
         let args = self.all(&x.args)?;
+        if name == "any_value" {
+            self.scope().loose.truncate(loose); // it need not be the same in a group
+        }
         self.call(f, &x.fn_name.o().as_str(), args)
     }
 
@@ -976,6 +979,12 @@ impl Binder<'_> {
         if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
             let t = Type::of(Kind::Float);
             let once = self.build.once(e);
+            if e.t.kind == Kind::Json {
+                args = args
+                    .into_iter()
+                    .map(|a| self.build.as_number(a, false))
+                    .collect();
+            }
             args.extend([once, Expr::info(0)]);
             let e = self.build.strict(t, as_number, args);
             let kind = AggregateKind::Own(Arc::new(Spread { sample, root }));
@@ -992,7 +1001,7 @@ impl Binder<'_> {
         };
         let parts = args.len();
         let args_of_years = |a: Expr| {
-            if a.t.is_year() {
+            if a.t.is_year() || a.t.kind == Kind::Json {
                 self.build.as_text(a)
             } else {
                 a
@@ -1055,6 +1064,9 @@ impl Binder<'_> {
         let Ok([mut e]) = <[Expr; 1]>::try_from(args) else {
             return Err(unsupported("this aggregate"));
         };
+        if e.t.kind == Kind::Json {
+            e = self.build.as_number(e, false);
+        }
         let of = e.t;
         let time = of.is_time() || of.kind == Kind::Time;
         let exact = of.is_integer() || time || of.kind == Kind::Decimal;

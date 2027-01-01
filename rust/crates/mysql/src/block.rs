@@ -368,6 +368,7 @@ impl Binder<'_> {
             let e = self.by_item(&o.expr)?;
             let text = self.canonical(&o.expr);
             let known = !text.is_empty() && group_texts.contains(&text);
+            let e = self.build.sorted(e);
             self.scope().block.order.push((e, o.desc));
             by_order.push(if known {
                 vec![]
@@ -405,6 +406,7 @@ impl Binder<'_> {
     fn order_and_limit(&mut self, order: &[ByItem], limit: Option<&Limit>) -> Result<()> {
         for o in order {
             let e = self.by_item(&o.expr)?;
+            let e = self.build.sorted(e);
             self.scope().block.order.push((e, o.desc));
         }
         self.limits(limit)

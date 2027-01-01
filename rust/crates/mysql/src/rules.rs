@@ -109,6 +109,7 @@ impl Binder<'_> {
                 "default value expression"
             });
             let e = self.expr(&stored::parsed(text)?)?;
+            let e = self.build.for_column(e, c.kind);
             rules.push(Rule {
                 column,
                 reads: reads(&e),

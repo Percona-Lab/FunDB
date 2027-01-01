@@ -45,6 +45,7 @@ pub mod computed;
 pub mod convert;
 pub mod ddl;
 pub mod describe;
+pub mod document;
 pub mod emit;
 pub mod error;
 pub mod estimate;
