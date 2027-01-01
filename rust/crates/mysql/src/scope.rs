@@ -2,15 +2,15 @@
 
 use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
-use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
+use crate::query::{Block, Hinted, Loose, Outer, RESULT, Source, SourceColumn, What};
 use crate::types::Type;
 use crate::with::With;
 use fundb_engine::{Raised, Result};
 use fundb_parser::{
-    ColumnName, IndexHint, Join, JoinType, OnCondition, ResultSet, TableName, TableSource,
-    WildCardField, deep,
+    ColumnName, IndexHint, IndexHintScope, IndexHintType, Join, JoinType, OnCondition, ResultSet,
+    TableName, TableSource, WildCardField, deep,
 };
-use fundb_store::catalog::ColumnType;
+use fundb_store::catalog::{ColumnType, Index};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, OwnedValue, Value};
 use std::collections::HashMap;
@@ -620,8 +620,9 @@ impl Binder<'_> {
                     return Ok(s);
                 }
                 let t = self.table(n)?;
-                check_hints(&n.index_hints, &t, &alias)?;
-                self.source_of(&t, &alias)
+                let hinted = hinted(&n.index_hints, &t, &alias)?;
+                let s = self.source_of(&t, &alias)?;
+                Ok(Source { hinted, ..s })
             }
             q @ (ResultSet::Select(_) | ResultSet::SetOpr(_) | ResultSet::Subquery(_)) => {
                 if alias.is_empty() {
@@ -926,22 +927,43 @@ pub fn other_names() -> fundb_engine::Error {
     )
 }
 
-fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {
+/// What the index hints of a table say. Those for ORDER BY or GROUP BY alone say nothing of how rows
+/// are found.
+fn hinted(hints: &[IndexHint], t: &Table, alias: &str) -> Result<Hinted> {
+    let (mut listed, mut without, mut forced) = (None, vec![], false);
     for h in hints {
+        let mut these = vec![];
         for n in &h.index_names {
             let name = n.o().as_str();
-            let known = name.eq_ignore_ascii_case("PRIMARY") && t.hidden_key().is_none()
-                || t.def
-                    .indexes
-                    .iter()
-                    .any(|i| i.name.eq_ignore_ascii_case(&name));
-            if !known {
-                return Err(error(
-                    1176,
-                    format!("Key '{name}' doesn't exist in table '{alias}'"),
-                ));
+            let is = |i: &Index| i.name.eq_ignore_ascii_case(&name);
+            match t.def.indexes.iter().position(is) {
+                Some(i) => these.push(i),
+                None if name.eq_ignore_ascii_case("PRIMARY") && t.hidden_key().is_none() => {}
+                None => {
+                    return Err(error(
+                        1176,
+                        format!("Key '{name}' doesn't exist in table '{alias}'"),
+                    ));
+                }
             }
         }
+        if matches!(
+            h.hint_scope,
+            IndexHintScope::OrderBy | IndexHintScope::GroupBy
+        ) {
+            continue;
+        }
+        match h.hint_type {
+            IndexHintType::Ignore => without.extend(these),
+            IndexHintType::Use | IndexHintType::Force => {
+                forced |= h.hint_type == IndexHintType::Force;
+                listed.get_or_insert_with(Vec::new).extend(these);
+            }
+            _ => {}
+        }
     }
-    Ok(())
+    if let Some(l) = listed {
+        without.extend((0..t.def.indexes.len()).filter(|i| !l.contains(i)));
+    }
+    Ok(Hinted { without, forced })
 }

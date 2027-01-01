@@ -73,6 +73,16 @@ pub struct Source {
     pub stands: Option<Stands>,
     /// It is a query of WITH.
     pub with: Option<Shared>,
+    pub hinted: Hinted,
+}
+
+/// What hints say about the indexes of a table.
+#[derive(Clone, Default)]
+pub struct Hinted {
+    /// These are not to be used.
+    pub without: Vec<usize>,
+    /// All rows are only to be read if no index leads to fewer.
+    pub forced: bool,
 }
 
 /// A query of WITH that several sources can read.
@@ -342,6 +352,7 @@ impl Source {
             plain: false,
             stands: None,
             with: None,
+            hinted: Hinted::default(),
         }
     }
 

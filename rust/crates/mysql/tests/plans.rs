@@ -77,3 +77,33 @@ async fn estimates_know_what_is_computed() {
         c.is(&sql, &["4"]).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn index_hints() {
+    let server = server("hints").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT, KEY a (a), KEY b (b));
+         INSERT INTO t WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<899)
+             SELECT i, i DIV 10, i%3, i FROM n",
+    )
+    .await;
+    // Ten rows have this a, 300 this b, and an entry of an index counts beside its row.
+    for (hint, least, most) in [
+        ("", 10, 20),
+        ("USE INDEX (b)", 300, 900),
+        ("FORCE INDEX (b)", 300, 600),
+        ("IGNORE INDEX (a)", 300, 900),
+        ("FORCE INDEX FOR JOIN (b)", 300, 600),
+        ("IGNORE INDEX FOR ORDER BY (a)", 10, 20),
+        ("USE INDEX ()", 900, 900),
+        ("USE INDEX (PRIMARY)", 900, 900),
+        ("USE INDEX (a, b) IGNORE INDEX (b)", 10, 20),
+    ] {
+        let sql = format!("SELECT SUM(c) FROM t {hint} WHERE a=7 AND b=1");
+        let n = read(&mut c, &sql).await;
+        assert!((least..=most).contains(&n), "{sql}: {n}");
+        c.is(&sql, &["298"]).await;
+    }
+    c.fails("SELECT 1 FROM t USE INDEX (nope)", 1176).await;
+}

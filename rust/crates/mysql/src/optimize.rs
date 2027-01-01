@@ -246,7 +246,7 @@ impl<'e> Optimizer<'e> {
             return None;
         }
         let conditions = self.about_conditions(0);
-        let all = paths(0, t, &conditions, 0);
+        let all = paths(0, t, &conditions, 0, &self.block.sources[0].hinted);
         let one = all.iter().filter(|p| p.unique && !has_list(p));
         let mut p = match one.max_by_key(|p| p.point) {
             Some(p) => p.clone(),
@@ -369,7 +369,8 @@ impl<'e> Optimizer<'e> {
             }
             (p, cost)
         };
-        let all = paths(n as u32, t, conditions, 0).into_iter();
+        let hinted = &self.block.sources[n].hinted;
+        let all = paths(n as u32, t, conditions, 0, hinted).into_iter();
         let mut all: Vec<_> = all.map(|p| with_cost(p, f)).collect();
         if all.len() == 1 {
             return all;
@@ -383,7 +384,7 @@ impl<'e> Optimizer<'e> {
                     _ => vec![(0, e)],
                 };
                 let f = self.known.facts(n as u32, t, &of);
-                let all = paths(n as u32, t, &of, 0).into_iter();
+                let all = paths(n as u32, t, &of, 0, hinted).into_iter();
                 let narrow = all.filter(Path::is_narrow).map(|p| with_cost(p, &f));
                 narrow.min_by(|a, b| a.1.total_cmp(&b.1))
             });
@@ -535,7 +536,7 @@ impl<'e> Optimizer<'e> {
         }
         let mut lookups = vec![];
         if let What::Table(t) = &self.block.sources[n].what {
-            for p in paths(n as u32, t, &here, with) {
+            for p in paths(n as u32, t, &here, with, &self.block.sources[n].hinted) {
                 if p.deps & SOURCES != 0 {
                     let found = self.found(n, &a.facts, &p);
                     let cost = self.read(n, &a.facts, &p, found);
