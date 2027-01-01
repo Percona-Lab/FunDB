@@ -40,6 +40,7 @@ impl Session {
                 | Stmt::RenameTable(_)
                 | Stmt::CreateIndex(_)
                 | Stmt::DropIndex(_)
+                | Stmt::CreateView(_)
         );
         if !known {
             return Err(not_supported(s));
@@ -47,7 +48,8 @@ impl Session {
         self.may_write()?;
         self.learn_rights().await?;
         self.may_define(s)?;
-        let db = self.server.db.clone();
+        self.check_locks(s)?;
+        let db = self.definer();
         self.vars.may_change(&*db.catalog().await?)?;
         self.commit().await?;
         let n = match s {
@@ -91,6 +93,14 @@ impl Session {
                 true => return Ok(None),
                 false => 0,
             },
+            Stmt::CreateView(x) => {
+                self.create_view(x).await?;
+                0
+            }
+            Stmt::DropTable(x) if x.is_view => {
+                self.drop_views(x).await?;
+                0
+            }
             Stmt::DropTable(x) => {
                 self.drop_tables(x).await?;
                 0
@@ -102,7 +112,10 @@ impl Session {
                     return Ok(Some(0));
                 }
                 let done = db.truncate_table((&schema, &name)).await;
-                done.map_err(|e| explain(e, &schema, &name))?;
+                done.map_err(|e| match e {
+                    Failure::NotATable => no_such_table(&schema, &name),
+                    e => explain(e, &schema, &name),
+                })?;
                 0
             }
             Stmt::RenameTable(x) => {
@@ -137,6 +150,7 @@ impl Session {
             }
             s => return Err(not_supported(s)),
         };
+        self.has_defined(s)?;
         Ok(Some(n))
     }
 
@@ -154,7 +168,7 @@ impl Session {
         };
         let (schema, name) = (self.schema_of(table)?, table.name.o().as_str());
         check_name(&schema, Some(&name))?;
-        let db = self.server.db.clone();
+        let db = self.definer();
         let c = db.catalog().await?;
         let s = c
             .schemas
@@ -184,7 +198,7 @@ impl Session {
             let extra = match &x.select {
                 Some(q) => {
                     let vars = &self.vars;
-                    columns_of(&mut binder(vars, self.schema.as_ref(), &c), q)?
+                    columns_of(&mut binder(vars, self.schema.as_ref(), &c), q, false)?
                 }
                 None => vec![],
             };
@@ -230,7 +244,11 @@ impl Session {
             return Ok(());
         };
         let c = self.server.db.catalog().await?;
-        let columns = columns_of(&mut binder(&self.vars, self.schema.as_ref(), &c), query)?;
+        let columns = columns_of(
+            &mut binder(&self.vars, self.schema.as_ref(), &c),
+            query,
+            false,
+        )?;
         let source = ResultSet::TableSource(P::new(TableSource {
             source: ResultSet::TableName(table.clone()),
             as_name: Default::default(),
@@ -265,15 +283,15 @@ impl Session {
     }
 
     async fn drop_tables(&mut self, x: &DropTableStmt) -> Result<()> {
-        if x.is_view || x.temporary_keyword != Default::default() {
-            return Err(unsupported("DROP of views and temporary tables"));
+        if x.temporary_keyword != Default::default() {
+            return Err(unsupported("DROP of temporary tables"));
         }
         let mut names = vec![];
         for t in &x.tables {
             names.push((self.schema_of(t)?, t.name.o().as_str().into_owned()));
         }
         let all: Vec<_> = names.iter().map(|(s, n)| (&**s, &**n)).collect();
-        let db = self.server.db.clone();
+        let db = self.definer();
         let list = |missing: &[usize]| {
             let of = |i: &usize| format!("{}.{}", names[*i].0, names[*i].1);
             missing.iter().map(of).collect::<Vec<_>>().join(",")
@@ -289,7 +307,10 @@ impl Session {
             Err(Failure::NoTable) => {
                 let c = db.catalog().await?;
                 let missing: Vec<usize> = (0..names.len())
-                    .filter(|&i| c.table(&names[i].0, &names[i].1).is_none())
+                    .filter(|&i| {
+                        let t = c.table(&names[i].0, &names[i].1);
+                        t.is_none_or(|t| t.def.view.is_some())
+                    })
                     .collect();
                 Err(error(1051, format!("Unknown table '{}'", list(&missing))))
             }
@@ -314,6 +335,7 @@ impl Session {
         if key.parts.iter().any(|p| p.expr.is_some()) {
             return Err(unsupported("indexes on expressions of a table that exists"));
         }
+        let db = self.definer();
         let (mut own, vars) = (None, &mut self.vars);
         let mut made = |t: &catalog::Table| {
             let mut d = Design::of(&name, t);
@@ -322,7 +344,7 @@ impl Session {
             let ix = def.index(&index).cloned();
             ix.ok_or(Error::Plan("no index"))
         };
-        let done = (self.server.db)
+        let done = db
             .create_index((&schema, &name), |t| {
                 made(t).map_err(|e| {
                     own = Some(e);
@@ -342,7 +364,7 @@ impl Session {
     async fn drop_index(&mut self, x: &DropIndexStmt) -> Result<()> {
         let (schema, name) = (self.schema_of(&x.table)?, x.table.name.o().as_str());
         let index = x.index_name.as_str();
-        match self.server.db.drop_index((&schema, &name), &index).await {
+        match self.definer().drop_index((&schema, &name), &index).await {
             Err(Failure::NoIndex) if x.if_exists => Ok(()),
             Err(Failure::NoIndex) => Err(explain(Failure::NoIndex, &schema, &index)),
             done => done.map_err(|e| explain(e, &schema, &name)),

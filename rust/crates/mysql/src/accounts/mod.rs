@@ -891,38 +891,37 @@ impl Vars {
 }
 
 impl Session {
-    /// Makes the session one of an account.
-    pub fn sign_in(&mut self, name: AccountName, c: &Catalog, expired: bool) {
+    /// Makes the session one of an account. It fails if that has too many already.
+    pub fn sign_in(&mut self, name: AccountName, c: &Catalog, expired: bool) -> Result<()> {
+        if let Some(a) = c.accounts.get(&name) {
+            let meter = self.server.meters.of(&name, &a.limits);
+            let own = a.limits.connections;
+            self.vars.limit_sessions(own);
+            let usual = self.vars.number("max_user_connections") as i64;
+            let Ok(client) = meter.connect(usual) else {
+                let user = &name.user;
+                let (code, text) = if own > 0 {
+                    let text = format!(
+                        "User '{user}' has exceeded the 'max_user_connections' resource (current \
+                         value: {own})"
+                    );
+                    (1226, text)
+                } else {
+                    let text = format!(
+                        "User {user} already has more than 'max_user_connections' active \
+                         connections"
+                    );
+                    (1203, text)
+                };
+                return Err(error(code, text));
+            };
+            (self.payer, self.client) = (Some(meter), Some(client));
+        }
         let from = crate::front::lock(&self.vars.shared).host.clone();
         self.vars.access = Access::of(name, &from, &c.accounts, self.vars.modes.is_maria());
         self.vars.tell_access();
         self.expired = expired;
-    }
-
-    /// Fails if the account has as many sessions on this server as it can have.
-    pub fn take_place(&mut self, name: &AccountName, limits: &TenantLimits) -> Result<()> {
-        self.vars.limit_sessions(limits.connections);
-        let most = match self.vars.number("max_user_connections") {
-            0 => usize::MAX,
-            n => n as usize,
-        };
-        if let Some(place) = self.server.stats.place(name, most) {
-            self.place = Some((place, limits.connections));
-            return Ok(());
-        }
-        let user = &name.user;
-        Err(if limits.connections > 0 {
-            let text = format!(
-                "User '{user}' has exceeded the 'max_user_connections' resource (current value: \
-                 {most})"
-            );
-            error(1226, text)
-        } else {
-            let text = format!(
-                "User {user} already has more than 'max_user_connections' active connections"
-            );
-            error(1203, text)
-        })
+        Ok(())
     }
 
     /// Whether a statement may run although the password has expired.

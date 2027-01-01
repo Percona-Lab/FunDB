@@ -1,6 +1,6 @@
 //! Expressions of the syntax tree become typed ones.
 
-use crate::aggregates::{BitOp, Bits, Joined, Masks, Spread};
+use crate::aggregates::{BitOp, Bits, Gathered, Joined, Masks, Spread};
 use crate::compare::{Place, name_of};
 use crate::error::{error, operand_columns, unsupported};
 use crate::expr::{
@@ -9,7 +9,7 @@ use crate::expr::{
 use crate::functions::{self, Entry};
 use crate::query::{Aggregate, AggregateKind, RESULT, Subquery, SubqueryKind};
 use crate::scope::{Binder, ON, Scope, WHERE};
-use crate::types::{Firm, Type};
+use crate::types::{Document, Firm, Type};
 use crate::value;
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Result};
@@ -50,6 +50,22 @@ fn members(e: &Ast) -> Vec<&Ast> {
     match bare(e) {
         Ast::Row(r) => r.values.iter().collect(),
         e => vec![e],
+    }
+}
+
+/// What DATE'...' and its like stand for, and the name of the type.
+pub fn time_of(name: &str, s: &[u8]) -> (&'static str, Option<Value<'static>>) {
+    use fundb_store::datetime;
+    let fraction = s.iter().rposition(|&b| b == b'.');
+    let scale = fraction.map_or(0, |p| (s.len() - p - 1).min(6) as u8);
+    if name == "timeliteral" {
+        let v = datetime::parse_clock(s, scale).filter(|p| p.1);
+        return ("TIME", v.map(|p| p.0));
+    }
+    let v = datetime::parse_exact_datetime(s, scale);
+    match name {
+        "dateliteral" => ("DATE", v.map(|v| datetime::to_date(&v))),
+        _ => ("DATETIME", v),
     }
 }
 
@@ -108,7 +124,7 @@ impl Binder<'_> {
         }
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr),
-            Ast::ColumnName(x) => self.column(&x.name),
+            Ast::ColumnName(x) => self.column_named(x),
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| false)),
             Ast::Value(x) => {
                 let (v, truth) = literal(x, self.build.text)?;
@@ -319,6 +335,9 @@ impl Binder<'_> {
     }
 
     fn binary(&mut self, x: &BinaryOperationExpr) -> Result<Expr> {
+        if let Some(kind) = crate::clause::marked(&x.r) {
+            return self.is_json(&x.l, kind, x.op == Op::NE);
+        }
         if let Some(op) = comparison(x.op) {
             let (l, r) = (members(&x.l), members(&x.r));
             if l.len() != r.len() {
@@ -439,7 +458,10 @@ impl Binder<'_> {
                 .collect();
             rows.push(row?);
         }
-        let left = self.build.one_collation(left, &mut rows)?;
+        let mut left = self.build.one_collation(left, &mut rows)?;
+        if rows.len() > 1 {
+            left[0].t.document = left[0].t.document.min(Document::Whole); // as in `range`
+        }
         let place = if rows.len() > 1 {
             Place::Listed
         } else {
@@ -507,13 +529,17 @@ impl Binder<'_> {
             let mut out = vec![];
             for (when, then) in arms {
                 let when = match &value {
-                    Some(v) => b.compare(
-                        "case..when",
-                        (Cmp::Eq, false),
-                        v.clone(),
-                        b.same_bits(when, &v.t),
-                        Place::Alone,
-                    )?,
+                    Some(v) => {
+                        let mut sides = [v.clone(), b.same_bits(when, &v.t)];
+                        sides[0].t.document = v.t.document.min(Document::Whole);
+                        b.without_json(&mut sides, true);
+                        let [v, when] = sides;
+                        b.compare("case..when", (Cmp::Eq, false), v, when, Place::Alone)?
+                    }
+                    None if when.t.kind == Kind::Json => {
+                        let n = b.as_number(when, false);
+                        b.condition(n)
+                    }
                     None => b.condition(when),
                 };
                 out.push(Arm {
@@ -640,6 +666,9 @@ impl Binder<'_> {
             "dateliteral" | "timestampliteral" | "timeliteral" => {
                 return self.time_literal(name, x);
             }
+            "json_value" if self.build.modes.compat != Compat::MariaDb => {
+                return self.json_value(&x.fn_name.o().as_str(), &x.args);
+            }
             "values" if x.args.len() == 1 => {
                 if let Ast::ColumnName(c) = &x.args[0] {
                     return self.new_value(&c.name);
@@ -647,10 +676,16 @@ impl Binder<'_> {
             }
             _ => {}
         }
-        let Some(f) = functions::find(name).filter(|_| !self.is_gone(name)) else {
+        let Some(f) =
+            functions::find_in(name, self.build.modes.is_maria()).filter(|_| !self.is_gone(name))
+        else {
             return Err(self.no_function(name, &x.fn_name.o().as_str()));
         };
+        let loose = self.scope().loose.len();
         let args = self.all(&x.args)?;
+        if name == "any_value" {
+            self.scope().loose.truncate(loose); // it need not be the same in a group
+        }
         self.call(f, &x.fn_name.o().as_str(), args)
     }
 
@@ -665,7 +700,23 @@ impl Binder<'_> {
             "statement_digest_text",
             "uuid_to_bin",
         ];
-        self.build.modes.compat == Compat::MariaDb && NOT_IN_MARIADB.contains(&name)
+        const ONLY_IN_MARIADB: [&str; 11] = [
+            "json_array_intersect",
+            "json_compact",
+            "json_detailed",
+            "json_equals",
+            "json_exists",
+            "json_key_value",
+            "json_loose",
+            "json_normalize",
+            "json_object_filter_keys",
+            "json_object_to_array",
+            "json_query",
+        ];
+        match self.build.modes.is_maria() {
+            true => NOT_IN_MARIADB.contains(&name),
+            false => ONLY_IN_MARIADB.contains(&name),
+        }
     }
 
     /// The error for a function that is not in the tables.
@@ -685,29 +736,11 @@ impl Binder<'_> {
 
     /// DATE'2026-01-01' and its like.
     fn time_literal(&mut self, name: &str, x: &FuncCallExpr) -> Result<Expr> {
-        use fundb_store::datetime;
         let Some(Ast::Value(v)) = x.args.first() else {
             return Err(unsupported("this literal"));
         };
         let (v, _) = literal(v, self.build.text)?;
-        let fraction = v.s.iter().rposition(|&b| b == b'.');
-        let scale = fraction.map_or(0, |p| (v.s.len() - p - 1).min(6) as u8);
-        let (kind, parsed) = match name {
-            "timeliteral" => (
-                "TIME",
-                datetime::parse_clock(&v.s, scale)
-                    .filter(|p| p.1)
-                    .map(|p| p.0),
-            ),
-            name => {
-                let parsed = datetime::parse_exact_datetime(&v.s, scale);
-                if name == "dateliteral" {
-                    ("DATE", parsed.map(|v| datetime::to_date(&v)))
-                } else {
-                    ("DATETIME", parsed)
-                }
-            }
-        };
+        let (kind, parsed) = time_of(name, &v.s);
         match parsed {
             Some(v) => Ok(Expr::constant(&v)),
             None => Err(value::wrong_time(kind, &v.s)),
@@ -755,6 +788,16 @@ impl Binder<'_> {
 
     fn add_subquery(&mut self, mut s: Scope, kind: SubqueryKind) -> Result<Expr> {
         let (mut long, mut case) = (false, false);
+        // That EXISTS wants at least one row says nothing, if the plan knows that it says so.
+        if matches!(kind, SubqueryKind::Exists)
+            && let Some(l) = &mut s.block.limit
+            && let Node::Param(n) = l.node
+            && let Some(p) = self.params.get_mut(n as usize)
+            && let Some(v) = &p.literal
+        {
+            p.fixed = true;
+            *l = Expr::literal(&v.get());
+        }
         let mut t = match &kind {
             SubqueryKind::Value => s.block.out[0].e.t,
             SubqueryKind::Exists => Type::TRUTH,
@@ -767,7 +810,8 @@ impl Binder<'_> {
                 && b.having.is_empty()
                 && b.limit.is_none()
                 && b.offset.is_none();
-            (t.not_null, t.truth) = (t.not_null && always, false);
+            t.not_null &= always;
+            t.truth &= b.sources.is_empty();
             let e = &mut s.block.out[0].e;
             if e.is_long() && !s.block.distinct {
                 (long, case) = (true, matches!(e.node, Node::Case(..)));
@@ -1027,6 +1071,20 @@ impl Binder<'_> {
             let kind = AggregateKind::Own(Arc::new(Bits(op)));
             return Ok(self.add_aggregate(kind, args, false, t));
         }
+        if let "json_arrayagg" | "json_objectagg" = name {
+            let object = args.len() == 2;
+            if let Some(v) = args.pop() {
+                args.push(self.build.as_json(v));
+            }
+            if object && args[0].t.kind != Kind::Null {
+                args[0] = self
+                    .build
+                    .as_text(std::mem::replace(&mut args[0], Expr::null()));
+            }
+            args.insert(0, Expr::info(1));
+            let kind = AggregateKind::Own(Arc::new(Gathered { object }));
+            return Ok(self.add_aggregate(kind, args, false, Type::of(Kind::Json)));
+        }
         let spread = match name {
             "std" | "stddev" | "stddev_pop" => Some((false, true)),
             "stddev_samp" => Some((true, true)),
@@ -1042,6 +1100,12 @@ impl Binder<'_> {
             let shown = self.build.modes.is_maria() && shown;
             let scale = if of.is_integer() { 0 } else { of.scale } + self.build.more;
             let once = self.build.once(e);
+            if e.t.kind == Kind::Json {
+                args = args
+                    .into_iter()
+                    .map(|a| self.build.as_number(a, false))
+                    .collect();
+            }
             args[0] = self.build.exact(args[0].clone());
             args.extend([once, Expr::info(0)]);
             let e = self.build.strict(t, as_number, args);
@@ -1064,7 +1128,7 @@ impl Binder<'_> {
         };
         let parts = args.len();
         let args_of_years = |a: Expr| {
-            if a.t.is_year() {
+            if a.t.is_year() || a.t.kind == Kind::Json {
                 self.build.as_text(a)
             } else {
                 a
@@ -1127,6 +1191,9 @@ impl Binder<'_> {
         let Ok([mut e]) = <[Expr; 1]>::try_from(args) else {
             return Err(unsupported("this aggregate"));
         };
+        if e.t.kind == Kind::Json {
+            e = self.build.as_number(e, false);
+        }
         let long = e.is_long();
         e = self.build.exact(e);
         let of = e.t;

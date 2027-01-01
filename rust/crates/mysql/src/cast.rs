@@ -43,10 +43,10 @@ impl Build {
         }
         let t = Type {
             not_null: e.t.not_null,
-            collation: if e.t.compares_as_text() {
-                e.t.collation
-            } else {
-                self.text
+            collation: match e.t.kind {
+                Kind::Json => Collation::BinaryPad,
+                _ if e.t.compares_as_text() => e.t.collation,
+                _ => self.text,
             },
             ..Type::of(Kind::String).length(e.t.chars())
         };
@@ -77,8 +77,11 @@ impl Build {
 
     /// A text that is used as an integer: the one at its start, with a warning about the rest.
     pub fn as_whole(&self, e: Expr) -> Expr {
-        let e = self.in_range(self.unwritten(e));
-        if !e.t.is_text() {
+        let e = match e.t.kind {
+            Kind::Json => self.from_json(e, ColumnType::BigInt),
+            _ => self.in_range(self.unwritten(e)),
+        };
+        if !e.t.is_text() && e.t.kind != Kind::Json {
             return e;
         }
         let t = Type {
@@ -130,7 +133,14 @@ impl Build {
     /// A text that is used as a number, with a warning if it is none. With `exact` it counts as
     /// a DECIMAL.
     pub fn as_number(&self, e: Expr, exact: bool) -> Expr {
-        let e = self.unwritten(e);
+        if e.t.kind == Kind::Json {
+            let to = match exact {
+                true => ColumnType::Decimal,
+                false => ColumnType::Double,
+            };
+            return self.from_json(e, to);
+        }
+        let e = self.extracted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
@@ -175,14 +185,20 @@ impl Build {
 
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
         let e = match to.get_type() {
+            mysql::TYPE_JSON if self.modes.is_maria() => {
+                return crate::functions::maria_cast(self, e);
+            }
+            mysql::TYPE_JSON => return Ok(crate::functions::to_json(self, e)),
+            mysql::TYPE_NEW_DECIMAL => self.extracted(self.exact(e)),
+            mysql::TYPE_DOUBLE => self.extracted(self.real(e)),
+            _ if e.t.kind == Kind::Json => self.part_for(e, to),
+            mysql::TYPE_FLOAT => self.real(e),
             mysql::TYPE_LONGLONG => {
                 // MySQL computes an average as a DOUBLE for this.
                 let maria = self.modes.is_maria();
                 let e = if maria { self.exact(e) } else { self.real(e) };
                 self.in_range(self.unwritten(e))
             }
-            mysql::TYPE_NEW_DECIMAL => self.exact(e),
-            mysql::TYPE_FLOAT | mysql::TYPE_DOUBLE => self.real(e),
             _ => e,
         };
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));
@@ -262,6 +278,20 @@ impl Build {
             Expr::constant(&Value::string(text.as_bytes())),
         ];
         Ok(self.strict(t, converted, args))
+    }
+
+    /// A document as what can be cast to another type.
+    fn part_for(&self, e: Expr, to: &FieldType) -> Expr {
+        let to = match to.get_type() {
+            mysql::TYPE_LONGLONG | mysql::TYPE_YEAR => ColumnType::BigInt,
+            mysql::TYPE_NEW_DECIMAL => ColumnType::Decimal,
+            mysql::TYPE_DATE => ColumnType::Date,
+            mysql::TYPE_DATETIME => ColumnType::Datetime,
+            mysql::TYPE_DURATION => ColumnType::Time,
+            mysql::TYPE_FLOAT | mysql::TYPE_DOUBLE => ColumnType::Double,
+            _ => return self.as_text(e),
+        };
+        self.from_json(e, to)
     }
 
     fn cast_text(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {

@@ -6,9 +6,11 @@ use fundb_mysql::session::{Limits, Server, Session};
 use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::{COMPATIBILITY, SECURE};
 use fundb_server::handler::Connection;
-use fundb_server::http;
 use fundb_server::login::{First, Logins, prepare};
 use fundb_server::metrics::Metrics;
+use fundb_server::probe::{self, Probe};
+use fundb_server::{http, memory};
+use fundb_store::peers::Peers;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve};
@@ -44,6 +46,8 @@ fn main() -> ExitCode {
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Whoever waits in GET_LOCK has one.
+        .max_blocking_threads(4600)
         .build();
     let done = match runtime {
         Ok(r) => r.block_on(run(&options)),
@@ -141,6 +145,21 @@ fn on_all(address: &str) -> Cow<'_, str> {
     }
 }
 
+/// Shares the locks of rows with other servers, which find this one at an address.
+async fn join(db: &Database, listen: &str, address: &str) -> Result<Arc<Peers>, Failure> {
+    let listener = TcpListener::bind(&*on_all(listen)).await?;
+    let own = listener.local_addr()?;
+    if address.is_empty() && own.ip().is_unspecified() {
+        return Err("without -peer-address it needs the address of one interface".into());
+    }
+    let address = match address {
+        "" => own.to_string(),
+        a => a.into(),
+    };
+    let peers = db.join(listener, &address).await;
+    Ok(peers.map_err(|e| format!("{e:?}"))?)
+}
+
 async fn run(o: &Options) -> Result<(), Failure> {
     let listen = o.get("listen").unwrap_or("127.0.0.1:3306");
     let socket = o.get("socket").filter(|s| !s.is_empty());
@@ -170,6 +189,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
     let most = given.unwrap_or_else(memory);
     let session_memory = o.number("session-memory")?.filter(|n| *n > 0);
 
+    let at_work = probe::prepare();
     let path = |name: &str| o.get(name).filter(|p| !p.is_empty()).map(PathBuf::from);
     let db = Database::open(StoreOptions {
         connect: fundb_fdb::Connect {
@@ -183,6 +203,33 @@ async fn run(o: &Options) -> Result<(), Failure> {
         ..StoreOptions::default()
     });
     let db = db.await.map_err(|e| format!("{e:?}"))?;
+    if at_work {
+        let house = db.clone();
+        tokio::spawn(async move { house.keep_house().await });
+    }
+    let peers = match o.get("peer-listen").filter(|a| !a.is_empty()) {
+        Some(listen) => {
+            let peers = join(&db, listen, o.get("peer-address").unwrap_or_default()).await;
+            Some(peers.map_err(|e| format!("-peer-listen: {e}"))?)
+        }
+        None => None,
+    };
+    if let Ok(address) = std::env::var("FUNDB_TEST_LISTEN") {
+        let listener = TcpListener::bind(&*on_all(&address)).await;
+        let listener = listener.map_err(|e| format!("FUNDB_TEST_LISTEN: {e}"))?;
+        let probe = Arc::new(Probe {
+            db: db.clone(),
+            peers: peers.clone(),
+        });
+        tokio::spawn(http::serve(listener, move |r| {
+            let probe = probe.clone();
+            async move {
+                let (method, uri) = (r.method(), r.uri());
+                let query = uri.query().unwrap_or_default();
+                probe.answer(method, uri.path(), query).await
+            }
+        }));
+    }
     let limits = Limits {
         memory: most,
         session_memory: session_memory.unwrap_or(most / 2),
@@ -298,6 +345,15 @@ async fn run(o: &Options) -> Result<(), Failure> {
             }
         });
     }
+    tokio::spawn({
+        let server = server.clone();
+        async move { memory::give_back(&server).await }
+    });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let books = tokio::spawn({
+        let server = server.clone();
+        async move { server.keep_books(async { _ = stopped.await }).await }
+    });
     let (mut interrupt, mut end) = (
         signal(SignalKind::interrupt())?,
         signal(SignalKind::terminate())?,
@@ -316,6 +372,12 @@ async fn run(o: &Options) -> Result<(), Failure> {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(stop);
+    // FoundationDB may be away.
+    let _ = tokio::time::timeout(Duration::from_secs(5), books).await;
+    if let Some(peers) = peers {
+        let _ = tokio::time::timeout(Duration::from_secs(1), peers.leave()).await;
     }
     Ok(())
 }

@@ -10,11 +10,17 @@ mod control;
 mod date;
 mod encode;
 mod interval;
+mod json;
+mod locks;
 mod maria;
+mod maria_json;
+mod node;
 pub mod number;
 mod pattern;
 mod regexp;
+mod schema;
 mod text;
+mod value;
 mod words;
 
 pub use aes::BLOCK_MODES;
@@ -25,6 +31,14 @@ pub use date::format_time;
 pub use encode::{as_bits, integer};
 pub use interval::text_of_time;
 pub use interval::{add_interval, difference, extract};
+pub use json::{
+    Json, Member, closed, from_bytes, made as made_json, no_json, parse_path, to_json,
+    written as written_json,
+};
+pub use maria_json::{
+    Member as MariaMember, cast as maria_cast, message as maria_message, scalar_text,
+};
+pub use node::{Id, Reader, Tree, parse_path as maria_path};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
     integer_divide, negated, round_to, shift_left, shift_right,
@@ -32,6 +46,7 @@ pub use number::{
 pub use pattern::Pattern;
 pub use regexp::matching;
 pub use text::trimmed;
+pub use value::{Otherwise, clauses};
 pub use words::using;
 
 use crate::error::wrong_arguments;
@@ -127,12 +142,9 @@ const NOT_YET: &[&str] = &[
     "cast_as_uuid",
     "distance",
     "from_vector",
-    "get_lock",
     "grouping",
     "gtid_subset",
     "gtid_subtract",
-    "is_free_lock",
-    "is_used_lock",
     "js_clear_console_log",
     "js_clear_last_error",
     "js_get_console_log",
@@ -140,47 +152,9 @@ const NOT_YET: &[&str] = &[
     "js_get_last_error",
     "js_get_last_error_info",
     "js_get_memory_usage_json",
-    "json_array",
-    "json_array_append",
-    "json_array_insert",
-    "json_compact",
-    "json_contains",
-    "json_contains_path",
-    "json_depth",
-    "json_detailed",
-    "json_equals",
-    "json_exists",
-    "json_extract",
-    "json_insert",
-    "json_keys",
-    "json_length",
-    "json_loose",
-    "json_memberof",
-    "json_merge",
-    "json_merge_patch",
-    "json_merge_preserve",
-    "json_object",
-    "json_overlaps",
-    "json_pretty",
-    "json_query",
-    "json_quote",
-    "json_remove",
-    "json_replace",
-    "json_schema_valid",
-    "json_schema_validation_report",
-    "json_search",
-    "json_set",
-    "json_storage_free",
-    "json_storage_size",
-    "json_type",
-    "json_unquote",
-    "json_valid",
-    "json_value",
     "mle_session_reset",
     "mle_session_state",
     "mle_set_session_state",
-    "release_all_locks",
-    "release_lock",
     "string_to_vector",
     "to_vector",
     "vec_distance",
@@ -212,6 +186,12 @@ pub fn is_known(name: &str) -> bool {
     NOT_YET.contains(&name) || FAMILIES.iter().any(begins) || find(name).is_some()
 }
 
+/// Finds a function by its name in lower case. MariaDB has its own functions of documents.
+pub fn find_in(name: &str, maria: bool) -> Option<&'static Entry> {
+    let own = maria_json::TABLE.iter().find(|f| maria && f.name == name);
+    own.or_else(|| find(name))
+}
+
 /// Finds a function by its name in lower case.
 pub fn find(name: &str) -> Option<&'static Entry> {
     let name = ALIASES
@@ -230,6 +210,9 @@ pub fn find(name: &str) -> Option<&'static Entry> {
         words::TABLE,
         encode::TABLE,
         aes::TABLE,
+        json::TABLE,
+        schema::TABLE,
+        locks::TABLE,
     ]
     .into_iter()
     .flatten();
@@ -290,6 +273,9 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
     let all = args.iter().all(|a| a.t.not_null);
     let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
     let in_numbers = is_in(number::TABLE);
+    let of_json = [json::TABLE, schema::TABLE, maria_json::TABLE]
+        .into_iter()
+        .any(is_in);
     let of_value = [
         "charset",
         "collation",
@@ -307,13 +293,19 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
     let args = args.into_iter().enumerate();
     let args: Vec<Expr> = args
         .map(|(i, a)| match () {
+            _ if of_json || f.name == "coercibility" => a,
             _ if whole.contains(&i) => b.as_whole(a),
             _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => {
                 b.as_number(b.real(a), false)
             }
             _ if f.name == "format" => b.exact(a),
+            _ if a.t.kind == Kind::Json && is_in(date::TABLE) => b.from_json(a, ColumnType::Date),
+            _ if a.t.kind == Kind::Json && is_in(clock::TABLE) => {
+                b.from_json(a, ColumnType::Datetime)
+            }
             _ if as_is => a,
+            _ if a.t.kind == Kind::Json => b.as_text(a),
             _ => year_as_text(b, a),
         })
         .collect();

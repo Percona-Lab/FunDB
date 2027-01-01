@@ -8,16 +8,19 @@ use crate::keys::Keyspace;
 use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
 use crate::measures::{Commits, REASONS};
+use crate::namelocks::NameLocks;
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
+use crate::speed::Speeds;
 use crate::spread::Spread;
 use crate::statistics::Sampled;
 use crate::table::Table;
 use crate::txn::Txn;
+use crate::usage::Meter;
 use crate::value::Value;
 use crate::versions::Versions;
 use fundb_fdb as fdb;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Finds the part of a partitioned table for a row. Expressions decide that, which this crate
 /// does not know.
@@ -39,7 +42,6 @@ pub struct Options {
     /// The most bytes that the samples of all tables take together.
     pub most_sampled: usize,
     pub locate: Option<Arc<dyn Locate>>,
-    pub shared_locks: Option<Arc<dyn SharedLocks>>,
 }
 
 impl Default for Options {
@@ -51,22 +53,32 @@ impl Default for Options {
             most_noted: i64::MAX,
             most_sampled: 64 << 20,
             locate: None,
-            shared_locks: None,
         }
     }
 }
 
-/// An open instance. Copies are the same one.
+/// An open instance. Copies are the same one, possibly for different sessions.
 #[derive(Clone)]
-pub struct Database(pub(crate) Arc<Engine>);
+pub struct Database(
+    pub(crate) Arc<Engine>,
+    pub(crate) Option<Arc<crate::ddl::Requester>>,
+);
+
+type Shared = Arc<OnceLock<Arc<dyn SharedLocks>>>;
 
 pub(crate) struct Engine {
+    /// Of this server, which no other one has.
+    pub id: u64,
+    /// It gives signs of life for its locks of tables.
+    pub signs: AtomicBool,
+    pub names: NameLocks,
     pub handles: Vec<fdb::Database>,
     next: AtomicU64,
     pub ks: Keyspace,
     pub catalogs: Catalogs,
-    pub locks: Locks,
-    pub shared_locks: Option<Arc<dyn SharedLocks>>,
+    pub locks: Arc<Locks>,
+    /// Set when the server joins others, also for instances that were made from this one before.
+    pub shared_locks: Shared,
     pub locate: Option<Arc<dyn Locate>>,
     pub versions: Versions,
     pub blocks: Blocks,
@@ -78,11 +90,16 @@ pub(crate) struct Engine {
     pub noted: AtomicI64,
     pub most_noted: i64,
     most_locks: usize,
+    /// What work in the background may cost others.
+    pub slowdown: crate::pace::Slowdown,
     pub sampled: Mutex<Sampled>,
+    pub speeds: Speeds,
     pub commits: Spread<Commits>,
     /// How often something began again, for each of `REASONS`.
     pub again: [AtomicU64; REASONS.len()],
     pub most_sampled: usize,
+    /// That of the tenant to which the instance belongs.
+    pub payer: OnceLock<Arc<Meter>>,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -97,17 +114,20 @@ impl Database {
             h.reach().await?;
         }
         let locks = Locks::new(o.most_locks);
-        Ok(Self::of(handles, o, locks))
+        Ok(Self::of(handles, o, locks, Shared::default()))
     }
 
-    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks) -> Database {
-        Database(Arc::new(Engine {
+    fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks, shared: Shared) -> Database {
+        let engine = Engine {
+            id: crate::locks::random(),
+            signs: AtomicBool::new(false),
+            names: NameLocks::default(),
             handles,
             next: AtomicU64::new(0),
             ks: Keyspace::new(&o.keyspace),
             catalogs: Catalogs::default(),
-            locks,
-            shared_locks: o.shared_locks,
+            locks: Arc::new(locks),
+            shared_locks: shared,
             locate: o.locate,
             versions: Versions::default(),
             blocks: Blocks::default(),
@@ -117,11 +137,15 @@ impl Database {
             noted: AtomicI64::new(0),
             most_noted: o.most_noted,
             most_locks: o.most_locks,
+            slowdown: Default::default(),
             sampled: Mutex::default(),
+            speeds: Speeds::default(),
             commits: Spread::default(),
             again: Default::default(),
             most_sampled: o.most_sampled,
-        }))
+            payer: OnceLock::new(),
+        };
+        Database(Arc::new(engine), None)
     }
 
     /// Returns another server for an instance with other keys, which shares little more than the
@@ -135,10 +159,10 @@ impl Database {
                 most_noted: self.0.most_noted,
                 most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
-                shared_locks: self.0.shared_locks.clone(),
                 ..Options::default()
             },
             self.0.locks.for_others(),
+            self.0.shared_locks.clone(),
         )
     }
 
@@ -152,15 +176,20 @@ impl Database {
                 most_noted: self.0.most_noted,
                 most_sampled: self.0.most_sampled,
                 locate: self.0.locate.clone(),
-                shared_locks,
                 ..Options::default()
             },
             Locks::new(self.0.most_locks),
+            Arc::new(shared_locks.map_or_else(OnceLock::new, OnceLock::from)),
         )
     }
 
     pub fn keyspace(&self) -> &Keyspace {
         &self.0.ks
+    }
+
+    /// Who pays for everything that is done in this instance, if it belongs to a tenant.
+    pub fn payer(&self) -> Option<&Arc<Meter>> {
+        self.0.payer.get()
     }
 
     pub fn locks(&self) -> &Locks {

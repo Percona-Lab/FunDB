@@ -10,6 +10,7 @@ use crate::value::{
 };
 use fundb_engine::{Error, Result};
 use fundb_store::catalog::{Column, ColumnType};
+use fundb_store::json::{TOO_DEEP, parse};
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
 use jiff::tz::TimeZone;
 use std::cmp::Ordering;
@@ -88,16 +89,7 @@ fn starts_number(s: &[u8]) -> bool {
 
 /// The largest value of an integer column.
 pub fn largest(c: &Column) -> u64 {
-    let bits = match c.kind {
-        ColumnType::TinyInt => 8,
-        ColumnType::SmallInt => 16,
-        ColumnType::MediumInt => 24,
-        ColumnType::Int => 32,
-        ColumnType::Year => return 2155,
-        ColumnType::Bit => return u64::MAX >> (64 - c.length.clamp(1, 64)),
-        _ => 64,
-    };
-    u64::MAX >> (64 - bits + !c.unsigned as u32)
+    c.largest()
 }
 
 /// Converts a value for a column as strict mode does. `row` is for messages.
@@ -106,6 +98,9 @@ pub fn assign<'a>(c: &Column, v: &Value<'a>, row: u64, arena: &'a Arena) -> Resu
         return if c.not_null { Err(bad_null(c)) } else { Ok(*v) };
     }
     let mut v = *v;
+    if v.kind == Kind::Json {
+        v = crate::document::part_for(c, &v, row, arena)?;
+    }
     let cut = matches!(
         c.kind,
         ColumnType::Bit | ColumnType::Year | ColumnType::Enum | ColumnType::Set
@@ -136,13 +131,33 @@ pub fn assign<'a>(c: &Column, v: &Value<'a>, row: u64, arena: &'a Arena) -> Resu
             }
             integer(c, &v, row, arena).map_err(|_| too_long(c, row))
         }
-        ColumnType::Json
-        | ColumnType::Vector
+        ColumnType::Json => json(c, &v, arena),
+        ColumnType::Vector
         | ColumnType::Geometry
         | ColumnType::Uuid
         | ColumnType::Inet6
         | ColumnType::Inet4 => Err(crate::error::unsupported("columns of this type")),
         _ => integer(c, &v, row, arena),
+    }
+}
+
+fn json<'a>(c: &Column, v: &Value<'a>, arena: &'a Arena) -> Result<Value<'a>> {
+    let wrong = |text: &str, at| {
+        let name = &c.name;
+        let text =
+            format!("Invalid JSON text: \"{text}\" at position {at} in value for column '{name}'.");
+        error(code::INVALID_JSON, text)
+    };
+    match v.kind {
+        Kind::Json => Ok(*v),
+        Kind::String | Kind::Enum | Kind::Set => crate::functions::made_json(arena, |b| {
+            parse(v.s, b).map_err(|e| match e.text {
+                TOO_DEEP => error(3157, TOO_DEEP),
+                text => wrong(text, e.at),
+            })
+        }),
+        Kind::Bytes => Err(crate::functions::from_bytes()),
+        _ => Err(wrong("not a JSON text, may need CAST", 0)),
     }
 }
 
@@ -701,7 +716,7 @@ pub fn assign_in<'a>(
         }
         out => return out,
     };
-    if e.code == code::UNSUPPORTED {
+    if matches!(e.code, code::UNSUPPORTED | code::INVALID_JSON | 3144 | 3157) {
         return Err(Error::Raised(e));
     }
     let zone = zone.cloned();

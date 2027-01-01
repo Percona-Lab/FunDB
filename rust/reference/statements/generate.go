@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 )
 
@@ -19,6 +20,9 @@ var setup = []string{
 	"USE statements",
 	"CREATE TABLE a1 (" + columns + ", KEY i (i), KEY v (v, i), UNIQUE KEY bu (bu), KEY dt (dt), KEY n (n, b))",
 	"CREATE TABLE b1 (" + columns + ", KEY i (i, ti), KEY v (v), KEY y (y), KEY e (e))",
+	"CREATE VIEW view_a1 AS SELECT * FROM a1",
+	"CREATE VIEW view_bx AS SELECT b1.*, i + 1 AS more FROM b1 WHERE id > 0",
+	"CREATE VIEW view_b1 AS SELECT * FROM view_bx",
 	"CREATE TABLE i1 (id INT AUTO_INCREMENT PRIMARY KEY, k INT, v VARCHAR(8) NOT NULL, n DECIMAL(6,2) DEFAULT 1.5, UNIQUE KEY k (k), KEY v (v))",
 	"CREATE TABLE u1 (id INT PRIMARY KEY, k INT NOT NULL, v VARCHAR(8), n DECIMAL(6,2), dt DATETIME, KEY k (k), UNIQUE KEY v (v))",
 	"CREATE TABLE d1 (id INT PRIMARY KEY, k INT, v VARCHAR(8), KEY k (k))",
@@ -31,7 +35,20 @@ var fill = []string{
 	"INSERT INTO d1 VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, NULL), (4, NULL, 'x'), (5, 3, 'X')",
 }
 
+// tableNames are those that have a view with the same rows.
+var tableNames = regexp.MustCompile(`\b([ab]1)\b`)
+
+// viaViews makes a query of another kind that reads the rows through views.
+func viaViews(g *generator) string {
+	for {
+		if k := statements[g.IntN(len(statements))]; !k.changes && !strings.HasPrefix(k.name, "zones") && k.name != "views" {
+			return tableNames.ReplaceAllString(k.make(g), "view_$1")
+		}
+	}
+}
+
 func init() {
+	statements = append(statements, kind{"views", viaViews, false})
 	g := &generator{Rand: rand.New(rand.NewPCG(99, 7))}
 	for _, t := range []string{"a1", "b1"} {
 		for id := range 40 {

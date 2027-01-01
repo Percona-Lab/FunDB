@@ -22,7 +22,8 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 | `sysbench` | all OLTP tests | no errors |
 | `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |
 | `h`, `ch`, `ssb`, `ds` | queries like those of TPC-H, CH-benCHmark, Star Schema Benchmark and TPC-DS | MySQL's answers |
-| `random` | new random statements in each run: joins, subqueries and queries in FROM and WITH inside each other, and TIMESTAMP columns in all time zones. The log has the seed, and `SEED=n` repeats a run | MySQL 9.7 |
+| `random` | new random statements in each run, of all kinds: queries inside each other, changes, definitions of tables and views, functions, values of all types, time zones. A kind is worse if fewer of its statements agree than chance explains, and a kind of which all agreed has to stay so. The log has the seed and the differences, and `SEED=n` repeats a run | MySQL 9.7 |
+| `random` | also random changes of tables while others write them, for `CHANGES_SECONDS` (1200), in several ways at the same time: servers and processes of FoundationDB die, the machine is busy, reads come from the history. Seeds that have found mistakes run first. It needs cargo | what was written |
 | `drivers` | programs that print all that drivers of applications get from a server, see [test/drivers](../drivers) | the same program on MySQL |
 | `wordpress` | the parts of WordPress' own test suite that use the database | the same tests on MySQL |
 | `mtr` | the test suites of MySQL 9.7, MySQL 8.0 and MariaDB 13.1, see [test/mtr](../mtr) | the answers of the server in question |

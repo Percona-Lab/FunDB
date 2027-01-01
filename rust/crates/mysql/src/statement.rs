@@ -21,16 +21,17 @@ use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
 use crate::variables::{COMPATIBILITY, Vars, reworded};
 use crate::write::{Change, Inserts};
-use fundb_engine::{Cache, Node, Operand, Result};
+use fundb_engine::{Cache, Context, Node, Operand, Result};
 use fundb_parser::{
     self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
-    ShowStmt, Stmt, TableOptimizerHint, deep,
+    ShowStmt, ShowStmtType, Stmt, TableOptimizerHint, deep,
 };
 use fundb_store::accounts::privilege;
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
 use jiff::tz::TimeZone;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -186,9 +187,13 @@ pub struct Planned {
     volatile: bool,
     uses: Vec<Arc<Table>>,
     statistics: Vec<Weak<Statistics>>,
+    /// The edition of the speed for which it was made.
+    speed: u32,
     /// What tells whether it is right for other values, and what that says for its own.
     tests: Vec<Test>,
     buckets: Vec<u8>,
+    /// Tests read values that are computed from those of the statement.
+    computed: bool,
     /// Tables of which it was made without statistics.
     missing: Vec<Arc<Table>>,
     packing: Arc<fundb_store::compress::Dictionaries>,
@@ -198,7 +203,7 @@ pub struct Planned {
 
 impl Planned {
     /// Whether the plan is right for these definitions.
-    fn fits(&self, c: &Catalog) -> bool {
+    fn fits(&self, db: &Database, c: &Catalog) -> bool {
         let same = |t: &Arc<Table>| {
             c.table(&t.schema, &t.name)
                 .is_some_and(|now| Arc::ptr_eq(now, t))
@@ -207,6 +212,23 @@ impl Planned {
         self.uses.iter().all(same)
             && Arc::ptr_eq(&self.packing, &c.packing)
             && self.statistics.iter().all(fresh)
+            && (self.statistics.is_empty() || self.speed == db.speed_edition())
+    }
+
+    /// The values of the parameters that the tests read.
+    fn values<'v>(&self, vars: &Vars, given: &'v [OwnedValue]) -> Cow<'v, [OwnedValue]> {
+        if !self.computed {
+            return Cow::Borrowed(given);
+        }
+        let front = vars.front(vars.now(), false);
+        let mut cx = Context::new(&front, given.to_vec());
+        cx.params.resize(self.params, OwnedValue::default());
+        for b in &self.before {
+            if let Ok(v) = cx.quietly(|cx| b.compute(cx)) {
+                cx.params[b.param as usize] = v;
+            }
+        }
+        Cow::Owned(cx.params)
     }
 
     /// Tables whose statistics would make a better plan, if they can be had.
@@ -277,7 +299,8 @@ fn time_of(s: &Stmt) -> Option<Duration> {
     })
 }
 
-fn walk(n: NodeRef, f: &mut dyn FnMut(NodeRef)) {
+/// Calls `f` for all parts of a tree.
+pub(crate) fn walk(n: NodeRef, f: &mut dyn FnMut(NodeRef)) {
     f(n);
     n.children(&mut |c| deep(|| walk(c, f)));
 }
@@ -502,9 +525,10 @@ impl Statements {
         if kept {
             self.key(shape, vars, schema, serializable, given, key);
             if let Some(p) = self.plans.get(&*key)
-                && p.fits(catalog)
+                && p.fits(db, catalog)
             {
-                let bucket = |t: &Test| t.bucket(given.values);
+                let values = p.values(vars, given.values);
+                let bucket = |t: &Test| t.bucket(&values);
                 if p.tests.iter().map(bucket).eq(p.buckets.iter().copied()) {
                     return Ok(p);
                 }
@@ -512,7 +536,7 @@ impl Statements {
                 key.push(u8::MAX);
                 key.extend(p.tests.iter().map(bucket));
                 if let Some(p) = self.plans.get(&*key)
-                    && p.fits(catalog)
+                    && p.fits(db, catalog)
                 {
                     return Ok(p);
                 }
@@ -560,8 +584,10 @@ impl Statements {
             crate::fields::collation_id(vars.text) as u8,
             vars.more_digits,
         ]);
+        let locked = !vars.locked.is_empty();
         let zoned = vars.zone != TimeZone::UTC;
-        key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
+        let literals = given.literals as u8;
+        key.push(serializable as u8 | literals << 1 | (locked as u8) << 2 | (zoned as u8) << 3);
         for v in given.values {
             let v = v.get();
             key.extend_from_slice(&[v.kind as u8, v.scale]);
@@ -641,8 +667,10 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         notes: vec![],
         recursions: 0,
         intos: 0,
+        nested: 0,
         new_row: None,
         lost: None,
+        origins: None,
     }
 }
 
@@ -673,6 +701,19 @@ fn values(b: &mut Binder, list: &[Ast]) -> Result<Block> {
 /// The query for the rows of SHOW, with its LIKE and WHERE.
 fn show(b: &mut Binder, vars: &Vars, schema: Option<&Arc<str>>, x: &ShowStmt) -> Result<Block> {
     let catalog = b.catalog.clone();
+    if let (ShowStmtType::Columns, Some(t)) = (x.tp, &x.table) {
+        let (given, name) = (t.schema.o().as_str(), t.name.o().as_str());
+        let other = if given.is_empty() {
+            x.db_name.as_str()
+        } else {
+            given
+        };
+        let own = schema.map_or("", |s| s);
+        let of = if other.is_empty() { own } else { &other };
+        if let Some(t) = catalog.table(of, &name) {
+            b.check_view(t)?;
+        }
+    }
     let listing = listing::show(vars, &catalog, schema.map(|s| &**s), x)?;
     let source = listing.source("", "");
     let n = source.columns.len() as u32;
@@ -756,11 +797,13 @@ fn make(
     }
     let front = vars.front(vars.now(), false);
     let known = Known::new(Some(db), &front, given.values);
+    let speed = db.speed_edition();
+    let costs = db.speed().map_or_else(Costs::default, Costs::of);
     let mut p = Planner {
         build: &b.build,
         catalog,
         known: &known,
-        costs: &Costs::default(),
+        costs: &costs,
         next_param: b.next_param,
         before: vec![],
         numbers: vec![],
@@ -801,7 +844,9 @@ fn make(
     let fixed = fixed.map(|(i, _)| i).collect();
     let (before, numbers, params) = (p.before, p.numbers, p.next_param as usize);
     let missing = known.missing();
-    let (statistics, tests) = known.used();
+    let mut notes = b.notes;
+    notes.append(&mut b.build.notes);
+    let (statistics, tests, buckets) = known.used();
     let planned = Planned {
         node,
         range: registers(&out),
@@ -815,11 +860,13 @@ fn make(
         limited,
         ignore,
         unsafe_rows,
-        notes: b.notes,
+        notes,
         volatile: b.volatile,
         uses: b.uses,
         statistics,
-        buckets: tests.iter().map(|t| t.bucket(given.values)).collect(),
+        speed,
+        computed: tests.iter().any(|t| t.is_computed(given.values.len())),
+        buckets,
         tests,
         missing,
         packing: catalog.packing.clone(),

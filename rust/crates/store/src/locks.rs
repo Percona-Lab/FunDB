@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::{Future, poll_fn};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Instant;
@@ -57,34 +57,38 @@ pub struct Latest {
     pub shared: i64,
 }
 
-/// Locks that servers share. What servers tell each other for that is up to who implements it.
+/// A transaction that wants locks, and its session.
+#[derive(Clone, Copy, Debug)]
+pub struct Who {
+    /// See `Holder::id`.
+    pub id: u64,
+    pub session: u64,
+}
+
+/// Locks that servers share, see `peers.rs`.
 pub trait SharedLocks: Send + Sync {
     /// Gets the locks with these names for a transaction of this server, all at once. With `wait`
     /// it waits for their owners until then. It returns the last commits of any of them. Locks
-    /// that it got before it fails stay those of the holder.
+    /// that it got before it fails stay those of the transaction.
     fn acquire<'a>(
         &'a self,
-        holder: u64,
+        who: Who,
         names: &'a [u64],
+        how: Hold,
         wait: Option<Instant>,
         stop: &'a Stop,
     ) -> Pin<Box<dyn Future<Output = Result<Latest>> + Send + 'a>>;
 
-    /// Does the same for locks that others may share. `acquire` turns one that the holder has in
-    /// this way into one that it has alone. Without an implementation all are had alone.
-    fn acquire_shared<'a>(
-        &'a self,
-        holder: u64,
-        names: &'a [u64],
-        wait: Option<Instant>,
-        stop: &'a Stop,
-    ) -> Pin<Box<dyn Future<Output = Result<Latest>> + Send + 'a>> {
-        self.acquire(holder, names, wait, stop)
-    }
-
     /// Gives up all locks of a transaction. `version` is that of its commit, or 0. It has to be
     /// known to the others before they get the locks.
     fn release(&self, holder: u64, version: i64);
+}
+
+static HOLDERS: AtomicU64 = AtomicU64::new(1);
+
+/// A number for a `Holder` that no other one of this process has.
+pub(crate) fn new_holder() -> u64 {
+    HOLDERS.fetch_add(1, Relaxed)
 }
 
 /// Stops the statement of a session, from elsewhere.
@@ -106,6 +110,11 @@ impl Stop {
         self.0.0.load(Relaxed)
     }
 
+    pub(crate) fn is(&self, other: &Stop) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Waits until somebody stops the statement.
     pub async fn stopped(&self) {
         let mut told = pin!(self.0.1.notified());
         told.as_mut().enable();
@@ -527,6 +536,27 @@ impl Locks {
             }
         }
         false
+    }
+
+    /// The transactions that wait for a lock.
+    pub(crate) fn waiting(&self) -> Vec<u64> {
+        locked(&self.waits).keys().copied().collect()
+    }
+
+    /// Whom a transaction waits for: the owners of the lock, and those who get it before.
+    pub(crate) fn blockers(&self, holder: u64) -> Vec<u64> {
+        let waits = locked(&self.waits);
+        let Some(&name) = waits.get(&holder) else {
+            return vec![];
+        };
+        let shard = self.shard(name);
+        let Some(k) = shard.locks.get(&name) else {
+            return vec![];
+        };
+        let ahead = k.more.iter().flat_map(|m| m.queue.iter());
+        let ahead = ahead.map(|w| w.holder).take_while(|&h| h != holder);
+        let all = k.owners().map(|o| o.0).chain(ahead);
+        all.filter(|&h| h != holder).collect()
     }
 
     /// Whether one of two who wait for a lock gets it first.

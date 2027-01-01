@@ -120,6 +120,10 @@ fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     let Ok([when, then, other]) = <[Expr; 3]>::try_from(args) else {
         return Ok(Expr::null());
     };
+    let when = match when.t.kind {
+        Kind::Json => b.as_number(when, false),
+        _ => when,
+    };
     let mut t = then.t.merge(other.t);
     t.truth = false;
     let arm = Arm {
@@ -164,6 +168,10 @@ impl Build {
     /// @name := value
     pub fn set_user_variable(&self, name: &str, value: Expr) -> Expr {
         let name = Expr::constant(&Value::string(name.as_bytes()));
+        let value = match value.t.kind {
+            Kind::Json => self.as_text(value), // a variable has no such type
+            _ => value,
+        };
         self.session(value.t, set_variable, vec![name, value], PER_ROW)
     }
 }

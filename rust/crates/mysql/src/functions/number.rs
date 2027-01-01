@@ -346,6 +346,9 @@ pub fn round_to(b: &mut Build, e: Expr, places: i64) -> Expr {
 
 /// ROUND, TRUNCATE, FLOOR and CEILING.
 fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
+    if args[0].t.kind == Kind::Json {
+        args[0] = b.as_number(args[0].clone(), false);
+    }
     let uneven = args[0].is_uneven();
     args[0] = b.exact(args[0].clone());
     let x = args[0].t;
@@ -488,7 +491,11 @@ fn round<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
     Ok(out)
 }
 
-fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
+fn extreme(b: &mut Build, mut args: Vec<Expr>, largest: bool) -> Result<Expr> {
+    if args.iter().any(|a| a.t.kind == Kind::Json) {
+        b.incomparable("in the LEAST and GREATEST operators");
+    }
+    b.without_json(&mut args, false);
     let mut t = args[0].t;
     for a in &args[1..] {
         t = t.merge(a.t);

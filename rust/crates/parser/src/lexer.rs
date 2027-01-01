@@ -942,7 +942,7 @@ impl<'a> Lexer<'a> {
 }
 
 /// The terminal of a part of the text that is not an identifier.
-fn simple(tok: u16) -> u16 {
+pub(crate) fn simple(tok: u16) -> u16 {
     match tok {
         0..=127 => match CHARS[tok as usize] {
             NONE => t::INVALID,

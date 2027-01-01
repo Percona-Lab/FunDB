@@ -6,10 +6,10 @@ use crate::modes::Modes;
 use crate::value::in_warning;
 use fundb_engine::{Context, Result};
 use fundb_store::table::Table;
-use fundb_store::{OwnedValue, Value};
+use fundb_store::{Database, OwnedValue, Value};
 use jiff::tz::TimeZone;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 pub type Cx<'r> = Context<'r>;
 
@@ -24,12 +24,16 @@ pub struct Shared {
     pub found_rows: u64,
     pub row_count: i64,
     pub schema: Option<Arc<str>>,
+    /// Why JSON_SCHEMA_VALID last was false.
+    pub unfit: String,
     pub user: String,
     pub host: String,
     /// What CURRENT_USER() and CURRENT_ROLE() return.
     pub account: String,
     pub roles: Option<String>,
     pub id: u64,
+    /// Where the locks of GET_LOCK are, for this session, and whether it has used any.
+    pub names: Option<(Database, bool)>,
 }
 
 /// The variables of the session that functions read while they run.
@@ -92,13 +96,15 @@ pub struct Front {
     warned: Mutex<HashSet<i64>>,
 }
 
+static USUAL: LazyLock<Arc<Settings>> = LazyLock::new(Arc::default);
+
 impl Front {
     pub fn new(now: i64, modes: Arc<Modes>, changing: bool, shared: Arc<Mutex<Shared>>) -> Front {
         Front {
             now,
             modes,
             zone: TimeZone::UTC,
-            settings: Arc::default(),
+            settings: USUAL.clone(),
             random: Mutex::default(),
             changing,
             shared,

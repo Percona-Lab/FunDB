@@ -9,10 +9,11 @@ use crate::keys::{Keyspace, joined, put_value};
 use crate::row::Encoder;
 use crate::shape::Shape;
 use crate::statistics::Slot;
-use crate::tuple::Pack;
+use crate::tuple::{Pack, Reader};
 use crate::value::Value;
-use std::sync::Arc;
+use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 /// A table, or the past rows of a versioned one. It never changes. A table without partitions
 /// has one part.
@@ -36,6 +37,8 @@ pub struct Table {
     /// What the keys of all rows begin with.
     rows: Vec<u8>,
     pub(crate) statistics: Slot,
+    /// What the front end has made of the query of a view.
+    pub parsed: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 /// A part of a table with keys of its own.
@@ -196,6 +199,7 @@ impl Table {
             end: time(RowTime::End),
             rows: crate::key!(ks, "r"),
             statistics: Slot::default(),
+            parsed: OnceLock::new(),
             def,
         })
     }
@@ -246,6 +250,15 @@ impl Table {
             .by_key
             .binary_search_by_key(&id, |&i| self.parts[i as usize].id);
         found.ok().map(|i| self.by_key[i] as usize)
+    }
+
+    /// The part of the table and the key of a row that `row_part` has returned.
+    pub(crate) fn place(&self, row: &[u8]) -> Option<(usize, Vec<u8>)> {
+        if self.def.partitioning.is_none() {
+            return Some((0, joined(&self.parts.first()?.rows, row)));
+        }
+        let (id, _) = Reader::new(row).integer().ok()??;
+        Some((self.part_with(id as i64)?, joined(&self.rows, row)))
     }
 
     /// What identifies the row with a key within the table.

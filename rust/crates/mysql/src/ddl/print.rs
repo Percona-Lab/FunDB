@@ -1,12 +1,17 @@
 //! Expressions as MySQL writes them in the definitions that it shows: with parentheses around every
 //! operator, the usual names of functions, and conditions in place of numbers.
 
-use crate::bind::{bare, restored};
+use super::spell::Around;
+use crate::bind::{bare, restored, time_of};
+use crate::clause::marked;
 use crate::describe::quote_name;
 use crate::error::unsupported;
+use crate::functions::{Otherwise, clauses};
+use crate::origins::Origins;
 use fundb_engine::Result;
 use fundb_parser::{
-    ColumnName, Expr as Ast, FieldType, FuncCallExpr, Op, Value, ValueExpr, deep, mysql,
+    ColumnName, Expr as Ast, FieldType, FuncCallExpr, Op, PatternInExpr, Value, ValueExpr, deep,
+    mysql,
 };
 use fundb_store::Kind;
 
@@ -95,7 +100,7 @@ fn is_logic(op: Op) -> bool {
     matches!(op, Op::LogicAnd | Op::LogicOr | Op::LogicXor)
 }
 
-fn negated(op: Op) -> Option<Op> {
+pub fn negated(op: Op) -> Option<Op> {
     Some(match op {
         Op::EQ => Op::NE,
         Op::NE => Op::EQ,
@@ -107,7 +112,7 @@ fn negated(op: Op) -> Option<Op> {
     })
 }
 
-fn sign(op: Op) -> &'static str {
+pub fn sign(op: Op) -> &'static str {
     match op {
         Op::LogicAnd => "and",
         Op::LogicOr => "or",
@@ -151,7 +156,8 @@ fn escaped(out: &mut String, s: &str) {
     out.push('\'');
 }
 
-fn literal(out: &mut String, v: &ValueExpr) {
+/// `plain` strings do not tell their character set.
+fn literal(out: &mut String, v: &ValueExpr, plain: bool) {
     use std::fmt::Write;
     let _ = match v.value() {
         Value::Null => out.write_str("NULL"),
@@ -174,12 +180,18 @@ fn literal(out: &mut String, v: &ValueExpr) {
             };
             match std::str::from_utf8(s.as_bytes()) {
                 Ok(s) => {
-                    let _ = write!(out, "_{charset}");
+                    if !plain || v.field_type().has_flag(mysql::UNDER_SCORE_CHARSET_FLAG) {
+                        let _ = write!(out, "_{charset}");
+                    }
                     escaped(out, s);
                     Ok(())
                 }
                 Err(_) => hex(out, s.as_bytes()),
             }
+        }
+        Value::Hex(b) | Value::Bit(b) if plain => {
+            let _ = out.write_str("0x");
+            b.iter().try_for_each(|b| write!(out, "{b:02x}"))
         }
         Value::Hex(b) | Value::Bit(b) => hex(out, b),
     };
@@ -255,15 +267,51 @@ pub struct Printer<'n> {
     /// The literal at the place of a parameter, if it is known.
     pub marker: &'n dyn Fn(u32) -> Option<String>,
     pub out: String,
+    /// What the names in the query of a view are, and the database of tables without one.
+    pub view: Option<&'n Origins>,
+    pub schema: &'n str,
+    pub around: Around,
+    /// The next expression is a condition for which FALSE and NULL are the same.
+    pub wanted: bool,
 }
 
-impl Printer<'_> {
-    fn put(&mut self, text: &str) {
+impl<'n> Printer<'n> {
+    pub fn new(
+        name: &'n dyn Fn(&ColumnName) -> String,
+        marker: &'n dyn Fn(u32) -> Option<String>,
+    ) -> Self {
+        Printer {
+            name,
+            marker,
+            out: String::new(),
+            view: None,
+            schema: "",
+            around: Around::default(),
+            wanted: false,
+        }
+    }
+
+    fn column(&mut self, c: &ColumnName, pos: u32) -> Result<()> {
+        match self.view {
+            Some(v) => self.column_of_view(v, pos, &c.name.o().as_str()),
+            None => {
+                let name = (self.name)(c);
+                self.put(&name);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn put(&mut self, text: &str) {
         self.out.push_str(text);
     }
 
     /// Writes expressions with something between them.
-    fn list<'e>(&mut self, list: impl IntoIterator<Item = &'e Ast>, between: &str) -> Result<()> {
+    pub fn list<'e>(
+        &mut self,
+        list: impl IntoIterator<Item = &'e Ast>,
+        between: &str,
+    ) -> Result<()> {
         for (i, e) in list.into_iter().enumerate() {
             if i > 0 {
                 self.put(between);
@@ -275,6 +323,16 @@ impl Printer<'_> {
 
     /// (left operator right)
     fn pair(&mut self, l: &Ast, op: &str, r: &Ast) -> Result<()> {
+        if let (Ast::Row(l), Ast::Row(r), "=") = (bare(l), bare(r), op)
+            && l.values.len() == r.values.len()
+        {
+            for (i, (l, r)) in l.values.iter().zip(&r.values).enumerate() {
+                self.put(if i > 0 { " and " } else { "(" });
+                self.pair(l, op, r)?;
+            }
+            self.put(")");
+            return Ok(());
+        }
         self.put("(");
         self.expr(l)?;
         self.put(&format!(" {op} "));
@@ -284,7 +342,7 @@ impl Printer<'_> {
     }
 
     /// An operand of AND and the like, for which a number is a comparison with 0.
-    fn truth(&mut self, e: &Ast, not: bool) -> Result<()> {
+    pub fn truth(&mut self, e: &Ast, not: bool) -> Result<()> {
         if not {
             return self.not(e);
         }
@@ -299,11 +357,11 @@ impl Printer<'_> {
 
     /// The negation of a condition, without NOT where there is another way to say it.
     fn not(&mut self, e: &Ast) -> Result<()> {
-        let e = bare(e);
+        let (e, wanted) = (bare(e), std::mem::take(&mut self.wanted));
         match e {
             Ast::BinaryOperation(x) => match x.op {
-                Op::LogicAnd => return self.logic(e, Op::LogicAnd, true),
-                Op::LogicOr => return self.logic(e, Op::LogicOr, true),
+                Op::LogicAnd => return self.logic(e, Op::LogicAnd, true, wanted),
+                Op::LogicOr => return self.logic(e, Op::LogicOr, true, wanted),
                 Op::LogicXor => {
                     self.put("(");
                     self.truth(&x.l, true)?;
@@ -319,6 +377,7 @@ impl Printer<'_> {
                 }
             },
             Ast::UnaryOperation(x) if matches!(x.op, Op::Not | Op::Not2) => {
+                self.wanted = wanted;
                 return self.truth(&x.v, false);
             }
             Ast::IsNull(x) => return self.is(&x.expr, "null", !x.not),
@@ -329,6 +388,19 @@ impl Printer<'_> {
             Ast::Between(x) => return self.between([&x.expr, &x.left, &x.right], !x.not),
             Ast::PatternIn(x) if x.sel.is_none() && x.list.len() > 1 => {
                 return self.among(&x.expr, &x.list, !x.not);
+            }
+            Ast::PatternIn(x) if x.sel.is_some() => {
+                return self.among_rows(x, !x.not, wanted);
+            }
+            Ast::CompareSubquery(x) if negated(x.op).is_some() => {
+                return self.compared(x, true, wanted);
+            }
+            Ast::ExistsSubquery(x) if x.not => return self.exists(&x.sel),
+            Ast::ExistsSubquery(_) => {
+                self.put("(not ");
+                self.expr(e)?;
+                self.put(")");
+                return Ok(());
             }
             _ => {}
         }
@@ -345,7 +417,7 @@ impl Printer<'_> {
     }
 
     /// AND and OR of any number of conditions.
-    fn logic(&mut self, e: &Ast, op: Op, not: bool) -> Result<()> {
+    fn logic(&mut self, e: &Ast, op: Op, not: bool, wanted: bool) -> Result<()> {
         fn flat<'e>(e: &'e Ast, op: Op, out: &mut Vec<&'e Ast>) {
             match bare(e) {
                 Ast::BinaryOperation(x) if x.op == op => {
@@ -367,6 +439,7 @@ impl Printer<'_> {
             if i > 0 {
                 self.put(word);
             }
+            self.wanted = wanted;
             self.truth(e, not)?;
         }
         self.put(")");
@@ -409,24 +482,41 @@ impl Printer<'_> {
         Ok(())
     }
 
+    /// IN with a query.
+    fn among_rows(&mut self, x: &PatternInExpr, not: bool, wanted: bool) -> Result<()> {
+        let Some(q) = &x.sel else {
+            return Err(unsupported("IN without a query"));
+        };
+        self.is_in(&x.expr, q, not, wanted)
+    }
+
+    pub fn is_in(&mut self, e: &Ast, query: &Ast, not: bool, wanted: bool) -> Result<()> {
+        self.expr(e)?;
+        self.put(if not && !wanted { " not in " } else { " in " });
+        self.expr(query)?;
+        self.put(if not && wanted { " is false" } else { "" });
+        Ok(())
+    }
+
     pub fn expr(&mut self, e: &Ast) -> Result<()> {
         deep(|| self.write(e))
     }
 
     fn write(&mut self, e: &Ast) -> Result<()> {
+        let wanted = std::mem::take(&mut self.wanted);
         match e {
-            Ast::Parentheses(x) => self.expr(&x.expr)?,
-            Ast::Value(v) => literal(&mut self.out, v),
+            Ast::Parentheses(x) => {
+                self.wanted = wanted;
+                self.expr(&x.expr)?;
+            }
+            Ast::Value(v) => literal(&mut self.out, v, self.view.is_some()),
             Ast::ParamMarker(x) => match (self.marker)(x.offset) {
                 Some(text) => self.put(&text),
                 None => return Err(unsupported("parameters at this place")),
             },
-            Ast::ColumnName(c) => {
-                let name = (self.name)(&c.name);
-                self.put(&name);
-            }
+            Ast::ColumnName(c) => self.column(&c.name, c.pos)?,
             Ast::BinaryOperation(x) => match x.op {
-                Op::LogicAnd | Op::LogicOr => self.logic(e, x.op, false)?,
+                Op::LogicAnd | Op::LogicOr => self.logic(e, x.op, false, wanted)?,
                 Op::LogicXor => {
                     self.put("(");
                     self.truth(&x.l, false)?;
@@ -437,7 +527,10 @@ impl Printer<'_> {
                 op => self.pair(&x.l, sign(op), &x.r)?,
             },
             Ast::UnaryOperation(x) => match x.op {
-                Op::Not | Op::Not2 => self.not(&x.v)?,
+                Op::Not | Op::Not2 => {
+                    self.wanted = wanted;
+                    self.not(&x.v)?;
+                }
                 Op::Plus => self.expr(&x.v)?,
                 op => {
                     self.put(if op == Op::BitNeg { "~" } else { "-" });
@@ -463,7 +556,10 @@ impl Printer<'_> {
                 self.put(" like ");
                 self.expr(&x.pattern)?;
                 if x.escape_explicit {
-                    self.put(" escape _utf8mb4");
+                    self.put(match self.view {
+                        Some(_) => " escape ",
+                        None => " escape _utf8mb4",
+                    });
                     escaped(&mut self.out, &char::from(x.escape).to_string());
                 }
                 self.put(if x.not { ")))" } else { ")" });
@@ -525,10 +621,22 @@ impl Printer<'_> {
                 let Some(n) = &x.name else {
                     return Err(unsupported("DEFAULT in an expression"));
                 };
-                let name = (self.name)(n);
-                self.put(&format!("default({name})"));
+                self.put("default(");
+                self.column(n, x.pos)?;
+                self.put(")");
             }
             Ast::FuncCall(f) => self.call(f)?,
+            Ast::AggregateFunc(x) => self.aggregate(x)?,
+            Ast::WindowFunc(x) => self.window_function(x)?,
+            Ast::Subquery(x) => self.subquery(x)?,
+            Ast::ExistsSubquery(x) => {
+                self.put(if x.not { "(not " } else { "" });
+                self.exists(&x.sel)?;
+                self.put(if x.not { ")" } else { "" });
+            }
+            Ast::CompareSubquery(x) => self.compared(x, false, wanted)?,
+            Ast::PatternIn(x) => self.among_rows(x, x.not, wanted)?,
+            Ast::Position(x) => self.put(&x.n.to_string()),
             Ast::TimeUnit(_) | Ast::TrimDirection(_) => {
                 let text = restored(e).to_lowercase();
                 self.put(&text);
@@ -552,7 +660,13 @@ impl Printer<'_> {
                     return Err(unsupported("this literal"));
                 };
                 self.put(what);
-                escaped(&mut self.out, &String::from_utf8_lossy(v.get_string()));
+                let text = v.get_string();
+                let mut shown = vec![];
+                match time_of(n.trim_start_matches("'tidb`.("), text).1 {
+                    Some(v) => v.write_text(&mut shown),
+                    None => shown.extend_from_slice(text),
+                }
+                escaped(&mut self.out, &String::from_utf8_lossy(&shown));
             }
             ("date_add" | "adddate" | "date_sub" | "subdate" | "timestampadd", _)
                 if args.len() > 1 =>
@@ -606,6 +720,29 @@ impl Printer<'_> {
                     self.put("from ");
                 }
                 self.expr(of)?;
+                self.put(")");
+            }
+            ("json_value", [of, path, rest @ ..]) => {
+                let c = clauses(rest.first().and_then(marked).unwrap_or(""))?;
+                self.put("json_value(");
+                self.list([of, path], ",")?;
+                let to = c.to.map_or("char(512)".into(), |t| cast_type(&t));
+                self.put(&format!(
+                    " returning {}",
+                    to.replace(" charset utf8mb4", "")
+                ));
+                for (o, word) in [(&c.empty, "empty"), (&c.wrong, "error")] {
+                    match o {
+                        Otherwise::Unsaid => continue,
+                        Otherwise::Null => self.put(" null"),
+                        Otherwise::Error => self.put(" error"),
+                        Otherwise::Default(e) => {
+                            self.put(" default ");
+                            self.expr(e)?;
+                        }
+                    }
+                    self.put(&format!(" on {word}"));
+                }
                 self.put(")");
             }
             ("convert", [of, Ast::Value(charset)]) => {
@@ -681,7 +818,10 @@ impl Printer<'_> {
                             self.put(&format!(" using {to}"));
                         }
                     }
-                    args => self.list(args, ",")?,
+                    args => {
+                        self.wanted = name == "if";
+                        self.list(args, ",")?;
+                    }
                 }
                 self.put(")");
             }

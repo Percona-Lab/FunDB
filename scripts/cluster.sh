@@ -6,6 +6,7 @@
 #
 # One process per role class, one copy of the data (redundancy "single"), and
 # the ssd-redwood-1 storage engine unless FDB_ENGINE says otherwise.
+# The processes listen on FDB_PORT (4500) and the next ones.
 # STORAGE_CACHE is the cache of each storage process in GiB (FoundationDB's
 # default is 2).
 set -euo pipefail
@@ -24,8 +25,8 @@ if [ "$1" = stop ]; then
   rm -f "$DIR/pids"
   exit
 fi
-[ "$1" = start ] || { sed -n '2,11p' "$0"; exit 2; }
-STORAGE=${3:-4} STATELESS=${4:-4} TLOGS=${5:-1} PORT=4500
+[ "$1" = start ] || { sed -n '2,12p' "$0"; exit 2; }
+STORAGE=${3:-4} STATELESS=${4:-4} TLOGS=${5:-1} PORT=${FDB_PORT:-4500}
 mkdir -p "$DIR/logs"
 cli() { "$BIN/fdbcli" -C "$DIR/fdb.cluster" --timeout 60 --exec "$1"; }
 if [ -s "$DIR/pids" ] && xargs kill -0 < "$DIR/pids" 2> /dev/null; then

@@ -185,14 +185,10 @@ impl Handler for Connection {
         }
         let session = Session::at(&self.server, self.id as u64, &user, &host, address, end);
         let mut session = session.map_err(told)?;
-        session.take_place(&name, &a.limits).map_err(|e| {
-            let e = told(e);
-            if let Error::Sql(e) = &e {
-                self.server.stats.failed(e.code);
-            }
-            e
+        session.sign_in(name, &c, expired).map_err(|e| {
+            let e = sent(&e);
+            self.refused(e.code, e.message)
         })?;
-        session.sign_in(name, &c, expired);
         session.vars.cipher = login.tls.map(|(v, c)| (c.into(), v.into()));
         if !login.database.is_empty() {
             let name = String::from_utf8_lossy(login.database);
