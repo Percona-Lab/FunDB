@@ -164,6 +164,9 @@ The old program is the best test of the new one. Each part had to give the same 
 * **Random changes of tables while others write them** found three mistakes in the new online DDL that planned tests had passed: changes that were too large for a transaction, a unique index that failed by rows
   which only took the place of others, and steps that became smaller and smaller on a busy machine until nothing got on. Each idea that finds a mistake is now part of the long regression.
 * **A busy machine is a test of its own.** A task that waited for a result of FoundationDB asked again and again while the thread that announces it was stopped. Only a loaded machine showed that.
+* **What a line of Go does without saying so** can get lost. A Go iterator had a copy of its options, because Go copies a struct that is passed by value. Its counterpart in Rust changed its own options
+  and used them again: a range with a limit then missed rows, if a large transaction had removed some. A random test failed in one of six runs and led to it, before the server had large transactions.
+* **Two parts that are right can be wrong together.** One stored what accounts use, the other the locks of `LOCK TABLES`, both below the same letter. The comment that lists all keys made it a merge conflict.
 * **The dashboard needs a real Prometheus.** Its queries were correct and used existing names, but one panel would never have shown anything, as Prometheus 3 writes the limits of histograms in another form.
 
 ### Mistakes in Go that the port has found

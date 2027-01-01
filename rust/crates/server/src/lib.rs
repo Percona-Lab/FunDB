@@ -7,6 +7,7 @@ pub mod http;
 pub mod login;
 pub mod memory;
 pub mod metrics;
+pub mod probe;
 pub mod serving;
 pub mod tenants;
 pub mod usage;

@@ -267,6 +267,43 @@ impl World {
         clean(&self.d, &self.p).await;
     }
 
+    /// A limit that comes in several batches, of which changes that are aside remove most rows.
+    #[allow(dead_code)]
+    pub async fn limit_among_removed(self) {
+        let (data, aside) = (join(&self.p, b"d/"), join(&self.p, b"o/"));
+        let t = self.d.begin().unwrap();
+        for i in 0..100 {
+            let key = format!("{i:03}").into_bytes();
+            t.set(&join(&data, &key), &[b'v'; 1000]);
+            if i % 5 != 0 {
+                t.set(&join(&aside, &key), &old_value(None));
+            }
+        }
+        t.commit().await.unwrap();
+        let (begin, end) = (join(&data, b""), crate::common::end(&data));
+        for (reverse, limit) in [(false, 9), (true, 9), (false, 20), (true, 20), (false, 30)] {
+            let t = self.d.begin().unwrap();
+            t.set_over(self.aside());
+            let o = fundb_fdb::RangeOptions {
+                limit,
+                reverse,
+                ..Default::default()
+            };
+            let mut rows = t.get_range(&begin, &end, o);
+            let mut got = vec![];
+            while let Some(r) = rows.next().await.unwrap() {
+                got.push(String::from_utf8(r.key[data.len()..].to_vec()).unwrap());
+            }
+            let mut want: Vec<_> = (0..100).step_by(5).map(|i| format!("{i:03}")).collect();
+            if reverse {
+                want.reverse();
+            }
+            want.truncate(limit);
+            assert_eq!(got, want, "limit {limit}, reverse {reverse}");
+        }
+        clean(&self.d, &self.p).await;
+    }
+
     /// Changes and reads at the same time.
     pub async fn run(
         self,

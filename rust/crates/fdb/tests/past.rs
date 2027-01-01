@@ -18,3 +18,8 @@ async fn model() {
         .run(12, long, Duration::from_secs(18))
         .await;
 }
+
+#[tokio::test]
+async fn limit_among_removed() {
+    world::World::new("limit").limit_among_removed().await;
+}

@@ -39,6 +39,8 @@ pub struct Options {
     /// For how long a tenant without a port stays in memory when nobody is connected. There can
     /// be many of them.
     pub keep: Duration,
+    /// Whether servers do something in the background, see `probe::prepare`.
+    pub house: bool,
     /// Global values that every server of this process has.
     pub globals: Vec<(&'static str, OwnedValue)>,
 }
@@ -56,7 +58,7 @@ struct Running {
 /// What goes on for a tenant.
 #[derive(Default)]
 struct Work {
-    listeners: Vec<AbortHandle>,
+    tasks: Vec<AbortHandle>,
     books: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
 }
 
@@ -87,11 +89,11 @@ impl Running {
 
     /// Ends the connections. Statements under way fail.
     async fn end(&self) {
-        let (listeners, books) = {
+        let (tasks, books) = {
             let mut work = lock(&self.work);
-            (std::mem::take(&mut work.listeners), work.books.take())
+            (std::mem::take(&mut work.tasks), work.books.take())
         };
-        listeners.iter().for_each(AbortHandle::abort);
+        tasks.iter().for_each(AbortHandle::abort);
         if let Some(s) = self.service.get() {
             s.close().await;
         }
@@ -305,7 +307,12 @@ impl Tenants {
             let tcp = tcp.map(|l| tokio::spawn(service.clone().listen(l)));
             let file = file.map(|f| tokio::spawn(service.clone().listen_at_socket(f)));
             let all = tcp.into_iter().chain(file);
-            work.listeners.extend(all.map(|t| t.abort_handle()));
+            work.tasks.extend(all.map(|t| t.abort_handle()));
+        }
+        if o.house {
+            let db = server.db.clone();
+            let house = tokio::spawn(async move { db.keep_house().await });
+            lock(&r.work).tasks.push(house.abort_handle());
         }
         let (stop, stopped) = oneshot::channel::<()>();
         let books = tokio::spawn(async move {

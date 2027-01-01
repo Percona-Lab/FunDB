@@ -257,8 +257,9 @@ impl Plain {
         )));
     }
 
-    /// Reads the same range again.
-    pub(crate) fn again(&mut self, begin: &[u8], end: &[u8]) {
+    /// Reads what is left of the range again, with a limit that counts from there.
+    pub(crate) fn again(&mut self, begin: &[u8], end: &[u8], limit: usize) {
+        self.o.limit = limit; // it became less with each batch
         *self = Plain::new(
             &self.t,
             self.past.as_ref(),
