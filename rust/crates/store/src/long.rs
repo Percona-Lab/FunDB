@@ -134,9 +134,8 @@ async fn check(db: &Database, t: &fdb::Transaction, version: i64) -> Result<fdb:
         };
         if p.table == 0 || c.has(p.table, p.index) {
             Ok(())
-        } else if c.is_built(p.table, p.index) {
-            Err(fdb::Error::Code(fdb::Error::NOT_COMMITTED))
         } else {
+            // This includes indexes that are being built, whose history is not complete.
             Err(Failure::DefinitionChanged.passed_on())
         }
     }))
@@ -167,7 +166,7 @@ impl Txn {
     }
 
     /// Whether it can go on for longer than FoundationDB allows.
-    pub(crate) fn lasts(&self) -> bool {
+    pub fn lasts(&self) -> bool {
         self.settings.long && self.tr.is_kept()
     }
 
@@ -294,7 +293,7 @@ async fn lease(engine: Weak<crate::database::Engine>) {
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        let (db, leases) = (Database(engine.clone()), &engine.leases);
+        let (db, leases) = (Database(engine.clone(), None), &engine.leases);
         let (old, any) = leases.older(LEASED);
         if !any && !kept {
             leases.running.store(false, SeqCst);

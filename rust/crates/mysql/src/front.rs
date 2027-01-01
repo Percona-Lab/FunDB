@@ -6,7 +6,7 @@ use crate::modes::Modes;
 use crate::value::in_warning;
 use fundb_engine::{Context, Result};
 use fundb_store::table::Table;
-use fundb_store::{OwnedValue, Value};
+use fundb_store::{Database, OwnedValue, Value};
 use jiff::tz::TimeZone;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -32,6 +32,8 @@ pub struct Shared {
     pub account: String,
     pub roles: Option<String>,
     pub id: u64,
+    /// Where the locks of GET_LOCK are, for this session, and whether it has used any.
+    pub names: Option<(Database, bool)>,
 }
 
 /// The variables of the session that functions read while they run.

@@ -8,7 +8,7 @@ use fundb_store::batch::duplicate_of;
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::ids::Counter;
 use fundb_store::keys::{Bound, KeyRange};
-use fundb_store::locks::{Hold, Holder, Latest, Locks, SharedLocks, Stop};
+use fundb_store::locks::{Hold, Holder, Latest, Locks, SharedLocks, Stop, Who};
 use fundb_store::scan::{ReadOptions, RowLock};
 use fundb_store::table::Table;
 use fundb_store::{
@@ -18,6 +18,7 @@ use fundb_store::{
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -35,6 +36,14 @@ impl Locate for Hash {
 
 /// An instance that nobody else uses. They all share the connections.
 pub fn database(name: &str) -> Database {
+    static NEXT: Mutex<u32> = Mutex::new(0);
+    let mut next = NEXT.lock().unwrap();
+    *next += 1;
+    database_at(&format!("test/{}/{name}{next}", std::process::id()))
+}
+
+/// The one with a name that is known, which can be of another process.
+pub fn database_at(keyspace: &str) -> Database {
     static ALL: OnceLock<Database> = OnceLock::new();
     let all = ALL.get_or_init(|| {
         let library = std::env::var("FDB_LIB_DIR").ok();
@@ -59,10 +68,31 @@ pub fn database(name: &str) -> Database {
         };
         std::thread::scope(|s| s.spawn(run).join().unwrap())
     });
-    static NEXT: Mutex<u32> = Mutex::new(0);
-    let mut next = NEXT.lock().unwrap();
-    *next += 1;
-    all.other(&format!("test/{}/{name}{next}", std::process::id()))
+    all.other(keyspace)
+}
+
+/// Threads that keep processors busy until it is dropped.
+pub struct Load(Arc<AtomicBool>, Vec<std::thread::JoinHandle<()>>);
+
+impl Load {
+    pub fn new(threads: usize) -> Load {
+        let over = Arc::new(AtomicBool::new(false));
+        let burn = |_| {
+            let over = over.clone();
+            std::thread::spawn(move || while !over.load(Relaxed) {})
+        };
+        let threads = (0..threads).map(burn).collect();
+        Load(over, threads)
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+        for t in self.1.drain(..) {
+            let _ = t.join();
+        }
+    }
 }
 
 /// Whether all transactions are to read by means of the history, with FUNDB_TEST_LONG.
@@ -1029,7 +1059,8 @@ pub async fn create(db: &Database, name: &str, sql: &str) -> Result<(), Failure>
         .await
 }
 
-/// Checks that the indexes of a table have what its rows have, and the count is right.
+/// Checks that the indexes of a table have what its rows have, and the count is right. Nobody
+/// may write a large one meanwhile, as this takes several transactions on a slow machine.
 pub async fn check(db: &Database, name: &str) {
     let mut t = db.begin().await.unwrap();
     let c = t.catalog().await.unwrap();
@@ -1044,7 +1075,23 @@ pub async fn check(db: &Database, name: &str) {
             .scan(&access, [(part, access.all(part))], &o)
             .await
             .unwrap();
-        while let Some(batch) = scan.next_batch(&mut t).await.unwrap() {
+        let mut last = vec![];
+        loop {
+            let batch = match scan.next_batch(&mut t).await {
+                Ok(Some(batch)) => batch,
+                Ok(None) => break,
+                Err(e) if e.code().is_some() => {
+                    t = db.begin().await.unwrap();
+                    let mut rest = access.all(part);
+                    if !last.is_empty() {
+                        rest.begin = after(&last);
+                    }
+                    scan = t.scan(&access, [(part, rest)], &o).await.unwrap();
+                    continue;
+                }
+                Err(e) => panic!("{e:?}"),
+            };
+            last = batch.key(batch.len() - 1).unwrap().to_vec();
             for row in rows_of(&batch, &access).unwrap() {
                 rows += 1;
                 let row: Vec<Value> = row.iter().map(OwnedValue::get).collect();
@@ -1056,29 +1103,58 @@ pub async fn check(db: &Database, name: &str) {
                 }
             }
         }
-        for (_, v) in stored_below(&mut t, &p.rows).await {
+        for (_, v) in stored_below(db, &mut t, &p.rows).await {
             parts_of_rows += fundb_store::row::parts_of(&v).unwrap();
         }
     }
     let mut stored = vec![];
     for p in &table.parts {
         for ix in &p.indexes {
-            stored.extend(stored_below(&mut t, &ix.prefix).await);
+            stored.extend(stored_below(db, &mut t, &ix.prefix).await);
         }
-        parts_of_rows -= stored_below(&mut t, &p.big).await.len();
+        parts_of_rows -= stored_below(db, &mut t, &p.big).await.len();
     }
     entries.sort();
     stored.sort();
     assert_eq!(entries.len(), stored.len(), "entries of {name}");
     assert!(entries == stored, "entries of {name}");
     assert_eq!(parts_of_rows, 0, "parts of rows of {name}");
-    let count = t.count(&table, None).await.unwrap();
+    let count = match t.count(&table, None).await {
+        Err(e) if e.code().is_some() => {
+            t = db.begin().await.unwrap();
+            t.count(&table, None).await
+        }
+        done => done,
+    };
+    let count = count.unwrap();
     assert_eq!(count, Some(rows), "count of {name}");
 }
 
-/// Everything below a prefix.
-async fn stored_below(t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    t.stored(&KeyRange::below(prefix)).await.unwrap()
+/// Everything below a prefix. If the transaction is too old, a new one goes on.
+pub async fn stored_below(db: &Database, t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    const STEP: usize = 5000;
+    let mut r = KeyRange::below(prefix);
+    let mut all = vec![];
+    loop {
+        let some = match t.stored(&r, STEP).await {
+            Ok(some) => some,
+            Err(e) if e.code().is_some() => {
+                *t = db.begin().await.unwrap();
+                continue;
+            }
+            Err(e) => panic!("{e:?}"),
+        };
+        let n = some.len();
+        all.extend(some);
+        if n < STEP {
+            return all;
+        }
+        r.begin = after(&all[all.len() - 1].0);
+    }
+}
+
+fn after(key: &[u8]) -> Vec<u8> {
+    [key, &[0]].concat()
 }
 
 /// A table of locks for several servers in this process.
@@ -1128,27 +1204,16 @@ impl Together {
     }
 }
 
-type Got<'a> = Pin<Box<dyn Future<Output = Result<Latest, Failure>> + Send + 'a>>;
-
 impl SharedLocks for Together {
     fn acquire<'a>(
         &'a self,
-        holder: u64,
+        who: Who,
         names: &'a [u64],
+        how: Hold,
         wait: Option<Instant>,
         stop: &'a Stop,
-    ) -> Got<'a> {
-        Box::pin(self.get(holder, names, Hold::Alone, wait, stop))
-    }
-
-    fn acquire_shared<'a>(
-        &'a self,
-        holder: u64,
-        names: &'a [u64],
-        wait: Option<Instant>,
-        stop: &'a Stop,
-    ) -> Got<'a> {
-        Box::pin(self.get(holder, names, Hold::Shared, wait, stop))
+    ) -> Pin<Box<dyn Future<Output = Result<Latest, Failure>> + Send + 'a>> {
+        Box::pin(self.get(who.id, names, how, wait, stop))
     }
 
     fn release(&self, holder: u64, version: i64) {

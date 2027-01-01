@@ -10,7 +10,7 @@ use crate::counts::Tally;
 use crate::database::{Database, TRIES};
 use crate::failure::{Failure, Result};
 use crate::isolation::Split;
-use crate::locks::{Holder, LockMode, Stop};
+use crate::locks::{Holder, LockMode, Stop, new_holder};
 use crate::log::Log;
 use crate::schemas::{Catalog, METADATA_VERSION, Stamp, stamp};
 use crate::spans::Spans;
@@ -18,7 +18,7 @@ use crate::table::Table;
 use crate::usage::{Meter, Use};
 use fundb_fdb as fdb;
 use fundb_fdb::waits::{Wait, during};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ pub struct Settings {
     pub lock_mode: LockMode,
     /// How long it waits for a lock.
     pub lock_wait: Duration,
+    /// How long it waits for a table, as `lock_wait_timeout` of MySQL tells.
+    pub table_wait: Duration,
     /// Ends waits for locks.
     pub stop: Stop,
     /// Whose transaction it is, for `Locks::waits`.
@@ -35,8 +37,7 @@ pub struct Settings {
     /// The snapshot counts for writes too: rows that others have changed since then cannot be
     /// locked or changed.
     pub pinned: bool,
-    /// It may last for longer than FoundationDB allows, if the instance has that option. This is
-    /// for transactions with several statements.
+    /// It may last for longer than FoundationDB allows, if the instance has that option.
     pub long: bool,
     /// Who pays for what it does.
     pub payer: Option<Arc<Meter>>,
@@ -51,6 +52,7 @@ impl Default for Settings {
         Settings {
             lock_mode: LockMode::Local,
             lock_wait: Duration::from_secs(50),
+            table_wait: Duration::from_secs(365 * 86_400),
             stop: Stop::default(),
             session: 0,
             pinned: false,
@@ -182,6 +184,8 @@ pub struct Txn {
     /// How often it was started over, and whether `tr` does not know that because `refresh` has
     /// replaced it.
     again: u32,
+    /// It began again because of a conflict the last time.
+    pub(crate) conflicted: bool,
     pub(crate) replaced: bool,
     /// When `tr` began.
     pub(crate) begun: Instant,
@@ -224,8 +228,6 @@ pub struct Txn {
 const SHORTEST_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
-static HOLDERS: AtomicU64 = AtomicU64::new(1);
-
 /// The most bytes that a transaction can have, which FoundationDB decides.
 pub(crate) const LARGEST: usize = 10_000_000;
 
@@ -247,15 +249,19 @@ impl Txn {
             lent: false,
             metadata: Metadata::Unasked,
             catalog: None,
-            settings: Settings::default(),
+            settings: Settings {
+                session: db.1.as_ref().map_or(0, |r| r.session),
+                ..Settings::default()
+            },
             work: Work::default(),
             paid: Use::default(),
-            holder: Holder::new(HOLDERS.fetch_add(1, Relaxed)),
+            holder: Holder::new(new_holder()),
             shares: false,
             locked: 0,
             read_at: 0,
             started: now,
             again: 0,
+            conflicted: false,
             replaced: false,
             begun: now,
             dirty: false,
@@ -477,9 +483,10 @@ impl Txn {
         let e = &self.db.0;
         let c = e.catalogs.get(&e.ks, &self.tr, metadata).await?;
         // After `refresh` it may be newer than what was used so far.
+        let me = self.lock_owner();
         for t in &self.used {
             let now = c.table(&t.schema, &t.name);
-            if !now.is_some_and(|now| Arc::ptr_eq(now, t) || now.def == t.def) {
+            if !now.is_some_and(|now| Arc::ptr_eq(now, t) || now.def.is_as_before(&t.def, me)) {
                 return Err(conflict());
             }
         }
@@ -575,7 +582,7 @@ impl Txn {
     /// Makes the changes permanent, if there are any. After a failure the transaction can only be
     /// tried again or given up.
     pub async fn commit(&mut self) -> Result<()> {
-        let mut version = 0;
+        let (mut version, mut rest) = (0, 0);
         if self.dirty {
             if self.aged() {
                 self.refresh().await?;
@@ -586,6 +593,7 @@ impl Txn {
             }
             // Whoever changes the definition of a table that was used wins.
             for t in &self.used {
+                rest = rest.max(t.def.brake);
                 let key = self.db.0.ks.table(&t.schema, &t.name);
                 self.tr.add_read_conflict_key(&key)?;
             }
@@ -606,6 +614,9 @@ impl Txn {
         self.unlock(version);
         self.close();
         self.forget();
+        if rest > 0 {
+            tokio::time::sleep(Duration::from_micros(rest)).await;
+        }
         Ok(())
     }
 
@@ -633,7 +644,7 @@ impl Txn {
     /// fails with the failure itself if that is not worth it.
     pub async fn retry(&mut self, why: &Failure) -> Result<()> {
         let code = match why {
-            Failure::Stale => fdb::Error::NOT_COMMITTED,
+            Failure::Stale | Failure::Closing(_) => fdb::Error::NOT_COMMITTED,
             _ => match why.code() {
                 // Nobody knows whether it was committed.
                 Some(fdb::Error::COMMIT_UNKNOWN_RESULT) | None => return Err(why.clone()),
@@ -656,6 +667,7 @@ impl Txn {
             during(Wait::Retry, tokio::time::sleep(most * part / 1000)).await;
         }
         self.again += 1;
+        self.conflicted = code == fdb::Error::NOT_COMMITTED;
         self.start();
         self.ask().await
     }

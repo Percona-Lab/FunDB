@@ -16,10 +16,13 @@
 //! ```
 
 use crate::batch::Batch;
+use crate::catalog;
 use crate::database::TRIES;
+use crate::ddl::Patience;
 use crate::failure::{Failure, Result};
 use crate::measures::{DEFINITION_CHANGED, ROW_CHANGED};
 use crate::schemas::Catalog;
+use crate::table::Table;
 use crate::txn::{Mark, Txn};
 use fundb_fdb as fdb;
 use std::sync::Arc;
@@ -173,6 +176,26 @@ impl Txn {
         Ok(v)
     }
 
+    /// Waits until a table can be used after the failure of a statement, if that is because its
+    /// rows were converted or somebody has locked it.
+    async fn await_table(&self, old: &Table, why: &Failure) -> Result<()> {
+        let most = Some(self.settings.table_wait);
+        let mut patience = Patience::new(most, self.settings.stop.clone());
+        let me = self.lock_owner();
+        let is_free = |t: &catalog::Table| match why {
+            Failure::Locked(_, write) => !t.is_locked_for(me, *write),
+            _ => t.rewrite.as_ref().is_none_or(|r| !r.closing),
+        };
+        loop {
+            let c = self.db.catalog().await?;
+            let now = c.table(&old.schema, &old.name);
+            if now.is_none_or(|t| is_free(&t.def)) {
+                return Ok(());
+            }
+            patience.wait().await?;
+        }
+    }
+
     async fn settle<T>(&mut self, r: &mut Running, done: Result<Done<T>>) -> Result<Option<T>> {
         let mut done = done;
         // Rows that have appeared since an earlier statement have no lock that would tell it.
@@ -187,6 +210,18 @@ impl Txn {
             if let Err(e) = self.confirm().await {
                 done = Err(e);
             }
+        }
+        if done.is_ok()
+            && let Err(e) = self.check_table_locks()
+        {
+            done = Err(e);
+        }
+        if let Err(why @ (Failure::Closing(t) | Failure::Locked(t, _))) = &done {
+            self.rollback_to(r.mark).await?;
+            self.await_table(t, why).await?;
+            self.refresh().await?;
+            (r.new, r.catalog) = (true, self.catalog().await?);
+            return Ok(None);
         }
         if matches!(done, Err(Failure::Stale)) {
             self.rollback_to(r.mark).await?;
