@@ -517,6 +517,13 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
     };
     Ok(match x.tp {
         S::Warnings | S::Errors => {
+            let number = |e: &fundb_parser::Expr| match e {
+                fundb_parser::Expr::Value(v) => {
+                    let (v, _) = crate::bind::literal(v, Collation::Binary)?;
+                    Ok(v.get().as_int() as usize)
+                }
+                _ => Err(unsupported("this LIMIT")),
+            };
             let mut rows = vec![];
             for w in &vars.warnings {
                 let level = match w.code & crate::convert::NOTE != 0 {
@@ -541,6 +548,11 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
                 };
                 let name = format!("@@session.{of}_count#");
                 return Ok(Listing::new("n#", vec![row![n as usize]]).rename(0, name));
+            }
+            if let Some(l) = &x.show_profile_limit {
+                let skip = l.offset.as_ref().map_or(Ok(0), number)?;
+                let count = number(&l.count)?;
+                rows = rows.into_iter().skip(skip).take(count).collect();
             }
             Listing::new("Level Code# Message", rows)
         }

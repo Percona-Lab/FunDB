@@ -114,6 +114,16 @@ pub struct Part {
     pub block: Block,
     /// No row comes twice, in this part and those before.
     pub distinct: bool,
+    pub how: Combined,
+}
+
+/// What happens to the rows of a part and those of all parts before it.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Combined {
+    #[default]
+    Union,
+    Except,
+    Intersect,
 }
 
 /// The parts after the `first` ones read the result of all.
@@ -277,6 +287,7 @@ impl From<Block> for Part {
         Part {
             block,
             distinct: false,
+            how: Combined::Union,
         }
     }
 }

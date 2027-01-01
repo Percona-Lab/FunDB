@@ -57,20 +57,15 @@ pub struct Numbers {
     pub next: usize,
     /// The number of the last row, whether it was given or not.
     pub last: Option<u64>,
-    /// Whether a stored row got one of them.
-    pub used: bool,
+    /// The first of them that a stored row got.
+    pub used: Option<u64>,
 }
 
 impl Numbers {
-    /// The first number that was taken.
-    pub fn first(&self) -> Option<u64> {
-        self.portions.first().map(|p| p.0)
-    }
-
     pub fn again(&mut self) {
         self.next = 0;
         self.last = None;
-        self.used = false;
+        self.used = None;
     }
 }
 
@@ -90,6 +85,8 @@ pub struct Run<'r> {
     pub numbers: &'r mut Numbers,
     /// How often a part of a recursive query may run.
     pub most_rounds: u64,
+    /// What the step `Given` returns.
+    pub(crate) given: Option<Chunk>,
     /// The rows of recursive queries.
     pub(crate) logs: Vec<Log>,
     /// It has had a turn before.
@@ -115,6 +112,7 @@ impl<'r> Run<'r> {
             passed: None,
             numbers,
             most_rounds: 1000,
+            given: None,
             logs: vec![],
             turned: false,
         }
