@@ -3,7 +3,7 @@
 FunDB is a MySQL-compatible database on FoundationDB. Its first version has about 130,000 lines of Go. In January 2027 we began to write it again
 in Rust. This document records the gains, the losses and the surprises while they happen.
 
-> **Work in progress.** Only parts are finished, and no complete server has been measured yet. AI agents write the code, the tests and this text. People have
+> **Work in progress.** Rust has the basic statements so far, and the server with these was measured. AI agents write the code, the tests and this text. People have
 > spot-checked only some of it, so it may contain mistakes.
 
 ## Why
@@ -72,6 +72,35 @@ The gain for a point read is only 12%, as most of its time is spent outside our 
 | Compress with zlib, 1.4 KB | 21.6 µs | 25.7 µs | Unpacking is faster: 5.2 µs instead of 12.7. zstd and LZ4 are faster both ways |
 | Memory to read a table definition | 10.5 kB | 14.9 kB | Once for each version of the definitions, and in a third of the time |
 
+### The whole server
+
+The server in Rust with the basic statements, beside the release 27.1.1 in Go. Both had 4 cores, FoundationDB 2 and the clients 2, on one machine with virtual processors.
+
+**sysbench**, 16 connections, 4 tables with 50,000 rows each, FoundationDB with one process and the storage engine `ssd-redwood-1`, two rounds:
+
+| | Transactions/s, Go | Rust | CPU of the server for each, Go | Rust |
+|---|---|---|---|---|
+| Point select, prepared | 11,640–11,710 | 10,430–12,700 | 195 µs | 148–152 µs |
+| Point select, as text | 11,050–11,080 | 12,870–13,320 | 270 µs | 149–154 µs |
+| Read-write transaction | 765 | 951–984 | 3.96 ms | 2.56–2.65 ms |
+
+**Our own clients**, 8 connections (scans 1), FoundationDB with one process that keeps all data in memory, middle of three rounds:
+
+| CPU of the server | Go | Rust |
+|---|---|---|
+| Range of 100 rows | 622 µs | 274 µs |
+| Update of an indexed column | 502 µs | 269 µs |
+| Insert | 469 µs | 268 µs |
+| 1 million rows: filter and count | 690 ms | 257 ms |
+| 1 million rows: group by an integer / a text | 1,008 / 734 ms | 302 / 303 ms |
+| 1 million rows: sort, the first 10 | 1,502 ms | 240 ms |
+
+* **About half of what remains is FoundationDB's client library**, and for prepared point selects that limits the gain.
+* **Scans do not end sooner:** most took as long as in Go, as one process of FoundationDB limits both.
+* **The server in Rust does less so far.** What Go does beside each statement (statistics, limits, metrics) is 2–4% of its CPU. Its planning with statistics is another 12% of a read-write transaction. If that cost
+  Rust as much as Go, a prepared point select would gain only about 15%.
+* A statement that the server has never seen needs 250 µs instead of 170. Go needs about 320 µs for both.
+
 ## Memory
 
 Memory deserves its own part, as the two languages differ most here. Go has a garbage collector: it lets garbage pile up, needs room for that, and gives memory back
@@ -102,6 +131,18 @@ Resident memory of the process that runs transactions:
 | Peak with 1,000 sessions of sysbench | 296 MB | 213 MB |
 | Peak with 3,000 sessions of point reads | 172 MB | 129 MB |
 
+Resident memory of the whole server:
+
+| | Go | Rust |
+|---|---|---|
+| At the start | 61 MB | 35 MB |
+| After loading 1.1 million rows | 212–227 MB | 78–80 MB |
+| With 10,000 idle sessions that have each run a statement | 388 MB | 111 MB |
+| Each of these sessions | 16.7 KB | 3.0 KB |
+| Peak of all measurements | 308 MB | 141 MB |
+| After five rounds of new statements, transactions and scans | 272–315 MB | 126–132 MB |
+
+* **A cache that counted wrong:** statements that were all different took the server to 320 MB at first. The plans in the cache were larger than their estimate. Estimates are now compared with what is really allocated.
 * **Where Rust does not help:** memory of FoundationDB's library, which is nearly all that open transactions need, and definitions of tables, where it is larger.
 * **Why fewer allocations matter twice in Go:** each costs time at once, and again when the garbage collector looks at it.
 * **Leaks are possible in both.** Each part runs many rounds of the same work, and its memory must stay the same: 40 rounds for the client layer, 6 rounds over all
@@ -155,12 +196,12 @@ Agents work on several parts at once. This is the time from the order to the rep
 | Parser | 81,600, most of them generated | 2 h 7 min |
 | Values, rows, keys, collations | 8,400 | 1 h 30 min |
 | Network protocol, and its comparison with real servers and drivers | 4,600 | 51 min + 53 min |
-| Transactions, locks, definitions | 6,200 | 1 h 24 min |
+| Transactions, locks, definitions | 6,200 | 1 h 24 min, later 2 h 20 min for shared locks and fixes |
+| Query engine, front end for MySQL, server: the basic statements | 23,200 | 3 h 33 min |
 
 ## To be added
 
-Memory of the whole server: at rest, with 100 to 100,000 connections, at the peak and after large queries and loads, per session, and over days; how much time the garbage
-collector takes, and what Go needs if it is told to keep less.
+Memory with 100,000 sessions, after large loads, and over days; how much time the garbage collector takes, and what Go needs if it is told to keep less.
 
-The whole server against the Go version: CPU for point selects, sysbench read-write and scans; then the regression suites, TPC-C, TPC-H and growth of memory over days.
+The regression suites, TPC-C and TPC-H, with a cluster of several machines.
 The size of the program, the time to compile, and what was harder in Rust.
