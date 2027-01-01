@@ -158,7 +158,12 @@ fn literal(out: &mut String, v: &ValueExpr) {
         Value::Bool(b) => write!(out, "{b}"),
         Value::Int(n) => write!(out, "{n}"),
         Value::Uint(n) => write!(out, "{n}"),
-        Value::Float(_) => out.write_str(&restored(&Ast::Value(v.clone()))),
+        // 1e+00 is shown as 1e0
+        Value::Float(_) => {
+            let text = restored(&Ast::Value(v.clone()));
+            let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+            write!(out, "{digits}e{}", power.parse::<i32>().unwrap_or(0))
+        }
         Value::Decimal(d) => out.write_str(d),
         Value::Str(s) => {
             let charset = v.field_type().get_charset().as_str().into_owned();

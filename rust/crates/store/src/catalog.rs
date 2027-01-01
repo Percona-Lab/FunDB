@@ -473,6 +473,8 @@ stored! {
         /// Whether it is a STORED one.
         stored: bool,
         collation: Collated,
+        /// The statement named the collation, which is shown then.
+        collated: bool,
         /// Of ENUM and SET.
         members: Vec<String>,
         /// Width to show, for `zerofill` and TINYINT(1).

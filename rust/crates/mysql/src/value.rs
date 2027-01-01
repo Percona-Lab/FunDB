@@ -16,34 +16,37 @@ pub fn trim(s: &[u8]) -> &[u8] {
     &s[from..to]
 }
 
-/// The first characters of a text that is not accepted, for a message.
+/// A text as messages have it: the first 128 bytes, those that are no characters as numbers.
 pub fn printable(s: &[u8]) -> String {
-    let s = String::from_utf8_lossy(&s[..s.len().min(1024)]).replace('\u{fffd}', "?");
-    match s.char_indices().nth(64) {
-        Some((end, _)) => format!("{}...", &s[..end]),
-        None => s,
+    match std::str::from_utf8(s) {
+        Ok(s) => s[..s.floor_char_boundary(128)].into(),
+        Err(_) => in_numbers(s),
     }
 }
 
-/// A value as warnings about it have it. Bytes that are no text are numbers.
-pub fn in_warning(v: &Value) -> String {
-    let mut out = vec![];
-    v.write_text(&mut out);
-    if v.kind != Kind::Bytes && (v.kind != Kind::String || std::str::from_utf8(&out).is_ok()) {
-        return String::from_utf8_lossy(&out).chars().take(128).collect();
-    }
-    let mut s = String::new();
-    for &c in &out {
-        if s.len() >= 125 {
+fn in_numbers(s: &[u8]) -> String {
+    let mut out = String::new();
+    for &c in s {
+        if out.len() >= 125 {
             break;
         }
         if (b' '..0x7f).contains(&c) {
-            s.push(c as char);
+            out.push(c as char);
         } else {
-            s += &format!("\\x{c:02X}");
+            out += &format!("\\x{c:02X}");
         }
     }
-    s
+    out
+}
+
+/// A value as messages about it have it.
+pub fn in_warning(v: &Value) -> String {
+    let mut out = vec![];
+    v.write_text(&mut out);
+    if v.kind == Kind::Bytes {
+        return in_numbers(&out);
+    }
+    printable(&out)
 }
 
 /// A floating point number as Rust and Go read it.
@@ -523,14 +526,17 @@ pub fn check_number(cx: &mut Cx, v: &Value) -> Result<()> {
 }
 
 /// The text of a value to read as a date. Numbers may lack zeros at the start: 10101 is
-/// 2001-01-01.
+/// 2001-01-01. A fraction counts only behind a time.
 pub fn date_digits(v: &Value) -> Vec<u8> {
     let mut s = vec![];
     v.write_text(&mut s);
-    if !v.is_integer() && v.kind != Kind::Decimal {
+    if !v.is_integer() && !matches!(v.kind, Kind::Decimal | Kind::Float) {
         return s;
     }
     let whole = s.iter().position(|&c| c == b'.').unwrap_or(s.len());
+    if whole <= 8 {
+        s.truncate(whole);
+    }
     let width = [6, 8, 12, 14]
         .into_iter()
         .find(|&n| whole <= n && whole > 2);

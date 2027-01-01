@@ -292,10 +292,11 @@ fn columns_of(t: &Definition, columns: &[usize], prefixes: &[usize], desc: &[boo
 fn column_text(t: &Definition, c: &Column) -> String {
     let mut l = format!("  {} {}", quote_name(&c.name), type_name(c));
     if has_collation(c) {
-        if c.collation != t.collation {
+        let own = c.collated || c.collation != t.collation;
+        if own {
             l += &format!(" CHARACTER SET {CHARSET}");
         }
-        if c.collation != t.collation || c.collation.0 != Default::default() {
+        if own || c.collation.0 != Default::default() {
             l += &format!(" COLLATE {}", c.collation.0.name());
         }
     }

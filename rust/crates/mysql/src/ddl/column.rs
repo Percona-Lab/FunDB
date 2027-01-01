@@ -424,6 +424,7 @@ pub fn column<'s>(vars: &mut Vars, d: &'s ColumnDef, of: &Design) -> Result<(Col
         if t.has_flag(mysql::BINARY_FLAG) {
             c.collation = Collated(Collation::BinaryPad);
         }
+        c.collated = names.iter().any(|n| !n.is_empty());
         for name in names.iter().filter(|n| !n.is_empty()) {
             if is_binary(name) {
                 if c.kind.is_list() {

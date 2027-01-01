@@ -246,6 +246,13 @@ impl Design {
                     );
                     return Err(error(1170, text));
                 }
+                k if k.is_text() && c.length == 0 && c.hidden => {
+                    let text = format!(
+                        "The used storage engine cannot index the expression '{}'.",
+                        c.generated
+                    );
+                    return Err(error(3761, text));
+                }
                 k if k.is_text() && c.length == 0 => {
                     let text = format!("The used storage engine can't index column '{name}'");
                     return Err(error(1167, text));
@@ -720,7 +727,11 @@ impl Design {
         super::check_names(&self.def)?;
         self.check_auto()?;
         self.check_references()?;
-        self.binder(vars).rules(&self.name, &self.def)?;
+        let mut all = self.def.clone();
+        for k in &mut all.checks {
+            k.not_enforced = false;
+        }
+        self.binder(vars).rules(&self.name, &all)?;
         let mut def = self.def;
         let ids: Vec<usize> = def.columns.iter().map(|c| c.id as usize).collect();
         let at = |id: usize| ids.iter().position(|i| *i == id);

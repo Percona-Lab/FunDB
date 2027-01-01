@@ -9,7 +9,8 @@ use crate::query::{Output, Source};
 use crate::scope::{Binder, ON, ORDER, WHERE};
 use fundb_engine::Result;
 use fundb_parser::{ColumnName, Expr as Ast, deep};
-use fundb_store::catalog::{Column, IndexState};
+use fundb_store::Kind;
+use fundb_store::catalog::{Column, ColumnType, IndexState};
 use std::cell::{Cell, RefCell};
 
 /// The first column of each index that has the values of an expression.
@@ -79,12 +80,12 @@ impl Binder<'_> {
             return Ok(None);
         };
         let of = &b.sources[at as usize];
-        let found: Vec<(usize, bool)> = candidates(of)
+        let found: Vec<(usize, bool, ColumnType)> = candidates(of)
             .filter(|(_, c)| c.generated == text)
-            .map(|(i, c)| (i, c.hidden))
+            .map(|(i, c)| (i, c.hidden, c.kind))
             .collect();
         let literals = literals.into_inner();
-        let Some(&(column, hidden)) = found.iter().find(|f| f.1).or(found.first()) else {
+        let Some(&(column, hidden, width)) = found.iter().find(|f| f.1).or(found.first()) else {
             return Ok(None);
         };
         if !hidden {
@@ -101,7 +102,12 @@ impl Binder<'_> {
                 self.scope().block.sources[at as usize].columns[column].t,
             );
             let same = (own.kind, own.scale, own.collation) == (of.kind, of.scale, of.collation);
-            if !same || own.width.is_some() && own.width != of.width || own.length > of.length {
+            let fits = match own.kind {
+                Kind::Int | Kind::Uint => own.width.unwrap_or(ColumnType::BigInt) == width,
+                Kind::String | Kind::Bytes | Kind::Decimal => own.length <= of.length,
+                _ => true,
+            };
+            if !same || !fits {
                 return Ok(None);
             }
         }

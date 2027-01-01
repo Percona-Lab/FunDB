@@ -43,7 +43,7 @@ func (s server) runDefinition(q string) answer {
 	text = strings.Replace(text, "ENGINE=FoundationDB", "ENGINE=InnoDB", 1)
 	for id := 1; id <= 8; id++ {
 		b := s.run(fmt.Sprintf("INSERT INTO c1 (%s) SELECT %s FROM a1 WHERE id=%d", sources, sources, id))
-		a.done += fmt.Sprint("; ", b.code, " ", b.text, " ", b.warnings)
+		a.done += fmt.Sprintf("\nrow %d: %d %s %q", id, b.code, b.text, b.warnings)
 	}
 	c := s.run("SELECT * FROM c1")
 	a.columns, a.rows, a.floats = c.columns, c.rows, c.floats
