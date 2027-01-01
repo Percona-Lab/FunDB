@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::actions;
 use crate::base::{Arg, Bytes, Error, Held, Source, Str, Text, Value, ValueExpr};
+use crate::extra::Extra;
 use crate::lexer::{Lexer, Lit};
 use crate::nodes::deeper_than;
 use crate::tables::{self, GOTOS, RULES, SET_WORDS, SETS, STATES};
@@ -136,6 +137,7 @@ pub(crate) struct Run<'a> {
     states: Vec<u16>,
     pub src: &'a [u8],
     pub lexer: Lexer<'a>,
+    extra: Extra<'a>,
     pub options: Options<'a>,
     /// The character set of the type that is read was given.
     pub explicit_charset: bool,
@@ -165,6 +167,7 @@ impl<'a> Run<'a> {
             states: stacks.states,
             src,
             lexer,
+            extra: Extra::default(),
             options,
             explicit_charset: false,
             look: 0,
@@ -200,7 +203,7 @@ impl<'a> Run<'a> {
         let mut state = 0usize;
         self.states.push(0);
         loop {
-            let mut token = self.lexer.lex();
+            let mut token = self.extra.lex(&mut self.lexer);
             self.look = token.offset;
             // Reductions until the token can be shifted.
             loop {

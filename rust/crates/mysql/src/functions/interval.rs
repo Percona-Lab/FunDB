@@ -71,6 +71,7 @@ pub fn add_interval(
     unit: Unit,
     negative: bool,
 ) -> Result<Expr> {
+    let e = super::json::unquoted(b, e);
     let parts = known(unit)?;
     let last = *parts.sizes.last().unwrap_or(&1);
     let has_days = parts.months || parts.sizes[0] % DAY == 0;

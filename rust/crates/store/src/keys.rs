@@ -40,6 +40,7 @@
 
 use crate::catalog::{AccountName, Column, ColumnType};
 use crate::decimal;
+use crate::json::{self, Doc};
 use crate::row::{decimal_value, set_value};
 use crate::shape::Shape;
 use crate::tuple::{Element, Pack, Reader, unescaped};
@@ -299,7 +300,8 @@ pub fn put_value(key: &mut Vec<u8>, v: &Value, cut: usize) {
         Kind::Decimal if v.s.is_empty() => key.put_int(v.as_int()), // with the scale of the column
         Kind::Decimal => key.put_num(&decimal::unscaled(v)),
         Kind::Float => key.put_double(f64::from_bits(v.n)),
-        Kind::Null | Kind::Json => key.put_nil(),
+        Kind::Null => key.put_nil(),
+        Kind::Json => json::put_key(key, Doc(v.s)),
     }
 }
 

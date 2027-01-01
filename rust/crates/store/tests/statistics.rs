@@ -47,7 +47,7 @@ fn near(what: &str, n: f64, right: f64, factor: f64) {
     );
 }
 
-async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str) {
+async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str) -> Database {
     let db = database(name);
     let mut s = Session::new(&db);
     create(&db, "t", &format!("{DEFINITION}{partitions}"))
@@ -135,6 +135,7 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
     db.forget_statistics(t);
     assert!(db.known_statistics(t).is_none());
     assert_eq!(statistics(&db).await.rows, 2.0 * n);
+    db
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -144,7 +145,27 @@ async fn small_table() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_table() {
-    check_statistics("large", 40_000, 2.5, "").await;
+    let db = check_statistics("large", 40_000, 2.5, "").await;
+    // The server measures with it how fast it is.
+    let begin = std::time::Instant::now();
+    let speed = loop {
+        if let Some(s) = db.speed() {
+            break s;
+        }
+        assert!(begin.elapsed().as_secs() < 60);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert!(db.speed_edition() > 0);
+    // One of many reads costs less than one on its own, and a row of a long range even less.
+    assert!(
+        speed.trip > speed.point && speed.trip > speed.fetch,
+        "{speed:?}"
+    );
+    assert!(
+        speed.point > speed.scan * fundb_store::speed::ROW,
+        "{speed:?}"
+    );
+    assert!(speed.compute > 0.0, "{speed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

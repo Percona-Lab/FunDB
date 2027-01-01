@@ -13,6 +13,7 @@ mod spell;
 pub mod stored;
 pub mod view;
 
+pub use column::column_alone;
 pub use design::row_of;
 
 use crate::convert::{NOTE, column_for};

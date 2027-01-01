@@ -18,6 +18,7 @@ mod base;
 pub mod charset;
 pub mod digest;
 mod errs;
+mod extra;
 mod help;
 mod hint;
 mod lexer;
@@ -36,6 +37,7 @@ use std::sync::Arc;
 
 pub use ast::*;
 pub use base::{CiStr, Error, P, ParamMarkerExpr, Str, Text, Value, ValueExpr, deep};
+pub use extra::MARK;
 pub use help::RoleNode;
 pub use hint::{HintData, LeadingItem, LeadingList};
 pub use lexer::MAX_PARENTHESES_DEPTH;

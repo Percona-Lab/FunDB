@@ -1,6 +1,7 @@
 //! SQL values.
 
 use crate::arena::Arena;
+use crate::json::Doc;
 use crate::{address, datetime, decimal};
 use fundb_collate::Collation;
 use serde::{Deserialize, Serialize};
@@ -192,9 +193,8 @@ impl<'a> Value<'a> {
                 datetime::write_digits(out, self.as_int().unsigned_abs(), 1);
             }
             Kind::Uint => datetime::write_digits(out, self.n, 1),
-            Kind::String | Kind::Bytes | Kind::Enum | Kind::Set | Kind::Json => {
-                out.extend_from_slice(self.s)
-            }
+            Kind::String | Kind::Bytes | Kind::Enum | Kind::Set => out.extend_from_slice(self.s),
+            Kind::Json => Doc(self.s).write(out),
             Kind::Decimal => decimal::write_text(self, out),
             // A FLOAT as MySQL shows it.
             Kind::Float if self.scale == 1 => write_float(rounded(f64::from_bits(self.n), 6), out),
@@ -215,7 +215,7 @@ impl<'a> Value<'a> {
     {
         if matches!(
             self.kind,
-            Kind::String | Kind::Bytes | Kind::Enum | Kind::Set | Kind::Json
+            Kind::String | Kind::Bytes | Kind::Enum | Kind::Set
         ) {
             return self.s;
         }
@@ -257,7 +257,8 @@ impl<'a> Value<'a> {
             Kind::Time => datetime::clock_number(self).as_float(),
             Kind::Float => f64::from_bits(self.n),
             Kind::Decimal => decimal::to_float(self),
-            Kind::String | Kind::Json => numeric_prefix(self.s),
+            Kind::String => numeric_prefix(self.s),
+            Kind::Json => Doc(self.s).as_float(),
             Kind::Bytes if self.scale == 1 => self.as_number() as f64,
             Kind::Bytes => numeric_prefix(self.s),
             _ => 0.0,

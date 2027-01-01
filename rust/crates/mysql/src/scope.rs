@@ -3,16 +3,17 @@
 use crate::accounts::rights::{Guard, Rights};
 use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
-use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
-use crate::types::Type;
+use crate::json_table::ARGUMENT;
+use crate::query::{Block, Hinted, Loose, Outer, RESULT, Source, SourceColumn, What};
+use crate::types::{Document, Type};
 use crate::with::With;
 use fundb_engine::{Raised, Result};
 use fundb_parser::{
-    ColumnName, IndexHint, Join, JoinType, OnCondition, ResultSet, TableName, TableSource,
-    WildCardField, deep,
+    ColumnName, IndexHint, IndexHintScope, IndexHintType, Join, JoinType, OnCondition, ResultSet,
+    TableName, TableSource, WildCardField, deep,
 };
 use fundb_store::accounts::privilege;
-use fundb_store::catalog::ColumnType;
+use fundb_store::catalog::{ColumnType, Index};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, OwnedValue, Value};
 use std::collections::HashMap;
@@ -367,6 +368,7 @@ impl Binder<'_> {
                     column: c,
                     name: written(n).into(),
                     nested: at < top,
+                    listed: false,
                     item: None,
                 });
             }
@@ -393,6 +395,10 @@ impl Binder<'_> {
         if bare {
             self.lost = Some((name.into_owned(), top));
         }
+        if clause == ARGUMENT && !bare {
+            let table = n.table.o().as_str();
+            return Err(error(1109, format!("Unknown table '{table}' in {clause}")));
+        }
         Err(unknown_column(&written(n), clause))
     }
 
@@ -407,6 +413,7 @@ impl Binder<'_> {
                     column: c.column,
                     name: (*c.name).into(),
                     nested: false,
+                    listed: true,
                     item: None,
                 });
             }
@@ -553,8 +560,7 @@ impl Binder<'_> {
             self.indexed |= !c.generated.is_empty();
             let strange = matches!(
                 c.kind,
-                ColumnType::Json
-                    | ColumnType::Geometry
+                ColumnType::Geometry
                     | ColumnType::Vector
                     | ColumnType::Uuid
                     | ColumnType::Inet4
@@ -571,6 +577,17 @@ impl Binder<'_> {
                 invisible: c.invisible,
                 ..SourceColumn::new(c.name.clone(), Type::of_column(c))
             });
+        }
+        if self.build.modes.is_maria() {
+            // Which is how MariaDB marks columns with documents.
+            for k in &t.def.checks {
+                let name = k.expr.strip_prefix("json_valid(`");
+                let name = name.and_then(|k| k.strip_suffix("`)"));
+                let is = |c: &&mut SourceColumn| Some(&*c.name) == name && c.t.is_text();
+                if let Some(c) = columns.iter_mut().find(is) {
+                    c.t.document = Document::Whole;
+                }
+            }
         }
         let source = Source::new(alias, &t.schema, What::Table(t.clone()), columns);
         Ok(source.zoned(&t.def.columns, self.build.zoned))
@@ -662,15 +679,20 @@ impl Binder<'_> {
                 let t = self.table_or_view(n)?;
                 if let Some(v) = &t.def.view {
                     // A view has no keys.
-                    check_hints(&n.index_hints, &t, &t.name)?;
+                    hinted(&n.index_hints, &t, &t.name)?;
                     // Whoever reads a view needs rights for it and for the tables that it reads.
                     let mut s = self.view(&t, v, &alias)?;
                     self.protect(&mut s, &t);
                     return Ok(s);
                 }
-                check_hints(&n.index_hints, &t, &alias)?;
+                let hinted = hinted(&n.index_hints, &t, &alias)?;
                 let mut s = self.source_of(&t, &alias)?;
                 self.protect(&mut s, &t);
+                Ok(Source { hinted, ..s })
+            }
+            _ if s.lateral
+                && let Some(s) = self.json_table(s)? =>
+            {
                 Ok(s)
             }
             q @ (ResultSet::Select(_) | ResultSet::SetOpr(_) | ResultSet::Subquery(_)) => {
@@ -734,6 +756,15 @@ impl Binder<'_> {
         (self.scope().visible, self.scope().low) = before;
         if outer {
             let at = if turned { l.low } else { r.low };
+            let sources = &self.scope().block.sources;
+            let needs = sources[r.low].needs();
+            if turned && needs != 0 {
+                let alias = &sources[needs.trailing_zeros() as usize].alias;
+                return Err(error(
+                    1109,
+                    format!("Unknown table '{alias}' in {ARGUMENT}"),
+                ));
+            }
             let s = &mut self.scope().block.sources[at];
             (s.left, s.on) = (true, on);
         } else {
@@ -765,6 +796,11 @@ impl Binder<'_> {
             return op;
         };
         let op = op?;
+        if !s.block.outer.is_empty() {
+            return Err(unsupported(
+                "values of a table before an outer join for a table in it",
+            ));
+        }
         s.block.conditions.extend(op.conditions);
         s.block.straight |= op.straight;
         let mut at = HashMap::new();
@@ -982,24 +1018,45 @@ pub fn other_names() -> fundb_engine::Error {
     )
 }
 
-fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {
+/// What the index hints of a table say. Those for ORDER BY or GROUP BY alone say nothing of how rows
+/// are found.
+fn hinted(hints: &[IndexHint], t: &Table, alias: &str) -> Result<Hinted> {
+    let (mut listed, mut without, mut forced) = (None, vec![], false);
     for h in hints {
+        let mut these = vec![];
         for n in &h.index_names {
             let name = n.o().as_str();
-            let known = name.eq_ignore_ascii_case("PRIMARY")
-                && t.def.view.is_none()
-                && t.hidden_key().is_none()
-                || t.def
-                    .indexes
-                    .iter()
-                    .any(|i| i.name.eq_ignore_ascii_case(&name));
-            if !known {
-                return Err(error(
-                    1176,
-                    format!("Key '{name}' doesn't exist in table '{alias}'"),
-                ));
+            let is = |i: &Index| i.name.eq_ignore_ascii_case(&name);
+            match t.def.indexes.iter().position(is) {
+                Some(i) => these.push(i),
+                None if name.eq_ignore_ascii_case("PRIMARY")
+                    && t.def.view.is_none()
+                    && t.hidden_key().is_none() => {}
+                None => {
+                    return Err(error(
+                        1176,
+                        format!("Key '{name}' doesn't exist in table '{alias}'"),
+                    ));
+                }
             }
         }
+        if matches!(
+            h.hint_scope,
+            IndexHintScope::OrderBy | IndexHintScope::GroupBy
+        ) {
+            continue;
+        }
+        match h.hint_type {
+            IndexHintType::Ignore => without.extend(these),
+            IndexHintType::Use | IndexHintType::Force => {
+                forced |= h.hint_type == IndexHintType::Force;
+                listed.get_or_insert_with(Vec::new).extend(these);
+            }
+            _ => {}
+        }
     }
-    Ok(())
+    if let Some(l) = listed {
+        without.extend((0..t.def.indexes.len()).filter(|i| !l.contains(i)));
+    }
+    Ok(Hinted { without, forced })
 }

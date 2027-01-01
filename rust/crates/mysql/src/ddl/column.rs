@@ -9,9 +9,10 @@ use crate::error::{error, unsupported};
 use crate::scope::Scope;
 use crate::variables::Vars;
 use fundb_collate::Collation;
-use fundb_engine::{Error, Result};
+use fundb_engine::{Error, Raised, Result};
 use fundb_parser::{
-    self as parser, ColumnDef, ColumnOption, ColumnOptionType, Expr as Ast, FieldType, mysql,
+    self as parser, ColumnDef, ColumnOption, ColumnOptionType, Expr as Ast, FieldType, Parser,
+    Stmt, mysql,
 };
 use fundb_store::catalog::{Collated, Column, ColumnType};
 use fundb_store::{Arena, Catalog, OwnedValue, Value};
@@ -331,6 +332,38 @@ pub fn set_default(vars: &Vars, c: &mut Column, e: &Ast, inside: bool) -> Result
     }
     c.default = Some(stored.to_owned());
     Ok(())
+}
+
+/// The column with this name and type and nothing else, or nothing if that is no definition.
+pub fn column_alone(text: &str, maria: bool, notes: &mut Vec<Raised>) -> Result<Option<Column>> {
+    let sql = format!("CREATE TABLE t ({text})");
+    let Ok(Stmt::CreateTable(s)) = Parser::new().parse_one(sql.as_bytes()) else {
+        return Ok(None);
+    };
+    let [d] = &s.cols[..] else { return Ok(None) };
+    let mut c = Column {
+        name: d.name.name.o().as_str().into_owned(),
+        ..Column::default()
+    };
+    let Some(t) = d.tp.as_deref() else {
+        return Ok(None);
+    };
+    column_type(&mut c, t)?;
+    let mut names = vec![t.get_charset(), t.get_collate()];
+    for o in &d.options {
+        match o.tp {
+            ColumnOptionType::Collate => names.push(&o.str_value),
+            _ => return Ok(None),
+        }
+    }
+    for name in names.iter().map(|n| n.as_str()).filter(|n| !n.is_empty()) {
+        if is_binary(&name) {
+            c.binary |= c.kind.is_text();
+        } else if c.kind.is_text() && !c.binary || c.kind.is_list() {
+            c.collation = Collated(crate::variables::charset::stored_as(&name, maria, notes)?);
+        }
+    }
+    Ok(Some(c))
 }
 
 /// What the definition of a column says besides.

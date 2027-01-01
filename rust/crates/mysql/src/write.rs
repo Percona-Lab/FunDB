@@ -3,13 +3,13 @@
 use crate::bind::bare;
 use crate::convert::{assign_in, bad_null, default_in, largest, usual};
 use crate::emit::{Layout, Leaf};
-use crate::error::{error, unknown_column, unsupported};
+use crate::error::{code, error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front, first};
 use crate::functions::{at_start, to_session};
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
-use crate::query::{Block, Source, SourceColumn, Subquery};
+use crate::query::{Block, Hinted, Source, SourceColumn, Subquery};
 use crate::rules::{COMPUTED, Given, Row, Rules, computed, is_computed};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
@@ -205,7 +205,23 @@ pub fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
         cx.warn(1265, text);
         v.s = s;
     }
-    assign_in(cx, c, &v, (row, flags & ADJUST != 0), arena)
+    assign_in(cx, c, &v, (row, flags & ADJUST != 0), arena).map_err(|e| match e {
+        // Only this error names the table too.
+        Error::Raised(e) if e.code == code::INVALID_JSON => {
+            let table = table_of(cx, &a[1]);
+            error(
+                e.code,
+                e.text.replace("column '", &format!("column '{table}.")),
+            )
+        }
+        e => e,
+    })
+}
+
+fn table_of(cx: &Cx, about: &Value) -> String {
+    let f = cx.front::<Front>().ok();
+    let table = f.and_then(|f| f.tables.get(about.n as usize >> 32));
+    table.map_or(String::new(), |t| t.name.clone())
 }
 
 /// The part of a text that there is room for, if that is not all.
@@ -448,7 +464,8 @@ impl Binder<'_> {
 
     fn value_for(&mut self, c: &catalog::Column, e: &Ast) -> Result<Expr> {
         if !is_default(e) {
-            return self.stored(e);
+            let e = self.stored(e)?;
+            return Ok(self.build.for_column(e, c.kind));
         }
         match default_value(&self.build, c)? {
             Some(e) => Ok(e),
@@ -664,7 +681,10 @@ impl Binder<'_> {
                     allow_generated(&table, c, is_default(e))?;
                     let e = match is_default(e) {
                         true => self.default_in_row(column)?,
-                        false => self.stored(e)?,
+                        false => {
+                            let e = self.stored(e)?;
+                            self.build.for_column(e, column.kind)
+                        }
                     };
                     row.push(e);
                 }
@@ -826,7 +846,13 @@ fn has_no_key(b: &Block, mut targets: impl Iterator<Item = usize>) -> bool {
         let Some(t) = b.sources[i].table() else {
             return false;
         };
-        let all = paths(i as u32, t, &conditions, every & !(1 << i));
+        let all = paths(
+            i as u32,
+            t,
+            &conditions,
+            every & !(1 << i),
+            &Hinted::default(),
+        );
         all.iter().any(Path::is_narrow)
     };
     let never = |e: &Expr| e.known().is_some_and(|v| !crate::value::truth(&v));

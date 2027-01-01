@@ -4,7 +4,7 @@ use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
 use crate::origins::number_of;
-use crate::query::{Block, Combined, Output, Part, Source};
+use crate::query::{Block, Combined, Loose, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::types::Type;
 use crate::value::trim;
@@ -454,6 +454,11 @@ impl Binder<'_> {
                 inner,
             )?;
         }
+        let order = std::mem::take(&mut self.scope().block.order);
+        let order = order
+            .into_iter()
+            .map(|(e, desc)| (self.build.sorted(e), desc));
+        self.scope().block.order = order.collect();
         if one_row {
             let b = &mut self.scope().block;
             b.order.clear();
@@ -466,6 +471,7 @@ impl Binder<'_> {
     fn order_and_limit(&mut self, order: &[ByItem], limit: Option<&Limit>) -> Result<()> {
         for o in order {
             let e = self.by_item(&o.expr)?;
+            let e = self.build.sorted(e);
             self.scope().block.order.push((e, o.desc));
         }
         self.limits(limit)
@@ -526,11 +532,12 @@ impl Binder<'_> {
                 let out = Output {
                     name: column.name.clone(),
                     e,
-                    loose: vec![crate::query::Loose {
+                    loose: vec![Loose {
                         source: s,
                         column: c,
                         name: name.into(),
                         nested: false,
+                        listed: false,
                         item: None,
                     }],
                     aggregates: false,
@@ -591,7 +598,9 @@ impl Binder<'_> {
                 return Err(crate::error::unknown_column(&n.to_string(), clause));
             };
             let (e, loose) = (o.e.clone(), o.loose.clone());
-            self.scope().loose.extend(loose);
+            self.scope()
+                .loose
+                .extend(loose.into_iter().map(Loose::listed));
             return Ok(e);
         }
         if !matches!(item, Ast::ColumnName(_)) {
@@ -602,7 +611,9 @@ impl Binder<'_> {
             {
                 let (e, loose) = (o.e.clone(), o.loose.clone());
                 self.note_same(item)?;
-                self.scope().loose.extend(loose);
+                self.scope()
+                    .loose
+                    .extend(loose.into_iter().map(Loose::listed));
                 return Ok(e);
             }
         }
