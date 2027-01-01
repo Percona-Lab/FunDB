@@ -23,7 +23,7 @@
 //! (ks, "i", table, index, columns)        entry of a unique index, its value has the primary key
 //! (ks, "j", ...)                          when events are due
 //! (ks, "k", ...)                          locks of LOCK TABLES, see `tablelocks.rs`
-//! (ks, "l", name)                         lock of GET_LOCK
+//! (ks, "l", ...)                          locks of GET_LOCK, see `namelocks.rs`
 //! (ks, "n")                               never read or set
 //! (ks, "o", ...)                          binary log and settings
 //! (ks, "p", table)                        how far rows have been counted

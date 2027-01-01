@@ -529,7 +529,8 @@ impl Statements {
         key.extend_from_slice(&shape.id.to_le_bytes());
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);
-        key.push(serializable as u8 | (given.literals as u8) << 1);
+        let locked = !vars.locked.is_empty();
+        key.push(serializable as u8 | (given.literals as u8) << 1 | (locked as u8) << 2);
         for v in given.values {
             let v = v.get();
             key.extend_from_slice(&[v.kind as u8, v.scale]);

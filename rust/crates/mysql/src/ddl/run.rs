@@ -45,6 +45,7 @@ impl Session {
             return Err(not_supported(s));
         }
         self.may_write()?;
+        self.may_define(s)?;
         let db = self.definer();
         self.vars.may_change(&*db.catalog().await?)?;
         self.commit().await?;
@@ -135,6 +136,7 @@ impl Session {
             }
             s => return Err(not_supported(s)),
         };
+        self.has_defined(s)?;
         Ok(Some(n))
     }
 

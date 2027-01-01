@@ -7,10 +7,10 @@ use fundb_store::alter::{Alteration, Convert};
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::ddl::Requester;
 use fundb_store::house::Housekeeper;
-use fundb_store::keys::{KeyRange, place_of};
+use fundb_store::keys::place_of;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Catalog, Database, Failure, Stop, Value};
-use sql::{Load, Random, Session, check, create, database, error_text, show_rows};
+use sql::{Load, Random, Session, check, create, database, error_text, show_rows, stored_below};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -178,7 +178,7 @@ async fn clean(db: &Database) {
         .flat_map(|s| s.tables.values())
         .flat_map(|t| t.parts.iter().map(|p| p.id).chain([t.def.id]))
         .collect();
-    for (k, _) in t.stored(&KeyRange::below(&ks), 0).await.unwrap() {
+    for (k, _) in stored_below(db, &mut t, &ks).await {
         let k = &k[ks.len()..];
         assert!(!k.starts_with(b"\x02w\0"), "{}", k.escape_ascii());
         if let Some(p) = place_of(k).filter(|p| p.table.abs() > 0) {

@@ -8,6 +8,7 @@ use fundb_mysql::variables::COMPATIBILITY;
 use fundb_server::handler::{Administrator, Connection};
 use fundb_server::http;
 use fundb_server::metrics::Metrics;
+use fundb_store::peers::Peers;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{
@@ -45,6 +46,8 @@ fn main() -> ExitCode {
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Whoever waits in GET_LOCK has one.
+        .max_blocking_threads(4600)
         .build();
     let done = match runtime {
         Ok(r) => r.block_on(run(&options)),
@@ -140,6 +143,21 @@ fn on_all(address: &str) -> Cow<'_, str> {
     }
 }
 
+/// Shares the locks of rows with other servers, which find this one at an address.
+async fn join(db: &Database, listen: &str, address: &str) -> Result<Arc<Peers>, Failure> {
+    let listener = TcpListener::bind(&*on_all(listen)).await?;
+    let own = listener.local_addr()?;
+    if address.is_empty() && own.ip().is_unspecified() {
+        return Err("without -peer-address it needs the address of one interface".into());
+    }
+    let address = match address {
+        "" => own.to_string(),
+        a => a.into(),
+    };
+    let peers = db.join(listener, &address).await;
+    Ok(peers.map_err(|e| format!("{e:?}"))?)
+}
+
 async fn run(o: &Options) -> Result<(), Failure> {
     let listen = o.get("listen").unwrap_or("127.0.0.1:3306");
     let socket = o.get("socket").filter(|s| !s.is_empty());
@@ -186,6 +204,13 @@ async fn run(o: &Options) -> Result<(), Failure> {
     let db = db.await.map_err(|e| format!("{e:?}"))?;
     let house = db.clone();
     tokio::spawn(async move { house.keep_house().await });
+    let peers = match o.get("peer-listen").filter(|a| !a.is_empty()) {
+        Some(listen) => {
+            let peers = join(&db, listen, o.get("peer-address").unwrap_or_default()).await;
+            Some(peers.map_err(|e| format!("-peer-listen: {e}"))?)
+        }
+        None => None,
+    };
     let limits = Limits {
         memory: most,
         session_memory: session_memory.unwrap_or(most / 2),
@@ -302,6 +327,9 @@ async fn run(o: &Options) -> Result<(), Failure> {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if let Some(peers) = peers {
+        let _ = tokio::time::timeout(Duration::from_secs(1), peers.leave()).await;
     }
     Ok(())
 }

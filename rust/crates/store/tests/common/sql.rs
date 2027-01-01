@@ -1131,7 +1131,7 @@ pub async fn check(db: &Database, name: &str) {
 }
 
 /// Everything below a prefix. If the transaction is too old, a new one goes on.
-async fn stored_below(db: &Database, t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub async fn stored_below(db: &Database, t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     const STEP: usize = 5000;
     let mut r = KeyRange::below(prefix);
     let mut all = vec![];

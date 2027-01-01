@@ -80,8 +80,17 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("duckdb-library", true, ""),
     ("tenant-storage-hosts", true, ""),
     ("secret-file", true, ""),
-    ("peer-listen", true, ""),
-    ("peer-address", true, ""),
+    (
+        "peer-listen",
+        true,
+        "address for other servers of the keyspace, with which this one then shares row locks \
+         (default off)",
+    ),
+    (
+        "peer-address",
+        true,
+        "address at which they reach this server, if it is not that of -peer-listen",
+    ),
     ("tenants", true, ""),
     (
         "slow-log",

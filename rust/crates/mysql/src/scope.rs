@@ -26,6 +26,9 @@ pub trait Variables {
     fn of_session(&self, name: &str) -> Result<OwnedValue>;
     /// A table of `information_schema` or the like, with its rows.
     fn rows_of(&self, binder: &Binder, schema: &str, name: &str) -> Result<Option<Source>>;
+    /// Fails if the session has locked tables, but not this one under this name. Returns whether
+    /// it has locked any.
+    fn may_use(&self, t: &Table, alias: &str) -> Result<bool>;
 }
 
 /// A parameter of the statement.
@@ -622,6 +625,7 @@ impl Binder<'_> {
                     return Ok(s);
                 }
                 let t = self.table(n)?;
+                self.volatile |= self.variables.may_use(&t, &alias)?;
                 check_hints(&n.index_hints, &t, &alias)?;
                 self.source_of(&t, &alias)
             }

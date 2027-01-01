@@ -7,6 +7,7 @@ use crate::ids::Blocks;
 use crate::keys::Keyspace;
 use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
+use crate::namelocks::NameLocks;
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
 use crate::statistics::Sampled;
 use crate::table::Table;
@@ -66,6 +67,7 @@ pub(crate) struct Engine {
     pub id: u64,
     /// It gives signs of life for its locks of tables.
     pub signs: AtomicBool,
+    pub names: NameLocks,
     pub handles: Vec<fdb::Database>,
     next: AtomicU64,
     pub ks: Keyspace,
@@ -109,6 +111,7 @@ impl Database {
         let engine = Engine {
             id: crate::locks::random(),
             signs: AtomicBool::new(false),
+            names: NameLocks::default(),
             handles,
             next: AtomicU64::new(0),
             ks: Keyspace::new(&o.keyspace),

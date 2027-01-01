@@ -729,7 +729,13 @@ async fn random_changes(partitions: &str, seed: u64) {
     while begin.elapsed() < Duration::from_secs(seconds) {
         kill(true);
         let how = tokio::time::timeout(Duration::from_secs(180), change(&db, &mut r, &world));
-        let how = how.await.expect("a change does not end");
+        let Ok(how) = how.await else {
+            world.explain(&[]);
+            let c = db.catalog().await.unwrap();
+            let t = c.table("s", "t").unwrap();
+            println!("{:?} {:?}", t.def.rewrite, t.def.indexes);
+            panic!("a change does not end");
+        };
         kill(false);
         world.note(format!("# {how}"));
         *ends.entry(how).or_default() += 1;

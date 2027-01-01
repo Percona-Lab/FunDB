@@ -439,6 +439,15 @@ async fn caught<T>(work: impl Future<Output = T>) -> Option<T> {
     .await
 }
 
+/// The instance for the locks on names of a session.
+fn names_of(server: &Server, id: u64, stop: &Stop) -> Database {
+    server.db.for_session(Requester {
+        session: id,
+        stop: stop.clone(),
+        ..Default::default()
+    })
+}
+
 fn is_change(s: &Stmt) -> bool {
     matches!(s, Stmt::Insert(_) | Stmt::Update(_) | Stmt::Delete(_))
 }
@@ -472,6 +481,7 @@ impl Session {
             (shared.id, shared.user, shared.host) = (id, user.into(), host.into());
         }
         let stop = Stop::default();
+        lock(&vars.shared).names = Some((names_of(server, id, &stop), false));
         let slot = Arc::new(Slot::new(id, user, host, address, stop.clone(), end));
         server.stats.enter(slot.clone());
         Ok(Session {
@@ -495,6 +505,7 @@ impl Session {
     /// Starts anew, as COM_RESET_CONNECTION wants it.
     pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
+        self.give_up_locks();
         self.server.refresh().await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
@@ -509,6 +520,7 @@ impl Session {
         {
             let mut s = lock(&self.vars.shared);
             (s.id, s.user, s.host, s.schema) = (self.id, user, host, self.schema.clone());
+            s.names = Some((names_of(&self.server, self.id, &self.stop), false));
         }
         self.named.clear();
         Ok(())
@@ -1179,6 +1191,11 @@ impl Session {
                 )
             };
             let mut plan_made = deep(&mut plan);
+            if let Ok(p) = &plan_made
+                && let Err(e) = self.vars.may_change_rows(&p.tables)
+            {
+                plan_made = Err(e);
+            }
             if plan_made.as_ref().is_ok_and(|p| p.unsafe_rows)
                 && self.vars.is_on("sql_safe_updates")
             {
@@ -1424,6 +1441,7 @@ fn ended(
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.give_up_locks();
         self.server.stats.settle(&mut self.vars.own);
         self.server.stats.leave(self.id);
     }

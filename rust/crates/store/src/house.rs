@@ -9,6 +9,7 @@ use crate::build::{self, Build};
 use crate::catalog::IndexState;
 use crate::database::Database;
 use crate::failure::{Failure, Result};
+use crate::namelocks::SWEEP;
 use crate::pieces::{Job, SIGN, sign};
 use crate::rewrite;
 use crate::table::Table;
@@ -164,8 +165,12 @@ impl Database {
     /// Looks after the instance for as long as the server runs.
     pub async fn keep_house(&self) {
         let mut h = Housekeeper::new(self);
+        let mut swept = Instant::now();
         loop {
             tokio::time::sleep(EVERY).await;
+            if swept.elapsed() >= SWEEP && self.sweep_names().await.is_ok() {
+                swept = Instant::now();
+            }
             // What could not be done now is there the next time.
             let _ = h.look().await;
         }
