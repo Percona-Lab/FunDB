@@ -1059,8 +1059,8 @@ pub async fn create(db: &Database, name: &str, sql: &str) -> Result<(), Failure>
         .await
 }
 
-/// Checks that the indexes of a table have what its rows have, and the count is right, while
-/// nobody writes it: this takes several transactions on a slow machine.
+/// Checks that the indexes of a table have what its rows have, and the count is right. Nobody
+/// may write a large one meanwhile, as this takes several transactions on a slow machine.
 pub async fn check(db: &Database, name: &str) {
     let mut t = db.begin().await.unwrap();
     let c = t.catalog().await.unwrap();
@@ -1103,34 +1103,47 @@ pub async fn check(db: &Database, name: &str) {
                 }
             }
         }
-        for (_, v) in stored_below(db, &p.rows).await {
+        for (_, v) in stored_below(db, &mut t, &p.rows).await {
             parts_of_rows += fundb_store::row::parts_of(&v).unwrap();
         }
     }
     let mut stored = vec![];
     for p in &table.parts {
         for ix in &p.indexes {
-            stored.extend(stored_below(db, &ix.prefix).await);
+            stored.extend(stored_below(db, &mut t, &ix.prefix).await);
         }
-        parts_of_rows -= stored_below(db, &p.big).await.len();
+        parts_of_rows -= stored_below(db, &mut t, &p.big).await.len();
     }
     entries.sort();
     stored.sort();
     assert_eq!(entries.len(), stored.len(), "entries of {name}");
     assert!(entries == stored, "entries of {name}");
     assert_eq!(parts_of_rows, 0, "parts of rows of {name}");
-    let mut t = db.begin().await.unwrap();
-    let count = t.count(&table, None).await.unwrap();
+    let count = match t.count(&table, None).await {
+        Err(e) if e.code().is_some() => {
+            t = db.begin().await.unwrap();
+            t.count(&table, None).await
+        }
+        done => done,
+    };
+    let count = count.unwrap();
     assert_eq!(count, Some(rows), "count of {name}");
 }
 
-/// Everything below a prefix.
-async fn stored_below(db: &Database, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// Everything below a prefix. If the transaction is too old, a new one goes on.
+async fn stored_below(db: &Database, t: &mut Txn, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     const STEP: usize = 5000;
     let mut r = KeyRange::below(prefix);
     let mut all = vec![];
     loop {
-        let some = fundb_store::update!(db, t, t.stored(&r, STEP).await).unwrap();
+        let some = match t.stored(&r, STEP).await {
+            Ok(some) => some,
+            Err(e) if e.code().is_some() => {
+                *t = db.begin().await.unwrap();
+                continue;
+            }
+            Err(e) => panic!("{e:?}"),
+        };
         let n = some.len();
         all.extend(some);
         if n < STEP {
