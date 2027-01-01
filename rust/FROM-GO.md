@@ -35,7 +35,6 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 |---|---|---|
 | Parse a point select | 4.5 µs, 2.6 KB | 1.9 µs, 1.2 KB |
 | Parse a long query | 114 µs | 46 µs |
-| Memory for parsing an `INSERT` of 64 MB | 20 times the text | 6 times |
 | Point read through the client layer, all of it / our part | 33–40 µs / 15–17 µs, 11 allocations | 29–31 µs / 11 µs, 1 allocation |
 | One row of a scan, client layer | 0.53–0.59 µs | 0.25 µs |
 | Decode, filter and group a row | 83 ns | 29 ns |
@@ -44,8 +43,6 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 | `LIKE '%77-1%'` on 119 characters | 2,044 ns | 67 ns |
 | Parse a decimal | 321 ns | 32 ns |
 | Network part, CPU per command, 256 connections | 20–23 µs | 14 µs |
-| An idle connection, without the kernel's part | 9.4 KB | 1.5 KB |
-| Process after 25,000 connections have closed | 241 MB | 11 MB |
 
 ### Equal
 
@@ -53,7 +50,6 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 |---|---|
 | All columns of a narrow row | The new format of rows gains nothing here: 24 ns with both, in Rust |
 | Comparing equal strings | About 7 ns in both |
-| Memory of 10,000 open transactions | 341 MB instead of 346 MB: nearly all of it is in FoundationDB's library |
 
 ### Worse
 
@@ -61,6 +57,33 @@ Many parts also have a better format or algorithm. So **this is not a comparison
 |---|---|---|---|
 | Compress with zlib, 1.4 KB | 21.6 µs | 25.7 µs | Unpacking is faster: 5.2 µs instead of 12.7. zstd and LZ4 are faster both ways |
 | Memory to read a table definition | 10.5 kB | 14.9 kB | Once for each version of the definitions, and in a third of the time |
+
+## Memory
+
+Memory deserves its own part, as the two languages differ most here. Go has a garbage collector: it lets garbage pile up, needs room for that, and gives memory back
+slowly. Rust frees memory at once, and the program decides who pays for it.
+
+| | Go | Rust |
+|---|---|---|
+| An idle connection, process only | 9.4 KB | 1.5 KB |
+| The same with TLS / compression / both | not measured / none | 5.5 / 2.5 / 6.4 KB |
+| Process with 256 busy connections, network part only | 20–31 MB | 7.5 MB |
+| Process after 25,000 connections have closed | 241 MB | 11 MB |
+| A parsed point select that is kept | 2.5 KB | 1.0 KB |
+| A parsed long query that is kept | 47 KB | 15 KB |
+| Growth while an `INSERT` of 64 MB is parsed | 20–21 times the text | 5.7 times |
+| Allocations of a point read in the client layer | 11 | 1 |
+| Allocations to read a row, write it or make its index entries | 0–1, 1, 3–19 | 0 |
+| Allocations to find the key of a row from an index entry | 10–11 | 0 |
+| Allocations to parse a decimal / write a datetime | 3 / 4 | 0 |
+| Allocations to read a table definition | 39–145, 4.3–10.5 KB | 48–112, 4.8–14.9 KB |
+| 10,000 open transactions | 344–349 MB | 340–341 MB |
+
+* **Where Rust does not help:** memory of FoundationDB's library, which is nearly all that open transactions need, and definitions of tables, where it is larger.
+* **Why fewer allocations matter twice in Go:** each costs time at once, and again when the garbage collector looks at it.
+* **Leaks are possible in both.** Each part runs many rounds of the same work, and its memory must stay the same: 40 rounds for the client layer, 6 rounds over all
+  statements for the parser, to the byte.
+* **Everything that grows has a limit:** buffers, caches, what a statement keeps, what waits for a slow client. In Go many limits were added later, after a large query had used up the memory.
 
 ## Correctness
 
@@ -87,7 +110,6 @@ Writing code again means reading each line of it. This alone found mistakes that
 * **The first benchmark was wrong, in favor of Go.** The Rust kernel made a new text searcher for each row. Once that was fixed, the result was reversed.
 * **The allocator matters as much as the loops.** Most parts that became much faster had allocated something for each row or value in Go. They can be written without that in Go too, but there
   it takes constant attention. In Rust, borrowing from the answer of the database is the natural way, and the compiler checks it.
-* **Go keeps memory that it has used.** After many connections or a large statement the process stays large. In Rust it shrinks.
 * **Changing the format at the same time** was allowed, as FunDB is experimental. It makes the comparison of the languages less clean and the result better: rows of 14 columns are 19% smaller, entries of an index
   on names 47%.
 * **Generated code stays generated.** The grammar has 19,000 lines. A program translates its actions and the syntax tree from the Go source, so they have no typing mistakes and can be made again.
@@ -104,5 +126,8 @@ Agents work on several parts at once. This is the time from the order to the rep
 
 ## To be added
 
-The whole server against the Go version: CPU and memory for point selects, sysbench read-write and scans; then the regression suites, TPC-C, TPC-H and growth of memory over days.
+Memory of the whole server: at rest, with 100 to 100,000 connections, at the peak and after large queries and loads, per session, and over days; how much time the garbage
+collector takes, and what Go needs if it is told to keep less.
+
+The whole server against the Go version: CPU for point selects, sysbench read-write and scans; then the regression suites, TPC-C, TPC-H and growth of memory over days.
 The size of the program, the time to compile, and what was harder in Rust.

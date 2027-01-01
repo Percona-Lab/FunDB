@@ -30,9 +30,15 @@ fn read<'a>(
     key: &'a [u8],
     encoder: &'a Encoder,
     arena: &'a Arena,
-    none: &'a Dictionaries,
+    none: &'a Arc<Dictionaries>,
 ) -> Result<Vec<Value<'a>>, Error> {
-    let p = Projection::new(&part.shape, part.rows.len(), wanted, none);
+    // The values borrow it, and the test returns them.
+    let p = Box::leak(Box::new(Projection::new(
+        &part.shape,
+        part.rows.len(),
+        wanted,
+        none,
+    )));
     let mut out = vec![Value::int(12345); p.slots()];
     let list: Vec<&[u8]> = encoder.parts.iter().map(|p| &p[..]).collect();
     assert_eq!(parts_of(&encoder.value)?, list.len());
@@ -100,7 +106,7 @@ fn rows_are_like_in_go() {
     for (number, r) in records("rows").iter().enumerate() {
         let (t, none, packing) = (
             table(&r[0], vec![]),
-            Dictionaries::default(),
+            Arc::new(Dictionaries::default()),
             Packing::default(),
         );
         let u = table(&r[1], t.def.layouts.clone());
@@ -413,7 +419,7 @@ fn damaged_rows_are_errors() {
     for r in records("rows") {
         let (t, none, packing) = (
             table(&r[0], vec![]),
-            Dictionaries::default(),
+            Arc::new(Dictionaries::default()),
             Packing::default(),
         );
         let (part, n) = (&t.parts[0], t.def.columns.len());
@@ -527,7 +533,7 @@ fn exchanged_parts_have_their_own_columns() {
         Value::int(-3),
     ];
     let (none, packing, arena) = (
-        Dictionaries::default(),
+        Arc::new(Dictionaries::default()),
         Packing::default(),
         Arena::new(1 << 20),
     );

@@ -12,6 +12,8 @@
 //! (ks, "m", "d", name)                    compression dictionary
 //! (ks, "m", "g", SRID)                    spatial reference system
 //! (ks, "m", "e")                          snapshots
+//! (ks, "m", "x", version, n)              which definitions have changed, see `schemas.rs`
+//! (ks, "m", "y")                          where that list begins
 //! (ks, "a", table)                        next AUTO_INCREMENT value
 //! (ks, "b", table, primary key, n)        n-th part of a large row
 //! (ks, "c", table, slot)                  number of rows
@@ -102,6 +104,10 @@ impl Keyspace {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// What all keys begin with.
     pub fn prefix(&self) -> &[u8] {
         &self.prefix
@@ -158,6 +164,21 @@ impl Keyspace {
 
     pub fn spatial_system(&self, id: u32) -> Vec<u8> {
         key!(self, "m", "g", id as i64)
+    }
+
+    /// Where the list of changed definitions is.
+    pub fn changes(&self) -> Vec<u8> {
+        key!(self, "m", "x")
+    }
+
+    /// The setting of long transactions.
+    pub fn long(&self) -> Vec<u8> {
+        key!(self, "o", "l")
+    }
+
+    /// A key that nobody reads or sets.
+    pub fn nothing(&self) -> Vec<u8> {
+        key!(self, "n")
     }
 
     pub fn snapshots(&self) -> Vec<u8> {

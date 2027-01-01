@@ -1,22 +1,54 @@
-//! How FunDB keeps data: values, rows, keys, definitions and compression. Nothing here talks to
-//! a database.
+//! How FunDB keeps data in FoundationDB, and how transactions use it.
+//!
+//! `value`, `row`, `index`, `keys`, `catalog` and `compress` tell what is stored. `database` and
+//! the modules that it leads to read and write it: a `Txn` reads with `scan`, writes with a
+//! `Batch`, and `run` has it behave as a statement of SQL. Nothing here knows SQL itself.
 
+pub mod access;
 pub mod address;
 pub mod arena;
+pub mod batch;
 pub mod catalog;
 pub mod compress;
+mod counts;
+pub mod database;
 pub mod datetime;
+pub mod ddl;
 pub mod decimal;
+pub mod failure;
+pub mod ids;
 pub mod index;
+mod isolation;
 pub mod keys;
+pub mod locks;
+mod log;
+pub mod long;
 mod lz4;
+mod reliance;
 pub mod row;
+pub mod run;
+mod savepoint;
+pub mod scan;
+pub mod schemas;
 pub mod shape;
+mod spans;
 pub mod table;
 pub mod tuple;
+pub mod txn;
 pub mod value;
+mod versions;
 
+pub use access::{Access, RowBatch};
 pub use arena::Arena;
+pub use batch::{Batch, Conflict, duplicate_of};
+pub use database::{Database, Locate, Options};
+pub use failure::{Duplicate, Failure};
+pub use ids::Counter;
+pub use locks::{LockMode, SharedLocks, Stop};
+pub use run::{Done, Kind as StatementKind, Level, Running};
+pub use scan::{Point, ReadOptions, RowLock, Scan};
+pub use schemas::{Catalog, Schema};
+pub use txn::{Mark, Settings, Txn, Work};
 pub use value::{Kind, OwnedValue, Value};
 
 /// What can go wrong with stored data.

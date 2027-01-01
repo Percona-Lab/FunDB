@@ -22,6 +22,7 @@ use crate::shape::Shape;
 use crate::tuple::Reader;
 use crate::value::{Kind, Value};
 use crate::{Arena, Error};
+use std::sync::Arc;
 
 const CORRUPT: Error = Error::Corrupt("index entry");
 
@@ -129,6 +130,11 @@ impl IndexShape {
     /// Whether entries have the values of a column, so that the row is not needed for it.
     pub fn has(&self, c: usize) -> bool {
         self.has[c]
+    }
+
+    /// All columns that decide what an entry is.
+    pub(crate) fn columns(&self) -> impl Iterator<Item = usize> {
+        self.key.iter().chain(&self.holds).copied()
     }
 
     fn prefix(&self, i: usize) -> usize {
@@ -306,9 +312,9 @@ fn plain<'a>(c: &'a Column, b: &'a [u8], arena: &'a Arena) -> Result<Value<'a>, 
 
 /// How to read some columns of the entries of an index. It is made once for a statement.
 #[derive(Debug)]
-pub struct EntryProjection<'t> {
-    shape: &'t Shape,
-    index: &'t IndexShape,
+pub struct EntryProjection {
+    shape: Arc<Shape>,
+    index: Arc<IndexShape>,
     prefix: usize,
     /// For entries whose key has all columns.
     whole: Vec<KeyStep>,
@@ -320,15 +326,15 @@ pub struct EntryProjection<'t> {
     holds: bool,
 }
 
-impl<'t> EntryProjection<'t> {
+impl EntryProjection {
     /// Values of the columns `wanted`, which entries must have, will go to the slots with the
     /// same positions. Keys begin with `prefix` bytes that do not belong to the entry.
     pub fn new(
-        shape: &'t Shape,
-        index: &'t IndexShape,
+        shape: &Arc<Shape>,
+        index: &Arc<IndexShape>,
         prefix: usize,
         wanted: &[usize],
-    ) -> Option<EntryProjection<'t>> {
+    ) -> Option<EntryProjection> {
         if !wanted.iter().all(|&c| index.has(c)) {
             return None;
         }
@@ -348,8 +354,8 @@ impl<'t> EntryProjection<'t> {
         };
         let (own, primary) = index.key.split_at(index.own);
         Some(EntryProjection {
-            shape,
-            index,
+            shape: shape.clone(),
+            index: index.clone(),
             prefix,
             whole: KeyStep::list(shape, &index.key, slot),
             own: KeyStep::list(shape, own, slot),
@@ -361,15 +367,12 @@ impl<'t> EntryProjection<'t> {
 
     /// Reads an entry into `out`, one value for each slot.
     pub fn read<'a>(
-        &self,
+        &'a self,
         key: &'a [u8],
         value: &'a [u8],
         arena: &'a Arena,
         out: &mut [Value<'a>],
-    ) -> Result<(), Error>
-    where
-        't: 'a,
-    {
+    ) -> Result<(), Error> {
         let out = out.get_mut(..self.ids.len()).ok_or(Error::Domain)?;
         let key = key.get(self.prefix..).ok_or(CORRUPT)?;
         let (primary, mut held) = self.index.split(value)?;
@@ -412,9 +415,9 @@ impl<'t> EntryProjection<'t> {
                 Ok(())
             };
         if primary.is_empty() {
-            return KeyStep::read(&self.whole, self.shape, key, arena, out, text);
+            return KeyStep::read(&self.whole, &self.shape, key, arena, out, text);
         }
-        KeyStep::read(&self.own, self.shape, key, arena, out, text)?;
-        KeyStep::read(&self.primary, self.shape, primary, arena, out, text)
+        KeyStep::read(&self.own, &self.shape, key, arena, out, text)?;
+        KeyStep::read(&self.primary, &self.shape, primary, arena, out, text)
     }
 }

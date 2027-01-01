@@ -127,7 +127,7 @@ fn main() {
 }
 
 fn of_table(t: &Table, what: &str, some: &[usize], cover: usize) {
-    let (none, packing) = (Dictionaries::default(), Packing::default());
+    let (none, packing) = (Arc::new(Dictionaries::default()), Packing::default());
     let (part, all) = (&t.parts[0], rows(t));
     let all: Vec<Vec<Value>> = all
         .iter()
@@ -264,7 +264,7 @@ impl Hasher for Mixed {
 /// WHERE k > 20000 AND pad LIKE '%77%' GROUP BY k % 1000 with COUNT(*), SUM(k) and
 /// SUM(LENGTH(c)).
 fn scan(t: &Table, stored: &[(Vec<u8>, Vec<u8>)]) {
-    let none = Dictionaries::default();
+    let none = Arc::new(Dictionaries::default());
     let part = &t.parts[0];
     let p = Projection::new(&part.shape, part.rows.len(), &[1, 2, 3], &none);
     let (finder, arena) = (memchr::memmem::Finder::new("77"), Arena::new(1 << 20));

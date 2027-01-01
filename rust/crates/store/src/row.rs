@@ -30,6 +30,7 @@ use crate::keys::{KeyStep, text_of_key};
 use crate::shape::{Class, Layout, Shape};
 use crate::value::{Kind, OwnedValue, Value};
 use crate::{Arena, Error, decimal};
+use std::sync::Arc;
 
 /// FoundationDB limits a value to 100,000 bytes.
 pub const PART_SIZE: usize = 90000;
@@ -662,8 +663,8 @@ impl Quick {
 
 /// How to read some columns of the rows of a table. It is made once for a statement.
 #[derive(Debug)]
-pub struct Projection<'t> {
-    shape: &'t Shape,
+pub struct Projection {
+    shape: Arc<Shape>,
     /// By the numbers of the layouts.
     plans: Vec<Option<Box<Plans>>>,
     /// By the number of the layout twice, and 1 more for numbers of 4 bytes.
@@ -673,7 +674,7 @@ pub struct Projection<'t> {
     constants: Vec<(u32, u32)>,
     prefix: usize,
     slots: usize,
-    dictionaries: &'t Dictionaries,
+    dictionaries: Arc<Dictionaries>,
     /// Whether anything but the key is needed.
     pub needs_value: bool,
 }
@@ -758,15 +759,15 @@ fn end_of(ends: &[u8], code: u8, i: usize) -> usize {
     (n & (u64::MAX >> (64 - (8 << code)))) as usize
 }
 
-impl<'t> Projection<'t> {
+impl Projection {
     /// Values of the columns `wanted` will go to the slots with the same positions. None is to
     /// be there twice. Keys begin with `prefix` bytes that do not belong to the row.
     pub fn new(
-        shape: &'t Shape,
+        shape: &Arc<Shape>,
         prefix: usize,
         wanted: &[usize],
-        dictionaries: &'t Dictionaries,
-    ) -> Projection<'t> {
+        dictionaries: &Arc<Dictionaries>,
+    ) -> Projection {
         let mut plans = vec![];
         for layout in &shape.layouts {
             let n = layout.number as usize;
@@ -794,14 +795,14 @@ impl<'t> Projection<'t> {
             .collect();
         let needs_value = wanted.iter().any(|&c| !shape.only_in_key[c]);
         Projection {
-            shape,
+            shape: shape.clone(),
             plans,
             quick,
             keys,
             constants,
             prefix,
             slots: wanted.len(),
-            dictionaries,
+            dictionaries: dictionaries.clone(),
             needs_value,
         }
     }
@@ -849,20 +850,24 @@ impl<'t> Projection<'t> {
     /// Reads a row into `out`, one value for each slot. `parts` has what `lacks` told.
     #[inline]
     pub fn read<'a>(
-        &self,
+        &'a self,
         key: &'a [u8],
         val: &'a [u8],
         parts: &impl Parts<'a>,
         arena: &'a Arena,
         out: &mut [Value<'a>],
-    ) -> Result<(), Error>
-    where
-        't: 'a,
-    {
+    ) -> Result<(), Error> {
         let out = out.get_mut(..self.slots).ok_or(Error::Domain)?;
         if !self.keys.is_empty() {
             let key = key.get(self.prefix..).ok_or(Error::Corrupt("key"))?;
-            KeyStep::read(&self.keys, self.shape, key, arena, out, |_, _, _, _| Ok(()))?;
+            KeyStep::read(
+                &self.keys,
+                &self.shape,
+                key,
+                arena,
+                out,
+                |_, _, _, _| Ok(()),
+            )?;
         }
         if !self.constants.is_empty() {
             self.absent(&self.constants, out);
@@ -907,10 +912,7 @@ impl<'t> Projection<'t> {
         self.read_slowly(key, self.head(val)?, parts, arena, out)
     }
 
-    fn absent<'a>(&self, list: &[(u32, u32)], out: &mut [Value<'a>])
-    where
-        't: 'a,
-    {
+    fn absent<'a>(&'a self, list: &[(u32, u32)], out: &mut [Value<'a>]) {
         for &(slot, c) in list {
             out[slot as usize] = self.shape.initial[c as usize].get();
         }
@@ -920,16 +922,13 @@ impl<'t> Projection<'t> {
     /// belongs, as the processor has to wait when a value is copied that was written in pieces.
     #[inline(always)]
     fn fixed<'a>(
-        &self,
+        &'a self,
         s: &Step,
         b: &'a [u8],
         at: usize,
         arena: &'a Arena,
         out: &mut Value<'a>,
-    ) -> Result<(), Error>
-    where
-        't: 'a,
-    {
+    ) -> Result<(), Error> {
         match s.op {
             Op::Number {
                 kind,
@@ -959,15 +958,12 @@ impl<'t> Projection<'t> {
     }
 
     fn rare<'a>(
-        &self,
+        &'a self,
         s: &Step,
         b: &'a [u8],
         at: usize,
         arena: &'a Arena,
-    ) -> Result<Value<'a>, Error>
-    where
-        't: 'a,
-    {
+    ) -> Result<Value<'a>, Error> {
         let column = &self.shape.columns[s.column as usize];
         Ok(match s.op {
             Op::Address { kind, size } => {
@@ -987,16 +983,13 @@ impl<'t> Projection<'t> {
 
     /// Reads rows that have NULLs, or values that are not there as they are or need the column.
     fn read_slowly<'a>(
-        &self,
+        &'a self,
         key: &'a [u8],
         head: Head<'_, 'a>,
         parts: &impl Parts<'a>,
         arena: &'a Arena,
         out: &mut [Value<'a>],
-    ) -> Result<(), Error>
-    where
-        't: 'a,
-    {
+    ) -> Result<(), Error> {
         let (plan, plans) = (head.plan, head.plans);
         let (numbers, texts) = plan.steps.split_at(plan.numbers);
         let narrow = head.flags & NARROW != 0;

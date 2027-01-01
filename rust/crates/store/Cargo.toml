@@ -8,16 +8,28 @@ autobenches = false
 
 [dependencies]
 fundb-collate = { path = "../collate" }
+fundb-fdb = { path = "../fdb" }
 bumpalo = "3"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+foldhash = "0.2"
+hashbrown = "0.17"
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 memchr = "2"
 num-bigint = { version = "0.4", default-features = false }
 ryu = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+smallvec = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 zstd-safe = { version = "7", default-features = false, features = ["experimental"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[bench]]
 name = "store"
+harness = false
+
+[[bench]]
+name = "transactions"
 harness = false

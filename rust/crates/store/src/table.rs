@@ -3,6 +3,7 @@
 use crate::Error;
 use crate::catalog::{self, RowTime, equal_names};
 use crate::compress::{Dictionaries, Packing};
+use crate::ids::Counter;
 use crate::index::IndexShape;
 use crate::keys::{Keyspace, joined, put_value};
 use crate::row::Encoder;
@@ -10,10 +11,10 @@ use crate::shape::Shape;
 use crate::tuple::Pack;
 use crate::value::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// A table, or the past rows of a versioned one. It never changes. A table without partitions
 /// has one part.
-#[derive(Debug)]
 pub struct Table {
     pub def: Arc<catalog::Table>,
     pub schema: String,
@@ -45,6 +46,23 @@ pub struct Part {
     pub big: Vec<u8>,
     /// In the order of the definition.
     pub indexes: Vec<PartIndex>,
+    pub uses: Arc<Uses>,
+}
+
+/// How often this server has used a part of a table or of an index since it started.
+#[derive(Debug, Default)]
+pub struct Uses {
+    /// Rows.
+    pub read: AtomicU64,
+    pub inserted: AtomicU64,
+    pub updated: AtomicU64,
+    pub deleted: AtomicU64,
+}
+
+impl Uses {
+    pub(crate) fn note_read(&self, rows: usize) {
+        self.read.fetch_add(rows as u64, Relaxed);
+    }
 }
 
 /// An index of a part.
@@ -55,6 +73,14 @@ pub struct PartIndex {
     pub epoch: i64,
     pub prefix: Vec<u8>,
     pub shape: Arc<IndexShape>,
+    pub uses: Arc<Uses>,
+}
+
+/// Failures have tables, and nobody wants to read whole definitions then.
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}.{}", self.schema, self.name)
+    }
 }
 
 impl Table {
@@ -121,6 +147,7 @@ impl Table {
                     epoch,
                     prefix: ks.index(id, own),
                     shape: shape.clone(),
+                    uses: Arc::default(),
                 }
             });
             let shape = match layout {
@@ -133,6 +160,7 @@ impl Table {
                 rows,
                 big,
                 indexes: indexes.collect(),
+                uses: Arc::default(),
             })
         };
         let parts = match &def.partitioning {
@@ -169,12 +197,44 @@ impl Table {
         })
     }
 
+    /// Goes on counting the uses of a table that had the name before, as far as its parts are
+    /// the same.
+    pub(crate) fn take_uses(&mut self, old: &Table) {
+        for p in &mut self.parts {
+            let Some(before) = old.part_with(p.id) else {
+                continue;
+            };
+            let before = &old.parts[before];
+            p.uses = before.uses.clone();
+            for ix in &mut p.indexes {
+                if let Some(o) = before.indexes.iter().find(|o| o.id == ix.id) {
+                    ix.uses = o.uses.clone();
+                }
+            }
+        }
+    }
+
     /// The position of a visible column by its name.
     pub fn column(&self, name: &str) -> Option<usize> {
         self.def
             .columns
             .iter()
             .position(|c| !c.hidden && equal_names(&c.name, name))
+    }
+
+    /// The hidden column that is the primary key, if there is one, with its counter.
+    pub fn hidden_key(&self) -> Option<(usize, Counter)> {
+        let hidden =
+            |c: &&usize| self.def.columns[**c].hidden && self.def.columns[**c].auto_increment;
+        let c = *self.def.primary_key.iter().find(hidden)?;
+        Some((
+            c,
+            if self.row_ids.is_some() {
+                Counter::Hidden
+            } else {
+                Counter::Auto
+            },
+        ))
     }
 
     /// The number of the part that has the keys of a table with this id.
