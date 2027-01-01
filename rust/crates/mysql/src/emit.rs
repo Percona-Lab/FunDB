@@ -121,6 +121,16 @@ impl Layout {
                 let args: Result<Vec<Operand>> = c.args.iter().map(|a| self.emit(a, ops)).collect();
                 let args = args?;
                 let to = self.register();
+                if let Some(f) = &c.ready {
+                    ops.push(Op::Ready {
+                        f: f.clone(),
+                        strict: c.strict,
+                        args: args.into(),
+                        text: e.t.is_text().then_some((e.t.kind, e.t.collation)),
+                        to,
+                    });
+                    return Ok(Operand::Reg(to));
+                }
                 match <[Operand; 2]>::try_from(args) {
                     Ok(args) if c.kernel != Kernel::None => Op::Pair {
                         kernel: c.kernel,
