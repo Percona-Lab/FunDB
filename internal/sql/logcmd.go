@@ -272,7 +272,18 @@ func (s *Session) HandleOtherCommand(cmd byte, data []byte) error {
 		}
 		return s.dump(cmd, data)
 	case mysql.COM_SET_OPTION:
-		return unsupported("multiple statements")
+		// As with CLIENT_MULTI_STATEMENTS, but later than the handshake.
+		if len(data) < 2 {
+			return mysql.NewError(1835, "Malformed communication packet.")
+		}
+		switch binary.LittleEndian.Uint16(data) {
+		case 0:
+			s.conn.SetCapability(mysql.CLIENT_MULTI_STATEMENTS)
+			return nil
+		case 1:
+			s.conn.UnsetCapability(mysql.CLIENT_MULTI_STATEMENTS)
+			return nil
+		}
 	}
 	return mysql.NewDefaultError(mysql.ER_UNKNOWN_COM_ERROR)
 }

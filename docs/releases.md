@@ -50,6 +50,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Fixed
 
+* Clients can turn several statements per query on and off while connected (`COM_SET_OPTION`), as Rails does to load fixtures and Diesel for migrations.
 * `KILL` also ends a connection whose client has not sent the whole file for `LOAD DATA LOCAL`. It used to stay until the client went on.
 * Transactions that insert the same key of a unique index at the same time wait for each other, as in MySQL: the second gets error 1062
   at its `INSERT`. It used to get error 1213 at `COMMIT`.

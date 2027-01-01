@@ -2,12 +2,18 @@ package test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-mysql-org/go-mysql/client"
+	"github.com/go-mysql-org/go-mysql/mysql"
+	driver "github.com/go-sql-driver/mysql"
 )
 
 // Here is what the test suites of drivers and frameworks have found.
@@ -106,4 +112,68 @@ func TestKillLoad(t *testing.T) {
 		t.Error("LOAD DATA succeeded after KILL")
 	}
 	want(t, db, []string{"0"}, "SELECT count(*) FROM t")
+}
+
+// TestSetOption turns several statements per query on and off while connected, as
+// mysql_set_server_option does. Where there is a MySQL, its answers have to be the same.
+func TestSetOption(t *testing.T) {
+	db := open(t, true)
+	play := func(address, user, password, schema string) (log []string) {
+		p, err := client.Connect(address, user, password, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		option := func(data ...byte) {
+			p.ResetSequence()
+			if err := p.WritePacket(append([]byte{0, 0, 0, 0, mysql.COM_SET_OPTION}, data...)); err != nil {
+				t.Fatal(err)
+			}
+			r, err := p.ReadPacket()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r[0] == mysql.ERR_HEADER {
+				log = append(log, fmt.Sprint("option ", data, ": ", string(r[3:])))
+			} else {
+				log = append(log, fmt.Sprintf("option %v: header %x, %d bytes", data, r[0], len(r)))
+			}
+		}
+		query := func() {
+			n, code := 0, uint16(0)
+			p.ExecuteMultiple("SELECT 1; SELECT 2", func(_ *mysql.Result, err error) {
+				var e *mysql.MyError
+				if errors.As(err, &e) {
+					code = e.Code
+				} else {
+					n++
+				}
+			})
+			log = append(log, fmt.Sprintf("%d results, error %d", n, code))
+		}
+		query()
+		option(0, 0)
+		query()
+		option(1, 0)
+		query()
+		option(2, 0)
+		option(0)
+		query()
+		return log
+	}
+	got := play(addr, "root", "secret", t.Name())
+	const no, yes = "0 results, error 1064", "2 results, error 0"
+	if results := []string{got[0], got[2], got[4], got[7]}; !slices.Equal(results, []string{no, yes, no, no}) {
+		t.Errorf("%q", got)
+	}
+	want(t, db, []string{"1"}, "SELECT 1")
+	if dsn := os.Getenv("MYSQL_DSN"); dsn != "" {
+		c, err := driver.ParseDSN(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if my := play(c.Addr, c.User, c.Passwd, ""); !slices.Equal(got, my) {
+			t.Errorf("FunDB %q\nMySQL %q", got, my)
+		}
+	}
 }
