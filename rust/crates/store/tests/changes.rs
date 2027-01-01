@@ -22,7 +22,7 @@ use tokio::sync::RwLock;
 const T: (&str, &str) = ("s", "t");
 const WRITERS: usize = 8;
 const ROWS: usize = 12_000;
-/// Rows that all writers change, from this id on.
+/// Rows that all writers change, from this id on. They keep their w, so no index on it is unique.
 const SHARED: usize = 100_000_000;
 const SHARED_ROWS: usize = 16;
 const PARTITIONS: usize = 3;
@@ -81,7 +81,8 @@ async fn fill(db: &Database, partitions: &str) -> Arc<World> {
     for ids in ids.chunks(1000) {
         let mut list = vec![];
         for &id in ids {
-            let (v, u, w) = (0, 2 * id, pad(id));
+            let (v, u) = (0, 2 * id);
+            let w = if id < SHARED { pad(id) } else { "same".into() };
             list.push(format!("({id}, {v}, {u}, '{w}')"));
             if id < SHARED {
                 own[id % WRITERS].insert(id, (v, u, w));
@@ -469,7 +470,7 @@ async fn compare(db: &Database, world: &World) {
     }
     for (i, v) in world.shared.iter().enumerate() {
         let id = SHARED + i;
-        all.insert(id, (v.load(Relaxed), 2 * id, pad(id)));
+        all.insert(id, (v.load(Relaxed), 2 * id, "same".into()));
     }
     let mut s = Session::new(db);
     let found = s.rows("SELECT * FROM t ORDER BY id").await;

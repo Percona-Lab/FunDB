@@ -284,6 +284,42 @@ async fn duplicates_end_an_index() {
     check(&db, "t").await;
 }
 
+/// Rows that take the place of others are no duplicates for an index that is being built.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_rows_are_no_duplicates() {
+    let db = database("replaced");
+    fill(&db, 20_000, "").await;
+    let other = db.beside(None);
+    let task = tokio::spawn(async move {
+        let unique = |_: &catalog::Table| Ok(index("uw", &[2, 3], true));
+        other.create_index(T, unique).await
+    });
+    busy(&db).await;
+    let (mut s, mut n) = (Session::new(&db), 0);
+    while !task.is_finished() {
+        let w = format!("{}{}", n * 7919 % 100_003, "x".repeat(150));
+        let u = 2 * n;
+        for sql in [
+            format!(
+                "INSERT INTO t VALUES ({}, 1, {u}, '{w}') ON DUPLICATE KEY UPDATE v=7",
+                n + 50_000
+            ),
+            format!(
+                "INSERT IGNORE INTO t VALUES ({}, 1, {u}, '{w}')",
+                n + 50_000
+            ),
+            format!("REPLACE INTO t VALUES ({}, 8, {u}, '{w}')", n + 50_000),
+        ] {
+            s.ok(&sql).await;
+        }
+        n += 1;
+    }
+    task.await.unwrap().unwrap();
+    println!("{n} rows");
+    check(&db, "t").await;
+    clean(&db).await;
+}
+
 /// Changes the type of v, and the primary key if `keys`.
 struct Same;
 

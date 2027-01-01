@@ -105,6 +105,9 @@ pub struct Batch {
     pub(crate) owned: bool,
     /// What `expect` has read for `conflicts`, until it is used.
     ahead: Ahead,
+    /// The keys in indexes that are not complete which `conflicts` has found in use, and the
+    /// indexes. They do not matter if the row is not added, or the other one is removed before.
+    doubts: Vec<(usize, Key)>,
 
     // Memory that is used again.
     encoder: Encoder,
@@ -180,6 +183,7 @@ impl Batch {
         (self.later, self.owned) = (false, false);
         self.waiting.get().clear();
         self.ahead.clear();
+        self.doubts.clear();
         self.replies.get().clear();
     }
 
@@ -404,6 +408,11 @@ impl Batch {
 
     /// Adds a row for which `conflicts` has just found nothing.
     pub fn insert_new(&mut self, t: &mut Txn, table: &Arc<Table>, row: &[Value]) -> Result<()> {
+        for (i, key) in std::mem::take(&mut self.doubts) {
+            if self.overlay.get(&key).is_none_or(|v| v.is_some()) {
+                self.spoil(t, table, i, &key_values(table, Some(i), row))?;
+            }
+        }
         let part = t.db.part_of(table, row)?;
         let mut key = std::mem::take(&mut self.keys);
         table.parts[part].row_key(row, &mut key);
@@ -642,7 +651,7 @@ impl Batch {
         self.prepare(t, table, row).await?;
         let p = &table.parts[part];
         let mut owners: SmallVec<[Key; 4]> = SmallVec::new();
-        let mut spoiled: SmallVec<[usize; 2]> = SmallVec::new();
+        self.doubts.clear();
         for c in &self.checks {
             let key = &self.keys[c.key.clone()];
             let Some(i) = c.index else {
@@ -651,7 +660,7 @@ impl Batch {
             };
             if let Some(v) = Self::look(&self.overlay, &mut self.ahead, t, key).await? {
                 if unfinished(table, c.index).is_some() {
-                    spoiled.push(i);
+                    self.doubts.push((i, Key::from_slice(key)));
                     continue;
                 }
                 let mut owner = p.rows.clone();
@@ -662,9 +671,6 @@ impl Batch {
             }
         }
         let mut list = vec![];
-        for i in spoiled {
-            self.spoil(t, table, i, &key_values(table, Some(i), row))?;
-        }
         for key in owners {
             t.lock_key(&key, Hold::Alone, true).await?;
             let Some(value) = Self::look(&self.overlay, &mut self.ahead, t, &key).await? else {
