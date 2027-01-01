@@ -79,7 +79,14 @@ impl<'b> Answer<'_, 'b> {
         }
     }
 
-    /// Forgets the answer so far, which fails if the client has got some of it.
+    /// Begins the answer to another statement. Those before it have theirs for good.
+    pub fn keep(&mut self) {
+        if let Answer::Client(r) = self {
+            r.keep();
+        }
+    }
+
+    /// Forgets the answer to this statement so far, which fails if the client has got some of it.
     pub fn take_back(&mut self) -> bool {
         match self {
             Answer::Client(r) => r.take_back(),

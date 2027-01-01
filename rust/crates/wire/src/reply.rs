@@ -133,8 +133,18 @@ impl<'a> Reply<'a> {
         Ok(self.channel.flush().await?)
     }
 
-    /// Takes the answer to this command back, so that it can start over. Returns false if the
-    /// client already has a part of it.
+    /// What was written so far stays: `take_back` goes back to here. For the next statement of a
+    /// command with several.
+    pub fn keep(&mut self) {
+        self.begin = (
+            self.channel.output.len(),
+            self.channel.seq,
+            self.channel.flushes,
+        );
+    }
+
+    /// Takes the answer to this command back, or what was added since `keep`, so that it can start
+    /// over. Returns false if the client already has a part of it.
     pub fn take_back(&mut self) -> bool {
         let (at, seq, flushes) = self.begin;
         if self.channel.flushes != flushes {

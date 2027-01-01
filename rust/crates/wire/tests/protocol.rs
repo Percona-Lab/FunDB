@@ -367,6 +367,11 @@ async fn taking_back() {
     );
     let all = c.ask(command::QUERY, b"again 10000", 10_004).await;
     assert_eq!(error(&all[10_003]), 1213);
+    // The answers to the statements before it stay.
+    c.ask(command::SET_OPTION, &[0, 0], 1).await;
+    let all = c.ask(command::QUERY, b"set a; again 10; set b", 3).await;
+    assert_eq!(all[1], [0, 10, 0, 10, 0, 0, 0]);
+    assert_eq!((all[0][3], all[2][3]), (10, 2));
 }
 
 #[tokio::test]

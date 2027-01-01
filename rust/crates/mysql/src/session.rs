@@ -651,6 +651,7 @@ impl Session {
         }
         for (i, s) in shape.statements.iter().enumerate() {
             let more = i + 1 < n;
+            answer.keep();
             let done = self
                 .statement(&shape, s, &mut literals, true, answer, more, &mut tools)
                 .await;

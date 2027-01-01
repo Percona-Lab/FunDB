@@ -435,6 +435,7 @@ fn shown(v: &Value) -> Vec<u8> {
 
 impl Toy {
     async fn run(&mut self, text: &[u8], more: bool, reply: &mut Reply<'_>) -> Result<(), Error> {
+        reply.keep();
         let text = text.trim_ascii();
         let all = bare(str::from_utf8(text).unwrap_or_default());
         let words: Vec<&str> = all.split_ascii_whitespace().collect();
