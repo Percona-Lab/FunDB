@@ -1,9 +1,13 @@
 package test
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Here is what the test suites of drivers and frameworks have found.
@@ -41,4 +45,65 @@ func TestTablesAsked(t *testing.T) {
 			}
 		}
 	}
+}
+
+// slowFile gives a few lines and then nothing until it is told to end.
+type slowFile struct {
+	text io.Reader
+	end  chan struct{}
+}
+
+func (f *slowFile) Read(b []byte) (int, error) {
+	if n, err := f.text.Read(b); err == nil {
+		return n, nil
+	}
+	<-f.end
+	return 0, io.EOF
+}
+
+// TestKillLoad ends a connection whose client does not send the rest of its file.
+//
+// Not parallel: it allows LOAD DATA LOCAL for all.
+func TestKillLoad(t *testing.T) {
+	db := open(t, true)
+	allowLocal(t, db)
+	exec(t, db, "CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(20), n INT)")
+	c, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var id int
+	if err := c.QueryRowContext(context.Background(), "SELECT connection_id()").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	f := &slowFile{strings.NewReader(manyLines(1, 100)), make(chan struct{})}
+	query, failed := local(t, f, "INTO TABLE t"), make(chan error, 1)
+	go func() {
+		_, err := c.ExecContext(context.Background(), query)
+		failed <- err
+	}()
+	here := fmt.Sprintf("SELECT count(*) FROM information_schema.processlist WHERE id=%d AND info LIKE 'LOAD%%'", id)
+	count := func() (n int) {
+		if err := db.QueryRow(here).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	await := func(n int, what string) {
+		for i := 0; count() != n; i++ {
+			if i > 100 {
+				t.Fatal(what)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	await(1, "LOAD DATA does not run")
+	exec(t, db, fmt.Sprintf("KILL %d", id))
+	await(0, "the connection is still there 5 s after KILL")
+	close(f.end)
+	if err := <-failed; err == nil {
+		t.Error("LOAD DATA succeeded after KILL")
+	}
+	want(t, db, []string{"0"}, "SELECT count(*) FROM t")
 }

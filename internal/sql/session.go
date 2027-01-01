@@ -136,6 +136,8 @@ type Session struct {
 	// Cursor tells that the client wants to fetch the result of a prepared statement later.
 	Cursor  bool
 	sending atomic.Bool // rows, see delivery
+	// receiving tells that a file of the client has not arrived completely.
+	receiving atomic.Bool
 
 	prepared map[*stmt.PreparedStmt]*statement
 	named    map[string]*statement // of PREPARE
