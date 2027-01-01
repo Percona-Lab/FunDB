@@ -98,7 +98,7 @@ impl Change {
 
 /// What a function needs to know of a column that gets a value.
 pub const ADJUST: i64 = 1;
-const NUMBERED: i64 = 2;
+pub const NUMBERED: i64 = 2;
 
 /// The scale of the NULL that stands for DEFAULT if the column has none. The error is that of the
 /// column, after those of the columns before it.
@@ -217,7 +217,7 @@ fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
     }
     Ok(match &c.default {
         Some(v) => Some(Expr::constant(&v.get())),
-        None if c.not_null => None,
+        None if c.not_null || c.no_default => None,
         None => Some(Expr::null()),
     })
 }
@@ -881,7 +881,8 @@ impl Planner<'_> {
 }
 
 /// The operation that converts a value for a column.
-fn storing(v: Operand, about: Expr, to: Reg) -> Result<Op> {
+/// Converts a value for the column of which `about` tells.
+pub fn storing(v: Operand, about: Expr, to: Reg) -> Result<Op> {
     let Node::Const(about) = about.node else {
         return Err(Error::Plan("no column"));
     };

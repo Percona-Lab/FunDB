@@ -276,13 +276,12 @@ fn table() -> Table {
 pub const LOCK_MODE: &str = "fundb_lock_mode";
 
 /// Variables that would change results but have no effect yet, so they stay as they are.
-const NOT_YET: [&str; 6] = [
+const NOT_YET: [&str; 5] = [
     "div_precision_increment",
     "sql_auto_is_null",
     "insert_id",
     "rand_seed1",
     "rand_seed2",
-    "sql_require_primary_key",
 ];
 
 fn unknown(name: &str) -> fundb_engine::Error {

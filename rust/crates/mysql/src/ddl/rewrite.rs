@@ -168,6 +168,7 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
     let mut list = false; // in the parentheses around definitions
     let mut item = table + 1; // where the present one begins
     let (mut column, mut changed) = (false, false);
+    let mut close = None; // the end of an expression that gets its own parentheses
     for (i, t) in all.iter().enumerate().skip(table + 1) {
         let next = all.get(i + 1);
         if t.is_sign(b'(') {
@@ -183,6 +184,10 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
             }
         } else if t.is_sign(b')') {
             depth -= 1;
+            if close == Some(depth) {
+                put(t.at, t.at, ")");
+                close = None;
+            }
             if depth == 0 {
                 list = false;
                 if !alter {
@@ -206,8 +211,16 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
         }
         let set = all[i - 1].is("SET");
         let visible = [("VISIBLE", VISIBLE), ("INVISIBLE", INVISIBLE)];
-        if t.is("DEFAULT") && next.is_some_and(|n| n.is_sign(b'(')) && !set {
-            put(t.at, t.at + t.text.len(), &constraint(DEFAULT));
+        if t.is("DEFAULT")
+            && let Some(n) = next.filter(|n| n.is_sign(b'('))
+        {
+            if set {
+                // The grammar forgets the parentheses.
+                put(n.at, n.at, "(");
+                close = Some(depth);
+            } else {
+                put(t.at, t.at + t.text.len(), &constraint(DEFAULT));
+            }
             changed = true;
         } else if let Some((_, name)) = visible.iter().find(|v| t.is(v.0)) {
             let text = match set {
@@ -223,6 +236,16 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
     }
     out.extend_from_slice(&sql[done..]);
     Some(out)
+}
+
+/// Whether a statement has DROP CONSTRAINT with this name, which is DROP CHECK for the grammar.
+pub fn drops_constraint(sql: &str, name: &str) -> bool {
+    let all = tokens(sql.as_bytes(), false, false);
+    all.windows(3).any(|w| {
+        let text = String::from_utf8_lossy(w[2].text).replace("``", "`");
+        let quoted = text.strip_prefix('`').and_then(|t| t.strip_suffix('`'));
+        w[0].is("DROP") && w[1].is("CONSTRAINT") && quoted.unwrap_or(&text) == name
+    })
 }
 
 /// The number behind the last option of a name in a statement, if it has one.
@@ -266,7 +289,7 @@ mod tests {
             ),
             (
                 "alter table t alter a set invisible, alter b set default (1), modify c int default (2)",
-                "alter table t alter a set DEFAULT '~invisible', alter b set default (1), \
+                "alter table t alter a set DEFAULT '~invisible', alter b set default ((1)), \
                  modify c int CONSTRAINT `~default` CHECK  (2)",
             ),
         ] {

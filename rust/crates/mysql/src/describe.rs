@@ -316,7 +316,11 @@ fn column_text(t: &Definition, c: &Column) -> String {
         l += " AUTO_INCREMENT";
     } else if let Some(d) = default_clause(c) {
         l += &format!(" DEFAULT {d}");
-    } else if !c.not_null && c.kind != ColumnType::Text && c.generated.is_empty() {
+    } else if !c.not_null
+        && !c.no_default
+        && c.kind != ColumnType::Text
+        && c.generated.is_empty()
+    {
         l += " DEFAULT NULL";
     }
     if c.update_now {

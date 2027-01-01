@@ -4,6 +4,7 @@
 //! columns, `stored` the expressions, which `print` writes as MySQL does. `run` carries the
 //! statements out. `rewrite` changes what the grammar does not know before it is parsed.
 
+mod alter;
 mod column;
 mod design;
 pub mod print;
@@ -23,11 +24,12 @@ use design::{Design, Key, KeyKind, column_for, several_primary};
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
-    ConstraintType, CreateTableStmt, DatabaseOption, DatabaseOptionType, Expr as Ast,
+    ColumnOption, Constraint, ConstraintType, CreateTableStmt, DatabaseOption, DatabaseOptionType, Expr as Ast,
     IndexPartSpecification, NodeRef, TableOption, TableOptionType, Text,
 };
 use fundb_store::Failure;
 use fundb_store::catalog::{Collated, Column, ColumnType, IndexState, Table as Definition};
+use std::sync::Arc;
 
 fn too_long_name(n: &str) -> Error {
     error(1059, format!("Identifier name '{n}' is too long"))
@@ -91,9 +93,17 @@ pub fn explain(e: Failure, schema: &str, name: &str) -> Error {
             format!("Can't DROP '{name}'; check that column/key exists"),
         ),
         Failure::NotATable => error(1347, format!("'{schema}.{name}' is not BASE TABLE")),
-        Failure::TableTooBig => unsupported("adding an index to a table that large"),
+        Failure::Other(ref own) => match own.downcast_ref::<Error>() {
+            Some(own) => own.clone(),
+            None => e.into(),
+        },
         e => e.into(),
     }
+}
+
+/// An error of this crate within the store.
+fn ours(e: Error) -> Failure {
+    Failure::Other(Arc::new(e))
 }
 
 /// Storage engines of MySQL and its relatives. FunDB stores all tables itself.
@@ -327,7 +337,7 @@ fn table(
     d.def.collation = Collated(collation);
     options.apply(&mut d.def);
     // Keys of columns come before those of the table.
-    let (mut keys, mut checks) = (vec![], vec![]);
+    let mut checks = vec![];
     let mut own: Vec<(KeyKind, IndexPartSpecification)> = vec![];
     for c in &x.cols {
         let (column, also) = column(vars, c, &d)?;
@@ -343,11 +353,8 @@ fn table(
                 own.push((kind, design::whole(&c.name)));
             }
         }
-        let of = c.name.name.o().as_str().into_owned();
-        for o in also.checks {
-            let Some(e) = &o.expr else { continue };
-            checks.push((o.constraint_name.as_str(), e, o.enforced, Some(of.clone())));
-        }
+        let of = c.name.name.o().as_str();
+        checks.extend(also.checks.into_iter().filter_map(|o| NewCheck::of_column(o, &of)));
     }
     let mut seen = vec![];
     for c in extra {
@@ -366,30 +373,17 @@ fn table(
         }
         d.add(c, None)?;
     }
-    for (kind, part) in &own {
-        keys.push(Key {
-            name: "",
-            kind: *kind,
-            parts: std::slice::from_ref(part),
-            option: None,
-        });
-    }
+    let own = own.iter().map(|(kind, part)| Key::of_column(*kind, part));
+    let mut keys: Vec<Key> = own.collect();
     let names: Vec<_> = x.constraints.iter().map(|k| k.name.as_str()).collect();
     for (k, name) in x.constraints.iter().zip(&names) {
-        match (k.tp, &k.expr) {
-            (ConstraintType::Check, Some(e)) => {
-                checks.push((k.name.as_str(), e, k.enforced, None));
-            }
-            (ConstraintType::ForeignKey, _) => return Err(unsupported("foreign keys")),
+        match k.tp {
+            ConstraintType::Check => checks.extend(NewCheck::of_table(k)),
+            ConstraintType::ForeignKey => return Err(unsupported("foreign keys")),
             _ => keys.push(Key::of(k, name)?),
         }
     }
-    checks.sort_by_key(|c| place(c.1));
-    // Names are made up once those that the statement gives are known.
-    let (named, unnamed): (Vec<_>, Vec<_>) = checks.into_iter().partition(|c| !c.0.is_empty());
-    for (name, e, enforced, of) in named.into_iter().chain(unnamed) {
-        d.add_check(&name, e, enforced, of.as_deref())?;
-    }
+    add_checks(&mut d, checks)?;
     let (primary, others): (Vec<Key>, Vec<Key>) =
         keys.into_iter().partition(|k| k.kind == KeyKind::Primary);
     if primary.len() > 1 {
@@ -401,6 +395,7 @@ fn table(
     if !d.has_primary() && vars.is_on("sql_generate_invisible_primary_key") {
         d.generate_key()?;
     }
+    design::key_required(vars, &d)?;
     if d.def.primary_key.is_empty() {
         d.hide_key()?;
     }
@@ -411,6 +406,45 @@ fn table(
         def: d.finish(vars)?,
         first: options.first,
     })
+}
+
+/// A CHECK constraint of a statement.
+struct NewCheck<'s> {
+    name: String,
+    e: &'s Ast,
+    enforced: bool,
+    /// The column that it belongs to.
+    of: Option<String>,
+}
+
+impl<'s> NewCheck<'s> {
+    fn of_column(o: &'s ColumnOption, column: &str) -> Option<NewCheck<'s>> {
+        Some(NewCheck {
+            name: o.constraint_name.as_str().into_owned(),
+            e: o.expr.as_ref()?,
+            enforced: o.enforced,
+            of: Some(column.into()),
+        })
+    }
+
+    fn of_table(k: &'s Constraint) -> Option<NewCheck<'s>> {
+        Some(NewCheck {
+            name: k.name.as_str().into_owned(),
+            e: k.expr.as_ref()?,
+            enforced: k.enforced,
+            of: None,
+        })
+    }
+}
+
+/// Names are made up once those that the statement gives are known.
+fn add_checks(d: &mut Design, mut checks: Vec<NewCheck>) -> Result<()> {
+    checks.sort_by_key(|c| place(c.e));
+    let (named, unnamed): (Vec<_>, Vec<_>) = checks.into_iter().partition(|c| !c.name.is_empty());
+    for c in named.into_iter().chain(unnamed) {
+        d.add_check(&c.name, c.e, c.enforced, c.of.as_deref())?;
+    }
+    Ok(())
 }
 
 /// The definition of CREATE TABLE ... LIKE.

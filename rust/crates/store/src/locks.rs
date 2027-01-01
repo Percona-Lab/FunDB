@@ -105,7 +105,8 @@ impl Stop {
         self.0.0.load(Relaxed)
     }
 
-    async fn stopped(&self) {
+    /// Waits until somebody stops the statement.
+    pub async fn stopped(&self) {
         let mut told = pin!(self.0.1.notified());
         told.as_mut().enable();
         if !self.0.0.load(SeqCst) {

@@ -50,9 +50,12 @@ impl Default for Options {
     }
 }
 
-/// An open instance. Copies are the same one.
+/// An open instance. Copies are the same one, possibly for different sessions.
 #[derive(Clone)]
-pub struct Database(pub(crate) Arc<Engine>);
+pub struct Database(
+    pub(crate) Arc<Engine>,
+    pub(crate) Option<Arc<crate::ddl::Requester>>,
+);
 
 pub(crate) struct Engine {
     pub handles: Vec<fdb::Database>,
@@ -72,6 +75,8 @@ pub(crate) struct Engine {
     pub noted: AtomicI64,
     pub most_noted: i64,
     most_locks: usize,
+    /// What work in the background may cost others.
+    pub slowdown: crate::pace::Slowdown,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -90,7 +95,7 @@ impl Database {
     }
 
     fn of(handles: Vec<fdb::Database>, o: Options, locks: Locks) -> Database {
-        Database(Arc::new(Engine {
+        let engine = Engine {
             handles,
             next: AtomicU64::new(0),
             ks: Keyspace::new(&o.keyspace),
@@ -106,7 +111,9 @@ impl Database {
             noted: AtomicI64::new(0),
             most_noted: o.most_noted,
             most_locks: o.most_locks,
-        }))
+            slowdown: Default::default(),
+        };
+        Database(Arc::new(engine), None)
     }
 
     /// Returns another server for an instance with other keys, which shares little more than the

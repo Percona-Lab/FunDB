@@ -294,7 +294,7 @@ async fn lease(engine: Weak<crate::database::Engine>) {
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        let (db, leases) = (Database(engine.clone()), &engine.leases);
+        let (db, leases) = (Database(engine.clone(), None), &engine.leases);
         let (old, any) = leases.older(LEASED);
         if !any && !kept {
             leases.running.store(false, SeqCst);

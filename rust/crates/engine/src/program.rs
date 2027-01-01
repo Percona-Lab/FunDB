@@ -223,6 +223,28 @@ impl Program {
         }
     }
 
+    /// Computes the registers of a single row, which is the one with this number, from 1, for
+    /// functions that ask.
+    pub fn row<'a>(
+        &self,
+        cx: &mut Context<'_>,
+        arena: &'a Arena,
+        values: &mut [Value<'a>],
+        number: u64,
+    ) -> Result<()> {
+        cx.before = number - 1;
+        let width = values.len();
+        let mut t = Table {
+            values,
+            width,
+            end: u32::MAX,
+            failed: None,
+        };
+        self.run(cx, arena, &mut t, &[0])?;
+        cx.pass(0);
+        t.failed.map_or(Ok(()), Err)
+    }
+
     /// Computes the registers for the selected rows.
     pub fn run<'a>(
         &self,

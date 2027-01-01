@@ -543,7 +543,7 @@ impl Txn {
     /// fails with the failure itself if that is not worth it.
     pub async fn retry(&mut self, why: &Failure) -> Result<()> {
         let code = match why {
-            Failure::Stale => fdb::Error::NOT_COMMITTED,
+            Failure::Stale | Failure::Closing(_) => fdb::Error::NOT_COMMITTED,
             _ => match why.code() {
                 // Nobody knows whether it was committed.
                 Some(fdb::Error::COMMIT_UNKNOWN_RESULT) | None => return Err(why.clone()),

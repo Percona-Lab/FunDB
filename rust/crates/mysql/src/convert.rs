@@ -74,16 +74,7 @@ fn starts_number(s: &[u8]) -> bool {
 
 /// The largest value of an integer column.
 pub fn largest(c: &Column) -> u64 {
-    let bits = match c.kind {
-        ColumnType::TinyInt => 8,
-        ColumnType::SmallInt => 16,
-        ColumnType::MediumInt => 24,
-        ColumnType::Int => 32,
-        ColumnType::Year => return 2155,
-        ColumnType::Bit => return u64::MAX >> (64 - c.length.clamp(1, 64)),
-        _ => 64,
-    };
-    u64::MAX >> (64 - bits + !c.unsigned as u32)
+    c.largest()
 }
 
 /// Converts a value for a column as strict mode does. `row` is for messages.

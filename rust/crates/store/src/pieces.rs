@@ -1,0 +1,245 @@
+//! The pieces into which long work on rows is divided, for several workers.
+
+use crate::database::Database;
+use crate::ddl::Ddl;
+use crate::failure::{Failure, Result};
+use crate::key;
+use crate::keys::Keyspace;
+use crate::parallel::Ranges;
+use crate::table::Table;
+use crate::txn::Txn;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// About how many bytes of rows a piece has. They only have to be small enough to keep all
+/// workers busy to the end, and large enough for some steps.
+pub(crate) const PIECE: i64 = 1 << 20;
+
+/// How many pieces there are at most.
+pub(crate) const PIECES: usize = 10_000;
+
+/// The most bytes that a step reads, and the most rows.
+pub(crate) const STEP: usize = 1 << 20;
+const ROWS: usize = 16_384;
+
+/// Steps that take longer become smaller, so that they can be spread in time.
+const LONG: Duration = Duration::from_millis(100);
+
+/// Bytes of changes after which a step ends. See `weigh` for what counts.
+pub(crate) const FULL: usize = 3_000_000;
+
+/// How often a step is repeated that fails because of the state of the cluster, besides what
+/// every transaction does.
+pub(crate) const PERSIST: u32 = 10;
+
+/// Rows that follow each other, of which a worker does some at a time.
+pub(crate) struct Piece {
+    number: usize,
+    pub ranges: Ranges,
+    /// How many rows the next step takes.
+    pub limit: usize,
+}
+
+/// A place in a table: a part and a key.
+pub(crate) type At = (usize, Vec<u8>);
+
+/// What a step has done.
+pub(crate) struct Progress {
+    pub rows: usize,
+    pub bytes: usize,
+    /// Where the next one begins, if there is more.
+    pub next: Option<At>,
+}
+
+struct Open {
+    /// Nothing while a worker has it.
+    piece: Option<Piece>,
+    number: usize,
+    begin: Vec<u8>,
+}
+
+/// What is left to do, in order.
+pub(crate) struct Pieces(Mutex<VecDeque<Open>>);
+
+impl Pieces {
+    pub fn new(list: Vec<Ranges>) -> Pieces {
+        let open = |(number, ranges): (usize, Ranges)| Open {
+            number,
+            begin: ranges
+                .first()
+                .map(|r| r.1.begin.clone())
+                .unwrap_or_default(),
+            piece: Some(Piece {
+                number,
+                ranges,
+                limit: ROWS / 8,
+            }),
+        };
+        Pieces(Mutex::new(list.into_iter().enumerate().map(open).collect()))
+    }
+
+    fn list(&self) -> std::sync::MutexGuard<'_, VecDeque<Open>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fails if something was not done, as no change may count as complete then.
+    pub fn check(&self) -> Result<()> {
+        match self.list().is_empty() {
+            true => Ok(()),
+            false => Err(Failure::Interrupted),
+        }
+    }
+
+    /// Returns a piece that nobody is at work on, and the key before which all is done.
+    pub fn take(&self) -> Option<(Piece, Vec<u8>)> {
+        let mut list = self.list();
+        let done = list.front()?.begin.clone();
+        let piece = list.iter_mut().find_map(|o| o.piece.take())?;
+        Some((piece, done))
+    }
+
+    /// Gives a piece back after a step that has taken `time`, with other tries before if it is not
+    /// the `first` one.
+    pub fn done(&self, mut piece: Piece, next: Option<At>, time: Duration, first: bool) {
+        let mut list = self.list();
+        let Some(i) = list.iter().position(|o| o.number == piece.number) else {
+            return;
+        };
+        let Some(at) = next else {
+            list.remove(i);
+            return;
+        };
+        piece.ranges = after(std::mem::take(&mut piece.ranges), &at);
+        if time > LONG {
+            piece.limit = (piece.limit / 2).max(1);
+        } else if first && time < LONG / 3 {
+            piece.limit = (2 * piece.limit).min(ROWS);
+        }
+        list[i].begin = at.1;
+        list[i].piece = Some(piece);
+    }
+}
+
+/// The rest of some ranges from a place on, which is in one of them.
+pub(crate) fn after(ranges: Ranges, (part, key): &At) -> Ranges {
+    let here = |(p, r): &(usize, crate::keys::KeyRange)| p == part && *key < r.end;
+    let Some(i) = ranges.iter().position(here) else {
+        return vec![];
+    };
+    let mut rest: Ranges = ranges.into_iter().skip(i).collect();
+    if *key > rest[0].1.begin {
+        rest[0].1.begin.clone_from(key);
+    }
+    rest
+}
+
+/// Long work on a table, of which others know by its definition.
+pub(crate) struct Job {
+    /// With the patience of the session that wants it.
+    pub db: Database,
+    pub schema: String,
+    pub name: String,
+    /// The id of the table.
+    pub id: i64,
+    /// Whoever wants it has gone away.
+    pub left: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// Fails if nobody wants it any more.
+    pub fn wanted(&self) -> Result<()> {
+        if self.left.load(Relaxed) || self.db.is_stopped() {
+            return Err(Failure::Interrupted);
+        }
+        Ok(())
+    }
+
+    /// The present definition of the table.
+    pub async fn table(&self, t: &mut Txn) -> Result<Arc<Table>> {
+        let c = t.catalog().await?;
+        match c.table(&self.schema, &self.name) {
+            Some(t) if t.def.id == self.id => Ok(t.clone()),
+            _ => Err(Failure::TableChanged),
+        }
+    }
+
+    /// The same for a change that belongs to the work.
+    pub fn own(&self, d: &mut Ddl) -> Result<Arc<Table>> {
+        match d.any_table((&self.schema, &self.name)) {
+            Ok(t) if t.def.id == self.id => Ok(t),
+            Ok(_) | Err(Failure::NoTable) => Err(Failure::TableChanged),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A value that tells others that the work goes on, with something else that they need.
+pub(crate) fn sign(more: &[u8]) -> Vec<u8> {
+    let mut b = [crate::locks::random(), crate::locks::random()]
+        .map(u64::to_be_bytes)
+        .concat();
+    b.extend_from_slice(more);
+    b
+}
+
+/// How many bytes of `sign` are only there to be different.
+pub(crate) const SIGN: usize = 16;
+
+/// The key after another one.
+pub(crate) fn next_key(key: &[u8]) -> Vec<u8> {
+    let mut next = key.to_vec();
+    next.extend_from_slice(&[0]);
+    next
+}
+
+/// A key of the work on a table, which has one of its rows at the end.
+pub(crate) fn row_of_job(ks: &Keyspace, id: i64, what: &str, row: &[u8]) -> Vec<u8> {
+    let mut key = key!(ks, "w", id, what);
+    key.extend_from_slice(row);
+    key
+}
+
+/// Runs a step in a transaction, also if it is not known whether the last try has succeeded
+/// after all, which must not matter to the step. It ends if the job is not wanted any more.
+macro_rules! persist {
+    ($job:expr, $t:ident, $body:expr) => {
+        async {
+            let mut tries = 0;
+            loop {
+                $job.wanted()?;
+                match $crate::update!($job.db, $t, $body) {
+                    Err(e) if e.code().is_some() && tries < $crate::pieces::PERSIST => {
+                        tries += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(100) * tries).await;
+                    }
+                    done => break done,
+                }
+            }
+        }
+        .await
+    };
+}
+
+/// The same for a change of definitions.
+macro_rules! persist_change {
+    ($job:expr, $d:ident, $body:expr) => {
+        async {
+            let mut tries = 0;
+            loop {
+                $job.wanted()?;
+                match $crate::change!($job.db, $d, $body) {
+                    Err(e) if e.code().is_some() && tries < $crate::pieces::PERSIST => {
+                        tries += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(100) * tries).await;
+                    }
+                    done => break done,
+                }
+            }
+        }
+        .await
+    };
+}
+
+pub(crate) use {persist, persist_change};

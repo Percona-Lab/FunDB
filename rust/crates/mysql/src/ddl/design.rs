@@ -55,6 +55,16 @@ pub enum KeyKind {
 }
 
 impl<'s> Key<'s> {
+    /// The key that the definition of a column asks for.
+    pub fn of_column(kind: KeyKind, part: &'s IndexPartSpecification) -> Key<'s> {
+        Key {
+            name: "",
+            kind,
+            parts: std::slice::from_ref(part),
+            option: None,
+        }
+    }
+
     /// The key of a constraint that is one. `name` is that of the constraint.
     pub fn of(k: &'s Constraint, name: &'s str) -> Result<Key<'s>> {
         use ConstraintType as C;
@@ -75,6 +85,22 @@ impl<'s> Key<'s> {
             option: k.option.as_deref(),
         })
     }
+}
+
+/// Whether a statement says where a column goes.
+pub fn is_place(p: Option<&ColumnPosition>) -> bool {
+    p.is_some_and(|p| p.tp != ColumnPositionType::None)
+}
+
+/// The generated invisible primary key stays as it is.
+pub fn not_generated_key(c: &Column) -> Result<()> {
+    if c.name != GENERATED_KEY || !c.invisible || !c.auto_increment {
+        return Ok(());
+    }
+    let text = format!(
+        "Altering generated invisible primary key column '{GENERATED_KEY}' is not allowed."
+    );
+    Err(error(4110, text))
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -101,6 +127,20 @@ fn places(def: &mut Definition, f: &mut dyn FnMut(&mut usize)) {
 fn no_key_column(name: &str) -> Error {
     let text = format!("Key column '{name}' doesn't exist in table");
     error(1072, text)
+}
+
+/// Fails if a table has no key for `sql_require_primary_key`.
+pub fn key_required(vars: &Vars, d: &Design) -> Result<()> {
+    let first = d.def.primary_key.first().and_then(|id| d.column(*id).ok());
+    let has = first.is_some_and(|c| !c.hidden) || d.def.index("PRIMARY").is_some();
+    if has || !vars.is_on("sql_require_primary_key") {
+        return Ok(());
+    }
+    let text = "Unable to create or change a table without a primary key, when the system variable \
+        'sql_require_primary_key' is set. Add a primary key to the table or unset this variable to \
+        avoid this message. Note that tables without a primary key can cause performance problems \
+        in row-based replication, so please consult your DBA before changing this setting.";
+    Err(error(3750, text))
 }
 
 pub fn several_primary() -> Error {
@@ -171,7 +211,7 @@ impl Design {
             Some((ColumnPositionType::After, Some(n))) => {
                 let n = n.name.o().as_str();
                 let at = columns.iter().position(|c| !c.hidden && same(&c.name, &n));
-                let none = || error(1054, format!("Unknown column '{n}' in 'table definition'"));
+                let none = || error(1054, format!("Unknown column '{n}' in '{}'", self.name));
                 at.ok_or_else(none)? + 1
             }
             _ => columns.len(),
@@ -322,6 +362,62 @@ impl Design {
 
     pub fn has_primary(&self) -> bool {
         !self.def.primary_key.is_empty() || self.def.index("PRIMARY").is_some()
+    }
+
+    pub fn forget_primary(&mut self) {
+        self.def.primary_key.clear();
+        self.def.key_comment.clear();
+        self.def.key_desc.clear();
+        self.def.key_btree = false;
+    }
+
+    /// Removes what `hide_key` has added.
+    pub fn unhide_key(&mut self) {
+        self.def.columns.retain(|c| c.name != HIDDEN_KEY);
+        self.forget_primary();
+    }
+
+    /// The column that `generate_key` has added.
+    pub fn generated_key(&self) -> Option<&Column> {
+        self.find(GENERATED_KEY)
+    }
+
+    /// Puts another column in the place of one that is gone, or removes it from all keys.
+    pub fn replace(&mut self, old: usize, new: Option<usize>) {
+        if let Some(new) = new {
+            places(&mut self.def, &mut |c| {
+                if *c == old {
+                    *c = new;
+                }
+            });
+            return;
+        }
+        let of_key = |list: &mut Vec<usize>, others: [&mut Vec<usize>; 2], desc: &mut Vec<bool>| {
+            let Some(at) = list.iter().position(|c| *c == old) else {
+                return;
+            };
+            list.remove(at);
+            for more in others {
+                if at < more.len() {
+                    more.remove(at);
+                }
+            }
+            if at < desc.len() {
+                desc.remove(at);
+            }
+        };
+        let def = &mut self.def;
+        of_key(&mut def.primary_key, [&mut vec![], &mut vec![]], &mut def.key_desc);
+        for ix in def.indexes.iter_mut().chain(&mut def.fulltext) {
+            of_key(&mut ix.columns, [&mut ix.prefixes, &mut vec![]], &mut ix.desc);
+            ix.include.retain(|c| *c != old);
+            ix.holds.retain(|c| *c != old);
+        }
+        def.indexes.retain(|ix| !ix.columns.is_empty());
+        def.fulltext.retain(|ix| !ix.columns.is_empty());
+        if def.primary_key.is_empty() {
+            self.forget_primary();
+        }
     }
 
     fn set_primary(&mut self, vars: &Vars, k: &Key) -> Result<()> {
@@ -560,13 +656,22 @@ impl Design {
     }
 
     /// The error of dropping or renaming a column that something else is computed from.
-    #[expect(dead_code, reason = "for ALTER TABLE")]
-    pub fn needed_by(&self, c: &Column) -> Result<()> {
+    pub fn needed_by(&self, id: usize, name: &str) -> Result<()> {
         for x in &self.def.columns {
-            if x.id == c.id || x.generated.is_empty() || !stored::uses(&x.generated, &c.name) {
+            if x.id as usize == id {
                 continue;
             }
-            let name = &c.name;
+            if stored::uses(&x.default_expr, name) {
+                let text = format!(
+                    "Column '{name}' of table '{}' has a default value expression dependency and \
+                     cannot be dropped or renamed.",
+                    self.name
+                );
+                return Err(error(3774, text));
+            }
+            if !stored::uses(&x.generated, name) {
+                continue;
+            }
             if !x.hidden {
                 let text = format!("Column '{name}' has a generated column dependency.");
                 return Err(error(3108, text));
