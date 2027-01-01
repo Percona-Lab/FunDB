@@ -526,12 +526,8 @@ impl Binder<'_> {
                 ..SourceColumn::new(c.name.clone(), Type::of_column(c))
             });
         }
-        Ok(Source::new(
-            alias,
-            &t.schema,
-            What::Table(t.clone()),
-            columns,
-        ))
+        let source = Source::new(alias, &t.schema, What::Table(t.clone()), columns);
+        Ok(source.zoned(&t.def.columns, self.build.zoned))
     }
 
     /// Adds the sources of FROM.
@@ -735,6 +731,7 @@ impl Binder<'_> {
                     hidden: from.hidden,
                     alias,
                     schema,
+                    local: false,
                 });
                 s.block.out.push(crate::query::Output {
                     name: from.name.clone(),

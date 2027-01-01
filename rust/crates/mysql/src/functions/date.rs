@@ -3,12 +3,13 @@
 use super::clock::{beyond, global, local, of_today, scale_of, seconds};
 use super::encode::integer;
 use super::{Entry, Returns, entry, special};
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Node};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::Type;
 use crate::value::{date_digits, in_warning, trim};
 use fundb_engine::Result;
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
+use jiff::tz::TimeZone;
 use std::io::Write;
 
 const INT: Returns = Returns::Maybe(Type::of(Kind::Int));
@@ -532,7 +533,13 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
         Type::of(Kind::Int)
     };
     let mut args = args;
+    // A TIMESTAMP column has the moment itself, which its time in the session may not tell.
+    let mut utc = false;
+    if let Node::Column(c) = &mut args[0].node {
+        utc = std::mem::take(&mut c.local);
+    }
     args.push(Expr::info(scale as i64));
+    args.push(Expr::info(utc as i64));
     let t = if args[0].t.not_null { t.always() } else { t };
     Ok(b.session(
         t,
@@ -542,7 +549,10 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
             }
             let scale = a[1].n as u8;
             let v = real_time(cx, &a[0], Called::Datetime)?;
-            let zone = &cx.front::<Front>()?.zone;
+            let zone = match a[2].n {
+                0 => &cx.front::<Front>()?.zone,
+                _ => &TimeZone::UTC,
+            };
             let us = v
                 .map(|v| global(zone, datetime::to_micros(&v)))
                 .filter(|us| (0..=LAST_UNIX_TIME).contains(&us.div_euclid(SECOND)))

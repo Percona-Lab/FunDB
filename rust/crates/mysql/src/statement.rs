@@ -28,6 +28,7 @@ use fundb_parser::{
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -542,7 +543,8 @@ impl Statements {
         key.extend_from_slice(&shape.id.to_le_bytes());
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);
-        key.push(serializable as u8 | (given.literals as u8) << 1);
+        let zoned = vars.zone != TimeZone::UTC;
+        key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
         for v in given.values {
             let v = v.get();
             key.extend_from_slice(&[v.kind as u8, v.scale]);
@@ -596,7 +598,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         .collect();
     drop(users);
     Binder {
-        build: Build::new(vars.modes.clone(), vars.text),
+        build: Build::new(vars.modes.clone(), vars.text, vars.zone != TimeZone::UTC),
         catalog: catalog.clone(),
         schema: schema.cloned(),
         variables: vars,

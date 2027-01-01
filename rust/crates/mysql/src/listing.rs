@@ -6,6 +6,7 @@ use crate::describe::{
     self, CHARSET, ENGINE, KeyPart, escaped, has_collation, key_parts, type_name,
 };
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
+use crate::functions::local_value;
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
 use crate::stats::tables;
@@ -17,6 +18,8 @@ use fundb_parser::{ShowStmt, ShowStmtType};
 use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Kind, OwnedValue, Value, datetime};
+use jiff::tz::TimeZone;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub const SCHEMA: &str = "information_schema";
@@ -630,7 +633,15 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
         }
         S::CreateTable => {
             let t = shown()?;
-            let text = describe::create_table(&t.name, &t.def, vars.next_number);
+            let mut def = Cow::Borrowed(&*t.def);
+            if vars.zone != TimeZone::UTC {
+                for c in &mut def.to_mut().columns {
+                    if let (ColumnType::Timestamp, Some(v)) = (c.kind, &c.default) {
+                        c.default = Some(local_value(&vars.zone, &v.get()).to_owned());
+                    }
+                }
+            }
+            let text = describe::create_table(&t.name, &def, vars.next_number);
             Listing::new("Table Create", vec![row![&t.name[..], text]]).rename(1, "Create Table")
         }
         S::Columns => columns(shown()?, x),

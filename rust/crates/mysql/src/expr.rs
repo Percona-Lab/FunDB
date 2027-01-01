@@ -88,6 +88,8 @@ pub struct Column {
     pub source: u32,
     pub column: u32,
     pub name: Arc<str>,
+    /// The rows have it in UTC, and expressions see it in the time zone of the session.
+    pub local: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +169,7 @@ impl Expr {
                 source: s,
                 column: c,
                 name: column.name.clone(),
+                local: column.local,
             }),
             origin: Origin::Computed,
         }
@@ -339,6 +342,8 @@ pub struct Build {
     pub modes: Arc<Modes>,
     /// The collation of the connection, for texts that are computed.
     pub text: Collation,
+    /// The time zone of the session is not UTC.
+    pub zoned: bool,
     front: Front,
     /// The last number of a constant about which there can be a warning.
     warnings: i64,
@@ -347,11 +352,12 @@ pub struct Build {
 }
 
 impl Build {
-    pub fn new(modes: Arc<Modes>, text: Collation) -> Build {
+    pub fn new(modes: Arc<Modes>, text: Collation, zoned: bool) -> Build {
         Build {
             front: Front::new(0, modes.clone(), false, Arc::default()),
             modes,
             text,
+            zoned,
             warnings: 0,
             held: 0,
         }
