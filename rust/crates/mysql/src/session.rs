@@ -48,7 +48,7 @@ pub struct Server {
 }
 
 /// Memory that statements use while they run. Sessions that are idle have none.
-struct Tools {
+pub(crate) struct Tools {
     pool: Pool,
     scratch: Scratch,
 }
@@ -882,6 +882,11 @@ impl Session {
             Stmt::Show(x) => Some(Task::Show(x)),
             _ => None,
         };
+        if let Some(into) = crate::into::of(s) {
+            let values = (values, literals);
+            let run = self.select_into(shape, (s, into), values, (answer, more), tools);
+            return Box::pin(run).await;
+        }
         if let Some(task) = task {
             return self
                 .run(shape, task, values, literals, answer, more, tools)
@@ -1097,7 +1102,7 @@ impl Session {
 
     /// Plans and runs something, and answers.
     #[expect(clippy::too_many_arguments)]
-    async fn run(
+    pub(crate) async fn run(
         &mut self,
         shape: &Shape,
         task: Task<'_>,
@@ -1399,7 +1404,7 @@ fn ended(
             let last = numbers.last.unwrap_or(0);
             let alone = i.update && done == 1;
             o.insert_id = match (given, numbers.used) {
-                _ if !i.numbered => 0,
+                _ if !i.numbered || o.affected == 0 && !i.update => 0,
                 (Some(n), _) => n,
                 (_, Some(first)) if o.affected > 0 && !alone => first,
                 _ => last,

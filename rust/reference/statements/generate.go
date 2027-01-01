@@ -346,6 +346,30 @@ var statements = []kind{
 		return "DELETE FROM d1" + where + g.pick("", "", " ORDER BY id DESC LIMIT 1", " LIMIT 2")
 	}, true},
 	{"define", definition, true},
+	{"sets", func(g *generator) string {
+		g.tables = nil
+		column := g.column(every)
+		q := fmt.Sprintf("(SELECT %s AS u FROM a1%s)", column, g.where())
+		for range 1 + g.IntN(2) {
+			other := g.pick(column, column, g.column(every))
+			q += fmt.Sprintf(" %s %s(SELECT %s FROM b1%s)", g.pick("EXCEPT", "INTERSECT", "UNION"), g.pick("", "ALL "), other, g.where())
+		}
+		return q
+	}, false},
+	// Values that come from queries and from the columns before them.
+	{"insert queries", func(g *generator) string {
+		value := func() string {
+			return g.pick(values(g), values(g), "(SELECT MAX("+g.column(numbers)+") FROM a1)", "(SELECT "+g.column(every)+" FROM b1 WHERE id="+g.pick("1", "2", "99")+")",
+				"(SELECT v FROM a1 WHERE id=i1.k)", "k", "k+1", "v", "n*2", "CONCAT(v, k)", "DEFAULT(k)", "DEFAULT(n)")
+		}
+		rows := []string{}
+		for range 1 + g.IntN(3) {
+			rows = append(rows, fmt.Sprintf("(%s, %s, %s, %s)", g.pick("3", "20", "21", "(SELECT MIN(id) FROM a1)"), value(), value(), value()))
+		}
+		after := g.pick("", " AS new(a, b, c, d) ON DUPLICATE KEY UPDATE v=c, n=n+d", " AS new ON DUPLICATE KEY UPDATE k=(SELECT COUNT(*) FROM a1 WHERE ti>new.k), v=k",
+			" ON DUPLICATE KEY UPDATE n=(SELECT MAX(n) FROM b1 WHERE i=i1.k), v='dup'")
+		return fmt.Sprintf("INSERT %sINTO i1 (id, k, v, n) VALUES %s%s", g.pick("", "", map[bool]string{true: "IGNORE ", false: ""}[after == ""]), strings.Join(rows, ", "), after)
+	}, true},
 	{"joins", func(g *generator) string { return (&joins{generator: g}).query() }, false},
 	{"joins change", func(g *generator) string { return (&joins{generator: g}).change() }, true},
 }
