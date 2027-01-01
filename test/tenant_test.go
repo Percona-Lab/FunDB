@@ -221,7 +221,7 @@ func TestTenants(t *testing.T) {
 		}
 	}
 
-	// The dashboard shows only metrics that exist.
+	// The dashboard shows only metrics that exist. TestMetrics looks at those of a server.
 	exec(t, op, "ALTER TENANT `news site` REQUEST_UNITS 100000 MAX_STORAGE '1G'")
 	for try := 0; ; try++ {
 		w = httptest.NewRecorder()
@@ -240,7 +240,7 @@ func TestTenants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	used := regexp.MustCompile(`\b(fundb|foundationdb|process)_[a-z_]+`).FindAllString(string(dashboard), -1)
+	used := regexp.MustCompile(`\b(fundb_tenant|fundb_account|foundationdb)_[a-z_]+`).FindAllString(string(dashboard), -1)
 	slices.Sort(used)
 	for _, name := range slices.Compact(used) {
 		// Only with a backup, or after some commits; TestClusterFamilies has them.

@@ -1,5 +1,6 @@
 //! Sums of what statements took and did.
 
+use super::waited::{PARTS, Parts, WORK};
 use fundb_store::Work;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ pub struct One {
     /// Rows that it has changed.
     pub affected: u64,
     pub work: Work,
+    /// Where its time went, without `WORK`, in nanoseconds.
+    pub parts: Parts,
     /// It waited since it had no request units.
     pub throttled: Duration,
     /// Bytes from and to the client.
@@ -45,7 +48,8 @@ pub struct Tally {
     pub time: u64,
     pub min: u64,
     pub max: u64,
-    pub locked: u64,
+    /// Where the time went, see `PARTS`.
+    pub parts: Parts,
     pub waits: u64,
     pub throttled: u64,
     pub sent: u64,
@@ -53,6 +57,7 @@ pub struct Tally {
     pub requests: u64,
     pub examined: u64,
     pub read: u64,
+    pub written: u64,
     pub received: u64,
     pub returned: u64,
     /// When the first and the last statement ended.
@@ -78,7 +83,7 @@ impl Default for Tally {
             time: 0,
             min: u64::MAX,
             max: 0,
-            locked: 0,
+            parts: [0; PARTS.len()],
             waits: 0,
             throttled: 0,
             sent: 0,
@@ -86,6 +91,7 @@ impl Default for Tally {
             requests: 0,
             examined: 0,
             read: 0,
+            written: 0,
             received: 0,
             returned: 0,
             first: None,
@@ -134,10 +140,13 @@ impl Tally {
         self.time += time;
         self.min = self.min.min(time);
         self.max = self.max.max(time);
-        if x.work.waits > 0 {
-            self.locked += x.work.waited.as_nanos() as u64;
-            self.waits += x.work.waits;
+        self.waits += x.work.waits;
+        let mut left = time;
+        for (to, n) in self.parts.iter_mut().zip(x.parts) {
+            *to += n;
+            left = left.saturating_sub(n);
         }
+        self.parts[WORK] += left;
         if !x.throttled.is_zero() {
             self.throttled += x.throttled.as_nanos() as u64;
         }
@@ -146,6 +155,7 @@ impl Tally {
         self.requests += x.work.requests;
         self.examined += x.work.rows;
         self.read += x.work.read;
+        self.written += x.work.written;
         self.received += x.received;
         self.returned += x.returned;
         self.first.get_or_insert(x.end);
@@ -169,7 +179,6 @@ impl Tally {
             (&mut self.conflicts, o.conflicts),
             (&mut self.retries, o.retries),
             (&mut self.time, o.time),
-            (&mut self.locked, o.locked),
             (&mut self.waits, o.waits),
             (&mut self.throttled, o.throttled),
             (&mut self.sent, o.sent),
@@ -177,12 +186,14 @@ impl Tally {
             (&mut self.requests, o.requests),
             (&mut self.examined, o.examined),
             (&mut self.read, o.read),
+            (&mut self.written, o.written),
             (&mut self.received, o.received),
             (&mut self.returned, o.returned),
         ] {
             *to += n;
         }
-        for (to, n) in self.times.iter_mut().zip(o.times) {
+        let times = self.times.iter_mut().zip(o.times);
+        for (to, n) in times.chain(self.parts.iter_mut().zip(o.parts)) {
             *to += n;
         }
     }
@@ -232,6 +243,7 @@ mod tests {
             sent: 1,
             affected: 0,
             work: Work::default(),
+            parts: [0; PARTS.len()],
             throttled: Duration::ZERO,
             received: 0,
             returned: 0,

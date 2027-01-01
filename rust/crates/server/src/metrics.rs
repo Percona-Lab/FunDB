@@ -4,12 +4,13 @@
 use crate::cluster;
 use crate::http::{Answer, text};
 use fundb_mysql::session::Server;
-use fundb_mysql::stats::{GROUPS, Tally, bound};
+use fundb_mysql::stats::waited::{PARTS, SHORTEST};
+use fundb_mysql::stats::{FAILURES, GROUPS, STATES, Tally, bound, resident};
+use fundb_store::measures::{REASONS, Sizes};
 use fundb_store::{Database, packing_counts};
 use hyper::StatusCode;
 use std::fmt::Write;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -40,6 +41,30 @@ impl Page {
             "" => writeln!(self.0, "{name} {value}"),
             _ => writeln!(self.0, "{name}{{{labels}}} {value}"),
         };
+    }
+
+    /// The lines of a histogram. `first` is the bound of its first slot and `unit` what its
+    /// numbers are divided by.
+    fn sizes<const N: usize>(
+        &mut self,
+        name: &str,
+        labels: &str,
+        s: &Sizes<N>,
+        first: f64,
+        unit: f64,
+    ) {
+        let (bucket, mut n) = (format!("{name}_bucket"), 0);
+        let mut bound = first;
+        for more in &s.counts[..N - 1] {
+            n += more;
+            let labels = format!("{labels},le=\"{}\"", bound / unit);
+            self.line(&bucket, &labels, n as f64);
+            bound *= 2.0;
+        }
+        n += s.counts[N - 1];
+        self.line(&bucket, &format!("{labels},le=\"+Inf\""), n as f64);
+        self.line(&format!("{name}_sum"), labels, s.sum as f64 / unit);
+        self.line(&format!("{name}_count"), labels, n as f64);
     }
 
     /// A metric with one value.
@@ -139,6 +164,7 @@ impl Metrics {
         let all = self.instances();
         serving(&mut p, &all);
         work(&mut p, &all);
+        database(&mut p, &all);
         let db = &self.server.db;
         let asked = async { db.begin().await.ok()?.version().await.ok().map(|_| ()) };
         let answer = self.answers.get(asked).await;
@@ -164,78 +190,82 @@ impl Metrics {
         let help = "When the process started, in seconds since 1970.";
         let start = start.as_millis() as f64 / 1e3;
         p.one("process_start_time_seconds", "gauge", help, start);
-        if let Some((cpu, memory)) = used() {
-            let help = "Time of all processors.";
-            p.one("process_cpu_seconds_total", "counter", help, cpu);
-            let help = "Memory in use.";
-            p.one("process_resident_memory_bytes", "gauge", help, memory);
-        }
-        let tasks = tokio::runtime::Handle::current()
-            .metrics()
-            .num_alive_tasks();
-        let help = "Tasks, which are light threads.";
-        p.one("fundb_tasks", "gauge", help, tasks as f64);
-        let (meter, packed) = (s.db.meter(), packing_counts());
-        let other = meter.results() + meter.kept() + s.db.noted();
-        let too_large = s.stats.too_large.load(Relaxed);
-        for (name, kind, help, value) in [
+        let (cpu, all) = used().unwrap_or_default();
+        let help = "Time of all processors.";
+        p.one("process_cpu_seconds_total", "counter", help, cpu);
+        let help = "Memory in use.";
+        p.one("process_resident_memory_bytes", "gauge", help, all);
+        self.memory(p, all);
+
+        let m = tokio::runtime::Handle::current().metrics();
+        let threads = m.num_workers();
+        let busy = (0..threads).map(|i| m.worker_total_busy_duration(i));
+        let busy = busy.sum::<Duration>().as_secs_f64();
+        let help = "Threads that run statements.";
+        p.one("fundb_workers", "gauge", help, threads as f64);
+        let help = "Time that they had something to do.";
+        p.one("fundb_workers_busy_seconds_total", "counter", help, busy);
+
+        let packed = packing_counts();
+        for (name, help, value) in [
             (
-                "memory_limit_bytes",
-                "gauge",
-                "How much memory statements may use.",
-                s.account.limit() as f64,
-            ),
-            (
-                "memory_used_bytes",
-                "gauge",
-                "What counts for that limit.",
-                s.account.used() as f64,
-            ),
-            (
-                "memory_other_bytes",
-                "gauge",
-                "What transactions and FoundationDB's client have besides that.",
-                other as f64,
-            ),
-            (
-                "memory_failures_total",
-                "counter",
-                "Statements that failed because they needed too much memory.",
-                too_large as f64,
-            ),
-            (
-                "column_compressions_total",
-                "counter",
+                "compressions",
                 "Values of compressed columns that were stored.",
-                packed.packed as f64,
+                packed.packed,
             ),
             (
-                "column_compression_input_bytes_total",
-                "counter",
+                "compression_input_bytes",
                 "Their size before compression.",
-                packed.packed_from as f64,
+                packed.packed_from,
             ),
             (
-                "column_compression_output_bytes_total",
-                "counter",
+                "compression_output_bytes",
                 "Their size after it.",
-                packed.packed_to as f64,
+                packed.packed_to,
             ),
             (
-                "column_decompressions_total",
-                "counter",
+                "decompressions",
                 "Compressed values that were read.",
-                packed.unpacked as f64,
+                packed.unpacked,
             ),
             (
-                "column_decompression_output_bytes_total",
-                "counter",
+                "decompression_output_bytes",
                 "Their size after decompression.",
-                packed.unpacked_to as f64,
+                packed.unpacked_to,
             ),
         ] {
-            p.one(&format!("fundb_{name}"), kind, help, value);
+            let name = format!("fundb_column_{name}_total");
+            p.one(&name, "counter", help, value as f64);
         }
+    }
+
+    /// Tells who has the memory of the process, which is `all`.
+    fn memory(&self, p: &mut Page, all: f64) {
+        let s = &self.server;
+        let help = "How much memory statements may use.";
+        let limit = s.account.limit() as f64;
+        p.one("fundb_memory_limit_bytes", "gauge", help, limit);
+        let (trees, plans) = s.statements.size();
+        let meter = s.db.meter();
+        let mut parts = vec![
+            ("statements", s.account.used()),
+            ("plans", (trees + plans) as i64),
+            ("transactions", s.db.noted()),
+            ("read_results", meter.results()),
+            ("fdb_client", meter.kept()),
+        ];
+        let sum: i64 = parts.iter().map(|p| p.1).sum();
+        parts.push(("other", (all as i64 - sum).max(0)));
+        let one = |(part, n): (&str, i64)| (label("part", part), n as f64);
+        let parts: Vec<_> = parts.into_iter().map(one).collect();
+        let help =
+            "Who has the memory of the process. Only that of statements counts for the limit.";
+        p.add("fundb_memory_bytes", "gauge", help, &parts);
+        let (hits, misses) = s.statements.uses();
+        let uses = [("hit", hits), ("miss", misses)];
+        let uses = uses.map(|(r, n)| (label("result", r), n as f64));
+        let help = "Looks for the plan of a statement in the cache.";
+        p.add("fundb_plan_cache_total", "counter", help, &uses);
     }
 }
 
@@ -252,61 +282,55 @@ fn used() -> Option<(f64, f64)> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
     let mut next = || fields.next()?.parse::<f64>().ok();
-    let cpu = (next()? + next()?) / 100.0;
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
-    let memory = line.split_whitespace().nth(1)?.parse::<f64>().ok()?;
-    Some((cpu, memory * 1024.0))
+    Some(((next()? + next()?) / 100.0, resident()? as f64))
 }
 
 /// Counters of a server, and what they are called here.
-const COUNTERS: [(&str, &str, &str); 9] = [
+const COUNTERS: [(&str, &str, &str); 3] = [
     ("Connections", "connections", "Attempts to connect."),
     ("Questions", "statements", "Statements from clients."),
-    (
-        "Fundb_conflicts",
-        "conflicts",
-        "Statements that failed with a conflict, error 1213.",
-    ),
-    (
-        "Fundb_fast_loads",
-        "fast_loads",
-        "Empty tables filled by a fast load.",
-    ),
-    (
-        "Fundb_lock_timeouts",
-        "lock_timeouts",
-        "Statements that waited too long for a lock, error 1205.",
-    ),
     (
         "Slow_queries",
         "slow_statements",
         "Statements that took longer than long_query_time.",
     ),
-    (
-        "Fundb_events",
-        "events",
-        "Executions of events on this server.",
-    ),
-    ("Fundb_event_errors", "event_errors", "Those that failed."),
-    (
-        "Fundb_retries",
-        "retries",
-        "Statements that ran again by themselves after a conflict.",
-    ),
 ];
 
+/// The samples of all instances where each has one for each name.
+fn named<const N: usize>(
+    all: &[Instance],
+    (of, names): (&str, [&str; N]),
+    values: impl Fn(&Server) -> [f64; N],
+) -> Vec<Sample> {
+    let mut out = vec![];
+    for (labels, s) in all {
+        for (name, v) in names.iter().zip(values(s)) {
+            out.push((format!("{labels},{}", label(of, name)), v));
+        }
+    }
+    out
+}
+
+/// Tells about clients and their statements, and what keeps these from success.
 fn serving(p: &mut Page, all: &[Instance]) {
-    let of = |value: &dyn Fn(&Server) -> usize| -> Vec<Sample> {
-        let one = |(labels, s): &Instance| (labels.clone(), value(s) as f64);
-        all.iter().map(one).collect()
-    };
-    let help = "Clients that are connected to this server.";
-    let open = of(&|s| s.stats.connections());
-    p.add("fundb_connections", "gauge", help, &open);
-    let help = "Statements that run on this server.";
-    let running = of(&|s| s.stats.running());
-    p.add("fundb_statements_running", "gauge", help, &running);
+    let states: Vec<_> = all.iter().map(|(l, s)| (l, s.stats.states())).collect();
+    let (mut sessions, mut oldest) = (vec![], [vec![], vec![]]);
+    for (labels, (counts, since)) in &states {
+        for (state, n) in STATES.iter().zip(counts) {
+            sessions.push((format!("{labels},{}", label("state", state)), *n as f64));
+        }
+        for (to, t) in oldest.iter_mut().zip(since) {
+            let age = t.map_or(0.0, |t| t.elapsed().as_secs_f64());
+            to.push(((*labels).clone(), age));
+        }
+    }
+    let help = "Clients that are connected to this server, by what they do.";
+    p.add("fundb_sessions", "gauge", help, &sessions);
+    let help = "How long the statement has been running that began first, 0 if none runs.";
+    p.add("fundb_oldest_statement_seconds", "gauge", help, &oldest[0]);
+    let help = "How long the transaction has been open that began first, 0 if there is none.";
+    let name = "fundb_oldest_transaction_seconds";
+    p.add(name, "gauge", help, &oldest[1]);
 
     let counters: Vec<_> = all.iter().map(|(l, s)| (l, s.stats.counters())).collect();
     for (counter, name, help) in COUNTERS {
@@ -330,12 +354,55 @@ fn serving(p: &mut Page, all: &[Instance]) {
     }
     let help = "Statements by kind, like Com_... of SHOW STATUS.";
     p.add("fundb_commands_total", "counter", help, &commands);
+
+    let float = |n: u64| n as f64;
+    let failed = named(all, ("reason", FAILURES), |s| s.stats.failures().map(float));
+    let help = "Statements that failed. What is wrong with a statement or its rows is \"other\".";
+    p.add("fundb_failures_total", "counter", help, &failed);
+    let again = named(all, ("reason", REASONS), |s| s.db.retries().map(float));
+    let help = "Statements and transactions that began again by themselves.";
+    p.add("fundb_retries_total", "counter", help, &again);
+}
+
+/// Tells how close transactions are to what FoundationDB allows, and how long it takes.
+fn database(p: &mut Page, all: &[Instance]) {
+    const WAITS: &str = "fundb_wait_seconds";
+    p.head(
+        WAITS,
+        "histogram",
+        "How long statements waited each time for FoundationDB or a lock.",
+    );
+    for (labels, s) in all {
+        for (part, t) in PARTS.iter().zip(s.stats.waits()) {
+            let labels = format!("{labels},{}", label("for", part));
+            p.sizes(WAITS, &labels, &t, SHORTEST.as_nanos() as f64, 1e9);
+        }
+    }
+    let commits: Vec<_> = all.iter().map(|(l, s)| (l, s.db.commits())).collect();
+    let name = "fundb_transaction_bytes";
+    p.head(
+        name,
+        "histogram",
+        "Keys and values that transactions have written. FoundationDB takes up to 10 MB.",
+    );
+    for (labels, c) in &commits {
+        p.sizes(name, labels, &c.bytes, 1024.0, 1.0);
+    }
+    let name = "fundb_transaction_seconds";
+    p.head(
+        name,
+        "histogram",
+        "How long transactions took that have written. FoundationDB allows 5 seconds.",
+    );
+    for (labels, c) in &commits {
+        p.sizes(name, labels, &c.millis, 1.0, 1e3);
+    }
 }
 
 /// A number of a tally, its name and what it is.
 type Sum = (&'static str, &'static str, fn(&Tally) -> f64);
 
-const SUMS: [Sum; 8] = [
+const SUMS: [Sum; 7] = [
     ("statement_errors", "Statements that failed.", |t| {
         t.errors as f64
     }),
@@ -353,13 +420,10 @@ const SUMS: [Sum; 8] = [
         t.read as f64
     }),
     (
-        "lock_waits",
-        "Times that statements waited for a row lock.",
-        |t| t.waits as f64,
+        "written_bytes",
+        "Bytes written to FoundationDB, with keys and indexes.",
+        |t| t.written as f64,
     ),
-    ("lock_wait_seconds", "Time that they waited.", |t| {
-        t.locked as f64 / 1e9
-    }),
 ];
 
 /// Tells what the statements took and did on this server.
@@ -398,10 +462,17 @@ fn work(p: &mut Page, all: &[Instance]) {
         let samples: Vec<_> = groups.iter().map(|(l, t)| (l.clone(), value(t))).collect();
         p.add(&format!("fundb_{name}_total"), "counter", help, &samples);
     }
-    let waits = |(l, s): &Instance| (l.clone(), s.db.locks().waits().len() as f64);
-    let waiting: Vec<_> = all.iter().map(waits).collect();
-    let help = "Statements that wait for a row lock now.";
-    p.add("fundb_lock_waiting", "gauge", help, &waiting);
+    let mut parts = vec![];
+    for (labels, t) in &groups {
+        for (part, n) in PARTS.iter().zip(t.parts) {
+            let labels = format!("{labels},{}", label("part", part));
+            parts.push((labels, n as f64 / 1e9));
+        }
+    }
+    let help =
+        "Where the time of statements went: what they waited for, and the work of this server.";
+    let name = "fundb_statement_time_seconds_total";
+    p.add(name, "counter", help, &parts);
     let help = "Bytes from clients.";
     p.add("fundb_received_bytes_total", "counter", help, &received);
     let help = "Bytes to clients.";
