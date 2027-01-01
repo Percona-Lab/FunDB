@@ -133,6 +133,8 @@ pub struct Planned {
     pub tables: Vec<Arc<Table>>,
     /// The query has a LIMIT, so that `sql_select_limit` does not count.
     pub limited: bool,
+    /// Warnings about the text of the statement.
+    pub notes: Vec<fundb_engine::Raised>,
     /// It can be used once only.
     volatile: bool,
     uses: Vec<Arc<Table>>,
@@ -482,6 +484,10 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         assigns: false,
         scopes: vec![],
         with: vec![],
+        may_count: false,
+        counted: false,
+        notes: vec![],
+        recursions: 0,
         new_row: None,
         old_values: 0,
     }
@@ -625,6 +631,7 @@ fn make(
         purpose,
         tables,
         limited,
+        notes: b.notes,
         volatile: b.volatile,
         uses: b.uses,
         packing: catalog.packing.clone(),

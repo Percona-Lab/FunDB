@@ -524,6 +524,7 @@ impl Binder<'_> {
             _ => Ok::<_, fundb_engine::Error>(TimeUnitType::Invalid),
         };
         match name {
+            "found_rows" => self.deprecated("FOUND_ROWS()", "COUNT(*)"),
             "date_add" | "adddate" | "date_sub" | "subdate" if x.args.len() == 3 => {
                 let (e, n) = (self.expr(&x.args[0])?, self.expr(&x.args[1])?);
                 let unit = interval(&x.args)?;

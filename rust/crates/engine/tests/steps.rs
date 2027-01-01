@@ -234,6 +234,7 @@ async fn errors_count_when_their_row_is_reached() {
         below: up_to(10, 6, work(false)),
         skip: int(1),
         count: int(n),
+        all: false,
     };
     let a = run(&limit(2)).await;
     assert_eq!((show(&a, 1), a.error.is_some()), ("1; 2".into(), false));

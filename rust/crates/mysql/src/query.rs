@@ -29,6 +29,8 @@ pub struct Block {
     pub order: Vec<(Expr, bool)>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
+    /// The rows without the limit are counted, for FOUND_ROWS().
+    pub counted: bool,
     pub lock: RowLock,
     /// FOR SHARE or FOR UPDATE.
     pub locking: bool,
@@ -60,6 +62,10 @@ pub enum What {
     /// The rows of one query after the other. All of them are different from each other up to the
     /// last one that says so.
     Derived(Vec<Part>),
+    /// A query that reads its own result.
+    Recursive(Recursion),
+    /// The rows that came last of the recursive query with this number.
+    Recent(usize),
     /// Rows that are known.
     Rows(Vec<Vec<OwnedValue>>),
 }
@@ -71,6 +77,14 @@ pub struct Part {
     pub distinct: bool,
 }
 
+/// The parts after the `first` ones read the result of all.
+pub struct Recursion {
+    pub parts: Vec<Part>,
+    pub first: usize,
+    pub slot: usize,
+}
+
+#[derive(Clone)]
 pub struct SourceColumn {
     pub name: Arc<str>,
     pub t: Type,
@@ -206,6 +220,15 @@ pub enum SubqueryKind {
 
 /// The number of the source that stands for the result of a query itself.
 pub const RESULT: u32 = u32::MAX;
+
+impl From<Block> for Part {
+    fn from(block: Block) -> Part {
+        Part {
+            block,
+            distinct: false,
+        }
+    }
+}
 
 impl Source {
     pub fn new(alias: &str, schema: &str, what: What, columns: Vec<SourceColumn>) -> Source {

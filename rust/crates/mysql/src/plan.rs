@@ -7,7 +7,9 @@ use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::guard::subqueries;
 use crate::optimize::{Choice, Estimates, How, Optimizer, Order, is_plain};
 use crate::path::{Equal, Path, Places, Wanted, key_columns};
-use crate::query::{Aggregate, AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
+use crate::query::{
+    Aggregate, AggregateKind, Block, Part, Recursion, Source, Subquery, SubqueryKind, What,
+};
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
 use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
@@ -158,8 +160,8 @@ impl Planner<'_> {
 
     fn make_block(&mut self, b: &Block, wanted: &[bool]) -> Result<(Stage, Vec<Operand>)> {
         let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(e)).collect();
-        let all = b.distinct || wanted.iter().all(|w| *w);
-        let outs = b.out.iter().zip(wanted).filter(|(_, w)| all || **w);
+        let every = b.distinct || wanted.iter().all(|w| *w);
+        let outs = b.out.iter().zip(wanted).filter(|(_, w)| every || **w);
         let outs: Vec<&Expr> = outs.map(|(o, _)| &o.e).collect();
         let after = outs.iter().copied().chain(b.order.iter().map(|o| &o.0));
         let last: Vec<&Expr> = after.collect();
@@ -185,7 +187,7 @@ impl Planner<'_> {
                 None if !b.windows.is_empty() => &of_window,
                 None => &b.order,
             },
-            limited: first.is_some() || b.limit.is_some() && b.windows.is_empty(),
+            limited: first.is_some() || b.limit.is_some() && !b.counted && b.windows.is_empty(),
             grouped: b.grouped && first.is_none(),
         };
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
@@ -197,6 +199,7 @@ impl Planner<'_> {
                         below,
                         skip: Operand::Const(int(0)),
                         count: Operand::Const(int(1)),
+                        all: false,
                     })
                 });
             }
@@ -223,11 +226,22 @@ impl Planner<'_> {
             }
             stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
         }
+        let all = b.counted && limit.is_some();
+        if all {
+            stage = stage.wrap(|below| Box::new(steps::Tally { below }));
+        }
         if !b.order.is_empty() && !(found.sorted && first.is_none() && b.windows.is_empty()) {
             (stage, out) = self.sorted(stage, b, &outs, out, limit.clone())?;
         }
         if let Some((skip, count)) = limit {
-            stage = stage.wrap(|below| Box::new(steps::Limit { below, skip, count }));
+            stage = stage.wrap(move |below| {
+                Box::new(steps::Limit {
+                    below,
+                    skip,
+                    count,
+                    all,
+                })
+            });
         }
         if !b.distinct {
             for e in &outs {
@@ -235,7 +249,7 @@ impl Planner<'_> {
                 out.push(stage.compute(e)?);
             }
         }
-        if all {
+        if every {
             return Ok((stage, out));
         }
         let mut out = out.into_iter();
@@ -495,6 +509,19 @@ impl Planner<'_> {
                 ));
             }
             (What::Derived(parts), _) => return self.derived(source, n, parts, reads),
+            (What::Recursive(r), _) => return self.recursive(source, n, r, reads),
+            (What::Recent(slot), _) => {
+                let (slot, take) = (*slot, reads.iter().copied().collect());
+                let layout = Layout::default().with(n, reads);
+                return Ok(Stage::new(layout, move |width, pipe| {
+                    Box::new(steps::Recent {
+                        slot,
+                        take,
+                        width,
+                        pipe,
+                    })
+                }));
+            }
             (What::Rows(rows), _) => rows,
             _ => return Err(Error::Plan("a table without a path")),
         };
@@ -555,16 +582,54 @@ impl Planner<'_> {
         let mut take: Vec<Operand> = (0..columns).map(Operand::Reg).collect();
         let layout = Layout::default().with(n, &all);
         Ok(Stage::new(layout, move |width, pipe| {
+            let below = if width > take.len() {
+                take.resize(width, Operand::null());
+                Box::new(steps::Project { below: node, take })
+            } else {
+                node
+            };
             if pipe.is_empty() {
-                return node;
+                return below;
             }
-            // The rows need more registers.
-            take.resize(width, Operand::null());
-            let below = Box::new(steps::Project { below: node, take });
             Box::new(steps::Through {
                 below,
                 pipe,
                 counts: false,
+            })
+        }))
+    }
+
+    fn recursive(
+        &mut self,
+        source: &Source,
+        n: u32,
+        r: &Recursion,
+        reads: &BTreeSet<u32>,
+    ) -> Result<Stage> {
+        let columns = source.columns.len();
+        let mut parts: Vec<Box<dyn Plan>> = vec![];
+        for p in &r.parts {
+            let Query { node, out } = self.query(&p.block)?;
+            parts.push(Box::new(steps::Project {
+                below: node,
+                take: out,
+            }));
+        }
+        let distinct = r.parts.iter().rposition(|p| p.distinct);
+        let (first, slot) = (r.first, r.slot);
+        let take = reads.iter().copied().collect();
+        let layout = Layout::default().with(n, reads);
+        Ok(Stage::new(layout, move |width, pipe| {
+            Box::new(steps::Recursive {
+                parts,
+                first,
+                distinct: distinct.map_or(0, |d| d + 1),
+                columns,
+                slot,
+                too_often: crate::with::too_often,
+                take,
+                width,
+                pipe,
             })
         }))
     }

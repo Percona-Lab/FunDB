@@ -444,3 +444,91 @@ async fn windows() {
         c.fails(sql, code).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recursion_and_rows() {
+    let server = server("recursion").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE p (id INT PRIMARY KEY, up INT, v TINYINT, n VARCHAR(5)); \
+         INSERT INTO p VALUES (1, NULL, 100, 'a'), (2, 1, 1, 'b'), (3, 1, 2, 'c'), (4, 3, 3, 'd')",
+    )
+    .await;
+    // Rows that were returned may still have to be read, and the other way round.
+    c.is(
+        "WITH RECURSIVE c AS (SELECT id, CAST(n AS CHAR(50)) AS path FROM p WHERE up IS NULL \
+         UNION ALL SELECT p.id, CONCAT(path, '/', n) FROM c JOIN p ON p.up = c.id) SELECT * FROM c",
+        &["1|a", "2|a/b", "3|a/c", "4|a/c/d"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n + 10 FROM c WHERE n < 20 \
+         UNION ALL SELECT n + 100 FROM c WHERE n < 100) SELECT * FROM c",
+        &["1", "11", "21", "101", "111", "121"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION SELECT (n * 7 + 3) % 1009 FROM c) \
+         SELECT COUNT(*), SUM(n) FROM c",
+        &["252|127008"],
+    )
+    .await;
+    // One in a subquery that depends on the row.
+    c.is(
+        "SELECT id, (WITH RECURSIVE c (n) AS (SELECT p.id UNION ALL SELECT n + 1 FROM c \
+         WHERE n < 4) SELECT SUM(n) FROM c) FROM p",
+        &["1|10", "2|9", "3|7", "4|4"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n * 2 FROM c LIMIT 4 OFFSET 1) \
+         SELECT * FROM c",
+        &["2", "4", "8", "16"],
+    )
+    .await;
+    c.run("SET cte_max_recursion_depth = 3").await;
+    for (query, code) in [
+        ("SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 4", 3636),
+        (
+            "SELECT v FROM p WHERE id = 1 UNION ALL SELECT n + 100 FROM c",
+            1264,
+        ),
+        ("SELECT 'a' UNION ALL SELECT CONCAT(n, 'b') FROM c", 1406),
+        ("SELECT n FROM c", 3573),
+        ("SELECT n FROM c UNION ALL SELECT 1", 3574),
+        ("SELECT 1 UNION ALL SELECT MAX(n) FROM c", 3575),
+        (
+            "SELECT 1 UNION ALL SELECT c.n + 1 FROM p LEFT JOIN c ON c.n = id",
+            3576,
+        ),
+        ("SELECT 1 UNION ALL SELECT 2 FROM c, c AS d", 3577),
+        ("SELECT 1 UNION ALL SELECT (SELECT n FROM c)", 3577),
+    ] {
+        c.fails(
+            &format!("WITH RECURSIVE c (n) AS ({query}) SELECT COUNT(*) FROM c"),
+            code,
+        )
+        .await;
+    }
+
+    c.is(
+        "SELECT SUM(column_0), MAX(column_1) FROM (VALUES ROW(1, 'a'), ROW(2.5, 'b')) t",
+        &["3.5|b"],
+    )
+    .await;
+    c.run("INSERT INTO p (id, v) VALUES ROW(8, 1), ROW(9, 2)")
+        .await;
+    c.run("INSERT INTO p (id, v) SELECT 10, 1 UNION ALL SELECT 11, 2")
+        .await;
+    for (query, rows, found) in [
+        ("id FROM p ORDER BY v DESC LIMIT 1", "1", "8"),
+        ("id FROM p WHERE id > 1 LIMIT 1", "2", "7"),
+        ("DISTINCT v FROM p ORDER BY v LIMIT 1", "1", "4"),
+        ("id FROM p UNION ALL SELECT 1 LIMIT 1", "1", "9"),
+    ] {
+        c.is(&format!("SELECT SQL_CALC_FOUND_ROWS {query}"), &[rows])
+            .await;
+        c.run("SHOW WARNINGS").await;
+        c.is("SELECT FOUND_ROWS()", &[found]).await;
+    }
+}

@@ -500,7 +500,7 @@ fn check_reads(b: &Block, targets: &BTreeSet<usize>) -> Result<()> {
     fn reads(b: &Block, t: &Table, direct: bool) -> bool {
         let of = |s: &Source| match &s.what {
             What::Table(x) => direct && x.def.id == t.def.id,
-            What::Derived(_) | What::Rows(_) => false,
+            _ => false,
         };
         b.sources.iter().any(of) || b.subqueries.iter().any(|q| reads(&q.block, t, true))
     }
@@ -579,7 +579,14 @@ impl Planner<'_> {
             (stage, _) = self.sorted(stage, b, &kept, vec![], limit.clone())?;
         }
         if let Some((skip, count)) = limit {
-            stage = stage.wrap(|below| Box::new(steps::Limit { below, skip, count }));
+            stage = stage.wrap(|below| {
+                Box::new(steps::Limit {
+                    below,
+                    skip,
+                    count,
+                    all: false,
+                })
+            });
         }
         Ok(stage)
     }
