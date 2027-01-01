@@ -12,6 +12,7 @@
 | [Additions from MariaDB](mariadb.md) | those who write applications | `RETURNING`, sequences, `CREATE OR REPLACE` and more that MySQL lacks |
 | [AI agents](agents.md) | those who let agents work with FunDB | The MCP server with its tools and accounts, skills to install |
 | [Benchmarks](../bench/README.md), [cluster comparison](../bench/cluster/README.md), [scaling, tenants and many connections](../bench/scaling/README.md) | those who compare | Measurements, how they were made, what limits speed |
+| [Performance findings](performance.md) | those who make it faster | Where the time goes, what was tried, what FoundationDB could do better, which numbers are fixed and could adapt |
 | [Regression suite](../test/regression/README.md), [suites of MySQL and MariaDB](../test/mtr/README.md) | those who test | What is tested, how to run it, what still differs |
 
 **In a hurry?**

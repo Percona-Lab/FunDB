@@ -90,6 +90,11 @@ func (o NetworkOptions) SetCallbacksOnExternalThreads() error {
 	return o.set(C.FDB_NET_OPTION_CALLBACKS_ON_EXTERNAL_THREADS, nil)
 }
 
+// SetKnob changes one of the C library's internal settings.
+func (o NetworkOptions) SetKnob(name, value string) error {
+	return o.set(C.FDB_NET_OPTION_KNOB, []byte(name+"="+value))
+}
+
 var startNetwork = sync.OnceValue(func() error {
 	if err := check(C.fdb_setup_network()); err != nil {
 		return err

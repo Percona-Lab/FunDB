@@ -653,6 +653,11 @@ func (e *explainer) joined(b *block, m *measured, shown map[*block]bool) *planSt
 			}
 			scan = e.headed(scan, "Hash")
 			s = newStep(text, "join", top, scan).set("join_algorithm", "hash").set("hash_condition", on).set("extra_condition", more)
+			if m != nil && m.scans[n].loops > 0 {
+				l := m.scans[n]
+				few := e.headed(newStep("Index lookup on "+f.name, "index").set("table_name", f.name).ran(l.loops, l.rows, l.first, l.busy), "Lookups, as there were few rows")
+				s.inputs = append(s.inputs, few)
+			}
 		} else {
 			s = newStep("Nested loop "+kind+" join", "join", top, scan).set("join_algorithm", "nested_loop")
 			if m != nil && m.wholes[n].loops > 0 {

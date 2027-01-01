@@ -279,7 +279,7 @@ func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, fu
 
 // batches joins the sources from level on to the rows in batch.
 func (r *running) batches(level int, batch [][]store.Row, fn func() error) error {
-	for part := range slices.Chunk(batch, 128) {
+	for part := range slices.Chunk(batch, joinBatch) {
 		if level > r.last {
 			for _, rows := range part {
 				if err := r.check(); err != nil {
@@ -292,7 +292,7 @@ func (r *running) batches(level int, batch [][]store.Row, fn func() error) error
 			}
 			continue
 		}
-		if err := r.join(level, part, 128, fn); err != nil {
+		if err := r.join(level, part, joinBatch, fn); err != nil {
 			return err
 		}
 	}
@@ -664,7 +664,7 @@ func (o *onceRows) load(r *running, src *source) error {
 		}
 		begin, lookups := nanos(), int64(0)
 		if o.later {
-			lookups = o.probes.Load() - 1
+			lookups = o.probes.Load()
 		}
 		o.err = o.fill(r, src)
 		r.env.measure.whole(r.block, slices.Index(r.sources, src), o.read.Load(), o.kept.Load(), lookups, nanos()-begin, o.took)
@@ -672,11 +672,23 @@ func (o *onceRows) load(r *running, src *source) error {
 	return o.err
 }
 
-// pays reports whether so many rows have been looked up that reading the whole
-// source would have cost no more, which the planner did not expect. From then on
-// that is what happens, so a wrong estimate costs at most twice the time.
-func (o *onceRows) pays(src *source) bool {
-	return float64(o.probes.Add(1))*src.each > src.setup
+// expect tells that n rows are about to be looked up, all at the same time. If reading the whole
+// source costs no more than that and what was spent before, this is what happens from then on. The
+// planner did not expect so many rows, or the statement may end early. So a wrong estimate costs at
+// most twice the time.
+func (o *onceRows) expect(src *source, n int) {
+	if o.whole.Load() {
+		return
+	}
+	cost := float64(n) * src.each
+	if n < inFlight { // otherwise the next ones are on their way before these have arrived
+		cost += costTrip
+	}
+	if src.lookup != nil && n == joinBatch || float64(o.spent.Add(int64(cost))) > src.setup {
+		o.whole.Store(true)
+	} else {
+		o.probes.Add(int64(n))
+	}
 }
 
 type hashedRow struct {

@@ -919,7 +919,7 @@ func (s *Session) execution(tx *store.Txn, args []store.Value) *execution {
 	if tx != nil {
 		tx.Now = store.DatetimeValue(now.UTC(), 6)
 	}
-	return &execution{session: s, tx: tx, args: args, now: now, locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
+	return &execution{id: executions.Add(1), session: s, tx: tx, args: args, now: now, locking: s.txn != nil && s.level == "SERIALIZABLE", frame: s.frame}
 }
 
 // runDML runs a statement in tx. It starts with the catalog of earlier

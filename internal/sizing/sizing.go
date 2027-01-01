@@ -148,9 +148,8 @@ func (p Process) Settings() string {
 		fmt.Fprintf(&b, "class = %s\n", p.Class)
 	}
 	fmt.Fprintf(&b, "memory = %dMiB\n", p.Limit/mb)
-	if hasData(p.Class) {
-		fmt.Fprintf(&b, "cache-memory = %dMiB\n", p.Cache/mb)
-	}
+	// fdbserver does not start with less memory than cache, even if it has nothing to keep there.
+	fmt.Fprintf(&b, "cache-memory = %dMiB\n", max(p.Cache/mb, 16))
 	return b.String()
 }
 
@@ -226,6 +225,9 @@ listen-address = public
 datadir = %s/$ID
 logdir = %s
 `, at.Cluster, filepath.Join(at.Programs, "fdbserver"), address, at.Data, at.Log)
+	// It has a commit that is alone wait half a millisecond for others. Without it one connection made a
+	// third more updates per second, and 16 or 64 of them not less.
+	b.WriteString("# Commit at once if nothing else is going on\nknob_commit_transaction_batch_interval_from_idle = 0\n")
 	if knobs := p.Knobs(); knobs != "" {
 		b.WriteString("# How much of what was written is in memory before it is in the data files\n" + knobs)
 	}

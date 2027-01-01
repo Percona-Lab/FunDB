@@ -98,8 +98,9 @@ func (r RangeResult) GetSliceWithError() ([]KeyValue, error) {
 		} else {
 			out = append(out, i.kvs...)
 		}
-		i.index = len(i.kvs)
-		i.fetch()
+		if i.index = len(i.kvs); !i.asked {
+			i.fetch()
+		}
 	}
 	return out, nil
 }
@@ -114,6 +115,7 @@ type RangeIterator struct {
 	kvs       []KeyValue
 	more      bool
 	index     int
+	asked     bool // for what follows kvs, if anything does
 	done      bool
 	err       error
 }
@@ -138,38 +140,61 @@ func (i *RangeIterator) Advance() bool {
 	if i.old != nil {
 		return i.old.advance()
 	}
+	if i.index < len(i.kvs) || i.err != nil {
+		return true
+	}
 	if i.done {
 		return false
-	}
-	if i.next == nil {
-		return true
 	}
 	p, err := i.next.Get()
 	if i.r.past != nil && (gone(err) || passed(err) && i.r.t.detached()) {
 		i.old = i.r.past.merge(i.r.begin, i.r.end, i.r.options, i.r.how)
 		return i.old.advance()
 	}
-	i.kvs, i.more, i.err, i.index, i.next = p.kvs, p.more, err, 0, nil
+	i.kvs, i.more, i.err, i.index, i.next, i.asked = p.kvs, p.more, err, 0, nil, false
+	if i.ahead() {
+		i.fetch()
+	}
 	return i.err != nil || len(i.kvs) > 0
 }
 
-// fetch asks for more once all of an answer was used.
+// ahead tells whether to ask for more as soon as there is an answer, and not only after it was used:
+// it is all needed anyway, or the caller did not stop after the first answers. Strict reads
+// do not, as they conflict with changes of all they have asked for.
+func (i *RangeIterator) ahead() bool {
+	return i.err == nil && i.more && len(i.kvs) > 0 && i.r.how != strict && (i.r.options.Mode != StreamingModeIterator || i.iteration > 1)
+}
+
+// fetch asks for what follows the last answer.
 func (i *RangeIterator) fetch() {
-	if !i.more || i.index == i.r.options.Limit {
+	n := len(i.kvs)
+	if i.asked = true; !i.more || n == i.r.options.Limit {
 		i.done = true
 		return
 	}
 	if i.r.options.Limit > 0 {
-		i.r.options.Limit -= i.index
+		i.r.options.Limit -= n
 	}
-	if last := i.kvs[i.index-1].Key; i.r.options.Reverse {
+	if last := i.kvs[n-1].Key; i.r.options.Reverse {
 		i.r.end = last
 	} else {
 		i.r.begin = after(last)
 	}
 	i.iteration++
-	i.next = i.r.t.request(i.r.begin, i.r.end, i.r.options, i.r.how, i.iteration)
+	o, iteration := i.r.options, i.iteration
+	if o.Mode == StreamingModeIterator {
+		// The C library would begin with 4 kB and go on with half as much more each time. But a round trip
+		// takes as long as reading 20 to 30 kB, so whoever needs more than the first answer gets
+		// that much, and then as much as others.
+		if iteration = 6; i.iteration > 2 {
+			o.Mode = StreamingModeWantAll
+		}
+	}
+	i.next = i.r.t.request(i.r.begin, i.r.end, o, i.r.how, iteration)
 }
+
+// Requests returns how many requests there were so far.
+func (i *RangeIterator) Requests() int { return i.iteration }
 
 // Get returns the next key and value, after Advance has returned true.
 func (i *RangeIterator) Get() (kv KeyValue, err error) {
@@ -186,7 +211,7 @@ func (i *RangeIterator) Get() (kv KeyValue, err error) {
 		return kv, i.err
 	}
 	kv = i.kvs[i.index]
-	if i.index++; i.index == len(i.kvs) {
+	if i.index++; i.index == len(i.kvs) && !i.asked {
 		i.fetch()
 	}
 	return kv, nil

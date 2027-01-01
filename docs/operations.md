@@ -389,7 +389,8 @@ systemctl restart fundb                   # it takes what FoundationDB leaves
 | Setting | Default | 1 GB | 2 GB | 4 GB, 2 cores | Is |
 |---|---:|---:|---:|---:|---|
 | `memory` | 8 GiB | 540 MiB | 1164 MiB | 2412 MiB | where `fdbserver` ends itself, to be started again by `fdbmonitor`. It should never get there |
-| `cache-memory` | 2 GiB | 67 MiB | 205 MiB | 530 MiB | cache for data that was read |
+| `cache-memory` | 2 GiB | 67 MiB | 205 MiB | 530 MiB | cache for data that was read. Write it for each process, also for one that only has the log: `fdbserver` does not start if `memory` is less than its cache would be |
+| `knob_commit_transaction_batch_interval_from_idle` | 0.5 ms | 0 | 0 | 0 | how long a commit waits for others if nothing else goes on. With 0 one connection made a third more updates per second, and many were not slower, so `fundb-setup` sets it on machines of any size |
 | `knob_target_bytes_per_storage_server` and ten more | 1 GB | 146 MB | 446 MB | default | how much of what was written may be in memory, because it is not in the data files yet. When it gets near that, FoundationDB slows down the writers |
 | FunDB's memory, without an option | 60% of the machine | 300 MB | 650 MB | 1.3 GB | what the others leave, see [Memory](#memory) |
 | processes | | 1 | 1 | 1 | with 4 cores and 4 GB it is one for data and one for the log, which wrote about a third more in our test; with 2 cores that was no gain |

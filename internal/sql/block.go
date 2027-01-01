@@ -189,6 +189,9 @@ type source struct {
 	// row before the source.
 	whole       *path
 	each, setup float64
+	// lookup is the other way if path reads all at once, for when fewer rows come than
+	// expected.
+	lookup      *path
 	expected    float64 // rows after joining the source, for EXPLAIN
 	perLoop     float64 // rows read each time
 	cost, total float64 // of reading the source each time, and of the join up to it
@@ -1055,6 +1058,9 @@ func (b *block) join(conds []*cond, fixed bool) {
 			if src.whole != nil {
 				src.whole.finish(src, i, b.locking)
 			}
+			if src.lookup != nil {
+				src.lookup.finish(src, i, b.locking)
+			}
 		}
 	}
 	if first.table == nil {
@@ -1101,6 +1107,9 @@ func (b *block) follow(e *estimator, p *partial) {
 			if e.spread() && src.setup > ParallelCost {
 				src.each /= lookupSpeedup
 			}
+		}
+		if l := a.lookup; src.once && a.hashed && l != nil && a.setup > worthWaiting && !e.locking {
+			src.lookup, src.each, src.setup = l.path, l.each, a.setup
 		}
 		list := e.conds
 		if src.left {

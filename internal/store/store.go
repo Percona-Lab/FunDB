@@ -110,6 +110,8 @@ type engine struct {
 	levels     sync.Map                // indexID -> *cellLevels, of SPATIAL indexes
 	stop       atomic.Pointer[stopper] // of the background work for vectors, in tests
 
+	versions versions
+
 	autoMu sync.Mutex
 	auto   map[int64]*allocator
 }
@@ -119,12 +121,17 @@ func Open(o Options) (*DB, error) {
 	if err := fdb.APIVersion(APIVersion); err != nil {
 		return nil, err
 	}
+	n := fdb.Options()
+	// The C library holds each request for a read version back for half as long as an answer takes, in
+	// case others follow. See versions for what happens instead.
+	if err := n.SetKnob("grv_batch_timeout", "0"); err != nil {
+		return nil, fmt.Errorf("configure the FoundationDB client: %w", err)
+	}
 	threads := max(o.ClientThreads, 1)
 	if threads > 1 {
 		if o.ClientLibrary == "" {
 			return nil, errors.New("several FoundationDB client threads need the path of libfdb_c")
 		}
-		n := fdb.Options()
 		for _, err := range []error{
 			n.SetExternalClientLibrary(o.ClientLibrary),
 			n.SetClientThreadsPerVersion(int64(threads)),
@@ -405,9 +412,21 @@ func (t *Txn) start() {
 	if t.db.batch {
 		t.tr.SetBatchPriority()
 	}
+	var shared *version
+	if took := t.db.versionTime(); t.db.versions.crowded(took) && !t.db.batch && t.tr.Starts() {
+		if shared = t.db.versions.get(t.handle); shared.err == nil {
+			t.tr.StartAt(shared.at) // before anything is read
+		} else {
+			shared = nil
+		}
+	}
 	t.layers = t.db.layers.Load()
 	t.tr.SetLayers(t.layers)
 	t.extend(t.tr)
+	if shared != nil {
+		t.version = fdb.Known(shared.metadata)
+		return
+	}
 	t.version = t.tr.Snapshot().Get(metadataVersionKey)
 }
 

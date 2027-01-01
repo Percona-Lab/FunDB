@@ -278,7 +278,7 @@ type Table struct {
 	bigPrefix []byte // parts of rows too large for one value
 	autoKey   fdb.Key
 	byName    map[string]int
-	byID      map[int]int
+	byID      places
 	inPK      []bool
 	keyOnly   []bool // stored in the row key alone
 	stored    int    // columns stored in the row value
@@ -344,12 +344,12 @@ func (t *Table) bind(ks keyspace, schema, name string) {
 	t.bigPrefix = ks.big(t.ID)
 	t.autoKey = ks.autoIncrement(t.ID)
 	t.byName = make(map[string]int, len(t.Columns))
-	t.byID = make(map[int]int, len(t.Columns))
+	t.byID = nil
 	t.inPK = make([]bool, len(t.Columns))
 	t.autoCol, t.hidden, t.rowIDs = -1, -1, nil
 	for i, c := range t.Columns {
 		t.byName[strings.ToLower(c.Name)] = i
-		t.byID[c.ID] = i
+		t.byID.put(c.ID, i)
 		if c.AutoInc && c.Hidden {
 			t.hidden = i
 		} else if c.AutoInc {
@@ -528,4 +528,22 @@ func prefixRange(prefix []byte) fdb.KeyRange {
 func appendKey(prefix []byte, suffix ...byte) fdb.Key {
 	k := make([]byte, 0, len(prefix)+len(suffix))
 	return append(append(k, prefix...), suffix...)
+}
+
+// places has the positions of columns by their ids, which are small numbers: one more than the
+// position for those that there are. It is looked at for every value of every row.
+type places []int32
+
+func (p *places) put(id, at int) {
+	for len(*p) <= id {
+		*p = append(*p, 0)
+	}
+	(*p)[id] = int32(at) + 1
+}
+
+func (p places) at(id uint64) (int, bool) {
+	if id >= uint64(len(p)) || p[id] == 0 {
+		return 0, false
+	}
+	return int(p[id]) - 1, true
 }

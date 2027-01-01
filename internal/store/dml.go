@@ -162,14 +162,16 @@ type Rows struct {
 	pending []pendingRow
 	drained bool
 
-	tx    *Txn
-	err   error
-	r     fdb.KeyRange
-	span  *span // the part of r consumed so far, for locking reads
-	seen  int
-	whole *Table // if a scan can go over several parts
-	last  fdb.Key
-	row   fdb.Key // see Key
+	tx   *Txn
+	err  error
+	r    fdb.KeyRange
+	span *span // the part of r consumed so far, for locking reads
+	seen int
+	// ranges is how many requests for the range have been counted.
+	ranges int64
+	whole  *Table // if a scan can go over several parts
+	last   fdb.Key
+	row    fdb.Key // see Key
 
 	space Space[Value] // if all rows are needed
 
@@ -185,6 +187,12 @@ func (r *Rows) count(size int) {
 }
 
 func (r *Rows) settle() {
+	if it, ok := r.it.(interface{ Requests() int }); ok {
+		if n := int64(it.Requests()); n > r.ranges {
+			r.asked(n - max(r.ranges, 1)) // the first one is counted already
+			r.ranges = n
+		}
+	}
 	if r.rows > 0 {
 		r.tx.countRows(r.rows, r.size)
 		if t := r.opts.Tally; t != nil {
@@ -410,7 +418,48 @@ func (r *Rows) askLocks() {
 	}
 }
 
+// looksUp tells whether an index leads to the rows, and nobody has to know which ones
+// the caller has seen.
+func (r *Rows) looksUp() bool {
+	return r.index != nil && r.it != nil && !r.opts.KeysOnly && !r.opts.Locking
+}
+
+// Prefetch asks for the rows of the next entries of an index, so that several scans can wait for
+// theirs at the same time. It returns how many are on their way. Once half of them have been used it
+// asks for more, which then arrive while the caller works on the others.
+func (r *Rows) Prefetch() int {
+	ahead, before := readAhead, len(r.pending)
+	if r.opts.Partial {
+		ahead = 8
+	}
+	if !r.looksUp() || r.err != nil || r.drained || before > ahead/2 {
+		return before
+	}
+	for len(r.pending) < ahead {
+		if r.drained = !r.it.Advance(); r.drained {
+			break
+		}
+		kv, err := r.it.Get()
+		if r.err = err; err != nil {
+			break
+		}
+		if !r.isNear(kv) {
+			continue
+		}
+		var key fdb.Key
+		if key, _, r.err = r.table.decodeIndexEntry(r.index, kv, false); r.err != nil {
+			break
+		}
+		r.pending = append(r.pending, pendingRow{entry: kv.Key, key: key, val: r.view.Get(key)})
+	}
+	r.asked(int64(len(r.pending) - before))
+	return len(r.pending)
+}
+
 func (r *Rows) next() (Row, error) {
+	if r.looksUp() {
+		r.Prefetch()
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
