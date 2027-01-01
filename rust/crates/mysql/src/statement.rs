@@ -4,6 +4,7 @@
 //! (`Shape`), and the tree along with the types of the parameters and the settings that matter
 //! finds the plan (`Planned`).
 
+use crate::accounts;
 use crate::ddl::rewrite::rewritten;
 use crate::error::{error, unsupported};
 use crate::estimate::{Known, Test};
@@ -25,6 +26,7 @@ use fundb_parser::{
     self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
     ShowStmt, ShowStmtType, Stmt, TableOptimizerHint, deep,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
@@ -366,6 +368,15 @@ fn known_statement(sql: &[u8]) -> Option<String> {
     Some(format!("{first} {object}"))
 }
 
+/// Why a text cannot be run.
+pub fn unread(sql: &[u8], e: &parser::Error, vars: &Vars) -> fundb_engine::Error {
+    let own = OWN.contains(&(e.code() as u32));
+    match known_statement(sql).filter(|_| !own) {
+        Some(what) => unsupported(what),
+        None => syntax(e, vars.modes.is_maria()),
+    }
+}
+
 impl Statements {
     /// With limits in bytes for all trees and for all plans.
     pub fn new(trees: usize, plans: usize) -> Statements {
@@ -397,14 +408,10 @@ impl Statements {
         {
             tree = p.parse(other.as_bytes());
         }
-        let tree = tree.map_err(|e| {
-            let own = OWN.contains(&(e.code() as u32));
-            match known_statement(sql).filter(|_| !own) {
-                Some(what) => unsupported(what),
-                None => syntax(&e, vars.modes.is_maria()),
-            }
-        });
-        let mut tree = tree?;
+        let mut tree = match tree {
+            Ok(t) => t,
+            Err(e) => accounts::parsed(sql, vars, &mut p)?.ok_or_else(|| unread(sql, &e, vars))?,
+        };
         for s in &mut tree {
             // DESCRIBE of a table is another name of SHOW COLUMNS.
             if let Stmt::Explain(x) = s
@@ -472,11 +479,7 @@ impl Statements {
         }
         let shape = self.shape(sql, vars, s)?;
         if !shape.markers.is_empty() {
-            return Err(error(
-                1064,
-                "You have an error in your SQL syntax; check the manual that corresponds to your \
-                 MySQL server version for the right syntax to use near '?' at line 1",
-            ));
+            return Err(crate::error::syntax(vars.modes.compat, Some(("?", 1))));
         }
         Ok((shape, vec![]))
     }
@@ -552,6 +555,7 @@ impl Statements {
         key.clear();
         key.extend_from_slice(&shape.id.to_le_bytes());
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
+        key.extend_from_slice(&vars.access.rights().id.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);
         let zoned = vars.zone != TimeZone::UTC;
         key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
@@ -612,6 +616,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         catalog: catalog.clone(),
         schema: schema.cloned(),
         variables: vars,
+        need: privilege::SELECT,
         user_types,
         limits: vec![],
         params: vec![],

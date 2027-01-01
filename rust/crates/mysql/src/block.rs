@@ -14,6 +14,7 @@ use fundb_parser::{
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
     deep,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::{Arena, Kind, RowLock, Value};
 use std::sync::Arc;
 
@@ -152,7 +153,7 @@ impl Binder<'_> {
                 && !s.is_in_braces
                 && (s.order_by.is_some() || s.limit.is_some())
             {
-                return Err(wrong_order());
+                return Err(wrong_order(&self.build));
             }
             let p = self.union_part(s, parts.first())?;
             parts.push(p);
@@ -278,11 +279,13 @@ impl Binder<'_> {
             ..Scope::default()
         };
         self.scopes.push(inner);
+        let need = std::mem::replace(&mut self.need, privilege::SELECT);
         let done = if x.kind == SelectStmtKind::Values {
             self.values(x)
         } else {
             self.select_parts(x, may_count)
         };
+        self.need = need;
         let s = self.scopes.pop().unwrap_or_default();
         self.with.truncate(before);
         done?;
@@ -508,6 +511,9 @@ impl Binder<'_> {
             };
             for (s, c) in self.star(w)? {
                 let scope = self.scope();
+                if let Some(g) = &scope.block.sources[s as usize].columns[c as usize].secret {
+                    return Err(g.denied(privilege::SELECT));
+                }
                 let e = scope.take(s, c);
                 let source = &scope.block.sources[s as usize];
                 let column = &source.columns[c as usize];
@@ -699,12 +705,8 @@ fn double_text<'a>(
 }
 
 /// The error for ORDER BY or LIMIT before the next query of a UNION.
-fn wrong_order() -> fundb_engine::Error {
-    error(
-        1064,
-        "You have an error in your SQL syntax; check the manual that corresponds to your \
-         MySQL server version for the right syntax to use near 'union' at line 1",
-    )
+fn wrong_order(b: &crate::expr::Build) -> fundb_engine::Error {
+    crate::error::syntax(b.modes.compat, Some(("union", 1)))
 }
 
 fn one(block: Block) -> Vec<Part> {

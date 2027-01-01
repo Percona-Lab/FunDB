@@ -525,7 +525,10 @@ impl<'n> Printer<'n> {
                 op => self.pair(&x.l, sign(op), &x.r)?,
             },
             Ast::UnaryOperation(x) => match x.op {
-                Op::Not | Op::Not2 => self.not(&x.v)?,
+                Op::Not | Op::Not2 => {
+                    self.wanted = wanted;
+                    self.not(&x.v)?;
+                }
                 Op::Plus => self.expr(&x.v)?,
                 op => {
                     self.put(if op == Op::BitNeg { "~" } else { "-" });

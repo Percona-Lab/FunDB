@@ -4,4 +4,5 @@
 pub mod cluster;
 pub mod handler;
 pub mod http;
+pub mod login;
 pub mod metrics;

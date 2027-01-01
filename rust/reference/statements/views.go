@@ -56,6 +56,7 @@ func (s server) runView(q string) answer {
 	var name, text, charset, collation string
 	check(s.c.QueryRowContext(context.Background(), "SHOW CREATE VIEW made").Scan(&name, &text, &charset, &collation))
 	a = s.run("SELECT * FROM made")
+	a.warnings = nil // MySQL forgets most of those of a view
 	a.done = "\n" + definer.ReplaceAllString(text, "")
 	return a
 }

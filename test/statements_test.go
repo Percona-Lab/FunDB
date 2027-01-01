@@ -149,7 +149,7 @@ func TestStatements(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
-	told := metrics(t)
+	told := page(t, server.metrics+"/metrics")
 	waited := `fundb_lock_wait_seconds_total{tenant="",kind="update"} `
 	if external != "" {
 		waited = `fundb_statement_time_seconds_total{tenant="",kind="update",part="lock"} 0.0`

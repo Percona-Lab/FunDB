@@ -135,7 +135,7 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random wordpress"; then
     SEED=${SEED:-$RANDOM}
     say "random statements, SEED=$SEED"
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
-    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
+    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change,views,views change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
     printf 'random\tsame as MySQL\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/random.log")" >> "$RESULTS"
   fi
   # ch uses the tables of gotpcc

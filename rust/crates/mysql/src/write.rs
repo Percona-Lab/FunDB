@@ -22,9 +22,10 @@ use crate::value::{number_in, truth};
 use fundb_engine::steps::{self, Clash, Counts, OnDuplicate, Target};
 use fundb_engine::{Error, Node as Plan, Op, Operand, Program, Raised, Reg, Result, Work};
 use fundb_parser::{
-    Assignment, ByItem, ColumnName, DefaultExpr, DeleteStmt, Expr as Ast, InsertStmt, Limit,
+    Assignment, ByItem, ColumnName, DefaultExpr, DeleteStmt, Expr as Ast, InsertStmt, Join, Limit,
     ResultSet, SelectStmtKind, TableRefsClause, UpdateStmt,
 };
+use fundb_store::accounts::privilege as p;
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::table::Table;
 use fundb_store::{Access, Arena, Failure, Kind, RowLock, Value};
@@ -368,14 +369,35 @@ impl Binder<'_> {
     }
 
     /// Adds the tables that a statement changes or reads to a new query.
-    fn target(&mut self, refs: &TableRefsClause) -> Result<()> {
+    /// Each of these needs one of the privileges `need`.
+    fn target(&mut self, refs: &TableRefsClause, need: u64) -> Result<()> {
         let mut s = Scope::default();
         (s.block.locking, s.block.lock, s.block.guard) = (true, RowLock::Wait, false);
         self.scopes.push(s);
-        if let Some(j) = &refs.table_refs {
-            self.from(j)?;
-        }
+        self.need = need;
+        let done = match &refs.table_refs {
+            Some(j) => self.from(j),
+            None => Ok(()),
+        };
+        self.need = p::SELECT;
         self.clause(FIELDS);
+        done
+    }
+
+    /// Checks the tables that a statement only reads, which those are not that `is` has.
+    fn only_read(&self, is: impl Fn(usize) -> bool) -> Result<()> {
+        let all = self
+            .scopes
+            .last()
+            .into_iter()
+            .flat_map(|s| &s.block.sources);
+        for (i, s) in all.enumerate() {
+            if !is(i)
+                && let Some(g) = self.guard_of(s)
+            {
+                g.need(p::SELECT)?;
+            }
+        }
         Ok(())
     }
 
@@ -403,6 +425,14 @@ impl Binder<'_> {
         self.limits(limit)
     }
 
+    /// The error for a table of `information_schema` if the account may not see all.
+    fn is_stored(&self, s: &Source) -> Result<()> {
+        match self.variables.rights() {
+            Some(r) if *s.schema == *crate::listing::SCHEMA => Err(r.denied_schema(&s.schema)),
+            _ => Ok(()),
+        }
+    }
+
     /// The source and the column that a name in SET is for, and what that is of a table.
     fn assigned(
         &mut self,
@@ -413,10 +443,14 @@ impl Binder<'_> {
             self.column(&a.column)?; // for the error
             return Err(unknown_column(&written(&a.column), FIELDS));
         };
-        let source = &self.scope().block.sources[s as usize];
+        let source = &self.scopes[self.scopes.len() - 1].block.sources[s as usize];
+        self.is_stored(source)?;
         let same = before.iter().filter(|b| b.0 == s as usize).map(|b| &b.2);
         let name = a.column.name.o().as_str();
         let base = Base::changed(source, (&name, c), same)?;
+        if let Some(g) = self.guard_of(source) {
+            g.need_column(p::UPDATE, &source.columns[c as usize].name)?;
+        }
         Ok((s as usize, c, base))
     }
 
@@ -455,10 +489,14 @@ impl Binder<'_> {
             None => self.with.len(),
         };
         let (mut places, mut values, mut rules) = (vec![], vec![], BTreeMap::new());
-        let done = self.target(&x.table_refs).and_then(|()| {
-            if let [s] = &self.scope().block.sources[..]
+        let several = |j: &Join| j.right.is_some();
+        let several = x.table_refs.table_refs.as_deref().is_some_and(several);
+        let need = p::UPDATE | if several { p::SELECT } else { 0 };
+        let done = self.target(&x.table_refs, need).and_then(|()| {
+            if let [s] = &self.scopes[self.scopes.len() - 1].block.sources[..]
                 && !is_open(s)
             {
+                self.is_stored(s)?;
                 return Err(not_updatable(&s.alias, "UPDATE"));
             }
             for a in &x.list {
@@ -472,6 +510,7 @@ impl Binder<'_> {
                 }
                 places.push(place);
             }
+            self.only_read(|s| rules.contains_key(&s))?;
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
@@ -520,7 +559,8 @@ impl Binder<'_> {
             None => self.with.len(),
         };
         let mut from = vec![0];
-        let done = self.target(&x.table_refs).and_then(|()| {
+        let need = p::DELETE | if x.is_multi_table { p::SELECT } else { 0 };
+        let done = self.target(&x.table_refs, need).and_then(|()| {
             if let (true, Some(list)) = (x.is_multi_table, &x.tables) {
                 from.clear();
                 for n in &list.tables {
@@ -536,9 +576,15 @@ impl Binder<'_> {
                 }
             }
             for &i in &from {
-                let s = &self.scope().block.sources[i];
-                check_table(deleted(s)?, &s.alias, "DELETE")?;
+                let s = &self.scopes[self.scopes.len() - 1].block.sources[i];
+                self.is_stored(s)?;
+                let t = deleted(s)?;
+                if let Some(g) = self.guard_of(s) {
+                    g.need(p::DELETE)?;
+                }
+                check_table(t, &s.alias, "DELETE")?;
             }
+            self.only_read(|s| from.contains(&s))?;
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
@@ -564,8 +610,9 @@ impl Binder<'_> {
             return Err(unsupported("this form of INSERT"));
         };
         let mut made = None;
+        let need = p::INSERT | if x.is_replace { p::DELETE } else { 0 };
         let done = self
-            .target(refs)
+            .target(refs, need)
             .and_then(|()| self.insert_into(x).map(|i| made = Some(i)));
         let block = self.popped(done)?;
         let mut made = made.ok_or(Error::Plan("no INSERT"))?;
@@ -576,8 +623,10 @@ impl Binder<'_> {
     }
 
     fn insert_into(&mut self, x: &InsertStmt) -> Result<Insert> {
+        let source = &self.scopes[self.scopes.len() - 1].block.sources[0];
+        self.is_stored(source)?;
         let mut view = None;
-        if self.scope().block.sources.iter().any(|s| s.view.is_some()) {
+        if source.view.is_some() {
             let mut given = vec![];
             for n in &x.columns {
                 let place = self.place_of(n);
@@ -591,9 +640,9 @@ impl Binder<'_> {
             self.scope().visible = None;
             view = Some(made);
         }
-        let source = self.scope().block.sources.first();
-        let Some(table) = source.and_then(|s| s.table()).cloned() else {
-            return Err(Error::Plan("an INSERT without a table"));
+        let source = self.scope().block.sources[0].clone();
+        let Some(table) = source.table().cloned() else {
+            return Err(not_updatable(&source.alias, "INSERT"));
         };
         check_table(&table, &table.name, "INSERT")?;
         if *x.row_alias.o().as_str() == *table.name {
@@ -619,6 +668,22 @@ impl Binder<'_> {
                 all.filter(|(_, c)| !c.hidden && !c.invisible)
                     .map(|(i, _)| i),
             );
+        }
+        if let Some(g) = self.guard_of(&source) {
+            for &c in &columns {
+                let done = g.need_column(p::INSERT, &source.columns[c].name);
+                done.map_err(|e| match x.columns.is_empty() {
+                    true => g.denied(p::INSERT),
+                    false => e,
+                })?;
+            }
+            let more = [
+                (x.is_replace, p::DELETE),
+                (!x.on_duplicate.is_empty(), p::UPDATE),
+            ];
+            for (_, set) in more.iter().filter(|m| m.0) {
+                g.need(*set)?;
+            }
         }
         let names = &x.column_aliases;
         if !names.is_empty() && names.len() != columns.len() {
@@ -772,8 +837,12 @@ impl Binder<'_> {
         s.visible = Some(visible);
         self.new_row = Some(1);
         let mut set = vec![];
+        let source = self.scope().block.sources[0].clone();
         for a in &x.on_duplicate {
             let c = self.target_column(&a.column)?;
+            if let Some(g) = self.guard_of(&source) {
+                g.need_column(p::UPDATE, &source.columns[c].name)?;
+            }
             allow_generated(table, c, is_default(&a.expr))?;
             set.push((c, self.value_for(&table.def.columns[c], &a.expr)?));
         }
