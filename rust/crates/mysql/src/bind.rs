@@ -597,20 +597,16 @@ impl Binder<'_> {
 
     /// Whether the server that the session behaves like does not have a function.
     fn is_gone(&self, name: &str) -> bool {
-        let names: &[&str] = match self.build.modes.compat {
-            Compat::MySql97 => &["md5", "sha", "sha1"],
-            Compat::MySql80 => &[],
-            Compat::MariaDb => &[
-                "bin_to_uuid",
-                "icu_version",
-                "is_uuid",
-                "regexp_like",
-                "statement_digest",
-                "statement_digest_text",
-                "uuid_to_bin",
-            ],
-        };
-        names.contains(&name)
+        const NOT_IN_MARIADB: [&str; 7] = [
+            "bin_to_uuid",
+            "icu_version",
+            "is_uuid",
+            "regexp_like",
+            "statement_digest",
+            "statement_digest_text",
+            "uuid_to_bin",
+        ];
+        self.build.modes.compat == Compat::MariaDb && NOT_IN_MARIADB.contains(&name)
     }
 
     /// The error for a function that is not in the tables.
