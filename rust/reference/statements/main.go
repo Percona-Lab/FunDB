@@ -250,7 +250,7 @@ func (s server) run(q string) (a answer) {
 				ptrs[i] = &values[i]
 			}
 			if err := r.Scan(ptrs...); err != nil { // the value is none of the column's type
-				return answer{code: -1, text: err.Error()}
+				return answer{code: math.MaxUint16, text: err.Error()}
 			}
 			row := make([]string, len(of))
 			for i, v := range values {
