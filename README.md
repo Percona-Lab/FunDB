@@ -22,7 +22,7 @@ mysql -h127.0.0.1 -uroot -p --get-server-public-key      # the password is in /e
 ```
 
 A server with 1 GB of memory is enough to start. There is also a container image. [Installing](docs/operations.md#installing) has the details, and how to set up a cluster.
-If the [releases](https://github.com/Percona-Lab/FunDB/releases) have no packages yet, `packaging/build.sh` makes them after `make fdb`.
+The packages are with the [releases](https://github.com/Percona-Lab/FunDB/releases).
 
 ### From source
 

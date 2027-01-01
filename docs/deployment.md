@@ -19,6 +19,8 @@ What runs where, from one machine for a test to separate machines for SQL and da
 <figcaption>Packages and one command set this up. There is one copy of the data, so a broken disk means a restore.</figcaption>
 </figure>
 
+Download the [packages](https://github.com/Percona-Lab/FunDB/releases), then:
+
 ```bash
 apt install ./fundb_*_amd64.deb ./fundb-foundationdb_*_amd64.deb
 fundb-setup single

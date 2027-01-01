@@ -15,6 +15,18 @@ over machines, kept in several copies, and survives the loss of a machine.
 | move an application | [Compatibility](compatibility.md), [replication](replication.md) |
 | run it | [Operations guide](operations.md) |
 
+## Try it
+
+With a container, for Linux x86-64:
+
+```bash
+docker run -d --name fundb -e FUNDB_PASSWORD=secret -p 127.0.0.1:3306:3306 \
+  -v fundb-data:/var/lib/foundationdb --memory 2g ghcr.io/percona-lab/fundb:27.1.1
+mysql -h127.0.0.1 -uroot -p --get-server-public-key
+```
+
+There are [packages](https://github.com/Percona-Lab/FunDB/releases/tag/v27.1.1) for Debian, Ubuntu and RHEL-like systems, too. [All ways to install](operations.md#installing)
+
 ## What you get
 
 * **No shards to define.** FoundationDB divides the data and moves it when machines come or go.
