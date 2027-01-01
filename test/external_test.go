@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	osexec "os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -19,6 +22,29 @@ import (
 // any language. Without it, the servers run in the process of the tests, and more
 // tests can run, those that look inside.
 var external = os.Getenv("FUNDB_SERVER")
+
+// metricsAddr is where the program at addr tells its metrics.
+var metricsAddr string
+
+// metrics returns those of the server at addr.
+func metrics(t *testing.T) string {
+	t.Helper()
+	if external == "" {
+		w := httptest.NewRecorder()
+		(&server.Metrics{Server: servers[0]}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		return w.Body.String()
+	}
+	r, err := http.Get("http://" + metricsAddr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
 
 // inside skips a test that needs to look inside the server.
 func inside(t *testing.T) {

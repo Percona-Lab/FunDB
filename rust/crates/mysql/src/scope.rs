@@ -77,7 +77,6 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
-    pub old_values: u32,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
 }
@@ -327,6 +326,15 @@ impl Binder<'_> {
             {
                 return Ok(e);
             }
+            if let Found::Column(src, c) = found
+                && bare
+                && at == top
+                && s.clause == GROUP
+                && let Ok(Some(e)) = s.alias(&name)
+                && e.column().map(|x| (x.source, x.column)) != Some((src, c))
+            {
+                self.warn(1052, format!("Column '{name}' in {GROUP} is ambiguous"));
+            }
             let Found::Column(src, c) = found else {
                 if at < top
                     && let Some(e) = self.outer_alias(at, n)?
@@ -346,11 +354,7 @@ impl Binder<'_> {
                     item: None,
                 });
             }
-            return Ok(if at < top {
-                self.from_outside(at, e)
-            } else {
-                e
-            });
+            return Ok(if at < top { self.brought_in(at, e) } else { e });
         }
         let here = &self.scopes[top];
         if bare
@@ -417,11 +421,11 @@ impl Binder<'_> {
             ));
         }
         let e = o.e.clone();
-        Ok(Some(self.from_outside(at, e)))
+        Ok(Some(self.brought_in(at, e)))
     }
 
     /// Makes a value of the query number `at` available in the innermost one.
-    pub fn from_outside(&mut self, at: usize, e: Expr) -> Expr {
+    pub fn brought_in(&mut self, at: usize, e: Expr) -> Expr {
         for s in &mut self.scopes[at + 2..] {
             s.block.deep = true;
         }
@@ -743,10 +747,7 @@ impl Binder<'_> {
                 });
             }
         }
-        let part = crate::query::Part {
-            block: s.block,
-            distinct: false,
-        };
+        let part = crate::query::Part::from(s.block);
         let mut source = Source::new("", "", What::Derived(vec![part]), columns);
         source.joined = true;
         let mut all = self.add(source)?;
@@ -894,10 +895,7 @@ pub fn derived(
 ) -> Result<Source> {
     let first = &parts[0].block.out;
     if !names.is_empty() && names.len() != first.len() {
-        return Err(error(
-            1353,
-            "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
-        ));
+        return Err(other_names());
     }
     let mut columns: Vec<SourceColumn> = vec![];
     for (i, o) in first.iter().enumerate() {
@@ -909,12 +907,21 @@ pub fn derived(
         if t.is_null() {
             t.kind = fundb_store::Kind::Bytes;
         }
+        t.varying |= o.e.column().is_none();
         if t.compares_as_text() {
             t.firm = crate::types::Firm::Implicit;
         }
         columns.push(SourceColumn::new(name, t));
     }
     Ok(Source::new(alias, "", What::Derived(parts), columns))
+}
+
+/// The error for a list of names that does not have one for each column.
+pub fn other_names() -> fundb_engine::Error {
+    error(
+        1353,
+        "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
+    )
 }
 
 fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {

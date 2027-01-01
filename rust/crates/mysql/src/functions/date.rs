@@ -118,7 +118,10 @@ pub const TABLE: &[Entry] = &[
         Ok(b.call(t, |cx, arena, a| week_or_year(cx, arena, a, true), args))
     }),
     entry("date", 1, 1, DATE, |cx, _, a| {
-        Ok(dated(cx, &a[0], true)?.map_or(Value::NULL, |v| datetime::to_date(&v)))
+        let d = dated(cx, &a[0], true)?;
+        let m = &cx.front::<Front>()?.modes;
+        let d = d.filter(|d| !(a[0].is_time() && m.refuse(d)));
+        Ok(d.map_or(Value::NULL, |v| datetime::to_date(&v)))
     }),
     entry("last_day", 1, 1, DATE, |cx, _, a| {
         let Some(v) = as_time(cx, &a[0], Called::Date)? else {
@@ -246,12 +249,12 @@ pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static
     Ok(Some(t))
 }
 
+/// The year, month or day. The numbers up to 31 are days without a month of the year 2000.
 fn field<'a>(cx: &mut Cx, a: &[Value<'a>], i: usize) -> Result<Value<'a>> {
-    let v = dated(cx, &a[0], false)?;
-    if i == 0 && v.is_some_and(|v| datetime::is_zero_date(&v)) && !a[0].is_text() && !a[0].is_time()
-    {
-        return Ok(Value::int(2000)); // YEAR(0)
+    if a[0].is_integer() && a[0].n <= 31 {
+        return Ok(Value::int([2000, 0, a[0].as_int()][i]));
     }
+    let v = dated(cx, &a[0], false)?;
     Ok(v.map_or(Value::NULL, |v| Value::int(datetime::fields(&v)[i])))
 }
 
@@ -278,11 +281,12 @@ fn week_or_year<'a>(
     }
     let mode = match a.get(1) {
         Some(m) if m.is_null() => return Ok(Value::int(0)),
-        Some(m) => integer(cx, m, arena)? as i64,
+        Some(m) => integer(cx, m, arena)? as i32 as i64,
         _ => 0,
     };
+    // A negative one counts as 0, also for YEARWEEK.
     let mode = match mode {
-        ..0 => 4,
+        ..0 => 0,
         m => m & 7 | (year as i64) << 1,
     };
     calendar(cx, a, |d| {
@@ -367,11 +371,17 @@ pub fn first_day(year: i64) -> i64 {
 /// Monday, bit 1 counts the days before week 1 to the previous year, and bit 2 selects how week 1
 /// is found, see WEEK() in the MySQL manual.
 pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
+    week_in(year_of(days), days, mode)
+}
+
+/// The same for a day whose year is known. One without a month is before its year, where MySQL
+/// has numbers that are too large.
+fn week_in(year: i64, days: i64, mode: i64) -> (i64, i64) {
     let (monday, mut week_year, mut full) = (mode & 1 != 0, mode & 2 != 0, mode & 4 != 0);
     if !monday {
         full = !full;
     }
-    let mut year = year_of(days);
+    let mut year = year;
     let start_of_year = first_day(year);
     let mut first = (start_of_year + 4).rem_euclid(7); // the day of the week, from Sunday
     if monday {
@@ -380,7 +390,7 @@ pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
     let day = days - start_of_year;
     let mut start = 0;
     let short = |weekday: i64| full && weekday != 0 || !full && weekday >= 4;
-    if day < 7 - first {
+    if (0..7 - first).contains(&day) {
         if !week_year && short(first) {
             return (year, 0);
         }
@@ -395,6 +405,7 @@ pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
     } else {
         day - (start - first)
     };
+    let passed = passed as u32 as i64; // negative ones are large in MySQL
     if week_year && passed >= 52 * 7 {
         let length = first_day(year + 1) - first_day(year);
         if !short((first + length) % 7) {
@@ -428,16 +439,28 @@ pub const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
-/// DATE_FORMAT
-pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
-    format_parts(datetime::fields(v), false, format, arena)
+/// What MySQL writes for the date 0000-00-00: the week before the first one has the largest number.
+fn of_no_date(c: u8) -> Option<&'static [u8]> {
+    match c {
+        b'j' => Some(b"000"),
+        b'U' | b'u' | b'V' => Some(b"613566757"),
+        b'v' => Some(b"01"),
+        b'X' => Some(b"0000"),
+        b'x' => Some(b"0001"),
+        _ => None,
+    }
 }
 
-/// Writes the parts from the year to the microseconds. A time has no date, but it may be
-/// negative.
+/// DATE_FORMAT
+pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
+    format_parts(datetime::fields(v), None, format, arena)
+}
+
+/// Writes the parts from the year to the microseconds. A time has no date, but `negative` if it
+/// is so.
 pub fn format_parts<'a>(
     f: [i64; 7],
-    negative: bool,
+    negative: Option<bool>,
     format: &[u8],
     arena: &'a Arena,
 ) -> Result<Value<'a>> {
@@ -445,11 +468,12 @@ pub fn format_parts<'a>(
         return Ok(Value::NULL);
     }
     let days = day_of(f[0], f[1], f[2]);
+    let week_of = |days, mode| week_in(f[0], days, mode);
     let weekday = weekday_of(days) as usize;
     let hour = (f[3] + 11) % 12 + 1;
     let half = if f[3] % 24 >= 12 { "PM" } else { "AM" };
     let mut b = Vec::with_capacity(format.len() * 2);
-    if negative {
+    if negative == Some(true) {
         b.push(b'-');
     }
     let mut at = format.iter();
@@ -459,10 +483,14 @@ pub fn format_parts<'a>(
             continue;
         };
         at.next();
-        let no_day =
-            f[1] == 0 && b"bM".contains(&c) || f[..3] == [0; 3] && b"aDWjUuVvXxw".contains(&c);
-        if no_day {
+        let no_date = f[..3] == [0; 3];
+        let only_dates = negative.is_some() && b"aDWjUuVvXxw".contains(&c);
+        if only_dates || f[1] == 0 && b"bM".contains(&c) || no_date && b"aWw".contains(&c) {
             return Ok(Value::NULL); // there is no such day
+        }
+        if no_date && let Some(text) = of_no_date(c) {
+            b.extend(text);
+            continue;
         }
         let month = MONTHS[(f[1] - 1).max(0) as usize % 12];
         // Writing to a vector does not fail.

@@ -352,3 +352,12 @@ pub(crate) fn select_field(p: &mut Run<'_>, i: usize) -> Result<SelectField, Mis
     }
     Ok(f)
 }
+
+/// LIKE ... ESCAPE with a number in hexadecimal or binary digits.
+pub(crate) fn escape_of<'a>(p: &mut Run<'a>, at: usize) -> Action<'a> {
+    let escape = Str::from(p.get::<Value>(at)?.to_bytes());
+    Ok(Val::LikeEscapeSpec(P::new(LikeEscapeSpec {
+        escape,
+        explicit: true,
+    })))
+}

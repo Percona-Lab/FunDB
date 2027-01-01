@@ -36,6 +36,8 @@ pub struct Type {
     pub firm: Firm,
     /// Zeros are shown up to this width.
     pub fill: u8,
+    /// The values are those of a VARCHAR or VARBINARY column.
+    pub varying: bool,
 }
 
 /// The longest text that a server sends.
@@ -63,6 +65,7 @@ impl Type {
             collation: Collation::IgnoreCase,
             firm: Firm::Pliable,
             fill: 0,
+            varying: false,
         }
     }
 
@@ -107,6 +110,7 @@ impl Type {
             length: c.length,
             scale: c.scale,
             not_null: c.not_null,
+            varying: c.kind == ColumnType::Varchar,
             ..Type::of(Kind::Int)
         };
         match c.kind {

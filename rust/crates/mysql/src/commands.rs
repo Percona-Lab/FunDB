@@ -467,7 +467,7 @@ impl Session {
         };
         let name = x.name.as_str().to_lowercase();
         self.named.remove(&name);
-        let p = Box::pin(self.prepare(&text)).await?;
+        let p = Box::pin(self.prepare_now(&text)).await?;
         let first = p.shape.statements.first();
         if matches!(
             first,

@@ -382,7 +382,8 @@ impl Totals for JoinedTotals {
         } else {
             let most = Self::most(cx)?;
             let of = |from: u32, to: u32| &list.bytes[from as usize..to as usize];
-            let mut rows = list.rows.clone();
+            // Of rows with the same keys the last one comes first, as in MySQL.
+            let mut rows: Vec<_> = list.rows.iter().rev().copied().collect();
             rows.sort_by(|a, b| of(a.0, a.1).cmp(of(b.0, b.1)));
             for (i, r) in rows.iter().enumerate() {
                 let how = &self.how;
