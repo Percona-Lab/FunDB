@@ -7,7 +7,7 @@
 //! different values there are.
 
 use crate::access::{Access, RowBatch, Rows};
-use crate::catalog::{self, ColumnType, Counting};
+use crate::catalog::{self, Counting};
 use crate::compress::Dictionaries;
 use crate::database::{Database, Engine};
 use crate::failure::Result;
@@ -761,14 +761,7 @@ fn unknown(c: &catalog::Column) -> Value<'static> {
     let (kind, scale) = c.text_kind();
     Value {
         scale,
-        ..Value::text_of(
-            if c.kind == ColumnType::Json {
-                Kind::Null
-            } else {
-                kind
-            },
-            &[],
-        )
+        ..Value::text_of(kind, &[])
     }
 }
 

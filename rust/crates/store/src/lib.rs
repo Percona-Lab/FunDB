@@ -70,6 +70,7 @@ pub mod failure;
 pub mod ids;
 pub mod index;
 mod isolation;
+pub mod json;
 pub mod keys;
 pub mod locks;
 mod log;

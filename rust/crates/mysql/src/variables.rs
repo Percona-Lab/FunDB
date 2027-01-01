@@ -449,30 +449,9 @@ impl Vars {
         self.number(name) != 0
     }
 
-    /// The collation that a statement means for what it stores. What latin1 and ascii have fits
-    /// into utf8mb4, which stands in for them.
+    /// See `charset::stored_as`.
     pub fn stored_as(&mut self, name: &str) -> Result<Collation> {
-        let maria = self.modes.is_maria();
-        let found = match name.contains('_') {
-            true => charset::collation(name, maria).ok_or_else(|| charset::unknown_collation(name)),
-            false => charset::charset(name, maria).ok_or_else(|| charset::unknown_charset(name)),
-        }?;
-        let (c, instead) = match found.name {
-            "latin1_swedish_ci" | "latin1_general_ci" | "ascii_general_ci" => {
-                (Collation::IgnoreCase, DEFAULT_COLLATION)
-            }
-            "latin1_bin" | "ascii_bin" => (Collation::BinaryPad, "utf8mb4_bin"),
-            "binary" => {
-                let what = format!("the character set or collation {name}");
-                return Err(unsupported(what));
-            }
-            _ => return charset::used_for(found),
-        };
-        self.note(
-            crate::error::code::UNKNOWN,
-            format!("FunDB uses {instead} instead of {name}"),
-        );
-        Ok(c)
+        charset::stored_as(name, self.modes.is_maria(), &mut self.notes)
     }
 
     /// SET NAMES, and SET CHARACTER SET if `all` is not set.

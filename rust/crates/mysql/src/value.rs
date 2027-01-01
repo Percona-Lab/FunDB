@@ -4,6 +4,7 @@ use crate::error::{error, out_of_range};
 use crate::front::{self, Cx};
 use crate::types::Type;
 use fundb_engine::Result;
+use fundb_store::json::{self, Doc};
 use fundb_store::value::compare_int;
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
 use num_bigint::{BigInt, Sign};
@@ -159,6 +160,7 @@ pub fn truth(v: &Value) -> bool {
         Kind::Uuid | Kind::Inet6 | Kind::Inet4 => v.s.iter().any(|&b| b != 0),
         Kind::Decimal => v.n != 0 || !v.s.is_empty(),
         Kind::Date | Kind::Datetime => v.n != 0,
+        Kind::Json => !crate::document::is_zero(Doc(v.s)),
         _ => v.as_float() != 0.0,
     }
 }
@@ -255,7 +257,10 @@ pub fn compare<'a>(a: &Value<'a>, b: &Value<'a>, arena: &'a Arena) -> Result<Ord
 /// them.
 fn special<'a>(a: &mut Value<'a>, b: &mut Value<'a>) -> Option<Ordering> {
     if a.is_address() || b.is_address() || a.kind == Kind::Json || b.kind == Kind::Json {
-        return Some(a.s.cmp(b.s));
+        return Some(match (a.kind, b.kind) {
+            (Kind::Json, Kind::Json) => json::compare(Doc(a.s), Doc(b.s)),
+            _ => a.s.cmp(b.s),
+        });
     }
     for i in 0..2 {
         let (v, other) = if i == 0 { (&mut *a, *b) } else { (&mut *b, *a) };

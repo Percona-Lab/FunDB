@@ -3,6 +3,7 @@
 use crate::accounts::rights::Guard;
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
+use fundb_engine::steps::Rows;
 use fundb_store::accounts::privilege;
 use fundb_store::catalog::{Column, ColumnType, Table as Definition};
 use fundb_store::table::Table;
@@ -123,6 +124,8 @@ pub enum What {
     Recent(usize),
     /// Rows that are known.
     Rows(Vec<Vec<OwnedValue>>),
+    /// The rows that a function returns for these values.
+    Function(Arc<dyn Rows>, Vec<Expr>),
     /// The row of a table that the expressions in its definition read.
     Row(Arc<Definition>),
 }
@@ -267,8 +270,19 @@ pub struct Loose {
     pub name: Box<str>,
     /// In a subquery.
     pub nested: bool,
+    /// In something of the select list that is meant by its name, place or text.
+    pub listed: bool,
     /// The text of what has it in the specification of a window.
     pub item: Option<Arc<str>>,
+}
+
+impl Loose {
+    pub fn listed(self) -> Loose {
+        Loose {
+            listed: true,
+            ..self
+        }
+    }
 }
 
 /// A value that a query gets from the one around it, and the parameter for it.
@@ -375,6 +389,19 @@ impl Source {
         }
     }
 
+    /// The values that the rows depend on.
+    pub fn args(&self) -> &[Expr] {
+        match &self.what {
+            What::Function(_, args) => args,
+            _ => &[],
+        }
+    }
+
+    /// The sources that can only come before it, since its rows depend on theirs.
+    pub fn needs(&self) -> Deps {
+        self.args().iter().fold(0, |d, e| d | e.deps & SOURCES)
+    }
+
     pub fn definition(&self) -> Option<&Definition> {
         match &self.what {
             What::Table(t) => Some(&t.def),
@@ -410,7 +437,7 @@ impl Block {
     pub fn before_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
         self.conditions.iter().for_each(&mut *f);
         for s in &self.sources {
-            s.on.iter().for_each(&mut *f);
+            s.args().iter().chain(&s.on).for_each(&mut *f);
             if let Some(s) = &s.stands {
                 s.each.iter().for_each(&mut *f);
                 if let Role::Value(_, e) = &s.role {
@@ -443,6 +470,9 @@ impl Block {
 
     fn each_own(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for s in &mut self.sources {
+            if let What::Function(_, args) = &mut s.what {
+                args.iter_mut().for_each(&mut *f);
+            }
             s.on.iter_mut().for_each(&mut *f);
         }
         self.conditions.iter_mut().for_each(&mut *f);

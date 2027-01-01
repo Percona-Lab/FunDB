@@ -187,6 +187,9 @@ fn each_with(
     Ok(())
 }
 
+/// What a call of a function that returns rows is taken to give and to cost.
+const FUNCTION: Size = (10.0, 5.0);
+
 fn int(n: i64) -> OwnedValue {
     Value::int(n).to_owned()
 }
@@ -442,6 +445,7 @@ impl Planner<'_> {
                     self.first_values(b, &c, &on[n], reads)?
                 }
                 (None, _) => self.first(b, &c, reads, early)?,
+                (Some(s), How::Expand) => self.expand(s, b, n, Some(&on[n]), reads)?,
                 (Some(s), _) => self.join(s, b, &c, (&all, &on[n]), reads)?,
             };
             bound |= 1 << n;
@@ -464,6 +468,7 @@ impl Planner<'_> {
                 What::Table(_) => {}
                 What::Rows(rows) => sizes[i].0 = rows.len() as f64,
                 What::Recent(_) | What::Row(_) => sizes[i].0 = 1.0,
+                What::Function(..) => sizes[i] = FUNCTION,
                 What::Derived(parts) | What::Recursive(Recursion { parts, .. }) => {
                     let once = s.with.as_ref().is_some_and(|w| w.once);
                     for p in parts {
@@ -705,6 +710,7 @@ impl Planner<'_> {
                 }));
             }
             (What::Rows(rows), _) => rows,
+            (What::Function(..), _) => return self.expand(one_row(), b, c.source, None, reads),
             _ => return Err(Error::Plan("a table without a path")),
         };
         let cell = |r: &[OwnedValue], c: u32| Operand::Const(r[c as usize].clone());
@@ -990,12 +996,7 @@ impl Planner<'_> {
         reads: &BTreeSet<u32>,
     ) -> Result<Stage> {
         let (n, source) = (c.source, &b.sources[c.source]);
-        let kind = match source.stands.as_ref().map(|s| &s.role) {
-            Some(Role::Exists) => JoinKind::Semi,
-            Some(Role::Missing) => JoinKind::Anti,
-            _ if source.left => JoinKind::Left,
-            _ => JoinKind::Inner,
-        };
+        let kind = kind_of(source);
         let How::Once(hashed) = &c.how else {
             let (Some(p), What::Table(t)) = (&c.path, &b.sources[n].what) else {
                 return Err(Error::Plan("a join without a table"));
@@ -1073,6 +1074,49 @@ impl Planner<'_> {
                 right,
                 left_keys,
                 right_keys,
+                take,
+                base,
+                width,
+                kind,
+                on,
+                pipe,
+            })
+        });
+        value_of(stage, source)
+    }
+
+    /// Joins the rows that a function returns for each row. `on` is nothing if there are no
+    /// others that the source is joined to.
+    fn expand(
+        &mut self,
+        mut stage: Stage,
+        b: &Block,
+        n: usize,
+        on: Option<&[Expr]>,
+        reads: &BTreeSet<u32>,
+    ) -> Result<Stage> {
+        let source = &b.sources[n];
+        let What::Function(function, args) = &source.what else {
+            return Err(Error::Plan("no function"));
+        };
+        let mut of = vec![];
+        for e in args {
+            self.ready(&mut stage, b, e)?;
+            of.push(stage.compute(e)?);
+        }
+        let left = stage.finish();
+        let mut layout = Layout::after(left.width);
+        layout.at = left.layout.at;
+        let kind = on.map_or(JoinKind::Inner, |_| kind_of(source));
+        let on = on.unwrap_or_default().iter();
+        let (on, layout) = on_pipe(layout.with(n as u32, reads), on)?;
+        let (below, base, function) = (left.node, left.width as u32, function.clone());
+        let take = reads.iter().copied().collect();
+        let stage = Stage::new(layout, move |width, pipe| {
+            Box::new(steps::Expand {
+                left: below,
+                function,
+                args: of,
                 take,
                 base,
                 width,
@@ -1399,6 +1443,15 @@ fn value_of(mut stage: Stage, s: &Source) -> Result<Stage> {
         stage.layout.at.insert(Leaf::Subquery(*n), o);
     }
     Ok(stage)
+}
+
+fn kind_of(s: &Source) -> JoinKind {
+    match s.stands.as_ref().map(|s| &s.role) {
+        Some(Role::Exists) => JoinKind::Semi,
+        Some(Role::Missing) => JoinKind::Anti,
+        _ if s.left => JoinKind::Left,
+        _ => JoinKind::Inner,
+    }
 }
 
 /// The program that checks the condition of an outer join.

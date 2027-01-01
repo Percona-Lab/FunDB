@@ -121,9 +121,8 @@ impl Columns {
         for (v, f) in row.iter().zip(self.formats.iter()) {
             match v.kind {
                 Kind::Null => out.push(0xfb),
-                Kind::String | Kind::Bytes | Kind::Json | Kind::Enum | Kind::Set => {
-                    put_bytes(out, v.s)
-                }
+                Kind::String | Kind::Bytes | Kind::Enum | Kind::Set => put_bytes(out, v.s),
+                Kind::Json => put_written(out, |out| v.write_text(out)),
                 _ => f.put_shown(v, out, false),
             }
         }
@@ -149,9 +148,8 @@ impl Columns {
                 typ::DATE | typ::DATETIME | typ::TIMESTAMP => put_date(v, out),
                 typ::TIME => put_clock(v, out),
                 _ => match v.kind {
-                    Kind::String | Kind::Bytes | Kind::Json | Kind::Enum | Kind::Set => {
-                        put_bytes(out, v.s)
-                    }
+                    Kind::String | Kind::Bytes | Kind::Enum | Kind::Set => put_bytes(out, v.s),
+                    Kind::Json => put_written(out, |out| v.write_text(out)),
                     _ => f.put_shown(v, out, true),
                 },
             }
