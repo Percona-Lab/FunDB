@@ -500,7 +500,7 @@ func TestTextRemembered(t *testing.T) {
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE r (id INT PRIMARY KEY, a TEXT, FULLTEXT KEY old (a))")
-	if err := db.AlterTable(t.Name(), "r", func(tab *store.Table) (*store.Change, error) {
+	if err := db.store().AlterTable(t.Name(), "r", func(tab *store.Table) (*store.Change, error) {
 		def, ix := *tab, *tab.FullText[0]
 		ix.Text = nil
 		def.FullText = []*store.Index{&ix}

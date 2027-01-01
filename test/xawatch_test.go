@@ -3,13 +3,8 @@ package test
 import (
 	"context"
 	"database/sql"
-	"net"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/Percona-Lab/FunDB/internal/agents"
-	"github.com/Percona-Lab/FunDB/internal/server"
 )
 
 type execer interface {
@@ -19,7 +14,6 @@ type execer interface {
 // TestXAWatched looks at prepared transactions in the ways that there are, and checks who may
 // do so, and how many there can be.
 func TestXAWatched(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
 	a := c.conns[0]
@@ -52,20 +46,10 @@ func TestXAWatched(t *testing.T) {
 	refused(t, first, "XA RECOVER", 1401)
 	refused(t, first, list, 1227)
 
-	s, err := server.New(c.db.Peer(), "caching_sha2_password", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.Serve(l)
-	defer l.Close()
-	w := httptest.NewRecorder()
-	(&server.Metrics{Server: s}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	s := started(t, c.keyspace, "", how{metrics: true, mcp: true})
+	w := page(t, s.metrics+"/metrics")
 	for _, line := range []string{`fundb_prepared_transactions{tenant=""} 1`, `fundb_prepared_bytes{tenant=""} `, `fundb_prepared_oldest_seconds{tenant=""} `} {
-		if !strings.Contains(w.Body.String(), "\n"+line) {
+		if !strings.Contains(w, "\n"+line) {
 			t.Errorf("metrics have no %s", line)
 		}
 	}
@@ -74,9 +58,7 @@ func TestXAWatched(t *testing.T) {
 	// health_check tells about one that is old.
 	exec(t, a, "CREATE USER agent IDENTIFIED BY 'secret'")
 	exec(t, a, "GRANT ALL ON *.* TO agent")
-	h := httptest.NewServer((&agents.HTTP{Dial: s.Dial, Version: "test"}).Handler())
-	defer h.Close()
-	agent, err := agentAt(t, h.URL+"/mcp", "agent", "secret")
+	agent, err := agentAt(t, s.mcp+"/mcp", "agent", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +66,12 @@ func TestXAWatched(t *testing.T) {
 	if got, failed := call(t, agent, "health_check", nil); failed || strings.Contains(got, finding) || strings.Contains(got, "not_checked") {
 		t.Error(got)
 	}
-	if err := c.db.AgePrepared(3600); err != nil {
-		t.Fatal(err)
-	}
-	want(t, a, []string{"1"}, "SELECT AGE_SECONDS > 600 FROM information_schema.FUNDB_PREPARED_TRANSACTIONS")
-	if got, failed := call(t, agent, "health_check", nil); failed || !strings.Contains(got, finding) || !strings.Contains(got, "X'78',X'79',3") {
-		t.Error(got)
+	if c.db.open() {
+		c.db.do(t, "/age", map[string]string{"seconds": "3600"})
+		want(t, a, []string{"1"}, "SELECT AGE_SECONDS > 600 FROM information_schema.FUNDB_PREPARED_TRANSACTIONS")
+		if got, failed := call(t, agent, "health_check", nil); failed || !strings.Contains(got, finding) || !strings.Contains(got, "X'78',X'79',3") {
+			t.Error(got)
+		}
 	}
 
 	// With as many as allowed the next one fails, and is rolled back.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
-	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/vector"
 )
 
@@ -65,12 +63,14 @@ func usesVectors(t *testing.T, q querier, query string) bool {
 // orderly waits until the background has nothing to do for an index.
 func orderly(t *testing.T, schema, table, index string) (clusters int) {
 	t.Helper()
+	db.needed(t)
 	open, closed, entries := 0, 0, 0
 	for i := range 180 {
 		var err error
 		before := entries
-		if open, closed, entries, err = db.VectorClusters(schema, table, index); err != nil {
-			t.Fatal(err)
+		text := db.get(t, "/clusters", map[string]string{"schema": schema, "table": table, "index": index})
+		if _, err = fmt.Sscan(text, &open, &closed, &entries); err != nil {
+			t.Fatal(text, err)
 		}
 		if closed == 0 && entries == before {
 			return open
@@ -87,7 +87,6 @@ func orderly(t *testing.T, schema, table, index string) (clusters int) {
 // TestVectorSearch compares searches with an index to those without. In the meantime rows
 // come, go and change on two servers.
 func TestVectorSearch(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	other := openAt(t, addr2, db, true)
@@ -331,7 +330,7 @@ func TestVectorDDL(t *testing.T) {
 				}
 				id := next.Add(1)
 				for _, q := range []string{fmt.Sprintf("INSERT INTO t (id, c, v) VALUES (%d, 1, x'%x')", id, somewhere(r)),
-					fmt.Sprintf("UPDATE t SET v=x'%x' WHERE id=%d", somewhere(r), r.IntN(4000)), fmt.Sprintf("DELETE FROM t WHERE id=%d", 4000+r.IntN(int(id-4000)))} {
+					fmt.Sprintf("UPDATE t SET v=x'%x' WHERE id=%d", somewhere(r), r.IntN(4000)), fmt.Sprintf("DELETE FROM t WHERE id=%d", id-200-int64(r.IntN(2)))} { // so that the table does not grow
 					if _, err := c.Exec(q); err != nil && !hasCode(err, 1213) && !hasCode(err, 1412) {
 						t.Error(err)
 						return
@@ -374,28 +373,22 @@ func TestVectorDDL(t *testing.T) {
 
 // TestVectorTakeOver stops the server that divides clusters and lets another one go on.
 func TestVectorTakeOver(t *testing.T) {
-	inside(t)
+	db.needed(t)
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, fmt.Sprintf("CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(%d) NOT NULL, VECTOR KEY (v))", vectorDims))
-	// These stores know nothing of each other. The first ones are never asked again, and
+	// These servers know nothing of each other. The first ones are never asked again, and
 	// what they do in the background may stop at any point.
 	for n := range 5 {
-		s := db.Peer()
-		crash := s.StopVectorsAfter(3 * (n + 1))
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		front, err := server.New(s, "caching_sha2_password", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		go front.Serve(l)
-		defer l.Close()
-		d := openAt(t, l.Addr().String(), db, true)
+		p := started(t, keyspace, "secret", how{})
+		crashed := p.db.fail(t, "vectors", 3*(n+1))
+		d := openAt(t, p.addr, db, true)
 		addVectors(t, d, 3000*n, 3000*(n+1))
-		<-crash
+		for end := time.Now().Add(time.Minute); !crashed(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no work on clusters")
+			}
+		}
 	}
 	exec(t, c, "SET fundb_vector_recall = 1")
 	r := rand.New(rand.NewPCG(6, 6))

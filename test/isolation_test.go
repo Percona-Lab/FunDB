@@ -969,7 +969,7 @@ func TestHistories(t *testing.T) {
 			t.Error("the checker has not noticed", missed)
 		}
 	}
-	servers, stores := peerServers(t, 3, "PESSIMISTIC")
+	servers, instances := peerServers(t, 3, "PESSIMISTIC")
 	for _, level := range append(levels[1:4:4], "snapshot") {
 		l, setup := of(level)
 		for _, modes := range []string{"PESSIMISTIC", "LOCAL", "OPTIMISTIC", "PESSIMISTIC,LOCAL,OPTIMISTIC"} {
@@ -977,13 +977,13 @@ func TestHistories(t *testing.T) {
 			check(name, level, judged(t, name, servers, mix{l, setup, strings.Split(modes, ","), lasting}))
 		}
 	}
-	if external != "" {
+	if !instances[0].open() {
 		return
 	}
 	// Locks get lost with the server that keeps them.
 	for i, level := range []string{"SERIALIZABLE", "snapshot"} {
 		l, setup := of(level)
-		time.AfterFunc(lasting/2, func() { stores[2-i].Peers().Leave() })
+		time.AfterFunc(lasting/2, func() { instances[2-i].ask("POST", "/leave", nil) })
 		name := level + " while a server leaves"
 		check(name, level, judged(t, name, servers, mix{l, setup, nil, lasting}))
 	}

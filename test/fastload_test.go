@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 func fastLoads(t *testing.T, c *sql.DB) string {
@@ -26,8 +24,11 @@ func intact(t *testing.T, table string) {
 
 // littleMemory lets loads keep almost no index entries.
 func littleMemory(t *testing.T) {
-	before := store.LoadMemory.Swap(200_000)
-	t.Cleanup(func() { store.LoadMemory.Store(before) })
+	if !db.open() {
+		return
+	}
+	before := db.do(t, "/load-memory", map[string]string{"bytes": "200000"})
+	t.Cleanup(func() { db.do(t, "/load-memory", map[string]string{"bytes": before}) })
 }
 
 // TestFastLoad fills tables of all kinds with and without fast loading.

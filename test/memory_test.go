@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net"
 	"os"
 	command "os/exec"
 	"path/filepath"
@@ -20,26 +19,23 @@ type process struct {
 	*sql.DB
 	cmd *command.Cmd
 	log string
+	db  *instance
 }
 
-// startFunDB builds and starts the server for an empty keyspace.
+// startFunDB starts the program for an empty keyspace, with the sizes that it has in real life.
 func startFunDB(t *testing.T, flags ...string) *process {
 	t.Helper()
 	dir := t.TempDir()
-	binary := os.Getenv("FUNDB_BINARY")
-	if binary == "" {
-		binary = filepath.Join(dir, "fundb")
-		if out, err := command.Command("go", "build", "-o", binary, "../cmd/fundb").CombinedOutput(); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	binary, err := programFile()
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := l.Addr().String()
-	l.Close()
-	p := &process{log: filepath.Join(dir, "log")}
+	free, err := freeAddresses("127.0.0.1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := free[0]
+	p := &process{log: filepath.Join(dir, "log"), db: &instance{addr: at, probe: "http://" + free[1]}}
 	out, err := os.Create(p.log)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +44,8 @@ func startFunDB(t *testing.T, flags ...string) *process {
 	flags = append([]string{"-listen", at, "-cluster-file", os.Getenv("FDB_CLUSTER_FILE"), "-keyspace", fmt.Sprintf("process-%d", time.Now().UnixNano())}, flags...)
 	p.cmd = command.Command(binary, flags...)
 	p.cmd.Stdout, p.cmd.Stderr = out, out
+	p.cmd.Env = append(os.Environ(), "FUNDB_TEST_LISTEN="+free[1])
+	endWithTests(p.cmd)
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +65,9 @@ func startFunDB(t *testing.T, flags ...string) *process {
 		if time.Since(begin) > 20*time.Second {
 			t.Fatal("the server does not start")
 		}
+	}
+	if _, err := p.db.ask("GET", "/", nil); err != nil {
+		p.db.probe = ""
 	}
 	return p
 }
