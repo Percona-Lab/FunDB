@@ -3,14 +3,18 @@
 mod options;
 
 use fundb_mysql::session::{Limits, Server, Session};
+use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::{COMPATIBILITY, SECURE};
 use fundb_server::handler::{Administrator, Connection};
-use fundb_store::{Database, Options as StoreOptions};
+use fundb_server::http;
+use fundb_server::metrics::Metrics;
+use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{
     Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, hash_password, serve,
 };
 use options::{Options, usage};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -94,6 +98,7 @@ impl Service {
     fn welcome(self: &Arc<Service>, link: Link) {
         let (service, link) = (self.clone(), Arc::new(link));
         let id = self.next.fetch_add(1, Relaxed);
+        self.server.stats.count(Counter::Connections);
         self.links().insert(id, Arc::downgrade(&link));
         tokio::spawn(async move {
             let (server, administrator) = (service.server.clone(), service.administrator.clone());
@@ -125,6 +130,14 @@ fn is_local(address: &str) -> bool {
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// An address without a host is one of all networks.
+fn on_all(address: &str) -> Cow<'_, str> {
+    match address.strip_prefix(':') {
+        Some(port) => format!("[::]:{port}").into(),
+        None => address.into(),
+    }
 }
 
 async fn run(o: &Options) -> Result<(), Failure> {
@@ -226,6 +239,24 @@ async fn run(o: &Options) -> Result<(), Failure> {
         links: Mutex::default(),
     });
 
+    let server = &service.server;
+    if let Some(limit) = o.time("slow-log")?.filter(|t| !t.is_zero()) {
+        let globals = &server.globals;
+        globals.begin_with("slow_query_log", Value::int(1).to_owned());
+        let limit = Value::float(limit.as_secs_f64()).to_owned();
+        globals.begin_with("long_query_time", limit);
+    }
+    if let Some(address) = o.get("metrics-listen").filter(|a| !a.is_empty()) {
+        let listener = TcpListener::bind(&*on_all(address)).await;
+        let listener = listener.map_err(|e| format!("-metrics-listen: {e}"))?;
+        eprintln!("metrics at http://{}/metrics", listener.local_addr()?);
+        let metrics = Arc::new(Metrics::new(server.clone(), env!("CARGO_PKG_VERSION")));
+        tokio::spawn(http::serve(listener, move |r| {
+            let metrics = metrics.clone();
+            async move { metrics.answer(r.uri().path()).await }
+        }));
+    }
+
     if let Some(path) = socket {
         let (socket, service) = (SocketFile::listen(path.as_ref(), mode)?, service.clone());
         tokio::spawn(async move {
@@ -238,8 +269,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
         });
     }
     if !listen.is_empty() {
-        let any = listen.strip_prefix(':').map(|port| format!("[::]:{port}"));
-        let listener = TcpListener::bind(any.as_deref().unwrap_or(listen)).await?;
+        let listener = TcpListener::bind(&*on_all(listen)).await?;
         eprintln!("ready for connections on {}", listener.local_addr()?);
         let service = service.clone();
         tokio::spawn(async move {

@@ -8,7 +8,7 @@ use crate::variables::Vars;
 use fundb_engine::Result;
 use fundb_store::keys::place_of;
 use fundb_store::table::{Table, Uses};
-use fundb_store::{Catalog, datetime};
+use fundb_store::{Catalog, datetime, packing_counts};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -262,7 +262,6 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
         true => (sum.received, sum.returned),
         false => (own.received, own.sent),
     };
-    let sessions = stats.sessions();
     let rows = stats.rows();
     let locked = Duration::from_nanos(sum.locked).as_millis() as u64;
     let waiting = stats.db.locks().waits().len() as u64;
@@ -281,11 +280,8 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
         ("Fundb_bytes_read", sum.read),
         ("Fundb_throttled_milliseconds", sum.throttled / 1_000_000),
         ("Max_used_connections", stats.most_connections() as u64),
-        ("Threads_connected", sessions.len() as u64),
-        (
-            "Threads_running",
-            sessions.iter().filter(|s| s.doing().busy).count() as u64,
-        ),
+        ("Threads_connected", stats.connections() as u64),
+        ("Threads_running", stats.running() as u64),
         ("Uptime", stats.uptime().as_secs()),
     ] {
         add(name, n);
@@ -293,6 +289,9 @@ pub fn status(vars: &Vars, global: bool) -> Result<Vec<(String, String)>> {
     if global {
         add("Fundb_memory_used", stats.account.used().max(0) as u64);
         add("Fundb_memory_failures", stats.too_large.load(Relaxed));
+        let packed = packing_counts();
+        add("Fundb_column_compressions", packed.packed);
+        add("Fundb_column_decompressions", packed.unpacked);
     }
     let (cipher, version) = match &vars.cipher {
         Some(c) if !global => (c.0.clone(), c.1.clone()),

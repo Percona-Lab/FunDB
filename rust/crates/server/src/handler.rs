@@ -214,6 +214,17 @@ impl Handler for Connection {
     }
 
     fn statistics(&mut self) -> String {
-        format!("Threads: {}", self.server.connections())
+        let s = &self.server.stats;
+        let of = |name| {
+            let all = s.counters();
+            all.iter().find(|c| c.0 == name).map_or(0, |c| c.1)
+        };
+        let (time, asked, slow) = (s.uptime().as_secs(), of("Questions"), of("Slow_queries"));
+        format!(
+            "Uptime: {time}  Threads: {}  Questions: {asked}  Slow queries: {slow}  Queries per \
+             second avg: {:.3}",
+            s.connections(),
+            asked as f64 / time.max(1) as f64
+        )
     }
 }

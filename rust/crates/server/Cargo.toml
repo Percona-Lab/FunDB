@@ -20,6 +20,10 @@ fundb-fdb = { path = "../fdb" }
 fundb-mysql = { path = "../mysql" }
 fundb-store = { path = "../store" }
 fundb-wire = { path = "../wire" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
