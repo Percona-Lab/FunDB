@@ -251,7 +251,37 @@ fn year_as_text(b: &Build, e: Expr) -> Expr {
     if e.t.is_year() { b.as_text(e) } else { e }
 }
 
+/// How many digits the result of a function has at most, if it is known.
+fn digits_of(name: &str) -> u32 {
+    match name {
+        "length"
+        | "char_length"
+        | "bit_length"
+        | "locate"
+        | "find_in_set"
+        | "field"
+        | "crc32"
+        | "uncompressed_length" => 10,
+        "time_to_sec" | "coercibility" => 9,
+        "datediff" => 8,
+        "to_days" => 7,
+        "yearweek" => 6,
+        "ascii" | "hour" | "dayofyear" => 3,
+        "month" | "dayofmonth" | "week" | "weekofyear" | "minute" | "second" => 2,
+        "dayofweek" | "weekday" | "quarter" | "strcmp" | "interval" => 1,
+        _ => 0,
+    }
+}
+
 pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr> {
+    let mut e = called(b, f, shown, args)?;
+    if e.t.is_integer() && e.t.length == 0 && e.t.width.is_none() {
+        e.t.length = digits_of(f.name);
+    }
+    Ok(e)
+}
+
+fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr> {
     if args.len() < f.low || args.len() > f.high {
         return Err(wrong_arguments(shown));
     }
