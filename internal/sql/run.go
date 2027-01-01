@@ -34,6 +34,7 @@ type running struct {
 	last    int           // the level of the join that gives the result
 	// For work on several cores, see split:
 	spread  bool // hash tables are filled by several workers
+	shares  int  // pieces that the work was cut into, 0: none
 	readers []*store.Txn
 	rest    []fdb.KeyRange // of the first source, for later pieces
 	tx      *store.Txn     // where this worker reads
@@ -153,6 +154,7 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		var several bool
 		if pieces, several, err = r.split(); err == nil && several {
 			for err == nil && len(pieces) > 0 {
+				r.shares = len(pieces)
 				if err = r.rowsAtOnce(pieces, out); r.meter != nil {
 					r.meter.shared(len(pieces))
 				}
@@ -550,7 +552,7 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 	readers := make([]*reader, len(batch))
 	path := src.lookups()
 	if once := r.once[n]; once != nil && once.later {
-		once.expect(src, len(batch))
+		once.expect(src, len(batch), max(r.shares, 1))
 	}
 	// open has more readers on their way as soon as half of the others are done, so that requests
 	// go on while rows are looked at.
@@ -979,6 +981,7 @@ func (r *running) groups(possible bool, out *sink) error {
 	if possible {
 		pieces, several, err := r.split()
 		if err == nil && several {
+			r.shares = len(pieces)
 			if err = r.groupsAtOnce(pieces, all); r.meter != nil {
 				r.meter.shared(len(pieces))
 			}

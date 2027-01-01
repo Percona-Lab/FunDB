@@ -189,6 +189,7 @@ type source struct {
 	// row before the source.
 	whole       *path
 	each, setup float64
+	before      float64 // rows that come from the sources before, as the planner expects
 	// lookup is the other way if path reads all at once, for when fewer rows come than
 	// expected.
 	lookup      *path
@@ -1098,6 +1099,9 @@ func (b *block) follow(e *estimator, p *partial) {
 		}
 		if src.table != nil {
 			src.path = a.path
+		}
+		if at.before != nil {
+			src.before = at.before.rows
 		}
 		if src.once = at.before != nil && a.once; !src.once || at.before == nil {
 			if at.before == nil || a.whole == nil {

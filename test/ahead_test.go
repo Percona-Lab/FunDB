@@ -144,6 +144,37 @@ func TestSmallTableReadOnce(t *testing.T) {
 	}
 }
 
+// TestNoLateChange checks that a join whose number of rows is known does not change to reading the
+// table once: that would be when it is nearly done.
+func TestNoLateChange(t *testing.T) {
+	db := open(t, true)
+	exec(t, db, "CREATE TABLE town (id INT PRIMARY KEY, name VARCHAR(300))")
+	exec(t, db, "INSERT INTO town WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<1000) SELECT i, repeat('x',250) FROM s")
+	exec(t, db, "INSERT INTO town SELECT id+1000, name FROM town")
+	exec(t, db, "CREATE TABLE house (id INT PRIMARY KEY, town_id INT)")
+	exec(t, db, "INSERT INTO house WITH RECURSIVE s AS (SELECT 1 i UNION ALL SELECT i+1 FROM s WHERE i<1000) SELECT i, i*2 FROM s")
+	exec(t, db, "ANALYZE TABLE town, house")
+	after := regexp.MustCompile(`after_lookups=(\d+)`)
+	lookups := 0
+	for n := 50; n <= 1000; n += 10 {
+		for _, join := range []string{"JOIN", "LEFT JOIN"} {
+			q := fmt.Sprintf("EXPLAIN ANALYZE SELECT count(t.name) FROM house h %s town t ON t.id=h.town_id WHERE h.id<=%d", join, n)
+			plan := strings.Join(rowsIn(t, db, q), "\n")
+			if strings.Contains(plan, "index lookup on t") {
+				lookups++
+				if m := after.FindStringSubmatch(plan); m != nil {
+					if done, _ := strconv.Atoi(m[1]); done > n/2 {
+						t.Errorf("%d rows:\n%s", n, plan)
+					}
+				}
+			}
+		}
+	}
+	if lookups < 4 {
+		t.Errorf("only %d joins with lookups", lookups)
+	}
+}
+
 // TestManyBegin checks that transactions which share a read version see all that was committed
 // before they began, also changes of definitions.
 func TestManyBegin(t *testing.T) {

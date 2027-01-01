@@ -673,10 +673,13 @@ func (o *onceRows) load(r *running, src *source) error {
 }
 
 // expect tells that n rows are about to be looked up, all at the same time. If reading the whole
-// source costs no more than that and what was spent before, this is what happens from then on. The
-// planner did not expect so many rows, or the statement may end early. So a wrong estimate costs at
-// most twice the time.
-func (o *onceRows) expect(src *source, n int) {
+// source costs no more than that and what was spent before, this is what happens from then on,
+// unless the join is nearly done. The planner did not expect so many rows, or the statement may end
+// early. So a wrong estimate costs about twice the time.
+//
+// If it did expect them, and plans to read everything, it is enough that the other shares of the work
+// together would need so many lookups if each had as many rows as this one.
+func (o *onceRows) expect(src *source, n, shares int) {
 	if o.whole.Load() {
 		return
 	}
@@ -684,11 +687,19 @@ func (o *onceRows) expect(src *source, n int) {
 	if n < inFlight { // otherwise the next ones are on their way before these have arrived
 		cost += costTrip
 	}
-	if src.lookup != nil && n == joinBatch || float64(o.spent.Add(int64(cost))) > src.setup {
+	if src.lookup != nil && (n == joinBatch || float64(n*shares)*src.each > src.setup) || float64(o.spent.Add(int64(cost))) > src.setup && o.left(src, n)*src.each > src.setup {
 		o.whole.Store(true)
 	} else {
 		o.probes.Add(int64(n))
 	}
+}
+
+// left guesses how many lookups there are still to come if the next are n: what is left of those that
+// the planner expects. If there are more than that, then twice the excess, so a few rows more do
+// not count as a wrong estimate.
+func (o *onceRows) left(src *source, n int) float64 {
+	seen := float64(o.probes.Load())
+	return max(src.before-seen, 2*(seen+float64(n)-src.before))
 }
 
 type hashedRow struct {

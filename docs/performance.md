@@ -84,6 +84,7 @@ InnoDB needs about 1 µs. This is the largest remaining gap for queries that loo
 * **Asking early.** Rows are requested while the ones before them are processed, in a window of 128 that is refilled when half of it is used. A query with a `LIMIT` begins with as many rows as it wants, then four times as many, and so on.
   Before, each 128 rows were waited for before the next were asked for.
 * **Reading the table once** if lookups have cost as much as that would, now also for `LEFT JOIN` and with `LIMIT`. And the reverse: a planned hash join looks rows up if fewer come than expected.
+  A join that is nearly done by the planner's estimate does not change any more; without this rule, joins of several hundred rows took up to half as long again.
 
 | Query (machine A) | Before | After |
 |---|---:|---:|
@@ -116,11 +117,11 @@ InnoDB needs about 1 µs. This is the largest remaining gap for queries that loo
 
 Version 9.0. FunDB uses FoundationDB without changes, so these are for its developers. [`bench/foundationdb/run.sh`](../bench/foundationdb/run.sh) shows all of them without FunDB.
 
-1. **Ranges that were cleared and written again** (`run.sh rewrite`). As long as the changes are only in the storage server's memory, about 5 seconds, each row has a cleared gap behind it, and `readRange` in
+1. **Ranges that were cleared and written again** (`run.sh rewrite`, [#15047](https://github.com/apple/foundationdb/issues/15047)). As long as the changes are only in the storage server's memory, about 5 seconds, each row has a cleared gap behind it, and `readRange` in
    `storageserver.cpp` asks the storage engine for the keys between two gaps, which is one seek for each row. Reading 250,000 rows with 8 requests at once: 0.3 µs per row if they were only written over, 2.7 to 9 µs if they were cleared first.
-2. **Reads keep changes from getting to the disk** (the same test). While those reads keep the storage server's only thread busy, the changes stay in memory: the durability lag grew from 5 to 19 seconds in 20 seconds. So the reads stay slow for as long as there are enough of them.
-3. **A read version that nobody else asks for** waits for company, [see above](#versions-and-commits).
-4. **A commit from idle** waits half a millisecond, likewise.
+2. **Reads keep changes from getting to the disk** (the same test, [#15048](https://github.com/apple/foundationdb/issues/15048)). While those reads keep the storage server's only thread busy, the changes stay in memory: the durability lag grew from 5 to 19 seconds in 20 seconds. So the reads stay slow for as long as there are enough of them.
+3. **A read version that nobody else asks for** waits for company, [see above](#versions-and-commits), [#15049](https://github.com/apple/foundationdb/issues/15049).
+4. **A commit from idle** waits half a millisecond, likewise, in the same report.
 
 What it means for FunDB: whoever scans rows that were just deleted also pays for each gap. `TRUNCATE` and `DROP` are no problem, because a new table gets new keys. `DELETE` of many rows and `INSERT` of the same keys is the case to avoid just before a scan.
 
