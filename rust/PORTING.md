@@ -8,7 +8,23 @@ The two versions are compared through SQL: the same statements against both, eac
 
 ## Changes of the format
 
-None yet.
+Times are of one core of the development machine (EPYC 7713), best of 30 rounds, and sizes are means. *sysbench* is its table with
+`k`, `c` and `pad`; *orders* is a table of 14 columns of 10 types with some NULLs. The benchmarks are `crates/*/benches` and
+`reference/*/bench_test.go`. Times compare the two implementations, not only the formats, except where the text says so.
+
+| What | Now | Why, and what was measured |
+|---|---|---|
+| Sort keys of text in keys | A weight that an ASCII character has takes 1 byte, others 2 or 3; runs of usual accents and letter case take 1 byte | Smaller keys: names of 12 characters with case 76 → 25 bytes, 119 digits 718 → 125. An entry for a name of 15 characters 66 → 35 bytes with its value. The order stays that of Go |
+| Rows | Columns are not named in each row. A row has the number of a *layout*, which the definition of the table lists, then numbers of a fixed size, then where each text ends, then the texts. NULLs take a bit | The place of each column is known, so that the others are not looked at. Size: sysbench 191 → 186 bytes, orders 183 → 149. Both formats read by Rust: all columns of sysbench 24 → 24 ns (no gain), all of orders 103 → 74, one of sysbench 24 → 15, two of orders 103 → 24 |
+| Adding and dropping columns | Adds a layout to the definition, at most 255 | Rows are not written again, as before. After 255 different layouts the change fails until the table is written anew |
+| Texts in a primary key | Kept in the row only if the key does not tell them. For ASCII texts of collations without case, a bit for each character tells which are capitals | They were there twice |
+| Entries of indexes | What an entry holds besides its key has no types. ASCII texts are taken from the key, with a bit for each character up to the last capital | Value of an entry for a name 21 → 5 bytes |
+| Large Decimals | Two's complement bytes | 65 digits take 28 bytes; digits as text took 65 |
+| Values compressed with zstd | Without the 4 bytes that say that it is zstd, and without the number of the dictionary, which the column has | 4 to 8 bytes of each value. Documents of 1,439 bytes: 513 → 501 bytes, with a dictionary 431 → 391, which is also because this is the original library |
+| Definitions | Any definition of 16 KB and more is deflated, not only that of tables with many partitions | One rule for all, and long stored procedures fit into 90,000 bytes more often. They stay JSON: reading one takes 4 to 12 µs, once for each version of the catalog |
+
+Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
+apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
 
 ## Steps
 
@@ -37,6 +53,14 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * **Work per query:** a point select takes about 219 µs of CPU, where a minimal Go server needs 87 µs.
 * **Unique indexes:** new entries are locked like rows. The second of two transactions that insert the same key waits at the `INSERT` and then
   gets error 1062, not 1213 at `COMMIT`.
+* **Schema changes of different tables:** they wait in line and conflict only on what they use. In Go each conflicts with every other that
+  commits while it runs: with 4 clients and 5,000 tables the slowest took 14 s, and some failed with error 1213.
+* **Character sets:** connections and columns in latin1, ascii and the others that drivers use, converted at the edge.
+* **Collations of languages,** such as `utf8mb4_swedish_ci`. Django asks for them.
+* **Reads with locks:** `FOR SHARE` and reads under `SERIALIZABLE` wait for writers instead of failing at `COMMIT`.
+* **Prepared statements:** parameters have the types that MySQL gives them, and JSON parameters are accepted.
+* **LIKE:** a pattern with many `%` takes time in proportion to the text, not to the number of ways to match.
+* **SET with 64 members in a key:** the last member is read back.
 
 ## Memory
 

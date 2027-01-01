@@ -1,0 +1,9 @@
+FunDB
+Copyright the FunDB authors
+
+crates/collate contains collation weights and letter case tables generated from Vitess
+(https://github.com/vitessio/vitess), Copyright The Vitess Authors, Apache License 2.0.
+
+The encoding of keys in crates/store follows the tuple layer of FoundationDB
+(https://github.com/apple/foundationdb), Copyright Apple Inc. and the FoundationDB project
+authors, Apache License 2.0.
