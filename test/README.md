@@ -8,6 +8,9 @@ scripts/with-cluster.sh go test ./test                                  # the se
 FUNDB_SERVER=/path/to/fundb scripts/with-cluster.sh go test ./test      # the servers are processes of that program
 ```
 
+`test/each.sh /path/to/fundb [regexp]` runs each test as a process of its own, which is best for a program that is not complete: a test
+that crashes or hangs does not stop the others. `build/each/results.txt` has a line for each test.
+
 With `FUNDB_SERVER` the program can be any version, written in any language. The tests know it only from the outside. A few
 tests look into the Go program and are skipped then; they begin with `inside(t)`. Tests that stop a server in the middle of
 something use processes in both cases. Without `FUNDB_SERVER` they build the program, or take the one that `FUNDB_BINARY` names.
