@@ -78,7 +78,7 @@ func documentation(_ context.Context, in docsIn) (any, error) {
 			}
 		}
 		if titles == nil {
-			return nil, fmt.Errorf("there is no page %q; there are operations, compatibility, replication, mariadb, agents, architecture and development", in.Page)
+			return nil, fmt.Errorf("there is no page %q; there are operations, compatibility, replication, mariadb, releases, agents, architecture and development", in.Page)
 		}
 		if in.Section == "" {
 			return map[string]any{"page": page, "sections": strings.Join(titles, "\n")}, nil
@@ -128,5 +128,5 @@ func documentation(_ context.Context, in docsIn) (any, error) {
 		return b.String(), nil
 	}
 	return "Pages: operations (installing, options, tenants, locks, monitoring, backup, troubleshooting), compatibility (modes: MySQL 9.7, MySQL 8.0, MariaDB), replication (from and to MySQL), " +
-		"mariadb (additions such as RETURNING and sequences), agents (this server, skills), architecture (how it works), development. Give a page, a page and a section, or words to search.", nil
+		"mariadb (additions such as RETURNING and sequences), releases (what changed in each version, what to do before an upgrade), agents (this server, skills), architecture (how it works), development. Give a page, a page and a section, or words to search.", nil
 }

@@ -194,7 +194,7 @@ third_party         the FoundationDB submodule, never changed
 9. **MySQL's answer counts,** including the type of result columns, error codes and texts. Ask a server, not memory.
 10. **Passwords appear nowhere,** neither in logs nor in `SHOW PROCESSLIST`, nor in the text kept of a statement.
 11. **Nothing under another license comes into the repository.** MySQL's and WordPress' tests are GPL and are downloaded when they run.
-12. **Incompatible changes go into the [changelog](../CHANGELOG.md#incompatible-changes)** in the same commit: whatever older servers cannot read or maintain, and whatever needs data to be written or loaded again. The format may change freely otherwise, as long as FunDB is experimental.
+12. **What users notice goes into the [release notes](releases.md)** in the same commit, under *Next release*, in the part where it belongs: see [Releases](#releases). Incompatible changes go under *Before you upgrade*: whatever older servers cannot read or maintain, and whatever needs data to be written or loaded again. The format may change freely otherwise, as long as FunDB is experimental.
 
 ## Recipes
 
@@ -391,6 +391,8 @@ make fdb && make test
 git add third_party/foundationdb
 ```
 
+`scripts/build-foundationdb.sh` names the version of OpenSSL that is linked in. Raise it when OpenSSL [fixes a weakness](https://openssl-library.org/news/vulnerabilities/), with its checksum, and run `make fdb`; say so under *Security* in the release notes.
+
 The build image has to fit the source; `FDB_BUILD_IMAGE` names another one. The API version is a constant in
 `internal/store/store.go`. FunDB's code changes only if that is raised. Run the regression suite, then update the version named in
 `README.md`.
@@ -410,11 +412,18 @@ this version, so measure a [small server](operations.md#small-servers) again.
 | `packaging/publish.sh` | says what it would publish; with `-publish` it does |
 
 A version is the year, the month, and the number of the release within that month, without leading zeros: `27.1.5` is the fifth release of January 2027, and `27.2.1` the first of
-February. It tells how old a server is, not how much has changed; for that there is the [changelog](../CHANGELOG.md). Programs built between two releases have the version of the last one, and `fundb -version` adds the commit.
+February. It tells how old a server is, not how much has changed; for that there are the [release notes](releases.md). Programs built between two releases have the version of the last one, and `fundb -version` adds the commit.
 
-A release: set `Version` in `internal/release/release.go` and the examples in [compatibility.md](compatibility.md), give the changes in the [changelog](../CHANGELOG.md) that have no version yet this one, merge, then `packaging/publish.sh -publish` in a clean checkout of `main`. It uploads the
+**Release notes** are for somebody who runs FunDB, or for their agent, not for developers. `docs/releases.md` explains its parts, and a test checks them. The newest section is *Next release*, until its number is known. For each entry:
+
+* Say first what the reader notices: "Dumps of tables without a primary key load 5 times faster", not "New batching in `write.go`". For a fix, name what went wrong, in which cases, and whether stored data needs repair.
+* Give the statement, option or variable, word for word, so that it can be found and copied, with its default, and a link to the page that explains it.
+* One entry for one change that matters to users. Tests, refactoring and documentation have none.
+* *Before you upgrade* answers its three questions in every release, also if the answer is "no change".
+
+A release: set `Version` in `internal/release/release.go` and the examples in [compatibility.md](compatibility.md), give the newest section of the release notes the version and today's date, merge, then `packaging/publish.sh -publish` in a clean checkout of `main`. It uploads the
 programs of FoundationDB if that has not been done for its commit yet, because GitHub's machines are too small to compile them, and sets the tag. The [workflow](../.github/workflows/release.yml)
-then builds, tests and publishes packages and image. Started by hand, it publishes nothing.
+then builds, tests and publishes packages and image, with the release notes. Started by hand, it publishes nothing.
 
 ## Contributing
 

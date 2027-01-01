@@ -28,6 +28,9 @@ if wanted=$(git rev-parse HEAD:third_party/foundationdb 2> /dev/null) && [ "$wan
   exit 1
 fi
 
+OPENSSL=$(sed -n 's/^OPENSSL=\([0-9.]*\).*/\1/p' scripts/build-foundationdb.sh)
+grep -aq "OpenSSL $OPENSSL " "$FDB_DIST/bin/fdbserver" || { echo "$FDB_DIST is not built with OpenSSL $OPENSSL; run make fdb" >&2; exit 1; }
+
 rm -rf "$STAGE" "$OUT"/fundb[-_]* "$OUT/SHA256SUMS"
 mkdir -p "$STAGE"/{bin,sbin,lib/fundb,doc/licenses,doc-foundationdb/licenses}
 for program in fdbserver fdbmonitor; do strip -o "$STAGE/sbin/$program" "$FDB_DIST/bin/$program"; done

@@ -1378,7 +1378,8 @@ since the first copy was complete (point in time recovery). FunDB needs nothing 
 
 `backup_agent` processes do the work. `foundationdb.conf` above starts one on each machine. **All agents need the same
 destination**: a network file system mounted in the same place everywhere, or
-[S3-compatible storage](https://apple.github.io/foundationdb/backups.html#backup-urls) with a `blobstore://` address, which we have not tested.
+[S3-compatible storage](https://apple.github.io/foundationdb/backups.html#backup-urls) with a `blobstore://` address. We have tested that with SeaweedFS over HTTPS, one backup of 20,000 rows and its restore:
+  `blobstore://KEY:SECRET@HOST:PORT/NAME?bucket=BUCKET&region=us-east-1&sc=1`. `sc=1` stands for HTTPS. If the certificate of the storage is from a CA of your own, name that in `FDB_TLS_CA_FILE`, for `backup_agent` as well.
 
 ```sh
 fdbbackup start    -C /etc/foundationdb/fdb.cluster -z -d file:///backup/fundb   # -z: continue with every change
@@ -1955,8 +1956,8 @@ What to know:
 **Versions** are the year, the month, and the number of the release in that month: `27.1.5` is the fifth release of January 2027. `fundb -version` prints it, for a build from the source with its commit. A running server has it at the
 end of `VERSION()`, in its log and in the metric `fundb_info`.
 
-**FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read the
-[list of incompatible changes](../CHANGELOG.md#incompatible-changes) first: as long as FunDB is experimental, older servers may not understand what newer ones store, and a new version may need data to be loaded again. Do not change
+**FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read
+*Before you upgrade* in the [release notes](releases.md) of each version after yours first: as long as FunDB is experimental, older servers may not understand what newer ones store. Then all servers have to be replaced at once, or data has to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
 
 Existing rows get a new format when they are written the next time; `ALTER TABLE ... FORCE` writes all rows and builds all indexes again.
@@ -1978,7 +1979,8 @@ FunDB is down between 4 and 5. FoundationDB's
   accounts. Let only FunDB, the other FoundationDB processes and the tools connect, with a firewall or a private network.
 * FoundationDB can encrypt its connections and check certificates in both directions, see its
   [documentation](https://apple.github.io/foundationdb/tls.html). The client library in FunDB takes the certificates from the variables `FDB_TLS_CERTIFICATE_FILE`,
-  `FDB_TLS_KEY_FILE` and `FDB_TLS_CA_FILE`. We have not tested this with FunDB.
+  `FDB_TLS_KEY_FILE` and `FDB_TLS_CA_FILE`. We have tested it on one machine: TLS 1.3 between `fdbserver`, FunDB, `fdbcli` and `backup_agent`, and a certificate from another CA is refused.
+  After such a refusal FoundationDB slows down further connections from the same address for some seconds, also those with the right certificate.
 * Encrypt the connections of clients with `-tls-cert` and `-tls-key`, and demand it with `-require-secure-transport`, or for an account with `ALTER USER ... REQUIRE SSL`. If all clients are on the same machine, `-listen ''` with a [socket](#unix-socket) leaves nothing open to the network.
 * Backups contain everything, including password hashes, and are not encrypted unless you give `fdbbackup` an `--encryption-key-file` (not tested).
 * `caching_sha2_password` is safer than `mysql_native_password`. A server stores only hashes.

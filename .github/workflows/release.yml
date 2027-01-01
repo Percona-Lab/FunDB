@@ -29,8 +29,9 @@ jobs:
       - name: Programs of FoundationDB, which packaging/publish.sh has published for this commit
         run: |
           commit=$(git rev-parse HEAD:third_party/foundationdb)
+          openssl=$(sed -n 's/^OPENSSL=\([0-9.]*\).*/\1/p' scripts/build-foundationdb.sh)
           mkdir -p build/fdb
-          gh release download "foundationdb-${commit:0:12}" -p '*-linux-amd64.tar.gz' -O - | tar -C build/fdb -xz
+          gh release download "foundationdb-${commit:0:12}-openssl-$openssl" -p '*-linux-amd64.tar.gz' -O - | tar -C build/fdb -xz
       - run: packaging/build.sh packages image
       - run: packaging/test.sh
       - uses: actions/upload-artifact@v4
@@ -49,4 +50,6 @@ jobs:
           done
       - name: Release
         if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" build/packages/* --verify-tag --title "FunDB ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          packaging/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md
+          gh release create "$GITHUB_REF_NAME" build/packages/* --verify-tag --title "FunDB ${GITHUB_REF_NAME#v}" --notes-file notes.md

@@ -144,6 +144,8 @@ It covers everything: rows, definitions, accounts, all tenants, and can go back 
 * CPU of `fundb` is short: start another one and add it to the proxy.
 * CPU of `storage` or `log`, or disk: install the same FoundationDB version on new machines with the current cluster file, start them together. Data moves by itself. Do it at 60 to 70% load, not at 100%.
 * Remove machines: move coordinators away, `fdbcli --timeout 0 --exec 'exclude IP IP'` in one command, wait until it returns, then stop them.
-* Upgrade FunDB: replace the program, restart one server after another. FoundationDB: backup, copy the new programs everywhere, restart all processes at once, then FunDB.
+* Before an upgrade of FunDB, get the version with `SELECT VERSION()` (the numbers after `FunDB-` are year, month and release in that month) and read *Before you upgrade* of **every** later release in
+  https://github.com/Percona-Lab/FunDB/blob/main/docs/releases.md. Tell the user what has to be done and whether there is a way back, and get a backup first if there is none.
+* Upgrade FunDB: replace the program, restart one server after another, unless the release notes say that all have to be replaced at once. FoundationDB: backup, copy the new programs everywhere, restart all processes at once, then FunDB.
 
 After each change look at `fdbcli --exec status` and at the application's errors, and report both.

@@ -93,7 +93,7 @@ git clone https://github.com/Percona-Lab/FunDB && cd FunDB && make mcp    # bin/
 | `tenants` | limits, savings, storage and usage; in a tenant only its own |
 | `accounts` | the same for accounts and their [quotas](operations.md#quotas-for-accounts): who uses how much |
 | `health_check` | looks for a dozen kinds of problems and gives advice: locks, forgotten transactions, slow, failing and conflicting statements, unused indexes, tables without a primary key, memory, tenants and accounts at their limits, replication |
-| `documentation` | searches and reads these pages |
+| `documentation` | searches and reads these pages, as they were for the version of the server, with its [release notes](releases.md) |
 
 All tools but `execute` say that they only read, so that clients can run them without asking. Numbers about statements, activity and indexes are those of [one server](operations.md#monitoring).
 FoundationDB itself, its machines, disks and backups, are out of reach: for them an agent needs `fdbcli`.

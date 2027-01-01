@@ -77,7 +77,7 @@ func New(o Options) *mcp.Server {
 	add(s, "tenants", "Show tenants with their limits, savings, storage and usage in the last hours. In a tenant, and for its users, only its own.", reads, a.tenants)
 	add(s, "accounts", "Show accounts with their limits of request units and connections, savings, and usage in the last hours: who uses how much of the instance or tenant. Without the privileges PROCESS or CREATE USER only the own account.", reads, a.accounts)
 	add(s, "health_check", "Look for problems: lock waits, forgotten transactions, slow and conflicting statements, missing and unused indexes, tables without a primary key, tenants and accounts at their limits, memory, broken replication. Returns findings with advice.", reads, a.healthCheck)
-	add(s, "documentation", "Search or read FunDB's documentation: operations, compatibility, replication, architecture, additions from MariaDB.", reads, documentation)
+	add(s, "documentation", "Search or read FunDB's documentation: operations, compatibility, replication, architecture, additions from MariaDB, release notes.", reads, documentation)
 	if o.Writes {
 		yes := true
 		add(s, "execute", "Change data or definitions. Several statements run as one transaction, all or none, and are repeated after conflicts. DDL statements commit by themselves, so each needs its own call.",

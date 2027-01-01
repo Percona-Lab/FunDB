@@ -121,7 +121,7 @@ to run it and what still differs.
 | [Compatibility](docs/compatibility.md), [additions from MariaDB](docs/mariadb.md), [spatial data](docs/spatial.md) | for those who move or write applications |
 | [Replication](docs/replication.md) | with MySQL and MariaDB, moving to FunDB and back |
 | [Architecture](docs/architecture.md), [developer guide](docs/development.md) | how it works, how to change it |
-| [Changelog](CHANGELOG.md) | incompatible changes between versions |
+| [Release notes](docs/releases.md) | what changed in each version, and what to do before an upgrade |
 | [AI agents](docs/agents.md) | the MCP server and skills |
 
 ## License
