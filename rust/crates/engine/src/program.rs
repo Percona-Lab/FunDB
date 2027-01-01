@@ -5,13 +5,14 @@
 //! needed for some rows are lists of their own, see `Op::And`, `Op::Or` and `Op::Case`.
 
 use crate::chunk::Table;
-use crate::context::{Context, Function};
+use crate::context::{Context, Function, Ready};
 use crate::error::{Error, Result};
 use crate::kernels::{Kernel, Pairs};
 use fundb_collate::{Collation, Like};
 use fundb_store::{Arena, Kind, OwnedValue, Value};
 use smallvec::SmallVec;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// A register of a row.
 pub type Reg = u32;
@@ -111,6 +112,14 @@ pub enum Op {
         strict: bool,
         args: Box<[Operand]>,
         /// What texts that it returns are: text with a collation, or bytes.
+        text: Option<(Kind, Collation)>,
+        to: Reg,
+    },
+    /// `Call` for a function that has prepared something.
+    Ready {
+        f: Arc<dyn Ready>,
+        strict: bool,
+        args: Box<[Operand]>,
         text: Option<(Kind, Collation)>,
         to: Reg,
     },
@@ -256,37 +265,19 @@ impl Op {
                 text,
                 to,
             } => {
-                let args: SmallVec<[Got; 4]> = args
-                    .iter()
-                    .map(|a| a.get(cx, arena))
-                    .collect::<Result<_>>()?;
-                let mut values: SmallVec<[Value; 4]> = SmallVec::from_elem(Value::NULL, args.len());
-                for &i in selection {
-                    if i >= t.end {
-                        break;
-                    }
-                    let row = t.row(i);
-                    for (v, a) in values.iter_mut().zip(&args) {
-                        *v = *a.of(row);
-                    }
-                    if *strict && values.iter().any(Value::is_null) {
-                        row[*to as usize] = Value::NULL;
-                        continue;
-                    }
-                    cx.row = i;
-                    match f(cx, arena, &values) {
-                        Ok(mut v) => {
-                            if let (Some((kind, c)), true) = (text, v.is_text()) {
-                                v = Value::text_of(*kind, v.s);
-                                if *kind == Kind::String {
-                                    v = v.collated(*c);
-                                }
-                            }
-                            row[*to as usize] = v;
-                        }
-                        Err(e) => t.fail(i, e),
-                    }
-                }
+                let how = (*strict, text, *to);
+                call(f, how, args, cx, arena, t, selection)?;
+            }
+            Op::Ready {
+                f,
+                strict,
+                args,
+                text,
+                to,
+            } => {
+                let how = (*strict, text, *to);
+                let f = |cx: &mut Context<'_>, arena, args: &[Value<'a>]| f.call(cx, arena, args);
+                call(f, how, args, cx, arena, t, selection)?;
             }
             Op::Pair {
                 kernel,
@@ -372,6 +363,50 @@ impl Op {
         }
         Ok(())
     }
+}
+
+/// Calls `f` for each row. `text` is what texts that it returns are, as in `Op::Call`.
+fn call<'a>(
+    f: impl Fn(&mut Context<'_>, &'a Arena, &[Value<'a>]) -> Result<Value<'a>>,
+    (strict, text, to): (bool, &Option<(Kind, Collation)>, Reg),
+    args: &[Operand],
+    cx: &mut Context<'_>,
+    arena: &'a Arena,
+    t: &mut Table<'_, 'a>,
+    selection: &[u32],
+) -> Result<()> {
+    let args: SmallVec<[Got; 4]> = args
+        .iter()
+        .map(|a| a.get(cx, arena))
+        .collect::<Result<_>>()?;
+    let mut values: SmallVec<[Value; 4]> = SmallVec::from_elem(Value::NULL, args.len());
+    for &i in selection {
+        if i >= t.end {
+            break;
+        }
+        let row = t.row(i);
+        for (v, a) in values.iter_mut().zip(&args) {
+            *v = *a.of(row);
+        }
+        if strict && values.iter().any(Value::is_null) {
+            row[to as usize] = Value::NULL;
+            continue;
+        }
+        cx.row = i;
+        match f(cx, arena, &values) {
+            Ok(mut v) => {
+                if let (Some((kind, c)), true) = (text, v.is_text()) {
+                    v = Value::text_of(*kind, v.s);
+                    if *kind == Kind::String {
+                        v = v.collated(*c);
+                    }
+                }
+                row[to as usize] = v;
+            }
+            Err(e) => t.fail(i, e),
+        }
+    }
+    Ok(())
 }
 
 /// AND, or with `or` OR: `or` is the value of the left side that decides alone.

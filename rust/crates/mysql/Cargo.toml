@@ -14,6 +14,7 @@ fundb-store = { path = "../store" }
 fundb-wire = { path = "../wire" }
 crc32fast = "1"
 foldhash = "0.2"
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 md-5 = "0.10"
 num-bigint = { version = "0.4", default-features = false }
 sha1 = "0.10"
