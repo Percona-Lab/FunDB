@@ -2,6 +2,7 @@
 
 use crate::error::{code, error};
 use crate::front::{Cx, Front};
+use crate::functions::to_utc;
 use crate::types::Type;
 use crate::value::{
     self, bits, date_digits, in_warning, number_in, parse_float, printable, round_decimal,
@@ -10,6 +11,7 @@ use crate::value::{
 use fundb_engine::{Error, Result};
 use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
+use jiff::tz::TimeZone;
 use std::cmp::Ordering;
 
 const DAY: i64 = 86_400;
@@ -46,8 +48,20 @@ pub fn bad_null(c: &Column) -> Error {
     )
 }
 
+/// What MySQL calls a wrong value of a column of dates or times.
+fn time_word(c: &Column) -> &'static str {
+    match c.kind {
+        ColumnType::Date => "date",
+        _ => "datetime",
+    }
+}
+
 fn incorrect(what: &str, c: &Column, v: &Value, row: u64) -> Error {
     let mut text = vec![];
+    let mut shown = *v;
+    if v.kind == Kind::Datetime && what == "datetime" {
+        shown.scale = c.scale;
+    }
     v.write_text(&mut text);
     if what == "integer" && starts_number(&text) {
         return truncated(c, row);
@@ -57,7 +71,7 @@ fn incorrect(what: &str, c: &Column, v: &Value, row: u64) -> Error {
     } else {
         code::WRONG_FOR_FIELD
     };
-    let text = in_warning(v);
+    let text = in_warning(&shown);
     error(
         code,
         format!(
@@ -615,7 +629,8 @@ pub fn assign_in<'a>(
 ) -> Result<Value<'a>> {
     let f = cx.front::<Front>()?;
     let m = &f.modes;
-    let mut v = *v;
+    let given = *v;
+    let mut v = given;
     if c.kind.is_time() {
         if v.kind == Kind::Time {
             v = value::today(&v, f.now, 6);
@@ -636,22 +651,34 @@ pub fn assign_in<'a>(
         t.is_time() && !datetime::is_zero_date(t) && (s <= 0 || s > LAST_TIMESTAMP)
     };
     let mut out = assign(c, &v, row, arena);
+    let stored = c.kind == ColumnType::Timestamp;
+    let zone = Some(&f.zone).filter(|z| stored && **z != TimeZone::UTC);
+    if let (Some(zone), Ok(t)) = (zone, &out) {
+        let (t, known) = to_utc(zone, t);
+        if !known && !adjust {
+            out = Err(incorrect("datetime", c, &given, row));
+        } else if !known {
+            let text = format!(
+                "Invalid TIMESTAMP value in column '{}' at row {row}",
+                c.name
+            );
+            cx.warn(1299, text);
+            return Ok(t);
+        } else {
+            out = Ok(t);
+        }
+    }
     if let Ok(t) = &out
         && t.is_time()
         && (c.kind == ColumnType::Timestamp && outside(t)
             || m.no_zero_date && datetime::is_zero_date(t))
     {
-        let kind = if datetime::is_zero_date(t) {
-            c.kind.name()
-        } else {
-            "datetime"
-        };
-        out = Err(incorrect(kind, c, &v, row));
+        out = Err(incorrect(time_word(c), c, &given, row));
     }
     if c.kind.is_time() && matches!(v.kind, Kind::Decimal | Kind::Float) {
         let n = v.as_float();
         if n.abs() < 1e8 && n.fract() != 0.0 {
-            out = Err(incorrect(c.kind.name(), c, &v, row)); // a fraction of a day
+            out = Err(incorrect(time_word(c), c, &given, row)); // a fraction of a day
         }
     }
     let e = match out {
@@ -677,8 +704,12 @@ pub fn assign_in<'a>(
     if e.code == code::UNSUPPORTED {
         return Err(Error::Raised(e));
     }
+    let zone = zone.cloned();
     adjusted(cx, c, &v, row, *e)?;
-    let out = nearest(c, &v, arena)?;
+    let mut out = nearest(c, &v, arena)?;
+    if let Some(zone) = zone {
+        out = to_utc(&zone, &out).0;
+    }
     Ok(if c.kind == ColumnType::Timestamp && outside(&out) {
         implicit_default(c)
     } else {
@@ -716,8 +747,12 @@ fn adjusted(
         // IGNORE only makes the error a warning.
     } else if c.kind.is_time() {
         e.code = code::DATA_TRUNCATED;
-        if v.is_text()
-            && let Some((d, rest)) = datetime::parse_loose_datetime(v.s, c.scale, true)
+        let digits = date_digits(v);
+        let loose = match v.is_time() {
+            true => Some((*v, &b""[..])),
+            false => datetime::parse_loose_datetime(&digits, c.scale, true),
+        };
+        if let Some((d, rest)) = loose
             && trim(rest).is_empty()
             && !datetime::is_zero_date(&d)
         {
@@ -866,12 +901,7 @@ pub fn column_for(name: &str, t: &Type) -> Column {
     match t.kind {
         Kind::Int | Kind::Uint => {
             c.unsigned = t.kind == Kind::Uint;
-            c.kind = match t.width {
-                _ if t.truth => ColumnType::Int,
-                Some(w) => w,
-                None if t.length > 0 && t.length < 10 => ColumnType::Int,
-                None => ColumnType::BigInt,
-            };
+            c.kind = t.integer_width();
             if c.kind == ColumnType::Bit {
                 c.length = t.length;
             }

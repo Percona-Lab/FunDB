@@ -192,13 +192,16 @@ Writing code again means reading each line of it. This alone found mistakes that
   on names 47%.
 * **Async functions have rough edges.** The compiler could not prove that functions that take async closures may move between threads, so blocks that run again after a conflict are
   macros.
+* **Futures are values, and values are copied.** The state of each statement was a block of 24 KB, as two helpers took a future by value, and the compiler keeps the argument and the pinned copy
+  apart: each helper doubled the size. Nothing in the code shows it, a count of allocated bytes did. Passing a pinned reference, and boxes for what is rarely awaited, brought it to a quarter.
 * **Porting finds what was never used.** The Go version maintains functional indexes with each write, but no query reads them: in Rust a lookup in 100,000 rows takes
   1.0 ms with the index and 9.6 ms without. No test had looked, as the results were right.
 * **Generated code stays generated.** The grammar has 19,000 lines. A program translates its actions and the syntax tree from the Go source, so they have no typing mistakes and can be made again.
 * **Planning can be nearly free.** Finding a plan, making keys and parsing are together 1% of the CPU of a read-write transaction. In Go planning with statistics alone was 12%.
 * **Less CPU is not less time.** With TPC-H at scale 0.05, 21 of 22 queries need less CPU than in Go, often half, but all of them take 3.6 s instead of 2.6 s, as Go reads several ranges at the same time and
   the new version does not yet.
-* **Small costs add up when parts come together.** Each part was measured alone and was fast. After three merges, a read-write transaction needed 2 to 5% more CPU, so the whole server is measured after merges too.
+* **A missing feature looks like speed.** The first whole server had no statistics of statements and no metrics. With them, a read-write transaction of sysbench needs 2,734 µs instead of 2,641, 3.5% more, and a point
+  select 156 instead of 150. Profiles of both show that nearly all of this is the new work. Go, which does the same work, needs 4,041 and 193 µs (medians of 5 runs in turns).
 
 ## Effort
 

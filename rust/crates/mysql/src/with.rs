@@ -349,10 +349,13 @@ fn kept(build: &Build, e: Expr, c: &Column, name: &str, t: Type) -> Result<Expr>
             "other types than ENUM, SET or JSON in a recursive query",
         ));
     }
-    let column = Column {
+    let mut column = Column {
         name: name.into(),
         ..c.clone()
     };
+    if column.kind == ColumnType::Timestamp {
+        column.kind = ColumnType::Datetime; // it is not stored, and so not converted to UTC
+    }
     let e = build.ready(t, Stored(column), vec![e], true);
     Ok(Expr { t, ..e })
 }

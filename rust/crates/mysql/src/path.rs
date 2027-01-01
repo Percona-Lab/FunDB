@@ -5,13 +5,16 @@
 
 use crate::convert::{Fit, fit};
 use crate::expr::{Deps, Expr, Like, Node, OUTER, SESSION};
+use crate::front::Front;
+use crate::functions::limit_in_utc;
 use crate::types::Type;
 use fundb_engine::steps::{Place, Seek};
 use fundb_engine::{Cmp, Context, Operand, Program, Result};
-use fundb_store::catalog::{Column, IndexState};
+use fundb_store::catalog::{Column, ColumnType, IndexState};
 use fundb_store::keys::Bound;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Kind, Value};
+use jiff::tz::TimeZone;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -351,13 +354,31 @@ enum Looked<'v> {
     Unknown,
 }
 
-fn equal<'v>(c: &Column, v: Value<'v>, null_safe: bool, arena: &'v Arena) -> Looked<'v> {
+/// Whether the values of a column are in UTC and the session has another time zone.
+fn is_apart(c: &Column, zone: &TimeZone) -> bool {
+    c.kind == ColumnType::Timestamp && *zone != TimeZone::UTC
+}
+
+fn equal<'v>(
+    c: &Column,
+    mut v: Value<'v>,
+    null_safe: bool,
+    zone: &TimeZone,
+    arena: &'v Arena,
+) -> Looked<'v> {
     if v.is_null() {
         return if null_safe {
             Looked::Value(v)
         } else {
             Looked::None
         };
+    }
+    if is_apart(c, zone) {
+        let last = limit_in_utc(zone, &v, true);
+        v = limit_in_utc(zone, &v, false);
+        if v.n != last.n {
+            return Looked::Unknown; // the clocks showed it twice, or never
+        }
     }
     match fit(c, &v, arena) {
         Fit::Value(v, Ordering::Equal) => Looked::Value(v),
@@ -375,11 +396,25 @@ struct Limits<'v> {
 
 impl<'v> Limits<'v> {
     /// Narrows the range by a condition, and returns false if no row can fulfil it.
-    fn add(&mut self, c: &Column, op: Cmp, v: Value<'v>, arena: &'v Arena) -> bool {
+    fn add(
+        &mut self,
+        c: &Column,
+        op: Cmp,
+        mut v: Value<'v>,
+        zone: &TimeZone,
+        arena: &'v Arena,
+    ) -> bool {
         if v.is_null() {
             return false;
         }
         let up = matches!(op, Cmp::Lt | Cmp::Le);
+        if is_apart(c, zone) {
+            if op == Cmp::Eq {
+                return self.add(c, Cmp::Le, v, zone, arena)
+                    && self.add(c, Cmp::Ge, v, zone, arena);
+            }
+            v = limit_in_utc(zone, &v, up);
+        }
         let (v, inclusive) = match fit(c, &v, arena) {
             Fit::Unknown => return true,
             Fit::Value(v, Ordering::Equal) if op == Cmp::Eq => {
@@ -496,6 +531,7 @@ impl Places {
             })
         };
         let columns = &self.table.def.columns;
+        let zone = &cx.front::<Front>()?.zone;
         let mut found: SmallVec<[SmallVec<[Value; 4]>; 1]> = SmallVec::new();
         found.push(SmallVec::new());
         let mut complete = true;
@@ -503,13 +539,13 @@ impl Places {
             let c = &columns[c];
             let one = match w {
                 Wanted::Null => Looked::Value(Value::NULL),
-                Wanted::One(o) => equal(c, get(o)?, false, arena),
-                Wanted::Same(o) => equal(c, get(o)?, true, arena),
+                Wanted::One(o) => equal(c, get(o)?, false, zone, arena),
+                Wanted::Same(o) => equal(c, get(o)?, true, zone, arena),
                 Wanted::List(list) => {
                     let mut values = vec![];
                     let mut known = list.len() * found.len() <= MOST;
                     for o in list {
-                        match equal(c, get(o)?, false, arena) {
+                        match equal(c, get(o)?, false, zone, arena) {
                             Looked::Value(v) => {
                                 let mut key = vec![];
                                 fundb_store::keys::put_value(&mut key, &v, 0);
@@ -556,7 +592,7 @@ impl Places {
                 let mut l = Limits::default();
                 for to in arm {
                     let any = match to {
-                        To::Compare(op, o) => l.add(&columns[c], *op, get(o)?, arena),
+                        To::Compare(op, o) => l.add(&columns[c], *op, get(o)?, zone, arena),
                         To::Like(o, escape) => l.add_like(get(o)?, *escape, arena)?,
                     };
                     if !any {
