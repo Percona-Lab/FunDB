@@ -4,8 +4,10 @@ use crate::ddl::explain;
 use crate::error::error;
 use crate::session::Session;
 use crate::variables::Vars;
+use crate::views::read_by;
 use fundb_engine::Result;
 use fundb_parser::{LockTablesStmt, Stmt, TableLockType, TableName, TemporaryKeyword};
+use fundb_store::accounts::privilege as p;
 use fundb_store::ddl::TableName as Name;
 use fundb_store::table::Table;
 use std::collections::HashSet;
@@ -89,10 +91,27 @@ impl Session {
                 write: matches!(l.type_, TableLockType::Write | TableLockType::WriteLocal),
             });
         }
-        let all: Vec<(Name, bool)> = (list.iter())
-            .map(|l| ((&*l.schema, &*l.name), l.write))
-            .collect();
         let db = self.definer();
+        self.learn_rights().await?;
+        let (c, rights) = (db.catalog().await?, self.vars.access.rights());
+        let mut read = vec![];
+        for l in &list {
+            rights.need_schema(p::LOCK_TABLES, &l.schema)?;
+            rights.need_table(p::SELECT, &l.schema, &l.name)?;
+            if let Some(t) = c.table(&l.schema, &l.name) {
+                let locked = |t: Arc<Table>| LockedTable {
+                    schema: t.schema.clone(),
+                    name: t.name.clone(),
+                    alias: t.name.clone(),
+                    write: l.write,
+                };
+                read.extend(read_by(&c, t).into_iter().map(locked));
+            }
+        }
+        // Those that views read are locked too, as if they were named.
+        list.extend(read);
+        let all = list.iter().map(|l| ((&*l.schema, &*l.name), l.write));
+        let all: Vec<(Name, bool)> = all.collect();
         if let Err(e) = db.lock_tables(&all).await {
             let c = db.catalog().await?;
             let missing = list.iter().find(|l| c.table(&l.schema, &l.name).is_none());
@@ -138,7 +157,7 @@ impl Session {
     }
 
     /// Whether a statement may change definitions in spite of the locks of the session.
-    pub(crate) fn may_define(&self, s: &Stmt) -> Result<()> {
+    pub(crate) fn check_locks(&self, s: &Stmt) -> Result<()> {
         if self.vars.locked.is_empty() {
             return Ok(());
         }

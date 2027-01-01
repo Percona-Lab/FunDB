@@ -74,6 +74,7 @@ impl Catalog {
         Catalog {
             schemas: schemas.collect(),
             packing: self.packing.clone(),
+            settings: self.settings.clone(),
             accounts: self.accounts.clone(),
             own: self.own,
             ..Catalog::default()

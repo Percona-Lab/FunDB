@@ -1043,6 +1043,10 @@ pub enum Compat {
 }
 
 impl Compat {
+    pub fn is_maria(self) -> bool {
+        self == Compat::MariaDb
+    }
+
     pub const ALL: [Compat; 3] = [Compat::MySql97, Compat::MySql80, Compat::MariaDb];
 
     pub fn name(self) -> &'static str {

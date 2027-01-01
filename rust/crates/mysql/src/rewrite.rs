@@ -13,7 +13,9 @@ use crate::types::Type;
 use fundb_engine::Cmp;
 use fundb_parser::deep;
 use fundb_store::Value;
+use fundb_store::table::Table;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// More sources than this are not brought together in one join.
 const MOST_MERGED: usize = MOST_SOURCES / 2;
@@ -778,7 +780,7 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
             b.order = d.order;
         }
         for s in &mut d.sources {
-            s.plain |= b.locking;
+            s.plain |= b.locking && !d.locking;
         }
         let mut rest = d.sources.into_iter();
         if let Some(mut first) = rest.next() {
@@ -797,6 +799,12 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
     }
 }
 
+/// Whether the definition of a view says that its rows are stored first.
+fn is_stored(t: &Arc<Table>) -> bool {
+    let algorithm = t.def.view.as_ref().map(|v| &v.algorithm);
+    algorithm.is_some_and(|a| a.eq_ignore_ascii_case("temptable"))
+}
+
 /// Whether a source is a query that the one around it can take in.
 fn is_simple(b: &Block, i: usize) -> bool {
     let s = &b.sources[i];
@@ -812,7 +820,8 @@ fn is_simple(b: &Block, i: usize) -> bool {
         && !d.counted
         && !reads_recent(d)
         && !d.distinct
-        && !d.locking
+        && (!d.locking || b.locking && s.view.is_some())
+        && !s.view.as_ref().is_some_and(is_stored)
         && !d.straight
         && !b.straight
         && d.limit.is_none()

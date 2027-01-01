@@ -106,7 +106,7 @@ impl Binder<'_> {
         }
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr),
-            Ast::ColumnName(x) => self.column(&x.name),
+            Ast::ColumnName(x) => self.column_named(x),
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| false)),
             Ast::Value(x) => {
                 let (v, truth) = literal(x, self.build.text)?;

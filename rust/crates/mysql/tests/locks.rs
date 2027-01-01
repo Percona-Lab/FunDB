@@ -13,6 +13,7 @@ async fn server(name: &str) -> Arc<Server> {
         ..Options::default()
     });
     let limits = Limits {
+        plugin: None,
         memory: 1 << 30,
         session_memory: 64 << 20,
         trees: 4 << 20,
@@ -93,13 +94,31 @@ async fn tables() {
     assert_eq!(ask(&mut a, "LOCK TABLES a READ, nope WRITE").await, "1146");
     assert_eq!(ask(&mut a, "SELECT COUNT(*) FROM b").await, "0");
 
+    // The tables that a view reads are locked with it.
+    ask(&mut b, "USE s; SET lock_wait_timeout = 1").await;
+    ask(&mut a, "CREATE VIEW v AS SELECT v FROM a").await;
+    assert_eq!(ask(&mut a, "LOCK TABLES v READ").await, "");
+    for (sql, expected) in [
+        ("SELECT * FROM v", "1"),
+        ("SELECT * FROM v q", "1"),
+        ("SELECT id FROM a", "1"),
+        ("SELECT * FROM a x", "1100"),
+        ("INSERT INTO a VALUES (2, 2)", "1099"),
+        ("DROP TABLE a", "1099"),
+        ("DROP VIEW v", "1192"),
+    ] {
+        assert_eq!(ask(&mut a, sql).await, expected, "{sql}");
+    }
+    assert_eq!(ask(&mut b, "SELECT * FROM v").await, "1");
+    assert_eq!(ask(&mut b, "UPDATE a SET v = 2").await, "1205");
+    ask(&mut a, "UNLOCK TABLES; DROP VIEW v").await;
+
     // The same statement is a plan that is kept, before and after.
     ask(&mut a, "LOCK TABLES b WRITE").await;
     assert_eq!(ask(&mut a, "SELECT COUNT(*) FROM b").await, "0");
     ask(&mut a, "LOCK TABLES a WRITE").await;
     assert_eq!(ask(&mut a, "SELECT COUNT(*) FROM b").await, "1100");
     // Others wait, and the end of the session ends its locks.
-    ask(&mut b, "USE s; SET lock_wait_timeout = 1").await;
     assert_eq!(ask(&mut b, "SELECT id FROM a").await, "1205");
     assert_eq!(ask(&mut b, "DROP TABLE a").await, "1205");
     ask(&mut b, "SET lock_wait_timeout = 20").await;

@@ -1,6 +1,7 @@
 //! What clients are told about the columns of results.
 
-use crate::query::Block;
+use crate::expr::Expr;
+use crate::query::{Block, Source, What};
 use crate::types::Type;
 use fundb_collate::Collation;
 use fundb_store::Kind;
@@ -237,17 +238,39 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
     f
 }
 
+/// The source of a column and its number in it.
+fn source_of<'b>(b: &'b Block, e: &Expr) -> Option<(&'b Source, usize)> {
+    let c = e.column()?;
+    Some((b.sources.get(c.source as usize)?, c.column as usize))
+}
+
+/// The column of a table that a column of a source is, also through queries and views.
+fn stored((s, at): (&Source, usize)) -> Option<(&Table, usize)> {
+    match &s.what {
+        What::Table(t) => Some((t, at)),
+        What::Derived(parts) => match &parts[..] {
+            [p] => stored(source_of(&p.block, &p.block.out.get(at)?.e)?),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The columns of the result of a query.
 pub fn of_block(b: &Block) -> Columns {
     Columns::new(b.out.iter().map(|o| {
-        let from = o.e.column().and_then(|c| {
-            let source = b.sources.get(c.source as usize)?;
-            Some((source, source.table()?, c.column as usize))
-        });
-        match from {
-            Some((s, t, at)) => of_table(t, at, &s.alias, &o.name, &o.e.t),
+        let Some(from) = source_of(b, &o.e) else {
+            return of_type(&o.name, &o.e.t);
+        };
+        let mut f = match stored(from) {
+            Some((t, at)) => of_table(t, at, &from.0.alias, &o.name, &o.e.t),
             None => of_type(&o.name, &o.e.t),
+        };
+        f.table = &from.0.alias;
+        if let Some(v) = &from.0.view {
+            f.org_table = &v.name;
         }
+        f
     }))
 }
 

@@ -1,5 +1,6 @@
 //! Names: which column of which query a name stands for, and the tables of FROM.
 
+use crate::accounts::rights::{Guard, Rights};
 use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
 use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
@@ -10,6 +11,7 @@ use fundb_parser::{
     ColumnName, IndexHint, Join, JoinType, OnCondition, ResultSet, TableName, TableSource,
     WildCardField, deep,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::catalog::ColumnType;
 use fundb_store::table::Table;
 use fundb_store::{Catalog, OwnedValue, Value};
@@ -29,6 +31,10 @@ pub trait Variables {
     /// Fails if the session has locked tables, but not this one under this name. Returns whether
     /// it has locked any.
     fn may_use(&self, t: &Table, alias: &str) -> Result<bool>;
+    /// What whoever runs the statement may do, if not everything.
+    fn rights(&self) -> Option<&Arc<Rights>> {
+        None
+    }
 }
 
 /// A parameter of the statement.
@@ -49,6 +55,8 @@ pub struct Binder<'s> {
     /// The current database.
     pub schema: Option<Arc<str>>,
     pub variables: &'s dyn Variables,
+    /// The privileges of which the tables of FROM need one.
+    pub need: u64,
     /// The types of user variables that have a value.
     pub user_types: HashMap<Box<str>, Type>,
     pub params: Vec<Given>,
@@ -80,10 +88,14 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
+    /// How many views are around the present place.
+    pub nested: usize,
     /// How many queries have INTO.
     pub intos: usize,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
+    /// Set for the query of a view: what its names are.
+    pub origins: Option<crate::origins::Origins>,
 }
 
 /// The names of one query.
@@ -348,6 +360,8 @@ impl Binder<'_> {
                 }
                 continue;
             };
+            self.scopes[at].source(src).columns[c as usize].readable()?;
+            self.found(at, (src, c));
             let e = self.scopes[at].take(src, c);
             let s = &mut self.scopes[at];
             if !s.inside {
@@ -481,7 +495,33 @@ impl Binder<'_> {
         }
     }
 
+    /// What is to be checked for a table, unless all is allowed.
+    pub fn guard(&self, schema: &str, name: &str) -> Option<Guard> {
+        self.variables.rights()?.guard(schema, name)
+    }
+
+    /// Notes which columns of a source nobody may read.
+    fn protect(&self, s: &mut Source, t: &Table) {
+        let Some(g) = self.guard(&t.schema, &t.name).map(Arc::new) else {
+            return;
+        };
+        for c in s.columns.iter_mut().filter(|c| !c.hidden) {
+            if g.need_column(privilege::SELECT, &c.name).is_err() {
+                c.secret = Some(g.clone());
+            }
+        }
+    }
+
+    /// A table that is none of a view.
     pub fn table(&mut self, n: &TableName) -> Result<Arc<Table>> {
+        let t = self.table_or_view(n)?;
+        match t.def.view {
+            Some(_) => Err(unsupported("changes of views")),
+            None => Ok(t),
+        }
+    }
+
+    fn table_or_view(&mut self, n: &TableName) -> Result<Arc<Table>> {
         let schema = match (n.schema.is_empty(), &self.schema) {
             (true, None) => return Err(error(1046, "No database selected")),
             (true, Some(s)) => s.to_string(),
@@ -491,6 +531,9 @@ impl Binder<'_> {
             return Err(unsupported("modifiers of tables"));
         }
         let name = n.name.o().as_str();
+        if let Some(g) = self.guard(&schema, &name) {
+            g.need(self.need)?; // also if there is no such table
+        }
         let Some(t) = self.catalog.table(&schema, &name) else {
             if self.catalog.schemas.contains_key(&schema[..]) {
                 return Err(no_such_table(&schema, &name));
@@ -498,9 +541,6 @@ impl Binder<'_> {
             return Err(error(1049, format!("Unknown database '{schema}'")));
         };
         let t = t.clone();
-        if t.def.view.is_some() {
-            return Err(unsupported("views"));
-        }
         if !n.partition_names.is_empty() {
             return Err(unsupported("PARTITION (...)"));
         }
@@ -622,10 +662,23 @@ impl Binder<'_> {
                     s.alias = alias.into();
                     return Ok(s);
                 }
-                let t = self.table(n)?;
-                self.volatile |= self.variables.may_use(&t, &alias)?;
+                let t = self.table_or_view(n)?;
+                // A view, and what it reads, can have any name.
+                let free = self.nested > 0 || t.def.view.is_some();
+                let name = if free { &t.name } else { &alias[..] };
+                self.volatile |= self.variables.may_use(&t, name)?;
+                if let Some(v) = &t.def.view {
+                    // A view has no keys.
+                    check_hints(&n.index_hints, &t, &t.name)?;
+                    // Whoever reads a view needs rights for it and for the tables that it reads.
+                    let mut s = self.view(&t, v, &alias)?;
+                    self.protect(&mut s, &t);
+                    return Ok(s);
+                }
                 check_hints(&n.index_hints, &t, &alias)?;
-                self.source_of(&t, &alias)
+                let mut s = self.source_of(&t, &alias)?;
+                self.protect(&mut s, &t);
+                Ok(s)
             }
             q @ (ResultSet::Select(_) | ResultSet::SetOpr(_) | ResultSet::Subquery(_)) => {
                 if alias.is_empty() {
@@ -741,6 +794,7 @@ impl Binder<'_> {
                     hidden: from.hidden,
                     alias,
                     schema,
+                    secret: from.secret.clone(),
                     local: false,
                 });
                 s.block.out.push(crate::query::Output {
@@ -800,7 +854,7 @@ impl Binder<'_> {
             }
             wanted.push(n.into_owned());
         }
-        let (mut on, mut common, mut taken) = (vec![], vec![], vec![]);
+        let (mut on, mut common, mut taken, mut pairs) = (vec![], vec![], vec![], vec![]);
         for &l in left {
             let (n, hidden, invisible) = of(self, l);
             let skip = if j.natural_join {
@@ -818,6 +872,9 @@ impl Binder<'_> {
                 continue;
             }
             find(self, left, &n)?;
+            for p in [l, r] {
+                self.scope().source(p.0).columns[p.1 as usize].readable()?;
+            }
             let (a, b) = (self.scope().take(l.0, l.1), self.scope().take(r.0, r.1));
             on.push(self.build.compare(
                 "=",
@@ -826,9 +883,11 @@ impl Binder<'_> {
                 b,
                 Default::default(),
             )?);
+            pairs.push([l, r]);
             taken.extend([l, r]);
             common.push(if j.tp == JoinType::RightJoin { r } else { l });
         }
+        self.note_join(&pairs);
         let all = if j.tp == JoinType::RightJoin {
             [right, left].concat()
         } else {
@@ -934,7 +993,9 @@ fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {
     for h in hints {
         for n in &h.index_names {
             let name = n.o().as_str();
-            let known = name.eq_ignore_ascii_case("PRIMARY") && t.hidden_key().is_none()
+            let known = name.eq_ignore_ascii_case("PRIMARY")
+                && t.def.view.is_none()
+                && t.hidden_key().is_none()
                 || t.def
                     .indexes
                     .iter()

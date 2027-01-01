@@ -162,6 +162,8 @@ impl Ddl<'_> {
 
     /// Stores the definition of a table under its name.
     pub fn put_table(&mut self, (schema, name): TableName, def: &catalog::Table) -> Result<()> {
+        // One that nobody can read would make the whole catalog unreadable.
+        Table::new(Arc::new(def.clone()), self.keyspace(), schema, name)?;
         let key = self.keyspace().table(schema, name);
         let me = self.t.lock_owner();
         let waited = |l: &catalog::TableLock| l.waits && l.owner() == me;
@@ -464,7 +466,10 @@ impl Database {
         crate::change!(self, d, {
             d.schema(name.0)?;
             match d.table(name) {
-                Ok(old) if replace && old.def.view.is_none() => d.drop_table(&old)?,
+                Ok(old) if replace && old.def.view.is_some() == def.view.is_some() => {
+                    d.drop_table(&old)?;
+                }
+                Ok(_) if replace => return Err(Failure::NotATable),
                 Ok(_) => return Err(Failure::TableExists),
                 Err(Failure::NoTable) => {}
                 Err(e) => return Err(e),
@@ -506,6 +511,33 @@ impl Database {
                 d.drop_table(&t)?;
             }
             Ok(missing)
+        })
+    }
+
+    /// Drops those of the views that exist, and returns the others with whether they are tables.
+    /// Unless `if_exist`, it drops none if there are any.
+    pub async fn drop_views(
+        &self,
+        names: &[TableName<'_>],
+        if_exist: bool,
+    ) -> Result<Vec<(usize, bool)>> {
+        crate::change!(self, d, {
+            let (mut found, mut others) = (vec![], vec![]);
+            for (i, &name) in names.iter().enumerate() {
+                match d.table(name) {
+                    Ok(t) if t.def.view.is_some() => found.push(t),
+                    Ok(_) => others.push((i, true)),
+                    Err(Failure::NoTable) => others.push((i, false)),
+                    Err(e) => return Err(e),
+                }
+            }
+            if !others.is_empty() && !if_exist {
+                return Ok(others);
+            }
+            for t in found {
+                d.drop_table(&t)?;
+            }
+            Ok(others)
         })
     }
 
