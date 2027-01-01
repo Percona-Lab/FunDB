@@ -9,6 +9,7 @@
 //! other), SECONDS for how long each case runs, ROWS how many rows the tables have, and REPEAT
 //! how often all is done.
 //! With SIZES=1 it compares what trees and plans take with the estimates of their caches.
+//! With EACH=1 it says which sizes the allocations of a statement have.
 //! With COUNTING=n it says what the statistics of a statement cost, with n threads at once.
 //! With IDLE=n,... it opens n sessions instead, and says what memory they take and leave behind.
 
@@ -17,7 +18,7 @@ mod counting;
 #[expect(dead_code)]
 mod raw;
 
-use counting::{ALL, ALL_BYTES, Counting, LIVE};
+use counting::{ALL, ALL_BYTES, Counting, LIVE, SIZES};
 use fundb_mysql::session::{Limits, Server};
 use fundb_mysql::stats::{About, Counter, One, Own, Slot};
 use fundb_server::handler::{Administrator, Connection};
@@ -475,6 +476,7 @@ async fn run(way: &Arc<Way>, pid: &str, case: &'static str, clients: u64, second
         (before, used, start) = (done.load(Relaxed), cpu(pid), Instant::now());
     }
     let count = counts();
+    SIZES.iter().for_each(|s| s.store(0, Relaxed));
     tokio::time::sleep(Duration::from_secs(seconds)).await;
     let now = done.load(Relaxed);
     if case.starts_with("scan") {
@@ -499,6 +501,12 @@ async fn run(way: &Arc<Way>, pid: &str, case: &'static str, clients: u64, second
     if let Way::Memory(_) = **way {
         let each = |i: usize| (all[i] - count[i]) as f64 / n as f64;
         print!(" {:8.1} allocations {:10.0} bytes", each(0), each(1));
+        for (i, s) in SIZES.iter().enumerate() {
+            let share = s.load(Relaxed) as f64 / n as f64;
+            if number("EACH", 0) > 0 && share > 0.05 {
+                print!("\n  {share:6.2} of {} bytes", i * 16);
+            }
+        }
     }
     stop.store(true, Relaxed);
     let mut times = vec![];

@@ -11,6 +11,7 @@ use fundb_wire::{
     SqlError,
 };
 use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The one account that there is until accounts are ported.
@@ -82,9 +83,13 @@ impl Connection {
     }
 }
 
-/// Runs something for a client, and stops it if the client goes away.
-async fn while_there<T>(link: &Link, stop: &fundb_store::Stop, work: impl Future<Output = T>) -> T {
-    let mut work = std::pin::pin!(work);
+/// Runs something for a client, and stops it if the client goes away. It is pinned by the caller,
+/// as a future that is given away takes its place twice.
+async fn while_there<T>(
+    link: &Link,
+    stop: &fundb_store::Stop,
+    mut work: Pin<&mut impl Future<Output = T>>,
+) -> T {
     tokio::select! {
         biased;
         done = &mut work => return done,
@@ -154,8 +159,14 @@ impl Handler for Connection {
         let link = self.link.clone();
         let session = self.session()?;
         let stop = session.stop.clone();
-        let work = session.query(query.text, several, Answer::Client(reply));
-        while_there(&link, &stop, work).await.map_err(told)
+        let answer = Answer::Client(reply);
+        while_there(
+            &link,
+            &stop,
+            pin!(session.query(query.text, several, answer)),
+        )
+        .await
+        .map_err(told)
     }
 
     async fn prepare(&mut self, text: &[u8]) -> Result<Prepared<session::Prepared>, Error> {
@@ -181,8 +192,13 @@ impl Handler for Connection {
         let link = self.link.clone();
         let session = self.session()?;
         let stop = session.stop.clone();
-        let work = session.execute(statement, &mut values, Answer::Client(reply));
-        let done = while_there(&link, &stop, work).await;
+        let answer = Answer::Client(reply);
+        let done = while_there(
+            &link,
+            &stop,
+            pin!(session.execute(statement, &mut values, answer)),
+        )
+        .await;
         values.clear();
         self.values = values;
         done.map_err(told)

@@ -13,13 +13,13 @@ pub mod stored;
 
 pub use design::row_of;
 
-use crate::convert::NOTE;
+use crate::convert::{NOTE, column_for};
 use crate::describe::text_of;
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
 use crate::scope::Binder;
 use crate::variables::Vars;
 use column::{Also, column};
-use design::{Design, Key, KeyKind, column_for, several_primary};
+use design::{Design, Key, KeyKind, several_primary};
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
