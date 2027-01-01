@@ -3,7 +3,7 @@
 use super::encode::integer;
 use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
-use crate::expr::{Build, Expr, Turns};
+use crate::expr::{Build, Expr, Origin, Turns};
 use crate::front::{Cx, Front, by_zero, undefined};
 use crate::types::{self, Document, Type};
 use crate::value::{
@@ -308,7 +308,7 @@ pub fn round_to(b: &mut Build, e: Expr, places: i64) -> Expr {
 
 /// ROUND, TRUNCATE, FLOOR and CEILING.
 fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
-    if args[0].t.kind == Kind::Json {
+    if args[0].t.kind == Kind::Json || args[0].origin == Origin::Silent {
         args[0] = b.as_number(args[0].clone(), false);
     }
     let x = args[0].t;
@@ -474,7 +474,7 @@ fn extreme(b: &mut Build, mut args: Vec<Expr>, largest: bool) -> Result<Expr> {
             .into_iter()
             .map(|a| super::clock::as_date(b, a, t, false, Some(last)));
         let e = b.strict(t, f, args.collect());
-        return Ok(b.as_text(e));
+        return Ok(b.silent(b.as_text(e)));
     }
     if has(Kind::Time) && !only_times {
         t = Type {
@@ -489,7 +489,7 @@ fn extreme(b: &mut Build, mut args: Vec<Expr>, largest: bool) -> Result<Expr> {
         return Ok(b.strict(t, all_digits, vec![e, Expr::info(t.scale as i64)]));
     }
     let args = args.into_iter().map(|a| b.given(a, t)).collect();
-    Ok(b.strict(t, f, args))
+    Ok(b.silent(b.strict(t, f, args)))
 }
 
 /// A DECIMAL with as many digits after the point as its type has.

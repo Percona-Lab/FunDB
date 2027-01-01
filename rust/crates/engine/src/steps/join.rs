@@ -13,6 +13,8 @@ pub enum JoinKind {
     Inner,
     /// The same, or with NULLs if there is none.
     Left,
+    /// It comes once, with the first that fits or with NULLs.
+    First,
     /// It comes once if there is one that fits.
     Semi,
     /// It comes if there is none that fits.
@@ -61,7 +63,8 @@ impl Matches {
             let passes = passed.next_if_eq(&i).is_some();
             if p.right != NOBODY {
                 if passes {
-                    if kind == JoinKind::Left || kind == JoinKind::Semi && !self.found {
+                    let first = matches!(kind, JoinKind::Semi | JoinKind::First) && !self.found;
+                    if first || kind == JoinKind::Left {
                         out.push(i);
                     }
                     self.found = true;

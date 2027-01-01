@@ -28,7 +28,12 @@ pub const TABLE: &[Entry] = &[
     }),
     special("if", 3, 3, choose),
     special("nullif", 2, 2, nullif),
-    special("any_value", 1, 1, |_, mut args| Ok(args.remove(0))),
+    special(
+        "any_value",
+        1,
+        1,
+        |b, mut args| Ok(b.silent(args.remove(0))),
+    ),
     special("isnull", 1, 1, |b, mut args| {
         Ok(b.is_null(args.remove(0), false))
     }),
@@ -46,8 +51,13 @@ pub const TABLE: &[Entry] = &[
         0,
         0,
         Returns::Session(NAME),
-        // Accounts have no roles that are not active.
-        |_, _, _| Ok(Value::string(b"NONE")),
+        |cx, arena, _| {
+            let roles = cx.front::<Front>()?.shared().roles.clone();
+            Ok(match roles {
+                Some(r) => Value::string(arena.copy(r.as_bytes())?),
+                None => Value::NULL,
+            })
+        },
     ),
     entry("connection_id", 0, 0, Returns::Session(ID), |cx, _, _| {
         Ok(Value::uint(cx.front::<Front>()?.shared().id))
@@ -103,7 +113,7 @@ fn coalesce(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
     let arms = arms.collect();
     let e = b.case(arms, last, t);
     if t.kind != Kind::Decimal {
-        return Ok(e);
+        return Ok(b.silent(e));
     }
     let scale = Expr::info(t.scale as i64);
     Ok(b.strict(t, super::number::all_digits, vec![e, scale]))
@@ -212,7 +222,7 @@ fn user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>>
 }
 
 fn current_user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>> {
-    let name = format!("{}@%", cx.front::<Front>()?.shared().user);
+    let name = cx.front::<Front>()?.shared().account.clone();
     Ok(Value::string(arena.copy(name.as_bytes())?))
 }
 

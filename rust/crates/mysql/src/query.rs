@@ -1,8 +1,10 @@
 //! Queries after the names in them were looked up: what the binder makes and the planner reads.
 
+use crate::accounts::rights::Guard;
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
 use fundb_engine::steps::Rows;
+use fundb_store::accounts::privilege;
 use fundb_store::catalog::{Column, ColumnType, Table as Definition};
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
@@ -74,6 +76,18 @@ pub struct Source {
     pub stands: Option<Stands>,
     /// It is a query of WITH.
     pub with: Option<Shared>,
+    /// The view whose query it is.
+    pub view: Option<Arc<Table>>,
+    pub hinted: Hinted,
+}
+
+/// What hints say about the indexes of a table.
+#[derive(Clone, Default)]
+pub struct Hinted {
+    /// These are not to be used.
+    pub without: Vec<usize>,
+    /// All rows are only to be read if no index leads to fewer.
+    pub forced: bool,
 }
 
 /// A query of WITH that several sources can read.
@@ -163,6 +177,8 @@ pub struct SourceColumn {
     /// The table that it comes from, if the source is a join.
     pub alias: Arc<str>,
     pub schema: Arc<str>,
+    /// It is a column that whoever runs the statement may not read.
+    pub secret: Option<Arc<Guard>>,
     /// As in `expr::Column`.
     pub local: bool,
 }
@@ -356,6 +372,8 @@ impl Source {
             plain: false,
             stands: None,
             with: None,
+            view: None,
+            hinted: Hinted::default(),
         }
     }
 
@@ -413,8 +431,15 @@ impl SourceColumn {
             hidden: false,
             alias: "".into(),
             schema: "".into(),
+            secret: None,
             local: false,
         }
+    }
+
+    /// Fails if it is secret.
+    pub fn readable(&self) -> fundb_engine::Result<()> {
+        let need = |g: &Arc<Guard>| g.need_column(privilege::SELECT, &self.name);
+        self.secret.as_ref().map_or(Ok(()), need)
     }
 }
 
@@ -489,6 +514,12 @@ impl Block {
         }
     }
 
+    /// Finds out again what its expressions need, after something about its subqueries changed.
+    pub fn renew(&mut self) {
+        let deps: Vec<Deps> = self.subqueries.iter().map(|q| q.deps).collect();
+        self.each_own(&mut |e| e.renew(&deps));
+    }
+
     /// Changes leaves in all its expressions.
     pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for q in &mut self.subqueries {
@@ -515,14 +546,18 @@ impl Subquery {
         }
     }
 
-    /// Finds out again which sources it reads.
-    fn renew(&mut self) {
+    /// What it reads of the block that it is in.
+    pub fn inputs(&self) -> impl Iterator<Item = &Expr> {
         let of: &[Expr] = match &self.kind {
             SubqueryKind::Member { of, .. } => of,
             _ => &[],
         };
-        let outer = self.block.outer.iter().map(|o| &o.e);
-        let sources = outer.chain(of).fold(0, |d, e| d | e.deps & SOURCES);
+        self.block.outer.iter().map(|o| &o.e).chain(of)
+    }
+
+    /// Finds out again which sources it reads.
+    fn renew(&mut self) {
+        let sources = self.inputs().fold(0, |d, e| d | e.deps & SOURCES);
         self.deps = self.deps & !SOURCES | sources;
     }
 }

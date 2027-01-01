@@ -385,7 +385,7 @@ mod tests {
         ] {
             let mut p = Parser::new();
             p.maria_db = true;
-            let e = p.parse(wrong.as_bytes()).err().expect(wrong);
+            let e = p.parse(wrong.as_bytes()).expect_err(wrong);
             let text = String::from_utf8_lossy(&e.full()).into_owned();
             assert!(text.contains(&format!("near \"{at}\"")), "{text}");
         }

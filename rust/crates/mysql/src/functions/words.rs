@@ -15,7 +15,8 @@ use fundb_store::{Arena, Kind, Value, decimal};
 use std::cmp::Ordering;
 
 pub const TABLE: &[Entry] = &[
-    special("format", 2, 3, |b, args| {
+    special("format", 2, 3, |b, mut args| {
+        args[0] = b.plain_number(std::mem::replace(&mut args[0], Expr::null()));
         let t = Type {
             length: 64,
             collation: b.text,
@@ -111,7 +112,11 @@ pub const TABLE: &[Entry] = &[
     special("char_func", 2, MANY, |b, mut args| {
         let set = args.pop().unwrap_or_else(Expr::null);
         let t = Type::of(Kind::Bytes).length(args.len() as u32 * 4);
-        let e = b.call(t, char_of, args);
+        let args = args.into_iter().map(|a| match a.origin {
+            Origin::Silent => b.as_whole(a),
+            _ => a,
+        });
+        let e = b.call(t, char_of, args.collect());
         match set.value() {
             Some(v) if v.is_null() => Ok(e),
             _ => using(b, e, set),

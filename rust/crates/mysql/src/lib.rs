@@ -34,6 +34,7 @@
 //!   All others are parameters, whose values a plan does not see.
 //! * Recursion over syntax trees and expressions goes through `fundb_parser::deep`.
 
+pub mod accounts;
 pub mod aggregates;
 pub mod answer;
 pub mod bind;
@@ -61,6 +62,7 @@ mod json_table;
 pub mod listing;
 pub mod modes;
 pub mod optimize;
+pub mod origins;
 pub mod path;
 pub mod plan;
 pub mod query;
@@ -75,6 +77,7 @@ pub mod text;
 pub mod types;
 pub mod value;
 pub mod variables;
+pub mod views;
 pub mod window;
 mod with;
 pub mod write;

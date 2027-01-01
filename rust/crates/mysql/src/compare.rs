@@ -182,10 +182,7 @@ impl Build {
 
     /// A number like 20 that is compared with a YEAR column is 2020.
     fn as_year(&mut self, e: Expr, other: &Side) -> Expr {
-        if other.t.width != Some(ColumnType::Year)
-            || other.column.is_none()
-            || e.origin == Origin::Computed
-        {
+        if other.t.width != Some(ColumnType::Year) || other.column.is_none() || e.is_computed() {
             return e;
         }
         let origin = e.origin;
@@ -248,7 +245,7 @@ impl Build {
         }
         let number = e.t.is_integer() || e.t.kind == Kind::Decimal;
         if number {
-            if other.column.is_none() || e.origin == Origin::Computed {
+            if other.column.is_none() || e.is_computed() {
                 return e;
             }
             if e.origin != Origin::Literal {
@@ -332,7 +329,7 @@ impl Build {
         }
         // A text that is compared with an integer is a DECIMAL in MariaDB.
         let exact = self.modes.is_maria() && other.is_integer();
-        let once = if e.t.kind == Kind::Bytes && e.value().is_some() {
+        let once = if e.t.kind == Kind::Bytes && e.value().is_some() || e.origin == Origin::Silent {
             Expr::info(-1)
         } else {
             self.once(&e)

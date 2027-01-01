@@ -63,7 +63,7 @@ pub enum Returns {
     Text,
     /// The same, but it can be NULL.
     TextOrNull,
-    /// Text of letters and digits with up to so many characters.
+    /// Text of letters and digits with up to so many characters, or as `length_of` has it if 0.
     Ascii(u32),
     /// An integer that is NULL only if an argument is.
     Count,
@@ -299,7 +299,7 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
         .map(|(i, a)| match () {
             _ if of_json || f.name == "coercibility" => a,
             _ if whole.contains(&i) => b.as_whole(a),
-            _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
+            _ if matches!(f.name, "hex" | "bit_count") => b.in_range(b.chosen(a)),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
             _ if in_numbers && !matches!(f.name, "greatest" | "least") => b.counted(a),
             _ if a.t.kind == Kind::Json && is_in(date::TABLE) => b.from_json(a, ColumnType::Date),
@@ -329,7 +329,11 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
             t
         }
         Returns::Ascii(length) => Type {
-            length,
+            length: if length > 0 {
+                length
+            } else {
+                length_of(f.name, &args)
+            },
             collation: b.text,
             ..Type::of(Kind::String)
         },
@@ -409,6 +413,12 @@ fn length_of(name: &str, args: &[Expr]) -> u32 {
         }
         "repeat" => number(1).map_or(1 << 16, |n| first.saturating_mul(n).min(i32::MAX as u32)),
         "lpad" | "rpad" => number(1).unwrap_or(1 << 16),
+        "hex" => match args.first() {
+            Some(a) if a.t.is_number() => 16,
+            // A character has up to 4 bytes.
+            Some(a) if a.t.compares_as_text() => first.saturating_mul(8),
+            _ => first.saturating_mul(2),
+        },
         "substring_index" | "trim" | "ltrim" | "rtrim" => first,
         _ => args.iter().fold(0, |n, a| n.saturating_add(a.t.chars())),
     }

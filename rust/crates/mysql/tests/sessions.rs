@@ -1,79 +1,13 @@
 //! Statements of sessions, with their results, errors and warnings. They need a FoundationDB, which
 //! FDB_CLUSTER_FILE names.
 
-use fundb_engine::Error;
-use fundb_mysql::error::sent;
-use fundb_mysql::session::{Limits, Server, Session};
-use fundb_store::{Database, Options};
+mod common;
+
+use common::*;
+use fundb_mysql::session::{Server, Session};
+use fundb_store::catalog::AccountName;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-
-struct Client(Session);
-
-async fn server(name: &str) -> Arc<Server> {
-    let db = Database::open(Options {
-        keyspace: format!("sessions-{name}"),
-        ..Options::default()
-    });
-    let server = serving(db.await.unwrap());
-    let mut c = client(&server);
-    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
-    server
-}
-
-fn serving(db: Database) -> Arc<Server> {
-    let limits = Limits {
-        memory: 1 << 30,
-        session_memory: 64 << 20,
-        trees: 4 << 20,
-        plans: 4 << 20,
-    };
-    Arc::new(Server::new(db, limits))
-}
-
-fn client(server: &Arc<Server>) -> Client {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Relaxed);
-    Client(Session::new(server, id, "root", "localhost", Arc::new(|| {})).unwrap())
-}
-
-impl Client {
-    /// The rows as text, with `|` between the values.
-    async fn try_rows(&mut self, sql: &str) -> Result<Vec<String>, Error> {
-        let kept = self.0.ask(sql).await?;
-        let text = |v: &fundb_store::OwnedValue| {
-            let mut s = vec![];
-            v.get().write_text(&mut s);
-            String::from_utf8_lossy(&s).into_owned()
-        };
-        let row = |r: &Vec<_>| r.iter().map(text).collect::<Vec<_>>().join("|");
-        Ok(kept.rows.iter().map(row).collect())
-    }
-
-    async fn rows(&mut self, sql: &str) -> Vec<String> {
-        let rows = self.try_rows(sql).await;
-        rows.unwrap_or_else(|e| panic!("{sql}: {}", sent(&e).message))
-    }
-
-    async fn run(&mut self, sql: &str) {
-        for s in sql.split(';') {
-            self.rows(s).await;
-        }
-    }
-
-    async fn is(&mut self, sql: &str, rows: &[&str]) {
-        assert_eq!(self.rows(sql).await, rows, "{sql}");
-    }
-
-    async fn fails(&mut self, sql: &str, code: u16) {
-        match self.try_rows(sql).await {
-            Ok(rows) => panic!("{sql}: {rows:?}"),
-            Err(e) => assert_eq!(sent(&e).code, code, "{sql}: {}", sent(&e).message),
-        }
-    }
-}
-
 const TABLES: &str = "USE s; \
     CREATE TABLE a (id INT PRIMARY KEY, k INT, v VARCHAR(10), n DECIMAL(8,2), KEY (k), KEY (v, k)); \
     CREATE TABLE b (id INT AUTO_INCREMENT PRIMARY KEY, k INT, d DATE, UNIQUE KEY (k)); \
@@ -1097,4 +1031,292 @@ async fn documents_of_mariadb() {
         4178,
     )
     .await;
+}
+
+/// The answers are those of MySQL 9.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_zones() {
+    let server = server("zones").await;
+    let mut c = client(&server);
+    c.run("USE s; SET time_zone='Europe/Berlin'").await;
+    c.run(
+        "CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, t3 TIMESTAMP(3) NULL, dt DATETIME, \
+         d TIMESTAMP NOT NULL DEFAULT '2026-07-01 12:00:00', KEY (ts)); \
+         INSERT INTO z (id, ts, dt) VALUES (1, '2026-10-25 02:30:00', '2026-10-25 02:30:00'), \
+         (2, '2026-07-01 00:00:00', '2026-07-01 00:00:00'), (3, NULL, NULL)",
+    )
+    .await;
+    // An hour that there is twice: both moments are found, whether by index or not.
+    c.run("SET time_zone='UTC'; INSERT INTO z (id, ts) VALUES (4, '2026-10-25 01:30:00')")
+        .await;
+    c.is(
+        "SELECT id, ts, d, unix_timestamp(ts) FROM z WHERE id <> 3 ORDER BY id",
+        &[
+            "1|2026-10-25 00:30:00|2026-07-01 10:00:00|1792888200",
+            "2|2026-06-30 22:00:00|2026-07-01 10:00:00|1782856800",
+            "4|2026-10-25 01:30:00|2026-07-01 10:00:00|1792891800",
+        ],
+    )
+    .await;
+    c.run("SET time_zone='Europe/Berlin'").await;
+    for hint in ["", "IGNORE INDEX (ts)"] {
+        let q = format!("SELECT id FROM z {hint} WHERE ts = '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts > '2026-10-25 02:29:59' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts < '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["2"]).await;
+    }
+    c.is("SELECT id FROM z WHERE ts = dt ORDER BY id", &["1", "2"])
+        .await;
+    c.is(
+        "SELECT min(ts), (SELECT max(ts) FROM z) FROM z",
+        &["2026-07-01 00:00:00|2026-10-25 02:30:00"],
+    )
+    .await;
+    // Clocks were set forward at 2:00.
+    c.fails(
+        "INSERT INTO z (id, ts) VALUES (5, '2026-03-29 02:30:00')",
+        1292,
+    )
+    .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, t3) VALUES (5, '2026-03-29 02:30:00.886')")
+        .await;
+    c.is(
+        "SHOW WARNINGS",
+        &["Warning|1299|Invalid TIMESTAMP value in column 't3' at row 1"],
+    )
+    .await;
+    c.is(
+        "SELECT t3 FROM z WHERE id = 5",
+        &["2026-03-29 03:00:00.886"],
+    )
+    .await;
+    // Changes, and columns that get the values of others.
+    c.run("INSERT INTO z (id, ts, dt, t3) VALUES (6, '2026-01-01 00:00:00', ts, dt)")
+        .await;
+    c.run("UPDATE z SET ts = ts + INTERVAL 1 HOUR, dt = ts WHERE id = 6")
+        .await;
+    c.run("INSERT INTO z (id) VALUES (6) ON DUPLICATE KEY UPDATE d = ts")
+        .await;
+    c.is(
+        "SELECT ts, dt, t3, d, default(d) FROM z WHERE id = 6",
+        &["2026-01-01 01:00:00|2026-01-01 01:00:00|2026-01-01 00:00:00.000|2026-01-01 01:00:00|2026-07-01 12:00:00"],
+    )
+    .await;
+    // Hints of changes too, and the default of a column is a moment.
+    c.run("INSERT /*+ SET_VAR(time_zone='+05:00') */ INTO z (id, ts) VALUES (7, '2026-01-01 05:00:00')")
+        .await;
+    c.run(
+        "UPDATE /*+ SET_VAR(time_zone='+05:00') */ z SET t3 = '2026-01-01 05:00:00' WHERE id = 7",
+    )
+    .await;
+    c.run("SET time_zone='+00:00'").await;
+    c.is(
+        "SELECT ts, t3, d FROM z WHERE id = 7",
+        &["2026-01-01 00:00:00|2026-01-01 00:00:00.000|2026-07-01 10:00:00"],
+    )
+    .await;
+    let made = c.rows("SHOW CREATE TABLE z").await.concat();
+    assert!(made.contains("DEFAULT '2026-07-01 10:00:00'"), "{made}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_dates_and_nulls() {
+    let server = server("zeros").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, d DATE, a INT NOT NULL DEFAULT 5)")
+        .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, ts, d) VALUES (1, 0, '2026-00-01')")
+        .await;
+    let q = "SELECT date(ts), cast(ts AS DATE), cast(ts AS DATETIME), date(d), timestamp(d) FROM z";
+    c.is(
+        q,
+        &["0000-00-00|0000-00-00|0000-00-00 00:00:00|2026-00-01|2026-00-01 00:00:00"],
+    )
+    .await;
+    c.run("SET sql_mode='NO_ZERO_DATE'").await;
+    c.is(q, &["NULL|NULL|NULL|2026-00-01|2026-00-01 00:00:00"])
+        .await;
+    c.run("SET sql_mode='NO_ZERO_IN_DATE'").await;
+    c.is(
+        "SELECT date(d), cast(d AS DATE), timestamp(d) FROM z",
+        &["NULL|NULL|NULL"],
+    )
+    .await;
+    // NULL for a column without is an error for a single row, and after ON DUPLICATE KEY UPDATE of a query.
+    let set = "ON DUPLICATE KEY UPDATE a = nullif(1, 1)";
+    c.fails(&format!("INSERT INTO z (id) VALUES (1) {set}"), 1048)
+        .await;
+    c.fails(&format!("INSERT INTO z (id) SELECT 1 {set}"), 1048)
+        .await;
+    c.run(&format!("INSERT INTO z (id) VALUES (1), (2) {set}"))
+        .await;
+    c.is("SELECT id, a FROM z ORDER BY id", &["1|0", "2|5"])
+        .await;
+}
+
+/// Accounts of their own for a test, as sessions that have logged in.
+async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
+    let mut c = client(server);
+    let name = AccountName {
+        user: user.into(),
+        host: "%".into(),
+    };
+    let catalog = server.db.catalog().await.unwrap();
+    c.0.sign_in(name, &catalog, false);
+    c
+}
+
+#[tokio::test]
+async fn privileges() {
+    let server = server("privileges").await;
+    let mut root = client(&server);
+    root.run(
+        "DROP USER IF EXISTS u, w; DROP ROLE IF EXISTS r; CREATE TABLE s.t (a INT PRIMARY KEY, b \
+         INT, c INT); INSERT INTO s.t VALUES (1, 2, 3); CREATE TABLE s.o (a INT PRIMARY KEY); \
+         CREATE USER u IDENTIFIED BY 'one', w; CREATE ROLE r",
+    )
+    .await;
+    let mut u = signed_in(&server, "u").await;
+    for (sql, code) in [
+        ("SELECT 1 FROM s.t", 1142),
+        ("SELECT * FROM s.nothing", 1142),
+        ("SELECT (SELECT MAX(a) FROM s.t)", 1142),
+        ("INSERT INTO s.t VALUES (5, 5, 5)", 1142),
+        ("UPDATE s.t SET a = 1", 1142),
+        ("DELETE FROM s.t", 1142),
+        ("DROP TABLE s.t", 1142),
+        ("USE s", 1044),
+        ("DROP DATABASE s", 1044),
+        ("CREATE USER x", 1227),
+        ("SET GLOBAL max_connections = 5", 1227),
+        ("SELECT * FROM mysql.user", 1142),
+    ] {
+        u.fails(sql, code).await;
+    }
+    u.is("SHOW DATABASES", &["information_schema"]).await;
+
+    // Columns.
+    root.run("GRANT SELECT (a, b), INSERT (a), UPDATE (b) ON s.t TO u")
+        .await;
+    u.is("SELECT a, b FROM s.t", &["1|2"]).await;
+    u.is("SELECT COUNT(*) FROM s.t", &["1"]).await;
+    for sql in [
+        "SELECT c FROM s.t",
+        "SELECT a FROM s.t WHERE c = 3",
+        "SELECT a FROM s.t ORDER BY c",
+        "SELECT MAX(c) FROM s.t",
+        "INSERT INTO s.t (a, b) VALUES (7, 7)",
+        "INSERT INTO s.t (a) VALUES (1) ON DUPLICATE KEY UPDATE c = 1",
+        "UPDATE s.t SET b = c",
+        "UPDATE s.t SET c = 1",
+    ] {
+        u.fails(sql, 1143).await;
+    }
+    u.fails("SELECT * FROM s.t", 1142).await;
+    u.run("INSERT INTO s.t (a) VALUES (7); UPDATE s.t SET b = 9 WHERE a = 7")
+        .await;
+    let sql = "SELECT column_name FROM information_schema.columns WHERE table_schema = 's'";
+    u.is(sql, &["a", "b"]).await;
+
+    // A plan that is kept is not for somebody who may not use it.
+    let same = "SELECT b FROM s.t WHERE a = 1";
+    root.is(same, &["2"]).await;
+    u.is(same, &["2"]).await;
+    let mut w = signed_in(&server, "w").await;
+    w.fails(same, 1142).await;
+    root.run("REVOKE SELECT (a, b) ON s.t FROM u").await;
+    u.fails(same, 1142).await;
+
+    // Roles.
+    root.run("GRANT SELECT ON s.* TO r; GRANT r TO w").await;
+    w.fails(same, 1142).await;
+    w.run("SET ROLE r").await;
+    w.is(same, &["2"]).await;
+    w.is("SELECT CURRENT_ROLE()", &["`r`@`%`"]).await;
+    w.is(
+        "SHOW GRANTS",
+        &[
+            "GRANT USAGE ON *.* TO `w`@`%`",
+            "GRANT SELECT ON `s`.* TO `w`@`%`",
+            "GRANT `r`@`%` TO `w`@`%`",
+        ],
+    )
+    .await;
+    w.fails("GRANT SELECT ON s.* TO u", 1044).await;
+    w.run("SET ROLE NONE").await;
+    w.fails(same, 1142).await;
+    root.run("DROP USER u").await;
+    u.fails("SELECT a FROM s.o", 1142).await;
+}
+
+#[tokio::test]
+async fn passwords() {
+    let server = server("passwords").await;
+    let mut root = client(&server);
+    root.run("DROP USER IF EXISTS u; CREATE USER u IDENTIFIED BY 'a secret'")
+        .await;
+    let shown = root.rows("SHOW CREATE USER u").await.concat();
+    assert!(
+        shown.contains("caching_sha2_password") && !shown.contains("a secret"),
+        "{shown}"
+    );
+    // What it shows makes the same account.
+    root.run("SET print_identified_with_as_hex = ON").await;
+    let text = root.rows("SHOW CREATE USER u").await.concat();
+    root.run("DROP USER u").await;
+    root.run(&text).await;
+    root.run("SET print_identified_with_as_hex = OFF").await;
+    root.is("SHOW CREATE USER u", &[&shown]).await;
+
+    let catalog = server.db.catalog().await.unwrap();
+    let name = AccountName {
+        user: "u".into(),
+        host: "%".into(),
+    };
+    let mut u = client(&server);
+    u.0.sign_in(name, &catalog, true);
+    u.fails("SELECT 1", 1820).await;
+    u.fails("ALTER USER root IDENTIFIED BY 'x'", 1820).await;
+    u.run("ALTER USER USER() IDENTIFIED BY 'another'").await;
+    u.is("SELECT 1", &["1"]).await;
+}
+
+/// Which texts count as numbers without a warning, and integers that are signed or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn texts_as_numbers() {
+    let server = server("silent").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE t (i INT, u BIGINT UNSIGNED, v VARCHAR(20), KEY ((HEX(v))));
+         INSERT INTO t VALUES (2, 18446744073709551615, 'abc')",
+    )
+    .await;
+    for (sql, row) in [
+        ("COALESCE(v, v) + 0", "0"),
+        ("IFNULL(v, v) | 1", "1"),
+        ("SUM(GREATEST(v, 'a'))", "0"),
+        ("BIT_AND(COALESCE(v, v))", "0"),
+        ("MIN(v) + 0", "0"),
+        ("COALESCE(v, v) = 0", "1"),
+        ("ROUND(COALESCE(v, v))", "0"),
+        ("(SELECT v FROM t) + 0", "0"),
+        ("IF(u > i, u, i) >> 1", "9223372036854775807"),
+        ("CAST(IF(u > i, u, i) AS SIGNED)", "-1"),
+        ("BIT_COUNT(CASE WHEN i THEN u ELSE i END)", "64"),
+    ] {
+        c.is(&format!("SELECT {sql} FROM t"), &[row]).await;
+        c.is("SHOW WARNINGS", &[]).await;
+    }
+    for sql in [
+        "v + 0",
+        "IF(i, v, v) + 0",
+        "MIN(v) OVER () + 0",
+        "CONCAT(v) | 0",
+    ] {
+        c.is(&format!("SELECT {sql} FROM t"), &["0"]).await;
+        let warnings = c.rows("SHOW WARNINGS").await;
+        assert_eq!(warnings.len(), 1, "{sql}");
+    }
 }

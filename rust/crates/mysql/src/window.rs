@@ -234,7 +234,7 @@ impl Binder<'_> {
         }
         e.change(&mut |e| {
             if let Node::Aggregate(n) = e.node {
-                e.node = Node::Windowed(base + n);
+                (e.node, e.origin) = (Node::Windowed(base + n), Origin::Computed);
             }
         });
         Ok(e)

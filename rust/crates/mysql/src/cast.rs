@@ -2,11 +2,12 @@
 
 use crate::convert::{assign, nearest};
 use crate::error::{error, unsupported};
-use crate::expr::{Build, Expr, Node, same};
+use crate::expr::{Build, Expr, Node, Origin, same};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::{Document, Firm, MAX_PACKET, Type};
 use crate::value::{
-    self, bits, check_as, check_number, entire, leading, number_in, printable, to_number, trim,
+    self, bits, check_as, check_number, entire, leading, number_in, of_whole, printable, to_number,
+    trim,
 };
 use fundb_collate::Collation;
 use fundb_engine::Result;
@@ -79,7 +80,7 @@ impl Build {
     pub fn as_whole(&self, e: Expr) -> Expr {
         let e = match e.t.kind {
             Kind::Json => self.from_json(e, ColumnType::BigInt),
-            _ => self.in_range(self.counted(self.unwritten(e))),
+            _ => self.in_range(self.counted(self.unwritten(self.chosen(e)))),
         };
         if !e.t.is_text() && e.t.kind != Kind::Json {
             return e;
@@ -88,7 +89,27 @@ impl Build {
             not_null: e.t.not_null,
             ..Type::of(Kind::Int)
         };
-        self.strict(t, whole_of, vec![e])
+        let f = match e.origin {
+            Origin::Silent => whole_silently,
+            _ => whole_of,
+        };
+        self.strict(t, f, vec![e])
+    }
+
+    /// The bits of one of several integers.
+    pub fn chosen(&self, e: Expr) -> Expr {
+        if e.origin != Origin::Choice {
+            return e;
+        }
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(Kind::Int)
+        };
+        let f: fundb_engine::Function = |_, _, a| {
+            let n = of_whole(&decimal::unscaled(&a[0]));
+            Ok(n.map_or(Value::NULL, |n| Value::int(n.n as i64)))
+        };
+        self.strict(t, f, vec![e])
     }
 
     /// A date or time that a function wrote as text counts as the number of its digits.
@@ -144,6 +165,9 @@ impl Build {
         if !e.t.is_text() {
             return e;
         }
+        if e.origin == Origin::Silent && !exact {
+            return self.plain_number(e);
+        }
         let f = if exact {
             checked::<true>
         } else {
@@ -191,7 +215,7 @@ impl Build {
             mysql::TYPE_JSON => return Ok(crate::functions::to_json(self, e)),
             mysql::TYPE_NEW_DECIMAL | mysql::TYPE_DOUBLE => self.extracted(e),
             _ if e.t.kind == Kind::Json => self.part_for(e, to),
-            mysql::TYPE_LONGLONG => self.in_range(self.unwritten(e)),
+            mysql::TYPE_LONGLONG => self.in_range(self.unwritten(self.chosen(e))),
             _ => e,
         };
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));
@@ -259,7 +283,10 @@ impl Build {
                 } else {
                     float::<false>
                 };
-                return Ok(self.strict(t, f, vec![e]));
+                return Ok(match e.origin {
+                    Origin::Silent => self.given(e, t),
+                    _ => self.strict(t, f, vec![e]),
+                });
             }
             _ => return Err(unsupported("CAST to this type")),
         }
@@ -546,6 +573,10 @@ fn whole_of<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<
         Whole::Done(v) => v,
         Whole::Rest(v) => Value::int(bits(&v, arena) as i64),
     })
+}
+
+fn whole_silently<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::int(leading(a[0].s).0 as i64))
 }
 
 fn checked<'a, const EXACT: bool>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {

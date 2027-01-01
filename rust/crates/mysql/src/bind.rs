@@ -115,7 +115,7 @@ impl Binder<'_> {
         }
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr),
-            Ast::ColumnName(x) => self.column(&x.name),
+            Ast::ColumnName(x) => self.column_named(x),
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| false)),
             Ast::Value(x) => {
                 let (v, truth) = literal(x, self.build.text)?;
@@ -779,7 +779,17 @@ impl Binder<'_> {
         self.add_subquery(s, kind?)
     }
 
-    fn add_subquery(&mut self, s: Scope, kind: SubqueryKind) -> Result<Expr> {
+    fn add_subquery(&mut self, mut s: Scope, kind: SubqueryKind) -> Result<Expr> {
+        // That EXISTS wants at least one row says nothing, if the plan knows that it says so.
+        if matches!(kind, SubqueryKind::Exists)
+            && let Some(l) = &mut s.block.limit
+            && let Node::Param(n) = l.node
+            && let Some(p) = self.params.get_mut(n as usize)
+            && let Some(v) = &p.literal
+        {
+            p.fixed = true;
+            *l = Expr::literal(&v.get());
+        }
         let mut t = match &kind {
             SubqueryKind::Value => s.block.out[0].e.t,
             SubqueryKind::Exists => Type::TRUTH,
@@ -810,12 +820,12 @@ impl Binder<'_> {
             deps,
         });
         let n = list.len() as u32 - 1;
-        Ok(Expr {
+        Ok(self.build.silent(Expr {
             t,
             node: Node::Subquery(n),
             deps,
             origin: Origin::Computed,
-        })
+        }))
     }
 
     /// The columns of the result of the innermost query, as expressions about it.
@@ -1022,9 +1032,11 @@ impl Binder<'_> {
                         width: Some(ColumnType::Char),
                         ..of
                     };
-                    return Ok(self.add_aggregate(kind, args, false, t));
+                    let e = self.add_aggregate(kind, args, false, t);
+                    return Ok(self.build.silent(e));
                 }
-                Ok(self.add_aggregate(kind, args, false, of))
+                let e = self.add_aggregate(kind, args, false, of);
+                Ok(self.build.silent(e))
             }
             _ => self.sum(args, distinct, name == "avg"),
         }
@@ -1081,7 +1093,8 @@ impl Binder<'_> {
         if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
             let t = Type::of(Kind::Float);
             let once = self.build.once(e);
-            if e.t.kind == Kind::Json || e.t.document >= Document::Counted {
+            let silent = e.origin == Origin::Silent;
+            if e.t.kind == Kind::Json || e.t.document >= Document::Counted || silent {
                 args = args
                     .into_iter()
                     .map(|a| self.build.as_number(a, false))
@@ -1240,6 +1253,7 @@ impl Binder<'_> {
         if e.t.kind == Kind::Json || e.t.document >= Document::Counted {
             e = self.build.as_number(e, false);
         }
+        e = self.build.plain_number(e);
         let of = e.t;
         let time = of.is_time() || of.kind == Kind::Time;
         let exact = of.is_integer() || time || of.kind == Kind::Decimal;

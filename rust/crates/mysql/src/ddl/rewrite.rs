@@ -8,6 +8,30 @@ pub const DEFAULT: &str = "\u{1}default";
 pub const VISIBLE: &str = "\u{1}visible";
 pub const INVISIBLE: &str = "\u{1}invisible";
 
+/// What ALTER VIEW begins with instead.
+const ALTERED: &[u8] = b"CREATE /*ALTER*/ OR REPLACE";
+
+/// What CREATE VIEW IF NOT EXISTS begins with instead.
+const MAYBE: &[u8] = b"CREATE /*IF NOT EXISTS*/";
+
+pub fn is_maybe(sql: &[u8]) -> bool {
+    sql.trim_ascii_start().starts_with(MAYBE)
+}
+
+/// Whether CREATE VIEW was ALTER VIEW.
+pub fn is_altered(sql: &[u8]) -> bool {
+    sql.trim_ascii_start().starts_with(ALTERED)
+}
+
+/// Whether CREATE VIEW ends with CHECK OPTION.
+pub fn is_checked(sql: &[u8]) -> bool {
+    let all = tokens(sql, false, false);
+    let words = all.iter().rev().skip_while(|t| t.is_sign(b';')).take(2);
+    words
+        .map(|t| t.is_one(&["CHECK", "OPTION"]))
+        .eq([true, true])
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Word,
@@ -155,6 +179,20 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
         return None;
     }
     let all = tokens(sql, ansi_quotes, no_escapes);
+    let kind = |t: &Token| t.is_one(&["VIEW", "TABLE", "AS", "TRIGGER", "EVENT"]);
+    if let Some(v) = all.iter().position(kind).filter(|&i| all[i].is("VIEW")) {
+        if alter {
+            let rest = &sql[first + b"ALTER".len()..];
+            return Some([ALTERED, rest].concat());
+        }
+        let names = all.get(v + 1..v + 5)?;
+        let maybe = ["IF", "NOT", "EXISTS"];
+        if !names.iter().zip(maybe).all(|(t, w)| t.is(w)) {
+            return None;
+        }
+        let to = first + b"CREATE".len();
+        return Some([MAYBE, &sql[to..names[0].at], &sql[names[3].at..]].concat());
+    }
     let table = all.iter().take(5).position(|t| t.is("TABLE"))?;
     let mut out = vec![];
     let mut done = 0;

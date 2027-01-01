@@ -10,6 +10,7 @@ use crate::convert::{Fit, fit};
 use crate::emit::Layout;
 use crate::expr::{AGGREGATE, Expr, Node, OUTER, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::front::Front;
+use crate::plan::Before;
 use fundb_engine::{Cmp, Context};
 use fundb_store::keys::Bound;
 use fundb_store::table::Table;
@@ -30,8 +31,10 @@ pub struct Known<'a> {
     db: Option<&'a Database>,
     front: &'a Front,
     params: RefCell<Vec<OwnedValue>>,
-    /// How many values of parameters there are.
+    /// The values of which parameters there are: of the first ones, and of those that are computed
+    /// from them.
     given: usize,
+    computed: RefCell<Vec<u32>>,
     found: RefCell<Vec<Found>>,
     tests: RefCell<Vec<Test>>,
     /// The share of rows for all conditions that have a test, instead of their own.
@@ -79,10 +82,10 @@ pub struct Facts {
 }
 
 impl Given {
-    fn of(e: &Expr, given: usize) -> Option<Given> {
+    fn of(e: &Expr, has: &dyn Fn(u32) -> bool) -> Option<Given> {
         match &e.node {
             Node::Const(v) => Some(Given::Const(v.clone())),
-            Node::Param(n) if e.deps == 0 && (*n as usize) < given => Some(Given::Param(*n)),
+            Node::Param(n) if e.deps == 0 && has(*n) => Some(Given::Param(*n)),
             _ => None,
         }
     }
@@ -97,7 +100,7 @@ impl Given {
 
 impl Of {
     /// What a condition on a column says, if it is of a simple kind.
-    fn new(e: &Expr, n: u32, given: usize) -> Option<(usize, Of)> {
+    fn new(e: &Expr, n: u32, has: &dyn Fn(u32) -> bool) -> Option<(usize, Of)> {
         let own = |e: &Expr| {
             e.column()
                 .filter(|c| c.source == n)
@@ -111,7 +114,7 @@ impl Of {
                     (_, Some(column)) => (column, c.op.turned(), l),
                     _ => return None,
                 };
-                let v = Given::of(other, given)?;
+                let v = Given::of(other, has)?;
                 Some((
                     column,
                     match op {
@@ -123,7 +126,7 @@ impl Of {
             Node::Or(list) => {
                 let (mut all, mut of) = (vec![], None);
                 for e in list {
-                    let (column, Of::Equal(v)) = Of::new(e, n, given)? else {
+                    let (column, Of::Equal(v)) = Of::new(e, n, has)? else {
                         return None;
                     };
                     if of.is_some_and(|o| o != column) {
@@ -190,6 +193,20 @@ impl Of {
 }
 
 impl Test {
+    /// Whether it reads a parameter that is none of the first `given` ones.
+    pub fn is_computed(&self, given: usize) -> bool {
+        let of = |g: &Given| matches!(g, Given::Param(p) if *p as usize >= given);
+        match self {
+            Test::Column {
+                of: Of::Equal(l), ..
+            } => l.iter().any(of),
+            Test::Column {
+                of: Of::Between(l), ..
+            } => l.iter().any(|(_, g)| of(g)),
+            Test::Number(n) => *n as usize >= given,
+        }
+    }
+
     /// Values for which this is the same have about as many rows: the number differs by less than
     /// a factor of four.
     pub fn bucket(&self, params: &[OwnedValue]) -> u8 {
@@ -231,10 +248,28 @@ impl<'a> Known<'a> {
             front,
             params: RefCell::new(values.to_vec()),
             given: values.len(),
+            computed: RefCell::default(),
             found: RefCell::default(),
             tests: RefCell::default(),
             assumed: Cell::new(None),
         }
+    }
+
+    fn has(&self, param: u32) -> bool {
+        (param as usize) < self.given || self.computed.borrow().contains(&param)
+    }
+
+    /// Computes the value of a parameter that comes from others, if that works.
+    pub fn compute_param(&self, b: &Before) {
+        let mut cx = Context::new(self.front, self.params.take());
+        if let Ok(v) = cx.quietly(|cx| b.compute(cx)) {
+            let at = b.param as usize;
+            cx.params
+                .resize(cx.params.len().max(at + 1), OwnedValue::default());
+            cx.params[at] = v;
+            self.computed.borrow_mut().push(b.param);
+        }
+        self.params.replace(cx.params);
     }
 
     fn statistics(&self, t: &Arc<Table>) -> Option<Arc<Statistics>> {
@@ -254,12 +289,14 @@ impl<'a> Known<'a> {
         missing.map(|(t, _)| t.clone()).collect()
     }
 
-    /// What the plan depends on: statistics, and the tests for other values.
-    /// Plans do not keep the statistics from being replaced.
-    pub fn used(self) -> (Vec<Weak<Statistics>>, Vec<Test>) {
+    /// What the plan depends on: statistics, the tests for other values, and the results of these
+    /// for the present ones. Plans do not keep the statistics from being replaced.
+    pub fn used(self) -> (Vec<Weak<Statistics>>, Vec<Test>, Vec<u8>) {
         let found = self.found.into_inner();
         let found = found.iter().filter_map(|(_, s)| s.as_ref());
-        (found.map(Arc::downgrade).collect(), self.tests.into_inner())
+        let (params, tests) = (self.params.into_inner(), self.tests.into_inner());
+        let buckets = tests.iter().map(|t| t.bucket(&params)).collect();
+        (found.map(Arc::downgrade).collect(), tests, buckets)
     }
 
     /// Finds out what is known of a table for conditions on it, which have numbers.
@@ -280,13 +317,13 @@ impl<'a> Known<'a> {
         let mut limits: BTreeMap<usize, (Vec<usize>, Vec<To>)> = BTreeMap::new();
         let mut tested = vec![];
         for &(i, e) in conditions {
-            let of = Of::new(e, n, self.given);
+            let of = Of::new(e, n, &|p| self.has(p));
             let sampled = self.holds(n, e, &s);
             let params = of.as_ref().is_some_and(|(_, of)| of.has_params());
             let share = match (&of, &sampled) {
                 (Some((c, of)), _) => of.share(&s, t, *c, &self.params.borrow()),
-                (None, Some(all)) => part(all, s.rows),
-                (None, None) => self.without_values(n, t, e, &s),
+                (None, Some(all)) if found(all) >= ENOUGH => part(all, s.rows),
+                (None, _) => self.by_parts(n, t, e, &s),
             };
             f.shares.insert(i, (share, sampled));
             match of {
@@ -302,6 +339,13 @@ impl<'a> Known<'a> {
         // Both limits of a range count together.
         for (c, (numbers, l)) in limits {
             let of = Of::Between(l);
+            if numbers.len() > 1 {
+                let mut share = of.share(&s, t, c, &self.params.borrow());
+                for i in &numbers {
+                    f.shares.entry(*i).and_modify(|f| f.0 = share);
+                    share = 1.0;
+                }
+            }
             if of.has_params() {
                 tested.push((numbers, c, of));
             }
@@ -339,7 +383,7 @@ impl<'a> Known<'a> {
     pub fn limit(&self, e: &Expr) -> f64 {
         match &e.node {
             Node::Const(v) => v.get().as_float(),
-            Node::Param(n) if (*n as usize) < self.given => {
+            Node::Param(n) if self.has(*n) => {
                 if let Some(assumed) = self.assumed.get() {
                     return assumed * 1e6;
                 }
@@ -364,7 +408,7 @@ impl<'a> Known<'a> {
         let (mut columns, mut known) = (BTreeSet::new(), e.deps & others == 0);
         e.walk(&mut |e| match &e.node {
             Node::Column(c) => _ = columns.insert(c.column),
-            Node::Param(p) => known &= (*p as usize) < self.given,
+            Node::Param(p) => known &= self.has(*p),
             _ => {}
         });
         let rows = s.sample.first().map_or(0, Vec::len);
@@ -399,25 +443,33 @@ impl<'a> Known<'a> {
         done
     }
 
-    /// The share for a condition with values that are not known yet.
-    fn without_values(&self, n: u32, t: &Table, e: &Expr, s: &Statistics) -> f64 {
-        let column = |e: &Expr| {
-            e.column()
-                .filter(|c| c.source == n)
-                .map(|c| c.column as usize)
-        };
+    /// The share for a condition that holds for too few rows of the sample to tell, or that has
+    /// values which are not known yet: from what its parts say on their own.
+    fn by_parts(&self, n: u32, t: &Table, e: &Expr, s: &Statistics) -> f64 {
+        let part_of = |e: &Expr| self.by_parts(n, t, e, s);
         match &e.node {
-            Node::Compare(c) if c.op == Cmp::Eq => {
-                match column(&c.sides[0]).or(column(&c.sides[1])) {
-                    Some(c) => (1.0 - s.nulls(c)) / s.distinct(t, &[c]),
-                    None => guess(e),
+            Node::Or(l) => 1.0 - l.iter().map(|e| 1.0 - part_of(e)).product::<f64>(),
+            Node::And(l) => l.iter().map(part_of).product(),
+            Node::Not(e) => 1.0 - part_of(e),
+            _ => {
+                if let Some((c, of)) = Of::new(e, n, &|p| self.has(p)) {
+                    return of.share(s, t, c, &self.params.borrow());
+                }
+                if let Some(all) = self.holds(n, e, s) {
+                    return part(&all, s.rows);
+                }
+                let Node::Compare(c) = &e.node else {
+                    return guess(e);
+                };
+                let own = |e: &&Expr| e.column().is_some_and(|c| c.source == n);
+                match c.sides.iter().find(own).and_then(Expr::column) {
+                    Some(own) if c.op == Cmp::Eq => {
+                        let own = own.column as usize;
+                        (1.0 - s.nulls(own)) / s.distinct(t, &[own])
+                    }
+                    _ => guess(e),
                 }
             }
-            Node::Or(l) => {
-                let all = l.iter().map(|e| self.without_values(n, t, e, s));
-                all.sum::<f64>().min(0.9)
-            }
-            _ => guess(e),
         }
     }
 
@@ -468,9 +520,14 @@ impl<'a> Known<'a> {
     }
 }
 
+/// For how many rows of the sample something holds.
+fn found(sample: &[bool]) -> u32 {
+    sample.iter().filter(|b| **b).count() as u32
+}
+
 /// The share of all rows for which something holds, with what the sample says.
 fn part(sample: &[bool], rows: f64) -> f64 {
-    let n = sample.iter().filter(|b| **b).count() as f64;
+    let n = found(sample) as f64;
     let least = if sample.len() as f64 >= rows {
         0.1
     } else {
@@ -504,7 +561,7 @@ impl Facts {
         let Some(t) = together else {
             return all;
         };
-        let found = t.iter().filter(|b| **b).count() as u32;
+        let found = found(&t);
         if found >= ENOUGH {
             return found as f64 / t.len() as f64 * others;
         }

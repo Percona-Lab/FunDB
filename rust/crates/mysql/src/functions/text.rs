@@ -99,7 +99,7 @@ pub const TABLE: &[Entry] = &[
         let n = length_of("rpad", &args);
         Ok(of_subject(b, args, &[2], n, pad::<false>))
     }),
-    entry("hex", 1, 1, Returns::Ascii(1 << 10), |cx, arena, a| {
+    entry("hex", 1, 1, Returns::Ascii(0), |cx, arena, a| {
         let number = a[0].is_integer() || matches!(a[0].kind, Kind::Decimal | Kind::Float);
         let text = if number {
             format!("{:X}", integer(cx, &a[0], arena)?)

@@ -48,6 +48,10 @@ pub enum Origin {
     Variable,
     /// The result of the function with this name, which messages need.
     Function(&'static str),
+    /// A text that counts as a number without a warning if it is none.
+    Silent,
+    /// One of several integers, signed or not. As a BIGINT it keeps its bits.
+    Choice,
 }
 
 #[derive(Clone, Debug)]
@@ -208,6 +212,12 @@ impl Expr {
         } else {
             None
         }
+    }
+
+    /// Whether the statement has it in no other way than as a column or something computed.
+    pub fn is_computed(&self) -> bool {
+        let given = [Origin::Literal, Origin::Parameter, Origin::Variable];
+        !given.contains(&self.origin)
     }
 
     pub fn column(&self) -> Option<&Column> {
@@ -540,7 +550,10 @@ impl Build {
             let e = self.counted(e);
             return self.strict(t, f, vec![e]);
         }
-        let once = self.once(&e);
+        let once = match e.origin {
+            Origin::Silent => Expr::info(-1),
+            _ => self.once(&e),
+        };
         let t = Type {
             not_null: e.t.not_null,
             ..Type::TRUTH
@@ -625,8 +638,10 @@ impl Build {
             collation: c,
             ..e.t
         };
-        if e.t.kind != Kind::String {
-            return Expr { t, ..e }; // lists compare by the collation of the other side
+        // Lists compare by the collation of the other side, and values have none themselves.
+        let is_value = matches!(e.node, Node::Const(_) | Node::Param(_));
+        if e.t.kind != Kind::String || is_value {
+            return Expr { t, ..e };
         }
         let origin = e.origin;
         let e = self.call(t, same, vec![e]);
@@ -691,7 +706,25 @@ impl Build {
     }
 
     /// The value of the first arm whose condition holds.
+    /// Marks a text that counts as a number without a warning, which MariaDB has for all.
+    pub fn silent(&self, e: Expr) -> Expr {
+        let plain = self.modes.is_maria() || !e.is_computed() || !e.t.is_text();
+        let origin = if plain { e.origin } else { Origin::Silent };
+        Expr { origin, ..e }
+    }
+
+    /// A text that counts as a number without a warning, as that number.
+    pub fn plain_number(&self, e: Expr) -> Expr {
+        match e.origin {
+            Origin::Silent => self.given(e, Type::of(Kind::Float)),
+            _ => e,
+        }
+    }
+
     pub fn case(&self, arms: Vec<Arm>, other: Expr, t: Type) -> Expr {
+        let is_whole = |e: &Expr| e.t.is_integer() || e.t.is_null();
+        let whole = is_whole(&other) && arms.iter().all(|a| a.then.as_ref().is_some_and(is_whole));
+        let choice = whole && t.kind == Kind::Decimal && !self.modes.is_maria();
         let of = |a: &Arm| a.when.deps | a.then.as_ref().map_or(0, |t| t.deps);
         let deps = arms.iter().fold(other.deps, |d, a| d | of(a));
         let arms = arms.into_iter().map(|a| match a.then {
@@ -705,7 +738,11 @@ impl Build {
             node: Node::Case(arms.collect(), Box::new(self.given(other, t))),
             t,
             deps,
-            origin: Origin::Computed,
+            origin: if choice {
+                Origin::Choice
+            } else {
+                Origin::Computed
+            },
         }
     }
 }
@@ -725,7 +762,7 @@ fn truth<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     if a[0].is_null() {
         return Ok(Value::NULL);
     }
-    if a[0].is_text() && first(cx, a[1].as_int())? {
+    if a[0].is_text() && a[1].as_int() >= 0 && first(cx, a[1].as_int())? {
         check_number(cx, &a[0])?;
     }
     Ok(Value::int(value::truth(&a[0]) as i64))

@@ -13,7 +13,9 @@ use crate::types::Type;
 use fundb_engine::Cmp;
 use fundb_parser::deep;
 use fundb_store::Value;
+use fundb_store::table::Table;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// More sources than this are not brought together in one join.
 const MOST_MERGED: usize = MOST_SOURCES / 2;
@@ -60,6 +62,9 @@ impl Build {
         }
         if b.conditions.iter().any(|c| c.deps & SUBQUERY != 0) {
             self.join_subqueries(b);
+        }
+        if !b.subqueries.is_empty() && !b.sources.is_empty() {
+            self.join_answers(b);
         }
         for q in &mut b.subqueries {
             deep(|| self.rewrite_all(&mut q.block, &mut [], inward));
@@ -223,12 +228,90 @@ impl Build {
                 && x.sides.iter().all(|e| values(e, &mut list))
                 && list.iter().all(|n| is_value(*n))
             {
-                list.into_iter().for_each(|n| self.join_value(b, n));
+                for n in list {
+                    if !self.join_value(b, n) {
+                        // It is found out for each row, when it is best.
+                        let each = answer(b, n);
+                        let s = nothing();
+                        add_answer(b, n, s, each, false);
+                    }
+                }
                 let deps: Vec<_> = b.subqueries.iter().map(|q| q.deps).collect();
                 c.renew(&deps);
             }
             b.conditions.push(c);
         }
+    }
+
+    /// Makes sources of the other subqueries that are needed for most rows, where one run can have
+    /// the answers for all of them.
+    fn join_answers(&mut self, b: &mut Block) {
+        let mut list = vec![];
+        let mut find = |e: &Expr| {
+            e.walk(&mut |e| {
+                if let Node::Subquery(n) = e.node {
+                    list.push(n);
+                }
+            })
+        };
+        b.conditions.iter().for_each(&mut find);
+        if b.grouped {
+            b.aggregates.iter().flat_map(|a| &a.args).for_each(find);
+        } else if b.limit.is_none() && b.windows.is_empty() {
+            b.out.iter().map(|o| &o.e).for_each(&mut find);
+            b.order.iter().map(|o| &o.0).for_each(&mut find);
+        }
+        list.sort_unstable();
+        list.dedup();
+        let before = b.sources.len();
+        for n in list {
+            let q = &b.subqueries[n as usize];
+            let same = q.deps & SOURCES == 0; // it runs once anyway
+            let joined = q.deps & SUBQUERY == 0;
+            // Another part of the expression can tell that a value which fails is not needed.
+            let fails = q.inputs().any(|e| !e.is_quiet());
+            if same || joined || fails || b.sources.len() >= MOST_MERGED || reads(b, n) {
+                continue;
+            }
+            if !matches!(q.kind, SubqueryKind::Value) {
+                self.join_answer(b, n);
+            } else {
+                self.join_value(b, n);
+            }
+        }
+        if b.sources.len() > before {
+            b.renew();
+        }
+    }
+
+    /// Makes a source that tells for each row whether a subquery has a row that fits.
+    fn join_answer(&mut self, b: &mut Block, n: u32) {
+        let (to, q) = (b.sources.len(), &b.subqueries[n as usize]);
+        if q.block.outer.is_empty() && matches!(q.kind, SubqueryKind::Exists) {
+            return;
+        }
+        let Some(mut s) = self.joined_rows(q, to, true) else {
+            return;
+        };
+        // A column that is never NULL.
+        let (at, t) = match &mut s.what {
+            What::Table(t) => {
+                let c = t.def.primary_key[0];
+                (c, s.columns[c].t)
+            }
+            What::Derived(parts) => {
+                let one = Expr::constant(&Value::int(1));
+                let t = one.t;
+                parts[0].block.out.push(output(one));
+                s.columns.push(SourceColumn::new("", t));
+                s.used.push(true);
+                (s.columns.len() - 1, t)
+            }
+            _ => return,
+        };
+        let value = self.is_null(column(to as u32, at as u32, t.nullable()), true);
+        s.left = true;
+        add_answer(b, n, s, value, true);
     }
 
     /// The source, with the number `to`, whose rows tell whether the condition with a subquery
@@ -307,26 +390,15 @@ impl Build {
         Some(source)
     }
 
-    /// Makes a source of a subquery whose value a condition needs.
-    fn join_value(&mut self, b: &mut Block, n: u32) {
-        let (to, q) = (b.sources.len(), &b.subqueries[n as usize]);
-        let each = Expr {
-            t: q.block.out[0].e.t.nullable(),
-            node: Node::Subquery(n),
-            deps: q.deps,
-            origin: Origin::Computed,
-        };
-        let made = self.joined_value(q, to as u32);
-        let once = made.is_some();
-        let (mut s, value) = made.unwrap_or_else(|| (nothing(), each.clone()));
-        s.stands = Some(Stands {
-            each: Some(each),
-            once,
-            role: Role::Value(n, value),
-        });
-        s.plain = true;
-        b.sources.push(s);
-        b.subqueries[n as usize].deps = 1 << to;
+    /// Makes a source with the values of a subquery for all rows, if that works.
+    fn join_value(&mut self, b: &mut Block, n: u32) -> bool {
+        let to = b.sources.len() as u32;
+        let made = self.joined_value(&b.subqueries[n as usize], to);
+        let works = made.is_some();
+        if let Some((s, value)) = made {
+            add_answer(b, n, s, value, true);
+        }
+        works
     }
 
     /// The source with the values of a subquery for all rows, and the value for one.
@@ -590,6 +662,45 @@ fn output(e: Expr) -> Output {
     }
 }
 
+/// The value of a subquery.
+fn answer(b: &Block, n: u32) -> Expr {
+    let q = &b.subqueries[n as usize];
+    let t = match q.kind {
+        SubqueryKind::Value => q.block.out[0].e.t,
+        _ => Type::TRUTH,
+    };
+    Expr {
+        t: t.nullable(),
+        node: Node::Subquery(n),
+        deps: q.deps,
+        origin: Origin::Computed,
+    }
+}
+
+/// Adds the source that `value` gets the value of a subquery from. `once` tells whether it has that
+/// for all rows.
+fn add_answer(b: &mut Block, n: u32, mut s: Source, value: Expr, once: bool) {
+    s.stands = Some(Stands {
+        each: Some(answer(b, n)),
+        once,
+        role: Role::Value(n, value),
+    });
+    s.plain = true;
+    b.subqueries[n as usize].deps = 1 << b.sources.len();
+    b.sources.push(s);
+}
+
+/// Whether another subquery needs the value of this one.
+fn reads(b: &Block, n: u32) -> bool {
+    let mut found = false;
+    let find = |e: &Expr| e.walk(&mut |e| found |= matches!(e.node, Node::Subquery(m) if m == n));
+    b.subqueries
+        .iter()
+        .flat_map(Subquery::inputs)
+        .for_each(find);
+    found
+}
+
 /// A source without rows, for a subquery that only runs for each row.
 fn nothing() -> Source {
     Source::new("", "", What::Rows(vec![]), vec![])
@@ -781,7 +892,7 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
             b.order = d.order;
         }
         for s in &mut d.sources {
-            s.plain |= b.locking;
+            s.plain |= b.locking && !d.locking;
         }
         let mut rest = d.sources.into_iter();
         if let Some(mut first) = rest.next() {
@@ -800,6 +911,12 @@ fn merge(b: &mut Block, more: &mut [&mut Expr]) {
     }
 }
 
+/// Whether the definition of a view says that its rows are stored first.
+fn is_stored(t: &Arc<Table>) -> bool {
+    let algorithm = t.def.view.as_ref().map(|v| &v.algorithm);
+    algorithm.is_some_and(|a| a.eq_ignore_ascii_case("temptable"))
+}
+
 /// Whether a source is a query that the one around it can take in.
 fn is_simple(b: &Block, i: usize) -> bool {
     let s = &b.sources[i];
@@ -815,7 +932,8 @@ fn is_simple(b: &Block, i: usize) -> bool {
         && !d.counted
         && !reads_recent(d)
         && !d.distinct
-        && !d.locking
+        && (!d.locking || b.locking && s.view.is_some())
+        && !s.view.as_ref().is_some_and(is_stored)
         && !d.straight
         && !b.straight
         && d.limit.is_none()

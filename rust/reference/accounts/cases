@@ -1,0 +1,228 @@
+DROP DATABASE IF EXISTS acc
+DROP USER IF EXISTS acc1, acc2, acc3@localhost, acc4, acc5, acc6
+DROP ROLE IF EXISTS accr1, accr2, accr3
+CREATE DATABASE acc; CREATE TABLE acc.t (a INT PRIMARY KEY, b INT, c INT); CREATE TABLE acc.u (a INT PRIMARY KEY, x INT); CREATE TABLE acc.hidden (a INT)
+INSERT INTO acc.t VALUES (1, 10, 100), (2, 20, 200); INSERT INTO acc.u VALUES (1, 7)
+# creation
+CREATE USER acc1 IDENTIFIED BY 'Test-1234'
+CREATE USER acc1 IDENTIFIED BY 'Test-1234'
+CREATE USER IF NOT EXISTS acc1 IDENTIFIED BY 'Test-1234'
+CREATE USER acc2, acc3@localhost IDENTIFIED BY 'Test-1234'
+CREATE USER acc1, acc4
+CREATE USER acc4 IDENTIFIED BY 'Test-1234' REQUIRE SSL
+DROP USER acc4
+DROP USER acc4
+DROP USER IF EXISTS acc4
+CREATE USER ''@'%hh%' IDENTIFIED BY 'Test-1234'
+DROP USER ''@'%hh%'
+CREATE USER 'a_name_that_is_much_too_long_for_mysql_to_take_as_the_name_of_a_user_because_it_has_a_lot' IDENTIFIED BY 'Test-1234'
+[acc1:Test-1234] SELECT USER(), CURRENT_USER(), CURRENT_ROLE()
+[acc1:wrong] SELECT 1
+[acc1] SELECT 1
+[nobody_here:x] SELECT 1
+[acc2] SELECT CURRENT_USER()
+[acc1:Test-1234] SHOW GRANTS
+SHOW GRANTS FOR acc1
+SHOW GRANTS FOR acc3
+SHOW GRANTS FOR acc3@localhost
+SHOW GRANTS FOR nobody_here
+[acc1:Test-1234] SHOW GRANTS FOR acc2
+# nothing is allowed
+[acc1:Test-1234] SELECT * FROM acc.t
+[acc1:Test-1234] SELECT * FROM acc.nothing
+[acc1:Test-1234] SELECT * FROM nothing.nothing
+[acc1:Test-1234] USE acc
+[acc1:Test-1234] USE nothing
+[acc1:Test-1234] SHOW TABLES FROM acc
+[acc1:Test-1234] SHOW TABLES FROM nothing
+[acc1:Test-1234] SHOW CREATE TABLE acc.t
+[acc1:Test-1234] SHOW CREATE DATABASE acc
+[acc1:Test-1234] SHOW COLUMNS FROM acc.t
+[acc1:Test-1234] SHOW INDEX FROM acc.t
+[acc1:Test-1234] SHOW TRIGGERS FROM acc
+[acc1:Test-1234] SHOW TABLE STATUS FROM acc
+[acc1:Test-1234] INSERT INTO acc.t VALUES (1, 1, 1)
+[acc1:Test-1234] UPDATE acc.t SET b = 1
+[acc1:Test-1234] DELETE FROM acc.t
+[acc1:Test-1234] REPLACE INTO acc.t VALUES (1, 1, 1)
+[acc1:Test-1234] UPDATE acc.t JOIN acc.u USING (a) SET b = 1
+[acc1:Test-1234] DELETE acc.t FROM acc.t JOIN acc.u USING (a)
+[acc1:Test-1234] CREATE TABLE acc.n (a INT)
+[acc1:Test-1234] CREATE DATABASE accnew
+[acc1:Test-1234] DROP DATABASE acc
+[acc1:Test-1234] DROP TABLE acc.t
+[acc1:Test-1234] DROP TABLE acc.t, acc.u
+[acc1:Test-1234] TRUNCATE TABLE acc.t
+[acc1:Test-1234] CREATE INDEX i ON acc.t (b)
+[acc1:Test-1234] DROP INDEX i ON acc.t
+[acc1:Test-1234] RENAME TABLE acc.t TO acc.v
+[acc1:Test-1234] ANALYZE TABLE acc.t
+[acc1:Test-1234] CREATE USER accx
+[acc1:Test-1234] CREATE ROLE accx
+[acc1:Test-1234] DROP USER acc2
+[acc1:Test-1234] DROP ROLE acc2
+[acc1:Test-1234] RENAME USER acc2 TO accx
+[acc1:Test-1234] ALTER USER acc2 IDENTIFIED BY 'Test-9999'
+[acc1:Test-1234] GRANT SELECT ON acc.t TO acc2
+[acc1:Test-1234] GRANT SELECT ON *.* TO acc2
+[acc1:Test-1234] GRANT SELECT ON acc.* TO acc2
+[acc1:Test-1234] REVOKE SELECT ON acc.* FROM acc2
+[acc1:Test-1234] SET GLOBAL max_connections = 100
+[acc1:Test-1234] KILL 1000000000
+[acc1:Test-1234] SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'acc'
+[acc1:Test-1234] SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'acc%'
+[acc1:Test-1234] SHOW DATABASES LIKE 'acc%'
+[acc1:Test-1234] INSERT INTO information_schema.TABLES (TABLE_NAME) VALUES ('x')
+UPDATE information_schema.TABLES SET TABLE_NAME = 'x'
+DELETE FROM information_schema.TABLES
+# tables and columns
+GRANT SELECT (a, b), INSERT (a), UPDATE (b) ON acc.t TO acc1
+GRANT SELECT (nothing) ON acc.t TO acc1
+GRANT SELECT (a) ON acc.* TO acc1
+GRANT DELETE (a) ON acc.t TO acc1
+SHOW GRANTS FOR acc1
+[acc1:Test-1234] SELECT a, b FROM acc.t
+[acc1:Test-1234] SELECT c FROM acc.t
+[acc1:Test-1234] SELECT * FROM acc.t
+[acc1:Test-1234] SELECT t.* FROM acc.t
+[acc1:Test-1234] SELECT COUNT(*) FROM acc.t
+[acc1:Test-1234] SELECT a FROM acc.t WHERE c = 1
+[acc1:Test-1234] SELECT a FROM acc.t ORDER BY c
+[acc1:Test-1234] SELECT x.a FROM acc.t x JOIN acc.t y USING (c)
+[acc1:Test-1234] SELECT a FROM (SELECT a, c FROM acc.t) d
+[acc1:Test-1234] SELECT a FROM acc.t WHERE a IN (SELECT a FROM acc.u)
+[acc1:Test-1234] INSERT INTO acc.t (a) VALUES (3)
+[acc1:Test-1234] INSERT INTO acc.t (a, b) VALUES (4, 4)
+[acc1:Test-1234] INSERT INTO acc.t VALUES (4, 4, 4)
+[acc1:Test-1234] INSERT INTO acc.t (a) VALUES (3) ON DUPLICATE KEY UPDATE b = 5
+[acc1:Test-1234] INSERT INTO acc.t (a) VALUES (3) ON DUPLICATE KEY UPDATE c = 5
+[acc1:Test-1234] REPLACE INTO acc.t (a) VALUES (3)
+[acc1:Test-1234] UPDATE acc.t SET b = b + 1 WHERE a = 1
+[acc1:Test-1234] UPDATE acc.t SET c = 1 WHERE a = 1
+[acc1:Test-1234] UPDATE acc.t SET b = c WHERE a = 1
+[acc1:Test-1234] UPDATE acc.t, acc.u SET b = 1 WHERE t.a = u.a
+[acc1:Test-1234] DELETE FROM acc.t WHERE a = 1
+[acc1:Test-1234] SHOW COLUMNS FROM acc.t
+[acc1:Test-1234] SHOW CREATE TABLE acc.t
+[acc1:Test-1234] SHOW TABLES FROM acc
+[acc1:Test-1234] SHOW DATABASES LIKE 'acc%'
+[acc1:Test-1234] SELECT COLUMN_NAME, PRIVILEGES FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'acc' ORDER BY 1
+[acc1:Test-1234] SELECT * FROM information_schema.COLUMN_PRIVILEGES ORDER BY 1, 4, 5, 6
+REVOKE SELECT (a, b), INSERT (a), UPDATE (b) ON acc.t FROM acc1
+REVOKE SELECT ON acc.t FROM acc1
+SHOW GRANTS FOR acc1
+GRANT SELECT, UPDATE ON acc.t TO acc1; GRANT DELETE ON acc.u TO acc1
+[acc1:Test-1234] UPDATE acc.t, acc.u SET b = 1 WHERE t.a = u.a
+[acc1:Test-1234] DELETE acc.u FROM acc.t JOIN acc.u ON u.a = t.a
+[acc1:Test-1234] DELETE FROM acc.u
+[acc1:Test-1234] DELETE FROM acc.u WHERE a = 1
+[acc1:Test-1234] DELETE acc.t FROM acc.t
+[acc1:Test-1234] SELECT * FROM information_schema.TABLE_PRIVILEGES ORDER BY 1, 4, 5
+GRANT ALL ON acc.t TO acc1 WITH GRANT OPTION
+GRANT ALL ON acc.nothing TO acc1
+SHOW GRANTS FOR acc1
+[acc1:Test-1234] GRANT SELECT ON acc.t TO acc2
+[acc1:Test-1234] GRANT SELECT ON acc.u TO acc2
+[acc1:Test-1234] GRANT SELECT ON acc.* TO acc2
+SHOW GRANTS FOR acc2
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM acc1
+SHOW GRANTS FOR acc1
+# databases
+GRANT SELECT, INSERT ON acc.* TO acc1
+GRANT ALL ON `acc%`.* TO acc2 WITH GRANT OPTION
+GRANT FILE ON acc.* TO acc1
+GRANT SUPER ON acc.t TO acc1
+SHOW GRANTS FOR acc1
+SHOW GRANTS FOR acc2
+[acc1:Test-1234] USE acc; SHOW TABLES; SELECT COUNT(*) FROM t; SHOW CREATE TABLE u
+[acc1:Test-1234] CREATE TABLE acc.n (a INT)
+[acc1:Test-1234] UPDATE acc.t SET b = 1
+[acc1:Test-1234] SELECT * FROM information_schema.SCHEMA_PRIVILEGES ORDER BY 1, 3, 4
+[acc2] CREATE DATABASE accnew; CREATE TABLE accnew.t (a INT); DROP DATABASE accnew
+REVOKE INSERT ON acc.* FROM acc1
+REVOKE INSERT ON nothing.* FROM acc1
+REVOKE SELECT ON *.* FROM acc1
+SHOW GRANTS FOR acc1
+REVOKE ALL ON acc.* FROM acc1
+# global privileges
+GRANT PROCESS, RELOAD, SHOW DATABASES ON *.* TO acc1
+SHOW GRANTS FOR acc1
+[acc1:Test-1234] SHOW DATABASES LIKE 'acc%'
+[acc1:Test-1234] FLUSH PRIVILEGES
+[acc1:Test-1234] SELECT * FROM information_schema.USER_PRIVILEGES ORDER BY 1, 3
+GRANT CREATE USER ON *.* TO acc1
+[acc1:Test-1234] CREATE USER acc5 IDENTIFIED BY 'Test-1234'; DROP USER acc5
+[acc1:Test-1234] GRANT SELECT ON *.* TO acc2
+GRANT USAGE ON *.* TO nobody_here
+GRANT NOTHING ON *.* TO acc1
+GRANT SELECT ON *.* TO acc1, acc2
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM acc1, acc2
+# roles
+CREATE ROLE accr1, accr2
+CREATE ROLE accr1
+CREATE ROLE IF NOT EXISTS accr1
+GRANT SELECT ON acc.* TO accr1
+GRANT INSERT ON acc.t TO accr2
+GRANT accr2 TO accr1
+GRANT accr1 TO acc1
+GRANT accr1 TO nobody_here
+GRANT nobody_here TO acc1
+SHOW GRANTS FOR acc1
+SHOW GRANTS FOR accr1
+[acc1:Test-1234] SHOW GRANTS
+[acc1:Test-1234] SELECT CURRENT_ROLE(); SELECT COUNT(*) FROM acc.t
+[acc1:Test-1234] SET ROLE accr1; SELECT CURRENT_ROLE(); SELECT COUNT(*) FROM acc.t; INSERT INTO acc.t (a) VALUES (50); SHOW GRANTS
+[acc1:Test-1234] SET ROLE accr2
+[acc1:Test-1234] SET ROLE nobody_here
+[acc1:Test-1234] SET ROLE accr1; SET ROLE NONE; SELECT CURRENT_ROLE()
+[acc1:Test-1234] GRANT accr1 TO acc2
+[acc1:Test-1234] SET ROLE accr1; SELECT * FROM information_schema.ENABLED_ROLES; SELECT * FROM information_schema.APPLICABLE_ROLES
+GRANT accr1 TO acc2 WITH ADMIN OPTION
+SHOW GRANTS FOR acc2
+REVOKE accr1 FROM acc2
+REVOKE accr1 FROM acc2
+REVOKE accr2 FROM acc1
+DROP ROLE accr2
+DROP ROLE accr2
+DROP ROLE IF EXISTS accr2
+SHOW GRANTS FOR accr1
+DROP ROLE accr1
+SHOW GRANTS FOR acc1
+# passwords
+ALTER USER acc1 IDENTIFIED BY 'Test-5678'
+[acc1:Test-1234] SELECT 1
+[acc1:Test-5678] SELECT 1
+[acc1:Test-5678] ALTER USER USER() IDENTIFIED BY 'Test-1234'
+[acc1:Test-1234] SET PASSWORD = 'Test-5678'
+[acc1:Test-5678] SELECT 1
+SET PASSWORD FOR nobody_here = 'Test-1234'
+ALTER USER nobody_here IDENTIFIED BY 'Test-1234'
+ALTER USER acc1 PASSWORD EXPIRE
+[acc1:Test-5678] SELECT 1
+[acc1:Test-5678] SET autocommit = 1
+[acc1:Test-5678] USE acc
+[acc1:Test-5678] SHOW GRANTS
+[acc1:Test-5678] ALTER USER USER() IDENTIFIED BY 'Test-1234'; SELECT 1
+ALTER USER acc1 ACCOUNT LOCK
+[acc1:Test-1234] SELECT 1
+[acc1:wrong] SELECT 1
+ALTER USER acc1 ACCOUNT UNLOCK
+[acc1:Test-1234] SELECT 1
+ALTER USER acc1 PASSWORD EXPIRE INTERVAL 0 DAY
+ALTER USER acc1 WITH MAX_USER_CONNECTIONS 3
+RENAME USER acc1 TO acc6
+RENAME USER acc1 TO acc6
+RENAME USER acc6 TO acc2
+[acc6:Test-1234] SELECT CURRENT_USER()
+[acc1:Test-1234] SELECT CURRENT_USER()
+SELECT User, Host, account_locked, password_expired, max_user_connections, Select_priv FROM mysql.user WHERE User LIKE 'acc%' ORDER BY 1
+DROP USER acc6, acc2, acc3@localhost
+DROP DATABASE acc
+# replacing accounts
+CREATE OR REPLACE USER acc7 IDENTIFIED BY 'Test-1234'
+GRANT SELECT ON acc.* TO acc7
+CREATE OR REPLACE USER acc7 IDENTIFIED BY 'Test-5678'
+SHOW GRANTS FOR acc7
+CREATE OR REPLACE USER IF NOT EXISTS acc7
+CREATE OR REPLACE ROLE accr7
+DROP USER IF EXISTS acc7; DROP ROLE IF EXISTS accr7

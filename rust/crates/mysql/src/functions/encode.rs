@@ -2,7 +2,7 @@
 
 use super::{Entry, Returns, entry, special};
 use crate::error::{error, out_of_range};
-use crate::expr::{Build, Expr, PER_ROW};
+use crate::expr::{Build, Expr, Origin, PER_ROW};
 use crate::front::{Cx, Front, truncated};
 use crate::types::{MAX_PACKET, Type};
 use crate::value::{self, bits, in_warning, leading, truth, whole};
@@ -295,9 +295,9 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
 
 /// A value as an integer without a sign.
 pub fn as_bits(b: &Build, e: Expr) -> Expr {
-    let e = match e.t.kind {
-        Kind::Json => b.as_whole(e),
-        _ => b.in_range(b.counted(b.unwritten(e))),
+    let e = match () {
+        _ if e.t.kind == Kind::Json || e.origin == Origin::Silent => b.as_whole(e),
+        _ => b.in_range(b.counted(b.unwritten(b.chosen(e)))),
     };
     let t = Type::of(Kind::Uint);
     if e.t.is_integer() {
