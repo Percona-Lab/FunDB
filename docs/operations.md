@@ -1435,6 +1435,8 @@ It also follows every mistake, so it does not replace a backup of an earlier sta
 
 ### Logical dumps
 
+**Name the databases, do not use `--all-databases`:** `mysqldump --databases shop blog`. With `--all-databases` the dump is empty and `mysqldump` reports success, because FunDB does not list the database `mysql`.
+
 `mysqldump` works for small databases and to move data to or from MySQL. The options are in the
 [compatibility guide](compatibility.md#wordpress). Each table is read by queries of its own, which have 5 seconds, so large
 tables fail; and the dump is consistent only if nobody writes. For a consistent backup use FoundationDB's.

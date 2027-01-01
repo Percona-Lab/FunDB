@@ -187,6 +187,9 @@ are accepted without full effect are listed here.
 
 Differences that applications notice:
 
+* MySQL's driver for Java, Connector/J, cannot connect, as it reads system variables that FunDB lacks. MariaDB Connector/J works, with
+  an address that begins with `jdbc:mariadb://`.
+* `mysqldump --all-databases` writes an empty dump, so [name the databases](operations.md#logical-dumps).
 * `latin1` and `ascii` databases, tables and columns are created as `utf8mb4`, with a
   warning. They hold any character, sort like `utf8mb4_0900_ai_ci` (or `utf8mb4_bin`), and `é` takes 2 bytes.
 * Other Unicode collations that ignore case and accents, such as

@@ -75,6 +75,9 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Known problems
 
+* **`mysqldump --all-databases` writes an empty dump and reports success**: FunDB does not list the database `mysql`, and `mysqldump` then writes no database at all. Name the databases instead: `mysqldump --databases shop blog`. That
+  works, see [logical dumps](operations.md#logical-dumps). Dumps that you made with `--all-databases` have no data: make them again.
+* **MySQL's driver for Java, Connector/J, cannot connect**: `Unknown system variable 'performance_schema'`. Use MariaDB's driver, MariaDB Connector/J, with an address that begins with `jdbc:mariadb://`.
 * A transaction or query ends after 5 seconds and can write 10 MB, unless [long](operations.md#long-transactions) and [large transactions](operations.md#large-transactions) are turned on.
 * Schema changes do not wait for each other. With thousands of tables and several clients that change definitions at the same time, some take seconds and a few fail with error 1213: repeat those.
 * More is in [what differs](compatibility.md#what-differs-in-all-modes).
