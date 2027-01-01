@@ -14,7 +14,7 @@ use crate::value::{entire, number_in, to_number};
 use fundb_collate::Collation;
 use fundb_engine::{Error, Ready, Result};
 use fundb_parser::{Expr as Ast, FieldType, P, mysql};
-use fundb_store::catalog::{Column, ColumnType, Compat};
+use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::json::{Builder, Doc, Item};
 use fundb_store::{Arena, Kind, OwnedValue, Value};
 
@@ -346,11 +346,21 @@ impl Ready for JsonValue {
 
 impl Binder<'_> {
     /// `e IS JSON kind`, which only MariaDB has.
-    pub fn is_json(&mut self, _e: &Ast, kind: &str, _not: bool) -> Result<Expr> {
-        if self.build.modes.compat != Compat::MariaDb {
+    pub fn is_json(&mut self, e: &Ast, kind: &str, not: bool) -> Result<Expr> {
+        if !self.build.modes.is_maria() {
             return Err(syntax(kind));
         }
-        Err(unsupported("IS JSON"))
+        let words = kind.to_ascii_uppercase();
+        let words: Vec<&str> = words.split_ascii_whitespace().collect();
+        let kind = match words.get(1) {
+            Some(&"SCALAR") => b's',
+            Some(&"ARRAY") => b'[',
+            Some(&"OBJECT") => b'{',
+            _ => 0,
+        };
+        let e = self.expr(e)?;
+        let e = self.build.is_document(e, kind, words.contains(&"WITH"));
+        Ok(if not { self.build.not(e) } else { e })
     }
 
     pub fn json_value(&mut self, shown: &str, args: &[Ast]) -> Result<Expr> {

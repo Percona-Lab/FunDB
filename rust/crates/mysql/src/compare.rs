@@ -3,7 +3,7 @@
 use crate::error::{code, error};
 use crate::expr::{Build, Compare, Expr, Like, Node, Origin};
 use crate::front::{Cx, Front, conversion, first, truncated};
-use crate::types::{Type, mixed};
+use crate::types::{Document, Type, mixed};
 use crate::value::{self, check_number, date_digits, of_whole, printable, to_number, trim};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Function, Kernel, Result};
@@ -51,6 +51,8 @@ impl Build {
             true => (self.as_json(l), self.as_json(r)),
             false => (l, r),
         };
+        let of = (l.t, r.t);
+        let (l, r) = (self.compared(l, &of.1), self.compared(r, &of.0));
         let (of_l, of_r) = (side(&l), side(&r));
         // Neither the values of a list nor what is compared with a range are short for a year.
         let (l, r) = match place {
@@ -281,6 +283,7 @@ impl Build {
             self.incomparable("in the BETWEEN operator");
         }
         self.without_json(&mut list, true);
+        list[0].t.document = list[0].t.document.min(Document::Whole); // MariaDB does not look into it here
         if list[0].t.is_text()
             && let Some(when) = list.iter().find(|e| e.t.is_time()).map(side)
         {
@@ -317,7 +320,7 @@ impl Build {
         if !other.is_number() || !e.t.is_text() {
             return e;
         }
-        let e = self.unwritten(e);
+        let e = self.extracted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }

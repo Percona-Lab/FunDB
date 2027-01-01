@@ -7,7 +7,7 @@ use crate::expr::{Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY
 use crate::functions::{self, Entry};
 use crate::query::{Aggregate, AggregateKind, RESULT, Subquery, SubqueryKind};
 use crate::scope::{Binder, ON, Scope, WHERE};
-use crate::types::{Firm, Type};
+use crate::types::{Document, Firm, Type};
 use crate::value;
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Result};
@@ -438,7 +438,10 @@ impl Binder<'_> {
                 .collect();
             rows.push(row?);
         }
-        let left = self.build.one_collation(left, &mut rows)?;
+        let mut left = self.build.one_collation(left, &mut rows)?;
+        if rows.len() > 1 {
+            left[0].t.document = left[0].t.document.min(Document::Whole); // as in `range`
+        }
         let place = if rows.len() > 1 {
             Place::Listed
         } else {
@@ -503,6 +506,7 @@ impl Binder<'_> {
                 let when = match &value {
                     Some(v) => {
                         let mut sides = [v.clone(), b.same_bits(when, &v.t)];
+                        sides[0].t.document = v.t.document.min(Document::Whole);
                         b.without_json(&mut sides, true);
                         let [v, when] = sides;
                         b.compare("case..when", (Cmp::Eq, false), v, when, Place::Alone)?
@@ -635,7 +639,9 @@ impl Binder<'_> {
             }
             _ => {}
         }
-        let Some(f) = functions::find(name).filter(|_| !self.is_gone(name)) else {
+        let Some(f) =
+            functions::find_in(name, self.build.modes.is_maria()).filter(|_| !self.is_gone(name))
+        else {
             return Err(self.no_function(name, &x.fn_name.o().as_str()));
         };
         let loose = self.scope().loose.len();

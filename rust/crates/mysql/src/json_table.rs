@@ -1,6 +1,6 @@
 //! JSON_TABLE: the rows that paths find in a document.
 
-use crate::clause::{Clause, marked};
+use crate::clause::{Clause, marked, syntax};
 use crate::convert::assign;
 use crate::ddl;
 use crate::error::{error, unsupported};
@@ -225,6 +225,9 @@ impl Binder<'_> {
         }
         if maria {
             return Err(unsupported("JSON_TABLE"));
+        }
+        if let Some(n) = s.column_names.first() {
+            return Err(syntax(&format!("({})", n.o().as_str())));
         }
         let mut columns = vec![];
         let mut c = Clause::new(spec);

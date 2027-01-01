@@ -140,7 +140,7 @@ impl Build {
             };
             return self.from_json(e, to);
         }
-        let e = self.unwritten(e);
+        let e = self.extracted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
@@ -185,7 +185,11 @@ impl Build {
 
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
         let e = match to.get_type() {
+            mysql::TYPE_JSON if self.modes.is_maria() => {
+                return crate::functions::maria_cast(self, e);
+            }
             mysql::TYPE_JSON => return Ok(crate::functions::to_json(self, e)),
+            mysql::TYPE_NEW_DECIMAL | mysql::TYPE_DOUBLE => self.extracted(e),
             _ if e.t.kind == Kind::Json => self.part_for(e, to),
             mysql::TYPE_LONGLONG => self.in_range(self.unwritten(e)),
             _ => e,

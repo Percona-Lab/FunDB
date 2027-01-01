@@ -16,6 +16,17 @@ pub enum Firm {
     Explicit,
 }
 
+/// Whether a text of MariaDB is a JSON document, which has no type of its own there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Document {
+    #[default]
+    No,
+    /// A column with CHECK (json_valid(...)), or the result of a function.
+    Whole,
+    /// Of JSON_EXTRACT, which is what it stands for where it is compared.
+    Extract,
+}
+
 /// The type of an expression. Kind Null means unknown: a bare NULL, or a parameter before its
 /// first use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -38,6 +49,7 @@ pub struct Type {
     pub fill: u8,
     /// The values are those of a VARCHAR or VARBINARY column.
     pub varying: bool,
+    pub document: Document,
 }
 
 /// The longest text that a server sends.
@@ -66,6 +78,7 @@ impl Type {
             firm: Firm::Pliable,
             fill: 0,
             varying: false,
+            document: Document::No,
         }
     }
 
@@ -303,6 +316,7 @@ impl Type {
             collation,
             firm,
             short: a.short && b.short,
+            document: a.document.min(b.document),
             ..Type::default()
         };
         let bit = Some(ColumnType::Bit);

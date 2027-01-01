@@ -408,7 +408,7 @@ pub fn with_builder<T>(f: impl FnOnce(&mut Builder) -> T) -> T {
     out
 }
 
-fn with_buffer<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+pub fn with_buffer<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
     let mut b = BUFFER.take();
     b.clear();
     let out = f(&mut b);

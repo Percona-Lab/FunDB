@@ -12,6 +12,8 @@ mod encode;
 mod interval;
 mod json;
 mod maria;
+mod maria_json;
+mod node;
 mod number;
 mod pattern;
 mod regexp;
@@ -30,6 +32,10 @@ pub use json::{
     Json, Member, closed, from_bytes, made as made_json, no_json, parse_path, to_json,
     written as written_json,
 };
+pub use maria_json::{
+    Member as MariaMember, cast as maria_cast, message as maria_message, scalar_text,
+};
+pub use node::{Id, Reader, Tree, parse_path as maria_path};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
     integer_divide, negated, round_to, shift_left, shift_right,
@@ -182,6 +188,12 @@ pub fn is_known(name: &str) -> bool {
     NOT_YET.contains(&name) || FAMILIES.iter().any(begins) || find(name).is_some()
 }
 
+/// Finds a function by its name in lower case. MariaDB has its own functions of documents.
+pub fn find_in(name: &str, maria: bool) -> Option<&'static Entry> {
+    let own = maria_json::TABLE.iter().find(|f| maria && f.name == name);
+    own.or_else(|| find(name))
+}
+
 /// Finds a function by its name in lower case.
 pub fn find(name: &str) -> Option<&'static Entry> {
     let name = ALIASES
@@ -262,7 +274,9 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
     let all = args.iter().all(|a| a.t.not_null);
     let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
     let in_numbers = is_in(number::TABLE);
-    let of_json = is_in(json::TABLE) || is_in(schema::TABLE);
+    let of_json = [json::TABLE, schema::TABLE, maria_json::TABLE]
+        .into_iter()
+        .any(is_in);
     let of_value = [
         "charset",
         "collation",

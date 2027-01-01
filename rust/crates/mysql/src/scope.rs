@@ -4,7 +4,7 @@ use crate::error::{error, no_such_table, unknown_column, unsupported};
 use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
 use crate::json_table::ARGUMENT;
 use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
-use crate::types::Type;
+use crate::types::{Document, Type};
 use crate::with::With;
 use fundb_engine::{Raised, Result};
 use fundb_parser::{
@@ -535,6 +535,17 @@ impl Binder<'_> {
                 invisible: c.invisible,
                 ..SourceColumn::new(c.name.clone(), Type::of_column(c))
             });
+        }
+        if self.build.modes.is_maria() {
+            // Which is how MariaDB marks columns with documents.
+            for k in &t.def.checks {
+                let name = k.expr.strip_prefix("json_valid(`");
+                let name = name.and_then(|k| k.strip_suffix("`)"));
+                let is = |c: &&mut SourceColumn| Some(&*c.name) == name && c.t.is_text();
+                if let Some(c) = columns.iter_mut().find(is) {
+                    c.t.document = Document::Whole;
+                }
+            }
         }
         Ok(Source::new(
             alias,
