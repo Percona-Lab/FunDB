@@ -14,6 +14,7 @@ use crate::expr::{AGGREGATE, Build, Deps, Expr, Node, PER_ROW, SOURCES, SUBQUERY
 use crate::path::{Equal, Path, key_columns, paths};
 use crate::query::{Block, Role, Size, Stands, SubqueryKind, What};
 use fundb_engine::Cmp;
+use fundb_store::speed::{self, Speed};
 use fundb_store::table::Table;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -29,6 +30,8 @@ pub struct Costs {
     pub range: f64,
     /// One more read of a row by its key.
     pub point: f64,
+    /// A row to which an index leads.
+    pub fetch: f64,
     /// A row that a range read returns, and each byte of it.
     pub row: f64,
     pub byte: f64,
@@ -41,19 +44,35 @@ pub struct Costs {
     pub sort: f64,
 }
 
-impl Default for Costs {
-    fn default() -> Costs {
+impl Costs {
+    /// What they are on an installation with this speed.
+    pub fn of(s: Speed) -> Costs {
         Costs {
+            trip: s.trip,
+            range: s.range,
+            point: s.point,
+            fetch: s.fetch,
+            row: speed::ROW * s.scan,
+            byte: speed::BYTE * s.scan,
+            build: 0.5 * s.compute,
+            probe: 0.4 * s.compute,
+            check: 0.2 * s.compute,
+            sort: s.compute,
+        }
+    }
+}
+
+impl Default for Costs {
+    /// For as long as nothing was measured.
+    fn default() -> Costs {
+        Costs::of(Speed {
             trip: 300.0,
             range: 18.0,
             point: 11.0,
-            row: 0.3,
-            byte: 0.005,
-            build: 0.5,
-            probe: 0.4,
-            check: 0.2,
-            sort: 1.0,
-        }
+            fetch: 22.0,
+            scan: 1.0,
+            compute: 1.0,
+        })
     }
 }
 
@@ -446,7 +465,7 @@ impl<'e> Optimizer<'e> {
                 let row = if covers {
                     0.0
                 } else {
-                    c.point + row_bytes * c.byte
+                    c.fetch + row_bytes * c.byte
                 };
                 c.row + entry * c.byte + row
             }

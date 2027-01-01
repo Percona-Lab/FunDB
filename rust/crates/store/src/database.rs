@@ -8,6 +8,7 @@ use crate::keys::Keyspace;
 use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
+use crate::speed::Speeds;
 use crate::statistics::Sampled;
 use crate::table::Table;
 use crate::txn::Txn;
@@ -77,6 +78,7 @@ pub(crate) struct Engine {
     pub most_noted: i64,
     most_locks: usize,
     pub sampled: Mutex<Sampled>,
+    pub speeds: Speeds,
     pub most_sampled: usize,
 }
 
@@ -113,6 +115,7 @@ impl Database {
             most_noted: o.most_noted,
             most_locks: o.most_locks,
             sampled: Mutex::default(),
+            speeds: Speeds::default(),
             most_sampled: o.most_sampled,
         }))
     }

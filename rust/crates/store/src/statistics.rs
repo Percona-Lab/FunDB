@@ -279,6 +279,13 @@ impl Database {
                 }
                 all.list.iter().map(|(t, _)| t.clone()).collect()
             };
+            if db.0.speeds.is_due() {
+                let all = tables.iter().filter_map(Weak::upgrade);
+                let size = |t: &Arc<Table>| t.statistics.get().map_or(0, |s| s.size);
+                if let Some(largest) = all.max_by_key(size) {
+                    db.measure(&largest).await;
+                }
+            }
             for t in tables {
                 let Some((t, s)) = t
                     .upgrade()

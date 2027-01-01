@@ -330,7 +330,7 @@ async fn drive(
     let params = &mut run.cx.params;
     params.resize(p.params.max(given), Value::NULL.to_owned());
     for b in &p.before {
-        let v = b.program.once(&mut run.cx, &b.value, b.width)?;
+        let v = b.compute(&mut run.cx)?;
         run.cx.params[b.param as usize] = v;
     }
     for &n in &p.numbers {

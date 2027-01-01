@@ -15,7 +15,7 @@ use crate::query::{
 use crate::rewrite::mentions;
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
-use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
+use fundb_engine::{Context, Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
 use fundb_parser::deep;
 use fundb_store::table::Table;
 use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
@@ -31,6 +31,12 @@ pub struct Before {
     pub value: Operand,
     pub param: u32,
     pub width: usize,
+}
+
+impl Before {
+    pub fn compute(&self, cx: &mut Context<'_>) -> Result<OwnedValue> {
+        self.program.once(cx, &self.value, self.width)
+    }
 }
 
 pub struct Planner<'a> {
@@ -377,12 +383,16 @@ impl Planner<'_> {
         };
         let param = self.next_param;
         self.next_param += 1;
-        self.before.push(Before {
+        let before = Before {
             program,
             value,
             param,
             width: layout.width(),
-        });
+        };
+        if e.deps == 0 {
+            self.known.compute_param(&before);
+        }
+        self.before.push(before);
         e.node = Node::Param(param);
         e.deps = 0;
     }
