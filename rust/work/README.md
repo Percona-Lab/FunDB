@@ -62,7 +62,7 @@ The full plan is in [port-plan.md](notes/port-plan.md), gaps and findings for th
 
 ## Machines and scripts
 
-The scripts run on temporary build machines with Ubuntu, named in an ssh configuration that is not in the repository: `rustgate` for checks before a merge, `rustb1` and `rustb2` for building, `rustbench` for measuring only, `pgdev`. `setup-build.sh` prepares a new one. They expect this folder's scripts in `~/fundb-pg-ops`, next to an `ssh_config`; the worktrees are `~/fundb-rs/NAME` on the branches `rust-NAME`.
+The build machines were deleted at the pause; create new ones to go on. The scripts run on temporary build machines with Ubuntu, named in an ssh configuration that is not in the repository: `rustgate` for checks before a merge, `rustb1` and `rustb2` for building, `rustbench` for measuring only, `pgdev`. `setup-build.sh` prepares a new one. They expect this folder's scripts in `~/fundb-pg-ops`, next to an `ssh_config`; the worktrees are `~/fundb-rs/NAME` on the branches `rust-NAME`.
 
 - `quick.sh DIR`: does it compile; before each commit.
 - `all.sh DIR SEED [store]`: unit tests, clippy, random statements against MySQL and, with `store`, the storage tests. Before `rust` moves.
