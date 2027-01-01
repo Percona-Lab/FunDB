@@ -8,6 +8,7 @@ use fundb_mysql::variables::COMPATIBILITY;
 use fundb_server::handler::{Administrator, Connection};
 use fundb_server::http;
 use fundb_server::metrics::Metrics;
+use fundb_server::probe::{self, Probe};
 use fundb_store::peers::Peers;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
@@ -189,6 +190,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
     let most = given.unwrap_or_else(memory);
     let session_memory = o.number("session-memory")?.filter(|n| *n > 0);
 
+    let at_work = probe::prepare();
     let path = |name: &str| o.get(name).filter(|p| !p.is_empty()).map(PathBuf::from);
     let db = Database::open(StoreOptions {
         connect: fundb_fdb::Connect {
@@ -202,8 +204,10 @@ async fn run(o: &Options) -> Result<(), Failure> {
         ..StoreOptions::default()
     });
     let db = db.await.map_err(|e| format!("{e:?}"))?;
-    let house = db.clone();
-    tokio::spawn(async move { house.keep_house().await });
+    if at_work {
+        let house = db.clone();
+        tokio::spawn(async move { house.keep_house().await });
+    }
     let peers = match o.get("peer-listen").filter(|a| !a.is_empty()) {
         Some(listen) => {
             let peers = join(&db, listen, o.get("peer-address").unwrap_or_default()).await;
@@ -211,6 +215,22 @@ async fn run(o: &Options) -> Result<(), Failure> {
         }
         None => None,
     };
+    if let Ok(address) = std::env::var("FUNDB_TEST_LISTEN") {
+        let listener = TcpListener::bind(&*on_all(&address)).await;
+        let listener = listener.map_err(|e| format!("FUNDB_TEST_LISTEN: {e}"))?;
+        let probe = Arc::new(Probe {
+            db: db.clone(),
+            peers: peers.clone(),
+        });
+        tokio::spawn(http::serve(listener, move |r| {
+            let probe = probe.clone();
+            async move {
+                let (method, uri) = (r.method(), r.uri());
+                let query = uri.query().unwrap_or_default();
+                probe.answer(method, uri.path(), query).await
+            }
+        }));
+    }
     let limits = Limits {
         memory: most,
         session_memory: session_memory.unwrap_or(most / 2),

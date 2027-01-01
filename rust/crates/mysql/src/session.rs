@@ -1010,6 +1010,8 @@ impl Session {
             table_wait: Duration::from_secs(self.vars.number("lock_wait_timeout")),
             stop: self.stop.clone(),
             session: self.id,
+            // Also a statement that is alone, as its client can take long to read the result.
+            long: true,
             ..Default::default()
         }
     }

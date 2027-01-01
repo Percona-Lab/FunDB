@@ -36,8 +36,7 @@ pub struct Settings {
     /// The snapshot counts for writes too: rows that others have changed since then cannot be
     /// locked or changed.
     pub pinned: bool,
-    /// It may last for longer than FoundationDB allows, if the instance has that option. This is
-    /// for transactions with several statements.
+    /// It may last for longer than FoundationDB allows, if the instance has that option.
     pub long: bool,
     /// Counts instead of what the instance has set.
     pub packing: Option<Arc<Packing>>,

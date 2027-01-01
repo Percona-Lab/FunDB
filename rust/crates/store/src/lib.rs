@@ -62,6 +62,7 @@ pub mod arena;
 pub mod batch;
 mod build;
 pub mod catalog;
+pub mod check;
 pub mod compress;
 mod counts;
 pub mod database;
