@@ -251,9 +251,9 @@ async fn load(db: &Database) -> Option<Load> {
 /// Changes the number of workers as long as the work goes on.
 async fn steer(db: &Database, tell: &watch::Sender<Tempo>, gauge: &Gauge, most: f64, urgent: bool) {
     let mut climb = Climb::new(tell.borrow().workers);
-    let mut without: VecDeque<f64> = VecDeque::new();
+    let mut alone = Alone::default();
     // How many transactions others have under way on average.
-    let (mut others, mut limited, mut known) = (1.0, false, 0);
+    let (mut others, mut limited, mut known, mut look) = (1.0, false, 0, false);
     let mut counted = (Instant::now(), 0);
     gauge.watch(PHASE, 0).await; // the first moments tell nothing
     loop {
@@ -267,7 +267,7 @@ async fn steer(db: &Database, tell: &watch::Sender<Tempo>, gauge: &Gauge, most: 
             let per_second = (own - counted.1) as f64 / counted.0.elapsed().as_secs_f64();
             counted = (Instant::now(), own);
             if let Some(l) = load(db).await {
-                let usual = without.iter().copied().fold(0.01, f64::min);
+                let usual = alone.0.iter().copied().fold(0.01, f64::min);
                 others = (l.started - per_second).max(0.0) * usual;
                 limited = l.limited;
             }
@@ -275,25 +275,18 @@ async fn steer(db: &Database, tell: &watch::Sender<Tempo>, gauge: &Gauge, most: 
             // exactly.
             let noticed = others > 0.02;
             gauge.probing.store(noticed, Relaxed);
-            if noticed {
-                tell.send_modify(|t| t.paused = true);
-                sleep(SETTLE).await;
-                let took = gauge.watch(PAUSE, 0).await.took;
-                tell.send_modify(|t| t.paused = false);
-                sleep(SETTLE).await;
-                without.extend(took);
-                if without.len() > PAUSES {
-                    without.pop_front();
-                }
-            }
+            look = noticed;
+        }
+        if std::mem::take(&mut look) {
+            tell.send_modify(|t| t.paused = true);
+            sleep(SETTLE).await;
+            alone.add(gauge.watch(PAUSE, 0).await.took);
+            tell.send_modify(|t| t.paused = false);
+            sleep(SETTLE).await;
         }
         known = known.saturating_sub(1);
         let phase = gauge.watch(PHASE, FEW_STEPS).await;
-        // The middle one: the fastest was perhaps a lucky moment, which the work would pay for.
-        let mut sorted: Vec<f64> = without.iter().copied().collect();
-        sorted.sort_by(f64::total_cmp);
-        let usual = sorted.get(sorted.len() / 2).copied();
-        let strain = match (phase.took, usual) {
+        let strain = match (phase.took, alone.usual()) {
             _ if allowed.is_infinite() => 0.0,
             _ if limited => 2.0,
             // Fewer others notice less.
@@ -302,9 +295,31 @@ async fn steer(db: &Database, tell: &watch::Sender<Tempo>, gauge: &Gauge, most: 
             }
             _ => 0.0,
         };
+        // Perhaps it is not the work that has made things slow. That shows before it slows down further.
+        look = strain > 1.0 && !limited;
         limited = false;
         let workers = climb.next(phase.rate, strain, most);
         tell.send_if_modified(|t| std::mem::replace(&mut t.workers, workers) != workers);
+    }
+}
+
+/// How many seconds a small transaction took in the last pauses.
+#[derive(Default)]
+struct Alone(VecDeque<f64>);
+
+impl Alone {
+    fn add(&mut self, took: Option<f64>) {
+        self.0.extend(took);
+        if self.0.len() > PAUSES {
+            self.0.pop_front();
+        }
+    }
+
+    /// The middle one: the fastest was perhaps a lucky moment, which the work would pay for.
+    fn usual(&self) -> Option<f64> {
+        let mut sorted: Vec<f64> = self.0.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        sorted.get(sorted.len() / 2).copied()
     }
 }
 
@@ -425,6 +440,21 @@ mod tests {
         let some = mean(&climb(|n| n.min(8.0), |_| 0.0));
         assert!((5.0..12.0).contains(&some), "{some}");
         assert!(mean(&climb(|_| 1.0, |_| 0.0)) < 2.5);
+    }
+
+    /// A change of a table did not end with SEED=12441, as the only pause was in a quiet moment.
+    #[test]
+    fn others_become_slow_by_themselves() {
+        let (mut c, mut alone, mut n) = (Climb::new(FIRST), Alone::default(), FIRST);
+        alone.add(Some(0.02));
+        for _ in 0..30 {
+            let strain = (0.2 / alone.usual().unwrap() - 1.0) / 0.1;
+            n = c.next(n, strain, 64.0);
+            if strain > 1.0 {
+                alone.add(Some(0.2));
+            }
+        }
+        assert!(n >= FIRST, "{n}");
     }
 
     #[test]
