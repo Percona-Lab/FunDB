@@ -12,15 +12,22 @@ fundb-engine = { path = "../engine" }
 fundb-parser = { path = "../parser" }
 fundb-store = { path = "../store" }
 fundb-wire = { path = "../wire" }
+aes = "0.8"
 crc32fast = "1"
+encoding_rs = "0.8"
+fancy-regex = "0.22"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
+getrandom = "0.4"
+hkdf = "0.12"
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 md-5 = "0.10"
 num-bigint = { version = "0.4", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = "0.10"
 sha2 = "0.10"
 smallvec = "1"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 fundb-fdb = { path = "../fdb" }

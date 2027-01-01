@@ -155,7 +155,13 @@ pub fn bits(v: &Value, arena: &Arena) -> u64 {
         Err(_) => return 0,
     };
     let n = to_number(&v, arena);
-    let Some(d) = decimal::from_number(&n, arena) else {
+    let d = if n.kind == Kind::Float {
+        // Half goes to the even number.
+        decimal::from_number(&Value::float(n.as_float().round_ties_even()), arena)
+    } else {
+        decimal::from_number(&n, arena)
+    };
+    let Some(d) = d else {
         let f = n.as_float();
         return if f > 0.0 {
             u64::MAX

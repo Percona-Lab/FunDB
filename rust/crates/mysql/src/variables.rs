@@ -5,11 +5,12 @@
 
 use crate::describe::{CHARSET, ENGINE, text_of};
 use crate::error::{error, unsupported};
-use crate::front::{Front, Shared, lock};
+use crate::front::{Front, Settings, Shared, lock};
 use crate::listing;
 use crate::modes::{self, Modes, wrong_value};
 use crate::query::Source;
 use crate::scope::{Binder, Variables};
+use crate::stats::{Own, Stats};
 use crate::types::MAX_PACKET;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
@@ -18,7 +19,7 @@ use fundb_wire::protocol::status;
 use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_COLLATION: &str = "utf8mb4_0900_ai_ci";
 
@@ -138,7 +139,7 @@ const FIXED: [(&str, &str); 4] = [
     ("lc_messages", "en_US"),
 ];
 
-const TEXTS: [(&str, &str); 21] = [
+const TEXTS: [(&str, &str); 22] = [
     ("character_set_server", CHARSET),
     ("collation_server", DEFAULT_COLLATION),
     ("sql_mode", modes::DEFAULT),
@@ -146,6 +147,7 @@ const TEXTS: [(&str, &str); 21] = [
     ("transaction_isolation", "REPEATABLE-READ"),
     ("tx_isolation", "REPEATABLE-READ"),
     ("completion_type", "NO_CHAIN"),
+    ("block_encryption_mode", "aes-128-ecb"),
     ("collation_connection", DEFAULT_COLLATION),
     ("collation_database", DEFAULT_COLLATION),
     ("default_collation_for_utf8mb4", DEFAULT_COLLATION),
@@ -220,6 +222,9 @@ fn table() -> Table {
     for (name, v) in TEXTS {
         t.add(Both, Form::Text, name, text(v));
     }
+    if let Some(v) = t.0.get_mut("block_encryption_mode") {
+        v.one = &crate::functions::BLOCK_MODES;
+    }
     t.add(Both, Form::Text, LOCK_MODE, text("PESSIMISTIC")).one = &LOCK_MODES;
     t.flags(
         Both,
@@ -264,16 +269,16 @@ fn table() -> Table {
     }
     t.add(Session, Form::Fraction, "timestamp", number(0));
     t.add(Both, Form::Fraction, "long_query_time", number(10));
+    t.add(Both, Form::Fraction, "max_statement_time", number(0));
     t.0
 }
 
 pub const LOCK_MODE: &str = "fundb_lock_mode";
 
 /// Variables that would change results but have no effect yet, so they stay as they are.
-const NOT_YET: [&str; 7] = [
+const NOT_YET: [&str; 6] = [
     "div_precision_increment",
     "sql_auto_is_null",
-    "default_week_format",
     "insert_id",
     "rand_seed1",
     "rand_seed2",
@@ -321,6 +326,15 @@ impl Globals {
         let (name, v) = find(name)?;
         Ok(lock(&self.0).get(name).unwrap_or(&v.default).clone())
     }
+
+    pub fn is_on(&self, name: &str) -> bool {
+        self.value(name).is_ok_and(|v| v.get().n != 0)
+    }
+
+    /// Gives a variable another value from the start.
+    pub fn begin_with(&self, name: &'static str, v: OwnedValue) {
+        lock(&self.0).insert(name, v);
+    }
 }
 
 /// The variables of a session, and the state behind them.
@@ -341,6 +355,8 @@ pub struct Vars {
     pub modes: Arc<Modes>,
     /// The time zone of the session.
     pub zone: TimeZone,
+    /// What functions read of the variables.
+    functions: Arc<Settings>,
     /// What SET timestamp has given, in microseconds.
     clock: Option<i64>,
     pub lock_mode: LockMode,
@@ -358,10 +374,26 @@ pub struct Vars {
     pub last: (u64, u64),
     /// Warnings of the present statement that come before those of its plan.
     pub notes: Vec<Raised>,
+    /// Statements that take longer are slow.
+    pub slow_after: Duration,
+    /// How long a SELECT may take, and how long any statement, or 0.
+    pub select_time: Duration,
+    pub statement_time: Duration,
+    /// The statistics of the server, which a session without a server has not.
+    pub stats: Option<Arc<Stats>>,
+    /// What the session has counted.
+    pub own: Own,
+    /// The cipher and the version of TLS.
+    pub cipher: Option<(String, String)>,
 }
 
 static MODES: LazyLock<Arc<Modes>> =
     LazyLock::new(|| Arc::new(Modes::parse(modes::DEFAULT).unwrap_or_default()));
+
+/// A number of seconds, at most a year.
+fn seconds(v: &Value) -> Duration {
+    Duration::from_secs_f64(v.as_float().clamp(0.0, YEAR as f64))
+}
 
 fn level_of(name: &str) -> Option<u8> {
     let at = LEVELS.iter().position(|l| l.eq_ignore_ascii_case(name))?;
@@ -461,6 +493,7 @@ impl Vars {
             text: Collation::IgnoreCase,
             modes: MODES.clone(),
             zone: TimeZone::UTC,
+            functions: Arc::default(),
             clock: None,
             lock_mode: LockMode::Pessimistic,
             select_limit: MAX,
@@ -471,6 +504,12 @@ impl Vars {
             warned: 0,
             last: (0, 0),
             notes: vec![],
+            slow_after: Duration::from_secs(10),
+            select_time: Duration::ZERO,
+            statement_time: Duration::ZERO,
+            stats: None,
+            own: Own::default(),
+            cipher: None,
         };
         let changed: Vec<(&str, OwnedValue)> = {
             let g = lock(&globals.0);
@@ -484,6 +523,11 @@ impl Vars {
         Ok(v)
     }
 
+    pub fn stats(&self) -> Result<&Arc<Stats>> {
+        let stats = self.stats.as_ref();
+        stats.ok_or(fundb_engine::Error::Plan("no statistics"))
+    }
+
     /// The time at which a statement that begins now begins.
     pub fn now(&self) -> i64 {
         self.clock.unwrap_or_else(clock)
@@ -493,6 +537,7 @@ impl Vars {
     pub fn front(&self, now: i64, changing: bool) -> Front {
         let mut front = Front::new(now, self.modes.clone(), changing, self.shared.clone());
         front.zone = self.zone.clone();
+        front.settings = self.functions.clone();
         front
     }
 
@@ -614,6 +659,7 @@ impl Vars {
         let v = value.get();
         let words = text_of(&v);
         let upper = words.to_ascii_uppercase();
+        Arc::make_mut(&mut self.functions).change(name, &v);
         match name {
             "sql_mode" => {
                 let named = match v.is_integer() {
@@ -647,6 +693,9 @@ impl Vars {
                 lock(&self.shared).last_insert_id = v.n;
                 return Ok(());
             }
+            "long_query_time" => self.slow_after = seconds(&v),
+            "max_statement_time" => self.statement_time = seconds(&v),
+            "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             LOCK_MODE => self.lock_mode = lock_mode_of(&upper),
             "sql_select_limit" => self.select_limit = v.n,
             "cte_max_recursion_depth" => self.most_rounds = v.n,

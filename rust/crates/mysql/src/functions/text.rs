@@ -148,7 +148,11 @@ pub const TABLE: &[Entry] = &[
     }),
     special("locate", 2, 3, |b, args| searching(b, args, locate)),
     special("instr", 2, 2, |b, args| searching(b, args, instr)),
-    special("strcmp", 2, 2, |b, args| searching(b, args, strcmp)),
+    special("strcmp", 2, 2, |b, args| {
+        let mut e = searching(b, args, strcmp)?;
+        e.t.width = None;
+        Ok(e)
+    }),
     special("find_in_set", 2, 2, |b, args| {
         searching(b, args, find_in_set)
     }),
@@ -208,7 +212,7 @@ fn joined(b: &Build, args: &[Expr], more: u32) -> Type {
     t
 }
 
-fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
+pub fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
     cx.warn(
         1301,
         format!("Result of {name}() was larger than max_allowed_packet ({MAX_PACKET}) - truncated"),
@@ -216,7 +220,7 @@ fn too_long<'a>(cx: &mut Cx, name: &str) -> Result<Value<'a>> {
     Ok(Value::NULL)
 }
 
-fn together<'a>(
+pub fn together<'a>(
     cx: &mut Cx,
     name: &str,
     arena: &'a Arena,
@@ -296,7 +300,7 @@ pub fn trimmed(b: &mut Build, of: Expr, what: Expr, start: bool, end: bool) -> E
     )
 }
 
-fn characters(v: &Value, arena: &Arena) -> usize {
+pub fn characters(v: &Value, arena: &Arena) -> usize {
     let s = v.text(arena);
     if v.kind == Kind::Bytes {
         s.len()
@@ -306,7 +310,7 @@ fn characters(v: &Value, arena: &Arena) -> usize {
 }
 
 /// Where the i-th character of a text begins, or its end.
-fn start_of(s: &[u8], i: usize) -> usize {
+pub fn start_of(s: &[u8], i: usize) -> usize {
     let mut starts = (0..s.len()).filter(|&at| s[at] & 0xc0 != 0x80);
     starts.nth(i).unwrap_or(s.len())
 }

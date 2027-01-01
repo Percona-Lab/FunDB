@@ -1,6 +1,7 @@
 //! The state of a session as functions see it while a statement runs.
 
 use crate::error::{code, error};
+use crate::functions::Pattern;
 use crate::modes::Modes;
 use crate::value::in_warning;
 use fundb_engine::{Context, Result};
@@ -28,6 +29,43 @@ pub struct Shared {
     pub id: u64,
 }
 
+/// The variables of the session that functions read while they run.
+#[derive(Clone)]
+pub struct Settings {
+    /// The longest result of GROUP_CONCAT in bytes.
+    pub group_concat_max_len: usize,
+    /// The mode of WEEK() without one.
+    pub default_week_format: i64,
+    /// `aes-128-ecb`
+    pub block_encryption_mode: Box<str>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            group_concat_max_len: 1024,
+            default_week_format: 0,
+            block_encryption_mode: "aes-128-ecb".into(),
+        }
+    }
+}
+
+impl Settings {
+    /// Takes the new value of a variable, if it is one of these.
+    pub fn change(&mut self, name: &str, v: &Value) {
+        match name {
+            "group_concat_max_len" => self.group_concat_max_len = v.n as usize,
+            "default_week_format" => self.default_week_format = v.as_int(),
+            "block_encryption_mode" => {
+                self.block_encryption_mode = String::from_utf8_lossy(v.s).to_lowercase().into();
+            }
+            _ => {}
+        }
+    }
+}
+
+pub type Kept = ((Box<[u8]>, Box<[u8]>, bool), Arc<Pattern>);
+
 /// What the functions of a statement get with their context.
 pub struct Front {
     /// When the statement began: microseconds since 1970 in UTC.
@@ -36,11 +74,17 @@ pub struct Front {
     /// The time zone of the session. It is not part of the keys of plans, so what reads it has to
     /// be made by `Build::session`.
     pub zone: TimeZone,
+    pub settings: Arc<Settings>,
+    /// The state of the random numbers of each RAND(n), by the number of its call.
+    pub random: Mutex<HashMap<i64, (u32, u32)>>,
     /// The statement stores what it computes, for which strict mode has rules.
     pub changing: bool,
     pub shared: Arc<Mutex<Shared>>,
     /// The tables that the statement changes, which functions name by their numbers.
     pub tables: Vec<Arc<Table>>,
+    /// Regular expressions of the statement that are not constants, with their match types and
+    /// whether their collation ignores case.
+    pub patterns: Mutex<Vec<Kept>>,
     /// The constants about which there was a warning.
     warned: Mutex<HashSet<i64>>,
 }
@@ -51,9 +95,12 @@ impl Front {
             now,
             modes,
             zone: TimeZone::UTC,
+            settings: Arc::default(),
+            random: Mutex::default(),
             changing,
             shared,
             tables: vec![],
+            patterns: Mutex::default(),
             warned: Mutex::default(),
         }
     }
@@ -81,11 +128,16 @@ pub fn truncated(cx: &mut Cx, kind: &str, v: &Value) -> Result<()> {
 }
 
 pub fn conversion(cx: &mut Cx, text: String) -> Result<()> {
+    doubtful(cx, code::TRUNCATED_WRONG, text)
+}
+
+/// A warning that is an error where the result is stored in strict mode.
+pub fn doubtful(cx: &mut Cx, code: u32, text: String) -> Result<()> {
     let f = cx.front::<Front>()?;
     if f.changing && f.modes.strict {
-        return Err(error(code::TRUNCATED_WRONG, text));
+        return Err(error(code, text));
     }
-    cx.warn(code::TRUNCATED_WRONG, text);
+    cx.warn(code, text);
     Ok(())
 }
 

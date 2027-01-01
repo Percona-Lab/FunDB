@@ -11,6 +11,7 @@
 //! | `compare`, `cast`, `convert`, `value`, `types` | MySQL's rules for comparing, casting, storing, computing and for the types of results. |
 //! | `optimize`, `path` | Choose the order of the joins and how each table is read. |
 //! | `plan`, `guard`, `stage`, `emit`, `write` | Make steps of `fundb_engine` of it, and operations of expressions. |
+//! | `stats` | What statements take and do, and who is connected. |
 //! | `ddl`, `commands`, `listing`, `variables` | Definitions, statements without a plan, `SHOW` and `information_schema`, system variables. |
 //!
 //! # What to add where
@@ -60,6 +61,7 @@ pub mod scope;
 pub mod session;
 pub mod stage;
 pub mod statement;
+pub mod stats;
 pub mod text;
 pub mod types;
 pub mod value;

@@ -103,6 +103,25 @@ impl Build {
     }
 
     /// `text` is the expression in the statement, for errors.
+    /// Bytes as the text that they are in utf8mb4, or NULL if they are none.
+    pub fn valid_text(&self, e: Expr) -> Expr {
+        let t = Type {
+            kind: Kind::String,
+            collation: self.text,
+            ..e.t.nullable()
+        };
+        self.strict(t, characters, vec![e])
+    }
+
+    /// The first bytes of a value, with zeros after them if there are not so many.
+    pub fn fixed_bytes(&self, e: Expr, n: u32) -> Expr {
+        let t = Type {
+            not_null: e.t.not_null && n as usize <= MAX_PACKET,
+            ..Type::of(Kind::Bytes).length(n)
+        };
+        self.strict(t, fixed_bytes, vec![e, Expr::info(n as i64)])
+    }
+
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));
         let unsigned = to.has_flag(mysql::UNSIGNED_FLAG);
@@ -201,19 +220,21 @@ impl Build {
                 format!("Display width out of range for column '{text}' (max = 4294967295)"),
             ));
         }
-        if n >= 0 {
+        if n >= 0 && binary {
+            e = self.fixed_bytes(e, n as u32);
+        } else if n >= 0 {
             let t = Type {
                 not_null: e.t.not_null && n as usize <= MAX_PACKET,
-                ..Type::of(if binary { Kind::Bytes } else { Kind::String }).length(n as u32)
+                ..Type::of(Kind::String).length(n as u32)
             };
-            let f = if binary { fixed_bytes } else { fixed_text };
-            e = self.strict(t, f, vec![e, Expr::info(n)]);
+            e = self.strict(t, fixed_text, vec![e, Expr::info(n)]);
         }
         if binary {
             return Ok(self.as_bytes(e));
         }
         if !matches!(&set[..], "" | "binary" | "utf8mb4" | "utf8" | "utf8mb3") {
-            return Err(unsupported(format!("the character set {set}")));
+            let set = Expr::constant(&Value::string(set.as_bytes()));
+            return crate::functions::using(self, e, set);
         }
         let e = self.as_text(e);
         let c = if by_code {

@@ -1,41 +1,26 @@
 //! Functions of dates and times.
 
+use super::clock::{beyond, global, local, of_today, scale_of, seconds};
+use super::encode::integer;
 use super::{Entry, Returns, entry, special};
-use crate::error::unsupported;
 use crate::expr::{Build, Expr};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::Type;
-use crate::value::{in_warning, to_number, trim, whole};
+use crate::value::{in_warning, trim};
 use fundb_engine::Result;
-use fundb_parser::TimeUnitType as Unit;
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
 use std::io::Write;
 
 const INT: Returns = Returns::Maybe(Type::of(Kind::Int));
 const DATE: Returns = Returns::Maybe(Type::of(Kind::Date));
 const NAME: Returns = Returns::Ascii(9);
-const SECOND: i64 = 1_000_000;
-const DAY: i64 = 86_400 * SECOND;
+pub const SECOND: i64 = 1_000_000;
+pub const DAY: i64 = 86_400 * SECOND;
 
 /// The end of what MySQL converts from and to seconds, in 3001.
-const LAST_UNIX_TIME: i64 = 32_536_771_199;
+pub const LAST_UNIX_TIME: i64 = 32_536_771_199;
 
 pub const TABLE: &[Entry] = &[
-    special("now", 0, 1, now_of),
-    special("utc_timestamp", 0, 1, now_of),
-    special("localtime", 0, 1, now_of),
-    special("localtimestamp", 0, 1, now_of),
-    special("sysdate", 0, 1, |_, _| {
-        Err(unsupported("the function sysdate()"))
-    }),
-    special("curdate", 0, 0, |b, args| {
-        let t = Type::of(Kind::Date).always();
-        Ok(b.session(t, today, args, 0))
-    }),
-    special("current_date", 0, 0, |b, args| {
-        let t = Type::of(Kind::Date).always();
-        Ok(b.session(t, today, args, 0))
-    }),
     entry("year", 1, 1, INT, |cx, _, a| field(cx, a, 0)),
     entry("month", 1, 1, INT, |cx, _, a| field(cx, a, 1)),
     entry("dayofmonth", 1, 1, INT, |cx, _, a| field(cx, a, 2)),
@@ -63,16 +48,18 @@ pub const TABLE: &[Entry] = &[
         Ok(as_clock(cx, &a[0])?.map_or(Value::NULL, |t| Value::int(t.as_int() / SECOND)))
     }),
     entry("dayofweek", 1, 1, INT, |cx, _, a| {
-        calendar(cx, a, |d| (d + 4).rem_euclid(7) + 1)
+        calendar(cx, a, |d| weekday_of(d) + 1)
     }),
     entry("weekday", 1, 1, INT, |cx, _, a| {
-        calendar(cx, a, |d| (d + 3).rem_euclid(7))
+        calendar(cx, a, |d| (weekday_of(d) + 6) % 7)
     }),
     entry("dayofyear", 1, 1, INT, |cx, _, a| {
-        calendar(cx, a, |d| d - first_day(year_of(d)) + 1)
+        calendar(cx, a, |d| {
+            since_zero(d) - since_zero(first_day(year_of(d))) + 1
+        })
     }),
     entry("dayname", 1, 1, NAME, |cx, _, a| {
-        named(calendar(cx, a, |d| (d + 4).rem_euclid(7))?, &WEEKDAYS)
+        named(calendar(cx, a, weekday_of)?, &WEEKDAYS)
     }),
     entry("monthname", 1, 1, NAME, |cx, _, a| {
         let m = field(cx, a, 1)?;
@@ -82,20 +69,24 @@ pub const TABLE: &[Entry] = &[
         named(Value::int(m.as_int() - 1), &MONTHS)
     }),
     entry("to_seconds", 1, 1, INT, |cx, _, a| {
-        let v = dated(cx, &a[0], true)?.filter(datetime::is_real_date);
-        let of = |v| datetime::to_micros(&v).div_euclid(SECOND) + 719_528 * 86_400;
+        let v = as_time(cx, &a[0], Called::Datetime)?.filter(datetime::is_real_date);
+        let of = |v| {
+            let (day, us) = (day_number(&v), datetime::to_micros(&v));
+            since_zero(day) * 86_400 + us.rem_euclid(DAY) / SECOND
+        };
         Ok(v.map_or(Value::NULL, |v| Value::int(of(v))))
     }),
-    entry("from_days", 1, 1, DATE, |_, arena, a| {
-        let n = whole(&a[0], arena);
-        if !(366..=3_652_424).contains(&n) {
-            return Ok(Value::number_of(Kind::Date, 0, 0));
+    entry("from_days", 1, 1, DATE, |cx, arena, a| {
+        let n = integer(cx, &a[0], arena)? as i64;
+        if !(1..=3_652_424).contains(&n) {
+            return beyond(cx, "DATE");
         }
-        let us = (n - 719_528) * DAY;
+        let us = (n - (n < 60) as i64 - 719_528) * DAY;
         Ok(datetime::to_date(&datetime::from_micros(us, 0)))
     }),
-    entry("makedate", 2, 2, DATE, |_, arena, a| {
-        let (year, day) = (whole(&a[0], arena), whole(&a[1], arena));
+    entry("makedate", 2, 2, DATE, |cx, arena, a| {
+        let year = integer(cx, &a[0], arena)? as i64;
+        let day = integer(cx, &a[1], arena)? as i64;
         if !(0..=9999).contains(&year) || !(1..=4_000_000).contains(&day) {
             return Ok(Value::NULL);
         }
@@ -110,31 +101,35 @@ pub const TABLE: &[Entry] = &[
         }
         Ok(datetime::to_date(&datetime::from_micros(days * DAY, 0)))
     }),
-    entry("to_days", 1, 1, INT, |cx, _, a| {
-        calendar(cx, a, |d| d + 719_528)
-    }),
+    entry("to_days", 1, 1, INT, |cx, _, a| calendar(cx, a, since_zero)),
     entry("weekofyear", 1, 1, INT, |cx, _, a| {
         calendar(cx, a, |d| week_of(d, 3).1)
     }),
-    entry("week", 1, 2, INT, |cx, arena, a| {
-        let mode = a.get(1).map_or(0, |m| whole(m, arena) & 7);
-        calendar(cx, a, |d| week_of(d, mode).1)
+    special("week", 1, 2, |b, args| {
+        let t = Type::of(Kind::Int);
+        if args.len() == 1 {
+            return Ok(b.session(t, usual_week, args, 0));
+        }
+        Ok(b.call(t, |cx, arena, a| week_or_year(cx, arena, a, false), args))
     }),
-    entry("yearweek", 1, 2, INT, |cx, arena, a| {
-        let mode = a.get(1).map_or(0, |m| whole(m, arena) & 7) | 2;
-        calendar(cx, a, |d| {
-            let (y, w) = week_of(d, mode);
-            y * 100 + w
-        })
+    special("yearweek", 1, 2, |b, args| {
+        let t = Type::of(Kind::Int);
+        Ok(b.call(t, |cx, arena, a| week_or_year(cx, arena, a, true), args))
     }),
     entry("date", 1, 1, DATE, |cx, _, a| {
         Ok(dated(cx, &a[0], true)?.map_or(Value::NULL, |v| datetime::to_date(&v)))
     }),
     entry("last_day", 1, 1, DATE, |cx, _, a| {
-        let Some(v) = real_time(cx, &a[0], Called::Date)? else {
+        let Some(v) = as_time(cx, &a[0], Called::Date)? else {
             return Ok(Value::NULL);
         };
         let f = datetime::fields(&v);
+        if f[1] == 0 {
+            if a[0].is_text() {
+                complain(cx, &a[0], Called::Date)?;
+            }
+            return Ok(Value::NULL);
+        }
         let next = day_of(f[0], f[1] + 1, 1);
         Ok(datetime::to_date(&datetime::from_micros(
             (next - 1) * DAY,
@@ -148,7 +143,8 @@ pub const TABLE: &[Entry] = &[
         let Some(y) = real_time(cx, &a[1], Called::Date)? else {
             return Ok(Value::NULL);
         };
-        Ok(Value::int(day_number(&x) - day_number(&y)))
+        let day = |v| since_zero(day_number(v));
+        Ok(Value::int(day(&x) - day(&y)))
     }),
     entry(
         "date_format",
@@ -164,37 +160,16 @@ pub const TABLE: &[Entry] = &[
     special("from_unixtime", 1, 2, from_unixtime),
 ];
 
-/// The time at which the statement began.
-pub fn now(b: &Build, scale: u8) -> Expr {
-    let t = Type::of(Kind::Datetime).scale(scale).always();
-    b.session(t, moment, vec![Expr::info(scale as i64)], 0)
-}
-
-fn now_of(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
-    let scale = match args.first() {
-        None => 0,
-        Some(a) => match a.known() {
-            Some(v) if v.is_integer() && v.n <= 6 => v.n as u8,
-            _ => return Err(unsupported("these arguments of now()")),
-        },
-    };
-    Ok(now(b, scale))
-}
-
-/// The time at which the statement began.
-fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let now = cx.front::<Front>()?.now;
-    Ok(datetime::from_micros(now, a[0].n as u8))
-}
-
-fn today<'a>(cx: &mut Cx, _: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>> {
-    let now = cx.front::<Front>()?.now;
-    Ok(datetime::to_date(&datetime::from_micros(now, 0)))
+/// The days from the year 0 to 1970. MySQL has no leap day in the year 0, so what is before March
+/// of it is one day further.
+pub fn since_zero(days: i64) -> i64 {
+    let n = days + 719_528;
+    n + (n < 60) as i64
 }
 
 /// How MySQL calls a text in a warning that is not what a function needs.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Called {
+pub enum Called {
     Date,
     Datetime,
 }
@@ -207,23 +182,37 @@ fn complain(cx: &mut Cx, v: &Value, called: Called) -> Result<()> {
 }
 
 /// The date that a value is, which may be the zero date.
-fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
-    let mut written = vec![];
+pub fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
+    let (mut written, mut cut) = (vec![], false);
     let text = match v.kind {
         Kind::Null => return Ok(None),
         Kind::Date | Kind::Datetime => {
             return Ok(Some(Value::number_of(v.kind, v.scale, v.n)));
         }
+        Kind::Time => return of_today(cx, v).map(Some),
         Kind::String | Kind::Bytes => v.s,
         _ => {
             v.write_text(&mut written);
-            &written
+            // What follows the point of a number without a time is nothing.
+            match written.iter().position(|&c| c == b'.') {
+                Some(p) if p <= 8 => {
+                    cut = written[p..].iter().any(|c| matches!(c, b'1'..=b'9'));
+                    &written[..p]
+                }
+                _ => &written,
+            }
         }
     };
     let parsed = datetime::parse_loose_datetime(text, 6, false);
     match &parsed {
         None => complain(cx, v, called)?,
-        Some((_, rest)) if v.is_text() && !trim(rest).is_empty() => {
+        Some((t, _)) if v.is_text() && datetime::is_zero_date(t) => {
+            if cx.front::<Front>()?.modes.no_zero_date {
+                complain(cx, v, called)?;
+                return Ok(None);
+            }
+        }
+        Some((_, rest)) if cut || !trim(rest).is_empty() => {
             let only_date = called == Called::Date || !text.contains(&b':');
             truncated(cx, if only_date { "date" } else { "datetime" }, v)?;
         }
@@ -233,7 +222,7 @@ fn as_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'stati
 }
 
 /// `as_time` for what needs a day of the calendar.
-fn real_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
+pub fn real_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'static>>> {
     match as_time(cx, v, called)? {
         Some(t) if !datetime::is_real_date(&t) => {
             if v.is_text() {
@@ -246,18 +235,13 @@ fn real_time(cx: &mut Cx, v: &Value, called: Called) -> Result<Option<Value<'sta
 }
 
 /// `as_time` for functions of a date, for which a text with the zero date is wrong if the SQL
-/// mode says so, and a time is one of today. `whole` asks for a day of the calendar.
-fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static>>> {
-    if v.kind == Kind::Time {
-        let now = cx.front::<Front>()?.now;
-        let today = datetime::to_date(&datetime::from_micros(now, 0));
-        return Ok(Some(Value::number_of(Kind::Datetime, 0, today.n)));
-    }
+/// mode says so. `whole` asks for a day of the calendar.
+pub fn dated(cx: &mut Cx, v: &Value, whole: bool) -> Result<Option<Value<'static>>> {
     let Some(t) = as_time(cx, v, Called::Date)? else {
         return Ok(None);
     };
     let strict = v.is_text() && cx.front::<Front>()?.modes.no_zero_date;
-    if strict && (datetime::is_zero_date(&t) || whole && !datetime::is_real_date(&t)) {
+    if strict && whole && !datetime::is_real_date(&t) {
         complain(cx, v, Called::Date)?;
         return Ok(None);
     }
@@ -275,17 +259,36 @@ fn calendar<'a>(cx: &mut Cx, a: &[Value<'a>], f: impl Fn(i64) -> i64) -> Result<
     Ok(v.map_or(Value::NULL, |v| Value::int(f(day_number(&v)))))
 }
 
-fn as_clock(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
-    let mut written = vec![];
+/// The week in the mode that the session has.
+pub fn usual_week<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let mode = cx.front::<Front>()?.settings.default_week_format;
+    calendar(cx, a, |d| week_of(d, mode & 7).1)
+}
+
+fn week_or_year<'a>(
+    cx: &mut Cx,
+    arena: &'a Arena,
+    a: &[Value<'a>],
+    year: bool,
+) -> Result<Value<'a>> {
+    let mode = match a.get(1) {
+        Some(m) if m.is_null() => return Ok(Value::int(0)),
+        Some(m) => integer(cx, m, arena)? as i64 & 7,
+        _ => 0,
+    };
+    calendar(cx, a, |d| {
+        let (y, w) = week_of(d, mode | (year as i64) << 1);
+        if year { y * 100 + w } else { w }
+    })
+}
+
+pub fn as_clock(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
     let text = match v.kind {
         Kind::Null => return Ok(None),
         Kind::Time => return Ok(Some(Value::number_of(Kind::Time, v.scale, v.n))),
         Kind::Date | Kind::Datetime => return Ok(Some(datetime::time_of_day(v))),
         Kind::String | Kind::Bytes => v.s,
-        _ => {
-            v.write_text(&mut written);
-            &written
-        }
+        _ => return number_as_clock(cx, v),
     };
     let parsed = datetime::parse_clock(text, 6);
     if !parsed.is_some_and(|p| p.1) {
@@ -294,17 +297,46 @@ fn as_clock(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
     Ok(parsed.map(|p| p.0))
 }
 
+/// A number like 101112 as a time. One that is too large for that is a date with a time.
+fn number_as_clock(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
+    let us = seconds(cx, v, &Arena::new(1 << 10))?;
+    let (n, part) = (us.abs() / SECOND, us.abs() % SECOND);
+    let (h, m, s) = (n / 10_000, n / 100 % 100, n % 100);
+    if n >= 10_000_000_000 {
+        let text = crate::value::date_digits(v);
+        let parsed = datetime::parse_loose_datetime(&text, 6, false);
+        return match parsed {
+            Some((v, _)) => Ok(Some(datetime::time_of_day(&v))),
+            None => complain_of_time(cx, v),
+        };
+    }
+    if n > 8_385_959 || m > 59 || s > 59 {
+        return complain_of_time(cx, v);
+    }
+    let t = ((h * 60 + m) * 60 + s) * SECOND + part;
+    Ok(Some(datetime::time_value(if us < 0 { -t } else { t }, 6)))
+}
+
+fn complain_of_time(cx: &mut Cx, v: &Value) -> Result<Option<Value<'static>>> {
+    truncated(cx, "time", v)?;
+    Ok(None)
+}
+
+fn weekday_of(days: i64) -> i64 {
+    (since_zero(days) - 719_528 + 4).rem_euclid(7)
+}
+
 fn clock<'a>(cx: &mut Cx, a: &[Value<'a>], f: fn(i64) -> i64) -> Result<Value<'a>> {
     let t = as_clock(cx, &a[0])?;
     Ok(t.map_or(Value::NULL, |t| Value::int(f(t.as_int().abs()))))
 }
 
-fn day_number(v: &Value) -> i64 {
+pub fn day_number(v: &Value) -> i64 {
     datetime::to_micros(v).div_euclid(DAY)
 }
 
 /// The days since 1970 of a day, whose month may be 13.
-fn day_of(year: i64, month: i64, day: i64) -> i64 {
+pub fn day_of(year: i64, month: i64, day: i64) -> i64 {
     let (year, month) = (
         year + (month - 1).div_euclid(12),
         (month - 1).rem_euclid(12) + 1,
@@ -318,14 +350,14 @@ fn year_of(days: i64) -> i64 {
     datetime::fields(&datetime::from_micros(days * DAY, 0))[0]
 }
 
-fn first_day(year: i64) -> i64 {
+pub fn first_day(year: i64) -> i64 {
     day_of(year, 1, 1)
 }
 
 /// The number of a day's week and the year it belongs to. Bit 0 of the mode makes weeks start on
 /// Monday, bit 1 counts the days before week 1 to the previous year, and bit 2 selects how week 1
 /// is found, see WEEK() in the MySQL manual.
-fn week_of(days: i64, mode: i64) -> (i64, i64) {
+pub fn week_of(days: i64, mode: i64) -> (i64, i64) {
     let (monday, mut week_year, mut full) = (mode & 1 != 0, mode & 2 != 0, mode & 4 != 0);
     if !monday {
         full = !full;
@@ -363,7 +395,7 @@ fn week_of(days: i64, mode: i64) -> (i64, i64) {
     (year, passed / 7 + 1)
 }
 
-const MONTHS: [&str; 12] = [
+pub const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -377,7 +409,7 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-const WEEKDAYS: [&str; 7] = [
+pub const WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -389,12 +421,28 @@ const WEEKDAYS: [&str; 7] = [
 
 /// DATE_FORMAT
 pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
-    let f = datetime::fields(v);
-    let days = day_number(v);
-    let weekday = (days + 4).rem_euclid(7) as usize;
+    format_parts(datetime::fields(v), false, format, arena)
+}
+
+/// Writes the parts from the year to the microseconds. A time has no date, but it may be
+/// negative.
+pub fn format_parts<'a>(
+    f: [i64; 7],
+    negative: bool,
+    format: &[u8],
+    arena: &'a Arena,
+) -> Result<Value<'a>> {
+    if format.is_empty() {
+        return Ok(Value::NULL);
+    }
+    let days = day_of(f[0], f[1], f[2]);
+    let weekday = weekday_of(days) as usize;
     let hour = (f[3] + 11) % 12 + 1;
-    let half = if f[3] >= 12 { "PM" } else { "AM" };
+    let half = if f[3] % 24 >= 12 { "PM" } else { "AM" };
     let mut b = Vec::with_capacity(format.len() * 2);
+    if negative {
+        b.push(b'-');
+    }
     let mut at = format.iter();
     while let Some(&c) = at.next() {
         let Some(&c) = at.as_slice().first().filter(|_| c == b'%') else {
@@ -402,8 +450,9 @@ pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Val
             continue;
         };
         at.next();
-        let no_day = datetime::is_zero_date(v) || f[1] == 0 || f[0] == 0 && c != b'b' && c != b'M';
-        if no_day && b"abMWjUuVvXxw".contains(&c) {
+        let no_day =
+            f[1] == 0 && b"bM".contains(&c) || f[..3] == [0; 3] && b"aDWjUuVvXxw".contains(&c);
+        if no_day {
             return Ok(Value::NULL); // there is no such day
         }
         let month = MONTHS[(f[1] - 1).max(0) as usize % 12];
@@ -466,34 +515,28 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
             0,
         ));
     };
-    let scale = if a.t.kind == Kind::Datetime {
-        a.t.scale
-    } else if !a.t.is_text() {
-        0
-    } else {
-        match a.known() {
-            Some(v) if datetime::parse_loose_datetime(v.s, 6, false).is_some() => {
-                let point = v.s.iter().position(|&c| c == b'.');
-                point.map_or(0, |p| (v.s.len() - p - 1).min(6) as u8)
-            }
-            _ => 6,
-        }
-    };
+    let scale = scale_of(a);
     let t = if scale > 0 {
         Type::of(Kind::Decimal)
-            .length(12 + scale as u32)
+            .length(11 + scale as u32)
             .scale(scale)
     } else {
         Type::of(Kind::Int)
     };
     let mut args = args;
     args.push(Expr::info(scale as i64));
-    Ok(b.strict(
+    let t = if args[0].t.not_null { t.always() } else { t };
+    Ok(b.session(
         t,
         |cx, arena, a| {
+            if a[0].is_null() {
+                return Ok(Value::NULL);
+            }
             let scale = a[1].n as u8;
-            let us = real_time(cx, &a[0], Called::Datetime)?
-                .map(|v| datetime::to_micros(&v))
+            let v = real_time(cx, &a[0], Called::Datetime)?;
+            let zone = &cx.front::<Front>()?.zone;
+            let us = v
+                .map(|v| global(zone, datetime::to_micros(&v)))
                 .filter(|us| (0..=LAST_UNIX_TIME).contains(&us.div_euclid(SECOND)))
                 .unwrap_or(0);
             if scale == 0 {
@@ -503,6 +546,7 @@ fn unix_timestamp(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
             Ok(decimal::rescale(&d, scale, arena))
         },
         args,
+        0,
     ))
 }
 
@@ -522,137 +566,25 @@ fn from_unixtime(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
         args.push(Expr::info(scale as i64));
         Type::of(Kind::Datetime).scale(scale)
     };
-    Ok(b.strict(
+    Ok(b.session(
         t,
-        |_, arena, a| {
-            let f = to_number(&a[0], arena).as_float();
-            if !(0.0..=LAST_UNIX_TIME as f64).contains(&f) {
+        |cx, arena, a| {
+            if a.iter().any(Value::is_null) {
                 return Ok(Value::NULL);
             }
-            let us = f.floor() as i64 * SECOND + ((f % 1.0) * 1e6 + 0.5) as i64;
+            let us = seconds(cx, &a[0], arena)?;
+            if !(0..=LAST_UNIX_TIME).contains(&us.div_euclid(SECOND)) {
+                return Ok(Value::NULL);
+            }
+            let us = local(&cx.front::<Front>()?.zone, us);
             if a[1].is_integer() {
                 return Ok(datetime::from_micros(us, a[1].n as u8));
             }
             format_time(&datetime::from_micros(us, 6), a[1].text(arena), arena)
         },
         args,
+        0,
     ))
-}
-
-/// A unit in months or microseconds.
-fn unit_of(u: Unit) -> Option<(i64, i64)> {
-    Some(match u {
-        Unit::Microsecond => (0, 1),
-        Unit::Second => (0, SECOND),
-        Unit::Minute => (0, 60 * SECOND),
-        Unit::Hour => (0, 3600 * SECOND),
-        Unit::Day => (0, DAY),
-        Unit::Week => (0, 7 * DAY),
-        Unit::Month => (1, 0),
-        Unit::Quarter => (3, 0),
-        Unit::Year => (12, 0),
-        _ => return None,
-    })
-}
-
-/// DATE_ADD(e, INTERVAL amount unit), or DATE_SUB if `negative` is set.
-pub fn add_interval(
-    b: &mut Build,
-    e: Expr,
-    amount: Expr,
-    unit: Unit,
-    negative: bool,
-) -> Result<Expr> {
-    let Some((months, us)) = unit_of(unit) else {
-        return Err(unsupported("intervals of several units"));
-    };
-    if e.t.kind == Kind::Time {
-        return Err(unsupported("adding an interval to a TIME"));
-    }
-    // Dates remain dates unless hours or less are added; text remains text.
-    let whole_days = months > 0 || us % DAY == 0;
-    let fraction = us == 1
-        || us == SECOND
-            && (amount.t.scale > 0 || amount.t.is_text() || amount.t.kind == Kind::Float);
-    let mut t = Type::of(Kind::Datetime).scale(e.t.scale.min(6));
-    if e.t.kind == Kind::Date && whole_days {
-        t.kind = Kind::Date;
-    } else if e.t.is_time() && fraction {
-        t.scale = if us == 1 || amount.t.kind != Kind::Decimal {
-            6
-        } else {
-            e.t.scale.max(amount.t.scale).min(6)
-        };
-    } else if !e.t.is_time() {
-        t = Type {
-            collation: b.text,
-            ..Type::of(Kind::String).length(26)
-        };
-    }
-    let args = vec![
-        e,
-        amount,
-        Expr::info(months * if negative { -1 } else { 1 }),
-        Expr::info(us * if negative { -1 } else { 1 }),
-        Expr::info(t.packed()),
-    ];
-    Ok(b.strict(t, added, args))
-}
-
-fn added<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let Some(v) = real_time(cx, &a[0], Called::Datetime)? else {
-        return Ok(Value::NULL);
-    };
-    let (months, us) = (a[2].as_int(), a[3].as_int());
-    let at = if months != 0 {
-        let n = whole(&a[1], arena);
-        if n.saturating_abs() > 120_000 {
-            return Ok(Value::NULL);
-        }
-        add_months(&v, n * months)
-    } else {
-        let mut n = to_number(&a[1], arena).as_float();
-        if us.abs() != SECOND {
-            n = whole(&a[1], arena) as f64; // only seconds can have a fraction
-        }
-        let n = n * us as f64;
-        if n.abs() > 4e17 {
-            return Ok(Value::NULL);
-        }
-        datetime::to_micros(&v) + n.round() as i64
-    };
-    let year = datetime::fields(&datetime::from_micros(at, 0))[0];
-    let days = at.div_euclid(DAY);
-    if days < day_of(1, 1, 1) || !(1..=9999).contains(&year) {
-        return Ok(Value::NULL);
-    }
-    let t = Type::unpacked(a[4].n);
-    if t.kind != Kind::String {
-        let out = datetime::from_micros(at, t.scale);
-        return Ok(if t.kind == Kind::Date {
-            datetime::to_date(&out)
-        } else {
-            out
-        });
-    }
-    let text = trim(a[0].text(arena));
-    let whole_days = months != 0 || us % DAY == 0;
-    let digits = text.iter().all(u8::is_ascii_digit);
-    let mut out = datetime::from_micros(at, 6);
-    if whole_days && !text.contains(&b':') && (text.len() < 12 || !digits) {
-        out = datetime::to_date(&out);
-    }
-    let out = out.text(arena);
-    Ok(Value::string(out.strip_suffix(b".000000").unwrap_or(out)))
-}
-
-/// Keeps the day of the month if the new month has it, else takes its last day.
-fn add_months(v: &Value, n: i64) -> i64 {
-    let f = datetime::fields(v);
-    let (year, month) = (f[0], f[1] + n);
-    let first = day_of(year, month, 1);
-    let last = day_of(year, month + 1, 1) - first;
-    (first + f[2].min(last) - 1) * DAY + datetime::to_micros(v).rem_euclid(DAY)
 }
 
 fn named<'a>(i: Value<'a>, names: &[&'static str]) -> Result<Value<'a>> {
@@ -660,63 +592,4 @@ fn named<'a>(i: Value<'a>, names: &[&'static str]) -> Result<Value<'a>> {
         Some(n) if !i.is_null() => Value::string(n.as_bytes()),
         _ => Value::NULL,
     })
-}
-
-/// TIMESTAMPDIFF(unit, from, to): how many whole units are between two times.
-pub fn difference(b: &mut Build, unit: Unit, from: Expr, to: Expr) -> Result<Expr> {
-    let Some((months, us)) = unit_of(unit) else {
-        return Err(unsupported("intervals of several units"));
-    };
-    if from.t.kind == Kind::Time || to.t.kind == Kind::Time {
-        return Err(unsupported("TIMESTAMPDIFF of a TIME"));
-    }
-    let args = vec![from, to, Expr::info(months), Expr::info(us)];
-    Ok(b.strict(Type::of(Kind::Int), between, args))
-}
-
-fn between<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let Some(from) = real_time(cx, &a[0], Called::Datetime)? else {
-        return Ok(Value::NULL);
-    };
-    let Some(to) = real_time(cx, &a[1], Called::Datetime)? else {
-        return Ok(Value::NULL);
-    };
-    let (months, us) = (a[2].as_int(), a[3].as_int());
-    let (x, y) = (datetime::to_micros(&from), datetime::to_micros(&to));
-    if months == 0 {
-        return Ok(Value::int((y - x) / us));
-    }
-    let (sign, first, last) = match x <= y {
-        true => (1, &from, &to),
-        false => (-1, &to, &from),
-    };
-    let (f, t) = (datetime::fields(first), datetime::fields(last));
-    let mut n = (t[0] - f[0]) * 12 + t[1] - f[1];
-    if t[2..] < f[2..] {
-        n -= 1; // the last month is not complete
-    }
-    Ok(Value::int(sign * (n / months)))
-}
-
-/// EXTRACT(unit FROM e)
-pub fn extract(b: &mut Build, unit: Unit, e: Expr) -> Result<Expr> {
-    let name = match unit {
-        Unit::Year => "year",
-        Unit::Month => "month",
-        Unit::Day => "dayofmonth",
-        Unit::Week => "week",
-        Unit::Quarter => "quarter",
-        Unit::Hour => "hour",
-        Unit::Minute => "minute",
-        Unit::Second => "second",
-        Unit::Microsecond => "microsecond",
-        _ => return Err(unsupported("EXTRACT of several units")),
-    };
-    if e.t.kind == Kind::Time || e.t.is_text() && matches!(name, "hour" | "minute" | "second") {
-        return Err(unsupported("EXTRACT from a TIME"));
-    }
-    match super::find(name) {
-        Some(f) => super::call(b, f, name, vec![e]),
-        None => Err(unsupported("this unit")),
-    }
 }
