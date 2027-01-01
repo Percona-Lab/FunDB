@@ -84,7 +84,10 @@ impl Binder<'_> {
             closed: true,
             ..Scope::default()
         };
-        scope.block.sources.push(row_of(name, def));
+        scope
+            .block
+            .sources
+            .push(row_of(name, def).zoned(&def.columns, self.build.zoned));
         self.scopes.push(scope);
         let done = self.read_rules(def, &mut out);
         self.scopes.pop();
@@ -197,6 +200,7 @@ impl Rules {
                                 source: 0,
                                 column: r.column as u32,
                                 name: "".into(),
+                                local: false,
                             }),
                         };
                         let when = b.call(Type::TRUTH, asks, vec![own.clone()]);

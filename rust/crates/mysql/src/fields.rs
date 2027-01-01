@@ -4,7 +4,7 @@ use crate::query::Block;
 use crate::types::Type;
 use fundb_collate::Collation;
 use fundb_store::Kind;
-use fundb_store::catalog::ColumnType;
+use fundb_store::catalog::{ColumnType, Index};
 use fundb_store::table::Table;
 use fundb_wire::protocol::{flag, typ};
 use fundb_wire::{Column as Field, Columns};
@@ -25,12 +25,13 @@ pub fn collation_id(c: Collation) -> u16 {
 }
 
 /// The type of a column for clients, and the most bytes that it takes as text.
-fn sent_as(k: ColumnType) -> (u8, u32) {
+fn sent_as(k: ColumnType, unsigned: bool) -> (u8, u32) {
+    let sign = !unsigned as u32;
     match k {
-        ColumnType::TinyInt => (typ::TINY, 4),
-        ColumnType::SmallInt => (typ::SHORT, 6),
-        ColumnType::MediumInt => (typ::INT24, 9),
-        ColumnType::Int => (typ::LONG, 11),
+        ColumnType::TinyInt => (typ::TINY, 3 + sign),
+        ColumnType::SmallInt => (typ::SHORT, 5 + sign),
+        ColumnType::MediumInt => (typ::INT24, 8 + sign),
+        ColumnType::Int => (typ::LONG, 10 + sign),
         ColumnType::BigInt => (typ::LONGLONG, 20),
         ColumnType::Decimal => (typ::NEWDECIMAL, 0),
         ColumnType::Datetime => (typ::DATETIME, 19),
@@ -66,8 +67,21 @@ fn fraction(scale: u8) -> u32 {
 /// A column of a table, whose values have the type `t` in the result.
 fn of_table<'a>(table: &'a Table, at: usize, alias: &'a str, name: &'a str, t: &Type) -> Field<'a> {
     let c = &table.def.columns[at];
-    let (sent, length) = sent_as(c.kind);
+    let (sent, length) = sent_as(c.kind, c.unsigned);
     let collation = collation_id(c.collation.0);
+    let number = matches!(
+        c.kind,
+        ColumnType::TinyInt
+            | ColumnType::SmallInt
+            | ColumnType::MediumInt
+            | ColumnType::Int
+            | ColumnType::BigInt
+            | ColumnType::Decimal
+            | ColumnType::Float
+            | ColumnType::Double
+            | ColumnType::Bit
+            | ColumnType::Year
+    );
     let mut f = Field {
         schema: &table.schema,
         table: alias,
@@ -77,7 +91,7 @@ fn of_table<'a>(table: &'a Table, at: usize, alias: &'a str, name: &'a str, t: &
         collation: BINARY,
         length,
         typ: sent,
-        flags: flag::BINARY,
+        flags: if number { 0 } else { flag::BINARY },
         ..Field::default()
     };
     match c.kind {
@@ -121,10 +135,19 @@ fn of_table<'a>(table: &'a Table, at: usize, alias: &'a str, name: &'a str, t: &
     }
     let mut set = |on: bool, flag: u16| f.flags |= if on { flag } else { 0 };
     set(t.not_null, flag::NOT_NULL);
-    set(c.unsigned, flag::UNSIGNED);
-    set(c.zerofill, flag::ZEROFILL);
+    let year = c.kind == ColumnType::Year;
+    set(c.unsigned || year, flag::UNSIGNED);
+    set(c.zerofill || year, flag::ZEROFILL);
     set(c.auto_increment, flag::AUTO_INCREMENT);
-    set(table.def.primary_key.contains(&at), flag::PRI_KEY);
+    let given = c.default.is_some() || c.default_now || !c.default_expr.is_empty();
+    let made = c.auto_increment || !c.generated.is_empty();
+    set(c.not_null && !given && !made, flag::NO_DEFAULT_VALUE);
+    let moves = c.default_now || c.update_now;
+    set(c.kind == ColumnType::Timestamp && moves, flag::TIMESTAMP);
+    let key = table.def.primary_key.contains(&at);
+    set(key, flag::PRI_KEY);
+    let indexed = |ix: &Index| ix.columns.contains(&at);
+    set(key || table.def.indexes.iter().any(indexed), flag::PART_KEY);
     for ix in table.def.indexes.iter().filter(|ix| ix.columns[0] == at) {
         let alone = ix.unique && ix.columns.len() == 1;
         set(alone, flag::UNIQUE_KEY);
@@ -156,7 +179,9 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
     };
     match t.kind {
         Kind::Int | Kind::Uint => {
-            (f.typ, f.length) = t.width.map_or((typ::LONGLONG, 21), sent_as);
+            (f.typ, f.length) = t
+                .width
+                .map_or((typ::LONGLONG, 21), |w| sent_as(w, t.kind == Kind::Uint));
             if t.width == Some(ColumnType::Bit) {
                 f.length = t.length;
             } else if t.length > 0 {
@@ -193,6 +218,7 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             f.typ = match t.width {
                 Some(ColumnType::Char) => typ::STRING,
                 Some(ColumnType::Text) => typ::LONG_BLOB,
+                Some(ColumnType::Varchar) => typ::VAR_STRING,
                 _ => text_type(f.length),
             };
             (f.collation, f.flags) = (collation_id(t.collation), 0);

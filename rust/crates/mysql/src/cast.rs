@@ -422,6 +422,7 @@ fn converted<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
             v = number_in(&v, arena);
         }
         _ if is_date && v.is_text() => return date(cx, &c, &v),
+        _ if is_date && v.is_time() && f.modes.refuse(&v) => return Ok(Value::NULL),
         // The time of the day is cut off. An assignment would round it.
         ColumnType::Date if v.kind == Kind::Datetime => return Ok(datetime::to_date(&v)),
         _ => {}
@@ -457,11 +458,8 @@ fn out_of_range(cx: &mut Cx, name: &[u8]) -> Result<()> {
 
 fn date<'a>(cx: &mut Cx, c: &Column, v: &Value<'a>) -> Result<Value<'a>> {
     let m = &cx.front::<Front>()?.modes;
-    let parsed = datetime::parse_loose_datetime(v.s, c.scale, m.invalid_dates).filter(|(d, _)| {
-        let zero = datetime::is_zero_date(d);
-        !(m.no_zero_date && zero
-            || m.no_zero_in_date && !zero && !m.invalid_dates && !datetime::is_real_date(d))
-    });
+    let parsed =
+        datetime::parse_loose_datetime(v.s, c.scale, m.invalid_dates).filter(|(d, _)| !m.refuse(d));
     let Some((d, rest)) = parsed else {
         if c.kind == ColumnType::Date {
             truncated(cx, "date", v)?;
