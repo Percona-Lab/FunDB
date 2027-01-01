@@ -632,6 +632,8 @@ impl Binder<'_> {
                 }
                 let t = self.table_or_view(n)?;
                 if let Some(v) = &t.def.view {
+                    // A view has no keys.
+                    check_hints(&n.index_hints, &t, &t.name)?;
                     return self.view(&t, v, &alias);
                 }
                 check_hints(&n.index_hints, &t, &alias)?;
@@ -946,7 +948,9 @@ fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {
     for h in hints {
         for n in &h.index_names {
             let name = n.o().as_str();
-            let known = name.eq_ignore_ascii_case("PRIMARY") && t.hidden_key().is_none()
+            let known = name.eq_ignore_ascii_case("PRIMARY")
+                && t.def.view.is_none()
+                && t.hidden_key().is_none()
                 || t.def
                     .indexes
                     .iter()

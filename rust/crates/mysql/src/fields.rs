@@ -266,8 +266,9 @@ pub fn of_block(b: &Block) -> Columns {
             Some((t, at)) => of_table(t, at, &from.0.alias, &o.name, &o.e.t),
             None => of_type(&o.name, &o.e.t),
         };
+        f.table = &from.0.alias;
         if let Some(v) = &from.0.view {
-            (f.table, f.org_table) = (&from.0.alias, &v.name);
+            f.org_table = &v.name;
         }
         f
     }))
