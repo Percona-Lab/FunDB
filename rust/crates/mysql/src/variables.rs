@@ -227,6 +227,8 @@ pub struct Vars {
     pub most_warnings: usize,
     /// Notes are kept.
     pub with_notes: bool,
+    /// How often a part of a recursive query may run.
+    pub most_rounds: u64,
     pub shared: Arc<Mutex<Shared>>,
     /// What SHOW WARNINGS shows.
     pub warnings: Vec<Raised>,
@@ -250,7 +252,9 @@ pub struct Vars {
 }
 
 /// The variables that have fields in `Vars`.
-const FIELDS: [&str; 21] = [
+const FIELDS: [&str; 23] = [
+    "cte_max_recursion_depth",
+    "max_recursive_iterations",
     "group_concat_max_len",
     "default_week_format",
     "block_encryption_mode",
@@ -348,6 +352,7 @@ impl Vars {
             select_limit: u64::MAX,
             most_warnings: 1024,
             with_notes: true,
+            most_rounds: 1000,
             shared: Arc::default(),
             warnings: vec![],
             warned: 0,
@@ -696,6 +701,7 @@ impl Vars {
             "max_statement_time" => self.statement_time = seconds(&v),
             "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             "sql_select_limit" => self.select_limit = v.n,
+            "cte_max_recursion_depth" | "max_recursive_iterations" => self.most_rounds = v.n,
             "max_error_count" => self.most_warnings = v.n as usize,
             "sql_notes" => self.with_notes = v.n != 0,
             "time_zone" => self.zone = zone_named(words.as_bytes()).unwrap_or(TimeZone::UTC),

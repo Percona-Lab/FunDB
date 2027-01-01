@@ -371,15 +371,15 @@ const CASES: [&str; 16] = [
 async fn step(c: &mut Player, case: &str) {
     let id = c.id();
     match case {
-        "point text" => assert_eq!(
-            c.sql(&format!("SELECT c FROM sbtest1 WHERE id={id}")).await,
-            1
-        ),
+        "point text" => {
+            let sql = format!("SELECT c FROM sbtest1 WHERE id={id}");
+            assert_eq!(c.sql(&sql).await, 1, "{}", c.told);
+        }
         // No other statement has this name for the column, so nothing is known of it.
         "point unseen text" => {
             let name = c.random();
             let sql = format!("SELECT c AS c{name} FROM sbtest1 WHERE id={id}");
-            assert_eq!(c.sql(&sql).await, 1);
+            assert_eq!(c.sql(&sql).await, 1, "{}", c.told);
         }
         "point prepared" => assert_eq!(c.execute(id).await, 1, "{}", c.told),
         "range 100 text" => {
@@ -439,6 +439,7 @@ async fn step(c: &mut Player, case: &str) {
             c.ask(command::PING, b"").await;
         }
     }
+    assert!(!c.conflict, "{case}: {}", c.told);
 }
 
 async fn run(way: &Arc<Way>, pid: &str, case: &'static str, clients: u64, seconds: u64) {

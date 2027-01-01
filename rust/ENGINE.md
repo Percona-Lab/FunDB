@@ -39,7 +39,7 @@ each step and chunk, and none for each row.
   (`information_schema`).
 * **Joins:** lookups for a whole chunk at once, hash joins, and nested loops when there is no equality.
 * **Apply:** correlated subqueries for a chunk at once. Equal outer values run once.
-* **Others:** group (hash or ordered), sort, first N, distinct, append, limit. Window functions and recursion are to come.
+* **Others:** group (hash or ordered), sort, first N, distinct, append, limit, windows, and recursion (`recursive.rs`: each round reads the rows of the one before).
 * **Filters and computed values** are no steps. Each step that makes rows has a list of them (a *pipe*) for its chunks.
 * **Locks and changes** are steps too, so that `UPDATE`, `DELETE` and `INSERT … SELECT` are plans like others.
 

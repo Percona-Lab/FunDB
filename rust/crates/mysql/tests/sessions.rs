@@ -117,7 +117,12 @@ async fn queries() {
     c.fails("SELEC 1", 1064).await;
     c.fails("SELECT nope FROM a", 1054).await;
     c.fails("SELECT k, v FROM a GROUP BY k", 1055).await;
-    c.fails("SELECT id, ROW_NUMBER() OVER () FROM a", 1235)
+    c.fails(
+        "SELECT SUM(k) OVER (ROWS 1 PRECEDING EXCLUDE TIES) FROM a",
+        1064,
+    )
+    .await;
+    c.fails("SELECT COUNT(*) FROM a GROUP BY k WITH ROLLUP", 1235)
         .await;
 }
 
@@ -377,4 +382,255 @@ async fn transactions_follow_each_other() {
         .await;
     c.run("ROLLBACK AND NO CHAIN").await;
     c.is("SELECT COUNT(*) FROM s.t", &["1"]).await;
+}
+
+/// Errors and warnings tell which parts of an expression were computed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_computed() {
+    let server = server("computed").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE p (id INT PRIMARY KEY, n INT, x VARCHAR(5), y VARCHAR(5)); \
+         INSERT INTO p VALUES (1, NULL, '1x', '2y')",
+    )
+    .await;
+    let (x, y) = ("CAST(x AS SIGNED)", "CAST(y AS SIGNED)");
+    // An expression with X and Y for two values that warn, and the values that do.
+    for (e, warn) in [
+        ("X + Y", "1x 2y"),
+        ("n + X", "1x"),
+        ("CAST(n AS DECIMAL) + X", ""),
+        ("n / X", ""),
+        ("n DIV X", "1x"),
+        ("n = X", ""),
+        ("n <=> X", "1x"),
+        ("n & X", ""),
+        ("x + n", "1x"),
+        ("x + y", "1x 2y"),
+        ("-x", "1x"),
+        ("x & 1", "1x"),
+        ("x DIV 1", "1x"),
+        ("x IN (1, 2, 3)", "1x"),
+        ("x BETWEEN 1 AND 2", "1x"),
+        ("X IN (1, Y)", "1x"),
+        ("NULLIF(X, 5)", "1x 1x"),
+        ("NULLIF(X, 1)", "1x"),
+        ("IFNULL(X, Y)", "1x"),
+        ("IF(n, X, Y)", "2y"),
+        ("CASE X WHEN 1 THEN 2 WHEN Y THEN 3 END", "1x"),
+        ("n AND X", "1x"),
+        ("X OR Y", "1x"),
+        ("CONCAT(X, n, Y)", "1x"),
+        ("CONCAT_WS(n, X, Y)", ""),
+        ("CONCAT_WS(',', n, X, Y)", "1x 2y"),
+        ("GREATEST(n, X)", ""),
+        ("ELT(2, X, Y)", "2y"),
+        ("ELT(n, X, Y)", ""),
+        ("FIELD(1, X, Y)", "1x"),
+        ("FIELD(2, X, Y)", "1x 2y"),
+        ("FIELD(n, X, Y)", ""),
+        ("LOCATE(X, n)", ""),
+        ("LOCATE(n, X)", "1x"),
+        ("LPAD(n, X, Y)", ""),
+        ("LPAD('a', X, Y)", "2y 1x"),
+        ("LPAD('a', X, n)", ""),
+        ("TRUNCATE(id DIV n, 3) / X", ""),
+    ] {
+        c.rows(&format!(
+            "SELECT {} FROM p",
+            e.replace('X', x).replace('Y', y)
+        ))
+        .await;
+        let warnings = c.rows("SHOW WARNINGS").await;
+        let of = |w: &String| w.split('\'').nth(1).map(str::to_owned);
+        let found: Vec<String> = warnings.iter().filter_map(of).collect();
+        assert_eq!(found.join(" "), warn, "{e}");
+    }
+    // Two rows for a value are an error, if somebody reads the value.
+    let two = "(SELECT 1 UNION ALL SELECT 2)";
+    for e in [
+        "IF(id = 1, 7, TWO)",
+        "CASE WHEN id = 2 THEN TWO ELSE 7 END",
+        "CASE id WHEN 1 THEN 7 WHEN TWO THEN 8 END",
+        "COALESCE(id + 6, TWO)",
+        "7 - (id = 2 AND TWO)",
+        "6 + (id = 1 OR TWO)",
+        "IFNULL(n = TWO, 7)",
+        "6 + (id = 1 OR EXISTS (SELECT TWO))",
+        "IF(id = 2, 1 IN (SELECT 1 WHERE TWO), 7)",
+        "IF(id = 2, CAST(1 + 9223372036854775807 * id AS CHAR) IN (SELECT 'a'), 7)",
+    ] {
+        let e = e.replace("TWO", two);
+        c.is(&format!("SELECT {e} FROM p ORDER BY {e}"), &["7"])
+            .await;
+        c.is(&format!("SELECT id, n FROM p HAVING {e} = 7"), &["1|NULL"])
+            .await;
+    }
+    for e in ["IF(id = 1, TWO, 7)", "id = 1 AND TWO", "n + TWO"] {
+        let e = e.replace("TWO", two);
+        c.fails(&format!("SELECT {e} FROM p"), 1242).await;
+    }
+    // One that was computed for some rows is computed again for the others.
+    c.run("INSERT INTO p VALUES (2, 1, '3', '4')").await;
+    c.is(
+        "SELECT s FROM (SELECT id, (SELECT COUNT(*) FROM p q WHERE q.id <= p.id) AS s FROM p) t \
+         ORDER BY IF(id = 1, s, 0)",
+        &["2", "1"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows() {
+    let server = server("windows").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE w (id INT PRIMARY KEY, g INT, v INT UNSIGNED, s VARCHAR(5), d DATE); \
+         INSERT INTO w VALUES (1, 1, 10, 'a', '2026-01-01'), (2, 1, 20, 'B', '2026-01-03'), \
+         (3, 1, 20, 'b', '2026-01-03'), (4, 2, NULL, NULL, NULL), (5, 2, 5, 'x', '2026-02-02')",
+    )
+    .await;
+    c.is(
+        "SELECT id, RANK() OVER w, NTILE(2) OVER w, SUM(v) OVER w, LAG(s, 1, id) OVER w, \
+         LAST_VALUE(s) OVER (w ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) \
+         FROM w WINDOW w AS (PARTITION BY g ORDER BY v) ORDER BY id",
+        &[
+            "1|1|1|10|1|b",
+            "2|2|1|50|a|b",
+            "3|2|2|50|B|b",
+            "4|1|1|NULL|4|x",
+            "5|2|2|5|NULL|x",
+        ],
+    )
+    .await;
+    // What is before the smallest number, intervals, and the other direction.
+    c.is(
+        "SELECT id, COUNT(*) OVER (ORDER BY v RANGE 15 PRECEDING), \
+         COUNT(*) OVER (ORDER BY v DESC RANGE BETWEEN 10 PRECEDING AND CURRENT ROW), \
+         COUNT(*) OVER (ORDER BY d RANGE INTERVAL 1 MONTH PRECEDING), AVG(v) OVER () \
+         FROM w ORDER BY id",
+        &[
+            "1|2|3|1|13.7500",
+            "2|4|2|3|13.7500",
+            "3|4|2|3|13.7500",
+            "4|1|1|1|13.7500",
+            "5|1|2|3|13.7500",
+        ],
+    )
+    .await;
+    c.is(
+        "SELECT g, SUM(v), RANK() OVER (ORDER BY SUM(v)), SUM(COUNT(*)) OVER () AS n \
+         FROM w GROUP BY g HAVING g > 0 ORDER BY n, g DESC LIMIT 1",
+        &["2|5|1|5"],
+    )
+    .await;
+    c.is(
+        "SELECT (SELECT MAX(id) FROM w x WHERE x.g = t.g) + ROW_NUMBER() OVER (ORDER BY (SELECT -t.id)) \
+         FROM w t ORDER BY t.id",
+        &["8", "7", "6", "7", "6"],
+    )
+    .await;
+    for (sql, code) in [
+        ("SELECT id FROM w WHERE RANK() OVER ()", 3593),
+        ("SELECT SUM(RANK() OVER ()) OVER () FROM w", 3593),
+        ("SELECT RANK() OVER (ORDER BY RANK() OVER ()) FROM w", 3595),
+        ("SELECT RANK() OVER () r FROM w HAVING r = 1", 3594),
+        ("SELECT RANK() OVER x FROM w", 3579),
+        ("SELECT 1 FROM w WINDOW a AS (b), b AS (a)", 3580),
+        (
+            "SELECT SUM(v) OVER (ORDER BY s RANGE 1 PRECEDING) FROM w",
+            3587,
+        ),
+        ("SELECT NTH_VALUE(v, 0) OVER () FROM w", 1210),
+    ] {
+        c.fails(sql, code).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recursion_and_rows() {
+    let server = server("recursion").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE p (id INT PRIMARY KEY, up INT, v TINYINT, n VARCHAR(5)); \
+         INSERT INTO p VALUES (1, NULL, 100, 'a'), (2, 1, 1, 'b'), (3, 1, 2, 'c'), (4, 3, 3, 'd')",
+    )
+    .await;
+    // Rows that were returned may still have to be read, and the other way round.
+    c.is(
+        "WITH RECURSIVE c AS (SELECT id, CAST(n AS CHAR(50)) AS path FROM p WHERE up IS NULL \
+         UNION ALL SELECT p.id, CONCAT(path, '/', n) FROM c JOIN p ON p.up = c.id) SELECT * FROM c",
+        &["1|a", "2|a/b", "3|a/c", "4|a/c/d"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n + 10 FROM c WHERE n < 20 \
+         UNION ALL SELECT n + 100 FROM c WHERE n < 100) SELECT * FROM c",
+        &["1", "11", "21", "101", "111", "121"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION SELECT (n * 7 + 3) % 1009 FROM c) \
+         SELECT COUNT(*), SUM(n) FROM c",
+        &["252|127008"],
+    )
+    .await;
+    // One in a subquery that depends on the row.
+    c.is(
+        "SELECT id, (WITH RECURSIVE c (n) AS (SELECT p.id UNION ALL SELECT n + 1 FROM c \
+         WHERE n < 4) SELECT SUM(n) FROM c) FROM p",
+        &["1|10", "2|9", "3|7", "4|4"],
+    )
+    .await;
+    c.is(
+        "WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n * 2 FROM c LIMIT 4 OFFSET 1) \
+         SELECT * FROM c",
+        &["2", "4", "8", "16"],
+    )
+    .await;
+    c.run("SET cte_max_recursion_depth = 3").await;
+    for (query, code) in [
+        ("SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 4", 3636),
+        (
+            "SELECT v FROM p WHERE id = 1 UNION ALL SELECT n + 100 FROM c",
+            1264,
+        ),
+        ("SELECT 'a' UNION ALL SELECT CONCAT(n, 'b') FROM c", 1406),
+        ("SELECT n FROM c", 3573),
+        ("SELECT n FROM c UNION ALL SELECT 1", 3574),
+        ("SELECT 1 UNION ALL SELECT MAX(n) FROM c", 3575),
+        (
+            "SELECT 1 UNION ALL SELECT c.n + 1 FROM p LEFT JOIN c ON c.n = id",
+            3576,
+        ),
+        ("SELECT 1 UNION ALL SELECT 2 FROM c, c AS d", 3577),
+        ("SELECT 1 UNION ALL SELECT (SELECT n FROM c)", 3577),
+    ] {
+        c.fails(
+            &format!("WITH RECURSIVE c (n) AS ({query}) SELECT COUNT(*) FROM c"),
+            code,
+        )
+        .await;
+    }
+
+    c.is(
+        "SELECT SUM(column_0), MAX(column_1) FROM (VALUES ROW(1, 'a'), ROW(2.5, 'b')) t",
+        &["3.5|b"],
+    )
+    .await;
+    c.run("INSERT INTO p (id, v) VALUES ROW(8, 1), ROW(9, 2)")
+        .await;
+    c.run("INSERT INTO p (id, v) SELECT 10, 1 UNION ALL SELECT 11, 2")
+        .await;
+    for (query, rows, found) in [
+        ("id FROM p ORDER BY v DESC LIMIT 1", "1", "8"),
+        ("id FROM p WHERE id > 1 LIMIT 1", "2", "7"),
+        ("DISTINCT v FROM p ORDER BY v LIMIT 1", "1", "4"),
+        ("id FROM p UNION ALL SELECT 1 LIMIT 1", "1", "9"),
+    ] {
+        c.is(&format!("SELECT SQL_CALC_FOUND_ROWS {query}"), &[rows])
+            .await;
+        c.run("SHOW WARNINGS").await;
+        c.is("SELECT FOUND_ROWS()", &[found]).await;
+    }
 }
