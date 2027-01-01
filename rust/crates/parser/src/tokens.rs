@@ -6,39 +6,39 @@
 pub(crate) static CHARS: [u16; 128] = [
     1,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,
     65535,757,65535,65535,65535,715,716,65535,625,67,658,638,8,639,813,714,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,894,0,706,65535,707,65535,
-    821,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,717,65535,
-    65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,740,718,678,758,65535,
+    822,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,717,65535,
+    65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,741,718,678,758,65535,
 ];
 #[rustfmt::skip]
 pub(crate) static CODES: [u32; 974] = [
     59,57344,57346,58232,57895,57806,57660,57896,44,57928,57975,57617,57735,57602,57935,57618,57659,57963,57860,57912,57876,57644,57776,57646,58099,57987,57707,57712,57686,57714,57767,57800,
-    57811,57830,57939,57965,57672,57601,57934,57619,58235,58242,57976,58008,57615,57616,57621,57667,57693,57759,57851,57853,57854,57855,57920,57927,57966,57967,57968,57970,57971,57972,57988,58003,
+    57811,57830,57939,57965,57601,57672,57934,57619,58235,58242,57976,58008,57615,57616,57621,57667,57693,57759,57851,57853,57854,57855,57920,57927,57966,57967,57968,57970,57971,57972,57988,58003,
     58009,58010,57903,41,57722,57694,57749,57791,57796,57810,57817,57826,57862,57964,57612,57597,57730,57861,57787,57747,57709,58011,57654,57769,57833,58026,57599,57943,57949,57909,58182,57606,
     57622,57645,57647,57668,57669,57670,57677,57678,57679,57680,57681,57682,57683,57708,58070,58071,57760,57781,57786,57846,57844,57888,58112,57932,57946,58122,57977,57993,58157,58028,58033,57827,
-    57626,57661,57916,58037,57962,58006,57598,57638,57828,57847,57652,57685,57710,57809,57764,57829,57831,57832,57905,58024,58226,58041,58048,58105,58107,58115,58019,57613,57775,57859,58101,57979,
-    57688,57687,57870,58138,57994,58023,57736,57744,57746,57762,57784,57816,57818,57819,57872,58051,58068,58069,58085,58087,58088,58104,58113,58117,58133,57996,58163,58164,57635,57991,58166,57632,
-    57634,57658,57715,58063,57745,57821,57822,57837,58106,58018,57689,58058,57893,57925,57973,57756,57807,57808,57815,57884,57955,57956,57957,57958,57959,57960,57961,58030,57610,57637,57986,58015,
-    57733,57871,58108,58119,57653,57790,57883,57605,57684,57886,57933,57648,58050,57774,58215,57795,57799,57801,57802,57824,57873,57923,57978,57997,57629,57700,58213,58062,57741,58216,58121,58136,
-    58158,57698,57705,57758,57792,57794,57845,57910,57692,57751,57904,57915,58021,57623,57628,57711,57738,57782,58217,57835,57924,57945,57992,58244,58012,57757,58096,57838,57839,58103,57899,58234,
+    57626,57661,57916,58037,57962,58006,57598,57638,57828,57847,57652,57685,57710,57809,57764,57829,57831,57832,57905,58024,58226,58041,58048,58105,58107,58115,58019,57613,57859,58101,57979,57688,
+    57687,57775,57870,58138,57994,58023,57736,57744,57746,57784,57816,57818,57819,57872,58051,58068,58069,58085,58087,58088,58104,58117,58133,57996,58163,58164,57635,58113,57991,58166,57632,57634,
+    57658,57715,58063,57745,57821,57822,57837,58106,58018,57689,58058,57893,57925,57973,57756,57807,57808,57815,57884,57955,57956,57957,57958,57959,57960,57961,58030,57610,57637,57986,58015,57733,
+    57871,58108,58119,57653,57790,57883,57605,57684,57886,57933,57648,58050,57774,58215,57795,57799,57801,57802,57824,57873,57923,57978,57997,57629,57700,58213,58062,57741,58216,58121,58136,58158,
+    57698,57705,57758,57792,57794,57845,57910,57692,57751,57904,57915,58021,57623,57628,57711,57738,57762,57782,58217,57835,57924,57945,57992,58244,58012,57757,58096,57838,57839,58103,57899,58234,
     57989,58155,57696,57788,58218,58100,57874,58229,58016,58022,58027,57603,57636,58052,58207,57691,58060,57731,57739,58095,58078,57773,57779,57805,57812,57849,57877,57902,57921,57937,57948,57974,
     58134,58152,58020,58169,58202,57640,57663,57665,57674,58212,57702,57704,57716,57737,57750,57754,58089,57803,57834,57863,57869,57879,57891,57897,57898,58228,58230,58118,58233,57980,58243,58245,
-    58032,58034,58167,57609,57614,58168,57625,57631,57633,58046,58047,57639,58203,57643,57651,58204,57655,57664,57666,57675,58053,58206,57676,57690,58208,57697,57701,58210,58211,58059,57703,57713,
-    57723,57725,57726,58066,57743,57752,58074,57753,57755,57717,57761,57765,57766,58075,57768,58076,57772,57777,57789,58090,58092,58093,58156,57813,57825,57836,57840,57850,57852,57856,57867,57880,
-    57889,57890,57892,57894,57906,57918,57922,58116,57929,57930,57940,57942,57947,57951,58236,58237,57969,58127,57982,58137,58142,58143,58144,58145,58146,58147,58148,58149,58150,58000,58001,58002,
-    58154,58162,58029,58035,57604,57607,57611,57624,57627,57630,58190,57641,57642,57649,57650,57656,57657,58205,57662,57671,57673,57695,58209,57699,58061,57706,57720,57721,57727,58064,57729,57732,
-    57740,57742,57748,58214,58077,57770,57771,57778,57783,57785,57793,57814,57823,57841,57842,57843,58221,58098,57857,57858,57864,58222,58223,57875,57881,57885,58224,58109,58225,58110,58111,57907,
-    57908,57911,57913,57917,57926,57931,57936,58231,57944,58238,58239,58240,58241,57983,57984,57985,58135,57990,57995,58141,58151,57998,57999,58004,58005,58013,58014,58017,58025,58246,58036,58038,
+    58032,58034,58167,57609,57614,58168,57625,57631,57633,58046,57639,58203,57643,57651,58204,57655,57664,57666,57675,58053,58206,57676,57690,58208,57697,57701,58210,58211,57703,57713,57723,57725,
+    57726,58066,57743,57752,58074,57753,57755,57717,57761,57765,57766,58075,57768,58076,57772,57777,57789,58090,58092,58093,58156,57813,57825,57836,57840,57850,57852,57856,57867,57880,57889,57890,
+    57892,57894,57906,57918,57922,58116,57929,57930,57940,57942,57947,57951,58236,58237,57969,58127,57982,58142,58143,58144,58145,58146,58147,58148,58149,58150,58000,58002,58029,58035,57604,57607,
+    57611,57624,57627,57630,58047,58190,57641,57642,57649,57650,57656,57657,58205,57662,57671,57673,57695,58209,57699,58059,58061,57706,57720,57721,57727,58064,57729,57732,57740,57742,57748,58214,
+    58077,57770,57771,57778,57783,57785,57793,57814,57823,57841,57842,57843,58221,58098,57857,57858,57864,58222,58223,57875,57881,57885,58224,58109,58225,58110,58111,57907,57908,57911,57913,57917,
+    57926,57931,57936,58231,57944,58238,58239,58240,58241,57983,57984,57985,58135,57990,58137,57995,58141,58151,57998,57999,58001,58004,58005,58154,58013,58014,58017,58162,58025,58246,58036,58038,
     57600,57608,58039,58040,57620,58042,58043,58044,58045,58049,58054,58055,58056,58057,57718,57719,57724,57728,58065,57734,58067,58072,58073,57763,58079,58080,58081,58082,58083,57780,58084,58086,
     58091,57797,57798,57804,58094,57820,58219,58220,58097,57848,57865,57866,58102,57878,57882,57887,57900,57901,58227,57914,57919,58114,57938,57941,57950,57952,57953,57954,58120,58126,58123,58124,
-    58125,58128,58129,58130,58131,58132,57981,58139,58140,58153,58007,58159,58160,58161,58165,58031,57507,40,57592,57354,57517,58265,57406,57500,57370,57385,57578,57570,57477,57536,43,45,
-    57498,57589,57504,57582,58254,57447,58249,57435,57427,57422,57464,57462,57532,57432,57479,57485,57382,57543,42,57512,57368,57433,57511,57359,57868,57594,57439,57441,57557,57478,57591,57467,
-    57577,57352,57499,57391,57410,57452,125,57425,57446,57374,57539,57454,57588,57418,57440,57522,57534,57559,57401,57402,57403,57404,57443,57444,57445,57496,57497,57541,57595,57371,57449,57561,
-    57558,57355,60,62,58255,57465,58256,58260,58261,58262,47,37,38,94,124,57414,58259,58264,57372,58248,58247,57448,57528,57537,57380,57426,57531,57569,57350,57397,58250,58251,
-    57538,57463,58263,57547,123,57468,57423,57399,57542,57353,57490,57389,58177,58188,57393,57396,57483,57484,57356,58176,57520,33,126,58170,58171,58172,58173,58174,58175,58178,58179,58180,
+    58125,58128,58129,58130,58131,58132,57981,58139,58140,58153,58007,58159,58160,58161,58165,58031,57507,40,57592,57517,57354,58265,57406,57500,57370,57385,57578,57570,57477,57536,43,45,
+    57498,57589,57504,57582,57464,58254,57447,57435,58249,57427,57532,57432,57422,57462,57479,57485,57382,57543,42,57512,57368,57433,57511,57359,57868,57594,57439,57441,57557,57478,57591,57467,
+    57577,57352,57499,57391,57410,57452,125,57425,57446,57374,57454,57539,57588,57418,57440,57522,57534,57559,57401,57402,57403,57404,57443,57444,57445,57496,57497,57541,57595,57371,57449,57558,
+    57561,57355,60,62,58255,57465,58256,58260,58261,58262,47,37,38,94,124,57414,58259,58264,57372,58248,58247,57448,57528,57537,57380,57426,57531,57569,57350,57397,58250,58251,
+    57538,57463,58263,57542,57547,123,57468,57399,57423,57353,57490,57389,58177,58188,57393,57396,57483,57484,57356,58176,57520,33,126,58170,58171,58172,58173,58174,58175,58178,58179,58180,
     58181,58183,58184,58185,58186,58187,58189,58191,58192,58193,58194,58195,58196,58197,58198,58199,58200,58201,57392,57394,57395,57409,57428,57471,57472,57474,57502,57503,57518,57523,57540,57562,
-    57579,57580,57581,57384,57360,57571,57387,57527,57437,57383,57450,57575,57566,46,57367,57365,58257,58258,57369,58253,57491,64,57533,57377,57366,57481,57415,57429,57405,57525,57585,57584,
-    57461,57455,57473,57583,57373,57375,57430,57431,57456,57457,57458,57459,57460,57486,57487,57488,57492,57493,57494,57495,57505,57545,57563,57564,57565,57524,57347,57379,57416,57390,57434,57436,
-    57546,57348,57349,57364,57593,57508,57530,57381,57408,57573,57516,57596,57412,57413,57411,57590,57489,57407,57442,57466,57476,57358,57551,57552,57553,57560,57420,57421,57351,57529,58,57398,
+    57579,57580,57581,57384,57360,57571,57387,57527,57437,57383,57450,57575,57566,46,57367,57408,57365,58257,58258,57369,58253,57491,64,57533,57377,57481,57415,57429,57405,57525,57585,57584,
+    57461,57455,57473,57583,57373,57375,57430,57431,57456,57457,57458,57459,57460,57486,57487,57488,57492,57493,57494,57495,57505,57545,57563,57564,57565,57524,57347,57379,57416,57366,57390,57434,
+    57436,57546,57348,57349,57364,57593,57508,57530,57381,57573,57516,57596,57412,57413,57411,57590,57489,57407,57442,57466,57476,57358,57551,57552,57553,57560,57420,57421,57351,57529,58,57398,
     57501,57482,57386,57470,57544,57586,57438,57509,57521,57451,57514,57510,57419,57469,57506,57513,57568,57572,57574,57576,57378,57400,57453,57480,57519,57535,57548,57549,57550,57376,57388,57417,
     57424,57475,57515,57526,57554,57555,57556,57567,57587,58295,58252,58277,58266,57345,58294,58288,58284,58275,57357,58278,58293,58276,58290,58285,58274,58267,58279,58280,58292,58289,58287,58281,
     58282,58268,58273,58272,58271,58269,58270,58283,58291,57361,57363,57362,58286,0,
@@ -61,20 +61,20 @@ pub(crate) static HINT_CODES: [u32; 106] = [
 pub(crate) mod t {
     pub(crate) const ACCOUNT: u16 = 79;
     pub(crate) const ACTION: u16 = 134;
-    pub(crate) const ADD: u16 = 867;
+    pub(crate) const ADD: u16 = 868;
     pub(crate) const ADD_COLUMNAR_REPLICA_ON_DEMAND: u16 = 90;
     pub(crate) const ADD_DATE: u16 = 543;
     pub(crate) const ADMIN: u16 = 354;
     pub(crate) const ADVISE: u16 = 544;
-    pub(crate) const AFFINITY: u16 = 37;
+    pub(crate) const AFFINITY: u16 = 36;
     pub(crate) const AFTER: u16 = 13;
     pub(crate) const AGAINST: u16 = 299;
-    pub(crate) const AGO: u16 = 452;
-    pub(crate) const ALERT: u16 = 231;
+    pub(crate) const AGO: u16 = 446;
+    pub(crate) const ALERT: u16 = 230;
     pub(crate) const ALGORITHM: u16 = 95;
-    pub(crate) const ALL: u16 = 815;
-    pub(crate) const ALTER: u16 = 824;
-    pub(crate) const ALWAYS: u16 = 453;
+    pub(crate) const ALL: u16 = 816;
+    pub(crate) const ALTER: u16 = 861;
+    pub(crate) const ALWAYS: u16 = 447;
     pub(crate) const ANALYZE: u16 = 814;
     pub(crate) const AND: u16 = 660;
     pub(crate) const ANDAND: u16 = 663;
@@ -83,13 +83,13 @@ pub(crate) mod t {
     pub(crate) const APPLY: u16 = 355;
     pub(crate) const APPROX_COUNT_DISTINCT: u16 = 546;
     pub(crate) const APPROX_PERCENTILE: u16 = 547;
-    pub(crate) const ARRAY: u16 = 818;
+    pub(crate) const ARRAY: u16 = 819;
     pub(crate) const AS_: u16 = 632;
     pub(crate) const ASC: u16 = 701;
-    pub(crate) const ASCII: u16 = 220;
+    pub(crate) const ASCII: u16 = 219;
     pub(crate) const ASOF: u16 = 858;
-    pub(crate) const ASSIGNMENT_EQ: u16 = 819;
-    pub(crate) const ASYNC_: u16 = 454;
+    pub(crate) const ASSIGNMENT_EQ: u16 = 820;
+    pub(crate) const ASYNC_: u16 = 448;
     pub(crate) const ATTRIBUTE: u16 = 78;
     pub(crate) const ATTRIBUTES: u16 = 155;
     pub(crate) const AUTO: u16 = 356;
@@ -102,32 +102,32 @@ pub(crate) mod t {
     pub(crate) const AVG_ROW_LENGTH: u16 = 46;
     pub(crate) const BACKEND: u16 = 96;
     pub(crate) const BACKGROUND: u16 = 149;
-    pub(crate) const BACKUP: u16 = 269;
-    pub(crate) const BACKUPS: u16 = 455;
+    pub(crate) const BACKUP: u16 = 268;
+    pub(crate) const BACKUPS: u16 = 449;
     pub(crate) const BATCH: u16 = 357;
     pub(crate) const BDR: u16 = 358;
     pub(crate) const BEGIN: u16 = 128;
-    pub(crate) const BERNOULLI: u16 = 456;
+    pub(crate) const BERNOULLI: u16 = 450;
     pub(crate) const BETWEEN: u16 = 722;
     pub(crate) const BIG_INT_TYPE: u16 = 836;
     pub(crate) const BINARY_TYPE: u16 = 681;
-    pub(crate) const BINDING: u16 = 270;
-    pub(crate) const BINDING_CACHE: u16 = 457;
-    pub(crate) const BINDINGS: u16 = 248;
+    pub(crate) const BINDING: u16 = 269;
+    pub(crate) const BINDING_CACHE: u16 = 451;
+    pub(crate) const BINDINGS: u16 = 247;
     pub(crate) const BINLOG: u16 = 359;
     pub(crate) const BIT_AND: u16 = 549;
     pub(crate) const BIT_LIT: u16 = 735;
     pub(crate) const BIT_OR: u16 = 550;
-    pub(crate) const BIT_TYPE: u16 = 191;
+    pub(crate) const BIT_TYPE: u16 = 190;
     pub(crate) const BIT_XOR: u16 = 551;
     pub(crate) const BLOB_TYPE: u16 = 837;
     pub(crate) const BLOCK: u16 = 360;
-    pub(crate) const BOOL_TYPE: u16 = 192;
-    pub(crate) const BOOLEAN_TYPE: u16 = 188;
+    pub(crate) const BOOL_TYPE: u16 = 191;
+    pub(crate) const BOOLEAN_TYPE: u16 = 186;
     pub(crate) const BOTH: u16 = 925;
     pub(crate) const BOUND: u16 = 552;
     pub(crate) const BR: u16 = 361;
-    pub(crate) const BRIEF_TYPE: u16 = 362;
+    pub(crate) const BRIEF_TYPE: u16 = 452;
     pub(crate) const BTREE: u16 = 300;
     pub(crate) const BUCKETS: u16 = 323;
     pub(crate) const BUILTIN_APPROX_COUNT_DISTINCT: u16 = 759;
@@ -161,23 +161,23 @@ pub(crate) mod t {
     pub(crate) const BUILTIN_USER: u16 = 783;
     pub(crate) const BUILTIN_VAR_POP: u16 = 784;
     pub(crate) const BUILTIN_VAR_SAMP: u16 = 785;
-    pub(crate) const BUILTINS: u16 = 458;
+    pub(crate) const BUILTINS: u16 = 453;
     pub(crate) const BURSTABLE: u16 = 150;
-    pub(crate) const BY: u16 = 823;
-    pub(crate) const BYTE_TYPE: u16 = 221;
+    pub(crate) const BY: u16 = 824;
+    pub(crate) const BYTE_TYPE: u16 = 220;
     pub(crate) const CACHE: u16 = 135;
-    pub(crate) const CALIBRATE: u16 = 363;
+    pub(crate) const CALIBRATE: u16 = 362;
     pub(crate) const CALL: u16 = 916;
     pub(crate) const CANCEL: u16 = 324;
     pub(crate) const CAPTURE: u16 = 325;
-    pub(crate) const CARDINALITY: u16 = 364;
+    pub(crate) const CARDINALITY: u16 = 363;
     pub(crate) const CASCADE: u16 = 859;
-    pub(crate) const CASCADED: u16 = 459;
+    pub(crate) const CASCADED: u16 = 454;
     pub(crate) const CASE_KWD: u16 = 728;
     pub(crate) const CAST: u16 = 553;
-    pub(crate) const CAUSAL: u16 = 460;
-    pub(crate) const CHAIN: u16 = 365;
-    pub(crate) const CHANGE: u16 = 871;
+    pub(crate) const CAUSAL: u16 = 455;
+    pub(crate) const CHAIN: u16 = 364;
+    pub(crate) const CHANGE: u16 = 872;
     pub(crate) const CHAR_TYPE: u16 = 656;
     pub(crate) const CHARACTER: u16 = 809;
     pub(crate) const CHARSET_KWD: u16 = 21;
@@ -185,48 +185,48 @@ pub(crate) mod t {
     pub(crate) const CHECKPOINT: u16 = 97;
     pub(crate) const CHECKSUM: u16 = 23;
     pub(crate) const CHECKSUM_CONCURRENCY: u16 = 98;
-    pub(crate) const CIPHER: u16 = 235;
-    pub(crate) const CLEANUP: u16 = 461;
-    pub(crate) const CLIENT: u16 = 462;
-    pub(crate) const CLIENT_ERRORS_SUMMARY: u16 = 366;
+    pub(crate) const CIPHER: u16 = 234;
+    pub(crate) const CLEANUP: u16 = 456;
+    pub(crate) const CLIENT: u16 = 457;
+    pub(crate) const CLIENT_ERRORS_SUMMARY: u16 = 365;
     pub(crate) const CLOSE: u16 = 138;
-    pub(crate) const CLUSTER: u16 = 228;
+    pub(crate) const CLUSTER: u16 = 227;
     pub(crate) const CLUSTERED: u16 = 86;
-    pub(crate) const CM_SKETCH: u16 = 367;
-    pub(crate) const COALESCE: u16 = 368;
+    pub(crate) const CM_SKETCH: u16 = 366;
+    pub(crate) const COALESCE: u16 = 367;
     pub(crate) const COLLATE: u16 = 633;
-    pub(crate) const COLLATION: u16 = 463;
+    pub(crate) const COLLATION: u16 = 458;
     pub(crate) const COLUMN: u16 = 898;
     pub(crate) const COLUMN_FORMAT: u16 = 16;
-    pub(crate) const COLUMN_STATS_USAGE: u16 = 465;
-    pub(crate) const COLUMNAR: u16 = 464;
-    pub(crate) const COLUMNS: u16 = 193;
+    pub(crate) const COLUMN_STATS_USAGE: u16 = 460;
+    pub(crate) const COLUMNAR: u16 = 459;
+    pub(crate) const COLUMNS: u16 = 192;
     pub(crate) const COMMENT: u16 = 6;
     pub(crate) const COMMIT: u16 = 129;
-    pub(crate) const COMMITTED: u16 = 466;
+    pub(crate) const COMMITTED: u16 = 461;
     pub(crate) const COMPACT: u16 = 326;
-    pub(crate) const COMPARE: u16 = 369;
+    pub(crate) const COMPARE: u16 = 368;
     pub(crate) const COMPLETE: u16 = 327;
-    pub(crate) const COMPRESS: u16 = 236;
-    pub(crate) const COMPRESSED: u16 = 370;
+    pub(crate) const COMPRESS: u16 = 235;
+    pub(crate) const COMPRESSED: u16 = 369;
     pub(crate) const COMPRESSION: u16 = 47;
     pub(crate) const COMPRESSION_LEVEL: u16 = 99;
     pub(crate) const COMPRESSION_TYPE: u16 = 100;
     pub(crate) const CONCURRENCY: u16 = 101;
-    pub(crate) const CONFIG: u16 = 467;
-    pub(crate) const CONNECTION: u16 = 36;
-    pub(crate) const CONSISTENCY: u16 = 468;
+    pub(crate) const CONFIG: u16 = 462;
+    pub(crate) const CONNECTION: u16 = 37;
+    pub(crate) const CONSISTENCY: u16 = 463;
     pub(crate) const CONSISTENT: u16 = 328;
     pub(crate) const CONSTRAINT: u16 = 806;
-    pub(crate) const CONSTRAINTS: u16 = 175;
-    pub(crate) const CONTEXT: u16 = 371;
+    pub(crate) const CONSTRAINTS: u16 = 174;
+    pub(crate) const CONTEXT: u16 = 370;
     pub(crate) const CONTINUE_KWD: u16 = 926;
     pub(crate) const CONVERT: u16 = 747;
     pub(crate) const COOLDOWN: u16 = 301;
-    pub(crate) const COPY_KWD: u16 = 372;
-    pub(crate) const CORRELATION: u16 = 373;
-    pub(crate) const CPU: u16 = 374;
-    pub(crate) const CREATE: u16 = 861;
+    pub(crate) const COPY_KWD: u16 = 371;
+    pub(crate) const CORRELATION: u16 = 372;
+    pub(crate) const CPU: u16 = 373;
+    pub(crate) const CREATE: u16 = 862;
     pub(crate) const CROSS: u16 = 675;
     pub(crate) const CSV_BACKSLASH_ESCAPE: u16 = 102;
     pub(crate) const CSV_DELIMITER: u16 = 103;
@@ -238,7 +238,7 @@ pub(crate) mod t {
     pub(crate) const CUME_DIST: u16 = 786;
     pub(crate) const CUR_DATE: u16 = 554;
     pub(crate) const CUR_TIME: u16 = 555;
-    pub(crate) const CURRENT: u16 = 232;
+    pub(crate) const CURRENT: u16 = 231;
     pub(crate) const CURRENT_DATE: u16 = 750;
     pub(crate) const CURRENT_ROLE: u16 = 787;
     pub(crate) const CURRENT_TIME: u16 = 788;
@@ -251,219 +251,219 @@ pub(crate) mod t {
     pub(crate) const DATABASES: u16 = 917;
     pub(crate) const DATE_ADD: u16 = 556;
     pub(crate) const DATE_SUB: u16 = 557;
-    pub(crate) const DATE_TYPE: u16 = 161;
-    pub(crate) const DATETIME_TYPE: u16 = 160;
-    pub(crate) const DAY: u16 = 202;
+    pub(crate) const DATE_TYPE: u16 = 160;
+    pub(crate) const DATETIME_TYPE: u16 = 159;
+    pub(crate) const DAY: u16 = 201;
     pub(crate) const DAY_HOUR: u16 = 690;
     pub(crate) const DAY_MICROSECOND: u16 = 691;
     pub(crate) const DAY_MINUTE: u16 = 692;
     pub(crate) const DAY_SECOND: u16 = 693;
     pub(crate) const DDL: u16 = 302;
-    pub(crate) const DEALLOCATE: u16 = 375;
+    pub(crate) const DEALLOCATE: u16 = 374;
     pub(crate) const DEC_LIT: u16 = 723;
     pub(crate) const DECIMAL_TYPE: u16 = 828;
     pub(crate) const DECLARE: u16 = 303;
     pub(crate) const DEFAULT_KWD: u16 = 630;
-    pub(crate) const DEFINED: u16 = 203;
-    pub(crate) const DEFINER: u16 = 264;
+    pub(crate) const DEFINED: u16 = 202;
+    pub(crate) const DEFINER: u16 = 263;
     pub(crate) const DELAY_KEY_WRITE: u16 = 48;
     pub(crate) const DELAYED: u16 = 881;
-    pub(crate) const DELETE_KWD: u16 = 872;
+    pub(crate) const DELETE_KWD: u16 = 815;
     pub(crate) const DELIMITER: u16 = 69;
-    pub(crate) const DELTA: u16 = 469;
+    pub(crate) const DELTA: u16 = 464;
     pub(crate) const DENSE_RANK: u16 = 789;
-    pub(crate) const DEPENDENCY: u16 = 376;
-    pub(crate) const DEPTH: u16 = 470;
+    pub(crate) const DEPENDENCY: u16 = 375;
+    pub(crate) const DEPTH: u16 = 465;
     pub(crate) const DESC: u16 = 676;
     pub(crate) const DESCRIBE: u16 = 878;
     pub(crate) const DIGEST: u16 = 290;
-    pub(crate) const DIRECTORY: u16 = 377;
-    pub(crate) const DISABLE: u16 = 257;
-    pub(crate) const DISABLED: u16 = 471;
-    pub(crate) const DISCARD: u16 = 249;
-    pub(crate) const DISK: u16 = 378;
+    pub(crate) const DIRECTORY: u16 = 376;
+    pub(crate) const DISABLE: u16 = 256;
+    pub(crate) const DISABLED: u16 = 466;
+    pub(crate) const DISCARD: u16 = 248;
+    pub(crate) const DISK: u16 = 377;
     pub(crate) const DISTINCT: u16 = 876;
     pub(crate) const DISTINCT_ROW: u16 = 877;
-    pub(crate) const DISTRIBUTE: u16 = 379;
-    pub(crate) const DISTRIBUTION: u16 = 380;
+    pub(crate) const DISTRIBUTE: u16 = 378;
+    pub(crate) const DISTRIBUTION: u16 = 379;
     pub(crate) const DISTRIBUTIONS: u16 = 329;
     pub(crate) const DIV: u16 = 719;
     pub(crate) const DO_: u16 = 330;
-    pub(crate) const DOT_TYPE: u16 = 381;
+    pub(crate) const DOT_TYPE: u16 = 467;
     pub(crate) const DOUBLE_AT_IDENTIFIER: u16 = 754;
     pub(crate) const DOUBLE_TYPE: u16 = 826;
     pub(crate) const DROP: u16 = 860;
-    pub(crate) const DRY: u16 = 250;
+    pub(crate) const DRY: u16 = 249;
     pub(crate) const DRY_RUN: u16 = 304;
     pub(crate) const DUAL: u16 = 927;
-    pub(crate) const DUMP: u16 = 472;
-    pub(crate) const DUPLICATE: u16 = 382;
+    pub(crate) const DUMP: u16 = 468;
+    pub(crate) const DUPLICATE: u16 = 380;
     pub(crate) const DYNAMIC: u16 = 331;
     pub(crate) const ELSE_IF_KWD: u16 = 908;
     pub(crate) const ELSE_KWD: u16 = 685;
-    pub(crate) const ENABLE: u16 = 258;
-    pub(crate) const ENABLED: u16 = 473;
+    pub(crate) const ENABLE: u16 = 257;
+    pub(crate) const ENABLED: u16 = 469;
     pub(crate) const ENCLOSED: u16 = 890;
     pub(crate) const ENCRYPTION: u16 = 26;
     pub(crate) const ENCRYPTION_KEY_FILE: u16 = 109;
     pub(crate) const ENCRYPTION_METHOD: u16 = 84;
     pub(crate) const END: u16 = 140;
-    pub(crate) const END_TIME: u16 = 251;
-    pub(crate) const ENFORCED: u16 = 271;
+    pub(crate) const END_TIME: u16 = 250;
+    pub(crate) const ENFORCED: u16 = 270;
     pub(crate) const ENGINE: u16 = 27;
     pub(crate) const ENGINE_ATTRIBUTE: u16 = 29;
-    pub(crate) const ENGINES: u16 = 383;
-    pub(crate) const ENUM_: u16 = 194;
-    pub(crate) const EQ: u16 = 644;
+    pub(crate) const ENGINES: u16 = 381;
+    pub(crate) const ENUM_: u16 = 193;
+    pub(crate) const EQ: u16 = 645;
     pub(crate) const ERROR_KWD: u16 = 332;
     pub(crate) const ESCAPE: u16 = 558;
     pub(crate) const ESCAPED: u16 = 891;
     pub(crate) const EVENT: u16 = 559;
-    pub(crate) const EVENTS: u16 = 474;
-    pub(crate) const EVOLVE: u16 = 475;
+    pub(crate) const EVENTS: u16 = 470;
+    pub(crate) const EVOLVE: u16 = 471;
     pub(crate) const EXACT: u16 = 68;
-    pub(crate) const EXCEPT: u16 = 649;
-    pub(crate) const EXCHANGE: u16 = 384;
+    pub(crate) const EXCEPT: u16 = 652;
+    pub(crate) const EXCHANGE: u16 = 382;
     pub(crate) const EXCLUSIVE: u16 = 560;
-    pub(crate) const EXEC_ELAPSED: u16 = 195;
-    pub(crate) const EXECUTE: u16 = 385;
-    pub(crate) const EXISTS: u16 = 742;
+    pub(crate) const EXEC_ELAPSED: u16 = 194;
+    pub(crate) const EXECUTE: u16 = 383;
+    pub(crate) const EXISTS: u16 = 744;
     pub(crate) const EXIT: u16 = 928;
-    pub(crate) const EXPANSION: u16 = 386;
-    pub(crate) const EXPIRE: u16 = 476;
+    pub(crate) const EXPANSION: u16 = 384;
+    pub(crate) const EXPIRE: u16 = 472;
     pub(crate) const EXPLAIN: u16 = 679;
     pub(crate) const EXPLORE: u16 = 561;
-    pub(crate) const EXPR_PUSHDOWN_BLACKLIST: u16 = 477;
-    pub(crate) const EXTENDED: u16 = 478;
+    pub(crate) const EXPR_PUSHDOWN_BLACKLIST: u16 = 473;
+    pub(crate) const EXTENDED: u16 = 474;
     pub(crate) const EXTRACT: u16 = 562;
     pub(crate) const FAILED_LOGIN_ATTEMPTS: u16 = 80;
     pub(crate) const FALSE_KWD: u16 = 729;
     pub(crate) const FAST: u16 = 305;
-    pub(crate) const FAULTS_SYM: u16 = 479;
-    pub(crate) const FETCH: u16 = 648;
-    pub(crate) const FIELDS: u16 = 224;
+    pub(crate) const FAULTS_SYM: u16 = 475;
+    pub(crate) const FETCH: u16 = 649;
+    pub(crate) const FIELDS: u16 = 223;
     pub(crate) const FILE: u16 = 563;
     pub(crate) const FIRST: u16 = 12;
     pub(crate) const FIRST_VALUE: u16 = 790;
     pub(crate) const FIXED: u16 = 166;
-    pub(crate) const FLASHBACK: u16 = 387;
+    pub(crate) const FLASHBACK: u16 = 385;
     pub(crate) const FLOAT4_TYPE: u16 = 838;
     pub(crate) const FLOAT8_TYPE: u16 = 839;
     pub(crate) const FLOAT_LIT: u16 = 724;
     pub(crate) const FLOAT_TYPE: u16 = 827;
     pub(crate) const FLUSH: u16 = 333;
     pub(crate) const FOLLOWER: u16 = 564;
-    pub(crate) const FOLLOWER_CONSTRAINTS: u16 = 176;
-    pub(crate) const FOLLOWERS: u16 = 177;
-    pub(crate) const FOLLOWING: u16 = 272;
-    pub(crate) const FOR_KWD: u16 = 653;
+    pub(crate) const FOLLOWER_CONSTRAINTS: u16 = 175;
+    pub(crate) const FOLLOWERS: u16 = 176;
+    pub(crate) const FOLLOWING: u16 = 271;
+    pub(crate) const FOR_KWD: u16 = 651;
     pub(crate) const FORCE: u16 = 661;
-    pub(crate) const FOREIGN: u16 = 862;
+    pub(crate) const FOREIGN: u16 = 863;
     pub(crate) const FORMAT: u16 = 306;
-    pub(crate) const FOUND: u16 = 480;
+    pub(crate) const FOUND: u16 = 476;
     pub(crate) const FROM: u16 = 647;
-    pub(crate) const FULL: u16 = 252;
+    pub(crate) const FULL: u16 = 251;
     pub(crate) const FULL_BACKUP_STORAGE: u16 = 110;
     pub(crate) const FULL_JOIN_TYPE: u16 = 673;
-    pub(crate) const FULLTEXT: u16 = 863;
-    pub(crate) const FUNCTION: u16 = 481;
+    pub(crate) const FULLTEXT: u16 = 864;
+    pub(crate) const FUNCTION: u16 = 477;
     pub(crate) const GC_TTL: u16 = 111;
     pub(crate) const GE: u16 = 708;
-    pub(crate) const GENERAL: u16 = 388;
+    pub(crate) const GENERAL: u16 = 386;
     pub(crate) const GENERATED: u16 = 808;
     pub(crate) const GEOM_COLLECTION: u16 = 167;
-    pub(crate) const GEOMETRY: u16 = 196;
+    pub(crate) const GEOMETRY: u16 = 195;
     pub(crate) const GEOMETRY_COLLECTION: u16 = 168;
     pub(crate) const GET_FORMAT: u16 = 565;
     pub(crate) const GLOBAL: u16 = 83;
     pub(crate) const GRANT: u16 = 902;
-    pub(crate) const GRANTS: u16 = 482;
+    pub(crate) const GRANTS: u16 = 478;
     pub(crate) const GRANULARITY: u16 = 70;
     pub(crate) const GROUP: u16 = 666;
     pub(crate) const GROUP_CONCAT: u16 = 566;
     pub(crate) const GROUPS: u16 = 686;
     pub(crate) const HANDLER: u16 = 334;
-    pub(crate) const HASH: u16 = 265;
+    pub(crate) const HASH: u16 = 264;
     pub(crate) const HAVING: u16 = 667;
-    pub(crate) const HELP: u16 = 389;
+    pub(crate) const HELP: u16 = 387;
     pub(crate) const HEX_LIT: u16 = 734;
-    pub(crate) const HIGH: u16 = 390;
+    pub(crate) const HIGH: u16 = 388;
     pub(crate) const HIGH_PRIORITY: u16 = 882;
     pub(crate) const HINT_COMMENT: u16 = 885;
-    pub(crate) const HISTOGRAM: u16 = 391;
-    pub(crate) const HISTOGRAMS_IN_FLIGHT: u16 = 483;
+    pub(crate) const HISTOGRAM: u16 = 389;
+    pub(crate) const HISTOGRAMS_IN_FLIGHT: u16 = 479;
     pub(crate) const HISTORY: u16 = 335;
     pub(crate) const HNSW: u16 = 307;
-    pub(crate) const HOSTS: u16 = 392;
-    pub(crate) const HOUR: u16 = 207;
+    pub(crate) const HOSTS: u16 = 390;
+    pub(crate) const HOUR: u16 = 206;
     pub(crate) const HOUR_MICROSECOND: u16 = 694;
     pub(crate) const HOUR_MINUTE: u16 = 695;
     pub(crate) const HOUR_SECOND: u16 = 696;
     pub(crate) const HYPO: u16 = 281;
-    pub(crate) const IDENT_SQL_ERRORS: u16 = 393;
-    pub(crate) const IDENTIFIED: u16 = 259;
+    pub(crate) const IDENT_SQL_ERRORS: u16 = 391;
+    pub(crate) const IDENTIFIED: u16 = 258;
     pub(crate) const IDENTIFIER: u16 = 2;
     pub(crate) const IETF_QUOTES: u16 = 49;
     pub(crate) const IF_KWD: u16 = 680;
-    pub(crate) const IGNORE: u16 = 645;
+    pub(crate) const IGNORE: u16 = 646;
     pub(crate) const IGNORE_STATS: u16 = 112;
     pub(crate) const ILIKE: u16 = 725;
-    pub(crate) const IMMEDIATE: u16 = 394;
-    pub(crate) const IMPORT_KWD: u16 = 169;
+    pub(crate) const IMMEDIATE: u16 = 392;
+    pub(crate) const IMPORT_KWD: u16 = 272;
     pub(crate) const IMPORTS: u16 = 567;
     pub(crate) const IN_: u16 = 702;
     pub(crate) const INCREMENT: u16 = 142;
-    pub(crate) const INCREMENTAL: u16 = 395;
+    pub(crate) const INCREMENTAL: u16 = 393;
     pub(crate) const INDEX: u16 = 810;
-    pub(crate) const INDEXES: u16 = 396;
+    pub(crate) const INDEXES: u16 = 394;
     pub(crate) const INFILE: u16 = 905;
     pub(crate) const INNER: u16 = 677;
     pub(crate) const INOUT: u16 = 918;
-    pub(crate) const INPLACE: u16 = 397;
-    pub(crate) const INSERT: u16 = 683;
+    pub(crate) const INPLACE: u16 = 395;
+    pub(crate) const INSERT: u16 = 682;
     pub(crate) const INSERT_METHOD: u16 = 30;
-    pub(crate) const INSTANCE: u16 = 398;
-    pub(crate) const INSTANT: u16 = 399;
+    pub(crate) const INSTANCE: u16 = 396;
+    pub(crate) const INSTANT: u16 = 397;
     pub(crate) const INT1_TYPE: u16 = 840;
     pub(crate) const INT2_TYPE: u16 = 841;
     pub(crate) const INT3_TYPE: u16 = 842;
     pub(crate) const INT4_TYPE: u16 = 843;
     pub(crate) const INT8_TYPE: u16 = 844;
-    pub(crate) const INT_LIT: u16 = 646;
+    pub(crate) const INT_LIT: u16 = 648;
     pub(crate) const INT_TYPE: u16 = 833;
     pub(crate) const INTEGER_TYPE: u16 = 832;
-    pub(crate) const INTERNAL: u16 = 484;
-    pub(crate) const INTERSECT: u16 = 651;
+    pub(crate) const INTERNAL: u16 = 480;
+    pub(crate) const INTERSECT: u16 = 653;
     pub(crate) const INTERVAL: u16 = 737;
-    pub(crate) const INTO: u16 = 650;
+    pub(crate) const INTO: u16 = 644;
     pub(crate) const INVALID: u16 = 946;
     pub(crate) const INVERTED: u16 = 308;
     pub(crate) const INVISIBLE: u16 = 87;
-    pub(crate) const INVOKER: u16 = 485;
-    pub(crate) const IO: u16 = 486;
+    pub(crate) const INVOKER: u16 = 481;
+    pub(crate) const IO: u16 = 482;
     pub(crate) const IO_READ_BANDWIDTH: u16 = 568;
     pub(crate) const IO_WRITE_BANDWIDTH: u16 = 569;
-    pub(crate) const IPC: u16 = 400;
+    pub(crate) const IPC: u16 = 398;
     pub(crate) const IS: u16 = 709;
     pub(crate) const ISOLATION: u16 = 309;
-    pub(crate) const ISSUER: u16 = 237;
+    pub(crate) const ISSUER: u16 = 236;
     pub(crate) const ITERATE: u16 = 883;
-    pub(crate) const JOB: u16 = 238;
-    pub(crate) const JOBS: u16 = 253;
+    pub(crate) const JOB: u16 = 237;
+    pub(crate) const JOBS: u16 = 252;
     pub(crate) const JOIN: u16 = 671;
     pub(crate) const JSON_ARRAYAGG: u16 = 570;
     pub(crate) const JSON_OBJECT_AGG: u16 = 571;
     pub(crate) const JSON_SUM_CRC32: u16 = 572;
-    pub(crate) const JSON_TYPE: u16 = 156;
-    pub(crate) const JSS: u16 = 816;
-    pub(crate) const JUSS: u16 = 817;
-    pub(crate) const KEY: u16 = 741;
+    pub(crate) const JSON_TYPE: u16 = 161;
+    pub(crate) const JSS: u16 = 817;
+    pub(crate) const JUSS: u16 = 818;
+    pub(crate) const KEY: u16 = 742;
     pub(crate) const KEY_BLOCK_SIZE: u16 = 22;
     pub(crate) const KEYS: u16 = 909;
     pub(crate) const KILL: u16 = 899;
-    pub(crate) const LABELS: u16 = 401;
+    pub(crate) const LABELS: u16 = 399;
     pub(crate) const LAG: u16 = 791;
-    pub(crate) const LANGUAGE: u16 = 487;
+    pub(crate) const LANGUAGE: u16 = 483;
     pub(crate) const LAST: u16 = 310;
     pub(crate) const LAST_BACKUP: u16 = 113;
     pub(crate) const LAST_VALUE: u16 = 792;
@@ -472,21 +472,21 @@ pub(crate) mod t {
     pub(crate) const LE: u16 = 710;
     pub(crate) const LEAD: u16 = 793;
     pub(crate) const LEADER: u16 = 574;
-    pub(crate) const LEADER_CONSTRAINTS: u16 = 178;
+    pub(crate) const LEADER_CONSTRAINTS: u16 = 177;
     pub(crate) const LEADING: u16 = 929;
     pub(crate) const LEARNER: u16 = 575;
-    pub(crate) const LEARNER_CONSTRAINTS: u16 = 179;
-    pub(crate) const LEARNERS: u16 = 180;
+    pub(crate) const LEARNER_CONSTRAINTS: u16 = 178;
+    pub(crate) const LEARNERS: u16 = 179;
     pub(crate) const LEAVE: u16 = 884;
     pub(crate) const LEFT: u16 = 636;
     pub(crate) const LESS: u16 = 273;
-    pub(crate) const LEVEL: u16 = 488;
+    pub(crate) const LEVEL: u16 = 484;
     pub(crate) const LIKE: u16 = 669;
     pub(crate) const LIMIT: u16 = 654;
-    pub(crate) const LINE_STRING: u16 = 170;
+    pub(crate) const LINE_STRING: u16 = 169;
     pub(crate) const LINEAR: u16 = 919;
     pub(crate) const LINES: u16 = 825;
-    pub(crate) const LIST: u16 = 489;
+    pub(crate) const LIST: u16 = 485;
     pub(crate) const LITE: u16 = 274;
     pub(crate) const LOAD: u16 = 897;
     pub(crate) const LOAD_STATS: u16 = 114;
@@ -495,32 +495,32 @@ pub(crate) mod t {
     pub(crate) const LOCAL_TS: u16 = 753;
     pub(crate) const LOCATION: u16 = 291;
     pub(crate) const LOCK: u16 = 655;
-    pub(crate) const LOCKED: u16 = 402;
+    pub(crate) const LOCKED: u16 = 400;
     pub(crate) const LOG: u16 = 336;
-    pub(crate) const LOGS: u16 = 229;
+    pub(crate) const LOGS: u16 = 228;
     pub(crate) const LONG: u16 = 845;
     pub(crate) const LONGBLOB_TYPE: u16 = 846;
     pub(crate) const LONGTEXT_TYPE: u16 = 847;
-    pub(crate) const LOW: u16 = 403;
+    pub(crate) const LOW: u16 = 401;
     pub(crate) const LOW_PRIORITY: u16 = 880;
     pub(crate) const LOWER_CASE: u16 = 71;
     pub(crate) const LSH: u16 = 720;
-    pub(crate) const MASKING: u16 = 260;
-    pub(crate) const MASTER: u16 = 490;
+    pub(crate) const MASKING: u16 = 259;
+    pub(crate) const MASTER: u16 = 486;
     pub(crate) const MATCH_: u16 = 746;
-    pub(crate) const MATERIALIZED: u16 = 261;
+    pub(crate) const MATERIALIZED: u16 = 260;
     pub(crate) const MAX: u16 = 576;
-    pub(crate) const MAX_CONNECTIONS_PER_HOUR: u16 = 239;
+    pub(crate) const MAX_CONNECTIONS_PER_HOUR: u16 = 238;
     pub(crate) const MAX_GRAM: u16 = 72;
-    pub(crate) const MAX_QUERIES_PER_HOUR: u16 = 240;
+    pub(crate) const MAX_QUERIES_PER_HOUR: u16 = 239;
     pub(crate) const MAX_ROWS: u16 = 31;
-    pub(crate) const MAX_UPDATES_PER_HOUR: u16 = 241;
-    pub(crate) const MAX_USER_CONNECTIONS: u16 = 242;
-    pub(crate) const MAX_VALUE: u16 = 820;
+    pub(crate) const MAX_UPDATES_PER_HOUR: u16 = 240;
+    pub(crate) const MAX_USER_CONNECTIONS: u16 = 241;
+    pub(crate) const MAX_VALUE: u16 = 821;
     pub(crate) const MAX_IDXNUM: u16 = 577;
     pub(crate) const MAX_MINUTES: u16 = 578;
     pub(crate) const MB: u16 = 337;
-    pub(crate) const MEDIUM: u16 = 404;
+    pub(crate) const MEDIUM: u16 = 402;
     pub(crate) const MEDIUM_INT_TYPE: u16 = 849;
     pub(crate) const MEDIUMBLOB_TYPE: u16 = 848;
     pub(crate) const MEDIUMTEXT_TYPE: u16 = 850;
@@ -528,37 +528,37 @@ pub(crate) mod t {
     pub(crate) const MEMBEROF: u16 = 732;
     pub(crate) const MEMORY: u16 = 311;
     pub(crate) const MERGE: u16 = 5;
-    pub(crate) const METADATA: u16 = 405;
-    pub(crate) const MICROSECOND: u16 = 208;
+    pub(crate) const METADATA: u16 = 403;
+    pub(crate) const MICROSECOND: u16 = 207;
     pub(crate) const MIDDLE_INT_TYPE: u16 = 851;
     pub(crate) const MIN: u16 = 580;
     pub(crate) const MIN_GRAM: u16 = 73;
     pub(crate) const MIN_ROWS: u16 = 32;
     pub(crate) const MIN_VALUE: u16 = 141;
-    pub(crate) const MINUTE: u16 = 209;
+    pub(crate) const MINUTE: u16 = 208;
     pub(crate) const MINUTE_MICROSECOND: u16 = 697;
     pub(crate) const MINUTE_SECOND: u16 = 698;
     pub(crate) const MOD_: u16 = 640;
     pub(crate) const MODE: u16 = 312;
-    pub(crate) const MODERATED: u16 = 406;
-    pub(crate) const MODIFY: u16 = 407;
-    pub(crate) const MONITOR: u16 = 491;
-    pub(crate) const MONTH: u16 = 210;
-    pub(crate) const MULTI_LINE_STRING: u16 = 171;
-    pub(crate) const MULTI_POINT: u16 = 172;
-    pub(crate) const MULTI_POLYGON: u16 = 173;
+    pub(crate) const MODERATED: u16 = 404;
+    pub(crate) const MODIFY: u16 = 405;
+    pub(crate) const MONITOR: u16 = 487;
+    pub(crate) const MONTH: u16 = 209;
+    pub(crate) const MULTI_LINE_STRING: u16 = 170;
+    pub(crate) const MULTI_POINT: u16 = 171;
+    pub(crate) const MULTI_POLYGON: u16 = 172;
     pub(crate) const MULTILINGUAL: u16 = 74;
     pub(crate) const NAMES: u16 = 581;
-    pub(crate) const NATIONAL: u16 = 197;
+    pub(crate) const NATIONAL: u16 = 196;
     pub(crate) const NATURAL: u16 = 674;
-    pub(crate) const NCHAR_TYPE: u16 = 198;
+    pub(crate) const NCHAR_TYPE: u16 = 197;
     pub(crate) const NDV_RATE: u16 = 292;
     pub(crate) const NEQ: u16 = 711;
     pub(crate) const NEQ_SYNONYM: u16 = 712;
-    pub(crate) const NEVER: u16 = 492;
-    pub(crate) const NEXT: u16 = 243;
+    pub(crate) const NEVER: u16 = 488;
+    pub(crate) const NEXT: u16 = 242;
     pub(crate) const NEXT_ROW_ID: u16 = 282;
-    pub(crate) const NEXTVAL: u16 = 408;
+    pub(crate) const NEXTVAL: u16 = 406;
     pub(crate) const NGRAM: u16 = 75;
     pub(crate) const NO: u16 = 127;
     pub(crate) const NO_WRITE_TO_BIN_LOG: u16 = 896;
@@ -579,28 +579,28 @@ pub(crate) mod t {
     pub(crate) const NTILE: u16 = 795;
     pub(crate) const NULL: u16 = 642;
     pub(crate) const NULLEQ: u16 = 713;
-    pub(crate) const NULLS: u16 = 409;
+    pub(crate) const NULLS: u16 = 407;
     pub(crate) const NUMERIC_TYPE: u16 = 852;
-    pub(crate) const NVARCHAR_TYPE: u16 = 199;
+    pub(crate) const NVARCHAR_TYPE: u16 = 198;
     pub(crate) const ODBC_DATE_TYPE: u16 = 969;
     pub(crate) const ODBC_TIME_TYPE: u16 = 971;
     pub(crate) const ODBC_TIMESTAMP_TYPE: u16 = 970;
     pub(crate) const OF: u16 = 910;
     pub(crate) const OFF: u16 = 283;
     pub(crate) const OFFSET: u16 = 284;
-    pub(crate) const OLD: u16 = 410;
-    pub(crate) const OLTP_READ_ONLY: u16 = 493;
-    pub(crate) const OLTP_READ_WRITE: u16 = 494;
-    pub(crate) const OLTP_WRITE_ONLY: u16 = 495;
+    pub(crate) const OLD: u16 = 408;
+    pub(crate) const OLTP_READ_ONLY: u16 = 489;
+    pub(crate) const OLTP_READ_WRITE: u16 = 490;
+    pub(crate) const OLTP_WRITE_ONLY: u16 = 491;
     pub(crate) const ON: u16 = 624;
     pub(crate) const ON_DUPLICATE: u16 = 115;
     pub(crate) const ONLINE: u16 = 116;
-    pub(crate) const ONLY: u16 = 262;
+    pub(crate) const ONLY: u16 = 261;
     pub(crate) const OPEN: u16 = 137;
     pub(crate) const OPERATE: u16 = 585;
-    pub(crate) const OPT_RULE_BLACKLIST: u16 = 497;
-    pub(crate) const OPTIMISTIC: u16 = 496;
-    pub(crate) const OPTIMIZE: u16 = 869;
+    pub(crate) const OPT_RULE_BLACKLIST: u16 = 493;
+    pub(crate) const OPTIMISTIC: u16 = 492;
+    pub(crate) const OPTIMIZE: u16 = 870;
     pub(crate) const OPTION: u16 = 903;
     pub(crate) const OPTIONAL: u16 = 313;
     pub(crate) const OPTIONALLY: u16 = 907;
@@ -610,190 +610,190 @@ pub(crate) mod t {
     pub(crate) const OUT: u16 = 911;
     pub(crate) const OUTER: u16 = 906;
     pub(crate) const OUTFILE: u16 = 930;
-    pub(crate) const OUTPUT: u16 = 411;
+    pub(crate) const OUTPUT: u16 = 409;
     pub(crate) const OVER: u16 = 874;
     pub(crate) const PACK_KEYS: u16 = 50;
     pub(crate) const PAGE_CHECKSUM: u16 = 51;
     pub(crate) const PAGE_COMPRESSED: u16 = 52;
     pub(crate) const PAGE_COMPRESSION_LEVEL: u16 = 53;
-    pub(crate) const PAGE_SYM: u16 = 412;
+    pub(crate) const PAGE_SYM: u16 = 410;
     pub(crate) const PARAM_MARKER: u16 = 738;
-    pub(crate) const PARSER: u16 = 413;
-    pub(crate) const PARTIAL: u16 = 498;
-    pub(crate) const PARTITION: u16 = 628;
-    pub(crate) const PARTITIONING: u16 = 499;
-    pub(crate) const PARTITIONS: u16 = 157;
+    pub(crate) const PARSER: u16 = 411;
+    pub(crate) const PARTIAL: u16 = 494;
+    pub(crate) const PARTITION: u16 = 627;
+    pub(crate) const PARTITIONING: u16 = 495;
+    pub(crate) const PARTITIONS: u16 = 156;
     pub(crate) const PASSWORD: u16 = 18;
     pub(crate) const PASSWORD_LOCK_TIME: u16 = 81;
     pub(crate) const PATH_HIERARCHY: u16 = 76;
     pub(crate) const PAUSE: u16 = 339;
     pub(crate) const PER_DB: u16 = 586;
     pub(crate) const PER_TABLE: u16 = 587;
-    pub(crate) const PERCENT: u16 = 500;
+    pub(crate) const PERCENT: u16 = 496;
     pub(crate) const PERCENT_RANK: u16 = 796;
-    pub(crate) const PESSIMISTIC: u16 = 501;
+    pub(crate) const PESSIMISTIC: u16 = 497;
     pub(crate) const PIPES: u16 = 804;
     pub(crate) const PIPES_AS_OR: u16 = 664;
-    pub(crate) const PLACE: u16 = 414;
+    pub(crate) const PLACE: u16 = 412;
     pub(crate) const PLACEMENT: u16 = 24;
-    pub(crate) const PLAN: u16 = 158;
+    pub(crate) const PLAN: u16 = 157;
     pub(crate) const PLAN_CACHE: u16 = 293;
     pub(crate) const PLUGINS: u16 = 340;
     pub(crate) const POINT: u16 = 162;
-    pub(crate) const POLICIES: u16 = 502;
-    pub(crate) const POLICY: u16 = 225;
-    pub(crate) const POLYGON: u16 = 174;
+    pub(crate) const POLICIES: u16 = 498;
+    pub(crate) const POLICY: u16 = 224;
+    pub(crate) const POLYGON: u16 = 173;
     pub(crate) const POSITION: u16 = 588;
     pub(crate) const PRE_SPLIT_REGIONS: u16 = 20;
-    pub(crate) const PRECEDING: u16 = 244;
+    pub(crate) const PRECEDING: u16 = 243;
     pub(crate) const PRECISION_TYPE: u16 = 920;
     pub(crate) const PREDICATE: u16 = 285;
     pub(crate) const PREPARE: u16 = 294;
-    pub(crate) const PRESERVE: u16 = 503;
+    pub(crate) const PRESERVE: u16 = 499;
     pub(crate) const PRIMARY: u16 = 756;
-    pub(crate) const PRIMARY_REGION: u16 = 181;
+    pub(crate) const PRIMARY_REGION: u16 = 180;
     pub(crate) const PRIORITY: u16 = 151;
     pub(crate) const PRIVILEGES: u16 = 314;
     pub(crate) const PROCEDURE: u16 = 904;
     pub(crate) const PROCESS: u16 = 589;
-    pub(crate) const PROCESSED_KEYS: u16 = 200;
+    pub(crate) const PROCESSED_KEYS: u16 = 199;
     pub(crate) const PROCESSLIST: u16 = 341;
-    pub(crate) const PROFILE: u16 = 415;
-    pub(crate) const PROFILES: u16 = 504;
+    pub(crate) const PROFILE: u16 = 413;
+    pub(crate) const PROFILES: u16 = 500;
     pub(crate) const PROXY: u16 = 590;
-    pub(crate) const PURGE: u16 = 230;
-    pub(crate) const QUARTER: u16 = 211;
-    pub(crate) const QUERIES: u16 = 505;
-    pub(crate) const QUERY: u16 = 233;
+    pub(crate) const PURGE: u16 = 229;
+    pub(crate) const QUARTER: u16 = 210;
+    pub(crate) const QUERIES: u16 = 501;
+    pub(crate) const QUERY: u16 = 232;
     pub(crate) const QUERY_LIMIT: u16 = 152;
     pub(crate) const QUICK: u16 = 591;
     pub(crate) const RANGE_KWD: u16 = 687;
     pub(crate) const RANK: u16 = 797;
     pub(crate) const RATE_LIMIT: u16 = 117;
-    pub(crate) const RAW: u16 = 506;
+    pub(crate) const RAW: u16 = 502;
     pub(crate) const READ: u16 = 857;
-    pub(crate) const READ_ONLY: u16 = 226;
+    pub(crate) const READ_ONLY: u16 = 225;
     pub(crate) const REAL_TYPE: u16 = 829;
-    pub(crate) const REBUILD: u16 = 416;
-    pub(crate) const RECENT: u16 = 507;
-    pub(crate) const RECOMMEND: u16 = 417;
+    pub(crate) const REBUILD: u16 = 414;
+    pub(crate) const RECENT: u16 = 503;
+    pub(crate) const RECOMMEND: u16 = 415;
     pub(crate) const RECOVER: u16 = 342;
     pub(crate) const RECURSIVE: u16 = 931;
-    pub(crate) const REDUNDANT: u16 = 418;
+    pub(crate) const REDUNDANT: u16 = 416;
     pub(crate) const REFERENCES: u16 = 807;
-    pub(crate) const REFRESH: u16 = 204;
+    pub(crate) const REFRESH: u16 = 203;
     pub(crate) const REGEXP_KWD: u16 = 726;
-    pub(crate) const REGION: u16 = 508;
+    pub(crate) const REGION: u16 = 504;
     pub(crate) const REGIONS: u16 = 148;
     pub(crate) const RELEASE: u16 = 893;
-    pub(crate) const RELOAD: u16 = 419;
+    pub(crate) const RELOAD: u16 = 417;
     pub(crate) const REMOVE: u16 = 4;
-    pub(crate) const RENAME: u16 = 870;
+    pub(crate) const RENAME: u16 = 871;
     pub(crate) const REORGANIZE: u16 = 7;
     pub(crate) const REPAIR: u16 = 343;
     pub(crate) const REPEAT: u16 = 730;
     pub(crate) const REPEATABLE: u16 = 344;
-    pub(crate) const REPLACE: u16 = 652;
-    pub(crate) const REPLAY: u16 = 509;
-    pub(crate) const REPLAYER: u16 = 510;
+    pub(crate) const REPLACE: u16 = 650;
+    pub(crate) const REPLAY: u16 = 505;
+    pub(crate) const REPLAYER: u16 = 506;
     pub(crate) const REPLICA: u16 = 286;
     pub(crate) const REPLICAS: u16 = 592;
     pub(crate) const REPLICATION: u16 = 593;
-    pub(crate) const REQUIRE: u16 = 822;
+    pub(crate) const REQUIRE: u16 = 823;
     pub(crate) const REQUIRED: u16 = 315;
     pub(crate) const RESET: u16 = 594;
     pub(crate) const RESOURCE: u16 = 66;
-    pub(crate) const RESPECT: u16 = 266;
+    pub(crate) const RESPECT: u16 = 265;
     pub(crate) const RESTART: u16 = 146;
-    pub(crate) const RESTORE: u16 = 420;
+    pub(crate) const RESTORE: u16 = 418;
     pub(crate) const RESTORED_TS: u16 = 118;
-    pub(crate) const RESTORES: u16 = 511;
+    pub(crate) const RESTORES: u16 = 507;
     pub(crate) const RESTRICT: u16 = 688;
-    pub(crate) const RESULT: u16 = 512;
+    pub(crate) const RESULT: u16 = 508;
     pub(crate) const RESUME: u16 = 93;
-    pub(crate) const RETAIN: u16 = 263;
-    pub(crate) const RETURN_KWD: u16 = 513;
+    pub(crate) const RETAIN: u16 = 262;
+    pub(crate) const RETURN_KWD: u16 = 509;
     pub(crate) const RETURNING: u16 = 19;
-    pub(crate) const REUSE: u16 = 514;
+    pub(crate) const REUSE: u16 = 510;
     pub(crate) const REVERSE: u16 = 595;
     pub(crate) const REVOKE: u16 = 921;
     pub(crate) const RIGHT: u16 = 637;
     pub(crate) const RLIKE: u16 = 727;
-    pub(crate) const ROLE: u16 = 267;
+    pub(crate) const ROLE: u16 = 266;
     pub(crate) const ROLLBACK: u16 = 130;
-    pub(crate) const ROLLUP: u16 = 515;
-    pub(crate) const ROUTINE: u16 = 421;
+    pub(crate) const ROLLUP: u16 = 511;
+    pub(crate) const ROUTINE: u16 = 419;
     pub(crate) const ROW: u16 = 736;
     pub(crate) const ROW_COUNT: u16 = 596;
     pub(crate) const ROW_FORMAT: u16 = 54;
     pub(crate) const ROW_NUMBER: u16 = 798;
-    pub(crate) const ROWS: u16 = 682;
+    pub(crate) const ROWS: u16 = 683;
     pub(crate) const RSH: u16 = 721;
     pub(crate) const RTREE: u16 = 316;
-    pub(crate) const RU: u16 = 182;
+    pub(crate) const RU: u16 = 187;
     pub(crate) const RU_RATE: u16 = 153;
-    pub(crate) const RULE: u16 = 422;
+    pub(crate) const RULE: u16 = 420;
     pub(crate) const RUN: u16 = 345;
     pub(crate) const RUNNING: u16 = 597;
-    pub(crate) const S3: u16 = 423;
+    pub(crate) const S3: u16 = 421;
     pub(crate) const SAMPLE_RATE: u16 = 295;
     pub(crate) const SAMPLES: u16 = 346;
-    pub(crate) const SAN: u16 = 245;
+    pub(crate) const SAN: u16 = 244;
     pub(crate) const SAVEPOINT: u16 = 276;
-    pub(crate) const SCHEDULE: u16 = 183;
-    pub(crate) const SECOND: u16 = 205;
+    pub(crate) const SCHEDULE: u16 = 181;
+    pub(crate) const SECOND: u16 = 204;
     pub(crate) const SECOND_MICROSECOND: u16 = 699;
-    pub(crate) const SECONDARY: u16 = 516;
+    pub(crate) const SECONDARY: u16 = 512;
     pub(crate) const SECONDARY_ENGINE: u16 = 55;
     pub(crate) const SECONDARY_ENGINE_ATTRIBUTE: u16 = 9;
-    pub(crate) const SECONDARY_LOAD: u16 = 424;
-    pub(crate) const SECONDARY_UNLOAD: u16 = 425;
-    pub(crate) const SECURITY: u16 = 517;
-    pub(crate) const SELECT_KWD: u16 = 744;
+    pub(crate) const SECONDARY_LOAD: u16 = 422;
+    pub(crate) const SECONDARY_UNLOAD: u16 = 423;
+    pub(crate) const SECURITY: u16 = 513;
+    pub(crate) const SELECT_KWD: u16 = 739;
     pub(crate) const SEND_CREDENTIALS_TO_TIKV: u16 = 119;
-    pub(crate) const SEPARATOR: u16 = 234;
+    pub(crate) const SEPARATOR: u16 = 233;
     pub(crate) const SEQUENCE: u16 = 38;
     pub(crate) const SERIAL: u16 = 14;
-    pub(crate) const SERIALIZABLE: u16 = 518;
+    pub(crate) const SERIALIZABLE: u16 = 514;
     pub(crate) const SESSION: u16 = 317;
-    pub(crate) const SESSION_STATES: u16 = 519;
+    pub(crate) const SESSION_STATES: u16 = 515;
     pub(crate) const SET: u16 = 657;
     pub(crate) const SETVAL: u16 = 598;
     pub(crate) const SHARD_ROW_ID_BITS: u16 = 34;
-    pub(crate) const SHARE: u16 = 426;
+    pub(crate) const SHARE: u16 = 424;
     pub(crate) const SHARED: u16 = 599;
     pub(crate) const SHOW: u16 = 900;
-    pub(crate) const SHUTDOWN: u16 = 427;
+    pub(crate) const SHUTDOWN: u16 = 425;
     pub(crate) const SIGNED: u16 = 91;
     pub(crate) const SIMILAR: u16 = 347;
-    pub(crate) const SIMPLE: u16 = 520;
+    pub(crate) const SIMPLE: u16 = 516;
     pub(crate) const SINGLE_AT_IDENTIFIER: u16 = 705;
     pub(crate) const SKIP: u16 = 277;
     pub(crate) const SKIP_SCHEMA_FILES: u16 = 120;
-    pub(crate) const SLAVE: u16 = 428;
+    pub(crate) const SLAVE: u16 = 426;
     pub(crate) const SLOW: u16 = 318;
     pub(crate) const SMALL_INT_TYPE: u16 = 853;
     pub(crate) const SNAPSHOT: u16 = 92;
     pub(crate) const SOME: u16 = 600;
     pub(crate) const SOUNDS: u16 = 319;
-    pub(crate) const SOURCE: u16 = 429;
-    pub(crate) const SPATIAL: u16 = 864;
-    pub(crate) const SPEED: u16 = 227;
+    pub(crate) const SOURCE: u16 = 427;
+    pub(crate) const SPATIAL: u16 = 865;
+    pub(crate) const SPEED: u16 = 226;
     pub(crate) const SPLIT: u16 = 3;
-    pub(crate) const SQL: u16 = 739;
+    pub(crate) const SQL: u16 = 740;
     pub(crate) const SQL_BIG_RESULT: u16 = 886;
     pub(crate) const SQL_BUFFER_RESULT: u16 = 601;
     pub(crate) const SQL_CACHE: u16 = 602;
     pub(crate) const SQL_CALC_FOUND_ROWS: u16 = 887;
     pub(crate) const SQL_NO_CACHE: u16 = 603;
     pub(crate) const SQL_SMALL_RESULT: u16 = 888;
-    pub(crate) const SQL_TSI_DAY: u16 = 212;
-    pub(crate) const SQL_TSI_HOUR: u16 = 213;
-    pub(crate) const SQL_TSI_MINUTE: u16 = 214;
-    pub(crate) const SQL_TSI_MONTH: u16 = 215;
-    pub(crate) const SQL_TSI_QUARTER: u16 = 216;
-    pub(crate) const SQL_TSI_SECOND: u16 = 217;
-    pub(crate) const SQL_TSI_WEEK: u16 = 218;
+    pub(crate) const SQL_TSI_DAY: u16 = 211;
+    pub(crate) const SQL_TSI_HOUR: u16 = 212;
+    pub(crate) const SQL_TSI_MINUTE: u16 = 213;
+    pub(crate) const SQL_TSI_MONTH: u16 = 214;
+    pub(crate) const SQL_TSI_QUARTER: u16 = 215;
+    pub(crate) const SQL_TSI_SECOND: u16 = 216;
+    pub(crate) const SQL_TSI_WEEK: u16 = 217;
     pub(crate) const SQL_TSI_YEAR: u16 = 132;
     pub(crate) const SQLEXCEPTION: u16 = 922;
     pub(crate) const SQLSTATE: u16 = 923;
@@ -804,7 +804,7 @@ pub(crate) mod t {
     pub(crate) const STANDARD: u16 = 77;
     pub(crate) const START: u16 = 35;
     pub(crate) const START_TS: u16 = 121;
-    pub(crate) const START_TIME: u16 = 254;
+    pub(crate) const START_TIME: u16 = 253;
     pub(crate) const STARTING: u16 = 933;
     pub(crate) const STATISTICS: u16 = 348;
     pub(crate) const STATS: u16 = 287;
@@ -812,101 +812,101 @@ pub(crate) mod t {
     pub(crate) const STATS_BUCKETS: u16 = 40;
     pub(crate) const STATS_COL_CHOICE: u16 = 57;
     pub(crate) const STATS_COL_LIST: u16 = 58;
-    pub(crate) const STATS_DELTA: u16 = 430;
-    pub(crate) const STATS_EXTENDED: u16 = 431;
-    pub(crate) const STATS_HEALTHY: u16 = 521;
-    pub(crate) const STATS_HISTOGRAMS: u16 = 522;
-    pub(crate) const STATS_LOCKED: u16 = 523;
-    pub(crate) const STATS_META: u16 = 524;
-    pub(crate) const STATS_OPTIONS: u16 = 432;
+    pub(crate) const STATS_DELTA: u16 = 428;
+    pub(crate) const STATS_EXTENDED: u16 = 429;
+    pub(crate) const STATS_HEALTHY: u16 = 517;
+    pub(crate) const STATS_HISTOGRAMS: u16 = 518;
+    pub(crate) const STATS_LOCKED: u16 = 519;
+    pub(crate) const STATS_META: u16 = 520;
+    pub(crate) const STATS_OPTIONS: u16 = 430;
     pub(crate) const STATS_PERSISTENT: u16 = 59;
     pub(crate) const STATS_SAMPLE_PAGES: u16 = 60;
     pub(crate) const STATS_SAMPLE_RATE: u16 = 61;
     pub(crate) const STATS_TOP_N: u16 = 41;
-    pub(crate) const STATUS: u16 = 206;
+    pub(crate) const STATUS: u16 = 205;
     pub(crate) const STD: u16 = 605;
     pub(crate) const STDDEV: u16 = 606;
     pub(crate) const STDDEV_POP: u16 = 607;
     pub(crate) const STDDEV_SAMP: u16 = 608;
-    pub(crate) const STOP: u16 = 433;
+    pub(crate) const STOP: u16 = 431;
     pub(crate) const STORAGE: u16 = 10;
     pub(crate) const STORAGE_CLASS: u16 = 42;
     pub(crate) const STORED: u16 = 934;
     pub(crate) const STRAIGHT_JOIN: u16 = 668;
     pub(crate) const STRICT: u16 = 609;
     pub(crate) const STRICT_FORMAT: u16 = 122;
-    pub(crate) const STRING_LIT: u16 = 627;
+    pub(crate) const STRING_LIT: u16 = 628;
     pub(crate) const STRONG: u16 = 610;
     pub(crate) const SUB_DATE: u16 = 611;
-    pub(crate) const SUBJECT: u16 = 246;
-    pub(crate) const SUBPARTITION: u16 = 159;
+    pub(crate) const SUBJECT: u16 = 245;
+    pub(crate) const SUBPARTITION: u16 = 158;
     pub(crate) const SUBPARTITIONS: u16 = 349;
     pub(crate) const SUBSTRING: u16 = 612;
     pub(crate) const SUM: u16 = 613;
     pub(crate) const SUPER_: u16 = 614;
-    pub(crate) const SURVIVAL_PREFERENCES: u16 = 184;
-    pub(crate) const SWAPS: u16 = 434;
+    pub(crate) const SURVIVAL_PREFERENCES: u16 = 182;
+    pub(crate) const SWAPS: u16 = 432;
     pub(crate) const SWITCH_GROUP: u16 = 320;
-    pub(crate) const SWITCHES_SYM: u16 = 525;
-    pub(crate) const SYSTEM: u16 = 526;
-    pub(crate) const SYSTEM_TIME: u16 = 527;
+    pub(crate) const SWITCHES_SYM: u16 = 521;
+    pub(crate) const SYSTEM: u16 = 522;
+    pub(crate) const SYSTEM_TIME: u16 = 523;
     pub(crate) const TABLE_CHECKSUM: u16 = 62;
-    pub(crate) const TABLE_KWD: u16 = 704;
+    pub(crate) const TABLE_KWD: u16 = 703;
     pub(crate) const TABLE_SAMPLE: u16 = 689;
-    pub(crate) const TABLES: u16 = 222;
+    pub(crate) const TABLES: u16 = 221;
     pub(crate) const TABLESPACE: u16 = 25;
-    pub(crate) const TARGET: u16 = 528;
-    pub(crate) const TASK_TYPES: u16 = 255;
+    pub(crate) const TARGET: u16 = 524;
+    pub(crate) const TASK_TYPES: u16 = 254;
     pub(crate) const TEMPORARY: u16 = 288;
-    pub(crate) const TEMPTABLE: u16 = 529;
+    pub(crate) const TEMPTABLE: u16 = 525;
     pub(crate) const TERMINATED: u16 = 889;
-    pub(crate) const TEXT_TYPE: u16 = 189;
+    pub(crate) const TEXT_TYPE: u16 = 188;
     pub(crate) const THAN: u16 = 278;
-    pub(crate) const THEN: u16 = 703;
+    pub(crate) const THEN: u16 = 704;
     pub(crate) const TI_FLASH: u16 = 279;
     pub(crate) const TIDB: u16 = 350;
     pub(crate) const TIDB_CURRENT_TSO: u16 = 799;
-    pub(crate) const TIDB_JSON: u16 = 435;
+    pub(crate) const TIDB_JSON: u16 = 526;
     pub(crate) const TIKV_IMPORTER: u16 = 123;
     pub(crate) const TIME_DURATION: u16 = 163;
     pub(crate) const TIME_TYPE: u16 = 164;
-    pub(crate) const TIMEOUT: u16 = 530;
+    pub(crate) const TIMEOUT: u16 = 527;
     pub(crate) const TIMESTAMP_ADD: u16 = 615;
     pub(crate) const TIMESTAMP_DIFF: u16 = 616;
-    pub(crate) const TIMESTAMP_TYPE: u16 = 185;
+    pub(crate) const TIMESTAMP_TYPE: u16 = 183;
     pub(crate) const TINY_INT_TYPE: u16 = 855;
     pub(crate) const TINYBLOB_TYPE: u16 = 854;
     pub(crate) const TINYTEXT_TYPE: u16 = 856;
-    pub(crate) const TLS: u16 = 531;
+    pub(crate) const TLS: u16 = 528;
     pub(crate) const TO: u16 = 812;
-    pub(crate) const TO_TSO: u16 = 866;
-    pub(crate) const TO_TIMESTAMP: u16 = 865;
-    pub(crate) const TOKEN_ISSUER: u16 = 247;
-    pub(crate) const TOKUDB_DEFAULT: u16 = 436;
-    pub(crate) const TOKUDB_FAST: u16 = 437;
-    pub(crate) const TOKUDB_LZMA: u16 = 438;
-    pub(crate) const TOKUDB_QUICK_LZ: u16 = 439;
-    pub(crate) const TOKUDB_SMALL: u16 = 440;
-    pub(crate) const TOKUDB_SNAPPY: u16 = 441;
-    pub(crate) const TOKUDB_UNCOMPRESSED: u16 = 442;
-    pub(crate) const TOKUDB_ZLIB: u16 = 443;
-    pub(crate) const TOKUDB_ZSTD: u16 = 444;
-    pub(crate) const TOP: u16 = 532;
+    pub(crate) const TO_TSO: u16 = 867;
+    pub(crate) const TO_TIMESTAMP: u16 = 866;
+    pub(crate) const TOKEN_ISSUER: u16 = 246;
+    pub(crate) const TOKUDB_DEFAULT: u16 = 433;
+    pub(crate) const TOKUDB_FAST: u16 = 434;
+    pub(crate) const TOKUDB_LZMA: u16 = 435;
+    pub(crate) const TOKUDB_QUICK_LZ: u16 = 436;
+    pub(crate) const TOKUDB_SMALL: u16 = 437;
+    pub(crate) const TOKUDB_SNAPPY: u16 = 438;
+    pub(crate) const TOKUDB_UNCOMPRESSED: u16 = 439;
+    pub(crate) const TOKUDB_ZLIB: u16 = 440;
+    pub(crate) const TOKUDB_ZSTD: u16 = 441;
+    pub(crate) const TOP: u16 = 529;
     pub(crate) const TOPN: u16 = 351;
     pub(crate) const TP: u16 = 85;
-    pub(crate) const TPCC: u16 = 533;
-    pub(crate) const TPCH10: u16 = 534;
-    pub(crate) const TRACE: u16 = 445;
-    pub(crate) const TRADITIONAL: u16 = 446;
+    pub(crate) const TPCC: u16 = 530;
+    pub(crate) const TPCH10: u16 = 531;
+    pub(crate) const TRACE: u16 = 442;
+    pub(crate) const TRADITIONAL: u16 = 532;
     pub(crate) const TRAFFIC: u16 = 321;
     pub(crate) const TRAILING: u16 = 935;
-    pub(crate) const TRANSACTION: u16 = 447;
+    pub(crate) const TRANSACTION: u16 = 443;
     pub(crate) const TRANSACTIONAL: u16 = 63;
-    pub(crate) const TRANSITIONS: u16 = 535;
+    pub(crate) const TRANSITIONS: u16 = 533;
     pub(crate) const TRIGGER: u16 = 912;
-    pub(crate) const TRIGGERS: u16 = 536;
+    pub(crate) const TRIGGERS: u16 = 534;
     pub(crate) const TRIM: u16 = 617;
-    pub(crate) const TRUE_CARD_COST: u16 = 448;
+    pub(crate) const TRUE_CARD_COST: u16 = 535;
     pub(crate) const TRUE_KWD: u16 = 731;
     pub(crate) const TRUNCATE: u16 = 133;
     pub(crate) const TSO_TYPE: u16 = 618;
@@ -914,31 +914,31 @@ pub(crate) mod t {
     pub(crate) const TTL_ENABLE: u16 = 64;
     pub(crate) const TTL_JOB_INTERVAL: u16 = 65;
     pub(crate) const UNBOUNDED: u16 = 280;
-    pub(crate) const UNCOMMITTED: u16 = 537;
-    pub(crate) const UNDEFINED: u16 = 538;
+    pub(crate) const UNCOMMITTED: u16 = 536;
+    pub(crate) const UNDEFINED: u16 = 537;
     pub(crate) const UNDERSCORE_CS: u16 = 745;
-    pub(crate) const UNICODE_SYM: u16 = 223;
+    pub(crate) const UNICODE_SYM: u16 = 222;
     pub(crate) const UNION: u16 = 635;
     pub(crate) const UNIQUE: u16 = 805;
     pub(crate) const UNKNOWN: u16 = 296;
     pub(crate) const UNLIMITED: u16 = 289;
     pub(crate) const UNLOCK: u16 = 913;
-    pub(crate) const UNSET: u16 = 539;
+    pub(crate) const UNSET: u16 = 538;
     pub(crate) const UNSIGNED: u16 = 873;
     pub(crate) const UNTIL: u16 = 914;
     pub(crate) const UNTIL_TS: u16 = 124;
     pub(crate) const UPDATE: u16 = 811;
     pub(crate) const USAGE: u16 = 915;
     pub(crate) const USE_: u16 = 672;
-    pub(crate) const USER: u16 = 201;
+    pub(crate) const USER: u16 = 200;
     pub(crate) const USING: u16 = 634;
     pub(crate) const UTC_DATE: u16 = 800;
     pub(crate) const UTC_TIME: u16 = 801;
     pub(crate) const UTC_TIMESTAMP: u16 = 802;
-    pub(crate) const UTILIZATION_LIMIT: u16 = 256;
+    pub(crate) const UTILIZATION_LIMIT: u16 = 255;
     pub(crate) const UUID: u16 = 154;
     pub(crate) const VALIDATION: u16 = 322;
-    pub(crate) const VALUE: u16 = 268;
+    pub(crate) const VALUE: u16 = 267;
     pub(crate) const VALUES: u16 = 643;
     pub(crate) const VAR_POP: u16 = 620;
     pub(crate) const VAR_SAMP: u16 = 621;
@@ -949,19 +949,19 @@ pub(crate) mod t {
     pub(crate) const VARIANCE: u16 = 619;
     pub(crate) const VARYING: u16 = 901;
     pub(crate) const VECTOR_TYPE: u16 = 165;
-    pub(crate) const VERBOSE_TYPE: u16 = 449;
+    pub(crate) const VERBOSE_TYPE: u16 = 539;
     pub(crate) const VIEW: u16 = 147;
     pub(crate) const VIEWS: u16 = 540;
     pub(crate) const VIRTUAL_: u16 = 936;
     pub(crate) const VISIBLE: u16 = 89;
     pub(crate) const VOTER: u16 = 622;
-    pub(crate) const VOTER_CONSTRAINTS: u16 = 186;
-    pub(crate) const VOTERS: u16 = 187;
+    pub(crate) const VOTER_CONSTRAINTS: u16 = 184;
+    pub(crate) const VOTERS: u16 = 185;
     pub(crate) const WAIT: u16 = 298;
     pub(crate) const WAIT_TIFLASH_READY: u16 = 125;
-    pub(crate) const WARNINGS: u16 = 450;
-    pub(crate) const WATCH: u16 = 190;
-    pub(crate) const WEEK: u16 = 219;
+    pub(crate) const WARNINGS: u16 = 444;
+    pub(crate) const WATCH: u16 = 189;
+    pub(crate) const WEEK: u16 = 218;
     pub(crate) const WEIGHT_STRING: u16 = 623;
     pub(crate) const WHEN: u16 = 684;
     pub(crate) const WHERE_: u16 = 641;
@@ -972,8 +972,8 @@ pub(crate) mod t {
     pub(crate) const WITH_SYS_TABLE: u16 = 126;
     pub(crate) const WITHOUT: u16 = 352;
     pub(crate) const WORK: u16 = 353;
-    pub(crate) const WORKLOAD: u16 = 451;
-    pub(crate) const WRITE: u16 = 868;
+    pub(crate) const WORKLOAD: u16 = 445;
+    pub(crate) const WRITE: u16 = 869;
     pub(crate) const X509: u16 = 542;
     pub(crate) const XOR: u16 = 665;
     pub(crate) const YEAR_MONTH: u16 = 700;
@@ -1110,13 +1110,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("UNCOMMITTED", [537, 65535, 65535]),
+    ("UNCOMMITTED", [536, 65535, 65535]),
     ("NOWAIT", [275, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ESCAPED", [891, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("UNICODE", [223, 65535, 65535]),
+    ("UNICODE", [222, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1146,16 +1146,16 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKEN_ISSUER", [247, 65535, 65535]),
+    ("TOKEN_ISSUER", [246, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CASCADED", [459, 65535, 65535]),
+    ("CASCADED", [454, 65535, 65535]),
     ("DISTINCTROW", [876, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("HIGH_PRIORITY", [882, 65535, 65535]),
-    ("DUPLICATE", [382, 65535, 65535]),
+    ("DUPLICATE", [380, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ROW_FORMAT", [54, 65535, 65535]),
@@ -1168,7 +1168,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SCHEDULE", [183, 65535, 65535]),
+    ("SCHEDULE", [181, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1183,7 +1183,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("NEVER", [492, 65535, 65535]),
+    ("NEVER", [488, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1196,7 +1196,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RESTORES", [511, 65535, 65535]),
+    ("RESTORES", [507, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1214,7 +1214,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("GENERATED", [808, 65535, 65535]),
     ("OR", [662, 65535, 65535]),
-    ("EVENTS", [474, 65535, 65535]),
+    ("EVENTS", [470, 65535, 65535]),
     ("REAL", [829, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1226,8 +1226,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("IETF_QUOTES", [49, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FUNCTION", [481, 65535, 65535]),
-    ("SYSTEM_TIME", [527, 65535, 65535]),
+    ("FUNCTION", [477, 65535, 65535]),
+    ("SYSTEM_TIME", [523, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1239,7 +1239,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("HANDLER", [334, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CONSTRAINT", [806, 65535, 65535]),
-    ("FIELDS", [224, 65535, 65535]),
+    ("FIELDS", [223, 65535, 65535]),
     ("ON_DUPLICATE", [115, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1250,14 +1250,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OPTIMIZE", [869, 65535, 65535]),
+    ("OPTIMIZE", [870, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OPTIMISTIC", [496, 65535, 65535]),
+    ("OPTIMISTIC", [492, 65535, 65535]),
     ("DISTRIBUTIONS", [329, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TARGET", [528, 65535, 65535]),
+    ("TARGET", [524, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LIKE", [669, 65535, 65535]),
     ("STRONG", [610, 65535, 65535]),
@@ -1275,7 +1275,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("ROW_COUNT", [596, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TRANSACTION", [447, 65535, 65535]),
+    ("TRANSACTION", [443, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1294,18 +1294,18 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("REPLICATION", [593, 65535, 65535]),
-    ("LEARNER_CONSTRAINTS", [179, 65535, 65535]),
+    ("LEARNER_CONSTRAINTS", [178, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LOGS", [229, 65535, 65535]),
+    ("LOGS", [228, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_SECOND", [217, 65535, 65535]),
+    ("SQL_TSI_SECOND", [216, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1329,7 +1329,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("ONLINE", [116, 65535, 65535]),
     ("UNKNOWN", [296, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ARRAY", [818, 65535, 65535]),
+    ("ARRAY", [819, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MAX", [576, 770, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1352,7 +1352,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("INVERTED", [308, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LANGUAGE", [487, 65535, 65535]),
+    ("LANGUAGE", [483, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1361,7 +1361,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SECURITY", [517, 65535, 65535]),
+    ("SECURITY", [513, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1392,12 +1392,12 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RU", [182, 65535, 65535]),
+    ("RU", [187, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REPLACE", [652, 65535, 65535]),
+    ("REPLACE", [650, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1415,11 +1415,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("VARCHARACTER", [830, 65535, 65535]),
-    ("COMPRESS", [236, 65535, 65535]),
+    ("COMPRESS", [235, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TASK_TYPES", [255, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("TASK_TYPES", [254, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1428,13 +1426,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("QUERIES", [505, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("QUERIES", [501, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OUTPUT", [411, 65535, 65535]),
+    ("OUTPUT", [409, 65535, 65535]),
     ("SHARD_ROW_ID_BITS", [34, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1442,9 +1442,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DURATION", [163, 65535, 65535]),
-    ("NVARCHAR", [199, 65535, 65535]),
+    ("NVARCHAR", [198, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LEARNERS", [180, 65535, 65535]),
+    ("LEARNERS", [179, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1464,14 +1464,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKUDB_LZMA", [438, 65535, 65535]),
+    ("TOKUDB_LZMA", [435, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DAY_HOUR", [690, 65535, 65535]),
-    ("REPLAY", [509, 65535, 65535]),
+    ("REPLAY", [505, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1499,14 +1499,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("DO", [330, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DENSE_RANK", [65535, 65535, 789]),
-    ("MICROSECOND", [208, 65535, 65535]),
+    ("MICROSECOND", [207, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CLOSE", [138, 65535, 65535]),
     ("MERGE", [5, 65535, 65535]),
     ("MINVALUE", [141, 65535, 65535]),
-    ("INPLACE", [397, 65535, 65535]),
+    ("INPLACE", [395, 65535, 65535]),
     ("PLAN_CACHE", [293, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1551,7 +1551,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("KEYS", [909, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LINESTRING", [170, 65535, 65535]),
+    ("LINESTRING", [169, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("NOMINVALUE", [145, 65535, 65535]),
@@ -1616,15 +1616,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BOOL", [192, 65535, 65535]),
-    ("DATE", [161, 65535, 65535]),
+    ("BOOL", [191, 65535, 65535]),
+    ("DATE", [160, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("STATS", [287, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IGNORE", [645, 65535, 65535]),
+    ("IGNORE", [646, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CSV_NULL", [106, 65535, 65535]),
@@ -1636,7 +1636,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKUDB_ZLIB", [443, 65535, 65535]),
+    ("TOKUDB_ZLIB", [440, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("WHILE", [879, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1667,10 +1667,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OPT_RULE_BLACKLIST", [497, 65535, 65535]),
-    ("SPATIAL", [864, 65535, 65535]),
+    ("OPT_RULE_BLACKLIST", [493, 65535, 65535]),
+    ("SPATIAL", [865, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SESSION_STATES", [519, 65535, 65535]),
+    ("SESSION_STATES", [515, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1679,7 +1679,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("INT", [833, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RESULT", [512, 65535, 65535]),
+    ("RESULT", [508, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LESS", [273, 65535, 65535]),
@@ -1696,7 +1696,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("QUERY_LIMIT", [152, 65535, 65535]),
-    ("SUBPARTITION", [159, 65535, 65535]),
+    ("SUBPARTITION", [158, 65535, 65535]),
     ("CYCLE", [139, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1704,7 +1704,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CONSISTENCY", [468, 65535, 65535]),
+    ("CONSISTENCY", [463, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1720,7 +1720,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("COALESCE", [368, 65535, 65535]),
+    ("COALESCE", [367, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1743,9 +1743,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PRECEDING", [244, 65535, 65535]),
+    ("PRECEDING", [243, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INVOKER", [485, 65535, 65535]),
+    ("INVOKER", [481, 65535, 65535]),
     ("BTREE", [300, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1808,11 +1808,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("STDDEV_POP", [607, 775, 65535]),
-    ("MULTILINESTRING", [171, 65535, 65535]),
+    ("MULTILINESTRING", [170, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("COLUMN_FORMAT", [16, 65535, 65535]),
     ("ENGINE_ATTRIBUTE", [29, 65535, 65535]),
-    ("INSTANCE", [398, 65535, 65535]),
+    ("INSTANCE", [396, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1835,7 +1835,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("RETURNING", [19, 65535, 65535]),
     ("STATS_AUTO_RECALC", [56, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SAN", [245, 65535, 65535]),
+    ("SAN", [244, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1854,7 +1854,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PARTIAL", [498, 65535, 65535]),
+    ("PARTIAL", [494, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1867,7 +1867,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BIT_OR", [550, 762, 65535]),
-    ("EXPIRE", [476, 65535, 65535]),
+    ("EXPIRE", [472, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1883,7 +1883,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MAX_UPDATES_PER_HOUR", [241, 65535, 65535]),
+    ("MAX_UPDATES_PER_HOUR", [240, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1896,7 +1896,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_DAY", [212, 65535, 65535]),
+    ("SQL_TSI_DAY", [211, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1904,20 +1904,20 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BACKGROUND", [149, 65535, 65535]),
-    ("HASH", [265, 65535, 65535]),
-    ("METADATA", [405, 65535, 65535]),
+    ("HASH", [264, 65535, 65535]),
+    ("METADATA", [403, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BRIEF", [362, 65535, 65535]),
+    ("BRIEF", [452, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SYSTEM", [526, 65535, 65535]),
+    ("SYSTEM", [522, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ACTION", [134, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("VARYING", [901, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("NCHAR", [198, 65535, 65535]),
+    ("NCHAR", [197, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1927,14 +1927,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PARTITIONING", [499, 65535, 65535]),
+    ("PARTITIONING", [495, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("TIFLASH", [279, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("FIRST_VALUE", [65535, 65535, 790]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CORRELATION", [373, 65535, 65535]),
+    ("CORRELATION", [372, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("WORK", [353, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1951,7 +1951,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REBUILD", [416, 65535, 65535]),
+    ("REBUILD", [414, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1965,8 +1965,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PARTITIONS", [157, 65535, 65535]),
-    ("JSON", [156, 65535, 65535]),
+    ("PARTITIONS", [156, 65535, 65535]),
+    ("JSON", [161, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -1974,11 +1974,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("TYPE", [85, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FULL", [252, 65535, 65535]),
+    ("FULL", [251, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LOW", [403, 65535, 65535]),
+    ("LOW", [401, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2004,7 +2004,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TIMESTAMP", [185, 65535, 65535]),
+    ("TIMESTAMP", [183, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BLOCK", [360, 65535, 65535]),
     ("SUPER", [614, 65535, 65535]),
@@ -2022,7 +2022,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DISCARD", [249, 65535, 65535]),
+    ("DISCARD", [248, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2037,7 +2037,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DISABLE", [257, 65535, 65535]),
+    ("DISABLE", [256, 65535, 65535]),
     ("COMPRESSION_TYPE", [100, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2054,11 +2054,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MULTIPOLYGON", [173, 65535, 65535]),
+    ("MULTIPOLYGON", [172, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PAGE", [412, 65535, 65535]),
+    ("PAGE", [410, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2074,7 +2074,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("MAX_COUNT", [65535, 771, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MASTER", [490, 65535, 65535]),
+    ("MASTER", [486, 65535, 65535]),
     ("CAST", [553, 764, 65535]),
     ("BLOB", [837, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2088,11 +2088,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("COLUMNS", [193, 65535, 65535]),
+    ("COLUMNS", [192, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DATE_SUB", [557, 767, 65535]),
-    ("GEOMETRY", [196, 65535, 65535]),
+    ("GEOMETRY", [195, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2143,7 +2143,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKUDB_UNCOMPRESSED", [442, 65535, 65535]),
+    ("TOKUDB_UNCOMPRESSED", [439, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2180,9 +2180,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ROUTINE", [421, 65535, 65535]),
+    ("ROUTINE", [419, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SLAVE", [428, 65535, 65535]),
+    ("SLAVE", [426, 65535, 65535]),
     ("RECOVER", [342, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2192,13 +2192,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LEADER_CONSTRAINTS", [178, 65535, 65535]),
+    ("LEADER_CONSTRAINTS", [177, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ROLLBACK", [130, 65535, 65535]),
     ("DATA", [28, 65535, 65535]),
-    ("HIGH", [390, 65535, 65535]),
-    ("START_TIME", [254, 65535, 65535]),
+    ("HIGH", [388, 65535, 65535]),
+    ("START_TIME", [253, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2217,7 +2217,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("DELIMITER", [69, 65535, 65535]),
     ("FROM", [647, 65535, 65535]),
-    ("TOKUDB_DEFAULT", [436, 65535, 65535]),
+    ("TOKUDB_DEFAULT", [433, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2227,7 +2227,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("WORKLOAD", [451, 65535, 65535]),
+    ("WORKLOAD", [445, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2242,8 +2242,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("COMPRESSION_LEVEL", [99, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ASCII", [220, 65535, 65535]),
-    ("PURGE", [230, 65535, 65535]),
+    ("ASCII", [219, 65535, 65535]),
+    ("PURGE", [229, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2274,8 +2274,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("THAN", [278, 65535, 65535]),
-    ("USER", [201, 65535, 65535]),
-    ("PERCENT", [500, 65535, 65535]),
+    ("USER", [200, 65535, 65535]),
+    ("PERCENT", [496, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2288,7 +2288,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SELECT", [744, 65535, 65535]),
+    ("SELECT", [739, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2313,7 +2313,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("CURRENT_TIME", [788, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RETAIN", [263, 65535, 65535]),
+    ("RETAIN", [262, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SECOND_MICROSECOND", [699, 65535, 65535]),
@@ -2393,7 +2393,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("AVG", [548, 65535, 65535]),
-    ("COLUMNAR", [464, 65535, 65535]),
+    ("COLUMNAR", [459, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2407,7 +2407,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IMPORT", [169, 65535, 65535]),
+    ("IMPORT", [272, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2418,7 +2418,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MODIFY", [407, 65535, 65535]),
+    ("MODIFY", [405, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("COMPACT", [326, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2448,27 +2448,27 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PROFILE", [415, 65535, 65535]),
+    ("PROFILE", [413, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IPC", [400, 65535, 65535]),
+    ("IPC", [398, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DATETIME", [160, 65535, 65535]),
+    ("DATETIME", [159, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("GRANTS", [482, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("TOKUDB_SNAPPY", [441, 65535, 65535]),
+    ("GRANTS", [478, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("TOKUDB_SNAPPY", [438, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TEXT", [189, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("TEXT", [188, 65535, 65535]),
     ("REGIONS", [148, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2487,14 +2487,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("KEY", [741, 65535, 65535]),
+    ("KEY", [742, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("S3", [423, 65535, 65535]),
+    ("S3", [421, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2503,18 +2503,18 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKUDB_QUICKLZ", [439, 65535, 65535]),
+    ("TOKUDB_QUICKLZ", [436, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CARDINALITY", [364, 65535, 65535]),
+    ("CARDINALITY", [363, 65535, 65535]),
     ("WHEN", [684, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SECONDARY_UNLOAD", [425, 65535, 65535]),
+    ("SECONDARY_UNLOAD", [423, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BERNOULLI", [456, 65535, 65535]),
+    ("BERNOULLI", [450, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2530,7 +2530,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DEPTH", [470, 65535, 65535]),
+    ("DEPTH", [465, 65535, 65535]),
     ("SNAPSHOT", [92, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2548,8 +2548,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("SQLEXCEPTION", [922, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("COLUMN_STATS_USAGE", [465, 65535, 65535]),
-    ("BUILTINS", [458, 65535, 65535]),
+    ("COLUMN_STATS_USAGE", [460, 65535, 65535]),
+    ("BUILTINS", [453, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MIN_ROWS", [32, 65535, 65535]),
@@ -2574,7 +2574,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("SQL_BUFFER_RESULT", [601, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BINDING_CACHE", [457, 65535, 65535]),
+    ("BINDING_CACHE", [451, 65535, 65535]),
     ("STATISTICS", [348, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2603,7 +2603,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LEADER", [574, 65535, 65535]),
-    ("FOLLOWER_CONSTRAINTS", [176, 65535, 65535]),
+    ("FOLLOWER_CONSTRAINTS", [175, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2618,13 +2618,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CLIENT", [462, 65535, 65535]),
+    ("CLIENT", [457, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LIST", [489, 65535, 65535]),
-    ("FOLLOWING", [272, 65535, 65535]),
+    ("LIST", [485, 65535, 65535]),
+    ("FOLLOWING", [271, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2640,7 +2640,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("SERIAL", [14, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXTENDED", [478, 65535, 65535]),
+    ("EXTENDED", [474, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2662,11 +2662,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("SOUNDS", [319, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SPEED", [227, 65535, 65535]),
-    ("VALUE", [268, 65535, 65535]),
+    ("SPEED", [226, 65535, 65535]),
+    ("VALUE", [267, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INTO", [650, 65535, 65535]),
+    ("INTO", [644, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2679,15 +2679,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DAY", [202, 65535, 65535]),
+    ("DAY", [201, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ADD", [867, 65535, 65535]),
-    ("SOURCE", [429, 65535, 65535]),
+    ("ADD", [868, 65535, 65535]),
+    ("SOURCE", [427, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("APPLY", [355, 65535, 65535]),
@@ -2718,7 +2718,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("TIMESTAMPDIFF", [616, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ROW", [736, 65535, 65535]),
-    ("DISK", [378, 65535, 65535]),
+    ("DISK", [377, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2753,7 +2753,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SECOND", [205, 65535, 65535]),
+    ("SECOND", [204, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2761,7 +2761,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("TIDB_CURRENT_TSO", [799, 65535, 65535]),
-    ("REUSE", [514, 65535, 65535]),
+    ("REUSE", [510, 65535, 65535]),
     ("REPLICA", [286, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2774,10 +2774,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("HOUR", [207, 65535, 65535]),
+    ("HOUR", [206, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RESPECT", [266, 65535, 65535]),
+    ("RESPECT", [265, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2786,12 +2786,12 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("STATS_SAMPLE_RATE", [61, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("POLYGON", [174, 65535, 65535]),
+    ("POLYGON", [173, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SESSION", [317, 65535, 65535]),
-    ("EXPR_PUSHDOWN_BLACKLIST", [477, 65535, 65535]),
+    ("EXPR_PUSHDOWN_BLACKLIST", [473, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2807,7 +2807,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ELSE", [685, 65535, 65535]),
-    ("RELOAD", [419, 65535, 65535]),
+    ("RELOAD", [417, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2845,10 +2845,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("VOTER_CONSTRAINTS", [186, 65535, 65535]),
+    ("VOTER_CONSTRAINTS", [184, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("QUERY", [233, 65535, 65535]),
+    ("QUERY", [232, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2860,14 +2860,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BINDING", [270, 65535, 65535]),
+    ("BINDING", [269, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("EXACT", [68, 65535, 65535]),
-    ("NATIONAL", [197, 65535, 65535]),
+    ("NATIONAL", [196, 65535, 65535]),
     ("DATABASE", [743, 65535, 65535]),
     ("IN", [702, 65535, 65535]),
     ("MIN_COUNT", [65535, 773, 65535]),
@@ -2894,7 +2894,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOP", [532, 65535, 65535]),
+    ("TOP", [529, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2904,7 +2904,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RENAME", [870, 65535, 65535]),
+    ("RENAME", [871, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2918,9 +2918,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CHANGE", [871, 65535, 65535]),
+    ("CHANGE", [872, 65535, 65535]),
     ("DDL", [302, 65535, 65535]),
-    ("ENGINES", [383, 65535, 65535]),
+    ("ENGINES", [381, 65535, 65535]),
     ("TTL_ENABLE", [64, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -2959,14 +2959,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("COMMENT", [6, 65535, 65535]),
-    ("FULLTEXT", [863, 65535, 65535]),
+    ("FULLTEXT", [864, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TOKUDB_FAST", [437, 65535, 65535]),
+    ("TOKUDB_FAST", [434, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("PRECISION", [920, 65535, 65535]),
@@ -3002,7 +3002,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("OVER", [65535, 65535, 874]),
-    ("ASYNC", [454, 65535, 65535]),
+    ("ASYNC", [448, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3013,7 +3013,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CURRENT_DATE", [750, 65535, 65535]),
-    ("STATUS", [206, 65535, 65535]),
+    ("STATUS", [205, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3029,8 +3029,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("CURDATE", [554, 748, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DUMP", [472, 65535, 65535]),
-    ("QUARTER", [211, 65535, 65535]),
+    ("DUMP", [468, 65535, 65535]),
+    ("QUARTER", [210, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3054,7 +3054,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PLACE", [414, 65535, 65535]),
+    ("PLACE", [412, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3082,17 +3082,17 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("PAUSE", [339, 65535, 65535]),
     ("X509", [542, 65535, 65535]),
-    ("NULLS", [409, 65535, 65535]),
+    ("NULLS", [407, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("STATS_EXTENDED", [431, 65535, 65535]),
+    ("STATS_EXTENDED", [429, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RETURN", [513, 65535, 65535]),
+    ("RETURN", [509, 65535, 65535]),
     ("LASTVAL", [573, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BDR", [358, 65535, 65535]),
@@ -3109,7 +3109,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("AGO", [452, 65535, 65535]),
+    ("AGO", [446, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3159,22 +3159,22 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXPANSION", [386, 65535, 65535]),
+    ("EXPANSION", [384, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LEVEL", [488, 65535, 65535]),
-    ("TRIGGERS", [536, 65535, 65535]),
+    ("LEVEL", [484, 65535, 65535]),
+    ("TRIGGERS", [534, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PROFILES", [504, 65535, 65535]),
+    ("PROFILES", [500, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("HELP", [389, 65535, 65535]),
-    ("TPCH_10", [534, 65535, 65535]),
+    ("HELP", [387, 65535, 65535]),
+    ("TPCH_10", [531, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LOG", [336, 65535, 65535]),
@@ -3196,7 +3196,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("LOW_PRIORITY", [880, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXCHANGE", [384, 65535, 65535]),
+    ("EXCHANGE", [382, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3217,7 +3217,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INCREMENTAL", [395, 65535, 65535]),
+    ("INCREMENTAL", [393, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3225,15 +3225,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("ADVISE", [544, 65535, 65535]),
     ("DEC", [828, 65535, 65535]),
-    ("OLTP_READ_ONLY", [493, 65535, 65535]),
+    ("OLTP_READ_ONLY", [489, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DAY_MICROSECOND", [691, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CHECKSUM_CONCURRENCY", [98, 65535, 65535]),
-    ("MODERATED", [406, 65535, 65535]),
+    ("MODERATED", [404, 65535, 65535]),
     ("NTILE", [65535, 65535, 795]),
     ("", [65535, 65535, 65535]),
-    ("FETCH", [648, 65535, 65535]),
+    ("FETCH", [649, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("INSERT_METHOD", [30, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3252,14 +3252,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_WEEK", [218, 65535, 65535]),
+    ("SQL_TSI_WEEK", [217, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("COLLATION", [463, 65535, 65535]),
+    ("COLLATION", [458, 65535, 65535]),
     ("CONSISTENT", [328, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CLIENT_ERRORS_SUMMARY", [366, 65535, 65535]),
+    ("CLIENT_ERRORS_SUMMARY", [365, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3276,7 +3276,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DRY", [250, 65535, 65535]),
+    ("DRY", [249, 65535, 65535]),
     ("COLLATE", [633, 65535, 65535]),
     ("GROUPS", [65535, 65535, 686]),
     ("", [65535, 65535, 65535]),
@@ -3304,14 +3304,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("UTC_TIMESTAMP", [802, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ROWS", [682, 65535, 65535]),
+    ("ROWS", [683, 65535, 65535]),
     ("AVG_ROW_LENGTH", [46, 65535, 65535]),
     ("START", [35, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FOREIGN", [862, 65535, 65535]),
-    ("RECOMMEND", [417, 65535, 65535]),
+    ("FOREIGN", [863, 65535, 65535]),
+    ("RECOMMEND", [415, 65535, 65535]),
     ("AND", [660, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3321,7 +3321,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ONLY", [262, 65535, 65535]),
+    ("ONLY", [261, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MOD", [640, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3350,10 +3350,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("HISTORY", [335, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OLTP_READ_WRITE", [494, 65535, 65535]),
+    ("OLTP_READ_WRITE", [490, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXISTS", [742, 65535, 65535]),
+    ("EXISTS", [744, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3374,7 +3374,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXECUTE", [385, 65535, 65535]),
+    ("EXECUTE", [383, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("CHECK", [803, 65535, 65535]),
     ("COLUMN", [898, 65535, 65535]),
@@ -3403,7 +3403,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("HOUR_SECOND", [696, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ENABLE", [258, 65535, 65535]),
+    ("ENABLE", [257, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3421,7 +3421,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SHUTDOWN", [427, 65535, 65535]),
+    ("SHUTDOWN", [425, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3453,7 +3453,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("PROXY", [590, 65535, 65535]),
-    ("INSERT", [683, 65535, 65535]),
+    ("INSERT", [682, 65535, 65535]),
     ("WAIT", [298, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3475,8 +3475,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("ELSEIF", [908, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("HOSTS", [392, 65535, 65535]),
-    ("COMPARE", [369, 65535, 65535]),
+    ("HOSTS", [390, 65535, 65535]),
+    ("COMPARE", [368, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3491,7 +3491,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("DEFAULT", [630, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TPCC", [533, 65535, 65535]),
+    ("TPCC", [530, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3511,13 +3511,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MEDIUM", [404, 65535, 65535]),
+    ("MEDIUM", [402, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SOME", [600, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CONNECTION", [36, 65535, 65535]),
+    ("CONNECTION", [37, 65535, 65535]),
     ("NOMAXVALUE", [144, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3549,7 +3549,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("LONGBLOB", [846, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MATERIALIZED", [261, 65535, 65535]),
+    ("MATERIALIZED", [260, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3560,8 +3560,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("STRICT_FORMAT", [122, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CONTEXT", [371, 65535, 65535]),
-    ("CHAIN", [365, 65535, 65535]),
+    ("CONTEXT", [370, 65535, 65535]),
+    ("CHAIN", [364, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3597,11 +3597,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MASKING", [260, 65535, 65535]),
+    ("MASKING", [259, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MAX_CONNECTIONS_PER_HOUR", [239, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("MAX_CONNECTIONS_PER_HOUR", [238, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3610,7 +3608,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REGION", [508, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("REGION", [504, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3628,15 +3628,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ALERT", [231, 65535, 65535]),
+    ("ALERT", [230, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SECONDARY", [516, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("SECONDARY", [512, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3648,23 +3644,27 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MONITOR", [491, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("MONITOR", [487, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("INT8", [844, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TIDB_JSON", [435, 65535, 65535]),
+    ("TIDB_JSON", [526, 65535, 65535]),
     ("STORAGE", [10, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("STATS_OPTIONS", [432, 65535, 65535]),
+    ("STATS_OPTIONS", [430, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("POLICIES", [502, 65535, 65535]),
+    ("POLICIES", [498, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3678,7 +3678,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("TTL_JOB_INTERVAL", [65, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("WINDOW", [65535, 65535, 670]),
-    ("TEMPTABLE", [529, 65535, 65535]),
+    ("TEMPTABLE", [525, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3747,35 +3747,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SWAPS", [434, 65535, 65535]),
+    ("SWAPS", [432, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SUBJECT", [246, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("TABLES", [222, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("POLICY", [225, 65535, 65535]),
+    ("SUBJECT", [245, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3786,7 +3764,29 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IO", [486, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("TABLES", [221, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("POLICY", [224, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("IO", [482, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3797,7 +3797,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LAST", [310, 65535, 65535]),
-    ("COMPRESSED", [370, 65535, 65535]),
+    ("COMPRESSED", [369, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("USE", [672, 65535, 65535]),
@@ -3856,7 +3856,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DISABLED", [471, 65535, 65535]),
+    ("DISABLED", [466, 65535, 65535]),
     ("LAST_BACKUP", [113, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3920,12 +3920,12 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("WEIGHT_STRING", [623, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("THEN", [703, 65535, 65535]),
+    ("THEN", [704, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PESSIMISTIC", [501, 65535, 65535]),
+    ("PESSIMISTIC", [497, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("JOB", [238, 65535, 65535]),
+    ("JOB", [237, 65535, 65535]),
     ("RLIKE", [727, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3933,7 +3933,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ERRORS", [393, 65535, 65535]),
+    ("ERRORS", [391, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("POSITION", [588, 774, 65535]),
@@ -3941,15 +3941,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("GENERAL", [388, 65535, 65535]),
-    ("PARSER", [413, 65535, 65535]),
+    ("GENERAL", [386, 65535, 65535]),
+    ("PARSER", [411, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DEFINED", [203, 65535, 65535]),
+    ("DEFINED", [202, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ROLLUP", [515, 65535, 65535]),
+    ("ROLLUP", [511, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3971,7 +3971,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MINUTE", [209, 65535, 65535]),
+    ("MINUTE", [208, 65535, 65535]),
     ("STRAIGHT_JOIN", [668, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -3981,24 +3981,24 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ENABLED", [473, 65535, 65535]),
-    ("STATS_DELTA", [430, 65535, 65535]),
+    ("ENABLED", [469, 65535, 65535]),
+    ("STATS_DELTA", [428, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("IGNORE_STATS", [112, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PROCESSED_KEYS", [200, 65535, 65535]),
+    ("PROCESSED_KEYS", [199, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CONFIG", [467, 65535, 65535]),
+    ("CONFIG", [462, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("HISTOGRAM", [391, 65535, 65535]),
+    ("HISTOGRAM", [389, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4019,8 +4019,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DELTA", [469, 65535, 65535]),
-    ("OLD", [410, 65535, 65535]),
+    ("DELTA", [464, 65535, 65535]),
+    ("OLD", [408, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4075,10 +4075,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DEALLOCATE", [375, 65535, 65535]),
+    ("DEALLOCATE", [374, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("DISTINCT", [876, 65535, 65535]),
-    ("NEXT", [243, 65535, 65535]),
+    ("NEXT", [242, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4093,7 +4093,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("READ_ONLY", [226, 65535, 65535]),
+    ("READ_ONLY", [225, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MEDIUMBLOB", [848, 65535, 65535]),
@@ -4106,26 +4106,26 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MONTH", [210, 65535, 65535]),
+    ("MONTH", [209, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INSTANT", [399, 65535, 65535]),
+    ("INSTANT", [397, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("NEXTVAL", [408, 65535, 65535]),
+    ("NEXTVAL", [406, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SWITCHES", [525, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("SWITCHES", [521, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CAUSAL", [460, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("CAUSAL", [455, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("START_TS", [121, 65535, 65535]),
     ("ACCOUNT", [79, 65535, 65535]),
@@ -4134,7 +4134,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MULTIPOINT", [172, 65535, 65535]),
+    ("MULTIPOINT", [171, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("INFILE", [905, 65535, 65535]),
@@ -4144,7 +4144,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BACKUP", [269, 65535, 65535]),
+    ("BACKUP", [268, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4183,7 +4183,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("SQLWARNING", [924, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("WRITE", [868, 65535, 65535]),
+    ("WRITE", [869, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4194,14 +4194,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("TABLE_CHECKSUM", [62, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("COMMITTED", [466, 65535, 65535]),
+    ("COMMITTED", [461, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FLASHBACK", [387, 65535, 65535]),
+    ("FLASHBACK", [385, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PRIMARY_REGION", [181, 65535, 65535]),
+    ("PRIMARY_REGION", [180, 65535, 65535]),
     ("ITERATE", [883, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4222,18 +4222,18 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SECONDARY_LOAD", [424, 65535, 65535]),
+    ("SECONDARY_LOAD", [422, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FOUND", [480, 65535, 65535]),
+    ("FOUND", [476, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_MINUTE", [214, 65535, 65535]),
+    ("SQL_TSI_MINUTE", [213, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FOLLOWERS", [177, 65535, 65535]),
+    ("FOLLOWERS", [176, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CMSKETCH", [367, 65535, 65535]),
+    ("CMSKETCH", [366, 65535, 65535]),
     ("REFERENCES", [807, 65535, 65535]),
     ("WIDTH", [541, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4256,17 +4256,17 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REDUNDANT", [418, 65535, 65535]),
+    ("REDUNDANT", [416, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MAX_USER_CONNECTIONS", [242, 65535, 65535]),
-    ("SIMPLE", [520, 65535, 65535]),
+    ("MAX_USER_CONNECTIONS", [241, 65535, 65535]),
+    ("SIMPLE", [516, 65535, 65535]),
     ("VECTOR", [165, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SET", [657, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LOCKED", [402, 65535, 65535]),
+    ("LOCKED", [400, 65535, 65535]),
     ("PAGE_CHECKSUM", [51, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4277,14 +4277,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SHOW", [900, 65535, 65535]),
-    ("UNDEFINED", [538, 65535, 65535]),
+    ("UNDEFINED", [537, 65535, 65535]),
     ("RANK", [65535, 65535, 797]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DELETE", [872, 65535, 65535]),
-    ("INTERSECT", [651, 65535, 65535]),
+    ("DELETE", [815, 65535, 65535]),
+    ("INTERSECT", [653, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("NDVRATE", [292, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4302,7 +4302,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("XOR", [665, 65535, 65535]),
     ("WITHOUT", [352, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TRACE", [445, 65535, 65535]),
+    ("TRACE", [442, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4320,7 +4320,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("UTILIZATION_LIMIT", [256, 65535, 65535]),
+    ("UTILIZATION_LIMIT", [255, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("REPLICAS", [592, 65535, 65535]),
     ("UUID", [154, 65535, 65535]),
@@ -4335,15 +4335,15 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CURRENT", [232, 65535, 65535]),
+    ("CURRENT", [231, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TRUE_CARD_COST", [448, 65535, 65535]),
+    ("TRUE_CARD_COST", [535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("COMPLETE", [327, 65535, 65535]),
     ("FTS_MATCH_WORD", [65535, 94, 65535]),
-    ("ISSUER", [237, 65535, 65535]),
+    ("ISSUER", [236, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SIMILAR", [347, 65535, 65535]),
     ("LOCAL", [82, 65535, 65535]),
@@ -4351,12 +4351,12 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CALIBRATE", [363, 65535, 65535]),
+    ("CALIBRATE", [362, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PRESERVE", [503, 65535, 65535]),
+    ("PRESERVE", [499, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4365,8 +4365,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("AFFINITY", [37, 65535, 65535]),
-    ("UNSET", [539, 65535, 65535]),
+    ("AFFINITY", [36, 65535, 65535]),
+    ("UNSET", [538, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ANALYZE", [814, 65535, 65535]),
@@ -4391,13 +4391,13 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EVOLVE", [475, 65535, 65535]),
+    ("EVOLVE", [471, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RULE", [422, 65535, 65535]),
+    ("RULE", [420, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("RTREE", [316, 65535, 65535]),
@@ -4420,28 +4420,28 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BIGINT", [836, 65535, 65535]),
-    ("ROLE", [267, 65535, 65535]),
+    ("ROLE", [266, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("OLTP_WRITE_ONLY", [495, 65535, 65535]),
+    ("OLTP_WRITE_ONLY", [491, 65535, 65535]),
     ("TERMINATED", [889, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ALWAYS", [453, 65535, 65535]),
+    ("ALWAYS", [447, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("STATS_META", [524, 65535, 65535]),
+    ("STATS_META", [520, 65535, 65535]),
     ("ISOLATION", [309, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CLUSTER", [228, 65535, 65535]),
+    ("CLUSTER", [227, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXCEPT", [649, 65535, 65535]),
+    ("EXCEPT", [652, 65535, 65535]),
     ("VIEWS", [540, 65535, 65535]),
     ("READ", [857, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TLS", [531, 65535, 65535]),
+    ("TLS", [528, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4457,7 +4457,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("AUTO_ID_CACHE", [45, 65535, 65535]),
-    ("END_TIME", [251, 65535, 65535]),
+    ("END_TIME", [250, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4471,12 +4471,12 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SURVIVAL_PREFERENCES", [184, 65535, 65535]),
+    ("SURVIVAL_PREFERENCES", [182, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IMMEDIATE", [394, 65535, 65535]),
+    ("IMMEDIATE", [392, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("STANDARD", [77, 65535, 65535]),
     ("UNLOCK", [913, 65535, 65535]),
@@ -4491,7 +4491,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("JOBS", [253, 65535, 65535]),
+    ("JOBS", [252, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4500,7 +4500,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("LABELS", [401, 65535, 65535]),
+    ("LABELS", [399, 65535, 65535]),
     ("AUTO_RANDOM", [15, 65535, 65535]),
     ("LEADING", [929, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4508,7 +4508,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ENFORCED", [271, 65535, 65535]),
+    ("ENFORCED", [270, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4532,8 +4532,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BINDINGS", [248, 65535, 65535]),
-    ("TOKUDB_ZSTD", [444, 65535, 65535]),
+    ("BINDINGS", [247, 65535, 65535]),
+    ("TOKUDB_ZSTD", [441, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4542,7 +4542,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("SQL_TSI_YEAR", [132, 65535, 65535]),
-    ("TOKUDB_SMALL", [440, 65535, 65535]),
+    ("TOKUDB_SMALL", [437, 65535, 65535]),
     ("BUCKETS", [323, 65535, 65535]),
     ("CURRENT_USER", [733, 65535, 65535]),
     ("MAX_MINUTES", [578, 65535, 65535]),
@@ -4550,8 +4550,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("EXPLAIN", [679, 65535, 65535]),
     ("LOCALTIMESTAMP", [753, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL", [739, 65535, 65535]),
-    ("STATS_LOCKED", [523, 65535, 65535]),
+    ("SQL", [740, 65535, 65535]),
+    ("STATS_LOCKED", [519, 65535, 65535]),
     ("STORAGE_CLASS", [42, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4567,11 +4567,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SEPARATOR", [234, 65535, 65535]),
+    ("SEPARATOR", [233, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("ADD_COLUMNAR_REPLICA_ON_DEMAND", [90, 65535, 65535]),
     ("OF", [910, 65535, 65535]),
-    ("SHARE", [426, 65535, 65535]),
+    ("SHARE", [424, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4619,7 +4619,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TABLE", [704, 65535, 65535]),
+    ("TABLE", [703, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4630,7 +4630,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DEPENDENCY", [376, 65535, 65535]),
+    ("DEPENDENCY", [375, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4644,11 +4644,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("WEEK", [219, 65535, 65535]),
+    ("WEEK", [218, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_QUARTER", [216, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("SQL_TSI_QUARTER", [215, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4658,12 +4656,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ENUM", [194, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("ENUM", [193, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CLEANUP", [461, 65535, 65535]),
+    ("CLEANUP", [456, 65535, 65535]),
     ("UNION", [635, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4681,16 +4681,16 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("ENCRYPTION", [26, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CIPHER", [235, 65535, 65535]),
-    ("DOT", [381, 65535, 65535]),
+    ("CIPHER", [234, 65535, 65535]),
+    ("DOT", [467, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CPU", [374, 65535, 65535]),
+    ("CPU", [373, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RAW", [506, 65535, 65535]),
+    ("RAW", [502, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4723,7 +4723,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("STOP", [433, 65535, 65535]),
+    ("STOP", [431, 65535, 65535]),
     ("RESTRICT", [688, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MULTILINGUAL", [74, 65535, 65535]),
@@ -4747,7 +4747,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LINEAR", [919, 65535, 65535]),
-    ("TRANSITIONS", [535, 65535, 65535]),
+    ("TRANSITIONS", [533, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4773,7 +4773,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("EXEC_ELAPSED", [195, 65535, 65535]),
+    ("EXEC_ELAPSED", [194, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4794,7 +4794,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PLAN", [158, 65535, 65535]),
+    ("PLAN", [157, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("TRAFFIC", [321, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4802,7 +4802,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("AGAINST", [299, 65535, 65535]),
-    ("CREATE", [861, 65535, 65535]),
+    ("CREATE", [862, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4815,10 +4815,10 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("IS", [709, 65535, 65535]),
-    ("SQL_TSI_HOUR", [213, 65535, 65535]),
+    ("SQL_TSI_HOUR", [212, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("IDENTIFIED", [259, 65535, 65535]),
+    ("IDENTIFIED", [258, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("VOTER", [622, 65535, 65535]),
@@ -4827,7 +4827,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("MEMORY", [311, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("PARTITION", [628, 65535, 65535]),
+    ("PARTITION", [627, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4835,7 +4835,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("TRADITIONAL", [446, 65535, 65535]),
+    ("TRADITIONAL", [532, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("NONE", [338, 65535, 65535]),
@@ -4863,9 +4863,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("MAX_QUERIES_PER_HOUR", [240, 65535, 65535]),
+    ("MAX_QUERIES_PER_HOUR", [239, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BIT", [191, 65535, 65535]),
+    ("BIT", [190, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4877,15 +4877,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FAULTS", [479, 65535, 65535]),
+    ("FAULTS", [475, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RESTORE", [420, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
+    ("RESTORE", [418, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4893,7 +4889,11 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("CONSTRAINTS", [175, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("CONSTRAINTS", [174, 65535, 65535]),
     ("INVISIBLE", [87, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4911,7 +4911,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("JSON_OBJECTAGG", [571, 65535, 65535]),
     ("SUBSTR", [612, 777, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REPLAYER", [510, 65535, 65535]),
+    ("REPLAYER", [506, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4932,16 +4932,16 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DISTRIBUTION", [380, 65535, 65535]),
+    ("DISTRIBUTION", [379, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("GEOMETRYCOLLECTION", [168, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DISTRIBUTE", [379, 65535, 65535]),
+    ("DISTRIBUTE", [378, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REQUIRE", [822, 65535, 65535]),
+    ("REQUIRE", [823, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4959,14 +4959,14 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("DRYRUN", [304, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("HISTOGRAMS_IN_FLIGHT", [483, 65535, 65535]),
+    ("HISTOGRAMS_IN_FLIGHT", [479, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("MODE", [312, 65535, 65535]),
-    ("COPY", [372, 65535, 65535]),
+    ("COPY", [371, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4980,7 +4980,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SQL_TSI_MONTH", [215, 65535, 65535]),
+    ("SQL_TSI_MONTH", [214, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -4991,7 +4991,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("MIDDLEINT", [851, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("RECENT", [507, 65535, 65535]),
+    ("RECENT", [503, 65535, 65535]),
     ("RESTART", [146, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5017,9 +5017,9 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ALL", [815, 65535, 65535]),
+    ("ALL", [816, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("REFRESH", [204, 65535, 65535]),
+    ("REFRESH", [203, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5034,17 +5034,17 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("STATS_BUCKETS", [40, 65535, 65535]),
-    ("DEFINER", [264, 65535, 65535]),
+    ("DEFINER", [263, 65535, 65535]),
     ("NO_WRITE_TO_BINLOG", [896, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("ALTER", [824, 65535, 65535]),
+    ("ALTER", [861, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BYTE", [221, 65535, 65535]),
+    ("BYTE", [220, 65535, 65535]),
     ("SQL_NO_CACHE", [603, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5062,7 +5062,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("WARNINGS", [450, 65535, 65535]),
+    ("WARNINGS", [444, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5093,28 +5093,28 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("PASSWORD_LOCK_TIME", [81, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("VERBOSE", [449, 65535, 65535]),
+    ("VERBOSE", [539, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BACKUPS", [455, 65535, 65535]),
+    ("BACKUPS", [449, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BOOLEAN", [188, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("", [65535, 65535, 65535]),
-    ("TIMEOUT", [530, 65535, 65535]),
+    ("BOOLEAN", [186, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
+    ("TIMEOUT", [527, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("VOTERS", [187, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("", [65535, 65535, 65535]),
+    ("VOTERS", [185, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("HNSW", [307, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("DIRECTORY", [377, 65535, 65535]),
+    ("DIRECTORY", [376, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5124,8 +5124,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("FOR", [653, 65535, 65535]),
-    ("STATS_HISTOGRAMS", [522, 65535, 65535]),
+    ("FOR", [651, 65535, 65535]),
+    ("STATS_HISTOGRAMS", [518, 65535, 65535]),
     ("TOPN", [351, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5133,7 +5133,7 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("STATS_HEALTHY", [521, 65535, 65535]),
+    ("STATS_HEALTHY", [517, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("LOWER_CASE", [71, 65535, 65535]),
@@ -5146,21 +5146,21 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("BETWEEN", [722, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INTERNAL", [484, 65535, 65535]),
+    ("INTERNAL", [480, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("BACKEND", [96, 65535, 65535]),
-    ("MAXVALUE", [820, 65535, 65535]),
+    ("MAXVALUE", [821, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("BY", [823, 65535, 65535]),
+    ("BY", [824, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("SERIALIZABLE", [518, 65535, 65535]),
+    ("SERIALIZABLE", [514, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
@@ -5172,8 +5172,8 @@ pub(crate) static WORDS: [(&str, [u16; 3]); 4096] = [
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
-    ("INDEXES", [396, 65535, 65535]),
-    ("WATCH", [190, 65535, 65535]),
+    ("INDEXES", [394, 65535, 65535]),
+    ("WATCH", [189, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),
     ("", [65535, 65535, 65535]),

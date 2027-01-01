@@ -1599,12 +1599,14 @@ impl Dump for ExplainForStmt {
     fn dump(&self, o: &mut Out) {
         let mut f = o.open("ExplainForStmt");
         f.field("Format", &self.format);
+        f.field("Into", &self.into);
+        f.field("Analyze", &self.analyze);
         f.field("ConnectionID", &self.connection_id);
         o.close();
         o.text(&self.text);
     }
     fn zero(&self) -> bool {
-        self.format.zero() && self.connection_id.zero()
+        self.format.zero() && self.into.zero() && self.analyze.zero() && self.connection_id.zero()
     }
 }
 
@@ -1614,10 +1616,9 @@ impl Dump for ExplainStmt {
         f.field("Stmt", &self.stmt);
         f.field("Format", &self.format);
         f.field("Analyze", &self.analyze);
-        f.field("Explore", &self.explore);
-        f.field("SQLDigest", &self.sql_digest);
-        f.field("ReplayerFile", &self.replayer_file);
-        f.field("PlanDigest", &self.plan_digest);
+        f.field("Into", &self.into);
+        f.field("Schema", &self.schema);
+        f.field("Column", &self.column);
         o.close();
         o.text(&self.text);
     }
@@ -1625,10 +1626,9 @@ impl Dump for ExplainStmt {
         self.stmt.zero()
             && self.format.zero()
             && self.analyze.zero()
-            && self.explore.zero()
-            && self.sql_digest.zero()
-            && self.replayer_file.zero()
-            && self.plan_digest.zero()
+            && self.into.zero()
+            && self.schema.zero()
+            && self.column.zero()
     }
 }
 

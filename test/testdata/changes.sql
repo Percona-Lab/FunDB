@@ -587,3 +587,30 @@ SHOW WARNINGS;
 insert into i5(k) select k+20 from i5 order by k;
 SHOW WARNINGS;
 select k from i5 order by k;
+create table tw (id int primary key, a int, n int, b varchar(10), u int unique, s timestamp null on update current_timestamp)
+insert into tw values (1,1,10,'x',100,null),(2,1,20,'y',200,null),(3,2,30,'z',300,null)
+update tw x join tw y on x.a=y.a set x.n=5, y.b='p'
+select row_count()
+select id,a,n,b,u,s is null from tw
+update tw x join tw y on y.id=x.id+1 set x.n=1, y.n=2
+select row_count()
+select id,n from tw
+update tw x join tw y on y.id=x.id+1 set y.n=7, x.n=8
+select row_count()
+select id,n from tw
+update tw x join tw y on y.id=x.id+1 set x.n=x.n+1, y.n=y.n+100
+select row_count()
+select id,n from tw
+update tw x join tw y on x.id=y.id set x.n=x.n+1, y.b='p'
+select row_count()
+select id,n,b from tw
+update tw x join tw y on x.id=y.id set x.id=x.id+10, y.b='q'
+update tw x join tw y on x.id=y.id set x.a=x.id+10, y.a=3
+select row_count()
+select id,a from tw
+update ignore tw x join tw y on x.id=y.id set x.u=300, y.b='r'
+select row_count()
+select id,u,b from tw
+update tw x join tw y on x.id=y.id set x.u=x.u+1, y.b='s' where x.id=1
+update tw x join tw y on x.id=y.id set x.u=300, y.b='t' where x.id=1
+select id,u,b from tw

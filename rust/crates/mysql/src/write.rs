@@ -863,6 +863,31 @@ impl Binder<'_> {
     }
 }
 
+/// The columns that an UPDATE sets in source `i`, if it changes the same table under another name too.
+fn twice(b: &Block, x: &Update, i: usize, t: &Arc<Table>) -> Result<Option<Vec<u32>>> {
+    let is_other = |s: &usize| *s != i && b.sources[*s].table().is_some_and(|o| Arc::ptr_eq(o, t));
+    let Some(other) = x.set.iter().map(|s| s.0).find(is_other) else {
+        return Ok(None);
+    };
+    let own = |n: usize| x.set.iter().filter(move |s| s.0 == n).map(|s| s.1);
+    let in_key = |c: usize| t.def.primary_key.contains(&c);
+    if own(i).chain(own(other)).any(in_key) {
+        let (first, second) = (i.min(other), i.max(other));
+        let text = format!(
+            "Primary key/partition key update is not allowed since the table is updated both as \
+             '{}' and '{}'.",
+            b.sources[first].alias, b.sources[second].alias
+        );
+        return Err(error(1706, text));
+    }
+    if t.def.columns.iter().any(|c| !c.generated.is_empty()) || !t.def.checks.is_empty() {
+        return Err(unsupported(
+            "an UPDATE of a table under two names, with generated columns or CHECK constraints",
+        ));
+    }
+    Ok(Some(own(i).map(|c| c as u32).collect()))
+}
+
 /// MySQL does not let a statement read a table in a subquery that it changes.
 fn check_reads(b: &Block, source: usize, t: &Table, what: &str) -> Result<()> {
     match reader(b, t) {
@@ -980,8 +1005,9 @@ impl Planner<'_> {
                 old: first_register(&stage.layout, i as u32, table)?,
                 new: 0,
                 stamps: vec![],
-                repeats,
+                repeats: repeats || from.len() > 1,
                 leave_out: None,
+                sets: None,
             });
         }
         let below = stage.finish().node;
@@ -1041,6 +1067,7 @@ impl Planner<'_> {
                 leave_out: x
                     .ignore
                     .then(|| (self.all_columns(table), left_out as steps::Warn)),
+                sets: twice(b, x, i, table)?,
             });
         }
         let below = stage.finish().node;
