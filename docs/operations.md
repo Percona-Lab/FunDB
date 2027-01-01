@@ -1956,11 +1956,12 @@ What to know:
 commit messages first: as long as FunDB is experimental, a new version may need data to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.
 
-Versions from 12/31/2026 on store [large values](#large-values) in another way. They read rows of older versions, but **older versions cannot read theirs** and report a corrupt row. So let old and new servers run together only for as long as
+Versions from commit `e0ac208` (1/1/2027) on store [large values](#large-values) in another way. They read rows of older versions, but **older versions cannot read theirs** and report a corrupt row. So let old and new servers run together only for as long as
 the restarts take, better without writing rows over 8 kB, and do not go back to an older version without a backup from before. Existing rows change when they are written the next time; `ALTER TABLE ... FORCE` writes all of them.
 
-Versions from 1/1/2027 on store texts and [included columns](#covering-indexes) in new indexes. An older server cannot maintain such an index: what it writes leads to an error when the index is read, until `ALTER TABLE ... FORCE` builds it again.
-So create tables and indexes only when all servers have the new version.
+Versions from commit `4ba6088` (1/1/2027) on store texts and [included columns](#covering-indexes) in new indexes. An older server does not maintain these copies. After it has changed a row,
+**queries that read only the index can return the old value of an included column, without an error**; in other cases they fail with an error. `ALTER TABLE ... FORCE` builds the indexes again and repairs both.
+So create tables and indexes only when all servers have the new version, and run it for such tables if an older server has written to them.
 
 **FoundationDB.** All servers of a cluster change their version together, and clients have to fit:
 
