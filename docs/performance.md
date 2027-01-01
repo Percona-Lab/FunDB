@@ -33,10 +33,14 @@ First tell a bad plan from slow execution. They need different work, and the sum
 4. Measure FoundationDB alone with [`bench/foundationdb`](../bench/foundationdb/run.sh). It uses the C library without FunDB.
 
 **The workload behind most of these findings** is a real web application: 3,903 statements, 250 different forms with their frequencies, a
-database that fits in memory. Machine A is a virtual one with 4 shared-nothing cores and 8 GB where FunDB, FoundationDB (one storage and one
+database that fits in memory. Machine A is a virtual one with 4 dedicated cores and 8 GB where FunDB, FoundationDB (one storage and one
 log process) and MySQL run together, so there is no network; only one server works at a time. Of the time that this workload takes longer on
 FunDB than on MySQL, about 2% came from plans that were wrong. The rest is execution, in about equal parts queries with up to 20 rows, where waits
 count, and those with more, where the work per row counts.
+
+**Where it stands.** Weighted by how often its statements run, one day of this workload takes MySQL 312 s. FunDB took 815 s before the work that
+this page describes and takes 632 s after it, so about twice as long as MySQL instead of 2.6 times. Of 973 statements that were measured
+with both versions in turns, 74 became more than 20% faster and none clearly slower.
 
 ## Where a small statement's time goes
 
