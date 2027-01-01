@@ -78,6 +78,16 @@ pub struct Source {
     pub with: Option<Shared>,
     /// The view whose query it is.
     pub view: Option<Arc<Table>>,
+    pub hinted: Hinted,
+}
+
+/// What hints say about the indexes of a table.
+#[derive(Clone, Default)]
+pub struct Hinted {
+    /// These are not to be used.
+    pub without: Vec<usize>,
+    /// All rows are only to be read if no index leads to fewer.
+    pub forced: bool,
 }
 
 /// A query of WITH that several sources can read.
@@ -363,6 +373,7 @@ impl Source {
             stands: None,
             with: None,
             view: None,
+            hinted: Hinted::default(),
         }
     }
 
@@ -503,6 +514,12 @@ impl Block {
         }
     }
 
+    /// Finds out again what its expressions need, after something about its subqueries changed.
+    pub fn renew(&mut self) {
+        let deps: Vec<Deps> = self.subqueries.iter().map(|q| q.deps).collect();
+        self.each_own(&mut |e| e.renew(&deps));
+    }
+
     /// Changes leaves in all its expressions.
     pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for q in &mut self.subqueries {
@@ -529,14 +546,18 @@ impl Subquery {
         }
     }
 
-    /// Finds out again which sources it reads.
-    fn renew(&mut self) {
+    /// What it reads of the block that it is in.
+    pub fn inputs(&self) -> impl Iterator<Item = &Expr> {
         let of: &[Expr] = match &self.kind {
             SubqueryKind::Member { of, .. } => of,
             _ => &[],
         };
-        let outer = self.block.outer.iter().map(|o| &o.e);
-        let sources = outer.chain(of).fold(0, |d, e| d | e.deps & SOURCES);
+        self.block.outer.iter().map(|o| &o.e).chain(of)
+    }
+
+    /// Finds out again which sources it reads.
+    fn renew(&mut self) {
+        let sources = self.inputs().fold(0, |d, e| d | e.deps & SOURCES);
         self.deps = self.deps & !SOURCES | sources;
     }
 }

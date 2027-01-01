@@ -767,7 +767,17 @@ impl Binder<'_> {
         self.add_subquery(s, kind?)
     }
 
-    fn add_subquery(&mut self, s: Scope, kind: SubqueryKind) -> Result<Expr> {
+    fn add_subquery(&mut self, mut s: Scope, kind: SubqueryKind) -> Result<Expr> {
+        // That EXISTS wants at least one row says nothing, if the plan knows that it says so.
+        if matches!(kind, SubqueryKind::Exists)
+            && let Some(l) = &mut s.block.limit
+            && let Node::Param(n) = l.node
+            && let Some(p) = self.params.get_mut(n as usize)
+            && let Some(v) = &p.literal
+        {
+            p.fixed = true;
+            *l = Expr::literal(&v.get());
+        }
         let mut t = match &kind {
             SubqueryKind::Value => s.block.out[0].e.t,
             SubqueryKind::Exists => Type::TRUTH,

@@ -616,8 +616,10 @@ impl Build {
             collation: c,
             ..e.t
         };
-        if e.t.kind != Kind::String {
-            return Expr { t, ..e }; // lists compare by the collation of the other side
+        // Lists compare by the collation of the other side, and values have none themselves.
+        let is_value = matches!(e.node, Node::Const(_) | Node::Param(_));
+        if e.t.kind != Kind::String || is_value {
+            return Expr { t, ..e };
         }
         let origin = e.origin;
         let e = self.call(t, same, vec![e]);

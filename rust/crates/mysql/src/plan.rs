@@ -15,7 +15,7 @@ use crate::query::{
 use crate::rewrite::mentions;
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
-use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
+use fundb_engine::{Context, Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
 use fundb_parser::deep;
 use fundb_store::table::Table;
 use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
@@ -31,6 +31,12 @@ pub struct Before {
     pub value: Operand,
     pub param: u32,
     pub width: usize,
+}
+
+impl Before {
+    pub fn compute(&self, cx: &mut Context<'_>) -> Result<OwnedValue> {
+        self.program.once(cx, &self.value, self.width)
+    }
 }
 
 pub struct Planner<'a> {
@@ -106,6 +112,7 @@ impl<'e> Needs<'e> {
 
     /// Adds what an expression reads. `have` has the subqueries that were computed.
     pub fn add(&mut self, e: &Expr, have: Option<&Layout>) {
+        let has = |l: Leaf| have.is_some_and(|h| h.at.contains_key(&l));
         e.walk(&mut |x| match &x.node {
             Node::Column(c) if c.source != crate::query::RESULT => {
                 self.leaves.insert(Leaf::Column(c.source, c.column));
@@ -113,8 +120,12 @@ impl<'e> Needs<'e> {
             Node::Aggregate(n) => {
                 self.leaves.insert(Leaf::Aggregate(*n));
             }
-            Node::Windowed(n) if have.is_some_and(|l| l.at.contains_key(&Leaf::Windowed(*n))) => {
+            Node::Windowed(n) if has(Leaf::Windowed(*n)) => {
                 self.leaves.insert(Leaf::Windowed(*n));
+            }
+            // One that a source stands for.
+            Node::Subquery(n) if x.deps & SUBQUERY == 0 && has(Leaf::Subquery(*n)) => {
+                self.leaves.insert(Leaf::Subquery(*n));
             }
             _ => {}
         });
@@ -133,12 +144,7 @@ impl<'e> Needs<'e> {
 
 /// What a subquery needs of the block that it is in.
 fn inputs(b: &Block, n: u32) -> impl Iterator<Item = &Expr> {
-    let q = &b.subqueries[n as usize];
-    let of = match &q.kind {
-        SubqueryKind::Member { of, .. } => &of[..],
-        _ => &[],
-    };
-    q.block.outer.iter().map(|o| &o.e).chain(of)
+    b.subqueries[n as usize].inputs()
 }
 
 /// What has to be copied so that other rows have these leaves from register `base` on, and the
@@ -380,12 +386,16 @@ impl Planner<'_> {
         };
         let param = self.next_param;
         self.next_param += 1;
-        self.before.push(Before {
+        let before = Before {
             program,
             value,
             param,
             width: layout.width(),
-        });
+        };
+        if e.deps == 0 {
+            self.known.compute_param(&before);
+        }
+        self.before.push(before);
         e.node = Node::Param(param);
         e.deps = 0;
     }
@@ -578,7 +588,7 @@ impl Planner<'_> {
             reverse: c.reverse,
             limit: 0,
             partial: early,
-            once: !locking && self.depth == 0 && !matches!(c.how, How::Lookup),
+            once: !locking,
         }
     }
 
@@ -1052,7 +1062,7 @@ impl Planner<'_> {
         let (left, right) = (stage.finish(), right.finish());
         let leaves = reads.iter().map(|c| Leaf::Column(n as u32, *c)).collect();
         let (mut take, mut layout) = moved(&right.layout, &leaves, left.width)?;
-        if kind == JoinKind::Left {
+        if matches!(kind, JoinKind::Left | JoinKind::First) {
             // What is the same in all rows of the right side is missing with them.
             for (l, o) in &right.layout.at {
                 if leaves.contains(l) && !matches!(o, Operand::Reg(_)) {
@@ -1449,6 +1459,7 @@ fn kind_of(s: &Source) -> JoinKind {
     match s.stands.as_ref().map(|s| &s.role) {
         Some(Role::Exists) => JoinKind::Semi,
         Some(Role::Missing) => JoinKind::Anti,
+        Some(Role::Value(..)) => JoinKind::First,
         _ if s.left => JoinKind::Left,
         _ => JoinKind::Inner,
     }

@@ -14,6 +14,7 @@ use crate::expr::{AGGREGATE, Build, Deps, Expr, Node, PER_ROW, SOURCES, SUBQUERY
 use crate::path::{Equal, Path, key_columns, paths};
 use crate::query::{Block, Role, Size, Stands, SubqueryKind, What};
 use fundb_engine::Cmp;
+use fundb_store::speed::{self, Speed};
 use fundb_store::table::Table;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -29,6 +30,8 @@ pub struct Costs {
     pub range: f64,
     /// One more read of a row by its key.
     pub point: f64,
+    /// A row to which an index leads.
+    pub fetch: f64,
     /// A row that a range read returns, and each byte of it.
     pub row: f64,
     pub byte: f64,
@@ -41,19 +44,35 @@ pub struct Costs {
     pub sort: f64,
 }
 
-impl Default for Costs {
-    fn default() -> Costs {
+impl Costs {
+    /// What they are on an installation with this speed.
+    pub fn of(s: Speed) -> Costs {
         Costs {
+            trip: s.trip,
+            range: s.range,
+            point: s.point,
+            fetch: s.fetch,
+            row: speed::ROW * s.scan,
+            byte: speed::BYTE * s.scan,
+            build: 0.5 * s.compute,
+            probe: 0.4 * s.compute,
+            check: 0.2 * s.compute,
+            sort: s.compute,
+        }
+    }
+}
+
+impl Default for Costs {
+    /// For as long as nothing was measured.
+    fn default() -> Costs {
+        Costs::of(Speed {
             trip: 300.0,
             range: 18.0,
             point: 11.0,
-            row: 0.3,
-            byte: 0.005,
-            build: 0.5,
-            probe: 0.4,
-            check: 0.2,
-            sort: 1.0,
-        }
+            fetch: 22.0,
+            scan: 1.0,
+            compute: 1.0,
+        })
     }
 }
 
@@ -229,7 +248,7 @@ impl<'e> Optimizer<'e> {
             return None;
         }
         let conditions = self.about_conditions(0);
-        let all = paths(0, t, &conditions, 0);
+        let all = paths(0, t, &conditions, 0, &self.block.sources[0].hinted);
         let one = all.iter().filter(|p| p.unique && !has_list(p));
         let mut p = match one.max_by_key(|p| p.point) {
             Some(p) => p.clone(),
@@ -345,10 +364,15 @@ impl<'e> Optimizer<'e> {
         conditions: &[(usize, &'e Expr)],
     ) -> Vec<(Path<'e>, f64)> {
         let with_cost = |p: Path<'e>, f: &Facts| {
-            let cost = self.read(n, f, &p, self.found(n, f, &p));
+            let mut cost = self.read(n, f, &p, self.found(n, f, &p));
+            if p.index.is_some() && !p.is_narrow() {
+                // The order of the rows is what people expect, unless another is really faster.
+                cost += (self.costs.trip + cost) / 20.0;
+            }
             (p, cost)
         };
-        let all = paths(n as u32, t, conditions, 0).into_iter();
+        let hinted = &self.block.sources[n].hinted;
+        let all = paths(n as u32, t, conditions, 0, hinted).into_iter();
         let mut all: Vec<_> = all.map(|p| with_cost(p, f)).collect();
         if all.len() == 1 {
             return all;
@@ -362,7 +386,7 @@ impl<'e> Optimizer<'e> {
                     _ => vec![(0, e)],
                 };
                 let f = self.known.facts(n as u32, t, &of);
-                let all = paths(n as u32, t, &of, 0).into_iter();
+                let all = paths(n as u32, t, &of, 0, hinted).into_iter();
                 let narrow = all.filter(Path::is_narrow).map(|p| with_cost(p, &f));
                 narrow.min_by(|a, b| a.1.total_cmp(&b.1))
             });
@@ -448,7 +472,7 @@ impl<'e> Optimizer<'e> {
                 let row = if covers {
                     0.0
                 } else {
-                    c.point + row_bytes * c.byte
+                    c.fetch + row_bytes * c.byte
                 };
                 c.row + entry * c.byte + row
             }
@@ -514,7 +538,7 @@ impl<'e> Optimizer<'e> {
         }
         let mut lookups = vec![];
         if let What::Table(t) = &self.block.sources[n].what {
-            for p in paths(n as u32, t, &here, with) {
+            for p in paths(n as u32, t, &here, with, &self.block.sources[n].hinted) {
                 if p.deps & SOURCES != 0 {
                     let found = self.found(n, &a.facts, &p);
                     let cost = self.read(n, &a.facts, &p, found);
