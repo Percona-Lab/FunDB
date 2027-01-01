@@ -1070,7 +1070,8 @@ async fn changes_through_views() {
         &["Warning|1369|CHECK OPTION failed 's.small'"],
     )
     .await;
-    c.fails("INSERT INTO above (x, n) VALUES (6, 1)", 1471).await;
+    c.fails("INSERT INTO above (x, n) VALUES (6, 1)", 1471)
+        .await;
     c.fails("UPDATE above SET m = 1", 1348).await;
     c.run(
         "UPDATE two SET n = 7 WHERE c = 20; UPDATE two SET c = 21 WHERE a = 2; \

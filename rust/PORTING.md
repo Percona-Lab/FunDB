@@ -89,13 +89,12 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * `SHOW CREATE TABLE` names `FoundationDB` as the engine.
 * `CREATE TABLE ... SELECT` makes an `INT` column of `(SELECT MAX(a) FROM t)` and of `SELECT 1 UNION ALL SELECT 2`, where MySQL makes `BIGINT`.
 
-* **Texts of views** are MySQL's for about 230 of 240 queries that were compared. Others mean the same: `count(1)` is shown as `count(0)`,
-  `a NOT IN (SELECT ...)` not as `a in (...) is false`, `TIME'10:00'` as it was written, `N'x'` as `_utf8mb3'x'`, and EXCEPT and
-  INTERSECT without the conditions that MySQL adds.
+* **Texts of views** are MySQL's for nearly all queries that were compared. Others mean the same: `count(1)` is shown as `count(0)`, `N'x'` as
+  `_utf8mb3'x'`, and EXCEPT and INTERSECT without the conditions that MySQL adds.
 * **Views whose tables have changed** do not say so in `TABLES.TABLE_COMMENT` and are not `IS_UPDATABLE`. Queries and `DESC` fail as in
   MySQL (1356).
 * **INSERT through a view** that names a column twice is an error (1110). MySQL takes it. Without strict mode, a column without a default
-  gives warning 1364 instead of 1423.
+  gives warning 1364 instead of 1423. Warnings of `INSERT IGNORE` count the rows before them that the view has left out.
 
 ## Transactions in `store`
 
