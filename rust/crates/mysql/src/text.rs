@@ -57,8 +57,10 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
         return false;
     }
     let mut on = false;
-    // `on` of what is around the present parentheses.
-    let mut around: Vec<bool> = vec![];
+    // `on` and `query` of what is around the present parentheses.
+    let mut around: Vec<(bool, bool)> = vec![];
+    // Whether FROM is that of a statement or subquery, and not the one in TRIM(.. FROM ..).
+    let mut query = true;
     let (mut i, mut copied) = (start, 0);
     while i < sql.len() {
         let c = sql[i];
@@ -69,8 +71,10 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
                 while i < sql.len() && (is_word(sql[i]) || sql[i] == b'.' || sql[i] == b'@') {
                     i += 1;
                 }
-                if let Some(to) = effect(&sql[from..i]) {
-                    on = to;
+                let word = &sql[from..i];
+                query |= word.eq_ignore_ascii_case(b"SELECT");
+                if let Some(to) = effect(word) {
+                    on = if query { to } else { on };
                 } else if i < sql.len() && sql[i] == b'\'' {
                     return false; // _utf8mb4'...', N'...', x'...'
                 }
@@ -123,11 +127,12 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
                 i += n + 2;
             }
             b'(' => {
-                around.push(on);
+                around.push((on, query));
+                query = false;
                 i += 1;
             }
             b')' => {
-                on = around.pop().unwrap_or(false);
+                (on, query) = around.pop().unwrap_or_default();
                 i += 1;
             }
             // Comments, double quotes, parameters, several statements.
@@ -179,6 +184,11 @@ mod tests {
                 "SELECT (SELECT a FROM t WHERE b = 1), 5 FROM t WHERE c = 2",
                 "SELECT (SELECT a FROM t WHERE b = ?), 5 FROM t WHERE c = ?",
                 "1 2",
+            ),
+            (
+                "SELECT EXTRACT(DAY FROM '2026-01-02') FROM t WHERE TRIM('x' FROM a) = 2",
+                "SELECT EXTRACT(DAY FROM '2026-01-02') FROM t WHERE TRIM(?  FROM a) = ?",
+                "x 2",
             ),
             (
                 "UPDATE `t5` SET a = a + 1 WHERE d.5x = 1e-3 AND t2.a5 = 7",

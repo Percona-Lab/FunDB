@@ -193,7 +193,7 @@ fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
         return Err(unsupported("expressions as DEFAULT"));
     }
     if c.default_now {
-        return Ok(Some(crate::functions::now(b, c.scale)));
+        return Ok(Some(crate::functions::at_start(b, c.scale)));
     }
     Ok(match &c.default {
         Some(v) => Some(Expr::constant(&v.get())),
@@ -847,7 +847,7 @@ fn changed(
     let mut stamps = vec![];
     for (c, column) in columns.iter().enumerate() {
         if column.update_now && !given(c) {
-            let now = crate::functions::now(b, column.scale);
+            let now = crate::functions::at_start(b, column.scale);
             let from = layout.emit(&now, &mut ops)?;
             let r = layout.register();
             ops.push(Op::Move { from, to: r });

@@ -2,7 +2,7 @@
 
 use super::{Entry, Returns, entry, special};
 use crate::expr::{Build, Expr};
-use crate::front::Cx;
+use crate::front::{Cx, truncated};
 use crate::types::Type;
 use crate::value::{bits, trim, whole};
 use fundb_engine::Result;
@@ -29,9 +29,9 @@ pub const TABLE: &[Entry] = &[
             _ => Ok(Value::NULL),
         }
     }),
-    special("crc32", 1, 1, |b, args| {
+    special("crc32", 1, 2, |b, args| {
         let t = Type {
-            not_null: args[0].t.not_null,
+            not_null: args.iter().all(|a| a.t.not_null),
             length: 10,
             ..Type::of(Kind::Uint)
         };
@@ -39,9 +39,17 @@ pub const TABLE: &[Entry] = &[
     }),
     special("bin", 1, 1, |b, args| Ok(in_base(b, args, 2))),
     special("oct", 1, 1, |b, args| Ok(in_base(b, args, 8))),
-    entry("conv", 3, 3, Returns::Ascii(64), |_, arena, a| {
+    entry("conv", 3, 3, Returns::Ascii(64), |cx, arena, a| {
         let (from, to) = (whole(&a[1], arena), whole(&a[2], arena));
-        convert(&a[0], from, to, arena)
+        if a[0].kind == Kind::Bytes && a[0].scale == 1 {
+            return convert(&Value::uint(bits(&a[0], arena)), 10, to, arena);
+        }
+        let v = convert(&a[0], from, to, arena)?;
+        // 2^64 - 1 is also what larger numbers become.
+        if !v.is_null() && is_too_large(a[0].text(arena), from) {
+            truncated(cx, "DECIMAL", &Value::string(a[0].text(arena)))?;
+        }
+        Ok(v)
     }),
     entry("bit_count", 1, 1, INT, |_, arena, a| {
         let n = match a[0].kind {
@@ -52,8 +60,11 @@ pub const TABLE: &[Entry] = &[
     }),
 ];
 
-fn checksum<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    Ok(Value::uint(crc32fast::hash(a[0].text(arena)) as u64))
+fn checksum<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let (from, text) = super::maria::from_and_text(cx, arena, a)?;
+    let mut sum = crc32fast::Hasher::new_with_initial(from);
+    sum.update(text);
+    Ok(Value::uint(sum.finalize() as u64))
 }
 
 fn hexadecimal<'a>(bytes: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
@@ -76,6 +87,19 @@ fn in_base(b: &mut Build, args: Vec<Expr>, base: i64) -> Expr {
         |_, arena, a| convert(&a[0], 10, a[1].as_int(), arena),
         args,
     )
+}
+
+fn is_too_large(text: &[u8], base: i64) -> bool {
+    let digit = |&b: &u8| (b as char).to_digit(base.unsigned_abs() as u32);
+    let text = trim(text);
+    let text = text.strip_prefix(b"-").unwrap_or(text);
+    let mut digits = text.iter().map_while(digit);
+    text.len() > 12
+        && digits
+            .try_fold(0u64, |n, d| {
+                n.checked_mul(base.unsigned_abs())?.checked_add(d as u64)
+            })
+            .is_none()
 }
 
 /// The digits of a number in another base. A negative base means numbers with a sign.

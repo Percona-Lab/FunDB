@@ -39,6 +39,14 @@ pub const TABLE: &[Entry] = &[
         Returns::Session(NAME.always()),
         current_user,
     ),
+    entry(
+        "current_role",
+        0,
+        0,
+        Returns::Session(NAME),
+        // Accounts have no roles that are not active.
+        |_, _, _| Ok(Value::string(b"NONE")),
+    ),
     entry("connection_id", 0, 0, Returns::Session(ID), |cx, _, _| {
         Ok(Value::uint(cx.front::<Front>()?.shared().id))
     }),
@@ -86,7 +94,12 @@ fn coalesce(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
         then: None,
     });
     let arms = arms.collect();
-    Ok(b.case(arms, last, t))
+    let e = b.case(arms, last, t);
+    if t.kind != Kind::Decimal {
+        return Ok(e);
+    }
+    let scale = Expr::info(t.scale as i64);
+    Ok(b.strict(t, super::number::all_digits, vec![e, scale]))
 }
 
 fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
