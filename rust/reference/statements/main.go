@@ -70,7 +70,7 @@ func main() {
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
-		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))})) {
+		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))})) {
 			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
 				q = strings.ReplaceAll(q, "statements", *database)
 			}
@@ -112,6 +112,7 @@ func main() {
 				"u": "SELECT * FROM u1 ORDER BY id",
 				"d": "SELECT * FROM d1 ORDER BY id",
 				"j": "SELECT 1 AS t, id, b FROM j1 UNION ALL SELECT 2, id, b FROM j2 UNION ALL SELECT 3, id, b FROM j3 ORDER BY t, id",
+				"z": "SELECT id, ts + 0, t3 + 0, dt, d + 0, k FROM z1 UNION ALL SELECT -1, ts + 0, 0, 0, g, n FROM z2",
 			}[k.name[:1]])
 			s.run("ROLLBACK")
 			if strings.Contains(q, "(SELECT") {
@@ -283,7 +284,9 @@ func (s server) run(q string) (a answer) {
 	for r.Next() {
 		var level, code, text string
 		check(r.Scan(&level, &code, &text))
-		if !slices.Contains(advice, code) {
+		// MySQL's optimizer warns about limits that a TIMESTAMP column cannot have.
+		limit := strings.Contains(q, "time_zone=") && (q[:3] == "SEL" || q[:3] == "DEL") && strings.Contains(text, "for column")
+		if !slices.Contains(advice, code) && !limit {
 			a.warnings = append(a.warnings, level+" "+code+" "+expression(text))
 		}
 	}

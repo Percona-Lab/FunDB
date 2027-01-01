@@ -358,12 +358,16 @@ impl Build {
             (derived(block), value)
         } else {
             let s = whole_table(b)?;
-            let c = value.column()?.column;
+            let c = value.column()?.clone();
             conditions.of_table(b)?;
             if !s.determines(&self.fixed_columns(&conditions.on), &mut |_| true) {
                 return None; // there can be several rows
             }
-            (s, column(to, c, t))
+            let mut at = column(to, c.column, t);
+            if let Node::Column(at) = &mut at.node {
+                at.local = c.local;
+            }
+            (s, at)
         };
         source.left = true;
         source.on = conditions.finish(&outer);
@@ -552,6 +556,7 @@ fn column(source: u32, column: u32, t: Type) -> Expr {
             source,
             column,
             name: "".into(),
+            local: false,
         }),
         deps: 1 << source,
         origin: Origin::Computed,

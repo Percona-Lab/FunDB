@@ -4,6 +4,7 @@ use crate::error::{error, unsupported};
 use fundb_engine::Result;
 use fundb_parser::SqlMode;
 use fundb_store::catalog::Compat;
+use fundb_store::{Value, datetime};
 
 pub const DEFAULT: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
 
@@ -109,6 +110,15 @@ pub struct Modes {
 }
 
 impl Modes {
+    /// Whether a date made by DATE() or CAST() is NULL instead, for it has zeros that the modes do
+    /// not allow.
+    pub fn refuse(&self, d: &Value) -> bool {
+        if datetime::is_zero_date(d) {
+            return self.no_zero_date;
+        }
+        self.no_zero_in_date && !self.invalid_dates && !datetime::is_real_date(d)
+    }
+
     /// How they change the way the digest of a statement is made.
     pub fn reading(&self) -> crate::stats::Reading {
         crate::stats::Reading {

@@ -12,6 +12,9 @@ pub static ALL_BYTES: AtomicU64 = AtomicU64::new(0);
 /// The bytes that are in use, by all threads.
 pub static LIVE: AtomicI64 = AtomicI64::new(0);
 
+/// How many allocations there were of each size, in steps of 16 bytes.
+pub static SIZES: [AtomicU64; 8192] = [const { AtomicU64::new(0) }; 8192];
+
 thread_local! {
     pub static SKIP: Cell<bool> = const { Cell::new(false) };
 }
@@ -37,6 +40,7 @@ fn note(size: usize) {
         }
         ALL.fetch_add(1, Relaxed);
         ALL_BYTES.fetch_add(size as u64, Relaxed);
+        SIZES[(size / 16).min(SIZES.len() - 1)].fetch_add(1, Relaxed);
     }
 }
 

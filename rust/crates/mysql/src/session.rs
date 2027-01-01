@@ -430,7 +430,8 @@ fn needs_rows(s: &Stmt) -> bool {
     matches!(s, Stmt::Select(_) | Stmt::SetOpr(_))
 }
 
-/// Runs something and returns nothing if it panics. It adds up what it waits for.
+/// Runs something and returns nothing if it panics. It adds up what it waits for. The
+/// caller pins it, as a future that is given away takes its place twice.
 async fn caught<T>(waited: &Waited, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
     let mut waits = None;
     poll_fn(|cx| {
@@ -505,7 +506,7 @@ impl Session {
     /// Starts anew, as COM_RESET_CONNECTION wants it.
     pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
-        self.server.refresh().await?;
+        Box::pin(self.server.refresh()).await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
             (s.user.clone(), s.host.clone())
@@ -1077,7 +1078,7 @@ impl Session {
             }
         }
         match global {
-            true => self.server.refresh().await,
+            true => Box::pin(self.server.refresh()).await,
             false => Ok(()),
         }
     }
@@ -1102,7 +1103,8 @@ impl Session {
         Ok(kept.rows.pop().unwrap_or_default())
     }
 
-    /// Plans and runs something, and answers.
+    /// Plans and runs something, and answers. What is rarely awaited is in boxes, as the
+    /// future of each statement has the size of the largest thing that it awaits.
     #[expect(clippy::too_many_arguments)]
     pub(crate) async fn run(
         &mut self,
@@ -1119,9 +1121,9 @@ impl Session {
             self.may_write()?;
         }
         if !shape.system.is_empty() {
-            self.read_variables(shape).await?;
+            Box::pin(self.read_variables(shape)).await?;
         } else if matches!(task, Task::Show(x) if x.tp == ShowStmtType::Variables) {
-            self.server.refresh().await?;
+            Box::pin(self.server.refresh()).await?;
         }
         let writes = change || shape.locks || shape.shares;
         let tables = shape.tables || matches!(task, Task::Show(_));
@@ -1161,10 +1163,8 @@ impl Session {
                 let of = listing::auto_table(&catalog, schema, x);
                 let next = match of {
                     Some(of) => {
-                        server
-                            .db
-                            .next_number(t, of, fundb_store::Counter::Auto)
-                            .await
+                        let counter = fundb_store::Counter::Auto;
+                        Box::pin(server.db.next_number(t, of, counter)).await
                     }
                     None => Ok(0),
                 };
@@ -1202,7 +1202,7 @@ impl Session {
                 && !p.missing().is_empty()
             {
                 for t in p.missing() {
-                    server.db.statistics(t).await;
+                    Box::pin(server.db.statistics(t)).await;
                 }
                 plan_made = deep(&mut plan);
             }

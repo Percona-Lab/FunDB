@@ -287,6 +287,20 @@ async fn memory() {
     c.is("SELECT COUNT(*)>1000 FROM t", &["1"]).await;
 }
 
+/// A product of tables of which only the number of rows is needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn products_without_columns() {
+    let server = server("products").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE p (a INT); INSERT INTO p VALUES (1), (2), (3)")
+        .await;
+    c.is("SELECT COUNT(*) FROM p x, p y", &["9"]).await;
+    c.is("SELECT COUNT(*) FROM p x, (SELECT 1) y, p z", &["9"])
+        .await;
+    c.is("SELECT 1 FROM p x JOIN p y LIMIT 2", &["1", "1"])
+        .await;
+}
+
 /// The rows come in the order of an index if a condition uses it, as nothing else orders them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn indexes_of_new_tables() {

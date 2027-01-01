@@ -4,6 +4,7 @@ use fundb_mysql::answer::Answer;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{self, Server, Session};
 use fundb_mysql::stats::Counter;
+use fundb_mysql::variables::SECURE;
 use fundb_store::{OwnedValue, Value};
 use fundb_wire::protocol::{capability, typ};
 use fundb_wire::{
@@ -41,11 +42,14 @@ fn told(e: fundb_engine::Error) -> Error {
 /// Parameters as the session wants them.
 fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
     out.clear();
-    for (v, t) in params.values.iter().zip(params.types) {
-        let blob = matches!(
-            t.typ,
-            typ::TINY_BLOB | typ::MEDIUM_BLOB | typ::LONG_BLOB | typ::BLOB
-        );
+    for (i, v) in params.values.iter().enumerate() {
+        // A client whose values are all NULL may send no types.
+        let blob = params.types.get(i).is_some_and(|t| {
+            matches!(
+                t.typ,
+                typ::TINY_BLOB | typ::MEDIUM_BLOB | typ::LONG_BLOB | typ::BLOB
+            )
+        });
         out.push(match v.kind {
             fundb_store::Kind::String if blob => Value::bytes(v.s).to_owned(),
             _ => v.to_owned(),
@@ -83,8 +87,8 @@ impl Connection {
     }
 }
 
-/// Runs something for a client, and stops it if the client goes away.
-/// It is pinned by who calls, as the future of this would have room for it twice otherwise.
+/// Runs something for a client, and stops it if the client goes away. It is pinned by the caller,
+/// as a future that is given away takes its place twice.
 async fn while_there<T>(
     link: &Link,
     stop: &fundb_store::Stop,
@@ -139,6 +143,12 @@ impl Handler for Connection {
         let link = self.link.clone();
         let end = Arc::new(move || link.hang_up(None));
         self.server.refresh().await.map_err(told)?;
+        let open = login.tls.is_none() && self.link.from().is_some();
+        if open && self.server.globals.is_on(SECURE) {
+            let text = "Connections using insecure transport are prohibited while \
+                --require_secure_transport=ON.";
+            return Err(Error::sql(3159, text));
+        }
         let (host, mut address) = (self.host(), self.host());
         if let Some(a) = self.link.from() {
             address += &format!(":{}", a.port());
@@ -159,8 +169,14 @@ impl Handler for Connection {
         let link = self.link.clone();
         let session = self.session()?;
         let stop = session.stop.clone();
-        let work = pin!(session.query(query.text, several, Answer::Client(reply)));
-        while_there(&link, &stop, work).await.map_err(told)
+        let answer = Answer::Client(reply);
+        while_there(
+            &link,
+            &stop,
+            pin!(session.query(query.text, several, answer)),
+        )
+        .await
+        .map_err(told)
     }
 
     async fn prepare(&mut self, text: &[u8]) -> Result<Prepared<session::Prepared>, Error> {
@@ -187,10 +203,12 @@ impl Handler for Connection {
         let session = self.session()?;
         let stop = session.stop.clone();
         let answer = Answer::Client(reply);
-        let done = {
-            let work = pin!(session.execute(statement, &mut values, answer));
-            while_there(&link, &stop, work).await
-        };
+        let done = while_there(
+            &link,
+            &stop,
+            pin!(session.execute(statement, &mut values, answer)),
+        )
+        .await;
         values.clear();
         self.values = values;
         done.map_err(told)

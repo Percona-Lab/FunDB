@@ -200,8 +200,9 @@ fn now(b: &mut Build, args: Vec<Expr>, name: &str, how: i64) -> Result<Expr> {
 }
 
 /// The time at which the statement began.
-pub fn at_start(b: &Build, scale: u8) -> Expr {
-    let args = vec![Expr::info(scale as i64), Expr::info(DATE | LOCAL)];
+pub fn at_start(b: &Build, scale: u8, utc: bool) -> Expr {
+    let how = if utc { DATE } else { DATE | LOCAL };
+    let args = vec![Expr::info(scale as i64), Expr::info(how)];
     let t = Type::of(Kind::Datetime).scale(scale).always();
     b.session(t, moment, args, 0)
 }
@@ -266,9 +267,55 @@ pub fn global(zone: &TimeZone, us: i64) -> i64 {
             let change = Timestamp::from_second(at.div_euclid(SECOND) + 1)
                 .ok()
                 .and_then(|t| zone.preceding(t).next());
-            change.map_or(at, |t| t.timestamp().as_second() * SECOND)
+            let fraction = us.rem_euclid(SECOND);
+            change.map_or(at, |t| t.timestamp().as_second() * SECOND + fraction)
         }
     }
+}
+
+/// The last moment at which the clocks of a zone show a time, which only differs from `global` if
+/// they were set back.
+pub fn global_last(zone: &TimeZone, us: i64) -> i64 {
+    let first = global(zone, us);
+    let civil = Timestamp::from_microsecond(us).map(|t| Offset::UTC.to_datetime(t));
+    match civil.map(|c| zone.to_ambiguous_timestamp(c).offset()) {
+        Ok(AmbiguousOffset::Fold { after, .. }) => us - after.seconds() as i64 * SECOND,
+        _ => first,
+    }
+}
+
+fn moved<'a>(v: &Value<'a>, to: impl FnOnce(i64) -> i64) -> Value<'a> {
+    if !v.is_time() || datetime::is_zero_date(v) || !datetime::is_real_date(v) {
+        return *v;
+    }
+    datetime::from_micros(to(datetime::to_micros(v)), v.scale)
+}
+
+/// A value of a TIMESTAMP column, which is in UTC, as the session sees it.
+pub fn to_session<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(local_value(&cx.front::<Front>()?.zone, &a[0]))
+}
+
+pub fn local_value<'a>(zone: &TimeZone, v: &Value<'a>) -> Value<'a> {
+    moved(v, |us| local(zone, us))
+}
+
+/// The reverse, and whether the time zone has that time.
+pub fn to_utc<'a>(zone: &TimeZone, v: &Value<'a>) -> (Value<'a>, bool) {
+    let out = moved(v, |us| global(zone, us));
+    (out, moved(&out, |us| local(zone, us)).n == v.n)
+}
+
+/// A limit for a TIMESTAMP column in UTC. All rows that are within the limit in the session are
+/// within this one, which can have more where the clocks of the zone were set.
+pub fn limit_in_utc<'a>(zone: &TimeZone, v: &Value<'a>, upper: bool) -> Value<'a> {
+    moved(&Value { scale: 6, ..*v }, |us| match upper {
+        true => global_last(zone, us),
+        false => match global(zone, us) {
+            at if local(zone, at) != us => at - 1,
+            at => at,
+        },
+    })
 }
 
 /// The zone with a name of the database of zones, or with an offset like +02:00.
@@ -403,6 +450,12 @@ struct Stamp(u8);
 
 impl Ready for Stamp {
     fn call<'a>(&self, cx: &mut Cx<'_>, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+        if a.len() == 1 && a[0].is_time() && !datetime::is_real_date(&a[0]) {
+            return Ok(match cx.front::<Front>()?.modes.refuse(&a[0]) {
+                true => Value::NULL,
+                false => Value::number_of(Kind::Datetime, self.0, a[0].n),
+            });
+        }
         let Some(v) = real_time(cx, &a[0], Called::Datetime)? else {
             return Ok(Value::NULL);
         };
