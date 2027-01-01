@@ -19,7 +19,7 @@ func fastLoads(t *testing.T, c *sql.DB) string {
 
 func intact(t *testing.T, table string) {
 	t.Helper()
-	if _, bad, err := db.CheckTable(strings.ReplaceAll(t.Name(), "/", "_"), table); err != nil || len(bad) > 0 {
+	if _, bad, err := checkTable(db, strings.ReplaceAll(t.Name(), "/", "_"), table); err != nil || len(bad) > 0 {
 		t.Errorf("%s: %v %v", table, err, bad[:min(len(bad), 5)])
 	}
 }

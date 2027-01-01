@@ -80,6 +80,7 @@ func (c *cluster) upToDateSays(t *testing.T) {
 }
 
 func TestReplicationMetrics(t *testing.T) {
+	inside(t)
 	from, to := newCluster(t, 1), newCluster(t, 2)
 	a, b := from.conns[0], to.conns[0]
 	watch, source := to.observer(t), from.observer(t)

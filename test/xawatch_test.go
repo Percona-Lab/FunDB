@@ -19,6 +19,7 @@ type execer interface {
 // TestXAWatched looks at prepared transactions in the ways that there are, and checks who may
 // do so, and how many there can be.
 func TestXAWatched(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
 	a := c.conns[0]

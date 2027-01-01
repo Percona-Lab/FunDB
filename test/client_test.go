@@ -16,6 +16,7 @@ import (
 
 // TestClient checks the package that talks to FoundationDB.
 func TestClient(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	d, err := fdb.OpenDatabase(os.Getenv("FDB_CLUSTER_FILE"))
 	if err != nil {

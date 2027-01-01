@@ -286,6 +286,7 @@ func TestExplainWrites(t *testing.T) {
 }
 
 func TestExplainMariaDB(t *testing.T) {
+	inside(t)
 	if fsql.ParallelCost == 0 {
 		t.Skip("all plans have parallel workers")
 	}

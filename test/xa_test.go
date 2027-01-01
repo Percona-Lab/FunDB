@@ -315,6 +315,9 @@ func prepare(t *testing.T, c *sql.DB, xid string, queries ...string) {
 // nothingLeft fails if there is anything of a prepared transaction in the database.
 func nothingLeft(t *testing.T, d *store.DB) {
 	t.Helper()
+	if d == nil {
+		return
+	}
 	if n, err := d.PreparedKeys(); err != nil || n > 0 {
 		t.Errorf("%d keys of prepared transactions are left: %v", n, err)
 	}

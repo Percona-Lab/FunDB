@@ -445,6 +445,7 @@ func TestExportSecrets(t *testing.T) {
 }
 
 func TestExportTenants(t *testing.T) {
+	inside(t)
 	ops, _, _ := operators(t)
 	port := freePort(t)
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT exporter ADMIN 'ann' IDENTIFIED BY 'one' PORT %d", port))

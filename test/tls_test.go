@@ -21,6 +21,7 @@ import (
 // TestTLS uses an encrypted connection for commands of many sizes and for
 // several users.
 func TestTLS(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, "CREATE USER tls1 IDENTIFIED BY 'a', tls2 IDENTIFIED BY 'b'")

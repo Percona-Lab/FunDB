@@ -48,6 +48,7 @@ func call(t *testing.T, s *mcp.ClientSession, tool string, in map[string]any) (s
 
 // TestAgents works with FunDB in the way of AI agents.
 func TestAgents(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	statistics(t, c)

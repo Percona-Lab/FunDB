@@ -162,7 +162,7 @@ func (c *cluster) checkCopy(t *testing.T, source, fun *sql.DB, schema string) {
 	t.Helper()
 	sameTables(t, fun, source, schema)
 	for _, n := range rows(t, fun, "SELECT table_name FROM information_schema.tables WHERE table_schema=? AND table_type='BASE TABLE'", schema) {
-		if _, bad, err := c.db.CheckTable(schema, n); err != nil || len(bad) > 0 {
+		if _, bad, err := checkTable(c.db, schema, n); err != nil || len(bad) > 0 {
 			t.Errorf("%s: %v %.300v", n, err, bad)
 		}
 	}

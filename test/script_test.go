@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -26,38 +27,53 @@ var record = flag.Bool("record", false, "rewrite the expected results of TestScr
 var relist = flag.Bool("known", false, "rewrite the lists of the statements that TestScripts lets differ")
 
 // inMode returns a server for an instance in a compatibility mode.
-var inMode = func() func(t *testing.T, mode store.Compat) (string, *store.DB) {
+var inMode, leaveModes = func() (func(t *testing.T, mode store.Compat) (string, *store.DB), func()) {
 	addrs, dbs := map[store.Compat]string{}, map[store.Compat]*store.DB{}
+	var stops []func()
 	return func(t *testing.T, mode store.Compat) (string, *store.DB) {
-		if mode == store.MySQL97 {
-			return addr, db
+			if mode == store.MySQL97 {
+				return addr, db
+			}
+			if external != "" {
+				if addrs[mode] == "" {
+					a, stop, err := launch(fmt.Sprintf("mode-%d", time.Now().UnixNano()), "secret", "-compatibility", mode.String())
+					if err != nil {
+						t.Fatal(err)
+					}
+					addrs[mode], stops = a, append(stops, stop)
+				}
+				return addrs[mode], nil
+			}
+			if dbs[mode] == nil {
+				x, err := db.CreateTenant(store.Tenant{Name: mode.String()}, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := db.Tenant(x)
+				if err := d.SetCompat(mode); err != nil {
+					t.Fatal(err)
+				}
+				const plugin = "caching_sha2_password"
+				if _, err = server.Prepare(d, "root", "secret", plugin, false); err != nil {
+					t.Fatal(err)
+				}
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, err := server.New(d, "", nil) // new accounts get the mode's plugin
+				if err != nil {
+					t.Fatal(err)
+				}
+				go s.Serve(l)
+				addrs[mode], dbs[mode] = l.Addr().String(), d
+			}
+			return addrs[mode], dbs[mode]
+		}, func() {
+			for _, stop := range stops {
+				stop()
+			}
 		}
-		if dbs[mode] == nil {
-			x, err := db.CreateTenant(store.Tenant{Name: mode.String()}, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := db.Tenant(x)
-			if err := d.SetCompat(mode); err != nil {
-				t.Fatal(err)
-			}
-			const plugin = "caching_sha2_password"
-			if _, err = server.Prepare(d, "root", "secret", plugin, false); err != nil {
-				t.Fatal(err)
-			}
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			s, err := server.New(d, "", nil) // new accounts get the mode's plugin
-			if err != nil {
-				t.Fatal(err)
-			}
-			go s.Serve(l)
-			addrs[mode], dbs[mode] = l.Addr().String(), d
-		}
-		return addrs[mode], dbs[mode]
-	}
 }()
 
 // TestScripts runs the statements of testdata/*.sql, one per line, in one

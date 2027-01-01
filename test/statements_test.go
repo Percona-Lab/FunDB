@@ -24,6 +24,7 @@ func statistics(t *testing.T, c *sql.DB) {
 
 // TestStatements checks the statistics about statements, tables and lock waits.
 func TestStatements(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	statistics(t, c)

@@ -42,6 +42,7 @@ var tenantStorage = []string{"127.0.0.*"}
 // operators starts processes that serve an operator's instance and its tenants.
 // The second one listens for tenants on another address of this machine.
 func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net.TCPAddr) {
+	inside(t)
 	const plugin = "caching_sha2_password"
 	keyspace := fmt.Sprintf("operator-%d", time.Now().UnixNano())
 	for i, host := range []string{"127.0.0.1", "127.0.0.2"} {
@@ -104,6 +105,7 @@ func tenant(t *testing.T, host string, port int, login, schema string) *sql.DB {
 }
 
 func TestTenants(t *testing.T) {
+	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	p1, p2, p3 := freePort(t), freePort(t), freePort(t)

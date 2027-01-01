@@ -24,7 +24,27 @@ const tooLate = 6 * time.Second
 // long, and returns connections to a new schema.
 func longServers(t *testing.T) (d *store.DB, one, two *sql.DB) {
 	t.Helper()
-	d = db.Within(fmt.Sprintf("long-%d", rand.Uint64()))
+	keyspace := fmt.Sprintf("long-%d", rand.Uint64())
+	if external != "" {
+		connect := func() func(schema string) *sql.DB {
+			a, _ := launched(t, keyspace, "secret")
+			return func(schema string) *sql.DB {
+				c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s", a, schema))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { c.Close() })
+				return c
+			}
+		}
+		first := connect()
+		second := connect()
+		exec(t, first(""), "CREATE DATABASE test")
+		exec(t, first(""), "SET GLOBAL fundb_long_transactions = ON")
+		time.Sleep(tooLate)
+		return nil, first("test"), second("test")
+	}
+	d = db.Within(keyspace)
 	const plugin = "caching_sha2_password"
 	if _, err := server.Prepare(d, "root", "secret", plugin, false); err != nil {
 		t.Fatal(err)
@@ -427,6 +447,7 @@ func TestLongDefinitions(t *testing.T) {
 
 // TestLongSwitch turns the option off and on, and has servers forget what is too old.
 func TestLongSwitch(t *testing.T) {
+	inside(t)
 	d, one, two := longServers(t)
 	exec(t, one, "CREATE TABLE a (id INT PRIMARY KEY, v VARCHAR(1000))")
 	exec(t, one, "INSERT INTO a VALUES (1, 'old'), (2, 'old')")

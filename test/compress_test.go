@@ -162,6 +162,7 @@ func texts(r *rand.Rand, longest int) string {
 // TestCompressedValues does the same with a table that has compressed columns and one that
 // has not, through two servers, and compares.
 func TestCompressedValues(t *testing.T) {
+	inside(t)
 	servers := both(t)
 	c := servers[0]
 	name := dictionary(t, c, "d", `{"id":"customer","status":"active"}`)
@@ -241,6 +242,7 @@ func TestCompressedValues(t *testing.T) {
 
 // TestCompressOnline compresses a table while clients write to it.
 func TestCompressOnline(t *testing.T) {
+	inside(t)
 	servers := both(t)
 	name := dictionary(t, servers[0], "d", strings.Repeat("x", 100))
 	exec(t, servers[0], "CREATE TABLE b (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
@@ -300,6 +302,7 @@ func TestCompressOnline(t *testing.T) {
 
 // TestCompressedBranch reads what was compressed with a dictionary that the original has no longer.
 func TestCompressedBranch(t *testing.T) {
+	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -328,6 +331,7 @@ func TestCompressedBranch(t *testing.T) {
 
 // TestCompressedInMariaDB is what its mode has.
 func TestCompressedInMariaDB(t *testing.T) {
+	inside(t)
 	addr, d := inMode(t, store.MariaDB)
 	c := openAt(t, addr, d, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a TEXT COMPRESSED, b VARCHAR(100) COMPRESSED CHARACTER SET utf8mb4 NOT NULL DEFAULT 'x', c TEXT COMPRESSED=zlib, z BLOB COMPRESSED=zstd)")
@@ -531,6 +535,7 @@ func inTime(t *testing.T, do func() error) {
 // TestCompressedLarge has compressed values in transactions of any size, and reads them
 // while they are moved.
 func TestCompressedLarge(t *testing.T) {
+	inside(t)
 	d, one, two := largeServers(t)
 	exec(t, one, "CREATE TABLE p (id INT PRIMARY KEY, k INT NOT NULL, a TEXT COLUMN_FORMAT COMPRESSED USING LZ4, b VARCHAR(4000) COLUMN_FORMAT COMPRESSED USING ZSTD, KEY (k))")
 	s := session(t, one)

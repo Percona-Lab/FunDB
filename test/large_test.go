@@ -50,6 +50,10 @@ func fill(t *testing.T, c *sql.DB) {
 // settled waits until the changes of all large transactions have been moved.
 func settled(t *testing.T, d *store.DB, c querier) {
 	t.Helper()
+	if d == nil {
+		time.Sleep(10 * time.Second)
+		return
+	}
 	begin := time.Now()
 	for {
 		n, err := d.LargeKeys()
@@ -153,6 +157,7 @@ func watch(t *testing.T, list ...*sql.DB) (stop func()) {
 }
 
 func TestHugeStatements(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	d, one, two := largeServers(t)
 	fill(t, one)
@@ -344,6 +349,7 @@ func TestHugeForeignKeys(t *testing.T) {
 
 // TestHugeCrash ends a server at different points of a large transaction.
 func TestHugeCrash(t *testing.T) {
+	inside(t)
 	for _, stage := range []string{"staged", "marked", "open", "moving"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
@@ -403,6 +409,7 @@ func TestHugeCrash(t *testing.T) {
 // TestHugeBinlog has replicas follow large transactions: another FunDB, and a MySQL server
 // if there is one.
 func TestHugeBinlog(t *testing.T) {
+	inside(t)
 	from, to := newCluster(t, 2), newCluster(t, 1)
 	a, two, b := from.conns[0], from.conns[1], to.conns[0]
 	for _, c := range []*sql.DB{a, b} {

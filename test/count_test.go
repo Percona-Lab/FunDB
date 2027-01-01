@@ -12,6 +12,7 @@ import (
 // TestCounts checks the number of rows that tables keep while many sessions
 // change them, and that it can be found out for a table without one meanwhile.
 func TestCounts(t *testing.T) {
+	inside(t)
 	c := open(t, false)
 	ctx := context.Background()
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -84,7 +85,7 @@ func TestCounts(t *testing.T) {
 		exec(t, c, "ANALYZE TABLE t")
 		close(stop)
 		wg.Wait()
-		n, bad, err := db.CheckTable(t.Name(), "t")
+		n, bad, err := checkTable(db, t.Name(), "t")
 		if err != nil || len(bad) > 0 {
 			t.Fatalf("round %d: %v %v", round, err, bad)
 		}

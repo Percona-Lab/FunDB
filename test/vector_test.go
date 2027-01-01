@@ -87,6 +87,7 @@ func orderly(t *testing.T, schema, table, index string) (clusters int) {
 // TestVectorSearch compares searches with an index to those without. In the meantime rows
 // come, go and change on two servers.
 func TestVectorSearch(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	other := openAt(t, addr2, db, true)
@@ -341,7 +342,7 @@ func TestVectorDDL(t *testing.T) {
 	}
 	right := func(index string) {
 		t.Helper()
-		if _, bad, err := db.CheckTable(t.Name(), "t"); err != nil || len(bad) > 0 {
+		if _, bad, err := checkTable(db, t.Name(), "t"); err != nil || len(bad) > 0 {
 			t.Fatalf("%s: %v %v", index, err, bad[:min(len(bad), 5)])
 		}
 	}
@@ -373,6 +374,7 @@ func TestVectorDDL(t *testing.T) {
 
 // TestVectorTakeOver stops the server that divides clusters and lets another one go on.
 func TestVectorTakeOver(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, fmt.Sprintf("CREATE TABLE t (id INT PRIMARY KEY, c INT NOT NULL, v VECTOR(%d) NOT NULL, VECTOR KEY (v))", vectorDims))

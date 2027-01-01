@@ -53,6 +53,22 @@ func TestMain(m *testing.M) {
 		fdb.EarlyPast = true
 	}
 	var err error
+	if external != "" {
+		keyspace := fmt.Sprintf("test-%d", time.Now().UnixNano())
+		var stop, stop2 func()
+		addr, stop, err = launch(keyspace, "secret")
+		must(err)
+		addr2, stop2, err = launch(keyspace, "secret")
+		if err != nil {
+			stop()
+		}
+		must(err)
+		code := m.Run()
+		leaveModes()
+		stop()
+		stop2()
+		os.Exit(code)
+	}
 	db, err = store.Open(store.Options{Keyspace: fmt.Sprintf("test-%d", time.Now().UnixNano())})
 	must(err)
 	const plugin = "caching_sha2_password"
@@ -98,6 +114,10 @@ func openAt(t *testing.T, addr string, db *store.DB, text bool) *sql.DB {
 	}
 	t.Cleanup(func() {
 		c.Close()
+		if external != "" {
+			checkTables(t, addr, name)
+			return
+		}
 		check(t, db, name)
 	})
 	return c
@@ -106,6 +126,9 @@ func openAt(t *testing.T, addr string, db *store.DB, text bool) *sql.DB {
 // check verifies the indexes of every table in a schema after a test.
 func check(t *testing.T, db *store.DB, schema string) {
 	t.Helper()
+	if db == nil {
+		return // see checkTables
+	}
 	c := db.CachedCatalog()
 	if c == nil || c.Schemas[schema] == nil {
 		return
@@ -440,6 +463,7 @@ func TestCounter(t *testing.T) {
 
 // Not parallel: DDL of other tests would abort its transactions.
 func TestSession(t *testing.T) {
+	inside(t)
 	c := open(t, true)
 	c.SetMaxOpenConns(1)
 	want(t, c, []string{fsql.VersionOf(0)}, "SELECT VERSION()")
@@ -573,6 +597,7 @@ func TestLargeValues(t *testing.T) {
 // TestTemporaryTableIsPrivate checks that other sessions see nothing of a
 // temporary table, and that nothing remains of it.
 func TestTemporaryTableIsPrivate(t *testing.T) {
+	inside(t)
 	c := open(t, true)
 	c.SetMaxOpenConns(2)
 	ctx := context.Background()
@@ -646,7 +671,7 @@ func TestUniqueIndexUnderLoad(t *testing.T) {
 		} else if !hasCode(err, 1062) {
 			t.Error(err)
 		}
-		if rows, bad, err := db.CheckTable(t.Name(), "t"); err != nil || len(bad) > 0 {
+		if rows, bad, err := checkTable(db, t.Name(), "t"); err != nil || len(bad) > 0 {
 			t.Fatalf("round %d, %d rows: %v %v", round, rows, err, bad)
 		}
 	}

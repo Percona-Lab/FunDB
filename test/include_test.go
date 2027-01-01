@@ -121,7 +121,7 @@ func TestIncludeAgainstMySQL(t *testing.T) {
 					only++
 				}
 			}
-			if _, bad, err := db.CheckTable(t.Name(), name); err != nil || len(bad) > 0 {
+			if _, bad, err := checkTable(db, t.Name(), name); err != nil || len(bad) > 0 {
 				t.Fatal(err, bad)
 			}
 		}
@@ -258,7 +258,7 @@ func TestIncludeElsewhere(t *testing.T) {
 	exec(t, c, "DELETE FROM parent WHERE id='one'")
 	covered("SELECT p FROM child WHERE b=3", "NULL")
 	for _, table := range []string{"p", "x", "v", "child"} {
-		if _, bad, err := db.CheckTable(t.Name(), table); err != nil || len(bad) > 0 {
+		if _, bad, err := checkTable(db, t.Name(), table); err != nil || len(bad) > 0 {
 			t.Error(table, err, bad)
 		}
 	}

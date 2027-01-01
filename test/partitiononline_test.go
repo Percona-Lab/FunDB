@@ -126,7 +126,7 @@ func TestPartitionsOnline(t *testing.T) {
 		begin := time.Now()
 		exec(t, servers[i%2], q)
 		t.Logf("%s: %v", q, time.Since(begin).Round(time.Millisecond))
-		if _, bad, err := db.CheckTable(t.Name(), "b"); err != nil || len(bad) > 0 {
+		if _, bad, err := checkTable(db, t.Name(), "b"); err != nil || len(bad) > 0 {
 			t.Fatalf("%s: %v %v", q, err, bad[:min(len(bad), 5)])
 		}
 	}
@@ -272,6 +272,7 @@ func cause(err error) error {
 // TestPartitionsLostServer checks what becomes of the work of a server that stops: another
 // one undoes it or completes it, and it can do no harm if it goes on later.
 func TestPartitionsLostServer(t *testing.T) {
+	inside(t)
 	keyspace := fmt.Sprintf("lost-%d", time.Now().UnixNano())
 	c, lost := startFunDB(t, "-keyspace", keyspace), startFunDB(t, "-keyspace", keyspace)
 	exec(t, c, "CREATE DATABASE d")
@@ -425,6 +426,7 @@ func TestPartitionBranches(t *testing.T) {
 // TestHugePartitions has transactions with more changes than FoundationDB allows, and long
 // ones, for a table with partitions.
 func TestHugePartitions(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	d, one, two := largeServers(t)
 	fill(t, one)

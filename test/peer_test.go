@@ -16,12 +16,36 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
+// peer connects to the database t of a server and sets its lock mode.
+func peer(t *testing.T, addr, mode string, first bool) *sql.DB {
+	t.Helper()
+	c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first {
+		exec(t, c, "CREATE DATABASE t")
+	}
+	exec(t, c, "SET GLOBAL fundb_lock_mode = '"+mode+"'")
+	c.Close()
+	if c, err = sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/t", addr)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
 // peerServers starts servers of a keyspace of their own that share row locks,
 // and returns them with a database t in which all transactions use a lock mode.
 func peerServers(t *testing.T, number int, mode string) (list []*sql.DB, stores []*store.DB) {
 	keyspace := fmt.Sprintf("peers-%d", time.Now().UnixNano())
 	const plugin = "caching_sha2_password"
 	for i := range number {
+		if external != "" {
+			a, _ := launched(t, keyspace, "secret", "-peer-listen", fmt.Sprint("127.0.0.1:", freePort(t)))
+			list, stores = append(list, peer(t, a, mode, i == 0)), append(stores, nil)
+			continue
+		}
 		d := db.Within(keyspace)
 		if i == 0 {
 			if _, err := server.Prepare(d, "root", "secret", plugin, false); err != nil {
@@ -45,20 +69,11 @@ func peerServers(t *testing.T, number int, mode string) (list []*sql.DB, stores 
 		}
 		go s.Serve(l)
 		t.Cleanup(func() { l.Close(); d.Peers().Leave() })
-		c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", l.Addr()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			exec(t, c, "CREATE DATABASE t")
-		}
-		exec(t, c, "SET GLOBAL fundb_lock_mode = '"+mode+"'")
-		c.Close()
-		if c, err = sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/t", l.Addr())); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
-		list, stores = append(list, c), append(stores, d)
+		list, stores = append(list, peer(t, l.Addr().String(), mode, i == 0)), append(stores, d)
+	}
+	if external != "" {
+		time.Sleep(3 * time.Second) // until they know each other
+		return list, stores
 	}
 	for _, d := range stores {
 		for i := 0; d.Peers().Count() < number; i++ {
@@ -144,6 +159,7 @@ func TestPessimisticDeadlock(t *testing.T) {
 // TestPessimisticTransfers checks that transactions on several servers wait
 // instead of failing, and that all goes on when servers leave.
 func TestPessimisticTransfers(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	servers, stores := peerServers(t, 3, "PESSIMISTIC")
 	transfers(t, servers...)

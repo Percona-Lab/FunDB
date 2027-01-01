@@ -978,6 +978,9 @@ func TestHistories(t *testing.T) {
 			check(name, level, judged(t, name, servers, mix{l, setup, strings.Split(modes, ","), lasting}))
 		}
 	}
+	if external != "" {
+		return
+	}
 	// Locks get lost with the server that keeps them.
 	for i, level := range []string{"SERIALIZABLE", "snapshot"} {
 		l, setup := of(level)

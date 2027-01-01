@@ -496,6 +496,7 @@ func TestTextConsistent(t *testing.T) {
 
 // FunDB once only remembered FULLTEXT indexes. ALTER TABLE ... FORCE builds these.
 func TestTextRemembered(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE r (id INT PRIMARY KEY, a TEXT, FULLTEXT KEY old (a))")

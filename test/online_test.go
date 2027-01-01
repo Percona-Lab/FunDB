@@ -258,6 +258,7 @@ func TestOnlineAlterFails(t *testing.T) {
 // TestLostServer checks what becomes of the work on tables of a server that is
 // gone: another one completes indexes and undoes changes of tables.
 func TestLostServer(t *testing.T) {
+	inside(t)
 	c := both(t)
 	exec(t, c[0], "CREATE TABLE a (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
 	exec(t, c[0], "CREATE TABLE i (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")

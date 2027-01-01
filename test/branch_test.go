@@ -46,6 +46,7 @@ func checkAll(t *testing.T, db *store.DB, schema string) {
 }
 
 func TestBranches(t *testing.T) {
+	inside(t)
 	ops, system, addresses := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -434,6 +435,7 @@ func change(r *rand.Rand) string {
 // TestBranchesLikeCopies compares branches with full copies while both they and the
 // instance change.
 func TestBranchesLikeCopies(t *testing.T) {
+	inside(t)
 	for part := range 3 {
 		t.Run(fmt.Sprint(part), func(t *testing.T) {
 			t.Parallel()
@@ -540,6 +542,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 // TestSnapshotsUnderLoad takes snapshots while many sessions move amounts between
 // accounts. Each has to show a moment between two transactions.
 func TestSnapshotsUnderLoad(t *testing.T) {
+	inside(t)
 	ops, system, addresses := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -644,6 +647,7 @@ func TestSnapshotsUnderLoad(t *testing.T) {
 // TestSnapshotLimit gives up a snapshot with a large history while the instance
 // goes on.
 func TestSnapshotLimit(t *testing.T) {
+	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -695,6 +699,7 @@ func TestSnapshotLimit(t *testing.T) {
 
 // TestTenantBranch branches a tenant, and lets time pass for a branch.
 func TestTenantBranch(t *testing.T) {
+	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	p1, p2 := freePort(t), freePort(t)

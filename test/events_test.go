@@ -74,6 +74,7 @@ func everySecond(e *store.Event, after time.Time) time.Time {
 
 // TestEventClocks has servers whose clocks differ take events.
 func TestEventClocks(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := newCluster(t, 0)
 	if err := c.db.CreateSchema("d", 0); err != nil {
@@ -126,6 +127,7 @@ func TestEventClocks(t *testing.T) {
 
 // TestEventServerDies has a server take events and never be heard of again.
 func TestEventServerDies(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
 	schemaIn(t, c)
@@ -214,6 +216,7 @@ func TestEventServerStops(t *testing.T) {
 
 // TestEventExecution is about what an event sees and what becomes of errors.
 func TestEventExecution(t *testing.T) {
+	inside(t)
 	t.Parallel()
 	c := newCluster(t, 1)
 	schemaIn(t, c)
@@ -341,6 +344,7 @@ func TestEventPrivileges(t *testing.T) {
 
 // TestTenantEvents has tenants with and without a port, whose events nobody else sees.
 func TestTenantEvents(t *testing.T) {
+	inside(t)
 	ops, _, addresses := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE TENANT small USER 'small' IDENTIFIED BY 'pw'")

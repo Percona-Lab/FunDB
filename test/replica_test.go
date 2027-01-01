@@ -20,18 +20,22 @@ import (
 
 // cluster is a keyspace of its own with several FunDB servers.
 type cluster struct {
-	db      *store.DB
-	stops   []func() // kill the servers
-	conns   []*sql.DB
-	addrs   []string
-	servers []*server.Server
+	keyspace string
+	db       *store.DB
+	stops    []func() // kill the servers
+	conns    []*sql.DB
+	addrs    []string
+	servers  []*server.Server
 }
 
 func newCluster(t *testing.T, servers int) *cluster {
 	t.Helper()
-	c := &cluster{db: db.Within(fmt.Sprintf("replica-%d", time.Now().UnixNano()))}
-	if _, err := server.Prepare(c.db, "root", "", "caching_sha2_password", false); err != nil {
-		t.Fatal(err)
+	c := &cluster{keyspace: fmt.Sprintf("replica-%d", time.Now().UnixNano())}
+	if external == "" {
+		c.db = db.Within(c.keyspace)
+		if _, err := server.Prepare(c.db, "root", "", "caching_sha2_password", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for range servers {
 		c.start(t)
@@ -46,6 +50,15 @@ func newCluster(t *testing.T, servers int) *cluster {
 }
 
 func (c *cluster) start(t *testing.T) *sql.DB {
+	if external != "" {
+		a, stop := launched(t, c.keyspace, "")
+		conn, err := sql.Open("mysql", "root@tcp("+a+")/?interpolateParams=true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.conns, c.addrs, c.stops = append(c.conns, conn), append(c.addrs, a), append(c.stops, stop)
+		return conn
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +333,7 @@ func TestReplicaOfMySQL(t *testing.T) {
 				t.Errorf("still %s", now)
 			}
 			for _, n := range []string{"a", "types", "nokey", "parent", "child", "large", "places", "plain", "divided", "hashed", "listed", "later_divided"} {
-				if _, bad, err := c.db.CheckTable(schema, n); err != nil || len(bad) > 0 {
+				if _, bad, err := checkTable(c.db, schema, n); err != nil || len(bad) > 0 {
 					t.Errorf("%s: %v %v", n, err, bad)
 				}
 			}
