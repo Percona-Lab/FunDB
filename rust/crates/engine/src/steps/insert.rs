@@ -23,9 +23,11 @@ pub enum Clash {
 /// Changes the row that is there.
 pub struct OnDuplicate {
     /// Computes the changed row for a row of registers that begins with the present one, which
-    /// is followed by the one that was to be added. Each has all columns of the table.
+    /// is followed by the one that was to be added. Each has all columns of the table. Then come
+    /// the `more` values that the step below has behind a row.
     pub pipe: Pipe,
     pub width: usize,
+    pub more: usize,
     /// The first register of the changed row.
     pub new: Reg,
     /// See `Target::stamps`.
@@ -143,7 +145,12 @@ impl State<'_> {
     }
 
     /// Adds rows that follow each other in `rows`.
-    async fn add(&mut self, run: &mut Run<'_>, rows: Vec<Value<'_>>) -> Result<()> {
+    async fn add(
+        &mut self,
+        run: &mut Run<'_>,
+        rows: Vec<Value<'_>>,
+        more: &[Value<'_>],
+    ) -> Result<()> {
         let n = self.node;
         let columns = n.table.def.columns.len();
         let (txn, batch) = run.changes()?;
@@ -153,13 +160,15 @@ impl State<'_> {
             self.note_last(run, &rows[rows.len() - columns..]);
             return Ok(());
         }
+        let width = more.len() / (rows.len() / columns).max(1);
+        let mut more = (0..).map(|i| &more[i * width..(i + 1) * width]);
         for rows in rows.chunks(columns * AHEAD) {
             if rows.len() > columns {
                 let (txn, batch) = run.changes()?;
                 batch.expect(txn, &n.table, rows).await?;
             }
-            for row in rows.chunks(columns) {
-                self.store(run, row).await?;
+            for (row, more) in rows.chunks(columns).zip(&mut more) {
+                self.store(run, row, more).await?;
             }
         }
         Ok(())
@@ -176,7 +185,12 @@ impl State<'_> {
     }
 
     /// Adds a row, or does what is to be done if its key exists.
-    async fn store(&mut self, run: &mut Run<'_>, row: &[Value<'_>]) -> Result<()> {
+    async fn store(
+        &mut self,
+        run: &mut Run<'_>,
+        row: &[Value<'_>],
+        more: &[Value<'_>],
+    ) -> Result<()> {
         let (n, t) = (self.node, &self.node.table);
         let (txn, batch) = run.changes()?;
         let conflicts = batch.conflicts(txn, t, row).await?;
@@ -217,7 +231,7 @@ impl State<'_> {
             }
             Clash::Update(how) => {
                 conflicts[0].read(&n.access, &arena, &mut old)?;
-                self.update(run, how, &old, row).await?;
+                self.update(run, how, &old, (row, more)).await?;
             }
         }
         Ok(())
@@ -228,14 +242,15 @@ impl State<'_> {
         run: &mut Run<'_>,
         how: &OnDuplicate,
         old: &[Value<'_>],
-        row: &[Value<'_>],
+        (row, more): (&[Value<'_>], &[Value<'_>]),
     ) -> Result<()> {
         let held = run.pool.held(Default::default());
         let columns = old.len();
         let size = (1, how.width);
         let mut c = Chunk::new(run.pool, &run.account, held, size, |held, values| {
             super::copy_row(&held.arena, old, values)?;
-            super::copy_row(&held.arena, row, &mut values[columns..])
+            super::copy_row(&held.arena, row, &mut values[columns..])?;
+            super::copy_row(&held.arena, more, &mut values[2 * columns..])
         })?;
         how.pipe.run(&mut run.cx, &mut c)?;
         c.check()?;
@@ -265,10 +280,17 @@ impl Step for State<'_> {
                     let columns = self.node.table.def.columns.len();
                     let base = self.node.row as usize;
                     let mut rows = Vec::with_capacity(columns * chunk.selection.len());
+                    let mut more = vec![];
+                    let width = match &self.node.clash {
+                        Clash::Update(how) => how.more,
+                        _ => 0,
+                    };
                     for &i in &chunk.selection {
-                        rows.extend_from_slice(&chunk.row(i)[base..base + columns]);
+                        let (row, behind) = chunk.row(i)[base..].split_at(columns);
+                        rows.extend_from_slice(row);
+                        more.extend_from_slice(&behind[..width]);
                     }
-                    self.add(run, rows).await?;
+                    self.add(run, rows, &more).await?;
                 }
                 chunk.check()?;
                 chunk.recycle(run.pool);

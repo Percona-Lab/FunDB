@@ -4,14 +4,14 @@
 //! A path only has to find all rows that count. The conditions are checked on what it finds.
 
 use crate::convert::{Fit, fit};
-use crate::expr::{Deps, Expr, Node, OUTER, SESSION};
+use crate::expr::{Deps, Expr, Like, Node, OUTER, SESSION};
 use crate::types::Type;
 use fundb_engine::steps::{Place, Seek};
 use fundb_engine::{Cmp, Context, Operand, Program, Result};
 use fundb_store::catalog::{Column, IndexState};
 use fundb_store::keys::Bound;
 use fundb_store::table::Table;
-use fundb_store::{Arena, Value};
+use fundb_store::{Arena, Kind, Value};
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -26,14 +26,27 @@ pub enum Equal<'e> {
     Null,
 }
 
+/// How a condition limits a column.
+#[derive(Clone, Copy, Debug)]
+pub enum Limit<'e> {
+    Compare(Cmp, &'e Expr),
+    /// The column is LIKE this.
+    Like(&'e Like),
+}
+
+/// Limits that all have to hold.
+type Limited<'e> = Vec<Limit<'e>>;
+
 #[derive(Clone, Debug)]
 pub struct Path<'e> {
     /// Nothing for the primary key.
     pub index: Option<usize>,
     /// For the first columns of the key.
     pub equal: Vec<Equal<'e>>,
-    /// For the next one.
-    pub limits: Vec<(Cmp, &'e Expr)>,
+    /// For the next one. One of them has to hold, unless there are none.
+    pub limits: Vec<Limited<'e>>,
+    /// The numbers of the conditions that it fulfils.
+    pub uses: Vec<usize>,
     /// `equal` is the whole primary key.
     pub point: bool,
     /// There is at most one row for each combination of values.
@@ -47,7 +60,7 @@ pub struct Path<'e> {
 /// What a condition says about a column.
 enum Says<'e> {
     Equal(Equal<'e>),
-    Limit(Cmp, &'e Expr),
+    Limits(Vec<Limited<'e>>),
 }
 
 /// Whether values of a type can be looked up among those of a column.
@@ -58,75 +71,96 @@ fn comparable(c: &Column, t: &Type) -> bool {
     !c.kind.is_list() && !t.is_text() || t.is_null()
 }
 
-/// The places of a table that a condition is about.
+/// Whether texts that begin with the same one lie together in an index.
+fn is_ordered_by_beginning(t: &Type) -> bool {
+    t.kind == Kind::Bytes
+        || t.kind == Kind::String && (t.collation.folds() || t.collation.by_code())
+}
+
+/// What a condition says about a column of a table.
 fn says<'e>(e: &'e Expr, n: u32, bound: Deps, t: &Table) -> Option<(usize, Says<'e>)> {
-    let sides = |e: &'e Expr| {
-        let Node::Compare(c) = &e.node else {
-            return None;
-        };
-        let [l, r] = &c.sides;
-        let of = |e: &Expr| {
-            e.column()
-                .filter(|c| c.source == n)
-                .map(|c| c.column as usize)
-        };
-        let free = |e: &Expr| e.deps & !(bound | OUTER | SESSION) == 0;
-        let (column, op, other) = match (of(l), of(r)) {
-            (Some(c), _) if free(r) => (c, c_op(c_of(e), false), r),
-            (_, Some(c)) if free(l) => (c, c_op(c_of(e), true), l),
-            _ => return None,
-        };
-        comparable(&t.def.columns[column], &other.t).then_some((column, op, other))
+    let own = |e: &Expr| {
+        e.column()
+            .filter(|c| c.source == n)
+            .map(|c| c.column as usize)
     };
+    let free = |e: &Expr| e.deps & !(bound | OUTER | SESSION) == 0;
     match &e.node {
         Node::Compare(c) => {
-            let (column, op, other) = sides(e)?;
+            let [l, r] = &c.sides;
+            let (column, op, other) = match (own(l), own(r)) {
+                (Some(column), _) if free(r) => (column, c.op, r),
+                (_, Some(column)) if free(l) => (column, c.op.turned(), l),
+                _ => return None,
+            };
+            if !comparable(&t.def.columns[column], &other.t) {
+                return None;
+            }
             let says = match op {
                 Cmp::Eq if c.null_safe => Says::Equal(Equal::Same(other)),
                 Cmp::Eq => Says::Equal(Equal::One(other)),
                 Cmp::Ne => return None,
-                op => Says::Limit(op, other),
+                op => Says::Limits(vec![vec![Limit::Compare(op, other)]]),
             };
             Some((column, says))
         }
-        Node::IsNull(x, false) => {
-            let c = x.column().filter(|c| c.source == n)?;
-            Some((c.column as usize, Says::Equal(Equal::Null)))
+        Node::IsNull(x, false) => Some((own(x)?, Says::Equal(Equal::Null))),
+        Node::Like(l) => {
+            let column = own(&l.of)?;
+            let known = free(&l.pattern) && is_ordered_by_beginning(&l.of.t);
+            (known && l.of.t.collation == l.collation && !t.def.columns[column].kind.is_list())
+                .then(|| (column, Says::Limits(vec![vec![Limit::Like(l)]])))
+        }
+        // Limits on a column that all have to hold.
+        Node::And(l) => {
+            let (mut all, mut of) = (vec![], None);
+            for e in l {
+                let (column, says) = match says(e, n, bound, t) {
+                    Some((c, Says::Equal(Equal::One(e)))) => (c, vec![Limit::Compare(Cmp::Eq, e)]),
+                    Some((c, Says::Limits(mut l))) if l.len() == 1 => (c, l.remove(0)),
+                    _ => continue, // it is checked on the rows
+                };
+                if of.is_none_or(|of| of == column) {
+                    of = Some(column);
+                    all.extend(says);
+                }
+            }
+            Some((of?, Says::Limits(vec![all])))
         }
         Node::Or(l) => {
-            let (mut list, mut of) = (vec![], None);
+            let (mut list, mut all, mut of) = (vec![], vec![], None);
             for e in l {
-                let Node::Compare(c) = &e.node else {
-                    return None;
-                };
-                let (column, op, other) = sides(e)?;
-                if op != Cmp::Eq || c.null_safe || of.is_some_and(|o| o != column) {
+                let (column, says) = says(e, n, bound, t)?;
+                if of.is_some_and(|of| of != column) {
                     return None;
                 }
                 of = Some(column);
-                list.push(other);
+                match says {
+                    Says::Equal(Equal::One(e)) => {
+                        list.push(e);
+                        all.push(vec![Limit::Compare(Cmp::Eq, e)]);
+                    }
+                    Says::Limits(l) => all.extend(l),
+                    _ => return None,
+                }
             }
-            Some((of?, Says::Equal(Equal::List(list))))
+            let says = if list.len() == all.len() {
+                Says::Equal(Equal::List(list))
+            } else {
+                Says::Limits(all)
+            };
+            Some((of?, says))
         }
         _ => None,
     }
 }
 
-fn c_of(e: &Expr) -> Cmp {
-    match &e.node {
-        Node::Compare(c) => c.op,
-        _ => Cmp::Ne,
-    }
-}
-
-fn c_op(op: Cmp, turned: bool) -> Cmp {
-    match op {
-        op if !turned => op,
-        Cmp::Lt => Cmp::Gt,
-        Cmp::Le => Cmp::Ge,
-        Cmp::Gt => Cmp::Lt,
-        Cmp::Ge => Cmp::Le,
-        op => op,
+impl<'e> Limit<'e> {
+    fn of(&self) -> &'e Expr {
+        match self {
+            Limit::Compare(_, e) => e,
+            Limit::Like(l) => &l.pattern,
+        }
     }
 }
 
@@ -138,22 +172,27 @@ pub fn key_columns(t: &Table, index: Option<usize>) -> (Vec<usize>, Option<usize
     };
     let ix = &t.def.indexes[i];
     let mut columns = ix.columns.clone();
-    let filled = columns.iter().all(|&c| t.def.columns[c].not_null);
     if ix.unique {
-        // Only entries with a NULL have the primary key too.
-        let one = filled.then_some(columns.len());
-        return (columns, one);
+        // Only entries with a NULL have the primary key too, and there can be several of these.
+        let all = columns.len();
+        return (columns, Some(all));
     }
     columns.extend(primary.iter().filter(|c| !ix.columns.contains(c)));
     let all = columns.len();
     (columns, Some(all))
 }
 
-/// All ways to read source number `n`, for conditions that may use the sources in `bound`.
-pub fn paths<'e>(n: u32, t: &Arc<Table>, conditions: &[&'e Expr], bound: Deps) -> Vec<Path<'e>> {
-    let said: Vec<(usize, Says)> = conditions
+/// All ways to read source number `n`, for conditions that may use the sources in `bound`. The
+/// conditions have numbers.
+pub fn paths<'e>(
+    n: u32,
+    t: &Arc<Table>,
+    conditions: &[(usize, &'e Expr)],
+    bound: Deps,
+) -> Vec<Path<'e>> {
+    let said: Vec<Said> = conditions
         .iter()
-        .filter_map(|e| says(e, n, bound, t))
+        .filter_map(|&(i, e)| says(e, n, bound, t).map(|(c, s)| (i, c, s)))
         .collect();
     let usable = |i: &usize| {
         let ix = &t.def.indexes[*i];
@@ -166,59 +205,79 @@ pub fn paths<'e>(n: u32, t: &Arc<Table>, conditions: &[&'e Expr], bound: Deps) -
         .collect()
 }
 
-fn path<'e>(t: &Table, index: Option<usize>, said: &[(usize, Says<'e>)]) -> Path<'e> {
+/// The number of a condition, a column, and what the one says about the other.
+type Said<'e> = (usize, usize, Says<'e>);
+
+fn path<'e>(t: &Table, index: Option<usize>, said: &[Said<'e>]) -> Path<'e> {
     let (columns, one) = key_columns(t, index);
     let cut = |i: usize| index.is_some_and(|ix| t.def.indexes[ix].prefix(i) > 0);
     let mut p = Path {
         index,
         equal: vec![],
         limits: vec![],
+        uses: vec![],
         point: false,
         unique: false,
         deps: 0,
         order: vec![],
     };
-    // Entries of unique indexes end after their columns, unless one of these is NULL.
-    for &c in &columns {
-        let about = said.iter().filter(|(of, _)| *of == c);
-        let mut best: Option<&Equal> = None;
-        for (_, s) in about {
-            let Says::Equal(e) = s else { continue };
-            if best.is_none()
-                || matches!(best, Some(Equal::List(_))) && !matches!(e, Equal::List(_))
-            {
-                best = Some(e);
-            }
-        }
-        let Some(e) = best else { break };
-        match e {
-            Equal::One(e) | Equal::Same(e) => p.deps |= e.deps,
-            Equal::List(l) => p.deps |= l.iter().fold(0, |d, e| d | e.deps),
-            Equal::Null => {}
-        }
+    for (i, &c) in columns.iter().enumerate() {
+        let equal = said.iter().filter_map(|(n, of, s)| match s {
+            Says::Equal(e) if *of == c => Some((*n, e)),
+            _ => None,
+        });
+        // One value is better than several, and a constant better than what depends on others.
+        let Some((n, e)) = equal.min_by_key(|(_, e)| (matches!(e, Equal::List(_)), e.deps() != 0))
+        else {
+            break;
+        };
+        p.deps |= e.deps();
         p.equal.push(e.clone());
+        // A value of an index that is cut leaves the condition to be checked.
+        if !cut(i) {
+            p.uses.push(n);
+        }
     }
     let used = p.equal.len();
-    p.unique = one.is_some_and(|n| used >= n);
+    let filled = |(e, &c): (&Equal, &usize)| {
+        matches!(e, Equal::One(_) | Equal::List(_)) || t.def.columns[c].not_null
+    };
+    p.unique = one.is_some_and(|n| used >= n)
+        && p.equal.iter().zip(&columns).all(filled)
+        && (0..used).all(|i| !cut(i));
     p.point = index.is_none() && used == columns.len() && used > 0;
-    if used < columns.len() && !cut(used) {
-        for (c, s) in said {
-            if let (true, Says::Limit(op, e)) = (*c == columns[used], s) {
-                p.limits.push((*op, e));
-                p.deps |= e.deps;
+    if used < columns.len() {
+        for (n, c, s) in said {
+            let Says::Limits(l) = s else { continue };
+            if *c != columns[used] || l.len() > 1 && !p.limits.is_empty() {
+                continue;
             }
+            if let ([one], Some(all)) = (&l[..], p.limits.first_mut()) {
+                all.extend(one);
+            } else {
+                p.limits = l.clone();
+            }
+            p.uses.push(*n);
+            p.deps |= l.iter().flatten().fold(0, |d, l| d | l.of().deps);
         }
     }
-    let first = p
-        .equal
-        .iter()
-        .position(|e| matches!(e, Equal::List(_)))
-        .unwrap_or(used);
+    let list = |e: &Equal| matches!(e, Equal::List(_));
+    let first = p.equal.iter().position(list).unwrap_or(used);
     let whole = (first..columns.len()).take_while(|&i| !cut(i));
     if t.parts.len() == 1 {
         p.order = whole.map(|i| columns[i]).collect();
     }
     p
+}
+
+impl Equal<'_> {
+    fn deps(&self) -> Deps {
+        match self {
+            Equal::One(e) | Equal::Same(e) => e.deps,
+            Equal::List(l) => l.iter().fold(0, |d, e| d | e.deps),
+            Equal::Null => 0,
+        }
+    }
 }
 
 impl Path<'_> {
@@ -246,13 +305,21 @@ pub enum Wanted {
     Null,
 }
 
+/// A limit for a column, as `Limit`.
+pub enum To {
+    Compare(Cmp, Operand),
+    /// With the character that takes the meaning from the next one.
+    Like(Operand, char),
+}
+
 /// Finds the places for a path.
 pub struct Places {
     pub table: Arc<Table>,
     /// The columns of the key.
     pub columns: Vec<usize>,
     pub equal: Vec<Wanted>,
-    pub limits: Vec<(Cmp, Operand)>,
+    /// One of them has to hold, unless there are none.
+    pub limits: Vec<Vec<To>>,
     pub point: bool,
     pub reverse: bool,
     /// Computes the values that are not there, in registers after those of the row.
@@ -287,6 +354,7 @@ fn equal<'v>(c: &Column, v: Value<'v>, null_safe: bool, arena: &'v Arena) -> Loo
 }
 
 /// The limits on one column. Nothing if no value is within them.
+#[derive(Clone, Copy, Default)]
 struct Limits<'v> {
     low: Option<Bound<'v>>,
     high: Option<Bound<'v>>,
@@ -301,32 +369,103 @@ impl<'v> Limits<'v> {
         let up = matches!(op, Cmp::Lt | Cmp::Le);
         let (v, inclusive) = match fit(c, &v, arena) {
             Fit::Unknown => return true,
+            Fit::Value(v, Ordering::Equal) if op == Cmp::Eq => {
+                self.narrow(Bound::new(v, true), false);
+                self.narrow(Bound::new(v, true), true);
+                return true;
+            }
+            _ if op == Cmp::Eq => return false,
             Fit::Beyond(Ordering::Less) => return up,
             Fit::Beyond(_) => return !up,
             Fit::Value(v, Ordering::Equal) => (v, matches!(op, Cmp::Le | Cmp::Ge)),
             Fit::Value(v, side) => (v, (side == Ordering::Less) == up),
         };
+        self.narrow(Bound::new(v, inclusive), up);
+        true
+    }
+
+    fn narrow(&mut self, b: Bound<'v>, up: bool) {
         let at = if up { &mut self.high } else { &mut self.low };
-        let key = |v: &Value| {
-            let mut k = vec![];
-            fundb_store::keys::put_value(&mut k, v, 0);
-            k
-        };
         let narrower = match &at {
             None => true,
-            Some(b) => match key(&v).cmp(&key(&b.value)) {
-                Ordering::Equal => b.inclusive && !inclusive,
+            Some(old) => match b.place().cmp(&old.place()) {
+                Ordering::Equal => old.inclusive && !b.inclusive,
                 o => o.is_lt() == up,
             },
         };
         if narrower {
-            *at = Some(Bound {
-                value: v,
-                inclusive,
-            });
+            *at = Some(b);
         }
-        true
     }
+
+    /// Narrows it to the texts that are LIKE a pattern, as far as it has no wildcards.
+    fn add_like(&mut self, pattern: Value<'v>, escape: char, arena: &'v Arena) -> Result<bool> {
+        if pattern.is_null() {
+            return Ok(false);
+        }
+        let Some(s) = beginning(pattern.s, escape).filter(|s| !s.is_empty()) else {
+            return Ok(true);
+        };
+        let b = Bound {
+            value: Value {
+                s: arena.copy(&s)?,
+                ..pattern
+            },
+            inclusive: true,
+            begins: true,
+        };
+        self.narrow(b, false);
+        self.narrow(b, true);
+        Ok(true)
+    }
+
+    fn from(&self) -> Vec<u8> {
+        self.low.map_or(vec![], |b| b.place())
+    }
+
+    fn to(&self) -> Vec<u8> {
+        let mut key = self.high.map_or(vec![0xff], |b| b.place());
+        key.push(0xff);
+        key
+    }
+}
+
+/// The text before the first wildcard of a pattern.
+fn beginning(pattern: &[u8], escape: char) -> Option<Vec<u8>> {
+    let escape = u8::try_from(escape as u32).ok()?;
+    let escape = if escape == 0 { b'\\' } else { escape };
+    if matches!(escape, b'%' | b'_') || escape >= 0x80 {
+        return None;
+    }
+    let (mut out, mut rest) = (vec![], pattern.iter().copied().peekable());
+    while let Some(c) = rest.next() {
+        match c {
+            b'%' | b'_' => break,
+            c if c == escape && rest.peek().is_some() => out.extend(rest.next()),
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// Brings ranges in order and joins those that overlap.
+fn apart(mut all: Vec<Limits>) -> Vec<Limits> {
+    if all.len() < 2 {
+        return all;
+    }
+    all.sort_by_cached_key(Limits::from);
+    let mut out: Vec<Limits> = vec![];
+    for l in all {
+        match out.last_mut() {
+            Some(last) if last.to() >= l.from() => {
+                if l.to() > last.to() {
+                    last.high = l.high;
+                }
+            }
+            _ => out.push(l),
+        }
+    }
+    out
 }
 
 impl Places {
@@ -394,26 +533,38 @@ impl Places {
                 }
             }
         }
-        let mut l = Limits {
-            low: None,
-            high: None,
-        };
-        if complete && let Some(&c) = self.columns.get(self.equal.len()) {
-            for (op, o) in &self.limits {
-                if !l.add(&columns[c], *op, get(o)?, arena) {
-                    return Ok(());
+        let mut limits = vec![Limits::default()];
+        if let (true, Some(&c)) = (
+            complete && !self.limits.is_empty(),
+            self.columns.get(self.equal.len()),
+        ) {
+            limits.clear();
+            'arms: for arm in &self.limits {
+                let mut l = Limits::default();
+                for to in arm {
+                    let any = match to {
+                        To::Compare(op, o) => l.add(&columns[c], *op, get(o)?, arena),
+                        To::Like(o, escape) => l.add_like(get(o)?, *escape, arena)?,
+                    };
+                    if !any {
+                        continue 'arms;
+                    }
                 }
+                limits.push(l);
             }
+            limits = apart(limits);
         }
         let point = self.point && complete;
         for part in 0..self.table.parts.len() {
-            out.extend(found.iter().map(|f| Place {
-                part,
-                equal: f.clone(),
-                low: l.low,
-                high: l.high,
-                point,
-            }));
+            for f in &found {
+                out.extend(limits.iter().map(|l| Place {
+                    part,
+                    equal: f.clone(),
+                    low: l.low,
+                    high: l.high,
+                    point,
+                }));
+            }
         }
         if self.reverse {
             out.reverse();

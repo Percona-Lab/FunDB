@@ -6,7 +6,7 @@ use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr};
 use crate::front::Cx;
 use crate::types::{Firm, MAX_PACKET, Type};
-use crate::value::{bits, check_number, compare, printable, to_number, whole};
+use crate::value::{check_number, compare, printable, to_number, whole};
 use encoding_rs::Encoding;
 use fundb_collate::{self as collate, Collation};
 use fundb_engine::{Ready, Result};
@@ -37,6 +37,11 @@ pub const TABLE: &[Entry] = &[
         },
     ),
     special("quote", 1, 1, |b, args| {
+        let as_text = |a: Expr| match a.t.kind {
+            Kind::Bytes => b.must_be_text(a),
+            _ => a,
+        };
+        let args: Vec<_> = args.into_iter().map(as_text).collect();
         let mut t = text_of(&args);
         (t.length, t.not_null) = (args[0].t.chars().saturating_mul(2) + 2, false);
         Ok(b.call(t, quote, args))
@@ -47,9 +52,8 @@ pub const TABLE: &[Entry] = &[
         Ok(b.strict(t, soundex, args))
     }),
     special("insert_func", 4, 4, |b, args| {
-        let mut t = text_of(&[args[0].clone(), args[3].clone()]);
-        t.length = args[0].t.chars().saturating_add(args[3].t.chars());
-        Ok(b.strict(t, insert, args))
+        let n = args[0].t.chars().saturating_add(args[3].t.chars());
+        Ok(super::text::of_subject(b, args, &[3], n, insert))
     }),
     special("export_set", 3, 5, |b, args| {
         let mut t = text_of(&args[1..args.len().min(4)]);
@@ -92,7 +96,7 @@ pub const TABLE: &[Entry] = &[
         let t = args[0].t;
         Ok(Expr::info(match t.firm {
             _ if t.kind == Kind::Null => 6,
-            _ if t.kind == Kind::Bytes && args[0].column().is_some() => 2,
+            _ if t.kind == Kind::Bytes && args[0].deps != 0 => 2,
             _ if !t.is_text() && !t.is_list() => 5,
             Firm::Explicit => 0,
             Firm::Implicit => 2,
@@ -222,16 +226,15 @@ fn format_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<V
         false => to_number(&a[0], arena),
     };
     let text = match n.kind {
-        // Of large numbers only the digits that tell them from others are shown.
-        Kind::Float if n.as_float().abs() >= 1e16 => {
-            format!(
-                "{}{}{}",
-                n.as_float(),
-                if places > 0 { "." } else { "" },
-                "0".repeat(places as usize)
-            )
+        // Only the digits that tell a number from others are shown, and then zeros.
+        Kind::Float => {
+            let s = format!("{}", super::number::rounded(n.as_float(), places));
+            let (whole, fraction) = s.split_once('.').unwrap_or((&s, ""));
+            match places as usize {
+                0 => whole.into(),
+                n => format!("{whole}.{:0<n$}", &fraction[..fraction.len().min(n)]),
+            }
         }
-        Kind::Float => format!("{:.*}", places as usize, n.as_float()),
         _ => {
             let d = decimal::from_number(&n, arena).unwrap_or(n);
             let d = decimal::rescale(&d, places, arena);
@@ -239,7 +242,7 @@ fn format_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<V
         }
     };
     let (sign, text) = match text.strip_prefix('-') {
-        Some(t) if t.bytes().any(|b| matches!(b, b'1'..=b'9')) => ("-", t),
+        Some(t) if n.kind == Kind::Float || t.bytes().any(|b| matches!(b, b'1'..=b'9')) => ("-", t),
         Some(t) => ("", t),
         None => ("", &text[..]),
     };
@@ -338,7 +341,9 @@ fn soundex<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
         false => b'0',
     };
     let s = String::from_utf8_lossy(a[0].text(arena));
-    let mut letters = s.chars().filter(|c| c.is_alphabetic());
+    let mut letters = s
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic() || !c.is_ascii());
     let Some(first) = letters.next() else {
         return Ok(Value::string(b""));
     };
@@ -376,7 +381,7 @@ fn insert<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
 }
 
 fn export_set<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let set = bits(&a[0], arena);
+    let set = integer(cx, &a[0], arena)?;
     let [on, off] = [&a[1], &a[2]].map(|v| v.text(arena));
     let between = a.get(3).map_or(&b","[..], |v| v.text(arena));
     let count = a.get(4).map_or(64, |v| whole(v, arena));
@@ -392,7 +397,7 @@ fn make_set<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<
     if a[0].is_null() {
         return Ok(Value::NULL);
     }
-    let set = bits(&a[0], arena);
+    let set = integer(cx, &a[0], arena)?;
     let chosen = a[1..].iter().take(64).enumerate();
     let chosen = chosen.filter(|(i, v)| set >> i & 1 != 0 && !v.is_null());
     let parts = chosen.enumerate().flat_map(|(i, (_, v))| {

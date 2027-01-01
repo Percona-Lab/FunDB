@@ -170,6 +170,7 @@ impl Session {
         let limit = |n| Bound {
             value: Value::int(n),
             inclusive: true,
+            begins: false,
         };
         let (t, arena) = (&mut self.t, &mut self.arena);
         statement!(t, p, level, false, {
