@@ -288,7 +288,10 @@ async fn killer(address: String, found: Arc<Found>) {
         let id = &all[random.below(all.len() as u64) as usize][0];
         let done = s.sql(&format!("KILL QUERY {id}")).await;
         // The session that made the table has ended.
-        assert!(!matches!(&done, Err((code, _)) if *code != 1094), "{done:?}");
+        assert!(
+            !matches!(&done, Err((code, _)) if *code != 1094),
+            "{done:?}"
+        );
         tokio::time::sleep(Duration::from_millis(random.below(10) + 1)).await;
     }
 }
