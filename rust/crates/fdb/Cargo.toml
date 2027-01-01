@@ -1,8 +1,15 @@
 [package]
 name = "fundb-fdb"
+description = "Async client layer over FoundationDB's C library"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+links = "fdb_c"
 
 [dependencies]
+smallvec = { version = "1", features = ["const_generics"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
