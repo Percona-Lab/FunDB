@@ -245,8 +245,8 @@ func (s server) run(q string) (a answer) {
 			for i := range ptrs {
 				ptrs[i] = &values[i]
 			}
-			if err := r.Scan(ptrs...); err != nil {
-				return failed(err)
+			if err := r.Scan(ptrs...); err != nil { // the value is none of the column's type
+				return answer{code: -1, text: err.Error()}
 			}
 			row := make([]string, len(of))
 			for i, v := range values {
