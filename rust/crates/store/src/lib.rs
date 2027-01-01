@@ -74,6 +74,7 @@ pub mod locks;
 mod log;
 pub mod long;
 mod lz4;
+pub mod parallel;
 mod reliance;
 pub mod row;
 pub mod run;
