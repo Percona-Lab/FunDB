@@ -348,7 +348,11 @@ impl Binder<'_> {
 
     /// Checks the tables that a statement only reads, which those are not that `is` has.
     fn only_read(&self, is: impl Fn(usize) -> bool) -> Result<()> {
-        let all = self.scopes.last().into_iter().flat_map(|s| &s.block.sources);
+        let all = self
+            .scopes
+            .last()
+            .into_iter()
+            .flat_map(|s| &s.block.sources);
         for (i, s) in all.enumerate() {
             if let Some(t) = s.table()
                 && !is(i)
@@ -529,8 +533,9 @@ impl Binder<'_> {
             return Err(unsupported("this form of INSERT"));
         };
         let mut made = None;
+        let need = p::INSERT | if x.is_replace { p::DELETE } else { 0 };
         let done = self
-            .target(refs, p::INSERT)
+            .target(refs, need)
             .and_then(|()| self.insert_into(x).map(|i| made = Some(i)));
         let block = self.popped(done)?;
         let mut made = made.ok_or(Error::Plan("no INSERT"))?;

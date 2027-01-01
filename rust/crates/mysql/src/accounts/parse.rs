@@ -138,11 +138,14 @@ pub enum Roles {
 #[derive(Debug)]
 pub enum Statement {
     Create {
+        /// OR REPLACE.
+        replace: bool,
         quiet: bool,
         users: Vec<User>,
         settings: Settings,
     },
     CreateRole {
+        replace: bool,
         quiet: bool,
         names: Vec<AccountName>,
         admins: Vec<AccountName>,
@@ -318,6 +321,7 @@ fn is_word(b: u8) -> bool {
 }
 
 fn too_long(text: &str, what: &str, most: usize) -> Error {
+    let text: String = text.chars().take(70).collect();
     let text = format!("String '{text}' is too long for {what} (should be no longer than {most})");
     error(1470, text)
 }
@@ -441,17 +445,19 @@ impl<'t> Parser<'t> {
 
     /// The error for what comes next.
     fn syntax(&self) -> Error {
+        let (near, line) = self.near();
+        crate::error::syntax(self.of.compat, Some((&near, line)))
+    }
+
+    /// What comes next as errors have it, and its line.
+    fn near(&self) -> (String, usize) {
         let from = self.skipped();
         let line = 1 + self.text[..from].iter().filter(|b| **b == b'\n').count();
         let near: String = String::from_utf8_lossy(&self.text[from..])
             .chars()
             .take(80)
             .collect();
-        let text = format!(
-            "You have an error in your SQL syntax; check the manual that corresponds to your \
-             MySQL server version for the right syntax to use near '{near}' at line {line}"
-        );
-        error(1064, text)
+        (near, line)
     }
 
     /// A text in quotes.
@@ -757,7 +763,8 @@ impl<'t> Parser<'t> {
                     Limit::Connections => self.number()?,
                     _ => self.amount()?,
                 };
-                o.limits.push((limit, n.clamp(*range.start(), *range.end())));
+                o.limits
+                    .push((limit, n.clamp(*range.start(), *range.end())));
                 return Ok(true);
             }
         }
@@ -780,12 +787,23 @@ impl<'t> Parser<'t> {
             .ok_or_else(|| error(1210, format!("Incorrect amount '{digits}'")))
     }
 
-    fn statement(&mut self) -> Result<Statement> {
-        if self.accept("CREATE OR REPLACE") {
-            return Err(unsupported("CREATE OR REPLACE for accounts"));
+    /// Reads IF NOT EXISTS, which does not go together with OR REPLACE.
+    fn unless_there(&mut self, replace: bool) -> Result<bool> {
+        let quiet = self.accept("IF NOT EXISTS");
+        match quiet && replace {
+            true => Err(wrong_usage("OR REPLACE", "IF NOT EXISTS")),
+            false => Ok(quiet),
         }
-        if self.accept("CREATE USER") {
-            let quiet = self.accept("IF NOT EXISTS");
+    }
+
+    fn statement(&mut self) -> Result<Statement> {
+        let replace = self.accept("CREATE OR REPLACE");
+        if replace && !self.of.compat.is_maria() {
+            return Err(self.syntax());
+        }
+        let creates = replace || self.accept("CREATE");
+        if creates && self.accept("USER") {
+            let quiet = self.unless_there(replace)?;
             let users = self.list(|p| {
                 let before = p.at;
                 let t = p.peek();
@@ -801,23 +819,28 @@ impl<'t> Parser<'t> {
             })?;
             let settings = self.settings()?;
             return Ok(Statement::Create {
+                replace,
                 quiet,
                 users,
                 settings,
             });
         }
-        if self.accept("CREATE ROLE") {
-            let quiet = self.accept("IF NOT EXISTS");
+        if creates && self.accept("ROLE") {
+            let quiet = self.unless_there(replace)?;
             let names = self.accounts()?;
             let admins = match self.accept("WITH ADMIN") {
                 true => self.accounts()?,
                 false => vec![],
             };
             return Ok(Statement::CreateRole {
+                replace,
                 quiet,
                 names,
                 admins,
             });
+        }
+        if creates {
+            return Err(self.syntax());
         }
         if self.accept("ALTER USER") {
             let quiet = self.accept("IF EXISTS");
@@ -1008,6 +1031,8 @@ impl<'t> Parser<'t> {
             words.push(t.string().to_uppercase());
             Ok(())
         })?;
+        // Where MariaDB sees that a privilege is none.
+        let on = self.of.compat.is_maria().then(|| self.near());
         if !self.accept("ON") {
             if !fixed {
                 return Ok((g, Some(roles)));
@@ -1026,9 +1051,8 @@ impl<'t> Parser<'t> {
             } else if DYNAMIC.contains(&&w[..]) {
                 g.dynamic.push(w);
             } else {
-                let text = "You have an error in your SQL syntax; check the manual that \
-                    corresponds to your MySQL server version for the right syntax to use";
-                return Err(error(1149, text));
+                let near = on.as_ref().map(|(near, line)| (&near[..], *line));
+                return Err(crate::error::syntax(self.of.compat, near));
             }
         }
         self.level(&mut g)?;
@@ -1125,10 +1149,12 @@ impl<'t> Parser<'t> {
             let to = self.users()?;
             settings.tls = self.require()?;
             if self.accept("WITH") {
-                while self.limit(&mut settings)? || self.accept("GRANT OPTION") && {
-                    option = true;
-                    true
-                } {}
+                while self.limit(&mut settings)?
+                    || self.accept("GRANT OPTION") && {
+                        option = true;
+                        true
+                    }
+                {}
             }
             to
         } else {

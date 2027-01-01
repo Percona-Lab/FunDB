@@ -28,7 +28,7 @@ pub struct Shared {
     pub host: String,
     /// What CURRENT_USER() and CURRENT_ROLE() return.
     pub account: String,
-    pub roles: String,
+    pub roles: Option<String>,
     pub id: u64,
 }
 

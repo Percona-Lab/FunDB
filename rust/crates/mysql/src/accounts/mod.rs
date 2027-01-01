@@ -4,6 +4,7 @@
 //! goes by the privileges of its snapshot, and plans are made for the rights of whoever needs
 //! them (`rights`).
 
+mod errors;
 mod may;
 pub mod parse;
 pub mod rights;
@@ -13,14 +14,17 @@ use crate::error::{error, unknown_column};
 use crate::session::Session;
 use crate::statement::unread;
 use crate::variables::Vars;
+use errors::{
+    circle, failed, no_such_grant, no_user, not_granted, not_held, noted, unknown, unknown_role,
+};
 use fundb_engine::{Error, Result};
 use fundb_parser::{Parser, Stmt, Text};
 use fundb_store::accounts::{Changes, privilege as p, routine_key};
-use fundb_store::catalog::{Account, AccountName, Moment, TenantLimits};
+use fundb_store::catalog::{Account, AccountName, Compat, Moment, TenantLimits};
 use fundb_store::{Catalog, Failure};
 use fundb_wire::{Plugin, hash_password};
 use parse::{Grant, Identified, On, Roles, Secret, Settings, Statement, Surroundings, User};
-use rights::{Access, Rights, need, quoted};
+use rights::{Access, Rights, need};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -74,31 +78,6 @@ pub const DYNAMIC: [&str; 43] = [
 
 const SYSTEM_USER: &str = "SYSTEM_USER";
 
-fn failed(what: &str, names: &[AccountName]) -> Error {
-    let names: Vec<_> = names.iter().map(AccountName::quoted).collect();
-    error(
-        1396,
-        format!("Operation {what} failed for {}", names.join(",")),
-    )
-}
-
-fn unknown(n: &AccountName) -> Error {
-    error(3523, format!("Unknown authorization ID {}", quoted(n)))
-}
-
-fn not_granted(role: &AccountName, to: &AccountName) -> Error {
-    let text = format!("{} is not granted to {}", quoted(role), quoted(to));
-    error(3530, text)
-}
-
-fn no_such_grant(n: &AccountName) -> Error {
-    let text = format!(
-        "There is no such grant defined for user '{}' on host '{}'",
-        n.user, n.host
-    );
-    error(1141, text)
-}
-
 fn said(e: &Error) -> (u32, Box<str>) {
     let e = crate::error::sent(e);
     (e.code as u32, (&*e.message).into())
@@ -140,13 +119,7 @@ impl Settings {
 
 impl Identified {
     /// Changes how an account logs in.
-    fn apply(
-        &self,
-        name: &AccountName,
-        a: &mut Account,
-        usual: Plugin,
-        now: Moment,
-    ) -> Result<()> {
+    fn apply(&self, name: &AccountName, a: &mut Account, usual: Plugin, now: Moment) -> Result<()> {
         if self.discard {
             a.retained.0.clear();
         }
@@ -158,7 +131,12 @@ impl Identified {
         let hash = match &self.secret {
             None => vec![],
             Some(Secret::Password(text)) => {
-                let long = || error(1819, "Your password does not satisfy the current policy requirements");
+                let long = || {
+                    error(
+                        1819,
+                        "Your password does not satisfy the current policy requirements",
+                    )
+                };
                 hash_password(plugin, text).ok_or_else(long)?
             }
             Some(Secret::Hash(h)) => {
@@ -182,9 +160,8 @@ impl Identified {
             };
             if let Some((code, why)) = why {
                 let user = name.quoted();
-                let text = format!(
-                    "Current password can not be retained for user {user} because {why}."
-                );
+                let text =
+                    format!("Current password can not be retained for user {user} because {why}.");
                 return Err(error(code, text));
             }
             std::mem::take(&mut a.hash)
@@ -216,6 +193,10 @@ fn is_system(a: &Account) -> bool {
 }
 
 impl Work<'_> {
+    fn compat(&self) -> Compat {
+        self.vars.modes.compat
+    }
+
     /// Keeps accounts with SYSTEM_USER from those without.
     fn may_touch(&self, n: &AccountName) -> Result<()> {
         match self.all.get(n) {
@@ -231,24 +212,26 @@ impl Work<'_> {
         let held = |p: &rights::Part| p.1.roles.get(role).copied().unwrap_or(false);
         match r.parts.iter().any(held) {
             true => Ok(()),
-            false => r.need_global("WITH ADMIN, ROLE_ADMIN, SUPER", p::SUPER, Some("ROLE_ADMIN")),
+            false if self.compat().is_maria() => r
+                .need_global("", p::SUPER, None)
+                .map_err(|_| error(1698, format!("Access denied for user {}", r.name.quoted()))),
+            false => r.need_global(
+                "WITH ADMIN, ROLE_ADMIN, SUPER",
+                p::SUPER,
+                Some("ROLE_ADMIN"),
+            ),
         }
     }
 
     /// Fails for names that do not fit, or only notes it.
-    fn report(
-        &mut self,
-        what: &str,
-        names: Vec<AccountName>,
-        quiet: bool,
-        (code, text): (u32, &str),
-    ) -> Result<()> {
+    fn report(&mut self, what: &str, names: Vec<AccountName>, quiet: bool) -> Result<()> {
+        let compat = self.compat();
         if !quiet && !names.is_empty() {
-            return Err(failed(what, &names));
+            return Err(failed(compat, what, &names));
         }
         for n in names {
-            let text = format!("Authorization ID {} {text}", n.quoted());
-            self.vars.note(code | crate::convert::NOTE, text);
+            let (code, text) = noted(compat, what, &n);
+            self.vars.note(code, text);
         }
         Ok(())
     }
@@ -270,11 +253,27 @@ impl Work<'_> {
             a.changed = self.now;
             self.all.put(n.clone(), a);
         }
-        self.report(what, there, quiet, (3163, "already exists."))
+        self.report(what, there, quiet)
+    }
+
+    /// Drops the accounts that OR REPLACE is about.
+    fn make_room<'n>(
+        &mut self,
+        replace: bool,
+        names: impl IntoIterator<Item = &'n AccountName>,
+    ) -> Result<()> {
+        for n in names.into_iter().filter(|_| replace) {
+            self.rights
+                .need_global("CREATE USER", p::CREATE_USER, None)?;
+            self.may_touch(n)?;
+            self.all.drop(n);
+        }
+        Ok(())
     }
 
     fn create(&mut self, quiet: bool, users: &[User], settings: &Settings) -> Result<()> {
-        self.rights.need_global("CREATE USER", p::CREATE_USER, None)?;
+        self.rights
+            .need_global("CREATE USER", p::CREATE_USER, None)?;
         let names = users.iter().map(|u| &u.who.name).collect();
         self.add("CREATE USER", names, quiet, |w, i| {
             let u = &users[i];
@@ -287,7 +286,7 @@ impl Work<'_> {
             settings.apply(&mut a);
             for r in settings.roles.iter().flatten() {
                 if w.all.get(r).is_none() {
-                    return Err(unknown(r));
+                    return Err(unknown_role(w.compat(), r));
                 }
                 w.need_admin(r)?;
                 a.hold(r, false);
@@ -304,7 +303,11 @@ impl Work<'_> {
         admins: &[AccountName],
     ) -> Result<()> {
         let set = p::CREATE_USER | p::CREATE_ROLE;
-        self.rights.need_global("CREATE USER, CREATE ROLE", set, None)?;
+        let needs = match self.compat().is_maria() {
+            true => "CREATE USER",
+            false => "CREATE USER, CREATE ROLE",
+        };
+        self.rights.need_global(needs, set, None)?;
         self.add("CREATE ROLE", names.iter().collect(), quiet, |w, _| {
             Ok(Account {
                 plugin: w.usual.name().into(),
@@ -313,16 +316,21 @@ impl Work<'_> {
                 ..Account::default()
             })
         })?;
+        let compat = self.compat();
         for n in admins {
-            let a = self.all.edit(n).ok_or_else(|| unknown(n))?;
-            names.iter().filter(|r| *r != n).for_each(|r| a.hold(r, true));
+            let a = self.all.edit(n).ok_or_else(|| unknown(compat, n))?;
+            names
+                .iter()
+                .filter(|r| *r != n)
+                .for_each(|r| a.hold(r, true));
         }
         Ok(())
     }
 
     fn alter(&mut self, quiet: bool, users: &[User], settings: &Settings, own: bool) -> Result<()> {
         if !own {
-            self.rights.need_global("CREATE USER", p::CREATE_USER, None)?;
+            self.rights
+                .need_global("CREATE USER", p::CREATE_USER, None)?;
         }
         let mut missing = vec![];
         for u in users {
@@ -335,11 +343,12 @@ impl Work<'_> {
             u.identified.apply(n, a, self.usual, self.now)?;
             settings.apply(a);
         }
-        self.report("ALTER USER", missing, quiet, (3162, "does not exist."))
+        self.report("ALTER USER", missing, quiet)
     }
 
     fn remove(&mut self, quiet: bool, names: &[AccountName], roles: bool) -> Result<()> {
         let (what, needs, set) = match roles {
+            true if self.compat().is_maria() => ("DROP ROLE", "CREATE USER", p::CREATE_USER),
             true => (
                 "DROP ROLE",
                 "CREATE USER, DROP ROLE",
@@ -356,11 +365,12 @@ impl Work<'_> {
                 None => missing.push(n.clone()),
             }
         }
-        self.report(what, missing, quiet, (3162, "does not exist."))
+        self.report(what, missing, quiet)
     }
 
     fn rename(&mut self, pairs: &[(AccountName, AccountName)]) -> Result<()> {
-        self.rights.need_global("CREATE USER", p::CREATE_USER, None)?;
+        self.rights
+            .need_global("CREATE USER", p::CREATE_USER, None)?;
         let mut bad = vec![];
         for (from, to) in pairs {
             self.may_touch(from)?;
@@ -370,7 +380,7 @@ impl Work<'_> {
                 self.all.rename(from, to);
             }
         }
-        self.report("RENAME USER", bad, false, (0, ""))
+        self.report("RENAME USER", bad, false)
     }
 
     /// Checks that whoever runs GRANT or REVOKE has the privileges and may give them to others.
@@ -400,13 +410,20 @@ impl Work<'_> {
                 };
                 let have = r.on_table(schema, name);
                 if have & p::GRANT == 0 {
-                    return Err(r.denied_table("GRANT", name));
+                    let names = p::listed(g.set & !have & !p::GRANT);
+                    let what = if names == "USAGE" {
+                        ""
+                    } else {
+                        &format!("{names}, ")
+                    };
+                    return Err(r.denied_table(&format!("{what}GRANT"), schema, name));
                 }
-                let lacks = |(set, column): &(u64, String)| guard.need_column(*set, column).is_err();
+                let lacks =
+                    |(set, column): &(u64, String)| guard.need_column(*set, column).is_err();
                 let single = g.columns.iter().filter(|c| lacks(c));
                 let lacks = single.fold(want & !have, |all, c| all | c.0);
                 if lacks != 0 {
-                    return Err(r.denied_table(&p::listed(lacks), name));
+                    return Err(r.denied_table(&p::listed(lacks), schema, name));
                 }
             }
             On::Routine { kind, schema, name } => {
@@ -449,7 +466,13 @@ impl Work<'_> {
         }
     }
 
-    fn grant(&mut self, what: &Grant, to: &[User], settings: &Settings, option: bool) -> Result<()> {
+    fn grant(
+        &mut self,
+        what: &Grant,
+        to: &[User],
+        settings: &Settings,
+        option: bool,
+    ) -> Result<()> {
         let mut g = what.clone();
         if option && (g.set != 0 || g.dynamic.is_empty()) {
             g.set |= p::GRANT;
@@ -487,10 +510,10 @@ impl Work<'_> {
             modes.any(|m| m == "NO_AUTO_CREATE_USER")
         };
         if !there && !u.identified.given && refuses {
-            let text = "Can't find any matching row in the user table";
-            return Err(error(1133, text));
+            return Err(no_user());
         }
-        self.rights.need_global("CREATE USER", p::CREATE_USER, None)?;
+        self.rights
+            .need_global("CREATE USER", p::CREATE_USER, None)?;
         self.may_touch(n)?;
         if !there {
             let a = Account {
@@ -519,24 +542,18 @@ impl Work<'_> {
         for r in roles {
             self.need_admin(r)?;
             if self.all.get(r).is_none() {
-                return Err(unknown(r));
+                return Err(unknown_role(self.compat(), r));
             }
             self.may_touch(r)?; // whoever has the role has its SYSTEM_USER, too
         }
         for n in to {
             if self.all.get(n).is_none() {
-                return Err(unknown(n));
+                return Err(unknown(self.compat(), n));
             }
             self.may_touch(n)?;
             for r in roles {
                 if n == r || includes(self.all, r, n) {
-                    let text = format!(
-                        "User account {} is directly or indirectly granted to the role {}. The \
-                         GRANT would create a loop",
-                        quoted(n),
-                        quoted(r)
-                    );
-                    return Err(error(4027, text));
+                    return Err(circle(self.compat(), r, n));
                 }
                 if let Some(a) = self.all.edit(n) {
                     a.hold(r, admin);
@@ -613,9 +630,16 @@ impl Work<'_> {
         lenient: bool,
     ) -> Result<()> {
         roles.iter().try_for_each(|r| self.need_admin(r))?;
-        self.each(from, lenient, unknown, |_, a, _| {
+        let compat = self.compat();
+        let missing = |n: &AccountName| match (compat.is_maria(), roles.first()) {
+            (true, Some(r)) => not_held(r, n),
+            _ => unknown(compat, n),
+        };
+        self.each(from, lenient, missing, |n, a, _| {
             for r in roles {
-                a.roles.remove(r);
+                if a.roles.remove(r).is_none() && compat.is_maria() {
+                    return Err(not_held(r, n));
+                }
                 a.default_roles.retain(|o| o != r);
             }
             Ok(())
@@ -629,27 +653,31 @@ impl Work<'_> {
             }
             self.may_touch(n)?;
         }
-        let missing = || error(1133, "Can't find any matching row in the user table");
-        let a = self.all.edit(n).ok_or_else(missing)?;
+        let a = self.all.edit(n).ok_or_else(no_user)?;
         of.apply(n, a, self.usual, self.now)
     }
 
     fn set_default_roles(&mut self, roles: &Roles, to: &[AccountName]) -> Result<()> {
         if *to != [self.rights.name.clone()] {
-            self.rights.need_global("CREATE USER", p::CREATE_USER, None)?;
+            self.rights
+                .need_global("CREATE USER", p::CREATE_USER, None)?;
         }
+        let compat = self.compat();
         for n in to {
             self.may_touch(n)?;
-            let missing = || failed("SET DEFAULT ROLE", std::slice::from_ref(n));
+            let missing = || match roles {
+                Roles::These(list) if !list.is_empty() => not_granted(compat, &list[0], n),
+                _ => failed(compat, "SET DEFAULT ROLE", std::slice::from_ref(n)),
+            };
             let a = self.all.edit(n).ok_or_else(missing)?;
-            a.default_roles = chosen(roles, a, n)?;
+            a.default_roles = chosen(compat, roles, a, n)?;
         }
         Ok(())
     }
 }
 
 /// Which of the roles of an account are meant.
-fn chosen(roles: &Roles, a: &Account, n: &AccountName) -> Result<Vec<AccountName>> {
+fn chosen(c: Compat, roles: &Roles, a: &Account, n: &AccountName) -> Result<Vec<AccountName>> {
     Ok(match roles {
         Roles::None => vec![],
         Roles::Default => a.default_roles.clone(),
@@ -659,7 +687,7 @@ fn chosen(roles: &Roles, a: &Account, n: &AccountName) -> Result<Vec<AccountName
         }
         Roles::These(list) => {
             if let Some(r) = list.iter().find(|r| !a.roles.contains_key(r)) {
-                return Err(not_granted(r, n));
+                return Err(not_granted(c, r, n));
             }
             list.clone()
         }
@@ -681,7 +709,9 @@ fn take<K: Ord>(from: &mut BTreeMap<K, u64>, key: &K, set: u64) -> u64 {
     match have & !set {
         0 => _ = from.remove(key),
         left => {
-            from.get_mut(key).map(|p| *p = left);
+            if let Some(p) = from.get_mut(key) {
+                *p = left;
+            }
         }
     }
     have
@@ -864,7 +894,7 @@ impl Session {
     /// Makes the session one of an account.
     pub fn sign_in(&mut self, name: AccountName, c: &Catalog, expired: bool) {
         let from = crate::front::lock(&self.vars.shared).host.clone();
-        self.vars.access = Access::of(name, &from, &c.accounts);
+        self.vars.access = Access::of(name, &from, &c.accounts, self.vars.modes.is_maria());
         self.vars.tell_access();
         self.expired = expired;
     }
@@ -885,10 +915,16 @@ impl Session {
             let c = self.server.db.catalog().await?;
             self.vars.follow(&c);
             let r = self.vars.access.rights();
-            let own = r.own().ok_or_else(|| unknown(&r.name))?;
+            let compat = self.vars.modes.compat;
+            let own = r.own().ok_or_else(|| unknown(compat, &r.name))?;
+            if let (true, Roles::These(list)) = (compat.is_maria(), roles)
+                && let Some(r) = list.iter().find(|r| c.accounts.get(r).is_none())
+            {
+                return Err(unknown_role(compat, r));
+            }
             let list = match roles {
                 Roles::Default => None,
-                roles => Some(chosen(roles, own, &r.name)?),
+                roles => Some(chosen(compat, roles, own, &r.name)?),
             };
             self.vars.access.set_roles(list);
             self.vars.tell_access();
@@ -916,15 +952,24 @@ impl Session {
             };
             match &s {
                 Statement::Create {
+                    replace,
                     quiet,
                     users,
                     settings,
-                } => w.create(*quiet, users, settings),
+                } => {
+                    let names = users.iter().map(|u| &u.who.name);
+                    let done = w.make_room(*replace, names);
+                    done.and_then(|()| w.create(*quiet, users, settings))
+                }
                 Statement::CreateRole {
+                    replace,
                     quiet,
                     names,
                     admins,
-                } => w.create_roles(*quiet, names, admins),
+                } => {
+                    let done = w.make_room(*replace, names);
+                    done.and_then(|()| w.create_roles(*quiet, names, admins))
+                }
                 Statement::Alter {
                     quiet,
                     users,

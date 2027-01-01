@@ -120,9 +120,7 @@ impl Session {
             }),
             Stmt::Flush(x) => {
                 let (names, own) = match x.tp {
-                    FlushStmtType::Privileges => {
-                        ("RELOAD or FLUSH_PRIVILEGES", "FLUSH_PRIVILEGES")
-                    }
+                    FlushStmtType::Privileges => ("RELOAD or FLUSH_PRIVILEGES", "FLUSH_PRIVILEGES"),
                     FlushStmtType::Status => ("RELOAD or FLUSH_STATUS", "FLUSH_STATUS"),
                     _ => ("RELOAD or FLUSH_TABLES", "FLUSH_TABLES"),
                 };

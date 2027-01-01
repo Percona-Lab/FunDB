@@ -13,11 +13,11 @@ use crate::types::Type;
 use crate::variables::{Change, Form, RESET, RESET_IF_EXISTS, Scope, clock};
 use fundb_engine::{Error, Result};
 use fundb_parser::{
-    self as parser, AnalyzeTableStmt, CompletionType, ExecuteStmt, Expr as Ast,
+    self as parser, AnalyzeTableStmt, CompletionType, ExecuteStmt, Expr as Ast, FlushStmtType,
     HistogramOperationType, PrepareStmt, SetStmt, Stmt, Text, VariableAssignment,
 };
 use fundb_store::accounts::privilege;
-use fundb_store::catalog::{Moment, Setting};
+use fundb_store::catalog::{Compat, Moment, Setting};
 use fundb_store::ddl::IDENTITY;
 use fundb_store::{Kind, Level, OwnedValue, Value};
 use fundb_wire::Columns;
@@ -135,6 +135,19 @@ impl Session {
             | Stmt::SetDefaultRole(_) => {
                 let text = s.text().map_or(&[][..], |t| t.original());
                 self.account_statement(text).await?;
+            }
+            Stmt::Flush(x) => {
+                if x.read_lock {
+                    return Err(unsupported("FLUSH TABLES WITH READ LOCK"));
+                }
+                self.learn_rights().await?;
+                self.may_define(s)?;
+                self.commit().await?;
+                if x.tp == FlushStmtType::Privileges && self.vars.modes.compat == Compat::MySql97 {
+                    let text = "'FLUSH PRIVILEGES' is deprecated and will be removed in a future \
+                        release.";
+                    self.vars.note(1681, text);
+                }
             }
             Stmt::AnalyzeTable(x) => {
                 self.learn_rights().await?;

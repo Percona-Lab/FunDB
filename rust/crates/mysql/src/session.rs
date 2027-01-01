@@ -877,8 +877,13 @@ impl Session {
             (a, b) => a.min(b),
         };
         if self.expired && !self.changes_own_password(s) {
-            let text = "You must reset your password using ALTER USER statement before executing \
-                this statement.";
+            let text = match self.vars.modes.is_maria() {
+                true => "You must SET PASSWORD before executing this statement",
+                false => {
+                    "You must reset your password using ALTER USER statement before executing this \
+                     statement."
+                }
+            };
             return self.failed(error(1820, text));
         }
         let stop = self.stop.clone();

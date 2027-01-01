@@ -240,7 +240,7 @@ limits of FoundationDB (`fundb_transaction_bytes`, `fundb_transaction_seconds`),
 `FUNDB_STATEMENTS` has new columns `WORK_MS`, `VERSION_WAIT_MS`, `READ_WAIT_MS`, `COMMIT_WAIT_MS`, `BYTES_WRITTEN`, and `SUM_CPU_TIME` in `performance_schema` is no longer 0. In `SHOW STATUS`,
 `Fundb_memory_used` is the memory of the process as before, and `Fundb_memory_statements` what counts for the limit.
 
-**What it costs:** 0.3 to 0.6 µs for each statement, all statistics included, of which 0.2 µs are for the parts of the time. Go needed 4 to 13 µs. In whole point selects the difference is smaller than the noise.
+**What it costs:** about 4 µs for each statement in a busy server (sysbench read-write with 16 clients: 80 µs of a transaction with 20 statements, 3% of its CPU), by profiles from before and after. In a benchmark of its own it is 0.3 to 0.6 µs, because everything is in the caches there. Go needs 4 to 13 µs in such a benchmark.
 
 **What we learned:** an `async fn` that gets a future and waits for it has room for it twice, once as an argument and once as its own variable. Each level doubles that. Passing it pinned made the memory
 allocated for a point select 29% smaller (33 to 24 KB).

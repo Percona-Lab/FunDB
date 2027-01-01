@@ -49,12 +49,7 @@ fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
 }
 
 impl Connection {
-    pub fn new(
-        server: Arc<Server>,
-        logins: Arc<Logins>,
-        link: Arc<Link>,
-        id: u32,
-    ) -> Connection {
+    pub fn new(server: Arc<Server>, logins: Arc<Logins>, link: Arc<Link>, id: u32) -> Connection {
         Connection {
             server,
             logins,
@@ -113,7 +108,10 @@ impl Handler for Connection {
         let user = String::from_utf8_lossy(login.user);
         let found = c.accounts.login(&user, &hosts);
         self.account = found.map(|(n, a)| (n.clone(), a.clone()));
-        let usual = || self.server.usual_plugin(self.server.globals.compat().is_maria());
+        let usual = || {
+            self.server
+                .usual_plugin(self.server.globals.compat().is_maria())
+        };
         let Some((name, a)) = &self.account else {
             return Ok(Account {
                 exists: false,
@@ -158,6 +156,10 @@ impl Handler for Connection {
         let end = Arc::new(move || link.hang_up(None));
         self.server.refresh().await.map_err(told)?;
         let host = hosts(&self.link).0;
+        if a.locked && self.server.globals.compat().is_maria() {
+            let text = "Access denied, this account is locked";
+            return Err(self.refused(4151, text).into());
+        }
         if a.locked {
             let text = format!("Access denied for user '{user}'@'{host}'. Account is locked.");
             return Err(self.refused(3118, text).into());

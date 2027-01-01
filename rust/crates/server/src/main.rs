@@ -11,9 +11,7 @@ use fundb_server::login::{First, Logins, prepare};
 use fundb_server::metrics::Metrics;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
-use fundb_wire::{
-    Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve,
-};
+use fundb_wire::{Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve};
 use options::{Options, usage};
 use std::borrow::Cow;
 use std::collections::HashMap;

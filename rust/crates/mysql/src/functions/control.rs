@@ -48,7 +48,10 @@ pub const TABLE: &[Entry] = &[
         Returns::Session(NAME),
         |cx, arena, _| {
             let roles = cx.front::<Front>()?.shared().roles.clone();
-            Ok(Value::string(arena.copy(roles.as_bytes())?))
+            Ok(match roles {
+                Some(r) => Value::string(arena.copy(r.as_bytes())?),
+                None => Value::NULL,
+            })
         },
     ),
     entry("connection_id", 0, 0, Returns::Session(ID), |cx, _, _| {

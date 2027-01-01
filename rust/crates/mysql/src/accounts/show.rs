@@ -1,8 +1,9 @@
 //! Accounts as SHOW and the tables of `mysql` and `information_schema` tell them.
 
+use super::DYNAMIC;
+use super::errors::{failed, no_such_grant, no_user, not_granted};
 use super::parse::{self, MARIA, Statement, is_native};
 use super::rights::{Part, joined, quoted, roles_within};
-use super::{DYNAMIC, failed, no_such_grant, not_granted};
 use crate::describe::{quote_name, quote_text};
 use crate::listing::{Cell, Listing, row};
 use crate::variables::Vars;
@@ -19,9 +20,11 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, text: &[u8]) -> Resu
     let rights = vars.access.rights();
     let may_see = |own: bool| match own {
         true => Ok(()),
+        false if vars.modes.is_maria() => rights.need_schema(p::SELECT, "mysql"),
         false => rights.need_table(p::SELECT, "mysql", "user"),
     };
-    let maria = vars.modes.is_maria();
+    let compat = vars.modes.compat;
+    let maria = compat.is_maria();
     match parse::read(text, &vars.surroundings(schema))? {
         Statement::Grants { of, using } => {
             let n = &of.name;
@@ -29,7 +32,27 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, text: &[u8]) -> Resu
             let a = c.accounts.get(n).ok_or_else(|| no_such_grant(n))?;
             let given = using.iter().flatten();
             if let Some(r) = given.clone().find(|r| !a.roles.contains_key(r)) {
-                return Err(not_granted(r, n));
+                return Err(not_granted(compat, r, n));
+            }
+            let title = format!(
+                "Grants for {}",
+                if maria && a.is_role() {
+                    n.user.to_string()
+                } else {
+                    n.to_string()
+                }
+            );
+            if maria {
+                let more = match *n == rights.name {
+                    true => rights.parts.iter().skip(1).cloned().collect(),
+                    false if a.is_role() => roles_within(&c.accounts, a.roles.keys()),
+                    false => vec![],
+                };
+                let own = (n.clone(), a.clone());
+                let all = std::iter::once(&own).chain(&more);
+                let rows = all.flat_map(|(n, a)| grants(true, n, a, a));
+                let rows = rows.map(|g| row![g]).collect();
+                return Ok(Listing::new("Grants", rows).rename(0, title));
             }
             let mut all = Account::clone(a);
             if *n == rights.name && using.is_none() {
@@ -38,13 +61,16 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, text: &[u8]) -> Resu
             for (_, r) in roles_within(&c.accounts, given) {
                 all.add(&r);
             }
-            let rows = grants(maria, n, a, &all);
+            let rows = grants(false, n, a, &all);
             let rows = rows.into_iter().map(|g| row![g]).collect();
-            Ok(Listing::new("Grants", rows).rename(0, format!("Grants for {n}")))
+            Ok(Listing::new("Grants", rows).rename(0, title))
         }
         Statement::CreateText(n) => {
             may_see(n == rights.name)?;
-            let missing = || failed("SHOW CREATE USER", std::slice::from_ref(&n));
+            let missing = || match maria {
+                true => no_user(),
+                false => failed(compat, "SHOW CREATE USER", std::slice::from_ref(&n)),
+            };
             let a = c.accounts.get(&n).ok_or_else(missing)?;
             let hex = vars.is_on("print_identified_with_as_hex");
             let text = if maria {
@@ -271,7 +297,13 @@ fn grants(maria: bool, n: &AccountName, a: &Account, x: &Account) -> Vec<String>
             add(&what, &on, t.all & p::GRANT != 0);
         }
     }
-    for kind in ["PROCEDURE", "FUNCTION", "LIBRARY", "PACKAGE BODY", "PACKAGE"] {
+    for kind in [
+        "PROCEDURE",
+        "FUNCTION",
+        "LIBRARY",
+        "PACKAGE BODY",
+        "PACKAGE",
+    ] {
         for (schema, all) in &x.routines {
             for (key, set) in all {
                 let (of, name) = kind_of(key);
@@ -526,7 +558,13 @@ pub fn table(vars: &Vars, c: &Catalog, name: &str) -> Option<Listing> {
         "role_edges" => {
             for (n, a) in all {
                 for (r, admin) in &a.roles {
-                    rows.push(row![&r.host[..], &r.user[..], &n.host[..], &n.user[..], y(*admin)]);
+                    rows.push(row![
+                        &r.host[..],
+                        &r.user[..],
+                        &n.host[..],
+                        &n.user[..],
+                        y(*admin)
+                    ]);
                 }
             }
             "FROM_HOST FROM_USER TO_HOST TO_USER WITH_ADMIN_OPTION".into()
@@ -558,7 +596,7 @@ fn on_tables<'a>(
 ) -> impl Iterator<Item = OnTable<'a>> {
     all.flat_map(|(n, a)| {
         a.tables.iter().flat_map(move |(schema, tables)| {
-            let of = move |(table, t)| (n, &**a, &schema[..], &String::as_str(table)[..], t);
+            let of = move |(table, t)| (n, &**a, &schema[..], String::as_str(table), t);
             tables.iter().map(of)
         })
     })

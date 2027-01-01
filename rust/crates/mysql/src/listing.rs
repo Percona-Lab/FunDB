@@ -161,7 +161,10 @@ const TABLES: [(&str, Make); 26] = [
     ("USER_ATTRIBUTES", show::user_attributes),
     ("ENABLED_ROLES", show::enabled_roles),
     ("APPLICABLE_ROLES", show::applicable_roles),
-    ("ADMINISTRABLE_ROLE_AUTHORIZATIONS", show::administrable_roles),
+    (
+        "ADMINISTRABLE_ROLE_AUTHORIZATIONS",
+        show::administrable_roles,
+    ),
     ("ROLE_TABLE_GRANTS", show::role_table_grants),
     ("ROLE_COLUMN_GRANTS", show::role_column_grants),
     ("ROLE_ROUTINE_GRANTS", show::role_routine_grants),
@@ -532,7 +535,13 @@ pub fn show(
         Some(&*given)
     };
     let current = || schema.ok_or_else(|| error(1046, "No database selected"));
-    let needed = || current().and_then(|s| rights.need_any(s).map(|()| s));
+    let needed = || {
+        let s = current()?;
+        match all.schemas.contains_key(s) {
+            true => rights.need_any(s).map(|()| s),
+            false => Ok(s), // the error is that there is none
+        }
+    };
     let shown = || {
         let t = x
             .table
@@ -547,7 +556,7 @@ pub fn show(
             let whole = x.tp == S::CreateTable;
             if !g.has(privilege::TABLE, whole) {
                 let command = if whole { "SHOW" } else { "SELECT" };
-                return Err(rights.denied_table(command, &name));
+                return Err(rights.denied_table(command, &schema, &name));
             }
         }
         match c.table(&schema, &name) {
@@ -670,7 +679,9 @@ pub fn show(
             l.rename(0, title)
         }
         S::CreateDatabase => {
-            rights.need_any(&given)?;
+            if !rights.sees(&given) {
+                return Err(rights.denied_here(&given));
+            }
             let s = c
                 .schemas
                 .get(&*given)

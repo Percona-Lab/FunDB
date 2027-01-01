@@ -35,6 +35,8 @@ pub struct Rights {
     pub name: AccountName,
     /// The host that the client comes from.
     from: Box<str>,
+    /// Whether messages are like MariaDB's.
+    maria: bool,
     /// Everything, though maybe not give it to others.
     pub all: bool,
     /// The account and its roles with those granted to them. Nothing if it was dropped.
@@ -69,16 +71,20 @@ pub(super) fn roles_within<'r>(
 pub fn administrator() -> Account {
     Account {
         global: p::GLOBAL | p::GRANT,
-        dynamic: super::DYNAMIC.iter().map(|d| (d.to_string(), true)).collect(),
+        dynamic: super::DYNAMIC
+            .iter()
+            .map(|d| (d.to_string(), true))
+            .collect(),
         ..Account::default()
     }
 }
 
 impl Rights {
-    fn new(name: AccountName, from: &str, parts: Vec<Part>) -> Rights {
+    fn new(name: AccountName, from: &str, parts: Vec<Part>, maria: bool) -> Rights {
         let mut r = Rights {
             name,
             from: from.into(),
+            maria,
             all: false,
             parts,
             id: 0,
@@ -178,6 +184,13 @@ impl Rights {
         error(1044, text)
     }
 
+    /// The same with the host of the client, as SHOW CREATE DATABASE has it.
+    pub fn denied_here(&self, schema: &str) -> Error {
+        let client = self.client();
+        let text = format!("Access denied for user {client} to database '{schema}'");
+        error(1044, text)
+    }
+
     pub fn need_schema(&self, set: u64, schema: &str) -> Result<()> {
         match self.on_schema(schema) & set == set {
             true => Ok(()),
@@ -196,7 +209,7 @@ impl Rights {
     pub fn need_table(&self, set: u64, schema: &str, name: &str) -> Result<()> {
         match set & !self.on_table(schema, name) {
             0 => Ok(()),
-            lacks => Err(self.denied_table(&named(lacks), name)),
+            lacks => Err(self.denied_table(&named(lacks), schema, name)),
         }
     }
 
@@ -205,9 +218,13 @@ impl Rights {
         format!("'{}'@'{}'", self.name.user, self.from)
     }
 
-    pub fn denied_table(&self, command: &str, table: &str) -> Error {
+    pub fn denied_table(&self, command: &str, schema: &str, table: &str) -> Error {
         let client = self.client();
-        let text = format!("{command} command denied to user {client} for table '{table}'");
+        let table = match self.maria {
+            true => format!("{}.{}", quote_name(schema), quote_name(table)),
+            false => format!("'{table}'"),
+        };
+        let text = format!("{command} command denied to user {client} for table {table}");
         error(1142, text)
     }
 
@@ -233,6 +250,7 @@ impl Rights {
         }
         Some(Guard {
             rights: self.clone(),
+            schema: schema.into(),
             name: name.into(),
             all: self.on_table(schema, name),
             columns,
@@ -266,9 +284,7 @@ impl Rights {
         let g = self.guard(&t.schema, &t.name);
         move |column| {
             let set = g.as_ref().map_or(p::COLUMN, |g| g.on_column(column));
-            named(set & p::COLUMN)
-                .to_lowercase()
-                .replace(", ", ",")
+            named(set & p::COLUMN).to_lowercase().replace(", ", ",")
         }
     }
 }
@@ -285,6 +301,7 @@ pub(super) fn need(names: &str) -> Error {
 #[derive(Clone, Debug)]
 pub struct Guard {
     rights: Arc<Rights>,
+    schema: Box<str>,
     name: Box<str>,
     all: u64,
     columns: BTreeMap<String, u64>,
@@ -301,16 +318,19 @@ impl Guard {
         some.fold(self.all, |all, p| all | p) & set != 0
     }
 
-    /// Fails if none of a set is allowed for the table or one of its columns.
+    /// Fails if none of a set is allowed for the table or one of its columns. If reading would do,
+    /// it is what the message is about.
     pub fn need(&self, set: u64) -> Result<()> {
         match self.has(set, false) {
             true => Ok(()),
+            false if set & p::SELECT != 0 => Err(self.denied(p::SELECT)),
             false => Err(self.denied(set)),
         }
     }
 
     pub fn denied(&self, set: u64) -> Error {
-        self.rights.denied_table(&named(set), &self.name)
+        self.rights
+            .denied_table(&named(set), &self.schema, &self.name)
     }
 
     pub fn need_column(&self, set: u64, column: &str) -> Result<()> {
@@ -375,15 +395,15 @@ impl Access {
             login: name.clone(),
             from: from.into(),
             roles: None,
-            rights: Arc::new(Rights::new(name, from, parts)),
+            rights: Arc::new(Rights::new(name, from, parts, false)),
             of: None,
         }
     }
 
-    pub fn of(name: AccountName, from: &str, all: &Arc<Accounts>) -> Access {
+    pub fn of(name: AccountName, from: &str, all: &Arc<Accounts>, maria: bool) -> Access {
         let mut a = Access::everything(&name.user, from);
         a.login = name.clone();
-        a.rights = Arc::new(Rights::new(name, from, vec![]));
+        a.rights = Arc::new(Rights::new(name, from, vec![], maria));
         a.of = Some(Arc::default());
         a.refresh(all);
         a
@@ -416,7 +436,7 @@ impl Access {
         let same = |a: &Part, b: &Part| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1);
         let old = &self.rights.parts;
         if old.len() != parts.len() || !old.iter().zip(&parts).all(|(a, b)| same(a, b)) {
-            self.rights = Arc::new(Rights::new(name, &self.from, parts));
+            self.rights = Arc::new(Rights::new(name, &self.from, parts, self.rights.maria));
         }
         true
     }
@@ -433,16 +453,19 @@ impl Access {
         self.set_roles(None);
     }
 
-    /// What CURRENT_ROLE() returns.
-    pub fn active(&self) -> String {
+    /// What CURRENT_ROLE() returns. In MariaDB it is NULL without a role.
+    pub fn active(&self) -> Option<String> {
+        let maria = self.rights.maria;
+        let none = (!maria).then(|| "NONE".to_string());
         let Some(own) = self.rights.own() else {
-            return "NONE".into();
+            return none;
         };
         let list = self.roles.as_ref().unwrap_or(&own.default_roles);
         let held: BTreeSet<_> = list.iter().filter(|r| own.roles.contains_key(r)).collect();
-        match held.is_empty() {
-            true => "NONE".into(),
-            false => joined(held),
+        match held.first() {
+            None => none,
+            Some(r) if maria => Some(r.user.to_string()),
+            Some(_) => Some(joined(held)),
         }
     }
 }

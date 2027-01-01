@@ -1,5 +1,5 @@
 /// The SQLSTATE of errors that do not have HY000, by their numbers.
-const STATES: [(u16, &[u8; 5]); 225] = [
+const STATES: [(u16, &[u8; 5]); 226] = [
     (1022, b"23000"),
     (1037, b"HY001"),
     (1038, b"HY001"),
@@ -225,6 +225,7 @@ const STATES: [(u16, &[u8; 5]); 225] = [
     (1845, b"0A000"),
     (1846, b"0A000"),
     (1859, b"23000"),
+    (1959, b"OP000"),
 ];
 
 pub(crate) fn state_of(code: u16) -> &'static [u8; 5] {

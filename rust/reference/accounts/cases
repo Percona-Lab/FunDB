@@ -218,3 +218,11 @@ RENAME USER acc6 TO acc2
 SELECT User, Host, account_locked, password_expired, max_user_connections, Select_priv FROM mysql.user WHERE User LIKE 'acc%' ORDER BY 1
 DROP USER acc6, acc2, acc3@localhost
 DROP DATABASE acc
+# replacing accounts
+CREATE OR REPLACE USER acc7 IDENTIFIED BY 'Test-1234'
+GRANT SELECT ON acc.* TO acc7
+CREATE OR REPLACE USER acc7 IDENTIFIED BY 'Test-5678'
+SHOW GRANTS FOR acc7
+CREATE OR REPLACE USER IF NOT EXISTS acc7
+CREATE OR REPLACE ROLE accr7
+DROP USER IF EXISTS acc7; DROP ROLE IF EXISTS accr7
