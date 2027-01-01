@@ -3,6 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,4 +294,76 @@ func TestParameterTypes(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	want(t, db, []string{"1"}, "SELECT 1")
+}
+
+// TestIndexOnEmpty adds indexes to an empty table, which is one step, at the moment in which
+// others insert the first rows.
+func TestIndexOnEmpty(t *testing.T) {
+	db := open(t, true)
+	one, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/%s?interpolateParams=true", addr2, t.Name())) // the sessions are on two servers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	for round := range 15 {
+		exec(t, db, "DROP TABLE IF EXISTS t")
+		exec(t, db, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, a INT, b INT)"+[]string{"", " PARTITION BY HASH(id) PARTITIONS 3"}[round%2])
+		var wg sync.WaitGroup
+		var rows atomic.Int64
+		begin := make(chan struct{})
+		for w := range 8 {
+			wg.Go(func() {
+				c := []*sql.DB{db, one}[w%2]
+				<-begin
+				time.Sleep(time.Duration(w*round) * time.Millisecond)
+				for i := range 10 {
+					_, err := c.Exec("INSERT INTO t (a, b) VALUES (?, ?)", w*1000+i, i%3)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					rows.Add(1)
+				}
+			})
+		}
+		close(begin)
+		exec(t, db, "ALTER TABLE t ADD INDEX a (a)")
+		if _, err := db.Exec("CREATE INDEX b ON t (b, a)"); err != nil {
+			t.Error(err)
+		}
+		wg.Wait()
+		n := fmt.Sprint(rows.Load())
+		want(t, db, []string{n}, "SELECT count(*) FROM t FORCE INDEX (PRIMARY)")
+		want(t, db, []string{n}, "SELECT count(*) FROM t FORCE INDEX (a) WHERE a>=0")
+		want(t, db, []string{n}, "SELECT count(*) FROM t FORCE INDEX (b) WHERE b>=0")
+		want(t, db, []string{}, "SELECT x.id FROM t x FORCE INDEX (PRIMARY) LEFT JOIN t y FORCE INDEX (b) ON y.b=x.b AND y.a=x.a AND y.id=x.id WHERE y.id IS NULL")
+		want(t, one, []string{"2"}, "SELECT count(*) FROM information_schema.statistics WHERE table_schema=database() AND table_name='t' AND seq_in_index=1 AND index_name IN ('a','b')")
+	}
+	// Either the index finds two equal rows, or one of the rows finds the index.
+	complete := 0
+	for round := range 20 {
+		exec(t, db, "DROP TABLE IF EXISTS t")
+		exec(t, db, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, a INT)")
+		var wg sync.WaitGroup
+		for w := range 6 {
+			wg.Go(func() {
+				time.Sleep(time.Duration(round) * time.Millisecond)
+				if _, err := []*sql.DB{db, one}[w%2].Exec("INSERT INTO t (a) VALUES (1)"); err != nil {
+					wantCode(t, err, 1062, "INSERT")
+				}
+			})
+		}
+		_, err := db.Exec("ALTER TABLE t ADD UNIQUE u (a)")
+		wg.Wait()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM t FORCE INDEX (PRIMARY)").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if err != nil {
+			wantCode(t, err, 1062, "ADD UNIQUE")
+		} else if complete++; n != 1 {
+			t.Errorf("%d equal rows in a unique index", n)
+		}
+	}
+	t.Logf("the unique index was added in %d of 20 rounds", complete)
 }

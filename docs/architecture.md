@@ -361,7 +361,8 @@ autocommit statements then retry on their own.
 
 `CREATE INDEX` does not block writes. Writers maintain the new index from the
 first step, existing rows are indexed in small transactions that shrink when
-they conflict with writers, and then the index becomes public.
+they conflict with writers, and then the index becomes public. Without rows, all of
+this is one transaction.
 
 `ALTER TABLE` changes only the definition if every stored row is valid under the
 new one: columns have ids, so adding, dropping, moving and renaming them leaves

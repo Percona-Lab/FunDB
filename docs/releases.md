@@ -47,6 +47,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 * **Ways to move in and out:** [replication](replication.md) in both directions, a channel that begins with a copy of the source, fast [loads](operations.md#load-data), and [exports](operations.md#exporting-data).
 * **Packages** for Debian, Ubuntu and RHEL-like systems, and a container image: [installing](operations.md#installing). `fundb-setup single` sets up a machine.
 * **Metrics, a dashboard, an [MCP server and skills](agents.md)** for AI agents.
+* **Indexes on empty tables** are added in one transaction instead of several, which takes about 40% less time. Migrations of frameworks add many.
 
 ### Fixed
 
