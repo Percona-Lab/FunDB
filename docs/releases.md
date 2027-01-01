@@ -75,6 +75,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 ### Known problems
 
 * A transaction or query ends after 5 seconds and can write 10 MB, unless [long](operations.md#long-transactions) and [large transactions](operations.md#large-transactions) are turned on.
+* Schema changes do not wait for each other. With thousands of tables and several clients that change definitions at the same time, some take seconds and a few fail with error 1213: repeat those.
 * More is in [what differs](compatibility.md#what-differs-in-all-modes).
 
 ### Made with

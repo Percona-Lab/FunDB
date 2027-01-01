@@ -74,6 +74,9 @@ sysbench `oltp_point_select`, machine A, queries per second:
 
 Limits of 2 and 24 instead of 8 were the same or worse.
 
+On a machine with 16 cores and 4 client threads the same holds: 12,200 became 14,200 with 8 connections, 50,500 became 46,400 with 64, and with 256 both had 74,000 to 76,000. So the
+middle loses 6 to 8%, for which there is no cure yet: a limit of 32 there gave 47,400. FoundationDB's library has this setting only for the whole process.
+
 **The commit proxy waits half a millisecond** before it commits if nothing else is going on (`commit_transaction_batch_interval_from_idle`).
 `fundb-setup` and the image set it to 0: updates from one connection went from 458 to 632 per second, and 16 and 64 connections did not get slower.
 A cluster that was set up by other means keeps FoundationDB's default.
