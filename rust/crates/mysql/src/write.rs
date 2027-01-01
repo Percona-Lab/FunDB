@@ -8,6 +8,7 @@ use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front};
 use crate::plan::{Aim, Needs, Planner};
 use crate::query::{Block, Source, What};
+use crate::rules::{COMPUTED, Given, Row, Rules, computed, is_computed};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
 use crate::types::Type;
@@ -20,7 +21,8 @@ use fundb_parser::{
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::table::Table;
 use fundb_store::{Access, Arena, Failure, Kind, RowLock, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 /// A statement that changes rows, with its names looked up.
@@ -38,6 +40,7 @@ pub struct Insert {
     clash: How,
     old_values: u32,
     ignore: bool,
+    rules: Rules,
 }
 
 /// What the answer to an INSERT depends on besides the numbers of rows.
@@ -72,6 +75,8 @@ pub struct Update {
     block: Block,
     /// The source, the column and its value.
     set: Vec<(usize, usize, Expr)>,
+    /// Of the sources that change.
+    rules: BTreeMap<usize, Rules>,
 }
 
 impl Change {
@@ -92,14 +97,14 @@ impl Change {
 }
 
 /// What a function needs to know of a column that gets a value.
-const ADJUST: i64 = 1;
+pub const ADJUST: i64 = 1;
 const NUMBERED: i64 = 2;
 
 /// The scale of the NULL that stands for DEFAULT if the column has none. The error is that of the
 /// column, after those of the columns before it.
 const LACKING: u8 = 1;
 
-fn about(table: usize, column: usize, flags: i64) -> Expr {
+pub fn about(table: usize, column: usize, flags: i64) -> Expr {
     Expr::info((table as i64) << 32 | (column as i64) << 8 | flags)
 }
 
@@ -111,12 +116,15 @@ fn column_of<'f>(f: &'f Front, about: &Value) -> Result<&'f catalog::Column> {
 }
 
 /// Converts a value for a column.
-fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+pub fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let c = column_of(cx.front::<Front>()?, &a[1])?;
     let flags = a[1].n as i64;
     let mut v = a[0];
     if v.is_null() && v.scale == LACKING {
         return lacking(cx, arena, &a[1..]);
+    }
+    if v.is_null() && v.scale == COMPUTED {
+        return Ok(v);
     }
     if flags & NUMBERED != 0 {
         // NULL and 0 ask for the next number.
@@ -162,7 +170,6 @@ fn check_table(t: &Table, alias: &str, what: &str) -> Result<()> {
         ));
     }
     let lacks = [
-        (!d.checks.is_empty(), "CHECK constraints"),
         (!d.foreign_keys.is_empty(), "foreign keys"),
         (!d.triggers.is_empty(), "triggers"),
         (d.versioning.is_some() || d.period.is_some(), "periods"),
@@ -180,6 +187,19 @@ fn is_default(e: &Ast) -> bool {
     matches!(bare(e), Ast::Default(d) if d.name.is_none())
 }
 
+/// A generated column gets no value but DEFAULT.
+fn allow_generated(t: &Table, column: usize, default: bool) -> Result<()> {
+    let c = &t.def.columns[column];
+    if c.generated.is_empty() || default {
+        return Ok(());
+    }
+    let (c, t) = (&c.name, &t.name);
+    Err(error(
+        3105,
+        format!("The value specified for generated column '{c}' in table '{t}' is not allowed."),
+    ))
+}
+
 fn no_default(c: &catalog::Column) -> Error {
     error(
         1364,
@@ -189,8 +209,8 @@ fn no_default(c: &catalog::Column) -> Error {
 
 /// The DEFAULT of a column, or nothing if it has none.
 fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
-    if !c.default_expr.is_empty() {
-        return Err(unsupported("expressions as DEFAULT"));
+    if !c.default_expr.is_empty() || !c.generated.is_empty() {
+        return Ok(Some(computed()));
     }
     if c.default_now {
         return Ok(Some(crate::functions::now(b, c.scale)));
@@ -291,20 +311,24 @@ impl Binder<'_> {
         if x.with.is_some() || !x.returning.is_empty() {
             return Err(unsupported("this form of UPDATE"));
         }
-        let mut set = vec![];
+        let (mut set, mut rules) = (vec![], BTreeMap::new());
         let done = self.target(&x.table_refs).and_then(|()| {
             for a in &x.list {
                 let (s, c, t) = self.assigned(a)?;
                 check_table(&t, &t.name, "UPDATE")?;
+                allow_generated(&t, c, is_default(&a.expr))?;
                 let e = self.value_for(&t.def.columns[c], &a.expr)?;
                 set.push((s, c, e));
+                if let Entry::Vacant(v) = rules.entry(s) {
+                    v.insert(self.rules(&t.name, &t.def)?);
+                }
             }
             let order = x.order.as_ref().map_or(&[][..], |o| &o.items);
             self.which(&x.where_, order, x.limit.as_deref())
         });
         let block = self.popped(done)?;
         check_reads(&block, &set.iter().map(|s| s.0).collect())?;
-        Ok(Change::Update(Box::new(Update { block, set })))
+        Ok(Change::Update(Box::new(Update { block, set, rules })))
     }
 
     pub fn delete(&mut self, x: &DeleteStmt) -> Result<Change> {
@@ -397,6 +421,9 @@ impl Binder<'_> {
             if block.out.len() != columns.len() {
                 return Err(miscount(1));
             }
+            for &c in &columns {
+                allow_generated(&table, c, false)?;
+            }
             From::Query(Box::new(block))
         } else {
             let mut rows = vec![];
@@ -410,6 +437,7 @@ impl Binder<'_> {
                 let mut row = Vec::with_capacity(list.len());
                 for (e, &c) in list.iter().zip(&columns) {
                     let column = &table.def.columns[c];
+                    allow_generated(&table, c, is_default(e))?;
                     let e = match is_default(e) {
                         true => self.default_in_row(column)?,
                         false => self.stored(e)?,
@@ -435,7 +463,9 @@ impl Binder<'_> {
         if x.ignore_err && matches!(clash, How::Update(_)) {
             return Err(unsupported("INSERT IGNORE ... ON DUPLICATE KEY UPDATE"));
         }
+        let rules = self.rules(&table.name, &table.def)?;
         Ok(Insert {
+            rules,
             table,
             columns,
             from,
@@ -484,6 +514,7 @@ impl Binder<'_> {
             if s != 0 {
                 return Err(unknown_column(&written(&a.column), FIELDS));
             }
+            allow_generated(&t, c, is_default(&a.expr))?;
             let e = self.value_for(&t.def.columns[c], &a.expr)?;
             if e.deps & SUBQUERY != 0 {
                 return Err(unsupported("subqueries in ON DUPLICATE KEY UPDATE"));
@@ -627,9 +658,10 @@ impl Planner<'_> {
             let set = x.set.iter().filter(|s| s.0 == i).map(|s| (s.1, &s.2));
             let set = set.collect::<Vec<_>>();
             let of = (i as u32, tables.len(), old);
-            let (program, new, stamps) =
-                changed(self.build, &mut stage.layout, table, of, &set, adjust)?;
-            stage.push(Work::Compute(program));
+            let rules = &x.rules[&i];
+            let (work, new, stamps) =
+                changed(self.build, &mut stage.layout, (table, rules), of, &set, adjust)?;
+            work.into_iter().for_each(|w| stage.push(w));
             tables.push(table.clone());
             targets.push(Target {
                 table: table.clone(),
@@ -671,6 +703,9 @@ impl Planner<'_> {
         let mut ops = vec![];
         for (c, column) in t.def.columns.iter().enumerate() {
             let to = row + c as Reg;
+            if !column.generated.is_empty() {
+                continue;
+            }
             if let Some(i) = x.columns.iter().position(|o| *o == c) {
                 let mut flags = 0;
                 if auto == Some(c) {
@@ -690,6 +725,9 @@ impl Planner<'_> {
                 ops.push(Op::Move { from, to });
                 continue;
             }
+            if !column.default_expr.is_empty() {
+                continue;
+            }
             let e = match default_of(self.build, column)? {
                 Some(e) => e,
                 None if column.kind == ColumnType::Enum => Expr::constant(&usual(column)?.get()),
@@ -702,12 +740,30 @@ impl Planner<'_> {
             let from = stage.layout.emit(&e, &mut ops)?;
             ops.push(Op::Move { from, to });
         }
+        let made = Row {
+            table: t,
+            number: 0,
+            first: row,
+            adjust,
+            ignore: x.ignore,
+        };
+        let asks = |v: &Expr| v.value().is_some_and(|v| is_computed(&v));
+        let given = |c: usize| match (x.columns.iter().position(|o| *o == c), &x.from) {
+            (None, _) => Given::No,
+            (Some(i), From::Rows(rows)) if rows.iter().any(|r| asks(&r[i])) => Given::Perhaps,
+            _ => Given::Yes,
+        };
+        (x.rules).fill(self.build, &mut stage.layout, &mut ops, &made, given)?;
         stage.push(Work::Compute(Program(ops)));
+        let none = BTreeMap::new();
+        for w in (x.rules).check(self.build, &mut stage.layout, &made, None, &none)? {
+            stage.push(w);
+        }
         let clash = match &x.clash {
             How::Fail => Clash::Fail,
             How::Ignore => Clash::LeaveOut(left_out),
             How::Replace => Clash::Replace,
-            How::Update(set) => Clash::Update(Box::new(self.on_duplicate(t, set)?)),
+            How::Update(set) => Clash::Update(Box::new(self.on_duplicate(t, &x.rules, set)?)),
         };
         let every: Vec<usize> = (0..t.def.columns.len()).collect();
         let access = Access::of_rows(t, &every, &self.catalog.packing);
@@ -732,7 +788,12 @@ impl Planner<'_> {
         })
     }
 
-    fn on_duplicate(&mut self, t: &Arc<Table>, set: &[(usize, Expr)]) -> Result<OnDuplicate> {
+    fn on_duplicate(
+        &mut self,
+        t: &Arc<Table>,
+        rules: &Rules,
+        set: &[(usize, Expr)],
+    ) -> Result<OnDuplicate> {
         let n = t.def.columns.len();
         let mut layout = Layout::default();
         for s in 0..2 {
@@ -740,9 +801,10 @@ impl Planner<'_> {
         }
         let set: Vec<(usize, &Expr)> = set.iter().map(|(c, e)| (*c, e)).collect();
         let adjust = !self.build.modes.strict;
-        let (program, new, stamps) = changed(self.build, &mut layout, t, (0, 0, 0), &set, adjust)?;
+        let of = ((t, rules), (0, 0, 0));
+        let (work, new, stamps) = changed(self.build, &mut layout, of.0, of.1, &set, adjust)?;
         Ok(OnDuplicate {
-            pipe: Pipe(vec![Work::Compute(program)]),
+            pipe: Pipe(work),
             width: layout.width(),
             new,
             stamps,
@@ -814,14 +876,14 @@ fn first_register(l: &Layout, source: u32, t: &Table) -> Result<Reg> {
     }
 }
 
-type Changed = (Program, Reg, Vec<(u32, Reg)>);
+type Changed = (Vec<Work>, Reg, Vec<(u32, Reg)>);
 
 /// Computes a changed row. Each value sees the effect of those before it. `of` has the source, the
 /// number of the table for functions, and the first register of the row.
 fn changed(
     b: &Build,
     layout: &mut Layout,
-    t: &Arc<Table>,
+    (t, rules): (&Arc<Table>, &Rules),
     (source, number, old): (u32, usize, Reg),
     set: &[(usize, &Expr)],
     adjust: bool,
@@ -835,7 +897,12 @@ fn changed(
         ops.push(Op::Move { from, to });
     }
     let before = layout.at.clone();
+    let mut defaults = BTreeSet::new();
     for (c, e) in set {
+        if e.value().is_some_and(|v| is_computed(&v)) {
+            defaults.insert(*c);
+            continue;
+        }
         let v = layout.emit(e, &mut ops)?;
         let to = new + *c as Reg;
         let flags = if adjust { ADJUST } else { 0 };
@@ -844,15 +911,27 @@ fn changed(
         layout.at.insert(leaf, Operand::Reg(to));
     }
     layout.at = before;
-    let mut stamps = vec![];
+    let mut stamps = BTreeMap::new();
     for (c, column) in columns.iter().enumerate() {
         if column.update_now && !given(c) {
             let now = crate::functions::now(b, column.scale);
             let from = layout.emit(&now, &mut ops)?;
             let r = layout.register();
             ops.push(Op::Move { from, to: r });
-            stamps.push((c as u32, r));
+            stamps.insert(c, r);
         }
     }
-    Ok((Program(ops), new, stamps))
+    let row = Row {
+        table: t,
+        number,
+        first: new,
+        adjust,
+        ignore: false,
+    };
+    let given = set.iter().map(|s| s.0).collect();
+    let touched = rules.refresh(b, layout, &mut ops, &row, given, &defaults, &mut stamps)?;
+    let mut work = vec![Work::Compute(Program(ops))];
+    work.extend(rules.check(b, layout, &row, Some(&touched), &stamps)?);
+    let stamps = stamps.into_iter().map(|(c, r)| (c as u32, r)).collect();
+    Ok((work, new, stamps))
 }

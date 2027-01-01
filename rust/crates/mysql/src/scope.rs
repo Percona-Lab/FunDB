@@ -495,7 +495,7 @@ impl Binder<'_> {
                     | ColumnType::Inet4
                     | ColumnType::Inet6
             );
-            if strange || !c.generated.is_empty() {
+            if strange {
                 return Err(unsupported(format!(
                     "the type of the column {}.{}",
                     t.name, c.name

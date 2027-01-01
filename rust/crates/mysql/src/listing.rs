@@ -122,12 +122,13 @@ fn tables<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc<Table>> {
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 9] = [
+const TABLES: [(&str, Make); 10] = [
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
     ("STATISTICS", statistics),
     ("TABLE_CONSTRAINTS", constraints),
+    ("CHECK_CONSTRAINTS", checks),
     ("KEY_COLUMN_USAGE", key_usage),
     ("ENGINES", engines),
     ("COLLATIONS", collations),
@@ -239,6 +240,10 @@ fn type_cells(c: &Column) -> Vec<Cell> {
             of(Some(n), Some(n * 4), none(), none(), none())
         }
         ColumnType::Bit => of(none(), none(), Some(c.length), none(), none()),
+        ColumnType::Vector => {
+            let bytes = Some(c.length * 4);
+            of(bytes, bytes, none(), none(), none())
+        }
         ColumnType::Text => of(Some(c.length), Some(c.length), none(), none(), none()),
         k if k.is_text() => {
             let bytes = c.length * if c.binary { 1 } else { 4 };
@@ -280,7 +285,7 @@ fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
                 PRIVILEGES,
                 &col.comment[..],
                 &col.generated[..],
-                Option::<u32>::None,
+                col.srid,
             ]);
             rows.push(row);
         }
@@ -296,16 +301,20 @@ fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
 fn key_cells(k: &KeyPart) -> Vec<Cell> {
     let none = Option::<u32>::None;
     row![
-        if k.descends { "D" } else { "A" },
+        match k.kind {
+            "BTREE" if k.descends => Some("D"),
+            "BTREE" | "SPATIAL" => Some("A"),
+            _ => None,
+        },
         none,
         k.prefix,
         none,
         if k.column.not_null { "" } else { "YES" },
-        "BTREE",
+        k.kind,
         "",
         k.comment,
         yes_no(k.visible),
-        none,
+        k.of().1,
     ]
 }
 
@@ -316,7 +325,7 @@ fn statistics(_: &Vars, c: &Catalog) -> Result<Listing> {
             let schema = &t.schema[..];
             let not_unique = !k.unique as u32;
             let mut row = row!["def", schema, &t.name[..], not_unique, schema, k.index];
-            row.extend(row![k.number, &k.column.name[..]]);
+            row.extend(row![k.number, k.of().0]);
             row.extend(key_cells(&k));
             rows.push(row);
         }
@@ -348,9 +357,26 @@ fn constraints(_: &Vars, c: &Catalog) -> Result<Listing> {
                 ]);
             }
         }
+        for k in describe::checks(&t.def) {
+            let schema = &t.schema[..];
+            let mut row = row!["def", schema, &k.name[..], schema, &t.name[..], "CHECK"];
+            row.push(yes_no(!k.not_enforced).into());
+            rows.push(row);
+        }
     }
     let names = "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_SCHEMA TABLE_NAME \
         CONSTRAINT_TYPE ENFORCED";
+    Ok(Listing::new(names, rows))
+}
+
+fn checks(_: &Vars, c: &Catalog) -> Result<Listing> {
+    let mut rows = vec![];
+    for t in tables(c, None) {
+        for k in describe::checks(&t.def) {
+            rows.push(row!["def", &t.schema[..], &k.name[..], &k.expr[..]]);
+        }
+    }
+    let names = "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME CHECK_CLAUSE";
     Ok(Listing::new(names, rows))
 }
 
@@ -362,7 +388,7 @@ fn key_usage(_: &Vars, c: &Catalog) -> Result<Listing> {
             let schema = &t.schema[..];
             let mut row = row!["def", schema, k.index, "def", schema, &t.name[..]];
             row.extend(row![
-                &k.column.name[..],
+                k.of().0,
                 k.number,
                 none(),
                 none(),
@@ -413,6 +439,16 @@ fn charsets(_: &Vars, _: &Catalog) -> Result<Listing> {
     let row = row![CHARSET, DEFAULT_COLLATION, "UTF-8 Unicode", 4_u32];
     let names = "CHARACTER_SET_NAME DEFAULT_COLLATE_NAME DESCRIPTION MAXLEN#";
     Ok(Listing::new(names, vec![row]))
+}
+
+/// The table of SHOW CREATE TABLE, if it has an AUTO_INCREMENT column.
+pub fn auto_table<'c>(c: &'c Catalog, schema: &str, x: &ShowStmt) -> Option<&'c Arc<Table>> {
+    let t = x.table.as_ref().filter(|_| x.tp == ShowStmtType::CreateTable)?;
+    let given = t.schema.o().as_str();
+    let schema = if given.is_empty() { schema } else { &given };
+    let t = c.table(schema, &t.name.o().as_str())?;
+    let auto = t.auto.as_ref()?;
+    (!t.def.columns[auto.0].hidden).then_some(t)
 }
 
 /// What a SHOW statement lists, before its LIKE and WHERE. LIKE is about the first column.
@@ -552,7 +588,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
         }
         S::CreateTable => {
             let t = shown()?;
-            let text = describe::create_table(&t.name, &t.def);
+            let text = describe::create_table(&t.name, &t.def, vars.next_number);
             Listing::new("Table Create", vec![row![&t.name[..], text]]).rename(1, "Create Table")
         }
         S::Columns => columns(shown()?, x),
@@ -561,7 +597,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             let mut rows = vec![];
             for k in key_parts(&t.def) {
                 let mut row = row![&t.name[..], !k.unique as u32, k.index, k.number];
-                row.push((&k.column.name[..]).into());
+                row.push(k.of().0.into());
                 row.extend(key_cells(&k));
                 rows.push(row);
             }

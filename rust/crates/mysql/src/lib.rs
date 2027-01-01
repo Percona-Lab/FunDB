@@ -55,6 +55,7 @@ pub mod optimize;
 pub mod path;
 pub mod plan;
 pub mod query;
+pub mod rules;
 pub mod scope;
 pub mod session;
 pub mod stage;

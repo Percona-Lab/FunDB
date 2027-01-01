@@ -1,6 +1,6 @@
 //! Definitions as SHOW, DESCRIBE and `information_schema` tell them.
 
-use fundb_store::catalog::{Column, ColumnType, Index, Table as Definition};
+use fundb_store::catalog::{Check, Column, ColumnType, Index, Table as Definition};
 use fundb_store::{Kind, Value};
 use std::fmt::Write;
 
@@ -35,12 +35,25 @@ pub fn quote_text(s: &str) -> String {
     out
 }
 
+/// The types of GEOMETRY by `Column::shape`.
+const SHAPES: [&str; 8] = [
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geomcollection",
+];
+
 /// The type as CREATE TABLE has it.
 pub fn type_name(c: &Column) -> String {
     let mut name = c.kind.name().to_string();
     let boolean = c.kind == ColumnType::TinyInt && c.display == 1 && !c.unsigned;
     match c.kind {
         ColumnType::Year => return name,
+        ColumnType::Geometry => return SHAPES[c.shape as usize & 7].into(),
         ColumnType::Bit | ColumnType::Vector => return format!("{name}({})", c.length),
         ColumnType::Decimal => name += &format!("({},{})", c.length, c.scale),
         ColumnType::Char | ColumnType::Varchar => {
@@ -154,7 +167,10 @@ pub fn key_of(t: &Definition, column: usize) -> &'static str {
         return "PRI";
     }
     let mut key = "";
-    for ix in t.indexes.iter().filter(|ix| ix.columns[0] == column) {
+    for ix in t.indexes.iter().chain(&t.fulltext) {
+        if ix.columns[0] != column {
+            continue;
+        }
         if ix.name == "PRIMARY" {
             return "PRI";
         }
@@ -176,12 +192,24 @@ pub struct KeyPart<'t> {
     pub unique: bool,
     /// From 1.
     pub number: usize,
+    /// A hidden one if the key has an expression.
     pub column: &'t Column,
     /// How many characters the key has of it, if not all.
     pub prefix: Option<usize>,
     pub descends: bool,
     pub comment: &'t str,
     pub visible: bool,
+    pub kind: &'static str,
+}
+
+impl<'t> KeyPart<'t> {
+    /// The name of the column, or nothing and what the index computes.
+    pub fn of(&self) -> (Option<&'t str>, Option<&'t str>) {
+        match self.column.hidden {
+            true => (None, Some(&self.column.generated)),
+            false => (Some(&self.column.name), None),
+        }
+    }
 }
 
 pub fn has_hidden_key(t: &Definition) -> bool {
@@ -198,13 +226,14 @@ pub fn key_parts(t: &Definition) -> Vec<KeyPart<'_>> {
                 number: i + 1,
                 column: &t.columns[c],
                 prefix: None,
-                descends: false,
-                comment: "",
+                descends: t.key_desc.get(i).is_some_and(|d| *d),
+                comment: &t.key_comment,
                 visible: true,
+                kind: "BTREE",
             });
         }
     }
-    for ix in &t.indexes {
+    for ix in t.indexes.iter().chain(&t.fulltext) {
         for (i, &c) in ix.columns.iter().enumerate() {
             out.push(KeyPart {
                 index: &ix.name,
@@ -215,23 +244,40 @@ pub fn key_parts(t: &Definition) -> Vec<KeyPart<'_>> {
                 descends: ix.desc.get(i).is_some_and(|d| *d),
                 comment: &ix.comment,
                 visible: !ix.invisible,
+                kind: index_kind(ix),
             });
         }
     }
     out
 }
 
-fn columns_of(t: &Definition, columns: &[usize], ix: Option<&Index>) -> String {
+/// What SHOW INDEX has as the type of an index.
+fn index_kind(ix: &Index) -> &'static str {
+    if ix.text.is_some() {
+        "FULLTEXT"
+    } else if ix.spatial.is_some() {
+        "SPATIAL"
+    } else if ix.vector.is_some() {
+        "VECTOR"
+    } else {
+        "BTREE"
+    }
+}
+
+/// The columns of a key with what follows them.
+fn columns_of(t: &Definition, columns: &[usize], prefixes: &[usize], desc: &[bool]) -> String {
     let mut list = vec![];
     for (i, &c) in columns.iter().enumerate() {
-        let mut name = quote_name(&t.columns[c].name);
-        if let Some(ix) = ix {
-            if ix.prefix(i) > 0 {
-                name += &format!("({})", ix.prefix(i));
-            }
-            if ix.desc.get(i).is_some_and(|d| *d) {
-                name += " DESC";
-            }
+        let c = &t.columns[c];
+        let mut name = match c.hidden {
+            true => format!("({})", c.generated),
+            false => quote_name(&c.name),
+        };
+        if let Some(n) = prefixes.get(i).filter(|n| **n > 0) {
+            name += &format!("({n})");
+        }
+        if desc.get(i).is_some_and(|d| *d) {
+            name += " DESC";
         }
         list.push(name);
     }
@@ -248,16 +294,23 @@ fn column_text(t: &Definition, c: &Column) -> String {
             l += &format!(" COLLATE {}", c.collation.0.name());
         }
     }
+    if !c.generated.is_empty() {
+        let kind = if c.stored { "STORED" } else { "VIRTUAL" };
+        l += &format!(" GENERATED ALWAYS AS ({}) {kind}", c.generated);
+    }
     if c.not_null {
         l += " NOT NULL";
     } else if c.kind == ColumnType::Timestamp {
         l += " NULL";
     }
+    if let Some(n) = c.srid {
+        l += &format!(" /*!80003 SRID {n} */");
+    }
     if c.auto_increment && c.default_expr.is_empty() {
         l += " AUTO_INCREMENT";
     } else if let Some(d) = default_clause(c) {
         l += &format!(" DEFAULT {d}");
-    } else if !c.not_null && c.kind != ColumnType::Text {
+    } else if !c.not_null && c.kind != ColumnType::Text && c.generated.is_empty() {
         l += " DEFAULT NULL";
     }
     if c.update_now {
@@ -272,35 +325,71 @@ fn column_text(t: &Definition, c: &Column) -> String {
     l
 }
 
-/// The statement that creates a table. It knows what this version can create.
-pub fn create_table(name: &str, t: &Definition) -> String {
+/// The checks of a table in the order of their names, in which they are shown.
+pub fn checks(t: &Definition) -> Vec<&Check> {
+    let mut all: Vec<&Check> = t.checks.iter().filter(|k| !k.period).collect();
+    all.sort_by_key(|k| k.name.to_lowercase());
+    all
+}
+
+/// The options of an index as they follow its columns.
+fn index_options(btree: bool, comment: &str, invisible: bool) -> String {
+    let mut l = String::new();
+    if btree {
+        l += " USING BTREE";
+    }
+    if !comment.is_empty() {
+        l += &format!(" COMMENT {}", quote_text(comment));
+    }
+    if invisible {
+        l += " /*!80000 INVISIBLE */";
+    }
+    l
+}
+
+/// The statement that creates a table. `next` is the next number of AUTO_INCREMENT.
+pub fn create_table(name: &str, t: &Definition, next: u64) -> String {
     let shown = t.columns.iter().filter(|c| !c.hidden);
     let mut lines: Vec<String> = shown.map(|c| column_text(t, c)).collect();
     if !has_hidden_key(t) {
-        let of = columns_of(t, &t.primary_key, None);
-        lines.push(format!("  PRIMARY KEY {of}"));
+        let of = columns_of(t, &t.primary_key, &[], &t.key_desc);
+        let options = index_options(t.key_btree, &t.key_comment, false);
+        lines.push(format!("  PRIMARY KEY {of}{options}"));
     }
-    for ix in &t.indexes {
-        let of = columns_of(t, &ix.columns, Some(ix));
-        let mut l = match (&ix.name[..], ix.unique) {
-            ("PRIMARY", _) => format!("  PRIMARY KEY {of}"),
-            (n, true) => format!("  UNIQUE KEY {} {of}", quote_name(n)),
-            (n, false) => format!("  KEY {} {of}", quote_name(n)),
+    for ix in t.indexes.iter().chain(&t.fulltext) {
+        let of = columns_of(t, &ix.columns, &ix.prefixes, &ix.desc);
+        let kind = match index_kind(ix) {
+            "BTREE" if ix.unique => "UNIQUE ",
+            "BTREE" => "",
+            "FULLTEXT" => "FULLTEXT ",
+            "SPATIAL" => "SPATIAL ",
+            _ => "VECTOR ",
         };
-        if !ix.comment.is_empty() {
-            l += &format!(" COMMENT {}", quote_text(&ix.comment));
-        }
-        if ix.invisible {
-            l += " /*!80000 INVISIBLE */";
+        let mut l = match &ix.name[..] {
+            "PRIMARY" => format!("  PRIMARY KEY {of}"),
+            n => format!("  {kind}KEY {} {of}", quote_name(n)),
+        };
+        l += &index_options(ix.btree, &ix.comment, ix.invisible);
+        if ix.text.as_ref().is_some_and(|x| x.ngram) {
+            l += " /*!50100 WITH PARSER `ngram` */ ";
         }
         lines.push(l);
     }
-    let mut text = format!(
-        "CREATE TABLE {} (\n{}\n) ENGINE={ENGINE} DEFAULT CHARSET={CHARSET} COLLATE={}",
-        quote_name(name),
-        lines.join(",\n"),
-        t.collation.0.name()
-    );
+    for k in checks(t) {
+        let mut l = format!("  CONSTRAINT {} CHECK ({})", quote_name(&k.name), k.expr);
+        if k.not_enforced {
+            l += " /*!80016 NOT ENFORCED */";
+        }
+        lines.push(l);
+    }
+    let mut text = format!("CREATE TABLE {} (\n{}\n) ENGINE={ENGINE}", quote_name(name), lines.join(",\n"));
+    if next > 1 {
+        let _ = write!(text, " AUTO_INCREMENT={next}");
+    }
+    let _ = write!(text, " DEFAULT CHARSET={CHARSET} COLLATE={}", t.collation.0.name());
+    for (name, value) in &t.options {
+        let _ = write!(text, " {name}={value}");
+    }
     if !t.comment.is_empty() {
         let _ = write!(text, " COMMENT={}", quote_text(&t.comment));
     }

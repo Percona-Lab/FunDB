@@ -353,6 +353,8 @@ pub struct Vars {
     pub last: (u64, u64),
     /// Warnings of the present statement that come before those of its plan.
     pub notes: Vec<Raised>,
+    /// Of AUTO_INCREMENT for SHOW CREATE TABLE, 0 if the table has none.
+    pub next_number: u64,
 }
 
 static MODES: LazyLock<Arc<Modes>> =
@@ -464,6 +466,7 @@ impl Vars {
             warned: 0,
             last: (0, 0),
             notes: vec![],
+            next_number: 0,
         };
         let changed: Vec<(&str, OwnedValue)> = {
             let g = lock(&globals.0);

@@ -516,6 +516,8 @@ stored! {
         /// Which columns were declared DESC. Entries ascend in any case.
         desc: Vec<bool>,
         comment: String,
+        /// USING BTREE was written, which changes nothing.
+        btree: bool,
         /// Not to be used by queries.
         invisible: bool,
         state: IndexState,
@@ -590,6 +592,12 @@ stored! {
         /// For new columns.
         collation: Collated,
         comment: String,
+        /// Hints for other storage engines by their names.
+        options: Vec<(String, String)>,
+        /// What `Index` has for others about the primary key.
+        key_comment: String,
+        key_btree: bool,
+        key_desc: Vec<bool>,
         checks: Vec<Check>,
         view: Option<View>,
         sequence: Option<Sequence>,

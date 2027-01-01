@@ -10,13 +10,13 @@ use crate::convert::NOTE;
 use crate::error::{error, sent, unsupported};
 use crate::fields;
 use crate::front::{Front, lock};
-use crate::listing::ERROR;
+use crate::listing::{self, ERROR};
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
 use crate::variables::{Globals, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{Stmt, deep};
 use fundb_store::{
-    Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
+    Catalog, Counter, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
 };
 use fundb_wire::{Columns, protocol::status};
@@ -155,6 +155,15 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// One of a statement that nobody has sent.
+    pub(crate) fn new(shape: Shape) -> Prepared {
+        Prepared {
+            shape: Arc::new(shape),
+            columns: None,
+            limits: vec![],
+        }
+    }
+
     pub fn params(&self) -> usize {
         self.shape.markers.len()
     }
@@ -765,9 +774,23 @@ impl Session {
                 Some(r) => r.catalog().clone(),
                 None => NOTHING.clone(),
             };
+            let mut looked: Result<()> = Ok(());
+            if let (Task::Show(x), Some(t)) = (task, txn.as_deref_mut()) {
+                let schema = self.schema.as_deref().unwrap_or_default();
+                let of = listing::auto_table(&catalog, schema, x);
+                let next = match of {
+                    Some(of) => server.db.next_number(t, of, Counter::Auto).await,
+                    None => Ok(0),
+                };
+                match next {
+                    Ok(n) => self.vars.next_number = n,
+                    Err(e) => looked = Err(e.into()),
+                }
+            }
             let mut said = Said::default();
             let given = Values { values, literals };
             let plan = deep(|| {
+                looked?;
                 server.statements.plan(
                     shape,
                     task,
