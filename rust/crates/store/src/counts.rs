@@ -18,6 +18,14 @@ use std::sync::Arc;
 /// more changes each.
 const SLOTS: u64 = 16;
 
+/// Adds up the numbers of a part.
+pub(crate) fn sum(all: &fdb::Collected) -> Result<i64, Error> {
+    let number = |v: &[u8]| v.try_into().map(i64::from_le_bytes);
+    let all = all.iter().map(|kv| number(kv.value));
+    all.sum::<Result<i64, _>>()
+        .map_err(|_| Error::Corrupt("count"))
+}
+
 /// What a transaction adds to the number of rows of a part.
 pub(crate) struct Tally {
     part: i64,
@@ -79,10 +87,7 @@ impl Txn {
                     Err(e) if self.lasts() && e.is(fdb::Error::TOO_OLD) => return Ok(None),
                     r => r?,
                 };
-                for kv in all.iter() {
-                    let n = kv.value.try_into().map_err(|_| Error::Corrupt("count"))?;
-                    rows += i64::from_le_bytes(n);
-                }
+                rows += sum(&all)?;
             }
         }
         let own = self.tallies.iter().filter(|t| ids.contains(&t.part));

@@ -1,7 +1,7 @@
 //! Names: which column of which query a name stands for, and the tables of FROM.
 
 use crate::error::{error, no_such_table, unknown_column, unsupported};
-use crate::expr::{Build, Column, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
+use crate::expr::{Build, Deps, Expr, MOST_SOURCES, Node, OUTER, Origin};
 use crate::query::{Block, Loose, Outer, RESULT, Source, SourceColumn, What};
 use crate::types::Type;
 use crate::with::With;
@@ -72,6 +72,8 @@ pub struct Binder<'s> {
     pub new_row: Option<u32>,
     /// How many of them there are.
     pub old_values: u32,
+    /// The name without a table that was last found nowhere, and how deep it was.
+    pub lost: Option<(String, usize)>,
 }
 
 /// The names of one query.
@@ -226,13 +228,7 @@ impl Scope {
         t.not_null &= !source.left;
         Expr {
             t,
-            deps: 1 << s,
-            node: Node::Column(Column {
-                source: s,
-                column: c,
-                name: column.name.clone(),
-            }),
-            origin: Origin::Computed,
+            ..Expr::column_of(s, c, column)
         }
     }
 }
@@ -256,7 +252,7 @@ pub fn written(n: &ColumnName) -> String {
 
 impl Source {
     /// Whether `schema.table` is the name of the source, or of where a column of a join is from.
-    fn is_named(&self, c: Option<&SourceColumn>, table: &str, schema: &str) -> bool {
+    pub fn is_named(&self, c: Option<&SourceColumn>, table: &str, schema: &str) -> bool {
         let (alias, of) = match c {
             Some(c) if self.joined => (&c.alias, &c.schema),
             _ => (&self.alias, &self.schema),
@@ -341,6 +337,7 @@ impl Binder<'_> {
                     column: c,
                     name: written(n).into(),
                     nested: at < top,
+                    item: None,
                 });
             }
             return Ok(if at < top {
@@ -366,7 +363,11 @@ impl Binder<'_> {
                 ),
             ));
         }
-        Err(unknown_column(&written(n), here.clause))
+        let clause = here.clause;
+        if bare {
+            self.lost = Some((name.into_owned(), top));
+        }
+        Err(unknown_column(&written(n), clause))
     }
 
     fn loose_of(&self, e: &Expr) -> Vec<Loose> {
@@ -380,6 +381,7 @@ impl Binder<'_> {
                     column: c.column,
                     name: (*c.name).into(),
                     nested: false,
+                    item: None,
                 });
             }
         });

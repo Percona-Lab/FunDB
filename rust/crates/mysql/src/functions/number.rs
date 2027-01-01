@@ -149,6 +149,9 @@ fn abs<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
         return Ok(Value::float(as_real(&a[0], arena).abs()));
     }
     let v = to_number(&a[0], arena);
+    if v.kind == Kind::Float {
+        return Ok(Value::float(v.as_float().abs()));
+    }
     if v.as_float() >= 0.0 {
         return Ok(v);
     }

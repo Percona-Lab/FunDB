@@ -377,6 +377,7 @@ fn limit_of(b: &Option<(OwnedValue, bool)>) -> Option<Bound<'_>> {
     b.as_ref().map(|(v, inclusive)| Bound {
         value: v.get(),
         inclusive: *inclusive,
+        begins: false,
     })
 }
 

@@ -252,7 +252,14 @@ impl Binder<'_> {
                 );
                 return Err(error(3592, text));
             }
+            let before = b.scope().loose.len();
             let e = b.expr(&i.expr)?;
+            if !matches!(bare(&i.expr), Ast::ColumnName(_)) {
+                let text: Arc<str> = b.canonical(&i.expr).into();
+                for l in &mut b.scope().loose[before..] {
+                    l.item = Some(text.clone());
+                }
+            }
             if e.deps & OUTER != 0 {
                 let text = format!(
                     "Outer reference {} in window's ORDER BY or PARTITION BY clause not allowed.",

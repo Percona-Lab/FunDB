@@ -648,9 +648,10 @@ impl Binder<'_> {
 
     /// VALUES(column) in ON DUPLICATE KEY UPDATE.
     fn new_value(&mut self, n: &ColumnName) -> Result<Expr> {
-        let (Some(source), Some((_, c))) = (self.new_row, self.place_of(n)) else {
+        let Some(source) = self.new_row else {
             return Err(unsupported("VALUES() at this place"));
         };
+        let c = self.target_column(n)? as u32;
         self.old_values += 1;
         let mut e = self.scope().take(source, c);
         e.t.not_null = false;
@@ -754,7 +755,10 @@ impl Binder<'_> {
                     values.push(r);
                 }
             }
-            if simple && of.len() == left.len() {
+            // A row with a NULL can still differ from all others by its other values.
+            let known = |e: &Expr| e.t.not_null;
+            let exact = left.len() == 1 || of.iter().chain(&values).all(known);
+            if simple && exact && of.len() == left.len() {
                 return Ok(SubqueryKind::Member { of, values });
             }
             let at = b.scopes.len() - 2;
@@ -810,6 +814,14 @@ impl Binder<'_> {
     }
 
     fn aggregate(&mut self, x: &AggregateFuncExpr) -> Result<Expr> {
+        let s = self.scope();
+        if s.global {
+            let text = format!(
+                "Expression #{} of ORDER BY contains aggregate function and applies to a UNION, EXCEPT or INTERSECT",
+                s.block.order.len() + 1
+            );
+            return Err(error(3028, text));
+        }
         // It belongs to the query that its columns are from.
         let mut depth = None;
         for a in &x.args {
@@ -1081,6 +1093,14 @@ impl Binder<'_> {
 
 /// The distance to the closest query that has a column in `n`.
 fn nearest(b: &Binder, n: NodeRef, depth: &mut Option<usize>) {
+    if let NodeRef::AggregateFuncExpr(x) = n {
+        // What belongs to a query further out is a value like others here.
+        let mut own = None;
+        x.args.iter().for_each(|a| nearest(b, a.into(), &mut own));
+        if own.is_some_and(|d| d > 0) {
+            return;
+        }
+    }
     if let NodeRef::ColumnName(c) = n
         && let Some(d) = b.depth_of(c)
     {
