@@ -1,7 +1,14 @@
 //! Random changes of a table while many write it: they succeed, fail, are stopped, or their server
 //! goes away. After each one all rows and indexes are compared with what the writers know.
 //!
-//! FUNDB_TEST_SECONDS is how long it runs, SEED changes what it does.
+//! Variables of the environment:
+//!
+//! - `SEED` changes what it does, `FUNDB_TEST_SECONDS` is how long it runs.
+//! - `FUNDB_TEST_LOAD` is a number of threads that keep processors busy.
+//! - `FUNDB_TEST_KILLS` is the directory of a cluster of FoundationDB. While a table changes, its
+//!   processes are killed and started again, one after the other.
+//!
+//! The part `random` of test/regression runs it for longer, in all these ways.
 
 #[path = "common/sql.rs"]
 mod sql;
@@ -12,8 +19,9 @@ use fundb_store::ddl::Requester;
 use fundb_store::house::Housekeeper;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Catalog, Database, Failure, Stop, Value};
-use sql::{Random, Session, check, create, database, error_text, show_rows};
+use sql::{Load, Random, Session, check, create, database, database_at, error_text, show_rows};
 use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +46,9 @@ struct World {
     /// Transactions hold it to read, so that whoever has it to write sees a table at rest.
     rest: RwLock<()>,
     over: AtomicBool,
+    /// Processes of FoundationDB are killed now and then. Transactions count in the table
+    /// `done` then, as there are commits whose end nobody knows.
+    kills: bool,
     /// Transactions that were committed, rolled back, given up, and statements with duplicates.
     counts: [AtomicU64; 4],
     /// The last transactions, to explain differences.
@@ -96,6 +107,7 @@ async fn fill(db: &Database, partitions: &str) -> Arc<World> {
         shared: (0..SHARED_ROWS).map(|_| AtomicI64::new(0)).collect(),
         rest: RwLock::new(()),
         over: AtomicBool::new(false),
+        kills: false,
         counts: Default::default(),
         log: Mutex::default(),
     })
@@ -184,11 +196,12 @@ async fn write(db: Database, me: usize, world: Arc<World>) {
     let mut r = Random::new(me as u64 + 100);
     let mut s = Session::new(&db);
     let mut next = ROWS / WRITERS * WRITERS + WRITERS + me;
+    let mut number = 0;
     while !world.over.load(Relaxed) {
         let _busy = world.rest.read().await;
         let before = world.own[me].lock().unwrap().clone();
         let (mut own, mut shared) = (before, vec![]);
-        let several = r.below(3) > 0;
+        let several = r.below(3) > 0 || world.kills;
         let steps = if several { 1 + r.below(6) } else { 1 };
         let slow = r.below(100) == 0;
         let mut failed = None;
@@ -246,13 +259,17 @@ async fn write(db: Database, me: usize, world: Arc<World>) {
             if r.below(4) == 0 {
                 s.rollback();
                 count = 1;
-            } else if let Err(e) = s.run("COMMIT").await {
-                failed = Some(("COMMIT".into(), e));
+            } else if let Err((sql, e)) = commit(&mut s, me, &mut number, world.kills).await {
+                failed = Some((sql, e));
             }
         }
         if let Some((sql, e)) = failed {
             let known = ["1205", "1213", "1412"];
-            assert!(known.contains(&&error_text(&e)[..]), "{sql}: {e:?}");
+            let known = known.contains(&&error_text(&e)[..]);
+            // On a slow machine some last longer than FoundationDB allows.
+            let old = several && e.code() == Some(TOO_OLD);
+            let known = known || old || world.kills && is_passing(&e);
+            assert!(known, "{sql}: {e:?}");
             s.rollback();
             count = 2;
             told += &format!(" {}", error_text(&e));
@@ -270,6 +287,44 @@ async fn write(db: Database, me: usize, world: Arc<World>) {
         }
     }
 }
+
+/// Whether it is a failure of FoundationDB, which ends by itself.
+fn is_passing(e: &Failure) -> bool {
+    e.code().is_some()
+}
+
+async fn commit(
+    s: &mut Session,
+    me: usize,
+    number: &mut usize,
+    kills: bool,
+) -> Result<(), (String, Failure)> {
+    if kills {
+        *number += 1;
+        let sql = format!("UPDATE done SET n={number} WHERE id={me}");
+        if let Err(e) = s.run(&sql).await {
+            return Err((sql, e));
+        }
+    }
+    let Err(e) = s.run("COMMIT").await else {
+        return Ok(());
+    };
+    if kills && e.code() == Some(UNKNOWN) {
+        s.rollback();
+        loop {
+            match s.run(&format!("SELECT n FROM done WHERE id={me}")).await {
+                Ok(sql::Answer::Rows(n)) if show_rows(&n) == number.to_string() => return Ok(()),
+                Ok(_) => break,
+                Err(e) => assert!(is_passing(&e), "{e:?}"),
+            }
+        }
+    }
+    Err(("COMMIT".into(), e))
+}
+
+/// `commit_unknown_result` and `transaction_too_old`
+const UNKNOWN: i32 = 1021;
+const TOO_OLD: i32 = 1007;
 
 static DEFAULT: Values = (0, 0, String::new());
 
@@ -372,11 +427,134 @@ impl Plan {
         let plan = |_: &Catalog, old: &Arc<Table>| Ok(self.apply(&old.def));
         db.change_table(T, plan).await.map(|_| ())
     }
+
+    /// As words for another process, and back.
+    fn words(&self) -> String {
+        let list = |l: &[usize]| l.iter().map(|i| format!("{i},")).collect::<String>();
+        let rewrite = self
+            .rewrite
+            .map_or("no", |keys| ["yes", "keys"][keys as usize]);
+        format!("{};{};{rewrite}", list(&self.add), list(&self.drop))
+    }
+
+    fn parse(words: &str) -> Plan {
+        let parts: Vec<&str> = words.split(';').collect();
+        let list = |s: &str| {
+            let all = s.split_terminator(',');
+            all.map(|i| i.parse().unwrap()).collect()
+        };
+        Plan {
+            add: list(parts[0]),
+            drop: list(parts[1]),
+            rewrite: match parts[2] {
+                "no" => None,
+                keys => Some(keys == "keys"),
+            },
+        }
+    }
 }
 
 async fn is_busy(db: &Database) -> bool {
     let c = db.catalog().await.unwrap();
     c.table("s", "t").unwrap().def.is_busy()
+}
+
+/// Has another process begin with a plan, which is killed after a while.
+async fn kill_a_server(db: &Database, plan: &Plan, after: Duration) {
+    let mut server = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["a_server_of_its_own", "--exact", "--nocapture"])
+        .env("FUNDB_TEST_PLAN", plan.words())
+        .env("FUNDB_TEST_KEYSPACE", db.keyspace().name())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(server.stdout.take().unwrap());
+    let begun = move || out.lines().map_while(Result::ok).any(|l| l.contains(BEGUN));
+    assert!(tokio::task::spawn_blocking(begun).await.unwrap());
+    tokio::time::sleep(after).await;
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
+const BEGUN: &str = "it begins";
+
+/// What that process does. It is no test by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_of_its_own() {
+    let var = |name| std::env::var(name).ok();
+    let (Some(plan), Some(ks)) = (var("FUNDB_TEST_PLAN"), var("FUNDB_TEST_KEYSPACE")) else {
+        return;
+    };
+    let db = database_at(&ks);
+    db.catalog().await.unwrap();
+    db.set_slowdown(10);
+    println!("{BEGUN}");
+    let _ = Plan::parse(&plan).run(db).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+}
+
+/// Kills processes of FoundationDB and starts them again, while `on`, until it is dropped.
+struct Killer {
+    on: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<usize>>,
+}
+
+impl Killer {
+    fn new(dir: String) -> Killer {
+        let (on, over) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let (a, b): (_, Arc<AtomicBool>) = (on.clone(), Arc::clone(&over));
+        let run = move || {
+            let mut r = Random::new(77);
+            let mut kills = 0;
+            while !b.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1000 + r.below(1500) as u64));
+                if a.load(Relaxed) {
+                    kills += kill_one(&dir, &mut r) as usize;
+                }
+            }
+            kills
+        };
+        let thread = Some(std::thread::spawn(run));
+        Killer { on, over, thread }
+    }
+}
+
+impl Drop for Killer {
+    fn drop(&mut self) {
+        self.over.store(true, Relaxed);
+        if let Some(Ok(kills)) = self.thread.take().map(|t| t.join()) {
+            println!("{kills} processes of FoundationDB were killed");
+        }
+    }
+}
+
+fn kill_one(dir: &str, r: &mut Random) -> bool {
+    use std::process::{Command, Stdio};
+    let pattern = format!("^[^ ]*fdbserver .*{dir}/");
+    let found = Command::new("pgrep").args(["-f", &pattern]).output();
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    let all: Vec<&str> = found.split_whitespace().collect();
+    if all.is_empty() {
+        return false;
+    }
+    let victim = all[r.below(all.len())];
+    let Ok(line) = std::fs::read(format!("/proc/{victim}/cmdline")) else {
+        return false;
+    };
+    let line = String::from_utf8(line).unwrap();
+    let words: Vec<&str> = line.trim_end_matches('\0').split('\0').collect();
+    let killed = Command::new("kill").args(["-9", victim]).status();
+    std::thread::sleep(Duration::from_millis(200));
+    // `setsid` has it live longer than this process.
+    let started = Command::new("setsid")
+        .args(["--fork"])
+        .args(&words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    killed.unwrap().success() && started.unwrap().success()
 }
 
 /// Changes the table once. It returns how that ended, with no work left.
@@ -390,6 +568,7 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
         Ok(()) => true,
         Err(Failure::Duplicate(_)) if may_fail => false,
         Err(e) if error_text(&e) == other => false,
+        Err(e) if world.kills && is_passing(&e) => false,
         Err(e) => panic!("{plan:?}: {e:?}"),
     };
     world.note(format!("# {plan:?}"));
@@ -417,14 +596,7 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
             "dropped"
         }
         4..=6 => {
-            let gone = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .unwrap();
-            gone.spawn(plan.clone().run(server));
-            tokio::time::sleep(after).await;
-            gone.shutdown_background();
+            kill_a_server(db, &plan, after).await;
             let busy = is_busy(db).await;
             let mut keepers = [0, 1].map(|_| {
                 Housekeeper::new(&db.beside(None)).with_silence(Duration::from_millis(1500))
@@ -433,7 +605,8 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
             while is_busy(db).await {
                 let [a, b] = &mut keepers;
                 let (a, b) = tokio::join!(a.look(), b.look());
-                a.and(b).unwrap();
+                let done = a.and(b);
+                assert!(done.is_ok() || world.kills, "{done:?}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 assert!(begin.elapsed() < Duration::from_secs(120), "{plan:?}");
             }
@@ -457,7 +630,9 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
         },
     };
     // This waits until somebody who stopped has undone all.
-    db.alter_table(T, |_| Ok(())).await.unwrap();
+    while let Err(e) = db.alter_table(T, |_| Ok(())).await {
+        assert!(world.kills && is_passing(&e), "{e:?}");
+    }
     what
 }
 
@@ -474,7 +649,17 @@ async fn compare(db: &Database, world: &World) {
         all.insert(id, (v.load(Relaxed), 2 * id, "same".into()));
     }
     let mut s = Session::new(db);
-    let found = s.rows("SELECT * FROM t ORDER BY id").await;
+    let mut found = vec![];
+    loop {
+        let from = found.last().map_or(0, |row: &sql::Row| row[0].get().n + 1);
+        let sql = format!("SELECT * FROM t WHERE id>={from} ORDER BY id LIMIT 3000");
+        match s.run(&sql).await {
+            Ok(sql::Answer::Rows(some)) if some.is_empty() => break,
+            Ok(sql::Answer::Rows(some)) => found.extend(some),
+            Ok(_) => unreachable!(),
+            Err(e) => assert!(is_passing(&e), "{e:?}"),
+        }
+    }
     let count = found.len();
     let found: BTreeMap<usize, String> = (found.iter())
         .map(|row| {
@@ -509,9 +694,28 @@ async fn compare(db: &Database, world: &World) {
 }
 
 async fn random_changes(partitions: &str, seed: u64) {
-    let seconds = std::env::var("FUNDB_TEST_SECONDS").map_or(5, |s| s.parse().unwrap());
+    let var = |name| std::env::var(name).ok();
+    let number = |name, other| var(name).map_or(other, |s| s.parse().unwrap());
+    let seconds = number("FUNDB_TEST_SECONDS", 5);
+    println!("SEED={}", number("SEED", 1));
+    let _load = Load::new(number("FUNDB_TEST_LOAD", 0) as usize);
+    let killer = var("FUNDB_TEST_KILLS").map(Killer::new);
     let db = database("changes");
-    let world = fill(&db, partitions).await;
+    let mut world = fill(&db, partitions).await;
+    if killer.is_some() {
+        Arc::get_mut(&mut world).unwrap().kills = true;
+        create(&db, "done", "(id INT PRIMARY KEY, n INT)")
+            .await
+            .unwrap();
+        let rows: Vec<String> = (0..WRITERS).map(|i| format!("({i}, 0)")).collect();
+        let sql = format!("INSERT INTO done VALUES {}", rows.join(","));
+        Session::new(&db).ok(&sql).await;
+    }
+    let kill = |on| {
+        if let Some(k) = &killer {
+            k.on.store(on, Relaxed);
+        }
+    };
     let other = db.beside(None);
     let writers: Vec<_> = (0..WRITERS)
         .map(|me| {
@@ -523,8 +727,10 @@ async fn random_changes(partitions: &str, seed: u64) {
     let mut ends: BTreeMap<&str, usize> = BTreeMap::new();
     let begin = Instant::now();
     while begin.elapsed() < Duration::from_secs(seconds) {
+        kill(true);
         let how = tokio::time::timeout(Duration::from_secs(180), change(&db, &mut r, &world));
         let how = how.await.expect("a change does not end");
+        kill(false);
         world.note(format!("# {how}"));
         *ends.entry(how).or_default() += 1;
         compare(&db, &world).await;

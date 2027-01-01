@@ -18,6 +18,7 @@ use fundb_store::{
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -35,6 +36,14 @@ impl Locate for Hash {
 
 /// An instance that nobody else uses. They all share the connections.
 pub fn database(name: &str) -> Database {
+    static NEXT: Mutex<u32> = Mutex::new(0);
+    let mut next = NEXT.lock().unwrap();
+    *next += 1;
+    database_at(&format!("test/{}/{name}{next}", std::process::id()))
+}
+
+/// The one with a name that is known, which can be of another process.
+pub fn database_at(keyspace: &str) -> Database {
     static ALL: OnceLock<Database> = OnceLock::new();
     let all = ALL.get_or_init(|| {
         let library = std::env::var("FDB_LIB_DIR").ok();
@@ -59,10 +68,31 @@ pub fn database(name: &str) -> Database {
         };
         std::thread::scope(|s| s.spawn(run).join().unwrap())
     });
-    static NEXT: Mutex<u32> = Mutex::new(0);
-    let mut next = NEXT.lock().unwrap();
-    *next += 1;
-    all.other(&format!("test/{}/{name}{next}", std::process::id()))
+    all.other(keyspace)
+}
+
+/// Threads that keep processors busy until it is dropped.
+pub struct Load(Arc<AtomicBool>, Vec<std::thread::JoinHandle<()>>);
+
+impl Load {
+    pub fn new(threads: usize) -> Load {
+        let over = Arc::new(AtomicBool::new(false));
+        let burn = |_| {
+            let over = over.clone();
+            std::thread::spawn(move || while !over.load(Relaxed) {})
+        };
+        let threads = (0..threads).map(burn).collect();
+        Load(over, threads)
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+        for t in self.1.drain(..) {
+            let _ = t.join();
+        }
+    }
 }
 
 /// Whether all transactions are to read by means of the history, with FUNDB_TEST_LONG.
@@ -1050,7 +1080,7 @@ pub async fn check(db: &Database, name: &str) {
             let batch = match scan.next_batch(&mut t).await {
                 Ok(Some(batch)) => batch,
                 Ok(None) => break,
-                Err(e) if e.code() == Some(fdb::Error::TOO_OLD) => {
+                Err(e) if e.code().is_some() => {
                     t = db.begin().await.unwrap();
                     let mut rest = access.all(part);
                     if !last.is_empty() {
@@ -1100,8 +1130,7 @@ async fn stored_below(db: &Database, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut r = KeyRange::below(prefix);
     let mut all = vec![];
     loop {
-        let mut t = db.begin().await.unwrap();
-        let some = t.stored(&r, STEP).await.unwrap();
+        let some = fundb_store::update!(db, t, t.stored(&r, STEP).await).unwrap();
         let n = some.len();
         all.extend(some);
         if n < STEP {

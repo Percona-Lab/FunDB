@@ -10,7 +10,7 @@ use fundb_store::house::Housekeeper;
 use fundb_store::keys::{KeyRange, place_of};
 use fundb_store::table::Table;
 use fundb_store::{Arena, Catalog, Database, Failure, Stop, Value};
-use sql::{Random, Session, check, create, database, error_text, show_rows};
+use sql::{Load, Random, Session, check, create, database, error_text, show_rows};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -390,12 +390,7 @@ async fn changes_catch_up_under_load() {
     db.set_slowdown(20);
     let stop = Arc::new(AtomicBool::new(false));
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let burners: Vec<_> = (0..cores)
-        .map(|_| {
-            let stop = stop.clone();
-            std::thread::spawn(move || while !stop.load(Relaxed) {})
-        })
-        .collect();
+    let load = Load::new(cores);
     let writers: Vec<_> = (0..48)
         .map(|me| {
             let (db, stop) = (db.clone(), stop.clone());
@@ -440,9 +435,7 @@ async fn changes_catch_up_under_load() {
     for w in writers {
         written += w.await.unwrap();
     }
-    for b in burners {
-        b.join().unwrap();
-    }
+    drop(load);
     println!("{written} rows written, brake {} us", brake.await.unwrap());
     done.expect("the changes did not end in time");
     // Each write counted once.
