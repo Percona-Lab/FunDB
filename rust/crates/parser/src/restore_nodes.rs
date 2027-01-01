@@ -3244,22 +3244,21 @@ impl ExplainStmt {
         if self.analyze {
             ctx.write_key_word("ANALYZE ");
         }
-        if self.explore {
-            ctx.write_key_word("EXPLORE ");
-            if !self.replayer_file.is_empty() {
-                ctx.write_key_word("REPLAYER ");
-                ctx.write_string(&self.replayer_file);
-            } else if !self.sql_digest.is_empty() {
-                ctx.write_string(&self.sql_digest);
-            }
-        } else if !self.analyze || !same(&to_lower(&self.format), "row") {
-            ctx.write_key_word("FORMAT ");
-            ctx.write_plain("= ");
-            ctx.write_string(&self.format);
+        if !self.format.is_empty() {
+            ctx.write_key_word("FORMAT");
+            ctx.write_plain("=");
+            ctx.write_plain(&self.format);
             ctx.write_plain(" ");
         }
-        if !self.plan_digest.is_empty() {
-            ctx.write_string(&self.plan_digest);
+        if !self.into.is_empty() {
+            ctx.write_key_word("INTO ");
+            ctx.write_plain(&self.into);
+            ctx.write_plain(" ");
+        }
+        if !self.schema.is_empty() {
+            ctx.write_key_word("FOR SCHEMA ");
+            ctx.write_name(&self.schema);
+            ctx.write_plain(" ");
         }
         if self.stmt.is_some() {
             nn!(self.stmt.as_ref()).restore(ctx)?;

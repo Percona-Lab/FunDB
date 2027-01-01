@@ -83,6 +83,7 @@ pub enum Val<'a> {
     ErrNode(ErrNode),
     ErrNodeList(Vec<ErrNode>),
     ExistsSubqueryExpr(P<ExistsSubqueryExpr>),
+    ExplainStmt(P<ExplainStmt>),
     ExprList(Vec<Expr>),
     ExprListList(Vec<Vec<Expr>>),
     FieldItem(P<FieldItem>),
@@ -1639,6 +1640,30 @@ impl<'a> FromVal<'a> for P<ExistsSubqueryExpr> {
         match v {
             Val::ExistsSubqueryExpr(x) => Some(x),
             Val::Expr(Expr::ExistsSubquery(x)) => Some(x),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> FromVal<'a> for P<ExplainStmt> {
+    fn peek<'b>(v: &'b Val<'a>) -> Option<&'b Self> {
+        match v {
+            Val::ExplainStmt(x) => Some(x),
+            Val::Stmt(Stmt::Explain(x)) => Some(x),
+            _ => None,
+        }
+    }
+    fn peek_mut<'b>(v: &'b mut Val<'a>) -> Option<&'b mut Self> {
+        match v {
+            Val::ExplainStmt(x) => Some(x),
+            Val::Stmt(Stmt::Explain(x)) => Some(x),
+            _ => None,
+        }
+    }
+    fn take(v: Val<'a>) -> Option<Self> {
+        match v {
+            Val::ExplainStmt(x) => Some(x),
+            Val::Stmt(Stmt::Explain(x)) => Some(x),
             _ => None,
         }
     }
@@ -6174,6 +6199,7 @@ impl<'a> FromVal<'a> for Stmt {
             Val::CalibrateResourceStmt(x) => Some(x.into()),
             Val::CreateTableStmt(x) => Some(x.into()),
             Val::DeleteStmt(x) => Some(x.into()),
+            Val::ExplainStmt(x) => Some(x.into()),
             Val::FlushStmt(x) => Some(x.into()),
             Val::InsertStmt(x) => Some(x.into()),
             Val::ProcedureBlock(x) => Some(x.into()),

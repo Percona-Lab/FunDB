@@ -908,6 +908,8 @@ pub struct ExistsSubqueryExpr {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExplainForStmt {
     pub format: Str,
+    pub into: Str,
+    pub analyze: bool,
     pub connection_id: u64,
     pub text: Text,
 }
@@ -918,10 +920,9 @@ pub struct ExplainStmt {
     pub stmt: Option<Stmt>,
     pub format: Str,
     pub analyze: bool,
-    pub explore: bool,
-    pub sql_digest: Str,
-    pub replayer_file: Str,
-    pub plan_digest: Str,
+    pub into: Str,
+    pub schema: Str,
+    pub column: Str,
     pub text: Text,
 }
 

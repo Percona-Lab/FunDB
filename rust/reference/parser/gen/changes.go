@@ -9,7 +9,8 @@ import (
 )
 
 // change is an addition to TiDB's parser: what stands in a file, and what takes its place.
-type change struct{ file, old, new string }
+// With until, all from old up to there.
+type change struct{ file, old, new, until string }
 
 // changes are what MySQL has and TiDB's grammar does not.
 var changes = []change{
@@ -21,7 +22,7 @@ var changes = []change{
 		$$ = &ast.TableSource{Source: resultNode, AsName: $2.(ast.CIStr), ColumnNames: $4.([]ast.CIStr)}
 	}
 |	"LATERAL" SubSelect TableAsName IdentListWithParenOpt
-`},
+`, ""},
 	// SHOW WARNINGS LIMIT 1, and the same for errors
 	{"parser.y", `|	"WARNINGS"
 	{
@@ -35,7 +36,7 @@ var changes = []change{
 	{
 		$$ = &ast.ShowStmt{Tp: ast.ShowWarnings}
 	}
-`},
+`, ""},
 	{"parser.y", `|	"ERRORS"
 	{
 		$$ = &ast.ShowStmt{Tp: ast.ShowErrors}
@@ -48,7 +49,7 @@ var changes = []change{
 	{
 		$$ = &ast.ShowStmt{Tp: ast.ShowErrors}
 	}
-`},
+`, ""},
 	// SHOW STORAGE ENGINES, SHOW LOCAL VARIABLES
 	{"parser.y", `ShowTargetFilterable:
 	"ENGINES"
@@ -58,7 +59,7 @@ var changes = []change{
 		$$ = &ast.ShowStmt{Tp: ast.ShowEngines}
 	}
 |	"ENGINES"
-`},
+`, ""},
 	{"parser.y", `GlobalScope:
 	{
 		$$ = false
@@ -71,19 +72,19 @@ var changes = []change{
 	{
 		$$ = false
 	}
-`},
+`, ""},
 	// BEGIN WORK, COMMIT WORK, ROLLBACK WORK
 	{"misc.go", `	"WITHOUT": `, `	"WORK":                           work,
-	"WITHOUT": `},
+	"WITHOUT": `, ""},
 	{"parser.y", `	workload                   "WORKLOAD"
 `, `	work                       "WORK"
 	workload                   "WORKLOAD"
-`},
+`, ""},
 	{"parser.y", `	PrimaryOpt          "Optional primary keyword"
 `, `	PrimaryOpt          "Optional primary keyword"
 	WorkOpt             "WORK or empty"
 	PrecisionOpt        "PRECISION or empty"
-`},
+`, ""},
 	{"parser.y", `PrimaryOpt:
 `, `WorkOpt:
 	{}
@@ -94,19 +95,19 @@ PrecisionOpt:
 |	"PRECISION"
 
 PrimaryOpt:
-`},
+`, ""},
 	{"parser.y", `|	"DUPLICATE"
 |	"DYNAMIC"
 `, `|	"DUPLICATE"
 |	"WORK"
 |	"SOUNDS"
 |	"DYNAMIC"
-`},
+`, ""},
 	{"parser.y", `BeginTransactionStmt:
 	"BEGIN"
 `, `BeginTransactionStmt:
 	"BEGIN" WorkOpt
-`},
+`, ""},
 	{"parser.y", `CommitStmt:
 	"COMMIT"
 	{
@@ -125,7 +126,7 @@ PrimaryOpt:
 	{
 		$$ = &ast.CommitStmt{CompletionType: $3.(ast.CompletionType)}
 	}
-`},
+`, ""},
 	{"parser.y", `RollbackStmt:
 	"ROLLBACK"
 	{
@@ -160,7 +161,7 @@ PrimaryOpt:
 	{
 		$$ = &ast.RollbackStmt{SavepointName: $5}
 	}
-`},
+`, ""},
 	// START TRANSACTION with two characteristics. Whoever runs it finds the snapshot in the text.
 	{"parser.y", `|	"START" "TRANSACTION" "WITH" "CAUSAL" "CONSISTENCY" "ONLY"
 `, `|	"START" "TRANSACTION" "WITH" "CONSISTENT" "SNAPSHOT" ',' "READ" "ONLY"
@@ -184,7 +185,7 @@ PrimaryOpt:
 		$$ = &ast.BeginStmt{}
 	}
 |	"START" "TRANSACTION" "WITH" "CAUSAL" "CONSISTENCY" "ONLY"
-`},
+`, ""},
 	// CAST(x AS DOUBLE PRECISION)
 	{"parser.y", `|	"DOUBLE"
 	{
@@ -194,14 +195,14 @@ PrimaryOpt:
 	{
 		tp := types.NewFieldType(mysql.TypeDouble)
 		flen, decimal := mysql.GetDefaultFieldLengthAndDecimalForCast(mysql.TypeDouble)
-`},
+`, ""},
 	// x SOUNDS LIKE y
 	{"misc.go", `	"STORAGE": `, `	"SOUNDS":                         sounds,
-	"STORAGE": `},
+	"STORAGE": `, ""},
 	{"parser.y", `	storage                    "STORAGE"
 `, `	sounds                     "SOUNDS"
 	storage                    "STORAGE"
-`},
+`, ""},
 	{"parser.y", `|	BitExpr LikeOrNotOp SimpleExpr LikeOrIlikeEscapeOpt
 `, `|	BitExpr "SOUNDS" "LIKE" BitExpr
 	{
@@ -213,17 +214,17 @@ PrimaryOpt:
 		}
 	}
 |	BitExpr LikeOrNotOp SimpleExpr LikeOrIlikeEscapeOpt
-`},
+`, ""},
 	{"parser.y", `		$$ = &ast.FuncCallExpr{FnName: ast.NewCIStr(ast.JSONMemberOf), Args: []ast.ExprNode{$1, $4}}
 	}
 |	BitExpr
 `, `		$$ = &ast.FuncCallExpr{FnName: ast.NewCIStr(ast.JSONMemberOf), Args: []ast.ExprNode{$1, $4}}
 	}
 |	BitExpr %prec lowerThanEq
-`},
+`, ""},
 	{"parser.y", ` is like ilike in
 `, ` is like ilike in sounds
-`},
+`, ""},
 	// LIKE '...' ESCAPE 0x21. See overrides.rs.
 	{"parser.y", `LikeOrIlikeEscapeOpt:
 `, `LikeOrIlikeEscapeOpt:
@@ -236,7 +237,7 @@ PrimaryOpt:
 		$$ = &likeEscapeSpec{escape: $2.(ast.BinaryLiteral).ToString(), explicit: true}
 	}
 |
-`},
+`, ""},
 	// SELECT a INTO @a FROM t, and INTO @a at the end
 	{"ast/dml.go", `	FieldsInfo *FieldsClause
 	LinesInfo  *LinesClause
@@ -252,7 +253,7 @@ func (n *SelectIntoOption)`, `	FieldsInfo *FieldsClause
 }
 
 // Restore implements Node interface.
-func (n *SelectIntoOption)`},
+func (n *SelectIntoOption)`, ""},
 	{"ast/dml.go", `	if n.Tp != SelectIntoOutfile {
 `, `	if n.Tp == SelectIntoVars {
 		ctx.WriteKeyWord("INTO ")
@@ -267,16 +268,16 @@ func (n *SelectIntoOption)`},
 		return nil
 	}
 	if n.Tp != SelectIntoOutfile {
-`},
+`, ""},
 	{"parser.y", `	SelectStmtIntoOption                   "SELECT statement into clause"
 `, `	SelectInto                             "INTO of a SELECT statement"
 	SelectStmtIntoOption                   "SELECT statement into clause"
-`},
+`, ""},
 	{"parser.y", `%precedence empty
 `, `%precedence empty
 %precedence lowerThanInto
 %precedence into
-`},
+`, ""},
 	{"parser.y", `	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause
 	{
 `, `	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause SelectInto
@@ -298,7 +299,7 @@ func (n *SelectIntoOption)`},
 	}
 |	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause %prec lowerThanInto
 	{
-`},
+`, ""},
 	{"parser.y", `SelectStmtIntoOption:
 	{
 		$$ = nil
@@ -314,17 +315,17 @@ SelectInto:
 	{
 		$$ = &ast.SelectIntoOption{Tp: ast.SelectIntoVars, Vars: $2.([]*ast.ColumnNameOrUserVar)}
 	}
-|	"INTO" "OUTFILE"`},
+|	"INTO" "OUTFILE"`, ""},
 	{"parser.y", `			st.SelectIntoOpt = $7.(*ast.SelectIntoOption)
 `, `			x := $7.(*ast.SelectIntoOption)
 			x.Twice = st.SelectIntoOpt != nil
 			st.SelectIntoOpt = x
-`},
+`, ""},
 	{"parser.y", `			st.SelectIntoOpt = $5.(*ast.SelectIntoOption)
 `, `			x := $5.(*ast.SelectIntoOption)
 			x.Twice = st.SelectIntoOpt != nil
 			st.SelectIntoOpt = x
-`},
+`, ""},
 	{"parser.y", `|	SelectStmtFromDualTable SelectStmtGroup OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption
 	{
 		st := $1.(*ast.SelectStmt)
@@ -363,7 +364,7 @@ SelectInto:
 			x.Twice = st.SelectIntoOpt != nil
 			st.SelectIntoOpt = x
 		}
-`},
+`, ""},
 	// MATCH is a value like others, and needs no parentheses around the columns.
 	{"parser.y", `|	"MATCH" '(' ColumnNameList ')' "AGAINST" '(' BitExpr FulltextSearchModifierOpt ')'
 	{
@@ -373,7 +374,7 @@ SelectInto:
 			Modifier:    ast.FulltextSearchModifier($8.(int)),
 		}
 	}
-`, ``},
+`, ``, ""},
 	{"parser.y", `SimpleExpr:
 	SimpleIdent
 `, `SimpleExpr:
@@ -394,7 +395,150 @@ SelectInto:
 			Modifier:    ast.FulltextSearchModifier($6.(int)),
 		}
 	}
+`, ""},
+	// EXPLAIN: INTO @a, FOR SCHEMA s, MariaDB's EXTENDED and PARTITIONS, and none of TiDB's own
+	{"parser.y", `|	ExplainSym ExplainableStmt
+`, `|	ExplainSym ExplainSpec ExplainableStmt
+	{
+		x := $2.(*ast.ExplainStmt)
+		x.Stmt = $3
+		$$ = x
+	}
+|	ExplainSym ExplainSpec "FOR" DatabaseSym DBName ExplainableStmt
+	{
+		x := $2.(*ast.ExplainStmt)
+		x.Schema = $5
+		x.Stmt = $6
+		$$ = x
+	}
+|	ExplainSym ExplainSpec "FOR" "CONNECTION" NUM
+	{
+		x := $2.(*ast.ExplainStmt)
+		$$ = &ast.ExplainForStmt{Format: x.Format, Into: x.Into, Analyze: x.Analyze, ConnectionID: getUint64FromNUM($5)}
+	}
+
+ExplainSpec:
+	ExplainHow
+|	ExplainHow "INTO" singleAtIdentifier
+	{
+		x := $1.(*ast.ExplainStmt)
+		x.Into = $3
+		$$ = x
+	}
+
+ExplainHow:
+	{
+		$$ = &ast.ExplainStmt{}
+	}
+|	ExplainHowFormat
+	{
+		$$ = &ast.ExplainStmt{Format: $1}
+	}
+|	"ANALYZE"
+	{
+		$$ = &ast.ExplainStmt{Analyze: true}
+	}
+|	"ANALYZE" ExplainHowFormat
+	{
+		$$ = &ast.ExplainStmt{Format: $2, Analyze: true}
+	}
+|	"EXTENDED"
+	{
+		$$ = &ast.ExplainStmt{Column: "filtered"}
+	}
+|	"PARTITIONS"
+	{
+		$$ = &ast.ExplainStmt{Column: "partitions"}
+	}
+
+ExplainHowFormat:
+	"FORMAT" "=" ExplainFormatType
+	{
+		$$ = $3
+	}
+|	"FORMAT" "=" stringLit
+	{
+		$$ = $3
+	}
+
+`, `ExplainFormatType:
 `},
+	{"parser.y", `	ExplainSym "EXPLORE" SelectStmt
+`, `	ExplainSym TableName
+`, `	{
+		$$ = &ast.ExplainStmt{
+			Stmt: &ast.ShowStmt{
+				Tp:    ast.ShowColumns,
+				Table: $2.(*ast.TableName),
+			},
+		}
+	}
+|	ExplainSym TableName ColumnName
+`},
+	{"parser.y", `|	AlterTableStmt
+|	ImportIntoStmt
+
+StatementList:
+`, `
+StatementList:
+`, ""},
+	{"parser.y", `	ExplainStmt                   "EXPLAIN statement"
+`, `	ExplainStmt                   "EXPLAIN statement"
+	ExplainSpec                   "how EXPLAIN explains, and where to"
+	ExplainHow                    "how EXPLAIN explains"
+`, ""},
+	{"parser.y", `	ExplainFormatType               "explain format type"
+`, `	ExplainFormatType               "explain format type"
+	ExplainHowFormat                "the format of EXPLAIN"
+`, ""},
+	{"ast/misc.go", `	Stmt    StmtNode
+	Format  string
+	Analyze bool
+`, `	Stmt StmtNode
+	// Format is empty if none is given.
+	Format  string
+	Analyze bool
+	// Into is the user variable that gets the plan.
+	Into string
+	// Schema takes the place of the current database.
+	Schema string
+	// Column is one more column of MariaDB's table.
+	Column string
+}
+
+// Restore implements Node interface.
+`, `func (n *ExplainStmt) Restore`},
+	{"ast/misc.go", `	ctx.WriteKeyWord("EXPLAIN ")
+	if n.Analyze {
+`, `	ctx.WriteKeyWord("EXPLAIN ")
+	if n.Analyze {
+		ctx.WriteKeyWord("ANALYZE ")
+	}
+	if n.Format != "" {
+		ctx.WriteKeyWord("FORMAT")
+		ctx.WritePlain("=")
+		ctx.WritePlain(n.Format)
+		ctx.WritePlain(" ")
+	}
+	if n.Into != "" {
+		ctx.WriteKeyWord("INTO ")
+		ctx.WritePlain(n.Into)
+		ctx.WritePlain(" ")
+	}
+	if n.Schema != "" {
+		ctx.WriteKeyWord("FOR SCHEMA ")
+		ctx.WriteName(n.Schema)
+		ctx.WritePlain(" ")
+	}
+`, `	if n.Stmt != nil {
+		if err := n.Stmt.Restore`},
+	{"ast/misc.go", `	Format       string
+	ConnectionID uint64
+`, `	Format       string
+	Into         string
+	Analyze      bool
+	ConnectionID uint64
+`, ""},
 }
 
 // changed makes a copy of TiDB's parser with the changes, and its tables. Returns where it is.
@@ -414,7 +558,12 @@ func changed(dir string) string {
 		if strings.Count(s, c.old) != 1 {
 			log.Fatalf("%s has %d times:\n%s", c.file, strings.Count(s, c.old), c.old)
 		}
-		write(name, strings.Replace(s, c.old, c.new, 1))
+		at := strings.Index(s, c.old)
+		end := at + len(c.old)
+		if c.until != "" {
+			end = at + strings.Index(s[at:], c.until)
+		}
+		write(name, s[:at]+c.new+s[end:])
 	}
 	yacc := exec.Command("go", "run", "./goyacc", "-o", "parser.go", "-p", "yy", "-t", "Parser", "parser.y")
 	yacc.Dir, yacc.Stdout, yacc.Stderr = to, os.Stdout, os.Stderr
