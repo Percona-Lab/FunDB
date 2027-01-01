@@ -18,12 +18,13 @@
 //! (ks, "a", table)                        next AUTO_INCREMENT value
 //! (ks, "b", table, primary key, n)        n-th part of a large row
 //! (ks, "c", table, slot)                  number of rows
+//! (ks, "f", ...)                          locks of LOCK TABLES, see `tablelocks.rs`
 //! (ks, "g", ...), (ks, "h", ...)          what snapshots need
 //! (ks, "i", table, index, columns, primary key)  entry of an index
 //! (ks, "i", table, index, columns)        entry of a unique index, its value has the primary key
 //! (ks, "j", ...)                          when events are due
 //! (ks, "k", ...)                          what accounts have used, see `usage.rs`
-//! (ks, "l", name)                         lock of GET_LOCK
+//! (ks, "l", ...)                          locks of GET_LOCK, see `namelocks.rs`
 //! (ks, "n")                               never read or set
 //! (ks, "o", ...)                          binary log and settings
 //! (ks, "p", table)                        how far rows have been counted

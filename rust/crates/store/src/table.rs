@@ -9,7 +9,7 @@ use crate::keys::{Keyspace, joined, put_value};
 use crate::row::Encoder;
 use crate::shape::Shape;
 use crate::statistics::Slot;
-use crate::tuple::Pack;
+use crate::tuple::{Pack, Reader};
 use crate::value::Value;
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -250,6 +250,15 @@ impl Table {
             .by_key
             .binary_search_by_key(&id, |&i| self.parts[i as usize].id);
         found.ok().map(|i| self.by_key[i] as usize)
+    }
+
+    /// The part of the table and the key of a row that `row_part` has returned.
+    pub(crate) fn place(&self, row: &[u8]) -> Option<(usize, Vec<u8>)> {
+        if self.def.partitioning.is_none() {
+            return Some((0, joined(&self.parts.first()?.rows, row)));
+        }
+        let (id, _) = Reader::new(row).integer().ok()??;
+        Some((self.part_with(id as i64)?, joined(&self.rows, row)))
     }
 
     /// What identifies the row with a key within the table.

@@ -60,8 +60,17 @@ impl Session {
         let mut o = Outcome::default();
         let mut ends = false;
         match s {
+            Stmt::LockTables(x) => self.lock_tables(x).await?,
+            Stmt::UnlockTables(_) => {
+                // It ends the transaction only if there are locks.
+                if !self.vars.locked.is_empty() {
+                    self.commit().await?;
+                }
+                self.unlock_tables().await?;
+            }
             Stmt::Begin(x) => {
                 self.commit().await?;
+                self.unlock_tables().await?;
                 let only = match has(&x.text, "READ WRITE") {
                     true => Some(false),
                     false if x.read_only || has(&x.text, "READ ONLY") => Some(true),

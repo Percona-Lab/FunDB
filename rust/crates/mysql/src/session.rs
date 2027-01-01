@@ -18,9 +18,10 @@ use crate::stats::waited::Waited;
 use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::steps::Measure;
-use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
+use fundb_engine::{Account, Charge, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
 use fundb_store::catalog::AccountName;
+use fundb_store::ddl::Requester;
 use fundb_store::usage::{Client, Meter, Meters, Use};
 use fundb_store::waits::{Wait, during, waited_for};
 use fundb_store::{
@@ -253,6 +254,9 @@ pub(crate) struct Facts {
 /// an arena before its chunk is complete.
 const ARENA: usize = 1 << 30;
 
+/// That of FoundationDB for a version that it has forgotten.
+const TOO_OLD: i32 = 1007;
+
 /// How much of a result is collected before it is sent.
 const FULL: usize = 16 << 10;
 
@@ -386,6 +390,10 @@ async fn drive(
         return Ok(0);
     };
     let (mut rows, mut confirmed) = (0, run.txn.is_none());
+    // If it has only the five seconds of FoundationDB, these are for reading: the client gets the
+    // rows later, as long as there is room for them.
+    let hurries = run.txn.as_ref().is_some_and(|t| !t.lasts());
+    let mut kept = Charge::new(&run.account);
     while let Some(mut c) = step.next(run).await? {
         if let Err(e) = run.pause().await {
             if run.txn.is_some() || run.cx.cut {
@@ -423,6 +431,9 @@ async fn drive(
         c.check()?;
         c.recycle(run.pool);
         if sink.waiting() >= FULL {
+            if hurries && run.account.has_room() && kept.set(sink.waiting()).is_ok() {
+                continue;
+            }
             // What was sent cannot be taken back, so the definitions have to be right.
             if !confirmed && !Arc::ptr_eq(&run.txn()?.catalog().await?, catalog) {
                 return Err(Failure::DefinitionChanged.into());
@@ -432,6 +443,7 @@ async fn drive(
             let sent = during(Wait::Client, sink.flush()).await;
             slot.sending.store(false, Relaxed);
             sent?;
+            kept.set(0)?;
         }
     }
     Ok(rows)
@@ -483,6 +495,15 @@ async fn caught<T>(waited: &Waited, mut work: Pin<&mut impl Future<Output = T>>)
     .await
 }
 
+/// The instance for the locks on names of a session.
+fn names_of(server: &Server, id: u64, stop: &Stop) -> Database {
+    server.db.for_session(Requester {
+        session: id,
+        stop: stop.clone(),
+        ..Default::default()
+    })
+}
+
 fn is_change(s: &Stmt) -> bool {
     matches!(s, Stmt::Insert(_) | Stmt::Update(_) | Stmt::Delete(_))
 }
@@ -518,6 +539,7 @@ impl Session {
         vars.access = Access::everything(user, host);
         vars.tell_access();
         let stop = Stop::default();
+        lock(&vars.shared).names = Some((names_of(server, id, &stop), false));
         let slot = Arc::new(Slot::new(id, user, host, address, stop.clone(), end));
         server.stats.enter(slot.clone());
         Ok(Session {
@@ -545,6 +567,7 @@ impl Session {
     /// Starts anew, as COM_RESET_CONNECTION wants it.
     pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
+        self.give_up_locks();
         Box::pin(self.server.refresh()).await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
@@ -561,6 +584,7 @@ impl Session {
         {
             let mut s = lock(&self.vars.shared);
             (s.id, s.user, s.host, s.schema) = (self.id, user, host, self.schema.clone());
+            s.names = Some((names_of(&self.server, self.id, &self.stop), false));
         }
         self.vars.tell_access();
         self.named.clear();
@@ -1063,13 +1087,26 @@ impl Session {
         self.vars.notes.len().min(u16::MAX as usize) as u16
     }
 
+    /// The instance for statements that change definitions. They wait for a table for as long as
+    /// `lock_wait_timeout` tells.
+    pub(crate) fn definer(&self) -> Database {
+        self.server.db.for_session(Requester {
+            session: self.id,
+            patience: Duration::from_secs(self.vars.number("lock_wait_timeout")),
+            stop: self.stop.clone(),
+        })
+    }
+
     fn settings(&mut self) -> fundb_store::Settings {
         fundb_store::Settings {
             lock_mode: self.vars.lock_mode,
             lock_wait: self.vars.lock_wait,
+            table_wait: Duration::from_secs(self.vars.number("lock_wait_timeout")),
             stop: self.stop.clone(),
             session: self.id,
             payer: self.payer.clone(),
+            // Also a statement that is alone, as its client can take long to read the result.
+            long: true,
             ..Default::default()
         }
     }
@@ -1320,6 +1357,11 @@ impl Session {
                 )
             };
             let mut plan_made = deep(&mut plan);
+            if let Ok(p) = &plan_made
+                && let Err(e) = self.vars.may_change_rows(&p.tables)
+            {
+                plan_made = Err(e);
+            }
             if plan_made.as_ref().is_ok_and(|p| p.unsafe_rows)
                 && self.vars.is_on("sql_safe_updates")
             {
@@ -1340,6 +1382,7 @@ impl Session {
                     Err(e) => Err(e),
                 };
             }
+            let mut late = false;
             let left = match plan_made {
                 Err(e) => match (&mut txn, &mut running) {
                     (Some(t), Some(r)) => leave::<Ran>(t, r, Err(e)).await.map(|_| ()),
@@ -1372,6 +1415,7 @@ impl Session {
                         slot: &self.slot,
                     };
                     let done = attempt.run(txn.as_deref_mut(), sink.as_mut()).await;
+                    late = matches!(&done, Err(Error::Store(f)) if f.code() == Some(TOO_OLD));
                     let left = match (&mut txn, &mut running) {
                         (Some(t), Some(r)) => leave(t, r, done).await,
                         _ => done.map(|d| Some(d.value)),
@@ -1419,7 +1463,10 @@ impl Session {
             match left {
                 Ok(()) => {
                     if !answer.take_back() {
-                        break Err::<(), _>(Failure::DefinitionChanged.into());
+                        break Err::<(), _>(match late {
+                            true => crate::error::too_late(),
+                            false => Failure::DefinitionChanged.into(),
+                        });
                     }
                     numbers.again();
                     self.facts.retries += 1;
@@ -1573,6 +1620,7 @@ fn ended(
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.give_up_locks();
         self.server.stats.settle(&mut self.vars.own);
         self.server.stats.leave(self.id);
     }

@@ -608,6 +608,10 @@ stored! {
         triggers: Vec<Trigger>,
         /// The rows are being copied to a new table.
         rewrite: Option<Rewrite>,
+        /// How many microseconds writers rest after each commit, so that work on the table gets on.
+        brake: u64,
+        /// Those of LOCK TABLES, see `tablelocks.rs`.
+        locks: Vec<TableLock>,
         partitioning: Option<Partitioning>,
         /// Nothing for tables that do not keep past rows.
         versioning: Option<Versioning>,
@@ -616,6 +620,17 @@ stored! {
         key_period: bool,
         /// How rows are stored, see `shape.rs`. New ones are as the last of them tells.
         layouts: Vec<Layout>,
+    }
+
+    /// A lock of a whole table.
+    TableLock {
+        server: u64,
+        session: u64,
+        /// Nobody else may read the table, and the session may write it.
+        write: bool,
+        /// It is no lock yet: the session waits for the others to change the definition, and
+        /// whoever has none has to wait until it has done that.
+        waits: bool,
     }
 
     View {
@@ -1085,6 +1100,20 @@ impl Column {
         self.kind.is_text() && (self.binary || self.collation() == Collation::Binary)
     }
 
+    /// The largest value of an integer column.
+    pub fn largest(&self) -> u64 {
+        let bits = match self.kind {
+            ColumnType::TinyInt => 8,
+            ColumnType::SmallInt => 16,
+            ColumnType::MediumInt => 24,
+            ColumnType::Int => 32,
+            ColumnType::Year => return 2155,
+            ColumnType::Bit => return u64::MAX >> (64 - self.length.clamp(1, 64)),
+            _ => 64,
+        };
+        u64::MAX >> (64 - bits + !self.unsigned as u32)
+    }
+
     /// The value of an ENUM column with the number `n`.
     pub fn member(&self, n: u64) -> Value<'_> {
         let text = (n as usize)
@@ -1157,6 +1186,12 @@ impl Table {
         self.columns
             .iter()
             .position(|c| !c.hidden && equal_names(&c.name, name))
+    }
+
+    /// Whether somebody is at work on the table, so that nobody else can change it.
+    pub fn is_busy(&self) -> bool {
+        let building = |ix: &Index| ix.state == IndexState::Building;
+        self.rewrite.is_some() || self.indexes.iter().chain(&self.fulltext).any(building)
     }
 
     /// Finds an index by its name.
