@@ -24,7 +24,7 @@ use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Context, Node, Operand, Result};
 use fundb_parser::{
     self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
-    ShowStmt, Stmt, TableOptimizerHint, deep,
+    ShowStmt, ShowStmtType, Stmt, TableOptimizerHint, deep,
 };
 use fundb_store::accounts::privilege;
 use fundb_store::table::Table;
@@ -689,6 +689,19 @@ fn values(b: &mut Binder, list: &[Ast]) -> Result<Block> {
 /// The query for the rows of SHOW, with its LIKE and WHERE.
 fn show(b: &mut Binder, vars: &Vars, schema: Option<&Arc<str>>, x: &ShowStmt) -> Result<Block> {
     let catalog = b.catalog.clone();
+    if let (ShowStmtType::Columns, Some(t)) = (x.tp, &x.table) {
+        let (given, name) = (t.schema.o().as_str(), t.name.o().as_str());
+        let other = if given.is_empty() {
+            x.db_name.as_str()
+        } else {
+            given
+        };
+        let own = schema.map_or("", |s| s);
+        let of = if other.is_empty() { own } else { &other };
+        if let Some(t) = catalog.table(of, &name) {
+            b.check_view(t)?;
+        }
+    }
     let listing = listing::show(vars, &catalog, schema.map(|s| &**s), x)?;
     let source = listing.source("", "");
     let n = source.columns.len() as u32;
