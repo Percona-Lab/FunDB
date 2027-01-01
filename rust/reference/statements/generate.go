@@ -346,4 +346,6 @@ var statements = []kind{
 		return "DELETE FROM d1" + where + g.pick("", "", " ORDER BY id DESC LIMIT 1", " LIMIT 2")
 	}, true},
 	{"define", definition, true},
+	{"joins", func(g *generator) string { return (&joins{generator: g}).query() }, false},
+	{"joins change", func(g *generator) string { return (&joins{generator: g}).change() }, true},
 }

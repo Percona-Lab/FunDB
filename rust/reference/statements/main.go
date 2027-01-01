@@ -68,7 +68,7 @@ func main() {
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
-		for _, q := range slices.Concat(setup, fill) {
+		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))})) {
 			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
 				q = strings.ReplaceAll(q, "statements", *database)
 			}
@@ -109,6 +109,7 @@ func main() {
 				"i": "SELECT LEAST(id, 101) AS id, k, v, n FROM i1 ORDER BY i1.id",
 				"u": "SELECT * FROM u1 ORDER BY id",
 				"d": "SELECT * FROM d1 ORDER BY id",
+				"j": "SELECT 1 AS t, id, b FROM j1 UNION ALL SELECT 2, id, b FROM j2 UNION ALL SELECT 3, id, b FROM j3 ORDER BY t, id",
 			}[k.name[:1]])
 			s.run("ROLLBACK")
 			a.columns, a.rows, a.floats = after.columns, after.rows, after.floats
