@@ -138,6 +138,8 @@ pub struct Txn {
     /// The number of its connection.
     pub(crate) home: usize,
     pub(crate) tr: fdb::Transaction,
+    /// `tr` belongs to another transaction, for which this one reads.
+    lent: bool,
     metadata: Metadata,
     pub(crate) catalog: Option<Arc<Catalog>>,
     pub settings: Settings,
@@ -204,11 +206,18 @@ impl Txn {
     /// Begins a transaction, whose version is asked for now.
     pub(crate) async fn begin(db: &Database) -> Result<Txn> {
         let home = db.pick();
+        let mut t = Txn::of(db, home, db.0.handles[home].begin()?);
+        t.ask().await?;
+        Ok(t)
+    }
+
+    fn of(db: &Database, home: usize, tr: fdb::Transaction) -> Txn {
         let now = Instant::now();
-        let mut t = Txn {
+        Txn {
             db: db.clone(),
             home,
-            tr: db.0.handles[home].begin()?,
+            tr,
+            lent: false,
             metadata: Metadata::Unasked,
             catalog: None,
             settings: Settings::default(),
@@ -240,9 +249,16 @@ impl Txn {
             noted: 0,
             batched: 0,
             spare: None,
-        };
-        t.ask().await?;
-        Ok(t)
+        }
+    }
+
+    /// Returns a transaction for `readers`. `lent` tells that `tr` belongs to this one.
+    pub(crate) fn reader(&self, tr: fdb::Transaction, home: usize, at: i64, lent: bool) -> Txn {
+        let mut r = Txn::of(&self.db, home, tr);
+        r.settings = self.settings.clone();
+        r.catalog = self.catalog.clone();
+        (r.read_at, r.started, r.begun, r.lent) = (at, self.started, self.begun, lent);
+        r
     }
 
     pub fn database(&self) -> &Database {
@@ -512,7 +528,9 @@ impl Txn {
     /// Ends what FoundationDB's client has of it.
     fn close(&mut self) {
         self.split = None;
-        self.tr.cancel();
+        if !self.lent {
+            self.tr.cancel();
+        }
     }
 
     fn end(&mut self) {
