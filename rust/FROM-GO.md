@@ -200,7 +200,8 @@ Writing code again means reading each line of it. This alone found mistakes that
 * **Planning can be nearly free.** Finding a plan, making keys and parsing are together 1% of the CPU of a read-write transaction. In Go planning with statistics alone was 12%.
 * **Less CPU is not less time.** With TPC-H at scale 0.05, 21 of 22 queries need less CPU than in Go, often half, but all of them take 3.6 s instead of 2.6 s, as Go reads several ranges at the same time and
   the new version does not yet.
-* **Small costs add up when parts come together.** Each part was measured alone and was fast. After three merges, a read-write transaction needed 2 to 5% more CPU, so the whole server is measured after merges too.
+* **A missing feature looks like speed.** The first whole server had no statistics of statements and no metrics. With them, a read-write transaction of sysbench needs 2,734 µs instead of 2,641, 3.5% more, and a point
+  select 156 instead of 150. Profiles of both show that nearly all of this is the new work. Go, which does the same work, needs 4,041 and 193 µs (medians of 5 runs in turns).
 
 ## Effort
 
