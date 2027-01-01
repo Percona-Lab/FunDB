@@ -172,6 +172,13 @@ pub const TABLE: &[Entry] = &[
     }),
     special("field", 2, MANY, |b, args| {
         let text = args.iter().all(|a| a.t.is_text() || a.t.is_list());
+        let args = match text {
+            true => {
+                let others: Vec<usize> = (1..args.len()).collect();
+                for_subject(b, args, &others)
+            }
+            false => args.into_iter().map(|a| b.as_number(a, false)).collect(),
+        };
         let t = Type::of(Kind::Int).always();
         let f = if text { field::<true> } else { field::<false> };
         if args[1..].iter().all(Expr::is_quiet) {

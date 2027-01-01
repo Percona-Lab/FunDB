@@ -6,14 +6,13 @@ use crate::expr::{Build, Expr, Node, same};
 use crate::front::{Cx, Front, conversion, truncated};
 use crate::types::{Firm, MAX_PACKET, Type};
 use crate::value::{
-    self, bits, check_as, check_number, entire, number_in, printable, to_number, trim,
+    self, bits, check_as, check_number, entire, leading, number_in, printable, to_number, trim,
 };
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{FieldType, mysql};
 use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::{Arena, Kind, Value, datetime, decimal};
-use num_bigint::BigInt;
 
 impl Build {
     pub fn collate(&mut self, e: Expr, name: &str) -> Result<Expr> {
@@ -368,7 +367,10 @@ fn converted<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
             Whole::Done(v) => return Ok(v),
             Whole::Rest(rest) => v = rest,
         },
-        ColumnType::Decimal if v.is_text() && !entire(v.s, true) => truncated(cx, "DECIMAL", &v)?,
+        ColumnType::Decimal if v.is_text() && !entire(v.s, true) => {
+            truncated(cx, "DECIMAL", &v)?;
+            v = number_in(&v, arena);
+        }
         _ if is_date && v.is_text() => return date(cx, &c, &v),
         // The time of the day is cut off. An assignment would round it.
         ColumnType::Date if v.kind == Kind::Datetime => return Ok(datetime::to_date(&v)),
@@ -380,8 +382,10 @@ fn converted<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
     if is_date || c.kind == ColumnType::Time {
         return Ok(Value::NULL);
     }
-    if c.kind == ColumnType::Decimal {
-        out_of_range(cx, a[3].s)?;
+    match c.kind {
+        ColumnType::Decimal => out_of_range(cx, a[3].s)?,
+        ColumnType::Float | ColumnType::Double => return Err(crate::error::out_of_range("DOUBLE")),
+        _ => {}
     }
     nearest(&c, &v, arena)
 }
@@ -433,6 +437,8 @@ fn year<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Result<V
             return Ok(Value::NULL);
         }
         v = Value::string(&s[..digits]);
+    } else if v.kind == Kind::Float {
+        v = Value::float(v.as_float().round_ties_even());
     } else if matches!(v.kind, Kind::Date | Kind::Datetime) {
         v = Value::int(datetime::fields(&v)[0]);
         if (1..1901).contains(&v.as_int()) {
@@ -476,27 +482,15 @@ fn integer<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Resul
     if v.kind == Kind::Uint && !c.unsigned {
         return Ok(Whole::Done(Value::int(v.n as i64)));
     }
-    if v.is_text() && entire(v.s, false) {
-        let text = String::from_utf8_lossy(trim(v.s));
-        let n: BigInt = text.parse().unwrap_or_default();
-        let (low, high) = (BigInt::from(i64::MIN), BigInt::from(u64::MAX));
-        if n < low || n > high {
+    if v.is_text() {
+        let (n, all) = leading(v.s);
+        if !all {
             truncated(cx, "INTEGER", &v)?;
         }
-        let n = n.clamp(low, high);
-        let n = i64::try_from(&n).unwrap_or_else(|_| u64::try_from(&n).unwrap_or(0) as i64);
-        return Ok(Whole::Done(if c.unsigned {
-            Value::uint(n as u64)
-        } else {
-            Value::int(n)
+        return Ok(Whole::Done(match c.unsigned {
+            true => Value::uint(n),
+            false => Value::int(n as i64),
         }));
-    }
-    if v.is_text() {
-        let text = v;
-        v = towards_zero(&number_in(&v, arena), arena); // only the digits at the start count
-        if !entire(text.s, false) {
-            truncated(cx, "INTEGER", &text)?;
-        }
     }
     if c.unsigned && to_number(&v, arena).as_float() < 0.0 {
         return Ok(Whole::Done(Value::uint(bits(&v, arena))));
@@ -504,9 +498,3 @@ fn integer<'a>(cx: &mut Cx, c: &Column, v: Value<'a>, arena: &'a Arena) -> Resul
     Ok(Whole::Rest(v))
 }
 
-fn towards_zero<'a>(v: &Value<'a>, arena: &'a Arena) -> Value<'a> {
-    match value::to_decimal(v, arena) {
-        Some(d) => value::round_decimal(&d, 0, false, arena),
-        None => *v,
-    }
-}

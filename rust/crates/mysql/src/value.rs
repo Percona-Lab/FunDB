@@ -73,6 +73,22 @@ pub fn entire(s: &[u8], fraction: bool) -> bool {
     !s.is_empty() && s.iter().all(u8::is_ascii_digit)
 }
 
+/// The integer at the start of a text, and whether there is nothing else.
+pub fn leading(s: &[u8]) -> (u64, bool) {
+    let s = trim(s);
+    let digits = s.strip_prefix(b"-").or(s.strip_prefix(b"+")).unwrap_or(s);
+    let negative = s.first() == Some(&b'-');
+    let size = digits.iter().take_while(|c| c.is_ascii_digit()).count();
+    let n = digits[..size].iter().try_fold(0u64, |n, c| {
+        n.checked_mul(10)?.checked_add((c - b'0') as u64)
+    });
+    let most = if negative { 1 << 63 } else { u64::MAX };
+    let fits = n.is_some_and(|n| n <= most);
+    let n = n.unwrap_or(most).min(most);
+    let n = if negative { n.wrapping_neg() } else { n };
+    (n, fits && size > 0 && size == digits.len())
+}
+
 pub fn big(v: &Value) -> BigInt {
     BigInt::from_signed_bytes_be(&decimal::unscaled(v).to_bytes())
 }

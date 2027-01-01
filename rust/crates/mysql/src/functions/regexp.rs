@@ -127,6 +127,7 @@ fn build(b: &mut Build, args: Vec<Expr>, task: Task) -> Result<Expr> {
         && !p.is_null()
         && !c.is_null()
         && !maria
+        && flags.with(c.s).is_some()
     {
         regexp.pattern = Some(regexp.compiled(p.s, c.s)?);
     }

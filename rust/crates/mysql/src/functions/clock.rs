@@ -106,13 +106,13 @@ pub const TABLE: &[Entry] = &[
                 None => Ok(Value::NULL),
                 Some(Moment::Date(us)) => {
                     let f = datetime::fields(&datetime::from_micros(us, 6));
-                    format_parts(f, false, format, arena)
+                    format_parts(f, None, format, arena)
                 }
                 Some(Moment::Time(us)) => {
                     let n = us.abs();
                     let s = n / SECOND;
                     let f = [0, 0, 0, s / 3600, s / 60 % 60, s % 60, n % SECOND];
-                    format_parts(f, us < 0, format, arena)
+                    format_parts(f, Some(us < 0), format, arena)
                 }
             }
         },
@@ -729,7 +729,7 @@ impl Read {
             b'Y' => {
                 let before = s.len();
                 let y = digits(s, 4)?;
-                self.f[0] = if before - s.len() == 2 {
+                self.f[0] = if before - s.len() <= 2 {
                     year_of_two(y)
                 } else {
                     y

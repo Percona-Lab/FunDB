@@ -280,8 +280,9 @@ fn week_or_year<'a>(
         Some(m) => integer(cx, m, arena)? as i64,
         _ => 0,
     };
+    // A negative one counts as 0, also for YEARWEEK.
     let mode = match mode {
-        ..0 => 4,
+        ..0 => 0,
         m => m & 7 | (year as i64) << 1,
     };
     calendar(cx, a, |d| {
@@ -427,16 +428,28 @@ pub const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
-/// DATE_FORMAT
-pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
-    format_parts(datetime::fields(v), false, format, arena)
+/// What MySQL writes for the date 0000-00-00: the week before the first one has the largest number.
+fn of_no_date(c: u8) -> Option<&'static [u8]> {
+    match c {
+        b'j' => Some(b"000"),
+        b'U' | b'u' | b'V' => Some(b"613566757"),
+        b'v' => Some(b"01"),
+        b'X' => Some(b"0000"),
+        b'x' => Some(b"0001"),
+        _ => None,
+    }
 }
 
-/// Writes the parts from the year to the microseconds. A time has no date, but it may be
-/// negative.
+/// DATE_FORMAT
+pub fn format_time<'a>(v: &Value, format: &[u8], arena: &'a Arena) -> Result<Value<'a>> {
+    format_parts(datetime::fields(v), None, format, arena)
+}
+
+/// Writes the parts from the year to the microseconds. A time has no date, but `negative` if it
+/// is so.
 pub fn format_parts<'a>(
     f: [i64; 7],
-    negative: bool,
+    negative: Option<bool>,
     format: &[u8],
     arena: &'a Arena,
 ) -> Result<Value<'a>> {
@@ -448,7 +461,7 @@ pub fn format_parts<'a>(
     let hour = (f[3] + 11) % 12 + 1;
     let half = if f[3] % 24 >= 12 { "PM" } else { "AM" };
     let mut b = Vec::with_capacity(format.len() * 2);
-    if negative {
+    if negative == Some(true) {
         b.push(b'-');
     }
     let mut at = format.iter();
@@ -458,10 +471,18 @@ pub fn format_parts<'a>(
             continue;
         };
         at.next();
-        let no_day =
-            f[1] == 0 && b"bM".contains(&c) || f[..3] == [0; 3] && b"aDWjUuVvXxw".contains(&c);
-        if no_day {
+        let no_date = f[..3] == [0; 3];
+        let only_dates: &[u8] = if negative.is_some() {
+            b"aDWjUuVvXxw"
+        } else {
+            b"aWw"
+        };
+        if f[1] == 0 && b"bM".contains(&c) || no_date && only_dates.contains(&c) {
             return Ok(Value::NULL); // there is no such day
+        }
+        if no_date && let Some(text) = of_no_date(c) {
+            b.extend(text);
+            continue;
         }
         let month = MONTHS[(f[1] - 1).max(0) as usize % 12];
         // Writing to a vector does not fail.

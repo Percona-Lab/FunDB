@@ -332,7 +332,7 @@ fn whole_arguments(name: &str) -> &'static [usize] {
         "substring" | "insert_func" => &[1, 2],
         "substring_index" | "locate" => &[2],
         "export_set" => &[4],
-        "space" | "elt" | "benchmark" | "random_bytes" => &[0],
+        "space" | "elt" | "benchmark" | "random_bytes" | "rand" => &[0],
         "regexp_substr" => &[2, 3],
         "regexp_instr" => &[2, 3, 4],
         "regexp_replace" => &[3, 4],

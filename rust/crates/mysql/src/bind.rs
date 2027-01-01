@@ -17,6 +17,7 @@ use fundb_parser::{
     TrimDirectionType, UnaryOperationExpr, VariableExpr, deep,
 };
 use fundb_store::catalog::ColumnType;
+use fundb_store::catalog::Compat;
 use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
 use std::sync::Arc;
 
@@ -568,12 +569,7 @@ impl Binder<'_> {
             }
             "trim" if x.args.len() > 1 => {
                 let (of, what) = (self.expr(&x.args[0])?, &x.args[1]);
-                let what = match what {
-                    Ast::Value(v) if *v.value() == parser::Value::Null => {
-                        Expr::literal(&Value::string(b" "))
-                    }
-                    e => self.expr(e)?,
-                };
+                let what = self.expr(what)?;
                 let direction = match x.args.get(2) {
                     Some(Ast::TrimDirection(d)) => d.direction,
                     _ => TrimDirectionType::Both,
@@ -592,16 +588,21 @@ impl Binder<'_> {
             }
             _ => {}
         }
-        let Some(f) = functions::find(name) else {
+        let Some(f) = functions::find(name).filter(|_| !self.is_gone(name)) else {
             return Err(self.no_function(name, &x.fn_name.o().as_str()));
         };
         let args = self.all(&x.args)?;
         self.call(f, &x.fn_name.o().as_str(), args)
     }
 
+    /// Whether the version of MySQL no longer has a function.
+    fn is_gone(&self, name: &str) -> bool {
+        self.build.modes.compat == Compat::MySql97 && matches!(name, "md5" | "sha" | "sha1")
+    }
+
     /// The error for a function that is not in the tables.
     fn no_function(&self, name: &str, shown: &str) -> fundb_engine::Error {
-        if functions::is_known(name) {
+        if functions::is_known(name) && !self.is_gone(name) {
             return unsupported(format!("the function {name}()"));
         }
         match &self.schema {
