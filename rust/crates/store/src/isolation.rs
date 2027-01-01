@@ -201,7 +201,12 @@ impl Txn {
     /// Returns another transaction of FoundationDB that sees a version, without what this one has
     /// written.
     pub(crate) fn aside(&self, version: i64) -> Result<fdb::Transaction> {
-        let t = self.handle().begin()?;
+        self.aside_on(self.home, version)
+    }
+
+    /// Does that on the connection with this number.
+    pub(crate) fn aside_on(&self, home: usize, version: i64) -> Result<fdb::Transaction> {
+        let t = self.db.0.handles[home].begin()?;
         if version > 0 {
             t.set_read_version(version);
         }
