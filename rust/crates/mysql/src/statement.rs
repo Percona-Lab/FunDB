@@ -5,11 +5,12 @@
 //! finds the plan (`Planned`).
 
 use crate::error::{error, unsupported};
+use crate::estimate::{Known, Test};
 use crate::expr::{Build, Expr};
 use crate::fields;
 use crate::front::lock;
 use crate::listing;
-use crate::optimize::Unknown;
+use crate::optimize::Costs;
 use crate::plan::{Before, Planner};
 use crate::query::{Block, Output};
 use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
@@ -22,11 +23,11 @@ use fundb_parser::{
     self as parser, Expr as Ast, NodeRef, Parser, SelectLockType, ShowStmt, Stmt, deep,
 };
 use fundb_store::table::Table;
-use fundb_store::{Catalog, OwnedValue, Value};
+use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The syntax tree of a text.
 pub struct Shape {
@@ -136,6 +137,12 @@ pub struct Planned {
     /// It can be used once only.
     volatile: bool,
     uses: Vec<Arc<Table>>,
+    statistics: Vec<Weak<Statistics>>,
+    /// What tells whether it is right for other values, and what that says for its own.
+    tests: Vec<Test>,
+    buckets: Vec<u8>,
+    /// Tables of which it was made without statistics.
+    missing: Vec<Arc<Table>>,
     packing: Arc<fundb_store::compress::Dictionaries>,
 }
 
@@ -146,7 +153,15 @@ impl Planned {
             c.table(&t.schema, &t.name)
                 .is_some_and(|now| Arc::ptr_eq(now, t))
         };
-        self.uses.iter().all(same) && Arc::ptr_eq(&self.packing, &c.packing)
+        let fresh = |s: &Weak<Statistics>| s.upgrade().is_some_and(|s| !s.is_stale());
+        self.uses.iter().all(same)
+            && Arc::ptr_eq(&self.packing, &c.packing)
+            && self.statistics.iter().all(fresh)
+    }
+
+    /// Tables whose statistics would make a better plan, if they can be had.
+    pub fn missing(&self) -> &[Arc<Table>] {
+        &self.missing
     }
 }
 
@@ -358,6 +373,7 @@ impl Statements {
     #[expect(clippy::too_many_arguments)]
     pub fn plan(
         &self,
+        db: &Database,
         shape: &Shape,
         task: Task,
         vars: &Vars,
@@ -373,12 +389,23 @@ impl Statements {
             if let Some(p) = self.plans.get(&*key)
                 && p.fits(catalog)
             {
-                return Ok(p);
+                let bucket = |t: &Test| t.bucket(given.values);
+                if p.tests.iter().map(bucket).eq(p.buckets.iter().copied()) {
+                    return Ok(p);
+                }
+                // These values want a plan of their own.
+                key.push(u8::MAX);
+                key.extend(p.tests.iter().map(bucket));
+                if let Some(p) = self.plans.get(&*key)
+                    && p.fits(catalog)
+                {
+                    return Ok(p);
+                }
             }
         }
-        let (planned, fixed) = make(shape, task, vars, schema, serializable, given, catalog)?;
+        let (planned, fixed) = make(db, shape, task, vars, schema, serializable, given, catalog)?;
         let planned = Arc::new(planned);
-        if kept && !planned.volatile {
+        if kept && !planned.volatile && planned.missing.is_empty() {
             let known = shape.has_fixed.load(Relaxed);
             if !fixed.is_empty() || known {
                 let mut all = lock(&shape.fixed);
@@ -539,7 +566,9 @@ fn show(b: &mut Binder, vars: &Vars, schema: Option<&Arc<str>>, x: &ShowStmt) ->
 }
 
 /// Looks the names of a statement up and plans it. Also returns which literals matter.
+#[expect(clippy::too_many_arguments)]
 fn make(
+    db: &Database,
     shape: &Shape,
     task: Task,
     vars: &Vars,
@@ -576,10 +605,14 @@ fn make(
             None
         }
     };
+    let front = vars.front(vars.now(), false);
+    let known = Known::new(Some(db), &front, given.values);
     let mut p = Planner {
         build: &b.build,
         catalog,
-        estimates: &Unknown,
+        known: &known,
+        costs: &Costs::default(),
+        sizes: HashMap::new(),
         next_param: b.next_param,
         before: vec![],
         numbers: vec![],
@@ -613,19 +646,26 @@ fn make(
     };
     let fixed = (0..).zip(&b.params).filter(|(_, p)| p.fixed);
     let fixed = fixed.map(|(i, _)| i).collect();
+    let (before, numbers, params) = (p.before, p.numbers, p.next_param as usize);
+    let missing = known.missing();
+    let (statistics, tests) = known.used();
     let planned = Planned {
         node,
         range: registers(&out),
         out,
         fields: fields.unwrap_or_else(|| Columns::new([])),
-        before: p.before,
-        numbers: p.numbers,
-        params: p.next_param as usize,
+        before,
+        numbers,
+        params,
         purpose,
         tables,
         limited,
         volatile: b.volatile,
         uses: b.uses,
+        statistics,
+        buckets: tests.iter().map(|t| t.bucket(given.values)).collect(),
+        tests,
+        missing,
         packing: catalog.packing.clone(),
     };
     Ok((planned, fixed))

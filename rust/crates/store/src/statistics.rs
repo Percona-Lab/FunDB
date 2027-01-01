@@ -687,6 +687,17 @@ impl Statistics {
         Column::new(keys.collect(), &self.follows, self.rows)
     }
 
+    /// Estimates how many different ones there are among keys made of the rows of the sample.
+    pub fn different(&self, keys: Vec<Vec<u8>>) -> f64 {
+        let keys = keys.into_iter().map(Some).collect();
+        Column::new(keys, &self.follows, self.rows).distinct
+    }
+
+    /// Whether some values of a column are in many more rows than others.
+    pub fn varies(&self, c: usize) -> bool {
+        self.column(c).is_some_and(|c| c.values_often > 0)
+    }
+
     /// The share of rows that have NULL in a column.
     pub fn nulls(&self, c: usize) -> f64 {
         let all = self.follows.len().max(1) as f64;
@@ -720,8 +731,10 @@ impl Statistics {
             return 0.0;
         };
         let place = |b: &Bound, with_equal: bool| {
-            let mut key = vec![];
-            put_value(&mut key, &b.value, 0);
+            let mut key = b.place();
+            if b.begins && with_equal {
+                key.push(0xff);
+            }
             x.rows_below(x.below(&key, with_equal))
         };
         let from = low.map_or(0, |b| place(b, !b.inclusive));

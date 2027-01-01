@@ -44,6 +44,7 @@ pub mod ddl;
 pub mod describe;
 pub mod emit;
 pub mod error;
+pub mod estimate;
 pub mod expr;
 pub mod fields;
 pub mod front;

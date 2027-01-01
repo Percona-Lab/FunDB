@@ -3,9 +3,10 @@
 use crate::compare::{key, keys};
 use crate::emit::{Layout, Leaf};
 use crate::error::unsupported;
+use crate::estimate::{Known, guess};
 use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
-use crate::optimize::{Choice, Estimates, How, Optimizer, Order, is_plain};
-use crate::path::{Equal, Path, Places, Wanted, key_columns};
+use crate::optimize::{Choice, Costs, How, Optimizer, Order, Size, is_plain};
+use crate::path::{Equal, Limit, Path, Places, To, Wanted, key_columns};
 use crate::query::{AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
@@ -13,7 +14,7 @@ use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, 
 use fundb_parser::deep;
 use fundb_store::table::Table;
 use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// A value that is the same for all rows, and the parameter that gets it before the plan runs.
@@ -27,7 +28,10 @@ pub struct Before {
 pub struct Planner<'a> {
     pub build: &'a Build,
     pub catalog: &'a Arc<Catalog>,
-    pub estimates: &'a dyn Estimates,
+    pub known: &'a Known<'a>,
+    pub costs: &'a Costs,
+    /// What is known of queries in FROM, by their places in memory.
+    pub sizes: HashMap<*const Part, Size>,
     /// The number of the next parameter that is free.
     pub next_param: u32,
     pub before: Vec<Before>,
@@ -59,8 +63,8 @@ pub struct Aim<'e> {
     /// The leaves that are read, also by the conditions.
     pub needs: &'e BTreeSet<Leaf>,
     pub order: &'e [(Expr, bool)],
-    /// Only the first ones are wanted.
-    pub limited: bool,
+    /// Only so many are wanted.
+    pub limit: Option<&'e Expr>,
     pub grouped: bool,
 }
 
@@ -169,10 +173,15 @@ impl Planner<'_> {
         let args = b.aggregates.iter().flat_map(|a| &a.args);
         args.for_each(|e| needs.add(e, None));
         after.iter().for_each(|e| needs.add(e, None));
+        let one = Expr::constant(&Value::int(1));
         let aim = Aim {
             needs: &needs.leaves,
             order: if first.is_some() { &of_first } else { &b.order },
-            limited: first.is_some() || b.limit.is_some(),
+            limit: if first.is_some() {
+                Some(&one)
+            } else {
+                b.limit.as_ref()
+            },
             grouped: b.grouped && first.is_none(),
         };
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
@@ -324,9 +333,17 @@ impl Planner<'_> {
                 return Err(unsupported("subqueries in the condition of an outer join"));
             }
         }
-        let (build, estimates) = (self.build, self.estimates);
-        let mut o = Optimizer::new(build, b, left.clone(), all.clone(), &reads, estimates);
-        (o.order, o.limited, o.grouped) = (aim.order, aim.limited, aim.grouped);
+        let sizes = self.sizes(b)?;
+        let (known, costs) = (self.known, self.costs);
+        let mut o = Optimizer::new(
+            (self.build, b),
+            left.clone(),
+            all.clone(),
+            &reads,
+            (known, costs),
+            sizes,
+        );
+        (o.order, o.limit, o.grouped) = (aim.order, aim.limit, aim.grouped);
         let Order {
             choices,
             sorted,
@@ -335,7 +352,7 @@ impl Planner<'_> {
         if choices.len() != b.sources.len() {
             return Err(Error::Plan("no order of joins"));
         }
-        let early = aim.limited && sorted && !aim.grouped;
+        let early = aim.limit.is_some() && sorted && !aim.grouped;
         let mut bound: Deps = 0;
         let mut stage: Option<Stage> = None;
         let last = choices.len() - 1;
@@ -356,6 +373,89 @@ impl Planner<'_> {
         }
         let stage = stage.ok_or(Error::Plan("no sources"))?;
         Ok((stage, Found { sorted, grouped }))
+    }
+
+    /// The sizes of the sources that are no tables. A single one leaves nothing to choose.
+    fn sizes(&mut self, b: &Block) -> Result<Vec<Size>> {
+        let mut sizes = vec![(0.0, 0.0); b.sources.len()];
+        for (s, size) in b.sources.iter().zip(&mut sizes) {
+            match &s.what {
+                What::Table(_) => {}
+                What::Rows(rows) => size.0 = rows.len() as f64,
+                What::Derived(_) if b.sources.len() == 1 => {}
+                What::Derived(parts) => {
+                    for p in parts {
+                        let (rows, cost) = deep(|| self.size(p))?;
+                        *size = (size.0 + rows, size.1 + cost);
+                    }
+                }
+            }
+        }
+        Ok(sizes)
+    }
+
+    /// Estimates how many rows a query has, and what it costs.
+    fn size(&mut self, p: &Part) -> Result<Size> {
+        if let Some(s) = self.sizes.get(&std::ptr::from_ref(p)) {
+            return Ok(*s);
+        }
+        let b = &p.block;
+        let (mut rows, mut cost) = (1.0, 0.0);
+        if !b.sources.is_empty() {
+            let mut needs = Needs::of(b);
+            b.before_groups(&mut |e| needs.add(e, None));
+            b.after_groups(&mut |e| needs.add(e, None));
+            let mut reads = vec![BTreeSet::new(); b.sources.len()];
+            for l in &needs.leaves {
+                if let Leaf::Column(s, c) = l {
+                    reads[*s as usize].insert(*c);
+                }
+            }
+            let left = b.sources.iter().map(|s| s.left).collect();
+            let sizes = match &b.sources[..] {
+                [
+                    Source {
+                        what: What::Derived(parts),
+                        ..
+                    },
+                ] => {
+                    let sizes: Result<Vec<_>> = parts.iter().map(|p| self.size(p)).collect();
+                    let sum = |a: Size, b: Size| (a.0 + b.0, a.1 + b.1);
+                    vec![sizes?.into_iter().fold((0.0, 0.0), sum)]
+                }
+                _ => self.sizes(b)?,
+            };
+            let (known, costs) = (self.known, self.costs);
+            let conditions = b.conditions.iter().collect();
+            let mut o = Optimizer::new(
+                (self.build, b),
+                left,
+                conditions,
+                &reads,
+                (known, costs),
+                sizes,
+            );
+            o.counted = true;
+            if !b.grouped {
+                o.limit = b.limit.as_ref();
+            }
+            let order = o.choose();
+            if let Some(c) = order.choices.last() {
+                (rows, cost) = (c.rows, c.cost);
+            }
+            let out = b.out.iter().map(|o| &o.e);
+            if b.grouped {
+                rows = rows.min(o.combinations(b.group.iter()));
+                rows *= b.having.iter().map(guess).product::<f64>();
+            } else if b.distinct {
+                rows = rows.min(o.combinations(out));
+            }
+        }
+        if let Some(l) = &b.limit {
+            rows = rows.min(self.known.limit(l));
+        }
+        self.sizes.insert(p, (rows, cost));
+        Ok((rows, cost))
     }
 
     /// Adds the conditions that can be checked now, and with `last` all others.
@@ -435,8 +535,16 @@ impl Planner<'_> {
                 Equal::Null => Wanted::Null,
             });
         }
-        let limits = p.limits.iter().map(|(op, e)| Ok((*op, emit(e)?)));
-        let limits = limits.collect::<Result<_>>()?;
+        let mut limits = vec![];
+        for arm in &p.limits {
+            let to = arm.iter().map(|l| {
+                Ok(match l {
+                    Limit::Compare(op, e) => To::Compare(*op, emit(e)?),
+                    Limit::Like(l) => To::Like(emit(&l.pattern)?, l.escape),
+                })
+            });
+            limits.push(to.collect::<Result<_>>()?);
+        }
         Ok(Some(Box::new(Places {
             table: t.clone(),
             columns: key_columns(t, p.index).0,

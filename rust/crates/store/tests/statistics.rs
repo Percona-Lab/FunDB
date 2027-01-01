@@ -103,6 +103,7 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
     let quarter = Bound {
         value: a_quarter.get(),
         inclusive: false,
+        begins: false,
     };
     near(
         "the first quarter",

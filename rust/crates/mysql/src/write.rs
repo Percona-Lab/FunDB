@@ -567,7 +567,7 @@ impl Planner<'_> {
         let aim = Aim {
             needs: &needs.leaves,
             order: &b.order,
-            limited: b.limit.is_some(),
+            limit: b.limit.as_ref(),
             grouped: false,
         };
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
