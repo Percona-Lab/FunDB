@@ -1,8 +1,9 @@
 //! An allocator that counts what threads allocate, except for those that want to be left out.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::backtrace::Backtrace;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 
 pub struct Counting;
 
@@ -15,8 +16,25 @@ thread_local! {
     pub static SKIP: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether to tell where each allocation is made.
+pub static TELL: AtomicBool = AtomicBool::new(false);
+
+/// Prints the size of an allocation and the nearest places in FunDB's code.
+fn tell(size: usize) {
+    SKIP.set(true);
+    let trace = Backtrace::force_capture().to_string();
+    let own = |l: &&str| l.contains("/crates/") && !l.contains("/benches/");
+    let places = trace.lines().filter(own).take(5);
+    let places = places.map(|l| l.rsplit("/crates/").next().unwrap_or(l));
+    println!("{size:8} {}", places.collect::<Vec<_>>().join(" < "));
+    SKIP.set(false);
+}
+
 fn note(size: usize) {
     if !SKIP.get() {
+        if TELL.load(Relaxed) {
+            tell(size);
+        }
         ALL.fetch_add(1, Relaxed);
         ALL_BYTES.fetch_add(size as u64, Relaxed);
     }

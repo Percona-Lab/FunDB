@@ -9,7 +9,7 @@ use fundb_store::table::Table;
 use fundb_store::{OwnedValue, Value};
 use jiff::tz::TimeZone;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 pub type Cx<'r> = Context<'r>;
 
@@ -89,13 +89,15 @@ pub struct Front {
     warned: Mutex<HashSet<i64>>,
 }
 
+static USUAL: LazyLock<Arc<Settings>> = LazyLock::new(Arc::default);
+
 impl Front {
     pub fn new(now: i64, modes: Arc<Modes>, changing: bool, shared: Arc<Mutex<Shared>>) -> Front {
         Front {
             now,
             modes,
             zone: TimeZone::UTC,
-            settings: Arc::default(),
+            settings: USUAL.clone(),
             random: Mutex::default(),
             changing,
             shared,

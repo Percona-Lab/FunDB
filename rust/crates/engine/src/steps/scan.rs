@@ -71,7 +71,7 @@ impl Scan {
         row: &[Value<'_>],
     ) -> Result<Reading<'p>> {
         let arena = run.pool.arena();
-        let mut places = vec![];
+        let mut places = Vec::with_capacity(1);
         let mut ranges: SmallVec<[_; 1]> = smallvec![];
         let sought = match &self.seek {
             Some(s) => s.seek(&mut run.cx, &arena, row, &mut places),
@@ -85,7 +85,7 @@ impl Scan {
         match sought {
             Err(e) => Err(e),
             Ok(()) if places.iter().all(|p| p.point) && ranges.is_empty() => {
-                let mut points = VecDeque::new();
+                let mut points = VecDeque::with_capacity(places.len());
                 let mut failed = None;
                 for p in &places {
                     let txn = run.txn()?;
@@ -182,6 +182,9 @@ impl State<'_> {
                 batches.push((n.access.clone(), b));
             }
         }
+        if matches!(reading, Reading::Points(p) if p.is_empty()) {
+            self.reading = Some(Reading::None);
+        }
         let rows = batches.iter().map(|(_, b): &(_, RowBatch)| b.len()).sum();
         let held = run.pool.held(batches);
         let size = (rows, n.width);
@@ -203,6 +206,9 @@ impl State<'_> {
 
 impl Step for State<'_> {
     fn next<'s>(&'s mut self, run: &'s mut Run<'_>) -> Next<'s> {
+        if matches!(self.reading, Some(Reading::None)) {
+            return Box::pin(async { Ok(None) });
+        }
         Box::pin(async move {
             run.turn().await?;
             self.chunk(run).await
