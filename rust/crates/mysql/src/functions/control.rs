@@ -46,8 +46,13 @@ pub const TABLE: &[Entry] = &[
         0,
         0,
         Returns::Session(NAME),
-        // Accounts have no roles that are not active.
-        |_, _, _| Ok(Value::string(b"NONE")),
+        |cx, arena, _| {
+            let roles = cx.front::<Front>()?.shared().roles.clone();
+            Ok(match roles {
+                Some(r) => Value::string(arena.copy(r.as_bytes())?),
+                None => Value::NULL,
+            })
+        },
     ),
     entry("connection_id", 0, 0, Returns::Session(ID), |cx, _, _| {
         Ok(Value::uint(cx.front::<Front>()?.shared().id))
@@ -112,6 +117,10 @@ fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     let Ok([when, then, other]) = <[Expr; 3]>::try_from(args) else {
         return Ok(Expr::null());
     };
+    let when = match when.t.kind {
+        Kind::Json => b.as_number(when, false),
+        _ => when,
+    };
     let mut t = then.t.merge(other.t);
     t.truth = false;
     let arm = Arm {
@@ -156,6 +165,10 @@ impl Build {
     /// @name := value
     pub fn set_user_variable(&self, name: &str, value: Expr) -> Expr {
         let name = Expr::constant(&Value::string(name.as_bytes()));
+        let value = match value.t.kind {
+            Kind::Json => self.as_text(value), // a variable has no such type
+            _ => value,
+        };
         self.session(value.t, set_variable, vec![name, value], PER_ROW)
     }
 }
@@ -199,7 +212,7 @@ fn user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>>
 }
 
 fn current_user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>> {
-    let name = format!("{}@%", cx.front::<Front>()?.shared().user);
+    let name = cx.front::<Front>()?.shared().account.clone();
     Ok(Value::string(arena.copy(name.as_bytes())?))
 }
 

@@ -7,7 +7,7 @@ use crate::query::SourceColumn;
 use crate::types::{Firm, Type, mixed};
 use crate::value::{self, check_number};
 use fundb_collate::Collation;
-use fundb_engine::{Cmp, Context, Function, Kernel, Ready, Result};
+use fundb_engine::{Cmp, Context, Function, Kernel, Raised, Ready, Result};
 use fundb_parser::deep;
 use fundb_store::{Arena, Kind, OwnedValue, Value};
 use std::sync::Arc;
@@ -46,6 +46,8 @@ pub enum Origin {
     Parameter,
     /// A user variable.
     Variable,
+    /// The result of the function with this name, which messages need.
+    Function(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -349,6 +351,8 @@ pub struct Build {
     warnings: i64,
     /// The last number of a value that is held.
     held: u32,
+    /// Warnings about what is in the statement.
+    pub notes: Vec<Raised>,
 }
 
 impl Build {
@@ -360,6 +364,7 @@ impl Build {
             zoned,
             warnings: 0,
             held: 0,
+            notes: vec![],
         }
     }
 
@@ -371,6 +376,12 @@ impl Build {
         }
         self.warnings += 1;
         Expr::info(self.warnings)
+    }
+
+    /// Warns about something in the statement.
+    pub fn note(&mut self, code: u32, text: impl Into<Box<str>>) {
+        let text = text.into();
+        self.notes.push(Raised { code, text });
     }
 
     pub fn call(&self, t: Type, f: Function, args: Vec<Expr>) -> Expr {
@@ -505,13 +516,20 @@ impl Build {
             _ => v,
         };
         let node = Node::Const(v.to_owned());
-        Expr { node, ..e }
+        let origin = match c.ready.as_ref().map_or("", |r| r.name()) {
+            name if e.t.kind == Kind::Json && !name.is_empty() => Origin::Function(name),
+            _ => e.origin,
+        };
+        Expr { node, origin, ..e }
     }
 
     /// A value of 1 or 0 for what a condition is, or NULL.
     pub fn condition(&mut self, e: Expr) -> Expr {
         if e.t.is_integer() || e.t.is_null() && matches!(e.node, Node::Const(_)) {
             return e;
+        }
+        if e.t.kind == Kind::Json {
+            return self.json_truth(e);
         }
         let once = self.once(&e);
         let t = Type {

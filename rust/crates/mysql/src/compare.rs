@@ -3,7 +3,7 @@
 use crate::error::{code, error};
 use crate::expr::{Build, Compare, Expr, Like, Node, Origin};
 use crate::front::{Cx, Front, conversion, first, truncated};
-use crate::types::{Type, mixed};
+use crate::types::{Document, Type, mixed};
 use crate::value::{self, check_number, date_digits, of_whole, printable, to_number, trim};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Function, Kernel, Result};
@@ -47,6 +47,12 @@ impl Build {
         r: Expr,
         place: Place,
     ) -> Result<Expr> {
+        let (l, r) = match l.t.kind == Kind::Json || r.t.kind == Kind::Json {
+            true => (self.as_json(l), self.as_json(r)),
+            false => (l, r),
+        };
+        let of = (l.t, r.t);
+        let (l, r) = (self.compared(l, &of.1), self.compared(r, &of.0));
         let (of_l, of_r) = (side(&l), side(&r));
         // Neither the values of a list nor what is compared with a range are short for a year.
         let (l, r) = match place {
@@ -273,6 +279,11 @@ impl Build {
 
     /// Converts the texts of x BETWEEN y AND z if y or z is a date, but x is not.
     pub fn range(&mut self, mut list: [Expr; 3]) -> [Expr; 3] {
+        if list.iter().any(|e| e.t.kind == Kind::Json) {
+            self.incomparable("in the BETWEEN operator");
+        }
+        self.without_json(&mut list, true);
+        list[0].t.document = list[0].t.document.min(Document::Whole); // MariaDB does not look into it here
         if list[0].t.is_text()
             && let Some(when) = list.iter().find(|e| e.t.is_time()).map(side)
         {
@@ -309,7 +320,7 @@ impl Build {
         if !other.is_number() || !e.t.is_text() {
             return e;
         }
-        let e = self.unwritten(e);
+        let e = self.extracted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
@@ -331,7 +342,11 @@ impl Build {
 
     /// of LIKE pattern.
     pub fn like(&mut self, of: Expr, pattern: Expr, escape: char) -> Result<Expr> {
-        let of = if of.t.is_year() { self.as_text(of) } else { of };
+        let text = |e: Expr| match e.t.is_year() || e.t.kind == Kind::Json {
+            true => self.as_text(e),
+            false => e,
+        };
+        let (of, pattern) = (text(of), text(pattern));
         let (of, pattern) = self.aligned("like", of, pattern)?;
         let collation = if of.t.kind == Kind::Bytes || pattern.t.kind == Kind::Bytes {
             Collation::Binary
@@ -624,7 +639,7 @@ pub fn keys(b: &Build, l: &Expr, r: &Expr) -> Option<(Expr, Expr)> {
     let same = l.t.is_time() && r.t.is_time()
         || l.t.kind == r.t.kind
             && match l.t.kind {
-                Kind::Time | Kind::Float | Kind::Bytes => true,
+                Kind::Time | Kind::Float | Kind::Bytes | Kind::Json => true,
                 Kind::String => l.t.collation == r.t.collation,
                 _ => false,
             };

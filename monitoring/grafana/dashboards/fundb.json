@@ -2909,7 +2909,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1 - sum(rate(fundb_transaction_bytes_bucket{instance=~\"$server\",tenant=~\"$tenant\",cluster=~\"$cluster\",le=\"4194304\"}[$__rate_interval])) / (sum(rate(fundb_transaction_bytes_count{instance=~\"$server\",tenant=~\"$tenant\",cluster=~\"$cluster\"}[$__rate_interval])) > 0)",
+          "expr": "1 - sum(rate(fundb_transaction_bytes_bucket{instance=~\"$server\",tenant=~\"$tenant\",cluster=~\"$cluster\",le=\"4.194304e+06\"}[$__rate_interval])) / (sum(rate(fundb_transaction_bytes_count{instance=~\"$server\",tenant=~\"$tenant\",cluster=~\"$cluster\"}[$__rate_interval])) > 0)",
           "legendFormat": "large",
           "range": true,
           "editorMode": "code"

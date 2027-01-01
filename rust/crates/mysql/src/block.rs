@@ -3,7 +3,8 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
-use crate::query::{Block, Combined, Output, Part, Source};
+use crate::origins::number_of;
+use crate::query::{Block, Combined, Loose, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::types::Type;
 use crate::value::trim;
@@ -13,6 +14,7 @@ use fundb_parser::{
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
     deep,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::{Arena, Kind, RowLock, Value};
 use std::sync::Arc;
 
@@ -151,7 +153,7 @@ impl Binder<'_> {
                 && !s.is_in_braces
                 && (s.order_by.is_some() || s.limit.is_some())
             {
-                return Err(wrong_order());
+                return Err(wrong_order(&self.build));
             }
             let p = self.union_part(s, parts.first())?;
             parts.push(p);
@@ -277,11 +279,13 @@ impl Binder<'_> {
             ..Scope::default()
         };
         self.scopes.push(inner);
+        let need = std::mem::replace(&mut self.need, privilege::SELECT);
         let done = if x.kind == SelectStmtKind::Values {
             self.values(x)
         } else {
             self.select_parts(x, may_count)
         };
+        self.need = need;
         let s = self.scopes.pop().unwrap_or_default();
         self.with.truncate(before);
         done?;
@@ -366,7 +370,9 @@ impl Binder<'_> {
         self.scope().block.straight = options.is_some_and(|o| o.straight_join);
         self.scope().block.distinct = x.distinct;
         if let Some(Some(join)) = x.from.as_ref().map(|f| &f.table_refs) {
+            let before = self.joins_of((number_of(x), 0));
             self.from(join)?;
+            self.joins_of(before);
         }
         if let Some(w) = &x.where_ {
             self.clause(WHERE);
@@ -382,9 +388,11 @@ impl Binder<'_> {
         let texts = !order.iter().chain(group).all(plain);
         self.lost = None;
         for (i, f) in x.fields.fields.iter().enumerate() {
+            let first = self.scope().block.out.len();
             if let Err(e) = self.field(f, texts) {
                 return Err(self.ahead(&x.fields.fields[i..]).unwrap_or(e));
             }
+            self.note_fields(f, first);
         }
         self.scope().aliases = true;
         if x.group_by.as_ref().is_some_and(|g| g.rollup) {
@@ -446,6 +454,11 @@ impl Binder<'_> {
                 inner,
             )?;
         }
+        let order = std::mem::take(&mut self.scope().block.order);
+        let order = order
+            .into_iter()
+            .map(|(e, desc)| (self.build.sorted(e), desc));
+        self.scope().block.order = order.collect();
         if one_row {
             let b = &mut self.scope().block;
             b.order.clear();
@@ -458,6 +471,7 @@ impl Binder<'_> {
     fn order_and_limit(&mut self, order: &[ByItem], limit: Option<&Limit>) -> Result<()> {
         for o in order {
             let e = self.by_item(&o.expr)?;
+            let e = self.build.sorted(e);
             self.scope().block.order.push((e, o.desc));
         }
         self.limits(limit)
@@ -503,6 +517,9 @@ impl Binder<'_> {
             };
             for (s, c) in self.star(w)? {
                 let scope = self.scope();
+                if let Some(g) = &scope.block.sources[s as usize].columns[c as usize].secret {
+                    return Err(g.denied(privilege::SELECT));
+                }
                 let e = scope.take(s, c);
                 let source = &scope.block.sources[s as usize];
                 let column = &source.columns[c as usize];
@@ -515,11 +532,12 @@ impl Binder<'_> {
                 let out = Output {
                     name: column.name.clone(),
                     e,
-                    loose: vec![crate::query::Loose {
+                    loose: vec![Loose {
                         source: s,
                         column: c,
                         name: name.into(),
                         nested: false,
+                        listed: false,
                         item: None,
                     }],
                     aggregates: false,
@@ -580,7 +598,9 @@ impl Binder<'_> {
                 return Err(crate::error::unknown_column(&n.to_string(), clause));
             };
             let (e, loose) = (o.e.clone(), o.loose.clone());
-            self.scope().loose.extend(loose);
+            self.scope()
+                .loose
+                .extend(loose.into_iter().map(Loose::listed));
             return Ok(e);
         }
         if !matches!(item, Ast::ColumnName(_)) {
@@ -590,7 +610,10 @@ impl Binder<'_> {
                 && let Some(o) = out.iter().find(|o| o.text == text)
             {
                 let (e, loose) = (o.e.clone(), o.loose.clone());
-                self.scope().loose.extend(loose);
+                self.note_same(item)?;
+                self.scope()
+                    .loose
+                    .extend(loose.into_iter().map(Loose::listed));
                 return Ok(e);
             }
         }
@@ -693,12 +716,8 @@ fn double_text<'a>(
 }
 
 /// The error for ORDER BY or LIMIT before the next query of a UNION.
-fn wrong_order() -> fundb_engine::Error {
-    error(
-        1064,
-        "You have an error in your SQL syntax; check the manual that corresponds to your \
-         MySQL server version for the right syntax to use near 'union' at line 1",
-    )
+fn wrong_order(b: &crate::expr::Build) -> fundb_engine::Error {
+    crate::error::syntax(b.modes.compat, Some(("union", 1)))
 }
 
 fn one(block: Block) -> Vec<Part> {
@@ -721,12 +740,16 @@ pub fn field_name(f: &SelectField) -> String {
     let mut text = &text[..];
     let mut e = e;
     // Literals keep their names in parentheses and after +.
+    let inside = |mut e: &Ast| {
+        while let Ast::Parentheses(p) = e {
+            e = &p.expr;
+        }
+        matches!(e, Ast::Value(_))
+    };
     loop {
         match e {
             Ast::Parentheses(p)
-                if text.starts_with('(')
-                    && text.ends_with(')')
-                    && matches!(p.expr, Ast::Value(_) | Ast::Parentheses(_)) =>
+                if text.starts_with('(') && text.ends_with(')') && inside(&p.expr) =>
             {
                 (e, text) = (&p.expr, text[1..text.len() - 1].trim());
             }

@@ -80,7 +80,8 @@ async fn pieces(partitions: &str) {
     let columns = "(id INT PRIMARY KEY, v INT NOT NULL, c VARCHAR(300), KEY (v))";
     a.ok(&format!("CREATE TABLE t {columns}{partitions}")).await;
     let pad = "x".repeat(250);
-    for i in 0..10 {
+    // The places to divide at come from a sample of the keys, of which an index needs many.
+    for i in 0..40 {
         let row = |j: i32| format!("({},{},'{pad}')", i * 500 + j, (i * 500 + j) * 7919 % 5003);
         let rows: Vec<String> = (0..500).map(row).collect();
         a.ok(&format!("INSERT INTO t VALUES {}", rows.join(",")))
@@ -112,6 +113,6 @@ async fn pieces(partitions: &str) {
     assert_eq!(show_rows(&seen), "-1; -7");
     assert_eq!(a.rows("SELECT v FROM t WHERE id=4001").await.len(), 1);
     a.commit().await.unwrap();
-    assert_eq!(a.rows("SELECT v FROM t").await.len(), 4998);
+    assert_eq!(a.rows("SELECT v FROM t").await.len(), 19_998);
     check(&db, "t").await;
 }

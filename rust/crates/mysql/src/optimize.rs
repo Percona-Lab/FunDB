@@ -91,6 +91,8 @@ pub enum How<'e> {
     Lookup,
     /// Read once and kept. The sides of these conditions are its keys.
     Once(Vec<&'e Expr>),
+    /// Its rows are made for each row.
+    Expand,
     /// It stands for a subquery, and its different values are the first rows.
     Values,
     /// The subquery runs for each row.
@@ -672,7 +674,8 @@ impl<'e> Optimizer<'e> {
         };
         for first in 0..n {
             let is_after = (0..first).any(|i| !self.is_apart(i));
-            if self.block.sources[first].left || self.block.straight && is_after {
+            let source = &self.block.sources[first];
+            if source.left || source.needs() != 0 || self.block.straight && is_after {
                 continue;
             }
             self.first(first, &mut |choice, way| {
@@ -778,7 +781,9 @@ impl<'e> Optimizer<'e> {
             let each = self.stands(*i).and_then(|s| s.each.as_ref());
             let needs = self.on[*i].iter().chain(each);
             let needs = needs.fold(0, |d, e| d | e.deps & SOURCES) & !(1 << i);
-            bound & (1 << i) == 0 && (!self.is_apart(*i) || needs & !bound == 0)
+            bound & (1 << i) == 0
+                && self.block.sources[*i].needs() & !bound == 0
+                && (!self.is_apart(*i) || needs & !bound == 0)
         };
         let mut next: Vec<usize> = (0..n).filter(ready).collect();
         if self.block.straight {
@@ -786,7 +791,11 @@ impl<'e> Optimizer<'e> {
             next.retain(|i| self.stands(*i).is_some() || Some(*i) == first);
         }
         // Sources without a condition that links them come last.
-        let linked = |i: &usize| self.stands(*i).is_some() || self.joined(*i, bound).linked;
+        let linked = |i: &usize| {
+            self.stands(*i).is_some()
+                || self.block.sources[*i].needs() != 0
+                || self.joined(*i, bound).linked
+        };
         if next.iter().any(linked) {
             next.retain(linked);
         }
@@ -887,7 +896,9 @@ impl<'e> Optimizer<'e> {
             }
         };
         let stands = self.stands(n);
-        if stands.is_none_or(|s| s.once) {
+        if self.block.sources[n].needs() != 0 {
+            offer((0.0, w.rows * self.sizes[n].1), None, &|| How::Expand);
+        } else if stands.is_none_or(|s| s.once) {
             let (a, j) = (self.about(n), self.joined(n, bound));
             let pairs = if j.hashed.is_empty() {
                 a.kept

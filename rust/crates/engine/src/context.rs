@@ -20,6 +20,11 @@ pub trait Ready: Send + Sync + Debug {
         arena: &'a Arena,
         args: &[Value<'a>],
     ) -> Result<Value<'a>>;
+
+    /// What messages call it, if they do.
+    fn name(&self) -> &'static str {
+        ""
+    }
 }
 
 /// The state of a statement as functions see it.

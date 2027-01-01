@@ -1,6 +1,7 @@
 //! MySQL's errors: their numbers and texts.
 
 use fundb_engine::Error;
+use fundb_store::catalog::Compat;
 use fundb_store::{Failure, Value};
 use fundb_wire::SqlError;
 
@@ -20,6 +21,7 @@ pub mod code {
     pub const WRONG_FOR_FIELD: u32 = 1366;
     pub const DIVISION_BY_ZERO: u32 = 1365;
     pub const BAD_NULL: u32 = 1048;
+    pub const INVALID_JSON: u32 = 3140;
 }
 
 /// An error with this number and text.
@@ -36,6 +38,19 @@ pub fn unsupported(what: impl AsRef<str>) -> Error {
             what.as_ref()
         ),
     )
+}
+
+/// The error of a text that is not SQL. `near` is where it stops to be that.
+pub fn syntax(c: Compat, near: Option<(&str, usize)>) -> Error {
+    let of = if c.is_maria() { "MariaDB" } else { "MySQL" };
+    let text = format!(
+        "You have an error in your SQL syntax; check the manual that corresponds to your {of} \
+         server version for the right syntax to use"
+    );
+    match near {
+        Some((near, line)) => error(1064, format!("{text} near '{near}' at line {line}")),
+        None => error(1149, text),
+    }
 }
 
 pub fn unknown_column(name: &str, clause: &str) -> Error {

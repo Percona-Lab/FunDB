@@ -31,10 +31,11 @@ impl Binder<'_> {
         if b.distinct && !one_row && !inner {
             for (i, loose) in by_order.iter().enumerate() {
                 for l in loose {
-                    if !b
-                        .out
-                        .iter()
-                        .any(|o| place(&o.e) == Some((l.source, l.column)))
+                    if !l.listed
+                        && !b
+                            .out
+                            .iter()
+                            .any(|o| place(&o.e) == Some((l.source, l.column)))
                     {
                         return Err(error(
                             3065,
@@ -288,7 +289,11 @@ impl Source {
                         && (place(&o.e).is_none_or(|p| fixed.contains(&p)))
                 })
             }
-            What::Row(_) | What::Recursive(_) | What::Recent(_) | What::Rows(_) => false,
+            What::Row(_)
+            | What::Recursive(_)
+            | What::Recent(_)
+            | What::Rows(_)
+            | What::Function(..) => false,
         }
     }
 }
