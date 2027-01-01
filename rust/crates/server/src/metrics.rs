@@ -179,6 +179,7 @@ impl Metrics {
         serving(&mut p, &all);
         work(&mut p, &all);
         database(&mut p, &all);
+        crate::usage::accounts(&mut p, &all);
         let db = &self.server.db;
         let asked = async { db.begin().await.ok()?.version().await.ok().map(|_| ()) };
         let answer = self.answers.get(asked).await;

@@ -25,6 +25,7 @@ use crate::query::Source;
 use crate::scope::{Binder, Variables};
 use crate::stats::{Own, Stats};
 use crate::types::Type;
+use crate::usage::Reports;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
 use fundb_store::catalog::ColumnType;
@@ -259,6 +260,8 @@ pub struct Vars {
     pub cipher: Option<(String, String)>,
     /// What the session may do.
     pub access: Access,
+    /// For the tables about that.
+    pub reports: Reports,
 }
 
 /// The variables that have fields in `Vars`.
@@ -376,6 +379,7 @@ impl Vars {
             own: Own::default(),
             cipher: None,
             access: Access::everything("", ""),
+            reports: Reports::default(),
         };
         for name in FIELDS {
             if let Some(x) = v.table().find(name) {

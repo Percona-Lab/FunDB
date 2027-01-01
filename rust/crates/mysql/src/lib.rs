@@ -76,6 +76,7 @@ pub mod stats;
 pub mod text;
 mod through;
 pub mod types;
+pub mod usage;
 pub mod value;
 pub mod variables;
 pub mod views;
