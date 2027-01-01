@@ -3,7 +3,7 @@
 use super::encode::integer;
 use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
-use crate::expr::{Build, Expr, Origin, Turns};
+use crate::expr::{Build, Expr, Turns};
 use crate::front::{Cx, Front, by_zero, undefined};
 use crate::types::{self, Document, Type};
 use crate::value::{
@@ -308,7 +308,8 @@ pub fn round_to(b: &mut Build, e: Expr, places: i64) -> Expr {
 
 /// ROUND, TRUNCATE, FLOOR and CEILING.
 fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
-    if args[0].t.kind == Kind::Json || args[0].origin == Origin::Silent {
+    args[0] = b.plain_number(args[0].clone());
+    if args[0].t.kind == Kind::Json {
         args[0] = b.as_number(args[0].clone(), false);
     }
     let x = args[0].t;

@@ -323,13 +323,13 @@ impl Build {
         if !other.is_number() || !e.t.is_text() {
             return e;
         }
-        let e = self.counted(self.unwritten(e));
+        let e = self.plain_number(self.counted(self.unwritten(e)));
         if !e.t.is_text() {
             return e;
         }
         // A text that is compared with an integer is a DECIMAL in MariaDB.
         let exact = self.modes.is_maria() && other.is_integer();
-        let once = if e.t.kind == Kind::Bytes && e.value().is_some() || e.origin == Origin::Silent {
+        let once = if e.t.kind == Kind::Bytes && e.value().is_some() {
             Expr::info(-1)
         } else {
             self.once(&e)

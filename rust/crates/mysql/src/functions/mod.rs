@@ -299,7 +299,10 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
         .map(|(i, a)| match () {
             _ if of_json || f.name == "coercibility" => a,
             _ if whole.contains(&i) => b.as_whole(a),
-            _ if matches!(f.name, "hex" | "bit_count") => b.in_range(b.chosen(a)),
+            _ if matches!(f.name, "hex" | "bit_count") => b.in_range(match a.t.is_number() {
+                true => b.chosen(a, Kind::Uint, &encode::as_bits),
+                false => a,
+            }),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
             _ if in_numbers && !matches!(f.name, "greatest" | "least") => b.counted(a),
             _ if a.t.kind == Kind::Json && is_in(date::TABLE) => b.from_json(a, ColumnType::Date),

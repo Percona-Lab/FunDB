@@ -112,9 +112,9 @@ pub const TABLE: &[Entry] = &[
     special("char_func", 2, MANY, |b, mut args| {
         let set = args.pop().unwrap_or_else(Expr::null);
         let t = Type::of(Kind::Bytes).length(args.len() as u32 * 4);
-        let args = args.into_iter().map(|a| match a.origin {
-            Origin::Silent => b.as_whole(a),
-            _ => a,
+        let args = args.into_iter().map(|a| match a.t.is_text() {
+            true => b.as_whole(a),
+            false => a,
         });
         let e = b.call(t, char_of, args.collect());
         match set.value() {

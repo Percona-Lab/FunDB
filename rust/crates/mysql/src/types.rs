@@ -135,6 +135,9 @@ impl Type {
                 } else {
                     t = text(t);
                     t.kind = Kind::String;
+                    if c.kind == ColumnType::Text {
+                        t.width = Some(c.kind);
+                    }
                 }
             }
             ColumnType::Enum => {

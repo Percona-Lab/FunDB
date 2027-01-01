@@ -1091,8 +1091,9 @@ impl Binder<'_> {
         if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
             let t = Type::of(Kind::Float);
             let once = self.build.once(e);
-            let silent = e.origin == Origin::Silent;
-            if e.t.kind == Kind::Json || e.t.document >= Document::Counted || silent {
+            let e = self.build.plain_number(e.clone());
+            args = vec![e.clone()];
+            if e.t.kind == Kind::Json || e.t.document >= Document::Counted {
                 args = args
                     .into_iter()
                     .map(|a| self.build.as_number(a, false))

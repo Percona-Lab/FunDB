@@ -9,7 +9,8 @@ use crate::value::{self, check_number};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Context, Function, Kernel, Raised, Ready, Result};
 use fundb_parser::deep;
-use fundb_store::{Arena, Kind, OwnedValue, Value};
+use fundb_store::catalog::ColumnType;
+use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
 use std::sync::Arc;
 
 /// What an expression needs: a bit for each source of its block, and these.
@@ -50,8 +51,8 @@ pub enum Origin {
     Function(&'static str),
     /// A text that counts as a number without a warning if it is none.
     Silent,
-    /// One of several integers, signed or not. As a BIGINT it keeps its bits.
-    Choice,
+    /// A constant that was converted to the type of what is chosen from.
+    Given,
 }
 
 #[derive(Clone, Debug)]
@@ -550,10 +551,11 @@ impl Build {
             let e = self.counted(e);
             return self.strict(t, f, vec![e]);
         }
-        let once = match e.origin {
-            Origin::Silent => Expr::info(-1),
-            _ => self.once(&e),
-        };
+        let e = self.plain_number(e);
+        if e.t.is_integer() {
+            return e;
+        }
+        let once = self.once(&e);
         let t = Type {
             not_null: e.t.not_null,
             ..Type::TRUTH
@@ -683,13 +685,38 @@ impl Build {
         if t.kind == Kind::String && e.t.is_year() {
             return self.recollated(self.as_text(e), t.collation);
         }
+        let origin = match e.node {
+            Node::Const(_) => Origin::Given,
+            _ => Origin::Computed,
+        };
         // A time is one of the day on which the statement runs.
         let day = e.t.kind == Kind::Time && t.is_time();
         let args = vec![e, Expr::info(t.packed())];
         if day {
             return self.session(t, give, args, 0);
         }
-        self.call(t, give, args)
+        Expr {
+            origin,
+            ..self.call(t, give, args)
+        }
+    }
+
+    /// What `given` was called for.
+    fn ungiven(&self, e: Expr) -> Expr {
+        match e.node {
+            Node::Call(mut c) if [give as *const (), same as *const ()].contains(&(c.f as _)) => {
+                self.ungiven(c.args.swap_remove(0))
+            }
+            _ if e.origin == Origin::Given && e.t.is_text() => {
+                let arena = Arena::new(1 << 10);
+                let n = e.value().and_then(|v| {
+                    let n = decimal::parse(v.s, &arena);
+                    n.or_else(|| crate::cast::number_of_time(v.s, &arena))
+                });
+                n.map_or(e, |n| Expr::constant(&n))
+            }
+            _ => e,
+        }
     }
 
     /// An argument that is only computed for rows where `of` is not NULL.
@@ -705,26 +732,74 @@ impl Build {
         self.case(vec![arm], Expr::null(), t)
     }
 
-    /// The value of the first arm whose condition holds.
     /// Marks a text that counts as a number without a warning, which MariaDB has for all.
     pub fn silent(&self, e: Expr) -> Expr {
-        let plain = self.modes.is_maria() || !e.is_computed() || !e.t.is_text();
+        let text = e.t.is_text() || e.t.is_list();
+        let plain = self.modes.is_maria() || !e.is_computed() || !text;
         let origin = if plain { e.origin } else { Origin::Silent };
         Expr { origin, ..e }
     }
 
-    /// A text that counts as a number without a warning, as that number.
-    pub fn plain_number(&self, e: Expr) -> Expr {
-        match e.origin {
-            Origin::Silent => self.given(e, Type::of(Kind::Float)),
-            _ => e,
-        }
+    /// Whether it is a text that counts as a number without a warning. Long columns do, too.
+    pub fn is_silent(&self, e: &Expr) -> bool {
+        let long = e.t.width == Some(ColumnType::Text) || e.t.length > 16383;
+        e.origin == Origin::Silent
+            || e.column().is_some() && e.t.is_text() && long && !self.modes.is_maria()
     }
 
+    /// The number of a text that counts as one without a warning, or that IF or CASE chose.
+    pub fn plain_number(&self, e: Expr) -> Expr {
+        if self.is_silent(&e) {
+            return self.given(self.as_text(e), Type::of(Kind::Float));
+        }
+        if !e.t.is_text() {
+            return e;
+        }
+        self.chosen(e, Kind::Float, &|b, e| b.as_number(e, false))
+    }
+
+    /// IF and CASE of texts or of integers with and without a sign count as the number that
+    /// `count` finds for what they choose, as a value of kind `to`: a Float, or the bits of an
+    /// integer. In MariaDB they count as the text or DECIMAL.
+    pub fn chosen(&self, e: Expr, to: Kind, count: &dyn Fn(&Self, Expr) -> Expr) -> Expr {
+        let mixed = e.t.is_text() || e.t.kind == Kind::Decimal;
+        let Node::Case(arms, other) = e.node else {
+            return e;
+        };
+        if !mixed || self.modes.is_maria() || arms.iter().any(|a| a.then.is_none()) {
+            let node = Node::Case(arms, other);
+            return Expr { node, ..e };
+        }
+        let number = |e: Expr| {
+            let e = count(self, self.ungiven(e));
+            let t = Type {
+                not_null: e.t.not_null,
+                ..Type::of(to)
+            };
+            let f: Function = match to {
+                _ if e.t.kind == to || e.t.is_null() => return e,
+                Kind::Float => {
+                    |_, arena, a| Ok(Value::float(value::to_number(&a[0], arena).as_float()))
+                }
+                Kind::Uint => |_, arena, a| Ok(Value::uint(value::bits(&a[0], arena))),
+                _ => |_, arena, a| Ok(Value::int(value::bits(&a[0], arena) as i64)),
+            };
+            self.strict(t, f, vec![e])
+        };
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(to)
+        };
+        let arms = arms.into_iter().map(|a| Arm {
+            then: a.then.map(number),
+            ..a
+        });
+        self.case(arms.collect(), number(*other), t)
+    }
+
+    /// The value of the first arm whose condition holds.
+
     pub fn case(&self, arms: Vec<Arm>, other: Expr, t: Type) -> Expr {
-        let is_whole = |e: &Expr| e.t.is_integer() || e.t.is_null();
-        let whole = is_whole(&other) && arms.iter().all(|a| a.then.as_ref().is_some_and(is_whole));
-        let choice = whole && t.kind == Kind::Decimal && !self.modes.is_maria();
         let of = |a: &Arm| a.when.deps | a.then.as_ref().map_or(0, |t| t.deps);
         let deps = arms.iter().fold(other.deps, |d, a| d | of(a));
         let arms = arms.into_iter().map(|a| match a.then {
@@ -738,11 +813,7 @@ impl Build {
             node: Node::Case(arms.collect(), Box::new(self.given(other, t))),
             t,
             deps,
-            origin: if choice {
-                Origin::Choice
-            } else {
-                Origin::Computed
-            },
+            origin: Origin::Computed,
         }
     }
 }
@@ -762,7 +833,7 @@ fn truth<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     if a[0].is_null() {
         return Ok(Value::NULL);
     }
-    if a[0].is_text() && a[1].as_int() >= 0 && first(cx, a[1].as_int())? {
+    if a[0].is_text() && first(cx, a[1].as_int())? {
         check_number(cx, &a[0])?;
     }
     Ok(Value::int(value::truth(&a[0]) as i64))

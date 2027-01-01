@@ -88,8 +88,9 @@ async fn texts_as_numbers() {
     let server = server("silent").await;
     let mut c = client(&server);
     c.run(
-        "USE s; CREATE TABLE t (i INT, u BIGINT UNSIGNED, v VARCHAR(20), KEY ((HEX(v))));
-         INSERT INTO t VALUES (2, 18446744073709551615, 'abc')",
+        "USE s; CREATE TABLE t (i INT, u BIGINT UNSIGNED, v VARCHAR(20), KEY ((HEX(v))),
+         x TEXT, e ENUM('one', 'two', 'three'));
+         INSERT INTO t VALUES (2, 18446744073709551615, 'abc', 'text', 'three')",
     )
     .await;
     for (sql, row) in [
@@ -103,6 +104,12 @@ async fn texts_as_numbers() {
         ("(SELECT v FROM t) + 0", "0"),
         ("IF(u > i, u, i) >> 1", "9223372036854775807"),
         ("CAST(IF(u > i, u, i) AS SIGNED)", "-1"),
+        ("x + 0", "0"),
+        ("x <> 1", "1"),
+        ("SUM(x)", "0"),
+        ("IF(0, v, e) + 0", "3"),
+        ("0.1 < CASE WHEN i THEN e ELSE v END", "1"),
+        ("IF(1, DATE'2026-12-28', v) | 0", "20261228"),
         ("BIT_COUNT(CASE WHEN i THEN u ELSE i END)", "64"),
     ] {
         c.is(&format!("SELECT {sql} FROM t"), &[row]).await;
