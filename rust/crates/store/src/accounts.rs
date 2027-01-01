@@ -5,6 +5,7 @@ use crate::database::Database;
 use crate::failure::Result;
 use crate::keys::KeyRange;
 use crate::schemas::Catalog;
+use crate::usage::forget_savings;
 use fundb_collate::{Collation, Like};
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -383,6 +384,9 @@ impl Database {
                 let value = x.all.get(name).map(|a| catalog::encode(&**a));
                 let value = value.transpose()?;
                 d.put(&ks.account(name), value.as_deref())?;
+                if value.is_none() {
+                    forget_savings(d.txn(), name);
+                }
             }
             Ok(Ok(()))
         })

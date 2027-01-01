@@ -354,6 +354,7 @@ impl<'n> Printer<'n> {
         }
         if let Some(w) = &x.where_ {
             self.put(" where ");
+            self.wanted = true;
             self.truth(w, false)?;
         }
         if let Some(g) = &x.group_by {
@@ -363,6 +364,7 @@ impl<'n> Printer<'n> {
         }
         if let Some(h) = &x.having {
             self.put(" having ");
+            self.wanted = true;
             self.truth(&h.expr, false)?;
         }
         self.windows(x)?;
@@ -490,7 +492,7 @@ impl<'n> Printer<'n> {
         self.put(&format!("{name}("));
         self.put(if distinct { "distinct " } else { "" });
         match args {
-            [one] if name == "count" && is_constant(one) => self.put("0"),
+            [one] if name == "count" && is_star(one) => self.put("0"),
             args => self.list(args, ",")?,
         }
         Ok(())
@@ -599,6 +601,7 @@ impl<'n> Printer<'n> {
         }
         if let Some(on) = &j.on {
             self.put(" on(");
+            self.wanted = true;
             self.truth(&on.expr, false)?;
             self.put(")");
         }
@@ -699,21 +702,18 @@ impl<'n> Printer<'n> {
     }
 
     /// A comparison with ALL or ANY. `not` tells its negation.
-    pub fn compared(&mut self, x: &CompareSubqueryExpr, not: bool) -> Result<()> {
+    pub fn compared(&mut self, x: &CompareSubqueryExpr, not: bool, wanted: bool) -> Result<()> {
         let (op, all) = match (not, super::print::negated(x.op)) {
             (true, Some(op)) => (op, !x.all),
             (true, None) => return Err(unsupported("this comparison in a view")),
             _ => (x.op, x.all),
         };
+        if matches!((op, all), (Op::EQ, false) | (Op::NE, true)) {
+            return self.is_in(&x.l, &x.r, all, wanted);
+        }
         self.expr(&x.l)?;
-        self.put(&match (op, all) {
-            (Op::EQ, false) => " in ".to_string(),
-            (Op::NE, true) => " not in ".to_string(),
-            (op, all) => {
-                let word = if all { "all" } else { "any" };
-                format!(" {} {word} ", super::print::sign(op))
-            }
-        });
+        let word = if all { "all" } else { "any" };
+        self.put(&format!(" {} {word} ", super::print::sign(op)));
         self.expr(&x.r)
     }
 }
@@ -729,6 +729,7 @@ fn word(s: &SetOprType) -> &'static str {
     }
 }
 
-fn is_constant(e: &Ast) -> bool {
-    matches!(bare(e), Ast::Value(v) if !matches!(v.value(), Value::Null))
+/// Whether the argument of COUNT is that of COUNT(*), or 1, which the parser does not tell apart.
+fn is_star(e: &Ast) -> bool {
+    matches!(bare(e), Ast::Value(v) if matches!(v.value(), Value::Int(1)))
 }

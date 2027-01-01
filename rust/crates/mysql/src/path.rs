@@ -7,6 +7,7 @@ use crate::convert::{Fit, fit};
 use crate::expr::{Deps, Expr, Like, Node, OUTER, SESSION};
 use crate::front::Front;
 use crate::functions::limit_in_utc;
+use crate::query::Hinted;
 use crate::types::Type;
 use fundb_engine::steps::{Place, Seek};
 use fundb_engine::{Cmp, Context, Operand, Program, Result};
@@ -194,6 +195,7 @@ pub fn paths<'e>(
     t: &Arc<Table>,
     conditions: &[(usize, &'e Expr)],
     bound: Deps,
+    hinted: &Hinted,
 ) -> Vec<Path<'e>> {
     let said: Vec<Said> = conditions
         .iter()
@@ -201,13 +203,18 @@ pub fn paths<'e>(
         .collect();
     let usable = |i: &usize| {
         let ix = &t.def.indexes[*i];
-        ix.state == IndexState::Public && !ix.invisible && ix.is_ordinary()
+        ix.state == IndexState::Public
+            && !ix.invisible
+            && ix.is_ordinary()
+            && !hinted.without.contains(i)
     };
     let indexes = (0..t.def.indexes.len()).filter(usable).map(Some);
-    std::iter::once(None)
-        .chain(indexes)
-        .map(|i| path(t, i, &said))
-        .collect()
+    let all = std::iter::once(None).chain(indexes);
+    let mut all: Vec<Path> = all.map(|i| path(t, i, &said)).collect();
+    if hinted.forced && all.iter().any(Path::is_narrow) {
+        all.retain(|p| p.index.is_some() || p.is_narrow());
+    }
+    all
 }
 
 /// The number of a condition, a column, and what the one says about the other.

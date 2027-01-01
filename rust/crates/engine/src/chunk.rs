@@ -121,13 +121,28 @@ impl Chunk {
         (rows, width): (usize, usize),
         fill: impl for<'a> FnOnce(&'a Held, &mut [Value<'a>]) -> Result<()>,
     ) -> Result<Chunk> {
+        Chunk::grown(pool, account, held, width, |held, values, charge| {
+            charge.set(rows * width * size_of::<Value>())?;
+            values.resize(rows * width, Value::NULL);
+            fill(held, values).map(|()| rows)
+        })
+    }
+
+    /// Makes a chunk of as many rows as `fill` adds. It returns their number and counts their
+    /// memory.
+    pub fn grown(
+        pool: &mut Pool,
+        account: &Arc<Account>,
+        held: Held,
+        width: usize,
+        fill: impl for<'a> FnOnce(&'a Held, &mut Vec<Value<'a>>, &mut Charge) -> Result<usize>,
+    ) -> Result<Chunk> {
         let mut charge = Charge::new(account);
-        charge.set(rows * width * size_of::<Value>())?;
-        let values = pool.take();
+        let (values, mut rows) = (pool.take(), 0);
         let cell = Cell::try_new(held, |held| {
             let mut values: Rows = relabelled(values);
-            values.resize(rows * width, Value::NULL);
-            fill(held, &mut values).map(|()| values)
+            rows = fill(held, &mut values, &mut charge)?;
+            Ok::<_, Error>(values)
         })?;
         let mut selection = pool.selections.pop().unwrap_or_default();
         selection.extend(0..rows as u32);

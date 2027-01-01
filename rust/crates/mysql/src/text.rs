@@ -42,6 +42,20 @@ fn is_common(word: &[u8]) -> bool {
     common.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
+/// Whether a word begins a clause of JSON_VALUE or JSON_TABLE, which the parser needs as it is.
+fn is_clause(word: &[u8], before: &[u8]) -> bool {
+    let is = |w: &[u8]| word.eq_ignore_ascii_case(w);
+    match word.len() {
+        10 => is(b"JSON_TABLE"),
+        9 => is(b"RETURNING"),
+        5 if is(b"EMPTY") || is(b"ERROR") => {
+            let before = before.trim_ascii_end();
+            before[before.len().saturating_sub(3)..].eq_ignore_ascii_case(b" ON")
+        }
+        _ => false,
+    }
+}
+
 /// How many bytes an integer takes that always fits.
 const MOST_DIGITS: usize = 18;
 
@@ -79,7 +93,7 @@ pub fn normalise(sql: &[u8], collation: Collation, out: &mut Normal) -> bool {
                 if let Some(to) = effect(word) {
                     on = if query { to && listed.is_none() } else { on };
                     fields = query && word.eq_ignore_ascii_case(b"SELECT");
-                } else if i < sql.len() && sql[i] == b'\'' {
+                } else if is_clause(word, &sql[..from]) || i < sql.len() && sql[i] == b'\'' {
                     return false; // _utf8mb4'...', N'...', x'...'
                 }
             }

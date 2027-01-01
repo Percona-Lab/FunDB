@@ -25,6 +25,7 @@ use crate::query::Source;
 use crate::scope::{Binder, Variables};
 use crate::stats::{Own, Stats};
 use crate::types::Type;
+use crate::usage::Reports;
 use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
 use fundb_store::catalog::ColumnType;
@@ -259,6 +260,8 @@ pub struct Vars {
     pub cipher: Option<(String, String)>,
     /// What the session may do.
     pub access: Access,
+    /// For the tables about that.
+    pub reports: Reports,
 }
 
 /// The variables that have fields in `Vars`.
@@ -376,6 +379,7 @@ impl Vars {
             own: Own::default(),
             cipher: None,
             access: Access::everything("", ""),
+            reports: Reports::default(),
         };
         for name in FIELDS {
             if let Some(x) = v.table().find(name) {
@@ -449,30 +453,9 @@ impl Vars {
         self.number(name) != 0
     }
 
-    /// The collation that a statement means for what it stores. What latin1 and ascii have fits
-    /// into utf8mb4, which stands in for them.
+    /// See `charset::stored_as`.
     pub fn stored_as(&mut self, name: &str) -> Result<Collation> {
-        let maria = self.modes.is_maria();
-        let found = match name.contains('_') {
-            true => charset::collation(name, maria).ok_or_else(|| charset::unknown_collation(name)),
-            false => charset::charset(name, maria).ok_or_else(|| charset::unknown_charset(name)),
-        }?;
-        let (c, instead) = match found.name {
-            "latin1_swedish_ci" | "latin1_general_ci" | "ascii_general_ci" => {
-                (Collation::IgnoreCase, DEFAULT_COLLATION)
-            }
-            "latin1_bin" | "ascii_bin" => (Collation::BinaryPad, "utf8mb4_bin"),
-            "binary" => {
-                let what = format!("the character set or collation {name}");
-                return Err(unsupported(what));
-            }
-            _ => return charset::used_for(found),
-        };
-        self.note(
-            crate::error::code::UNKNOWN,
-            format!("FunDB uses {instead} instead of {name}"),
-        );
-        Ok(c)
+        charset::stored_as(name, self.modes.is_maria(), &mut self.notes)
     }
 
     /// SET NAMES, and SET CHARACTER SET if `all` is not set.

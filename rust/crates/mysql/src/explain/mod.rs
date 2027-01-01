@@ -452,6 +452,9 @@ impl Planner<'_> {
             (What::Derived(_), _) if source.with.as_ref().is_none_or(|w| !w.once) => {
                 Line::new(format!("Stream results as {name}"), "stream")
             }
+            (What::Function(..), _) => {
+                Line::new(format!("Table function {name}"), "table_function")
+            }
             _ => Line::new(format!("Table scan on {name}"), "table"),
         };
         line = line
@@ -489,7 +492,7 @@ impl Planner<'_> {
         let extra = self.text(b, |t| each(t, rest));
         let word = match kind {
             JoinKind::Inner => "inner join",
-            JoinKind::Left => "left join",
+            JoinKind::Left | JoinKind::First => "left join",
             JoinKind::Semi => "semijoin",
             JoinKind::Anti => "antijoin",
         };
@@ -502,7 +505,7 @@ impl Planner<'_> {
                 };
                 let word = match kind {
                     JoinKind::Inner => "Inner hash join",
-                    JoinKind::Left => "Left hash join",
+                    JoinKind::Left | JoinKind::First => "Left hash join",
                     JoinKind::Semi => "Hash semijoin",
                     JoinKind::Anti => "Hash antijoin",
                 };

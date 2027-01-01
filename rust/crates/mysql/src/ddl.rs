@@ -13,6 +13,7 @@ mod spell;
 pub mod stored;
 pub mod view;
 
+pub use column::column_alone;
 pub use design::row_of;
 
 use crate::convert::{NOTE, column_for};
@@ -452,7 +453,7 @@ fn columns_of(b: &mut Binder, query: &fundb_parser::ResultSet, view: bool) -> Re
         let mut c = column_for(&o.name, &o.e.t);
         let place = o.e.column();
         let source = place.and_then(|p| block.sources.get(p.source as usize));
-        if let (Some(p), Some(t)) = (place, source.and_then(|s| s.table())) {
+        if let (Some(p), Some(t)) = (place, source.and_then(|s| s.table().or(s.view.as_ref()))) {
             let from = &t.def.columns[p.column as usize];
             let not_null = c.not_null;
             c = Column {

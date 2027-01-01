@@ -18,9 +18,11 @@
 #   gotpcc       TPC-C with go-tpc, including its consistency checks
 #   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
 #                Star Schema Benchmark, TPC-DS
-#   random       new random statements compared with MySQL: joins, subqueries and
-#                queries in FROM and WITH in each other, and TIMESTAMP columns in
-#                all time zones, and the plans of all kinds of them. SEED repeats a run
+#   random       new random statements of all kinds compared with MySQL: queries in
+#                each other, changes, definitions, views, functions, time zones, and
+#                the plans of all of them. SEED repeats a run
+#   drivers      what drivers of applications get from FunDB and from MySQL,
+#                see test/drivers
 #   wordpress    WordPress' own tests that use the database
 #   mtr          the test suites of MySQL 9.7, MySQL 8.0 and MariaDB, each in the
 #                mode for it, about 12 minutes
@@ -33,7 +35,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 WORK=$(realpath -m "${WORK:-build/regression}") ACCEPT=
 [ "${1:-}" = -accept ] && { ACCEPT=1; shift; }
-[ $# -gt 0 ] || set -- unit integration history parallel large kills sysbench tpcc gotpcc h ch ssb ds random wordpress mtr
+[ $# -gt 0 ] || set -- unit integration history parallel large kills sysbench tpcc gotpcc h ch ssb ds random drivers wordpress mtr
 FDB=$ROOT/build/fdb/dist
 export CGO_CFLAGS="-I$FDB/include" CGO_LDFLAGS="-L$FDB/lib -lfdb_c -Wl,-rpath,$FDB/lib" GOFLAGS=-buildvcs=false
 PORT=${PORT:-3316} MYSQL_PORT=${MYSQL_PORT:-3317} MYSQL_NAME=fundb-regression-mysql
@@ -55,7 +57,7 @@ say() { printf '%(%H:%M:%S)T %s\n' -1 "$*" >&2; }
 # MySQL and MariaDB to compare with, and FunDB on a cluster of several processes.
 # With PERCONA_DSN, Percona Server takes part too.
 export MYSQL_DSN="root@tcp(127.0.0.1:$MYSQL_PORT)/" MARIADB_DSN="root@tcp(127.0.0.1:$MARIADB_PORT)/"
-if wants "integration history parallel h ch ssb ds random wordpress"; then
+if wants "integration history parallel h ch ssb ds random drivers wordpress"; then
   docker rm -fv "$MYSQL_NAME" > /dev/null 2>&1
   docker run -d --name "$MYSQL_NAME" --network host -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -e MYSQL_ROOT_HOST=% "${MYSQL_IMAGE:-mysql:9.7}" \
     --port="$MYSQL_PORT" --mysqlx=OFF --log-bin-trust-function-creators=1 --innodb-buffer-pool-size="${MYSQL_POOL:-2G}" > /dev/null || exit 1
@@ -119,7 +121,7 @@ if wants kills; then
   tested kills "$OUT/kills.log"
 fi
 
-if wants "sysbench tpcc gotpcc h ch ssb ds random wordpress"; then
+if wants "sysbench tpcc gotpcc h ch ssb ds random drivers wordpress"; then
   CLUSTER=$WORK/cluster
   scripts/cluster.sh stop "$CLUSTER"; rm -rf "$CLUSTER"; scripts/cluster.sh start "$CLUSTER" > "$OUT/cluster.log" 2>&1 || { cat "$OUT/cluster.log"; exit 1; }
   go build -o "$OUT/fundb" ./cmd/fundb || exit 1
@@ -135,10 +137,14 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random wordpress"; then
     SEED=${SEED:-$RANDOM}
     say "random statements, SEED=$SEED"
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
-    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
+    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -results "$OUT/random.tsv" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
+    sed 's/^/random\t/' "$OUT/random.tsv" >> "$RESULTS" || echo "random: no results, see $OUT/random.log" >&2
     "$OUT/statements" -explain -seed "$SEED" -count "${RANDOM_COUNT:-20000}" "fundb=root@tcp(127.0.0.1:$PORT)/" > "$OUT/plans.log" 2>&1
     printf 'random\tplans\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/plans.log")" >> "$RESULTS"
-    printf 'random\tsame as MySQL\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/random.log")" >> "$RESULTS"
+  fi
+  if wants drivers; then
+    say "drivers"
+    FUNDB=127.0.0.1:$PORT MYSQL=127.0.0.1:$MYSQL_PORT WORK="$WORK/drivers" test/drivers/run.sh "$OUT/drivers" 2> "$OUT/drivers.log" | sed 's/^/drivers\t/' >> "$RESULTS"
   fi
   # ch uses the tables of gotpcc
   if [[ " ${BENCH[*]} " = *" ch "* && " ${BENCH[*]} " != *" gotpcc "* ]]; then BENCH=(gotpcc "${BENCH[@]}"); fi

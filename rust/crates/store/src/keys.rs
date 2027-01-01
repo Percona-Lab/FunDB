@@ -22,6 +22,7 @@
 //! (ks, "i", table, index, columns, primary key)  entry of an index
 //! (ks, "i", table, index, columns)        entry of a unique index, its value has the primary key
 //! (ks, "j", ...)                          when events are due
+//! (ks, "k", ...)                          what accounts have used, see `usage.rs`
 //! (ks, "l", name)                         lock of GET_LOCK
 //! (ks, "n")                               never read or set
 //! (ks, "o", ...)                          binary log and settings
@@ -39,6 +40,7 @@
 
 use crate::catalog::{AccountName, Column, ColumnType};
 use crate::decimal;
+use crate::json::{self, Doc};
 use crate::row::{decimal_value, set_value};
 use crate::shape::Shape;
 use crate::tuple::{Element, Pack, Reader, unescaped};
@@ -298,7 +300,8 @@ pub fn put_value(key: &mut Vec<u8>, v: &Value, cut: usize) {
         Kind::Decimal if v.s.is_empty() => key.put_int(v.as_int()), // with the scale of the column
         Kind::Decimal => key.put_num(&decimal::unscaled(v)),
         Kind::Float => key.put_double(f64::from_bits(v.n)),
-        Kind::Null | Kind::Json => key.put_nil(),
+        Kind::Null => key.put_nil(),
+        Kind::Json => json::put_key(key, Doc(v.s)),
     }
 }
 
