@@ -38,6 +38,8 @@ struct Rule {
 
 struct Check {
     name: Box<str>,
+    /// To whose definition it belongs, in MariaDB.
+    column: Box<str>,
     e: Expr,
     reads: BTreeSet<usize>,
 }
@@ -138,6 +140,7 @@ impl Binder<'_> {
             let reads = reads(&e);
             out.checks.push(Check {
                 name: c.name.as_str().into(),
+                column: c.column.as_str().into(),
                 e,
                 reads,
             });
@@ -269,11 +272,11 @@ impl Rules {
             if changed.is_some_and(|by| c.reads.is_disjoint(by)) {
                 continue;
             }
-            let name = Expr::constant(&Value::string(c.name.as_bytes()));
+            let why = Expr::constant(&Value::string(b.violation(row.table, c).as_bytes()));
             let flag = Expr::info(row.ignore as i64);
             let schema = matches!(&c.e.node, Node::Call(c) if c.ready.as_ref()
                 .is_some_and(|r| r.name() == "json_schema_valid"));
-            let args = vec![c.e.clone(), name, flag, Expr::info(schema as i64)];
+            let args = vec![c.e.clone(), why, flag, Expr::info(schema as i64)];
             let e = b.session(Type::TRUTH, violated, args, 0);
             let (program, o) = Self::within(layout, row, stamps, |l| l.program(&e))?;
             out.push(match row.ignore {
@@ -306,6 +309,20 @@ impl Rule {
     }
 }
 
+impl Build {
+    fn violation(&self, t: &Table, c: &Check) -> String {
+        if !self.modes.is_maria() {
+            return format!("Check constraint '{}' is violated.", c.name);
+        }
+        let of = match &c.column[..] {
+            "" => String::new(),
+            _ => format!("{}.", t.name),
+        };
+        let (name, schema) = (&c.name, &t.schema);
+        format!("CONSTRAINT `{of}{name}` failed for `{schema}`.`{}`", t.name)
+    }
+}
+
 fn asks<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     Ok(Value::int(is_computed(&a[0]) as i64))
 }
@@ -315,15 +332,19 @@ fn violated<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>>
     if a[0].is_null() || truth(&a[0]) {
         return Ok(Value::int(1));
     }
-    let name = String::from_utf8_lossy(a[1].s);
-    let text = format!("Check constraint '{name}' is violated.");
+    let text = String::from_utf8_lossy(a[1].s).into_owned();
+    let code = if text.starts_with("CONSTRAINT") {
+        4025
+    } else {
+        3819
+    };
     if a[3].n != 0 {
         let why = format!("{}.", cx.front::<Front>()?.shared().unfit);
         cx.warn(3934 | ERROR, why);
     }
     if a[2].n == 0 {
-        return Err(error(3819, text));
+        return Err(error(code, text));
     }
-    cx.warn(3819, text);
+    cx.warn(code, text);
     Ok(Value::int(0))
 }

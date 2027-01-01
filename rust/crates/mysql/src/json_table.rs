@@ -1,12 +1,15 @@
 //! JSON_TABLE: the rows that paths find in a document.
 
 use crate::clause::{Clause, marked, syntax};
-use crate::convert::assign;
+use crate::convert::{assign, assign_in};
 use crate::ddl;
-use crate::error::{error, unsupported};
+use crate::error::error;
 use crate::expr::Expr;
 use crate::front::Cx;
-use crate::functions::{Json, Otherwise, made_json, parse_path, written_json};
+use crate::functions::{
+    Id, Json, Otherwise, Tree, made_json, maria_message, maria_path, parse_path, scalar_text,
+    written_json,
+};
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
 use crate::types::Type;
@@ -38,6 +41,8 @@ struct Part {
 #[derive(Debug)]
 struct JsonColumn {
     column: Column,
+    /// It takes documents as they are.
+    document: bool,
     kind: Content,
 }
 
@@ -115,6 +120,142 @@ impl Part {
             done.is_ok()
         });
         done.map(|()| number > 0)
+    }
+}
+
+/// JSON_TABLE of MariaDB, where documents are texts, and values are changed to fit the columns,
+/// with a warning.
+#[derive(Debug)]
+struct TextTable {
+    alias: Box<str>,
+    top: Part,
+}
+
+impl Rows for TextTable {
+    fn rows<'a>(
+        &self,
+        cx: &mut Cx,
+        arena: &'a Arena,
+        args: &[Value<'a>],
+        emit: Emit<'_, 'a>,
+    ) -> Result<()> {
+        if args[0].is_null() {
+            return Ok(());
+        }
+        let mut tree = Tree::default();
+        let d = tree.parse(args[0].text(arena));
+        let d = d.map_err(|f| error(f.code, maria_message(f, "JSON_TABLE", 0)))?;
+        let mut row = vec![Value::NULL; self.top.places.end];
+        let mut of = TextRows {
+            alias: &self.alias,
+            tree: &tree,
+            arena,
+            cx,
+            emit,
+            rows: 0,
+        };
+        of.add(&self.top, d, &mut row)
+    }
+}
+
+struct TextRows<'t, 'x, 'e, 'a> {
+    alias: &'t str,
+    tree: &'t Tree<'a>,
+    arena: &'a Arena,
+    cx: &'t mut Cx<'x>,
+    emit: Emit<'e, 'a>,
+    /// How many there were.
+    rows: u64,
+}
+
+impl<'a> TextRows<'_, '_, '_, 'a> {
+    /// Gives the rows of a part of the document, as `Part::add` does.
+    fn add(&mut self, part: &Part, d: Id, row: &mut Vec<Value<'a>>) -> Result<()> {
+        let (mut number, mut done) = (0, Ok(()));
+        let tree = self.tree;
+        let mut item = |d: Id| -> Result<()> {
+            number += 1;
+            for (at, c) in &part.columns {
+                row[*at] = match &c.kind {
+                    Content::Number => Value::int(number),
+                    Content::Found(p) => {
+                        let found = tree.first(d, &p.legs).is_some();
+                        self.fit(&c.column, Value::int(found.into()))?
+                    }
+                    Content::Value(p, otherwise) => self.value(c, p, otherwise, d)?,
+                };
+            }
+            let before = self.rows;
+            for n in &part.nested {
+                self.add(n, d, row)?;
+                row[n.places.clone()].fill(Value::NULL);
+            }
+            if self.rows == before {
+                self.rows += 1;
+                (self.emit)(row)?;
+            }
+            Ok(())
+        };
+        tree.find(d, &part.path.legs, &mut |d| {
+            done = item(d);
+            done.is_ok()
+        });
+        done
+    }
+
+    fn fit(&mut self, c: &Column, v: Value<'a>) -> Result<Value<'a>> {
+        assign_in(self.cx, c, &v, (self.rows + 1, true), self.arena)
+    }
+
+    fn value(
+        &mut self,
+        of: &JsonColumn,
+        path: &Path,
+        [empty, wrong]: &[Otherwise<OwnedValue>; 2],
+        d: Id,
+    ) -> Result<Value<'a>> {
+        let (mut first, mut more) = (None, false);
+        self.tree.find(d, &path.legs, &mut |d| {
+            more = first.is_some();
+            first = first.or(Some(d));
+            path.is_wild() && !more
+        });
+        let c = &of.column;
+        let (name, table) = (&c.name, self.alias);
+        let found = first.map(|d| self.tree.get(d));
+        let (otherwise, e) = match found {
+            None => {
+                let text = format!("Field '{name}' can't be set for JSON_TABLE '{table}'.");
+                (empty, error(4176, text))
+            }
+            Some(_) if more => {
+                let text = format!(
+                    "Can't store multiple matches of the path in the column '{name}' of JSON_TABLE '{table}'."
+                );
+                (wrong, error(4179, text))
+            }
+            Some(n) if of.document => return Ok(Value::string(n.raw)),
+            Some(n) if !n.is_scalar() => {
+                let text = format!(
+                    "Can't store an array or an object in the scalar column '{name}' of JSON_TABLE '{table}'."
+                );
+                (wrong, error(4178, text))
+            }
+            Some(n) if n.kind == b'n' => return Ok(Value::NULL),
+            Some(n) if c.kind.is_text() => {
+                let text = written_json(self.arena, |out| n.text(out))?;
+                return self.fit(c, text);
+            }
+            Some(n) => {
+                let v = scalar_text(&n, self.arena)?; // 1 for true
+                return self.fit(c, v);
+            }
+        };
+        let v = otherwise.give(e, self.arena)?;
+        match v.is_null() {
+            true => Ok(v),
+            false => self.fit(c, v),
+        }
     }
 }
 
@@ -223,9 +364,6 @@ impl Binder<'_> {
                 false => error(3667, text),
             });
         }
-        if maria {
-            return Err(unsupported("JSON_TABLE"));
-        }
         if let Some(n) = s.column_names.first() {
             return Err(syntax(&format!("({})", n.o().as_str())));
         }
@@ -236,12 +374,18 @@ impl Binder<'_> {
             return Err(c.syntax());
         }
         let was = self.scope().clause;
-        self.clause(ARGUMENT);
+        self.clause(if maria { "JSON_TABLE" } else { ARGUMENT });
         let document = self.expr(document);
         self.clause(was);
-        let (of, args) = Json::new(NAME, vec![document?]);
+        let (of, args) = match maria {
+            true => (None, vec![document?]),
+            false => {
+                let (of, args) = Json::new(NAME, vec![document?]);
+                (Some(of), args)
+            }
+        };
         let t = &args[0].t;
-        if !t.is_null() && t.kind != Kind::Json {
+        if !maria && !t.is_null() && t.kind != Kind::Json {
             if t.kind == Kind::Bytes {
                 return Err(crate::functions::from_bytes());
             }
@@ -252,23 +396,32 @@ impl Binder<'_> {
         for (i, c) in columns.iter().enumerate() {
             let same = |o: &SourceColumn| o.name.to_lowercase() == c.name.to_lowercase();
             if let Some(o) = columns[..i].iter().find(|o| same(o)) {
-                return Err(error(1060, format!("Duplicate column name '{}'", o.name)));
+                let name = if maria { &c.name } else { &o.name };
+                return Err(error(1060, format!("Duplicate column name '{name}'")));
             }
         }
-        let what = What::Function(Arc::new(JsonTable { of, top }), args);
+        let what = match of {
+            None => {
+                let alias = alias[..].into();
+                What::Function(Arc::new(TextTable { alias, top }), args)
+            }
+            Some(of) => What::Function(Arc::new(JsonTable { of, top }), args),
+        };
         Ok(Some(Source::new(&alias, "", what, columns)))
     }
 
     /// Reads a path and its columns.
     fn json_part(&mut self, c: &mut Clause, all: &mut Vec<SourceColumn>) -> Result<Part> {
         let first = all.len();
-        let path = parse_path(c.string()?.as_bytes())?;
+        let path = self.json_path(c)?;
         c.expect(&["COLUMNS"])?;
         c.expect_sign(b'(')?;
         let (mut columns, mut nested) = (vec![], vec![]);
         loop {
             if c.accept(&["NESTED"]) {
-                c.accept(&["PATH"]);
+                if !c.accept(&["PATH"]) && self.build.modes.is_maria() {
+                    return Err(c.syntax());
+                }
                 nested.push(fundb_parser::deep(|| self.json_part(c, all))?);
             } else {
                 let column = self.json_column(c)?;
@@ -290,6 +443,14 @@ impl Binder<'_> {
         })
     }
 
+    fn json_path(&self, c: &mut Clause) -> Result<Path> {
+        let path = c.string()?;
+        if !self.build.modes.is_maria() {
+            return parse_path(path.as_bytes());
+        }
+        maria_path(path.as_bytes()).map_err(|f| error(f.code, maria_message(f, "JSON_TABLE", 1)))
+    }
+
     fn json_column(&mut self, c: &mut Clause) -> Result<JsonColumn> {
         let from = c.place();
         let name = c.name()?;
@@ -306,6 +467,7 @@ impl Binder<'_> {
             };
             return Ok(JsonColumn {
                 column,
+                document: false,
                 kind: Content::Number,
             });
         }
@@ -313,23 +475,27 @@ impl Binder<'_> {
         c.until(&["EXISTS", "PATH"]);
         let maria = self.build.modes.is_maria();
         let notes = &mut self.build.notes;
-        let Some(column) = ddl::column_alone(c.since(from), maria, notes)? else {
+        let Some((column, document)) = ddl::column_alone(c.since(from), maria, notes)? else {
             c.back(of_type);
             return Err(c.syntax());
         };
         let found = c.accept(&["EXISTS"]);
         c.expect(&["PATH"])?;
-        let path = parse_path(c.string()?.as_bytes())?;
+        let path = self.json_path(c)?;
         let arena = Arena::new(1 << 24);
         if found {
-            assign(&column, &Value::int(0), 1, &arena)?;
+            if !maria {
+                assign(&column, &Value::int(0), 1, &arena)?;
+            }
             return Ok(JsonColumn {
                 column,
+                document: false,
                 kind: Content::Found(path),
             });
         }
         let mut out = JsonColumn {
             column,
+            document,
             kind: Content::Number,
         };
         let mut otherwise = [Otherwise::Unsaid, Otherwise::Unsaid];
@@ -339,7 +505,10 @@ impl Binder<'_> {
             } else if c.accept(&["ERROR"]) {
                 Otherwise::Error
             } else if c.accept(&["DEFAULT"]) {
-                Otherwise::Default(out.default(&c.string()?, &arena)?)
+                Otherwise::Default(match maria {
+                    true => c.constant(&arena)?.to_owned(),
+                    false => out.default(&c.string()?, &arena)?,
+                })
             } else {
                 break;
             };
@@ -353,7 +522,7 @@ impl Binder<'_> {
                 c.back(place);
                 return Err(c.syntax());
             }
-            if i == 0 && !matches!(otherwise[1], Otherwise::Unsaid) {
+            if i == 0 && !maria && !matches!(otherwise[1], Otherwise::Unsaid) {
                 self.build.note(1287, "Specifying an ON EMPTY clause after the ON ERROR clause in a JSON_TABLE column definition is deprecated syntax and will be removed in a future release. Specify ON EMPTY before ON ERROR instead.");
             }
             otherwise[i] = o;

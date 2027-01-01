@@ -946,6 +946,8 @@ pub fn derived(
             t.kind = fundb_store::Kind::Bytes;
         }
         t.varying |= o.e.column().is_none();
+        t.truth = false;
+        t.document = t.document.min(Document::Whole);
         if t.compares_as_text() {
             t.firm = crate::types::Firm::Implicit;
         }

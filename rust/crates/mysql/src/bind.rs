@@ -89,6 +89,15 @@ const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in
 
 const OLD_VALUES_INSIDE: &str = "The VALUES function is deprecated and will be removed in a future release. It always returns NULL in this context. If you meant to access a value from the VALUES clause of the INSERT statement, consider using an alias (INSERT INTO ... VALUES (...) AS alias) and reference alias.col instead of VALUES(col) in the ON DUPLICATE KEY UPDATE clause.";
 
+/// ORDER BY and LIMIT of an aggregate.
+#[derive(Default)]
+struct Ordered {
+    keys: Vec<Expr>,
+    /// For each of them.
+    descends: Vec<bool>,
+    limit: Option<(u64, u64)>,
+}
+
 impl Binder<'_> {
     pub fn expr(&mut self, e: &Ast) -> Result<Expr> {
         deep(|| self.bind(e))
@@ -315,7 +324,7 @@ impl Binder<'_> {
     }
 
     fn binary(&mut self, x: &BinaryOperationExpr) -> Result<Expr> {
-        if let Some(kind) = crate::clause::marked(&x.r) {
+        if let Some(kind) = crate::clause::marked(bare(&x.r)) {
             return self.is_json(&x.l, kind, x.op == Op::NE);
         }
         if let Some(op) = comparison(x.op) {
@@ -440,7 +449,7 @@ impl Binder<'_> {
         }
         let mut left = self.build.one_collation(left, &mut rows)?;
         if rows.len() > 1 {
-            left[0].t.document = left[0].t.document.min(Document::Whole); // as in `range`
+            left[0].t.document = left[0].t.document.min(Document::Counted); // as in `range`
         }
         let place = if rows.len() > 1 {
             Place::Listed
@@ -499,14 +508,14 @@ impl Binder<'_> {
         for (_, then) in &arms {
             t = then.t.merge(t);
         }
-        t.truth = false;
+        t.truth &= self.build.modes.is_maria();
         let make = |b: &mut Build, value: Option<Expr>| {
             let mut out = vec![];
             for (when, then) in arms {
                 let when = match &value {
                     Some(v) => {
                         let mut sides = [v.clone(), b.same_bits(when, &v.t)];
-                        sides[0].t.document = v.t.document.min(Document::Whole);
+                        sides[0].t.document = v.t.document.min(Document::Counted);
                         b.without_json(&mut sides, true);
                         let [v, when] = sides;
                         b.compare("case..when", (Cmp::Eq, false), v, when, Place::Alone)?
@@ -654,10 +663,13 @@ impl Binder<'_> {
 
     /// Whether the server that the session behaves like does not have a function.
     fn is_gone(&self, name: &str) -> bool {
-        const NOT_IN_MARIADB: [&str; 7] = [
+        const NOT_IN_MARIADB: [&str; 10] = [
             "bin_to_uuid",
             "icu_version",
             "is_uuid",
+            "json_schema_validation_report",
+            "json_storage_free",
+            "json_storage_size",
             "regexp_like",
             "statement_digest",
             "statement_digest_text",
@@ -834,11 +846,18 @@ impl Binder<'_> {
 
     fn in_subquery(&mut self, left: &Ast, q: &Ast) -> Result<Expr> {
         let left: Result<Vec<Expr>> = members(left).into_iter().map(|e| self.expr(e)).collect();
-        let left = left?;
+        let mut left = left?;
         self.subquery(q, |b| {
             let right = b.result();
             if right.len() != left.len() {
                 return Err(operand_columns(left.len()));
+            }
+            for (l, r) in left.iter_mut().zip(&right) {
+                let e = std::mem::replace(l, Expr::null());
+                *l = match r.t.is_number() {
+                    true => b.build.counted(e),
+                    false => b.build.compared(e, &r.t),
+                };
             }
             let simple = b.scope().block.outer.is_empty() && !b.scope().block.deep;
             let (mut of, mut values) = (vec![], vec![]);
@@ -947,6 +966,12 @@ impl Binder<'_> {
         let args = self.all(&x.args);
         self.scope().inside = false;
         let args = args?;
+        let maria = self.build.modes.is_maria();
+        if let "json_arrayagg" | "json_objectagg" = &name[..]
+            && maria
+        {
+            return self.joined_json(x, args);
+        }
         if name == "group_concat" {
             return self.group_concat(x, args);
         }
@@ -966,7 +991,8 @@ impl Binder<'_> {
             return Err(unsupported(format!("the aggregate function {name}()")));
         }
         let of = Type {
-            truth: false,
+            truth: args.len() == 1 && args[0].t.truth && self.build.modes.is_maria(),
+            document: Document::No,
             fill: 0,
             not_null: false,
             ..args[0].t
@@ -1055,7 +1081,7 @@ impl Binder<'_> {
         if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
             let t = Type::of(Kind::Float);
             let once = self.build.once(e);
-            if e.t.kind == Kind::Json {
+            if e.t.kind == Kind::Json || e.t.document >= Document::Counted {
                 args = args
                     .into_iter()
                     .map(|a| self.build.as_number(a, false))
@@ -1069,24 +1095,14 @@ impl Binder<'_> {
         Err(unsupported(format!("the aggregate function {name}()")))
     }
 
-    fn group_concat(&mut self, x: &AggregateFuncExpr, mut args: Vec<Expr>) -> Result<Expr> {
-        // The parser has the separator behind the other arguments.
-        let separator = args.pop().unwrap_or_else(Expr::null);
-        let Some(separator) = separator.value().map(|v| v.s.into()) else {
-            return Err(unsupported("a SEPARATOR that is not constant"));
-        };
-        let parts = args.len();
-        let args_of_years = |a: Expr| {
-            if a.t.is_year() || a.t.kind == Kind::Json {
-                self.build.as_text(a)
-            } else {
-                a
-            }
-        };
-        let mut args: Vec<Expr> = args.into_iter().map(args_of_years).collect();
-        let mut order = vec![];
-        let mut descends = vec![];
+    /// What ORDER BY and LIMIT in an aggregate say about its rows.
+    fn ordered(&mut self, x: &AggregateFuncExpr, args: &[Expr]) -> Result<Ordered> {
+        let mut out = Ordered::default();
         for item in x.order.iter().flat_map(|o| &o.items) {
+            if let Some(text) = crate::clause::marked(&item.expr) {
+                out.limit = Some(crate::clause::limit(text)?);
+                continue;
+            }
             let e = match &item.expr {
                 Ast::Position(p) if p.p.is_none() => {
                     let place = usize::try_from(p.n - 1).ok();
@@ -1105,9 +1121,86 @@ impl Binder<'_> {
             if e.deps == 0 {
                 continue; // it is the same for all rows
             }
-            order.push(crate::compare::key(&self.build, &e));
-            descends.push(item.desc);
+            out.keys.push(crate::compare::key(&self.build, &e));
+            out.descends.push(item.desc);
         }
+        // MariaDB sorts the values to find equal ones.
+        if x.distinct && self.build.modes.is_maria() && out.keys.is_empty() {
+            let keys = args.iter().map(|a| crate::compare::key(&self.build, a));
+            out.keys = keys.collect();
+            out.descends = vec![false; args.len()];
+        }
+        Ok(out)
+    }
+
+    /// JSON_ARRAYAGG and JSON_OBJECTAGG of MariaDB, whose results are texts.
+    fn joined_json(&mut self, x: &AggregateFuncExpr, mut args: Vec<Expr>) -> Result<Expr> {
+        let object = x.f.as_str().eq_ignore_ascii_case("json_objectagg");
+        if !object {
+            args.truncate(1); // without the separator of GROUP_CONCAT
+        }
+        let Ordered {
+            keys,
+            descends,
+            limit,
+        } = self.ordered(x, &args)?;
+        let mut t = functions::text_of(&args);
+        if !args.iter().any(|a| a.t.compares_as_text()) {
+            t = Type {
+                collation: self.build.text,
+                ..Type::of(Kind::String)
+            };
+        }
+        t.length = (1 << 22) - 1;
+        t.width = Some(ColumnType::Text);
+        t.document = Document::Whole;
+        let values: Vec<Expr> = match x.distinct {
+            true => vec![crate::compare::key(&self.build, &args[0])],
+            false => vec![],
+        };
+        let how = Joined {
+            name: if object {
+                "json_objectagg"
+            } else {
+                "json_arrayagg"
+            },
+            parts: 1,
+            values: values.len(),
+            descends: descends.into(),
+            distinct: x.distinct,
+            limit,
+            separator: if object { &b", "[..] } else { b"," }.into(),
+            long: object,
+            collation: t.collation,
+            binary: false,
+        };
+        let mut of = vec![functions::member(&self.build, args, t)];
+        of.extend(values);
+        of.extend(keys);
+        let all = self.add_aggregate(AggregateKind::Own(Arc::new(how)), of, false, t);
+        Ok(functions::enclosed(&self.build, all, object))
+    }
+
+    fn group_concat(&mut self, x: &AggregateFuncExpr, mut args: Vec<Expr>) -> Result<Expr> {
+        // The parser has the separator behind the other arguments.
+        let separator = args.pop().unwrap_or_else(Expr::null);
+        let Some(separator) = separator.value().map(|v| v.s.into()) else {
+            return Err(unsupported("a SEPARATOR that is not constant"));
+        };
+        let parts = args.len();
+        let args_of_years = |a: Expr| {
+            if a.t.is_year() || a.t.kind == Kind::Json {
+                self.build.as_text(a)
+            } else {
+                a
+            }
+        };
+        let mut args: Vec<Expr> = args.into_iter().map(args_of_years).collect();
+        let Ordered {
+            mut keys,
+            descends,
+            limit,
+        } = self.ordered(x, &args)?;
         let mut t = functions::text_of(&args);
         if !args.iter().any(|a| a.t.compares_as_text()) && t.kind == Kind::String {
             t.collation = self.build.text;
@@ -1119,7 +1212,11 @@ impl Binder<'_> {
         t.width = Some(ColumnType::Text);
         t.not_null = false;
         let how = Joined {
+            name: "GROUP_CONCAT",
             parts,
+            values: 0,
+            long: false,
+            limit,
             descends: descends.into(),
             distinct: x.distinct,
             separator,
@@ -1132,7 +1229,7 @@ impl Binder<'_> {
                 .map(|a| crate::compare::key(&self.build, a))
                 .collect();
         }
-        args.extend(order);
+        args.append(&mut keys);
         Ok(self.add_aggregate(AggregateKind::Own(Arc::new(how)), args, false, t))
     }
 
@@ -1140,7 +1237,7 @@ impl Binder<'_> {
         let Ok([mut e]) = <[Expr; 1]>::try_from(args) else {
             return Err(unsupported("this aggregate"));
         };
-        if e.t.kind == Kind::Json {
+        if e.t.kind == Kind::Json || e.t.document >= Document::Counted {
             e = self.build.as_number(e, false);
         }
         let of = e.t;

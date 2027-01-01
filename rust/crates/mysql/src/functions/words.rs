@@ -1,9 +1,10 @@
 //! Functions that write values in other forms, and those about character sets.
 
 use super::encode::integer;
+use super::text::too_long;
 use super::{Entry, MANY, Returns, entry, special, text_of};
 use crate::error::{error, unsupported};
-use crate::expr::{Build, Expr};
+use crate::expr::{Build, Expr, Origin};
 use crate::front::Cx;
 use crate::types::{Firm, MAX_PACKET, Type};
 use crate::value::{check_number, compare, printable, to_number, whole};
@@ -69,6 +70,7 @@ pub const TABLE: &[Entry] = &[
         Ok(b.call(t, make_set, args))
     }),
     special("interval", 2, MANY, |b, args| {
+        let args = args.into_iter().map(|a| b.counted(a)).collect();
         Ok(b.call(Type::of(Kind::Int).always(), interval, args))
     }),
     special("benchmark", 2, 2, |b, args| {
@@ -92,15 +94,18 @@ pub const TABLE: &[Entry] = &[
         };
         Ok(named(b, name))
     }),
-    special("coercibility", 1, 1, |_, args| {
+    special("coercibility", 1, 1, |b, args| {
         let t = args[0].t;
+        // MariaDB has two more steps.
+        let more = if b.modes.is_maria() { 2 } else { 0 };
         Ok(Expr::info(match t.firm {
-            _ if t.kind == Kind::Null => 6,
+            _ if t.kind == Kind::Null => 6 + more,
+            _ if more > 0 && args[0].origin == Origin::Variable => 5,
             _ if t.kind == Kind::Bytes && args[0].deps != 0 => 2,
-            _ if !t.is_text() && !t.is_list() => 5,
+            _ if !t.is_text() && !t.is_list() => 5 + more,
             Firm::Explicit => 0,
             Firm::Implicit => 2,
-            Firm::Pliable => 4,
+            Firm::Pliable => 4 + more,
         }))
     }),
     special("char_func", 2, MANY, |b, mut args| {
@@ -315,12 +320,17 @@ fn with_unit<'a>(
     Ok(Value::string(arena.copy(text.as_bytes())?))
 }
 
-fn quote<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+fn quote<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     if a[0].is_null() {
         return Ok(Value::string(b"NULL"));
     }
     let s = a[0].text(arena);
-    let mut out = Vec::with_capacity(s.len() + 8);
+    let escaped = s.iter().filter(|c| matches!(c, b'\'' | b'\\' | 0 | 0x1a));
+    let length = s.len() + escaped.count() + 2;
+    if length > MAX_PACKET {
+        return too_long(cx, "quote");
+    }
+    let mut out = Vec::with_capacity(length);
     out.push(b'\'');
     for &c in s {
         match c {
@@ -387,6 +397,11 @@ fn export_set<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
     let between = a.get(3).map_or(&b","[..], |v| v.text(arena));
     let count = a.get(4).map_or(64, |v| whole(v, arena));
     let count = if (0..=64).contains(&count) { count } else { 64 };
+    // MySQL counts as if the longer text was there for each bit.
+    let longest = (count as usize).saturating_mul(on.len().max(off.len()) + between.len());
+    if longest.saturating_sub(between.len()) > MAX_PACKET {
+        return too_long(cx, "export_set");
+    }
     let parts = (0..count).flat_map(|i| {
         let before: &[u8] = if i > 0 { between } else { b"" };
         [before, if set >> i & 1 != 0 { on } else { off }]
@@ -595,7 +610,7 @@ fn weight_string(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     Ok(b.strict(t, weights, args))
 }
 
-fn weights<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+fn weights<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let mut s = a[0].text(arena);
     let mut out = vec![];
     match a[0].kind {
@@ -625,6 +640,9 @@ fn weights<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
             collate::append_weights(&mut out, s, c);
         }
         _ => return Ok(Value::NULL),
+    }
+    if out.len() > MAX_PACKET {
+        return too_long(cx, "weight_string");
     }
     Ok(Value::bytes(arena.copy(&out)?))
 }

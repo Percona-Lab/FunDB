@@ -35,6 +35,8 @@ const MAX_KEY_BYTES: u64 = 3072;
 pub struct Design {
     pub name: String,
     pub def: Definition,
+    /// With the rules of MariaDB.
+    pub maria: bool,
 }
 
 /// A key as it is written in a statement.
@@ -125,6 +127,7 @@ impl Design {
                 next_column_id: 1,
                 ..Definition::default()
             },
+            maria: false,
         }
     }
 
@@ -137,6 +140,7 @@ impl Design {
         Design {
             name: name.into(),
             def,
+            maria: false,
         }
     }
 
@@ -529,8 +533,19 @@ impl Design {
         column: Option<&str>,
     ) -> Result<()> {
         let mut name = name.to_string();
+        let mut of = String::new();
+        if let Some(c) = column
+            && self.maria
+            && name.is_empty()
+            && !self.has_check(c)
+        {
+            (name, of) = (c.into(), c.into());
+        }
         if name.is_empty() {
-            let mut all = (1..).map(|n| format!("{}_chk_{n}", self.name));
+            let mut all = (1..).map(|n| match self.maria {
+                true => format!("CONSTRAINT_{n}"),
+                false => format!("{}_chk_{n}", self.name),
+            });
             name = all.find(|n| !self.has_check(n)).unwrap_or_default();
         }
         if self.has_check(&name) {
@@ -538,22 +553,25 @@ impl Design {
         }
         stored::check(Of::Check, &name, e)?;
         for c in stored::columns_in(e) {
-            if column.is_some_and(|own| !same(own, &c)) {
+            if column.is_some_and(|own| !same(own, &c)) && !self.maria {
                 let text = format!("Column check constraint '{name}' references other column.");
                 return Err(error(3813, text));
             }
-            if column.is_none() && self.find(&c).is_none() {
+            if (column.is_none() || self.maria) && self.find(&c).is_none() {
                 let text =
                     format!("Check constraint '{name}' refers to non-existing column '{c}'.");
                 return Err(error(3820, text));
             }
         }
-        stored::check_condition(&name, e)?;
+        if !self.maria {
+            stored::check_condition(&name, e)?;
+        }
         let expr = stored::text_of(e, &self.def.columns)?;
         self.def.checks.push(Check {
             name,
             expr,
             not_enforced: !enforced,
+            column: of,
             ..Check::default()
         });
         Ok(())

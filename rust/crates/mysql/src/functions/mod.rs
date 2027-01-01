@@ -35,7 +35,8 @@ pub use json::{
     written as written_json,
 };
 pub use maria_json::{
-    Member as MariaMember, cast as maria_cast, message as maria_message, scalar_text,
+    Member as MariaMember, cast as maria_cast, enclosed, member, message as maria_message,
+    scalar_text,
 };
 pub use node::{Id, Reader, Tree, parse_path as maria_path};
 pub use number::{
@@ -300,6 +301,7 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
             _ if whole.contains(&i) => b.as_whole(a),
             _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
+            _ if in_numbers && !matches!(f.name, "greatest" | "least") => b.counted(a),
             _ if a.t.kind == Kind::Json && is_in(date::TABLE) => b.from_json(a, ColumnType::Date),
             _ if a.t.kind == Kind::Json && is_in(clock::TABLE) => {
                 b.from_json(a, ColumnType::Datetime)

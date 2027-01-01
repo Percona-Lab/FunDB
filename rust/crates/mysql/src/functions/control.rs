@@ -6,7 +6,7 @@ use crate::compare::Place;
 use crate::error::error;
 use crate::expr::{Arm, Build, Expr, Origin, PER_ROW};
 use crate::front::{Cx, Front};
-use crate::types::Type;
+use crate::types::{Document, Type};
 use crate::value::bits;
 use fundb_engine::{Cmp, Result};
 use fundb_store::catalog::ColumnType;
@@ -86,6 +86,7 @@ fn coalesce(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
     for a in &args[1..] {
         t = t.merge(a.t);
     }
+    t.truth &= b.modes.is_maria();
     t.not_null = args.iter().any(|a| a.t.not_null);
     let Some(last) = args.pop() else {
         return Ok(Expr::null());
@@ -117,7 +118,7 @@ fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
         _ => when,
     };
     let mut t = then.t.merge(other.t);
-    t.truth = false;
+    t.truth &= b.modes.is_maria();
     let arm = Arm {
         when: b.condition(when),
         then: Some(then),
@@ -137,7 +138,7 @@ fn nullif(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
         None => l,
     };
     let mut t = l.t.nullable();
-    t.truth = false;
+    t.truth &= b.modes.is_maria();
     // MySQL computes it again for the result.
     let same = b.compare("nullif", (Cmp::Eq, false), l.clone(), r, Place::Lenient)?;
     let arm = Arm {
@@ -164,7 +165,11 @@ impl Build {
             Kind::Json => self.as_text(value), // a variable has no such type
             _ => value,
         };
-        self.session(value.t, set_variable, vec![name, value], PER_ROW)
+        let t = Type {
+            document: Document::No,
+            ..value.t
+        };
+        self.session(t, set_variable, vec![name, value], PER_ROW)
     }
 }
 

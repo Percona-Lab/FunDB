@@ -446,7 +446,11 @@ impl Binder<'_> {
                 inner,
             )?;
         }
-        let order = std::mem::take(&mut self.scope().block.order);
+        let b = &mut self.scope().block;
+        if !b.grouped {
+            b.conditions.append(&mut b.having);
+        }
+        let order = std::mem::take(&mut b.order);
         let order = order
             .into_iter()
             .map(|(e, desc)| (self.build.sorted(e), desc));

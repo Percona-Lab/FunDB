@@ -4,7 +4,7 @@ use crate::error::error;
 use crate::front::{Cx, Front, first};
 use crate::modes::Modes;
 use crate::query::SourceColumn;
-use crate::types::{Firm, Type, mixed};
+use crate::types::{Document, Firm, Type, mixed};
 use crate::value::{self, check_number};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Context, Function, Kernel, Raised, Ready, Result};
@@ -530,6 +530,15 @@ impl Build {
         }
         if e.t.kind == Kind::Json {
             return self.json_truth(e);
+        }
+        if e.t.document >= Document::Counted {
+            let t = Type {
+                not_null: e.t.not_null,
+                ..Type::TRUTH
+            };
+            let f: Function = |_, _, a| Ok(Value::int((a[0].as_float().trunc() != 0.0) as i64));
+            let e = self.counted(e);
+            return self.strict(t, f, vec![e]);
         }
         let once = self.once(&e);
         let t = Type {

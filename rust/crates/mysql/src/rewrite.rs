@@ -188,6 +188,9 @@ impl Build {
 
     /// Makes sources of the subqueries in the conditions of a block.
     fn join_subqueries(&mut self, b: &mut Block) {
+        if b.sources.is_empty() {
+            return; // there is nothing to join them with
+        }
         for mut c in std::mem::take(&mut b.conditions) {
             if c.deps & SUBQUERY == 0 || b.sources.len() >= MOST_MERGED {
                 b.conditions.push(c);

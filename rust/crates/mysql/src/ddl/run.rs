@@ -188,7 +188,8 @@ impl Session {
             };
             super::table(&mut self.vars, x, collation, extra)?
         };
-        if !t.def.checks.is_empty() {
+        // The names are those of a table in MariaDB.
+        if !self.vars.modes.is_maria() {
             let known = |n: &str| {
                 let all = s.tables.values().flat_map(|t| &t.def.checks);
                 all.into_iter().any(|k| k.name.eq_ignore_ascii_case(n))

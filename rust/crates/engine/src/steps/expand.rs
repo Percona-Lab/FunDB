@@ -135,6 +135,7 @@ impl State<'_> {
                     charge.set(size_of_val(&all[..]) + held.arena.size())?;
                     Ok(pairs.len())
                 })?;
+            run.cx.pass(u32::MAX);
             out.failed = failed;
             joined(run, (n.kind, &n.on), &mut self.matches, &pairs, &mut out)?;
             n.pipe.run(&mut run.cx, &mut out)?;

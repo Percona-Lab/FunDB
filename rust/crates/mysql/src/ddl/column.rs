@@ -299,7 +299,7 @@ pub fn set_default(vars: &Vars, c: &mut Column, e: &Ast, inside: bool) -> Result
         return Ok(()); // the same as no default
     }
     match c.kind {
-        ColumnType::Text | ColumnType::Json => {
+        ColumnType::Text | ColumnType::Json if !vars.modes.is_maria() => {
             if vars.modes.strict || !text_of(&v).is_empty() {
                 return Err(no_default_allowed(c));
             }
@@ -335,7 +335,11 @@ pub fn set_default(vars: &Vars, c: &mut Column, e: &Ast, inside: bool) -> Result
 }
 
 /// The column with this name and type and nothing else, or nothing if that is no definition.
-pub fn column_alone(text: &str, maria: bool, notes: &mut Vec<Raised>) -> Result<Option<Column>> {
+pub fn column_alone(
+    text: &str,
+    maria: bool,
+    notes: &mut Vec<Raised>,
+) -> Result<Option<(Column, bool)>> {
     let sql = format!("CREATE TABLE t ({text})");
     let Ok(Stmt::CreateTable(s)) = Parser::new().parse_one(sql.as_bytes()) else {
         return Ok(None);
@@ -349,21 +353,32 @@ pub fn column_alone(text: &str, maria: bool, notes: &mut Vec<Raised>) -> Result<
         return Ok(None);
     };
     column_type(&mut c, t)?;
-    let mut names = vec![t.get_charset(), t.get_collate()];
+    let document = c.kind == ColumnType::Json;
+    let mut names = names_of(&mut c, t, maria);
     for o in &d.options {
         match o.tp {
-            ColumnOptionType::Collate => names.push(&o.str_value),
+            ColumnOptionType::Collate => names.push(o.str_value.as_str().into_owned()),
             _ => return Ok(None),
         }
     }
-    for name in names.iter().map(|n| n.as_str()).filter(|n| !n.is_empty()) {
-        if is_binary(&name) {
+    for name in names.iter().filter(|n| !n.is_empty()) {
+        if is_binary(name) {
             c.binary |= c.kind.is_text();
         } else if c.kind.is_text() && !c.binary || c.kind.is_list() {
-            c.collation = Collated(crate::variables::charset::stored_as(&name, maria, notes)?);
+            c.collation = Collated(crate::variables::charset::stored_as(name, maria, notes)?);
         }
     }
-    Ok(Some(c))
+    Ok(Some((c, document)))
+}
+
+/// The names of the character set and collation of a type. A document is a text in MariaDB.
+fn names_of(c: &mut Column, t: &FieldType, maria: bool) -> Vec<String> {
+    if c.kind == ColumnType::Json && maria {
+        (c.kind, c.length) = (ColumnType::Text, TEXT_SIZES[3].1);
+        return vec![Collation::BinaryPad.name().into()];
+    }
+    let of = |n: &parser::Str| n.as_str().into_owned();
+    vec![of(t.get_charset()), of(t.get_collate())]
 }
 
 /// What the definition of a column says besides.
@@ -371,6 +386,8 @@ pub fn column_alone(text: &str, maria: bool, notes: &mut Vec<Raised>) -> Result<
 pub struct Also<'s> {
     pub primary: bool,
     pub unique: bool,
+    /// A column of MariaDB whose texts must be JSON.
+    pub document: bool,
     pub checks: Vec<&'s ColumnOption>,
     pub references: Vec<&'s ColumnOption>,
 }
@@ -384,11 +401,12 @@ pub fn column<'s>(vars: &mut Vars, d: &'s ColumnDef, of: &Design) -> Result<(Col
     let t = d.tp.as_deref();
     let t = t.ok_or_else(|| unsupported(format!("the type of column '{}'", c.name)))?;
     column_type(&mut c, t)?;
-    let mut also = Also::default();
-    let mut names = vec![
-        t.get_charset().as_str().into_owned(),
-        t.get_collate().as_str().into_owned(),
-    ];
+    let maria = vars.modes.is_maria();
+    let mut also = Also {
+        document: maria && c.kind == ColumnType::Json,
+        ..Also::default()
+    };
+    let mut names = names_of(&mut c, t, maria);
     let mut default = None;
     for o in &d.options {
         use ColumnOptionType as O;
@@ -465,6 +483,7 @@ pub fn column<'s>(vars: &mut Vars, d: &'s ColumnDef, of: &Design) -> Result<(Col
         let text = format!("COLLATION '{name}' is not valid for CHARACTER SET 'binary'");
         return Err(error(1253, text));
     }
+    also.document &= also.checks.is_empty();
     check_members(vars, &c)?;
     if let Some(e) = default {
         set_default(vars, &mut c, e.0, e.1)?;

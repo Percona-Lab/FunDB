@@ -5,6 +5,7 @@ use crate::ddl::stored::parsed;
 use crate::error::error;
 use fundb_engine::{Error, Result};
 use fundb_parser::{Expr as Ast, MARK, Value};
+use fundb_store::{Arena, Value as Constant, decimal};
 
 /// The text of a clause, if `e` stands for one.
 pub fn marked(e: &Ast) -> Option<&str> {
@@ -14,6 +15,22 @@ pub fn marked(e: &Ast) -> Option<&str> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// How many rows a LIMIT leaves out, and how many it takes then.
+pub fn limit(text: &str) -> Result<(u64, u64)> {
+    let mut c = Clause::new(text);
+    c.expect(&["LIMIT"])?;
+    let n = c.number()?;
+    let out = match () {
+        _ if c.sign(b',') => (n, c.number()?),
+        _ if c.accept(&["OFFSET"]) => (c.number()?, n),
+        _ => (0, n),
+    };
+    match c.is_done() {
+        true => Ok(out),
+        false => Err(c.syntax()),
     }
 }
 
@@ -77,6 +94,33 @@ impl<'s> Clause<'s> {
         };
         self.at += 1;
         Ok(name)
+    }
+
+    /// A text, a number or NULL.
+    pub fn constant<'a>(&mut self, arena: &'a Arena) -> Result<Constant<'a>> {
+        if self.accept(&["NULL"]) {
+            return Ok(Constant::NULL);
+        }
+        let is_number = |t: &Token| {
+            let sign = matches!(t.text, b"-" | b"+" | b".");
+            sign || t.text.first().is_some_and(u8::is_ascii_digit)
+        };
+        let from = self.at;
+        while self.tokens.get(self.at).is_some_and(is_number) {
+            self.at += 1;
+        }
+        let text = self.since(from);
+        if text.is_empty() {
+            return Ok(Constant::string(arena.copy(self.string()?.as_bytes())?));
+        }
+        decimal::parse(text.as_bytes(), arena).ok_or_else(|| self.syntax())
+    }
+
+    pub fn number(&mut self) -> Result<u64> {
+        let text = self.tokens.get(self.at).map_or(&b""[..], |t| t.text);
+        let n = std::str::from_utf8(text).ok().and_then(|t| t.parse().ok());
+        self.at += n.is_some() as usize;
+        n.ok_or_else(|| self.syntax())
     }
 
     /// A text in quotes, as it is written.

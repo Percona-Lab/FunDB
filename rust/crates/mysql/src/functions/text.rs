@@ -463,11 +463,13 @@ fn pad<'a, const LEFT: bool>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> 
     if n < 0 {
         return Ok(Value::NULL);
     }
-    if n as usize > MAX_PACKET {
-        return too_long(cx, name);
-    }
     if n <= have {
         return Ok(Value::string(part(&a[0], 1, n, arena)));
+    }
+    // A character counts as if it was the longest one.
+    let widest = if a[0].kind == Kind::Bytes { 1 } else { 4 };
+    if (n as usize).saturating_mul(widest) > MAX_PACKET {
+        return too_long(cx, name);
     }
     if fill.is_empty() {
         return Ok(Value::string(s));

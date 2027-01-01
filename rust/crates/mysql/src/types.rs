@@ -23,6 +23,8 @@ pub enum Document {
     No,
     /// A column with CHECK (json_valid(...)), or the result of a function.
     Whole,
+    /// Of JSON_EXTRACT where only numbers look into it.
+    Counted,
     /// Of JSON_EXTRACT, which is what it stands for where it is compared.
     Extract,
 }
@@ -318,6 +320,7 @@ impl Type {
             firm,
             short: a.short && b.short,
             document: a.document.min(b.document),
+            truth: a.truth && b.truth,
             ..Type::default()
         };
         let bit = Some(ColumnType::Bit);

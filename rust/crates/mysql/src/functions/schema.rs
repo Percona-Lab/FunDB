@@ -2,14 +2,16 @@
 //! MariaDB.
 
 use super::json::{Json, with_builder};
-use super::{Entry, special};
+use super::node::{self, Fault, Reader, same_key};
+use super::{Entry, maria_message, special};
 use crate::error::error;
 use crate::expr::{Build, Expr};
 use crate::front::Cx;
 use crate::types::Type;
 use fancy_regex::Regex;
+use fundb_collate::Collation;
 use fundb_engine::{Error, Ready, Result};
-use fundb_store::json::{self, Doc, Item, List};
+use fundb_store::json::{self, Builder, Doc, Item, List};
 use fundb_store::{Arena, Kind, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -63,7 +65,7 @@ impl Ready for Valid {
             }
         };
         let report = name == "json_schema_validation_report";
-        let failure = Check::new(schema, patterns, false).run(d)?;
+        let failure = Check::new(schema, patterns, None).run(d)?;
         if !report {
             if let Some(f) = &failure
                 && let Ok(front) = cx.front::<crate::front::Front>()
@@ -93,6 +95,280 @@ impl Ready for Valid {
 
     fn name(&self) -> &'static str {
         self.of.name
+    }
+}
+
+/// JSON_SCHEMA_VALID of MariaDB, which takes texts.
+pub fn of_texts(b: &Build, args: Vec<Expr>) -> Result<Expr> {
+    if !args[0].is_fixed() {
+        return Err(error(4195, "Variable schema is not supported."));
+    }
+    let schema = args[0].value().filter(|v| !v.is_null());
+    let schema = schema.map(|v| match v.is_text() {
+        true => Schema::of(v.s),
+        false => Schema::of(v.text(&Arena::new(1 << 10))),
+    });
+    let f = ValidText {
+        schema: schema.transpose()?,
+        collation: b.text,
+    };
+    Ok(b.ready(Type::TRUTH.nullable(), f, args, true))
+}
+
+#[derive(Debug)]
+struct ValidText {
+    /// The schema if it is constant.
+    schema: Option<Schema>,
+    collation: Collation,
+}
+
+/// A schema as it is used.
+#[derive(Debug)]
+enum Schema {
+    Good(Box<[u8]>, Patterns),
+    /// The result is NULL.
+    Unusable,
+    /// The same with a warning.
+    Broken(Fault),
+}
+
+impl Schema {
+    fn of(s: &[u8]) -> Result<Schema> {
+        with_builder(|b| {
+            if let Err(f) = read(s, b) {
+                return Ok(Schema::Broken(f));
+            }
+            let made = with_builder(|out| {
+                prepare(b.doc(), out)?;
+                let d = out.doc();
+                Ok(Schema::Good(d.0.into(), Patterns::of(d)))
+            });
+            made.or_else(|e: Option<Error>| e.map_or(Ok(Schema::Unusable), Err))
+        })
+    }
+}
+
+fn read(s: &[u8], b: &mut Builder) -> std::result::Result<(), Fault> {
+    let mut r = Reader::new(s);
+    r.skip().and_then(|_| r.end())?;
+    let too_deep = |_| Fault {
+        code: node::SYNTAX,
+        at: s.len(),
+    };
+    json::parse(s, b).map_err(too_deep)
+}
+
+impl Ready for ValidText {
+    fn call<'a>(&self, cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+        let own;
+        let schema = match &self.schema {
+            Some(s) => s,
+            None => {
+                own = Schema::of(a[0].text(arena))?;
+                &own
+            }
+        };
+        let mut broken = |f: Fault, i| {
+            cx.warn(f.code, maria_message(f, self.name(), i));
+        };
+        let (schema, patterns) = match schema {
+            Schema::Good(s, p) => (Doc(s), p),
+            Schema::Unusable => return Ok(Value::NULL),
+            Schema::Broken(f) => {
+                broken(*f, 0);
+                return Ok(Value::NULL);
+            }
+        };
+        with_builder(|b| {
+            if let Err(f) = read(a[1].text(arena), b) {
+                broken(f, 1);
+                return Ok(Value::int(0));
+            }
+            let failure = Check::new(schema, patterns, Some(self.collation)).run(b.doc())?;
+            Ok(Value::int(failure.is_none() as i64))
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "json_schema_valid"
+    }
+}
+
+/// What the value of a keyword is in MariaDB.
+#[derive(Clone, Copy, PartialEq)]
+enum Meaning {
+    Schema,
+    /// A schema, or whether something can be there.
+    Allowed,
+    /// An array of schemas.
+    Schemas,
+    /// The same, where anything else makes the schema unusable.
+    Choices,
+    /// Parts with a schema each.
+    Parts,
+    Number,
+    Factor,
+    Size,
+    Truth,
+    Text,
+    Names,
+    /// Names for other names.
+    Needs,
+    Type,
+    Values,
+    Refused,
+}
+
+const KEYWORDS: &[(Meaning, &[&str])] = &[
+    (
+        Meaning::Schema,
+        &["if", "then", "else", "not", "contains", "propertyNames"],
+    ),
+    (
+        Meaning::Allowed,
+        &[
+            "items",
+            "additionalItems",
+            "unevaluatedItems",
+            "additionalProperties",
+            "unevaluatedProperties",
+        ],
+    ),
+    (Meaning::Schemas, &["prefixItems"]),
+    (Meaning::Choices, &["allOf", "anyOf", "oneOf"]),
+    (
+        Meaning::Parts,
+        &["properties", "patternProperties", "dependentSchemas"],
+    ),
+    (
+        Meaning::Number,
+        &["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"],
+    ),
+    (Meaning::Factor, &["multipleOf"]),
+    (
+        Meaning::Size,
+        &[
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+            "minContains",
+            "maxContains",
+            "minProperties",
+            "maxProperties",
+        ],
+    ),
+    (
+        Meaning::Truth,
+        &["uniqueItems", "readOnly", "writeOnly", "deprecated"],
+    ),
+    (Meaning::Text, &["pattern", "title", "description"]),
+    (Meaning::Names, &["required"]),
+    (Meaning::Needs, &["dependentRequired"]),
+    (Meaning::Type, &["type"]),
+    (Meaning::Values, &["enum"]),
+    (
+        Meaning::Refused,
+        &["$ref", "$id", "$anchor", "$defs", "$dynamicRef"],
+    ),
+];
+
+/// Writes a schema with its keywords as the standard has them. MariaDB refuses wrong values of
+/// keywords whether or not a document needs them. No error stands for a schema with the result
+/// NULL.
+fn prepare(d: Doc, out: &mut Builder) -> std::result::Result<(), Option<Error>> {
+    let Some(l) = d.object() else {
+        out.add(d);
+        return Ok(());
+    };
+    let m = out.open();
+    for (key, d) in l.members() {
+        let known = KEYWORDS.iter().find_map(|(meaning, names)| {
+            let same = |n: &&&str| n.as_bytes().eq_ignore_ascii_case(key);
+            Some((*meaning, *names.iter().find(same)?))
+        });
+        let Some((meaning, name)) = known else {
+            out.key(key);
+            out.add(d);
+            continue;
+        };
+        out.key(name.as_bytes());
+        if meaning == Meaning::Refused {
+            let text = format!("{name} keyword is not supported");
+            return Err(Some(error(4194, text)));
+        }
+        if !fits(meaning, d) {
+            let name = if name == "prefixItems" { "items" } else { name };
+            let text = format!("Invalid value for keyword {name}");
+            return Err(Some(error(4193, text)));
+        }
+        match (meaning, d.item()) {
+            (Meaning::Schema | Meaning::Allowed, _) => prepare(d, out)?,
+            (Meaning::Schemas | Meaning::Choices, Item::Array(l)) => {
+                let m = out.open();
+                for d in l.iter() {
+                    if !d.is_object() {
+                        return Err(None);
+                    }
+                    prepare(d, out)?;
+                }
+                _ = out.close(m, false); // no deeper than before
+            }
+            (Meaning::Parts, Item::Object(l)) => {
+                let m = out.open();
+                for (key, d) in l.members() {
+                    out.key(key);
+                    match d.is_object() {
+                        true => prepare(d, out)?,
+                        false => {
+                            let m = out.open(); // anything is right
+                            _ = out.close(m, true);
+                        }
+                    }
+                }
+                _ = out.close(m, true);
+            }
+            _ => out.add(d),
+        }
+    }
+    let closed = out.close(m, true);
+    closed.then_some(()).ok_or(None)
+}
+
+/// Whether a keyword of this meaning can have a value.
+fn fits(meaning: Meaning, d: Doc) -> bool {
+    let is_bool = matches!(d.item(), Item::Bool(_));
+    let names = |d: Doc| {
+        d.array()
+            .is_some_and(|l| l.iter().all(|n| n.text().is_some()))
+    };
+    match meaning {
+        Meaning::Schema => d.is_object(),
+        Meaning::Allowed => d.is_object() || is_bool,
+        Meaning::Schemas => d.array().is_some_and(|l| l.iter().all(Doc::is_object)),
+        Meaning::Choices => d.is_array(),
+        Meaning::Parts => d.is_object(),
+        Meaning::Number => is_number(d),
+        Meaning::Factor => is_of(b"integer", d) && d.as_float() > 0.0,
+        Meaning::Size => is_number(d) && d.as_float() >= 0.0,
+        Meaning::Truth => is_bool,
+        Meaning::Text => d.text().is_some(),
+        Meaning::Names => names(d),
+        Meaning::Needs => d
+            .object()
+            .is_some_and(|l| l.members().all(|(_, d)| names(d))),
+        Meaning::Type => {
+            const KINDS: [&[u8]; 6] = [
+                b"object", b"array", b"string", b"null", b"boolean", b"number",
+            ];
+            let is = |d: Doc| d.text().is_some_and(|k| KINDS.contains(&k));
+            d.array().map_or_else(|| is(d), |l| l.iter().all(is))
+        }
+        Meaning::Values => d.array().is_some_and(|l| {
+            let again = |(i, x)| l.iter().take(i).any(|y| same(x, y));
+            !l.is_empty() && !l.iter().enumerate().any(again)
+        }),
+        Meaning::Refused => false,
     }
 }
 
@@ -219,7 +495,8 @@ type Found = Option<Failure>;
 pub struct Check<'d> {
     root: Doc<'d>,
     patterns: &'d Patterns,
-    maria: bool,
+    /// The rules are those of MariaDB, and this is how names and texts are compared.
+    maria: Option<Collation>,
     schema: Vec<Step<'d>>,
     doc: Vec<Step<'d>>,
     /// Nobody will see where a failure is.
@@ -277,14 +554,14 @@ fn is_of(kind: &[u8], d: Doc) -> bool {
 }
 
 impl<'d> Check<'d> {
-    pub fn new(root: Doc<'d>, patterns: &'d Patterns, maria: bool) -> Check<'d> {
+    pub fn new(root: Doc<'d>, patterns: &'d Patterns, maria: Option<Collation>) -> Check<'d> {
         Check {
             root,
             patterns,
             maria,
             schema: vec![Step::Root(b"#")],
             doc: vec![Step::Root(b"#")],
-            quiet: maria,
+            quiet: maria.is_some(),
             depth: 0,
             error: None,
         }
@@ -310,11 +587,27 @@ impl<'d> Check<'d> {
         })
     }
 
+    fn is_same(&self, a: Doc, b: Doc) -> bool {
+        match (self.maria, a.text(), b.text()) {
+            (Some(c), Some(a), Some(b)) => same_key(a, b, c),
+            _ => same(a, b),
+        }
+    }
+
+    /// The member with a name.
+    fn named(&self, l: List<'d>, name: &[u8]) -> Option<Doc<'d>> {
+        l.member(name).or_else(|| {
+            let c = self.maria?;
+            let mut same = l.members().filter(|(k, _)| same_key(k, name, c));
+            same.next().map(|(_, d)| d)
+        })
+    }
+
     fn matches(&self, pattern: &[u8], s: &[u8]) -> bool {
         let text = String::from_utf8_lossy(s);
         match self.patterns.0.get(pattern) {
             Some(Some(r)) => r.is_match(&*text).unwrap_or(false),
-            _ => !self.maria, // the servers do not complain about such a pattern
+            _ => self.maria.is_none(), // the servers do not complain about such a pattern
         }
     }
 
@@ -362,7 +655,7 @@ impl<'d> Check<'d> {
     }
 
     fn check(&mut self, schema: Doc<'d>, d: Doc<'d>) -> Found {
-        if self.maria && matches!(schema.item(), Item::Bool(false)) {
+        if self.maria.is_some() && matches!(schema.item(), Item::Bool(false)) {
             return self.fail("false");
         }
         let s = schema.object()?;
@@ -404,24 +697,26 @@ impl<'d> Check<'d> {
             _ if is_number(d) => self.number(s, d),
             _ => None,
         };
-        if failure.is_none() && self.maria {
+        if failure.is_none() && self.maria.is_some() {
             failure = self.rest(s, d);
         }
         if failure.is_some() || self.error.is_some() {
             return failure;
         }
-        if list(s, "enum").is_some_and(|l| !l.iter().any(|e| same(e, d))) {
+        if list(s, "enum").is_some_and(|l| !l.iter().any(|e| self.is_same(e, d))) {
             return self.fail("enum");
         }
-        if self.maria && s.member(b"const").is_some_and(|c| !same(c, d)) {
+        if self.maria.is_some() && s.member(b"const").is_some_and(|c| !same(c, d)) {
             return self.fail("const");
         }
-        for (key, least) in [("allOf", usize::MAX), ("anyOf", 1), ("oneOf", 1)] {
-            let Some(l) = list(s, key).filter(|l| !l.is_empty()) else {
+        for key in ["allOf", "anyOf", "oneOf"] {
+            let l = list(s, key).filter(|l| self.maria.is_some() || !l.is_empty());
+            let Some(l) = l else {
                 continue;
             };
+            let least = if key == "allOf" { l.len() } else { 1 };
             let n = l.iter().filter(|x| self.fits(*x, d)).count();
-            if n < least.min(l.len()) || key == "oneOf" && n > 1 {
+            if n < least || key == "oneOf" && n > 1 {
                 return self.fail(key);
             }
         }
@@ -431,7 +726,7 @@ impl<'d> Check<'d> {
         {
             return self.fail("not");
         }
-        if let (Some(condition), true) = (s.member(b"if"), self.maria) {
+        if let (Some(condition), true) = (s.member(b"if"), self.maria.is_some()) {
             let next = if self.fits(condition, d) {
                 "then"
             } else {
@@ -444,7 +739,7 @@ impl<'d> Check<'d> {
 
     /// Checks a number of characters, items or members.
     fn size(&self, s: List, least: &'static str, most: &'static str, n: usize) -> Found {
-        if number(s, least).is_some_and(|l| (n as f64) < l) {
+        if number(s, least).is_some_and(|l| (n as f64) < l.trunc()) {
             return self.fail(least);
         }
         number(s, most).filter(|&l| n as f64 > l)?;
@@ -470,7 +765,7 @@ impl<'d> Check<'d> {
                 Some(json::compare(d, limit))
             };
             let way = order(key);
-            if self.maria {
+            if self.maria.is_some() {
                 if order(exclusive).is_some_and(|o| o.is_eq() || o == beyond) {
                     return self.fail(exclusive);
                 }
@@ -499,7 +794,7 @@ impl<'d> Check<'d> {
         let items = s.member(b"items");
         let (mut first, mut first_key) = (List::default(), "items");
         let (mut rest, mut rest_key) = (items, "items");
-        if self.maria {
+        if self.maria.is_some() {
             if let Some(p) = s.member(b"prefixItems") {
                 (first, first_key) = (p.array().unwrap_or_default(), "prefixItems");
                 if rest.is_none() {
@@ -511,7 +806,7 @@ impl<'d> Check<'d> {
         }
         let unique = is_true(s.member(b"uniqueItems"));
         for (i, x) in l.iter().enumerate() {
-            if unique && l.iter().take(i).any(|y| same(x, y)) {
+            if unique && l.iter().take(i).any(|y| self.is_same(x, y)) {
                 return self.fail_at(Step::Index(i), "uniqueItems");
             }
             let failure = if i < first.len() {
@@ -530,9 +825,9 @@ impl<'d> Check<'d> {
                 return failure;
             }
         }
-        if let (Some(sub), true) = (s.member(b"contains"), self.maria) {
+        if let (Some(sub), true) = (s.member(b"contains"), self.maria.is_some()) {
             let n = l.iter().filter(|x| self.fits(sub, *x)).count() as f64;
-            let few = n < number(s, "minContains").unwrap_or(1.0);
+            let few = n < number(s, "minContains").map_or(1.0, f64::trunc);
             if few || number(s, "maxContains").is_some_and(|m| n > m) {
                 return self.fail("contains");
             }
@@ -552,7 +847,7 @@ impl<'d> Check<'d> {
         let properties = object(s, "properties");
         let patterns = object(s, "patternProperties");
         let more = s.member(b"additionalProperties");
-        let names = s.member(b"propertyNames").filter(|_| self.maria);
+        let names = s.member(b"propertyNames").filter(|_| self.maria.is_some());
         for (key, x) in l.members() {
             let here = Step::Key(key);
             let mut known = false;
@@ -561,7 +856,7 @@ impl<'d> Check<'d> {
             {
                 return self.fail("propertyNames");
             }
-            if let Some(sub) = properties.member(key) {
+            if let Some(sub) = self.named(properties, key) {
                 known = true;
                 let steps = [Step::Key(b"properties"), here];
                 let failure = self.within(here, &steps, sub, x);
@@ -588,33 +883,33 @@ impl<'d> Check<'d> {
                 }
             }
         }
-        let lacks = |names: List| {
-            let missing = |n: Doc| n.text().is_some_and(|n| l.member(n).is_none());
+        let lacks = |c: &Self, names: List| {
+            let missing = |n: Doc| n.text().is_some_and(|n| c.named(l, n).is_none());
             names.iter().any(missing)
         };
-        if list(s, "required").is_some_and(lacks) {
+        if list(s, "required").is_some_and(|names| lacks(self, names)) {
             return self.fail("required");
         }
         let size = self.size(s, "minProperties", "maxProperties", l.len());
         if size.is_some() {
             return size;
         }
-        let keyword = match self.maria {
+        let keyword = match self.maria.is_some() {
             true => "dependentRequired",
             false => "dependencies",
         };
         let needs = object(s, keyword).members().map(|n| (keyword, n));
-        let schemas = match self.maria {
+        let schemas = match self.maria.is_some() {
             true => object(s, "dependentSchemas"),
             false => List::default(),
         };
         let schemas = schemas.members().map(|n| ("dependentSchemas", n));
         for (keyword, (key, need)) in needs.chain(schemas) {
-            if l.member(key).is_none() {
+            if self.named(l, key).is_none() {
                 continue;
             }
             let fits = match need.array() {
-                Some(names) => !lacks(names),
+                Some(names) => !lacks(self, names),
                 None => self.fits(need, d),
             };
             if !fits {
@@ -628,7 +923,7 @@ impl<'d> Check<'d> {
     fn name_fits(&self, schema: Doc, name: &[u8]) -> bool {
         with_builder(|b| {
             b.text(name);
-            let mut c = Check::new(self.root, self.patterns, true);
+            let mut c = Check::new(self.root, self.patterns, self.maria);
             c.depth = self.depth;
             // The schema and the name live as long as this check.
             c.check(schema, b.doc()).is_none()

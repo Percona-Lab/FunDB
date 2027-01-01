@@ -4,11 +4,11 @@ use super::json::{LONG, with_buffer, written};
 use super::node::{self, Fault, Id, Node, Reader, Style, Tree, same_key};
 use super::{Entry, MANY, special, text_of};
 use crate::convert::NOTE;
-use crate::error::wrong_arguments;
+use crate::error::{error, wrong_arguments};
 use crate::expr::{Build, Expr};
 use crate::front::Cx;
 use crate::types::{Document, Firm, Type};
-use crate::value::whole;
+use crate::value::{to_number, whole};
 use fundb_collate::{Collation, Like};
 use fundb_engine::{Function, Ready, Result};
 use fundb_store::json::{Leg, Path, write_quoted};
@@ -30,6 +30,9 @@ const EXACT: Type = Type {
 };
 
 pub const TABLE: &[Entry] = &[
+    special("json_schema_valid", 2, 2, |b, a| {
+        super::schema::of_texts(b, a)
+    }),
     special("json_valid", 1, 1, |b, a| {
         make(b, "json_valid", TRUTH, 1, a, |c| {
             let mut r = Reader::new(c.args[0].text(c.arena));
@@ -96,7 +99,7 @@ pub const TABLE: &[Entry] = &[
     }),
     special("json_object", 0, MANY, |b, a| {
         if a.len() % 2 != 0 {
-            return Err(wrong_arguments("json_object"));
+            return Err(wrong_arguments("JSON_OBJECT"));
         }
         let t = made_of(&a);
         make(b, "json_object", t, 0, a, |c| {
@@ -119,6 +122,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_set", 3, MANY, |b, a| {
+        pairs(&a, "JSON_SET")?;
         make(b, "json_set", DOCUMENT, 1, a, |c| {
             modify(c, &|t, d, p, v| {
                 t.set(d, &p.legs, v, true, true);
@@ -127,6 +131,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_insert", 3, MANY, |b, a| {
+        pairs(&a, "JSON_INSERT")?;
         make(b, "json_insert", DOCUMENT, 1, a, |c| {
             modify(c, &|t, d, p, v| {
                 t.set(d, &p.legs, v, false, true);
@@ -135,6 +140,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_replace", 3, MANY, |b, a| {
+        pairs(&a, "JSON_REPLACE")?;
         make(b, "json_replace", DOCUMENT, 1, a, |c| {
             modify(c, &|t, d, p, v| {
                 t.set(d, &p.legs, v, true, false);
@@ -143,6 +149,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_array_append", 3, MANY, |b, a| {
+        pairs(&a, "JSON_ARRAY_APPEND")?;
         make(b, "json_array_append", DOCUMENT, 1, a, |c| {
             modify(c, &|t, d, p, v| {
                 let Some(at) = t.first(d, &p.legs) else {
@@ -155,14 +162,15 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_array_insert", 3, MANY, |b, a| {
+        pairs(&a, "JSON_ARRAY_INSERT")?;
         make(b, "json_array_insert", DOCUMENT, 1, a, |c| {
             modify(c, &|t, d, p, v| {
                 let Some((Leg::Cell(cell), before)) = p.legs.split_last() else {
                     return matches!(p.legs.last(), Some(Leg::Cells | Leg::Range(..)));
                 };
-                if let Some(list) = t.first(d, before).filter(|l| t.get(*l).kind == b'[')
-                    && let Some(i) = cell.of(t.get(list).count as usize + 1)
-                {
+                if let Some(list) = t.first(d, before).filter(|l| t.get(*l).kind == b'[') {
+                    let size = t.get(list).count as usize;
+                    let i = cell.of(size + 1).unwrap_or(size);
                     t.insert(list, i, v);
                 }
                 true
@@ -298,6 +306,10 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_search", 3, MANY, |b, a| {
+        let escape = a.get(3).and_then(Expr::value).filter(Value::is_text);
+        if escape.is_some_and(|v| String::from_utf8_lossy(v.s).chars().count() > 1) {
+            return Err(error(1210, "Incorrect arguments to ESCAPE"));
+        }
         make(b, "json_search", DOCUMENT, 3, a, search)
     }),
     special("json_loose", 1, 1, |b, a| {
@@ -366,7 +378,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_array_intersect", 2, 2, |b, a| {
-        make(b, "json_array_intersect", DOCUMENT, 2, a, |c| {
+        make(b, "json_array_intersect", TEXT, 2, a, |c| {
             let second = c.doc(1);
             if let Some((t, y)) = &second
                 && t.get(*y).kind != b'['
@@ -412,7 +424,7 @@ pub const TABLE: &[Entry] = &[
         })
     }),
     special("json_object_filter_keys", 2, 2, |b, a| {
-        make(b, "json_object_filter_keys", DOCUMENT, 2, a, |c| {
+        make(b, "json_object_filter_keys", TEXT, 2, a, |c| {
             let (Some((mut t, d)), Some((keys, k))) = (c.doc(0), c.doc(1)) else {
                 return NULL;
             };
@@ -442,6 +454,9 @@ pub const TABLE: &[Entry] = &[
             };
             let part = t.first(d, &p.legs).filter(|i| t.get(*i).kind == b'{');
             let Some(part) = part else { return NULL };
+            if t.get(part).count == 0 {
+                return Ok(Value::string(b"[]"));
+            }
             let mut items = t.items(part);
             c.list(&mut |out| {
                 let Some(i) = items.next() else { return false };
@@ -455,6 +470,14 @@ pub const TABLE: &[Entry] = &[
         })
     }),
 ];
+
+/// Behind the document come paths and values.
+fn pairs(args: &[Expr], name: &str) -> Result<()> {
+    match args.len() % 2 {
+        0 => Err(wrong_arguments(name)),
+        _ => Ok(()),
+    }
+}
 
 const NULL: Result<Value<'static>> = Ok(Value::NULL);
 
@@ -493,6 +516,7 @@ impl Member {
             Kind::Float => {
                 let f = v.as_float();
                 match f == f.trunc() && f.abs() < 1e15 {
+                    _ if f == 0.0 => out.push(b'0'),
                     true => out.extend_from_slice(format!("{f}").as_bytes()),
                     false => out.extend_from_slice(v.text(arena)),
                 }
@@ -534,11 +558,12 @@ fn make(
     body: Body,
 ) -> Result<Expr> {
     let from = text_of(&args);
-    if t.kind == Kind::String && t.collation != Collation::BinaryPad && t.length > 12 {
+    if t.kind == Kind::String && t.collation != Collation::BinaryPad {
         t.firm = from.firm.min(Firm::Implicit);
-        if from.kind == Kind::String {
-            t.collation = from.collation;
-        }
+        t.collation = match args.iter().any(|a| a.t.compares_as_text()) {
+            true if name != "json_type" => from.collation,
+            _ => b.text,
+        };
     }
     let path = |e: &Expr| node::parse_path(e.value().filter(Value::is_text)?.s).ok();
     let f = MariaJson {
@@ -546,7 +571,7 @@ fn make(
         strict,
         members: args.iter().map(|a| Member::of(&a.t)).collect(),
         paths: args.iter().map(path).collect(),
-        collation: from.collation,
+        collation: args.first().map_or(b.text, |a| a.t.collation),
         body,
     };
     Ok(b.ready(t, f, args, false))
@@ -964,9 +989,22 @@ impl Build {
         self.strict(TRUTH, f, args)
     }
 
-    /// The value of JSON_EXTRACT as it counts in calculations.
+    /// The value of JSON_EXTRACT as the number that it counts as.
+    pub fn counted(&self, e: Expr) -> Expr {
+        if e.t.document < Document::Counted {
+            return e;
+        }
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(Kind::Float)
+        };
+        let f: Function = |_, arena, a| Ok(Value::float(to_number(&a[0], arena).as_float()));
+        self.strict(t, f, vec![self.extracted(e)])
+    }
+
+    /// The same as a text.
     pub fn extracted(&self, e: Expr) -> Expr {
-        if e.t.document != Document::Extract {
+        if e.t.document < Document::Counted {
             return e;
         }
         let t = Type {
@@ -1002,6 +1040,45 @@ impl Build {
         };
         self.strict(t, f, vec![e])
     }
+}
+
+/// What a row adds to a JSON_ARRAYAGG or, with the name of a member, to a JSON_OBJECTAGG. It is
+/// NULL if the name is.
+pub fn member(b: &Build, args: Vec<Expr>, t: Type) -> Expr {
+    let f = MariaJson {
+        name: "json_arrayagg",
+        strict: args.len() - 1,
+        members: args.iter().map(|a| Member::of(&a.t)).collect(),
+        paths: args.iter().map(|_| None).collect(),
+        collation: t.collation,
+        body: |c| {
+            written(c.arena, |out| {
+                if c.args.len() > 1 {
+                    write_quoted(c.args[0].text(c.arena), out);
+                    out.push(b':');
+                }
+                c.member(c.args.len() - 1, out);
+            })
+        },
+    };
+    b.ready(t, f, args, false)
+}
+
+/// The members or items of a document between its brackets.
+pub fn enclosed(b: &Build, e: Expr, object: bool) -> Expr {
+    let f: Function = match object {
+        true => |_, arena, a| between(arena, b'{', a[0].s, b'}'),
+        false => |_, arena, a| between(arena, b'[', a[0].s, b']'),
+    };
+    b.strict(e.t, f, vec![e])
+}
+
+fn between<'a>(arena: &'a Arena, from: u8, s: &[u8], to: u8) -> Result<Value<'a>> {
+    written(arena, |out| {
+        out.push(from);
+        out.extend_from_slice(s);
+        out.push(to);
+    })
 }
 
 /// CAST(... AS JSON)

@@ -4,7 +4,7 @@ use crate::error::{code, error};
 use crate::expr::{Build, Compare, Expr, Like, Node, Origin};
 use crate::front::{Cx, Front, conversion, first, truncated};
 use crate::types::{Document, Type, mixed};
-use crate::value::{self, check_number, date_digits, of_whole, printable, to_number, trim};
+use crate::value::{self, check_as, date_digits, of_whole, printable, to_number, trim};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Function, Kernel, Result};
 use fundb_store::catalog::ColumnType;
@@ -213,6 +213,11 @@ impl Build {
         if !r.t.is_text() && !r.t.is_list() {
             return (l, r);
         }
+        if self.modes.is_maria() {
+            let once = self.once(&r);
+            let t = Type::of(Kind::Time).scale(6);
+            return (l, self.strict(t, clock, vec![r, once]));
+        }
         let Some(v) = r.value() else {
             if matches!(r.origin, Origin::Parameter | Origin::Variable) {
                 return (l, r); // it is known when the values are compared
@@ -265,7 +270,8 @@ impl Build {
             | (e.is_fixed() as i64 * FIXED)
             | ((place != Place::Alone) as i64 * LENIENT)
             | ((place == Place::Listed) as i64 * LISTED)
-            | ((other.t.width == Some(ColumnType::Timestamp)) as i64 * STAMP);
+            | ((other.t.width == Some(ColumnType::Timestamp)) as i64 * STAMP)
+            | (self.modes.is_maria() as i64 * MARIA);
         let once = self.once(&e);
         let name = other.column.as_deref().unwrap_or("");
         let args = vec![
@@ -283,7 +289,7 @@ impl Build {
             self.incomparable("in the BETWEEN operator");
         }
         self.without_json(&mut list, true);
-        list[0].t.document = list[0].t.document.min(Document::Whole); // MariaDB does not look into it here
+        list[0].t.document = list[0].t.document.min(Document::Counted);
         if list[0].t.is_text()
             && let Some(when) = list.iter().find(|e| e.t.is_time()).map(side)
         {
@@ -320,10 +326,12 @@ impl Build {
         if !other.is_number() || !e.t.is_text() {
             return e;
         }
-        let e = self.extracted(self.unwritten(e));
+        let e = self.counted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
+        // A text that is compared with an integer is a DECIMAL in MariaDB.
+        let exact = self.modes.is_maria() && other.is_integer();
         let once = if e.t.kind == Kind::Bytes && e.value().is_some() {
             Expr::info(-1)
         } else {
@@ -333,7 +341,12 @@ impl Build {
             not_null: e.t.not_null,
             ..Type::of(Kind::Float)
         };
-        let n = self.call(t, number, vec![e, once]);
+        let f = if exact {
+            number::<true>
+        } else {
+            number::<false>
+        };
+        let n = self.call(t, f, vec![e, once]);
         match n.value() {
             Some(v) => Expr::constant(&v),
             None => n,
@@ -460,6 +473,22 @@ fn today<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     Ok(value::today(&a[0], cx.front::<Front>()?.now, a[0].scale))
 }
 
+/// The TIME that a text is in a comparison in MariaDB.
+fn clock<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let text = a[0].text(arena);
+    let read = datetime::parse_clock(text, 6);
+    if let Some((t, true)) = read {
+        return Ok(t);
+    }
+    if a[1].as_int() == 0 {
+        let text = format!("Incorrect time value: '{}'", printable(text));
+        cx.warn(code::TRUNCATED_WRONG, text);
+    } else if first(cx, a[1].as_int())? {
+        truncated(cx, "time", &a[0])?;
+    }
+    Ok(read.map_or(Value::number_of(Kind::Time, 0, 0), |t| t.0))
+}
+
 /// Warns that a constant compared with a TIME is none.
 fn no_clock<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     if first(cx, a[2].as_int())? {
@@ -508,6 +537,7 @@ const FIXED: i64 = 8;
 const LENIENT: i64 = 16;
 const LISTED: i64 = 32;
 const STAMP: i64 = 64;
+const MARIA: i64 = 128;
 
 /// Converts a text for a comparison with a DATE or DATETIME.
 fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -519,9 +549,10 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let f = cx.front::<Front>()?;
     let m = &f.modes;
     let kind = if is(1) { "DATE" } else { "DATETIME" };
-    let mut parsed = datetime::parse_loose_datetime(v.s, 6, m.invalid_dates);
+    let any = m.invalid_dates || is(MARIA);
+    let mut parsed = datetime::parse_loose_datetime(v.s, 6, any);
     if let Some((t, _)) = &parsed
-        && !m.invalid_dates
+        && !any
         && m.no_zero_in_date
         && !datetime::is_real_date(t)
         && !datetime::is_zero_date(t)
@@ -538,7 +569,7 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
         )
     };
     let no_date = |cx: &mut Cx| {
-        let what = if kind == "DATE" {
+        let what = if kind == "DATE" && !is(MARIA) {
             "Truncated incorrect date"
         } else {
             "Incorrect datetime"
@@ -555,6 +586,16 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
         Some((t, rest)) if trim(rest).is_empty() => Ok(t),
         parsed if given && !name.is_empty() => {
             conversion(cx, wrong_for())?;
+            Ok(parsed.map_or(zero, |p| p.0))
+        }
+        parsed if is(MARIA) && is(FIXED) => {
+            if first(cx, once)? {
+                let what = match parsed.is_some() {
+                    true => &lower,
+                    false => "datetime",
+                };
+                truncated(cx, what, v)?;
+            }
             Ok(parsed.map_or(zero, |p| p.0))
         }
         None if is(FIXED) && !is(VARIABLE) => {
@@ -596,13 +637,17 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
 }
 
 /// The number that a text is in a comparison with one.
-fn number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+fn number<'a, const EXACT: bool>(
+    cx: &mut Cx,
+    arena: &'a Arena,
+    a: &[Value<'a>],
+) -> Result<Value<'a>> {
     let (v, once) = (&a[0], a[1].as_int());
     if !v.is_text() {
         return Ok(*v);
     }
     if once >= 0 && first(cx, once)? {
-        check_number(cx, v)?;
+        check_as(cx, if EXACT { "DECIMAL" } else { "DOUBLE" }, v)?;
     }
     let n = to_number(v, arena);
     if n.kind == Kind::Decimal

@@ -5,7 +5,7 @@ use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
 use crate::expr::{Build, Expr, Turns};
 use crate::front::{Cx, Front, by_zero, undefined};
-use crate::types::{self, Type};
+use crate::types::{self, Document, Type};
 use crate::value::{
     self, check_number, floor_decimal, round_decimal, to_decimal, to_number, whole,
 };
@@ -441,10 +441,15 @@ fn extreme(b: &mut Build, mut args: Vec<Expr>, largest: bool) -> Result<Expr> {
         b.incomparable("in the LEAST and GREATEST operators");
     }
     b.without_json(&mut args, false);
+    if args.iter().any(|a| a.t.is_number()) {
+        args = args.into_iter().map(|a| b.counted(a)).collect();
+    }
     let mut t = args[0].t;
     for a in &args[1..] {
         t = t.merge(a.t);
     }
+    t.document = Document::No;
+    t.truth &= b.modes.is_maria();
     let f = if largest { most::<true> } else { most::<false> };
     let has = |k: Kind| args.iter().any(|a| a.t.kind == k);
     let dates = has(Kind::Date) || has(Kind::Datetime);

@@ -214,16 +214,24 @@ impl Totals for Spreads {
     }
 }
 
-/// GROUP_CONCAT. Its operands are the values that make up the text of a row, and then those that
-/// the rows are sorted by.
+/// GROUP_CONCAT, and the aggregates that make a JSON text in MariaDB. Its operands are the values
+/// that make up the text of a row, and then those that the rows are sorted by.
 #[derive(Clone, Debug)]
 pub struct Joined {
+    /// As errors call it.
+    pub name: &'static str,
     /// How many of the operands are in the text.
     pub parts: usize,
+    /// Operands behind them that tell rows apart instead of them, for DISTINCT.
+    pub values: usize,
     /// For each of the others whether its order descends.
     pub descends: Box<[bool]>,
     pub distinct: bool,
+    /// How many rows are left out first, and how many are taken then.
+    pub limit: Option<(u64, u64)>,
     pub separator: Box<[u8]>,
+    /// The text can be longer than group_concat_max_len.
+    pub long: bool,
     pub collation: Collation,
     pub binary: bool,
 }
@@ -293,7 +301,10 @@ fn push(
 }
 
 impl JoinedTotals {
-    fn most(cx: &Cx<'_>) -> Result<usize> {
+    fn most(&self, cx: &Cx<'_>) -> Result<usize> {
+        if self.how.long {
+            return Ok(crate::types::MAX_PACKET);
+        }
         let n = cx.front::<Front>()?.settings.group_concat_max_len;
         Ok(n.min(crate::types::MAX_PACKET))
     }
@@ -309,10 +320,16 @@ impl Totals for JoinedTotals {
         groups: &[u32],
         count: usize,
     ) -> Result<()> {
-        let most = Self::most(cx)?;
+        let most = self.most(cx)?;
         self.lists.resize_with(count, List::default);
         let how = &self.how;
-        let (parts, keys) = of.split_at(how.parts);
+        let (parts, others) = of.split_at(how.parts);
+        let (values, keys) = others.split_at(how.values);
+        let values = if values.is_empty() { parts } else { values };
+        let (skipped, last) = match how.limit {
+            Some((from, n)) => (from, from.saturating_add(n)),
+            None => (0, u64::MAX),
+        };
         let params = &cx.params;
         for (&i, &g) in rows.iter().zip(groups) {
             let row = chunk.row(i);
@@ -322,7 +339,7 @@ impl Totals for JoinedTotals {
             if how.distinct {
                 self.buffer.clear();
                 self.buffer.extend_from_slice(&g.to_ne_bytes());
-                append_all(&mut self.buffer, parts, params, row);
+                append_all(&mut self.buffer, values, params, row);
                 if !self.seen.number(&self.buffer).1 {
                     continue;
                 }
@@ -334,11 +351,15 @@ impl Totals for JoinedTotals {
             }
             let before = list.bytes.capacity() + list.rows.capacity() * 12;
             if keys.is_empty() {
+                let n = u64::from(list.count);
+                if n <= skipped || n > last {
+                    continue;
+                }
                 self.buffer.clear();
                 for p in parts {
                     p.value(params, row).write_text(&mut self.buffer);
                 }
-                let first = list.count == 1;
+                let first = n == skipped + 1;
                 if !push(
                     &mut list.bytes,
                     &how.separator,
@@ -381,12 +402,14 @@ impl Totals for JoinedTotals {
         let text = if self.how.descends.is_empty() {
             &list.bytes
         } else {
-            let most = Self::most(cx)?;
+            let most = self.most(cx)?;
             let of = |from: u32, to: u32| &list.bytes[from as usize..to as usize];
             // Of rows with the same keys the last one comes first, as in MySQL.
             let mut rows: Vec<_> = list.rows.iter().rev().copied().collect();
             rows.sort_by(|a, b| of(a.0, a.1).cmp(of(b.0, b.1)));
-            for (i, r) in rows.iter().enumerate() {
+            let (from, n) = self.how.limit.unwrap_or((0, u64::MAX));
+            let rows = rows.iter().skip(from as usize).take(n as usize);
+            for (i, r) in rows.enumerate() {
                 let how = &self.how;
                 if !push(
                     &mut sorted,
@@ -403,7 +426,7 @@ impl Totals for JoinedTotals {
             &sorted
         };
         if let Some(row) = cut {
-            let text = format!("Row {} was cut by GROUP_CONCAT()", before + row);
+            let text = format!("Row {} was cut by {}()", before + row, self.how.name);
             crate::front::doubtful(cx, 1260, text)?;
         }
         let text = arena.copy(text)?;

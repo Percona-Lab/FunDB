@@ -118,6 +118,15 @@ impl Binder<'_> {
             let text = format!("You cannot use the window function '{name}' in this context.'");
             return Err(error(3593, text));
         }
+        if self.build.modes.is_maria()
+            && let "json_arrayagg" | "json_objectagg" | "group_concat" = &name[..]
+        {
+            let name = name.to_ascii_uppercase();
+            let text = format!(
+                "This version of MariaDB doesn't yet support '{name}() aggregate as window function'"
+            );
+            return Err(error(1235, text));
+        }
         for (is, what) in [
             (x.distinct, "<window function>(DISTINCT ..)"),
             (x.ignore_null, "IGNORE NULLS"),
@@ -127,7 +136,7 @@ impl Binder<'_> {
                 return Err(unsupported(what));
             }
         }
-        let specs = s.named.specs.clone();
+        let specs = self.scope().named.specs.clone();
         let spec = resolved(&specs, &x.spec, 0)?;
         let window = self.window(&spec)?;
         let frame = self.frame(&spec)?;

@@ -4,7 +4,7 @@ use crate::convert::{assign, nearest};
 use crate::error::{error, unsupported};
 use crate::expr::{Build, Expr, Node, same};
 use crate::front::{Cx, Front, conversion, truncated};
-use crate::types::{Firm, MAX_PACKET, Type};
+use crate::types::{Document, Firm, MAX_PACKET, Type};
 use crate::value::{
     self, bits, check_as, check_number, entire, leading, number_in, printable, to_number, trim,
 };
@@ -79,7 +79,7 @@ impl Build {
     pub fn as_whole(&self, e: Expr) -> Expr {
         let e = match e.t.kind {
             Kind::Json => self.from_json(e, ColumnType::BigInt),
-            _ => self.in_range(self.unwritten(e)),
+            _ => self.in_range(self.counted(self.unwritten(e))),
         };
         if !e.t.is_text() && e.t.kind != Kind::Json {
             return e;
@@ -140,7 +140,7 @@ impl Build {
             };
             return self.from_json(e, to);
         }
-        let e = self.extracted(self.unwritten(e));
+        let e = self.counted(self.unwritten(e));
         if !e.t.is_text() {
             return e;
         }
@@ -242,7 +242,11 @@ impl Build {
             mysql::TYPE_DATETIME | mysql::TYPE_DURATION if scale > 6 => return Err(precise()),
             mysql::TYPE_DATETIME => c.kind = ColumnType::Datetime,
             mysql::TYPE_DURATION => c.kind = ColumnType::Time,
-            mysql::TYPE_VAR_STRING | mysql::TYPE_STRING => return self.cast_text(e, to, text),
+            mysql::TYPE_VAR_STRING | mysql::TYPE_STRING => {
+                let mut e = self.cast_text(e, to, text)?;
+                e.t.document = Document::No;
+                return Ok(e);
+            }
             mysql::TYPE_YEAR => (c.kind, c.unsigned) = (ColumnType::Year, true),
             mysql::TYPE_FLOAT | mysql::TYPE_DOUBLE => {
                 let t = Type {

@@ -389,6 +389,7 @@ impl Statements {
     fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
         let mut p = Parser::new();
         p.sql_mode = vars.modes.flags;
+        p.maria_db = vars.modes.is_maria();
         let own = rewritten(sql, vars.modes.ansi_quotes, vars.modes.no_escapes);
         let mut tree = p.parse(own.as_deref().unwrap_or(sql));
         if tree.is_err()

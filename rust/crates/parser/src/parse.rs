@@ -203,7 +203,9 @@ impl<'a> Run<'a> {
         let mut state = 0usize;
         self.states.push(0);
         loop {
-            let mut token = self.extra.lex(&mut self.lexer);
+            let mut token = self
+                .extra
+                .lex(&mut self.lexer, self.options.enable_maria_db);
             self.look = token.offset;
             // Reductions until the token can be shifted.
             loop {

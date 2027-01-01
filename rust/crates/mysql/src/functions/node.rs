@@ -356,7 +356,7 @@ impl<'a> Reader<'a> {
                 })?;
                 Ok(more.0)
             }
-            (c, Leg::Cell(Cell { n: 0, .. })) if c != b'[' => deep(|| self.find(rest, f)),
+            (c, Leg::Cell(FIRST)) if c != b'[' => deep(|| self.find(rest, f)),
             _ => self.skip().map(|_| true),
         }
     }
@@ -380,6 +380,9 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+/// Where a value is that is no array.
+const FIRST: Cell = Cell { n: 0, last: false };
 
 /// The places that a leg leads to in an array of this size.
 fn bounds(leg: &Leg, size: usize) -> (usize, usize) {
@@ -641,7 +644,7 @@ impl<'a> Tree<'a> {
                 let mut items = self.items(id).skip(from).take(most);
                 items.all(|i| deep(|| self.find(i, rest, f)))
             }
-            (Leg::Cell(Cell { n: 0, .. }), _) => deep(|| self.find(id, rest, f)),
+            (Leg::Cell(FIRST) | Leg::Range(FIRST, _), _) => deep(|| self.find(id, rest, f)),
             _ => true,
         }
     }
@@ -702,7 +705,7 @@ impl<'a> Tree<'a> {
             (Leg::Member(k), b'{') if new => self.append(parent, k, v),
             (Leg::Cell(_), b'[') if new => self.append(parent, b"", v),
             (Leg::Member(_), _) | (_, b'[') => {}
-            (Leg::Cell(c), _) if c.n == 0 && !c.last => {
+            (Leg::Cell(FIRST), _) => {
                 if old {
                     self.replace(parent, v);
                 }
@@ -1133,16 +1136,17 @@ impl PathReader<'_> {
         }
     }
 
-    /// Digits. Nothing if there are none or too many.
+    /// Digits. Nothing if there are none. Only the last 32 bits of the number count.
     fn digits(&mut self) -> Option<u32> {
         let from = self.at;
         while self.peek().is_ascii_digit() {
             self.at += 1;
         }
-        std::str::from_utf8(&self.s[from..self.at])
-            .ok()?
-            .parse()
-            .ok()
+        let digits = &self.s[from..self.at];
+        let add = |n: u32, c: &u8| n.wrapping_mul(10).wrapping_add((c - b'0').into());
+        let n = digits.iter().fold(0, add);
+        let n = if n > i32::MAX as u32 { u32::MAX } else { n }; // where nothing is
+        (!digits.is_empty()).then_some(n)
     }
 
     /// The number of an element. Nothing if it is wrong.

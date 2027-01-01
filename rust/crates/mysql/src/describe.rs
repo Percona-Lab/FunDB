@@ -328,6 +328,9 @@ fn column_text(t: &Definition, c: &Column) -> String {
     if !c.comment.is_empty() {
         l += &format!(" COMMENT {}", quote_text(&c.comment));
     }
+    for k in t.checks.iter().filter(|k| k.column == c.name) {
+        l += &format!(" CHECK ({})", k.expr);
+    }
     l
 }
 
@@ -381,7 +384,7 @@ pub fn create_table(name: &str, t: &Definition, next: u64) -> String {
         }
         lines.push(l);
     }
-    for k in checks(t) {
+    for k in checks(t).iter().filter(|k| k.column.is_empty()) {
         let mut l = format!("  CONSTRAINT {} CHECK ({})", quote_name(&k.name), k.expr);
         if k.not_enforced {
             l += " /*!80016 NOT ENFORCED */";

@@ -15,7 +15,7 @@ pub use column::column_alone;
 pub use design::row_of;
 
 use crate::convert::{NOTE, column_for};
-use crate::describe::text_of;
+use crate::describe::{quote_name, text_of};
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
 use crate::expr::Node;
 use crate::scope::Binder;
@@ -30,7 +30,7 @@ use fundb_parser::{
     IndexPartSpecification, NodeRef, TableOption, TableOptionType, Text,
 };
 use fundb_store::Failure;
-use fundb_store::catalog::{Collated, Column, ColumnType, IndexState, Table as Definition};
+use fundb_store::catalog::{Check, Collated, Column, ColumnType, IndexState, Table as Definition};
 
 fn too_long_name(n: &str) -> Error {
     error(1059, format!("Identifier name '{n}' is too long"))
@@ -327,6 +327,7 @@ fn table(
     let name = name.unwrap_or_default();
     let options = Options::read(vars, &name, &x.options, &x.text)?;
     let mut d = Design::new(&name);
+    d.maria = vars.modes.is_maria();
     d.def.collation = Collated(collation);
     options.apply(&mut d.def);
     // Keys of columns come before those of the table.
@@ -337,6 +338,13 @@ fn table(
         let Also {
             primary, unique, ..
         } = also;
+        let document = also.document.then(|| Check {
+            name: column.name.clone(),
+            expr: format!("json_valid({})", quote_name(&column.name)),
+            column: column.name.clone(),
+            ..Check::default()
+        });
+        d.def.checks.extend(document);
         d.add(column, None)?;
         if !also.references.is_empty() {
             return Err(unsupported("foreign keys"));
@@ -425,6 +433,9 @@ fn table_like(vars: &Vars, name: &str, of: &Definition) -> Result<Definition> {
     let mut checks = std::mem::take(&mut d.def.checks);
     checks.sort_by_key(|c| c.name.to_lowercase());
     for (i, c) in checks.iter_mut().enumerate() {
+        if vars.modes.is_maria() {
+            break; // whose names are those of a table
+        }
         c.name = format!("{name}_chk_{}", i + 1);
     }
     d.def.checks = checks;

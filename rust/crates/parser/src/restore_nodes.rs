@@ -375,7 +375,7 @@ impl AggregateFuncExpr {
         }
         {
             let tag = &to_lower(&self.f);
-            if same(tag, "group_concat") {
+            if same(tag, "group_concat") || same(tag, "json_arrayagg") && self.args.len() == 2 {
                 for i in 0..(self.args.len() as i64 - 1) {
                     if i != 0 {
                         ctx.write_plain(", ");

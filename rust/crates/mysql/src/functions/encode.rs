@@ -297,7 +297,7 @@ pub fn integer(cx: &mut Cx, v: &Value, arena: &Arena) -> Result<u64> {
 pub fn as_bits(b: &Build, e: Expr) -> Expr {
     let e = match e.t.kind {
         Kind::Json => b.as_whole(e),
-        _ => b.in_range(b.unwritten(e)),
+        _ => b.in_range(b.counted(b.unwritten(e))),
     };
     let t = Type::of(Kind::Uint);
     if e.t.is_integer() {
