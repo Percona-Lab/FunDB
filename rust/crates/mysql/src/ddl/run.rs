@@ -49,7 +49,8 @@ impl Session {
         self.may_write()?;
         self.learn_rights().await?;
         self.may_define(s)?;
-        let db = self.server.db.clone();
+        self.check_locks(s)?;
+        let db = self.definer();
         self.vars.may_change(&*db.catalog().await?)?;
         self.commit().await?;
         let n = match s {
@@ -165,6 +166,7 @@ impl Session {
             }
             s => return Err(not_supported(s)),
         };
+        self.has_defined(s)?;
         Ok(Some(n))
     }
 
@@ -182,7 +184,7 @@ impl Session {
         };
         let (schema, name) = (self.schema_of(table)?, table.name.o().as_str());
         check_name(&schema, Some(&name))?;
-        let db = self.server.db.clone();
+        let db = self.definer();
         let c = db.catalog().await?;
         let s = c
             .schemas
@@ -307,7 +309,7 @@ impl Session {
             names.push((self.schema_of(t)?, t.name.o().as_str().into_owned()));
         }
         let all: Vec<_> = names.iter().map(|(s, n)| (&**s, &**n)).collect();
-        let db = self.server.db.clone();
+        let db = self.definer();
         let list = |missing: &[usize]| {
             let of = |i: &usize| format!("{}.{}", names[*i].0, names[*i].1);
             missing.iter().map(of).collect::<Vec<_>>().join(",")
@@ -356,6 +358,7 @@ impl Session {
         if key.parts.iter().any(|p| p.expr.is_some()) {
             return Err(unsupported("indexes on expressions of a table that exists"));
         }
+        let db = self.definer();
         let (mut own, vars) = (None, &mut self.vars);
         let mut made = |t: &catalog::Table| {
             let mut d = Design::of(&name, t);
@@ -364,7 +367,7 @@ impl Session {
             let ix = def.index(&index).cloned();
             ix.ok_or(Error::Plan("no index"))
         };
-        let done = (self.server.db)
+        let done = db
             .create_index((&schema, &name), |t| {
                 made(t).map_err(|e| {
                     own = Some(e);
@@ -388,7 +391,7 @@ impl Session {
         if let Some(t) = c.table(&schema, &name) {
             may_drop_index(&c, t, &index)?;
         }
-        match self.server.db.drop_index((&schema, &name), &index).await {
+        match self.definer().drop_index((&schema, &name), &index).await {
             Err(Failure::NoIndex) if x.if_exists => Ok(()),
             Err(Failure::NoIndex) => Err(explain(Failure::NoIndex, &schema, &index)),
             done => done.map_err(|e| explain(e, &schema, &name)),

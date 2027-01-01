@@ -10,6 +10,7 @@
 package main
 
 import (
+	"maps"
 	"context"
 	"database/sql"
 	"errors"
@@ -54,6 +55,7 @@ func main() {
 	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
 	database := flag.String("database", "statements", "the database, which is made anew")
 	file := flag.String("file", "", "the statements, one in a line")
+	results := flag.String("results", "", "a file for the kinds, each with how many were the same, of how many")
 	flag.Parse()
 	var all []server
 	for _, a := range flag.Args() {
@@ -90,11 +92,12 @@ func main() {
 		}
 	}
 	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
-	wrong, failed := map[string]int{}, map[string]int{}
+	wrong, made, failed := map[string]int{}, map[string]int{}, map[string]int{}
 	why, seen := map[string]int{}, map[string]int{}
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
 		q := k.make(g)
+		made[k.name]++
 		answers := make([]answer, len(all))
 		for i, s := range all {
 			if k.name == "define" {
@@ -174,6 +177,16 @@ func main() {
 		}
 		if shown++; shown <= *show {
 			fmt.Printf("%s: %s\n  %s\n", who, q, d)
+		}
+	}
+	if *results != "" {
+		var out strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(made)) {
+			fmt.Fprintf(&out, "%s\t%d\t%d\n", name, same[name], made[name])
+		}
+		if err := os.WriteFile(*results, []byte(out.String()), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 	}
 	fmt.Println("same:", same, "of them errors:", failed)

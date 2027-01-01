@@ -74,6 +74,7 @@ pub mod session;
 pub mod stage;
 pub mod statement;
 pub mod stats;
+mod tablelocks;
 pub mod text;
 mod through;
 pub mod types;

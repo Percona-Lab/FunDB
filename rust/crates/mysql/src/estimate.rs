@@ -13,6 +13,7 @@ use crate::front::Front;
 use crate::plan::Before;
 use fundb_engine::{Cmp, Context};
 use fundb_store::keys::Bound;
+use fundb_store::statistics::Ends;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Database, OwnedValue, Statistics, Value};
 use std::cell::{Cell, RefCell};
@@ -537,6 +538,25 @@ fn part(sample: &[bool], rows: f64) -> f64 {
 }
 
 impl Facts {
+    /// The share of the rows, and of those that all conditions leave, whose value in a column lies
+    /// between the ends of another one. If too few rows of the sample are left to tell, these are
+    /// taken to be there: people ask for what exists.
+    pub fn within(&self, c: usize, other: &Ends) -> Option<(f64, f64)> {
+        let s = self.statistics.as_ref()?;
+        if self.shares.is_empty() {
+            return s.within(c, other, None);
+        }
+        let mut left = vec![true; s.sample[c].len()];
+        for (_, sampled) in self.shares.values() {
+            match sampled {
+                Some(s) => left.iter_mut().zip(s).for_each(|(a, b)| *a &= b),
+                None => left.fill(false),
+            }
+        }
+        let (all, kept) = s.within(c, other, Some(&left))?;
+        Some((all, if found(&left) >= ENOUGH { kept } else { 1.0 }))
+    }
+
     /// The share of the rows for which all of some conditions hold.
     pub fn share(&self, conditions: impl Iterator<Item = usize>) -> f64 {
         let (mut all, mut least) = (1.0, 1.0f64);

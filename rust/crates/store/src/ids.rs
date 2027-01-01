@@ -181,6 +181,17 @@ impl Database {
         Ok(moved)
     }
 
+    /// Returns from where on numbers of a counter are free if this server does not take any more
+    /// of them. `stored` is what the counter has.
+    pub(crate) async fn first_free(&self, key: &[u8], stored: u64) -> u64 {
+        let block = self.0.blocks.get(key);
+        let b = block.lock().await;
+        match b.next < b.end && b.end == stored {
+            true => b.next,
+            false => stored,
+        }
+    }
+
     /// Returns the number that a row of this server would get next.
     pub async fn next_number(&self, t: &mut Txn, of: &Table, which: Counter) -> Result<u64> {
         let key = counter_key(of, which, self);
@@ -252,5 +263,16 @@ impl Sequence {
         let step = self.increment.unsigned_abs();
         let more = (distance % step != 0 || !itself) as u64;
         Some(distance / step + more + 1)
+    }
+}
+
+impl crate::ddl::Ddl<'_> {
+    /// The next number of the counter with a key, for a table that replaces the one that has it.
+    pub(crate) async fn free_number(&mut self, key: &[u8]) -> Result<u64> {
+        let t = self.txn();
+        match t.tr.get(key).await? {
+            None => Ok(1),
+            Some(b) => Ok(t.db.first_free(key, number(Some(&b))).await),
+        }
     }
 }

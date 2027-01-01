@@ -3,7 +3,7 @@
 
 use crate::catalog::{self, ForeignKey};
 use crate::ddl::{Ddl, TableName};
-use crate::failure::Result;
+use crate::failure::{Failure, Result};
 use crate::schemas::Catalog;
 use crate::table::Table;
 use std::collections::{BTreeSet, HashMap};
@@ -72,10 +72,9 @@ impl Ddl<'_> {
         let names: BTreeSet<TableName> = keys.map(|k| (&*k.schema, &*k.table)).collect();
         for name in names.into_iter().filter(|n| !except.contains(n)) {
             // It must not appear or go meanwhile either.
-            let key = self.keyspace().table(name.0, name.1);
-            self.rely_on(&key)?;
-            let Some(t) = self.catalog().table(name.0, name.1) else {
-                continue;
+            let t = match self.table(name) {
+                Err(Failure::NoTable) => continue,
+                t => t?,
             };
             let mut def = (*t.def).clone();
             def.kin += 1;
@@ -90,8 +89,7 @@ impl Ddl<'_> {
         for (schema, name) in names {
             for c in self.catalog().clone().children(schema, name) {
                 let t = &c.table;
-                let key = self.keyspace().table(&t.schema, &t.name);
-                self.rely_on(&key)?;
+                let t = self.table((&t.schema, &t.name))?;
                 let name = (t.schema.clone(), t.name.clone());
                 out.insert(name, Some((*t.def).clone()));
             }

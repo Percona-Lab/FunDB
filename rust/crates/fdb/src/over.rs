@@ -117,7 +117,7 @@ impl Part {
 
     /// Reads what is left from the beginning, at a later stage.
     fn again(&mut self, begin: &[u8], end: &[u8]) {
-        self.rows.again(begin, end);
+        self.rows.again(begin, end, self.o.limit);
         if self.o.limit > 0 {
             (self.begin, self.end) = (begin.to_vec(), end.to_vec());
         }
@@ -151,7 +151,7 @@ impl Part {
                 self.ended = true;
             } else {
                 // The other part has removed some of these, so more are needed.
-                self.rows.again(&self.begin, &self.end);
+                self.rows.again(&self.begin, &self.end, self.o.limit);
                 self.count = 0;
             }
         }

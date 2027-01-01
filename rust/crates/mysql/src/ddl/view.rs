@@ -425,7 +425,7 @@ impl Session {
             names.push(name);
         }
         let all: Vec<_> = names.iter().map(|(s, n)| (&**s, &**n)).collect();
-        let others = self.server.db.drop_views(&all, x.if_exists).await?;
+        let others = self.definer().drop_views(&all, x.if_exists).await?;
         let mut missing = vec![];
         for (i, is_table) in others {
             let (schema, name) = &names[i];

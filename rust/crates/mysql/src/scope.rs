@@ -30,6 +30,9 @@ pub trait Variables {
     fn of_session(&self, name: &str) -> Result<OwnedValue>;
     /// A table of `information_schema` or the like, with its rows.
     fn rows_of(&self, binder: &Binder, schema: &str, name: &str) -> Result<Option<Source>>;
+    /// Fails if the session has locked tables, but not this one under this name. Returns whether
+    /// it has locked any.
+    fn may_use(&self, t: &Table, alias: &str) -> Result<bool>;
     /// What whoever runs the statement may do, if not everything.
     fn rights(&self) -> Option<&Arc<Rights>> {
         None
@@ -677,6 +680,10 @@ impl Binder<'_> {
                     return Ok(s);
                 }
                 let t = self.table(n)?;
+                // A view, and what it reads, can have any name.
+                let free = self.nested > 0 || t.def.view.is_some();
+                let name = if free { &t.name } else { &alias[..] };
+                self.volatile |= self.variables.may_use(&t, name)?;
                 if let Some(v) = &t.def.view {
                     // A view has no keys.
                     hinted(&n.index_hints, &t, &t.name)?;

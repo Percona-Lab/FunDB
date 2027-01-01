@@ -1170,17 +1170,6 @@ async fn changes_through_views() {
 }
 
 /// Accounts of their own for a test, as sessions that have logged in.
-async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
-    let mut c = client(server);
-    let name = AccountName {
-        user: user.into(),
-        host: "%".into(),
-    };
-    let catalog = server.db.catalog().await.unwrap();
-    c.0.sign_in(name, &catalog, false).unwrap();
-    c
-}
-
 #[tokio::test]
 async fn privileges() {
     let server = server("privileges").await;

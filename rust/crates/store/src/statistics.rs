@@ -53,6 +53,8 @@ pub struct Statistics {
     pub sample: Vec<Vec<OwnedValue>>,
     /// Which rows of the sample come right after the one before.
     follows: Vec<bool>,
+    /// Where its runs begin.
+    runs: Vec<usize>,
     columns: Vec<OnceLock<Column>>,
     /// FoundationDB's estimate of the size of the rows.
     size: i64,
@@ -77,6 +79,9 @@ struct Column {
     often: u32,
     values_often: usize,
     rows_of_rare: u32,
+    /// Its values at places that are spread evenly over the table, if the rows lie in its order
+    /// and it has numbers.
+    steps: Vec<f64>,
 }
 
 /// Where a table keeps its statistics.
@@ -214,6 +219,7 @@ impl Database {
             indexes: vec![vec![]; t.def.indexes.len()],
             sample: vec![],
             follows: vec![],
+            runs: vec![],
             columns: t.def.columns.iter().map(|_| OnceLock::new()).collect(),
             size,
             uses,
@@ -267,7 +273,7 @@ impl Database {
     async fn watch(engine: Weak<Engine>) {
         loop {
             tokio::time::sleep(CHECK).await;
-            let Some(db) = engine.upgrade().map(Database) else {
+            let Some(db) = engine.upgrade().map(|e| Database(e, None)) else {
                 return;
             };
             let tables: Vec<Weak<Table>> = {
@@ -488,7 +494,7 @@ impl Runs {
         let mut firsts = vec![];
         for run in &self.list {
             let prefix = prefix(run.part);
-            let mut before: Option<(&[u8], Ends)> = None;
+            let mut before: Option<(&[u8], Places)> = None;
             for kv in run.batches.iter().flat_map(|b| b.iter()) {
                 let ends = ends(kv.key, prefix, columns)?;
                 match &before {
@@ -536,11 +542,11 @@ impl Runs {
 }
 
 /// The places where the elements of a key end.
-type Ends = SmallVec<[usize; 8]>;
+type Places = SmallVec<[usize; 8]>;
 
-fn ends(key: &[u8], prefix: usize, columns: usize) -> Result<Ends> {
+fn ends(key: &[u8], prefix: usize, columns: usize) -> Result<Places> {
     let mut r = Reader::new(key.get(prefix..).ok_or(Error::Corrupt("key"))?);
-    let mut ends = Ends::new();
+    let mut ends = Places::new();
     for _ in 0..columns {
         if r.stored_bytes()?.is_none() {
             r.element()?;
@@ -595,6 +601,7 @@ impl Statistics {
         let whole = runs.rows <= most;
         let mut arena = Arena::new(MOST_BYTES * 8);
         for run in runs.list {
+            self.runs.push(self.follows.len());
             let wanted = (most as f64 * run.share).ceil() as usize;
             // Rows that are chosen from more come in groups of neighbours too.
             let (group, groups) = if whole || run.rows <= wanted {
@@ -664,7 +671,22 @@ impl Statistics {
     /// The values of a column as keys. It is made when somebody asks for it.
     fn column(&self, c: usize) -> Option<&Column> {
         let column = self.columns.get(c)?;
-        Some(column.get_or_init(|| self.together(&[c])))
+        Some(column.get_or_init(|| Column {
+            steps: self.steps(c).unwrap_or_default(),
+            ..self.together(&[c])
+        }))
+    }
+
+    fn steps(&self, c: usize) -> Option<Vec<f64>> {
+        let all = &self.sample[c];
+        let firsts = self.runs.iter().filter_map(|&i| all.get(i));
+        let mut steps = firsts
+            .map(|v| number_of(&v.get()))
+            .collect::<Option<Vec<f64>>>()?;
+        if steps.first() > steps.last() {
+            steps.reverse();
+        }
+        (steps.len() >= RUNS / 2 && steps.is_sorted()).then_some(steps)
     }
 
     /// Estimates how many different values some columns have together, without NULL.
@@ -744,23 +766,105 @@ impl Statistics {
 
     /// The share of rows whose value lies within limits, ones that the column can have.
     pub fn between(&self, c: usize, low: Option<&Bound>, high: Option<&Bound>) -> f64 {
+        // Whether the limit comes after what is equal to it.
+        let limit = |b: &Bound, after: bool| {
+            let mut key = b.place();
+            if b.begins && after {
+                key.push(0xff);
+            }
+            (key, after)
+        };
+        let low = low.map(|b| limit(b, !b.inclusive));
+        self.part(c, low, high.map(|b| limit(b, b.inclusive)))
+    }
+
+    /// The same for keys, each with whether the limit comes after it.
+    fn part(&self, c: usize, low: Option<Limit>, high: Option<Limit>) -> f64 {
         let all = self.follows.len() as f64;
         let Some(x) = self.column(c).filter(|x| !x.ends.is_empty()) else {
             return 0.0;
         };
-        let place = |b: &Bound, with_equal: bool| {
-            let mut key = b.place();
-            if b.begins && with_equal {
-                key.push(0xff);
-            }
-            x.rows_below(x.below(&key, with_equal))
+        let place = |(key, after): &Limit| x.rows_below(x.below(key, *after));
+        let from = low.as_ref().map_or(0, place);
+        let to = high.as_ref().map_or(x.rows(), place);
+        let found = to.saturating_sub(from);
+        if all >= self.rows {
+            return found as f64 / all;
+        }
+        // Rows that lie in the order of the column are in few of the runs, or between them.
+        let few = if x.steps.is_empty() {
+            0
+        } else {
+            2 * ROWS / RUNS
         };
-        let from = low.map_or(0, |b| place(b, !b.inclusive));
-        let to = high.map_or(x.rows(), |b| place(b, b.inclusive));
+        if let (true, Some(low), Some(high)) = (found as usize <= few, low, high)
+            && let Some(share) = x.narrow(low, high, all)
+        {
+            return share.max(0.5 / self.rows);
+        }
         // What no row of a sample has can still be in some.
-        let least = if all >= self.rows { 0.0 } else { 0.5 };
-        (to.saturating_sub(from) as f64).max(least) / all
+        (found as f64).max(0.5) / all
     }
+
+    /// The least and the greatest value of a column in the sample.
+    pub fn ends(&self, c: usize) -> Option<Ends> {
+        let x = self.column(c).filter(|x| !x.ends.is_empty())?;
+        let v = self.sample[c].iter().find(|v| v.kind != Kind::Null)?;
+        Some(Ends {
+            kind: (v.kind, v.scale),
+            least: x.get(0).to_vec(),
+            greatest: x.get(x.ends.len() - 1).to_vec(),
+        })
+    }
+
+    /// The share of rows whose value lies between the ends of another column, and that of the
+    /// rows of the sample which `of` chooses. Nothing if the two have different types.
+    pub fn within(&self, c: usize, other: &Ends, of: Option<&[bool]>) -> Option<(f64, f64)> {
+        if self.ends(c)?.kind != other.kind {
+            return None;
+        }
+        let Ends {
+            least, greatest, ..
+        } = other;
+        let all = self.part(
+            c,
+            Some((least.clone(), false)),
+            Some((greatest.clone(), true)),
+        );
+        let Some(of) = of else {
+            return Some((all, all));
+        };
+        let (mut chosen, mut inside, mut key) = (0, 0, vec![]);
+        for (v, _) in self.sample[c].iter().zip(of).filter(|(_, of)| **of) {
+            key.clear();
+            put_value(&mut key, &v.get(), 0);
+            chosen += 1;
+            inside += (key >= *least && key <= *greatest) as u32;
+        }
+        Some((all, inside as f64 / chosen.max(1) as f64))
+    }
+}
+
+/// A key, and whether what is equal to it is before the limit.
+type Limit = (Vec<u8>, bool);
+
+/// Between which values those of a column lie.
+pub struct Ends {
+    kind: (Kind, u8),
+    least: Vec<u8>,
+    greatest: Vec<u8>,
+}
+
+/// A value as a number, if the numbers of its kind have an even distance.
+fn number_of(v: &Value) -> Option<f64> {
+    let mut key = vec![];
+    put_value(&mut key, v, 0);
+    number(&key)
+}
+
+fn number(key: &[u8]) -> Option<f64> {
+    let (n, negative) = Reader::new(key).integer().ok()??;
+    Some(if negative { n as i64 as f64 } else { n as f64 })
 }
 
 /// Stands for a value that was not read, because it is long: it is not NULL at least.
@@ -873,6 +977,27 @@ impl Column {
                 self.rows_of_rare += same.iter().map(|(_, n)| n).sum::<u32>();
             }
         }
+    }
+
+    /// The share of rows between two numbers that the sample has few or no rows for: as if the
+    /// values around them were spread evenly.
+    fn narrow(&self, low: Limit, high: Limit, rows: f64) -> Option<f64> {
+        let at = |(key, after): &Limit| Some(number(key)? + *after as u8 as f64);
+        let (from, to) = (at(&low)?, at(&high)?);
+        let step = |n: f64| {
+            let i = self.steps.partition_point(|s| *s <= n);
+            let (a, b) = (*self.steps.get(i.checked_sub(1)?)?, *self.steps.get(i)?);
+            Some(i as f64 + (n - a) / (b - a))
+        };
+        if !self.steps.is_empty() {
+            return Some((step(to)? - step(from)?).max(0.0) / self.steps.len() as f64);
+        }
+        let i = self.below(&low.0, true);
+        if i == 0 || i == self.ends.len() {
+            return None;
+        }
+        let (a, b) = (number(self.get(i - 1))?, number(self.get(i))?);
+        Some(((to - from) / (b - a)).clamp(0.0, 1.0) / rows)
     }
 
     fn rows(&self) -> u32 {

@@ -4,6 +4,7 @@ check was right, out of how much, and perhaps a speed such as "1200 QPS" or "35 
 compare.py parse PART LOG                          the output of bench/small.sh as results
 compare.py compare [-accept] EXPECTED RESULTS PARTS  what got better or worse
 """
+import math
 import re
 import sys
 
@@ -46,6 +47,14 @@ def speed(text):
     return float(m.group(1)), m.group(2)
 
 
+def fewer(good, of, was, was_of):
+    """How many right ones are missing among random checks, beyond what chance explains."""
+    share = (good + was) / max(of + was_of, 1)
+    spread = math.sqrt(share * (1 - share) * (1 / max(of, 1) + 1 / max(was_of, 1)))
+    missing = was / max(was_of, 1) - good / max(of, 1)
+    return missing * of if good < of and missing > 3 * spread or was == was_of and good < of else 0
+
+
 def compare(accept, expected_file, results_file, parts):
     expected, now = read(expected_file), read(results_file)
     worse = better = 0
@@ -69,6 +78,8 @@ def compare(accept, expected_file, results_file, parts):
         # A test of MySQL's suite that runs into the time limit ends earlier or
         # later, so the statements that differ count.
         lost = (of - good) - (was_of - was) if key[0] == "mtr" else was - good
+        if key[0] == "random":
+            lost = fewer(good, of, was, was_of)
         if lost > 0:
             print(f"WORSE    {name}: {good} of {of} right, was {was} of {was_of}")
             worse += 1
