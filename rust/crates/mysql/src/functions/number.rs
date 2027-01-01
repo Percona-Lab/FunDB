@@ -108,7 +108,7 @@ fn two(args: Vec<Expr>) -> [Expr; 2] {
         .unwrap_or_else(|_| [Expr::null(), Expr::null()])
 }
 
-fn as_real(v: &Value, arena: &Arena) -> f64 {
+pub fn as_real(v: &Value, arena: &Arena) -> f64 {
     match v.copied_to(arena) {
         Ok(v) if v.kind != Kind::Float => to_number(&v, arena).as_float(),
         _ => v.as_float(),

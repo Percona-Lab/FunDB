@@ -345,10 +345,20 @@ async fn drive(
             c.check()?;
             c.recycle(run.pool);
         }
+        run.pause().await?;
         return Ok(0);
     };
     let (mut rows, mut confirmed) = (0, run.txn.is_none());
     while let Some(mut c) = step.next(run).await? {
+        if let Err(e) = run.pause().await {
+            if run.txn.is_some() || run.cx.cut {
+                return Err(e);
+            }
+            // SELECT SLEEP(10) gives 1 then.
+            run.cx.cut = true;
+            step = p.node.start(run)?;
+            continue;
+        }
         let full = rows + c.selection.len() as u64 >= limit;
         let used = match full {
             true => &c.selection[..(limit - rows) as usize],
@@ -967,7 +977,7 @@ impl Session {
             }
             None => {
                 let mut t = self.server.db.begin().await?;
-                t.settings = settings;
+                t.behave(settings);
                 t
             }
         };

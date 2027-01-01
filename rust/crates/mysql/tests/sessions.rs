@@ -7,6 +7,7 @@ use fundb_mysql::session::{Limits, Server, Session};
 use fundb_store::{Database, Options};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 struct Client(Session);
 
@@ -901,4 +902,50 @@ async fn panics() {
     a.is("SELECT v FROM t", &["3"]).await;
     a.fails("KILL 1048576", 1105).await;
     a.is("SELECT v FROM t", &["3"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sleeping() {
+    let server = server("sleeping").await;
+    let (mut a, mut b) = (client(&server), client(&server));
+    a.run("USE s").await;
+    b.run("USE s").await;
+    a.run("CREATE TABLE t (id INT PRIMARY KEY, a INT)").await;
+    a.run("INSERT INTO t VALUES (1, 0), (2, 0), (3, 0)").await;
+    let begin = Instant::now();
+    a.is(
+        "SELECT SLEEP(0.1), TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) >= 100000",
+        &["0|1"],
+    )
+    .await;
+    a.is("SELECT COUNT(*) FROM t WHERE SLEEP(0.1) = 0", &["3"])
+        .await;
+    a.run("UPDATE t SET a = 1 WHERE SLEEP(0.1) = 0").await;
+    assert!(begin.elapsed() >= Duration::from_millis(700));
+    a.fails("SELECT SLEEP(-1)", 1210).await;
+    a.fails("SELECT SLEEP(NULL)", 1210).await;
+    a.is("SELECT /*+ MAX_EXECUTION_TIME(20) */ SLEEP(9), 2", &["1|2"])
+        .await;
+    a.fails("SELECT /*+ MAX_EXECUTION_TIME(20) */ SLEEP(9) FROM t", 3024)
+        .await;
+
+    // Who waits for whom is known from the first transaction of a session on.
+    a.run("BEGIN").await;
+    a.run("UPDATE t SET a = 2 WHERE id = 1").await;
+    let waits = async {
+        while server.db.locks().waits().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let w = &server.db.locks().waits()[0];
+        let both = (w.blocking, w.waiting);
+        a.run("COMMIT").await;
+        both
+    };
+    let (both, ()) = tokio::join!(waits, b.run("UPDATE t SET a = 3 WHERE id = 1"));
+    let id = a.rows("SELECT CONNECTION_ID()").await;
+    let other = b.rows("SELECT CONNECTION_ID()").await;
+    assert_eq!(
+        [both.0.to_string(), both.1.to_string()],
+        [&id[0][..], &other[0]]
+    );
 }

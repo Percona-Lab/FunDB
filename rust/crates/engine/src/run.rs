@@ -141,13 +141,26 @@ impl<'r> Run<'r> {
     /// Is called once for each chunk. It looks whether somebody has stopped the statement, and
     /// from the second chunk on lets others run.
     pub async fn turn(&mut self) -> Result<()> {
-        if self.stop.is_stopped() {
+        if self.stop.is_stopped() && !self.cx.cut {
             return Err(Error::Stopped);
         }
+        self.pause().await?;
         if self.turned {
             tokio::task::yield_now().await;
         }
         self.turned = true;
         Ok(())
+    }
+
+    /// Waits as long as functions have asked for.
+    pub async fn pause(&mut self) -> Result<()> {
+        let time = std::mem::take(&mut self.cx.pause);
+        if time.is_zero() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = self.stop.stopped() => Err(Error::Stopped),
+            _ = tokio::time::sleep(time) => Ok(()),
+        }
     }
 }
