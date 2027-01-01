@@ -75,6 +75,8 @@ pub struct Source {
     pub stands: Option<Stands>,
     /// It is a query of WITH.
     pub with: Option<Shared>,
+    /// The view whose query it is.
+    pub view: Option<Arc<Table>>,
 }
 
 /// A query of WITH that several sources can read.
@@ -346,6 +348,7 @@ impl Source {
             plain: false,
             stands: None,
             with: None,
+            view: None,
         }
     }
 

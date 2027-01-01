@@ -633,8 +633,10 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         notes: vec![],
         recursions: 0,
         intos: 0,
+        nested: 0,
         new_row: None,
         lost: None,
+        origins: None,
     }
 }
 

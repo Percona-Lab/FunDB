@@ -26,11 +26,7 @@ pub fn text_of(e: &Ast, columns: &[Column]) -> Result<String> {
         let c = columns.iter().find(|c| c.name.eq_ignore_ascii_case(&n));
         quote_name(c.map_or(&*n, |c| &c.name))
     };
-    let mut p = Printer {
-        name: &name,
-        marker: &|_| None,
-        out: String::new(),
-    };
+    let mut p = Printer::new(&name, &|_| None);
     p.expr(e)?;
     Ok(p.out)
 }

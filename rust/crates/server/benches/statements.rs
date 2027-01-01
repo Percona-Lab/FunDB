@@ -11,6 +11,7 @@
 //! With SIZES=1 it compares what trees and plans take with the estimates of their caches.
 //! With EACH=1 it says which sizes the allocations of a statement have.
 //! With COUNTING=n it says what the statistics of a statement cost, with n threads at once.
+//! With TELL=1 it says where a statement of each case allocates memory.
 //! With IDLE=n,... it opens n sessions instead, and says what memory they take and leave behind.
 
 mod counting;
@@ -18,7 +19,7 @@ mod counting;
 #[expect(dead_code)]
 mod raw;
 
-use counting::{ALL, ALL_BYTES, Counting, LIVE, SIZES};
+use counting::{ALL, ALL_BYTES, Counting, LIVE, SIZES, TELL};
 use fundb_mysql::session::{Limits, Server};
 use fundb_mysql::stats::waited::Waited;
 use fundb_mysql::stats::{About, Counter, One, Own, Slot};
@@ -529,6 +530,20 @@ async fn run(way: &Arc<Way>, pid: &str, case: &'static str, clients: u64, second
     );
 }
 
+/// Where a statement allocates, after the same one has run a few times.
+async fn tell(way: &Way, case: &str) {
+    let mut c = Player::new(way, 7).await;
+    c.sql("USE bench").await;
+    c.prepare("SELECT c FROM sbtest1 WHERE id=?").await;
+    for _ in 0..50 {
+        step(&mut c, case).await;
+    }
+    println!("== {case}");
+    TELL.store(true, Relaxed);
+    step(&mut c, case).await;
+    TELL.store(false, Relaxed);
+}
+
 /// What sessions cost that have asked once and then wait.
 async fn idle(way: &Arc<Way>, pid: &str, count: u64) {
     let (before, _) = memory(pid);
@@ -708,7 +723,12 @@ fn main() {
         for _ in 0..number("REPEAT", 1) {
             for n in clients.split(',').map(|n| n.parse().unwrap()) {
                 for case in CASES {
-                    if chosen.is_empty() || chosen.split(',').any(|c| case.contains(c)) {
+                    if !chosen.is_empty() && !chosen.split(',').any(|c| case.contains(c)) {
+                        continue;
+                    }
+                    if number("TELL", 0) > 0 {
+                        tell(&way, case).await;
+                    } else {
                         run(&way, &pid, case, n, number("SECONDS", 4)).await;
                     }
                 }

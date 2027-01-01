@@ -3,6 +3,7 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
+use crate::origins::number_of;
 use crate::query::{Block, Combined, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::types::Type;
@@ -369,7 +370,9 @@ impl Binder<'_> {
         self.scope().block.straight = options.is_some_and(|o| o.straight_join);
         self.scope().block.distinct = x.distinct;
         if let Some(Some(join)) = x.from.as_ref().map(|f| &f.table_refs) {
+            let before = self.joins_of((number_of(x), 0));
             self.from(join)?;
+            self.joins_of(before);
         }
         if let Some(w) = &x.where_ {
             self.clause(WHERE);
@@ -385,9 +388,11 @@ impl Binder<'_> {
         let texts = !order.iter().chain(group).all(plain);
         self.lost = None;
         for (i, f) in x.fields.fields.iter().enumerate() {
+            let first = self.scope().block.out.len();
             if let Err(e) = self.field(f, texts) {
                 return Err(self.ahead(&x.fields.fields[i..]).unwrap_or(e));
             }
+            self.note_fields(f, first);
         }
         self.scope().aliases = true;
         if x.group_by.as_ref().is_some_and(|g| g.rollup) {
@@ -596,6 +601,7 @@ impl Binder<'_> {
                 && let Some(o) = out.iter().find(|o| o.text == text)
             {
                 let (e, loose) = (o.e.clone(), o.loose.clone());
+                self.note_same(item)?;
                 self.scope().loose.extend(loose);
                 return Ok(e);
             }
@@ -723,12 +729,16 @@ pub fn field_name(f: &SelectField) -> String {
     let mut text = &text[..];
     let mut e = e;
     // Literals keep their names in parentheses and after +.
+    let inside = |mut e: &Ast| {
+        while let Ast::Parentheses(p) = e {
+            e = &p.expr;
+        }
+        matches!(e, Ast::Value(_))
+    };
     loop {
         match e {
             Ast::Parentheses(p)
-                if text.starts_with('(')
-                    && text.ends_with(')')
-                    && matches!(p.expr, Ast::Value(_) | Ast::Parentheses(_)) =>
+                if text.starts_with('(') && text.ends_with(')') && inside(&p.expr) =>
             {
                 (e, text) = (&p.expr, text[1..text.len() - 1].trim());
             }
