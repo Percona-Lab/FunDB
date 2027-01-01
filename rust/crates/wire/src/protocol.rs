@@ -143,4 +143,5 @@ pub mod flag {
     pub const TIMESTAMP: u16 = 1024;
     pub const SET: u16 = 2048;
     pub const NO_DEFAULT_VALUE: u16 = 4096;
+    pub const PART_KEY: u16 = 16384;
 }

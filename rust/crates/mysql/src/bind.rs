@@ -779,6 +779,7 @@ impl Binder<'_> {
                 source: RESULT,
                 column: i as u32,
                 name: o.name.clone(),
+                local: false,
             }),
             deps: 0,
             origin: Origin::Computed,
