@@ -138,21 +138,71 @@ fn dates_are_like_in_go() {
     }
 }
 
+/// Texts that MySQL 9.7 reads otherwise than Go: as the number of the year, or not at all.
+/// (The last second of the year 9999, rounded up, is 24:00:00 there and 00:00:00 here.)
+const OTHER_IN_MYSQL: &[&str] = &[
+    " 0364-01-23\n",
+    " 1991-06-01\n",
+    " 2023-01-04\n",
+    " 2349-06-04\n",
+    "1286-06-28T01:16:55.993",
+    "1955-02-07T09:51:36.8054",
+    "1956-09-24T05:49:17.4540",
+    "1958-03-19T12:11:39.78357",
+    "1969-01-18T19:06:19.079107",
+    "198-05-20T19:18:48.6",
+    "1992-05-16",
+    "1994-01-01",
+    "2006-13-3 3:14:18",
+    "201-03-14T00:51:19.38",
+    "2019-08-03 00:40:2269",
+    "2023-01-24T22:56:12.708",
+    "2023.04.07 09:16:48",
+    "2034-04-04T07:38:02.168",
+    "2334-8-32 1:29:49",
+    "4504-09-30T19:11:28.681",
+    "4808-12-18\\",
+    "800501890820",
+    "99450702901040.9999999",
+    "9999-12-31 23:59:59.9999999",
+];
+
 #[test]
 fn times_are_like_in_go() {
     for r in records("clocks") {
         let (s, scale) = (&r[0][..], int(&r[1]) as u8);
         let v = datetime::parse_clock(s, scale);
         let want = flag(&r[2]).then(|| (value(&r[4]), flag(&r[3])));
-        assert_eq!(
-            v.map(|v| (v.0.to_owned(), v.1)),
-            want,
-            "{} with scale {scale}",
-            show(s)
-        );
+        let v = v.map(|v| (v.0.to_owned(), v.1));
+        if !OTHER_IN_MYSQL.iter().any(|t| t.as_bytes() == s) {
+            assert_eq!(v, want, "{} with scale {scale}", show(s));
+        }
         let v = datetime::time_value(int(&r[5]), scale);
         assert_eq!(v, value(&r[6]).get());
         assert_eq!(datetime::clock_number(&v), value(&r[7]).get(), "{v:?}");
+    }
+}
+
+#[test]
+fn dates_as_times_are_like_in_mysql() {
+    let cases = [
+        ("1958-03-19 12:11:39", Some((121139, true))),
+        ("1958-03-19T12:11:39", Some((1958, false))),
+        ("58-3-19T1:1:3", Some((58, false))),
+        ("2026-01-01", Some((2026, false))),
+        ("2026-01-0112:00", Some((2026, false))),
+        ("2026-01-01 12", Some((120000, true))),
+        ("2026-01-01 abcdef", None),
+        ("20260101121212", Some((121212, true))),
+        ("590422225622.5", Some((225623, true))),
+        ("19590422T225622", Some((225622, true))),
+        ("1959042222562.5", None),
+        ("12345678.1234567", None),
+    ];
+    for (text, want) in cases {
+        let v = datetime::parse_clock(text.as_bytes(), 0);
+        let v = v.map(|(v, exact)| (datetime::clock_number(&v).as_int(), exact));
+        assert_eq!(v, want, "{text}");
     }
 }
 

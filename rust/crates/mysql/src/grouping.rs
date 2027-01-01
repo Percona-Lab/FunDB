@@ -16,14 +16,16 @@ fn place(e: &Expr) -> Option<(u32, u32)> {
 
 impl Binder<'_> {
     /// Refuses columns outside of aggregates that can differ within a group, and ORDER BY of
-    /// something that DISTINCT has taken away. `inner` queries have no order.
+    /// something that DISTINCT has taken away. `group` has the texts of the items of GROUP BY, if
+    /// there is one. `inner` queries have no order.
     pub fn check_groups(
         &mut self,
-        has_group: bool,
+        group: Option<&[String]>,
         having: Vec<Loose>,
         by_order: Vec<Vec<Loose>>,
         inner: bool,
     ) -> Result<()> {
+        let has_group = group.is_some();
         let b = &self.scope().block;
         let one_row = b.grouped && !has_group;
         if b.distinct && !one_row && !inner {
@@ -50,8 +52,13 @@ impl Binder<'_> {
             return Ok(());
         }
         let mut loose: Vec<(Loose, String)> = vec![];
+        let grouped = |l: &&Loose| match (&l.item, group) {
+            (Some(i), Some(g)) => !i.is_empty() && g.iter().any(|t| t[..] == **i),
+            _ => false,
+        };
         let add = |list: &[Loose], clause: String, loose: &mut Vec<(Loose, String)>| {
-            loose.extend(list.iter().map(|l| (l.clone(), clause.clone())));
+            let list = list.iter().filter(|l| !grouped(l));
+            loose.extend(list.map(|l| (l.clone(), clause.clone())));
         };
         for (i, o) in b.out.iter().enumerate() {
             add(&o.loose, format!("#{} of SELECT list", i + 1), &mut loose);
@@ -207,23 +214,37 @@ impl Block {
 
 /// Finds columns that cannot be NULL if a condition holds.
 pub fn rejected(c: &Expr, found: &mut Columns) {
-    let mut note = |e: &Expr| found.extend(place(e));
+    found.extend(present_if(c, true));
+}
+
+/// The columns that are not NULL if a condition is true, or if it is false.
+fn present_if(c: &Expr, truth: bool) -> Columns {
+    let some = |list: &[Expr], all: bool| {
+        let mut each = list.iter().map(|c| present_if(c, truth));
+        let first = each.next().unwrap_or_default();
+        each.fold(first, |a, b| match all {
+            true => a.union(&b).copied().collect(),
+            false => a.intersection(&b).copied().collect(),
+        })
+    };
     match &c.node {
-        Node::Compare(c) if !c.null_safe => c.sides.iter().for_each(note),
-        Node::IsNull(e, true) => note(e),
-        Node::Like(l) => note(&l.of),
-        Node::And(l) => l.iter().for_each(|c| rejected(c, found)),
-        _ => {}
+        Node::Compare(c) if !c.null_safe => c.sides.iter().filter_map(place).collect(),
+        Node::IsNull(e, not) if *not == truth => place(e).into_iter().collect(),
+        Node::Like(l) => place(&l.of).into_iter().collect(),
+        Node::And(l) => some(l, truth),
+        Node::Or(l) => some(l, !truth),
+        Node::Not(c) => present_if(c, !truth),
+        _ => Columns::new(),
     }
 }
 
-fn is_same(a: &Expr, b: &Expr) -> bool {
+pub fn is_same(a: &Expr, b: &Expr) -> bool {
     format!("{:?}", a.node) == format!("{:?}", b.node)
 }
 
 impl Source {
     /// Whether rows with the same values in `own` are the same.
-    fn determines(&self, own: &HashSet<u32>, not_null: &mut dyn FnMut(u32) -> bool) -> bool {
+    pub fn determines(&self, own: &HashSet<u32>, not_null: &mut dyn FnMut(u32) -> bool) -> bool {
         match &self.what {
             What::Table(t) => {
                 let has = |c: &usize| own.contains(&(*c as u32));

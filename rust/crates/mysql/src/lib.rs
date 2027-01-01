@@ -19,7 +19,7 @@
 //! * **A function:** an entry in the `TABLE` of a file in `functions`, and its name out of `NOT_YET`. `entry` is for functions of
 //!   values. They never get NULL, unless the entry says so, and return the value for one row. `special` is for those that are
 //!   made of other expressions, or whose type depends on the arguments.
-//! * **An aggregate:** an [`query::AggregateKind`], and a step's `Aggregate` in `fundb_engine`.
+//! * **An aggregate:** an `Aggregate` of `fundb_engine::steps` in `aggregates`, made in `Binder::other_aggregate`.
 //! * **A system variable:** a line in one of the tables of `variables`. What it does is in `Vars::change`.
 //! * **A statement without rows:** an arm in `commands`. **With rows from memory:** a function in `listing`.
 //! * **A kind of table in FROM:** a [`query::What`], bound in `scope` and planned in `plan`.
@@ -34,6 +34,7 @@
 //!   All others are parameters, whose values a plan does not see.
 //! * Recursion over syntax trees and expressions goes through `fundb_parser::deep`.
 
+pub mod aggregates;
 pub mod answer;
 pub mod bind;
 pub mod block;
@@ -46,6 +47,7 @@ pub mod ddl;
 pub mod describe;
 pub mod emit;
 pub mod error;
+pub mod estimate;
 pub mod expr;
 pub mod fields;
 pub mod front;
@@ -58,6 +60,7 @@ pub mod optimize;
 pub mod path;
 pub mod plan;
 pub mod query;
+pub mod rewrite;
 pub mod rules;
 pub mod scope;
 pub mod session;

@@ -103,6 +103,9 @@ pub(super) fn copy_left<'a>(
     (width, pairs): (usize, &[Pair]),
     values: &mut [fundb_store::Value<'a>],
 ) -> Result<()> {
+    if width == 0 {
+        return Ok(()); // only the number of rows matters
+    }
     match left {
         None => {
             let Some(left) = held.chunks.first() else {

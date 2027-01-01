@@ -170,6 +170,9 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
     let (mut column, mut changed) = (false, false);
     for (i, t) in all.iter().enumerate().skip(table + 1) {
         let next = all.get(i + 1);
+        if depth == 0 && !alter && t.is_one(&["SELECT", "WITH", "VALUES", "AS"]) {
+            break;
+        }
         if t.is_sign(b'(') {
             depth += 1;
             if depth == 1 && (!alter || all[i - 1].is_one(&["ADD", "COLUMN"])) {
@@ -278,6 +281,7 @@ mod tests {
             "create view v as select default(a) from t",
             "create table t as select default(a) from t",
             "create table visible (visible int)",
+            "create table t select a, (select 1) b from c",
         ] {
             assert_eq!(to(same), None, "{same}");
         }

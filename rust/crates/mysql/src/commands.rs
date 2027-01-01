@@ -4,15 +4,18 @@
 use crate::answer::{Answer, Outcome};
 use crate::bind::bare;
 use crate::error::{error, unknown_schema, unsupported};
+use crate::fields::of_type;
 use crate::front::lock;
 use crate::session::Session;
 use crate::statement::Shape;
+use crate::types::Type;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
-    self as parser, CompletionType, ExecuteStmt, Expr as Ast, PrepareStmt, SetStmt, Stmt, Text,
-    VariableAssignment,
+    self as parser, AnalyzeTableStmt, CompletionType, ExecuteStmt, Expr as Ast,
+    HistogramOperationType, PrepareStmt, SetStmt, Stmt, Text, VariableAssignment,
 };
-use fundb_store::{Level, OwnedValue, Value};
+use fundb_store::{Kind, Level, OwnedValue, Value};
+use fundb_wire::Columns;
 use std::sync::Arc;
 
 /// Whether a text begins with these words.
@@ -103,6 +106,7 @@ impl Session {
                     return Err(Error::Stopped); // it was this session
                 }
             }
+            Stmt::AnalyzeTable(x) => return self.analyze(x, answer, more).await,
             _ => match self.define(s, answer).await? {
                 Some(n) => o.affected = n,
                 None => return Ok(()),
@@ -117,6 +121,65 @@ impl Session {
     /// What `Session::run` has to know of the expressions in a statement.
     fn part(&self, s: &Stmt) -> Shape {
         Shape::of(vec![s.clone()])
+    }
+
+    /// Takes new samples of tables.
+    async fn analyze(
+        &mut self,
+        x: &AnalyzeTableStmt,
+        answer: &mut Answer<'_, '_>,
+        more: bool,
+    ) -> Result<()> {
+        if x.histogram_operation != HistogramOperationType::Nop || !x.partition_names.is_empty() {
+            return Err(unsupported("this form of ANALYZE TABLE"));
+        }
+        self.commit().await?;
+        let db = self.server.db.clone();
+        let catalog = db.catalog().await?;
+        let mut rows = Vec::new();
+        for n in &x.table_names {
+            let schema = match (n.schema.is_empty(), &self.schema) {
+                (false, _) => n.schema.o().as_str().into_owned(),
+                (true, Some(s)) => s.to_string(),
+                (true, None) => return Err(error(1046, "No database selected")),
+            };
+            let full = format!("{schema}.{}", n.name.o().as_str());
+            let mut say = |kind, text: &str| rows.push([full.clone(), kind, text.to_string()]);
+            match catalog.table(&schema, &n.name.o().as_str()) {
+                Some(t) => {
+                    db.forget_statistics(t);
+                    db.statistics(t).await;
+                    say("status".to_string(), "OK");
+                }
+                None => {
+                    say("Error".into(), &format!("Table '{full}' doesn't exist"));
+                    say("status".into(), "Operation failed");
+                }
+            }
+        }
+        let text = |length, nullable| Type {
+            length,
+            not_null: !nullable,
+            ..Type::of(Kind::String)
+        };
+        let types = [
+            text(128, true),
+            text(10, true),
+            text(10, true),
+            text(393_216, true),
+        ];
+        let names = ["Table", "Op", "Msg_type", "Msg_text"];
+        let columns = Columns::new(names.iter().zip(&types).map(|(n, t)| of_type(n, t)));
+        let mut sink = answer.rows(&columns);
+        for [table, kind, text] in &rows {
+            sink.push(&[table, "analyze", kind, text].map(|s| Value::string(s.as_bytes())))?;
+        }
+        let o = Outcome {
+            warnings: self.warned(),
+            ..Outcome::default()
+        };
+        sink.finish(o, more);
+        Ok(())
     }
 
     async fn savepoint(&mut self, name: &str) -> Result<()> {
