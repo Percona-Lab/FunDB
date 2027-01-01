@@ -487,7 +487,7 @@ pub fn coerce<'a>(v: &Value<'a>, t: &Type, now: i64, arena: &'a Arena) -> Value<
     if v.is_null() || v.kind == t.kind && (v.kind != Kind::Decimal || v.scale <= t.scale) {
         match v.kind {
             Kind::String => v = v.collated(t.collation),
-            Kind::Datetime => v.scale = v.scale.max(t.scale),
+            Kind::Datetime | Kind::Time => v.scale = v.scale.max(t.scale),
             // A FLOAT that becomes a DOUBLE shows its digits beyond the sixth.
             Kind::Float if !t.short => return Value::float(v.as_float()),
             _ => {}

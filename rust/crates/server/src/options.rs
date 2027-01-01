@@ -73,7 +73,8 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     (
         "compatibility",
         true,
-        "what sessions behave like: mysql9.7 (default), mysql8.0 or mariadb",
+        "change the mode of the instance: mysql9.7, mysql8.0, mariadb; the same as SET GLOBAL \
+         fundb_compatibility",
     ),
     ("spool-directory", true, ""),
     ("duckdb-library", true, ""),

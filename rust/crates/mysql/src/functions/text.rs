@@ -184,7 +184,14 @@ pub const TABLE: &[Entry] = &[
                 });
                 for_subject(b, args.collect(), &others)
             }
-            false => args.into_iter().map(|a| b.as_number(a, false)).collect(),
+            false => {
+                let mut args: Vec<Expr> = args.into_iter().map(|a| b.as_number(a, false)).collect();
+                let of = args[0].t;
+                for a in &mut args[1..] {
+                    *a = b.same_bits(a.clone(), &of);
+                }
+                args
+            }
         };
         let t = Type::of(Kind::Int).always();
         let f = if text { field::<true> } else { field::<false> };
@@ -523,28 +530,48 @@ fn collation_of(v: &Value) -> Collation {
     Collation::from_number(v.n as u8).unwrap_or_default()
 }
 
+/// The place of a text in another one from the character `from` on, counted from 1; 0: nowhere.
 fn located(s: &[u8], what: &[u8], from: i64, c: Collation) -> i64 {
-    let starts: Vec<usize> = (0..s.len())
-        .filter(|&i| s[i] & 0xc0 != 0x80)
-        .chain([s.len()])
-        .collect();
-    let (size, want) = (
-        starts.len() - 1,
-        what.iter().filter(|&&b| b & 0xc0 != 0x80).count(),
-    );
-    if from < 1 || from > size as i64 + 1 {
+    let next = |i: usize| {
+        let more = s[i..].iter().skip(1).take_while(|&&b| b & 0xc0 == 0x80);
+        i + 1 + more.count()
+    };
+    let want = what.iter().filter(|&&b| b & 0xc0 != 0x80).count();
+    let (mut start, mut at) = (0, 1);
+    while at < from && start < s.len() {
+        (start, at) = (next(start), at + 1);
+    }
+    if at != from {
         return 0;
     }
-    let from = from as usize - 1;
-    if want == 0 {
-        return from as i64 + 1;
+    let mut end = start;
+    for _ in 0..want {
+        if end == s.len() {
+            return 0;
+        }
+        end = next(end);
     }
-    let same = |i: &usize| {
-        let s = &s[starts[*i]..starts[i + want]];
-        s == what || collate::equal(s, what, c)
+    loop {
+        let of = &s[start..end];
+        if of == what || collate::equal(of, what, c) {
+            return at;
+        }
+        if end == s.len() {
+            return 0;
+        }
+        (start, end, at) = (next(start), next(end), at + 1);
+    }
+}
+
+/// The same in bytes.
+fn located_bytes(s: &[u8], what: &[u8], from: i64) -> i64 {
+    let skipped = usize::try_from(from - 1).ok().and_then(|n| s.get(n..));
+    let Some(rest) = skipped else {
+        return 0;
     };
-    let last = (size + 1).saturating_sub(want);
-    (from..last).find(same).map_or(0, |i| i as i64 + 1)
+    let mut at = (0..rest.len() + 1).take_while(|i| i + what.len() <= rest.len());
+    at.find(|&i| rest[i..].starts_with(what))
+        .map_or(0, |i| from + i as i64)
 }
 
 /// LOCATE and INSTR: a text, what is looked for, maybe from where on.
@@ -569,7 +596,10 @@ fn locate<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>
     let from = if a.len() == 4 { whole(&a[2], arena) } else { 1 };
     let c = collation_of(&a[a.len() - 1]);
     let (s, what) = (a[0].text(arena), a[1].text(arena));
-    Ok(Value::int(located(s, what, from, c)))
+    Ok(Value::int(match a[0].kind {
+        Kind::Bytes => located_bytes(s, what, from),
+        _ => located(s, what, from, c),
+    }))
 }
 
 fn strcmp<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {

@@ -2,12 +2,12 @@
 
 mod options;
 
-use fundb_mysql::session::{Limits, Server};
+use fundb_mysql::session::{Limits, Server, Session};
 use fundb_mysql::stats::Counter;
+use fundb_mysql::variables::COMPATIBILITY;
 use fundb_server::handler::{Administrator, Connection};
 use fundb_server::http;
 use fundb_server::metrics::Metrics;
-use fundb_store::catalog::Compat;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
 struct Service {
     server: Arc<Server>,
     administrator: Arc<Administrator>,
-    config: Arc<Config>,
+    config: Mutex<Arc<Config>>,
     next: AtomicU32,
     links: Mutex<HashMap<u32, Weak<Link>>>,
 }
@@ -82,6 +82,19 @@ impl Service {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// What the next client is told, which depends on the mode.
+    fn config(&self) -> Arc<Config> {
+        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let version = fundb_mysql::version(self.server.globals.compat());
+        if config.version != version {
+            *config = Arc::new(Config {
+                version: version.into(),
+                ..(**config).clone()
+            });
+        }
+        config.clone()
+    }
+
     fn welcome(self: &Arc<Service>, link: Link) {
         let (service, link) = (self.clone(), Arc::new(link));
         let id = self.next.fetch_add(1, Relaxed);
@@ -92,7 +105,7 @@ impl Service {
             let connection = Connection::new(server, administrator, link.clone(), id);
             // An error here is that of a client that has gone away.
             let _left = Left(service.clone(), id);
-            let _ = serve(link, service.config.clone(), id, connection).await;
+            let _ = serve(link, service.config(), id, connection).await;
         });
     }
 }
@@ -179,21 +192,33 @@ async fn run(o: &Options) -> Result<(), Failure> {
         plans: (most / 256) as usize,
     };
     let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
-    let server = Server::new(db, limits);
-    if let Some(name) = o.get("compatibility").filter(|n| !n.is_empty()) {
-        let compat = Compat::named(name).ok_or(format!("unknown compatibility {name}"))?;
-        server.globals.behave_like(compat);
+    let server = Arc::new(Server::new(db, limits));
+    let (address, port) = listen.rsplit_once(':').unwrap_or((listen, ""));
+    let (address, port) = (if address.is_empty() { "*" } else { address }, port.parse());
+    let path = socket.unwrap_or_default();
+    server
+        .globals
+        .reached_at(port.unwrap_or(0), address, path, tls.is_some());
+    server.db.identify().await.map_err(|e| format!("{e:?}"))?;
+    server.refresh().await.map_err(|e| format!("{e:?}"))?;
+    let user = o.get("user").unwrap_or("root");
+    if let Some(mode) = o
+        .get("compatibility")
+        .filter(|m| *m != server.globals.compat().name())
+    {
+        let mut session = Session::new(&server, 0, user, "localhost", Arc::new(|| ()))?;
+        session.set_global(COMPATIBILITY, mode).await?;
     }
     let service = Arc::new(Service {
-        server: Arc::new(server),
+        server: server.clone(),
         administrator: Arc::new(Administrator {
-            name: o.get("user").unwrap_or("root").into(),
+            name: user.into(),
             plugin,
             stored,
             digest: Mutex::default(),
         }),
-        config: Arc::new(Config {
-            version: fundb_mysql::VERSION.into(),
+        config: Mutex::new(Arc::new(Config {
+            version: fundb_mysql::version(server.globals.compat()).into(),
             capabilities: capability::MYSQL,
             collation: 255,
             plugin,
@@ -206,7 +231,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
                 read: Duration::from_secs(30),
                 write: Duration::from_secs(60),
             },
-        }),
+        })),
         next: AtomicU32::new(1),
         links: Mutex::default(),
     });

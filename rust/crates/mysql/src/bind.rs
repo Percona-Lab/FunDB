@@ -414,6 +414,14 @@ impl Binder<'_> {
             Place::Lenient
         };
         let b = &mut self.build;
+        let listed = rows.iter().flatten().all(|e| e.value().is_some());
+        if rows.len() > 1 && !listed {
+            for row in &mut rows {
+                for (e, l) in row.iter_mut().zip(&left) {
+                    *e = b.same_bits(e.clone(), &l.t);
+                }
+            }
+        }
         let left = match (
             <[Expr; 1]>::try_from(left),
             rows.iter().all(|r| r[0].t.is_number()),
@@ -466,7 +474,7 @@ impl Binder<'_> {
                         "case..when",
                         (Cmp::Eq, false),
                         v.clone(),
-                        when,
+                        b.same_bits(when, &v.t),
                         Place::Alone,
                     )?,
                     None => b.condition(when),
@@ -488,14 +496,15 @@ impl Binder<'_> {
         let name = x.name.as_str();
         if x.is_system {
             self.volatile = true;
-            let v = self
-                .variables
-                .system(&name.to_ascii_lowercase(), x.is_global)?;
-            let mut e = Expr::constant(&v.get());
-            if v.kind == Kind::String {
-                e.t.length = e.t.length.max(1);
-            }
-            return Ok(e);
+            let name = name.to_ascii_lowercase();
+            let v = match x.explicit_scope && !x.is_global {
+                true => self.variables.of_session(&name)?,
+                false => self.variables.system(&name, x.is_global)?,
+            };
+            return Ok(Expr {
+                t: self.variables.system_type(&name, &v.get()),
+                ..Expr::constant(&v.get())
+            });
         }
         let name = name.to_lowercase();
         if let Some(v) = &x.value {

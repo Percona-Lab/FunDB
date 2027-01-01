@@ -193,7 +193,7 @@ fn digest<'a, const HASH: bool>(
     let wrong = match p.parse(s) {
         Ok(found) if found.is_empty() => Some("Query was empty".into()),
         Ok(_) => None,
-        Err(e) => Some(match crate::statement::syntax(&e) {
+        Err(e) => Some(match crate::statement::syntax(&e, false) {
             fundb_engine::Error::Raised(r) => r.text.to_string(),
             e => e.to_string(),
         }),

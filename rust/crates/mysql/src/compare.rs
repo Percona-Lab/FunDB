@@ -286,6 +286,24 @@ impl Build {
         list
     }
 
+    /// An integer as one with the bits of `e`, signed or not as `of`. So CASE, FIELD and IN with a
+    /// list that has to be computed compare integers in MySQL: -1 is 18446744073709551615.
+    pub fn same_bits(&self, e: Expr, of: &Type) -> Expr {
+        let small = e.value().is_some_and(|v| v.as_int() >= 0);
+        if e.t.kind == of.kind || small || !e.t.is_integer() || !of.is_integer() {
+            return e;
+        }
+        let (t, f): (_, fundb_engine::Function) = match of.kind {
+            Kind::Int => (Kind::Int, |_, _, a| Ok(Value::int(a[0].n as i64))),
+            _ => (Kind::Uint, |_, _, a| Ok(Value::uint(a[0].n))),
+        };
+        let t = Type {
+            not_null: e.t.not_null,
+            ..Type::of(t)
+        };
+        self.strict(t, f, vec![e])
+    }
+
     /// Has a text that is compared with a number warn if it is none.
     pub fn numbered(&mut self, e: Expr, other: &Type) -> Expr {
         if !other.is_number() || !e.t.is_text() {

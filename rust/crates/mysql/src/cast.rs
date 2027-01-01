@@ -50,7 +50,7 @@ impl Build {
             },
             ..Type::of(Kind::String).length(e.t.chars())
         };
-        if e.t.is_year() {
+        if e.t.is_year() && e.column().is_some() {
             return self.strict(t, four_digits, vec![e]);
         }
         self.strict(
@@ -116,7 +116,8 @@ impl Build {
 
     /// A DOUBLE that was computed has to fit where an integer is needed.
     pub fn in_range(&self, e: Expr) -> Expr {
-        if e.t.kind != Kind::Float || e.column().is_some() || e.known().is_some() {
+        let read = e.column().is_some() || e.known().is_some() || matches!(e.node, Node::Case(..));
+        if e.t.kind != Kind::Float || read {
             return e;
         }
         let f: fundb_engine::Function = |_, _, a| match a[0].as_float() {
