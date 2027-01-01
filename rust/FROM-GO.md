@@ -205,3 +205,29 @@ Memory with 100,000 sessions, after large loads, and over days; how much time th
 
 The regression suites, TPC-C and TPC-H, with a cluster of several machines.
 The size of the program, the time to compile, and what was harder in Rust.
+
+## Metrics for Prometheus: changes from 27.1.1
+
+They were built anew around the questions that operators ask. The dashboard and the alarms in `monitoring/` are for the new ones; own dashboards need changes.
+
+| 27.1.1 | Now |
+|---|---|
+| `fundb_connections`, `fundb_statements_running`, `fundb_lock_waiting` | `fundb_sessions{state}`; all states together are the connections |
+| `fundb_conflicts_total`, `fundb_lock_timeouts_total`, `fundb_memory_failures_total` | `fundb_failures_total{reason}`, with more reasons |
+| `fundb_retries_total` | has a label `reason` |
+| `fundb_lock_waits_total`, `fundb_lock_wait_seconds_total` | `fundb_wait_seconds_count{for="lock"}`, and `fundb_statement_time_seconds_total{part="lock"}` by `kind` |
+| `fundb_memory_used_bytes`, `fundb_memory_other_bytes` | `process_resident_memory_bytes`, and `fundb_memory_bytes{part}`, whose sum it is. The limit is now for the part `statements`, no longer for the process |
+| `fundb_info{go}`, `go_goroutines`, `fundb_gc_cycles_total`, `fundb_gc_live_bytes` | gone, as there is no Go and no garbage collector |
+| `fundb_events_total`, `fundb_event_errors_total`, `fundb_fast_loads_total` | not there until events and fast loads are |
+
+New: where the time of statements goes (`fundb_statement_time_seconds_total`), how long single waits for FoundationDB and locks take (`fundb_wait_seconds`), how close transactions are to the
+limits of FoundationDB (`fundb_transaction_bytes`, `fundb_transaction_seconds`), `fundb_written_bytes_total`, `fundb_oldest_transaction_seconds`, `fundb_oldest_statement_seconds`, `fundb_workers`,
+`fundb_workers_busy_seconds_total`, `fundb_plan_cache_total`.
+
+`FUNDB_STATEMENTS` has new columns `WORK_MS`, `VERSION_WAIT_MS`, `READ_WAIT_MS`, `COMMIT_WAIT_MS`, `BYTES_WRITTEN`, and `SUM_CPU_TIME` in `performance_schema` is no longer 0. In `SHOW STATUS`,
+`Fundb_memory_used` is the memory of the process as before, and `Fundb_memory_statements` what counts for the limit.
+
+**What it costs:** 0.3 to 0.6 µs for each statement, all statistics included, of which 0.2 µs are for the parts of the time. Go needed 4 to 13 µs. In whole point selects the difference is smaller than the noise.
+
+**What we learned:** an `async fn` that gets a future and waits for it has room for it twice, once as an argument and once as its own variable. Each level doubles that. Passing it pinned made the memory
+allocated for a point select 29% smaller (33 to 24 KB).

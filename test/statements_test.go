@@ -146,8 +146,12 @@ func TestStatements(t *testing.T) {
 		}
 	}
 	told := metrics(t)
+	waited := `fundb_lock_wait_seconds_total{tenant="",kind="update"} `
+	if external != "" {
+		waited = `fundb_statement_time_seconds_total{tenant="",kind="update",part="lock"} 0.0`
+	}
 	for _, line := range []string{`fundb_statement_seconds_bucket{tenant="",kind="select",le="+Inf"} `, `fundb_statement_seconds_bucket{tenant="",kind="insert",le="0.001024"} `,
-		`fundb_statement_seconds_count{tenant="",kind="update"} `, `fundb_rows_examined_total{tenant="",kind="select"} `, `fundb_lock_wait_seconds_total{tenant="",kind="update"} `, `fundb_sent_bytes_total{tenant=""} `} {
+		`fundb_statement_seconds_count{tenant="",kind="update"} `, `fundb_rows_examined_total{tenant="",kind="select"} `, waited, `fundb_sent_bytes_total{tenant=""} `} {
 		if !strings.Contains(told, "\n"+line) {
 			t.Errorf("metrics have no %s", line)
 		}

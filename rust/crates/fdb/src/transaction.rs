@@ -27,6 +27,7 @@ use crate::{
     range::{self, RangeOptions, Rows},
     value::{Batch, Take, Value},
     wait::RawFuture,
+    waits::{Wait, waits_for},
 };
 
 /// About what the C library needs for an answer besides the data.
@@ -610,7 +611,10 @@ impl<T: Take> Future for Read<T> {
                 // An answer that nobody has asked for before the end does not count, others do.
                 if *claimed || !of.ended() {
                     *claimed = true;
-                    ready!(f.poll_ready(cx));
+                    if f.poll_ready(cx).is_pending() {
+                        waits_for(Wait::Read);
+                        return Poll::Pending;
+                    }
                 }
             }
         }

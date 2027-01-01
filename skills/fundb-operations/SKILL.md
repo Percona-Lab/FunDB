@@ -112,10 +112,10 @@ Grafana dashboard for both. Alarms worth having:
 ```
 fundb_database_available == 0
 histogram_quantile(0.99, sum by (le, kind) (rate(fundb_statement_seconds_bucket[5m])))   # against its usual value
-sum(rate(fundb_conflicts_total[5m])) / sum(rate(fundb_statements_total[5m])) > 0.01
+sum(rate(fundb_failures_total{reason="conflict"}[5m])) / sum(rate(fundb_statements_total[5m])) > 0.01
 max by (tenant) (fundb_tenant_storage_bytes) / max by (tenant) (fundb_tenant_max_storage_bytes) > 0.8
 max by (tenant) (rate(fundb_tenant_throttled_seconds_total[5m])) > 0
-increase(fundb_memory_failures_total[15m]) > 0
+increase(fundb_failures_total{reason=~"memory|too_large|refused"}[15m]) > 0
 max without (instance) (fundb_replica_applying) == 0                                       # replication is stopped
 max without (instance) (fundb_replica_lag_seconds) > 60                                    # missing while it is not known
 time() - max without (instance) (fundb_replica_current_until_timestamp_seconds) > 3600     # old data, for whatever reason

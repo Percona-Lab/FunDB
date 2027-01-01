@@ -19,8 +19,10 @@ mod raw;
 
 use counting::{ALL, ALL_BYTES, Counting, LIVE};
 use fundb_mysql::session::{Limits, Server};
+use fundb_mysql::stats::waited::Waited;
 use fundb_mysql::stats::{About, Counter, One, Own, Slot};
 use fundb_server::handler::{Administrator, Connection};
+use fundb_store::waits::Wait;
 use fundb_wire::protocol::{capability, command};
 use fundb_wire::{Config, Link, LoginKey, Plugin, Timeouts, serve};
 use raw::{Client, USUAL};
@@ -588,7 +590,7 @@ async fn sizes(way: &Arc<Way>) {
     }
 }
 
-/// What it costs to count a statement, apart from running it.
+/// What it costs to count a statement that waits twice, apart from running it.
 fn counting_costs(way: &Way, threads: u64) {
     let Way::Memory(inside) = way else {
         return;
@@ -607,9 +609,14 @@ fn counting_costs(way: &Way, threads: u64) {
             Arc::new(|| {}),
         );
         let mut own = Own::default();
+        let waited = Waited::new(stats.clone());
         let start = Instant::now();
         for _ in 0..n {
             let begin = Instant::now();
+            for w in [Wait::Version, Wait::Read] {
+                let since = Instant::now();
+                waited.add(w, Instant::now() - since);
+            }
             slot.begins(text, true, begin);
             own.count(Counter::Questions);
             own.count(Counter::Queries);
@@ -632,12 +639,13 @@ fn counting_costs(way: &Way, threads: u64) {
                 sent: 1,
                 affected: 0,
                 work: Default::default(),
+                parts: waited.take(),
                 throttled: Duration::ZERO,
                 received: 0,
                 returned: 0,
             };
             stats.add(&mut own, about, &mut one, &Default::default());
-            slot.ends(one.end);
+            slot.ends(one.end, false);
         }
         start.elapsed().as_nanos() as u64 / n
     };

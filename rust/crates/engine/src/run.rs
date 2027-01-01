@@ -5,6 +5,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::memory::Account;
 use crate::steps::Log;
+use fundb_store::waits::{Wait, during};
 use fundb_store::{Batch, Stop, Txn};
 use std::future::Future;
 use std::pin::Pin;
@@ -145,7 +146,7 @@ impl<'r> Run<'r> {
         }
         self.pause().await?;
         if self.turned {
-            tokio::task::yield_now().await;
+            during(Wait::Turn, tokio::task::yield_now()).await;
         }
         self.turned = true;
         Ok(())
