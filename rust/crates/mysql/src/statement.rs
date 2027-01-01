@@ -588,7 +588,7 @@ fn make(
         .collect();
     b.next_param = b.params.len() as u32;
     let mut change = None;
-    let block = match task {
+    let mut block = match task {
         Task::Query(q) => {
             let block = b.statement(q)?;
             Some(block.ok_or_else(|| unsupported("this statement"))?)
@@ -605,6 +605,13 @@ fn make(
             None
         }
     };
+    let fields = block.as_ref().map(fields::of_block);
+    if let Some(block) = &mut block {
+        b.build.rewrite(block, &mut []);
+    }
+    if let Some(change) = &mut change {
+        change.rewrite(&mut b.build);
+    }
     let front = vars.front(vars.now(), false);
     let known = Known::new(Some(db), &front, given.values);
     let mut p = Planner {
@@ -612,18 +619,16 @@ fn make(
         catalog,
         known: &known,
         costs: &Costs::default(),
-        sizes: HashMap::new(),
         next_param: b.next_param,
         before: vec![],
         numbers: vec![],
         serializable,
         depth: 0,
     };
-    let (mut tables, mut out, mut limited, mut fields) = (vec![], vec![], false, None);
+    let (mut tables, mut out, mut limited) = (vec![], vec![], false);
     let mut purpose = Purpose::Rows;
     let node = match (&block, &change) {
         (Some(block), _) => {
-            fields = Some(fields::of_block(block));
             limited = block.limit.is_some();
             let q = p.query(block)?;
             out = q.out;

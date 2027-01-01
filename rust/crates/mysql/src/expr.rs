@@ -206,6 +206,68 @@ impl Expr {
         }
     }
 
+    fn children_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match &mut self.node {
+            Node::Call(c) => c.args.iter_mut().for_each(f),
+            Node::Compare(c) => c.sides.iter_mut().for_each(f),
+            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(f),
+            Node::Not(x) | Node::IsNull(x, _) => f(x),
+            Node::Case(arms, other) => {
+                for a in arms {
+                    f(&mut a.when);
+                    a.then.iter_mut().for_each(&mut *f);
+                }
+                f(other);
+            }
+            Node::Like(l) => {
+                f(&mut l.of);
+                f(&mut l.pattern);
+            }
+            Node::Let(l) => {
+                f(&mut l.value);
+                f(&mut l.body);
+            }
+            Node::Const(_)
+            | Node::Param(_)
+            | Node::Column(_)
+            | Node::Aggregate(_)
+            | Node::Held(_)
+            | Node::Subquery(_) => {}
+        }
+    }
+
+    /// Calls `f` for the leaves in it, which it can change.
+    pub fn change_leaves(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        let mut is_leaf = true;
+        self.children_mut(&mut |x| {
+            is_leaf = false;
+            deep(|| x.change_leaves(f));
+        });
+        if is_leaf {
+            f(self);
+        }
+    }
+
+    /// Finds out again what it needs, after something in it was changed. `subqueries` has that for
+    /// those of the block.
+    pub fn renew(&mut self, subqueries: &[Deps]) {
+        let mut all = 0;
+        self.children_mut(&mut |x| {
+            deep(|| x.renew(subqueries));
+            all |= x.deps;
+        });
+        self.deps = match &self.node {
+            Node::Column(c) if c.source as usize <= MOST_SOURCES => 1 << c.source,
+            Node::Subquery(n) => subqueries.get(*n as usize).copied().unwrap_or(self.deps),
+            Node::Param(_) | Node::Aggregate(_) | Node::Const(_) | Node::Column(_) => self.deps,
+            // What is held comes with the value of the `Let` around it.
+            Node::Held(_) => 0,
+            // A function that reads the session may be one that differs from row to row.
+            Node::Call(_) if self.deps & SESSION != 0 => all | self.deps & (SESSION | PER_ROW),
+            _ => all,
+        };
+    }
+
     /// Calls `f` for it and everything in it.
     pub fn walk<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
         f(self);

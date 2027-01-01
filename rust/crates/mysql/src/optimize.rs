@@ -12,7 +12,7 @@ use crate::compare::keys;
 use crate::estimate::{Facts, Known};
 use crate::expr::{AGGREGATE, Build, Deps, Expr, Node, PER_ROW, SOURCES, SUBQUERY};
 use crate::path::{Equal, Path, key_columns, paths};
-use crate::query::{Block, What};
+use crate::query::{Block, Role, Size, Stands, SubqueryKind, What};
 use fundb_engine::Cmp;
 use fundb_store::table::Table;
 use std::cell::{OnceCell, RefCell};
@@ -71,6 +71,10 @@ pub enum How<'e> {
     Lookup,
     /// Read once and kept. The sides of these conditions are its keys.
     Once(Vec<&'e Expr>),
+    /// It stands for a subquery, and its different values are the first rows.
+    Values,
+    /// The subquery runs for each row.
+    Each,
 }
 
 #[derive(Clone)]
@@ -96,14 +100,11 @@ pub struct Order<'e> {
     pub grouped: bool,
 }
 
-/// How many rows a source that is no table has, and what it costs to read them.
-pub type Size = (f64, f64);
-
 pub struct Optimizer<'e> {
     pub build: &'e Build,
     pub block: &'e Block,
-    /// Of which sources the rows can be missing.
-    pub left: Vec<bool>,
+    /// The conditions of sources that are not simply joined.
+    pub on: &'e [Vec<Expr>],
     /// The conditions that hold for all rows.
     pub conditions: Vec<&'e Expr>,
     /// The columns that are read of each source.
@@ -112,6 +113,8 @@ pub struct Optimizer<'e> {
     pub costs: &'e Costs,
     /// For those that are no tables.
     pub sizes: Vec<Size>,
+    /// What one run of the subquery costs for which a source stands.
+    pub each: Vec<f64>,
     /// The order that is wanted, with whether it descends.
     pub order: &'e [(Expr, bool)],
     /// Only so many rows are wanted.
@@ -142,6 +145,8 @@ struct About<'e> {
 struct Joined<'e> {
     /// The part of the pairs of rows that belong together.
     share: f64,
+    /// Of the rows before it, the part that has one of its rows.
+    found: f64,
     hashed: Vec<&'e Expr>,
     linked: bool,
     /// The ways to look its rows up, with the cost for one row.
@@ -172,22 +177,22 @@ const ON: usize = 1 << 16;
 impl<'e> Optimizer<'e> {
     pub fn new(
         (build, block): (&'e Build, &'e Block),
-        left: Vec<bool>,
-        conditions: Vec<&'e Expr>,
+        (conditions, on): (Vec<&'e Expr>, &'e [Vec<Expr>]),
         reads: &'e [BTreeSet<u32>],
         (known, costs): (&'e Known<'e>, &'e Costs),
-        sizes: Vec<Size>,
+        (sizes, each): (Vec<Size>, Vec<f64>),
     ) -> Optimizer<'e> {
         Optimizer {
             build,
             block,
-            sources: left.iter().map(|_| OnceCell::new()).collect(),
-            left,
+            sources: block.sources.iter().map(|_| OnceCell::new()).collect(),
+            on,
             conditions,
             reads,
             known,
             costs,
             sizes,
+            each,
             order: &block.order,
             limit: None,
             grouped: block.grouped,
@@ -256,9 +261,9 @@ impl<'e> Optimizer<'e> {
                 let other = Optimizer {
                     sources: vec![OnceCell::new()],
                     joins: RefCell::default(),
-                    left: self.left.clone(),
                     conditions: self.conditions.clone(),
                     sizes: self.sizes.clone(),
+                    each: self.each.clone(),
                     ..*self
                 };
                 index(&other.search()) == index(o)
@@ -266,14 +271,30 @@ impl<'e> Optimizer<'e> {
         })
     }
 
+    fn stands(&self, n: usize) -> Option<&'e Stands> {
+        self.block.sources[n].stands.as_ref()
+    }
+
+    /// Whether a source has conditions of its own.
+    fn is_apart(&self, n: usize) -> bool {
+        self.block.sources[n].left || self.stands(n).is_some()
+    }
+
+    fn is_wanted(&self, n: usize) -> bool {
+        self.stands(n)
+            .is_some_and(|s| s.once && matches!(s.role, Role::Exists))
+    }
+
     fn about_conditions(&self, n: usize) -> Vec<(usize, &'e Expr)> {
-        if self.left[n] {
-            let on = self.block.sources[n].on.iter();
-            let on = on.enumerate().map(|(i, e)| (ON * (n + 1) + i, e));
-            return on.filter(|(_, e)| is_plain(e)).collect();
+        let on = |n: usize| (0..).map(move |i| ON * (n + 1) + i).zip(&self.on[n]);
+        if self.is_apart(n) {
+            return on(n).filter(|(_, e)| is_plain(e)).collect();
         }
         let all = self.conditions.iter().copied().enumerate();
-        all.filter(|(_, e)| is_plain(e) && e.deps & (1 << n) != 0)
+        // The values of a subquery can come first.
+        let others = (0..self.on.len()).filter(|i| self.is_wanted(*i));
+        all.chain(others.flat_map(on))
+            .filter(|(_, e)| is_plain(e) && e.deps & (1 << n) != 0)
             .collect()
     }
 
@@ -414,24 +435,45 @@ impl<'e> Optimizer<'e> {
         let linking = here.iter().filter(|(_, e)| e.deps & with != 0);
         let (mut hashed, mut share) = (vec![], 1.0);
         let (mut own, mut others): (Vec<&Expr>, Vec<(u32, &Expr)>) = (vec![], vec![]);
+        // A column that is equal to others, or to a constant, is so only once.
+        let place = |e: &Expr| e.column().map(|c| (c.source, c.column));
+        let constant = |e: &Expr| {
+            here.iter().any(|(_, c)| match &c.node {
+                Node::Compare(c) if c.op == Cmp::Eq => {
+                    let [l, r] = &c.sides;
+                    let is = |l: &Expr, r: &Expr| r.deps & SOURCES == 0 && place(l) == place(e);
+                    place(e).is_some() && (is(l, r) || is(r, l))
+                }
+                _ => false,
+            })
+        };
         for (_, e) in linking {
             let Some((mine, other)) = self.sides(e, n) else {
                 share *= crate::estimate::guess(e);
                 continue;
             };
+            if place(mine).is_some() && own.iter().any(|o| place(o) == place(mine)) {
+                continue;
+            }
             hashed.push(*e);
-            own.push(mine);
-            others.push((other.deps.trailing_zeros(), other));
+            if !constant(mine) {
+                own.push(mine);
+                others.push((other.deps.trailing_zeros(), other));
+            }
         }
+        let rows = a.facts.rows.max(1.0);
+        let kept = (a.kept * share / rows).min(1.0);
+        let mut found = 1.0 - (1.0 - kept).powf(rows);
         if !own.is_empty() {
-            let here = self.distinct(n, &own);
+            let here = self.distinct(n, &own).max(1.0);
             let mut there = 1.0;
             others.sort_by_key(|o| o.0);
             for of in others.chunk_by(|a, b| a.0 == b.0) {
                 let of_one: Vec<&Expr> = of.iter().map(|o| o.1).collect();
                 there *= self.distinct(of[0].0 as usize, &of_one);
             }
-            share /= here.max(there).max(1.0);
+            share /= here.max(there);
+            found = (here / f64::max(here, there)) * (1.0 - (1.0 - kept).powf(rows / here));
         }
         let mut lookups = vec![];
         if let What::Table(t) = &self.block.sources[n].what {
@@ -445,6 +487,7 @@ impl<'e> Optimizer<'e> {
         }
         let j = Rc::new(Joined {
             share,
+            found,
             linked: here.iter().any(|(_, e)| e.deps & with != 0),
             hashed,
             lookups,
@@ -504,9 +547,7 @@ impl<'e> Optimizer<'e> {
         let mut total = 1.0;
         let mut bound = 0;
         for i in 0..n {
-            let share = self.joined(i, bound).share;
-            let rows = self.about(i).kept * share;
-            total *= if self.left[i] { rows.max(1.0) } else { rows };
+            total = self.rows_after(i, bound, total);
             bound |= 1 << i;
         }
         let limit = self.limit.map(|l| self.known.limit(l));
@@ -519,7 +560,8 @@ impl<'e> Optimizer<'e> {
             }
         };
         for first in 0..n {
-            if self.left[first] || self.block.straight && first > 0 {
+            let is_after = (0..first).any(|i| !self.is_apart(i));
+            if self.block.sources[first].left || self.block.straight && is_after {
                 continue;
             }
             self.first(first, &mut |choice, way| {
@@ -578,20 +620,62 @@ impl<'e> Optimizer<'e> {
         }
     }
 
+    /// The rows that are there after source `n` was joined to some.
+    fn rows_after(&self, n: usize, bound: Deps, rows: f64) -> f64 {
+        let stands = self.stands(n);
+        if let Some(Stands {
+            once: false, role, ..
+        }) = stands
+        {
+            return if matches!(role, Role::Value(..)) {
+                rows
+            } else {
+                rows / 2.0
+            };
+        }
+        let j = self.joined(n, bound);
+        let matches = self.about(n).kept * j.share;
+        rows * match stands.map(|s| &s.role) {
+            None if self.block.sources[n].left => matches.max(1.0),
+            None => matches,
+            Some(Role::Exists) => j.found,
+            Some(Role::Missing) => (1.0 - j.found).max(0.01),
+            Some(Role::Value(..)) => 1.0,
+        }
+    }
+
+    /// The expressions of this block whose values a subquery gets.
+    fn inputs(&self, s: &Stands) -> Vec<&'e Expr> {
+        let (mut all, block): (Vec<&Expr>, &'e Block) = (vec![], self.block);
+        let Some(each) = &s.each else { return all };
+        each.walk(&mut |e| {
+            if let Node::Subquery(n) = e.node {
+                let q = &block.subqueries[n as usize];
+                all.extend(q.block.outer.iter().map(|o| &o.e));
+                if let SubqueryKind::Member { .. } = q.kind {
+                    all.clear();
+                }
+            }
+        });
+        all
+    }
+
     /// The sources that can come after those in `bound`.
     fn next(&self, bound: Deps) -> Vec<usize> {
         let n = self.block.sources.len();
         let ready = |i: &usize| {
-            let on = self.block.sources[*i].on.iter();
-            let needs = on.fold(0, |d, e| d | e.deps & SOURCES) & !(1 << i);
-            bound & (1 << i) == 0 && (!self.left[*i] || needs & !bound == 0)
+            let each = self.stands(*i).and_then(|s| s.each.as_ref());
+            let needs = self.on[*i].iter().chain(each);
+            let needs = needs.fold(0, |d, e| d | e.deps & SOURCES) & !(1 << i);
+            bound & (1 << i) == 0 && (!self.is_apart(*i) || needs & !bound == 0)
         };
         let mut next: Vec<usize> = (0..n).filter(ready).collect();
         if self.block.straight {
-            next.truncate(1);
+            let first = next.iter().copied().find(|i| self.stands(*i).is_none());
+            next.retain(|i| self.stands(*i).is_some() || Some(*i) == first);
         }
         // Sources without a condition that links them come last.
-        let linked = |i: &usize| self.joined(*i, bound).linked;
+        let linked = |i: &usize| self.stands(*i).is_some() || self.joined(*i, bound).linked;
         if next.iter().any(linked) {
             next.retain(linked);
         }
@@ -600,6 +684,9 @@ impl<'e> Optimizer<'e> {
 
     /// Calls `f` for the ways to begin with a source.
     fn first(&self, n: usize, f: &mut dyn FnMut(Choice<'e>, Way)) {
+        if let Some(s) = self.stands(n) {
+            return self.first_values(n, s, f);
+        }
         let a = self.about(n);
         let choice = |path, reverse, cost| Choice {
             source: n,
@@ -638,46 +725,96 @@ impl<'e> Optimizer<'e> {
         }
     }
 
+    /// The same for one that stands for a subquery: with its value, or with the different values
+    /// for which rows are wanted.
+    fn first_values(&self, n: usize, s: &Stands, f: &mut dyn FnMut(Choice<'e>, Way)) {
+        let begin = |rows, how, path, cost| {
+            let choice = Choice {
+                source: n,
+                path,
+                how,
+                reverse: false,
+                rows,
+                cost,
+            };
+            let way = Way {
+                rows,
+                start: cost,
+                flow: 0.0,
+                last: 0,
+                sorted: false,
+                grouped: false,
+            };
+            (choice, way)
+        };
+        let alone = s.each.as_ref().is_some_and(|e| e.deps & SOURCES == 0);
+        if matches!(s.role, Role::Value(..)) && alone {
+            let (c, w) = begin(1.0, How::Each, None, self.each[n]);
+            return f(c, w);
+        }
+        let own = |e: &Expr| e.deps & SOURCES & !(1 << n) == 0;
+        let keys: Vec<&Expr> = self.on[n].iter().filter(|e| !own(e)).collect();
+        let values: Vec<_> = keys.iter().filter_map(|e| self.sides(e, n)).collect();
+        if !self.is_wanted(n) || keys.is_empty() || values.len() < keys.len() {
+            return;
+        }
+        let values: Vec<&Expr> = values.iter().map(|v| v.0).collect();
+        let (a, all) = (self.about(n), self.distinct(n, &values).max(1.0));
+        let share = (a.kept / a.facts.rows.max(1.0)).min(1.0);
+        let rows = all * (1.0 - (1.0 - share).powf(a.facts.rows / all));
+        let (path, cost) = a.alone.clone();
+        let (c, w) = begin(rows, How::Values, path, cost + a.kept * self.costs.build);
+        f(c, w);
+    }
+
     /// The best way to join a source to those before it.
     fn join(&self, n: usize, bound: Deps, w: &Way) -> (Choice<'e>, Way) {
-        let (a, j, c) = (self.about(n), self.joined(n, bound), self.costs);
-        let matches = a.kept * j.share;
-        let (path, once) = &a.alone;
-        let (mut start, mut flow) = (
-            once + a.kept * c.build,
-            w.rows * (c.probe + matches * c.check),
-        );
-        if j.hashed.is_empty() {
-            flow = w.rows * a.kept * c.check;
-        }
-        let mut choice = Choice {
-            source: n,
-            path: path.clone(),
-            how: How::Once(j.hashed.clone()),
-            reverse: false,
-            rows: w.rows
-                * if self.left[n] {
-                    matches.max(1.0)
-                } else {
-                    matches
-                },
-            cost: 0.0,
+        let (c, rows) = (self.costs, self.rows_after(n, bound, w.rows));
+        let mut best = (f64::INFINITY, 0.0);
+        let (mut path, mut how) = (None, How::Each);
+        let mut offer = |cost: (f64, f64), p: Option<&Path<'e>>, h: &dyn Fn() -> How<'e>| {
+            if cost.0 + cost.1 < best.0 + best.1 {
+                (best, path, how) = (cost, p.cloned(), h());
+            }
         };
-        for (p, each) in &j.lookups {
-            let looked = (c.trip, w.rows * each);
-            if looked.0 + looked.1 < start + flow {
-                (start, flow) = looked;
-                choice.path = Some(p.clone());
-                choice.how = How::Lookup;
+        let stands = self.stands(n);
+        if stands.is_none_or(|s| s.once) {
+            let (a, j) = (self.about(n), self.joined(n, bound));
+            let pairs = if j.hashed.is_empty() {
+                a.kept
+            } else {
+                a.kept * j.share
+            };
+            let probe = if j.hashed.is_empty() { 0.0 } else { c.probe };
+            let (own, once) = &a.alone;
+            let cost = (once + a.kept * c.build, w.rows * (probe + pairs * c.check));
+            offer(cost, own.as_ref(), &|| How::Once(j.hashed.clone()));
+            for (p, each) in &j.lookups {
+                offer((c.trip, w.rows * each), Some(p), &|| How::Lookup);
             }
         }
+        if let Some(s) = stands.filter(|s| s.each.is_some()) {
+            let inputs = self.inputs(s);
+            let runs = match inputs.is_empty() {
+                true => 1.0,
+                false => w.rows.min(self.combinations(inputs.into_iter())),
+            };
+            offer((0.0, runs * self.each[n]), None, &|| How::Each);
+        }
         let way = Way {
-            rows: choice.rows,
-            start: w.start + start,
-            flow: w.flow + flow,
+            rows,
+            start: w.start + best.0,
+            flow: w.flow + best.1,
             ..*w
         };
-        choice.cost = way.start + way.flow;
+        let choice = Choice {
+            source: n,
+            path,
+            how,
+            reverse: false,
+            rows,
+            cost: way.start + way.flow,
+        };
         (choice, way)
     }
 
