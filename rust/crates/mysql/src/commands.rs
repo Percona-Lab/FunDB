@@ -308,7 +308,7 @@ impl Session {
             (true, _) => Scope::Global,
             _ => Scope::Session,
         };
-        let value = match bare(&v.value) {
+        let mut value = match bare(&v.value) {
             Ast::ColumnName(c) => {
                 let word = c.name.name.o().as_str().into_owned();
                 (!word.eq_ignore_ascii_case("DEFAULT"))
@@ -320,7 +320,11 @@ impl Session {
         // The parser has the names of older servers for SET TRANSACTION.
         let name = match &name[..] {
             "tx_isolation" if transaction => "transaction_isolation".into(),
-            "tx_read_only" if transaction => "transaction_read_only".into(),
+            "tx_read_only" if transaction => {
+                // READ ONLY is the text '1'.
+                value = value.map(|v| Value::int((v.get().s == b"1") as i64).to_owned());
+                "transaction_read_only".into()
+            }
             _ => name,
         };
         let one_shot = name == "tx_isolation_one_shot";
