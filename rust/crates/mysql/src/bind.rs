@@ -17,6 +17,7 @@ use fundb_parser::{
     TrimDirectionType, UnaryOperationExpr, VariableExpr, deep,
 };
 use fundb_store::catalog::ColumnType;
+use fundb_store::catalog::Compat;
 use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
 use std::sync::Arc;
 
@@ -424,6 +425,14 @@ impl Binder<'_> {
             Place::Lenient
         };
         let b = &mut self.build;
+        let listed = rows.iter().flatten().all(|e| e.value().is_some());
+        if rows.len() > 1 && !listed {
+            for row in &mut rows {
+                for (e, l) in row.iter_mut().zip(&left) {
+                    *e = b.same_bits(e.clone(), &l.t);
+                }
+            }
+        }
         let left = match (
             <[Expr; 1]>::try_from(left),
             rows.iter().all(|r| r[0].t.is_number()),
@@ -476,7 +485,7 @@ impl Binder<'_> {
                         "case..when",
                         (Cmp::Eq, false),
                         v.clone(),
-                        when,
+                        b.same_bits(when, &v.t),
                         Place::Alone,
                     )?,
                     None => b.condition(when),
@@ -580,12 +589,7 @@ impl Binder<'_> {
             }
             "trim" if x.args.len() > 1 => {
                 let (of, what) = (self.expr(&x.args[0])?, &x.args[1]);
-                let what = match what {
-                    Ast::Value(v) if *v.value() == parser::Value::Null => {
-                        Expr::literal(&Value::string(b" "))
-                    }
-                    e => self.expr(e)?,
-                };
+                let what = self.expr(what)?;
                 let direction = match x.args.get(2) {
                     Some(Ast::TrimDirection(d)) => d.direction,
                     _ => TrimDirectionType::Both,
@@ -604,16 +608,30 @@ impl Binder<'_> {
             }
             _ => {}
         }
-        let Some(f) = functions::find(name) else {
+        let Some(f) = functions::find(name).filter(|_| !self.is_gone(name)) else {
             return Err(self.no_function(name, &x.fn_name.o().as_str()));
         };
         let args = self.all(&x.args)?;
         self.call(f, &x.fn_name.o().as_str(), args)
     }
 
+    /// Whether the server that the session behaves like does not have a function.
+    fn is_gone(&self, name: &str) -> bool {
+        const NOT_IN_MARIADB: [&str; 7] = [
+            "bin_to_uuid",
+            "icu_version",
+            "is_uuid",
+            "regexp_like",
+            "statement_digest",
+            "statement_digest_text",
+            "uuid_to_bin",
+        ];
+        self.build.modes.compat == Compat::MariaDb && NOT_IN_MARIADB.contains(&name)
+    }
+
     /// The error for a function that is not in the tables.
     fn no_function(&self, name: &str, shown: &str) -> fundb_engine::Error {
-        if functions::is_known(name) {
+        if functions::is_known(name) && !self.is_gone(name) {
             return unsupported(format!("the function {name}()"));
         }
         match &self.schema {
@@ -973,6 +991,14 @@ impl Binder<'_> {
             return Err(unsupported("a SEPARATOR that is not constant"));
         };
         let parts = args.len();
+        let args_of_years = |a: Expr| {
+            if a.t.is_year() {
+                self.build.as_text(a)
+            } else {
+                a
+            }
+        };
+        let mut args: Vec<Expr> = args.into_iter().map(args_of_years).collect();
         let mut order = vec![];
         let mut descends = vec![];
         for item in x.order.iter().flat_map(|o| &o.items) {

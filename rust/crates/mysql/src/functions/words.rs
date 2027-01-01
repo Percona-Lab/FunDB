@@ -340,10 +340,11 @@ fn soundex<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
         true => b"01230120022455012623010202"[(c.to_ascii_uppercase() as u8 - b'A') as usize],
         false => b'0',
     };
+    let binary = a[0].kind == Kind::Bytes;
     let s = String::from_utf8_lossy(a[0].text(arena));
     let mut letters = s
         .chars()
-        .filter(|c| c.is_ascii_alphabetic() || !c.is_ascii());
+        .filter(|c| c.is_ascii_alphabetic() || !binary && !c.is_ascii());
     let Some(first) = letters.next() else {
         return Ok(Value::string(b""));
     };
@@ -602,7 +603,11 @@ fn weights<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a
             let sign = if a[0].kind == Kind::Int { 1 << 63 } else { 0 };
             out.extend_from_slice(&(a[0].n ^ sign).to_be_bytes());
         }
-        Kind::Bytes => out.extend_from_slice(s),
+        Kind::Enum | Kind::Set => out.extend_from_slice(&(a[0].n ^ 1 << 63).to_be_bytes()),
+        Kind::Bytes => {
+            let size = if a[2].n > 0 { a[2].n as usize } else { s.len() };
+            out.extend_from_slice(&s[..size.min(s.len())]);
+        }
         Kind::String => {
             let c = Collation::from_number(a[1].n as u8).unwrap_or_default();
             let size = a[2].n as usize;

@@ -20,7 +20,8 @@ mod words;
 pub use aes::BLOCK_MODES;
 pub use clock::{at_start, get_format, local, zone_named};
 pub use date::format_time;
-pub use encode::as_bits;
+pub use encode::{as_bits, integer};
+pub use interval::text_of_time;
 pub use interval::{add_interval, difference, extract};
 pub use number::{
     arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
@@ -257,7 +258,16 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     let all = args.iter().all(|a| a.t.not_null);
     let is_in = |t: &[Entry]| t.iter().any(|e| std::ptr::eq(e, f));
     let in_numbers = is_in(number::TABLE);
+    let of_value = [
+        "charset",
+        "collation",
+        "coercibility",
+        "weight_string",
+        "format",
+        "hex",
+    ];
     let as_is = in_numbers
+        || of_value.contains(&f.name)
         || [date::TABLE, clock::TABLE, control::TABLE]
             .into_iter()
             .any(is_in);
@@ -266,6 +276,7 @@ pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Ex
     let args: Vec<Expr> = args
         .map(|(i, a)| match () {
             _ if whole.contains(&i) => b.as_whole(a),
+            _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
             _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
             _ if as_is => a,
             _ => year_as_text(b, a),
@@ -332,7 +343,7 @@ fn whole_arguments(name: &str) -> &'static [usize] {
         "substring" | "insert_func" => &[1, 2],
         "substring_index" | "locate" => &[2],
         "export_set" => &[4],
-        "space" | "elt" | "benchmark" | "random_bytes" => &[0],
+        "space" | "elt" | "benchmark" | "random_bytes" | "rand" => &[0],
         "regexp_substr" => &[2, 3],
         "regexp_instr" => &[2, 3, 4],
         "regexp_replace" => &[3, 4],

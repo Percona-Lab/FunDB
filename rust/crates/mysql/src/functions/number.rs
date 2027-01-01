@@ -17,6 +17,7 @@ const FLOAT: Returns = Returns::Maybe(Type::of(Kind::Float));
 
 pub const TABLE: &[Entry] = &[
     special("abs", 1, 1, |b, args| {
+        let args = vec![b.as_number(args[0].clone(), false)];
         let mut t = args[0].t;
         (t.truth, t.fill, t.short) = (false, 0, false);
         if !t.is_number() {
@@ -28,6 +29,7 @@ pub const TABLE: &[Entry] = &[
         Ok(b.strict(t, abs, args))
     }),
     special("pow", 2, 2, |b, args| {
+        let args = args.into_iter().map(|a| b.as_number(a, false)).collect();
         Ok(b.strict(Type::of(Kind::Float), pow, args))
     }),
     special("mod", 2, 2, |b, args| {
@@ -143,6 +145,9 @@ fn logarithm<'a>(cx: &mut Cx, a: &[Value], arena: &Arena, f: fn(f64) -> f64) -> 
 }
 
 fn abs<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    if a[0].is_text() || a[0].kind == Kind::Float {
+        return Ok(Value::float(as_real(&a[0], arena).abs()));
+    }
     let v = to_number(&a[0], arena);
     if v.kind == Kind::Float {
         return Ok(Value::float(v.as_float().abs()));
@@ -278,6 +283,9 @@ fn negative<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'
             return Err(out_of_range("BIGINT"));
         }
         return Ok(Value::int((a[0].n as i64).wrapping_neg()));
+    }
+    if a[0].is_text() || a[0].kind == Kind::Float {
+        return Ok(Value::float(-a[0].as_float()));
     }
     value::arithmetic(b'-', &Value::int(0), &a[0], arena)
 }
@@ -437,7 +445,8 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
         .iter()
         .all(|a| a.t.is_time() || a.t.kind == Kind::Time || a.t.is_null());
     if dates && !only_times {
-        // Other values are read as dates, and the result is the text of one.
+        // Other values are read as dates, and the result is the text of one. What is no date
+        // is never the result.
         let t = match has(Kind::Datetime) {
             true => Type::of(Kind::Datetime).scale(args.iter().fold(0, |n, a| n.max(a.t.scale))),
             false => Type::of(Kind::Date),
@@ -447,9 +456,11 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
         } else {
             t
         };
+        let last = if largest { 0 } else { u64::MAX >> 1 };
+        let last = Value::number_of(t.kind, t.scale, last);
         let args = args
             .into_iter()
-            .map(|a| super::clock::as_date(b, a, t, false));
+            .map(|a| super::clock::as_date(b, a, t, false, Some(last)));
         let e = b.strict(t, f, args.collect());
         return Ok(b.as_text(e));
     }

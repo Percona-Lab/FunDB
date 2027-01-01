@@ -122,6 +122,13 @@ fn nullif(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     let Ok([l, r]) = <[Expr; 2]>::try_from(args) else {
         return Ok(Expr::null());
     };
+    let year = l
+        .known()
+        .filter(|v| r.t.is_year() && v.is_integer() && (1..100).contains(&v.n));
+    let l = match year.map(|v| v.as_int()) {
+        Some(y) => Expr::literal(&Value::int(y + if y < 70 { 2000 } else { 1900 })),
+        None => l,
+    };
     let mut t = l.t.nullable();
     t.truth = false;
     // MySQL computes it again for the result.

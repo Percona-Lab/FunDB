@@ -276,7 +276,7 @@ const OWN: [u32; 20] = [
 ];
 
 /// An error of the parser with the number and text that MySQL has for it.
-fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
+pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
     match code {
         1115 => unsupported(String::from_utf8_lossy(e.message())),
