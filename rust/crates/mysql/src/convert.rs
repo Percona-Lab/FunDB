@@ -2,9 +2,10 @@
 
 use crate::error::{code, error};
 use crate::front::{Cx, Front};
+use crate::types::Type;
 use crate::value::{
-    self, bits, date_digits, in_warning, number_in, parse_float, printable, round_decimal, to_decimal,
-    to_number, trim, truth,
+    self, bits, date_digits, in_warning, number_in, parse_float, printable, round_decimal,
+    to_decimal, to_number, trim, truth,
 };
 use fundb_engine::{Error, Result};
 use fundb_store::catalog::{Column, ColumnType};
@@ -394,7 +395,8 @@ fn string<'a>(c: &Column, mut s: &'a [u8], row: u64, arena: &'a Arena) -> Result
         let more = if wrong.len() > 6 { "..." } else { "" };
         let shown = printable(&wrong[..wrong.len().min(6)]);
         let name = &c.name;
-        let text = format!("Incorrect string value: '{shown}{more}' for column '{name}' at row {row}");
+        let text =
+            format!("Incorrect string value: '{shown}{more}' for column '{name}' at row {row}");
         error(code::WRONG_FOR_FIELD, text)
     })?;
     if c.kind == ColumnType::Char {
@@ -847,4 +849,72 @@ fn lookup_column(c: &Column) -> Column {
         scale: c.scale,
         ..Column::default()
     }
+}
+
+/// The column that holds the values of an expression, as CREATE TABLE ... SELECT makes it.
+pub fn column_for(name: &str, t: &Type) -> Column {
+    let mut c = Column {
+        name: name.into(),
+        not_null: t.not_null,
+        ..Column::default()
+    };
+    match t.kind {
+        Kind::Int | Kind::Uint => {
+            c.unsigned = t.kind == Kind::Uint;
+            c.kind = match t.width {
+                _ if t.truth => ColumnType::Int,
+                Some(w) => w,
+                None if t.length > 0 && t.length < 10 => ColumnType::Int,
+                None => ColumnType::BigInt,
+            };
+            if c.kind == ColumnType::Bit {
+                c.length = t.length;
+            }
+        }
+        Kind::Decimal => {
+            (c.kind, c.scale) = (ColumnType::Decimal, t.scale);
+            c.length = t.length.max(t.scale as u32 + 1).min(65);
+        }
+        Kind::Float => {
+            c.kind = if t.short {
+                ColumnType::Float
+            } else {
+                ColumnType::Double
+            };
+            if t.scale > 0 && t.scale <= 30 {
+                let length = if t.length > 0 {
+                    t.length
+                } else {
+                    17 + t.scale as u32
+                };
+                (c.length, c.scale) = (length, t.scale);
+            }
+        }
+        Kind::Datetime => {
+            (c.kind, c.scale) = (ColumnType::Datetime, t.scale);
+            if t.width == Some(ColumnType::Timestamp) {
+                c.kind = ColumnType::Timestamp;
+            }
+        }
+        Kind::Date => c.kind = ColumnType::Date,
+        Kind::Time => (c.kind, c.scale) = (ColumnType::Time, t.scale),
+        Kind::Json => c.kind = ColumnType::Json,
+        Kind::Null => (c.kind, c.binary) = (ColumnType::Varchar, true),
+        _ => {
+            (c.kind, c.length) = (ColumnType::Varchar, t.length);
+            c.binary = t.kind == Kind::Bytes;
+            c.collation = t.collation.into();
+            if c.binary {
+                c.collation = Default::default();
+            }
+            if c.length > 16383 {
+                let wide = if c.binary { 1 } else { 4 };
+                let bytes = t.length as u64 * wide;
+                let sizes = &crate::describe::TEXT_SIZES[1..];
+                let fits = sizes.iter().find(|s| bytes <= s.1 as u64);
+                (c.kind, c.length) = (ColumnType::Text, fits.map_or(u32::MAX, |s| s.1));
+            }
+        }
+    }
+    c
 }

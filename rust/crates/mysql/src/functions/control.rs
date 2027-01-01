@@ -121,14 +121,13 @@ fn nullif(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     };
     let mut t = l.t.nullable();
     t.truth = false;
-    b.with(l, |b, l| {
-        let same = b.compare("nullif", (Cmp::Eq, false), l.clone(), r, Place::Lenient)?;
-        let arm = Arm {
-            when: same,
-            then: Some(Expr::null()),
-        };
-        Ok(b.case(vec![arm], l, t))
-    })
+    // MySQL computes it again for the result.
+    let same = b.compare("nullif", (Cmp::Eq, false), l.clone(), r, Place::Lenient)?;
+    let arm = Arm {
+        when: same,
+        then: Some(Expr::null()),
+    };
+    Ok(b.case(vec![arm], l, t))
 }
 
 impl Build {

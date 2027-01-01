@@ -232,6 +232,8 @@ struct Said {
 struct Ran {
     counts: Counts,
     rows: u64,
+    /// For FOUND_ROWS(), unless it keeps what it was.
+    found: Option<u64>,
 }
 
 /// What a run needs besides the transaction.
@@ -251,6 +253,9 @@ struct Attempt<'x> {
     /// It should lock rows and does not. See `Done::doubtful`.
     unlocked: bool,
     most_warnings: usize,
+    most_rounds: u64,
+    /// FOUND_ROWS() is to tell about it.
+    noted: bool,
 }
 
 impl Attempt<'_> {
@@ -265,6 +270,7 @@ impl Attempt<'_> {
         let (account, stop) = (self.account.clone(), self.stop.clone());
         let mut run = Run::new(cx, account, self.pool, stop, self.numbers);
         run.cx.most_warnings = self.most_warnings;
+        run.most_rounds = self.most_rounds;
         run.txn = txn;
         let p = self.plan;
         let done = drive(
@@ -282,6 +288,7 @@ impl Attempt<'_> {
         self.said.count = run.cx.warned;
         self.said.warnings = std::mem::take(&mut run.cx.warnings);
         let rows = done?;
+        let found = self.noted.then(|| run.passed.unwrap_or(rows));
         let counts = run.counts;
         let doubtful = match p.purpose {
             Purpose::Rows => rows == 0 || self.unlocked,
@@ -289,7 +296,11 @@ impl Attempt<'_> {
             Purpose::Update | Purpose::Delete => counts.found + counts.deleted == 0,
         };
         Ok(Done {
-            value: Ran { counts, rows },
+            value: Ran {
+                counts,
+                rows,
+                found,
+            },
             writes: run.writes.take(),
             doubtful,
         })
@@ -1032,6 +1043,8 @@ impl Session {
                         },
                         unlocked: shape.shares && self.vars.lock_mode == LockMode::Optimistic,
                         most_warnings: self.vars.most_warnings,
+                        most_rounds: self.vars.most_rounds,
+                        noted: !matches!(task, Task::Show(x) if crate::listing::is_about_warnings(x)),
                         slot: &self.slot,
                     };
                     let done = attempt.run(txn.as_deref_mut(), sink.as_mut()).await;
@@ -1042,6 +1055,7 @@ impl Session {
                     let left = match left {
                         Ok(Some(ran)) => {
                             let about = (&plan.purpose, found);
+                            self.vars.notes.extend_from_slice(&plan.notes);
                             if let Purpose::Insert(i) = plan.purpose
                                 && literals
                             {
@@ -1156,7 +1170,7 @@ fn ended(
     o.warnings = warned.min(u16::MAX as u64) as u16;
     match purpose {
         Purpose::Rows => {
-            shared.found_rows = ran.rows;
+            shared.found_rows = ran.found.unwrap_or(shared.found_rows);
             shared.row_count = -1;
             o.insert_id = 0;
         }

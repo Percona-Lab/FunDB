@@ -80,7 +80,8 @@ impl<K: Hash + Eq, V> Cache<K, V> {
         let entry = Entry {
             value,
             size,
-            used: AtomicBool::new(false),
+            // What is replaced was used.
+            used: AtomicBool::new(part.map.contains_key(&k)),
         };
         part.size += size;
         match part.map.insert(k.clone(), entry) {

@@ -198,8 +198,8 @@ impl<'e> Optimizer<'e> {
         match &self.block.sources[n].what {
             What::Table(t) => self.estimates.rows(t).max(1.0),
             What::Rows(r) => r.len() as f64,
-            What::Row(_) => 1.0,
-            What::Derived(_) => ROWS / 10.0,
+            What::Derived(_) | What::Recursive(_) => ROWS / 10.0,
+            What::Recent(_) | What::Row(_) => 1.0,
         }
     }
 

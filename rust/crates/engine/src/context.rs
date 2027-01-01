@@ -40,6 +40,7 @@ pub struct Context<'r> {
     pub(crate) before: u64,
     /// The rows of the chunk that are counted, if it is not all of them.
     counted: Option<Vec<u32>>,
+    quiet: bool,
     /// Lists of rows to be used again.
     spare: Vec<Vec<u32>>,
 }
@@ -56,6 +57,7 @@ impl<'r> Context<'r> {
             row: 0,
             before: 0,
             counted: None,
+            quiet: false,
             spare: vec![],
         }
     }
@@ -104,10 +106,17 @@ impl<'r> Context<'r> {
         }
     }
 
+    /// Whether warnings do not matter now.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+
     /// Calls something whose warnings do not matter.
     pub fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let (fresh, warned) = (self.fresh.len(), self.warned);
+        let was = std::mem::replace(&mut self.quiet, true);
         let t = f(self);
+        self.quiet = was;
         self.fresh.truncate(fresh);
         self.warned = warned;
         t

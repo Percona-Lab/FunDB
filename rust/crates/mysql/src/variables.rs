@@ -363,6 +363,8 @@ pub struct Vars {
     pub select_limit: u64,
     /// Of warnings that are kept.
     pub most_warnings: usize,
+    /// How often a part of a recursive query may run.
+    pub most_rounds: u64,
     pub shared: Arc<Mutex<Shared>>,
     /// What SHOW WARNINGS shows.
     pub warnings: Vec<Raised>,
@@ -498,6 +500,7 @@ impl Vars {
             lock_mode: LockMode::Pessimistic,
             select_limit: MAX,
             most_warnings: 1024,
+            most_rounds: 1000,
             shared: Arc::default(),
             warnings: vec![],
             warned: 0,
@@ -698,6 +701,7 @@ impl Vars {
             "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             LOCK_MODE => self.lock_mode = lock_mode_of(&upper),
             "sql_select_limit" => self.select_limit = v.n,
+            "cte_max_recursion_depth" => self.most_rounds = v.n,
             "max_error_count" => self.most_warnings = v.n as usize,
             "collation_connection" => return self.set_collation(&words),
             "collation_database" | "default_collation_for_utf8mb4" => {

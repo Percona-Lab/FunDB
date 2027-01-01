@@ -6,8 +6,7 @@ use super::stored::{self, Of};
 use crate::convert::assign;
 use crate::describe::{TEXT_SIZES, text_of};
 use crate::error::{error, unsupported};
-use crate::expr::Build;
-use crate::scope::{Binder, Scope};
+use crate::scope::Scope;
 use crate::variables::Vars;
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
@@ -16,30 +15,12 @@ use fundb_parser::{
 };
 use fundb_store::catalog::{Collated, Column, ColumnType};
 use fundb_store::{Arena, Catalog, OwnedValue, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The value of a constant in a definition.
 pub fn constant(vars: &Vars, e: &Ast) -> Result<Option<OwnedValue>> {
-    let mut b = Binder {
-        build: Build::new(vars.modes.clone(), vars.text),
-        catalog: Arc::new(Catalog::default()),
-        schema: None,
-        variables: vars,
-        user_types: HashMap::new(),
-        limits: vec![],
-        params: vec![],
-        markers: vec![],
-        next_param: 0,
-        uses: vec![],
-        volatile: false,
-        assigns: false,
-        scopes: vec![Scope::default()],
-        with: vec![],
-        indexed: false,
-        new_row: None,
-        old_values: 0,
-    };
+    let mut b = crate::statement::binder(vars, None, &Arc::new(Catalog::default()));
+    b.scopes.push(Scope::default());
     let e = b.expr(e)?;
     Ok(e.known().map(|v| v.to_owned()))
 }
