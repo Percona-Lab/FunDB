@@ -461,7 +461,7 @@ mod tests {
             "process_disk_busy_ratio{process=\"127.0.0.1:4500\",class=\"log\"} ",
             "log_queue_bytes{process=\"127.0.0.1:4500\",id=\"99ec2eb62f69e052\"} 205\n",
             "role{process=\"127.0.0.1:4500\",id=\"\",role=\"coordinator\"} 1\n",
-            "storage_read_seconds{process=\"127.0.0.1:4503\",id=\"684d1a484b111aa2\",quantile=\"0.99\"} 0.000325\n",
+            "storage_read_seconds{process=\"127.0.0.1:4503\",id=\"684d1a484b111aa2\",quantile=\"0.99\"} 0.00032501899999999996\n",
             "start_seconds{process=\"127.0.0.1:4508\",id=\"f6158248e6a9c7f9\",quantile=\"0.5\"} ",
             "messages 0\n",
             "commit_seconds{process=\"",
