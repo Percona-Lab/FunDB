@@ -324,6 +324,10 @@ impl Session {
                     .then(|| Value::string(word.as_bytes()).to_owned())
             }
             Ast::Default(_) => None,
+            // The parser writes READ ONLY as a text.
+            Ast::Value(x) if transaction && name == "tx_read_only" => {
+                Some(Value::int((x.get_string() == b"1") as i64).to_owned())
+            }
             e => Some(self.evaluate(e).await?),
         };
         // The parser has the names of older servers for SET TRANSACTION.

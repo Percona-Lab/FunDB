@@ -94,7 +94,7 @@ impl Database {
                     known.insert((p.id, 0));
                     known.extend(p.indexes.iter().map(|ix| (p.id, ix.id)));
                 }
-                for r in &table.def.rewrite {
+                if let Some(r) = &table.def.rewrite {
                     known.insert((r.id, 0));
                     let parts = r.parts.iter().flat_map(|&(a, b)| a..=b);
                     known.extend(parts.map(|id| (id, 0)));
