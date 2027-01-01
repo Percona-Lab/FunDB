@@ -156,8 +156,10 @@ async fn run(o: &Options) -> Result<(), Failure> {
         plans: (most / 256) as usize,
     };
     let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
+    let server = Arc::new(Server::new(db, limits));
+    server.refresh().await.map_err(|e| format!("{e:?}"))?;
     let service = Arc::new(Service {
-        server: Arc::new(Server::new(db, limits)),
+        server: server.clone(),
         administrator: Arc::new(Administrator {
             name: o.get("user").unwrap_or("root").into(),
             plugin,
@@ -165,7 +167,7 @@ async fn run(o: &Options) -> Result<(), Failure> {
             digest: Mutex::default(),
         }),
         config: Arc::new(Config {
-            version: fundb_mysql::VERSION.into(),
+            version: fundb_mysql::version(server.globals.compat()).into(),
             capabilities: capability::MYSQL,
             collation: 255,
             plugin,

@@ -15,11 +15,12 @@ use crate::query::{Block, Output};
 use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
-use crate::variables::Vars;
+use crate::variables::{Vars, reworded};
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
-    self as parser, Expr as Ast, NodeRef, Parser, SelectLockType, ShowStmt, Stmt, deep,
+    self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, ShowStmt,
+    Stmt, deep,
 };
 use fundb_store::table::Table;
 use fundb_store::{Catalog, OwnedValue, Value};
@@ -40,6 +41,10 @@ pub struct Shape {
     pub locks: bool,
     /// A query shares the locks of the rows that it reads.
     pub shares: bool,
+    /// The system variables that it reads, and whether it asks for the global values.
+    pub system: Vec<(Box<str>, bool)>,
+    /// The hints SET_VAR.
+    pub hints: Vec<HintSetVar>,
     /// Parameters that stand for literals on which the plan depends.
     fixed: Mutex<Vec<u32>>,
     has_fixed: AtomicBool,
@@ -72,6 +77,8 @@ impl Shape {
             tables: false,
             locks: false,
             shares: false,
+            system: vec![],
+            hints: vec![],
             fixed: Mutex::default(),
             has_fixed: AtomicBool::new(false),
         }
@@ -82,6 +89,15 @@ impl Shape {
         walk(n, &mut |n| match n {
             NodeRef::ParamMarkerExpr(x) => self.markers.push(x.offset),
             NodeRef::TableName(_) => self.tables = true,
+            NodeRef::VariableExpr(x) if x.is_system => {
+                let name = x.name.as_str().to_ascii_lowercase();
+                self.system.push((name.into(), x.is_global));
+            }
+            NodeRef::TableOptimizerHint(x) => {
+                if let HintData::SetVar(v) = &x.hint_data {
+                    self.hints.push((**v).clone());
+                }
+            }
             NodeRef::SelectStmt(x) => {
                 let how = x.lock_info.as_ref().map(|l| l.lock_type);
                 match how.unwrap_or_default() {
@@ -288,7 +304,14 @@ impl Statements {
     fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
         let mut p = Parser::new();
         p.sql_mode = vars.modes.flags;
-        let tree = p.parse(sql).map_err(|e| {
+        let mut tree = p.parse(sql);
+        if tree.is_err()
+            && !vars.modes.is_maria()
+            && let Some(other) = reworded(sql)?
+        {
+            tree = p.parse(other.as_bytes());
+        }
+        let tree = tree.map_err(|e| {
             let own = OWN.contains(&(e.code() as u32));
             match known_statement(sql).filter(|_| !own) {
                 Some(what) => unsupported(what),

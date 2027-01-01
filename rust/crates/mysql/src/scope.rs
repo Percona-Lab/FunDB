@@ -19,6 +19,8 @@ use std::sync::Arc;
 pub trait Variables {
     /// @@name or @@global.name
     fn system(&self, name: &str, global: bool) -> Result<OwnedValue>;
+    /// @@session.name
+    fn of_session(&self, name: &str) -> Result<OwnedValue>;
     /// A table of `information_schema` or the like, with its rows.
     fn rows_of(&self, binder: &Binder, schema: &str, name: &str) -> Result<Option<Source>>;
 }

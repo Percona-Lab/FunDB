@@ -242,6 +242,18 @@ impl Database {
         self.0.line.lock().await
     }
 
+    /// Stores global values of system variables, or removes them.
+    pub async fn change_settings(&self, all: &[(&str, Option<catalog::Setting>)]) -> Result<()> {
+        crate::change!(self, d, {
+            for (name, value) in all {
+                let key = d.keyspace().setting(name);
+                let value = value.as_ref().map(catalog::encode).transpose()?;
+                d.put(&key, value.as_deref())?;
+            }
+            Ok(())
+        })
+    }
+
     pub async fn create_schema(&self, name: &str, def: &catalog::Schema) -> Result<()> {
         crate::change!(self, d, {
             match d.schema(name) {
