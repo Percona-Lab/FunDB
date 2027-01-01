@@ -45,6 +45,12 @@ func zonesSetup(g *generator) []string {
 }
 
 func zonesQuery(g *generator) string {
+	// In a repeated hour it depends on MySQL's plan whether two times that are shown alike are equal.
+	if g.IntN(7) == 0 {
+		return strings.NewReplacer("ZONE", g.pick("UTC", "-11:30", "Asia/Tokyo"), "MOMENT", g.moment(), "COL", g.pick("ts", "t3", "d")).Replace(g.pick(
+			"SELECT /*+ SET_VAR(time_zone='ZONE') */ x.id, y.ts, y.n, y.g FROM z1 x LEFT JOIN z2 y ON x.COL = y.ts",
+			"SELECT /*+ SET_VAR(time_zone='ZONE') */ id FROM z1 WHERE dt > 'MOMENT' AND ts IN (SELECT ts FROM z2)"))
+	}
 	c, op, m := g.pick("ts", "t3", "d"), g.pick("=", "<", "<=", ">", ">=", "<=>", "<>"), g.moment()
 	return g.in(strings.NewReplacer("COL", c, "OP", op, "MOMENT", m, "OTHER", g.moment(), "NUMBER", fmt.Sprint(g.IntN(300))).Replace(g.pick(
 		"SELECT id, ts, t3, dt, d FROM z1 WHERE COL OP 'MOMENT'",
@@ -54,12 +60,10 @@ func zonesQuery(g *generator) string {
 		"SELECT DATE(COL), COUNT(*), MIN(COL), MAX(ts) FROM z1 WHERE COL > '1970-01-05' GROUP BY DATE(COL)",
 		"SELECT MIN(COL), MAX(COL), COUNT(DISTINCT DATE(COL)), SUM(UNIX_TIMESTAMP(COL)) FROM z1 WHERE COL > '1970-01-05'",
 		"SELECT x.id, y.id, x.ts FROM z1 x JOIN z1 y ON x.ts = y.dt WHERE x.id < 60",
-		"SELECT x.id, y.ts, y.n, y.g FROM z1 x LEFT JOIN z2 y ON x.COL = y.ts",
 		"SELECT HOUR(COL), CONCAT(COL, ''), COL + 0, CAST(COL AS CHAR), UNIX_TIMESTAMP(COL) FROM z1 WHERE id = NUMBER",
 		"SELECT id, v FROM (SELECT id, COL v FROM z1) q WHERE v OP 'MOMENT'",
 		"SELECT id, LAG(COL) OVER (ORDER BY id), IF(k > 5, COL, dt), COALESCE(COL, 1) FROM z1",
 		"SELECT ts FROM z1 UNION SELECT dt FROM z1",
-		"SELECT id FROM z1 WHERE dt > 'MOMENT' AND ts IN (SELECT ts FROM z2)",
 		"SELECT id, (SELECT MAX(ts) FROM z2) FROM z1 WHERE COL = dt",
 	)), false)
 }
