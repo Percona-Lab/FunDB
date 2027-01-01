@@ -1,0 +1,23 @@
+[package]
+name = "fundb-wire"
+description = "The server's side of the MySQL protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fundb-store = { path = "../store" }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+libc = "0.2"
+pem = "4"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
+zeroize = "1"
+zstd-safe = { version = "7", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-util", "sync"] }

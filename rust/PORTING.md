@@ -42,7 +42,7 @@ PostgreSQL starts after step 7. Its needs shape the structure now: `engine` know
 
 ## Crates
 
-`parser` (MySQL and MariaDB grammar), `collate`, `fdb` (client), `store`, `engine` (plans and how they run), `mysql` (front end: names,
+`parser` (MySQL and MariaDB grammar), `collate`, `fdb` (client), `store`, `wire` (MySQL's network protocol), `engine` (plans and how they run), `mysql` (front end: names,
 types, functions, `information_schema`), `server` (protocols), then `geo`, `vector`, `export`, `js`, `binlog`, `agents`.
 A crate knows only those before it. `parser` is used only by `mysql`.
 
