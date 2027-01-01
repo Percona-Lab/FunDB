@@ -532,3 +532,30 @@ async fn recursion_and_rows() {
         c.is("SELECT FOUND_ROWS()", &[found]).await;
     }
 }
+
+/// A panic ends the statement and its transaction, and nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panics() {
+    let server = server("panics").await;
+    let end = Arc::new(|| panic!("this one is part of the test"));
+    let mut a = Client(Session::new(&server, 1 << 20, "root", "localhost", end).unwrap());
+    let mut b = client(&server);
+    a.run("USE s; CREATE TABLE t (id INT PRIMARY KEY, v INT); INSERT INTO t VALUES (1, 1)")
+        .await;
+    b.run("USE s; SET innodb_lock_wait_timeout = 5").await;
+    for begin in ["BEGIN", "SET autocommit = 0"] {
+        a.run(begin).await;
+        a.run("UPDATE t SET v = v + 10 WHERE id = 1").await;
+        a.fails("KILL 1048576", 1105).await;
+        b.run("UPDATE t SET v = v + 1 WHERE id = 1").await;
+        a.is(
+            "SELECT COUNT(*) FROM information_schema.processlist WHERE info LIKE 'KILL%'",
+            &["0"],
+        )
+        .await;
+        a.run("ROLLBACK").await;
+    }
+    a.is("SELECT v FROM t", &["3"]).await;
+    a.fails("KILL 1048576", 1105).await;
+    a.is("SELECT v FROM t", &["3"]).await;
+}
