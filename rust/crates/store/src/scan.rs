@@ -352,6 +352,7 @@ impl Scan<'_> {
                 let p = &self.access.table.parts[at.part];
                 let uses = self.access.index.map_or(&p.uses, |ix| &p.indexes[ix].uses);
                 uses.note_read(n);
+                t.pace().await?;
                 if self.divided {
                     fetch_apart(t, self.access, &at.view, &mut batch).await?;
                 }

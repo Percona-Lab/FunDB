@@ -51,6 +51,22 @@ fn members(e: &Ast) -> Vec<&Ast> {
     }
 }
 
+/// What DATE'...' and its like stand for, and the name of the type.
+pub fn time_of(name: &str, s: &[u8]) -> (&'static str, Option<Value<'static>>) {
+    use fundb_store::datetime;
+    let fraction = s.iter().rposition(|&b| b == b'.');
+    let scale = fraction.map_or(0, |p| (s.len() - p - 1).min(6) as u8);
+    if name == "timeliteral" {
+        let v = datetime::parse_clock(s, scale).filter(|p| p.1);
+        return ("TIME", v.map(|p| p.0));
+    }
+    let v = datetime::parse_exact_datetime(s, scale);
+    match name {
+        "dateliteral" => ("DATE", v.map(|v| datetime::to_date(&v))),
+        _ => ("DATETIME", v),
+    }
+}
+
 /// The value of a literal and whether it is TRUE or FALSE.
 pub fn literal(x: &parser::ValueExpr, text: Collation) -> Result<(OwnedValue, bool)> {
     let arena = Arena::new(1 << 30);
@@ -711,29 +727,11 @@ impl Binder<'_> {
 
     /// DATE'2026-01-01' and its like.
     fn time_literal(&mut self, name: &str, x: &FuncCallExpr) -> Result<Expr> {
-        use fundb_store::datetime;
         let Some(Ast::Value(v)) = x.args.first() else {
             return Err(unsupported("this literal"));
         };
         let (v, _) = literal(v, self.build.text)?;
-        let fraction = v.s.iter().rposition(|&b| b == b'.');
-        let scale = fraction.map_or(0, |p| (v.s.len() - p - 1).min(6) as u8);
-        let (kind, parsed) = match name {
-            "timeliteral" => (
-                "TIME",
-                datetime::parse_clock(&v.s, scale)
-                    .filter(|p| p.1)
-                    .map(|p| p.0),
-            ),
-            name => {
-                let parsed = datetime::parse_exact_datetime(&v.s, scale);
-                if name == "dateliteral" {
-                    ("DATE", parsed.map(|v| datetime::to_date(&v)))
-                } else {
-                    ("DATETIME", parsed)
-                }
-            }
-        };
+        let (kind, parsed) = time_of(name, &v.s);
         match parsed {
             Some(v) => Ok(Expr::constant(&v)),
             None => Err(value::wrong_time(kind, &v.s)),

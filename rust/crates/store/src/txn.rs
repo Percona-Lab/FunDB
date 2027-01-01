@@ -15,6 +15,7 @@ use crate::log::Log;
 use crate::schemas::{Catalog, METADATA_VERSION, Stamp, stamp};
 use crate::spans::Spans;
 use crate::table::Table;
+use crate::usage::{Meter, Use};
 use fundb_fdb as fdb;
 use fundb_fdb::waits::{Wait, during};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -37,6 +38,10 @@ pub struct Settings {
     /// It may last for longer than FoundationDB allows, if the instance has that option. This is
     /// for transactions with several statements.
     pub long: bool,
+    /// Who pays for what it does.
+    pub payer: Option<Arc<Meter>>,
+    /// It can be slowed down if it has used more than its payers have: nobody waits for it.
+    pub patient: bool,
     /// Counts instead of what the instance has set.
     pub packing: Option<Arc<Packing>>,
 }
@@ -50,6 +55,8 @@ impl Default for Settings {
             session: 0,
             pinned: false,
             long: false,
+            payer: None,
+            patient: false,
             packing: None,
         }
     }
@@ -63,10 +70,27 @@ pub struct Work {
     pub rows: u64,
     /// Bytes of keys and values.
     pub read: u64,
+    /// Transactions that have written something, and how much.
+    pub commits: u64,
     pub written: u64,
     /// How often and how long it waited for locks.
     pub waits: u64,
     pub waited: Duration,
+    /// How long it waited for request units.
+    pub throttled: Duration,
+}
+
+impl Work {
+    fn to_pay(self) -> Use {
+        Use {
+            requests: self.requests,
+            rows: self.rows,
+            read: self.read,
+            commits: self.commits,
+            written: self.written,
+            ..Use::default()
+        }
+    }
 }
 
 /// Something that only its owner uses, so that others can have references to what it is part of.
@@ -145,6 +169,8 @@ pub struct Txn {
     pub(crate) catalog: Option<Arc<Catalog>>,
     pub settings: Settings,
     pub work: Work,
+    /// What of it is paid.
+    pub(crate) paid: Use,
     pub(crate) holder: Holder,
     /// It has locks of other servers.
     pub(crate) shares: bool,
@@ -223,6 +249,7 @@ impl Txn {
             catalog: None,
             settings: Settings::default(),
             work: Work::default(),
+            paid: Use::default(),
             holder: Holder::new(HOLDERS.fetch_add(1, Relaxed)),
             shares: false,
             locked: 0,
@@ -268,6 +295,59 @@ impl Txn {
 
     pub(crate) fn handle(&self) -> &fdb::Database {
         &self.db.0.handles[self.home]
+    }
+
+    /// Who pays: an account, and the tenant that the instance belongs to.
+    fn payers(&self) -> impl Iterator<Item = &Arc<Meter>> {
+        self.settings.payer.iter().chain(self.db.0.payer.get())
+    }
+
+    /// Has the payers pay for what was done since the last time, and for `more`.
+    fn pay(&mut self, more: Use) {
+        let all = self.work.to_pay();
+        let mut u = all.since(&self.paid);
+        self.paid = all;
+        u.add(&more);
+        self.payers().for_each(|m| m.add(&u));
+    }
+
+    /// Returns what was done since the last time. Its payers pay for `more` too.
+    pub fn take_work(&mut self, more: Use) -> Work {
+        let waited = self.work.throttled.as_micros() as u64 + more.waited;
+        self.pay(Use { waited, ..more });
+        self.paid = Use::default();
+        std::mem::take(&mut self.work)
+    }
+
+    /// Lets a long statement wait if its payers have nothing left. That is only for one with
+    /// enough time.
+    pub(crate) async fn pace(&mut self) -> Result<()> {
+        if self.payers().next().is_none() {
+            return Ok(());
+        }
+        self.pay(Use::default());
+        if !self.settings.patient || !self.lasts() {
+            return Ok(());
+        }
+        let begin = Instant::now();
+        let mut waited = false;
+        for m in self.payers() {
+            tokio::select! {
+                biased;
+                w = m.wait(false) => waited |= w,
+                _ = self.settings.stop.stopped() => return Err(Failure::Interrupted),
+            }
+        }
+        if waited {
+            self.work.throttled += begin.elapsed();
+        }
+        Ok(())
+    }
+
+    /// The transaction of FoundationDB, for changes that have nothing to do with rows.
+    pub(crate) fn writes(&mut self) -> &fdb::Transaction {
+        self.dirty = true;
+        &self.tr
     }
 
     /// Has the transaction behave like this from now on.
@@ -516,6 +596,7 @@ impl Txn {
                 Err(e) if e.is(fdb::Error::TOO_LARGE) => return Err(Failure::TooLarge),
                 r => r?,
             }
+            self.work.commits += 1;
             self.work.written += self.written as u64;
             self.db.committed(self.written, self.started.elapsed());
             if self.has_locks() {
@@ -584,7 +665,10 @@ impl Txn {
     pub async fn finish<T>(&mut self, done: Result<T>, tries: &mut usize) -> Result<Option<T>> {
         let e = match done {
             Ok(v) => match self.commit().await {
-                Ok(()) => return Ok(Some(v)),
+                Ok(()) => {
+                    self.pay(Use::default());
+                    return Ok(Some(v));
+                }
                 Err(e) => e,
             },
             Err(e) => e,

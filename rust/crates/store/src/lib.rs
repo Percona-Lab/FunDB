@@ -92,6 +92,7 @@ pub mod statistics;
 pub mod table;
 pub mod tuple;
 pub mod txn;
+pub mod usage;
 pub mod value;
 mod versions;
 

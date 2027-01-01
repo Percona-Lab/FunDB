@@ -532,9 +532,17 @@ impl<'e> Optimizer<'e> {
         let mut found = 1.0 - (1.0 - kept).powf(rows);
         if !own.is_empty() {
             let here = self.distinct(n, &own).max(1.0);
+            let common = match (&own[..], &others[..]) {
+                (&[mine], [other]) => self.common(mine, other[0]),
+                _ => None,
+            };
             let there = self.different_together(others);
-            share /= here.max(there);
-            found = (here / f64::max(here, there)) * (1.0 - (1.0 - kept).powf(rows / here));
+            let [mine, other] = common.unwrap_or([(1.0, 1.0); 2]);
+            let most = f64::max(here * mine.0, there * other.0).max(1.0);
+            share *= mine.1 * other.1 / most;
+            let kept = (kept * mine.1 / mine.0).min(1.0);
+            let all = other.1 * (here * mine.0 / most).min(1.0);
+            found = all * (1.0 - (1.0 - kept).powf(rows / here));
         }
         let mut lookups = vec![];
         if let What::Table(t) = &self.block.sources[n].what {
@@ -555,6 +563,24 @@ impl<'e> Optimizer<'e> {
         });
         self.joins.borrow_mut().insert((n, with), j.clone());
         j
+    }
+
+    /// For two columns that are equal: the share of the rows of each, and of those that its
+    /// conditions leave, with a value that lies where those of the other one are.
+    fn common(&self, l: &Expr, r: &Expr) -> Option<[(f64, f64); 2]> {
+        let about = |e: &Expr| {
+            let c = e.column()?;
+            let a = self.about(c.source as usize);
+            let ends = a.facts.statistics.as_ref()?.ends(c.column as usize)?;
+            Some((a, c.column as usize, ends))
+        };
+        let (l, r) = (about(l)?, about(r)?);
+        let part = |a: &About, c, other| {
+            let (all, kept) = a.facts.within(c, other)?;
+            let all = all.max(1.0 / a.facts.rows);
+            Some((all, kept.min(all * a.facts.rows / a.kept.max(1.0))))
+        };
+        Some([part(&l.0, l.1, &r.2)?, part(&r.0, r.1, &l.2)?])
     }
 
     /// How many different values some keys have together. Each is one of several expressions that

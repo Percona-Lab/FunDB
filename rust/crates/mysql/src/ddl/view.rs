@@ -11,12 +11,14 @@ use crate::origins::{Origins, begin_of, is_unnamed};
 use crate::scope::Variables;
 use crate::session::Session;
 use crate::statement::binder;
+use crate::views::parsed;
 use fundb_parser::{
-    CreateViewStmt, DropTableStmt, Join, Parser, ResultSet, SelectField, SelectStmt,
-    SelectStmtKind, SetOprNode, Stmt, ViewAlgorithm, ViewCheckOption, ViewSecurity, deep,
+    CreateViewStmt, DropTableStmt, Join, ResultSet, SelectField, SelectStmt, SelectStmtKind,
+    SetOprNode, Stmt, ViewAlgorithm, ViewCheckOption, ViewSecurity, deep,
 };
 use fundb_store::Catalog;
 use fundb_store::catalog::View;
+use fundb_store::table::Table;
 use std::sync::Arc;
 
 /// Names that MySQL gives to fields that have none which can be used.
@@ -151,7 +153,7 @@ fn of_tables(j: &Join, schema: &str, c: &Catalog) -> bool {
                 let schema = if given.is_empty() { schema } else { &given };
                 let found = c.table(schema, &t.name.o().as_str());
                 found.is_some_and(|t| match &t.def.view {
-                    Some(v) => deep(|| can_change(v, c)),
+                    Some(v) => deep(|| can_change(t, v, c)),
                     None => true,
                 })
             }
@@ -167,10 +169,28 @@ fn of_tables(j: &Join, schema: &str, c: &Catalog) -> bool {
 }
 
 /// The same for a view that is stored.
-pub fn can_change(v: &View, c: &Catalog) -> bool {
-    let tree = Parser::new().parse_one(v.query.as_bytes());
-    let query = tree.ok().and_then(|s| query_of(&s).ok());
-    query.is_some_and(|q| is_updatable(&q, &v.schema, c))
+pub fn can_change(t: &Table, v: &View, c: &Catalog) -> bool {
+    parsed(t, v).is_some_and(|q| is_updatable(&q, &v.schema, c))
+}
+
+/// Whether a query reads a view, perhaps through others.
+fn reads(n: NodeRef, schema: &str, view: &Table, c: &Catalog) -> bool {
+    if let NodeRef::TableName(t) = n {
+        let given = t.schema.o().as_str();
+        let schema = if given.is_empty() { schema } else { &given };
+        let Some(t) = c.table(schema, &t.name.o().as_str()) else {
+            return false;
+        };
+        let inner = || {
+            let v = t.def.view.as_ref()?;
+            let q = parsed(t, v)?;
+            Some(deep(|| reads((&*q).into(), &v.schema, view, c)))
+        };
+        return t.def.id == view.def.id || inner().unwrap_or(false);
+    }
+    let mut found = false;
+    n.children(&mut |n| found = found || deep(|| reads(n, schema, view, c)));
+    found
 }
 
 /// The query of a view for people. `hidden` is the database that is not shown.
@@ -264,7 +284,13 @@ impl Session {
             return Err(unknown_schema(&schema));
         }
         let altered = is_altered(x.text.original());
-        let old = c.table(&schema, &name).map(|t| &t.def);
+        let old = c.table(&schema, &name);
+        if let Some(t) = old.filter(|t| t.def.view.is_some() && x.or_replace)
+            && reads((&query).into(), self.schema.as_deref().unwrap_or(""), t, &c)
+        {
+            return Err(crate::error::no_such_table(&schema, &name)); // as if it were gone
+        }
+        let old = old.map(|t| &t.def);
         match old {
             Some(t) if t.view.is_none() && x.or_replace => return Err(not_a_view(&schema, &name)),
             Some(_) if is_maybe(x.text.original()) => {
@@ -280,7 +306,7 @@ impl Session {
         let old = old.and_then(|t| t.view.as_ref()).filter(|_| altered);
         let (def, lost) = self.view_of(x, &query, &c, old)?;
         if !def.view.as_ref().is_none_or(|v| v.check.is_empty())
-            && !is_updatable(&query, &schema, &c)
+            && !is_updatable(&query, self.schema.as_deref().unwrap_or(""), &c)
         {
             let text = format!("CHECK OPTION on non-updatable view '{schema}.{name}'");
             return Err(error(1368, text));
@@ -333,6 +359,9 @@ impl Session {
             return Err(crate::scope::other_names());
         }
         for (i, n) in names.iter().enumerate() {
+            if n.is_empty() || n.ends_with(' ') {
+                return Err(error(1166, format!("Incorrect column name '{n}'")));
+            }
             if names[..i].iter().any(|o| o.eq_ignore_ascii_case(n)) {
                 return Err(error(1060, format!("Duplicate column name '{n}'")));
             }

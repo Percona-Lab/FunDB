@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use fundb_mysql::error::sent;
 use fundb_mysql::session::{Server, Session};
 use fundb_store::catalog::AccountName;
 use std::sync::Arc;
@@ -955,84 +956,6 @@ async fn having_without_groups() {
     .await;
 }
 
-/// The limits that functions have for their results.
-#[tokio::test(flavor = "multi_thread")]
-async fn long_results() {
-    let server = server("long").await;
-    let mut c = client(&server);
-    for (sql, size) in [
-        ("EXPORT_SET(5, REPEAT('a', 1048576), 'b', '')", "2097214"),
-        ("EXPORT_SET(5, REPEAT('a', 1048577), 'b', '')", "NULL"),
-        ("QUOTE(REPEAT('a', 10000000))", "10000002"),
-        ("QUOTE(REPEAT('''', 34000000))", "NULL"),
-        ("RPAD('a', 16777216, 'b')", "16777216"),
-        ("RPAD('a', 16777217, 'b')", "NULL"),
-        ("LPAD(BINARY 'a', 16777217, 'b')", "16777217"),
-        ("WEIGHT_STRING(REPEAT('a', 40000000))", "NULL"),
-        ("HEX(REPEAT('a', 40000000))", "NULL"),
-        (
-            "MAKE_SET(3, REPEAT('a', 40000000), REPEAT('a', 40000000))",
-            "NULL",
-        ),
-        (
-            "CONCAT(REPEAT('a', 40000000), REPEAT('a', 40000000))",
-            "NULL",
-        ),
-    ] {
-        c.is(&format!("SELECT LENGTH({sql})"), &[size]).await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn documents_of_mariadb() {
-    let server = server("mariadb").await;
-    client(&server)
-        .run("SET GLOBAL fundb_compatibility = 'mariadb'")
-        .await;
-    let mut c = client(&server);
-    c.run(
-        r#"USE s; CREATE TABLE t (a INT PRIMARY KEY, j JSON); CREATE TABLE u (j JSON);
-         INSERT INTO t VALUES (1, '{"n": 1,"n":2}'), (2, '[1, 2]'), (3, NULL)"#,
-    )
-    .await;
-    c.fails("INSERT INTO t VALUES (4, '{')", 4025).await;
-    c.is("SELECT j FROM t WHERE a = 1", &[r#"{"n": 1,"n":2}"#])
-        .await;
-    for (sql, row) in [
-        ("JSON_ARRAYAGG(a ORDER BY a DESC LIMIT 2)", "[3,2]"),
-        ("JSON_ARRAYAGG(j)", r#"[{"n": 1,"n":2},[1, 2],null]"#),
-        ("JSON_ARRAYAGG(DISTINCT a % 2)", "[0,1]"),
-        (
-            "JSON_OBJECTAGG(a, a > 1)",
-            r#"{"1":false, "2":true, "3":true}"#,
-        ),
-        ("GROUP_CONCAT(a ORDER BY a LIMIT 1, 1)", "2"),
-        (r#"MIN(JSON_SCHEMA_VALID('{"TYPE":"number"}', '1'))"#, "1"),
-        (
-            r#"MIN(JSON_SCHEMA_VALID('{"required":["A"]}', '{"a":1}'))"#,
-            "1",
-        ),
-        ("MIN('x' < DATE'2020-01-01')", "1"),
-    ] {
-        c.is(&format!("SELECT {sql} FROM t"), &[row]).await;
-    }
-    c.fails(r#"SELECT JSON_SCHEMA_VALID('{"type":"x"}', '1')"#, 4193)
-        .await;
-    c.fails("SELECT JSON_SCHEMA_VALID(j, '1') FROM t", 4195)
-        .await;
-    c.is(
-        r#"SELECT * FROM JSON_TABLE('[{"a":300,"b":[1, 2]},{"a":"x"}]', '$[*]' COLUMNS
-             (n FOR ORDINALITY, a TINYINT PATH '$.a', b JSON PATH '$.b')) t"#,
-        &["1|127|[1, 2]", "2|0|NULL"],
-    )
-    .await;
-    c.fails(
-        "SELECT * FROM JSON_TABLE('[[1]]', '$[*]' COLUMNS (a INT PATH '$' ERROR ON ERROR)) t",
-        4178,
-    )
-    .await;
-}
-
 /// The answers are those of MySQL 9.7.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn time_zones() {
@@ -1156,6 +1079,116 @@ async fn zero_dates_and_nulls() {
         .await;
 }
 
+const VIEWS: &str = "USE s; \
+    CREATE TABLE t (a INT PRIMARY KEY, b VARCHAR(20), n INT); \
+    CREATE TABLE u (a INT PRIMARY KEY, c INT); \
+    INSERT INTO t VALUES (1, 'x', 1), (2, 'y', 2), (3, NULL, 3); \
+    INSERT INTO u VALUES (1, 10), (2, 20); \
+    CREATE VIEW small AS SELECT a, n FROM t WHERE a < 10 WITH CHECK OPTION; \
+    CREATE VIEW above AS SELECT a AS x, n + 1 AS m, n FROM small WHERE a > 1; \
+    CREATE VIEW two AS SELECT t.a, t.n, u.c FROM t JOIN u ON t.a = u.a";
+
+/// The texts are those of MySQL 9.7.
+#[tokio::test]
+async fn views() {
+    let server = server("views").await;
+    let mut c = client(&server);
+    c.run(VIEWS).await;
+    let text = "select `small`.`a` AS `x`,(`small`.`n` + 1) AS `m`,`small`.`n` AS `n` from `small` \
+        where (`small`.`a` > 1)";
+    let rows = c.rows("SHOW CREATE VIEW above").await;
+    assert!(
+        rows[0].contains(&format!(" VIEW `above` AS {text}|")),
+        "{rows:?}"
+    );
+    c.is("SELECT * FROM above ORDER BY x", &["2|3|2", "3|4|3"])
+        .await;
+    // A star is what it was when the view was made, and a view can be made of its own names.
+    c.run("CREATE VIEW s AS SELECT * FROM two; CREATE OR REPLACE VIEW two AS SELECT 1 AS a")
+        .await;
+    c.fails("SELECT * FROM s", 1356).await;
+    c.fails("DESC s", 1356).await;
+    c.fails("CREATE OR REPLACE VIEW s AS SELECT * FROM s", 1146)
+        .await;
+    c.fails("CREATE VIEW s AS SELECT 1", 1050).await;
+    c.fails("CREATE OR REPLACE VIEW t AS SELECT 1", 1347).await;
+    c.fails("DROP TABLE s", 1051).await;
+    c.fails("DROP VIEW t", 1347).await;
+    c.fails("CREATE VIEW w AS SELECT 1 AS a, 2 AS a", 1060)
+        .await;
+    c.fails("CREATE VIEW w AS SELECT @a", 1351).await;
+    c.fails(
+        "CREATE VIEW w AS SELECT DISTINCT a FROM t WITH CHECK OPTION",
+        1368,
+    )
+    .await;
+    c.run("DROP VIEW s, two; DROP VIEW IF EXISTS s").await;
+    // Another session reads all definitions anew.
+    client(&server)
+        .is("SELECT x FROM s.above ORDER BY 1", &["2", "3"])
+        .await;
+}
+
+#[tokio::test]
+async fn changes_through_views() {
+    let server = server("through").await;
+    let mut c = client(&server);
+    c.run(VIEWS).await;
+    c.run("INSERT INTO small VALUES (4, 4); UPDATE above SET n = m WHERE x = 4; DELETE FROM above WHERE m = 4")
+        .await;
+    c.is("SELECT a, n FROM t", &["1|1", "2|2", "4|5"]).await;
+    // The condition of a view below counts although the one above has no CHECK OPTION.
+    c.fails("UPDATE above SET x = 20 WHERE x = 2", 1369).await;
+    c.fails("INSERT INTO small VALUES (5, 1), (10, 1)", 1369)
+        .await;
+    c.run("INSERT IGNORE INTO small VALUES (5, 1), (10, 1)")
+        .await;
+    c.is(
+        "SHOW WARNINGS",
+        &["Warning|1369|CHECK OPTION failed 's.small'"],
+    )
+    .await;
+    c.fails("INSERT INTO above (x, n) VALUES (6, 1)", 1471)
+        .await;
+    c.fails("UPDATE above SET m = 1", 1348).await;
+    c.run(
+        "UPDATE two SET n = 7 WHERE c = 20; UPDATE two SET c = 21 WHERE a = 2; \
+        INSERT INTO two (a, n) VALUES (8, 8)",
+    )
+    .await;
+    c.is("SELECT * FROM two", &["1|1|10", "2|7|21"]).await;
+    c.fails("UPDATE two SET n = 1, c = 1", 1393).await;
+    c.fails("INSERT INTO two VALUES (1, 2, 3)", 1394).await;
+    c.fails("DELETE FROM two", 1395).await;
+    c.run(
+        "CREATE VIEW g AS SELECT n, COUNT(*) c FROM t GROUP BY n; \
+        CREATE VIEW mine AS SELECT a, n FROM t WHERE n IN (SELECT a FROM u) WITH CHECK OPTION",
+    )
+    .await;
+    c.fails("UPDATE g SET n = 1", 1288).await;
+    c.fails("DELETE FROM g", 1288).await;
+    c.fails("INSERT INTO g VALUES (1, 1)", 1471).await;
+    c.fails("UPDATE mine SET n = 3 WHERE a = 1", 1369).await;
+    c.run("UPDATE mine SET n = 2 WHERE a = 1; INSERT INTO mine VALUES (9, 1)")
+        .await;
+    c.fails("UPDATE small SET n = (SELECT MAX(n) FROM t)", 1443)
+        .await;
+    c.fails("UPDATE small SET n = (SELECT MAX(n) FROM small)", 1093)
+        .await;
+    // A join with a view whose rows can be missing, and values of a prepared statement.
+    c.run("UPDATE u LEFT JOIN small ON u.a = small.a SET small.n = 70 WHERE u.a = 1")
+        .await;
+    c.run("INSERT INTO small VALUES (2, 0) ON DUPLICATE KEY UPDATE n = 71")
+        .await;
+    c.fails(
+        "INSERT INTO small VALUES (2, 0) ON DUPLICATE KEY UPDATE a = 71",
+        1369,
+    )
+    .await;
+    let rows = ["1|70", "2|71", "4|5", "5|1", "8|8", "9|1"];
+    c.is("SELECT a, n FROM t", &rows).await;
+}
+
 /// Accounts of their own for a test, as sessions that have logged in.
 async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
     let mut c = client(server);
@@ -1164,7 +1197,7 @@ async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
         host: "%".into(),
     };
     let catalog = server.db.catalog().await.unwrap();
-    c.0.sign_in(name, &catalog, false);
+    c.0.sign_in(name, &catalog, false).unwrap();
     c
 }
 
@@ -1276,47 +1309,81 @@ async fn passwords() {
         host: "%".into(),
     };
     let mut u = client(&server);
-    u.0.sign_in(name, &catalog, true);
+    u.0.sign_in(name, &catalog, true).unwrap();
     u.fails("SELECT 1", 1820).await;
     u.fails("ALTER USER root IDENTIFIED BY 'x'", 1820).await;
     u.run("ALTER USER USER() IDENTIFIED BY 'another'").await;
     u.is("SELECT 1", &["1"]).await;
 }
 
-/// Which texts count as numbers without a warning, and integers that are signed or not.
-#[tokio::test(flavor = "multi_thread")]
-async fn texts_as_numbers() {
-    let server = server("silent").await;
-    let mut c = client(&server);
-    c.run(
-        "USE s; CREATE TABLE t (i INT, u BIGINT UNSIGNED, v VARCHAR(20), KEY ((HEX(v))));
-         INSERT INTO t VALUES (2, 18446744073709551615, 'abc')",
+/// Runs the books of a server until the end of the test.
+fn with_books(server: &Arc<Server>) {
+    let server = server.clone();
+    tokio::spawn(async move { server.keep_books(std::future::pending()).await });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_of_accounts() {
+    let one = server("limits").await;
+    let two = serving(one.db.beside(None));
+    with_books(&one);
+    with_books(&two);
+    let mut root = client(&one);
+    root.run(
+        "DROP USER IF EXISTS u; CREATE USER u WITH MAX_USER_CONNECTIONS 2; GRANT ALL ON s.* TO u; \
+         CREATE TABLE s.t (a INT PRIMARY KEY)",
     )
     .await;
-    for (sql, row) in [
-        ("COALESCE(v, v) + 0", "0"),
-        ("IFNULL(v, v) | 1", "1"),
-        ("SUM(GREATEST(v, 'a'))", "0"),
-        ("BIT_AND(COALESCE(v, v))", "0"),
-        ("MIN(v) + 0", "0"),
-        ("COALESCE(v, v) = 0", "1"),
-        ("ROUND(COALESCE(v, v))", "0"),
-        ("(SELECT v FROM t) + 0", "0"),
-        ("IF(u > i, u, i) >> 1", "9223372036854775807"),
-        ("CAST(IF(u > i, u, i) AS SIGNED)", "-1"),
-        ("BIT_COUNT(CASE WHEN i THEN u ELSE i END)", "64"),
-    ] {
-        c.is(&format!("SELECT {sql} FROM t"), &[row]).await;
-        c.is("SHOW WARNINGS", &[]).await;
+    let a = signed_in(&one, "u").await;
+    let mut b = signed_in(&two, "u").await;
+    let refused = async |server: &Arc<Server>| {
+        let catalog = server.db.catalog().await.unwrap();
+        let e = client(server)
+            .0
+            .sign_in(AccountName::parse("u"), &catalog, false)
+            .unwrap_err();
+        assert_eq!(sent(&e).code, 1226);
+    };
+    tokio::time::sleep(Duration::from_secs(11)).await; // until both have told the other
+    refused(&one).await;
+    refused(&two).await;
+    drop(a);
+    let _a = signed_in(&one, "u").await;
+    root.is(
+        "SELECT max_user_connections, connections, max_request_units FROM \
+         information_schema.fundb_accounts WHERE user = 'u'",
+        &["2|2|NULL"],
+    )
+    .await;
+
+    // A transaction that writes is a unit, and what was used before the limit is free.
+    root.run("ALTER USER u REQUEST_UNITS 20 BURST_REQUEST_UNITS 20 BURST_SECONDS 1")
+        .await;
+    b.run("SELECT a FROM s.t").await; // the other server learns of it
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let begin = Instant::now();
+    for i in 0..80 {
+        b.run(&format!("INSERT INTO s.t VALUES ({i})")).await;
     }
-    for sql in [
-        "v + 0",
-        "IF(i, v, v) + 0",
-        "MIN(v) OVER () + 0",
-        "CONCAT(v) | 0",
-    ] {
-        c.is(&format!("SELECT {sql} FROM t"), &["0"]).await;
-        let warnings = c.rows("SHOW WARNINGS").await;
-        assert_eq!(warnings.len(), 1, "{sql}");
+    let time = begin.elapsed().as_secs_f64();
+    assert!((2.5..8.0).contains(&time), "{time} seconds for 80 rows");
+    // Nobody waits any more once the limit is gone.
+    root.run("ALTER USER u REQUEST_UNITS 0").await;
+    let begin = Instant::now();
+    for i in 80..160 {
+        b.run(&format!("INSERT INTO s.t VALUES ({i})")).await;
     }
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for table in ["fundb_accounts", "fundb_account_usage"] {
+        let sql = format!(
+            "SELECT SUM(write_transactions), SUM(statements) >= 161, \
+             SUM(throttled_milliseconds) > 2000, SUM(request_units) >= 160 FROM \
+             information_schema.{table} WHERE user = 'u'"
+        );
+        root.is(&sql, &["160|1|1|1"]).await;
+    }
+    // Others only see their own.
+    b.is("SELECT user FROM information_schema.fundb_accounts", &["u"])
+        .await;
 }

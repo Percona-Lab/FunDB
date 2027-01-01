@@ -18,6 +18,8 @@ use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
+use fundb_store::catalog::AccountName;
+use fundb_store::usage::{Client, Meter, Meters, Use};
 use fundb_store::waits::{Wait, during, waited_for};
 use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
@@ -46,6 +48,8 @@ pub struct Server {
     plugin: Option<Plugin>,
     /// What statements took, and who is connected.
     pub stats: Arc<Stats>,
+    /// What accounts use.
+    pub meters: Meters<AccountName>,
     tools: Mutex<Vec<Tools>>,
     most_tools: usize,
 }
@@ -106,6 +110,7 @@ impl Server {
         let account = Account::top("server", limits.memory);
         Server {
             stats: Arc::new(Stats::new(db.clone(), account.clone())),
+            meters: Meters::new(db.clone()),
             db,
             globals: Arc::default(),
             statements: Statements::new(limits.trees, limits.plans),
@@ -218,20 +223,26 @@ pub struct Session {
     pub stop: Stop,
     pub slot: Arc<Slot>,
     /// What is known so far of the statement that runs.
-    facts: Facts,
+    pub(crate) facts: Facts,
+    /// The account that pays for statements.
+    pub(crate) payer: Option<Arc<Meter>>,
+    pub(crate) client: Option<Client>,
     waited: Arc<Waited>,
     id: u64,
 }
 
 /// What a statement has done, for statistics.
 #[derive(Default)]
-struct Facts {
+pub(crate) struct Facts {
     plan: Option<Arc<Planned>>,
     counts: Counts,
     /// For the client.
     rows: u64,
     affected: u64,
     retries: u64,
+    /// It has waited for request units, and for how long.
+    pub admitted: bool,
+    pub throttled: Duration,
 }
 
 /// The most that one chunk can hold if sessions have no limit: the accounts of memory do not see
@@ -517,6 +528,8 @@ impl Session {
             stop,
             slot,
             facts: Facts::default(),
+            payer: None,
+            client: None,
             waited: Arc::new(Waited::new(server.stats.clone())),
             id,
         })
@@ -749,7 +762,19 @@ impl Session {
         done: &Result<()>,
     ) -> Instant {
         let facts = std::mem::take(&mut self.facts);
-        let work = self.txn.as_mut().map(|t| std::mem::take(&mut t.work));
+        let paid = Use {
+            statements: 1,
+            waited: facts.throttled.as_micros() as u64,
+            ..Use::default()
+        };
+        let work = match &mut self.txn {
+            Some(t) => t.take_work(paid),
+            None => {
+                let payers = self.payer.iter().chain(self.server.db.payer());
+                payers.for_each(|m| m.add(&paid));
+                fundb_store::Work::default()
+            }
+        };
         let stats = &self.server.stats;
         let own = &mut self.vars.own;
         let mut conflict = false;
@@ -777,9 +802,9 @@ impl Session {
             warnings: self.vars.warned.saturating_sub(done.is_err() as u64),
             sent: facts.rows,
             affected: facts.affected,
-            work: work.unwrap_or_default(),
+            throttled: facts.throttled + work.throttled,
+            work,
             parts: self.waited.take(),
-            throttled: Duration::ZERO,
             received: 0,
             returned: 0,
         };
@@ -915,6 +940,7 @@ impl Session {
         more: bool,
         tools: &mut Tools,
     ) -> Result<()> {
+        self.wait_for_units().await?;
         let task = match s {
             _ if needs_rows(s) => Some(Task::Query(s)),
             _ if is_change(s) => Some(Task::Change(s)),
@@ -1025,6 +1051,7 @@ impl Session {
             lock_wait: self.vars.lock_wait,
             stop: self.stop.clone(),
             session: self.id,
+            payer: self.payer.clone(),
             ..Default::default()
         }
     }
@@ -1181,6 +1208,10 @@ impl Session {
         let noted = literals || matches!(task, Task::Values(_));
         let mut numbers = Numbers::default();
         lock(&self.vars.shared).new_insert_id = None;
+        self.vars.reports.forget();
+        if let Some(t) = &mut self.txn {
+            t.settings.patient = matches!(task, Task::Query(_)) && !writes;
+        }
 
         let mut txn = if tables { self.txn.as_mut() } else { None };
         let kind = StatementKind { writes, exact };
@@ -1244,6 +1275,13 @@ impl Session {
                     Box::pin(server.db.statistics(t)).await;
                 }
                 plan_made = deep(&mut plan);
+            }
+            if self.vars.reports.are_wanted() {
+                let read = crate::usage::read_reports(&server.db, &self.vars, &catalog);
+                plan_made = match Box::pin(read).await {
+                    Ok(()) => deep(&mut plan),
+                    Err(e) => Err(e),
+                };
             }
             let left = match plan_made {
                 Err(e) => match (&mut txn, &mut running) {

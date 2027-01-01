@@ -2,7 +2,7 @@
 
 use crate::error::{error, unsupported};
 use crate::query::{Block, Source, What};
-use crate::scope::{Binder, derived};
+use crate::scope::{Binder, Scope, derived};
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
 use fundb_parser::{Parser, ResultSet, Stmt, deep};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 const MOST_NESTED: usize = 64;
 
 /// The query of a view, or nothing if it cannot be read. It is kept with the definition.
-fn parsed(t: &Table, v: &View) -> Option<Arc<ResultSet>> {
+pub fn parsed(t: &Table, v: &View) -> Option<Arc<ResultSet>> {
     let parse = || {
         let query = match Parser::new().parse_one(v.query.as_bytes()).ok()? {
             Stmt::Select(x) => ResultSet::Select(x),
@@ -38,7 +38,7 @@ fn is_outdated(e: &Error) -> bool {
     )
 }
 
-fn invalid(t: &Table) -> Error {
+pub fn invalid(t: &Table) -> Error {
     let text = format!(
         "View '{}.{}' references invalid table(s) or column(s) or function(s) or definer/invoker of \
          view lack rights to use them",
@@ -60,6 +60,15 @@ fn lock(b: &mut Block, lock: RowLock, guard: bool) {
 }
 
 impl Binder<'_> {
+    /// An error for a view whose query does not fit what is there now.
+    pub fn check_view(&mut self, t: &Arc<Table>) -> Result<()> {
+        let Some(v) = &t.def.view else { return Ok(()) };
+        self.scopes.push(Scope::default());
+        let done = self.view(t, v, "");
+        self.scopes.pop();
+        done.map(|_| ())
+    }
+
     /// A view as a source.
     pub fn view(&mut self, t: &Arc<Table>, v: &View, alias: &str) -> Result<Source> {
         if self.nested == MOST_NESTED {
@@ -77,6 +86,7 @@ impl Binder<'_> {
             .map(|s| std::mem::replace(&mut s.closed, true));
         let closed: Vec<bool> = closed.collect();
         let (notes, lost) = (self.notes.len(), self.lost.take());
+        let origins = self.origins.take(); // they are about the text of the query outside
         self.nested += 1;
         let names: Vec<_> = v.columns.iter().map(|c| c.as_str().into()).collect();
         let done = deep(|| self.query(&query))
@@ -85,6 +95,7 @@ impl Binder<'_> {
         self.nested -= 1;
         self.notes.truncate(notes);
         (self.schema, self.build.text, self.with, self.lost) = (schema, text, with, lost);
+        self.origins = origins;
         for (s, c) in self.scopes.iter_mut().zip(closed) {
             s.closed = c;
         }
