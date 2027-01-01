@@ -113,6 +113,18 @@ async fn fill(db: &Database, partitions: &str) -> Arc<World> {
     })
 }
 
+/// Waits until FoundationDB has got over what the test before has done to it. Until then nobody
+/// knows of some commits whether they have succeeded.
+async fn settled(db: &Database) {
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_secs(3) {
+        if db.change_settings(&[("none", None)]).await.is_err() {
+            since = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// One statement, and what it does to rows of the writer and to shared ones.
 struct Step {
     sql: String,
@@ -705,6 +717,9 @@ async fn random_changes(partitions: &str, seed: u64) {
     let _load = Load::new(number("FUNDB_TEST_LOAD", 0) as usize);
     let killer = var("FUNDB_TEST_KILLS").map(Killer::new);
     let db = database("changes");
+    if killer.is_some() {
+        settled(&db).await;
+    }
     let mut world = fill(&db, partitions).await;
     if killer.is_some() {
         Arc::get_mut(&mut world).unwrap().kills = true;

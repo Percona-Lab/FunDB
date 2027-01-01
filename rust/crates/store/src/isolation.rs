@@ -8,7 +8,7 @@
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
 use crate::index::IndexShape;
-use crate::locks::{Hold, LockMode, Who, lock_name};
+use crate::locks::{Hold, LockMode, Who, lock_name, new_holder};
 use crate::row::{NoParts, PartsFrom, Projection, is_cut, join, parts_of};
 use crate::savepoint::AHEAD;
 use crate::schemas::Catalog;
@@ -159,6 +159,9 @@ impl Txn {
             && let Some(shared) = self.db.0.shared_locks.get()
         {
             shared.release(self.holder.id, version);
+            // Others may learn of that later. They must not take the next transaction for this one,
+            // or they see circles that are none.
+            self.holder.id = new_holder();
         }
         (self.shares, self.holder.victim) = (false, false);
     }
