@@ -3,7 +3,7 @@
 use crate::bind::{bare, restored};
 use crate::error::{error, unsupported};
 use crate::expr::{Expr, Node};
-use crate::query::{Block, Output, Part, Source};
+use crate::query::{Block, Combined, Output, Part, Source};
 use crate::scope::{Binder, FIELDS, GROUP, HAVING, ORDER, Scope, WHERE, derived};
 use crate::types::Type;
 use crate::value::trim;
@@ -50,10 +50,20 @@ impl Binder<'_> {
         let text = format!(
             "{what} is deprecated and will be removed in a future release. Consider using {instead} instead."
         );
-        self.notes.push(Raised {
-            code: 1287,
-            text: text.into(),
-        });
+        self.warn(1287, text);
+    }
+
+    /// Notes that something should be written in another way.
+    pub fn old_word(&mut self, what: &str, instead: &str) {
+        self.warn(
+            1287,
+            format!("'{what}' is deprecated and will be removed in a future release. Please use {instead} instead"),
+        );
+    }
+
+    pub fn warn(&mut self, code: u32, text: impl Into<Box<str>>) {
+        let text = text.into();
+        self.notes.push(Raised { code, text });
     }
 
     /// Makes one query of a UNION, so that it can be sorted, for example.
@@ -146,6 +156,27 @@ impl Binder<'_> {
             let p = self.union_part(s, parts.first())?;
             parts.push(p);
         }
+        // INTERSECT comes before the others.
+        let mut runs: Vec<Vec<Part>> = vec![];
+        for p in parts {
+            match runs.last_mut() {
+                Some(run) if p.how == Combined::Intersect => run.push(p),
+                _ => runs.push(vec![p]),
+            }
+        }
+        if runs.len() > 1 {
+            for run in runs.iter_mut().filter(|r| r.len() > 1) {
+                let (distinct, how) = (run[0].distinct, run[0].how);
+                self.even_types(run);
+                let block = self.whole(std::mem::take(run))?;
+                run.push(Part {
+                    block,
+                    distinct,
+                    how,
+                });
+            }
+        }
+        let mut parts = runs.into_iter().flatten().collect::<Vec<_>>();
         self.even_types(&mut parts);
         Ok(parts)
     }
@@ -177,10 +208,13 @@ impl Binder<'_> {
         let Some(first) = first else {
             return Ok(block.into());
         };
-        let distinct = match how {
-            Some(SetOprType::UnionAll) => false,
-            Some(SetOprType::Union) | None => true,
-            _ => return Err(unsupported("EXCEPT and INTERSECT")),
+        let (how, distinct) = match how {
+            Some(SetOprType::UnionAll) => (Combined::Union, false),
+            Some(SetOprType::Union) | None => (Combined::Union, true),
+            Some(SetOprType::Except) => (Combined::Except, true),
+            Some(SetOprType::ExceptAll) => (Combined::Except, false),
+            Some(SetOprType::Intersect) => (Combined::Intersect, true),
+            Some(SetOprType::IntersectAll) => (Combined::Intersect, false),
         };
         if first.block.out.len() != block.out.len() {
             return Err(error(
@@ -188,7 +222,11 @@ impl Binder<'_> {
                 "The used SELECT statements have a different number of columns",
             ));
         }
-        Ok(Part { block, distinct })
+        Ok(Part {
+            block,
+            distinct,
+            how,
+        })
     }
 
     /// Has all parts of a UNION return the same types.

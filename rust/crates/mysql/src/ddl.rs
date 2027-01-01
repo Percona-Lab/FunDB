@@ -161,7 +161,6 @@ fn constant(vars: &Vars, e: &Ast) -> Result<Option<OwnedValue>> {
         recursions: 0,
         new_row: None,
         lost: None,
-        old_values: 0,
     };
     let e = b.expr(e)?;
     Ok(e.known().map(|v| v.to_owned()))

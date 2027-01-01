@@ -3,7 +3,6 @@
 use crate::chunk::Chunk;
 use crate::context::Context;
 use crate::error::{Raised, Result};
-use crate::pipe::Pipe;
 use crate::program::Reg;
 use crate::run::{Next, Node, Run, Step};
 use fundb_store::table::Table;
@@ -25,10 +24,10 @@ pub enum Clash {
 
 /// Changes the row that is there.
 pub struct OnDuplicate {
-    /// Computes the changed row for a row of registers that begins with the present one, which
-    /// is followed by the one that was to be added. Each has all columns of the table. Then come
+    /// Computes the changed row in the chunk that it finds as `Given`. That has one row of
+    /// registers, which begins with the present row, followed by the one that was to be added. Each has all columns of the table. Then come
     /// the `more` values that the step below has behind a row.
-    pub pipe: Pipe,
+    pub node: Box<dyn Node>,
     pub width: usize,
     pub more: usize,
     /// The first register of the changed row.
@@ -283,13 +282,17 @@ impl State<'_> {
         let held = run.pool.held(Default::default());
         let columns = old.len();
         let size = (1, how.width);
-        let mut c = Chunk::new(run.pool, &run.account, held, size, |held, values| {
+        let c = Chunk::new(run.pool, &run.account, held, size, |held, values| {
             super::copy_row(&held.arena, old, values)?;
             super::copy_row(&held.arena, row, &mut values[columns..])?;
             super::copy_row(&held.arena, more, &mut values[2 * columns..])
         })?;
-        run.cx
-            .counted(self.stored, None, |cx| how.pipe.run(cx, &mut c))?;
+        run.given = Some(c);
+        let mut work = how.node.start(run)?;
+        let before = std::mem::replace(&mut run.cx.before, self.stored);
+        let done = work.next(run).await;
+        run.cx.before = before;
+        let mut c = done?.ok_or(crate::Error::Plan("no row"))?;
         c.check()?;
         run.counts.found += 1;
         let all = c.row(0);

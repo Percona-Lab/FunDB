@@ -85,6 +85,8 @@ pub struct Run<'r> {
     pub numbers: &'r mut Numbers,
     /// How often a part of a recursive query may run.
     pub most_rounds: u64,
+    /// What the step `Given` returns.
+    pub(crate) given: Option<Chunk>,
     /// The rows of recursive queries.
     pub(crate) logs: Vec<Log>,
     /// It has had a turn before.
@@ -110,6 +112,7 @@ impl<'r> Run<'r> {
             passed: None,
             numbers,
             most_rounds: 1000,
+            given: None,
             logs: vec![],
             turned: false,
         }

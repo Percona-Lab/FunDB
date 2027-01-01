@@ -574,13 +574,7 @@ fn nothing() -> Source {
 fn derived(block: Block) -> Source {
     let columns = block.out.iter().map(|o| SourceColumn::new("", o.e.t));
     let columns = columns.collect();
-    let distinct = false;
-    Source::new(
-        "",
-        "",
-        What::Derived(vec![Part { block, distinct }]),
-        columns,
-    )
+    Source::new("", "", What::Derived(vec![block.into()]), columns)
 }
 
 fn of_outer<'o>(e: &Expr, outer: &'o [Outer]) -> Option<&'o Outer> {

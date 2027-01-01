@@ -563,11 +563,13 @@ impl Session {
     }
 
     pub async fn prepare(&mut self, sql: &[u8]) -> Result<Prepared> {
+        self.vars.notes.clear();
         let done = caught(self.prepare_now(sql)).await;
+        self.end_notes();
         self.recovered(done)
     }
 
-    async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
+    pub(crate) async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
         let server = self.server.clone();
         let shape = server
             .statements
@@ -584,7 +586,7 @@ impl Session {
         let describe = |vars: &Vars, schema: Option<&Arc<str>>, c: &Arc<Catalog>| {
             statement::describe(&shape, vars, schema, c)
         };
-        let (columns, limits) = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
+        let about = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
             false => describe(&self.vars, self.schema.as_ref(), &NOTHING)?,
             true => {
                 // What the server knows is right nearly always, and errors deserve a second look.
@@ -599,10 +601,11 @@ impl Session {
                 }
             }
         };
+        self.vars.notes.extend(about.notes);
         Ok(Prepared {
             shape,
-            columns,
-            limits,
+            columns: about.columns,
+            limits: about.limits,
         })
     }
 
@@ -998,6 +1001,8 @@ impl Session {
         answer.set_status(self.status() | follows);
         let server = self.server.clone();
         let exact = matches!(task, Task::Change(Stmt::Insert(_)));
+        // Notes about the text of a prepared statement came when it was prepared.
+        let noted = literals || matches!(task, Task::Values(_));
         let mut numbers = Numbers::default();
         lock(&self.vars.shared).new_insert_id = None;
 
@@ -1028,6 +1033,11 @@ impl Session {
                 )
             };
             let mut plan_made = deep(&mut plan);
+            if plan_made.as_ref().is_ok_and(|p| p.unsafe_rows)
+                && self.vars.is_on("sql_safe_updates")
+            {
+                plan_made = Err(error(1175, UNSAFE));
+            }
             if let Ok(p) = &plan_made
                 && !p.missing().is_empty()
             {
@@ -1075,15 +1085,8 @@ impl Session {
                     let left = match left {
                         Ok(Some(ran)) => {
                             let about = (&plan.purpose, found);
-                            self.vars.notes.extend_from_slice(&plan.notes);
-                            if let Purpose::Insert(i) = plan.purpose
-                                && literals
-                            {
-                                let old = (0..i.old_values).map(|_| Raised {
-                                    code: 1287,
-                                    text: OLD_VALUES.into(),
-                                });
-                                self.vars.notes.extend(old);
+                            if noted {
+                                self.vars.notes.extend_from_slice(&plan.notes);
                             }
                             let before = std::mem::take(&mut self.vars.warnings);
                             let before = (before, self.vars.warned);
@@ -1170,9 +1173,7 @@ fn text_of(s: &Stmt) -> &[u8] {
     s.text().map_or(&[], |t| t.original())
 }
 
-const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
-    release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) \
-    in the ON DUPLICATE KEY UPDATE clause with alias.col instead";
+const UNSAFE: &str = "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. ";
 
 /// Notes what functions and SHOW WARNINGS tell about the last statement, and makes its answer.
 fn ended(

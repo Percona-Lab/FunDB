@@ -71,7 +71,6 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
-    pub old_values: u32,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
 }
@@ -328,10 +327,7 @@ impl Binder<'_> {
                 && let Ok(Some(e)) = s.alias(&name)
                 && e.column().map(|x| (x.source, x.column)) != Some((src, c))
             {
-                self.notes.push(Raised {
-                    code: 1052,
-                    text: format!("Column '{name}' in {GROUP} is ambiguous").into(),
-                });
+                self.warn(1052, format!("Column '{name}' in {GROUP} is ambiguous"));
             }
             let Found::Column(src, c) = found else {
                 if at < top
@@ -747,10 +743,7 @@ impl Binder<'_> {
                 });
             }
         }
-        let part = crate::query::Part {
-            block: s.block,
-            distinct: false,
-        };
+        let part = crate::query::Part::from(s.block);
         let mut source = Source::new("", "", What::Derived(vec![part]), columns);
         source.joined = true;
         let mut all = self.add(source)?;
@@ -898,10 +891,7 @@ pub fn derived(
 ) -> Result<Source> {
     let first = &parts[0].block.out;
     if !names.is_empty() && names.len() != first.len() {
-        return Err(error(
-            1353,
-            "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
-        ));
+        return Err(other_names());
     }
     let mut columns: Vec<SourceColumn> = vec![];
     for (i, o) in first.iter().enumerate() {
@@ -920,6 +910,14 @@ pub fn derived(
         columns.push(SourceColumn::new(name, t));
     }
     Ok(Source::new(alias, "", What::Derived(parts), columns))
+}
+
+/// The error for a list of names that does not have one for each column.
+pub fn other_names() -> fundb_engine::Error {
+    error(
+        1353,
+        "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
+    )
 }
 
 fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {

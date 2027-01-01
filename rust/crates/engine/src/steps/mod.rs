@@ -14,6 +14,7 @@ mod lookup;
 mod project;
 mod recursive;
 mod scan;
+mod sets;
 mod sort;
 mod values;
 mod window;
@@ -33,8 +34,9 @@ pub use project::{Counts, Project, Through};
 pub(crate) use recursive::Log;
 pub use recursive::{Recent, Recursive};
 pub use scan::{Place, Scan, Seek};
+pub use sets::Sets;
 pub use sort::{Sort, SortKey};
-pub use values::Values;
+pub use values::{Given, Values};
 pub use window::{Bound, Frame, Over, Window};
 
 use crate::chunk::Chunk;

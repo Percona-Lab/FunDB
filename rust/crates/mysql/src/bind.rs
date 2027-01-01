@@ -12,7 +12,7 @@ use crate::value;
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Result};
 use fundb_parser::{
-    self as parser, AggregateFuncExpr, BinaryOperationExpr, CaseExpr, ColumnName,
+    self as parser, AggregateFuncExpr, BinaryOperationExpr, CaseExpr, CastFunctionType, ColumnName,
     CompareSubqueryExpr, Expr as Ast, FuncCallExpr, NodeRef, Op, PatternInExpr, TimeUnitType,
     TrimDirectionType, UnaryOperationExpr, VariableExpr, deep,
 };
@@ -79,6 +79,14 @@ pub fn literal(x: &parser::ValueExpr, text: Collation) -> Result<(OwnedValue, bo
     };
     Ok((v.to_owned(), false))
 }
+
+const ASSIGNED: &str = "Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'.";
+
+const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
+    release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) \
+    in the ON DUPLICATE KEY UPDATE clause with alias.col instead";
+
+const OLD_VALUES_INSIDE: &str = "The VALUES function is deprecated and will be removed in a future release. It always returns NULL in this context. If you meant to access a value from the VALUES clause of the INSERT statement, consider using an alias (INSERT INTO ... VALUES (...) AS alias) and reference alias.col instead of VALUES(col) in the ON DUPLICATE KEY UPDATE clause.";
 
 impl Binder<'_> {
     pub fn expr(&mut self, e: &Ast) -> Result<Expr> {
@@ -167,6 +175,9 @@ impl Binder<'_> {
                 Ok(if x.not { self.build.not(e) } else { e })
             }
             Ast::FuncCast(x) => {
+                if x.function_type == CastFunctionType::BinaryOperator {
+                    self.old_word("BINARY expr", "CAST");
+                }
                 let e = self.expr(&x.expr)?;
                 let Some(to) = &x.tp else {
                     return Err(unsupported("this CAST"));
@@ -180,7 +191,7 @@ impl Binder<'_> {
             }
             Ast::Values(x) => self.new_value(&x.column.name),
             Ast::Row(_) => Err(operand_columns(1)),
-            Ast::Default(_) => Err(unsupported("DEFAULT at this place")),
+            Ast::Default(x) => self.default_named(x),
             Ast::WindowFunc(x) => self.window_function(x),
             Ast::PatternRegexp(x) => {
                 let (of, pattern) = (self.expr(&x.expr)?, self.expr(&x.pattern)?);
@@ -266,7 +277,11 @@ impl Binder<'_> {
     fn unary(&mut self, x: &UnaryOperationExpr) -> Result<Expr> {
         let e = self.expr(&x.v)?;
         match x.op {
-            Op::Not | Op::Not2 => Ok(self.build.not(e)),
+            Op::Not => Ok(self.build.not(e)),
+            Op::Not2 => {
+                self.old_word("!", "NOT");
+                Ok(self.build.not(e))
+            }
             Op::Plus => Ok(e),
             Op::Minus => Ok(functions::negated(&mut self.build, e)),
             Op::BitNeg if e.t.kind == Kind::Bytes && e.known().is_none_or(|v| v.scale == 0) => {
@@ -498,6 +513,7 @@ impl Binder<'_> {
         }
         let name = name.to_lowercase();
         if let Some(v) = &x.value {
+            self.warn(1287, ASSIGNED);
             let v = self.expr(v)?;
             self.volatile = true;
             return Ok(self.build.set_user_variable(&name, v));
@@ -650,8 +666,12 @@ impl Binder<'_> {
         let Some(source) = self.new_row else {
             return Err(unsupported("VALUES() at this place"));
         };
+        if self.scopes.len() > 1 {
+            self.warn(1287, OLD_VALUES_INSIDE);
+            return Ok(Expr::null());
+        }
         let c = self.target_column(n)? as u32;
-        self.old_values += 1;
+        self.warn(1287, OLD_VALUES);
         let mut e = self.scope().take(source, c);
         e.t.not_null = false;
         Ok(e)

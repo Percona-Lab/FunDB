@@ -22,6 +22,8 @@ pub enum Counts {
     No,
     /// The rows that come here.
     Selected,
+    /// The same, after this many others.
+    After(u64),
     /// Also the rows of their chunks that a condition has left out.
     Read,
 }
@@ -38,7 +40,10 @@ impl Node for Through {
             below: self.below.start(run)?,
             pipe: Some(&self.pipe),
             counts: self.counts,
-            count: 0,
+            count: match self.counts {
+                Counts::After(n) => n,
+                _ => 0,
+            },
             take: &[],
         }))
     }
@@ -88,7 +93,7 @@ impl State<'_> {
         if let Some(p) = self.pipe {
             if self.counts != Counts::No {
                 let all = chunk.rows() as u64;
-                let rows = (self.counts == Counts::Selected).then(|| chunk.selection.clone());
+                let rows = (self.counts != Counts::Read).then(|| chunk.selection.clone());
                 let count = rows.as_ref().map_or(all, |r| r.len() as u64);
                 run.cx
                     .counted(self.count, rows, |cx| p.run(cx, &mut chunk))?;
