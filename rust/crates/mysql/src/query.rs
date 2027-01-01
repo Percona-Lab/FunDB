@@ -28,6 +28,8 @@ pub struct Block {
     pub having: Vec<Expr>,
     pub out: Vec<Output>,
     pub distinct: bool,
+    /// How many of the last fields DISTINCT does not compare.
+    pub apart: usize,
     /// With whether it descends.
     pub order: Vec<(Expr, bool)>,
     pub limit: Option<Expr>,
@@ -229,6 +231,8 @@ pub struct Loose {
     pub name: Box<str>,
     /// In a subquery.
     pub nested: bool,
+    /// The text of what has it in the specification of a window.
+    pub item: Option<Arc<str>>,
 }
 
 /// A value that a query gets from the one around it, and the parameter for it.
@@ -274,6 +278,25 @@ impl From<Block> for Part {
     }
 }
 
+impl Block {
+    /// The columns of its tables that have a name.
+    pub fn columns(&self) -> Vec<(Expr, SourceColumn)> {
+        let mut found = vec![];
+        for (i, s) in self.sources.iter().enumerate() {
+            let named = |c: &&SourceColumn| !c.hidden && (s.joined || !s.alias.is_empty());
+            for (n, c) in s.columns.iter().enumerate().filter(|c| named(&c.1)) {
+                let mut shown = c.clone();
+                shown.t.not_null &= !s.left;
+                if !s.joined {
+                    (shown.alias, shown.schema) = (s.alias.clone(), s.schema.clone());
+                }
+                found.push((Expr::column_of(i as u32, n as u32, &shown), shown));
+            }
+        }
+        found
+    }
+}
+
 impl Source {
     pub fn new(alias: &str, schema: &str, what: What, columns: Vec<SourceColumn>) -> Source {
         Source {
@@ -288,6 +311,13 @@ impl Source {
             plain: false,
             stands: None,
         }
+    }
+
+    /// A source whose columns keep the names of their tables.
+    pub fn joined(columns: Vec<SourceColumn>) -> Source {
+        let mut s = Source::new("", "", What::Rows(vec![]), columns);
+        s.joined = true;
+        s
     }
 
     pub fn table(&self) -> Option<&Arc<Table>> {

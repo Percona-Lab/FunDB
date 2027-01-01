@@ -546,11 +546,12 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         notes: vec![],
         recursions: 0,
         new_row: None,
+        lost: None,
         old_values: 0,
     }
 }
 
-fn output(e: Expr, name: Arc<str>) -> Output {
+pub fn output(e: Expr, name: Arc<str>) -> Output {
     Output {
         e,
         name,
