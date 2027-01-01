@@ -9,7 +9,7 @@ use crate::parallel::Ranges;
 use crate::table::Table;
 use crate::txn::Txn;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -40,6 +40,10 @@ pub(crate) struct Piece {
     pub ranges: Ranges,
     /// How many rows the next step takes.
     pub limit: usize,
+    /// A step has failed, and it is not known whether that one has done something.
+    pub again: bool,
+    /// The last step has failed at first.
+    failed: bool,
 }
 
 /// A place in a table: a part and a key.
@@ -49,6 +53,8 @@ pub(crate) type At = (usize, Vec<u8>);
 pub(crate) struct Progress {
     pub rows: usize,
     pub bytes: usize,
+    /// What the transaction has for FoundationDB, see `weigh`.
+    pub weight: usize,
     /// Where the next one begins, if there is more.
     pub next: Option<At>,
 }
@@ -61,7 +67,12 @@ struct Open {
 }
 
 /// What is left to do, in order.
-pub(crate) struct Pieces(Mutex<VecDeque<Open>>);
+pub(crate) struct Pieces {
+    list: Mutex<VecDeque<Open>>,
+    /// How many rows a transaction can take. It can have to write far more than it reads, as rows
+    /// are packed but keys of indexes are not.
+    most: AtomicUsize,
+}
 
 impl Pieces {
     pub fn new(list: Vec<Ranges>) -> Pieces {
@@ -75,13 +86,18 @@ impl Pieces {
                 number,
                 ranges,
                 limit: ROWS / 8,
+                again: false,
+                failed: false,
             }),
         };
-        Pieces(Mutex::new(list.into_iter().enumerate().map(open).collect()))
+        Pieces {
+            list: Mutex::new(list.into_iter().enumerate().map(open).collect()),
+            most: AtomicUsize::new(ROWS),
+        }
     }
 
     fn list(&self) -> std::sync::MutexGuard<'_, VecDeque<Open>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Fails if something was not done, as no change may count as complete then.
@@ -96,18 +112,33 @@ impl Pieces {
     pub fn take(&self) -> Option<(Piece, Vec<u8>)> {
         let mut list = self.list();
         let done = list.front()?.begin.clone();
-        let piece = list.iter_mut().find_map(|o| o.piece.take())?;
+        let mut piece = list.iter_mut().find_map(|o| o.piece.take())?;
+        piece.limit = piece.limit.min(self.most.load(Relaxed));
         Some((piece, done))
     }
 
-    /// Gives a piece back after a step that has taken `time`, with other tries before if it is not
-    /// the `first` one.
-    pub fn done(&self, mut piece: Piece, next: Option<At>, time: Duration, first: bool) {
+    /// Makes the step smaller that is to follow one that has failed.
+    pub fn failed(&self, piece: &mut Piece) {
+        piece.limit = (piece.limit / 2).max(1);
+        (piece.again, piece.failed) = (true, true);
+    }
+
+    /// Gives a piece back after a step that has taken `time`.
+    pub fn done(&self, mut piece: Piece, step: Progress, time: Duration) {
+        let most = self.most.load(Relaxed);
+        if step.weight > FULL {
+            self.most.fetch_min((step.rows / 2).max(1), Relaxed);
+        } else if piece.failed && step.weight > FULL / 4 {
+            self.most.fetch_min(step.rows, Relaxed);
+        } else if step.weight < FULL / 4 && step.rows >= most {
+            self.most.store((2 * most).min(ROWS), Relaxed);
+        }
+        let first = !std::mem::take(&mut piece.failed);
         let mut list = self.list();
         let Some(i) = list.iter().position(|o| o.number == piece.number) else {
             return;
         };
-        let Some(at) = next else {
+        let Some(at) = step.next else {
             list.remove(i);
             return;
         };
@@ -210,6 +241,10 @@ macro_rules! persist {
             loop {
                 $job.wanted()?;
                 match $crate::update!($job.db, $t, $body) {
+                    // The next step is smaller.
+                    Err($crate::failure::Failure::TooLarge) if tries < $crate::pieces::PERSIST => {
+                        tries += 1;
+                    }
                     Err(e) if e.code().is_some() && tries < $crate::pieces::PERSIST => {
                         tries += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(100) * tries).await;

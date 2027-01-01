@@ -197,6 +197,7 @@ impl Converter {
         let mut done = Progress {
             rows: 0,
             bytes: 0,
+            weight: 0,
             next: None,
         };
         let mut batches = vec![];
@@ -239,6 +240,7 @@ impl Converter {
             false => vec![],
         };
         self.store(t, &rows, &from, job, false).await?;
+        done.weight = t.weight;
         Ok(done)
     }
 
@@ -422,6 +424,7 @@ impl Converter {
         let mut done = Progress {
             rows: 0,
             bytes: 0,
+            weight: 0,
             next: None,
         };
         let prefix = self.work("t", &[]);
@@ -469,6 +472,7 @@ impl Converter {
                 t.dirty = true;
             }
         }
+        done.weight = t.weight;
         Ok(done)
     }
 }
@@ -595,7 +599,7 @@ impl pace::Steps for Rewriter {
         let done = persist!(self.job, t, {
             tries += 1;
             if tries > 1 {
-                piece.limit = (piece.limit / 2).max(1);
+                pieces.failed(&mut piece);
             }
             let now = self.job.table(t).await?;
             if now
@@ -617,7 +621,7 @@ impl pace::Steps for Rewriter {
                     .await?
             } else {
                 let ranges = piece.ranges.clone();
-                c.copy(t, ranges, piece.limit, tries > 1, Some(job), &mut last)
+                c.copy(t, ranges, piece.limit, piece.again, Some(job), &mut last)
                     .await?
             };
             Ok(done)
@@ -626,8 +630,9 @@ impl pace::Steps for Rewriter {
             *self.last.lock().unwrap_or_else(PoisonError::into_inner) = last;
         }
         self.met.fetch_add(done.rows, Relaxed);
-        pieces.done(piece, done.next, begin.elapsed(), tries == 1);
-        Ok(Some(done.bytes))
+        let bytes = done.bytes;
+        pieces.done(piece, done, begin.elapsed());
+        Ok(Some(bytes))
     }
 }
 

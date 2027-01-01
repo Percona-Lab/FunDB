@@ -112,6 +112,7 @@ impl Filler {
         let mut done = Progress {
             rows: 0,
             bytes: 0,
+            weight: 0,
             next: None,
         };
         let mut arena = Arena::new(4 * READ_APART);
@@ -188,6 +189,7 @@ impl Filler {
             }
         }
         t.keep_reads()?;
+        done.weight = t.weight;
         Ok(done)
     }
 
@@ -329,7 +331,7 @@ impl pace::Steps for Build {
         let done = persist!(self.job, t, {
             tries += 1;
             if tries > 1 {
-                piece.limit = (piece.limit / 2).max(1);
+                self.pieces.failed(&mut piece);
             }
             self.job.table(t).await?;
             let filled = self.filler.fill(t, piece.ranges.clone(), piece.limit, None);
@@ -339,9 +341,9 @@ impl pace::Steps for Build {
             t.dirty = true;
             Ok(done)
         })?;
-        self.pieces
-            .done(piece, done.next, begin.elapsed(), tries == 1);
-        Ok(Some(done.bytes))
+        let bytes = done.bytes;
+        self.pieces.done(piece, done, begin.elapsed());
+        Ok(Some(bytes))
     }
 }
 

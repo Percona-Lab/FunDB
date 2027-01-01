@@ -250,6 +250,12 @@ async fn duplicates_end_an_index() {
     check(&db, "t").await;
     s.ok("UPDATE t SET w='other' WHERE id=77").await;
 
+    // A transaction that reads the past cannot use an index that is not complete. It conflicts
+    // until the index is there, so it never adds a duplicate to one that is being built.
+    if sql::early() {
+        return;
+    }
+
     // A writer adds the duplicate, and does not notice.
     let task = loop {
         let other = db.beside(None);
