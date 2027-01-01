@@ -1,0 +1,539 @@
+//! Transactions.
+//!
+//! The life of a statement in one: it reads through `Txn::point` and `Txn::scan`, collects its
+//! writes in a `Batch`, and ends with `Txn::keep_reads` and `Batch::apply`. `Txn::enter` and
+//! `Txn::leave` do what belongs around that, see `run`.
+
+use crate::Error;
+use crate::compress::Packing;
+use crate::counts::Tally;
+use crate::database::{Database, TRIES};
+use crate::failure::{Failure, Result};
+use crate::isolation::Split;
+use crate::locks::{Holder, LockMode, Stop};
+use crate::log::Log;
+use crate::schemas::{Catalog, METADATA_VERSION, Stamp, stamp};
+use crate::spans::Spans;
+use crate::table::Table;
+use fundb_fdb as fdb;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How a transaction behaves. It can be changed between statements.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub lock_mode: LockMode,
+    /// How long it waits for a lock.
+    pub lock_wait: Duration,
+    /// Ends waits for locks.
+    pub stop: Stop,
+    /// Whose transaction it is, for `Locks::waits`.
+    pub session: u64,
+    /// The snapshot counts for writes too: rows that others have changed since then cannot be
+    /// locked or changed.
+    pub pinned: bool,
+    /// It may last for longer than FoundationDB allows, if the instance has that option. This is
+    /// for transactions with several statements.
+    pub long: bool,
+    /// Counts instead of what the instance has set.
+    pub packing: Option<Arc<Packing>>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            lock_mode: LockMode::Local,
+            lock_wait: Duration::from_secs(50),
+            stop: Stop::default(),
+            session: 0,
+            pinned: false,
+            long: false,
+            packing: None,
+        }
+    }
+}
+
+/// What a transaction does, which others may want to charge for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// To FoundationDB, for reads.
+    pub requests: u64,
+    pub rows: u64,
+    /// Bytes of keys and values.
+    pub read: u64,
+    pub written: u64,
+    /// How often and how long it waited for locks.
+    pub waits: u64,
+    pub waited: Duration,
+}
+
+/// Something that only its owner uses, so that others can have references to what it is part of.
+#[derive(Default)]
+pub(crate) struct Alone<T>(Mutex<T>);
+
+impl<T> Alone<T> {
+    pub fn new(v: T) -> Alone<T> {
+        Alone(Mutex::new(v))
+    }
+
+    /// Nobody ever has to wait here.
+    pub fn get(&mut self) -> &mut T {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The metadata version of a transaction.
+enum Metadata {
+    Asked(Alone<fdb::Reply<Option<fdb::Value>>>),
+    Known(Stamp),
+}
+
+/// A row that the transaction has written or removed.
+pub(crate) struct Change {
+    pub table: Arc<Table>,
+    pub part: u32,
+    /// The write of the key of the row in its chunk.
+    pub write: u32,
+    /// To the number of rows.
+    pub added: i8,
+}
+
+/// What a statement has read so far.
+#[derive(Default)]
+pub(crate) struct Statement {
+    pub spans: Spans,
+    /// The tables whose definitions it depends on.
+    pub using: Vec<Arc<Table>>,
+    /// Rows that it has read to lock them.
+    pub guards: Spans,
+}
+
+/// A point in a transaction to which it can go back.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    pub(crate) chunks: usize,
+    pub(crate) written: usize,
+    pub(crate) weight: usize,
+}
+
+/// A transaction of FoundationDB, or several in a row, with the definitions it goes by.
+pub struct Txn {
+    pub(crate) db: Database,
+    /// The number of its connection.
+    pub(crate) home: usize,
+    pub(crate) tr: fdb::Transaction,
+    metadata: Metadata,
+    pub(crate) catalog: Option<Arc<Catalog>>,
+    pub settings: Settings,
+    pub work: Work,
+    pub(crate) holder: Holder,
+    /// It has locks of other servers.
+    pub(crate) shares: bool,
+    /// How many rows were to be locked.
+    pub(crate) locked: usize,
+    /// The read version, 0 if it is not known yet.
+    pub(crate) read_at: i64,
+    started: Instant,
+    /// When `tr` began.
+    pub(crate) begun: Instant,
+    pub(crate) dirty: bool,
+    /// Bytes of keys and values, and about what that is for the limit of FoundationDB.
+    pub(crate) written: usize,
+    pub(crate) weight: usize,
+
+    pub(crate) statement: Statement,
+    /// How many statements there were, to recognise reads of earlier ones.
+    pub(crate) number: u64,
+    /// What earlier statements rely on. The definitions of the tables must not change.
+    pub(crate) used: Vec<Arc<Table>>,
+    /// The following is complete only if the transaction can have several statements.
+    pub(crate) keep: bool,
+    pub(crate) reads: Spans,
+    pub(crate) guarded: Spans,
+    pub(crate) log: Log,
+    /// For each chunk of the log.
+    pub(crate) changes: Vec<Vec<Change>>,
+    /// Bytes that these have taken, also those that are gone again.
+    listed: usize,
+    pub(crate) tallies: Vec<Tally>,
+
+    /// There were reads that are not locking. They show the version of the first one.
+    pub(crate) plain: bool,
+    /// Where they go if the rest of the transaction has moved to a newer version.
+    pub(crate) split: Option<Box<Split>>,
+    /// Bytes that `Engine::noted` has of this transaction.
+    noted: i64,
+    /// Bytes that the batch of the statement has.
+    pub(crate) batched: usize,
+    /// What a batch had, to be used again.
+    pub(crate) spare: Option<Box<crate::batch::Batch>>,
+}
+
+static HOLDERS: AtomicU64 = AtomicU64::new(1);
+
+/// The most bytes that a transaction can have, which FoundationDB decides.
+pub(crate) const LARGEST: usize = 10_000_000;
+
+impl Txn {
+    pub(crate) async fn begin(db: &Database) -> Result<Txn> {
+        let home = db.pick();
+        let now = Instant::now();
+        let mut t = Txn {
+            db: db.clone(),
+            home,
+            tr: db.0.handles[home].begin()?,
+            metadata: Metadata::Known(Stamp::default()),
+            catalog: None,
+            settings: Settings::default(),
+            work: Work::default(),
+            holder: Holder::new(HOLDERS.fetch_add(1, Relaxed)),
+            shares: false,
+            locked: 0,
+            read_at: 0,
+            started: now,
+            begun: now,
+            dirty: false,
+            written: 0,
+            weight: 0,
+            statement: Statement::default(),
+            number: 0,
+            used: vec![],
+            keep: false,
+            reads: Spans::default(),
+            guarded: Spans::default(),
+            log: Log::default(),
+            changes: vec![],
+            listed: 0,
+            tallies: vec![],
+            plain: false,
+            split: None,
+            noted: 0,
+            batched: 0,
+            spare: None,
+        };
+        t.start().await?;
+        Ok(t)
+    }
+
+    pub fn database(&self) -> &Database {
+        &self.db
+    }
+
+    pub(crate) fn handle(&self) -> &fdb::Database {
+        &self.db.0.handles[self.home]
+    }
+
+    /// Ends the transaction, if it has not ended, and begins another one with the same settings.
+    /// A session that does so needs less memory and time than with a new one each time.
+    pub async fn renew(&mut self) -> Result<()> {
+        self.end();
+        self.home = self.db.pick();
+        self.tr = self.handle().begin()?;
+        self.keep = false;
+        self.start().await
+    }
+
+    /// Forgets everything and asks for the metadata version, which comes with the read version.
+    /// It is a snapshot read, so that changes of definitions do not disturb transactions on other
+    /// tables, see `commit`.
+    async fn start(&mut self) -> Result<()> {
+        self.forget();
+        self.started = Instant::now();
+        self.begun = self.started;
+        self.holder.session = self.settings.session;
+        self.metadata = if self.db.0.versions.crowded(&self.db) {
+            let (version, metadata) = self.db.0.versions.get(&self.db, self.home).await?;
+            self.tr.set_read_version(version);
+            self.read_at = version;
+            Metadata::Known(metadata)
+        } else {
+            Metadata::Asked(Alone::new(self.tr.snapshot().get(METADATA_VERSION)))
+        };
+        if self.settings.long {
+            self.lengthen();
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self) {
+        self.catalog = None;
+        (self.dirty, self.plain) = (false, false);
+        (self.read_at, self.written, self.weight, self.locked) = (0, 0, 0, 0);
+        self.forget_reads();
+        self.number += 1;
+        self.used.clear();
+        self.reads.clear();
+        self.guarded.clear();
+        self.log.clear();
+        self.changes.clear();
+        self.listed = 0;
+        self.tallies.clear();
+        self.db.0.noted.fetch_sub(self.noted, Relaxed);
+        self.noted = 0;
+    }
+
+    /// Has the metadata version read for another transaction of FoundationDB.
+    pub(crate) fn ask_metadata(&mut self) {
+        self.catalog = None;
+        self.metadata = Metadata::Asked(Alone::new(self.tr.snapshot().get(METADATA_VERSION)));
+    }
+
+    /// Tells that the transaction will have more than one statement. This is to be called before
+    /// the first one.
+    pub fn several(&mut self) {
+        self.keep = true;
+        if self.settings.long && !self.tr.is_kept() {
+            self.lengthen();
+        }
+    }
+
+    /// Is called before the first statement of a transaction that has begun earlier. It has
+    /// asked for its version already, which spares the statement the wait. But if it was idle for
+    /// longer than that takes, it gets a new version, so as to see what others did meanwhile.
+    ///
+    /// A long transaction whose first statements are far back gets one too if the statement
+    /// writes, to see what is there now. That fails if what it relies on has changed.
+    pub async fn arrive(&mut self, writes: bool) -> Result<()> {
+        let fresh =
+            self.catalog.is_none() && !self.plain && self.reads.is_empty() && self.log.is_empty();
+        if writes && self.aged() && !fresh {
+            return self.refresh().await;
+        }
+        if !fresh || self.started.elapsed() < self.db.0.versions.time(&self.db) {
+            return Ok(());
+        }
+        self.tr.cancel();
+        self.tr = self.handle().begin()?;
+        self.start().await
+    }
+
+    /// Returns the definitions as of the read version.
+    pub async fn catalog(&mut self) -> Result<Arc<Catalog>> {
+        if let Some(c) = &self.catalog {
+            return Ok(c.clone());
+        }
+        if let Metadata::Asked(r) = &mut self.metadata {
+            self.metadata = Metadata::Known(stamp(r.get().await?.as_deref()));
+        }
+        let Metadata::Known(metadata) = self.metadata else {
+            return Err(fdb::Error::Code(fdb::Error::CANCELLED).into());
+        };
+        let e = &self.db.0;
+        let c = e.catalogs.get(&e.ks, &self.tr, metadata).await?;
+        // After `refresh` it may be newer than what was used so far.
+        for t in &self.used {
+            let now = c.table(&t.schema, &t.name);
+            if !now.is_some_and(|now| Arc::ptr_eq(now, t) || now.def == t.def) {
+                return Err(conflict());
+            }
+        }
+        self.catalog = Some(c.clone());
+        Ok(c)
+    }
+
+    /// Returns the last definitions that the server has seen, without waiting. What was done with
+    /// them counts only if `catalog` returns the same ones afterwards.
+    pub async fn assumed_catalog(&mut self) -> Result<Arc<Catalog>> {
+        match (&self.catalog, self.db.cached_catalog()) {
+            (None, Some(c)) => Ok(c),
+            _ => self.catalog().await,
+        }
+    }
+
+    pub(crate) async fn read_version(&mut self) -> Result<i64> {
+        if self.read_at == 0 {
+            self.read_at = self.tr.read_version().await?;
+        }
+        Ok(self.read_at)
+    }
+
+    /// The version that the transaction reads, for those who want to know how old it is.
+    pub async fn version(&mut self) -> Result<i64> {
+        self.read_version().await
+    }
+
+    /// Makes the present version that of all reads that are not locking.
+    pub async fn fix_snapshot(&mut self) -> Result<()> {
+        self.plain = true;
+        self.read_version().await.map(|_| ())
+    }
+
+    /// Notes that the statement depends on the definition of a table.
+    #[inline]
+    pub(crate) fn depend_on(&mut self, t: &Arc<Table>) {
+        let list = &mut self.statement.using;
+        if !list.iter().any(|u| Arc::ptr_eq(u, t)) {
+            list.push(t.clone());
+        }
+    }
+
+    /// Writes a key that has nothing to do with rows.
+    pub(crate) fn set(&mut self, key: &[u8], value: Option<&[u8]>) {
+        let mut o = crate::log::Overlay::default();
+        o.put(key, value);
+        self.write(o.take(), vec![]);
+    }
+
+    /// Writes what a statement has collected.
+    pub(crate) fn write(&mut self, chunk: crate::log::Chunk, changes: Vec<Change>) {
+        for (key, value) in chunk.iter() {
+            let size = value.map_or(0, <[u8]>::len);
+            self.written += key.len() + size;
+            self.weight += weigh(key.len(), size);
+            match value {
+                Some(v) => self.tr.set(key, v),
+                None => self.tr.clear(key),
+            }
+        }
+        self.dirty |= chunk.len() > 0;
+        self.log.push(chunk, self.keep);
+        self.listed += changes.capacity() * size_of::<Change>() + size_of::<Vec<Change>>();
+        self.changes.push(changes);
+    }
+
+    /// Notes how much memory the transaction takes here, and fails if all together take too
+    /// much.
+    pub(crate) fn note_memory(&mut self) -> Result<()> {
+        let now = self.batched
+            + self.statement.spans.memory()
+            + self.statement.guards.memory()
+            + self.reads.memory()
+            + self.guarded.memory()
+            + self.listed
+            + self.log.memory();
+        let more = now as i64 - self.noted;
+        if more == 0 {
+            return Ok(());
+        }
+        self.noted += more;
+        let all = self.db.0.noted.fetch_add(more, Relaxed) + more;
+        if more > 0 && all > self.db.0.most_noted {
+            return Err(Error::Memory.into());
+        }
+        Ok(())
+    }
+
+    /// Makes the changes permanent, if there are any. After a failure the transaction can only be
+    /// tried again or given up.
+    pub async fn commit(&mut self) -> Result<()> {
+        let mut version = 0;
+        if self.dirty {
+            if self.aged() {
+                self.refresh().await?;
+            }
+            self.catalog().await?;
+            if self.written > LARGEST {
+                return Err(Failure::TooLarge); // large transactions will begin here
+            }
+            // Whoever changes the definition of a table that was used wins.
+            for t in &self.used {
+                let key = self.db.0.ks.table(&t.schema, &t.name);
+                self.tr.add_read_conflict_key(&key)?;
+            }
+            self.add_tallies();
+            // Here is the place for the binary log and for the history of snapshots.
+            self.remember().await?;
+            match self.tr.commit().await {
+                Err(e) if e.is(fdb::Error::TOO_LARGE) => return Err(Failure::TooLarge),
+                r => r?,
+            }
+            self.work.written += self.written as u64;
+            if self.has_locks() {
+                version = self.tr.committed_version()?;
+            }
+        }
+        self.unlock(version);
+        self.close();
+        self.forget();
+        Ok(())
+    }
+
+    /// Gives the transaction up.
+    pub fn rollback(&mut self) {
+        self.end();
+        self.forget();
+    }
+
+    /// Ends what FoundationDB's client has of it.
+    fn close(&mut self) {
+        self.split = None;
+        self.tr.cancel();
+    }
+
+    fn end(&mut self) {
+        self.close();
+        self.unlock(0);
+    }
+
+    /// Waits as long as FoundationDB advises after a failure and starts the transaction over,
+    /// from its first statement on. It keeps its locks, so that it is likely to succeed then. It
+    /// fails with the failure itself if that is not worth it.
+    pub async fn retry(&mut self, why: &Failure) -> Result<()> {
+        let code = match why {
+            Failure::Stale => fdb::Error::NOT_COMMITTED,
+            _ => match why.code() {
+                // Nobody knows whether it was committed.
+                Some(fdb::Error::COMMIT_UNKNOWN_RESULT) | None => return Err(why.clone()),
+                Some(code) => code,
+            },
+        };
+        if self.holder.victim {
+            self.unlock(0);
+        }
+        self.split = None;
+        // Else the first reads of the next try would be those of a past that ends.
+        self.tr.keep_version(None);
+        self.tr
+            .on_error(&fdb::Error::Code(code))
+            .await
+            .map_err(|_| why.clone())?;
+        self.start().await
+    }
+
+    /// Commits if `done` is good. It returns nothing if everything has to be done again, which it
+    /// has waited for then. `tries` counts how often that was so.
+    pub async fn finish<T>(&mut self, done: Result<T>, tries: &mut usize) -> Result<Option<T>> {
+        let e = match done {
+            Ok(v) => match self.commit().await {
+                Ok(()) => return Ok(Some(v)),
+                Err(e) => e,
+            },
+            Err(e) => e,
+        };
+        *tries += 1;
+        if *tries == TRIES {
+            return Err(e);
+        }
+        self.retry(&e).await.map(|()| None)
+    }
+
+    /// Whether the transaction is well on its way to the limits of FoundationDB, which are 10 MB
+    /// and 5 seconds.
+    pub fn is_spent(&self) -> bool {
+        self.written > 1 << 20 || self.started.elapsed() > Duration::from_secs(1)
+    }
+
+    /// Whether it has changed anything.
+    pub fn has_changes(&self) -> bool {
+        self.dirty
+    }
+}
+
+impl Drop for Txn {
+    fn drop(&mut self) {
+        self.end();
+        self.db.0.noted.fetch_sub(self.noted, Relaxed);
+    }
+}
+
+/// The failure of a transaction that another one has overtaken.
+pub(crate) fn conflict() -> Failure {
+    fdb::Error::Code(fdb::Error::NOT_COMMITTED).into()
+}
+
+/// What a write counts for the limit of FoundationDB: each key is also in a conflict range, which
+/// has it twice, and in the history.
+pub(crate) fn weigh(key: usize, value: usize) -> usize {
+    4 * key + value
+}

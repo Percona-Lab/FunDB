@@ -22,6 +22,8 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 | Large Decimals | Two's complement bytes | 65 digits take 28 bytes; digits as text took 65 |
 | Values compressed with zstd | Without the 4 bytes that say that it is zstd, and without the number of the dictionary, which the column has | 4 to 8 bytes of each value. Documents of 1,439 bytes: 513 → 501 bytes, with a dictionary 431 → 391, which is also because this is the original library |
 | Definitions | Any definition of 16 KB and more is deflated, not only that of tables with many partitions | One rule for all, and long stored procedures fit into 90,000 bytes more often. They stay JSON: reading one takes 4 to 12 µs, once for each version of the catalog |
+| Changes of definitions | A list of which definitions each change has touched, `(ks, "m", "x", version, n)`, and where the list begins, `(ks, "m", "y")`. Entries that no server at hand needs are cut off now and then | A server reads only what has changed. With 5,000 tables it knows a change after 1.2 to 1.4 ms, and 100 changes after 4.8 ms; to read all definitions takes 70 to 190 ms. One that has missed what was cut off does read all. Measured by `crates/store/benches/definitions.rs` |
+| Ids of tables and partitions | A server takes ten at a time in a transaction of their own | `CREATE TABLE` of different tables do not conflict on the counter. Ids have gaps, and a smaller id does not tell that a table is older |
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
@@ -61,6 +63,19 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * **Prepared statements:** parameters have the types that MySQL gives them, and JSON parameters are accepted.
 * **LIKE:** a pattern with many `%` takes time in proportion to the text, not to the number of ways to match.
 * **SET with 64 members in a key:** the last member is read back.
+
+## Transactions in `store`
+
+* A statement is a loop around `Txn::enter` and `Txn::leave`, and blocks that may run again are given to the macros `update!` and
+  `change!`. Functions that take async closures would read better, but the compiler cannot prove of those that a task may move to
+  another thread.
+* A `&Arena` must not be held across an `await`, because an arena is for one thread at a time. So reads wait for a batch, and its rows are
+  then read in a plain loop.
+* FoundationDB decides conflicts, and locks are only a courtesy: they spare transactions that would fail. So a lost lock, or two
+  keys with the same name of 64 bits, cost time but no correctness.
+* Tests read the history of long transactions from the first statement on with `FUNDB_TEST_LONG=1`. That finds what would otherwise need a
+  transaction older than 3.5 seconds at the right moment.
+* `crates/store/benches/transactions.rs` and `reference/store/transactions_test.go` do the same work and print the same lines.
 
 ## Memory
 

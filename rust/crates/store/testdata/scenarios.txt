@@ -1,0 +1,559 @@
+# changed since the first lock
+a|SELECT v FROM t WHERE id=1 FOR UPDATE|10
+a|UPDATE t SET v=v+5 WHERE id=4|1
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=2|1
+b|UPDATE t SET v=v+1 WHERE id=3|1
+b|COMMIT|0
+a|SELECT * FROM t WHERE id<4 FOR UPDATE|1 10 1; 2 22 2; 3 31 2
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 22 2; 3 31 2; 4 45 3
+# insert after an insert
+a|INSERT INTO t VALUES (9,9,9)|1
+b|waits|INSERT INTO t VALUES (9,8,8)
+a|COMMIT|0
+b|done|Error 1062 9 t.PRIMARY
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3; 9 9 9
+# insert after an undone insert
+a|INSERT INTO t VALUES (9,9,9)|1
+b|waits|INSERT INTO t VALUES (9,8,8)
+a|ROLLBACK|0
+b|done|1
+b|COMMIT|0
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3; 9 8 8
+# no longer a match
+a|UPDATE t SET w=9 WHERE id=2|1
+b|waits|UPDATE t SET w=0 WHERE id IN (2,3) AND w=2
+a|COMMIT|0
+b|done|1
+b|COMMIT|0
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 9; 3 30 0; 4 40 3
+# nowait
+a|SELECT v FROM t WHERE id=1 FOR UPDATE|10
+b|SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT|Error 3572
+b|SELECT v FROM t WHERE id=2 FOR UPDATE NOWAIT|20
+b|SELECT v FROM t WHERE id=1|10
+a|COMMIT|0
+b|SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT|10
+# queue
+a|UPDATE t SET v=v+1 WHERE id=1|1
+b|waits|UPDATE t SET v=v+1 WHERE id=1
+a|COMMIT|0
+b|done|1
+b|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 12 1; 2 20 2; 3 30 2; 4 40 3
+# queue after a rollback
+a|UPDATE t SET v=v+1 WHERE id=1|1
+b|waits|UPDATE t SET v=v*2 WHERE id=1
+a|ROLLBACK|0
+b|done|1
+b|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 20 1; 2 20 2; 3 30 2; 4 40 3
+# read committed
+b|SET TRANSACTION ISOLATION LEVEL READ COMMITTED|0
+b|SELECT v FROM t WHERE id=1|10
+a|UPDATE t SET v=11 WHERE id=1|1
+b|SELECT v FROM t WHERE id=1|10
+a|COMMIT|0
+b|SELECT v FROM t WHERE id=1|11
+b|UPDATE t SET v=v+1 WHERE id=1|1
+a|SELECT v FROM t WHERE id=1|11
+b|SELECT v FROM t WHERE id=1|12
+b|COMMIT|0
+a|SELECT v FROM t WHERE id=1|11
+a|COMMIT|0
+a|SELECT v FROM t WHERE id=1|12
+# read committed, new rows
+b|SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED|0
+b|SELECT id FROM t WHERE v>15 ORDER BY id|2; 3; 4
+b|UPDATE t SET w=8 WHERE id=4|1
+a|INSERT INTO t VALUES (6,60,6)|1
+a|DELETE FROM t WHERE id=2|1
+a|COMMIT|0
+b|SELECT id, w FROM t WHERE v>15 ORDER BY id|3 2; 4 8; 6 6
+b|ROLLBACK|0
+b|SELECT id, w FROM t WHERE v>15 ORDER BY id|3 2; 4 3; 6 6
+# savepoints
+a|UPDATE t SET v=11 WHERE id=1|1
+a|SAVEPOINT one|0
+a|UPDATE t SET v=22 WHERE id=2|1
+a|SAVEPOINT two|0
+a|DELETE FROM t WHERE id=3|1
+a|ROLLBACK TO two|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 22 2; 3 30 2; 4 40 3
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3
+a|ROLLBACK TO one|0
+a|ROLLBACK TO two|Error 1305
+a|INSERT INTO t VALUES (5,50,5)|1
+a|RELEASE SAVEPOINT one|0
+a|ROLLBACK TO one|Error 1305
+b|COMMIT|0
+b|waits|UPDATE t SET v=v*2 WHERE id=1
+a|COMMIT|0
+b|done|1
+b|COMMIT|0
+b|SELECT * FROM t ORDER BY id|1 22 1; 2 20 2; 3 30 2; 4 40 3; 5 50 5
+# skip locked
+a|SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED|1
+b|SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED|2
+c|SELECT id FROM t ORDER BY id FOR UPDATE SKIP LOCKED|3; 4
+a|DELETE FROM t WHERE id=1|1
+a|COMMIT|0
+b|ROLLBACK|0
+c|ROLLBACK|0
+c|SELECT id FROM t ORDER BY id FOR UPDATE SKIP LOCKED|2; 3; 4
+# skip locked by an index
+a|SELECT id FROM t WHERE w=2 ORDER BY v LIMIT 1 FOR UPDATE SKIP LOCKED|2
+b|SELECT id FROM t WHERE w=2 ORDER BY v LIMIT 1 FOR UPDATE SKIP LOCKED|3
+a|UPDATE t SET w=9 WHERE id=2|1
+b|UPDATE t SET w=9 WHERE id=3|1
+a|COMMIT|0
+b|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 20 9; 3 30 9; 4 40 3
+# snapshot and own changes
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3
+a|UPDATE t SET v=v+100, w=5 WHERE id IN (1,2)|2
+a|INSERT INTO t VALUES (7,70,7)|1
+a|DELETE FROM t WHERE id=3|1
+a|COMMIT|0
+b|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3
+b|SELECT * FROM t WHERE id=1 FOR UPDATE|1 110 5
+b|SELECT * FROM t WHERE id=1|1 10 1
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|SELECT * FROM t ORDER BY id|1 111 5; 2 20 2; 3 30 2; 4 40 3
+b|SELECT id, v FROM t WHERE v > 5 ORDER BY v|2 20; 3 30; 4 40; 1 111
+b|SELECT v FROM t WHERE v BETWEEN 10 AND 200 ORDER BY v DESC|111; 40; 30; 20
+b|UPDATE t SET v=v+1 WHERE id>5|1
+b|SELECT id, v FROM t ORDER BY v|2 20; 3 30; 4 40; 7 71; 1 111
+b|DELETE FROM t WHERE id=1|1
+b|SELECT id, v FROM t ORDER BY v|2 20; 3 30; 4 40; 7 71
+b|COMMIT|0
+b|SELECT * FROM t ORDER BY id|2 120 5; 4 40 3; 7 71 7
+# unique key, after a locking read
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+b|SELECT id FROM u WHERE email='x'|
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+a|COMMIT|0
+b|SELECT c FROM u WHERE email='x' FOR UPDATE|1
+b|INSERT INTO u (email,c) VALUES ('x',1)|Error 1062 x u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, after a read
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+b|SELECT email, c FROM u ORDER BY email, c|
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+a|COMMIT|0
+b|INSERT INTO u (email,c) VALUES ('x',1)|Error 1062 x u.email
+b|SELECT email, c FROM u ORDER BY email, c|
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, case
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|waits|INSERT INTO u (email,c) VALUES ('X',2)
+a|COMMIT|0
+b|done|Error 1062 X u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, committed
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|waits|INSERT INTO u (email,c) VALUES ('x',1)
+a|COMMIT|0
+b|done|Error 1062 x u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, deleted
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+a|COMMIT|0
+a|DELETE FROM u|1
+b|waits|INSERT INTO u (email,c) VALUES ('x',1)
+a|COMMIT|0
+b|done|1
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, ignore
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|waits|INSERT IGNORE INTO u (email,c) VALUES ('x',2)
+a|COMMIT|0
+b|done|0
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, others
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|INSERT INTO u (email,c) VALUES ('y',1),(NULL,1)|2
+a|INSERT INTO u (email,c) VALUES (NULL,1)|1
+a|COMMIT|0
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|NULL 1; NULL 1; x 1; y 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|NULL 1; NULL 1; x 1; y 1
+b|COMMIT|0
+# unique key, partitions
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT, email INT, c INT, UNIQUE (email)) PARTITION BY HASH(email) PARTITIONS 3|0
+a|INSERT INTO u VALUES (1,7,1)|1
+b|INSERT INTO u VALUES (2,8,1)|1
+b|waits|INSERT INTO u VALUES (2,7,1)
+a|COMMIT|0
+b|done|Error 1062 7 u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|7 1; 8 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|7 1; 8 1
+b|COMMIT|0
+# unique key, replace
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|waits|REPLACE INTO u (email,c) VALUES ('x',2)
+a|COMMIT|0
+b|done|2
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 2
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 2
+b|COMMIT|0
+# unique key, rolled back
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|waits|INSERT INTO u (email,c) VALUES ('x',1)
+a|ROLLBACK|0
+b|done|1
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1
+b|COMMIT|0
+# unique key, several rows
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('w',1),('x',1)|2
+b|waits|INSERT INTO u (email,c) VALUES ('v',1),('x',1),('y',1)
+a|COMMIT|0
+b|done|Error 1062 x u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|w 1; x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|w 1; x 1
+b|COMMIT|0
+# unique key, two columns
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email, c))|0
+a|INSERT INTO u (email,c) VALUES ('x',1)|1
+b|INSERT INTO u (email,c) VALUES ('x',2)|1
+b|waits|INSERT INTO u (email,c) VALUES ('x',1)
+a|COMMIT|0
+b|done|Error 1062 x-1 u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 1; x 2
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 1; x 2
+b|COMMIT|0
+# unique key, update
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('v',1),('w',1)|2
+a|COMMIT|0
+a|UPDATE u SET email='x' WHERE email='v'|1
+b|waits|UPDATE u SET email='x' WHERE email='w'
+a|COMMIT|0
+b|done|Error 1062 x u.email
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|w 1; x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|w 1; x 1
+b|COMMIT|0
+# unique key, update of the primary key
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (id,email,c) VALUES (1,'v',1),(2,'w',1)|2
+a|COMMIT|0
+a|UPDATE u SET id=9 WHERE id=1|1
+b|waits|UPDATE u SET id=9 WHERE id=2
+a|COMMIT|0
+b|done|Error 1062 9 u.PRIMARY
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|v 1; w 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|v 1; w 1
+b|COMMIT|0
+# unique key, update, rolled back
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('v',1),('w',1)|2
+a|COMMIT|0
+a|UPDATE u SET email='x' WHERE email='v'|1
+b|waits|UPDATE u SET email='x' WHERE email='w'
+a|ROLLBACK|0
+b|done|1
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|v 1; x 1
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|v 1; x 1
+b|COMMIT|0
+# unique key, upsert
+a|DROP TABLE IF EXISTS u|0
+a|CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50), c INT, UNIQUE (email))|0
+a|INSERT INTO u (email,c) VALUES ('x',1) ON DUPLICATE KEY UPDATE c=c+1|1
+b|waits|INSERT INTO u (email,c) VALUES ('x',1) ON DUPLICATE KEY UPDATE c=c+1
+a|COMMIT|0
+b|done|2
+b|COMMIT|0
+a|SELECT email, c FROM u ORDER BY email, c|x 2
+a|COMMIT|0
+b|SELECT email, c FROM u ORDER BY email, c|x 2
+b|COMMIT|0
+# work queue
+a|SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE|1
+b|waits|SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE
+a|DELETE FROM t WHERE id=1|1
+a|COMMIT|0
+b|done|2
+b|DELETE FROM t WHERE id=2|1
+b|COMMIT|0
+b|SELECT * FROM t ORDER BY id|3 30 2; 4 40 3
+# snapshot: by an index
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE v=21|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 21 2; 3 30 2; 4 40 3
+# snapshot: by an index, the old value
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE v=20|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 21 2; 3 30 2; 4 40 3
+# snapshot: changed and changed back
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+b|UPDATE t SET v=v-1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=1|Error 1020
+a|COMMIT|0
+# snapshot: deleted row
+a|SELECT v FROM t WHERE id=1|10
+b|DELETE FROM t WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=2|Error 1020
+a|SELECT * FROM t ORDER BY id|1 10 1; 3 30 2; 4 40 3
+a|COMMIT|0
+# snapshot: earlier changes after the error
+a|UPDATE t SET v=100 WHERE id=4|1
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=11 WHERE id=1|Error 1020
+b|UPDATE t SET v=v+1 WHERE id=4|1
+b|ROLLBACK|0
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: for update
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|SELECT v FROM t WHERE id=2 FOR UPDATE|20
+a|SELECT v FROM t WHERE id=1 FOR UPDATE|Error 1020
+a|ROLLBACK|0
+# snapshot: insert a duplicate of a new row
+a|SELECT v FROM t WHERE id=1|10
+b|INSERT INTO t VALUES (7,70,7)|1
+b|COMMIT|0
+a|INSERT INTO t VALUES (7,71,7)|Error 1020
+a|INSERT IGNORE INTO t VALUES (7,71,7)|0
+a|COMMIT|0
+# snapshot: insert where a row was deleted
+a|SELECT v FROM t WHERE id=1|10
+b|DELETE FROM t WHERE id=2|1
+b|COMMIT|0
+a|INSERT INTO t VALUES (2,71,7)|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 3 30 2; 4 40 3
+# snapshot: lost update
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=11 WHERE id=1|Error 1020
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+a|UPDATE t SET v=v+1 WHERE id=2|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 21 2; 3 30 2; 4 40 3
+# snapshot: new row by key
+a|SELECT v FROM t WHERE id=1|10
+b|INSERT INTO t VALUES (7,70,7)|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=7|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3; 7 70 7
+# snapshot: new row in the range
+a|SELECT v FROM t WHERE id=1|10
+b|INSERT INTO t VALUES (7,70,7)|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id>3|1
+a|COMMIT|Error 1213
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 20 2; 3 30 2; 4 40 3; 7 70 7
+# snapshot: no read before
+a|UPDATE t SET v=100 WHERE id=4|1
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=1|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 12 1; 2 20 2; 3 30 2; 4 100 3
+# snapshot: on duplicate key update
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|INSERT INTO t VALUES (1,1,1) ON DUPLICATE KEY UPDATE v=v+10|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: other rows
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=1|1
+a|UPDATE t SET v=v+1 WHERE id=3|1
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 31 2; 4 40 3
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 21 2; 3 31 2; 4 40 3
+# snapshot: own change, then a snapshot
+a|UPDATE t SET v=v+1 WHERE id=1|1
+a|SELECT v FROM t WHERE id=1|11
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=1|1
+a|UPDATE t SET v=v+1 WHERE id=2|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 21 2; 3 30 2; 4 40 3
+# snapshot: read committed
+a|SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED|0
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+a|waits|UPDATE t SET v=v+10 WHERE id=1
+b|COMMIT|0
+a|done|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 21 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: replace
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|REPLACE INTO t VALUES (1,1,1)|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: savepoint
+a|UPDATE t SET v=100 WHERE id=4|1
+a|SAVEPOINT s|0
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=v+10 WHERE id=1|Error 1020
+a|ROLLBACK TO s|Error 1305
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: scanned but no match
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET w=7 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE w+0=1|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 20 7; 3 30 2; 4 40 3
+# snapshot: serializable
+a|SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE|0
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=2|1
+b|COMMIT|0
+a|UPDATE t SET v=v+10 WHERE id=2|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 10 1; 2 31 2; 3 30 2; 4 40 3
+# snapshot: share mode
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|SELECT v FROM t WHERE id=1 LOCK IN SHARE MODE|Error 1020
+a|ROLLBACK|0
+# snapshot: skip locked and nowait
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|SELECT id, v FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED|Error 1020
+a|SELECT v FROM t WHERE id=1 FOR UPDATE NOWAIT|11
+a|ROLLBACK|0
+# snapshot: start with a snapshot
+a|START TRANSACTION WITH CONSISTENT SNAPSHOT|0
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=v+1 WHERE id=1|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: start without a snapshot
+a|START TRANSACTION|0
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|SELECT v FROM t WHERE id=1|11
+a|UPDATE t SET v=v+1 WHERE id=1|1
+a|COMMIT|0
+# snapshot: switched off
+a|SET SESSION innodb_snapshot_isolation=OFF|0
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+b|COMMIT|0
+a|UPDATE t SET v=v+10 WHERE id=1|1
+a|SELECT v FROM t WHERE id=1|21
+a|COMMIT|0
+# snapshot: waiting
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+a|waits|UPDATE t SET v=v+10 WHERE id=1
+b|COMMIT|0
+a|done|Error 1020
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 11 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: waiting for a rollback
+a|SELECT v FROM t WHERE id=1|10
+b|UPDATE t SET v=v+1 WHERE id=1|1
+a|waits|UPDATE t SET v=v+10 WHERE id=1
+b|ROLLBACK|0
+a|done|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 20 1; 2 20 2; 3 30 2; 4 40 3
+# snapshot: waiting without a read
+b|UPDATE t SET v=v+1 WHERE id=1|1
+a|waits|UPDATE t SET v=v+10 WHERE id=1
+b|COMMIT|0
+a|done|1
+a|COMMIT|0
+a|SELECT * FROM t ORDER BY id|1 21 1; 2 20 2; 3 30 2; 4 40 3

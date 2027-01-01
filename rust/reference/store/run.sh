@@ -4,6 +4,7 @@
 #
 #   OUT=dir rust/reference/store/run.sh TestWriteTables
 #   OUT=dir N=factor rust/reference/store/run.sh TestWriteVectors
+#   rust/reference/store/run.sh TestBenchTransactions -v     with a cluster
 set -e
 root=$(pwd)
 overlay=$(mktemp)
