@@ -108,9 +108,12 @@ func (x *scheduler) note(e store.EventEnd) {
 	}
 }
 
+// EventClock is how much the clock for events is ahead, in tests.
+var EventClock time.Duration
+
 // round reports what has ended and starts what is due.
 func (x *scheduler) round(leaving bool) (*store.EventRound, error) {
-	w := store.EventWork{Server: x.name, Ended: x.report, Running: len(x.running) > 0, Calendar: nextRun, Leaving: leaving, Mine: map[string]bool{}}
+	w := store.EventWork{Server: x.name, Ended: x.report, Running: len(x.running) > 0, Calendar: nextRun, Leaving: leaving, Mine: map[string]bool{}, Ahead: EventClock}
 	for token := range x.running {
 		w.Mine[token] = true
 	}
@@ -159,7 +162,7 @@ func (x *scheduler) round(leaving bool) (*store.EventRound, error) {
 func (x *scheduler) wake(r *store.EventRound) time.Duration {
 	wait := eventLook
 	if !r.Next.IsZero() {
-		wait = min(wait, max(time.Until(r.Next), 0))
+		wait = min(wait, max(time.Until(r.Next)-EventClock, 0))
 	}
 	if r.Full {
 		wait = eventRetry
