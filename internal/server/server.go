@@ -42,6 +42,8 @@ type Server struct {
 
 	// NoEvents leaves the execution of events to other servers.
 	NoEvents bool
+	// Idle leaves all work in the background to other servers, for tests.
+	Idle bool
 
 	// Secret encrypts the stored passwords of replication sources, if it is set.
 	Secret []byte
@@ -123,12 +125,14 @@ func (s *Server) Serve(l net.Listener, more ...net.Listener) error {
 	}
 	wg.Go(func() { s.settings.GuardMemory(done) })
 	wg.Go(func() { s.meterAccounts(done) })
-	wg.Go(func() { s.settings.MaintainLog(done) })
-	wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
-	if !s.NoEvents {
-		wg.Go(func() { s.settings.RunEvents(s.DB, done) })
+	if !s.Idle {
+		wg.Go(func() { s.settings.MaintainLog(done) })
+		wg.Go(func() { s.settings.LookAfterTables(s.DB, done) })
+		if !s.NoEvents {
+			wg.Go(func() { s.settings.RunEvents(s.DB, done) })
+		}
+		wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	}
-	wg.Go(func() { sql.NewReplicator(s.DB, &s.settings, l.Addr().String()).Run(done) })
 	for _, m := range more {
 		defer m.Close()
 		go s.accept(m)

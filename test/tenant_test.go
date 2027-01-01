@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
-	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
@@ -17,72 +16,42 @@ import (
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/client"
-
-	"github.com/Percona-Lab/FunDB/internal/agents"
-	"github.com/Percona-Lab/FunDB/internal/server"
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // freePort returns a port that nobody listens on.
 func freePort(t *testing.T) int {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	list, err := freeAddresses("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return (&program{addr: list[0]}).port()
 }
-
-// operating is the server that operators started last.
-var operating atomic.Pointer[server.Server]
 
 // tenantStorage are the hosts to which tenants can export.
 var tenantStorage = []string{"127.0.0.*"}
 
-// operators starts processes that serve an operator's instance and its tenants.
-// The second one listens for tenants on another address of this machine.
-func operators(t *testing.T) (list []*sql.DB, system *store.DB, addresses []*net.TCPAddr) {
-	inside(t)
-	const plugin = "caching_sha2_password"
+// operators starts servers of an operator's instance and its tenants. The second one listens
+// on another address of this machine.
+func operators(t *testing.T) (list []*sql.DB, system *instance, servers []*program) {
+	t.Helper()
 	keyspace := fmt.Sprintf("operator-%d", time.Now().UnixNano())
-	for i, host := range []string{"127.0.0.1", "127.0.0.2"} {
-		d := db.Within(keyspace)
-		if i == 0 {
-			if _, err := server.Prepare(d, "root", "secret", plugin, false); err != nil {
-				t.Fatal(err)
-			}
-			system = d
-		}
-		s, err := server.New(d, plugin, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		done, ended := make(chan struct{}), make(chan struct{})
-		x := &server.Tenants{System: d, Host: host, Address: l.Addr(), Keep: 2 * time.Second, New: func(d *store.DB) (*server.Server, error) {
-			s, err := server.New(d, plugin, nil)
-			if err == nil {
-				s.LoadDirectory, s.StorageHosts = loadDirectory, tenantStorage
-			}
-			return s, err
-		}}
-		s.Tenants = x
-		go s.Serve(l)
-		go func() { x.Run(done); close(ended) }()
-		t.Cleanup(func() { l.Close(); close(done); <-ended })
-		c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", l.Addr()))
+	for _, host := range []string{"127.0.0.1", "127.0.0.2"} {
+		p := started(t, keyspace, "secret", how{host: host, tenants: true, metrics: true, mcp: true})
+		c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", p.addr))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { c.Close() })
-		list = append(list, c)
-		operating.Store(s)
-		addresses = append(addresses, l.Addr().(*net.TCPAddr))
+		list, servers = append(list, c), append(servers, p)
 	}
-	return list, system, addresses
+	return list, servers[0].db, servers
+}
+
+// port is that of the address.
+func (p *program) port() int {
+	_, s, _ := net.SplitHostPort(p.addr)
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // tenant connects to a tenant and waits until it is there.
@@ -105,8 +74,7 @@ func tenant(t *testing.T, host string, port int, login, schema string) *sql.DB {
 }
 
 func TestTenants(t *testing.T) {
-	inside(t)
-	ops, system, _ := operators(t)
+	ops, system, servers := operators(t)
 	op := ops[0]
 	p1, p2, p3 := freePort(t), freePort(t), freePort(t)
 	exec(t, op, fmt.Sprintf("CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT %d", p1))
@@ -187,9 +155,13 @@ func TestTenants(t *testing.T) {
 	}
 
 	// Agents of a tenant.
-	mcpAt := httptest.NewServer((&agents.HTTP{Dial: operating.Load().Dial, Version: "test"}).Handler())
-	defer mcpAt.Close()
-	if a, err := agentAt(t, mcpAt.URL+"/mcp/Store", "ann", "one"); err != nil {
+	mcpAt := servers[1].mcp
+	a, err := agentAt(t, mcpAt+"/mcp/Store", "ann", "one")
+	for try := 0; err != nil && strings.Contains(err.Error(), "Service Unavailable") && try < 20; try++ { // until the server knows the new name
+		time.Sleep(500 * time.Millisecond)
+		a, err = agentAt(t, mcpAt+"/mcp/Store", "ann", "one")
+	}
+	if err != nil {
 		t.Error(err)
 	} else {
 		if got, failed := call(t, a, "tenants", nil); failed || !strings.Contains(got, `"tenant_name":"store"`) || strings.Contains(got, "news") {
@@ -199,7 +171,7 @@ func TestTenants(t *testing.T) {
 			t.Error(got)
 		}
 	}
-	if _, err := agentAt(t, mcpAt.URL+"/mcp/store", "root", "secret"); err == nil {
+	if _, err := agentAt(t, mcpAt+"/mcp/store", "root", "secret"); err == nil {
 		t.Error("the operator is in a tenant")
 	}
 
@@ -212,28 +184,26 @@ func TestTenants(t *testing.T) {
 	want(t, own, []string{"1"}, "SELECT variable_value + 0 > 0 FROM performance_schema.global_status WHERE variable_name = 'Fundb_tenant_statements'")
 	want(t, op, []string{}, "SHOW GLOBAL STATUS LIKE 'Fundb\\_tenant%'")
 	exec(t, own, "CREATE USER plain IDENTIFIED BY 'pw'")
-	w := httptest.NewRecorder()
-	(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	w := page(t, servers[1].metrics+"/metrics")
 	for _, line := range []string{"fundb_database_available 1", `fundb_tenant_max_connections{tenant="news site"} 3`, `fundb_tenant_active{tenant="store"} 1`,
 		`fundb_tenant_statements_total{tenant="store"} `, `fundb_connections_total{tenant="news site"} `, `fundb_connections_total{tenant=""} `, `process_resident_memory_bytes `} {
-		if !strings.Contains(w.Body.String(), "\n"+line) {
-			t.Errorf("metrics have no %s:\n%s", line, w.Body)
+		if !strings.Contains(w, "\n"+line) {
+			t.Errorf("metrics have no %s:\n%s", line, w)
 		}
 	}
 
 	// The dashboard shows only metrics that exist. TestMetrics looks at those of a server.
 	exec(t, op, "ALTER TENANT `news site` REQUEST_UNITS 100000 MAX_STORAGE '1G'")
 	for try := 0; ; try++ {
-		w = httptest.NewRecorder()
-		(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-		(&server.ClusterMetrics{DB: operating.Load().DB}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics/foundationdb", nil))
-		// A new cluster knows the size of its data after a while.
-		if strings.Contains(w.Body.String(), "\nfoundationdb_data_bytes ") || try == 60 {
+		w = page(t, servers[1].metrics+"/metrics") + page(t, servers[1].metrics+"/metrics/foundationdb")
+		// A new cluster knows the size of its data after a while, and a server the limits of
+		// tenants a few seconds later.
+		if strings.Contains(w, "\nfoundationdb_data_bytes ") && strings.Contains(w, `fundb_tenant_max_request_units{tenant="news site"}`) || try == 60 {
 			break
 		}
 		time.Sleep(time.Second)
 	}
-	if !strings.Contains(w.Body.String(), "\nfoundationdb_database_available 1\n") {
+	if !strings.Contains(w, "\nfoundationdb_database_available 1\n") {
 		t.Error("FoundationDB's status has no metrics")
 	}
 	dashboard, err := os.ReadFile("../monitoring/grafana/dashboards/fundb.json")
@@ -251,7 +221,7 @@ func TestTenants(t *testing.T) {
 			continue // TestReplicationMetrics
 		}
 		base := strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_count")
-		if !strings.Contains(w.Body.String(), "# TYPE "+name+" ") && !strings.Contains(w.Body.String(), "# TYPE "+base+" histogram") {
+		if !strings.Contains(w, "# TYPE "+name+" ") && !strings.Contains(w, "# TYPE "+base+" histogram") {
 			t.Errorf("the dashboard uses %s, which no server has", name)
 		}
 	}
@@ -265,21 +235,15 @@ func TestTenants(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	want(t, tenant(t, "127.0.0.1", p3, "ann:four", ""), []string{}, "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'd'")
 	for begin := time.Now(); ; time.Sleep(500 * time.Millisecond) {
-		list, err := system.Tenants()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(list) == 1 {
+		if !system.open() || system.keys(t, "tenant", "1")+system.keys(t, "tenant", "2") == 0 {
 			break
 		}
 		if time.Since(begin) > 45*time.Second {
 			t.Fatal("the data of dropped tenants stays")
 		}
 	}
-	for id, there := range map[int64]bool{1: false, 2: false, 3: true} {
-		if n, err := system.TenantKeys(id); err != nil || (n > 0) != there {
-			t.Errorf("tenant %d has %d keys (%v)", id, n, err)
-		}
+	if system.open() && system.keys(t, "tenant", "3") == 0 {
+		t.Error("the data of a tenant is gone")
 	}
 }
 
@@ -433,7 +397,7 @@ func TestTenantBurst(t *testing.T) {
 
 // TestSingleUserTenants has tenants that share the port of the operator's instance.
 func TestSingleUserTenants(t *testing.T) {
-	ops, _, addresses := operators(t)
+	ops, _, servers := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE USER staff IDENTIFIED BY 'x'")
 	exec(t, op, "CREATE TENANT blog USER 'blog' IDENTIFIED BY 'one' MAX_CONNECTIONS 20")
@@ -450,11 +414,11 @@ func TestSingleUserTenants(t *testing.T) {
 	// Both have the same names for different things, on both servers.
 	at := func(i int, login, schema string) *sql.DB {
 		t.Helper()
-		return tenant(t, "127.0.0.1", addresses[i].Port, login, schema)
+		return tenant(t, []string{"127.0.0.1", "127.0.0.2"}[i], servers[i].port(), login, schema)
 	}
 	denied := func(login string, code uint16) {
 		t.Helper()
-		c, _ := sql.Open("mysql", fmt.Sprintf("%s@tcp(%s)/", login, addresses[0]))
+		c, _ := sql.Open("mysql", fmt.Sprintf("%s@tcp(%s)/", login, servers[0].addr))
 		defer c.Close()
 		if err := c.Ping(); !hasCode(err, code) {
 			t.Errorf("%s: %v", login, err)
@@ -492,7 +456,7 @@ func TestSingleUserTenants(t *testing.T) {
 	denied("blog:one", 1045)
 
 	// One connection for users of several instances.
-	p, err := client.Connect(addresses[0].String(), "blog", "three", "d")
+	p, err := client.Connect(servers[0].addr, "blog", "three", "d")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -272,7 +272,17 @@ func cause(err error) error {
 // TestPartitionsLostServer checks what becomes of the work of a server that stops: another
 // one undoes it or completes it, and it can do no harm if it goes on later.
 func TestPartitionsLostServer(t *testing.T) {
-	inside(t)
+	// How long it takes depends on the machine.
+	for _, after := range []time.Duration{250, 700, 100, 1500} {
+		if partitionsLost(t, after*time.Millisecond) {
+			return
+		}
+	}
+	t.Error("the server never stops in the middle")
+}
+
+// partitionsLost returns false if the server did not stop in the middle of REORGANIZE.
+func partitionsLost(t *testing.T, after time.Duration) bool {
 	keyspace := fmt.Sprintf("lost-%d", time.Now().UnixNano())
 	c, lost := startFunDB(t, "-keyspace", keyspace), startFunDB(t, "-keyspace", keyspace)
 	exec(t, c, "CREATE DATABASE d")
@@ -303,7 +313,7 @@ func TestPartitionsLostServer(t *testing.T) {
 			results[i] <- err
 		}()
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(after)
 	if err := lost.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
@@ -320,6 +330,15 @@ func TestPartitionsLostServer(t *testing.T) {
 	begin := time.Now()
 	exec(t, c, "ALTER TABLE d.a TRUNCATE PARTITION p0") // waits until the change is undone
 	t.Logf("undone after %v", time.Since(begin).Round(time.Second))
+	if results[0] == nil || time.Since(begin) < 2*time.Second {
+		lost.cmd.Process.Signal(syscall.SIGCONT)
+		for _, r := range results {
+			if r != nil {
+				<-r
+			}
+		}
+		return false
+	}
 	if results[2] != nil {
 		exec(t, c, statements[2])
 	}
@@ -353,18 +372,13 @@ func TestPartitionsLostServer(t *testing.T) {
 		}
 	}
 	check()
-	d := db.Within(keyspace)
-	if _, err := d.Current(); err != nil {
-		t.Fatal(err)
-	}
 	for _, n := range []string{"a", "i", "e", "x"} {
-		if _, bad, err := d.CheckTable("d", n); err != nil || len(bad) > 0 {
-			t.Errorf("%s: %v %v", n, err, bad[:min(len(bad), 5)])
+		if _, bad, err := checkTable(c.db, "d", n); err != nil || len(bad) > 0 {
+			t.Errorf("%s: %v %v", n, err, bad)
 		}
 	}
-	if n, err := d.Orphans(); err != nil || n != 0 {
-		t.Errorf("%d keys of no table (%v)", n, err)
-	}
+	c.db.none(t, "orphans")
+	return true
 }
 
 // TestPartitionBranches changes partitions of a tenant while a snapshot has them, and those
@@ -414,19 +428,14 @@ func TestPartitionBranches(t *testing.T) {
 	want(t, dev, wanted, "SELECT k, v FROM t ORDER BY v")
 	checkAll(t, branchDB(t, system, "dev"), "d")
 	for _, n := range []string{"dev", "shop"} {
-		if n, err := branchDB(t, system, n).Orphans(); err != nil || n != 0 {
-			t.Errorf("%d keys belong to nothing, %v", n, err)
-		}
+		branchDB(t, system, n).none(t, "orphans")
 	}
-	if n, err := system.HistoryKeys(); err != nil || n != 0 {
-		t.Errorf("%d keys of history are left, %v", n, err)
-	}
+	system.none(t, "history")
 }
 
 // TestHugePartitions has transactions with more changes than FoundationDB allows, and long
 // ones, for a table with partitions.
 func TestHugePartitions(t *testing.T) {
-	inside(t)
 	t.Parallel()
 	d, one, two := largeServers(t)
 	fill(t, one)
@@ -460,9 +469,7 @@ func TestHugePartitions(t *testing.T) {
 	exec(t, s, "COMMIT")
 	settled(t, d, one)
 	check(t, d, "test")
-	if n, err := d.Orphans(); n != 0 || err != nil {
-		t.Errorf("%d orphans, %v", n, err)
-	}
+	d.none(t, "orphans")
 }
 
 // TestPartitionDump copies tables with partitions between FunDB and MySQL by mysqldump.

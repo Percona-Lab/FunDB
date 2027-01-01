@@ -244,6 +244,9 @@ impl State<'_> {
                 warn(&mut run.cx, &duplicate_of(t, conflicts[0].part, &old, row));
                 run.cx.pass(u32::MAX);
                 run.counts.duplicates += 1;
+                if let Some((c, ..)) = n.auto {
+                    run.numbers.last = Some(row[c as usize].n);
+                }
             }
             Clash::Replace => {
                 conflicts[0].read(&n.access, &arena, &mut old)?;

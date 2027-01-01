@@ -8,75 +8,64 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-
-	"github.com/Percona-Lab/FunDB/internal/server"
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // cluster is a keyspace of its own with several FunDB servers.
 type cluster struct {
+	how      how // the servers are started
 	keyspace string
-	db       *store.DB
-	stops    []func() // kill the servers
+	db       *instance // at a server that runs
+	gone     map[*instance]bool
+	stops    []func() // the servers
 	conns    []*sql.DB
 	addrs    []string
-	servers  []*server.Server
+	programs []*program
 }
 
-func newCluster(t *testing.T, servers int) *cluster {
+func newCluster(t *testing.T, servers int) *cluster { return newClusterOf(t, servers, how{}) }
+
+func newClusterOf(t *testing.T, servers int, h how) *cluster {
 	t.Helper()
-	c := &cluster{keyspace: fmt.Sprintf("replica-%d", time.Now().UnixNano())}
-	if external == "" {
-		c.db = db.Within(c.keyspace)
-		if _, err := server.Prepare(c.db, "root", "", "caching_sha2_password", false); err != nil {
-			t.Fatal(err)
-		}
-	}
+	c := &cluster{keyspace: fmt.Sprintf("replica-%d", time.Now().UnixNano()), how: h}
 	for range servers {
 		c.start(t)
 	}
-	t.Cleanup(func() {
-		for i := range c.stops {
-			c.stops[i]()
-			c.conns[i].Close()
-		}
-	})
 	return c
 }
 
-func (c *cluster) start(t *testing.T) *sql.DB {
-	if external != "" {
-		a, stop := launched(t, c.keyspace, "")
-		conn, err := sql.Open("mysql", "root@tcp("+a+")/?interpolateParams=true")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.conns, c.addrs, c.stops = append(c.conns, conn), append(c.addrs, a), append(c.stops, stop)
-		return conn
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+func (c *cluster) start(t *testing.T) *sql.DB { return c.startAs(t, c.how) }
+
+func (c *cluster) startAs(t *testing.T, h how) *sql.DB {
+	t.Helper()
+	p := started(t, c.keyspace, "", h)
+	conn, err := sql.Open("mysql", "root@tcp("+p.addr+")/?interpolateParams=true")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := server.New(c.db.Peer(), "caching_sha2_password", nil)
-	if err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { conn.Close() })
+	if c.db == nil || c.gone[c.db] {
+		c.db = p.db
 	}
-	done := make(chan struct{})
-	go func() { s.Serve(l); close(done) }()
-	var once sync.Once
-	c.stops = append(c.stops, func() { once.Do(func() { l.Close(); <-done }) })
-	conn, err := sql.Open("mysql", "root@tcp("+l.Addr().String()+")/?interpolateParams=true")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.conns, c.addrs, c.servers = append(c.conns, conn), append(c.addrs, l.Addr().String()), append(c.servers, s)
+	c.conns, c.addrs, c.stops, c.programs = append(c.conns, conn), append(c.addrs, p.addr), append(c.stops, func() { c.stop(p) }), append(c.programs, p)
 	return conn
+}
+
+// stop stops a server and has another one answer what tests ask about the data.
+func (c *cluster) stop(p *program) {
+	p.stop()
+	if c.gone == nil {
+		c.gone = map[*instance]bool{}
+	}
+	c.gone[p.db] = true
+	for _, x := range c.programs {
+		if c.gone[c.db] && !c.gone[x.db] {
+			c.db = x.db
+		}
+	}
 }
 
 // replicaColumns has values at the edges of what each type can hold.
