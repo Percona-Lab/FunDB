@@ -267,7 +267,7 @@ impl Source {
                         && (place(&o.e).is_none_or(|p| fixed.contains(&p)))
                 })
             }
-            What::Rows(_) => false,
+            What::Rows(_) | What::Row(_) => false,
         }
     }
 }

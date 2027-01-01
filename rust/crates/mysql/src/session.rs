@@ -16,8 +16,8 @@ use crate::variables::{Globals, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{Stmt, deep};
 use fundb_store::{
-    Catalog, Counter, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
-    Stop, Txn, Value,
+    Catalog, Counter, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running,
+    StatementKind, Stop, Txn, Value,
 };
 use fundb_wire::{Columns, protocol::status};
 use std::collections::{BTreeMap, HashMap};

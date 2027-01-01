@@ -8,6 +8,7 @@ use fundb_engine::Result;
 use fundb_parser::{
     ColumnName, Expr as Ast, FieldType, FuncCallExpr, Op, Value, ValueExpr, deep, mysql,
 };
+use fundb_store::Kind;
 
 /// Functions that MySQL calls by another name.
 const NAMES: [(&str, &str); 21] = [
@@ -50,7 +51,9 @@ const CONDITIONS: [&str; 9] = [
 /// Whether the value of an expression can only be true, false or NULL.
 pub fn is_condition(e: &Ast) -> bool {
     match bare(e) {
-        Ast::BinaryOperation(x) => negated(x.op).is_some() || matches!(x.op, Op::NullEQ) || is_logic(x.op),
+        Ast::BinaryOperation(x) => {
+            negated(x.op).is_some() || matches!(x.op, Op::NullEQ) || is_logic(x.op)
+        }
         Ast::UnaryOperation(x) => matches!(x.op, Op::Not | Op::Not2),
         Ast::Between(_)
         | Ast::IsNull(_)
@@ -63,7 +66,8 @@ pub fn is_condition(e: &Ast) -> bool {
         Ast::Value(v) => matches!(v.value(), Value::Bool(_)),
         Ast::FuncCall(f) => {
             let name = f.fn_name.l().as_str();
-            CONDITIONS.contains(&&*name) || name.starts_with("st_") && name != "st_srid" && is_relation(&name)
+            CONDITIONS.contains(&&*name)
+                || name.starts_with("st_") && name != "st_srid" && is_relation(&name)
         }
         _ => false,
     }
@@ -71,8 +75,18 @@ pub fn is_condition(e: &Ast) -> bool {
 
 fn is_relation(name: &str) -> bool {
     [
-        "contains", "crosses", "disjoint", "equals", "intersects", "overlaps", "touches", "within",
-        "isvalid", "issimple", "isempty", "isclosed",
+        "contains",
+        "crosses",
+        "disjoint",
+        "equals",
+        "intersects",
+        "overlaps",
+        "touches",
+        "within",
+        "isvalid",
+        "issimple",
+        "isempty",
+        "isclosed",
     ]
     .contains(&&name[3..])
 }
@@ -166,6 +180,20 @@ fn literal(out: &mut String, v: &ValueExpr) {
     };
 }
 
+/// A literal that is no longer in the syntax tree.
+pub fn constant(v: &fundb_store::Value) -> Option<String> {
+    let mut out = String::new();
+    match v.kind {
+        Kind::Int | Kind::Uint | Kind::Decimal => out = crate::describe::text_of(v),
+        Kind::String => {
+            out.push_str("_utf8mb4");
+            escaped(&mut out, std::str::from_utf8(v.s).ok()?);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 fn hex(out: &mut String, b: &[u8]) -> std::fmt::Result {
     use std::fmt::Write;
     out.push_str("0x");
@@ -187,13 +215,21 @@ fn cast_type(t: &FieldType) -> String {
                 "utf8" => "utf8mb3",
                 c => c,
             };
-            let name = if length >= 0 { format!("char({length})") } else { "char".into() };
+            let name = if length >= 0 {
+                format!("char({length})")
+            } else {
+                "char".into()
+            };
             format!("{name} charset {charset}")
         }
         mysql::TYPE_DATETIME => with("datetime", scale),
         mysql::TYPE_DURATION => with("time", scale),
         mysql::TYPE_NEW_DECIMAL => {
-            format!("decimal({},{})", if length > 0 { length } else { 10 }, scale.max(0))
+            format!(
+                "decimal({},{})",
+                if length > 0 { length } else { 10 },
+                scale.max(0)
+            )
         }
         mysql::TYPE_LONGLONG if t.has_flag(mysql::UNSIGNED_FLAG) => "unsigned".into(),
         mysql::TYPE_LONGLONG => "signed".into(),
@@ -211,6 +247,8 @@ fn cast_type(t: &FieldType) -> String {
 /// Writes expressions. `name` tells how a column is called.
 pub struct Printer<'n> {
     pub name: &'n dyn Fn(&ColumnName) -> String,
+    /// The literal at the place of a parameter, if it is known.
+    pub marker: &'n dyn Fn(u32) -> Option<String>,
     pub out: String,
 }
 
@@ -314,7 +352,11 @@ impl Printer<'_> {
         }
         let mut list = vec![];
         flat(e, op, &mut list);
-        let word = if (op == Op::LogicAnd) != not { " and " } else { " or " };
+        let word = if (op == Op::LogicAnd) != not {
+            " and "
+        } else {
+            " or "
+        };
         self.put("(");
         for (i, e) in list.into_iter().enumerate() {
             if i > 0 {
@@ -370,6 +412,10 @@ impl Printer<'_> {
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr)?,
             Ast::Value(v) => literal(&mut self.out, v),
+            Ast::ParamMarker(x) => match (self.marker)(x.offset) {
+                Some(text) => self.put(&text),
+                None => return Err(unsupported("parameters at this place")),
+            },
             Ast::ColumnName(c) => {
                 let name = (self.name)(&c.name);
                 self.put(&name);
@@ -459,8 +505,15 @@ impl Printer<'_> {
                 };
                 self.put("cast(");
                 self.expr(&x.expr)?;
-                let binary = matches!(x.function_type, fundb_parser::CastFunctionType::BinaryOperator);
-                let to = if binary { "char charset binary".into() } else { cast_type(t) };
+                let binary = matches!(
+                    x.function_type,
+                    fundb_parser::CastFunctionType::BinaryOperator
+                );
+                let to = if binary {
+                    "char charset binary".into()
+                } else {
+                    cast_type(t)
+                };
                 self.put(&format!(" as {to})"));
             }
             Ast::Default(x) => {
@@ -587,7 +640,11 @@ impl Printer<'_> {
             ("date" | "time" | "timestamp", [of]) => {
                 self.put("cast(");
                 self.expr(of)?;
-                let to = if name == "timestamp" { "datetime" } else { &name };
+                let to = if name == "timestamp" {
+                    "datetime"
+                } else {
+                    &name
+                };
                 self.put(&format!(" as {to})"));
             }
             ("datediff", [l, r]) => {
@@ -601,7 +658,10 @@ impl Printer<'_> {
                 let shown = NAMES.iter().find(|n| n.0 == name).map_or(&*name, |n| n.1);
                 if !f.schema.is_empty() {
                     let schema = quote_name(&f.schema.o().as_str());
-                    self.put(&format!("{schema}.{}(", quote_name(&f.fn_name.o().as_str())));
+                    self.put(&format!(
+                        "{schema}.{}(",
+                        quote_name(&f.fn_name.o().as_str())
+                    ));
                 } else {
                     self.put(shown);
                     self.put("(");

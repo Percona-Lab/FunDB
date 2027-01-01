@@ -21,8 +21,8 @@ use fundb_parser::{
 use fundb_store::catalog::{self, ColumnType};
 use fundb_store::table::Table;
 use fundb_store::{Access, Arena, Failure, Kind, RowLock, Value};
-use std::collections::{BTreeMap, BTreeSet};
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A statement that changes rows, with its names looked up.
@@ -223,6 +223,26 @@ fn default_of(b: &Build, c: &catalog::Column) -> Result<Option<Expr>> {
 }
 
 impl Binder<'_> {
+    /// What DEFAULT(column) is.
+    pub fn default_of(&mut self, column: &Expr) -> Result<Expr> {
+        let other = || unsupported("DEFAULT() for this kind of table");
+        let at = column.column().ok_or_else(other)?;
+        let build = &self.build;
+        let scope = self.scopes.last();
+        let source = scope.and_then(|s| s.block.sources.get(at.source as usize));
+        let def = source.and_then(|s| s.definition()).ok_or_else(other)?;
+        let c = &def.columns[at.column as usize];
+        if !c.default_expr.is_empty() {
+            let text = "DEFAULT function cannot be used with default value expressions";
+            return Err(error(3773, text));
+        }
+        let e = match c.generated.is_empty() {
+            true => default_of(build, c)?.ok_or_else(|| no_default(c))?,
+            false => Expr::null(),
+        };
+        Ok(e)
+    }
+
     /// Adds the tables that a statement changes or reads to a new query.
     fn target(&mut self, refs: &TableRefsClause) -> Result<()> {
         let mut s = Scope::default();
@@ -531,7 +551,7 @@ fn check_reads(b: &Block, targets: &BTreeSet<usize>) -> Result<()> {
     fn reads(b: &Block, t: &Table, direct: bool) -> bool {
         let of = |s: &Source| match &s.what {
             What::Table(x) => direct && x.def.id == t.def.id,
-            What::Derived(_) | What::Rows(_) => false,
+            What::Derived(_) | What::Rows(_) | What::Row(_) => false,
         };
         b.sources.iter().any(of) || b.subqueries.iter().any(|q| reads(&q.block, t, true))
     }
@@ -659,8 +679,14 @@ impl Planner<'_> {
             let set = set.collect::<Vec<_>>();
             let of = (i as u32, tables.len(), old);
             let rules = &x.rules[&i];
-            let (work, new, stamps) =
-                changed(self.build, &mut stage.layout, (table, rules), of, &set, adjust)?;
+            let (work, new, stamps) = changed(
+                self.build,
+                &mut stage.layout,
+                (table, rules),
+                of,
+                &set,
+                adjust,
+            )?;
             work.into_iter().for_each(|w| stage.push(w));
             tables.push(table.clone());
             targets.push(Target {

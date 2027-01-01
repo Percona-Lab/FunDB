@@ -98,6 +98,11 @@ fn now_text(c: &Column) -> String {
     }
 }
 
+/// An expression as it is shown outside CREATE TABLE.
+pub fn escaped(expr: &str) -> String {
+    expr.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
 /// A value as text. What is no UTF-8 is replaced.
 pub fn text_of(v: &Value) -> String {
     let mut text = vec![];
@@ -122,7 +127,7 @@ pub fn default_of(c: &Column) -> Option<String> {
         return Some(now_text(c));
     }
     if !c.default_expr.is_empty() {
-        return Some(c.default_expr.clone());
+        return Some(escaped(&c.default_expr));
     }
     let v = c.default.as_ref().filter(|v| v.kind != Kind::Null)?;
     Some(constant_text(c, &v.get()))
@@ -204,9 +209,9 @@ pub struct KeyPart<'t> {
 
 impl<'t> KeyPart<'t> {
     /// The name of the column, or nothing and what the index computes.
-    pub fn of(&self) -> (Option<&'t str>, Option<&'t str>) {
+    pub fn of(&self) -> (Option<&'t str>, Option<String>) {
         match self.column.hidden {
-            true => (None, Some(&self.column.generated)),
+            true => (None, Some(escaped(&self.column.generated))),
             false => (Some(&self.column.name), None),
         }
     }
@@ -382,11 +387,19 @@ pub fn create_table(name: &str, t: &Definition, next: u64) -> String {
         }
         lines.push(l);
     }
-    let mut text = format!("CREATE TABLE {} (\n{}\n) ENGINE={ENGINE}", quote_name(name), lines.join(",\n"));
+    let mut text = format!(
+        "CREATE TABLE {} (\n{}\n) ENGINE={ENGINE}",
+        quote_name(name),
+        lines.join(",\n")
+    );
     if next > 1 {
         let _ = write!(text, " AUTO_INCREMENT={next}");
     }
-    let _ = write!(text, " DEFAULT CHARSET={CHARSET} COLLATE={}", t.collation.0.name());
+    let _ = write!(
+        text,
+        " DEFAULT CHARSET={CHARSET} COLLATE={}",
+        t.collation.0.name()
+    );
     for (name, value) in &t.options {
         let _ = write!(text, " {name}={value}");
     }

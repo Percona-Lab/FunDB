@@ -36,6 +36,7 @@ pub fn constant(vars: &Vars, e: &Ast) -> Result<Option<OwnedValue>> {
         assigns: false,
         scopes: vec![Scope::default()],
         with: vec![],
+        indexed: false,
         new_row: None,
         old_values: 0,
     };
@@ -286,7 +287,10 @@ pub fn set_default(vars: &Vars, c: &mut Column, e: &Ast, inside: bool) -> Result
     (c.default, c.default_now) = (None, false);
     c.default_expr.clear();
     if !c.generated.is_empty() {
-        return Err(error(1221, "Incorrect usage of DEFAULT and generated column"));
+        return Err(error(
+            1221,
+            "Incorrect usage of DEFAULT and generated column",
+        ));
     }
     if inside {
         return default_expression(c, e);
@@ -394,7 +398,10 @@ pub fn column<'s>(vars: &mut Vars, d: &'s ColumnDef, of: &Design) -> Result<(Col
             O::Reference => also.references.push(o),
             O::SRID => {
                 if c.kind != ColumnType::Geometry {
-                    return Err(error(1221, "Incorrect usage of SRID and non-geometry column"));
+                    return Err(error(
+                        1221,
+                        "Incorrect usage of SRID and non-geometry column",
+                    ));
                 }
                 c.srid = Some(o.srid);
             }
@@ -466,4 +473,3 @@ fn check_members(vars: &mut Vars, c: &Column) -> Result<()> {
     }
     Ok(())
 }
-

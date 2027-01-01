@@ -2,7 +2,9 @@
 //!
 //! A new table of `information_schema` is an entry in `TABLES`.
 
-use crate::describe::{self, CHARSET, ENGINE, KeyPart, has_collation, key_parts, type_name};
+use crate::describe::{
+    self, CHARSET, ENGINE, KeyPart, escaped, has_collation, key_parts, type_name,
+};
 use crate::error::{error, no_such_table, unknown_schema, unsupported};
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
@@ -284,7 +286,7 @@ fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
                 describe::extra(col),
                 PRIVILEGES,
                 &col.comment[..],
-                &col.generated[..],
+                escaped(&col.generated),
                 col.srid,
             ]);
             rows.push(row);
@@ -373,7 +375,7 @@ fn checks(_: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
     for t in tables(c, None) {
         for k in describe::checks(&t.def) {
-            rows.push(row!["def", &t.schema[..], &k.name[..], &k.expr[..]]);
+            rows.push(row!["def", &t.schema[..], &k.name[..], escaped(&k.expr)]);
         }
     }
     let names = "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME CHECK_CLAUSE";
@@ -387,14 +389,7 @@ fn key_usage(_: &Vars, c: &Catalog) -> Result<Listing> {
         for k in key_parts(&t.def).iter().filter(|k| k.unique) {
             let schema = &t.schema[..];
             let mut row = row!["def", schema, k.index, "def", schema, &t.name[..]];
-            row.extend(row![
-                k.of().0,
-                k.number,
-                none(),
-                none(),
-                none(),
-                none()
-            ]);
+            row.extend(row![k.of().0, k.number, none(), none(), none(), none()]);
             rows.push(row);
         }
     }
@@ -443,7 +438,10 @@ fn charsets(_: &Vars, _: &Catalog) -> Result<Listing> {
 
 /// The table of SHOW CREATE TABLE, if it has an AUTO_INCREMENT column.
 pub fn auto_table<'c>(c: &'c Catalog, schema: &str, x: &ShowStmt) -> Option<&'c Arc<Table>> {
-    let t = x.table.as_ref().filter(|_| x.tp == ShowStmtType::CreateTable)?;
+    let t = x
+        .table
+        .as_ref()
+        .filter(|_| x.tp == ShowStmtType::CreateTable)?;
     let given = t.schema.o().as_str();
     let schema = if given.is_empty() { schema } else { &given };
     let t = c.table(schema, &t.name.o().as_str())?;

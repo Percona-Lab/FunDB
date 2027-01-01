@@ -539,7 +539,7 @@ impl Planner<'_> {
         let mut take: Vec<Operand> = (0..columns).map(Operand::Reg).collect();
         let layout = Layout::default().with(n, &all);
         Ok(Stage::new(layout, move |width, pipe| {
-            if pipe.is_empty() {
+            if pipe.is_empty() && width <= take.len() {
                 return node;
             }
             // The rows need more registers.

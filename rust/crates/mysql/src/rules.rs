@@ -95,18 +95,33 @@ impl Binder<'_> {
         let mut rules = vec![];
         for (column, c) in def.columns.iter().enumerate() {
             let generated = !c.generated.is_empty();
-            let text = if generated { &c.generated } else { &c.default_expr };
+            let text = if generated {
+                &c.generated
+            } else {
+                &c.default_expr
+            };
             if text.is_empty() {
                 continue;
             }
-            self.clause(if generated { "generated column function" } else { "default value expression" });
+            self.clause(if generated {
+                "generated column function"
+            } else {
+                "default value expression"
+            });
             let e = self.expr(&stored::parsed(text)?)?;
-            rules.push(Rule { column, reads: reads(&e), e, generated });
+            rules.push(Rule {
+                column,
+                reads: reads(&e),
+                e,
+                generated,
+            });
         }
         let mut done = BTreeSet::new();
         while !rules.is_empty() {
             let waits: BTreeSet<usize> = rules.iter().map(|r| r.column).collect();
-            let ready = rules.iter().position(|r| r.reads.iter().all(|c| !waits.contains(c)));
+            let ready = rules
+                .iter()
+                .position(|r| r.reads.iter().all(|c| !waits.contains(c)));
             // There is always one, as definitions are checked. If not, the value is that of before.
             let r = rules.remove(ready.unwrap_or(0));
             done.insert(r.column);
@@ -116,7 +131,11 @@ impl Binder<'_> {
             self.clause("check constraint expression");
             let e = self.expr(&stored::parsed(&c.expr)?)?;
             let reads = reads(&e);
-            out.checks.push(Check { name: c.name.as_str().into(), e, reads });
+            out.checks.push(Check {
+                name: c.name.as_str().into(),
+                e,
+                reads,
+            });
         }
         Ok(())
     }
@@ -159,7 +178,11 @@ impl Rules {
     ) -> Result<()> {
         Self::within(layout, row, &BTreeMap::new(), |layout| {
             for r in &self.computed {
-                let how = if r.generated { Given::No } else { given(r.column) };
+                let how = if r.generated {
+                    Given::No
+                } else {
+                    given(r.column)
+                };
                 let to = row.first + r.column as Reg;
                 match how {
                     Given::Yes => {}
@@ -190,6 +213,7 @@ impl Rules {
 
     /// Computes what depends on columns that a statement changes. `stamps` are columns that get
     /// another value if the row changes at all, and where that is; what depends on them is added.
+    #[expect(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
         b: &Build,

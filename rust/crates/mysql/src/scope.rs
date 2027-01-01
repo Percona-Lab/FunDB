@@ -63,6 +63,8 @@ pub struct Binder<'s> {
     pub uses: Vec<Arc<Table>>,
     /// The plan depends on something that can change at any time.
     pub volatile: bool,
+    /// A table has columns that are computed, see `computed`.
+    pub indexed: bool,
     /// The statement sets user variables.
     pub assigns: bool,
     /// The queries around the present place, innermost last.
@@ -486,6 +488,7 @@ impl Binder<'_> {
         let hidden = t.hidden_key().map(|(c, _)| c);
         let mut columns = Vec::with_capacity(t.def.columns.len());
         for (i, c) in t.def.columns.iter().enumerate() {
+            self.indexed |= !c.generated.is_empty();
             let strange = matches!(
                 c.kind,
                 ColumnType::Json

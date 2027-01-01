@@ -88,6 +88,11 @@ impl Binder<'_> {
     }
 
     fn bind(&mut self, e: &Ast) -> Result<Expr> {
+        if self.indexed
+            && let Some(e) = self.stored_value(e)?
+        {
+            return Ok(e);
+        }
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr),
             Ast::ColumnName(x) => self.column(&x.name),
@@ -178,7 +183,13 @@ impl Binder<'_> {
             }
             Ast::Values(x) => self.new_value(&x.column.name),
             Ast::Row(_) => Err(operand_columns(1)),
-            Ast::Default(_) => Err(unsupported("DEFAULT at this place")),
+            Ast::Default(x) => match &x.name {
+                Some(n) => {
+                    let of = self.column(n)?;
+                    self.default_of(&of)
+                }
+                None => Err(unsupported("DEFAULT at this place")),
+            },
             Ast::WindowFunc(_) => Err(unsupported("window functions")),
             Ast::PatternRegexp(_) => Err(unsupported("REGEXP")),
             Ast::MatchAgainst(_) => Err(unsupported("MATCH ... AGAINST")),

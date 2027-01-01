@@ -297,7 +297,17 @@ impl Statements {
                 None => syntax(&e),
             }
         });
-        let mut shape = Shape::of(tree?);
+        let mut tree = tree?;
+        for s in &mut tree {
+            // DESCRIBE of a table is another name of SHOW COLUMNS.
+            if let Stmt::Explain(x) = s
+                && let Some(Stmt::Show(_)) = &x.stmt
+                && let Some(show) = x.stmt.take()
+            {
+                *s = show;
+            }
+        }
+        let mut shape = Shape::of(tree);
         shape.id = self.next.fetch_add(1, Relaxed);
         Ok(shape)
     }
@@ -492,6 +502,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         assigns: false,
         scopes: vec![],
         with: vec![],
+        indexed: false,
         new_row: None,
         old_values: 0,
     }

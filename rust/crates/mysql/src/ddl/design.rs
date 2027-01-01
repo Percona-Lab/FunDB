@@ -1,10 +1,8 @@
 //! Definitions while statements make or change them.
 
-use super::column::constant;
 use super::stored::{self, Of};
 use crate::bind::bare;
 use crate::convert::NOTE;
-use crate::describe::quote_name;
 use crate::error::{error, unsupported};
 use crate::query::{Source, SourceColumn, What};
 use crate::scope::{Binder, Scope};
@@ -13,10 +11,12 @@ use crate::types::Type;
 use crate::variables::Vars;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
-    ColumnName, ColumnPosition, ColumnPositionType, Constraint, ConstraintType, Expr as Ast, IndexOption,
-    IndexPartSpecification, IndexType, IndexVisibility, P, UNSPECIFIED_LENGTH,
+    ColumnName, ColumnPosition, ColumnPositionType, Constraint, ConstraintType, Expr as Ast,
+    IndexOption, IndexPartSpecification, IndexType, IndexVisibility, P, UNSPECIFIED_LENGTH,
 };
-use fundb_store::catalog::{Check, Column, ColumnType, Index, Table as Definition, TextIndex};
+use fundb_store::catalog::{
+    Check, Column, ColumnType, Index, IndexState, Table as Definition, TextIndex,
+};
 use fundb_store::{Catalog, Kind};
 use std::sync::Arc;
 
@@ -113,7 +113,7 @@ fn wrong_prefix() -> Error {
     error(1089, text)
 }
 
-fn duplicate_column(name: &str) -> Error {
+pub fn duplicate_column(name: &str) -> Error {
     error(1060, format!("Duplicate column name '{name}'"))
 }
 
@@ -146,7 +146,10 @@ impl Design {
     }
 
     pub fn find(&self, name: &str) -> Option<&Column> {
-        self.def.columns.iter().find(|c| !c.hidden && same(&c.name, name))
+        self.def
+            .columns
+            .iter()
+            .find(|c| !c.hidden && same(&c.name, name))
     }
 
     /// Adds a column, at the end unless the statement has another place for it. Returns its id.
@@ -226,9 +229,8 @@ impl Design {
             size += match c.kind {
                 _ if prefix > 0 => prefix * wide,
                 ColumnType::Vector => {
-                    let text = format!(
-                        "Non-scalar (e.g., vector) column '{name}' cannot be used as key."
-                    );
+                    let text =
+                        format!("Non-scalar (e.g., vector) column '{name}' cannot be used as key.");
                     return Err(error(6134, text));
                 }
                 ColumnType::Json => {
@@ -267,10 +269,19 @@ impl Design {
                 index instead.";
             return Err(error(3762, text));
         }
-        let index = if index.is_empty() { "functional_index" } else { index };
+        let index = if index.is_empty() {
+            "functional_index"
+        } else {
+            index
+        };
         stored::check(Of::Index, index, e)?;
         let text = stored::text_of(e, &self.def.columns)?;
-        if let Some(c) = self.def.columns.iter().find(|c| c.hidden && c.generated == text) {
+        if let Some(c) = self
+            .def
+            .columns
+            .iter()
+            .find(|c| c.hidden && c.generated == text)
+        {
             return Ok(c.id as usize);
         }
         if matches!(bare(e), Ast::FuncCast(x) if x.tp.as_ref().is_some_and(|t| t.is_array())) {
@@ -322,6 +333,7 @@ impl Design {
             unique: true,
             columns,
             prefixes,
+            state: IndexState::Public,
             ..Index::default()
         };
         self.set_options(vars, k, &mut ix)?;
@@ -435,6 +447,7 @@ impl Design {
             unique: k.kind == KeyKind::Unique,
             columns,
             prefixes,
+            state: IndexState::Public,
             ..Index::default()
         };
         self.set_options(vars, k, &mut ix)?;
@@ -460,7 +473,8 @@ impl Design {
             vars.note(3502 | NOTE, text);
         }
         let like = |o: &Index| {
-            (&o.columns, &o.prefixes, &o.desc, o.unique) == (&ix.columns, &ix.prefixes, &ix.desc, ix.unique)
+            (&o.columns, &o.prefixes, &o.desc, o.unique)
+                == (&ix.columns, &ix.prefixes, &ix.desc, ix.unique)
         };
         if self.def.indexes.iter().any(like) {
             let text = format!(
@@ -493,7 +507,10 @@ impl Design {
     }
 
     pub fn has_check(&self, name: &str) -> bool {
-        self.def.checks.iter().any(|k| !k.period && same(&k.name, name))
+        self.def
+            .checks
+            .iter()
+            .any(|k| !k.period && same(&k.name, name))
     }
 
     /// Adds a CHECK constraint, of a column if that is given.
@@ -546,7 +563,12 @@ impl Design {
                 let text = format!("Column '{name}' has a generated column dependency.");
                 return Err(error(3108, text));
             }
-            if self.def.indexes.iter().any(|ix| ix.columns.contains(&(x.id as usize))) {
+            if self
+                .def
+                .indexes
+                .iter()
+                .any(|ix| ix.columns.contains(&(x.id as usize)))
+            {
                 let text = format!(
                     "Column '{name}' has a functional index dependency and cannot be dropped or \
                      renamed."
@@ -561,29 +583,49 @@ impl Design {
     fn check_references(&self) -> Result<()> {
         for (i, c) in self.def.columns.iter().enumerate() {
             let generated = !c.generated.is_empty();
-            let text = if generated { &c.generated } else { &c.default_expr };
+            let text = if generated {
+                &c.generated
+            } else {
+                &c.default_expr
+            };
             if text.is_empty() {
                 continue;
             }
             let name = &c.name;
             for n in stored::columns_of(text) {
-                let at = self.def.columns.iter().position(|o| !o.hidden && same(&o.name, &n));
+                let at = self
+                    .def
+                    .columns
+                    .iter()
+                    .position(|o| !o.hidden && same(&o.name, &n));
                 let Some(at) = at else { continue };
                 let o = &self.def.columns[at];
                 let later = at >= i;
-                let index = self.def.indexes.iter().find(|x| x.columns.contains(&(c.id as usize)));
+                let index = self
+                    .def
+                    .indexes
+                    .iter()
+                    .find(|x| x.columns.contains(&(c.id as usize)));
                 let (code, text) = match (o.auto_increment, index) {
-                    (true, Some(ix)) if c.hidden => (3754, format!(
-                        "Functional index '{}' cannot refer to an auto-increment column.", ix.name
-                    )),
+                    (true, Some(ix)) if c.hidden => (
+                        3754,
+                        format!(
+                            "Functional index '{}' cannot refer to an auto-increment column.",
+                            ix.name
+                        ),
+                    ),
                     (true, _) if c.hidden => continue,
-                    (true, _) if generated => (3109, format!(
-                        "Generated column '{name}' cannot refer to auto-increment column."
-                    )),
-                    (true, _) => (3768, format!(
-                        "Default value expression of column '{name}' cannot refer to an \
+                    (true, _) if generated => (
+                        3109,
+                        format!("Generated column '{name}' cannot refer to auto-increment column."),
+                    ),
+                    (true, _) => (
+                        3768,
+                        format!(
+                            "Default value expression of column '{name}' cannot refer to an \
                          auto-increment column."
-                    )),
+                        ),
+                    ),
                     _ if generated && !c.hidden && !o.generated.is_empty() && later => (
                         3107,
                         "Generated column can refer only to generated columns defined prior to it."
@@ -591,11 +633,17 @@ impl Design {
                     ),
                     _ if !generated
                         && later
-                        && !(o.generated.is_empty() && o.default_expr.is_empty()) => (3767, format!(
-                            "Default value expression of column '{name}' cannot refer to a column \
+                        && !(o.generated.is_empty() && o.default_expr.is_empty()) =>
+                    {
+                        (
+                            3767,
+                            format!(
+                                "Default value expression of column '{name}' cannot refer to a column \
                              defined after it if that column is a generated column or has an \
                              expression as default value."
-                        )),
+                            ),
+                        )
+                    }
                     _ => continue,
                 };
                 return Err(error(code, text));
@@ -603,7 +651,11 @@ impl Design {
         }
         for k in &self.def.checks {
             let reads = stored::columns_of(&k.expr);
-            if reads.iter().filter_map(|n| self.find(n)).any(|c| c.auto_increment) {
+            if reads
+                .iter()
+                .filter_map(|n| self.find(n))
+                .any(|c| c.auto_increment)
+            {
                 let text = format!(
                     "Check constraint '{}' cannot refer to an auto-increment column.",
                     k.name
@@ -616,7 +668,11 @@ impl Design {
 
     /// There can be one AUTO_INCREMENT column, and it has to be the first of a key.
     fn check_auto(&self) -> Result<()> {
-        let mut autos = self.def.columns.iter().filter(|c| c.auto_increment && !c.hidden);
+        let mut autos = self
+            .def
+            .columns
+            .iter()
+            .filter(|c| c.auto_increment && !c.hidden);
         let Some(c) = autos.next() else {
             return Ok(());
         };
@@ -646,10 +702,15 @@ impl Design {
             !c.name.starts_with(COMPUTED) || d.indexes.iter().any(|ix| ix.columns.contains(&id))
         };
         let columns = std::mem::take(&mut self.def.columns);
-        let columns = columns.into_iter().filter(|c| !c.hidden || used(c, &self.def));
+        let columns = columns
+            .into_iter()
+            .filter(|c| !c.hidden || used(c, &self.def));
         self.def.columns = columns.collect();
         if self.def.columns.iter().all(|c| c.hidden || c.invisible) {
-            return Err(error(4028, "A table must have at least one visible column."));
+            return Err(error(
+                4028,
+                "A table must have at least one visible column.",
+            ));
         }
         self.check_key(&self.def.primary_key, &[])?;
         for ix in &self.def.indexes {
@@ -687,7 +748,7 @@ pub fn row_of(name: &str, def: &Definition) -> Source {
         ..SourceColumn::new(c.name.clone(), Type::of_column(c))
     };
     let columns = def.columns.iter().map(column).collect();
-    Source::new(name, "", What::Rows(vec![]), columns)
+    Source::new(name, "", What::Row(Arc::new(def.clone())), columns)
 }
 
 /// The column that holds the values of an expression, as CREATE TABLE ... SELECT makes it.
@@ -715,9 +776,17 @@ pub fn column_for(name: &str, t: &Type) -> Column {
             c.length = t.length.max(t.scale as u32 + 1).min(65);
         }
         Kind::Float => {
-            c.kind = if t.short { ColumnType::Float } else { ColumnType::Double };
+            c.kind = if t.short {
+                ColumnType::Float
+            } else {
+                ColumnType::Double
+            };
             if t.scale > 0 && t.scale <= 30 {
-                let length = if t.length > 0 { t.length } else { 17 + t.scale as u32 };
+                let length = if t.length > 0 {
+                    t.length
+                } else {
+                    17 + t.scale as u32
+                };
                 (c.length, c.scale) = (length, t.scale);
             }
         }
@@ -748,19 +817,6 @@ pub fn column_for(name: &str, t: &Type) -> Column {
         }
     }
     c
-}
-
-/// What a text in a definition is, like COMMENT.
-pub fn text_in(vars: &Vars, e: Option<&Ast>) -> Result<String> {
-    let v = match e {
-        Some(e) => constant(vars, e)?,
-        None => None,
-    };
-    Ok(v.map_or_else(String::new, |v| crate::describe::text_of(&v.get())))
-}
-
-pub fn quoted_table(schema: &str, name: &str) -> String {
-    format!("{}.{}", quote_name(schema), quote_name(name))
 }
 
 /// The key part that is a whole column.

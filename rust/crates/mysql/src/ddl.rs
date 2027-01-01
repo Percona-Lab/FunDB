@@ -6,7 +6,7 @@
 
 mod column;
 mod design;
-mod print;
+pub mod print;
 pub mod rewrite;
 mod run;
 pub mod stored;
@@ -179,10 +179,10 @@ fn hint(o: &TableOption, text: &Text) -> Option<String> {
     let n = o.uint_value;
     match o.tp {
         O::RowFormat => {
-            let formats = [
-                "DYNAMIC", "FIXED", "COMPRESSED", "REDUNDANT", "COMPACT",
-            ];
-            formats.get((n as usize).checked_sub(2)?).map(|f| f.to_string())
+            let formats = ["DYNAMIC", "FIXED", "COMPRESSED", "REDUNDANT", "COMPACT"];
+            formats
+                .get((n as usize).checked_sub(2)?)
+                .map(|f| f.to_string())
         }
         // The parser forgets these values.
         O::StatsPersistent => rewrite::number_after(&text.text(), "STATS_PERSISTENT"),
@@ -197,12 +197,7 @@ fn hint(o: &TableOption, text: &Text) -> Option<String> {
 }
 
 impl Options {
-    fn read(
-        vars: &mut Vars,
-        name: &str,
-        options: &[TableOption],
-        text: &Text,
-    ) -> Result<Options> {
+    fn read(vars: &mut Vars, table: &str, options: &[TableOption], text: &Text) -> Result<Options> {
         use TableOptionType as O;
         let mut out = Options::default();
         let mut collated = false;
@@ -215,13 +210,13 @@ impl Options {
                             return Err(e);
                         }
                         vars.note(1286, format!("Unknown storage engine '{value}'"));
-                        let text = format!("Using storage engine InnoDB for table '{name}'");
+                        let text = format!("Using storage engine InnoDB for table '{table}'");
                         vars.note(1266, text);
                     }
                 }
                 O::Comment => {
                     if value.chars().count() > 2048 {
-                        let text = format!("Comment for table '{name}' is too long (max = 2048)");
+                        let text = format!("Comment for table '{table}' is too long (max = 2048)");
                         return Err(error(1628, text));
                     }
                     out.comment = Some(value.into_owned());
@@ -256,6 +251,14 @@ impl Options {
                     let Some((name, _)) = SHOWN.iter().find(|s| s.1 == kind) else {
                         return Err(unsupported("this table option"));
                     };
+                    let known = ["", "NONE", "ZLIB", "LZ4"];
+                    let fixed = kind == O::RowFormat && o.uint_value == FIXED;
+                    let method = value.to_ascii_uppercase();
+                    if fixed || kind == O::Compression && !known.contains(&&method[..]) {
+                        let text =
+                            format!("Table storage engine for '{table}' doesn't have this option");
+                        return Err(error(1031, text));
+                    }
                     out.hints.push((name, hint(o, text)));
                 }
             }
@@ -283,6 +286,8 @@ impl Options {
 
 /// The number with which the parser marks CONVERT TO CHARACTER SET.
 const CONVERT: u64 = 1;
+/// That of ROW_FORMAT=FIXED.
+const FIXED: u64 = 3;
 
 /// A new table.
 pub struct Created {
@@ -326,7 +331,9 @@ fn table(
     let mut own: Vec<(KeyKind, IndexPartSpecification)> = vec![];
     for c in &x.cols {
         let (column, also) = column(vars, c, &d)?;
-        let Also { primary, unique, .. } = also;
+        let Also {
+            primary, unique, ..
+        } = also;
         d.add(column, None)?;
         if !also.references.is_empty() {
             return Err(unsupported("foreign keys"));
@@ -342,7 +349,13 @@ fn table(
             checks.push((o.constraint_name.as_str(), e, o.enforced, Some(of.clone())));
         }
     }
+    let mut seen = vec![];
     for c in extra {
+        let name = c.name.to_lowercase();
+        if seen.contains(&name) {
+            return Err(design::duplicate_column(&c.name));
+        }
+        seen.push(name);
         if let Some(own) = d.find(&c.name) {
             // It goes to where the query has it, as the statement defines it.
             let id = own.id;

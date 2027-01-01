@@ -28,6 +28,7 @@ pub fn text_of(e: &Ast, columns: &[Column]) -> Result<String> {
     };
     let mut p = Printer {
         name: &name,
+        marker: &|_| None,
         out: String::new(),
     };
     p.expr(e)?;
@@ -71,19 +72,47 @@ pub fn columns_of(text: &str) -> Vec<String> {
 }
 
 pub fn uses(text: &str, column: &str) -> bool {
-    columns_of(text).iter().any(|c| c.eq_ignore_ascii_case(column))
+    columns_of(text)
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(column))
 }
 
 /// Functions whose result does not depend on their arguments only. DEFAULT can use most of them.
 const UNSTABLE: [&str; 17] = [
-    "now", "curdate", "curtime", "unix_timestamp", "utc_date", "utc_time", "utc_timestamp",
-    "connection_id", "current_user", "user", "rand", "uuid", "uuid_v4", "uuid_v7", "uuid_short",
-    "database", "current_role",
+    "now",
+    "curdate",
+    "curtime",
+    "unix_timestamp",
+    "utc_date",
+    "utc_time",
+    "utc_timestamp",
+    "connection_id",
+    "current_user",
+    "user",
+    "rand",
+    "uuid",
+    "uuid_v4",
+    "uuid_v7",
+    "uuid_short",
+    "database",
+    "current_role",
 ];
 const NEVER: [&str; 15] = [
-    "version", "found_rows", "row_count", "last_insert_id", "sleep", "get_lock", "is_free_lock",
-    "is_used_lock", "release_lock", "release_all_locks", "load_file", "benchmark", "values",
-    "source_pos_wait", "master_pos_wait",
+    "version",
+    "found_rows",
+    "row_count",
+    "last_insert_id",
+    "sleep",
+    "get_lock",
+    "is_free_lock",
+    "is_used_lock",
+    "release_lock",
+    "release_all_locks",
+    "load_file",
+    "benchmark",
+    "values",
+    "source_pos_wait",
+    "master_pos_wait",
 ];
 /// Nor can these be in the values of generated columns and indexes.
 const NOT_GENERATED: [&str; 3] = ["sysdate", "random_bytes", "statement_digest"];
@@ -101,14 +130,25 @@ const OTHER_NAMES: [(&str, &str); 8] = [
 /// Checks that an expression has only what is allowed in it. `name` is what it belongs to.
 pub fn check(of: Of, name: &str, e: &Ast) -> Result<()> {
     let (mut variable, mut query, mut function) = (false, false, String::new());
+    let mut misplaced = None;
     walk(e.into(), &mut |n| match n {
         NodeRef::VariableExpr(_) => variable = true,
         NodeRef::SubqueryExpr(_) | NodeRef::ExistsSubqueryExpr(_) => query = true,
         NodeRef::ValuesExpr(_) if function.is_empty() => function = "values".into(),
-        NodeRef::AggregateFuncExpr(_) | NodeRef::WindowFuncExpr(_) => query = true,
+        NodeRef::AggregateFuncExpr(_) => {
+            misplaced.get_or_insert_with(|| error(1111, "Invalid use of group function"));
+        }
+        NodeRef::WindowFuncExpr(w) => {
+            let name = w.name.as_str().to_lowercase();
+            let text = format!("You cannot use the window function '{name}' in this context.'");
+            misplaced.get_or_insert_with(|| error(3593, text));
+        }
         NodeRef::FuncCallExpr(f) => {
             let name = f.fn_name.l().as_str();
-            let name = OTHER_NAMES.iter().find(|n| n.0 == name).map_or(&*name, |n| n.1);
+            let name = OTHER_NAMES
+                .iter()
+                .find(|n| n.0 == name)
+                .map_or(&*name, |n| n.1);
             let stored = of == Of::Generated || of == Of::Index;
             if name == "name_const" {
                 query = true;
@@ -117,13 +157,20 @@ pub fn check(of: Of, name: &str, e: &Ast) -> Result<()> {
                 || of != Of::Default && UNSTABLE.contains(&name)
                 || stored && NOT_GENERATED.contains(&name)
             {
-                function = if name == "version" { "version()".into() } else { name.into() };
+                function = if name == "version" {
+                    "version()".into()
+                } else {
+                    name.into()
+                };
             } else if !f.schema.is_empty() || !functions::is_known(name) && !is_special(name) {
                 function = quote_name(&f.fn_name.o().as_str());
             }
         }
         _ => {}
     });
+    if let Some(e) = misplaced {
+        return Err(e);
+    }
     let (what, numbers) = match of {
         Of::Check => ("An expression of a check constraint", (3814, 3815)),
         Of::Generated => ("Expression of generated column", (3763, 3102)),
@@ -133,14 +180,20 @@ pub fn check(of: Of, name: &str, e: &Ast) -> Result<()> {
     let what = format!("{what} '{name}'");
     let a = if of == Of::Check { "" } else { " a" };
     if variable && of == Of::Check {
-        return Err(error(3816, format!("{what} cannot refer to a user or system variable.")));
+        return Err(error(
+            3816,
+            format!("{what} cannot refer to a user or system variable."),
+        ));
     } else if variable {
         let text = format!(
             "Default value expression of column '{name}' cannot refer user or system variables."
         );
         return Err(error(3772, text));
     } else if query || !function.is_empty() && of == Of::Index {
-        return Err(error(numbers.1, format!("{what} contains{a} disallowed function.")));
+        return Err(error(
+            numbers.1,
+            format!("{what} contains{a} disallowed function."),
+        ));
     } else if !function.is_empty() {
         let text = format!("{what} contains{a} disallowed function: {function}.");
         return Err(error(numbers.0, text));
@@ -154,9 +207,23 @@ fn is_special(name: &str) -> bool {
         || NOT_GENERATED.contains(&name)
         || matches!(
             name,
-            "char_func" | "json_memberof" | "date_add" | "date_sub" | "adddate" | "subdate"
-                | "timestampadd" | "timestampdiff" | "extract" | "trim" | "convert" | "position"
-                | "get_format" | "weight_string" | "default" | "interval" | "regexp_like"
+            "char_func"
+                | "json_memberof"
+                | "date_add"
+                | "date_sub"
+                | "adddate"
+                | "subdate"
+                | "timestampadd"
+                | "timestampdiff"
+                | "extract"
+                | "trim"
+                | "convert"
+                | "position"
+                | "get_format"
+                | "weight_string"
+                | "default"
+                | "interval"
+                | "regexp_like"
         )
 }
 
@@ -168,9 +235,8 @@ pub fn check_condition(name: &str, e: &Ast) -> Result<()> {
         _ => false,
     };
     if plain {
-        let text = format!(
-            "An expression of non-boolean type specified to a check constraint '{name}'."
-        );
+        let text =
+            format!("An expression of non-boolean type specified to a check constraint '{name}'.");
         return Err(error(3812, text));
     }
     Ok(())
@@ -181,10 +247,10 @@ pub fn is_literal(e: &Ast) -> bool {
     match e {
         Ast::Value(_) => true,
         Ast::UnaryOperation(x) => {
-            matches!(x.op, Op::Minus | Op::Plus) && matches!(&x.v, Ast::Value(v) if *v.value() != Value::Null)
+            matches!(x.op, Op::Minus | Op::Plus)
+                && matches!(&x.v, Ast::Value(v) if *v.value() != Value::Null)
         }
         Ast::FuncCall(f) => f.fn_name.l().as_str().ends_with("literal"),
         _ => false,
     }
 }
-

@@ -1,7 +1,7 @@
 //! Carries out the statements that define something.
 
-use super::*;
 use super::design::duplicate_check;
+use super::*;
 use crate::answer::Answer;
 use crate::front::lock;
 use crate::session::{Prepared, Session, not_supported};
@@ -190,7 +190,10 @@ impl Session {
                 return Err(duplicate_check(&k.name));
             }
         }
-        match db.create_table((&schema, &name), &t.def, t.first, false).await {
+        match db
+            .create_table((&schema, &name), &t.def, t.first, false)
+            .await
+        {
             Err(Failure::TableExists) if x.if_not_exists => {
                 self.vars.note(1050 | NOTE, exists);
                 return Ok(false);
@@ -243,8 +246,12 @@ impl Session {
             select: Some(query.clone()),
             ..InsertStmt::default()
         };
-        let p = self.server.statements.prepared(Stmt::Insert(P::new(insert)));
-        self.execute_here(&Prepared::new(p), &mut vec![], answer).await?;
+        let p = self
+            .server
+            .statements
+            .prepared(Stmt::Insert(P::new(insert)));
+        self.execute_here(&Prepared::new(p), &mut vec![], answer)
+            .await?;
         self.commit().await
     }
 
@@ -317,9 +324,7 @@ impl Session {
         match (done, own) {
             (Err(Failure::NoIndex), Some(e)) => Err(e),
             (Err(Failure::IndexExists), _) if x.if_not_exists => Ok(()),
-            (Err(Failure::IndexExists), _) => {
-                Err(explain(Failure::IndexExists, &schema, &index))
-            }
+            (Err(Failure::IndexExists), _) => Err(explain(Failure::IndexExists, &schema, &index)),
             (Err(Failure::Duplicate(d)), _) => Err(error(1062, crate::error::duplicate_row(&d))),
             (done, _) => done.map_err(|e| explain(e, &schema, &name)),
         }

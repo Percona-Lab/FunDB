@@ -39,6 +39,7 @@ pub mod block;
 pub mod cast;
 pub mod commands;
 pub mod compare;
+pub mod computed;
 pub mod convert;
 pub mod ddl;
 pub mod describe;
