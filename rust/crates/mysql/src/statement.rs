@@ -1,0 +1,682 @@
+//! Statements between their text and their run: syntax trees and plans, which all sessions share.
+//!
+//! A text has its literals taken out first, see `text`. What is left of it finds the syntax tree
+//! (`Shape`), and the tree along with the types of the parameters and the settings that matter
+//! finds the plan (`Planned`).
+
+use crate::error::{error, unsupported};
+use crate::expr::{Build, Expr};
+use crate::fields;
+use crate::front::lock;
+use crate::listing;
+use crate::optimize::Unknown;
+use crate::plan::{Before, Planner};
+use crate::query::{Block, Output};
+use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
+use crate::text::{Normal, normalise};
+use crate::types::{Firm, Type};
+use crate::variables::Vars;
+use crate::write::{Change, Inserts};
+use fundb_engine::{Cache, Node, Operand, Result};
+use fundb_parser::{
+    self as parser, Expr as Ast, NodeRef, Parser, SelectLockType, ShowStmt, Stmt, deep,
+};
+use fundb_store::table::Table;
+use fundb_store::{Catalog, OwnedValue, Value};
+use fundb_wire::Columns;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+/// The syntax tree of a text.
+pub struct Shape {
+    id: u64,
+    pub statements: Vec<Stmt>,
+    /// Where the parameters are in the text.
+    pub markers: Vec<u32>,
+    /// It names tables. Without them a statement needs no transaction.
+    pub tables: bool,
+    /// A query locks the rows that it reads for itself.
+    pub locks: bool,
+    /// A query shares the locks of the rows that it reads.
+    pub shares: bool,
+    /// Parameters that stand for literals on which the plan depends.
+    fixed: Mutex<Vec<u32>>,
+    has_fixed: AtomicBool,
+}
+
+impl Shape {
+    /// For statements that are not kept.
+    pub fn of(statements: Vec<Stmt>) -> Shape {
+        let mut shape = Shape::empty();
+        for s in &statements {
+            shape.note(s.into());
+        }
+        shape.markers.sort_unstable();
+        shape.statements = statements;
+        shape
+    }
+
+    /// For a single expression.
+    pub fn of_expr(e: &Ast) -> Shape {
+        let mut shape = Shape::empty();
+        shape.note(e.into());
+        shape
+    }
+
+    fn empty() -> Shape {
+        Shape {
+            id: 0,
+            statements: vec![],
+            markers: vec![],
+            tables: false,
+            locks: false,
+            shares: false,
+            fixed: Mutex::default(),
+            has_fixed: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes what matters about a part of the tree.
+    fn note(&mut self, n: NodeRef) {
+        walk(n, &mut |n| match n {
+            NodeRef::ParamMarkerExpr(x) => self.markers.push(x.offset),
+            NodeRef::TableName(_) => self.tables = true,
+            NodeRef::SelectStmt(x) => {
+                let how = x.lock_info.as_ref().map(|l| l.lock_type);
+                match how.unwrap_or_default() {
+                    SelectLockType::None => {}
+                    SelectLockType::ForShare
+                    | SelectLockType::ForShareNoWait
+                    | SelectLockType::ForShareSkipLocked => self.shares = true,
+                    _ => self.locks = true,
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+/// What is asked for in the terms of the planner.
+#[derive(Clone, Copy)]
+pub enum Task<'s> {
+    Query(&'s Stmt),
+    Change(&'s Stmt),
+    /// One row with these values.
+    Values(&'s [Ast]),
+    Show(&'s ShowStmt),
+}
+
+/// What a plan is for.
+#[derive(Clone, Copy, Debug)]
+pub enum Purpose {
+    Rows,
+    Insert(Inserts),
+    Update,
+    Delete,
+}
+
+/// A plan with all that is needed to run it.
+pub struct Planned {
+    pub node: Box<dyn Node>,
+    /// The values of a row of the result.
+    pub out: Vec<Operand>,
+    /// They are these registers, one after the other.
+    pub range: Option<(usize, usize)>,
+    pub fields: Columns,
+    pub before: Vec<Before>,
+    pub numbers: Vec<u32>,
+    /// How many parameters there are, with those that the plan has added.
+    pub params: usize,
+    pub purpose: Purpose,
+    /// The tables that it changes.
+    pub tables: Vec<Arc<Table>>,
+    /// The query has a LIMIT, so that `sql_select_limit` does not count.
+    pub limited: bool,
+    /// It can be used once only.
+    volatile: bool,
+    uses: Vec<Arc<Table>>,
+    packing: Arc<fundb_store::compress::Dictionaries>,
+}
+
+impl Planned {
+    /// Whether the plan is right for these definitions.
+    fn fits(&self, c: &Catalog) -> bool {
+        let same = |t: &Arc<Table>| {
+            c.table(&t.schema, &t.name)
+                .is_some_and(|now| Arc::ptr_eq(now, t))
+        };
+        self.uses.iter().all(same) && Arc::ptr_eq(&self.packing, &c.packing)
+    }
+}
+
+/// What the last statement needed, to be used again.
+#[derive(Default)]
+pub struct Scratch {
+    normal: Normal,
+    pub key: Vec<u8>,
+}
+
+/// Trees and plans of a server.
+pub struct Statements {
+    shapes: Cache<Vec<u8>, Shape>,
+    plans: Cache<Vec<u8>, Planned>,
+    next: AtomicU64,
+}
+
+/// The values of the parameters of a statement.
+#[derive(Clone, Copy)]
+pub struct Values<'v> {
+    pub values: &'v [OwnedValue],
+    /// They stand for literals in the text, not for parameters that the user has written.
+    pub literals: bool,
+}
+
+/// What a text takes as a syntax tree: some bytes, and more for each byte of its length. This and
+/// `PLAN` were measured with SIZES=1 of the server's benchmark `statements`.
+const TREE: (usize, usize) = (700, 24);
+/// The same for a plan.
+const PLAN: (usize, usize) = (1100, 48);
+/// Longer texts are not worth keeping: what they take is large, and they hardly come again.
+const LONGEST: usize = 64 << 10;
+
+fn looks_up(s: &Stmt) -> bool {
+    matches!(
+        s,
+        Stmt::Select(_)
+            | Stmt::SetOpr(_)
+            | Stmt::Insert(_)
+            | Stmt::Update(_)
+            | Stmt::Delete(_)
+            | Stmt::Begin(_)
+            | Stmt::Commit(_)
+            | Stmt::Rollback(_)
+    )
+}
+
+fn walk(n: NodeRef, f: &mut dyn FnMut(NodeRef)) {
+    f(n);
+    n.children(&mut |c| deep(|| walk(c, f)));
+}
+
+/// Errors of the parser that MySQL reports with their own number, not as one of syntax.
+const OWN: [u32; 20] = [
+    1083, 1426, 1367, 1210, 1221, 1425, 1427, 1439, 1800, 1801, 1059, 1103, 1102, 1480, 1492, 1500,
+    1504, 1653, 1657, 1818,
+];
+
+/// An error of the parser with the number and text that MySQL has for it.
+fn syntax(e: &parser::Error) -> fundb_engine::Error {
+    let code = e.code() as u32;
+    match code {
+        1115 => unsupported(String::from_utf8_lossy(e.message())),
+        c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
+        _ => {
+            let text = e.full();
+            let text = String::from_utf8_lossy(&text);
+            error(
+                1064,
+                format!("You have an error in your SQL syntax; {text}"),
+            )
+        }
+    }
+}
+
+/// Objects that CREATE, ALTER, DROP and SHOW know in MySQL or FunDB, but the parser does not.
+const OBJECTS: [&str; 16] = [
+    "FUNCTION",
+    "PROCEDURE",
+    "TRIGGER",
+    "TRIGGERS",
+    "EVENT",
+    "EVENTS",
+    "TENANT",
+    "TENANTS",
+    "SNAPSHOT",
+    "SNAPSHOTS",
+    "BRANCH",
+    "BRANCHES",
+    "COMPRESSION_DICTIONARY",
+    "SERVER",
+    "TABLESPACE",
+    "PACKAGE",
+];
+
+/// Statements that begin with a word that the parser does not know.
+const COMMANDS: [&str; 9] = [
+    "CALL", "HANDLER", "SIGNAL", "RESIGNAL", "XA", "INSTALL", "RESET", "STOP", "DECLARE",
+];
+
+/// What a text is that the parser cannot read, if it is something that is to be supported.
+fn known_statement(sql: &[u8]) -> Option<String> {
+    let start = String::from_utf8_lossy(&sql[..sql.len().min(200)]).to_ascii_uppercase();
+    let mut words = start
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    let first = words.next()?;
+    if COMMANDS.contains(&first) {
+        return Some(first.into());
+    }
+    if !matches!(first, "CREATE" | "ALTER" | "DROP" | "SHOW") {
+        return None;
+    }
+    // Before it can be OR REPLACE, AGGREGATE or DEFINER = user@host.
+    let object = words.take(7).find(|w| OBJECTS.contains(w))?;
+    Some(format!("{first} {object}"))
+}
+
+impl Statements {
+    /// With limits in bytes for all trees and for all plans.
+    pub fn new(trees: usize, plans: usize) -> Statements {
+        Statements {
+            shapes: Cache::new(trees),
+            plans: Cache::new(plans),
+            next: AtomicU64::new(1),
+        }
+    }
+
+    /// The bytes of trees and plans, for statistics.
+    pub fn size(&self) -> (usize, usize) {
+        (self.shapes.size(), self.plans.size())
+    }
+
+    /// How often plans were there and were not.
+    pub fn uses(&self) -> (u64, u64) {
+        self.plans.uses()
+    }
+
+    fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
+        let mut p = Parser::new();
+        p.sql_mode = vars.modes.flags;
+        let tree = p.parse(sql).map_err(|e| {
+            let own = OWN.contains(&(e.code() as u32));
+            match known_statement(sql).filter(|_| !own) {
+                Some(what) => unsupported(what),
+                None => syntax(&e),
+            }
+        });
+        let mut shape = Shape::of(tree?);
+        shape.id = self.next.fetch_add(1, Relaxed);
+        Ok(shape)
+    }
+
+    /// The tree of a text as it is. Trees of statements that come often are kept.
+    pub fn shape(&self, sql: &[u8], vars: &Vars, s: &mut Scratch) -> Result<Arc<Shape>> {
+        let key = &mut s.key;
+        key.clear();
+        key.extend_from_slice(&vars.modes.bits.to_le_bytes());
+        key.extend_from_slice(sql);
+        if sql.len() > LONGEST {
+            return Ok(Arc::new(self.parse(sql, vars)?));
+        }
+        if let Some(s) = self.shapes.get(&*key) {
+            return Ok(s);
+        }
+        let shape = Arc::new(self.parse(sql, vars)?);
+        if shape.statements.iter().all(looks_up) {
+            let size = TREE.0 + sql.len() * TREE.1;
+            self.shapes.put(key.clone(), shape.clone(), size);
+        }
+        Ok(shape)
+    }
+
+    /// The tree of a text that a client has sent to be run, and the literals that were taken out.
+    pub fn read(
+        &self,
+        sql: &[u8],
+        vars: &Vars,
+        s: &mut Scratch,
+    ) -> Result<(Arc<Shape>, Vec<OwnedValue>)> {
+        let plain = !vars.modes.ansi_quotes && !vars.modes.no_escapes;
+        if plain && sql.len() <= LONGEST {
+            let mut normal = std::mem::take(&mut s.normal);
+            let shape = match normalise(sql, vars.text, &mut normal) {
+                true => self.shape(&normal.text, vars, s).ok(),
+                false => None,
+            };
+            let literals = std::mem::take(&mut normal.literals);
+            s.normal = normal;
+            if let Some(shape) = shape
+                && shape.markers.len() == literals.len()
+                && shape.statements.len() == 1
+            {
+                return Ok((shape, literals));
+            }
+        }
+        let shape = self.shape(sql, vars, s)?;
+        if !shape.markers.is_empty() {
+            return Err(error(
+                1064,
+                "You have an error in your SQL syntax; check the manual that corresponds to your \
+                 MySQL server version for the right syntax to use near '?' at line 1",
+            ));
+        }
+        Ok((shape, vec![]))
+    }
+
+    /// The plan of a statement: one that is kept, or a new one.
+    #[expect(clippy::too_many_arguments)]
+    pub fn plan(
+        &self,
+        shape: &Shape,
+        task: Task,
+        vars: &Vars,
+        schema: Option<&Arc<str>>,
+        serializable: bool,
+        given: Values,
+        catalog: &Arc<Catalog>,
+        key: &mut Vec<u8>,
+    ) -> Result<Arc<Planned>> {
+        let kept = matches!(task, Task::Query(_) | Task::Change(_)) && shape.statements.len() == 1;
+        if kept {
+            self.key(shape, vars, schema, serializable, given, key);
+            if let Some(p) = self.plans.get(&*key)
+                && p.fits(catalog)
+            {
+                return Ok(p);
+            }
+        }
+        let (planned, fixed) = make(shape, task, vars, schema, serializable, given, catalog)?;
+        let planned = Arc::new(planned);
+        if kept && !planned.volatile {
+            let known = shape.has_fixed.load(Relaxed);
+            if !fixed.is_empty() || known {
+                let mut all = lock(&shape.fixed);
+                let before = all.len();
+                all.extend(fixed);
+                all.sort_unstable();
+                all.dedup();
+                shape.has_fixed.store(true, Relaxed);
+                let more = all.len() != before;
+                drop(all);
+                if more {
+                    self.key(shape, vars, schema, serializable, given, key);
+                }
+            }
+            let text: usize = shape.statements.iter().map(length).sum();
+            let size = PLAN.0 + key.len() + text * PLAN.1;
+            self.plans.put(key.clone(), planned.clone(), size);
+        }
+        Ok(planned)
+    }
+
+    /// What a plan depends on.
+    fn key(
+        &self,
+        shape: &Shape,
+        vars: &Vars,
+        schema: Option<&Arc<str>>,
+        serializable: bool,
+        given: Values,
+        key: &mut Vec<u8>,
+    ) {
+        key.clear();
+        key.extend_from_slice(&shape.id.to_le_bytes());
+        key.extend_from_slice(&vars.modes.bits.to_le_bytes());
+        key.push(crate::fields::collation_id(vars.text) as u8);
+        key.push(serializable as u8 | (given.literals as u8) << 1);
+        for v in given.values {
+            let v = v.get();
+            key.extend_from_slice(&[v.kind as u8, v.scale]);
+        }
+        if shape.has_fixed.load(Relaxed) {
+            for &n in lock(&shape.fixed).iter() {
+                if let Some(v) = given.values.get(n as usize) {
+                    let at = key.len();
+                    key.extend_from_slice(&[0; 4]);
+                    v.get().write_text(key);
+                    let n = (key.len() - at) as u32;
+                    key[at..at + 4].copy_from_slice(&n.to_le_bytes());
+                }
+            }
+        }
+        if let Some(s) = schema {
+            key.extend_from_slice(s.as_bytes());
+        }
+    }
+}
+
+fn length(s: &Stmt) -> usize {
+    let text = match s {
+        Stmt::Select(x) => &x.text,
+        Stmt::SetOpr(x) => &x.text,
+        Stmt::Insert(x) => &x.text,
+        Stmt::Update(x) => &x.text,
+        Stmt::Delete(x) => &x.text,
+        _ => return 0,
+    };
+    text.original().len()
+}
+
+/// The type of a parameter that the user has written.
+fn type_of(v: &Value, vars: &Vars) -> Type {
+    Type {
+        not_null: !v.is_null(),
+        scale: v.scale,
+        firm: Firm::Implicit,
+        collation: vars.text,
+        ..Type::of(v.kind)
+    }
+}
+
+/// A binder that is about to begin.
+pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catalog>) -> Binder<'s> {
+    let users = crate::front::lock(&vars.shared);
+    let all = users.user_variables.iter();
+    let user_types: HashMap<_, _> = all
+        .map(|(n, v)| (n.clone(), Type::of_value(&v.get())))
+        .collect();
+    drop(users);
+    Binder {
+        build: Build::new(vars.modes.clone(), vars.text),
+        catalog: catalog.clone(),
+        schema: schema.cloned(),
+        variables: vars,
+        user_types,
+        limits: vec![],
+        params: vec![],
+        markers: vec![],
+        next_param: 0,
+        uses: vec![],
+        volatile: false,
+        assigns: false,
+        scopes: vec![],
+        with: vec![],
+        new_row: None,
+        old_values: 0,
+    }
+}
+
+fn output(e: Expr, name: Arc<str>) -> Output {
+    Output {
+        e,
+        name,
+        loose: vec![],
+        aggregates: false,
+        text: String::new(),
+    }
+}
+
+/// The query for one row of values.
+fn values(b: &mut Binder, list: &[Ast]) -> Result<Block> {
+    b.scopes.push(Scope::default());
+    b.clause(FIELDS);
+    for (i, e) in list.iter().enumerate() {
+        let e = b.expr(e)?;
+        let name = i.to_string().into();
+        b.scope().block.out.push(output(e, name));
+    }
+    Ok(b.scopes.pop().unwrap_or_default().block)
+}
+
+/// The query for the rows of SHOW, with its LIKE and WHERE.
+fn show(b: &mut Binder, vars: &Vars, schema: Option<&Arc<str>>, x: &ShowStmt) -> Result<Block> {
+    let catalog = b.catalog.clone();
+    let listing = listing::show(vars, &catalog, schema.map(|s| &**s), x)?;
+    let source = listing.source("", "");
+    let n = source.columns.len() as u32;
+    let mut s = Scope::default();
+    s.block.sources.push(source);
+    b.scopes.push(s);
+    b.clause(WHERE);
+    let mut conditions = vec![];
+    if let Some(w) = &x.where_ {
+        conditions.extend(b.conjuncts(w)?);
+    }
+    if let Some(p) = listing::pattern(x) {
+        let of = b.scope().take(0, 0);
+        let p = Value::string(p.as_bytes());
+        conditions.push(b.build.like(of, Expr::constant(&p), '\\')?);
+    }
+    let scope = b.scope();
+    for c in 0..n {
+        let e = scope.take(0, c);
+        let name = scope.block.sources[0].columns[c as usize].name.clone();
+        scope.block.out.push(output(e, name));
+    }
+    scope.block.conditions = conditions;
+    Ok(b.scopes.pop().unwrap_or_default().block)
+}
+
+/// Looks the names of a statement up and plans it. Also returns which literals matter.
+fn make(
+    shape: &Shape,
+    task: Task,
+    vars: &Vars,
+    schema: Option<&Arc<str>>,
+    serializable: bool,
+    given: Values,
+    catalog: &Arc<Catalog>,
+) -> Result<(Planned, Vec<u32>)> {
+    let mut b = binder(vars, schema, catalog);
+    b.markers = shape.markers.clone();
+    b.params = (given.values.iter())
+        .map(|v| Given {
+            t: type_of(&v.get(), vars),
+            literal: given.literals.then(|| v.clone()),
+            fixed: false,
+        })
+        .collect();
+    b.next_param = b.params.len() as u32;
+    let mut change = None;
+    let block = match task {
+        Task::Query(q) => {
+            let block = b.statement(q)?;
+            Some(block.ok_or_else(|| unsupported("this statement"))?)
+        }
+        Task::Values(list) => Some(values(&mut b, list)?),
+        Task::Show(x) => Some(show(&mut b, vars, schema, x)?),
+        Task::Change(s) => {
+            change = Some(match s {
+                Stmt::Insert(x) => b.insert(x)?,
+                Stmt::Update(x) => b.update(x)?,
+                Stmt::Delete(x) => b.delete(x)?,
+                _ => return Err(unsupported("this statement")),
+            });
+            None
+        }
+    };
+    let mut p = Planner {
+        build: &b.build,
+        catalog,
+        estimates: &Unknown,
+        next_param: b.next_param,
+        before: vec![],
+        numbers: vec![],
+        serializable,
+        depth: 0,
+    };
+    let (mut tables, mut out, mut limited, mut fields) = (vec![], vec![], false, None);
+    let mut purpose = Purpose::Rows;
+    let node = match (&block, &change) {
+        (Some(block), _) => {
+            fields = Some(fields::of_block(block));
+            limited = block.limit.is_some();
+            let q = p.query(block)?;
+            out = q.out;
+            q.node
+        }
+        (_, Some(c)) => {
+            let made = p.change(c)?;
+            purpose = match c {
+                Change::Insert(_) => match c.inserts() {
+                    Some(i) => Purpose::Insert(i),
+                    None => Purpose::Delete,
+                },
+                Change::Update(_) => Purpose::Update,
+                Change::Delete(..) => Purpose::Delete,
+            };
+            tables = made.tables;
+            made.node
+        }
+        _ => return Err(fundb_engine::Error::Plan("nothing to plan")),
+    };
+    let fixed = (0..).zip(&b.params).filter(|(_, p)| p.fixed);
+    let fixed = fixed.map(|(i, _)| i).collect();
+    let planned = Planned {
+        node,
+        range: registers(&out),
+        out,
+        fields: fields.unwrap_or_else(|| Columns::new([])),
+        before: p.before,
+        numbers: p.numbers,
+        params: p.next_param as usize,
+        purpose,
+        tables,
+        limited,
+        volatile: b.volatile,
+        uses: b.uses,
+        packing: catalog.packing.clone(),
+    };
+    Ok((planned, fixed))
+}
+
+fn registers(out: &[Operand]) -> Option<(usize, usize)> {
+    let Some(Operand::Reg(first)) = out.first() else {
+        return None;
+    };
+    let first = *first as usize;
+    let next = |(i, o): (usize, &Operand)| matches!(o, Operand::Reg(r) if *r as usize == first + i);
+    (out.iter().enumerate())
+        .all(next)
+        .then_some((first, first + out.len()))
+}
+
+/// What is known of a statement that is only prepared: the columns of its result if it has one,
+/// and which parameters are numbers of rows.
+pub fn describe(
+    shape: &Shape,
+    vars: &Vars,
+    schema: Option<&Arc<str>>,
+    catalog: &Arc<Catalog>,
+) -> Result<(Option<Columns>, Vec<u32>)> {
+    let mut b = binder(vars, schema, catalog);
+    b.markers = shape.markers.clone();
+    let unknown = Given {
+        t: type_of(&Value::NULL, vars),
+        literal: None,
+        fixed: false,
+    };
+    b.params = vec![unknown; shape.markers.len()];
+    b.next_param = b.params.len() as u32;
+    let Some(s) = shape.statements.first() else {
+        return Ok((None, vec![]));
+    };
+    let block = match s {
+        Stmt::Show(x) => Some(show(&mut b, vars, schema, x)?),
+        Stmt::Insert(x) => {
+            b.insert(x)?;
+            None
+        }
+        Stmt::Update(x) => {
+            b.update(x)?;
+            None
+        }
+        Stmt::Delete(x) => {
+            b.delete(x)?;
+            None
+        }
+        s => b.statement(s)?,
+    };
+    Ok((block.as_ref().map(fields::of_block), b.limits))
+}

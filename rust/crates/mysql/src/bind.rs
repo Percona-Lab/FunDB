@@ -1,0 +1,1002 @@
+//! Expressions of the syntax tree become typed ones.
+
+use crate::compare::{Place, name_of};
+use crate::error::{error, operand_columns, unsupported};
+use crate::expr::{Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY};
+use crate::functions::{self, Entry};
+use crate::query::{Aggregate, AggregateKind, RESULT, Subquery, SubqueryKind};
+use crate::scope::{Binder, ON, Scope, WHERE};
+use crate::types::{Firm, Type};
+use crate::value;
+use fundb_collate::Collation;
+use fundb_engine::{Cmp, Result};
+use fundb_parser::{
+    self as parser, AggregateFuncExpr, BinaryOperationExpr, CaseExpr, ColumnName,
+    CompareSubqueryExpr, Expr as Ast, FuncCallExpr, NodeRef, Op, PatternInExpr, TimeUnitType,
+    TrimDirectionType, UnaryOperationExpr, VariableExpr, deep,
+};
+use fundb_store::catalog::ColumnType;
+use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
+
+/// The comparison that an operator stands for, and whether it treats NULL as a value.
+fn comparison(op: Op) -> Option<(Cmp, bool)> {
+    Some(match op {
+        Op::EQ => (Cmp::Eq, false),
+        Op::NullEQ => (Cmp::Eq, true),
+        Op::NE => (Cmp::Ne, false),
+        Op::LT => (Cmp::Lt, false),
+        Op::LE => (Cmp::Le, false),
+        Op::GT => (Cmp::Gt, false),
+        Op::GE => (Cmp::Ge, false),
+        _ => return None,
+    })
+}
+
+/// The expression without parentheses around it.
+pub fn bare(mut e: &Ast) -> &Ast {
+    while let Ast::Parentheses(p) = e {
+        e = &p.expr;
+    }
+    e
+}
+
+/// The members of a row, or the expression itself.
+fn members(e: &Ast) -> Vec<&Ast> {
+    match bare(e) {
+        Ast::Row(r) => r.values.iter().collect(),
+        e => vec![e],
+    }
+}
+
+/// The value of a literal and whether it is TRUE or FALSE.
+pub fn literal(x: &parser::ValueExpr, text: Collation) -> Result<(OwnedValue, bool)> {
+    let arena = Arena::new(1 << 30);
+    let v = match x.value() {
+        parser::Value::Null => Value::NULL,
+        parser::Value::Bool(b) => return Ok((Value::int(*b as i64).to_owned(), true)),
+        parser::Value::Int(n) => Value::int(*n),
+        parser::Value::Uint(n) => Value::uint(*n),
+        parser::Value::Float(f) => Value::float(*f),
+        parser::Value::Decimal(d) => decimal::parse(d.as_bytes(), &arena)
+            .ok_or_else(|| unsupported("this kind of literal"))?,
+        parser::Value::Str(s) => {
+            if x.field_type()
+                .get_charset()
+                .as_str()
+                .eq_ignore_ascii_case("binary")
+            {
+                return Ok((Value::bytes(s.as_bytes()).to_owned(), false));
+            }
+            return Ok((Value::string(s.as_bytes()).collated(text).to_owned(), false));
+        }
+        parser::Value::Hex(s) | parser::Value::Bit(s) => {
+            let mut v = Value::bytes(s);
+            v.scale = 1;
+            return Ok((v.to_owned(), false));
+        }
+    };
+    Ok((v.to_owned(), false))
+}
+
+impl Binder<'_> {
+    pub fn expr(&mut self, e: &Ast) -> Result<Expr> {
+        deep(|| self.bind(e))
+    }
+
+    fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
+        list.iter().map(|e| self.expr(e)).collect()
+    }
+
+    fn bind(&mut self, e: &Ast) -> Result<Expr> {
+        match e {
+            Ast::Parentheses(x) => self.expr(&x.expr),
+            Ast::ColumnName(x) => self.column(&x.name),
+            Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| false)),
+            Ast::Value(x) => {
+                let (v, truth) = literal(x, self.build.text)?;
+                let mut e = Expr::literal(&v.get());
+                e.t.truth = truth;
+                Ok(e)
+            }
+            Ast::Variable(x) => self.variable(x),
+            Ast::UnaryOperation(x) => self.unary(x),
+            Ast::BinaryOperation(x) => self.binary(x),
+            Ast::Between(x) => {
+                let of = self.expr(&x.expr)?;
+                let (low, high) = (self.beside(&x.left, &of)?, self.beside(&x.right, &of)?);
+                let e = self.between(of, low, high)?;
+                Ok(if x.not { self.build.not(e) } else { e })
+            }
+            Ast::IsNull(x) => {
+                let e = self.expr(&x.expr)?;
+                let clause = self.scope().clause;
+                let zeros = e.column().is_some()
+                    && e.t.is_time()
+                    && e.t.not_null
+                    && !x.not
+                    && matches!(clause, WHERE | ON);
+                if zeros {
+                    // MySQL finds zero dates this way, for ODBC programs.
+                    let t = Type::TRUTH;
+                    return Ok(self.build.call(t, is_zero, vec![e]));
+                }
+                Ok(self.build.is_null(e, x.not))
+            }
+            Ast::IsTruth(x) => {
+                let e = self.expr(&x.expr)?;
+                let e = self.build.condition(e);
+                let how = Expr::info((x.true_ != 0) as i64 | (x.not as i64) << 1);
+                Ok(self.build.call(Type::TRUTH, is_truth, vec![e, how]))
+            }
+            Ast::PatternIn(x) => self.within(x),
+            Ast::ExistsSubquery(x) => {
+                let e = self.subquery(&x.sel, |b| {
+                    b.build_exists();
+                    Ok(SubqueryKind::Exists)
+                })?;
+                Ok(if x.not { self.build.not(e) } else { e })
+            }
+            Ast::Subquery(_) => {
+                let mut e = self.subquery(e, |b| {
+                    let n = b.scope().block.out.len();
+                    if n != 1 {
+                        return Err(operand_columns(1));
+                    }
+                    Ok(SubqueryKind::Value)
+                })?;
+                e.t.not_null = false;
+                Ok(e)
+            }
+            Ast::CompareSubquery(x) => self.quantified(x),
+            Ast::Case(x) => self.case(x),
+            Ast::AggregateFunc(x) => self.aggregate(x),
+            Ast::FuncCall(x) => self.function(x),
+            Ast::PatternLikeOrIlike(x) => {
+                let (Some(of), true) = (&x.expr, x.is_like) else {
+                    return Err(unsupported("this form of LIKE"));
+                };
+                let (of, pattern) = (self.expr(of)?, self.expr(&x.pattern)?);
+                let escape = if !x.escape_explicit && self.build.modes.no_escapes {
+                    '\0'
+                } else {
+                    x.escape as char
+                };
+                let e = self.build.like(of, pattern, escape)?;
+                Ok(if x.not { self.build.not(e) } else { e })
+            }
+            Ast::FuncCast(x) => {
+                let e = self.expr(&x.expr)?;
+                let Some(to) = &x.tp else {
+                    return Err(unsupported("this CAST"));
+                };
+                let text = restored(&x.expr);
+                self.build.cast(e, to, &text)
+            }
+            Ast::SetCollation(x) => {
+                let e = self.expr(&x.expr)?;
+                self.build.collate(e, &x.collate.as_str())
+            }
+            Ast::Values(x) => self.new_value(&x.column.name),
+            Ast::Row(_) => Err(operand_columns(1)),
+            Ast::Default(_) => Err(unsupported("DEFAULT at this place")),
+            Ast::WindowFunc(_) => Err(unsupported("window functions")),
+            Ast::PatternRegexp(_) => Err(unsupported("REGEXP")),
+            Ast::MatchAgainst(_) => Err(unsupported("MATCH ... AGAINST")),
+            _ => Err(unsupported("this expression")),
+        }
+    }
+
+    /// A parameter. `free` tells for a literal at its place whether the plan is right for all
+    /// literals of the same type.
+    fn parameter(&mut self, offset: u32, free: impl Fn(&Value) -> bool) -> Expr {
+        let n = self.markers.partition_point(|&m| m < offset);
+        let Some(p) = self.params.get_mut(n) else {
+            return Expr::null(); // the statement is only being prepared
+        };
+        if let Some(v) = &p.literal {
+            if !free(&v.get()) {
+                p.fixed = true;
+                return Expr::literal(&v.get());
+            }
+            let t = Type {
+                not_null: true,
+                collation: self.build.text,
+                ..Type::of(v.kind)
+            };
+            return Expr {
+                t,
+                node: Node::Param(n as u32),
+                deps: 0,
+                origin: Origin::Literal,
+            };
+        }
+        Expr {
+            t: p.t,
+            node: Node::Param(n as u32),
+            deps: 0,
+            origin: Origin::Parameter,
+        }
+    }
+
+    /// An operand that is compared with `other`. Most literals beside a column of the same kind
+    /// have no influence on the plan.
+    fn beside(&mut self, e: &Ast, other: &Expr) -> Result<Expr> {
+        let Ast::ParamMarker(x) = bare(e) else {
+            return self.expr(e);
+        };
+        let t = other.t;
+        let free = other.column().is_some();
+        Ok(self.parameter(x.offset, |v| free && is_like(&t, v)))
+    }
+
+    /// A value that is stored in a column as it is.
+    pub fn stored(&mut self, e: &Ast) -> Result<Expr> {
+        match bare(e) {
+            Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| true)),
+            _ => self.expr(e),
+        }
+    }
+
+    fn between(&mut self, of: Expr, low: Expr, high: Expr) -> Result<Expr> {
+        let b = &mut self.build;
+        let [of, low, high] = b.timed_range([of, low, high]);
+        b.with(of, |b, of| {
+            let low = b.compare("between", (Cmp::Ge, false), of.clone(), low, Place::Lenient)?;
+            let high = b.compare("between", (Cmp::Le, false), of, high, Place::Lenient)?;
+            Ok(b.and(vec![low, high]))
+        })
+    }
+
+    /// The parts of a condition that all have to hold.
+    pub fn conjuncts(&mut self, e: &Ast) -> Result<Vec<Expr>> {
+        let e = self.expr(e)?;
+        let e = self.build.condition(e);
+        Ok(match e.node {
+            Node::And(l) => l,
+            _ => vec![e],
+        })
+    }
+
+    fn unary(&mut self, x: &UnaryOperationExpr) -> Result<Expr> {
+        let e = self.expr(&x.v)?;
+        match x.op {
+            Op::Not | Op::Not2 => Ok(self.build.not(e)),
+            Op::Plus => Ok(e),
+            Op::Minus => Ok(functions::negated(&mut self.build, e)),
+            Op::BitNeg if e.t.kind == Kind::Bytes && e.known().is_none_or(|v| v.scale == 0) => {
+                let t = e.t;
+                Ok(self.build.strict(t, inverted, vec![e]))
+            }
+            Op::BitNeg => {
+                let t = Type {
+                    not_null: e.t.not_null,
+                    ..Type::of(Kind::Uint)
+                };
+                Ok(self.build.strict(t, functions::bit_not, vec![e]))
+            }
+            _ => Err(unsupported("this operator")),
+        }
+    }
+
+    fn binary(&mut self, x: &BinaryOperationExpr) -> Result<Expr> {
+        if let Some(op) = comparison(x.op) {
+            let (l, r) = (members(&x.l), members(&x.r));
+            if l.len() != r.len() {
+                return Err(operand_columns(l.len()));
+            }
+            if let ([l], [r]) = (&l[..], &r[..]) {
+                let (a, b) = if let Ast::ParamMarker(_) = bare(l) {
+                    let b = self.expr(r)?;
+                    (self.beside(l, &b)?, b)
+                } else {
+                    let a = self.expr(l)?;
+                    let b = self.beside(r, &a)?;
+                    (a, b)
+                };
+                return self.build.compare(
+                    if op.1 { "<=>" } else { name_of(op.0) },
+                    op,
+                    a,
+                    b,
+                    Place::Alone,
+                );
+            }
+            let (mut a, mut b) = (vec![], vec![]);
+            for (l, r) in l.into_iter().zip(r) {
+                let l = self.expr(l)?;
+                b.push(self.beside(r, &l)?);
+                a.push(l);
+            }
+            return self.build.compare_rows(op, &a, &b, Place::Alone);
+        }
+        if let Op::LogicAnd | Op::LogicOr = x.op {
+            let list = vec![self.expr(&x.l)?, self.expr(&x.r)?];
+            return Ok(if x.op == Op::LogicAnd {
+                self.build.and(list)
+            } else {
+                self.build.or(list)
+            });
+        }
+        let (l, r) = (self.expr(&x.l)?, self.expr(&x.r)?);
+        let b = &mut self.build;
+        let arithmetic = match x.op {
+            Op::Plus => b'+',
+            Op::Minus => b'-',
+            Op::Mul => b'*',
+            Op::Div => b'/',
+            Op::Mod => b'%',
+            Op::IntDiv => return Ok(functions::integer_divide(b, l, r)),
+            Op::LogicXor => {
+                let (l, r) = (b.condition(l), b.condition(r));
+                let t = Type {
+                    not_null: l.t.not_null && r.t.not_null,
+                    ..Type::TRUTH
+                };
+                return Ok(b.strict(t, either, vec![l, r]));
+            }
+            Op::And | Op::Or | Op::Xor | Op::LeftShift | Op::RightShift => {
+                // Numbers written in hex count as binary strings beside another one only.
+                let bytes = |e: &Expr| e.t.kind == Kind::Bytes;
+                let plain = |e: &Expr| bytes(e) && e.known().is_none_or(|v| v.scale == 0);
+                let shifts = matches!(x.op, Op::LeftShift | Op::RightShift);
+                if shifts && plain(&l) || bytes(&l) && bytes(&r) && (plain(&l) || plain(&r)) {
+                    let t = Type {
+                        not_null: l.t.not_null && r.t.not_null,
+                        ..l.t
+                    };
+                    let f = match x.op {
+                        Op::And => functions::bytes_and,
+                        Op::Or => functions::bytes_or,
+                        Op::Xor => functions::bytes_xor,
+                        Op::LeftShift => functions::bytes_shifted::<true>,
+                        _ => functions::bytes_shifted::<false>,
+                    };
+                    return Ok(b.strict(t, f, vec![l, r]));
+                }
+                let t = Type {
+                    not_null: l.t.not_null && r.t.not_null,
+                    ..Type::of(Kind::Uint)
+                };
+                let f = match x.op {
+                    Op::And => functions::bit_and,
+                    Op::Or => functions::bit_or,
+                    Op::Xor => functions::bit_xor,
+                    Op::LeftShift => functions::shift_left,
+                    _ => functions::shift_right,
+                };
+                return Ok(b.strict(t, f, vec![l, r]));
+            }
+            _ => return Err(unsupported("this operator")),
+        };
+        Ok(functions::arithmetic(b, arithmetic, l, r))
+    }
+
+    /// IN with a list or a subquery.
+    fn within(&mut self, x: &PatternInExpr) -> Result<Expr> {
+        let e = match (&x.sel, &x.list[..]) {
+            (Some(q), _) => self.in_subquery(&x.expr, q)?,
+            (None, [one]) if matches!(bare(one), Ast::Subquery(_)) => {
+                self.in_subquery(&x.expr, bare(one))?
+            }
+            _ => self.in_list(x)?,
+        };
+        Ok(if x.not { self.build.not(e) } else { e })
+    }
+
+    fn in_list(&mut self, x: &PatternInExpr) -> Result<Expr> {
+        let left: Result<Vec<Expr>> = members(&x.expr).into_iter().map(|e| self.expr(e)).collect();
+        let left = left?;
+        let mut rows = vec![];
+        for item in &x.list {
+            let item = members(item);
+            if item.len() != left.len() {
+                return Err(operand_columns(left.len()));
+            }
+            let row: Result<Vec<Expr>> = item
+                .into_iter()
+                .zip(&left)
+                .map(|(e, l)| self.beside(e, l))
+                .collect();
+            rows.push(row?);
+        }
+        let left = self.build.one_collation(left, &mut rows)?;
+        let place = if rows.len() > 1 {
+            Place::Listed
+        } else {
+            Place::Lenient
+        };
+        let b = &mut self.build;
+        let tests = |b: &mut Build, left: &[Expr]| {
+            let tests: Result<Vec<Expr>> = rows
+                .iter()
+                .map(|r| b.compare_rows((Cmp::Eq, false), left, r, place))
+                .collect();
+            Ok(b.or(tests?))
+        };
+        match &left[..] {
+            [l] => b.with(l.clone(), |b, l| tests(b, &[l])),
+            _ => tests(b, &left),
+        }
+    }
+
+    fn case(&mut self, x: &CaseExpr) -> Result<Expr> {
+        let value = x.value.as_ref().map(|v| self.expr(v)).transpose()?;
+        let other = match &x.else_clause {
+            Some(e) => self.expr(e)?,
+            None => Expr::null(),
+        };
+        let arms: Result<Vec<(Expr, Expr)>> = x
+            .when_clauses
+            .iter()
+            .map(|w| {
+                let when = match &value {
+                    Some(v) => self.beside(&w.expr, v)?,
+                    None => self.expr(&w.expr)?,
+                };
+                Ok((when, self.expr(&w.result)?))
+            })
+            .collect();
+        let arms = arms?;
+        let mut t = other.t;
+        for (_, then) in &arms {
+            t = then.t.merge(t);
+        }
+        t.truth = false;
+        let make = |b: &mut Build, value: Option<Expr>| {
+            let mut out = vec![];
+            for (when, then) in arms {
+                let when = match &value {
+                    Some(v) => b.compare(
+                        "case..when",
+                        (Cmp::Eq, false),
+                        v.clone(),
+                        when,
+                        Place::Alone,
+                    )?,
+                    None => b.condition(when),
+                };
+                out.push(Arm {
+                    when,
+                    then: Some(then),
+                });
+            }
+            Ok(b.case(out, other, t))
+        };
+        match value {
+            Some(v) => self.build.with(v, |b, v| make(b, Some(v))),
+            None => make(&mut self.build, None),
+        }
+    }
+
+    fn variable(&mut self, x: &VariableExpr) -> Result<Expr> {
+        let name = x.name.as_str();
+        if x.is_system {
+            self.volatile = true;
+            let v = self
+                .variables
+                .system(&name.to_ascii_lowercase(), x.is_global)?;
+            let mut e = Expr::constant(&v.get());
+            if v.kind == Kind::String {
+                e.t.length = e.t.length.max(1);
+            }
+            return Ok(e);
+        }
+        let name = name.to_lowercase();
+        if let Some(v) = &x.value {
+            let v = self.expr(v)?;
+            self.volatile = true;
+            return Ok(self.build.set_user_variable(&name, v));
+        }
+        let known = self.user_types.get(&name[..]);
+        let mut t = known.copied().unwrap_or_default();
+        (t.not_null, t.firm) = (false, Firm::Implicit);
+        if t.is_null() {
+            t = Type {
+                collation: self.build.text,
+                ..Type::of(Kind::String).length(64)
+            };
+        }
+        self.volatile = true;
+        let mut e = self.build.user_variable(&name, t);
+        if self.assigns {
+            e.deps |= PER_ROW;
+        }
+        Ok(e)
+    }
+
+    fn function(&mut self, x: &FuncCallExpr) -> Result<Expr> {
+        let name = x.fn_name.l().as_str();
+        let name = name.trim_start_matches("'tidb`.("); // the parser marks literals so
+        if !x.schema.is_empty() {
+            return Err(unsupported("stored functions"));
+        }
+        let interval = |args: &[Ast]| match args.get(2) {
+            Some(Ast::TimeUnit(u)) => Ok(u.unit),
+            _ => Ok::<_, fundb_engine::Error>(TimeUnitType::Invalid),
+        };
+        match name {
+            "date_add" | "adddate" | "date_sub" | "subdate" if x.args.len() == 3 => {
+                let (e, n) = (self.expr(&x.args[0])?, self.expr(&x.args[1])?);
+                let unit = interval(&x.args)?;
+                let negative = name.contains("sub");
+                return functions::add_interval(&mut self.build, e, n, unit, negative);
+            }
+            "extract" => {
+                if let [Ast::TimeUnit(u), e] = &x.args[..] {
+                    let e = self.expr(e)?;
+                    return functions::extract(&mut self.build, u.unit, e);
+                }
+            }
+            "timestampdiff" => {
+                if let [Ast::TimeUnit(u), from, to] = &x.args[..] {
+                    let (from, to) = (self.expr(from)?, self.expr(to)?);
+                    return functions::difference(&mut self.build, u.unit, from, to);
+                }
+            }
+            "trim" if x.args.len() > 1 => {
+                let (of, what) = (self.expr(&x.args[0])?, &x.args[1]);
+                let what = match what {
+                    Ast::Value(v) if *v.value() == parser::Value::Null => {
+                        Expr::literal(&Value::string(b" "))
+                    }
+                    e => self.expr(e)?,
+                };
+                let direction = match x.args.get(2) {
+                    Some(Ast::TrimDirection(d)) => d.direction,
+                    _ => TrimDirectionType::Both,
+                };
+                let start = direction != TrimDirectionType::Trailing;
+                let end = direction != TrimDirectionType::Leading;
+                return Ok(functions::trimmed(&mut self.build, of, what, start, end));
+            }
+            "dateliteral" | "timestampliteral" | "timeliteral" => {
+                return self.time_literal(name, x);
+            }
+            "values" if x.args.len() == 1 => {
+                if let Ast::ColumnName(c) = &x.args[0] {
+                    return self.new_value(&c.name);
+                }
+            }
+            _ => {}
+        }
+        let Some(f) = functions::find(name) else {
+            return Err(self.no_function(name, &x.fn_name.o().as_str()));
+        };
+        let args = self.all(&x.args)?;
+        self.call(f, &x.fn_name.o().as_str(), args)
+    }
+
+    /// The error for a function that is not in the tables.
+    fn no_function(&self, name: &str, shown: &str) -> fundb_engine::Error {
+        if functions::is_known(name) {
+            return unsupported(format!("the function {name}()"));
+        }
+        match &self.schema {
+            Some(s) => error(1305, format!("FUNCTION {s}.{shown} does not exist")),
+            None => error(1046, "No database selected"),
+        }
+    }
+
+    fn call(&mut self, f: &Entry, name: &str, args: Vec<Expr>) -> Result<Expr> {
+        functions::call(&mut self.build, f, name, args)
+    }
+
+    /// DATE'2026-01-01' and its like.
+    fn time_literal(&mut self, name: &str, x: &FuncCallExpr) -> Result<Expr> {
+        use fundb_store::datetime;
+        let Some(Ast::Value(v)) = x.args.first() else {
+            return Err(unsupported("this literal"));
+        };
+        let (v, _) = literal(v, self.build.text)?;
+        let fraction = v.s.iter().rposition(|&b| b == b'.');
+        let scale = fraction.map_or(0, |p| (v.s.len() - p - 1).min(6) as u8);
+        let (kind, parsed) = match name {
+            "timeliteral" => (
+                "TIME",
+                datetime::parse_clock(&v.s, scale)
+                    .filter(|p| p.1)
+                    .map(|p| p.0),
+            ),
+            name => {
+                let parsed = datetime::parse_exact_datetime(&v.s, scale);
+                if name == "dateliteral" {
+                    ("DATE", parsed.map(|v| datetime::to_date(&v)))
+                } else {
+                    ("DATETIME", parsed)
+                }
+            }
+        };
+        match parsed {
+            Some(v) => Ok(Expr::constant(&v)),
+            None => Err(value::wrong_time(kind, &v.s)),
+        }
+    }
+
+    /// VALUES(column) in ON DUPLICATE KEY UPDATE.
+    fn new_value(&mut self, n: &ColumnName) -> Result<Expr> {
+        let (Some(source), Some((_, c))) = (self.new_row, self.place_of(n)) else {
+            return Err(unsupported("VALUES() at this place"));
+        };
+        self.old_values += 1;
+        let mut e = self.scope().take(source, c);
+        e.t.not_null = false;
+        Ok(e)
+    }
+
+    /// Binds a subquery and adds it to the query that it is in. `kind` is called when the
+    /// subquery is the innermost one, and returns what is wanted of it.
+    fn subquery(
+        &mut self,
+        e: &Ast,
+        kind: impl FnOnce(&mut Self) -> Result<SubqueryKind>,
+    ) -> Result<Expr> {
+        let Ast::Subquery(q) = bare(e) else {
+            return Err(unsupported("this kind of subquery"));
+        };
+        let parts = self.query(&q.query)?;
+        let block = self.whole(parts)?;
+        self.scopes.push(Scope {
+            block,
+            ..Scope::default()
+        });
+        let kind = kind(self);
+        let Some(s) = self.scopes.pop() else {
+            return Err(unsupported("this kind of subquery"));
+        };
+        self.add_subquery(s, kind?)
+    }
+
+    fn add_subquery(&mut self, s: Scope, kind: SubqueryKind) -> Result<Expr> {
+        let mut t = match &kind {
+            SubqueryKind::Value => s.block.out[0].e.t,
+            SubqueryKind::Exists => Type::TRUTH,
+            _ => Type::TRUTH.nullable(),
+        };
+        if let SubqueryKind::Value = kind {
+            (t.not_null, t.truth) = (false, false);
+        }
+        let mut deps: Deps = Self::deps_of(&s.block) | SUBQUERY;
+        if let SubqueryKind::Member { of, .. } = &kind {
+            deps = of.iter().fold(deps, |d, e| d | e.deps);
+        }
+        if !s.block.outer.is_empty() {
+            deps |= PER_ROW;
+        }
+        // What the query around it needs of its own rows was looked up in this one.
+        let list = &mut self.scope().block.subqueries;
+        list.push(Subquery {
+            block: s.block,
+            kind,
+            deps,
+        });
+        let n = list.len() as u32 - 1;
+        Ok(Expr {
+            t,
+            node: Node::Subquery(n),
+            deps,
+            origin: Origin::Computed,
+        })
+    }
+
+    /// The columns of the result of the innermost query, as expressions about it.
+    fn result(&mut self) -> Vec<Expr> {
+        let out = &self.scope().block.out;
+        let column = |(i, o): (usize, &crate::query::Output)| Expr {
+            t: o.e.t,
+            node: Node::Column(crate::expr::Column {
+                source: RESULT,
+                column: i as u32,
+                name: o.name.clone(),
+            }),
+            deps: 0,
+            origin: Origin::Computed,
+        };
+        out.iter().enumerate().map(column).collect()
+    }
+
+    /// Nothing but whether there are rows matters.
+    fn build_exists(&mut self) {
+        let b = &mut self.scope().block;
+        if b.limit.is_none() && !b.grouped {
+            b.limit = Some(Expr::constant(&Value::int(1)));
+            b.order.clear();
+        }
+    }
+
+    fn in_subquery(&mut self, left: &Ast, q: &Ast) -> Result<Expr> {
+        let left: Result<Vec<Expr>> = members(left).into_iter().map(|e| self.expr(e)).collect();
+        let left = left?;
+        self.subquery(q, |b| {
+            let right = b.result();
+            if right.len() != left.len() {
+                return Err(operand_columns(left.len()));
+            }
+            let simple = b.scope().block.outer.is_empty() && !b.scope().block.deep;
+            let (mut of, mut values) = (vec![], vec![]);
+            for (l, r) in left.iter().zip(&right) {
+                let (l, r) = b.build.aligned("in", l.clone(), r.clone())?;
+                if let Some((l, r)) = crate::compare::keys(&b.build, &l, &r) {
+                    of.push(l);
+                    values.push(r);
+                }
+            }
+            if simple && of.len() == left.len() {
+                return Ok(SubqueryKind::Member { of, values });
+            }
+            let at = b.scopes.len() - 2;
+            let left: Vec<Expr> = left.into_iter().map(|e| b.given_from(at, e)).collect();
+            let test = b
+                .build
+                .compare_rows((Cmp::Eq, false), &left, &right, Place::Lenient)?;
+            Ok(SubqueryKind::Any(test))
+        })
+    }
+
+    /// A value of the query number `at`, which is a constant or the same for all queries.
+    fn given_from(&mut self, at: usize, e: Expr) -> Expr {
+        match e.node {
+            Node::Const(_) => e,
+            Node::Param(_) if e.deps & OUTER == 0 => e,
+            _ => self.from_outside(at, e),
+        }
+    }
+
+    /// x op ANY (subquery) and x op ALL (subquery)
+    fn quantified(&mut self, x: &CompareSubqueryExpr) -> Result<Expr> {
+        let Some((op, false)) = comparison(x.op) else {
+            return Err(unsupported("this operator"));
+        };
+        if op == Cmp::Eq && !x.all {
+            return self.in_subquery(&x.l, &x.r);
+        }
+        if op == Cmp::Ne && x.all {
+            let e = self.in_subquery(&x.l, &x.r)?;
+            return Ok(self.build.not(e));
+        }
+        let left = self.expr(&x.l)?;
+        // It holds for all if the opposite does not hold for any.
+        let test = if x.all { op.negated() } else { op };
+        let e = self.subquery(&x.r, |b| {
+            let right = b.result();
+            let [right] = &right[..] else {
+                return Err(operand_columns(1));
+            };
+            let at = b.scopes.len() - 2;
+            let left = b.given_from(at, left);
+            let e = b.build.compare(
+                name_of(op),
+                (test, false),
+                left,
+                right.clone(),
+                Place::Lenient,
+            )?;
+            Ok(SubqueryKind::Any(e))
+        })?;
+        Ok(if x.all { self.build.not(e) } else { e })
+    }
+
+    fn aggregate(&mut self, x: &AggregateFuncExpr) -> Result<Expr> {
+        // It belongs to the query that its columns are from.
+        let mut depth = None;
+        for a in &x.args {
+            nearest(self, a.into(), &mut depth);
+        }
+        let top = self.scopes.len() - 1;
+        let mut up = depth.unwrap_or(0);
+        if depth.is_none() && (self.scopes[top].inside || !self.scopes[top].aggregates) {
+            let allowed = |s: &Scope| s.aggregates && !s.inside;
+            up = (0..=top)
+                .find(|d| allowed(&self.scopes[top - d]))
+                .unwrap_or(0);
+        }
+        if up > 0 && self.scopes[top - up].aggregates {
+            let inner = self.scopes.split_off(top - up + 1);
+            let e = self.own_aggregate(x);
+            self.scopes.extend(inner);
+            return Ok(self.from_outside(top - up, e?));
+        }
+        self.own_aggregate(x)
+    }
+
+    fn own_aggregate(&mut self, x: &AggregateFuncExpr) -> Result<Expr> {
+        if self.scope().inside || !self.scope().aggregates {
+            return Err(error(1111, "Invalid use of group function"));
+        }
+        let name = x.f.as_str().to_ascii_lowercase();
+        self.scope().inside = true;
+        let args = self.all(&x.args);
+        self.scope().inside = false;
+        let args = args?;
+        let many = args.len() != 1 && !(name == "count" && x.distinct);
+        if many || !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
+            return Err(unsupported(format!("the aggregate function {name}()")));
+        }
+        let of = Type {
+            truth: false,
+            fill: 0,
+            not_null: false,
+            ..args[0].t
+        };
+        match &name[..] {
+            "count" => {
+                let t = Type::of(Kind::Int).length(21).always();
+                // COUNT(*) is COUNT(1) to the parser.
+                let args = if args.iter().all(|a| a.t.not_null) && !x.distinct {
+                    vec![]
+                } else {
+                    args
+                };
+                Ok(self.add_aggregate(AggregateKind::Count, args, x.distinct, t))
+            }
+            "min" | "max" => {
+                let kind = if name == "min" {
+                    AggregateKind::Min
+                } else {
+                    AggregateKind::Max
+                };
+                if of.is_list() {
+                    return Err(unsupported("MIN and MAX of ENUM and SET"));
+                }
+                Ok(self.add_aggregate(kind, args, false, of))
+            }
+            _ => self.sum(args, x.distinct, name == "avg"),
+        }
+    }
+
+    fn sum(&mut self, args: Vec<Expr>, distinct: bool, average: bool) -> Result<Expr> {
+        let Ok([mut e]) = <[Expr; 1]>::try_from(args) else {
+            return Err(unsupported("this aggregate"));
+        };
+        let of = e.t;
+        let time = of.is_time() || of.kind == Kind::Time;
+        let exact = of.is_integer() || time || of.kind == Kind::Decimal;
+        let sum = if exact {
+            let (digits, scale) = match of.kind {
+                _ if of.is_integer() => (of.digits(), 0),
+                Kind::Decimal => (of.length, of.scale),
+                _ => (20, of.scale),
+            };
+            Type::of(Kind::Decimal)
+                .length((digits + 22).min(decimal::MAX_DIGITS as u32))
+                .scale(scale)
+        } else {
+            let scale = if of.kind == Kind::Float { of.scale } else { 0 };
+            Type::of(Kind::Float).scale(scale)
+        };
+        if time || !of.is_number() {
+            let once = self.build.once(&e);
+            let to = if time { sum } else { Type::of(Kind::Float) };
+            e = self
+                .build
+                .strict(to, as_number, vec![e, once, Expr::info(to.scale as i64)]);
+        }
+        let total = self.add_aggregate(AggregateKind::Sum, vec![e], distinct, sum);
+        if !average {
+            return Ok(if sum.kind == Kind::Float && sum.scale > 0 {
+                functions::round_to(&mut self.build, total, sum.scale as i64)
+            } else {
+                total
+            });
+        }
+        let n = Type::of(Kind::Int).length(21).always();
+        let sum_number = self.scope().block.aggregates.len() as u32 - 1;
+        let count = self.add_aggregate(AggregateKind::Count, vec![], distinct, n);
+        if let Some(a) = self.scope().block.aggregates.last_mut() {
+            a.same_as = Some(sum_number);
+        }
+        let mut t = sum;
+        t.scale = match sum.kind {
+            Kind::Float if sum.scale == 0 => 0,
+            _ => (sum.scale + 4).min(decimal::MAX_SCALE),
+        };
+        if sum.kind == Kind::Decimal {
+            t.length = sum.length - 18;
+        }
+        let args = vec![total, count, Expr::info(t.scale as i64)];
+        Ok(self.build.strict(t, average_of, args))
+    }
+
+    fn add_aggregate(
+        &mut self,
+        kind: AggregateKind,
+        args: Vec<Expr>,
+        distinct: bool,
+        t: Type,
+    ) -> Expr {
+        let list = &mut self.scope().block.aggregates;
+        list.push(Aggregate {
+            kind,
+            args,
+            same_as: None,
+            distinct,
+            t,
+        });
+        Expr {
+            t,
+            node: Node::Aggregate(list.len() as u32 - 1),
+            deps: crate::expr::AGGREGATE,
+            origin: Origin::Computed,
+        }
+    }
+}
+
+/// The distance to the closest query that has a column in `n`.
+fn nearest(b: &Binder, n: NodeRef, depth: &mut Option<usize>) {
+    if let NodeRef::ColumnName(c) = n
+        && let Some(d) = b.depth_of(c)
+    {
+        *depth = Some(depth.map_or(d, |x| x.min(d)));
+    }
+    n.children(&mut |n| deep(|| nearest(b, n, depth)));
+}
+
+/// Whether a literal has the type of a column, so that the comparison is the same for each.
+fn is_like(t: &Type, v: &Value) -> bool {
+    match v.kind {
+        Kind::Int => t.is_integer() && !matches!(t.width, Some(ColumnType::Year | ColumnType::Bit)),
+        Kind::String => t.kind == Kind::String,
+        _ => false,
+    }
+}
+
+/// The text of an expression as MySQL would show it.
+pub fn restored(e: &Ast) -> String {
+    let mut ctx = parser::RestoreCtx::new(parser::RestoreFlags::DEFAULT);
+    match e.restore(&mut ctx) {
+        Ok(()) => ctx.into_string(),
+        Err(_) => String::new(),
+    }
+}
+
+type Cx<'r> = fundb_engine::Context<'r>;
+
+fn is_zero<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let v = &a[0];
+    Ok(Value::int(
+        (v.is_null() || fundb_store::datetime::is_zero_date(v)) as i64,
+    ))
+}
+
+fn is_truth<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let (want, not) = (a[1].n & 1 != 0, a[1].n & 2 != 0);
+    let is = !a[0].is_null() && (a[0].n != 0) == want;
+    Ok(Value::int((is != not) as i64))
+}
+
+fn either<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::int(((a[0].n != 0) != (a[1].n != 0)) as i64))
+}
+
+fn inverted<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let s: Vec<u8> = a[0].s.iter().map(|b| !b).collect();
+    Ok(Value::bytes(arena.copy(&s)?))
+}
+
+/// What SUM and AVG add up for values that are no numbers.
+fn as_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let v = &a[0];
+    if v.is_text() {
+        if cx.front::<crate::front::Front>()?.first(a[1].as_int()) {
+            value::check_number(cx, v)?;
+        }
+        return Ok(Value::float(v.as_float()));
+    }
+    let n = value::to_number(v, arena);
+    if matches!(v.kind, Kind::Date | Kind::Datetime | Kind::Time) {
+        return Ok(n);
+    }
+    Ok(Value::float(n.as_float()))
+}
+
+fn average_of<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let scale = a[2].n as u8;
+    let q = value::arithmetic(b'/', &a[0], &a[1], arena)?;
+    Ok(match q.kind {
+        Kind::Float if scale > 0 => {
+            let text = format!("{:.*}", scale as usize, q.as_float());
+            Value::float(text.parse().unwrap_or(q.as_float()))
+        }
+        Kind::Decimal => decimal::rescale(&q, scale, arena),
+        _ => q,
+    })
+}

@@ -1,0 +1,26 @@
+[package]
+name = "fundb-server"
+description = "The program fundb: a server for MySQL clients on FoundationDB"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "fundb"
+path = "src/main.rs"
+
+[[bench]]
+name = "statements"
+harness = false
+
+[dependencies]
+fundb-engine = { path = "../engine" }
+fundb-fdb = { path = "../fdb" }
+fundb-mysql = { path = "../mysql" }
+fundb-store = { path = "../store" }
+fundb-wire = { path = "../wire" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }

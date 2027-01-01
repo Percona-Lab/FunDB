@@ -1,0 +1,224 @@
+//! What clients are told about the columns of results.
+
+use crate::query::Block;
+use crate::types::Type;
+use fundb_collate::Collation;
+use fundb_store::Kind;
+use fundb_store::catalog::ColumnType;
+use fundb_store::table::Table;
+use fundb_wire::protocol::{flag, typ};
+use fundb_wire::{Column as Field, Columns};
+
+/// The collation of what is no text.
+const BINARY: u16 = 63;
+
+/// The number that MySQL has for a collation.
+pub fn collation_id(c: Collation) -> u16 {
+    match c {
+        Collation::IgnoreCase => 255,
+        Collation::CaseSensitive => 278,
+        Collation::BinaryPad => 46,
+        Collation::Binary => 309,
+        Collation::IgnoreCaseOnly => 305,
+        Collation::IgnoreCasePad => 2304,
+    }
+}
+
+/// The type of a column for clients, and the most bytes that it takes as text.
+fn sent_as(k: ColumnType) -> (u8, u32) {
+    match k {
+        ColumnType::TinyInt => (typ::TINY, 4),
+        ColumnType::SmallInt => (typ::SHORT, 6),
+        ColumnType::MediumInt => (typ::INT24, 9),
+        ColumnType::Int => (typ::LONG, 11),
+        ColumnType::BigInt => (typ::LONGLONG, 20),
+        ColumnType::Decimal => (typ::NEWDECIMAL, 0),
+        ColumnType::Datetime => (typ::DATETIME, 19),
+        ColumnType::Timestamp => (typ::TIMESTAMP, 19),
+        ColumnType::Date => (typ::DATE, 10),
+        ColumnType::Float => (typ::FLOAT, 12),
+        ColumnType::Double => (typ::DOUBLE, 22),
+        ColumnType::Time => (typ::TIME, 10),
+        ColumnType::Year => (typ::YEAR, 4),
+        ColumnType::Bit => (typ::BIT, 0),
+        ColumnType::Varchar => (typ::VAR_STRING, 0),
+        ColumnType::Text => (typ::BLOB, 0),
+        ColumnType::Json => (typ::JSON, u32::MAX),
+        ColumnType::Geometry => (typ::GEOMETRY, u32::MAX),
+        ColumnType::Vector => (typ::VAR_STRING, 0),
+        ColumnType::Char | ColumnType::Enum | ColumnType::Set => (typ::STRING, 0),
+        ColumnType::Uuid => (typ::STRING, 4 * 36),
+        ColumnType::Inet6 => (typ::STRING, 4 * 39),
+        ColumnType::Inet4 => (typ::STRING, 4 * 15),
+    }
+}
+
+/// The digits of a DECIMAL, a sign and a point.
+fn decimal_width(digits: u32, scale: u8) -> u32 {
+    digits + (scale > 0) as u32 + 1
+}
+
+/// How much longer the text of a time is with its fraction.
+fn fraction(scale: u8) -> u32 {
+    if scale > 0 { 1 + scale as u32 } else { 0 }
+}
+
+/// A column of a table, whose values have the type `t` in the result.
+fn of_table<'a>(table: &'a Table, at: usize, alias: &'a str, name: &'a str, t: &Type) -> Field<'a> {
+    let c = &table.def.columns[at];
+    let (sent, length) = sent_as(c.kind);
+    let collation = collation_id(c.collation.0);
+    let mut f = Field {
+        schema: &table.schema,
+        table: alias,
+        org_table: &table.name,
+        name,
+        org_name: &c.name,
+        collation: BINARY,
+        length,
+        typ: sent,
+        flags: flag::BINARY,
+        ..Field::default()
+    };
+    match c.kind {
+        _ if c.binary => {
+            f.length = c.length;
+            if c.kind == ColumnType::Text {
+                f.flags |= flag::BLOB;
+            }
+        }
+        ColumnType::Bit => f.length = c.length,
+        ColumnType::Enum | ColumnType::Set => {
+            (f.collation, f.length) = (collation, t.length.saturating_mul(4));
+            f.flags = if c.kind == ColumnType::Set {
+                flag::SET
+            } else {
+                flag::ENUM
+            };
+        }
+        ColumnType::Text => {
+            (f.collation, f.flags) = (collation, flag::BLOB);
+            f.length = c.length.saturating_mul(4);
+        }
+        ColumnType::Char | ColumnType::Varchar => {
+            (f.collation, f.flags) = (collation, 0);
+            f.length = c.length * 4;
+        }
+        ColumnType::Decimal => {
+            (f.length, f.decimals) = (decimal_width(c.length, c.scale), c.scale);
+        }
+        ColumnType::Float | ColumnType::Double => {
+            f.decimals = 31;
+            if c.length > 0 {
+                (f.length, f.decimals) = (c.length, c.scale);
+            }
+        }
+        ColumnType::Time | ColumnType::Datetime | ColumnType::Timestamp => {
+            f.length += fraction(c.scale);
+            f.decimals = c.scale;
+        }
+        _ => {}
+    }
+    let mut set = |on: bool, flag: u16| f.flags |= if on { flag } else { 0 };
+    set(t.not_null, flag::NOT_NULL);
+    set(c.unsigned, flag::UNSIGNED);
+    set(c.zerofill, flag::ZEROFILL);
+    set(c.auto_increment, flag::AUTO_INCREMENT);
+    set(table.def.primary_key.contains(&at), flag::PRI_KEY);
+    for ix in table.def.indexes.iter().filter(|ix| ix.columns[0] == at) {
+        let alone = ix.unique && ix.columns.len() == 1;
+        set(alone, flag::UNIQUE_KEY);
+        set(!alone, flag::MULTIPLE_KEY);
+    }
+    if c.display > 0 {
+        f.length = c.display;
+    }
+    f
+}
+
+/// A value that was computed.
+pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
+    let mut f = Field {
+        name,
+        collation: BINARY,
+        flags: flag::BINARY,
+        typ: typ::NULL,
+        ..Field::default()
+    };
+    match t.kind {
+        Kind::Int | Kind::Uint => {
+            (f.typ, f.length) = t.width.map_or((typ::LONGLONG, 21), sent_as);
+            if t.width == Some(ColumnType::Bit) {
+                f.length = t.length;
+            }
+            if t.kind == Kind::Uint {
+                f.flags |= flag::UNSIGNED;
+            }
+            if t.fill > 0 {
+                f.flags |= flag::ZEROFILL;
+                f.length = t.fill as u32;
+            }
+        }
+        Kind::Decimal => {
+            let digits = t.length.max(t.scale as u32 + 1);
+            (f.typ, f.length) = (typ::NEWDECIMAL, decimal_width(digits, t.scale));
+            f.decimals = t.scale;
+        }
+        Kind::Float => {
+            (f.typ, f.length) = (typ::DOUBLE, 23);
+            f.decimals = if t.scale > 0 { t.scale } else { 31 };
+        }
+        Kind::Datetime => {
+            (f.typ, f.length) = (typ::DATETIME, 19 + fraction(t.scale));
+            f.decimals = t.scale;
+        }
+        Kind::Date => (f.typ, f.length) = (typ::DATE, 10),
+        Kind::Time => {
+            (f.typ, f.length) = (typ::TIME, 10 + fraction(t.scale));
+            f.decimals = t.scale;
+        }
+        Kind::String | Kind::Enum | Kind::Set => {
+            f.typ = typ::VAR_STRING;
+            f.length = t.length.max(1).saturating_mul(4);
+            (f.collation, f.flags) = (collation_id(t.collation), 0);
+        }
+        Kind::Bytes => (f.typ, f.length) = (typ::VAR_STRING, t.length.max(1)),
+        _ => {}
+    }
+    if t.not_null {
+        f.flags |= flag::NOT_NULL;
+    }
+    f
+}
+
+/// The columns of the result of a query.
+pub fn of_block(b: &Block) -> Columns {
+    Columns::new(b.out.iter().map(|o| {
+        let from = o.e.column().and_then(|c| {
+            let source = b.sources.get(c.source as usize)?;
+            Some((source, source.table()?, c.column as usize))
+        });
+        match from {
+            Some((s, t, at)) => of_table(t, at, &s.alias, &o.name, &o.e.t),
+            None => of_type(&o.name, &o.e.t),
+        }
+    }))
+}
+
+/// Parameters, of which a client learns little but how many there are. Those in `limits` are
+/// numbers of rows.
+pub fn of_params(n: usize, limits: &[u32]) -> Columns {
+    Columns::new((0..n as u32).map(|i| {
+        let mut f = Field {
+            name: "?",
+            collation: BINARY,
+            typ: typ::VAR_STRING,
+            flags: flag::BINARY,
+            ..Field::default()
+        };
+        if limits.contains(&i) {
+            (f.typ, f.flags) = (typ::LONGLONG, flag::BINARY | flag::UNSIGNED);
+        }
+        f
+    }))
+}

@@ -1,0 +1,235 @@
+//! The program `fundb`.
+
+mod options;
+
+use fundb_mysql::session::{Limits, Server};
+use fundb_server::handler::{Administrator, Connection};
+use fundb_store::{Database, Options as StoreOptions};
+use fundb_wire::protocol::capability;
+use fundb_wire::{
+    Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, hash_password, serve,
+};
+use options::{Options, usage};
+use std::collections::HashMap;
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+
+type Failure = Box<dyn Error + Send + Sync>;
+
+fn main() -> ExitCode {
+    let options = match Options::read(std::env::args().skip(1)) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}\n{}", usage());
+            return ExitCode::from(2);
+        }
+    };
+    if options.is_on("help") || options.is_on("h") {
+        eprint!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    if options.is_on("version") {
+        println!("FunDB {} (Rust)", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let done = match runtime {
+        Ok(r) => r.block_on(run(&options)),
+        Err(e) => Err(e.into()),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("fundb stopped: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Everybody who is connected, and what they are served with.
+struct Service {
+    server: Arc<Server>,
+    administrator: Arc<Administrator>,
+    config: Arc<Config>,
+    next: AtomicU32,
+    links: Mutex<HashMap<u32, Weak<Link>>>,
+}
+
+impl Service {
+    fn links(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Weak<Link>>> {
+        self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn welcome(self: &Arc<Service>, link: Link) {
+        let (service, link) = (self.clone(), Arc::new(link));
+        let id = self.next.fetch_add(1, Relaxed);
+        self.links().insert(id, Arc::downgrade(&link));
+        tokio::spawn(async move {
+            let (server, administrator) = (service.server.clone(), service.administrator.clone());
+            let connection = Connection::new(server, administrator, link.clone(), id);
+            // An error here is that of a client that has gone away.
+            let _ = serve(link, service.config.clone(), id, connection).await;
+            service.links().remove(&id);
+        });
+    }
+}
+
+/// The bytes that statements may use: 60% of the machine's memory, or 80% of what is available
+/// if that is less.
+fn memory() -> i64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let of = |name: &str| {
+        let line = text.lines().find(|l| l.starts_with(name))?;
+        line.split_whitespace().nth(1)?.parse::<i64>().ok()
+    };
+    let (total, available) = (of("MemTotal:"), of("MemAvailable:"));
+    let most = total.unwrap_or(0) * 1024 / 10 * 6;
+    most.min(available.unwrap_or(i64::MAX / 1024) * 1024 / 10 * 8)
+}
+
+fn is_local(address: &str) -> bool {
+    let host = address.rsplit_once(':').map_or(address, |a| a.0);
+    let host = host.trim_matches(['[', ']']);
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+async fn run(o: &Options) -> Result<(), Failure> {
+    let listen = o.get("listen").unwrap_or("127.0.0.1:3306");
+    let socket = o.get("socket").filter(|s| !s.is_empty());
+    if listen.is_empty() && socket.is_none() {
+        return Err(
+            "there is nothing to listen on; -listen is empty and -socket is not given".into(),
+        );
+    }
+    let mode = u32::from_str_radix(o.get("socket-mode").unwrap_or("0777"), 8);
+    let mode = mode.ok().filter(|m| *m <= 0o777);
+    let mode = mode.ok_or("-socket-mode: not an octal number up to 0777")?;
+    let password = std::env::var("FUNDB_PASSWORD").unwrap_or_default();
+    if password.is_empty() && !listen.is_empty() && !is_local(listen) {
+        let text = format!("refusing to listen on {listen} without a password; set FUNDB_PASSWORD");
+        return Err(text.into());
+    }
+    let plugin = match o.get("auth-plugin").filter(|p| !p.is_empty()) {
+        None => Plugin::CachingSha2,
+        Some(p) => Plugin::from_name(p).ok_or("-auth-plugin: unknown")?,
+    };
+    let tls = match o.get("tls-cert").filter(|c| !c.is_empty()) {
+        Some(cert) => {
+            let key = std::fs::read(o.get("tls-key").unwrap_or_default())?;
+            Some(TlsConfig::from_pem(&std::fs::read(cert)?, &key)?)
+        }
+        None => None,
+    };
+    let given = o.number("memory")?.filter(|n| *n > 0);
+    let most = given.unwrap_or_else(memory);
+    let session_memory = o.number("session-memory")?.filter(|n| *n > 0);
+
+    let path = |name: &str| o.get(name).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let db = Database::open(StoreOptions {
+        connect: fundb_fdb::Connect {
+            cluster_file: path("cluster-file"),
+            threads: o.number("fdb-client-threads")?.unwrap_or(1).max(1) as usize,
+            library: path("fdb-client-library"),
+            ..Default::default()
+        },
+        keyspace: o.get("keyspace").unwrap_or("fundb").into(),
+        most_noted: most / 4,
+        ..StoreOptions::default()
+    });
+    let db = db.await.map_err(|e| format!("{e:?}"))?;
+    let limits = Limits {
+        memory: most,
+        session_memory: session_memory.unwrap_or(most / 2),
+        // Small parts of the memory: a plan takes some KB, so 1 GB is enough for a thousand of them.
+        trees: (most / 512) as usize,
+        plans: (most / 256) as usize,
+    };
+    let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
+    let service = Arc::new(Service {
+        server: Arc::new(Server::new(db, limits)),
+        administrator: Arc::new(Administrator {
+            name: o.get("user").unwrap_or("root").into(),
+            plugin,
+            stored,
+            digest: Mutex::default(),
+        }),
+        config: Arc::new(Config {
+            version: fundb_mysql::VERSION.into(),
+            capabilities: capability::MYSQL,
+            collation: 255,
+            plugin,
+            tls,
+            key: Arc::new(LoginKey::generate()?),
+            extended: 0,
+            max_packet: fundb_mysql::types::MAX_PACKET,
+            max_kept: fundb_mysql::types::MAX_PACKET,
+            timeouts: Timeouts {
+                read: Duration::from_secs(30),
+                write: Duration::from_secs(60),
+            },
+        }),
+        next: AtomicU32::new(1),
+        links: Mutex::default(),
+    });
+
+    if let Some(path) = socket {
+        let (socket, service) = (SocketFile::listen(path.as_ref(), mode)?, service.clone());
+        tokio::spawn(async move {
+            loop {
+                match socket.accept().await {
+                    Ok(link) => service.welcome(link),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        });
+    }
+    if !listen.is_empty() {
+        let any = listen.strip_prefix(':').map(|port| format!("[::]:{port}"));
+        let listener = TcpListener::bind(any.as_deref().unwrap_or(listen)).await?;
+        eprintln!("ready for connections on {}", listener.local_addr()?);
+        let service = service.clone();
+        tokio::spawn(async move {
+            loop {
+                // Such as too many open files, or a client that has left again.
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                if let Ok(link) = Link::tcp(stream) {
+                    service.welcome(link);
+                }
+            }
+        });
+    }
+    let (mut interrupt, mut end) = (
+        signal(SignalKind::interrupt())?,
+        signal(SignalKind::terminate())?,
+    );
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = end.recv() => {}
+    }
+    // Clients learn that the server ends, and their transactions are rolled back.
+    let links: Vec<_> = service.links().values().filter_map(Weak::upgrade).collect();
+    for l in links {
+        l.hang_up(None);
+    }
+    for _ in 0..50 {
+        if service.links().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}

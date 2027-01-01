@@ -1,0 +1,377 @@
+//! The functions of MySQL.
+//!
+//! A new one is a Rust function of the type `fundb_engine::Function` and an entry in the table
+//! of its module. The entry tells how many arguments it takes and which type it returns.
+
+mod code;
+mod control;
+mod date;
+mod number;
+mod text;
+
+pub use date::{add_interval, difference, extract, format_time, now};
+pub use number::{
+    arithmetic, bit_and, bit_not, bit_or, bit_xor, bytes_and, bytes_or, bytes_shifted, bytes_xor,
+    integer_divide, negated, round_to, shift_left, shift_right,
+};
+pub use text::trimmed;
+
+use crate::error::wrong_arguments;
+use crate::expr::{Build, Expr};
+use crate::types::{Type, mixed};
+use fundb_engine::{Function, Result};
+use fundb_store::Kind;
+use fundb_store::catalog::ColumnType;
+
+/// What a function returns. Except for `Special`, it is NULL if an argument is NULL.
+#[derive(Clone, Copy)]
+pub enum Returns {
+    /// Text made of the arguments: with their collation, bytes if one is bytes.
+    Text,
+    /// The same, but it can be NULL.
+    TextOrNull,
+    /// Text of letters and digits with up to so many characters.
+    Ascii(u32),
+    /// An integer that is NULL only if an argument is.
+    Count,
+    /// 1 or 0.
+    Truth,
+    /// A value of this type that may be NULL.
+    Maybe(Type),
+    /// A value that reads the session or the clock.
+    Session(Type),
+    /// It makes the expression itself, and the function is not used.
+    Special(fn(&mut Build, Vec<Expr>) -> Result<Expr>),
+}
+
+pub struct Entry {
+    pub name: &'static str,
+    /// The least and the largest number of arguments.
+    pub low: usize,
+    pub high: usize,
+    pub returns: Returns,
+    pub f: Function,
+}
+
+pub const MANY: usize = usize::MAX;
+
+const fn entry(
+    name: &'static str,
+    low: usize,
+    high: usize,
+    returns: Returns,
+    f: Function,
+) -> Entry {
+    Entry {
+        name,
+        low,
+        high,
+        returns,
+        f,
+    }
+}
+
+/// An entry that makes the expression itself.
+const fn special(
+    name: &'static str,
+    low: usize,
+    high: usize,
+    build: fn(&mut Build, Vec<Expr>) -> Result<Expr>,
+) -> Entry {
+    entry(name, low, high, Returns::Special(build), crate::expr::same)
+}
+
+/// Other names.
+const ALIASES: [(&str, &str); 16] = [
+    ("sha", "sha1"),
+    ("atan2", "atan"),
+    ("lcase", "lower"),
+    ("ucase", "upper"),
+    ("substr", "substring"),
+    ("mid", "substring"),
+    ("day", "dayofmonth"),
+    ("position", "locate"),
+    ("octet_length", "length"),
+    ("character_length", "char_length"),
+    ("power", "pow"),
+    ("ceiling", "ceil"),
+    ("schema", "database"),
+    ("session_user", "user"),
+    ("system_user", "user"),
+    ("current_timestamp", "now"),
+];
+
+/// Functions that are not there yet, in lower case. Other names do not exist.
+const NOT_YET: &[&str] = &[
+    "add_months",
+    "addtime",
+    "benchmark",
+    "bin_to_uuid",
+    "cast",
+    "cast_as_inet4",
+    "cast_as_inet6",
+    "cast_as_uuid",
+    "char",
+    "charset",
+    "chr",
+    "coercibility",
+    "collation",
+    "compress",
+    "convert",
+    "convert_tz",
+    "crc32c",
+    "current_time",
+    "curtime",
+    "distance",
+    "export_set",
+    "format",
+    "format_bytes",
+    "format_pico_time",
+    "from_base64",
+    "from_vector",
+    "get_format",
+    "get_lock",
+    "grouping",
+    "gtid_subset",
+    "gtid_subtract",
+    "inet6_aton",
+    "inet6_ntoa",
+    "inet_aton",
+    "inet_ntoa",
+    "insert",
+    "insert_func",
+    "interval",
+    "is_free_lock",
+    "is_ipv4",
+    "is_ipv4_compat",
+    "is_ipv4_mapped",
+    "is_ipv6",
+    "is_used_lock",
+    "is_uuid",
+    "js_clear_console_log",
+    "js_clear_last_error",
+    "js_get_console_log",
+    "js_get_console_log_json",
+    "js_get_last_error",
+    "js_get_last_error_info",
+    "js_get_memory_usage_json",
+    "json_array",
+    "json_array_append",
+    "json_array_insert",
+    "json_compact",
+    "json_contains",
+    "json_contains_path",
+    "json_depth",
+    "json_detailed",
+    "json_equals",
+    "json_exists",
+    "json_extract",
+    "json_insert",
+    "json_keys",
+    "json_length",
+    "json_loose",
+    "json_memberof",
+    "json_merge",
+    "json_merge_patch",
+    "json_merge_preserve",
+    "json_object",
+    "json_overlaps",
+    "json_pretty",
+    "json_query",
+    "json_quote",
+    "json_remove",
+    "json_replace",
+    "json_schema_valid",
+    "json_schema_validation_report",
+    "json_search",
+    "json_set",
+    "json_storage_free",
+    "json_storage_size",
+    "json_type",
+    "json_unquote",
+    "json_valid",
+    "json_value",
+    "lengthb",
+    "make_set",
+    "maketime",
+    "mle_session_reset",
+    "mle_session_state",
+    "mle_set_session_state",
+    "name_const",
+    "natural_sort_key",
+    "nvl",
+    "nvl2",
+    "password",
+    "period_add",
+    "period_diff",
+    "rand",
+    "random_bytes",
+    "regexp_instr",
+    "regexp_like",
+    "regexp_replace",
+    "regexp_substr",
+    "release_all_locks",
+    "release_lock",
+    "sec_to_time",
+    "soundex",
+    "str_to_date",
+    "string_to_vector",
+    "subtime",
+    "sysdate",
+    "time",
+    "time_format",
+    "timediff",
+    "timestamp",
+    "timestampadd",
+    "to_base64",
+    "to_char",
+    "to_vector",
+    "uncompress",
+    "uncompressed_length",
+    "utc_date",
+    "utc_time",
+    "uuid",
+    "uuid_short",
+    "uuid_to_bin",
+    "uuid_v4",
+    "uuid_v7",
+    "vec_distance",
+    "vec_distance_cosine",
+    "vec_distance_euclidean",
+    "vec_fromtext",
+    "vec_totext",
+    "vector_dim",
+    "vector_distance",
+    "vector_to_string",
+    "wait_for_executed_gtid_set",
+    "weight_string",
+];
+
+/// What the names of functions for geometry, AES and JSON begin with.
+const FAMILIES: [&str; 9] = [
+    "st_",
+    "mbr",
+    "point",
+    "linestring",
+    "polygon",
+    "multi",
+    "geom",
+    "aes_",
+    "json_",
+];
+
+/// Whether MySQL or FunDB in Go has a function of this name.
+pub fn is_known(name: &str) -> bool {
+    let begins = |p: &&str| name.starts_with(p);
+    NOT_YET.contains(&name) || FAMILIES.iter().any(begins) || find(name).is_some()
+}
+
+/// Finds a function by its name in lower case.
+pub fn find(name: &str) -> Option<&'static Entry> {
+    let name = ALIASES
+        .iter()
+        .find(|a| a.0 == name)
+        .map_or(name, |alias| alias.1);
+    let mut all = [
+        text::TABLE,
+        number::TABLE,
+        date::TABLE,
+        control::TABLE,
+        code::TABLE,
+    ]
+    .into_iter()
+    .flatten();
+    all.find(|f| f.name == name)
+}
+
+/// The type of text that is made of other values.
+pub fn text_of(args: &[Expr]) -> Type {
+    let mut t = Type::of(Kind::String);
+    for a in args {
+        if a.t.kind == Kind::Bytes {
+            return Type::of(Kind::Bytes);
+        }
+        (t.collation, t.firm, _) = mixed(&t, &a.t);
+    }
+    t
+}
+
+/// Calls a function of the table. `shown` is its name as the statement has it.
+fn year_as_text(b: &Build, e: Expr) -> Expr {
+    if e.t.is_year() { b.as_text(e) } else { e }
+}
+
+pub fn call(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr> {
+    if args.len() < f.low || args.len() > f.high {
+        return Err(wrong_arguments(shown));
+    }
+    let all = args.iter().all(|a| a.t.not_null);
+    let args = match text::TABLE.iter().any(|e| std::ptr::eq(e, f)) {
+        true => args.into_iter().map(|a| year_as_text(b, a)).collect(),
+        false => args,
+    };
+    let t = match f.returns {
+        Returns::Special(build) => return build(b, args),
+        Returns::Text | Returns::TextOrNull => {
+            let mut t = text_of(&args);
+            t.length = length_of(f.name, &args);
+            t.not_null = all && matches!(f.returns, Returns::Text);
+            if !args.iter().any(|a| a.t.compares_as_text()) && t.kind == Kind::String {
+                t.collation = b.text;
+            }
+            t
+        }
+        Returns::Ascii(length) => Type {
+            length,
+            collation: b.text,
+            ..Type::of(Kind::String)
+        },
+        Returns::Count => Type {
+            not_null: all,
+            ..Type::of(Kind::Int)
+        },
+        Returns::Truth => Type {
+            not_null: all,
+            ..Type::TRUTH
+        },
+        Returns::Maybe(mut t) => {
+            if f.name == "year" {
+                t.width = Some(ColumnType::Year);
+            }
+            if t.kind == Kind::String {
+                t.collation = b.text;
+            }
+            t
+        }
+        Returns::Session(mut t) => {
+            if t.kind == Kind::String {
+                t.collation = b.text;
+            }
+            return Ok(b.session(t, f.f, args, 0));
+        }
+    };
+    Ok(b.strict(t, f.f, args))
+}
+
+/// How long a text made by a function may be, as MySQL tells it.
+fn length_of(name: &str, args: &[Expr]) -> u32 {
+    let number = |i: usize| {
+        let v = args.get(i)?.known()?;
+        v.is_integer()
+            .then(|| v.as_int().clamp(0, i32::MAX as i64) as u32)
+    };
+    let first = args.first().map_or(0, |a| a.t.chars());
+    let least = |n: Option<u32>| n.map_or(first, |n| first.min(n));
+    match name {
+        "left" | "right" => least(number(1)),
+        "substring" => {
+            let from = number(1).filter(|&n| n > 0).unwrap_or(1);
+            let rest = (first + 1).saturating_sub(from);
+            number(2).map_or(rest, |n| rest.min(n))
+        }
+        "repeat" => number(1).map_or(1 << 16, |n| first.saturating_mul(n).min(i32::MAX as u32)),
+        "lpad" | "rpad" => number(1).unwrap_or(1 << 16),
+        "substring_index" | "trim" | "ltrim" | "rtrim" => first,
+        _ => args.iter().fold(0, |n, a| n.saturating_add(a.t.chars())),
+    }
+}

@@ -1,0 +1,250 @@
+// Statements runs the same generated statements on several servers and compares what they answer:
+// rows, the types of columns, warnings, errors, and the tables after changes.
+//
+//	statements [-seed N] [-count N] [-kinds LIST] [-show N] NAME=DSN NAME=DSN...
+//
+// The first server is the one that is tested. The last one is right where they disagree. What
+// the first one does not support yet is only counted.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	driver "github.com/go-sql-driver/mysql"
+)
+
+type server struct {
+	name string
+	c    *sql.Conn
+}
+
+// answer is what a server says to a statement.
+type answer struct {
+	code     uint16
+	text     string
+	columns  []string
+	floats   []bool
+	rows     [][]string
+	done     string
+	warnings []string
+}
+
+var types = flag.Bool("types", false, "compare the types of columns too")
+
+func main() {
+	seed := flag.Uint64("seed", 1, "of the random numbers")
+	count := flag.Int("count", 1000, "how many statements")
+	show := flag.Int("show", 40, "how many differences are shown")
+	kinds := flag.String("kinds", "", "the kinds of statements, separated by commas; all without it")
+	flag.Parse()
+	var all []server
+	for _, a := range flag.Args() {
+		name, dsn, _ := strings.Cut(a, "=")
+		db, err := sql.Open("mysql", dsn)
+		check(err)
+		c, err := db.Conn(context.Background())
+		check(err)
+		all = append(all, server{name, c})
+	}
+	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
+	for _, s := range all {
+		for _, q := range slices.Concat(setup, fill) {
+			if a := s.run(q); a.code != 0 {
+				fmt.Printf("%s: %s\n  %d %s\n", s.name, q, a.code, a.text)
+				os.Exit(1)
+			}
+		}
+	}
+	chosen := statements
+	if *kinds != "" {
+		chosen = nil
+		for _, k := range statements {
+			if slices.Contains(strings.Split(*kinds, ","), k.name) {
+				chosen = append(chosen, k)
+			}
+		}
+	}
+	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
+	wrong := map[string]int{}
+	why := map[string]int{}
+	for range *count {
+		k := chosen[g.IntN(len(chosen))]
+		q := k.make(g)
+		answers := make([]answer, len(all))
+		for i, s := range all {
+			if !k.changes {
+				answers[i] = s.run(q)
+				continue
+			}
+			s.run("BEGIN")
+			a := s.run(q)
+			after := s.run(map[string]string{
+				"i": "SELECT LEAST(id, 101) AS id, k, v, n FROM i1 ORDER BY i1.id",
+				"u": "SELECT * FROM u1 ORDER BY id",
+				"d": "SELECT * FROM d1 ORDER BY id",
+			}[k.name[:1]])
+			s.run("ROLLBACK")
+			a.columns, a.rows, a.floats = after.columns, after.rows, after.floats
+			answers[i] = a
+		}
+		if answers[0].code == 1235 {
+			unsupported[k.name]++
+			why[answers[0].text]++
+			continue
+		}
+		right := answers[len(answers)-1]
+		d := difference(answers[0], right)
+		if d == "" {
+			same[k.name]++
+			for i := 1; i < len(all)-1; i++ {
+				if d := difference(answers[i], right); d != "" {
+					wrong["only "+all[i].name]++
+					if os.Getenv("OTHERS") != "" {
+						fmt.Printf("only %s: %s\n  %s\n", all[i].name, q, d)
+					}
+				}
+			}
+			continue
+		}
+		who := all[0].name
+		for i := 1; i < len(all)-1; i++ {
+			if difference(answers[i], right) != "" {
+				who += " and " + all[i].name
+			}
+			if difference(answers[0], answers[i]) == "" {
+				who += " alike"
+			}
+		}
+		wrong[k.name+": "+who]++
+		if shown++; shown <= *show {
+			fmt.Printf("%s: %s\n  %s\n", who, q, d)
+		}
+	}
+	fmt.Println("same:", same)
+	fmt.Println("unsupported:", unsupported, why)
+	fmt.Println("different:", wrong)
+}
+
+func check(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func (s server) run(q string) (a answer) {
+	ctx := context.Background()
+	failed := func(err error) answer {
+		var e *driver.MySQLError
+		if !errors.As(err, &e) {
+			fmt.Printf("%s: %s\n  %v\n", s.name, q, err)
+			os.Exit(1)
+		}
+		a.code, a.text = e.Number, e.Message
+		return a
+	}
+	if !strings.HasPrefix(q, "SELECT") && !strings.HasPrefix(q, "(SELECT") {
+		r, err := s.c.ExecContext(ctx, q)
+		if err != nil {
+			return failed(err)
+		}
+		n, _ := r.RowsAffected()
+		id, _ := r.LastInsertId()
+		a.done = fmt.Sprint(n, " rows, id ", min(id, 101))
+	} else {
+		r, err := s.c.QueryContext(ctx, q)
+		if err != nil {
+			return failed(err)
+		}
+		defer r.Close()
+		of, _ := r.ColumnTypes()
+		for _, t := range of {
+			null, _ := t.Nullable()
+			p, sc, _ := t.DecimalSize()
+			a.columns = append(a.columns, fmt.Sprintf("%s %s null=%v %d %d", t.Name(), t.DatabaseTypeName(), null, p, sc))
+			a.floats = append(a.floats, t.DatabaseTypeName() == "DOUBLE" || t.DatabaseTypeName() == "FLOAT")
+		}
+		for r.Next() {
+			values, ptrs := make([]sql.RawBytes, len(of)), make([]any, len(of))
+			for i := range ptrs {
+				ptrs[i] = &values[i]
+			}
+			if err := r.Scan(ptrs...); err != nil {
+				return failed(err)
+			}
+			row := make([]string, len(of))
+			for i, v := range values {
+				if row[i] = "NULL"; v != nil {
+					row[i] = strconv.Quote(string(v))
+				}
+			}
+			a.rows = append(a.rows, row)
+		}
+		if err := r.Err(); err != nil {
+			a.rows = nil
+			return failed(err)
+		}
+		r.Close()
+		slices.SortFunc(a.rows, func(x, y []string) int { return slices.Compare(x, y) })
+	}
+	r, err := s.c.QueryContext(ctx, "SHOW WARNINGS")
+	check(err)
+	defer r.Close()
+	for r.Next() {
+		var level, code, text string
+		check(r.Scan(&level, &code, &text))
+		a.warnings = append(a.warnings, level+" "+code+" "+text)
+	}
+	return a
+}
+
+// difference describes the first difference between what a server says and what is right.
+func difference(got, right answer) string {
+	if got.code != right.code {
+		return fmt.Sprintf("error %d %q, right is %d %q", got.code, got.text, right.code, right.text)
+	}
+	if got.text != right.text && right.code != 1064 && right.code != 1235 {
+		return fmt.Sprintf("text %q, right is %q", got.text, right.text)
+	}
+	if got.done != right.done {
+		return fmt.Sprintf("done %q, right is %q", got.done, right.done)
+	}
+	if len(got.columns) != len(right.columns) || len(got.rows) != len(right.rows) {
+		return fmt.Sprintf("%d rows, right are %d", len(got.rows), len(right.rows))
+	}
+	for i := range got.rows {
+		for j, v := range got.rows[i] {
+			if r := right.rows[i][j]; v != r && !(right.floats[j] && near(v, r)) {
+				return fmt.Sprintf("row %d column %s: %s, right is %s", i+1, got.columns[j], v, r)
+			}
+		}
+	}
+	if *types && !slices.Equal(got.columns, right.columns) {
+		for i, c := range got.columns {
+			if c != right.columns[i] {
+				return fmt.Sprintf("column %q, right is %q", c, right.columns[i])
+			}
+		}
+	}
+	// The number of equal warnings depends on how often something is evaluated.
+	if g, r := slices.Compact(slices.Sorted(slices.Values(got.warnings))), slices.Compact(slices.Sorted(slices.Values(right.warnings))); !slices.Equal(g, r) {
+		return fmt.Sprintf("warnings %q, right are %q", g, r)
+	}
+	return ""
+}
+
+func near(a, b string) bool {
+	x, err := strconv.ParseFloat(strings.Trim(a, `"`), 64)
+	y, err2 := strconv.ParseFloat(strings.Trim(b, `"`), 64)
+	return err == nil && err2 == nil && math.Abs(x-y) <= 1e-13*math.Max(math.Abs(x), math.Abs(y))
+}

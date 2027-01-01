@@ -1,0 +1,896 @@
+//! Turns queries into plans of the engine.
+
+use crate::compare::{key, keys};
+use crate::emit::{Layout, Leaf};
+use crate::error::unsupported;
+use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
+use crate::optimize::{Choice, Estimates, How, Optimizer, Order, is_plain};
+use crate::path::{Equal, Path, Places, Wanted, key_columns};
+use crate::query::{AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
+use crate::stage::Stage;
+use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
+use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
+use fundb_parser::deep;
+use fundb_store::table::Table;
+use fundb_store::{Access, Catalog, Kind, OwnedValue, ReadOptions, RowLock, Value};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// A value that is the same for all rows, and the parameter that gets it before the plan runs.
+pub struct Before {
+    pub program: Program,
+    pub value: Operand,
+    pub param: u32,
+    pub width: usize,
+}
+
+pub struct Planner<'a> {
+    pub build: &'a Build,
+    pub catalog: &'a Arc<Catalog>,
+    pub estimates: &'a dyn Estimates,
+    /// The number of the next parameter that is free.
+    pub next_param: u32,
+    pub before: Vec<Before>,
+    /// Parameters that have to be numbers of rows.
+    pub numbers: Vec<u32>,
+    /// Plain reads are to conflict with changes too, as SERIALIZABLE wants it.
+    pub serializable: bool,
+    /// How many queries there are around the present one.
+    pub depth: usize,
+}
+
+/// A query that is ready to run.
+pub struct Query {
+    pub node: Box<dyn Plan>,
+    pub out: Vec<Operand>,
+}
+
+/// How the rows of a join come.
+#[derive(Clone, Copy, Default)]
+pub struct Found {
+    /// In the order that was wanted.
+    pub sorted: bool,
+    /// The rows of a group follow each other.
+    pub grouped: bool,
+}
+
+/// What the rows of a join are for.
+pub struct Aim<'e> {
+    /// The leaves that are read, also by the conditions.
+    pub needs: &'e BTreeSet<Leaf>,
+    pub order: &'e [(Expr, bool)],
+    /// Only the first ones are wanted.
+    pub limited: bool,
+    pub grouped: bool,
+}
+
+/// What the expressions of a block need.
+pub struct Needs<'e> {
+    block: &'e Block,
+    pub leaves: BTreeSet<Leaf>,
+}
+
+impl<'e> Needs<'e> {
+    pub fn of(block: &'e Block) -> Needs<'e> {
+        Needs {
+            block,
+            leaves: BTreeSet::new(),
+        }
+    }
+
+    /// Adds what an expression reads. `have` has the subqueries that were computed.
+    pub fn add(&mut self, e: &Expr, have: Option<&Layout>) {
+        e.walk(&mut |x| match &x.node {
+            Node::Column(c) if c.source != crate::query::RESULT => {
+                self.leaves.insert(Leaf::Column(c.source, c.column));
+            }
+            Node::Aggregate(n) => {
+                self.leaves.insert(Leaf::Aggregate(*n));
+            }
+            Node::Subquery(n) => {
+                let leaf = Leaf::Subquery(*n);
+                if have.is_some_and(|l| l.at.contains_key(&leaf)) {
+                    self.leaves.insert(leaf);
+                    return;
+                }
+                let block = self.block;
+                for e in inputs(block, *n) {
+                    deep(|| self.add(e, have));
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+/// What a subquery needs of the block that it is in.
+fn inputs(b: &Block, n: u32) -> Vec<&Expr> {
+    let q = &b.subqueries[n as usize];
+    let mut all: Vec<&Expr> = q.block.outer.iter().map(|o| &o.e).collect();
+    if let SubqueryKind::Member { of, .. } = &q.kind {
+        all.extend(of);
+    }
+    all
+}
+
+/// What has to be copied so that other rows have these leaves from register `base` on, and the
+/// layout of the other rows.
+fn moved(from: &Layout, leaves: &BTreeSet<Leaf>, base: usize) -> Result<(Vec<Operand>, Layout)> {
+    let (mut take, mut to) = (vec![], Layout::after(base));
+    for l in leaves {
+        let Some(o) = from.at.get(l) else {
+            return Err(Error::Plan("a value is not there any more"));
+        };
+        let at = match o {
+            Operand::Reg(_) => {
+                take.push(o.clone());
+                Operand::Reg(to.register())
+            }
+            o => o.clone(),
+        };
+        to.at.insert(*l, at);
+    }
+    Ok((take, to))
+}
+
+fn int(n: i64) -> OwnedValue {
+    Value::int(n).to_owned()
+}
+
+impl Planner<'_> {
+    /// Plans a whole query.
+    pub fn query(&mut self, b: &Block) -> Result<Query> {
+        let wanted = vec![true; b.out.len()];
+        let (stage, out) = self.block(b, &wanted)?;
+        let node = stage.finish().node;
+        Ok(Query { node, out })
+    }
+
+    /// Plans a block. The result has the values of those fields that are wanted.
+    pub fn block(&mut self, b: &Block, wanted: &[bool]) -> Result<(Stage, Vec<Operand>)> {
+        deep(|| self.make_block(b, wanted))
+    }
+
+    fn make_block(&mut self, b: &Block, wanted: &[bool]) -> Result<(Stage, Vec<Operand>)> {
+        let conditions: Vec<Expr> = b.conditions.iter().map(|e| self.fixed(e)).collect();
+        let all = b.distinct || wanted.iter().all(|w| *w);
+        let outs = b.out.iter().zip(wanted).filter(|(_, w)| all || **w);
+        let outs: Vec<&Expr> = outs.map(|(o, _)| &o.e).collect();
+        let after = b.having.iter().chain(outs.iter().copied());
+        let after: Vec<&Expr> = after.chain(b.order.iter().map(|o| &o.0)).collect();
+        let first = first_value(b).filter(|_| conditions.iter().all(is_plain));
+        let of_first: Vec<(Expr, bool)> = first.iter().cloned().collect();
+        let mut needs = Needs::of(b);
+        for e in conditions.iter().chain(&b.group) {
+            needs.add(e, None);
+        }
+        let on = b.sources.iter().flat_map(|s| &s.on);
+        on.for_each(|e| needs.add(e, None));
+        let args = b.aggregates.iter().flat_map(|a| &a.args);
+        args.for_each(|e| needs.add(e, None));
+        after.iter().for_each(|e| needs.add(e, None));
+        let aim = Aim {
+            needs: &needs.leaves,
+            order: if first.is_some() { &of_first } else { &b.order },
+            limited: first.is_some() || b.limit.is_some(),
+            grouped: b.grouped && first.is_none(),
+        };
+        let (mut stage, found) = self.joined(b, &conditions, &aim)?;
+        if b.grouped {
+            if let (Some((of, _)), true) = (&first, found.sorted) {
+                stage.filter(&self.build.is_null(of.clone(), true))?;
+                stage = stage.wrap(|below| {
+                    Box::new(steps::Limit {
+                        below,
+                        skip: Operand::Const(int(0)),
+                        count: Operand::Const(int(1)),
+                    })
+                });
+            }
+            stage = self.grouped(stage, b, &after, found.grouped)?;
+            for e in &b.having {
+                self.ready(&mut stage, b, e)?;
+                stage.filter(e)?;
+            }
+        }
+        let limit = match &b.limit {
+            Some(l) => Some((self.rows(b.offset.as_ref())?, self.rows(Some(l))?)),
+            None => None,
+        };
+        let mut out = vec![];
+        if b.distinct {
+            let mut of = vec![];
+            for e in &outs {
+                self.ready(&mut stage, b, e)?;
+                out.push(stage.compute(e)?);
+                of.push(stage.compute(&key(self.build, e))?);
+            }
+            stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
+        }
+        if !b.order.is_empty() && !(found.sorted && first.is_none()) {
+            (stage, out) = self.sorted(stage, b, &outs, out, limit.clone())?;
+        }
+        if let Some((skip, count)) = limit {
+            stage = stage.wrap(|below| Box::new(steps::Limit { below, skip, count }));
+        }
+        if !b.distinct {
+            for e in &outs {
+                self.ready(&mut stage, b, e)?;
+                out.push(stage.compute(e)?);
+            }
+        }
+        if all {
+            return Ok((stage, out));
+        }
+        let mut out = out.into_iter();
+        let every = wanted.iter().map(|w| {
+            let o = if *w { out.next() } else { None };
+            o.unwrap_or_else(Operand::null)
+        });
+        let every = every.collect();
+        Ok((stage, every))
+    }
+
+    /// A number of rows of LIMIT.
+    pub fn rows(&mut self, e: Option<&Expr>) -> Result<Operand> {
+        match e.map(|e| &e.node) {
+            None => Ok(Operand::Const(int(0))),
+            Some(Node::Const(v)) => Ok(Operand::Const(v.clone())),
+            Some(Node::Param(p)) => {
+                self.numbers.push(*p);
+                Ok(Operand::Param(*p))
+            }
+            _ => Err(unsupported("this LIMIT")),
+        }
+    }
+
+    /// Replaces what is the same for all rows by parameters that are computed before.
+    pub fn fixed(&mut self, e: &Expr) -> Expr {
+        let mut e = e.clone();
+        self.fix(&mut e);
+        e
+    }
+
+    fn fix(&mut self, e: &mut Expr) {
+        match &mut e.node {
+            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(|e| deep(|| self.fix(e))),
+            Node::Not(e) => deep(|| self.fix(e)),
+            Node::Compare(c) => c.sides.iter_mut().for_each(|e| self.fix_value(e)),
+            Node::Like(l) => self.fix_value(&mut l.pattern),
+            Node::Let(l) => {
+                self.fix_value(&mut l.value);
+                deep(|| self.fix(&mut l.body));
+            }
+            _ => {}
+        }
+    }
+
+    fn fix_value(&mut self, e: &mut Expr) {
+        let mut held = false;
+        e.walk(&mut |x| held |= matches!(x.node, Node::Held(_)));
+        let simple = matches!(e.node, Node::Const(_) | Node::Param(_));
+        if simple || held || e.deps & !SESSION != 0 {
+            return;
+        }
+        let mut layout = Layout::default();
+        let Ok((program, value)) = layout.program(e) else {
+            return;
+        };
+        let param = self.next_param;
+        self.next_param += 1;
+        self.before.push(Before {
+            program,
+            value,
+            param,
+            width: layout.width(),
+        });
+        e.node = Node::Param(param);
+        e.deps = 0;
+    }
+
+    /// Joins the sources and checks the conditions.
+    pub fn joined(&mut self, b: &Block, conditions: &[Expr], aim: &Aim) -> Result<(Stage, Found)> {
+        let mut all: Vec<&Expr> = conditions.iter().collect();
+        let mut done = vec![];
+        if b.sources.is_empty() {
+            let mut stage = Stage::new(Layout::default(), |width, pipe| {
+                Box::new(steps::Values {
+                    rows: 1,
+                    width,
+                    pipe,
+                    ..steps::Values::default()
+                })
+            });
+            self.checked(&mut stage, b, &all, &mut done, 0, true)?;
+            return Ok((stage, Found::default()));
+        }
+        let mut reads = vec![BTreeSet::new(); b.sources.len()];
+        for l in aim.needs {
+            if let Leaf::Column(s, c) = l {
+                reads[*s as usize].insert(*c);
+            }
+        }
+        // An outer join is an inner one if a condition rejects rows that were not found.
+        let mut left: Vec<bool> = b.sources.iter().map(|s| s.left).collect();
+        let mut rejected = Default::default();
+        for c in conditions {
+            crate::grouping::rejected(c, &mut rejected);
+        }
+        for (i, s) in b.sources.iter().enumerate() {
+            if s.left && rejected.iter().any(|c| c.0 as usize == i) {
+                left[i] = false;
+                all.extend(&s.on);
+            } else if s.left && s.on.iter().any(|e| e.deps & SUBQUERY != 0) {
+                return Err(unsupported("subqueries in the condition of an outer join"));
+            }
+        }
+        let (build, estimates) = (self.build, self.estimates);
+        let mut o = Optimizer::new(build, b, left.clone(), all.clone(), &reads, estimates);
+        (o.order, o.limited, o.grouped) = (aim.order, aim.limited, aim.grouped);
+        let Order {
+            choices,
+            sorted,
+            grouped,
+        } = o.choose();
+        if choices.len() != b.sources.len() {
+            return Err(Error::Plan("no order of joins"));
+        }
+        let early = aim.limited && sorted && !aim.grouped;
+        let mut bound: Deps = 0;
+        let mut stage: Option<Stage> = None;
+        let last = choices.len() - 1;
+        for (i, c) in choices.into_iter().enumerate() {
+            let (n, reads) = (c.source, &reads[c.source]);
+            let on = if left[n] {
+                Some(&b.sources[n].on[..])
+            } else {
+                None
+            };
+            let mut next = match stage {
+                None => self.first(b, &c, reads, early)?,
+                Some(s) => self.join(s, b, &c, (&all, on), reads)?,
+            };
+            bound |= 1 << n;
+            self.checked(&mut next, b, &all, &mut done, bound, i == last)?;
+            stage = Some(next);
+        }
+        let stage = stage.ok_or(Error::Plan("no sources"))?;
+        Ok((stage, Found { sorted, grouped }))
+    }
+
+    /// Adds the conditions that can be checked now, and with `last` all others.
+    fn checked(
+        &mut self,
+        stage: &mut Stage,
+        b: &Block,
+        all: &[&Expr],
+        done: &mut Vec<usize>,
+        bound: Deps,
+        last: bool,
+    ) -> Result<()> {
+        for (i, e) in all.iter().enumerate() {
+            if is_plain(e) && e.deps & SOURCES & !bound == 0 && !done.contains(&i) {
+                stage.filter(e)?;
+                done.push(i);
+            }
+        }
+        if last {
+            for (i, e) in all.iter().enumerate() {
+                if !done.contains(&i) {
+                    self.ready(stage, b, e)?;
+                    stage.filter(e)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn options(&self, b: &Block, c: &Choice, early: bool) -> ReadOptions {
+        let locking = b.locking || self.serializable;
+        ReadOptions {
+            locking,
+            lock: match (b.locking, self.serializable) {
+                (true, _) => b.lock,
+                (false, true) => RowLock::Share,
+                (false, false) => RowLock::None,
+            },
+            guard: b.guard,
+            reverse: c.reverse,
+            limit: 0,
+            partial: early,
+            once: !locking && self.depth == 0 && !matches!(c.how, How::Lookup),
+        }
+    }
+
+    pub fn access(&self, t: &Arc<Table>, p: &Path, reads: &BTreeSet<u32>) -> Arc<Access> {
+        let wanted: Vec<usize> = reads.iter().map(|c| *c as usize).collect();
+        let packing = &self.catalog.packing;
+        Arc::new(match p.index {
+            None => Access::of_rows(t, &wanted, packing),
+            Some(i) => Access::of_index(t, i, &wanted, packing),
+        })
+    }
+
+    /// Where a path finds rows, for rows with this layout before it.
+    fn seek(
+        &self,
+        t: &Arc<Table>,
+        p: &Path,
+        layout: &Layout,
+        reverse: bool,
+    ) -> Result<Option<Box<dyn Seek>>> {
+        if !p.is_narrow() {
+            return Ok(None);
+        }
+        let mut layout = layout.clone();
+        layout.back(layout.width() as u32);
+        let mut ops = vec![];
+        let mut emit = |e: &Expr| layout.emit(e, &mut ops);
+        let mut equal = vec![];
+        for e in &p.equal {
+            equal.push(match e {
+                Equal::One(e) => Wanted::One(emit(e)?),
+                Equal::Same(e) => Wanted::Same(emit(e)?),
+                Equal::List(l) => Wanted::List(l.iter().map(|e| emit(e)).collect::<Result<_>>()?),
+                Equal::Null => Wanted::Null,
+            });
+        }
+        let limits = p.limits.iter().map(|(op, e)| Ok((*op, emit(e)?)));
+        let limits = limits.collect::<Result<_>>()?;
+        Ok(Some(Box::new(Places {
+            table: t.clone(),
+            columns: key_columns(t, p.index).0,
+            equal,
+            limits,
+            point: p.point,
+            reverse,
+            program: Program(ops),
+            width: layout.width(),
+        })))
+    }
+
+    /// Reads the first source, or one that is read on its own.
+    fn first(
+        &mut self,
+        b: &Block,
+        c: &Choice,
+        reads: &BTreeSet<u32>,
+        early: bool,
+    ) -> Result<Stage> {
+        let source = &b.sources[c.source];
+        let n = c.source as u32;
+        let rows = match (&source.what, &c.path) {
+            (What::Table(t), Some(p)) => {
+                let access = self.access(t, p, reads);
+                let seek = self.seek(t, p, &Layout::default(), c.reverse)?;
+                let options = self.options(b, c, early);
+                return Ok(Stage::new(
+                    Layout::default().with(n, reads),
+                    move |width, pipe| {
+                        Box::new(steps::Scan {
+                            access,
+                            seek,
+                            options,
+                            base: 0,
+                            width,
+                            pipe,
+                        })
+                    },
+                ));
+            }
+            (What::Derived(parts), _) => return self.derived(source, n, parts, reads),
+            (What::Rows(rows), _) => rows,
+            _ => return Err(Error::Plan("a table without a path")),
+        };
+        let cell = |r: &[OwnedValue], c: u32| Operand::Const(r[c as usize].clone());
+        let cells = rows.iter().flat_map(|r| reads.iter().map(|c| cell(r, *c)));
+        let cells = cells.collect();
+        let (rows, columns) = (rows.len(), reads.len());
+        let layout = Layout::default().with(n, reads);
+        Ok(Stage::new(layout, move |width, pipe| {
+            Box::new(steps::Values {
+                rows,
+                columns,
+                base: 0,
+                width,
+                cells,
+                programs: vec![],
+                pipe,
+            })
+        }))
+    }
+
+    /// The rows of a query in FROM.
+    fn derived(
+        &mut self,
+        source: &Source,
+        n: u32,
+        parts: &[Part],
+        reads: &BTreeSet<u32>,
+    ) -> Result<Stage> {
+        let distinct = parts.iter().rposition(|p| p.distinct);
+        let columns = source.columns.len() as u32;
+        let is_wanted = |c| distinct.is_some() || reads.contains(&c);
+        let wanted: Vec<bool> = (0..columns).map(is_wanted).collect();
+        if let [one] = parts {
+            let (mut stage, out) = self.block(&one.block, &wanted)?;
+            let at = (0..).map(|c| Leaf::Column(n, c)).zip(out);
+            stage.layout.at = at.collect();
+            return Ok(stage);
+        }
+        let (mut before, mut behind) = (vec![], vec![]);
+        for (i, p) in parts.iter().enumerate() {
+            let (stage, take) = self.block(&p.block, &wanted)?;
+            let below = stage.finish().node;
+            let node: Box<dyn Plan> = Box::new(steps::Project { below, take });
+            if distinct.is_some_and(|d| i <= d) {
+                before.push(node);
+            } else {
+                behind.push(node);
+            }
+        }
+        if !before.is_empty() {
+            let of = (0..columns).map(Operand::Reg).collect();
+            let below = Box::new(steps::Append(before));
+            behind.insert(0, Box::new(steps::Distinct { below, of }));
+        }
+        let all = (0..columns).collect();
+        let node: Box<dyn Plan> = Box::new(steps::Append(behind));
+        let mut take: Vec<Operand> = (0..columns).map(Operand::Reg).collect();
+        let layout = Layout::default().with(n, &all);
+        Ok(Stage::new(layout, move |width, pipe| {
+            if pipe.is_empty() {
+                return node;
+            }
+            // The rows need more registers.
+            take.resize(width, Operand::null());
+            let below = Box::new(steps::Project { below: node, take });
+            Box::new(steps::Through {
+                below,
+                pipe,
+                counts: false,
+            })
+        }))
+    }
+
+    /// Joins a source to the rows of those before it. `on` is the condition of an outer join.
+    fn join(
+        &mut self,
+        mut stage: Stage,
+        b: &Block,
+        c: &Choice,
+        (all, on): (&[&Expr], Option<&[Expr]>),
+        reads: &BTreeSet<u32>,
+    ) -> Result<Stage> {
+        let n = c.source;
+        let kind = match on {
+            Some(_) => JoinKind::Left,
+            None => JoinKind::Inner,
+        };
+        let How::Once(hashed) = &c.how else {
+            let (Some(p), What::Table(t)) = (&c.path, &b.sources[n].what) else {
+                return Err(Error::Plan("a join without a table"));
+            };
+            let access = self.access(t, p, reads);
+            let seek = self.seek(t, p, &stage.layout, false)?;
+            let options = self.options(b, c, false);
+            let left = stage.finish();
+            let mut layout = Layout::after(left.width);
+            layout.at = left.layout.at;
+            let (on, layout) = on_pipe(layout.with(n as u32, reads), on)?;
+            let (below, base) = (left.node, left.width as u32);
+            return Ok(Stage::new(layout, move |width, pipe| {
+                let right = steps::Scan {
+                    access,
+                    seek,
+                    options,
+                    base,
+                    width,
+                    pipe: Pipe::default(),
+                };
+                Box::new(steps::LookupJoin {
+                    left: below,
+                    right,
+                    kind,
+                    on,
+                    pipe,
+                })
+            }));
+        };
+        let mut right = self.first(b, c, reads, false)?;
+        let only = |e: &Expr| is_plain(e) && e.deps & SOURCES == 1 << n;
+        let own: Vec<&Expr> = match on {
+            Some(on) => on.iter().filter(|e| only(e)).collect(),
+            None => all.iter().copied().filter(|e| only(e)).collect(),
+        };
+        for e in own {
+            right.filter(e)?;
+        }
+        let (mut left_keys, mut right_keys) = (vec![], vec![]);
+        for e in hashed {
+            let Node::Compare(c) = &e.node else { continue };
+            let [l, r] = &c.sides;
+            let turned = l.deps & (1 << n) != 0;
+            let (l, r) = if turned { (r, l) } else { (l, r) };
+            let Some((l, r)) = keys(self.build, l, r) else {
+                return Err(Error::Plan("a join without keys"));
+            };
+            left_keys.push(stage.compute(&l)?);
+            right_keys.push(right.compute(&r)?);
+        }
+        let (left, right) = (stage.finish(), right.finish());
+        let leaves = reads.iter().map(|c| Leaf::Column(n as u32, *c)).collect();
+        let (mut take, mut layout) = moved(&right.layout, &leaves, left.width)?;
+        if kind == JoinKind::Left {
+            // What is the same in all rows of the right side is missing with them.
+            for (l, o) in &right.layout.at {
+                if leaves.contains(l) && !matches!(o, Operand::Reg(_)) {
+                    take.push(o.clone());
+                    let r = Operand::Reg(layout.register());
+                    layout.at.insert(*l, r);
+                }
+            }
+        }
+        layout.at.extend(left.layout.at);
+        let (on, layout) = on_pipe(layout, on)?;
+        let (base, left, right) = (left.width as u32, left.node, right.node);
+        Ok(Stage::new(layout, move |width, pipe| {
+            Box::new(steps::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+                take,
+                base,
+                width,
+                kind,
+                on,
+                pipe,
+            })
+        }))
+    }
+
+    /// Runs the subqueries that an expression needs.
+    pub fn ready(&mut self, stage: &mut Stage, b: &Block, e: &Expr) -> Result<()> {
+        if e.deps & SUBQUERY == 0 {
+            return Ok(());
+        }
+        let mut list = vec![];
+        e.walk(&mut |x| {
+            if let Node::Subquery(n) = x.node {
+                list.push(n);
+            }
+        });
+        for n in list {
+            let leaf = Leaf::Subquery(n);
+            if stage.layout.at.contains_key(&leaf) {
+                continue;
+            }
+            for e in inputs(b, n) {
+                self.ready(stage, b, e)?;
+            }
+            self.depth += 1;
+            let made = self.subquery(stage, &b.subqueries[n as usize]);
+            self.depth -= 1;
+            let made = made?;
+            let to = stage.layout.register();
+            stage.layout.at.insert(leaf, Operand::Reg(to));
+            stage.attach(move |below, pipe| match made {
+                Made::Apply(outer, inner, reduce) => Box::new(steps::Apply {
+                    below,
+                    when: None,
+                    outer,
+                    inner,
+                    reduce,
+                    to,
+                    pipe,
+                }),
+                Made::Member(of, inner, values) => Box::new(steps::Member {
+                    below,
+                    when: None,
+                    of,
+                    inner,
+                    values,
+                    to,
+                    pipe,
+                }),
+            });
+        }
+        Ok(())
+    }
+
+    fn subquery(&mut self, stage: &mut Stage, q: &Subquery) -> Result<Made> {
+        let mut outer = vec![];
+        for o in &q.block.outer {
+            outer.push((stage.compute(&o.e)?, o.param));
+        }
+        let wanted = vec![!matches!(q.kind, SubqueryKind::Exists); q.block.out.len()];
+        let (mut inner, out) = self.block(&q.block, &wanted)?;
+        Ok(match &q.kind {
+            SubqueryKind::Value => {
+                let many = Raised {
+                    code: 1242,
+                    text: "Subquery returns more than 1 row".into(),
+                };
+                let reduce = Reduce::Value(out[0].clone(), many);
+                Made::Apply(outer, inner.finish().node, reduce)
+            }
+            SubqueryKind::Exists => Made::Apply(outer, inner.finish().node, Reduce::Exists),
+            SubqueryKind::Any(test) => {
+                inner.layout.result = out;
+                let o = inner.compute(test)?;
+                Made::Apply(outer, inner.finish().node, Reduce::Any(o))
+            }
+            SubqueryKind::Member { of, values } => {
+                let of: Result<Vec<_>> = of.iter().map(|e| stage.compute(e)).collect();
+                inner.layout.result = out;
+                let values: Result<Vec<_>> = values.iter().map(|e| inner.compute(e)).collect();
+                Made::Member(of?, inner.finish().node, values?)
+            }
+        })
+    }
+
+    fn grouped(
+        &mut self,
+        mut stage: Stage,
+        b: &Block,
+        after: &[&Expr],
+        ordered: bool,
+    ) -> Result<Stage> {
+        let mut keys = vec![];
+        for e in &b.group {
+            if e.deps & PER_ROW != 0 && e.deps & SUBQUERY == 0 {
+                return Err(unsupported(
+                    "GROUP BY of a value that is different each time",
+                ));
+            }
+            self.ready(&mut stage, b, e)?;
+            keys.push(stage.compute(&key(self.build, e))?);
+        }
+        let mut outputs = vec![];
+        for a in &b.aggregates {
+            let args = match a.same_as {
+                Some(n) => &b.aggregates[n as usize].args,
+                None => &a.args,
+            };
+            let mut of = vec![];
+            for e in args {
+                self.ready(&mut stage, b, e)?;
+                // The largest and the smallest DECIMAL have all digits of their type.
+                let extreme = matches!(a.kind, AggregateKind::Min | AggregateKind::Max);
+                of.push(if a.distinct || extreme {
+                    stage.compute(&key(self.build, e))?
+                } else {
+                    stage.compute(e)?
+                });
+            }
+            let aggregate: Box<dyn steps::Aggregate> = match a.kind {
+                AggregateKind::Count => Box::new(steps::Count),
+                AggregateKind::Sum => Box::new(steps::Sum {
+                    scale: (a.t.kind == Kind::Decimal).then_some(a.t.scale),
+                }),
+                AggregateKind::Min => Box::new(steps::Extreme { largest: false }),
+                AggregateKind::Max => Box::new(steps::Extreme { largest: true }),
+            };
+            outputs.push(steps::Output {
+                of,
+                aggregate,
+                distinct: a.distinct,
+            });
+        }
+        let mut needs = Needs::of(b);
+        after.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
+        needs.leaves.retain(|l| !matches!(l, Leaf::Aggregate(_)));
+        let below = stage.finish();
+        let (first, mut layout) = moved(&below.layout, &needs.leaves, 0)?;
+        for n in 0..outputs.len() as u32 {
+            let r = Operand::Reg(layout.register());
+            layout.at.insert(Leaf::Aggregate(n), r);
+        }
+        let below = below.node;
+        Ok(Stage::new(layout, move |width, pipe| {
+            Box::new(steps::Group {
+                below,
+                keys,
+                first,
+                outputs,
+                ordered,
+                width,
+                pipe,
+            })
+        }))
+    }
+
+    /// Sorts the rows and keeps what the fields need, or the fields themselves if these were
+    /// computed.
+    pub fn sorted(
+        &mut self,
+        mut stage: Stage,
+        b: &Block,
+        outs: &[&Expr],
+        out: Vec<Operand>,
+        most: Option<(Operand, Operand)>,
+    ) -> Result<(Stage, Vec<Operand>)> {
+        let mut by = vec![];
+        for (e, descends) in &b.order {
+            if e.is_fixed() {
+                continue;
+            }
+            self.ready(&mut stage, b, e)?;
+            by.push(steps::SortKey {
+                of: stage.compute(&key(self.build, e))?,
+                descends: *descends,
+            });
+        }
+        if by.is_empty() {
+            return Ok((stage, out));
+        }
+        let mut needs = Needs::of(b);
+        if !b.distinct {
+            outs.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
+        }
+        let below = stage.finish();
+        let (mut take, mut layout) = moved(&below.layout, &needs.leaves, 0)?;
+        let mut after = vec![];
+        for o in out {
+            after.push(match o {
+                Operand::Reg(_) => {
+                    take.push(o);
+                    Operand::Reg(layout.register())
+                }
+                o => o,
+            });
+        }
+        let below = below.node;
+        let stage = Stage::new(layout, move |width, pipe| {
+            let sort = Box::new(steps::Sort {
+                below,
+                by,
+                take,
+                width,
+                most,
+            });
+            if pipe.is_empty() {
+                return sort;
+            }
+            Box::new(steps::Through {
+                below: sort,
+                pipe,
+                counts: false,
+            })
+        });
+        Ok((stage, after))
+    }
+}
+
+enum Made {
+    Apply(Vec<(Operand, u32)>, Box<dyn Plan>, Reduce),
+    Member(Vec<Operand>, Box<dyn Plan>, Vec<Operand>),
+}
+
+/// The column of which a query wants nothing but the smallest or the largest value, which can be
+/// the first one of an index, and whether it is the largest.
+fn first_value(b: &Block) -> Option<(Expr, bool)> {
+    let ([a], true, [_]) = (&b.aggregates[..], b.group.is_empty(), &b.sources[..]) else {
+        return None;
+    };
+    let max = match a.kind {
+        AggregateKind::Min => false,
+        AggregateKind::Max => true,
+        _ => return None,
+    };
+    let of = a.args.first().filter(|e| e.column().is_some())?;
+    Some((of.clone(), max))
+}
+
+/// The program that checks the condition of an outer join.
+fn on_pipe(mut layout: Layout, on: Option<&[Expr]>) -> Result<(Pipe, Layout)> {
+    let mut work = vec![];
+    for e in on.unwrap_or_default() {
+        let free = layout.next();
+        let (p, o) = layout.program(e)?;
+        work.push(Work::Filter(p, o));
+        layout.back(free);
+    }
+    Ok((Pipe(work), layout))
+}

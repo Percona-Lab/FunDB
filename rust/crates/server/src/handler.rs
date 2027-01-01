@@ -1,0 +1,194 @@
+//! Connects sessions with the protocol.
+
+use fundb_mysql::answer::Answer;
+use fundb_mysql::error::sent;
+use fundb_mysql::session::{self, Server, Session};
+use fundb_store::{OwnedValue, Value};
+use fundb_wire::protocol::{capability, typ};
+use fundb_wire::{
+    Account, Columns, Digest, Error, Handler, Link, Login, Params, Plugin, Prepared, Query, Reply,
+    SqlError,
+};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The one account that there is until accounts are ported.
+pub struct Administrator {
+    pub name: String,
+    pub plugin: Plugin,
+    /// What is stored of the password.
+    pub stored: Vec<u8>,
+    pub digest: Mutex<Option<Digest>>,
+}
+
+/// A connection.
+pub struct Connection {
+    pub server: Arc<Server>,
+    pub administrator: Arc<Administrator>,
+    pub link: Arc<Link>,
+    pub id: u32,
+    session: Option<Session>,
+    /// The values of the last prepared statement, to use their memory again.
+    values: Vec<OwnedValue>,
+}
+
+fn told(e: fundb_engine::Error) -> Error {
+    Error::Sql(sent(&e))
+}
+
+/// Parameters as the session wants them.
+fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
+    out.clear();
+    for (v, t) in params.values.iter().zip(params.types) {
+        let blob = matches!(
+            t.typ,
+            typ::TINY_BLOB | typ::MEDIUM_BLOB | typ::LONG_BLOB | typ::BLOB
+        );
+        out.push(match v.kind {
+            fundb_store::Kind::String if blob => Value::bytes(v.s).to_owned(),
+            _ => v.to_owned(),
+        });
+    }
+}
+
+impl Connection {
+    pub fn new(
+        server: Arc<Server>,
+        administrator: Arc<Administrator>,
+        link: Arc<Link>,
+        id: u32,
+    ) -> Connection {
+        Connection {
+            server,
+            administrator,
+            link,
+            id,
+            session: None,
+            values: vec![],
+        }
+    }
+
+    fn host(&self) -> String {
+        match self.link.from() {
+            Some(a) if !a.ip().is_loopback() => a.ip().to_string(),
+            _ => "localhost".into(),
+        }
+    }
+
+    fn session(&mut self) -> Result<&mut Session, Error> {
+        let none = || Error::sql(1045, "Nobody has signed in");
+        self.session.as_mut().ok_or_else(none)
+    }
+}
+
+/// Runs something for a client, and stops it if the client goes away.
+async fn while_there<T>(link: &Link, stop: &fundb_store::Stop, work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    tokio::select! {
+        biased;
+        done = &mut work => return done,
+        _ = link.gone() => {}
+    }
+    stop.stop();
+    work.await
+}
+
+impl Handler for Connection {
+    type Statement = session::Prepared;
+
+    fn status(&self) -> u16 {
+        match &self.session {
+            Some(s) => s.status(),
+            None => self.server.status(),
+        }
+    }
+
+    async fn account(&mut self, login: &Login<'_>) -> Result<Account, Error> {
+        let a = &self.administrator;
+        let digest = a.digest.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Account {
+            exists: login.user == a.name.as_bytes(),
+            plugin: a.plugin,
+            stored: a.stored.clone(),
+            older: vec![],
+            digest: digest.clone(),
+        })
+    }
+
+    fn denied(&mut self, login: &Login<'_>, using: bool) -> SqlError {
+        let user = String::from_utf8_lossy(login.user);
+        let using = if using { "YES" } else { "NO" };
+        let host = self.host();
+        let text = format!("Access denied for user '{user}'@'{host}' (using password: {using})");
+        SqlError::new(1045, text)
+    }
+
+    async fn sign_in(&mut self, login: &Login<'_>, digest: Option<Digest>) -> Result<(), Error> {
+        if digest.is_some() {
+            let kept = &self.administrator.digest;
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = digest;
+        }
+        self.session = None;
+        let user = String::from_utf8_lossy(login.user);
+        let link = self.link.clone();
+        let end = Arc::new(move || link.hang_up(None));
+        let session = Session::new(&self.server, self.id as u64, &user, &self.host(), end);
+        let mut session = session.map_err(told)?;
+        if !login.database.is_empty() {
+            let name = String::from_utf8_lossy(login.database);
+            session.use_database(&name).await.map_err(told)?;
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+
+    async fn query(&mut self, query: Query<'_>, reply: &mut Reply<'_>) -> Result<(), Error> {
+        let several = reply.capabilities() & capability::MULTI_STATEMENTS != 0;
+        let link = self.link.clone();
+        let session = self.session()?;
+        let stop = session.stop.clone();
+        let work = session.query(query.text, several, Answer::Client(reply));
+        while_there(&link, &stop, work).await.map_err(told)
+    }
+
+    async fn prepare(&mut self, text: &[u8]) -> Result<Prepared<session::Prepared>, Error> {
+        let mut statement = self.session()?.prepare(text).await.map_err(told)?;
+        Ok(Prepared {
+            params: statement.fields(),
+            columns: statement.columns.take().unwrap_or_else(|| Columns::new([])),
+            warnings: 0,
+            statement,
+        })
+    }
+
+    async fn execute(
+        &mut self,
+        statement: &mut session::Prepared,
+        params: Params<'_>,
+        reply: &mut Reply<'_>,
+    ) -> Result<(), Error> {
+        let mut values = std::mem::take(&mut self.values);
+        taken(&params, &mut values);
+        let link = self.link.clone();
+        let session = self.session()?;
+        let stop = session.stop.clone();
+        let work = session.execute(statement, &mut values, Answer::Client(reply));
+        let done = while_there(&link, &stop, work).await;
+        values.clear();
+        self.values = values;
+        done.map_err(told)
+    }
+
+    async fn use_database(&mut self, name: &[u8], _: &mut Reply<'_>) -> Result<(), Error> {
+        let name = String::from_utf8_lossy(name);
+        self.session()?.use_database(&name).await.map_err(told)
+    }
+
+    async fn reset(&mut self) -> Result<(), Error> {
+        self.session()?.reset().map_err(told)
+    }
+
+    fn statistics(&mut self) -> String {
+        format!("Threads: {}", self.server.connections())
+    }
+}

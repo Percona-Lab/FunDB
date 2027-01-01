@@ -1,0 +1,109 @@
+//! Gives rows another shape.
+
+use super::copied;
+use crate::chunk::Chunk;
+use crate::error::Result;
+use crate::pipe::Pipe;
+use crate::program::Operand;
+use crate::run::{Next, Node, Run, Step};
+
+/// Computes something more for the rows of a step that has no pipe of its own. They stay in
+/// their chunks.
+pub struct Through {
+    pub below: Box<dyn Node>,
+    pub pipe: Pipe,
+    /// `Context::row_number` is to count the rows that come here.
+    pub counts: bool,
+}
+
+/// Copies some values of each row into chunks with other registers, from the first one on.
+pub struct Project {
+    pub below: Box<dyn Node>,
+    pub take: Vec<Operand>,
+}
+
+impl Node for Through {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        Ok(Box::new(State {
+            below: self.below.start(run)?,
+            pipe: Some(&self.pipe),
+            counts: self.counts,
+            count: 0,
+            take: &[],
+        }))
+    }
+
+    fn name(&self) -> &'static str {
+        "compute"
+    }
+
+    fn below(&self) -> Vec<&dyn Node> {
+        vec![&*self.below]
+    }
+}
+
+impl Node for Project {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        Ok(Box::new(State {
+            below: self.below.start(run)?,
+            pipe: None,
+            counts: false,
+            count: 0,
+            take: &self.take,
+        }))
+    }
+
+    fn name(&self) -> &'static str {
+        "project"
+    }
+
+    fn below(&self) -> Vec<&dyn Node> {
+        vec![&*self.below]
+    }
+}
+
+struct State<'p> {
+    below: Box<dyn Step + 'p>,
+    pipe: Option<&'p Pipe>,
+    counts: bool,
+    count: u64,
+    take: &'p [Operand],
+}
+
+impl State<'_> {
+    async fn rows(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
+        let Some(mut chunk) = self.below.next(run).await? else {
+            return Ok(None);
+        };
+        if let Some(p) = self.pipe {
+            if self.counts {
+                let rows = chunk.selection.clone();
+                let count = rows.len() as u64;
+                run.cx
+                    .counted(self.count, rows, |cx| p.run(cx, &mut chunk))?;
+                self.count += count;
+            } else {
+                p.run(&mut run.cx, &mut chunk)?;
+            }
+            return Ok(Some(chunk));
+        }
+        let mut out = copied(run, &chunk, &chunk.selection, self.take)?;
+        out.failed = chunk.failed.take();
+        chunk.recycle(run.pool);
+        Ok(Some(out))
+    }
+}
+
+impl Step for State<'_> {
+    fn next<'s>(&'s mut self, run: &'s mut Run<'_>) -> Next<'s> {
+        Box::pin(self.rows(run))
+    }
+
+    fn stop(&mut self, run: &mut Run<'_>, used: u32) {
+        if self.pipe.is_some() {
+            self.below.stop(run, used);
+        } else {
+            self.below.stop(run, u32::MAX);
+        }
+    }
+}

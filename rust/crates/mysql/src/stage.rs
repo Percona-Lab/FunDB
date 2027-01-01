@@ -1,0 +1,101 @@
+//! Parts of a plan while it is made.
+
+use crate::emit::Layout;
+use crate::expr::Expr;
+use fundb_engine::steps::Through;
+use fundb_engine::{Node, Operand, Pipe, Result, Work};
+
+/// Makes a step that gives its rows this many registers and does this work on them.
+type Make = Box<dyn FnOnce(usize, Pipe) -> Box<dyn Node>>;
+
+/// Rows on their way through a plan that is being made. The step that makes them gets its number
+/// of registers and its work once nothing more is added to them.
+pub struct Stage {
+    make: Make,
+    work: Vec<Work>,
+    pub layout: Layout,
+}
+
+/// A stage that is complete.
+pub struct Finished {
+    pub node: Box<dyn Node>,
+    pub width: usize,
+    pub layout: Layout,
+}
+
+impl Stage {
+    pub fn new(layout: Layout, make: impl FnOnce(usize, Pipe) -> Box<dyn Node> + 'static) -> Stage {
+        Stage {
+            make: Box::new(make),
+            work: vec![],
+            layout,
+        }
+    }
+
+    pub fn finish(self) -> Finished {
+        let width = self.layout.width();
+        Finished {
+            node: (self.make)(width, Pipe(self.work)),
+            width,
+            layout: self.layout,
+        }
+    }
+
+    /// Computes a value for all rows.
+    pub fn compute(&mut self, e: &Expr) -> Result<Operand> {
+        let (p, o) = self.layout.program(e)?;
+        if !p.is_empty() {
+            self.work.push(Work::Compute(p));
+        }
+        Ok(o)
+    }
+
+    /// Keeps the rows for which a condition holds.
+    pub fn filter(&mut self, e: &Expr) -> Result<()> {
+        let free = self.layout.next();
+        let (p, o) = self.layout.program(e)?;
+        self.work.push(Work::Filter(p, o));
+        self.layout.back(free);
+        Ok(())
+    }
+
+    /// Adds a step that has a pipe and leaves the rows in their chunks.
+    pub fn attach(&mut self, f: impl FnOnce(Box<dyn Node>, Pipe) -> Box<dyn Node> + 'static) {
+        let work = Pipe(std::mem::take(&mut self.work));
+        let nothing: Make = Box::new(|_, _| Box::new(fundb_engine::steps::Values::default()));
+        let make = std::mem::replace(&mut self.make, nothing);
+        self.make = Box::new(move |width, pipe| f(make(width, work), pipe));
+    }
+
+    /// The same for a step without a pipe.
+    pub fn wrap(mut self, f: impl FnOnce(Box<dyn Node>) -> Box<dyn Node> + 'static) -> Stage {
+        self.attach(|below, pipe| {
+            let node = f(below);
+            if pipe.is_empty() {
+                return node;
+            }
+            Box::new(Through {
+                below: node,
+                pipe,
+                counts: false,
+            })
+        });
+        self
+    }
+
+    /// Has row numbers count the rows that come here.
+    pub fn count(&mut self) {
+        self.attach(|below, pipe| {
+            Box::new(Through {
+                below,
+                pipe,
+                counts: true,
+            })
+        });
+    }
+
+    /// Adds work that somebody else has made with the layout.
+    pub fn push(&mut self, work: Work) {
+        self.work.push(work);
+    }
+}

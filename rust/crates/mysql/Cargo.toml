@@ -1,0 +1,26 @@
+[package]
+name = "fundb-mysql"
+description = "MySQL's SQL on the query engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fundb-collate = { path = "../collate" }
+fundb-engine = { path = "../engine" }
+fundb-parser = { path = "../parser" }
+fundb-store = { path = "../store" }
+fundb-wire = { path = "../wire" }
+crc32fast = "1"
+foldhash = "0.2"
+md-5 = "0.10"
+num-bigint = { version = "0.4", default-features = false }
+sha1 = "0.10"
+sha2 = "0.10"
+smallvec = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+fundb-fdb = { path = "../fdb" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

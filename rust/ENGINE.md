@@ -6,7 +6,8 @@ end puts into the plan.
 
 ## Chunks
 
-Rows move in chunks: a table of `store::Value` with one column for each *register* of the plan. A chunk owns what its values borrow: the
+Rows move in chunks: rows of `store::Value`, each with a place for every *register* of the plan. The values of a row are next to each
+other, since most statements read few rows and use most of their values. A chunk owns what its values borrow: the
 answers of FoundationDB, and an arena for what was computed. So texts are not copied between FoundationDB and the client unless
 something has to keep them.
 
@@ -17,16 +18,17 @@ something has to keep them.
 
 ## Expressions
 
-An expression is a tree that is evaluated for a whole chunk: each node reads registers and fills one, for the rows of the selection. The
-types are looked at once for each chunk, not for each row.
+An expression is a list of operations, a *program*, which is run for a whole chunk: each operation reads registers and fills one, for the
+rows of the selection. The kind of an operation is looked at once for each chunk, not for each row.
 
-* Common operations have loops of their own for the types they often have: comparing and adding integers, decimals and times, comparing
+* Common operations have loops of their own (*kernels*) for the types they often have. A kernel may leave any row to the function, so it
+  cannot change a result. There are kernels for comparing and adding integers, decimals and times, comparing
   texts in a collation, `LIKE`, `IN` with constants, `AND`, `OR`, `NOT`, `IS NULL`.
 * All others call a function for each row, `fn(&mut Context, &[Value]) -> Result<Value>`. Most functions of MySQL stay this simple.
 * `AND`, `OR`, `CASE`, `IF` and `COALESCE` evaluate the later operands only for the rows that need them. Errors and warnings are the same as
-  when evaluating row by row.
+  when evaluating row by row: a chunk keeps the first error with its row, and it counts only if that row is reached.
 * Expressions never wait. What has to read (subqueries, stored functions, `NEXTVAL`) is taken out of the expression by the front end and
-  becomes an `Apply` step that fills a register before it. The step has the condition under which the value is needed.
+  becomes an `Apply` step that fills a register before it. What is the same for all rows is computed once before the plan runs.
 
 ## Steps
 
@@ -37,12 +39,14 @@ each step and chunk, and none for each row.
   (`information_schema`).
 * **Joins:** lookups for a whole chunk at once, hash joins, and nested loops when there is no equality.
 * **Apply:** correlated subqueries for a chunk at once. Equal outer values run once.
-* **Others:** filter, compute, group (hash or ordered), sort, first N, distinct, window, set operations, recursion, limit.
+* **Others:** group (hash or ordered), sort, first N, distinct, append, limit. Window functions and recursion are to come.
+* **Filters and computed values** are no steps. Each step that makes rows has a list of them (a *pipe*) for its chunks.
 * **Locks and changes** are steps too, so that `UPDATE`, `DELETE` and `INSERT … SELECT` are plans like others.
 
-Point selects and other plans of one step do without the tree: the session calls the step directly.
-
 ## Parallel work
+
+*This is not built yet.* The store has to offer two things for it: keys that divide a range, and a second reader at the version of a
+transaction. With one storage server it would gain nothing: one task reads as many rows in a second as that server delivers.
 
 A plan whose rows can be computed in any order is divided into ranges of keys. Workers of the runtime take one range after the other, each
 with its own copy of the steps below the point where rows come together. How many work at once follows from how busy the processor is
@@ -51,7 +55,8 @@ and whether more workers make it faster, which is measured while the query runs.
 ## Plans are shared
 
 A plan never changes while it runs. What a run needs is apart from it. So all sessions use the same plan for the same statement. The cache is
-limited in bytes. A plan names the definitions that it was made with, and is made again only if one of them has changed.
+limited in bytes. Literals are taken out of the text of a statement first, and the values on which the choice of a plan depends are
+part of its key. A plan names the definitions that it was made with, and is made again only if one of them has changed.
 
 ## Memory
 
@@ -65,8 +70,8 @@ a slow client makes the steps wait.
 
 ## Fairness
 
-Long queries do not slow down short ones: the work of a statement is done in short turns, and a statement that has used much processor time
-gets its next turn after those that have used little.
+Long queries do not slow down short ones: the work of a statement is done in short turns of one chunk, and others run between them. That a
+statement that has used much processor time gets its next turn after those that have used little is not built yet.
 
 ## Ideas of others
 
@@ -76,7 +81,7 @@ was weighed for FunDB:
 | Idea | Here |
 |---|---|
 | In `GROUP BY`, look into the hash table only when the key differs from that of the row before | To try. Costs one comparison, and keys of FoundationDB arrive in order |
-| Short queries before long ones | Taken, see above |
+| Short queries before long ones | Turns of one chunk so far, see above |
 | One limit for all memory; the statement with the most is ended when it is reached | Taken: accounts for statement, session and server |
 | Statistics on the parts of JSON documents | To try with PostgreSQL's `jsonb` |
 | Thousands of statements of drivers and applications that nobody looks at while fixing | Taken: a part of the test statements is set apart and only counted |
