@@ -493,6 +493,7 @@ fn output(e: Expr, name: Arc<str>) -> Output {
         name,
         loose: vec![],
         aggregates: false,
+        windowed: false,
         text: String::new(),
     }
 }

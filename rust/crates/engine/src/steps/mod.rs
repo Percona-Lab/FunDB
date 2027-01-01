@@ -15,6 +15,7 @@ mod project;
 mod scan;
 mod sort;
 mod values;
+mod window;
 
 pub use aggregates::{Count, Extreme, Sum};
 pub use append::Append;
@@ -31,6 +32,7 @@ pub use project::{Project, Through};
 pub use scan::{Place, Scan, Seek};
 pub use sort::{Sort, SortKey};
 pub use values::Values;
+pub use window::{Bound, Frame, Over, Window};
 
 use crate::chunk::Chunk;
 use crate::error::Result;

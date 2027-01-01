@@ -113,7 +113,12 @@ async fn queries() {
     c.fails("SELEC 1", 1064).await;
     c.fails("SELECT nope FROM a", 1054).await;
     c.fails("SELECT k, v FROM a GROUP BY k", 1055).await;
-    c.fails("SELECT id, ROW_NUMBER() OVER () FROM a", 1235)
+    c.fails(
+        "SELECT SUM(k) OVER (ROWS 1 PRECEDING EXCLUDE TIES) FROM a",
+        1064,
+    )
+    .await;
+    c.fails("SELECT COUNT(*) FROM a GROUP BY k WITH ROLLUP", 1235)
         .await;
 }
 
@@ -371,4 +376,71 @@ async fn what_is_computed() {
         &["2", "1"],
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows() {
+    let server = server("windows").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE w (id INT PRIMARY KEY, g INT, v INT UNSIGNED, s VARCHAR(5), d DATE); \
+         INSERT INTO w VALUES (1, 1, 10, 'a', '2026-01-01'), (2, 1, 20, 'B', '2026-01-03'), \
+         (3, 1, 20, 'b', '2026-01-03'), (4, 2, NULL, NULL, NULL), (5, 2, 5, 'x', '2026-02-02')",
+    )
+    .await;
+    c.is(
+        "SELECT id, RANK() OVER w, NTILE(2) OVER w, SUM(v) OVER w, LAG(s, 1, id) OVER w, \
+         LAST_VALUE(s) OVER (w ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) \
+         FROM w WINDOW w AS (PARTITION BY g ORDER BY v) ORDER BY id",
+        &[
+            "1|1|1|10|1|b",
+            "2|2|1|50|a|b",
+            "3|2|2|50|B|b",
+            "4|1|1|NULL|4|x",
+            "5|2|2|5|NULL|x",
+        ],
+    )
+    .await;
+    // What is before the smallest number, intervals, and the other direction.
+    c.is(
+        "SELECT id, COUNT(*) OVER (ORDER BY v RANGE 15 PRECEDING), \
+         COUNT(*) OVER (ORDER BY v DESC RANGE BETWEEN 10 PRECEDING AND CURRENT ROW), \
+         COUNT(*) OVER (ORDER BY d RANGE INTERVAL 1 MONTH PRECEDING), AVG(v) OVER () \
+         FROM w ORDER BY id",
+        &[
+            "1|2|3|1|13.7500",
+            "2|4|2|3|13.7500",
+            "3|4|2|3|13.7500",
+            "4|1|1|1|13.7500",
+            "5|1|2|3|13.7500",
+        ],
+    )
+    .await;
+    c.is(
+        "SELECT g, SUM(v), RANK() OVER (ORDER BY SUM(v)), SUM(COUNT(*)) OVER () AS n \
+         FROM w GROUP BY g HAVING g > 0 ORDER BY n, g DESC LIMIT 1",
+        &["2|5|1|5"],
+    )
+    .await;
+    c.is(
+        "SELECT (SELECT MAX(id) FROM w x WHERE x.g = t.g) + ROW_NUMBER() OVER (ORDER BY (SELECT -t.id)) \
+         FROM w t ORDER BY t.id",
+        &["8", "7", "6", "7", "6"],
+    )
+    .await;
+    for (sql, code) in [
+        ("SELECT id FROM w WHERE RANK() OVER ()", 3593),
+        ("SELECT SUM(RANK() OVER ()) OVER () FROM w", 3593),
+        ("SELECT RANK() OVER (ORDER BY RANK() OVER ()) FROM w", 3595),
+        ("SELECT RANK() OVER () r FROM w HAVING r = 1", 3594),
+        ("SELECT RANK() OVER x FROM w", 3579),
+        ("SELECT 1 FROM w WINDOW a AS (b), b AS (a)", 3580),
+        (
+            "SELECT SUM(v) OVER (ORDER BY s RANGE 1 PRECEDING) FROM w",
+            3587,
+        ),
+        ("SELECT NTH_VALUE(v, 0) OVER () FROM w", 1210),
+    ] {
+        c.fails(sql, code).await;
+    }
 }

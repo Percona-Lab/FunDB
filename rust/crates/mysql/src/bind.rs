@@ -83,7 +83,7 @@ impl Binder<'_> {
         deep(|| self.bind(e))
     }
 
-    fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
+    pub fn all(&mut self, list: &[Ast]) -> Result<Vec<Expr>> {
         list.iter().map(|e| self.expr(e)).collect()
     }
 
@@ -179,7 +179,7 @@ impl Binder<'_> {
             Ast::Values(x) => self.new_value(&x.column.name),
             Ast::Row(_) => Err(operand_columns(1)),
             Ast::Default(_) => Err(unsupported("DEFAULT at this place")),
-            Ast::WindowFunc(_) => Err(unsupported("window functions")),
+            Ast::WindowFunc(x) => self.window_function(x),
             Ast::PatternRegexp(_) => Err(unsupported("REGEXP")),
             Ast::MatchAgainst(_) => Err(unsupported("MATCH ... AGAINST")),
             _ => Err(unsupported("this expression")),
@@ -815,9 +815,12 @@ impl Binder<'_> {
         self.scope().inside = true;
         let args = self.all(&x.args);
         self.scope().inside = false;
-        let args = args?;
-        let many = args.len() != 1 && !(name == "count" && x.distinct);
-        if many || !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
+        self.made_aggregate(&name, args?, x.distinct)
+    }
+
+    pub fn made_aggregate(&mut self, name: &str, args: Vec<Expr>, distinct: bool) -> Result<Expr> {
+        let many = args.len() != 1 && !(name == "count" && distinct);
+        if many || !matches!(name, "count" | "sum" | "avg" | "min" | "max") {
             return Err(unsupported(format!("the aggregate function {name}()")));
         }
         let of = Type {
@@ -826,16 +829,16 @@ impl Binder<'_> {
             not_null: false,
             ..args[0].t
         };
-        match &name[..] {
+        match name {
             "count" => {
                 let t = Type::of(Kind::Int).length(21).always();
                 // COUNT(*) is COUNT(1) to the parser.
-                let args = if args.iter().all(|a| a.t.not_null) && !x.distinct {
+                let args = if args.iter().all(|a| a.t.not_null) && !distinct {
                     vec![]
                 } else {
                     args
                 };
-                Ok(self.add_aggregate(AggregateKind::Count, args, x.distinct, t))
+                Ok(self.add_aggregate(AggregateKind::Count, args, distinct, t))
             }
             "min" | "max" => {
                 let kind = if name == "min" {
@@ -848,7 +851,7 @@ impl Binder<'_> {
                 }
                 Ok(self.add_aggregate(kind, args, false, of))
             }
-            _ => self.sum(args, x.distinct, name == "avg"),
+            _ => self.sum(args, distinct, name == "avg"),
         }
     }
 

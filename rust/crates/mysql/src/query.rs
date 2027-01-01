@@ -18,6 +18,9 @@ pub struct Block {
     pub grouped: bool,
     pub group: Vec<Expr>,
     pub aggregates: Vec<Aggregate>,
+    /// The functions of windows, and the windows that they name.
+    pub windowed: Vec<Windowed>,
+    pub windows: Vec<Window>,
     /// The conditions of HAVING.
     pub having: Vec<Expr>,
     pub out: Vec<Output>,
@@ -90,6 +93,57 @@ pub struct Aggregate {
     pub t: Type,
 }
 
+/// How the rows of a window are divided and sorted.
+#[derive(Debug)]
+pub struct Window {
+    pub partition: Vec<Expr>,
+    pub order: Vec<(Expr, bool)>,
+}
+
+/// A function of a window.
+pub struct Windowed {
+    pub over: Over,
+    pub args: Vec<Expr>,
+    pub frame: Frame,
+    /// The number of the window.
+    pub window: u32,
+}
+
+/// See `fundb_engine::steps::Over`.
+pub enum Over {
+    RowNumber,
+    Rank,
+    DenseRank,
+    CumulativeShare,
+    PercentRank,
+    Tile,
+    Shifted {
+        after: bool,
+    },
+    First,
+    Last,
+    Nth,
+    /// The arguments are those of the function.
+    Aggregate(Aggregate),
+}
+
+#[derive(Clone)]
+pub struct Frame {
+    pub first: Bound,
+    pub last: Bound,
+}
+
+/// See `fundb_engine::steps::Bound`.
+#[derive(Clone)]
+pub enum Bound {
+    Unbounded,
+    /// This many rows before or after the present one.
+    Rows(Expr, bool),
+    Peers,
+    /// The value that the order is by, and its limit.
+    Value(Expr, Expr),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AggregateKind {
     Count,
@@ -105,6 +159,8 @@ pub struct Output {
     pub loose: Vec<Loose>,
     /// There are aggregates in it.
     pub aggregates: bool,
+    /// There are window functions in it.
+    pub windowed: bool,
     /// What other clauses can name it by: its text without regard to how columns are written.
     pub text: String,
 }
@@ -183,26 +239,5 @@ impl SourceColumn {
             alias: "".into(),
             schema: "".into(),
         }
-    }
-}
-
-impl Block {
-    /// Calls `f` for the expressions that are computed before rows are grouped.
-    pub fn before_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
-        self.conditions.iter().for_each(&mut *f);
-        for s in &self.sources {
-            s.on.iter().for_each(&mut *f);
-        }
-        self.group.iter().for_each(&mut *f);
-        for a in &self.aggregates {
-            a.args.iter().for_each(&mut *f);
-        }
-    }
-
-    /// Calls `f` for the others.
-    pub fn after_groups<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
-        self.having.iter().for_each(&mut *f);
-        self.out.iter().for_each(|o| f(&o.e));
-        self.order.iter().for_each(|o| f(&o.0));
     }
 }

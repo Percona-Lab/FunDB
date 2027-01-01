@@ -65,6 +65,8 @@ pub enum Node {
     /// The value of the first arm whose condition holds.
     Case(Vec<Arm>, Box<Expr>),
     Like(Box<Like>),
+    /// The number of a window function of the block.
+    Windowed(u32),
     /// The result of a subquery of the block.
     Subquery(u32),
     /// Computes a value once for the places in `body` that use it, as the first thing.
@@ -243,6 +245,7 @@ impl Expr {
             | Node::Param(_)
             | Node::Column(_)
             | Node::Aggregate(_)
+            | Node::Windowed(_)
             | Node::Held(_)
             | Node::Subquery(_) => {}
             Node::Let(l) => {
@@ -250,6 +253,40 @@ impl Expr {
                 f(&l.body);
             }
         }
+    }
+
+    /// Calls `f` for everything in it and then for it.
+    pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        let mut each = |e: &mut Expr| deep(|| e.change(f));
+        match &mut self.node {
+            Node::Call(c) => c.args.iter_mut().for_each(each),
+            Node::Compare(c) => c.sides.iter_mut().for_each(each),
+            Node::And(l) | Node::Or(l) => l.iter_mut().for_each(each),
+            Node::Not(x) | Node::IsNull(x, _) => each(x),
+            Node::Case(arms, other) => {
+                for a in arms {
+                    each(&mut a.when);
+                    a.then.iter_mut().for_each(&mut each);
+                }
+                each(other);
+            }
+            Node::Like(l) => {
+                each(&mut l.of);
+                each(&mut l.pattern);
+            }
+            Node::Let(l) => {
+                each(&mut l.value);
+                each(&mut l.body);
+            }
+            Node::Const(_)
+            | Node::Param(_)
+            | Node::Column(_)
+            | Node::Aggregate(_)
+            | Node::Windowed(_)
+            | Node::Held(_)
+            | Node::Subquery(_) => {}
+        }
+        f(self);
     }
 
     /// Calls `f` for it and everything in it.

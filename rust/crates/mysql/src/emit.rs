@@ -16,6 +16,7 @@ pub enum Leaf {
     /// A column of a source.
     Column(u32, u32),
     Aggregate(u32),
+    Windowed(u32),
     Subquery(u32),
 }
 
@@ -160,6 +161,7 @@ impl Layout {
             }
             Node::Column(c) => return self.leaf(Leaf::Column(c.source, c.column)),
             Node::Aggregate(n) => return self.leaf(Leaf::Aggregate(*n)),
+            Node::Windowed(n) => return self.leaf(Leaf::Windowed(*n)),
             Node::Subquery(n) => return self.leaf(Leaf::Subquery(*n)),
             Node::Held(n) => {
                 let o = self.held.get(n).cloned();

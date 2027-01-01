@@ -532,3 +532,141 @@ async fn can_be_stopped() {
     let mut step = plan.start(&mut run).unwrap();
     assert!(matches!(step.next(&mut run).await, Err(Error::Stopped)));
 }
+
+/// Partitions of all sizes, over the borders of chunks, against simple loops.
+#[tokio::test]
+async fn windows() {
+    // (partition, order, value)
+    let mut rows: Vec<(i64, i64, Option<i64>)> = vec![];
+    for (p, n) in [1, 5, 700, 1100, 2, 3000, 90].into_iter().enumerate() {
+        for i in 0..n {
+            let v = (i * 7919 + n) % 101;
+            rows.push((p as i64, i / 3 * 2, (v % 5 != 0).then_some(v)));
+        }
+    }
+    let cells: Vec<[Option<i64>; 5]> = rows
+        .iter()
+        .map(|r| [Some(r.0), Some(r.1), r.2, Some(r.1 - 4), Some(r.1 + 3)])
+        .collect();
+    let cells: Vec<&[Option<i64>]> = cells.iter().map(|c| &c[..]).collect();
+    let by = |r| SortKey {
+        of: R(r),
+        descends: false,
+    };
+    // The frame is from some number of rows, or of the order, before to one behind.
+    let count = |n, after| Bound::Rows { by: int(n), after };
+    let order = |limit| Bound::Value {
+        value: R(1),
+        limit: R(limit),
+        descends: false,
+    };
+    type Make = Box<dyn Fn() -> Frame>;
+    type IsIn = Box<dyn Fn((i64, i64), (i64, i64)) -> bool>;
+    let frames: Vec<(Make, IsIn)> = vec![
+        (
+            Box::new(move || Frame {
+                first: count(5, false),
+                last: count(2, true),
+            }),
+            Box::new(|(k, _), (j, _)| j >= k - 5 && j <= k + 2),
+        ),
+        (
+            Box::new(move || Frame {
+                first: count(3, true),
+                last: count(1, true),
+            }),
+            Box::new(|_, _| false),
+        ),
+        (
+            Box::new(|| Frame {
+                first: Bound::Unbounded,
+                last: Bound::Peers,
+            }),
+            Box::new(|(_, o), (_, p)| p <= o),
+        ),
+        (
+            Box::new(move || Frame {
+                first: order(3),
+                last: order(4),
+            }),
+            Box::new(|(_, o), (_, p)| p >= o - 4 && p <= o + 3),
+        ),
+    ];
+    for (n, (frame, is_in)) in frames.iter().enumerate() {
+        let sum = Sum { scale: Some(0) };
+        let functions = [
+            Over::Aggregate(vec![R(2)], Box::new(sum), frame()),
+            Over::Aggregate(vec![R(2)], Box::new(Sum { scale: None }), frame()),
+            Over::Aggregate(vec![R(2)], Box::new(Count), frame()),
+            Over::Aggregate(vec![R(2)], Box::new(Extreme { largest: false }), frame()),
+            Over::Aggregate(vec![R(2)], Box::new(Extreme { largest: true }), frame()),
+            Over::First(R(2), frame()),
+            Over::Last(R(2), frame()),
+            Over::Nth(
+                R(2),
+                int(2),
+                Raised {
+                    code: 0,
+                    text: "".into(),
+                },
+                frame(),
+            ),
+            Over::Shifted {
+                of: R(2),
+                by: int(1500),
+                after: n % 2 == 0,
+                other: R(0),
+            },
+            Over::Rank,
+        ];
+        let plan = Window {
+            below: Box::new(Sort {
+                below: numbers(&cells, 5, vec![]),
+                by: vec![by(0), by(1)],
+                take: (0..5).map(R).collect(),
+                width: 15,
+                most: None,
+            }),
+            partition: vec![R(0)],
+            order: vec![R(1)],
+            functions: functions.into_iter().zip(5..).collect(),
+            pipe: Pipe::default(),
+        };
+        let a = run(&plan).await;
+        assert!(a.error.is_none() && a.memory.1 == 0, "{:?}", a.error);
+        assert_eq!(a.rows.len(), rows.len());
+        let mut begin = 0;
+        for (i, r) in rows.iter().enumerate() {
+            if rows[begin].0 != r.0 {
+                begin = i;
+            }
+            let part = rows[begin..].iter().take_while(|q| q.0 == r.0);
+            let part: Vec<_> = part.enumerate().map(|(j, q)| (j as i64, q)).collect();
+            let k = (i - begin) as i64;
+            let of = part.iter().filter(|(j, q)| is_in((k, r.1), (*j, q.1)));
+            let all: Vec<Option<i64>> = of.map(|(_, q)| q.2).collect();
+            let known: Vec<i64> = all.iter().flatten().copied().collect();
+            let sum = (!known.is_empty()).then(|| known.iter().sum::<i64>());
+            let other = if n % 2 == 0 { k + 1500 } else { k - 1500 };
+            let other = usize::try_from(other).ok().and_then(|o| part.get(o));
+            let want = [
+                sum,
+                sum,
+                Some(known.len() as i64),
+                known.iter().min().copied(),
+                known.iter().max().copied(),
+                all.first().copied().flatten(),
+                all.last().copied().flatten(),
+                all.get(1).copied().flatten(),
+                other.map_or(Some(r.0), |(_, q)| q.2),
+                Some(1 + part.iter().filter(|(_, q)| q.1 < r.1).count() as i64),
+            ];
+            let of = |v: &OwnedValue| {
+                let v = v.get();
+                (!v.is_null()).then(|| v.as_float() as i64)
+            };
+            let got: Vec<Option<i64>> = a.rows[i][5..].iter().map(of).collect();
+            assert_eq!(got, want, "frame {n}, row {i}");
+        }
+    }
+}

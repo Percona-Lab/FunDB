@@ -88,6 +88,8 @@ pub struct Scope {
     pub aggregates: bool,
     /// In the argument of an aggregate.
     pub inside: bool,
+    /// The windows that have names.
+    pub named: crate::window::Named,
     /// The columns outside of aggregates since somebody has cleared this.
     pub loose: Vec<Loose>,
     /// Where names without a table are found. Nothing for all columns.
@@ -193,7 +195,15 @@ impl Scope {
                     ));
                 }
             }
-            if o.aggregates && self.clause == GROUP {
+            if self.clause == HAVING && o.windowed {
+                return Err(error(
+                    3594,
+                    format!(
+                        "You cannot use the alias '{name}' of an expression containing a window function in this context.'"
+                    ),
+                ));
+            }
+            if (o.aggregates || o.windowed) && self.clause == GROUP {
                 return Err(error(1056, format!("Can't group on '{name}'")));
             }
             if o.aggregates && self.inside {
@@ -748,6 +758,7 @@ impl Binder<'_> {
                     e,
                     loose: vec![],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 });
             }

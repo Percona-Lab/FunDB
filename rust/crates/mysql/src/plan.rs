@@ -7,7 +7,7 @@ use crate::expr::{Build, Deps, Expr, Node, PER_ROW, SESSION, SOURCES, SUBQUERY};
 use crate::guard::subqueries;
 use crate::optimize::{Choice, Estimates, How, Optimizer, Order, is_plain};
 use crate::path::{Equal, Path, Places, Wanted, key_columns};
-use crate::query::{AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
+use crate::query::{Aggregate, AggregateKind, Block, Part, Source, Subquery, SubqueryKind, What};
 use crate::stage::Stage;
 use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
 use fundb_engine::{Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
@@ -90,6 +90,9 @@ impl<'e> Needs<'e> {
             Node::Aggregate(n) => {
                 self.leaves.insert(Leaf::Aggregate(*n));
             }
+            Node::Windowed(n) if have.is_some_and(|l| l.at.contains_key(&Leaf::Windowed(*n))) => {
+                self.leaves.insert(Leaf::Windowed(*n));
+            }
             _ => {}
         });
         let (build, block) = (self.build, self.block);
@@ -158,8 +161,12 @@ impl Planner<'_> {
         let all = b.distinct || wanted.iter().all(|w| *w);
         let outs = b.out.iter().zip(wanted).filter(|(_, w)| all || **w);
         let outs: Vec<&Expr> = outs.map(|(o, _)| &o.e).collect();
-        let after = b.having.iter().chain(outs.iter().copied());
-        let after: Vec<&Expr> = after.chain(b.order.iter().map(|o| &o.0)).collect();
+        let after = outs.iter().copied().chain(b.order.iter().map(|o| &o.0));
+        let last: Vec<&Expr> = after.collect();
+        let mut after: Vec<&Expr> = b.having.iter().chain(last.iter().copied()).collect();
+        b.in_windows(0, &mut |e| after.push(e));
+        let of_window = b.windows.first().filter(|_| !b.grouped);
+        let of_window = of_window.map(|w| w.sorted_by()).unwrap_or_default();
         let first = first_value(b).filter(|_| conditions.iter().all(is_plain));
         let of_first: Vec<(Expr, bool)> = first.iter().cloned().collect();
         let mut needs = Needs::of(self.build, b);
@@ -173,8 +180,12 @@ impl Planner<'_> {
         after.iter().for_each(|e| needs.add(e, None));
         let aim = Aim {
             needs: &needs.leaves,
-            order: if first.is_some() { &of_first } else { &b.order },
-            limited: first.is_some() || b.limit.is_some(),
+            order: match first {
+                Some(_) => &of_first,
+                None if !b.windows.is_empty() => &of_window,
+                None => &b.order,
+            },
+            limited: first.is_some() || b.limit.is_some() && b.windows.is_empty(),
             grouped: b.grouped && first.is_none(),
         };
         let (mut stage, found) = self.joined(b, &conditions, &aim)?;
@@ -195,6 +206,9 @@ impl Planner<'_> {
                 stage.filter(e)?;
             }
         }
+        if !b.windows.is_empty() {
+            stage = self.windows(stage, b, &last, found.sorted && !b.grouped)?;
+        }
         let limit = match &b.limit {
             Some(l) => Some((self.rows(b.offset.as_ref())?, self.rows(Some(l))?)),
             None => None,
@@ -209,7 +223,7 @@ impl Planner<'_> {
             }
             stage = stage.wrap(|below| Box::new(steps::Distinct { below, of }));
         }
-        if !b.order.is_empty() && !(found.sorted && first.is_none()) {
+        if !b.order.is_empty() && !(found.sorted && first.is_none() && b.windows.is_empty()) {
             (stage, out) = self.sorted(stage, b, &outs, out, limit.clone())?;
         }
         if let Some((skip, count)) = limit {
@@ -773,17 +787,9 @@ impl Planner<'_> {
                     stage.compute(e)?
                 });
             }
-            let aggregate: Box<dyn steps::Aggregate> = match a.kind {
-                AggregateKind::Count => Box::new(steps::Count),
-                AggregateKind::Sum => Box::new(steps::Sum {
-                    scale: (a.t.kind == Kind::Decimal).then_some(a.t.scale),
-                }),
-                AggregateKind::Min => Box::new(steps::Extreme { largest: false }),
-                AggregateKind::Max => Box::new(steps::Extreme { largest: true }),
-            };
             outputs.push(steps::Output {
                 of,
-                aggregate,
+                aggregate: aggregate_of(a),
                 distinct: a.distinct,
             });
         }
@@ -834,10 +840,22 @@ impl Planner<'_> {
         if by.is_empty() {
             return Ok((stage, out));
         }
+        let after = if b.distinct { &[] } else { outs };
+        self.resorted(stage, b, by, after, out, most)
+    }
+
+    /// Sorts the rows and keeps what `after` needs and the values `out`.
+    pub fn resorted(
+        &mut self,
+        stage: Stage,
+        b: &Block,
+        by: Vec<steps::SortKey>,
+        after: &[&Expr],
+        out: Vec<Operand>,
+        most: Option<(Operand, Operand)>,
+    ) -> Result<(Stage, Vec<Operand>)> {
         let mut needs = Needs::of(self.build, b);
-        if !b.distinct {
-            outs.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
-        }
+        after.iter().for_each(|e| needs.add(e, Some(&stage.layout)));
         let below = stage.finish();
         let (mut take, mut layout) = moved(&below.layout, &needs.leaves, 0)?;
         let mut after = vec![];
@@ -869,6 +887,18 @@ impl Planner<'_> {
             })
         });
         Ok((stage, after))
+    }
+}
+
+/// How an aggregate is computed.
+pub fn aggregate_of(a: &Aggregate) -> Box<dyn steps::Aggregate> {
+    match a.kind {
+        AggregateKind::Count => Box::new(steps::Count),
+        AggregateKind::Sum => Box::new(steps::Sum {
+            scale: (a.t.kind == Kind::Decimal).then_some(a.t.scale),
+        }),
+        AggregateKind::Min => Box::new(steps::Extreme { largest: false }),
+        AggregateKind::Max => Box::new(steps::Extreme { largest: true }),
     }
 }
 

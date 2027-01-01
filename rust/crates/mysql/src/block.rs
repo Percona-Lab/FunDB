@@ -73,6 +73,7 @@ impl Binder<'_> {
                 e,
                 loose: vec![],
                 aggregates: false,
+                windowed: false,
                 text: String::new(),
             });
         }
@@ -222,6 +223,7 @@ impl Binder<'_> {
                     name: format!("column_{c}").into(),
                     loose: vec![],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 });
             }
@@ -252,9 +254,8 @@ impl Binder<'_> {
         if x.select_into_opt.is_some() {
             return Err(unsupported("SELECT ... INTO"));
         }
-        if !x.window_specs.is_empty() {
-            return Err(unsupported("window functions"));
-        }
+        crate::window::check(&x.window_specs)?;
+        self.scope().named.specs = x.window_specs[..].into();
         let first = self.scopes.len() == 1;
         if let Some(l) = &x.lock_info {
             use SelectLockType as L;
@@ -417,6 +418,7 @@ impl Binder<'_> {
                         nested: false,
                     }],
                     aggregates: false,
+                    windowed: false,
                     text: String::new(),
                 };
                 scope.block.out.push(out);
@@ -424,7 +426,8 @@ impl Binder<'_> {
             return Ok(());
         };
         self.scope().loose.clear();
-        let before = self.scope().block.aggregates.len();
+        let b = &self.scope().block;
+        let (before, windowed) = (b.aggregates.len(), b.windowed.len());
         let bound = self.expr(e)?;
         let text = if texts {
             self.canonical(e)
@@ -446,6 +449,7 @@ impl Binder<'_> {
             name: own.unwrap_or_else(|| field_name(f).into()),
             loose: std::mem::take(&mut s.loose),
             aggregates: s.block.aggregates.len() > before,
+            windowed: s.block.windowed.len() > windowed,
             text,
         };
         s.block.out.push(out);
