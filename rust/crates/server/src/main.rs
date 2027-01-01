@@ -5,13 +5,14 @@ mod options;
 use fundb_mysql::session::{Limits, Server, Session};
 use fundb_mysql::stats::Counter;
 use fundb_mysql::variables::COMPATIBILITY;
-use fundb_server::handler::{Administrator, Connection};
+use fundb_server::handler::Connection;
 use fundb_server::http;
+use fundb_server::login::{First, Logins, prepare};
 use fundb_server::metrics::Metrics;
 use fundb_store::{Database, Options as StoreOptions, Value};
 use fundb_wire::protocol::capability;
 use fundb_wire::{
-    Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, hash_password, serve,
+    Config, Link, LoginKey, Plugin, SocketFile, Timeouts, TlsConfig, serve,
 };
 use options::{Options, usage};
 use std::borrow::Cow;
@@ -62,7 +63,7 @@ fn main() -> ExitCode {
 /// Everybody who is connected, and what they are served with.
 struct Service {
     server: Arc<Server>,
-    administrator: Arc<Administrator>,
+    logins: Arc<Logins>,
     config: Mutex<Arc<Config>>,
     next: AtomicU32,
     links: Mutex<HashMap<u32, Weak<Link>>>,
@@ -85,10 +86,12 @@ impl Service {
     /// What the next client is told, which depends on the mode.
     fn config(&self) -> Arc<Config> {
         let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
-        let version = fundb_mysql::version(self.server.globals.compat());
+        let compat = self.server.globals.compat();
+        let version = fundb_mysql::version(compat);
         if config.version != version {
             *config = Arc::new(Config {
                 version: version.into(),
+                plugin: self.server.usual_plugin(compat.is_maria()),
                 ..(**config).clone()
             });
         }
@@ -101,8 +104,8 @@ impl Service {
         self.server.stats.count(Counter::Connections);
         self.links().insert(id, Arc::downgrade(&link));
         tokio::spawn(async move {
-            let (server, administrator) = (service.server.clone(), service.administrator.clone());
-            let connection = Connection::new(server, administrator, link.clone(), id);
+            let (server, logins) = (service.server.clone(), service.logins.clone());
+            let connection = Connection::new(server, logins, link.clone(), id);
             // An error here is that of a client that has gone away.
             let _left = Left(service.clone(), id);
             let _ = serve(link, service.config(), id, connection).await;
@@ -152,13 +155,10 @@ async fn run(o: &Options) -> Result<(), Failure> {
     let mode = mode.ok().filter(|m| *m <= 0o777);
     let mode = mode.ok_or("-socket-mode: not an octal number up to 0777")?;
     let password = std::env::var("FUNDB_PASSWORD").unwrap_or_default();
-    if password.is_empty() && !listen.is_empty() && !is_local(listen) {
-        let text = format!("refusing to listen on {listen} without a password; set FUNDB_PASSWORD");
-        return Err(text.into());
-    }
+    let public = !listen.is_empty() && !is_local(listen);
     let plugin = match o.get("auth-plugin").filter(|p| !p.is_empty()) {
-        None => Plugin::CachingSha2,
-        Some(p) => Plugin::from_name(p).ok_or("-auth-plugin: unknown")?,
+        None => None,
+        Some(p) => Some(Plugin::from_name(p).ok_or("-auth-plugin: unknown")?),
     };
     let tls = match o.get("tls-cert").filter(|c| !c.is_empty()) {
         Some(cert) => {
@@ -190,8 +190,8 @@ async fn run(o: &Options) -> Result<(), Failure> {
         // Small parts of the memory: a plan takes some KB, so 1 GB is enough for a thousand of them.
         trees: (most / 512) as usize,
         plans: (most / 256) as usize,
+        plugin,
     };
-    let stored = hash_password(plugin, password.as_bytes()).ok_or("the password is too long")?;
     let server = Arc::new(Server::new(db, limits));
     let (address, port) = listen.rsplit_once(':').unwrap_or((listen, ""));
     let (address, port) = (if address.is_empty() { "*" } else { address }, port.parse());
@@ -209,14 +209,33 @@ async fn run(o: &Options) -> Result<(), Failure> {
         let mut session = Session::new(&server, 0, user, "localhost", Arc::new(|| ()))?;
         session.set_global(COMPATIBILITY, mode).await?;
     }
+    if o.is_on("require-secure-transport") {
+        let on = Value::int(1).to_owned();
+        server.globals.begin_with("require_secure_transport", on);
+    }
+    let plugin = server.usual_plugin(server.globals.compat().is_maria());
+    let known = server.db.catalog().await.map_err(|e| format!("{e:?}"))?;
+    if public && password.is_empty() && known.accounts.is_empty() {
+        let text = format!("refusing to listen on {listen} without a password; set FUNDB_PASSWORD");
+        return Err(text.into());
+    }
+    let first = First {
+        user,
+        password: password.as_bytes(),
+        plugin,
+        reset: o.is_on("reset-password"),
+    };
+    let first = prepare(&server, first).await?;
+    if public && first.is_some_and(|a| a.hash.0.is_empty()) {
+        let text = format!(
+            "refusing to listen on {listen} while {user} has no password; set FUNDB_PASSWORD and \
+             use -reset-password"
+        );
+        return Err(text.into());
+    }
     let service = Arc::new(Service {
         server: server.clone(),
-        administrator: Arc::new(Administrator {
-            name: user.into(),
-            plugin,
-            stored,
-            digest: Mutex::default(),
-        }),
+        logins: Arc::default(),
         config: Mutex::new(Arc::new(Config {
             version: fundb_mysql::version(server.globals.compat()).into(),
             capabilities: capability::MYSQL,

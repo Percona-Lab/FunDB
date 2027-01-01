@@ -13,6 +13,7 @@ use fundb_parser::{
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
     deep,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::{Arena, Kind, RowLock, Value};
 use std::sync::Arc;
 
@@ -276,11 +277,13 @@ impl Binder<'_> {
             ..Scope::default()
         };
         self.scopes.push(inner);
+        let need = std::mem::replace(&mut self.need, privilege::SELECT);
         let done = if x.kind == SelectStmtKind::Values {
             self.values(x)
         } else {
             self.select_parts(x, may_count)
         };
+        self.need = need;
         let s = self.scopes.pop().unwrap_or_default();
         self.with.truncate(before);
         done?;
@@ -504,6 +507,9 @@ impl Binder<'_> {
             };
             for (s, c) in self.star(w)? {
                 let scope = self.scope();
+                if let Some(g) = &scope.block.sources[s as usize].columns[c as usize].secret {
+                    return Err(g.denied(privilege::SELECT));
+                }
                 let e = scope.take(s, c);
                 let source = &scope.block.sources[s as usize];
                 let column = &source.columns[c as usize];

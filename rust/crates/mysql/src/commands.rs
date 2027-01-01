@@ -16,6 +16,7 @@ use fundb_parser::{
     self as parser, AnalyzeTableStmt, CompletionType, ExecuteStmt, Expr as Ast,
     HistogramOperationType, PrepareStmt, SetStmt, Stmt, Text, VariableAssignment,
 };
+use fundb_store::accounts::privilege;
 use fundb_store::catalog::{Moment, Setting};
 use fundb_store::ddl::IDENTITY;
 use fundb_store::{Kind, Level, OwnedValue, Value};
@@ -115,14 +116,31 @@ impl Session {
                     }
                     None => x.connection_id,
                 };
-                if !self.server.kill(id, x.query) {
-                    return Err(error(1094, format!("Unknown thread id: {id}")));
-                }
+                self.may_kill(id).await?;
+                self.server.kill(id, x.query);
                 if self.stop.is_stopped() {
                     return Err(Error::Stopped); // it was this session
                 }
             }
-            Stmt::AnalyzeTable(x) => return self.analyze(x, answer, more).await,
+            Stmt::CreateUser(_)
+            | Stmt::AlterUser(_)
+            | Stmt::DropUser(_)
+            | Stmt::RenameUser(_)
+            | Stmt::Grant(_)
+            | Stmt::GrantRole(_)
+            | Stmt::Revoke(_)
+            | Stmt::RevokeRole(_)
+            | Stmt::SetPwd(_)
+            | Stmt::SetRole(_)
+            | Stmt::SetDefaultRole(_) => {
+                let text = s.text().map_or(&[][..], |t| t.original());
+                self.account_statement(text).await?;
+            }
+            Stmt::AnalyzeTable(x) => {
+                self.learn_rights().await?;
+                self.may_define(s)?;
+                return self.analyze(x, answer, more).await;
+            }
             _ => match self.define(s, answer).await? {
                 Some(n) => o.affected = n,
                 None => return Ok(()),
@@ -156,6 +174,20 @@ impl Session {
     /// What `Session::run` has to know of the expressions in a statement.
     fn part(&self, s: &Stmt) -> Shape {
         Shape::of(vec![s.clone()])
+    }
+
+    /// Fails if there is no such session, or it is that of somebody else and there is no privilege.
+    async fn may_kill(&mut self, id: u64) -> Result<()> {
+        self.learn_rights().await?;
+        let Some(s) = self.server.stats.session(id) else {
+            return Err(error(1094, format!("Unknown thread id: {id}")));
+        };
+        let access = &self.vars.access;
+        let every = (access.rights()).need_global("", privilege::SUPER, Some("CONNECTION_ADMIN"));
+        match *s.user == *access.login.user || every.is_ok() {
+            true => Ok(()),
+            false => Err(error(1095, format!("You are not owner of thread {id}"))),
+        }
     }
 
     /// Takes new samples of tables.
@@ -251,8 +283,17 @@ impl Session {
     /// Makes a database the current one.
     pub async fn use_database(&mut self, name: &str) -> Result<()> {
         let there = |c: &fundb_store::Catalog| c.schemas.contains_key(name);
-        let special = name.eq_ignore_ascii_case("information_schema");
+        let special = name.eq_ignore_ascii_case("information_schema")
+            || name == "mysql"
+            || crate::listing::is_measured(name);
         let known = self.server.db.cached_catalog();
+        if let Some(c) = &known {
+            self.vars.follow(c);
+        }
+        if self.vars.access.rights().need_any(name).is_err() {
+            self.learn_rights().await?;
+            self.vars.access.rights().need_any(name)?;
+        }
         if !special && !known.is_some_and(|c| there(&c)) {
             let c = self.server.db.catalog().await?;
             if !there(&c) {
@@ -334,15 +375,26 @@ impl Session {
         }
         if matches!(&name[..], RESET | RESET_IF_EXISTS) {
             let of = value.map(|v| text_of(&v.get())).unwrap_or_default();
+            self.may_set_global().await?;
             return Ok(Assignment::Reset(of, name == RESET_IF_EXISTS));
         }
         if self.open && name == "sql_log_bin" && scope == Scope::Session {
             let text = "Cannot modify @@session.sql_log_bin inside a transaction";
             return Err(error(1694, text));
         }
+        if scope != Scope::Session && self.vars.find(&name).is_ok() {
+            self.may_set_global().await?;
+        }
         let value = value.as_ref().map(OwnedValue::get);
         let change = self.vars.checked(&name, value.as_ref(), scope)?;
         Ok(Assignment::System(change))
+    }
+
+    async fn may_set_global(&mut self) -> Result<()> {
+        self.learn_rights().await?;
+        let names = "SUPER or SYSTEM_VARIABLES_ADMIN";
+        let rights = self.vars.access.rights();
+        rights.need_global(names, privilege::SUPER, Some("SYSTEM_VARIABLES_ADMIN"))
     }
 
     async fn assign(&mut self, a: Assignment) -> Result<()> {

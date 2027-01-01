@@ -2,6 +2,7 @@
 //!
 //! A new table of `information_schema` is an entry in `TABLES`.
 
+use crate::accounts::show;
 use crate::describe::{
     self, CHARSET, ENGINE, KeyPart, escaped, has_collation, key_parts, type_name,
 };
@@ -14,6 +15,7 @@ use crate::variables::{DEFAULT_COLLATION, Vars, tables as settings};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{ShowStmt, ShowStmtType};
+use fundb_store::accounts::privilege;
 use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Kind, OwnedValue, Value, datetime};
@@ -85,7 +87,7 @@ impl Listing {
     }
 
     /// Gives a column a name with spaces.
-    fn rename(mut self, i: usize, name: impl Into<String>) -> Listing {
+    pub(crate) fn rename(mut self, i: usize, name: impl Into<String>) -> Listing {
         self.names[i] = name.into();
         self
     }
@@ -136,7 +138,7 @@ pub(crate) fn tables_of<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 15] = [
+const TABLES: [(&str, Make); 26] = [
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
@@ -152,6 +154,17 @@ const TABLES: [(&str, Make); 15] = [
     ("SESSION_STATUS", tables::session_status),
     ("FUNDB_STATEMENTS", tables::statements),
     ("FUNDB_LOCK_WAITS", tables::lock_waits),
+    ("USER_PRIVILEGES", show::user_privileges),
+    ("SCHEMA_PRIVILEGES", show::schema_privileges),
+    ("TABLE_PRIVILEGES", show::table_privileges),
+    ("COLUMN_PRIVILEGES", show::column_privileges),
+    ("USER_ATTRIBUTES", show::user_attributes),
+    ("ENABLED_ROLES", show::enabled_roles),
+    ("APPLICABLE_ROLES", show::applicable_roles),
+    ("ADMINISTRABLE_ROLE_AUTHORIZATIONS", show::administrable_roles),
+    ("ROLE_TABLE_GRANTS", show::role_table_grants),
+    ("ROLE_COLUMN_GRANTS", show::role_column_grants),
+    ("ROLE_ROUTINE_GRANTS", show::role_routine_grants),
 ];
 
 /// The tables of `performance_schema`.
@@ -169,14 +182,29 @@ const PERFORMANCE: [(&str, Make); 11] = [
     ("session_status", tables::session_status),
 ];
 
+/// Whether the tables of a database are measured values.
+pub fn is_measured(schema: &str) -> bool {
+    schema.eq_ignore_ascii_case("performance_schema")
+}
+
 /// A table that is not stored, if `schema` has such tables.
 pub fn table(vars: &Vars, b: &Binder, schema: &str, name: &str) -> Result<Option<Source>> {
-    if schema.eq_ignore_ascii_case("performance_schema") {
+    let rights = vars.access.rights();
+    let shown = rights.visible(&b.catalog, vars.keyspace());
+    if is_measured(schema) {
         let found = PERFORMANCE.iter().find(|t| t.0.eq_ignore_ascii_case(name));
         let Some((name, make)) = found else {
             return Err(unsupported(format!("the table {schema}.{name}")));
         };
-        return Ok(Some(make(vars, &b.catalog)?.source(schema, name)));
+        return Ok(Some(make(vars, &shown)?.source(schema, name)));
+    }
+    if schema == "mysql" && b.catalog.table(schema, name).is_none() {
+        let name = name.to_lowercase();
+        if let Some(g) = b.guard(schema, &name) {
+            g.need(privilege::SELECT)?;
+        }
+        let found = show::table(vars, &b.catalog, &name);
+        return Ok(found.map(|l| l.source(schema, &name)));
     }
     if !schema.eq_ignore_ascii_case(SCHEMA) {
         return Ok(None);
@@ -185,7 +213,7 @@ pub fn table(vars: &Vars, b: &Binder, schema: &str, name: &str) -> Result<Option
     let Some((_, make)) = TABLES.iter().find(|t| t.0 == upper) else {
         return Err(unsupported(format!("the table {SCHEMA}.{upper}")));
     };
-    Ok(Some(make(vars, &b.catalog)?.source(SCHEMA, &upper)))
+    Ok(Some(make(vars, &shown)?.source(SCHEMA, &upper)))
 }
 
 fn schemata(_: &Vars, c: &Catalog) -> Result<Listing> {
@@ -302,11 +330,10 @@ fn type_cells(c: &Column) -> Vec<Cell> {
     }
 }
 
-const PRIVILEGES: &str = "select,insert,update,references";
-
-fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
+fn column_rows(vars: &Vars, c: &Catalog) -> Result<Listing> {
     let mut rows = vec![];
     for t in tables_of(c, None) {
+        let privileges = vars.access.rights().on_columns(t);
         let mut position = 0;
         for (i, col) in t.def.columns.iter().enumerate().filter(|(_, c)| !c.hidden) {
             position += 1;
@@ -323,7 +350,7 @@ fn column_rows(_: &Vars, c: &Catalog) -> Result<Listing> {
                 type_name(col),
                 describe::key_of(&t.def, i),
                 describe::extra(col),
-                PRIVILEGES,
+                privileges(&col.name),
                 &col.comment[..],
                 escaped(&col.generated),
                 col.srid,
@@ -489,25 +516,40 @@ pub fn auto_table<'c>(c: &'c Catalog, schema: &str, x: &ShowStmt) -> Option<&'c 
 }
 
 /// What a SHOW statement lists, before its LIKE and WHERE. LIKE is about the first column.
-pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Result<Listing> {
+pub fn show(
+    vars: &Vars,
+    all: &Arc<Catalog>,
+    schema: Option<&str>,
+    x: &ShowStmt,
+) -> Result<Listing> {
     use ShowStmtType as S;
+    let rights = vars.access.rights();
+    let c = &rights.visible(all, vars.keyspace());
     let given = x.db_name.as_str();
     let schema = if given.is_empty() {
         schema
     } else {
         Some(&*given)
     };
-    let needed = || schema.ok_or_else(|| error(1046, "No database selected"));
+    let current = || schema.ok_or_else(|| error(1046, "No database selected"));
+    let needed = || current().and_then(|s| rights.need_any(s).map(|()| s));
     let shown = || {
         let t = x
             .table
             .as_ref()
             .ok_or_else(|| unsupported("this SHOW statement"))?;
         let schema = match t.schema.is_empty() {
-            true => needed()?.to_string(),
+            true => current()?.to_string(),
             false => t.schema.o().as_str().into_owned(),
         };
         let name = t.name.o().as_str();
+        if let Some(g) = rights.guard(&schema, &name) {
+            let whole = x.tp == S::CreateTable;
+            if !g.has(privilege::TABLE, whole) {
+                let command = if whole { "SHOW" } else { "SELECT" };
+                return Err(rights.denied_table(command, &name));
+            }
+        }
         match c.table(&schema, &name) {
             Some(t) if t.def.view.is_some() => Err(unsupported("views")),
             Some(t) => Ok(t),
@@ -628,6 +670,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             l.rename(0, title)
         }
         S::CreateDatabase => {
+            rights.need_any(&given)?;
             let s = c
                 .schemas
                 .get(&*given)
@@ -645,7 +688,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             let text = describe::create_table(&t.name, &t.def, vars.next_number);
             Listing::new("Table Create", vec![row![&t.name[..], text]]).rename(1, "Create Table")
         }
-        S::Columns => columns(shown()?, x),
+        S::Columns => columns(vars, shown()?, x),
         S::Index => {
             let t = shown()?;
             let mut rows = vec![];
@@ -665,6 +708,7 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
             vec![],
         ),
         S::Triggers => {
+            needed()?;
             let names = "Trigger Event Table Statement Timing Created@ sql_mode Definer \
                 character_set_client collation_connection Collation";
             Listing::new(names, vec![]).rename(10, "Database Collation")
@@ -678,6 +722,9 @@ pub fn show(vars: &Vars, c: &Catalog, schema: Option<&str>, x: &ShowStmt) -> Res
                 .rename(6, "Interval value")
                 .rename(7, "Interval field")
                 .rename(14, "Database Collation")
+        }
+        S::Grants | S::CreateUser | S::Privileges => {
+            return show::show(vars, c, schema, x.text.original());
         }
         S::Plugins => Listing::new("Name Status Type Library License", vec![]),
         _ => return Err(unsupported("this SHOW statement")),
@@ -704,7 +751,8 @@ pub fn pattern(x: &ShowStmt) -> Option<String> {
     }
 }
 
-fn columns(t: &Table, x: &ShowStmt) -> Listing {
+fn columns(vars: &Vars, t: &Table, x: &ShowStmt) -> Listing {
+    let privileges = vars.access.rights().on_columns(t);
     let only = x.column.as_ref().map(|c| c.name.o().as_str());
     let mut rows = vec![];
     for (i, c) in t.def.columns.iter().enumerate() {
@@ -726,7 +774,7 @@ fn columns(t: &Table, x: &ShowStmt) -> Listing {
             describe::extra(c)
         ]);
         if x.full {
-            row.extend(row![PRIVILEGES, &c.comment[..]]);
+            row.extend(row![privileges(&c.name), &c.comment[..]]);
         }
         rows.push(row);
     }

@@ -31,7 +31,8 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     (
         "auth-plugin",
         true,
-        "how the administrator logs in: caching_sha2_password (default) or mysql_native_password",
+        "how new accounts log in: caching_sha2_password or mysql_native_password (default: as in \
+         MySQL or MariaDB, whatever the compatibility mode says)",
     ),
     ("tls-cert", true, "PEM certificate; enables TLS"),
     ("tls-key", true, "PEM key of the certificate"),
@@ -59,7 +60,11 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("version", false, "print the version of FunDB and end"),
     ("events", false, ""),
     ("load-directory", true, ""),
-    ("require-secure-transport", false, ""),
+    (
+        "require-secure-transport",
+        false,
+        "only TLS and the socket are allowed; the same as SET GLOBAL require_secure_transport = ON",
+    ),
     ("debug-listen", true, ""),
     (
         "metrics-listen",
@@ -69,7 +74,11 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ),
     ("mcp-listen", true, ""),
     ("mcp-allow-writes", false, ""),
-    ("reset-password", false, ""),
+    (
+        "reset-password",
+        false,
+        "give -user the password in FUNDB_PASSWORD and all it takes to log in",
+    ),
     (
         "compatibility",
         true,

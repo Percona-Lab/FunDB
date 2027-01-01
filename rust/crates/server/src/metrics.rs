@@ -57,7 +57,7 @@ impl Page {
         let mut bound = first;
         for more in &s.counts[..N - 1] {
             n += more;
-            let labels = format!("{labels},le=\"{}\"", bound / unit);
+            let labels = format!("{labels},le=\"{}\"", decimal(bound / unit));
             self.line(&bucket, &labels, n as f64);
             bound *= 2.0;
         }
@@ -70,6 +70,20 @@ impl Page {
     /// A metric with one value.
     fn one(&mut self, name: &str, kind: &str, help: &str, value: f64) {
         self.add(name, kind, help, &[(String::new(), value)]);
+    }
+}
+
+/// A number as Prometheus 3 writes it in the label `le`. Version 2 takes it as it is, so queries
+/// are the same for both.
+fn decimal(v: f64) -> String {
+    let text = format!("{v:e}");
+    match text.split_once('e') {
+        Some((digits, e)) => match e.parse::<i32>() {
+            Ok(n) if n < -4 => format!("{digits}e-{:02}", -n),
+            Ok(n) if n > 5 => format!("{digits}e+{n:02}"),
+            _ => format!("{v:?}"),
+        },
+        None => text,
     }
 }
 
@@ -448,7 +462,7 @@ fn work(p: &mut Page, all: &[Instance]) {
             n += more;
             let b = bound(i);
             if i % 4 == 3 && b >= Duration::from_micros(128) && b <= Duration::from_secs(70) {
-                let labels = format!("{labels},le=\"{}\"", b.as_secs_f64());
+                let labels = format!("{labels},le=\"{}\"", decimal(b.as_secs_f64()));
                 p.line(&format!("{TIMES}_bucket"), &labels, n as f64);
             }
         }
@@ -477,4 +491,25 @@ fn work(p: &mut Page, all: &[Instance]) {
     p.add("fundb_received_bytes_total", "counter", help, &received);
     let help = "Bytes to clients.";
     p.add("fundb_sent_bytes_total", "counter", help, &sent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decimal;
+
+    #[test]
+    fn writes_bounds() {
+        let all = [64e-6, 0.000128, 2.048, 1.0, 65536.0, 262144.0, 1048576.0, 4194304.0];
+        let texts = [
+            "6.4e-05",
+            "0.000128",
+            "2.048",
+            "1.0",
+            "65536.0",
+            "262144.0",
+            "1.048576e+06",
+            "4.194304e+06",
+        ];
+        assert_eq!(all.map(decimal), texts);
+    }
 }

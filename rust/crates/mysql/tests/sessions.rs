@@ -24,6 +24,7 @@ async fn server(name: &str) -> Arc<Server> {
 
 fn serving(db: Database) -> Arc<Server> {
     let limits = Limits {
+        plugin: None,
         memory: 1 << 30,
         session_memory: 64 << 20,
         trees: 4 << 20,

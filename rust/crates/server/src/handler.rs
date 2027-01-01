@@ -1,33 +1,29 @@
 //! Connects sessions with the protocol.
 
+use crate::login::{Logins, hosts, is_expired};
 use fundb_mysql::answer::Answer;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{self, Server, Session};
 use fundb_mysql::stats::Counter;
+use fundb_store::catalog::{self as store, AccountName};
 use fundb_store::{OwnedValue, Value};
 use fundb_wire::protocol::{capability, typ};
 use fundb_wire::{
     Account, Columns, Digest, Error, Handler, Link, Login, Params, Plugin, Prepared, Query, Reply,
     SqlError,
 };
+use std::borrow::Cow;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
-
-/// The one account that there is until accounts are ported.
-pub struct Administrator {
-    pub name: String,
-    pub plugin: Plugin,
-    /// What is stored of the password.
-    pub stored: Vec<u8>,
-    pub digest: Mutex<Option<Digest>>,
-}
+use std::sync::Arc;
 
 /// A connection.
 pub struct Connection {
     pub server: Arc<Server>,
-    pub administrator: Arc<Administrator>,
+    pub logins: Arc<Logins>,
     pub link: Arc<Link>,
     pub id: u32,
+    /// Of whoever logs in.
+    account: Option<(AccountName, Arc<store::Account>)>,
     session: Option<Session>,
     /// The values of the last prepared statement, to use their memory again.
     values: Vec<OwnedValue>,
@@ -55,25 +51,25 @@ fn taken(params: &Params, out: &mut Vec<OwnedValue>) {
 impl Connection {
     pub fn new(
         server: Arc<Server>,
-        administrator: Arc<Administrator>,
+        logins: Arc<Logins>,
         link: Arc<Link>,
         id: u32,
     ) -> Connection {
         Connection {
             server,
-            administrator,
+            logins,
             link,
             id,
+            account: None,
             session: None,
             values: vec![],
         }
     }
 
-    fn host(&self) -> String {
-        match self.link.from() {
-            Some(a) if !a.ip().is_loopback() => a.ip().to_string(),
-            _ => "localhost".into(),
-        }
+    /// An error that refuses a client.
+    fn refused(&self, code: u16, text: impl Into<Cow<'static, str>>) -> SqlError {
+        self.server.stats.failed(code);
+        SqlError::new(code, text)
     }
 
     fn session(&mut self) -> Result<&mut Session, Error> {
@@ -105,41 +101,80 @@ impl Handler for Connection {
     }
 
     async fn account(&mut self, login: &Login<'_>) -> Result<Account, Error> {
-        let a = &self.administrator;
-        let digest = a.digest.lock().unwrap_or_else(PoisonError::into_inner);
+        if !login.is_secure() && self.server.globals.is_on("require_secure_transport") {
+            let text = "Connections using insecure transport are prohibited while \
+                --require_secure_transport=ON.";
+            return Err(self.refused(3159, text).into());
+        }
+        let c = self.server.db.catalog().await;
+        let c = c.map_err(|e| told(e.into()))?;
+        let (_, hosts) = hosts(&self.link);
+        let hosts: Vec<_> = hosts.iter().map(|h| &h[..]).collect();
+        let user = String::from_utf8_lossy(login.user);
+        let found = c.accounts.login(&user, &hosts);
+        self.account = found.map(|(n, a)| (n.clone(), a.clone()));
+        let usual = || self.server.usual_plugin(self.server.globals.compat().is_maria());
+        let Some((name, a)) = &self.account else {
+            return Ok(Account {
+                exists: false,
+                plugin: usual(),
+                stored: vec![],
+                older: vec![],
+                digest: None,
+            });
+        };
         Ok(Account {
-            exists: login.user == a.name.as_bytes(),
-            plugin: a.plugin,
-            stored: a.stored.clone(),
-            older: vec![],
-            digest: digest.clone(),
+            exists: true,
+            plugin: Plugin::from_name(&a.plugin).unwrap_or_else(usual),
+            stored: a.hash.0.clone(),
+            older: a.retained.0.clone(),
+            digest: self.logins.digest(name, &a.hash.0),
         })
     }
 
     fn denied(&mut self, login: &Login<'_>, using: bool) -> SqlError {
         let user = String::from_utf8_lossy(login.user);
         let using = if using { "YES" } else { "NO" };
-        let host = self.host();
+        let host = hosts(&self.link).0;
         let text = format!("Access denied for user '{user}'@'{host}' (using password: {using})");
-        SqlError::new(1045, text)
+        self.refused(1045, text)
     }
 
     async fn sign_in(&mut self, login: &Login<'_>, digest: Option<Digest>) -> Result<(), Error> {
-        if digest.is_some() {
-            let kept = &self.administrator.digest;
-            *kept.lock().unwrap_or_else(PoisonError::into_inner) = digest;
+        let c = self.server.db.catalog().await;
+        let c = c.map_err(|e| told(e.into()))?;
+        let Some((name, a)) = self.account.take() else {
+            return Err(self.denied(login, true).into());
+        };
+        if a.tls && login.tls.is_none() {
+            return Err(self.denied(login, !a.hash.0.is_empty()).into());
+        }
+        if let Some(d) = digest {
+            self.logins.keep(&name, d, &c.accounts);
         }
         self.session = None;
         let user = String::from_utf8_lossy(login.user);
         let link = self.link.clone();
         let end = Arc::new(move || link.hang_up(None));
         self.server.refresh().await.map_err(told)?;
-        let (host, mut address) = (self.host(), self.host());
+        let host = hosts(&self.link).0;
+        if a.locked {
+            let text = format!("Access denied for user '{user}'@'{host}'. Account is locked.");
+            return Err(self.refused(3118, text).into());
+        }
+        let expired = is_expired(&a);
+        if expired && login.capabilities & capability::CAN_HANDLE_EXPIRED_PASSWORDS == 0 {
+            let text = "Your password has expired. To log in you must change it using a client \
+                that supports expired passwords.";
+            return Err(self.refused(1862, text).into());
+        }
+        let mut address = host.clone();
         if let Some(a) = self.link.from() {
             address += &format!(":{}", a.port());
         }
         let session = Session::at(&self.server, self.id as u64, &user, &host, address, end);
         let mut session = session.map_err(told)?;
+        session.sign_in(name, &c, expired);
         session.vars.cipher = login.tls.map(|(v, c)| (c.into(), v.into()));
         if !login.database.is_empty() {
             let name = String::from_utf8_lossy(login.database);

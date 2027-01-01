@@ -21,7 +21,8 @@ use counting::{ALL, ALL_BYTES, Counting, LIVE};
 use fundb_mysql::session::{Limits, Server};
 use fundb_mysql::stats::waited::Waited;
 use fundb_mysql::stats::{About, Counter, One, Own, Slot};
-use fundb_server::handler::{Administrator, Connection};
+use fundb_server::handler::Connection;
+use fundb_server::login::{First, Logins, prepare};
 use fundb_store::waits::Wait;
 use fundb_wire::protocol::{capability, command};
 use fundb_wire::{Config, Link, LoginKey, Plugin, Timeouts, serve};
@@ -244,7 +245,7 @@ enum Way {
 struct Inside {
     runtime: tokio::runtime::Runtime,
     server: Arc<Server>,
-    administrator: Arc<Administrator>,
+    logins: Arc<Logins>,
     config: Arc<Config>,
     next: AtomicU32,
 }
@@ -261,8 +262,8 @@ impl Way {
         };
         let (link, stream) = Link::memory(None);
         let (link, id) = (Arc::new(link), inside.next.fetch_add(1, Relaxed));
-        let (server, user) = (inside.server.clone(), inside.administrator.clone());
-        let connection = Connection::new(server, user, link.clone(), id);
+        let (server, logins) = (inside.server.clone(), inside.logins.clone());
+        let connection = Connection::new(server, logins, link.clone(), id);
         let config = inside.config.clone();
         inside.runtime.spawn(async move {
             let _ = serve(link, config, id, connection).await;
@@ -286,19 +287,23 @@ fn inside() -> Inside {
         .block_on(fundb_store::Database::open(options))
         .unwrap();
     let limits = Limits {
+        plugin: None,
         memory: 4 << 30,
         session_memory: 2 << 30,
         trees: 32 << 20,
         plans: 64 << 20,
     };
+    let server = Arc::new(Server::new(db, limits));
+    let first = First {
+        user: "lean",
+        password: b"",
+        plugin: Plugin::Native,
+        reset: false,
+    };
+    runtime.block_on(prepare(&server, first)).unwrap();
     Inside {
-        server: Arc::new(Server::new(db, limits)),
-        administrator: Arc::new(Administrator {
-            name: "lean".into(),
-            plugin: Plugin::Native,
-            stored: vec![],
-            digest: Default::default(),
-        }),
+        server,
+        logins: Arc::default(),
         config: Arc::new(Config {
             version: fundb_mysql::version(Default::default()).into(),
             capabilities: capability::MYSQL,

@@ -14,6 +14,7 @@ pub mod tables;
 pub use persist::{RESET, RESET_IF_EXISTS, reworded};
 pub use table::{Form, Reach, Table, Variable};
 
+use crate::accounts::rights::{Access, Rights};
 use crate::describe::text_of;
 use crate::error::{error, unsupported};
 use crate::front::{Front, Settings, Shared, lock};
@@ -28,11 +29,12 @@ use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
 use fundb_store::catalog::{Compat, Long, Setting};
 use fundb_store::ddl::IDENTITY;
+use fundb_store::keys::Keyspace;
 use fundb_store::{Catalog, Kind, LockMode, OwnedValue, Value};
 use fundb_wire::protocol::status;
 use jiff::tz::TimeZone;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_COLLATION: &str = "utf8mb4_0900_ai_ci";
@@ -251,6 +253,8 @@ pub struct Vars {
     pub own: Own,
     /// The cipher and the version of TLS.
     pub cipher: Option<(String, String)>,
+    /// What the session may do.
+    pub access: Access,
 }
 
 /// The variables that have fields in `Vars`.
@@ -367,6 +371,7 @@ impl Vars {
             stats: None,
             own: Own::default(),
             cipher: None,
+            access: Access::everything("", ""),
         };
         for name in FIELDS {
             if let Some(x) = v.table().find(name) {
@@ -384,6 +389,12 @@ impl Vars {
     /// Finds a variable of the mode. Names are in lower case.
     pub fn find(&self, name: &str) -> Result<&'static Variable> {
         self.table().find(name).ok_or_else(|| unknown(name))
+    }
+
+    /// Where the tables of the server are.
+    pub fn keyspace(&self) -> &Keyspace {
+        static NONE: LazyLock<Keyspace> = LazyLock::new(|| Keyspace::new(""));
+        self.stats.as_ref().map_or(&NONE, |s| s.db.keyspace())
     }
 
     pub fn stats(&self) -> Result<&Arc<Stats>> {
@@ -836,6 +847,10 @@ impl Variables for Vars {
 
     fn rows_of(&self, b: &Binder, schema: &str, name: &str) -> Result<Option<Source>> {
         listing::table(self, b, schema, name)
+    }
+
+    fn rights(&self) -> Option<&Arc<Rights>> {
+        Some(self.access.rights())
     }
 }
 
