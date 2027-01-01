@@ -274,7 +274,7 @@ impl Planner<'_> {
     fn only_counts(&self, b: &Block) -> Option<Arc<Table>> {
         let [s] = &b.sources[..] else { return None };
         let every = |a: &Aggregate| {
-            a.kind == AggregateKind::Count
+            matches!(a.kind, AggregateKind::Count)
                 && !a.distinct
                 && a.same_as.is_none()
                 && (a.args.iter()).all(|e| e.column().is_some() && e.t.not_null)
