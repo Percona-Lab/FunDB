@@ -399,7 +399,7 @@ impl Planner<'_> {
             match &s.what {
                 What::Table(_) => {}
                 What::Rows(rows) => sizes[i].0 = rows.len() as f64,
-                What::Recent(_) => sizes[i].0 = 1.0,
+                What::Recent(_) | What::Row(_) => sizes[i].0 = 1.0,
                 What::Derived(parts) | What::Recursive(Recursion { parts, .. }) => {
                     for p in parts {
                         let (rows, cost) = deep(|| self.size(&p.block))?;

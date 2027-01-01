@@ -25,6 +25,8 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 | Changes of definitions | A list of which definitions each change has touched, `(ks, "m", "x", version, n)`, and where the list begins, `(ks, "m", "y")`. Entries that no server at hand needs are cut off now and then | A server reads only what has changed. With 5,000 tables it knows a change after 1.2 to 1.4 ms, and 100 changes after 4.8 ms; to read all definitions takes 70 to 190 ms. One that has missed what was cut off does read all. Measured by `crates/store/benches/definitions.rs` |
 | Global values of system variables | Definitions of their own, `(ks, "m", "o", name)`, with the time and the account of the change. What tells an instance from others, `server_uuid`, is one of them | A server knows a change as it knows those of tables, without reading anything else, and `performance_schema.variables_info` tells who made it |
 | Ids of tables and partitions | A server takes ten at a time in a transaction of their own | `CREATE TABLE` of different tables do not conflict on the counter. Ids have gaps, and a smaller id does not tell that a table is older |
+| Generated columns | `VIRTUAL` ones are stored like `STORED` ones | As in Go. A row is read without computing anything; adding one writes the rows anew |
+| Definitions of tables | New fields: `collated` of a column (the statement named the collation), `btree` of an index, and `options`, `key_comment`, `key_btree`, `key_desc` of a table | `SHOW CREATE TABLE` gives what MySQL shows. They change nothing else |
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
@@ -66,6 +68,7 @@ A crate knows only those before it. `parser` is used only by `mysql`.
   if the statement comes soon after it, and how soon depends on a measured time.
 * **Prepared statements:** parameters have the types that MySQL gives them, and JSON parameters are accepted.
 * **LIKE:** a pattern with many `%` takes time in proportion to the text, not to the number of ways to match.
+* **Functional indexes:** queries use them, also for an expression that equals a generated column with an index. Go keeps them up to date, but reads all rows.
 * **SET with 64 members in a key:** the last member is read back.
 
 ## Different from MySQL in queries
@@ -76,6 +79,13 @@ A crate knows only those before it. `parser` is used only by `mysql`.
 * Errors name `expression` where MySQL writes the expression out.
 * `FOUND_ROWS()` after `LIMIT offset, n` without `SQL_CALC_FOUND_ROWS` does not count the rows of the offset.
 * A recursive query converts to the types of its first part, but not to `ENUM`, `SET` or `JSON`: that gives error 1235.
+
+## Different from MySQL in definitions
+
+* A literal beside a binary column is shown as `_utf8mb4'x'`, where MySQL shows `_binary'x'`.
+* Constant dates that do not exist in a `CHECK ... NOT ENFORCED` are accepted. MySQL gives error 1292.
+* If a row violates two rules, such as a default and a generated column, another one of them may be reported.
+* `SHOW CREATE TABLE` names `FoundationDB` as the engine.
 
 ## Transactions in `store`
 
@@ -105,6 +115,17 @@ Rust has no garbage collector, but memory can still leak (cycles of `Arc`, tasks
   disconnecting, prepared statements, failed and cancelled queries, rolled back transactions, temporary tables, and DDL. In long runs, resident memory
   has to become flat.
 * **Limit test:** queries and results much larger than the limit, many at once. The process must stay below its limit and alive.
+
+## Tests that find mistakes stay
+
+A way of testing that finds a mistake becomes part of the suite, not only the case that it found:
+
+* **The case** becomes a fixed test that fails without the fix. Cases from random tests keep their seed.
+* **The idea** (random statements compared with MySQL, random changes of tables while others write, processes that get killed, little time or memory, a busy
+  machine) becomes a part of the long regression, [test/regression](../test/regression). Each run takes a new seed, prints it, and can be repeated with it.
+  A short run of the same test with a fixed seed belongs to the quick tests.
+* Ask where else the idea applies: what found mistakes in one part is tried on the others.
+* Differences that are mistakes of MySQL or MariaDB are written down with the reason, so that the comparison stays free of known noise.
 
 ## Rules
 

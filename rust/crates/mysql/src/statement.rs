@@ -4,6 +4,7 @@
 //! (`Shape`), and the tree along with the types of the parameters and the settings that matter
 //! finds the plan (`Planned`).
 
+use crate::ddl::rewrite::rewritten;
 use crate::error::{error, unsupported};
 use crate::estimate::{Known, Test};
 use crate::expr::{Build, Expr};
@@ -377,7 +378,8 @@ impl Statements {
     fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
         let mut p = Parser::new();
         p.sql_mode = vars.modes.flags;
-        let mut tree = p.parse(sql);
+        let own = rewritten(sql, vars.modes.ansi_quotes, vars.modes.no_escapes);
+        let mut tree = p.parse(own.as_deref().unwrap_or(sql));
         if tree.is_err()
             && !vars.modes.is_maria()
             && let Some(other) = reworded(sql)?
@@ -391,9 +393,27 @@ impl Statements {
                 None => syntax(&e, vars.modes.is_maria()),
             }
         });
-        let mut shape = Shape::of(tree?);
+        let mut tree = tree?;
+        for s in &mut tree {
+            // DESCRIBE of a table is another name of SHOW COLUMNS.
+            if let Stmt::Explain(x) = s
+                && let Some(Stmt::Show(_)) = &x.stmt
+                && let Some(show) = x.stmt.take()
+            {
+                *s = show;
+            }
+        }
+        let mut shape = Shape::of(tree);
         shape.id = self.next.fetch_add(1, Relaxed);
         Ok(shape)
+    }
+
+    /// The tree of a statement that was not read from a text.
+    pub fn prepared(&self, s: Stmt) -> Shape {
+        Shape {
+            id: self.next.fetch_add(1, Relaxed),
+            ..Shape::of(vec![s])
+        }
     }
 
     /// The tree of a text as it is. Trees of statements that come often are kept.
@@ -590,6 +610,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         assigns: false,
         scopes: vec![],
         with: vec![],
+        indexed: false,
         may_count: false,
         counted: false,
         notes: vec![],
